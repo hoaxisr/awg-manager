@@ -1,5 +1,5 @@
 //! Туннели в `serve` целиком: бинарь, фейк RCI в потоках теста, `--sys-root` и `--data-dir`
-//! в каталоге теста, запросы — через `awgm-core api` (Р2: на стенде так же).
+//! в каталоге теста, запросы — через `awgm-core api` с ключом (на стенде так же).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use awgm_devkit::{TmpDir, exit_within};
+use awgm_devkit::{TmpDir, exit_within, seed_key};
 use serde_json::{Value, json};
 
 const PRIV: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
@@ -169,12 +169,14 @@ fn bin() -> Command {
 struct Serve {
     child: Option<Child>,
     addr: String,
+    key: PathBuf,
     lines: Arc<Mutex<Vec<String>>>,
     reader: Option<thread::JoinHandle<()>>,
 }
 
 impl Serve {
     fn start(d: &TmpDir, root: &Path, rci: SocketAddr) -> Serve {
+        let key = seed_key(&d.join("data"));
         let mut child = bin()
             .args(["serve", "--listen", "127.0.0.1:0", "--rci", &rci.to_string(), "--data-dir"])
             .arg(d.join("data"))
@@ -204,14 +206,14 @@ impl Serve {
             }
         });
         // Страж — до первого возможного провала: его Drop подбирает процесс `serve`.
-        let mut s = Serve { child: Some(child), addr: String::new(), lines, reader: Some(reader) };
+        let mut s = Serve { child: Some(child), addr: String::new(), key, lines, reader: Some(reader) };
         s.addr = rx.recv_timeout(WAIT).unwrap_or_else(|_| panic!("serve не стал слушать: {:?}", s.lines.lock().unwrap()));
-        watch_events(&s.addr, WAIT);
+        watch_events(&s.addr, &std::fs::read_to_string(&s.key).unwrap(), WAIT);
         s
     }
 
     fn api(&self, args: &[&str]) -> Output {
-        bin().args(["api", "--listen", &self.addr]).args(args).output().unwrap()
+        bin().args(["api", "--listen", &self.addr, "--key-file"]).arg(&self.key).args(args).output().unwrap()
     }
 
     /// Успешный запрос: тело ответа (вторая строка вывода и дальше).
@@ -257,9 +259,9 @@ fn tick() {
 }
 
 /// Поток `/api/events` ядра: каждый кадр (`\n\n`) — `tick`. Кончается с ядром.
-fn watch_events(addr: &str, bound: Duration) {
+fn watch_events(addr: &str, key: &str, bound: Duration) {
     let mut c = TcpStream::connect(addr).unwrap();
-    c.write_all(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    c.write_all(format!("GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n", key.trim()).as_bytes()).unwrap();
     // Отказ (401, 503) — провал сразу, а не ожидание до предохранителя; молчание — провал
     // по `bound`. Дальше поток читается без срока: кончается с ядром.
     c.set_read_timeout(Some(bound)).unwrap();
@@ -320,7 +322,7 @@ fn wait_for(s: &Serve, what: &str, cond: impl FnMut() -> bool) {
 #[should_panic(expected = "нет статуса")]
 fn watch_events_bounded_on_silent_core() {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    watch_events(&l.local_addr().unwrap().to_string(), Duration::from_millis(1));
+    watch_events(&l.local_addr().unwrap().to_string(), "x", Duration::from_millis(1));
 }
 
 // Мутация: без последней проверки по истечении срока → `false`, красный. Срок нулевой —
@@ -362,21 +364,24 @@ fn refused(args: &[&str]) -> String {
 fn serve_log_survives_closed_stderr() {
     let (r, w) = std::io::pipe().unwrap();
     drop(r);
-    let child = bin().args(["serve", "--listen", "0.0.0.0:0"]).stderr(w).spawn().unwrap();
+    let child = bin().args(["serve", "--listen", "localhost:0"]).stderr(w).spawn().unwrap();
     assert_eq!(exit_within(child, Duration::from_secs(10)).code(), Some(1));
 }
 
-// Р2. Мутация: без проверки loopback → serve стартует (ждёт сигнала), отказа нет, красный.
+// Слушаем только адрес IPv4: имени и IPv6 — отказ до любых действий. Мутация: `SocketAddr` вместо
+// `SocketAddrV4` → на `[::]` serve стартует, красный.
 #[test]
-fn serve_refuses_non_loopback_listen() {
+fn serve_refuses_listen_other_than_ipv4() {
     let (d, f) = (TmpDir::new("listen"), Fake::start());
     let root = sys_root(&d, None);
     let data = d.join("data");
-    let err = refused(&[
-        "serve", "--listen", "0.0.0.0:0", "--rci", &f.addr.to_string(),
-        "--data-dir", data.to_str().unwrap(), "--sys-root", root.to_str().unwrap(),
-    ]);
-    assert!(err.contains("loopback"), "{err}");
+    for listen in ["localhost:0", "[::]:0", "0.0.0.0"] {
+        let err = refused(&[
+            "serve", "--listen", listen, "--rci", &f.addr.to_string(),
+            "--data-dir", data.to_str().unwrap(), "--sys-root", root.to_str().unwrap(),
+        ]);
+        assert_eq!(err, format!("E --listen {listen}: нужен IPv4-адрес с портом\n"));
+    }
     assert_eq!(f.requests(), 0);
     assert!(!data.exists(), "каталог данных создан до отказа");
 }
@@ -533,7 +538,7 @@ fn cli_usage_lists_api_command() {
     let o = bin().output().unwrap();
     assert!(!o.status.success());
     let t = String::from_utf8_lossy(&o.stderr);
-    for want in ["api --listen <addr> <METHOD> <path> [json]", "--sys-root <dir>"] {
+    for want in ["api --listen <addr> [--key-file <file>] <METHOD> <path> [json]", "--sys-root <dir>"] {
         assert!(t.contains(want), "нет {want:?} в {t:?}");
     }
 }

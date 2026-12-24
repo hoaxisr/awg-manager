@@ -8,15 +8,11 @@ use std::time::Duration;
 pub(crate) use awgm_devkit::{FakeNdms, Reply, Req, TmpDir, read_req, resp};
 
 use axum::Router;
-use axum::extract::{ConnectInfo, Request};
-use axum::response::IntoResponse;
-use tower::ServiceExt;
 
 use crate::auth::Auth;
 use crate::auth::access::Access;
-use crate::auth::limit::Peer;
 use crate::auth::shadow::ShadowFiles;
-use crate::guard;
+use crate::http;
 use crate::module::Modules;
 use crate::ndms::hooks::{Hook, HookKind};
 use crate::tunnel::world::World;
@@ -114,14 +110,11 @@ impl Spool {
     }
 }
 
-/// Допуск перед маршрутизатором — тем же порядком, что в `http::pass`. Концы соединения — `ConnectInfo<Peer>`.
+/// Маршрутизатор за допуском ядра. Концы соединения — `ConnectInfo<Peer>`.
 pub(crate) fn guarded(full: Router, auth: Auth, modules: Modules) -> Router {
-    Router::new().fallback(move |ConnectInfo(peer): ConnectInfo<Peer>, mut req: Request| async move {
-        match guard::admit(&auth, &modules.public_paths(), &peer, &mut req) {
-            Ok(()) => full.oneshot(req).await.into_response(),
-            Err(e) => e.into_response(),
-        }
-    })
+    let (r, gate) = http::gated();
+    gate.open(full, auth, modules);
+    r
 }
 
 /// Вход в мире теста: файлы — в `dir`, баз Entware нет.

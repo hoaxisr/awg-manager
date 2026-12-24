@@ -321,8 +321,7 @@ impl State {
         if let Some(dir) = self.path.parent() {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         }
-        let mut part = self.path.clone().into_os_string();
-        part.push(".part");
+        let part = part(&self.path);
         // След оборванной записи: `create_new` на нём отказал бы.
         let _ = std::fs::remove_file(&part);
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
@@ -332,6 +331,23 @@ impl State {
         }
         r
     }
+}
+
+fn part(path: &Path) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".part");
+    p.into()
+}
+
+/// Снимает файл состояния и след оборванной записи; их нет — не отказ.
+pub fn remove(path: &Path) -> io::Result<()> {
+    for p in [path, &part(path)] {
+        match std::fs::remove_file(p) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Файла нет — пустое состояние. Текст отказа — без значений из файла: в нём хэши.

@@ -44,7 +44,7 @@ const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <ка�
 
 /// Учётная запись фейка `/auth`.
 const LOGIN: &str = "admin";
-const PASSWORD: &str = "keenetic-dev";
+const PASSWORD: &str = "devkit";
 /// Счёт дешёвый: ждать его в разработке незачем.
 const NDW4: Scheme = Scheme::Ndw4 { iter: 1, memcost_kib: 64 };
 const DEFAULT_LISTEN: &str = "127.0.0.1:8090";
@@ -453,7 +453,7 @@ async fn run_core(core: &Path, module: Option<String>, a: &UpArgs, dir: &Path, r
                     }
                     log::out(format_args!("API: http://{listen}/"));
                     log::out(format_args!("/auth: http://{auth}/auth"));
-                    log::out(format_args!("учётная запись: {LOGIN} / {PASSWORD}"));
+                    log::out(format_args!("вход: логин {LOGIN}, пароль {PASSWORD}"));
                 }
             }
             _ = term.recv(), if !signalled => signalled = term_core(pid),

@@ -118,7 +118,9 @@ pub fn host(req: &Request, peer: &Peer) -> Result<Authority, ApiError> {
 /// Кем допущен запрос; лежит в его extensions.
 #[derive(Clone)]
 pub enum Entry {
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 10"))]
     Session(Who, Lease),
+    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 10"))]
     Key(Lease),
     Public,
     Open,
@@ -381,6 +383,7 @@ mod tests {
             (H, &[(O, ""), (S, "same-origin"), (R, "")], Own),
             (H, &[(S, "same-origin")], Own),
             (H, &[(O, ""), (S, ""), (R, "")], Absent),
+            (H, &[(O, "")], Absent),
             (H, &[], Absent),
             (H, &[(S, "same-site")], Foreign),
             (H, &[(S, "cross-site")], Foreign),
@@ -655,7 +658,9 @@ mod tests {
             assert_eq!(brief(&x.admit(&[], &mut req(m, "/api/tunnels", &[c])).await), FORBIDDEN, "{m}");
         }
         for m in ["GET", "HEAD"] {
-            assert_eq!(brief(&x.admit(&[], &mut req(m, "/api/tunnels", &[c])).await), (200, "session"), "{m}");
+            for site in [&[][..], &[FOREIGN], &[("sec-fetch-site", "cross-site")]] {
+                assert_eq!(brief(&x.admit(&[], &mut req(m, "/api/tunnels", &[&[c], site].concat())).await), (200, "session"), "{m} {site:?}");
+            }
         }
     }
 

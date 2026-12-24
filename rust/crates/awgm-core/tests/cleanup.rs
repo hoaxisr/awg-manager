@@ -462,6 +462,21 @@ async fn cleanup_right_not_cleared_fails() {
     assert!(x.posts().last().is_some_and(is_save), "{log}");
 }
 
+// Сессии удалённого пакета не остаются. Мутации: файл не снимается; остаётся след записи; отказ не в
+// итоге → красный.
+#[tokio::test]
+async fn cleanup_removes_auth_state() {
+    let x = Cx::new("auth").await;
+    let files = ["auth.json", "auth.json.part"].map(|f| write(x.t.join("root/var/run/awgm-core").join(f), "{}"));
+    let (code, log) = x.cleanup().await;
+    assert_eq!((code, files.iter().any(|f| f.exists())), (Some(0), false), "{log}");
+    // На месте файла — каталог: не снять и под root.
+    write(files[0].join("x"), "x");
+    let (code, log) = x.cleanup().await;
+    assert_eq!(code, Some(1), "{log}");
+    assert!(log.lines().last().is_some_and(|l| l.starts_with("E ") && l.contains("auth.json")), "{log}");
+}
+
 // Мутация: `cleanup` берёт `--listen` или не знает флага → не usage, красный.
 #[test]
 fn cleanup_bad_args_prints_usage() {

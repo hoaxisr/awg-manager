@@ -5,7 +5,6 @@ mod cli;
 mod coresock;
 mod data;
 mod grant;
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 9"))]
 mod guard;
 mod http;
 mod log;
@@ -22,7 +21,7 @@ use auth::shadow::ShadowFiles;
 use awgm_store as store;
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read};
-use std::net::SocketAddr;
+use std::net::{SocketAddr, SocketAddrV4};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -397,11 +396,8 @@ fn fetch_bin() -> Result<PathBuf, String> {
 }
 
 async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
-    // Р2: API без авторизации — только loopback; отказ до любых действий.
-    let listen: SocketAddr = a.listen.parse().map_err(|e| format!("--listen {}: {e}", a.listen))?;
-    if !listen.ip().is_loopback() {
-        return Err(format!("--listen {listen}: API без авторизации — только loopback (127.0.0.1, ::1)"));
-    }
+    // Отказ — до любых действий.
+    let listen: SocketAddrV4 = a.listen.parse().map_err(|_| format!("--listen {}: нужен IPv4-адрес с портом", a.listen))?;
     let rci_addr = a.rci.map(|v| v.parse::<SocketAddr>().map_err(|e| format!("--rci {v}: {e}"))).transpose()?;
     let root = &a.sys_root;
     let run = under(root, RUN_DIR);
@@ -587,7 +583,8 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            gate.open(http::router(App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone(), installer: installer.clone(), access: access.clone() }));
+            let app = App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone(), installer: installer.clone(), access: access.clone() };
+            gate.open(http::router(app), access.auth.clone(), modules.clone());
             log::info("ядро готово");
             tokio::select! {
                 () = &mut stop => {}
@@ -613,7 +610,7 @@ pub(crate) async fn serve_with(
 }
 
 /// Удаление пакета (B26, Q4): модули — их хуками, метками и файлами, затем каталог модулей, скрипты
-/// хуков ядра и его токены. Настройки остаются. Туннели и модули не запускаются. Прерванное
+/// хуков ядра, его токены и файл входа. Настройки остаются. Туннели и модули не запускаются. Прерванное
 /// доделывает повторный запуск.
 async fn cleanup(a: CleanupArgs) -> Result<(), String> {
     let lock = lock_core(&a.sys_root)?;
@@ -649,6 +646,8 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     let ndms = facade::connect(cfg);
     let paths = Paths { run: under(root, RUN_DIR), data: data_dir.join("modules"), fetch: fetch_bin()? };
     let (cs_path, data) = (paths.run.join(CORE_SOCK_FILE), paths.data.clone());
+    let auth_file = paths.run.join(AUTH_FILE);
+    failed.extend(auth::session::remove(&auth_file).err().map(|e| format!("{}: {e}", auth_file.display())));
     let listener = coresock::bind(&paths.run);
     let modules = module::spawn(reg, paths, bus.clone(), None, Boot::Held);
     let cs = match listener {
@@ -747,7 +746,7 @@ mod tests {
     }
 
     // Всё P3, надзор модулей и установщик подключены к `serve`: метки — у `Saver::status`
-    // (потребитель — статус сохранения в UI, P4), у допуска запросов и у аренд потоков. Мутация:
+    // (потребитель — статус сохранения в UI, P4), у аренд потоков и у `Entry` (задача 10). Мутация:
     // вернуть метку на `coresock::bind` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
@@ -757,8 +756,8 @@ mod tests {
         found.sort();
         let want = [
             ("auth/session.rs", "impl Lease {"),
-            ("main.rs", "mod guard;"),
-            ("module/mod.rs", "pub fn public_paths("),
+            ("guard.rs", "Key("),
+            ("guard.rs", "Session("),
             ("ndms/save.rs", "pub fn status("),
         ];
         assert_eq!(found.len(), want.len(), "{found:?}");
@@ -982,7 +981,7 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(5)).await;
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         let body = r#"{"login":"admin","password":"x","method":"router"}"#;
-        let req = format!("POST /api/auth/login HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let req = format!("POST /api/auth/login HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
         client.write_all(req.as_bytes()).await.unwrap();
         (core, stop, client)
     }

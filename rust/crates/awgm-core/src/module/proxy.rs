@@ -214,6 +214,9 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+    use crate::auth::Auth;
+    use crate::auth::limit::Peer;
+    use crate::auth::session::{self, COOKIE, Who};
     use crate::http::{App, router};
     use crate::module::{Boot, Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
@@ -269,6 +272,7 @@ mod tests {
         _d: TmpDir,
         m: Modules,
         app: Router,
+        auth: Auth,
         seen: Seen,
         sse: SseSlot,
         _hooks: mpsc::Sender<Hook>,
@@ -333,8 +337,10 @@ mod tests {
             tokio::spawn(async move { axum::serve(l, fake).await });
         }
         let exclusive = crate::module::exclusive::Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
-        let app = router(App { tunnels: t, modules: m.clone(), exclusive, bus: w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()), access: crate::testutil::access(&w, &d) });
-        Px { _f: f, _d: d, m, app, seen, sse, _hooks: hooks }
+        let access = crate::testutil::access(&w, &d);
+        let auth = access.auth.clone();
+        let app = router(App { tunnels: t, modules: m.clone(), exclusive, bus: w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()), access });
+        Px { _f: f, _d: d, m, app, auth, seen, sse, _hooks: hooks }
     }
 
     impl Px {
@@ -520,15 +526,15 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), f).await.expect("не дождались")
     }
 
-    /// API на порту, как в ядре: с проверкой источника и плавной остановкой по `stop`.
+    /// API на порту, как в ядре: с допуском и плавной остановкой по `stop`.
     async fn listen(x: &Px) -> (SocketAddr, oneshot::Sender<()>, JoinHandle<std::io::Result<()>>) {
         let (gated, gate) = crate::http::gated();
-        gate.open(x.app.clone());
+        gate.open(x.app.clone(), x.auth.clone(), x.m.clone());
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         let (stop, rx) = oneshot::channel::<()>();
         let served = tokio::spawn(async move {
-            axum::serve(l, gated)
+            axum::serve(l, gated.into_make_service_with_connect_info::<Peer>())
                 .with_graceful_shutdown(async move {
                     let _ = rx.await;
                 })
@@ -537,11 +543,12 @@ mod tests {
         (addr, stop, served)
     }
 
-    /// Рукопожатие страницы с источника `origin` и сразу за ним — `early`.
-    async fn shake(addr: SocketAddr, path: &str, origin: &str, early: &str) -> TcpStream {
+    /// Рукопожатие вошедшей страницы с источника `origin` и сразу за ним — `early`.
+    async fn shake(x: &Px, addr: SocketAddr, path: &str, origin: &str, early: &str) -> TcpStream {
         let mut c = TcpStream::connect(addr).await.unwrap();
+        let token = x.auth.sessions.create(Who { login: "admin".into(), method: session::Method::Router }, None);
         let req = format!(
-            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nConnection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\n\
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nCookie: {COOKIE}={token}\r\nConnection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\n\
              Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZQ==\r\n\r\n{early}"
         );
         c.write_all(req.as_bytes()).await.unwrap();
@@ -572,7 +579,7 @@ mod tests {
         let sock = x.m.sock("hello").unwrap();
         std::fs::remove_file(&sock).unwrap();
         let l = UnixListener::bind(&sock).unwrap();
-        let mut c = shake(addr, "/api/m/hello/ws?cols=80", &format!("http://{addr}"), "ввод").await;
+        let mut c = shake(x, addr, "/api/m/hello/ws?cols=80", &format!("http://{addr}"), "ввод").await;
         let (mut m, _) = soon(l.accept()).await.unwrap();
         let req = head(&mut m).await;
         let resp = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
@@ -680,7 +687,7 @@ mod tests {
     async fn proxy_upgrade_refusal_passes_status() {
         let x = px().await;
         let (addr, _stop, _served) = listen(&x).await;
-        let mut c = shake(addr, "/api/m/hello/err409", &format!("http://{addr}"), "").await;
+        let mut c = shake(&x, addr, "/api/m/hello/err409", &format!("http://{addr}"), "").await;
         let h = head(&mut c).await;
         assert_eq!(h[0], "HTTP/1.1 409 Conflict");
         assert!(has(&h, "x-content-type-options: nosniff"), "{h:?}");
@@ -701,12 +708,12 @@ mod tests {
         x.fin().await;
     }
 
-    // Мутация: без проверки `Origin` в `http::own` → 200 от фейка, красный.
+    // Мутация: без проверки источника в `guard::admit` → 200 от фейка, красный.
     #[tokio::test]
     async fn proxy_upgrade_foreign_origin_never_reaches_module() {
         let x = px().await;
         let (addr, _stop, _served) = listen(&x).await;
-        let mut c = shake(addr, "/api/m/hello/ws", "http://127.0.0.1:1", "").await;
+        let mut c = shake(&x, addr, "/api/m/hello/ws", "http://127.0.0.1:1", "").await;
         assert_eq!(head(&mut c).await[0], "HTTP/1.1 403 Forbidden");
         assert!(x.seen.lock().unwrap().is_empty());
         x.fin().await;

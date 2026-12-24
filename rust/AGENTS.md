@@ -16,6 +16,8 @@ rust/
     src/bus.rs           event bus: modules, the panel, the module supervisor
     src/coresock.rs      core.sock: the API modules call (caller identity, capabilities)
     src/http.rs          public HTTP API, /api/events
+    src/guard.rs         request admission: Host, origin, session or API key — before routing
+    src/auth/            login (router, Entware), sessions, API key, attempt limits
     src/module/          module supervisor, installer, files on disk, the /api/m/<name>/* proxy
     src/testutil.rs      core-only test helpers (hook captures, source guards)
     src/ndms/            the single channel to the router (RCI), save coordination, hooks
@@ -46,10 +48,14 @@ scripts/rust-size-gate.sh, scripts/rust-dev-gate.sh   release gates: size, no `d
 scripts/split-ui.mjs     splits one frontend build into the shell and module parts
 ```
 
-Not in the tree yet (see the status table and §9 in `MODULES.md`): login and origin checks, serving
-the panel from the core, the panel shell on the 3.0 API, the 3.0 core package. Do not invent
-stand-ins for them. Module packaging, installation, update and removal work, but only through the
-HTTP API. A module can be written and run against the core on your machine today — `MODULES.md` §7.
+`awgm-core serve --listen` takes any IPv4 `address:port`. Everything except `GET /api/health`, the login
+endpoints and the `public` paths of modules needs a session or the API key (`awgm-core api --key-file`).
+No build can turn login off: tests log in or seed a key with `awgm_devkit::seed_key`.
+
+Not in the tree yet (see the status table and §9 in `MODULES.md`): serving the panel from the core, the
+panel shell on the 3.0 API, the 3.0 core package. Do not invent stand-ins for them. Module packaging,
+installation, update and removal work, but only through the HTTP API. A module can be written and run
+against the core on your machine today — `MODULES.md` §7.
 
 ## Build and checks
 

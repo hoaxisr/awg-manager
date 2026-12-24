@@ -242,24 +242,46 @@ fn up_retries_term_after_failed_kill() {
     up.wait();
 }
 
-/// HTTP/1.0: ответ без chunked, тело — до закрытия.
-fn call(addr: &str, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
+/// Панель: адрес ядра и `Cookie` вошедшего.
+struct Panel {
+    addr: String,
+    cookie: String,
+}
+
+/// Вход тем, что напечатал `up`.
+fn login(addr: String, login: &str, password: &str) -> Panel {
+    let p = Panel { addr, cookie: String::new() };
+    let (st, head, b) = send(&p, "POST", "/api/auth/login", Some(json!({"login": login, "password": password, "method": "router"})));
+    assert_eq!(st, 200, "{b}");
+    let set = head.lines().find_map(|l| l.strip_prefix("set-cookie: ")).unwrap();
+    Panel { cookie: set.split(';').next().unwrap().to_owned(), ..p }
+}
+
+fn call(p: &Panel, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
+    let (st, _, b) = send(p, method, path, body);
+    (st, b)
+}
+
+/// HTTP/1.0: ответ без chunked, тело — до закрытия. `Origin` — как у браузера, на меняющих.
+fn send(p: &Panel, method: &str, path: &str, body: Option<Value>) -> (u16, String, String) {
+    let Panel { addr, cookie } = p;
     let mut s = TcpStream::connect(addr).unwrap();
     // Ядро, замолчавшее посреди ответа, — провал, а не вечный тест.
     s.set_read_timeout(Some(WAIT)).unwrap();
     let body = body.map_or(String::new(), |b| b.to_string());
-    let req = format!("{method} {path} HTTP/1.0\r\nhost: {addr}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    let origin = if method == "GET" { String::new() } else { format!("origin: http://{addr}\r\n") };
+    let req = format!("{method} {path} HTTP/1.0\r\nhost: {addr}\r\ncookie: {cookie}\r\n{origin}content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}", body.len());
     s.write_all(req.as_bytes()).unwrap();
     let mut out = String::new();
     s.read_to_string(&mut out).unwrap();
     let (h, b) = out.split_once("\r\n\r\n").unwrap();
-    (h.split_whitespace().nth(1).unwrap().parse().unwrap(), b.to_owned())
+    (h.split_whitespace().nth(1).unwrap().parse().unwrap(), h.to_owned(), b.to_owned())
 }
 
 /// Поток `/api/events` (HTTP/1.0 — без chunked): кадры `(event, data)` каналом.
-fn events(addr: &str) -> Receiver<(String, Value)> {
+fn events(Panel { addr, cookie }: &Panel) -> Receiver<(String, Value)> {
     let mut s = TcpStream::connect(addr).unwrap();
-    s.write_all(format!("GET /api/events HTTP/1.0\r\nhost: {addr}\r\n\r\n").as_bytes()).unwrap();
+    s.write_all(format!("GET /api/events HTTP/1.0\r\nhost: {addr}\r\ncookie: {cookie}\r\n\r\n").as_bytes()).unwrap();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut buf = Vec::new();
@@ -307,26 +329,26 @@ fn invalidated(resource: &str, reason: &str) -> Value {
     json!({"resource": resource, "reason": reason})
 }
 
-fn modules(addr: &str) -> Vec<Value> {
+fn modules(addr: &Panel) -> Vec<Value> {
     let (st, b) = call(addr, "GET", "/api/modules", None);
     assert_eq!(st, 200, "{b}");
     serde_json::from_str(&b).unwrap()
 }
 
-fn module_state(addr: &str, name: &str) -> Value {
+fn module_state(addr: &Panel, name: &str) -> Value {
     let list = modules(addr);
     list.iter().find(|m| m["name"] == name).unwrap_or_else(|| panic!("{name} нет: {list:?}"))["state"].clone()
 }
 
 /// Поток открыт до чтения: переход в `running` после чтения придёт событием.
-fn until_running(addr: &str, ev: &Receiver<(String, Value)>, name: &str) {
+fn until_running(addr: &Panel, ev: &Receiver<(String, Value)>, name: &str) {
     if module_state(addr, name) != "running" {
         until_event(ev, invalidated("modules", "running"));
     }
     assert_eq!(module_state(addr, name), "running");
 }
 
-fn note(addr: &str) -> Value {
+fn note(addr: &Panel) -> Value {
     let (st, b) = call(addr, "GET", "/api/m/hello/note", None);
     assert_eq!(st, 200, "{b}");
     serde_json::from_str(&b).unwrap()
@@ -337,7 +359,7 @@ fn note(addr: &str) -> Value {
 struct Dev {
     up: Up,
     seen: Vec<String>,
-    addr: String,
+    addr: Panel,
     ev: Receiver<(String, Value)>,
     rx: Receiver<String>,
 }
@@ -359,17 +381,21 @@ fn start_up(args: &[&str], d: &Path) -> Dev {
     let rx = lines(&mut c);
     let up = Up::new(c);
     let mut seen = Vec::new();
-    // Адрес — из строки `up`; готовность — строка ядра (порядок двух потоков не задан).
-    let mut addr = None;
+    // Адрес и учётка — из строк `up`; готовность — строка ядра (порядок двух потоков не задан).
+    let (mut addr, mut account) = (None, None);
     let mut ready = false;
-    while addr.is_none() || !ready {
+    while addr.is_none() || account.is_none() || !ready {
         let l = until_line(&rx, &mut seen, |l| Some(l.to_owned()));
         if let Some(a) = l.strip_prefix("API: http://") {
             addr = Some(a.trim_end_matches('/').to_owned());
         }
+        if let Some((l, p)) = l.strip_prefix("вход: логин ").and_then(|l| l.split_once(", пароль ")) {
+            account = Some((l.to_owned(), p.to_owned()));
+        }
         ready |= l == "I ядро готово";
     }
-    let addr = addr.unwrap();
+    let (l, p) = account.unwrap();
+    let addr = login(addr.unwrap(), &l, &p);
     let ev = events(&addr);
     let first = ev.recv_timeout(WAIT).unwrap();
     assert_eq!(first.0, "connected", "{first:?}");
@@ -411,7 +437,7 @@ fn devkit(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_awgm-devkit")).args(args).current_dir(env!("CARGO_MANIFEST_DIR")).stdin(Stdio::null()).output().unwrap()
 }
 
-// `AWGM_FETCH` — и у модуля из `--module`. Мутация: не ставить её → красный.
+// `AWGM_FETCH` — и у модуля из `--module`. Мутации: не ставить её; прокси к модулю мимо допуска → красный.
 #[test]
 fn up_hello_end_to_end() {
     check_bins();
@@ -419,6 +445,9 @@ fn up_hello_end_to_end() {
     // 1–2.
     let Dev { mut up, seen, addr, ev, rx: _rx } = start_up(&["--module", "hello"], &d);
     until_running(&addr, &ev, "hello");
+    let stranger = Panel { addr: addr.addr.clone(), cookie: String::new() };
+    let (st, b) = call(&stranger, "GET", "/api/m/hello/state", None);
+    assert!(st == 401 && b.contains("auth_required"), "{st} {b}");
     // 3–4.
     let (st, b) = call(&addr, "PUT", "/api/m/hello/note", Some(json!({"note": "e2e"})));
     assert_eq!(st, 204, "{b}");
@@ -575,11 +604,14 @@ fn up_mcp_keys_end_to_end() {
     stopped_clean(&d, "mcp");
 }
 
-/// WebSocket терминала через порт ядра и `sid` из `hello`.
-fn terminal(addr: &str) -> (WebSocket<TcpStream>, String) {
-    let s = TcpStream::connect(addr).unwrap();
+/// WebSocket терминала через порт ядра — по билету, как у страницы, — и `sid` из `hello`.
+fn terminal(p: &Panel) -> (WebSocket<TcpStream>, String) {
+    let (st, b) = call(p, "POST", "/api/auth/ticket", None);
+    assert_eq!(st, 200, "{b}");
+    let ticket = serde_json::from_str::<Value>(&b).unwrap()["ticket"].as_str().unwrap().to_owned();
+    let s = TcpStream::connect(&p.addr).unwrap();
     s.set_read_timeout(Some(WAIT)).unwrap();
-    let (mut ws, _) = client(format!("ws://{addr}/api/m/terminal/ws?client=e2e-client"), s).unwrap();
+    let (mut ws, _) = client(format!("ws://{}/api/m/terminal/ws?client=e2e-client&ticket={ticket}", p.addr), s).unwrap();
     let hello: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(hello["t"], "hello", "{hello}");
     let sid = hello["sid"].as_str().unwrap().to_owned();

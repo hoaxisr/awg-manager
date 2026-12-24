@@ -29,7 +29,7 @@ macro_rules! usage {
             $serve,
             "
        awgm-core cleanup [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]
-       awgm-core api --listen <addr> <METHOD> <path> [json]
+       awgm-core api --listen <addr> [--key-file <file>] <METHOD> <path> [json]
        awgm-core ndms get <path> [--rci <addr>] [--token]
        awgm-core ndms post <json> [--rci <addr>] [--token]
        awgm-core ndms save [--rci <addr>] [--token]

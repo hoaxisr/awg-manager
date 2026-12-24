@@ -392,7 +392,6 @@ impl Modules {
     }
 
     /// Пути, доступные без входа (ADR-0024 п.4), — из манифестов модулей с годными файлами.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 9"))]
     pub fn public_paths(&self) -> Vec<String> {
         self.x.reg.slots().iter().filter_map(|s| s.found.installed()).flat_map(|i| i.manifest.public.iter().cloned()).collect()
     }

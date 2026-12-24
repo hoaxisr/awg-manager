@@ -238,15 +238,21 @@ impl Access {
 
     /// Остановка ядра. Сразу: новые обмены с роутером не начинаются, а не отправившие доказательства пароля
     /// прекращаются — отказа за ними нет. Возвращённое ждёт остальных — их исход записан; каждому осталось не
-    /// больше двух запросов, то есть `2 × ROUTER_BOUND` от этого вызова.
+    /// больше двух запросов, то есть `2 × ROUTER_BOUND` от этого вызова. В конце пишет файл: обращения к
+    /// сессиям его не трогали.
     pub fn settle(&self) -> impl Future<Output = ()> + Send + use<> {
-        let busy = self.router().busy.take();
+        let x = self.clone();
+        let busy = x.router().busy.take();
         if let Some(busy) = &busy {
             busy.send_replace(());
         }
         async move {
             if let Some(busy) = busy {
                 busy.closed().await;
+            }
+            let r = x.router();
+            if let Err(e) = x.auth.sessions.save(r.fails.stamps()) {
+                log::error(format_args!("остановка: сессии и отказы роутера не записаны: {e}"));
             }
         }
     }
@@ -881,6 +887,20 @@ pub(crate) mod tests {
         assert_eq!(x.stamps().len(), 1);
         // Начатых нет — ждать нечего.
         x.x.settle().await;
+    }
+
+    // Обращения продлевают сессию только в памяти: срок после перезапуска идёт от последнего, а не от входа.
+    // Мутация: `settle` не пишет файл → 401, красный.
+    #[tokio::test(start_paused = true)]
+    async fn stop_saves_last_use_of_sessions() {
+        let mut x = hx().await;
+        let c = x.cookie().await;
+        advance(Duration::from_secs(20 * 3600)).await;
+        assert_eq!(x.with(&c, "GET", "/api/tunnels", "").await.status, 200);
+        x.x.settle().await;
+        x.restart();
+        advance(Duration::from_secs(10 * 3600)).await;
+        assert_eq!(x.with(&c, "GET", "/api/tunnels", "").await.status, 200);
     }
 
     // Обмен стоит в очереди счёта, доказательства у роутера нет: остановка его прекращает, а не ждёт очереди.

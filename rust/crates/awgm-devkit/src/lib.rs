@@ -5,6 +5,7 @@
 pub mod auth;
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -55,6 +56,21 @@ impl Drop for TmpDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Выпущенный ключ API: sha256 — в `core.json` каталога `data` (прочее в нём цело), сам ключ — в файле рядом,
+/// путь которого и возвращается. Звать до старта ядра.
+pub fn seed_key(data: &Path) -> PathBuf {
+    const KEY: &str = "awgk_devkit";
+    std::fs::create_dir_all(data).unwrap();
+    let core = data.join("core.json");
+    let mut v = std::fs::read(&core).map_or_else(|_| json!({"schema": 1}), |b| serde_json::from_slice(&b).unwrap());
+    let hash: String = Sha256::digest(KEY).iter().map(|b| format!("{b:02x}")).collect();
+    v["settings"]["auth"]["apiKeyHash"] = hash.into();
+    std::fs::write(&core, v.to_string()).unwrap();
+    let file = data.join("api.key");
+    std::fs::write(&file, format!("{KEY}\n")).unwrap();
+    file
 }
 
 /// Выход процесса не дольше `bound`: `wait` в своём потоке, без опроса. Не вышел — SIGKILL и
