@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MODULE_RESOURCE_KEYS } from '$lib/modules/resources';
 import { coreAuth } from '$lib/stores/coreAuth';
 import { LISTENER_COALESCE_MS, onResourceInvalidated, type ResourceKey } from '$lib/stores/storeRegistry';
-import { corePath, startCoreEvents } from './coreBridge';
+import { corePath, onCoreStream, startCoreEvents } from './coreBridge';
 
 class FakeSource extends EventTarget {
 	readonly CLOSED = 2;
@@ -108,6 +108,48 @@ describe('startCoreEvents', () => {
 		sources[0].connected();
 		settle();
 		for (const fn of fns) expect(fn).toHaveBeenCalledOnce();
+	});
+
+	it('bridge re-invalidates settings on reconnect', async () => {
+		start();
+		await openPage();
+		const settings = listen('settings');
+		sources[0].connected();
+		settle();
+		expect(settings).not.toHaveBeenCalled();
+		sources[0].connected();
+		settle();
+		expect(settings).toHaveBeenCalledOnce();
+	});
+
+	it('bridge delivers a named stream', async () => {
+		const progress = { name: 'tg', step: 'download', done: 4, total: 9 };
+		start();
+		await openPage();
+		// Подписка на уже открытом потоке; вторая по тому же имени — не второй экземпляр события.
+		const first = vi.fn();
+		const second = vi.fn();
+		const off = onCoreStream('modules:progress', first);
+		stops.push(off, onCoreStream('modules:progress', second));
+		sources[0].emit('modules:progress', progress);
+		sources[0].emit('freevpn.scan', { n: 1 });
+		expect(first.mock.calls).toEqual([[progress]]);
+		off();
+		sources[0].emit('modules:progress', progress);
+		expect(first).toHaveBeenCalledOnce();
+		expect(second).toHaveBeenCalledTimes(2);
+	});
+
+	it('a named stream survives a new sign-in', async () => {
+		start();
+		const fn = vi.fn();
+		stops.push(onCoreStream('modules:progress', fn));
+		await openPage();
+		sources[0].emit('modules:progress', { done: 1 });
+		await openPage(false);
+		await signIn();
+		sources[1].emit('modules:progress', { done: 2 });
+		expect(fn.mock.calls).toEqual([[{ done: 1 }], [{ done: 2 }]]);
 	});
 
 	it('bridge is not started without the flag', async () => {
