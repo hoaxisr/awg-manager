@@ -24,10 +24,14 @@ is built for `mipsel`, `mips` and `aarch64`
 takes a configuration of the module, starts and carries a connection, the MIPS
 ones under QEMU.
 Status: Q1-Q26 are decided (2026-12-21 to 2026-12-24); the route of Q21 is the
-core's and not there yet. **The module may be tried on a test router.** It has
-not been tried on any, and the wait of up to 15 s at a first start (B58) is
-unmeasured there. That `reject` acts only while nothing holds the TUN was checked
-on a KN-1810 without shoes (Q17).
+core's and not there yet. The module was run on a KN-1810 (`mipsel`, 5.02.C.2)
+with `0.3.8-awgm.5` on 2026-12-24: enable, disable, Fake DNS, each kind of
+target, a rule list, a shoes that is killed, a tunnel that stops; ready in 2 s at
+a first start without lists. **Not tried on a router:** `mips` and `aarch64`, the
+IPv6 pool, a reboot, the limit of 2000 routes (B62), a start from kept lists
+without the network (B56), a first start with a list to download (B58), and
+`right.lock` before an enable (B49). That `reject` acts only while nothing holds
+the TUN was checked there without shoes (Q17).
 B1-B37 cover the library part, B38-B65 the module; both follow the agreed scope.
 What a decision adds to shoes or to later parts is named in it and has no code
 yet.
@@ -290,7 +294,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   change these three and starts a group made in the router editor with 3m
   (`internal/mcp/localdeps/singbox_router.go`); neither is carried over yet. A
   selector starts at its first member. A group tag follows the rules of a tunnel
-  tag and shares its namespace. Failure: refused for a group without members, a
+  tag and shares its namespace; the user's name of the group is its `title` (B41). Failure: refused for a group without members, a
   repeated or unknown member or a taken tag. Load balancing is not a kind of
   the model. Not supported yet:
   `direct` or another group as a member, which 2.x allows.
@@ -303,9 +307,13 @@ tunnel interfaces that already exist, and never passes through the module itself
   tunnel, and the module writes `selections.json` from there, mode 0600, before
   it starts shoes; a shoes that is restarted by itself keeps its own file. It
   survives a restart of the module and a reboot. A choice whose group or member
-  is gone from the model stays in the data file, as in that of shoes. Failure:
-  a choice that shoes took and the data file did not is answered 500 and lasts
-  until the next start of the module. The file holds
+  is gone from the model stays in the data file, as in that of shoes. Choices
+  are made one at a time. Failure: when the data file is not written, shoes is
+  given the previous member again and the answer is 500 `internal`: nothing has
+  changed. When shoes does not take that either, the answer is 500
+  `shoes.choice_not_kept`: the new member is in use until routing is disabled
+  and enabled again or the module is restarted, and the state names the previous
+  one meanwhile. The file holds
   only the choices made by the user, by group and member name (shoes
   `src/control/store.rs`). It is kept when groups change: shoes ignores a choice
   for a group or a member that is gone and takes the first member
@@ -392,13 +400,15 @@ tunnel interfaces that already exist, and never passes through the module itself
   `shoes` at `bin/shoes`, exclusion group `routing` with the lock
   `/tmp/firc/fircd.lock` titled `FIRC`, capabilities `tunnels.read`, `ndms.read`
   and `ndms.write`, resources `shoes.model` and `shoes.state`, no streams, no
-  public paths, schema 1. `menu` and `ui.routes` are empty lists until the module
-  has pages.
+  public paths, schema 1. One menu item, `engine` in the section `rules`, and one
+  page, `/engine/shoes`: another engine gets `/engine/<name>`. `/routing` is not
+  used: `ui.routes` are prefixes, and it would cover the page of 2.x.
 
 - **B39 - Start and stop.** Source: `MODULES.md` §4. Environment, data file,
   module socket (0600), `GET /events` up to `connected`, convergence (B45), then
   `POST /ready`. SIGTERM stops shoes and exits with 0; NDMS objects and the
-  right stay, and a request in flight is not waited for. Exit 78: a variable of
+  right stay. A change that has begun is waited for (B66), another request in
+  flight is not. Exit 78: a variable of
   §0 is missing, the socket cannot be bound, the data file is broken or newer,
   `ready` answered 409. Exit 75: the event stream is gone or `ready` failed in
   another way. An engine that cannot start is not a reason to exit: the state
@@ -411,7 +421,11 @@ tunnel interfaces that already exist, and never passes through the module itself
   has `rules`, `groups`, `ruleSets` (remote lists, B35), `rewrites`,
   `dnsServers`, `fakeIp`, `suppressHttps`, `fallback` and `ruleCacheDir` (B56),
   `owned` (the interface and the routes, B50, B51) and `choices` (the selectors,
-  B34). A tunnel
+  B34). A group and a rule set may have a `title`, the name the user reads: 1-64
+  characters, none of them a control one, and no key when there is none; the
+  spaces around it are taken off. It is
+  not in the configuration of shoes, so changing it alone does not touch shoes
+  (B10); the tag stays the name in the model, in the API and in shoes. A tunnel
   is named by its core id. A target is `direct`, `block`, a tunnel or a group; a
   rule set names the tunnel its list is downloaded through, or none. Defaults: no
   rules, groups, sets or rewrites, everything direct, upstream `udp://1.1.1.1`
@@ -425,9 +439,31 @@ tunnel interfaces that already exist, and never passes through the module itself
   B19. `PUT` is refused with 400 and the file is not written when a field is
   unknown, a tunnel id is malformed, a tunnel is neither known to the core nor
   already in the stored model, a rule names a missing group or rule set, a tag is
-  repeated, the configuration does not render, or `shoes check` refuses it (when
+  repeated, a title is empty, too long or has a control character (B41), the configuration does not render, or `shoes check` refuses it (when
   the binary is ready). A stored tunnel that the user has deleted since stays
   valid (B47).
+
+  The answer is `shoes.invalid_model` with `details.field`, the place in the model
+  by its own names and zero-based indices:
+
+  | Refused | `field` |
+  |---|---|
+  | an unknown group | `rules[i].target`, `fallback` |
+  | an unknown tunnel | `rules[i].target`, `fallback`, `groups[i].members`, `ruleSets[i].via` |
+  | a rule without a condition | `rules[i]` |
+  | a wrong value or an unknown rule set in a condition | `rules[i].domains`, `.domainSuffixes`, `.ipCidrs`, `.sources`, `.ruleSets` |
+  | a group without members, a member twice, a wrong or taken tag | `groups[i]`, of two with one tag the later |
+  | a title | `groups[i].title`, `ruleSets[i].title` |
+  | a tag or a URL of a rule set, two ways to fetch one URL (B48) | `ruleSets[i]` |
+  | a short interval while lists are kept (B56) | `ruleSets[i].updateInterval` |
+  | no upstream, or one that is not a DNS server URL | `dnsServers` |
+  | a Fake DNS pool | `fakeIp.ipv4Range`, `fakeIp.ipv6Range` |
+  | a rewrite: its pattern, no address, an order shoes cannot keep (B17) | `rewrites[i]`, of two the later |
+  | what is not an IP address in a rewrite | `rewrites[i].addresses` |
+  | the directory of the lists (B56) | `ruleCacheDir` |
+
+  shoes names no place, so what `shoes check` refuses has `details.stage`,
+  `"check"`, and no `field`. A body that is not a model is `invalid_body`.
 
 - **B43 - The right is the only "enabled".** Source: `MODULES.md` §2, "Manifest"
   below. Before every start of shoes the module asks `GET /exclusive`; it starts
@@ -495,13 +531,37 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B49 - State.** `GET /api/m/shoes/state`: the binary (absent, unsupported,
   ready with version and build), what the build lacks (B33), the right (holder,
-  lock, error), whether shoes runs and has answered, the interface, the DNS
+  lock, error), the member of each selector (`choices`), whether shoes runs and
+  has answered, the interface, the DNS
   address for clients, the tunnels without a link and the last error, the number
   of routes still to be written (B61), what became of each rule list that sends
   its addresses somewhere (B60, B62) and why the lists are not followed, if they
-  are not (B59), the lists the route limit leaves out (`listsOverLimit`, B62),
+  are not (B59), or not kept (B56), the lists the route limit leaves out
+  (`listsOverLimit`, B62) and the limit (`listRouteLimit`),
   the addresses of rules that get no route (`unrouted`, B65) and
-  the destinations rejected while shoes does not run (`blocked`, B63). A change is published as `shoes.state`, a change of the model as `shoes.model`.
+  the destinations rejected while shoes does not run (`blocked`, B63). A
+  change is published as `shoes.state`, a change of the model as `shoes.model`.
+
+  `right.lock` is the name of a service outside AWGM that has its lock, `FIRC`.
+  For the holder it comes from the core (`MODULES.md` §2: 409 `details.lock`): the
+  engine is not on. The core looks at no lock while the right is nobody's, so
+  then the module looks itself, for a page has to say that FIRC runs before the
+  user enables: it finds the inode of `/tmp/firc/fircd.lock` in `/proc/locks`.
+  Nothing is taken, neither the right nor the lock, which a `fircd` starting at
+  that moment would find busy, and `fircd --release` is not run. While that
+  command runs for an enable (B55) the lock is its own, and `lock` is `null`; its
+  end is published, also after a disable. With another
+  module as the holder `lock` is `null`: `holder` says who. FIRC starting or
+  stopping is no event: the state is read anew by each `GET`. What could not be
+  read is `right.error`.
+
+  `choices` gives, for each selector of the model, the member it uses (B34): the
+  user's choice while the group has it, else the first. It comes from the data
+  file, so it is there when shoes does not run and `nodes` answers 409.
+
+  `ruleListsError` and `ruleCacheError` are `null` or `{"code", "message",
+  "list"}`: a code for the page, English text for the details, and the tag of the
+  list when it is about one.
 
 - **B50 - The TUN interface is an `OpkgTun`.** Source:
   `singbox/router/fakeip_enable.go`, `fakeip_provision.go`,
@@ -521,11 +581,11 @@ tunnel interfaces that already exist, and never passes through the module itself
   `ip.access-group` and `ipv6.access-group`) shows as bound: the rule is added
   before the binding, and adding it again makes the router log an error line.
   When the read fails or has another form, the rule is added and the answer
-  `a duplicate was found` tolerated; that form is not confirmed on a router.
+  `a duplicate was found` tolerated; that answer is not confirmed on a router.
   shoes creates the kernel device `opkgtunN` itself, as sing-box
   does in 2.x (shoes `docs/.../config/tun.md`). When the interface is destroyed
-  from outside, shoes is stopped and both are made again. No RCI form here is
-  confirmed on a router.
+  from outside, shoes is stopped and both are made again. The router took the
+  forms (KN-1810, 2026-12-24).
 
 - **B51 - Routes lead into the TUN.** Source: `fakeip_enable.go`,
   `fakeip_cidr_routes.go` (`desiredTunCIDRs`). Static routes to the interface:
@@ -555,8 +615,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   somebody else added to the interface has no such comment and stays. Failure:
   a read that fails is a warning and the record is all there is. 2.x reads the
   same entries under `show/rc/ip/route`, which the core refuses to a module;
-  that the two paths without `show` answer on a router, and in this form, is not
-  confirmed.
+  that the paths without `show` answer was seen on a KN-1810 (2026-12-24: a
+  disable goes through only then, B64), the form of the entries was not looked
+  at.
 
 - **B52 - Clients reach shoes by DNS.** Source: `DeriveTunDNS`
   (`singbox/router/config_fakeip.go`). A client uses `172.18.0.2` as its DNS
@@ -566,7 +627,12 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B53 - Nodes, delay tests and selection.** Source: B23-B26. `nodes` lists the
   tunnels by id and the groups with their members and choice; `delay` tests a
-  tunnel or a group; `select` chooses a member of a selector. Not running: 409.
+  tunnel or a group; `select` chooses a member of a selector and publishes
+  `shoes.state` once the choice is written, so that other windows read it. Not
+  running: 409. `delayMs` of a tunnel is its latest test, `null` when that one
+  failed. shoes keeps a test under the name it was made by: `POST delay` with a
+  tunnel uses the tag, a group's own checks and `POST delay` with a group use
+  `via.<tag>` (B34), so the module takes the later of the two.
   The `via.<tag>` names and the controller secret do not leave the module.
 
 - **B54 - Version of the caller.** `MODULES.md` §4: a request without the
@@ -585,7 +651,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   | Outcome | Answer |
   |---|---|
   | status 1: `fircd` still runs, or not everything is removed | 409 `shoes.firc_not_released`; enable can be repeated |
-  | status 2: a `fircd` without the command | 409 `shoes.firc_outdated`, «Обновите FIRC» |
+  | status 2: a `fircd` without the command | 409 `shoes.firc_outdated`, `FIRC has no --release command: update FIRC` |
   | another status, a signal, a failed start of the command | 502 `shoes.firc_release_failed` |
 
   The command is never run after the right is taken, when the core holds the lock
@@ -621,8 +687,8 @@ tunnel interfaces that already exist, and never passes through the module itself
     copy, so for that moment a list takes twice its size, and renames it over
     the copy when it changed. So flash is written at every `update_interval`,
     changed or not.
-  - **Proposal:** while lists are kept, an `updateInterval` below 6 h is refused
-    with the model (B42). Four writes of each list a day is what is left; the
+  - While lists are kept, an `updateInterval` below 6 h is refused with the model
+    (B42). Four writes of each list a day is what is left; the
     default of shoes and of 2.x is 24 h. Without the cache any interval goes.
   - **What the module can guarantee about space.** shoes writes the copies, not
     the module. Before it starts or reconfigures shoes with a cache, the module
@@ -638,6 +704,9 @@ tunnel interfaces that already exist, and never passes through the module itself
     When shoes says that it could not save a list, `ruleCacheError` names it
     until the next start or reload; the list works from memory and the old copy
     stays.
+  - Codes of `ruleCacheError` (B49): `noSpace`, too little free space, so no list
+    is kept; `notSaved`, shoes could not save the list `list`. While there is no
+    space only that is said.
   - A list that leaves the model: shoes deletes nothing. The module removes its
     files from `shoes-rules` when shoes has settled on the model without it, at
     the next start at the latest. When the model keeps no lists there, `null` or
@@ -722,7 +791,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   by itself. The ranges last read keep their routes; with none read yet, what is
   recorded stays. The next reason to converge (B45), or the next start or reload
   of shoes, opens the stream again, and its first notice brings the module back
-  in step. Until then a list that shoes refreshed is routed as it was.
+  in step. Until then a list that shoes refreshed is routed as it was. Codes of
+  `ruleListsError` (B49): `notOpened`, the stream could not be opened; `lost`, it
+  ended or the ranges could not be read.
 
 - **B60 - Addresses of lists get routes.** Source: Q16,
   `fakeip_cidr_remote.go`, `fakeip_cidr_routes.go`. The ranges of a list used by
@@ -776,9 +847,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   written addresses or pools. Lists are taken whole, in the order of the rules
   and of the tags in a rule. One that does not fit gets no route, and a smaller
   one after it may still fit. A list that outgrows the limit on a refresh loses
-  all its routes. The state names it with the number of routes it needs, the
-  limit and that its addresses go direct unless the connection enters the TUN for
-  another reason; the journal warns. `listsOverLimit` gives the same without
+  all its routes. Its addresses go direct then unless the connection enters the
+  TUN for another reason. The state has `overLimit: true` and the number of
+  routes it needs (`routes`) in its entry of `ruleLists`, and the limit as a
+  number, `listRouteLimit`; the journal warns with the same in words. `listsOverLimit` gives the same without
   reading `ruleLists`: the tag of each such list and the number of routes it
   needs, empty when the limit leaves nothing out.
 
@@ -842,11 +914,24 @@ tunnel interfaces that already exist, and never passes through the module itself
   the rule in `rules`, the tag of the list they come from if any, their number
   and why: a default route, a private range, a DNS server, an overlap with an
   earlier direct rule, a direct rule before it that may take any address, or a
-  source or QUIC condition (B51). The ranges written in the rule are all named,
+  source or QUIC condition (B51). `code` says which: `defaultRoute`, `private`,
+  `dnsServer`, `directOverlap`, `afterDirect`, `source`, `quic`; `by` is the index
+  of the direct rule for `directOverlap` and `afterDirect`, else `null`; `reason`
+  is the same in English for the details. The ranges written in the rule are all named,
   of a list the first 10. A range that another rule's route covers is not
   listed. What a list over the limit loses is said by `ruleLists` (B62). The
   journal warns when an entry appears or changes. The state follows the routes:
   it is computed when they are.
+
+- **B66 - A change does not need its client.** Source: `MODULES.md` (a broken
+  connection does not interrupt an operation). `PUT model` and `POST select`,
+  once their body is read, run to the end when the client goes away: the file is
+  written, the resource is published, and shoes gets the new configuration.
+  `POST enable` and `POST disable` run in the manager, which does not look at the
+  client. A module that stops takes no new `PUT model` or `POST select`
+  (503 `unavailable`), stops shoes and waits for those that have begun, which
+  answer as ever; an enable that waits for `fircd --release` is not waited for
+  (B55).
 
 ## Start, stop, removal
 
@@ -892,10 +977,10 @@ Under `/api/m/shoes`:
 |---|---|---|
 | `GET state` | B49 | |
 | `POST enable`, `POST disable` | 204 (B44) | 409 `shoes.not_ready`, 409 `conflict` with `details.holder` or `details.lock`, 502 `shoes.teardown_failed`, the codes of B55 |
-| `GET model`, `PUT model` | the model / 204 (B42) | 400 `invalid_body`, 400 `shoes.invalid_model` |
-| `GET nodes` | B53 | 409 `shoes.not_running` |
-| `POST delay` `{"tunnel"\|"group", "url"?}` | `{"outcome","delayMs"?}` or `{"members":{…}}` | 409 `shoes.not_running`, 404 |
-| `POST select` `{"group","tunnel"}` | 204 | 409 `shoes.not_running`, 404, 400 `shoes.not_selectable` |
+| `GET model`, `PUT model` | the model / 204 (B42) | 400 `invalid_body`, 400 `shoes.invalid_model` with `details.field` or `details.stage` (B42) |
+| `GET nodes` | B53 | 409 `shoes.not_running`, 502 `shoes.engine_error` |
+| `POST delay` `{"tunnel"\|"group", "url"?}` | `{"outcome","delayMs"?}` or `{"members":{…}}` | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404 |
+| `POST select` `{"group","tunnel"}` | 204, `shoes.state` is published | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 400 `shoes.not_selectable`, 500 `shoes.choice_not_kept` (B34) |
 
 Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
 
@@ -903,7 +988,8 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
 
 - `tunnels.read` for tunnels and their kernel names; `ndms.read` to find the
   module's interface and its routes (`ip/route`, `ipv6/route`); `ndms.write` to create it, set it up and route to it.
-- RCI forms (none confirmed on a router): interface settings and ACL commands of
+- RCI forms (taken by a KN-1810 with 5.02.C.2, those of the IPv6 pool not
+  tried): interface settings and ACL commands of
   B50; `ip route` and `ipv6 route` of B51 with `auto` and `reject` (B63; 2.x
   notes that its stand with 5.01 took `ipv6 route ... auto reject`), removal
   with `no` and no `reject` (B64), tolerating
@@ -912,7 +998,7 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   known) and `file exists` (2.x `toleratesRouteRemoval`); nothing is tolerated
   of an addition.
 - Files outside the module's directories: none are written. `fircd` of another
-  package is run (B55).
+  package is run (B55), and whether its lock is held is read (B49).
 - Executor `shoes`: configuration and secret in a 0600 file, no TCP ports.
 
 ## Dropped
@@ -1134,8 +1220,10 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   packets enter the TUN and shoes sends them into the tunnel again, so it never
   connects; the endpoint of another tunnel in the range ends up inside this one.
   2.x was the same: host routes for kernel tunnels only (`SetupEndpointRoute`),
-  and `desiredTunCIDRs` leaves out private ranges, not endpoints. Not checked on
-  a router, nor how policy tables treat the router's own packets. Options:
+  and `desiredTunCIDRs` leaves out private ranges, not endpoints. Seen on a
+  KN-1810 (2026-12-24): a `nativewg` tunnel with its server inside a range is
+  dead, and the module says nothing of it. How policy tables treat the router's
+  own packets was not checked. Options:
   (a) accept, as 2.x; (b) the module routes such a range without the endpoint
   addresses that `GET /tunnels` gives, split into the prefixes around them, again
   on `tunnel.changed`, and says so in the state; (c) the module leaves the whole

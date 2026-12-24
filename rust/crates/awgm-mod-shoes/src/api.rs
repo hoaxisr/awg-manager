@@ -23,12 +23,14 @@ use axum::routing::{get, post};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::oneshot;
+use tokio::sync::{RwLock, oneshot};
 
-use crate::config::{GROUP_CHECK_URL, Secret, render};
-use crate::controller::{Client, ControllerError, Delay};
-use crate::data::{Data, GroupKindModel, Model};
+use crate::config::{GROUP_CHECK_URL, GROUP_PREFIX, Secret, render};
+use crate::controller::{Client, ControllerError, Delay, latency};
+use crate::data::{Data, GroupKindModel, LIST_ROUTE_LIMIT, Model};
 use crate::engine::{Engine, EngineInfo, Feature, missing_features};
+use crate::firc::{self, Firc};
+use crate::log;
 use crate::manager::{self, Msg, Shared, Snapshot, lock};
 use crate::process::{CheckError, ConfigFile, LaunchSpec};
 
@@ -47,6 +49,12 @@ pub struct St {
     pub data_dir: PathBuf,
     /// One validation at a time: they share a file.
     pub validating: Arc<tokio::sync::Mutex<()>>,
+    /// One choice at a time: shoes and the data file end with the same one.
+    pub selecting: Arc<tokio::sync::Mutex<()>>,
+    pub firc: Firc,
+    /// Read by every change that runs (B66). The stop asks to write: it waits for
+    /// them, and no other begins.
+    pub changes: Arc<RwLock<()>>,
 }
 
 pub fn router(st: St) -> Router {
@@ -136,6 +144,23 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         .map_err(|e| Fail::common(Code::Internal, e.to_string()))
 }
 
+/// B66: a change in a task of its own. A client that goes away drops only the
+/// wait for it. The commands of the manager need none: they run on its thread.
+async fn whole<T: Send + 'static>(
+    st: &St,
+    change: impl Future<Output = Result<T, Fail>> + Send + 'static,
+) -> Result<T, Fail> {
+    let running = Arc::clone(&st.changes)
+        .try_read_owned()
+        .map_err(|_| manager::gone())?;
+    tokio::spawn(async move {
+        let _running = running;
+        change.await
+    })
+    .await
+    .map_err(|e| Fail::common(Code::Internal, e.to_string()))?
+}
+
 async fn engine(st: &St) -> Result<Result<EngineInfo, String>, Fail> {
     let engine = Arc::clone(&st.engine);
     blocking(move || engine.detect().map_err(|e| e.to_string())).await
@@ -147,6 +172,9 @@ struct StateOut {
     engine: EngineOut,
     missing: Vec<&'static str>,
     right: RightOut,
+    /// The member of each selector, whether shoes runs or not.
+    choices: BTreeMap<String, TunnelId>,
+    list_route_limit: usize,
     #[serde(flatten)]
     snapshot: Snapshot,
 }
@@ -163,6 +191,8 @@ struct EngineOut {
 struct RightOut {
     held: bool,
     holder: Option<String>,
+    /// The service outside AWGM that has its lock: with the right shoes is not
+    /// started, without it an enable is refused.
     lock: Option<String>,
     error: Option<String>,
 }
@@ -202,6 +232,24 @@ async fn state(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
         },
     };
     let right = match st.core.exclusive().await {
+        // The core looks at the locks for a holder only.
+        Ok(state) if state.holder.is_none() => {
+            let firc = st.firc.clone();
+            let locked = blocking(move || firc.locked()).await?;
+            // Asked after the lock was read: it is the module's own command
+            // that holds it (B55). Its end is published.
+            if lock(&st.shared).releasing {
+                RightOut::default()
+            } else {
+                RightOut {
+                    lock: matches!(locked, Ok(true)).then(|| firc::TITLE.to_owned()),
+                    error: locked
+                        .err()
+                        .map(|e| format!("the lock of FIRC was not read: {e}")),
+                    ..RightOut::default()
+                }
+            }
+        }
         Ok(state) => {
             let holder = state.holder.map(|h| h.to_string());
             RightOut {
@@ -223,10 +271,13 @@ async fn state(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
         Err(e) => return Err(Fail::from_core(e)),
     };
     let snapshot = lock(&st.shared).snapshot.clone();
+    let data = st.store.get();
     Ok(Json(StateOut {
         engine,
         missing,
         right,
+        choices: data.model.choices(&data.choices),
+        list_route_limit: LIST_ROUTE_LIMIT,
         snapshot,
     }))
 }
@@ -258,7 +309,11 @@ async fn model_put(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<StatusCode, Fail> {
-    let model: Model = body(raw)?;
+    let model = body(raw)?;
+    whole(&st.clone(), set_model(st, model)).await
+}
+
+async fn set_model(st: St, model: Model) -> Result<StatusCode, Fail> {
     validate(&st, &model).await?;
     let set = move |data: &mut Data| {
         data.model = model;
@@ -267,7 +322,8 @@ async fn model_put(
     match st.store.update(set).await {
         Ok(Changed::Written) => {
             manager::publish_async(&st.core, manager::MODEL).await;
-            st.tx.send(Msg::Converge).map_err(|_| manager::gone())?;
+            // Without a manager the module is stopping: the next start converges.
+            let _ = st.tx.send(Msg::Converge);
         }
         Ok(Changed::Unchanged) => {}
         Err(UpdateError::Rejected(never)) => match never {},
@@ -277,18 +333,19 @@ async fn model_put(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn invalid(message: String, field: Option<String>) -> Fail {
+fn invalid(message: String, details: Option<serde_json::Value>) -> Fail {
     let mut fail = Fail::module(400, "shoes.invalid_model", message);
-    fail.1.details = field.map(|field| json!({ "field": field }));
+    fail.1.details = details;
     fail
 }
 
 async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
     let known = st.core.tunnels().await.map_err(Fail::from_core)?;
     let stored = st.store.get().model.tunnels();
-    for id in model.tunnels() {
-        if !stored.contains(&id) && !known.iter().any(|t| t.id == id) {
-            return Err(invalid(format!("there is no tunnel {id}"), None));
+    for (field, id) in model.named_tunnels() {
+        if !stored.contains(id) && !known.iter().any(|t| t.id == *id) {
+            let message = format!("{field}: there is no tunnel {id}");
+            return Err(invalid(message, Some(json!({ "field": field }))));
         }
     }
     let _turn = st.validating.lock().await;
@@ -301,7 +358,10 @@ async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
             &st.data_dir,
             &Secret::new("check"),
         )
-        .map_err(|e| invalid(e.to_string(), e.field))?;
+        .map_err(|e| {
+            let message = e.to_string();
+            invalid(message, e.field.map(|field| json!({ "field": field })))
+        })?;
     let Ok(engine @ EngineInfo::Ready { .. }) = engine(st).await? else {
         return Ok(());
     };
@@ -318,7 +378,10 @@ async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
     .await?;
     match checked {
         Ok(()) => Ok(()),
-        Err(e @ CheckError::Rejected { .. }) => Err(invalid(e.to_string(), None)),
+        // shoes names no place in the model.
+        Err(e @ CheckError::Rejected { .. }) => {
+            Err(invalid(e.to_string(), Some(json!({ "stage": "check" }))))
+        }
         Err(e) => Err(Fail::common(Code::Internal, e.to_string())),
     }
 }
@@ -336,8 +399,7 @@ fn engine_error(error: ControllerError) -> Fail {
 
 /// The id behind a name of the controller; the `via.` names stay inside.
 fn tunnel_of(name: &str) -> &str {
-    name.strip_prefix(crate::config::GROUP_PREFIX)
-        .unwrap_or(name)
+    name.strip_prefix(GROUP_PREFIX).unwrap_or(name)
 }
 
 #[derive(Serialize)]
@@ -373,10 +435,15 @@ async fn nodes(State(st): State<St>) -> Result<Json<NodesOut>, Fail> {
     let tunnels = model
         .tunnels()
         .into_iter()
-        .map(|id| TunnelNode {
-            name: known.iter().find(|t| t.id == id).map(|t| t.name.clone()),
-            delay_ms: nodes.get(&id.to_string()).and_then(|n| n.latency()),
-            id,
+        .map(|id| {
+            // The checks of the groups go to the `via.` name (B14), `POST delay`
+            // of a tunnel to its own.
+            let names = [id.to_string(), format!("{GROUP_PREFIX}{id}")];
+            TunnelNode {
+                name: known.iter().find(|t| t.id == id).map(|t| t.name.clone()),
+                delay_ms: latency(names.iter().filter_map(|name| nodes.get(name))),
+                id,
+            }
         })
         .collect();
     let groups = model
@@ -458,9 +525,14 @@ async fn select(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<StatusCode, Fail> {
-    let SelectIn { group, tunnel } = body(raw)?;
-    let model = st.store.get().model.clone();
-    let Some(found) = model.groups.iter().find(|g| g.tag == group) else {
+    let choice = body(raw)?;
+    whole(&st.clone(), choose(st, choice)).await
+}
+
+async fn choose(st: St, SelectIn { group, tunnel }: SelectIn) -> Result<StatusCode, Fail> {
+    let _turn = st.selecting.lock().await;
+    let data = st.store.get();
+    let Some(found) = data.model.groups.iter().find(|g| g.tag == group) else {
         return Err(Fail::common(Code::NotFound, "there is no such group"));
     };
     if found.kind != GroupKindModel::Selector {
@@ -474,20 +546,39 @@ async fn select(
         return Err(Fail::common(Code::NotFound, "the group has no such member"));
     }
     let client = client(&st)?;
-    let member = format!("{}{tunnel}", crate::config::GROUP_PREFIX);
-    let selector = group.clone();
-    blocking(move || client.select(&selector, &member))
-        .await?
-        .map_err(engine_error)?;
+    let put = async |member: &TunnelId| {
+        let (client, group) = (Arc::clone(&client), group.clone());
+        let member = format!("{GROUP_PREFIX}{member}");
+        blocking(move || client.select(&group, &member)).await
+    };
+    put(&tunnel).await?.map_err(engine_error)?;
     // What shoes keeps of it is gone with the next start of the module.
+    let (of, to) = (group.clone(), tunnel.clone());
     let kept = st.store.update(move |data| {
-        data.choices.insert(group, tunnel);
+        data.choices.insert(of, to);
         Ok::<(), std::convert::Infallible>(())
     });
-    match kept.await {
-        Ok(_) => Ok(StatusCode::NO_CONTENT),
+    let error = match kept.await {
+        Ok(_) => {
+            manager::publish_async(&st.core, manager::STATE).await;
+            return Ok(StatusCode::NO_CONTENT);
+        }
         Err(UpdateError::Rejected(never)) => match never {},
-        Err(UpdateError::Io(e)) => Err(Fail::common(Code::Internal, e.to_string())),
-        Err(UpdateError::Closed) => Err(manager::gone()),
-    }
+        Err(UpdateError::Io(e)) => e,
+        // The module stops, and shoes with it.
+        Err(UpdateError::Closed) => return Err(manager::gone()),
+    };
+    // The state gives the choice of the file, so shoes goes back to it.
+    let choices = data.model.choices(&data.choices);
+    let before = choices.get(&group).expect("the group has a member");
+    let Err(e) = put(before).await? else {
+        let message = format!("the choice was not written, {before} stays in use: {error}");
+        return Err(Fail::common(Code::Internal, message));
+    };
+    let message = format!(
+        "the choice was not written: {error}. shoes did not go back to {before}: {e}. {tunnel} is \
+         in use until routing is disabled and enabled again, or the module is restarted"
+    );
+    log::warn(&message);
+    Err(Fail::module(500, "shoes.choice_not_kept", message))
 }
