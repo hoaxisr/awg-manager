@@ -516,7 +516,7 @@ func TestSetASCParams_MismatchNoRetry(t *testing.T) {
 		"h1":"100000001","h2":"1200000002","h3":"2400000003","h4":"3600000004"
 	}`)
 	err = svc.SetASCParams(context.Background(), server.InterfaceName, raw)
-	if err == nil || errors.Is(err, ErrASCUnverified) || !strings.Contains(err.Error(), "not applied") {
+	if err == nil || errors.Is(err, ErrASCUnverified) || !strings.Contains(err.Error(), ErrASCNotApplied.Error()) {
 		t.Fatalf("несовпадение сверки — «не применено», got %v", err)
 	}
 	if reads != 2 {
@@ -626,5 +626,20 @@ func TestSetASCParams_WriteFailureIsNotApplied(t *testing.T) {
 	}
 	if err := svc.SetASCParams(context.Background(), server.InterfaceName, json.RawMessage(`{}`)); err == nil || errors.Is(err, ErrASCNotApplied) {
 		t.Fatalf("отказ валидации помечен как запись: %v", err)
+	}
+}
+
+// Текст отказа уходит на экран: у каждого поля своя причина.
+func TestValidateASCParams_ReasonPerField(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{}`:         "неверные параметры обфускации: набор пуст",
+		`{"i1":[1]}`: "параметр обфускации i1 должен быть строкой",
+		`{"jc":"x","jmin":64,"jmax":64,"s1":0,"h1":"1","h2":"2","h3":" ","s3":"x"}`: "неверные параметры обфускации: " +
+			"jc должен быть числом; s1 должен быть больше нуля; s2 не задан; jmax должен быть больше jmin; " +
+			"h3 не задан; h4 не задан; s3 должен быть числом; s4 не задан",
+	} {
+		if err := ValidateASCParams(json.RawMessage(raw)); err == nil || err.Error() != want {
+			t.Errorf("%s:\n got %v\nwant %s", raw, err, want)
+		}
 	}
 }

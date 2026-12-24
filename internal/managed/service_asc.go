@@ -43,7 +43,7 @@ func (s *Service) SetASCParams(ctx context.Context, id string, params json.RawMe
 	if err != nil {
 		// ErrASCUnverified отдаём как есть: handler публикует изменение (R44).
 		if !s.ascUnverified("set-asc", server.InterfaceName, err) {
-			s.appLog.Warn("set-asc", server.InterfaceName, "Failed to set ASC params: "+err.Error())
+			s.appLog.Warn("set-asc", server.InterfaceName, "параметры обфускации не применены: "+err.Error())
 		}
 		if errors.Is(err, ErrASCNotApplied) || errors.Is(err, ErrASCUnverified) {
 			s.resyncASC(ctx, *server)
@@ -51,7 +51,7 @@ func (s *Service) SetASCParams(ctx context.Context, id string, params json.RawMe
 		return err
 	}
 	if err := s.storeASC(id, applied); err != nil {
-		return fmt.Errorf("save to storage: %w", err)
+		return fmt.Errorf("параметры обфускации не сохранены: %w", err)
 	}
 
 	s.appLog.Full("set-asc", server.InterfaceName, "ASC params updated")
