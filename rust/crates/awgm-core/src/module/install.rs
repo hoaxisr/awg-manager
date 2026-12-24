@@ -633,11 +633,12 @@ async fn update_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<ModuleName>, stop: 
 }
 
 /// Набор (П3, П5): каждому шагу — одна попытка, отказ держит только тех, кому модуль нужен. Отказы — только
-/// этого набора: принятие стёрло прежние. Ядро останавливается — следующий шаг не начинается, а
-/// прерванный — не отказ.
-async fn apply_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<Todo>, stop: &mut watch::Receiver<()>) {
+/// этого набора: принятие стёрло прежние. `own` закрыт (набор прервали или ядро останавливается) — следующий
+/// шаг не начинается, а прерванное скачивание — не отказ. `core` закрывает только остановка ядра: удаление
+/// отмена не прерывает, и его отказ после неё — отказ (П6).
+async fn apply_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<Todo>, own: &mut watch::Receiver<()>, core: &watch::Receiver<()>) {
     for (i, (name, gone)) in todo.into_iter().enumerate() {
-        if stop.has_changed().is_err() {
+        if own.has_changed().is_err() {
             return;
         }
         let set = |s: StepState| lock(view).steps[i].state = s;
@@ -649,9 +650,9 @@ async fn apply_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<Todo>, stop: &mut wa
         lock(view).begin(&name, kind(gone));
         set(StepState::Running);
         ctx.bus.publish(changed(kind(gone)));
-        let (what, res) = match gone {
-            Some(settings) => ("удаление", uninstall_step(ctx, view, &name, settings).await),
-            None => ("установка", install(ctx, view, &name, stop).await),
+        let (what, res, stop) = match gone {
+            Some(settings) => ("удаление", uninstall_step(ctx, view, &name, settings).await, core),
+            None => ("установка", install(ctx, view, &name, own).await, &*own),
         };
         match res {
             Ok(()) => set(StepState::Done),
@@ -847,8 +848,8 @@ enum Op {
     /// `name` — обновление установленного по его ссылке (Q15).
     Probe { url: String, name: Option<ModuleName>, stop: watch::Receiver<()> },
     Confirm(Pending),
-    /// Набор: удаления, затем установки (П3).
-    Apply(Vec<Todo>),
+    /// Набор: удаления, затем установки (П3); `stop` закрыт — его прервали или ядро останавливается.
+    Apply { todo: Vec<Todo>, stop: watch::Receiver<()> },
     /// Стереть файлы неподтверждённого: в `View` его уже нет. Через очередь, чтобы не задеть файлы
     /// следующего `probe`; операцией не считается. Ответ — когда файлов нет.
     Cancel(oneshot::Sender<()>),
@@ -880,6 +881,8 @@ struct Hand {
     _stop: watch::Sender<()>,
     /// То же для последнего `probe`: его снимает и `cancel`.
     probe: Option<watch::Sender<()>>,
+    /// То же для последнего набора: брошен (`abort`) — скачивание снято, следующие шаги не начинаются.
+    apply: Option<watch::Sender<()>>,
     task: JoinHandle<()>,
 }
 
@@ -902,7 +905,7 @@ fn launch(ctx: Ctx, wan_ups: watch::Receiver<u64>) -> Installer {
     let (modules, bus, catalog) = (ctx.modules.clone(), ctx.bus.clone(), ctx.cfg.catalog.clone());
     let (root, space) = (ctx.cfg.modules.clone(), ctx.cfg.space);
     let task = tokio::spawn(run(ctx, view.clone(), rx, stop, wanted, wan_ups));
-    Installer(Arc::new(Inner { modules, bus, catalog, root, space, want, view, hand: Mutex::new(Some(Hand { tx, _stop, probe: None, task })) }))
+    Installer(Arc::new(Inner { modules, bus, catalog, root, space, want, view, hand: Mutex::new(Some(Hand { tx, _stop, probe: None, apply: None, task })) }))
 }
 
 /// Очередь закрыта (`shutdown`) — задача кончается после начатой операции. `want` и `wan_ups` —
@@ -939,7 +942,7 @@ async fn run(
                     fail(&view, "удаление", name, e);
                 }
             }
-            Op::Apply(todo) => apply_all(&ctx, &view, todo, &mut stop).await,
+            Op::Apply { todo, stop: mut own } => apply_all(&ctx, &view, todo, &mut own, &stop).await,
             Op::Probe { url, name, mut stop } => {
                 ctx.bus.publish(changed("probe"));
                 match probe(&ctx, url, name.as_ref(), &mut stop).await {
@@ -992,6 +995,7 @@ async fn run(
             let mut v = lock(&view);
             v.operation = None;
             v.steps.clear();
+            v.cancellable = false;
         }
         ctx.bus.publish(changed("finished"));
     }
@@ -1136,7 +1140,7 @@ impl Installer {
         let todo = self.todo(install, uninstall)?;
         let (space, root, c) = (x.space, x.root.clone(), x.catalog.clone());
         let short = spawn_blocking(move || short(space, &root, &c, &todo)).await;
-        self.begin(|v, _| {
+        self.begin(|v, h| {
             // Пока читался диск, другая операция могла начаться и кончиться: набор — по нынешнему реестру.
             let todo = self.todo(install, uninstall)?;
             // Есть неподтверждённое — первая же установка, которой не хватит места, удалит его (В2).
@@ -1148,9 +1152,28 @@ impl Installer {
             v.errors.clear();
             v.steps = todo.iter().map(|(n, gone)| Step { name: n.clone(), kind: kind(*gone), state: StepState::Pending }).collect();
             v.operation = todo.first().map(|(n, gone)| (Some(n.clone()), kind(*gone)));
-            Ok(Op::Apply(todo))
+            v.cancellable = true;
+            let (tx, stop) = watch::channel(());
+            h.apply = Some(tx);
+            Ok(Op::Apply { todo, stop })
         })?;
         x.bus.publish(changed("apply"));
+        Ok(())
+    }
+
+    /// Прервать набор (П6): скачивание снято, неначатые шаги не начинаются, сделанное остаётся; удаление и
+    /// замена файлов доходят до конца. Возврат сразу; о конце операции — `finished`.
+    pub fn abort(&self) -> Result<(), Refused> {
+        let mut hand = lock(&self.0.hand);
+        let Some(h) = &mut *hand else { return Err(Refused::Closed) };
+        let v = lock(&self.0.view);
+        if v.operation.is_none() {
+            return Err(Refused::NotFound);
+        }
+        if !v.cancellable {
+            return Err(Refused::Conflict("эту операцию прервать нельзя"));
+        }
+        h.apply = None;
         Ok(())
     }
 
@@ -2088,7 +2111,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
     #[tokio::test(start_paused = true)]
     async fn halt_waits_installer_and_modules_in_one_window() {
         let inst = Installer::idle(disk::empty_catalog());
-        *lock(&inst.0.hand) = Some(Hand { tx: mpsc::unbounded_channel().0, _stop: watch::channel(()).0, probe: None, task: tokio::spawn(std::future::pending()) });
+        *lock(&inst.0.hand) = Some(Hand { tx: mpsc::unbounded_channel().0, _stop: watch::channel(()).0, probe: None, apply: None, task: tokio::spawn(std::future::pending()) });
         crate::log::take_lines();
         let t0 = Instant::now();
         let r = crate::halt(&Bus::new("x".into()), (server(), "HTTP"), inst, Modules::stuck(), server(), Path::new("/nonexistent/core.sock")).await;
@@ -3567,7 +3590,7 @@ while :; do sleep 1000 & wait; done"#;
         x.line("at").await;
         assert_eq!(x.steps().await, ["cc/uninstall/done", "aa/install/running", "bb/install/pending"]);
         let op = x.catalog().await["operation"].clone();
-        assert_eq!((&op["name"], &op["kind"], &op["steps"][1]), (&json!("aa"), &json!("install"), &json!({"name": "aa", "kind": "install", "state": "running"})));
+        assert_eq!((&op["name"], &op["kind"], &op["cancellable"], &op["steps"][1]), (&json!("aa"), &json!("install"), &json!(true), &json!({"name": "aa", "kind": "install", "state": "running"})));
         x.gate();
         x.finished().await;
         assert_eq!((&x.catalog().await["operation"], x.inst.view().steps.len()), (&Value::Null, 0));
@@ -3589,7 +3612,7 @@ while :; do sleep 1000 & wait; done"#;
     #[tokio::test]
     async fn apply_cut_by_core_stop_is_not_failure() {
         let mut x = set(|_| Vec::new()).await;
-        x.fetch("mkdir \"$dir\"; echo $$ > \"$D/at\"; exec sleep 1000");
+        x.fetch(STUCK);
         assert_eq!(x.apply(&["aa", "dd"], &[]).await.0, 202);
         let pid = x.line("at").await.parse().unwrap();
         x.inst.clone().shutdown().await;
@@ -3608,6 +3631,123 @@ while :; do sleep 1000 & wait; done"#;
         drop(flight);
         i.await;
         assert_eq!((x.has("mods/cc"), x.begun(), x.reqs().len(), x.inst.view().errors.len()), (false, 0, 0, 0));
+        x.m.shutdown().await;
+    }
+
+    /// Помощник, который не кончит сам; его pid — в `at`.
+    const STUCK: &str = "mkdir \"$dir\"; echo $$ > \"$D/at\"; exec sleep 1000";
+
+    // П6. Мутации: `abort` бросает общий приёмник, а не свой → следующая установка сразу прервана; скачивание
+    // слушает только остановку ядра → висит; отмена — отказ → `errors`; без проверки перед шагом → начат `bb`
+    // — красный.
+    #[tokio::test]
+    async fn abort_kills_download_and_drops_rest() {
+        let mut x = set(|d| vec![logged(d, "cc", &[])]).await;
+        x.fetch(STUCK);
+        assert_eq!(x.apply(&["bb"], &[("cc", "keep")]).await.0, 202);
+        let pid = x.line("at").await.parse().unwrap();
+        assert_eq!(x.steps().await, ["cc/uninstall/done", "aa/install/running", "bb/install/pending"]);
+        for _ in 0..2 {
+            // Второе нажатие, пока операция не кончилась, — тоже успех.
+            assert_eq!(x.call("DELETE", "/api/modules/operation", "").await, (204, Value::Null));
+        }
+        x.finished().await;
+        assert_eq!((alive(pid), x.ls("mods/aa"), x.has("mods/bb"), x.has("mods/cc")), (false, vec![], false, false));
+        assert_eq!((x.reqs().len(), x.inst.view().errors.len(), x.errors()), (1, 0, Vec::new()));
+        assert_eq!((x.m.state("aa"), &x.catalog().await["operation"]), (None, &Value::Null));
+        // Отменён этот набор, а не установщик.
+        x.fetch(GOT);
+        x.applied(&["bb"], &[]).await;
+        x.fresh("aa");
+        x.fresh("bb");
+        x.fin().await;
+    }
+
+    // П6: хук и замену файлов отмена не прерывает. Мутация: без проверки перед следующим шагом → установка
+    // начата, красный.
+    #[tokio::test]
+    async fn abort_during_removal_finishes_it_then_stops() {
+        let mut x = set(|d| vec![Found::Ok(put(d, "cc", &with_hook("exit 0", "echo hook > \"$D/at\"; read x < \"$D/gate\""), |_| {}))]).await;
+        assert_eq!(x.apply(&["aa"], &[("cc", "keep")]).await.0, 202);
+        assert_eq!(x.line("at").await, "hook");
+        assert_eq!(x.inst.abort(), Ok(()));
+        assert!(x.has("mods/cc/current"));
+        x.gate();
+        x.finished().await;
+        assert_eq!((x.has("mods/cc"), x.has("mods/aa"), x.begun(), x.inst.view().errors.len()), (false, false, 0, 0));
+        x.fin().await;
+    }
+
+    // П6: удаление после отмены отказало само — это отказ, а не отмена. Мутация: удаление судить по приёмнику
+    // набора → `errors` пуст, красный.
+    #[tokio::test]
+    async fn abort_during_removal_keeps_its_failure() {
+        let mut x = set(|d| vec![Found::Ok(put(d, "cc", &with_hook("exit 0", "echo hook > \"$D/at\"; read x < \"$D/gate\""), |_| {}))]).await;
+        assert_eq!(x.apply(&["aa"], &[("cc", "keep")]).await.0, 202);
+        assert_eq!(x.line("at").await, "hook");
+        x.inst.abort().unwrap();
+        // Хук прервала остановка модулей: `Unavailable`, как у недоступной NDMS.
+        x.m.clone().shutdown().await;
+        x.finished().await;
+        assert_eq!((x.code("cc"), x.has("mods/cc/current"), x.reqs().len()), (Some(Code::Unavailable), true, 0));
+        x.fin().await;
+    }
+
+    // Мутация: нет операции — успех → 204, красный.
+    #[tokio::test]
+    async fn abort_without_operation_404() {
+        let mut x = set(|_| Vec::new()).await;
+        for _ in 0..2 {
+            let (s, v) = x.call("DELETE", "/api/modules/operation", "").await;
+            assert_eq!((s, &v["code"]), (404, &json!("not_found")), "{v}");
+            // И после набора, который кончился.
+            x.applied(&["dd"], &[]).await;
+            assert_eq!(x.uninstall("dd", Settings::Keep, true).await, None);
+        }
+        x.fin().await;
+    }
+
+    // Мутация: вид операции не смотреть → 204, красный.
+    #[tokio::test]
+    async fn abort_single_install_409() {
+        let mut x = set(|_| Vec::new()).await;
+        // Прежний набор приёмник оставил.
+        x.applied(&["dd"], &[]).await;
+        x.fetch(&traced("aa", "-"));
+        x.inst.install("aa").await.unwrap();
+        x.line("at").await;
+        let (s, v) = x.call("DELETE", "/api/modules/operation", "").await;
+        assert_eq!((s, &v["code"], &v["message"]), (409, &json!("conflict"), &json!("эту операцию прервать нельзя")));
+        x.gate();
+        assert_eq!(x.done("aa").await, None);
+        x.fresh("aa");
+        x.fin().await;
+    }
+
+    // Мутации: `cancellable` у любой операции; остаётся после набора → красный.
+    #[tokio::test]
+    async fn catalog_cancellable_only_for_apply() {
+        let mut x = set(|_| Vec::new()).await;
+        x.fetch(&traced("aa", "-"));
+        for set in [true, false] {
+            if set { assert_eq!(x.apply(&["aa"], &[]).await.0, 202) } else { x.inst.install("aa").await.unwrap() }
+            x.line("at").await;
+            assert_eq!(x.catalog().await["operation"]["cancellable"], set);
+            x.gate();
+            x.finished().await;
+        }
+        x.fin().await;
+    }
+
+    // Остановка ядра снимает и скачивание набора. Мутация: приёмник набора переживает `Hand` → висит.
+    #[tokio::test]
+    async fn shutdown_drops_apply_stop() {
+        let x = set(|_| Vec::new()).await;
+        x.fetch(STUCK);
+        assert_eq!(x.apply(&["aa"], &[]).await.0, 202);
+        let pid = x.line("at").await.parse().unwrap();
+        x.inst.clone().shutdown().await;
+        assert_eq!((alive(pid), x.inst.view().errors.len(), x.inst.abort()), (false, 0, Err(Refused::Closed)));
         x.m.shutdown().await;
     }
 

@@ -96,6 +96,7 @@ pub fn router(app: App) -> Router {
         .route("/api/modules/probe", post(module_probe))
         .route("/api/modules/confirm", post(module_confirm))
         .route("/api/modules/pending", del(module_cancel))
+        .route("/api/modules/operation", del(modules_abort))
         .route("/api/modules/{name}/install", post(module_install))
         .route("/api/modules/{name}/uninstall", post(module_uninstall))
         .route("/api/modules/{name}/start", post(module_start))
@@ -602,6 +603,15 @@ async fn modules_apply(State(a): State<App>, Raw(b): Raw) -> Result<StatusCode, 
         e => refused("", e),
     })?;
     Ok(StatusCode::ACCEPTED)
+}
+
+/// Прервать набор (П6).
+async fn modules_abort(State(a): State<App>) -> Result<StatusCode, ApiError> {
+    a.installer.abort().map_err(|e| match e {
+        Refused::NotFound => ApiError::new(Code::NotFound, "операции над модулями сейчас нет"),
+        e => refused("", e),
+    })?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn module_install(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
