@@ -97,7 +97,6 @@ function mount(over: Record<string, unknown> = {}) {
 		lanSegmentOptions: [{ value: 'Home', label: 'Home' }],
 		wanIP: '203.0.113.7',
 		wanFailed: false,
-		keenDns: '',
 		routerIP: '192.168.1.1',
 		existingListenPorts: [51820],
 		supportsAwg31: false,
@@ -302,11 +301,22 @@ describe('WgServerEditor: managed', () => {
 	});
 
 	it('без адреса в поле — имя KeenDNS при прямом доступе, иначе WAN IP', async () => {
-		const { rerender } = mount();
+		const keen = (keenDnsDirect: boolean) => snapshot({ managed: [managed({ keenDnsDomain: 'me.keenetic.pro', keenDnsDirect })] });
+		setStore(keen(false));
+		mount();
 		const field = () => screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint());
 		expect(field().placeholder).toBe('203.0.113.7');
-		await rerender({ keenDns: 'me.keenetic.pro' });
-		expect(field().placeholder).toBe('me.keenetic.pro');
+		setStore(keen(true));
+		await waitFor(() => expect(field().placeholder).toBe('me.keenetic.pro'));
+	});
+
+	// Мутация: у нового сервера не спрашивать имя у соседних.
+	it('новый сервер, поле адреса очистили — имя KeenDNS, оно одно на роутер', async () => {
+		setStore(snapshot({ servers: [system({ keenDnsDomain: 'me.keenetic.pro', keenDnsDirect: true })] }));
+		mount({ serverId: null });
+		const field = screen.getByLabelText<HTMLInputElement>(m.servers_wg_row_endpoint());
+		await fireEvent.input(field, { target: { value: '' } });
+		expect(field.placeholder).toBe('me.keenetic.pro');
 	});
 
 	it.each([

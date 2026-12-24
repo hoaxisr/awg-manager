@@ -763,6 +763,8 @@ const api_ManagedServerDTO: v.GenericSchema = v.looseObject({
 	endpoint: v.optional(v.nullable(v.string())),
 	foreignAcls: v.optional(v.nullable(v.array(v.string()))),
 	interfaceName: v.optional(v.nullable(v.string())),
+	keenDnsDirect: v.optional(v.nullable(v.boolean())),
+	keenDnsDomain: v.optional(v.nullable(v.string())),
 	lanSegments: v.optional(v.nullable(v.array(v.string()))),
 	listenPort: v.optional(v.nullable(v.number())),
 	mask: v.optional(v.nullable(v.string())),

@@ -88,6 +88,9 @@ export interface ManagedServer {
 	mask: string;
 	listenPort: number;
 	endpoint?: string;
+	keenDnsDomain?: string;
+	/** Имя KeenDNS ведёт на сам роутер: только тогда оно попадает в .conf. */
+	keenDnsDirect?: boolean;
 	dns?: string;
 	mtu?: number;
 	natEnabled?: boolean;

@@ -10,6 +10,11 @@ export function isValidEndpointHost(val: string): boolean {
 	return false;
 }
 
+/** Имя KeenDNS, если его берёт генератор .conf (прямой доступ); иначе пусто. */
+export function directKeenDns(server: { keenDnsDomain?: string; keenDnsDirect?: boolean } | null | undefined): string {
+	return server?.keenDnsDirect ? (server.keenDnsDomain ?? '') : '';
+}
+
 /** Mirrors backend managed.ClientEndpointHost + WAN fallback for UI preview. */
 export function resolveClientEndpointHost(
 	storedEndpoint: string,

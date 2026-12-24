@@ -21,6 +21,7 @@
 		emptyEndpointDescription,
 		emptyEndpointPlaceholder,
 		isValidEndpointHost,
+		directKeenDns,
 		resolveClientEndpointHost,
 	} from '$lib/utils/endpoint';
 	import { formatSubnetPlaceholder, type NatMode } from '$lib/utils/network';
@@ -54,8 +55,6 @@
 		wanIP: string;
 		/** Запрос WAN IP страницы не удался. */
 		wanFailed: boolean;
-		/** Имя KeenDNS при прямом доступе: сервер без своего адреса отдаёт клиентам его. */
-		keenDns: string;
 		/** LAN-адрес роутера — в пояснении к режимам NAT. */
 		routerIP: string;
 		/** Порты всех серверов — для подсказки свободного при создании. */
@@ -75,7 +74,6 @@
 		lanSegmentOptions,
 		wanIP,
 		wanFailed,
-		keenDns,
 		routerIP,
 		existingListenPorts,
 		supportsAwg31,
@@ -103,6 +101,11 @@
 	);
 	const systemLive = $derived(
 		kind === 'system' && id ? ($servers.data?.servers.find((s) => s.id === id) ?? null) : null,
+	);
+	// Сервер без своего адреса отдаёт клиентам имя KeenDNS. Оно одно на роутер, поэтому
+	// новому серверу подходит имя из записи любого другого.
+	const keenDns = $derived(
+		directKeenDns(managedLive ?? systemLive ?? $servers.data?.managed[0] ?? $servers.data?.servers[0]),
 	);
 	const liveDraft = $derived(
 		managedLive

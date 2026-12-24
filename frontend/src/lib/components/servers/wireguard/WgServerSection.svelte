@@ -16,7 +16,7 @@
 	import { notifyActionFailure, notifyDeleteFailure, notifyToggleFailure } from '$lib/utils/failure';
 	import { servers } from '$lib/stores/servers';
 	import { Badge, ConfirmModal, Toggle } from '$lib/components/ui';
-	import { bracketIPv6Host, resolveClientEndpointHost } from '$lib/utils/endpoint';
+	import { bracketIPv6Host, directKeenDns, resolveClientEndpointHost } from '$lib/utils/endpoint';
 	import { patchManagedServerEnabledInSnapshot, patchSystemServerEnabledInSnapshot, systemServerIsUp } from '$lib/utils/systemServerState';
 	import ConfGeneratorModal from '../ConfGeneratorModal.svelte';
 	import PeerConfModal from '../PeerConfModal.svelte';
@@ -31,8 +31,6 @@
 		wanIP: string;
 		/** Запрос WAN IP не удался. */
 		wanFailed: boolean;
-		/** Имя KeenDNS при прямом доступе: сервер без своего адреса отдаёт клиентам его. */
-		keenDns: string;
 		/** Сегменты LAN: имя → подпись. */
 		lanSegmentOptions: { value: string; label: string }[];
 		routerIP: string;
@@ -68,7 +66,7 @@
 	);
 
 	const clientHost = $derived(
-		bracketIPv6Host(resolveClientEndpointHost(props.server.endpoint ?? '', props.keenDns, props.wanIP)),
+		bracketIPv6Host(resolveClientEndpointHost(props.server.endpoint ?? '', directKeenDns(props.server), props.wanIP)),
 	);
 
 	// Окно обфускации записало параметры — сводку строк перечитать.
@@ -199,9 +197,9 @@
 	</h2>
 
 	{#if managed}
-		<WgServerRows kind="managed" server={managed} {clientHost} keenDns={props.keenDns} wanFailed={props.wanFailed} lanSegmentOptions={props.lanSegmentOptions} {ascRev} />
+		<WgServerRows kind="managed" server={managed} {clientHost} wanFailed={props.wanFailed} lanSegmentOptions={props.lanSegmentOptions} {ascRev} />
 	{:else if system}
-		<WgServerRows kind="system" server={system} {clientHost} keenDns={props.keenDns} wanFailed={props.wanFailed} lanSegmentOptions={props.lanSegmentOptions} {ascRev} />
+		<WgServerRows kind="system" server={system} {clientHost} wanFailed={props.wanFailed} lanSegmentOptions={props.lanSegmentOptions} {ascRev} />
 	{/if}
 
 	<div class="kv-links">

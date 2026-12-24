@@ -32,12 +32,6 @@
 			.getWANIP()
 			.then((ip) => (wanIP = ip))
 			.catch(() => (wanFailed = true));
-		// Имя KeenDNS попадает в .conf только при прямом доступе. Не прочитали —
-		// показываем WAN IP: сам .conf собирает бэкенд, он спросит роутер заново.
-		void api
-			.getWizardKeenDNS('xray')
-			.then((d) => (keenDns = d.mode === 'direct' ? d.domain : ''))
-			.catch(() => {});
 		return () => {
 			unsubServers();
 			unsubIngress();
@@ -57,7 +51,6 @@
 
 	let wanIP = $state('');
 	let wanFailed = $state(false);
-	let keenDns = $state('');
 	// Открытое окно сервера; id null — создание.
 	let editing = $state<{ kind: 'managed' | 'system'; id: string | null } | null>(null);
 
@@ -132,7 +125,6 @@
 				stats={managedStatsMap[server.interfaceName] ?? null}
 				{wanIP}
 				{wanFailed}
-				{keenDns}
 				{routerIP}
 				lanSegmentOptions={data.lanSegments}
 				onconfigure={() => (editing = { kind: 'managed', id: server.interfaceName })}
@@ -144,7 +136,6 @@
 				{server}
 				{wanIP}
 				{wanFailed}
-				{keenDns}
 				{routerIP}
 				lanSegmentOptions={data.lanSegments}
 				onconfigure={() => (editing = { kind: 'system', id: server.id })}
@@ -163,7 +154,6 @@
 			lanSegmentOptions={data.lanSegments}
 			{wanIP}
 			{wanFailed}
-			{keenDns}
 			{routerIP}
 			existingListenPorts={occupiedListenPorts}
 			supportsAwg31={!!$systemInfo.data?.supportsWireguardASC3}

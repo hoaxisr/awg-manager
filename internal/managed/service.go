@@ -62,6 +62,8 @@ type ManagedServerService interface {
 
 	// Config generation
 	GenerateConf(ctx context.Context, id, pubkey, endpointHost string) (string, error)
+	// KeenDNSName — имя KeenDNS и годится ли оно в .conf (прямой доступ).
+	KeenDNSName(ctx context.Context) (name string, direct bool)
 
 	// Runtime stats
 	GetStats(ctx context.Context, id string) (*ManagedServerStats, error)

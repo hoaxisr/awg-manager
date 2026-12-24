@@ -1,13 +1,17 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/hoaxisr/awg-manager/internal/managed"
+	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
@@ -54,6 +58,57 @@ func TestManagedList_NoForeignACLs_OmitsField(t *testing.T) {
 	h.List(rr, httptest.NewRequest(http.MethodGet, "/api/managed-servers", nil))
 	if strings.Contains(rr.Body.String(), "foreignAcls") {
 		t.Fatalf("foreignAcls не должен появляться без чужих ACL: %s", rr.Body.String())
+	}
+}
+
+// Панель собирает .conf и сама (ConfGeneratorModal), поэтому имя KeenDNS в ответе
+// обязано совпадать с адресом, который ставит генератор, а в облачном режиме — не
+// годиться в .conf там же, где его не берёт генератор.
+// Мутации: читать имя мимо KeenDNSName; не заполнять признак прямого доступа.
+func TestManagedList_KeenDNSMatchesConf(t *testing.T) {
+	for access, direct := range map[string]bool{"direct": true, "cloud": false} {
+		t.Run(access, func(t *testing.T) {
+			fg := query.NewFakeGetter()
+			fg.SetJSON("/show/interface/", `{"Wireguard1":{"id":"Wireguard1","type":"Wireguard","wireguard":{"public-key":"SRV","peer":[]}}}`)
+			fg.SetRC("Wireguard1", `{"wireguard":{"asc":{"jc":"0"}}}`)
+			fg.SetRaw("/show/ndns", []byte(`{"booked":"router","domain":"keenetic.link","access":"`+access+`"}`))
+			queries := query.NewQueries(query.Deps{Getter: fg, Logger: query.NopLogger()})
+			store := storage.NewSettingsStore(t.TempDir())
+			if _, err := store.Load(); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.AddManagedServer(storage.ManagedServer{InterfaceName: "Wireguard1", Address: "10.0.0.1",
+				Mask: "255.255.255.0", ListenPort: 51820, Policy: "none",
+				Peers: []storage.ManagedPeer{{PublicKey: "PUB", PrivateKey: "PRIV", TunnelIP: "10.0.0.2/32", DNS: "10.0.0.1", Enabled: true}}}); err != nil {
+				t.Fatal(err)
+			}
+			svc := managed.New(&natPoster{}, nil, queries, nil, store, slog.New(slog.DiscardHandler), nil)
+			h := NewManagedServerHandler(svc, nil)
+
+			for name, rr := range map[string]*httptest.ResponseRecorder{
+				"список": perform(h.List, http.MethodGet, "/api/managed-servers", ""),
+				"один":   perform(h.Subtree, http.MethodGet, "/api/managed-servers/Wireguard1", ""),
+			} {
+				body := rr.Body.String()
+				if !strings.Contains(body, `"keenDnsDomain":"router.keenetic.link"`) || strings.Contains(body, `"keenDnsDirect":true`) != direct {
+					t.Errorf("%s: %s", name, body)
+				}
+			}
+			if !direct {
+				// Дальше генератор спросил бы внешний IP — сети в тесте нет.
+				if host := managed.ClientEndpointHost(context.Background(), queries, ""); host != "" {
+					t.Errorf("облачное имя ушло в .conf: %q", host)
+				}
+				return
+			}
+			conf, err := svc.GenerateConf(context.Background(), "Wireguard1", "PUB", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(conf, "Endpoint = router.keenetic.link:51820\n") {
+				t.Errorf("Endpoint в .conf не имя KeenDNS:\n%s", conf)
+			}
+		})
 	}
 }
 

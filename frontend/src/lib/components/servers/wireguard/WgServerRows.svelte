@@ -6,14 +6,12 @@
 	import { api } from '$lib/api/client';
 	import { VersionBadge } from '$lib/components/ui';
 	import { classifyAwgVersionFromAsc } from '$lib/utils/classifyAwgVersion';
-	import { formatHostPort } from '$lib/utils/endpoint';
+	import { directKeenDns, formatHostPort } from '$lib/utils/endpoint';
 	import { maskToPrefix, resolveNatMode } from '$lib/utils/network';
 
 	interface Common {
 		/** Хост для клиентов (endpoint, KeenDNS или WAN IP); пусто — неизвестен. */
 		clientHost: string;
-		/** Имя KeenDNS при прямом доступе — ссылкой. */
-		keenDns: string;
 		/** Запрос WAN IP не удался. */
 		wanFailed: boolean;
 		/** Сегменты LAN: имя → подпись. */
@@ -30,7 +28,7 @@
 	const address = $derived(props.server.address);
 	const port = $derived(props.server.listenPort);
 	const clientHost = $derived(props.clientHost);
-	const keenDns = $derived(props.keenDns);
+	const keenDns = $derived(directKeenDns(props.server));
 
 	const egress = $derived.by(() => {
 		if (system) {

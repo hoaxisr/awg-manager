@@ -60,13 +60,30 @@ func ClientEndpointHost(ctx context.Context, queries *query.Queries, stored stri
 	if host := strings.TrimSpace(stored); host != "" {
 		return host
 	}
-	if queries == nil || queries.KeenDNS == nil {
-		return ""
-	}
-	if info, err := queries.KeenDNS.Get(ctx); err == nil && info.DirectAccess() {
-		return strings.TrimSpace(info.Domain)
+	if name, direct := KeenDNSName(ctx, queries); direct {
+		return name
 	}
 	return ""
+}
+
+// KeenDNSName — имя KeenDNS роутера и годится ли оно в .conf (прямой доступ).
+// Одно чтение на генератор и на ответы API: панель собирает .conf и сама
+// (ConfGeneratorModal), и адреса в двух файлах одного сервера обязаны совпасть.
+// Имя не прочиталось или его нет — пусто.
+func KeenDNSName(ctx context.Context, queries *query.Queries) (name string, direct bool) {
+	if queries == nil || queries.KeenDNS == nil {
+		return "", false
+	}
+	info, err := queries.KeenDNS.Get(ctx)
+	if err != nil || info == nil {
+		return "", false
+	}
+	return strings.TrimSpace(info.Domain), info.DirectAccess()
+}
+
+// KeenDNSName — то же для ответов о серверах панели.
+func (s *Service) KeenDNSName(ctx context.Context) (name string, direct bool) {
+	return KeenDNSName(ctx, s.queries)
 }
 
 // normalizeServerDNS — DNS сервера: уходит в .conf дословно, поэтому только

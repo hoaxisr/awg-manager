@@ -2080,6 +2080,13 @@ definitions:
         type: array
       interfaceName:
         type: string
+      keenDnsDirect:
+        description: |-
+          KeenDNSDirect — имя KeenDNS ведёт на сам роутер (прямой доступ): только
+          тогда оно подставляется в .conf клиента (managed.ClientEndpointHost).
+        type: boolean
+      keenDnsDomain:
+        type: string
       lanSegments:
         items:
           type: string
