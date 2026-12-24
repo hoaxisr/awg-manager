@@ -1029,7 +1029,9 @@ mod tests {
         assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
         let mut out = String::new();
         client.read_to_string(&mut out).await.unwrap();
-        assert!(out.starts_with("HTTP/1.1 503") && out.contains("router_unavailable"), "{out}");
+        assert!(out.starts_with("HTTP/1.1 503") && out.contains(r#""code":"unavailable""#), "{out}");
+        let lines = log::take_lines();
+        assert!(!lines.iter().any(|l| l.starts_with("E ")), "{lines:?}");
     }
 
     // На месте родителя файл — отказ старта с путём, а не паника или молчание.

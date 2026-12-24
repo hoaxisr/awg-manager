@@ -199,13 +199,14 @@ impl Access {
             RouterVerdict::Ok => Ok(()),
             RouterVerdict::Invalid => Err(wrong()),
             RouterVerdict::Unavailable(why) | RouterVerdict::Unsure(why) => Err(unavailable(&why)),
+            RouterVerdict::Stopped => Err(stopping()),
         }
     }
 
     fn begin_exchange(&self, key: ClientKey, from: &str, policy: &Lockout) -> Result<(RouterAttempt, watch::Receiver<()>), Refusal> {
         let mut r = self.router();
         let Some(busy) = r.busy.as_ref().map(watch::Sender::subscribe) else {
-            return Err(Refusal::Unchecked(ApiError::new(Code::Unavailable, "ядро останавливается")));
+            return Err(stopping());
         };
         let now = (self.boot)();
         let attempt = r.fails.begin(key, policy, now).map_err(|e| {
@@ -222,7 +223,7 @@ impl Access {
     fn end_exchange(&self, attempt: RouterAttempt, key: ClientKey, from: &str, policy: &Lockout, verdict: &RouterVerdict) {
         let mut r = self.router();
         match verdict {
-            RouterVerdict::Ok | RouterVerdict::Unavailable(_) => r.fails.released(attempt),
+            RouterVerdict::Ok | RouterVerdict::Unavailable(_) | RouterVerdict::Stopped => r.fails.released(attempt),
             RouterVerdict::Invalid | RouterVerdict::Unsure(_) => {
                 let now = (self.boot)();
                 r.fails.failed(attempt, now);
@@ -332,6 +333,11 @@ fn router_closed(fails: &mut RouterFails, key: ClientKey, from: &str, policy: &L
         Some(RouterDenied::NoBudget) => log::error(format_args!("{from}: пароль не проверен: политика блокировки роутера не оставляет попыток для {whose}")),
         None => {}
     }
+}
+
+/// Остановка ядра — не отказ проверки: строки в журнале нет, ответ один — начат обмен или нет.
+fn stopping() -> Refusal {
+    Refusal::Unchecked(ApiError::new(Code::Unavailable, "ядро останавливается"))
 }
 
 /// Один ответ на все отказы: по нему не узнать, есть ли такой логин.
@@ -888,8 +894,11 @@ pub(crate) mod tests {
         assert_eq!(x.a.requests(), 2, "ждёт счёта");
         let t = Instant::now();
         let (r, ()) = timeout(Duration::from_secs(60), async { tokio::join!(login, x.x.settle()) }).await.expect("остановка ждёт очереди счёта");
-        assert_eq!((r.brief(), t.elapsed()), (no(503, "router_unavailable"), Duration::ZERO));
+        assert_eq!((r.brief(), t.elapsed()), (no(503, "unavailable"), Duration::ZERO));
         assert_eq!((x.stamps(), x.left(LAN)), (vec![], 5));
+        // Ответ — тот же, что у входа после остановки; отказа в журнале нет.
+        assert_eq!(r.text, x.login(LAN, PASSWORD).await.text);
+        assert_eq!(crate::log::take_lines(), [] as [&str; 0]);
     }
 
     #[tokio::test(start_paused = true)]
