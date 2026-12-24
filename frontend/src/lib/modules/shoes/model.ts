@@ -78,12 +78,12 @@ export function withSites(rule: Rule, sites: string[]): Rule {
 	return { ...rule, domainSuffixes: sites };
 }
 
-/** По одному в строке; запятые и пробелы внутри строки тоже разделяют. */
+/** По одному в строке; запятые и пробелы внутри строки тоже разделяют. От `#` в начале слова до конца строки — комментарий. */
 function parse(text: string, read: (token: string) => string | null): Parsed {
 	const values = new Set<string>();
 	const errors: Parsed['errors'] = [];
 	text.split('\n').forEach((line, i) => {
-		for (const token of line.split(/[\s,;]+/).filter(Boolean)) {
+		for (const token of line.replace(/(^|\s)#[^]*/, '').split(/[\s,;]+/).filter(Boolean)) {
 			const value = read(token);
 			if (value === null) errors.push({ line: i + 1, text: token });
 			else values.add(value);
@@ -111,9 +111,10 @@ function site(token: string): string | null {
 	return labels.every((l) => /^[a-z0-9_-]{1,63}$/.test(l)) ? name : null;
 }
 
-/** Имя с буквами не из ASCII — в punycode: другого модуль не принимает. */
+/** Имя с буквами не из ASCII — в punycode: другого модуль не принимает. Тире и кавычки URL тоже перевёл бы, поэтому проверка до него. */
 function ascii(host: string): string | null {
 	if (/^[\x21-\x7e]*$/.test(host)) return host;
+	if (!/^[\p{L}\p{M}\p{N}._\-。]+$/u.test(host)) return null;
 	try {
 		return new URL(`http://${host}`).hostname;
 	} catch {
@@ -126,9 +127,14 @@ export function parseNets(text: string): Parsed {
 }
 
 function isNet(token: string): boolean {
-	if (token.includes(':')) return isIPv6Entry(token);
+	if (token.includes(':')) return isIPv6Entry(token) && !isMapped(token.split('/')[0]);
 	const [address, prefix, ...rest] = token.split('/');
 	return rest.length === 0 && isIPv4(address) && (prefix === undefined || (/^\d{1,2}$/.test(prefix) && Number(prefix) <= 32));
+}
+
+/** Адрес IPv4 в записи IPv6 (`::ffff:1.2.3.4`): модуль его не принимает. */
+function isMapped(address: string): boolean {
+	return /^\[::ffff:[0-9a-f]+:[0-9a-f]+\]$/.test(new URL(`http://[${address}]/`).hostname);
 }
 
 /** Правило без условий; «только QUIC» условием здесь не считается: такое правило ловит весь QUIC. */
@@ -167,7 +173,8 @@ export function removeGroup(d: Draft, tag: string): Draft | null {
 }
 
 /** Списки с одним адресом и форматом скачиваются один раз: интервал и туннель у них общие, иначе модуль откажет. */
-export function saveList(d: Draft, set: RuleSet): Draft {
+export function saveList(d: Draft, edited: RuleSet): Draft {
+	const set = { ...edited, url: edited.url.trim() };
 	const { updateInterval, via } = set;
 	const twin = (s: RuleSet) => s.url === set.url && s.format === set.format;
 	const known = d.model.ruleSets.some((s) => s.tag === set.tag);
@@ -176,13 +183,15 @@ export function saveList(d: Draft, set: RuleSet): Draft {
 }
 
 export function twinOf(m: Model, url: string, format: RuleSet['format'], exceptTag?: string): RuleSet | null {
-	return m.ruleSets.find((s) => s.url === url && s.format === format && s.tag !== exceptTag) ?? null;
+	return m.ruleSets.find((s) => s.url === url.trim() && s.format === format && s.tag !== exceptTag) ?? null;
 }
 
+/** Хвост случайный: выбор в удалённой группе модуль хранит по тегу, и новая группа с тем же тегом его унаследовала бы. */
 export function newTag(prefix: 'list' | 'group', taken: string[]): string {
-	let n = 1;
-	while (taken.includes(`${prefix}-${n}`)) n++;
-	return `${prefix}-${n}`;
+	let tag: string;
+	do tag = `${prefix}-${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`;
+	while (taken.includes(tag));
+	return tag;
 }
 
 /** Каталог, заданный не здесь, не трогается: снять и поставить галочку — вернуть его. */

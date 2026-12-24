@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Model, Rule } from './api';
 import { model, rule } from './fixtures.test-helper';
 import {
@@ -64,6 +64,10 @@ const freeze = <T>(x: T): T => {
 	}
 	return x;
 };
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
 
 describe('shoes model: a draft', () => {
 	// Мутация: putRule собирает правило из полей формы → красный.
@@ -170,6 +174,31 @@ describe('shoes model: fields of a rule', () => {
 		});
 	});
 
+	// Мутация: пустить любое не-ASCII в URL → красный.
+	it('parseSites takes letters of any language and no other signs', () => {
+		const bad = ['—', '«кино.рф»', '•', '✅', 'юзер@пример.рф'];
+		expect(parseSites(`youtube.com —\n${bad.slice(1).join('\n')}\nкино。рф\nयूट्यूब.भारत`)).toEqual({
+			values: ['youtube.com', 'xn--h1adke.xn--p1ai', 'xn--c2b0ahb7gc9e.xn--h2brj9c'],
+			errors: bad.map((text, i) => ({ line: i + 1, text })),
+		});
+	});
+
+	// Мутация: не отбрасывать хвост или резать по любому '#' → красный.
+	it('the rest of a line after # is a comment', () => {
+		const text = '# Видео — всё!\r\nyoutube.com # основной, сайт\r\n\t#ещё\nhttps://host.example/#x other.example';
+		expect(parseSites(text)).toEqual({ values: ['youtube.com', 'host.example', 'other.example'], errors: [] });
+		expect(parseNets('# дом\n1.1.1.1 # DNS\n1.1.1.2#x')).toEqual({ values: ['1.1.1.1'], errors: [{ line: 3, text: '1.1.1.2#x' }] });
+	});
+
+	// Мутация: не смотреть на запись IPv4 в IPv6 → красный.
+	it('parseNets refuses IPv4 written as IPv6, as the module does', () => {
+		const mapped = ['::ffff:1.2.3.4', '::FFFF:102:304', '0:0:0:0:0:ffff:0:0/96'];
+		expect(parseNets([...mapped, '::ffff:1', '64:ff9b::1.2.3.4'].join('\n'))).toEqual({
+			values: ['::ffff:1', '64:ff9b::1.2.3.4'],
+			errors: mapped.map((text, i) => ({ line: i + 1, text })),
+		});
+	});
+
 	it('parseNets takes addresses and networks of both families; reports the bad line', () => {
 		expect(parseNets('203.0.113.0/24\n1.1.1.1, 2001:db8::/32\n2001:db8::1\n1.2.3.4/33\n1.2.3\n1.2.3.4/\nexample.com\n2001:db8::/129')).toEqual({
 			values: ['203.0.113.0/24', '1.1.1.1', '2001:db8::/32', '2001:db8::1'],
@@ -268,12 +297,29 @@ describe('shoes model: lists and groups', () => {
 		expect([twinOf(start.model, url, 'json', 'c'), twinOf(start.model, 'https://e.example/none', 'srs')]).toEqual([null, null]);
 	});
 
-	it('newTag takes the first free number', () => {
-		expect([newTag('list', []), newTag('list', ['list-1', 'ads', 'list-3']), newTag('group', ['list-1'])]).toEqual([
-			'list-1',
-			'list-2',
-			'group-1',
+	// Мутация: не обрезать → красный.
+	it('spaces around a pasted link are dropped', () => {
+		const start = draftOf(model({ ruleSets: [set('a')] }));
+		expect(twinOf(start.model, ` ${set('a').url}\n`, 'srs')?.tag).toBe('a');
+		const pasted = set('b', { url: ` ${set('a').url} `, updateInterval: '7d' });
+		expect(saveList(start, pasted).model.ruleSets).toEqual([
+			set('a', { updateInterval: '7d' }),
+			{ ...pasted, url: set('a').url },
 		]);
+	});
+
+	// Правила тега — `new_tag` и `tag_ok` модуля. Мутации: номер по порядку; не смотреть на taken → красный.
+	it('newTag repeats neither a removed tag nor a taken one', () => {
+		const removed = newTag('group', []);
+		expect(removed).toMatch(/^group-[a-z0-9]{1,7}$/);
+		expect(newTag('group', [])).not.toBe(removed);
+
+		const next = [5, 5, 4294967295];
+		vi.spyOn(crypto, 'getRandomValues').mockImplementation((into) => {
+			(into as Uint32Array)[0] = next.shift()!;
+			return into;
+		});
+		expect([newTag('list', []), newTag('list', ['list-5'])]).toEqual(['list-5', 'list-1z141z3']);
 	});
 });
 

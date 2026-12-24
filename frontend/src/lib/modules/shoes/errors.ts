@@ -42,11 +42,12 @@ const TEXTS: Record<string, () => string> = {
 	body_too_large: m.m_shoes_error_not_saved,
 	unavailable: m.m_shoes_error_stopping,
 	module_unavailable: m.m_shoes_error_component_down,
+	not_found: m.m_shoes_error_component_absent,
 	version_mismatch: m.m_shoes_error_version,
 };
 
-/** Без слов: выключил сам пользователь; модель на странице устарела — её перечитывают. */
-const SILENT = ['shoes.enable_cancelled', 'shoes.not_selectable', 'not_found'];
+/** Без слов: выключил сам пользователь; модель на странице устарела — её перечитывают; вход показывает оболочка. */
+const SILENT = ['shoes.enable_cancelled', 'shoes.not_selectable', 'auth_required', 'session_expired'];
 
 /** По `fieldPlace`: раздел и поле. */
 const FIELDS: Record<string, () => string> = {
@@ -79,12 +80,15 @@ const DURING = {
 	disable: m.m_shoes_error_teardown,
 	save: m.m_shoes_error_not_saved,
 	select: m.m_shoes_error_choice_not_saved,
+	delay: m.m_shoes_error_request,
 };
 
 /** Слова об отказе запроса; пустая строка — говорить не о чем. */
 export function errorText(e: unknown, during?: keyof typeof DURING): string {
 	if (!(e instanceof ApiError)) return m.api_network_error();
 	if (SILENT.includes(e.code)) return '';
+	// Здесь 404 — о группе или туннеле: модель на странице устарела. У остальных — модуля нет.
+	if (e.code === 'not_found' && (during === 'select' || during === 'delay')) return '';
 	if (e.code === 'bad_response') return m.api_server_error({ status: e.status });
 	if (e.code === 'conflict') return busy(e.details?.lock ?? e.details?.holder);
 	if (e.code === 'shoes.invalid_model') return invalidText(e.details);

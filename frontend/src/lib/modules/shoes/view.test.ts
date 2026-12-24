@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CoreTunnel, Group, Nodes, ShoesState, Unrouted } from './api';
 import { model, rule, shoesState, STATE_LIST_FAILED } from './fixtures.test-helper';
-import { draftOf, moveRule, putRule, removeRule } from './model';
+import { draftOf, moveRule, putRule, removeRule, saveList, type Draft } from './model';
 import { delayTargets, groupNow, listStatus, mode, ruleRow, tunnelUse, warnings } from './view';
 
 const FREE = { held: false, holder: null, lock: null, error: null };
@@ -189,16 +189,34 @@ describe('shoes view: lists', () => {
 			rules: [rule({ ruleSets: ['zz', 'other'], target: 'block' })],
 		});
 		const s = JSON.parse(STATE_LIST_FAILED) as ShoesState;
-		expect(m.ruleSets.map((x) => listStatus(x, m, s))).toEqual(['failed', 'failed', 'unknown']);
+		expect(m.ruleSets.map((x) => listStatus(x, m, draftOf(m), s))).toEqual(['failed', 'failed', 'unknown']);
 		// Другая ошибка о списках не говорит.
-		expect(listStatus(m.ruleSets[1], m, { ...s, lastError: ERROR })).toBe('unused');
+		expect(listStatus(m.ruleSets[1], m, draftOf(m), { ...s, lastError: ERROR })).toBe('unused');
+	});
+
+	// Мутации: адрес отказа из черновика; использование из base; «Скачан» без сверки адреса → красный.
+	it('listStatus says nothing of a link changed in the draft', () => {
+		const base = model({
+			ruleSets: [list('ads', 'https://lists.example/a.srs?t=secret'), list('twin', 'https://lists.example/a.srs?t=secret'), list('tg')],
+			rules: [rule({ ruleSets: ['ads', 'tg'] })],
+		});
+		const s = {
+			...(JSON.parse(STATE_LIST_FAILED) as ShoesState),
+			ruleLists: [{ tag: 'tg', ranges: 1, unrouted: 0, omitted: 0, routes: 1, overLimit: false }],
+		};
+		const statuses = (d: Draft) => d.model.ruleSets.map((x) => listStatus(x, base, d, s));
+		expect(statuses(draftOf(base))).toEqual(['failed', 'failed', 'loaded']);
+		const relinked = (d: Draft, i: number) => saveList(d, { ...base.ruleSets[i], url: 'https://e.example/new' });
+		expect(statuses(relinked(draftOf(base), 0))).toEqual(['unknown', 'failed', 'loaded']);
+		expect(statuses(relinked(draftOf(base), 2))).toEqual(['failed', 'failed', 'unknown']);
+		expect(statuses(removeRule(relinked(draftOf(base), 2), 0))).toEqual(['failed', 'failed', 'unused']);
 	});
 
 	it('listStatus tells loaded, unused and unknown', () => {
 		const m = model({ ruleSets: [list('a'), list('b'), list('c')], rules: [rule({ ruleSets: ['a', 'c'] })] });
 		const s = shoesState({ ruleLists: [{ tag: 'a', ranges: 1, unrouted: 0, omitted: 0, routes: 1, overLimit: false }] });
-		expect(m.ruleSets.map((x) => listStatus(x, m, s))).toEqual(['loaded', 'unused', 'unknown']);
-		expect(m.ruleSets.map((x) => listStatus(x, m, null))).toEqual(['unknown', 'unused', 'unknown']);
+		expect(m.ruleSets.map((x) => listStatus(x, m, draftOf(m), s))).toEqual(['loaded', 'unused', 'unknown']);
+		expect(m.ruleSets.map((x) => listStatus(x, m, draftOf(m), null))).toEqual(['unknown', 'unused', 'unknown']);
 	});
 });
 

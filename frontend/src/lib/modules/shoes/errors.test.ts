@@ -46,10 +46,12 @@ describe('shoes errors: a refused request', () => {
 				'Туннель сменился, но выбор не сохранился: когда маршрутизация запустится заново, вернётся прежний',
 			unavailable: 'Компонент маршрутизации останавливается. Повторите, когда он запустится снова',
 			module_unavailable: 'Компонент маршрутизации не запущен',
-			// Говорить не о чем.
+			not_found: 'Компонент маршрутизации не установлен',
+			// Говорить не о чем; вход показывает оболочка.
+			auth_required: '',
+			session_expired: '',
 			'shoes.enable_cancelled': '',
 			'shoes.not_selectable': '',
-			not_found: '',
 		};
 		for (const [code, text] of Object.entries(texts)) expect(errorText(err(code)), code).toBe(text);
 		expect([errorText(err('later.code')), errorText(err('internal'))]).toEqual([GENERIC, GENERIC]);
@@ -66,6 +68,14 @@ describe('shoes errors: a refused request', () => {
 		]);
 		// Свой код сильнее.
 		expect(errorText(err('shoes.firc_outdated'), 'enable')).toBe('Обновите FIRC: эта версия не умеет уступать маршруты');
+	});
+
+	// Мутация: молчать о 404 всегда → красный.
+	it('a 404 is silent only about a group or a tunnel', () => {
+		const e = err('not_found', undefined, 404);
+		const absent = 'Компонент маршрутизации не установлен';
+		expect([errorText(e, 'enable'), errorText(e, 'disable'), errorText(e, 'save')]).toEqual([absent, absent, absent]);
+		expect([errorText(e, 'select'), errorText(e, 'delay')]).toEqual(['', '']);
 	});
 
 	it('a conflict names who has the routes', () => {

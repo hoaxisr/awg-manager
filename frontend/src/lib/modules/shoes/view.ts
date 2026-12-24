@@ -118,12 +118,16 @@ export function ruleRow(
 	return { whatKind: first.kind, what: first.values.slice(0, SHOWN), rest, restCount, marks, target };
 }
 
-/** Отказ называет один список, а не скачался адрес: он бывает у нескольких. Сравнивается адрес из модели — в состоянии он без параметров. */
-export function listStatus(set: RuleSet, m: Model, s: ShoesState | null): 'failed' | 'loaded' | 'unused' | 'unknown' {
+/**
+ * Состояние — о сохранённых адресах (`base`), а используется ли список, видно по черновику `d`.
+ * Отказ называет один список, а не скачался адрес: он бывает у нескольких. Адрес берётся из модели — в состоянии он без параметров.
+ */
+export function listStatus(set: RuleSet, base: Model, d: Draft, s: ShoesState | null): 'failed' | 'loaded' | 'unused' | 'unknown' {
+	const saved = (tag: string) => base.ruleSets.find((x) => x.tag === tag)?.url;
 	const named = s?.lastError?.code === 'shoes.rule_list' ? s.lastError.ruleList?.tag : undefined;
-	if (named !== undefined && m.ruleSets.find((x) => x.tag === named)?.url === set.url) return 'failed';
-	if (s?.ruleLists.some((l) => l.tag === set.tag)) return 'loaded';
-	return listUsers(m, set.tag).length === 0 ? 'unused' : 'unknown';
+	if (named !== undefined && saved(named) === set.url) return 'failed';
+	if (saved(set.tag) === set.url && s?.ruleLists.some((l) => l.tag === set.tag)) return 'loaded';
+	return listUsers(d.model, set.tag).length === 0 ? 'unused' : 'unknown';
 }
 
 /**
