@@ -1,15 +1,17 @@
-<!-- Почему подключение не поднялось: словами; ответ роутера дословно — под раскрытием. -->
+<!-- Причина словами; ответ роутера дословно — под раскрытием. -->
 <script lang="ts">
 	import { m } from '$lib/i18n';
 
 	interface Props {
+		/** Пусто — раскрывать нечего. */
 		reason: string;
+		text?: string;
 	}
 
-	let { reason }: Props = $props();
+	let { reason, text = m.m_freevpn_error_title() }: Props = $props();
 </script>
 
-{m.m_freevpn_error_title()}
+{text}
 {#if reason}
 	<details>
 		<summary>{m.failure_details()}</summary>

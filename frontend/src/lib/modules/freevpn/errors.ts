@@ -9,6 +9,8 @@ const TEXTS: Record<string, () => string> = {
 	'freevpn.incompatible_protocol': m.m_freevpn_err_incompatible_protocol,
 	'freevpn.invalid_license': m.m_freevpn_err_invalid_license,
 	'freevpn.not_owned': m.m_freevpn_err_not_owned,
+	'freevpn.tunnel_gone': m.m_freevpn_err_tunnel_gone,
+	'freevpn.router_refused': m.m_freevpn_err_router_refused,
 	'freevpn.no_account': m.m_freevpn_err_no_account,
 	'freevpn.key_in_use': m.m_freevpn_err_key_in_use,
 	'freevpn.address_in_use': m.m_freevpn_err_address_in_use,
@@ -29,6 +31,9 @@ const TEXTS: Record<string, () => string> = {
 	not_found: m.m_freevpn_err_not_found,
 	unavailable: m.m_freevpn_err_unavailable,
 	module_unavailable: m.m_freevpn_err_module_unavailable,
+	ndms_rejected: m.m_freevpn_err_ndms_rejected,
+	ndms_timeout: m.m_freevpn_err_ndms_timeout,
+	router_unavailable: m.m_freevpn_err_router_unavailable,
 };
 
 /** Текст по коду отказа — в том числе из `getWarp.errorCode`, где ошибка приходит без `ApiError`. */

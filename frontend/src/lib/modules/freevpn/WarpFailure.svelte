@@ -6,6 +6,7 @@
 	import { cityName, cityVia, placeLabel } from './places';
 	import type { Failure } from './view';
 	import WarpBox from './WarpBox.svelte';
+	import WarpReason from './WarpReason.svelte';
 
 	interface Props {
 		failure: Failure;
@@ -27,10 +28,12 @@
 	const unknown = $derived(failure.outcome === 'unknown');
 	const swap = $derived(failure.targetId !== '');
 	const noServer = $derived(failure.code === 'freevpn.no_working_attempt');
+	const refused = $derived(failure.code === 'freevpn.router_refused');
 	const hit = $derived(unknown ? null : failure.fallback);
 
 	const title = $derived.by(() => {
 		if (unknown) return m.m_freevpn_unknown_title();
+		if (refused) return swap ? m.m_freevpn_fail_swap_refused() : m.m_freevpn_fail_create_refused();
 		if (swap) return noServer ? m.m_freevpn_fail_swap_no_server() : m.m_freevpn_fail_swap();
 		return noServer ? m.m_freevpn_fail_no_server() : m.m_freevpn_fail_get();
 	});
@@ -40,12 +43,12 @@
 		if (hit) {
 			const city = cityName(hit.colo, locale) || placeLabel(hit.colo, hit.loc, locale) || hit.endpoint;
 			parts.push(m.m_freevpn_fallback_only({ city }));
-		} else if (!noServer) {
+		} else if (!noServer && failure.text) {
 			parts.push(failure.text);
 		}
 		if (swap) {
 			if (name) parts.push(m.m_freevpn_fail_swap_kept({ name }));
-		} else if (accountSaved) parts.push(m.m_freevpn_fail_account_kept());
+		} else if (accountSaved && failure.code !== 'freevpn.invalid_input') parts.push(m.m_freevpn_fail_account_kept());
 		return parts;
 	});
 	const fallbackText = $derived.by(() => {
@@ -59,10 +62,12 @@
 <WarpBox>
 	<div class="text" role="alert">
 		<b>{title}</b>
-		{#if details.length > 0}<p>{details.join(' ')}</p>{/if}
+		{#if details.length > 0 || failure.reason}
+			<div class="why"><WarpReason text={details.join(' ')} reason={failure.reason} /></div>
+		{/if}
 	</div>
 	{#if !unknown}
-		<Button variant="primary" size="md" loading={busy} onclick={onretry}>
+		<Button variant={failure.final ? 'secondary' : 'primary'} size="md" loading={busy} onclick={onretry}>
 			{searching ? m.m_freevpn_retry_search() : m.common_retry()}
 		</Button>
 	{/if}
@@ -80,10 +85,13 @@
 	.text {
 		max-width: 720px;
 	}
-	.text p {
-		margin: 4px 0 0;
+	.why {
+		margin-top: 4px;
 		color: var(--color-text-secondary);
 		text-wrap: balance;
+	}
+	.why :global(summary) {
+		margin: 0 auto;
 	}
 	.close {
 		position: absolute;

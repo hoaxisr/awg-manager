@@ -5,7 +5,7 @@ import { STATE_FAILED, STATE_UNKNOWN_CREATE, STATE_UNKNOWN_SWAP, parseState } fr
 import { failure, type Failure } from './view';
 import WarpFailure from './WarpFailure.svelte';
 
-const of = (body: string) => failure(parseState(body).getWarp, null)!;
+const of = (body: string) => failure(parseState(body).getWarp, '', true)!;
 const failed = of(STATE_FAILED);
 const upstream: Failure = { ...failed, stage: 'account', code: 'freevpn.upstream_error', text: m.m_freevpn_err_upstream_error(), fallback: null };
 
@@ -61,12 +61,35 @@ describe('WarpFailure', () => {
 	});
 
 	it('a switch refused by the router names the connection only when it is known to be there', () => {
-		const refused = { ...upstream, targetId: 't-1', code: 'freevpn.invalid_input', text: m.m_freevpn_fail_swap_refused() };
-		expect(show(refused, { name: 'WARP 2' }).text).toContain('Роутер не принял смену сервера. Подключение «WARP 2» осталось на прежнем.');
+		const refused = { ...upstream, targetId: 't-1', code: 'freevpn.router_refused', text: '' };
+		const known = show(refused, { name: 'WARP 2' }).text;
+		expect(known).toMatch(/Роутер не принял смену сервера\s*Подключение «WARP 2» осталось на прежнем\./);
 		cleanup();
 		const unknown = show(refused).text;
-		expect(unknown).toContain('Роутер не принял смену сервера.');
+		expect(unknown).toContain('Роутер не принял смену сервера');
 		expect(unknown).not.toMatch(/осталось|удалили/);
+	});
+
+	it('a refused new connection keeps the words of the router under the details and does not push the repeat', () => {
+		const refused = { ...upstream, stage: 'create' as const, code: 'freevpn.router_refused', text: '', reason: 'nativewg — только на…', final: true };
+		const { text } = show(refused, { accountSaved: true });
+		expect(text).toContain('Роутер не принял новое подключение');
+		expect(text).not.toMatch(/Попробуйте|не удалось/);
+		const details = document.querySelector('details')!;
+		expect(details.open).toBe(false);
+		expect(details.textContent).toContain('nativewg — только на…');
+		expect(screen.getByRole('button', { name: 'Повторить' }).className).toContain('variant-secondary');
+		cleanup();
+		show(upstream);
+		expect(document.querySelector('details')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Повторить' }).className).toContain('variant-primary');
+	});
+
+	it('bad saved data is not called safely kept', () => {
+		const bad = { ...upstream, code: 'freevpn.invalid_input', text: m.m_freevpn_fail_saved_data(), reason: 'x' };
+		const { text } = show(bad, { accountSaved: true });
+		expect(text).toContain(m.m_freevpn_fail_saved_data());
+		expect(text).not.toContain(m.m_freevpn_fail_account_kept());
 	});
 
 	it('failure says the account is kept only when it is', () => {

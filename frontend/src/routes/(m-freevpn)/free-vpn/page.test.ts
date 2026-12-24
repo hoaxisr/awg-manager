@@ -273,8 +273,56 @@ describe('/free-vpn', () => {
 		expect(sent).toEqual([['/get-warp/start', { mode: 'kernel' }]]);
 	});
 
-	const refused: Partial<GetWarpStatus> = { running: false, stage: 'failed', failedStage: 'swap', errorCode: 'freevpn.invalid_input' };
-	const GONE = 'Подключение удалили, сервер менять не у чего.';
+	const refused: Partial<GetWarpStatus> = { running: false, stage: 'failed', failedStage: 'swap', errorCode: 'freevpn.router_refused' };
+	const GONE = 'Сервер не сменили: подключение удалили.';
+
+	it('a connection the module did not find is announced once, even if the run was not seen', async () => {
+		server.targets = [];
+		server.state = { ...server.state, getWarp: run({ ...refused, targetId: 't-gone', errorCode: 'freevpn.tunnel_gone' }) };
+		await open();
+		expect(warnings().map((n) => n.message)).toEqual([GONE]);
+		expect(text()).not.toContain('Сменить сервер не удалось');
+		expect(button(GET)).toHaveProperty('disabled', false);
+		cleanup();
+		await open();
+		expect(warnings()).toHaveLength(1);
+	});
+
+	it('a refused new connection names the firmware, the words of the router wait under the details', async () => {
+		server.kmod = false;
+		await open();
+		await press(GET);
+		await becomes({ ...refused, failedStage: 'create', error: 'nativewg — только на KeeneticOS 5.02.A.11' });
+		expect(text()).toContain('Роутер не принял новое подключение');
+		expect(text()).toContain(m.m_freevpn_fail_firmware());
+		expect(document.querySelector('details')?.textContent).toContain('nativewg — только на KeeneticOS 5.02.A.11');
+		expect(warnings()).toEqual([]);
+	});
+
+	it('an operation cancelled elsewhere or cut by a restart does not vanish silently', async () => {
+		await open();
+		await press(GET);
+		await becomes({ running: false, stage: 'cancelled', aborted: true });
+		await event('freevpn.state');
+		expect(warnings().map((n) => n.message)).toEqual(['Получение WARP отменили.']);
+		expect(button(GET)).toHaveProperty('disabled', false);
+
+		server.targets = [warp];
+		await event('tunnels');
+		await press(SWITCH);
+		await becomes({ running: false, stage: 'cancelled' });
+		expect(warnings().at(-1)?.message).toBe('Смену сервера отменили.');
+
+		await press(SWITCH);
+		await becomes(idle);
+		expect(warnings().map((n) => n.message).slice(2)).toEqual(['Операция прервалась. Проверьте подключения.']);
+	});
+
+	it('an old cancelled run is not news', async () => {
+		server.state = { ...server.state, getWarp: run({ running: false, stage: 'cancelled' }) };
+		await open();
+		expect(warnings()).toEqual([]);
+	});
 
 	it('a connection deleted during the switch is announced once', async () => {
 		server.targets = [warp];
@@ -296,7 +344,7 @@ describe('/free-vpn', () => {
 		await press(SWITCH);
 		answers.set('/targets', () => json({ code: 'freevpn.tunnels_unavailable', message: '' }, 502));
 		await becomes(refused);
-		expect(text()).toContain('Роутер не принял смену сервера.');
+		expect(text()).toContain('Роутер не принял смену сервера');
 		expect(text()).not.toMatch(/осталось на прежнем|удалили/);
 		expect(warnings()).toEqual([]);
 		answers.clear();
@@ -310,7 +358,7 @@ describe('/free-vpn', () => {
 		await open();
 		await press(SWITCH);
 		await becomes(refused);
-		expect(text()).toContain('Роутер не принял смену сервера. Подключение «WARP HEL» осталось на прежнем.');
+		expect(text()).toMatch(/Роутер не принял смену сервера\s*Подключение «WARP HEL» осталось на прежнем\./);
 		server.targets = [];
 		await event('tunnels');
 		expect(button(GET)).not.toBeNull();
@@ -362,9 +410,11 @@ describe('/free-vpn', () => {
 		expect(button('Отменить')).toHaveProperty('disabled', true);
 		await becomes({ running: false, stage: 'cancelled' });
 		expect(button(GET)).toHaveProperty('disabled', false);
+		// Отменили здесь же — рассказывать нечего.
+		expect(warnings()).toEqual([]);
 	});
 
-	it('dismissed failure stays hidden until the next run', async () => {
+	it('dismissed failure stays hidden until the next run, also after a reload', async () => {
 		server.targets = [warp];
 		server.state = failed;
 		await open();
@@ -372,6 +422,10 @@ describe('/free-vpn', () => {
 		expect(text()).toContain(title);
 		await press(m.common_close());
 		await event('freevpn.state');
+		expect(text()).not.toContain(title);
+		cleanup();
+		await open();
+		expect(text()).toContain('WARP HEL');
 		expect(text()).not.toContain(title);
 		// Модуль перезапустился: номер тот же, запуск другой.
 		await becomes({ startedAtUnix: failed.getWarp.startedAtUnix + 60 });

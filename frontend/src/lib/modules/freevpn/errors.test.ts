@@ -37,6 +37,11 @@ describe('freevpn errors', () => {
 		}
 	});
 
+	it('refusals of the switch are named by the router code', () => {
+		const texts = ['ndms_rejected', 'ndms_timeout', 'router_unavailable'].map((code) => apiErrorMessage(new ApiError(code, `x ${code}`, 502)));
+		expect(texts).toEqual([m.m_freevpn_err_ndms_rejected(), m.m_freevpn_err_ndms_timeout(), m.m_freevpn_err_router_unavailable()]);
+	});
+
 	it('unknown codes, lost connection and a broken answer', () => {
 		expect(errorText('freevpn.later')).toBe(m.m_freevpn_err_unknown());
 		expect(apiErrorMessage(new ApiError('internal', 'stack', 500))).toBe(m.m_freevpn_err_unknown());

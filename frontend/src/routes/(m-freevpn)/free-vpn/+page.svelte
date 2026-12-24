@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { get } from 'svelte/store';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { ApiError } from '$lib/api/core';
@@ -23,7 +22,9 @@
 		fallbackStart,
 		pageView,
 		pickMode,
+		quietEnd,
 		runKey,
+		runNews,
 		saveConfig,
 		setTunnelEnabled,
 		skipLabel,
@@ -31,7 +32,6 @@
 		steps,
 		stopGetWarp,
 		targetGone,
-		warningText,
 		warpRows,
 		type Failure,
 		type GetWarpStart,
@@ -59,8 +59,11 @@
 
 	const gw = $derived(st.data?.getWarp);
 	const running = $derived(gw?.running ?? false);
-	let dismissed = $state<string | null>(null);
-	const ended = $derived(gw ? failure(gw, dismissed) : null);
+	// Модуль помнит итог и на следующий день, браузер — какой запуск закрыли и о каком уже сказали.
+	const lastRun = { defaultValue: '', deserialize: (raw: string) => raw, serialize: (run: string) => run };
+	const dismissed = createPersistedStore('awgm.freevpn.dismissed', lastRun);
+	const told = createPersistedStore('awgm.freevpn.warned', lastRun);
+	const ended = $derived(gw ? failure(gw, $dismissed, st.kmodAvailable) : null);
 	const gone = $derived(ended !== null && targetGone(ended, rows, st.tunnelsLoaded));
 	const fail = $derived(gone ? null : ended);
 
@@ -135,27 +138,25 @@
 		}
 	}
 
-	// Запуск, о чьих предупреждениях уже сказали: модуль помнит итог и на следующий день, в новой вкладке.
-	const warned = createPersistedStore('awgm.freevpn.warned', { defaultValue: '', deserialize: (raw) => raw, serialize: (run) => run });
-	$effect(() => {
-		const warnings = gw?.result?.warnings;
-		if (!gw || gw.running || !warnings?.length || runKey(gw) === get(warned)) return;
-		warned.set(runKey(gw));
-		notifications.warning(warnings.map(warningText).join(' '));
-	});
-
-	// Запуск, чей ход здесь видели: без слов он исчезнуть не должен.
-	let watched = '';
+	// Ход операции здесь видели: без слов он исчезнуть не должен.
+	let watched = false;
 	$effect(() => {
 		if (!gw) return;
 		if (gw.running) {
-			watched = runKey(gw);
+			watched = true;
 			return;
 		}
-		// Список не перечитан — есть ли подключение, пока неизвестно.
-		if (watched !== runKey(gw) || st.loadError) return;
-		watched = '';
-		if (gone) notifications.warning(m.m_freevpn_swap_gone());
+		const news = runNews(gw);
+		if (news && runKey(gw) !== $told) {
+			$told = runKey(gw);
+			notifications.warning(news);
+		} else if (watched && !news) {
+			// Список не перечитан — есть ли подключение, пока неизвестно.
+			if (fail && st.loadError) return;
+			if (gone) notifications.warning(m.m_freevpn_swap_gone());
+			else if (stopping !== runKey(gw) && quietEnd(gw)) notifications.warning(quietEnd(gw));
+		}
+		watched = false;
 	});
 
 	$effect(() => {
@@ -208,7 +209,7 @@
 						locale={locale.current}
 						onretry={() => launch(again(fail))}
 						onfallback={() => launch(fallbackStart(fail, pickMode(st.kmodAvailable)))}
-						ondismiss={() => (dismissed = fail.run)}
+						ondismiss={() => dismissed.set(fail.run)}
 					/>
 				{/if}
 				{#if detail}
