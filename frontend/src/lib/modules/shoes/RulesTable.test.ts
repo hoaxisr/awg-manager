@@ -114,6 +114,27 @@ describe('shoes rules table', () => {
 		expect(document.activeElement).toBe(arrow('Правило 3: выше'));
 	});
 
+	it('a move that brings a shorter foreign model says nothing and breaks nothing', async () => {
+		const errors: unknown[] = [];
+		const note = (e: unknown) => errors.push(e);
+		process.on('unhandledRejection', note);
+		const foreign = model({ rules: [rule({ domainSuffixes: ['foreign.example'] })] });
+		const { rerender } = show(M, { onmove: () => void rerender(propsOf(foreign, true)) });
+		await fireEvent.click(arrow('Правило 1: ниже'));
+		await new Promise((r) => setTimeout(r));
+		process.off('unhandledRejection', note);
+		expect(cells(bodyRows()[0])[0]).toBe('foreign.example');
+		expect(errors).toEqual([]);
+
+		// Чужих строк хватает: ошибки не было бы, но сказали бы о чужом правиле.
+		cleanup();
+		const other = model({ rules: ['x', 'y', 'z'].map((d) => rule({ domainSuffixes: [d] })) });
+		const long = show(M, { onmove: () => void long.rerender(propsOf(other, true)) });
+		await fireEvent.click(arrow('Правило 1: ниже'));
+		await new Promise((r) => setTimeout(r));
+		expect(screen.queryByText(/Теперь это правило/)).toBeNull();
+	});
+
 	it('addresses that miss the tunnel are named with the reason', () => {
 		const u = { rule: 0, ruleSet: null, ranges: ['10.0.0.0/8'], count: 4, code: 'private' as const, reason: 'private range' };
 		show(M, { unrouted: new Map([[2, [u]]]) });

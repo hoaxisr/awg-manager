@@ -48,8 +48,11 @@
 
 	/** Фокус едет вместе со строкой; стрелка у края недоступна — остаётся соседняя. */
 	async function move(i: number, by: -1 | 1) {
+		const rule = draft.model.rules[i];
 		onmove(i, by);
 		await tick();
+		// Вернули порядок как был — и на экране уже чужая модель: этого правила здесь нет.
+		if (draft.model.rules[i + by] !== rule) return;
 		const [up, down] = body?.rows[i + by].querySelectorAll<HTMLButtonElement>('.move button') ?? [];
 		const [same, other] = by < 0 ? [up, down] : [down, up];
 		(same.disabled ? other : same).focus();
