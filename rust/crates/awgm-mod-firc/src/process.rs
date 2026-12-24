@@ -5,6 +5,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -196,13 +198,65 @@ impl fmt::Display for ExitInfo {
     }
 }
 
+/// Сигнал отмены ожидания готовности `fircd` и внешних команд (без polling).
+///
+/// Внутри — пара pipe-дескрипторов с `FD_CLOEXEC`: закрытие write-end
+/// мгновенно будит `poll(2)` событием `POLLHUP`. Вызов [`Self::cancel`]
+/// идемпотентен и не блокируется.
+#[derive(Clone, Debug)]
+pub struct ReadyCancel {
+    inner: Arc<CancelInner>,
+}
+
+#[derive(Debug)]
+struct CancelInner {
+    read: OwnedFd,
+    write: Mutex<Option<OwnedFd>>,
+    cancelled: AtomicBool,
+}
+
+impl ReadyCancel {
+    pub fn new() -> io::Result<Self> {
+        let (read, write) = io::pipe()?;
+        let read: OwnedFd = read.into();
+        let write: OwnedFd = write.into();
+        set_cloexec(read.as_raw_fd())?;
+        set_cloexec(write.as_raw_fd())?;
+        Ok(Self {
+            inner: Arc::new(CancelInner {
+                read,
+                write: Mutex::new(Some(write)),
+                cancelled: AtomicBool::new(false),
+            }),
+        })
+    }
+
+    pub fn cancel(&self) {
+        self.inner.cancelled.store(true, AtomicOrdering::Release);
+        let mut guard = self
+            .inner
+            .write
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(guard.take());
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.cancelled.load(AtomicOrdering::Acquire)
+    }
+
+    pub(crate) fn raw_fd(&self) -> RawFd {
+        self.inner.read.as_raw_fd()
+    }
+}
+
 /// Ошибка ожидания готовности `fircd` по readiness-FD.
 ///
-/// Все варианты, кроме `ExitedBeforeReady`, закрывают readiness-FD и
-/// предпринимают неблокирующую остановку процесса: SIGTERM best-effort,
-/// неблокирующие проверки `try_wait` и при необходимости фоновый reaper.
-/// Бесконечно ждать teardown здесь нельзя: после бюджета супервизор ядра
-/// убивает группу.
+/// В [`FircdProcess::wait_ready`] все варианты, кроме `ExitedBeforeReady`,
+/// закрывают readiness-FD и предпринимают неблокирующую остановку процесса:
+/// SIGTERM best-effort, неблокирующие проверки `try_wait` и при необходимости
+/// фоновый reaper. В [`FircdProcess::wait_ready_tracked`] живой процесс
+/// возвращается вызывающему в [`TrackedReadyError::process`].
 #[derive(Debug)]
 pub enum ReadyError {
     ExitedBeforeReady(ExitInfo),
@@ -213,6 +267,9 @@ pub enum ReadyError {
         exit: Option<ExitInfo>,
     },
     Timeout {
+        exit: Option<ExitInfo>,
+    },
+    Cancelled {
         exit: Option<ExitInfo>,
     },
     Io {
@@ -251,6 +308,13 @@ impl fmt::Display for ReadyError {
                 }
                 Ok(())
             }
+            Self::Cancelled { exit } => {
+                write!(f, "ожидание готовности fircd отменено")?;
+                if let Some(exit) = exit {
+                    write!(f, ": {exit}")?;
+                }
+                Ok(())
+            }
             Self::Io { source, exit } => {
                 write!(f, "readiness-FD fircd: {source}")?;
                 if let Some(exit) = exit {
@@ -268,6 +332,141 @@ impl Error for ReadyError {
             Self::Io { source, .. } => Some(source),
             _ => None,
         }
+    }
+}
+
+/// Отказ [`FircdProcess::wait_ready_tracked`] с сохранением живого процесса.
+///
+/// Если процесс не завершился сразу после SIGTERM, он возвращается в
+/// [`Self::process`], а не уходит в отвязанный фоновый сборщик: вызывающий
+/// перехватывает его через [`FircdProcess::into_tracked`] и не запускает
+/// второй экземпляр поверх умирающего первого.
+#[derive(Debug)]
+pub struct TrackedReadyError {
+    pub error: ReadyError,
+    pub process: Option<FircdProcess>,
+}
+
+impl fmt::Display for TrackedReadyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl Error for TrackedReadyError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+#[derive(Debug)]
+struct TrackedInner {
+    pid: u32,
+    child: Mutex<Option<Child>>,
+    reaped: AtomicBool,
+}
+
+/// Потокобезопасный дескриптор остановки отслеживаемого `fircd`.
+///
+/// `SIGTERM` отправляется под тем же мьютексом, под которым [`ExitWatcher::wait`]
+/// перехватывает `Child`: перехват не может случиться во время `kill(2)`,
+/// поэтому переиспользование PID исключено.
+#[derive(Clone, Debug)]
+pub struct ProcessControl {
+    inner: Arc<TrackedInner>,
+}
+
+impl ProcessControl {
+    pub fn pid(&self) -> u32 {
+        self.inner.pid
+    }
+
+    pub fn is_reaped(&self) -> bool {
+        self.inner.reaped.load(AtomicOrdering::Acquire)
+    }
+
+    pub fn terminate(&self) -> Result<(), TerminateError> {
+        let guard = self
+            .inner
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard.is_none() {
+            return Err(TerminateError::NotRunning);
+        }
+        // SAFETY: мьютекс удерживается, значит Child не подобран и PID не
+        // мог быть выдан другому процессу.
+        let rc = unsafe { libc::kill(self.inner.pid as libc::pid_t, libc::SIGTERM) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            Err(TerminateError::NotRunning)
+        } else {
+            Err(TerminateError::Io(error))
+        }
+    }
+}
+
+/// Наблюдатель выхода отслеживаемого `fircd` на `waitid(WNOWAIT)`.
+///
+/// `wait` не держит мьютекс на время ожидания, поэтому [`ProcessControl::terminate`]
+/// не блокируется. После выхода процесса (но до перехвата) мьютекс берётся
+/// только на `Child::wait`, так что гонки переиспользования PID нет.
+#[must_use = "ExitWatcher должен вызвать wait(), чтобы перехватить процесс"]
+#[derive(Debug)]
+pub struct ExitWatcher {
+    inner: Option<Arc<TrackedInner>>,
+}
+
+impl ExitWatcher {
+    pub fn pid(&self) -> u32 {
+        self.inner
+            .as_ref()
+            .expect("ExitWatcher владеет процессом до wait")
+            .pid
+    }
+
+    pub fn wait(mut self) -> Result<ExitStatus, WaitError> {
+        let inner = self
+            .inner
+            .take()
+            .expect("ExitWatcher владеет процессом до wait");
+        // Ждём завершения, не подбирая процесс и не удерживая мьютекс.
+        let _ = wait_unreaped(inner.pid);
+        let mut guard = inner.child.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut child = guard
+            .take()
+            .expect("TrackedInner владеет Child до ExitWatcher::wait");
+        let status = child.wait();
+        inner.reaped.store(true, AtomicOrdering::Release);
+        status.map_err(|source| WaitError { source })
+    }
+}
+
+impl Drop for ExitWatcher {
+    fn drop(&mut self) {
+        let Some(inner) = self.inner.take() else {
+            return;
+        };
+        let mut guard = inner.child.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut child) = guard.take() else {
+            return;
+        };
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                inner.reaped.store(true, AtomicOrdering::Release);
+                return;
+            }
+            Ok(None) => {
+                // SAFETY: мьютекс удерживается, Child ещё не подобран.
+                let _ = unsafe { libc::kill(inner.pid as libc::pid_t, libc::SIGTERM) };
+            }
+            Err(_) => {}
+        }
+        drop(guard);
+        let _ = spawn_reaper_tracked(child, inner);
     }
 }
 
@@ -387,12 +586,55 @@ impl FircdProcess {
         let Some(ready) = self.ready.take() else {
             return Ok(self);
         };
-        let outcome = await_ready(ready.as_raw_fd(), deadline);
+        let outcome = await_ready_inner(ready.as_raw_fd(), deadline, None);
         drop(ready);
         match outcome {
             ReadyOutcome::Ready => Ok(self),
             outcome => Err(self.fail_ready(outcome)),
         }
+    }
+
+    /// Отменяемое ожидание готовности с отслеживаемым teardown.
+    ///
+    /// При любом неуспехе readiness-FD закрывается, процессу best-effort
+    /// посылается SIGTERM (только `fircd`), выполняется неблокирующий
+    /// `try_wait`. Если процесс ещё жив, он возвращается в
+    /// [`TrackedReadyError::process`], а не уходит в анонимный фоновый reaper.
+    pub fn wait_ready_tracked(
+        mut self,
+        deadline: Instant,
+        cancel: &ReadyCancel,
+    ) -> Result<Self, TrackedReadyError> {
+        let Some(ready) = self.ready.take() else {
+            return Ok(self);
+        };
+        let outcome = await_ready_inner(ready.as_raw_fd(), deadline, Some(cancel));
+        drop(ready);
+        match outcome {
+            ReadyOutcome::Ready => Ok(self),
+            outcome => Err(self.fail_ready_tracked(outcome)),
+        }
+    }
+
+    /// Разделяет владение на потокобезопасный [`ProcessControl`] и
+    /// [`ExitWatcher`], безопасный относительно переиспользования PID.
+    pub fn into_tracked(mut self) -> (ProcessControl, ExitWatcher) {
+        self.ready = None;
+        let child = self
+            .child
+            .take()
+            .expect("FircdProcess владеет Child до into_tracked");
+        let inner = Arc::new(TrackedInner {
+            pid: self.pid,
+            child: Mutex::new(Some(child)),
+            reaped: AtomicBool::new(false),
+        });
+        (
+            ProcessControl {
+                inner: Arc::clone(&inner),
+            },
+            ExitWatcher { inner: Some(inner) },
+        )
     }
 
     /// Отправляет SIGTERM только `fircd`.
@@ -438,13 +680,7 @@ impl FircdProcess {
 
     fn fail_ready(mut self, outcome: ReadyOutcome) -> ReadyError {
         let Some(mut child) = self.child.take() else {
-            return match outcome {
-                ReadyOutcome::Protocol => ReadyError::Protocol { exit: None },
-                ReadyOutcome::Closed => ReadyError::Closed { exit: None },
-                ReadyOutcome::Timeout => ReadyError::Timeout { exit: None },
-                ReadyOutcome::Io(source) => ReadyError::Io { source, exit: None },
-                ReadyOutcome::Ready => unreachable!("успешная готовность не является ошибкой"),
-            };
+            return ready_error_from(outcome, None);
         };
         if matches!(outcome, ReadyOutcome::Closed) {
             return match child.try_wait() {
@@ -466,13 +702,59 @@ impl FircdProcess {
                 None
             }
         };
-        match outcome {
-            ReadyOutcome::Protocol => ReadyError::Protocol { exit },
-            ReadyOutcome::Timeout => ReadyError::Timeout { exit },
-            ReadyOutcome::Io(source) => ReadyError::Io { source, exit },
-            ReadyOutcome::Closed => unreachable!("EOF обработан выше"),
-            ReadyOutcome::Ready => unreachable!("успешная готовность не является ошибкой"),
+        ready_error_from(outcome, exit)
+    }
+
+    fn fail_ready_tracked(mut self, outcome: ReadyOutcome) -> TrackedReadyError {
+        let Some(child) = self.child.as_mut() else {
+            return TrackedReadyError {
+                error: ready_error_from(outcome, None),
+                process: None,
+            };
+        };
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                self.child = None;
+                let info = ExitInfo::from_status(status);
+                let error = if matches!(outcome, ReadyOutcome::Closed) {
+                    ReadyError::ExitedBeforeReady(info)
+                } else {
+                    ready_error_from(outcome, Some(info))
+                };
+                return TrackedReadyError {
+                    error,
+                    process: None,
+                };
+            }
+            Ok(None) => {
+                // SAFETY: pid принадлежит нашему ещё не перехваченному Child.
+                // Сигнал идёт только fircd, не группе.
+                let _ = unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGTERM) };
+                if let Ok(Some(status)) = child.try_wait() {
+                    self.child = None;
+                    return TrackedReadyError {
+                        error: ready_error_from(outcome, Some(ExitInfo::from_status(status))),
+                        process: None,
+                    };
+                }
+            }
+            Err(_) => {}
         }
+        TrackedReadyError {
+            error: ready_error_from(outcome, None),
+            process: Some(self),
+        }
+    }
+}
+
+fn ready_error_from(outcome: ReadyOutcome, exit: Option<ExitInfo>) -> ReadyError {
+    match outcome {
+        ReadyOutcome::Protocol => ReadyError::Protocol { exit },
+        ReadyOutcome::Closed => ReadyError::Closed { exit },
+        ReadyOutcome::Timeout => ReadyError::Timeout { exit },
+        ReadyOutcome::Cancelled => ReadyError::Cancelled { exit },
+        ReadyOutcome::Io(source) => ReadyError::Io { source, exit },
+        ReadyOutcome::Ready => unreachable!("успешная готовность не является ошибкой"),
     }
 }
 
@@ -507,7 +789,43 @@ fn spawn_reaper(mut child: Child) -> io::Result<thread::JoinHandle<()>> {
         })
 }
 
-fn set_cloexec(fd: RawFd) -> io::Result<()> {
+fn spawn_reaper_tracked(
+    mut child: Child,
+    inner: Arc<TrackedInner>,
+) -> io::Result<thread::JoinHandle<()>> {
+    thread::Builder::new()
+        .name("fircd-reap".to_owned())
+        .spawn(move || {
+            let _ = child.wait();
+            inner.reaped.store(true, AtomicOrdering::Release);
+        })
+}
+
+/// Ждёт завершения дочернего процесса без перехвата (`WNOWAIT`), чтобы PID не
+/// мог быть переиспользован до сигналов или явного `Child::wait`.
+pub(crate) fn wait_unreaped(pid: u32) -> io::Result<libc::siginfo_t> {
+    loop {
+        // SAFETY: нулевой `siginfo_t` годен, `info` живёт до конца вызова.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if rc == 0 {
+            return Ok(info);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+pub(crate) fn set_cloexec(fd: RawFd) -> io::Result<()> {
     // SAFETY: fcntl с F_GETFD/F_SETFD не разыменовывает память.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags < 0 {
@@ -551,10 +869,11 @@ enum ReadyOutcome {
     Protocol,
     Closed,
     Timeout,
+    Cancelled,
     Io(io::Error),
 }
 
-fn poll_timeout_ms(remaining: Duration) -> libc::c_int {
+pub(crate) fn poll_timeout_ms(remaining: Duration) -> libc::c_int {
     let millis = remaining.as_nanos().div_ceil(1_000_000);
     libc::c_int::try_from(millis).unwrap_or(libc::c_int::MAX)
 }
@@ -583,21 +902,36 @@ impl ReadyMessage {
     }
 }
 
-fn await_ready(fd: RawFd, deadline: Instant) -> ReadyOutcome {
+fn await_ready_inner(
+    fd: RawFd,
+    deadline: Instant,
+    cancel: Option<&ReadyCancel>,
+) -> ReadyOutcome {
     let mut message = ReadyMessage::default();
     loop {
+        if cancel.is_some_and(ReadyCancel::is_cancelled) {
+            return ReadyOutcome::Cancelled;
+        }
         let now = Instant::now();
         if now >= deadline {
             return ReadyOutcome::Timeout;
         }
         let timeout_ms = poll_timeout_ms(deadline.saturating_duration_since(now));
-        let mut pollfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN | libc::POLLHUP,
-            revents: 0,
-        };
-        // SAFETY: poll получает указатель на один валидный pollfd и не сохраняет его.
-        let ready = unsafe { libc::poll(&mut pollfd, 1, timeout_ms) };
+        let mut pollfds = [
+            libc::pollfd {
+                fd,
+                events: libc::POLLIN | libc::POLLHUP,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: cancel.map_or(-1, ReadyCancel::raw_fd),
+                events: libc::POLLIN | libc::POLLHUP,
+                revents: 0,
+            },
+        ];
+        let nfds = if cancel.is_some() { 2 } else { 1 };
+        // SAFETY: poll получает указатель на валидный массив pollfds длины nfds и не сохраняет его.
+        let ready = unsafe { libc::poll(pollfds.as_mut_ptr(), nfds, timeout_ms) };
         if ready < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
@@ -612,7 +946,10 @@ fn await_ready(fd: RawFd, deadline: Instant) -> ReadyOutcome {
             // poll мог вернуться по усечённому до c_int::MAX таймауту.
             continue;
         }
-        if pollfd.revents & libc::POLLNVAL != 0 {
+        if cancel.is_some_and(|c| pollfds[1].revents != 0 || c.is_cancelled()) {
+            return ReadyOutcome::Cancelled;
+        }
+        if pollfds[0].revents & libc::POLLNVAL != 0 {
             return ReadyOutcome::Io(io::Error::from_raw_os_error(libc::EBADF));
         }
         let mut buffer = [0u8; 2];
@@ -661,7 +998,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    const READY_VERSION: &str = "0.9.3";
+    const READY_VERSION: &str = "0.10.0";
     const READY_FD_ARG: &str = "ready_fd=
 prev=
 for arg in \"$@\"; do
@@ -795,16 +1132,17 @@ done
         }
     }
 
-    // B35: production-запуск разрешён только для версии с PR #89 и readiness-FD #90.
+    // B35: production-запуск разрешён только с релиза 0.10.0 (#89, #90, --release).
     #[test]
     fn b35_authorize_requires_version_with_external_lifecycle() {
         let dir = TempDir::new();
         for (version, allowed) in [
             ("0.9.2-1", false),
-            ("0.9.3~git20261221120000.abcdef1-1", false),
-            ("0.9.3-1", true),
-            ("0.9.4~git20270101000000.abcdef1-1", true),
-            ("0.10.0", true),
+            ("0.9.3-1", false),
+            ("0.10.0~git20261224120000.abcdef1-1", false),
+            ("0.10.0-1", true),
+            ("0.10.1~git20270101000000.abcdef1-1", true),
+            ("0.11.0", true),
         ] {
             let result = LaunchSpec::authorize(
                 "/opt/bin/fircd",
@@ -1240,5 +1578,166 @@ done
             }
             assert_reaped(pid);
         }
+    }
+
+    // B35: уже отменённый ReadyCancel сразу возвращает Cancelled без ожидания срока.
+    #[test]
+    fn b35_wait_ready_tracked_pre_cancelled_fails_immediately() {
+        let dir = TempDir::new();
+        let armed = dir.fifo("armed");
+        let script = dir.ready_script(
+            "precancel.sh",
+            &format!(
+                "trap '' TERM\nprintf x > '{}'\nexec /bin/sleep 30",
+                armed.display()
+            ),
+        );
+        let cancel = ReadyCancel::new().expect("cancel pipe");
+        cancel.cancel();
+        let process = spawn_process(&dir, &script).expect("запуск");
+        let pid = process.id();
+        let _guard = KillGuard::new(pid);
+        read_byte(&armed);
+        let start = Instant::now();
+        let err = process
+            .wait_ready_tracked(start + Duration::from_secs(30), &cancel)
+            .expect_err("отмена должна сработать сразу");
+        assert!(start.elapsed() < Duration::from_secs(2), "слишком долго: {:?}", start.elapsed());
+        assert!(matches!(err.error, ReadyError::Cancelled { exit: None }), "{err}");
+        let leftover = err.process.expect("живой процесс не должен теряться");
+        assert_eq!(leftover.id(), pid);
+        let (_ctrl, watcher) = leftover.into_tracked();
+        // SAFETY: тест добивает собственный процесс, игнорирующий SIGTERM.
+        let _ = unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        assert_eq!(watcher.wait().expect("перехват").signal(), Some(libc::SIGKILL));
+        assert_reaped(pid);
+    }
+
+    // B35: отмена wait_ready_tracked из другого потока будит poll и сохраняет живой процесс.
+    #[test]
+    fn b35_wait_ready_tracked_cancel_wakes_poll_and_keeps_live_process() {
+        let dir = TempDir::new();
+        let armed = dir.fifo("armed");
+        let script = dir.ready_script(
+            "cancel.sh",
+            &format!(
+                "trap '' TERM\nprintf x > '{}'\nexec /bin/sleep 30",
+                armed.display()
+            ),
+        );
+        let cancel = ReadyCancel::new().expect("cancel pipe");
+        let process = spawn_process(&dir, &script).expect("запуск");
+        let pid = process.id();
+        let _guard = KillGuard::new(pid);
+        read_byte(&armed);
+        let trigger = cancel.clone();
+        let trigger_thread = thread::spawn(move || {
+            trigger.cancel();
+        });
+        let start = Instant::now();
+        let err = process
+            .wait_ready_tracked(start + Duration::from_secs(30), &cancel)
+            .expect_err("ожидание должно быть отменено");
+        trigger_thread.join().expect("поток отмены");
+        assert!(start.elapsed() < Duration::from_secs(2), "слишком долго: {:?}", start.elapsed());
+        assert!(matches!(err.error, ReadyError::Cancelled { exit: None }), "{err}");
+        let leftover = err.process.expect("процесс должен остаться под контролем");
+        let (ctrl, watcher) = leftover.into_tracked();
+        assert!(!ctrl.is_reaped());
+        // SAFETY: процесс намеренно игнорирует SIGTERM.
+        let _ = unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        let status = watcher.wait().expect("перехват");
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        assert!(ctrl.is_reaped());
+        assert!(matches!(ctrl.terminate(), Err(TerminateError::NotRunning)));
+        assert_reaped(pid);
+    }
+
+    // B35: конкурентные terminate() и wait() через into_tracked не допускают гонки PID и зомби.
+    #[test]
+    fn b35_tracked_terminate_and_wait_are_race_free() {
+        let dir = TempDir::new();
+        let fast = dir.script("fast.sh", "exit 0");
+        let trapped = dir.script("trapped.sh", "trap 'exit 9' TERM\nwhile :; do :; done");
+        for i in 0..40 {
+            let script = if i % 2 == 0 { &fast } else { &trapped };
+            let process = spawn_process(&dir, script).expect("запуск");
+            let pid = process.id();
+            let (ctrl, watcher) = process.into_tracked();
+            let ctrl_bg = ctrl.clone();
+            let killer = thread::spawn(move || {
+                match ctrl_bg.terminate() {
+                    Ok(()) | Err(TerminateError::NotRunning) => {}
+                    Err(e) => panic!("неожиданная ошибка terminate: {e}"),
+                }
+            });
+            let status = watcher.wait().expect("перехват");
+            killer.join().expect("поток terminate");
+            assert!(ctrl.is_reaped());
+            assert!(matches!(ctrl.terminate(), Err(TerminateError::NotRunning)));
+            if i % 2 == 0 {
+                assert!(
+                    status.code() == Some(0) || status.signal() == Some(libc::SIGTERM),
+                    "{status:?}"
+                );
+            } else {
+                assert!(
+                    status.code() == Some(9) || status.signal() == Some(libc::SIGTERM),
+                    "{status:?}"
+                );
+            }
+            assert_reaped(pid);
+        }
+    }
+
+    // B35: циклы spawn/wait_ready_tracked/cancel/into_tracked не текут дескрипторами.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn b35_tracked_lifecycle_does_not_leak_fds() {
+        let count_fds = || fs::read_dir("/proc/self/fd").expect("/proc/self/fd").count();
+        let dir = TempDir::new();
+        let ready = dir.ready_script(
+            "ready-fd.sh",
+            "eval \"printf '1' >&$ready_fd\"\neval \"exec $ready_fd>&-\"\nexec /bin/sleep 30",
+        );
+        let cancel_script = dir.ready_script("cancel-fd.sh", "exec /bin/sleep 30");
+        // Разогреваем lazy-состояние std/runtime перед замером.
+        let p = spawn_process(&dir, &ready)
+            .expect("spawn")
+            .wait_ready_tracked(Instant::now() + Duration::from_secs(10), &ReadyCancel::new().unwrap())
+            .expect("ready");
+        let (c, w) = p.into_tracked();
+        c.terminate().expect("SIGTERM");
+        w.wait().expect("wait");
+
+        let before = count_fds();
+        for _ in 0..32 {
+            let cancel = ReadyCancel::new().expect("cancel");
+            let p = spawn_process(&dir, &ready)
+                .expect("spawn")
+                .wait_ready_tracked(Instant::now() + Duration::from_secs(10), &cancel)
+                .expect("ready");
+            let (c, w) = p.into_tracked();
+            c.terminate().expect("SIGTERM");
+            w.wait().expect("wait");
+
+            let cancel = ReadyCancel::new().expect("cancel");
+            cancel.cancel();
+            let err = spawn_process(&dir, &cancel_script)
+                .expect("spawn")
+                .wait_ready_tracked(Instant::now() + Duration::from_secs(10), &cancel)
+                .expect_err("cancelled");
+            if let Some(p) = err.process {
+                let (c, w) = p.into_tracked();
+                let _ = c.terminate();
+                w.wait().expect("wait");
+            }
+        }
+        let after = count_fds();
+        // 64 цикла: утечка даже 1 fd на итерацию превысит запас на параллельные тесты.
+        assert!(
+            after < before + 24,
+            "возможная утечка дескрипторов: было {before}, стало {after}"
+        );
     }
 }
