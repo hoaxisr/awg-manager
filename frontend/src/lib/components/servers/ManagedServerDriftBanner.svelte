@@ -4,6 +4,7 @@
 	import { Button } from '$lib/components/ui';
 	import { api } from '$lib/api/client';
 	import { notifyActionFailure } from '$lib/utils/failure';
+	import { restoreOutcomeText } from './restoreOutcome';
 	import type { ManagedServerDriftResponse, RestoreOutcome } from '$lib/types';
 
 	let drift = $state<ManagedServerDriftResponse['drift']>([]);
@@ -29,22 +30,6 @@
 		return restored === 0
 			? m.servers_drift_none()
 			: m.servers_drift_partial({ restored, total: outcomes.length });
-	}
-
-	function outcomeText(r: RestoreOutcome): string {
-		switch (r.action) {
-			case 'created':
-				return m.servers_drift_created({ name: r.name });
-			case 'merged':
-				return m.servers_drift_merged({ name: r.name });
-			case 'renamed':
-				return m.servers_drift_renamed({ name: r.name, newName: r.newName ?? r.name });
-			case 'conflict':
-			case 'failed':
-				return m.servers_drift_failed({ name: r.name });
-			default:
-				return m.servers_drift_unknown({ name: (r as RestoreOutcome).name });
-		}
 	}
 
 	async function restore() {
@@ -77,7 +62,7 @@
 	<div class="drift-result">
 		{resultTitle(lastResult)}
 		{#each lastResult as r}
-			<span class="drift-pill drift-{r.action}">{outcomeText(r)}</span>
+			<span class="drift-pill drift-{r.action}">{restoreOutcomeText(r)}</span>
 		{/each}
 		{#each lastResult as r}
 			{#each [...(r.conflicts ?? []), r.error, r.warning].filter(Boolean) as reason}

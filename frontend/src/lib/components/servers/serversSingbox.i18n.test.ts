@@ -3,6 +3,7 @@ import { render, screen, waitFor } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import WireguardPage from '../../../routes/servers/wireguard/+page.svelte';
 import ManagedServerDriftBanner from './ManagedServerDriftBanner.svelte';
+import ManagedServerImportModal from './ManagedServerImportModal.svelte';
 import { routerDnsHint } from './routerDnsHint';
 import { locale, m } from '$lib/i18n';
 
@@ -11,6 +12,7 @@ const api = vi.hoisted(() => {
 	const fns: Record<string, ReturnType<typeof vi.fn>> = {
 		managedServerDrift: vi.fn(),
 		managedServerRestoreDrift: vi.fn(),
+		managedServerImport: vi.fn(),
 	};
 	return new Proxy(fns, {
 		get: (t, k: string) => (t[k] ??= vi.fn().mockRejectedValue(new Error('not mocked'))),
@@ -94,10 +96,11 @@ describe('servers i18n', () => {
 			[
 				{ name: 'Wireguard1', action: 'created' },
 				{ name: 'Wireguard2', newName: 'Wireguard9', action: 'renamed' },
-				{ name: 'Wireguard3', action: 'merged' },
+				{ name: 'Wireguard3', action: 'merged', addedPeers: 2 },
+				{ name: 'Wireguard4', action: 'merged' },
 			],
 			'Готово:',
-			['Wireguard1 — восстановлен', 'Wireguard2 — восстановлен как Wireguard9', 'Wireguard3 — добавлены недостающие клиенты'],
+			['Wireguard1 — восстановлен', 'Wireguard2 — восстановлен как Wireguard9', 'Wireguard3 — добавлены недостающие клиенты: 2', 'Wireguard4 — уже на роутере, все клиенты на месте'],
 		],
 		[
 			'частично; незнакомый код — нейтрально',
@@ -127,6 +130,27 @@ describe('servers i18n', () => {
 		await waitFor(() => expect(container.querySelector('.drift-result')).toBeTruthy());
 		expect(container.querySelector('.drift-result')?.firstChild?.textContent?.trim()).toBe(title);
 		expect([...container.querySelectorAll('.drift-pill')].map((el) => el.textContent)).toEqual(pills);
+	});
+
+	it('ManagedServerImportModal: итог словами, причины видны', async () => {
+		vi.mocked(api.managedServerImport).mockResolvedValue({
+			outcomes: [
+				{ name: 'Wireguard1', newName: 'Wireguard9', action: 'renamed' },
+				{ name: 'Wireguard2', action: 'merged', addedPeers: 2 },
+				{ name: 'Wireguard3', action: 'conflict', conflicts: ['номер интерфейса занят другим сервером'] },
+				{ name: 'Wireguard4', action: 'failed', error: 'роутер не ответил' },
+			],
+		});
+		const file = { version: 1, type: 'x', exportedAt: '', managedServers: [] };
+		const { baseElement } = render(ManagedServerImportModal, { open: true, file, onclose: () => {} });
+		screen.getByRole('button', { name: m.tunnel_edit_import_button() }).click();
+		await waitFor(() => expect(baseElement.querySelector('.results')).toBeTruthy());
+		expect([...baseElement.querySelectorAll('.row')].map((el) => el.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+			'Wireguard1 — восстановлен как Wireguard9',
+			'Wireguard2 — добавлены недостающие клиенты: 2',
+			'Wireguard3 — не восстановлен номер интерфейса занят другим сервером',
+			'Wireguard4 — не восстановлен роутер не ответил',
+		]);
 	});
 
 	it('routerDnsHint: функция возвращает текст в текущей локали', () => {
