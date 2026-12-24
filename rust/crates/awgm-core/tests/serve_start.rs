@@ -754,3 +754,17 @@ fn api_cli_missing_key_file_fails_before_connect() {
     assert!(!ok && out.is_empty() && err.starts_with("--key-file /nonexistent/key: "), "{out}{err}");
     assert!(untouched(&l));
 }
+
+// Мутации: пустой файл — ключ; пробелы — ключ → красный.
+#[test]
+fn api_cli_empty_key_file_fails_before_connect() {
+    let (t, l) = (tmp("emptykey"), TcpListener::bind("127.0.0.1:0").unwrap());
+    let f = t.join("key");
+    let f = f.to_str().unwrap();
+    for text in ["", " \t\n"] {
+        std::fs::write(f, text).unwrap();
+        let (ok, out, err) = cli(&["--listen", &l.local_addr().unwrap().to_string(), "--key-file", f, "GET", "/api/health"]);
+        assert_eq!((ok, out.as_str(), err), (false, "", format!("--key-file {f}: файл пуст\n")), "{text:?}");
+    }
+    assert!(untouched(&l));
+}

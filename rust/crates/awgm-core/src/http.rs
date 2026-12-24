@@ -949,8 +949,8 @@ mod tests {
         }
     }
 
-    // R001. Мутации: `ready` всегда `true` или полный API без шлюза; правило `Host` — после 503; допуска нет
-    // → красный.
+    // R001. Мутации: `ready` всегда `true` или полный API без шлюза; правило `Host` — после 503 или и на `health`;
+    // допуска нет → красный.
     #[tokio::test]
     async fn http_gate_health_during_start() {
         let x = hx().await;
@@ -973,6 +973,8 @@ mod tests {
         let call = |path| from("192.168.1.1", path, &cookie);
         let (s, v) = call("/api/health").await;
         assert_eq!((s, &v["ready"], &v["version"]), (StatusCode::OK, &json!(false), &json!(crate::VERSION)));
+        // Правилу `Host` не подчиняется.
+        assert_eq!(from("evil.example", "/api/health", "").await, (StatusCode::OK, json!({"version": crate::VERSION, "ready": false})));
         let (s, v) = call("/api/tunnels").await;
         assert_eq!((s, v["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("unavailable")), "{v}");
         let (s, v) = from("evil.example", "/api/tunnels", &cookie).await;

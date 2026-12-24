@@ -35,10 +35,10 @@ pub(crate) fn run(args: &[&str]) -> Result<(), String> {
     let addr: SocketAddr = addr.parse().map_err(|e| format!("--listen {addr}: {e}"))?;
     // Ключ и ответы — открытым текстом: в сеть не выходят.
     if !addr.ip().is_loopback() {
-        return Err(format!("--listen {addr}: только loopback (127.0.0.1, ::1)"));
+        return Err(format!("--listen {addr}: только loopback (127.0.0.1)"));
     }
     let method: Method = method.parse().map_err(|_| USAGE.to_owned())?;
-    let key = key_file.map(|f| std::fs::read_to_string(f).map_err(|e| format!("--key-file {f}: {e}"))).transpose()?;
+    let key = key_file.map(key).transpose()?;
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
     let (status, text) = rt
         .block_on(async { tokio::time::timeout(API_TIMEOUT, request(addr, key.as_deref(), method, path, body)).await })
@@ -48,6 +48,15 @@ pub(crate) fn run(args: &[&str]) -> Result<(), String> {
         println!("{text}");
     }
     if status.as_u16() >= 400 { Err(format!("api: {status}")) } else { Ok(()) }
+}
+
+/// Пустой ключ ядро сочло бы неверным: такие отказы закрывают вход.
+fn key(file: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("--key-file {file}: {e}"))?;
+    match text.trim() {
+        "" => Err(format!("--key-file {file}: файл пуст")),
+        key => Ok(key.to_owned()),
+    }
 }
 
 async fn request(addr: SocketAddr, key: Option<&str>, method: Method, path: &str, body: String) -> Result<(StatusCode, String), String> {
@@ -61,7 +70,7 @@ async fn request(addr: SocketAddr, key: Option<&str>, method: Method, path: &str
         .header(header::HOST, addr.to_string())
         .header(header::CONTENT_TYPE, "application/json");
     if let Some(key) = key {
-        req = req.header(header::AUTHORIZATION, format!("Bearer {}", key.trim()));
+        req = req.header(header::AUTHORIZATION, format!("Bearer {key}"));
     }
     let req = req.body(Full::new(Bytes::from(body))).map_err(|e| fail(&e))?;
     let resp = send.send_request(req).await.map_err(|e| fail(&e))?;
