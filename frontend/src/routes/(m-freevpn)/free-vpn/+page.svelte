@@ -281,4 +281,10 @@
 	.warp :global(.warp-box) {
 		margin-bottom: 20px;
 	}
+	/* Порог общий с .kv-table: на телефоне кнопка раздела — во всю ширину. */
+	@media (max-width: 760px) {
+		.warp :global(.kv-actions > .btn) {
+			flex: 1 1 auto;
+		}
+	}
 </style>
