@@ -48,13 +48,14 @@ install_bin() { # $1 = built file, $2 = dest, $3 = want byte
     install -D -m755 "$1" "$2"
 }
 
-# Исполнители не собираются здесь: warpscout — `make -C c-core/warpscout cross`.
+# Исполнители не собираются здесь: warpscout — `make -C c-core/warpscout cross`, shoes — из его выпуска.
 install_executors() { # $1 = arch, $2 = arch in warpscout file names, $3 = want byte
     local warpscout="$ROOT/c-core/warpscout"
     local built="$warpscout/out/awgm-warpscout-$2"
     [[ -f "$built" ]] || { echo "ERROR: no $built: make -C c-core/warpscout cross" >&2; exit 1; }
     install_bin "$built" "$OUT/$1/bin/awgm-warpscout" "$3"
     install -D -m644 "$warpscout/vendor/MONOCYPHER-LICENCE.md" "$OUT/$1/licenses/freevpn/MONOCYPHER-LICENCE.md"
+    "$ROOT/scripts/fetch-shoes.sh" "$1" "$OUT/$1"
 }
 
 build_mips_family() { # $1 = mipsel|mips

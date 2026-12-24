@@ -41,6 +41,7 @@ rust/
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
 scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts/pack-modules.test.sh
+scripts/fetch-shoes.sh   the `shoes` executor from its pinned release; test: scripts/fetch-shoes.test.sh
 scripts/rust-size-gate.sh, scripts/rust-dev-gate.sh   release gates: size, no `dev` feature
 scripts/split-ui.mjs     splits one frontend build into the shell and module parts
 ```
@@ -68,6 +69,7 @@ cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-co
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev -- -D warnings
 cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-freevpn -p awgm-mod-terminal -p awgm-mod-mcp -p awgm-devkit --features awgm-core/dev
 bash scripts/pack-modules.test.sh
+bash scripts/fetch-shoes.test.sh
 cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev,awgm-devkit/e2e -- -D warnings
 ```
@@ -80,6 +82,9 @@ Router binaries: `scripts/build-rust.sh <mipsel|mips|aarch64|all>` → `build/ru
 static musl. It builds `awgm-core` and `awgm-fetch`, then the release modules (`MODS`) in a separate
 cargo call, and selects them with `-p`: in one call, or without `-p`, cargo merges the dependency
 features of modules and devkit into the core. Do the same when you measure the size by hand.
+Module executors go to `build/rust/<arch>/bin/`, their licence texts to `licenses/<module>/`:
+`awgm-warpscout` from `c-core/warpscout/out` (`make -C c-core/warpscout cross`, needs zig), `shoes`
+downloaded by `scripts/fetch-shoes.sh` and checked against `scripts/shoes.SHA256SUMS`.
 - `aarch64` builds on stable with `rust-lld`.
 - `mipsel` / `mips` are tier 3: a pinned nightly (`nightly-2026-12-10`, `-Z build-std`) with the
   `rust-src` component, plus a musl soft-float cross GCC at

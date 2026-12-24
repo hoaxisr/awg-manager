@@ -72,6 +72,10 @@ jobs:
         # zstd и jq есть в образе раннера.
         run: bash scripts/pack-modules.test.sh
 
+      - name: fetch shoes test
+        # Без сети: выпуск shoes качает только сборка под роутеры (build-rust.sh).
+        run: bash scripts/fetch-shoes.test.sh
+
       - name: panel terminal refusal test
         run: |
           command -v busybox >/dev/null || { sudo apt-get update; sudo apt-get install -y --no-install-recommends busybox-static; }
