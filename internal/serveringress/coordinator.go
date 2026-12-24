@@ -2996,6 +2996,36 @@ func hasVlessCDNDomains(cfg vlessserver.Config) bool {
 	return false
 }
 
+func containsHost(hosts []string, host string) bool {
+	return slices.ContainsFunc(hosts, func(h string) bool { return strings.EqualFold(h, strings.TrimSpace(host)) })
+}
+
+// routesAfterReset снимает маршруты сброшенной службы (drop); её домены уходят, если
+// они не в hosts — среди доменов оставшейся. Закрытый домен оставшейся службы
+// остаётся выключенной записью: без записей диспетчер пропустил бы его по имени.
+func routesAfterReset(routes []cdndispatcher.CDNRouteRule, hosts []string, drop func(*cdndispatcher.CDNRouteRule)) []cdndispatcher.CDNRouteRule {
+	kept := make([]cdndispatcher.CDNRouteRule, 0, len(routes))
+	for _, r := range routes {
+		drop(&r)
+		if !r.RouteXray && !r.RouteTelegram {
+			if !containsHost(hosts, r.Domain) {
+				continue
+			}
+			r.Enabled = false
+		}
+		kept = append(kept, r)
+	}
+	if len(routes) == 0 || len(kept) > 0 {
+		return kept
+	}
+	for _, h := range hosts { // записи удалили в карточке
+		if h = strings.ToLower(h); routeIndex(kept, h) < 0 {
+			kept = append(kept, cdndispatcher.CDNRouteRule{ID: "route-" + h, Domain: h, Description: h})
+		}
+	}
+	return kept
+}
+
 func (c *Coordinator) resetDispatcherLocked() {
 	if c.dispatcher == nil {
 		return
@@ -3117,14 +3147,9 @@ func (c *Coordinator) ResetVless(ctx context.Context, opts ResetOptions) (ResetR
 				nextDisp.XrayAdditionalPrefixes = nil
 				nextDisp.PublicHostname = tgCfg.PublicHostname
 
-				filtered := make([]cdndispatcher.CDNRouteRule, 0, len(prevDisp.Routes))
-				for _, r := range prevDisp.Routes {
+				nextDisp.Routes = routesAfterReset(prevDisp.Routes, collectTelegramHosts(tgCfg, nil), func(r *cdndispatcher.CDNRouteRule) {
 					r.RouteXray = false
-					if r.RouteTelegram {
-						filtered = append(filtered, r)
-					}
-				}
-				nextDisp.Routes = filtered
+				})
 				if nextDisp.ListenAddr == "" {
 					nextDisp.ListenAddr = ":9009"
 				}
@@ -3205,7 +3230,18 @@ func (c *Coordinator) ResetTelegram(ctx context.Context, opts ResetOptions) (Res
 			return err
 		}
 
-		xrayNeedsDisp := c.xraySvc != nil && xrayCfg.Enabled && hasVlessCDNDomains(xrayCfg)
+		xrayHosts, hasDomains := collectVlessHosts(xrayCfg, nil), hasVlessCDNDomains(xrayCfg)
+		if !hasDomains {
+			// Закрытый домен карточка стирает из настроек VLESS без списка входов:
+			// остаётся только запись, которая не принадлежит Telegram.
+			tgHosts := collectTelegramHosts(prevTg, prevDisp.Routes)
+			for _, r := range prevDisp.Routes {
+				if !containsHost(tgHosts, r.Domain) {
+					xrayHosts, hasDomains = append(xrayHosts, r.Domain), true
+				}
+			}
+		}
+		xrayNeedsDisp := c.xraySvc != nil && xrayCfg.Enabled && hasDomains
 		if c.dispatcher != nil {
 			if xrayNeedsDisp {
 				nextDisp := prevDisp
@@ -3213,15 +3249,10 @@ func (c *Coordinator) ResetTelegram(ctx context.Context, opts ResetOptions) (Res
 				nextDisp.TgPublicHost = ""
 				nextDisp.PublicHostname = xrayCfg.PublicDomain
 
-				filtered := make([]cdndispatcher.CDNRouteRule, 0, len(prevDisp.Routes))
-				for _, r := range prevDisp.Routes {
+				nextDisp.Routes = routesAfterReset(prevDisp.Routes, xrayHosts, func(r *cdndispatcher.CDNRouteRule) {
 					r.RouteTelegram = false
 					r.TelegramTarget = ""
-					if r.RouteXray {
-						filtered = append(filtered, r)
-					}
-				}
-				nextDisp.Routes = filtered
+				})
 				if nextDisp.ListenAddr == "" {
 					nextDisp.ListenAddr = ":9009"
 				}

@@ -537,6 +537,82 @@ func TestClosedDomain_OtherService(t *testing.T) {
 	}
 }
 
+// Сброс одной службы убирает из карточки её домены, а закрытый домен другой не
+// открывает — ни сразу, ни после перезапуска демона.
+// Правка: удалять в routesAfterReset каждую запись без служб; оставлять каждую; не
+// добавлять записи вместо удалённых; не выключать оставшуюся; не искать в
+// ResetTelegram домен, стёртый из настроек VLESS.
+func TestReset_OtherServiceClosed(t *testing.T) {
+	t.Parallel()
+	inputs := []vlessserver.EndpointConfig{{ID: "v", Enabled: true, PublicDomain: "v.example.com"}}
+	for _, tc := range []struct {
+		reset, how, close string
+		inputs            []vlessserver.EndpointConfig
+		want, records     string
+	}{
+		{"VLESS", "отметка", "a", inputs, "a: b:t v: x:", "a- b+"},
+		{"VLESS", "отметка", "a b", inputs, "a: b: v: x:", "a- b-"},
+		{"VLESS", "удаление", "a b", inputs, "a: b: v: x:", "a- b-"},
+		{"VLESS", "переключатель", "a b", nil, "a: b: v: x:", "a- b-"},
+		{"VLESS", "отметка", "", nil, "a:t b:t v: x:", "a+ b+"},
+		{"Telegram", "отметка", "v", inputs, "a: b: v: x:", "v-"},
+		{"Telegram", "удаление", "v", inputs, "a: b: v: x:", "v-"},
+		{"Telegram", "переключатель", "v", inputs, "a: b: v: x:", "v-"},
+		{"Telegram", "отметка", "v", nil, "a: b: v: x:", "v-"},
+		{"Telegram", "переключатель", "v", nil, "a: b: v: x:", "v-"},
+		{"Telegram", "отметка", "", nil, "a: b: v:v x:", "v+"},
+	} {
+		t.Run(fmt.Sprint(tc.reset, " ", tc.how, " ", tc.close, len(tc.inputs)), func(t *testing.T) {
+			t.Parallel()
+			r := newRealIngress(t)
+			r.saveVless(true, "v.example.com")
+			if tc.inputs != nil {
+				r.vlessInputs(tc.inputs...)
+			}
+			r.must(r.saveTg(r.ep("a.example.com"), r.ep("b.example.com")))
+			r.startTg(true)
+			r.closeInCard(tc.how, strings.Fields(tc.close)...)
+			reset := r.ResetVless
+			if tc.reset == "Telegram" {
+				reset = r.ResetTelegram
+			}
+			_, err := reset(t.Context(), ResetOptions{})
+			r.must(err)
+			r.wantOpen("сброс", tc.want)
+			r.wantRecords("сброс", tc.records)
+			r.restartDaemon()
+			r.wantOpen("перезапуск демона", tc.want)
+		})
+	}
+}
+
+// Общий домен, закрытый у оставшейся службы, после сброса закрыт. Остановленный
+// Telegram, запущенный после сброса VLESS, открывает только то, что было открыто.
+func TestReset_SharedAndStopped(t *testing.T) {
+	t.Parallel()
+	r := newRealIngress(t)
+	r.saveVless(true, "a.example.com")
+	r.vlessInputs(vlessserver.EndpointConfig{ID: "a", Enabled: true, PublicDomain: "a.example.com"})
+	r.must(r.saveTg(r.ep("a.example.com")))
+	r.startTg(true)
+	r.saveCard(func(cfg *cdndispatcher.Config) { cfg.Routes[0].RouteTelegram = false })
+	r.wantOpen("общий домен", "a:v")
+	_, err := r.ResetVless(t.Context(), ResetOptions{})
+	r.must(err)
+	r.wantOpen("общий домен, сброс", "a:")
+
+	r = newRealIngress(t)
+	r.saveVless(true, "v.example.com")
+	r.must(r.saveTg(r.ep("a.example.com"), r.ep("b.example.com")))
+	r.startTg(true)
+	r.closeInCard("удаление", "b")
+	r.startTg(false)
+	_, err = r.ResetVless(t.Context(), ResetOptions{})
+	r.must(err)
+	r.startTg(true)
+	r.wantOpen("запуск Telegram после сброса", "a:t b: v:")
+}
+
 // Мастер одной службы открывает её домен, а закрытый домен другой — нет, даже если
 // закрыты все.
 // Правка: передавать в mergeServiceRoutes candXray и candTg вместо присланного.
