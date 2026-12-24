@@ -42,12 +42,26 @@ describe('module transport lint rule', () => {
 		"export const x = new WebSocket('ws://h/');\n",
 		"export const x = new window.WebSocket('ws://h/');\n",
 		"export const x = new EventSource('/api/events');\n",
+		'export const x = new XMLHttpRequest();\n',
 	])('own request is an error: %s', async (code) => {
 		expect(await own(code)).toBe(1);
 	}, 60_000);
 
 	it('page of module: own request is an error', async () => {
 		expect(await own('<script lang="ts">\n\tvoid fetch(\'/api/m/hello/note\');\n</script>\n', PAGE)).toBe(1);
+	}, 60_000);
+
+	it('pages without their own lib/modules directory are covered', async () => {
+		const page = new URL('../../routes/(m-nolib)/nolib/+page.svelte', import.meta.url).pathname;
+		expect(await own('<script lang="ts">\n\tvoid fetch(\'/x\');\n</script>\n', page)).toBe(1);
+		const code = '<script lang="ts">\n\timport x from \'$lib/modules/hello/api\';\n\timport { api } from \'$lib/api/client\';\n\tconsole.log(x, api);\n</script>\n';
+		expect(await restricted(code, page)).toBe(2);
+	}, 60_000);
+
+	it.each(['client', 'clientCore', 'clientSystem', 'events'])('2.x client is an error: %s', async (name) => {
+		const code = `import * as x from '$lib/api/${name}';\n`;
+		expect(await restricted(`${code}export { x };\n`)).toBe(1);
+		expect(await restricted(`<script lang="ts">\n\t${code}\tconsole.log(x);\n</script>\n`, PAGE)).toBe(1);
 	}, 60_000);
 
 	it('apiFor is allowed', async () => {

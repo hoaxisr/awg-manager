@@ -461,7 +461,7 @@ tar --format=ustar --owner=0 --group=0 --numeric-owner -C x-foo -cf - . | zstd -
 
 Правила для кода модуля:
 - импорт — из `$lib/components/ui`, `$lib/components/layout`, `$lib/i18n` (тексты страниц), `$lib/stores/storeRegistry` (подписка на инвалидацию `onResourceInvalidated`), `$lib/stores/notifications`, `$lib/api/core`, `$lib/utils` и своего каталога; из каталога другого модуля — нельзя. Импорт `$lib/modules/<другой>` ловит lint, относительный путь туда же он не видит;
-- `api.ts` модуля — только через `apiFor('<имя>')` из `$lib/api/core`, как в `lib/modules/hello/api.ts`: успех — голое тело, отказ — `ApiError` с `code`, `message`, `status`, `details`. 401 обрабатывает оболочка: вместо страницы встаёт форма входа. Свой `fetch`, `WebSocket` и `EventSource` в `lib/modules/**` и `routes/(m-*)/**` запрещает lint;
+- `api.ts` модуля — только через `apiFor('<имя>')` из `$lib/api/core`, как в `lib/modules/hello/api.ts`: успех — голое тело, отказ — `ApiError` с `code`, `message`, `status`, `details`. 401 обрабатывает оболочка: вместо страницы встаёт форма входа. Свой `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` и импорт клиента 2.x (`$lib/api/client*`, `$lib/api/events`) в `lib/modules/**` и `routes/(m-*)/**` запрещает lint;
 - у группы страниц есть `+layout.svelte` с `CoreLogin` (`$lib/components/CoreLogin.svelte`), как у `(m-hello)`: страница видна только вошедшему;
 - запросы — только к `/api/m/<имя>/…` через свой `api.ts` и к публичному API ядра (`/api/tunnels` и т.п.);
 - ключи событий — union в `resources.ts`, он же добавляется в `ModuleResourceKey` (`lib/modules/resources.ts`); тест сверяет его с `resources`/`streams` манифеста в обе стороны;

@@ -11,6 +11,21 @@ const moduleNames = readdirSync(new URL('./src/lib/modules', import.meta.url), {
 	.filter((e) => e.isDirectory())
 	.map((e) => e.name);
 
+// Скобки группы — классом символов: `(m-*)` minimatch понимает как extglob. Имён в пути нет:
+// страницы без своего каталога в src/lib/modules тоже под правилом.
+const MODULE_FILES = ['src/lib/modules/**', 'src/routes/[(]m-*[)]/**'];
+
+// Ограничение: относительный импорт чужого модуля ('../other/api') правило не
+// ловит — паттерн '../*' запретил бы и законные импорты внутри своего каталога.
+const foreignModule = (...own) => ({
+	group: ['$lib/modules/*', ...own],
+	message: 'импорт из чужого модуля запрещён (MODULES.md §6)',
+});
+const client2x = {
+	group: ['$lib/api/client*', '$lib/api/events'],
+	message: 'клиент 2.x ядро не понимает: модулю — $lib/api/core (MODULES.md §6)',
+};
+
 export default tseslint.config(
 	{
 		ignores: [
@@ -72,35 +87,18 @@ export default tseslint.config(
 			'@typescript-eslint/no-explicit-any': 'error',
 		},
 	},
-	// Ограничение: относительный импорт чужого модуля ('../other/api') правило не
-	// ловит — паттерн '../*' запретил бы и законные импорты внутри своего каталога.
-	...moduleNames.map((x) => ({
-		files: [`src/lib/modules/${x}/**`, `src/routes/(m-${x})/**`],
-		rules: {
-			'no-restricted-imports': [
-				'error',
-				{
-					patterns: [
-						{
-							group: ['$lib/modules/*', `!$lib/modules/${x}`, `!$lib/modules/${x}/**`],
-							message: 'импорт из чужого модуля запрещён (MODULES.md §6)',
-						},
-					],
-				},
-			],
-		},
-	})),
 	{
-		// Свой запрос прошёл бы мимо обработки 401 и билета на соединение (MODULES.md §6).
-		files: ['src/lib/modules/**', ...moduleNames.map((x) => `src/routes/(m-${x})/**`)],
+		// Свой запрос и клиент 2.x прошли бы мимо обработки 401 и билета на соединение (MODULES.md §6).
+		files: MODULE_FILES,
 		rules: {
+			'no-restricted-imports': ['error', { patterns: [client2x, foreignModule()] }],
 			'no-restricted-syntax': [
 				'error',
 				...['CallExpression[callee.name="fetch"]', 'CallExpression[callee.property.name="fetch"]'].map((selector) => ({
 					selector,
 					message: 'запросы модуля — только через apiFor из $lib/api/core (MODULES.md §6)',
 				})),
-				...['WebSocket', 'EventSource'].flatMap((name) =>
+				...['WebSocket', 'EventSource', 'XMLHttpRequest'].flatMap((name) =>
 					[`NewExpression[callee.name="${name}"]`, `NewExpression[callee.property.name="${name}"]`].map((selector) => ({
 						selector,
 						message: `${name} модуль сам не создаёт (MODULES.md §6)`,
@@ -109,4 +107,11 @@ export default tseslint.config(
 			],
 		},
 	},
+	// Свой каталог модулю разрешён.
+	...moduleNames.map((x) => ({
+		files: [`src/lib/modules/${x}/**`, `src/routes/(m-${x})/**`],
+		rules: {
+			'no-restricted-imports': ['error', { patterns: [client2x, foreignModule(`!$lib/modules/${x}`, `!$lib/modules/${x}/**`)] }],
+		},
+	})),
 );
