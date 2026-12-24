@@ -63,7 +63,6 @@ fn is_wan_ndms_iface(iface: &IfaceOut, kernel: &str, tunnel_kernels: &BTreeSet<S
             | "Port"
             | "AccessPoint"
             | "WifiMaster"
-            | "Vlan"
             | "Loopback"
             | "Null"
     )
@@ -114,7 +113,6 @@ impl SnapshotDir {
         let mut sources = Vec::with_capacity(raw.len());
         let mut used_ipv4 = Vec::new();
         let mut tunnel_kernels = BTreeSet::new();
-        let mut tunnel_ndms_to_kernel = BTreeMap::new();
         for t in &raw {
             let id = t.id.to_string();
             let mode = mode_of(t.backend);
@@ -139,10 +137,7 @@ impl SnapshotDir {
             if let Some(link) = &t.link {
                 let k = warp::sanitize_iface_name(&link.kernel);
                 if !k.is_empty() {
-                    tunnel_kernels.insert(k.clone());
-                    if !link.ndms.trim().is_empty() {
-                        tunnel_ndms_to_kernel.insert(link.ndms.trim().to_owned(), k);
-                    }
+                    tunnel_kernels.insert(k);
                 }
             }
             let address_v4 = t
@@ -178,6 +173,9 @@ impl SnapshotDir {
                 is_warp,
                 owned,
                 running,
+                state: t.state,
+                reason: t.reason.clone(),
+                stale: t.stale,
                 default_route: t.default_route,
                 protected,
                 protect_reason: if protected {
@@ -188,28 +186,27 @@ impl SnapshotDir {
             });
         }
 
-        let mut ndms_to_kernel = BTreeMap::new();
+        let mut ndms_to_wan_kernel = BTreeMap::new();
         for i in ndms_ifaces {
             if let Some(raw_k) = i.kernel.as_deref() {
                 let k = warp::sanitize_iface_name(raw_k);
-                if !k.is_empty() && !i.id.trim().is_empty() {
-                    ndms_to_kernel.insert(i.id.trim().to_owned(), k);
+                if !k.is_empty()
+                    && !i.id.trim().is_empty()
+                    && is_wan_ndms_iface(i, &k, &tunnel_kernels)
+                {
+                    ndms_to_wan_kernel.insert(i.id.trim().to_owned(), k);
                 }
             }
         }
 
         let mut default_wan = String::new();
         if let Some(route_iface) = default_route_ndms.map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(k) = ndms_to_kernel
-                .get(route_iface)
-                .or_else(|| tunnel_ndms_to_kernel.get(route_iface))
-            {
+            if let Some(k) = ndms_to_wan_kernel.get(route_iface) {
                 default_wan = k.clone();
-            } else if tunnel_kernels.contains(route_iface)
-                || ndms_ifaces
-                    .iter()
-                    .any(|i| i.kernel.as_deref() == Some(route_iface))
-            {
+            } else if ndms_ifaces.iter().any(|i| {
+                i.kernel.as_deref() == Some(route_iface)
+                    && is_wan_ndms_iface(i, route_iface, &tunnel_kernels)
+            }) {
                 default_wan = warp::sanitize_iface_name(route_iface);
             }
         }
@@ -217,7 +214,7 @@ impl SnapshotDir {
             for t in &raw {
                 if t.state == TunnelState::Running
                     && let Some(wan_id) = t.active_wan.as_deref()
-                    && let Some(k) = ndms_to_kernel.get(wan_id.trim())
+                    && let Some(k) = ndms_to_wan_kernel.get(wan_id.trim())
                 {
                     default_wan = k.clone();
                     break;
@@ -618,7 +615,11 @@ pub fn read_error(e: CoreError) -> FreeVpnError {
 pub fn write_error(e: CoreError) -> CoreWriteError {
     match e {
         CoreError::Api { status, body } if (400..500).contains(&status) => {
-            let msg = format!("{}: {}", body.code, body.message);
+            let msg = if body.message.trim().is_empty() {
+                format!("ядро отклонило запрос (HTTP {status})")
+            } else {
+                body.message
+            };
             let err = match status {
                 403 if body.code == "not_owned" => FreeVpnError::NotOwned(msg),
                 409 => FreeVpnError::Conflict(msg),
@@ -683,6 +684,9 @@ pub fn created_tunnel_ref(mode: TargetMode, id: &str, name: &str) -> TunnelRef {
         is_warp: true,
         owned: true,
         running: false,
+        state: TunnelState::Stopped,
+        reason: None,
+        stale: false,
         default_route: false,
         protected: false,
         protect_reason: String::new(),
@@ -720,128 +724,165 @@ fn truncate_utf8_bytes(s: &mut String, max_bytes: usize) {
     s.truncate(end);
 }
 
-/// Собирает событие потока `freevpn.scan` с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
-pub fn bounded_scan_stream_event(status: &ScanStatus) -> Option<Publish> {
-    let mut trimmed = status.clone();
-    loop {
-        let data = serde_json::to_value(&trimmed).ok()?;
-        let p = Publish::Stream {
-            stream: crate::api::STREAM_SCAN.to_owned(),
-            data,
-        };
-        if serde_json::to_vec(&p).is_ok_and(|v| v.len() <= MAX_EVENT_BODY_BYTES) {
+fn try_stream_event<T: Serialize>(stream: &str, payload: &T) -> Option<Publish> {
+    let data = serde_json::to_value(payload).ok()?;
+    let p = Publish::Stream {
+        stream: stream.to_owned(),
+        data,
+    };
+    serde_json::to_vec(&p)
+        .ok()
+        .filter(|v| v.len() <= MAX_EVENT_BODY_BYTES)
+        .map(|_| p)
+}
+
+/// Единый построитель событий потоков с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
+///
+/// Если исходный снимок не помещается, двоичным поиском подбирает максимальное число элементов
+/// `0..item_count`, помечает `truncated = true` через `apply_len`, а при переполнении даже с 0
+/// элементов применяет запасное усечение `fallback_shrink` (текст ошибки / `awg`).
+fn bounded_stream_event<T: Serialize + Clone>(
+    stream: &str,
+    status: &T,
+    item_count: usize,
+    apply_len: impl Fn(&T, usize) -> T,
+    fallback_shrink: impl Fn(&mut T) -> bool,
+) -> Option<Publish> {
+    if let Some(p) = try_stream_event(stream, status) {
+        return Some(p);
+    }
+    if item_count > 0 {
+        let mut lo = 0usize;
+        let mut hi = item_count - 1;
+        let mut best: Option<Publish> = None;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let cand = apply_len(status, mid);
+            if let Some(p) = try_stream_event(stream, &cand) {
+                best = Some(p);
+                lo = mid + 1;
+            } else if mid == 0 {
+                break;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    let mut trimmed = apply_len(status, 0);
+    while fallback_shrink(&mut trimmed) {
+        if let Some(p) = try_stream_event(stream, &trimmed) {
             return Some(p);
         }
-        if trimmed.hits.is_empty() {
-            truncate_utf8_bytes(&mut trimmed.error, 256);
-            let data = serde_json::to_value(&trimmed).ok()?;
-            let p = Publish::Stream {
-                stream: crate::api::STREAM_SCAN.to_owned(),
-                data,
-            };
-            return serde_json::to_vec(&p)
-                .ok()
-                .filter(|v| v.len() <= MAX_EVENT_BODY_BYTES)
-                .map(|_| p);
-        }
-        let next_len = trimmed.hits.len() / 2;
-        trimmed.hits.truncate(next_len);
     }
+    try_stream_event(stream, &trimmed)
+}
+
+/// Собирает событие потока `freevpn.scan` с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
+pub fn bounded_scan_stream_event(status: &ScanStatus) -> Option<Publish> {
+    bounded_stream_event(
+        crate::api::STREAM_SCAN,
+        status,
+        status.hits.len(),
+        |base, keep| {
+            let mut s = base.clone();
+            s.hits.truncate(keep);
+            s.truncated = true;
+            s
+        },
+        |s| {
+            s.truncated = true;
+            if s.error.len() > 256 {
+                truncate_utf8_bytes(&mut s.error, 256);
+                true
+            } else {
+                s.awg.take().is_some()
+            }
+        },
+    )
 }
 
 /// Собирает событие потока `freevpn.find_junk` с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
 pub fn bounded_find_junk_stream_event(status: &FindJunkStatus) -> Option<Publish> {
-    let mut trimmed = status.clone();
-    loop {
-        let data = serde_json::to_value(&trimmed).ok()?;
-        let p = Publish::Stream {
-            stream: crate::api::STREAM_FIND_JUNK.to_owned(),
-            data,
-        };
-        if serde_json::to_vec(&p).is_ok_and(|v| v.len() <= MAX_EVENT_BODY_BYTES) {
-            return Some(p);
-        }
-        if trimmed.attempts.is_empty() {
-            truncate_utf8_bytes(&mut trimmed.error, 256);
-            let data = serde_json::to_value(&trimmed).ok()?;
-            let p = Publish::Stream {
-                stream: crate::api::STREAM_FIND_JUNK.to_owned(),
-                data,
-            };
-            return serde_json::to_vec(&p)
-                .ok()
-                .filter(|v| v.len() <= MAX_EVENT_BODY_BYTES)
-                .map(|_| p);
-        }
-        let keep = trimmed.attempts.len() / 2;
-        let drop_prefix = trimmed.attempts.len() - keep;
-        trimmed.attempts.drain(..drop_prefix);
-    }
-}
-
-pub async fn publish_scan_stream(core: &Core, status: &ScanStatus) {
-    let Some(p) = bounded_scan_stream_event(status) else {
-        log::warn("событие потока freevpn.scan превышает 16 КиБ и пропущено");
-        return;
-    };
-    if let Err(e) = core.publish(&p).await {
-        log::warn(format_args!(
-            "поток {} не опубликован: {e}",
-            crate::api::STREAM_SCAN
-        ));
-    }
-}
-
-pub async fn publish_find_junk_stream(core: &Core, status: &FindJunkStatus) {
-    let Some(p) = bounded_find_junk_stream_event(status) else {
-        log::warn("событие потока freevpn.find_junk превышает 16 КиБ и пропущено");
-        return;
-    };
-    if let Err(e) = core.publish(&p).await {
-        log::warn(format_args!(
-            "поток {} не опубликован: {e}",
-            crate::api::STREAM_FIND_JUNK
-        ));
-    }
+    bounded_stream_event(
+        crate::api::STREAM_FIND_JUNK,
+        status,
+        status.attempts.len(),
+        |base, keep| {
+            let mut s = base.clone();
+            let drop_prefix = s.attempts.len().saturating_sub(keep);
+            s.attempts.drain(..drop_prefix);
+            s.truncated = true;
+            s
+        },
+        |s| {
+            s.truncated = true;
+            if s.error.len() > 256 {
+                truncate_utf8_bytes(&mut s.error, 256);
+                true
+            } else {
+                false
+            }
+        },
+    )
 }
 
 /// Собирает событие потока `freevpn.get_warp` с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
 pub fn bounded_get_warp_stream_event(status: &GetWarpStatus) -> Option<Publish> {
-    let mut trimmed = status.clone();
-    let check = |st: &GetWarpStatus| -> Option<Publish> {
-        let data = serde_json::to_value(st).ok()?;
-        let p = Publish::Stream {
-            stream: crate::api::STREAM_GET_WARP.to_owned(),
-            data,
-        };
-        serde_json::to_vec(&p)
-            .ok()
-            .filter(|v| v.len() <= MAX_EVENT_BODY_BYTES)
-            .map(|_| p)
-    };
-    if let Some(p) = check(&trimmed) {
-        return Some(p);
-    }
-    truncate_utf8_bytes(&mut trimmed.error, 256);
-    if let Some(p) = check(&trimmed) {
-        return Some(p);
-    }
-    trimmed.selected_awg = None;
-    if let Some(hit) = trimmed.selected_hit.as_mut() {
-        hit.awg = None;
-    }
-    check(&trimmed)
+    bounded_stream_event(
+        crate::api::STREAM_GET_WARP,
+        status,
+        status.hits.len(),
+        |base, keep| {
+            let mut s = base.clone();
+            s.hits.truncate(keep);
+            s.truncated = true;
+            s
+        },
+        |s| {
+            s.truncated = true;
+            if s.error.len() > 256 {
+                truncate_utf8_bytes(&mut s.error, 256);
+                true
+            } else {
+                s.selected_awg.take().is_some()
+            }
+        },
+    )
 }
 
-pub async fn publish_get_warp_stream(core: &Core, status: &GetWarpStatus) {
-    let Some(p) = bounded_get_warp_stream_event(status) else {
-        log::warn("событие потока freevpn.get_warp превышает 16 КиБ и пропущено");
+async fn publish_stream_event(core: &Core, stream: &str, event: Option<Publish>) {
+    let Some(p) = event else {
+        log::warn(format_args!(
+            "событие потока {stream} превышает 16 КиБ и пропущено"
+        ));
         return;
     };
     if let Err(e) = core.publish(&p).await {
-        log::warn(format_args!(
-            "поток {} не опубликован: {e}",
-            crate::api::STREAM_GET_WARP
-        ));
+        log::warn(format_args!("поток {stream} не опубликован: {e}"));
     }
+}
+
+pub async fn publish_scan_stream(core: &Core, status: &ScanStatus) {
+    publish_stream_event(core, crate::api::STREAM_SCAN, bounded_scan_stream_event(status)).await;
+}
+
+pub async fn publish_find_junk_stream(core: &Core, status: &FindJunkStatus) {
+    publish_stream_event(
+        core,
+        crate::api::STREAM_FIND_JUNK,
+        bounded_find_junk_stream_event(status),
+    )
+    .await;
+}
+
+pub async fn publish_get_warp_stream(core: &Core, status: &GetWarpStatus) {
+    publish_stream_event(
+        core,
+        crate::api::STREAM_GET_WARP,
+        bounded_get_warp_stream_event(status),
+    )
+    .await;
 }

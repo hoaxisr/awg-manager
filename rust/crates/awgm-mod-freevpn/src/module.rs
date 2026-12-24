@@ -66,11 +66,11 @@ async fn run_retire_worker(st: St, mut wake: mpsc::UnboundedReceiver<Route>) {
                 &data.tunnel_accounts,
                 &acct.public_key,
             );
-            if owners.is_empty() && !st.scanner.is_key_protected(&acct.public_key) {
+            if owners.is_empty() {
                 if st.retire_pending_account(&acct, route.clone()).await {
                     st.publish("account_retired").await;
                 }
-            } else if !owners.is_empty() {
+            } else {
                 holders.extend(owners.into_iter().map(|t| t.name));
             }
         }
@@ -194,7 +194,7 @@ async fn converge(st: &St) -> Result<bool, FreeVpnError> {
     let core_owned = snapshot.owned_by_core_ids();
 
     let skip_pending_create = st.scanner.is_create_in_flight();
-    let skip_pending_register = st.scanner.is_primary_reg_in_flight();
+    let skip_pending_register = st.scanner.is_reg_in_flight();
     let apply_converge = move |d: &mut ModuleData| -> bool {
         let mut fresh = if skip_pending_create {
             false

@@ -7,6 +7,7 @@ mod validate;
 
 use std::fmt;
 
+use awgm_proto::tunnel::TunnelState;
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroize;
@@ -19,9 +20,9 @@ pub use conf::{
     ConfOptions, ExportRequest, ExportResult, MAX_SCAN_SIGNATURE_RAW_BYTES, NESTED_SIGNATURE_MAX,
     adaptive_search_seconds, build_conf_with_options, check_signature_packets, cps_to_raw,
     current_unix_u32, derive_warp_tunnel_name, export_conf, export_tunnel_conf, fill_os_random,
-    fit_signature, fit_signature_runtime, is_valid_colo_code, normalize_awg_params,
-    normalize_config, normalize_content_padding, normalize_filters, sanitize_iface_name,
-    signature_hex, signature_hex_runtime, validate_awg_params, validate_scan_iface_name,
+    fit_signature_runtime, is_valid_colo_code, normalize_awg_params, normalize_config,
+    normalize_content_padding, normalize_filters, sanitize_iface_name, signature_hex_runtime,
+    validate_awg_params, validate_scan_iface_name,
 };
 pub use ops::{
     ApplyRequest, ApplyResult, ExecutedWarpCreate, PreparedWarpSwap, SwapOptions, WarpCreatePlan,
@@ -78,9 +79,10 @@ pub const WARP_MAX_HANDSHAKE_ATTEMPTS: &str = "15-20";
 pub const WARP_JITTER_KEEPALIVE: &str = "25-35";
 
 /// Тип управляемого туннеля в 3.0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TargetMode {
+    #[default]
     Kernel,
     #[serde(alias = "nativewg")]
     Native,
@@ -568,6 +570,10 @@ pub struct TunnelRef {
     pub is_warp: bool,
     pub owned: bool,
     pub running: bool,
+    pub state: TunnelState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub stale: bool,
     #[serde(default)]
     pub default_route: bool,
     pub protected: bool,

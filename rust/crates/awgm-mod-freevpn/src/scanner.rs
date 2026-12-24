@@ -8,7 +8,7 @@
 //! - планирование отдельной учётной записи сканера до любого прерывания одиночного туннеля;
 //! - адаптивный подбор маскировки и `find-junk` строго в разрешённом B26 пространстве (`none`/`custom`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -73,9 +73,12 @@ pub const MAX_ENGINE_LINE_BYTES: usize = 1024 * 1024;
 /// Потолок буфера `stderr` сканера (2 KiB, B22).
 pub const MAX_ENGINE_STDERR_BYTES: usize = 2048;
 
-const ADAPTIVE_MIN_TRIAL_MS: u32 = 2500;
-const ADAPTIVE_CANDIDATES_PER_SEC: u32 = 20;
-const ADAPTIVE_MIN_CANDIDATES: u32 = 50;
+/// Сообщение об отсутствии исполнителя сканера (без технических имён).
+pub(crate) const ERR_SCANNER_UNAVAILABLE: &str = "сканер WARP недоступен";
+
+pub(crate) const ADAPTIVE_MIN_TRIAL_MS: u32 = 2500;
+pub(crate) const ADAPTIVE_CANDIDATES_PER_SEC: u32 = 20;
+pub(crate) const ADAPTIVE_MIN_CANDIDATES: u32 = 50;
 
 /// Запасные профили `(Jc, Jmin, Jmax)` для адаптивного подбора в разрешённом B26-пространстве.
 const ADAPTIVE_JUNK_PRESETS: &[(u16, u16, u16)] = &[
@@ -292,9 +295,8 @@ fn bound_field(s: &str, max_bytes: usize) -> String {
 }
 
 impl EngineEvent {
-    pub fn to_hit(&self, winning_awg: Option<AwgParams>) -> Hit {
+    pub fn to_hit(&self) -> Hit {
         Hit {
-            awg: winning_awg,
             endpoint: bound_field(&self.endpoint, 64),
             handshake_ms: self.handshake_ms,
             ping_ms: self.ping_ms,
@@ -328,8 +330,6 @@ pub fn parse_engine_event_line(line: &str) -> Result<Option<EngineEvent>, FreeVp
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hit {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub awg: Option<AwgParams>,
     pub endpoint: String,
     pub handshake_ms: u32,
     pub ping_ms: u32,
@@ -347,6 +347,59 @@ pub fn sort_hits(hits: &mut [Hit]) {
             .cmp(&rank(b.ping_ms))
             .then_with(|| a.handshake_ms.cmp(&b.handshake_ms))
     });
+}
+
+/// Добавляет или обновляет находку по адресу (выбирая меньший ненулевой `ping_ms`,
+/// затем меньший `handshake_ms`), сортирует и ограничивает список до `max_hits`.
+pub fn upsert_hit(hits: &mut Vec<Hit>, hit: Hit, max_hits: usize) {
+    let rank = |h: &Hit| (if h.ping_ms == 0 { u32::MAX } else { h.ping_ms }, h.handshake_ms);
+    if let Some(existing) = hits.iter_mut().find(|h| h.endpoint == hit.endpoint) {
+        if rank(&hit) < rank(existing) {
+            *existing = hit;
+        }
+    } else {
+        hits.push(hit);
+    }
+    sort_hits(hits);
+    if hits.len() > max_hits {
+        hits.truncate(max_hits);
+    }
+}
+
+/// Общая проверка списка серверов, таймаута и интерфейса сканирования.
+pub(crate) fn validate_scan_common_inputs(
+    endpoints: &[String],
+    timeout_ms: u32,
+    ifname: &str,
+) -> Result<String, FreeVpnError> {
+    if endpoints.len() > MAX_SCAN_CANDIDATES {
+        return Err(FreeVpnError::InvalidInput(format!(
+            "в списке серверов больше {MAX_SCAN_CANDIDATES} адресов"
+        )));
+    }
+    for ep in endpoints {
+        valid_ipv4_endpoint(ep)?;
+    }
+    if timeout_ms != 0 && !(100..=30_000).contains(&timeout_ms) {
+        return Err(FreeVpnError::InvalidInput(
+            "таймаут сканирования вне допустимого диапазона (100..=30000 мс)".to_owned(),
+        ));
+    }
+    validate_scan_iface_name(ifname)
+}
+
+/// Стадия выполнения ручного сканирования или подбора маскировки.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanStage {
+    #[default]
+    Idle,
+    Preparing,
+    Scanning,
+    Masking,
+    Done,
+    Cancelled,
+    Failed,
 }
 
 /// Запрос ручного сканирования `POST /api/m/freevpn/scan/start` (B20, B21).
@@ -375,6 +428,7 @@ pub struct ScanRequest {
 pub struct ScanStatus {
     pub run_id: u64,
     pub running: bool,
+    pub stage: ScanStage,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub owner: String,
     pub started_at_unix: i64,
@@ -382,29 +436,32 @@ pub struct ScanStatus {
     pub total: u32,
     pub done: u32,
     pub hits: Vec<Hit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awg: Option<AwgParams>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error_code: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub error: String,
     pub aborted: bool,
     pub elapsed_ms: u32,
 }
 
-/// Результат разрешения маршрута сканирования по `link.kernel` и `defaultRoute`.
+/// Результат разрешения маршрута сканирования по `link.kernel`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedScanRoute {
     /// Имя интерфейса ядра для `SO_BINDTODEVICE` (пусто — маршрут по умолчанию).
     pub ifname: String,
-    /// Внешний туннель ядра, через который пойдёт трафик сканера (по совпадению `link.kernel`
-    /// либо как активный `defaultRoute: true` туннель при пустом `ifname`).
+    /// Внешний туннель ядра, через который пойдёт трафик сканера (по совпадению `link.kernel`).
     pub outer_tunnel: Option<TunnelRef>,
 }
 
 /// Определяет исходящий интерфейс ядра и возможный внешний туннель.
 ///
-/// Приоритет выбора интерфейса: явный `override_iface` -> `config_iface` -> активный туннель
-/// с `defaultRoute: true` -> `default_wan` (из `GET /ndms/rci/show/ip/route` + `GET /ndms/interfaces`).
-/// Сопоставление туннелей идёт строго по имени интерфейса ядра (`TunnelRef.iface` = `link.kernel`).
-/// В `ResolvedScanRoute.ifname` возвращается эффективное kernel-имя интерфейса, чтобы в сканер
-/// не передавалась пустая строка вместо default WAN или default-route туннеля.
+/// Приоритет выбора интерфейса (как в 2.x): выбор в запросе (`override_iface`) ->
+/// настройка (`config_iface`) -> WAN (`default_wan`). Туннель с `defaultRoute: true`
+/// без явного выбора не берётся, чтобы поиск нового сервера не шёл через сломанный WARP.
 pub fn resolve_scan_route(
     override_iface: &str,
     config_iface: &str,
@@ -414,32 +471,18 @@ pub fn resolve_scan_route(
     let ovr = validate_scan_iface_name(override_iface)?;
     let cfg = validate_scan_iface_name(config_iface)?;
     let explicit = if !ovr.is_empty() { ovr } else { cfg };
-    if !explicit.is_empty() {
-        let outer_tunnel = tunnels.iter().find(|t| t.iface == explicit).cloned();
-        return Ok(ResolvedScanRoute {
-            ifname: explicit,
-            outer_tunnel,
-        });
-    }
-    if let Some(def_tun) = tunnels.iter().find(|t| t.default_route && t.running) {
-        let ifname = if !def_tun.iface.trim().is_empty() {
-            sanitize_iface_name(&def_tun.iface)
-        } else {
-            sanitize_iface_name(default_wan)
-        };
-        return Ok(ResolvedScanRoute {
-            ifname,
-            outer_tunnel: Some(def_tun.clone()),
-        });
-    }
-    let def_iface = sanitize_iface_name(default_wan);
-    let outer_tunnel = if !def_iface.is_empty() {
-        tunnels.iter().find(|t| t.iface == def_iface).cloned()
+    let ifname = if !explicit.is_empty() {
+        explicit
+    } else {
+        sanitize_iface_name(default_wan)
+    };
+    let outer_tunnel = if !ifname.is_empty() {
+        tunnels.iter().find(|t| t.iface == ifname).cloned()
     } else {
         None
     };
     Ok(ResolvedScanRoute {
-        ifname: def_iface,
+        ifname,
         outer_tunnel,
     })
 }
@@ -460,14 +503,7 @@ pub fn build_scan_params_for_route(
     base_awg: &AwgParams,
     ctx: &ScanBuildContext<'_>,
 ) -> Result<ScanParams, FreeVpnError> {
-    if req.endpoints.len() > MAX_SCAN_CANDIDATES {
-        return Err(FreeVpnError::InvalidInput(format!(
-            "в списке endpoint больше {MAX_SCAN_CANDIDATES} адресов"
-        )));
-    }
-    for ep in &req.endpoints {
-        valid_ipv4_endpoint(ep)?;
-    }
+    let ifname = validate_scan_common_inputs(&req.endpoints, req.timeout_ms, ctx.ifname)?;
 
     let filters = normalize_filters(req.filters.clone());
     let outer_is_warp = ctx.outer_warp.is_some_and(|t| t.is_warp);
@@ -490,10 +526,6 @@ pub fn build_scan_params_for_route(
     }
     let timeout_ms = if req.timeout_ms == 0 {
         1500
-    } else if !(100..=30_000).contains(&req.timeout_ms) {
-        return Err(FreeVpnError::InvalidInput(
-            "таймаут сканирования вне допустимого диапазона (100..=30000 мс)".to_owned(),
-        ));
     } else {
         req.timeout_ms
     };
@@ -541,7 +573,6 @@ pub fn build_scan_params_for_route(
     } else {
         filters.ports.clone()
     };
-    let ifname = validate_scan_iface_name(ctx.ifname)?;
 
     let exclude_colos: Vec<String> = filters
         .exclude_colos
@@ -736,7 +767,7 @@ pub fn adaptive_candidates_for(base_awg: &AwgParams) -> Vec<AwgParams> {
     }
 
     for &(jc, jmin, jmax) in ADAPTIVE_JUNK_PRESETS {
-        let cand = preserve_awg3_flags(
+        let cand = merge_preserved_awg3(
             AwgParams {
                 signature_profile: "none".to_owned(),
                 jc,
@@ -828,12 +859,58 @@ impl ScanCoordinator {
         &self.status
     }
 
-    pub fn active_scan_key(&self) -> Option<&str> {
+    pub(crate) fn active_scan_key(&self) -> Option<&str> {
         self.active_scan_key.as_deref()
     }
 
     pub fn is_running(&self) -> bool {
         self.status.running
+    }
+
+    /// Переводит координатор в стадию подготовки до получения маршрутов и аккаунта сканера.
+    pub(crate) fn begin_preparing(&mut self, now_unix: i64) -> u64 {
+        self.next_run_id += 1;
+        let run_id = self.next_run_id;
+        self.active_max_hits = 20;
+        self.active_scan_key = None;
+        self.status = ScanStatus {
+            run_id,
+            running: true,
+            stage: ScanStage::Preparing,
+            owner: "manual".to_owned(),
+            started_at_unix: now_unix,
+            ..ScanStatus::default()
+        };
+        run_id
+    }
+
+    /// Переводит подготовленный прогон в активное сканирование с фиксацией `max_hits` и ключа.
+    pub(crate) fn activate_prepared(
+        &mut self,
+        run_id: u64,
+        max_hits: u32,
+        scan_public_key: String,
+    ) -> bool {
+        if !self.status.running || self.status.run_id != run_id {
+            return false;
+        }
+        self.active_max_hits = if !(1..=100).contains(&max_hits) {
+            20
+        } else {
+            max_hits as usize
+        };
+        self.active_scan_key = Some(scan_public_key);
+        self.status.stage = ScanStage::Scanning;
+        true
+    }
+
+    /// Обновляет стадию активного прогона (например, переход к адаптивному подбору маски).
+    pub(crate) fn set_stage(&mut self, run_id: u64, stage: ScanStage) -> bool {
+        if !self.status.running || self.status.run_id != run_id {
+            return false;
+        }
+        self.status.stage = stage;
+        true
     }
 
     /// Запускает новый прогон, проверяя доступность сканера и отсутствие конкурентного запуска (B21).
@@ -847,7 +924,7 @@ impl ScanCoordinator {
     ) -> Result<u64, FreeVpnError> {
         if !scanner_available {
             return Err(FreeVpnError::ScannerUnavailable(
-                "модуль сканера awgm-warpscout не найден".to_owned(),
+                ERR_SCANNER_UNAVAILABLE.to_owned(),
             ));
         }
         if self.status.running || other_engine_busy {
@@ -855,27 +932,8 @@ impl ScanCoordinator {
                 "сканирование или подбор маскировки уже выполняется".to_owned(),
             ));
         }
-        self.next_run_id += 1;
-        let run_id = self.next_run_id;
-        self.active_max_hits = if !(1..=100).contains(&max_hits) {
-            20
-        } else {
-            max_hits as usize
-        };
-        self.active_scan_key = Some(scan_public_key);
-        self.status = ScanStatus {
-            run_id,
-            running: true,
-            owner: "manual".to_owned(),
-            started_at_unix: now_unix,
-            finished_at_unix: 0,
-            total: 0,
-            done: 0,
-            hits: Vec::new(),
-            error: String::new(),
-            aborted: false,
-            elapsed_ms: 0,
-        };
+        let run_id = self.begin_preparing(now_unix);
+        self.activate_prepared(run_id, max_hits, scan_public_key);
         Ok(run_id)
     }
 
@@ -884,7 +942,7 @@ impl ScanCoordinator {
         &mut self,
         run_id: u64,
         ev: &EngineEvent,
-        winning_awg: Option<AwgParams>,
+        winning_awg: Option<&AwgParams>,
     ) -> bool {
         if !self.status.running || self.status.run_id != run_id {
             return false;
@@ -901,33 +959,10 @@ impl ScanCoordinator {
                 if ev.endpoint.trim().is_empty() {
                     return true;
                 }
-                let hit = ev.to_hit(winning_awg);
-                if let Some(existing) = self
-                    .status
-                    .hits
-                    .iter_mut()
-                    .find(|h| h.endpoint == hit.endpoint)
-                {
-                    let new_rank = if hit.ping_ms == 0 {
-                        u32::MAX
-                    } else {
-                        hit.ping_ms
-                    };
-                    let old_rank = if existing.ping_ms == 0 {
-                        u32::MAX
-                    } else {
-                        existing.ping_ms
-                    };
-                    if (new_rank, hit.handshake_ms) < (old_rank, existing.handshake_ms) {
-                        *existing = hit;
-                    }
-                } else {
-                    self.status.hits.push(hit);
+                if let Some(awg) = winning_awg {
+                    self.status.awg = Some(awg.clone());
                 }
-                sort_hits(&mut self.status.hits);
-                if self.status.hits.len() > self.active_max_hits {
-                    self.status.hits.truncate(self.active_max_hits);
-                }
+                upsert_hit(&mut self.status.hits, ev.to_hit(), self.active_max_hits);
             }
             "done" => {
                 self.status.done = ev.scanned;
@@ -935,6 +970,7 @@ impl ScanCoordinator {
                 self.status.elapsed_ms = ev.elapsed_ms;
             }
             "error" => {
+                self.status.error_code = FreeVpnError::Upstream(String::new()).code().to_owned();
                 self.status.error = bound_scan_error(&ev.message);
             }
             _ => {}
@@ -946,6 +982,7 @@ impl ScanCoordinator {
     pub fn finish(
         &mut self,
         run_id: u64,
+        err_code: Option<&str>,
         err: Option<String>,
         aborted: bool,
         now_unix: i64,
@@ -957,9 +994,17 @@ impl ScanCoordinator {
         self.status.finished_at_unix = now_unix;
         if aborted {
             self.status.aborted = true;
-        }
-        if let Some(msg) = err {
+            self.status.stage = ScanStage::Cancelled;
+        } else if let Some(msg) = err {
+            self.status.error_code = err_code
+                .unwrap_or_else(|| FreeVpnError::Upstream(String::new()).code())
+                .to_owned();
             self.status.error = bound_scan_error(&msg);
+            self.status.stage = ScanStage::Failed;
+        } else if !self.status.error.is_empty() {
+            self.status.stage = ScanStage::Failed;
+        } else {
+            self.status.stage = ScanStage::Done;
         }
         self.active_scan_key = None;
         true
@@ -970,6 +1015,7 @@ impl ScanCoordinator {
         if self.status.running {
             self.status.running = false;
             self.status.aborted = true;
+            self.status.stage = ScanStage::Cancelled;
             self.status.finished_at_unix = now_unix;
             self.active_scan_key = None;
         }
@@ -984,43 +1030,6 @@ impl ScanCoordinator {
             false
         }
     }
-
-    /// Фиксирует отмену скана, остановленного во время подготовки до запуска `awgm-warpscout`.
-    pub fn abort_before_spawn(&mut self, now_unix: i64) -> ScanStatus {
-        self.next_run_id += 1;
-        let run_id = self.next_run_id;
-        self.active_scan_key = None;
-        self.status = ScanStatus {
-            run_id,
-            running: false,
-            owner: "manual".to_owned(),
-            started_at_unix: now_unix,
-            finished_at_unix: now_unix,
-            total: 0,
-            done: 0,
-            hits: Vec::new(),
-            error: String::new(),
-            aborted: true,
-            elapsed_ms: 0,
-        };
-        self.status.clone()
-    }
-}
-
-/// План одного адаптивного шага сканирования (B28–B30).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdaptiveTrial {
-    pub awg: Option<AwgParams>,
-    pub deadline_ms: u32,
-    pub max_candidates: u32,
-}
-
-/// Итог адаптивного поиска (B28–B30).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdaptiveResult {
-    pub hits: Vec<Hit>,
-    pub trials_run: usize,
-    pub aborted: bool,
 }
 
 /// Вычисляет бюджет времени адаптивного поиска в миллисекундах (0 при выкл/wg/nested, B28).
@@ -1030,103 +1039,6 @@ pub fn adaptive_budget_ms(filters: &Filters, nested: bool) -> u32 {
         return 0;
     }
     adaptive_search_seconds(&f).saturating_mul(1000)
-}
-
-/// Переносит флаги AWG 3.0/3.1 из текущей маски поверх кандидата (B29).
-pub fn preserve_awg3_flags(mut dst: AwgParams, src: &AwgParams) -> AwgParams {
-    dst.timing_jitter = src.timing_jitter;
-    dst.content_padding = src.content_padding.clone();
-    dst.random_trailers = src.random_trailers;
-    dst.disable_cookies = src.disable_cookies;
-    dst
-}
-
-/// Выполняет адаптивный подбор маски через коллбэк `run_trial` без настенных часов (B28–B30).
-pub fn run_adaptive_search<F>(
-    filters: &Filters,
-    base_awg: &AwgParams,
-    base_deadline_ms: u32,
-    base_max_candidates: u32,
-    nested: bool,
-    mut run_trial: F,
-) -> Result<AdaptiveResult, FreeVpnError>
-where
-    F: FnMut(&AdaptiveTrial) -> Result<(Vec<Hit>, u32, bool), FreeVpnError>,
-{
-    let budget_ms = adaptive_budget_ms(filters, nested);
-    let first = AdaptiveTrial {
-        awg: None,
-        deadline_ms: base_deadline_ms,
-        max_candidates: base_max_candidates,
-    };
-
-    let (hits, _elapsed, cancelled) = run_trial(&first)?;
-    if cancelled {
-        return Ok(AdaptiveResult {
-            hits,
-            trials_run: 1,
-            aborted: true,
-        });
-    }
-    if !hits.is_empty() || budget_ms == 0 {
-        return Ok(AdaptiveResult {
-            hits,
-            trials_run: 1,
-            aborted: false,
-        });
-    }
-
-    let candidates = adaptive_candidates_for(base_awg);
-    let total_alt = candidates.len();
-    let mut remaining_ms = budget_ms;
-    let mut trials_run = 1usize;
-
-    for (idx, cand) in candidates.into_iter().enumerate() {
-        if remaining_ms < 100 {
-            break;
-        }
-        let left_slots = (total_alt - idx) as u32;
-        let share = remaining_ms / left_slots;
-        let trial_deadline = share.max(remaining_ms.min(ADAPTIVE_MIN_TRIAL_MS));
-        let mut trial_cands =
-            ADAPTIVE_MIN_CANDIDATES.max((trial_deadline * ADAPTIVE_CANDIDATES_PER_SEC) / 1000);
-        if base_max_candidates > 0 {
-            trial_cands = trial_cands.min(base_max_candidates);
-        }
-
-        let trial = AdaptiveTrial {
-            awg: Some(cand.clone()),
-            deadline_ms: trial_deadline,
-            max_candidates: trial_cands,
-        };
-        let (mut alt_hits, elapsed_ms, alt_cancelled) = run_trial(&trial)?;
-        trials_run += 1;
-
-        if alt_cancelled {
-            return Ok(AdaptiveResult {
-                hits: Vec::new(),
-                trials_run,
-                aborted: true,
-            });
-        }
-        if !alt_hits.is_empty() {
-            for h in &mut alt_hits {
-                h.awg = Some(cand.clone());
-            }
-            return Ok(AdaptiveResult {
-                hits: alt_hits,
-                trials_run,
-                aborted: false,
-            });
-        }
-        remaining_ms = remaining_ms.saturating_sub(elapsed_ms.max(1));
-    }
-
-    Ok(AdaptiveResult {
-        hits: Vec::new(),
-        trials_run,
-        aborted: false,
-    })
 }
 
 /// Запрос запуска `find-junk` (B31, B32; профили строго `none`/`custom` по B26).
@@ -1194,6 +1106,7 @@ pub struct JunkAttempt {
 pub struct FindJunkStatus {
     pub run_id: u64,
     pub running: bool,
+    pub stage: ScanStage,
     pub started_at_unix: i64,
     pub finished_at_unix: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -1207,6 +1120,10 @@ pub struct FindJunkStatus {
     pub applied: bool,
     pub applied_attempt: u32,
     pub aborted: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error_code: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub error: String,
 }
@@ -1351,6 +1268,33 @@ impl FindJunkCoordinator {
         self.status.running
     }
 
+    /// Переводит координатор `find-junk` в стадию подготовки.
+    pub(crate) fn begin_preparing(&mut self, norm: &FindJunkRequest, now_unix: i64) -> u64 {
+        self.next_run_id += 1;
+        let run_id = self.next_run_id;
+        self.status = FindJunkStatus {
+            run_id,
+            running: true,
+            stage: ScanStage::Preparing,
+            started_at_unix: now_unix,
+            i1_profile: norm.i1_profile.clone(),
+            max_attempts: norm.max_attempts,
+            threshold_pct: norm.threshold_pct,
+            ..FindJunkStatus::default()
+        };
+        run_id
+    }
+
+    /// Переводит подготовленный прогон `find-junk` в активное выполнение.
+    pub(crate) fn activate_prepared(&mut self, run_id: u64, scan_iface: String) -> bool {
+        if !self.status.running || self.status.run_id != run_id {
+            return false;
+        }
+        self.status.scan_interface = scan_iface;
+        self.status.stage = ScanStage::Scanning;
+        true
+    }
+
     /// Запускает серию `find-junk`, фиксируя `scan_interface` и выдавая уникальный `run_id` (B31, B32).
     pub fn start(
         &mut self,
@@ -1369,31 +1313,14 @@ impl FindJunkCoordinator {
         }
         if !scanner_available {
             return Err(FreeVpnError::ScannerUnavailable(
-                "модуль сканера awgm-warpscout не найден".to_owned(),
+                ERR_SCANNER_UNAVAILABLE.to_owned(),
             ));
         }
         if self.status.running || other_engine_busy {
             return Err(FreeVpnError::ScannerBusy("сканер уже занят".to_owned()));
         }
-        self.next_run_id += 1;
-        let run_id = self.next_run_id;
-        self.status = FindJunkStatus {
-            run_id,
-            running: true,
-            started_at_unix: now_unix,
-            finished_at_unix: 0,
-            i1_profile: norm.i1_profile.clone(),
-            scan_interface: pinned_scan_iface,
-            attempt: 0,
-            max_attempts: norm.max_attempts,
-            threshold_pct: norm.threshold_pct,
-            attempts: Vec::new(),
-            best: None,
-            applied: false,
-            applied_attempt: 0,
-            aborted: false,
-            error: String::new(),
-        };
+        let run_id = self.begin_preparing(&norm, now_unix);
+        self.activate_prepared(run_id, pinned_scan_iface);
         Ok((run_id, norm))
     }
 
@@ -1430,6 +1357,7 @@ impl FindJunkCoordinator {
     pub fn finish(
         &mut self,
         run_id: u64,
+        err_code: Option<&str>,
         err: Option<String>,
         aborted: bool,
         now_unix: i64,
@@ -1441,9 +1369,15 @@ impl FindJunkCoordinator {
         self.status.finished_at_unix = now_unix;
         if aborted {
             self.status.aborted = true;
-        }
-        if let Some(msg) = err {
+            self.status.stage = ScanStage::Cancelled;
+        } else if let Some(msg) = err {
+            self.status.error_code = err_code
+                .unwrap_or_else(|| FreeVpnError::Upstream(String::new()).code())
+                .to_owned();
             self.status.error = bound_scan_error(&msg);
+            self.status.stage = ScanStage::Failed;
+        } else {
+            self.status.stage = ScanStage::Done;
         }
         true
     }
@@ -1453,6 +1387,7 @@ impl FindJunkCoordinator {
         if self.status.running {
             self.status.running = false;
             self.status.aborted = true;
+            self.status.stage = ScanStage::Cancelled;
             self.status.finished_at_unix = now_unix;
         }
     }
@@ -1465,35 +1400,6 @@ impl FindJunkCoordinator {
         } else {
             false
         }
-    }
-
-    /// Фиксирует отмену `find-junk`, остановленного во время подготовки до запуска `awgm-warpscout`.
-    pub fn abort_before_spawn(
-        &mut self,
-        norm: &FindJunkRequest,
-        pinned_scan_iface: String,
-        now_unix: i64,
-    ) -> FindJunkStatus {
-        self.next_run_id += 1;
-        let run_id = self.next_run_id;
-        self.status = FindJunkStatus {
-            run_id,
-            running: false,
-            started_at_unix: now_unix,
-            finished_at_unix: now_unix,
-            i1_profile: norm.i1_profile.clone(),
-            scan_interface: pinned_scan_iface,
-            attempt: 0,
-            max_attempts: norm.max_attempts,
-            threshold_pct: norm.threshold_pct,
-            attempts: Vec::new(),
-            best: None,
-            applied: false,
-            applied_attempt: 0,
-            aborted: true,
-            error: String::new(),
-        };
-        self.status.clone()
     }
 
     /// Подготавливает и применяет выбранную (или лучшую) попытку к `data.config.awg` (B35, B36).
@@ -1513,7 +1419,7 @@ impl FindJunkCoordinator {
         }
         if self.status.run_id == 0 || req.run_id != self.status.run_id {
             return Err(FreeVpnError::RunIdMismatch(format!(
-                "несовпадение run_id: передан {}, актуален {}",
+                "результаты подбора маскировки устарели: запрошен запуск #{}, актуален #{}",
                 req.run_id, self.status.run_id
             )));
         }
@@ -1579,23 +1485,4 @@ impl FindJunkCoordinator {
         self.status.applied_attempt = attempt;
         true
     }
-
-    pub fn pinned_scan_interface(&self) -> &str {
-        &self.status.scan_interface
-    }
-}
-
-/// Подсчитывает покрытие подсетей в выборке `find-junk` (проверка B31).
-pub fn sample_subnet_coverage(endpoints: &[String]) -> BTreeMap<String, usize> {
-    let mut counts = BTreeMap::new();
-    for ep in endpoints {
-        if let Some((ip, _)) = ep.split_once(':') {
-            let parts: Vec<&str> = ip.split('.').collect();
-            if parts.len() == 4 {
-                let subnet = format!("{}.{}.{}.0/24", parts[0], parts[1], parts[2]);
-                *counts.entry(subnet).or_insert(0) += 1;
-            }
-        }
-    }
-    counts
 }

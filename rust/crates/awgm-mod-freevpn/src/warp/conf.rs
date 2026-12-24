@@ -371,54 +371,6 @@ pub fn normalize_filters(mut f: Filters) -> Filters {
     f
 }
 
-/// Преобразует `I1..I5` в 5 hex-строк сырых байтов для `stdin` процесса `awgm-warpscout`.
-pub fn signature_hex<F>(
-    awg: &AwgParams,
-    now_unix: u32,
-    mut fill_random: F,
-) -> Result<[String; 5], FreeVpnError>
-where
-    F: FnMut(&mut [u8]),
-{
-    let specs = [&awg.i1, &awg.i2, &awg.i3, &awg.i4, &awg.i5];
-    let mut out = std::array::from_fn(|_| String::new());
-    for (idx, spec) in specs.into_iter().enumerate() {
-        let raw = cps_to_raw(spec, now_unix, &mut fill_random)
-            .map_err(|e| FreeVpnError::InvalidInput(format!("I{}: {e}", idx + 1)))?;
-        if !raw.is_empty() {
-            out[idx] = hex_encode(&raw);
-        }
-    }
-    Ok(out)
-}
-
-/// Подгоняет `I1..I5` под потолок `max_raw` байт (для маршрута через внешний WARP с MTU 1280).
-pub fn fit_signature<F>(
-    mut awg: AwgParams,
-    max_raw: usize,
-    now_unix: u32,
-    mut fill_random: F,
-) -> Result<AwgParams, FreeVpnError>
-where
-    F: FnMut(&mut [u8]),
-{
-    let slots = [
-        &mut awg.i1,
-        &mut awg.i2,
-        &mut awg.i3,
-        &mut awg.i4,
-        &mut awg.i5,
-    ];
-    for (idx, spec) in slots.into_iter().enumerate() {
-        let raw = cps_to_raw(spec, now_unix, &mut fill_random)
-            .map_err(|e| FreeVpnError::InvalidInput(format!("сигнатура I{}: {e}", idx + 1)))?;
-        if raw.len() > max_raw {
-            *spec = format!("<b 0x{}>", hex_encode(&raw[..max_raw]));
-        }
-    }
-    Ok(awg)
-}
-
 /// Разворачивает `I1..I5` в 5 hex-строк для `awgm-warpscout` с реальным временем (`<t>`)
 /// и `/dev/urandom` (`<r>/<rc>/<rd>`), проверяя потолок сырого пакета `max_raw` байт.
 pub fn signature_hex_runtime(

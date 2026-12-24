@@ -18,6 +18,7 @@ use awgm_mod_freevpn::warp::{
     TargetMode, TokenOrigin, TunnelAccount, TunnelRef, WARP_PEER_PUBLIC_KEY, WarpAccount,
 };
 use awgm_mod_freevpn::warp_http::{self, CreateNewParams, RegisterParams, WARP_API_TIMEOUT_SEC};
+use awgm_proto::tunnel::TunnelState;
 use awgm_store::StoreHandle;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -1521,6 +1522,9 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
             is_warp: true,
             owned: true,
             running: false,
+            state: TunnelState::Stopped,
+            reason: None,
+            stale: false,
             default_route: false,
             protected: false,
             protect_reason: String::new(),
@@ -2280,6 +2284,9 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
             is_warp: true,
             owned: true,
             running: false,
+            state: TunnelState::Stopped,
+            reason: None,
+            stale: false,
             default_route: false,
             protected: false,
             protect_reason: String::new(),
@@ -3230,6 +3237,9 @@ fn warp_delete_accounts_retires_primary_and_scan_slot() {
         is_warp: true,
         owned: false,
         running: true,
+        state: TunnelState::Running,
+        reason: None,
+        stale: false,
         default_route: false,
         protected: true,
         protect_reason: "foreign".to_owned(),

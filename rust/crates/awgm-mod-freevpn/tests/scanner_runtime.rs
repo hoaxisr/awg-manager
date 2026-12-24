@@ -27,9 +27,9 @@ use awgm_mod_freevpn::runtime::{
 use awgm_mod_freevpn::scanner::{
     DEFAULT_PREFIXES, EngineEvent, FindJunkApplyRequest, FindJunkCoordinator, FindJunkRequest,
     FindJunkStatus, Hit, JunkAttempt, MAX_ENGINE_LINE_BYTES, ScanAccountPlan, ScanBuildContext,
-    ScanCoordinator, ScanRequest, ScanStatus, adaptive_budget_ms, build_sample_endpoints,
-    build_scan_params_for_route, normalize_find_junk_request, parse_engine_event_line,
-    plan_scan_account_for_route, resolve_scan_route, run_adaptive_search, sample_subnet_coverage,
+    ScanCoordinator, ScanRequest, ScanStage, ScanStatus, adaptive_budget_ms,
+    build_sample_endpoints, build_scan_params_for_route, normalize_find_junk_request,
+    parse_engine_event_line, plan_scan_account_for_route, resolve_scan_route,
 };
 use awgm_mod_freevpn::scanner_exec::{ProcessOutcome, ScannerRuntime, run_warpscout_process};
 use awgm_mod_freevpn::warp::{
@@ -38,6 +38,7 @@ use awgm_mod_freevpn::warp::{
 };
 use awgm_proto::core::Core;
 use awgm_proto::testkit::FakeCore;
+use awgm_proto::tunnel::TunnelState;
 use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -89,6 +90,13 @@ fn sample_tunnel(
         is_warp: true,
         owned: !protected,
         running,
+        state: if running {
+            TunnelState::Running
+        } else {
+            TunnelState::Stopped
+        },
+        reason: None,
+        stale: false,
         default_route,
         protected,
         protect_reason: if protected {
@@ -343,9 +351,13 @@ async fn scanner_b23_b25_item10_cancel_sigterm_sigkill_and_no_process_group() {
         .unwrap_err();
     assert_eq!(busy_err.code(), "freevpn.scanner_busy");
 
-    // Остановка прерывает процесс (SIGTERM -> SIGKILL) и сохраняет найденный узел.
-    let stopped = st.scanner().stop_scan().await;
+    // Остановка прерывает процесс (SIGTERM -> SIGKILL) в пределах kill_grace и сохраняет найденный узел.
+    // При удалении SIGKILL скрипт `trap '' TERM; exec sleep 60` зависнет и тайм-аут 3с покраснеет.
+    let stopped = tokio::time::timeout(Duration::from_secs(3), st.scanner().stop_scan())
+        .await
+        .expect("stop_scan обязан добить игнорирующий SIGTERM процесс через SIGKILL");
     assert!(!stopped.running);
+    assert_eq!(stopped.stage, ScanStage::Cancelled);
     assert!(stopped.aborted);
     assert_eq!(stopped.hits.len(), 1);
     assert_eq!(stopped.hits[0].endpoint, "162.159.192.8:2408");
@@ -359,8 +371,8 @@ async fn scanner_b23_b25_item10_cancel_sigterm_sigkill_and_no_process_group() {
     st.scanner().shutdown().await;
 }
 
-// B40: выбор маршрута по `link.kernel` и автоматическое распознавание активного
-// WARP-туннеля с `defaultRoute: true` при пустом `ifname` / `scanInterface`.
+// B40: выбор маршрута по `link.kernel` и приоритет как в 2.x:
+// выбор в запросе -> настройка -> WAN (туннель с `defaultRoute: true` без явного выбора не берётся).
 #[test]
 fn scanner_item11_route_resolution_kernel_iface_and_default_route_warp() {
     let acct = sample_account("r1", [72u8; 32]);
@@ -382,11 +394,23 @@ fn scanner_item11_route_resolution_kernel_iface_and_default_route_warp() {
     assert_eq!(r_kern.ifname, "opkgtun3");
     assert_eq!(r_kern.outer_tunnel.as_ref().unwrap().id, "t-def");
 
-    // 2. Пустой ifname и пустой scan_interface -> находит активный defaultRoute WARP-туннель
-    //    и возвращает его kernel-имя в ifname (не пустую строку).
+    // 2. Пустой ifname и пустой scan_interface -> идёт через WAN ("ppp0"), НЕ через defaultRoute WARP-туннель.
     let r_default = resolve_scan_route("", "", std::slice::from_ref(&t_def), "ppp0").unwrap();
-    assert_eq!(r_default.ifname, "opkgtun3");
-    assert_eq!(r_default.outer_tunnel.as_ref().unwrap().id, "t-def");
+    assert_eq!(r_default.ifname, "ppp0");
+    assert!(
+        r_default.outer_tunnel.is_none(),
+        "без явного выбора скан обязан идти через WAN, а не через сломанный defaultRoute WARP"
+    );
+
+    // 3. Явный выбор в настройке (`config_iface = "opkgtun3"`) выбирает внешний WARP-туннель;
+    //    явный выбор в запросе (`override_iface = "ppp0"`) перекрывает настройку.
+    let r_cfg = resolve_scan_route("", "opkgtun3", std::slice::from_ref(&t_def), "ppp0").unwrap();
+    assert_eq!(r_cfg.ifname, "opkgtun3");
+    assert_eq!(r_cfg.outer_tunnel.as_ref().unwrap().id, "t-def");
+
+    let r_ovr = resolve_scan_route("ppp0", "opkgtun3", std::slice::from_ref(&t_def), "ppp0").unwrap();
+    assert_eq!(r_ovr.ifname, "ppp0");
+    assert!(r_ovr.outer_tunnel.is_none());
 
     // Параметры для маршрута через внешний WARP: concurrency=1, pps=20, max_candidates<=120,
     // внешний IP исключён, адаптивность отключена, ifname = opkgtun3.
@@ -403,8 +427,8 @@ fn scanner_item11_route_resolution_kernel_iface_and_default_route_warp() {
         &acct,
         &AwgParams::default(),
         &ScanBuildContext {
-            ifname: &r_default.ifname,
-            outer_warp: r_default.outer_tunnel.as_ref(),
+            ifname: &r_cfg.ifname,
+            outer_warp: r_cfg.outer_tunnel.as_ref(),
             exclude_endpoints: &[],
             used_ipv4: &["172.16.0.2".to_owned()],
             salt: 7,
@@ -416,26 +440,23 @@ fn scanner_item11_route_resolution_kernel_iface_and_default_route_warp() {
     assert_eq!(params.pps, 20);
     assert_eq!(params.max_candidates, 120);
     assert!(params.exclude_endpoints.contains(&"162.159.192.10".to_owned()));
-    assert_eq!(adaptive_budget_ms(&Filters { adaptive: true, ..Filters::default() }, true), 0);
+    assert_eq!(
+        adaptive_budget_ms(
+            &Filters {
+                adaptive: true,
+                ..Filters::default()
+            },
+            true
+        ),
+        0
+    );
 
-    // 3. Выключенный defaultRoute туннель -> возвращается default WAN ("ppp0", не пустая строка).
+    // 4. Выключенный defaultRoute туннель -> возвращается default WAN ("ppp0").
     let mut t_stopped = t_def.clone();
     t_stopped.running = false;
     let r_stopped = resolve_scan_route("", "", &[t_stopped], "ppp0").unwrap();
     assert_eq!(r_stopped.ifname, "ppp0");
     assert!(r_stopped.outer_tunnel.is_none());
-
-    // 4. Явный WAN ("ppp0") перекрывает defaultRoute WARP-туннель (скан идёт напрямую через WAN).
-    let r_explicit_wan = resolve_scan_route("ppp0", "", std::slice::from_ref(&t_def), "ppp0").unwrap();
-    assert_eq!(r_explicit_wan.ifname, "ppp0");
-    assert!(r_explicit_wan.outer_tunnel.is_none());
-
-    // 5. Если defaultRoute=false, но системный маршрут по умолчанию ведёт в kernel-имя WARP-туннеля -> nested WARP.
-    let mut t_non_def = t_def;
-    t_non_def.default_route = false;
-    let r_sys_warp = resolve_scan_route("", "", &[t_non_def], "opkgtun3").unwrap();
-    assert_eq!(r_sys_warp.ifname, "opkgtun3");
-    assert_eq!(r_sys_warp.outer_tunnel.as_ref().unwrap().id, "t-def");
 }
 
 // B18, B42: приоритет отдельного `scan_account`, отказ прерывать чужой/защищённый или внешний WARP,
@@ -546,6 +567,7 @@ async fn scanner_item12_dedicated_account_first_and_narrow_fallback() {
     let mut def_tun: Value =
         serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
     def_tun["id"] = json!("t-defaaa");
+    def_tun["link"] = json!({"ndms": "OpkgTun3", "kernel": "opkgtun3"});
     def_tun["defaultRoute"] = json!(true);
     def_tun["createdBy"] = json!("freevpn");
     def_tun["publicKey"] = json!(primary_pub);
@@ -554,14 +576,22 @@ async fn scanner_item12_dedicated_account_first_and_narrow_fallback() {
 
     let err = st
         .scanner()
-        .start_scan(st.clone(), ScanRequest::default(), 99, 2000)
+        .start_scan(
+            st.clone(),
+            ScanRequest {
+                ifname: "opkgtun3".into(),
+                ..ScanRequest::default()
+            },
+            99,
+            2000,
+        )
         .await
         .unwrap_err();
     assert_eq!(err.code(), "freevpn.key_in_use");
 }
 
 // B28–B30: адаптивная маскировка перебирает кандидатов в рамках B26 (none/custom),
-// сохраняет флаги AWG 3.0/3.1 и прикрепляет победившую маску к hit.awg.
+// сохраняет флаги AWG 3.0/3.1 и записывает победившую маску один раз в `ScanStatus.awg`.
 #[tokio::test]
 async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
     let base_awg = AwgParams {
@@ -582,43 +612,7 @@ async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
         ..Filters::default()
     };
 
-    // 1. Чистый адаптивный цикл: первый шаг даёт 0 hits, второй находит узел с новой маской.
-    let mut seen_trials = 0usize;
-    let res = run_adaptive_search(&filters, &base_awg, 5000, 100, false, |trial| {
-        seen_trials += 1;
-        if seen_trials == 1 {
-            assert!(trial.awg.is_none());
-            return Ok((Vec::new(), 100, false));
-        }
-        let awg = trial.awg.as_ref().unwrap();
-        assert_eq!(awg.signature_profile, "none");
-        assert!(awg.timing_jitter);
-        assert_eq!(awg.content_padding, "10-50");
-        assert!(awg.random_trailers);
-        Ok((
-            vec![Hit {
-                awg: None,
-                endpoint: "162.159.192.7:2408".to_owned(),
-                handshake_ms: 14,
-                ping_ms: 21,
-                colo: "HEL".to_owned(),
-                loc: "FI".to_owned(),
-                warp: "on".to_owned(),
-                tg_ok: true,
-            }],
-            150,
-            false,
-        ))
-    })
-    .unwrap();
-    assert_eq!(res.trials_run, 2);
-    assert!(!res.aborted);
-    let winning = res.hits[0].awg.as_ref().expect("hit.awg должен быть заполнен");
-    assert_eq!(winning.signature_profile, "none");
-    assert!(winning.timing_jitter);
-    assert_eq!(winning.content_padding, "10-50");
-
-    // 2. При protocol=wg адаптивный бюджет равен 0.
+    // 1. При protocol=wg адаптивный бюджет равен 0.
     assert_eq!(
         adaptive_budget_ms(
             &Filters {
@@ -632,7 +626,8 @@ async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
         0
     );
 
-    // 3. Рантайм: первый запуск с jc=4 возвращает 0 hits, адаптивный шаг (jc!=4) возвращает hit.
+    // 2. Рабочий путь `start_scan`: первый шаг с jc=4 возвращает 0 hits,
+    //    адаптивный шаг (стадия `masking`, jc!=4) возвращает hit и сохраняет маску в `ScanStatus.awg`.
     let acct = sample_account("ad1", [76u8; 32]);
     let mut data = ModuleData {
         account: Some(acct),
@@ -649,6 +644,7 @@ async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
     )
     .await;
     fake.rule("GET", "/tunnels", 200, json!([]));
+    st.set_viewers(true);
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
     fake.on("POST", "/events", move |r| {
@@ -669,19 +665,27 @@ async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
         .await
         .unwrap();
 
+    let mut saw_masking_stage = false;
     loop {
         let ev = ev_rx.recv().await.unwrap();
+        if ev.get("stream").is_some() && ev["data"]["stage"] == "masking" {
+            saw_masking_stage = true;
+        }
         if ev.get("resource").is_some() && ev["reason"] == "scan_finished" {
             break;
         }
     }
+    assert!(saw_masking_stage, "ожидался переход в стадию masking");
     let st_final = st.scanner().scan_status();
     assert!(!st_final.running);
+    assert_eq!(st_final.stage, ScanStage::Done);
     assert_eq!(st_final.hits.len(), 1);
-    let hit_awg = st_final.hits[0].awg.as_ref().expect("победившая маска в hit.awg");
-    assert_ne!(hit_awg.jc, 4);
-    assert_eq!(hit_awg.signature_profile, "none");
-    assert!(hit_awg.timing_jitter);
+    let win_awg = st_final.awg.as_ref().expect("победившая маска в ScanStatus.awg");
+    assert_ne!(win_awg.jc, 4);
+    assert_eq!(win_awg.signature_profile, "none");
+    assert!(win_awg.timing_jitter);
+    assert_eq!(win_awg.content_padding, "10-50");
+    assert!(win_awg.random_trailers);
 }
 
 // B31–B36, B38: find-junk выборка, B26-запрет именованных профилей, отсев incomplete,
@@ -706,7 +710,11 @@ async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
 
     // 2. Выборка покрывает все подсети WARP; для outer_warp ограничивается 1 на подсеть.
     let s2 = build_sample_endpoints(2, false, 77);
-    assert_eq!(sample_subnet_coverage(&s2).len(), DEFAULT_PREFIXES.len());
+    let subnets: std::collections::BTreeSet<&str> = s2
+        .iter()
+        .map(|ep| ep.rsplit_once('.').unwrap().0)
+        .collect();
+    assert_eq!(subnets.len(), DEFAULT_PREFIXES.len());
     let s_outer = build_sample_endpoints(4, true, 77);
     assert_eq!(s_outer.len(), DEFAULT_PREFIXES.len());
 
@@ -780,7 +788,7 @@ async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
     );
     assert!(stop2, "90% >= 80% должно дать досрочную остановку");
     assert_eq!(coord.status().best.as_ref().unwrap().attempt, 2);
-    coord.finish(run_id, None, false, 105);
+    coord.finish(run_id, None, None, false, 105);
 
     let mut data = ModuleData::default();
     data.config.awg.timing_jitter = true;
@@ -830,16 +838,17 @@ async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
     assert_eq!(applied.content_padding, "10-40");
     assert!(applied.disable_cookies);
 
-    // 4. Потолок событий потоков ≤ 16 КиБ (MODULES.md §2).
-    let huge_scan = ScanStatus {
-        run_id: 1,
-        hits: (0..300)
+    // 4. Потолок событий потоков ≤ 16 КиБ (MODULES.md §2):
+    //    - 20 находок с общей маской `awg` помещаются целиком без `truncated`;
+    //    - 300 находок усекаются двоичным поиском с флагом `truncated: true`.
+    let custom_awg = AwgParams {
+        signature_profile: "custom".to_owned(),
+        i1: "<b 0xdeadbeef0102030405060708090a0b0c>".to_owned(),
+        ..AwgParams::default()
+    };
+    let make_hits = |n: usize| -> Vec<Hit> {
+        (0..n)
             .map(|i| Hit {
-                awg: Some(AwgParams {
-                    signature_profile: "custom".to_owned(),
-                    i1: "<b 0xdeadbeef0102030405060708090a0b0c>".to_owned(),
-                    ..AwgParams::default()
-                }),
                 endpoint: format!("162.159.192.{}:2408", i % 250 + 1),
                 handshake_ms: 10,
                 ping_ms: 20,
@@ -848,11 +857,34 @@ async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
                 warp: "on".to_owned(),
                 tg_ok: true,
             })
-            .collect(),
+            .collect()
+    };
+    let normal_scan = ScanStatus {
+        run_id: 1,
+        awg: Some(custom_awg.clone()),
+        hits: make_hits(20),
+        ..ScanStatus::default()
+    };
+    let normal_ev = bounded_scan_stream_event(&normal_scan).expect("20 находок должны уместиться");
+    let normal_val: Value = serde_json::to_value(&normal_ev).unwrap();
+    assert_eq!(normal_val["data"]["hits"].as_array().unwrap().len(), 20);
+    assert!(normal_val["data"].get("truncated").is_none());
+
+    let huge_scan = ScanStatus {
+        run_id: 1,
+        awg: Some(custom_awg),
+        hits: make_hits(300),
         ..ScanStatus::default()
     };
     let scan_ev = bounded_scan_stream_event(&huge_scan).expect("поток scan должен уложиться");
     assert!(serde_json::to_vec(&scan_ev).unwrap().len() <= MAX_EVENT_BODY_BYTES);
+    let scan_val: Value = serde_json::to_value(&scan_ev).unwrap();
+    assert_eq!(scan_val["data"]["truncated"], true);
+    let kept_hits = scan_val["data"]["hits"].as_array().unwrap().len();
+    assert!(
+        kept_hits >= 100 && kept_hits < 300,
+        "двоичный поиск должен сохранять максимум помещающихся находок, а не сбрасывать половину: {kept_hits}"
+    );
 
     let huge_fj = FindJunkStatus {
         run_id: 1,
@@ -879,6 +911,8 @@ async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
     };
     let fj_ev = bounded_find_junk_stream_event(&huge_fj).expect("поток find_junk должен уложиться");
     assert!(serde_json::to_vec(&fj_ev).unwrap().len() <= MAX_EVENT_BODY_BYTES);
+    let fj_val: Value = serde_json::to_value(&fj_ev).unwrap();
+    assert_eq!(fj_val["data"]["truncated"], true);
 
     // 5. Рантайм find-junk + autoApply публикует find_junk_started, find_junk_applied, find_junk_finished.
     let acct = sample_account("fj1", [77u8; 32]);
@@ -1118,21 +1152,20 @@ async fn scanner_engine_error_event_redacts_secrets() {
 // - конкурентный запуск при занятом сканере отклоняется `scanner_busy` без сети.
 #[tokio::test]
 async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
-    // 1. Координаторы: `stop_for_run(old_id)` не трогает новый активный прогон и ключ.
+    // 1. Координаторы: `stop_for_run(old_id)` не трогает новый активный прогон.
     let mut sc = ScanCoordinator::new();
     let r1 = sc.start(true, false, 10, "key-1".to_owned(), 100).unwrap();
-    sc.finish(r1, None, false, 101);
+    sc.finish(r1, None, None, false, 101);
     let r2 = sc.start(true, false, 10, "key-2".to_owned(), 102).unwrap();
     assert!(!sc.stop_for_run(r1, 103));
     assert!(sc.is_running());
     assert_eq!(sc.status().run_id, r2);
-    assert_eq!(sc.active_scan_key(), Some("key-2"));
 
     let mut fj = FindJunkCoordinator::new();
     let (fj1, _) = fj
         .start(FindJunkRequest::default(), true, false, true, "ppp0".to_owned(), 100)
         .unwrap();
-    fj.finish(fj1, None, false, 101);
+    fj.finish(fj1, None, None, false, 101);
     let (fj2, _) = fj
         .start(FindJunkRequest::default(), true, false, true, "ppp0".to_owned(), 102)
         .unwrap();
@@ -1254,7 +1287,10 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
         !spawned_marker.exists(),
         "awgm-warpscout не должен был запускаться после отмены во время регистрации"
     );
-    assert!(st.scanner().active_scan_key().is_none());
+    assert!(!st.scanner().is_key_protected(&primary_pub));
+    if let Some(scan_acct) = st.data().scan_account.as_ref() {
+        assert!(!st.scanner().is_key_protected(&scan_acct.public_key));
+    }
 
     // 3. Активный find-junk: stop_scan не снимает ключ, а конкурентные start_scan/start_find_junk
     //    отклоняются scanner_busy БЕЗ дополнительных обращений к GET /tunnels.
@@ -1279,12 +1315,21 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
         .await
         .unwrap();
     assert!(fj_started.running);
-    let protected_key = st.scanner().active_scan_key().expect("ключ find-junk должен быть защищён");
+    let scan_pub = st
+        .data()
+        .scan_account
+        .as_ref()
+        .map(|a| a.public_key.clone())
+        .unwrap_or_else(|| primary_pub.clone());
+    assert!(
+        st.scanner().is_key_protected(&scan_pub),
+        "ключ find-junk должен быть защищён"
+    );
 
     // stop_scan не должен останавливать find-junk или снимать его ключ.
     let _ = st.scanner().stop_scan().await;
     assert!(st.scanner().find_junk_status().running);
-    assert_eq!(st.scanner().active_scan_key().as_deref(), Some(protected_key.as_str()));
+    assert!(st.scanner().is_key_protected(&scan_pub));
 
     let count_net_reqs = || {
         fake.requests()
@@ -1314,7 +1359,7 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
     let fj_stopped = st.scanner().stop_find_junk().await;
     assert!(!fj_stopped.running);
     assert!(fj_stopped.aborted);
-    assert!(st.scanner().active_scan_key().is_none());
+    assert!(!st.scanner().is_key_protected(&scan_pub));
     st.scanner().shutdown().await;
 }
 
@@ -1534,7 +1579,10 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
     assert!(!cancelled2.running);
     assert_eq!(cancelled2.stage, GetWarpStage::Cancelled);
     assert!(cancelled2.aborted);
-    assert!(st.scanner().active_scan_key().is_none());
+    assert!(
+        !st.scanner()
+            .is_key_protected(&st.data().account.as_ref().unwrap().public_key)
+    );
     assert!(
         !fake.requests().iter().any(|r| r.method == "POST" && r.path == "/tunnels"),
         "после отмены на этапе скана туннель создаваться не должен"
@@ -1701,6 +1749,11 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     let s4 = st.scanner().get_warp_status();
     assert_eq!(s4.stage, GetWarpStage::Failed);
     assert_eq!(s4.failed_stage, Some(GetWarpStage::Create));
+    assert_eq!(
+        s4.error, "bad tunnel",
+        "человеческий текст ошибки не должен содержать префикс кода ядра: {}",
+        s4.error
+    );
     assert!(st.data().pending_create.is_none());
     assert!(st.data().pending_retire.is_empty());
     let fetch_calls = std::fs::read_to_string(&fetch_log).unwrap();
@@ -1827,11 +1880,11 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     // stop_scan и stop_find_junk не останавливают get-warp.
     let _ = st.scanner().stop_scan().await;
     let _ = st.scanner().stop_find_junk().await;
-    assert!(st.scanner().is_get_warp_running());
+    assert!(st.scanner().get_warp_status().running);
 
     // Штатный shutdown останавливает get-warp и завершает дочерний awgm-warpscout.
     st.scanner().shutdown().await;
-    assert!(!st.scanner().is_get_warp_running());
+    assert!(!st.scanner().get_warp_status().running);
     assert_eq!(st.scanner().get_warp_status().stage, GetWarpStage::Cancelled);
 }
 
@@ -2286,6 +2339,12 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
     );
 
     // Немедленно запускаем вторую операцию ДО освобождения FIFO — она присоединяется к первой регистрации.
+    // Точка синхронизации: ждём, пока второй запуск пройдёт `snapshot_with_routes`
+    // (`GET /ndms/rci/show/ip/route`) и дойдёт до `start_or_join_registration`, до отпускания FIFO.
+    let (route_tx, mut route_rx) = mpsc::unbounded_channel::<()>();
+    fake.on("GET", "/ndms/rci/show/ip/route", move |_| {
+        let _ = route_tx.send(());
+    });
     st.scanner()
         .start_get_warp(
             st.clone(),
@@ -2298,6 +2357,9 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
         )
         .await
         .unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(5), route_rx.recv())
+        .await
+        .expect("второй запуск должен дойти до запроса маршрутов до отпускания FIFO");
 
     go_rw.write_all(b"GO\n").unwrap();
     go_rw.flush().unwrap();
@@ -2490,17 +2552,20 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
             break;
         }
     }
-    // Ждём завершения late_result обновления.
+    // Ждём завершения late_result обновления: созданный туннель переводит итог в `done` без `aborted`.
     loop {
-        if st
-            .scanner()
-            .get_warp_status()
-            .result
-            .as_ref()
-            .map(|r| r.tunnel_id.as_str())
-            == Some("t-gwlate")
+        let st_gw = st.scanner().get_warp_status();
+        if st_gw.result.as_ref().map(|r| r.tunnel_id.as_str()) == Some("t-gwlate")
             && !st.scanner().is_operation_busy_for_account()
         {
+            assert_eq!(
+                st_gw.stage,
+                GetWarpStage::Done,
+                "если POST /tunnels успел создать туннель, итог обязан стать done"
+            );
+            assert!(!st_gw.aborted);
+            assert!(!st_gw.running);
+            assert_eq!(st_gw.step, 4);
             break;
         }
         tokio::task::yield_now().await;
@@ -2548,15 +2613,18 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
         }
     }
     loop {
-        if st
-            .scanner()
-            .get_warp_status()
-            .result
-            .as_ref()
-            .map(|r| r.tunnel_id.as_str())
-            == Some("t-gwamb2")
+        let st_gw = st.scanner().get_warp_status();
+        if st_gw.result.as_ref().map(|r| r.tunnel_id.as_str()) == Some("t-gwamb2")
             && !st.scanner().is_operation_busy_for_account()
         {
+            assert_eq!(
+                st_gw.stage,
+                GetWarpStage::Done,
+                "усыновлённый после 502 туннель обязан перевести итог в done"
+            );
+            assert!(!st_gw.aborted);
+            assert!(!st_gw.running);
+            assert_eq!(st_gw.step, 4);
             break;
         }
         tokio::task::yield_now().await;
@@ -2587,6 +2655,10 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
 
     post_go_3.send(()).unwrap();
     st.scanner().shutdown().await;
+    let st3 = st.scanner().get_warp_status();
+    assert_eq!(st3.stage, GetWarpStage::Cancelled);
+    assert!(st3.aborted);
+    assert!(st3.result.is_none());
     assert!(st.data().pending_create.is_none());
     assert!(st.data().pending_retire.is_empty());
     let calls = std::fs::read_to_string(&fetch_log).unwrap();
@@ -2657,6 +2729,12 @@ async fn scanner_start_preparation_protects_keys_without_holding_op_lock() {
     });
     get_in_1.await.unwrap();
 
+    // Во время подготовки `/state` уже показывает `running: true, stage: "preparing"`.
+    let (s_st1, st_body1) = call_mod_http(&mod_sock, "GET", "/api/m/freevpn/state", &json!({})).await;
+    assert_eq!(s_st1, 200);
+    assert_eq!(st_body1["scanner"]["running"], true);
+    assert_eq!(st_body1["scanner"]["stage"], "preparing");
+
     // `op_lock` НЕ удерживается поверх сети: `POST /config` (берущий op_lock) и `/export` отвечают сразу 200.
     let (s_cfg, _) = call_mod_http(
         &mod_sock,
@@ -2722,6 +2800,11 @@ async fn scanner_start_preparation_protects_keys_without_holding_op_lock() {
             .await
     });
     get_in_2.await.unwrap();
+    let (s_st2, st_body2) = call_mod_http(&mod_sock, "GET", "/api/m/freevpn/state", &json!({})).await;
+    assert_eq!(s_st2, 200);
+    assert_eq!(st_body2["findJunk"]["running"], true);
+    assert_eq!(st_body2["findJunk"]["stage"], "preparing");
+
     let (s_del, del_body) =
         call_mod_http(&mod_sock, "POST", "/api/m/freevpn/account/delete", &json!({})).await;
     assert_eq!(s_del, 409);
@@ -2734,4 +2817,636 @@ async fn scanner_start_preparation_protects_keys_without_holding_op_lock() {
 
     st.scanner().shutdown().await;
     server.abort();
+}
+
+// Регрессия п. 1: второй запуск успевает прочитать устаревший `st.data()` до записи на диск,
+// затем задерживается на `GET /tunnels`, пока первый запуск завершает регистрацию и освобождает
+// in-flight слот. Под замком `start_or_join_registration` повторно проверяет диск и не шлёт
+// лишние `POST /reg` и `DELETE` — проверяем и для `scanAccount`, и для основного `account`.
+#[tokio::test]
+async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() {
+    // 1. Слот `scanAccount`.
+    {
+        let d = TmpDir::new("fv-race-scan");
+        std::fs::create_dir(d.join("data")).unwrap();
+        let (core_srv, mut ev_rx) = PausedCore::start(&d.join("c.sock")).await;
+        let primary = sample_account("race-p1", [97u8; 32]);
+        let primary_pub = primary.public_key.clone();
+        let mut own_tun: Value =
+            serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+        own_tun["id"] = json!("t-race01");
+        own_tun["defaultRoute"] = json!(false);
+        own_tun["createdBy"] = json!("freevpn");
+        own_tun["publicKey"] = json!(primary_pub);
+        own_tun["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
+        core_srv.set_tunnels(json!([own_tun]));
+        core_srv.set_post_tunnels(201, json!({"id": "t-race02"}));
+
+        let in_fifo = d.join("in.fifo");
+        let go_fifo = d.join("go.fifo");
+        for fifo in [&in_fifo, &go_fifo] {
+            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
+        }
+        let in_rw = OpenOptions::new().read(true).write(true).open(&in_fifo).unwrap();
+        let mut go_rw = OpenOptions::new().read(true).write(true).open(&go_fifo).unwrap();
+
+        let fetch_log = d.join("fetch.jsonl");
+        let reg_cnt = d.join("cnt.txt");
+        let fake_fetch = d.join("fetch.sh");
+        write_exec(
+            &fake_fetch,
+            &format!(
+                "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    c=$(cat '{}' 2>/dev/null || echo 0)\n    c=$((c+1))\n    echo \"$c\" > '{}'\n    if [ \"$c\" -eq 1 ]; then\n      printf 'IN\\n' > '{}'\n      read -r _go < '{}'\n      printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-race-1\",\"token\":\"tok-sr-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    else\n      printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"tun-race-'\"$c\"'\",\"token\":\"tok-tr-'\"$c\"'\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    fi\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
+                fetch_log.display(),
+                reg_cnt.display(),
+                reg_cnt.display(),
+                in_fifo.display(),
+                go_fifo.display(),
+            ),
+        );
+        let mod_dir = d.join("mod");
+        write_exec(
+            &mod_dir.join("bin/awgm-warpscout"),
+            "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.7:2408\",\"handshake_ms\":10,\"ping_ms\":18,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
+        );
+
+        let init = ModuleData {
+            schema: DATA_SCHEMA_VERSION,
+            account: Some(primary.clone()),
+            tunnel_accounts: vec![awgm_mod_freevpn::warp::TunnelAccount {
+                tunnel_mode: TargetMode::Kernel,
+                tunnel_id: "t-race01".into(),
+                account: primary,
+            }],
+            owned: vec!["t-race01".into()],
+            ..ModuleData::default()
+        };
+        std::fs::write(d.join("data/freevpn.json"), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        let st = St::with_runtime(
+            awgm_store::load::<ModuleData>(d.join("data/freevpn.json"), DATA_SCHEMA_VERSION, |_| {})
+                .unwrap(),
+            Core::new(d.join("c.sock"), NAME.parse().unwrap()),
+            Arc::new(AtomicBool::new(true)),
+            FetchClient::new(Some(fake_fetch), None),
+            Arc::new(AtomicBool::new(false)),
+            ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
+        );
+
+        st.scanner()
+            .start_get_warp(
+                st.clone(),
+                GetWarpRequest {
+                    endpoints: vec!["162.159.192.7:2408".into()],
+                    ..GetWarpRequest::default()
+                },
+                1,
+                11_000,
+            )
+            .await
+            .unwrap();
+        let wait_in = tokio::task::spawn_blocking(move || {
+            let mut line = String::new();
+            let _ = BufReader::new(in_rw).read_line(&mut line);
+            line
+        });
+        assert_eq!(wait_in.await.unwrap().trim(), "IN");
+        let _ = st.scanner().stop_get_warp().await;
+
+        // Второй запуск читает `data.scan_account == None` и останавливается на `GET /tunnels`.
+        let (get_in, get_go) = core_srv.pause_next_get_tunnels();
+        st.scanner()
+            .start_get_warp(
+                st.clone(),
+                GetWarpRequest {
+                    endpoints: vec!["162.159.192.7:2408".into()],
+                    ..GetWarpRequest::default()
+                },
+                2,
+                11_001,
+            )
+            .await
+            .unwrap();
+        get_in.await.unwrap();
+
+        // Пока второй запуск ждёт на `GET /tunnels`, первый завершает запись `scan_account` и освобождает слот!
+        go_rw.write_all(b"GO\n").unwrap();
+        go_rw.flush().unwrap();
+        while st.data().scan_account.is_none() || st.scanner().is_reg_in_flight() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            st.data().scan_account.as_ref().map(|a| a.id.as_str()),
+            Some("scan-race-1")
+        );
+
+        // Отпускаем второй запуск: он приходит в `start_or_join_registration` с устаревшим `data`
+        // и свободным слотом, но под замком перечитывает диск -> ровно 2 POST /reg, 0 DELETE.
+        get_go.send(()).unwrap();
+        loop {
+            wait_get_warp_finished(&mut ev_rx).await;
+            if st.scanner().get_warp_status().run_id == 2 && !st.scanner().get_warp_status().running
+            {
+                break;
+            }
+        }
+        assert_eq!(st.scanner().get_warp_status().stage, GetWarpStage::Done);
+        let cnt: u32 = std::fs::read_to_string(&reg_cnt).unwrap().trim().parse().unwrap();
+        assert_eq!(cnt, 2, "ожидался 1 POST /reg для scanAccount + 1 для туннеля");
+        let log_txt = std::fs::read_to_string(&fetch_log).unwrap();
+        assert!(
+            !log_txt.contains("\"method\":\"DELETE\""),
+            "лишних DELETE быть не должно: {log_txt}"
+        );
+        st.scanner().shutdown().await;
+    }
+
+    // 2. Основной слот `account`.
+    {
+        let d = TmpDir::new("fv-race-prim");
+        std::fs::create_dir(d.join("data")).unwrap();
+        let (core_srv, mut ev_rx) = PausedCore::start(&d.join("c.sock")).await;
+        core_srv.set_tunnels(json!([]));
+        core_srv.set_post_tunnels(201, json!({"id": "t-racep1"}));
+
+        let in_fifo = d.join("in.fifo");
+        let go_fifo = d.join("go.fifo");
+        for fifo in [&in_fifo, &go_fifo] {
+            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
+        }
+        let in_rw = OpenOptions::new().read(true).write(true).open(&in_fifo).unwrap();
+        let mut go_rw = OpenOptions::new().read(true).write(true).open(&go_fifo).unwrap();
+
+        let fetch_log = d.join("fetch.jsonl");
+        let reg_cnt = d.join("cnt.txt");
+        let fake_fetch = d.join("fetch.sh");
+        write_exec(
+            &fake_fetch,
+            &format!(
+                "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    c=$(cat '{}' 2>/dev/null || echo 0)\n    c=$((c+1))\n    echo \"$c\" > '{}'\n    if [ \"$c\" -eq 1 ]; then\n      printf 'IN\\n' > '{}'\n      read -r _go < '{}'\n    fi\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"prim-race-'\"$c\"'\",\"token\":\"tok-pr-'\"$c\"'\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
+                fetch_log.display(),
+                reg_cnt.display(),
+                reg_cnt.display(),
+                in_fifo.display(),
+                go_fifo.display(),
+            ),
+        );
+        let mod_dir = d.join("mod");
+        write_exec(
+            &mod_dir.join("bin/awgm-warpscout"),
+            "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.7:2408\",\"handshake_ms\":10,\"ping_ms\":18,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
+        );
+
+        std::fs::write(
+            d.join("data/freevpn.json"),
+            serde_json::to_vec_pretty(&ModuleData::default()).unwrap(),
+        )
+        .unwrap();
+        let st = St::with_runtime(
+            awgm_store::load::<ModuleData>(d.join("data/freevpn.json"), DATA_SCHEMA_VERSION, |_| {})
+                .unwrap(),
+            Core::new(d.join("c.sock"), NAME.parse().unwrap()),
+            Arc::new(AtomicBool::new(true)),
+            FetchClient::new(Some(fake_fetch), None),
+            Arc::new(AtomicBool::new(false)),
+            ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
+        );
+
+        st.scanner()
+            .start_get_warp(
+                st.clone(),
+                GetWarpRequest {
+                    endpoints: vec!["162.159.192.7:2408".into()],
+                    ..GetWarpRequest::default()
+                },
+                3,
+                11_100,
+            )
+            .await
+            .unwrap();
+        let wait_in = tokio::task::spawn_blocking(move || {
+            let mut line = String::new();
+            let _ = BufReader::new(in_rw).read_line(&mut line);
+            line
+        });
+        assert_eq!(wait_in.await.unwrap().trim(), "IN");
+        let _ = st.scanner().stop_get_warp().await;
+
+        // Второй запуск читает `data.account == None` и останавливается на `GET /tunnels`.
+        let (get_in, get_go) = core_srv.pause_next_get_tunnels();
+        st.scanner()
+            .start_get_warp(
+                st.clone(),
+                GetWarpRequest {
+                    endpoints: vec!["162.159.192.7:2408".into()],
+                    ..GetWarpRequest::default()
+                },
+                4,
+                11_101,
+            )
+            .await
+            .unwrap();
+        get_in.await.unwrap();
+
+        go_rw.write_all(b"GO\n").unwrap();
+        go_rw.flush().unwrap();
+        while st.data().account.is_none() || st.scanner().is_reg_in_flight() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            st.data().account.as_ref().map(|a| a.id.as_str()),
+            Some("prim-race-1")
+        );
+
+        get_go.send(()).unwrap();
+        loop {
+            wait_get_warp_finished(&mut ev_rx).await;
+            if st.scanner().get_warp_status().run_id == 2 && !st.scanner().get_warp_status().running
+            {
+                break;
+            }
+        }
+        assert_eq!(st.scanner().get_warp_status().stage, GetWarpStage::Done);
+        let cnt: u32 = std::fs::read_to_string(&reg_cnt).unwrap().trim().parse().unwrap();
+        assert_eq!(cnt, 1, "ожидался ровно 1 POST /reg для основного аккаунта (и reuse для туннеля)");
+        let log_txt = std::fs::read_to_string(&fetch_log).unwrap();
+        assert!(
+            !log_txt.contains("\"method\":\"DELETE\""),
+            "лишних DELETE для основного аккаунта быть не должно: {log_txt}"
+        );
+        st.scanner().shutdown().await;
+    }
+}
+
+// Регрессия п. 2 и п. 6:
+// - в «Получить WARP» `pendingCreate` пишется на диск сразу после `POST /reg` (ДО `PUT /account`);
+// - при регистрации `scanAccount` `pendingRegister` пишется на диск сразу после `POST /reg` (ДО `PATCH`);
+// - при отказе `POST /tunnels` + неудачном `DELETE` токен временного аккаунта попадает в `pendingRetire` на диске.
+#[tokio::test]
+async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_retire() {
+    // 1. `get-warp`: проверяем `pendingCreate` на диске во время паузы на `PUT /account`,
+    //    затем `POST /tunnels` 400 + `DELETE` 503 -> токен переносится в `pendingRetire` на диске.
+    {
+        let d = TmpDir::new("fv-persist-gw");
+        std::fs::create_dir(d.join("data")).unwrap();
+        let fake = FakeCore::start(&d.join("c.sock")).await;
+        fake.rule("GET", "/tunnels", 200, json!([]));
+        fake.rule(
+            "POST",
+            "/tunnels",
+            400,
+            json!({"code": "invalid_body", "message": "create rejected"}),
+        );
+
+        let put_in = d.join("put-in.fifo");
+        let put_go = d.join("put-go.fifo");
+        for fifo in [&put_in, &put_go] {
+            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
+        }
+        let put_in_rw = OpenOptions::new().read(true).write(true).open(&put_in).unwrap();
+        let mut put_go_rw = OpenOptions::new().read(true).write(true).open(&put_go).unwrap();
+
+        let fake_fetch = d.join("fetch.sh");
+        write_exec(
+            &fake_fetch,
+            &format!(
+                "#!/bin/sh\nread -r line\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-disk-1\",\"token\":\"tok-disk-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"PUT\"'*)\n    printf 'IN_PUT\\n' > '{}'\n    read -r _go < '{}'\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"account_type\":\"unlimited\",\"warp_plus\":true}}\\n'\n    ;;\n  *'\"method\":\"GET\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"account_type\":\"unlimited\",\"warp_plus\":true}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":503,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
+                put_in.display(),
+                put_go.display(),
+            ),
+        );
+        let mod_dir = d.join("mod");
+        write_exec(
+            &mod_dir.join("bin/awgm-warpscout"),
+            "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
+        );
+
+        let mut primary = sample_account("disk-prim", [98u8; 32]);
+        primary.warp_plus = true;
+        primary.account_type = "unlimited".to_owned();
+        primary.license = "LIC-DISK-CHECK".to_owned();
+        let init = ModuleData {
+            schema: DATA_SCHEMA_VERSION,
+            account: Some(primary),
+            ..ModuleData::default()
+        };
+        let data_path = d.join("data/freevpn.json");
+        std::fs::write(&data_path, serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+
+        let st = St::with_runtime(
+            awgm_store::load::<ModuleData>(data_path.clone(), DATA_SCHEMA_VERSION, |_| {}).unwrap(),
+            Core::new(d.join("c.sock"), NAME.parse().unwrap()),
+            Arc::new(AtomicBool::new(true)),
+            FetchClient::new(Some(fake_fetch), None),
+            Arc::new(AtomicBool::new(false)),
+            ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
+        );
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        fake.on("POST", "/events", move |r| {
+            let _ = ev_tx.send(r.body.clone());
+        });
+
+        st.scanner()
+            .start_get_warp(
+                st.clone(),
+                GetWarpRequest {
+                    endpoints: vec!["162.159.192.6:2408".into()],
+                    reuse_account: Some(false),
+                    ..GetWarpRequest::default()
+                },
+                5,
+                12_000,
+            )
+            .await
+            .unwrap();
+
+        let wait_put = tokio::task::spawn_blocking(move || {
+            let mut line = String::new();
+            let _ = BufReader::new(put_in_rw).read_line(&mut line);
+            line
+        });
+        assert_eq!(wait_put.await.unwrap().trim(), "IN_PUT");
+
+        // На момент `PUT /account` регистрация УЖЕ записана на диск в `pendingCreate`.
+        let on_disk_mid: ModuleData =
+            serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+        let pc = on_disk_mid
+            .pending_create
+            .expect("pendingCreate обязан быть на диске сразу после POST /reg, до переноса лицензии");
+        assert_eq!(pc.account.id, "gw-disk-1");
+        assert_eq!(pc.account.token, "tok-disk-1");
+
+        put_go_rw.write_all(b"GO\n").unwrap();
+        put_go_rw.flush().unwrap();
+        wait_get_warp_finished(&mut ev_rx).await;
+        st.scanner().shutdown().await;
+
+        // После 400 от `POST /tunnels` и 503 от `DELETE` токен обязан оказаться в `pendingRetire`.
+        let on_disk_end: ModuleData =
+            serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+        assert!(on_disk_end.pending_create.is_none());
+        assert!(
+            on_disk_end
+                .pending_retire
+                .iter()
+                .any(|a| a.id == "gw-disk-1" && a.token == "tok-disk-1"),
+            "при сбое DELETE временный аккаунт обязан попасть в pendingRetire: {:?}",
+            on_disk_end.pending_retire
+        );
+    }
+
+    // 2. `scanAccount`: `pendingRegister` записывается на диск сразу после `POST /reg`, ДО `PATCH`.
+    {
+        let d = TmpDir::new("fv-persist-scan");
+        std::fs::create_dir(d.join("data")).unwrap();
+        let fake = FakeCore::start(&d.join("c.sock")).await;
+        let primary = sample_account("sc-disk-p", [99u8; 32]);
+        let mut own_tun: Value =
+            serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+        own_tun["id"] = json!("t-scdisk");
+        own_tun["defaultRoute"] = json!(false);
+        own_tun["createdBy"] = json!("freevpn");
+        own_tun["publicKey"] = json!(primary.public_key);
+        own_tun["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
+        fake.rule("GET", "/tunnels", 200, json!([own_tun]));
+
+        let patch_in = d.join("patch-in.fifo");
+        let patch_go = d.join("patch-go.fifo");
+        for fifo in [&patch_in, &patch_go] {
+            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
+        }
+        let patch_in_rw = OpenOptions::new().read(true).write(true).open(&patch_in).unwrap();
+        let mut patch_go_rw = OpenOptions::new().read(true).write(true).open(&patch_go).unwrap();
+
+        let fake_fetch = d.join("fetch.sh");
+        write_exec(
+            &fake_fetch,
+            &format!(
+                "#!/bin/sh\nread -r line\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-disk-1\",\"token\":\"tok-sd-1\",\"warp_enabled\":false,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"PATCH\"'*)\n    printf 'IN_PATCH\\n' > '{}'\n    read -r _go < '{}'\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-disk-1\",\"token\":\"tok-sd-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\nesac\n",
+                patch_in.display(),
+                patch_go.display(),
+            ),
+        );
+        let mod_dir = d.join("mod");
+        write_exec(
+            &mod_dir.join("bin/awgm-warpscout"),
+            "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
+        );
+
+        let init = ModuleData {
+            schema: DATA_SCHEMA_VERSION,
+            account: Some(primary.clone()),
+            tunnel_accounts: vec![awgm_mod_freevpn::warp::TunnelAccount {
+                tunnel_mode: TargetMode::Kernel,
+                tunnel_id: "t-scdisk".into(),
+                account: primary,
+            }],
+            owned: vec!["t-scdisk".into()],
+            ..ModuleData::default()
+        };
+        let data_path = d.join("data/freevpn.json");
+        std::fs::write(&data_path, serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+
+        let st = St::with_runtime(
+            awgm_store::load::<ModuleData>(data_path.clone(), DATA_SCHEMA_VERSION, |_| {}).unwrap(),
+            Core::new(d.join("c.sock"), NAME.parse().unwrap()),
+            Arc::new(AtomicBool::new(true)),
+            FetchClient::new(Some(fake_fetch), None),
+            Arc::new(AtomicBool::new(false)),
+            ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
+        );
+
+        let st_run = st.clone();
+        let scan_task = tokio::spawn(async move {
+            st_run
+                .scanner()
+                .start_scan(
+                    st_run.clone(),
+                    ScanRequest {
+                        endpoints: vec!["162.159.192.6:2408".into()],
+                        ..ScanRequest::default()
+                    },
+                    6,
+                    12_100,
+                )
+                .await
+        });
+        let wait_patch = tokio::task::spawn_blocking(move || {
+            let mut line = String::new();
+            let _ = BufReader::new(patch_in_rw).read_line(&mut line);
+            line
+        });
+        assert_eq!(wait_patch.await.unwrap().trim(), "IN_PATCH");
+
+        let on_disk_mid: ModuleData =
+            serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+        let pr = on_disk_mid
+            .pending_register
+            .expect("pendingRegister обязан быть на диске сразу после POST /reg, до PATCH");
+        assert_eq!(pr.id, "scan-disk-1");
+        assert_eq!(pr.token, "tok-sd-1");
+
+        patch_go_rw.write_all(b"GO\n").unwrap();
+        patch_go_rw.flush().unwrap();
+        let started = scan_task.await.unwrap().unwrap();
+        assert!(started.running);
+        st.scanner().shutdown().await;
+        assert_eq!(
+            st.data().scan_account.as_ref().map(|a| a.id.as_str()),
+            Some("scan-disk-1")
+        );
+        assert!(st.data().pending_register.is_none());
+    }
+}
+
+// Регрессии п. 8, п. 10, п. 12:
+// - `ScanStatus.errorCode` заполняется при ошибке движка;
+// - инвалидация `freevpn.state` идёт только на старте, смене стадии и завершении (без спама на `start`/`progress`/`hit`/`done`);
+// - в текстах ошибок для человека нет `awgm-warpscout`, `run_id` и `endpoint`.
+#[tokio::test]
+async fn scanner_error_code_invalidation_budget_and_human_messages() {
+    // 1. Инвалидация `freevpn.state`: при 5 `hit` + `progress` + `done` уходят ровно 3 причины.
+    let acct = sample_account("inv-1", [100u8; 32]);
+    let (_d, fake, st) = make_runtime_state(
+        "fv-inv-budget",
+        ModuleData {
+            account: Some(acct),
+            ..ModuleData::default()
+        },
+        Some(
+            "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":5}\\n'\nfor i in 1 2 3 4 5; do\n  printf '{\"type\":\"progress\",\"done\":%s,\"total\":5}\\n' \"$i\"\n  printf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.%s:2408\",\"handshake_ms\":10,\"ping_ms\":%s,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n' \"$i\" \"$((10+i))\"\ndone\nprintf '{\"type\":\"done\",\"scanned\":5,\"hits\":5,\"elapsed_ms\":40}\\n'\n",
+        ),
+        Duration::from_millis(150),
+    )
+    .await;
+    fake.rule("GET", "/tunnels", 200, json!([]));
+    st.set_viewers(true);
+
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    fake.on("POST", "/events", move |r| {
+        let _ = ev_tx.send(r.body.clone());
+    });
+
+    st.scanner()
+        .start_scan(
+            st.clone(),
+            ScanRequest {
+                endpoints: (1..=5).map(|i| format!("162.159.192.{i}:2408")).collect(),
+                ..ScanRequest::default()
+            },
+            7,
+            13_000,
+        )
+        .await
+        .unwrap();
+
+    let mut invalidations = Vec::new();
+    let mut stream_count = 0usize;
+    loop {
+        let ev = ev_rx.recv().await.unwrap();
+        if ev.get("stream").is_some() {
+            stream_count += 1;
+        }
+        if ev.get("resource").is_some() {
+            let reason = ev["reason"].as_str().unwrap().to_owned();
+            let done = reason == "scan_finished";
+            invalidations.push(reason);
+            if done {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        invalidations,
+        vec!["scan_started", "scan_stage", "scan_finished"],
+        "не должно быть спама инвалидаций freevpn.state на каждый hit/progress/done"
+    );
+    assert!(
+        stream_count >= 5,
+        "при viewers=true поток freevpn.scan обязан публиковаться на находках: {stream_count}"
+    );
+    let fin = st.scanner().scan_status();
+    assert_eq!(fin.stage, ScanStage::Done);
+    assert_eq!(fin.hits.len(), 5);
+    assert!(fin.awg.is_some());
+
+    // 2. `ScanStatus.errorCode` при ошибке движка.
+    let (_d2, fake2, st2) = make_runtime_state(
+        "fv-err-code",
+        ModuleData {
+            account: Some(sample_account("inv-2", [101u8; 32])),
+            ..ModuleData::default()
+        },
+        Some("#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"error\",\"message\":\"socket denied\"}\\n'\nexit 1\n"),
+        Duration::from_millis(150),
+    )
+    .await;
+    fake2.rule("GET", "/tunnels", 200, json!([]));
+    let (ev_tx2, mut ev_rx2) = mpsc::unbounded_channel();
+    fake2.on("POST", "/events", move |r| {
+        let _ = ev_tx2.send(r.body.clone());
+    });
+    st2.scanner()
+        .start_scan(
+            st2.clone(),
+            ScanRequest {
+                endpoints: vec!["162.159.192.1:2408".into()],
+                ..ScanRequest::default()
+            },
+            8,
+            13_100,
+        )
+        .await
+        .unwrap();
+    loop {
+        let ev = ev_rx2.recv().await.unwrap();
+        if ev.get("resource").is_some() && ev["reason"] == "scan_finished" {
+            break;
+        }
+    }
+    let st_err = st2.scanner().scan_status();
+    assert_eq!(st_err.stage, ScanStage::Failed);
+    assert_eq!(st_err.error_code, "freevpn.upstream_error");
+    assert_eq!(st_err.error, "socket denied");
+
+    // 3. Проверка отсутствия технических терминов `awgm-warpscout`, `run_id`, `endpoint` в текстах ошибок.
+    let mut human_errors = Vec::new();
+    let mut sc = ScanCoordinator::new();
+    human_errors.push(
+        sc.start(false, false, 10, "k".into(), 100)
+            .unwrap_err()
+            .to_string(),
+    );
+    human_errors.push(warp::valid_endpoint("bad").unwrap_err().to_string());
+    human_errors.push(warp::valid_ipv4_endpoint("[::1]:2408").unwrap_err().to_string());
+    let fj = FindJunkCoordinator::new();
+    let mut data_tmp = ModuleData::default();
+    human_errors.push(
+        fj.apply(
+            &FindJunkApplyRequest {
+                run_id: 42,
+                ..FindJunkApplyRequest::default()
+            },
+            &mut data_tmp,
+        )
+        .unwrap_err()
+        .to_string(),
+    );
+    let (_d3, _f3, st3) = make_runtime_state("fv-no-bin", ModuleData::default(), None, Duration::from_millis(50)).await;
+    human_errors.push(
+        st3.scanner()
+            .start_get_warp(st3.clone(), GetWarpRequest::default(), 9, 13_200)
+            .await
+            .unwrap_err()
+            .to_string(),
+    );
+    for msg in &human_errors {
+        let low = msg.to_ascii_lowercase();
+        assert!(
+            !low.contains("awgm-warpscout") && !low.contains("run_id") && !low.contains("endpoint"),
+            "в тексте для человека не должно быть технических терминов: {msg}"
+        );
+    }
+    st.scanner().shutdown().await;
+    st2.scanner().shutdown().await;
+    st3.scanner().shutdown().await;
 }

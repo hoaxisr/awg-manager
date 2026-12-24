@@ -4082,7 +4082,14 @@ async fn freevpn_targets_ndms_default_wan_routes_and_protected_excluded() {
     foreign_tun["link"] = json!({"ndms": "OpkgTun4", "kernel": "opkgtun4"});
     foreign_tun["defaultRoute"] = json!(false);
 
-    h.fake.rule("GET", "/tunnels", 200, json!([own_tun, foreign_tun]));
+    let mut err_tun = tunnel_json("t-err555", "WARP Broken", "162.159.192.3:2408", Some("freevpn"));
+    err_tun["state"] = json!("error");
+    err_tun["reason"] = json!("handshake failed");
+    err_tun["stale"] = json!(true);
+    err_tun["defaultRoute"] = json!(false);
+
+    h.fake
+        .rule("GET", "/tunnels", 200, json!([own_tun, foreign_tun, err_tun]));
     h.fake.rule(
         "GET",
         "/ndms/interfaces",
@@ -4097,6 +4104,16 @@ async fn freevpn_targets_ndms_default_wan_routes_and_protected_excluded() {
                 "conf": "running",
                 "address": "198.51.100.7",
                 "kernel": "ppp0"
+            },
+            {
+                "id": "GigabitEthernet0/Vlan2",
+                "type": "Vlan",
+                "description": "ISP VLAN",
+                "state": "up",
+                "linkUp": true,
+                "conf": "running",
+                "address": "203.0.113.5",
+                "kernel": "eth3.2"
             },
             {
                 "id": "GigabitEthernet1",
@@ -4154,6 +4171,14 @@ async fn freevpn_targets_ndms_default_wan_routes_and_protected_excluded() {
     assert_eq!(wan_ppp["defaultRoute"], true);
     assert_eq!(wan_ppp["tunnelId"], "");
 
+    let wan_vlan = routes
+        .iter()
+        .find(|r| r["name"] == "eth3.2")
+        .expect("ожидался VLAN WAN-маршрут eth3.2");
+    assert_eq!(wan_vlan["kind"], "wan");
+    assert_eq!(wan_vlan["label"], "ISP VLAN");
+    assert_eq!(wan_vlan["up"], true);
+
     let wan_eth = routes
         .iter()
         .find(|r| r["name"] == "eth3")
@@ -4161,6 +4186,18 @@ async fn freevpn_targets_ndms_default_wan_routes_and_protected_excluded() {
     assert_eq!(wan_eth["kind"], "wan");
     assert_eq!(wan_eth["up"], false);
     assert_eq!(wan_eth["defaultRoute"], false);
+
+    // `/targets` отдаёт `state`, `reason` и `stale` из ответа ядра.
+    let err_t = tgt["tunnels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "t-err555")
+        .expect("ожидался туннель t-err555 в /targets");
+    assert_eq!(err_t["running"], false);
+    assert_eq!(err_t["state"], "error");
+    assert_eq!(err_t["reason"], "handshake failed");
+    assert_eq!(err_t["stale"], true);
 
     assert!(routes.iter().any(|r| r["name"] == "opkgtun3" && r["kind"] == "warp"));
     assert!(
@@ -4338,6 +4375,12 @@ async fn freevpn_get_warp_end_to_end_empty_to_tunnel_default_colos_and_disconnec
     assert!(saw_started, "ожидалась инвалидация get_warp_started");
     assert!(saw_stage, "ожидалась инвалидация get_warp_stage");
     assert!(saw_stream, "при viewers=true ожидался поток freevpn.get_warp");
+    assert!(
+        !all_events
+            .iter()
+            .any(|e| e["resource"] == RESOURCE_STATE && e["reason"] == "get_warp_progress"),
+        "инвалидация freevpn.state не должна отправляться на каждый прогресс get-warp"
+    );
 
     // 2. Проверяем stdin awgm-warpscout: exclude_colos=["DME","LED"] и default WAN ifname="ppp0".
     let logged = std::fs::read_to_string(&stdin_log).unwrap();
@@ -4369,6 +4412,12 @@ async fn freevpn_get_warp_end_to_end_empty_to_tunnel_default_colos_and_disconnec
         st_after["getWarp"]["selectedHit"]["endpoint"],
         "162.159.192.9:2408"
     );
+    let gw_hits = st_after["getWarp"]["hits"]
+        .as_array()
+        .expect("getWarp.hits обязан хранить несколько лучших находок");
+    assert_eq!(gw_hits.len(), 2);
+    assert_eq!(gw_hits[0]["endpoint"], "162.159.192.9:2408");
+    assert_eq!(gw_hits[1]["endpoint"], "162.159.192.8:2408");
     assert_eq!(st_after["getWarp"]["result"]["tunnelId"], "t-gwaaaa");
     assert_eq!(st_after["getWarp"]["result"]["accountReused"], true);
 
@@ -4903,4 +4952,283 @@ async fn freevpn_scan_account_abandoned_attempt_wakes_retire_worker() {
 
     assert_eq!(m.stop().await, exit::OK);
     drop(fetch);
+}
+
+// Регрессии п. 4, п. 5, п. 14, п. 15:
+// - VLAN WAN (`GigabitEthernet0/Vlan2` -> `eth3.2`) выбирается как default WAN даже при активном
+//   WARP-туннеле с `defaultRoute: true`;
+// - `POST /apply` (`action="create"`, пустой `addressV4`) подбирает свободный IPv4 (`172.16.0.3/32`),
+//   если `172.16.0.2` уже занят другим туннелем;
+// - ошибка 400 от ядра возвращается человеку без префикса `code:` (`"bad tunnel"`).
+#[tokio::test]
+async fn freevpn_vlan_default_wan_ignores_default_route_warp_apply_ipv4_and_clean_error() {
+    let mut h = H::new("fv-vlan-apply").await;
+    let stdin_log = h.d.join("vlan-scan.jsonl");
+    h.install_fake_warpscout(&format!(
+        "#!/bin/sh\nbody=$(cat)\nprintf '%s\\n' \"$body\" >> '{}'\nprintf '{{\"type\":\"start\",\"total\":1}}\\n'\nprintf '{{\"type\":\"done\",\"scanned\":1,\"hits\":0,\"elapsed_ms\":10}}\\n'\n",
+        stdin_log.display(),
+    ));
+    let fs = FetchServer::install(&mut h, move |req| {
+        let method = req["method"].as_str().unwrap_or("");
+        let url = req["url"].as_str().unwrap_or("");
+        if method == "POST" && url.ends_with("/reg") {
+            (200, reg_ok_json("apply-ip2", "tok-apply-ip2"))
+        } else if method == "DELETE" {
+            (204, String::new())
+        } else {
+            (500, String::new())
+        }
+    });
+
+    let primary = sample_acct("vln-prim", "tok-vln-prim", [83u8; 32]);
+    let own_acct = sample_acct("vln-own", "tok-vln-own", [84u8; 32]);
+    let own_pub = own_acct.public_key.clone();
+    let init = ModuleData {
+        schema: DATA_SCHEMA_VERSION,
+        account: Some(primary),
+        tunnel_accounts: vec![TunnelAccount {
+            tunnel_mode: TargetMode::Kernel,
+            tunnel_id: "t-vln001".into(),
+            account: own_acct,
+        }],
+        owned: vec!["t-vln001".into()],
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+
+    // Работающий WARP-туннель с defaultRoute=true и адресом 172.16.0.2/32.
+    let mut warp_def = tunnel_json("t-vln001", "WARP Def", "162.159.192.1:2408", Some("freevpn"));
+    warp_def["link"] = json!({"ndms": "OpkgTun3", "kernel": "opkgtun3"});
+    warp_def["publicKey"] = json!(own_pub);
+    warp_def["defaultRoute"] = json!(true);
+    warp_def["interface"]["addresses"] = json!(["172.16.0.2/32"]);
+
+    h.fake.rule("GET", "/tunnels", 200, json!([warp_def]));
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-vln002"}));
+    h.fake.rule(
+        "GET",
+        "/ndms/interfaces",
+        200,
+        json!([
+            {
+                "id": "GigabitEthernet0/Vlan2",
+                "type": "Vlan",
+                "description": "ISP VLAN",
+                "state": "up",
+                "linkUp": true,
+                "conf": "running",
+                "address": "203.0.113.5",
+                "kernel": "eth3.2"
+            },
+            {
+                "id": "OpkgTun3",
+                "type": "OpkgTun",
+                "description": "WARP Def",
+                "state": "up",
+                "linkUp": true,
+                "conf": "running",
+                "address": "172.16.0.2",
+                "kernel": "opkgtun3"
+            }
+        ]),
+    );
+    // Даже если системный маршрут 0.0.0.0/0 указывает на туннель OpkgTun3, default_wan берёт WAN eth3.2.
+    h.fake.rule(
+        "GET",
+        "/ndms/rci/show/ip/route",
+        200,
+        json!([
+            {"destination": "0.0.0.0/0", "gateway": "", "interface": "OpkgTun3"}
+        ]),
+    );
+
+    let m = h.started().await;
+    let mut events_rx = h.hits("POST", "/events");
+    let mut create_hits = h.hits("POST", "/tunnels");
+
+    // 1. Скан без явного ifname идёт через VLAN WAN `eth3.2`, а не через defaultRoute WARP `opkgtun3`.
+    let (s_sc, _) = h
+        .post(
+            "/api/m/freevpn/scan/start",
+            &json!({"endpoints": ["162.159.192.5:2408"]}),
+        )
+        .await;
+    assert_eq!(s_sc, 200);
+    wait_event_reason(&mut events_rx, "scan_finished").await;
+    let sent: Value = serde_json::from_str(
+        std::fs::read_to_string(&stdin_log).unwrap().lines().next().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sent["ifname"], "eth3.2");
+
+    // 2. `/apply` create без addressV4 при занятом 172.16.0.2/32 подбирает 172.16.0.3/32.
+    let (s_ap, ap_body) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "create",
+                "mode": "kernel",
+                "endpoint": "162.159.192.9:2408",
+                "protocol": "awg",
+                "reuseAccount": false
+            }),
+        )
+        .await;
+    assert_eq!(s_ap, 200, "apply create: {ap_body}");
+    let create_req = recv_timeout(&mut create_hits, "POST /tunnels").await;
+    assert_eq!(
+        create_req.body["interface"]["addresses"],
+        json!(["172.16.0.3/32"])
+    );
+
+    // 3. Ошибка 400 от ядра отдаётся без префикса `invalid_body:`.
+    h.fake.rule(
+        "POST",
+        "/tunnels",
+        400,
+        json!({"code": "invalid_body", "message": "bad tunnel"}),
+    );
+    let (s_err, err_body) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({
+                "action": "create",
+                "mode": "kernel",
+                "endpoint": "162.159.192.10:2408",
+                "protocol": "awg",
+                "reuseAccount": false
+            }),
+        )
+        .await;
+    assert_eq!(s_err, 400);
+    assert_eq!(err_body["message"], "bad tunnel");
+
+    assert_eq!(m.stop().await, exit::OK);
+    drop(fs);
+}
+
+// Регрессия п. 6 (`skip_pending_create = false` в `converge` в `module.rs`):
+// пока «Получить WARP» находится в стадии `create` (после `POST /reg`, записавшего `pendingCreate`,
+// на паузе в `PUT /account`), событие `CoreEvent::TunnelChanged` запускает `converge`.
+// Благодаря `skip_pending_create = st.scanner.is_create_in_flight()` `converge` НЕ сносит
+// `pendingCreate` в `pendingRetire` и НЕ отправляет `DELETE` — туннель создаётся с живой регистрацией.
+#[tokio::test]
+async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
+    let mut h = H::new("fv-conv-in-flight-pc").await;
+    let (put_in_tx, put_in_rx) = std::sync::mpsc::channel::<()>();
+    let (put_go_tx, put_go_rx) = std::sync::mpsc::channel::<()>();
+    let put_in_tx = Arc::new(std::sync::Mutex::new(Some(put_in_tx)));
+    let put_go_rx = Arc::new(std::sync::Mutex::new(put_go_rx));
+    let del_count = Arc::new(AtomicUsize::new(0));
+    let del_c = del_count.clone();
+
+    let fs = FetchServer::install(&mut h, move |req| {
+        let method = req["method"].as_str().unwrap_or("");
+        let url = req["url"].as_str().unwrap_or("");
+        if method == "POST" && url.ends_with("/reg") {
+            (200, reg_ok_json("gw-inflight-1", "tok-inflight-1"))
+        } else if method == "PUT" && url.ends_with("/reg/gw-inflight-1/account") {
+            if let Some(tx) = put_in_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = put_go_rx.lock().unwrap().recv();
+            (
+                200,
+                json!({"account_type": "unlimited", "warp_plus": true}).to_string(),
+            )
+        } else if method == "GET" && url.ends_with("/reg/gw-inflight-1/account") {
+            (
+                200,
+                json!({"account_type": "unlimited", "warp_plus": true}).to_string(),
+            )
+        } else if method == "DELETE" {
+            del_c.fetch_add(1, Ordering::SeqCst);
+            (204, String::new())
+        } else {
+            (500, String::new())
+        }
+    });
+
+    h.install_fake_warpscout(
+        "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
+    );
+
+    let mut primary = sample_acct("conv-prim", "tok-conv-prim", [85u8; 32]);
+    primary.warp_plus = true;
+    primary.account_type = "unlimited".to_owned();
+    primary.license = "LIC-CONV-GUARD".to_owned();
+    let init = ModuleData {
+        schema: DATA_SCHEMA_VERSION,
+        account: Some(primary),
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-cnv001"}));
+
+    let m = h.started().await;
+    let mut events_rx = h.hits("POST", "/events");
+
+    let (s_start, _) = h
+        .post(
+            "/api/m/freevpn/get-warp/start",
+            &json!({"endpoints": ["162.159.192.6:2408"], "reuseAccount": false}),
+        )
+        .await;
+    assert_eq!(s_start, 200);
+
+    // Ждём входа в `PUT /account` — `pendingCreate` уже на диске, а `in_flight_creates > 0`.
+    tokio::task::spawn_blocking(move || put_in_rx.recv().unwrap())
+        .await
+        .unwrap();
+
+    let mid_disk: ModuleData =
+        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(
+        mid_disk.pending_create.as_ref().map(|p| p.account.id.as_str()),
+        Some("gw-inflight-1")
+    );
+
+    // Провоцируем `converge` через `TunnelChanged` прямо во время in-flight создания туннеля.
+    h.fake.emit(CoreEvent::TunnelChanged {
+        id: "t-any001".parse().unwrap(),
+    });
+    wait_event_reason(&mut events_rx, "tunnel_changed").await;
+
+    // Если `skip_pending_create = false`, `converge` снёс бы `pendingCreate` в `pendingRetire`
+    // и разбудил `retire_worker` на `DELETE /reg/gw-inflight-1`.
+    let after_conv: ModuleData =
+        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    assert_eq!(
+        after_conv
+            .pending_create
+            .as_ref()
+            .map(|p| p.account.id.as_str()),
+        Some("gw-inflight-1"),
+        "converge не имеет права трогать активный pendingCreate во время get-warp create"
+    );
+    assert!(
+        after_conv.pending_retire.is_empty(),
+        "pendingRetire обязан остаться пустым: {:?}",
+        after_conv.pending_retire
+    );
+    assert_eq!(
+        del_count.load(Ordering::SeqCst),
+        0,
+        "DELETE для активного pendingCreate не должен отправляться"
+    );
+
+    // Отпускаем `PUT /account` -> туннель создаётся с неснятой регистрацией.
+    put_go_tx.send(()).unwrap();
+    wait_event_reason(&mut events_rx, "get_warp_finished").await;
+
+    let (s_st, st_after) = h.get("/api/m/freevpn/state").await;
+    assert_eq!(s_st, 200);
+    assert_eq!(st_after["getWarp"]["stage"], "done");
+    assert_eq!(st_after["getWarp"]["result"]["tunnelId"], "t-cnv001");
+    assert_eq!(del_count.load(Ordering::SeqCst), 0);
+
+    assert_eq!(m.stop().await, exit::OK);
+    drop(fs);
 }

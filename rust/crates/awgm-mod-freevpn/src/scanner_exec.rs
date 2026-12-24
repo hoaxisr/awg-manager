@@ -33,18 +33,20 @@ use crate::get_warp::{
 use crate::log;
 use crate::runtime::SnapshotDir;
 use crate::scanner::{
-    EngineAwg, EngineEvent, FindJunkCoordinator, FindJunkRequest, FindJunkStatus, JunkAttempt,
-    LimitedStderr, MAX_ENGINE_LINE_BYTES, ScanAccountPlan, ScanBuildContext, ScanCoordinator,
-    ScanParams, ScanRequest, ScanStatus, adaptive_budget_ms, adaptive_candidates_for,
-    bound_scan_error, build_sample_endpoints, build_scan_params_for_route, find_junk_deadline_ms,
+    ADAPTIVE_CANDIDATES_PER_SEC, ADAPTIVE_MIN_CANDIDATES, ADAPTIVE_MIN_TRIAL_MS,
+    ERR_SCANNER_UNAVAILABLE, EngineAwg, EngineEvent, FindJunkCoordinator, FindJunkRequest,
+    FindJunkStatus, JunkAttempt, LimitedStderr, MAX_ENGINE_LINE_BYTES, ResolvedScanRoute,
+    ScanAccountPlan, ScanBuildContext, ScanCoordinator, ScanParams, ScanRequest, ScanStage,
+    ScanStatus, adaptive_budget_ms, adaptive_candidates_for, bound_scan_error,
+    build_sample_endpoints, build_scan_params_for_route, find_junk_deadline_ms,
     generate_find_junk_candidate, is_usable_junk_attempt, merge_preserved_awg3,
     normalize_find_junk_request, parse_engine_event_line, plan_scan_account_for_route,
-    resolve_scan_route, scanner_binary_path,
+    resolve_scan_route, scanner_binary_path, validate_scan_common_inputs,
 };
 use crate::warp::{
     AwgParams, Filters, MAX_SCAN_SIGNATURE_RAW_BYTES, Protocol, TunnelRef, WarpAccount,
     bare_ip_host, key_owners_in_list, normalize_filters, pick_non_colliding_ipv4,
-    signature_hex_runtime, valid_ipv4_endpoint, validate_awg_params, validate_scan_iface_name,
+    signature_hex_runtime, validate_awg_params,
 };
 use crate::warp_http;
 
@@ -54,12 +56,97 @@ pub const DEFAULT_KILL_GRACE: Duration = Duration::from_secs(3);
 /// Запас поверх `deadline_ms` сканера для страховки зависшего процесса (B23).
 pub(crate) const HARD_DEADLINE_GRACE: Duration = Duration::from_secs(5);
 
-/// Минимальный интервал публикации обновлений `progress` в шину ядра.
+/// Минимальный интервал публикации обновлений `progress` в потоки ядра.
 pub(crate) const STREAM_PROGRESS_THROTTLE: Duration = Duration::from_millis(700);
 
-pub(crate) const ADAPTIVE_MIN_TRIAL_MS: u32 = 2500;
-pub(crate) const ADAPTIVE_CANDIDATES_PER_SEC: u32 = 20;
-pub(crate) const ADAPTIVE_MIN_CANDIDATES: u32 = 50;
+/// Подготовленный шаг адаптивного перебора маскировки (B28–B30).
+pub(crate) struct AdaptiveTrialSpec {
+    pub index: usize,
+    pub total: usize,
+    pub candidate: AwgParams,
+    pub params: ScanParams,
+    pub hard_deadline: Instant,
+}
+
+/// Единый пошаговый планировщик адаптивного перебора для ручного скана и «Получить WARP».
+pub(crate) struct AdaptivePlanner {
+    candidates: std::vec::IntoIter<AwgParams>,
+    total: usize,
+    index: usize,
+    budget_deadline: Instant,
+}
+
+impl AdaptivePlanner {
+    pub fn new(base_awg: &AwgParams, budget_ms: u32) -> Self {
+        let candidates = if budget_ms > 0 {
+            adaptive_candidates_for(base_awg)
+        } else {
+            Vec::new()
+        };
+        let total = candidates.len();
+        Self {
+            candidates: candidates.into_iter(),
+            total,
+            index: 0,
+            budget_deadline: Instant::now() + Duration::from_millis(u64::from(budget_ms)),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+
+    pub fn budget_expired(&self) -> bool {
+        Instant::now() >= self.budget_deadline
+    }
+
+    pub fn next_trial(
+        &mut self,
+        base_params: &ScanParams,
+    ) -> Result<Option<AdaptiveTrialSpec>, FreeVpnError> {
+        let Some(candidate) = self.candidates.next() else {
+            return Ok(None);
+        };
+        let rem_ms = self
+            .budget_deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u32;
+        if rem_ms < 100 {
+            return Ok(None);
+        }
+        let sig = signature_hex_runtime(&candidate, MAX_SCAN_SIGNATURE_RAW_BYTES)?;
+        let left_slots = (self.total - self.index) as u32;
+        let share = rem_ms / left_slots;
+        let trial_deadline = share.max(rem_ms.min(ADAPTIVE_MIN_TRIAL_MS));
+        let mut trial_cands = ADAPTIVE_MIN_CANDIDATES
+            .max(trial_deadline.saturating_mul(ADAPTIVE_CANDIDATES_PER_SEC) / 1000);
+        if base_params.max_candidates > 0 {
+            trial_cands = trial_cands.min(base_params.max_candidates);
+        }
+        let mut params = base_params.clone();
+        params.awg = EngineAwg {
+            jc: candidate.jc,
+            jmin: candidate.jmin,
+            jmax: candidate.jmax,
+            i: sig,
+        };
+        params.deadline_ms = trial_deadline;
+        params.max_candidates = trial_cands;
+        let hard_deadline = (Instant::now()
+            + Duration::from_millis(u64::from(trial_deadline))
+            + HARD_DEADLINE_GRACE)
+            .min(self.budget_deadline + HARD_DEADLINE_GRACE);
+        let index = self.index;
+        self.index += 1;
+        Ok(Some(AdaptiveTrialSpec {
+            index,
+            total: self.total,
+            candidate,
+            params,
+            hard_deadline,
+        }))
+    }
+}
 
 #[cfg(unix)]
 // SAFETY: стандартная системная функция POSIX kill(2) из libc.
@@ -142,16 +229,25 @@ async fn read_bounded_line<R: AsyncRead + Unpin>(
     }
 }
 
-/// Удаляет возможное попадание секретов из диагностики процесса.
-fn redact_secrets(raw: &str, private_key: &str, preshared_key: &str) -> String {
+/// Вычищает список секретов из диагностики процесса (от длинных к коротким) и ограничивает длину.
+pub(crate) fn redact_secrets_list(raw: &str, secrets: &[&str]) -> String {
+    let mut ordered: Vec<&str> = secrets
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    ordered.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    ordered.dedup();
     let mut out = raw.to_owned();
-    if !private_key.is_empty() {
-        out = out.replace(private_key, "<redacted>");
-    }
-    if !preshared_key.is_empty() {
-        out = out.replace(preshared_key, "<redacted>");
+    for s in ordered {
+        out = out.replace(s, "<redacted>");
     }
     bound_scan_error(&out)
+}
+
+/// Удаляет возможное попадание секретов из диагностики процесса.
+fn redact_secrets(raw: &str, private_key: &str, preshared_key: &str) -> String {
+    redact_secrets_list(raw, &[private_key, preshared_key])
 }
 
 /// Мягко останавливает дочерний `awgm-warpscout` (`SIGTERM` -> ожидание `kill_grace` -> `SIGKILL`)
@@ -209,7 +305,7 @@ where
             priv_guard.zeroize();
             psk_guard.zeroize();
             return Err(FreeVpnError::Upstream(format!(
-                "не удалось запустить awgm-warpscout: {}",
+                "не удалось запустить сканер: {}",
                 e.kind()
             )));
         }
@@ -223,7 +319,7 @@ where
         psk_guard.zeroize();
         terminate_and_reap(&mut child, kill_grace).await;
         return Err(FreeVpnError::Upstream(
-            "каналы ввода-вывода awgm-warpscout недоступны".to_owned(),
+            "каналы ввода-вывода сканера недоступны".to_owned(),
         ));
     };
 
@@ -369,19 +465,19 @@ where
                 redact_secrets(&stderr_collected.as_str_lossy(), &priv_guard, &psk_guard);
             let detail = match status.code() {
                 Some(code) if !stderr_msg.is_empty() => {
-                    format!("awgm-warpscout завершился с кодом {code}: {stderr_msg}")
+                    format!("сканер завершился с кодом {code}: {stderr_msg}")
                 }
-                Some(code) => format!("awgm-warpscout завершился с кодом {code}"),
+                Some(code) => format!("сканер завершился с кодом {code}"),
                 None if !stderr_msg.is_empty() => {
-                    format!("awgm-warpscout прерван сигналом: {stderr_msg}")
+                    format!("сканер прерван сигналом: {stderr_msg}")
                 }
-                None => "awgm-warpscout прерван сигналом".to_owned(),
+                None => "сканер прерван сигналом".to_owned(),
             };
             Err(FreeVpnError::Upstream(detail))
         }
     } else {
         Err(FreeVpnError::Upstream(
-            "не удалось дождаться завершения awgm-warpscout".to_owned(),
+            "не удалось дождаться завершения сканера".to_owned(),
         ))
     };
 
@@ -406,6 +502,7 @@ enum StartingKind {
 struct StartingRun {
     kind: StartingKind,
     seq: u64,
+    run_id: u64,
     cancelled: bool,
     cancel_tx: watch::Sender<bool>,
     protected_keys: Vec<String>,
@@ -414,6 +511,8 @@ struct StartingRun {
 struct StartingGuard {
     inner: Arc<StdMutex<ScannerInner>>,
     seq: u64,
+    kind: StartingKind,
+    run_id: u64,
 }
 
 impl Drop for StartingGuard {
@@ -421,6 +520,15 @@ impl Drop for StartingGuard {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.starting.as_ref().is_some_and(|s| s.seq == self.seq) {
             g.starting = None;
+            let now = unix_now();
+            match self.kind {
+                StartingKind::Scan => {
+                    g.scan.finish(self.run_id, None, None, true, now);
+                }
+                StartingKind::FindJunk => {
+                    g.find_junk.finish(self.run_id, None, None, true, now);
+                }
+            }
         }
     }
 }
@@ -479,9 +587,20 @@ struct ActiveTask {
     handle: JoinHandle<()>,
 }
 
-enum StartOutcome<T> {
-    Aborted(T),
-    Ready(u64, T, watch::Receiver<bool>),
+enum ManualPrepKind<'a> {
+    Scan { ifname: &'a str },
+    FindJunk { norm: &'a FindJunkRequest },
+}
+
+struct PreparedManualRun {
+    binary: PathBuf,
+    run_id: u64,
+    start_seq: u64,
+    fresh_data: ModuleData,
+    snapshot: SnapshotDir,
+    resolved_route: ResolvedScanRoute,
+    scan_account: WarpAccount,
+    _starting_guard: StartingGuard,
 }
 
 #[derive(Default)]
@@ -501,6 +620,17 @@ struct ScannerInner {
     starting: Option<StartingRun>,
     next_start_seq: u64,
     closing: bool,
+}
+
+impl ScannerInner {
+    fn is_any_busy(&self) -> bool {
+        self.scan.is_running()
+            || self.find_junk.is_running()
+            || self.get_warp.is_running()
+            || self.active_kind.is_some()
+            || self.starting.is_some()
+            || self.in_flight_creates > 0
+    }
 }
 
 /// Рантайм сканера `awgm-warpscout` и `find-junk` без фонового демона опроса.
@@ -551,11 +681,6 @@ impl ScannerRuntime {
         self.lock_inner().get_warp.status().clone()
     }
 
-    pub fn is_get_warp_running(&self) -> bool {
-        let g = self.lock_inner();
-        g.get_warp.is_running() || matches!(g.active_kind, Some(ActiveKind::GetWarp(_)))
-    }
-
     /// Проверяет, запрещены ли сейчас мутации аккаунтов из-за активного «Получить WARP»,
     /// фоновой регистрации или незавершённого `POST /tunnels`.
     pub fn is_operation_busy_for_account(&self) -> bool {
@@ -601,14 +726,17 @@ impl ScannerRuntime {
         g.bg_tasks.insert(id, handle);
     }
 
-    /// Координирует in-flight регистрацию слота: присоединяется к уже запущенной либо
-    /// запускает одну отслеживаемую задачу до устойчивой записи или очистки.
-    pub(crate) fn start_or_join_registration<F, Fut>(
+    /// Координирует in-flight регистрацию слота: под замком проверяет уже идущую регистрацию,
+    /// затем повторно проверяет запись на диске (чтобы почти одновременный второй запуск не
+    /// плодил дубли после освобождения слота), и лишь затем запускает одну фоновую задачу.
+    pub(crate) fn start_or_join_registration<C, F, Fut>(
         &self,
         kind: InFlightRegKind,
+        existing_on_disk: C,
         make_fut: F,
     ) -> InFlightRegRx
     where
+        C: FnOnce() -> Option<WarpAccount>,
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<WarpAccount, FreeVpnError>> + Send + 'static,
     {
@@ -619,6 +747,10 @@ impl ScannerRuntime {
         };
         if let Some(existing) = slot.as_ref() {
             return existing.clone();
+        }
+        if let Some(acct) = existing_on_disk() {
+            let (_tx, rx) = watch::channel(Some(Ok(acct)));
+            return rx;
         }
         let (tx, rx) = watch::channel::<Option<Result<WarpAccount, FreeVpnError>>>(None);
         *slot = Some(rx.clone());
@@ -661,8 +793,9 @@ impl ScannerRuntime {
         self.lock_inner().in_flight_creates > 0
     }
 
-    pub fn is_primary_reg_in_flight(&self) -> bool {
-        self.lock_inner().in_flight_primary_reg.is_some()
+    pub fn is_reg_in_flight(&self) -> bool {
+        let g = self.lock_inner();
+        g.in_flight_primary_reg.is_some() || g.in_flight_scan_reg.is_some()
     }
 
     pub(crate) fn mark_create_in_flight(&self) -> InFlightCreateGuard {
@@ -714,16 +847,6 @@ impl ScannerRuntime {
         }
     }
 
-    /// Активный публичный ключ WARP, занятый текущим сканом, `find-junk` или «Получить WARP» (B17).
-    pub fn active_scan_key(&self) -> Option<String> {
-        let g = self.lock_inner();
-        g.scan
-            .active_scan_key()
-            .map(str::to_owned)
-            .or_else(|| g.active_find_junk_key.clone())
-            .or_else(|| g.active_get_warp_key.clone())
-    }
-
     /// Запускает единую фоновую операцию «Получить WARP» без сетевых ожиданий в HTTP-обработчике.
     pub async fn start_get_warp(
         &self,
@@ -735,7 +858,7 @@ impl ScannerRuntime {
         let explicit_api_route = validate_get_warp_request(&req)?;
         let Some(binary) = self.binary_path() else {
             return Err(FreeVpnError::ScannerUnavailable(
-                "модуль сканера awgm-warpscout не найден".to_owned(),
+                ERR_SCANNER_UNAVAILABLE.to_owned(),
             ));
         };
 
@@ -748,12 +871,7 @@ impl ScannerRuntime {
                         "модуль останавливается".to_owned(),
                     ));
                 }
-                let other_busy = g.scan.is_running()
-                    || g.find_junk.is_running()
-                    || g.get_warp.is_running()
-                    || g.active_kind.is_some()
-                    || g.starting.is_some()
-                    || g.in_flight_creates > 0;
+                let other_busy = g.is_any_busy();
                 let run_id = g.get_warp.start(true, other_busy, now_unix)?;
                 let (cancel_tx, cancel_rx) = watch::channel(false);
                 g.active_kind = Some(ActiveKind::GetWarp(run_id));
@@ -792,6 +910,43 @@ impl ScannerRuntime {
         Ok(initial_status)
     }
 
+    async fn stop_active_kind(&self, target: ActiveKind) {
+        let handle = {
+            let mut slot = self.task.lock().await;
+            if slot.as_ref().map(|t| t.kind) == Some(target) {
+                slot.take().map(|t| t.handle)
+            } else {
+                None
+            }
+        };
+        if let Some(h) = handle {
+            let _ = h.await;
+        }
+        let now = unix_now();
+        let mut g = self.lock_inner();
+        match target {
+            ActiveKind::Scan(run_id) => {
+                g.scan.stop_for_run(run_id, now);
+            }
+            ActiveKind::FindJunk(run_id) => {
+                g.find_junk.stop_for_run(run_id, now);
+                if g.active_kind == Some(target) {
+                    g.active_find_junk_key = None;
+                }
+            }
+            ActiveKind::GetWarp(run_id) => {
+                g.get_warp.stop_for_run(run_id, now);
+                if g.active_kind == Some(target) {
+                    g.active_get_warp_key = None;
+                }
+            }
+        }
+        if g.active_kind == Some(target) {
+            g.active_kind = None;
+            g.active_cancel = None;
+        }
+    }
+
     /// Идемпотентно отменяет активную операцию «Получить WARP» без влияния на ручной `scan`/`find-junk`.
     pub async fn stop_get_warp(&self) -> GetWarpStatus {
         self.stop_get_warp_for_run(None).await
@@ -799,7 +954,7 @@ impl ScannerRuntime {
 
     /// Идемпотентно отменяет операцию «Получить WARP» (при заданном `expected_run_id` — только совпадающий прогон).
     pub async fn stop_get_warp_for_run(&self, expected_run_id: Option<u64>) -> GetWarpStatus {
-        let target_run_id = {
+        let target = {
             let g = self.lock_inner();
             if let Some(ActiveKind::GetWarp(run_id)) = g.active_kind
                 && expected_run_id.is_none_or(|wanted| wanted == run_id)
@@ -807,34 +962,339 @@ impl ScannerRuntime {
                 if let Some(tx) = &g.active_cancel {
                     let _ = tx.send(true);
                 }
-                Some(run_id)
+                Some(ActiveKind::GetWarp(run_id))
             } else {
                 None
             }
         };
-        if let Some(run_id) = target_run_id {
-            let handle = {
-                let mut slot = self.task.lock().await;
-                if slot.as_ref().map(|t| t.kind) == Some(ActiveKind::GetWarp(run_id)) {
-                    slot.take().map(|t| t.handle)
-                } else {
-                    None
-                }
-            };
-            if let Some(h) = handle {
-                let _ = h.await;
-            }
-            let mut g = self.lock_inner();
-            if g.active_kind == Some(ActiveKind::GetWarp(run_id)) {
-                g.get_warp.stop_for_run(run_id, unix_now());
-                g.active_kind = None;
-                g.active_cancel = None;
-                g.active_get_warp_key = None;
-            } else {
-                g.get_warp.stop_for_run(run_id, unix_now());
-            }
+        if let Some(kind) = target {
+            self.stop_active_kind(kind).await;
         }
         self.lock_inner().get_warp.status().clone()
+    }
+
+    async fn publish_manual_event(&self, st: &St, kind: StartingKind, suffix: &str) {
+        match kind {
+            StartingKind::Scan => {
+                let snap = self.scan_status();
+                st.publish(&format!("scan_{suffix}")).await;
+                if st.should_publish_streams() {
+                    st.publish_scan_stream(&snap).await;
+                }
+            }
+            StartingKind::FindJunk => {
+                let snap = self.find_junk_status();
+                st.publish(&format!("find_junk_{suffix}")).await;
+                if st.should_publish_streams() {
+                    st.publish_find_junk_stream(&snap).await;
+                }
+            }
+        }
+    }
+
+    async fn finish_manual_preparing(
+        &self,
+        st: &St,
+        kind: StartingKind,
+        start_seq: u64,
+        run_id: u64,
+        err: Option<&FreeVpnError>,
+    ) {
+        {
+            let mut g = self.lock_inner();
+            if g.starting.as_ref().is_some_and(|s| s.seq == start_seq) {
+                g.starting = None;
+            }
+            let now = unix_now();
+            let (code, msg, aborted) = match err {
+                Some(e) => (Some(e.code()), Some(e.to_string()), false),
+                None => (None, None, true),
+            };
+            match kind {
+                StartingKind::Scan => {
+                    g.scan.finish(run_id, code, msg, aborted, now);
+                }
+                StartingKind::FindJunk => {
+                    g.find_junk.finish(run_id, code, msg, aborted, now);
+                }
+            }
+        }
+        self.publish_manual_event(st, kind, "finished").await;
+    }
+
+    /// Общая стадия подготовки для `start_scan` и `start_find_junk`:
+    /// фиксирует `running: true, stage: preparing` до сетевых вызовов (видно в `/state`),
+    /// защищает ключи без удержания `op_lock` поверх сети и подбирает/регистрирует `scanAccount`.
+    async fn prepare_manual_run(
+        &self,
+        st: &St,
+        prep: ManualPrepKind<'_>,
+        now_unix: i64,
+        op_label: &str,
+    ) -> Result<Option<PreparedManualRun>, FreeVpnError> {
+        let Some(binary) = self.binary_path() else {
+            return Err(FreeVpnError::ScannerUnavailable(
+                ERR_SCANNER_UNAVAILABLE.to_owned(),
+            ));
+        };
+        let (kind, req_ifname, custom_i1_required) = match prep {
+            ManualPrepKind::Scan { ifname } => (StartingKind::Scan, ifname, false),
+            ManualPrepKind::FindJunk { norm } => (
+                StartingKind::FindJunk,
+                norm.ifname.as_str(),
+                norm.i1_profile == "custom",
+            ),
+        };
+
+        // Короткий `op_lock` только на чтение состояния, проверку занятости и перевод в `preparing`.
+        let (data, initial_primary_pub, start_seq, run_id, mut start_cancel_rx) = {
+            let _op_lock = st.op_lock.lock().await;
+            let data = st.data();
+            let Some(primary) = &data.account else {
+                return Err(FreeVpnError::NoAccount(
+                    "учётная запись WARP не зарегистрирована".to_owned(),
+                ));
+            };
+            if custom_i1_required && data.config.awg.i1.trim().is_empty() {
+                return Err(FreeVpnError::InvalidInput(
+                    "для режима custom сначала задайте сигнатуру I1 в настройках маскировки"
+                        .to_owned(),
+                ));
+            }
+            let primary_pub = primary.public_key.clone();
+            let mut protected_keys = vec![primary_pub.clone()];
+            if let Some(scan_acct) = &data.scan_account
+                && !scan_acct.public_key.is_empty()
+                && scan_acct.public_key != primary_pub
+            {
+                protected_keys.push(scan_acct.public_key.clone());
+            }
+            let mut g = self.lock_inner();
+            if g.closing {
+                return Err(FreeVpnError::ScannerUnavailable(
+                    "модуль останавливается".to_owned(),
+                ));
+            }
+            if g.is_any_busy() {
+                return Err(FreeVpnError::ScannerBusy(
+                    "сканирование или подбор маскировки уже выполняется".to_owned(),
+                ));
+            }
+            let run_id = match prep {
+                ManualPrepKind::Scan { .. } => g.scan.begin_preparing(now_unix),
+                ManualPrepKind::FindJunk { norm } => g.find_junk.begin_preparing(norm, now_unix),
+            };
+            g.next_start_seq = g.next_start_seq.wrapping_add(1);
+            let seq = g.next_start_seq;
+            let (cancel_tx, cancel_rx) = watch::channel(false);
+            g.starting = Some(StartingRun {
+                kind,
+                seq,
+                run_id,
+                cancelled: false,
+                cancel_tx,
+                protected_keys,
+            });
+            (data, primary_pub, seq, run_id, cancel_rx)
+        };
+        let starting_guard = StartingGuard {
+            inner: self.inner.clone(),
+            seq: start_seq,
+            kind,
+            run_id,
+        };
+
+        // Публикуем старт сразу, чтобы `/state` видел стадию подготовки (`preparing`).
+        self.publish_manual_event(st, kind, "started").await;
+
+        let prep_res: Result<
+            Option<(ModuleData, SnapshotDir, ResolvedScanRoute, WarpAccount)>,
+            FreeVpnError,
+        > = async {
+            let snapshot = st.snapshot_with_routes(&data).await?;
+            let resolved_route = resolve_scan_route(
+                req_ifname,
+                &data.config.scan_interface,
+                snapshot.tunnels(),
+                snapshot.default_wan(),
+            )?;
+            if custom_i1_required && !resolved_route.outer_tunnel.as_ref().is_some_and(|t| t.is_warp)
+            {
+                let _ = signature_hex_runtime(&data.config.awg, MAX_SCAN_SIGNATURE_RAW_BYTES)?;
+            }
+            {
+                let g = self.lock_inner();
+                if g.closing {
+                    return Err(FreeVpnError::ScannerUnavailable(
+                        "модуль останавливается".to_owned(),
+                    ));
+                }
+                if g.starting
+                    .as_ref()
+                    .is_none_or(|s| s.seq != start_seq || s.cancelled)
+                {
+                    return Ok(None);
+                }
+            }
+            let Some(scan_account) = resolve_or_register_scan_account_cancellable(
+                self,
+                st,
+                &data,
+                &snapshot,
+                resolved_route.outer_tunnel.as_ref(),
+                None,
+                Some(&mut start_cancel_rx),
+                now_unix,
+                op_label,
+            )
+            .await?
+            else {
+                if self.lock_inner().closing {
+                    return Err(FreeVpnError::ScannerUnavailable(
+                        "модуль останавливается".to_owned(),
+                    ));
+                }
+                return Ok(None);
+            };
+            self.add_starting_protected_key(start_seq, &scan_account.public_key);
+
+            // Короткий `op_lock` при переходе к активному прогону: сверяем актуальность аккаунта и настроек.
+            let fresh_data = {
+                let _op_lock = st.op_lock.lock().await;
+                st.data()
+            };
+            if fresh_data.account.as_ref().map(|a| a.public_key.as_str())
+                != Some(initial_primary_pub.as_str())
+            {
+                return Err(FreeVpnError::Conflict(
+                    "учётная запись WARP изменилась во время подготовки — повторите запуск"
+                        .to_owned(),
+                ));
+            }
+            let scan_key_valid = fresh_data
+                .account
+                .as_ref()
+                .is_some_and(|a| a.public_key == scan_account.public_key)
+                || fresh_data
+                    .scan_account
+                    .as_ref()
+                    .is_some_and(|a| a.public_key == scan_account.public_key);
+            if !scan_key_valid {
+                return Err(FreeVpnError::Conflict(
+                    "ключ сканера WARP изменился во время подготовки — повторите запуск".to_owned(),
+                ));
+            }
+            if req_ifname.trim().is_empty()
+                && fresh_data.config.scan_interface != data.config.scan_interface
+            {
+                return Err(FreeVpnError::Conflict(
+                    "интерфейс сканирования изменился во время подготовки — повторите запуск"
+                        .to_owned(),
+                ));
+            }
+            if custom_i1_required {
+                if fresh_data.config.awg.i1.trim().is_empty() {
+                    return Err(FreeVpnError::InvalidInput(
+                        "для режима custom сначала задайте сигнатуру I1 в настройках маскировки"
+                            .to_owned(),
+                    ));
+                }
+                if !resolved_route.outer_tunnel.as_ref().is_some_and(|t| t.is_warp) {
+                    let _ =
+                        signature_hex_runtime(&fresh_data.config.awg, MAX_SCAN_SIGNATURE_RAW_BYTES)?;
+                }
+            }
+            Ok(Some((fresh_data, snapshot, resolved_route, scan_account)))
+        }
+        .await;
+
+        match prep_res {
+            Ok(Some((fresh_data, snapshot, resolved_route, scan_account))) => {
+                Ok(Some(PreparedManualRun {
+                    binary,
+                    run_id,
+                    start_seq,
+                    fresh_data,
+                    snapshot,
+                    resolved_route,
+                    scan_account,
+                    _starting_guard: starting_guard,
+                }))
+            }
+            Ok(None) => {
+                self.finish_manual_preparing(st, kind, start_seq, run_id, None)
+                    .await;
+                Ok(None)
+            }
+            Err(e) => {
+                self.finish_manual_preparing(st, kind, start_seq, run_id, Some(&e))
+                    .await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Атомарно переводит подготовленный ручной прогон в активный и публикует смену стадии.
+    async fn activate_manual_task<S, Act, Spawn>(
+        &self,
+        st: &St,
+        kind: StartingKind,
+        start_seq: u64,
+        run_id: u64,
+        activate: Act,
+        spawn_task: Spawn,
+    ) -> Result<Option<S>, FreeVpnError>
+    where
+        Act: FnOnce(&mut ScannerInner) -> (S, ActiveKind),
+        Spawn: FnOnce(watch::Receiver<bool>, oneshot::Receiver<()>) -> JoinHandle<()>,
+    {
+        let (initial_status, started_tx) = {
+            let mut task_slot = self.task.lock().await;
+            let ready = {
+                let mut g = self.lock_inner();
+                if g.closing {
+                    let err = FreeVpnError::ScannerUnavailable("модуль останавливается".to_owned());
+                    drop(g);
+                    drop(task_slot);
+                    self.finish_manual_preparing(st, kind, start_seq, run_id, Some(&err))
+                        .await;
+                    return Err(err);
+                }
+                if g.starting
+                    .as_ref()
+                    .is_none_or(|s| s.seq != start_seq || s.cancelled)
+                {
+                    None
+                } else {
+                    let (snap, active_kind) = activate(&mut g);
+                    let (cancel_tx, cancel_rx) = watch::channel(false);
+                    g.active_kind = Some(active_kind);
+                    g.active_cancel = Some(cancel_tx);
+                    g.starting = None;
+                    Some((snap, active_kind, cancel_rx))
+                }
+            };
+            match ready {
+                None => {
+                    drop(task_slot);
+                    self.finish_manual_preparing(st, kind, start_seq, run_id, None)
+                        .await;
+                    return Ok(None);
+                }
+                Some((snap, active_kind, cancel_rx)) => {
+                    let (started_tx, started_rx) = oneshot::channel::<()>();
+                    let handle = spawn_task(cancel_rx, started_rx);
+                    *task_slot = Some(ActiveTask {
+                        kind: active_kind,
+                        handle,
+                    });
+                    (snap, started_tx)
+                }
+            }
+        };
+        self.publish_manual_event(st, kind, "stage").await;
+        let _ = started_tx.send(());
+        Ok(Some(initial_status))
     }
 
     /// Запускает ручной скан WARP через `AWGM_MODULE_DIR/bin/awgm-warpscout` (B20–B25, B28–B30).
@@ -846,267 +1306,100 @@ impl ScannerRuntime {
         now_unix: i64,
     ) -> Result<ScanStatus, FreeVpnError> {
         validate_scan_request_inputs(&req)?;
+        let Some(prep) = self
+            .prepare_manual_run(
+                &st,
+                ManualPrepKind::Scan {
+                    ifname: &req.ifname,
+                },
+                now_unix,
+                "скан WARP",
+            )
+            .await?
+        else {
+            return Ok(self.scan_status());
+        };
 
-        let (initial_status, started_tx_opt) = {
-            let Some(binary) = self.binary_path() else {
-                return Err(FreeVpnError::ScannerUnavailable(
-                    "модуль сканера awgm-warpscout не найден".to_owned(),
-                ));
-            };
-            // Короткий `op_lock` только на чтение состояния и фиксацию защищаемых ключей (не поверх сети).
-            let (data, initial_primary_pub, start_seq, mut start_cancel_rx) = {
-                let _op_lock = st.op_lock.lock().await;
-                let data = st.data();
-                let Some(primary) = &data.account else {
-                    return Err(FreeVpnError::NoAccount(
-                        "учётная запись WARP не зарегистрирована".to_owned(),
-                    ));
-                };
-                let primary_pub = primary.public_key.clone();
-                let mut protected_keys = vec![primary_pub.clone()];
-                if let Some(scan_acct) = &data.scan_account
-                    && !scan_acct.public_key.is_empty()
-                    && scan_acct.public_key != primary_pub
-                {
-                    protected_keys.push(scan_acct.public_key.clone());
-                }
-                let mut g = self.lock_inner();
-                if g.closing {
-                    return Err(FreeVpnError::ScannerUnavailable(
-                        "модуль останавливается".to_owned(),
-                    ));
-                }
-                if g.scan.is_running()
-                    || g.find_junk.is_running()
-                    || g.get_warp.is_running()
-                    || g.active_kind.is_some()
-                    || g.starting.is_some()
-                    || g.in_flight_creates > 0
-                {
-                    return Err(FreeVpnError::ScannerBusy(
-                        "сканирование или подбор маскировки уже выполняется".to_owned(),
-                    ));
-                }
-                g.next_start_seq = g.next_start_seq.wrapping_add(1);
-                let seq = g.next_start_seq;
-                let (cancel_tx, cancel_rx) = watch::channel(false);
-                g.starting = Some(StartingRun {
-                    kind: StartingKind::Scan,
-                    seq,
-                    cancelled: false,
-                    cancel_tx,
-                    protected_keys,
-                });
-                (data, primary_pub, seq, cancel_rx)
-            };
-            let _starting_guard = StartingGuard {
-                inner: self.inner.clone(),
-                seq: start_seq,
-            };
-
-            let snapshot = st.snapshot_with_routes(&data).await?;
-            let resolved_route = resolve_scan_route(
-                &req.ifname,
-                &data.config.scan_interface,
-                snapshot.tunnels(),
-                snapshot.default_wan(),
+        let base_awg = prep.fresh_data.config.awg.clone();
+        let outer_warp = prep.resolved_route.outer_tunnel;
+        let build_res = (|| {
+            let effective_awg = validate_awg_params(
+                req.override_awg
+                    .clone()
+                    .unwrap_or_else(|| base_awg.clone()),
             )?;
-            let aborted_early = {
-                let mut g = self.lock_inner();
-                if g.closing {
-                    return Err(FreeVpnError::ScannerUnavailable(
-                        "модуль останавливается".to_owned(),
-                    ));
-                }
-                if g.starting
-                    .as_ref()
-                    .is_none_or(|s| s.seq != start_seq || s.cancelled)
-                {
-                    if g.starting.as_ref().is_some_and(|s| s.seq == start_seq) {
-                        g.starting = None;
-                    }
-                    Some(g.scan.abort_before_spawn(now_unix))
-                } else {
-                    None
-                }
+            let build_ctx = ScanBuildContext {
+                ifname: &prep.resolved_route.ifname,
+                outer_warp: outer_warp.as_ref(),
+                exclude_endpoints: &[],
+                used_ipv4: prep.snapshot.used_ipv4(),
+                salt,
             };
-            if let Some(aborted) = aborted_early {
-                (aborted, None)
-            } else {
-                let outer_warp = resolved_route.outer_tunnel;
-                let scan_account_opt = resolve_or_register_scan_account_cancellable(
-                    self,
+            let params =
+                build_scan_params_for_route(&req, &prep.scan_account, &base_awg, &build_ctx)?;
+            Ok::<_, FreeVpnError>((effective_awg, params))
+        })();
+        let (effective_awg, params) = match build_res {
+            Ok(v) => v,
+            Err(e) => {
+                self.finish_manual_preparing(
                     &st,
-                    &data,
-                    &snapshot,
-                    outer_warp.as_ref(),
-                    None,
-                    Some(&mut start_cancel_rx),
-                    now_unix,
-                    "скан WARP",
+                    StartingKind::Scan,
+                    prep.start_seq,
+                    prep.run_id,
+                    Some(&e),
                 )
-                .await?;
-                let Some(scan_account) = scan_account_opt else {
-                    let aborted = {
-                        let mut g = self.lock_inner();
-                        if g.closing {
-                            return Err(FreeVpnError::ScannerUnavailable(
-                                "модуль останавливается".to_owned(),
-                            ));
-                        }
-                        if g.starting.as_ref().is_some_and(|s| s.seq == start_seq) {
-                            g.starting = None;
-                        }
-                        g.scan.abort_before_spawn(now_unix)
-                    };
-                    st.publish("scan_finished").await;
-                    if st.should_publish_streams() {
-                        st.publish_scan_stream(&aborted).await;
-                    }
-                    return Ok(aborted);
-                };
-                self.add_starting_protected_key(start_seq, &scan_account.public_key);
-
-                // Короткий `op_lock` при переходе к активному прогону: сверяем актуальность аккаунта и настроек.
-                let _op_lock = st.op_lock.lock().await;
-                let fresh_data = st.data();
-                if fresh_data
-                    .account
-                    .as_ref()
-                    .map(|a| a.public_key.as_str())
-                    != Some(initial_primary_pub.as_str())
-                {
-                    return Err(FreeVpnError::Conflict(
-                        "учётная запись WARP изменилась во время подготовки скана — повторите запуск"
-                            .to_owned(),
-                    ));
-                }
-                let scan_key_valid = fresh_data
-                    .account
-                    .as_ref()
-                    .is_some_and(|a| a.public_key == scan_account.public_key)
-                    || fresh_data
-                        .scan_account
-                        .as_ref()
-                        .is_some_and(|a| a.public_key == scan_account.public_key);
-                if !scan_key_valid {
-                    return Err(FreeVpnError::Conflict(
-                        "ключ сканера WARP изменился во время подготовки — повторите запуск"
-                            .to_owned(),
-                    ));
-                }
-                if req.ifname.trim().is_empty()
-                    && fresh_data.config.scan_interface != data.config.scan_interface
-                {
-                    return Err(FreeVpnError::Conflict(
-                        "интерфейс сканирования изменился во время подготовки — повторите запуск"
-                            .to_owned(),
-                    ));
-                }
-
-                let base_awg = fresh_data.config.awg.clone();
-                let build_ctx = ScanBuildContext {
-                    ifname: &resolved_route.ifname,
-                    outer_warp: outer_warp.as_ref(),
-                    exclude_endpoints: &[],
-                    used_ipv4: snapshot.used_ipv4(),
-                    salt,
-                };
-                let params =
-                    build_scan_params_for_route(&req, &scan_account, &base_awg, &build_ctx)?;
-
-                let mut task_slot = self.task.lock().await;
-                let start_outcome = {
-                    let mut g = self.lock_inner();
-                    if g.closing {
-                        return Err(FreeVpnError::ScannerUnavailable(
-                            "модуль останавливается".to_owned(),
-                        ));
-                    }
-                    if g.starting
-                        .as_ref()
-                        .is_none_or(|s| s.seq != start_seq || s.cancelled)
-                    {
-                        if g.starting.as_ref().is_some_and(|s| s.seq == start_seq) {
-                            g.starting = None;
-                        }
-                        StartOutcome::Aborted(g.scan.abort_before_spawn(now_unix))
-                    } else {
-                        let other_busy = g.find_junk.is_running()
-                            || g.get_warp.is_running()
-                            || g.active_kind.is_some()
-                            || g.in_flight_creates > 0;
-                        let run_id = g.scan.start(
-                            true,
-                            other_busy,
-                            params.max_hits,
-                            scan_account.public_key.clone(),
-                            now_unix,
-                        )?;
-                        let (cancel_tx, cancel_rx) = watch::channel(false);
-                        g.active_kind = Some(ActiveKind::Scan(run_id));
-                        g.active_cancel = Some(cancel_tx);
-                        g.starting = None;
-                        let snap = g.scan.status().clone();
-                        StartOutcome::Ready(run_id, snap, cancel_rx)
-                    }
-                };
-
-                match start_outcome {
-                    StartOutcome::Aborted(aborted) => {
-                        drop(task_slot);
-                        (aborted, None)
-                    }
-                    StartOutcome::Ready(run_id, initial_status, cancel_rx) => {
-                        let runtime_clone = self.clone();
-                        let st_clone = st.clone();
-                        let filters = normalize_filters(req.filters);
-                        let nested = outer_warp.as_ref().is_some_and(|t| t.is_warp);
-                        let allow_adaptive = req.override_awg.is_none();
-                        let (started_tx, started_rx) = oneshot::channel::<()>();
-
-                        let handle = tokio::spawn(async move {
-                            runtime_clone
-                                .execute_scan_task(
-                                    st_clone,
-                                    binary,
-                                    run_id,
-                                    params,
-                                    base_awg,
-                                    filters,
-                                    nested,
-                                    allow_adaptive,
-                                    cancel_rx,
-                                    started_rx,
-                                )
-                                .await;
-                        });
-
-                        *task_slot = Some(ActiveTask {
-                            kind: ActiveKind::Scan(run_id),
-                            handle,
-                        });
-                        drop(task_slot);
-                        (initial_status, Some(started_tx))
-                    }
-                }
+                .await;
+                return Err(e);
             }
         };
 
-        // Инвалидируем `freevpn.state` при старте (или отмене до спавна) скана.
-        if let Some(started_tx) = started_tx_opt {
-            st.publish("scan_started").await;
-            if st.should_publish_streams() {
-                st.publish_scan_stream(&initial_status).await;
-            }
-            let _ = started_tx.send(());
-        } else {
-            st.publish("scan_finished").await;
-            if st.should_publish_streams() {
-                st.publish_scan_stream(&initial_status).await;
-            }
+        let run_id = prep.run_id;
+        let max_hits = params.max_hits;
+        let scan_pub_key = prep.scan_account.public_key.clone();
+        let binary = prep.binary;
+        let filters = normalize_filters(req.filters);
+        let nested = outer_warp.as_ref().is_some_and(|t| t.is_warp);
+        let allow_adaptive = req.override_awg.is_none();
+        let step0_awg = (filters.protocol == Protocol::Awg).then_some(effective_awg);
+        let runtime_clone = self.clone();
+        let st_clone = st.clone();
+
+        match self
+            .activate_manual_task(
+                &st,
+                StartingKind::Scan,
+                prep.start_seq,
+                run_id,
+                |g| {
+                    g.scan.activate_prepared(run_id, max_hits, scan_pub_key);
+                    (g.scan.status().clone(), ActiveKind::Scan(run_id))
+                },
+                |cancel_rx, started_rx| {
+                    tokio::spawn(async move {
+                        runtime_clone
+                            .execute_scan_task(
+                                st_clone,
+                                binary,
+                                run_id,
+                                params,
+                                base_awg,
+                                step0_awg,
+                                filters,
+                                nested,
+                                allow_adaptive,
+                                cancel_rx,
+                                started_rx,
+                            )
+                            .await;
+                    })
+                },
+            )
+            .await?
+        {
+            Some(status) => Ok(status),
+            None => Ok(self.scan_status()),
         }
-        Ok(initial_status)
     }
 
     // Фоновая задача сканера принимает зафиксированные параметры запуска по значению без лишней обёртки.
@@ -1118,12 +1411,14 @@ impl ScannerRuntime {
         run_id: u64,
         params: ScanParams,
         base_awg: AwgParams,
+        step0_awg: Option<AwgParams>,
         filters: Filters,
         nested: bool,
         allow_adaptive: bool,
         mut cancel_rx: watch::Receiver<bool>,
         started_rx: oneshot::Receiver<()>,
     ) {
+        let _ = started_rx.await;
         let started = Instant::now();
         let budget_ms = if allow_adaptive {
             adaptive_budget_ms(&filters, nested)
@@ -1134,7 +1429,7 @@ impl ScannerRuntime {
             .checked_sub(STREAM_PROGRESS_THROTTLE)
             .unwrap_or_else(Instant::now);
 
-        let mut run_error: Option<String> = None;
+        let mut run_error: Option<(String, String)> = None;
         let mut was_cancelled = false;
         let mut last_done: Option<EngineEvent> = None;
 
@@ -1149,7 +1444,7 @@ impl ScannerRuntime {
                 &binary,
                 run_id,
                 &params,
-                None,
+                step0_awg.as_ref(),
                 budget_ms > 0,
                 &mut cancel_rx,
                 step0_deadline,
@@ -1164,69 +1459,46 @@ impl ScannerRuntime {
                 was_cancelled = true;
             }
             Err(e) => {
-                run_error = Some(e.to_string());
+                run_error = Some((e.code().to_owned(), e.to_string()));
             }
             Ok(ProcessOutcome::Completed) => {
                 if step0_hits == 0 && budget_ms > 0 && !*cancel_rx.borrow() {
-                    let budget_deadline =
-                        Instant::now() + Duration::from_millis(u64::from(budget_ms));
-                    let candidates = adaptive_candidates_for(&base_awg);
-                    let total_alt = candidates.len();
-                    for (idx, cand) in candidates.into_iter().enumerate() {
+                    let mut planner = AdaptivePlanner::new(&base_awg, budget_ms);
+                    if !planner.is_empty() {
+                        let stage_snap = {
+                            let mut g = self.lock_inner();
+                            g.scan.set_stage(run_id, ScanStage::Masking);
+                            g.scan.status().clone()
+                        };
+                        st.publish("scan_stage").await;
+                        if st.should_publish_streams() {
+                            st.publish_scan_stream(&stage_snap).await;
+                        }
+                    }
+                    loop {
                         if *cancel_rx.borrow() {
                             was_cancelled = true;
                             break;
                         }
-                        let rem_ms = budget_deadline
-                            .saturating_duration_since(Instant::now())
-                            .as_millis() as u32;
-                        if rem_ms < 100 {
-                            break;
-                        }
-                        let sig = match signature_hex_runtime(&cand, MAX_SCAN_SIGNATURE_RAW_BYTES) {
-                            Ok(s) => s,
+                        let trial = match planner.next_trial(&params) {
+                            Ok(Some(t)) => t,
+                            Ok(None) => break,
                             Err(e) => {
-                                run_error = Some(e.to_string());
+                                run_error = Some((e.code().to_owned(), e.to_string()));
                                 break;
                             }
                         };
-
-                        let left_slots = (total_alt - idx) as u32;
-                        let share = rem_ms / left_slots;
-                        let trial_deadline = share.max(rem_ms.min(ADAPTIVE_MIN_TRIAL_MS));
-                        let mut trial_cands = ADAPTIVE_MIN_CANDIDATES.max(
-                            trial_deadline.saturating_mul(ADAPTIVE_CANDIDATES_PER_SEC) / 1000,
-                        );
-                        if params.max_candidates > 0 {
-                            trial_cands = trial_cands.min(params.max_candidates);
-                        }
-
-                        let mut trial_params = params.clone();
-                        trial_params.awg = EngineAwg {
-                            jc: cand.jc,
-                            jmin: cand.jmin,
-                            jmax: cand.jmax,
-                            i: sig,
-                        };
-                        trial_params.deadline_ms = trial_deadline;
-                        trial_params.max_candidates = trial_cands;
-
-                        let trial_hard_deadline = (Instant::now()
-                            + Duration::from_millis(u64::from(trial_deadline))
-                            + HARD_DEADLINE_GRACE)
-                            .min(budget_deadline + HARD_DEADLINE_GRACE);
-
                         let mut trial_hits = 0usize;
                         let step_res = self
                             .run_single_scan_step(
                                 &st,
                                 &binary,
                                 run_id,
-                                &trial_params,
-                                Some(cand),
+                                &trial.params,
+                                Some(&trial.candidate),
                                 true,
                                 &mut cancel_rx,
-                                trial_hard_deadline,
+                                trial.hard_deadline,
                                 &mut last_pub,
                                 &mut last_done,
                                 &mut trial_hits,
@@ -1243,10 +1515,10 @@ impl ScannerRuntime {
                                 }
                             }
                             Err(e) => {
-                                if Instant::now() >= budget_deadline && !*cancel_rx.borrow() {
+                                if planner.budget_expired() && !*cancel_rx.borrow() {
                                     break;
                                 }
-                                run_error = Some(e.to_string());
+                                run_error = Some((e.code().to_owned(), e.to_string()));
                                 break;
                             }
                         }
@@ -1262,8 +1534,12 @@ impl ScannerRuntime {
                 done_ev.elapsed_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
                 g.scan.on_event(run_id, &done_ev, None);
             }
+            let (err_code, err_msg) = match &run_error {
+                Some((code, msg)) => (Some(code.as_str()), Some(msg.clone())),
+                None => (None, None),
+            };
             g.scan
-                .finish(run_id, run_error.clone(), was_cancelled, unix_now());
+                .finish(run_id, err_code, err_msg, was_cancelled, unix_now());
             if g.active_kind == Some(ActiveKind::Scan(run_id)) {
                 g.active_kind = None;
                 g.active_cancel = None;
@@ -1271,10 +1547,9 @@ impl ScannerRuntime {
             g.scan.status().clone()
         };
 
-        if let Some(ref err) = run_error {
+        if let Some((_, ref err)) = run_error {
             log::warn(format_args!("скан WARP завершился ошибкой: {err}"));
         }
-        let _ = started_rx.await;
         // Инвалидируем `freevpn.state` при завершении/остановке/ошибке скана.
         st.publish("scan_finished").await;
         if st.should_publish_streams() {
@@ -1290,7 +1565,7 @@ impl ScannerRuntime {
         binary: &Path,
         run_id: u64,
         params: &ScanParams,
-        winning_awg: Option<AwgParams>,
+        winning_awg: Option<&AwgParams>,
         defer_done: bool,
         cancel_rx: &mut watch::Receiver<bool>,
         hard_deadline: Instant,
@@ -1304,7 +1579,6 @@ impl ScannerRuntime {
             while let Some(snap) = pub_rx.recv().await {
                 if st_pub.should_publish_streams() {
                     st_pub.publish_scan_stream(&snap).await;
-                    st_pub.publish("scan_progress").await;
                 }
             }
         });
@@ -1326,7 +1600,7 @@ impl ScannerRuntime {
                 let is_immediate = matches!(ev.kind.as_str(), "start" | "hit" | "done" | "error");
                 let snap = {
                     let mut g = self.lock_inner();
-                    let accepted = g.scan.on_event(run_id, &ev, winning_awg.clone());
+                    let accepted = g.scan.on_event(run_id, &ev, winning_awg);
                     if accepted {
                         Some(g.scan.status().clone())
                     } else {
@@ -1349,6 +1623,40 @@ impl ScannerRuntime {
         res
     }
 
+    fn cancel_manual_target(
+        &self,
+        kind: StartingKind,
+        expected_run_id: Option<u64>,
+    ) -> Option<ActiveKind> {
+        let mut g = self.lock_inner();
+        if let Some(ref mut s) = g.starting
+            && s.kind == kind
+            && expected_run_id.is_none_or(|wanted| wanted == s.run_id)
+        {
+            s.cancelled = true;
+            let _ = s.cancel_tx.send(true);
+        }
+        let matched = match (kind, g.active_kind) {
+            (StartingKind::Scan, Some(ActiveKind::Scan(id)))
+                if expected_run_id.is_none_or(|wanted| wanted == id) =>
+            {
+                Some(ActiveKind::Scan(id))
+            }
+            (StartingKind::FindJunk, Some(ActiveKind::FindJunk(id)))
+                if expected_run_id.is_none_or(|wanted| wanted == id) =>
+            {
+                Some(ActiveKind::FindJunk(id))
+            }
+            _ => None,
+        };
+        if matched.is_some()
+            && let Some(tx) = &g.active_cancel
+        {
+            let _ = tx.send(true);
+        }
+        matched
+    }
+
     /// Останавливает активный ручной скан (идемпотентно), гарантированно завершая процесс
     /// и сохраняя уже найденные узлы (B23, B25), без вмешательства в новый прогон.
     pub async fn stop_scan(&self) -> ScanStatus {
@@ -1357,48 +1665,10 @@ impl ScannerRuntime {
 
     /// Останавливает ручной скан (при заданном `expected_run_id` — только совпадающий прогон, B25).
     pub async fn stop_scan_for_run(&self, expected_run_id: Option<u64>) -> ScanStatus {
-        let target_run_id = {
-            let mut g = self.lock_inner();
-            if expected_run_id.is_none()
-                && let Some(ref mut s) = g.starting
-                && s.kind == StartingKind::Scan
-            {
-                s.cancelled = true;
-                let _ = s.cancel_tx.send(true);
-            }
-            if let Some(ActiveKind::Scan(run_id)) = g.active_kind
-                && expected_run_id.is_none_or(|wanted| wanted == run_id)
-            {
-                if let Some(tx) = &g.active_cancel {
-                    let _ = tx.send(true);
-                }
-                Some(run_id)
-            } else {
-                None
-            }
-        };
-        if let Some(run_id) = target_run_id {
-            let handle = {
-                let mut slot = self.task.lock().await;
-                if slot.as_ref().map(|t| t.kind) == Some(ActiveKind::Scan(run_id)) {
-                    slot.take().map(|t| t.handle)
-                } else {
-                    None
-                }
-            };
-            if let Some(h) = handle {
-                let _ = h.await;
-            }
-            let mut g = self.lock_inner();
-            if g.active_kind == Some(ActiveKind::Scan(run_id)) {
-                g.scan.stop_for_run(run_id, unix_now());
-                g.active_kind = None;
-                g.active_cancel = None;
-            } else {
-                g.scan.stop_for_run(run_id, unix_now());
-            }
+        if let Some(kind) = self.cancel_manual_target(StartingKind::Scan, expected_run_id) {
+            self.stop_active_kind(kind).await;
         }
-        self.lock_inner().scan.status().clone()
+        self.scan_status()
     }
 
     /// Запускает серию `find-junk` через `AWGM_MODULE_DIR/bin/awgm-warpscout` (B31–B36).
@@ -1410,285 +1680,67 @@ impl ScannerRuntime {
         now_unix: i64,
     ) -> Result<FindJunkStatus, FreeVpnError> {
         let norm = normalize_find_junk_request(req)?;
-
-        let (initial_status, started_tx_opt) = {
-            let Some(binary) = self.binary_path() else {
-                return Err(FreeVpnError::ScannerUnavailable(
-                    "модуль сканера awgm-warpscout не найден".to_owned(),
-                ));
-            };
-            // Короткий `op_lock` только на чтение состояния и фиксацию защищаемых ключей (не поверх сети).
-            let (data, initial_primary_pub, start_seq, mut start_cancel_rx) = {
-                let _op_lock = st.op_lock.lock().await;
-                let data = st.data();
-                let Some(primary) = &data.account else {
-                    return Err(FreeVpnError::NoAccount(
-                        "учётная запись WARP не зарегистрирована".to_owned(),
-                    ));
-                };
-                if norm.i1_profile == "custom" && data.config.awg.i1.trim().is_empty() {
-                    return Err(FreeVpnError::InvalidInput(
-                        "для режима custom сначала задайте сигнатуру I1 в настройках маскировки"
-                            .to_owned(),
-                    ));
-                }
-                let primary_pub = primary.public_key.clone();
-                let mut protected_keys = vec![primary_pub.clone()];
-                if let Some(scan_acct) = &data.scan_account
-                    && !scan_acct.public_key.is_empty()
-                    && scan_acct.public_key != primary_pub
-                {
-                    protected_keys.push(scan_acct.public_key.clone());
-                }
-                let mut g = self.lock_inner();
-                if g.closing {
-                    return Err(FreeVpnError::ScannerUnavailable(
-                        "модуль останавливается".to_owned(),
-                    ));
-                }
-                if g.scan.is_running()
-                    || g.find_junk.is_running()
-                    || g.get_warp.is_running()
-                    || g.active_kind.is_some()
-                    || g.starting.is_some()
-                    || g.in_flight_creates > 0
-                {
-                    return Err(FreeVpnError::ScannerBusy("сканер уже занят".to_owned()));
-                }
-                g.next_start_seq = g.next_start_seq.wrapping_add(1);
-                let seq = g.next_start_seq;
-                let (cancel_tx, cancel_rx) = watch::channel(false);
-                g.starting = Some(StartingRun {
-                    kind: StartingKind::FindJunk,
-                    seq,
-                    cancelled: false,
-                    cancel_tx,
-                    protected_keys,
-                });
-                (data, primary_pub, seq, cancel_rx)
-            };
-            let _starting_guard = StartingGuard {
-                inner: self.inner.clone(),
-                seq: start_seq,
-            };
-
-            let snapshot = st.snapshot_with_routes(&data).await?;
-            let resolved_route = resolve_scan_route(
-                &norm.ifname,
-                &data.config.scan_interface,
-                snapshot.tunnels(),
-                snapshot.default_wan(),
-            )?;
-            let scan_iface = resolved_route.ifname;
-            let outer_warp = resolved_route.outer_tunnel;
-            if norm.i1_profile == "custom" && !outer_warp.as_ref().is_some_and(|t| t.is_warp) {
-                let _ = signature_hex_runtime(&data.config.awg, MAX_SCAN_SIGNATURE_RAW_BYTES)?;
-            }
-            let aborted_early = {
-                let mut g = self.lock_inner();
-                if g.closing {
-                    return Err(FreeVpnError::ScannerUnavailable(
-                        "модуль останавливается".to_owned(),
-                    ));
-                }
-                if g.starting
-                    .as_ref()
-                    .is_none_or(|s| s.seq != start_seq || s.cancelled)
-                {
-                    if g.starting.as_ref().is_some_and(|s| s.seq == start_seq) {
-                        g.starting = None;
-                    }
-                    Some(
-                        g.find_junk
-                            .abort_before_spawn(&norm, scan_iface.clone(), now_unix),
-                    )
-                } else {
-                    None
-                }
-            };
-            if let Some(aborted) = aborted_early {
-                (aborted, None)
-            } else {
-                let scan_account_opt = resolve_or_register_scan_account_cancellable(
-                    self,
-                    &st,
-                    &data,
-                    &snapshot,
-                    outer_warp.as_ref(),
-                    None,
-                    Some(&mut start_cancel_rx),
-                    now_unix,
-                    "подбор маскировки",
-                )
-                .await?;
-                let Some(scan_account) = scan_account_opt else {
-                    let aborted = {
-                        let mut g = self.lock_inner();
-                        if g.closing {
-                            return Err(FreeVpnError::ScannerUnavailable(
-                                "модуль останавливается".to_owned(),
-                            ));
-                        }
-                        if g.starting.as_ref().is_some_and(|s| s.seq == start_seq) {
-                            g.starting = None;
-                        }
-                        g.find_junk
-                            .abort_before_spawn(&norm, scan_iface.clone(), now_unix)
-                    };
-                    st.publish("find_junk_finished").await;
-                    if st.should_publish_streams() {
-                        st.publish_find_junk_stream(&aborted).await;
-                    }
-                    return Ok(aborted);
-                };
-                self.add_starting_protected_key(start_seq, &scan_account.public_key);
-
-                // Короткий `op_lock` при переходе к активному подбору: сверяем актуальность аккаунта и настроек.
-                let _op_lock = st.op_lock.lock().await;
-                let fresh_data = st.data();
-                if fresh_data
-                    .account
-                    .as_ref()
-                    .map(|a| a.public_key.as_str())
-                    != Some(initial_primary_pub.as_str())
-                {
-                    return Err(FreeVpnError::Conflict(
-                        "учётная запись WARP изменилась во время подготовки подбора — повторите запуск"
-                            .to_owned(),
-                    ));
-                }
-                let scan_key_valid = fresh_data
-                    .account
-                    .as_ref()
-                    .is_some_and(|a| a.public_key == scan_account.public_key)
-                    || fresh_data
-                        .scan_account
-                        .as_ref()
-                        .is_some_and(|a| a.public_key == scan_account.public_key);
-                if !scan_key_valid {
-                    return Err(FreeVpnError::Conflict(
-                        "ключ сканера WARP изменился во время подготовки — повторите запуск"
-                            .to_owned(),
-                    ));
-                }
-                if norm.ifname.trim().is_empty()
-                    && fresh_data.config.scan_interface != data.config.scan_interface
-                {
-                    return Err(FreeVpnError::Conflict(
-                        "интерфейс сканирования изменился во время подготовки — повторите запуск"
-                            .to_owned(),
-                    ));
-                }
-
-                let base_awg = fresh_data.config.awg.clone();
-                if norm.i1_profile == "custom" {
-                    if base_awg.i1.trim().is_empty() {
-                        return Err(FreeVpnError::InvalidInput(
-                            "для режима custom сначала задайте сигнатуру I1 в настройках маскировки"
-                                .to_owned(),
-                        ));
-                    }
-                    if !outer_warp.as_ref().is_some_and(|t| t.is_warp) {
-                        let _ = signature_hex_runtime(&base_awg, MAX_SCAN_SIGNATURE_RAW_BYTES)?;
-                    }
-                }
-                let used_ipv4 = snapshot.used_ipv4().to_vec();
-
-                let mut task_slot = self.task.lock().await;
-                let start_outcome = {
-                    let mut g = self.lock_inner();
-                    if g.closing {
-                        return Err(FreeVpnError::ScannerUnavailable(
-                            "модуль останавливается".to_owned(),
-                        ));
-                    }
-                    if g.starting
-                        .as_ref()
-                        .is_none_or(|s| s.seq != start_seq || s.cancelled)
-                    {
-                        if g.starting.as_ref().is_some_and(|s| s.seq == start_seq) {
-                            g.starting = None;
-                        }
-                        StartOutcome::Aborted(
-                            g.find_junk
-                                .abort_before_spawn(&norm, scan_iface.clone(), now_unix),
-                        )
-                    } else {
-                        let other_busy = g.scan.is_running()
-                            || g.get_warp.is_running()
-                            || g.active_kind.is_some()
-                            || g.in_flight_creates > 0;
-                        let (run_id, _) = g.find_junk.start(
-                            norm.clone(),
-                            true,
-                            other_busy,
-                            true,
-                            scan_iface.clone(),
-                            now_unix,
-                        )?;
-                        let (cancel_tx, cancel_rx) = watch::channel(false);
-                        g.active_kind = Some(ActiveKind::FindJunk(run_id));
-                        g.active_cancel = Some(cancel_tx);
-                        g.active_find_junk_key = Some(scan_account.public_key.clone());
-                        g.starting = None;
-                        let snap = g.find_junk.status().clone();
-                        StartOutcome::Ready(run_id, snap, cancel_rx)
-                    }
-                };
-
-                match start_outcome {
-                    StartOutcome::Aborted(aborted) => {
-                        drop(task_slot);
-                        (aborted, None)
-                    }
-                    StartOutcome::Ready(run_id, initial_status, cancel_rx) => {
-                        let runtime_clone = self.clone();
-                        let st_clone = st.clone();
-                        let (started_tx, started_rx) = oneshot::channel::<()>();
-                        let handle = tokio::spawn(async move {
-                            runtime_clone
-                                .execute_find_junk_task(
-                                    st_clone,
-                                    binary,
-                                    run_id,
-                                    norm,
-                                    scan_account,
-                                    base_awg,
-                                    scan_iface,
-                                    outer_warp,
-                                    used_ipv4,
-                                    salt,
-                                    cancel_rx,
-                                    started_rx,
-                                )
-                                .await;
-                        });
-
-                        *task_slot = Some(ActiveTask {
-                            kind: ActiveKind::FindJunk(run_id),
-                            handle,
-                        });
-                        drop(task_slot);
-                        (initial_status, Some(started_tx))
-                    }
-                }
-            }
+        let Some(prep) = self
+            .prepare_manual_run(
+                &st,
+                ManualPrepKind::FindJunk { norm: &norm },
+                now_unix,
+                "подбор маскировки",
+            )
+            .await?
+        else {
+            return Ok(self.find_junk_status());
         };
 
-        // Инвалидируем `freevpn.state` при старте (или отмене до спавна) подбора.
-        if let Some(started_tx) = started_tx_opt {
-            st.publish("find_junk_started").await;
-            if st.should_publish_streams() {
-                st.publish_find_junk_stream(&initial_status).await;
-            }
-            let _ = started_tx.send(());
-        } else {
-            st.publish("find_junk_finished").await;
-            if st.should_publish_streams() {
-                st.publish_find_junk_stream(&initial_status).await;
-            }
+        let run_id = prep.run_id;
+        let binary = prep.binary;
+        let scan_account = prep.scan_account;
+        let scan_pub_key = scan_account.public_key.clone();
+        let base_awg = prep.fresh_data.config.awg.clone();
+        let scan_iface = prep.resolved_route.ifname;
+        let scan_iface_for_coord = scan_iface.clone();
+        let outer_warp = prep.resolved_route.outer_tunnel;
+        let used_ipv4 = prep.snapshot.used_ipv4().to_vec();
+        let runtime_clone = self.clone();
+        let st_clone = st.clone();
+
+        match self
+            .activate_manual_task(
+                &st,
+                StartingKind::FindJunk,
+                prep.start_seq,
+                run_id,
+                |g| {
+                    g.find_junk.activate_prepared(run_id, scan_iface_for_coord);
+                    g.active_find_junk_key = Some(scan_pub_key);
+                    (g.find_junk.status().clone(), ActiveKind::FindJunk(run_id))
+                },
+                |cancel_rx, started_rx| {
+                    tokio::spawn(async move {
+                        runtime_clone
+                            .execute_find_junk_task(
+                                st_clone,
+                                binary,
+                                run_id,
+                                norm,
+                                scan_account,
+                                base_awg,
+                                scan_iface,
+                                outer_warp,
+                                used_ipv4,
+                                salt,
+                                cancel_rx,
+                                started_rx,
+                            )
+                            .await;
+                    })
+                },
+            )
+            .await?
+        {
+            Some(status) => Ok(status),
+            None => Ok(self.find_junk_status()),
         }
-        Ok(initial_status)
     }
 
     // Фоновая задача подбора маскировки принимает неизменяемый снимок параметров запуска по значению.
@@ -1708,6 +1760,7 @@ impl ScannerRuntime {
         mut cancel_rx: watch::Receiver<bool>,
         started_rx: oneshot::Receiver<()>,
     ) {
+        let _ = started_rx.await;
         let outer_is_warp = outer_warp.as_ref().is_some_and(|t| t.is_warp);
         let mut sample = build_sample_endpoints(norm.per_subnet, outer_is_warp, salt);
         if let Some(outer) = outer_warp.as_ref()
@@ -1718,7 +1771,7 @@ impl ScannerRuntime {
             sample.retain(|ep| ep.split_once(':').is_none_or(|(ip, _)| ip != outer_ip));
         }
 
-        let mut run_error: Option<String> = None;
+        let mut run_error: Option<(String, String)> = None;
         let mut was_cancelled = false;
 
         for attempt_num in 1..=norm.max_attempts {
@@ -1731,7 +1784,7 @@ impl ScannerRuntime {
                 match generate_find_junk_candidate(&norm.i1_profile, &base_awg, attempt_salt) {
                     Ok(v) => v,
                     Err(e) => {
-                        run_error = Some(e.to_string());
+                        run_error = Some((e.code().to_owned(), e.to_string()));
                         break;
                     }
                 };
@@ -1769,7 +1822,7 @@ impl ScannerRuntime {
                 match build_scan_params_for_route(&attempt_req, &scan_account, &awg, &build_ctx) {
                     Ok(p) => p,
                     Err(e) => {
-                        run_error = Some(e.to_string());
+                        run_error = Some((e.code().to_owned(), e.to_string()));
                         break;
                     }
                 };
@@ -1834,7 +1887,7 @@ impl ScannerRuntime {
                     break;
                 }
                 Err(e) => {
-                    run_error = Some(e.to_string());
+                    run_error = Some((e.code().to_owned(), e.to_string()));
                     break;
                 }
                 Ok(ProcessOutcome::Completed) => {}
@@ -1877,7 +1930,6 @@ impl ScannerRuntime {
             };
             if st.should_publish_streams() {
                 st.publish_find_junk_stream(&snap).await;
-                st.publish("find_junk_progress").await;
             }
             if stop_early {
                 break;
@@ -1911,8 +1963,9 @@ impl ScannerRuntime {
                         applied_attempt = Some(best.attempt);
                     }
                     Err(e) => {
-                        run_error = Some(format!(
-                            "не удалось сохранить подобранную маскировку: {e}"
+                        run_error = Some((
+                            e.code().to_owned(),
+                            format!("не удалось сохранить подобранную маскировку: {e}"),
                         ));
                     }
                 }
@@ -1921,8 +1974,12 @@ impl ScannerRuntime {
 
         let final_status = {
             let mut g = self.lock_inner();
+            let (err_code, err_msg) = match &run_error {
+                Some((code, msg)) => (Some(code.as_str()), Some(msg.clone())),
+                None => (None, None),
+            };
             g.find_junk
-                .finish(run_id, run_error.clone(), was_cancelled, unix_now());
+                .finish(run_id, err_code, err_msg, was_cancelled, unix_now());
             if let Some(att_no) = applied_attempt {
                 g.find_junk.mark_applied_for_run(run_id, att_no);
             }
@@ -1934,10 +1991,9 @@ impl ScannerRuntime {
             g.find_junk.status().clone()
         };
 
-        if let Some(ref err) = run_error {
+        if let Some((_, ref err)) = run_error {
             log::warn(format_args!("подбор маскировки завершился ошибкой: {err}"));
         }
-        let _ = started_rx.await;
         // Инвалидируем `freevpn.state` при завершении/остановке/ошибке/применении.
         if applied_attempt.is_some() {
             st.publish("find_junk_applied").await;
@@ -1956,49 +2012,10 @@ impl ScannerRuntime {
 
     /// Останавливает `find-junk` (при заданном `expected_run_id` — только совпадающий прогон, B34).
     pub async fn stop_find_junk_for_run(&self, expected_run_id: Option<u64>) -> FindJunkStatus {
-        let target_run_id = {
-            let mut g = self.lock_inner();
-            if expected_run_id.is_none()
-                && let Some(ref mut s) = g.starting
-                && s.kind == StartingKind::FindJunk
-            {
-                s.cancelled = true;
-                let _ = s.cancel_tx.send(true);
-            }
-            if let Some(ActiveKind::FindJunk(run_id)) = g.active_kind
-                && expected_run_id.is_none_or(|wanted| wanted == run_id)
-            {
-                if let Some(tx) = &g.active_cancel {
-                    let _ = tx.send(true);
-                }
-                Some(run_id)
-            } else {
-                None
-            }
-        };
-        if let Some(run_id) = target_run_id {
-            let handle = {
-                let mut slot = self.task.lock().await;
-                if slot.as_ref().map(|t| t.kind) == Some(ActiveKind::FindJunk(run_id)) {
-                    slot.take().map(|t| t.handle)
-                } else {
-                    None
-                }
-            };
-            if let Some(h) = handle {
-                let _ = h.await;
-            }
-            let mut g = self.lock_inner();
-            if g.active_kind == Some(ActiveKind::FindJunk(run_id)) {
-                g.find_junk.stop_for_run(run_id, unix_now());
-                g.active_kind = None;
-                g.active_cancel = None;
-                g.active_find_junk_key = None;
-            } else {
-                g.find_junk.stop_for_run(run_id, unix_now());
-            }
+        if let Some(kind) = self.cancel_manual_target(StartingKind::FindJunk, expected_run_id) {
+            self.stop_active_kind(kind).await;
         }
-        self.lock_inner().find_junk.status().clone()
+        self.find_junk_status()
     }
 
     /// Помечает рантайм останавливающимся и немедленно шлёт отмену всем подготавливаемым
@@ -2074,52 +2091,41 @@ pub(crate) async fn await_in_flight_reg(
     mut rx: InFlightRegRx,
     mut cancel_rx: Option<&mut watch::Receiver<bool>>,
 ) -> Result<Option<WarpAccount>, FreeVpnError> {
-    if let Some(res) = rx.borrow().clone() {
-        return match res {
-            Ok(acct) => Ok(Some(acct)),
-            Err(e) => Err(e),
-        };
-    }
-    match cancel_rx.as_mut() {
-        Some(cancel) => loop {
-            if *cancel.borrow() {
-                return Ok(None);
-            }
-            tokio::select! {
-                biased;
-                changed = cancel.changed() => {
-                    if changed.is_err() || *cancel.borrow() {
-                        return Ok(None);
-                    }
+    let closed_err = || {
+        FreeVpnError::Upstream("фоновая задача регистрации завершилась без результата".to_owned())
+    };
+    loop {
+        if let Some(res) = rx.borrow().clone() {
+            return res.map(Some);
+        }
+        match cancel_rx.as_mut() {
+            Some(cancel) => {
+                if *cancel.borrow() {
+                    return Ok(None);
                 }
-                waited = rx.changed() => {
-                    if let Some(res) = rx.borrow().clone() {
-                        return match res {
-                            Ok(acct) => Ok(Some(acct)),
-                            Err(e) => Err(e),
-                        };
+                tokio::select! {
+                    biased;
+                    changed = cancel.changed() => {
+                        if changed.is_err() || *cancel.borrow() {
+                            return Ok(None);
+                        }
                     }
-                    if waited.is_err() {
-                        return Err(FreeVpnError::Upstream(
-                            "фоновая задача регистрации завершилась без результата".to_owned(),
-                        ));
+                    waited = rx.changed() => {
+                        if let Some(res) = rx.borrow().clone() {
+                            return res.map(Some);
+                        }
+                        if waited.is_err() {
+                            return Err(closed_err());
+                        }
                     }
                 }
             }
-        },
-        None => loop {
-            if let Some(res) = rx.borrow().clone() {
-                return match res {
-                    Ok(acct) => Ok(Some(acct)),
-                    Err(e) => Err(e),
-                };
+            None => {
+                if rx.changed().await.is_err() {
+                    return Err(closed_err());
+                }
             }
-            if rx.changed().await.is_err() {
-                return Err(FreeVpnError::Upstream(
-                    "фоновая задача регистрации завершилась без результата".to_owned(),
-                ));
-            }
-        },
+        }
     }
 }
 
@@ -2130,29 +2136,25 @@ fn redact_data_secrets(raw: &str, data: &ModuleData) -> String {
         .into_iter()
         .flatten()
     {
-        for s in [&acct.private_key, &acct.token, &acct.license] {
-            let t = s.trim();
-            if !t.is_empty() && !secrets.contains(&t) {
-                secrets.push(t);
-            }
-        }
+        secrets.extend([
+            acct.private_key.as_str(),
+            acct.token.as_str(),
+            acct.license.as_str(),
+        ]);
     }
-    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    let mut out = raw.to_owned();
-    for s in secrets {
-        out = out.replace(s, "<redacted>");
-    }
-    bound_scan_error(&out)
+    redact_secrets_list(raw, &secrets)
 }
 
 enum ScanSlotSave {
     Stored,
     Existing(Box<WarpAccount>),
+    NoPrimary,
 }
 
 /// Выбирает готовый свободный аккаунт или регистрирует отдельную запись `scan_account`
 /// вне `op_lock` через координируемую отслеживаемую фоновую задачу: при отмене и немедленном
-/// повторном запуске вторая операция присоединяется к идущей регистрации без дублей и утечек.
+/// повторном запуске вторая операция присоединяется к идущей регистрации либо под замком видит
+/// уже записанный на диск `scan_account` без дублей и утечек.
 #[allow(clippy::too_many_arguments)]
 // Общая точка разрешения слота сканера для scan, find-junk и «Получить WARP» без дублирования.
 pub(crate) async fn resolve_or_register_scan_account_cancellable(
@@ -2176,6 +2178,7 @@ pub(crate) async fn resolve_or_register_scan_account_cancellable(
                 return Ok(None);
             }
             let api_route = api::effective_warp_route(explicit_api_route, &data.config);
+            let st_check = st.clone();
             let st_bg = st.clone();
             let used_ipv4 = snapshot.used_ipv4().to_vec();
             let primary_ip = data
@@ -2187,97 +2190,118 @@ pub(crate) async fn resolve_or_register_scan_account_cancellable(
             let outer_names_bg: Vec<String> = outer_warp
                 .map(|o| vec![o.name.clone()])
                 .unwrap_or_default();
-            let rx = runtime.start_or_join_registration(InFlightRegKind::Scan, move || async move {
-                if !st_bg.fetch.is_available() {
-                    return Err(FreeVpnError::Upstream(
-                        "сетевой загрузчик недоступен для регистрации отдельной записи сканера"
-                            .to_owned(),
-                    ));
-                }
-                let secret = warp_http::random_secret_bytes()?;
-                let mut fresh = match warp_http::register_scan_account(
-                    &st_bg.fetch,
-                    &st_bg.store,
-                    secret,
-                    now_unix,
-                    api_route.clone(),
-                )
-                .await
-                {
-                    Ok(acct) => {
-                        if !st_bg.data().pending_retire.is_empty() {
-                            st_bg.wake_retire(api_route.clone());
-                        }
-                        acct
+            let rx = runtime.start_or_join_registration(
+                InFlightRegKind::Scan,
+                move || {
+                    st_check.data().scan_account.filter(|a| {
+                        !a.private_key.trim().is_empty() && !a.public_key.trim().is_empty()
+                    })
+                },
+                move || async move {
+                    if !st_bg.fetch.is_available() {
+                        return Err(FreeVpnError::Upstream(
+                            "сетевой загрузчик недоступен для регистрации отдельной записи сканера"
+                                .to_owned(),
+                        ));
                     }
-                    Err(err) => {
-                        if !st_bg.data().pending_retire.is_empty() {
-                            st_bg.wake_retire(api_route.clone());
-                        }
-                        return Err(err);
-                    }
-                };
-                if !avoid_bg.is_empty() && fresh.public_key.trim() == avoid_bg {
-                    retire_or_queue_pending(
-                        &st_bg,
-                        &fresh,
-                        api_route,
-                        "запись сканера WARP (совпадение ключа)",
+                    let secret = warp_http::random_secret_bytes()?;
+                    let reg_res = warp_http::register_scan_account(
+                        &st_bg.fetch,
+                        &st_bg.store,
+                        secret,
+                        now_unix,
+                        api_route.clone(),
                     )
                     .await;
-                    return Err(FreeVpnError::KeyInUse {
-                        message: "ключ новой учётной записи совпал с ключом внешнего туннеля"
-                            .to_owned(),
-                        tunnels: outer_names_bg,
-                    });
-                }
-                fresh.address_v4 = pick_non_colliding_ipv4("172.16.0.3", &used_ipv4, &[&primary_ip]);
-                let to_store = fresh.clone();
-                let save_res = {
-                    let _op_lock = st_bg.op_lock.lock().await;
-                    st_bg
-                        .update(move |d| {
-                            if d.account.is_none() {
-                                return Err(FreeVpnError::NoAccount(
-                                    "учётная запись WARP удалена во время подготовки скана"
-                                        .to_owned(),
-                                ));
-                            }
-                            if let Some(existing) = &d.scan_account {
-                                return Ok(ScanSlotSave::Existing(Box::new(existing.clone())));
-                            }
-                            d.scan_account = Some(to_store);
-                            Ok(ScanSlotSave::Stored)
-                        })
-                        .await
-                };
-                match save_res {
-                    Ok(ScanSlotSave::Stored) => {
-                        log::info("зарегистрирована отдельная учётная запись WARP для сканера");
-                        Ok(fresh)
+                    if !st_bg.data().pending_retire.is_empty() {
+                        st_bg.wake_retire(api_route.clone());
                     }
-                    Ok(ScanSlotSave::Existing(existing)) => {
+                    let mut fresh = reg_res?;
+                    if !avoid_bg.is_empty() && fresh.public_key.trim() == avoid_bg {
+                        let _ = st_bg
+                            .update(|d| {
+                                d.pending_register = None;
+                                Ok(())
+                            })
+                            .await;
                         retire_or_queue_pending(
                             &st_bg,
                             &fresh,
                             api_route,
-                            "дублирующая запись сканера WARP",
+                            "запись сканера WARP (совпадение ключа)",
                         )
                         .await;
-                        Ok(*existing)
+                        return Err(FreeVpnError::KeyInUse {
+                            message: "ключ новой учётной записи совпал с ключом внешнего туннеля"
+                                .to_owned(),
+                            tunnels: outer_names_bg,
+                        });
                     }
-                    Err(err) => {
-                        retire_or_queue_pending(
-                            &st_bg,
-                            &fresh,
-                            api_route,
-                            "несохранённая запись сканера WARP",
-                        )
-                        .await;
-                        Err(err)
+                    fresh.address_v4 =
+                        pick_non_colliding_ipv4("172.16.0.3", &used_ipv4, &[&primary_ip]);
+                    let to_store = fresh.clone();
+                    let save_res = {
+                        let _op_lock = st_bg.op_lock.lock().await;
+                        st_bg
+                            .update(move |d| {
+                                d.pending_register = None;
+                                if d.account.is_none() {
+                                    return Ok(ScanSlotSave::NoPrimary);
+                                }
+                                if let Some(existing) = &d.scan_account {
+                                    return Ok(ScanSlotSave::Existing(Box::new(existing.clone())));
+                                }
+                                d.scan_account = Some(to_store);
+                                Ok(ScanSlotSave::Stored)
+                            })
+                            .await
+                    };
+                    match save_res {
+                        Ok(ScanSlotSave::Stored) => {
+                            log::info("зарегистрирована отдельная учётная запись WARP для сканера");
+                            Ok(fresh)
+                        }
+                        Ok(ScanSlotSave::Existing(existing)) => {
+                            retire_or_queue_pending(
+                                &st_bg,
+                                &fresh,
+                                api_route,
+                                "дублирующая запись сканера WARP",
+                            )
+                            .await;
+                            Ok(*existing)
+                        }
+                        Ok(ScanSlotSave::NoPrimary) => {
+                            retire_or_queue_pending(
+                                &st_bg,
+                                &fresh,
+                                api_route,
+                                "несохранённая запись сканера WARP",
+                            )
+                            .await;
+                            Err(FreeVpnError::NoAccount(
+                                "учётная запись WARP удалена во время подготовки скана".to_owned(),
+                            ))
+                        }
+                        Err(err) => {
+                            let _ = st_bg
+                                .update(|d| {
+                                    d.pending_register = None;
+                                    Ok(())
+                                })
+                                .await;
+                            retire_or_queue_pending(
+                                &st_bg,
+                                &fresh,
+                                api_route,
+                                "несохранённая запись сканера WARP",
+                            )
+                            .await;
+                            Err(err)
+                        }
                     }
-                }
-            });
+                },
+            );
 
             let reg_res = await_in_flight_reg(rx, cancel_rx).await;
             match reg_res {
@@ -2292,6 +2316,21 @@ pub(crate) async fn resolve_or_register_scan_account_cancellable(
                                 "ключ отдельной учётной записи сканера совпал с ключом внешнего туннеля"
                                     .to_owned(),
                             tunnels: outer_names,
+                        });
+                    }
+                    let fresh_owners = key_owners_in_list(
+                        snapshot.tunnels(),
+                        &st.data().tunnel_accounts,
+                        &fresh.public_key,
+                    );
+                    if !fresh_owners.is_empty() {
+                        let names: Vec<String> = fresh_owners.into_iter().map(|t| t.name).collect();
+                        return Err(FreeVpnError::KeyInUse {
+                            message: format!(
+                                "ключ дополнительной учётной записи сканера уже используется туннелями: {}",
+                                names.join(", ")
+                            ),
+                            tunnels: names,
                         });
                     }
                     Ok(Some(fresh))
@@ -2336,21 +2375,7 @@ pub(crate) async fn resolve_or_register_scan_account_cancellable(
 }
 
 fn validate_scan_request_inputs(req: &ScanRequest) -> Result<(), FreeVpnError> {
-    if req.endpoints.len() > crate::scanner::MAX_SCAN_CANDIDATES {
-        return Err(FreeVpnError::InvalidInput(format!(
-            "в списке endpoint больше {} адресов",
-            crate::scanner::MAX_SCAN_CANDIDATES
-        )));
-    }
-    for ep in &req.endpoints {
-        valid_ipv4_endpoint(ep)?;
-    }
-    if req.timeout_ms != 0 && !(100..=30_000).contains(&req.timeout_ms) {
-        return Err(FreeVpnError::InvalidInput(
-            "таймаут сканирования вне допустимого диапазона (100..=30000 мс)".to_owned(),
-        ));
-    }
-    let _ = validate_scan_iface_name(&req.ifname)?;
+    let _ = validate_scan_common_inputs(&req.endpoints, req.timeout_ms, &req.ifname)?;
     if let Some(ovr) = &req.override_awg {
         let _ = validate_awg_params(ovr.clone())?;
     }

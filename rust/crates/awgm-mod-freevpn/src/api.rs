@@ -26,7 +26,7 @@ use axum::routing::{get, post};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::data::{ModuleData, PendingCreate, read_store, same_account_identity, update_store};
 use crate::error::FreeVpnError;
@@ -571,24 +571,54 @@ async fn reconcile_pending_register_if_any(
     Ok(())
 }
 
-/// Единый откат неудавшегося создания туннеля под `op_lock`: при временной регистрации сначала
-/// выполняет `DELETE /reg/{id}` и стирает `pending_create` только после подтверждённого снятия;
-/// при сбое `DELETE` оставляет запись на диске для последующего сведения.
-async fn abort_pending_create(st: &St, plan: &WarpCreatePlan, create_route: Route) {
-    let can_clear = if plan.temp_created() && plan.tunnel_account().can_retire_remotely() {
-        warp_http::rollback_create_plan(&st.fetch, plan, create_route).await
+/// Единый откат неудавшегося создания туннеля: при временной регистрации сначала выполняет
+/// `DELETE /reg/{id}` и стирает `pending_create` только после подтверждённого снятия;
+/// при сбое `DELETE` либо оставляет `pending_create` на диске (для `/apply`), либо сразу
+/// переносит токен в `pending_retire` и будит фоновое снятие (для «Получить WARP»).
+async fn abort_pending_create(
+    st: &St,
+    plan: &WarpCreatePlan,
+    create_route: Route,
+    move_to_retire_on_fail: bool,
+) {
+    let retired = if plan.temp_created() && plan.tunnel_account().can_retire_remotely() {
+        warp_http::rollback_create_plan(&st.fetch, plan, create_route.clone()).await
     } else {
         true
     };
-    if can_clear
-        && let Err(ce) = st
+    if retired {
+        let _short_lock = if move_to_retire_on_fail {
+            Some(st.op_lock.lock().await)
+        } else {
+            None
+        };
+        if let Err(ce) = st
             .update(|d| {
                 d.pending_create = None;
                 Ok(())
             })
             .await
-    {
-        log::warn(format_args!("маркер pending создания не снят: {ce}"));
+        {
+            log::warn(format_args!("маркер pending создания не снят: {ce}"));
+        }
+    } else if move_to_retire_on_fail {
+        let _short_lock = st.op_lock.lock().await;
+        match st
+            .update(|d| {
+                let pending = d.pending_create.take();
+                if let Some(p) = pending
+                    && p.temp_created
+                {
+                    return Ok(d.push_pending_retire(p.account));
+                }
+                Ok(false)
+            })
+            .await
+        {
+            Ok(true) => st.wake_retire(create_route),
+            Ok(false) => {}
+            Err(ce) => log::warn(format_args!("маркер pending создания не снят: {ce}")),
+        }
     }
 }
 
@@ -1057,26 +1087,83 @@ async fn apply_post(
     Ok(Json(result))
 }
 
-async fn warp_create(
+/// Параметры единого пути создания WARP-туннеля для `/apply` (`action="create"`) и стадии `create`
+/// операции «Получить WARP».
+pub(crate) struct WarpCreateOptions {
+    pub req: ApplyRequest,
+    pub explicit_route: Route,
+    pub relay_url: String,
+    pub now: i64,
+    pub reuse_account: Option<bool>,
+    pub hold_op_lock: bool,
+    pub cancel_rx: Option<watch::Receiver<bool>>,
+}
+
+/// Единый путь создания WARP-туннеля (B16, B17, B39, B47):
+/// - записывает `pendingCreate` сразу после `POST /reg` (до `PATCH` и переноса лицензии);
+/// - подбирает свободный IPv4, если явный `addressV4` не задан;
+/// - создаёт туннель в ядре (`"enabled": true`), обрабатывает неопределённый сбой по `createdBy`;
+/// - при отмене или отказе отзывает временную регистрацию (или сохраняет токен на диске).
+pub(crate) async fn warp_create_unified(
     st: &St,
-    req: ApplyRequest,
-    explicit_route: Route,
-    now: i64,
-) -> Result<ApplyResult, FreeVpnError> {
-    let result = {
-        let _lock = st.op_lock.lock().await;
-        ensure_not_getting_warp(st)?;
+    opts: WarpCreateOptions,
+) -> Result<Option<ApplyResult>, FreeVpnError> {
+    let move_to_retire = !opts.hold_op_lock;
+    let (result, stale_queued, create_route) = {
+        let _op_lock = if opts.hold_op_lock {
+            Some(st.op_lock.lock().await)
+        } else {
+            None
+        };
+        if opts.hold_op_lock {
+            ensure_not_getting_warp(st)?;
+        }
+        if opts.cancel_rx.as_ref().is_some_and(|c| *c.borrow()) {
+            return Ok(None);
+        }
         let mut data = st.data();
-        if req.reuse_account {
+        if opts.hold_op_lock && opts.reuse_account == Some(true) {
             ensure_primary_key_not_scanning(st, &data)?;
         }
         let mut snapshot = st.snapshot(&data).await?;
 
-        // Под op_lock другого активного создания нет — если на диске остался хвост
-        // pending_create от прежнего сбоя, сводим его с ядром вместо ложного 409.
-        reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
+        // Если на диске остался хвост pending_create от прежнего сбоя, сводим его с ядром.
+        if opts.hold_op_lock {
+            reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
+        } else if data.pending_create.is_some() {
+            let snap_rec = snapshot.clone();
+            let queued = {
+                let _short_lock = st.op_lock.lock().await;
+                st.update(move |d| Ok(module::reconcile_pending_create(d, &snap_rec)))
+                    .await?
+            };
+            if queued {
+                st.wake_retire(opts.explicit_route.clone());
+            }
+            data = st.data();
+            snapshot = st.snapshot(&data).await?;
+        }
 
-        let create_route = effective_warp_route(explicit_route, &data.config);
+        let mut req = opts.req;
+        req.reuse_account = match opts.reuse_account {
+            Some(b) => b,
+            None => {
+                let primary = data.account.as_ref().ok_or_else(|| {
+                    FreeVpnError::NoAccount("учётная запись WARP не зарегистрирована".to_owned())
+                })?;
+                warp::key_owners_in_list(
+                    snapshot.tunnels(),
+                    &data.tunnel_accounts,
+                    &primary.public_key,
+                )
+                .is_empty()
+            }
+        };
+        if opts.cancel_rx.as_ref().is_some_and(|c| *c.borrow()) {
+            return Ok(None);
+        }
+
+        let create_route = effective_warp_route(opts.explicit_route, &data.config);
         let known_ids: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
         let plan = if req.reuse_account {
             let plan = warp::prepare_create_reuse_account(
@@ -1089,32 +1176,54 @@ async fn warp_create(
                 account: plan.tunnel_account().clone(),
                 temp_created: false,
             };
-            st.update(move |d| {
-                d.pending_create = Some(pending);
-                Ok(())
-            })
-            .await?;
+            {
+                let _short_lock = if !opts.hold_op_lock {
+                    Some(st.op_lock.lock().await)
+                } else {
+                    None
+                };
+                st.update(move |d| {
+                    d.pending_create = Some(pending);
+                    Ok(())
+                })
+                .await?;
+            }
             plan
         } else {
             let secret = warp_http::random_secret_bytes()?;
-            warp_http::prepare_create_new_account(
+            let prep_res = warp_http::prepare_create_new_account_with_options(
                 &st.fetch,
                 &st.store,
                 CreateNewParams {
                     used_ipv4: snapshot.used_ipv4(),
                     req: &req,
                     secret,
-                    now_unix: now,
+                    now_unix: opts.now,
                     route: create_route.clone(),
                 },
+                &opts.relay_url,
+                opts.cancel_rx.as_ref(),
+                move_to_retire,
             )
-            .await?
+            .await;
+            if move_to_retire && !st.data().pending_retire.is_empty() {
+                st.wake_retire(create_route.clone());
+            }
+            match prep_res? {
+                Some(plan) => plan,
+                None => return Ok(None),
+            }
         };
+
+        if opts.cancel_rx.as_ref().is_some_and(|c| *c.borrow()) {
+            abort_pending_create(st, &plan, create_route, move_to_retire).await;
+            return Ok(None);
+        }
 
         let body = match runtime::build_create_body(&plan) {
             Ok(body) => body,
             Err(err) => {
-                abort_pending_create(st, &plan, create_route).await;
+                abort_pending_create(st, &plan, create_route, move_to_retire).await;
                 return Err(err);
             }
         };
@@ -1123,7 +1232,7 @@ async fn warp_create(
             Ok(id) => runtime::created_tunnel_ref(plan.mode(), &id.to_string(), plan.name()),
             Err(e) => match runtime::write_error(e) {
                 CoreWriteError::Definite(err) => {
-                    abort_pending_create(st, &plan, create_route).await;
+                    abort_pending_create(st, &plan, create_route, move_to_retire).await;
                     return Err(err);
                 }
                 CoreWriteError::Ambiguous(err) => {
@@ -1133,7 +1242,7 @@ async fn warp_create(
                             if let Some(found) = fresh.find_created_tunnel(&known_ids) {
                                 found
                             } else {
-                                abort_pending_create(st, &plan, create_route).await;
+                                abort_pending_create(st, &plan, create_route, move_to_retire).await;
                                 return Err(err);
                             }
                         }
@@ -1145,15 +1254,21 @@ async fn warp_create(
 
         let executed = Arc::new(plan.finish(created));
         let exec_commit = executed.clone();
-        match st
-            .update(move |d| {
+        let commit_res = {
+            let _short_lock = if !opts.hold_op_lock {
+                Some(st.op_lock.lock().await)
+            } else {
+                None
+            };
+            st.update(move |d| {
                 d.pending_create = None;
-                d.reconcile_owned(&known_ids);
-                Ok::<_, FreeVpnError>(exec_commit.commit_to_data(d))
+                let stale = d.reconcile_owned(&known_ids);
+                Ok::<_, FreeVpnError>((exec_commit.commit_to_data(d), stale))
             })
             .await
-        {
-            Ok(result) => result,
+        };
+        let (result, stale_queued) = match commit_res {
+            Ok(pair) => pair,
             Err(err) => {
                 log::warn(format_args!(
                     "туннель WARP создан в ядре, но финальная запись данных не удалась (ожидает сверки): {}",
@@ -1161,11 +1276,38 @@ async fn warp_create(
                 ));
                 return Err(err);
             }
-        }
+        };
+        (result, stale_queued, create_route)
     };
 
+    if move_to_retire && stale_queued {
+        st.wake_retire(create_route);
+    }
     st.publish("apply_create").await;
-    Ok(result)
+    Ok(Some(result))
+}
+
+async fn warp_create(
+    st: &St,
+    req: ApplyRequest,
+    explicit_route: Route,
+    now: i64,
+) -> Result<ApplyResult, FreeVpnError> {
+    let reuse = req.reuse_account;
+    warp_create_unified(
+        st,
+        WarpCreateOptions {
+            req,
+            explicit_route,
+            relay_url: String::new(),
+            now,
+            reuse_account: Some(reuse),
+            hold_op_lock: true,
+            cancel_rx: None,
+        },
+    )
+    .await?
+    .ok_or_else(|| FreeVpnError::Upstream("создание туннеля отменено".to_owned()))
 }
 
 async fn warp_swap(st: &St, req: ApplyRequest) -> Result<ApplyResult, FreeVpnError> {

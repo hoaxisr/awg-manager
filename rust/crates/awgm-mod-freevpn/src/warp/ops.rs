@@ -614,7 +614,9 @@ pub(crate) fn resolve_create_address_v4(
 ) -> Result<String, FreeVpnError> {
     let trimmed = raw_override.trim();
     if trimmed.is_empty() {
-        return Ok(fallback_addr.to_owned());
+        let preferred =
+            bare_ip_host(fallback_addr).unwrap_or_else(|| DEFAULT_TUNNEL_IPV4.to_owned());
+        return Ok(pick_non_colliding_ipv4(&preferred, used_ipv4, &[]));
     }
     let candidate = normalize_tunnel_ipv4(trimmed)?;
     check_address_available(&candidate, used_ipv4)?;

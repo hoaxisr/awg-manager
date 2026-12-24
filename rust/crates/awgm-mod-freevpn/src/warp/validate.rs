@@ -315,53 +315,53 @@ pub fn bare_ip_host(raw: &str) -> Option<String> {
 pub fn valid_endpoint(ep: &str) -> Result<(), FreeVpnError> {
     if has_control_bytes(ep) {
         return Err(FreeVpnError::InvalidInput(
-            "endpoint должен быть вида ip:port".to_owned(),
+            "адрес сервера должен быть вида ip:port".to_owned(),
         ));
     }
     let (host, port_str) = split_host_port(ep).ok_or_else(|| {
-        FreeVpnError::InvalidInput("endpoint должен быть вида ip:port".to_owned())
+        FreeVpnError::InvalidInput("адрес сервера должен быть вида ip:port".to_owned())
     })?;
     if host.contains('%') {
         return Err(FreeVpnError::InvalidInput(
-            "endpoint должен быть вида ip:port".to_owned(),
+            "адрес сервера должен быть вида ip:port".to_owned(),
         ));
     }
     let _addr: IpAddr = host.parse().map_err(|_| {
-        FreeVpnError::InvalidInput("endpoint должен быть вида ip:port".to_owned())
+        FreeVpnError::InvalidInput("адрес сервера должен быть вида ip:port".to_owned())
     })?;
     let port = parse_u16_digits(port_str).ok_or_else(|| {
-        FreeVpnError::InvalidInput("endpoint должен быть вида ip:port".to_owned())
+        FreeVpnError::InvalidInput("адрес сервера должен быть вида ip:port".to_owned())
     })?;
     if port == 0 {
         return Err(FreeVpnError::InvalidInput(
-            "endpoint должен быть вида ip:port".to_owned(),
+            "адрес сервера должен быть вида ip:port".to_owned(),
         ));
     }
     Ok(())
 }
 
-/// Проверяет эндпоинт сканера строго в формате `ipv4:port`, порт `1..=65535`
+/// Проверяет адрес сервера для сканера строго в формате `ipv4:port`, порт `1..=65535`
 /// (`c-core/warpscout` поддерживает только IPv4 `AF_INET`).
 pub fn valid_ipv4_endpoint(ep: &str) -> Result<(), FreeVpnError> {
     if has_control_bytes(ep) {
         return Err(FreeVpnError::InvalidInput(
-            "endpoint сканера должен быть вида ipv4:port".to_owned(),
+            "адрес сервера для сканера должен быть вида ipv4:port".to_owned(),
         ));
     }
     let (host, port_str) = ep.rsplit_once(':').ok_or_else(|| {
-        FreeVpnError::InvalidInput("endpoint сканера должен быть вида ipv4:port".to_owned())
+        FreeVpnError::InvalidInput("адрес сервера для сканера должен быть вида ipv4:port".to_owned())
     })?;
     if host.contains(':') || host.contains('%') || host.parse::<Ipv4Addr>().is_err() {
         return Err(FreeVpnError::InvalidInput(
-            "endpoint сканера должен быть вида ipv4:port".to_owned(),
+            "адрес сервера для сканера должен быть вида ipv4:port".to_owned(),
         ));
     }
     let port = parse_u16_digits(port_str).ok_or_else(|| {
-        FreeVpnError::InvalidInput("endpoint сканера должен быть вида ipv4:port".to_owned())
+        FreeVpnError::InvalidInput("адрес сервера для сканера должен быть вида ipv4:port".to_owned())
     })?;
     if port == 0 {
         return Err(FreeVpnError::InvalidInput(
-            "endpoint сканера должен быть вида ipv4:port".to_owned(),
+            "адрес сервера для сканера должен быть вида ipv4:port".to_owned(),
         ));
     }
     Ok(())
