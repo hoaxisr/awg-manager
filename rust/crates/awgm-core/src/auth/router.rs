@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
 use base64ct::{Base64, Encoding};
@@ -38,16 +39,22 @@ pub enum RouterVerdict {
     Unsure(&'static str),
 }
 
-/// Проверка пары у роутера `at` — веб-сервера роутера, не RCI.
-pub async fn verify(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf: &Kdf) -> RouterVerdict {
-    let mut sent = false;
-    let r = exchange(at, login, password, kdf, &mut sent).await;
-    r.unwrap_or_else(if sent { RouterVerdict::Unsure } else { RouterVerdict::Unavailable })
+/// Проверка пары у роутера `at` — веб-сервера роутера, не RCI. `stop` прекращает её, пока доказательство пароля
+/// не ушло; после — ждёт ответа.
+pub async fn verify(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf: &Kdf, stop: impl Future<Output = ()>) -> RouterVerdict {
+    let sent = AtomicBool::new(false);
+    let mut exchange = std::pin::pin!(exchange(at, login, password, kdf, &sent));
+    let r = tokio::select! {
+        biased;
+        r = &mut exchange => r,
+        () = stop => if sent.load(Relaxed) { exchange.await } else { Err("ядро останавливается") },
+    };
+    r.unwrap_or_else(if sent.load(Relaxed) { RouterVerdict::Unsure } else { RouterVerdict::Unavailable })
 }
 
 /// `Err` — почему не проверено. `proof_sent` — доказательство пароля ушло роутеру.
-async fn exchange(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf: &Kdf, proof_sent: &mut bool) -> Result<RouterVerdict, &'static str> {
-    let hello = request(at, "", None, &mut false).await?;
+async fn exchange(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf: &Kdf, proof_sent: &AtomicBool) -> Result<RouterVerdict, &'static str> {
+    let hello = request(at, "", None, &AtomicBool::new(false)).await?;
     match hello.status() {
         StatusCode::UNAUTHORIZED => {}
         // Впустил без пароля (Q11): таким ответом вход открылся бы любому.
@@ -58,7 +65,7 @@ async fn exchange(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf
     // Сеанс роутера — на этот обмен, не дольше.
     let cookie: Vec<&str> = h.get_all(header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()?.split(';').next()).collect();
     let cookie = cookie.join("; ");
-    let post = async |body: Value, sent: &mut bool| request(at, &cookie, Some(body), sent).await;
+    let post = async |body: Value, sent: &AtomicBool| request(at, &cookie, Some(body), sent).await;
 
     if !h.get_all(header::WWW_AUTHENTICATE).iter().any(|v| offers_ndw4(v.as_bytes())) {
         let (Some(challenge), Some(realm)) = (h.get("x-ndm-challenge"), h.get("x-ndm-realm")) else {
@@ -73,7 +80,7 @@ async fn exchange(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, kdf
     let mut cnonce = [0; 16];
     File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut cnonce)).map_err(|_| "/dev/urandom не читается")?;
     let cnonce = Base64::encode_string(&cnonce);
-    let Some(v) = data(&post(json!({"login": login, "nonce": cnonce}), &mut false).await?)? else {
+    let Some(v) = data(&post(json!({"login": login, "nonce": cnonce}), &AtomicBool::new(false)).await?)? else {
         // Такого логина у роутера нет.
         return Ok(RouterVerdict::Invalid);
     };
@@ -133,7 +140,7 @@ fn data(r: &Response<()>) -> Result<Option<Value>, &'static str> {
 
 /// Запрос на своём соединении: `GET`, с телом — `POST`. Тело ответа не читается: всё нужное в заголовках.
 /// `sent` — соединение есть, и запрос пошёл: дальше отказ не значит, что роутер его не получил.
-async fn request(at: SocketAddr, cookie: &str, body: Option<Value>, sent: &mut bool) -> Result<Response<()>, &'static str> {
+async fn request(at: SocketAddr, cookie: &str, body: Option<Value>, sent: &AtomicBool) -> Result<Response<()>, &'static str> {
     let mut b = Request::builder().uri("/auth").header(header::HOST, at.to_string()).header(header::USER_AGENT, user_agent());
     if !cookie.is_empty() {
         b = b.header(header::COOKIE, cookie);
@@ -148,7 +155,7 @@ async fn request(at: SocketAddr, cookie: &str, body: Option<Value>, sent: &mut b
         let (mut tx, conn) = http1::handshake(TokioIo::new(s)).await.map_err(|_| BROKEN)?;
         // Соединение hyper закрывает сам, как только брошены `tx` и ответ, — и по сроку, и без вызывающего.
         tokio::spawn(conn);
-        *sent = true;
+        sent.store(true, Relaxed);
         tx.send_request(req).await.map(|r| r.map(drop)).map_err(|_| BROKEN)
     };
     tokio::time::timeout(ROUTER_BOUND, exchange).await.unwrap_or(Err("/auth роутера не ответил в срок"))
@@ -245,7 +252,7 @@ mod tests {
     }
 
     async fn check(at: SocketAddr, login: &str, password: &str, kdf: &Kdf) -> RouterVerdict {
-        verify(at, login, Zeroizing::new(password.as_bytes().to_vec()), kdf).await
+        verify(at, login, Zeroizing::new(password.as_bytes().to_vec()), kdf, std::future::pending()).await
     }
 
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;

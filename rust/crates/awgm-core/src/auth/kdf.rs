@@ -171,6 +171,11 @@ pub(super) mod tests {
             (kdf, tx)
         }
 
+        /// Очередь занята, пока жив ответ.
+        pub(in crate::auth) async fn hold(&self) -> OwnedSemaphorePermit {
+            self.turn().await
+        }
+
         fn with_meminfo(meminfo: fn() -> io::Result<String>) -> Kdf {
             Kdf { meminfo, ..Kdf::new() }
         }

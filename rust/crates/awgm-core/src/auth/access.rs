@@ -19,7 +19,7 @@ use super::limit::{Attempt, ClientKey, Peer, RouterAttempt, RouterDenied, Router
 use super::router::{self, RouterVerdict};
 use super::session::{Method, Sessions, Who};
 use super::shadow::{self, Checked, ShadowFiles};
-use super::{Auth, key_hash, too_many};
+use super::{Auth, client_closed, key_hash, too_many};
 use crate::bus::{Bus, Event};
 use crate::data::{self, AuthSettings, CoreData};
 use crate::http::ApiError;
@@ -159,7 +159,9 @@ impl Access {
             }
             Err(Refusal::Counted(e)) => {
                 log::warn(format_args!("{from}: отказ: {}", e.message()));
-                self.auth.clients().failed(attempt, Instant::now());
+                if self.auth.clients().failed(attempt, Instant::now()) {
+                    client_closed(&from);
+                }
                 tokio::time::sleep(FAIL_DELAY).await;
                 Err(e)
             }
@@ -186,10 +188,13 @@ impl Access {
         };
         let http = self.ndms.http_config().await.map_err(|e| unavailable(&e))?;
         let ip = self.ndms.lan_address().await.map_err(|e| unavailable(&e))?.ok_or_else(|| unavailable(&"у Bridge0 нет адреса"))?;
-        // `_busy` отпускается последним: после записи исхода.
-        let (attempt, _busy) = self.begin_exchange(key, &http.lockout)?;
-        let verdict = router::verify(SocketAddr::from((ip, http.port)), login, password, &self.kdf).await;
-        self.end_exchange(attempt, &verdict);
+        // `busy` отпускается последним: после записи исхода.
+        let (attempt, mut busy) = self.begin_exchange(key, from, &http.lockout)?;
+        let stop = async {
+            let _ = busy.changed().await;
+        };
+        let verdict = router::verify(SocketAddr::from((ip, http.port)), login, password, &self.kdf, stop).await;
+        self.end_exchange(attempt, key, from, &http.lockout, &verdict);
         match verdict {
             RouterVerdict::Ok => Ok(()),
             RouterVerdict::Invalid => Err(wrong()),
@@ -197,12 +202,14 @@ impl Access {
         }
     }
 
-    fn begin_exchange(&self, key: ClientKey, policy: &Lockout) -> Result<(RouterAttempt, watch::Receiver<()>), Refusal> {
+    fn begin_exchange(&self, key: ClientKey, from: &str, policy: &Lockout) -> Result<(RouterAttempt, watch::Receiver<()>), Refusal> {
         let mut r = self.router();
         let Some(busy) = r.busy.as_ref().map(watch::Sender::subscribe) else {
             return Err(Refusal::Unchecked(ApiError::new(Code::Unavailable, "ядро останавливается")));
         };
-        let attempt = r.fails.begin(key, policy, (self.boot)()).map_err(|e| {
+        let now = (self.boot)();
+        let attempt = r.fails.begin(key, policy, now).map_err(|e| {
+            router_closed(&mut r.fails, key, from, policy, now);
             Refusal::Unchecked(match e {
                 RouterDenied::Wait(d) => too_many(d),
                 RouterDenied::NoBudget => ApiError::new(Code::RouterUnavailable, "политика блокировки роутера не оставляет попыток"),
@@ -212,12 +219,14 @@ impl Access {
     }
 
     /// Что мог засчитать роутер, засчитано и здесь: лишняя отметка стоит ожидания, недостающая — бана.
-    fn end_exchange(&self, attempt: RouterAttempt, verdict: &RouterVerdict) {
+    fn end_exchange(&self, attempt: RouterAttempt, key: ClientKey, from: &str, policy: &Lockout, verdict: &RouterVerdict) {
         let mut r = self.router();
         match verdict {
             RouterVerdict::Ok | RouterVerdict::Unavailable(_) => r.fails.released(attempt),
             RouterVerdict::Invalid | RouterVerdict::Unsure(_) => {
-                r.fails.failed(attempt, (self.boot)());
+                let now = (self.boot)();
+                r.fails.failed(attempt, now);
+                router_closed(&mut r.fails, key, from, policy, now);
                 // Под замком: записи идут в порядке отметок.
                 if let Err(e) = self.auth.sessions.save(r.fails.stamps()) {
                     log::error(format_args!("вход: отказ роутера не записан: {e}; до перезапуска ядра он в памяти"));
@@ -226,11 +235,18 @@ impl Access {
         }
     }
 
-    /// Остановка ядра: дождаться начатых обменов с роутером — их отказы записаны; новые не начинаются.
-    pub async fn settle(&self) {
+    /// Остановка ядра. Сразу: новые обмены с роутером не начинаются, а не отправившие доказательства пароля
+    /// прекращаются — отказа за ними нет. Возвращённое ждёт остальных — их исход записан; каждому осталось не
+    /// больше двух запросов, то есть `2 × ROUTER_BOUND` от этого вызова.
+    pub fn settle(&self) -> impl Future<Output = ()> + Send + use<> {
         let busy = self.router().busy.take();
-        if let Some(busy) = busy {
-            busy.closed().await;
+        if let Some(busy) = &busy {
+            busy.send_replace(());
+        }
+        async move {
+            if let Some(busy) = busy {
+                busy.closed().await;
+            }
         }
     }
 
@@ -294,13 +310,27 @@ impl Access {
                 Ok(Changed::Unchanged) => return Ok(()),
                 Ok(Changed::Written) => {}
                 Err(e @ UpdateError::Closed) => return Err(ApiError::new(Code::Unavailable, e.to_string())),
-                Err(e) => return Err(ApiError::new(Code::Internal, e.to_string())),
+                Err(e) => {
+                    log::error(format_args!("настройки входа не записаны: {e}"));
+                    return Err(ApiError::new(Code::Internal, e.to_string()));
+                }
             }
             apply(&auth);
             bus.publish(Event::Invalidated { resource: "settings".to_owned(), reason: "changed".to_owned() });
             Ok(())
         })
         .await
+    }
+}
+
+/// Доля предела закрылась — одна строка, пока она не откроется; отказы по ней молчат. Закрытую ещё до старта
+/// ядра назовёт первый отказ.
+fn router_closed(fails: &mut RouterFails, key: ClientKey, from: &str, policy: &Lockout, now: u64) {
+    let whose = if key == ClientKey::Proxy { "прокси роутера" } else { "локальной сети" };
+    match fails.closed(key, policy, now) {
+        Some(RouterDenied::Wait(d)) => log::warn(format_args!("{from}: способ router для {whose} закрыт на {} с: предел отказов исчерпан", d.as_secs())),
+        Some(RouterDenied::NoBudget) => log::error(format_args!("{from}: пароль не проверен: политика блокировки роутера не оставляет попыток для {whose}")),
+        None => {}
     }
 }
 
@@ -551,6 +581,11 @@ pub(crate) mod tests {
         resp("401 Unauthorized", "", "")
     }
 
+    /// Строки о закрытии с прошлого чтения журнала.
+    fn closings() -> Vec<String> {
+        crate::log::take_lines().into_iter().filter(|l| l.contains("закрыт на")).collect()
+    }
+
     fn event(rx: &mut mpsc::UnboundedReceiver<Arc<Event>>) -> Option<(String, String)> {
         match &*rx.try_recv().ok()? {
             Event::Invalidated { resource, reason } => Some((resource.clone(), reason.clone())),
@@ -647,6 +682,8 @@ pub(crate) mod tests {
         for _ in 0..5 {
             assert_eq!(x.login(LAN, "wrong").await.status, 401);
         }
+        let closed = "W вход: способ router, клиент 192.168.1.5: отказов подряд — 5, клиент закрыт на 30 с";
+        assert_eq!(closings(), [closed]);
         let (asked, rci, counted, t) = (x.a.requests(), x.f.requests().len(), x.x.kdf.started(), Instant::now());
         for r in [x.login(LAN, PASSWORD).await, x.entware(LAN, "root", "Hello world!").await] {
             assert_eq!((r.brief(), &r.json()["details"]), (no(429, "too_many_attempts"), &json!({"retryAfter": 30})));
@@ -657,7 +694,22 @@ pub(crate) mod tests {
         // Допуск отвечает тем же: неверный ключ того же клиента.
         let r = x.by_key("no", "GET", "/api/tunnels").await;
         assert_eq!((r.status, r.headers["retry-after"].to_str().unwrap()), (429, "30"));
+        assert_eq!(crate::log::take_lines(), [""; 0], "429 журнал не растят");
         assert_eq!(x.login(LAN2, PASSWORD).await.status, 200);
+        // Новый блок — новая строка.
+        advance(Duration::from_secs(30)).await;
+        assert_eq!(x.login(LAN, "wrong").await.status, 401);
+        assert_eq!(closings(), [closed]);
+    }
+
+    // Сами неверные ключи журнал не растят, блок виден. Мутации: без строки; ключ в строке → красный.
+    #[tokio::test(start_paused = true)]
+    async fn wrong_keys_block_is_logged_once() {
+        let x = hx().await;
+        for status in [401, 401, 401, 401, 401, 429, 429] {
+            assert_eq!(x.by_key("wrong-key", "GET", "/api/tunnels").await.status, status);
+        }
+        assert_eq!(crate::log::take_lines(), ["W ключ API: клиент 192.168.1.5: отказов подряд — 5, клиент закрыт на 30 с"]);
     }
 
     // Порог 3 — по одному отказу локальной сети и прокси. Мутация: порог 5 вместо прочитанного → красный.
@@ -667,8 +719,10 @@ pub(crate) mod tests {
         x.threshold(Some(3));
         assert_eq!(x.login(LAN, "wrong").await.status, 401);
         assert_eq!(x.login(PROXY, "wrong").await.status, 401);
+        let line = |ip: &str, whose: &str| format!("W вход: способ router, клиент {ip}: способ router для {whose} закрыт на 185 с: предел отказов исчерпан");
+        assert_eq!(closings(), [line(LAN, "локальной сети"), line(PROXY, "прокси роутера")]);
         let asked = x.a.requests();
-        for from in [LAN2, PROXY] {
+        for from in [LAN2, PROXY, LAN] {
             let r = x.login(from, PASSWORD).await;
             assert_eq!(r.brief(), no(429, "too_many_attempts"));
             let secs = r.json()["details"]["retryAfter"].as_u64().unwrap();
@@ -677,6 +731,11 @@ pub(crate) mod tests {
         }
         assert_eq!(x.a.requests(), asked, "роутер не спрошен");
         assert_eq!(x.left(LAN2), 5, "чужой предел — не отказ клиента");
+        assert_eq!(crate::log::take_lines(), [""; 0], "429 журнал не растят");
+        // Открылась и закрылась снова — новая строка.
+        advance(Duration::from_secs(186)).await;
+        assert_eq!(x.login(LAN2, "wrong").await.status, 401);
+        assert_eq!(closings(), [line(LAN2, "локальной сети")]);
         // Без кэша: новая политика — со следующей попытки.
         x.threshold(Some(10));
         assert_eq!(x.login(LAN2, PASSWORD).await.status, 200);
@@ -692,11 +751,35 @@ pub(crate) mod tests {
         assert_eq!(x.stamps().len(), 2);
         x.restart();
         let asked = x.a.requests();
-        assert_eq!(x.login("192.168.1.7", PASSWORD).await.brief(), no(429, "too_many_attempts"));
+        crate::log::take_lines();
+        for _ in 0..3 {
+            assert_eq!(x.login("192.168.1.7", PASSWORD).await.brief(), no(429, "too_many_attempts"));
+        }
         assert_eq!(x.a.requests(), asked);
+        let log = crate::log::take_lines();
+        assert!(log.len() == 1 && log[0].starts_with("W вход: способ router, клиент 192.168.1.7: способ router для локальной сети закрыт на 18"), "{log:?}");
         // Окно роутера вышло — вход открыт.
         advance(Duration::from_secs(186)).await;
         assert_eq!(x.login("192.168.1.7", PASSWORD).await.status, 200);
+    }
+
+    // Место занято попыткой в полёте: 429 есть, а закрытой доли ещё нет. Мутация: считать их закрытием → строка до
+    // отказа роутера, красный.
+    #[tokio::test(start_paused = true)]
+    async fn login_router_limit_held_by_flight_is_not_logged() {
+        let x = hx().await;
+        let (port, mut asked) = slow_router().await;
+        x.router_at(port, Some(3));
+        let mut first = std::pin::pin!(x.login(LAN, "wrong"));
+        let reply = tokio::select! {
+            r = &mut first => panic!("{r:?}"),
+            r = asked.recv() => r.unwrap(),
+        };
+        assert_eq!(x.login(LAN2, PASSWORD).await.status, 429);
+        assert_eq!(closings(), [""; 0]);
+        reply.send(refused()).unwrap();
+        assert_eq!(first.await.status, 401);
+        assert_eq!(closings().len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -742,11 +825,13 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn login_router_lost_after_proof_marks_only_the_router() {
         let x = hx().await;
+        x.threshold(Some(3));
         x.a.set_mode(FakeMode::NoDataPhase2);
         let t = Instant::now();
         assert_eq!(x.login(PROXY, PASSWORD).await.brief(), no(503, "router_unavailable"));
         assert_eq!(t.elapsed(), Duration::ZERO, "задержка — только засчитанному отказу");
         assert_eq!((x.stamps(), x.left(PROXY)), (vec![(boot(), true)], 5));
+        assert_eq!(closings().len(), 1, "и такая отметка закрывает долю");
     }
 
     // Клиент ушёл, пока роутер думал: отказ роутера всё равно записан — временем ответа, а не начала, — и
@@ -781,14 +866,30 @@ pub(crate) mod tests {
             r = asked.recv() => r.unwrap(),
         };
         let mut stop = std::pin::pin!(x.x.settle());
-        assert!(timeout(Duration::from_secs(1), &mut stop).await.is_err());
+        // Закрыто самим вызовом, а не ожиданием.
         assert_eq!(x.login(LAN2, PASSWORD).await.brief(), no(503, "unavailable"));
+        assert!(timeout(Duration::from_secs(1), &mut stop).await.is_err());
         assert!(asked.try_recv().is_err());
         reply.send(refused()).unwrap();
         stop.await;
         assert_eq!(x.stamps().len(), 1);
         // Начатых нет — ждать нечего.
         x.x.settle().await;
+    }
+
+    // Обмен стоит в очереди счёта, доказательства у роутера нет: остановка его прекращает, а не ждёт очереди.
+    // Мутация: не прекращать → остановка висит, красный.
+    #[tokio::test(start_paused = true)]
+    async fn stop_drops_exchange_before_proof() {
+        let x = hx().await;
+        let _turn = x.x.kdf.hold().await;
+        let mut login = std::pin::pin!(x.login(LAN, PASSWORD));
+        assert!(timeout(Duration::from_secs(1), &mut login).await.is_err());
+        assert_eq!(x.a.requests(), 2, "ждёт счёта");
+        let t = Instant::now();
+        let (r, ()) = timeout(Duration::from_secs(60), async { tokio::join!(login, x.x.settle()) }).await.expect("остановка ждёт очереди счёта");
+        assert_eq!((r.brief(), t.elapsed()), (no(503, "router_unavailable"), Duration::ZERO));
+        assert_eq!((x.stamps(), x.left(LAN)), (vec![], 5));
     }
 
     #[tokio::test(start_paused = true)]
@@ -886,7 +987,9 @@ pub(crate) mod tests {
         x.threshold(Some(1));
         let r = x.login(LAN, PASSWORD).await;
         assert_eq!((r.brief(), &r.json()["message"]), (no(503, "router_unavailable"), &json!("политика блокировки роутера не оставляет попыток")));
+        assert_eq!(x.login(LAN2, PASSWORD).await.status, 503);
         assert_eq!((x.a.requests(), x.left(LAN)), (0, 5));
+        assert_eq!(crate::log::take_lines(), ["E вход: способ router, клиент 192.168.1.5: пароль не проверен: политика блокировки роутера не оставляет попыток для локальной сети"]);
     }
 
     // Мутация: `create` без прежнего токена → красный.
@@ -1035,9 +1138,12 @@ pub(crate) mod tests {
         let lease = x.x.auth.enter_by_key(&key).unwrap();
         let mut events = x.w.bus.tap();
         x.break_core_json();
+        crate::log::take_lines();
         for (m, p, b) in [("POST", "/api/auth/key", ""), ("DELETE", "/api/auth/key", ""), ("PUT", "/api/settings/auth", r#"{"sessionTtlHours":1}"#)] {
             assert_eq!(x.with(&c, m, p, b).await.brief(), no(500, "internal"), "{m} {p}");
         }
+        let log = crate::log::take_lines();
+        assert!(log.len() == 3 && log.iter().all(|l| l.starts_with("E настройки входа не записаны: ") && l.contains("core.json")), "{log:?}");
         assert!(timeout(FAIL_DELAY, lease.ended()).await.is_err());
         assert_eq!(x.by_key(&key, "GET", "/api/tunnels").await.status, 200);
         assert_eq!(event(&mut events), None);

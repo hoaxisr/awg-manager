@@ -12,6 +12,7 @@ pub mod router;
 pub mod session;
 pub mod shadow;
 
+use std::fmt::Display;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::data::CoreData;
 use crate::http::ApiError;
+use crate::log;
 use limit::{ClientKey, Clients, Peer};
 use session::{Lease, Sessions};
 
@@ -71,13 +73,20 @@ impl Auth {
     pub fn key_refused(&self, peer: &Peer) -> Result<(), ApiError> {
         let (now, mut clients) = (Instant::now(), self.clients());
         let a = clients.begin(ClientKey::of(peer), now).map_err(too_many)?;
-        clients.failed(a, now);
+        if clients.failed(a, now) {
+            client_closed(format_args!("ключ API: клиент {}", peer.remote.ip().to_canonical()));
+        }
         Ok(())
     }
 
     fn clients(&self) -> MutexGuard<'_, Clients> {
         self.clients.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Одна строка на блок: его 429 в журнал не пишутся.
+fn client_closed(from: impl Display) {
+    log::warn(format_args!("{from}: отказов подряд — {}, клиент закрыт на {} с", limit::CLIENT_FAILS, limit::IP_BLOCK.as_secs()));
 }
 
 /// Хэш ключа API, каким он лежит в `core.json`.
