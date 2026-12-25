@@ -157,9 +157,8 @@ func TestTunnelUpdate_FailedRestartInResponse(t *testing.T) {
 }
 
 // Вкладку закрыли, пока правка применялась: она сохранена, и перезапуск на новое
-// подключение доходит до запуска, а DNS — до выходов AWG. Прежде оркестратор
-// бросал очередь между остановкой и запуском. Мутация: контекст запроса →
-// красный.
+// подключение доходит до запуска, а DNS — до выходов AWG. Оркестратор уже
+// отменённый перезапуск не начинает. Мутация: контекст запроса → красный.
 func TestEditTunnel_ClientGoneRestartCompletes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

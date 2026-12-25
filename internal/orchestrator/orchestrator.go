@@ -721,7 +721,35 @@ func (o *Orchestrator) HandleEvent(ctx context.Context, event Event) error {
 		return err
 	}
 	defer o.unlockTunnel(tunnelID)
+	if event.Type == EventRestart {
+		// Отмена, пришедшая до замка: туннель не тронут (lockTunnel при
+		// свободном замке может его и отдать).
+		if err := execCtx.Err(); err != nil {
+			return err
+		}
+		restartCtx, cancel := restartContext(execCtx, baseCtx)
+		defer cancel()
+		execCtx = restartCtx
+	}
 	return o.executeActions(execCtx, actions)
+}
+
+// BringUpLimit — предел подъёма туннеля, отвязанного от вызывающего: ожидание
+// замка, остановка и запуск. Зависший роутер не должен держать замок вечно.
+const BringUpLimit = 2 * time.Minute
+
+// restartContext — контекст остановки и запуска одного перезапуска. Отмену
+// вызывающего он не слушает: executeActions бросает очередь между действиями
+// (#426), и закрытая вкладка оставила бы туннель остановленным. Прерывают
+// предел и конец жизни демона: включённый туннель тогда поднимет следующий
+// запуск панели.
+func restartContext(ctx, base context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), BringUpLimit)
+	if base == nil {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(base, cancel)
+	return ctx, func() { stop(); cancel() }
 }
 
 // scheduleFn — o.schedule или time.AfterFunc.

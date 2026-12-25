@@ -338,16 +338,12 @@ func validateTunnelChain(store *storage.AWGTunnelStore, id, isp string) error {
 	return editRefused("цепочка туннелей замыкается на себя", "TUNNEL_CHAIN_CYCLE")
 }
 
-// bringUpLimit — предел подъёма туннеля, отвязанного от запроса: ожидание
-// замка, остановка и запуск. Зависший роутер не должен держать замок вечно.
-const bringUpLimit = 2 * time.Minute
-
-// BringUpContext — контекст подъёма туннеля, который остановили мы сами.
-// Отмену запроса он не слушает: оркестратор на отменённом контексте бросает
-// очередь между действиями (#426), и закрытая вкладка оставила бы туннель
-// остановленным (F520).
+// BringUpContext — контекст подъёма туннеля, который остановили мы сами, и
+// доведения сохранённой правки. Отмену запроса он не слушает: оркестратор на
+// уже отменённом контексте ничего не начинает, и закрытая вкладка оставила бы
+// туннель остановленным (F520), а правку — неприменённой.
 func BringUpContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), bringUpLimit)
+	return context.WithTimeout(context.WithoutCancel(ctx), orchestrator.BringUpLimit)
 }
 
 // EditedTunnel — итог EditTunnel. Warnings — конфликты адресов после правки и
