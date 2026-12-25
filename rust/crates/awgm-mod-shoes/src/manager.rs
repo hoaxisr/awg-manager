@@ -255,9 +255,10 @@ pub struct Manager {
     now: Box<dyn Fn() -> (SystemTime, Instant) + Send>,
     /// The clock of the router when shoes was last tried (B69).
     tried_at: Option<(SystemTime, Instant)>,
-    /// The time servers are to be added: by an enable, or because the last try
-    /// failed, for this reason (B68).
+    /// The time servers are to be added: by an enable, at a start of the module
+    /// that finds it unfinished, or because the last try had no answer (B68).
     ntp_due: bool,
+    /// Why they are not, or not all, there.
     ntp_error: Option<LastError>,
     firc: Firc,
     /// `fircd --release` runs: the enables that wait for it. A disable empties
@@ -1117,11 +1118,12 @@ impl Manager {
         self.remove_time_servers();
     }
 
-    /// Routing goes on whatever comes of it; what is not done is done on the next
-    /// reason to converge.
+    /// Routing goes on whatever comes of it; what had no answer is done on the next
+    /// reason to converge, what was refused by the next enable or start of the
+    /// module.
     fn add_time_servers(&mut self) {
         let added = self.block(ntp::add(&self.core, &self.store));
-        self.ntp_due = added.is_err();
+        self.ntp_due = added.as_ref().is_err_and(ntp::unanswered);
         let error = added.err().map(|e| LastError {
             code: "shoes.ndms",
             message: format!("the time servers were not added: {e}"),

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener as StdListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -4417,6 +4417,12 @@ fn owned_ntp(h: &H) -> Value {
     h.data()["owned"]["ntp"].clone()
 }
 
+/// Which write of the data file it has: each is a new file under its name.
+fn data_file(h: &H) -> (u64, i64, i64) {
+    let file = std::fs::metadata(h.path("data/shoes.json")).expect("a file");
+    (file.ino(), file.mtime(), file.mtime_nsec())
+}
+
 // B68: with no servers of the user's the names of the router come after the two
 // addresses, before shoes is started, and each is recorded before it is asked
 // for. Mutations: the record after the write, no names, the step after the
@@ -4534,18 +4540,17 @@ async fn b68_only_an_enable_adds_time_servers() {
 
 // B68: routing does not depend on the time servers. An adding that did not come to
 // its end is said in the state, is recorded as what the router has of it, and is
-// done again on the next reason to converge, once. One the user adds in between
-// stays the user's. Mutations: no second try, a try at every event, the refusal
-// passed on, not said, the record as asked for: red.
+// done again on the next reason to converge, once, when the router did not answer.
+// One the user adds in between stays the user's. Mutations: no second try, a try at
+// every event, the failure passed on, not said, the record as asked for: red.
 #[tokio::test]
 async fn b68_an_adding_that_failed_is_done_again() {
     let unread: fn(&H, &Clock) = |h, _| {
-        let no = json!({"code": "ndms_unavailable", "message": "no"});
+        let no = json!({"code": "unavailable", "message": "no"});
         h.fake.rule("GET", "/ndms/rci/ntp", 503, no);
     };
     let unanswered: fn(&H, &Clock) = |_, clock| clock.next_write(|_| silent());
-    let refused: fn(&H, &Clock) = |_, clock| clock.next_write(|_| refused_whole());
-    for fails in [unread, unanswered, refused] {
+    for fails in [unread, unanswered] {
         for (own, added) in [(vec![], &NTP[..]), (vec![NTP[0]], &NTP[1..2])] {
             let mut h = H::new().await;
             let clock = Clock::new(&h, &[]);
@@ -4574,9 +4579,94 @@ async fn b68_an_adding_that_failed_is_done_again() {
     }
 }
 
-// B68: what the router took of a write without a good answer is the module's, and
-// what somebody else added at that moment is not. Mutations: nothing recorded
-// after a failure, the refusal by name not looked at: red.
+impl Clock {
+    /// Every write from now on is answered with this instead.
+    fn refuse(&self, refusal: fn(&Clock) -> Option<(u16, Value)>) {
+        self.next_write(move |clock| {
+            clock.refuse(refusal);
+            refusal(clock)
+        });
+    }
+}
+
+// B68: what the router refused it is not asked for again by an event, which would
+// be another command, another save of its settings and two writes of the data file
+// each time. The reason stays in the state. A start of the module and an enable
+// try again. Mutations: a refusal repeated like no answer, only one by name taken
+// for an answer, the reason dropped, the adding taken for finished: red.
+#[tokio::test]
+async fn b68_a_refused_adding_is_not_repeated_by_events() {
+    // As with a limit on their number.
+    let in_part: fn(&Clock) -> Option<(u16, Value)> = |clock| {
+        clock.set(&NTP[..1]);
+        let full = |index| json!({"index": index, "message": "too many"});
+        let details = json!({"errors": [full(1), full(2), full(3)]});
+        let no = json!({"code": "ndms_rejected", "message": "no", "details": details});
+        Some((502, no))
+    };
+    let whole: fn(&Clock) -> Option<(u16, Value)> = |_| refused_whole();
+    // The router answered, and the core does not know the form.
+    let odd: fn(&Clock) -> Option<(u16, Value)> =
+        |_| Some((500, json!({"code": "internal", "message": "no"})));
+    for (refusal, left) in [(in_part, 1), (whole, 0), (odd, 0)] {
+        let mut h = H::new().await;
+        let clock = Clock::new(&h, &[]);
+        let m = h.started().await;
+        give_the_right(&h);
+        clock.refuse(refusal);
+        assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+        h.written(|s| s["ready"] == true).await;
+        h.heard().await;
+        assert_eq!(ntp_commands(&h).0.len(), 4);
+        let (written, asked) = (data_file(&h), h.count("GET /ndms/rci/ntp"));
+        h.events(5).await;
+        assert_eq!(ntp_commands(&h).0.len(), 4);
+        assert_eq!(h.count("GET /ndms/rci/ntp"), asked);
+        assert_eq!(data_file(&h), written);
+        assert_eq!(owned_ntp(&h), json!(NTP[..left]));
+        assert_eq!(h.get("state").await.1["lastError"]["code"], "shoes.ndms");
+        assert_eq!(m.stop().await, exit::OK);
+
+        let m = h.started().await;
+        assert_eq!(ntp_commands(&h).0.len(), 8 - left);
+        h.events(1).await;
+        assert_eq!(ntp_commands(&h).0.len(), 8 - left);
+        clock.next_write(|_| None);
+        assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+        assert_eq!(clock.there(), NTP);
+        assert_eq!(h.serving().await["lastError"], Value::Null);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B68: while the router says nothing, each event asks it again, and the data file is
+// left as it is. Mutation: the mark taken off before each try: red.
+#[tokio::test]
+async fn b68_a_router_that_is_silent_costs_no_writes() {
+    let mut h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    let m = h.started().await;
+    give_the_right(&h);
+    let (status, no) = silent().expect("an answer");
+    h.fake.rule("GET", "/ndms/rci/ntp", status, no);
+    assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+    h.written(|s| s["ready"] == true).await;
+    h.heard().await;
+    let (written, asked) = (data_file(&h), h.count("GET /ndms/rci/ntp"));
+    h.events(5).await;
+    assert!(h.count("GET /ndms/rci/ntp") >= asked + 5);
+    assert_eq!(data_file(&h), written);
+    assert_eq!(h.data()["owned"]["ntpUnfinished"], true);
+    clock.show();
+    h.events(1).await;
+    assert_eq!(clock.there(), NTP);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: an adding is done when the router has all of it, whatever the answer was.
+// What it took is the module's, and what somebody else added at that moment is not.
+// Mutations: nothing recorded after a failure, the refusal by name not looked at,
+// the answer alone decides: red.
 #[tokio::test]
 async fn b68_what_a_failed_adding_left_is_recorded() {
     let applied: Instead = Box::new(|clock| {
@@ -4588,7 +4678,7 @@ async fn b68_what_a_failed_adding_left_is_recorded() {
         None
     });
     for (instead, own) in [(applied, vec![]), (another, vec![NTP[1]])] {
-        let h = H::new().await;
+        let mut h = H::new().await;
         let clock = Clock::new(&h, &[]);
         let m = h.started().await;
         give_the_right(&h);
@@ -4596,7 +4686,11 @@ async fn b68_what_a_failed_adding_left_is_recorded() {
         assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
         let ours: Vec<&str> = NTP.into_iter().filter(|s| !own.contains(s)).collect();
         assert_eq!(owned_ntp(&h), json!(ours));
+        assert_eq!(h.data()["owned"]["ntpUnfinished"], Value::Null);
+        assert_eq!(h.serving().await["lastError"], Value::Null);
+        let asked = h.count("GET /ndms/rci/ntp");
         h.events(1).await;
+        assert_eq!(h.count("GET /ndms/rci/ntp"), asked);
         assert_eq!(owned_ntp(&h), json!(ours));
         assert_eq!(ntp_commands(&h).0.len(), 4);
         assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
@@ -4686,8 +4780,9 @@ async fn b68_other_settings_are_no_time_servers() {
 
 // B68: an object without `server` and an empty list are "no servers". Of another
 // form nothing is added or removed, the record stays, and what is said names the
-// form, not what was in it. Mutations: anything without `server` taken for none,
-// the whole answer in the message: red.
+// form, not what was in it. `status` is how RCI says an error. It is an answer: no
+// event asks again. Mutations: anything without `server` taken for none, `status`
+// too, the whole answer in the message, an event asks: red.
 #[tokio::test]
 async fn b68_an_unknown_form_changes_nothing() {
     for (odd, form) in [
@@ -4698,6 +4793,10 @@ async fn b68_an_unknown_form_changes_nothing() {
         (
             json!({"server": ["a.example", {"server": "pool.example"}]}),
             "server: a list with an object with server",
+        ),
+        (
+            json!({"status": [{"status": "error", "message": "no.example"}]}),
+            "an object with status",
         ),
     ] {
         let mut h = H::new().await;
@@ -4714,6 +4813,8 @@ async fn b68_an_unknown_form_changes_nothing() {
 
         h.fake.rule("GET", "/ndms/rci/ntp", 200, json!({"server": []}));
         h.events(1).await;
+        assert_eq!(h.count("GET /ndms/rci/ntp"), 1);
+        assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
         assert_eq!(clock.there(), NTP);
         h.fake.rule("GET", "/ndms/rci/ntp", 200, odd);
         assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));

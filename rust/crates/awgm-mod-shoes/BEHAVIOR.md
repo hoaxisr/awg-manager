@@ -1047,10 +1047,16 @@ tunnel interfaces that already exist, and never passes through the module itself
   command only, so the numbers alone do not tell. When that read fails too, all
   that was asked for stays recorded until the next one.
 
-  An adding that failed is done again on the next reason to converge (B45), and on
-  no timer; `owned.ntpUnfinished` keeps that over a restart of the module and of
-  the router. Until it is done, `lastError` of a shoes that serves is
-  `shoes.ndms`. Once it is done only another enable adds: a server the user removed
+  An adding is done when the router has all that was asked for, whatever its answer
+  was. One that had no answer (the time ran out, the connection broke, the core or
+  RCI was not there) is done again on the next reason to converge (B45), and on no
+  timer. One that the router answered with a refusal, or in a form that is not
+  known, is not: as in B46 each event would be the same command after the same
+  refusal, with a save of the router's settings and two writes of the data file. It
+  is tried again by an enable and at a start of the module. `owned.ntpUnfinished`
+  keeps an unfinished adding over a restart of the module and of the router, and a
+  state that did not change is not written again. Until it is done, `lastError` of a
+  shoes that serves is `shoes.ndms`. Once it is done only another enable adds: a server the user removed
   is not put back by an event or by a restart of the module, which ask the router
   for nothing here and keep the record. A disable or the loss of the right ends an
   unfinished adding.
@@ -1066,9 +1072,10 @@ tunnel interfaces that already exist, and never passes through the module itself
 
   "No servers" is an object without `server` or an empty one: a KN-1810 with 5.2.2
   answers `{}`, or `{"sync-period":{"period":1440}}` when only the period is set.
-  What is not an object, or has a `server` that is not a list of strings, is a form
-  that is not known: nothing is added or removed, the record stays, and what is
-  said has the kind of the value and names of keys, not the settings in it.
+  What is not an object, or has a `server` that is not a list of strings, or a
+  `status`, by which RCI tells of an error, is a form that is not known: nothing is
+  added or removed, the record stays, and what is said has the kind of the value and
+  names of keys, not the settings in it.
 
   Failure: routing is switched on or off as ever, whatever the router says to this;
   the journal has a warning. What a disable could not remove stays recorded and
@@ -1086,10 +1093,17 @@ tunnel interfaces that already exist, and never passes through the module itself
   - when the user removes a server of the module while routing is on and later adds
     the same one, a disable removes it.
 
+  Also accepted: that an adding is to be done is in the data file from its first
+  read of the servers on. When the module ends between taking the right and that
+  read, a moment later unless the core does not answer, the right is held without
+  the servers until the next enable. To record it before the right is taken would
+  cost each enable a third write of the file, and one more for a right that is
+  refused.
+
   Known limits. A write without an answer that the router carries out only after
   the module has read the servers again leaves servers that are not recorded, and
-  no disable removes them. And the addresses of the two servers are not taken out of the routes, as
-  those of the DNS servers are. A rule of the user's with a range that has
+  no disable removes them. And the addresses of the two servers are not taken out
+  of the routes, as those of the DNS servers are. A rule of the user's with a range that has
   `89.109.251.21` or `194.190.168.1` in it, to a tunnel or to `block`, takes the
   time of the router along: into a tunnel that itself needs the right time, or
   nowhere, and also while shoes does not run (B63).

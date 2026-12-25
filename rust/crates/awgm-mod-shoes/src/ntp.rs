@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use awgm_proto::core::{Core, CoreError};
+use awgm_proto::error::{Code, ErrorBody};
 use awgm_store::StoreHandle;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -30,7 +31,8 @@ pub fn clock_was_set(then: (SystemTime, Instant), now: (SystemTime, Instant)) ->
 
 /// Adds what the router lacks of the two addresses. Any server of the
 /// configuration replaces the router's own ones, so without one of the user's
-/// their names are added too. On an error it is to be done again.
+/// their names are added too. It is done when the router has them all, whatever it
+/// answered. On an error it is still to be done, and [`unanswered`] tells when.
 pub async fn add(core: &Core, store: &StoreHandle<Data>) -> Result<(), CoreError> {
     let mut ours = store.get().owned.ntp.clone();
     let there = match servers(core).await {
@@ -48,16 +50,31 @@ pub async fn add(core: &Core, store: &StoreHandle<Data>) -> Result<(), CoreError
     // Recorded before it is asked for, as the routes are.
     ours.extend(new.iter().cloned());
     record(store, ours.clone(), !new.is_empty()).await?;
-    let written = write(core, &new, false).await;
+    let mut written = write(core, &new, false).await;
     if let Err(e) = &written {
         // One that somebody added in between is refused by name: it is not ours.
         for index in tun::refused(e).unwrap_or_default() {
             ours.retain(|s| Some(s) != new.get(index));
         }
-        keep_there(core, &mut ours).await;
+        let there = keep_there(core, &mut ours).await;
+        if there.is_some_and(|there| new.iter().all(|s| there.contains(s))) {
+            written = Ok(());
+        }
     }
     record(store, ours, written.is_err()).await?;
     written
+}
+
+/// Whether an adding failed for want of an answer. What the router refused it would
+/// refuse again: each event would cost it a command and a save of its settings, and
+/// the data file two writes.
+pub fn unanswered(error: &CoreError) -> bool {
+    match error {
+        CoreError::Transport(_) => true,
+        CoreError::Api { body, .. } => {
+            [Code::NdmsTimeout, Code::Unavailable].map(Code::as_str).contains(&body.code.as_str())
+        }
+    }
 }
 
 /// Removes the recorded servers that the router has; one that the user removed
@@ -81,20 +98,29 @@ pub async fn remove(core: &Core, store: &StoreHandle<Data>) -> Result<(), CoreEr
 
 /// After a write that failed only the router knows what became of it: no answer
 /// says nothing, and a refusal of the whole request names its first command.
-async fn keep_there(core: &Core, ours: &mut Vec<String>) {
-    if let Ok(there) = servers(core).await {
-        ours.retain(|s| there.contains(s));
-    }
+/// Returns what the router has, when it says so.
+async fn keep_there(core: &Core, ours: &mut Vec<String>) -> Option<Vec<String>> {
+    let there = servers(core).await.ok()?;
+    ours.retain(|s| there.contains(s));
+    Some(there)
 }
 
 /// The servers of the router's configuration. With none it has no `server`, be it
 /// empty or with other settings of the time. A form that is not known is an error:
-/// servers of the user's could be among what was not read.
+/// servers of the user's could be among what was not read. So is `status`, by which
+/// RCI tells of an error.
 async fn servers(core: &Core) -> Result<Vec<String>, CoreError> {
-    let unknown =
-        |form| CoreError::Transport(format!("time servers of an unknown form, {form}"));
+    // As the core says it of an answer that it cannot read.
+    let unknown = |form| CoreError::Api {
+        status: Code::Internal.status(),
+        body: ErrorBody::new(
+            Code::Internal,
+            format!("time servers of an unknown form, {form}"),
+        ),
+    };
     let answer = core.ndms_rci("ntp").await?;
-    let Some(settings) = answer.as_object() else {
+    let settings = answer.as_object().filter(|s| !s.contains_key("status"));
+    let Some(settings) = settings else {
         return Err(unknown(form(&answer)));
     };
     let Some(list) = settings.get("server") else {
@@ -139,15 +165,12 @@ fn command(server: &str, no: bool) -> Value {
     json!({ "ntp": { "server": [entry] } })
 }
 
+/// The store writes nothing when it is the same.
 async fn record(
     store: &StoreHandle<Data>,
     ntp: Vec<String>,
     unfinished: bool,
 ) -> Result<(), CoreError> {
-    let owned = &store.get().owned;
-    if owned.ntp == ntp && owned.ntp_unfinished == unfinished {
-        return Ok(());
-    }
     let update = store.update(move |data| {
         data.owned.ntp = ntp;
         data.owned.ntp_unfinished = unfinished;
