@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use awgm_proto::check::CheckCause;
 use awgm_proto::core::Core;
 use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::tunnel::{Backend, Tunnel};
 use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use awgm_store::StoreHandle;
 use axum::Router;
@@ -686,7 +687,8 @@ struct AutoswapOut {
     tunnel_id: String,
     enabled: bool,
     phase: &'static str,
-    /// Через сколько серий провалов следующий поиск; нет — туннель не лежит либо поиск уже идёт.
+    /// Через сколько серий провалов следующий поиск; нет — туннель не лежит, поиск уже идёт либо искать
+    /// нечем.
     #[serde(skip_serializing_if = "Option::is_none")]
     next_in: Option<u32>,
     /// Когда поставлен нынешний сервер, секунды Unix.
@@ -707,7 +709,9 @@ fn autoswap_out(data: &ModuleData, auto: &Auto, id: &str) -> Option<AutoswapOut>
     Some(AutoswapOut {
         tunnel_id: id.to_owned(),
         enabled: !data.autoswap_off.contains(id),
-        phase: if auto.book.is_active(id) {
+        phase: if auto.book.is_quiet(id) {
+            "idle"
+        } else if auto.book.is_active(id) {
             "running"
         } else if auto.book.is_queued(id) {
             "queued"
@@ -1712,15 +1716,19 @@ pub(crate) async fn warp_swap_unified(
 /// Возвращает туннелю сервер, маскировку и место, с которыми его застала автоподмена (B67). Не трогает
 /// его, если сервер `from`, который она поставила, сменил человек либо туннель выключен или удалён.
 /// Маскировка возвращается, только если нынешняя (отпечаток `mask`) — от операции, а не от человека.
+/// `moved` — прежний сервер работал; иначе он нужен, только пока правка у kernel так и не применена.
+/// `endpoint` этого не говорит: сервер уже новый, но маршрут к нему не встал — а в `endpoint` ещё прежний.
 pub(crate) async fn return_server(
     st: &St,
     before: &Before,
     from: &str,
     mask: &str,
+    moved: bool,
 ) -> Result<(), FreeVpnError> {
     let snapshot = st.snapshot(&st.data()).await?;
     let now = snapshot.own_warp().find(|t| t.id == before.tunnel.id);
-    let Some(now) = now.filter(|t| t.enabled && t.peer.endpoint == from) else {
+    let needed = |t: &Tunnel| moved || (t.backend == Backend::Kernel && t.stale);
+    let Some(now) = now.filter(|t| t.enabled && t.peer.endpoint == from && needed(t)) else {
         return Ok(());
     };
     let own_mask = runtime::mask_print(&now.interface.awg) == mask;

@@ -556,15 +556,12 @@ impl Drop for SecretScrubber {
 /// Операция автоподмены: чем искать и кому сказать итог.
 pub(crate) struct AutoTask {
     pub run: AutoRun,
-    /// Туннель, каким он был до операции: у «переехавшего» прежний сервер работает, а запись, которую ядро
-    /// не применило, его не сменила (B67).
+    /// Туннель, каким он был до операции: ему может вернуться прежний сервер (B67).
     pub before: Option<Before>,
     /// Последний сервер, который операция поставила.
     pub written: Option<String>,
     /// Отпечаток маскировки туннеля: до операции, а потом — той, что поставила она.
     pub mask: String,
-    /// Ядро не применило запись нашего сервера: туннель стоит на прежнем, возвращать нечего менять.
-    pub stale: bool,
     pub done: oneshot::Sender<AutoEnd>,
 }
 
@@ -697,17 +694,16 @@ async fn publish_stage(runtime: &ScannerRuntime, st: &St, run_id: u64, stage: Ge
 }
 
 /// Сервер «переехал», но работал, а найденные туннелю не ответили: связь важнее города — туннелю
-/// возвращается прежний, а исход операции остаётся. Так же, если ядро записанный сервер не применило:
-/// туннель стоит на прежнем, а проверка у ждущей правки молчит, пока запись не станет равна ему.
+/// возвращается прежний, а исход операции остаётся. Так же, если kernel записанный сервер не применил:
+/// проверка у ждущей правки молчит, и новой серии провалов не было бы, пока запись не станет прежней.
 /// Отменённая операция возвращает его, только если автоподмену выключили: иначе туннель починит
 /// следующая серия провалов.
 async fn bring_back(args: &mut GetWarpTaskArgs, outcome: StepOutcome) -> StepOutcome {
     let Some(task) = &mut args.auto else {
         return outcome;
     };
-    // «Переехавший» сервер работал; не применённая ядром запись не работает ни у кого.
     let moved = task.run.cause == Some(CheckCause::SkippedPlace);
-    if !(moved || task.stale) {
+    if !(moved || matches!(outcome, StepOutcome::Failed(_, FreeVpnError::TunnelError(_)))) {
         return outcome;
     }
     let (Some(before), Some(from)) = (task.before.take(), task.written.take()) else {
@@ -733,7 +729,7 @@ async fn bring_back(args: &mut GetWarpTaskArgs, outcome: StepOutcome) -> StepOut
     let st = args.st.clone();
     args.runtime.spawn_bg_task(async move {
         let _guard = guard;
-        if let Err(e) = api::return_server(&st, &before, &from, &mask).await {
+        if let Err(e) = api::return_server(&st, &before, &from, &mask, moved).await {
             log::warn(format_args!("прежний сервер туннеля {} не возвращён: {e}", before.tunnel.id));
         }
         let _ = tx.send(());
@@ -1197,12 +1193,6 @@ async fn run_get_warp_pipeline(
             Ok(Connection::Cancelled) => return StepOutcome::Cancelled,
             // Автоподмена повторяет поиск, пока туннель лежит: о неудаче говорит строка об операции.
             Ok(Connection::Silent) if auto.is_some() => {}
-            Ok(Connection::NotApplied(why)) => {
-                if let Some(task) = &mut args.auto {
-                    task.stale = true;
-                }
-                return StepOutcome::Failed(stage, FreeVpnError::TunnelError(why));
-            }
             Ok(Connection::Silent) => log::warn(format_args!(
                 "туннель {} не подключился к серверу {}",
                 result.tunnel_id, result.endpoint
@@ -1223,8 +1213,6 @@ async fn run_get_warp_pipeline(
 enum Connection {
     Up,
     Silent,
-    /// Ядро не применило запись за срок; текст — для пользователя.
-    NotApplied(String),
     /// Операцию отменили, либо туннелем занялся пользователь.
     Cancelled,
 }
@@ -1272,7 +1260,7 @@ async fn await_connection(
             return Ok(Connection::Silent);
         }
         if last {
-            return Ok(Connection::NotApplied(format!(
+            return Err(FreeVpnError::TunnelError(format!(
                 "Роутер не применил настройки за {} с",
                 st.waits.apply.as_secs()
             )));

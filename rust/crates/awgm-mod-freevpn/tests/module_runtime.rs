@@ -64,7 +64,14 @@ enum CoreMode {
     Accepts,
     /// Отвергает: туннели прежние.
     Refuses,
+    /// Запись принята, а шаг туннеля отказал: `state: error` с причиной и `tunnel.changed`; `endpoint`
+    /// прежний. `applied` — устройство уже на новом сервере, не встал маршрут до него: `stale` снят.
+    /// Запись вернули к прежней — ждать нечего.
+    Fails { applied: bool },
 }
+
+/// Причина отказа шага туннеля, как её отдаёт ядро.
+const CORE_REFUSAL: &str = "NDMS отказал: unable to find interface";
 
 struct Running {
     task: JoinHandle<u8>,
@@ -6083,7 +6090,7 @@ fn live_core(
     let mode = h.core_mode.clone();
     let written = Arc::new(move |list: &Value, id: &str| {
         fake.rule("GET", "/tunnels", 200, list.clone());
-        if *mode.lock().unwrap() == CoreMode::Live {
+        if matches!(*mode.lock().unwrap(), CoreMode::Live | CoreMode::Fails { .. }) {
             fake.emit(CoreEvent::TunnelChanged { id: id.parse().unwrap() });
         }
     });
@@ -6136,8 +6143,20 @@ fn live_core(
                 if r.body["interface"]["awg"].is_object() {
                     t["interface"]["awg"] = r.body["interface"]["awg"].clone();
                 }
-                if *mode_put.lock().unwrap() != CoreMode::Accepts {
-                    link.lock().unwrap()(t);
+                let waits = t["peer"]["endpoint"] != t["endpoint"];
+                match *mode_put.lock().unwrap() {
+                    CoreMode::Accepts => t["stale"] = json!(waits),
+                    CoreMode::Fails { applied } if waits => {
+                        t["stale"] = json!(!applied);
+                        t["state"] = json!("error");
+                        t["reason"] = json!(CORE_REFUSAL);
+                    }
+                    CoreMode::Fails { .. } => {
+                        t["stale"] = json!(false);
+                        t["state"] = json!("starting");
+                        t.as_object_mut().unwrap().remove("reason");
+                    }
+                    _ => link.lock().unwrap()(t),
                 }
             }
         }
@@ -8437,7 +8456,7 @@ async fn wan_pause_does_not_swap() {
     core_set(&h, SWAP_ID, |t| set_check(t, "paused", None));
     let m = h.started().await;
     let (mut reads, mut events) = (h.hits("GET", "/tunnels"), h.hits("POST", "/events"));
-    for state in ["paused", "waiting", "failing", "off", "ok"] {
+    for state in ["paused", "waiting", "failing", "ok", "off"] {
         core_set(&h, SWAP_ID, |t| set_check(t, state, None));
         check_event(&h, SWAP_ID, CheckEvent::Failed);
         settled(&h, &mut reads, 1).await;
@@ -10004,37 +10023,96 @@ async fn first_success_in_down_keeps_server() {
     }
 }
 
-// B67: автоподмена записала сервер, а ядро его не применило (туннель на прежнем, проверка молчит) —
-// модуль возвращает прежний сервер, запись истории о смене снята, следующая серия провалов ищет снова.
-// Мутация: не возвращать → один `PUT`, запись остаётся, красный.
+// B67: автоподмена записала сервер, а kernel его не применил — не успел за срок либо отказал с причиной,
+// новой или прежней: модуль возвращает прежний сервер, запись истории о смене снята, следующая серия
+// провалов ищет снова. У nativewg проверка на паузу не встаёт, а с вставшим сервером, к которому нет
+// маршрута, она уже о новом: там сервер остаётся. Мутации: возвращать только по сроку → один `PUT`
+// (`refused`, `same`); не смотреть на `backend` / на `stale` → лишний `PUT` (`nativewg` / `route`); красный.
 #[tokio::test]
 async fn auto_returns_server_the_core_did_not_apply() {
-    let mut h = auto_module("fv-auto-not-applied", |_| true).await;
-    h.waits = Waits { apply: WAIT_SHORT, connect: WAIT_SHORT };
-    *h.core_mode.lock().unwrap() = CoreMode::Accepts;
-    let log = install_scout_runs(
-        &h,
-        &[vec![scout_hit(THREE[0], 20, "FRA", "DE")], vec![scout_hit(THREE[1], 20, "FRA", "DE")]],
-    );
+    for (name, mode, backend, wait, returned) in [
+        ("silent", CoreMode::Accepts, "kernel", WAIT_SHORT, true),
+        ("refused", CoreMode::Fails { applied: false }, "kernel", WAIT_FOREVER, true),
+        ("same", CoreMode::Fails { applied: false }, "kernel", WAIT_SHORT, true),
+        ("nativewg", CoreMode::Fails { applied: false }, "nativewg", WAIT_FOREVER, false),
+        ("route", CoreMode::Fails { applied: true }, "kernel", WAIT_FOREVER, false),
+    ] {
+        let mut h = auto_module(&format!("fv-auto-not-applied-{name}"), |_| true).await;
+        h.waits = Waits { apply: wait, connect: WAIT_SHORT };
+        *h.core_mode.lock().unwrap() = mode;
+        core_set(&h, SWAP_ID, |t| {
+            t["backend"] = json!(backend);
+            if name == "same" {
+                t["state"] = json!("error");
+                t["reason"] = json!(CORE_REFUSAL);
+            }
+        });
+        let log = install_scout_runs(
+            &h,
+            &[vec![scout_hit(THREE[0], 20, "FRA", "DE")], vec![scout_hit(THREE[1], 20, "FRA", "DE")]],
+        );
+        let m = h.started().await;
+        let mut events = h.hits("POST", "/events");
+        goes_down(&h, SWAP_ID);
+        let row = auto_end(&h, &mut events).await;
+        assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.tunnel_error", "{name}: {row}");
+        if !returned {
+            assert_eq!(written_endpoints(&h), pairs("PUT", &THREE[..1]), "{name}");
+            assert_eq!(swap_items(&h).len(), 1, "{name}");
+            assert_eq!(m.stop().await, exit::OK);
+            continue;
+        }
+        assert_eq!(written_endpoints(&h), pairs("PUT", &[THREE[0], OLD]), "{name}");
+        assert_eq!(swap_items(&h), Vec::<Value>::new(), "{name}");
+        assert_eq!(h.tunnels.lock().unwrap()[0]["peer"]["endpoint"], OLD, "{name}");
+
+        goes_down(&h, SWAP_ID);
+        auto_end(&h, &mut events).await;
+        assert_eq!(scout_runs(&log).len(), 2, "{name}: следующая серия ищет снова");
+        assert_eq!(written_endpoints(&h), pairs("PUT", &[THREE[0], OLD, THREE[1], OLD]), "{name}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B66: ядро не применяет ни одной правки. Поиск — на первых трёх сериях, дальше на каждой шестой: за
+// пятнадцать серий пять операций, по записи и возврату на каждую. Мутация: отказ после записи не считать
+// негодной сменой → поиск на каждой серии, красный.
+#[tokio::test]
+async fn refusing_core_is_not_written_to_every_series() {
+    let mut h = auto_module("fv-auto-refusing", |_| true).await;
+    h.waits.apply = WAIT_FOREVER;
+    *h.core_mode.lock().unwrap() = CoreMode::Fails { applied: false };
+    install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
     let m = h.started().await;
     let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
-    let row = auto_end(&h, &mut events).await;
-    assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.tunnel_error", "{row}");
-    assert_eq!(written_endpoints(&h), pairs("PUT", &[THREE[0], OLD]));
-    assert_eq!(swap_items(&h), Vec::<Value>::new());
-    assert_eq!(h.tunnels.lock().unwrap()[0]["peer"]["endpoint"], OLD);
-
-    goes_down(&h, SWAP_ID);
-    auto_end(&h, &mut events).await;
-    assert_eq!(scout_runs(&log).len(), 2, "следующая серия ищет снова");
-    assert_eq!(written_endpoints(&h), pairs("PUT", &[THREE[0], OLD, THREE[1], OLD]));
+    let mut searched = Vec::new();
+    let mut next = json!(1);
+    for n in 1..=15 {
+        goes_down(&h, SWAP_ID);
+        let row = if next == 1 {
+            searched.push(n);
+            auto_end(&h, &mut events).await
+        } else {
+            loop {
+                let row = auto_row(&h, SWAP_ID).await;
+                if row["nextIn"] != next {
+                    break row;
+                }
+                recv_timeout(&mut events, "серия сочтена").await;
+            }
+        };
+        next = row["nextIn"].clone();
+    }
+    assert_eq!(searched, [1, 2, 3, 9, 15]);
+    assert_eq!(count(&h, "PUT", "/tunnels"), 2 * searched.len());
     assert_eq!(m.stop().await, exit::OK);
 }
 
 // B68: связь есть (`skipped_place`), свободного ключа нет — поиск ключом самого туннеля идёт один раз
-// за обрыв, дальше поисков нет и `nextIn` пуст; при `no_link` ничего не меняется. Мутация: не смотреть
-// на причину / не считать поиск → второй запуск помощника, красный.
+// за обрыв, дальше поисков нет: `nextIn` пуст уже после него, а на следующих сериях `/state` не говорит,
+// что поиск идёт. При `no_link` ничего не меняется. Мутации: не смотреть на причину / не считать поиск →
+// второй запуск помощника; `halted` со второй серии → `nextIn` 1; `is_quiet` всегда `false` → `running`,
+// красный.
 #[tokio::test]
 async fn own_key_search_runs_once_while_link_is_up() {
     let mut h = auto_module("fv-auto-own-key-once", |_| true).await;
@@ -10043,54 +10121,80 @@ async fn own_key_search_runs_once_while_link_is_up() {
         d.as_object_mut().unwrap().remove("scanAccount");
     });
     let log = install_scout_lines(&h, &[scout_done(400)]);
+    let mut core = SilentCore::install(&mut h);
     let m = h.started().await;
     let mut events = h.hits("POST", "/events");
     core_set(&h, SWAP_ID, |t| set_check(t, "down", Some("skipped_place")));
     check_event(&h, SWAP_ID, CheckEvent::Failed);
     let row = auto_end(&h, &mut events).await;
     assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.no_working_attempt", "{row}");
+    assert_eq!(row.get("nextIn"), None, "{row}");
     // Поиск — несколько запусков помощника: с маскировкой и без.
     let runs = scout_runs(&log).len();
 
+    // Операция началась, но ключ ещё не выбран.
+    core.hold("GET /ndms/interfaces");
     check_event(&h, SWAP_ID, CheckEvent::Failed);
-    let row = auto_end(&h, &mut events).await;
-    assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.key_in_use", "{row}");
+    recv_timeout(&mut core.held, "GET /ndms/interfaces").await;
+    assert_eq!(auto_row(&h, SWAP_ID).await["phase"], "idle");
+    core.hold("-");
+    core.release.notify_one();
+    let row = loop {
+        let row = auto_row(&h, SWAP_ID).await;
+        if row["lastAttempt"]["errorCode"] == "freevpn.key_in_use" {
+            break row;
+        }
+        recv_timeout(&mut events, "ключа нет").await;
+    };
     assert_eq!((scout_runs(&log).len(), row.get("nextIn")), (runs, None), "{row}");
 
     goes_down(&h, SWAP_ID);
-    auto_end(&h, &mut events).await;
+    while auto_row(&h, SWAP_ID).await["lastAttempt"]["errorCode"] == "freevpn.key_in_use" {
+        recv_timeout(&mut events, "поиск кончился").await;
+    }
     assert!(scout_runs(&log).len() > runs, "связи не было");
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B67: туннель выключили до итога смены — запись истории закрыта, и дальше `tunnel.changed` туннели для
-// неё не читает; проверка выключена — обрыв забыт. Мутация: не закрывать запись → лишнее чтение на
-// каждое событие; `off` без ветви → `nextIn` остаётся; красный.
+// B67: туннель или его проверку выключили до итога смены — запись истории закрыта, и дальше
+// `tunnel.changed` туннели для неё не читает; проверка выключена — обрыв забыт. Мутация: не закрывать
+// запись → лишнее чтение на каждое событие; `off` без ветви → `nextIn` остаётся; красный.
 #[tokio::test]
 async fn disabled_tunnel_closes_the_record_and_off_forgets_the_outage() {
-    let h = auto_module("fv-auto-disabled", |_| true).await;
-    install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
-    auto_end(&h, &mut events).await;
-    assert_eq!(swap_items(&h)[0].get("closed"), None);
-    core_set(&h, SWAP_ID, |t| t["enabled"] = json!(false));
-    changed(&h, SWAP_ID);
-    while swap_items(&h)[0].get("closed").is_none() {
-        recv_timeout(&mut events, "запись закрыта").await;
-    }
-    tokio::time::sleep(WAIT_SHORT).await;
-    let before = count(&h, "GET", "/tunnels");
-    for _ in 0..3 {
+    for off in ["tunnel", "check"] {
+        let h = auto_module(&format!("fv-auto-disabled-{off}"), |_| true).await;
+        // Своих `tunnel.changed` ядро не шлёт: все они — из теста.
+        *h.core_mode.lock().unwrap() = CoreMode::NoEvents;
+        install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
+        let m = h.started().await;
+        let mut events = h.hits("POST", "/events");
+        goes_down(&h, SWAP_ID);
+        auto_end(&h, &mut events).await;
+        assert_eq!(swap_items(&h)[0].get("closed"), None, "{off}");
+        core_set(&h, SWAP_ID, |t| match off {
+            "tunnel" => t["enabled"] = json!(false),
+            _ => set_check(t, "off", None),
+        });
         changed(&h, SWAP_ID);
+        // Прочли оба: сведение с ядром и исполнитель автоподмены.
+        let mut converged = false;
+        while !converged || swap_items(&h)[0].get("closed").is_none() {
+            converged |= recv_timeout(&mut events, "запись закрыта").await.body["reason"] == "tunnel_changed";
+        }
+        // Дальше сведение читает по разу на событие, исполнитель — только на чужую серию провалов.
+        let mut reads = h.hits("GET", "/tunnels");
+        for _ in 0..3 {
+            changed(&h, SWAP_ID);
+            recv_timeout(&mut reads, "чтение сведения").await;
+            // События, пришедшие за время сведения, слились бы в одно.
+            wait_event_reason(&mut events, "tunnel_changed").await;
+        }
+        check_event(&h, "t-barrie", CheckEvent::Failed);
+        recv_timeout(&mut reads, "чтение исполнителя").await;
         tokio::time::sleep(WAIT_SHORT).await;
+        assert!(reads.try_recv().is_err(), "{off}: лишнее чтение");
+        assert_eq!(m.stop().await, exit::OK);
     }
-    check_event(&h, "t-barrie", CheckEvent::Failed);
-    tokio::time::sleep(WAIT_SHORT).await;
-    // Сведение с ядром читает по разу на событие, исполнитель автоподмены — только на барьер.
-    assert_eq!(count(&h, "GET", "/tunnels") - before, 3 + 1);
-    assert_eq!(m.stop().await, exit::OK);
 
     let h = auto_module("fv-auto-check-off", |_| true).await;
     install_scout_lines(&h, &[scout_done(400)]);

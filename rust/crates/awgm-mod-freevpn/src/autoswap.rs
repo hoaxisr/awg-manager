@@ -120,6 +120,8 @@ struct Active {
     id: String,
     /// Операция дошла до записи: состояние проверки — уже не о прежнем сервере.
     placed: bool,
+    /// Ключ для поиска выбран.
+    keyed: bool,
 }
 
 /// Обрывы и очередь туннелей: ищет один исполнитель, туннели — по одному. Счёт — по сериям провалов
@@ -168,8 +170,11 @@ impl Book {
             return false;
         }
         if idle {
-            // Ждали итога другого сервера, а он не встал.
-            ep.awaiting &= ep.servers.last().is_some_and(|s| s == server);
+            // Ждали итога другого сервера, а он не встал: смена негодная, но итога у неё не будет.
+            if ep.awaiting && ep.servers.last().is_some_and(|s| s != server) {
+                ep.awaiting = false;
+                ep.bad_swaps += 1;
+            }
             ep.servers = vec![server.to_owned()];
         }
         true
@@ -221,14 +226,25 @@ impl Book {
 
     /// Поиск выбрал ключ: `own` — самого туннеля, `link` — связь у обрыва есть (`skipped_place`,
     /// `not_warp`). Ключом туннеля связь рвётся, и за обрыв с рабочей связью так ищут один раз: `false` —
-    /// уже искали, поиска нет, `next_in` пуст, пока не найдётся свободный ключ.
+    /// уже искали, поиска нет. `next_in` пуст с этого единственного поиска, пока не найдётся свободный ключ.
     pub fn key_turn(&mut self, id: &str, own: bool, link: bool) -> bool {
         let Some(ep) = self.episodes.get_mut(id) else {
             return true;
         };
-        ep.halted = own && link && ep.own_key;
-        ep.own_key |= own && link;
-        !ep.halted
+        ep.halted = own && link;
+        let refused = ep.halted && ep.own_key;
+        ep.own_key |= ep.halted;
+        if let Some(active) = self.active.as_mut().filter(|a| a.id == id) {
+            active.keyed = !refused;
+        }
+        !refused
+    }
+
+    /// Поиска, скорее всего, не будет: свободного ключа в прошлый раз не было, а нынешняя операция его ещё
+    /// не нашла. Человеку о ней не говорят, иначе «ищем» мигало бы на каждой серии провалов.
+    pub fn is_quiet(&self, id: &str) -> bool {
+        self.episodes.get(id).is_some_and(|ep| ep.halted)
+            && !self.active.as_ref().is_some_and(|a| a.id == id && a.keyed)
     }
 
     /// Проверка прошла: обрыв кончился.
@@ -247,11 +263,13 @@ impl Book {
         // Кого в очереди нет, у того нет и обрыва.
         let ep = self.episodes.get(&id)?;
         let next = (id.clone(), ep.search(), ep.tried.clone());
-        self.active = Some(Active { id, placed: false });
+        self.active = Some(Active { id, placed: false, keyed: false });
         Some(next)
     }
 
-    /// Поиск кончился. Отмена и отказ счёта не меняют: следующая серия повторит тот же поиск.
+    /// Поиск кончился. Отмена и отказ до записи счёта не меняют: следующая серия повторит тот же поиск.
+    /// Отказ после записи — негодная смена, пока проверка не скажет обратного: ядро, которое не применяет
+    /// ни одной правки, иначе получало бы новую с каждой серией.
     pub fn ended(&mut self, id: &str, e: Ended) {
         if !self.is_active(id) {
             return;
@@ -264,7 +282,7 @@ impl Book {
             ep.remember(server);
         }
         match e {
-            Ended::Swapped => {
+            Ended::Swapped | Ended::Failed if ep.servers.len() > 1 => {
                 ep.awaiting = true;
                 ep.skipped = 0;
             }
@@ -272,7 +290,7 @@ impl Book {
                 ep.empty += 1;
                 ep.skipped = 0;
             }
-            Ended::Cancelled | Ended::Failed => {}
+            Ended::Swapped | Ended::Cancelled | Ended::Failed => {}
         }
     }
 
@@ -306,8 +324,8 @@ impl Book {
         self.active = self.active.take().filter(|a| keep(&a.id));
     }
 
-    /// Через сколько серий провалов начнётся следующий поиск; `None` — обрыва нет либо поиск уже
-    /// идёт или ждёт очереди.
+    /// Через сколько серий провалов начнётся следующий поиск; `None` — обрыва нет, поиск уже идёт или
+    /// ждёт очереди либо искать нечем (`key_turn`).
     pub fn next_in(&self, id: &str) -> Option<u32> {
         if self.is_busy(id) {
             return None;
@@ -479,9 +497,10 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
                 match state {
                     CheckState::Ok if awaits => Some(Verdict::Works),
                     CheckState::Down if awaits => Some(Verdict::NotWorking),
-                    // Выключен до итога: его не будет, и запись, что ждёт его, читала бы туннели вечно.
+                    // Туннель или проверка выключены до итога: его не будет, а запись, что ждёт его, читала бы
+                    // туннели вечно.
                     _ => {
-                        if awaits && !t.enabled {
+                        if awaits && (!t.enabled || state == CheckState::Off) {
                             closed.push((id.clone(), server.clone()));
                         }
                         None
@@ -737,6 +756,24 @@ mod tests {
         assert_eq!(round(&mut b, Ended::Empty, &[]), Some(Search::Short));
     }
 
+    // Сервер записан, а операция кончилась отказом: негодная смена, остался он у туннеля или нет, — и
+    // считается один раз. Мутации: не считать / считать и в `ended`, и по серии провалов → красный.
+    #[test]
+    fn three_refusals_after_write_go_sparse() {
+        for stays in [false, true] {
+            let mut b = Book::default();
+            for n in 0..BAD_SWAPS_MAX {
+                assert_eq!(b.next_in(A).unwrap_or(1), 1, "{n}");
+                b.failed(A, S);
+                assert_eq!(b.start_next().map(|(_, search, _)| search), Some(Search::Fast), "{n}");
+                place(&mut b, &["s1"]);
+                b.ended(A, Ended::Failed);
+                assert!(b.follow(A, if stays { "s1" } else { S }, true));
+            }
+            assert_eq!(b.next_in(A), Some(SPARSE_EVERY), "{stays}");
+        }
+    }
+
     // Мутация: не удалять обрыв → красный.
     #[test]
     fn recovered_closes_episode() {
@@ -920,9 +957,18 @@ mod tests {
         b.start_next().unwrap();
         b.ended(A, Ended::Cancelled);
         assert!(b.key_turn(A, true, false) && b.key_turn(A, true, false), "связи не было");
-        assert!(b.key_turn(A, true, true));
-        assert!(!b.key_turn(A, true, true));
-        assert_eq!(b.next_in(A), None);
+        assert!(!b.is_quiet(A));
+        b.failed(A, S);
+        b.start_next().unwrap();
+        assert!(b.key_turn(A, true, true) && !b.is_quiet(A), "единственный поиск виден");
+        b.ended(A, Ended::Empty);
+        assert_eq!(b.next_in(A), None, "следующего не будет");
+        b.failed(A, S);
+        assert!(b.is_quiet(A));
+        b.start_next().unwrap();
+        assert!(b.is_quiet(A), "ключ не выбран");
+        assert!(!b.key_turn(A, true, true) && b.is_quiet(A));
+        b.ended(A, Ended::Failed);
         assert!(b.key_turn(A, false, true), "свободный ключ");
         assert_eq!(b.next_in(A), Some(1));
         assert!(!b.key_turn(A, true, true), "ключ туннеля — снова нельзя");
