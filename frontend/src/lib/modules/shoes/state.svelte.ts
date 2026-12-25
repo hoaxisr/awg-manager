@@ -54,6 +54,8 @@ function latest<T>(ask: () => Promise<T>, done: (value: T) => void, failed: (e: 
 
 const connecting = (t: CoreTunnel) => t.state === 'starting';
 
+type Check = { tunnel: string };
+
 type Refusal = { on: boolean; error: unknown };
 
 /** Отказы о маршрутах, занятых другим: кем и сейчас ли, говорит состояние. */
@@ -76,7 +78,9 @@ export class ShoesPage {
 	nodes = $state.raw<Nodes | null>(null);
 	/** Как их видит ядро. */
 	#tunnels = $state.raw<CoreTunnel[] | null>(null);
-	readonly tunnels = $derived(passable(this.#tunnels, this.state, this.nodes));
+	/** Проверки, которых в `nodes` ещё нет: ждут очереди, идут или закончились после последнего чтения. */
+	#checks = $state.raw<Check[]>([]);
+	readonly tunnels = $derived(passable(this.#tunnels, this.state, this.nodes, this.#checks.map((c) => c.tunnel)));
 	tunnelsError = $state.raw<unknown>(null);
 
 	base = $state.raw<Model | null>(null);
@@ -106,22 +110,28 @@ export class ShoesPage {
 	#nodesFor: string | null = null;
 	/** Открыто окно или правило. */
 	#held = false;
-	/** Туннели, которые ещё предстоит проверить. */
-	#queue: string[] = [];
+	/** Проверки, которые ещё не начались. */
+	#queue: Check[] = [];
 	#testers = 0;
 	/** Проверка началась — при настройках `#testedFor` движка. */
 	#tested = new Set<string>();
 	#testedFor: number | null = null;
+	/** Заработали: проверка, начатая раньше, могла не пройти только поэтому. */
+	#risen = new Set<string>();
 
 	loadState = latest(getState, (s) => this.#gotState(s), (e) => (this.stateError = e));
 	loadModel = latest(getModel, (model) => this.#gotModel(model), (e) => (this.modelError = e));
 	loadTunnels = latest(
 		listTunnels,
 		(tunnels) => {
-			// Снова подключается — прежняя проверка об этом не знала. Первый список — ещё не перемена.
+			// Первый список — ещё не перемена.
 			const before = this.#tunnels ?? tunnels;
-			for (const { id } of tunnels.filter(connecting)) {
-				if (!before.some((t) => t.id === id && connecting(t))) this.#tested.delete(id);
+			for (const t of tunnels) {
+				if (before.find(({ id }) => id === t.id)?.state === t.state) continue;
+				// Снова подключается — прежняя проверка об этом не знала.
+				if (connecting(t)) this.#tested.delete(t.id);
+				if (t.state === 'running') this.#risen.add(t.id);
+				else this.#risen.delete(t.id);
 			}
 			this.#tunnels = tunnels;
 			this.tunnelsError = null;
@@ -212,7 +222,8 @@ export class ShoesPage {
 	 * Проверяет туннели, которых сам движок не проверяет: без этого у них нет задержки. Раз на каждые настройки
 	 * движка и только те, чью задержку он ещё не знает, — иначе проверял бы каждый заход на страницу. Задержка туннеля,
 	 * который для ядра подключается, могла устареть: она держится до следующей проверки. Такой проверяется и в группе:
-	 * движок проверит его сам, но узлы страница перечитывает только после своей проверки.
+	 * движок проверит его сам, но узлы страница перечитывает только после своей проверки. Заработал, а задержки нет —
+	 * проверяется ещё раз.
 	 */
 	#testDelays(): void {
 		if (!this.state?.ready) {
@@ -224,30 +235,47 @@ export class ShoesPage {
 		if (this.#testedFor !== this.state.applied) {
 			this.#testedFor = this.state.applied;
 			this.#tested.clear();
+			this.#risen.clear();
 			this.#queue = [];
 		}
+		const { base, nodes } = this;
+		const known = (id: string) => nodes.tunnels.some((t) => t.id === id && t.delayMs !== null);
 		const doubted = (id: string) => this.#tunnels?.some((t) => t.id === id && connecting(t));
-		const members = this.base.groups.flatMap((g) => g.members).filter(doubted);
-		for (const tunnel of [...delayTargets(this.base), ...members]) {
-			const known = this.nodes.tunnels.some((t) => t.id === tunnel && t.delayMs !== null);
-			if (this.#tested.has(tunnel) || (known && !doubted(tunnel))) continue;
-			this.#tested.add(tunnel);
-			this.#queue.push(tunnel);
+		// Пока проверка идёт, о задержке судить рано.
+		const again = [...this.#risen].filter((id) => !this.#checks.some((c) => c.tunnel === id));
+		for (const id of again) {
+			this.#risen.delete(id);
+			this.#tested.delete(id);
 		}
+		const members = base.groups.flatMap((g) => g.members).filter((id) => doubted(id) || again.includes(id));
+		const checks: Check[] = [];
+		for (const tunnel of [...delayTargets(base), ...members]) {
+			if (this.#tested.has(tunnel) || (known(tunnel) && !doubted(tunnel))) continue;
+			this.#tested.add(tunnel);
+			checks.push({ tunnel });
+		}
+		if (checks.length === 0) return;
+		this.#queue.push(...checks);
+		this.#checks = [...this.#checks, ...checks];
 		for (let i = Math.min(this.#queue.length, MAX_TESTS - this.#testers); i > 0; i--) void this.#tester();
 	}
 
 	async #tester(): Promise<void> {
 		this.#testers++;
-		for (let tunnel = this.#queue.shift(); tunnel !== undefined; tunnel = this.#queue.shift()) {
+		for (let check = this.#queue.shift(); check; check = this.#queue.shift()) {
 			try {
-				await testDelay({ tunnel });
+				await testDelay(check);
 			} catch {
 				// Числа не будет — это и видно в строке.
 			}
 		}
 		this.#testers--;
-		if (this.#testers === 0 && this.#live) void this.#loadNodes();
+		if (this.#testers > 0 || !this.#live) return;
+		const done = this.#checks;
+		await this.#loadNodes();
+		// За время чтения могли начаться новые, и того же туннеля.
+		this.#checks = this.#checks.filter((c) => !done.includes(c));
+		this.#testDelays();
 	}
 
 	/** Пока идёт сохранение, правок нет: их строки считались бы от прежней модели. */

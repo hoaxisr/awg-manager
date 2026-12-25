@@ -60,11 +60,18 @@ export function tunnelUse(id: string, s: ShoesState | null, tunnels: CoreTunnel[
 
 /**
  * Ядро судит по рукопожатию: туннель, по которому давно ничего не шло, для него снова подключается. Движок через него
- * прошёл — туннель работает. Без связи (`unavailableTunnels`) задержка — о прошлом.
+ * прошёл — туннель работает. Без связи (`unavailableTunnels`) и пока идёт новая проверка (`checking`) задержка — о прошлом.
  */
-export function passable(tunnels: CoreTunnel[] | null, s: ShoesState | null, nodes: Nodes | null): CoreTunnel[] | null {
+export function passable(
+	tunnels: CoreTunnel[] | null,
+	s: ShoesState | null,
+	nodes: Nodes | null,
+	checking: string[],
+): CoreTunnel[] | null {
 	const passed = (id: string) =>
-		!s?.unavailableTunnels.includes(id) && answering(s, nodes)?.tunnels.some((t) => t.id === id && t.delayMs !== null);
+		!s?.unavailableTunnels.includes(id) &&
+		!checking.includes(id) &&
+		answering(s, nodes)?.tunnels.some((t) => t.id === id && t.delayMs !== null);
 	return tunnels?.map((t) => (t.state === 'starting' && passed(t.id) ? { ...t, state: 'running' } : t)) ?? null;
 }
 

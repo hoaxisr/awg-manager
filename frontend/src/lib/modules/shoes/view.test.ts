@@ -63,12 +63,14 @@ describe('shoes view: tunnels', () => {
 	// Ядро судит по рукопожатию, а у простаивающего туннеля его давно не было.
 	it('a tunnel the engine got through works, whatever the handshake says', () => {
 		const of = (delayMs: number | null) => ({ tunnels: tunnels.map(({ id, name }) => ({ id, name, delayMs })), groups: [] });
-		const changed = (nodes: Nodes | null, state = s) =>
-			passable(tunnels, state, nodes)!.filter((t, i) => t.state !== tunnels[i].state).map((t) => [t.id, t.state]);
+		const changed = (nodes: Nodes | null, state = s, checking: string[] = []) =>
+			passable(tunnels, state, nodes, checking)!.filter((t, i) => t.state !== tunnels[i].state).map((t) => [t.id, t.state]);
 		// Без связи (`t-new`) задержка — о прошлом, у остановленного и сломанного — тоже.
 		expect(changed(of(42))).toEqual([['t-wait', 'running']]);
 		expect([changed(of(null)), changed(null), changed(of(42), { ...s, ready: false })]).toEqual([[], [], []]);
-		expect(passable(null, s, of(42))).toBeNull();
+		// Новая проверка ещё идёт — прежняя задержка не довод.
+		expect(changed(of(42), s, ['t-wait'])).toEqual([]);
+		expect(passable(null, s, of(42), [])).toBeNull();
 	});
 
 	// Мутации: смотреть только unavailableTunnels → красный на t-down и t-err; он прежде состояния → красный на t-new.

@@ -480,6 +480,118 @@ describe('shoes page: delays', () => {
 		expect(h.testDelay).toHaveBeenCalledTimes(2);
 	});
 
+	it('while a connecting tunnel is being tested its old delay is no proof', async () => {
+		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], state }]);
+		const nodes = (delayMs: number | null) => ({ tunnels: [{ id: 't-1', name: 't-1', delayMs }], groups: [] });
+		h.getNodes.mockResolvedValue(nodes(248));
+		await open(ON, model({ fallback: { tunnel: 't-1' } }));
+		expect(page.tunnels![0].state).toBe('running');
+
+		const answers: Deferred<unknown>[] = [];
+		h.testDelay.mockImplementation(() => {
+			const d = deferred<unknown>();
+			answers.push(d);
+			return d.promise;
+		});
+		as('starting');
+		await event('tunnels');
+		expect([answers.length, page.tunnels![0].state]).toEqual([1, 'starting']);
+		// Узлы перечитаны по другому поводу: задержка в них ещё прежняя.
+		h.getState.mockResolvedValue({ ...ON, choices: { g: 't-1' } });
+		await event('shoes.state');
+		expect(page.tunnels![0].state).toBe('starting');
+
+		// Проверка ответила, а узлы ещё прежние.
+		const fresh = deferred<Nodes>();
+		h.getNodes.mockReturnValue(fresh.promise);
+		answers[0].resolve({});
+		await flush();
+		expect(page.tunnels![0].state).toBe('starting');
+
+		// Пока их читали, туннель перезапустили: ответ — о прошлом разе.
+		as('stopped');
+		await event('tunnels');
+		as('starting');
+		await event('tunnels');
+		expect(answers).toHaveLength(2);
+		fresh.resolve(nodes(248));
+		await flush();
+		expect(page.tunnels![0].state).toBe('starting');
+
+		// Прошёл, а рукопожатия для ядра всё нет.
+		h.getNodes.mockResolvedValue(nodes(31));
+		answers[1].resolve({});
+		await flush();
+		expect([answers.length, page.tunnels![0].state]).toEqual([2, 'running']);
+		await event('tunnels');
+		expect([answers.length, page.tunnels![0].state]).toEqual([2, 'running']);
+	});
+
+	it.each<[string, Model]>([
+		['named by a rule', model({ fallback: { tunnel: 't-1' } })],
+		['in a group the engine checks', model({ groups: [{ tag: 'fast', kind: 'urlTest', members: ['t-1', 't-2'] }] })],
+	])('a tunnel that came up without a delay is tested once more: %s', async (_, saved) => {
+		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], state }]);
+		const nodes = (delayMs: number | null) =>
+			h.getNodes.mockResolvedValue({ tunnels: [{ id: 't-1', name: 't-1', delayMs }], groups: [] });
+		const early = deferred<unknown>();
+		h.testDelay.mockReturnValueOnce(early.promise);
+		nodes(null);
+		as('starting');
+		await open(ON, saved);
+		as('running');
+		await event('tunnels');
+		// Начатая проверка ещё идёт.
+		expect(h.testDelay.mock.calls).toEqual([[{ tunnel: 't-1' }]]);
+		early.reject(new ApiError('shoes.engine_error', 'm', 502));
+		await flush();
+		expect(h.testDelay.mock.calls).toEqual([[{ tunnel: 't-1' }], [{ tunnel: 't-1' }]]);
+
+		// Не прошла и эта — до следующей перемены всё.
+		await event('tunnels');
+		await event('shoes.state');
+		expect(h.testDelay).toHaveBeenCalledTimes(2);
+
+		// Проверка при подключении удалась — ещё одна не нужна.
+		nodes(42);
+		as('starting');
+		await event('tunnels');
+		as('running');
+		await event('tunnels');
+		expect(h.testDelay).toHaveBeenCalledTimes(3);
+	});
+
+	it('a tunnel that came up and was stopped again is not tested', async () => {
+		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], state }]);
+		const early = deferred<unknown>();
+		h.testDelay.mockReturnValueOnce(early.promise);
+		as('starting');
+		await open(ON, model({ fallback: { tunnel: 't-1' } }));
+		as('running');
+		await event('tunnels');
+		as('stopped');
+		await event('tunnels');
+		early.resolve({});
+		await flush();
+		expect(h.testDelay).toHaveBeenCalledTimes(1);
+	});
+
+	it('a tunnel that came up is not tested twice when the engine is configured anew', async () => {
+		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], state }]);
+		const early = deferred<unknown>();
+		h.testDelay.mockReturnValueOnce(early.promise);
+		as('starting');
+		await open(ON, model({ fallback: { tunnel: 't-1' } }));
+		as('running');
+		await event('tunnels');
+		h.getState.mockResolvedValue({ ...ON, applied: ON.applied + 1 });
+		await event('shoes.state');
+		expect(h.testDelay).toHaveBeenCalledTimes(2);
+		early.resolve({});
+		await flush();
+		expect(h.testDelay).toHaveBeenCalledTimes(2);
+	});
+
 	it('the first list of tunnels is not a change: what is being tested is not tested twice', async () => {
 		const first = deferred<CoreTunnel[]>();
 		h.listTunnels.mockReturnValue(first.promise);
