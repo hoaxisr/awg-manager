@@ -2880,6 +2880,7 @@ async fn b63_routes_stay_when_shoes_dies_for_good() {
     unsafe { libc::kill(pid, libc::SIGKILL) };
     h.changed().await;
     let state = h.state_where(|s| s["running"] == false).await;
+    assert_eq!(state["starting"], false);
     // The pools of Fake DNS are routes too.
     let all = json!(["198.18.0.0/15", "203.0.113.0/24", "fc00::/18"]);
     assert_eq!(state["blocked"], all);

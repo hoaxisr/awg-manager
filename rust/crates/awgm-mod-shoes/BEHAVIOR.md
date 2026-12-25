@@ -995,15 +995,26 @@ tunnel interfaces that already exist, and never passes through the module itself
   TLS it did. They are named by address, so that no name is looked up first.
   Several upstreams without options of their own are one pool (shoes
   `src/dns/builder.rs`, `try_build_hickory_pool_from_plans`): two are asked at a
-  time and the first valid answer is taken, an error or silence of one leaves
-  the other (`src/dns/exchange.rs`, `exchange_inner`). NXDOMAIN is a valid
-  answer: a plain upstream beside an encrypted one brings the forgery back, for
-  it is the faster. Checked with shoes `0.3.8-awgm.5`: with one of two
+  time and the first answer to the question is taken, whatever its code
+  (`src/dns/exchange.rs`, `exchange_inner`, `check_answer`). So the other
+  upstream helps when one cannot be reached, is silent or has a wrong
+  certificate, and does not when one answers SERVFAIL or REFUSED first. A forged
+  NXDOMAIN is an answer too: a plain upstream beside an encrypted one brings the
+  forgery back, for it is the faster. A stored model keeps its upstreams.
+
+  Checked with shoes `0.3.8-awgm.5` through an HTTP listener: with one of two
   unreachable or silent names resolve, with a forging `udp://` beside DNS over
-  HTTPS they do not. A stored model keeps its upstreams. Limits: a certificate
-  needs the right time, and the clock of the router is at 1970 from a reboot
-  until NTP; until then such an upstream answers nothing. Not checked on a
-  router.
+  HTTPS they do not. Queries of clients come through the TUN and take
+  `exchange_inner`, which was only read, as was what SERVFAIL and REFUSED do.
+
+  An encrypted upstream by an IPv6 address is refused with the model: shoes
+  takes the name for TLS from the URL with its brackets (`src/dns/parsed.rs`,
+  `parse_with_server_name`), `[::1]` is no name, and every query fails while
+  shoes runs.
+
+  Limits: a certificate needs the right time, and the clock of the router is at
+  1970 from a reboot until NTP; until then such an upstream answers nothing. Not
+  checked on a router.
 
 ## Start, stop, removal
 
