@@ -17,9 +17,6 @@ export function holderName(name: string): string {
 	return name === 'firc' ? 'FIRC' : name;
 }
 
-const busy = (name: unknown) =>
-	typeof name === 'string' ? m.m_shoes_error_busy({ name: holderName(name) }) : m.m_shoes_error_busy_unnamed();
-
 const TEXTS: Record<string, () => string> = {
 	'shoes.rule_list': m.m_shoes_error_list_unnamed,
 	'shoes.config': m.m_shoes_error_config,
@@ -29,7 +26,6 @@ const TEXTS: Record<string, () => string> = {
 	'shoes.ndms': m.m_shoes_error_router,
 	'shoes.core': m.m_shoes_error_core,
 	'shoes.not_ready': m.m_shoes_error_not_ready,
-	'shoes.lock_held': m.m_shoes_error_busy_unnamed,
 	'shoes.right_unavailable': m.m_shoes_error_right,
 	'shoes.firc_not_released': m.m_shoes_error_firc_not_released,
 	'shoes.firc_outdated': m.m_shoes_error_firc_outdated,
@@ -91,7 +87,6 @@ export function errorText(e: unknown, during?: keyof typeof DURING): string {
 	// Здесь 404 — о группе или туннеле: модель на странице устарела. У остальных — модуля нет.
 	if (e.code === 'not_found' && (during === 'select' || during === 'delay')) return '';
 	if (e.code === 'bad_response') return m.api_server_error({ status: e.status });
-	if (e.code === 'conflict') return busy(e.details?.lock ?? e.details?.holder);
 	if (e.code === 'shoes.invalid_model') return invalidText(e.details);
 	const text = TEXTS[e.code] ?? (during ? DURING[during] : m.m_shoes_error_request);
 	return text();

@@ -7882,8 +7882,6 @@
 	"m_shoes_error_router": "Роутер не принял часть настроек",
 	"m_shoes_error_core": "Нет связи с ядром",
 	"m_shoes_error_not_ready": "Движок не установлен или не подходит",
-	"m_shoes_error_busy": "Сейчас маршрутами управляет {name}",
-	"m_shoes_error_busy_unnamed": "Маршруты заняты другой службой",
 	"m_shoes_error_right": "Не удалось проверить, свободен ли FIRC. Повторите",
 	"m_shoes_error_not_enabled": "Не удалось включить маршрутизацию",
 	"m_shoes_error_firc_not_released": "FIRC ещё не освободил маршруты. Включите ещё раз",

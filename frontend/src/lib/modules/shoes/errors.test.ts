@@ -28,8 +28,6 @@ describe('shoes errors: a refused request', () => {
 			'shoes.ndms': 'Роутер не принял часть настроек',
 			'shoes.core': 'Нет связи с ядром',
 			'shoes.not_ready': 'Движок не установлен или не подходит',
-			'shoes.lock_held': 'Маршруты заняты другой службой',
-			conflict: 'Маршруты заняты другой службой',
 			'shoes.right_unavailable': 'Не удалось проверить, свободен ли FIRC. Повторите',
 			'shoes.firc_not_released': 'FIRC ещё не освободил маршруты. Включите ещё раз',
 			'shoes.firc_outdated': 'Обновите FIRC: эта версия не умеет уступать маршруты',
@@ -78,12 +76,9 @@ describe('shoes errors: a refused request', () => {
 		expect([errorText(e, 'select'), errorText(e, 'delay')]).toEqual(['', '']);
 	});
 
-	it('a conflict names who has the routes', () => {
-		expect([
-			errorText(err('conflict', { lock: 'FIRC' })),
-			errorText(err('conflict', { holder: 'firc' })),
-			errorText(err('conflict', { holder: 'ibbur' })),
-		]).toEqual(['Сейчас маршрутами управляет FIRC', 'Сейчас маршрутами управляет FIRC', 'Сейчас маршрутами управляет ibbur']);
+	// Отказ виден, только когда маршруты уже свободны: пока заняты, говорит плашка.
+	it('a conflict does not name who had the routes', () => {
+		expect(errorText(err('conflict', { lock: 'FIRC' }), 'enable')).toBe('Не удалось включить маршрутизацию');
 	});
 
 	it('no answer is not a refusal, an unread one keeps its status', () => {
