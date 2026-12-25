@@ -730,6 +730,8 @@ impl Manager {
                 }
                 match applied {
                     Applied::Started => {
+                        // The stream ends with the shoes before.
+                        self.unfollow_lists();
                         self.starting = true;
                         self.answered = false;
                         self.last_error = None;

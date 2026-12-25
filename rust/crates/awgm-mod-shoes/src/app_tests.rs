@@ -21,7 +21,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::*;
+use crate::controller::ControllerError;
+use crate::data::{ListRanges, Net};
 use crate::firc::Firc;
+use crate::lists::Lists;
 use crate::process::Host;
 use crate::testdir::TestDir;
 
@@ -2509,6 +2512,99 @@ async fn b59_lists_that_stay_unread_are_asked_for_twice() {
     let state = h.written(|s| s["ruleLists"][0]["ranges"] == 1).await;
     assert_eq!(state["ruleListsError"], Value::Null);
     assert_eq!(m.stop().await, exit::OK);
+}
+
+// B59: a restart of shoes by the module ends the stream of the shoes before, whose
+// end is then no loss: nothing is asked of a shoes that is still on its way.
+// Mutation: the stream left to its end: red.
+#[tokio::test]
+async fn b59_a_restart_by_the_module_lets_go_of_the_lists() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+    let m = h.started().await;
+    h.listed().await;
+    std::fs::write(h.path("slow"), "").expect("written");
+    let mut other = one_list();
+    other["fakeIp"]["enabled"] = json!(true);
+    h.saved(&other).await;
+    // The shoes before is gone and the new one does not answer.
+    std::fs::remove_file(h.path("sets")).expect("removed");
+    h.cut().await;
+    h.events(1).await;
+    let state = h.get("state").await.1;
+    assert_eq!((&state["starting"], &state["ready"]), (&json!(true), &json!(false)));
+    assert_eq!(state["ruleListsError"], Value::Null);
+
+    h.lists(&[("ads", &ranges(&["198.51.100.0/24"]), 3)]);
+    std::fs::remove_file(h.path("slow")).expect("removed");
+    h.listed().await;
+    let state = h.written(|s| s["ruleLists"][0]["omitted"] == 3).await;
+    assert_eq!(state["ruleListsError"], Value::Null);
+    assert_eq!(h.streams.lock().expect("no panic").len(), 1);
+    assert_eq!(h.starts().len(), 2);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B59: what a stream that was let go of still says is nobody's: it neither
+// changes the ranges nor opens another stream. Told to the manager itself, which
+// takes its messages in order. Mutation: no look at the number: red.
+#[tokio::test]
+async fn b59_an_old_stream_is_not_listened_to() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+    let env = Env::read(|k| h.env.get(k).cloned()).expect("an environment");
+    let store = awgm_store::load(env.data_file.clone(), SCHEMA, |w| log::warn(w));
+    let shared = Arc::new(Mutex::new(Shared::default()));
+    let setup = Setup {
+        core: Core::from_env(&env, NAME.parse().expect("a name")),
+        store: store.expect("the data"),
+        shared: Arc::clone(&shared),
+        engine: Arc::new(Engine::new(h.path("mod/bin/shoes"))),
+        run_dir: h.path("run"),
+        data_dir: h.path("data"),
+        secret: secret().expect("a secret"),
+        firc: Firc {
+            program: h.path("fircd"),
+            config: h.path("firc.conf"),
+            lock: h.path("fircd.lock"),
+        },
+        now: Box::new(right_time),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    manager::spawn(setup, tx.clone(), rx).expect("a thread");
+    tx.send(Msg::Converge).expect("sent");
+    let told = || {
+        let shared = manager::lock(&shared);
+        (shared.snapshot.rule_lists.clone(), shared.snapshot.rule_lists_error.clone())
+    };
+    while told().0.is_empty() {
+        h.changed().await;
+    }
+    let before = told();
+    assert_eq!((before.0[0].ranges, &before.1), (1, &None));
+
+    // The streams are numbered from 1.
+    let nets = ["198.51.100.0/24", "100.64.0.0/24"].map(|n| Net::parse(n).expect("a range"));
+    let list = ListRanges {
+        ranges: nets.to_vec(),
+        omitted: 0,
+    };
+    let lists = Lists::from([("ads".to_owned(), list)]);
+    for told in [Ok(lists), Err(ControllerError::Ended)] {
+        tx.send(Msg::Lists { watch: 0, told }).expect("sent");
+    }
+    let (done, through) = oneshot::channel();
+    tx.send(Msg::Initial(done)).expect("sent");
+    within("the end of the messages", through).await.expect("an answer");
+    assert_eq!(told(), before);
+    let opened = h.controller.try_iter();
+    assert_eq!(opened.filter(|(r, _)| r == "GET /shoes/rule-sets/changes").count(), 1);
+
+    let (done, stopped) = oneshot::channel();
+    tx.send(Msg::Shutdown(done)).expect("sent");
+    within("the stop", stopped).await.expect("an answer");
 }
 
 /// `count` single addresses, no two of which merge.
