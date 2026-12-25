@@ -8329,6 +8329,19 @@ async fn auto_row(h: &H, id: &str) -> Value {
     rows.into_iter().find(|r| r["tunnelId"] == id).unwrap_or_else(|| panic!("нет строки {id}"))
 }
 
+/// Ждёт, пока операция поставит первую находку и начнёт ждать связи. Записи в файле мало: она появляется,
+/// когда `PUT` модуля ещё не закончен и он отвечает `409`.
+async fn first_hit_placed(h: &H, events: &mut mpsc::UnboundedReceiver<Recorded>) {
+    let placed = || {
+        let all = h.fake.requests();
+        let put = all.iter().position(|r| r.method == "PUT");
+        put.is_some_and(|n| all[n..].iter().any(|r| r.body["reason"] == "get_warp_stage"))
+    };
+    while !placed() {
+        recv_timeout(events, "первая находка поставлена").await;
+    }
+}
+
 /// Последняя операция поставила сервер: отказа за ней не записано.
 fn assert_swapped(row: &Value) {
     assert_eq!((row.get("lastAttempt"), row["total"] != 0), (None, true), "{row}");
@@ -8522,11 +8535,12 @@ fn scout_runs_or_none(log: &Path) -> usize {
     if log.exists() { scout_runs(log).len() } else { 0 }
 }
 
-// B67: серии провалов во время поиска не считаются. Мутация: ставить активного в очередь → красный.
+// B67: серии провалов во время поиска не считаются. Поиск пуст: поставленный сервер снял бы
+// очередь сам. Мутация: ставить активного в очередь → красный.
 #[tokio::test]
 async fn failed_during_search_is_dropped() {
     let h = auto_module("fv-auto-drop", |_| true).await;
-    let (log, gate) = install_gated_scout(&h, &scout_hit(THREE[0], 20, "FRA", "DE"));
+    let (_, gate) = install_gated_scout(&h, &scout_reject(THREE[0], "tg", 20, "DME"));
     let m = h.started().await;
     let mut events = h.hits("POST", "/events");
     goes_down(&h, SWAP_ID);
@@ -8534,11 +8548,18 @@ async fn failed_during_search_is_dropped() {
     let mut reads = h.hits("GET", "/tunnels");
     check_event(&h, SWAP_ID, CheckEvent::Failed);
     settled(&h, &mut reads, 1).await;
-    drop(open_gate(&gate).await);
+    let open = open_gate(&gate).await;
+    // Следующие запуски помощника (подбор маскировки) не ждут.
+    std::fs::remove_file(&gate).unwrap();
+    std::fs::write(&gate, "\n").unwrap();
+    drop(open);
     phase_is(&h, &mut events, SWAP_ID, "idle").await;
+    // Чтение, которым исполнитель кончает операцию, могло уже пройти: ждём чтений от своих событий.
     let mut reads = h.hits("GET", "/tunnels");
+    check_event(&h, "t-barrie", CheckEvent::Failed);
     settled(&h, &mut reads, 1).await;
-    assert_eq!((scout_runs(&log).len(), put_bodies(&h).len()), (1, 1));
+    let started = h.fake.requests().iter().filter(|r| r.body["reason"] == "get_warp_started").count();
+    assert_eq!((started, put_bodies(&h).len()), (1, 0));
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -8951,9 +8972,7 @@ async fn switch_off_returns_moved_server() {
     let mut puts = h.hits("PUT", "/tunnels");
     moves_to_skipped_city(&h);
     recv_timeout(&mut puts, "первая находка").await;
-    while swap_items(&h).is_empty() {
-        recv_timeout(&mut events, "смена записана").await;
-    }
+    first_hit_placed(&h, &mut events).await;
     assert_eq!(switch(&h, SWAP_ID, false).await.0, 200);
     recv_timeout(&mut puts, "возврат").await;
     while disk_json(&h) != disk {
@@ -8971,9 +8990,7 @@ async fn moved_then(name: &str, act: impl AsyncFnOnce(&H)) -> Vec<(String, Strin
     let m = h.started().await;
     let mut events = h.hits("POST", "/events");
     moves_to_skipped_city(&h);
-    while swap_items(&h).is_empty() {
-        recv_timeout(&mut events, "смена записана").await;
-    }
+    first_hit_placed(&h, &mut events).await;
     act(&h).await;
     phase_is(&h, &mut events, SWAP_ID, "idle").await;
     assert_eq!(m.stop().await, exit::OK);
