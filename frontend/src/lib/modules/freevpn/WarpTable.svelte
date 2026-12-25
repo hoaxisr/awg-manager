@@ -82,6 +82,10 @@
 	.add {
 		margin-top: 16px;
 	}
+	/* Длинное пояснение состояния не сжимает имя до обрывков слов. */
+	th:first-child {
+		width: 25%;
+	}
 	.name,
 	.state {
 		display: flex;
