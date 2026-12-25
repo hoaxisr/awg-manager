@@ -40,7 +40,7 @@ export function mode(s: ShoesState): Mode {
 	if (!held) return 'off';
 	if (s.ready) return 'on';
 	// `shoes.exited` при живом процессе — упал и уже запущен снова.
-	return s.running && (!s.lastError || s.lastError.code === 'shoes.exited') ? 'starting' : 'failed';
+	return (s.running || s.starting) && (!s.lastError || s.lastError.code === 'shoes.exited') ? 'starting' : 'failed';
 }
 
 /** `external` — интерфейс поднят не ядром, но работает. */

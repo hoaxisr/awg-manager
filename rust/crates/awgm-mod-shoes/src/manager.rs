@@ -105,6 +105,10 @@ pub struct Shared {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub running: bool,
+    /// shoes is on its way: from an enable that takes the right until shoes has
+    /// answered, or will not. Without it a start that has no process yet looks
+    /// like a shoes that does not run.
+    pub starting: bool,
     pub ready: bool,
     /// Another one for each configuration shoes put to work, which begins
     /// without a delay history (B23), once the module has read of it.
@@ -439,6 +443,7 @@ impl Manager {
         };
         let snapshot = Snapshot {
             running,
+            starting: self.starting,
             ready: running && self.answered,
             applied: self.applied,
             interface: self.iface.as_ref().map(|i| InterfaceState {
@@ -1131,6 +1136,13 @@ impl Manager {
     }
 
     fn take_right(&mut self) -> Result<(), Fail> {
+        // The right is read live, and the rest of the state is shown when the
+        // enable is over: in between this is the holder's.
+        {
+            let mut shared = lock(&self.shared);
+            shared.snapshot.starting = true;
+            shared.snapshot.last_error = None;
+        }
         self.block(self.core.exclusive_take())
             .map_err(Fail::from_core)?;
         self.failed = None;

@@ -85,6 +85,8 @@ export interface ShoesState {
 	choices: Record<string, string>;
 	listRouteLimit: number;
 	running: boolean;
+	/** Включение ещё идёт, даже если процесса пока нет; прежние версии модуля поля не дают. */
+	starting?: boolean;
 	ready: boolean;
 	/** Другое — движок запустился или перечитал настройки, и прежние задержки стёрты; сравнивается только на равенство. */
 	applied: number;

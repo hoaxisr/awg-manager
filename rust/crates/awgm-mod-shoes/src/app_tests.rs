@@ -1016,6 +1016,51 @@ async fn b44_enable_passes_refusals_on() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+// B49: while an enable brings shoes up the state says so, and nothing of the
+// attempt before; a start that failed is not a start that goes on.
+#[tokio::test]
+async fn b49_a_start_is_told_from_a_failure() {
+    let mut h = H::new().await;
+    let m = h.started().await;
+    let told = |s: &Value| {
+        let held = s["right"]["held"].clone();
+        json!([held, s["running"], s["starting"], s["lastError"]["code"]])
+    };
+    let answer = json!({"code": "internal", "message": "no"});
+    h.fake.rule("POST", "/exclusive", 500, answer);
+    assert_eq!(h.post("enable", json!({})).await.0, 500);
+    let state = h.get("state").await.1;
+    assert_eq!(told(&state), json!([false, false, false, null]));
+
+    h.fake.rule("POST", "/exclusive", 204, Value::Null);
+    give_the_right(&h);
+    std::fs::write(h.path("refuse"), "bad\n").expect("written");
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    let state = h.get("state").await.1;
+    let failed = json!([true, false, false, "shoes.config"]);
+    assert_eq!(told(&state), failed);
+
+    // The right is taken, shoes is not there yet.
+    std::fs::remove_file(h.path("refuse")).expect("removed");
+    std::fs::write(h.path("pause"), "").expect("written");
+    let (answer, state) = tokio::join!(h.post("enable", json!({})), async {
+        within("a check", async {
+            while !h.path("paused").exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let state = h.get("state").await.1;
+        std::fs::remove_file(h.path("paused")).expect("removed");
+        state
+    });
+    assert_eq!(answer.0, 204);
+    assert_eq!(told(&state), json!([true, false, true, null]));
+    let state = h.serving().await;
+    assert_eq!(told(&state), json!([true, true, false, null]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B44: enable takes the right and starts; disable gives it back only when shoes
 // is gone and the routes and the interface are removed.
 #[tokio::test]
@@ -2802,7 +2847,8 @@ async fn b63_the_link_and_the_routes_do_not_wait_for_a_ready_shoes() {
     h.events(1).await;
     assert!(router.table().contains(&route), "{:?}", router.table());
     let state = h.get("state").await.1;
-    assert_eq!((&state["running"], &state["ready"]), (&json!(true), &json!(false)));
+    let told = json!([state["running"], state["starting"], state["ready"]]);
+    assert_eq!(told, json!([true, true, false]));
     assert!(state["interface"].is_object(), "{state}");
     let up = h
         .commands()

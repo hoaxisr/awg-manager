@@ -50,6 +50,7 @@ describe('shoes state panel', () => {
 			[{ ready: false }, 'Включена', 'Запускается'],
 			[{ ready: false, running: false, lastError }, 'Включена', 'Не работает'],
 			[{ ready: false, running: false }, 'Включена', 'Не работает'],
+			[{ ready: false, running: false, starting: true }, 'Включена', 'Запускается'],
 			[{ right: { ...HELD, lock: 'FIRC' } }, 'Включена', 'Не работает'],
 		];
 		const tags = ['Работает', 'Запускается', 'Не работает'];
@@ -186,6 +187,16 @@ describe('shoes state panel', () => {
 		expect(button('Запустить снова')).toBeNull();
 		await fireEvent.click(button('Повторить')!);
 		expect(ontoggle.mock.calls).toEqual([[true]]);
+	});
+
+	it('a start is not told as a failure before it has failed', async () => {
+		const { rerender } = show(shoesState({ running: false, ready: false, starting: true }));
+		expect(document.querySelector('.notice.error, .notice.warn')).toBeNull();
+		expect(button('Запустить снова')).toBeNull();
+		// Не вышло — и сказать об этом нечего, кроме самого отказа.
+		await rerender({ state: shoesState({ running: false, ready: false, starting: false }) });
+		expect(screen.getByText('Движок не запущен').closest('.notice')).toHaveClass('error');
+		expect(button('Запустить снова')).toBeEnabled();
 	});
 
 	it('nothing is offered to repeat where turning on would only refuse or is already going on', async () => {

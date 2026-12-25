@@ -556,7 +556,8 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B49 - State.** `GET /api/m/shoes/state`: the binary (absent, unsupported,
   ready with version and build), what the build lacks (B33), the right (holder,
   lock, error), the member of each selector (`choices`), whether shoes runs and
-  has answered, the number of its configuration (`applied`), the interface, the DNS
+  has answered, whether it is on its way (`starting`), the number of its
+  configuration (`applied`), the interface, the DNS
   address for clients (`clientDns`, B52, always there), the tunnels without a
   link and the last error, the number of routes still to be written and why some
   cannot be (B61), what became of each rule list that sends its addresses
@@ -578,6 +579,14 @@ tunnel interfaces that already exist, and never passes through the module itself
   module as the holder `lock` is `null`: `holder` says who. FIRC starting or
   stopping is no event: the state is read anew by each `GET`. What could not be
   read is `right.error`.
+
+  `starting` is true from the moment an enable goes for the right until shoes has
+  answered or is known not to: the interface, the check and the process take their
+  time, and until there is one `running` is false as after a failure. `lastError`
+  of the attempt before is gone meanwhile. With the right held, neither
+  `running` nor `starting` means that shoes does not run, whether `lastError`
+  says why or not. A restart after a crash (B12) is `starting` too, and so is an
+  enable of a shoes that runs, until it is answered.
 
   `applied` is another number when a status that was read shows another run of
   shoes or another `generation` (`shoesReload`, shoes `src/control/reload.rs`)
