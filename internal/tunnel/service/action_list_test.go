@@ -210,7 +210,7 @@ func TestApplyDiffKernel_MTUDNSAddress_OneList(t *testing.T) {
 	upd.Interface.DNS = "9.9.9.9"
 
 	lists := f.ListCalls()
-	if err := s.applyDiffKernel(context.Background(), old, &upd); err != nil {
+	if err := s.applyDiffKernel(context.Background(), old, &upd, true); err != nil {
 		t.Fatal(err)
 	}
 	if op.confirms != 3 {

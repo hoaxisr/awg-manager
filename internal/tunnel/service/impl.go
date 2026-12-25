@@ -352,98 +352,122 @@ func (s *ServiceImpl) Update(ctx context.Context, oldStored, newStored *storage.
 		}
 	}
 
-	// Block address change in kernel mode once OpkgTun or the backend process
-	// exists — NDMS/kernel cannot rename the live interface. Before first
-	// start (not_created / no iface) only the .conf is updated.
-	if !s.isNativeWG(newStored) && newStored.Interface.Address != oldStored.Interface.Address {
-		stateInfo := s.state.GetState(ctx, tunnelID)
-		if stateInfo.BackendType == "kernel" && (stateInfo.OpkgTunExists || stateInfo.ProcessRunning) {
-			return fmt.Errorf("address change is not supported in kernel mode")
-		}
-	}
-
-	// Regenerate kernel .conf if any conf-affecting field changed.
-	confChanged := !awgInterfaceEqual(oldStored.Interface, newStored.Interface) ||
-		!awgPeerEqual(oldStored.Peer, newStored.Peer)
-	if confChanged && !s.isNativeWG(newStored) {
-		if err := config.WriteFile(newStored); err != nil {
-			return fmt.Errorf("write config: %w", err)
-		}
+	if !s.isNativeWG(newStored) || s.nwgOperator == nil {
+		// Под per-tunnel замком целиком, с чтением состояния: запуск, идущий
+		// сейчас, может ещё не показать устройства, и правка, решив «не
+		// запущен», осталась бы мимо ядра (F799). Останов — наоборот.
+		return s.withTunnelLock(ctx, tunnelID, "update", func() error {
+			return s.updateKernel(ctx, oldStored, newStored)
+		})
 	}
 
 	// Состояние — до любой записи в NDMS: отказ смены пути (F658) ничего не шлёт.
-	var stateInfo tunnel.StateInfo
-	if s.isNativeWG(newStored) && s.nwgOperator != nil {
-		stateInfo = s.nwgOperator.GetState(ctx, newStored)
-	} else {
-		stateInfo = s.state.GetState(ctx, tunnelID)
-	}
+	stateInfo := s.nwgOperator.GetState(ctx, newStored)
 	pathSwitch := nwg.UsesProxyPath(&oldStored.Interface) != nwg.UsesProxyPath(&newStored.Interface)
 	if refusePathSwitch(newStored, stateInfo, pathSwitch) {
 		return tunnel.ErrPathSwitchNotRunning
 	}
 
-	// Описание — последним: отказ правки (занятый адрес, ключ, пир) оставляет
-	// запись прежней, и переименованное раньше описание с ней разошлось бы.
-	rename := func() {
-		if oldStored.Name != newStored.Name {
-			s.syncDescription(ctx, "update", newStored, oldStored.Name, newStored.Name)
-		}
-	}
-
 	// Below this point we only act on the running interface. Skip if not.
-	if !ShouldSyncRuntime(newStored, stateInfo) {
+	if !ShouldSyncRuntime(stateInfo) {
 		// Ключ и пир NativeWG живут в конфигурации интерфейса NDMS, а Start
 		// их не шлёт (только адрес, DNS, ASC, endpoint) — правка на
 		// остановленном туннеле иначе осталась бы только в записи (F650).
-		if s.isNativeWG(newStored) && s.nwgOperator != nil {
-			if err := s.withTunnelLock(ctx, tunnelID, "update", func() error {
-				return s.syncKeyAndPeer(ctx, oldStored, newStored)
-			}); err != nil {
-				return err
-			}
+		if err := s.withTunnelLock(ctx, tunnelID, "update", func() error {
+			return s.syncKeyAndPeer(ctx, oldStored, newStored)
+		}); err != nil {
+			return err
 		}
-		rename()
+		s.renameRecord(ctx, oldStored, newStored)
 		s.logInfo("update", tunnelID, "Tunnel updated (not running, runtime sync skipped)")
 		return nil
 	}
 
-	if s.isNativeWG(newStored) && s.nwgOperator != nil {
-		// Под per-tunnel замком оркестратора целиком: правка живого туннеля
-		// шлёт в NDMS ключ, адрес, DNS, пира и параметры релея, а при смене
-		// пути ASC↔awg_proxy — ещё Stop и Start. Всё это переплетается с
-		// WAN-up по тому же туннелю, если идёт мимо замка.
-		if err := s.withTunnelLock(ctx, tunnelID, "update", func() error {
-			return s.applyDiffNWG(ctx, oldStored, newStored)
-		}); err != nil {
-			return err
-		}
-	} else {
-		if err := s.applyDiffKernel(ctx, oldStored, newStored); err != nil {
-			return err
-		}
+	// Под per-tunnel замком оркестратора целиком: правка живого туннеля
+	// шлёт в NDMS ключ, адрес, DNS, пира и параметры релея, а при смене
+	// пути ASC↔awg_proxy — ещё Stop и Start. Всё это переплетается с
+	// WAN-up по тому же туннелю, если идёт мимо замка.
+	if err := s.withTunnelLock(ctx, tunnelID, "update", func() error {
+		return s.applyDiffNWG(ctx, oldStored, newStored)
+	}); err != nil {
+		return err
 	}
 
-	rename()
+	s.renameRecord(ctx, oldStored, newStored)
 	s.logInfo("update", tunnelID, "Tunnel updated")
 	s.invalidateState(newStored.ID)
 	return nil
 }
 
-// ShouldSyncRuntime — пускать ли правку в живой интерфейс. Kernel-туннель
-// синхронизируется только запущенным. У NativeWG Starting и Broken — это
-// conf=running без рукопожатия: интерфейс NDMS поднят, и правка обязана
-// доехать целиком — частый случай как раз починка неверного ключа у туннеля,
-// который не может сделать рукопожатие (решение владельца 14.10, F658). Для
+// updateKernel — Update kernel-туннеля. Звать под per-tunnel замком.
+func (s *ServiceImpl) updateKernel(ctx context.Context, oldStored, newStored *storage.AWGTunnel) error {
+	tunnelID := newStored.ID
+	stateInfo := s.state.GetState(ctx, tunnelID)
+
+	// Block address change in kernel mode once OpkgTun or the backend process
+	// exists — NDMS/kernel cannot rename the live interface. Before first
+	// start (not_created / no iface) only the .conf is updated.
+	if !s.isNativeWG(newStored) && newStored.Interface.Address != oldStored.Interface.Address &&
+		stateInfo.BackendType == "kernel" && (stateInfo.OpkgTunExists || stateInfo.ProcessRunning) {
+		return fmt.Errorf("address change is not supported in kernel mode")
+	}
+
+	// Regenerate kernel .conf if any conf-affecting field changed.
+	confChanged := !s.isNativeWG(newStored) &&
+		(!awgInterfaceEqual(oldStored.Interface, newStored.Interface) ||
+			!awgPeerEqual(oldStored.Peer, newStored.Peer))
+	if confChanged {
+		if err := config.WriteFile(newStored); err != nil {
+			return fmt.Errorf("write config: %w", err)
+		}
+	}
+
+	// Below this point we only act on the running interface. Skip if not.
+	if !ShouldSyncRuntime(stateInfo) {
+		s.renameRecord(ctx, oldStored, newStored)
+		s.logInfo("update", tunnelID, "Tunnel updated (not running, runtime sync skipped)")
+		return nil
+	}
+
+	if err := s.applyDiffKernel(ctx, oldStored, newStored, stateInfo.State == tunnel.StateRunning); err != nil {
+		// Запись останется прежней — прежним остаётся и .conf: Reconcile
+		// применяет файл как есть и поднял бы отвергнутую правку.
+		if confChanged {
+			if wErr := config.WriteFile(oldStored); wErr != nil {
+				s.logWarn("update", tunnelID, "Failed to restore config file: "+wErr.Error())
+			}
+		}
+		return err
+	}
+
+	s.renameRecord(ctx, oldStored, newStored)
+	s.logInfo("update", tunnelID, "Tunnel updated")
+	s.invalidateState(tunnelID)
+	return nil
+}
+
+// renameRecord переименовывает описание в NDMS вслед за записью. Звать
+// последним: отказ правки (занятый адрес, ключ, пир) оставляет запись прежней,
+// и переименованное раньше описание с ней разошлось бы.
+func (s *ServiceImpl) renameRecord(ctx context.Context, oldStored, newStored *storage.AWGTunnel) {
+	if oldStored.Name != newStored.Name {
+		s.syncDescription(ctx, "update", newStored, oldStored.Name, newStored.Name)
+	}
+}
+
+// ShouldSyncRuntime — пускать ли правку в живой интерфейс. Starting и Broken —
+// интерфейс есть, а линка или рукопожатия нет, и правка обязана доехать целиком:
+// частый случай как раз починка туннеля, который не может подключиться (решения
+// владельца 14.10, F658, для NativeWG и 25.12, F799, для kernel). Для
 // обфусцированного это же нужно релею: без ASC он висит в Starting, с ASC и
 // при упавшем релее — Broken, и «Сохранить» с новым ключом обязано его
 // перезапустить (Q21). По тому же набору замена .conf перезапускает туннель.
-func ShouldSyncRuntime(stored *storage.AWGTunnel, stateInfo tunnel.StateInfo) bool {
-	if stateInfo.State == tunnel.StateRunning {
+func ShouldSyncRuntime(stateInfo tunnel.StateInfo) bool {
+	switch stateInfo.State {
+	case tunnel.StateRunning, tunnel.StateStarting, tunnel.StateBroken:
 		return true
 	}
-	return (stored.Backend == "nativewg" || stored.Obfuscator != nil) &&
-		(stateInfo.State == tunnel.StateStarting || stateInfo.State == tunnel.StateBroken)
+	return false
 }
 
 // refusePathSwitch — правку, меняющую путь ASC ↔ awg_proxy (это Stop+Start),
@@ -524,7 +548,11 @@ func (s *ServiceImpl) CaptureDescription(ctx context.Context, tunnelID, name str
 // dispatches still run regardless — one field's failure does not block
 // reconciliation of the others. Returns nil only if every dispatch
 // succeeded.
-func (s *ServiceImpl) applyDiffKernel(ctx context.Context, oldStored, newStored *storage.AWGTunnel) error {
+//
+// running=false — линка нет: туннель, бывает, приостановлен вместе с WAN, и
+// маршрута до endpoint поставить не через что. Это не отказ правки — маршрут по
+// записи ставит WAN-up (Resume, Reconcile) или следующий старт.
+func (s *ServiceImpl) applyDiffKernel(ctx context.Context, oldStored, newStored *storage.AWGTunnel, running bool) error {
 	ctx = query.WithActionList(ctx) // один список на SetMTU/SyncDNS/SyncAddress (F557)
 	tunnelID := newStored.ID
 	confPath := tunnel.NewNames(tunnelID).ConfPath
@@ -562,20 +590,11 @@ func (s *ServiceImpl) applyDiffKernel(ctx context.Context, oldStored, newStored 
 	}
 
 	if oldStored.Peer.Endpoint != newStored.Peer.Endpoint || oldStored.ISPInterface != newStored.ISPInterface {
-		_ = s.legacyOperator.CleanupEndpointRoute(ctx, tunnelID)
-		resolvedWAN, resolveErr := s.resolveWAN(ctx, newStored.ISPInterface)
-		if resolveErr != nil {
-			s.logWarn("update", tunnelID, "Failed to resolve WAN: "+resolveErr.Error())
-			errs = append(errs, fmt.Errorf("resolve WAN: %w", resolveErr))
-		} else if routeDev, routeISP, devErr := orchestrator.RouteDevice(s.store, newStored.ISPInterface, resolvedWAN); devErr != nil {
-			s.logWarn("update", tunnelID, "Failed to resolve WAN: "+devErr.Error())
-			errs = append(errs, fmt.Errorf("resolve WAN: %w", devErr))
-		} else if ip, err := s.legacyOperator.SetupEndpointRoute(ctx, tunnelID, newStored.Peer.Endpoint, routeDev, routeISP); err != nil {
-			s.logWarn("update", tunnelID, "Failed to setup endpoint route: "+err.Error())
-			errs = append(errs, fmt.Errorf("setup endpoint route: %w", err))
-		} else {
-			newStored.ResolvedEndpointIP = ip
-			newStored.ActiveWAN = resolvedWAN
+		if err := s.moveEndpointRoute(ctx, newStored); err != nil {
+			s.logWarn("update", tunnelID, "Failed to move endpoint route: "+err.Error())
+			if running {
+				errs = append(errs, err)
+			}
 		}
 	}
 
@@ -584,6 +603,26 @@ func (s *ServiceImpl) applyDiffKernel(ctx context.Context, oldStored, newStored 
 	}
 
 	return errors.Join(errs...)
+}
+
+// moveEndpointRoute снимает маршрут до прежнего endpoint и ставит до нового.
+func (s *ServiceImpl) moveEndpointRoute(ctx context.Context, newStored *storage.AWGTunnel) error {
+	_ = s.legacyOperator.CleanupEndpointRoute(ctx, newStored.ID)
+	resolvedWAN, err := s.resolveWAN(ctx, newStored.ISPInterface)
+	if err != nil {
+		return fmt.Errorf("resolve WAN: %w", err)
+	}
+	routeDev, routeISP, err := orchestrator.RouteDevice(s.store, newStored.ISPInterface, resolvedWAN)
+	if err != nil {
+		return fmt.Errorf("resolve WAN: %w", err)
+	}
+	ip, err := s.legacyOperator.SetupEndpointRoute(ctx, newStored.ID, newStored.Peer.Endpoint, routeDev, routeISP)
+	if err != nil {
+		return fmt.Errorf("setup endpoint route: %w", err)
+	}
+	newStored.ResolvedEndpointIP = ip
+	newStored.ActiveWAN = resolvedWAN
+	return nil
 }
 
 // applyDiffNWG applies field-level diffs to a running NativeWG tunnel.

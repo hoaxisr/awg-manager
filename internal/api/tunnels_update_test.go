@@ -1307,11 +1307,11 @@ func TestTunnelReplaceConf_FailedStartKeepsAutostart(t *testing.T) {
 	}
 }
 
-// NativeWG без рукопожатия (Starting, Broken) поднят в NDMS — замена .conf
-// перезапускает его через оркестратор, и отказ запуска доходит до ответа
-// (F1046). Зависший kernel-туннель правится на месте. Мутация: wasRunning
-// только по Running → нет ни Start, ни предупреждения.
-func TestTunnelReplaceConf_StalledNativeWGRestarts(t *testing.T) {
+// Туннель без связи (Starting, Broken) замена .conf перезапускает через
+// оркестратор, и отказ запуска доходит до ответа (F1046); kernel — тоже (F799).
+// Остановленный остаётся остановленным. Мутация: wasRunning только по Running →
+// нет ни Start, ни предупреждения.
+func TestTunnelReplaceConf_StalledRestarts(t *testing.T) {
 	for _, tc := range []struct {
 		backend string
 		state   tunnel.State
@@ -1319,7 +1319,8 @@ func TestTunnelReplaceConf_StalledNativeWGRestarts(t *testing.T) {
 	}{
 		{"nativewg", tunnel.StateStarting, 1},
 		{"nativewg", tunnel.StateBroken, 1},
-		{"kernel", tunnel.StateStarting, 0},
+		{"kernel", tunnel.StateStarting, 1},
+		{"kernel", tunnel.StateStopped, 0},
 	} {
 		stub := &stubTunnelSvc{
 			stateFn: func(string) tunnel.StateInfo { return tunnel.StateInfo{State: tc.state} },

@@ -913,7 +913,7 @@ func (l *Local) ReplaceTunnelConfig(ctx context.Context, id, cfg, newName string
 			return nil, err
 		}
 	}
-	wasRunning := st != nil && service.ShouldSyncRuntime(st, l.c.Tunnels.GetState(ctx, id))
+	wasRunning := st != nil && service.ShouldSyncRuntime(l.c.Tunnels.GetState(ctx, id))
 	// Не запустился — автозапуск, снятый Stop, возвращается, как в HTTP-ручке.
 	keepEnabled := func() {
 		if !st.Enabled {

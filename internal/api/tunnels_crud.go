@@ -910,9 +910,9 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 	// закрытая вкладка оставила бы туннель выключенным и после ребута (F520).
 	restartCtx := context.WithoutCancel(r.Context())
 
-	// Check if running — need to stop before replacing config. NativeWG без
-	// рукопожатия (Starting, Broken) — тоже: замена .conf его и чинит (#702).
-	wasRunning := service.ShouldSyncRuntime(stored, h.svc.GetState(r.Context(), id))
+	// Check if running — need to stop before replacing config. Туннель без
+	// связи (Starting, Broken) — тоже: замена .conf его и чинит (#702).
+	wasRunning := service.ShouldSyncRuntime(h.svc.GetState(r.Context(), id))
 
 	// Не запустился (адрес занят, F1046) — автозапуск, снятый Stop ниже,
 	// возвращается: пользователь туннель не выключал.
