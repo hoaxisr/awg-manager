@@ -4,7 +4,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { Toggle, Button, Dropdown, type DropdownOption } from '$lib/components/ui';
 	import { outboundOptionLabel } from '$lib/utils/deviceProxyOutboundLabel';
-	import type { DeviceProxyConfig, DeviceProxyOutbound } from '$lib/types';
+	import { GENERAL_RULES_OUTBOUND, type DeviceProxyConfig, type DeviceProxyOutbound } from '$lib/types';
 
 	interface Props {
 		config: DeviceProxyConfig;
@@ -113,6 +113,7 @@
 	// Подписи опций — общий outboundOptionLabel: тот же формат видят бейджи
 	// карточки Inbounds (DeviceProxyCompact), расхождение тег/имя исключено.
 	let outboundOpts = $derived<DropdownOption[]>([
+		{ value: GENERAL_RULES_OUTBOUND, label: m.device_proxy_default_out_rules() },
 		...grouped.direct.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob) })),
 		...grouped.sb.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob), group: m.device_proxy_group_singbox() })),
 		...grouped.sub.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob), group: m.device_proxy_group_subscriptions() })),

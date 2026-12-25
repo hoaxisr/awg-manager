@@ -95,6 +95,9 @@ type fakeSingboxOperator struct {
 	lastSelector        string
 	lastMember          string
 	runtimeActive       string                 // what GetSelectorActive returns
+	runtimeActiveErr    error                  // error returned by GetSelectorActive (nil = running check only)
+	selectorGetCalls    int                    // number of GetSelectorActive invocations
+	selectorSetCalls    int                    // number of SetSelectorDefault invocations
 	lastInstanceSpecs   []ExternalInstanceSpec // last ApplyDeviceProxyInstances call payload
 	applyInstancesCalls int                    // number of ApplyDeviceProxyInstances invocations
 	applyInstancesErr   error                  // error to return from ApplyDeviceProxyInstances (nil = succeed)
@@ -124,12 +127,17 @@ func (f *fakeSingboxOperator) TunnelOutbounds() []TunnelOutboundInfo {
 }
 func (f *fakeSingboxOperator) IsRunning() bool { return f.running }
 func (f *fakeSingboxOperator) SetSelectorDefault(_ context.Context, selector, member string) error {
+	f.selectorSetCalls++
 	f.lastSelector, f.lastMember = selector, member
 	return nil
 }
 func (f *fakeSingboxOperator) GetSelectorActive(_ context.Context, _ string) (string, error) {
+	f.selectorGetCalls++
 	if !f.running {
 		return "", fmt.Errorf("not running")
+	}
+	if f.runtimeActiveErr != nil {
+		return "", f.runtimeActiveErr
 	}
 	return f.runtimeActive, nil
 }

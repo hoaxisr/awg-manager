@@ -2,6 +2,12 @@
 // #region Device Proxy
 // ─────────────────────────────────────────────
 
+/**
+ * Значение selectedOutbound: у инбаунда нет собственного селектора, трафик
+ * идёт по общим правилам маршрутизации sing-box (20-router.json + route.final).
+ */
+export const GENERAL_RULES_OUTBOUND = '__rules__';
+
 export interface DeviceProxyAuth {
 	enabled: boolean;
 	username: string;

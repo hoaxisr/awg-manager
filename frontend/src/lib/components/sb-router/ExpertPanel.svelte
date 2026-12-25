@@ -32,17 +32,18 @@
     DNSGlobalsEditModal,
   } from '$lib/components/routing/singboxRouter';
   import type { OutboundGroup } from '$lib/components/routing/singboxRouter/outboundOptions';
-  import type {
-    CatalogPreset,
-    SingboxRouterRule,
-    SingboxRouterRuleSet,
-    SingboxRouterOutbound,
-    SingboxRouterDNSChainPreset,
-    SingboxRouterDNSServer,
-    SingboxRouterDNSRule,
-    SingboxRouterDNSStrategy,
-    DeviceProxyInstance,
-    SingboxInboundEntry,
+  import {
+    GENERAL_RULES_OUTBOUND,
+    type CatalogPreset,
+    type SingboxRouterRule,
+    type SingboxRouterRuleSet,
+    type SingboxRouterOutbound,
+    type SingboxRouterDNSChainPreset,
+    type SingboxRouterDNSServer,
+    type SingboxRouterDNSRule,
+    type SingboxRouterDNSStrategy,
+    type DeviceProxyInstance,
+    type SingboxInboundEntry,
   } from '$lib/types';
   import { newDeviceProxyInstance } from '$lib/utils/deviceProxyInstance';
   import { inboundsPanelTotal } from '$lib/utils/singboxInbounds';
@@ -186,7 +187,7 @@
     ruleSets: $storeRuleSets,
     deviceProxyOutbounds: deviceProxyInstances
       .map((in_) => in_.selectedOutbound)
-      .filter((tag): tag is string => !!tag),
+      .filter((tag): tag is string => !!tag && tag !== GENERAL_RULES_OUTBOUND),
   });
 
   const dnsServerUsageContext = $derived({

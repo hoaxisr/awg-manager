@@ -5130,6 +5130,7 @@ const server = http.createServer(async (req, res) => {
 					return;
 				}
 				const idx = mockProxyInstances.findIndex((i) => i.id === id);
+				const selectedOutbound = String(body.selectedOutbound || 'direct');
 				const next = {
 					id,
 					name: String(body.name || id),
@@ -5138,7 +5139,7 @@ const server = http.createServer(async (req, res) => {
 					listenInterface: String(body.listenInterface || ''),
 					port: Number(body.port ?? 1099),
 					auth: body.auth ?? { enabled: false, username: '', password: '' },
-					selectedOutbound: String(body.selectedOutbound || 'direct'),
+					selectedOutbound,
 				};
 				if (idx === -1) {
 					mockProxyInstances.push(next);
@@ -5148,8 +5149,8 @@ const server = http.createServer(async (req, res) => {
 				if (!mockProxyRuntimeByID[id]) {
 					mockProxyRuntimeByID[id] = {
 						alive: !!next.enabled,
-						activeTag: next.selectedOutbound,
-						defaultTag: next.selectedOutbound,
+						activeTag: selectedOutbound === '__rules__' ? '' : selectedOutbound,
+						defaultTag: selectedOutbound,
 					};
 				}
 				send(res, 200, { success: true, data: next });

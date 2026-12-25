@@ -1,14 +1,15 @@
 import { browser } from '$app/environment';
-import type {
-	AccessPolicy,
-	DeviceProxyConfig,
-	DeviceProxyRuntime,
-	DnsCheckStartResponse,
-	PolicyDevice,
-	Settings,
-	SingboxStatus,
-	Subscription,
-	SystemInfo,
+import {
+	GENERAL_RULES_OUTBOUND,
+	type AccessPolicy,
+	type DeviceProxyConfig,
+	type DeviceProxyRuntime,
+	type DnsCheckStartResponse,
+	type PolicyDevice,
+	type Settings,
+	type SingboxStatus,
+	type Subscription,
+	type SystemInfo,
 } from '$lib/types';
 import type { UsageLevel } from '$lib/types/usageLevel';
 import { usageLevelLabel } from '$lib/types/usageLevel';
@@ -428,7 +429,10 @@ export function buildAwgmServicesSnapshot(input: {
 	if (input.deviceProxy) {
 		const cfg = input.deviceProxy;
 		const rt = input.deviceProxyRuntime;
-		const outbound = cfg.selectedOutbound || '—';
+		const outbound =
+			cfg.selectedOutbound === GENERAL_RULES_OUTBOUND
+				? m.device_proxy_default_out_rules()
+				: cfg.selectedOutbound || '—';
 		deviceProxy = cfg.enabled
 			? rt?.activeTag
 				? m.about_device_value_proxy_on_active({ port: cfg.port, outbound, active: rt.activeTag })

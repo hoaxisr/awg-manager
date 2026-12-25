@@ -16,10 +16,7 @@
     outboundName,
     outboundNowTag,
   } from '$lib/utils/deviceProxyOutboundLabel';
-  import type {
-    DeviceProxyRuntime,
-    DeviceProxyInstance,
-  } from '$lib/types';
+  import { GENERAL_RULES_OUTBOUND, type DeviceProxyRuntime, type DeviceProxyInstance } from '$lib/types';
 
   interface ListenChoices {
     lanIP: string;
@@ -126,7 +123,7 @@
   }
 
   function outboundVariantFor(tag: string): 'accent' | 'muted' {
-    return tag === 'direct' || tag === '—' ? 'muted' : 'accent';
+    return tag === 'direct' || tag === GENERAL_RULES_OUTBOUND || tag === '—' ? 'muted' : 'accent';
   }
 </script>
 
