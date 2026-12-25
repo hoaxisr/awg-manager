@@ -550,6 +550,9 @@ pub struct ScanStatus {
     pub total: u32,
     pub done: u32,
     pub hits: Vec<Hit>,
+    /// Находок нет, но ответил сервер пропускаемой площадки: лучший из них.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_hit: Option<Hit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awg: Option<AwgParams>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -613,10 +616,11 @@ pub struct ScanBuildContext<'a> {
 }
 
 /// Проверяет `ScanRequest`, параметры маскировки (B26) и собирает `ScanParams` (B20–B22).
+/// `awg` — маскировка прогона; `req.override_awg` учитывает тот, кто её выбирал.
 pub fn build_scan_params_for_route(
     req: &ScanRequest,
     account: &WarpAccount,
-    base_awg: &AwgParams,
+    awg: &AwgParams,
     ctx: &ScanBuildContext<'_>,
 ) -> Result<ScanParams, FreeVpnError> {
     let ifname = validate_scan_common_inputs(&req.endpoints, req.timeout_ms, ctx.ifname)?;
@@ -646,10 +650,7 @@ pub fn build_scan_params_for_route(
         req.timeout_ms
     };
 
-    let mut awg = match &req.override_awg {
-        Some(ovr) => validate_awg_params(ovr.clone())?,
-        None => validate_awg_params(base_awg.clone())?,
-    };
+    let mut awg = validate_awg_params(awg.clone())?;
     let engine_awg = if filters.protocol == Protocol::Awg {
         if outer_is_warp {
             awg = fit_signature_runtime(awg, NESTED_SIGNATURE_MAX)?;
@@ -1093,6 +1094,17 @@ impl ScanCoordinator {
             self.status.error = bound_scan_error(&msg);
             self.status.stage = ScanStage::Failed;
         } else if !self.status.error.is_empty() {
+            self.status.stage = ScanStage::Failed;
+        } else if self.status.hits.is_empty()
+            && let Some(fallback) = self.masks.winner().fallback.clone()
+        {
+            let err = FreeVpnError::NoWorkingAttempt(
+                "отвечают только серверы пропускаемых площадок".to_owned(),
+            );
+            self.status.error_code = err.code().to_owned();
+            self.status.error = err.to_string();
+            self.status.fallback_hit = Some(fallback);
+            self.status.awg = self.masks.winner().awg.clone();
             self.status.stage = ScanStage::Failed;
         } else {
             self.status.stage = ScanStage::Done;

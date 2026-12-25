@@ -44,9 +44,9 @@ use crate::scanner::{
     resolve_scan_route, scanner_binary_path, validate_scan_common_inputs,
 };
 use crate::warp::{
-    AwgParams, Filters, MAX_SCAN_SIGNATURE_RAW_BYTES, Protocol, TunnelRef, WarpAccount,
-    bare_ip_host, key_owners_in_list, normalize_filters, pick_non_colliding_ipv4,
-    resolve_awg_for_conf, signature_hex_runtime, validate_awg_params,
+    AwgParams, Filters, MAX_SCAN_SIGNATURE_RAW_BYTES, NESTED_SIGNATURE_MAX, Protocol, TunnelRef,
+    WarpAccount, bare_ip_host, fit_signature_runtime, key_owners_in_list, normalize_filters,
+    pick_non_colliding_ipv4, resolve_awg_for_conf, signature_hex_runtime, validate_awg_params,
 };
 use crate::warp_http;
 
@@ -1406,19 +1406,23 @@ impl ScannerRuntime {
             0
         };
         let build_res = (|| {
-            let awg = resolve_awg_for_conf(
+            let mut awg = resolve_awg_for_conf(
                 &prep.fresh_data.config.awg,
                 req.override_awg.as_ref(),
                 filters.protocol,
             )?;
+            if nested {
+                // Длинную сигнатуру движок получит укороченной — такой её и показываем.
+                awg = fit_signature_runtime(awg, NESTED_SIGNATURE_MAX)?;
+            }
             let build_ctx = ScanBuildContext {
                 ifname: &prep.resolved_route.ifname,
                 outer_warp: outer_warp.as_ref(),
                 exclude_endpoints: &[],
                 used_ipv4: prep.snapshot.used_ipv4(),
                 salt,
-                // По отброшенным видно, работает ли маскировка.
-                emit_rejects: budget_ms > 0,
+                // По отброшенным видно, работает ли маскировка и почему нет находок.
+                emit_rejects: true,
             };
             let params =
                 build_scan_params_for_route(&req, &prep.scan_account, &awg, &build_ctx)?;
