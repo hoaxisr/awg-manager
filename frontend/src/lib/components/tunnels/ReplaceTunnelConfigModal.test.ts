@@ -94,7 +94,7 @@ describe('ReplaceTunnelConfigModal', () => {
 	it.each([{ startError: 'адрес занят' }, { startError: undefined }])(
 		'замена отклонена, прежний туннель: $startError',
 		async ({ startError }) => {
-			replaceConfig.mockRejectedValue(Object.assign(new Error('строка 3'), { body: { data: startError && { startError } } }));
+			replaceConfig.mockRejectedValue(Object.assign(new Error('строка 3'), { body: { data: startError && { startError, warnings: ['автозапуск не восстановлен'] } } }));
 			const warning = vi.spyOn(notifications, 'warning');
 			const error = vi.spyOn(notifications, 'error');
 			render(ReplaceTunnelConfigModal, { props: { ...PROPS, tunnelState: 'running' } });
@@ -105,7 +105,7 @@ describe('ReplaceTunnelConfigModal', () => {
 
 			await waitFor(() => expect(error).toHaveBeenCalledWith('строка 3'));
 			expect(warning.mock.calls.map((c) => c[0])).toEqual(
-				startError ? [m.tunnel_edit_replace_failed_not_started({ reason: startError })] : []
+				startError ? [m.tunnel_edit_replace_failed_not_started({ reason: startError }), 'автозапуск не восстановлен'] : []
 			);
 		}
 	);

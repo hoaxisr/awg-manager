@@ -952,6 +952,7 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 	// Не запустился (адрес занят, F1046) — автозапуск, снятый Stop, возвращается:
 	// пользователь туннель не выключал.
 	startError := ""
+	var warnings []string
 	bringUp := func(after string, up func(context.Context, string) error) {
 		ctx, cancel := BringUpContext(r.Context())
 		defer cancel()
@@ -966,6 +967,7 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := h.svc.SetEnabled(context.WithoutCancel(r.Context()), id, true); err != nil {
 			h.log.Warn("replace", stored.Name, "Restore autostart failed: "+err.Error())
+			warnings = append(warnings, "Автозапуск туннеля не восстановлен, после перезагрузки роутера он сам не поднимется: "+err.Error())
 		}
 	}
 	// Отказ после нашего Stop: не поднялся прежний туннель — причина едет
@@ -976,7 +978,11 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.publishTunnelList(context.WithoutCancel(r.Context()))
-		response.ErrorWithData(w, status, message, code, map[string]any{"startError": startError})
+		data := map[string]any{"startError": startError}
+		if len(warnings) > 0 {
+			data["warnings"] = warnings
+		}
+		response.ErrorWithData(w, status, message, code, data)
 	}
 
 	// Check if running — need to stop before replacing config. Туннель без
@@ -1042,7 +1048,8 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 		response.InternalError(w, err.Error())
 		return
 	}
-	if warnings := h.svc.CheckAddressConflicts(r.Context(), id); len(warnings) > 0 {
+	warnings = append(warnings, h.svc.CheckAddressConflicts(r.Context(), id)...)
+	if len(warnings) > 0 {
 		resp["warnings"] = warnings
 	}
 	if startError != "" {

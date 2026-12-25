@@ -85,10 +85,11 @@
             onreplaced?.();
         } catch (e) {
             notifications.error(e instanceof Error ? e.message : m.tunnel_edit_replace_failed());
-            const data = (e as { body?: { data?: Pick<AWGTunnel, 'startError'> } } | undefined)?.body?.data;
+            const data = (e as { body?: { data?: Pick<AWGTunnel, 'startError' | 'warnings'> } } | undefined)?.body?.data;
             if (data?.startError) {
                 notifications.warning(m.tunnel_edit_replace_failed_not_started({ reason: data.startError }));
             }
+            data?.warnings?.forEach((w) => notifications.warning(w));
         } finally {
             loading = false;
         }

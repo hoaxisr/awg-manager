@@ -924,8 +924,9 @@ func (l *Local) ReplaceTunnelConfig(ctx context.Context, id, cfg, newName string
 		}
 		l.tunnelLog.Warn("replace-config", id, "Bring-up after "+after+" failed (MCP): "+err.Error())
 		if st.Enabled {
-			if err := l.c.Tunnels.SetEnabled(context.WithoutCancel(ctx), id, true); err != nil {
-				l.tunnelLog.Warn("replace-config", id, "Restore autostart failed (MCP): "+err.Error())
+			if aErr := l.c.Tunnels.SetEnabled(context.WithoutCancel(ctx), id, true); aErr != nil {
+				l.tunnelLog.Warn("replace-config", id, "Restore autostart failed (MCP): "+aErr.Error())
+				err = fmt.Errorf("%w; autostart could not be restored either, so the tunnel will stay down after a router reboot: %v", err, aErr)
 			}
 		}
 		return err

@@ -868,6 +868,7 @@ type lifecycleTunnels struct {
 	startErr    error
 	restartErr  error
 	replaceErr  error
+	enableErr   error
 	conflicts   []string
 	imported    *service.TunnelWithStatus
 	importedCfg string
@@ -875,6 +876,12 @@ type lifecycleTunnels struct {
 
 func (f *lifecycleTunnels) GetState(_ context.Context, _ string) tunnel.StateInfo {
 	return tunnel.StateInfo{State: f.state}
+}
+func (f *lifecycleTunnels) SetEnabled(ctx context.Context, id string, v bool) error {
+	if f.enableErr != nil {
+		return f.enableErr
+	}
+	return f.fakeTunnels.SetEnabled(ctx, id, v)
 }
 func (f *lifecycleTunnels) Stop(context.Context, string) error {
 	f.calls = append(f.calls, "stop")
@@ -1058,6 +1065,21 @@ func TestLocal_ReplaceTunnelConfigStopsAndStarts(t *testing.T) {
 				if !errors.Is(err, tunnel.ErrParseConf) || strings.Contains(err.Error(), "address in use") != (up != nil) {
 					t.Errorf("%s, up=%v: err = %v", name, up, err)
 				}
+			}
+		}
+	})
+
+	t.Run("lost autostart is told both ways", func(t *testing.T) {
+		for _, replaceErr := range []error{nil, tunnel.ErrParseConf} {
+			l, ft, store := newLifecycle(t, tunnel.StateRunning)
+			if err := store.Update("tn-1", func(st *storage.AWGTunnel) error { st.Enabled = true; return nil }); err != nil && !errors.Is(err, storage.ErrNoChange) {
+				t.Fatal(err)
+			}
+			ft.replaceErr, ft.startErr, ft.enableErr = replaceErr, fmt.Errorf("address in use"), fmt.Errorf("disk full")
+			warnings, err := l.ReplaceTunnelConfig(ctx, "tn-1", "cfg", "")
+			told := strings.Join(warnings, "\n") + fmt.Sprint(err)
+			if (err == nil) != (replaceErr == nil) || !strings.Contains(told, "address in use") || !strings.Contains(told, "disk full") {
+				t.Errorf("replace %v: warnings = %q, err = %v", replaceErr, warnings, err)
 			}
 		}
 	})

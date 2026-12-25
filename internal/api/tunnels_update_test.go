@@ -1359,6 +1359,40 @@ func TestTunnelReplaceConf_RefusalTellsTunnelIsDown(t *testing.T) {
 	}
 }
 
+// Автозапуск, снятый нашим Stop, вернуть не удалось — это в предупреждениях и
+// после замены, и при отказе в ней.
+func TestTunnelReplaceConf_LostAutostartIsWarned(t *testing.T) {
+	for name, replaceErr := range map[string]error{"заменена": nil, "отклонена": tunnel.ErrParseConf} {
+		for _, enableErr := range []error{errors.New("диск полон"), nil} {
+			h, store := newTunnelsUpdateHarness(t, &stubTunnelSvc{
+				stateFn: func(string) tunnel.StateInfo { return tunnel.StateInfo{State: tunnel.StateRunning} },
+				getFn: func(_ context.Context, id string) (*service.TunnelWithStatus, error) {
+					return &service.TunnelWithStatus{ID: id}, nil
+				},
+				replaceErr: replaceErr, startErr: errors.New("адрес занят"), setEnabledErr: enableErr,
+			})
+			if err := store.Create(&storage.AWGTunnel{ID: "awg11", Name: "NL", Enabled: true}); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			rec := httptest.NewRecorder()
+			h.ReplaceConf(rec, httptest.NewRequest(http.MethodPost, "/tunnels/replace?id=awg11", strings.NewReader(`{"content":"[Interface]\n"}`)))
+			var resp struct {
+				Data struct {
+					StartError string
+					Warnings   []string
+				}
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Join(resp.Data.Warnings, "\n")
+			if resp.Data.StartError != "адрес занят" || (enableErr != nil) != strings.Contains(got, "диск полон") || (enableErr == nil && got != "") {
+				t.Errorf("%s, автозапуск %v: %s", name, enableErr, rec.Body)
+			}
+		}
+	}
+}
+
 // Туннель без связи (Starting, Broken) замена .conf перезапускает через
 // оркестратор, и отказ запуска доходит до ответа (F1046); kernel — тоже (F799).
 // Остановленный остаётся остановленным. Мутация: wasRunning только по Running →
