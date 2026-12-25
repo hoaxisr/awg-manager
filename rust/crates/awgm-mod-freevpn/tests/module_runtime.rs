@@ -8864,6 +8864,29 @@ fn moves_to_skipped_city(h: &H) {
     check_event(h, SWAP_ID, CheckEvent::Failed);
 }
 
+// B69: куда сервер переехал, говорит проверка на момент повода — и только при этом поводе. Первая находка
+// молчит: запись одна, город в ней тот же. Мутация: не писать / писать при любой причине → красный.
+#[tokio::test]
+async fn moved_swap_names_the_new_city() {
+    for (cause, moved_to) in [("skipped_place", Some("DME")), ("not_warp", None)] {
+        let h = auto_module(&format!("fv-auto-city-{cause}"), |ep| ep == THREE[1]).await;
+        install_scout_lines(&h, &[0, 1].map(|n| scout_hit(THREE[n], 20, "FRA", "DE")));
+        let m = h.started().await;
+        let mut events = h.hits("POST", "/events");
+        core_set(&h, SWAP_ID, |t| {
+            set_check(t, "down", Some(cause));
+            t["check"]["last"]["colo"] = json!("DME");
+        });
+        check_event(&h, SWAP_ID, CheckEvent::Failed);
+        assert_swapped(&auto_end(&h, &mut events).await);
+        let row = auto_row(&h, SWAP_ID).await;
+        let swap = &row["swaps"][0];
+        assert_eq!((&swap["newEndpoint"], &swap["cause"]), (&json!(THREE[1]), &json!(cause)));
+        assert_eq!(swap.get("movedTo"), moved_to.map(|c| json!(c)).as_ref(), "{swap}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
 /// Модуль, чей сервер `OLD` поставлен в Хельсинки; маскировку подбор меняет.
 async fn moved_module(name: &str) -> (H, PathBuf) {
     let h = auto_module(name, |ep| ep == OLD).await;

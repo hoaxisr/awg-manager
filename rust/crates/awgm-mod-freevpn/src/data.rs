@@ -103,6 +103,9 @@ pub struct SwapRecord {
     /// Почему сервер сменила автоподмена.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<CheckCause>,
+    /// Код города, где проверка застала «переехавший» сервер; при других причинах пусто.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
     pub old_endpoint: String,
     pub new_endpoint: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -577,6 +580,7 @@ mod tests {
             at: u64::from(n),
             auto: false,
             cause: None,
+            moved_to: None,
             old_endpoint: String::new(),
             new_endpoint: format!("s{n}"),
             old_colo: String::new(),

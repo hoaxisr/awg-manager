@@ -1127,10 +1127,11 @@ async fn run_get_warp_pipeline(
                     (_, None) => SwapStep::First,
                     (_, Some(_)) => SwapStep::Next,
                 },
-                auto: args
-                    .auto
-                    .as_ref()
-                    .map(|task| AutoPut { cause: task.run.cause, mask: task.mask.clone() }),
+                auto: args.auto.as_ref().map(|task| AutoPut {
+                    cause: task.run.cause,
+                    moved_to: task.run.moved_to.clone(),
+                    mask: task.mask.clone(),
+                }),
             };
             write_tunnel_stage(
                 &runtime,

@@ -1541,6 +1541,7 @@ pub(crate) enum SwapBy {
 /// Операцию начала автоподмена.
 pub(crate) struct AutoPut {
     pub cause: Option<CheckCause>,
+    pub moved_to: Option<String>,
     /// Отпечаток маскировки, с которой операция туннель застала или которую поставила сама. Другую
     /// поставил человек.
     pub mask: String,
@@ -1647,7 +1648,8 @@ pub(crate) async fn warp_swap_unified(
         let record = (swapped && !created).then(|| SwapRecord {
             at: now,
             auto: auto.is_some(),
-            cause: auto.and_then(|a| a.cause),
+            cause: auto.as_ref().and_then(|a| a.cause),
+            moved_to: auto.and_then(|a| a.moved_to),
             old_endpoint: raw_t.peer.endpoint.clone(),
             new_endpoint: prepared.target_endpoint.clone(),
             old_colo: old_colo.unwrap_or_default(),
@@ -2291,7 +2293,8 @@ mod tests {
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         st.scanner = ScannerRuntime::new(dir.join("."));
         let start = || {
-            let run = AutoRun { search: Search::Fast, tried: Vec::new(), cause: None };
+            let run =
+                AutoRun { search: Search::Fast, tried: Vec::new(), cause: None, moved_to: None };
             st.scanner.start_auto_swap(st.clone(), "t-swpaaa", run, 1)
         };
         let turn = st.scanner.yield_auto().await;

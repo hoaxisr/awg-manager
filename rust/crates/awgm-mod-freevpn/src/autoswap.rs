@@ -360,6 +360,8 @@ pub(crate) struct AutoRun {
     pub search: Search,
     pub tried: Vec<String>,
     pub cause: Option<CheckCause>,
+    /// Город, куда сервер переехал, — при `SkippedPlace`.
+    pub moved_to: Option<String>,
 }
 
 /// Итог операции автоподмены.
@@ -524,8 +526,12 @@ async fn swap(
     tried: Vec<String>,
     now: &Tunnel,
 ) {
-    let cause = now.check.last.as_ref().and_then(|l| l.cause);
-    let run = AutoRun { search, tried, cause };
+    let last = now.check.last.as_ref();
+    let cause = last.and_then(|l| l.cause);
+    let moved_to = last
+        .filter(|l| l.cause == Some(CheckCause::SkippedPlace) && !l.colo.is_empty())
+        .map(|l| l.colo.clone());
+    let run = AutoRun { search, tried, cause, moved_to };
     let end = match st.scanner.start_auto_swap(st.clone(), id, run, unix_now()).await {
         Ok(done) => watch_over(st, rx, id, done).await,
         Err(e) => {
