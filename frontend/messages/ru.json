@@ -7656,6 +7656,227 @@
 	"m_freevpn_warn_unverified": "Ключ WARP+ отправлен, но Cloudflare ещё не подтвердил тариф.",
 	"m_freevpn_warn_free_tier": "Ключ WARP+ принят, но Cloudflare оставил бесплатный тариф.",
 	"m_freevpn_warn_no_key": "Подключение работает без WARP+: у аккаунта нет сохранённого ключа.",
+	"m_freevpn_status_paused": "Ждёт интернета",
+	"m_freevpn_paused": "Проверка на паузе: у роутера нет интернета или не работает подключение, через которое идёт WARP. Продолжится сама.",
+	"m_freevpn_status_checking": "Проверяем",
+	"m_freevpn_status_swapping": "Меняем сервер",
+	"m_freevpn_status_no_link": "Нет связи",
+	"m_freevpn_status_moved": "Сервер переехал",
+	"m_freevpn_status_bypass": "WARP не работает",
+	"m_freevpn_col_checks": "Проверки",
+	"m_freevpn_checks": "Последние проверки",
+	"m_freevpn_checks_successful": "удачных",
+	"m_freevpn_checks_average": "в среднем",
+	"m_freevpn_checks_summary": "Удачных проверок: {percent}.",
+	"m_freevpn_checks_summary_delay": "Задержка от {min} до {max} мс, в среднем {avg} мс.",
+	"m_freevpn_checks_summary_slow": "Медленных: {count}.",
+	"m_freevpn_checks_summary_cities": "Города: {cities}.",
+	"m_freevpn_check_ok": "отвечает",
+	"m_freevpn_check_slow": "медленно",
+	"m_freevpn_check_fail": "не прошла",
+	"m_freevpn_check_changed": "сменили сервер",
+	"m_freevpn_check_silent": "нет ответа",
+	"m_freevpn_check_skipped": "пропускаемый город",
+	"m_freevpn_check_bypass": "WARP не работает",
+	"m_freevpn_ms": "{ms} мс",
+	"m_freevpn_latency": "Задержка",
+	"m_freevpn_server_for": "работает {time}",
+	"m_freevpn_less_minute": "меньше минуты",
+	"m_freevpn_minutes": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} минуту",
+				"countPlural=few": "{count} минуты",
+				"countPlural=many": "{count} минут",
+				"countPlural=*": "{count} минуты"
+			}
+		}
+	],
+	"m_freevpn_hours": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} час",
+				"countPlural=few": "{count} часа",
+				"countPlural=many": "{count} часов",
+				"countPlural=*": "{count} часа"
+			}
+		}
+	],
+	"m_freevpn_days": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} день",
+				"countPlural=few": "{count} дня",
+				"countPlural=many": "{count} дней",
+				"countPlural=*": "{count} дня"
+			}
+		}
+	],
+	"m_freevpn_every_seconds": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "каждую {count} секунду",
+				"countPlural=few": "каждые {count} секунды",
+				"countPlural=many": "каждые {count} секунд",
+				"countPlural=*": "каждые {count} секунды"
+			}
+		}
+	],
+	"m_freevpn_every_minute": "каждую минуту",
+	"m_freevpn_every_minutes": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "каждую {count} минуту",
+				"countPlural=few": "каждые {count} минуты",
+				"countPlural=many": "каждые {count} минут",
+				"countPlural=*": "каждые {count} минуты"
+			}
+		}
+	],
+	"m_freevpn_after_fails": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} неудачи подряд",
+				"countPlural=few": "{count} неудач подряд",
+				"countPlural=many": "{count} неудач подряд",
+				"countPlural=*": "{count} неудач подряд"
+			}
+		}
+	],
+	"m_freevpn_down_times": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Сервер не ответил {count} раз подряд.",
+				"countPlural=few": "Сервер не ответил {count} раза подряд.",
+				"countPlural=many": "Сервер не ответил {count} раз подряд.",
+				"countPlural=*": "Сервер не ответил {count} раза подряд."
+			}
+		}
+	],
+	"m_freevpn_down_silent": "Сервер не отвечает {time}",
+	"m_freevpn_down_moved": "Сервер переехал в другой город ({city})",
+	"m_freevpn_down_bypass": "Сервер отвечает, но WARP на нём не работает",
+	"m_freevpn_down_none_found": ", другой не нашёлся",
+	"m_freevpn_down_searching": "Ищем другой.",
+	"m_freevpn_down_searching_only": "Ищем другой сервер.",
+	"m_freevpn_down_stopping": "Останавливаем поиск.",
+	"m_freevpn_down_search_hint": "Подключение и маршруты останутся прежними. Обычно это занимает до двух минут.",
+	"m_freevpn_down_placed": "Нашли другой сервер, проверяем его.",
+	"m_freevpn_down_provider": "Похоже, провайдер сейчас не пропускает WARP.",
+	"m_freevpn_down_moved_text": "Связь есть, но этот город вы пропускаете.",
+	"m_freevpn_down_search_failed": "Последний поиск не удался. {reason}",
+	"m_freevpn_down_no_key": "Новый поиск прервал бы связь. Ждём, пока освободится аккаунт WARP, или смените сервер вручную.",
+	"m_freevpn_down_queued": "Сейчас ищем сервер другому подключению, потом — этому.",
+	"m_freevpn_down_manual": "Автоматическая смена сервера выключена.",
+	"m_freevpn_down_recheck": "Нынешний сервер проверяем {every}.",
+	"m_freevpn_down_recheck_next": "Нынешний сервер проверяем {every}, новый поиск — примерно через {time}.",
+	"m_freevpn_search_now": "Искать сейчас",
+	"m_freevpn_find_other": "Найти другой сервер",
+	"m_freevpn_auto_off": "Не менять автоматически",
+	"m_freevpn_if_down": "Если связь пропала",
+	"m_freevpn_if_down_switch": "Сменить сервер автоматически",
+	"m_freevpn_if_down_keep": "Не менять сервер",
+	"m_freevpn_if_down_unchecked": "Не сменится: проверка выключена",
+	"m_freevpn_if_down_check_off": "Проверка этого подключения выключена.",
+	"m_freevpn_if_down_check_on": "Без неё роутер не узнает, что связь пропала. Если сохранить, проверка включится.",
+	"m_freevpn_if_down_desc": "Роутер сам найдёт другой сервер WARP и поставит его в это же подключение.",
+	"m_freevpn_if_down_toggle": "Менять сервер автоматически",
+	"m_freevpn_if_down_when": "Когда менять",
+	"m_freevpn_if_down_silent": "Сервер не отвечает",
+	"m_freevpn_if_down_moved": "Сервер переехал в город, который вы пропускаете: {cities}",
+	"m_freevpn_if_down_bypass": "Сервер отвечает, но WARP на нём не работает",
+	"m_freevpn_if_down_check": "Проверка",
+	"m_freevpn_if_down_interval": "Проверять",
+	"m_freevpn_if_down_threshold": "Менять после",
+	"m_freevpn_swaps": "Смены сервера",
+	"m_freevpn_swaps_none": "ещё не было",
+	"m_freevpn_swaps_today": "{count} всего, последняя сегодня в {time}",
+	"m_freevpn_swaps_on": "{count} всего, последняя {date} в {time}",
+	"m_freevpn_swaps_open": "История",
+	"m_freevpn_swaps_today_at": "Сегодня, {time}",
+	"m_freevpn_swaps_shown": [
+		{
+			"declarations": [
+				"input total",
+				"input shown",
+				"local shownPlural = shown: plural"
+			],
+			"selectors": [
+				"shownPlural"
+			],
+			"match": {
+				"shownPlural=one": "Показана последняя {shown} смена из {total}.",
+				"shownPlural=few": "Показаны последние {shown} смены из {total}.",
+				"shownPlural=many": "Показаны последние {shown} смен из {total}.",
+				"shownPlural=*": "Показаны последние {shown} смены из {total}."
+			}
+		}
+	],
+	"m_freevpn_swap_when": "Когда",
+	"m_freevpn_swap_why": "Почему",
+	"m_freevpn_swap_outcome": "Итог",
+	"m_freevpn_swap_silent": "Не отвечал",
+	"m_freevpn_swap_moved": "Переехал в пропускаемый город",
+	"m_freevpn_swap_moved_to": "Переехал: {city}",
+	"m_freevpn_swap_bypass": "WARP не работал",
+	"m_freevpn_swap_auto": "Автоматически",
+	"m_freevpn_swap_manual": "Сменили вручную",
+	"m_freevpn_swap_works": "Работает",
+	"m_freevpn_swap_works_ms": "Работает, {ms} мс",
+	"m_freevpn_swap_not_working": "Не заработал",
+	"m_freevpn_swap_waiting": "Проверяем",
+	"m_freevpn_swap_closed": "Сменили раньше, чем проверили",
+	"m_freevpn_swap_unchecked": "Не проверили",
+	"m_freevpn_swap_none": "Другой не нашёлся",
 	"tunnel_state_up": "Работает",
 	"tunnel_state_no_link": "Нет связи",
 	"tunnel_state_connecting": "Подключается",

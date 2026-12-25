@@ -7,18 +7,26 @@ use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use awgm_proto::check::{CheckEdit, CheckMethod, CheckSettings};
 use awgm_proto::name::ModuleName;
 pub use awgm_proto::tunnel::{AwgParams, Backend, TunnelId, WanRef};
 use serde::{Deserialize, Serialize};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::link::Link;
+use super::probe::effective_url;
 use crate::data::CoreData;
 use crate::ndms::forms;
 
 /// Длиннее NDMS не примет описание (tunnels B2).
 const NAME_MAX: usize = 256;
 const MTU: std::ops::RangeInclusive<u16> = 576..=1500;
+/// Проверка туннеля (pingcheck B6): период, с, — длиннее срока пробы; порог; число пропускаемых городов.
+const CHECK_INTERVAL: std::ops::RangeInclusive<u32> = 10..=3600;
+const CHECK_THRESHOLD: std::ops::RangeInclusive<u32> = 1..=10;
+const COLOS_MAX: usize = 64;
+/// Адрес хранится в записи и дважды повторяется в каждом ответе туннеля.
+const CHECK_TARGET_MAX: usize = 2048;
 
 /// Розыгрыш id из 4 байт `rand` (старшие 30 бит); занятый — новый розыгрыш.
 ///
@@ -110,6 +118,16 @@ impl Owned {
     }
 }
 
+/// Сервер, интерфейс, путь и настройки проверки: проба по одной записи говорит и о другой, если они те же.
+/// Запись целиком книга проверок не хранит.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    peer: AwgPeer,
+    interface: AwgInterface,
+    wan: WanRef,
+    check: CheckSettings,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Tunnel {
@@ -120,6 +138,9 @@ pub struct Tunnel {
     wan: WanRef,
     interface: AwgInterface,
     peer: AwgPeer,
+    /// Настройки проверки; умолчание в файл не пишется.
+    #[serde(default, skip_serializing_if = "is_default_check")]
+    check: CheckSettings,
     created_at: u64,
     /// Модуль-создатель (право `tunnels.write`); `None` — создан пользователем. Ставит
     /// только `create`, правка не трогает.
@@ -135,6 +156,10 @@ pub struct Tunnel {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+fn is_default_check(c: &CheckSettings) -> bool {
+    *c == CheckSettings::default()
 }
 
 impl Tunnel {
@@ -158,6 +183,13 @@ impl Tunnel {
     }
     pub fn peer(&self) -> &AwgPeer {
         &self.peer
+    }
+    pub fn check(&self) -> &CheckSettings {
+        &self.check
+    }
+    /// Всё, от чего зависит проба этой записи.
+    pub fn probe(&self) -> Probe {
+        Probe { peer: self.peer.clone(), interface: self.interface.clone(), wan: self.wan.clone(), check: self.check.clone() }
     }
     pub fn created_by(&self) -> Option<&ModuleName> {
         self.created_by.as_ref()
@@ -223,6 +255,8 @@ pub struct TunnelCreate {
     pub wan: WanRef,
     pub interface: AwgInterface,
     pub peer: AwgPeer,
+    /// Поверх умолчаний.
+    pub check: Option<CheckEdit>,
 }
 
 /// Тело `PUT` (Р21): нет поля — прежнее значение; `Option` без поля — `None`.
@@ -234,6 +268,8 @@ pub struct TunnelEdit {
     pub wan: Option<WanRef>,
     pub interface: Option<InterfaceEdit>,
     pub peer: Option<PeerEdit>,
+    /// Правится по полям: окно настроек и модуль ведут разные поля и друг друга не затирают.
+    pub check: Option<CheckEdit>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -289,7 +325,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
     if d.tunnels.0.contains_key(&id) {
         return Err(RecordError::Exists(id));
     }
-    let TunnelCreate { name, enabled, backend, default_route, wan, interface, mut peer } = c;
+    let TunnelCreate { name, enabled, backend, default_route, wan, interface, mut peer, check: e_check } = c;
     peer.allowed_ips = networks(&peer.allowed_ips);
     let t = Tunnel {
         name: name.trim().to_owned(),
@@ -299,6 +335,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
         wan,
         interface,
         peer,
+        check: checked(CheckSettings::default(), e_check.as_ref()),
         created_at: now,
         created_by: by,
         intent_rev: 0,
@@ -317,10 +354,16 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
 /// `working`: правка kernel запоминает, с чем настроено его устройство, — и у выключенного:
 /// выключенный из веб-морды оставляет устройство живым, Р25).
 pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
-    let Tunnel { name, enabled, backend, default_route, wan, interface, peer, created_at, created_by, intent_rev, owned } =
+    let Tunnel { name, enabled, backend, default_route, wan, interface, peer, check: settings, created_at, created_by, intent_rev, owned } =
         t.clone();
-    let TunnelEdit { name: e_name, default_route: e_default_route, wan: e_wan, interface: e_interface, peer: e_peer } =
-        e;
+    let TunnelEdit {
+        name: e_name,
+        default_route: e_default_route,
+        wan: e_wan,
+        interface: e_interface,
+        peer: e_peer,
+        check: e_check,
+    } = e;
     let interface = match e_interface {
         None => interface,
         Some(InterfaceEdit { private_key, addresses, mtu, dns, awg }) => AwgInterface {
@@ -355,6 +398,7 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
         wan: e_wan.clone().unwrap_or(wan),
         interface,
         peer,
+        check: checked(settings, e_check.as_ref()),
         created_at,
         created_by,
         intent_rev,
@@ -364,6 +408,28 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
     let now = t.config();
     t.owned.working = working.filter(|w| *w != now).map(Box::new);
     Ok(t)
+}
+
+/// Настройки проверки с правкой: нет поля — прежнее значение.
+fn checked(s: CheckSettings, e: Option<&CheckEdit>) -> CheckSettings {
+    let Some(e) = e else { return s };
+    let CheckSettings { enabled, method, target, interval_sec, fail_threshold, exclude_colos } = s;
+    let CheckEdit {
+        enabled: e_enabled,
+        method: e_method,
+        target: e_target,
+        interval_sec: e_interval_sec,
+        fail_threshold: e_fail_threshold,
+        exclude_colos: e_exclude_colos,
+    } = e;
+    CheckSettings {
+        enabled: e_enabled.unwrap_or(enabled),
+        method: e_method.unwrap_or(method),
+        target: e_target.as_deref().map_or(target, |t| t.trim().to_owned()),
+        interval_sec: e_interval_sec.unwrap_or(interval_sec),
+        fail_threshold: e_fail_threshold.unwrap_or(fail_threshold),
+        exclude_colos: e_exclude_colos.clone().unwrap_or(exclude_colos),
+    }
 }
 
 /// `by` — правящий модуль: правит только созданное им (`NotOwned`, запись не меняется);
@@ -523,6 +589,29 @@ fn check(t: &Tunnel) -> Result<(), RecordError> {
     if t.backend == Backend::NativeWg && t.default_route {
         return bad("маршрут по умолчанию у nativewg не поддерживается", &t.name);
     }
+    let c = &t.check;
+    if !CHECK_INTERVAL.contains(&c.interval_sec) {
+        return bad("check.intervalSec 10…3600", &c.interval_sec.to_string());
+    }
+    if !CHECK_THRESHOLD.contains(&c.fail_threshold) {
+        return bad("check.failThreshold 1…10", &c.fail_threshold.to_string());
+    }
+    if c.target.len() > CHECK_TARGET_MAX {
+        return bad("check.target: не длиннее 2048 байт", &c.target.len().to_string());
+    }
+    // Адрес способа `warp` постоянный: заданный молча ничего бы не делал.
+    if c.method == CheckMethod::Warp && !c.target.is_empty() {
+        return bad("check.target: у способа warp не задаётся", &c.target);
+    }
+    if !is_check_url(&effective_url(c)) {
+        return bad("check.target: адрес http://узел[:порт][/путь], только IPv4 или имя; https не проверяется", &c.target);
+    }
+    if c.exclude_colos.len() > COLOS_MAX {
+        return bad("check.excludeColos: не больше 64", &c.exclude_colos.len().to_string());
+    }
+    if let Some(k) = c.exclude_colos.iter().find(|k| !is_colo(k)) {
+        return bad("check.excludeColos: код города [A-Z0-9]{1,7}", k);
+    }
     Ok(())
 }
 
@@ -662,6 +751,21 @@ fn is_endpoint(s: &str) -> bool {
     host_ok && number(port).is_some_and(|p| (1..=65535).contains(&p))
 }
 
+/// Адрес проверки: `http`, IPv4 или имя, порт 1…65535. Логин с паролем не принимаются: адрес виден в ответах.
+fn is_check_url(s: &str) -> bool {
+    let Ok(u) = s.parse::<hyper::Uri>() else { return false };
+    let (Some(a), Some(host)) = (u.authority(), u.host()) else { return false };
+    let port = a.as_str().strip_prefix(host);
+    u.scheme_str() == Some("http")
+        && (host.parse::<Ipv4Addr>().is_ok() || is_hostname(host))
+        && port.is_some_and(|p| p.is_empty() || p.strip_prefix(':').and_then(number).is_some_and(|p| (1..=65535).contains(&p)))
+}
+
+/// Код города Cloudflare; проба сравнивает его с ответом в верхнем регистре.
+fn is_colo(s: &str) -> bool {
+    (1..=7).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
 /// Годная заготовка туннеля для тестов соседних модулей `tunnel/`.
 #[cfg(test)]
 pub(in crate::tunnel) fn sample(name: &str) -> TunnelCreate {
@@ -686,6 +790,7 @@ pub(in crate::tunnel) fn sample(name: &str) -> TunnelCreate {
             allowed_ips: vec!["0.0.0.0/0".into()],
             persistent_keepalive: None,
         },
+        check: None,
     }
 }
 
@@ -725,6 +830,7 @@ mod tests {
                 allowed_ips: vec!["0.0.0.0/0".into(), "::/0".into()],
                 persistent_keepalive: Some("25".into()),
             },
+            check: None,
         }
     }
 
@@ -767,6 +873,7 @@ mod tests {
                 allowed_ips: vec!["10.0.0.0/8".into()],
                 persistent_keepalive: None,
             }),
+            check: Some(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() }),
         }
     }
 
@@ -847,6 +954,7 @@ mod tests {
         assert_eq!(t.interface().private_key, KEY_C);
         assert_eq!(t.peer().endpoint, "[2001:db8::1]:443");
         assert_eq!(t.peer().persistent_keepalive, None);
+        assert_eq!(t.check(), &CheckSettings { interval_sec: 60, ..CheckSettings::default() });
     }
 
     // Р14: правка kernel помнит, с чем устройство работает: первую из двух подряд; вернулась к ней —
@@ -1258,5 +1366,95 @@ mod tests {
         std::fs::write(&p, P3).unwrap();
         let h = store::load::<CoreData>(p, CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
         assert_eq!(serde_json::to_vec_pretty(&*h.get()).unwrap(), P3);
+    }
+
+    fn set_check(d: &mut CoreData, e: &str) -> Result<(), RecordError> {
+        let e: TunnelEdit = serde_json::from_str(&format!(r#"{{"check":{e}}}"#)).unwrap();
+        edit(d, &id("t-aaaaaa"), e, None)
+    }
+
+    // pingcheck B6: блок пишется, только если отличается от умолчания, — прежний файл разбирается и
+    // сохраняется теми же байтами. Мутация: писать блок всегда → красный.
+    #[test]
+    fn core_json_bytes_unchanged_with_default_check() {
+        const P3: &[u8] = include_bytes!("testdata/core-p3.json");
+        let mut d: CoreData = serde_json::from_slice(P3).unwrap();
+        assert_eq!(json(&d), P3);
+        let i = d.tunnels.iter().next().unwrap().0.clone();
+        assert_eq!(d.tunnels.get(&i).unwrap().check(), &CheckSettings::default());
+        let on = |v: bool| TunnelEdit { check: Some(CheckEdit { enabled: Some(v), ..CheckEdit::default() }), ..TunnelEdit::default() };
+        edit(&mut d, &i, on(false), None).unwrap();
+        assert_eq!(serde_json::to_value(&d).unwrap()["tunnels"][i.to_string()]["check"]["enabled"], false);
+        assert_eq!(serde_json::from_slice::<CoreData>(&json(&d)).unwrap(), d);
+        edit(&mut d, &i, on(true), None).unwrap();
+        assert_eq!(json(&d), P3);
+    }
+
+    // П11. Мутация: блок заменяется целиком → красный.
+    #[test]
+    fn check_edit_keeps_absent_fields() {
+        let mut d = CoreData::default();
+        let c: CheckEdit = serde_json::from_str(r#"{"method":"warp","excludeColos":["DME"]}"#).unwrap();
+        create(&mut d, id("t-aaaaaa"), TunnelCreate { check: Some(c), ..new("x") }, None, 1).unwrap();
+        let mut want = CheckSettings { method: CheckMethod::Warp, exclude_colos: vec!["DME".into()], ..CheckSettings::default() };
+        let got = |d: &CoreData| d.tunnels.get(&id("t-aaaaaa")).unwrap().check().clone();
+        assert_eq!(got(&d), want);
+        set_check(&mut d, r#"{"intervalSec":30}"#).unwrap();
+        want.interval_sec = 30;
+        assert_eq!(got(&d), want);
+        set_check(&mut d, r#"{"enabled":false,"failThreshold":5,"excludeColos":[]}"#).unwrap();
+        want = CheckSettings { enabled: false, fail_threshold: 5, exclude_colos: vec![], ..want };
+        assert_eq!(got(&d), want);
+        set_check(&mut d, r#"{"method":"http","target":" example.com/x "}"#).unwrap();
+        want = CheckSettings { method: CheckMethod::Http, target: "example.com/x".into(), ..want };
+        assert_eq!(got(&d), want);
+        // Правка без блока его не трогает.
+        edit(&mut d, &id("t-aaaaaa"), TunnelEdit { name: Some("y".into()), ..TunnelEdit::default() }, None).unwrap();
+        assert_eq!(got(&d), want);
+    }
+
+    // Мутации: границы шире; `https` принят; `target` при `warp` принят → красный.
+    #[test]
+    fn check_edit_rejects_bad_values() {
+        let mut d = with(&["t-aaaaaa"]);
+        let before = d.clone();
+        let many = format!(r#"{{"excludeColos":[{}]}}"#, vec![r#""DME""#; 65].join(","));
+        let long = |n| format!(r#"{{"target":"http://a/{}"}}"#, "x".repeat(n - "http://a/".len()));
+        for bad in [
+            r#"{"intervalSec":9}"#,
+            r#"{"intervalSec":3601}"#,
+            r#"{"failThreshold":0}"#,
+            r#"{"failThreshold":11}"#,
+            r#"{"target":"https://example.com/"}"#,
+            r#"{"target":"HTTPS://example.com/"}"#,
+            r#"{"target":"ftp://example.com/"}"#,
+            r#"{"target":"http://"}"#,
+            r#"{"target":"http://u:p@example.com/"}"#,
+            r#"{"target":"http://[2001:db8::1]/"}"#,
+            r#"{"target":"example.com:0/"}"#,
+            r#"{"target":"example.com:65536/"}"#,
+            r#"{"target":"a b"}"#,
+            r#"{"method":"warp","target":"example.com"}"#,
+            r#"{"excludeColos":["dme"]}"#,
+            r#"{"excludeColos":[""]}"#,
+            r#"{"excludeColos":["ABCDEFGH"]}"#,
+            &many,
+            &long(2049),
+        ] {
+            let r = set_check(&mut d, bad);
+            assert!(matches!(r, Err(RecordError::Invalid(_))), "{bad}: {r:?}");
+        }
+        assert_eq!(d, before);
+        for good in [
+            r#"{"intervalSec":10,"failThreshold":1}"#,
+            r#"{"intervalSec":3600,"failThreshold":10,"excludeColos":["A","ABCDEF7"]}"#,
+            r#"{"target":"http://Example.com:8080/x?y=1"}"#,
+            r#"{"target":"8.8.8.8"}"#,
+            r#"{"target":"192.0.2.1:80/x"}"#,
+            &long(2048),
+            r#"{"target":"","method":"warp"}"#,
+        ] {
+            set_check(&mut d, good).unwrap_or_else(|e| panic!("{good}: {e}"));
+        }
     }
 }

@@ -6,6 +6,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
+use awgm_proto::check::CheckMethod;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::events::Publish;
 use awgm_proto::ndms::IfaceOut;
@@ -197,9 +198,9 @@ impl SnapshotDir {
                 used_ipv4.push(address_v4.clone());
             }
             let colo = data
-                .place_of(&id, &t.peer.endpoint)
-                .map(|p| p.colo.clone())
-                .unwrap_or_default();
+                .colo_of(&id, &t.peer.endpoint)
+                .unwrap_or_default()
+                .to_owned();
             let running = t.state == TunnelState::Running;
             let awg = warp_awg_from_proto(&t.interface.awg);
             let generated = data.masks.get(&id).is_some_and(|m| *m == mask_print(&t.interface.awg));
@@ -379,6 +380,15 @@ impl SnapshotDir {
         Ok(tun.clone())
     }
 
+    /// Свои туннели WARP — те, что ведёт автоподмена.
+    pub(crate) fn own_warp(&self) -> impl Iterator<Item = &Tunnel> {
+        self.raw
+            .iter()
+            .zip(&self.tunnels)
+            .filter(|(_, t)| t.owned && t.is_warp)
+            .map(|(raw, _)| raw)
+    }
+
     pub fn raw_tunnel(&self, mode: TargetMode, id: &str) -> Option<Tunnel> {
         self.raw
             .iter()
@@ -473,7 +483,7 @@ pub fn warp_awg_from_proto(p: &ProtoAwgParams) -> WarpAwgParams {
 }
 
 /// Отпечаток всего, что смена сервера перезаписывает; `qlen` она сохраняет.
-fn mask_print(awg: &ProtoAwgParams) -> String {
+pub(crate) fn mask_print(awg: &ProtoAwgParams) -> String {
     let awg = ProtoAwgParams {
         qlen: 0,
         ..awg.clone()
@@ -569,6 +579,19 @@ struct CreatePeer {
     persistent_keepalive: Option<String>,
 }
 
+/// Проверка туннеля, как её ставит модуль. Дальше он ведёт только `excludeColos`: остальное —
+/// настройка пользователя, а ядро правит `check` по полям.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateCheck {
+    method: CheckMethod,
+    interval_sec: u32,
+    exclude_colos: Vec<String>,
+}
+
+/// Провал — три пробы подряд: сервер меняется минуты через полторы после обрыва.
+const CHECK_INTERVAL_SEC: u32 = 30;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateBody {
@@ -579,6 +602,7 @@ struct CreateBody {
     wan: &'static str,
     interface: CreateInterface,
     peer: CreatePeer,
+    check: CreateCheck,
 }
 
 #[derive(Debug, Serialize)]
@@ -588,6 +612,18 @@ struct EditInterface {
     mtu: u16,
     dns: Vec<String>,
     awg: ProtoAwgParams,
+}
+
+impl EditInterface {
+    /// Интерфейс туннеля `t`, каким был, с маскировкой `awg`.
+    fn with_awg(t: &Tunnel, awg: ProtoAwgParams) -> Self {
+        Self {
+            addresses: t.interface.addresses.clone(),
+            mtu: t.interface.mtu,
+            dns: t.interface.dns.iter().map(ToString::to_string).collect(),
+            awg,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -602,16 +638,28 @@ struct EditPeer {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct EditCheck {
+    exclude_colos: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EditSwapBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     interface: Option<EditInterface>,
     peer: EditPeer,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check: Option<EditCheck>,
 }
 
-/// Собирает тело `POST /tunnels` напрямую из плана создания (без промежуточного `.conf`).
-pub fn build_create_body(plan: &WarpCreatePlan) -> Result<Value, FreeVpnError> {
+/// Собирает тело `POST /tunnels` напрямую из плана создания (без промежуточного `.conf`);
+/// `exclude_colos` — города, выход в которых проверка туннеля считает провалом.
+pub fn build_create_body(
+    plan: &WarpCreatePlan,
+    exclude_colos: Vec<String>,
+) -> Result<Value, FreeVpnError> {
     let acct = plan.tunnel_account();
     let mut addr = plan.address_v4().trim().to_owned();
     if addr.is_empty() {
@@ -655,17 +703,24 @@ pub fn build_create_body(plan: &WarpCreatePlan) -> Result<Value, FreeVpnError> {
             allowed_ips: vec!["0.0.0.0/0".to_owned()],
             persistent_keepalive,
         },
+        check: CreateCheck {
+            method: CheckMethod::Warp,
+            interval_sec: CHECK_INTERVAL_SEC,
+            exclude_colos,
+        },
     };
     serde_json::to_value(&body)
         .map_err(|e| FreeVpnError::InvalidInput(format!("сериализация тела туннеля: {e}")))
 }
 
 /// Собирает тело `PUT /tunnels/{id}` без потери посторонних полей туннеля, включая `qlen` и `name`.
+/// `exclude_colos` уходит, если в ядре стоят другие.
 pub fn build_swap_body(
     t: &Tunnel,
     endpoint: &str,
     new_name: Option<&str>,
     opts: &SwapOptions,
+    exclude_colos: Vec<String>,
 ) -> EditSwapBody {
     let clears_wg = opts.protocol == Some(Protocol::Wg);
     let interface = if clears_wg || opts.awg.is_some() {
@@ -684,12 +739,7 @@ pub fn build_swap_body(
                 })
                 .unwrap_or_else(|| t.interface.awg.clone())
         };
-        Some(EditInterface {
-            addresses: t.interface.addresses.clone(),
-            mtu: t.interface.mtu,
-            dns: t.interface.dns.iter().map(ToString::to_string).collect(),
-            awg,
-        })
+        Some(EditInterface::with_awg(t, awg))
     } else {
         None
     };
@@ -702,7 +752,18 @@ pub fn build_swap_body(
             allowed_ips: t.peer.allowed_ips.clone(),
             persistent_keepalive: t.peer.persistent_keepalive.clone(),
         },
+        check: (t.check.settings.exclude_colos != exclude_colos).then_some(EditCheck { exclude_colos }),
     }
+}
+
+/// Тело `PUT`, которое возвращает туннелю `now` сервер и города проверки, какими они были у `before`, а
+/// при `own_mask` — и маскировку.
+pub fn build_return_body(now: &Tunnel, before: &Tunnel, own_mask: bool) -> EditSwapBody {
+    let colos = before.check.settings.exclude_colos.clone();
+    let mut body = build_swap_body(now, &before.peer.endpoint, None, &SwapOptions::default(), colos);
+    let awg = &before.interface.awg;
+    body.interface = (own_mask && now.interface.awg != *awg).then(|| EditInterface::with_awg(now, awg.clone()));
+    body
 }
 
 #[derive(Debug)]

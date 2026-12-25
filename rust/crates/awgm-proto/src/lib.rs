@@ -2,6 +2,7 @@
 //! типы провода между ядром и модулями.
 
 pub mod catalog;
+pub mod check;
 pub mod core;
 pub mod env;
 pub mod error;

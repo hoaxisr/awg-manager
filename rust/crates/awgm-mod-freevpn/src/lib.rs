@@ -3,6 +3,7 @@
 //! туннели ядра, хранилище и HTTP API по контракту MODULES.md.
 
 pub mod api;
+mod autoswap;
 pub mod data;
 pub mod error;
 pub mod fetch;

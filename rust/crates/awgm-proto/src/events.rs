@@ -6,12 +6,14 @@ use std::num::NonZeroU16;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::check::CheckEvent;
 use crate::name::ModuleName;
 use crate::ports::{PortState, Proto};
 use crate::tunnel::TunnelId;
 
 /// Имена всех вариантов `CoreEvent` (полноту держит `names_cover_all_variants`).
-pub const NAMES: [&str; 8] = ["connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers", "clock.set", "port.changed"];
+pub const NAMES: [&str; 9] =
+    ["connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers", "tunnel.check", "clock.set", "port.changed"];
 
 /// Событие ядра для модуля. Имя SSE — `name()`, тело — `data()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +31,10 @@ pub enum CoreEvent {
     ModuleChanged { name: ModuleName, state: ModuleState },
     #[serde(rename = "viewers")]
     Viewers { present: bool },
+    /// Порог провалов проверки туннеля либо связь вернулась (pingcheck B17). При переподключении не
+    /// повторяется: текущее — `check.state` в `GET /tunnels/{id}`.
+    #[serde(rename = "tunnel.check")]
+    TunnelCheck { id: TunnelId, state: CheckEvent },
     /// Роутер сверил часы по NTP: после каждой сверки, а не только первой. Поля — `{}`: тело
     /// события у контракта — объект.
     #[serde(rename = "clock.set")]
@@ -47,6 +53,7 @@ impl CoreEvent {
             CoreEvent::IfaceChanged { .. } => "iface.changed",
             CoreEvent::ModuleChanged { .. } => "module.changed",
             CoreEvent::Viewers { .. } => "viewers",
+            CoreEvent::TunnelCheck { .. } => "tunnel.check",
             CoreEvent::ClockSet {} => "clock.set",
             CoreEvent::PortChanged { .. } => "port.changed",
         }
@@ -154,6 +161,7 @@ mod tests {
                 json!({"name":"firc","state":"running"}),
             ),
             (CoreEvent::Viewers { present: true }, "viewers", json!({"present":true})),
+            (CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Recovered }, "tunnel.check", json!({"id":"t-abcdef","state":"recovered"})),
             (CoreEvent::ClockSet {}, "clock.set", json!({})),
             (
                 CoreEvent::PortChanged { proto: Proto::Tcp, port: NonZeroU16::new(2053).unwrap(), state: PortState::Removed },
@@ -206,6 +214,7 @@ mod tests {
             IfaceChanged => CoreEvent::IfaceChanged { id: "W".into(), hook: HookName::IfCreated },
             ModuleChanged => CoreEvent::ModuleChanged { name: "firc".parse().unwrap(), state: ModuleState::Running },
             Viewers => CoreEvent::Viewers { present: true },
+            TunnelCheck => CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Failed },
             ClockSet => CoreEvent::ClockSet {},
             PortChanged => CoreEvent::PortChanged { proto: Proto::Udp, port: NonZeroU16::MIN, state: PortState::Applied },
         };
@@ -215,6 +224,13 @@ mod tests {
         let mut want = NAMES.to_vec();
         want.sort();
         assert_eq!(names, want);
+    }
+
+    // pingcheck B17. Мутация: `Failed` с большой буквы (снять `rename_all` у `CheckEvent`) → красный.
+    #[test]
+    fn tunnel_check_event_bytes() {
+        let e = CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Failed };
+        assert_eq!((e.name(), e.data().to_string()), ("tunnel.check", r#"{"id":"t-abcdef","state":"failed"}"#.to_owned()));
     }
 
     // Мутация: снять `deny_unknown_fields` у `Publish` → смешанные формы разбираются, красный.
