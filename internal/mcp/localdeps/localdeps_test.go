@@ -611,6 +611,7 @@ type lifecycleTunnels struct {
 	startErr    error
 	restartErr  error
 	replaceErr  error
+	enableErr   error
 	conflicts   []string
 	imported    *service.TunnelWithStatus
 	importedCfg string
@@ -619,17 +620,31 @@ type lifecycleTunnels struct {
 func (f *lifecycleTunnels) GetState(_ context.Context, _ string) tunnel.StateInfo {
 	return tunnel.StateInfo{State: f.state}
 }
+func (f *lifecycleTunnels) SetEnabled(ctx context.Context, id string, v bool) error {
+	if f.enableErr != nil {
+		return f.enableErr
+	}
+	return f.fakeTunnels.SetEnabled(ctx, id, v)
+}
 func (f *lifecycleTunnels) Stop(context.Context, string) error {
 	f.calls = append(f.calls, "stop")
 	return f.stopErr
 }
-func (f *lifecycleTunnels) Start(context.Context, string) error {
-	f.calls = append(f.calls, "start")
+func (f *lifecycleTunnels) Start(ctx context.Context, _ string) error {
+	f.noteCall(ctx, "start")
 	return f.startErr
 }
-func (f *lifecycleTunnels) Restart(context.Context, string) error {
-	f.calls = append(f.calls, "restart")
+func (f *lifecycleTunnels) Restart(ctx context.Context, _ string) error {
+	f.noteCall(ctx, "restart")
 	return f.restartErr
+}
+
+// noteCall помечает подъём, пришедший на отменённом контексте или без срока.
+func (f *lifecycleTunnels) noteCall(ctx context.Context, call string) {
+	if _, limited := ctx.Deadline(); !limited || ctx.Err() != nil {
+		call += " (bad ctx)"
+	}
+	f.calls = append(f.calls, call)
 }
 func (f *lifecycleTunnels) ReplaceConfig(_ context.Context, _, cfg, _ string) error {
 	f.calls = append(f.calls, "replace")
@@ -678,11 +693,9 @@ func TestLocal_ReplaceTunnelConfigStopsAndStarts(t *testing.T) {
 		}
 	})
 
-	// NativeWG без рукопожатия поднят в NDMS: замена его и чинит (#702).
-	for backend, want := range map[string][]string{
-		"nativewg": {"stop", "replace", "start"},
-		"kernel":   {"replace"},
-	} {
+	// Туннель без связи замена и чинит (#702); kernel — тоже (F799).
+	want := []string{"stop", "replace", "start"}
+	for _, backend := range []string{"nativewg", "kernel"} {
 		t.Run("a stalled "+backend+" tunnel", func(t *testing.T) {
 			l, ft, store := newLifecycle(t, tunnel.StateBroken)
 			if err := store.Update("tn-1", func(st *storage.AWGTunnel) error { st.Backend = backend; return nil }); err != nil {
@@ -778,6 +791,54 @@ func TestLocal_ReplaceTunnelConfigStopsAndStarts(t *testing.T) {
 				if got, want := ft.enabled["tn-1"], enabled && name != "none"; got != want {
 					t.Errorf("%s, enabled=%v: autostart restored = %v, want %v", name, enabled, got, want)
 				}
+			}
+		}
+	})
+
+	// Агент видит и отказ замены, и то, что прежний туннель лежит.
+	t.Run("a refusal tells the tunnel is down", func(t *testing.T) {
+		for name, fail := range map[string]func(*lifecycleTunnels, error){
+			"replace": func(f *lifecycleTunnels, e error) { f.replaceErr, f.startErr = tunnel.ErrParseConf, e },
+			"stop":    func(f *lifecycleTunnels, e error) { f.stopErr, f.restartErr = tunnel.ErrParseConf, e },
+		} {
+			for _, up := range []error{fmt.Errorf("address in use"), nil} {
+				l, ft, _ := newLifecycle(t, tunnel.StateRunning)
+				fail(ft, up)
+				_, err := l.ReplaceTunnelConfig(ctx, "tn-1", "cfg", "")
+				if !errors.Is(err, tunnel.ErrParseConf) || strings.Contains(err.Error(), "address in use") != (up != nil) {
+					t.Errorf("%s, up=%v: err = %v", name, up, err)
+				}
+			}
+		}
+	})
+
+	t.Run("lost autostart is told both ways", func(t *testing.T) {
+		for _, replaceErr := range []error{nil, tunnel.ErrParseConf} {
+			l, ft, store := newLifecycle(t, tunnel.StateRunning)
+			if err := store.Update("tn-1", func(st *storage.AWGTunnel) error { st.Enabled = true; return nil }); err != nil && !errors.Is(err, storage.ErrNoChange) {
+				t.Fatal(err)
+			}
+			ft.replaceErr, ft.startErr, ft.enableErr = replaceErr, fmt.Errorf("address in use"), fmt.Errorf("disk full")
+			warnings, err := l.ReplaceTunnelConfig(ctx, "tn-1", "cfg", "")
+			told := strings.Join(warnings, "\n") + fmt.Sprint(err)
+			if (err == nil) != (replaceErr == nil) || !strings.Contains(told, "address in use") || !strings.Contains(told, "disk full") {
+				t.Errorf("replace %v: warnings = %q, err = %v", replaceErr, warnings, err)
+			}
+		}
+	})
+
+	t.Run("the agent hanging up does not stop the bring-up", func(t *testing.T) {
+		gone, cancel := context.WithCancel(ctx)
+		cancel()
+		for want, fail := range map[string]func(*lifecycleTunnels){
+			"stop replace start": func(f *lifecycleTunnels) { f.replaceErr = tunnel.ErrParseConf },
+			"stop restart":       func(f *lifecycleTunnels) { f.stopErr = fmt.Errorf("boom") },
+		} {
+			l, ft, _ := newLifecycle(t, tunnel.StateRunning)
+			fail(ft)
+			_, _ = l.ReplaceTunnelConfig(gone, "tn-1", "cfg", "")
+			if got := strings.Join(ft.calls, " "); got != want {
+				t.Errorf("calls = %q, want %q", got, want)
 			}
 		}
 	})

@@ -9,13 +9,18 @@
   import Tooltip from "../../../components/ui/Tooltip.svelte";
   import { t } from "../../../data/locale.svelte";
 
-  import { RULE_TYPES, type Rule } from "../../../types";
+  import type { AnswerMode } from "../../../data/iface-choices";
+  import { RULE_TYPES, ruleTakesPorts, type Rule } from "../../../types";
   import { defaultRule } from "../../../utils/defaults";
-  import { deriveRule } from "../../../utils/detect-rule-type";
+  import { parseImportLine, reasonLabel, type ParsedLine } from "../../../utils/import-lines";
   import { MOD } from "../../../utils/keys";
-  import { VALIDATOP_MAP } from "../../../utils/rule-validators";
 
-  let { open = $bindable(false), group_index = null } = $props();
+  let {
+    open = $bindable(false),
+    group_index = null,
+    mode = "none",
+  }: { open?: boolean; group_index?: number | null; mode?: AnswerMode } = $props();
+  const hosts = $derived(mode === "hosts");
 
   const dispatch = createEventDispatcher();
 
@@ -81,19 +86,15 @@
     });
   }
 
-  type ParsedLine = {
-    text: string;
-    rule: string;
-    type: string | null;
-    isValid: boolean;
-  };
-
   let previewLines = $state<ParsedLine[]>([]);
   // svelte-ignore non_reactive_update
   let allParsedLines: ParsedLine[] = [];
   let stats = $state<Record<string, number>>({});
 
-  const RULE_TYPE_SELECT = $derived([{ value: "auto", label: t("Auto") }, ...RULE_TYPES]);
+  const RULE_TYPE_SELECT = $derived([
+    { value: "auto", label: t("Auto") },
+    ...(hosts ? RULE_TYPES.filter((o) => !ruleTakesPorts(o.value)) : RULE_TYPES),
+  ]);
   type RuleTypeValue = (typeof RULE_TYPE_SELECT)[number]["value"];
   let selectedRuleType = $state<RuleTypeValue>("auto");
 
@@ -139,43 +140,15 @@
   }
 
   function getParsedData(text: string, ruleType: RuleTypeValue): ParsedLine[] {
-    return text.split(/[\n,]+/).map((line) => parseLine(line, ruleType));
-  }
-
-  function parseLine(line: string, ruleType: RuleTypeValue): ParsedLine {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) {
-      return { text: line, rule: trimmed, type: null, isValid: false };
-    }
-
-    let type: string | null = null;
-    let rule = trimmed;
-    if (ruleType === "auto") {
-      const derived = deriveRule(trimmed);
-      if (derived) {
-        type = derived.type;
-        rule = derived.rule;
-      }
-    } else {
-      /* A type the operator picked by hand is theirs: taken as written. */
-      const validator = VALIDATOP_MAP[ruleType];
-      if (validator && validator(trimmed)) {
-        type = ruleType;
-      }
-    }
-
-    return {
-      text: line,
-      rule,
-      type: type || "INVALID",
-      isValid: !!type,
-    };
+    return text.split(/[\n,]+/).flatMap((line) => parseImportLine(line, ruleType, mode));
   }
 
   async function selectFirstInvalid() {
     for (const match of import_rules_text.matchAll(/[^\n,]+/g)) {
-      const line = parseLine(match[0], selectedRuleType);
-      if (line.isValid || !line.rule || line.rule.startsWith("#")) continue;
+      const line = parseImportLine(match[0], selectedRuleType, mode).find(
+        (l) => !l.isValid && l.rule && !l.rule.startsWith("#"),
+      );
+      if (!line) continue;
       const start = match.index + match[0].indexOf(line.rule);
       await switchToEdit();
       textAreaRef?.setSelectionRange(start, start + line.rule.length);
@@ -196,7 +169,7 @@
 
     const c: Record<string, number> = {};
     lines.forEach((l) => {
-      if (l.text.trim() && !l.text.trim().startsWith("#")) {
+      if (l.type !== null) {
         const type = l.type || "INVALID";
         c[type] = (c[type] || 0) + 1;
       }
@@ -218,15 +191,15 @@
     const seen = new Set<string>();
 
     currentParsed.forEach((l) => {
-      const trimmed = l.text.trim();
-      if (l.isValid && l.type && l.type !== "INVALID" && trimmed && !trimmed.startsWith("#")) {
-        const key = `${l.type}|${l.rule}`;
+      if (l.isValid && l.type && l.type !== "INVALID") {
+        const key = `${l.type}|${l.rule}|${l.answer ?? ""}`;
         if (!seen.has(key)) {
           seen.add(key);
           rules.push({
             ...defaultRule(),
             rule: l.rule,
             type: l.type as any,
+            ...(l.answer ? { answer: l.answer } : {}),
           });
         }
       }
@@ -289,7 +262,9 @@
         <textarea
           bind:this={textAreaRef}
           bind:value={import_rules_text}
-          placeholder={t("Insert a list of IPs or domains, one per line")}
+          placeholder={hosts
+            ? t("Lines like 192.168.1.10 nas.lan, one per line")
+            : t("Insert a list of IPs or domains, one per line")}
           class:invalid={triedSubmit && isEmpty}
           disabled={isParsing}
           onpaste={onPaste}
@@ -317,7 +292,13 @@
               {#if line.isValid && line.rule !== line.text.trim()}
                 <span class="line-rewritten">&rarr; {line.rule}</span>
               {/if}
-              {#if line.text.trim() && !line.text.trim().startsWith("#")}
+              {#if line.answer}
+                <span class="line-rewritten line-answer">&rarr; {line.answer}</span>
+              {/if}
+              {#if line.reason}
+                <span class="line-reason">{reasonLabel(line.reason, t)}</span>
+              {/if}
+              {#if line.type !== null}
                 <span
                   class="badge"
                   style="--badge-color: {TYPE_COLORS[line.type || 'INVALID'] || 'var(--text-2)'}"
@@ -444,6 +425,33 @@
     overflow: hidden;
     text-overflow: ellipsis;
     flex: 1;
+  }
+
+  .line-row:has(.line-answer) .line-text {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 65%;
+  }
+
+  .line-answer {
+    flex: 1 1 0;
+    min-width: min(7rem, 30%);
+  }
+
+  .line-row:has(.line-reason) .line-text {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 45%;
+  }
+
+  .line-reason {
+    flex: 1 1 0;
+    min-width: 5rem;
+    text-align: right;
+    font-size: 0.8rem;
+    line-height: 1.2;
+    color: var(--red);
+    white-space: normal;
   }
 
   .line-row.invalid .line-text {

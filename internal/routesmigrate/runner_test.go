@@ -326,7 +326,7 @@ func TestRun_ReadBackMissingRollsBack(t *testing.T) {
 
 func TestRun_OneRuleFailsOthersMove(t *testing.T) {
 	r, f, n, _, _ := newTestRunner(t, []DNSList{dnsYT}, []StaticList{staticOffice})
-	f.createErr = map[string]error{"Ютуб": &fircpkg.StatusError{Path: "/api/v1/groups", Code: 400, Detail: "bad rule"}}
+	f.createErr = map[string]error{"Ютуб": &fircpkg.StatusError{Path: "/api/v1/groups", Code: 400, Reason: "bad rule", Quote: true}}
 	rep, err := r.Run(context.Background())
 	if err != nil {
 		t.Fatal(err)

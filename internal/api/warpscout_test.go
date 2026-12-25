@@ -207,6 +207,22 @@ func TestWarpOps_SwapManagedSkipsRestartOfDisabledTunnel(t *testing.T) {
 	}
 }
 
+// F1084: вкладку закрыли, пока шла правка, — она сохранена, и перезапуск
+// доходит до туннеля. Мутация: контекст запроса → красный.
+func TestWarpOps_SwapManagedRestartsAfterClientGone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ops, svc, store, _ := newWarpOpsHarness(t, map[string]tunnel.State{"awg12": tunnel.StateStarting})
+	seedWarpTunnel(t, store, "awg12", "kernel")
+	svc.updateFn = func(context.Context, *storage.AWGTunnel, *storage.AWGTunnel) error { cancel(); return nil }
+	if err := ops.SwapEndpoint(ctx, warpscout.TargetKernel, "awg12", "162.159.192.193:891", warpscout.SwapOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.restartCtxErrs) != 1 || svc.restartCtxErrs[0] != nil {
+		t.Fatalf("перезапуск на живом контексте не дошёл: %v", svc.restartCtxErrs)
+	}
+}
+
 // Подмена пишет только endpoint: поля оркестратора и пользователя, легшие в
 // запись за время правки интерфейса, переживают её, а кэш резолва прежнего
 // endpoint'а не переносится на новый.
@@ -834,6 +850,7 @@ func TestWarpOps_SwapManaged_UpdatesObfuscationAndRestartsActiveTunnel(t *testin
 	ops, svc, store, rotated := newWarpOpsHarness(t, map[string]tunnel.State{
 		"awg11": tunnel.StateRunning,
 		"awg50": tunnel.StateRunning,
+		"awg51": tunnel.StateDisabled,
 		"awg12": tunnel.StateStopped,
 	})
 	initObf := storage.AWGObfuscation{
@@ -896,7 +913,8 @@ func TestWarpOps_SwapManaged_UpdatesObfuscationAndRestartsActiveTunnel(t *testin
 		t.Fatalf("повторная подмена kernel с той же обфускацией должна только ротировать порт: restarts=%d rotated=%v", svc.restartCalls, *rotated)
 	}
 
-	// NativeWG: смена обфускации тоже перезапускает активный туннель, повтор без изменений — без рестарта.
+	// NativeWG: со сменой сервера правка сама отдаёт маскировку и ставит пира
+	// заново — рестарта нет. Маскировка при прежнем сервере — рестарт.
 	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg50", "162.159.192.201:1002", nextOpts); err != nil {
 		t.Fatalf("SwapEndpoint native obf change: %v", err)
 	}
@@ -904,14 +922,32 @@ func TestWarpOps_SwapManaged_UpdatesObfuscationAndRestartsActiveTunnel(t *testin
 	if got50.Interface.AWGObfuscation.Jc != 8 || got50.Interface.AWGObfuscation.I1 != "<b 0xaa>" {
 		t.Fatalf("обфускация awg50 не обновилась: %+v", got50.Interface.AWGObfuscation)
 	}
-	if svc.restartCalls != 2 {
-		t.Fatalf("при смене маскировки NativeWG должен перезапускаться: restarts=%d", svc.restartCalls)
+	if svc.restartCalls != 1 {
+		t.Fatalf("пир NativeWG поставлен заново, рестарт лишний: restarts=%d", svc.restartCalls)
 	}
-	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg50", "162.159.192.202:1002", nextOpts); err != nil {
+	sameServer := nextOpts
+	sameServer.AWG.Jc = 9
+	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg50", "162.159.192.201:1002", sameServer); err != nil {
+		t.Fatalf("SwapEndpoint native same server: %v", err)
+	}
+	if svc.restartCalls != 2 {
+		t.Fatalf("при смене одной маскировки NativeWG должен перезапускаться: restarts=%d", svc.restartCalls)
+	}
+	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg50", "162.159.192.202:1002", sameServer); err != nil {
 		t.Fatalf("SwapEndpoint native same obf: %v", err)
 	}
 	if svc.restartCalls != 2 {
 		t.Fatalf("повторная подмена NativeWG с той же обфускацией не должна перезапускать: restarts=%d", svc.restartCalls)
+	}
+
+	// NativeWG включён, но интерфейс не поднят: правка живого пира не ставила, и
+	// поднимает его перезапуск.
+	seedWarpTunnel(t, store, "awg51", "nativewg")
+	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg51", "162.159.192.201:1002", nextOpts); err != nil {
+		t.Fatalf("SwapEndpoint native not running: %v", err)
+	}
+	if svc.restartCalls != 3 {
+		t.Fatalf("неподнятый NativeWG должен перезапускаться: restarts=%d", svc.restartCalls)
 	}
 
 	// Выключенный туннель: обновляет стор, но не запускается автоматически.
@@ -919,7 +955,7 @@ func TestWarpOps_SwapManaged_UpdatesObfuscationAndRestartsActiveTunnel(t *testin
 		t.Fatalf("SwapEndpoint stopped: %v", err)
 	}
 	got12, _ := store.Get("awg12")
-	if got12.Interface.AWGObfuscation.Jc != 8 || svc.restartCalls != 2 {
+	if got12.Interface.AWGObfuscation.Jc != 8 || svc.restartCalls != 3 {
 		t.Fatalf("остановленный туннель должен обновить стор без Restart: obf=%+v restarts=%d", got12.Interface.AWGObfuscation, svc.restartCalls)
 	}
 }
@@ -1162,6 +1198,42 @@ func TestWarpOps_SwapSystem_RecoversInterfaceUpWhenRequestCanceled(t *testing.T)
 			t.Fatalf("missing expected sequence (down=%v asc=%v ep=%v up=%v): %+v", sawDown, sawASC, sawEP, sawUpDeadline, posts)
 		}
 	})
+}
+
+// F1079: смена сервера системного туннеля ставит пира заново — у запущенного.
+// Лежащему сеанс рвать нечего: меняется только endpoint, wg не зовётся.
+func TestWarpOps_SwapSystem_RenewsPeer(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		ops, poster := newSystemSwapTestHarness(t)
+		sys := ops.System.(*stubSystemTunnelSvc)
+		fg := ndmsquery.NewFakeGetter()
+		fg.SetJSON("/show/interface/", `{"Wireguard5":{"id":"Wireguard5","interface-name":"nwg5","type":"Wireguard"}}`)
+		fg.SetRC("Wireguard5", `{"wireguard":{"peer":[{"key":"`+warpscout.WarpPeerPublicKey+`","endpoint":{"address":"162.159.192.1:2408"},`+
+			`"allow-ips":[{"address":"0.0.0.0","mask":"0.0.0.0"}]}]}}`)
+		ops.Queries = ndmsquery.NewQueries(ndmsquery.Deps{Getter: fg, Logger: ndmsquery.NopLogger()})
+		ops.Commands = ndmscommand.NewCommands(ndmscommand.Deps{Poster: poster, Queries: ops.Queries,
+			Save: ndmscommand.NewSaveCoordinator(poster, nil, time.Hour, time.Hour, 0, nil)})
+		if !running {
+			sys.tunnel.Status = "down"
+		}
+		// Маскировка прежняя: интерфейс не перезапускается ни с протоколом, ни без.
+		for _, opts := range []warpscout.SwapOptions{{}, {Protocol: warpscout.ProtocolAWG,
+			AWG: warpscout.AWGParams{Jc: 4, Jmin: 40, Jmax: 70}}} {
+			sys.curASC = json.RawMessage(`{"jc":4,"jmin":40,"jmax":70,"h1":"1","h2":"2","h3":"3","h4":"4"}`)
+			before := len(poster.snapshot())
+			if err := ops.SwapEndpoint(context.Background(), warpscout.TargetSystem, "Wireguard5", "162.159.192.99:2408", opts); err != nil {
+				t.Fatal(err)
+			}
+			// Адрес прочитать нечем (фейк путь не знает) — смена всё равно проходит.
+			posts, want := poster.snapshot()[before:], 1
+			if running {
+				want = 2 // пир, затем сети
+			}
+			if len(posts) != want || strings.Contains(posts[0].body, `"no":true`) != running {
+				t.Fatalf("running=%v: %+v", running, posts)
+			}
+		}
+	}
 }
 
 func TestWarpOps_SwapManaged_AWG3FirmwareGating(t *testing.T) {

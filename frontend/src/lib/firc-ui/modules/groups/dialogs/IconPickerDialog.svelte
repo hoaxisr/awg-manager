@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Pagination from "../../../components/Pagination.svelte";
   import Button from "../../../components/ui/Button.svelte";
   import GenericDialog from "../../../components/ui/GenericDialog.svelte";
   import SearchClear from "../../../components/ui/SearchClear.svelte";
@@ -6,7 +7,8 @@
   import GroupIcon from "../components/GroupIcon.svelte";
 
   import { Search } from "../../../components/ui/icons";
-  import { findIcons } from "../group-icon";
+  import { findIcons, iconLabel, loadIconRegistry } from "../group-icon";
+  import { QURE_ICONS } from "../qure-icons";
 
   type Props = {
     open: boolean;
@@ -16,15 +18,60 @@
   };
   let { open, value, onapply, onclose }: Props = $props();
 
+  const pageSize = 36;
+  let page = $state(1);
+  let grid: HTMLDivElement;
+  let searchInput = $state<HTMLInputElement>();
+  let icons = $state.raw<readonly string[]>([]);
+  let status = $state<"loading" | "failed" | "ready">("loading");
   let query = $state("");
   let chosen = $state<string | undefined>(undefined);
-  let shown = $derived(findIcons(query));
+  let results = $derived(findIcons(icons, query));
+  let shown = $derived(results.slice((page - 1) * pageSize, page * pageSize));
 
   $effect.pre(() => {
     if (!open) return;
-    query = "";
+    setQuery("");
     chosen = value;
   });
+
+  $effect(() => {
+    if (!open) return;
+    const timer = setTimeout(() => searchInput?.focus(), 0);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    if (!open) return;
+    let active = true;
+    status = "loading";
+    loadIconRegistry().then(
+      (loaded) => {
+        if (!active) return;
+        icons = loaded;
+        status = "ready";
+        goToPage(1);
+      },
+      () => {
+        if (!active) return;
+        icons = QURE_ICONS;
+        status = "failed";
+      },
+    );
+    return () => {
+      active = false;
+    };
+  });
+
+  function setQuery(next: string) {
+    query = next;
+    goToPage(1);
+  }
+
+  function goToPage(next: number) {
+    page = next;
+    if (grid) grid.scrollTop = 0;
+  }
 
   function apply() {
     onapply(chosen);
@@ -41,14 +88,15 @@
     <label class="search">
       <Search size={16} aria-hidden="true" />
       <input
+        bind:this={searchInput}
         type="search"
         placeholder={t("Search icons...")}
         aria-label={t("Search icons...")}
-        bind:value={query}
+        bind:value={() => query, setQuery}
       />
-      <SearchClear bind:value={query} />
+      <SearchClear bind:value={() => query, setQuery} />
     </label>
-    <div class="grid" role="group" aria-label={t("Icons")}>
+    <div bind:this={grid} class="grid" role="group" aria-label={t("Icons")}>
       {#each shown as name (name)}
         <button
           type="button"
@@ -60,15 +108,24 @@
           ondblclick={apply}
         >
           <GroupIcon {name} size={32} />
-          <span class="tile-name">{name}</span>
+          <span class="tile-name">{iconLabel(name)}</span>
         </button>
       {:else}
-        <p class="empty">{t("No icons found")}</p>
+        <p class="empty">{status === "loading" ? t("Loading...") : t("No icons found")}</p>
       {/each}
     </div>
+    <Pagination totalItems={results.length} {pageSize} currentPage={page} onPageChange={goToPage} />
+    {#if status === "failed"}
+      <p class="source" role="status">{t("Extended icon catalog unavailable")}</p>
+    {/if}
     <p class="source">
       {t("Icons:")}
-      <a href="https://github.com/Koolson/Qure" target="_blank" rel="noopener noreferrer">Qure</a>
+      <a
+        href="https://github.com/hoaxisr/firc/blob/main/tools/icon-registry/README.md"
+        target="_blank"
+        rel="noopener noreferrer"
+        >Qure, Orz-3, blackmatrix7, Dashboard Icons, Simple Icons, Lucide</a
+      >
     </p>
   </div>
   <div slot="actions" class="icon-actions">

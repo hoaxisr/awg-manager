@@ -19,14 +19,15 @@ pub const SPOOL_FILE: &str = "ndm-hooks";
 pub const SCRIPT_NAME: &str = "50-awgm-core.sh";
 pub const NDM_DIR: &str = "/opt/etc/ndm";
 
-/// Имена — как каталоги хуков NDMS (`ifcreated.d` …): общий префикс `If` — от прошивки.
-#[allow(clippy::enum_variant_names)]
+/// Имена — как каталоги хуков NDMS (`ifcreated.d` …).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookKind {
     IfCreated,
     IfDestroyed,
     IfLayerChanged,
     IfIpChanged,
+    /// Роутер сверил часы по NTP. Не об интерфейсе: остальные поля `Hook` пусты.
+    Time,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +41,7 @@ pub struct Hook {
 }
 
 /// Каталоги хуков, в которые ставится скрипт; имя каталога без `.d` — `type=` строки.
-const HOOK_DIRS: [&str; 4] = ["ifcreated.d", "ifdestroyed.d", "iflayerchanged.d", "ifipchanged.d"];
+const HOOK_DIRS: [&str; 5] = ["ifcreated.d", "ifdestroyed.d", "iflayerchanged.d", "ifipchanged.d", "time.d"];
 
 const SCRIPT_TEMPLATE: &str = include_str!("hook-script.sh");
 
@@ -79,6 +80,7 @@ pub fn parse_line(line: &str) -> Option<Hook> {
         "ifdestroyed" => HookKind::IfDestroyed,
         "iflayerchanged" => HookKind::IfLayerChanged,
         "ifipchanged" => HookKind::IfIpChanged,
+        "time" => HookKind::Time,
         _ => return None,
     };
     Some(Hook {
@@ -661,6 +663,7 @@ mod tests {
             ("ifdestroyed", HookKind::IfDestroyed),
             ("iflayerchanged", HookKind::IfLayerChanged),
             ("ifipchanged", HookKind::IfIpChanged),
+            ("time", HookKind::Time),
         ] {
             assert_eq!(parse_line(&format!("type={t}&id=X")).unwrap().kind, k);
         }
@@ -1126,8 +1129,23 @@ mod tests {
         assert_eq!((h.kind, h.id.as_str(), h.system_name.as_str()), (HookKind::IfCreated, "X", "y"));
     }
 
+    // Скрипт `time.d`, как его зовёт прошивка (стенд 25.12, 5.2.2): аргумент `start`, данных
+    // интерфейса в окружении нет. Мутация: без `time.d` в `HOOK_DIRS` → скрипта нет, красный.
     #[test]
-    fn rci_b13_install_writes_four_scripts_0755() {
+    fn time_hook_script_line_parses() {
+        let t = TmpDir::new("time");
+        let spool = t.join("hooks").join(SPOOL_FILE);
+        std::fs::create_dir_all(spool.parent().unwrap()).unwrap();
+        install(&t.join("ndm"), &spool).unwrap();
+        let script = t.join("ndm/time.d").join(SCRIPT_NAME);
+        let st = std::process::Command::new("/bin/sh").arg(script).arg("start").env_clear().env("timezone", "MSK-3").status().unwrap();
+        assert!(st.success());
+        let h = parse_line(std::fs::read_to_string(&spool).unwrap().trim_end()).unwrap();
+        assert_eq!((h.kind, h.id.as_str(), h.system_name.as_str()), (HookKind::Time, "", ""));
+    }
+
+    #[test]
+    fn rci_b13_install_writes_all_scripts_0755() {
         let ndm = TmpDir::new("install");
         let spool = Path::new("/var/run/awgm-core/hooks/ndm-hooks");
         let foreign = ndm.join("ifcreated.d/50-awg-manager.sh");

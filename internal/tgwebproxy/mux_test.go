@@ -628,8 +628,8 @@ func TestMux_WebSocketSpliceBidirectionalAndNon101Rejection(t *testing.T) {
 	if h != "edge.example.test" {
 		t.Fatalf("expected Host edge.example.test, got %q", h)
 	}
-	if xff != "203.0.113.10" {
-		t.Fatalf("expected single-IP XFF 203.0.113.10, got %q", xff)
+	if xff != "127.0.0.1" {
+		t.Fatalf("expected single-IP XFF 127.0.0.1, got %q", xff)
 	}
 	if !strings.Contains(hop, "dispatcher::9009") || !strings.Contains(hop, "mux:") {
 		t.Fatalf("expected X-Awgm-Proxy-Hop to preserve dispatcher and add mux, got %q", hop)

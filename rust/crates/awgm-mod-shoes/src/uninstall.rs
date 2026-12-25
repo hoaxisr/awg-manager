@@ -12,7 +12,7 @@ use awgm_proto::exit;
 use awgm_store::StoreHandle;
 
 use crate::data::{Data, Model, Owned, RULE_CACHE_DIR, SCHEMA};
-use crate::{log, rulelist, tun};
+use crate::{log, ntp, rulelist, tun};
 
 /// Exit code of a cleanup that left something behind.
 const LEFT: u8 = 1;
@@ -32,6 +32,7 @@ pub async fn uninstall(get: impl Fn(&str) -> Option<String>) -> u8 {
     let store = awgm_store::load::<Data>(env.data_file.clone(), SCHEMA, |w| log::warn(w))
         .map_err(log::warn)
         .ok();
+    let recorded = store.is_some();
     let data = store
         .as_ref()
         .map_or_else(Data::default, |store| Data::clone(&store.get()));
@@ -39,23 +40,37 @@ pub async fn uninstall(get: impl Fn(&str) -> Option<String>) -> u8 {
 
     let mut left = network(&core, &data.owned, store.as_ref()).await;
     let network_done = left.is_empty();
+    if let Some(store) = &store
+        && let Err(e) = ntp::remove(&core, store).await
+    {
+        left.push(format!("the time servers may stay: {e}"));
+    }
     let data_dir = env.data_file.parent().unwrap_or(Path::new(""));
     left.extend(files(data_dir, &data.model));
 
     if network_done
-        && data.owned != Owned::default()
+        && (data.owned.tun.is_some() || !data.owned.routes.is_empty())
         && let Some(store) = store
     {
         let update = store.update(|data| {
-            data.owned = Owned::default();
+            data.owned.tun = None;
+            data.owned.routes.clear();
             Ok::<(), std::convert::Infallible>(())
         });
         if let Err(e) = update.await {
             log::warn(format_args!("the data file was not written: {e:?}"));
         }
     }
-    if left.is_empty() {
+    if !recorded {
+        let servers = [ntp::ADDRESSES, ntp::NAMES].concat().join(", ");
+        log::warn(format_args!(
+            "uninstall: the record of what the module added was not read. Entries of the router \
+             may stay, such as the time servers {servers}"
+        ));
+    } else if left.is_empty() {
         log::info("uninstall: nothing of the module is left outside its directories");
+    }
+    if left.is_empty() {
         return exit::OK;
     }
     for what in left {

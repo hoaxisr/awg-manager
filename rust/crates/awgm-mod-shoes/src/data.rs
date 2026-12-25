@@ -82,6 +82,17 @@ pub struct Owned {
     pub tun: Option<String>,
     /// Destinations routed to it; written before the route is asked for.
     pub routes: Vec<String>,
+    /// Time servers added to the router (B68), written before they are asked
+    /// for.
+    #[serde(default)]
+    pub ntp: Vec<String>,
+    /// The adding of them did not come to its end.
+    #[serde(
+        default,
+        rename = "ntpUnfinished",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub ntp_unfinished: bool,
 }
 
 /// What the user sets up. `PUT model` replaces it whole.
@@ -986,7 +997,7 @@ mod tests {
     fn b41_the_default_file() {
         assert_eq!(
             serde_json::to_value(Data::default()).expect("serializes"),
-            json!({"schema": 1, "owned": {"tun": null, "routes": []}, "choices": {}, "model": {
+            json!({"schema": 1, "owned": {"tun": null, "routes": [], "ntp": []}, "choices": {}, "model": {
                 "rules": [], "groups": [], "ruleSets": [], "rewrites": [],
                 "dnsServers": ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"],
                 "fakeIp": {"enabled": true, "ipv4Range": "198.18.0.0/15", "ipv6Range": "fc00::/18"},

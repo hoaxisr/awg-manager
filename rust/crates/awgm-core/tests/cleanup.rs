@@ -16,7 +16,7 @@ use tokio::task::spawn_blocking;
 
 /// Срок-предохранитель: зависание — провал, а не вечный тест.
 const WAIT: Duration = Duration::from_secs(120);
-const HOOK_DIRS: [&str; 4] = ["ifcreated.d", "ifdestroyed.d", "iflayerchanged.d", "ifipchanged.d"];
+const HOOK_DIRS: [&str; 5] = ["ifcreated.d", "ifdestroyed.d", "iflayerchanged.d", "ifipchanged.d", "time.d"];
 /// Хук удаления, которому нечего снимать.
 const NONE: &str = "exit 0";
 

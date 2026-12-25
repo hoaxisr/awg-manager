@@ -72,6 +72,16 @@ export function parseV6(text: string): number[] | null {
   return bytes;
 }
 
+export function isSinkAnswer(text: string): boolean {
+  const v4 = parseV4(text);
+  if (v4 !== null) return v4[0] === 127 || v4.every((b) => b === 0);
+  const v6 = parseV6(text);
+  if (v6 === null) return false;
+  if (v6.slice(0, 15).every((b) => b === 0)) return v6[15] === 0 || v6[15] === 1;
+  if (!v6.slice(0, 10).every((b) => b === 0) || v6[10] !== 0xff || v6[11] !== 0xff) return false;
+  return v6[12] === 127 || v6.slice(12).every((b) => b === 0);
+}
+
 function isV4Mapped(bytes: number[]): boolean {
   for (let i = 0; i < 10; i++) if (bytes[i] !== 0) return false;
   return bytes[10] === 0xff && bytes[11] === 0xff;

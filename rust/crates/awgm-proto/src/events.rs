@@ -9,7 +9,7 @@ use crate::name::ModuleName;
 use crate::tunnel::TunnelId;
 
 /// Имена всех вариантов `CoreEvent` (полноту держит `names_cover_all_variants`).
-pub const NAMES: [&str; 7] = ["connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers", "tunnel.check"];
+pub const NAMES: [&str; 8] = ["connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers", "tunnel.check", "clock.set"];
 
 /// Событие ядра для модуля. Имя SSE — `name()`, тело — `data()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +31,10 @@ pub enum CoreEvent {
     /// повторяется: текущее — `check.state` в `GET /tunnels/{id}`.
     #[serde(rename = "tunnel.check")]
     TunnelCheck { id: TunnelId, state: CheckEvent },
+    /// Роутер сверил часы по NTP: после каждой сверки, а не только первой. Поля — `{}`: тело
+    /// события у контракта — объект.
+    #[serde(rename = "clock.set")]
+    ClockSet {},
 }
 
 impl CoreEvent {
@@ -43,6 +47,7 @@ impl CoreEvent {
             CoreEvent::ModuleChanged { .. } => "module.changed",
             CoreEvent::Viewers { .. } => "viewers",
             CoreEvent::TunnelCheck { .. } => "tunnel.check",
+            CoreEvent::ClockSet {} => "clock.set",
         }
     }
 
@@ -149,6 +154,7 @@ mod tests {
             ),
             (CoreEvent::Viewers { present: true }, "viewers", json!({"present":true})),
             (CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Recovered }, "tunnel.check", json!({"id":"t-abcdef","state":"recovered"})),
+            (CoreEvent::ClockSet {}, "clock.set", json!({})),
         ];
         for (e, name, data) in all {
             assert_eq!((e.name(), e.data()), (name, data), "{e:?}");
@@ -196,6 +202,7 @@ mod tests {
             ModuleChanged => CoreEvent::ModuleChanged { name: "firc".parse().unwrap(), state: ModuleState::Running },
             Viewers => CoreEvent::Viewers { present: true },
             TunnelCheck => CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Failed },
+            ClockSet => CoreEvent::ClockSet {},
         };
         let mut names: Vec<&str> = all.iter().map(|e| e.name()).collect();
         names.sort();

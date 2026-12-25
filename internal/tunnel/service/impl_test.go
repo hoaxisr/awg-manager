@@ -43,6 +43,7 @@ type MockOperator struct {
 	deleteError      error
 	applyConfigError error
 	setMTUError      error
+	setupRouteError  error
 
 	// SetupEndpointRouteIP is the IP returned by SetupEndpointRoute.
 	SetupEndpointRouteIP string
@@ -100,7 +101,7 @@ func (m *MockOperator) ApplyConfig(ctx context.Context, tunnelID, configPath str
 
 func (m *MockOperator) SetupEndpointRoute(ctx context.Context, tunnelID, endpoint, ispInterface, _ string) (string, error) {
 	m.SetupEndpointRouteCalls = append(m.SetupEndpointRouteCalls, struct{ ID, Endpoint, ISP string }{tunnelID, endpoint, ispInterface})
-	return m.SetupEndpointRouteIP, nil
+	return m.SetupEndpointRouteIP, m.setupRouteError
 }
 
 func (m *MockOperator) CleanupEndpointRoute(ctx context.Context, tunnelID string) error {
@@ -465,7 +466,7 @@ func TestApplyDiffKernel_DNSChange_CallsSyncDNS(t *testing.T) {
 	old := &storage.AWGTunnel{ID: "awg0", Interface: storage.AWGInterface{Address: "10.0.0.1", MTU: 1420, DNS: "1.1.1.1"}}
 	new_ := &storage.AWGTunnel{ID: "awg0", Interface: storage.AWGInterface{Address: "10.0.0.1", MTU: 1420, DNS: "8.8.8.8"}}
 
-	if err := s.applyDiffKernel(context.Background(), old, new_); err != nil {
+	if err := s.applyDiffKernel(context.Background(), old, new_, true); err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
 	if len(mockOp.SyncDNSCalls) != 1 {
@@ -482,7 +483,7 @@ func TestApplyDiffKernel_DNSCleared_CallsSyncDNSWithEmpty(t *testing.T) {
 	old := &storage.AWGTunnel{ID: "awg0", Interface: storage.AWGInterface{Address: "10.0.0.1", MTU: 1420, DNS: "1.1.1.1"}}
 	new_ := &storage.AWGTunnel{ID: "awg0", Interface: storage.AWGInterface{Address: "10.0.0.1", MTU: 1420, DNS: ""}}
 
-	if err := s.applyDiffKernel(context.Background(), old, new_); err != nil {
+	if err := s.applyDiffKernel(context.Background(), old, new_, true); err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
 	if len(mockOp.SyncDNSCalls) != 1 {
@@ -504,7 +505,7 @@ func TestApplyDiffKernel_NoOpWhenIdentical(t *testing.T) {
 	}
 	new_ := *old // identical
 
-	if err := s.applyDiffKernel(context.Background(), old, &new_); err != nil {
+	if err := s.applyDiffKernel(context.Background(), old, &new_, true); err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
 	if len(mockOp.SyncDNSCalls) != 0 {
@@ -533,7 +534,7 @@ func TestApplyDiffKernel_MTUChange_CallsSetMTU(t *testing.T) {
 	old := &storage.AWGTunnel{ID: "awg0", Interface: storage.AWGInterface{Address: "10.0.0.1", MTU: 1420}}
 	new_ := &storage.AWGTunnel{ID: "awg0", Interface: storage.AWGInterface{Address: "10.0.0.1", MTU: 1280}}
 
-	if err := s.applyDiffKernel(context.Background(), old, new_); err != nil {
+	if err := s.applyDiffKernel(context.Background(), old, new_, true); err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
 	if len(mockOp.SetMTUCalls) != 1 || mockOp.SetMTUCalls[0].MTU != 1280 {
@@ -558,7 +559,7 @@ func TestApplyDiffKernel_PeerChange_CallsApplyConfig(t *testing.T) {
 		Peer:      storage.AWGPeer{PublicKey: "k1", AllowedIPs: []string{"10.0.0.0/8"}},
 	}
 
-	if err := s.applyDiffKernel(context.Background(), old, new_); err != nil {
+	if err := s.applyDiffKernel(context.Background(), old, new_, true); err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
 	if len(mockOp.ApplyConfigCalls) != 1 {
@@ -575,7 +576,7 @@ func TestApplyDiffKernel_AggregatesErrors(t *testing.T) {
 	old := &storage.AWGTunnel{ID: "awg0", Interface: storage.AWGInterface{Address: "10.0.0.1", MTU: 1420}}
 	new_ := &storage.AWGTunnel{ID: "awg0", Interface: storage.AWGInterface{Address: "10.0.0.1", MTU: 1280}}
 
-	err := s.applyDiffKernel(context.Background(), old, new_)
+	err := s.applyDiffKernel(context.Background(), old, new_, true)
 	if err == nil {
 		t.Fatal("expected aggregated error")
 	}
@@ -618,42 +619,17 @@ func TestNew_NativeWGStateWiring(t *testing.T) {
 	})
 }
 
-// Правка обфусцированного туннеля обязана доехать до релея и без рукопожатия:
-// без ASC такой туннель висит в Starting, с ASC уезжает в Broken, упавший
-// релей — тоже Broken (Q21). NativeWG без рукопожатия (Starting/Broken —
-// интерфейс NDMS поднят) синхронизируется целиком (F658); kernel — только
-// запущенным.
+// Туннель без линка или рукопожатия (Starting, Broken) синхронизируется, как и
+// запущенный, при любом бэкенде: Q21 — релей, F658 — NativeWG, F799 — kernel.
 func TestShouldSyncRuntime(t *testing.T) {
-	obf := &storage.AWGTunnel{Obfuscator: &storage.Obfuscator{Flavor: storage.ObfuscatorFlavorPhobos}}
-	plain := &storage.AWGTunnel{Backend: "kernel"}
-	nwg := &storage.AWGTunnel{Backend: "nativewg"}
-	cases := []struct {
-		name   string
-		stored *storage.AWGTunnel
-		state  tunnel.State
-		want   bool
-	}{
-		{"обычный Running", plain, tunnel.StateRunning, true},
-		{"обычный Starting", plain, tunnel.StateStarting, false},
-		{"обычный Broken", plain, tunnel.StateBroken, false},
-		{"обычный Stopped", plain, tunnel.StateStopped, false},
-		{"NativeWG Running", nwg, tunnel.StateRunning, true},
-		{"NativeWG Starting", nwg, tunnel.StateStarting, true},
-		{"NativeWG Broken", nwg, tunnel.StateBroken, true},
-		{"NativeWG Unknown", nwg, tunnel.StateUnknown, false},
-		{"NativeWG Stopped", nwg, tunnel.StateStopped, false},
-		{"обфускатор Running", obf, tunnel.StateRunning, true},
-		{"обфускатор Starting", obf, tunnel.StateStarting, true},
-		{"обфускатор Broken", obf, tunnel.StateBroken, true},
-		{"обфускатор Stopped", obf, tunnel.StateStopped, false},
-		{"обфускатор NotCreated", obf, tunnel.StateNotCreated, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := ShouldSyncRuntime(c.stored, tunnel.StateInfo{State: c.state}); got != c.want {
-				t.Errorf("ShouldSyncRuntime(%v) = %v, want %v", c.state, got, c.want)
-			}
-		})
+	want := map[tunnel.State]bool{tunnel.StateRunning: true, tunnel.StateStarting: true, tunnel.StateBroken: true}
+	for _, st := range []tunnel.State{
+		tunnel.StateUnknown, tunnel.StateNotCreated, tunnel.StateStopped, tunnel.StateStarting, tunnel.StateRunning,
+		tunnel.StateStopping, tunnel.StateBroken, tunnel.StateNeedsStart, tunnel.StateNeedsStop, tunnel.StateDisabled,
+	} {
+		if got := ShouldSyncRuntime(tunnel.StateInfo{State: st}); got != want[st] {
+			t.Errorf("ShouldSyncRuntime(%v) = %v", st, got)
+		}
 	}
 }
 

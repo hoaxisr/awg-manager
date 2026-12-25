@@ -271,6 +271,10 @@ func (h *ControlHandler) RestartAll(w http.ResponseWriter, r *http.Request) {
 	var restarted, failed int
 
 	for _, t := range tunnels {
+		// Клиент ушёл: остальные туннели не трогаем, это не их сбой (F1085).
+		if r.Context().Err() != nil {
+			break
+		}
 		if !t.Enabled {
 			continue
 		}

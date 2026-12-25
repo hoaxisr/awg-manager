@@ -215,8 +215,10 @@ func (c *Client) GetRaw(ctx context.Context, path string) ([]byte, error) {
 // `/show/interface/<name>/summary` здесь БЫЛ и снят: чтений по имени в демоне
 // нет (F546), сводка берётся из полного списка. Понадобится снова сырой путь —
 // вернуть вместе с вызывающим. `/show/rc/interface/` — дерево rc целиком.
+// `…/wireguard/peer` — ожидание адреса пира (query.PeerStore.WaitEndpoint):
+// ответ снят только прямым GET.
 func bypassBatch(path string) bool {
-	if strings.HasPrefix(path, "/show/rc/interface/") {
+	if strings.HasPrefix(path, "/show/rc/interface/") || strings.HasSuffix(path, "/wireguard/peer") {
 		return true
 	}
 	return false

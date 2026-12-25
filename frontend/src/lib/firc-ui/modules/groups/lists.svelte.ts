@@ -16,6 +16,7 @@ import {
 import { toast } from "../../utils/events";
 import { API_BASE, fetcher } from "../../utils/fetcher";
 import { readEvents } from "../../utils/sse";
+import { listFetchViaOptions, subscriptionError } from "../tunnels/tunnel-editor";
 
 const DEV = Boolean((import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV);
 
@@ -1003,13 +1004,26 @@ export class ListsController {
   }
 }
 
-const DNS_FAILED = "the group's DNS did not resolve ";
+const LIST_REASONS: Record<string, (t: (key: string) => string) => string> = {
+  "the group's interface is not up": (t) => t("the group's interface is not up"),
+  "save to check through this route": (t) => t("save to check through this route"),
+  "fetch routes are closing": (t) => t("fetch routes are closing"),
+};
 
-export function listErrorText(error: string): string {
-  if (error === "the group's interface is not up") return t("the group's interface is not up");
-  if (error.startsWith(DNS_FAILED)) {
-    const host = error.slice(DNS_FAILED.length);
-    return t("the group's DNS did not resolve {host}").replace("{host}", () => host);
-  }
-  return error;
+export function listRouteName(
+  tunnels: Parameters<typeof listFetchViaOptions>[2],
+  ifaces: Parameters<typeof listFetchViaOptions>[3],
+): (target: string) => string {
+  const options = listFetchViaOptions(true, undefined, tunnels, ifaces, t);
+  return (target) =>
+    options.find((o) => o.value === target)?.label ?? target.replace(/^iface:/, "");
+}
+
+export function listErrorText(
+  error: string,
+  tr: (key: string) => string = t,
+  name?: (target: string) => string,
+): string {
+  const reason = Object.hasOwn(LIST_REASONS, error) ? LIST_REASONS[error] : undefined;
+  return reason ? reason(tr) : subscriptionError(error, tr, name);
 }

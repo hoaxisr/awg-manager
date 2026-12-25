@@ -229,6 +229,32 @@ func (s *WGServerStore) PeersRCEach(ctx context.Context, cs map[string]Confirmed
 	return out, nil
 }
 
+// PeerRCRaw — запись пира key из свежего дерева rc как есть, со всеми полями
+// (PSK в ней же — в журнал не писать). Пира нет — nil.
+func (s *WGServerStore) PeerRCRaw(ctx context.Context, c Confirmed, key string) (json.RawMessage, error) {
+	tree, err := s.rcTree.Fetch(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get wireguard peer config: %w", err)
+	}
+	var rc struct {
+		Wireguard struct {
+			Peer []json.RawMessage `json:"peer"`
+		} `json:"wireguard"`
+	}
+	if raw, ok := tree[c.name]; ok {
+		if err := json.Unmarshal(raw, &rc); err != nil {
+			return nil, fmt.Errorf("get wireguard peer config %s: %w", c.name, err)
+		}
+	}
+	for _, raw := range rc.Wireguard.Peer {
+		var p rciRCPeer
+		if json.Unmarshal(raw, &p) == nil && p.Key == key {
+			return raw, nil
+		}
+	}
+	return nil, nil
+}
+
 // FindFreeIndex returns the next free WireguardN slot in [0,99]
 // (InterfaceStore.FreeIndex: свой свежий список, F574).
 // Scan from 0: on a fresh device the first server must be Wireguard0 (#308).

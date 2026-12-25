@@ -11,6 +11,34 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Changed parts
+    # Демон 3.0 — Rust; Go-код лежит справочником и для переноса исправлений 2.22.x. Его проверки
+    # нужны, только когда PR трогает что-то кроме rust/, frontend/ и текстов: неизвестный путь — запуск.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.diff.outputs.go }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 2
+
+      - name: Diff against base
+        id: diff
+        # На PR выписан коммит слияния, его первый родитель — база. Ручной запуск проверяет всё.
+        run: |
+          set -euo pipefail
+          go=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            echo "$files"
+            grep -qvE '^(rust|frontend)/|\.md$' <<<"$files" || go=false
+          fi
+          echo "go=$go" | tee -a "$GITHUB_OUTPUT"
+
   swagger:
     name: Swagger drift
     runs-on: ubuntu-latest
@@ -37,6 +65,16 @@ jobs:
             echo "::error::internal/openapi/swagger.yaml устарел — запустите 'go generate ./cmd/awg-manager' и закоммитьте результат"
             exit 1
           }
+
+      - name: Go tests that read frontend/src
+        # Джоба go на правке одной панели не идёт, а эти тесты читают её исходники: общие с Go
+        # ключи и поиск личных данных и секретов. Переименовали тест — счёт не сойдётся.
+        run: |
+          set -euo pipefail
+          out=$(go test ./internal/events ./internal/pingcheck ./internal/serverwizard -count=1 -v \
+            -run '^(TestResourceKeys_KnownToFrontend|TestReasonRoutineCheck_KnownToFrontend|TestNoPersonalDomainsInDefaults)$') || { echo "$out"; exit 1; }
+          echo "$out"
+          test "$(grep -c '^--- PASS' <<<"$out")" -eq 3
 
   rust:
     name: Rust checks
@@ -99,6 +137,8 @@ jobs:
 
   go:
     name: Go checks
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     # До этой джобы Go-код на PR не проверял никто: go test шёл только в
     # build.yml на push в develop, то есть уже после слияния (F125), а gofmt
     # и go vet не гонялись нигде (F306).
@@ -150,6 +190,8 @@ jobs:
 
   c-runtime:
     name: C runtime checks
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -214,6 +256,8 @@ jobs:
 
   autolist:
     name: Autolist satellite checks
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -244,6 +288,8 @@ jobs:
 
   mcp-portable:
     name: MCP dev server builds on darwin/linux
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
