@@ -983,3 +983,35 @@ func TestReconcileFakeIPTun_HealsMissingDNSMode(t *testing.T) {
 		t.Errorf("dns_mode = %q, want hijack", got)
 	}
 }
+
+// Слоты, записанные до F1069, правила sniff не несут, хотя переключатель
+// включён: сверка приводит их к настройке одной записью.
+func TestReconcileFakeIPTun_HealsSniffRule(t *testing.T) {
+	h := newFakeIPEnableHarness(t, "")
+	provisionForDisable(t, h)
+	all, _ := h.store.Load()
+	sr, _ := NormalizeSingboxRouterSettings(all.SingboxRouter)
+	if got := overlaySniffs(t, h); got != 0 {
+		t.Fatalf("исходный слот уже с правилом sniff: %d", got)
+	}
+	activePath := filepath.Join(h.dir, "21-fakeip.json")
+	for _, want := range []bool{true, false} {
+		sr.SnifferEnabled = want
+		if err := h.svc.reconcileFakeIPTun(context.Background(), sr); err != nil {
+			t.Fatalf("reconcileFakeIPTun: %v", err)
+		}
+		if got := overlaySniffs(t, h); (got == 1) != want || got > 1 {
+			t.Fatalf("snifferEnabled=%v: правил sniff %d", want, got)
+		}
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(activePath, old, old); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.svc.reconcileFakeIPTun(context.Background(), sr); err != nil {
+			t.Fatalf("reconcileFakeIPTun (2-й тик): %v", err)
+		}
+		if st, err := os.Stat(activePath); err != nil || time.Since(st.ModTime()) < time.Minute {
+			t.Errorf("snifferEnabled=%v: повторный тик переписал слот (%v)", want, err)
+		}
+	}
+}

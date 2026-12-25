@@ -264,6 +264,7 @@ func (s *ServiceImpl) ensureFakeIPOverlayFromState(cfg *RouterConfig) error {
 		UDPTimeout: sr.UDPTimeout,
 		UDPNATMax:  sr.UDPNATMax,
 
+		SnifferEnabled:        sr.SnifferEnabled,
 		ExternalConfiguration: external,
 	}
 	ensureFakeIPOverlay(cfg, spec)

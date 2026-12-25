@@ -1742,6 +1742,56 @@ func TestUpdateSettings_StackReachesOverlay(t *testing.T) {
 	}
 }
 
+// overlaySniffs — сколько системных правил sniff в применённом 21-fakeip.json.
+func overlaySniffs(t *testing.T, h *fakeIPEnableHarness) int {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(h.dir, "21-fakeip.json"))
+	if err != nil {
+		t.Fatalf("read 21-fakeip.json: %v", err)
+	}
+	cfg, err := parseRouterConfigBytes(data)
+	if err != nil {
+		t.Fatalf("parse 21-fakeip.json: %v", err)
+	}
+	n := 0
+	for _, r := range cfg.Route.Rules {
+		if isSystemSniffRule(r) {
+			n++
+		}
+	}
+	return n
+}
+
+// F1069: переключатель сниффера доходит до работающего FakeIP без
+// выключения режима, и включение сразу собирает конфигурацию с ним.
+func TestUpdateSettings_SnifferReachesOverlay(t *testing.T) {
+	h := newFakeIPEnableHarness(t, "")
+	ctx := context.Background()
+	if err := h.store.Update(func(cur *storage.Settings) error { cur.SingboxRouter.SnifferEnabled = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.enable(ctx); err != nil {
+		t.Fatalf("Enable(fakeip): %v", err)
+	}
+	h.svc.deps.OpkgTunIndices = &recIndices{live: map[int]bool{h.loadFakeIP(t).Index: true}}
+	if got := overlaySniffs(t, h); got != 1 {
+		t.Fatalf("после включения правил sniff %d, want 1", got)
+	}
+	for _, want := range []bool{false, true} {
+		sr, err := h.svc.GetSettings(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sr.SnifferEnabled = want
+		if err := h.svc.UpdateSettings(ctx, sr); err != nil {
+			t.Fatalf("UpdateSettings(%v): %v", want, err)
+		}
+		if got := overlaySniffs(t, h); (got == 1) != want || got > 1 {
+			t.Errorf("snifferEnabled=%v: правил sniff %d", want, got)
+		}
+	}
+}
+
 // PUT с cacheFileLocation=tmp в том же вызове дёргает шов применения к
 // 00-base.json и через reapplyFakeIPOverlay переводит overlay 21-fakeip.json на
 // эффективный путь оператора (issue #842). Живой индекс засеян, чтобы Reconcile в хвосте

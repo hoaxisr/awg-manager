@@ -315,6 +315,7 @@ func (s *ServiceImpl) enableFakeIPTun(ctx context.Context, settings *storage.Set
 		UDPTimeout: sr.UDPTimeout,
 		UDPNATMax:  sr.UDPNATMax,
 
+		SnifferEnabled:        sr.SnifferEnabled,
 		ExternalConfiguration: s.tunExternalWant(),
 	}
 

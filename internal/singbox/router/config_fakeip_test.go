@@ -519,6 +519,52 @@ func TestEnsureFakeIPOverlay_PrivateBypassAfterHijack(t *testing.T) {
 	})
 }
 
+// Сниффер нужен и в FakeIP: клиент сервера и устройство с выходом на туннель
+// шлют в tun весь трафик, и соединение по настоящему адресу (DoH у клиента)
+// узнаёт домен только из SNI/Host. Правило — раньше hijack-dns: по нему же
+// узнаётся DNS-запрос к чужому резолверу.
+func TestEnsureFakeIPOverlay_SniffFollowsSetting(t *testing.T) {
+	kinds := func(cfg *RouterConfig) string {
+		var out []string
+		for _, r := range cfg.Route.Rules {
+			switch {
+			case isSystemPrivateRule(r):
+				out = append(out, "private")
+			case r.Action == "":
+				out = append(out, r.Outbound)
+			default:
+				out = append(out, r.Action)
+			}
+		}
+		return strings.Join(out, " ")
+	}
+	spec := FakeIPTunSpec{Iface: "opkgtun0", Inet4Range: "10.128.0.0/10", TunAddr4: "172.18.0.1/30", RealServer: "1.1.1.1", CachePath: "/x"}
+	cfg := NewEmptyConfig()
+	cfg.Route.Rules = []Rule{{DomainSuffix: []string{"x.com"}, Outbound: "proxy"}}
+
+	const off, on = "hijack-dns private route-options proxy", "sniff hijack-dns private route-options proxy"
+	for i, step := range []struct {
+		enabled bool
+		want    string
+	}{{false, off}, {true, on}, {true, on}, {false, off}} {
+		spec.SnifferEnabled = step.enabled
+		ensureFakeIPOverlay(cfg, spec)
+		if got := kinds(cfg); got != step.want {
+			t.Errorf("шаг %d: правила %q, want %q", i, got, step.want)
+		}
+	}
+}
+
+// Правило sniff с условием — пользовательское: выключатель его не трогает.
+func TestEnsureFakeIPOverlay_KeepsUserSniffRule(t *testing.T) {
+	cfg := NewEmptyConfig()
+	cfg.Route.Rules = []Rule{{Action: "sniff", Port: []int{8443}}}
+	ensureFakeIPOverlay(cfg, FakeIPTunSpec{Iface: "opkgtun0", Inet4Range: "10.128.0.0/10", TunAddr4: "172.18.0.1/30", RealServer: "1.1.1.1", CachePath: "/x"})
+	if last := cfg.Route.Rules[len(cfg.Route.Rules)-1]; last.Action != "sniff" || len(last.Port) != 1 {
+		t.Errorf("пользовательское правило снято: %+v", cfg.Route.Rules)
+	}
+}
+
 // TestEnsureFakeIPOverlay_FakeIPRuleRestrictedToAAAA verifies that the overlay
 // normalizes DNS rules pointing to "fakeip" to query_type=["A","AAAA"].
 func TestEnsureFakeIPOverlay_FakeIPRuleRestrictedToAAAA(t *testing.T) {
@@ -698,6 +744,30 @@ func TestFakeipWithConfig_OverlayAndPersist(t *testing.T) {
 	pendingPath := filepath.Join(dir, "pending", "21-fakeip.json")
 	if _, err := os.Stat(pendingPath); !os.IsNotExist(err) {
 		t.Errorf("21-fakeip.json must NOT be in pending/; stat err=%v", err)
+	}
+}
+
+// Любая правка слота (веб, MCP) держит правило sniff по настройке: первым и одним.
+func TestFakeipWithConfig_SniffFollowsSetting(t *testing.T) {
+	svc, _ := newFakeIPTestService(t)
+	for _, want := range []bool{true, true, false} {
+		if err := svc.deps.Settings.Update(func(cur *storage.Settings) error { cur.SingboxRouter.SnifferEnabled = want; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		seedFakeIPLocked(t, svc)
+		cfg, err := svc.loadFakeIPConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, r := range cfg.Route.Rules {
+			if isSystemSniffRule(r) {
+				n++
+			}
+		}
+		if first := isSystemSniffRule(cfg.Route.Rules[0]); first != want || n > 1 {
+			t.Errorf("snifferEnabled=%v: sniff первым %v, всего %d", want, first, n)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -34,6 +35,8 @@ type FakeIPTunSpec struct {
 	// ExternalConfiguration — см. Inbound.ExternalConfiguration; false для
 	// бинаря, который ключа не знает (не пиннутый).
 	ExternalConfiguration bool
+	// SnifferEnabled — системное правило sniff первым в route.rules.
+	SnifferEnabled bool
 }
 
 // boolPtr returns a pointer to v. The tun inbound's auto_route / auto_redirect /
@@ -62,8 +65,8 @@ const tunDNSMode = "hijack"
 //   - cfg.DNS.Final = "real".
 //   - cfg.Route.DefaultDomainResolver = &DomainResolver{Server:"real"}.
 //   - cfg.Experimental = &Experimental{CacheFile:{Enabled,StoreFakeIP,Path}}.
-//   - hijack-dns Rule forced at route.rules[0] (all existing hijack-dns rules
-//     removed, then one prepended), preserving all other user rules in order.
+//   - system rules lead route.rules: sniff (when spec.SnifferEnabled), then
+//     hijack-dns, then the ip_is_private bypass; all other user rules keep order.
 //
 // The caller is responsible for validating spec fields (TunAddr4 etc.) before
 // calling. ensureFakeIPOverlay is a pure in-place mutator; it does not validate.
@@ -122,11 +125,14 @@ func ensureFakeIPOverlay(cfg *RouterConfig, spec FakeIPTunSpec) {
 		Path:        spec.CachePath,
 	}}
 
-	// --- hijack-dns forced at index 0 ---
+	// --- hijack-dns ahead of user rules ---
 	forceHijackFirst(cfg)
 
-	// --- ip_is_private→direct at index 1 (mirrors tproxy EnsureSystemRules) ---
+	// --- ip_is_private→direct right after it (mirrors tproxy EnsureSystemRules) ---
 	forcePrivateBypassAfterHijack(cfg)
+
+	// --- sniff ahead of everything, by setting ---
+	forceSniffFirst(cfg, spec.SnifferEnabled)
 
 	// --- fakeip DNS rules: restrict query_type to A/AAAA ---
 	normalizeFakeIPDNSRules(cfg)
@@ -185,6 +191,21 @@ func forceHijackFirst(cfg *RouterConfig) {
 	}
 	hijack := Rule{Action: "hijack-dns", Protocol: "dns"}
 	cfg.Route.Rules = append([]Rule{hijack}, filtered...)
+}
+
+// forceSniffFirst приводит системное правило sniff к настройке: одно первым
+// либо ни одного. Соединение по адресу из пула домен берёт из хранилища fakeip,
+// но в tun попадают и соединения по настоящим адресам — клиенты серверов
+// (fakeip_ingress.go), устройства с выходом на туннель, маршруты по подсетям.
+// Их домен известен только из SNI/Host, протокол (quic, bittorrent) — тоже
+// только от сниффера. Раньше hijack-dns — чтобы его {protocol: dns} узнавал
+// запрос к любому резолверу.
+func forceSniffFirst(cfg *RouterConfig, enabled bool) {
+	rules := slices.DeleteFunc(cfg.Route.Rules, isSystemSniffRule)
+	if enabled {
+		rules = slices.Insert(rules, 0, Rule{Action: "sniff"})
+	}
+	cfg.Route.Rules = rules
 }
 
 // forcePrivateBypassAfterHijack ensures exactly one {ip_is_private:true,

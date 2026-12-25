@@ -1172,8 +1172,15 @@ func (s *ServiceImpl) healTunSettings(ctx context.Context, slot orchestrator.Slo
 	inboundOK := in.UDPTimeout == effective && in.UDPNATMax == sr.UDPNATMax &&
 		in.Stack == sr.FakeIPStack && in.ExternalConfiguration == external &&
 		in.DNSMode == tunDNSMode
-	if inboundOK && systemUDPTimeoutRuleOK(cfg.Route.Rules, effective) {
+	// Слоты fakeip, записанные до F1069, правила sniff не несут. В policy-tun
+	// его ведёт EnsureSystemRules.
+	sniffOK := slot != orchestrator.SlotFakeIP ||
+		slices.ContainsFunc(cfg.Route.Rules, isSystemSniffRule) == sr.SnifferEnabled
+	if inboundOK && sniffOK && systemUDPTimeoutRuleOK(cfg.Route.Rules, effective) {
 		return
+	}
+	if !sniffOK {
+		forceSniffFirst(cfg, sr.SnifferEnabled)
 	}
 	in.UDPTimeout = effective
 	in.UDPNATMax = sr.UDPNATMax
