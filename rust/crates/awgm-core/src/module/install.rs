@@ -2252,13 +2252,15 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         })
     }
 
-    // Хук и модуль глухи к SIGTERM: команда — обоим сразу, SIGKILL обоих — через один `STOP_BOUND`.
+    // Хук и модуль по SIGTERM не выходят: команда — обоим сразу, SIGKILL обоих — через один `STOP_BOUND`.
+    // Часы — после SIGTERM обоим: к нему владелец уже взвёл границу. Одного `yield_now` мало: чужой поток
+    // (SIGCHLD соседнего теста) отмечает владельца разбуженным раньше, чем ставит в очередь.
     // Мутации: ждать установщик, потом звать `modules.shutdown()` → модули не закрыты, висит;
     // наоборот → установщик не закрыт; прерванное удаление — отказ → красный.
     #[tokio::test(start_paused = true)]
     async fn halt_stops_installer_and_modules_together() {
         let h = hold();
-        let deaf = |f: &str| format!("trap '' TERM; echo $$ > \"$D/{f}\"; while :; do sleep 1000; done");
+        let deaf = |f: &str| format!("trap 'echo TERM > \"$D/{f}\"' TERM; echo $$ > \"$D/{f}\"; while :; do sleep 1000 & wait; done");
         let mut x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook("exit 0", &deaf("at")), |_| {})), Found::Ok(put(d, "bb", &deaf("mods/bb/current/up"), |_| {}))]).await;
         x.line("mods/bb/current/up").await;
         x.until("aa", ModuleState::Stopped).await;
@@ -2272,6 +2274,9 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             tokio::task::yield_now().await;
             assert_eq!(x.inst.uninstall("bb", Settings::Keep, false).await, Err(Refused::Closed));
             assert_eq!(x.m.claim("bb").await.err(), Some(ActionError::Closed));
+            for f in ["at", "mods/bb/current/up"] {
+                assert_eq!(x.line(f).await, "TERM");
+            }
             tokio::time::advance(STOP_BOUND).await;
         });
         assert_eq!((r, t0.elapsed()), (Ok(()), STOP_BOUND));
