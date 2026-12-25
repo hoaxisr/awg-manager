@@ -10,13 +10,15 @@
 		/** Нынешний сервер подключения. */
 		colo: string;
 		endpoint: string;
+		/** Проверка стоит. */
+		unchecked: boolean;
 		locale: string;
 		onclose: () => void;
 	}
 
-	let { auto, colo, endpoint, locale, onclose }: Props = $props();
+	let { auto, colo, endpoint, unchecked, locale, onclose }: Props = $props();
 
-	const rows = $derived(historyRows(auto, { colo, endpoint }, locale));
+	const rows = $derived(historyRows(auto, { colo, endpoint, unchecked }, locale));
 </script>
 
 {#snippet server(place: Place)}
@@ -38,7 +40,7 @@
 				<tr>
 					<td>{row.when}</td>
 					<td>
-						{@render server(row.from)}
+						{#if row.from}{@render server(row.from)}{:else}—{/if}
 						{#if row.to}<span class="arrow">→</span> {@render server(row.to)}{/if}
 					</td>
 					<td>{row.why}</td>

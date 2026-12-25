@@ -75,6 +75,31 @@ describe('WarpDetail', () => {
 		expect(onautooff).toHaveBeenCalledTimes(1);
 		await rerender({ stopping: true });
 		expect(link.disabled).toBe(true);
+		// Выключили, а поиск ещё останавливается: выключать больше нечего.
+		await rerender({ stopping: false, row: row({ ...searching, auto: auto({ enabled: false, phase: 'running' }) }) });
+		expect(document.body.textContent).toContain('Останавливаем поиск.');
+		expect(document.body.textContent).not.toContain('Ищем');
+		expect(screen.queryByRole('button', { name: 'Не менять автоматически' })).toBeNull();
+	});
+
+	it('a paused check is told in plain text, not as a failure', () => {
+		const { container } = show({ row: row({ status: 'paused', check: check({ state: 'paused' }) }) });
+		expect(container.querySelector('.badge')?.className).toContain('state-off');
+		expect(container.querySelector('.badge')?.textContent?.trim()).toBe('Ждёт интернета');
+		const note = screen.getByText(/^Проверка на паузе/);
+		expect(note.textContent).toBe(
+			'Проверка на паузе: у роутера нет интернета или не работает подключение, через которое идёт WARP. Продолжится сама.',
+		);
+		expect(note.tagName).toBe('P');
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('old checks are not shown as the present ones', () => {
+		show({ row: row({ check: check({ state: 'off', last: undefined, settings: { enabled: false } }) }) });
+		expect(screen.queryByRole('slider')).toBeNull();
+		cleanup();
+		show({ row: row({ enabled: false, status: 'off' }) });
+		expect(screen.queryByRole('slider')).toBeNull();
 	});
 
 	it('promises no swap while the check is off', () => {

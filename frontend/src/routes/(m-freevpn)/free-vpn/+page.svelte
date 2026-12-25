@@ -38,6 +38,7 @@
 		steps,
 		stopGetWarp,
 		targetGone,
+		unchecked,
 		warpRows,
 		type CheckPatch,
 		type Failure,
@@ -331,6 +332,7 @@
 		auto={recalled.auto}
 		colo={recalled.colo}
 		endpoint={recalled.endpoint}
+		unchecked={unchecked(recalled)}
 		locale={locale.current}
 		onclose={() => (history = '')}
 	/>

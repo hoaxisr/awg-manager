@@ -4,8 +4,8 @@ import { NOW, auto } from './rows.test-helper';
 import SwapHistory from './SwapHistory.svelte';
 
 const swap = { at: NOW, auto: true, cause: 'no_link' as const, oldEndpoint: '1.1.1.1:2408', newEndpoint: '2.2.2.2:500', oldColo: 'HEL', colo: '', pingMs: 41, verdict: 'works' as const };
-const show = (total: number) =>
-	render(SwapHistory, { props: { auto: auto({ total, swaps: [swap] }), colo: 'HEL', endpoint: '1.1.1.1:2408', locale: 'ru', onclose: () => {} } });
+const show = (total: number, over = {}) =>
+	render(SwapHistory, { props: { auto: auto({ total, swaps: [swap] }), colo: 'HEL', endpoint: '1.1.1.1:2408', unchecked: false, locale: 'ru', onclose: () => {}, ...over } });
 
 afterEach(cleanup);
 
@@ -19,7 +19,23 @@ describe('SwapHistory', () => {
 	});
 
 	it('says how many swaps are not listed', () => {
+		const note = () => document.querySelector('p.kv-muted')?.textContent;
 		show(45);
-		expect(document.body.textContent).toContain('Показаны последние 1 из 45.');
+		expect(note()).toBe('Показана последняя 1 смена из 45.');
+		cleanup();
+		const list = (n: number) => ({ auto: auto({ total: 45, swaps: Array(n).fill(swap) }) });
+		show(45, list(2));
+		expect(note()).toBe('Показаны последние 2 смены из 45.');
+		cleanup();
+		show(45, list(5));
+		expect(note()).toBe('Показаны последние 5 смен из 45.');
+	});
+
+	it('an empty search long ago has no server name', () => {
+		const lastAttempt = { at: NOW - 86400, result: 'empty' as const, errorCode: '' };
+		show(45, { auto: auto({ total: 45, swaps: [swap], lastAttempt }) });
+		const last = document.querySelector('tbody tr:last-child')!;
+		expect(last.textContent).toContain('Другой не нашёлся');
+		expect(last.querySelectorAll('td')[1].textContent?.trim()).toBe('—');
 	});
 });

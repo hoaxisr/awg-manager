@@ -18,7 +18,7 @@ describe('ChecksStrip', () => {
 	it('draws 20 places and tells the summary to a screen reader', () => {
 		const { container } = show();
 		expect(container.querySelectorAll('.bars > i')).toHaveLength(20);
-		expect(plain(container.querySelector('.caption')?.textContent)).toBe('Последние проверки 67 % · в среднем 50 мс');
+		expect(plain(container.querySelector('.caption')?.textContent)).toBe('Последние проверки 67 % удачных · в среднем 50 мс');
 		const strip = screen.getByRole('slider', { name: 'Последние проверки' });
 		const summary = document.getElementById(strip.getAttribute('aria-describedby')!);
 		expect(plain(summary?.textContent)).toBe('Удачных проверок: 67 %. Задержка от 40 до 60 мс, в среднем 50 мс. Города: Хельсинки.');
@@ -42,9 +42,52 @@ describe('ChecksStrip', () => {
 		expect(plain(container.querySelector('.caption')?.textContent)).toContain('в среднем');
 	});
 
+	const pointer = (el: Element, type: string, pointerType: string) => fireEvent(el, new PointerEvent(type, { pointerType }));
+
+	it('a touch shows the touched check, also the second one', async () => {
+		const { container } = show();
+		const strip = screen.getByRole('slider');
+		const [first, second] = container.querySelectorAll('i.ok, i.fail');
+		const caption = () => container.querySelector('.caption')?.textContent;
+		// Порядок браузера: палец оторвали — и только потом фокус.
+		await pointer(first, 'pointerenter', 'touch');
+		await pointer(strip, 'pointerleave', 'touch');
+		await fireEvent.focus(strip);
+		expect(caption()).toContain('40 мс, Хельсинки');
+		expect(first.classList).toContain('picked');
+		await pointer(second, 'pointerenter', 'touch');
+		await pointer(strip, 'pointerleave', 'touch');
+		expect(caption()).toContain('нет ответа');
+		expect(second.classList).toContain('picked');
+		await fireEvent.blur(strip);
+		expect(caption()).toContain('в среднем');
+	});
+
+	it('the mouse shows the check under it and nothing after it left', async () => {
+		const { container } = show();
+		await pointer(container.querySelector('i.fail')!, 'pointerenter', 'mouse');
+		expect(container.querySelector('.caption')?.textContent).toContain('нет ответа');
+		await pointer(screen.getByRole('slider'), 'pointerleave', 'mouse');
+		expect(container.querySelector('.caption')?.textContent).toContain('в среднем');
+	});
+
+	it('marks the bar of a new server', () => {
+		const { container } = show();
+		const marked = container.querySelectorAll('.bars > i.changed');
+		expect(marked).toHaveLength(1);
+		expect(marked[0]).toBe(container.querySelector('.bars > i:last-of-type'));
+	});
+
 	it('in the table is one picture with a text', () => {
 		show({ compact: true });
 		expect(plain(screen.getByRole('img').getAttribute('aria-label'))).toContain('Удачных проверок: 67 %.');
+		// Мышью — то же и по каждой проверке.
+		expect(screen.getByRole('img').title).toBe(screen.getByRole('img').getAttribute('aria-label'));
+		expect([...document.querySelectorAll<HTMLElement>('i[title]')].map((i) => i.title.replace(/^.*? — /, ''))).toEqual([
+			'40 мс, Хельсинки',
+			'нет ответа',
+			'60 мс, Хельсинки, сменили сервер',
+		]);
 		expect(screen.queryByRole('slider')).toBeNull();
 	});
 });

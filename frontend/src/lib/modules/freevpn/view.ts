@@ -20,8 +20,8 @@ import type {
 import { errorText, warningText } from './errors';
 
 export type PageView = 'loading' | 'down' | 'loadError' | 'empty' | 'one' | 'many';
-/** `noLink` — сервер не проходит проверку, `swapping` — роутер сам ищет ему замену. */
-export type TunnelStatus = 'working' | 'connecting' | 'checking' | 'noLink' | 'swapping' | 'off' | 'error';
+/** `noLink` — сервер не проходит проверку, `swapping` — роутер сам ищет ему замену, `paused` — проверять не через что. */
+export type TunnelStatus = 'working' | 'connecting' | 'checking' | 'noLink' | 'swapping' | 'paused' | 'off' | 'error';
 
 export interface WarpRow {
 	id: string;
@@ -107,6 +107,11 @@ export function warpRows(
 		});
 }
 
+/** Проверка выключена вместе с подключением или сама: её прежние итоги — не о нынешнем. */
+export function unchecked(row: WarpRow): boolean {
+	return !row.enabled || row.check?.state === 'off';
+}
+
 /** Время последней связи; год — только если он не текущий. */
 export function contactText(handshake: number | null): string {
 	if (handshake === null) return m.m_freevpn_no_contact();
@@ -154,8 +159,10 @@ export function tunnelStatus(
 			if (searching) return 'swapping';
 			// Сервер снова ответил, но обрыв ядро закрывает второй удачей подряд.
 			return check.last?.ok ? 'checking' : 'noLink';
+		case 'paused':
+			return 'paused';
 		default:
-			// Проверки нет или она на паузе: о сервере она ничего не говорит.
+			// Проверки нет: о сервере она ничего не говорит.
 			return state === 'running' ? 'working' : 'connecting';
 	}
 }
@@ -254,7 +261,10 @@ export function targetGone(f: Failure, rows: WarpRow[], tunnelsLoaded: boolean):
 
 /** Туннель подключился уже после отказа: блок о неудаче над работающим подключением неверен. */
 export function connectedSince(f: Failure, rows: WarpRow[]): boolean {
-	return f.outcome === 'failed' && rows.some((r) => r.id === f.written && r.status === 'working');
+	return (
+		f.outcome === 'failed' &&
+		rows.some((r) => r.id === f.written && (r.status === 'working' || (r.status === 'paused' && r.handshake !== null)))
+	);
 }
 
 /** Чем повторить: туннель, который операция уже создала, повтор меняет, а не создаёт второй. */

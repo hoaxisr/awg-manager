@@ -12,7 +12,8 @@ export interface Place {
 
 export interface HistoryRow {
 	when: string;
-	from: Place;
+	/** Нет — неизвестно, какой сервер стоял. */
+	from: Place | null;
 	/** Нет — сервер остался прежним. */
 	to: Place | null;
 	why: string;
@@ -62,40 +63,56 @@ function swapWhy({ auto, cause, movedTo }: SwapRecord, locale: string): string {
 	return whyText(cause);
 }
 
-function outcome({ auto, verdict, closed, pingMs }: SwapRecord): HistoryRow['outcome'] {
+function outcome({ auto, verdict, closed, pingMs }: SwapRecord, unchecked: boolean): HistoryRow['outcome'] {
 	const ms = pingMs ? m.m_freevpn_ms({ ms: pingMs }) : '';
 	// Ручную смену проверка не оценивает.
 	if (!auto) return { dot: null, text: ms || '—' };
 	if (verdict === 'works') return { dot: 'success', text: pingMs ? m.m_freevpn_swap_works_ms({ ms: pingMs }) : m.m_freevpn_swap_works() };
 	if (verdict === 'not_working') return { dot: 'error', text: m.m_freevpn_swap_not_working() };
 	if (closed) return { dot: 'muted', text: m.m_freevpn_swap_closed() };
+	if (unchecked) return { dot: 'muted', text: m.m_freevpn_swap_unchecked() };
 	return { dot: 'warning', text: m.m_freevpn_swap_waiting() };
 }
 
-/** Последний поиск ничего не нашёл: о нём — первая строка истории. */
+/** Последний поиск ничего не нашёл: о нём — своя строка истории. */
 export function emptySearch(auto: AutoswapRow): AutoswapRow['lastAttempt'] | null {
 	return auto.lastAttempt?.result === 'empty' ? auto.lastAttempt : null;
 }
 
-/** `now` — нынешний сервер подключения: при пустом поиске остался он. */
-export function historyRows(auto: AutoswapRow, now: { colo: string; endpoint: string }, locale: string): HistoryRow[] {
-	const empty = emptySearch(auto);
-	const rows = auto.swaps.map((s) => ({
+/** Сервер, который стоял во время пустого поиска; `newer` — сколько смен было после него. */
+function searchedPlace(auto: AutoswapRow, newer: number, now: Now, locale: string): Place | null {
+	if (newer === 0) return serverPlace(now.colo, now.endpoint, locale);
+	// Поиск старше всех известных смен, а раньше были и другие: какая шла за ним, неизвестно.
+	if (newer === auto.swaps.length && auto.total > newer) return null;
+	const next = auto.swaps[newer - 1];
+	return serverPlace(next.oldColo ?? '', next.oldEndpoint, locale);
+}
+
+interface Now {
+	colo: string;
+	endpoint: string;
+	/** Проверка стоит: итога последней смены ждать не от кого. */
+	unchecked: boolean;
+}
+
+/** `now` — нынешний сервер подключения. */
+export function historyRows(auto: AutoswapRow, now: Now, locale: string): HistoryRow[] {
+	const rows: HistoryRow[] = auto.swaps.map((s) => ({
 		when: whenText(s.at),
 		from: serverPlace(s.oldColo ?? '', s.oldEndpoint, locale),
 		to: serverPlace(s.colo ?? '', s.newEndpoint, locale),
 		why: swapWhy(s, locale),
-		outcome: outcome(s),
+		outcome: outcome(s, now.unchecked),
 	}));
+	const empty = emptySearch(auto);
 	if (!empty) return rows;
-	return [
-		{
-			when: whenText(empty.at),
-			from: serverPlace(now.colo, now.endpoint, locale),
-			to: null,
-			why: whyText(empty.cause),
-			outcome: { dot: 'error', text: m.m_freevpn_swap_none() },
-		},
-		...rows,
-	];
+	const newer = auto.swaps.filter((s) => s.at >= empty.at).length;
+	rows.splice(newer, 0, {
+		when: whenText(empty.at),
+		from: searchedPlace(auto, newer, now, locale),
+		to: null,
+		why: whyText(empty.cause),
+		outcome: { dot: 'error', text: m.m_freevpn_swap_none() },
+	});
+	return rows;
 }

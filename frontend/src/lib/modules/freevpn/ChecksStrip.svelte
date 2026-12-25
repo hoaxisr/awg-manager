@@ -25,6 +25,11 @@
 	});
 	const shown = $derived(bars.find((b) => b.key === picked));
 
+	/** Палец отрывается сразу после касания: выбранное им остаётся, пока не коснутся другого места. */
+	function onpointerleave(e: PointerEvent): void {
+		if (e.pointerType !== 'touch') picked = null;
+	}
+
 	function onkeydown(e: KeyboardEvent): void {
 		const to = { ArrowLeft: at - 1, ArrowDown: at - 1, ArrowRight: at + 1, ArrowUp: at + 1, Home: 0, End: bars.length - 1 }[e.key];
 		if (to === undefined) return;
@@ -50,7 +55,7 @@
 {/snippet}
 
 {#if total && compact}
-	<div class="bars compact" role="img" aria-label={summary(total, locale)}>{@render columns()}</div>
+	<div class="bars compact" role="img" title={summary(total, locale)} aria-label={summary(total, locale)}>{@render columns()}</div>
 {:else if total}
 	<div class="checks">
 		<div class="caption">
@@ -59,7 +64,7 @@
 				<span class="now">{shown.text}</span>
 			{:else}
 				<span>
-					<b>{percent(total.okPct, locale)}</b>
+					<b>{percent(total.okPct, locale)}</b> {m.m_freevpn_checks_successful()}
 					{#if total.avg > 0}· {m.m_freevpn_checks_average()} <b>{m.m_freevpn_ms({ ms: total.avg })}</b>{/if}
 				</span>
 			{/if}
@@ -79,7 +84,7 @@
 			{onkeydown}
 			onfocus={() => (picked ??= bars[at].key)}
 			onblur={() => (picked = null)}
-			onpointerleave={() => (picked = null)}
+			{onpointerleave}
 		>
 			{@render columns()}
 		</div>
@@ -111,8 +116,9 @@
 	}
 	.caption {
 		display: flex;
+		flex-wrap: wrap;
 		justify-content: space-between;
-		gap: 12px;
+		gap: 2px 12px;
 		margin-bottom: 6px;
 		font-size: 13px;
 		color: var(--color-text-muted);

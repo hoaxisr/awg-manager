@@ -13,7 +13,7 @@
 	import { latencyText, outage, serverAge } from './outage';
 	import { placeLabel } from './places';
 	import { STATUS, statusText } from './status';
-	import { contactText, type WarpRow } from './view';
+	import { contactText, unchecked, type WarpRow } from './view';
 	import WarpNotice from './WarpNotice.svelte';
 	import WarpReason from './WarpReason.svelte';
 
@@ -74,6 +74,16 @@
 	}
 </script>
 
+{#snippet autoOff()}
+	<button type="button" class="kv-link" disabled={stopping} onclick={onautooff}>{m.m_freevpn_auto_off()}</button>
+{/snippet}
+
+{#snippet search()}
+	<Button variant="primary" size="md" disabled={busy} onclick={onswitch}>
+		{row.auto?.enabled ? m.m_freevpn_search_now() : m.m_freevpn_find_other()}
+	</Button>
+{/snippet}
+
 <div class="top">
 	<Toggle
 		size="sm"
@@ -90,23 +100,17 @@
 
 {#if row.status === 'error'}
 	<WarpNotice tone="error" alert><WarpReason reason={row.reason} /></WarpNotice>
+{:else if trouble && row.status === 'swapping'}
+	<!-- Автоматическую смену уже выключили — выключать нечего, поиск вот-вот остановится. -->
+	<WarpNotice tone="warn" text={trouble.text} action={row.auto?.enabled ? autoOff : undefined}>{trouble.title}</WarpNotice>
 {:else if trouble}
-	<WarpNotice tone={row.status === 'swapping' ? 'warn' : 'error'} text={trouble.text}>
-		{trouble.title}
-		{#snippet action()}
-			{#if row.status === 'swapping'}
-				<button type="button" class="kv-link" disabled={stopping} onclick={onautooff}>{m.m_freevpn_auto_off()}</button>
-			{:else}
-				<Button variant="primary" size="md" disabled={busy} onclick={onswitch}>
-					{row.auto?.enabled ? m.m_freevpn_search_now() : m.m_freevpn_find_other()}
-				</Button>
-			{/if}
-		{/snippet}
-	</WarpNotice>
+	<WarpNotice tone="error" text={trouble.text} action={search}>{trouble.title}</WarpNotice>
+{:else if row.status === 'paused'}
+	<p class="paused">{m.m_freevpn_paused()}</p>
 {/if}
 {#if row.stale}<p class="kv-muted stale">{m.m_freevpn_stale()}</p>{/if}
 
-<ChecksStrip entries={checks} {locale} />
+{#if !unchecked(row)}<ChecksStrip entries={checks} {locale} />{/if}
 
 <div class="rows">
 	<div class="kv-row">
@@ -197,6 +201,11 @@
 	}
 	.stale {
 		margin: 10px 0 0;
+	}
+	.paused {
+		margin: 10px 0 0;
+		font-size: 14px;
+		color: var(--color-text-secondary);
 	}
 	.rows {
 		margin-top: 14px;

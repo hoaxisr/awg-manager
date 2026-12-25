@@ -19,7 +19,7 @@ describe('outage', () => {
 		expect(noLink(down())?.title).toBe('Сервер не отвечает 14 минут.');
 		expect(noLink(failed('skipped_place'))?.title).toBe('Сервер переехал в другой город (Москва).');
 		expect(noLink(failed('skipped_place'))?.text).toContain('Связь есть, но этот город вы пропускаете.');
-		expect(noLink(failed('not_warp'))?.title).toBe('Сервер пускает трафик мимо WARP.');
+		expect(noLink(failed('not_warp'))?.title).toBe('Сервер отвечает, но WARP на нём не работает.');
 	});
 
 	it('counts the time from the first failure to the last check', () => {
@@ -34,7 +34,7 @@ describe('outage', () => {
 		const empty = auto({ nextIn: 10, lastAttempt: { at: NOW, cause: 'no_link', result: 'empty', errorCode: 'freevpn.no_working_attempt' } });
 		expect(noLink(down(), empty)).toEqual({
 			title: 'Сервер не отвечает 14 минут, другой не нашёлся.',
-			text: 'Похоже, провайдер сейчас не пропускает WARP. Прежний сервер проверяем каждые 30 секунд, новый поиск — примерно через 15 минут.',
+			text: 'Похоже, провайдер сейчас не пропускает WARP. Нынешний сервер проверяем каждые 30 секунд, новый поиск — примерно через 15 минут.',
 		});
 		// Числа — из данных: другой срок и порог дают другое время.
 		const slower = down({ settings: { intervalSec: 60, failThreshold: 2 } });
@@ -46,18 +46,50 @@ describe('outage', () => {
 		expect(noLink(down(), a)?.text).toContain(`Последний поиск не удался. ${m.m_freevpn_err_scanner_unavailable()}`);
 	});
 
+	it('a search before this outage is not told about it', () => {
+		const failingSince = NOW - 60;
+		const tell = (at: number, result: 'empty' | 'failed', over: Partial<AutoswapRow> = {}) => {
+			const o = noLink(down({ failingSince }), auto({ lastAttempt: { at, cause: 'no_link', result, errorCode: 'freevpn.scanner_unavailable' }, ...over }));
+			return `${o?.title} ${o?.text}`;
+		};
+		for (const over of [{}, { enabled: false }, { phase: 'queued' as const }]) {
+			expect(tell(failingSince - 1, 'empty', over)).not.toMatch(/не нашёлся|провайдер/);
+			expect(tell(failingSince - 1, 'failed', over)).not.toContain('Последний поиск');
+		}
+		expect(tell(failingSince, 'empty')).toContain('другой не нашёлся. Похоже, провайдер');
+		expect(tell(failingSince, 'failed')).toContain('Последний поиск не удался.');
+		// Искали в этом обрыве, а автосмену выключили потом: это правда.
+		expect(tell(NOW, 'empty', { enabled: false })).toContain('другой не нашёлся');
+	});
+
+	it('a refused saved account does not ask to check the input', () => {
+		const a = auto({ nextIn: 1, lastAttempt: { at: NOW, result: 'failed', errorCode: 'freevpn.invalid_input' } });
+		expect(noLink(down(), a)?.text).toContain(`Последний поиск не удался. ${m.m_freevpn_fail_saved_data()}`);
+	});
+
 	it('promises no search that will not happen', () => {
 		const off = noLink(down(), auto({ enabled: false }))?.text;
-		expect(off).toBe('Автоматическая смена сервера выключена. Прежний сервер проверяем каждые 30 секунд.');
+		expect(off).toBe('Автоматическая смена сервера выключена. Нынешний сервер проверяем каждые 30 секунд.');
 		expect(noLink(down(), auto({ phase: 'queued' }))?.text).toBe('Сейчас ищем сервер другому подключению, потом — этому.');
-		expect(noLink(down(), null)?.text).toBe('Прежний сервер проверяем каждые 30 секунд.');
+		expect(noLink(down(), null)?.text).toBe('Нынешний сервер проверяем каждые 30 секунд.');
 	});
 
 	it('a running search says why it started', () => {
 		expect(swapping(down({ fails: 3 }))?.title).toBe('Сервер не ответил 3 раза подряд. Ищем другой.');
 		expect(swapping(failed('skipped_place'))?.title).toBe('Сервер переехал в другой город (Москва). Ищем другой.');
+		// Сервер ответил один раз посреди поиска.
+		const answered = down({ fails: 0, failingSince: undefined, last: check().last });
+		expect(swapping(answered)?.title).toBe('Ищем другой сервер.');
 		// Новый сервер уже стоит: прежняя неудача — не о нём.
 		expect(swapping(check({ state: 'waiting', last: undefined }))?.title).toBe('Нашли другой сервер, проверяем его.');
+	});
+});
+
+describe('a search being stopped', () => {
+	it('is not called a search', () => {
+		for (const c of [down(), check({ state: 'waiting', last: undefined })]) {
+			expect(outage(row({ status: 'swapping', check: c, auto: auto({ enabled: false, phase: 'running' }) }), 'ru')).toEqual({ title: 'Останавливаем поиск.', text: '' });
+		}
 	});
 });
 
@@ -76,6 +108,8 @@ describe('texts of a row', () => {
 		expect(latencyText(check())).toBe('41 мс');
 		expect(latencyText(down())).toBe('нет ответа');
 		expect(latencyText(check({ state: 'paused' }))).toBe('');
+		// Одиночная неудача: рядом стоит «Работает».
+		expect(latencyText(check({ state: 'failing', fails: 1, last: down().last }))).toBe('');
 		expect(latencyText(check({ state: 'waiting', last: undefined }))).toBe('');
 		expect(latencyText(null)).toBe('');
 	});

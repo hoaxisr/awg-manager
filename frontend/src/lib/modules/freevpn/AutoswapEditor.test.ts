@@ -99,7 +99,7 @@ describe('AutoswapEditor', () => {
 		expect([...document.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
 			'Сервер не отвечает',
 			'Сервер переехал в город, который вы пропускаете: Москва, Петербург',
-			'Трафик пошёл мимо WARP',
+			'Сервер отвечает, но WARP на нём не работает',
 		]);
 		cleanup();
 		show({ check: check({ settings: { excludeColos: [] } }) });

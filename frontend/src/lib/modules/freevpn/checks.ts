@@ -43,6 +43,8 @@ export const CAUSE: Record<CheckCause, () => string> = {
 	not_warp: m.m_freevpn_check_bypass,
 };
 
+const isSlow = (e: CheckEntry) => e.ok && (e.latencyMs ?? 0) > SLOW_MS;
+
 function barText(e: CheckEntry, slow: boolean, locale: string): string {
 	const time = new Date(e.at * 1000).toLocaleTimeString(formatLocale(), { hour: '2-digit', minute: '2-digit' });
 	const parts = [
@@ -56,7 +58,7 @@ function barText(e: CheckEntry, slow: boolean, locale: string): string {
 
 export function strip(entries: CheckEntry[], locale: string): Bar[] {
 	return mergeChecks([], entries).map((e) => {
-		const slow = e.ok && (e.latencyMs ?? 0) > SLOW_MS;
+		const slow = isSlow(e);
 		return {
 			key: e.n,
 			kind: e.ok ? (slow ? 'slow' : 'ok') : 'fail',
@@ -73,6 +75,8 @@ export interface CheckStats {
 	avg: number;
 	min: number;
 	max: number;
+	/** Удачных, но медленных. */
+	slow: number;
 	/** Коды городов, через которые выходили, без повторов. */
 	cities: string[];
 }
@@ -88,6 +92,7 @@ export function stats(entries: CheckEntry[]): CheckStats | null {
 		avg: ms.length ? Math.round(ms.reduce((a, b) => a + b, 0) / ms.length) : 0,
 		min: ms.length ? Math.min(...ms) : 0,
 		max: Math.max(0, ...ms),
+		slow: ok.filter(isSlow).length,
 		cities: [...new Set(checks.flatMap((e) => e.colo || []))],
 	};
 }
@@ -100,6 +105,7 @@ export function percent(okPct: number, locale: string): string {
 export function summary(s: CheckStats, locale: string): string {
 	return [
 		m.m_freevpn_checks_summary({ percent: percent(s.okPct, locale) }),
+		s.slow > 0 ? m.m_freevpn_checks_summary_slow({ count: s.slow }) : '',
 		s.avg > 0 ? m.m_freevpn_checks_summary_delay(s) : '',
 		s.cities.length > 0
 			? m.m_freevpn_checks_summary_cities({ cities: s.cities.map((c) => cityName(c, locale) || c).join(', ') })

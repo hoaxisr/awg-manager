@@ -91,7 +91,7 @@ async function fetchMock(url: string, init: RequestInit = {}): Promise<Response>
 			return json({ stopped: true });
 		case '/autoswap': {
 			const { tunnelId, enabled } = JSON.parse(String(init.body));
-			const swap: AutoswapRow = { ...server.state.autoswap.find((a) => a.tunnelId === tunnelId)!, enabled, phase: 'idle' };
+			const swap: AutoswapRow = { ...server.state.autoswap.find((a) => a.tunnelId === tunnelId)!, enabled };
 			server.state = { ...server.state, autoswap: [swap] };
 			return json(swap);
 		}
@@ -663,6 +663,12 @@ describe('/free-vpn', () => {
 		await press('Не менять автоматически');
 		expect(sent.at(-1)).toEqual(['/autoswap', { tunnelId: warp.id, enabled: false }]);
 		expect(row()).toContain('Не менять сервер');
+		// Поиск модуль останавливает уже после ответа.
+		expect(text()).toContain('Останавливаем поиск.');
+		expect(button('Не менять автоматически')).toBeNull();
+		answers.delete('/state');
+		server.state = { ...server.state, autoswap: [auto({ enabled: false })] };
+		await event('freevpn.state');
 		expect(button('Найти другой сервер')).not.toBeNull();
 	});
 
@@ -676,6 +682,7 @@ describe('/free-vpn', () => {
 			await settle();
 			await press(m.common_save());
 		};
+		const lists = vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/tunnels').length;
 		await dialog(() => {
 			screen.getByRole('button', { name: 'Менять после' }).click();
 			flushSync();
@@ -683,12 +690,47 @@ describe('/free-vpn', () => {
 		});
 		expect(sent).toEqual([[`/api/tunnels/${warp.id}`, { check: { failThreshold: 5 } }]]);
 		expect(screen.queryByRole('dialog')).toBeNull();
+		// Список перечитан сам, без события ядра.
+		expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/tunnels').length).toBe(lists + 1);
 
 		answers.set('/autoswap', () => json({ code: 'freevpn.storage_error', message: 'x' }, 500));
 		await dialog(() => screen.getByRole('dialog').querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
 		expect(sent.slice(1)).toEqual([['/autoswap', { tunnelId: warp.id, enabled: false }]]);
 		// Отказ окно не закрывает: ввод цел.
 		expect(screen.queryByRole('dialog')).not.toBeNull();
+
+		// Ответ — сразу на странице, даже если состояние не перечиталось.
+		answers.delete('/autoswap');
+		answers.set('/state', () => json({ code: 'unavailable', message: '' }, 503));
+		await press(m.common_save());
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(screen.getByText('Если связь пропала').nextElementSibling?.textContent).toContain('Не менять сервер');
+	});
+
+	it('opens the history of the connection on the screen', async () => {
+		server.targets = [warp, second];
+		const swaps = [{ at: NOW, auto: true, cause: 'no_link' as const, oldEndpoint: '1.1.1.1:1', newEndpoint: '2.2.2.2:2', oldColo: 'ARN', colo: 'FRA' }];
+		server.state = { ...server.state, autoswap: [auto(), auto({ tunnelId: second.id, total: 1, swaps })] };
+		await open();
+		await press('WARP 2');
+		await press('История');
+		expect(screen.getByRole('dialog').textContent).toContain('Стокгольм');
+		// Итога последней смены ждут, пока проверка идёт; выключили её — уже нет.
+		expect(screen.getByRole('dialog').textContent).toContain('Проверяем');
+		server.check = check({ state: 'off', last: undefined, settings: { enabled: false } });
+		await event('tunnels');
+		expect(screen.getByRole('dialog').textContent).toContain('Не проверили');
+	});
+
+	it('a switch by hand is told once, above the connection', async () => {
+		server.targets = [warp];
+		server.check = down();
+		server.state = { ...server.state, autoswap: [auto()] };
+		await open();
+		expect(text()).toContain('Сервер не отвечает 14 минут.');
+		await press('Искать сейчас');
+		expect(text()).toContain('Меняем сервер у подключения «WARP HEL»');
+		expect(text()).not.toContain('Сервер не отвечает');
 	});
 
 	it('no timers: a new check moves the minutes without a request', async () => {
@@ -715,8 +757,8 @@ describe('/free-vpn', () => {
 		server.check = down({ state: 'paused' });
 		server.state = { ...server.state, autoswap: [auto()] };
 		await open();
-		expect(text()).toContain('Работает');
-		expect(text()).not.toMatch(/не отвечает|Нет связи|нет ответа/);
+		expect(document.querySelector('.badge')?.textContent?.trim()).toBe('Ждёт интернета');
+		expect(text()).not.toMatch(/Сервер не отвечает|Нет связи/);
 	});
 
 	it('messages carry no internal names', () => {

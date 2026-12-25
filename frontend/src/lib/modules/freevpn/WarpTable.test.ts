@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { down, entry, row } from './rows.test-helper';
+import { check, down, entry, row } from './rows.test-helper';
 import WarpTable from './WarpTable.svelte';
 
 const rows = [
@@ -42,6 +42,24 @@ describe('WarpTable', () => {
 		]);
 		// У остальных проверок ещё не было.
 		expect(screen.getAllByRole('img')).toHaveLength(1);
+	});
+
+	it('one failed check does not argue with "working"', () => {
+		show({ rows: [row({ check: check({ state: 'failing', fails: 1, last: down().last }) })] });
+		expect(cells(0)[1]).toBe('Работает');
+	});
+
+	it('a paused check is grey and says what it waits for', () => {
+		show({ rows: [row({ status: 'paused', check: check({ state: 'paused' }) })] });
+		expect(cells(0)[1]).toMatch(/^Ждёт интернета Проверка на паузе: у роутера нет интернета или не работает подключение/);
+	});
+
+	it('old checks are not shown as the present ones', () => {
+		show({ rows: [row({ enabled: false, status: 'off' })] });
+		expect(screen.queryByRole('img')).toBeNull();
+		cleanup();
+		show({ rows: [row({ check: check({ state: 'off', last: undefined, settings: { enabled: false } }) })] });
+		expect(screen.queryByRole('img')).toBeNull();
 	});
 
 	it('a connection without a link says why', () => {

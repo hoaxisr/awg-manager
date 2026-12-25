@@ -31,7 +31,7 @@ export { FREEVPN_RESOURCES, FREEVPN_STATE } from './resources';
 export type { FreevpnResource } from './resources';
 export { cityName, cityVia, placeLabel, skipCities, skipLabel } from './places';
 export { createFreeVpnState, FreeVpnState } from './state.svelte';
-export { blockedReason, connectedSince, contactText, failure, fallbackStart, pageView, pickMode, quietEnd, retryTarget, runKey, runNews, steps, targetGone, tunnelStatus, warpRows } from './view';
+export { blockedReason, connectedSince, contactText, failure, fallbackStart, pageView, pickMode, quietEnd, retryTarget, runKey, runNews, steps, targetGone, tunnelStatus, unchecked, warpRows } from './view';
 export type { Failure, PageView, StepId, TunnelStatus, WarpRow } from './view';
 export { default as WarpEmpty } from './WarpEmpty.svelte';
 export { default as WarpProgress } from './WarpProgress.svelte';

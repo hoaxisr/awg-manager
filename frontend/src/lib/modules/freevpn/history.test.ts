@@ -16,7 +16,7 @@ const swap = (over: Partial<SwapRecord> = {}): SwapRecord => ({
 	verdict: 'works',
 	...over,
 });
-const now = { colo: 'FRA', endpoint: '162.159.192.2:500' };
+const now = { colo: 'FRA', endpoint: '162.159.192.2:500', unchecked: false };
 const rows = (...swaps: SwapRecord[]) => historyRows(auto({ total: swaps.length, swaps }), now, 'ru');
 
 beforeEach(() => {
@@ -44,7 +44,7 @@ describe('history', () => {
 			outcome: { dot: 'success', text: 'Работает, 41 мс' },
 		});
 		expect(rows(swap({ cause: 'skipped_place' }))[0].why).toBe('Переехал в пропускаемый город');
-		expect(rows(swap({ cause: 'not_warp' }))[0].why).toBe('Трафик шёл мимо WARP');
+		expect(rows(swap({ cause: 'not_warp' }))[0].why).toBe('WARP не работал');
 		expect(rows(swap({ auto: false, cause: undefined, verdict: undefined }))[0]).toMatchObject({
 			why: 'Сменили вручную',
 			outcome: { dot: null, text: '41 мс' },
@@ -64,6 +64,10 @@ describe('history', () => {
 		expect(text({ verdict: 'not_working' })).toBe('Не заработал');
 		expect(text({ verdict: undefined })).toBe('Проверяем');
 		expect(text({ verdict: undefined, closed: true })).toBe('Сменили раньше, чем проверили');
+		// Проверка стоит — итога ждать не от кого, а известный остаётся.
+		const stopped = (over: Partial<SwapRecord>) => historyRows(auto({ total: 1, swaps: [swap(over)] }), { ...now, unchecked: true }, 'ru')[0].outcome.text;
+		expect(stopped({ verdict: undefined })).toBe('Не проверили');
+		expect(stopped({})).toBe('Работает, 41 мс');
 	});
 
 	it('an unknown place is the address without the port', () => {
@@ -72,7 +76,26 @@ describe('history', () => {
 		expect(serverPlace('', '[2606:4700:d0::a29f:c001]:2408', 'ru').text).toBe('[2606:4700:d0::a29f:c001]');
 	});
 
-	it('the last empty search is the first row', () => {
+	it('an empty search stands at its time and names the server of that time', () => {
+		const search = (iso: string, total = 2) => {
+			const swaps = [
+				swap({ oldColo: 'ARN', colo: 'FRA' }),
+				swap({ at: at('2026-12-24T09:05:00'), oldColo: 'HEL', colo: 'ARN' }),
+			];
+			const lastAttempt = { at: at(iso), cause: 'no_link' as const, result: 'empty' as const, errorCode: '' };
+			const table = historyRows(auto({ total, swaps, lastAttempt }), now, 'ru');
+			const i = table.findIndex((r) => r.to === null);
+			return [i, table[i].from?.text];
+		};
+		expect(search('2026-12-25T19:40:00')).toEqual([0, 'Франкфурт']);
+		expect(search('2026-12-25T10:00:00')).toEqual([1, 'Стокгольм']);
+		expect(search('2026-12-21T10:00:00')).toEqual([2, 'Хельсинки']);
+		// Были и другие смены, их уже не видно: какая шла за поиском, неизвестно.
+		expect(search('2026-12-21T10:00:00', 45)).toEqual([2, undefined]);
+		expect(search('2026-12-25T10:00:00', 45)).toEqual([1, 'Стокгольм']);
+	});
+
+	it('a fresh empty search is the first row', () => {
 		const attempt = { at: at('2026-12-25T19:40:00'), cause: 'no_link' as const, errorCode: 'freevpn.no_working_attempt' };
 		const table = (result: 'empty' | 'cancelled') =>
 			historyRows(auto({ total: 1, swaps: [swap()], lastAttempt: { ...attempt, result } }), now, 'ru');

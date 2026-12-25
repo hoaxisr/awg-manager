@@ -37,7 +37,7 @@ describe('strip', () => {
 		expect(text({ latencyMs: 210 })).toBe('210 мс, медленно, Хельсинки');
 		expect(text(fail)).toBe('нет ответа');
 		expect(text({ ok: false, colo: 'DME', cause: 'skipped_place' })).toBe('пропускаемый город, Москва');
-		expect(text({ ok: false, cause: 'not_warp' })).toBe('трафик мимо WARP, Хельсинки');
+		expect(text({ ok: false, cause: 'not_warp' })).toBe('WARP не работает, Хельсинки');
 	});
 });
 
@@ -51,7 +51,7 @@ describe('mergeChecks', () => {
 describe('stats', () => {
 	it('ignore failures in latency but count them in percent', () => {
 		const s = stats([entry(1, { latencyMs: 40 }), entry(2, { latencyMs: 60 }), entry(3, fail), entry(4, pause)]);
-		expect(s).toEqual({ okPct: 67, avg: 50, min: 40, max: 60, cities: ['HEL'] });
+		expect(s).toEqual({ okPct: 67, avg: 50, min: 40, max: 60, slow: 0, cities: ['HEL'] });
 		// Ответ из пропускаемого города — неудача, хотя время у него есть.
 		expect(stats([entry(1), entry(2, { ok: false, latencyMs: 900, cause: 'skipped_place' })])).toMatchObject({ okPct: 50, avg: 40, max: 40 });
 	});
@@ -67,5 +67,7 @@ describe('stats', () => {
 			'Удачных проверок: 100 %. Задержка от 40 до 60 мс, в среднем 50 мс. Города: Хельсинки, Франкфурт.',
 		);
 		expect(words([entry(1, fail)])).toBe('Удачных проверок: 0 %.');
+		// В таблице медленные отличаются только цветом: счёт — словами.
+		expect(words([entry(1), entry(2, { latencyMs: 210 }), entry(3, { ok: false, latencyMs: 900, cause: 'skipped_place' })])).toContain('Медленных: 1.');
 	});
 });

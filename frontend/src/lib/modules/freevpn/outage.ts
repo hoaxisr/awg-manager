@@ -28,9 +28,9 @@ export function serverAge(row: WarpRow): string {
 	return age < 0 ? '' : m.m_freevpn_server_for({ time: duration(age) });
 }
 
-/** Задержка последней проверки; пусто — проверки сейчас нет. */
+/** Задержка последней проверки; пусто — проверки сейчас нет или она разошлась с «Работает»: одиночная неудача — ещё не обрыв. */
 export function latencyText(check: TunnelCheck | null): string {
-	if (!check?.last || !['ok', 'failing', 'down'].includes(check.state)) return '';
+	if (!check?.last || !['ok', 'down'].includes(check.state)) return '';
 	const { latencyMs, ok } = check.last;
 	if (latencyMs !== undefined) return m.m_freevpn_ms({ ms: latencyMs });
 	return ok ? '' : m.m_freevpn_check_silent();
@@ -47,6 +47,9 @@ export function downReason(check: TunnelCheck, locale: string): string {
 	return m.m_freevpn_down_silent({ time: duration((last?.at ?? 0) - (failingSince ?? last?.at ?? 0)) });
 }
 
+/** Общий текст этого отказа зовёт проверить введённое, а здесь негодно сохранённое. */
+const searchError = (code: string) => (code === 'freevpn.invalid_input' ? m.m_freevpn_fail_saved_data() : errorText(code));
+
 export interface Outage {
 	title: string;
 	text: string;
@@ -59,13 +62,19 @@ export function outage(row: WarpRow, locale: string): Outage | null {
 	const cause = check.last?.cause ?? 'no_link';
 
 	if (status === 'swapping') {
+		if (!auto?.enabled) return { title: m.m_freevpn_down_stopping(), text: '' };
 		// Новый сервер уже стоит: прежняя неудача — не о нём.
 		if (check.state !== 'down') return { title: m.m_freevpn_down_placed(), text: m.m_freevpn_down_search_hint() };
+		// Сервер ответил посреди поиска: неудач подряд нет, но обрыв кончится только второй удачей.
+		if (check.fails === 0) return { title: m.m_freevpn_down_searching_only(), text: m.m_freevpn_down_search_hint() };
 		const why = cause === 'no_link' ? m.m_freevpn_down_times({ count: check.fails }) : `${downReason(check, locale)}.`;
 		return { title: `${why} ${m.m_freevpn_down_searching()}`, text: m.m_freevpn_down_search_hint() };
 	}
 
-	const empty = auto?.lastAttempt?.result === 'empty';
+	// Модуль помнит попытку и после обрыва, к которому она относилась.
+	const attempt =
+		check.failingSince !== undefined && (auto?.lastAttempt?.at ?? 0) >= check.failingSince ? auto?.lastAttempt : undefined;
+	const empty = attempt?.result === 'empty';
 	const { intervalSec, failThreshold } = check.settings;
 	const recheck = every(intervalSec);
 	const text: string[] = [];
@@ -75,8 +84,8 @@ export function outage(row: WarpRow, locale: string): Outage | null {
 		text.push(m.m_freevpn_down_queued());
 	} else {
 		if (empty && cause === 'no_link') text.push(m.m_freevpn_down_provider());
-		if (auto?.lastAttempt?.result === 'failed') {
-			text.push(m.m_freevpn_down_search_failed({ reason: errorText(auto.lastAttempt.errorCode) }));
+		if (attempt?.result === 'failed') {
+			text.push(m.m_freevpn_down_search_failed({ reason: searchError(attempt.errorCode) }));
 		}
 		text.push(
 			auto?.enabled && auto.nextIn !== undefined

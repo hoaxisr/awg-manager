@@ -189,8 +189,11 @@ describe('tunnelStatus', () => {
 
 	it('paused is not no link', () => {
 		const paused = down({ state: 'paused' });
-		expect(tunnelStatus(true, 'running', paused)).toBe('working');
-		expect(tunnelStatus(true, 'starting', paused)).toBe('connecting');
+		expect(tunnelStatus(true, 'running', paused)).toBe('paused');
+		expect(tunnelStatus(true, 'starting', paused)).toBe('paused');
+		// Ошибка и выключенное подключение важнее.
+		expect(tunnelStatus(true, 'error', paused)).toBe('error');
+		expect(tunnelStatus(false, 'stopped', paused)).toBe('off');
 		const row = warpRows([own], [core(own.id, { check: paused })], state, [])[0];
 		expect(outage(row, 'ru')).toBeNull();
 	});
@@ -210,7 +213,7 @@ describe('tunnelStatus', () => {
 	it('the badge does not call a working link missing', () => {
 		const text = (cause: 'no_link' | 'skipped_place' | 'not_warp') =>
 			statusText(warpRows([own], [core(own.id, { check: down({ last: { at: 1, ok: false, cause } }) })], state, [])[0]);
-		expect([text('no_link'), text('skipped_place'), text('not_warp')]).toEqual(['Нет связи', 'Сервер переехал', 'Мимо WARP']);
+		expect([text('no_link'), text('skipped_place'), text('not_warp')]).toEqual(['Нет связи', 'Сервер переехал', 'WARP не работает']);
 	});
 });
 
@@ -310,6 +313,10 @@ describe('failure', () => {
 		// Подключился позже срока: говорить о неудаче больше не о чем.
 		expect(connectedSince(silent, at('starting'))).toBe(false);
 		expect(connectedSince(silent, at('running'))).toBe(true);
+		// Подключался, а потом пропал интернет: неудача запуска тут ни при чём.
+		const paused = (handshake?: number) => warpRows([own], [core(own.id, { handshake, check: down({ state: 'paused' }) })], parseState(STATE_DONE), []);
+		expect(connectedSince(silent, paused(1797800000))).toBe(true);
+		expect(connectedSince(silent, paused())).toBe(false);
 		expect(connectedSince({ ...silent, written: '' }, at('running'))).toBe(false);
 		expect(connectedSince({ ...silent, outcome: 'unknown' }, at('running'))).toBe(false);
 	});
