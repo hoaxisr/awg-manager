@@ -71,11 +71,11 @@ pub async fn remove(w: &World, id: &TunnelId) -> Report<()> {
 
 /// Правка работающей записи (Р14): новая запись — из хранилища, `old` — какой была.
 /// `Some` — новый адрес endpoint ушёл в NDMS: память задачи берёт его (финальное ревью).
-/// `v6` — IPv6-адрес, на котором пир стоит сейчас: правка его полей и WAN адрес затирает
-/// (`wg_endpoint`).
-pub async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel, v6: Option<SocketAddr>) -> Report<Option<SocketAddr>> {
+/// `known` — адрес, на котором пир стоит сейчас: на него смена WAN ставит нового пира, без DNS, а
+/// IPv6 возвращается после правки полей пира (`wg_endpoint`).
+pub async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel, known: Option<SocketAddr>) -> Report<Option<SocketAddr>> {
     let mut op = Op::new(w, id);
-    let r = edit_steps(&mut op, old, v6).await;
+    let r = edit_steps(&mut op, old, known).await;
     op.report(r)
 }
 
@@ -396,7 +396,7 @@ async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     op.save(|d, id| record::set_link(d, id, None)).await
 }
 
-async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, v6: Option<SocketAddr>) -> Result<Option<SocketAddr>, Reason> {
+async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, known: Option<SocketAddr>) -> Result<Option<SocketAddr>, Reason> {
     let w = op.w;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
@@ -410,14 +410,15 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, v6: Option<SocketAddr>) -> Re
     // Обращение к отсутствующей записи создало бы её (rci B8).
     let own = claim(op, l).await?.ok_or(Reason::RemovedExternally)?;
     // Новый пир или новый endpoint — адрес разрешается здесь, отказ — до любой команды
-    // (B13). Ключ и endpoint прежние — endpoint не шлётся (у пира остаётся свой), DNS
-    // правку не держит (R2).
-    let renewed = peer_renewed(t, old);
+    // (B13). Ключ и endpoint прежние — endpoint не шлётся (у пира остаётся свой), а при смене
+    // WAN он известен: DNS правку не держит (R2). WAN лежащей записи поставит старт.
     let running = own.iface().conf == "running";
-    let ep = if renewed {
-        Some(route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.map_err(Reason::Dns)?)
-    } else {
-        None
+    let moved = server_changed(t, old);
+    let renewed = moved || (running && t.wan() != old.wan());
+    let ep = match known {
+        _ if !renewed => None,
+        Some(ep) if !moved => Some(ep),
+        _ => Some(route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.map_err(Reason::Dns)?),
     };
     let mut cmds = Vec::new();
     if t.name() != old.name() {
@@ -443,7 +444,7 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, v6: Option<SocketAddr>) -> Re
         });
     }
     let dns = Dns::plan(&own, t, &mut cmds, i.dns != oi.dns);
-    if peer_changed {
+    if peer_changed || renewed {
         cmds.extend(peer_cmds(&own, t, old, ep));
     }
     // У лежащей записи рукопожатия не будет, ждать адреса нечего — сети сразу, тем же батчем: между
@@ -453,19 +454,14 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, v6: Option<SocketAddr>) -> Re
     if !running {
         cmds.extend(nets.take());
     }
-    // Привязка к WAN у работающей — сразу (M4); у нового пира `connect` уже в `peer_cmds`.
-    let rebound = t.wan() != old.wan();
-    if rebound && running && !renewed {
-        cmds.push(own.peer(own::peer_connect(&t.peer().public_key, via_of(t))));
-    }
-    // Изменилось только то, что живёт от старта (DNS выключенной записи), — слать нечего.
+    // Изменилось только то, что живёт от старта (DNS и WAN выключенной записи), — слать нечего.
     if cmds.is_empty() {
         return Ok(None);
     }
     let r = op.batch(&cmds, None).await;
     // И при отказе: батч мог примениться частью.
-    let back = match v6 {
-        Some(v6) if (peer_changed || rebound) && !renewed && running => wg_endpoint(op, l.kernel(), &p.public_key, v6).await,
+    let back = match known.filter(SocketAddr::is_ipv6) {
+        Some(v6) if peer_changed && !renewed && running => wg_endpoint(op, l.kernel(), &p.public_key, v6).await,
         _ => Ok(()),
     };
     dns.save(op, t, &r).await?;
@@ -489,10 +485,10 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, v6: Option<SocketAddr>) -> Re
 /// за стартом/перенацеливанием. Запись — правда: PSK в ней нет — снятие `{"no":true}`.
 /// Дамп `WgRead` PSK не отдаёт, поэтому снятие шлётся и пиру без PSK; ответ NDMS на снятие
 /// отсутствующего на стенде не снят (CARRY стенда) — отказ держал бы `stale`.
-/// `v6` — как у `apply_edit`.
-pub async fn reapply(w: &World, id: &TunnelId, v6: Option<SocketAddr>) -> Report<()> {
+/// `known` — как у `apply_edit`; нужен только IPv6.
+pub async fn reapply(w: &World, id: &TunnelId, known: Option<SocketAddr>) -> Report<()> {
     let mut op = Op::new(w, id);
-    let r = reapply_steps(&mut op, v6).await;
+    let r = reapply_steps(&mut op, known.filter(SocketAddr::is_ipv6)).await;
     op.report(r)
 }
 
@@ -587,11 +583,12 @@ impl Dns {
     }
 }
 
-/// Правка ставит пира заново: другой ключ или другой сервер. Замена одного endpoint оставила бы
-/// сеанс прежнего сервера: WireGuard шлёт им данные новому и лишь через 15 с тишины начинает
-/// рукопожатие (стенд, NDMS 5.2.2: без связи 16 с).
-/// Перенацеливание (`retarget`: WAN, DDNS) сеанс сохраняет — сервер там прежний.
-fn peer_renewed(t: &Tunnel, old: &Tunnel) -> bool {
+/// Другой ключ или другой сервер. Правка ставит тогда пира заново: замена одного endpoint оставила
+/// бы сеанс прежнего сервера — WireGuard шлёт им данные новому и лишь через 15 с тишины начинает
+/// рукопожатие (стенд, NDMS 5.2.2: без связи 16 с). Смена WAN у поднятой — так же и по той же
+/// причине: данные приходят к серверу другим путём, на узел WARP без нашего сеанса (стенд: тоже
+/// 16 с). Перенацеливание (`retarget`: WAN переключил сам NDMS, DDNS) сеанс сохраняет.
+fn server_changed(t: &Tunnel, old: &Tunnel) -> bool {
     let (p, op) = (t.peer(), old.peer());
     p.public_key != op.public_key || p.endpoint != op.endpoint
 }
@@ -600,10 +597,10 @@ fn peer_renewed(t: &Tunnel, old: &Tunnel) -> bool {
 /// нового: у свежего пира его нет, а старт идёт только при следующем запуске.
 /// Сетей и keepalive нового пира здесь нет: у поднятой записи их ставит `edit_steps`, когда адрес
 /// сервера уже в ядре, — раньше рукопожатие начал бы keepalive или чужой трафик (DNS роутера).
-/// `ep` — у нового пира; иначе endpoint не шлётся.
+/// `ep` — только у нового пира: без него пир прежний, и endpoint не шлётся.
 fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>) -> Vec<Value> {
     let (p, op) = (t.peer(), old.peer());
-    let renewed = peer_renewed(t, old);
+    let renewed = ep.is_some();
     let psk = match (&op.preshared_key, &p.preshared_key) {
         (_, Some(k)) if renewed => Psk::Set(k),
         (_, None) if renewed => Psk::Keep,
@@ -613,17 +610,16 @@ fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>)
         (Some(_), None) => Psk::Remove,
         (None, None) => Psk::Keep,
     };
-    let ep = ep.map(ndms_endpoint);
-    if renewed {
+    if let Some(ep) = ep {
         return vec![
             own.peer(own::peer_no(&op.public_key)),
-            own.peer(own::peer_new(&p.public_key, psk, ep.as_deref())),
+            own.peer(own::peer_new(&p.public_key, psk, Some(&ndms_endpoint(ep)))),
             own.peer(own::peer_connect(&p.public_key, via_of(t))),
         ];
     }
     let allowed = allowed_ips(&p.allowed_ips);
     let ka = p.persistent_keepalive.as_deref();
-    let mut cmds = vec![own.peer(own::peer_full(&p.public_key, psk, ep.as_deref(), &allowed, ka))];
+    let mut cmds = vec![own.peer(own::peer_full(&p.public_key, psk, None, &allowed, ka))];
     // `allow-ips` инкрементальное: снятые правкой сети — своими командами (приёмка
     // задачи 17), после полного пира: отвергнут он — работающий пир не теряет прежние
     // сети (снятых в новом наборе нет). У нового пира снимать нечего — старый пир
@@ -1532,26 +1528,47 @@ mod tests {
         assert_eq!(x.posts().len(), 1);
     }
 
-    // Мутация: смена WAN без `connect` / и у выключенной → красный.
+    // Приёмка (стенд KN-1810): прежний сеанс после смены WAN молчал 16 с — пир ставится заново, как при
+    // смене сервера, на прежний адрес: имя не разрешается, а правка проходит. Выключенную запись
+    // привяжет старт. Мутация: только `connect` / резолв вместо известного адреса / пир и у выключенной
+    // → красный.
     #[tokio::test]
     async fn tunnels_m4_native_wan_change_updates_connect() {
-        for (conf, sent) in [("running", true), ("disabled", false)] {
-            let x = linked(tun_with(|_| {}), LABEL, conf).await;
-            let old = x.t();
-            let e = TunnelEdit { wan: Some(WanRef::Iface("PPPoE0".into())), ..TunnelEdit::default() };
-            x.owned(move |d, id| record::edit(d, id, e, None)).await;
-            assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
-            let want = if sent { vec![json!([peer_b(json!({"key": KEY, "connect": {"via": "PPPoE0"}}))])] } else { vec![] };
-            assert_eq!(x.posts(), want, "{conf}");
-            // Обратно на «любой WAN».
-            let old = x.t();
-            let e = TunnelEdit { wan: Some(WanRef::Auto), ..TunnelEdit::default() };
-            x.owned(move |d, id| record::edit(d, id, e, None)).await;
-            x.f.clear();
-            assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
-            let want = if sent { vec![json!([peer_b(json!({"key": KEY, "connect": true}))])] } else { vec![] };
-            assert_eq!(x.posts(), want, "{conf}");
+        let ep: SocketAddr = "192.0.2.9:51820".parse().unwrap();
+        for conf in ["running", "disabled"] {
+            let x = linked(tun_with(|c| c.peer.endpoint = "vpn.example.com:51820".into()), LABEL, conf).await;
+            // И обратно на «любой WAN».
+            for (wan, connect) in [(WanRef::Iface("PPPoE0".into()), json!({"via": "PPPoE0"})), (WanRef::Auto, json!(true))] {
+                x.f.clear();
+                let old = x.edit_with(move |e, _| e.wan = Some(wan)).await;
+                let r = super::apply_edit(&x.w, &x.id, &old, Some(ep)).await.result;
+                if conf == "disabled" {
+                    assert_eq!((r, x.posts()), (Ok(None), vec![]));
+                    continue;
+                }
+                assert_eq!(r, Ok(Some(ep)));
+                let new = json!({"key": KEY, "endpoint": {"address": "192.0.2.9:51820"}});
+                let batch = [json!({"key": KEY, "no": true}), new, json!({"key": KEY, "connect": connect})].map(peer_b);
+                let nets = json!({"key": KEY, "allow-ips": [{"address": "0.0.0.0", "mask": "0.0.0.0"}]});
+                assert_eq!(x.posts(), [json!(batch), json!([peer_b(nets)])]);
+            }
+            assert!(x.rec.lines().is_empty(), "{:?}", x.rec.lines());
         }
+    }
+
+    // Мутация: адрес прежнего сервера вместо нового при смене и сервера, и WAN → красный.
+    #[tokio::test]
+    async fn tunnels_edit_endpoint_and_wan_resolves_new_server() {
+        let x = linked(tun_with(|_| {}), LABEL, "running").await;
+        let old = x
+            .edit_with(|e, p| {
+                e.wan = Some(WanRef::Iface("PPPoE0".into()));
+                p.endpoint = "192.0.2.7:2408".into();
+            })
+            .await;
+        let r = super::apply_edit(&x.w, &x.id, &old, Some("192.0.2.9:51820".parse().unwrap())).await.result;
+        assert_eq!(r, Ok(Some("192.0.2.7:2408".parse().unwrap())));
+        assert!(x.posts()[0].to_string().contains("192.0.2.7:2408"), "{:?}", x.posts());
     }
 
     // Смена сервера у прежнего ключа: пир снят и поставлен заново — сеанс с прежним сервером не
@@ -1616,17 +1633,21 @@ mod tests {
     // выключенной → красный.
     #[tokio::test]
     async fn tunnels_edit_waits_for_new_peer_address_before_nets() {
-        for new_key in [false, true] {
+        type Edit = fn(&mut TunnelEdit, &mut PeerEdit);
+        let cases: [(Edit, &str, &[&str]); 3] = [
+            (|_, p| p.endpoint = "192.0.2.7:2408".into(), "192.0.2.7", &["write"]),
+            (|_, p| p.public_key = NEW_KEY.into(), "192.0.2.1", &["write"]),
+            (|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into())), "192.0.2.1", &[]),
+        ];
+        for (n, (f, ep, down)) in cases.into_iter().enumerate() {
             for conf in ["running", "disabled"] {
                 let x = linked(tun_with(|_| {}), LABEL, conf).await;
-                x.f.set_peer(N, "чужой", if new_key { "192.0.2.1" } else { "192.0.2.7" });
+                x.f.set_peer(N, "чужой", ep);
                 x.f.peer_lag(2);
-                let old = x
-                    .edit(move |p| if new_key { p.public_key = NEW_KEY.into() } else { p.endpoint = "192.0.2.7:2408".into() })
-                    .await;
-                assert!(matches!(apply_edit(&x.w, &x.id, &old).await.result, Ok(Some(_))));
-                let want: &[&str] = if conf == "running" { &["write", "read", "read", "read", "write"] } else { &["write"] };
-                assert_eq!(peer_reqs(&x.f), want, "{new_key} {conf}");
+                let old = x.edit_with(f).await;
+                assert!(apply_edit(&x.w, &x.id, &old).await.result.is_ok());
+                let want: &[&str] = if conf == "running" { &["write", "read", "read", "read", "write"] } else { down };
+                assert_eq!(peer_reqs(&x.f), want, "{n} {conf}");
             }
         }
     }
@@ -1661,7 +1682,7 @@ mod tests {
     #[tokio::test]
     async fn tunnels_v6_wg_set_waits_for_placeholder() {
         const V6: &str = "[2001:db8::7]:2408";
-        for step in ["edit", "start", "retarget"] {
+        for step in ["edit", "wan", "start", "retarget"] {
             let start = step == "start";
             let c = tun_with(|c| {
                 if start {
@@ -1679,11 +1700,15 @@ mod tests {
                     let old = x.edit(|p| p.endpoint = V6.into()).await;
                     assert!(matches!(apply_edit(&x.w, &x.id, &old).await.result, Ok(Some(_))));
                 }
+                "wan" => {
+                    let old = x.edit_with(|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into()))).await;
+                    assert!(matches!(super::apply_edit(&x.w, &x.id, &old, Some(V6.parse().unwrap())).await.result, Ok(Some(_))));
+                }
                 "start" => assert!(matches!(x.start(None).await.result, Ok(Started::Up(Some(_))))),
                 _ => assert_eq!(retarget(&x.w, &x.id, V6.parse().unwrap(), None).await.result, Ok(())),
             }
             assert_eq!(x.rec.lines(), vec![format!("{WG} set {K} peer {KEY} endpoint {V6}")], "{step}");
-            let want: &[&str] = if step == "edit" { &["write", "read", "read", "read", "write"] } else { &["write", "read", "read", "read"] };
+            let want: &[&str] = if matches!(step, "edit" | "wan") { &["write", "read", "read", "read", "write"] } else { &["write", "read", "read", "read"] };
             assert_eq!(*before.lock().unwrap(), want, "{step}");
         }
     }
@@ -1709,15 +1734,15 @@ mod tests {
         }
     }
 
-    // Приёмка (стенд KN-1810): `allow-ips`, новое значение keepalive и `connect` с другой привязкой
-    // пишут пиру заглушку заново — такая правка у туннеля с IPv6-сервером кончается `wg set` прежнего
-    // адреса, и при отказе батча: он мог примениться частью. Имя и лежащая запись адреса не трогают,
-    // новому серверу прежний адрес не нужен. Мутация: без `wg set` (и только при смене WAN) / до батча /
-    // только при успехе / при любой правке / у лежащей / у нового пира → красный.
+    // Приёмка (стенд KN-1810): `allow-ips` и новое значение keepalive пишут пиру заглушку заново —
+    // правка полей пира с IPv6-сервером кончается `wg set` прежнего адреса, и при отказе батча: он мог
+    // примениться частью. Имя и лежащая запись адреса не трогают, новому серверу прежний адрес не
+    // нужен. Мутация: без `wg set` / до батча / только при успехе / при любой правке / у лежащей / у
+    // нового пира / и для IPv4 → красный.
     #[tokio::test]
     async fn tunnels_edit_of_peer_fields_restores_v6_endpoint() {
         type Edit = fn(&mut TunnelEdit, &mut PeerEdit);
-        let cases: [(Edit, &str, bool, bool); 11] = [
+        let cases: [(Edit, &str, bool, bool); 7] = [
             (|_, p| p.persistent_keepalive = Some("25".into()), "running", true, true),
             (|_, p| p.allowed_ips = vec!["10.0.0.0/8".into()], "running", true, true),
             (|_, p| p.preshared_key = Some(PSK.into()), "running", true, true),
@@ -1725,24 +1750,11 @@ mod tests {
             (|_, p| p.persistent_keepalive = Some("25".into()), "disabled", true, false),
             (|_, p| p.endpoint = "192.0.2.7:2408".into(), "running", true, false),
             (|e, _| e.name = Some("other".into()), "running", true, false),
-            (|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into())), "running", true, true),
-            (|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into())), "running", false, true),
-            (|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into())), "disabled", true, false),
-            (
-                |e, p| {
-                    e.wan = Some(WanRef::Iface("PPPoE0".into()));
-                    p.endpoint = "192.0.2.7:2408".into();
-                },
-                "running",
-                true,
-                false,
-            ),
         ];
         for (n, (f, conf, ok, set)) in cases.into_iter().enumerate() {
             let x = linked(tun_with(|c| c.peer.endpoint = "vpn.example.com:51820".into()), LABEL, conf).await;
             if !ok {
                 x.f.rule("keepalive", Reply::Status("nope"));
-                x.f.rule("connect", Reply::Status("nope"));
             }
             let sent = Arc::new(AtomicUsize::new(0));
             let (seen, fake) = (sent.clone(), x.f.clone());
@@ -1757,12 +1769,18 @@ mod tests {
     }
 
     // Полное применение кончается `wg set` известного IPv6-адреса, и при отказе батча. Пира в
-    // устройстве нет — `wg set` завёл бы его мимо NDMS. Мутация: без `wg set` / до батча / только при
-    // успехе / без проверки пира → красный.
+    // устройстве нет — `wg set` завёл бы его мимо NDMS; адрес IPv4 держит сам NDMS. Мутация: без
+    // `wg set` / до батча / только при успехе / без проверки пира / и для IPv4 → красный.
     #[tokio::test]
     async fn tunnels_reapply_restores_v6_endpoint_of_live_peer() {
         let stat = |k| PeerStat { public_key: k, endpoint: None, last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] };
-        for (ok, live, set) in [(true, [0; 32], true), (false, [0; 32], true), (true, [7; 32], false)] {
+        const V6: &str = "[2001:db8::7]:51820";
+        for (ok, live, at, set) in [
+            (true, [0; 32], V6, true),
+            (false, [0; 32], V6, true),
+            (true, [7; 32], V6, false),
+            (true, [0; 32], "192.0.2.7:51820", false),
+        ] {
             let mut x = linked(tun_with(|_| {}), LABEL, "running").await;
             let wg = Arc::new(FakeWg::default());
             wg.set(K, vec![stat(live)]);
@@ -1773,9 +1791,8 @@ mod tests {
             let sent = Arc::new(AtomicUsize::new(0));
             let (seen, fake) = (sent.clone(), x.f.clone());
             x.rec.rule("endpoint", Run::Call(Box::new(move || seen.store(peer_reqs(&fake).len(), Ordering::SeqCst))));
-            let v6 = "[2001:db8::7]:51820".parse().unwrap();
-            assert_eq!(super::reapply(&x.w, &x.id, Some(v6)).await.result.is_ok(), ok);
-            let want: Vec<String> = set.then(|| format!("{WG} set {K} peer {KEY} endpoint {v6}")).into_iter().collect();
+            assert_eq!(super::reapply(&x.w, &x.id, Some(at.parse().unwrap())).await.result.is_ok(), ok);
+            let want: Vec<String> = set.then(|| format!("{WG} set {K} peer {KEY} endpoint {at}")).into_iter().collect();
             assert_eq!(x.rec.lines(), want, "{ok} {live:?}");
             assert_eq!(sent.load(Ordering::SeqCst), usize::from(set), "после батча");
         }
