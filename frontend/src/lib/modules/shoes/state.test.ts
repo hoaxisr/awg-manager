@@ -495,6 +495,35 @@ describe('shoes page: actions', () => {
 		expect(page.toggleError).toBeNull();
 	});
 
+	it('a refusal to repeat stays beside a working engine until its reason is gone or something else is done', async () => {
+		const lastError = { code: 'shoes.rule_list', message: 'm', ruleList: null };
+		const failed = { ...ON, lastError };
+		await open(failed);
+		const refused = { on: true, error: new ApiError('internal', 'm', 500) };
+		h.enable.mockRejectedValue(refused.error);
+		await page.setEnabled(true);
+		expect(page.toggleError).toEqual(refused);
+		await event('shoes.state');
+		expect(page.toggleError).toEqual(refused);
+		h.getState.mockResolvedValue(ON);
+		await event('shoes.state');
+		expect(page.toggleError).toBeNull();
+
+		h.getState.mockResolvedValue(failed);
+		await page.setEnabled(true);
+		expect(page.toggleError).toEqual(refused);
+		page.edit(moveRule(page.draft!, 0, 1));
+		await page.save();
+		expect(page.toggleError).toBeNull();
+		page.cancel();
+
+		// Следующее нажатие — тоже действие.
+		await page.setEnabled(true);
+		h.enable.mockResolvedValue(undefined);
+		await page.setEnabled(true);
+		expect(page.toggleError).toBeNull();
+	});
+
 	it('a choice rereads nodes, also when it is applied but not kept', async () => {
 		await open(ON);
 		h.getNodes.mockClear();

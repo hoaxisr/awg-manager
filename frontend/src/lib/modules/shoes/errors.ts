@@ -141,6 +141,8 @@ function stateText(code: string, s: ShoesState): string {
 		case 'shoes.refused':
 			return s.running ? m.m_shoes_error_refused() : m.m_shoes_error_config();
 		case 'shoes.exited':
+			// Снова отвечает — упал он на новых настройках, и они оставлены: простой перезапуск причину снимает.
+			if (s.ready) return m.m_shoes_error_refused();
 			return s.running ? m.m_shoes_error_restarted() : m.m_shoes_error_stopped();
 		default:
 			return (TEXTS[code] ?? m.m_shoes_error_state_unknown)();

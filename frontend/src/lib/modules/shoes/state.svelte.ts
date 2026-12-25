@@ -77,7 +77,7 @@ export class ShoesPage {
 	);
 
 	toggling = $state(false);
-	/** `on` — включали; держится, пока состояние не станет тем, о котором просили. */
+	/** `on` — включали; держится до следующего действия или пока состояние не станет тем, о котором просили. */
 	toggleError = $state.raw<{ on: boolean; error: unknown } | null>(null);
 
 	/** Группа, в которой меняется туннель. */
@@ -156,7 +156,8 @@ export class ShoesPage {
 		if (s.applied !== this.state?.applied) this.nodes = null;
 		this.state = s;
 		this.stateError = null;
-		if (this.toggleError?.on ? mode(s) === 'on' : !s.right.held) this.toggleError = null;
+		// Повторяют и при работающем движке: «работает» с прежней причиной — ещё не то, о чём просили.
+		if (this.toggleError?.on ? mode(s) === 'on' && !s.lastError : !s.right.held) this.toggleError = null;
 		if (missed) void this.loadModel();
 		// Состояние меняется и на каждой пачке записанных маршрутов: узлам до неё дела нет.
 		const nodesFor = s.ready ? JSON.stringify([s.applied, s.choices]) : null;
@@ -252,6 +253,7 @@ export class ShoesPage {
 		const sent = this.draft.model;
 		this.saving = true;
 		this.saveError = null;
+		this.toggleError = null;
 		try {
 			if (force || (await this.#unchanged())) await this.#put(sent);
 		} catch (e) {

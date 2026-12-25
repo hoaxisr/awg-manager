@@ -96,10 +96,13 @@ describe('shoes state panel', () => {
 		const down = { running: false, ready: false };
 		const remove = (dns: string) => `Если в роутере прописан сервер DNS ${dns}, уберите его: без маршрутизации он не отвечает.`;
 		const { rerender } = show(shoesState({ ...down, clientDns: '172.19.7.2' }));
-		expect(text()).toContain(remove('172.19.7.2'));
+		// Не запустилась — её запустят снова: убирать адрес рано.
+		expect(text()).toContain('Пока маршрутизация не работает, DNS 172.19.7.2 не отвечает.');
+		expect(text()).not.toContain('Если в роутере прописан');
 		const off = shoesState({ ...down, right: FREE, clientDns: '172.19.7.3' });
 		await rerender({ state: off });
 		expect(text()).toContain(remove('172.19.7.3'));
+		expect(text()).not.toContain('Пока маршрутизация не работает');
 		const engine = { status: 'absent' as const, version: null, build: null, reason: null };
 		await rerender({ state: shoesState({ ...down, engine }) });
 		expect(text()).toContain(remove('172.18.0.2'));
@@ -107,6 +110,8 @@ describe('shoes state panel', () => {
 		// Правил ещё не было — и DNS никто не советовал.
 		await rerender({ state: off, noRules: true });
 		expect(text()).not.toContain('сервер DNS');
+		await rerender({ state: shoesState(down) });
+		expect(text()).not.toContain('DNS 172.18.0.2');
 		await rerender({ noRules: false });
 		for (const state of [
 			shoesState(),
@@ -190,7 +195,7 @@ describe('shoes state panel', () => {
 		expect(offered()).toBe(false);
 		await rerender({ state: shoesState({ ready: false, lastError }) });
 		expect(screen.getByText('Запускается')).toBeInTheDocument();
-		expect(screen.getByText('Движок перезапускался').closest('.notice')).toHaveClass('warn');
+		expect(screen.getByText('Движок упал, запускается снова').closest('.notice')).toHaveClass('warn');
 		expect(offered()).toBe(false);
 		await rerender({ state: shoesState({ running: false, ready: false, right: { ...HELD, lock: 'FIRC' }, lastError }) });
 		expect(offered()).toBe(false);

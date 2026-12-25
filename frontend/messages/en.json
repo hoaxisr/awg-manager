@@ -7622,7 +7622,7 @@
 	"m_shoes_error_list_check_tunnel": "Check the tunnel “{name}”.",
 	"m_shoes_error_config": "The engine did not accept the settings",
 	"m_shoes_error_refused": "The new settings were not applied: the engine runs with the previous ones",
-	"m_shoes_error_restarted": "The engine was restarted",
+	"m_shoes_error_restarted": "The engine crashed and is starting again",
 	"m_shoes_error_stopped": "The engine stopped and did not start again",
 	"m_shoes_error_controller": "The state of the engine is unknown",
 	"m_shoes_error_router": "The router did not accept some of the settings",
@@ -7746,6 +7746,7 @@
 	"m_shoes_dns_text": "Without it the rules for sites will not work. Router page “Internet safety”, section “DNS configuration”.",
 	"m_shoes_dns_copy": "Copy",
 	"m_shoes_dns_remove": "If the router has {dns} set as a DNS server, remove it: without routing it does not answer.",
+	"m_shoes_dns_down": "While routing is not working, the DNS server {dns} does not answer.",
 	"m_shoes_pending_routes": [
 		{
 			"declarations": [

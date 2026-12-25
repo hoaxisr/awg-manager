@@ -7876,7 +7876,7 @@
 	"m_shoes_error_list_check_tunnel": "Проверьте туннель «{name}».",
 	"m_shoes_error_config": "Движок не принял настройки",
 	"m_shoes_error_refused": "Новые настройки не применились: движок работает на прежних",
-	"m_shoes_error_restarted": "Движок перезапускался",
+	"m_shoes_error_restarted": "Движок упал, запускается снова",
 	"m_shoes_error_stopped": "Движок остановился и не запустился снова",
 	"m_shoes_error_controller": "Состояние движка неизвестно",
 	"m_shoes_error_router": "Роутер не принял часть настроек",
@@ -8006,6 +8006,7 @@
 	"m_shoes_dns_text": "Без этого правила по сайтам не сработают. Страница роутера «Интернет-фильтры», раздел «Настройка DNS».",
 	"m_shoes_dns_copy": "Скопировать",
 	"m_shoes_dns_remove": "Если в роутере прописан сервер DNS {dns}, уберите его: без маршрутизации он не отвечает.",
+	"m_shoes_dns_down": "Пока маршрутизация не работает, DNS {dns} не отвечает.",
 	"m_shoes_pending_routes": [
 		{
 			"declarations": [

@@ -152,9 +152,11 @@ describe('shoes errors: the last error of the state', () => {
 			'Новые настройки не применились: движок работает на прежних',
 			'Движок не принял настройки',
 		]);
-		expect([text('shoes.exited', { ready: false }), text('shoes.exited', stopped)]).toEqual([
-			'Движок перезапускался',
+		// Упал и запущен снова; упал и на второй раз; упал, перечитывая новые настройки, и уже отвечает на прежних (B12, B37).
+		expect([text('shoes.exited', { ready: false }), text('shoes.exited', stopped), text('shoes.exited')]).toEqual([
+			'Движок упал, запускается снова',
 			'Движок остановился и не запустился снова',
+			'Новые настройки не применились: движок работает на прежних',
 		]);
 		expect([text('shoes.lock_held', right({ lock: 'FIRC' })), text('shoes.lock_held')]).toEqual([
 			'Сейчас маршрутами управляет FIRC',
