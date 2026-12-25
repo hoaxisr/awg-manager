@@ -434,6 +434,8 @@ impl MaskRun {
 /// с другой может не ответить.
 #[derive(Debug, Default)]
 pub struct MaskSearch {
+    /// Маскировка первого прогона — с которой подбор начинали.
+    base: Option<AwgParams>,
     best: MaskRun,
     current: MaskRun,
 }
@@ -441,6 +443,9 @@ pub struct MaskSearch {
 impl MaskSearch {
     /// Начинает прогон с маскировкой `awg`.
     pub fn begin(&mut self, awg: Option<AwgParams>) {
+        if self.base.is_none() {
+            self.base.clone_from(&awg);
+        }
         let run = MaskRun {
             awg,
             ..MaskRun::default()
@@ -457,6 +462,12 @@ impl MaskSearch {
 
     pub fn current(&self) -> &MaskRun {
         &self.current
+    }
+
+    /// Маскировка лучшего прогона, если её нашёл подбор, а не дал первый прогон.
+    pub fn picked(&self) -> Option<&AwgParams> {
+        let won = self.winner().awg.as_ref();
+        won.filter(|_| won != self.base.as_ref())
     }
 
     /// Лучший прогон на этот момент.

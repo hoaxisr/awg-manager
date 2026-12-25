@@ -268,7 +268,10 @@ impl GetWarpCoordinator {
             return false;
         }
         self.status.selected_hit = hits.first().cloned();
+        // Последний прогон мог победить не он: счёт — от того же, что и находки.
+        self.status.hits_found = hits.len() as u32;
         self.status.hits = hits;
+        self.status.hits.truncate(GET_WARP_KEEP_HITS);
         self.status.selected_awg = Some(awg);
         true
     }
@@ -525,7 +528,15 @@ pub(crate) async fn execute_get_warp_task(
                 "операция «Получить WARP» завершилась ошибкой на этапе {stage:?}: {safe_msg}"
             ));
             let won = found.winner();
-            let fallback = won.fallback.clone().filter(|_| won.hits.is_empty());
+            let mut fallback = won.fallback.clone().filter(|_| won.hits.is_empty());
+            // Подключение через запасной сервер — новый запуск с настройками: без этой маскировки
+            // сервер мог бы и не ответить.
+            if fallback.is_some()
+                && let Err(e) = save_picked_mask(&args.st, &found).await
+            {
+                log::warn(format_args!("маскировка запасного сервера не сохранена: {e}"));
+                fallback = None;
+            }
             args.runtime.update_get_warp(|gw| {
                 gw.finish_failed(args.run_id, stage, &err, &safe_msg, fallback, unix_now());
                 gw.status().clone()
@@ -538,6 +549,28 @@ pub(crate) async fn execute_get_warp_task(
     if args.st.should_publish_streams() {
         args.st.publish_get_warp_stream(&final_status).await;
     }
+}
+
+/// Сохраняет в настройках победившую маскировку, если её нашёл подбор (AWG 3.0/3.1 — нынешние);
+/// `None` — победила исходная, сохранять нечего.
+async fn save_picked_mask(
+    st: &St,
+    found: &MaskSearch,
+) -> Result<Option<AwgParams>, FreeVpnError> {
+    let Some(picked) = found.picked().cloned() else {
+        return Ok(None);
+    };
+    let saved = {
+        let _op_lock = st.op_lock.lock().await;
+        st.update(move |d| {
+            let merged = merge_preserved_awg3(picked, &d.config.awg);
+            let valid = validate_awg_params(merged)?;
+            Ok(d.set_awg(valid))
+        })
+        .await?
+    };
+    st.publish("config_saved").await;
+    Ok(Some(saved))
 }
 
 async fn publish_stage(runtime: &ScannerRuntime, st: &St, run_id: u64, stage: GetWarpStage) {
@@ -808,9 +841,7 @@ async fn run_get_warp_pipeline(
     if *args.cancel_rx.borrow() {
         return StepOutcome::Cancelled;
     }
-    let won = found.winner();
-    let mut hits = won.hits.clone();
-    hits.truncate(GET_WARP_KEEP_HITS);
+    let hits = found.winner().hits.clone();
     let Some(best_hit) = hits.first().cloned() else {
         let failed_stage = if ran_masking {
             GetWarpStage::Masking
@@ -823,28 +854,10 @@ async fn run_get_warp_pipeline(
         );
     };
 
-    // Маскировка, которую нашёл подбор, сохраняется в настройках (с нынешними AWG 3.0/3.1), и её же
-    // получает туннель.
-    let selected_awg = match won.awg.clone() {
-        Some(trial_awg) if trial_awg != base_awg => {
-            let saved = {
-                let _op_lock = st.op_lock.lock().await;
-                st.update(move |d| {
-                    let merged = merge_preserved_awg3(trial_awg, &d.config.awg);
-                    let valid = validate_awg_params(merged)?;
-                    Ok(d.set_awg(valid))
-                })
-                .await
-            };
-            match saved {
-                Ok(a) => {
-                    st.publish("config_saved").await;
-                    a
-                }
-                Err(e) => return StepOutcome::Failed(GetWarpStage::Masking, e),
-            }
-        }
-        _ => base_awg,
+    // Маскировку, которую нашёл подбор, получает и туннель.
+    let selected_awg = match save_picked_mask(&st, found).await {
+        Ok(picked) => picked.unwrap_or(base_awg),
+        Err(e) => return StepOutcome::Failed(GetWarpStage::Masking, e),
     };
 
     runtime.update_get_warp(|gw| {
