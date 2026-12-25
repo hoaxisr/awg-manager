@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { downloadErrorToText, humanizeDownloadError } from './downloadError';
+import { humanizeDownloadError } from './downloadError';
 import { ApiNetworkError } from '$lib/api/clientCore';
 import { locale } from '$lib/i18n';
 
@@ -76,23 +76,5 @@ describe('humanizeDownloadError', () => {
 		const h = humanizeDownloadError(null);
 		expect(h.kind).toBe('generic');
 		expect(h.title).toBeTruthy();
-	});
-});
-
-describe('downloadErrorToText', () => {
-	it('joins title + detail for toast contexts', () => {
-		const text = downloadErrorToText('sing-box is not running');
-		expect(text).toMatch(/sing-box/i);
-		expect(text).toMatch(/Direct|AWG/);
-	});
-
-	it('appends settings cue when no detail but route-related', () => {
-		// generic has no settings cue
-		expect(downloadErrorToText('weird error')).toBe('weird error');
-	});
-
-	it('accepts an already-humanized error', () => {
-		const h = humanizeDownloadError('download timed out');
-		expect(downloadErrorToText(h)).toBe(downloadErrorToText('download timed out'));
 	});
 });

@@ -11,6 +11,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { api } from '$lib/api/client';
 	import { connectSSE } from '$lib/api/events';
+	import { startCoreEvents } from '$lib/api/coreBridge';
 	import { warpFindJunkPush, warpScanPush, warpWatchPush } from '$lib/stores/warpscout';
 	import { geoDownloadProgress } from '$lib/stores/geoDownload';
 	import { singboxInstallProgress } from '$lib/stores/singboxInstall';
@@ -330,6 +331,9 @@
 			void loadPresetCatalog();
 		}
 	});
+
+	// Переходное: события ядра 3.0 для страниц модулей; без VITE_CORE_TARGET — ничего.
+	onMount(() => startCoreEvents());
 
 	onMount(async () => {
 		theme.init();
