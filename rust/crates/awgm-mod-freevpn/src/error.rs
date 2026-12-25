@@ -76,7 +76,7 @@ pub enum FreeVpnError {
     #[error("{0}")]
     OutcomeUnknown(String),
 
-    /// Ядро не подняло туннель (`state: error`). Текст — причина ядра.
+    /// Ядро не подняло туннель (`state: error`) — текст его, либо не применило запись в срок.
     #[error("{0}")]
     TunnelError(String),
 

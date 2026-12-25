@@ -1054,9 +1054,10 @@ async fn await_connection(
             return Ok(Connection::Silent);
         }
         if last {
-            return Err(FreeVpnError::NotConnected(
-                "ядро не применило настройки туннеля в срок".to_owned(),
-            ));
+            return Err(FreeVpnError::TunnelError(format!(
+                "Роутер не применил настройки за {} с",
+                st.waits.apply.as_secs()
+            )));
         }
         tokio::select! {
             biased;

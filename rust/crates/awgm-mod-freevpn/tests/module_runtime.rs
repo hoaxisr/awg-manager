@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use awgm_devkit::TmpDir;
 use awgm_mod_freevpn::api::{RESOURCE_STATE, STREAM_FIND_JUNK, STREAM_GET_WARP, STREAM_SCAN};
@@ -7403,13 +7403,13 @@ async fn get_warp_does_not_trust_the_old_session() {
     const OLD: &str = "162.159.192.1:2408";
     let old = own_warp_tunnel(OLD);
     let new_shake = json!(1_797_900_000u64);
-    for (name, endpoint, state, handshake, done) in [
-        ("not-applied", OLD, "running", old["handshake"].clone(), false),
-        ("not-applied-new-shake", OLD, "running", new_shake.clone(), false),
-        ("old-shake", THREE[0], "running", old["handshake"].clone(), false),
-        ("no-shake", THREE[0], "running", Value::Null, false),
-        ("starting", THREE[0], "starting", new_shake.clone(), true),
-        ("connected", THREE[0], "running", new_shake, true),
+    for (name, endpoint, state, handshake, code) in [
+        ("not-applied", OLD, "running", old["handshake"].clone(), "freevpn.tunnel_error"),
+        ("not-applied-new-shake", OLD, "running", new_shake.clone(), "freevpn.tunnel_error"),
+        ("old-shake", THREE[0], "running", old["handshake"].clone(), "freevpn.not_connected"),
+        ("no-shake", THREE[0], "running", Value::Null, "freevpn.not_connected"),
+        ("starting", THREE[0], "starting", new_shake.clone(), ""),
+        ("connected", THREE[0], "running", new_shake, ""),
     ] {
         let mut h = gw_module(&format!("fv-gw-old-{name}"), json!([old])).await;
         h.waits = Waits { apply: WAIT_SHORT, connect: WAIT_SHORT };
@@ -7427,16 +7427,17 @@ async fn get_warp_does_not_trust_the_old_session() {
         install_scout_lines(&h, &three_hits()[..1]);
         let m = h.started().await;
         let gw = run_get_warp(&h, json!({"targetId": SWAP_ID})).await;
-        if done {
+        if code.is_empty() {
             assert_eq!(gw["stage"], "done", "{name}: {gw}");
         } else {
-            assert_eq!(gw["errorCode"], "freevpn.not_connected", "{name}: {gw}");
+            assert_eq!(gw["errorCode"], code, "{name}: {gw}");
         }
         assert_eq!(m.stop().await, exit::OK);
     }
 }
 
-// B52: ожидание кончает `tunnel.changed`, а не срок. Мутация: событие не отмечается → таймаут.
+// B52: ожидание кончает `tunnel.changed`, а не срок; без события туннель не перечитывается.
+// Мутация: событие не отмечается → таймаут; опрос → красный.
 #[tokio::test]
 async fn get_warp_connection_is_seen_by_event() {
     let mut h = gw_module_with("fv-gw-event", json!([]), |_| false).await;
@@ -7444,6 +7445,9 @@ async fn get_warp_connection_is_seen_by_event() {
     install_scout_lines(&h, &three_hits());
     let m = h.started().await;
     let mut events = start_and_wait_written(&h, json!({})).await;
+    let reads = count(&h, "GET", "/tunnels");
+    tokio::time::sleep(WAIT_SHORT).await;
+    assert_eq!(count(&h, "GET", "/tunnels"), reads, "опрос");
 
     let mut t = h_tunnel(&h).await;
     t["state"] = json!("running");
@@ -7493,7 +7497,9 @@ async fn h_tunnel(h: &H) -> Value {
 
 // B52: у kernel события о рукопожатии нет — решает одно чтение по сроку; опроса между ними нет.
 // Неудавшееся первое чтение ничего не решает; первое удачное — уже по сроку применения — начинает
-// срок связи. Мутация: без чтения по сроку / опрос / срок связи не начат → красный.
+// срок связи. Считаются чтения, а не время между ними: под нагрузкой оно любое; что опроса нет,
+// проверяет `get_warp_connection_is_seen_by_event`. Мутация: без чтения по сроку / срок связи не
+// начат → красный.
 #[tokio::test]
 async fn get_warp_reads_the_tunnel_once_more_at_the_deadline() {
     let busy = (500, json!({"code": "internal", "message": "ядро занято"}));
@@ -7506,11 +7512,11 @@ async fn get_warp_reads_the_tunnel_once_more_at_the_deadline() {
         h.waits = Waits { apply: WAIT_SHORT, connect: WAIT_SHORT };
         *h.core_mode.lock().unwrap() = CoreMode::NoEvents;
         install_scout_lines(&h, &three_hits());
-        // Чтения туннеля после записи: когда было каждое.
-        let reads = Arc::new(Mutex::new(None::<Vec<Instant>>));
+        // Сколько раз туннель прочитан после записи.
+        let reads = Arc::new(Mutex::new(None::<u32>));
         let (posted, fake) = (reads.clone(), h.fake.clone());
         h.fake.on("POST", "/tunnels", move |_| {
-            *posted.lock().unwrap() = Some(Vec::new());
+            *posted.lock().unwrap() = Some(0);
             if let Some((status, body)) = &first {
                 fake.rule("GET", "/tunnels", *status, body.clone());
             }
@@ -7519,11 +7525,11 @@ async fn get_warp_reads_the_tunnel_once_more_at_the_deadline() {
         h.fake.on("GET", "/tunnels", move |_| {
             let mut seen = seen.lock().unwrap();
             let Some(seen) = seen.as_mut() else { return };
-            seen.push(Instant::now());
-            if seen.len() >= 2 {
+            *seen += 1;
+            if *seen >= 2 {
                 let mut t = tunnel_json("t-gwnew2", "WARP FRA", THREE[0], Some("freevpn"));
                 t["endpoint"] = json!(THREE[0]);
-                if seen.len() < connected {
+                if *seen < connected {
                     t["handshake"] = Value::Null;
                 }
                 fake.rule("GET", "/tunnels", 200, json!([t]));
@@ -7533,9 +7539,7 @@ async fn get_warp_reads_the_tunnel_once_more_at_the_deadline() {
         let gw = run_get_warp(&h, json!({})).await;
         assert_eq!(gw["stage"], "done", "{name}: {gw}");
         assert_eq!(gw["result"]["endpoint"], THREE[0]);
-        let reads = reads.lock().unwrap().clone().unwrap();
-        assert_eq!(reads.len(), connected, "{name}: сразу после записи и по срокам");
-        assert!(reads.windows(2).all(|w| w[1] - w[0] >= WAIT_SHORT), "{name}: чтение раньше срока");
+        assert_eq!(*reads.lock().unwrap(), Some(connected), "{name}: сразу после записи и по срокам");
         assert_eq!(m.stop().await, exit::OK);
     }
 }
@@ -7599,12 +7603,13 @@ async fn get_warp_silent_server_is_judged_by_the_connection_wait() {
 }
 
 // B52: ядро так и не применило запись — операция не виснет, но и других серверов не шлёт: дело не
-// в сервере. Мутация: перебор по сроку применения → второй `PUT`, красный.
+// в сервере, и код об этом говорит. Мутация: перебор по сроку применения → второй `PUT`, красный;
+// `not_connected` → красный.
 #[tokio::test]
 async fn get_warp_gives_up_when_the_core_does_not_apply_the_write() {
     let old = own_warp_tunnel("162.159.192.1:2408");
     let mut h = gw_module("fv-gw-never-applied", json!([old])).await;
-    h.waits = Waits { apply: WAIT_SHORT, connect: WAIT_FOREVER };
+    h.waits = Waits { apply: Duration::from_secs(1), connect: WAIT_FOREVER };
     *h.core_mode.lock().unwrap() = CoreMode::Accepts;
     install_scout_lines(&h, &three_hits());
     let m = h.started().await;
@@ -7614,8 +7619,8 @@ async fn get_warp_gives_up_when_the_core_does_not_apply_the_write() {
         (
             &json!("failed"),
             &json!("swap"),
-            &json!("freevpn.not_connected"),
-            &json!("ядро не применило настройки туннеля в срок")
+            &json!("freevpn.tunnel_error"),
+            &json!("Роутер не применил настройки за 1 с")
         ),
         "{gw}"
     );
