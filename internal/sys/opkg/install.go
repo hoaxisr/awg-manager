@@ -111,12 +111,15 @@ func removeGlob(pattern string) error {
 // состояния opkg пишет один раз, в конце, а по SIGINT дописывает её и выходит
 // (openwrt/opkg-lede, libopkg/opkg_cmd.c: sigint_handler). Снятый сразу SIGKILL
 // оставил бы файлы уже поставленных пакетов без записи в базе, и следующая
-// установка отказывала бы «file is already provided by <no package>».
+// установка отказывала бы «file is already provided by <no package>». По той же
+// причине opkg не должен зависеть от жизни панели: её останавливают и посреди
+// установки, в том числе сам opkg, обновляя пакет панели (prerm).
 func runOpkg(ctx context.Context, bin, dir string, timeout time.Duration, args []string) (*exec.Result, error) {
 	opts := exec.Options{Timeout: timeout, Dir: dir}
 	switch args[0] {
 	case "install", "remove", "upgrade":
 		opts.InterruptGrace = interruptGrace
+		opts.SurviveParent = true
 	}
 	return exec.RunWithOptions(ctx, bin, args, opts)
 }
