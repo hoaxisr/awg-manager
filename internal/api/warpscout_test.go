@@ -207,6 +207,22 @@ func TestWarpOps_SwapManagedSkipsRestartOfDisabledTunnel(t *testing.T) {
 	}
 }
 
+// F1084: вкладку закрыли, пока шла правка, — она сохранена, и перезапуск
+// доходит до туннеля. Мутация: контекст запроса → красный.
+func TestWarpOps_SwapManagedRestartsAfterClientGone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ops, svc, store, _ := newWarpOpsHarness(t, map[string]tunnel.State{"awg12": tunnel.StateStarting})
+	seedWarpTunnel(t, store, "awg12", "kernel")
+	svc.updateFn = func(context.Context, *storage.AWGTunnel, *storage.AWGTunnel) error { cancel(); return nil }
+	if err := ops.SwapEndpoint(ctx, warpscout.TargetKernel, "awg12", "162.159.192.193:891", warpscout.SwapOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.restartCtxErrs) != 1 || svc.restartCtxErrs[0] != nil {
+		t.Fatalf("перезапуск на живом контексте не дошёл: %v", svc.restartCtxErrs)
+	}
+}
+
 // Подмена пишет только endpoint: поля оркестратора и пользователя, легшие в
 // запись за время правки интерфейса, переживают её, а кэш резолва прежнего
 // endpoint'а не переносится на новый.

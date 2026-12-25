@@ -1168,6 +1168,10 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 		if cur, err := o.Store.Get(id); err != nil || !cur.Enabled {
 			return nil
 		}
+		// Правка сохранена — закрытая вкладка не оставляет туннель с прежней
+		// маскировкой (F1084).
+		ctx, cancel := BringUpContext(ctx)
+		defer cancel()
 		if err := o.Svc.Restart(ctx, id); err != nil {
 			if cfgChanged {
 				return fmt.Errorf("перезапуск туннеля для применения маскировки: %w", err)
