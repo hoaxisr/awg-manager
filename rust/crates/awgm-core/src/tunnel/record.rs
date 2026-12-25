@@ -89,6 +89,10 @@ struct Owned {
     /// только полное применение из записи (задача туннеля); переживает рестарт ядра.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     stale: bool,
+    /// Неприменённая правка kernel задела `interface`/`peer`: приём (`syncconf`) всего не ставит,
+    /// поднятому нужен холодный старт. Без `stale` не бывает.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    restart: bool,
 }
 
 impl Owned {
@@ -166,6 +170,9 @@ impl Tunnel {
     }
     pub fn stale(&self) -> bool {
         self.owned.stale
+    }
+    pub fn needs_restart(&self) -> bool {
+        self.owned.restart
     }
 }
 
@@ -418,7 +425,15 @@ pub(in crate::tunnel) fn set_endpoint_route(
 }
 
 pub(in crate::tunnel) fn set_stale(d: &mut CoreData, id: &TunnelId, stale: bool) -> Result<(), RecordError> {
-    record_mut(d, id)?.owned.stale = stale;
+    let o = &mut record_mut(d, id)?.owned;
+    o.stale = stale;
+    o.restart &= stale;
+    Ok(())
+}
+
+pub(in crate::tunnel) fn set_needs_restart(d: &mut CoreData, id: &TunnelId) -> Result<(), RecordError> {
+    let o = &mut record_mut(d, id)?.owned;
+    (o.stale, o.restart) = (true, true);
     Ok(())
 }
 
@@ -755,7 +770,7 @@ mod tests {
         set_endpoint_route(d, i, Some(route())).unwrap();
         set_creating(d, i, Some("OpkgTun4".into())).unwrap();
         set_dns(d, i, vec!["10.0.0.1".parse().unwrap()]).unwrap();
-        set_stale(d, i, true).unwrap();
+        set_needs_restart(d, i).unwrap();
     }
 
     // Приёмка задачи 17: allowedIps — адрес сети и каноничный IPv6 при приёме записи
@@ -798,7 +813,7 @@ mod tests {
         assert_eq!(t.endpoint_route(), Some(&route()));
         assert_eq!(t.creating(), Some("OpkgTun4"));
         assert_eq!(t.dns_set(), before.dns_set());
-        assert!(t.stale());
+        assert!(t.stale() && t.needs_restart());
         assert_eq!(t.backend(), before.backend());
         assert_eq!(t.created_at, before.created_at);
         // Правимые — новые.

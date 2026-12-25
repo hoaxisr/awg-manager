@@ -47,7 +47,7 @@ pub struct WanDev<'a> {
 }
 
 /// Старт (B8). Запись туннеля читается здесь же (`w.store.get()`). Ни `WAN`, ни родителя —
-/// отказ `WanDown` до любой команды.
+/// отказ `WanDown` до любой команды. `ep` — уже разрешённый адрес сервера; `None` — резолв здесь.
 ///
 /// Не отменять (не класть в `select!`): брошенный после POST создания шаг оставит запись
 /// без подтверждения и сноса (контракт `Ndms::create`), а начатую подмену устройства — на
@@ -57,10 +57,11 @@ pub async fn start(
     id: &TunnelId,
     wan: Option<WanDev<'_>>,
     parent_dev: Option<&str>,
+    ep: Option<SocketAddr>,
     mode: StartMode,
 ) -> Report<Started> {
     let mut op = Op::new(w, id);
-    let r = start_steps(&mut op, wan, parent_dev, mode).await;
+    let r = start_steps(&mut op, wan, parent_dev, ep, mode).await;
     op.report(r)
 }
 
@@ -203,6 +204,7 @@ async fn start_steps(
     op: &mut Op<'_>,
     wan: Option<WanDev<'_>>,
     parent: Option<&str>,
+    ep: Option<SocketAddr>,
     mode: StartMode,
 ) -> Result<Started, Reason> {
     let w = op.w;
@@ -215,7 +217,11 @@ async fn start_steps(
     // 1. Модуль и адрес endpoint — до любой команды в NDMS и ядро (ревью N8): повтор `Dns`
     // не крутит «создать запись → снести».
     w.kmod.ensure(&*op).await.map_err(|e| Reason::NoModule(e.to_string()))?;
-    let ep = match route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await {
+    let resolved = match ep {
+        Some(ep) => Ok(ep),
+        None => route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await,
+    };
+    let ep = match resolved {
         Ok(ep) => ep,
         Err(e) => {
             // Приём работающего (ревью T6): туннель живёт на прежнем адресе — отказ резолва
@@ -797,7 +803,11 @@ async fn retarget_steps(
         args: ["set", k, "peer", &t.peer().public_key, "endpoint", &endpoint.to_string()].map(str::to_owned).to_vec(),
         stdin: None,
     };
-    op.run(&cmd).await.map_err(kernel)?;
+    // Правка сервера не применена — работает прежний пир, адрес у него уже этот; `set` с ключом
+    // записи добавил бы второго.
+    if !t.needs_restart() {
+        op.run(&cmd).await.map_err(kernel)?;
+    }
     place_route(op, endpoint.ip(), wan, parent, k).await
 }
 
@@ -942,7 +952,7 @@ mod tests {
         }
 
         async fn start(&self, mode: StartMode) -> Report<Started> {
-            super::start(&self.w, &self.id, Some(WAN), None, mode).await
+            super::start(&self.w, &self.id, Some(WAN), None, None, mode).await
         }
 
         /// NDMS на POST создания: устройство tun и хук `ifcreated` с именем ядра.
@@ -1765,8 +1775,8 @@ mod tests {
             created()
         };
         let (a, b, created) = tokio::join!(
-            super::start(&x.w, &x.id, Some(WAN), None, StartMode::Cold),
-            super::start(&x.w, &other, Some(WAN), None, StartMode::Cold),
+            super::start(&x.w, &x.id, Some(WAN), None, None, StartMode::Cold),
+            super::start(&x.w, &other, Some(WAN), None, None, StartMode::Cold),
             hooks
         );
         assert_eq!(created.len(), 2, "{created:?}");
@@ -1802,7 +1812,7 @@ mod tests {
     #[tokio::test]
     async fn tunnels_m3_no_wan_no_parent_refused_without_commands() {
         let x = linked(tun_with(|_| {}), LABEL, "disabled", None).await;
-        let r = super::start(&x.w, &x.id, None, None, StartMode::Cold).await;
+        let r = super::start(&x.w, &x.id, None, None, None, StartMode::Cold).await;
         assert_eq!((r.result, r.sent), (Err(Reason::WanDown), Sent::default()));
         let ep: SocketAddr = "203.0.113.9:51820".parse().unwrap();
         let r = super::retarget(&x.w, &x.id, ep, None, None).await;
