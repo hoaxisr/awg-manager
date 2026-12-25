@@ -150,6 +150,7 @@ func newTestIPTables(fe *fakeExec) *IPTables {
 type fakeSingbox struct {
 	tunHotReload   bool
 	replyIsolated  bool
+	tunLoopSafe    bool
 	versionUnknown bool
 
 	dir         string
@@ -234,6 +235,8 @@ func (f *fakeSingbox) TunExternalConfig() (bool, bool) {
 }
 
 func (f *fakeSingbox) ReplySocketIsolated() bool { return f.replyIsolated }
+
+func (f *fakeSingbox) TunLoopSafe() (bool, bool) { return f.tunLoopSafe, !f.versionUnknown }
 
 // newTestSingbox creates a fakeSingbox backed by a temp directory.
 func newTestSingbox(t *testing.T) *fakeSingbox {

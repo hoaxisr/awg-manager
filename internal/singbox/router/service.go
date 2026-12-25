@@ -185,6 +185,9 @@ type SingboxController interface {
 	// ReplySocketIsolated: ответы ядра по UDP не отбирают :53 у ndnproxy —
 	// DNS-RESCUE не нужен.
 	ReplySocketIsolated() bool
+	// TunLoopSafe: safe — direct ядра с маршрутом в свой же tun уходит в WAN,
+	// а не петлёй; known=false — версия бинаря пока не определена.
+	TunLoopSafe() (safe, known bool)
 }
 
 // tunExternalConfig — писать ли `external_configuration` в tun-инбаунд:
