@@ -554,10 +554,10 @@ tunnel interfaces that already exist, and never passes through the module itself
   ready with version and build), what the build lacks (B33), the right (holder,
   lock, error), the member of each selector (`choices`), whether shoes runs and
   has answered, the number of its configuration (`applied`), the interface, the DNS
-  address for clients, the tunnels without a link and the last error, the number
-  of routes still to be written and why some cannot be (B61), what became of each
-  rule list that sends its addresses somewhere (B60, B62) and why the lists are not followed, if they
-  are not (B59), or not kept (B56), the lists the route limit leaves out
+  address for clients (`clientDns`, B52, always there), the tunnels without a
+  link and the last error, the number of routes still to be written and why some
+  cannot be (B61), what became of each rule list that sends its addresses
+  somewhere (B60, B62) and why the lists are not followed, if they are not (B59), or not kept (B56), the lists the route limit leaves out
   (`listsOverLimit`, B62) and the limit (`listRouteLimit`),
   the addresses of rules that get no route (`unrouted`, B65) and
   the destinations rejected while shoes does not run (`blocked`, B63). A
@@ -654,7 +654,9 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B52 - Clients reach shoes by DNS.** Source: `DeriveTunDNS`
   (`singbox/router/config_fakeip.go`). A client uses `172.18.0.2` as its DNS
-  server, set by the user as in 2.x. 2.x also redirects the DNS of chosen VPN
+  server, set by the user as in 2.x. The state gives the address whether routing
+  is on or off: once it is off, a page has to name the server to be taken off the
+  router. 2.x also redirects the DNS of chosen VPN
   server interfaces with netfilter rules (`fakeip_ingress.go`); that belongs to
   the servers module and is not here (Q19).
 

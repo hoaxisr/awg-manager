@@ -79,8 +79,16 @@ describe('shoes state panel', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Скопировать' }));
 		await vi.waitFor(() => expect(h.error).toHaveBeenCalledTimes(1));
 		cleanup();
+		show(shoesState({ ready: false }));
+		expect(text()).toContain('Запускается');
+		expect(text()).toContain('Укажите в роутере сервер DNS 172.18.0.2');
+		cleanup();
 		// Движок не отвечает — совет оставил бы дом без DNS.
 		show(shoesState({ ready: false, running: false }));
+		expect(text()).not.toContain('Укажите в роутере');
+		cleanup();
+		// Адрес есть и у выключенной маршрутизации, совета по нему нет.
+		show(shoesState({ ready: false, running: false, right: FREE }));
 		expect(text()).not.toContain('Укажите в роутере');
 	});
 
@@ -89,10 +97,9 @@ describe('shoes state panel', () => {
 		const remove = (dns: string) => `Если в роутере прописан сервер DNS ${dns}, уберите его: без маршрутизации он не отвечает.`;
 		const { rerender } = show(shoesState({ ...down, clientDns: '172.19.7.2' }));
 		expect(text()).toContain(remove('172.19.7.2'));
-		// Выключенная маршрутизация своего адреса не называет.
-		const off = shoesState({ ...down, right: FREE, clientDns: null });
+		const off = shoesState({ ...down, right: FREE, clientDns: '172.19.7.3' });
 		await rerender({ state: off });
-		expect(text()).toContain(remove('172.18.0.2'));
+		expect(text()).toContain(remove('172.19.7.3'));
 		const engine = { status: 'absent' as const, version: null, build: null, reason: null };
 		await rerender({ state: shoesState({ ...down, engine }) });
 		expect(text()).toContain(remove('172.18.0.2'));

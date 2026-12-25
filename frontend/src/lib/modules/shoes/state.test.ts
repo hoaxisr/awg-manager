@@ -35,7 +35,7 @@ function deferred<T>(): Deferred<T> {
 	return { promise, resolve, reject };
 }
 
-const OFF = shoesState({ running: false, ready: false, clientDns: null, right: { held: false, holder: null, lock: null, error: null } });
+const OFF = shoesState({ running: false, ready: false, right: { held: false, holder: null, lock: null, error: null } });
 const ON = shoesState();
 const NODES: Nodes = { tunnels: [], groups: [] };
 const TUNNELS: CoreTunnel[] = [{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' }];

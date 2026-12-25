@@ -79,7 +79,7 @@ function navigate(to: string | URL, changes: { type?: string; delta?: number } =
 	return stopped;
 }
 
-const OFF = shoesState({ running: false, ready: false, clientDns: null, right: { held: false, holder: null, lock: null, error: null } });
+const OFF = shoesState({ running: false, ready: false, right: { held: false, holder: null, lock: null, error: null } });
 const A = model({ rules: [rule({ domainSuffixes: ['a.example'] }), rule({ domainSuffixes: ['b.example'] })] });
 const B = model({ rules: [rule({ domainSuffixes: ['foreign.example'] })] });
 

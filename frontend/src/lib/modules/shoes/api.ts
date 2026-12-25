@@ -89,7 +89,8 @@ export interface ShoesState {
 	/** Другое — движок запустился или перечитал настройки, и прежние задержки стёрты; сравнивается только на равенство. */
 	applied: number;
 	interface: { id: string; kernel: string } | null;
-	clientDns: string | null;
+	/** Есть и у выключенной маршрутизации. */
+	clientDns: string;
 	unavailableTunnels: string[];
 	/** `ruleList.url` — без имени, пароля и параметров запроса. */
 	lastError: { code: string; message: string; ruleList: { tag: string; url: string; via: string | null } | null } | null;

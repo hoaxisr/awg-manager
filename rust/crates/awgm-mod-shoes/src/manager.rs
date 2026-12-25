@@ -110,7 +110,6 @@ pub struct Snapshot {
     /// without a delay history (B23), once the module has read of it.
     pub applied: u64,
     pub interface: Option<InterfaceState>,
-    pub client_dns: Option<String>,
     pub unavailable_tunnels: Vec<TunnelId>,
     pub last_error: Option<LastError>,
     /// Routes that are still to be added or removed.
@@ -446,7 +445,6 @@ impl Manager {
                 id: i.id.clone(),
                 kernel: i.kernel.clone(),
             }),
-            client_dns: self.iface.as_ref().map(|_| tun::CLIENT_DNS.to_owned()),
             unavailable_tunnels: self.unavailable.clone(),
             last_error: last_error.cloned(),
             pending_routes: self.routes.pending(),

@@ -708,6 +708,29 @@ async fn b39_start_order_without_the_right() {
     assert!(!h.path("data/shoes.json").exists());
 }
 
+// B49, B52: the DNS address for clients is there before the first enable and
+// after a disable, without an interface.
+#[tokio::test]
+async fn b52_the_dns_address_is_told_while_routing_is_off() {
+    let h = H::new().await;
+    let m = h.started().await;
+    give_the_right(&h);
+    for enabled in [false, true] {
+        if enabled {
+            assert_eq!(h.post("enable", json!({})).await.0, 204);
+            assert!(h.get("state").await.1["interface"].is_object());
+            assert_eq!(h.post("disable", json!({})).await.0, 204);
+        }
+        let state = h.get("state").await.1;
+        assert_eq!(
+            (&state["running"], &state["interface"]),
+            (&json!(false), &Value::Null)
+        );
+        assert_eq!(state["clientDns"], "172.18.0.2");
+    }
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B39. SIGTERM stops shoes and leaves the interface, the routes and the right.
 #[tokio::test]
 async fn b39_stop_leaves_the_interface_and_the_right() {

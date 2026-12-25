@@ -31,8 +31,6 @@
 
 	/** Столько адресов называем сами, остальные — числом. */
 	const SHOWN = 10;
-	/** Адрес у модуля один (BEHAVIOR.md, B52), но у выключенной маршрутизации состояние его не называет. */
-	const CLIENT_DNS = '172.18.0.2';
 
 	const view = $derived(mode(s));
 	const held = $derived(s.right.held);
@@ -171,14 +169,13 @@
 
 <!-- Движок не отвечает — и DNS по этому адресу не отвечает: советовать его нельзя, а прописанный пора убрать.
      Занято другим движком — молчим: по тому же адресу может отвечать он. -->
-{#if held && s.clientDns && (view === 'on' || view === 'starting')}
-	{@const dns = s.clientDns}
+{#if view === 'on' || view === 'starting'}
 	<Notice text={m.m_shoes_dns_text()}>
-		{m.m_shoes_dns_title()} <b>{dns}</b>
-		<button type="button" class="kv-link" onclick={() => copy(dns)}>{m.m_shoes_dns_copy()}</button>
+		{m.m_shoes_dns_title()} <b>{s.clientDns}</b>
+		<button type="button" class="kv-link" onclick={() => copy(s.clientDns)}>{m.m_shoes_dns_copy()}</button>
 	</Notice>
-{:else if view !== 'on' && view !== 'starting' && view !== 'busy' && !noRules}
-	<p class="line kv-muted">{m.m_shoes_dns_remove({ dns: s.clientDns ?? CLIENT_DNS })}</p>
+{:else if view !== 'busy' && !noRules}
+	<p class="line kv-muted">{m.m_shoes_dns_remove({ dns: s.clientDns })}</p>
 {/if}
 
 <!-- С отказом запись стоит до следующего повода. -->
