@@ -8368,13 +8368,13 @@ fn install_gated_scout(h: &H, line: &Value) -> (PathBuf, PathBuf) {
     (log, gate)
 }
 
-/// Открытие FIFO на запись ждёт читателя — помощника. Свой поток: `spawn_blocking` держал бы упавший тест,
-/// пока читатель не придёт.
-async fn open_gate(gate: &Path) {
+/// Открытие FIFO на запись ждёт читателя — помощника; он отвечает, когда файл закрыт. Свой поток:
+/// `spawn_blocking` держал бы упавший тест, пока читатель не придёт.
+async fn open_gate(gate: &Path) -> std::fs::File {
     let gate = gate.to_owned();
     let (tx, rx) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || tx.send(std::fs::write(&gate, "\n")));
-    tokio::time::timeout(TEST_WAIT_TIMEOUT, rx).await.expect("помощник не ждёт").unwrap().unwrap();
+    std::thread::spawn(move || tx.send(std::fs::File::options().write(true).open(&gate)));
+    tokio::time::timeout(TEST_WAIT_TIMEOUT, rx).await.expect("помощник не ждёт").unwrap().unwrap()
 }
 
 // B66, B67, B69: туннель лёг — модуль сам ищет сервер и ставит его одной записью; итога в истории
@@ -8534,7 +8534,7 @@ async fn failed_during_search_is_dropped() {
     let mut reads = h.hits("GET", "/tunnels");
     check_event(&h, SWAP_ID, CheckEvent::Failed);
     settled(&h, &mut reads, 1).await;
-    open_gate(&gate).await;
+    drop(open_gate(&gate).await);
     phase_is(&h, &mut events, SWAP_ID, "idle").await;
     let mut reads = h.hits("GET", "/tunnels");
     settled(&h, &mut reads, 1).await;
@@ -8633,11 +8633,14 @@ async fn user_server_is_not_overwritten() {
     goes_down(&h, SWAP_ID);
     wait_event_reason(&mut events, "get_warp_stage").await;
     user_server(&h, "down");
-    open_gate(&gate).await;
+    drop(open_gate(&gate).await);
     phase_is(&h, &mut events, SWAP_ID, "idle").await;
     assert_eq!(put_bodies(&h), Vec::<Value>::new());
-    let row = auto_row(&h, SWAP_ID).await;
-    assert_eq!((row.get("nextIn"), row.get("lastAttempt")), (None, None), "{row}");
+    // Обрыв и итог забывает следующее чтение, уже после конца операции.
+    let kept = |row: &Value| row.get("nextIn").or(row.get("lastAttempt")).is_some();
+    while kept(&auto_row(&h, SWAP_ID).await) {
+        recv_timeout(&mut events, "обрыв забыт").await;
+    }
     // Лёг и новый сервер — это другой обрыв: счёт с начала.
     std::fs::remove_file(&log).unwrap();
     let log = install_scout_lines(&h, &[scout_done(400)]);
@@ -8877,7 +8880,7 @@ async fn recovered_by_core_cancels_before_put() {
     goes_down(&h, SWAP_ID);
     wait_event_reason(&mut events, "get_warp_stage").await;
     core_set(&h, SWAP_ID, |t| set_check(t, "ok", None));
-    open_gate(&gate).await;
+    drop(open_gate(&gate).await);
     phase_is(&h, &mut events, SWAP_ID, "idle").await;
     assert_eq!(auto_row(&h, SWAP_ID).await["lastAttempt"]["result"], "cancelled");
     assert_eq!(put_bodies(&h), Vec::<Value>::new());
@@ -8995,7 +8998,7 @@ async fn auto_keeps_user_result() {
     wait_event_reason(&mut events, "get_warp_stage").await;
     assert_eq!(get_warp_state(&h).await, shown);
     assert_eq!(h.post("/api/m/freevpn/get-warp/stop", &json!({})).await.0, 200);
-    open_gate(&gate).await;
+    drop(open_gate(&gate).await);
     phase_is(&h, &mut events, SWAP_ID, "idle").await;
     assert_swapped(&auto_row(&h, SWAP_ID).await);
     assert_eq!((get_warp_state(&h).await, scout_runs(&log).len()), (shown, ran + 1));
@@ -9337,7 +9340,7 @@ async fn two_down_tunnels_in_turn() {
         if now != "down" {
             core_set(&h, "t-swpbbb", |t| set_check(t, now, None));
         }
-        open_gate(&gate).await;
+        drop(open_gate(&gate).await);
         wait_event_reason(&mut events, "get_warp_finished").await;
         if now != "down" {
             phase_is(&h, &mut events, "t-swpbbb", "idle").await;
@@ -9348,7 +9351,7 @@ async fn two_down_tunnels_in_turn() {
             assert_eq!((row.get("nextIn"), row.get("lastAttempt")), (next.as_ref(), None), "{row}");
         } else {
             wait_event_reason(&mut events, "get_warp_started").await;
-            open_gate(&gate).await;
+            drop(open_gate(&gate).await);
             wait_event_reason(&mut events, "get_warp_finished").await;
         }
         let paths: Vec<String> =
@@ -9644,8 +9647,10 @@ async fn state_follows_search() {
     core_set(&h, "t-swpbbb", |t| set_check(t, "ok", None));
     check_event(&h, "t-swpbbb", CheckEvent::Recovered);
     phase_is(&h, &mut events, "t-swpbbb", "idle").await;
+    // Подменять помощника можно, только когда первый уже запущен.
+    let waiting = open_gate(&gate).await;
     install_scout_lines(&h, &[scout_done(400)]);
-    open_gate(&gate).await;
+    drop(waiting);
     phase_is(&h, &mut events, SWAP_ID, "idle").await;
     let rows = autoswap_rows(&h).await;
     let at = rows[0]["lastAttempt"]["at"].clone();
