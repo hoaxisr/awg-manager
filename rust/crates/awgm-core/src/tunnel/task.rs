@@ -215,6 +215,7 @@ pub(in crate::tunnel) fn spawn(
         settle_at: None,
         settle_by_hooks: false,
         on_cmd: None,
+        before_repair: None,
         rev: 0,
     };
     let abort = tokio::spawn(task.run(rx)).abort_handle();
@@ -239,6 +240,8 @@ struct Task {
     /// Причина `Ndms` — обрыв самой команды `up` (`true`) / `down` (`false`): хук или проба
     /// с её уровнем её снимает. Отказ другого элемента шага — `None` (ревью T7).
     on_cmd: Option<bool>,
+    /// Причину поставило лечение проверки; внутри — та, что была до него.
+    before_repair: Option<Option<Reason>>,
     /// `intent_rev` записи на момент последнего факта, решающего о выключении не нами
     /// (шаг с командами, встречный хук строк 6–7): запись намерения — только при нём (I3).
     rev: u64,
@@ -499,10 +502,14 @@ impl Task {
             if self.still_checked().is_none() {
                 // Этого провала не было: иначе ответ нового сервера дал бы `recovered` без `failed`.
                 self.checker = before;
+                self.undo_repair_reason();
                 return;
             }
         }
         self.note(Some(step.entry));
+        if step.action == Some(CheckEvent::Recovered) {
+            self.undo_repair_reason();
+        }
         if step.state_changed || step.action.is_some() {
             self.load.changed();
         }
@@ -524,15 +531,27 @@ impl Task {
     async fn repair(&mut self, t: &Tunnel) {
         let Ok(map) = self.w.ndms.ifaces().current().await else { return };
         let was = self.mem.borrow().reason.clone();
+        let earlier = self.before_repair.take();
         self.reresolve(t, &map, true).await;
         let now = self.mem.borrow().reason.clone();
-        if let Some(r) = now.filter(|r| Some(r) != was.as_ref()) {
+        let new = now.as_ref().filter(|r| Some(*r) != was.as_ref());
+        if let Some(r) = new {
             crate::log::warn(format_args!("туннель {}: проверка: адрес сервера не применён: {r}", self.id));
         }
+        // Та же причина — от прошлой серии лечения или чужая.
+        self.before_repair = if new.is_some() { earlier.or(Some(was)) } else { earlier.filter(|_| now.is_some()) };
         if t.backend() == Backend::Kernel
             && let Err(e) = kernel::renew_port(&self.w, &self.id).await.result
         {
             crate::log::warn(format_args!("туннель {}: проверка: порт не сменён: {e}", self.id));
+        }
+    }
+
+    /// Связь есть, а таблица повторов причину лечения не снимет: `Kernel` ждёт WAN или правку. Чужая причина
+    /// остаётся, в том числе перекрытая лечением.
+    fn undo_repair_reason(&mut self) {
+        if let Some(r) = self.before_repair.take() {
+            self.set_reason(r);
         }
     }
 
@@ -626,6 +645,7 @@ impl Task {
 
     fn set_reason(&mut self, r: Option<Reason>) {
         self.on_cmd = None;
+        self.before_repair = None;
         self.change_mem(|m| {
             let changed = m.reason != r;
             m.reason = r;
@@ -5340,6 +5360,80 @@ mod tests {
         assert_eq!(lines.len(), want.len(), "{lines:?}");
         assert!(lines.iter().zip(want).all(|(l, w)| l.contains(w)), "{lines:?}");
         assert_eq!((x.t().endpoint_route().cloned(), x.reason()), (route, None));
+    }
+
+    // Причина отказа лечения уходит вместе с `recovered`: туннель работает. Мутации: не снимать; вторая серия с
+    // той же причиной считается чужой → `error`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn recovered_clears_repair_reason() {
+        for series in [1, 2] {
+            let (mut x, p) = probed(Be::K, 1, NO_LINK).await;
+            x.rec.rule("route replace", Run::Fail);
+            x.pass(45 * (3 * series - 1) + 5).await;
+            assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+            x.wg.set("opkgtun3", vec![peer(Some(now_unix()), 1, 1)]);
+            assert!(matches!(x.observed().await, State::Error(_)));
+            p.answer(secs(1), None);
+            x.pass(45).await;
+            assert!(x.reason().is_some(), "первый успех из двух");
+            x.changes();
+            tokio::time::sleep(secs(45)).await;
+            assert_eq!((x.reason(), x.observed().await), (None, State::Running), "{series}");
+            let last = std::iter::from_fn(|| x.notices.as_mut().unwrap().try_recv().ok()).collect::<Vec<_>>();
+            let at = |f: fn(&Notice) -> bool| last.iter().position(f);
+            let changed = at(|n| matches!(n, Notice::Changed(_)));
+            assert!(changed.is_some() && changed < at(|n| matches!(n, Notice::Check(_, CheckEvent::Recovered))), "{series}");
+        }
+    }
+
+    // Чужая причина `recovered` переживает: отказ поднятия — с тем же текстом, что у лечения, и перекрытый им;
+    // WAN — поставленная после лечения. Мутации: снимать любую; `set_reason` не забывает о лечении → красный.
+    #[tokio::test(start_paused = true)]
+    async fn recovered_keeps_foreign_reason() {
+        for repair_fails_at in ["route replace", "endpoint"] {
+            let mut x = fx(Be::K, "running", dev_of(Be::K), |_| {}).await;
+            x.rec.rule("route replace", Run::Fail);
+            x.rec.rule(repair_fails_at, Run::Fail);
+            let p = x.fake_probe().await;
+            p.answer(secs(1), NO_LINK);
+            x.go();
+            x.ev(Event::Boot);
+            x.sync().await;
+            let start = x.reason();
+            assert!(matches!(start, Some(Reason::Kernel(_))), "{start:?}");
+            x.pass(95).await;
+            assert_eq!(x.reason() == start, repair_fails_at == "route replace", "{:?}", x.reason());
+            p.answer(secs(1), None);
+            x.pass(90).await;
+            assert_eq!((x.check_events(), x.reason()), (vec![CheckEvent::Failed, CheckEvent::Recovered], start), "{repair_fails_at}");
+        }
+
+        let mut x = fx(Be::K, "running", dev_of(Be::K), |c| c.wan = WanRef::Iface("PPPoE0".into())).await;
+        let p = x.fake_probe().await;
+        p.answer(secs(1), NO_LINK);
+        x.adopted().await;
+        x.rec.rule("route replace", Run::Fail);
+        x.pass(95).await;
+        assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+        x.no_wan();
+        x.ev(Event::Wan(WanChange::Down("PPPoE0".into())));
+        p.answer(secs(1), None);
+        x.pass(90).await;
+        assert_eq!((x.check_events(), x.reason()), (vec![CheckEvent::Failed, CheckEvent::Recovered], Some(Reason::WanDown)));
+    }
+
+    // Правка одной проверки во время лечения: провал отброшен, `failed` не ушёл — не будет и `recovered`, который
+    // снял бы причину. Мутация: причина остаётся → красный.
+    #[tokio::test(start_paused = true)]
+    async fn dropped_repair_leaves_no_reason() {
+        let (x, _p, _dns) = moved(Be::N).await;
+        x.f.rule("192.0.2.77", Reply::Delay(secs(10), Box::new(Reply::Status("busy"))));
+        tokio::time::sleep(secs(95)).await;
+        assert_eq!(x.posts().len(), 1, "{:?}", x.posts());
+        crate::log::take_lines();
+        x.edit(check_edit(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() })).await;
+        assert_eq!(logged("W ", "адрес сервера не применён").len(), 1);
+        assert_eq!((x.reason(), x.check().fails), (None, 0));
     }
 
     // Команды лечения kernel хуков не дают: своё окно подавило бы повтор причин, а его конец — лишние
