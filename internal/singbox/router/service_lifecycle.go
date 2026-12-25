@@ -1172,15 +1172,16 @@ func (s *ServiceImpl) healTunSettings(ctx context.Context, slot orchestrator.Slo
 	inboundOK := in.UDPTimeout == effective && in.UDPNATMax == sr.UDPNATMax &&
 		in.Stack == sr.FakeIPStack && in.ExternalConfiguration == external &&
 		in.DNSMode == tunDNSMode
-	// Слоты fakeip, записанные до F1069, правила sniff не несут. В policy-tun
-	// его ведёт EnsureSystemRules.
+	// Правило sniff зависит и от ядра, а его меняют без перевключения режима. В
+	// policy-tun правило ведёт EnsureSystemRules.
+	sniff := slot == orchestrator.SlotFakeIP && s.fakeIPSniffWant(sr, cfg)
 	sniffOK := slot != orchestrator.SlotFakeIP ||
-		slices.ContainsFunc(cfg.Route.Rules, isSystemSniffRule) == sr.SnifferEnabled
+		slices.ContainsFunc(cfg.Route.Rules, isFakeIPSniffRule) == sniff
 	if inboundOK && sniffOK && systemUDPTimeoutRuleOK(cfg.Route.Rules, effective) {
 		return
 	}
 	if !sniffOK {
-		forceSniffFirst(cfg, sr.SnifferEnabled)
+		forceSniffFirst(cfg, sniff)
 	}
 	in.UDPTimeout = effective
 	in.UDPNATMax = sr.UDPNATMax
@@ -1721,6 +1722,9 @@ func (s *ServiceImpl) GetStatus(ctx context.Context) (Status, error) {
 			msg = "QoS DSCP: расширение iptables «dscp» недоступно — классы QoS не будут применены"
 		}
 		issues = append(issues, Issue{Severity: "warning", Kind: "qos-xt-dscp", Message: msg})
+	}
+	if issue, ok := s.fakeIPSniffIssue(sr); ok && !fircActive {
+		issues = append(issues, issue)
 	}
 	// Перехват IPv6 выбран, но правила не стоят — причина из последней сверки.
 	if issue, ok := s.v6Issue(sr); ok {

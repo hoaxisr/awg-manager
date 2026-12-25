@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
 // FakeIPTunSpec is the input to ensureFakeIPOverlay — every value the
@@ -35,8 +38,8 @@ type FakeIPTunSpec struct {
 	// ExternalConfiguration — см. Inbound.ExternalConfiguration; false для
 	// бинаря, который ключа не знает (не пиннутый).
 	ExternalConfiguration bool
-	// SnifferEnabled — системное правило sniff первым в route.rules.
-	SnifferEnabled bool
+	// Sniff — системное правило sniff первым в route.rules (fakeIPSniffWant).
+	Sniff bool
 }
 
 // boolPtr returns a pointer to v. The tun inbound's auto_route / auto_redirect /
@@ -65,7 +68,7 @@ const tunDNSMode = "hijack"
 //   - cfg.DNS.Final = "real".
 //   - cfg.Route.DefaultDomainResolver = &DomainResolver{Server:"real"}.
 //   - cfg.Experimental = &Experimental{CacheFile:{Enabled,StoreFakeIP,Path}}.
-//   - system rules lead route.rules: sniff (when spec.SnifferEnabled), then
+//   - system rules lead route.rules: sniff (when spec.Sniff), then
 //     hijack-dns, then the ip_is_private bypass; all other user rules keep order.
 //
 // The caller is responsible for validating spec fields (TunAddr4 etc.) before
@@ -131,8 +134,8 @@ func ensureFakeIPOverlay(cfg *RouterConfig, spec FakeIPTunSpec) {
 	// --- ip_is_private→direct right after it (mirrors tproxy EnsureSystemRules) ---
 	forcePrivateBypassAfterHijack(cfg)
 
-	// --- sniff ahead of everything, by setting ---
-	forceSniffFirst(cfg, spec.SnifferEnabled)
+	// --- sniff ahead of everything ---
+	forceSniffFirst(cfg, spec.Sniff)
 
 	// --- fakeip DNS rules: restrict query_type to A/AAAA ---
 	normalizeFakeIPDNSRules(cfg)
@@ -193,19 +196,60 @@ func forceHijackFirst(cfg *RouterConfig) {
 	cfg.Route.Rules = append([]Rule{hijack}, filtered...)
 }
 
-// forceSniffFirst приводит системное правило sniff к настройке: одно первым
-// либо ни одного. Соединение по адресу из пула домен берёт из хранилища fakeip,
-// но в tun попадают и соединения по настоящим адресам — клиенты серверов
-// (fakeip_ingress.go), устройства с выходом на туннель, маршруты по подсетям.
-// Их домен известен только из SNI/Host, протокол (quic, bittorrent) — тоже
-// только от сниффера. Раньше hijack-dns — чтобы его {protocol: dns} узнавал
-// запрос к любому резолверу.
+// fakeIPSniffRule — системное правило sniff режима FakeIP. Условие «любой
+// адрес» отбирает соединения по настоящим адресам: у соединения на адрес из пула
+// движок к этому месту уже заменил назначение именем, которое клиент спросил у
+// DNS, и условие не совпадает. Сниффить такие нельзя: SNI для доменных правил
+// важнее имени из пула, а у клиента с подменным SNI (REALITY, fronting) это
+// чужое имя.
+func fakeIPSniffRule() Rule {
+	return Rule{Action: "sniff", IPCIDR: []string{"0.0.0.0/0", "::/0"}}
+}
+
+func isFakeIPSniffRule(r Rule) bool { return reflect.DeepEqual(r, fakeIPSniffRule()) }
+
+// forceSniffFirst ставит системное правило sniff первым либо снимает его;
+// правила sniff, написанные пользователем, не трогает. По настоящим адресам в
+// tun идут клиенты серверов (fakeip_ingress.go), устройства с выходом на туннель
+// и маршруты по подсетям: их домен известен только из SNI/Host, протокол (quic,
+// bittorrent) — тоже только от сниффера. Раньше hijack-dns — чтобы его
+// {protocol: dns} узнавал запрос к любому резолверу.
 func forceSniffFirst(cfg *RouterConfig, enabled bool) {
-	rules := slices.DeleteFunc(cfg.Route.Rules, isSystemSniffRule)
+	rules := slices.DeleteFunc(cfg.Route.Rules, isFakeIPSniffRule)
 	if enabled {
-		rules = slices.Insert(rules, 0, Rule{Action: "sniff"})
+		rules = slices.Insert(rules, 0, fakeIPSniffRule())
 	}
 	cfg.Route.Rules = rules
+}
+
+// issueFakeIPSniffInert — сниффер включён, но ядро для него старое.
+const issueFakeIPSniffInert = "fakeip-sniffer-inert"
+
+// fakeIPSniffWant — ставить ли правило sniff в cfg. Со сниффером правило
+// «домен → direct» срабатывает и на соединение по настоящему адресу, ведущему в
+// tun; ядро, у которого direct возвращается в свой tun, ушло бы в петлю.
+// Версия ядра пока неизвестна — остаётся как есть, иначе правило мигало бы.
+func (s *ServiceImpl) fakeIPSniffWant(sr storage.SingboxRouterSettings, cfg *RouterConfig) bool {
+	if !sr.SnifferEnabled || s.deps.Singbox == nil {
+		return false
+	}
+	safe, known := s.deps.Singbox.TunLoopSafe()
+	if !known {
+		return slices.ContainsFunc(cfg.Route.Rules, isFakeIPSniffRule)
+	}
+	return safe
+}
+
+// fakeIPSniffIssue — замечание «сниффер включён, но не действует».
+func (s *ServiceImpl) fakeIPSniffIssue(sr storage.SingboxRouterSettings) (Issue, bool) {
+	if !sr.Enabled || sr.RoutingMode != stateFakeIPTun || !sr.SnifferEnabled || s.deps.Singbox == nil {
+		return Issue{}, false
+	}
+	if safe, known := s.deps.Singbox.TunLoopSafe(); safe || !known {
+		return Issue{}, false
+	}
+	return Issue{Severity: "warning", Kind: issueFakeIPSniffInert,
+		Message: "Сниффер FakeIP включён, но не действует: установленное ядро sing-box старее нужного. Обновите ядро — сниффер заработает сам."}, true
 }
 
 // forcePrivateBypassAfterHijack ensures exactly one {ip_is_private:true,

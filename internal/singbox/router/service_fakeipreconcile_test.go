@@ -994,6 +994,7 @@ func TestReconcileFakeIPTun_HealsSniffRule(t *testing.T) {
 	if got := overlaySniffs(t, h); got != 0 {
 		t.Fatalf("исходный слот уже с правилом sniff: %d", got)
 	}
+	h.svc.deps.Singbox.(*fakeSingbox).tunLoopSafe = true
 	activePath := filepath.Join(h.dir, "21-fakeip.json")
 	for _, want := range []bool{true, false} {
 		sr.SnifferEnabled = want
@@ -1013,5 +1014,60 @@ func TestReconcileFakeIPTun_HealsSniffRule(t *testing.T) {
 		if st, err := os.Stat(activePath); err != nil || time.Since(st.ModTime()) < time.Minute {
 			t.Errorf("snifferEnabled=%v: повторный тик переписал слот (%v)", want, err)
 		}
+	}
+}
+
+// Сверка следует за ядром: обновили — правило появляется, откатили — исчезает,
+// версия временно неизвестна — остаётся как было. Пока ядро старое, а
+// переключатель включён, статус говорит, что сниффер не действует.
+func TestReconcileFakeIPTun_SniffFollowsEngine(t *testing.T) {
+	h := newFakeIPEnableHarness(t, "")
+	provisionForDisable(t, h)
+	if err := h.store.Update(func(cur *storage.Settings) error {
+		cur.SingboxRouter.Enabled, cur.SingboxRouter.SnifferEnabled = true, true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	all, _ := h.store.Load()
+	sr, _ := NormalizeSingboxRouterSettings(all.SingboxRouter)
+	sb := h.svc.deps.Singbox.(*fakeSingbox)
+	for i, step := range []struct {
+		safe, unknown bool
+		sniffs        int
+		warned        bool
+	}{
+		{safe: false, sniffs: 0, warned: true},
+		{unknown: true, sniffs: 0},
+		{safe: true, sniffs: 1},
+		{unknown: true, sniffs: 1},
+		{safe: false, sniffs: 0, warned: true},
+	} {
+		sb.tunLoopSafe, sb.versionUnknown = step.safe, step.unknown
+		if err := h.svc.reconcileFakeIPTun(context.Background(), sr); err != nil {
+			t.Fatalf("шаг %d: reconcileFakeIPTun: %v", i, err)
+		}
+		if got := overlaySniffs(t, h); got != step.sniffs {
+			t.Errorf("шаг %d: правил sniff %d, want %d", i, got, step.sniffs)
+		}
+		st, err := h.svc.GetStatus(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := issueOfKind(st.Issues, issueFakeIPSniffInert) != nil; got != step.warned {
+			t.Errorf("шаг %d: замечание %v, want %v", i, got, step.warned)
+		}
+	}
+
+	// Выключенный сниффер замечания не даёт.
+	if err := h.store.Update(func(cur *storage.Settings) error { cur.SingboxRouter.SnifferEnabled = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	st, err := h.svc.GetStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issueOfKind(st.Issues, issueFakeIPSniffInert) != nil {
+		t.Error("замечание при выключенном сниффере")
 	}
 }

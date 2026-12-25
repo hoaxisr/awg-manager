@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -547,7 +549,7 @@ func TestEnsureFakeIPOverlay_SniffFollowsSetting(t *testing.T) {
 		enabled bool
 		want    string
 	}{{false, off}, {true, on}, {true, on}, {false, off}} {
-		spec.SnifferEnabled = step.enabled
+		spec.Sniff = step.enabled
 		ensureFakeIPOverlay(cfg, spec)
 		if got := kinds(cfg); got != step.want {
 			t.Errorf("шаг %d: правила %q, want %q", i, got, step.want)
@@ -555,13 +557,35 @@ func TestEnsureFakeIPOverlay_SniffFollowsSetting(t *testing.T) {
 	}
 }
 
-// Правило sniff с условием — пользовательское: выключатель его не трогает.
-func TestEnsureFakeIPOverlay_KeepsUserSniffRule(t *testing.T) {
+// Сниффятся только соединения по настоящим адресам: у соединения на адрес из
+// пула назначение для движка — имя, условие по адресу его пропускает, и правила
+// идут по имени из DNS, каким бы ни был SNI.
+func TestEnsureFakeIPOverlay_SniffSkipsPoolConnections(t *testing.T) {
 	cfg := NewEmptyConfig()
-	cfg.Route.Rules = []Rule{{Action: "sniff", Port: []int{8443}}}
-	ensureFakeIPOverlay(cfg, FakeIPTunSpec{Iface: "opkgtun0", Inet4Range: "10.128.0.0/10", TunAddr4: "172.18.0.1/30", RealServer: "1.1.1.1", CachePath: "/x"})
-	if last := cfg.Route.Rules[len(cfg.Route.Rules)-1]; last.Action != "sniff" || len(last.Port) != 1 {
-		t.Errorf("пользовательское правило снято: %+v", cfg.Route.Rules)
+	ensureFakeIPOverlay(cfg, FakeIPTunSpec{Iface: "opkgtun0", Inet4Range: "10.128.0.0/10", TunAddr4: "172.18.0.1/30", RealServer: "1.1.1.1", CachePath: "/x", Sniff: true})
+	got, err := json.Marshal(cfg.Route.Rules[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"ip_cidr":["0.0.0.0/0","::/0"],"action":"sniff"}`; string(got) != want {
+		t.Errorf("правило %s, want %s", got, want)
+	}
+	if !IsSystemRule(cfg.Route.Rules[0]) {
+		t.Error("правило не считается системным")
+	}
+}
+
+// Пользовательские правила sniff, с условием и без, выключатель не трогает.
+func TestEnsureFakeIPOverlay_KeepsUserSniffRules(t *testing.T) {
+	user := []Rule{{Action: "sniff"}, {Action: "sniff", Port: []int{8443}}}
+	for _, enabled := range []bool{false, true, false} {
+		cfg := NewEmptyConfig()
+		cfg.Route.Rules = slices.Clone(user)
+		ensureFakeIPOverlay(cfg, FakeIPTunSpec{Iface: "opkgtun0", Inet4Range: "10.128.0.0/10", TunAddr4: "172.18.0.1/30", RealServer: "1.1.1.1", CachePath: "/x", Sniff: enabled})
+		got := slices.DeleteFunc(cfg.Route.Rules, func(r Rule) bool { return r.Action != "sniff" || len(r.IPCIDR) > 0 })
+		if !reflect.DeepEqual(got, user) {
+			t.Errorf("snifferEnabled=%v: пользовательские правила %+v, want %+v", enabled, got, user)
+		}
 	}
 }
 
@@ -750,6 +774,7 @@ func TestFakeipWithConfig_OverlayAndPersist(t *testing.T) {
 // Любая правка слота (веб, MCP) держит правило sniff по настройке: первым и одним.
 func TestFakeipWithConfig_SniffFollowsSetting(t *testing.T) {
 	svc, _ := newFakeIPTestService(t)
+	svc.deps.Singbox = &fakeSingbox{tunLoopSafe: true}
 	for _, want := range []bool{true, true, false} {
 		if err := svc.deps.Settings.Update(func(cur *storage.Settings) error { cur.SingboxRouter.SnifferEnabled = want; return nil }); err != nil {
 			t.Fatal(err)
@@ -761,11 +786,11 @@ func TestFakeipWithConfig_SniffFollowsSetting(t *testing.T) {
 		}
 		n := 0
 		for _, r := range cfg.Route.Rules {
-			if isSystemSniffRule(r) {
+			if isFakeIPSniffRule(r) {
 				n++
 			}
 		}
-		if first := isSystemSniffRule(cfg.Route.Rules[0]); first != want || n > 1 {
+		if first := isFakeIPSniffRule(cfg.Route.Rules[0]); first != want || n > 1 {
 			t.Errorf("snifferEnabled=%v: sniff первым %v, всего %d", want, first, n)
 		}
 	}

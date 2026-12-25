@@ -1755,7 +1755,7 @@ func overlaySniffs(t *testing.T, h *fakeIPEnableHarness) int {
 	}
 	n := 0
 	for _, r := range cfg.Route.Rules {
-		if isSystemSniffRule(r) {
+		if isFakeIPSniffRule(r) {
 			n++
 		}
 	}
@@ -1766,6 +1766,7 @@ func overlaySniffs(t *testing.T, h *fakeIPEnableHarness) int {
 // выключения режима, и включение сразу собирает конфигурацию с ним.
 func TestUpdateSettings_SnifferReachesOverlay(t *testing.T) {
 	h := newFakeIPEnableHarness(t, "")
+	h.svc.deps.Singbox.(*fakeSingbox).tunLoopSafe = true
 	ctx := context.Background()
 	if err := h.store.Update(func(cur *storage.Settings) error { cur.SingboxRouter.SnifferEnabled = true; return nil }); err != nil {
 		t.Fatal(err)
@@ -1789,6 +1790,26 @@ func TestUpdateSettings_SnifferReachesOverlay(t *testing.T) {
 		if got := overlaySniffs(t, h); (got == 1) != want || got > 1 {
 			t.Errorf("snifferEnabled=%v: правил sniff %d", want, got)
 		}
+	}
+}
+
+// Ядро, у которого direct мог бы вернуться в свой tun, правила sniff не получает
+// ни при включении режима, ни при правке слота.
+func TestFakeIPSniff_NotWrittenForOldEngine(t *testing.T) {
+	h := newFakeIPEnableHarness(t, "")
+	ctx := context.Background()
+	if err := h.store.Update(func(cur *storage.Settings) error { cur.SingboxRouter.SnifferEnabled = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.enable(ctx); err != nil {
+		t.Fatalf("Enable(fakeip): %v", err)
+	}
+	if got := overlaySniffs(t, h); got != 0 {
+		t.Errorf("после включения правил sniff %d", got)
+	}
+	seedFakeIPLocked(t, h.svc)
+	if got := overlaySniffs(t, h); got != 0 {
+		t.Errorf("после правки слота правил sniff %d", got)
 	}
 }
 

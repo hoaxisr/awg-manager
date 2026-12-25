@@ -233,23 +233,57 @@ func TestOperator_TunExternalConfig_OlderForkBuild(t *testing.T) {
 
 // Ответный сокет TPROXY не занимает адрес роутера с awgm-box 44 (F910). Чужая,
 // прежняя и неизвестная сборка — false: им нужен DNS-RESCUE.
-func TestOperator_ReplySocketIsolated(t *testing.T) {
-	newOp := func(t *testing.T, version string) *Operator {
-		t.Helper()
-		dir := t.TempDir()
-		bin := filepath.Join(dir, "awgm-box")
-		if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+// newVersionedOp — оператор с бинарём заданной версии; "" — версию узнать нельзя.
+func newVersionedOp(t *testing.T, version string) *Operator {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "awgm-box")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	op := NewOperator(OperatorDeps{Dir: dir, Binary: bin})
+	if version != "" {
+		if err := writeSidecar(bin, version); err != nil {
 			t.Fatal(err)
 		}
-		op := NewOperator(OperatorDeps{Dir: dir, Binary: bin})
-		if version != "" {
-			if err := writeSidecar(bin, version); err != nil {
-				t.Fatal(err)
-			}
-		}
-		op.resetVersionCache()
-		return op
 	}
+	op.resetVersionCache()
+	return op
+}
+
+func TestOperator_TunLoopSafe(t *testing.T) {
+	for _, tc := range []struct {
+		version     string
+		safe, known bool
+	}{
+		{"52", true, true},
+		{"53", true, true},
+		{"51", false, true},
+		{"1.15.0-alpha.13-awgm.40", false, true},
+		{"1.15.0-alpha.17", false, true},
+		{"", false, false},
+	} {
+		if safe, known := newVersionedOp(t, tc.version).TunLoopSafe(); safe != tc.safe || known != tc.known {
+			t.Errorf("версия %q: %v, %v; ожидалось %v, %v", tc.version, safe, known, tc.safe, tc.known)
+		}
+	}
+
+	// Файл уже новый, процесс ещё прежний: петлю сделает процесс.
+	for _, fromFile := range []bool{true, false} {
+		op := newVersionedOp(t, "52")
+		if err := os.WriteFile(op.pidPath, []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		op.proc.matchBinaryFn = func(int) bool { return true }
+		op.exeMatches = func(int, string) bool { return fromFile }
+		if safe, known := op.TunLoopSafe(); safe != fromFile || !known {
+			t.Errorf("процесс из файла=%v: %v, %v", fromFile, safe, known)
+		}
+	}
+}
+
+func TestOperator_ReplySocketIsolated(t *testing.T) {
+	newOp := newVersionedOp
 	for _, tc := range []struct {
 		version string
 		want    bool
