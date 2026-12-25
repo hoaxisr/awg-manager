@@ -5,6 +5,7 @@ package exec
 import (
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 func setCommandProcessGroup(cmd *exec.Cmd) {
@@ -19,6 +20,26 @@ func setCommandProcessGroup(cmd *exec.Cmd) {
 			return nil
 		}
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+}
+
+// interruptBeforeKill меняет снятие команды: сначала SIGINT группе, SIGKILL —
+// через grace. Возвращённую функцию зовут после конца команды: она снимает
+// то, что осталось от прерванной группы.
+func interruptBeforeKill(cmd *exec.Cmd, grace time.Duration) (finish func()) {
+	interrupted := false
+	cmd.Cancel = func() error {
+		interrupted = true
+		// WaitDelay после Cancel — срок до снятия процесса, а без Cancel — срок
+		// ожидания труб у службы, запущенной командой; растёт только первый.
+		// Гонки нет: os/exec читает поле после Cancel, а Wait дожидается его.
+		cmd.WaitDelay = grace
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
+	}
+	return func() {
+		if interrupted {
+			killCommandProcessGroup(cmd)
+		}
 	}
 }
 

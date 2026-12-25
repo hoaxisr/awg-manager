@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/testutil"
 )
 
 // stepLog — общий журнал событий поддельных зависимостей шагов: по нему видно порядок.
@@ -883,24 +885,51 @@ func TestDropPackage_CleanPathAndIpkOnly(t *testing.T) {
 // простой install на «установленном» пакете ничего не делает.
 func TestOSSteps_EnsureIPReinstallsIPFull(t *testing.T) {
 	rig := newOSRig(t)
-	broken := true
-	rig.cfg.OpkgBin = "/opt/bin/opkg"
+	calls := filepath.Join(rig.root, "calls")
+	rig.cfg.OpkgBin = filepath.Join(rig.root, "opkg")
+	if err := os.WriteFile(rig.cfg.OpkgBin, []byte("#!/bin/sh\necho \"$*\" >> "+calls+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	rig.cfg.CheckIP = func(context.Context) error {
-		if broken {
+		if _, err := os.Stat(calls); err != nil {
 			return errors.New("busybox")
 		}
 		return nil
 	}
-	var got []string
-	rig.cfg.Run = func(_ context.Context, name string, args ...string) ([]byte, error) {
-		got = append([]string{name}, args...)
-		broken = false
-		return nil, nil
-	}
 	if err := rig.steps().EnsureIP(context.Background()); err != nil {
 		t.Fatalf("EnsureIP = %v", err)
 	}
-	if want := "/opt/bin/opkg install --force-reinstall ip-full"; strings.Join(got, " ") != want {
-		t.Errorf("команда = %q, want %q", strings.Join(got, " "), want)
+	if got, _ := os.ReadFile(calls); string(got) != "install --force-reinstall ip-full\n" {
+		t.Errorf("команда = %q", got)
+	}
+}
+
+// Переустановка, прерванная сроком шага, успевает записать базу opkg.
+func TestOSSteps_EnsureIPInterruptedWritesStatus(t *testing.T) {
+	// Прогон из фона оболочки наследует игнорирование SIGINT, а sh такой сигнал
+	// перехватить не может. Notify возвращает потомкам действие по умолчанию.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	defer signal.Stop(sig)
+
+	rig := newOSRig(t)
+	ready, status := filepath.Join(rig.root, "ready"), filepath.Join(rig.root, "status")
+	rig.cfg.OpkgBin = filepath.Join(rig.root, "opkg")
+	script := "#!/bin/sh\ntrap 'echo saved > " + status + "; exit 130' INT\n: > " + ready + "\nwhile :; do sleep 0.05; done\n"
+	if err := os.WriteFile(rig.cfg.OpkgBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rig.cfg.CheckIP = func(context.Context) error { return errors.New("busybox") }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rig.steps().EnsureIP(ctx) }()
+	testutil.WaitFor(t, func() bool { _, err := os.Stat(ready); return err == nil }, "opkg не запустился")
+	cancel()
+	if err := <-done; err == nil {
+		t.Error("прерванная переустановка сочтена удачной")
+	}
+	if _, err := os.Stat(status); err != nil {
+		t.Errorf("база не записана: %v", err)
 	}
 }

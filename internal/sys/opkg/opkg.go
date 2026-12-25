@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 )
 
 const (
@@ -21,6 +19,8 @@ const (
 	statusFile   = "/opt/lib/opkg/status"
 	listCacheTTL = 10 * time.Minute
 	maxListScan  = 20000
+	// clientTimeout — срок одной команды Client: установка ещё качает зависимости.
+	clientTimeout = 5 * time.Minute
 )
 
 var (
@@ -64,13 +64,11 @@ func (c *Client) available() error {
 	return nil
 }
 
-func (c *Client) run(args ...string) (stdout string, exitCode int, err error) {
+func (c *Client) run(ctx context.Context, args ...string) (stdout string, exitCode int, err error) {
 	if err := c.available(); err != nil {
 		return "", 0, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	result, runErr := exec.Run(ctx, c.bin(), args...)
+	result, runErr := runOpkg(ctx, c.bin(), "", clientTimeout, args)
 	stdout = strings.TrimSpace(result.Stdout)
 	if stdout == "" {
 		stdout = strings.TrimSpace(result.Stderr)
@@ -120,7 +118,7 @@ func (c *Client) runLockedRead(args ...string) (string, error) {
 
 // runHeld выполняет opkg; вызывается с уже взятым мьютексом.
 func (c *Client) runHeld(args ...string) (string, error) {
-	out, code, err := c.run(args...)
+	out, code, err := c.run(context.Background(), args...)
 	if err != nil {
 		if lockedByOther(out) {
 			return "", ErrLocked
@@ -221,7 +219,7 @@ func (c *Client) allAvailable() ([]Package, error) {
 	if len(c.listCache) > 0 && time.Since(c.listCached) < listCacheTTL {
 		return append([]Package{}, c.listCache...), nil
 	}
-	text, _, err := c.run("list")
+	text, _, err := c.run(context.Background(), "list")
 	if err != nil && strings.TrimSpace(text) == "" {
 		return nil, err
 	}
@@ -254,7 +252,7 @@ func (c *Client) Update() (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.listCache = nil
-	out, _, err := c.run("update")
+	out, _, err := c.run(context.Background(), "update")
 	if err != nil {
 		if out != "" {
 			return out, fmt.Errorf("%w: %s", err, out)
