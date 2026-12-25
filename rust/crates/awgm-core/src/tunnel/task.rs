@@ -162,7 +162,7 @@ impl Reason {
             }
             // `KmodLoaded` — отказ `Suspend` без ответа NDMS: перезагрузки модуля не было,
             // а остановка могла пройти наполовину; поднять обратно (финальное ревью).
-            Reason::Ndms(_) => {
+            Reason::Ndms(_) | Reason::NdmsSilent => {
                 outside || matches!(ev, E::Wan(_) | E::Boot | E::Enable | E::Disable | E::Edited(_) | E::KmodLoaded)
             }
             // Р28: отказ на те же данные детерминирован, по хукам не повторяется.
@@ -1812,10 +1812,11 @@ mod tests {
     #[test]
     fn tunnels_q3_retry_table() {
         // Таблица брифа дословно; `World`/`Hook` — только вне своего окна.
-        let table: [(Reason, &[&str]); 11] = [
+        let table: [(Reason, &[&str]); 12] = [
             (Reason::NoModule(String::new()), &["KmodLoaded", "Enable"]),
             (Reason::Dns(String::new()), &["World", "Hook", "WanUp", "WanAddr", "Enable", "Edited"]),
             (Reason::Ndms(String::new()), &["World", "Hook", "WanUp", "WanDown", "WanAddr", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
+            (Reason::NdmsSilent, &["World", "Hook", "WanUp", "WanDown", "WanAddr", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
             (Reason::Rejected(String::new()), &["Enable", "Disable", "Edited"]),
             (Reason::WanDown, &["WanUp", "Boot", "Edited"]),
             (Reason::ParentDown, &["ParentUp", "Edited"]),
@@ -2122,7 +2123,7 @@ mod tests {
         assert_eq!(x.observed().await, State::Starting);
         x.f.rule("", Reply::FailList);
         x.w.ndms.ifaces().mark_dirty();
-        assert!(matches!(x.observed().await, State::Error(Reason::Ndms(_))), "{:?}", x.observed().await);
+        assert!(matches!(x.observed().await, State::Error(Reason::NdmsSilent)), "{:?}", x.observed().await);
         assert_eq!(x.reason(), None);
         x.f.clear_rules();
         assert_eq!(x.observed().await, State::Starting);

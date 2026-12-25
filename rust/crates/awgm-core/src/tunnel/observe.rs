@@ -81,7 +81,7 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
     let (handshake, rx, tx) = counters(w, t).await;
     let state = match (map, &mem.reason) {
         // Р19: вычисляется на каждый запрос, в `mem` не попадает.
-        (None, _) => State::Error(Reason::Ndms("NDMS не отвечает".into())),
+        (None, _) => State::Error(Reason::NdmsSilent),
         (Some(_), Some(r)) => State::Error(r.clone()),
         (Some(map), None) => {
             let iface = t.link().and_then(|l| map.get(l.ndms()));

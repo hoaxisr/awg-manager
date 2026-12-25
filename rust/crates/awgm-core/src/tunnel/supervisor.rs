@@ -1355,7 +1355,7 @@ mod tests {
         x.f.rule("", Reply::FailList);
         x.go();
         x.sync().await;
-        assert!(matches!(x.state(A).await, State::Error(Reason::Ndms(_))));
+        assert_eq!(x.state(A).await, State::Error(Reason::NdmsSilent));
         x.reset();
         tokio::time::sleep(Duration::from_secs(3600)).await;
         x.sync().await;
@@ -1995,7 +1995,7 @@ mod tests {
         let gets = x.f.gets("/rci/show/interface");
         let all = x.t().list().await;
         assert_eq!(all.len(), 3);
-        assert!(all.iter().all(|v| matches!(v.observed.state, State::Error(Reason::Ndms(_)))), "{all:?}");
+        assert!(all.iter().all(|v| v.observed.state == State::Error(Reason::NdmsSilent)), "{all:?}");
         assert_eq!(x.f.gets("/rci/show/interface"), gets + 1);
     }
 

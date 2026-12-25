@@ -1,5 +1,7 @@
 //! Причина отказа шага туннеля: что отказало, по-русски — для журнала и интерфейса.
 
+use awgm_proto::tunnel::NDMS_SILENT;
+
 use crate::ndms::write::WriteError;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -12,6 +14,9 @@ pub enum Reason {
     /// NDMS не ответил: транспорт, таймаут.
     #[error("NDMS не ответил: {0}")]
     Ndms(String),
+    /// NDMS не отдал карту интерфейсов: состояние туннеля неизвестно. Текст общий с модулями.
+    #[error("{}", NDMS_SILENT)]
+    NdmsSilent,
     /// NDMS ответил отказом.
     #[error("NDMS отказал: {0}")]
     Rejected(String),
@@ -57,6 +62,13 @@ mod tests {
         assert!(matches!(Reason::from(b), Reason::Rejected(ref m) if m.contains("file exists")));
         let sh = WriteError::Shape { msg: "не массив".into() };
         assert!(matches!(Reason::from(sh), Reason::Rejected(ref m) if m.contains("не массив")));
+    }
+
+    // Модуль узнаёт эту причину по тексту целиком (freevpn B52): на проводе — ровно константа.
+    // Мутация: свой текст или префикс у причины → красный.
+    #[test]
+    fn tunnels_reason_ndms_silent_is_the_shared_text() {
+        assert_eq!(Reason::NdmsSilent.to_string(), awgm_proto::tunnel::NDMS_SILENT);
     }
 
     // Приёмка задачи 17: текст `KmodError` сам говорит, что с модулем; префикс причины его
