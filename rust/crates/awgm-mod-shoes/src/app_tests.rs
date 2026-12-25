@@ -291,6 +291,9 @@ impl H {
         fake.rule("GET", "/ndms/interfaces", 200, json!([]));
         fake.rule("GET", "/ndms/rci/ip/route", 200, json!([]));
         fake.rule("GET", "/ndms/rci/ipv6/route", 200, json!([]));
+        // The addresses of B68 are there already: an enable has none to add.
+        let servers = json!([{"server": NTP[0]}, {"server": NTP[1]}]);
+        fake.rule("GET", "/ndms/rci/ntp", 200, json!({"server": servers}));
         fake.rule(
             "POST",
             "/ndms/interfaces",
@@ -899,7 +902,7 @@ async fn b50_b51_the_holder_brings_up_the_interface_shoes_and_routes() {
     assert_eq!(routes["cmds"].as_array().expect("commands").len(), 3);
     let at: Value = serde_json::from_str(&at).expect("json");
     let all = json!(["198.18.0.0/15", "203.0.113.0/24", "fc00::/18"]);
-    assert_eq!(at["owned"], json!({"tun": "OpkgTun0", "routes": all}));
+    assert_eq!(at["owned"], json!({"tun": "OpkgTun0", "routes": all, "ntp": []}));
 
     // A change of the model: the route that is gone is removed, the new one added.
     h.settled(1).await;
@@ -982,7 +985,7 @@ async fn b43_losing_the_right_removes_everything() {
             .all(|c| c["ip"]["route"]["no"] == true || c["ipv6"]["route"]["no"] == true)
     );
     assert_eq!(h.count("DELETE /ndms/interfaces/OpkgTun0"), 1);
-    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": [], "ntp": []}));
     let state = h.get("state").await.1;
     assert_eq!(state["running"], false);
     assert_eq!(state["right"]["holder"], "other");
@@ -2795,7 +2798,7 @@ async fn b61_routes_are_written_in_batches_between_commands() {
         batches.iter().sum::<usize>() < 951,
         "all was written before the disable: {batches:?}"
     );
-    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": [], "ntp": []}));
     let state = h.get("state").await.1;
     assert_eq!((&state["interface"], &state["pendingRoutes"]), (&Value::Null, &json!(0)));
     assert_eq!(m.stop().await, exit::OK);
@@ -3705,7 +3708,7 @@ async fn b66_a_disable_does_not_need_its_client() {
     std::fs::remove_file(h.path("paused")).expect("removed");
     assert_eq!(m.stop().await, exit::OK);
     assert_eq!(h.count("DELETE /exclusive"), 1);
-    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": [], "ntp": []}));
 }
 
 // B66: shoes is stopped while a change is waited for, not after it: a controller
@@ -3886,7 +3889,7 @@ async fn b57_uninstall_removes_what_is_outside_the_module() {
     let commands = h.commands();
     assert_eq!(commands.len(), 1, "{commands:?}");
     assert_eq!(commands[0]["ip"]["route"]["no"], true);
-    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": [], "ntp": []}));
 
     h.fake.rule("GET", "/ndms/interfaces", 200, json!([]));
     assert_eq!(uninstall(&h).await, exit::OK);
@@ -3935,7 +3938,7 @@ async fn b57_a_cut_short_uninstall_goes_on_where_it_stopped() {
     let left = &h.commands()[before..];
     assert_eq!(left.len(), 150);
     assert_eq!(left[0]["ip"]["route"]["network"], "192.0.2.100");
-    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": [], "ntp": []}));
 }
 
 // B56: a directory the model names inside the module's own one is in use, and
@@ -4035,5 +4038,355 @@ async fn b57_a_broken_data_file_still_cleans() {
     assert_eq!(
         std::fs::read(h.path("data/shoes.json")).expect("a file"),
         b"{"
+    );
+}
+
+/// The time servers of B68 in their order: the two addresses, then the names of
+/// the router itself.
+const NTP: [&str; 4] = [
+    "89.109.251.21",
+    "194.190.168.1",
+    "1.ntp.keenetic.ru",
+    "2.ntp.keenetic.ru",
+];
+
+/// The time servers of a router that takes the commands as a KN-1810 with 5.2.2
+/// does: `no` without a server, or with one under another key, takes them all;
+/// one that is there cannot be added and one that is not cannot be removed.
+#[derive(Clone)]
+struct Clock {
+    fake: FakeCore,
+    servers: Arc<Mutex<Vec<String>>>,
+}
+
+impl Clock {
+    fn new(h: &H, servers: &[&str]) -> Clock {
+        let clock = Clock {
+            fake: h.fake.clone(),
+            servers: Arc::default(),
+        };
+        clock.set(servers);
+        let c = clock.clone();
+        h.fake.on("POST", "/ndms/write", move |r| c.write(r));
+        clock
+    }
+
+    fn set(&self, servers: &[&str]) {
+        *self.servers.lock().expect("no panic") = servers.iter().map(|s| (*s).into()).collect();
+        self.show();
+    }
+
+    fn there(&self) -> Vec<String> {
+        self.servers.lock().expect("no panic").clone()
+    }
+
+    fn show(&self) {
+        let list: Vec<Value> = (self.there().iter())
+            .map(|s| json!({ "server": s }))
+            .collect();
+        let tree = if list.is_empty() {
+            json!({})
+        } else {
+            json!({ "server": list })
+        };
+        self.fake.rule("GET", "/ndms/rci/ntp", 200, tree);
+    }
+
+    fn write(&self, request: &Recorded) {
+        let commands = request.body["cmds"].as_array().expect("commands");
+        if commands.iter().all(|c| c["ntp"].is_null()) {
+            return;
+        }
+        let mut errors = Vec::new();
+        for (index, command) in commands.iter().enumerate() {
+            let entries = match &command["ntp"]["server"] {
+                Value::Array(list) => list.clone(),
+                one => vec![one.clone()],
+            };
+            let mut servers = self.servers.lock().expect("no panic");
+            for entry in entries {
+                let at = |name: &str| servers.iter().position(|s| s == name);
+                match (entry["server"].as_str(), entry["no"] == true) {
+                    (None, true) => servers.clear(),
+                    (None, false) => {}
+                    (Some(name), no) => match (at(name), no) {
+                        (Some(at), true) => drop(servers.remove(at)),
+                        (None, false) => servers.push(name.to_owned()),
+                        (Some(_), false) => {
+                            errors.push(json!({"index": index, "message": "already exists"}));
+                        }
+                        (None, true) => {
+                            errors.push(json!({"index": index, "message": "not found"}));
+                        }
+                    },
+                }
+            }
+        }
+        self.show();
+        if errors.is_empty() {
+            self.fake
+                .rule("POST", "/ndms/write", 200, json!({"replies": []}));
+        } else {
+            let no = json!({"code": "ndms_rejected", "message": "no", "details": {"errors": errors}});
+            self.fake.rule("POST", "/ndms/write", 502, no);
+        }
+    }
+}
+
+/// The commands about time servers: those that add and those that remove.
+fn ntp_commands(h: &H) -> (Vec<Value>, Vec<Value>) {
+    let all = h.commands().into_iter().filter(|c| !c["ntp"].is_null());
+    all.partition(|c| !c.to_string().contains("\"no\""))
+}
+
+fn ntp_entry(server: &str) -> Value {
+    json!({"ntp": {"server": [{"server": server}]}})
+}
+
+fn ntp_removal(server: &str) -> Value {
+    json!({"ntp": {"server": [{"server": server, "no": true}]}})
+}
+
+fn owned_ntp(h: &H) -> Value {
+    h.data()["owned"]["ntp"].clone()
+}
+
+// B68: with no servers of the user's the names of the router come after the two
+// addresses, before shoes is started, and each is recorded before it is asked
+// for. Mutations: the record after the write, no names, the step after the
+// convergence: red.
+#[tokio::test]
+async fn b68_enable_adds_the_time_servers() {
+    let mut h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    let m = h.started().await;
+    give_the_right(&h);
+    let (tx, mut at_write) = mpsc::unbounded_channel();
+    let (data, fake) = (h.path("data/shoes.json"), h.fake.clone());
+    h.fake.on("POST", "/ndms/write", move |r| {
+        if !r.body["cmds"][0]["ntp"].is_null() {
+            let data = std::fs::read(&data).unwrap_or_default();
+            let data: Value = serde_json::from_slice(&data).unwrap_or_default();
+            let mut before = fake.requests().into_iter();
+            let made = before.any(|r| r.method == "POST" && r.path == "/ndms/interfaces");
+            let _ = tx.send((data["owned"]["ntp"].clone(), made));
+        }
+    });
+    assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+    assert_eq!(clock.there(), NTP);
+    assert_eq!(
+        at_write.try_recv().expect("a write"),
+        (json!(NTP), false),
+        "recorded, and the interface is not made yet"
+    );
+    h.serving().await;
+    assert_eq!(ntp_commands(&h), (NTP.map(ntp_entry).to_vec(), vec![]));
+
+    // Enabled once more there is nothing to add.
+    assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+    assert_eq!(ntp_commands(&h).0.len(), 4);
+    assert_eq!(owned_ntp(&h), json!(NTP));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: servers of the user's stay, and only the addresses that are missing come
+// beside them. One the user has is not recorded: a disable leaves it. Mutations:
+// the names always, or what is there not left out: red.
+#[tokio::test]
+async fn b68_the_users_time_servers_stay() {
+    for (own, added) in [
+        (vec!["ntp.example"], &NTP[..2]),
+        (vec![NTP[0]], &NTP[1..2]),
+        (vec![NTP[1], NTP[0]], &[]),
+    ] {
+        let h = H::new().await;
+        let clock = Clock::new(&h, &own);
+        let m = h.started().await;
+        give_the_right(&h);
+        assert_eq!(h.post("enable", json!({})).await.0, 204);
+        assert_eq!(clock.there(), [&own[..], added].concat());
+        assert_eq!(owned_ntp(&h), json!(added));
+        assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+        assert_eq!(clock.there(), own);
+        assert_eq!(owned_ntp(&h), json!([]));
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B68: a removal names its server, in the one form that takes nothing else. What
+// the user removed is not asked for. Mutations: `no` without the server or with
+// it under another key, a removal of all that is recorded: red.
+#[tokio::test]
+async fn b68_a_disable_removes_only_what_is_recorded_and_there() {
+    let h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    let m = h.started().await;
+    give_the_right(&h);
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    clock.set(&["ntp.example", NTP[1], NTP[2], "pool.example"]);
+    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+    assert_eq!(clock.there(), ["ntp.example", "pool.example"]);
+    assert_eq!(
+        ntp_commands(&h).1,
+        [ntp_removal(NTP[1]), ntp_removal(NTP[2])]
+    );
+    assert_eq!(owned_ntp(&h), json!([]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: neither an event nor a restart of the module adds what the user removed,
+// or asks for the servers at all; the record stays. The next enable adds it.
+// Mutation: the step in the convergence: red.
+#[tokio::test]
+async fn b68_only_an_enable_adds_time_servers() {
+    let mut h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    let m = h.started().await;
+    give_the_right(&h);
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    clock.set(&NTP[1..]);
+    h.serving().await;
+    h.events(1).await;
+    assert_eq!(m.stop().await, exit::OK);
+    let m = h.started().await;
+    h.events(1).await;
+    assert_eq!(h.count("GET /ndms/rci/ntp"), 1);
+    assert_eq!(clock.there(), NTP[1..]);
+    assert_eq!(owned_ntp(&h), json!(NTP));
+
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    assert_eq!(ntp_commands(&h).0.len(), 5);
+    let mut there = clock.there();
+    there.sort();
+    let mut all = NTP.to_vec();
+    all.sort_unstable();
+    assert_eq!(there, all);
+    let recorded: Vec<String> = serde_json::from_value(owned_ntp(&h)).expect("a list");
+    assert_eq!(recorded.len(), 4);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: routing does not depend on the time servers. What was refused by name is
+// not recorded, what got no answer is, for it may be there. Mutations: the
+// refusal passed on, the record kept or dropped the other way round: red.
+#[tokio::test]
+async fn b68_a_refusal_does_not_stop_an_enable() {
+    let no = json!({"code": "ndms_rejected", "message": "no"});
+    let refused = json!({"code": "ndms_rejected", "message": "no",
+                         "details": {"errors": [{"index": 1, "message": "already exists"}]}});
+    let silent = json!({"code": "ndms_timeout", "message": "no answer"});
+    let odd = json!({"server": ["pool.example"]});
+    for (tree, write, recorded) in [
+        ((502, no), None, json!([])),
+        ((200, odd), None, json!([])),
+        (
+            (200, json!({})),
+            Some((502, refused)),
+            json!([NTP[0], NTP[2], NTP[3]]),
+        ),
+        ((200, json!({})), Some((504, silent)), json!(NTP)),
+    ] {
+        let mut h = H::new().await;
+        h.fake.rule("GET", "/ndms/rci/ntp", tree.0, tree.1);
+        let writes = write.is_some();
+        let fake = h.fake.clone();
+        h.fake.on("POST", "/ndms/write", move |r| {
+            let ok = (200, json!({"replies": []}));
+            let ntp = !r.body["cmds"][0]["ntp"].is_null();
+            let answer = write.clone().filter(|_| ntp);
+            let (status, body) = answer.unwrap_or(ok);
+            fake.rule("POST", "/ndms/write", status, body);
+        });
+        let m = h.started().await;
+        give_the_right(&h);
+        assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+        assert_eq!(h.serving().await["lastError"], Value::Null);
+        assert_eq!(!ntp_commands(&h).0.is_empty(), writes);
+        // No change of the file, no file.
+        if h.path("data/shoes.json").exists() {
+            assert_eq!(owned_ntp(&h), recorded);
+        }
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B68: a disable is done without the time servers; what stays is recorded, and
+// the next reason to converge removes it. Mutations: the record emptied whatever
+// the answer, no removal without the right: red.
+#[tokio::test]
+async fn b68_what_a_disable_left_is_removed_later() {
+    let h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    let m = h.started().await;
+    give_the_right(&h);
+    let f = h.fake.clone();
+    h.fake.on("DELETE", "/exclusive", move |_| {
+        f.rule("GET", "/exclusive", 200, json!({"group": "routing"}));
+    });
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    let no = json!({"code": "ndms_timeout", "message": "no answer"});
+    h.fake.rule("GET", "/ndms/rci/ntp", 504, no);
+    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+    assert_eq!(h.get("state").await.1["lastError"], Value::Null);
+    assert_eq!(owned_ntp(&h), json!(NTP));
+
+    clock.show();
+    h.events(1).await;
+    assert_eq!(clock.there(), Vec::<String>::new());
+    assert_eq!(owned_ntp(&h), json!([]));
+    let asked = h.count("GET /ndms/rci/ntp");
+    h.events(1).await;
+    assert_eq!(h.count("GET /ndms/rci/ntp"), asked);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: a refused removal leaves the record: which of them are there is read
+// again by the next one. Mutation: the record emptied: red.
+#[tokio::test]
+async fn b68_a_refused_removal_stays_recorded() {
+    let h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    let m = h.started().await;
+    give_the_right(&h);
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    // One goes unseen: the read before the write still has it.
+    clock.servers.lock().expect("no panic").remove(2);
+    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+    assert_eq!(clock.there(), Vec::<String>::new());
+    assert_eq!(owned_ntp(&h), json!(NTP));
+
+    h.fake
+        .rule("GET", "/exclusive", 200, json!({"group": "routing"}));
+    h.events(1).await;
+    assert_eq!(owned_ntp(&h), json!([]));
+    assert_eq!(ntp_commands(&h).1.len(), 4);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68, B57: an uninstall removes what is recorded, whatever is with the
+// interface; what stays is a failure, and the next run goes on. Mutation: the
+// record cleared with that of the interface: red.
+#[tokio::test]
+async fn b68_uninstall_removes_the_time_servers() {
+    let h = H::new().await;
+    let clock = Clock::new(&h, &["ntp.example", NTP[0], NTP[1]]);
+    installed(&h, Value::Null);
+    let mut data = h.data();
+    data["owned"]["ntp"] = json!(NTP[..2]);
+    std::fs::write(h.path("data/shoes.json"), data.to_string()).expect("written");
+    let no = json!({"code": "ndms_timeout", "message": "no answer"});
+    h.fake.rule("GET", "/ndms/rci/ntp", 504, no.clone());
+    assert_eq!(uninstall(&h).await, 1);
+    let left = json!({"tun": null, "routes": [], "ntp": NTP[..2]});
+    assert_eq!(h.data()["owned"], left);
+
+    clock.show();
+    h.fake.rule("GET", "/ndms/interfaces", 502, no);
+    assert_eq!(uninstall(&h).await, 1);
+    assert_eq!(clock.there(), ["ntp.example"]);
+    assert_eq!(owned_ntp(&h), json!([]));
+    assert_eq!(
+        ntp_commands(&h),
+        (vec![], vec![ntp_removal(NTP[0]), ntp_removal(NTP[1])])
     );
 }

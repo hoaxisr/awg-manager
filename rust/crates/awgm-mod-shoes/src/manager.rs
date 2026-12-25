@@ -33,6 +33,7 @@ use crate::engine::{Engine, EngineInfo};
 use crate::firc::Firc;
 use crate::lists::{self, Lists};
 use crate::log;
+use crate::ntp;
 use crate::process::{ConfigFile, Host, LaunchSpec};
 use crate::rulelist;
 use crate::supervise::{Applied, ApplyError, Exited, Reload, SettleError, Supervisor};
@@ -1016,8 +1017,11 @@ impl Manager {
         for id in &ids {
             self.block(tun::delete(&self.core, id))?;
         }
-        if owned != Owned::default() {
-            self.record(|o| *o = Owned::default())?;
+        if owned.tun.is_some() || !owned.routes.is_empty() {
+            self.record(|o| {
+                o.tun = None;
+                o.routes.clear();
+            })?;
         }
         self.iface = None;
         self.configured = None;
@@ -1045,6 +1049,15 @@ impl Manager {
                     .filter(|e| e.code.starts_with("shoes.firc") || e.code == "shoes.not_ready");
             }
             Err(e) => self.problem("shoes.teardown_failed", e),
+        }
+        self.remove_time_servers();
+    }
+
+    /// Without the right (B68). Routing is off whatever comes of it: what stays
+    /// is recorded and removed on the next reason to converge.
+    fn remove_time_servers(&self) {
+        if let Err(e) = self.block(ntp::remove(&self.core, &self.store)) {
+            log::warn(format_args!("the time servers were not removed: {e}"));
         }
     }
 
@@ -1153,6 +1166,11 @@ impl Manager {
         self.failed = None;
         self.disable_incomplete = false;
         self.last_error = None;
+        // Only here: what the user removes is not added again before the next
+        // enable (B68).
+        if let Err(e) = self.block(ntp::add(&self.core, &self.store)) {
+            log::warn(format_args!("the time servers were not added: {e}"));
+        }
         self.converge();
         Ok(())
     }
@@ -1177,6 +1195,7 @@ impl Manager {
             return Err(Fail::from_core(e));
         }
         self.disable_incomplete = false;
+        self.remove_time_servers();
         Ok(())
     }
 

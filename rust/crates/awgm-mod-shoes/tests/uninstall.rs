@@ -63,5 +63,5 @@ async fn shoes_uninstall_real_binary() {
         ]
     );
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(kept["owned"], json!({"tun": null, "routes": []}));
+    assert_eq!(kept["owned"], json!({"tun": null, "routes": [], "ntp": []}));
 }
