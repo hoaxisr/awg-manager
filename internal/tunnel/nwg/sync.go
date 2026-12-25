@@ -226,6 +226,10 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 				// соседних полей пира нельзя.
 				return fmt.Errorf("sync peer: резолв %s не удался, а в конфиге NDMS заглушка v6 — смена endpoint не применена: %w",
 					stored.Peer.Endpoint, err)
+			} else if guarded && e.mode == guardKernel {
+				// То же, сервер прежний: сети и keepalive снова отдадут ядру
+				// заглушку, и последним обязан уйти прежний адрес (ниже).
+				kernelEndpoint, kernelV6 = e.endpoint, true
 			} else {
 				// Резолв не удался, но ключ прежний — пир в конфиге NDMS
 				// останется вместе со своим endpoint'ом. Имя не отдаём:
@@ -277,17 +281,19 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 	peerCfg.Endpoint = rciEndpoint
 
 	// Пира на роутере, возможно, нет: команда стража по ключу создала бы
-	// пустого. Поставит следующая правка или Start (ensurePeer).
+	// пустого. Прежнего возвращает вызывающий (ErrPeerLost), не вернул —
+	// поставит следующая правка или Start (ensurePeer).
 	peerGone := func(err error) error {
 		if e, ok := o.guardGet(stored.ID); ok && e.mode != guardRelay {
 			o.guardUnregister(stored.ID)
 		}
-		return fmt.Errorf("sync peer: %w", err)
+		return fmt.Errorf("sync peer: %w: %w", ErrPeerLost, err)
 	}
 	if renew {
-		// Отмена клиентского запроса не должна оставить туннель между «пир
-		// снят» и «пир поставлен».
-		ctx = context.WithoutCancel(ctx)
+		var cancel context.CancelFunc
+		ctx, cancel = renewCtx(ctx)
+		defer cancel()
+		defer o.guardPause(stored.ID)()
 		drop := onRouter.keys
 		if !lost {
 			drop = []string{prev.PublicKey}
@@ -295,8 +301,11 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 		if err := o.renewPeer(ctx, iface, stored, peerCfg, drop, connect, up); err != nil {
 			return peerGone(err)
 		}
+		if err := o.finishPeer(ctx, iface, peerCfg); err != nil {
+			return peerGone(err)
+		}
 	} else if _, err := o.postIfaceBatchSaved(ctx, iface, []any{payloads.CmdWireguardPeer(iface, peerCfg)}); err != nil {
-		return fmt.Errorf("sync peer: %w", err)
+		return fmt.Errorf("sync peer: %w: %w", ErrPeerRefused, err)
 	}
 
 	if !renew && stored.ISPInterface != "" {
@@ -305,6 +314,9 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 		}
 	}
 
+	// Последним, после всех команд пира: allowed-ips и новый keepalive заново
+	// пишут ядру адрес из конфига NDMS — у IPv6-сервера заглушку (KN-1810).
+	//
 	// Смена ключа/endpoint'а должна доехать до ядра сразу, а реестр стража —
 	// обновиться (устаревшая запись не просто восстановит старые значения:
 	// wg set по старому ключу ВОСКРЕШАЕТ удалённого RCI-батчем пира).
@@ -441,12 +453,6 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 			o.guardUnregister(stored.ID)
 			o.appLog.Warn("sync-peer", ndmsName,
 				"endpoint не резолвится, параметры пира изменились — endpoint-страж снят; если имя резолвится только в IPv6, перезапустите туннель")
-		}
-	}
-
-	if renew {
-		if err := o.finishPeer(ctx, iface, peerCfg); err != nil {
-			return peerGone(err)
 		}
 	}
 

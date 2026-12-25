@@ -62,42 +62,48 @@ func (s *PeerStore) InvalidateAll() { s.store.InvalidateAll() }
 // Ожидание адреса нового пира (F1079). Ответив на команду, NDMS сперва пишет
 // пиру в ядро 0.0.0.0 и лишь потом, из другого потока, — адрес сервера:
 // рукопожатие, начатое раньше, уходит в никуда, следующее — через 5 с. Стенд
-// KN-1810, NDMS 5.2.2: адрес виден через 1–3 чтения. Это ожидание ответа
+// KN-1810, NDMS 5.2.2: адрес виден через 1–3 чтения, под нагрузкой на
+// RCI — через ~3 с. Это ожидание ответа
 // роутера внутри одной правки, не фоновый опрос.
 const (
 	peerEndpointPause = 100 * time.Millisecond
-	peerEndpointLimit = 2 * time.Second
+	peerEndpointLimit = 5 * time.Second
 )
 
-// WaitEndpoint ждёт, пока у пира key появится адрес из endpoint (host:port);
-// host — имя: любой адрес, кроме 0.0.0.0. Ошибка — предел или отказ чтения.
+// WaitEndpoint ждёт, пока у пира key появится адрес из endpoint (ip:port).
+// Ошибка — предел или отказ чтения, текст их различает.
 func (s *PeerStore) WaitEndpoint(ctx context.Context, c Confirmed, key, endpoint string) error {
 	want, _, err := net.SplitHostPort(endpoint)
 	if err != nil {
 		return err
 	}
-	named := net.ParseIP(want) == nil
+	late := fmt.Errorf("адреса %s у пира %s нет за %s", want, c.name, peerEndpointLimit)
 	ctx, cancel := context.WithTimeout(ctx, peerEndpointLimit)
 	defer cancel()
 	for {
 		addr, err := s.liveEndpoint(ctx, c, key)
-		if err != nil {
-			return err
+		if err != nil && ctx.Err() != nil {
+			return late // чтение оборвал предел, а не роутер
 		}
-		if addr == want || named && addr != "" && addr != "0.0.0.0" {
+		if err != nil {
+			return fmt.Errorf("роутер не отдаёт адрес пира %s: %w", c.name, err)
+		}
+		if addr == want {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("адреса %s у пира %s нет за %s", want, c.name, peerEndpointLimit)
+			return late
 		case <-time.After(peerEndpointPause):
 		}
 	}
 }
 
 // liveEndpoint — адрес пира key сейчас ("" — пира нет), мимо снимка и кэша. По
-// имени, вопреки F546: чтений до двадцати подряд, а интерфейс подтверждён и
-// только что принял нашу команду.
+// имени — разрешённое исключение из F546: правило бережёт от E «unable to find»
+// в журнале роутера, а её пишет отсутствующий интерфейс; этот подтверждён
+// (Confirmed) и только что принял нашу команду. Чтений до полусотни подряд —
+// полный список на каждое был бы дороже.
 func (s *PeerStore) liveEndpoint(ctx context.Context, c Confirmed, key string) (string, error) {
 	var peers []peerWire
 	if err := s.interfaces.getter.Get(ctx, fmt.Sprintf("/show/interface/%s/wireguard/peer", c.name), &peers); err != nil {

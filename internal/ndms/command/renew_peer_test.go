@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms"
@@ -115,7 +116,7 @@ func TestRenewPeerEndpoint_StandForm_Renewed(t *testing.T) {
 // Адрес прочитать не вышло: предупреждение, а сети всё равно уходят.
 func TestRenewPeerEndpoint_AddressUnread_NotAnError(t *testing.T) {
 	log, err := renew(t, sysPeer, unreadEP, nil)
-	if err != nil || len(log) != 3 || log[1] != "warn нет такой команды" || !strings.Contains(log[2], "allow-ips") {
+	if err != nil || len(log) != 3 || log[1] != "warn роутер не отдаёт адрес пира Wireguard5: нет такой команды" || !strings.Contains(log[2], "allow-ips") {
 		t.Fatalf("err=%v log=%v", err, log)
 	}
 }
@@ -169,6 +170,34 @@ func TestRenewPeerEndpoint_Refused_RestoresOld(t *testing.T) {
 			wantLog(t, log[len(log)-1:], "["+sysCmd(sysPeer)+"]")
 		})
 	}
+}
+
+// hungPoster — RCI завис: ответа нет, пока ждёт вызывающий.
+type hungPoster struct{ n int }
+
+func (p *hungPoster) Post(ctx context.Context, _ any) (json.RawMessage, error) {
+	p.n++
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// RCI завис: предел один на замену и один на возврат, отмена запроса их не
+// обрывает.
+func TestRenewPeerEndpoint_HungRCI_Bounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := query.NewFakeNDMS(ndms.Interface{ID: "Wireguard5", Type: "Wireguard"})
+		f.SetRC("Wireguard5", json.RawMessage(`{"wireguard":{"peer":[`+sysPeer+`]}}`))
+		p := &hungPoster{}
+		c := NewWireguardCommands(p, NewSaveCoordinator(p, nil, time.Hour, time.Hour, 0, nil), query.NewQueries(query.Deps{Getter: f, Logger: query.NopLogger()}))
+		iface := confirmed(t, "Wireguard5")
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		start := time.Now()
+		err := c.RenewPeerEndpoint(ctx, iface, "K", newEP, func(error) {})
+		if took := time.Since(start); err == nil || p.n != 2 || took != 2*renewPeerLimit {
+			t.Fatalf("POST'ов %d за %s: %v", p.n, took, err)
+		}
+	})
 }
 
 func TestRenewPeerEndpoint_NoPeer_NoPosts(t *testing.T) {

@@ -376,7 +376,8 @@ func (o *OperatorNativeWG) obfRouteWAN(ctx context.Context, stored *storage.AWGT
 	if wan == "" {
 		// Свежий запрос: peer.via читается уже после батча, поэтому на
 		// failover сюда приходит новый WAN, а не тот, что был до подъёма.
-		if st, ok := o.readObfIfaceState(ctx, names); ok && st.Exists {
+		// Прежняя привязка, ещё стоящая на роутере, выбором NDMS не считается.
+		if st, ok := o.readObfIfaceState(ctx, names); ok && st.Exists && !o.boundOnRouter(ctx, names.NDMSName, stored.Peer.PublicKey) {
 			wan = st.PeerVia
 		}
 	}

@@ -118,6 +118,7 @@ type captureNDMS struct {
 	failBatch bool   // RCI-батч (массив команд) отвечает 500
 	failRoute bool   // команды маршрута отвечают отказом во вложенном status
 	ifaceResp string // запись Wireguard3 в списке /show/interface/
+	rcResp    string // её настройки в /show/rc/interface/
 	// confLines — строки running-config: по ним снятие host-route находит
 	// СВОИ записи (по метке !awgm-) и снимает их парной формой.
 	confLines []string
@@ -145,6 +146,13 @@ func newCaptureNDMS(t *testing.T) *captureNDMS {
 			}
 			_, _ = w.Write([]byte(`{"Wireguard3":` + wg3 + `,
 				"ISP0":{"id":"ISP0"},"ISP1":{"id":"ISP1"},"PPPoE0":{"id":"PPPoE0"}}`))
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/show/rc/interface/" {
+			c.mu.Lock()
+			rc := c.rcResp
+			c.mu.Unlock()
+			_, _ = w.Write([]byte(`{"Wireguard3":{` + rc + `}}`))
 			return
 		}
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/show/ip/route") {
@@ -451,6 +459,25 @@ func TestStartObfuscated_HostRouteViaFreshPeerVia(t *testing.T) {
 	}
 	if !strings.Contains(n.joined(), `"interface":"PPPoE0"`) {
 		t.Fatalf("host-route обязан идти через свежий peer.via:\n%s", n.joined())
+	}
+}
+
+// Привязку сняли («авто») вместе с target: на роутере via ещё прежний, но это
+// снятая привязка, а не выбор NDMS, — маршрут идёт через дефолтный шлюз.
+func TestSyncObfuscator_BindingRemoved_IgnoresStaleVia(t *testing.T) {
+	withObfDirs(t)
+	n := newCaptureNDMS(t)
+	n.ifaceResp = `{"id":"Wireguard3","type":"Wireguard","link":"up",
+		"wireguard":{"status":"up","peer":[{"online":true,"via":"PPPoE0"}]}}`
+	n.rcResp = `"wireguard":{"peer":[{"key":"PUB","connect":{"via":"PPPoE0"}}]}`
+	op := newObfOperator(t, n, newFakeObfRunner())
+	st := obfStored()
+	st.ISPInterface = ""
+	if _, err := op.SyncObfuscator(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(n.joined(), `"interface":"ISP0"`) {
+		t.Fatalf("host-route не через дефолтный шлюз:\n%s", n.joined())
 	}
 }
 

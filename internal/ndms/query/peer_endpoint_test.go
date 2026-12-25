@@ -41,11 +41,10 @@ func TestWaitEndpoint(t *testing.T) {
 		addrs    []string
 		reads    int
 	}{
-		"готов сразу":              {"198.51.100.7:2408", []string{"198.51.100.7"}, 1},
-		"сначала нули":             {"198.51.100.7:2408", []string{"0.0.0.0", "0.0.0.0", "198.51.100.7"}, 3},
-		"сначала пусто":            {"198.51.100.7:2408", []string{"", "198.51.100.7"}, 2},
-		"сначала прежний":          {"198.51.100.7:2408", []string{"203.0.113.1", "198.51.100.7"}, 2},
-		"имя — любой, кроме нулей": {"vpn.example.com:2408", []string{"", "0.0.0.0", "203.0.113.1"}, 3},
+		"готов сразу":     {"198.51.100.7:2408", []string{"198.51.100.7"}, 1},
+		"сначала нули":    {"198.51.100.7:2408", []string{"0.0.0.0", "0.0.0.0", "198.51.100.7"}, 3},
+		"сначала пусто":   {"198.51.100.7:2408", []string{"", "198.51.100.7"}, 2},
+		"сначала прежний": {"198.51.100.7:2408", []string{"203.0.113.1", "198.51.100.7"}, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reads, took, err := waitPeer(t, tc.endpoint, tc.addrs...)
@@ -59,14 +58,34 @@ func TestWaitEndpoint(t *testing.T) {
 // Адрес не появился — ожидание кончается пределом, а не висит под замком туннеля.
 func TestWaitEndpoint_Limit(t *testing.T) {
 	_, took, err := waitPeer(t, "198.51.100.7:2408", "0.0.0.0")
-	if err == nil || !strings.Contains(err.Error(), "198.51.100.7") || took != 2*time.Second {
+	if err == nil || !strings.Contains(err.Error(), "198.51.100.7") || took != 5*time.Second {
 		t.Fatalf("за %s: %v", took, err)
 	}
 }
 
+// hungGetter — чтение висит до отмены.
+type hungGetter struct{ *FakeNDMS }
+
+func (hungGetter) Get(ctx context.Context, _ string, _ any) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// Предел застал чтение на полпути — это «адреса нет», а не «роутер такого пути
+// не знает»: по журналу их надо различать.
+func TestWaitEndpoint_LimitMidRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := NewQueries(Deps{Getter: hungGetter{NewFakeNDMS()}, Logger: NopLogger()})
+		err := q.Peers.WaitEndpoint(context.Background(), Confirmed{name: "Wireguard0"}, "pk", "198.51.100.7:2408")
+		if err == nil || !strings.HasPrefix(err.Error(), "адреса 198.51.100.7") {
+			t.Fatalf("%v", err)
+		}
+	})
+}
+
 // Отказ чтения повторять незачем: прошивка такого пути не знает.
 func TestWaitEndpoint_ReadRefused(t *testing.T) {
-	if reads, _, err := waitPeer(t, "198.51.100.7:2408", "-"); err == nil || reads != 1 {
+	if reads, _, err := waitPeer(t, "198.51.100.7:2408", "-"); err == nil || reads != 1 || !strings.HasPrefix(err.Error(), "роутер не отдаёт") {
 		t.Fatalf("чтений %d, err=%v", reads, err)
 	}
 }

@@ -8,7 +8,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
@@ -176,8 +178,8 @@ func TestSyncPeer_Renew_NoKeepalive_NetsSent(t *testing.T) {
 		"["+peerCmd(`{"key":"pk","allow-ips":[{"address":"0.0.0.0","mask":"0"}]}`)+"]")
 }
 
-// Новый сервер по IPv6: в NDMS — заглушка. wg set — после того, как NDMS отдал
-// её ядру (иначе затрёт адрес), сети — после wg set.
+// Новый сервер по IPv6: в NDMS — заглушка, и сети с keepalive снова пишут её
+// ядру. Настоящий адрес ставится один раз — после них.
 func TestSyncPeer_Renew_IPv6(t *testing.T) {
 	o, _, _, f, srv := newLifecycleOperator(t, true, true)
 	f.SetDetail("Wireguard0", peerDetail("pk"))
@@ -189,10 +191,228 @@ func TestSyncPeer_Renew_IPv6(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := srv.sent()
-	if !strings.Contains(got[0], `"no":true`) || !strings.Contains(got[0], ndmsEndpointPlaceholder) {
-		t.Fatalf("батч: %s", got[0])
+	if !strings.Contains(got[0], `"no":true`) || !strings.Contains(got[0], ndmsEndpointPlaceholder) || !strings.Contains(got[1], "allow-ips") {
+		t.Fatalf("батчи: %v", got)
 	}
-	wantEvents(t, srv, "rci-batch", "адрес 0.0.0.0", "адрес 127.0.0.1", "wg set nwg0 peer pk endpoint [2001:db8::7]:2408", "rci-batch")
+	wantEvents(t, srv, "rci-batch", "адрес 0.0.0.0", "адрес 127.0.0.1", "rci-batch", "wg set nwg0 peer pk endpoint [2001:db8::7]:2408")
+}
+
+// Пир с IPv6-сервером стоит, правка меняет сети или keepalive: NDMS отдаёт ядру
+// заглушку, и последним уходит прежний адрес. Имя сервера при этом может и не
+// резолвиться — тогда это последний известный адрес.
+func TestSyncPeer_IPv6_FieldsChanged_KernelEndpointLast(t *testing.T) {
+	for name, tc := range map[string]struct {
+		endpoint   string
+		resolveErr error
+		bound      string
+	}{
+		"адрес":             {"[2001:db8::7]:2408", nil, ""},
+		"с привязкой к WAN": {"[2001:db8::7]:2408", nil, "ISP"},
+		"имя":               {"v6.example:2408", nil, ""},
+		"имя не резолвится": {"v6.example:2408", errors.New("нет DNS"), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, _, _, f, srv := newLifecycleOperator(t, true, true)
+			f.SetDetail("Wireguard0", peerDetail("pk"))
+			stubWGTool(t, srv.log, "/opt/bin/wg", nil)
+			o.resolveFn = func(string) (string, int, error) { return "2001:db8::7", 2408, tc.resolveErr }
+			stored, _ := renewStored()
+			stored.Peer.Endpoint = tc.endpoint
+			stored.ISPInterface = tc.bound
+			prev := stored.Peer
+			prev.PersistentKeepalive = "15"
+			o.guardRegister(stored.ID, guardEntry{iface: "nwg0", pubkey: "pk", endpoint: "[2001:db8::7]:2408", spec: tc.endpoint, name: "Wireguard0"})
+			if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+				t.Fatal(err)
+			}
+			got := srv.log.list()
+			if len(got) < 2 || got[len(got)-1] != "wg set nwg0 peer pk endpoint [2001:db8::7]:2408" || got[len(got)-2] != "rci-batch" {
+				t.Fatalf("порядок: %v", got)
+			}
+			if posts, _ := srv.sent(); strings.Contains(strings.Join(posts, ""), `"no":true`) {
+				t.Fatalf("пир снят: %v", posts)
+			}
+		})
+	}
+}
+
+// Запуск с IPv6: wg set — после того, как NDMS отдал ядру заглушку.
+func TestStart_IPv6_WaitsForPlaceholder(t *testing.T) {
+	o, _, _, f, srv := newLifecycleOperator(t, true, true)
+	f.SetDetail("Wireguard0", peerDetail("pk"))
+	stubWGTool(t, srv.log, "/opt/bin/wg", nil)
+	peerAddrs(f, srv.log, "0.0.0.0", "127.0.0.1")
+	stored := nwgStored(awgObfuscatedIface())
+	stored.Peer.Endpoint = "[2001:db8::7]:2408"
+	o.resolveFn = func(string) (string, int, error) { return "2001:db8::7", 2408, nil }
+	if err := o.Start(context.Background(), stored); err != nil {
+		t.Fatal(err)
+	}
+	wantEvents(t, srv, "rci-batch", "адрес 0.0.0.0", "адрес 127.0.0.1", "wg set nwg0 peer pk endpoint [2001:db8::7]:2408")
+}
+
+// Пока новый пир ждёт адреса, страж по прежней записи вернул бы снятого.
+func TestSyncPeer_Renew_GuardPausedWhileWaiting(t *testing.T) {
+	o, _, _, f, _ := newLifecycleOperator(t, true, true)
+	f.SetDetail("Wireguard0", peerDetail("OLD"))
+	wg := stubGuardWG(t, "", nil) // прежнего пира в ядре нет
+	stored, prev := renewStored()
+	prev.PublicKey = "OLD"
+	o.guardRegister(stored.ID, guardEntry{iface: "nwg0", pubkey: "OLD", endpoint: "[2001:db8::1]:1", spec: "[2001:db8::1]:1", name: "Wireguard0"})
+	stale, _ := o.guardGet(stored.ID)
+	swept := false
+	f.OnPeerRead(func(int) (json.RawMessage, error) {
+		swept = true
+		o.guardSweep(context.Background())
+		if o.guardCurrent(stored.ID, stale) { // проход, начатый до правки
+			t.Error("запись прежнего пира ещё годна")
+		}
+		return json.RawMessage(`[{"public-key":"pk","remote-endpoint-address":"198.51.100.7"}]`), nil
+	})
+	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+		t.Fatal(err)
+	}
+	if !swept || len(*wg) != 0 {
+		t.Fatalf("проход во время ожидания: %v, wg %v", swept, *wg)
+	}
+}
+
+// Пир возвращён на место — страж снова следит.
+func TestEnsurePeer_GuardResumed(t *testing.T) {
+	o, _, _, f, _ := newLifecycleOperator(t, true, true)
+	f.SetDetail("Wireguard0", peerDetail())
+	wg := stubGuardWG(t, "pk\t127.0.0.1:1\n", nil)
+	stored, _ := renewStored()
+	o.guardRegister(stored.ID, guardEntry{iface: "nwg0", pubkey: "pk", endpoint: "[2001:db8::1]:1", spec: "[2001:db8::1]:1", name: "Wireguard0"})
+	if err := o.ensurePeer(context.Background(), confirmed(t, o, stored), stored); err != nil {
+		t.Fatal(err)
+	}
+	o.guardSweep(context.Background())
+	if len(*wg) != 1 {
+		t.Fatalf("страж не вернулся: %v", *wg)
+	}
+}
+
+// RCI завис посреди замены: предел один на всю операцию, а отмена клиентского
+// запроса её не обрывает.
+func TestSyncPeer_Renew_HungRCI_Bounded(t *testing.T) {
+	orig := renewLimit
+	renewLimit = 50 * time.Millisecond
+	t.Cleanup(func() { renewLimit = orig })
+	o, _, _, f, srv := newLifecycleOperator(t, true, true)
+	f.SetDetail("Wireguard0", peerDetail("pk"))
+	hung := make(chan struct{})
+	t.Cleanup(func() { close(hung) })
+	srv.respond = func(string) (string, bool) { <-hung; return "", false }
+	stored, prev := renewStored()
+	iface := confirmed(t, o, stored)
+	start := time.Now()
+	if err := o.SyncPeer(context.Background(), iface, stored, prev, true); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrPeerLost) {
+		t.Fatalf("SyncPeer: %v", err)
+	}
+	f.SetDetail("Wireguard0", peerDetail())
+	if err := o.ensurePeer(context.Background(), confirmed(t, o, stored), stored); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ensurePeer: %v", err)
+	}
+	if took := time.Since(start); took > 20*time.Second { // таймаут одного запроса — 30 с
+		t.Fatalf("предел не общий: %s", took)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rctx, rcancel := renewCtx(ctx)
+	defer rcancel()
+	if rctx.Err() != nil {
+		t.Fatal("отмена запроса обрывает замену")
+	}
+}
+
+// Правки двух туннелей: чтение пиров одного не гасит пометку другого.
+func TestReadPeers_TouchedPerInterface(t *testing.T) {
+	o, _, _, f, _ := newLifecycleOperator(t, true, true)
+	f.Add(ndms.Interface{ID: "Wireguard1", Type: "Wireguard"})
+	f.SetDetail("Wireguard0", peerDetail("pk"))
+	other := nwgStored(awgObfuscatedIface())
+	other.NWGIndex = 1
+	ctx := query.WithActionList(context.Background())
+	stored, prev := renewStored()
+	iface, err := o.RequireIface(ctx, stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.SyncPeer(ctx, iface, stored, prev, false); err != nil {
+		t.Fatal(err)
+	}
+	f.SetDetail("Wireguard0", peerDetail("fresh"))
+	_ = o.readPeers(ctx, confirmed(t, o, other))
+	if got := o.readPeers(ctx, iface); !reflect.DeepEqual(got.keys, []string{"fresh"}) {
+		t.Fatalf("устаревший список: %v", got.keys)
+	}
+}
+
+// Демон упал между двумя запросами: пир есть, а сетей у него нет. Start ставит
+// его заново; пира с сетями и пира, чьих настроек не прочитать, не трогает.
+func TestStart_PeerWithoutNets_Renewed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rc      string
+		renewed bool
+	}{
+		"без сетей": {`{"wireguard":{"peer":[{"key":"other","allow-ips":[{"address":"10.0.0.0","mask":"8"}]},{"key":"pk"}]}}`, true},
+		"с сетями":  {`{"wireguard":{"peer":[{"key":"pk","allow-ips":[{"address":"0.0.0.0","mask":"0.0.0.0"}]}]}}`, false},
+		"нет в rc":  {`{"wireguard":{"peer":[]}}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, _, _, f, srv := newLifecycleOperator(t, true, true)
+			f.SetDetail("Wireguard0", peerDetail("pk"))
+			f.SetRC("Wireguard0", json.RawMessage(tc.rc))
+			stored, _ := renewStored()
+			if err := o.Start(context.Background(), stored); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := srv.sent()
+			if renewed := strings.Contains(got[0], `{"key":"pk","no":true}`) && strings.Contains(got[1], "allow-ips"); renewed != tc.renewed {
+				t.Fatalf("POST'ы: %v", got)
+			}
+		})
+	}
+}
+
+// Сервер и привязка одной правкой: слот пересобирается раньше, чем via на
+// роутере сменится, — его привязка из записи, а не с роутера. Привязку сняли —
+// прежняя, ещё стоящая на роутере, за выбор NDMS не сходит.
+func TestSyncPeer_Renew_ProxySlot_BindFromRecord(t *testing.T) {
+	for name, tc := range map[string]struct{ isp, via, rc, bind string }{
+		"привязка сменилась":  {"Wireguard2", "Wireguard1", `{"via":"Wireguard1"}`, "nwg2"},
+		"пира с via нет":      {"Wireguard2", "", `{}`, "nwg2"},
+		"привязка снята":      {"", "Wireguard1", `{"via":"Wireguard1"}`, ""},
+		"WAN выбран роутером": {"", "Wireguard1", `{}`, "nwg1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, stub, _, f, srv := newLifecycleOperator(t, false, false)
+			f.Add(ndms.Interface{ID: "Wireguard1", Type: "Wireguard"})
+			f.Add(ndms.Interface{ID: "Wireguard2", Type: "Wireguard"})
+			f.SetDetail("Wireguard0", json.RawMessage(`{"wireguard":{"peer":[{"public-key":"pk","via":"`+tc.via+`"}]}}`))
+			f.SetRC("Wireguard0", json.RawMessage(`{"wireguard":{"peer":[{"key":"pk","connect":`+tc.rc+`}]}}`))
+			peerAddrs(f, srv.log, "127.0.0.1")
+			if _, err := o.kmod.AddTunnel("awg0", defaultCfg()); err != nil {
+				t.Fatal(err)
+			}
+			stored, prev := renewStored()
+			stored.ISPInterface = tc.isp
+			if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+				t.Fatal(err)
+			}
+			added := ""
+			for _, w := range stub.writes {
+				if w.path == "/proc/awg_proxy/add" {
+					added = w.body
+				}
+			}
+			_, bind, _ := strings.Cut(added, "BIND=")
+			if bind, _, _ = strings.Cut(strings.TrimSpace(bind), " "); bind != tc.bind || added == "" {
+				t.Fatalf("BIND=%q, ожидался %q: %s", bind, tc.bind, added)
+			}
+		})
+	}
 }
 
 // refuse — отказ элемента батча вложенным статусом, как отвечает NDMS.
@@ -218,8 +438,8 @@ func TestSyncPeer_Renew_Refused_StartRestoresPeer(t *testing.T) {
 		stored, prev := renewStored()
 		o.guardRegister(stored.ID, guardEntry{iface: "nwg0", pubkey: "pk", name: "Wireguard0", mode: guardNDMS})
 		srv.respond = func(string) (string, bool) { return refuse(3, bad), true }
-		if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err == nil {
-			t.Fatal("отказ пира не дошёл до вызывающего")
+		if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); !errors.Is(err, ErrPeerLost) {
+			t.Fatalf("отказ пира не дошёл до вызывающего: %v", err)
 		}
 		if got, _ := srv.sent(); len(got) != 1 || len(*wg) != 0 {
 			t.Fatalf("после отказа: POST'ов %d, wg %v", len(got), *wg)
@@ -302,32 +522,23 @@ func TestSyncPeer_PeerLost_Renews(t *testing.T) {
 		"["+peerCmd(peerNets)+"]")
 }
 
-// Сети отвергнуты: ошибка наружу, а пир снят — без сетей он выглядел бы целым,
-// и ни следующая правка, ни Start его бы не восстановили. Страж снят с ним.
-func TestSyncPeer_Renew_NetsRefused_PeerRemoved(t *testing.T) {
+// Сети отвергнуты: ошибка наружу, и вызывающий знает, что пира надо вернуть;
+// страж снят.
+func TestSyncPeer_Renew_NetsRefused(t *testing.T) {
 	o, _, _, f, srv := newLifecycleOperator(t, true, true)
 	f.SetDetail("Wireguard0", peerDetail("pk"))
 	peerAddrs(f, srv.log, "203.0.113.10")
 	srv.respond = func(body string) (string, bool) { return refuse(1, 0), strings.Contains(body, "allow-ips") }
 	stored, prev := renewStored()
 	stored.Peer.Endpoint = "vpn.example.com:2408" // имя — под стражем
-	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err == nil {
-		t.Fatal("отказ сетей не дошёл до вызывающего")
+	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); !errors.Is(err, ErrPeerLost) {
+		t.Fatalf("отказ сетей не дошёл до вызывающего: %v", err)
 	}
-	if got, _ := srv.sent(); len(got) != 3 || strings.TrimSpace(got[2]) != "["+peerCmd(`{"key":"pk","no":true}`)+"]" {
+	if got, _ := srv.sent(); len(got) != 2 {
 		t.Fatalf("POST'ы: %v", got)
 	}
 	if o.guardHas(stored.ID) {
 		t.Fatal("страж остался")
-	}
-	// Повтор той же правки ставит пира целиком, вместе с сетями.
-	f.SetDetail("Wireguard0", peerDetail())
-	srv.respond = nil
-	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, stored.Peer, true); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := srv.sent(); len(got) != 5 || !strings.Contains(got[3], `"preshared-key":"psk"`) || strings.TrimSpace(got[4]) != "["+peerCmd(`{"allow-ips":[{"address":"0.0.0.0","mask":"0"}],"keepalive-interval":{"interval":25},"key":"pk"}`)+"]" {
-		t.Fatalf("повтор: %v", got[3:])
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms/command"
 	"github.com/hoaxisr/awg-manager/internal/ndms/payloads"
@@ -30,6 +31,7 @@ func PeerRenewed(prev, cur storage.AWGPeer) bool {
 // routerPeers — ключи пиров интерфейса по списку NDMS.
 type routerPeers struct {
 	known bool // список пиров прочитан и у каждого есть ключ
+	fresh bool // пира ставили заново после последнего списка — прочитан новый
 	keys  []string
 }
 
@@ -41,10 +43,11 @@ func (p routerPeers) lacks(keys ...string) bool {
 // него пиров не меняют, кроме замены пира (peersTouched) — за ней список свежий.
 func (o *OperatorNativeWG) readPeers(ctx context.Context, iface query.Confirmed) routerPeers {
 	raw := []byte(o.queries.Interfaces.LastRaw(iface.Name()))
-	if o.peersTouched.Swap(false) {
+	_, touched := o.peersTouched.LoadAndDelete(iface.Name())
+	if touched {
 		var err error
 		if raw, err = o.fetchInterfaceRCI(ctx, iface.Name(), query.SnapshotRecent); err != nil {
-			o.peersTouched.Store(true)
+			o.peersTouched.Store(iface.Name(), true)
 			return routerPeers{}
 		}
 	}
@@ -52,7 +55,7 @@ func (o *OperatorNativeWG) readPeers(ctx context.Context, iface query.Confirmed)
 	if json.Unmarshal(raw, &wg) != nil || wg.WireGuard == nil {
 		return routerPeers{}
 	}
-	p := routerPeers{known: true}
+	p := routerPeers{known: true, fresh: touched}
 	for _, peer := range wg.WireGuard.Peer {
 		if peer.PublicKey == "" {
 			return routerPeers{}
@@ -60,6 +63,61 @@ func (o *OperatorNativeWG) readPeers(ctx context.Context, iface query.Confirmed)
 		p.keys = append(p.keys, peer.PublicKey)
 	}
 	return p
+}
+
+// rcPeer — пир в настройках роутера: сети и привязка, заданная явно (via в show
+// называет и WAN, выбранный самим NDMS).
+type rcPeer struct {
+	Key      string            `json:"key"`
+	AllowIPs []json.RawMessage `json:"allow-ips"`
+	Connect  struct {
+		Via string `json:"via"`
+	} `json:"connect"`
+}
+
+// readRCPeer — пир key из настроек; false — не прочитан или его там нет.
+func (o *OperatorNativeWG) readRCPeer(ctx context.Context, ndmsName, key string, maxAge time.Duration) (rcPeer, bool) {
+	raw, found, err := o.queries.WGServers.InterfaceRCRawRecent(ctx, ndmsName, maxAge)
+	if err != nil || !found {
+		return rcPeer{}, false
+	}
+	var rc struct {
+		Wireguard struct {
+			Peer []json.RawMessage `json:"peer"`
+		} `json:"wireguard"`
+	}
+	if json.Unmarshal(raw, &rc) != nil {
+		return rcPeer{}, false
+	}
+	for _, peer := range rc.Wireguard.Peer {
+		var p rcPeer
+		if json.Unmarshal(peer, &p) == nil && p.Key == key {
+			return p, true
+		}
+	}
+	return rcPeer{}, false
+}
+
+// boundOnRouter — у пира на роутере стоит явная привязка к WAN.
+func (o *OperatorNativeWG) boundOnRouter(ctx context.Context, ndmsName, key string) bool {
+	p, ok := o.readRCPeer(ctx, ndmsName, key, 0)
+	return ok && p.Connect.Via != ""
+}
+
+// ErrPeerLost — прежний пир снят, а новый не встал или встал без сетей.
+var ErrPeerLost = errors.New("роутер не принял пира")
+
+// ErrPeerRefused — правка полей стоящего пира отвергнута; часть их могла лечь.
+var ErrPeerRefused = errors.New("роутер не принял правку пира")
+
+// renewLimit — предел замены пира целиком: зависший RCI не должен держать замок
+// туннеля по таймауту на каждый запрос. Переопределяется в тестах.
+var renewLimit = 30 * time.Second
+
+// renewCtx отвязывает замену от отмены клиентского запроса — она не должна
+// оставить туннель между «пир снят» и «пир поставлен» — и ставит предел.
+func renewCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), renewLimit)
 }
 
 // renewPeer одним запросом снимает пиров drop, ставит пира cfg и (при connect)
@@ -78,7 +136,7 @@ func (o *OperatorNativeWG) renewPeer(ctx context.Context, iface query.Confirmed,
 	if connect {
 		cmds = append(cmds, payloads.CmdWireguardPeerConnect(iface, cfg.PublicKey, stored.ISPInterface))
 	}
-	o.peersTouched.Store(true)
+	o.peersTouched.Store(iface.Name(), true)
 	res, err := o.postIfaceBatchSaved(ctx, iface, cmds)
 	// Отказ «снять» терпим: снятие отсутствующего пира NDMS отвергает, а
 	// оставшийся прежний пир — не потеря нового.
@@ -95,8 +153,7 @@ func (o *OperatorNativeWG) renewPeer(ctx context.Context, iface query.Confirmed,
 }
 
 // finishPeer даёт поставленному renewPeer пиру сети и keepalive — с ними он
-// начинает рукопожатие. Отказ снимает пира: без сетей он выглядел бы целым, а
-// снятого вернёт следующая правка или Start (ensurePeer).
+// начинает рукопожатие.
 func (o *OperatorNativeWG) finishPeer(ctx context.Context, iface query.Confirmed, cfg payloads.PeerConfig) error {
 	v6 := cfg.AllowedIPv6
 	cfg.Endpoint, cfg.PresharedKey, cfg.AllowedIPv6 = "", "", nil
@@ -108,10 +165,6 @@ func (o *OperatorNativeWG) finishPeer(ctx context.Context, iface query.Confirmed
 	}
 	res, err := o.postIfaceBatchSaved(ctx, iface, cmds)
 	if err := peerRefusal(res, err, 0, 1); err != nil {
-		o.peersTouched.Store(true)
-		if _, noErr := o.postIfaceBatchSaved(ctx, iface, []any{payloads.CmdWireguardPeerNo(iface, cfg.PublicKey)}); noErr != nil {
-			o.appLog.Warn("sync-peer", iface.Name(), "снять недоставленного пира: "+noErr.Error())
-		}
 		return fmt.Errorf("allowed-ips, keepalive: %w", err)
 	}
 	if len(res) > 1 {
@@ -122,23 +175,34 @@ func (o *OperatorNativeWG) finishPeer(ctx context.Context, iface query.Confirmed
 	return nil
 }
 
-// ensurePeer возвращает пира, которого на интерфейсе нет: прошлая правка сняла
-// прежнего и сорвалась. Звать до любой команды по ключу пира — такая команда
+// ensurePeer возвращает пира, которого на интерфейсе нет или который остался
+// без сетей: прошлая правка сорвалась, сняв прежнего. Звать до любой команды по ключу пира — такая команда
 // создала бы пустого пира, без allowed-ips и PSK. Endpoint ставит вызывающий.
 func (o *OperatorNativeWG) ensurePeer(ctx context.Context, iface query.Confirmed, stored *storage.AWGTunnel) error {
 	onRouter := o.readPeers(ctx, iface)
-	if !onRouter.lacks(stored.Peer.PublicKey) {
-		return nil
-	}
-	ctx = context.WithoutCancel(ctx)
 	cfg := peerConfig(stored)
+	if !onRouter.lacks(cfg.PublicKey) {
+		if !onRouter.known || len(cfg.AllowedIPv4) == 0 {
+			return nil
+		}
+		maxAge := query.SnapshotRecent
+		if onRouter.fresh {
+			maxAge = 0
+		}
+		if p, ok := o.readRCPeer(ctx, iface.Name(), cfg.PublicKey, maxAge); !ok || len(p.AllowIPs) > 0 {
+			return nil
+		}
+	}
+	ctx, cancel := renewCtx(ctx)
+	defer cancel()
+	defer o.guardPause(stored.ID)()
 	if err := o.renewPeer(ctx, iface, stored, cfg, onRouter.keys, true, false); err != nil {
 		return fmt.Errorf("peer: %w", err)
 	}
 	if err := o.finishPeer(ctx, iface, cfg); err != nil {
 		return fmt.Errorf("peer: %w", err)
 	}
-	o.appLog.Info("sync-peer", iface.Name(), "пира на интерфейсе не было — поставлен заново")
+	o.appLog.Info("sync-peer", iface.Name(), "пира на интерфейсе не было или он остался без сетей — поставлен заново")
 	return nil
 }
 

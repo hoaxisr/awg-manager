@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
@@ -380,7 +381,7 @@ func (c *WireguardCommands) RenewPeerEndpoint(ctx context.Context, iface query.C
 
 	ifaceName := iface.Name()
 	op := "renew peer " + ifaceName
-	post := func(peers ...any) error {
+	post := func(ctx context.Context, peers ...any) error {
 		cmds := make([]any, len(peers))
 		for i, p := range peers {
 			cmds[i] = map[string]any{"interface": map[string]any{
@@ -390,9 +391,15 @@ func (c *WireguardCommands) RenewPeerEndpoint(ctx context.Context, iface query.C
 		return postMutationChecked(ctx, c.poster, c.save, cmds, op, func() { c.invalidateServer(ifaceName) })
 	}
 	// Отмена запроса не должна оставить интерфейс между «пир снят» и «поставлен».
-	ctx = context.WithoutCancel(ctx)
+	// Предел — на замену целиком, а не по таймауту на запрос; у возврата он свой:
+	// исчерпан чаще всего уже первый.
+	detached := context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(detached, renewPeerLimit)
+	defer cancel()
 	restore := func(err error) error {
-		if rErr := post(old); rErr != nil {
+		ctx, cancel := context.WithTimeout(detached, renewPeerLimit)
+		defer cancel()
+		if rErr := post(ctx, old); rErr != nil {
 			return errors.Join(err, fmt.Errorf("прежний пир не возвращён: %w", rErr))
 		}
 		return err
@@ -400,17 +407,20 @@ func (c *WireguardCommands) RenewPeerEndpoint(ctx context.Context, iface query.C
 	// comment — в обоих: частичная правка пира без него стирает описание.
 	first := rcPeer{Key: pubKey, Comment: old.Comment, PresharedKey: old.PresharedKey,
 		Endpoint: &rcEndpoint{Address: endpoint}, Connect: old.Connect}
-	if err := post(map[string]any{"key": pubKey, "no": true}, first); err != nil {
+	if err := post(ctx, map[string]any{"key": pubKey, "no": true}, first); err != nil {
 		return restore(err)
 	}
 	if err := c.queries.Peers.WaitEndpoint(ctx, iface, pubKey, endpoint); err != nil {
 		warn(err)
 	}
-	if err := post(rcPeer{Key: pubKey, Comment: old.Comment, AllowIPs: old.AllowIPs, Keepalive: old.Keepalive}); err != nil {
+	if err := post(ctx, rcPeer{Key: pubKey, Comment: old.Comment, AllowIPs: old.AllowIPs, Keepalive: old.Keepalive}); err != nil {
 		return restore(err)
 	}
 	return nil
 }
+
+// renewPeerLimit — предел RenewPeerEndpoint на зависшем RCI.
+const renewPeerLimit = 30 * time.Second
 
 // rcPeer — пир rc в форме команды. Состав закрытый: незнакомое поле — пир
 // прочитан не целиком, и пересоздание его потеряло бы.
