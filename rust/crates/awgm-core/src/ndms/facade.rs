@@ -38,7 +38,7 @@ pub const CREATE_CONFIRM: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct Ndms {
     pub(super) rci: Rci,
-    ifaces: Ifaces,
+    pub(super) ifaces: Ifaces,
     saver: Saver,
     watchers: Watchers,
     /// Замок «создание в полёте» (В3): один на ядро.
@@ -140,6 +140,8 @@ pub enum GuestError {
     /// 409 `conflict`: интерфейс с меткой этого модуля и `ownId` уже есть (повтор создания
     /// после обрыва) — его id.
     Exists(String),
+    /// 404 `not_found`: интерфейса нет в NDMS (список доступа на него не поставить).
+    Unknown(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -458,12 +460,22 @@ impl Ndms {
 
     /// `DELETE /ndms/interfaces/{id}`: владелец — по метке в свежем списке.
     pub async fn remove_guest(&self, _g: &Granted<NdmsWrite>, module: &ModuleName, id: &str) -> Result<GuestRemoved, GuestError> {
-        let Some(i) = self.ifaces.confirm(id).await.map_err(guest_rci)? else { return Ok(GuestRemoved::Absent) };
+        // Тот же замок, что у `create_guest` и `set_acl`: правка списка доступа не должна застать
+        // интерфейс снятым (привязка списка создала бы его заново).
+        let _flight = self.creation_flight().await;
+        let Some(i) = self.ifaces.confirm(id).await.map_err(guest_rci)? else {
+            // Прошлое снятие могло оборваться на строках: повтор их доводит.
+            self.acl_leftovers(module, id).await.map_err(guest_write)?;
+            return Ok(GuestRemoved::Absent);
+        };
         if owner_of(&i.description).is_none_or(|(m, _)| m != *module) {
             return Err(GuestError::NotOwned);
         }
         let hold = self.saver.hold_for_removal().await;
-        Ok(match self.remove(id, &hold).await.map_err(guest_write)? {
+        let removed = self.remove(id, &hold).await.map_err(guest_write)?;
+        // Оставшиеся строки — до отпускания удержания: сохранение заказано одно на всё снятие.
+        self.acl_leftovers(module, id).await.map_err(guest_write)?;
+        Ok(match removed {
             Removed::Gone => GuestRemoved::Gone,
             Removed::AlreadyAbsent => GuestRemoved::Absent,
         })

@@ -16,7 +16,7 @@ use crate::error::ErrorBody;
 use crate::exclusive::ExclusiveState;
 use crate::events::{Blocked, CoreEvent, Dep, Publish, Ready};
 use crate::name::ModuleName;
-use crate::ndms::{CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
+use crate::ndms::{AclSet, CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
 use crate::ports::{PortState, PortView, Proto};
 use crate::tunnel::{Tunnel, TunnelId};
 use crate::{CONTRACT, HEADER_MODULE, VERSION};
@@ -148,6 +148,11 @@ impl Core {
 
     pub async fn ndms_delete_iface(&self, id: &str) -> Result<(), CoreError> {
         self.call(Method::DELETE, &format!("/ndms/interfaces/{}", path_arg(id)?), None::<&()>).await.map(drop)
+    }
+
+    /// Полный набор разрешений своего интерфейса; ядро само ставит недостающее и снимает лишнее.
+    pub async fn set_acl(&self, id: &str, set: &AclSet) -> Result<AclSet, CoreError> {
+        self.json(Method::PUT, &format!("/ndms/interfaces/{}/acl", path_arg(id)?), Some(set)).await
     }
 
     /// Состояние своей группы. Держателю с занятым чужим замком — 409 `conflict`,
@@ -312,7 +317,7 @@ mod tests {
     use super::*;
     use crate::{CONTRACT, VERSION};
     use crate::events::{DepKind, HookName};
-    use crate::ndms::IfaceClass;
+    use crate::ndms::{AclPair, IfaceClass};
     use crate::testkit::FakeCore;
     use serde_json::json;
     use std::path::Path;
@@ -441,6 +446,18 @@ mod tests {
         assert_eq!(got, want.map(|(m, p)| (m.to_owned(), p.to_owned(), json!(null))));
         fake.rule("PUT", "/ports/", 200, json!({"state":"opened"}));
         assert!(matches!(core.put_port(Proto::Tcp, port).await, Err(CoreError::Transport(_))), "незнакомое состояние");
+    }
+
+    // Мутации: другой метод или путь; тело не уходит; ответ не разбирается → красный.
+    #[tokio::test]
+    async fn core_set_acl_call() {
+        let (_s, fake, core) = setup().await;
+        let set = AclSet { permit: vec![AclPair { from: "10.8.0.0/24".into(), to: "192.168.1.0/24".into() }] };
+        fake.rule("PUT", "/ndms/interfaces/", 200, json!({"permit":[{"from":"10.8.0.0/24","to":"192.168.1.0/24"}]}));
+        assert_eq!(core.set_acl("Wireguard5", &set).await.unwrap(), set);
+        let r = fake.requests().pop().unwrap();
+        assert_eq!((r.method.as_str(), r.path.as_str(), r.body), ("PUT", "/ndms/interfaces/Wireguard5/acl", json!({"permit":[{"from":"10.8.0.0/24","to":"192.168.1.0/24"}]})));
+        assert!(matches!(core.set_acl("a/../b?", &set).await, Err(CoreError::Transport(_))));
     }
 
     // Мутация: тело ошибки → `Transport` / потеря `details` → красный.

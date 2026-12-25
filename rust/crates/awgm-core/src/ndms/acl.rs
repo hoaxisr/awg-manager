@@ -6,13 +6,19 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU16;
 
-use awgm_proto::name::ModuleName;
-use awgm_proto::ndms::owner_of;
+use awgm_proto::name::{ModuleName, OwnId};
+use awgm_proto::ndms::{AclPair, AclSet, labeled, owner_of};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
-use super::facade::Ndms;
+use super::facade::{GuestError, Ndms, guest_rci, guest_write};
 use super::transport::RciError;
 use super::write::{self, WriteError, tolerate_none};
+use crate::grant::{Granted, NdmsWrite};
+use crate::log;
+
+/// Пар в наборе `PUT /ndms/interfaces/{id}/acl`.
+const ACL_MAX: usize = 64;
 
 /// У tcp и udp — один порт назначения.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +52,21 @@ impl Ipv4Net {
     pub fn new(addr: Ipv4Addr, mask: Ipv4Addr) -> Option<Ipv4Net> {
         let m = mask.to_bits();
         (m.leading_ones() == m.count_ones() && addr.to_bits() & !m == 0).then_some(Ipv4Net { addr, mask })
+    }
+
+    /// `10.8.0.0/24`; биты узла не отбрасываются — отказ.
+    fn from_cidr(s: &str) -> Result<Ipv4Net, String> {
+        let bad = || format!("{s:?}: нужна IPv4-сеть вида 10.8.0.0/24 (IPv6 не поддерживается)");
+        let (a, len) = s.split_once('/').ok_or_else(bad)?;
+        let addr: Ipv4Addr = a.parse().map_err(|_| bad())?;
+        let len: u32 = len.parse().ok().filter(|n| *n <= 32).ok_or_else(bad)?;
+        let mask = Ipv4Addr::from_bits(u32::MAX.checked_shl(32 - len).unwrap_or(0));
+        Ipv4Net::new(addr, mask)
+            .ok_or_else(|| format!("{s:?}: в адресе есть биты узла, нужна сеть {}/{len}", Ipv4Addr::from_bits(addr.to_bits() & mask.to_bits())))
+    }
+
+    fn cidr(self) -> String {
+        format!("{}/{}", self.addr, self.mask.to_bits().count_ones())
     }
 }
 
@@ -317,6 +338,98 @@ impl Ndms {
             }
         }
         Ok(if ours().any(|l| !is_same(l)) { Taken::Edited } else { out })
+    }
+}
+
+const EDITED: &str = "правило изменили в веб-интерфейсе роутера";
+
+/// Набор пар: каждая — IPv4 CIDR, повторы — один раз, не больше `ACL_MAX`.
+fn parse_set(pairs: &[AclPair]) -> Result<Vec<(Ipv4Net, Ipv4Net)>, String> {
+    if pairs.len() > ACL_MAX {
+        return Err(format!("permit: {} пар, не больше {ACL_MAX}", pairs.len()));
+    }
+    let mut out = Vec::new();
+    for (i, p) in pairs.iter().enumerate() {
+        let pair = (Ipv4Net::from_cidr(&p.from).map_err(|e| format!("permit[{i}].from: {e}"))?, Ipv4Net::from_cidr(&p.to).map_err(|e| format!("permit[{i}].to: {e}"))?);
+        if !out.contains(&pair) {
+            out.push(pair);
+        }
+    }
+    Ok(out)
+}
+
+/// Id метки строки интерфейса. В id нет самих адресов: ownId — до 32 знаков, а интерфейс в нём нужен —
+/// общий список двух интерфейсов не должен давать одному снимать строки другого. Хеш стабилен:
+/// метка живёт на роутере дольше версии ядра.
+fn acl_id(iface: &str, src: Ipv4Net, dst: Ipv4Net) -> OwnId {
+    let h = Sha256::digest(format!("{iface}\0{}\0{}", src.cidr(), dst.cidr()));
+    let hex: String = h.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("acl-{hex}").parse().expect("acl- и 16 hex короче предела")
+}
+
+fn acl_rule(module: &ModuleName, iface: &str, src: Ipv4Net, dst: Ipv4Net) -> Rule {
+    let description = labeled(&format!("{module}: доступ"), module, &acl_id(iface, src, dst)).expect("имя модуля и метка короче предела");
+    Rule { proto: RuleProto::Ip, src, dst, description }
+}
+
+/// Строки интерфейса `iface` модуля `by` во всех списках: метка — хеш от интерфейса и от адресов самой
+/// строки, поэтому строку, которую человек переписал (другие адреса, чужое описание), сюда не попадает.
+fn acl_own<'a>(lines: &'a [(String, Line)], by: &ModuleName, iface: &str) -> impl Iterator<Item = (&'a str, &'a Rule)> {
+    lines.iter().filter_map(move |(acl, l)| match l {
+        Line::Known(r) if r.proto == RuleProto::Ip && owner_of(&r.description).is_some_and(|(m, o)| m == *by && o == acl_id(iface, r.src, r.dst)) => {
+            Some((acl.as_str(), r))
+        }
+        _ => None,
+    })
+}
+
+/// ACL своего интерфейса: те же строки с меткой, но без своего хранения — набор присылает модуль.
+impl Ndms {
+    /// `PUT /ndms/interfaces/{id}/acl`. Под замком создания: между проверкой «интерфейс есть» и
+    /// командой его не должны снять — привязка списка создала бы интерфейс заново. Сначала
+    /// добавление, потом снятие лишнего; отказ при добавлении снятия не допускает. Строку, которую
+    /// человек изменил, не трогаем и своей не считаем.
+    pub async fn set_acl(&self, _g: &Granted<NdmsWrite>, module: &ModuleName, iface: &str, set: &AclSet) -> Result<AclSet, GuestError> {
+        let want = parse_set(&set.permit).map_err(GuestError::Invalid)?;
+        let _flight = self.creation_flight().await;
+        match self.ifaces.confirm(iface).await.map_err(guest_rci)? {
+            None => return Err(GuestError::Unknown(format!("интерфейс не известен роутеру: список доступа на него не поставить ({iface})"))),
+            Some(i) if owner_of(&i.description).is_none_or(|(m, _)| m != *module) => return Err(GuestError::NotOwned),
+            Some(_) => {}
+        }
+        let mut seen = self.acl_lists().await.map_err(guest_rci)?;
+        let rules: Vec<Rule> = want.iter().map(|&(s, d)| acl_rule(module, iface, s, d)).collect();
+        let mut closed = Vec::new();
+        for (r, (s, d)) in rules.iter().zip(&want) {
+            match self.acl_add(iface, r, &mut seen).await.map_err(guest_write)? {
+                Added::Own => {}
+                Added::Foreign => log::warn(format_args!("модуль {module}: {iface}: {} → {}: такое правило уже есть без нашей метки, оставлено", s.cidr(), d.cidr())),
+                Added::NotOpen(why) => closed.push((0, why)),
+            }
+        }
+        if !closed.is_empty() {
+            return Err(GuestError::Rejected(closed));
+        }
+        self.acl_drop(module, iface, &seen.lines, &rules).await.map_err(guest_write)?;
+        Ok(AclSet { permit: want.iter().map(|(s, d)| AclPair { from: s.cidr(), to: d.cidr() }).collect() })
+    }
+
+    /// Строки снятого интерфейса, которые прошивка оставила: иначе новый интерфейс с тем же id
+    /// получил бы их вместе с привязкой.
+    pub(super) async fn acl_leftovers(&self, module: &ModuleName, iface: &str) -> Result<(), WriteError> {
+        let lines = self.acl_lines().await?;
+        self.acl_drop(module, iface, &lines, &[]).await
+    }
+
+    /// Снимает по одной строке интерфейса, которых нет среди `keep`. Только по одной: ни `index`, ни
+    /// списка целиком (на роутере так уходит и правило SSH владельца).
+    async fn acl_drop(&self, module: &ModuleName, iface: &str, lines: &[(String, Line)], keep: &[Rule]) -> Result<(), WriteError> {
+        for (acl, r) in acl_own(lines, module, iface).filter(|(_, r)| !keep.iter().any(|k| k.same(r))) {
+            if self.acl_remove(module, acl, r).await? == Taken::Edited {
+                log::warn(format_args!("модуль {module}: {iface}: {EDITED}, строка в списке {acl} оставлена"));
+            }
+        }
+        Ok(())
     }
 }
 
