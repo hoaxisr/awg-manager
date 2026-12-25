@@ -25,7 +25,7 @@
 	});
 	const shown = $derived(bars.find((b) => b.key === picked));
 
-	/** Палец отрывается сразу после касания: выбранное им остаётся, пока не коснутся другого места. */
+	/** Палец отрывается сразу после касания: выбранное им остаётся, пока не коснутся другого места. Прокрутка — не касание. */
 	function onpointerleave(e: PointerEvent): void {
 		if (e.pointerType !== 'touch') picked = null;
 	}
@@ -85,6 +85,7 @@
 			onfocus={() => (picked ??= bars[at].key)}
 			onblur={() => (picked = null)}
 			{onpointerleave}
+			onpointercancel={() => (picked = null)}
 		>
 			{@render columns()}
 		</div>

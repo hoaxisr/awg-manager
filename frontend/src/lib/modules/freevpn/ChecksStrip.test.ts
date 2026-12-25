@@ -63,6 +63,17 @@ describe('ChecksStrip', () => {
 		expect(caption()).toContain('в среднем');
 	});
 
+	it('a scroll that began on the strip picks nothing', async () => {
+		const { container } = show();
+		const bar = container.querySelector('i.fail')!;
+		await pointer(bar, 'pointerenter', 'touch');
+		// Браузер забрал касание под прокрутку; фокуса не будет.
+		await fireEvent(bar, new PointerEvent('pointercancel', { pointerType: 'touch', bubbles: true }));
+		await pointer(screen.getByRole('slider'), 'pointerleave', 'touch');
+		expect(container.querySelector('.caption')?.textContent).toContain('в среднем');
+		expect(container.querySelector('i.picked')).toBeNull();
+	});
+
 	it('the mouse shows the check under it and nothing after it left', async () => {
 		const { container } = show();
 		await pointer(container.querySelector('i.fail')!, 'pointerenter', 'mouse');

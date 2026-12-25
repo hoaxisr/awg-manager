@@ -190,12 +190,20 @@ describe('tunnelStatus', () => {
 	it('paused is not no link', () => {
 		const paused = down({ state: 'paused' });
 		expect(tunnelStatus(true, 'running', paused)).toBe('paused');
-		expect(tunnelStatus(true, 'starting', paused)).toBe('paused');
 		// Ошибка и выключенное подключение важнее.
 		expect(tunnelStatus(true, 'error', paused)).toBe('error');
 		expect(tunnelStatus(false, 'stopped', paused)).toBe('off');
 		const row = warpRows([own], [core(own.id, { check: paused })], state, [])[0];
 		expect(outage(row, 'ru')).toBeNull();
+	});
+
+	it('a check that has not begun does not blame the internet', () => {
+		// Интерфейс поднимается; настройки или сервер только что сменили; прежняя проба удачна.
+		for (const last of [undefined, check().last]) {
+			const fresh = check({ state: 'paused', last });
+			expect(tunnelStatus(true, 'starting', fresh)).toBe('connecting');
+			expect(tunnelStatus(true, 'running', fresh)).toBe('working');
+		}
 	});
 
 	it('a running search beats the failed check, a stopped tunnel beats both', () => {

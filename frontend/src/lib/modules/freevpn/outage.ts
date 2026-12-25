@@ -65,15 +65,17 @@ export function outage(row: WarpRow, locale: string): Outage | null {
 		if (!auto?.enabled) return { title: m.m_freevpn_down_stopping(), text: '' };
 		// Новый сервер уже стоит: прежняя неудача — не о нём.
 		if (check.state !== 'down') return { title: m.m_freevpn_down_placed(), text: m.m_freevpn_down_search_hint() };
-		// Сервер ответил посреди поиска: неудач подряд нет, но обрыв кончится только второй удачей.
-		if (check.fails === 0) return { title: m.m_freevpn_down_searching_only(), text: m.m_freevpn_down_search_hint() };
+		// Сервер ответил посреди поиска: счёт неудач начался заново, но обрыв кончится только второй удачей.
+		if (cause === 'no_link' && check.fails < check.settings.failThreshold) return { title: m.m_freevpn_down_searching_only(), text: m.m_freevpn_down_search_hint() };
 		const why = cause === 'no_link' ? m.m_freevpn_down_times({ count: check.fails }) : `${downReason(check, locale)}.`;
 		return { title: `${why} ${m.m_freevpn_down_searching()}`, text: m.m_freevpn_down_search_hint() };
 	}
 
-	// Модуль помнит попытку и после обрыва, к которому она относилась.
-	const attempt =
-		check.failingSince !== undefined && (auto?.lastAttempt?.at ?? 0) >= check.failingSince ? auto?.lastAttempt : undefined;
+	// Модуль помнит попытку и после обрыва, к которому она относилась. Срок следующей есть, только пока обрыв тот же:
+	// возврат прежнего сервера начинает серию неудач заново, уже после попытки.
+	const current =
+		auto?.nextIn !== undefined || (check.failingSince !== undefined && (auto?.lastAttempt?.at ?? 0) >= check.failingSince);
+	const attempt = current ? auto?.lastAttempt : undefined;
 	const empty = attempt?.result === 'empty';
 	const { intervalSec, failThreshold } = check.settings;
 	const recheck = every(intervalSec);

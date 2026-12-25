@@ -62,6 +62,14 @@ describe('outage', () => {
 		expect(tell(NOW, 'empty', { enabled: false })).toContain('другой не нашёлся');
 	});
 
+	it('a search is of this outage while the next one is due', () => {
+		// Найденные серверы не подключились, прежний вернули: серия неудач началась позже попытки.
+		const moved = { ...failed('skipped_place'), failingSince: NOW };
+		const lastAttempt = { at: NOW - 1, cause: 'skipped_place' as const, result: 'empty' as const, errorCode: '' };
+		expect(noLink(moved, auto({ nextIn: 1, lastAttempt }))?.title).toBe('Сервер переехал в другой город (Москва), другой не нашёлся.');
+		expect(noLink(moved, auto({ lastAttempt }))?.title).toBe('Сервер переехал в другой город (Москва).');
+	});
+
 	it('a refused saved account does not ask to check the input', () => {
 		const a = auto({ nextIn: 1, lastAttempt: { at: NOW, result: 'failed', errorCode: 'freevpn.invalid_input' } });
 		expect(noLink(down(), a)?.text).toContain(`Последний поиск не удался. ${m.m_freevpn_fail_saved_data()}`);
@@ -77,9 +85,13 @@ describe('outage', () => {
 	it('a running search says why it started', () => {
 		expect(swapping(down({ fails: 3 }))?.title).toBe('Сервер не ответил 3 раза подряд. Ищем другой.');
 		expect(swapping(failed('skipped_place'))?.title).toBe('Сервер переехал в другой город (Москва). Ищем другой.');
+		expect(swapping({ ...failed('skipped_place'), fails: 1 })?.title).toBe('Сервер переехал в другой город (Москва). Ищем другой.');
 		// Сервер ответил один раз посреди поиска.
 		const answered = down({ fails: 0, failingSince: undefined, last: check().last });
 		expect(swapping(answered)?.title).toBe('Ищем другой сервер.');
+		// И снова пропал: счёт пошёл заново.
+		expect(swapping(down({ fails: 1 }))?.title).toBe('Ищем другой сервер.');
+		expect(swapping(down({ fails: 2 }))?.title).toBe('Ищем другой сервер.');
 		// Новый сервер уже стоит: прежняя неудача — не о нём.
 		expect(swapping(check({ state: 'waiting', last: undefined }))?.title).toBe('Нашли другой сервер, проверяем его.');
 	});

@@ -149,6 +149,7 @@ export function tunnelStatus(
 ): TunnelStatus {
 	if (!enabled) return 'off';
 	if (state === 'error') return 'error';
+	const byState = state === 'running' ? 'working' : 'connecting';
 	switch (check?.state) {
 		case 'ok':
 		case 'failing':
@@ -160,10 +161,11 @@ export function tunnelStatus(
 			// Сервер снова ответил, но обрыв ядро закрывает второй удачей подряд.
 			return check.last?.ok ? 'checking' : 'noLink';
 		case 'paused':
-			return 'paused';
+			// Без неудачной пробы это не обрыв: интерфейс ещё поднимается или проверка начинается заново.
+			return check.last?.cause === 'no_link' ? 'paused' : byState;
 		default:
 			// Проверки нет: о сервере она ничего не говорит.
-			return state === 'running' ? 'working' : 'connecting';
+			return byState;
 	}
 }
 
