@@ -350,11 +350,14 @@ func TestRCInterfaces_FetchWithinAndInvalidateAll(t *testing.T) {
 	}
 }
 
-// slowGetter отвечает через секунду.
-type slowGetter struct{ *FakeGetter }
+// slowGetter перед ответом вызывает wait.
+type slowGetter struct {
+	*FakeGetter
+	wait func()
+}
 
 func (g slowGetter) Get(ctx context.Context, path string, dst any) error {
-	time.Sleep(time.Second)
+	g.wait()
 	return g.FakeGetter.Get(ctx, path, dst)
 }
 
@@ -364,7 +367,7 @@ func TestRCInterfaces_FetchWithin_AgeFromReadStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fg := NewFakeGetter()
 		fg.SetJSON("/show/rc/interface/", `{}`)
-		s := newRCInterfaceStore(slowGetter{fg}, NopLogger(), time.Hour)
+		s := newRCInterfaceStore(slowGetter{fg, func() { time.Sleep(time.Second) }}, NopLogger(), time.Hour)
 		for i, maxAge := range []time.Duration{0, 1100 * time.Millisecond, 500 * time.Millisecond} {
 			if _, err := s.FetchWithin(context.Background(), maxAge); err != nil {
 				t.Fatal(err)
