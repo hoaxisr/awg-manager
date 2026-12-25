@@ -311,7 +311,7 @@
 	"components_fail_no_space_hint": "Remove a component you do not need or move Entware to a USB drive.",
 	"components_fail_download": "the archive did not download",
 	"components_fail_download_hint": "Check the internet connection on the router and try again.",
-	"components_fail_download_hint_third": "Check the router's internet connection.",
+	"components_fail_download_hint_third": "Check the link and the router's internet connection.",
 	"components_fail_archive": "the archive is damaged",
 	"components_fail_archive_hint": "Try again; if it happens again, contact the developer.",
 	"components_fail_bad_archive": "the archive is not suitable for this router",

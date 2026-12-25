@@ -238,7 +238,7 @@ describe('failures', () => {
 	it('the advice of a third-party failure does not ask to repeat', () => {
 		const hint = (code: string) =>
 			failures([row('x-foo', { source: 'thirdParty' })], cat({ 'x-foo': { code, message: 'x', kind: 'install' } }), 'ru')[0].hint;
-		expect(hint('download_failed')).toBe('Проверьте интернет на роутере.');
+		expect(hint('download_failed')).toBe('Проверьте ссылку и интернет на роутере.');
 		expect(hint('bad_archive')).toMatch(/напишите автору компонента\.$/);
 	});
 

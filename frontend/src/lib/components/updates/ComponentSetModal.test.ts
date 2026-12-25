@@ -15,7 +15,7 @@ const cat = (over: Partial<CatalogView> = {}) =>
 	catalog({
 		modules: [
 			entry('firc', { title: both('FIRC') }),
-			entry('terminal', { title: both('Терминал'), group: 'system', description: both('Командная строка в браузере.') }),
+			entry('terminal', { title: both('Терминал'), group: 'system', description: both('Командная строка в браузере') }),
 			entry('tg', { title: both('Телеграм'), diskBytes: 9 * MIB }),
 			entry('bot', { title: both('Бот'), requires: ['tg'], diskBytes: MIB }),
 		],

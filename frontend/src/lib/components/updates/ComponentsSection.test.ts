@@ -252,7 +252,7 @@ describe('сторонний', () => {
 		await show([], { probeError: { kind: 'probe', code: 'download_failed', message: 'HTTP 404' } });
 		const text = screen.getByRole('alert').textContent;
 		expect(text).toContain('Не удалось проверить архив: архив не скачался.');
-		expect(text).toContain('Проверьте интернет на роутере.');
+		expect(text).toContain('Проверьте ссылку и интернет на роутере.');
 		expect(text).toContain('HTTP 404');
 	});
 

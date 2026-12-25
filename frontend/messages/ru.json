@@ -317,7 +317,7 @@
 	"components_fail_no_space_hint": "Удалите ненужный компонент или перенесите Entware на USB-диск.",
 	"components_fail_download": "архив не скачался",
 	"components_fail_download_hint": "Проверьте интернет на роутере и повторите.",
-	"components_fail_download_hint_third": "Проверьте интернет на роутере.",
+	"components_fail_download_hint_third": "Проверьте ссылку и интернет на роутере.",
 	"components_fail_archive": "архив повреждён",
 	"components_fail_archive_hint": "Повторите; если повторится — напишите разработчику.",
 	"components_fail_bad_archive": "архив не подходит",

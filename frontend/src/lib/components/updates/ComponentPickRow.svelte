@@ -32,7 +32,8 @@
 	<input type="checkbox" aria-label={item.title} checked={item.checked} onchange={(e) => ontoggle(e.currentTarget.checked)} />
 	{#if open}
 		<p class="about">
-			{item.description}
+			<!-- Описания в манифестах — строка таблицы, без точки; здесь за ними идёт предложение. -->
+			{item.description.replace(/[^.!?…]$/, '$&.')}
 			{#if item.diskBytes !== null}{m.components_takes({ size: formatBytes(item.diskBytes, 1) })}{/if}
 		</p>
 	{/if}
