@@ -20,8 +20,9 @@ use crate::api::{self, Route, St};
 use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
+use crate::get_warp::{WAITS, Waits};
 use crate::log;
-use crate::runtime::SnapshotDir;
+use crate::runtime::{self, IfaceIpv4, SnapshotDir};
 use crate::scanner_exec::ScannerRuntime;
 use crate::warp::{self, TunnelAccount};
 
@@ -91,6 +92,17 @@ enum EventJob {
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
 pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
+    run_with(get, stop, Arc::new(runtime::iface_ipv4), WAITS).await
+}
+
+/// `run` с другим источником адресов интерфейсов (тест не зависит от адресов машины) и сроком
+/// проверки связи.
+pub async fn run_with(
+    get: impl Fn(&str) -> Option<String>,
+    stop: impl Future<Output = ()>,
+    iface_ipv4: IfaceIpv4,
+    waits: Waits,
+) -> u8 {
     let env = match Env::read(get) {
         Ok(env) => env,
         Err(e) => return fail(exit::CONFIG, e),
@@ -111,7 +123,9 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     let (stop_tx, stop_rx) = watch::channel(false);
     let fetch = FetchClient::new(env.fetch.clone(), Some(stop_rx));
     let scanner = ScannerRuntime::new(env.module_dir.clone());
-    let st = St::with_runtime(store, core.clone(), ready.clone(), fetch, viewers, scanner);
+    let st = St::with_runtime(store, core.clone(), ready.clone(), fetch, viewers, scanner)
+        .with_iface_ipv4(iface_ipv4)
+        .with_waits(waits);
     let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
     st.set_op_tx(Some(ops_tx));
 
@@ -315,12 +329,16 @@ async fn lifecycle(
             CoreEvent::Connected { .. } => {
                 // За время обрыва мог пропасть `tunnel.deleted` туннеля, чей ключ удерживал запись.
                 st.wake_retire(None);
+                // И `tunnel.changed`: проверка связи перечитает туннель.
+                st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::Converge("connected"));
             }
             CoreEvent::TunnelChanged { .. } => {
+                st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::Converge("tunnel_changed"));
             }
             CoreEvent::TunnelDeleted { id } => {
+                st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::TunnelDeleted(id.to_string()));
             }
             CoreEvent::Viewers { present } => {

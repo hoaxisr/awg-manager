@@ -1999,7 +1999,8 @@ input.api-key-input {
 	padding: 16px;
 	border-radius: 8px;
 	background: var(--color-bg-tertiary);
-	color: var(--color-text-muted);
+	/* Не muted: на этом фоне в тёмной теме он даёт 4:1 при норме 4,5:1. */
+	color: var(--color-text-secondary);
 	font-size: 14px;
 	overflow-wrap: anywhere;
 }
@@ -2050,12 +2051,13 @@ input.api-key-input {
 	font-size: 14px;
 	color: var(--color-text-primary);
 }
-.kv-table th {
+/* Шапка одна с «Туннелями». :where — чтобы таблица могла её поправить. */
+:where(.kv-table, .tunnel-table) th {
 	padding: 8px 12px;
 	text-align: left;
 	font-size: 12px;
 	font-weight: 500;
-	color: var(--color-text-muted);
+	color: var(--color-text-secondary);
 	background: var(--color-bg-tertiary);
 	white-space: nowrap;
 }
@@ -2077,7 +2079,8 @@ input.api-key-input {
 		align-items: center;
 		column-gap: 8px;
 		row-gap: 2px;
-		padding: 8px 12px;
+		/* Без шапки-полосы строка стоит вровень с заголовком и кнопками раздела. */
+		padding: 8px 0;
 		border-bottom: 1px solid var(--color-border);
 	}
 	.kv-table td {

@@ -1,6 +1,6 @@
 //! Единая фоновая операция «Получить WARP»:
 //! учётная запись → поиск рабочего сервера (без пропускаемых площадок из настроек) →
-//! адаптивный подбор маскировки (при 0 находок) → создание включённого туннеля через ядро
+//! адаптивный подбор маскировки (если серверы почти не отвечают) → создание включённого туннеля через ядро
 //! либо, с `targetId`, смена сервера у своего туннеля.
 //!
 //! Операция живёт в собственной задаче модуля (`tokio::spawn`), переживает закрытие
@@ -9,9 +9,11 @@
 //! и при остановке модуля, не держит `op_lock` поверх сети/ядра/событий и сохраняет
 //! успешные удалённые эффекты на диск сразу после ответа Cloudflare.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use awgm_proto::tunnel::{NDMS_SILENT, Tunnel, TunnelState};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
@@ -23,9 +25,9 @@ use crate::fetch;
 use crate::log;
 use crate::runtime::{self, SnapshotDir};
 use crate::scanner::{
-    ERR_SCANNER_UNAVAILABLE, EngineEvent, Hit, ScanBuildContext, ScanParams, ScanRequest,
+    ERR_SCANNER_UNAVAILABLE, Hit, MaskSearch, ScanBuildContext, ScanParams, ScanRequest,
     adaptive_budget_ms, bound_scan_error, build_scan_params_for_route, is_false,
-    merge_preserved_awg3, resolve_scan_route, upsert_hit, validate_scan_common_inputs,
+    merge_preserved_awg3, resolve_scan_route, validate_scan_common_inputs,
 };
 use crate::scanner_exec::{
     AdaptivePlanner, HARD_DEADLINE_GRACE, InFlightRegKind, ProcessOutcome,
@@ -44,6 +46,26 @@ pub const GET_WARP_TOTAL_STEPS: u32 = 4;
 
 const GET_WARP_MAX_HITS: u32 = 20;
 const GET_WARP_KEEP_HITS: usize = 10;
+
+/// Сроки после записи туннеля. Отдельно от констант — чтобы тест не ждал их.
+#[derive(Debug, Clone, Copy)]
+pub struct Waits {
+    /// Пока ядро применяет запись: на неё оно отвечает раньше.
+    pub apply: Duration,
+    /// Связи с одним сервером — с чтения, где ядро уже на его адресе.
+    pub connect: Duration,
+}
+
+/// Связь: первое рукопожатие уходит сразу (стенд KN-1810, NDMS 5.2.2: живой сервер отвечает за
+/// 0,2 с), потерянное WireGuard повторяет через 5 с — срок вмещает и ответ на повтор. Применение:
+/// перебирать серверы, пока ядро занято прежней записью, незачем — срок только затем, чтобы
+/// операция не повисла.
+pub const WAITS: Waits = Waits {
+    apply: Duration::from_secs(30),
+    connect: Duration::from_secs(8),
+};
+/// Серверов на одну операцию — не больше.
+const CONNECT_ATTEMPTS: usize = 3;
 
 /// Стадия выполнения операции «Получить WARP».
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,6 +281,7 @@ impl GetWarpCoordinator {
         self.status.mask_total = total;
         self.status.done = 0;
         self.status.total = 0;
+        self.status.hits_found = 0;
         true
     }
 
@@ -267,8 +290,21 @@ impl GetWarpCoordinator {
             return false;
         }
         self.status.selected_hit = hits.first().cloned();
+        // Последний прогон мог победить не он: счёт — от того же, что и находки.
+        self.status.hits_found = hits.len() as u32;
         self.status.hits = hits;
+        self.status.hits.truncate(GET_WARP_KEEP_HITS);
         self.status.selected_awg = Some(awg);
+        true
+    }
+
+    /// Запись туннеля принята, сервер `hit` проверяется.
+    pub fn set_written(&mut self, run_id: u64, hit: &Hit, result: ApplyResult) -> bool {
+        if !self.status.running || self.status.run_id != run_id {
+            return false;
+        }
+        self.status.selected_hit = Some(hit.clone());
+        self.status.result = Some(result);
         true
     }
 
@@ -357,9 +393,22 @@ impl GetWarpCoordinator {
 
     /// Фиксирует созданный в ядре туннель, если `POST /tunnels` успел завершиться после отмены
     /// стадии `create`: итог становится `done` с этим туннелем (без противоречия `cancelled` + туннель).
-    pub fn set_late_result(&mut self, run_id: u64, result: ApplyResult, now_unix: i64) -> bool {
-        if self.status.run_id != run_id || self.status.result.is_some() {
+    /// Отменён перебор серверов — туннель уже был в `result`: меняется только его сервер.
+    pub fn set_late_result(
+        &mut self,
+        run_id: u64,
+        hit: &Hit,
+        result: ApplyResult,
+        now_unix: i64,
+    ) -> bool {
+        if self.status.run_id != run_id {
             return false;
+        }
+        self.status.selected_hit = Some(hit.clone());
+        if let Some(written) = &mut self.status.result {
+            written.name = result.name;
+            written.endpoint = result.endpoint;
+            return true;
         }
         self.status.running = false;
         self.status.stage = GetWarpStage::Done;
@@ -491,34 +540,6 @@ pub(crate) struct GetWarpTaskArgs {
     pub cancel_rx: watch::Receiver<bool>,
 }
 
-/// Что принёс поиск: находки и лучший сервер из отброшенных по площадке.
-#[derive(Default)]
-struct Found {
-    hits: Vec<Hit>,
-    fallback: Option<Hit>,
-}
-
-impl Found {
-    /// Запасной сервер — ответивший на ping и отброшенный только за площадку; остаётся самый
-    /// быстрый. Площадку движок проверяет раньше страны и Telegram: страну сверяем здесь, а о
-    /// Telegram у отброшенного ничего не известно — при `requireTelegram` запасного нет.
-    fn keep_reject(&mut self, ev: &EngineEvent, params: &ScanParams) {
-        let country_ok = params.allowed_countries.is_empty()
-            || params
-                .allowed_countries
-                .iter()
-                .any(|c| c.eq_ignore_ascii_case(&ev.loc));
-        if ev.reason == "colo_excluded"
-            && ev.ping_ms > 0
-            && country_ok
-            && !params.require_tg
-            && self.fallback.as_ref().is_none_or(|h| ev.ping_ms < h.ping_ms)
-        {
-            self.fallback = Some(ev.to_hit());
-        }
-    }
-}
-
 enum StepOutcome {
     Done(ApplyResult),
     Cancelled,
@@ -534,7 +555,7 @@ pub(crate) async fn execute_get_warp_task(
     scrubber.push_relay_url(&args.req.relay_url);
     let _ = started_rx.await;
 
-    let mut found = Found::default();
+    let mut found = MaskSearch::default();
     let outcome = run_get_warp_pipeline(&mut args, &mut scrubber, &mut found).await;
 
     let final_status = match outcome {
@@ -551,7 +572,16 @@ pub(crate) async fn execute_get_warp_task(
             log::warn(format_args!(
                 "операция «Получить WARP» завершилась ошибкой на этапе {stage:?}: {safe_msg}"
             ));
-            let fallback = found.fallback.filter(|_| found.hits.is_empty());
+            let won = found.winner();
+            let mut fallback = won.fallback.clone().filter(|_| won.hits.is_empty());
+            // Подключение через запасной сервер — новый запуск с настройками: без этой маскировки
+            // сервер мог бы и не ответить.
+            if fallback.is_some()
+                && let Err(e) = save_picked_mask(&args.st, &found).await
+            {
+                log::warn(format_args!("маскировка запасного сервера не сохранена: {e}"));
+                fallback = None;
+            }
             args.runtime.update_get_warp(|gw| {
                 gw.finish_failed(args.run_id, stage, &err, &safe_msg, fallback, unix_now());
                 gw.status().clone()
@@ -564,6 +594,28 @@ pub(crate) async fn execute_get_warp_task(
     if args.st.should_publish_streams() {
         args.st.publish_get_warp_stream(&final_status).await;
     }
+}
+
+/// Сохраняет в настройках победившую маскировку, если её нашёл подбор (AWG 3.0/3.1 — нынешние);
+/// `None` — победила исходная, сохранять нечего.
+async fn save_picked_mask(
+    st: &St,
+    found: &MaskSearch,
+) -> Result<Option<AwgParams>, FreeVpnError> {
+    let Some(picked) = found.picked().cloned() else {
+        return Ok(None);
+    };
+    let saved = {
+        let _op_lock = st.op_lock.lock().await;
+        st.update(move |d| {
+            let merged = merge_preserved_awg3(picked, &d.config.awg);
+            let valid = validate_awg_params(merged)?;
+            Ok(d.set_awg(valid))
+        })
+        .await?
+    };
+    st.publish("config_saved").await;
+    Ok(Some(saved))
 }
 
 async fn publish_stage(runtime: &ScannerRuntime, st: &St, run_id: u64, stage: GetWarpStage) {
@@ -593,7 +645,7 @@ fn swap_target(
         .tunnels()
         .iter()
         .find(|t| t.id == id)
-        .ok_or_else(|| FreeVpnError::InvalidInput(format!("туннель {id} не найден")))?;
+        .ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))?;
     warp::check_owned_warp_target_exact(tun, tun.mode, id, owned)?;
     let mut endpoints = vec![tun.endpoint.clone()];
     if let Some(actual) = snapshot.raw_tunnel(tun.mode, id).and_then(|t| t.endpoint) {
@@ -611,7 +663,7 @@ fn swap_target(
 async fn run_get_warp_pipeline(
     args: &mut GetWarpTaskArgs,
     scrubber: &mut SecretScrubber,
-    found: &mut Found,
+    found: &mut MaskSearch,
 ) -> StepOutcome {
     let st = args.st.clone();
     let runtime = args.runtime.clone();
@@ -709,7 +761,11 @@ async fn run_get_warp_pipeline(
     // ── Стадия 2: поиск рабочего сервера (без пропускаемых площадок и нынешнего сервера) ──
     publish_stage(&runtime, &st, run_id, GetWarpStage::Search).await;
 
-    let base_awg = data.config.awg.clone();
+    // С этой маскировкой идёт поиск, её же получит туннель.
+    let base_awg = match warp::resolve_awg_for_conf(&data.config.awg, None, Protocol::Awg) {
+        Ok(a) => a,
+        Err(e) => return StepOutcome::Failed(GetWarpStage::Search, e),
+    };
     let filters = build_get_warp_filters(&args.req, &data.config.exclude_colos);
     let scan_req = ScanRequest {
         filters: filters.clone(),
@@ -741,6 +797,7 @@ async fn run_get_warp_pipeline(
         + Duration::from_millis(u64::from(params.deadline_ms))
         + HARD_DEADLINE_GRACE;
 
+    found.begin(Some(base_awg.clone()));
     let step0_res = run_get_warp_scan_step(
         &runtime,
         &st,
@@ -763,13 +820,12 @@ async fn run_get_warp_pipeline(
         return StepOutcome::Cancelled;
     }
 
-    // ── Стадия 3: адаптивный подбор маскировки (если первичный поиск дал 0 находок) ──
+    // ── Стадия 3: адаптивный подбор маскировки (если с нынешней серверы почти не отвечают) ──
     let nested = outer_warp.as_ref().is_some_and(|t| t.is_warp);
     let budget_ms = adaptive_budget_ms(&filters, nested);
     let mut ran_masking = false;
-    let mut winning_adaptive_awg: Option<AwgParams> = None;
 
-    if found.hits.is_empty() && budget_ms > 0 {
+    if !found.current().is_convincing() && budget_ms > 0 {
         let mut planner = AdaptivePlanner::new(&base_awg, budget_ms);
         if !planner.is_empty() {
             ran_masking = true;
@@ -791,6 +847,7 @@ async fn run_get_warp_pipeline(
                     st.publish_get_warp_stream(&snap).await;
                 }
 
+                found.begin(Some(trial.candidate));
                 let step_res = run_get_warp_scan_step(
                     &runtime,
                     &st,
@@ -806,13 +863,17 @@ async fn run_get_warp_pipeline(
                 match step_res {
                     Ok(ProcessOutcome::Cancelled) => return StepOutcome::Cancelled,
                     Ok(ProcessOutcome::Completed) => {
-                        if !found.hits.is_empty() {
-                            winning_adaptive_awg = Some(trial.candidate);
+                        if found.current().is_convincing() {
                             break;
                         }
                     }
                     Err(e) => {
                         if planner.budget_expired() && !*args.cancel_rx.borrow() {
+                            break;
+                        }
+                        if !found.winner().hits.is_empty() {
+                            // Подбор не удался, но сервер уже есть.
+                            log::warn(format_args!("подбор маскировки прерван: {e}"));
                             break;
                         }
                         return StepOutcome::Failed(GetWarpStage::Masking, e);
@@ -825,8 +886,8 @@ async fn run_get_warp_pipeline(
     if *args.cancel_rx.borrow() {
         return StepOutcome::Cancelled;
     }
-    found.hits.truncate(GET_WARP_KEEP_HITS);
-    let Some(best_hit) = found.hits.first().cloned() else {
+    let hits = found.winner().hits.clone();
+    if hits.is_empty() {
         let failed_stage = if ran_masking {
             GetWarpStage::Masking
         } else {
@@ -836,83 +897,228 @@ async fn run_get_warp_pipeline(
             failed_stage,
             FreeVpnError::NoWorkingAttempt("подходящий сервер WARP не найден".to_owned()),
         );
-    };
+    }
+    let candidates: Vec<Hit> = hits.iter().take(CONNECT_ATTEMPTS).cloned().collect();
 
-    // Если адаптивный подбор нашёл рабочую маску — сохраняем её в config.awg (с сохранением AWG 3.0/3.1)
-    // и используем ту же объединённую маску в статусе и POST /tunnels.
-    let selected_awg = if let Some(won) = winning_adaptive_awg {
-        let saved = {
-            let _op_lock = st.op_lock.lock().await;
-            st.update(move |d| {
-                let merged = merge_preserved_awg3(won, &d.config.awg);
-                let valid = validate_awg_params(merged)?;
-                Ok(d.set_awg(valid))
-            })
-            .await
-        };
-        match saved {
-            Ok(a) => {
-                st.publish("config_saved").await;
-                a
-            }
-            Err(e) => return StepOutcome::Failed(GetWarpStage::Masking, e),
-        }
-    } else {
-        match validate_awg_params(base_awg.clone()) {
-            Ok(a) => a,
-            Err(e) => return StepOutcome::Failed(GetWarpStage::Masking, e),
-        }
+    // Маскировку, которую нашёл подбор, получает и туннель.
+    let selected_awg = match save_picked_mask(&st, found).await {
+        Ok(picked) => picked.unwrap_or(base_awg),
+        Err(e) => return StepOutcome::Failed(GetWarpStage::Masking, e),
     };
 
     runtime.update_get_warp(|gw| {
-        gw.set_selection(run_id, found.hits.clone(), selected_awg.clone());
+        gw.set_selection(run_id, hits, selected_awg.clone());
     });
 
     if *args.cancel_rx.borrow() {
         return StepOutcome::Cancelled;
     }
 
-    // ── Стадия 4: смена сервера у туннеля `targetId` либо создание включённого туннеля ──
-    if let Some(target) = target {
-        publish_stage(&runtime, &st, run_id, GetWarpStage::Swap).await;
-        let req = ApplyRequest {
-            action: "swap".to_owned(),
-            endpoint: best_hit.endpoint,
-            colo: best_hit.colo,
-            loc: best_hit.loc,
-            mode: target.mode,
-            target_id: args.req.target_id.clone(),
-            name: String::new(),
-            address_v4: String::new(),
-            protocol: "awg".to_owned(),
-            awg: Some(selected_awg),
-            reuse_account: false,
+    // ── Стадия 4: смена сервера у туннеля `targetId` либо создание включённого туннеля. Сервер, с
+    // которым туннель не соединился, сменяет следующая находка — у того же туннеля ──
+    let (stage, mode) = match &target {
+        Some(t) => (GetWarpStage::Swap, t.mode),
+        None => (GetWarpStage::Create, args.req.mode),
+    };
+    publish_stage(&runtime, &st, run_id, stage).await;
+    let mut written: Option<ApplyResult> = None;
+    for hit in candidates {
+        // Подписка — до записи: событие, пришедшее раньше её ответа, не теряется.
+        let mut changes = st.tunnel_changes();
+        let target_id = written
+            .as_ref()
+            .map_or(args.req.target_id.as_str(), |w| w.tunnel_id.as_str());
+        let outcome = if target_id.is_empty() {
+            create_warp_tunnel_stage(
+                &runtime,
+                &st,
+                run_id,
+                &args.req,
+                effective_api_route.clone(),
+                &hit,
+                &selected_awg,
+                scrubber.clone(),
+                &mut args.cancel_rx,
+            )
+            .await
+        } else {
+            let req = ApplyRequest {
+                action: "swap".to_owned(),
+                endpoint: hit.endpoint.clone(),
+                colo: hit.colo.clone(),
+                mode,
+                target_id: target_id.to_owned(),
+                name: String::new(),
+                address_v4: String::new(),
+                protocol: "awg".to_owned(),
+                awg: Some(selected_awg.clone()),
+                reuse_account: false,
+            };
+            let (st_put, cancel) = (st.clone(), args.cancel_rx.clone());
+            write_tunnel_stage(
+                &runtime,
+                &st,
+                run_id,
+                stage,
+                &hit,
+                async move { api::warp_swap_unified(&st_put, req, Some(cancel)).await },
+                scrubber.clone(),
+                &mut args.cancel_rx,
+            )
+            .await
         };
-        let (st_put, cancel) = (st.clone(), args.cancel_rx.clone());
-        return write_tunnel_stage(
-            &runtime,
-            &st,
-            run_id,
-            GetWarpStage::Swap,
-            async move { api::warp_swap_unified(&st_put, req, Some(cancel)).await },
-            scrubber.clone(),
-            &mut args.cancel_rx,
-        )
-        .await;
+        let StepOutcome::Done(mut result) = outcome else {
+            return outcome;
+        };
+        // Смена сервера о создании не знает: это из первой записи.
+        if let Some(first) = written.take() {
+            result.account_reused = first.account_reused;
+            result.warnings = first.warnings;
+            result.before.enabled = first.before.enabled;
+        }
+        let snap = runtime.update_get_warp(|gw| {
+            gw.set_written(run_id, &hit, result.clone());
+            gw.status().clone()
+        });
+        st.publish("get_warp_stage").await;
+        if st.should_publish_streams() {
+            st.publish_get_warp_stream(&snap).await;
+        }
+        match await_connection(&st, &result, &mut changes, &mut args.cancel_rx).await {
+            Ok(Connection::Up) => return StepOutcome::Done(result),
+            Ok(Connection::Cancelled) => return StepOutcome::Cancelled,
+            Ok(Connection::Silent) => log::warn(format_args!(
+                "туннель {} не подключился к серверу {}",
+                result.tunnel_id, result.endpoint
+            )),
+            Err(e) => return StepOutcome::Failed(stage, e),
+        }
+        written = Some(result);
     }
-    publish_stage(&runtime, &st, run_id, GetWarpStage::Create).await;
-    create_warp_tunnel_stage(
-        &runtime,
-        &st,
-        run_id,
-        &args.req,
-        effective_api_route,
-        &best_hit,
-        &selected_awg,
-        scrubber.clone(),
-        &mut args.cancel_rx,
+    StepOutcome::Failed(
+        stage,
+        FreeVpnError::NotConnected(
+            "серверы нашлись, но туннель ни к одному не подключился".to_owned(),
+        ),
     )
-    .await
+}
+
+/// Чем кончилась проверка сервера после записи туннеля.
+enum Connection {
+    Up,
+    Silent,
+    /// Операцию отменили, либо туннелем занялся пользователь.
+    Cancelled,
+}
+
+/// Ждёт связи туннеля с только что записанным сервером: перечитывает его по `tunnel.changed`, а
+/// по сроку — ещё раз (у kernel события о рукопожатии нет). Опроса нет. Срок связи идёт с чтения,
+/// где ядро уже на новом адресе: применение записи сервера не касается.
+async fn await_connection(
+    st: &St,
+    written: &ApplyResult,
+    changes: &mut watch::Receiver<()>,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<Connection, FreeVpnError> {
+    let mut deadline = Instant::now() + st.waits.apply;
+    let mut applied = false;
+    let mut last = false;
+    loop {
+        let read = tokio::select! {
+            biased;
+            _ = cancel_rx.wait_for(|c| *c) => return Ok(Connection::Cancelled),
+            r = st.core.tunnels() => r,
+        };
+        match read {
+            Ok(tunnels) => match look(&tunnels, written, last)? {
+                Seen::Connected => return Ok(Connection::Up),
+                Seen::Taken => {
+                    log::warn(format_args!(
+                        "туннель {} изменён или выключен во время «Получить WARP»: операция закончена",
+                        written.tunnel_id
+                    ));
+                    return Ok(Connection::Cancelled);
+                }
+                Seen::Applied if !applied => {
+                    applied = true;
+                    last = false;
+                    deadline = Instant::now() + st.waits.connect;
+                }
+                Seen::Applied | Seen::Pending => {}
+            },
+            Err(e) if last => return Err(FreeVpnError::TunnelsUnavailable(e.to_string())),
+            // Решит чтение по следующему событию или по сроку.
+            Err(_) => {}
+        }
+        if last && applied {
+            return Ok(Connection::Silent);
+        }
+        if last {
+            return Err(FreeVpnError::TunnelError(format!(
+                "Роутер не применил настройки за {} с",
+                st.waits.apply.as_secs()
+            )));
+        }
+        tokio::select! {
+            biased;
+            _ = cancel_rx.wait_for(|c| *c) => return Ok(Connection::Cancelled),
+            () = tokio::time::sleep_until(deadline) => last = true,
+            Ok(()) = changes.changed() => {}
+        }
+    }
+}
+
+/// Туннель после записи `written`, как его показывает ядро.
+enum Seen {
+    /// Запись ещё не применена.
+    Pending,
+    /// Ядро на новом адресе, рукопожатия нет.
+    Applied,
+    Connected,
+    /// Туннелем занялся пользователь: в записи другой сервер, либо включённый туннель выключен.
+    Taken,
+}
+
+/// Связь доказывает рукопожатие, которого до записи не было, при ядре уже на новом адресе: до
+/// применения рукопожатие — прежнего сервера. `state` не спрашивается: `running` у nativewg ставит
+/// NDMS через несколько секунд после рукопожатия (стенд KN-1810, NDMS 5.2.2), и работающий туннель
+/// казался бы молчащим.
+///
+/// Ошибка ядра кончает операцию сразу. Кроме двух: прежняя причина (правка её, может быть, снимет) и
+/// «NDMS не отвечает» (это не о туннеле) — ошибки, лишь если пережили срок (`last`).
+///
+/// У выключенного до операции туннеля связи не бывает — ждать нечего.
+fn look(tunnels: &[Tunnel], written: &ApplyResult, last: bool) -> Result<Seen, FreeVpnError> {
+    let id = &written.tunnel_id;
+    let before = &written.before;
+    let t = tunnels
+        .iter()
+        .find(|t| t.id.to_string() == *id)
+        .ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))?;
+    // Запись ложится в хранилище ядра до его ответа: другой адрес — уже не наш.
+    if t.peer.endpoint != written.endpoint || (before.enabled && !t.enabled) {
+        return Ok(Seen::Taken);
+    }
+    if !t.enabled {
+        return Ok(Seen::Connected);
+    }
+    let failed = t.state == TunnelState::Error;
+    let passing = t.reason == before.reason || t.reason.as_deref() == Some(NDMS_SILENT);
+    let error = || FreeVpnError::TunnelError(t.reason.clone().unwrap_or_default());
+    if failed && !passing {
+        return Err(error());
+    }
+    let moved = written
+        .endpoint
+        .parse::<SocketAddr>()
+        .is_ok_and(|ep| t.endpoint == Some(ep));
+    if moved && t.handshake.is_some() && t.handshake != before.handshake {
+        return Ok(Seen::Connected);
+    }
+    if failed && last {
+        return Err(error());
+    }
+    Ok(if moved { Seen::Applied } else { Seen::Pending })
 }
 
 /// Регистрирует основной аккаунт WARP в координируемой отслеживаемой задаче через `pendingRegister`
@@ -1012,7 +1218,7 @@ async fn run_get_warp_scan_step(
     cancel_rx: &mut watch::Receiver<bool>,
     hard_deadline: Instant,
     last_pub: &mut Instant,
-    found: &mut Found,
+    found: &mut MaskSearch,
 ) -> Result<ProcessOutcome, FreeVpnError> {
     let (pub_tx, mut pub_rx) = tokio::sync::mpsc::unbounded_channel::<GetWarpStatus>();
     let st_pub = st.clone();
@@ -1034,6 +1240,7 @@ async fn run_get_warp_scan_step(
         hard_deadline,
         runtime.kill_grace(),
         |ev| {
+            found.on_event(&ev, params);
             let mut is_immediate = false;
             match ev.kind.as_str() {
                 "start" => {
@@ -1044,16 +1251,8 @@ async fn run_get_warp_scan_step(
                     cur_done = ev.done;
                     cur_total = ev.total;
                 }
-                "hit" => {
-                    if !ev.endpoint.trim().is_empty() {
-                        upsert_hit(&mut found.hits, ev.to_hit(), GET_WARP_MAX_HITS as usize);
-                        is_immediate = true;
-                    }
-                }
-                "reject" => {
-                    found.keep_reject(&ev, params);
-                    return;
-                }
+                "hit" => is_immediate = true,
+                "reject" => return,
                 "done" => {
                     cur_done = ev.scanned;
                     is_immediate = true;
@@ -1061,7 +1260,7 @@ async fn run_get_warp_scan_step(
                 _ => {}
             }
             let snap = runtime.update_get_warp(|gw| {
-                gw.set_scan_progress(run_id, cur_done, cur_total, found.hits.len() as u32);
+                gw.set_scan_progress(run_id, cur_done, cur_total, found.current().hits.len() as u32);
                 gw.status().clone()
             });
             let now = Instant::now();
@@ -1098,7 +1297,6 @@ async fn create_warp_tunnel_stage(
         action: "create".to_owned(),
         endpoint: best_hit.endpoint.clone(),
         colo: best_hit.colo.clone(),
-        loc: best_hit.loc.clone(),
         mode: req.mode,
         target_id: String::new(),
         name: req.name.clone(),
@@ -1122,6 +1320,7 @@ async fn create_warp_tunnel_stage(
         st,
         run_id,
         GetWarpStage::Create,
+        best_hit,
         async move { api::warp_create_unified(&st_post, opts).await },
         scrubber,
         cancel_rx,
@@ -1133,11 +1332,13 @@ async fn create_warp_tunnel_stage(
 /// `in_flight_guard`. `stop_get_warp` не блокируется на ответе ядра (в это время новые мутации
 /// отклоняются `409 scanner_busy` через `in_flight_creates > 0`); если ядро запись всё же приняло,
 /// `set_late_result` переводит итог в `done`, поздняя ошибка уходит в журнал.
+#[allow(clippy::too_many_arguments)]
 async fn write_tunnel_stage(
     runtime: &ScannerRuntime,
     st: &St,
     run_id: u64,
     stage: GetWarpStage,
+    hit: &Hit,
     write: impl Future<Output = Result<Option<ApplyResult>, FreeVpnError>> + Send + 'static,
     scrubber: SecretScrubber,
     cancel_rx: &mut watch::Receiver<bool>,
@@ -1146,6 +1347,7 @@ async fn write_tunnel_stage(
     let (res_tx, mut res_rx) = oneshot::channel::<Result<Option<ApplyResult>, FreeVpnError>>();
     let st_bg = st.clone();
     let runtime_bg = runtime.clone();
+    let hit = hit.clone();
     runtime.spawn_bg_task(async move {
         let _in_flight_guard = in_flight_guard;
         let Err(late) = res_tx.send(write.await) else {
@@ -1154,7 +1356,7 @@ async fn write_tunnel_stage(
         match late {
             Ok(None) => return,
             Ok(Some(result)) => {
-                runtime_bg.update_get_warp(|gw| gw.set_late_result(run_id, result, unix_now()));
+                runtime_bg.update_get_warp(|gw| gw.set_late_result(run_id, &hit, result, unix_now()));
             }
             Err(err) => {
                 let msg = scrubber.redact(&err.to_string());

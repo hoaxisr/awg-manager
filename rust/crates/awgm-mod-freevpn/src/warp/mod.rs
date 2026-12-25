@@ -14,6 +14,7 @@ use zeroize::Zeroize;
 
 use crate::error::FreeVpnError;
 use crate::fetch::{FetchError, FetchRoute};
+use crate::signature::GENERATED_PROFILES;
 
 pub use crate::warp_import::parse_account_import;
 pub use conf::{
@@ -26,7 +27,8 @@ pub use conf::{
 };
 pub(crate) use conf::normalize_code;
 pub use ops::{
-    ApplyRequest, ApplyResult, ExecutedWarpCreate, PreparedWarpSwap, SwapOptions, WarpCreatePlan,
+    ApplyRequest, ApplyResult, BeforeWrite, ExecutedWarpCreate, PreparedWarpSwap, SwapOptions,
+    WarpCreatePlan,
     apply_config_patch, check_address_available, check_owned_warp_target_exact, delete_account,
     import_account, list_targets, may_interrupt_owners, pick_non_colliding_ipv4,
     prepare_create_reuse_account, set_address,
@@ -404,50 +406,47 @@ pub struct TunnelAccount {
     pub account: WarpAccount,
 }
 
-/// Параметры маскировки AmneziaWG для WARP.
-/// До переноса `internal/signature` из 2.x допустимы только профили `"none"` и `"custom"`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AwgParams {
-    #[serde(default = "default_signature_profile")]
-    pub signature_profile: String,
-    #[serde(default)]
-    pub jc: u16,
-    #[serde(default)]
-    pub jmin: u16,
-    #[serde(default)]
-    pub jmax: u16,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub i1: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub i2: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub i3: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub i4: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub i5: String,
-    #[serde(default)]
-    pub timing_jitter: bool,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub content_padding: String,
-    #[serde(default)]
-    pub random_trailers: bool,
-    #[serde(default)]
-    pub disable_cookies: bool,
-}
+/// Мусор перед рукопожатием WARP: `(Jc, Jmin, Jmax)`.
+///
+/// Провайдер с DPI судит по первым пакетам потока и пропускает рукопожатие, если до него ушло не
+/// меньше 7 пакетов (Jc и I1–I5 вместе). Замер 25.12.2026, 40 серверов, без сигнатуры: Jc 4 — ни
+/// одного ответа, 6 — 1–2, 7 — 32–35, 10 — 32–36; 10 — с запасом.
+pub const WARP_JUNK: (u16, u16, u16) = (10, 40, 70);
 
-fn default_signature_profile() -> String {
-    "none".to_owned()
+/// Параметры маскировки AmneziaWG для WARP.
+/// Профиль — генератор из [`crate::signature`] (пустой `i1` означает «собрать при использовании»),
+/// `"custom"` со своими `i1..i5` или `"none"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct AwgParams {
+    pub signature_profile: String,
+    pub jc: u16,
+    pub jmin: u16,
+    pub jmax: u16,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub i1: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub i2: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub i3: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub i4: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub i5: String,
+    pub timing_jitter: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub content_padding: String,
+    pub random_trailers: bool,
+    pub disable_cookies: bool,
 }
 
 impl Default for AwgParams {
     fn default() -> Self {
         Self {
-            signature_profile: "none".to_owned(),
-            jc: 4,
-            jmin: 40,
-            jmax: 70,
+            signature_profile: GENERATED_PROFILES[0].to_owned(),
+            jc: WARP_JUNK.0,
+            jmin: WARP_JUNK.1,
+            jmax: WARP_JUNK.2,
             i1: String::new(),
             i2: String::new(),
             i3: String::new(),
@@ -575,11 +574,9 @@ pub struct TunnelRef {
     pub name: String,
     pub iface: String,
     pub endpoint: String,
-    /// Место сервера: код площадки и код страны; у чужих туннелей пусто.
+    /// Код площадки сервера; у чужих туннелей пусто.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub colo: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub loc: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub address_v4: String,
     #[serde(skip_serializing)]
@@ -624,6 +621,8 @@ pub struct ObfuscationSource {
     pub mode: TargetMode,
     pub running: bool,
     pub is_warp: bool,
+    /// Маскировку собрал модуль, и с тех пор её не меняли: своего у пользователя в ней нет.
+    pub generated: bool,
     pub awg: AwgParams,
 }
 

@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
+use crate::signature::{ensure_signature, is_generated_profile};
 use crate::warp_import::parse_account_import;
 
 use super::conf::{
@@ -36,7 +37,6 @@ pub struct ApplyRequest {
     pub action: String,
     pub endpoint: String,
     pub colo: String,
-    pub loc: String,
     pub mode: TargetMode,
     pub target_id: String,
     pub name: String,
@@ -57,6 +57,26 @@ pub struct ApplyResult {
     pub account_reused: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<LicenseWarning>,
+    /// Для «Получить WARP»: отличить связь через новый сервер от прежней.
+    #[serde(skip)]
+    pub before: BeforeWrite,
+}
+
+/// Что ядро говорило о туннеле до записи.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BeforeWrite {
+    pub enabled: bool,
+    pub handshake: Option<u64>,
+    pub reason: Option<String>,
+}
+
+impl BeforeWrite {
+    /// Туннеля ещё не было; создаётся он включённым.
+    const NEW: BeforeWrite = BeforeWrite {
+        enabled: true,
+        handshake: None,
+        reason: None,
+    };
 }
 
 /// Все туннели ядра, работающие на ключе `pub_key`: по `publicKey` из `GET /tunnels` — чьи бы они
@@ -126,7 +146,7 @@ pub fn may_interrupt_owners(owners: &[TunnelRef]) -> bool {
 }
 
 /// Выбирает свободный локальный IPv4 из `172.16.0.2..=254` / `172.16.1.2..=254` для отдельного
-/// аккаунта сканера или нового туннеля без коллизии с существующими туннелями.
+/// аккаунта сканера или нового туннеля без коллизии с туннелями ядра и интерфейсами роутера.
 pub fn pick_non_colliding_ipv4(preferred: &str, used_ipv4: &[String], avoid: &[&str]) -> String {
     let mut occupied = BTreeSet::new();
     for ip in used_ipv4 {
@@ -155,7 +175,7 @@ pub fn pick_non_colliding_ipv4(preferred: &str, used_ipv4: &[String], avoid: &[&
     "172.16.0.3".to_owned()
 }
 
-/// Проверяет, что IPv4-адрес не занят ни одним туннелем ядра (B14).
+/// Проверяет, что IPv4-адрес не занят ни туннелем ядра, ни интерфейсом роутера (B14).
 pub fn check_address_available(candidate: &str, used_ipv4: &[String]) -> Result<(), FreeVpnError> {
     let Some(cand_host) = bare_ip_host(candidate) else {
         return Ok(());
@@ -166,7 +186,7 @@ pub fn check_address_available(candidate: &str, used_ipv4: &[String]) -> Result<
         .any(|h| h == cand_host)
     {
         return Err(FreeVpnError::AddressInUse(format!(
-            "IPv4-адрес {cand_host} уже занят другим туннелем"
+            "IPv4-адрес {cand_host} уже занят туннелем или интерфейсом роутера"
         )));
     }
     Ok(())
@@ -329,16 +349,19 @@ pub(crate) fn validate_account_for_conf(acct: &WarpAccount) -> Result<WarpAccoun
     Ok(clean)
 }
 
+/// Маскировка, с которой туннель создаётся: проверенная и с готовой сигнатурой.
 pub(crate) fn resolve_awg_for_conf(
     base: &AwgParams,
     override_awg: Option<&AwgParams>,
     protocol: Protocol,
 ) -> Result<AwgParams, FreeVpnError> {
     if protocol == Protocol::Wg {
-        return Ok(AwgParams::default());
+        return Ok(AwgParams {
+            signature_profile: "none".to_owned(),
+            ..AwgParams::default()
+        });
     }
-    let chosen = override_awg.cloned().unwrap_or_else(|| base.clone());
-    validate_awg_params(chosen)
+    ensure_signature(validate_awg_params(override_awg.unwrap_or(base).clone())?)
 }
 
 /// Импорт аккаунта WARP в `ModuleData` с проверкой занятости ключа; прежняя регистрация уходит в
@@ -486,6 +509,15 @@ pub fn apply_config_patch(
     }
     if let Some(awg_patch) = patch.awg {
         let mut awg = cfg.awg;
+        // Сигнатура прежнего профиля новому не подходит: пустая соберётся при использовании.
+        if let Some(profile) = &awg_patch.signature_profile
+            && is_generated_profile(&profile.trim().to_ascii_lowercase())
+            && *profile != awg.signature_profile
+        {
+            for i in [&mut awg.i1, &mut awg.i2, &mut awg.i3, &mut awg.i4, &mut awg.i5] {
+                i.clear();
+            }
+        }
         if let Some(v) = awg_patch.signature_profile {
             awg.signature_profile = v;
         }
@@ -591,6 +623,7 @@ impl WarpCreatePlan {
             endpoint: self.endpoint,
             account_reused: self.account_reused,
             warnings: self.warnings,
+            before: BeforeWrite::NEW,
         };
         ExecutedWarpCreate {
             mode: self.mode,
@@ -644,20 +677,49 @@ pub(crate) fn resolve_create_address_v4(
     Ok(candidate)
 }
 
-/// Вычисляет имя создаваемого туннеля с учётом `autoRename` и `colo`.
-pub(crate) fn resolve_create_name(raw_name: &str, colo: &str, auto_rename: bool) -> String {
-    let mut name = if raw_name.trim().is_empty() {
-        "WARP".to_owned()
-    } else {
-        raw_name.trim().to_owned()
-    };
-    if auto_rename
-        && !colo.trim().is_empty()
-        && let Some(derived) = derive_warp_tunnel_name(&name, colo)
-    {
-        name = derived;
+/// Имя без номера в конце: «WARP HEL 2» → «WARP HEL».
+fn without_number(name: &str) -> &str {
+    name.rsplit_once(' ')
+        .filter(|(_, num)| num.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(name, |(base, _)| base)
+}
+
+/// Имя, которое даёт сам модуль, свободное среди туннелей: занято — первый свободный номер
+/// («WARP HEL», «WARP HEL 2», «WARP HEL 3»).
+fn free_tunnel_name(name: String, tunnels: &[TunnelRef]) -> String {
+    let taken = |n: &str| tunnels.iter().any(|t| t.name.trim() == n);
+    if !taken(&name) {
+        return name;
     }
-    name
+    let base = without_number(&name);
+    let mut next = base.to_owned();
+    let mut num = 1u32;
+    while taken(&next) {
+        num += 1;
+        next = format!("{base} {num}");
+    }
+    next
+}
+
+/// Вычисляет имя создаваемого туннеля с учётом `autoRename` и `colo`. Введённое пользователем не
+/// меняется, даже если занято, — кроме имени стандартного вида («WARP», «WARP 4») при `autoRename`:
+/// в него вставляется код площадки.
+pub(crate) fn resolve_create_name(
+    raw_name: &str,
+    colo: &str,
+    auto_rename: bool,
+    tunnels: &[TunnelRef],
+) -> String {
+    let given = raw_name.trim();
+    let name = if given.is_empty() { "WARP" } else { given };
+    let derived = auto_rename
+        .then(|| derive_warp_tunnel_name(name, colo))
+        .flatten();
+    match derived {
+        Some(derived) => free_tunnel_name(derived, tunnels),
+        None if given.is_empty() => free_tunnel_name(name.to_owned(), tunnels),
+        None => name.to_owned(),
+    }
 }
 
 /// Подготавливает офлайн-создание туннеля с повторным использованием ключа основного слота (B17).
@@ -692,7 +754,7 @@ pub fn prepare_create_reuse_account(
     )?;
     let clean = validate_account_for_conf(&primary)?;
     let address_v4 = resolve_create_address_v4(&req.address_v4, &clean.address_v4, used_ipv4)?;
-    let name = resolve_create_name(&req.name, &req.colo, data.config.auto_rename);
+    let name = resolve_create_name(&req.name, &req.colo, data.config.auto_rename, tunnels);
     Ok(WarpCreatePlan {
         mode: req.mode,
         name,
@@ -722,6 +784,7 @@ impl PreparedWarpSwap {
     pub fn prepare(
         data: &ModuleData,
         tun: &TunnelRef,
+        tunnels: &[TunnelRef],
         req: &ApplyRequest,
     ) -> Result<Self, FreeVpnError> {
         valid_endpoint(&req.endpoint)?;
@@ -754,14 +817,17 @@ impl PreparedWarpSwap {
                 override_awg,
                 Protocol::Awg,
             )?),
-            (None, Some(custom)) => Some(validate_awg_params(custom.clone())?),
+            (None, Some(custom)) => Some(resolve_awg_for_conf(custom, None, Protocol::Awg)?),
             (None, None) => None,
         };
 
         check_owned_warp_target_exact(tun, req.mode, target_id, &data.owned)?;
 
         let new_name = if data.config.auto_rename && !req.colo.trim().is_empty() {
+            // Номер прежнего имени относился к прежней площадке. Площадка та же — имени здесь нет
+            // (`None`), поэтому сам туннель новое имя не занимает.
             derive_warp_tunnel_name(&tun.name, &req.colo)
+                .map(|n| free_tunnel_name(without_number(&n).to_owned(), tunnels))
         } else {
             None
         };
@@ -775,13 +841,14 @@ impl PreparedWarpSwap {
         })
     }
 
-    pub fn finish(&self, final_name: String) -> ApplyResult {
+    pub fn finish(&self, final_name: String, before: BeforeWrite) -> ApplyResult {
         ApplyResult {
             tunnel_id: self.target_id.clone(),
             name: final_name,
             endpoint: self.target_endpoint.clone(),
             account_reused: false,
             warnings: Vec::new(),
+            before,
         }
     }
 }

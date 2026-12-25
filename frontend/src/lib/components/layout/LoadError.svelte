@@ -64,7 +64,7 @@
 	.load-error-details {
 		max-width: 100%;
 		font-size: 12px;
-		color: var(--color-text-muted);
+		color: var(--color-text-secondary);
 	}
 
 	.load-error-details summary {
