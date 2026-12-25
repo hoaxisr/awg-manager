@@ -497,7 +497,7 @@ func DefaultConfig() Config {
 		Profiles:    []Profile{},
 		AWG: AWGParams{
 			SignatureProfile: "quic_initial",
-			Jc:               4,
+			Jc:               10, // ≥ 7 пакетов до рукопожатия, см. junkCountMin
 			Jmin:             40,
 			Jmax:             70,
 		},

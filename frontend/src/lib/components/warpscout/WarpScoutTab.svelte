@@ -23,6 +23,7 @@
 	import WarpAutopilotCard from './WarpAutopilotCard.svelte';
 	import ProtonCard from './ProtonCard.svelte';
 	import {
+		LIMITS,
 		isValidContentPadding,
 		isValidDomainListInput,
 		routeDisplayLabel,
@@ -52,7 +53,7 @@
 		profileMode: 'single',
 		autoRename: true,
 		profiles: [],
-		awg: { signatureProfile: 'quic_initial', jc: 4, jmin: 40, jmax: 70 },
+		awg: { signatureProfile: 'quic_initial', jc: LIMITS.jc.def, jmin: LIMITS.jmin.def, jmax: LIMITS.jmax.def },
 	});
 	let saving = $state(false);
 

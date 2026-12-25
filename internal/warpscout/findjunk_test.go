@@ -1182,3 +1182,61 @@ func TestStartFindJunk_DomainRotationAndAWG31Overrides(t *testing.T) {
 		t.Fatalf("unexpected applied AWG31 + domain state: %+v", applied)
 	}
 }
+
+// checkJunkCounts — перебор обязан слать jc 8..12 (фильтр провайдера пропускает
+// рукопожатие после семи пакетов) и не повторять число, пока не испробованы все.
+func checkJunkCounts(t *testing.T, calls []ScanParams) {
+	t.Helper()
+	seen := map[int]bool{}
+	for i, p := range calls {
+		if p.AWG.Jc < 8 || p.AWG.Jc > 12 {
+			t.Fatalf("прогон %d: jc %d вне 8..12", i, p.AWG.Jc)
+		}
+		if i%5 == 0 {
+			clear(seen)
+		}
+		if seen[p.AWG.Jc] {
+			t.Fatalf("прогон %d: jc %d повторился раньше, чем испробованы все пять", i, p.AWG.Jc)
+		}
+		seen[p.AWG.Jc] = true
+	}
+}
+
+func TestFindJunk_JunkCountsCoverRangeWithoutRepeats(t *testing.T) {
+	runner := &junkTestRunner{}
+	svc := newFindJunkTestService(t, runner)
+	if err := svc.StartFindJunk(FindJunkRequest{I1Profile: "none", MaxAttempts: 12, PerSubnet: 1}); err != nil {
+		t.Fatalf("StartFindJunk: %v", err)
+	}
+	if st := waitFindJunkDone(t, svc); st.Error != "" {
+		t.Fatalf("findJunk: %s", st.Error)
+	}
+	if len(runner.calls) != 12 {
+		t.Fatalf("прогонов %d, want 12", len(runner.calls))
+	}
+	checkJunkCounts(t, runner.calls)
+}
+
+// Свежая установка шлёт движку jc 10, jmin 40, jmax 70; сохранённая маскировка
+// с прежним jc остаётся как есть.
+func TestDefaultJunk_NewInstallOnly(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir, plainCipher{})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if a := store.Config().AWG; a.Jc != 10 || a.Jmin != 40 || a.Jmax != 70 {
+		t.Fatalf("умолчание %d/%d/%d, want 10/40/70", a.Jc, a.Jmin, a.Jmax)
+	}
+	saved := AWGParams{SignatureProfile: "none", Jc: 4, Jmin: 40, Jmax: 70}
+	if err := store.SetAWG(saved); err != nil {
+		t.Fatalf("SetAWG: %v", err)
+	}
+	reloaded, err := NewStore(dir, plainCipher{})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if got := reloaded.Config().AWG; got.Jc != 4 {
+		t.Fatalf("сохранённый jc стал %d, want 4", got.Jc)
+	}
+}

@@ -24,9 +24,11 @@ const (
 	findJunkDefaultPerSubnet = 2
 	findJunkMaxPerSubnet     = 5
 
-	// Диапазоны случайной генерации Jc/Jmin/Jmax (совместимы с WARP и vernette/warpscout).
-	junkCountMin = 4
-	junkCountMax = 6
+	// Диапазоны случайной генерации Jc/Jmin/Jmax. Jc — не меньше восьми: фильтр
+	// провайдера пропускает рукопожатие, только если перед ним ушло семь и более
+	// пакетов (jc + число I1..I5), а I может не быть вовсе.
+	junkCountMin = 8
+	junkCountMax = 12
 	junkSizeMin  = 10
 	junkSizeMax  = 50
 	junkSpanMin  = 20
@@ -173,13 +175,23 @@ func randBetween(r *mrand.Rand, lo, hi int) int {
 	return lo + r.Intn(hi-lo+1)
 }
 
+// junkCounts — все jc диапазона в случайном порядке. Перебор берёт их по кругу:
+// ни одно число не повторяется, пока не испробованы остальные.
+func junkCounts(r *mrand.Rand) []int {
+	out := r.Perm(junkCountMax - junkCountMin + 1)
+	for i := range out {
+		out[i] += junkCountMin
+	}
+	return out
+}
+
 func generateJunkCandidate(
 	r *mrand.Rand,
+	jc int,
 	i1Profile string,
 	domOpts signature.GenerateOptions,
 	hostPreset, domainsList string,
 ) (AWGParams, string, string, error) {
-	jc := randBetween(r, junkCountMin, junkCountMax)
 	jmin := randBetween(r, junkSizeMin, junkSizeMax)
 	jmax := jmin + randBetween(r, junkSpanMin, junkSpanMax)
 
@@ -376,6 +388,7 @@ func (s *Service) StartFindJunk(req FindJunkRequest) error {
 			}
 
 			r := newFindJunkRand()
+			jcs := junkCounts(r)
 			var presetPool []string
 			if len(customDomains) == 0 && (hostPreset == signature.HostPresetRU || hostPreset == signature.HostPresetCDN) {
 				if p, ok := signature.PresetDomains(hostPreset); ok {
@@ -407,7 +420,7 @@ func (s *Service) StartFindJunk(req FindJunkRequest) error {
 				if ctx.Err() != nil {
 					break
 				}
-				awg, usedProf, usedDomain, genErr := generateJunkCandidate(r, req.I1Profile, domainOptsForAttempt(attemptNum-1), hostPreset, normalizedDomains)
+				awg, usedProf, usedDomain, genErr := generateJunkCandidate(r, jcs[(attemptNum-1)%len(jcs)], req.I1Profile, domainOptsForAttempt(attemptNum-1), hostPreset, normalizedDomains)
 				if genErr != nil {
 					runErr = genErr
 					break

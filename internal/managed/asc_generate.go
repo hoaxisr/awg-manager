@@ -9,6 +9,14 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 )
 
+// Jc нового сервера. Клиенты получают его вместе с одной I1, а фильтр
+// провайдера пропускает рукопожатие, только если перед ним ушло семь и более
+// пакетов.
+const (
+	junkCountMin = 8
+	junkCountMax = 10
+)
+
 func rndInt(r *rand.Rand, a, b int) int {
 	if b <= a {
 		return a
@@ -58,7 +66,7 @@ func generateASCParamsRaw(extended bool, hRanges bool, src rand.Source) (json.Ra
 
 	if !extended {
 		base := ndms.ASCParams{
-			Jc:   rndInt(r, 3, 8),
+			Jc:   rndInt(r, junkCountMin, junkCountMax),
 			Jmin: jmin,
 			Jmax: jmax,
 			S1:   s1,
@@ -73,7 +81,7 @@ func generateASCParamsRaw(extended bool, hRanges bool, src rand.Source) (json.Ra
 
 	ext := ndms.ASCParamsExtended{
 		ASCParams: ndms.ASCParams{
-			Jc:   rndInt(r, 3, 8),
+			Jc:   rndInt(r, junkCountMin, junkCountMax),
 			Jmin: jmin,
 			Jmax: jmax,
 			S1:   s1,
@@ -101,7 +109,7 @@ func generateASC31ParamsRaw(src rand.Source, hpKey []byte) (json.RawMessage, err
 	p := ndms.ASCParamsAWG3{
 		ASCParamsExtended: ndms.ASCParamsExtended{
 			ASCParams: ndms.ASCParams{
-				Jc:   rndInt(r, 3, 8),
+				Jc:   rndInt(r, junkCountMin, junkCountMax),
 				Jmin: jmin,
 				Jmax: rndInt(r, 256, 512),
 				S1:   rndInt(r, 15, 32),

@@ -54,7 +54,8 @@ export interface GeneratedASCParams {
  * I1-I5 are NOT included — I1–I5 генерирует бэкенд (POST /api/signature/generate).
  *
  * Constraints (per AmneziaWG spec + Keenetic NDMS validation):
- *   Jc:     3-10
+ *   Jc:     3-10; берём от 8: провайдерский фильтр пропускает рукопожатие,
+ *           только если перед ним ушло семь и более пакетов
  *   Jmin:   64+
  *   Jmax:   Jmin+1 to 1280, must be > Jmin
  *   S1:     15-64
@@ -80,7 +81,7 @@ export function generateASCParams(options: {
 	}
 
 	const params: GeneratedASCParams = {
-		jc: rnd(3, 8),
+		jc: rnd(8, 10),
 		jmin,
 		jmax,
 		s1,
