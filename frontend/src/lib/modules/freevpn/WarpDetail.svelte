@@ -140,7 +140,11 @@
 		<div class="kv-row">
 			<span class="kv-label">{m.m_freevpn_if_down()}</span>
 			<span class="kv-value linked">
-				{row.auto.enabled ? m.m_freevpn_if_down_switch() : m.m_freevpn_if_down_keep()}
+				{#if !row.auto.enabled}
+					{m.m_freevpn_if_down_keep()}
+				{:else}
+					{row.check.settings.enabled ? m.m_freevpn_if_down_switch() : m.m_freevpn_if_down_unchecked()}
+				{/if}
 				<button type="button" class="kv-link" onclick={ontune}>{m.common_edit()}</button>
 			</span>
 		</div>

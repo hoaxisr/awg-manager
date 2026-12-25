@@ -54,6 +54,41 @@ describe('AutoswapEditor', () => {
 		expect(field('Менять после').textContent).toContain('7 неудач подряд');
 	});
 
+	it('saving with the swap on turns the check on too', async () => {
+		const off = check({ state: 'off', last: undefined, settings: { enabled: false } });
+		const { onsave, onclose } = show({ check: off });
+		expect(document.body.textContent).toContain('Проверка этого подключения выключена.');
+		expect(document.body.textContent).toContain('Если сохранить, проверка включится.');
+		// Ничего не правили: закрыть можно без вопроса, а сохранить есть что.
+		await press(m.common_cancel());
+		expect(onclose).toHaveBeenCalledTimes(1);
+		await press(m.common_save());
+		expect(onsave.mock.calls).toEqual([[{ check: { enabled: true } }]]);
+		cleanup();
+
+		const both = show({ check: off, auto: auto({ enabled: false }) });
+		await fireEvent.click(toggle());
+		await press(m.common_save());
+		expect(both.onsave.mock.calls).toEqual([[{ enabled: true, check: { enabled: true } }]]);
+	});
+
+	it('with the swap off the check is left as it is', async () => {
+		const off = check({ state: 'off', last: undefined, settings: { enabled: false } });
+		const { onsave } = show({ check: off, auto: auto({ enabled: false }) });
+		expect(document.body.textContent).toContain('Проверка этого подключения выключена.');
+		expect(document.body.textContent).not.toContain('проверка включится');
+		await pick('Проверять', 'каждую минуту');
+		await press(m.common_save());
+		expect(onsave.mock.calls).toEqual([[{ check: { intervalSec: 60 } }]]);
+		cleanup();
+		const checked = show();
+		expect(document.body.textContent).not.toContain('выключена');
+		await fireEvent.click(toggle());
+		await press(m.common_save());
+		// Выключить автосмену — не выключить проверку.
+		expect(checked.onsave.mock.calls).toEqual([[{ enabled: false }]]);
+	});
+
 	it('the switch is of the swap, not of the check', () => {
 		show({ auto: auto({ enabled: false }) });
 		expect(toggle().checked).toBe(false);

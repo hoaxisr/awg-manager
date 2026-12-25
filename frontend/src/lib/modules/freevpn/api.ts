@@ -137,6 +137,8 @@ export interface SwapRecord {
 	newEndpoint: string;
 	oldColo?: string;
 	colo?: string;
+	/** Пропускаемый город, куда переехал прежний сервер; только при `skipped_place`. */
+	movedTo?: string;
 	/** Из поиска; нет — сервер поставлен без него. */
 	pingMs?: number;
 	/** Только у автоматической: нет — итога ещё нет. */
@@ -284,7 +286,7 @@ export function setTunnelEnabled(id: string, on: boolean): Promise<void> {
 	return coreFetch(corePath(`/api/tunnels/${encodeURIComponent(id)}/${on ? 'start' : 'stop'}`), { method: 'POST' });
 }
 
-export type CheckPatch = Partial<Pick<CheckSettings, 'intervalSec' | 'failThreshold'>>;
+export type CheckPatch = Partial<Pick<CheckSettings, 'enabled' | 'intervalSec' | 'failThreshold'>>;
 
 /** Правит только названные поля проверки. */
 export async function saveCheck(id: string, patch: CheckPatch): Promise<void> {

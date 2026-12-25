@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import { m } from '$lib/i18n';
-import { NOW, auto, down, entry, row } from './rows.test-helper';
+import { NOW, auto, check, down, entry, row } from './rows.test-helper';
 import { contactText } from './view';
 
 const { copyToClipboard } = vi.hoisted(() => ({ copyToClipboard: vi.fn(async () => true) }));
@@ -75,6 +75,15 @@ describe('WarpDetail', () => {
 		expect(onautooff).toHaveBeenCalledTimes(1);
 		await rerender({ stopping: true });
 		expect(link.disabled).toBe(true);
+	});
+
+	it('promises no swap while the check is off', () => {
+		const off = check({ state: 'off', last: undefined, settings: { enabled: false } });
+		show({ row: row({ check: off }) });
+		expect(value('Если связь пропала')).toBe('Не сменится: проверка выключена Изменить');
+		cleanup();
+		show({ row: row({ check: off, auto: auto({ enabled: false }) }) });
+		expect(value('Если связь пропала')).toBe('Не менять сервер Изменить');
 	});
 
 	it('opens the settings and the history of swaps', async () => {

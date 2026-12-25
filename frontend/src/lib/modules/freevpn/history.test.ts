@@ -51,6 +51,14 @@ describe('history', () => {
 		});
 	});
 
+	it('names the city the server moved to when it is known', () => {
+		const why = (over: Partial<SwapRecord>) => rows(swap({ cause: 'skipped_place', ...over }))[0].why;
+		expect(why({ movedTo: 'DME' })).toBe('Переехал: Москва');
+		expect(why({ movedTo: 'ZZZ' })).toBe('Переехал: ZZZ');
+		expect(why({})).toBe('Переехал в пропускаемый город');
+		expect(why({ movedTo: 'DME', cause: 'no_link' })).toBe('Не отвечал');
+	});
+
 	it('a swap without a verdict is being checked, a closed one never will be', () => {
 		const text = (over: Partial<SwapRecord>) => rows(swap(over))[0].outcome.text;
 		expect(text({ verdict: 'not_working' })).toBe('Не заработал');

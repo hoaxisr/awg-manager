@@ -6,6 +6,7 @@
 	import type { AutoswapRow, CheckPatch, TunnelCheck } from './api';
 	import { every } from './outage';
 	import { cityName } from './places';
+	import WarpNotice from './WarpNotice.svelte';
 
 	interface Props {
 		auto: AutoswapRow;
@@ -23,7 +24,7 @@
 	const THRESHOLDS = [2, 3, 4, 5];
 
 	// Правится копия, снятая при открытии: события во время правки ввод не затирают.
-	const initial = untrack(() => ({ ...check.settings, enabled: auto.enabled }));
+	const initial = untrack(() => ({ ...check.settings, enabled: auto.enabled, checked: check.settings.enabled }));
 	let enabled = $state(initial.enabled);
 	let interval = $state(String(initial.intervalSec));
 	let threshold = $state(String(initial.failThreshold));
@@ -33,22 +34,29 @@
 	const options = (values: number[], own: number, label: (n: number) => string) =>
 		[...new Set([...values, own])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: label(n) }));
 
+	const edited = $derived(
+		enabled !== initial.enabled || Number(interval) !== initial.intervalSec || Number(threshold) !== initial.failThreshold,
+	);
 	const patch = $derived<CheckPatch>({
+		// Без проверки обрыв некому заметить: менять сервер — значит и проверять его.
+		...(enabled && !initial.checked && { enabled: true }),
 		...(Number(interval) !== initial.intervalSec && { intervalSec: Number(interval) }),
 		...(Number(threshold) !== initial.failThreshold && { failThreshold: Number(threshold) }),
 	});
-	const checkDirty = $derived(Object.keys(patch).length > 0);
-	const dirty = $derived(enabled !== initial.enabled || checkDirty);
+	const change = $derived({
+		...(enabled !== initial.enabled && { enabled }),
+		...(Object.keys(patch).length > 0 && { check: patch }),
+	});
 	const skipped = $derived(check.settings.excludeColos.map((c) => cityName(c, locale) || c).join(', '));
 
 	function save(): void {
-		if (!dirty) onclose();
-		else onsave({ ...(enabled !== initial.enabled && { enabled }), ...(checkDirty && { check: patch }) });
+		if (Object.keys(change).length === 0) onclose();
+		else onsave(change);
 	}
 
 	function requestClose(): void {
 		if (saving || asking) return;
-		if (dirty) asking = true;
+		if (edited) asking = true;
 		else onclose();
 	}
 </script>
@@ -57,6 +65,9 @@
 	<div class="editor">
 		<p>{m.m_freevpn_if_down_desc()}</p>
 		<FormToggle size="sm" label={m.m_freevpn_if_down_toggle()} bind:checked={enabled} disabled={saving} />
+		{#if !initial.checked}
+			<WarpNotice tone="warn" text={enabled ? m.m_freevpn_if_down_check_on() : ''}>{m.m_freevpn_if_down_check_off()}</WarpNotice>
+		{/if}
 		<div>
 			<h3 class="editor-group-title">{m.m_freevpn_if_down_when()}</h3>
 			<ul>

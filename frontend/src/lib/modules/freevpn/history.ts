@@ -56,6 +56,12 @@ const WHY: Record<CheckCause, () => string> = {
 };
 const whyText = (cause?: CheckCause) => (cause ? WHY[cause] : m.m_freevpn_swap_auto)();
 
+function swapWhy({ auto, cause, movedTo }: SwapRecord, locale: string): string {
+	if (!auto) return m.m_freevpn_swap_manual();
+	if (cause === 'skipped_place' && movedTo) return m.m_freevpn_swap_moved_to({ city: cityName(movedTo, locale) || movedTo });
+	return whyText(cause);
+}
+
 function outcome({ auto, verdict, closed, pingMs }: SwapRecord): HistoryRow['outcome'] {
 	const ms = pingMs ? m.m_freevpn_ms({ ms: pingMs }) : '';
 	// Ручную смену проверка не оценивает.
@@ -78,7 +84,7 @@ export function historyRows(auto: AutoswapRow, now: { colo: string; endpoint: st
 		when: whenText(s.at),
 		from: serverPlace(s.oldColo ?? '', s.oldEndpoint, locale),
 		to: serverPlace(s.colo ?? '', s.newEndpoint, locale),
-		why: s.auto ? whyText(s.cause) : m.m_freevpn_swap_manual(),
+		why: swapWhy(s, locale),
 		outcome: outcome(s),
 	}));
 	if (!empty) return rows;
