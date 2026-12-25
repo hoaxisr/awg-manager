@@ -48,32 +48,40 @@ describe('shoes view: mode', () => {
 });
 
 describe('shoes view: tunnels', () => {
-	const s = shoesState({ unavailableTunnels: ['t-nolink', 't-gone'] });
+	const s = shoesState({ unavailableTunnels: ['t-nolink', 't-gone', 't-new', 't-off'] });
 	const tunnels = [
 		tunnel('t-up', 'Up'),
 		tunnel('t-ext', 'Ext', 'external'),
 		tunnel('t-nolink', 'NoLink'),
 		tunnel('t-down', 'Down', 'stopped'),
+		tunnel('t-off', 'Off', 'stopped'),
 		tunnel('t-err', 'Err', 'error'),
+		tunnel('t-wait', 'Wait', 'starting'),
+		tunnel('t-new', 'New', 'starting'),
 	];
 
-	// Мутация: смотреть только unavailableTunnels → красный на t-down и t-err.
-	it('tunnelUse is stopped for a tunnel without a link and for a linked one that does not run; deleted without a core record', () => {
+	// Мутации: смотреть только unavailableTunnels → красный на t-down и t-err; он прежде состояния → красный на t-new.
+	it('tunnelUse is the state the core gives, link or not; deleted without a core record', () => {
 		const use = (id: string) => tunnelUse(id, s, tunnels);
-		expect(['t-up', 't-ext', 't-nolink', 't-down', 't-err', 't-gone', 't-other'].map(use)).toEqual([
-			'ok',
-			'ok',
-			'stopped',
-			'stopped',
-			'stopped',
-			'deleted',
-			'deleted',
-		]);
+		const ids = ['t-up', 't-ext', 't-nolink', 't-down', 't-off', 't-err', 't-wait', 't-new', 't-gone', 't-other'];
+		expect(Object.fromEntries(ids.map((id) => [id, use(id)]))).toEqual({
+			't-up': 'ok',
+			't-ext': 'ok',
+			// Уже поднялся, движок ещё не подхватил.
+			't-nolink': 'starting',
+			't-down': 'stopped',
+			't-off': 'stopped',
+			't-err': 'failed',
+			't-wait': 'starting',
+			't-new': 'starting',
+			't-gone': 'deleted',
+			't-other': 'deleted',
+		});
 	});
 
 	it('tunnelUse without the tunnels of the core says only what the state knows', () => {
 		expect([tunnelUse('t-nolink', s, null), tunnelUse('t-up', s, null), tunnelUse('t-up', null, null)]).toEqual([
-			'stopped',
+			'failed',
 			'unknown',
 			'unknown',
 		]);

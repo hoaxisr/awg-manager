@@ -44,6 +44,12 @@ describe('shoes group drawer', () => {
 		expect(ondone.mock.calls).toEqual([[{ ...own, title: 'Самые быстрые', members: ['t-3', 't-1'] }]]);
 	});
 
+	it('a tunnel is called stopped only when it is', () => {
+		const states: CoreTunnel['state'][] = ['running', 'starting', 'error', 'stopped'];
+		show(null, { tunnels: states.map((state) => ({ ...T(state, 'WARP'), state })) });
+		expect(order()).toEqual(['WARP', 'WARP (подключается)', 'WARP (не работает)', 'WARP (остановлен)']);
+	});
+
 	it('the arrow keeps the focus on its tunnel, at the edge — on the other arrow', async () => {
 		show();
 		await press('Рига: выше');

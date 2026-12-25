@@ -5,7 +5,7 @@ import { listUsers, noTarget, type Draft } from './model';
 
 export type Mode = 'off' | 'busy' | 'starting' | 'on' | 'failed' | 'noEngine';
 
-export type TunnelUse = 'ok' | 'stopped' | 'deleted' | 'unknown';
+export type TunnelUse = 'ok' | 'starting' | 'stopped' | 'failed' | 'deleted' | 'unknown';
 
 /** Что осталось за показанным: ещё сайты, списки, адреса; `more` — условия разного вида; `listContent` — показан только список. */
 export type RestKind = 'none' | 'sites' | 'lists' | 'nets' | 'more' | 'listContent';
@@ -43,13 +43,19 @@ export function mode(s: ShoesState): Mode {
 	return (s.running || s.starting) && (!s.lastError || s.lastError.code === 'shoes.exited') ? 'starting' : 'failed';
 }
 
-/** `external` — интерфейс поднят не ядром, но работает. */
+/**
+ * Почему туннель не работает, знает ядро: у модуля без связи (`unavailableTunnels`) и остановленный, и тот, что ещё
+ * подключается. `external` — интерфейс поднят не ядром, но работает.
+ */
 export function tunnelUse(id: string, s: ShoesState | null, tunnels: CoreTunnel[] | null): TunnelUse {
 	const known = tunnels?.find((t) => t.id === id);
 	if (tunnels && !known) return 'deleted';
-	if (s?.unavailableTunnels.includes(id)) return 'stopped';
-	if (!known) return 'unknown';
-	return known.state === 'running' || known.state === 'external' ? 'ok' : 'stopped';
+	const cut = s?.unavailableTunnels.includes(id);
+	if (!known) return cut ? 'failed' : 'unknown';
+	if (known.state === 'error') return 'failed';
+	if (known.state === 'stopped' || known.state === 'starting') return known.state;
+	// Уже поднялся, но движок его ещё не подхватил.
+	return cut ? 'starting' : 'ok';
 }
 
 /** Туннели для выбора: все известные ядру, а без его ответа — те, что уже есть в настройках. `own` — уже выбранные: остаются, даже если туннель удалён. */

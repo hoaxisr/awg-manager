@@ -6,7 +6,7 @@
 	import { errorText } from './errors';
 	import SectionTable from './SectionTable.svelte';
 	import { targetView, titleOf, tunnelName, tunnelUse, type TunnelView } from './view';
-	import { KINDS } from './words';
+	import { KINDS, USE_DOTS, USE_NOTES } from './words';
 
 	interface Props {
 		model: Model;
@@ -30,12 +30,8 @@
 		return t.kind === 'group' ? t : { now: null, live: false };
 	}
 
-	const NOTES = { stopped: m.m_shoes_tunnel_stopped, deleted: m.m_shoes_tunnel_deleted };
-
 	function note(id: string, delayMs: number | null): string {
-		const use = tunnelUse(id, s, tunnels);
-		if (use === 'stopped' || use === 'deleted') return NOTES[use]();
-		return delayMs === null ? '' : m.m_shoes_delay({ ms: delayMs });
+		return USE_NOTES[tunnelUse(id, s, tunnels)]?.() ?? (delayMs === null ? '' : m.m_shoes_delay({ ms: delayMs }));
 	}
 
 	/** Выбирать можно из того, что сейчас у движка: правки черновика он ещё не знает. */
@@ -63,9 +59,10 @@
 			<td>
 				<span class="phone">{m.m_shoes_col_now()}:</span>
 				{#if now}
+					{@const variant = USE_DOTS[now.use]}
 					<div class="now">
-						{#if live && now.use !== 'unknown'}
-							<StatusDot variant={now.use === 'ok' ? 'success' : 'error'} />
+						{#if live && variant}
+							<StatusDot {variant} />
 						{/if}
 						<span>{now.name}</span>
 						{#if live && g.kind === 'selector'}

@@ -1,16 +1,38 @@
 // Слова, общие для таблиц и окон экрана маршрутизации.
 import { m } from '$lib/i18n';
 import type { CoreTunnel, Group, Model, ShoesState } from './api';
-import type { DropdownOption } from '$lib/components/ui';
+import type { DropdownOption, StatusDotVariant } from '$lib/components/ui';
 import type { Parsed, Place, ProblemKind } from './model';
-import { titleOf, tunnelIds, tunnelName, tunnelUse } from './view';
+import { titleOf, tunnelIds, tunnelName, tunnelUse, type TunnelUse } from './view';
+
+const LABELS: Partial<Record<TunnelUse, (x: { name: string }) => string>> = {
+	starting: m.m_shoes_target_starting,
+	stopped: m.m_shoes_target_stopped,
+	failed: m.m_shoes_target_failed,
+	deleted: m.m_shoes_target_deleted,
+};
+
+/** О туннеле, через который сейчас не пройти; о работающем и неизвестном говорить нечего. */
+export const USE_NOTES: Partial<Record<TunnelUse, () => string>> = {
+	starting: m.m_shoes_tunnel_starting,
+	stopped: m.m_shoes_tunnel_stopped,
+	failed: m.m_shoes_tunnel_failed,
+	deleted: m.m_shoes_tunnel_deleted,
+};
+
+/** Точка у туннеля; о неизвестном её нет. */
+export const USE_DOTS: Partial<Record<TunnelUse, StatusDotVariant>> = {
+	ok: 'success',
+	starting: 'warning',
+	stopped: 'error',
+	failed: 'error',
+	deleted: 'error',
+};
 
 /** Туннель в выборе: имя, а у неработающего — и почему. */
 export function tunnelLabel(id: string, s: ShoesState | null, tunnels: CoreTunnel[] | null): string {
 	const name = tunnelName(id, tunnels);
-	const use = tunnelUse(id, s, tunnels);
-	if (use === 'stopped') return m.m_shoes_target_stopped({ name });
-	return use === 'deleted' ? m.m_shoes_target_deleted({ name }) : name;
+	return LABELS[tunnelUse(id, s, tunnels)]?.({ name }) ?? name;
 }
 
 export const KINDS: Record<Group['kind'], () => string> = {

@@ -53,6 +53,20 @@ describe('shoes lists', () => {
 		expect(onsets).toHaveBeenCalledTimes(1);
 	});
 
+	it('the tunnel of a list is told as it is', () => {
+		const through = (state: CoreTunnel['state']) => {
+			show(M, { tunnels: [{ ...TUNNELS[0], state }], state: { ...S, unavailableTunnels: ['t-1'] } });
+			const row = rows()[0];
+			cleanup();
+			return /через «Хельсинки», (.+?) Обновление/.exec(row)?.[1];
+		};
+		expect([through('starting'), through('error'), through('stopped')]).toEqual([
+			'туннель подключается',
+			'туннель не работает',
+			'туннель остановлен',
+		]);
+	});
+
 	it('a list that updates too often is marked only while copies are kept', () => {
 		show({ ...M, ruleCacheDir: 'shoes-rules' });
 		expect(rows().map((r) => r.includes('не чаще раза в 6 часов'))).toEqual([false, true, false, false]);

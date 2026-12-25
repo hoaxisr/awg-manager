@@ -82,6 +82,34 @@ describe('shoes rules table', () => {
 		expect(document.querySelectorAll('.variant-error')).toHaveLength(2);
 	});
 
+	it('a tunnel that is not stopped is not called so', async () => {
+		const tunnels: CoreTunnel[] = [
+			{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'starting' },
+			{ id: 't-2', name: 'Франкфурт', enabled: true, state: 'error' },
+		];
+		const m = { ...M, fallback: { tunnel: 't-1' } };
+		const s = shoesState({ unavailableTunnels: ['t-1', 't-2'] });
+		const props = {
+			rows: m.rules.map((r) => ruleRow(r, m, s, NODES, tunnels)),
+			fallback: targetView(m.fallback, m, s, NODES, tunnels),
+			state: s,
+			tunnels,
+		};
+		const { rerender } = show(m, props);
+		expect(bodyRows().map((r) => cells(r)[1])).toEqual([
+			'Куда: Самый быстрый сейчас «Хельсинки», туннель подключается',
+			'Куда: Франкфурт туннель не работает, сайты не откроются',
+			'Куда: t-gone туннель удалён',
+			'Хельсинки (подключается) туннель подключается',
+		]);
+		expect(document.querySelectorAll('.variant-warning')).toHaveLength(2);
+		expect(document.querySelectorAll('.variant-error')).toHaveLength(2);
+		await fireEvent.click(screen.getByRole('button', { name: 'Всё остальное: Хельсинки (подключается)' }));
+		expect(screen.getByRole('option', { name: 'Франкфурт (не работает)' })).toBeInTheDocument();
+		await rerender({ live: false });
+		expect(cells(bodyRows()[1])[1]).toBe('Куда: Франкфурт туннель не работает');
+	});
+
 	it('with routing off nothing is said of the present', () => {
 		show(M, propsOf(M, false));
 		expect(cells(bodyRows()[1])[1]).toBe('Куда: Франкфурт туннель остановлен');

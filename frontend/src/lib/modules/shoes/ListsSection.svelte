@@ -7,7 +7,7 @@
 	import Notice from './Notice.svelte';
 	import SectionTable from './SectionTable.svelte';
 	import { listStatus, titleOf, tunnelName, tunnelUse } from './view';
-	import { intervalText } from './words';
+	import { intervalText, USE_NOTES } from './words';
 
 	interface Props {
 		draft: Draft;
@@ -30,9 +30,8 @@
 	function through(set: RuleSet): string {
 		if (set.via === null) return m.m_shoes_list_direct();
 		const text = m.m_shoes_list_through({ name: tunnelName(set.via, tunnels) });
-		const use = tunnelUse(set.via, s, tunnels);
-		if (use === 'stopped') return `${text}, ${m.m_shoes_tunnel_stopped()}`;
-		return use === 'deleted' ? `${text}, ${m.m_shoes_tunnel_deleted()}` : text;
+		const note = USE_NOTES[tunnelUse(set.via, s, tunnels)]?.();
+		return note ? `${text}, ${note}` : text;
 	}
 
 	function loaded(tag: string): string {

@@ -10,6 +10,7 @@
 	import SectionTable from './SectionTable.svelte';
 	import TargetSelect from './TargetSelect.svelte';
 	import type { RuleRow, TargetView, TunnelView } from './view';
+	import { USE_DOTS, USE_NOTES } from './words';
 
 	interface Props {
 		draft: Draft;
@@ -116,11 +117,12 @@
 		if (!now) return '';
 		if (t.kind === 'group') {
 			const name = m.m_shoes_target_now({ name: now.name });
-			const note = now.use === 'stopped' ? m.m_shoes_tunnel_stopped() : now.use === 'deleted' ? m.m_shoes_tunnel_deleted() : ms(now);
+			const note = USE_NOTES[now.use]?.() ?? ms(now);
 			return note ? `${name}, ${note}` : name;
 		}
-		if (now.use === 'stopped') return live ? m.m_shoes_tunnel_stopped_sites() : m.m_shoes_tunnel_stopped();
-		return now.use === 'deleted' ? m.m_shoes_tunnel_deleted() : live ? ms(now) : '';
+		if (live && now.use === 'stopped') return m.m_shoes_tunnel_stopped_sites();
+		if (live && now.use === 'failed') return m.m_shoes_tunnel_failed_sites();
+		return USE_NOTES[now.use]?.() ?? (live ? ms(now) : '');
 	}
 
 	function emptyText(): string {
@@ -135,9 +137,9 @@
 {/snippet}
 
 {#snippet dot(t: TargetView)}
-	{@const now = current(t)}
-	{#if live && now && now.use !== 'unknown'}
-		<span class="dot"><StatusDot variant={now.use === 'ok' ? 'success' : 'error'} /></span>
+	{@const variant = USE_DOTS[current(t)?.use ?? 'unknown']}
+	{#if live && variant}
+		<span class="dot"><StatusDot {variant} /></span>
 	{/if}
 {/snippet}
 

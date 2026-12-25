@@ -81,6 +81,19 @@ describe('shoes groups', () => {
 		expect(onchoose.mock.calls).toEqual([['g', 't-2']]);
 	});
 
+	it('a tunnel on its way up and one that does not work are told apart from a stopped one', async () => {
+		const tunnels: CoreTunnel[] = [
+			{ ...TUNNELS[0], state: 'starting' },
+			{ ...TUNNELS[1], state: 'error' },
+		];
+		show({ tunnels, state: shoesState({ unavailableTunnels: ['t-1', 't-2'] }) });
+		expect(row()).toHaveTextContent('туннель подключается');
+		expect(row().querySelector('.variant-warning')).not.toBeNull();
+		await fireEvent.click(change()!);
+		expect(screen.getByRole('option', { name: /Франкфурт/ })).toHaveTextContent('туннель не работает');
+		expect(document.body).not.toHaveTextContent('остановлен');
+	});
+
 	it('no «Сменить» for a group that chooses itself', () => {
 		for (const kind of ['urlTest', 'fallback'] as const) {
 			show({ model: model({ groups: [G(kind)] }), nodes: nodes(kind, 't-1') });
