@@ -20,7 +20,7 @@ import {
 } from './api';
 import { moduleDown } from './errors';
 import { draftOf, sameModel, type Draft } from './model';
-import { delayTargets, mode } from './view';
+import { delayTargets, mode, passable } from './view';
 
 /** Столько проверок модуль держит разом (BEHAVIOR.md, B24). */
 const MAX_TESTS = 16;
@@ -52,6 +52,8 @@ function latest<T>(ask: () => Promise<T>, done: (value: T) => void, failed: (e: 
 	};
 }
 
+const connecting = (t: CoreTunnel) => t.state === 'starting';
+
 type Refusal = { on: boolean; error: unknown };
 
 /** Отказы о маршрутах, занятых другим: кем и сейчас ли, говорит состояние. */
@@ -72,7 +74,9 @@ export class ShoesPage {
 	readonly down = $derived(moduleDown(this.stateError));
 	/** `null` и когда движок не отвечает: об этом говорит состояние. */
 	nodes = $state.raw<Nodes | null>(null);
-	tunnels = $state.raw<CoreTunnel[] | null>(null);
+	/** Как их видит ядро. */
+	#tunnels = $state.raw<CoreTunnel[] | null>(null);
+	readonly tunnels = $derived(passable(this.#tunnels, this.state, this.nodes));
 	tunnelsError = $state.raw<unknown>(null);
 
 	base = $state.raw<Model | null>(null);
@@ -114,8 +118,13 @@ export class ShoesPage {
 	loadTunnels = latest(
 		listTunnels,
 		(tunnels) => {
-			this.tunnels = tunnels;
+			// Снова подключается — прежняя проверка об этом не знала.
+			for (const { id } of tunnels.filter(connecting)) {
+				if (!this.#tunnels?.some((t) => t.id === id && connecting(t))) this.#tested.delete(id);
+			}
+			this.#tunnels = tunnels;
 			this.tunnelsError = null;
+			this.#testDelays();
 		},
 		(e) => (this.tunnelsError = e),
 	);
@@ -200,7 +209,8 @@ export class ShoesPage {
 
 	/**
 	 * Проверяет туннели, которых сам движок не проверяет: без этого у них нет задержки. Раз на каждые настройки
-	 * движка и только те, чью задержку он ещё не знает, — иначе проверял бы каждый заход на страницу.
+	 * движка и только те, чью задержку он ещё не знает, — иначе проверял бы каждый заход на страницу. Задержка туннеля,
+	 * который для ядра подключается, могла устареть: она держится до следующей проверки.
 	 */
 	#testDelays(): void {
 		if (!this.state?.ready) {
@@ -215,7 +225,9 @@ export class ShoesPage {
 			this.#queue = [];
 		}
 		for (const tunnel of delayTargets(this.base)) {
-			if (this.#tested.has(tunnel) || this.nodes.tunnels.some((t) => t.id === tunnel && t.delayMs !== null)) continue;
+			const known = this.nodes.tunnels.some((t) => t.id === tunnel && t.delayMs !== null);
+			const doubted = this.#tunnels?.some((t) => t.id === tunnel && connecting(t));
+			if (this.#tested.has(tunnel) || (known && !doubted)) continue;
 			this.#tested.add(tunnel);
 			this.#queue.push(tunnel);
 		}

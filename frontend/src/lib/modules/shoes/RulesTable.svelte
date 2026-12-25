@@ -120,6 +120,7 @@
 			const note = USE_NOTES[now.use]?.() ?? ms(now);
 			return note ? `${name}, ${note}` : name;
 		}
+		if (live && now.use === 'starting') return m.m_shoes_tunnel_starting_sites();
 		if (live && now.use === 'stopped') return m.m_shoes_tunnel_stopped_sites();
 		if (live && now.use === 'failed') return m.m_shoes_tunnel_failed_sites();
 		return USE_NOTES[now.use]?.() ?? (live ? ms(now) : '');

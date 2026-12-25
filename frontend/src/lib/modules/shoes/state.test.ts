@@ -432,6 +432,27 @@ describe('shoes page: delays', () => {
 		expect(h.testDelay.mock.calls).toEqual([[{ tunnel: 't-0' }], [{ tunnel: 't-1' }]]);
 	});
 
+	it('a tunnel said to be connecting is tested though its delay is known, once for each time', async () => {
+		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], id: 't-0', state }]);
+		h.getNodes.mockResolvedValue({ tunnels: ids.map((id) => ({ id, name: id, delayMs: 7 })), groups: [] });
+		as('starting');
+		await open(ON, many);
+		expect(page.tunnels![0].state).toBe('running');
+		expect(h.testDelay.mock.calls).toEqual([[{ tunnel: 't-0' }]]);
+		await event('tunnels');
+		expect(h.testDelay).toHaveBeenCalledTimes(1);
+		as('running');
+		await event('tunnels');
+		expect(h.testDelay).toHaveBeenCalledTimes(1);
+
+		// Проверка не прошла — прежняя задержка больше не довод.
+		as('starting');
+		h.getNodes.mockResolvedValue({ tunnels: [{ id: 't-0', name: 't-0', delayMs: null }], groups: [] });
+		await event('tunnels');
+		expect(h.testDelay.mock.calls.slice(1)).toContainEqual([{ tunnel: 't-0' }]);
+		expect(page.tunnels![0].state).toBe('starting');
+	});
+
 	it('another configuration of the engine is tested anew, and its old delays are not shown', async () => {
 		await open(ON, many);
 		expect(h.testDelay).toHaveBeenCalledTimes(20);

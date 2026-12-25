@@ -8142,6 +8142,7 @@
 	"m_shoes_tunnel_stopped": "туннель остановлен",
 	"m_shoes_tunnel_stopped_sites": "туннель остановлен, сайты не откроются",
 	"m_shoes_tunnel_starting": "туннель подключается",
+	"m_shoes_tunnel_starting_sites": "туннель подключается, сайты пока не откроются",
 	"m_shoes_tunnel_failed": "туннель не работает",
 	"m_shoes_tunnel_failed_sites": "туннель не работает, сайты не откроются",
 	"m_shoes_tunnel_deleted": "туннель удалён",

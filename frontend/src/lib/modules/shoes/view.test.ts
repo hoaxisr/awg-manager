@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { CoreTunnel, Group, Nodes, ShoesState, Unrouted } from './api';
 import { model, rule, shoesState, STATE_LIST_FAILED } from './fixtures.test-helper';
 import { draftOf, moveRule, putRule, removeRule, saveList, type Draft } from './model';
-import { delayTargets, groupNow, listStatus, mode, ruleRow, tunnelUse, warnings } from './view';
+import { delayTargets, groupNow, listStatus, mode, passable, ruleRow, tunnelUse, warnings } from './view';
 
 const FREE = { held: false, holder: null, lock: null, error: null };
 const HELD = { held: true, holder: 'shoes', lock: null, error: null };
@@ -59,6 +59,17 @@ describe('shoes view: tunnels', () => {
 		tunnel('t-wait', 'Wait', 'starting'),
 		tunnel('t-new', 'New', 'starting'),
 	];
+
+	// Ядро судит по рукопожатию, а у простаивающего туннеля его давно не было.
+	it('a tunnel the engine got through works, whatever the handshake says', () => {
+		const of = (delayMs: number | null) => ({ tunnels: tunnels.map(({ id, name }) => ({ id, name, delayMs })), groups: [] });
+		const changed = (nodes: Nodes | null, state = s) =>
+			passable(tunnels, state, nodes)!.filter((t, i) => t.state !== tunnels[i].state).map((t) => [t.id, t.state]);
+		// Без связи (`t-new`) задержка — о прошлом, у остановленного и сломанного — тоже.
+		expect(changed(of(42))).toEqual([['t-wait', 'running']]);
+		expect([changed(of(null)), changed(null), changed(of(42), { ...s, ready: false })]).toEqual([[], [], []]);
+		expect(passable(null, s, of(42))).toBeNull();
+	});
 
 	// Мутации: смотреть только unavailableTunnels → красный на t-down и t-err; он прежде состояния → красный на t-new.
 	it('tunnelUse is the state the core gives, link or not; deleted without a core record', () => {

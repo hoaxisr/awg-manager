@@ -100,7 +100,7 @@ describe('shoes rules table', () => {
 			'Куда: Самый быстрый сейчас «Хельсинки», туннель подключается',
 			'Куда: Франкфурт туннель не работает, сайты не откроются',
 			'Куда: t-gone туннель удалён',
-			'Хельсинки (подключается) туннель подключается',
+			'Хельсинки (подключается) туннель подключается, сайты пока не откроются',
 		]);
 		expect(document.querySelectorAll('.variant-warning')).toHaveLength(2);
 		expect(document.querySelectorAll('.variant-error')).toHaveLength(2);
@@ -108,6 +108,7 @@ describe('shoes rules table', () => {
 		expect(screen.getByRole('option', { name: 'Франкфурт (не работает)' })).toBeInTheDocument();
 		await rerender({ live: false });
 		expect(cells(bodyRows()[1])[1]).toBe('Куда: Франкфурт туннель не работает');
+		expect(cells(bodyRows()[3])[1]).toBe('Хельсинки (подключается) туннель подключается');
 	});
 
 	it('with routing off nothing is said of the present', () => {

@@ -7870,6 +7870,7 @@
 	"m_shoes_tunnel_stopped": "the tunnel is stopped",
 	"m_shoes_tunnel_stopped_sites": "the tunnel is stopped, sites will not open",
 	"m_shoes_tunnel_starting": "the tunnel is connecting",
+	"m_shoes_tunnel_starting_sites": "the tunnel is connecting, sites will not open yet",
 	"m_shoes_tunnel_failed": "the tunnel does not work",
 	"m_shoes_tunnel_failed_sites": "the tunnel does not work, sites will not open",
 	"m_shoes_tunnel_deleted": "the tunnel is deleted",

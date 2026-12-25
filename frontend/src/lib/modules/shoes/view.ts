@@ -58,6 +58,16 @@ export function tunnelUse(id: string, s: ShoesState | null, tunnels: CoreTunnel[
 	return cut ? 'starting' : 'ok';
 }
 
+/**
+ * Ядро судит по рукопожатию: туннель, по которому давно ничего не шло, для него снова подключается. Движок через него
+ * прошёл — туннель работает. Без связи (`unavailableTunnels`) задержка — о прошлом.
+ */
+export function passable(tunnels: CoreTunnel[] | null, s: ShoesState | null, nodes: Nodes | null): CoreTunnel[] | null {
+	const passed = (id: string) =>
+		!s?.unavailableTunnels.includes(id) && answering(s, nodes)?.tunnels.some((t) => t.id === id && t.delayMs !== null);
+	return tunnels?.map((t) => (t.state === 'starting' && passed(t.id) ? { ...t, state: 'running' } : t)) ?? null;
+}
+
 /** Туннели для выбора: все известные ядру, а без его ответа — те, что уже есть в настройках. `own` — уже выбранные: остаются, даже если туннель удалён. */
 export function tunnelIds(m: Model, tunnels: CoreTunnel[] | null, own: string[]): string[] {
 	const known = tunnels?.map((t) => t.id) ?? [...namedTunnels(m), ...m.groups.flatMap((g) => g.members), ...m.ruleSets.flatMap((x) => x.via ?? [])];
