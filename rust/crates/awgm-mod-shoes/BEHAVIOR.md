@@ -1010,7 +1010,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   An encrypted upstream by an IPv6 address is refused with the model: shoes
   takes the name for TLS from the URL with its brackets (`src/dns/parsed.rs`,
   `parse_with_server_name`), `[::1]` is no name, and every query fails while
-  shoes runs.
+  shoes runs. A stored model with one, even beside an upstream that works, does
+  not start (`shoes.config`) until it is taken out; no 3.0 was released with
+  such a model.
 
   Limits: a certificate needs the right time, and the clock of the router is at
   1970 from a reboot until NTP; until then such an upstream answers nothing. Not
