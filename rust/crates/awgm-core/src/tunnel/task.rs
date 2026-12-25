@@ -4116,7 +4116,7 @@ mod tests {
             x.adopted().await;
             let p = x.t().peer().clone();
             let no = format!(r#"{{"key":"{}","no":true}}"#, p.public_key);
-            x.f.rule("keepalive-interval", reply);
+            x.f.rule("allow-ips", reply);
             let e = record::PeerEdit {
                 public_key: p.public_key,
                 preshared_key: None,

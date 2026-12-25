@@ -527,7 +527,7 @@ impl Dns {
 
 /// Правка ставит пира заново: другой ключ или другой сервер. Замена одного endpoint оставила бы
 /// сеанс прежнего сервера: WireGuard шлёт им данные новому и лишь через 15 с тишины начинает
-/// рукопожатие (стенд, NDMS 5.2.2: без связи 16 с; снятый и поставленный пир — 0–5 с).
+/// рукопожатие (стенд, NDMS 5.2.2: без связи 16 с).
 /// Перенацеливание (`retarget`: WAN, DDNS) сеанс сохраняет — сервер там прежний.
 fn peer_renewed(t: &Tunnel, old: &Tunnel) -> bool {
     let (p, op) = (t.peer(), old.peer());
@@ -536,6 +536,10 @@ fn peer_renewed(t: &Tunnel, old: &Tunnel) -> bool {
 
 /// Пир целиком. Пир ставится заново — `peer no` старого в том же батче (B13) и `connect`
 /// нового: у свежего пира его нет, а старт идёт только при следующем запуске.
+/// keepalive нового пира — последней командой: он шлёт рукопожатие сразу, и, поставленный до
+/// `allow-ips` и `connect`, первое рукопожатие терял — WireGuard повторяет через 5 с. Стенд
+/// (KN-1810, NDMS 5.2.2), до рукопожатия: вместе с пиром — 4,8 / 0 / 4,6 / 0 с, последним —
+/// 0,2 с в 8 прогонах из 8.
 /// `ep` — у нового пира; иначе endpoint не шлётся.
 fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>) -> Vec<Value> {
     let (p, op) = (t.peer(), old.peer());
@@ -551,23 +555,22 @@ fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>)
     };
     let allowed = allowed_ips(&p.allowed_ips);
     let ep = ep.map(ndms_endpoint);
-    let full = own::peer_full(&p.public_key, psk, ep.as_deref(), &allowed, p.persistent_keepalive.as_deref());
-    let mut cmds = Vec::new();
+    let ka = p.persistent_keepalive.as_deref();
     if renewed {
-        cmds.push(own.peer(own::peer_no(&op.public_key)));
+        return vec![
+            own.peer(own::peer_no(&op.public_key)),
+            own.peer(own::peer_new(&p.public_key, psk, ep.as_deref(), &allowed)),
+            own.peer(own::peer_connect(&p.public_key, via_of(t))),
+            own.peer(own::peer_keepalive(&p.public_key, ka)),
+        ];
     }
-    cmds.push(own.peer(full));
-    if !renewed {
-        // `allow-ips` инкрементальное: снятые правкой сети — своими командами (приёмка
-        // задачи 17), после полного пира: отвергнут он — работающий пир не теряет прежние
-        // сети (снятых в новом наборе нет). У нового пира снимать нечего — старый пир
-        // уходит целиком.
-        let gone = allowed_ips(&op.allowed_ips).into_iter().filter(|a| !allowed.contains(a));
-        cmds.extend(gone.map(|a| own.peer(own::peer_allow_no(&p.public_key, &a))));
-    }
-    if renewed {
-        cmds.push(own.peer(own::peer_connect(&p.public_key, via_of(t))));
-    }
+    let mut cmds = vec![own.peer(own::peer_full(&p.public_key, psk, ep.as_deref(), &allowed, ka))];
+    // `allow-ips` инкрементальное: снятые правкой сети — своими командами (приёмка
+    // задачи 17), после полного пира: отвергнут он — работающий пир не теряет прежние
+    // сети (снятых в новом наборе нет). У нового пира снимать нечего — старый пир
+    // уходит целиком.
+    let gone = allowed_ips(&op.allowed_ips).into_iter().filter(|a| !allowed.contains(a));
+    cmds.extend(gone.map(|a| own.peer(own::peer_allow_no(&p.public_key, &a))));
     cmds
 }
 
@@ -968,9 +971,10 @@ mod tests {
         let b = posts[0].as_array().unwrap();
         let no = b.iter().position(|c| *c == peer_b(json!({"key": KEY, "no": true}))).expect("peer no");
         let full = peer_b(json!({"key": NEW_KEY, "endpoint": {"address": "192.0.2.1:51820"},
-            "allow-ips": [{"address": "0.0.0.0", "mask": "0.0.0.0"}], "keepalive-interval": {"no": true}}));
+            "allow-ips": [{"address": "0.0.0.0", "mask": "0.0.0.0"}]}));
         let new = b.iter().position(|c| *c == full).unwrap_or_else(|| panic!("новый пир: {b:?}"));
         assert!(no < new, "{b:?}");
+        assert_eq!(b.last(), Some(&peer_b(json!({"key": NEW_KEY, "keepalive-interval": {"no": true}}))), "{b:?}");
     }
 
     fn allow_no_b(a: &str, m: &str) -> Value {
@@ -1483,17 +1487,21 @@ mod tests {
     }
 
     // Смена сервера у прежнего ключа: пир снят и поставлен заново одним батчем — сеанс с прежним
-    // сервером не переживает правку. PSK — из записи: он ушёл вместе с пиром. Мутация: без
-    // `peer no` / PSK `Keep` / без `connect` → красный.
+    // сервером не переживает правку. PSK — из записи: он ушёл вместе с пиром. keepalive —
+    // последним: он шлёт рукопожатие сразу, и до `allow-ips` и `connect` оно терялось (5 с).
+    // Мутация: без `peer no` / PSK `Keep` / без `connect` / keepalive вместе с пиром или до
+    // `connect` → красный.
     #[tokio::test]
     async fn tunnels_edit_endpoint_same_key_renews_peer_in_one_batch() {
-        for (conf, wan, connect) in
-            [("running", WanRef::Auto, json!(true)), ("disabled", WanRef::Iface("PPPoE0".into()), json!({"via": "PPPoE0"}))]
-        {
+        for (conf, wan, connect, ka, sent) in [
+            ("running", WanRef::Auto, json!(true), Some("25"), json!({"interval": 25})),
+            ("disabled", WanRef::Iface("PPPoE0".into()), json!({"via": "PPPoE0"}), None, json!({"no": true})),
+        ] {
             let x = linked(
                 tun_with(|c| {
                     c.peer.preshared_key = Some(PSK.into());
                     c.peer.allowed_ips = vec!["10.250.250.0/24".into()];
+                    c.peer.persistent_keepalive = ka.map(Into::into);
                     c.wan = wan;
                 }),
                 LABEL,
@@ -1509,8 +1517,14 @@ mod tests {
             let r = apply_edit(&x.w, &x.id, &old).await;
             assert_eq!(r.result, Ok(Some("192.0.2.7:2408".parse().unwrap())), "{conf}");
             let full = json!({"key": KEY, "preshared-key": PSK, "endpoint": {"address": "192.0.2.7:2408"},
-                "allow-ips": [{"address": "10.1.0.0", "mask": "255.255.0.0"}], "keepalive-interval": {"no": true}});
-            let want = [json!({"key": KEY, "no": true}), full, json!({"key": KEY, "connect": connect})].map(peer_b);
+                "allow-ips": [{"address": "10.1.0.0", "mask": "255.255.0.0"}]});
+            let want = [
+                json!({"key": KEY, "no": true}),
+                full,
+                json!({"key": KEY, "connect": connect}),
+                json!({"key": KEY, "keepalive-interval": sent}),
+            ]
+            .map(peer_b);
             assert_eq!(x.posts(), [json!(want)], "{conf}");
             assert!(x.rec.lines().is_empty(), "{:?}", x.rec.lines());
         }
@@ -1551,7 +1565,7 @@ mod tests {
         let posts = x.posts();
         let b = posts[0].as_array().unwrap();
         assert_eq!(b.iter().filter(|c| c.to_string().contains("connect")).count(), 1, "{b:?}");
-        assert_eq!(b.last(), Some(&peer_b(json!({"key": KEY, "connect": {"via": "PPPoE0"}}))));
+        assert!(b.contains(&peer_b(json!({"key": KEY, "connect": {"via": "PPPoE0"}}))), "{b:?}");
     }
 
     // Правка без смены сервера связи не рвёт. Мутация: пир заново при любой правке → красный.
@@ -1580,7 +1594,7 @@ mod tests {
         let old = x.edit(|p| p.endpoint = "vpn.example.com:51820".into()).await;
         assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.map(drop), Ok(()));
         let want = peer_b(json!({"key": KEY, "endpoint": {"address": "192.0.2.7:51820"},
-            "allow-ips": [{"address": "0.0.0.0", "mask": "0.0.0.0"}], "keepalive-interval": {"no": true}}));
+            "allow-ips": [{"address": "0.0.0.0", "mask": "0.0.0.0"}]}));
         assert!(x.posts()[0].as_array().unwrap().contains(&want), "{:?}", x.posts());
         // Имя не разрешилось — отказ, POST 0.
         let x = linked(tun_with(|_| {}), LABEL, "running").await;

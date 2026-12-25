@@ -199,8 +199,15 @@ pub enum Psk<'a> {
 /// `allowed` — пары (адрес, маска). `endpoint: None` — поле не шлётся: у пира остаётся
 /// прежний адрес (поле инкрементальное), резолв не нужен.
 pub fn peer_full(key: &str, psk: Psk<'_>, endpoint: Option<&str>, allowed: &[(String, String)], ka: Option<&str>) -> Value {
+    let mut p = peer_new(key, psk, endpoint, allowed);
+    p["keepalive-interval"] = keepalive(ka);
+    p
+}
+
+/// Пир без keepalive: у нового пира он — последней командой (`peer_keepalive`).
+pub fn peer_new(key: &str, psk: Psk<'_>, endpoint: Option<&str>, allowed: &[(String, String)]) -> Value {
     let allow: Vec<Value> = allowed.iter().map(|(a, m)| json!({"address": a, "mask": m})).collect();
-    let mut p = json!({"key": key, "allow-ips": allow, "keepalive-interval": keepalive(ka)});
+    let mut p = json!({"key": key, "allow-ips": allow});
     if let Some(e) = endpoint {
         p["endpoint"] = json!({"address": e});
     }
