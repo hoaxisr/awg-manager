@@ -219,6 +219,18 @@ struct FakeState {
     list_delay: Duration,
     /// `on_created`: с ним голая форма создания создаёт запись.
     on_created: Option<OnCreated>,
+    /// Пиры, поставленные командами или `set_peer`.
+    peers: Vec<FakePeer>,
+    /// `peer_lag` для пиров, которым адрес поставят дальше.
+    peer_lag: u32,
+}
+
+struct FakePeer {
+    iface: String,
+    key: String,
+    address: String,
+    /// Сколько чтений ещё увидят `0.0.0.0`.
+    lag: u32,
 }
 
 type OnCreated = Arc<dyn Fn(&str) + Send + Sync>;
@@ -226,8 +238,8 @@ type OnCreated = Arc<dyn Fn(&str) + Send + Sync>;
 /// Фейк RCI роутера (`127.0.0.1:0`). `conf` записи списка — `summary.layer.conf` фикстуры
 /// (на живой 5.02.C.2 он есть у каждой записи: `running` у включённой, `disabled` у выключенной);
 /// `up` в POST меняет его вместе с `state`.
-/// Фейк пишет принятое, отвечает по правилам и ведёт список
-/// интерфейсов ровно в объёме, описанном у `apply`; остального NDMS не моделирует.
+/// Фейк пишет принятое, отвечает по правилам и ведёт список интерфейсов и их пиров (ключ и
+/// адрес) ровно в объёме, описанном у `apply`; остального NDMS не моделирует.
 #[derive(Clone)]
 pub struct FakeNdms {
     addr: SocketAddr,
@@ -266,7 +278,7 @@ impl FakeState {
         merge(e, patch);
     }
 
-    /// `up`, `no`, `description` — всё, что фейк применяет к списку. Только для принятых команд.
+    /// `up`, `no`, `description`, пир с endpoint и его снятие — всё, что фейк применяет к списку. Только для принятых команд.
     fn apply(&mut self, cmd: &Value, reply: &Reply) {
         let mut reply = reply;
         while let Reply::Delay(_, r) = reply {
@@ -293,7 +305,29 @@ impl FakeState {
             if let Some(d) = v["description"].as_str() {
                 self.set_iface(id, &json!({"description": d}));
             }
+            for p in v["wireguard"]["peer"].as_array().into_iter().flatten() {
+                let key = p["key"].as_str().unwrap_or_default();
+                let address = p["endpoint"]["address"].as_str().and_then(|a| a.rsplit_once(':')).map(|(ip, _)| ip);
+                if p["no"] == true || address.is_some() {
+                    self.peers.retain(|q| q.iface != *id || q.key != key);
+                }
+                if let Some(a) = address {
+                    self.peers.push(FakePeer { iface: id.clone(), key: key.into(), address: a.into(), lag: self.peer_lag });
+                }
+            }
         }
+    }
+
+    /// Ответ на `show/interface/<id>/wireguard/peer` (путь — в нижнем регистре); `None` — путь не тот.
+    fn peers_at(&mut self, path: &str) -> Option<Value> {
+        let id = path.strip_prefix("/rci/show/interface/")?.strip_suffix("/wireguard/peer")?;
+        let mut out = Vec::new();
+        for p in self.peers.iter_mut().filter(|p| p.iface.to_lowercase() == id) {
+            let address = if p.lag > 0 { "0.0.0.0" } else { &p.address };
+            out.push(json!({"public-key": p.key, "remote-endpoint-address": address}));
+            p.lag = p.lag.saturating_sub(1);
+        }
+        Some(Value::Array(out))
     }
 
     /// Id голой формы создания (`{"interface":{"<id>":{}}}`, `forms::create` ядра), которого
@@ -432,6 +466,17 @@ impl FakeNdms {
         self.st.lock().unwrap().on_created = Some(Arc::new(f));
     }
 
+    /// Пир записи, уже с адресом в ядре.
+    pub fn set_peer(&self, iface: &str, key: &str, address: &str) {
+        self.st.lock().unwrap().peers.push(FakePeer { iface: iface.into(), key: key.into(), address: address.into(), lag: 0 });
+    }
+
+    /// Адрес, поставленный командой дальше, первые `n` чтений ещё `0.0.0.0`: NDMS отвечает на
+    /// команду раньше, чем отдаёт адрес ядру.
+    pub fn peer_lag(&self, n: u32) {
+        self.st.lock().unwrap().peer_lag = n;
+    }
+
     pub fn drop_iface(&self, id: &str) {
         let mut st = self.st.lock().unwrap();
         if let Some(k) = st.key_of(id) {
@@ -473,6 +518,8 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen: Arc<Notif
                     (delay_of(r), http_of(r))
                 } else if g.rules.iter().any(|(_, r)| matches!(r, Reply::FailList)) && path.starts_with("/rci/show/interface") {
                     (Duration::ZERO, Some(resp("500 Internal Server Error", "", "")))
+                } else if let Some(peers) = g.peers_at(&path) {
+                    (Duration::ZERO, Some(resp("200 OK", "", &peers.to_string())))
                 } else {
                     (g.list_delay, Some(resp("200 OK", "", &Value::Object(g.list.clone()).to_string())))
                 }

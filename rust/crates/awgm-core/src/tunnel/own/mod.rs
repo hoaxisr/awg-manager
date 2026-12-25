@@ -199,15 +199,15 @@ pub enum Psk<'a> {
 /// `allowed` — пары (адрес, маска). `endpoint: None` — поле не шлётся: у пира остаётся
 /// прежний адрес (поле инкрементальное), резолв не нужен.
 pub fn peer_full(key: &str, psk: Psk<'_>, endpoint: Option<&str>, allowed: &[(String, String)], ka: Option<&str>) -> Value {
-    let mut p = peer_new(key, psk, endpoint, allowed);
+    let mut p = peer_new(key, psk, endpoint);
+    p["allow-ips"] = nets(allowed);
     p["keepalive-interval"] = keepalive(ka);
     p
 }
 
-/// Пир без keepalive: у нового пира он — отдельным запросом (`peer_keepalive`).
-pub fn peer_new(key: &str, psk: Psk<'_>, endpoint: Option<&str>, allowed: &[(String, String)]) -> Value {
-    let allow: Vec<Value> = allowed.iter().map(|(a, m)| json!({"address": a, "mask": m})).collect();
-    let mut p = json!({"key": key, "allow-ips": allow});
+/// Новый пир без сетей и keepalive: они — вторым запросом (`peer_nets`).
+pub fn peer_new(key: &str, psk: Psk<'_>, endpoint: Option<&str>) -> Value {
+    let mut p = json!({"key": key});
     if let Some(e) = endpoint {
         p["endpoint"] = json!({"address": e});
     }
@@ -217,6 +217,19 @@ pub fn peer_new(key: &str, psk: Psk<'_>, endpoint: Option<&str>, allowed: &[(Str
         Psk::Remove => p["preshared-key"] = json!({"no": true}),
     }
     p
+}
+
+/// Сети и keepalive нового пира. `ka: None` — поля нет: у нового пира снимать нечего.
+pub fn peer_nets(key: &str, allowed: &[(String, String)], ka: Option<&str>) -> Value {
+    let mut p = json!({"key": key, "allow-ips": nets(allowed)});
+    if ka.is_some() {
+        p["keepalive-interval"] = keepalive(ka);
+    }
+    p
+}
+
+fn nets(allowed: &[(String, String)]) -> Value {
+    allowed.iter().map(|(a, m)| json!({"address": a, "mask": m})).collect()
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use awgm_proto::ndms::{DESCRIPTION_MAX, IfaceClass, LABEL_OPEN, labeled, owner_o
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io;
-use std::net::{Ipv4Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -186,6 +186,15 @@ impl Ndms {
             true
         });
         if opened { Ok(Changed(self)) } else { Err(WriteError::Closed) }
+    }
+
+    /// Адрес сервера, который NDMS отдал ядру роутера для пира `key` записи `id`: `0.0.0.0` или
+    /// пира нет — ещё не отдал. В карте интерфейсов пиров нет. Чтение по имени (F546) — только
+    /// записи, на команду которой NDMS только что ответил: отсутствующая дала бы E в его журнале.
+    pub async fn peer_remote(&self, id: &str, key: &str) -> Result<Option<IpAddr>, RciError> {
+        let peers = self.rci.get(&format!("show/interface/{id}/wireguard/peer")).await?;
+        let peer = peers.as_array().into_iter().flatten().find(|p| p["public-key"] == key);
+        Ok(peer.and_then(|p| p["remote-endpoint-address"].as_str()?.parse().ok()))
     }
 
     /// Замок «создание в полёте» (В3) — один на все создания интерфейсов: kernel-туннель,

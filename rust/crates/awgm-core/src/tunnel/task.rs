@@ -4109,15 +4109,15 @@ mod tests {
     // Смена сервера снимает пира. Снятие прошло, постановка — нет: запись не применена, и
     // второй проход ставит пира целиком, с новым сервером и `connect`. Повод — тот же, что у
     // смены ключа: отказ NDMS повторяют действия пользователя, обрыв — и события таблицы.
-    // Так же — отказ второго запроса, с keepalive. Мутация: полное применение без пира / без
-    // старта после него / отказ keepalive не в счёт → красный.
+    // Так же — отказ второго запроса, с сетями и keepalive: повтор возвращает и их. Мутация:
+    // полное применение без пира / без старта после него / отказ второго не в счёт → красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_endpoint_edit_half_done_peer_restored_by_second_pass() {
         for (at, reply, again) in [
+            ("\"endpoint\"", Reply::Status("nope"), Event::Enable),
+            ("\"endpoint\"", Reply::Transport, Event::World),
             ("allow-ips", Reply::Status("nope"), Event::Enable),
             ("allow-ips", Reply::Transport, Event::World),
-            ("keepalive-interval", Reply::Status("nope"), Event::Enable),
-            ("keepalive-interval", Reply::Transport, Event::World),
         ] {
             let mut x = fx(Be::N, "running", Some("amneziawg"), |_| {}).await;
             x.adopted().await;
@@ -4135,7 +4135,7 @@ mod tests {
             assert!(x.batch_text().contains(&no), "{}", x.batch_text());
             assert!(x.t().stale());
             assert!(x.reason().is_some());
-            // Пира на устройстве нет, либо он там без keepalive: второму проходу всё равно.
+            // Пира на устройстве нет, либо он там без сетей: второму проходу всё равно.
             x.wg.set("nwg2", vec![]);
             x.f.clear_rules();
             let sent = x.posts().len();
