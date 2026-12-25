@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::error::FreeVpnError;
+use crate::executor::{ProfileData, Profiles};
 use crate::warp::{
     AwgParams, FreeVpnConfig, TunnelAccount, WarpAccount, normalize_awg_params, normalize_code,
     normalize_config,
@@ -109,6 +110,10 @@ pub struct ModuleData {
     pub pending_create: Option<PendingCreate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_retire: Vec<WarpAccount>,
+    /// Сохранённые профили долгоживущих исполнителей (`firefox`). Секреты скрыты в `Debug`
+    /// и затираются в `Drop`; в `/state` и `/engines` не попадают.
+    #[serde(default, skip_serializing_if = "Profiles::is_empty")]
+    pub engine_profiles: Profiles,
 }
 
 impl Default for ModuleData {
@@ -125,7 +130,18 @@ impl Default for ModuleData {
             places: BTreeMap::new(),
             pending_create: None,
             pending_retire: Vec::new(),
+            engine_profiles: Profiles::new(),
         }
+    }
+}
+
+impl ProfileData for ModuleData {
+    fn profiles(&self) -> &Profiles {
+        &self.engine_profiles
+    }
+
+    fn profiles_mut(&mut self) -> &mut Profiles {
+        &mut self.engine_profiles
     }
 }
 

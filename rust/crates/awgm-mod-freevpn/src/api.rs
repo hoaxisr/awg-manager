@@ -18,11 +18,11 @@ use awgm_store::StoreHandle;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{Request, State};
+use axum::extract::{Path as Param, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,7 +30,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::data::{ModuleData, PendingCreate, Place, read_store, same_account_identity, update_store};
 use crate::error::FreeVpnError;
+use crate::executor::Fleet;
 use crate::fetch::{self, FetchClient, FetchRoute};
+use crate::ffvpn;
 use crate::get_warp::{GetWarpRequest, GetWarpStatus};
 use crate::log;
 use crate::module;
@@ -65,6 +67,7 @@ pub struct St {
     pub(crate) op_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) fetch: FetchClient,
     pub(crate) scanner: ScannerRuntime,
+    pub(crate) engines: Fleet,
     retire_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Route>>>>,
     op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
     retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
@@ -116,10 +119,16 @@ impl St {
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
             fetch,
             scanner,
+            engines: Fleet::new(&PathBuf::new(), &PathBuf::new(), &[]),
             retire_tx: Arc::new(std::sync::Mutex::new(None)),
             op_tx: Arc::new(std::sync::Mutex::new(None)),
             retiring_ids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
         }
+    }
+
+    pub fn with_engines(mut self, engines: Fleet) -> Self {
+        self.engines = engines;
+        self
     }
 
     pub fn set_viewers(&self, present: bool) {
@@ -310,6 +319,13 @@ pub fn router(st: St) -> Router {
         .route("/api/m/freevpn/find-junk/apply", post(find_junk_apply))
         .route("/api/m/freevpn/get-warp/start", post(get_warp_start))
         .route("/api/m/freevpn/get-warp/stop", post(get_warp_stop))
+        .route("/api/m/freevpn/engines", get(engines_get))
+        .route("/api/m/freevpn/engines/{kind}/start", post(engine_start))
+        .route("/api/m/freevpn/engines/{kind}/stop", post(engine_stop))
+        .route(
+            "/api/m/freevpn/engines/{kind}/profile",
+            put(engine_profile_put).delete(engine_profile_delete),
+        )
         .fallback(|| async { Fail::common(Code::NotFound, "нет такого пути") })
         .method_not_allowed_fallback(|| async {
             Fail::common(Code::MethodNotAllowed, "метод не поддерживается")
@@ -338,15 +354,20 @@ impl From<FreeVpnError> for Fail {
     fn from(e: FreeVpnError) -> Self {
         let status =
             StatusCode::from_u16(e.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let code = e.code().to_owned();
+        let message = e.to_string();
+        let details = match e {
+            FreeVpnError::KeyInUse { tunnels, .. } => Some(json!({"tunnels": tunnels})),
+            FreeVpnError::InvalidEngineConfig { reason, .. }
+            | FreeVpnError::EngineRejected { reason, .. } => Some(json!({"reason": reason})),
+            _ => None,
+        };
         Fail(
             status,
             ErrorBody {
-                code: e.code().to_owned(),
-                message: e.to_string(),
-                details: match e {
-                    FreeVpnError::KeyInUse { tunnels, .. } => Some(json!({"tunnels": tunnels})),
-                    _ => None,
-                },
+                code,
+                message,
+                details,
             },
         )
     }
@@ -1532,6 +1553,83 @@ async fn get_warp_stop(
     let req: StopRunRequest = parse_optional_body(b)?;
     let _ = st.scanner.stop_get_warp_for_run(req.run_id).await;
     Ok(Json(json!({"stopped": true})))
+}
+
+fn parse_engine_json(b: Result<Bytes, BytesRejection>) -> Result<Value, Fail> {
+    let bytes = raw(b)?;
+    if bytes.len() > 262_143 {
+        return Err(FreeVpnError::EngineConfigTooLarge(
+            "конфигурация Firefox VPN превышает 256 КиБ".to_owned(),
+        )
+        .into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| {
+        FreeVpnError::InvalidEngineConfig {
+            message: ffvpn::error_message_ru("invalid_json").to_owned(),
+            reason: "invalid_json".to_owned(),
+        }
+        .into()
+    })
+}
+
+async fn engines_get(State(st): State<St>) -> Result<Json<Value>, Fail> {
+    require_ready(&st)?;
+    Ok(Json(st.engines.status().await))
+}
+
+async fn engine_start(
+    State(st): State<St>,
+    Param(kind): Param<String>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Fail> {
+    require_ready(&st)?;
+    if !st.engines.has_engine(&kind) {
+        return Err(FreeVpnError::UnknownEngine("неизвестный исполнитель".to_owned()).into());
+    }
+    let body = parse_engine_json(b)?;
+    let info = spawn_op(st, move |st| async move {
+        st.engines.start(&kind, body).await
+    })
+    .await?;
+    Ok(Json(info))
+}
+
+async fn engine_stop(
+    State(st): State<St>,
+    Param(kind): Param<String>,
+) -> Result<Json<Value>, Fail> {
+    require_ready(&st)?;
+    spawn_op(st, move |st| async move { st.engines.stop(&kind).await }).await?;
+    Ok(Json(json!({"running": false})))
+}
+
+async fn engine_profile_put(
+    State(st): State<St>,
+    Param(kind): Param<String>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Fail> {
+    require_ready(&st)?;
+    if !st.engines.has_engine(&kind) {
+        return Err(FreeVpnError::UnknownEngine("неизвестный исполнитель".to_owned()).into());
+    }
+    let body = parse_engine_json(b)?;
+    spawn_op(st, move |st| async move {
+        st.engines.put_profile(&kind, body).await
+    })
+    .await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn engine_profile_delete(
+    State(st): State<St>,
+    Param(kind): Param<String>,
+) -> Result<Json<Value>, Fail> {
+    require_ready(&st)?;
+    spawn_op(st, move |st| async move {
+        st.engines.delete_profile(&kind).await
+    })
+    .await?;
+    Ok(Json(json!({"ok": true})))
 }
 
 #[cfg(test)]

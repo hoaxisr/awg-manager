@@ -1,9 +1,12 @@
 {
   "name": "freevpn",
   "title": {"ru": "Бесплатный VPN", "en": "Free VPN"},
-  "description": {"ru": "Cloudflare WARP: учётная запись, туннели и маскировка", "en": "Cloudflare WARP: account, tunnels and obfuscation"},
+  "description": {"ru": "Cloudflare WARP и локальный прокси Firefox VPN", "en": "Cloudflare WARP and local Firefox VPN proxy"},
   "bin": "awgm-mod-freevpn",
-  "executors": [{"name": "warpscout", "path": "bin/awgm-warpscout"}],
+  "executors": [
+    {"name": "warpscout", "path": "bin/awgm-warpscout"},
+    {"name": "firefox", "path": "bin/awgm-firefox"}
+  ],
   "requires": {"modules": [], "kmod": false},
   "group": "internet",
   "capabilities": ["tunnels.read", "tunnels.write", "ndms.read"],

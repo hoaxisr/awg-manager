@@ -1,0 +1,37 @@
+[package]
+name = "awgm-firefox"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+description = "Standalone Firefox VPN (Mozilla IP Protection) encrypted proxy executor for awg-manager"
+
+# Отдельный исполнитель data-plane для модуля freevpn (MODULES.md §3, §8):
+# TLS (rustls + RustCrypto) и HTTP/2 CONNECT изолированы здесь, чтобы ядро
+# и сам модуль awgm-mod-freevpn оставались без TLS-зависимостей.
+[dependencies]
+anyhow = { version = "1", default-features = false, features = ["std"] }
+base64 = { version = "0.22", default-features = false, features = ["std"] }
+bytes = { version = "1", default-features = false, features = ["std"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+getrandom = { version = "0.4", default-features = false }
+h2 = { version = "0.4", default-features = false }
+hkdf = { version = "0.13", default-features = false }
+hmac = { version = "0.13", default-features = false }
+http = { version = "1", default-features = false, features = ["std"] }
+libc = { version = "0.2", default-features = false }
+portable-atomic = { version = "1", default-features = false, features = ["fallback"] }
+# Чистый Rust TLS: на mips/mipsel нет готовых ring/aws-lc (как в awgm-fetch).
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["std", "tls12", "zeroize"] }
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+sha2 = { version = "0.11", default-features = false }
+thiserror = { version = "2", default-features = false, features = ["std"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "time", "sync", "macros", "signal"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
+webpki-roots = { version = "1", default-features = false }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros"] }

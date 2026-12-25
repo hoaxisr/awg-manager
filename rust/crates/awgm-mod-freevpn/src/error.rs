@@ -70,6 +70,30 @@ pub enum FreeVpnError {
 
     #[error("{0}")]
     Storage(String),
+
+    #[error("{0}")]
+    UnknownEngine(String),
+
+    #[error("{message}")]
+    InvalidEngineConfig { message: String, reason: String },
+
+    #[error("{0}")]
+    EngineConfigTooLarge(String),
+
+    #[error("{0}")]
+    EngineRunning(String),
+
+    #[error("{0}")]
+    EngineCancelled(String),
+
+    #[error("{message}")]
+    EngineRejected { message: String, reason: String },
+
+    #[error("{0}")]
+    EngineUnavailable(String),
+
+    #[error("{0}")]
+    EngineStartTimeout(String),
 }
 
 impl FreeVpnError {
@@ -95,6 +119,14 @@ impl FreeVpnError {
             Self::TunnelsUnavailable(_) => "freevpn.tunnels_unavailable",
             Self::OutcomeUnknown(_) => "freevpn.outcome_unknown",
             Self::Storage(_) => "freevpn.storage_error",
+            Self::UnknownEngine(_) => "freevpn.unknown_engine",
+            Self::InvalidEngineConfig { .. } => "freevpn.invalid_config",
+            Self::EngineConfigTooLarge(_) => "freevpn.config_too_large",
+            Self::EngineRunning(_) => "freevpn.engine_running",
+            Self::EngineCancelled(_) => "freevpn.engine_cancelled",
+            Self::EngineRejected { .. } => "freevpn.engine_rejected",
+            Self::EngineUnavailable(_) => "freevpn.engine_unavailable",
+            Self::EngineStartTimeout(_) => "freevpn.engine_start_timeout",
         }
     }
 
@@ -103,8 +135,10 @@ impl FreeVpnError {
         match self {
             Self::InvalidInput(_)
             | Self::IncompatibleProtocol(_)
-            | Self::InvalidLicense(_) => 400,
+            | Self::InvalidLicense(_)
+            | Self::InvalidEngineConfig { .. } => 400,
             Self::NotOwned(_) => 403,
+            Self::UnknownEngine(_) => 404,
             Self::NoAccount(_)
             | Self::KeyInUse { .. }
             | Self::AddressInUse(_)
@@ -113,11 +147,16 @@ impl FreeVpnError {
             | Self::Conflict(_)
             | Self::ScannerBusy(_)
             | Self::RunIdMismatch(_)
-            | Self::NoWorkingAttempt(_) => 409,
+            | Self::NoWorkingAttempt(_)
+            | Self::EngineRunning(_)
+            | Self::EngineCancelled(_) => 409,
+            Self::EngineConfigTooLarge(_) => 413,
+            Self::EngineRejected { .. } => 422,
             Self::RateLimited(_) => 429,
             Self::Storage(_) => 500,
             Self::Upstream(_) | Self::TunnelsUnavailable(_) | Self::OutcomeUnknown(_) => 502,
-            Self::ScannerUnavailable(_) => 503,
+            Self::ScannerUnavailable(_) | Self::EngineUnavailable(_) => 503,
+            Self::EngineStartTimeout(_) => 504,
         }
     }
 }

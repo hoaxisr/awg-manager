@@ -19,6 +19,7 @@ use tokio::task::JoinHandle;
 use crate::api::{self, Route, St};
 use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
 use crate::error::FreeVpnError;
+use crate::executor::{ExecutorSpec, Fleet};
 use crate::fetch::FetchClient;
 use crate::log;
 use crate::runtime::SnapshotDir;
@@ -26,6 +27,13 @@ use crate::scanner_exec::ScannerRuntime;
 use crate::warp::{self, TunnelAccount};
 
 pub const NAME: &str = "freevpn";
+
+/// Внешние долгоживущие исполнители модуля `freevpn` (согласованы с `manifest.json`).
+pub const EXECUTORS: &[ExecutorSpec] = &[ExecutorSpec {
+    kind: "firefox",
+    path: "bin/awgm-firefox",
+    validator: Some(crate::ffvpn::validate_firefox_config),
+}];
 
 /// Снятие регистраций у Cloudflare: по сигналу проходит весь `pending_retire` с диска. Работает
 /// после `POST /ready`, вне `op_lock` и вне цикла событий; сигнал несёт маршрут запроса, без него
@@ -111,7 +119,28 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     let (stop_tx, stop_rx) = watch::channel(false);
     let fetch = FetchClient::new(env.fetch.clone(), Some(stop_rx));
     let scanner = ScannerRuntime::new(env.module_dir.clone());
-    let st = St::with_runtime(store, core.clone(), ready.clone(), fetch, viewers, scanner);
+    let st_base = St::with_runtime(
+        store.clone(),
+        core.clone(),
+        ready.clone(),
+        fetch,
+        viewers,
+        scanner,
+    );
+    let st_change = st_base.clone();
+    let engines = Fleet::managed_with_hooks(
+        &env.module_dir,
+        &env.run_dir,
+        EXECUTORS,
+        store,
+        Some(Arc::new(move |reason| {
+            let st_pub = st_change.clone();
+            Box::pin(async move {
+                st_pub.publish(reason).await;
+            })
+        })),
+    );
+    let st = st_base.with_engines(engines);
     let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
     st.set_op_tx(Some(ops_tx));
 
@@ -119,18 +148,26 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
 
     let mut retire_worker: Option<JoinHandle<()>> = None;
     let mut event_worker: Option<JoinHandle<()>> = None;
+    let mut restore_worker: Option<JoinHandle<()>> = None;
     let code = tokio::select! {
         () = stop => exit::OK,
-        r = lifecycle(&core, &st, &mut retire_worker, &mut event_worker) => {
+        r = lifecycle(&core, &st, &mut retire_worker, &mut event_worker, &mut restore_worker) => {
             let Err(code) = r;
             code
         }
     };
     ready.store(false, Ordering::SeqCst);
+    st.engines.begin_shutdown();
     st.scanner.begin_shutdown();
     let _ = stop_tx.send(true);
     server.close().await;
-    st.scanner.shutdown().await;
+    let engines_done = async {
+        st.engines.shutdown().await;
+        if let Some(worker) = restore_worker.take() {
+            let _ = worker.await;
+        }
+    };
+    tokio::join!(engines_done, st.scanner.shutdown());
     if let Some(worker) = event_worker.take() {
         let _ = worker.await;
     }
@@ -281,6 +318,7 @@ async fn lifecycle(
     st: &St,
     retire_worker: &mut Option<JoinHandle<()>>,
     event_worker: &mut Option<JoinHandle<()>>,
+    restore_worker: &mut Option<JoinHandle<()>>,
 ) -> Result<Infallible, u8> {
     let mut events = start::connected(core).await?;
     converge(st).await.map_err(|e| {
@@ -299,6 +337,13 @@ async fn lifecycle(
     // До `POST /ready`: сразу после его ответа ядро уже проксирует запросы. При отказе снимет `run`.
     st.ready.store(true, Ordering::SeqCst);
     start::ready(core).await?;
+
+    // Восстановление включённого профиля Firefox VPN запускается в фоне после `/ready`,
+    // чтобы сетевая авторизация не блокировала 60-секундный старт модуля.
+    let engines_restore = st.engines.clone();
+    *restore_worker = Some(tokio::spawn(async move {
+        engines_restore.restore().await;
+    }));
 
     // Фоновое снятие регистраций запускается строго после `POST /ready`; первый сигнал — всему,
     // что осталось на диске.

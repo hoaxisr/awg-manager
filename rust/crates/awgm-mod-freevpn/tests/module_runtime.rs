@@ -3786,10 +3786,16 @@ fn freevpn_manifest_matches_code_and_logs_only_via_log() {
     assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
     assert_eq!(
         m.executors,
-        [Executor {
-            name: "warpscout".into(),
-            path: "bin/awgm-warpscout".into(),
-        }]
+        [
+            Executor {
+                name: "warpscout".into(),
+                path: "bin/awgm-warpscout".into(),
+            },
+            Executor {
+                name: "firefox".into(),
+                path: "bin/awgm-firefox".into(),
+            },
+        ]
     );
     assert_eq!(m.resources, [RESOURCE_STATE]);
     assert_eq!(m.streams, [STREAM_SCAN, STREAM_FIND_JUNK, STREAM_GET_WARP]);
