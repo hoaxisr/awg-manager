@@ -226,8 +226,8 @@ fn default_list(iface: &str) -> String {
     format!("_WEBADMIN_{iface}")
 }
 
-/// Привязки на вход интерфейса `iface` по его настройкам `i`.
-fn bound_in(iface: &str, i: &Value) -> Result<Vec<String>, String> {
+/// Привязки интерфейса `iface` по его настройкам `i`: (список, на вход ли).
+fn bound_groups(iface: &str, i: &Value) -> Result<Vec<(String, bool)>, String> {
     let groups = match i.pointer("/ip/access-group") {
         None => return Ok(Vec::new()),
         Some(Value::Array(a)) => a,
@@ -236,8 +236,8 @@ fn bound_in(iface: &str, i: &Value) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for g in groups {
         match (g["acl"].as_str(), g["direction"].as_str()) {
-            (Some(acl), Some("in")) => out.push(acl.to_owned()),
-            (Some(_), Some("out")) => {}
+            (Some(acl), Some("in")) => out.push((acl.to_owned(), true)),
+            (Some(acl), Some("out")) => out.push((acl.to_owned(), false)),
             _ => return Err(format!("{iface}: привязка списка доступа не разобрана")),
         }
     }
@@ -256,15 +256,15 @@ fn no_rule(msg: &str) -> bool {
 /// правила — одно чтение.
 pub struct Lists {
     pub lines: Vec<(String, Line)>,
-    bound: BTreeMap<String, Result<Vec<String>, String>>,
+    bound: BTreeMap<String, Result<Vec<(String, bool)>, String>>,
 }
 
 impl Lists {
     /// Списки, привязанные к `iface` на вход, по порядку: в первый пишет и веб-интерфейс роутера.
     /// Интерфейса в настройках нет — отказ: привязка по имени создала бы его.
-    pub fn bound_in(&self, iface: &str) -> Result<&[String], String> {
+    pub fn bound_in(&self, iface: &str) -> Result<Vec<String>, String> {
         match self.bound.get(iface) {
-            Some(b) => b.as_deref().map_err(Clone::clone),
+            Some(b) => b.as_ref().map(|b| b.iter().filter(|(_, i)| *i).map(|(a, _)| a.clone()).collect()).map_err(Clone::clone),
             None => Err(format!("интерфейса {iface:?} нет в настройках роутера")),
         }
     }
@@ -282,7 +282,7 @@ impl Ndms {
     pub async fn acl_lists(&self) -> Result<Lists, RciError> {
         let bound = self.rc("show/rc/interface/", |v| {
             let o = v.as_object().ok_or("настройки интерфейсов: не объект")?;
-            Ok(o.iter().map(|(id, i)| (id.clone(), bound_in(id, i))).collect())
+            Ok(o.iter().map(|(id, i)| (id.clone(), bound_groups(id, i))).collect())
         });
         Ok(Lists { bound: bound.await?, lines: self.acl_lines().await? })
     }
@@ -318,7 +318,7 @@ impl Ndms {
         };
         if bound.is_none() {
             self.write(&bind(iface, &acl), tolerate_none).await?;
-            seen.bound.insert(iface.to_owned(), Ok(vec![acl]));
+            seen.bound.insert(iface.to_owned(), Ok(vec![(acl, true)]));
         }
         Ok(if own { Added::Own } else { Added::Foreign })
     }
@@ -416,25 +416,36 @@ impl Ndms {
             Some(_) => {}
         }
         let mut seen = self.acl_lists().await.map_err(guest_rci)?;
-        let bound = seen.bound_in(iface).map_err(|msg| guest_rci(RciError::Body { op: format!("привязка списка к {iface}"), msg }))?.first().cloned();
-        let unbound = bound.is_none();
-        let list = bound.unwrap_or_else(|| default_list(iface));
-        // Чужой интерфейс с тем же списком получил бы наши разрешения.
-        let shared = seen.bound.iter().find(|(id, b)| {
-            id.as_str() != iface && b.as_ref().is_ok_and(|b| b.contains(&list)) && map.get(id.as_str()).is_none_or(|i| owner_of(&i.description).is_none_or(|(m, _)| m != *module))
-        });
-        if let Some((id, _)) = shared {
-            return Err(GuestError::SharedList(format!("список {list} привязан и к интерфейсу {id}, который модулю не принадлежит: правка списка изменила бы и его")));
-        }
-        // Правила в свежем непривязанном списке начали бы действовать, как только его привяжут.
-        if unbound && seen.lines.iter().any(|(a, l)| *a == list && owner_of(l.description()).is_none_or(|(m, _)| m != *module)) {
-            return Err(GuestError::Rejected(vec![(0, format!("список {list} не привязан к интерфейсу {iface}, и в нём есть чужие правила"))]));
-        }
+        let ins = seen.bound_in(iface).map_err(|msg| guest_rci(RciError::Body { op: format!("привязка списка к {iface}"), msg }))?;
+        let unbound = ins.is_empty();
+        let list = ins.first().cloned().unwrap_or_else(|| default_list(iface));
+        // Правка человека ищется там, где она действует: в списках на входе интерфейса и в целевом.
+        let scope: Vec<String> = ins.into_iter().chain([list.clone()]).collect();
+        let edited = |lines: &[(String, Line)], r: &Rule| lines.iter().any(|(a, l)| scope.contains(a) && same_owner(l.description(), &r.description) && !matches!(l, Line::Known(x) if x.same(r)));
         let rules: Vec<Rule> = want.iter().map(|&(s, d)| acl_rule(module, iface, s, d)).collect();
+        // Проверки ниже — только перед постановкой строки или привязкой: пустой и снимающий набор
+        // проходит, иначе модуль не отозвал бы свои разрешения из списка, ставшего общим.
+        let writes = !want.is_empty() && (unbound || rules.iter().any(|r| !edited(&seen.lines, r) && standing(&seen.lines, &list, r).is_none()));
+        if writes {
+            // Чужой интерфейс с тем же списком (в любую сторону) получил бы наши разрешения.
+            for (id, b) in &seen.bound {
+                if id.as_str() == iface || map.get(id.as_str()).is_some_and(|i| owner_of(&i.description).is_some_and(|(m, _)| m == *module)) {
+                    continue;
+                }
+                let b = b.as_ref().map_err(|msg| guest_rci(RciError::Body { op: format!("привязка списка к {id}"), msg: msg.clone() }))?;
+                if b.iter().any(|(a, _)| *a == list) {
+                    return Err(GuestError::SharedList(format!("список {list} привязан и к интерфейсу {id}, который модулю не принадлежит: правка списка изменила бы и его")));
+                }
+            }
+            // Правила в свежем непривязанном списке начали бы действовать, как только его привяжут.
+            if unbound && seen.lines.iter().any(|(a, l)| *a == list && owner_of(l.description()).is_none_or(|(m, _)| m != *module)) {
+                return Err(GuestError::Rejected(vec![(0, format!("список {list} не привязан к интерфейсу {iface}, и в нём есть чужие правила"))]));
+            }
+        }
         let mut placed = Vec::new();
         for (i, (r, (s, d))) in rules.iter().zip(&want).enumerate() {
             // Своя метка на другом правиле — правка человека: W пишет `acl_drop`.
-            if seen.lines.iter().any(|(_, l)| same_owner(l.description(), &r.description) && !matches!(l, Line::Known(x) if x.same(r))) {
+            if edited(&seen.lines, r) {
                 continue;
             }
             let pair = format!("{} → {}", s.cidr(), d.cidr());
@@ -574,7 +585,7 @@ mod tests {
         }
 
         async fn bound(&self, iface: &str) -> Result<Vec<String>, String> {
-            self.n.acl_lists().await.unwrap().bound_in(iface).map(<[String]>::to_vec)
+            self.n.acl_lists().await.unwrap().bound_in(iface)
         }
 
         /// Команды записи по порядку, без сохранения настроек.

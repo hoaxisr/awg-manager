@@ -1253,6 +1253,78 @@ mod tests {
         assert_eq!(s, 200, "{v}");
     }
 
+    // R1. Список стал общим с чужим интерфейсом, а модуль отзывает разрешения: пустой набор проходит,
+    // своя строка снята, чужие целы; постановка по-прежнему отказ. Мутация: проверка `SharedList` вне
+    // `if writes` → 403 на пустой набор, красный.
+    #[tokio::test]
+    async fn coresock_acl_revoke_in_shared_list() {
+        let c = acl_cx().await;
+        let p = "/ndms/interfaces/Wireguard5/acl";
+        let (a, home) = ("10.8.0.0/24", "192.168.1.0/24");
+        assert_eq!(c.call("PUT", p, "hello", put_acl(&[(a, home)])).await.0, 200);
+        c.f.set_iface("Wireguard7", json!({"description": "plain"}));
+        c.f.acl(|_, b| b.push(("Wireguard7".into(), "USER".into())));
+        c.f.clear();
+        let (s, v) = c.call("PUT", p, "hello", put_acl(&[])).await;
+        assert_eq!((s, &v), (200, &put_acl(&[])), "{v}");
+        assert_eq!(short(acl_cmds(&c.f)), [pair(true, a, home)]);
+        c.f.acl(|l, _| assert_eq!(*l, [ssh(), awgm_devkit::port_line("USER", "hello", 2053)]));
+        c.f.clear();
+        let (s, v) = c.call("PUT", p, "hello", put_acl(&[(a, home)])).await;
+        assert_eq!((s, err(&v)), (403, "not_owned"), "{v}");
+        assert_eq!(acl_cmds(&c.f), vec![]);
+    }
+
+    // R1. Непривязанный список с правилом человека: пустой набор проходит. Мутация: проверка вне
+    // `if writes` → 502 на пустой набор, красный.
+    #[tokio::test]
+    async fn coresock_acl_empty_set_in_unbound_foreign_list() {
+        let c = cx().await;
+        c.f.set_iface("Wireguard9", json!({"description": "[awgm:hello/srv-9]"}));
+        c.f.acl(|l, _| l.push(awgm_devkit::port_line("_WEBADMIN_Wireguard9", "other", 80)));
+        let (s, v) = c.call("PUT", "/ndms/interfaces/Wireguard9/acl", "hello", put_acl(&[])).await;
+        assert_eq!((s, &v), (200, &put_acl(&[])), "{v}");
+        assert_eq!(cmds(&c.f), Vec::<Value>::new());
+    }
+
+    // R4. Привязка чужого интерфейса на выход тоже делает список общим; неразобранная привязка — отказ,
+    // а не «не общий». Мутации: `bound_groups` без `out` / ошибка чужого интерфейса пропущена → красный.
+    #[tokio::test]
+    async fn coresock_acl_shared_out_and_unparsed_foreign_binding() {
+        let c = acl_cx().await;
+        let p = "/ndms/interfaces/Wireguard5/acl";
+        let one = put_acl(&[("10.8.0.0/24", "192.168.1.0/24")]);
+        for (other, code, status) in [(r#"[{"acl":"USER","direction":"out"}]"#, "not_owned", 403), (r#"{"acl":"X"}"#, "", 0)] {
+            let rc: &'static str = format!(r#"{{"Wireguard5":{{"ip":{{"access-group":[{{"acl":"USER","direction":"in"}}]}}}},"Wireguard7":{{"ip":{{"access-group":{other}}}}}}}"#).leak();
+            c.f.clear_rules();
+            c.f.get_rule("/rci/show/rc/interface/", Reply::Raw(rc));
+            c.f.clear();
+            let (s, v) = c.call("PUT", p, "hello", one.clone()).await;
+            assert!(s != 200 && (status == 0 || s == status) && (code.is_empty() || err(&v) == code), "{other}: {s} {v}");
+            assert!(v["message"].as_str().unwrap().contains("Wireguard7"), "{v}");
+            assert_eq!(acl_cmds(&c.f), vec![], "{other}");
+        }
+    }
+
+    // R3. Исправленная человеком строка в списке, не привязанном к интерфейсу, пару не блокирует.
+    // Мутация: поиск правки по всем спискам → пара пропущена, красный.
+    #[tokio::test]
+    async fn coresock_acl_edited_line_in_foreign_list_is_ignored() {
+        let c = acl_cx().await;
+        let p = "/ndms/interfaces/Wireguard5/acl";
+        let (a, home) = ("10.8.0.0/24", "192.168.1.0/24");
+        assert_eq!(c.call("PUT", p, "hello", put_acl(&[(a, home)])).await.0, 200);
+        let at = c.f.acl(|l, _| l.iter().position(|x| x["source"] == "10.8.0.0").unwrap());
+        c.f.acl(|l, _| {
+            l[at]["acl"] = json!("OTHER");
+            l[at]["source-mask"] = json!("255.255.0.0");
+        });
+        c.f.clear();
+        let (s, v) = c.call("PUT", p, "hello", put_acl(&[(a, home)])).await;
+        assert_eq!((s, &v), (200, &put_acl(&[(a, home)])), "{v}");
+        assert_eq!(short(acl_cmds(&c.f)), [pair(false, a, home)]);
+    }
+
     // M2. Свежий непривязанный список с правилом другого модуля — чужой: отказ без команд.
     // Мутация: `is_none_or(m != module)` → `is_none()` → красный.
     #[tokio::test]
