@@ -58,6 +58,8 @@ install_executors() { # $1 = arch, $2 = arch in warpscout file names, $3 = want 
     [[ -f "$built" ]] || { echo "ERROR: no $built: make -C c-core/warpscout cross" >&2; exit 1; }
     install_bin "$built" "$OUT/$1/bin/awgm-warpscout" "$3"
     install -D -m644 "$warpscout/vendor/MONOCYPHER-LICENCE.md" "$OUT/$1/licenses/freevpn/MONOCYPHER-LICENCE.md"
+    # Из неё перенесён signature.rs модуля.
+    install -m644 "$ROOT/rust/crates/awgm-mod-freevpn/PAYLOADGEN-LICENSE" "$OUT/$1/licenses/freevpn/PAYLOADGEN-LICENSE"
     "$ROOT/scripts/fetch-shoes.sh" "$1" "$OUT/$1"
 }
 
