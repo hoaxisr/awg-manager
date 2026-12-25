@@ -11,8 +11,8 @@ func setCommandProcessGroup(cmd *exec.Cmd) {
 	// No-op on non-Linux hosts used for local development builds.
 }
 
-func interruptBeforeKill(*exec.Cmd, time.Duration) (finish func()) {
-	return func() {} // сигналов групп нет, снимает os/exec
+func interruptBeforeKill(*exec.Cmd, time.Duration) {
+	// Сигналов групп нет, снимает os/exec.
 }
 
 func killCommandProcessGroup(cmd *exec.Cmd) {

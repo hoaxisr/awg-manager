@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func setCommandProcessGroup(cmd *exec.Cmd) {
@@ -23,23 +25,31 @@ func setCommandProcessGroup(cmd *exec.Cmd) {
 	}
 }
 
-// interruptBeforeKill меняет снятие команды: сначала SIGINT группе, SIGKILL —
-// через grace. Возвращённую функцию зовут после конца команды: она снимает
-// то, что осталось от прерванной группы.
-func interruptBeforeKill(cmd *exec.Cmd, grace time.Duration) (finish func()) {
-	interrupted := false
+// interruptBeforeKill меняет снятие команды: сначала SIGINT группе, и только
+// когда сама команда вышла или кончился grace — SIGKILL тому, что осталось.
+//
+// Ждём внутри Cancel, а не через WaitDelay: он один на срок до SIGKILL и на
+// ожидание труб, и потомок, держащий вывод, задержал бы Run на весь grace, хотя
+// команда уже вышла.
+func interruptBeforeKill(cmd *exec.Cmd, grace time.Duration) {
 	cmd.Cancel = func() error {
-		interrupted = true
-		// WaitDelay после Cancel — срок до снятия процесса, а без Cancel — срок
-		// ожидания труб у службы, запущенной командой; растёт только первый.
-		// Гонки нет: os/exec читает поле после Cancel, а Wait дожидается его.
-		cmd.WaitDelay = grace
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
-	}
-	return func() {
-		if interrupted {
-			killCommandProcessGroup(cmd)
+		pid := cmd.Process.Pid
+		if err := syscall.Kill(-pid, syscall.SIGINT); err != nil {
+			return err
 		}
+		exited := make(chan struct{})
+		go func() {
+			defer close(exited)
+			// WNOWAIT: код выхода забирает cmd.Wait; забрал раньше — ECHILD.
+			for unix.Waitid(unix.P_PID, pid, nil, unix.WEXITED|unix.WNOWAIT, nil) == unix.EINTR {
+			}
+		}()
+		select {
+		case <-exited:
+		case <-time.After(grace):
+		}
+		killCommandProcessGroup(cmd)
+		return nil
 	}
 }
 

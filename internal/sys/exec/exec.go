@@ -69,8 +69,7 @@ func RunWithOptions(ctx context.Context, name string, args []string, opts Option
 	cmd.WaitDelay = pipeWait
 
 	if opts.InterruptGrace > 0 {
-		// Потомок мог не послушаться SIGINT и пережить саму команду.
-		defer interruptBeforeKill(cmd, opts.InterruptGrace)()
+		interruptBeforeKill(cmd, opts.InterruptGrace)
 	}
 
 	if opts.Dir != "" {

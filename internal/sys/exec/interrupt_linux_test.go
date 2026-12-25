@@ -133,6 +133,35 @@ while :; do sleep 0.05; done`, Options{InterruptGrace: 200 * time.Millisecond})
 	testutil.WaitFor(t, gone(t, dir, "child"), "потомок остался работать")
 }
 
+// Команда дописала и вышла, а вывод держат её потомки: границу не ждём.
+// Потомок из группы снимается, ушедшему в свой сеанс даётся срок ожидания труб.
+func TestRun_InterruptDoesNotWaitForPipeHolders(t *testing.T) {
+	old := pipeWait
+	pipeWait = 50 * time.Millisecond
+	defer func() { pipeWait = old }()
+
+	for _, tc := range []struct{ name, start string }{
+		{"потомок в группе", `sh -c 'trap "" INT; echo $$ > "$DIR/child"; while :; do sleep 0.05; done' &`},
+		{"потомок в своём сеансе", `setsid sh -c 'echo $$ > "$DIR/child"; while [ -d "$DIR" ]; do sleep 0.05; done' &`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			err := runScript(t, dir, `
+trap 'echo saved > "$DIR/state"; exit 130' INT
+`+tc.start+`
+while [ ! -s "$DIR/child" ]; do sleep 0.05; done
+: > "$DIR/ready"
+while :; do sleep 0.05; done`, Options{InterruptGrace: time.Hour})
+			if !errors.Is(err, ErrTimeout) {
+				t.Fatalf("err = %v, want ErrTimeout", err)
+			}
+			if !exists(dir, "state") {
+				t.Fatal("состояние не дописано")
+			}
+		})
+	}
+}
+
 // Отмена вызывающим — то же самое: ни команды, ни потомков не остаётся.
 func TestRun_InterruptOnCancelLeavesNothing(t *testing.T) {
 	dir := t.TempDir()
