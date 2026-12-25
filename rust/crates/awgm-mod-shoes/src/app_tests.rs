@@ -6,7 +6,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener as StdListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::manifest::{Capability, Manifest, stamp};
@@ -64,7 +64,11 @@ struct H {
     streams: Streams,
     revision: std::cell::Cell<u64>,
     words: std::cell::Cell<u64>,
+    /// What the module takes for the time.
+    clock: Arc<Mutex<Now>>,
 }
+
+type Now = Box<dyn Fn() -> SystemTime + Send>;
 
 type Streams = Arc<Mutex<Vec<UnixStream>>>;
 
@@ -321,7 +325,31 @@ impl H {
             streams,
             revision: std::cell::Cell::new(0),
             words: std::cell::Cell::new(0),
+            clock: Arc::new(Mutex::new(Box::new(SystemTime::now))),
         }
+    }
+
+    /// The router was just started and no time server has answered yet.
+    fn clock_unset(&self) {
+        self.clock_at(|| UNIX_EPOCH + Duration::from_secs(50));
+    }
+
+    fn clock_at(&self, now: impl Fn() -> SystemTime + Send + 'static) {
+        *self.clock.lock().expect("no panic") = Box::new(now);
+    }
+
+    /// Waits until shoes was started `count` times.
+    async fn started_in_all(&mut self, count: usize) {
+        while self.starts().len() < count {
+            self.changed().await;
+        }
+    }
+
+    /// Sends the event of a set clock and one of a tunnel, and waits until both
+    /// are dealt with.
+    async fn clock_set(&self) {
+        self.fake.emit(CoreEvent::ClockSet {});
+        self.events(1).await;
     }
 
     async fn holder() -> H {
@@ -415,7 +443,9 @@ impl H {
             config: self.path("firc.conf"),
             lock: self.path("fircd.lock"),
         };
-        let task = tokio::spawn(run(move |k| env.get(k).cloned(), firc, async move {
+        let clock = Arc::clone(&self.clock);
+        let now = move || clock.lock().expect("no panic")();
+        let task = tokio::spawn(run(move |k| env.get(k).cloned(), firc, now, async move {
             let _ = rx.await;
         }));
         Running { task, stop }
@@ -786,7 +816,7 @@ async fn b39_exit_codes() {
         }
     };
     assert_eq!(
-        run(get, Firc::default(), std::future::pending()).await,
+        run(get, Firc::default(), SystemTime::now, std::future::pending()).await,
         exit::CONFIG
     );
     for bytes in [
@@ -797,7 +827,7 @@ async fn b39_exit_codes() {
         std::fs::write(h.path("data/shoes.json"), bytes).expect("written");
         let get = |k: &str| h.env.get(k).cloned();
         assert_eq!(
-            run(get, Firc::default(), std::future::pending()).await,
+            run(get, Firc::default(), SystemTime::now, std::future::pending()).await,
             exit::CONFIG
         );
         assert_eq!(
@@ -4386,4 +4416,155 @@ async fn b68_uninstall_removes_the_time_servers() {
         ntp_commands(&h),
         (vec![], vec![ntp_removal(NTP[0]), ntp_removal(NTP[1])])
     );
+}
+
+/// A module whose shoes cannot get its list, as with a clock that makes every
+/// certificate one of the future. The stored model names the list.
+async fn failing_on_a_list() -> H {
+    let h = H::holder().await;
+    h.store(&one_list());
+    let line = "shoes: rule bootstrap ads: TLS handshake failed; no direct fallback\n";
+    std::fs::write(h.path("fail"), line).expect("written");
+    h
+}
+
+// B69: shoes that failed while the clock was not set is tried once more when it
+// is: on the event, or on another reason to converge that comes before it.
+// Mutations: the event ignored, or B46 kept in the convergence: red.
+#[tokio::test]
+async fn b69_a_set_clock_starts_shoes_that_failed_without_it() {
+    let changed = CoreEvent::TunnelChanged {
+        id: "t-aaaaaa".parse().expect("an id"),
+    };
+    for event in [CoreEvent::ClockSet {}, changed] {
+        let mut h = failing_on_a_list().await;
+        h.clock_unset();
+        let m = h.started().await;
+        h.state_where(|s| s["running"] == false).await;
+        assert_eq!(h.starts().len(), 2);
+        std::fs::remove_file(h.path("fail")).expect("removed");
+        h.clock_at(SystemTime::now);
+        h.fake.emit(event);
+        h.started_in_all(3).await;
+        assert_eq!(h.serving().await["lastError"], Value::Null);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B69: the new try is one, with the one restart of B12, however often the router
+// sets its clock. Mutation: what the clock was at the try not looked at: red.
+#[tokio::test]
+async fn b69_a_set_clock_gives_one_try() {
+    let mut h = failing_on_a_list().await;
+    h.clock_unset();
+    let m = h.started().await;
+    h.state_where(|s| s["running"] == false).await;
+    h.clock_at(SystemTime::now);
+    h.fake.emit(CoreEvent::ClockSet {});
+    h.started_in_all(4).await;
+    let state = h.state_where(|s| s["running"] == false).await;
+    assert_eq!(state["lastError"]["code"], "shoes.rule_list");
+    for _ in 0..2 {
+        h.clock_set().await;
+    }
+    assert_eq!(h.starts().len(), 4);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B69: a failure with the right time is not about the clock, and a clock that is
+// still not set mends nothing. Mutation: either not looked at: red.
+#[tokio::test]
+async fn b69_a_failure_is_left_alone_with_the_same_clock() {
+    for set in [true, false] {
+        let mut h = failing_on_a_list().await;
+        if !set {
+            h.clock_unset();
+        }
+        let m = h.started().await;
+        h.state_where(|s| s["running"] == false).await;
+        h.clock_set().await;
+        assert_eq!(h.starts().len(), 2, "{set}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B69: a clock that is set while shoes is on its way to the second failure, with
+// the event before it, still gives the try; one that was set for the restart of
+// B12 already gives none. Mutations: no look at the clock after the exit, or none
+// at the restart: red.
+#[tokio::test]
+async fn b69_a_clock_set_during_a_start_is_not_missed() {
+    for (set_after, all) in [(2, 4), (1, 2)] {
+        let mut h = failing_on_a_list().await;
+        let starts = h.path("starts");
+        // The module looks at the clock before a start.
+        h.clock_at(move || {
+            let starts = std::fs::read_to_string(&starts).unwrap_or_default();
+            let set = starts.lines().count() >= set_after;
+            UNIX_EPOCH + Duration::from_secs(if set { 1_800_000_000 } else { 50 })
+        });
+        let m = h.started().await;
+        h.started_in_all(all).await;
+        h.state_where(|s| s["running"] == false).await;
+        h.clock_set().await;
+        assert_eq!(h.starts().len(), all);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B69: a try that does not come to a start is a try too. Mutation: only an exit
+// notes what the clock was: red.
+#[tokio::test]
+async fn b69_a_try_without_a_start_is_the_one_try() {
+    let mut h = failing_on_a_list().await;
+    h.clock_unset();
+    let m = h.started().await;
+    h.state_where(|s| s["running"] == false).await;
+    std::fs::remove_file(h.path("fail")).expect("removed");
+    let config = h.path("run/shoes.yaml");
+    std::fs::remove_file(&config).expect("removed");
+    std::fs::create_dir(&config).expect("created");
+    h.clock_at(SystemTime::now);
+    h.clock_set().await;
+    h.state_where(|s| s["lastError"]["code"] == "shoes.config")
+        .await;
+
+    std::fs::remove_dir(&config).expect("removed");
+    h.clock_set().await;
+    assert_eq!(h.get("state").await.1["running"], false);
+    assert_eq!(h.starts().len(), 2);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B69: with a shoes that serves, a set clock is no reason to do anything: neither
+// to converge nor to send a refused model again. The convergence of a lost
+// interface shows that the event is dealt with, and is the only one. Mutations:
+// every such event a convergence, or a shoes that runs not looked at: red.
+#[tokio::test]
+async fn b69_a_set_clock_is_nothing_to_a_shoes_that_runs() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    h.clock_unset();
+    let m = h.started().await;
+    h.served().await;
+    std::fs::write(h.path("reject"), REJECTED).expect("written");
+    h.reloaded(&other_rule()).await;
+    h.clock_at(SystemTime::now);
+
+    let before = h.count("GET /tunnels");
+    let (tx, mut made) = mpsc::unbounded_channel();
+    let f = h.fake.clone();
+    // A convergence makes the interface first and reads the tunnels then.
+    h.fake.on("POST", "/ndms/interfaces", move |_| {
+        let all = f.requests();
+        let _ = tx.send(all.iter().filter(|r| r.path == "/tunnels").count());
+    });
+    h.fake.emit(CoreEvent::ClockSet {});
+    h.fake.emit(CoreEvent::IfaceChanged {
+        id: "OpkgTun0".into(),
+        hook: HookName::IfDestroyed,
+    });
+    let count = within("the interface", made.recv()).await;
+    assert_eq!(count, Some(before));
+    assert_eq!(m.stop().await, exit::OK);
 }

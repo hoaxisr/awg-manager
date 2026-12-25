@@ -523,7 +523,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   tunnel reports changes for as long as it lives, and each would be another
   attempt. A change of the model, a tunnel change that alters the configuration,
   or enable sends it. A configuration that did not pass the check stays the
-  failed one when shoes then refuses an older one that waited.
+  failed one when shoes then refuses an older one that waited. One exception: a
+  try made before the clock of the router was set (B69).
 
 - **B47 - A tunnel that cannot be used never means direct.** Source: task, core
   `link` (`MODULES.md` §1). The kernel name of a tunnel is `link.kernel`. A
@@ -1050,6 +1051,26 @@ tunnel interfaces that already exist, and never passes through the module itself
   Accepted (2026-12-25): after "Reset module settings" the servers stay in the
   router, for they have no label; and when the module dies between the record and
   the command, an address the user then adds by hand is removed by a disable.
+
+- **B69 - A start that failed before the clock was set gets one more try.**
+  Source: R063, decision of the maintainer of 2026-12-25. From a reboot until NTP
+  no list can be downloaded over https, so without copies on disk (B56) shoes
+  gives up (B12), and by B46 nothing would start it once the time is right. The
+  module notes at each start of shoes whether the clock was set. When shoes does
+  not run, its last start was made without the time and the clock is right now,
+  B46 does not hold: `clock.set` of the core sends the same configuration again,
+  and so does any other reason to converge (B45). The clock is also looked at when
+  shoes exits for the second time, since it can be set, and the event come, while
+  shoes is failing.
+
+  That is one start, with its one restart (B12): it is made with the right time,
+  so a failure of it is an ordinary one. The router reports every NTP update, not
+  the first only; one that finds shoes running, routing off or a failure that is
+  not about the clock does nothing.
+
+  The clock counts as not set before 2026-01-01: no build of this module is older
+  than that, and a router begins at 1970. Failure: a router whose clock begins
+  later than that is taken for one that is right, and B46 holds.
 
 ## Start, stop, removal
 

@@ -2,6 +2,8 @@
 //! of the router is shoes, they are looked up through upstreams that need the
 //! right time (B67), and after a reboot the clock is at 1970.
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use awgm_proto::core::{Core, CoreError};
 use awgm_store::StoreHandle;
 use serde::Deserialize;
@@ -14,6 +16,14 @@ use crate::tun;
 const ADDRESSES: [&str; 2] = ["89.109.251.21", "194.190.168.1"];
 /// Servers the router uses while its configuration has none.
 const NAMES: [&str; 2] = ["1.ntp.keenetic.ru", "2.ntp.keenetic.ru"];
+
+/// 2026-01-01 UTC. No build of this module is older: an earlier time is that of a
+/// router that has not asked a time server since it was started.
+const OLDEST_BUILD: Duration = Duration::from_secs(1_767_225_600);
+
+pub fn clock_is_set(now: SystemTime) -> bool {
+    now >= UNIX_EPOCH + OLDEST_BUILD
+}
 
 /// Adds what the router lacks of the two addresses. Any server of the
 /// configuration replaces the router's own ones, so without one of the user's

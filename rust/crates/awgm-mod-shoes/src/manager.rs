@@ -49,6 +49,8 @@ pub enum Msg {
     /// The convergence of the start: answered when it is done.
     Initial(oneshot::Sender<()>),
     IfaceDestroyed(String),
+    /// The router has set its clock, as it does every so often.
+    ClockSet,
     Enable(Done),
     /// `fircd --release` ended.
     Released(io::Result<ExitStatus>),
@@ -247,6 +249,9 @@ pub struct Manager {
     /// A disable was asked for and did not complete, whichever step failed:
     /// while the right is still ours, nothing starts shoes.
     disable_incomplete: bool,
+    now: Box<dyn Fn() -> SystemTime + Send>,
+    /// The clock of the router was not set when shoes was last tried (B69).
+    tried_unset: bool,
     firc: Firc,
     /// `fircd --release` runs: the enables that wait for it. A disable empties
     /// the list and leaves the command running.
@@ -312,6 +317,7 @@ pub struct Setup {
     pub data_dir: PathBuf,
     pub secret: Secret,
     pub firc: Firc,
+    pub now: Box<dyn Fn() -> SystemTime + Send>,
 }
 
 /// Starts the manager thread. It ends after [`Msg::Shutdown`].
@@ -354,6 +360,8 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         list_states: Vec::new(),
         unrouted: Vec::new(),
         disable_incomplete: false,
+        now: setup.now,
+        tried_unset: false,
         firc: setup.firc,
         releasing: None,
         unavailable: Vec::new(),
@@ -379,6 +387,7 @@ impl Manager {
                     });
                 }
                 Msg::IfaceDestroyed(id) => self.iface_destroyed(&id),
+                Msg::ClockSet => self.clock_set(),
                 Msg::Enable(done) => {
                     reply = self.enable(done);
                     command = true;
@@ -575,6 +584,19 @@ impl Manager {
         }
     }
 
+    /// Whether the last try of a shoes that does not run was made with a clock
+    /// that is right only now. A new try ends that (B69).
+    fn clock_was_why(&self) -> bool {
+        let running = self.supervisor.as_ref().is_some_and(|s| s.id().is_some());
+        !running && self.tried_unset && ntp::clock_is_set((self.now)())
+    }
+
+    fn clock_set(&mut self) {
+        if self.failed.is_some() && self.clock_was_why() {
+            self.converge();
+        }
+    }
+
     /// The interface, shoes and the routes, as the holder of the right.
     fn engage(&mut self) {
         let iface = self.interface();
@@ -630,7 +652,11 @@ impl Manager {
         };
         let config = self.fit_cache(config);
         let mut failed = false;
-        if let Some(f) = self.failed.as_mut().filter(|f| f.config == config) {
+        let again = self.clock_was_why();
+        if let Some(f) = self.failed.as_mut()
+            && f.config == config
+            && !again
+        {
             // Another model can give the same configuration.
             f.model = model.clone();
             failed = true;
@@ -669,6 +695,7 @@ impl Manager {
         {
             return self.problem("shoes.config", e);
         }
+        self.tried_unset = !ntp::clock_is_set((self.now)());
         match supervisor.apply(config.clone()) {
             Ok(applied) => {
                 let waits = supervisor.waits();
@@ -1345,6 +1372,9 @@ impl Manager {
         let Some(supervisor) = &mut self.supervisor else {
             return;
         };
+        // Looked at before the restart: a clock set in between counts as not set,
+        // which costs one try at most.
+        let unset = !ntp::clock_is_set((self.now)());
         let ended = supervisor.on_exited(run);
         let running = supervisor.id().is_some();
         if !matches!(ended, Ok(Exited::Expected)) {
@@ -1354,6 +1384,7 @@ impl Manager {
         match ended {
             Ok(Exited::Expected) => return,
             Ok(Exited::Restarted(status)) => {
+                self.tried_unset = unset;
                 self.starting = true;
                 self.answered = false;
                 self.engine_problem(
@@ -1362,6 +1393,7 @@ impl Manager {
                 );
             }
             Ok(Exited::ReloadGivenUp(status)) => {
+                self.tried_unset = unset;
                 self.starting = true;
                 self.answered = false;
                 self.engine_problem(
@@ -1381,6 +1413,7 @@ impl Manager {
                 self.wanted_failed();
             }
             Err(e) => {
+                self.tried_unset = unset;
                 self.starting = running;
                 self.answered = false;
                 self.problem("shoes.exited", e);
@@ -1390,6 +1423,8 @@ impl Manager {
         if !running && let Some(failed) = &mut self.failed {
             failed.why = self.last_error.clone();
         }
+        // The clock can have been set while shoes was failing.
+        self.clock_set();
     }
 }
 
