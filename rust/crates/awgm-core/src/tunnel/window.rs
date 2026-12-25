@@ -150,8 +150,11 @@ impl Window {
             self.level(running);
             return if first { HookVerdict::Confirmed } else { HookVerdict::Nothing };
         }
-        // 2.
+        // 2. Подтверждённая команда в другую сторону сменена не нами: её эха больше не ждём.
         if running == enabled {
+            if let Some(c) = self.cmd.as_mut().filter(|c| c.confirmed) {
+                c.gone = true;
+            }
             self.level(running);
             return HookVerdict::Nothing;
         }
@@ -355,6 +358,9 @@ mod tests {
                                 if first { HookVerdict::Confirmed } else { HookVerdict::Nothing }
                             }
                             2 => {
+                                if let Some(c) = c.as_mut().filter(|c| c.confirmed) {
+                                    c.gone = true;
+                                }
                                 seen(&mut ctr, &mut ctr_up, &mut wrn);
                                 HookVerdict::Nothing
                             }
