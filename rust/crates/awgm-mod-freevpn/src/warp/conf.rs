@@ -1,4 +1,4 @@
-//! Маскировка AWG (`none` / `custom`), разбор CPS-сигнатур `I1..I5`, сборка `.conf`,
+//! Проверка маскировки AWG, разбор CPS-сигнатур `I1..I5`, сборка `.conf`,
 //! именование туннелей и экспорт конфигурации WARP.
 
 use std::fmt;
@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
+use crate::signature::is_generated_profile;
 
 use super::ops::{resolve_awg_for_conf, validate_account_for_conf};
 use super::validate::{hex_decode, hex_encode, valid_endpoint};
@@ -251,36 +252,24 @@ pub fn normalize_awg_params(mut a: AwgParams) -> AwgParams {
         a.i3.clear();
         a.i4.clear();
         a.i5.clear();
-    } else if prof == "custom" {
-        a.signature_profile = "custom".to_owned();
+    } else if prof == "custom" || is_generated_profile(&prof) {
+        a.signature_profile = prof;
     }
     a
 }
 
-/// Строгая проверка и нормализация `AwgParams`: допустимы только `"none"` и `"custom"`.
+/// Строгая проверка и нормализация `AwgParams`: `"none"`, `"custom"` или профиль-генератор.
 pub fn validate_awg_params(mut input: AwgParams) -> Result<AwgParams, FreeVpnError> {
     input.content_padding = normalize_content_padding(&input.content_padding)?;
-    let prof = input.signature_profile.trim().to_ascii_lowercase();
-    match prof.as_str() {
-        "" | "none" => {
-            input.signature_profile = "none".to_owned();
-            input.i1.clear();
-            input.i2.clear();
-            input.i3.clear();
-            input.i4.clear();
-            input.i5.clear();
-        }
-        "custom" => {
-            input.signature_profile = "custom".to_owned();
-            check_signature_packets(&input)?;
-        }
-        other => {
-            return Err(FreeVpnError::InvalidInput(format!(
-                "профиль сигнатуры {other:?} не поддерживается: используйте «без сигнатуры» (none) или свою (custom)"
-            )));
-        }
+    let awg = normalize_awg_params(input);
+    let prof = awg.signature_profile.as_str();
+    if !matches!(prof, "none" | "custom") && !is_generated_profile(prof) {
+        return Err(FreeVpnError::InvalidInput(format!(
+            "профиль сигнатуры {prof:?} не поддерживается: используйте quic_initial, dns, dtls, свою (custom) или без сигнатуры (none)"
+        )));
     }
-    Ok(normalize_awg_params(input))
+    check_signature_packets(&awg)?;
+    Ok(awg)
 }
 
 pub fn normalize_config(mut c: FreeVpnConfig) -> FreeVpnConfig {

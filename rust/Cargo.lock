@@ -170,11 +170,13 @@ dependencies = [
 name = "awgm-mod-freevpn"
 version = "3.0.0"
 dependencies = [
+ "aes-gcm",
  "awgm-devkit",
  "awgm-proto",
  "awgm-store",
  "axum",
  "base64",
+ "hkdf",
  "http-body-util",
  "hyper",
  "hyper-util",

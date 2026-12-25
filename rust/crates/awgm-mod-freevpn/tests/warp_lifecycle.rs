@@ -1614,12 +1614,22 @@ async fn warp_b13_b14_set_address_validation_and_conflict() {
     );
 }
 
-// B26: по умолчанию `signatureProfile = "none"`; допускаются только `none` и `custom`;
-// все прочие профили (`quic_initial`, `stun`, `dns`, `dtls`, `sip`) отклоняются `400`.
+// B26: умолчание — `quic_initial`, и у нового файла данных, и у файла без поля; годны ещё `dns`,
+// `dtls`, `none` и `custom`, прочие профили (`stun`, `sip`) отклоняются `400`.
 #[test]
-fn warp_item6_signature_none_and_custom_only() {
-    assert_eq!(AwgParams::default().signature_profile, "none");
-    for rejected in ["quic_initial", "stun", "dns", "dtls", "sip", "bogus"] {
+fn warp_item6_signature_profiles() {
+    assert_eq!(AwgParams::default().signature_profile, "quic_initial");
+    let partial: AwgParams = serde_json::from_str(r#"{"jc":7}"#).unwrap();
+    assert_eq!(partial.signature_profile, "quic_initial");
+    for profile in ["quic_initial", "dns", "dtls", "none", " QUIC_Initial "] {
+        let awg = AwgParams {
+            signature_profile: profile.to_owned(),
+            ..AwgParams::default()
+        };
+        let ok = warp::validate_awg_params(awg).unwrap();
+        assert_eq!(ok.signature_profile, profile.trim().to_lowercase());
+    }
+    for rejected in ["stun", "sip", "bogus"] {
         let awg = AwgParams {
             signature_profile: rejected.to_owned(),
             ..AwgParams::default()
@@ -1699,6 +1709,38 @@ fn warp_item4_partial_config_patch() {
     assert!(c3.warp_api_route.is_none());
     assert_eq!(c3.awg.jc, 7);
     assert_eq!(c3.awg.i1, "<b 0x0102>");
+}
+
+// B26: сигнатура прежнего профиля в новый не переезжает; присланная вместе с профилем остаётся.
+#[test]
+fn warp_config_profile_change_drops_old_signature() {
+    let mut data = ModuleData::default();
+    let mut patch = |awg: AwgParamsPatch| {
+        let patch = ConfigPatch {
+            awg: Some(awg),
+            ..ConfigPatch::default()
+        };
+        warp::apply_config_patch(&mut data, patch).unwrap().awg
+    };
+    let own = AwgParamsPatch {
+        signature_profile: Some("custom".to_owned()),
+        i1: Some("<b 0x0102>".to_owned()),
+        i2: Some("<r 5>".to_owned()),
+        ..AwgParamsPatch::default()
+    };
+    assert_eq!(patch(own).i1, "<b 0x0102>");
+    let profile = |p: &str| AwgParamsPatch {
+        signature_profile: Some(p.to_owned()),
+        ..AwgParamsPatch::default()
+    };
+    let dns = patch(profile("dns"));
+    assert_eq!((dns.i1.as_str(), dns.i2.as_str()), ("", ""));
+    let ready = AwgParamsPatch {
+        i1: Some("<b 0x0304>".to_owned()),
+        ..profile("dtls")
+    };
+    assert_eq!(patch(ready).i1, "<b 0x0304>");
+    assert_eq!(patch(profile("dtls")).i1, "<b 0x0304>", "тот же профиль сигнатуру не трогает");
 }
 
 // B27, B39, B45: сборка .conf, derive_warp_tunnel_name и отсутствие секретов в Debug.

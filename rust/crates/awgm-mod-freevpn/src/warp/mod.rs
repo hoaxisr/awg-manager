@@ -14,6 +14,7 @@ use zeroize::Zeroize;
 
 use crate::error::FreeVpnError;
 use crate::fetch::{FetchError, FetchRoute};
+use crate::signature::GENERATED_PROFILES;
 
 pub use crate::warp_import::parse_account_import;
 pub use conf::{
@@ -405,7 +406,8 @@ pub struct TunnelAccount {
 }
 
 /// Параметры маскировки AmneziaWG для WARP.
-/// До переноса `internal/signature` из 2.x допустимы только профили `"none"` и `"custom"`.
+/// Профиль — генератор из [`crate::signature`] (пустой `i1` означает «собрать при использовании»),
+/// `"custom"` со своими `i1..i5` или `"none"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AwgParams {
@@ -438,13 +440,13 @@ pub struct AwgParams {
 }
 
 fn default_signature_profile() -> String {
-    "none".to_owned()
+    GENERATED_PROFILES[0].to_owned()
 }
 
 impl Default for AwgParams {
     fn default() -> Self {
         Self {
-            signature_profile: "none".to_owned(),
+            signature_profile: default_signature_profile(),
             jc: 4,
             jmin: 40,
             jmax: 70,

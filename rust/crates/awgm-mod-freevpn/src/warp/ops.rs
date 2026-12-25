@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
+use crate::signature::{ensure_signature, is_generated_profile};
 use crate::warp_import::parse_account_import;
 
 use super::conf::{
@@ -329,16 +330,19 @@ pub(crate) fn validate_account_for_conf(acct: &WarpAccount) -> Result<WarpAccoun
     Ok(clean)
 }
 
+/// Маскировка, с которой туннель создаётся: проверенная и с готовой сигнатурой.
 pub(crate) fn resolve_awg_for_conf(
     base: &AwgParams,
     override_awg: Option<&AwgParams>,
     protocol: Protocol,
 ) -> Result<AwgParams, FreeVpnError> {
     if protocol == Protocol::Wg {
-        return Ok(AwgParams::default());
+        return Ok(AwgParams {
+            signature_profile: "none".to_owned(),
+            ..AwgParams::default()
+        });
     }
-    let chosen = override_awg.cloned().unwrap_or_else(|| base.clone());
-    validate_awg_params(chosen)
+    ensure_signature(validate_awg_params(override_awg.unwrap_or(base).clone())?)
 }
 
 /// Импорт аккаунта WARP в `ModuleData` с проверкой занятости ключа; прежняя регистрация уходит в
@@ -486,6 +490,15 @@ pub fn apply_config_patch(
     }
     if let Some(awg_patch) = patch.awg {
         let mut awg = cfg.awg;
+        // Сигнатура прежнего профиля новому не подходит: пустая соберётся при использовании.
+        if let Some(profile) = &awg_patch.signature_profile
+            && is_generated_profile(&profile.trim().to_ascii_lowercase())
+            && *profile != awg.signature_profile
+        {
+            for i in [&mut awg.i1, &mut awg.i2, &mut awg.i3, &mut awg.i4, &mut awg.i5] {
+                i.clear();
+            }
+        }
         if let Some(v) = awg_patch.signature_profile {
             awg.signature_profile = v;
         }
@@ -754,7 +767,7 @@ impl PreparedWarpSwap {
                 override_awg,
                 Protocol::Awg,
             )?),
-            (None, Some(custom)) => Some(validate_awg_params(custom.clone())?),
+            (None, Some(custom)) => Some(resolve_awg_for_conf(custom, None, Protocol::Awg)?),
             (None, None) => None,
         };
 
