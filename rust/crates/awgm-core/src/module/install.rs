@@ -1820,7 +1820,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         /// Порты `aa`: заявка со строкой и строка без заявки; рядом — порт `bb` и правило человека.
         async fn ports(&self) {
             for (who, n) in [("aa", 2053), ("bb", 2055)] {
-                let c = crate::module::ports::PortClaim { module: name(who), wan: Some("PPPoE0".into()), closed: BTreeSet::new(), off: false };
+                let c = crate::module::ports::PortClaim { module: name(who), on: ["PPPoE0".to_owned()].into(), closed: BTreeSet::new(), off: false };
                 self.w.store.update(move |d| { d.ports.insert(format!("tcp/{n}").parse().unwrap(), c); Ok::<(), ()>(()) }).await.unwrap();
             }
             let mut ssh = port_line("x", 22);

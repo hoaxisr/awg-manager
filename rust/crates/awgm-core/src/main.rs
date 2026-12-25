@@ -576,7 +576,7 @@ pub(crate) async fn serve_with(
         Ok(cl) => {
             let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog), fetch: env.paths.fetch.clone(), space: disk::free_space };
             let modules = module::spawn(env.modules, env.paths, bus.clone(), Some(tunnels.clone()), Boot::Run);
-            let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc, tunnels.wan());
+            let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc, tunnels.wans());
             let ports_task = ports.start(env.modules_read);
             let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
             let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone() });
@@ -656,7 +656,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     let listener = coresock::bind(&paths.run);
     let modules = module::spawn(reg, paths, bus.clone(), None, Boot::Held);
     // Закрыть порт можно и без WAN, а открывать здесь некому.
-    let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), under(root, "/proc"), tokio::sync::watch::channel(None).1);
+    let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), under(root, "/proc"), tokio::sync::watch::channel(tunnel::wan::Wans::default()).1);
     let cs = match listener {
         Ok(cl) => {
             let r = coresock::router(CoreSock { tunnels: None, ndms: ndms.clone(), store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone() });

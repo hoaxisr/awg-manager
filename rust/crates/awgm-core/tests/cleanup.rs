@@ -375,7 +375,7 @@ async fn cleanup_clears_traces_without_module() {
 async fn cleanup_closes_ports_by_label() {
     let x = Cx::new("ports").await;
     x.put("aa", awgm_proto::VERSION, NONE, |_| {});
-    x.core_json(json!({"schema": 1, "ports": {"tcp/2053": {"module": "aa", "wan": "PPPoE0"}}}));
+    x.core_json(json!({"schema": 1, "ports": {"tcp/2053": {"module": "aa", "on": ["PPPoE0"]}}}));
     let mut ssh = port_line("USER", "x", 22);
     ssh["description"] = "ssh".into();
     let bound = ("PPPoE0".to_owned(), "USER".to_owned());

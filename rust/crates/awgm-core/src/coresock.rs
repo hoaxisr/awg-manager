@@ -296,7 +296,7 @@ async fn events_post(State(st): State<St>, c: Caller, Raw(b): Raw<EVENT_BODY_MAX
 pub(crate) fn port_refused(e: ports::Refusal) -> ApiError {
     match e {
         ports::Refusal::Held(m) => ApiError::new(Code::Conflict, format!("порт занят модулем {m}")).with_details(serde_json::json!({ "holder": m })),
-        ports::Refusal::Listening => ApiError::new(Code::Conflict, "порт уже слушает другая программа роутера"),
+        ports::Refusal::Listening => ApiError::new(Code::Conflict, "порт слушает другой процесс"),
         ports::Refusal::Ndms(e) => guest_error(e),
         ports::Refusal::Internal(m) => ApiError::new(Code::Internal, m),
     }

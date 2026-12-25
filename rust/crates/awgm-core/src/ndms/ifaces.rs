@@ -29,6 +29,8 @@ pub struct Iface {
     pub ipv4: String,
     pub address: String,
     pub security_level: String,
+    /// `ip global`: выход в интернет.
+    pub global: bool,
     pub priority: i64,
     /// Момент списка, из которого взята запись; хуки его не двигают — это возраст полей,
     /// которых хуки не несут (F532).
@@ -52,6 +54,7 @@ impl Iface {
             ipv4: String::new(),
             address: String::new(),
             security_level: String::new(),
+            global: false,
             priority: 0,
             fetched_at: Instant::now(),
             resolved: Some(kernel.to_owned()),
@@ -504,6 +507,7 @@ fn parse_list(v: &Value, at: Instant) -> Result<BTreeMap<String, Iface>, RciErro
             ipv4: layer(e, "ipv4"),
             address: s(e, "address"),
             security_level: s(e, "security-level"),
+            global: e.get("global").and_then(Value::as_bool).unwrap_or_default(),
             priority: e.get("priority").and_then(Value::as_i64).unwrap_or_default(),
             fetched_at: at,
             resolved: None,

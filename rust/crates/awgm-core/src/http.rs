@@ -1305,7 +1305,7 @@ mod tests {
         m.ready(&aa, crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
         until(&mut tap, &m, "aa", ModuleState::Running).await;
         let key: PortKey = "tcp/2053".parse().unwrap();
-        let claim = PortClaim { module: aa.clone(), wan: Some("PPPoE0".into()), closed: Default::default(), off: false };
+        let claim = PortClaim { module: aa.clone(), on: ["PPPoE0".to_owned()].into(), closed: Default::default(), off: false };
         x.w.store.update(move |c| { c.ports.insert(key, claim); Ok::<(), ()>(()) }).await.unwrap();
         x._f.acl(|l, _| l.push(awgm_devkit::port_line("USER", "aa", 2053)));
         let data = x.d.join("data/aa.json");

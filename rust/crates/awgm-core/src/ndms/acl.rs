@@ -2,6 +2,7 @@
 //! вместе с правилами пользователя (стенд KN-1810, 5.02.C.2) — `index` отсюда не уходит, список
 //! целиком не снимается никогда.
 
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU16;
 
@@ -198,14 +199,12 @@ fn rule(o: &Map<String, Value>, description: &str) -> Option<Rule> {
 }
 
 /// Список, в который пишет веб-интерфейс роутера, пока к интерфейсу на вход не привязан другой.
-pub fn default_list(iface: &str) -> String {
+fn default_list(iface: &str) -> String {
     format!("_WEBADMIN_{iface}")
 }
 
-/// Списки, привязанные к `iface` на вход, по порядку: в первый пишет и веб-интерфейс роутера.
-/// Интерфейса в настройках нет — отказ: привязка по имени создала бы его.
-fn bound_in(rc: &Value, iface: &str) -> Result<Vec<String>, String> {
-    let i = rc.get(iface).ok_or_else(|| format!("интерфейса {iface:?} нет в настройках роутера"))?;
+/// Привязки на вход интерфейса `iface` по его настройкам `i`.
+fn bound_in(iface: &str, i: &Value) -> Result<Vec<String>, String> {
     let groups = match i.pointer("/ip/access-group") {
         None => return Ok(Vec::new()),
         Some(Value::Array(a)) => a,
@@ -230,6 +229,24 @@ fn no_rule(msg: &str) -> bool {
     msg.to_ascii_lowercase().contains("no rule found to delete")
 }
 
+/// Списки доступа и их привязки, прочитанные разом. Свои правки `acl_add` вносит и сюда: на все
+/// правила — одно чтение.
+pub struct Lists {
+    pub lines: Vec<(String, Line)>,
+    bound: BTreeMap<String, Result<Vec<String>, String>>,
+}
+
+impl Lists {
+    /// Списки, привязанные к `iface` на вход, по порядку: в первый пишет и веб-интерфейс роутера.
+    /// Интерфейса в настройках нет — отказ: привязка по имени создала бы его.
+    pub fn bound_in(&self, iface: &str) -> Result<&[String], String> {
+        match self.bound.get(iface) {
+            Some(b) => b.as_deref().map_err(Clone::clone),
+            None => Err(format!("интерфейса {iface:?} нет в настройках роутера")),
+        }
+    }
+}
+
 /// Правки одного списка вызывающий ведёт по очереди: между чтением и записью замка нет.
 impl Ndms {
     /// Строки всех списков доступа, свежим чтением.
@@ -237,10 +254,14 @@ impl Ndms {
         self.rc("show/rc/access-list", parse).await
     }
 
-    /// См. `bound_in`. Настройки — всем деревом: имя вроде `GigabitEthernet0/Vlan2` в путь не
+    /// Настройки интерфейсов — всем деревом: имя вроде `GigabitEthernet0/Vlan2` в путь не
     /// кладётся, а чтение отсутствующего оставило бы E в журнале роутера.
-    pub async fn acl_bound_in(&self, iface: &str) -> Result<Vec<String>, RciError> {
-        self.rc("show/rc/interface/", |v| bound_in(v, iface)).await
+    pub async fn acl_lists(&self) -> Result<Lists, RciError> {
+        let bound = self.rc("show/rc/interface/", |v| {
+            let o = v.as_object().ok_or("настройки интерфейсов: не объект")?;
+            Ok(o.iter().map(|(id, i)| (id.clone(), bound_in(id, i))).collect())
+        });
+        Ok(Lists { bound: bound.await?, lines: self.acl_lines().await? })
     }
 
     async fn rc<T>(&self, path: &str, f: impl FnOnce(&Value) -> Result<T, String>) -> Result<T, RciError> {
@@ -252,20 +273,21 @@ impl Ndms {
     /// привязывается после строки. Повтор после обрыва доводит начатое: стоящую строку второй раз
     /// не ставит (NDMS отказал бы с E в журнале), недостающую привязку добавляет. Отвязанный список
     /// с чужими строками не привязывается: они начали бы действовать.
-    pub async fn acl_add(&self, iface: &str, r: &Rule) -> Result<Added, WriteError> {
-        let bound = self.acl_bound_in(iface).await?.into_iter().next();
+    pub async fn acl_add(&self, iface: &str, r: &Rule, seen: &mut Lists) -> Result<Added, WriteError> {
+        let bound = seen.bound_in(iface).map_err(|msg| RciError::Body { op: format!("привязка списка к {iface}"), msg })?.first().cloned();
         let acl = bound.clone().unwrap_or_else(|| default_list(iface));
-        let lines = self.acl_lines().await?;
-        if bound.is_none() && lines.iter().any(|(a, l)| *a == acl && owner_of(l.description()).is_none()) {
+        if bound.is_none() && seen.lines.iter().any(|(a, l)| *a == acl && owner_of(l.description()).is_none()) {
             return Ok(Added::NotOpen(format!("список {acl} не привязан к интерфейсу {iface}, и в нём есть чужие правила")));
         }
-        let mut own = standing(&lines, &acl, r);
+        let mut own = standing(&seen.lines, &acl, r);
         if own.is_none() {
             // Терпимый отказ — единственный `status: error`, доходящий сюда как `Ok`.
             own = if write::status_errors(&self.write(&permit(&acl, r), duplicate).await?).is_empty() {
+                seen.lines.push((acl.clone(), Line::Known(r.clone())));
                 Some(true)
             } else {
-                standing(&self.acl_lines().await?, &acl, r)
+                seen.lines = self.acl_lines().await?;
+                standing(&seen.lines, &acl, r)
             };
         }
         let Some(own) = own else {
@@ -273,6 +295,7 @@ impl Ndms {
         };
         if bound.is_none() {
             self.write(&bind(iface, &acl), tolerate_none).await?;
+            seen.bound.insert(iface.to_owned(), Ok(vec![acl]));
         }
         Ok(if own { Added::Own } else { Added::Foreign })
     }
@@ -382,6 +405,16 @@ mod tests {
             self.f.acl(|l, _| *l = serde_json::from_str(lines).unwrap_or_default());
         }
 
+        /// Порт 2053 на PPPoE0 по свежему чтению.
+        async fn add(&self) -> Result<Added, WriteError> {
+            let mut seen = self.n.acl_lists().await?;
+            self.n.acl_add("PPPoE0", &port(2053), &mut seen).await
+        }
+
+        async fn bound(&self, iface: &str) -> Result<Vec<String>, String> {
+            self.n.acl_lists().await.unwrap().bound_in(iface).map(<[String]>::to_vec)
+        }
+
         /// Команды записи по порядку, без сохранения настроек.
         fn sent(&self) -> Vec<Value> {
             self.f.posts().into_iter().filter(|p| !awgm_devkit::is_save(p)).collect()
@@ -456,22 +489,35 @@ mod tests {
     #[tokio::test]
     async fn acl_bound_in_inbound_in_order() {
         let c = chan(RC_BOUND, "[]").await;
-        assert_eq!(c.n.acl_bound_in("PPPoE0").await.unwrap(), ["USER", "_WEBADMIN_PPPoE0"]);
-        assert!(c.n.acl_bound_in("PPPoE1").await.unwrap_err().to_string().contains("PPPoE1"));
+        assert_eq!(c.bound("PPPoE0").await.unwrap(), ["USER", "_WEBADMIN_PPPoE0"]);
+        assert!(c.bound("PPPoE1").await.unwrap_err().contains("PPPoE1"));
         c.answer(RC_FREE, "[]");
-        assert_eq!(c.n.acl_bound_in("PPPoE0").await.unwrap(), Vec::<String>::new());
-        assert_eq!(c.n.acl_bound_in("Bridge0").await.unwrap(), Vec::<String>::new());
+        assert_eq!(c.bound("PPPoE0").await.unwrap(), Vec::<String>::new());
+        assert_eq!(c.bound("Bridge0").await.unwrap(), Vec::<String>::new());
         for bad in [r#"{"PPPoE0":{"ip":{"access-group":[{"acl":"X"}]}}}"#, r#"{"PPPoE0":{"ip":{"access-group":{"acl":"X"}}}}"#] {
             c.answer(bad, "[]");
-            assert!(c.n.acl_bound_in("PPPoE0").await.is_err(), "{bad}");
+            assert!(c.bound("PPPoE0").await.is_err(), "{bad}");
         }
+    }
+
+    // Несколько правил — одно чтение: второе видит строку и привязку первого. Мутации: строка или привязка
+    // в прочитанное не вносится → лишняя команда, красный.
+    #[tokio::test]
+    async fn acl_add_many_by_one_read() {
+        let c = chan(RC_FREE, "{}").await;
+        let mut seen = c.n.acl_lists().await.unwrap();
+        for _ in 0..2 {
+            assert_eq!(c.n.acl_add("PPPoE0", &port(2053), &mut seen).await.unwrap(), Added::Own);
+        }
+        assert_eq!(c.sent(), [permit_body("_WEBADMIN_PPPoE0"), bind_body()]);
+        assert_eq!(c.f.gets("/rci/show/rc/access-list"), 1);
     }
 
     // B3. Мутации: привязка до строки; имя списка не `_WEBADMIN_`; без привязки → красный.
     #[tokio::test]
     async fn acl_add_without_bound_list_line_then_binding() {
         let c = chan(RC_FREE, "{}").await;
-        assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Own);
+        assert_eq!(c.add().await.unwrap(), Added::Own);
         assert_eq!(c.sent(), [permit_body("_WEBADMIN_PPPoE0"), bind_body()]);
     }
 
@@ -480,7 +526,7 @@ mod tests {
     #[tokio::test]
     async fn acl_add_into_users_first_list() {
         let c = chan(RC_BOUND, LINES).await;
-        assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Own);
+        assert_eq!(c.add().await.unwrap(), Added::Own);
         assert_eq!(c.sent(), [permit_body("USER")]);
     }
 
@@ -496,14 +542,14 @@ mod tests {
     #[tokio::test]
     async fn acl_add_standing_foreign_not_doubled() {
         let c = chan(RC_BOUND, line(json!({"description": "mine"}))).await;
-        assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Foreign);
+        assert_eq!(c.add().await.unwrap(), Added::Foreign);
         // Человек поправил только текст — строка наша.
         c.answer(RC_BOUND, line(json!({"description": "vpn [awgm:hello/port-tcp-2053]"})));
-        assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Own);
+        assert_eq!(c.add().await.unwrap(), Added::Own);
         // Метка о другом порту или другого модуля — не наша.
         for d in ["[awgm:hello/port-tcp-2054]", "[awgm:other/port-tcp-2053]"] {
             c.answer(RC_BOUND, line(json!({"description": d})));
-            assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Foreign, "{d}");
+            assert_eq!(c.add().await.unwrap(), Added::Foreign, "{d}");
         }
         assert_eq!(c.sent(), Vec::<Value>::new());
     }
@@ -515,7 +561,7 @@ mod tests {
         const DUP: Reply = Reply::Status("Network::Acl: A duplicate was found for the rule being set.");
         let c = chan(RC_BOUND, line(json!({"disable": true}))).await;
         c.f.rule("access-list", DUP);
-        let Added::NotOpen(why) = c.n.acl_add("PPPoE0", &port(2053)).await.unwrap() else { panic!() };
+        let Added::NotOpen(why) = c.add().await.unwrap() else { panic!() };
         assert!(why.contains("USER"), "{why}");
         assert_eq!(c.sent(), [permit_body("USER")]);
         // Гонка: строка встала между чтением и командой.
@@ -529,7 +575,7 @@ mod tests {
                 f.get_rule("/rci/show/rc/access-list", Reply::Raw(now));
             });
             // Ответ на команду выбран до того, как задача проснётся: рантайм однопоточный.
-            assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), want);
+            assert_eq!(c.add().await.unwrap(), want);
             late.await.unwrap();
         }
     }
@@ -541,12 +587,12 @@ mod tests {
         let two = format!("[{},{}]", &OURS[1..OURS.len() - 1], &THEIRS[1..THEIRS.len() - 1].replace("2053", "22"));
         for lines in [THEIRS, two.leak()] {
             let c = chan(RC_FREE, lines).await;
-            let Added::NotOpen(why) = c.n.acl_add("PPPoE0", &port(2053)).await.unwrap() else { panic!() };
+            let Added::NotOpen(why) = c.add().await.unwrap() else { panic!() };
             assert!(why.contains("_WEBADMIN_PPPoE0 не привязан"), "{why}");
             assert_eq!(c.sent(), Vec::<Value>::new());
         }
         let c = chan(RC_FREE, LINES).await;
-        assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Own);
+        assert_eq!(c.add().await.unwrap(), Added::Own);
         assert_eq!(c.sent(), [permit_body("_WEBADMIN_PPPoE0"), bind_body()]);
     }
 
@@ -562,7 +608,7 @@ mod tests {
             json!({"destination-port": "2054"}),
         ] {
             c.answer(RC_BOUND, line(patch.clone()));
-            assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Own, "{patch}");
+            assert_eq!(c.add().await.unwrap(), Added::Own, "{patch}");
             assert_eq!(c.sent(), [permit_body("USER")], "{patch}");
         }
     }
@@ -573,13 +619,13 @@ mod tests {
     async fn acl_add_after_lost_reply_finishes() {
         let c = chan(RC_FREE, "[]").await;
         c.f.rule("access-list", Reply::Transport);
-        assert!(matches!(c.n.acl_add("PPPoE0", &port(2053)).await, Err(WriteError::Transport(_))));
+        assert!(matches!(c.add().await, Err(WriteError::Transport(_))));
         assert_eq!(c.sent(), [permit_body("_WEBADMIN_PPPoE0")], "привязка без строки");
         c.answer(RC_FREE, OURS);
-        assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Own);
+        assert_eq!(c.add().await.unwrap(), Added::Own);
         assert_eq!(c.sent(), [bind_body()]);
         c.answer(RC_BOUND, OURS);
-        assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Own);
+        assert_eq!(c.add().await.unwrap(), Added::Own);
         assert_eq!(c.sent(), [permit_body("USER")]);
     }
 
@@ -588,11 +634,11 @@ mod tests {
     async fn acl_add_refusals_stop() {
         let c = chan(RC_FREE, "[]").await;
         c.f.rule("access-list", Reply::Status("boom"));
-        assert!(matches!(c.n.acl_add("PPPoE0", &port(2053)).await, Err(WriteError::Status { .. })));
+        assert!(matches!(c.add().await, Err(WriteError::Status { .. })));
         assert_eq!(c.sent(), [permit_body("_WEBADMIN_PPPoE0")]);
         for (rc, lines) in [("{}", "[]"), (RC_FREE, r#""x""#)] {
             c.answer(rc, lines);
-            assert!(c.n.acl_add("PPPoE0", &port(2053)).await.is_err());
+            assert!(c.add().await.is_err());
             assert_eq!(c.sent(), Vec::<Value>::new(), "{rc} {lines}");
         }
     }

@@ -118,10 +118,11 @@ pub(crate) fn guarded(full: Router, auth: Auth, modules: Modules) -> Router {
     r
 }
 
-/// Порты модулей; текущий WAN — PPPoE0, `/proc` пуст.
+/// Порты модулей; WAN один — PPPoE0, `/proc` пуст.
 pub(crate) fn ports(w: &World, modules: Modules) -> crate::module::ports::Ports {
     crate::sys::listen::tests::empty(&w.proc);
-    let wan = tokio::sync::watch::channel(Some("PPPoE0".to_owned())).1;
+    let ppp = "PPPoE0".to_owned();
+    let wan = tokio::sync::watch::channel(crate::tunnel::wan::Wans { now: Some(ppp.clone()), all: [ppp].into() }).1;
     crate::module::ports::Ports::new(w.store.clone(), w.bus.clone(), w.ndms.clone(), modules, w.proc.clone(), wan)
 }
 
