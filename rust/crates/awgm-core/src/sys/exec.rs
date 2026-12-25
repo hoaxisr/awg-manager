@@ -212,6 +212,10 @@ mod recorder {
             self.rules.lock().unwrap().push((args_contain.to_owned(), reply));
         }
 
+        pub(crate) fn unrule(&self, args_contain: &str) {
+            self.rules.lock().unwrap().retain(|(s, _)| s != args_contain);
+        }
+
         /// Команды по порядку: программа с аргументами, без stdin.
         pub(crate) fn lines(&self) -> Vec<String> {
             self.calls().into_iter().map(|(program, args, _)| Cmd { program, args, stdin: None }.line()).collect()
