@@ -100,8 +100,26 @@ func NewStore(dataDir string, cipher Cipher) (*Store, error) {
 	return s, nil
 }
 
+// schemaVersion 2 — нетронутая маскировка по умолчанию переведена на jc 10.
+const schemaVersion = 2
+
+// migrateDefaultJc: файл пишется целиком при первом же скане, и прежнее
+// умолчание (jc 4) осело бы в нём навсегда. Меняется только набор, где человек не
+// тронул ничего; I1..I5 у этого профиля генерируем мы, они остаются. Один раз, по
+// версии файла: выбранное позже jc 4 — уже выбор.
+func migrateDefaultJc(saved AWGParams) AWGParams {
+	bare := saved
+	bare.I1, bare.I2, bare.I3, bare.I4, bare.I5, bare.GeneratedDomain = "", "", "", "", "", ""
+	old := DefaultConfig().AWG
+	old.Jc = 4
+	if bare == old {
+		saved.Jc = DefaultConfig().AWG.Jc
+	}
+	return saved
+}
+
 func (s *Store) load() error {
-	s.state = fileState{SchemaVersion: 1, Config: DefaultConfig()}
+	s.state = fileState{SchemaVersion: schemaVersion, Config: DefaultConfig()}
 	data, err := os.ReadFile(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -113,6 +131,10 @@ func (s *Store) load() error {
 	if err := json.Unmarshal(data, &st); err != nil {
 		storage.QuarantineCorrupt(s.path, err)
 		return nil
+	}
+	if st.SchemaVersion < 2 {
+		st.Config.AWG = migrateDefaultJc(st.Config.AWG)
+		st.SchemaVersion = schemaVersion
 	}
 	st.Config = normalizeConfig(st.Config)
 	s.state = st
