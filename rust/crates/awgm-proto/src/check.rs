@@ -34,7 +34,7 @@ pub enum CheckCause {
     NoLink,
     /// Выход — в городе из `excludeColos`.
     SkippedPlace,
-    /// Связь есть, но трафик идёт мимо WARP.
+    /// Сервер отвечает, но WARP на нём не работает: в ответе нет `warp=on|plus`.
     NotWarp,
 }
 

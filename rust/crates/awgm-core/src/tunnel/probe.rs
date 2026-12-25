@@ -181,7 +181,7 @@ fn judge(spec: &ProbeSpec, a: Answer) -> Outcome {
         return no_link(latency_ms, UNRECOGNIZED.into());
     }
     let (cause, error) = if !matches!(t.warp.as_str(), "on" | "plus") {
-        (Some(CheckCause::NotWarp), "трафик идёт мимо WARP")
+        (Some(CheckCause::NotWarp), "сервер отвечает, но WARP на нём не работает")
     } else if spec.exclude_colos.contains(&t.colo) {
         (Some(CheckCause::SkippedPlace), "выход в пропускаемом городе")
     } else {
@@ -383,7 +383,8 @@ mod tests {
     async fn warp_off_is_not_warp() {
         let o = warp(&trace("HEL", "warp=off\n"), &["HEL"]).await;
         assert_eq!((o.ok, o.cause, o.colo.as_str()), (false, Some(CheckCause::NotWarp), "HEL"));
-        assert!(o.latency_ms.is_some() && !o.error.is_empty(), "{o:?}");
+        assert!(o.latency_ms.is_some(), "{o:?}");
+        assert_eq!(o.error, "сервер отвечает, но WARP на нём не работает");
     }
 
     // Мутация: пустой `warp` — успех (так в 2.x) → красный.
@@ -403,7 +404,7 @@ mod tests {
         assert!(o.latency_ms.is_some() && !o.error.is_empty(), "{o:?}");
     }
 
-    // Страница-заглушка — не «мимо WARP», а «связи нет». Мутация: `not_warp` → красный.
+    // Страница-заглушка — не «WARP не работает», а «связи нет». Мутация: `not_warp` → красный.
     #[tokio::test]
     async fn warp_garbage_200_is_no_link() {
         let long = format!("colo={}\nwarp=on\n", "A".repeat(8));
