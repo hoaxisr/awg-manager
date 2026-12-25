@@ -161,8 +161,9 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
   мутации инвалидируют `firc.data`; чтения, предпросмотр и проба туннеля,
   разбор стратегий и их проверка — нет. Неизвестный изменяющий маршрут
   инвалидирует общий ключ, а не считается чтением по имени метода. Не инвалидируют только `GET`, `HEAD`, `OPTIONS` и
-  любой метод на `/tunnels/preview`, `/tunnels/probe`, `/strategies/parse` и
-  `/strategy-check` (`DELETE` — остановка проверки). Проверки автосписка
+  любой метод на `/tunnels/preview`, `/tunnels/probe` и `/strategy-check`
+  (`DELETE` — остановка проверки), а на `/strategies/parse` — только `POST`:
+  `DELETE` удаляет стратегию с именем `parse`. Проверки автосписка
   меняют данные: `/system/autolist/check` выключает правила,
   `/system/autolist/probe` может добавить домен; `/system/config/save` пишет
   файл. Отказы: ошибка после возможной мутации также инвалидирует.

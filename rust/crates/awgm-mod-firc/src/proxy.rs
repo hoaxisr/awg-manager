@@ -185,12 +185,17 @@ fn is_sync_events(segments: &[&str]) -> bool {
 
 /// Не меняют данные только чтения, предпросмотр и проба туннеля, разбор стратегий и их проверка
 /// (`DELETE` — стоп). `autolist/check` выключает правила, `autolist/probe` может добавить домен,
-/// `config/save` пишет файл.
+/// `config/save` пишет файл. `/strategies/parse` — разбор только для `POST`: `DELETE` удаляет
+/// стратегию с именем `parse` (маршрут `/strategies/{name}`).
 fn is_mutating(method: &str, path: &str) -> bool {
     if matches!(method, "GET" | "HEAD" | "OPTIONS") {
         return false;
     }
-    !matches!(path, "/tunnels/preview" | "/tunnels/probe" | "/strategies/parse" | "/strategy-check")
+    match path {
+        "/tunnels/preview" | "/tunnels/probe" | "/strategy-check" => false,
+        "/strategies/parse" => method != "POST",
+        _ => true,
+    }
 }
 
 /// Состояние прокси: сокет `fircd` и признак зрителя панели из `viewers`.
@@ -563,6 +568,7 @@ mod tests {
             ("GET", "/api/m/firc/v1/strategies", "/api/v1/strategies", false, false),
             ("DELETE", "/api/m/firc/v1/strategies/my", "/api/v1/strategies/my", true, false),
             ("POST", "/api/m/firc/v1/strategies/parse", "/api/v1/strategies/parse", false, false),
+            ("DELETE", "/api/m/firc/v1/strategies/parse", "/api/v1/strategies/parse", true, false),
             ("POST", "/api/m/firc/v1/strategy-check", "/api/v1/strategy-check", false, false),
             ("DELETE", "/api/m/firc/v1/strategy-check", "/api/v1/strategy-check", false, false),
             ("GET", "/api/m/firc/v1/strategy-files", "/api/v1/strategy-files", false, false),
@@ -749,7 +755,8 @@ mod tests {
         assert!(invalidations(&x.fake).is_empty());
     }
 
-    // B18, B19. Мутация: `autolist/check` среди исключений → красный.
+    // B18, B19. Мутация: `autolist/check` среди исключений / `strategies/parse` — исключение для
+    // любого метода или ни для какого → красный.
     #[tokio::test]
     async fn b18_invalidation_matrix() {
         let x = fx("invalidate", |req: AxumRequest| {
@@ -770,6 +777,7 @@ mod tests {
             ("POST", "/api/m/firc/v1/tunnels/preview", false),
             ("POST", "/api/m/firc/v1/tunnels/probe", false),
             ("POST", "/api/m/firc/v1/strategies/parse", false),
+            ("DELETE", "/api/m/firc/v1/strategies/parse", true),
             ("POST", "/api/m/firc/v1/strategy-check", false),
             ("DELETE", "/api/m/firc/v1/strategy-check?id=1", false),
             ("POST", "/api/m/firc/v1/strategies", true),
