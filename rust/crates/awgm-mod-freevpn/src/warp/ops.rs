@@ -656,20 +656,44 @@ pub(crate) fn resolve_create_address_v4(
     Ok(candidate)
 }
 
-/// Вычисляет имя создаваемого туннеля с учётом `autoRename` и `colo`.
-pub(crate) fn resolve_create_name(raw_name: &str, colo: &str, auto_rename: bool) -> String {
-    let mut name = if raw_name.trim().is_empty() {
-        "WARP".to_owned()
-    } else {
-        raw_name.trim().to_owned()
-    };
-    if auto_rename
-        && !colo.trim().is_empty()
-        && let Some(derived) = derive_warp_tunnel_name(&name, colo)
-    {
-        name = derived;
+/// Имя, которое даёт сам модуль, свободное среди туннелей: занято — первый свободный номер
+/// («WARP HEL», «WARP HEL 2», «WARP HEL 3»).
+fn free_tunnel_name(name: String, tunnels: &[TunnelRef]) -> String {
+    let taken = |n: &str| tunnels.iter().any(|t| t.name.trim() == n);
+    if !taken(&name) {
+        return name;
     }
-    name
+    let base = name
+        .rsplit_once(' ')
+        .filter(|(_, num)| num.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(name.as_str(), |(base, _)| base);
+    let mut next = base.to_owned();
+    let mut num = 1u32;
+    while taken(&next) {
+        num += 1;
+        next = format!("{base} {num}");
+    }
+    next
+}
+
+/// Вычисляет имя создаваемого туннеля с учётом `autoRename` и `colo`. Введённое пользователем не
+/// меняется, даже если занято.
+pub(crate) fn resolve_create_name(
+    raw_name: &str,
+    colo: &str,
+    auto_rename: bool,
+    tunnels: &[TunnelRef],
+) -> String {
+    let given = raw_name.trim();
+    let name = if given.is_empty() { "WARP" } else { given };
+    let derived = auto_rename
+        .then(|| derive_warp_tunnel_name(name, colo))
+        .flatten();
+    match derived {
+        Some(derived) => free_tunnel_name(derived, tunnels),
+        None if given.is_empty() => free_tunnel_name(name.to_owned(), tunnels),
+        None => name.to_owned(),
+    }
 }
 
 /// Подготавливает офлайн-создание туннеля с повторным использованием ключа основного слота (B17).
@@ -704,7 +728,7 @@ pub fn prepare_create_reuse_account(
     )?;
     let clean = validate_account_for_conf(&primary)?;
     let address_v4 = resolve_create_address_v4(&req.address_v4, &clean.address_v4, used_ipv4)?;
-    let name = resolve_create_name(&req.name, &req.colo, data.config.auto_rename);
+    let name = resolve_create_name(&req.name, &req.colo, data.config.auto_rename, tunnels);
     Ok(WarpCreatePlan {
         mode: req.mode,
         name,
@@ -734,6 +758,7 @@ impl PreparedWarpSwap {
     pub fn prepare(
         data: &ModuleData,
         tun: &TunnelRef,
+        tunnels: &[TunnelRef],
         req: &ApplyRequest,
     ) -> Result<Self, FreeVpnError> {
         valid_endpoint(&req.endpoint)?;
@@ -773,7 +798,8 @@ impl PreparedWarpSwap {
         check_owned_warp_target_exact(tun, req.mode, target_id, &data.owned)?;
 
         let new_name = if data.config.auto_rename && !req.colo.trim().is_empty() {
-            derive_warp_tunnel_name(&tun.name, &req.colo)
+            // Выведенное имя с нынешним не совпадает, поэтому сам туннель его не занимает.
+            derive_warp_tunnel_name(&tun.name, &req.colo).map(|n| free_tunnel_name(n, tunnels))
         } else {
             None
         };

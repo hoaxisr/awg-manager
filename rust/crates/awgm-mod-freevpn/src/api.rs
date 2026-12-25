@@ -1198,6 +1198,7 @@ pub(crate) async fn warp_create_unified(
                 &st.fetch,
                 &st.store,
                 CreateNewParams {
+                    tunnels: snapshot.tunnels(),
                     used_ipv4: snapshot.used_ipv4(),
                     req: &req,
                     secret,
@@ -1358,7 +1359,7 @@ pub(crate) async fn warp_swap_unified(
         }
         let target_id = req.target_id.trim();
         let tun = snapshot.get_tunnel(req.mode, target_id)?;
-        let prepared = PreparedWarpSwap::prepare(&data, &tun, &req)?;
+        let prepared = PreparedWarpSwap::prepare(&data, &tun, snapshot.tunnels(), &req)?;
 
         let raw_t = snapshot
             .raw_tunnel(prepared.target_mode, &prepared.target_id)
