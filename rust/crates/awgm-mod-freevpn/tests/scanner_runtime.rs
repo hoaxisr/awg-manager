@@ -86,7 +86,6 @@ fn sample_tunnel(
         iface: iface.to_owned(),
         endpoint: "162.159.192.10:2408".to_owned(),
         colo: String::new(),
-        loc: String::new(),
         address_v4: "172.16.0.2".to_owned(),
         local_public_key: local_public_key.to_owned(),
         peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
@@ -854,7 +853,6 @@ async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
                 handshake_ms: 10,
                 ping_ms: 20,
                 colo: "HEL".to_owned(),
-                loc: "FI".to_owned(),
                 warp: "on".to_owned(),
                 tg_ok: true,
             })

@@ -577,11 +577,9 @@ pub struct TunnelRef {
     pub name: String,
     pub iface: String,
     pub endpoint: String,
-    /// Место сервера: код площадки и код страны; у чужих туннелей пусто.
+    /// Код площадки сервера; у чужих туннелей пусто.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub colo: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub loc: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub address_v4: String,
     #[serde(skip_serializing)]

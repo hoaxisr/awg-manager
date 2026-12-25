@@ -1012,8 +1012,6 @@ struct ApplyApiRequest {
     endpoint: String,
     #[serde(default)]
     colo: String,
-    #[serde(default)]
-    loc: String,
     #[serde(default = "default_mode")]
     mode: TargetMode,
     #[serde(default)]
@@ -1049,7 +1047,6 @@ async fn apply_post(
         action: body.action,
         endpoint: body.endpoint,
         colo: body.colo,
-        loc: body.loc,
         mode: body.mode,
         target_id: body.target_id,
         name: body.name,
@@ -1267,7 +1264,7 @@ pub(crate) async fn warp_create_unified(
             },
         };
 
-        let place = Place::new(&req.colo, &req.loc, &req.endpoint);
+        let place = Place::new(&req.colo, &req.endpoint);
         let executed = Arc::new(plan.finish(created));
         let exec_commit = executed.clone();
         let hold_op_lock = opts.hold_op_lock;
@@ -1394,7 +1391,7 @@ pub(crate) async fn warp_swap_unified(
             Some(lock) => lock,
             None => st.op_lock.lock().await,
         };
-        let place = Place::new(&req.colo, &req.loc, &prepared.target_endpoint);
+        let place = Place::new(&req.colo, &prepared.target_endpoint);
         let id = prepared.target_id.clone();
         if let Err(e) = st
             .update(move |d| {

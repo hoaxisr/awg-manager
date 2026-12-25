@@ -37,7 +37,6 @@ pub struct ApplyRequest {
     pub action: String,
     pub endpoint: String,
     pub colo: String,
-    pub loc: String,
     pub mode: TargetMode,
     pub target_id: String,
     pub name: String,

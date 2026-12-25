@@ -5590,7 +5590,7 @@ async fn target_of(h: &H, id: &str) -> Value {
         .clone()
 }
 
-// B41, B43: место сервера (`colo`, `loc`) пишется при создании и смене, отдаётся в `/targets` и
+// B41, B43: место сервера (`colo`) пишется при создании и смене, отдаётся в `/targets` и
 // переживает перезапуск; смена на сервер с неизвестным местом прежнее не оставляет.
 #[tokio::test]
 async fn freevpn_targets_report_place_of_owned_tunnel() {
@@ -5612,7 +5612,6 @@ async fn freevpn_targets_report_place_of_owned_tunnel() {
                 "action": "create",
                 "endpoint": "162.159.192.1:2408",
                 "colo": "HEL",
-                "loc": "FI",
                 "reuseAccount": true
             }),
         )
@@ -5628,9 +5627,9 @@ async fn freevpn_targets_report_place_of_owned_tunnel() {
         ]),
     );
     let t = target_of(&h, "t-plcaaa").await;
-    assert_eq!((&t["colo"], &t["loc"]), (&json!("HEL"), &json!("FI")));
+    assert_eq!(t["colo"], "HEL");
     let foreign = target_of(&h, "t-forgn2").await;
-    assert!(foreign.get("colo").is_none() && foreign.get("loc").is_none(), "{foreign}");
+    assert!(foreign.get("colo").is_none(), "{foreign}");
 
     apply_puts(
         &h,
@@ -5644,21 +5643,17 @@ async fn freevpn_targets_report_place_of_owned_tunnel() {
     let (s, v) = h
         .post(
             "/api/m/freevpn/apply",
-            &swap("162.159.192.2:2408", json!({"colo": "FRA", "loc": "DE"})),
+            &swap("162.159.192.2:2408", json!({"colo": "FRA"})),
         )
         .await;
     assert_eq!(s, 200, "{v}");
     let t = target_of(&h, "t-plcaaa").await;
-    assert_eq!((&t["colo"], &t["loc"]), (&json!("FRA"), &json!("DE")));
+    assert_eq!(t["colo"], "FRA");
     assert_eq!(m.stop().await, exit::OK);
 
     let m = h.started().await;
     let t = target_of(&h, "t-plcaaa").await;
-    assert_eq!(
-        (&t["colo"], &t["loc"]),
-        (&json!("FRA"), &json!("DE")),
-        "место обязано читаться с диска"
-    );
+    assert_eq!(t["colo"], "FRA", "место обязано читаться с диска");
 
     // Тот же сервер (правка одной маскировки): место прежнее и верное.
     let (s, v) = h
@@ -5673,7 +5668,7 @@ async fn freevpn_targets_report_place_of_owned_tunnel() {
     assert_eq!(s, 200, "{v}");
     let t = target_of(&h, "t-plcaaa").await;
     assert!(
-        t.get("colo").is_none() && t.get("loc").is_none(),
+        t.get("colo").is_none(),
         "у нового сервера осталось место прежнего: {t}"
     );
     assert_eq!(m.stop().await, exit::OK);
@@ -5705,7 +5700,7 @@ async fn freevpn_place_hidden_when_server_changed_elsewhere() {
 
     h.fake.rule("GET", "/tunnels", 200, list("162.159.192.7:2408"));
     let t = target_of(&h, "t-plcbbb").await;
-    assert!(t.get("colo").is_none() && t.get("loc").is_none(), "{t}");
+    assert!(t.get("colo").is_none(), "{t}");
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -5733,7 +5728,7 @@ async fn freevpn_apply_swap_unknown_put_outcome_is_checked_once() {
             .post(
                 "/api/m/freevpn/apply",
                 &json!({"action": "swap", "targetId": SWAP_ID, "endpoint": endpoint,
-                        "colo": "FRA", "loc": "DE"}),
+                        "colo": "FRA"}),
             )
             .await;
         assert_eq!((s, v["code"].clone()), want, "{name}: {v}");
@@ -5748,7 +5743,8 @@ async fn freevpn_apply_swap_unknown_put_outcome_is_checked_once() {
     }
 }
 
-// Место уходит с туннелем: и по `tunnel.deleted`, и при сведении на старте.
+// Место уходит с туннелем: и по `tunnel.deleted`, и при сведении на старте. Страна (`loc`) в файле —
+// от прежних сборок: он читается, а поле уходит с первой записью.
 #[tokio::test]
 async fn freevpn_place_removed_with_tunnel() {
     let h = H::new("fv-place-del").await;
@@ -5786,7 +5782,7 @@ async fn freevpn_place_removed_with_tunnel() {
     wait_event_reason(&mut events, "tunnel_deleted").await;
     assert_eq!(
         disk_json(&h)["places"],
-        json!({"t-plcccc": {"colo": "FRA", "loc": "DE", "endpoint": "162.159.192.2:2408"}})
+        json!({"t-plcccc": {"colo": "FRA", "endpoint": "162.159.192.2:2408"}})
     );
     assert_eq!(m.stop().await, exit::OK);
 
@@ -6120,7 +6116,7 @@ async fn get_warp_swap_end_to_end() {
     assert_eq!(gw["result"]["name"], "WARP FRA");
     assert_eq!(gw["result"]["endpoint"], "162.159.193.7:2408");
     let t = target_of(&h, SWAP_ID).await;
-    assert_eq!((&t["colo"], &t["loc"]), (&json!("FRA"), &json!("DE")));
+    assert_eq!(t["colo"], "FRA");
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -6744,7 +6740,7 @@ async fn get_warp_fallback_is_only_a_colo_excluded_reject() {
     assert_eq!(gw["errorCode"], "freevpn.no_working_attempt");
     let fb = &gw["fallbackHit"];
     assert_eq!(fb["endpoint"], "162.159.192.12:2408", "{gw}");
-    assert_eq!((&fb["pingMs"], &fb["colo"], &fb["loc"]), (&json!(12), &json!("DME"), &json!("RU")));
+    assert_eq!((&fb["pingMs"], &fb["colo"]), (&json!(12), &json!("DME")));
     // Без этого настоящий помощник об отброшенных не сообщает.
     for run in scout_runs(&log) {
         assert_eq!(run["emit_rejects"], true);

@@ -261,6 +261,7 @@ pub struct EngineEvent {
     pub ping_ms: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub colo: String,
+    /// Страна выходного адреса клиента, а не сервера: Cloudflare так отвечает на `cdn-cgi/trace`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub loc: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -298,7 +299,6 @@ impl EngineEvent {
             handshake_ms: self.handshake_ms,
             ping_ms: self.ping_ms,
             colo: bound_field(&self.colo, 32),
-            loc: bound_field(&self.loc, 32),
             warp: bound_field(&self.warp, 32),
             tg_ok: self.tg_ok,
         }
@@ -331,7 +331,6 @@ pub struct Hit {
     pub handshake_ms: u32,
     pub ping_ms: u32,
     pub colo: String,
-    pub loc: String,
     pub warp: String,
     pub tg_ok: bool,
 }

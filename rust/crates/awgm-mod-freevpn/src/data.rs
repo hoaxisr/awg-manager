@@ -59,25 +59,23 @@ pub struct PendingCreate {
     pub temp_created: bool,
 }
 
-/// Место сервера `endpoint`: код площадки Cloudflare и код страны; пустая строка — неизвестно.
+/// Место сервера `endpoint`: код площадки Cloudflare.
+// Без `deny_unknown_fields`: в файле прежних сборок рядом лежит `loc`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Place {
     pub colo: String,
-    pub loc: String,
     /// Адрес, к которому место относится: у туннеля с другим сервером оно не показывается.
     pub endpoint: String,
 }
 
 impl Place {
-    /// `None` — о месте не известно ничего.
-    pub fn new(colo: &str, loc: &str, endpoint: &str) -> Option<Self> {
-        let place = Self {
-            colo: normalize_code(colo).unwrap_or_default(),
-            loc: normalize_code(loc).unwrap_or_default(),
+    /// `None` — площадка неизвестна.
+    pub fn new(colo: &str, endpoint: &str) -> Option<Self> {
+        Some(Self {
+            colo: normalize_code(colo)?,
             endpoint: endpoint.trim().to_owned(),
-        };
-        (!place.colo.is_empty() || !place.loc.is_empty()).then_some(place)
+        })
     }
 }
 
