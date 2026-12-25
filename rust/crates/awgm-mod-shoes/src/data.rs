@@ -1547,7 +1547,7 @@ mod tests {
     fn b51_routes_are_the_pools_and_the_safe_addresses() {
         let tunnel = json!({"tunnel": "t-aaaaaa"});
         let changes = json!({
-            "dnsServers": ["udp://9.9.9.9:53", "https://[2001:db8::53]/dns-query"],
+            "dnsServers": ["udp://9.9.9.9:53", "udp://[2001:db8::53]"],
             "rules": [
                 {"ipCidrs": ["100.64.1.0/24"], "target": "direct"},
                 {"ipCidrs": ["203.0.113.7/24", "2001:db9::/32", "198.51.100.1"], "target": tunnel},

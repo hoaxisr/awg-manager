@@ -382,6 +382,14 @@ describe('shoes model: hints and places', () => {
 		expect(problems(model({ fakeIp: { enabled: false, ipv4Range: '', ipv6Range: null } }))).toEqual([]);
 	});
 
+	it('problems names an encrypted DNS server given by an IPv6 address', () => {
+		const kinds = (...dnsServers: string[]) => problems(model({ dnsServers })).map((p) => [p.place.field, p.kind]);
+		for (const server of ['https://[2001:db8::1]/dns-query', 'tls://[2001:db8::1]:853', 'h3://[2001:db8::1]/dns-query']) {
+			expect(kinds('https://1.1.1.1/dns-query', server), server).toEqual([['dnsServers', 'dnsIpv6']]);
+		}
+		expect(kinds('udp://[2001:db8::1]', 'tcp://[2001:db8::1]:53', 'https://dns.example/dns-query{?dns}', 'https://dns.example/[a]')).toEqual([]);
+	});
+
 	it('plainDns waits for the address while its start is being typed', () => {
 		const text = 'https://1.1.1.1/dns-query';
 		const typed = [...text].map((_, i) => text.slice(0, i + 1));

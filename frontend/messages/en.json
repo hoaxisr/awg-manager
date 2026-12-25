@@ -7661,6 +7661,7 @@
 	"m_shoes_field_via": "The tunnel for downloading no longer exists",
 	"m_shoes_field_interval": "While copies are kept on disk, a list is updated no more than once in 6 hours",
 	"m_shoes_field_dns": "Check the address of the DNS server",
+	"m_shoes_field_dns_ipv6": "Encrypted DNS with an IPv6 address is not supported. Enter an IPv4 address",
 	"m_shoes_field_pool": "Check the address range",
 	"m_shoes_field_rewrite": "Check the name: it is not valid, has no address or conflicts with a name above",
 	"m_shoes_field_cache": "Copies of the lists cannot be kept there",

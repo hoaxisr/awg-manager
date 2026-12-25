@@ -55,6 +55,12 @@ describe('shoes advanced settings', () => {
 		expect(field('Серверы DNS').value).toBe('9.9.9.9');
 	});
 
+	it('an encrypted server by an IPv6 address is refused in words', () => {
+		show(model({ dnsServers: ['https://[2001:db8::1]/dns-query'] }));
+		expect(field('Серверы DNS')).toBeInvalid();
+		expect(field('Серверы DNS')).toHaveAccessibleDescription('Шифрованный DNS с адресом IPv6 не поддерживается. Укажите адрес IPv4');
+	});
+
 	it('an unencrypted server is told at the field: noticeably, and not as an error', () => {
 		const words = /^Адрес с udp:\/\/, tcp:\/\/ или без начала — обычный DNS\./;
 		const notice = () => document.querySelector('.notice');

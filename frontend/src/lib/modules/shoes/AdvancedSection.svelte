@@ -35,7 +35,8 @@
 	let typedDns = $state('');
 	const dns = $derived(dnsFromText(typedDns).join() === model.dnsServers.join() ? typedDns : dnsToText(model.dnsServers));
 	const plain = $derived(plainDns(model.dnsServers));
-	const dnsError = $derived(model.dnsServers.length === 0 ? m.m_shoes_field_dns() : errorAt('dnsServers'));
+	const dnsProblem = $derived(problems(model).find((p) => p.place.field === 'dnsServers'));
+	const dnsError = $derived(dnsProblem ? PROBLEMS[dnsProblem.kind]() : errorAt('dnsServers'));
 
 	const pool = (changes: Partial<Model['fakeIp']>) => set({ fakeIp: { ...model.fakeIp, ...changes } });
 

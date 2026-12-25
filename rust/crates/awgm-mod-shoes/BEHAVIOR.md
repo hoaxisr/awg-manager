@@ -460,7 +460,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   | a title | `groups[i].title`, `ruleSets[i].title` |
   | a tag or a URL of a rule set, two ways to fetch one URL (B48) | `ruleSets[i]` |
   | a short interval while lists are kept (B56) | `ruleSets[i].updateInterval` |
-  | no upstream, or one that is not a DNS server URL | `dnsServers` |
+  | no upstream, one that is not a DNS server URL, an encrypted one by an IPv6 address (B67) | `dnsServers` |
   | a Fake DNS pool | `fakeIp.ipv4Range`, `fakeIp.ipv6Range` |
   | a rewrite: its pattern, no address, an order shoes cannot keep (B17) | `rewrites[i]`, of two the later |
   | what is not an IP address in a rewrite | `rewrites[i].addresses` |

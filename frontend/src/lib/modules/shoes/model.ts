@@ -11,7 +11,7 @@ export interface Draft {
 
 export type Place = { section: 'rules' | 'groups' | 'lists' | 'advanced' | 'model'; index?: number; field?: string };
 
-export type ProblemKind = 'emptyRule' | 'noTarget' | 'noMembers' | 'noUrl' | 'shortInterval' | 'noDns' | 'noPool';
+export type ProblemKind = 'emptyRule' | 'noTarget' | 'noMembers' | 'noUrl' | 'shortInterval' | 'noDns' | 'dnsIpv6' | 'noPool';
 
 export interface Parsed {
 	values: string[];
@@ -335,6 +335,10 @@ export function problems(m: Model): { place: Place; kind: ProblemKind }[] {
 		}
 	});
 	if (m.dnsServers.length === 0) found.push({ place: { section: 'advanced', field: 'dnsServers' }, kind: 'noDns' });
+	// Имя для TLS движок берёт из URL вместе со скобками, и с таким именем не соединяется (BEHAVIOR.md, B67).
+	if (m.dnsServers.some((s) => /^(https|tls|h3):\/\/[^/?#]*\[/.test(s))) {
+		found.push({ place: { section: 'advanced', field: 'dnsServers' }, kind: 'dnsIpv6' });
+	}
 	// Выключенные диапазоны модуль не читает.
 	if (m.fakeIp.enabled && m.fakeIp.ipv4Range === '') found.push({ place: { section: 'advanced', field: 'fakeIp.ipv4Range' }, kind: 'noPool' });
 	return found;

@@ -77,6 +77,7 @@ export const PROBLEMS: Record<ProblemKind, () => string> = {
 	noUrl: m.m_shoes_field_list,
 	shortInterval: m.m_shoes_field_interval,
 	noDns: m.m_shoes_field_dns,
+	dnsIpv6: m.m_shoes_field_dns_ipv6,
 	noPool: m.m_shoes_field_pool,
 };
 
