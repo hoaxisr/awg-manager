@@ -13,6 +13,7 @@ pub mod log;
 pub mod manifest;
 pub mod name;
 pub mod ndms;
+pub mod ports;
 #[cfg(feature = "start")]
 pub mod start;
 #[cfg(feature = "testkit")]

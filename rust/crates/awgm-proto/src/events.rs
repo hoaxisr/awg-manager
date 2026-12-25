@@ -1,14 +1,17 @@
 //! События (MODULES.md §2): ядро → модуль — SSE `event: <имя>\ndata: <json>`; модуль → ядро —
 //! `POST /events`; а также тела `POST /ready` и `POST /blocked` (§4).
 
+use std::num::NonZeroU16;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::name::ModuleName;
+use crate::ports::{PortState, Proto};
 use crate::tunnel::TunnelId;
 
 /// Имена всех вариантов `CoreEvent` (полноту держит `names_cover_all_variants`).
-pub const NAMES: [&str; 7] = ["connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers", "clock.set"];
+pub const NAMES: [&str; 8] = ["connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers", "clock.set", "port.changed"];
 
 /// Событие ядра для модуля. Имя SSE — `name()`, тело — `data()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +33,9 @@ pub enum CoreEvent {
     /// события у контракта — объект.
     #[serde(rename = "clock.set")]
     ClockSet {},
+    /// Состояние порта модуля сменилось. Только владельцу заявки.
+    #[serde(rename = "port.changed")]
+    PortChanged { proto: Proto, port: NonZeroU16, state: PortState },
 }
 
 impl CoreEvent {
@@ -42,11 +48,12 @@ impl CoreEvent {
             CoreEvent::ModuleChanged { .. } => "module.changed",
             CoreEvent::Viewers { .. } => "viewers",
             CoreEvent::ClockSet {} => "clock.set",
+            CoreEvent::PortChanged { .. } => "port.changed",
         }
     }
 
     pub fn data(&self) -> Value {
-        // Поля — строки, bool и enum без данных: сериализация не отказывает.
+        // Поля — строки, числа, bool и enum без данных: сериализация не отказывает.
         let mut v = serde_json::to_value(self).expect("CoreEvent сериализуется");
         v["data"].take()
     }
@@ -148,6 +155,11 @@ mod tests {
             ),
             (CoreEvent::Viewers { present: true }, "viewers", json!({"present":true})),
             (CoreEvent::ClockSet {}, "clock.set", json!({})),
+            (
+                CoreEvent::PortChanged { proto: Proto::Tcp, port: NonZeroU16::new(2053).unwrap(), state: PortState::Removed },
+                "port.changed",
+                json!({"proto":"tcp","port":2053,"state":"removed"}),
+            ),
         ];
         for (e, name, data) in all {
             assert_eq!((e.name(), e.data()), (name, data), "{e:?}");
@@ -195,6 +207,7 @@ mod tests {
             ModuleChanged => CoreEvent::ModuleChanged { name: "firc".parse().unwrap(), state: ModuleState::Running },
             Viewers => CoreEvent::Viewers { present: true },
             ClockSet => CoreEvent::ClockSet {},
+            PortChanged => CoreEvent::PortChanged { proto: Proto::Udp, port: NonZeroU16::MIN, state: PortState::Applied },
         };
         let mut names: Vec<&str> = all.iter().map(|e| e.name()).collect();
         names.sort();
