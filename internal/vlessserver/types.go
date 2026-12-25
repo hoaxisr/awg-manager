@@ -357,22 +357,22 @@ func ResolveEndpoints(cfg *Config, stored []EndpointConfig) {
 // with the comma-separated union of enabled endpoint domains.
 //
 // nil Endpoints means "not given" and is left alone. A non-nil empty list means
-// "no XHTTP endpoints": PublicDomain is derived from them, so it is cleared too,
-// otherwise SynthesizeEndpoints would bring the deleted endpoint back.
+// "no XHTTP endpoints" and stays non-nil (the coordinator closes the routes by
+// it): PublicDomain is derived from them, so it is cleared too, otherwise
+// SynthesizeEndpoints would bring the deleted endpoint back.
 func NormalizeEndpoints(cfg *Config) {
 	if cfg == nil || cfg.Endpoints == nil {
 		return
 	}
+	if len(cfg.Endpoints) > 0 {
+		cfg.Endpoints = SynthesizeEndpoints(*cfg)
+	}
 	if len(cfg.Endpoints) == 0 {
-		cfg.Endpoints = nil
-		cfg.PublicDomain = ""
+		cfg.PublicDomain, cfg.OriginHost = "", ""
 		return
 	}
-	cfg.Endpoints = SynthesizeEndpoints(*cfg)
 	var enabledDomains []string
-	var allDomains []string
 	seenEnabled := make(map[string]bool)
-	seenAll := make(map[string]bool)
 	var primary *EndpointConfig
 
 	for i := range cfg.Endpoints {
@@ -383,10 +383,6 @@ func NormalizeEndpoints(cfg *Config) {
 				continue
 			}
 			dl := strings.ToLower(d)
-			if !seenAll[dl] {
-				seenAll[dl] = true
-				allDomains = append(allDomains, d)
-			}
 			if ep.Enabled && !seenEnabled[dl] {
 				seenEnabled[dl] = true
 				enabledDomains = append(enabledDomains, d)
@@ -399,11 +395,8 @@ func NormalizeEndpoints(cfg *Config) {
 	if primary == nil && len(cfg.Endpoints) > 0 {
 		primary = &cfg.Endpoints[0]
 	}
-	if len(enabledDomains) > 0 {
-		cfg.PublicDomain = strings.Join(enabledDomains, ",")
-	} else if len(allDomains) > 0 {
-		cfg.PublicDomain = strings.Join(allDomains, ",")
-	}
+	// Do not re-publish disabled endpoints through the legacy hostname.
+	cfg.PublicDomain = strings.Join(enabledDomains, ",")
 	if primary != nil {
 		if primary.PublicPort > 0 {
 			cfg.PublicPort = primary.PublicPort

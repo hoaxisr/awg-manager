@@ -152,6 +152,11 @@ export const PRESETS: readonly HeaderPreset[] = [
     headers: () => ({ "User-Agent": "v2rayN/6.42 (Windows NT 10.0; Win64; x64)" }),
   },
   {
+    id: "singbox",
+    label: "sing-box",
+    headers: () => ({ "User-Agent": "SFA/1.12.0 (612; sing-box 1.12.0; language en_US)" }),
+  },
+  {
     id: "clash",
     label: "Clash / mihomo",
     headers: () => ({ "User-Agent": "Clash-Verge/1.7.0 (Clash.Meta)" }),

@@ -45,6 +45,13 @@ describe('быстрое добавление маршрута: группы AWG
 		expect(await options({ domain: 'a.example' })).toBe(true);
 	});
 
+	it('не предлагает группу со своими ответами: правило без ответа firc отвергнет', async () => {
+		api.fircGetGroups.mockResolvedValue([vpn(), vpn({ id: 'g3', name: 'Hosts', interface: 'hosts' })]);
+		render(QuickAddRouteModal, { props: { open: true, onclose: vi.fn(), domain: 'a.example' } });
+		await waitFor(() => expect(fircOption('g1')).toBeTruthy());
+		expect(fircOption('g3')).toBeNull();
+	});
+
 	it('правило уходит одним POST в группу, а не перезаписью всех групп', async () => {
 		api.fircGetGroups.mockResolvedValue([vpn()]);
 		api.fircAddGroupRule.mockResolvedValue(undefined);

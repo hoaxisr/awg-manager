@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"sort"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/opkgtun"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 	"github.com/hoaxisr/awg-manager/internal/traffic"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/config"
@@ -352,98 +354,167 @@ func (s *ServiceImpl) Update(ctx context.Context, oldStored, newStored *storage.
 		}
 	}
 
-	// Block address change in kernel mode once OpkgTun or the backend process
-	// exists — NDMS/kernel cannot rename the live interface. Before first
-	// start (not_created / no iface) only the .conf is updated.
-	if !s.isNativeWG(newStored) && newStored.Interface.Address != oldStored.Interface.Address {
-		stateInfo := s.state.GetState(ctx, tunnelID)
-		if stateInfo.BackendType == "kernel" && (stateInfo.OpkgTunExists || stateInfo.ProcessRunning) {
-			return fmt.Errorf("address change is not supported in kernel mode")
-		}
-	}
-
-	// Regenerate kernel .conf if any conf-affecting field changed.
-	confChanged := !awgInterfaceEqual(oldStored.Interface, newStored.Interface) ||
-		!awgPeerEqual(oldStored.Peer, newStored.Peer)
-	if confChanged && !s.isNativeWG(newStored) {
-		if err := config.WriteFile(newStored); err != nil {
-			return fmt.Errorf("write config: %w", err)
-		}
+	if !s.isNativeWG(newStored) || s.nwgOperator == nil {
+		// Под per-tunnel замком целиком, с чтением состояния: запуск, идущий
+		// сейчас, может ещё не показать устройства, и правка, решив «не
+		// запущен», осталась бы мимо ядра (F799). Останов — наоборот.
+		return s.withTunnelLock(ctx, tunnelID, "update", func() error {
+			return s.updateKernel(ctx, oldStored, newStored)
+		})
 	}
 
 	// Состояние — до любой записи в NDMS: отказ смены пути (F658) ничего не шлёт.
-	var stateInfo tunnel.StateInfo
-	if s.isNativeWG(newStored) && s.nwgOperator != nil {
-		stateInfo = s.nwgOperator.GetState(ctx, newStored)
-	} else {
-		stateInfo = s.state.GetState(ctx, tunnelID)
-	}
+	stateInfo := s.nwgOperator.GetState(ctx, newStored)
 	pathSwitch := nwg.UsesProxyPath(&oldStored.Interface) != nwg.UsesProxyPath(&newStored.Interface)
 	if refusePathSwitch(newStored, stateInfo, pathSwitch) {
 		return tunnel.ErrPathSwitchNotRunning
 	}
 
-	// Описание — последним: отказ правки (занятый адрес, ключ, пир) оставляет
-	// запись прежней, и переименованное раньше описание с ней разошлось бы.
-	rename := func() {
-		if oldStored.Name != newStored.Name {
-			s.syncDescription(ctx, "update", newStored, oldStored.Name, newStored.Name)
-		}
-	}
-
 	// Below this point we only act on the running interface. Skip if not.
-	if !ShouldSyncRuntime(newStored, stateInfo) {
+	if !ShouldSyncRuntime(stateInfo) {
 		// Ключ и пир NativeWG живут в конфигурации интерфейса NDMS, а Start
 		// их не шлёт (только адрес, DNS, ASC, endpoint) — правка на
 		// остановленном туннеле иначе осталась бы только в записи (F650).
-		if s.isNativeWG(newStored) && s.nwgOperator != nil {
-			if err := s.withTunnelLock(ctx, tunnelID, "update", func() error {
-				return s.syncKeyAndPeer(ctx, oldStored, newStored)
-			}); err != nil {
-				return err
-			}
+		if err := s.withTunnelLock(ctx, tunnelID, "update", func() error {
+			return s.syncKeyAndPeer(ctx, oldStored, newStored)
+		}); err != nil {
+			return err
 		}
-		rename()
+		s.renameRecord(ctx, oldStored, newStored)
 		s.logInfo("update", tunnelID, "Tunnel updated (not running, runtime sync skipped)")
 		return nil
 	}
 
-	if s.isNativeWG(newStored) && s.nwgOperator != nil {
-		// Под per-tunnel замком оркестратора целиком: правка живого туннеля
-		// шлёт в NDMS ключ, адрес, DNS, пира и параметры релея, а при смене
-		// пути ASC↔awg_proxy — ещё Stop и Start. Всё это переплетается с
-		// WAN-up по тому же туннелю, если идёт мимо замка.
-		if err := s.withTunnelLock(ctx, tunnelID, "update", func() error {
-			return s.applyDiffNWG(ctx, oldStored, newStored)
-		}); err != nil {
-			return err
-		}
-	} else {
-		if err := s.applyDiffKernel(ctx, oldStored, newStored); err != nil {
-			return err
+	// Под per-tunnel замком оркестратора целиком: правка живого туннеля
+	// шлёт в NDMS ключ, адрес, DNS, пира и параметры релея, а при смене
+	// пути ASC↔awg_proxy — ещё Stop и Start. Всё это переплетается с
+	// WAN-up по тому же туннелю, если идёт мимо замка.
+	renewed := false
+	err := s.withTunnelLock(ctx, tunnelID, "update", func() (err error) {
+		renewed, err = s.applyDiffNWG(ctx, oldStored, newStored)
+		return err
+	})
+	if err == nil {
+		s.renameRecord(ctx, oldStored, newStored)
+		s.logInfo("update", tunnelID, "Tunnel updated")
+	}
+	// И после отказа: возвращённый прежний пир — тоже без рукопожатия.
+	s.invalidateState(newStored.ID)
+	if renewed && s.orch != nil {
+		s.orch.NotePeerRenewed(tunnelID)
+	}
+	return err
+}
+
+// updateKernel — Update kernel-туннеля. Звать под per-tunnel замком.
+func (s *ServiceImpl) updateKernel(ctx context.Context, oldStored, newStored *storage.AWGTunnel) error {
+	tunnelID := newStored.ID
+	stateInfo := s.state.GetState(ctx, tunnelID)
+
+	// Block address change in kernel mode once OpkgTun or the backend process
+	// exists — NDMS/kernel cannot rename the live interface. Before first
+	// start (not_created / no iface) only the .conf is updated.
+	if !s.isNativeWG(newStored) && newStored.Interface.Address != oldStored.Interface.Address &&
+		stateInfo.BackendType == "kernel" && (stateInfo.OpkgTunExists || stateInfo.ProcessRunning) {
+		return fmt.Errorf("address change is not supported in kernel mode")
+	}
+
+	// Regenerate kernel .conf if any conf-affecting field changed.
+	confChanged := !s.isNativeWG(newStored) &&
+		(!awgInterfaceEqual(oldStored.Interface, newStored.Interface) ||
+			!awgPeerEqual(oldStored.Peer, newStored.Peer))
+	if confChanged {
+		if err := config.WriteFile(newStored); err != nil {
+			return fmt.Errorf("write config: %w", err)
 		}
 	}
 
-	rename()
+	// Below this point we only act on the running interface. Skip if not.
+	if !ShouldSyncRuntime(stateInfo) {
+		s.renameRecord(ctx, oldStored, newStored)
+		s.logInfo("update", tunnelID, "Tunnel updated (not running, runtime sync skipped)")
+		return nil
+	}
+
+	running := stateInfo.State == tunnel.StateRunning
+	err := s.applyDiffKernel(ctx, oldStored, newStored, running)
+	if err != nil && !errors.Is(err, tunnel.ErrApplyDeferred) {
+		return errors.Join(err, s.revertKernel(ctx, oldStored, newStored, confChanged, running))
+	}
+
+	s.renameRecord(ctx, oldStored, newStored)
 	s.logInfo("update", tunnelID, "Tunnel updated")
-	s.invalidateState(newStored.ID)
-	return nil
+	s.invalidateState(tunnelID)
+	return err
 }
 
-// ShouldSyncRuntime — пускать ли правку в живой интерфейс. Kernel-туннель
-// синхронизируется только запущенным. У NativeWG Starting и Broken — это
-// conf=running без рукопожатия: интерфейс NDMS поднят, и правка обязана
-// доехать целиком — частый случай как раз починка неверного ключа у туннеля,
-// который не может сделать рукопожатие (решение владельца 14.10, F658). Для
+// revertKernel возвращает прежнее после отказа правки: запись останется
+// прежней, и .conf (Reconcile применяет его как есть), ядро и маршрут до сервера
+// обязаны с ней сойтись. Часть правки к этому времени могла уже лечь.
+func (s *ServiceImpl) revertKernel(ctx context.Context, oldStored, newStored *storage.AWGTunnel, confChanged, running bool) error {
+	var err error
+	if confChanged {
+		err = config.WriteFile(oldStored)
+	}
+	if err == nil {
+		old := *oldStored // applyDiffKernel пишет в запись адрес сервера и WAN
+		err = s.applyDiffKernel(context.WithoutCancel(ctx), newStored, &old, running)
+	}
+	if err == nil || errors.Is(err, tunnel.ErrApplyDeferred) {
+		return nil
+	}
+	s.logWarn("update", newStored.ID, "Failed to restore previous settings: "+err.Error())
+	return fmt.Errorf("прежние настройки возвращены не полностью, перезапустите туннель: %w", err)
+}
+
+// kernelApplyLimit — сколько ждать `awg setconf` у туннеля без линка: имя
+// сервера утилита резолвит сама и без связи ждёт до упора, а под замком туннеля
+// в это время стоит событие о вернувшемся WAN.
+const kernelApplyLimit = 5 * time.Second
+
+// lookupHost — резолв имени сервера; переопределяется в тестах.
+var lookupHost = net.DefaultResolver.LookupHost
+
+// applyConfigNoLink — ApplyConfig туннеля без линка. Не узнан адрес сервера —
+// ErrApplyDeferred; прочие отказы — как есть.
+func (s *ServiceImpl) applyConfigNoLink(ctx context.Context, stored *storage.AWGTunnel, confPath string) error {
+	ctx, cancel := context.WithTimeout(ctx, kernelApplyLimit)
+	defer cancel()
+	err := s.legacyOperator.ApplyConfig(ctx, stored.ID, confPath)
+	host, _, splitErr := net.SplitHostPort(stored.Peer.Endpoint)
+	if err == nil || splitErr != nil || net.ParseIP(host) != nil {
+		return err
+	}
+	if !errors.Is(err, exec.ErrTimeout) {
+		if _, dnsErr := lookupHost(ctx, host); dnsErr == nil {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: %w", tunnel.ErrApplyDeferred, err)
+}
+
+// renameRecord переименовывает описание в NDMS вслед за записью. Звать
+// последним: отказ правки (занятый адрес, ключ, пир) оставляет запись прежней,
+// и переименованное раньше описание с ней разошлось бы.
+func (s *ServiceImpl) renameRecord(ctx context.Context, oldStored, newStored *storage.AWGTunnel) {
+	if oldStored.Name != newStored.Name {
+		s.syncDescription(ctx, "update", newStored, oldStored.Name, newStored.Name)
+	}
+}
+
+// ShouldSyncRuntime — пускать ли правку в живой интерфейс. Starting и Broken —
+// интерфейс есть, а линка или рукопожатия нет, и правка обязана доехать целиком:
+// частый случай как раз починка туннеля, который не может подключиться (решения
+// владельца 14.10, F658, для NativeWG и 25.12, F799, для kernel). Для
 // обфусцированного это же нужно релею: без ASC он висит в Starting, с ASC и
 // при упавшем релее — Broken, и «Сохранить» с новым ключом обязано его
 // перезапустить (Q21). По тому же набору замена .conf перезапускает туннель.
-func ShouldSyncRuntime(stored *storage.AWGTunnel, stateInfo tunnel.StateInfo) bool {
-	if stateInfo.State == tunnel.StateRunning {
+func ShouldSyncRuntime(stateInfo tunnel.StateInfo) bool {
+	switch stateInfo.State {
+	case tunnel.StateRunning, tunnel.StateStarting, tunnel.StateBroken:
 		return true
 	}
-	return (stored.Backend == "nativewg" || stored.Obfuscator != nil) &&
-		(stateInfo.State == tunnel.StateStarting || stateInfo.State == tunnel.StateBroken)
+	return false
 }
 
 // refusePathSwitch — правку, меняющую путь ASC ↔ awg_proxy (это Stop+Start),
@@ -524,17 +595,34 @@ func (s *ServiceImpl) CaptureDescription(ctx context.Context, tunnelID, name str
 // dispatches still run regardless — one field's failure does not block
 // reconciliation of the others. Returns nil only if every dispatch
 // succeeded.
-func (s *ServiceImpl) applyDiffKernel(ctx context.Context, oldStored, newStored *storage.AWGTunnel) error {
+//
+// running=false — линка нет: туннель, бывает, приостановлен вместе с WAN, и
+// маршрута до endpoint поставить не через что. Это не отказ правки — маршрут по
+// записи ставит WAN-up (Resume, Reconcile) или следующий старт. То же с .conf,
+// если без связи не узнать адреса сервера: остальное применено, а возвращается
+// ErrApplyDeferred.
+func (s *ServiceImpl) applyDiffKernel(ctx context.Context, oldStored, newStored *storage.AWGTunnel, running bool) error {
 	ctx = query.WithActionList(ctx) // один список на SetMTU/SyncDNS/SyncAddress (F557)
 	tunnelID := newStored.ID
 	confPath := tunnel.NewNames(tunnelID).ConfPath
 	var errs []error
+	var deferred error
 
 	if !awgInterfaceEqual(oldStored.Interface, newStored.Interface) ||
 		!awgPeerEqual(oldStored.Peer, newStored.Peer) {
-		if err := s.legacyOperator.ApplyConfig(ctx, tunnelID, confPath); err != nil {
-			s.logWarn("update", tunnelID, "Failed to apply config: "+err.Error())
-			errs = append(errs, fmt.Errorf("apply config: %w", err))
+		var apply error
+		if running {
+			apply = s.legacyOperator.ApplyConfig(ctx, tunnelID, confPath)
+		} else {
+			apply = s.applyConfigNoLink(ctx, newStored, confPath)
+		}
+		if apply != nil {
+			s.logWarn("update", tunnelID, "Failed to apply config: "+apply.Error())
+			if errors.Is(apply, tunnel.ErrApplyDeferred) {
+				deferred = apply
+			} else {
+				errs = append(errs, fmt.Errorf("apply config: %w", apply))
+			}
 		}
 	}
 
@@ -561,21 +649,17 @@ func (s *ServiceImpl) applyDiffKernel(ctx context.Context, oldStored, newStored 
 		}
 	}
 
-	if oldStored.Peer.Endpoint != newStored.Peer.Endpoint || oldStored.ISPInterface != newStored.ISPInterface {
+	switch {
+	case oldStored.Peer.Endpoint == newStored.Peer.Endpoint && oldStored.ISPInterface == newStored.ISPInterface:
+	case deferred != nil:
+		// Адреса нового сервера нет — маршрут поставит возобновление.
 		_ = s.legacyOperator.CleanupEndpointRoute(ctx, tunnelID)
-		resolvedWAN, resolveErr := s.resolveWAN(ctx, newStored.ISPInterface)
-		if resolveErr != nil {
-			s.logWarn("update", tunnelID, "Failed to resolve WAN: "+resolveErr.Error())
-			errs = append(errs, fmt.Errorf("resolve WAN: %w", resolveErr))
-		} else if routeDev, routeISP, devErr := orchestrator.RouteDevice(s.store, newStored.ISPInterface, resolvedWAN); devErr != nil {
-			s.logWarn("update", tunnelID, "Failed to resolve WAN: "+devErr.Error())
-			errs = append(errs, fmt.Errorf("resolve WAN: %w", devErr))
-		} else if ip, err := s.legacyOperator.SetupEndpointRoute(ctx, tunnelID, newStored.Peer.Endpoint, routeDev, routeISP); err != nil {
-			s.logWarn("update", tunnelID, "Failed to setup endpoint route: "+err.Error())
-			errs = append(errs, fmt.Errorf("setup endpoint route: %w", err))
-		} else {
-			newStored.ResolvedEndpointIP = ip
-			newStored.ActiveWAN = resolvedWAN
+	default:
+		if err := s.moveEndpointRoute(ctx, newStored); err != nil {
+			s.logWarn("update", tunnelID, "Failed to move endpoint route: "+err.Error())
+			if running {
+				errs = append(errs, err)
+			}
 		}
 	}
 
@@ -583,12 +667,39 @@ func (s *ServiceImpl) applyDiffKernel(ctx context.Context, oldStored, newStored 
 		s.logInfo("update", tunnelID, fmt.Sprintf("DefaultRoute changed to %v (apply via /api/control/toggle-default-route)", newStored.DefaultRoute))
 	}
 
+	if len(errs) == 0 {
+		return deferred
+	}
 	return errors.Join(errs...)
+}
+
+// moveEndpointRoute снимает маршрут до прежнего endpoint и ставит до нового.
+func (s *ServiceImpl) moveEndpointRoute(ctx context.Context, newStored *storage.AWGTunnel) error {
+	_ = s.legacyOperator.CleanupEndpointRoute(ctx, newStored.ID)
+	resolvedWAN, err := s.resolveWAN(ctx, newStored.ISPInterface)
+	if err != nil {
+		return fmt.Errorf("resolve WAN: %w", err)
+	}
+	routeDev, routeISP, err := orchestrator.RouteDevice(s.store, newStored.ISPInterface, resolvedWAN)
+	if err != nil {
+		return fmt.Errorf("resolve WAN: %w", err)
+	}
+	ip, err := s.legacyOperator.SetupEndpointRoute(ctx, newStored.ID, newStored.Peer.Endpoint, routeDev, routeISP)
+	if err != nil {
+		return fmt.Errorf("setup endpoint route: %w", err)
+	}
+	newStored.ResolvedEndpointIP = ip
+	newStored.ActiveWAN = resolvedWAN
+	return nil
 }
 
 // applyDiffNWG applies field-level diffs to a running NativeWG tunnel.
 // See applyDiffKernel for the error-collection contract.
-func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *storage.AWGTunnel) error {
+//
+// renewed — пир на роутере в итоге поставлен заново (этой правкой, взамен
+// пропавшего или возвратом после отказа) либо туннель перезапущен: рукопожатия
+// ещё нет.
+func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *storage.AWGTunnel) (renewed bool, _ error) {
 	ctx = query.WithActionList(ctx) // один список на правку, включая SyncKmodSlot и Stop/Start (F557)
 	tunnelID := newStored.ID
 	var errs []error
@@ -603,7 +714,7 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 		s.logInfo("update", tunnelID, "путь туннеля меняется (ASC ↔ awg_proxy) — перезапуск")
 		if err := s.nwgOperator.Stop(ctx, oldStored); err != nil {
 			s.logWarn("update", tunnelID, "Failed to stop on path switch: "+err.Error())
-			return fmt.Errorf("stop on path switch: %w", err)
+			return false, fmt.Errorf("stop on path switch: %w", err)
 		}
 		// Start применяет адрес, DNS, ASC и endpoint, но не приватный ключ и
 		// не поля пира: правка, сменившая их вместе с путём, иначе осталась бы
@@ -616,20 +727,20 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 		err := s.syncKeyAndPeer(ctx, oldStored, newStored)
 		if err == nil {
 			if err = s.nwgOperator.Start(ctx, newStored); err == nil {
-				return nil
+				return true, nil
 			}
 			s.logWarn("update", tunnelID, "Failed to start on path switch: "+err.Error())
 			err = fmt.Errorf("start on path switch: %w", err)
-			_ = s.syncKeyAndPeer(ctx, newStored, oldStored) // отказ уже в журнале
+			_, _ = s.sendKeyAndPeer(ctx, newStored, oldStored) // отказ уже в журнале
 		}
 		if sErr := s.nwgOperator.Start(ctx, oldStored); sErr != nil {
 			s.logWarn("update", tunnelID, "Failed to restore tunnel on path switch: "+sErr.Error())
 			if s.orch != nil {
 				s.orch.NoteStopped(tunnelID)
 			}
-			return errors.Join(err, fmt.Errorf("restore on path switch: %w", sErr))
+			return false, errors.Join(err, fmt.Errorf("restore on path switch: %w", sErr))
 		}
-		return err
+		return true, err
 	}
 
 	// Интерфейс подтверждается один раз на правку и только если в NDMS есть
@@ -643,12 +754,15 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 	dnsChanged := oldStored.Interface.DNS != newStored.Interface.DNS
 	peerChanged := !awgPeerEqual(oldStored.Peer, newStored.Peer)
 	ascChanged := !awgParamsEqual(oldStored.Interface, newStored.Interface)
+	targetChanged := oldStored.Obfuscator != nil && newStored.Obfuscator != nil &&
+		oldStored.Obfuscator.Target != newStored.Obfuscator.Target
+	hadSlot := s.nwgOperator.HasKmodSlot(tunnelID)
 	var iface query.Confirmed
-	if keyChanged || addrChanged || dnsChanged || peerChanged || ascChanged {
+	if keyChanged || addrChanged || dnsChanged || peerChanged || ascChanged || targetChanged {
 		var err error
 		if iface, err = s.nwgOperator.RequireIface(ctx, newStored); err != nil {
 			s.logWarn("update", tunnelID, "NDMS sync: "+err.Error())
-			return err
+			return false, err
 		}
 	}
 
@@ -661,7 +775,7 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 				if rErr := s.nwgOperator.SyncAddressMTU(context.WithoutCancel(ctx), iface, oldStored); rErr != nil {
 					s.logWarn("update", tunnelID, "Failed to restore NWG address/MTU: "+rErr.Error())
 				}
-				return err
+				return false, err
 			}
 			errs = append(errs, fmt.Errorf("sync address/MTU: %w", err))
 		}
@@ -683,13 +797,8 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 		}
 	}
 
-	if peerChanged {
-		if err := s.nwgOperator.SyncPeer(ctx, iface, newStored, oldStored.Peer.PublicKey); err != nil {
-			s.logWarn("update", tunnelID, "Failed to sync NWG peer: "+err.Error())
-			errs = append(errs, fmt.Errorf("sync peer: %w", err))
-		}
-	}
-
+	// До пира: поставленный заново, он сразу начинает рукопожатие, и со старой
+	// маскировкой новый сервер его не принял бы.
 	if ascChanged {
 		if err := s.nwgOperator.SyncAWGParams(ctx, iface, newStored); err != nil {
 			// AWG params may need restart on some firmware — log Warn but
@@ -699,6 +808,8 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 		}
 	}
 
+	// До пира: поставленный заново, он сразу начинает рукопожатие, и релей к
+	// этому времени обязан смотреть на новый сервер.
 	if !obfuscator.Equal(oldStored.Obfuscator, newStored.Obfuscator) {
 		ip, err := s.nwgOperator.SyncObfuscator(ctx, newStored)
 		if ip != "" {
@@ -714,6 +825,24 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 		if err != nil {
 			s.logWarn("update", tunnelID, "Failed to sync obfuscator: "+err.Error())
 			errs = append(errs, fmt.Errorf("sync obfuscator: %w", err))
+			targetChanged = false // релей со старым сервером или стоит: пир ни при чём
+		}
+	}
+
+	prevPeer := oldStored.Peer
+	if targetChanged {
+		prevPeer = serverPeer(oldStored)
+	}
+	peerFailed, peerSent, peerLost := false, false, false
+	if peerChanged || targetChanged {
+		var err error
+		renewed, err = s.nwgOperator.SyncPeer(ctx, iface, newStored, prevPeer, true)
+		peerLost = errors.Is(err, nwg.ErrPeerLost)
+		peerSent = err == nil || peerLost || errors.Is(err, nwg.ErrPeerRefused)
+		if err != nil {
+			s.logWarn("update", tunnelID, "Failed to sync NWG peer: "+err.Error())
+			errs = append(errs, fmt.Errorf("sync peer: %w", err))
+			peerFailed = true
 		}
 	}
 
@@ -730,7 +859,11 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 	// на WAN-down (SuspendProxy снял слот, conf остался running → Broken) или
 	// не поднят, и слот строит Start. Иначе «Сохранить» у Starting/Broken
 	// (F658) обходило бы приостановку, а без связи падало бы на резолве.
-	if newStored.Obfuscator == nil && s.nwgOperator.HasKmodSlot(newStored.ID) {
+	//
+	// Пир поставлен заново — слот под него уже пересобрал SyncPeer. Пир не
+	// поставлен — endpoint слота создал бы на роутере пустого пира.
+	if newStored.Obfuscator == nil && !peerFailed && !nwg.PeerRenewed(oldStored.Peer, newStored.Peer) &&
+		s.nwgOperator.HasKmodSlot(newStored.ID) {
 		if kmodShapingChanged(oldStored, newStored) {
 			if err := s.nwgOperator.SyncKmodSlot(ctx, newStored); err != nil {
 				s.logWarn("update", tunnelID, "Failed to sync kmod slot: "+err.Error())
@@ -747,7 +880,84 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 		s.logInfo("update", tunnelID, fmt.Sprintf("DefaultRoute changed to %v (apply via NDMS toggle)", newStored.DefaultRoute))
 	}
 
-	return errors.Join(errs...)
+	if len(errs) > 0 {
+		reverted, err := s.revertNWG(ctx, iface, oldStored, newStored, peerSent, peerLost, hadSlot)
+		renewed = (renewed || reverted) && !errors.Is(err, nwg.ErrPeerLost)
+		errs = append(errs, err)
+	}
+	return renewed, errors.Join(errs...)
+}
+
+// serverPeer — пир записи с настоящим сервером вместо endpoint: у
+// обфусцированного туннеля это target релея, а endpoint — петля и не меняется
+// (F1079).
+func serverPeer(stored *storage.AWGTunnel) storage.AWGPeer {
+	p := stored.Peer
+	if stored.Obfuscator != nil {
+		p.Endpoint = stored.Obfuscator.Target
+	}
+	return p
+}
+
+// revertLimit — общий предел возврата прежних настроек.
+const revertLimit = 30 * time.Second
+
+// revertNWG возвращает туннелю прежние параметры после отказа правки: запись
+// останется прежней, а часть правки уже ушла — вплоть до снятого пира.
+// peerSent — до пира дошло, peerLost — его на роутере не осталось, hadSlot — слот
+// awg_proxy до правки был.
+func (s *ServiceImpl) revertNWG(ctx context.Context, iface query.Confirmed, oldStored, newStored *storage.AWGTunnel, peerSent, peerLost, hadSlot bool) (renewed bool, _ error) {
+	// Своим сроком: роутер, не ответивший на правку, не ответит и здесь, а замок
+	// туннеля держится всё это время. У пира предел собственный (SyncPeer).
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revertLimit)
+	defer cancel()
+	var errs []error
+	if oldStored.Interface.PrivateKey != newStored.Interface.PrivateKey {
+		errs = append(errs, s.nwgOperator.SyncPrivateKey(ctx, iface, oldStored))
+	}
+	if oldStored.Interface.Address != newStored.Interface.Address || oldStored.Interface.MTU != newStored.Interface.MTU {
+		errs = append(errs, s.nwgOperator.SyncAddressMTU(ctx, iface, oldStored))
+	}
+	if oldStored.Interface.DNS != newStored.Interface.DNS {
+		errs = append(errs, s.nwgOperator.SyncDNS(ctx, iface,
+			tunnel.ParseDNSList(newStored.Interface.DNS), tunnel.ParseDNSList(oldStored.Interface.DNS)))
+	}
+	if !awgParamsEqual(oldStored.Interface, newStored.Interface) {
+		if err := s.nwgOperator.SyncAWGParams(ctx, iface, oldStored); err != nil { // не отказ, как и в правке
+			s.logWarn("update", oldStored.ID, "Failed to restore NWG AWG params: "+err.Error())
+		}
+	}
+	prevPeer := newStored.Peer
+	if !obfuscator.Equal(oldStored.Obfuscator, newStored.Obfuscator) {
+		prevPeer = serverPeer(newStored)
+		ip, err := s.nwgOperator.SyncObfuscator(ctx, oldStored)
+		if ip != "" {
+			s.persistObfuscatorTargetIP(oldStored.ID, ip)
+		}
+		errs = append(errs, err)
+	}
+	if peerSent {
+		var err error
+		if renewed, err = s.nwgOperator.SyncPeer(ctx, iface, oldStored, prevPeer, true); err != nil {
+			errs = append(errs, err)
+			if peerLost || errors.Is(err, nwg.ErrPeerLost) {
+				err = fmt.Errorf("прежний пир не возвращён — туннель без пира, перезапустите его: %w", errors.Join(errs...))
+				s.logWarn("update", oldStored.ID, err.Error())
+				return false, err
+			}
+		}
+	}
+	// Пир, поставленный заново, свой слот уже собрал (SyncPeer).
+	if hadSlot && (!s.nwgOperator.HasKmodSlot(oldStored.ID) ||
+		kmodShapingChanged(oldStored, newStored) && !(peerSent && nwg.PeerRenewed(prevPeer, oldStored.Peer))) {
+		errs = append(errs, s.nwgOperator.SyncKmodSlot(ctx, oldStored))
+	}
+	if err := errors.Join(errs...); err != nil {
+		err = fmt.Errorf("прежние настройки возвращены не полностью, повторите правку: %w", err)
+		s.logWarn("update", oldStored.ID, err.Error())
+		return renewed, err
+	}
+	return renewed, nil
 }
 
 // syncKeyAndPeer — приватный ключ и пир NativeWG, если правка их меняет.
@@ -755,38 +965,51 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 // посинхронной правки нет: на остановленном туннеле и на смене пути
 // (ASC ↔ awg_proxy, Stop+Start). Интерфейса в NDMS нет — слать некуда и не
 // нужно: правка остановленного туннеля не должна от этого отказывать.
+//
+// Отказ после того, как пир уже снят, возвращает прежние: запись не сменится.
 func (s *ServiceImpl) syncKeyAndPeer(ctx context.Context, oldStored, newStored *storage.AWGTunnel) error {
+	touched, err := s.sendKeyAndPeer(ctx, oldStored, newStored)
+	if err == nil || !touched {
+		return err
+	}
+	if _, rErr := s.sendKeyAndPeer(context.WithoutCancel(ctx), newStored, oldStored); rErr != nil {
+		return errors.Join(err, fmt.Errorf("прежний пир не возвращён, его поставит запуск туннеля: %w", rErr))
+	}
+	return err
+}
+
+// sendKeyAndPeer — тело syncKeyAndPeer; touched — на роутере что-то сменилось.
+func (s *ServiceImpl) sendKeyAndPeer(ctx context.Context, oldStored, newStored *storage.AWGTunnel) (touched bool, err error) {
 	keyChanged := oldStored.Interface.PrivateKey != newStored.Interface.PrivateKey
 	peerChanged := !awgPeerEqual(oldStored.Peer, newStored.Peer)
 	if !keyChanged && !peerChanged {
-		return nil
+		return false, nil
 	}
 	iface, err := s.nwgOperator.RequireIface(ctx, newStored)
 	if errors.Is(err, tunnel.ErrInterfaceGone) {
 		s.logInfo("update", newStored.ID, "NDMS sync of key/peer skipped: interface absent")
-		return nil
+		return false, nil
 	}
 	if err != nil {
 		s.logWarn("update", newStored.ID, "NDMS sync of key/peer: "+err.Error())
-		return err
+		return false, err
 	}
 	// Пир первым: его ожидаемый отказ (резолв при смене ключа пира) случается
 	// до любой отправки, и тогда приватный ключ тоже не уходит — роутер и
-	// запись не расходятся. Сбой самого RCI-батча после этого может оставить
-	// частичное состояние, как и в посинхронной правке.
+	// запись не расходятся.
 	if peerChanged {
-		if err := s.nwgOperator.SyncPeer(ctx, iface, newStored, oldStored.Peer.PublicKey); err != nil {
+		if _, err := s.nwgOperator.SyncPeer(ctx, iface, newStored, oldStored.Peer, false); err != nil {
 			s.logWarn("update", newStored.ID, "Failed to sync NWG peer: "+err.Error())
-			return fmt.Errorf("sync peer: %w", err)
+			return errors.Is(err, nwg.ErrPeerLost) || errors.Is(err, nwg.ErrPeerRefused), fmt.Errorf("sync peer: %w", err)
 		}
 	}
 	if keyChanged {
 		if err := s.nwgOperator.SyncPrivateKey(ctx, iface, newStored); err != nil {
 			s.logWarn("update", newStored.ID, "Failed to sync NWG private-key: "+err.Error())
-			return fmt.Errorf("sync private-key: %w", err)
+			return true, fmt.Errorf("sync private-key: %w", err)
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // awgInterfaceEqual returns true when two AWGInterface structs are
@@ -1179,7 +1402,9 @@ func (s *ServiceImpl) importNativeWGLocked(ctx context.Context, parsed *storage.
 }
 
 // ReplaceConfig replaces a tunnel's Interface and Peer from a parsed .conf,
-// preserving identity, routing, monitoring, and all other metadata.
+// preserving identity, routing, monitoring, and all other metadata. A live
+// tunnel is stopped before and started after by the caller (ShouldSyncRuntime):
+// nothing here reaches a running interface.
 func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, newName string) error {
 	s.lockTunnel(tunnelID)
 	defer s.unlockTunnel(tunnelID)
@@ -1236,17 +1461,11 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 		parsed.Obfuscator = &o
 	}
 
-	wasKernelRunning := false
-	if s.legacyOperator != nil && !s.isNativeWG(stored) {
-		stateInfo := s.state.GetState(ctx, tunnelID)
-		wasKernelRunning = stateInfo.State == tunnel.StateRunning || stateInfo.State == tunnel.StateStarting
-	}
-
-	// Capture the old peer's public key BEFORE overwriting Interface/Peer.
-	// SyncPeer needs it to remove the orphan peer entry from NDMS when the
-	// new conf carries a different PublicKey — without this the interface
-	// ends up with both old and new peers (NDMS indexes by key).
-	oldPublicKey := stored.Peer.PublicKey
+	// Capture the old peer BEFORE overwriting Interface/Peer. SyncPeer needs it
+	// to remove the orphan peer entry from NDMS when the new conf carries a
+	// different PublicKey — without this the interface ends up with both old
+	// and new peers (NDMS indexes by key).
+	oldPeer := stored.Peer
 
 	// Capture old DNS for the sync below: without it NDMS would keep DNS
 	// entries of the previous conf's servers.
@@ -1320,9 +1539,7 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 		}
 	}
 
-	// NativeWG: sync peer + address/MTU to NDMS. Останавливает работавший
-	// туннель до замены и поднимает после неё вызывающий (ShouldSyncRuntime):
-	// через оркестратор, иначе тот не узнал бы об отказе запуска.
+	// NativeWG: sync peer + address/MTU to NDMS — их Start не шлёт.
 	if s.nwgOperator != nil && s.isNativeWG(stored) {
 		// Один список на все синхронизации ниже (взят до сохранения). Интерфейс
 		// снят — в NDMS не шлём ничего (F546); запись уже сохранена.
@@ -1339,7 +1556,7 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 			if err := s.nwgOperator.SyncPrivateKey(ctx, iface, stored); err != nil {
 				s.logWarn("replace-config", tunnelID, "SyncPrivateKey failed: "+err.Error())
 			}
-			if err := s.nwgOperator.SyncPeer(ctx, iface, stored, oldPublicKey); err != nil {
+			if _, err := s.nwgOperator.SyncPeer(ctx, iface, stored, oldPeer, false); err != nil {
 				s.logWarn("replace-config", tunnelID, "SyncPeer failed: "+err.Error())
 			}
 			if err := s.nwgOperator.SyncAddressMTU(ctx, iface, stored); err != nil {
@@ -1358,18 +1575,6 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 	// описание переписано выше, между синхронизациями пира.
 	if renamed && !s.isNativeWG(stored) {
 		s.syncDescription(ctx, "replace-config", stored, prevName, newName)
-	}
-
-	// Kernel-backend tunnels: hot-apply the new conf to a running interface
-	// via `awg setconf`. setconf carries WGDEVICE_REPLACE_PEERS, so the
-	// kernel atomically swaps the entire peer set — no orphan-peer cleanup
-	// needed (unlike NDMS). When the tunnel is stopped, skip — the new
-	// conf will be applied on next Start.
-	if !s.isNativeWG(stored) && s.legacyOperator != nil && wasKernelRunning {
-		confPath := tunnel.NewNames(tunnelID).ConfPath
-		if err := s.legacyOperator.ApplyConfig(ctx, tunnelID, confPath); err != nil {
-			s.logWarn("replace-config", tunnelID, "ApplyConfig failed: "+err.Error())
-		}
 	}
 
 	s.logInfo("replace-config", tunnelID, "Configuration replaced: "+stored.Name)

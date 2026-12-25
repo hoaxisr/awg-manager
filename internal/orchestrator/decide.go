@@ -89,6 +89,10 @@ func decideBoot(event Event, state *State) []Action {
 				// endpoint 127.0.0.1 слота (tunnelState.AWG3).
 				actions = append(actions, Action{Type: ActionStartNativeWG, Tunnel: t.ID})
 				actions = appendPostStartActions(actions, t)
+			} else {
+				// NDMS поднял туннель сам — если правка, оборванная вместе с
+				// демоном, не оставила его без пира.
+				actions = append(actions, Action{Type: ActionRepairNativeWG, Tunnel: t.ID})
 			}
 		}
 	}

@@ -42,9 +42,9 @@ export function deriveDeps(status: SingboxRouterStatus | null): DepEntry[] {
 
 // Замечания, которые в экспертной панели не чинятся: маршрут policy-tun
 // восстанавливает реконсиль или администратор в NDMS, политику доступа
-// настраивают в NDMS, мёртвый движок — не правка конфига. Подсказка «в
-// Эксперт» отправляла бы туда, где решения нет (F387).
-const noExpertRemedy = new Set(['policy-tun-route-lost', 'policy-tun-unbound', 'engine-dead-interception']);
+// настраивают в NDMS, мёртвый движок и старое ядро — не правка конфига.
+// Подсказка «в Эксперт» отправляла бы туда, где решения нет (F387).
+const noExpertRemedy = new Set(['policy-tun-route-lost', 'policy-tun-unbound', 'engine-dead-interception', 'fakeip-sniffer-inert']);
 
 export function deriveIssues(status: SingboxRouterStatus | null): IssueEntry[] {
   if (!status) return [];

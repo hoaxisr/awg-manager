@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -1180,5 +1181,109 @@ func TestStartFindJunk_DomainRotationAndAWG31Overrides(t *testing.T) {
 		applied.SignatureHostPreset != "custom" ||
 		applied.SignatureDomain != "gosuslugi.ru, vk.com, yandex.ru" {
 		t.Fatalf("unexpected applied AWG31 + domain state: %+v", applied)
+	}
+}
+
+// checkJunkCounts — перебор обязан слать jc 8..12 (фильтр провайдера пропускает
+// рукопожатие после семи пакетов) и не повторять число, пока не испробованы все.
+func checkJunkCounts(t *testing.T, calls []ScanParams) {
+	t.Helper()
+	seen := map[int]bool{}
+	for i, p := range calls {
+		if p.AWG.Jc < 8 || p.AWG.Jc > 12 {
+			t.Fatalf("прогон %d: jc %d вне 8..12", i, p.AWG.Jc)
+		}
+		if i%5 == 0 {
+			clear(seen)
+		}
+		if seen[p.AWG.Jc] {
+			t.Fatalf("прогон %d: jc %d повторился раньше, чем испробованы все пять", i, p.AWG.Jc)
+		}
+		seen[p.AWG.Jc] = true
+	}
+}
+
+func TestFindJunk_JunkCountsCoverRangeWithoutRepeats(t *testing.T) {
+	runner := &junkTestRunner{}
+	svc := newFindJunkTestService(t, runner)
+	if err := svc.StartFindJunk(FindJunkRequest{I1Profile: "none", MaxAttempts: 12, PerSubnet: 1}); err != nil {
+		t.Fatalf("StartFindJunk: %v", err)
+	}
+	if st := waitFindJunkDone(t, svc); st.Error != "" {
+		t.Fatalf("findJunk: %s", st.Error)
+	}
+	if len(runner.calls) != 12 {
+		t.Fatalf("прогонов %d, want 12", len(runner.calls))
+	}
+	checkJunkCounts(t, runner.calls)
+}
+
+// Набор прежних умолчаний, который человек не трогал, получает новый jc — и на
+// файле с уже сгенерированной сигнатурой, и без неё. Любое своё значение
+// оставляет набор как есть, а выбранное позже jc 4 второй раз не трогают.
+func TestStore_UntouchedOldDefaultJunk_Migrated(t *testing.T) {
+	load := func(dir string) *Store {
+		t.Helper()
+		s, err := NewStore(dir, plainCipher{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for name, tc := range map[string]struct {
+		awg  string
+		want int
+	}{
+		"нетронутый":         {`"signatureProfile":"quic_initial","jc":4,"jmin":40,"jmax":70`, 10},
+		"с нашей сигнатурой": {`"signatureProfile":"quic_initial","jc":4,"jmin":40,"jmax":70,"i1":"<b 0x01>","generatedDomain":"ya.ru"`, 10},
+		"свой jc":            {`"signatureProfile":"quic_initial","jc":5,"jmin":40,"jmax":70`, 5},
+		"свой jmax":          {`"signatureProfile":"quic_initial","jc":4,"jmin":40,"jmax":80`, 4},
+		"свой профиль":       {`"signatureProfile":"dns","jc":4,"jmin":40,"jmax":70`, 4},
+		"свой домен":         {`"signatureProfile":"quic_initial","signatureDomain":"a.b","jc":4,"jmin":40,"jmax":70`, 4},
+		"свои таймеры":       {`"signatureProfile":"quic_initial","jc":4,"jmin":40,"jmax":70,"timingJitter":true`, 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := load(dir).path
+			if err := os.WriteFile(path, []byte(`{"schemaVersion":1,"config":{"awg":{`+tc.awg+`}}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s := load(dir)
+			got := s.Config().AWG
+			if got.Jc != tc.want || strings.Contains(tc.awg, "i1") && got.I1 != "<b 0x01>" {
+				t.Fatalf("набор %+v, ожидался jc %d", got, tc.want)
+			}
+			got.Jc = 4
+			if err := s.SetAWG(got); err != nil {
+				t.Fatal(err)
+			}
+			if again := load(dir).Config().AWG.Jc; again != 4 {
+				t.Fatalf("выбранное человеком jc 4 стало %d", again)
+			}
+		})
+	}
+}
+
+// Свежая установка шлёт движку jc 10, jmin 40, jmax 70; сохранённая маскировка
+// с прежним jc остаётся как есть.
+func TestDefaultJunk_NewInstallOnly(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir, plainCipher{})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if a := store.Config().AWG; a.Jc != 10 || a.Jmin != 40 || a.Jmax != 70 {
+		t.Fatalf("умолчание %d/%d/%d, want 10/40/70", a.Jc, a.Jmin, a.Jmax)
+	}
+	saved := AWGParams{SignatureProfile: "none", Jc: 4, Jmin: 40, Jmax: 70}
+	if err := store.SetAWG(saved); err != nil {
+		t.Fatalf("SetAWG: %v", err)
+	}
+	reloaded, err := NewStore(dir, plainCipher{})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if got := reloaded.Config().AWG; got.Jc != 4 {
+		t.Fatalf("сохранённый jc стал %d, want 4", got.Jc)
 	}
 }

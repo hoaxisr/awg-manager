@@ -18,11 +18,6 @@ function refusalOf(error: unknown): { status: number; text: string; noIperf3: bo
   }
 }
 
-export function mbpsText(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  return v < 10 ? v.toFixed(1) : String(Math.round(v));
-}
-
 export const noIperf3 = () =>
   t("iperf3 not found: install the iperf3 component or `opkg install iperf3`");
 

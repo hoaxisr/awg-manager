@@ -163,6 +163,7 @@ func TestAdaptive_AllBlocked_TriesEveryProfileWithinBudget(t *testing.T) {
 	if len(seen) != len(adaptiveCandidates) {
 		t.Fatalf("expected %d distinct masks, got %d", len(adaptiveCandidates), len(seen))
 	}
+	checkJunkCounts(t, r.calls[1:])
 }
 
 func TestAdaptive_BudgetExpiry_StopsWithoutError(t *testing.T) {

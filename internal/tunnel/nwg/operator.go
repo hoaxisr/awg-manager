@@ -65,6 +65,15 @@ type OperatorNativeWG struct {
 	trackedMu sync.RWMutex
 	trackedIP map[string]string
 
+	// peersTouched — имена NDMS интерфейсов, где после последнего списка мы
+	// ставили пира заново (renewPeer): список о пирах больше не говорит,
+	// readPeers читает свежий.
+	peersTouched sync.Map
+
+	// rcWritten — имя NDMS → время нашей последней записи пиров мимо слоя
+	// commands: дерево rc, прочитанное раньше, о них не знает (rcMaxAge).
+	rcWritten sync.Map
+
 	// supportsASC reports native ASC firmware support. Default:
 	// ndmsinfo.SupportsWireguardASC; overridable in tests.
 	supportsASC func() bool
@@ -431,13 +440,18 @@ func (o *OperatorNativeWG) Start(ctx context.Context, stored *storage.AWGTunnel)
 
 	// Обфускацию делает userspace-релей, WireGuard под ним обычный — гейт
 	// по AWG-параметрам к этому пути не относится.
-	if stored.Obfuscator != nil {
-		return o.addressInUse(ctx, stored, iface, o.startObfuscated(ctx, stored, iface))
+	//
+	// Block plain WireGuard configs — user must add AWG obfuscation params first
+	if stored.Obfuscator == nil && !config.IsAWGObfuscated(&stored.Interface) {
+		return tunnel.ErrNotObfuscated
 	}
 
-	// Block plain WireGuard configs — user must add AWG obfuscation params first
-	if !config.IsAWGObfuscated(&stored.Interface) {
-		return tunnel.ErrNotObfuscated
+	if err := o.ensurePeer(ctx, iface, stored); err != nil {
+		return fmt.Errorf("start: %w", err)
+	}
+
+	if stored.Obfuscator != nil {
+		return o.addressInUse(ctx, stored, iface, o.startObfuscated(ctx, stored, iface))
 	}
 
 	if o.useASC(&stored.Interface) {
@@ -553,10 +567,17 @@ func (o *OperatorNativeWG) startNative(ctx context.Context, stored *storage.AWGT
 
 	if endpointIsV6 {
 		// NDMS применяет up асинхронно и в ходе поднятия сам переписывает
-		// kernel-endpoint значением из конфига (заглушкой) — одиночный wg set
-		// сразу после батча может проиграть гонку или застать девайс ещё не
-		// созданным. Ретраи покрывают старт, endpoint-страж — все дальнейшие
-		// переприменения конфига NDMS (ребут, up/down, failover, ping-check).
+		// kernel-endpoint значением из конфига (заглушкой), поэтому wg set —
+		// последним. Ожидание перед ним гонку НЕ закрывает: у IPv6-пира
+		// NDMS всегда показывает адрес заглушки, что бы ни стояло в ядре, и
+		// чтение лишь подтверждает, что пир есть. Адрес, поставленный сразу
+		// после ответа, на KN-1810 держался. Ретраи — на случай ещё не
+		// созданного девайса, endpoint-страж — на перезапись адреса и на все
+		// дальнейшие переприменения конфига NDMS (ребут, up/down, failover,
+		// ping-check).
+		if err := o.queries.Peers.WaitEndpoint(ctx, iface, pubkey, ndmsEndpointPlaceholder); err != nil {
+			o.appLog.Full("start", names.NDMSName, "пира на роутере не дождались: "+err.Error())
+		}
 		var setErr error
 		for attempt := 0; attempt < 3; attempt++ {
 			if attempt > 0 {
@@ -634,8 +655,7 @@ func (o *OperatorNativeWG) startProxy(ctx context.Context, stored *storage.AWGTu
 		return fmt.Errorf("kmod: %w", err)
 	}
 
-	// Read peer "via" from RCI (NDMS WAN binding) -> resolve to kernel iface
-	bindIface := o.ResolveActiveWAN(ctx, stored)
+	bindIface := o.bindIface(ctx, stored)
 
 	// Add tunnel to kernel module -> creates proxy, returns listen_port
 	kmodCfg, err := buildKmodConfigResolved(stored, endpointIP, endpointPort, bindIface)
@@ -899,6 +919,7 @@ func nwgStalled(rci NWGState, now time.Time) bool {
 func (o *OperatorNativeWG) postIfaceBatch(ctx context.Context, iface query.Confirmed, cmds []any) ([]json.RawMessage, error) {
 	res, err := o.transport.PostBatch(ctx, cmds)
 	o.queries.Interfaces.Invalidate(iface.Name())
+	o.rcWritten.Store(iface.Name(), time.Now())
 	return res, err
 }
 
@@ -1151,7 +1172,10 @@ func (o *OperatorNativeWG) RestoreKmodTunnel(ctx context.Context, stored *storag
 	if err != nil {
 		return fmt.Errorf("restore kmod: %w", err)
 	}
-	bindIface := o.ResolveActiveWAN(ctx, stored)
+	if err := o.ensurePeer(ctx, iface, stored); err != nil {
+		return fmt.Errorf("restore kmod: %w", err)
+	}
+	bindIface := o.bindIface(ctx, stored)
 
 	// Resolve with retry + cached IP fallback — boot DNS on the router may be
 	// slow/uncached (this is the path that previously failed hard).
@@ -1205,27 +1229,42 @@ func (o *OperatorNativeWG) SyncKmodSlot(ctx context.Context, stored *storage.AWG
 	if err != nil {
 		return fmt.Errorf("sync kmod slot: %w", err)
 	}
-	bindIface := o.ResolveActiveWAN(ctx, stored)
+	proxyEndpoint, err := o.rebuildKmodSlot(ctx, stored)
+	if err != nil {
+		return err
+	}
+	// listen port likely changed on rebuild — push it to NDMS so the
+	// kernel WG peer points at the new local proxy.
+	if _, err := o.transport.Post(ctx, payloads.CmdWireguardPeerEndpoint(iface, stored.Peer.PublicKey, proxyEndpoint)); err != nil {
+		o.appLog.Warn("sync-kmod-slot", iface.Name(), "update peer endpoint to "+proxyEndpoint+": "+err.Error())
+	}
+	return nil
+}
+
+// rebuildKmodSlot пересобирает слот awg_proxy.ko по записи и возвращает его
+// адрес 127.0.0.1:<порт>; пиру в NDMS адрес ставит вызывающий.
+func (o *OperatorNativeWG) rebuildKmodSlot(ctx context.Context, stored *storage.AWGTunnel) (string, error) {
+	bindIface := o.bindIface(ctx, stored)
 
 	endpointIP, endpointPort, err := o.resolveEndpointWithFallback(stored)
 	if err != nil {
-		return fmt.Errorf("resolve endpoint: %w", err)
+		return "", fmt.Errorf("resolve endpoint: %w", err)
 	}
 
 	// IPv6 на старом kmod не поставится (гейт в addFreshLocked). Уронить
 	// живой слот ради заведомо провальной пересборки нельзя.
 	if strings.Contains(endpointIP, ":") && !o.kmod.SupportsIPv6() {
-		return fmt.Errorf("sync kmod slot: IPv6-endpoint %s требует awg_proxy.ko >= %s", endpointIP, kmodVersionIPv6)
+		return "", fmt.Errorf("sync kmod slot: IPv6-endpoint %s требует awg_proxy.ko >= %s", endpointIP, kmodVersionIPv6)
 	}
 
 	// То же и для AWG 3.1: старый парсер молча проглотит HP_KEY/RT.
 	if (stored.Interface.HeaderProtectionKey != "" || stored.Interface.RandomTrailers) && !o.kmod.SupportsAWG31() {
-		return fmt.Errorf("sync kmod slot: AWG 3.1 требует awg_proxy.ko >= %s", kmodVersionAWG31)
+		return "", fmt.Errorf("sync kmod slot: AWG 3.1 требует awg_proxy.ko >= %s", kmodVersionAWG31)
 	}
 
 	kmodCfg, err := buildKmodConfigResolved(stored, endpointIP, endpointPort, bindIface)
 	if err != nil {
-		return fmt.Errorf("build kmod config: %w", err)
+		return "", fmt.Errorf("build kmod config: %w", err)
 	}
 
 	names := NewNWGNames(stored.NWGIndex)
@@ -1240,14 +1279,7 @@ func (o *OperatorNativeWG) SyncKmodSlot(ctx context.Context, stored *storage.AWG
 
 	result, err := o.kmod.AddTunnel(stored.ID, kmodCfg)
 	if err != nil {
-		return fmt.Errorf("kmod add: %w", err)
-	}
-
-	// listen port likely changed on rebuild — push it to NDMS so the
-	// kernel WG peer points at the new local proxy.
-	proxyEndpoint := fmt.Sprintf("127.0.0.1:%d", result.ListenPort)
-	if _, err := o.transport.Post(ctx, payloads.CmdWireguardPeerEndpoint(iface, stored.Peer.PublicKey, proxyEndpoint)); err != nil {
-		o.appLog.Warn("sync-kmod-slot", names.NDMSName, "update peer endpoint to "+proxyEndpoint+": "+err.Error())
+		return "", fmt.Errorf("kmod add: %w", err)
 	}
 
 	// Слот только что собран — значит туннель жив, и регистрация стража
@@ -1256,15 +1288,16 @@ func (o *OperatorNativeWG) SyncKmodSlot(ctx context.Context, stored *storage.AWG
 	// появляется при правке endpoint'а с литерала на доменное имя.
 	o.guardSyncKmodEntry(stored, endpointIP, endpointPort)
 
-	o.appLog.Info("sync-kmod-slot", names.NDMSName, fmt.Sprintf("slot rebuilt → 127.0.0.1:%d", result.ListenPort))
-	return nil
+	proxyEndpoint := fmt.Sprintf("127.0.0.1:%d", result.ListenPort)
+	o.appLog.Info("sync-kmod-slot", names.NDMSName, "slot rebuilt → "+proxyEndpoint)
+	return proxyEndpoint, nil
 }
 
 // ResolveActiveWAN reads the peer "via" field from RCI and resolves the
 // NDMS WAN name (e.g. "PPPoE0") to a kernel interface name (e.g. "ppp0").
 // Returns empty string if no peer.via is set (= default routing) or if
-// the RCI query fails. Used both for SO_BINDTODEVICE in the kmod proxy
-// and for ActiveWAN tracking in the orchestrator.
+// the RCI query fails. Used for ActiveWAN tracking in the orchestrator and,
+// for a tunnel without its own binding, for SO_BINDTODEVICE (bindIface).
 func (o *OperatorNativeWG) ResolveActiveWAN(ctx context.Context, stored *storage.AWGTunnel) string {
 	names := NewNWGNames(stored.NWGIndex)
 
@@ -1276,15 +1309,35 @@ func (o *OperatorNativeWG) ResolveActiveWAN(ctx context.Context, stored *storage
 	if err != nil || !rciState.Exists || rciState.PeerVia == "" {
 		return ""
 	}
-	sysName := o.queries.Interfaces.ResolveSystemName(ctx, rciState.PeerVia)
-	if sysName == "" || sysName == rciState.PeerVia {
+	return o.wanKernelName(ctx, names.NDMSName, rciState.PeerVia)
+}
+
+// bindIface — интерфейс ядра, к которому awg_proxy привяжет свой сокет.
+// Привязка — из записи: via на роутере меняется позже слота, той же правкой, а
+// у пропавшего пира его нет вовсе. Без привязки via называет выбранный самим
+// NDMS WAN — кроме случая, когда на роутере ещё стоит прежняя привязка.
+func (o *OperatorNativeWG) bindIface(ctx context.Context, stored *storage.AWGTunnel) string {
+	ndmsName := NewNWGNames(stored.NWGIndex).NDMSName
+	if stored.ISPInterface != "" {
+		return o.wanKernelName(ctx, ndmsName, stored.ISPInterface)
+	}
+	if o.boundOnRouter(ctx, ndmsName) {
+		return ""
+	}
+	return o.ResolveActiveWAN(ctx, stored)
+}
+
+// wanKernelName — имя ядра для привязки via пира; "" — не известно.
+func (o *OperatorNativeWG) wanKernelName(ctx context.Context, ndmsName, via string) string {
+	sysName := o.queries.Interfaces.ResolveSystemName(ctx, via)
+	if sysName == "" || sysName == via {
 		// Имени ядра в памяти нет (класс не из ndms.KernelName, ни хук, ни
 		// резолвер вслед за списком его не назвали). Return "" so the kmod
 		// proxy socket uses the default route instead of crashing with ENODEV.
-		o.appLog.Warn("resolve-wan", names.NDMSName, "peer via "+rciState.PeerVia+": could not resolve kernel name")
+		o.appLog.Warn("resolve-wan", ndmsName, "peer via "+via+": could not resolve kernel name")
 		return ""
 	}
-	o.appLog.Info("resolve-wan", names.NDMSName, fmt.Sprintf("peer via %s -> kernel %s", rciState.PeerVia, sysName))
+	o.appLog.Info("resolve-wan", ndmsName, fmt.Sprintf("peer via %s -> kernel %s", via, sysName))
 	return sysName
 }
 

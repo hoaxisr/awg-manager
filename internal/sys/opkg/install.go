@@ -24,6 +24,8 @@ const (
 	installTimeout = 3 * time.Minute
 	// maxUpdateErr — сколько stderr от update (по строке на фид) уходит в ошибку.
 	maxUpdateErr = 512
+	// interruptGrace — сколько opkg после SIGINT может писать базу до SIGKILL.
+	interruptGrace = time.Minute
 )
 
 // ErrNoChecksum — в списке пакетов репозитория нет контрольной суммы.
@@ -95,8 +97,25 @@ func removeGlob(pattern string) error {
 	return nil
 }
 
+// runOpkg — единственный запуск команд, меняющих установленные пакеты. Базу
+// состояния opkg пишет один раз, в конце, а по SIGINT дописывает её и выходит
+// (openwrt/opkg-lede, libopkg/opkg_cmd.c: sigint_handler). Снятый сразу SIGKILL
+// оставил бы файлы уже поставленных пакетов без записи в базе, и следующая
+// установка отказывала бы «file is already provided by <no package>». По той же
+// причине opkg не должен зависеть от жизни панели: её останавливают и посреди
+// установки, в том числе сам opkg, обновляя пакет панели (prerm).
+func runOpkg(ctx context.Context, bin, dir string, timeout time.Duration, args []string) (*exec.Result, error) {
+	opts := exec.Options{Timeout: timeout, Dir: dir}
+	switch args[0] {
+	case "install", "remove", "upgrade":
+		opts.InterruptGrace = interruptGrace
+		opts.SurviveParent = true
+	}
+	return exec.RunWithOptions(ctx, bin, args, opts)
+}
+
 func runOut(ctx context.Context, bin, dir string, args ...string) (string, error) {
-	res, err := exec.RunWithOptions(ctx, bin, args, exec.Options{Timeout: installTimeout, Dir: dir})
+	res, err := runOpkg(ctx, bin, dir, installTimeout, args)
 	var out string
 	if res != nil {
 		out = strings.TrimSpace(strings.TrimSpace(res.Stdout) + "\n" + res.Stderr)

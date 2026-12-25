@@ -27,6 +27,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 	"github.com/hoaxisr/awg-manager/internal/sys/httpclient"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
+	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/systemtunnel"
 	"github.com/hoaxisr/awg-manager/internal/warpscout"
@@ -1077,13 +1078,15 @@ func encodeASCJSON(v any) (json.RawMessage, error) {
 //     kernel-туннель продолжает слать рукопожатия со старого UDP-порта. Если
 //     фильтр на маршруте заблокировал поток по `(src_ip, sport)`, все новые
 //     endpoint'ы будут терять пакеты, пока не сменится исходный порт (`listen-port 0`).
-//  2. Kernel-туннель без линка (`StateStarting` / `StateBroken`) правка в
-//     живой интерфейс не синхронизирует (`ShouldSyncRuntime`: только Running),
-//     поэтому такой включённый туннель перезапускается. NativeWG при смене
-//     только endpoint синхронизируется самой правкой — перезапуск ему не нужен.
+//  2. Kernel-туннелю без линка (`StateStarting` / `StateBroken`) правка
+//     интерфейс не поднимает, поэтому такой включённый туннель
+//     перезапускается. NativeWG при смене только endpoint синхронизируется
+//     самой правкой — перезапуск ему не нужен.
 //  3. При изменении параметров обфускации AWG (или переходе на штатный WG)
 //     активный туннель (`kernel` или `nativewg`) перезапускается через `svc.Restart`,
 //     чтобы новые параметры ASC / kmod и свежая сессия вступили в силу целиком.
+//     Кроме NativeWG со сменой сервера: правка уже отдала маскировку и поставила
+//     пира заново — второй обрыв ничего не добавил бы.
 func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, opts warpscout.SwapOptions) error {
 	if o.Svc == nil || o.Store == nil || o.Tunnels == nil {
 		return errors.New("сервис туннелей недоступен")
@@ -1150,7 +1153,14 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 	if tw == nil {
 		return nil
 	}
-	needRestart := (cfgChanged && tw.State != tunnel.StateStopped) ||
+	newPeer := existing.Peer
+	newPeer.Endpoint = endpoint
+	if opts.PeerPublicKey != "" {
+		newPeer.PublicKey = opts.PeerPublicKey
+	}
+	renewed := existing.Backend == "nativewg" && nwg.PeerRenewed(existing.Peer, newPeer) &&
+		service.ShouldSyncRuntime(tunnel.StateInfo{State: tw.State})
+	needRestart := (cfgChanged && !renewed && tw.State != tunnel.StateStopped) ||
 		(existing.Backend != "nativewg" && (tw.State == tunnel.StateStarting || tw.State == tunnel.StateBroken))
 	if needRestart {
 		// Рестарт безусловно включает туннель: если его успели остановить
@@ -1158,6 +1168,10 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 		if cur, err := o.Store.Get(id); err != nil || !cur.Enabled {
 			return nil
 		}
+		// Правка сохранена — закрытая вкладка не оставляет туннель с прежней
+		// маскировкой (F1084).
+		ctx, cancel := BringUpContext(ctx)
+		defer cancel()
 		if err := o.Svc.Restart(ctx, id); err != nil {
 			if cfgChanged {
 				return fmt.Errorf("перезапуск туннеля для применения маскировки: %w", err)
@@ -1175,6 +1189,21 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 		o.rotateKernelPort(ctx, iface)
 	}
 	return nil
+}
+
+// setSystemEndpoint меняет сервер системного туннеля, интерфейс которого правка
+// не перезапускает: у запущенного пир ставится заново, иначе жил бы сеанс со
+// старым сервером (F1079). Перезапуск интерфейса сеанс обрывает сам.
+func (o *WarpTunnelOps) setSystemEndpoint(ctx context.Context, iface ndmsquery.Confirmed, ref *warpscout.TunnelRef, endpoint string) error {
+	if !ref.Running {
+		return o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)
+	}
+	return o.Commands.Wireguard.RenewPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint, func(err error) {
+		// Адрес всё равно поставит NDMS: рукопожатие будет, но позже.
+		if o.Tunnels != nil {
+			o.Tunnels.log.Warn("warpscout", ref.Iface, "Адрес нового сервера не дождались: "+err.Error())
+		}
+	})
 }
 
 func splitASCField(s string) string {
@@ -1255,7 +1284,7 @@ func (o *WarpTunnelOps) swapSystem(ctx context.Context, id string, ref *warpscou
 		return fmt.Errorf("%w: смена сервера ProtonVPN в системном туннеле не поддерживается", warpscout.ErrInvalidInput)
 	}
 	if opts.Protocol == "" {
-		return o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)
+		return o.setSystemEndpoint(ctx, iface, ref, endpoint)
 	}
 
 	desiredExt := ndms.ASCParamsExtended{
@@ -1338,7 +1367,7 @@ func (o *WarpTunnelOps) swapSystem(ctx context.Context, id string, ref *warpscou
 	}
 
 	if !ascChanged {
-		return o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)
+		return o.setSystemEndpoint(ctx, iface, ref, endpoint)
 	}
 
 	bounced := false

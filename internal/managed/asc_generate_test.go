@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -54,6 +55,43 @@ func TestGenerateASC31ParamsRaw(t *testing.T) {
 		}
 		if obj["random-trailers"].(float64) != 1 || obj["disable-cookies"].(float64) != 0 {
 			t.Fatalf("seed %d: флаги %v/%v", seed, obj["random-trailers"], obj["disable-cookies"])
+		}
+	}
+}
+
+// Новый сервер шлёт не меньше восьми мусорных пакетов: меньше семи пакетов до
+// рукопожатия провайдерский фильтр не пропускает. Проверяется то, что ушло в RCI.
+func TestCreate_JunkCountAtLeastEight(t *testing.T) {
+	for _, mode := range []string{"", ModeAWG31} {
+		for i := 0; i < 20; i++ {
+			svc, _, _ := newCreateTestService(t)
+			svc.supportsASC3 = func() bool { return true }
+			server, err := svc.Create(context.Background(), CreateServerRequest{
+				Address: "10.55.0.1", Mask: "24", ListenPort: 52055, Mode: mode,
+			})
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			asc := ascPostOf(svc.transport.(*recordingPoster).posts, server.InterfaceName)
+			if jc, _ := strconv.Atoi(fmt.Sprint(asc["jc"])); jc < 8 || jc > 10 {
+				t.Fatalf("режим %q: в RCI ушёл jc %v, want 8..10", mode, asc["jc"])
+			}
+		}
+	}
+	// Оба вида 2.0: прошивка с S3/S4 и без них.
+	for _, extended := range []bool{false, true} {
+		for seed := int64(0); seed < 50; seed++ {
+			raw, err := generateASCParamsRaw(extended, false, rand.NewSource(seed))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var p ndms.ASCParams
+			if err := json.Unmarshal(raw, &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.Jc < 8 || p.Jc > 10 {
+				t.Fatalf("extended=%v seed %d: jc %d, want 8..10", extended, seed, p.Jc)
+			}
 		}
 	}
 }

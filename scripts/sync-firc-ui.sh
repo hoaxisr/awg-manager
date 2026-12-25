@@ -21,6 +21,17 @@ git -C "$MTC" diff --binary "$FROM" "$TO" -- src/frontend/src "$@" |
 		git apply --3way -p4 --directory=frontend/src/lib/firc-ui ||
 	# Конфликт — патч применён, маркеры в файлах; иначе — настоящая ошибка.
 	git diff --name-only --diff-filter=U | grep -q . || exit 1
+# Блобы, которые есть в базе mt-c, git в нашу не пишет, а индекс на них ссылается
+# (при конфликте — и стадии 1/3): без копии git add и git commit падают «invalid object».
+missing() {
+	git ls-files -s -- frontend/src/lib/firc-ui | cut -d' ' -f2 | git cat-file --batch-check | sed -n 's/ missing$//p'
+}
+for oid in $(missing); do
+	git -C "$MTC" cat-file blob "$oid" | git hash-object -w --stdin >/dev/null
+done
+# Сбой cat-file в конвейере не виден: hash-object молча пишет то, что успел получить.
+LEFT=$(missing)
+[ -z "$LEFT" ] || { echo "не скопированы блобы из $MTC:" $LEFT >&2; exit 1; }
 sed -i "s/коммит \*\*$FROM\*\*/коммит **$(git -C "$MTC" rev-parse --short=8 "$TO")**/" "$README"
 echo "firc-ui: $FROM → $TO; проверь новые совпадения с Skeleton (npm test) и метки awgm:"
 git diff --name-only --diff-filter=U | sed 's/^/конфликт: /'

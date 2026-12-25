@@ -25,6 +25,8 @@ type MockWGClient struct {
 	setConfError error
 	showError    error
 	hasPeer      bool
+	endpoint     string                  // адрес пира в ядре
+	setConf      func(path string) error // nil — setConfError
 
 	SetConfCalls  []struct{ Iface, Path string }
 	SyncConfCalls []struct{ Iface, Path string }
@@ -37,6 +39,9 @@ func (m *MockWGClient) SyncConf(ctx context.Context, iface, confPath string) err
 
 func (m *MockWGClient) SetConf(ctx context.Context, iface, confPath string) error {
 	m.SetConfCalls = append(m.SetConfCalls, struct{ Iface, Path string }{iface, confPath})
+	if m.setConf != nil {
+		return m.setConf(confPath)
+	}
 	return m.setConfError
 }
 
@@ -44,7 +49,7 @@ func (m *MockWGClient) Show(ctx context.Context, iface string) (*wg.ShowResult, 
 	if m.showError != nil {
 		return nil, m.showError
 	}
-	return &wg.ShowResult{HasPeer: m.hasPeer}, nil
+	return &wg.ShowResult{HasPeer: m.hasPeer, Endpoint: m.endpoint}, nil
 }
 
 func (m *MockWGClient) GetPeerPublicKey(ctx context.Context, iface string) (string, error) {

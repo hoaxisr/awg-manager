@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,7 +30,22 @@ func (nopPublisher) Publish(string, any) {}
 // nwgOperatorOnStub — настоящий оператор, но весь RCI уходит в заглушку:
 // нам важен порядок взятия замка, а не ответы роутера.
 func nwgOperatorOnStub(t *testing.T) *nwg.OperatorNativeWG {
+	return nwgOperatorOnStubPosts(t, func(string) {})
+}
+
+// nwgOperatorOnStubPosts — то же, но каждая команда батча видна onCmd.
+func nwgOperatorOnStubPosts(t *testing.T, onCmd func(cmd string)) *nwg.OperatorNativeWG {
 	t.Helper()
+	return nwgOperatorOnStubReplies(t, func(cmd string) string { onCmd(cmd); return "{}" })
+}
+
+// nwgOperatorOnStubReplies — то же с ответом на каждую команду. Адрес пира в
+// ядре — последний принятый.
+func nwgOperatorOnStubReplies(t *testing.T, onCmd func(cmd string) (reply string)) *nwg.OperatorNativeWG {
+	t.Helper()
+	var mu sync.Mutex
+	addr := "127.0.0.1"
+	addrRe := regexp.MustCompile(`"address":"([0-9.]+):\d+"`)
 	// Интерфейс отвечает «поднят»: иначе Update решит, что синхронизировать
 	// нечего, и до ветки под замком не дойдёт.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,12 +61,31 @@ func nwgOperatorOnStub(t *testing.T) *nwg.OperatorNativeWG {
 				"wireguard":{"status":"up","peer":[{"online":true}]}}}`))
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, "/wireguard/peer") {
+			mu.Lock()
+			defer mu.Unlock()
+			_, _ = w.Write([]byte(`[{"public-key":"PUB","remote-endpoint-address":"` + addr + `"}]`))
+			return
+		}
 		if r.Method == http.MethodPost {
+			// Маскировка уходит одиночной командой, остальное — батчем.
+			b, _ := io.ReadAll(r.Body)
 			var cmds []json.RawMessage
-			if json.NewDecoder(r.Body).Decode(&cmds) == nil {
-				_, _ = w.Write([]byte("[" + strings.TrimSuffix(strings.Repeat("{},", len(cmds)), ",") + "]"))
+			if json.Unmarshal(b, &cmds) != nil {
+				_, _ = w.Write([]byte(onCmd(string(b))))
 				return
 			}
+			replies := make([]string, len(cmds))
+			for i, c := range cmds {
+				replies[i] = onCmd(string(c))
+				if m := addrRe.FindSubmatch(c); m != nil && replies[i] == "{}" {
+					mu.Lock()
+					addr = string(m[1])
+					mu.Unlock()
+				}
+			}
+			_, _ = w.Write([]byte("[" + strings.Join(replies, ",") + "]"))
+			return
 		}
 		_, _ = w.Write([]byte(`{"show":{"interface":{"id":"Wireguard0","link":"up","state":"up",
 			"summary":{"layer":{"conf":"running","link":"running"}},
@@ -118,9 +155,13 @@ type fakeRelay struct {
 	alive  map[string]bool
 	last   storage.Obfuscator
 	lastIP string
+	fail   error
 }
 
 func (f *fakeRelay) Start(_ context.Context, id string, o *storage.Obfuscator, targetIP string) error {
+	if f.fail != nil {
+		return f.fail
+	}
 	if f.alive == nil {
 		f.alive = map[string]bool{}
 	}
@@ -222,6 +263,57 @@ func TestUpdate_ObfuscatorDiffRestartsRelayAndPersistsTarget(t *testing.T) {
 	}
 	if saved.ResolvedEndpointIP != "203.0.113.10" {
 		t.Fatalf("адрес target'а не сохранён в стор: %q", saved.ResolvedEndpointIP)
+	}
+}
+
+// Новый target — новый сервер, хотя endpoint пира (петля релея) прежний: пир
+// ставится заново, как у туннеля без релея (F1079), и к этому времени релей уже
+// смотрит на новый сервер. Без смены target'а и при отказе релея пир не тронут.
+func TestUpdate_ObfuscatorTargetChanged_RenewsPeer(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		mut   func(*storage.Obfuscator)
+		fail  error
+		renew bool
+	}{
+		{"target", func(o *storage.Obfuscator) { o.Target = "203.0.113.10:51820" }, nil, true},
+		{"только ключ", func(o *storage.Obfuscator) { o.Key = "k2" }, nil, false},
+		{"релей отказал", func(o *storage.Obfuscator) { o.Target = "203.0.113.10:51820" }, errors.New("нет"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, relay, old := obfTunnelInStore(t)
+			relay.fail = tc.fail
+			var peer []string
+			targets := map[string]bool{}
+			s.nwgOperator = nwgOperatorOnStubPosts(t, func(cmd string) {
+				if strings.Contains(cmd, `"PUB"`) {
+					peer = append(peer, cmd)
+					targets[relay.last.Target] = true
+				}
+			})
+			s.nwgOperator.SetObfuscator(relay)
+			updated := *old
+			o := *old.Obfuscator
+			tc.mut(&o)
+			updated.Obfuscator = &o
+
+			if err := s.Update(context.Background(), old, &updated); (err != nil) != (tc.fail != nil) {
+				t.Fatalf("Update: %v", err)
+			}
+			if !tc.renew {
+				if len(peer) != 0 {
+					t.Fatalf("пир тронут: %v", peer)
+				}
+				return
+			}
+			if len(peer) != 4 || !strings.Contains(peer[0], `"no":true`) ||
+				!strings.Contains(peer[1], `"address":"127.0.0.1:39000"`) || !strings.Contains(peer[2], `"connect"`) {
+				t.Fatalf("пир не поставлен заново: %v", peer)
+			}
+			if len(targets) != 1 || !targets["203.0.113.10:51820"] {
+				t.Fatalf("релей при замене пира: %v", targets)
+			}
+		})
 	}
 }
 

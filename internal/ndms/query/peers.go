@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms"
@@ -57,6 +58,65 @@ func (s *PeerStore) Invalidate(name string) { s.store.Invalidate(name) }
 
 // InvalidateAll drops every cached entry (daemon reconfigure).
 func (s *PeerStore) InvalidateAll() { s.store.InvalidateAll() }
+
+// Ожидание адреса нового пира (F1079). Ответив на команду, NDMS сперва пишет
+// пиру в ядро 0.0.0.0 и лишь потом, из другого потока, — адрес сервера:
+// рукопожатие, начатое раньше, уходит в никуда, следующее — через 5 с. Стенд
+// KN-1810, NDMS 5.2.2: адрес виден через 1–3 чтения, под нагрузкой на
+// RCI — через ~3 с. Заглушку 127.0.0.1 IPv6-пира NDMS показывает всегда, о
+// записи в ядро она не говорит. Это ожидание ответа роутера внутри одной правки,
+// не фоновый опрос.
+const (
+	peerEndpointPause = 100 * time.Millisecond
+	peerEndpointLimit = 5 * time.Second
+)
+
+// WaitEndpoint ждёт, пока у пира key появится адрес из endpoint (ip:port).
+// Ошибка — предел или отказ чтения, текст их различает.
+func (s *PeerStore) WaitEndpoint(ctx context.Context, c Confirmed, key, endpoint string) error {
+	want, _, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return err
+	}
+	late := fmt.Errorf("адреса %s у пира %s нет за %s", want, c.name, peerEndpointLimit)
+	ctx, cancel := context.WithTimeout(ctx, peerEndpointLimit)
+	defer cancel()
+	for {
+		addr, err := s.liveEndpoint(ctx, c, key)
+		if err != nil && ctx.Err() != nil {
+			return late // чтение оборвал предел, а не роутер
+		}
+		if err != nil {
+			return fmt.Errorf("роутер не отдаёт адрес пира %s: %w", c.name, err)
+		}
+		if addr == want {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return late
+		case <-time.After(peerEndpointPause):
+		}
+	}
+}
+
+// liveEndpoint — адрес пира key сейчас ("" — пира нет), мимо снимка и кэша. По
+// имени — разрешённое исключение из F546: правило бережёт от E «unable to find»
+// в журнале роутера, а её пишет отсутствующий интерфейс; этот подтверждён
+// (Confirmed) и только что принял нашу команду. Чтений до полусотни подряд —
+// полный список на каждое был бы дороже.
+func (s *PeerStore) liveEndpoint(ctx context.Context, c Confirmed, key string) (string, error) {
+	var peers []peerWire
+	if err := s.interfaces.getter.Get(ctx, fmt.Sprintf("/show/interface/%s/wireguard/peer", c.name), &peers); err != nil {
+		return "", err
+	}
+	for _, p := range peers {
+		if p.PublicKey == key {
+			return p.RemoteEndpointAddress, nil
+		}
+	}
+	return "", nil
+}
 
 // peerWire mirrors the JSON shape of one element of the
 // .wireguard.peer array inside /show/interface/{name}.

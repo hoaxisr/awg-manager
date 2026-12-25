@@ -229,6 +229,7 @@
 		saving = restart ? 'restart' : 'save';
 		try {
 			const saved = await tunnels.update(tunnelId, payloadFromForm(current, tunnel, obf));
+			saved.warnings?.forEach((w) => notifications.warning(w));
 			if (restart) {
 				try {
 					await tunnels.restart(tunnelId);
