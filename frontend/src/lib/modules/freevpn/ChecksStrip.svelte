@@ -89,7 +89,7 @@
 		>
 			{@render columns()}
 		</div>
-		<div class="legend" aria-hidden="true">
+		<div class="strip-legend" aria-hidden="true">
 			<span class="ok">{m.m_freevpn_check_ok()}</span>
 			<span class="slow">{m.m_freevpn_check_slow()}</span>
 			<span class="fail">{m.m_freevpn_check_fail()}</span>
@@ -175,7 +175,7 @@
 	i.picked {
 		box-shadow: 0 0 0 2px var(--color-text-muted);
 	}
-	.legend {
+	.strip-legend {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 4px 16px;
@@ -183,7 +183,7 @@
 		font-size: 12px;
 		color: var(--color-text-muted);
 	}
-	.legend span::before {
+	.strip-legend span::before {
 		content: '';
 		display: inline-block;
 		width: 8px;
