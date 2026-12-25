@@ -238,6 +238,9 @@ pub struct Manager {
     /// The stream that reports them, with its number.
     watch: Option<(u64, StreamCloser)>,
     watches: u64,
+    /// A lost stream is opened once more at once: there was a reason to
+    /// converge, or other lists, since the last time that was done.
+    watch_again: bool,
     lists_error: Option<Problem>,
     /// The configuration for which the free space was last looked at, and why
     /// it is not enough for a cache.
@@ -359,6 +362,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         lists: None,
         watch: None,
         watches: 0,
+        watch_again: false,
         lists_error: None,
         cache_space: None,
         not_kept: None,
@@ -843,6 +847,11 @@ impl Manager {
 
     /// Follows the lists while the model routes by them (B59).
     fn follow_lists(&mut self) {
+        self.watch_again = true;
+        self.open_watch();
+    }
+
+    fn open_watch(&mut self) {
         if !self.model().routes_by_lists() {
             self.unfollow_lists();
             return;
@@ -878,8 +887,18 @@ impl Manager {
         }
         match told {
             Ok(lists) => {
+                // Not for the same ones: a stream that ends each time after its
+                // first answer would be opened on and on.
+                self.watch_again |= self.lists.as_ref() != Some(&lists);
                 self.lists = Some(lists);
                 self.lists_error = None;
+            }
+            // A shoes that goes on gives no reason to converge: one more try is
+            // made at once.
+            Err(e) if std::mem::take(&mut self.watch_again) => {
+                log::warn(format_args!("the rule lists are followed anew: {e}"));
+                self.watch = None;
+                self.open_watch();
             }
             // The next reason to converge follows them again.
             Err(e) => {

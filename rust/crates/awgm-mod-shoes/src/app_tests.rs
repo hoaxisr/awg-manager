@@ -127,8 +127,22 @@ fn controller(run: PathBuf, streams: Streams) -> std::sync::mpsc::Receiver<(Stri
             let path = request.trim_end().trim_end_matches(" HTTP/1.1").to_owned();
             let body = String::from_utf8(body).expect("text");
             // A file `sets` holds what `GET /shoes/rule-sets` answers.
-            let sets = std::fs::read_to_string(run.join("../sets")).ok();
-            let _ = tx.send((path.clone(), body.clone()));
+            let mut sets = std::fs::read_to_string(run.join("../sets")).ok();
+            let mut said = body.clone();
+            if path == "GET /shoes/rule-sets" {
+                // A file `unlisted` fails one of these for each byte it has.
+                let fails = std::fs::read(run.join("../unlisted")).unwrap_or_default();
+                if let Some(left) = fails.get(1..) {
+                    std::fs::write(run.join("../unlisted"), left).expect("written");
+                    sets = None;
+                }
+                // The revision it is answered with.
+                let sets = sets.iter().map(|s| serde_json::from_str(s).expect("json"));
+                said = sets
+                    .map(|s: Value| s["revision"].as_str().expect("text").to_owned())
+                    .collect();
+            }
+            let _ = tx.send((path.clone(), said));
             if path.starts_with("PUT /proxies/") {
                 // What the data file has when a choice comes; a file `hold`
                 // keeps the answer back.
@@ -405,7 +419,9 @@ impl H {
         let revision = self.revision.get() + 1;
         self.revision.set(revision);
         let answer = json!({"revision": revision.to_string(), "ruleSets": sets});
-        std::fs::write(self.path("sets"), answer.to_string()).expect("written");
+        // Whole at once: the module can be reading them.
+        std::fs::write(self.path("sets.new"), answer.to_string()).expect("written");
+        std::fs::rename(self.path("sets.new"), self.path("sets")).expect("moved");
         for stream in self.streams.lock().expect("no panic").iter() {
             notice(stream, revision);
         }
@@ -668,11 +684,25 @@ impl H {
         self.serving().await;
         let followed = !self.streams.lock().expect("no panic").is_empty();
         assert!(followed, "the lists are not followed");
-        self.asked("GET /shoes/rule-sets").await;
+        self.listed_now().await;
         let sets = std::fs::read(self.path("sets")).expect("the lists");
         let sets: Value = serde_json::from_slice(&sets).expect("json");
         self.revise(sets["ruleSets"].clone());
-        self.asked("GET /shoes/rule-sets").await;
+        self.listed_now().await;
+    }
+
+    /// Waits until the module was answered with the lists as they are now. A read
+    /// of what was there before does not count.
+    async fn listed_now(&self) {
+        let now = self.revision.get();
+        within("a read of the lists", async {
+            while !(self.controller.try_iter())
+                .any(|(r, said)| r == "GET /shoes/rule-sets" && said.parse() == Ok(now))
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
     }
 }
 
@@ -1244,7 +1274,8 @@ impl H {
         (state, self.commands().len())
     }
 
-    /// Ends the change streams of the lists from the side of shoes.
+    /// Ends the change streams of the lists from the side of shoes. The module
+    /// opens one more, unless that was just done.
     async fn cut(&self) {
         let streams = std::mem::take(&mut *self.streams.lock().expect("no panic"));
         tokio::task::spawn_blocking(move || {
@@ -1258,6 +1289,17 @@ impl H {
         })
         .await
         .expect("no panic");
+    }
+
+    /// Ends the change stream and the one the module opens then. Both have the
+    /// lists as they are.
+    async fn lose_the_lists(&mut self) {
+        while self.controller.try_recv().is_ok() {}
+        self.cut().await;
+        self.listed_now().await;
+        self.cut().await;
+        self.state_where(|s| s["ruleListsError"]["code"] == "lost")
+            .await;
     }
 
     fn signal(&self, signal: libc::c_int) {
@@ -1412,9 +1454,7 @@ async fn b59_the_lists_of_the_model_shoes_runs_are_followed_again() {
 
     for (event, range) in [(true, "100.0.0.0"), (false, "101.0.0.0")] {
         let before = h.commands().len();
-        h.cut().await;
-        h.state_where(|s| s["ruleListsError"]["code"] == "lost")
-            .await;
+        h.lose_the_lists().await;
         h.lists(&[("ads", &ranges(&[&format!("{range}/24")]), 0)]);
         if event {
             h.events(1).await;
@@ -1633,7 +1673,9 @@ async fn b46_a_given_up_reload_is_not_taken_after_the_restart() {
     let before = h.commands().len();
     std::fs::write(h.path("waits"), "").expect("written");
     h.reloaded(&no_list()).await;
-    h.streams.lock().expect("no panic").clear();
+    // Of the shoes that is killed: they get no notice of what is there later.
+    let old = std::mem::take(&mut *h.streams.lock().expect("no panic"));
+    while h.controller.try_recv().is_ok() {}
     h.signal(libc::SIGKILL);
     h.settled(1).await;
     h.lists(&[("ads", &ranges(&["192.0.2.0/24", "100.0.0.0/24"]), 0)]);
@@ -1644,6 +1686,7 @@ async fn b46_a_given_up_reload_is_not_taken_after_the_restart() {
     assert!(!h.yaml().contains("198.51.100"), "{}", h.yaml());
     assert_eq!(h.route_changes(before), [format!("+100.0.0.0/{C}")]);
     assert_eq!(h.starts().len(), 2);
+    drop(old);
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -2384,7 +2427,7 @@ async fn b59_lists_that_cannot_be_followed_are_said_and_followed_again() {
     assert_eq!(state["ruleListsError"], Value::Null);
 
     let before = h.commands().len();
-    h.cut().await;
+    h.lose_the_lists().await;
     let state = h.written(|s| !s["ruleListsError"].is_null()).await;
     assert_eq!(state["ruleListsError"]["code"], "lost");
     assert_eq!(state["running"], true);
@@ -2399,6 +2442,55 @@ async fn b59_lists_that_cannot_be_followed_are_said_and_followed_again() {
         [format!("-192.0.2.0/{C}"), format!("+198.51.100.0/{C}")]
     );
     assert_eq!(h.starts().len(), 1);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B59: with a shoes that goes on, one failed read and one lost stream are made up
+// for at once, without any event. Mutation: the loss waits for a reason to
+// converge: red.
+#[tokio::test]
+async fn b59_the_lists_are_followed_on_after_one_loss() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+    std::fs::write(h.path("unlisted"), "1").expect("written");
+    let m = h.started().await;
+    h.listed().await;
+    let state = h.written(|s| s["ruleLists"][0]["ranges"] == 1).await;
+    assert_eq!(state["ruleListsError"], Value::Null);
+
+    // A change of the lists allows the next.
+    let mut all = ranges(&["192.0.2.0/24"]);
+    for range in ["100.0.0.0", "102.0.0.0"] {
+        h.cut().await;
+        all.push(format!("{range}/24"));
+        h.lists(&[("ads", &all, 0)]);
+        h.listed().await;
+        let state = h.written(|s| s["ruleLists"][0]["ranges"] == all.len()).await;
+        assert_eq!(state["ruleListsError"], Value::Null);
+        assert!(h.route_changes(0).contains(&format!("+{range}/{C}")));
+    }
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B59: lists that cannot be read are not asked for on and on: once more, and then
+// on the next reason to converge. Mutation: no end to the tries: red.
+#[tokio::test]
+async fn b59_lists_that_stay_unread_are_asked_for_twice() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+    std::fs::write(h.path("unlisted"), "12345").expect("written");
+    let m = h.started().await;
+    h.state_where(|s| s["ruleListsError"]["code"] == "lost")
+        .await;
+    let left = std::fs::read(h.path("unlisted")).expect("a file");
+    assert_eq!(left.len(), 3);
+    std::fs::write(h.path("unlisted"), "").expect("written");
+    h.events(1).await;
+    h.listed().await;
+    let state = h.written(|s| s["ruleLists"][0]["ranges"] == 1).await;
+    assert_eq!(state["ruleListsError"], Value::Null);
     assert_eq!(m.stop().await, exit::OK);
 }
 

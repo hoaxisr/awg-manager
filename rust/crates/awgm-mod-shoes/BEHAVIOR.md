@@ -841,14 +841,20 @@ tunnel interfaces that already exist, and never passes through the module itself
   Until the first answer of a run of the module, no route of a model with such
   lists is removed: the recorded ones stay and are added again, together with
   those of the written addresses (B63). Which of them a list no longer holds is
-  learnt with the answer. Failure: shoes keeps running, the state says why the
-  lists are not followed, and a connection or a read that fails is not repeated
-  by itself. The ranges last read keep their routes; with none read yet, what is
-  recorded stays. The next reason to converge (B45), or the next start or reload
-  of shoes, opens the stream again, and its first notice brings the module back
-  in step. Until then a list that shoes refreshed is routed as it was. Codes of
-  `ruleListsError` (B49): `notOpened`, the stream could not be opened; `lost`, it
-  ended or the ranges could not be read.
+  learnt with the answer.
+
+  A shoes that goes on can still end the stream or fail a read: the module waits
+  5 s for it, and shoes answers 503 while it has no configuration. That is no
+  event, so the stream is opened once more at once. A second loss is left alone
+  unless there was a reason to converge or the lists changed since the first: a
+  stream that ends each time would else be opened on and on. Failure: shoes keeps
+  running and the state says why the lists are not followed. The ranges last read
+  keep their routes; with none read yet, what is recorded stays. The next reason
+  to converge (B45), or the next start or reload of shoes, opens the stream again,
+  and its first notice brings the module back in step. Until then a list that
+  shoes refreshed is routed as it was. Codes of `ruleListsError` (B49):
+  `notOpened`, the stream could not be opened; `lost`, it ended or the ranges
+  could not be read.
 
 - **B60 - Addresses of lists get routes.** Source: Q16,
   `fakeip_cidr_remote.go`, `fakeip_cidr_routes.go`. The ranges of a list used by
