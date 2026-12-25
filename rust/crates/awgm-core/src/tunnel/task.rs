@@ -237,7 +237,8 @@ struct Task {
     /// Последний отказ ждущей правки: по нему — повтор, даже когда показана другая причина; он
     /// возвращается, когда причина пути снята.
     refusal: Option<Reason>,
-    /// Наш перезапуск ради правки не закончен: выключенный интерфейс с живым устройством — наш.
+    /// Наш перезапуск ради правки или просьба включить (`Enable`, `Boot`…) не доведены: выключенный
+    /// интерфейс с живым устройством поднимаем мы. Снимает удачный старт или выключение не нами.
     restarting: bool,
 }
 
@@ -827,11 +828,12 @@ impl Task {
         peers.into_iter().next()?.endpoint
     }
 
-    /// Адрес, на котором туннель работает, иначе — резолв.
+    /// Адрес, на котором туннель работает, иначе — резолв его сервера (не записи: `retarget` пишет
+    /// адрес работающему пиру).
     async fn endpoint(&self, t: &Tunnel) -> Result<SocketAddr, String> {
         match self.working_endpoint(t).await {
             Some(ep) => Ok(ep),
-            None => route::resolve_endpoint(&*self.w.dns, &t.peer().endpoint).await,
+            None => route::resolve_endpoint(&*self.w.dns, &t.working_peer().unwrap_or(t.peer()).endpoint).await,
         }
     }
 
@@ -1068,10 +1070,8 @@ impl Task {
     /// Стоп и холодный старт kernel. Отказ старта — причина, как у любого старта; `Err` — не
     /// прошла остановка.
     async fn kernel_restart(&mut self, t: &Tunnel, ep: Option<SocketAddr>, parent_proven: bool) -> Result<(), Reason> {
-        let r = self.stop(t).await;
-        // Отвергнутый `down` не применился: интерфейс выключит уже не он.
-        self.restarting |= r.sent.updown == Some(false);
-        r.result?;
+        self.restarting = true;
+        self.stop(t).await.result?;
         let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
         let tg = match self.target(t, &map, parent_proven) {
             Ok(tg) => tg,
@@ -1097,10 +1097,14 @@ impl Task {
     async fn kernel_catch_up(&mut self, ev: &Event, t: &Tunnel) -> Result<bool, Reason> {
         let Some(l) = t.link() else { return Ok(false) };
         let proven = matches!(ev, Event::ParentUp);
+        let asked = matches!(ev, Event::Enable | Event::Boot | Event::Edited(_) | Event::KmodLoaded);
         let up = match self.kernel_own(t, l).await {
             Ok((_, up)) => up,
             Err(Reason::RemovedExternally) => return Ok(false),
-            Err(r) => return Err(r),
+            Err(r) => {
+                self.restarting |= asked;
+                return Err(r);
+            }
         };
         if !up {
             if self.dev(t) != DevKind::Amneziawg {
@@ -1109,7 +1113,7 @@ impl Task {
             // Устройство живо, а интерфейс выключен, и остановка не наша — выключили из
             // веб-морды: это сильнее правки (Р25), намерение решит проба. Включает только
             // действие пользователя или старт ядра.
-            if self.restarting || matches!(ev, Event::Enable | Event::Boot | Event::Edited(_) | Event::KmodLoaded) {
+            if self.restarting || asked {
                 self.kernel_restart(t, None, proven).await?;
             }
             return Ok(true);
@@ -1152,12 +1156,13 @@ impl Task {
         true
     }
 
-    /// Маршрут до сервера не там, куда его ведёт запись: разбор смены WAN сорвался (NDMS молчал).
+    /// Маршрута до сервера нет или он не там, куда его ведёт запись: разбор смены WAN сорвался (NDMS
+    /// молчал), перестановка упала.
     fn off_route(&self, t: &Tunnel, map: &BTreeMap<String, Iface>) -> bool {
         let snap = self.w.store.get();
         let route = snap.tunnels.get(&self.id).and_then(Tunnel::endpoint_route);
         match (route, self.target(t, map, false)) {
-            (Some(r), Ok(tg)) => r.wan != tg.wan_id || tg.parent.is_some_and(|p| p != r.dev),
+            (route, Ok(tg)) => route.is_none_or(|r| r.wan != tg.wan_id || tg.parent.is_some_and(|p| p != r.dev)),
             _ => false,
         }
     }
@@ -1213,6 +1218,7 @@ impl Task {
             HookVerdict::Confirmed => self.applied(running),
             // Встречный хук вне окна (выключение или подъём) — факт для пробы.
             HookVerdict::SettleAfter(d, g) => {
+                self.restarting = false;
                 self.rev = t.intent_rev();
                 self.settle_at = Some((Instant::now() + d, g));
                 self.settle_by_hooks = true;
@@ -1389,7 +1395,7 @@ mod tests {
     use crate::ndms::Firmware;
     use crate::ndms::firmware::Release;
     use crate::ndms::ifaces::map_from_fixture;
-    use crate::sys::exec::{AWG, IP, Recorder, Reply as Run, WG};
+    use crate::sys::exec::{AWG, Cmd, ExecError, IP, Output, Recorder, Reply as Run, Runner, WG};
     use crate::sys::wgnl::{FakeWg, PeerStat};
     use crate::testutil::{FakeNdms, Reply, Req, TmpDir, hookcap};
     use crate::tunnel::link::Link;
@@ -5193,26 +5199,39 @@ mod tests {
     }
 
     // Перезапуск закончен — выключение снова не наше: повтор его не отменяет, даже если разбор новой
-    // правки интерфейса не увидел. Мутация: признак перезапуска не снят стартом → красный.
+    // правки интерфейса не увидел, а хук выключения потерялся (тогда намерение решит следующая проба).
+    // Мутация: признак перезапуска не снят стартом → красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_r25_external_off_after_restart_wins() {
-        let (x, dns) = waiting().await;
-        dns.set(Ok("192.0.2.77"));
-        x.ev(Event::World);
-        x.sync().await;
-        x.assert_restarted("192.0.2.77:443");
-        tokio::time::sleep(OWN_WINDOW * 2).await;
-        x.f.rule("", Reply::FailList);
-        x.edit(peer_edit(&x.t(), |p| p.endpoint = "third.example:1".into())).await;
-        x.f.clear_rules();
-        assert!(x.t().restart_pending());
-        x.f.clear();
-        x.hooks(x.conf_hook("disabled"), true).await;
-        x.ev(Event::World);
-        tokio::time::sleep(CONF_SETTLE * 2).await;
-        x.sync().await;
-        assert!(!x.t().enabled());
-        assert!(x.posts().is_empty(), "{:?}", x.posts());
+        for hook in [true, false] {
+            let (x, dns) = waiting().await;
+            dns.set(Ok("192.0.2.77"));
+            x.ev(Event::World);
+            x.sync().await;
+            x.assert_restarted("192.0.2.77:443");
+            tokio::time::sleep(OWN_WINDOW * 2).await;
+            if hook {
+                x.f.rule("", Reply::FailList);
+            } else {
+                dns.set(Err("нет ответа"));
+            }
+            x.edit(peer_edit(&x.t(), |p| p.endpoint = "third.example:1".into())).await;
+            x.f.clear_rules();
+            dns.set(Ok("192.0.2.33"));
+            assert!(x.t().restart_pending());
+            x.f.clear();
+            if hook {
+                x.hooks(x.conf_hook("disabled"), true).await;
+            } else {
+                x.conf("disabled");
+                x.w.ndms.ifaces().mark_dirty();
+            }
+            x.ev(Event::World);
+            tokio::time::sleep(CONF_SETTLE * 2).await;
+            x.sync().await;
+            assert_eq!(x.t().enabled(), !hook);
+            assert!(x.posts().is_empty(), "{hook}: {:?}", x.posts());
+        }
     }
 
     // «Стоп» ждущего снимает ожидание: устройства нет, следующий старт и так холодный. Мутация: не
@@ -5246,16 +5265,6 @@ mod tests {
     // и пир с прежним ключом. Мутация: адрес из памяти / имя записи → красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_q8_waiting_follows_ddns_of_old_server() {
-        struct OnlyOld;
-        impl route::Resolve for OnlyOld {
-            fn resolve<'a>(
-                &'a self,
-                host: &'a str,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
-                let r = if host == HOST { Ok(vec!["192.0.2.6".parse().unwrap()]) } else { Err("нет такого имени".into()) };
-                Box::pin(async move { r })
-            }
-        }
         let (mut x, _) = waiting().await;
         x.w.dns = Arc::new(OnlyOld);
         x.go();
@@ -5266,6 +5275,140 @@ mod tests {
         assert!(has(&x.lines(), "route replace 192.0.2.6/32"), "{:?}", x.lines());
         assert_eq!(x.mem().endpoint, Some("192.0.2.6:51820".parse().unwrap()));
         assert!(matches!(x.reason(), Some(Reason::Dns(_))) && x.t().restart_pending(), "{:?}", x.reason());
+
+        // Ядро перезапущено, пир в устройстве без адреса: резолв — тоже имени прежнего сервера.
+        // Мутация: имя записи → красный.
+        x.wg.set("opkgtun3", vec![PeerStat { public_key: PEER_KEY, endpoint: None, last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
+        x.go();
+        let n = x.lines().len();
+        x.ev(Event::Wan(WanChange::Down("PPPoE0".into())));
+        x.sync().await;
+        let new = x.lines()[n..].to_vec();
+        assert!(has(&new, &format!("set opkgtun3 peer {old} endpoint 192.0.2.6:51820")), "{new:?}");
+    }
+
+    /// Разрешается только прежний сервер — в новый адрес.
+    struct OnlyOld;
+
+    impl route::Resolve for OnlyOld {
+        fn resolve<'a>(
+            &'a self,
+            host: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
+            let r = if host == HOST { Ok(vec!["192.0.2.6".parse().unwrap()]) } else { Err("нет такого имени".into()) };
+            Box::pin(async move { r })
+        }
+    }
+
+    // «Старт» (или `Boot`) ждущего, выключенного из веб-морды, сорвался — не снеслось устройство либо
+    // NDMS не отдал список: следующий повод доводит. Мутация: включение не помнится / помнится до первого
+    // повода → туннель лежит, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_cut_enable_of_waiting_is_finished() {
+        for boot in [false, true] {
+            for list in [false, true] {
+                let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+                x.adopted().await;
+                tokio::time::sleep(OWN_WINDOW * 2).await;
+                x.hooks(x.conf_hook("disabled"), true).await;
+                tokio::time::sleep(CONF_SETTLE * 2).await;
+                x.sync().await;
+                assert!(!x.t().enabled());
+                x.edit(x.new_mtu()).await;
+                x.conf("disabled");
+                x.w.ndms.ifaces().mark_dirty();
+                if list {
+                    x.f.rule("", Reply::FailList);
+                } else {
+                    x.rec.rule("link del dev opkgtun3", Run::Fail);
+                }
+                x.intent(true).await;
+                if boot {
+                    x.rebooted().await;
+                } else {
+                    x.ev(Event::Enable);
+                    x.sync().await;
+                }
+                assert!(x.reason().is_some() && x.ups().is_empty(), "{:?}", x.posts());
+                // Первый повод — тоже без списка: просьба включить его переживает.
+                tokio::time::sleep(OWN_WINDOW * 2).await;
+                x.ev(Event::World);
+                x.sync().await;
+                x.f.clear_rules();
+                x.w.ndms.ifaces().mark_dirty();
+                tokio::time::sleep(OWN_WINDOW * 2).await;
+                let dels = |x: &Fx| x.lines().iter().filter(|l| l.contains("link del dev opkgtun3")).count();
+                let n = dels(&x);
+                x.ev(if list { Event::World } else { Event::Wan(WanChange::Up("PPPoE0".into())) });
+                x.sync().await;
+                assert!(dels(&x) > n, "{boot} {list}: {:?}", x.lines());
+                if list {
+                    assert_eq!((x.ups(), x.reason(), x.t().restart_pending()), (vec![true], None, false), "{boot}");
+                }
+            }
+        }
+    }
+
+    // Р25: список не прочитан в миг правки или «Старта» поднятого, затем его выключили из веб-морды — не
+    // мы, поднимать нечего. Мутация: просьба включить переживает выключение не нами → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r25_external_off_beats_cut_enable() {
+        let (x, dns) = waiting().await;
+        dns.set(Ok("192.0.2.77"));
+        x.f.rule("", Reply::FailList);
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        x.f.clear_rules();
+        x.f.clear();
+        x.hooks(x.conf_hook("disabled"), true).await;
+        x.ev(Event::World);
+        tokio::time::sleep(CONF_SETTLE * 2).await;
+        x.sync().await;
+        assert!(!x.t().enabled() && x.posts().is_empty(), "{:?}", x.posts());
+    }
+
+    // Маршрут ждущего снят, новый не встал: видна причина маршрута, а не `dns`; освободилось — следующий
+    // повод ставит маршрут и возвращает `dns`. Мутация: нет маршрута — не повод → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b18_failed_route_of_waiting_is_shown_and_retried() {
+        let (mut x, _) = waiting().await;
+        let failing = Arc::new(FailRoute { rec: x.rec.clone(), on: true.into() });
+        x.w.run = failing.clone();
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        x.isp2(true);
+        x.edit(record::TunnelEdit { wan: Some(WanRef::Iface("ISP2".into())), ..record::TunnelEdit::default() }).await;
+        assert!(x.t().endpoint_route().is_none());
+        assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+        x.ev(Event::World);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+        failing.on.store(false, Ordering::SeqCst);
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.t().endpoint_route().unwrap().wan.as_deref(), Some("ISP2"));
+        assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+    }
+
+    /// `ip route replace` падает, пока `on`.
+    struct FailRoute {
+        rec: Arc<Recorder>,
+        on: std::sync::atomic::AtomicBool,
+    }
+
+    impl Runner for FailRoute {
+        fn run<'a>(
+            &'a self,
+            cmd: &'a Cmd,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Output, ExecError>> + Send + 'a>> {
+            if self.on.load(Ordering::SeqCst) && cmd.line().contains("route replace") {
+                let e = ExecError::Failed { line: cmd.line(), code: 1, stderr: "нет".into() };
+                return Box::pin(async move { Err(e) });
+            }
+            self.rec.run(cmd)
+        }
     }
 
     // WAN сменили у ждущего, когда NDMS молчал: ожил — маршрут переезжает, хотя DNS всё ещё нет; дальше
