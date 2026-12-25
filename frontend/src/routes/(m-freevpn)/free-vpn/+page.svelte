@@ -16,6 +16,7 @@
 		WarpTable,
 		apiErrorMessage,
 		blockedReason,
+		connectedSince,
 		createFreeVpnState,
 		errorReason,
 		failure,
@@ -23,6 +24,7 @@
 		pageView,
 		pickMode,
 		quietEnd,
+		retryTarget,
 		runKey,
 		runNews,
 		saveConfig,
@@ -65,7 +67,7 @@
 	const told = createPersistedStore('awgm.freevpn.warned', lastRun);
 	const ended = $derived(gw ? failure(gw, $dismissed, st.kmodAvailable) : null);
 	const gone = $derived(ended !== null && targetGone(ended, rows, st.tunnelsLoaded));
-	const fail = $derived(gone ? null : ended);
+	const fail = $derived(ended === null || gone || connectedSince(ended, rows) ? null : ended);
 
 	// Запрос запуска в пути; дальше занятость держит `running`.
 	let starting = $state(false);
@@ -78,7 +80,10 @@
 	let asking = $state.raw<GetWarpStart | null>(null);
 
 	const newWarp = (): GetWarpStart => ({ mode: pickMode(st.kmodAvailable) });
-	const again = (f: Failure): GetWarpStart => (f.targetId ? { targetId: f.targetId } : newWarp());
+	const again = (f: Failure): GetWarpStart => {
+		const targetId = retryTarget(f, rows);
+		return targetId ? { targetId } : newWarp();
+	};
 	const reloadAll = () => Promise.all([st.reload(), st.reloadTunnels()]);
 	const failed = (e: unknown) => void notifications.error(apiErrorMessage(e));
 

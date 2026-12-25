@@ -76,6 +76,14 @@ pub enum FreeVpnError {
     #[error("{0}")]
     OutcomeUnknown(String),
 
+    /// Ядро не подняло туннель (`state: error`). Текст — причина ядра.
+    #[error("{0}")]
+    TunnelError(String),
+
+    /// Туннель записан, но ни с одним из найденных серверов связи нет.
+    #[error("{0}")]
+    NotConnected(String),
+
     #[error("{0}")]
     Storage(String),
 }
@@ -104,6 +112,8 @@ impl FreeVpnError {
             Self::Upstream(_) => "freevpn.upstream_error",
             Self::TunnelsUnavailable(_) => "freevpn.tunnels_unavailable",
             Self::OutcomeUnknown(_) => "freevpn.outcome_unknown",
+            Self::TunnelError(_) => "freevpn.tunnel_error",
+            Self::NotConnected(_) => "freevpn.not_connected",
             Self::Storage(_) => "freevpn.storage_error",
         }
     }
@@ -128,7 +138,11 @@ impl FreeVpnError {
             | Self::NoWorkingAttempt(_) => 409,
             Self::RateLimited(_) => 429,
             Self::Storage(_) => 500,
-            Self::Upstream(_) | Self::TunnelsUnavailable(_) | Self::OutcomeUnknown(_) => 502,
+            Self::Upstream(_)
+            | Self::TunnelsUnavailable(_)
+            | Self::OutcomeUnknown(_)
+            | Self::TunnelError(_)
+            | Self::NotConnected(_) => 502,
             Self::ScannerUnavailable(_) => 503,
         }
     }

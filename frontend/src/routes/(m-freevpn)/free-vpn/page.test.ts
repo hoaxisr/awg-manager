@@ -272,6 +272,28 @@ describe('/free-vpn', () => {
 		expect(sent[1]).toEqual(['/get-warp/start', { mode: 'kernel' }]);
 	});
 
+	it('a created tunnel that did not connect is shown, and the retry switches its server', async () => {
+		server.targets = [warp];
+		const result = { tunnelId: warp.id, name: warp.name, endpoint: warp.endpoint, accountReused: false };
+		const silent = { ...failed.getWarp, failedStage: 'create' as const, errorCode: 'freevpn.not_connected', fallbackHit: undefined, result };
+		server.state = { ...failed, getWarp: silent };
+		let state = 'starting';
+		answers.set('/api/tunnels', () => json([{ id: warp.id, enabled: true, state, rx: 0, tx: 0, stale: false }]));
+		await open();
+		expect(text()).toContain(m.m_freevpn_err_not_connected());
+		expect(text()).toContain(warp.name);
+		await press(m.common_retry());
+		expect(sent).toEqual([['/get-warp/start', { targetId: warp.id }]]);
+		cleanup();
+
+		// Подключился после срока проверки.
+		server.state = { ...failed, getWarp: silent };
+		state = 'running';
+		await open();
+		expect(text()).not.toContain(m.m_freevpn_err_not_connected());
+		expect(text()).toContain(warp.name);
+	});
+
 	it('a failed switch of a deleted connection does not lock the page', async () => {
 		server.state = { ...failed, getWarp: { ...failed.getWarp, targetId: 't-gone' } };
 		await open();

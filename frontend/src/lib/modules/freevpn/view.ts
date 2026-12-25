@@ -174,6 +174,8 @@ export interface Failure {
 	/** Повтор без перемен кончится тем же. */
 	final: boolean;
 	targetId: string;
+	/** Туннель, который операция успела записать: он есть и уже на новом сервере. */
+	written: string;
 	fallback: Hit | null;
 }
 
@@ -182,6 +184,8 @@ export function runKey(gw: GetWarpStatus): string {
 	return `${gw.runId}:${gw.startedAtUnix}`;
 }
 
+/** Отказы, у которых есть дословная причина. */
+const WITH_REASON = ['freevpn.router_refused', 'freevpn.invalid_input', 'freevpn.tunnel_error'];
 const FINAL = ['freevpn.router_refused', 'freevpn.invalid_input', 'freevpn.not_owned'];
 
 /** `dismissed` — `runKey` запуска, чей блок закрыли. */
@@ -190,10 +194,11 @@ export function failure(gw: GetWarpStatus, dismissed: string, kmodAvailable: boo
 	if (gw.stage !== 'failed' && gw.stage !== 'unknown') return null;
 	const code = gw.errorCode ?? '';
 	const targetId = gw.targetId ?? '';
+	const written = gw.result?.tunnelId ?? '';
 	let text = errorText(code);
-	if (gw.stage === 'unknown') text = targetId ? m.m_freevpn_unknown_swap() : m.m_freevpn_unknown_create();
+	if (gw.stage === 'unknown') text = targetId || written ? m.m_freevpn_unknown_swap() : m.m_freevpn_unknown_create();
 	// Отказ назван в заголовке. Ядро создаёт подключение без своего модуля только на новой прошивке.
-	else if (code === 'freevpn.router_refused') text = !targetId && kmodAvailable === false ? m.m_freevpn_fail_firmware() : '';
+	else if (code === 'freevpn.router_refused') text = !targetId && !written && kmodAvailable === false ? m.m_freevpn_fail_firmware() : '';
 	// Общий текст зовёт проверить введённое, а здесь негодно сохранённое.
 	else if (code === 'freevpn.invalid_input') text = m.m_freevpn_fail_saved_data();
 	return {
@@ -202,9 +207,10 @@ export function failure(gw: GetWarpStatus, dismissed: string, kmodAvailable: boo
 		stage: stepOf(gw) ?? 'search',
 		code,
 		text,
-		reason: code === 'freevpn.router_refused' || code === 'freevpn.invalid_input' ? (gw.error ?? '') : '',
+		reason: WITH_REASON.includes(code) ? (gw.error ?? '') : '',
 		final: FINAL.includes(code),
 		targetId,
+		written,
 		fallback: gw.fallbackHit ?? null,
 	};
 }
@@ -216,10 +222,20 @@ export function targetGone(f: Failure, rows: WarpRow[], tunnelsLoaded: boolean):
 	return tunnelsLoaded && f.outcome === 'failed' && f.targetId !== '' && !rows.some((r) => r.id === f.targetId);
 }
 
+/** Туннель подключился уже после отказа: блок о неудаче над работающим подключением неверен. */
+export function connectedSince(f: Failure, rows: WarpRow[]): boolean {
+	return f.outcome === 'failed' && rows.some((r) => r.id === f.written && r.status === 'working');
+}
+
+/** Чем повторить: туннель, который операция уже создала, повтор меняет, а не создаёт второй. */
+export function retryTarget(f: Failure, rows: WarpRow[]): string {
+	return f.targetId || (rows.some((r) => r.id === f.written) ? f.written : '');
+}
+
 /** Итог, о котором говорит уведомление, а не блок: один раз на запуск, видели его ход или нет. */
 export function runNews(gw: GetWarpStatus): string {
 	if (gw.running) return '';
-	if (gw.errorCode === 'freevpn.tunnel_gone') return m.m_freevpn_swap_gone();
+	if (gw.errorCode === 'freevpn.tunnel_gone') return gw.targetId ? m.m_freevpn_swap_gone() : errorText(gw.errorCode);
 	return (gw.result?.warnings ?? []).map(warningText).join(' ');
 }
 

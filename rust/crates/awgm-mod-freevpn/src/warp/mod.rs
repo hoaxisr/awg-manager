@@ -27,7 +27,8 @@ pub use conf::{
 };
 pub(crate) use conf::normalize_code;
 pub use ops::{
-    ApplyRequest, ApplyResult, ExecutedWarpCreate, PreparedWarpSwap, SwapOptions, WarpCreatePlan,
+    ApplyRequest, ApplyResult, BeforeWrite, ExecutedWarpCreate, PreparedWarpSwap, SwapOptions,
+    WarpCreatePlan,
     apply_config_patch, check_address_available, check_owned_warp_target_exact, delete_account,
     import_account, list_targets, may_interrupt_owners, pick_non_colliding_ipv4,
     prepare_create_reuse_account, set_address,

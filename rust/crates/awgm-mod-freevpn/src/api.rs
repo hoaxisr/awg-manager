@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_has_atomic = "64")]
 use std::sync::atomic::AtomicU64;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use awgm_proto::core::Core;
 use awgm_proto::error::{Code, ErrorBody};
@@ -31,7 +31,7 @@ use tokio::sync::{mpsc, watch};
 use crate::data::{ModuleData, PendingCreate, Place, read_store, same_account_identity, update_store};
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
-use crate::get_warp::{GetWarpRequest, GetWarpStatus};
+use crate::get_warp::{CONNECT_WAIT, GetWarpRequest, GetWarpStatus};
 use crate::log;
 use crate::module;
 use crate::runtime::{self, CoreWriteError, IfaceIpv4, SnapshotDir};
@@ -40,7 +40,7 @@ use crate::scanner::{
 };
 use crate::scanner_exec::ScannerRuntime;
 use crate::warp::{
-    self, ApplyRequest, ApplyResult, AwgParams, ConfigPatch, ExportRequest, ExportResult,
+    self, ApplyRequest, ApplyResult, AwgParams, BeforeWrite, ConfigPatch, ExportRequest, ExportResult,
     FreeVpnConfig, PreparedWarpSwap, Protocol, PublicWarpAccount, RegisterRequest, TargetMode,
     TargetsSnapshot, WarpAccount, WarpCreatePlan,
 };
@@ -66,6 +66,10 @@ pub struct St {
     pub(crate) fetch: FetchClient,
     pub(crate) scanner: ScannerRuntime,
     iface_ipv4: IfaceIpv4,
+    /// Отметка каждого `tunnel.changed` и `tunnel.deleted` (и переподключения к `/events`): её ждёт
+    /// проверка связи.
+    tunnel_changes: Arc<watch::Sender<()>>,
+    pub(crate) connect_wait: Duration,
     retire_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Route>>>>,
     op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
     retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
@@ -118,6 +122,8 @@ impl St {
             fetch,
             scanner,
             iface_ipv4: Arc::new(|| Ok(Vec::new())),
+            tunnel_changes: Arc::new(watch::Sender::new(())),
+            connect_wait: CONNECT_WAIT,
             retire_tx: Arc::new(std::sync::Mutex::new(None)),
             op_tx: Arc::new(std::sync::Mutex::new(None)),
             retiring_ids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
@@ -129,6 +135,20 @@ impl St {
     pub fn with_iface_ipv4(mut self, source: IfaceIpv4) -> Self {
         self.iface_ipv4 = source;
         self
+    }
+
+    /// Сколько «Получить WARP» ждёт связи с одним сервером; без вызова — `CONNECT_WAIT`.
+    pub fn with_connect_wait(mut self, wait: Duration) -> Self {
+        self.connect_wait = wait;
+        self
+    }
+
+    pub(crate) fn note_tunnel_changed(&self) {
+        self.tunnel_changes.send_replace(());
+    }
+
+    pub(crate) fn tunnel_changes(&self) -> watch::Receiver<()> {
+        self.tunnel_changes.subscribe()
     }
 
     pub fn set_viewers(&self, present: bool) {
@@ -1424,7 +1444,11 @@ pub(crate) async fn warp_swap_unified(
             .new_name
             .clone()
             .unwrap_or_else(|| prepared.current_name.clone());
-        prepared.finish(final_name)
+        let before = BeforeWrite {
+            handshake: raw_t.handshake,
+            reason: raw_t.reason,
+        };
+        prepared.finish(final_name, before)
     };
 
     st.publish("apply_swap").await;

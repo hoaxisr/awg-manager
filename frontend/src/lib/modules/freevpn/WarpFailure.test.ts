@@ -85,6 +85,22 @@ describe('WarpFailure', () => {
 		expect(screen.getByRole('button', { name: 'Повторить' }).className).toContain('variant-primary');
 	});
 
+	it('a tunnel that is already on a new server is not said to be on the previous one', () => {
+		const silent = { ...upstream, stage: 'create' as const, code: 'freevpn.not_connected', text: m.m_freevpn_err_not_connected(), written: 't-1' };
+		const { text } = show(silent, { accountSaved: true });
+		expect(text).toContain('Получить WARP не удалось');
+		expect(text).toContain('Серверы нашлись, но туннель ни к одному не подключился. Попробуйте ещё раз.');
+		expect(text).not.toContain(m.m_freevpn_fail_account_kept());
+		expect(buttons()).toEqual(['Повторить']);
+		cleanup();
+		const swap = show({ ...silent, stage: 'swap', targetId: 't-1' }, { name: 'WARP 2' }).text;
+		expect(swap).toContain('Сменить сервер не удалось');
+		expect(swap).not.toContain('осталось на прежнем');
+		cleanup();
+		// Туннель создан, отвергнута смена его сервера.
+		expect(show({ ...silent, code: 'freevpn.router_refused', text: '' }).text).not.toContain('Роутер не принял новое подключение');
+	});
+
 	it('bad saved data is not called safely kept', () => {
 		const bad = { ...upstream, code: 'freevpn.invalid_input', text: m.m_freevpn_fail_saved_data(), reason: 'x' };
 		const { text } = show(bad, { accountSaved: true });

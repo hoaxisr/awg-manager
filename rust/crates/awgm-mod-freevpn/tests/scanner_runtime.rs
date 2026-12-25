@@ -1873,6 +1873,7 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     created_in_core["createdBy"] = json!("freevpn");
     created_in_core["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
     created_in_core["peer"]["endpoint"] = json!("162.159.192.6:2408");
+    created_in_core["endpoint"] = json!("162.159.192.6:2408");
     let called_post = Arc::new(AtomicBool::new(false));
     let fake_c = fake.clone();
     let tun_c = created_in_core.clone();
@@ -2059,7 +2060,16 @@ impl PausedCore {
                                 let _ = entered_tx.send(());
                                 let _ = release_rx.await;
                             }
-                            let (status, payload) = srv.0.lock().unwrap().post_tunnels.clone();
+                            let (status, payload) = {
+                                let mut srv = srv.0.lock().unwrap();
+                                let (status, payload) = srv.post_tunnels.clone();
+                                if status == 201 {
+                                    let body = srv.last_post_body.clone().unwrap();
+                                    let t = connected_tunnel(payload["id"].as_str().unwrap(), &body);
+                                    srv.tunnels.as_array_mut().unwrap().push(t);
+                                }
+                                (status, payload)
+                            };
                             return Ok(hyper::Response::builder()
                                 .status(status)
                                 .header("content-type", "application/json")
@@ -2121,6 +2131,18 @@ impl PausedCore {
         self.0.lock().unwrap().gate_post = Some((entered_tx, release_rx));
         (entered_rx, release_tx)
     }
+}
+
+/// Туннель, созданный телом `body` и уже соединившийся со своим сервером.
+fn connected_tunnel(id: &str, body: &Value) -> Value {
+    let mut t: Value =
+        serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+    t["id"] = json!(id);
+    t["createdBy"] = json!("freevpn");
+    t["name"] = body["name"].clone();
+    t["peer"]["endpoint"] = body["peer"]["endpoint"].clone();
+    t["endpoint"] = body["peer"]["endpoint"].clone();
+    t
 }
 
 async fn call_mod_http(sock: &Path, method: &str, path: &str, body: &Value) -> (u16, Value) {
@@ -2351,6 +2373,10 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
     own_tun["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
     fake.rule("GET", "/tunnels", 200, json!([own_tun]));
     fake.rule("POST", "/tunnels", 201, json!({"id": "t-gwcrd2"}));
+    let (fake_c, own_c) = (fake.clone(), own_tun.clone());
+    fake.on("POST", "/tunnels", move |r| {
+        fake_c.rule("GET", "/tunnels", 200, json!([own_c, connected_tunnel("t-gwcrd2", &r.body)]));
+    });
 
     let in_fifo = d.join("sc-in.fifo");
     let go_fifo = d.join("sc-go.fifo");
@@ -3794,7 +3820,7 @@ async fn scanner_cancel_and_disconnect_during_preparing_stage() {
     st.scanner().shutdown().await;
 }
 
-// B20: сервер из `162.159.193.0/24` движку отвечает, а туннелю на свежем ключе — нет, поэтому
+// B53: сервер из `162.159.193.0/24` движку отвечает, а туннелю на свежем ключе — нет, поэтому
 // сам модуль её не ищет; названный пользователем адрес оттуда — его выбор. Мутация: вернуть
 // подсеть в умолчание → красный.
 #[test]

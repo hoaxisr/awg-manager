@@ -7,6 +7,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use awgm_proto::core::Core;
 use awgm_proto::env::Env;
@@ -20,6 +21,7 @@ use crate::api::{self, Route, St};
 use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
+use crate::get_warp::CONNECT_WAIT;
 use crate::log;
 use crate::runtime::{self, IfaceIpv4, SnapshotDir};
 use crate::scanner_exec::ScannerRuntime;
@@ -91,14 +93,16 @@ enum EventJob {
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
 pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
-    run_with(get, stop, Arc::new(runtime::iface_ipv4)).await
+    run_with(get, stop, Arc::new(runtime::iface_ipv4), CONNECT_WAIT).await
 }
 
-/// `run` с другим источником адресов интерфейсов: тест не зависит от адресов машины.
+/// `run` с другим источником адресов интерфейсов (тест не зависит от адресов машины) и сроком
+/// проверки связи.
 pub async fn run_with(
     get: impl Fn(&str) -> Option<String>,
     stop: impl Future<Output = ()>,
     iface_ipv4: IfaceIpv4,
+    connect_wait: Duration,
 ) -> u8 {
     let env = match Env::read(get) {
         Ok(env) => env,
@@ -121,7 +125,8 @@ pub async fn run_with(
     let fetch = FetchClient::new(env.fetch.clone(), Some(stop_rx));
     let scanner = ScannerRuntime::new(env.module_dir.clone());
     let st = St::with_runtime(store, core.clone(), ready.clone(), fetch, viewers, scanner)
-        .with_iface_ipv4(iface_ipv4);
+        .with_iface_ipv4(iface_ipv4)
+        .with_connect_wait(connect_wait);
     let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
     st.set_op_tx(Some(ops_tx));
 
@@ -325,12 +330,16 @@ async fn lifecycle(
             CoreEvent::Connected { .. } => {
                 // За время обрыва мог пропасть `tunnel.deleted` туннеля, чей ключ удерживал запись.
                 st.wake_retire(None);
+                // И `tunnel.changed`: проверка связи перечитает туннель.
+                st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::Converge("connected"));
             }
             CoreEvent::TunnelChanged { .. } => {
+                st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::Converge("tunnel_changed"));
             }
             CoreEvent::TunnelDeleted { id } => {
+                st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::TunnelDeleted(id.to_string()));
             }
             CoreEvent::Viewers { present } => {

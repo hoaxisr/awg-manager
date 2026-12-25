@@ -28,7 +28,8 @@
 	const unknown = $derived(failure.outcome === 'unknown');
 	const swap = $derived(failure.targetId !== '');
 	const noServer = $derived(failure.code === 'freevpn.no_working_attempt');
-	const refused = $derived(failure.code === 'freevpn.router_refused');
+	// Отказ после записи — уже не о самом подключении: оно есть.
+	const refused = $derived(failure.code === 'freevpn.router_refused' && !failure.written);
 	const hit = $derived(unknown ? null : failure.fallback);
 
 	const title = $derived.by(() => {
@@ -46,6 +47,8 @@
 		} else if (!noServer && failure.text) {
 			parts.push(failure.text);
 		}
+		// Записанный туннель виден ниже, и он уже на новом сервере.
+		if (failure.written) return parts;
 		if (swap) {
 			if (name) parts.push(m.m_freevpn_fail_swap_kept({ name }));
 		} else if (accountSaved && failure.code !== 'freevpn.invalid_input') parts.push(m.m_freevpn_fail_account_kept());

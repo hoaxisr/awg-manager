@@ -7169,6 +7169,8 @@
 	"m_freevpn_err_not_owned": "This connection was not created here and cannot be changed from here.",
 	"m_freevpn_err_tunnel_gone": "This connection no longer exists.",
 	"m_freevpn_err_router_refused": "The router did not accept the change to the connection.",
+	"m_freevpn_err_tunnel_error": "The router could not start the connection.",
+	"m_freevpn_err_not_connected": "Servers were found, but the tunnel did not connect to any of them. Try again.",
 	"m_freevpn_err_no_account": "A Cloudflare WARP account is needed first.",
 	"m_freevpn_err_key_in_use": "The account is already used by another connection.",
 	"m_freevpn_err_address_in_use": "This address is already used by another connection.",

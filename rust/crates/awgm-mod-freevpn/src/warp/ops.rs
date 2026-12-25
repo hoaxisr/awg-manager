@@ -57,6 +57,16 @@ pub struct ApplyResult {
     pub account_reused: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<LicenseWarning>,
+    /// Для «Получить WARP»: отличить связь через новый сервер от прежней.
+    #[serde(skip)]
+    pub before: BeforeWrite,
+}
+
+/// Что ядро говорило о туннеле до записи; у нового — ничего.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BeforeWrite {
+    pub handshake: Option<u64>,
+    pub reason: Option<String>,
 }
 
 /// Все туннели ядра, работающие на ключе `pub_key`: по `publicKey` из `GET /tunnels` — чьи бы они
@@ -603,6 +613,7 @@ impl WarpCreatePlan {
             endpoint: self.endpoint,
             account_reused: self.account_reused,
             warnings: self.warnings,
+            before: BeforeWrite::default(),
         };
         ExecutedWarpCreate {
             mode: self.mode,
@@ -820,13 +831,14 @@ impl PreparedWarpSwap {
         })
     }
 
-    pub fn finish(&self, final_name: String) -> ApplyResult {
+    pub fn finish(&self, final_name: String, before: BeforeWrite) -> ApplyResult {
         ApplyResult {
             tunnel_id: self.target_id.clone(),
             name: final_name,
             endpoint: self.target_endpoint.clone(),
             account_reused: false,
             warnings: Vec::new(),
+            before,
         }
     }
 }

@@ -12,6 +12,7 @@ import {
 } from './fixtures.test-helper';
 import {
 	blockedReason,
+	connectedSince,
 	contactText,
 	failure,
 	fallbackStart,
@@ -20,6 +21,7 @@ import {
 	runKey,
 	steps,
 	quietEnd,
+	retryTarget,
 	runNews,
 	targetGone,
 	tunnelStatus,
@@ -213,6 +215,7 @@ describe('failure', () => {
 			reason: '',
 			final: false,
 			targetId: '',
+			written: '',
 			fallback: failed.fallbackHit,
 		});
 		expect(failure({ ...failed, failedStage: 'account', targetId: 't-1', fallbackHit: undefined }, '', true)).toMatchObject({
@@ -252,6 +255,32 @@ describe('failure', () => {
 		expect(failure(bad, '', true)).toMatchObject({ text: m.m_freevpn_fail_saved_data(), reason: 'jmin больше jmax', final: true });
 	});
 
+	it('a tunnel written before the refusal is named, repeated and not created twice', () => {
+		const result = { tunnelId: own.id, name: '', endpoint: '', accountReused: false };
+		const silent = failure({ ...failed, failedStage: 'create', errorCode: 'freevpn.not_connected', result }, '', true)!;
+		expect(silent).toMatchObject({ text: m.m_freevpn_err_not_connected(), stage: 'create', reason: '', final: false, targetId: '', written: own.id });
+		const at = (state: CoreTunnel['state']) => warpRows([own], [core(own.id, { state })], parseState(STATE_DONE), []);
+		expect(retryTarget(silent, at('starting'))).toBe(own.id);
+		expect(retryTarget(silent, [])).toBe('');
+		expect(retryTarget({ ...silent, targetId: 't-1' }, [])).toBe('t-1');
+		expect(retryTarget({ ...silent, written: '' }, at('starting'))).toBe('');
+		// Подключился позже срока: говорить о неудаче больше не о чем.
+		expect(connectedSince(silent, at('starting'))).toBe(false);
+		expect(connectedSince(silent, at('running'))).toBe(true);
+		expect(connectedSince({ ...silent, written: '' }, at('running'))).toBe(false);
+		expect(connectedSince({ ...silent, outcome: 'unknown' }, at('running'))).toBe(false);
+	});
+
+	it('the reason of the router for a tunnel that did not start is under the details', () => {
+		const error = { ...failed, errorCode: 'freevpn.tunnel_error', error: 'адрес занят' };
+		expect(failure(error, '', true)).toMatchObject({ text: m.m_freevpn_err_tunnel_error(), reason: 'адрес занят', final: false });
+	});
+
+	it('an unconfirmed next server of a new tunnel is about the server, not the creation', () => {
+		const result = { tunnelId: own.id, name: '', endpoint: '', accountReused: false };
+		expect(failure({ ...parseState(STATE_UNKNOWN_CREATE).getWarp, result }, '', true)?.text).toBe(m.m_freevpn_unknown_swap());
+	});
+
 	it('the server text stays hidden when the code has its own words', () => {
 		expect(failure({ ...failed, errorCode: 'freevpn.upstream_error', error: 'x' }, '', true)).toMatchObject({ reason: '', final: false });
 	});
@@ -283,7 +312,9 @@ describe('ends without a block', () => {
 	const failed = parseState(STATE_FAILED).getWarp;
 
 	it('runNews: a deleted connection and license warnings', () => {
-		expect(runNews({ ...failed, errorCode: 'freevpn.tunnel_gone' })).toBe(m.m_freevpn_swap_gone());
+		expect(runNews({ ...failed, errorCode: 'freevpn.tunnel_gone', targetId: 't-1' })).toBe(m.m_freevpn_swap_gone());
+		// Новое подключение удалили, пока операция ждала связи.
+		expect(runNews({ ...failed, errorCode: 'freevpn.tunnel_gone' })).toBe(m.m_freevpn_err_tunnel_gone());
 		expect(runNews(failed)).toBe('');
 		const result = { tunnelId: 't-1', name: '', endpoint: '', accountReused: false, warnings: ['no_key' as const, 'free_tier' as const] };
 		expect(runNews(run({ running: false, stage: 'done', result }))).toBe(`${m.m_freevpn_warn_no_key()} ${m.m_freevpn_warn_free_tier()}`);

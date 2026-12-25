@@ -7423,6 +7423,8 @@
 	"m_freevpn_err_not_owned": "Это подключение создано не здесь, менять его отсюда нельзя.",
 	"m_freevpn_err_tunnel_gone": "Этого подключения уже нет.",
 	"m_freevpn_err_router_refused": "Роутер не принял изменение подключения.",
+	"m_freevpn_err_tunnel_error": "Роутер не смог запустить подключение.",
+	"m_freevpn_err_not_connected": "Серверы нашлись, но туннель ни к одному не подключился. Попробуйте ещё раз.",
 	"m_freevpn_err_no_account": "Сначала нужен аккаунт Cloudflare WARP.",
 	"m_freevpn_err_key_in_use": "Аккаунт уже занят другим подключением.",
 	"m_freevpn_err_address_in_use": "Этот адрес уже занят другим подключением.",
