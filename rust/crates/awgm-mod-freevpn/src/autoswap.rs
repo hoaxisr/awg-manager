@@ -354,14 +354,6 @@ pub(crate) struct Auto {
     pub tx: Option<mpsc::UnboundedSender<Signal>>,
 }
 
-impl Auto {
-    /// Сервер сменил пользователь: прежний обрыв о новом сервере ничего не говорит.
-    pub fn replaced_by_user(&mut self, id: &str) {
-        self.book.forget(id);
-        self.last.remove(id);
-    }
-}
-
 /// Одна автоподмена: каким поиском искать, каких серверов не брать и почему понадобилась.
 #[derive(Debug, Clone)]
 pub(crate) struct AutoRun {
@@ -465,7 +457,9 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
                 closed.push((id.clone(), server.clone()));
             }
             if !auto.book.follow(&id, server, idle) {
-                auto.replaced_by_user(&id);
+                // Сервер сменил пользователь: прежний обрыв о новом ничего не говорит.
+                auto.book.forget(&id);
+                auto.last.remove(&id);
             }
             let awaits = data.awaits_verdict_of(&id, server);
             let verdict = if !t.enabled || data.autoswap_off.contains(&id) {

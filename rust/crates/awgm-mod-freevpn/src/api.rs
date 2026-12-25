@@ -1642,9 +1642,6 @@ pub(crate) async fn warp_swap_unified(
             Some(lock) => lock,
             None => st.op_lock.lock().await,
         };
-        if auto.is_none() {
-            st.auto().replaced_by_user(&prepared.target_id);
-        }
         let now = unix_now() as u64;
         let place = Place::new(&req.colo, &prepared.target_endpoint, now, found);
         // Место и отпечаток прежнего сервера затирать нечем: встал ли новый, неизвестно.

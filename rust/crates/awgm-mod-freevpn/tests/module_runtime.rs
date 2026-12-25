@@ -8412,21 +8412,26 @@ async fn failed_event_swaps_server() {
 }
 
 // B67: провал — только пока туннель лежит: старое `failed` приходит и после ответа на `PUT`, а при
-// лежащем WAN проверка на паузе. Мутация: верить событию → красный.
+// лежащем WAN проверка на паузе. Итога такое событие тоже не ставит. Мутация: верить событию → красный.
 #[tokio::test]
 async fn wan_pause_does_not_swap() {
     let h = auto_module("fv-auto-paused", |_| true).await;
+    edit_disk(&h, |d| {
+        let placed = json!({"at": 1, "auto": true, "oldEndpoint": THREE[0], "newEndpoint": OLD});
+        d["swaps"] = json!({SWAP_ID: {"total": 1, "items": [placed]}});
+    });
     install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
+    core_set(&h, SWAP_ID, |t| set_check(t, "paused", None));
     let m = h.started().await;
     let (mut reads, mut events) = (h.hits("GET", "/tunnels"), h.hits("POST", "/events"));
-    let states = ["paused", "waiting", "failing", "ok", "off"];
-    for state in states {
+    for state in ["paused", "waiting", "failing", "off", "ok"] {
         core_set(&h, SWAP_ID, |t| set_check(t, state, None));
         check_event(&h, SWAP_ID, CheckEvent::Failed);
         settled(&h, &mut reads, 1).await;
     }
     assert_eq!(searches(&mut events), 0);
     assert_eq!(put_bodies(&h), Vec::<Value>::new());
+    assert_eq!(swap_items(&h)[0]["verdict"], "works", "провала не было");
     assert_eq!(m.stop().await, exit::OK);
 }
 
