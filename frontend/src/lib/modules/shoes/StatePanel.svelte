@@ -139,8 +139,8 @@
 	<Notice tone="warn" details={s.right.error}>{m.m_shoes_error_right()}</Notice>
 {/if}
 
-<!-- И без права: уборка могла сорваться, а закрытые адреса остались на роутере. -->
-{#if !s.ready && s.blocked.length > 0}
+<!-- И без права: уборка могла сорваться, а закрытые адреса остались на роутере. Обычный запуск — дело секунд: не пугаем. -->
+{#if !s.ready && s.blocked.length > 0 && (view !== 'starting' || s.lastError)}
 	{@const more = s.blocked.length - SHOWN}
 	<Notice
 		tone="warn"

@@ -258,6 +258,19 @@ describe('shoes state panel', () => {
 		expect(text()).toContain('Включите маршрутизацию и выключите снова.');
 	});
 
+	it('an ordinary start does not name the closed addresses, a start after a fall does', async () => {
+		const starting = { running: true, starting: true, ready: false, blocked: ['198.18.0.0/15'], lastError: null };
+		const { rerender } = show(shoesState(starting));
+		expect(screen.getByText('Запускается')).toBeInTheDocument();
+		expect(text()).not.toContain('198.18.0.0/15');
+		await rerender({ state: shoesState({ ...starting, lastError: { code: 'shoes.exited', message: 'm', ruleList: null } }) });
+		expect(screen.getByText('Запускается')).toBeInTheDocument();
+		expect(text()).toContain('198.18.0.0/15');
+		// «Не работает», причины нет.
+		await rerender({ state: shoesState({ ...starting, running: false, starting: false }) });
+		expect(text()).toContain('198.18.0.0/15');
+	});
+
 	it('routes the router refused are told with the reason, and the writing is not shown as going on', async () => {
 		const routesError = { code: 'notAdded', message: 'the router refused 192.0.2.0/24', list: null };
 		const { rerender } = show(shoesState({ routesError, pendingRoutes: 3 }));
