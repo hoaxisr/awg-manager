@@ -8,6 +8,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use awgm_proto::check::CheckEvent;
 use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
@@ -17,7 +18,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::api::{self, Route, St};
-use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
+use crate::autoswap::{self, Signal};
+use crate::data::{DATA_SCHEMA_VERSION, ModuleData, Place};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
 use crate::get_warp::{WAITS, Waits};
@@ -133,9 +135,10 @@ pub async fn run_with(
 
     let mut retire_worker: Option<JoinHandle<()>> = None;
     let mut event_worker: Option<JoinHandle<()>> = None;
+    let mut auto_worker: Option<JoinHandle<()>> = None;
     let code = tokio::select! {
         () = stop => exit::OK,
-        r = lifecycle(&core, &st, &mut retire_worker, &mut event_worker) => {
+        r = lifecycle(&core, &st, &mut retire_worker, &mut event_worker, &mut auto_worker) => {
             let Err(code) = r;
             code
         }
@@ -146,6 +149,10 @@ pub async fn run_with(
     server.close().await;
     st.scanner.shutdown().await;
     if let Some(worker) = event_worker.take() {
+        let _ = worker.await;
+    }
+    st.auto().tx = None;
+    if let Some(worker) = auto_worker.take() {
         let _ = worker.await;
     }
     st.set_op_tx(None);
@@ -170,6 +177,16 @@ pub(crate) fn reconcile_pending_create(d: &mut ModuleData, snapshot: &SnapshotDi
     }
     if let Some(found) = snapshot.find_created_tunnel(&known_owned) {
         d.mark_owned(found.id.clone());
+        // Место сервера записать не успели. Список городов, с которым модуль туннель создал, стоит в ядре:
+        // пропускаемый, которого там нет, выбрал пользователь.
+        if let Some(raw) = snapshot.raw_tunnel(found.mode, &found.id)
+            && !raw.check.settings.exclude_colos.is_empty()
+        {
+            let listed = &raw.check.settings.exclude_colos;
+            let chosen = d.config.exclude_colos.iter().find(|c| !listed.contains(c));
+            let place = Place::new(chosen.map_or("", String::as_str), &found.endpoint, 0, true);
+            d.set_place(&found.id, place);
+        }
         let already = d
             .tunnel_accounts
             .iter()
@@ -196,7 +213,8 @@ pub(crate) fn reconcile_pending_register(d: &mut ModuleData) -> bool {
     }
 }
 
-/// Сводит `owned`/`tunnel_accounts`/`pending_create`/`pending_register` с `GET /tunnels` под `op_lock`.
+/// Сводит `owned`/`tunnel_accounts`/`pending_create`/`pending_register` с `GET /tunnels` под `op_lock`
+/// и правит у своих туннелей города, которые проверка считает провалом.
 ///
 /// Запросы к Cloudflare здесь не выполняются: аккаунты к снятию остаются в `pending_retire` на диске
 /// до успешного `DELETE`. `true` — там появились новые, пора разбудить снятие.
@@ -206,14 +224,17 @@ async fn converge(st: &St) -> Result<bool, FreeVpnError> {
     let snapshot = st.snapshot(&data).await?;
     let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
     let core_owned = snapshot.owned_by_core_ids();
+    st.auto().own = snapshot.own_warp().map(|t| (t.id.to_string(), t.peer.endpoint.clone())).collect();
+    let snapshot = Arc::new(snapshot);
 
     let skip_pending_create = st.scanner.is_create_in_flight();
     let skip_pending_register = st.scanner.is_reg_in_flight();
+    let seen = snapshot.clone();
     let apply_converge = move |d: &mut ModuleData| -> bool {
         let mut fresh = if skip_pending_create {
             false
         } else {
-            reconcile_pending_create(d, &snapshot)
+            reconcile_pending_create(d, &seen)
         };
         if !skip_pending_register {
             fresh |= reconcile_pending_register(d);
@@ -226,16 +247,19 @@ async fn converge(st: &St) -> Result<bool, FreeVpnError> {
 
     let mut preview = data.clone();
     let _ = apply_converge(&mut preview);
-    if preview == data {
-        return Ok(false);
-    }
-
-    st.update(move |d| Ok(apply_converge(d))).await
+    let fresh = if preview == data {
+        false
+    } else {
+        st.update(move |d| Ok(apply_converge(d))).await?
+    };
+    api::sync_exclusions(st, &snapshot).await;
+    Ok(fresh)
 }
 
 /// Обрабатывает `tunnel.deleted` под `op_lock`.
 async fn handle_tunnel_deleted(st: &St, tunnel_id: String) -> Result<(), FreeVpnError> {
     let _guard = st.op_lock.lock().await;
+    st.auto().own.remove(&tunnel_id);
     st.update(move |d| {
         d.remove_deleted_tunnel(&tunnel_id);
         Ok(())
@@ -295,6 +319,7 @@ async fn lifecycle(
     st: &St,
     retire_worker: &mut Option<JoinHandle<()>>,
     event_worker: &mut Option<JoinHandle<()>>,
+    auto_worker: &mut Option<JoinHandle<()>>,
 ) -> Result<Infallible, u8> {
     let mut events = start::connected(core).await?;
     converge(st).await.map_err(|e| {
@@ -310,6 +335,8 @@ async fn lifecycle(
     // в нём снятия.
     let (wake_tx, wake_rx) = mpsc::unbounded_channel();
     st.set_retire_tx(Some(wake_tx));
+    let (auto_tx, auto_rx) = mpsc::unbounded_channel();
+    st.auto().tx = Some(auto_tx);
     // До `POST /ready`: сразу после его ответа ядро уже проксирует запросы. При отказе снимет `run`.
     st.ready.store(true, Ordering::SeqCst);
     start::ready(core).await?;
@@ -323,24 +350,36 @@ async fn lifecycle(
     // Обработка `converge` и `tunnel.deleted` вынесена из цикла чтения `/events`.
     let (ev_tx, ev_rx) = mpsc::unbounded_channel::<EventJob>();
     *event_worker = Some(tokio::spawn(run_event_worker(st.clone(), ev_rx)));
+    // Туннель мог лечь, пока модуль не работал.
+    st.signal(Signal::Sync);
+    *auto_worker = Some(tokio::spawn(autoswap::run_worker(st.clone(), auto_rx)));
 
     loop {
         match start::next(&mut events).await? {
             CoreEvent::Connected { .. } => {
                 // За время обрыва мог пропасть `tunnel.deleted` туннеля, чей ключ удерживал запись.
                 st.wake_retire(None);
+                // И ядро могло перезапуститься: отказ на список городов — уже не ответ.
+                st.auto().refused.clear();
                 // И `tunnel.changed`: проверка связи перечитает туннель.
                 st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::Converge("connected"));
+                st.signal(Signal::Sync);
             }
             CoreEvent::TunnelChanged { .. } => {
                 st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::Converge("tunnel_changed"));
+                st.signal(Signal::Changed);
             }
             CoreEvent::TunnelDeleted { id } => {
                 st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::TunnelDeleted(id.to_string()));
+                st.signal(Signal::Changed);
             }
+            CoreEvent::TunnelCheck { id, state } => st.signal(match state {
+                CheckEvent::Failed => Signal::Failed(id.to_string()),
+                CheckEvent::Recovered => Signal::Recovered(id.to_string()),
+            }),
             CoreEvent::Viewers { present } => {
                 st.set_viewers(present);
             }

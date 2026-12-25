@@ -12,8 +12,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 
+use super::checks::{LogEntry, shown};
 use super::conf;
 use super::observe::{Mem, Observed, admin_up, observe_on};
+use super::probe::{Outcome, ProbeSpec};
 use super::reason::Reason;
 use super::record::{self, Backend, EndpointRoute, RecordError, Tunnel, TunnelCreate, TunnelEdit, TunnelId, WanRef};
 use super::route;
@@ -23,6 +25,7 @@ use super::world::World;
 use crate::bus::Event as BusEvent;
 use crate::data::CoreData;
 use crate::grant::{Granted, TunnelsWrite};
+use awgm_proto::check::{CheckSettings, TunnelCheck};
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::name::ModuleName;
 use crate::ndms::hooks::{Hook, HookKind};
@@ -43,6 +46,7 @@ pub struct TunnelView {
     pub id: TunnelId,
     pub tunnel: Tunnel,
     pub observed: Observed,
+    pub check: TunnelCheck,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -302,6 +306,7 @@ impl Tunnels {
         if let Some(t) = lock(&self.x.tasks).as_mut() {
             t.remove(id);
         }
+        self.x.w.checks.forget(id);
         Ok(())
     }
 
@@ -337,7 +342,55 @@ impl Tunnels {
 
     async fn observed(&self, id: &TunnelId, t: &Tunnel, map: Option<&BTreeMap<String, Iface>>) -> TunnelView {
         let mem = self.x.mem(id);
-        TunnelView { id: id.clone(), tunnel: t.clone(), observed: observe_on(&self.x.w, t, &mem, map).await }
+        let observed = observe_on(&self.x.w, t, &mem, map).await;
+        TunnelView { id: id.clone(), tunnel: t.clone(), observed, check: self.check(id, t) }
+    }
+
+    /// Состояние проверки. Его ведёт задача туннеля; правку она разбирает позже ответа на неё, а до первого
+    /// запуска состояния нет вовсе — тогда настройки записи и «не идёт».
+    fn check(&self, id: &TunnelId, t: &Tunnel) -> TunnelCheck {
+        let counted = self.x.w.checks.view(id);
+        shown(id, t, counted.as_ref().map(|(of, c)| (of, c.clone())))
+    }
+
+    /// Проверки всех туннелей (pingcheck B19) — по записям: NDMS не спрашивается.
+    pub fn checks(&self) -> Vec<(TunnelId, TunnelCheck)> {
+        self.x.w.store.get().tunnels.iter().map(|(id, t)| (id.clone(), self.check(id, t))).collect()
+    }
+
+    /// Журнал проверок: записи новее `after` и номер последней.
+    pub fn check_log(&self, id: Option<&TunnelId>, after: u64) -> (Vec<LogEntry>, u64) {
+        self.x.w.checks.log(id, after)
+    }
+
+    pub fn clear_check_log(&self) {
+        self.x.w.checks.clear();
+    }
+
+    /// Внеочередная проба туннеля, `None` — всех (pingcheck B20); итога не ждёт. Кого проверять, решает задача
+    /// туннеля.
+    pub fn check_now(&self, id: Option<&TunnelId>) -> Result<(), TunnelError> {
+        self.x.open()?;
+        let snap = self.x.w.store.get();
+        if let Some(id) = id {
+            snap.tunnels.get(id).ok_or_else(|| TunnelError::Record(RecordError::NotFound(id.clone())))?;
+            return self.x.send(id, Event::CheckNow);
+        }
+        for (id, _) in snap.tunnels.iter() {
+            // Удаляемому — нечего.
+            let _ = self.x.send(id, Event::CheckNow);
+        }
+        Ok(())
+    }
+
+    /// «Связность» (pingcheck B21): разовая проба по общему адресу мимо счёта и журнала. `None` — туннель не
+    /// работает.
+    pub async fn connectivity(&self, id: &TunnelId) -> Result<Option<Outcome>, TunnelError> {
+        let t = self.x.w.store.get().tunnels.get(id).cloned().ok_or_else(|| TunnelError::Record(RecordError::NotFound(id.clone())))?;
+        match ProbeSpec::of(&t, &CheckSettings::default()) {
+            Some(spec) if self.is_up(id).await => Ok(Some(self.x.w.probe.run(spec).await)),
+            _ => Ok(None),
+        }
     }
 
     /// Растёт на каждом подъёме WAN. WAN, поднятый уже к старту ядра, не считается: повод тогда —
@@ -611,6 +664,7 @@ impl Inner {
                 }
             }
             Notice::Changed(id) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelChanged { id })),
+            Notice::Check(id, state) => self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelCheck { id, state })),
         }
     }
 }
@@ -2329,5 +2383,118 @@ mod tests {
         x.sync().await;
         // R005: событие появится с уведомлением модуля ядра — тогда здесь `tunnel.changed`.
         assert_eq!(drained(&mut tap), []);
+    }
+
+    // --- Проверка туннеля (pingcheck B2–B4) ---
+
+    use crate::tunnel::probe::FakeProbe;
+    use awgm_proto::check::{CheckEdit, CheckState};
+
+    /// Поднятый туннель `A`, его проба висит.
+    async fn sx_probed() -> (Sx, Arc<FakeProbe>) {
+        sx_probed_on(Backend::NativeWg, None).await
+    }
+
+    async fn sx_probed_on(be: Backend, dev: Option<&str>) -> (Sx, Arc<FakeProbe>) {
+        let mut x = sx().await;
+        x.add(A, be, 2, "running", dev, |_| {}).await;
+        let p = Arc::new(FakeProbe::default());
+        x.w.probe = p.clone();
+        x.w.ndms.ifaces().snapshot(Duration::MAX).await.unwrap();
+        x.go();
+        x.sync().await;
+        until(|| p.live() == 1).await;
+        (x, p)
+    }
+
+    // B2. Мутация: `Prober` без `Drop` → проба живёт после остановки, красный.
+    #[tokio::test(start_paused = true)]
+    async fn stop_during_probe_does_not_wait() {
+        let (mut x, p) = sx_probed().await;
+        let t0 = Instant::now();
+        x.t.take().unwrap().shutdown().await;
+        assert!(t0.elapsed() < Duration::from_secs(7), "{:?}", t0.elapsed());
+        until(|| p.live() == 0).await;
+    }
+
+    // Мутация: без `checks.forget` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn deleted_tunnel_forgotten() {
+        let (x, p) = sx_probed().await;
+        // Опущенный даёт запись журнала.
+        p.answer(Duration::ZERO, None);
+        x.t().edit(&id(A), TunnelEdit { check: Some(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() }), ..TunnelEdit::default() }).await.unwrap();
+        until(|| !x.w.checks.log(None, 0).0.is_empty()).await;
+        assert!(x.w.checks.view(&id(A)).is_some());
+        x.t().delete(&id(A)).await.unwrap();
+        assert_eq!((x.w.checks.view(&id(A)), x.w.checks.log(None, 0).0), (None, vec![]));
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        assert_eq!((p.count(), x.w.checks.view(&id(A))), (2, None));
+    }
+
+    // Состояние в ответе — о записи в нём: правку задача разбирает позже ответа на неё. Мутация: книга без
+    // сверки записи → прежний период либо причина прежнего сервера, красный.
+    #[tokio::test(start_paused = true)]
+    async fn view_check_is_of_the_record() {
+        for endpoint in [false, true] {
+            let (x, p) = sx_probed().await;
+            p.answer(Duration::ZERO, Some(awgm_proto::check::CheckCause::NoLink));
+            // Висящая проба — по прежнему ответу; новая — с правкой периода.
+            let period = |n| TunnelEdit { check: Some(CheckEdit { interval_sec: Some(n), ..CheckEdit::default() }), ..TunnelEdit::default() };
+            x.t().edit(&id(A), period(50)).await.unwrap();
+            until(|| x.w.checks.log(None, 0).0.len() == 1).await;
+            let v = x.t().view(&id(A)).await.unwrap();
+            assert_eq!((v.check.state, v.check.last.is_some()), (CheckState::Waiting, true));
+            let peer = v.tunnel.peer().clone();
+            let e = if endpoint {
+                let endpoint = "192.0.2.9:51820".into();
+                let (public_key, allowed_ips) = (peer.public_key, peer.allowed_ips);
+                let e = record::PeerEdit { public_key, preshared_key: None, endpoint, allowed_ips, persistent_keepalive: peer.persistent_keepalive };
+                TunnelEdit { peer: Some(e), ..TunnelEdit::default() }
+            } else {
+                period(60)
+            };
+            x.owned(A, move |d, id| record::edit(d, id, e, None)).await;
+            let c = x.t().view(&id(A)).await.unwrap().check;
+            let want = if endpoint { 50 } else { 60 };
+            assert_eq!((c.settings.interval_sec, c.state, c.last), (want, CheckState::Paused, None));
+        }
+    }
+
+    // B17: модуль, получивший `failed`, застаёт сделанное ядром и новое состояние: сначала команды, потом
+    // `tunnel.changed`, потом `tunnel.check`. Мутация: событие до лечения → красный.
+    #[tokio::test(start_paused = true)]
+    async fn failed_event_after_repair() {
+        let (x, p) = sx_probed_on(Backend::Kernel, Some("amneziawg")).await;
+        p.answer(Duration::from_secs(1), Some(awgm_proto::check::CheckCause::NoLink));
+        // Висящая проба — по прежнему ответу; новая — с правкой периода.
+        let e = TunnelEdit { check: Some(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() }), ..TunnelEdit::default() };
+        x.t().edit(&id(A), e).await.unwrap();
+        let mut tap = x.w.bus.tap();
+        let (w, before) = (x.w.clone(), Arc::new(std::sync::Mutex::new(None)));
+        let mut early = x.w.bus.tap();
+        let seen = before.clone();
+        x.rec.rule(
+            "listen-port 0",
+            Run::Call(Box::new(move || {
+                let state = w.checks.view(&id(A)).unwrap().1.state;
+                let sent = drained(&mut early).iter().any(|e| matches!(e, BusEvent::Core(CoreEvent::TunnelCheck { .. })));
+                *seen.lock().unwrap() = Some((state, sent));
+            })),
+        );
+        let (mut changed, t0) = (false, Instant::now());
+        loop {
+            assert!(t0.elapsed() < Duration::from_secs(600), "`tunnel.check` нет");
+            match next(&mut tap).await {
+                BusEvent::Core(CoreEvent::TunnelChanged { .. }) => changed = x.w.checks.view(&id(A)).unwrap().1.state == CheckState::Down,
+                BusEvent::Core(CoreEvent::TunnelCheck { id: i, state }) => {
+                    assert_eq!((i, state), (id(A), awgm_proto::check::CheckEvent::Failed));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(changed, "`tunnel.changed` с новым состоянием — раньше");
+        assert_eq!(*before.lock().unwrap(), Some((CheckState::Waiting, false)));
     }
 }

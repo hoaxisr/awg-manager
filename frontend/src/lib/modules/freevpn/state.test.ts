@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { LISTENER_COALESCE_MS, invalidateResource, type ResourceKey } from '$lib/stores/storeRegistry';
-import type { FreevpnState } from './api';
+import type { CheckEntry, CheckStreamEvent, CoreTunnel, FreevpnState } from './api';
 import { STATE_DONE, STATE_UNKNOWN_SWAP, TARGETS, parseState, parseTargets } from './fixtures.test-helper';
 
 const api = vi.hoisted(() => ({
@@ -9,9 +9,19 @@ const api = vi.hoisted(() => ({
 	getTargets: vi.fn(),
 	listCoreTunnels: vi.fn(),
 	getKmodAvailable: vi.fn(),
+	getCheckLog: vi.fn(),
 }));
 vi.mock('./api', () => api);
+/** Поток ядра: подписчики по имени события. */
+const stream = vi.hoisted(() => new Map<string, Set<(data: unknown) => void>>());
+vi.mock('$lib/api/coreBridge', () => ({
+	onCoreStream: (name: string, fn: (data: unknown) => void) => {
+		stream.set(name, (stream.get(name) ?? new Set()).add(fn));
+		return () => stream.get(name)?.delete(fn);
+	},
+}));
 
+import { auto, check, down, entry } from './rows.test-helper';
 import { createFreeVpnState } from './state.svelte';
 import { pageView, warpRows } from './view';
 
@@ -63,6 +73,7 @@ beforeEach(() => {
 	api.getTargets.mockResolvedValue(targets);
 	api.listCoreTunnels.mockResolvedValue([]);
 	api.getKmodAvailable.mockResolvedValue(true);
+	api.getCheckLog.mockResolvedValue({ entries: [], next: 0 });
 });
 
 afterEach(() => {
@@ -292,5 +303,116 @@ describe('FreeVpnState', () => {
 		expect(reads()).toEqual({ state: 0, tunnels: 0 });
 		expect(s.data).toBe(done);
 		expect(s.targets).toBe(targets.targets);
+	});
+});
+
+describe('checks', () => {
+	const id = 't-plcaaa';
+	const core: CoreTunnel = { id, enabled: true, state: 'running', rx: 0, tx: 0, stale: false, check: check() };
+	const says = (name: string, data: unknown = {}) => {
+		for (const fn of stream.get(name) ?? []) fn(data);
+	};
+	const checked = (e: CheckEntry, state = check()) => says('pingcheck', { entry: e, check: state } satisfies CheckStreamEvent);
+	const numbers = (s: { checks: Record<string, CheckEntry[]> }) => s.checks[id]?.map((e) => e.n);
+	const calls = () => Object.values(api).reduce((n, fn) => n + fn.mock.calls.length, 0);
+
+	beforeEach(() => {
+		api.listCoreTunnels.mockResolvedValue([core]);
+		api.getCheckLog.mockResolvedValue({ entries: [entry(100), entry(101)], next: 103 });
+	});
+
+	it('the strip starts from the log of own WARP tunnels', async () => {
+		const s = await started();
+		expect(api.getCheckLog.mock.calls).toEqual([[id, undefined]]);
+		expect(numbers(s)).toEqual([100, 101]);
+	});
+
+	it('stream appends without a request', async () => {
+		const s = await started();
+		const before = calls();
+		checked(entry(104, { ok: false, cause: 'no_link' }), down());
+		await settle();
+		expect(calls()).toBe(before);
+		expect(numbers(s)).toEqual([100, 101, 104]);
+		// Состояние проверки приходит тем же событием.
+		expect(s.coreTunnels[0].check.state).toBe('down');
+	});
+
+	it('a pause without a probe waits for the list', async () => {
+		const s = await started();
+		checked(entry(104, { ok: false, cause: 'no_link' }), down());
+		checked(entry(105, { ok: false, threshold: 0, transition: 'paused' }), check({ state: 'paused', last: undefined }));
+		await settle();
+		expect(numbers(s)).toEqual([100, 101, 104]);
+		expect(s.coreTunnels[0].check.state).toBe('down');
+	});
+
+	it('reconnect fetches the gap by number, without duplicates', async () => {
+		const s = await started();
+		// 104 — соседний туннель: номера общие, пропуска нет.
+		checked(entry(104, { id: 't-other' }));
+		checked(entry(105));
+		api.getCheckLog.mockClear();
+		api.getCheckLog.mockResolvedValue({ entries: [entry(105), entry(106), entry(107)], next: 107 });
+		says('connected');
+		checked(entry(107));
+		await settle();
+		expect(api.getCheckLog.mock.calls).toEqual([[id, 105]]);
+		expect(numbers(s)).toEqual([100, 101, 105, 106, 107]);
+	});
+
+	it('an event after a gap does not hide the gap', async () => {
+		const s = await started();
+		// Соединение восстановилось, но до чтения журнала успело прийти свежее событие.
+		checked(entry(110));
+		says('connected');
+		expect(api.getCheckLog.mock.lastCall).toEqual([id, 103]);
+		await settle();
+		expect(numbers(s)).toContain(110);
+	});
+
+	it('the list read does not undo a check that came meanwhile', async () => {
+		const s = await started();
+		const list = deferred<CoreTunnel[]>();
+		api.listCoreTunnels.mockReturnValueOnce(list.promise);
+		await event('tunnels');
+		checked(entry(104), down());
+		list.resolve([core]);
+		await settle();
+		expect(s.coreTunnels[0].check.state).toBe('down');
+	});
+
+	it('an unread log leaves the page whole and is read with the next list', async () => {
+		api.getCheckLog.mockRejectedValueOnce(new Error('x'));
+		const s = await started();
+		expect([s.loadError, s.checks[id]]).toEqual([null, undefined]);
+		await event('tunnels');
+		expect(numbers(s)).toEqual([100, 101]);
+	});
+
+	it('the tab that comes back reads what it missed', async () => {
+		await started();
+		api.getCheckLog.mockClear();
+		show('visible');
+		await settle();
+		expect(api.getCheckLog.mock.calls).toEqual([[id, 103]]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('the answer to the switch replaces only its row', async () => {
+		const other = auto({ tunnelId: 't-2' });
+		api.getState.mockResolvedValue({ ...done, autoswap: [auto(), other] });
+		const s = await started();
+		api.getState.mockReturnValueOnce(new Promise(() => {}));
+		void s.applyAutoswap(auto({ enabled: false }));
+		expect(s.data?.autoswap).toEqual([auto({ enabled: false }), other]);
+	});
+
+	it('nothing is applied after the page is left', async () => {
+		const s = await started();
+		stop();
+		checked(entry(104), down());
+		expect(numbers(s)).toEqual([100, 101]);
+		expect(s.coreTunnels[0].check.state).toBe('ok');
 	});
 });

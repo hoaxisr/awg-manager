@@ -14,6 +14,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use awgm_net::NetError;
 use awgm_proto::fetch::{
     DEFAULT_MAX_RESPONSE, DEFAULT_TIMEOUT_SEC, HttpRequest, HttpResponseHead, MAX_REDIRECTS,
     MAX_REQUEST_BODY, MAX_RESPONSE_LIMIT, MAX_TIMEOUT_SEC, exit,
@@ -25,7 +26,6 @@ use hyper::header::{HeaderMap, HeaderName, HeaderValue, HOST, LOCATION, RANGE, S
 use hyper_util::rt::TokioIo;
 use tokio::time::{Instant, timeout_at};
 
-use crate::dns::{self, NetError};
 use crate::fetch::{self, FetchError, port_ok};
 
 /// Запас на JSON-экранирование тела 1 МиБ и заголовков в одной строке stdin.
@@ -298,7 +298,7 @@ pub(crate) fn validate_request(raw: HttpRequest) -> Result<ValidatedRequest, Req
             return Err(RequestError::Usage("interface и dns задаются вместе".into()));
         }
         (Some(interface), Some(dns_raw)) => {
-            dns::validate_interface(&interface)
+            awgm_net::validate_interface(&interface)
                 .map_err(|_| RequestError::Usage("неверное имя интерфейса".into()))?;
             if dns_raw.is_empty() || dns_raw.len() > MAX_DNS_SERVERS {
                 return Err(RequestError::Usage("неверный список dns".into()));
@@ -431,17 +431,17 @@ async fn connect_tls(
     let test_override: Option<&(Option<String>, Vec<SocketAddr>)> = None;
 
     let tcp = if let Some((iface_opt, servers)) = test_override {
-        let addrs = dns::resolve_via_dns(host_bare, port, iface_opt.as_deref(), servers, deadline)
+        let addrs = awgm_net::resolve_via_dns(host_bare, port, iface_opt.as_deref(), servers, deadline)
             .await
             .map_err(map_net_err)?;
-        dns::connect_tcp_addrs(&addrs, iface_opt.as_deref(), deadline)
+        awgm_net::connect_tcp_addrs(&addrs, iface_opt.as_deref(), deadline)
             .await
             .map_err(map_net_err)?
     } else if let Some(b) = bound {
-        let addrs = dns::resolve_via_dns(host_bare, port, Some(&b.interface), &b.dns, deadline)
+        let addrs = awgm_net::resolve_via_dns(host_bare, port, Some(&b.interface), &b.dns, deadline)
             .await
             .map_err(map_net_err)?;
-        dns::connect_tcp_addrs(&addrs, Some(&b.interface), deadline)
+        awgm_net::connect_tcp_addrs(&addrs, Some(&b.interface), deadline)
             .await
             .map_err(map_net_err)?
     } else {
@@ -631,8 +631,8 @@ pub(crate) async fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dns::tests::build_dns_reply;
     use crate::fetch::tests::{Act, Validity, ok, pki, serve_once, serve_seq};
+    use awgm_net::build_dns_reply;
     use rcgen::{CertificateParams, KeyPair};
     use std::net::Ipv4Addr;
     use tokio::net::UdpSocket;

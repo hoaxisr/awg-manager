@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/awgm-core", "crates/awgm-fetch", "crates/awgm-mod-firc", "crates/awgm-store", "crates/awgm-devkit", "crates/awgm-proto", "crates/awgm-mod-hello", "crates/awgm-mod-terminal", "crates/awgm-mod-mcp", "crates/awgm-mod-freevpn", "crates/awgm-mod-shoes"]
+members = ["crates/awgm-core", "crates/awgm-fetch", "crates/awgm-mod-firc", "crates/awgm-store", "crates/awgm-devkit", "crates/awgm-proto", "crates/awgm-net", "crates/awgm-mod-hello", "crates/awgm-mod-terminal", "crates/awgm-mod-mcp", "crates/awgm-mod-freevpn", "crates/awgm-mod-shoes"]
 
 [workspace.package]
 version = "3.0.0"
 edition = "2024"
 
-# Бюджет размера ядра (mipsel ≤ 3 МБ) держится этим профилем.
+# Бюджет размера ядра (mipsel ≤ 5 МиБ) держится этим профилем.
 [profile.release]
 opt-level = "z"
 lto = "fat"

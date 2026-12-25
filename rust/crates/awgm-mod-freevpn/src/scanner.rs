@@ -139,7 +139,7 @@ pub struct EngineAwg {
     pub i: [String; 5],
 }
 
-fn is_zero_u32(v: &u32) -> bool {
+pub(crate) fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 
@@ -869,6 +869,47 @@ pub fn plan_scan_account_for_route(
         avoid_pub_key,
         fallback_interrupt,
     })
+}
+
+/// Учётная запись для поиска автоподмены: основной слот, если свободен, затем `scan_account`, затем
+/// ключ самого туннеля `target_id` — он всё равно лежит, — если им не пользуется другой туннель.
+/// Регистраций у Cloudflare автоподмена не делает: `NeedDedicated` для неё — «занято». Второе в ответе —
+/// ключ самого туннеля: поиск им рвёт его связь.
+pub fn plan_auto_scan_account(
+    data: &ModuleData,
+    tunnels: &[TunnelRef],
+    outer_warp: Option<&TunnelRef>,
+    target_id: &str,
+) -> Result<(WarpAccount, bool), FreeVpnError> {
+    let refused = match plan_scan_account_for_route(data, tunnels, outer_warp) {
+        Ok(ScanAccountPlan::Ready(acct)) => return Ok((acct, false)),
+        Ok(ScanAccountPlan::NeedDedicated { .. }) => None,
+        Err(e @ (FreeVpnError::KeyInUse { .. } | FreeVpnError::NoAccount(_))) => Some(e),
+        Err(e) => return Err(e),
+    };
+    let target_key = tunnels
+        .iter()
+        .find(|t| t.id == target_id)
+        .map(|t| t.local_public_key.trim())
+        .unwrap_or_default();
+    let owners = key_owners_in_list(tunnels, &data.tunnel_accounts, target_key);
+    // Через самого себя туннель сервер не проверит: ключ был бы один на оба конца.
+    let via_itself = outer_warp.is_some_and(|o| o.local_public_key.trim() == target_key);
+    let own = data
+        .tunnel_accounts
+        .iter()
+        .map(|ta| &ta.account)
+        .chain(&data.account)
+        .chain(&data.scan_account)
+        .find(|a| a.public_key.trim() == target_key && !a.private_key.trim().is_empty());
+    match own {
+        Some(acct) if owners.len() == 1 && !via_itself => Ok((acct.clone(), true)),
+        _ => Err(refused.unwrap_or_else(|| FreeVpnError::KeyInUse {
+            message: "ключи WARP заняты туннелями, а новую запись автоподмена не регистрирует"
+                .to_owned(),
+            tunnels: owners.into_iter().map(|t| t.name).collect(),
+        })),
+    }
 }
 
 /// Профили, которые перебирает подбор маскировки: все генераторы с мусором [`WARP_JUNK`], кроме
