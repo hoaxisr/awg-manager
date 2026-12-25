@@ -589,9 +589,9 @@ impl Inner {
     }
 
     /// Событие задачам, чья память отвечает `pick`.
-    fn send_where(&self, pick: impl Fn(&Mem) -> bool, ev: impl Fn() -> Event) {
+    fn send_where(&self, pick: impl Fn(&TunnelId, &Mem) -> bool, ev: impl Fn() -> Event) {
         if let Some(tasks) = lock(&self.tasks).as_ref() {
-            for h in tasks.values().filter(|h| pick(&h.mem.borrow())) {
+            for (_, h) in tasks.iter().filter(|(id, h)| pick(id, &h.mem.borrow())) {
                 let _ = h.send(ev());
             }
         }
@@ -820,7 +820,7 @@ impl Boot {
                 self.deadline = x.gateway_up().then(|| Instant::now() + GATEWAY_STABLE);
             }
             for c in changes {
-                x.send_where(|_| true, || Event::Wan(c.clone()));
+                x.send_where(|_, _| true, || Event::Wan(c.clone()));
             }
         }
         for h in batch {
@@ -828,8 +828,10 @@ impl Boot {
                 let _ = x.send(id, Event::Hook(h));
             }
         }
-        // Р27: любой хук — повод для причин `Dns`/`Ndms`, остальным не нужен; один на пачку.
-        x.send_where(|m| matches!(m.reason, Some(Reason::Dns(_) | Reason::Ndms(_))), || Event::World);
+        // Р27: любой хук — повод для причин `Dns`/`Ndms` и ждущей правки, остальным не нужен; один
+        // на пачку.
+        let waits = |id: &TunnelId| snap.tunnels.get(id).is_some_and(Tunnel::restart_pending);
+        x.send_where(|id, m| matches!(m.reason, Some(Reason::Dns(_) | Reason::Ndms(_))) || waits(id), || Event::World);
     }
 
     fn stable(&mut self, x: &Inner) {
@@ -1892,6 +1894,29 @@ mod tests {
         // задачи по `World`.
         assert_eq!(x.f.gets("/rci/show/interface"), 1, "{:?}", x.f.requests());
         assert_eq!(x.sent(), (0, 0));
+    }
+
+    // Р14, Р27: хук — повод и ждущей правке без показанной причины; остальным — нет. Мутация: повод
+    // только по причине → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_hook_reaches_waiting_edit_without_reason() {
+        let mut x = sx().await;
+        x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |_| {}).await;
+        x.go();
+        x.sync().await;
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        x.owned(A, |d, id| {
+            let i = d.tunnels.get(id).unwrap().interface().clone();
+            let e = record::InterfaceEdit { private_key: None, addresses: i.addresses, mtu: 1380, dns: i.dns, awg: i.awg };
+            record::edit(d, id, TunnelEdit { interface: Some(e), ..TunnelEdit::default() }, None)
+        })
+        .await;
+        assert_eq!(x.t().x.mem(&id(A)).reason, None);
+        x.reset();
+        x.hook(layer("Bridge0", "br0", "link", "running")).await;
+        x.sync().await;
+        assert_eq!(x.ups(), [false, true], "{:?}", x.posts());
+        assert!(!x.rec_of(A).unwrap().restart_pending());
     }
 
     // Финальное ревью I2: карта «грязная» от своей записи — пачки хуков чужих слоёв списков

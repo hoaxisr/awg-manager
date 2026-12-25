@@ -26,12 +26,13 @@ use super::own::{self, Claim};
 use super::probe::{Outcome, ProbeSpec};
 use super::conf;
 use super::reason::Reason;
-use super::record::{self, Backend, Tunnel, TunnelId, WanRef};
+use super::record::{self, Backend, RecordError, Tunnel, TunnelId, WanRef};
 use super::route;
 use super::wan::{WanChange, WanModel, WanWait};
 use super::window::{HookVerdict, Settled, Window};
 use super::world::{Report, Sent, World};
 use crate::bus::Event as BusEvent;
+use crate::data::CoreData;
 use crate::store::Changed;
 use crate::ndms::hooks::{Hook, HookKind};
 use crate::ndms::forms;
@@ -169,10 +170,7 @@ impl Reason {
         let outside = !busy && matches!(ev, E::World | E::Hook(_));
         match self {
             Reason::NoModule(_) => matches!(ev, E::KmodLoaded | E::Enable),
-            // Р27.
-            Reason::Dns(_) => {
-                outside || matches!(ev, E::Wan(WanChange::Up(_) | WanChange::Addr(_)) | E::Enable | E::Edited(_))
-            }
+            Reason::Dns(_) => dns_retry(ev, busy),
             // `KmodLoaded` — отказ `Suspend` без ответа NDMS: перезагрузки модуля не было,
             // а остановка могла пройти наполовину; поднять обратно (финальное ревью).
             Reason::Ndms(_) | Reason::NdmsSilent => {
@@ -187,6 +185,16 @@ impl Reason {
                 matches!(ev, E::Enable | E::Edited(_))
             }
         }
+    }
+}
+
+/// Р27: повод разрешить имя сервера заново.
+fn dns_retry(ev: &Event, busy: bool) -> bool {
+    use Event as E;
+    match ev {
+        E::World | E::Hook(_) => !busy,
+        E::Wan(WanChange::Up(_) | WanChange::Addr(_)) | E::Enable | E::Edited(_) => true,
+        _ => false,
     }
 }
 
@@ -217,6 +225,9 @@ pub(in crate::tunnel) fn spawn(
         on_cmd: None,
         before_repair: None,
         rev: 0,
+        refusal: None,
+        restarting: false,
+        routed: false,
     };
     let abort = tokio::spawn(task.run(rx)).abort_handle();
     TaskHandle { events, load, mem, abort }
@@ -255,6 +266,14 @@ struct Task {
     checked: Option<Tunnel>,
     /// Сервер сменили, а проверка с тех пор не начиналась.
     server_changed: bool,
+    /// Последний отказ ждущей правки: по нему — повтор, даже когда показана другая причина; он
+    /// возвращается, когда причина пути снята.
+    refusal: Option<Reason>,
+    /// Наш перезапуск ради правки или просьба включить (`Enable`, `Boot`…) не доведены: выключенный
+    /// интерфейс с живым устройством поднимаем мы. Снимает удачный старт или выключение не нами.
+    restarting: bool,
+    /// Этот шаг маршрут уже переставлял, удачно или нет: попытка — одна на повод.
+    routed: bool,
 }
 
 /// Поколение пробы и её итог.
@@ -449,7 +468,10 @@ impl Task {
         let snap = self.w.store.get();
         let Some(t) = snap.tunnels.get(&self.id) else { return };
         let up = t.link().is_some_and(|l| admin_up(t, map.get(l.ndms()), &self.dev(t)));
-        if !(up && t.enabled() && t.check().enabled) {
+        // Правка ждёт холодного старта — туннель работает на прежнем сервере, о новом проба не скажет.
+        // Проба ещё идёт — событие правки в пути, её снимет оно (`check_edited`).
+        let waits = t.restart_pending() && self.prober.is_none();
+        if !(up && t.enabled() && t.check().enabled) || waits {
             self.prober = None;
             let paused = self.checker.pause(crate::unix_now());
             return self.note(paused);
@@ -537,7 +559,7 @@ impl Task {
         let Ok(map) = self.w.ndms.ifaces().current().await else { return };
         let was = self.mem.borrow().reason.clone();
         let earlier = self.before_repair.take();
-        self.reresolve(t, &map, true).await;
+        self.reresolve(t, &map).await;
         let now = self.mem.borrow().reason.clone();
         let new = now.as_ref().filter(|r| Some(*r) != was.as_ref());
         if let Some(r) = new {
@@ -674,6 +696,7 @@ impl Task {
     /// Шаг по событию: только повод запускает `start`/`stop`; у поднятого включённого —
     /// WAN, родитель, приём, страж endpoint (`running`); остальное — наблюдение.
     async fn step(&mut self, ev: &Event, t: &Tunnel) {
+        self.routed = false;
         let reason = self.mem.borrow().reason.clone();
         let retry = reason.as_ref().is_some_and(|r| r.retry_on(ev, self.busy()));
         let kernel = t.backend() == Backend::Kernel;
@@ -698,6 +721,7 @@ impl Task {
                     false
                 }
             };
+        let mut done = false;
         // Правка (Р14) — по различиям с прежней записью, если NDMS её держит. После полного
         // применения у kernel различия ещё нужны: перезапуск (`interface`/`peer`), WAN.
         if let Event::Edited(old) = ev
@@ -708,9 +732,22 @@ impl Task {
                     self.set_stale(true).await;
                     return self.set_reason(Some(r));
                 }
-                Ok(true) => return,
-                Ok(false) => {}
+                Ok(d) => done = d,
             }
+        }
+        // Правка `interface`/`peer` ждёт. Повод — её собственный отказ, а не показанная причина: ту
+        // могла поставить неудача пути.
+        let again = self.refusal.as_ref().map_or_else(|| dns_retry(ev, self.busy()), |r| r.retry_on(ev, self.busy()));
+        if t.restart_pending()
+            && (retry
+                || again
+                || matches!(ev, Event::Boot | Event::KmodLoaded))
+            && self.catch_up(ev, t).await
+        {
+            return;
+        }
+        if done {
+            return;
         }
         if !t.enabled() {
             // Поднятый не нами без `Disable` не трогается (Р5). Решение «гасить ли» — внутри
@@ -726,7 +763,13 @@ impl Task {
                         self.set_reason(None);
                     }
                     // Отказ — причина; намерение не меняется (F1020).
-                    res => self.step_failed(res.err(), r.sent),
+                    res => {
+                        // Устройства больше нет: следующий старт и так холодный.
+                        if res.is_ok() && t.working_peer().is_some() {
+                            self.save("ожидание правки не снято", |d, id| record::set_working(d, id, None)).await;
+                        }
+                        self.step_failed(res.err(), r.sent)
+                    }
                 }
             } else if matches!(ev, Event::Boot) {
                 self.boot_external(t).await;
@@ -831,7 +874,7 @@ impl Task {
                 let cold = cold || dev != DevKind::Amneziawg;
                 // Ревью I3: подъём WAN, повтор по причине, `Boot` не рвут сессию.
                 let mode = if up || !cold { StartMode::Adopt } else { StartMode::Cold };
-                kernel::start(&self.w, &self.id, tg.wan(), tg.parent.as_deref(), mode).await
+                kernel::start(&self.w, &self.id, tg.wan(), tg.parent.as_deref(), None, mode).await
             }
             Backend::NativeWg if up => {
                 let ep = match route::resolve_endpoint(&*self.w.dns, &t.peer().endpoint).await {
@@ -877,10 +920,11 @@ impl Task {
         match ev {
             // B6, B23: приём работающего — `syncconf`, адреса, сверка маршрута; POST нет.
             // nativewg: запись и есть конфигурация — принимать нечего.
-            Event::Boot if kernel => self.start(t, map, DevKind::Amneziawg, true, false, false).await,
+            Event::Boot if kernel && !t.restart_pending() => self.start(t, map, DevKind::Amneziawg, true, false, false).await,
             // DDNS мог смениться, пока ядро не работало: один перерезолв (финальное ревью).
             // Активный WAN nativewg ядру после рестарта неизвестен — текущий выбор, иначе
-            // failback (I4) не с чем сравнить (ре-ревью).
+            // failback (I4) не с чем сравнить (ре-ревью). Сюда же — kernel, чья правка ждёт
+            // DNS: приём поставил бы запись, которой туннель ещё не соответствует.
             Event::Boot => {
                 let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).ok();
                 self.change_mem(|m| {
@@ -890,7 +934,7 @@ impl Task {
                     }
                     fill
                 });
-                self.reresolve(t, map, false).await
+                self.reresolve(t, map).await
             }
             Event::Wan(WanChange::Down(id)) if kernel => self.wan_down(id, t, map).await,
             // Q8, Р6: перерезолв по смене WAN; kernel — только авто-режим или привязка к этому
@@ -902,7 +946,7 @@ impl Task {
                     WanRef::Tunnel(_) => false,
                 };
                 if !kernel || ours {
-                    self.reresolve(t, map, false).await
+                    self.reresolve(t, map).await
                 }
             }
             // B18, F806: маршрут ребёнка — в поднявшегося родителя.
@@ -941,9 +985,7 @@ impl Task {
     /// дают `Up`/`Addr` или ничего); в авто-режиме — когда выбор WAN сменился (I4: вернулся
     /// предпочтительный, failback). Резолв не удался — тогда на известном адресе. Повтор на
     /// живом связь не рвёт (строка заменяется, а не снимается) и на флеш не пишет.
-    ///
-    /// `repair` — лечение на пороге проверки.
-    async fn reresolve(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>, repair: bool) {
+    async fn reresolve(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>) {
         let kernel = t.backend() == Backend::Kernel;
         let failback = *t.wan() == WanRef::Auto && {
             let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).ok();
@@ -970,11 +1012,13 @@ impl Task {
                 }
             };
         }
-        let ep = match route::resolve_keeping(&*self.w.dns, &t.peer().endpoint, known).await {
+        // Правка не применена — туннель работает на сервере, которого в записи уже нет.
+        let server = &t.working_peer().unwrap_or(t.peer()).endpoint;
+        let ep = match route::resolve_keeping(&*self.w.dns, server, known).await {
             Ok(ep) => ep,
             Err(e) => {
                 crate::log::warn(format_args!("туннель {}: перерезолв endpoint: {e}", self.id));
-                let known = self.mem.borrow().endpoint;
+                let known = if kernel { self.working_endpoint(t).await } else { self.mem.borrow().endpoint };
                 match known {
                     Some(ep) if kernel || failback => ep,
                     _ => return,
@@ -982,11 +1026,7 @@ impl Task {
             }
         };
         if known != Some(ep.ip()) || kernel || failback {
-            let sent = self.redirect(t, map, ep, false).await;
-            // В лечении kernel своего окна нет: хуков `awg` и `ip` не дают, ждать нечего.
-            if !(repair && kernel) {
-                self.stepped(sent, t);
-            }
+            self.retarget(t, map, ep, false).await;
         }
     }
 
@@ -1023,30 +1063,37 @@ impl Task {
         }
     }
 
-    /// Адрес, на котором туннель работает: память шага, иначе (рестарт ядра) — резолв.
-    async fn endpoint(&self, t: &Tunnel) -> Result<SocketAddr, String> {
+    /// Адрес, на котором работает поднятый kernel: память шага, пуста (рестарт ядра) — пир
+    /// устройства. Он там один; по ключу записи не ищется — его могла сменить неприменённая правка.
+    async fn working_endpoint(&self, t: &Tunnel) -> Option<SocketAddr> {
         let known = self.mem.borrow().endpoint;
-        match known {
+        if known.is_some() {
+            return known;
+        }
+        let (wg, dev) = (self.w.wg.clone(), t.link()?.kernel().to_owned());
+        let peers = tokio::task::spawn_blocking(move || wg.peers(Family::Amneziawg, &dev)).await.ok()?.ok()?;
+        peers.into_iter().next()?.endpoint
+    }
+
+    /// Адрес, на котором туннель работает, иначе — резолв его сервера (не записи: `retarget` пишет
+    /// адрес работающему пиру).
+    async fn endpoint(&self, t: &Tunnel) -> Result<SocketAddr, String> {
+        match self.working_endpoint(t).await {
             Some(ep) => Ok(ep),
-            None => route::resolve_endpoint(&*self.w.dns, &t.peer().endpoint).await,
+            None => route::resolve_endpoint(&*self.w.dns, &t.working_peer().unwrap_or(t.peer()).endpoint).await,
         }
     }
 
     /// Новый адрес и/или путь до endpoint без перезапуска.
     async fn retarget(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>, ep: SocketAddr, parent_proven: bool) {
-        let sent = self.redirect(t, map, ep, parent_proven).await;
-        self.stepped(sent, t);
-    }
-
-    /// `retarget` без своего окна: его по ответу открывает вызвавший.
-    async fn redirect(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>, ep: SocketAddr, parent_proven: bool) -> Sent {
+        self.routed = true;
         let (r, wan_id) = match t.backend() {
             Backend::Kernel => {
                 let tg = match self.target(t, map, parent_proven) {
                     Ok(tg) => tg,
                     Err(r) => {
                         self.set_reason(Some(r));
-                        return Sent::default();
+                        return;
                     }
                 };
                 (kernel::retarget(&self.w, &self.id, ep, tg.wan(), tg.parent.as_deref()).await, tg.wan_id)
@@ -1059,15 +1106,21 @@ impl Task {
                 (native::retarget(&self.w, &self.id, ep, via_of(t)).await, wan_id)
             }
         };
+        // kernel: ушли только `awg set` и `ip route`, хуков NDMS они не дают — своё окно лишь
+        // глушило бы повтор DNS.
+        if t.backend() == Backend::NativeWg {
+            self.stepped(r.sent, t);
+        }
         match r.result {
             Ok(()) => {
                 // Снимаются только причины пути (ревью I4): отказ записи ретаргет не чинит.
+                // Правка всё ещё ждёт — её причина возвращается.
                 let path = matches!(
                     self.mem.borrow().reason,
                     Some(Reason::Kernel(_) | Reason::WanDown | Reason::ParentDown | Reason::Dns(_))
                 );
                 if path {
-                    self.set_reason(None);
+                    self.set_reason(self.refusal.clone().filter(|_| t.restart_pending()));
                 }
                 self.change_mem(|m| {
                     let changed = m.endpoint != Some(ep) || m.active_wan != wan_id;
@@ -1078,7 +1131,6 @@ impl Task {
             }
             Err(e) => self.step_failed(Some(e), r.sent),
         }
-        r.sent
     }
 
     /// Страж IPv6-endpoint nativewg (замена тикера Go): NDMS IPv6 не принимает, адрес в ядро
@@ -1174,9 +1226,14 @@ impl Task {
     }
 
     async fn set_stale(&self, on: bool) {
+        self.save("признак «не применено» не записан", move |d, id| record::set_stale(d, id, on)).await;
+    }
+
+    /// Запись своего раздела; отказ — W `what`.
+    async fn save(&self, what: &str, f: impl FnOnce(&mut CoreData, &TunnelId) -> Result<(), RecordError> + Send + 'static) {
         let id = self.id.clone();
-        if let Err(e) = self.w.store.update(move |d| record::set_stale(d, &id, on)).await {
-            crate::log::warn(format_args!("туннель {}: признак «не применено» не записан: {e}", self.id));
+        if let Err(e) = self.w.store.update(move |d| f(d, &id)).await {
+            crate::log::warn(format_args!("туннель {}: {what}: {e}", self.id));
         }
     }
 
@@ -1217,31 +1274,20 @@ impl Task {
     }
 
     /// kernel: имя — описание; `default_route` — снять/поставить (`kernel_record`); `wan` у
-    /// поднятого — перенацеливание; `interface`/`peer` у включённого — стоп и холодный старт.
+    /// поднятого — перенацеливание, сразу и на прежнем адресе: DNS для этого не нужен.
+    /// `interface`/`peer` — `kernel_catch_up`.
     async fn kernel_edit(&mut self, old: &Tunnel, t: &Tunnel) -> Result<bool, Reason> {
         let name = t.name() != old.name();
         // Постановку у выключенного делает старт (Р16): запись для неё не нужна.
         let dr = t.default_route() != old.default_route() && (t.enabled() || !t.default_route());
         let wan = t.wan() != old.wan();
-        let body = t.interface() != old.interface() || t.peer() != old.peer();
         let Some(l) = t.link() else { return Ok(false) };
-        if !(name || dr || (t.enabled() && (wan || body))) {
+        if !(name || dr || (t.enabled() && wan)) {
             return Ok(false);
         }
         let (own, up) = self.kernel_own(t, l).await?;
         self.kernel_record(t, &own, up, name, dr).await?;
-        if !t.enabled() {
-            return Ok(false);
-        }
-        if body {
-            self.stop(t).await.result?;
-            let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
-            let dev = self.dev(t);
-            // Карта могла ещё не увидеть свой `down` — поднятым его не считать.
-            self.start(t, &map, dev, false, true, false).await;
-            return Ok(true);
-        }
-        if wan && up {
+        if t.enabled() && wan && up {
             let ep = self.endpoint(t).await.map_err(Reason::Dns)?;
             let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
             // Отказ перенацеливания ставит причину пути сам и правку неприменённой не делает:
@@ -1252,12 +1298,148 @@ impl Task {
         Ok(false)
     }
 
+    /// Адрес сервера ждущей правки. DNS молчит, а имя — то же, с которым устройство работает, —
+    /// его нынешний адрес (порт — из записи).
+    async fn pending_endpoint(&self, t: &Tunnel) -> Result<SocketAddr, Reason> {
+        let new = &t.peer().endpoint;
+        let e = match route::resolve_endpoint(&*self.w.dns, new).await {
+            Ok(ep) => return Ok(ep),
+            Err(e) => e,
+        };
+        let was = t.working_peer().and_then(|p| p.endpoint.rsplit_once(':'));
+        if let (Some((host, port)), Some((was, _))) = (new.rsplit_once(':'), was)
+            && host == was
+            && let Ok(port) = port.parse()
+            && let Some(ep) = self.working_endpoint(t).await
+        {
+            crate::log::warn(format_args!("туннель {}: DNS при правке: {e}; адрес прежний", self.id));
+            return Ok(SocketAddr::new(ep.ip(), port));
+        }
+        Err(Reason::Dns(e))
+    }
+
+    /// Стоп и холодный старт kernel. Отказ старта — причина, как у любого старта; `Err` — не
+    /// прошла остановка.
+    async fn kernel_restart(&mut self, t: &Tunnel, ep: Option<SocketAddr>, parent_proven: bool) -> Result<(), Reason> {
+        let r = self.stop(t).await;
+        // Отвергнутый `down` не применился: интерфейс выключит уже не он.
+        self.restarting |= r.sent.updown == Some(false);
+        r.result?;
+        let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.map_err(|e| Reason::Ndms(e.to_string()))?;
+        let tg = match self.target(t, &map, parent_proven) {
+            Ok(tg) => tg,
+            Err(r) => {
+                self.set_reason(Some(r));
+                return Ok(());
+            }
+        };
+        if let Some(r) = self.address_taken(t, &map) {
+            self.set_reason(Some(r));
+            return Ok(());
+        }
+        let ep = ep.map(|ep| (t.peer().endpoint.as_str(), ep));
+        let report = kernel::start(&self.w, &self.id, tg.wan(), tg.parent.as_deref(), ep, StartMode::Cold).await;
+        self.started(t, report, tg.wan_id).await;
+        Ok(())
+    }
+
+    /// Ждущая правка (`restart_pending`) — единственное место, где запись `interface`/`peer`
+    /// сводится с живым устройством: стоп и холодный старт. Адрес сервера — до остановки, как у
+    /// nativewg (B13): нет его — туннель работает на прежнем. `Ok(false)` — устройства нет:
+    /// обычный шаг.
+    async fn kernel_catch_up(&mut self, ev: &Event, t: &Tunnel) -> Result<bool, Reason> {
+        let Some(l) = t.link() else { return Ok(false) };
+        let proven = matches!(ev, Event::ParentUp);
+        let asked = matches!(ev, Event::Enable | Event::Boot | Event::Edited(_) | Event::KmodLoaded);
+        let up = match self.kernel_own(t, l).await {
+            Ok((_, up)) => up,
+            Err(Reason::RemovedExternally) => return Ok(false),
+            Err(r) => {
+                // Работающему включать нечего: выключат его позже — это не мы (Р25). Хук нашего `down`
+                // ещё в пути — карта от него отстаёт.
+                let map = self.w.ndms.ifaces().current().await.unwrap_or_default();
+                let down = self.window.unconfirmed_up() == Some(false) || map.get(l.ndms()).is_none_or(|i| i.conf != "running");
+                self.restarting |= asked && down;
+                return Err(r);
+            }
+        };
+        if !up {
+            if self.dev(t) != DevKind::Amneziawg {
+                return Ok(false);
+            }
+            // Устройство живо, а интерфейс выключен, и остановка не наша — выключили из
+            // веб-морды: это сильнее правки (Р25), намерение решит проба. Включает только
+            // действие пользователя или старт ядра.
+            if self.restarting || asked {
+                self.restarting = true;
+                self.kernel_restart(t, None, proven).await?;
+            }
+            return Ok(true);
+        }
+        let ep = self.pending_endpoint(t).await?;
+        // Пока шёл резолв, запись могли сменить, а интерфейс выключить: решит событие об этом,
+        // оно в очереди.
+        let same = |n: &Tunnel| n.enabled() && n.interface() == t.interface() && n.peer() == t.peer();
+        if self.w.store.get().tunnels.get(&self.id).is_some_and(same) && self.kernel_own(t, l).await?.1 {
+            self.kernel_restart(t, Some(ep), proven).await?;
+        }
+        Ok(true)
+    }
+
+    /// `kernel_catch_up` с показом отказа; `false` — нужен обычный шаг.
+    async fn catch_up(&mut self, ev: &Event, t: &Tunnel) -> bool {
+        let r = match self.kernel_catch_up(ev, t).await {
+            Ok(done) => {
+                self.refusal = None;
+                return done;
+            }
+            Err(r) => r,
+        };
+        // Имя с опечаткой не разрешится никогда — строка одна, а не на каждую пачку хуков.
+        if self.refusal.as_ref() != Some(&r) {
+            crate::log::warn(format_args!("туннель {}: правка не применена: {r}", self.id));
+        }
+        self.refusal = Some(r.clone());
+        let dns = matches!(r, Reason::Dns(_));
+        // Маршрут не встал: по хукам он не повторяется (таблица причин), его причина остаётся.
+        let no_route = dns && matches!(self.mem.borrow().reason, Some(Reason::Kernel(_)));
+        if no_route && matches!(ev, Event::World | Event::Hook(_)) {
+            return true;
+        }
+        if !no_route {
+            self.set_reason(Some(r));
+        }
+        // Работает на прежнем: его маршрут событие касается как обычно.
+        if dns && let Ok(map) = self.w.ndms.ifaces().snapshot(Duration::MAX).await {
+            self.running(ev, t, &map).await;
+            if !self.routed
+                && (no_route || self.off_route(t, &map))
+                && let Some(ep) = self.working_endpoint(t).await
+            {
+                self.retarget(t, &map, ep, false).await;
+            }
+        }
+        true
+    }
+
+    /// Маршрута до сервера нет или он не там, куда его ведёт запись: разбор смены WAN сорвался (NDMS
+    /// молчал), перестановка упала.
+    fn off_route(&self, t: &Tunnel, map: &BTreeMap<String, Iface>) -> bool {
+        let snap = self.w.store.get();
+        let route = snap.tunnels.get(&self.id).and_then(Tunnel::endpoint_route);
+        match (route, self.target(t, map, false)) {
+            (route, Ok(tg)) => route.is_none_or(|r| r.wan != tg.wan_id || tg.parent.is_some_and(|p| p != r.dev)),
+            _ => false,
+        }
+    }
+
     async fn started(&mut self, t: &Tunnel, report: Report<Started>, wan_id: Option<String>) {
         self.stepped(report.sent, t);
         match report.result {
             Ok(Started::Up(ep)) => {
                 // Причина снимается мимо `set_reason` — и отметка о ней здесь.
                 self.before_repair = None;
+                self.restarting = false;
                 self.change_mem(|m| {
                     let before = m.clone();
                     m.reason = None;
@@ -1304,6 +1486,7 @@ impl Task {
             HookVerdict::Confirmed => self.applied(running),
             // Встречный хук вне окна (выключение или подъём) — факт для пробы.
             HookVerdict::SettleAfter(d, g) => {
+                self.restarting = false;
                 self.rev = t.intent_rev();
                 self.settle_at = Some((Instant::now() + d, g));
                 self.settle_by_hooks = true;
@@ -4099,6 +4282,31 @@ mod tests {
         }
     }
 
+    // Перенацеливание nativewg — команды NDMS: их хуки повтором отказа не служат, чужой хук после
+    // своего окна — служит. Мутация: своё окно не открыто → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_q8_native_retarget_opens_own_window() {
+        let mut x = fx(Be::N, "disabled", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+        let dns = x.swap_dns();
+        dns.set(Ok("192.0.2.1"));
+        x.converge().await;
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        dns.set(Ok("192.0.2.7"));
+        x.f.rule("192.0.2.7", Reply::Transport);
+        x.ev(Event::Wan(WanChange::Addr("PPPoE0".into())));
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        x.f.clear_rules();
+        x.f.clear();
+        x.ev(Event::World);
+        x.sync().await;
+        assert!(x.posts().is_empty(), "{:?}", x.posts());
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert!(!x.posts().is_empty());
+    }
+
     // Отказ резолва: nativewg — команд нет; kernel — маршрут на известный адрес (C1).
     #[tokio::test(start_paused = true)]
     async fn tunnels_q8_resolve_failure_keeps_running() {
@@ -4787,6 +4995,1136 @@ mod tests {
         }
     }
 
+    impl Fx {
+        /// Адрес сервера в последнем конфиге `awg setconf`.
+        fn setconf_endpoint(&self) -> String {
+            let calls = self.rec.calls();
+            let (_, _, conf) = calls.iter().rfind(|(_, args, _)| args[0] == "setconf").expect("setconf");
+            let conf = String::from_utf8(conf.clone().unwrap()).unwrap();
+            conf.lines().find_map(|l| l.strip_prefix("Endpoint = ")).unwrap().to_owned()
+        }
+
+        /// Поднятый kernel на `HOST`, разрешённом в 192.0.2.5; DNS после — молчит.
+        async fn kernel_dns_lost() -> (Fx, Arc<SwapDns>) {
+            let mut x = fx(Be::K, "running", Some("amneziawg"), |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+            let dns = x.swap_dns();
+            dns.set(Ok("192.0.2.5"));
+            x.adopted().await;
+            x.wg.set("opkgtun3", vec![live("192.0.2.5:51820", true)]);
+            dns.set(Err("нет ответа"));
+            (x, dns)
+        }
+
+        /// Ядро перезапущено: новая задача, память пуста.
+        async fn rebooted(&mut self) {
+            self.go();
+            self.ev(Event::Boot);
+            self.sync().await;
+        }
+
+        fn new_server(&self) -> record::TunnelEdit {
+            let key = forms::base64(&[7; 32]);
+            let mut e = peer_edit(&self.t(), |p| (p.endpoint, p.public_key) = ("other.example:443".into(), key));
+            e.interface = self.new_mtu().interface;
+            e
+        }
+    }
+
+    // Р14, R065: правка MTU или порта сервера у поднятого kernel при молчащем DNS. Имя прежнее —
+    // холодный старт на адресе, на котором туннель работает: из памяти, после рестарта ядра — из
+    // устройства. DNS отвечает — на новом. Мутация: отказ DNS → правка не применена / адрес
+    // прежний и при ответе DNS / порт прежний / без адреса из устройства → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_kernel_edit_with_silent_dns_keeps_address() {
+        for (case, want) in [("MTU", "192.0.2.5:51820"), ("рестарт", "192.0.2.5:51820"), ("порт", "192.0.2.5:443"), ("DNS", "192.0.2.6:51820")] {
+            let (mut x, dns) = Fx::kernel_dns_lost().await;
+            match case {
+                "рестарт" => x.rebooted().await,
+                "DNS" => dns.set(Ok("192.0.2.6")),
+                _ => {}
+            }
+            let e = match case {
+                "порт" => peer_edit(&x.t(), |p| p.endpoint = format!("{HOST}:443")),
+                _ => x.new_mtu(),
+            };
+            x.edit(e).await;
+            assert_eq!(x.ups(), [false, true], "{case}: {:?}", x.posts());
+            assert_eq!(x.setconf_endpoint(), want, "{case}");
+            assert_eq!(x.mem().endpoint, Some(want.parse().unwrap()), "{case}");
+            assert_eq!((x.reason(), x.t().restart_pending()), (None, false), "{case}");
+        }
+    }
+
+    // Р14, R065: новое имя сервера не разрешилось — ни одной команды, туннель работает на прежнем,
+    // причина видна; DNS ожил — запись применена целиком холодным стартом, один раз. Так же после
+    // рестарта ядра. Мутация: резолв после остановки / прежний адрес новому имени / повтор приёмом
+    // (`syncconf`) / признак не сохранён → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_kernel_new_server_without_dns_waits_running() {
+        for reboot in [false, true] {
+            let (mut x, dns) = Fx::kernel_dns_lost().await;
+            x.edit(x.new_server()).await;
+            if reboot {
+                x.rebooted().await;
+            }
+            assert!(x.posts().is_empty(), "{:?}", x.posts());
+            assert!(!has(&x.lines(), "link") && !has(&x.lines(), "conf"), "{:?}", x.lines());
+            assert_eq!(x.lines().is_empty(), !reboot, "{:?}", x.lines());
+            assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+            assert!(observe(&x.w, &x.t(), &x.mem()).await.stale);
+            assert_eq!(x.mem().endpoint, Some("192.0.2.5:51820".parse().unwrap()));
+            // Времени мало: повтор — по событию таблицы.
+            dns.set(Ok("192.0.2.77"));
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            x.sync().await;
+            assert!(x.posts().is_empty(), "{:?}", x.posts());
+            x.ev(Event::World);
+            x.sync().await;
+            assert_eq!(x.ups(), [false, true], "{:?}", x.posts());
+            assert!(x.batch_text().contains("1380"), "{}", x.batch_text());
+            assert!(!has(&x.lines(), "syncconf"), "{:?}", x.lines());
+            assert_eq!(x.setconf_endpoint(), "192.0.2.77:443");
+            assert_eq!((x.reason(), x.t().restart_pending()), (None, false));
+        }
+    }
+
+    // Пока правка ждёт DNS, туннель на прежнем сервере живёт как обычно: WAN пересоздан — маршрут
+    // до прежнего адреса ставится, причина и повтор остаются; пира с ключом записи в устройство не
+    // добавляем — работал бы второй. Мутация: без событий поднятого / `awg set` ключом записи /
+    // причина снята перенацеливанием / своё окно от маршрута → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_c1_route_kept_while_edit_waits_for_dns() {
+        let (x, dns) = waiting().await;
+        let old = x.t().working_peer().unwrap().public_key.clone();
+        for ev in [Event::Wan(WanChange::Addr("PPPoE0".into())), Event::Wan(WanChange::Down("PPPoE0".into()))] {
+            let n = x.lines().len();
+            x.ev(ev);
+            x.sync().await;
+            let new = x.lines()[n..].to_vec();
+            assert!(has(&new, "route replace 192.0.2.5/32 via 10.1.1.1 dev ppp0"), "{new:?}");
+            assert!(has(&new, &format!("set opkgtun3 peer {old} endpoint 192.0.2.5:51820")), "{new:?}");
+            assert!(!has(&new, &x.t().peer().public_key), "{new:?}");
+            assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+        }
+        dns.set(Ok("192.0.2.77"));
+        // Своего окна маршрут не открывает: повтор — сразу.
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.setconf_endpoint(), "192.0.2.77:443");
+        assert_eq!((x.reason(), x.t().restart_pending()), (None, false));
+    }
+
+    // B18: неприменённая правка ребёнка — подъём родителя доказывает сам повод, карта могла ещё не
+    // увидеть. Мутация: без `parent_proven` → остановлен и ждёт следующего подъёма, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b18_waiting_edit_applied_on_parent_up() {
+        let parent: TunnelId = PARENT.parse().unwrap();
+        let mut x = child_with(&parent, "disabled", "running", Some("amneziawg")).await;
+        let dns = x.swap_dns();
+        x.wg.set("opkgtun3", vec![live("192.0.2.5:51820", true)]);
+        let e = peer_edit(&x.t(), |p| p.endpoint = format!("{HOST}:51820"));
+        x.owned(move |d, id| record::edit(d, id, e, None)).await;
+        x.rebooted().await;
+        assert_eq!((x.reason(), x.ups()), (Some(Reason::ParentDown), vec![]));
+        dns.set(Ok("192.0.2.77"));
+        x.ev(Event::ParentUp);
+        x.sync().await;
+        assert_eq!((x.reason(), x.ups()), (None, vec![false, true]), "{:?}", x.lines());
+        assert!(has(&x.lines(), "route replace 192.0.2.77/32 dev opkgtun4"), "{:?}", x.lines());
+    }
+
+    /// `Fx` с ждущей правкой сервера; своих окон нет, счёт команд — с нуля.
+    async fn waiting() -> (Fx, Arc<SwapDns>) {
+        let (mut x, dns) = Fx::kernel_dns_lost().await;
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        x.edit(x.new_server()).await;
+        assert!(matches!(x.reason(), Some(Reason::Dns(_))) && x.t().restart_pending());
+        x.f.clear();
+        x.lines_from = x.rec.lines().len();
+        (x, dns)
+    }
+
+    impl Fx {
+        fn conf_hook(&self, level: &str) -> Vec<(Duration, Hook)> {
+            vec![(Duration::ZERO, Hook { layer: "conf".into(), level: level.into(), ..self.own_hook() })]
+        }
+
+        /// Правка применена целиком: стоп, холодный старт на `ep`, ждать нечего.
+        fn assert_restarted(&self, ep: &str) {
+            assert_eq!(self.ups(), [false, true], "{:?}", self.posts());
+            assert!(self.batch_text().contains("1380"), "{}", self.batch_text());
+            assert!(!has(&self.lines(), "syncconf"), "{:?}", self.lines());
+            assert_eq!(self.setconf_endpoint(), ep);
+            assert_eq!((self.reason(), self.t().restart_pending()), (None, false));
+        }
+    }
+
+    // Р14: список NDMS один раз не ответил — правка ждёт дальше, а не уходит в приём.
+    // Мутация: отказ `kernel_own` — «устройства нет» → `syncconf`/признак снят, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_waiting_edit_survives_list_failure() {
+        let (x, dns) = waiting().await;
+        dns.set(Ok("192.0.2.77"));
+        x.f.rule("", Reply::FailList);
+        x.ev(Event::World);
+        x.f.wait_reqs(|r| r.iter().any(|q| q.method == "GET" && q.path.starts_with("/rci/show/interface"))).await;
+        x.f.clear_rules();
+        x.sync().await;
+        assert!(x.posts().is_empty() && x.lines().is_empty(), "{:?} {:?}", x.posts(), x.lines());
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        x.ev(Event::World);
+        x.sync().await;
+        x.assert_restarted("192.0.2.77:443");
+    }
+
+    // Р14: правка MTU поверх недосланного имени. NDMS ожил — и имя, и холодный старт, а не приём.
+    // Мутация: признак правки ставится только разбором события → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_body_edit_over_stale_name_restarts() {
+        let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+        x.adopted().await;
+        x.f.rule("", Reply::Transport);
+        x.edit(x.rename()).await;
+        x.edit(x.new_mtu()).await;
+        assert!(x.t().stale() && x.t().restart_pending());
+        x.f.clear_rules();
+        x.f.clear();
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert!(x.batch_text().contains("renamed"), "{}", x.batch_text());
+        x.assert_restarted("192.0.2.1:51820");
+        assert!(!x.t().stale());
+    }
+
+    // Р25: выключение из веб-морды сильнее ждущей правки — и когда DNS уже ожил: ни от своих хуков, ни
+    // от чужих, пока проба не решила, команд нет; намерение — «выключен». «Старт» — холодный, со
+    // всей правкой. Обратно включили из веб-морды — тоже. Мутация: не поднятый — всегда обычный
+    // шаг или холодный старт / подъём не нами приёмом → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r25_external_off_beats_waiting_edit() {
+        for by_us in [true, false] {
+            for ready in [true, false] {
+                let (x, dns) = waiting().await;
+                if ready {
+                    dns.set(Ok("192.0.2.77"));
+                }
+                x.hooks(x.conf_hook("disabled"), true).await;
+                x.hooks(vec![(Duration::ZERO, x.own_hook())], false).await;
+                x.ev(Event::World);
+                x.ev(Event::Wan(WanChange::Addr("PPPoE0".into())));
+                tokio::time::sleep(CONF_SETTLE * 2).await;
+                x.sync().await;
+                assert!(!x.t().enabled(), "{ready}");
+                assert_eq!((x.sent(), x.reason()), ((0, 0), None), "{ready}: {:?} {:?}", x.posts(), x.lines());
+                dns.set(Ok("192.0.2.77"));
+                if by_us {
+                    x.intent(true).await;
+                    x.ev(Event::Enable);
+                    x.sync().await;
+                    assert_eq!(x.ups(), [true], "{:?}", x.posts());
+                } else {
+                    x.hooks(x.conf_hook("running"), true).await;
+                    tokio::time::sleep(CONF_SETTLE * 2).await;
+                    x.sync().await;
+                    x.assert_restarted("192.0.2.77:443");
+                }
+                assert!(x.t().enabled());
+                assert!(has(&x.lines(), "link add dev opkgtun3") && !has(&x.lines(), "syncconf"), "{:?}", x.lines());
+                assert_eq!(x.setconf_endpoint(), "192.0.2.77:443");
+                assert_eq!((x.reason(), x.t().restart_pending()), (None, false));
+            }
+        }
+    }
+
+    // Выключили, пока шёл резолв: ответ DNS туннель не поднимает. Так же — «Стоп» и новая правка: их
+    // разберёт своё событие, а адрес прежнего имени новому не достаётся. Мутация: без проверки
+    // интерфейса / записи после резолва → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_change_during_resolve_wins() {
+        for case in ["веб", "стоп", "правка"] {
+            let (mut x, _) = waiting().await;
+            let gate = Arc::new(GateDns::default());
+            x.w.dns = gate.clone();
+            // Задача держит копию мира: новая — с этим резолвером.
+            x.go();
+            x.ev(Event::World);
+            until(|| gate.asked.load(Ordering::SeqCst) == 1).await;
+            let old = x.t();
+            match case {
+                "веб" => x.conf("disabled"),
+                "стоп" => x.intent(false).await,
+                _ => {
+                    let e = peer_edit(&old, |p| p.endpoint = "third.example:1".into());
+                    x.owned(move |d, id| record::edit(d, id, e, None)).await;
+                }
+            }
+            x.w.ndms.ifaces().mark_dirty();
+            gate.open.add_permits(1);
+            x.sync().await;
+            assert_eq!(x.sent(), (0, 0), "{case}: {:?} {:?}", x.posts(), x.lines());
+            if case == "правка" {
+                gate.open.add_permits(1);
+                x.ev(Event::Edited(Box::new(old)));
+                x.sync().await;
+                x.assert_restarted("192.0.2.33:1");
+            }
+        }
+    }
+
+    /// Резолвер, который отвечает по разрешению: `third.example` — 192.0.2.33, прочие — 192.0.2.77.
+    struct GateDns {
+        asked: AtomicUsize,
+        open: tokio::sync::Semaphore,
+    }
+
+    impl Default for GateDns {
+        fn default() -> Self {
+            GateDns { asked: AtomicUsize::new(0), open: tokio::sync::Semaphore::new(0) }
+        }
+    }
+
+    impl route::Resolve for GateDns {
+        fn resolve<'a>(
+            &'a self,
+            host: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
+            Box::pin(async move {
+                self.asked.fetch_add(1, Ordering::SeqCst);
+                self.open.acquire().await.unwrap().forget();
+                Ok(vec![if host == "third.example" { "192.0.2.33" } else { "192.0.2.77" }.parse().unwrap()])
+            })
+        }
+    }
+
+    // Смена WAN, имени и маршрута по умолчанию у ждущего действуют сразу, на прежнем адресе: DNS для
+    // них не нужен. Мутация: применяются вместе с сервером → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_rest_of_edit_does_not_wait_for_dns() {
+        let (x, dns) = waiting().await;
+        x.isp2(true);
+        x.edit(record::TunnelEdit { wan: Some(WanRef::Iface("ISP2".into())), ..record::TunnelEdit::default() }).await;
+        assert!(has(&x.lines(), "route replace 192.0.2.5/32"), "{:?}", x.lines());
+        assert_eq!(x.t().endpoint_route().unwrap().wan.as_deref(), Some("ISP2"));
+        assert_eq!(x.mem().active_wan.as_deref(), Some("ISP2"));
+        x.edit(record::TunnelEdit { name: Some("renamed".into()), default_route: Some(true), ..record::TunnelEdit::default() }).await;
+        let text = x.batch_text();
+        assert!(text.contains("renamed [awgm:t-aaaaaa]") && text.contains(r#""ip":{"route""#), "{text}");
+        assert!(x.ups().is_empty(), "{text}");
+        assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+        dns.set(Ok("192.0.2.77"));
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        x.ev(Event::World);
+        x.sync().await;
+        x.assert_restarted("192.0.2.77:443");
+        // Одной правкой с сервером — так же.
+        let (x, _) = Fx::kernel_dns_lost().await;
+        let mut e = x.new_server();
+        (e.name, e.default_route) = (Some("renamed".into()), Some(true));
+        x.edit(e).await;
+        let text = x.batch_text();
+        assert!(text.contains("renamed [awgm:t-aaaaaa]") && text.contains(r#""ip":{"route""#), "{text}");
+        assert!(x.ups().is_empty() && !x.t().stale(), "{text}");
+    }
+
+    // Причину `Dns` вытеснила причина пути: путь ожил — `Dns` возвращается, а повод повтора не
+    // терялся и при вытесненной. Мутация: причина просто снята / возвращается и без ожидания / повод — по
+    // показанной причине → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b18_path_reason_does_not_stall_waiting_edit() {
+        for back in [true, false] {
+            let parent: TunnelId = PARENT.parse().unwrap();
+            let mut x = child_with(&parent, "running", "running", Some("amneziawg")).await;
+            let dns = x.swap_dns();
+            x.wg.set("opkgtun3", vec![live("192.0.2.5:51820", true)]);
+            x.adopted().await;
+            // Своё окно приёма глушило бы `World`.
+            tokio::time::sleep(OWN_WINDOW * 2).await;
+            x.edit(x.new_server()).await;
+            // Адрес занят другим туннелем в другом устройстве — маршрут не встаёт.
+            x.route_taken(true).await;
+            x.ev(Event::ParentUp);
+            x.sync().await;
+            assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+            if back {
+                x.route_taken(false).await;
+                x.ev(Event::ParentUp);
+                x.sync().await;
+                assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+            }
+            dns.set(Ok("192.0.2.77"));
+            x.ev(Event::World);
+            x.sync().await;
+            x.assert_restarted("192.0.2.77:443");
+            // Следующую правку вернули назад — её `Dns` после причины пути не возвращается.
+            dns.set(Err("нет ответа"));
+            let was = x.t();
+            x.edit(peer_edit(&was, |p| p.endpoint = "third.example:1".into())).await;
+            assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+            x.edit(peer_edit(&was, |_| {})).await;
+            assert_eq!((x.reason(), x.t().restart_pending()), (None, false));
+            x.route_taken(true).await;
+            x.ev(Event::ParentUp);
+            x.sync().await;
+            assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+            x.route_taken(false).await;
+            x.ev(Event::ParentUp);
+            x.sync().await;
+            assert_eq!(x.reason(), None);
+        }
+    }
+
+    impl Fx {
+        async fn route_taken(&self, on: bool) {
+            let other: TunnelId = "t-cccccc".parse().unwrap();
+            let ip = self.mem().endpoint.unwrap().ip();
+            self.owned(move |d, _| {
+                if d.tunnels.get(&other).is_none() {
+                    record::create(d, other.clone(), sample("other"), None, 1)?;
+                }
+                let r = on.then(|| EndpointRoute { ip, dev: "eth9".into(), wan: None, guard: false });
+                record::set_endpoint_route(d, &other, r)
+            })
+            .await;
+        }
+    }
+
+    // Запись вернули к тому, с чем туннель работает, — ждать нечего: причина снята, перезапуска нет ни
+    // сейчас, ни когда DNS оживёт. Мутация: правка не сверяется с работающим → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_edit_back_to_working_ends_wait() {
+        let (x, dns) = Fx::kernel_dns_lost().await;
+        let was = x.t();
+        x.edit(x.new_server()).await;
+        let i = was.interface().clone();
+        let mut back = peer_edit(&was, |_| {});
+        back.interface = Some(record::InterfaceEdit { private_key: None, addresses: i.addresses, mtu: i.mtu, dns: i.dns, awg: i.awg });
+        x.edit(back).await;
+        assert_eq!((x.reason(), x.t().restart_pending()), (None, false));
+        dns.set(Ok("192.0.2.5"));
+        x.ev(Event::World);
+        x.sync().await;
+        assert!(x.ups().is_empty() && !has(&x.lines(), "setconf"), "{:?} {:?}", x.posts(), x.lines());
+    }
+
+    // Ядро упало между записью правки и её разбором: `Boot` доводит её холодным стартом; DNS молчит —
+    // ждёт, а не принимает работающий. Мутация: признак правки ставится только разбором события →
+    // красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_boot_finishes_edit_never_handled() {
+        for silent in [false, true] {
+            let (mut x, dns) = Fx::kernel_dns_lost().await;
+            let e = x.new_server();
+            x.owned(move |d, id| record::edit(d, id, e, None)).await;
+            if !silent {
+                dns.set(Ok("192.0.2.77"));
+            }
+            x.rebooted().await;
+            if silent {
+                assert!(x.ups().is_empty() && matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+                dns.set(Ok("192.0.2.77"));
+                x.ev(Event::World);
+                x.sync().await;
+            }
+            x.assert_restarted("192.0.2.77:443");
+        }
+    }
+
+    // Остановка ради правки оборвана: `down` мог примениться, а устройство осталось. Это не выключение
+    // из веб-морды — повтор доводит до конца. Мутация: без `restarting` → туннель лежит, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_i1_cut_stop_of_edit_is_finished() {
+        let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+        x.adopted().await;
+        x.f.rule("\"up\":false", Reply::Transport);
+        x.edit(x.new_mtu()).await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        x.conf("disabled");
+        x.w.ndms.ifaces().mark_dirty();
+        x.f.clear_rules();
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.ups().last(), Some(&true), "{:?}", x.posts());
+        assert!(has(&x.lines(), "setconf") && !has(&x.lines(), "syncconf"), "{:?}", x.lines());
+        assert_eq!((x.reason(), x.t().restart_pending()), (None, false));
+
+        // Вторая попытка упала на сносе устройства (`down` уже не слала) — третья всё ещё доводит.
+        // Мутация: признак по последней попытке → красный.
+        let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+        x.adopted().await;
+        x.f.rule("\"up\":false", Reply::Transport);
+        x.edit(x.new_mtu()).await;
+        x.conf("disabled");
+        x.w.ndms.ifaces().mark_dirty();
+        x.f.clear_rules();
+        x.rec.rule("link del dev opkgtun3", Run::Fail);
+        let dels = |x: &Fx| x.lines().iter().filter(|l| l.contains("link del dev opkgtun3")).count();
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+        let n = dels(&x);
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert_eq!(dels(&x), n + 1, "{:?}", x.lines());
+    }
+
+    // Р14, Р25: правка выключенного из веб-морды — устройство живо со старой конфигурацией; обратно
+    // включили там же — холодный старт, а не приём, и прежний сервер имён снят. Мутация: у выключенного не
+    // помнится / серверы имён не сняты / снятый снова записан поставленным → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r25_edit_while_externally_off_restarts_on_enable() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let mut x = fx(Be::K, "running", Some("amneziawg"), |c| c.interface.dns = vec!["10.0.0.53".parse().unwrap()]).await;
+        x.owned(move |d, id| record::set_dns(d, id, vec![ip("10.0.0.53")])).await;
+        x.adopted().await;
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        x.hooks(x.conf_hook("disabled"), true).await;
+        tokio::time::sleep(CONF_SETTLE * 2).await;
+        x.sync().await;
+        assert!(!x.t().enabled());
+        let mut e = x.new_mtu();
+        e.interface.as_mut().unwrap().dns = vec![ip("10.0.0.99")];
+        x.edit(e).await;
+        assert!(x.posts().is_empty() && !x.t().restart_pending(), "{:?}", x.posts());
+        x.hooks(x.conf_hook("running"), true).await;
+        tokio::time::sleep(CONF_SETTLE * 2).await;
+        x.sync().await;
+        assert!(x.t().enabled());
+        x.assert_restarted("192.0.2.1:51820");
+        // Прежний сервер имён снят: в записи его уже нет, «Стоп» был не наш.
+        assert_eq!(x.t().dns_set(), [ip("10.0.0.99")]);
+        let gone = |p: &Value| p.to_string().contains("10.0.0.53") && p.to_string().contains(r#""no":true"#);
+        assert!(x.posts().iter().any(gone), "{:?}", x.posts());
+    }
+
+    // Перезапуск закончен — выключение снова не наше: повтор его не отменяет, даже если разбор новой
+    // правки интерфейса не увидел, а хук выключения потерялся (тогда намерение решит следующая проба).
+    // Мутация: признак перезапуска не снят стартом → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r25_external_off_after_restart_wins() {
+        for hook in [true, false] {
+            let (x, dns) = waiting().await;
+            dns.set(Ok("192.0.2.77"));
+            x.ev(Event::World);
+            x.sync().await;
+            x.assert_restarted("192.0.2.77:443");
+            tokio::time::sleep(OWN_WINDOW * 2).await;
+            if hook {
+                x.f.rule("", Reply::FailList);
+            } else {
+                dns.set(Err("нет ответа"));
+            }
+            x.edit(peer_edit(&x.t(), |p| p.endpoint = "third.example:1".into())).await;
+            x.f.clear_rules();
+            dns.set(Ok("192.0.2.33"));
+            assert!(x.t().restart_pending());
+            x.f.clear();
+            if hook {
+                x.hooks(x.conf_hook("disabled"), true).await;
+            } else {
+                x.conf("disabled");
+                x.w.ndms.ifaces().mark_dirty();
+            }
+            x.ev(Event::World);
+            tokio::time::sleep(CONF_SETTLE * 2).await;
+            x.sync().await;
+            assert_eq!(x.t().enabled(), !hook);
+            assert!(x.posts().is_empty(), "{hook}: {:?}", x.posts());
+        }
+    }
+
+    // «Стоп» ждущего снимает ожидание: устройства нет, следующий старт и так холодный. Мутация: не
+    // снимать → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_stop_ends_wait() {
+        let (x, _) = waiting().await;
+        x.intent(false).await;
+        x.ev(Event::Disable);
+        x.sync().await;
+        assert_eq!((x.ups(), x.reason()), (vec![false], None));
+        assert!(x.t().working_peer().is_none());
+        // «Стоп» не прошёл — устройство живо, «Старт» после него холодный. Мутация: снимать и при
+        // отказе → приём, красный.
+        let (x, dns) = waiting().await;
+        dns.set(Ok("192.0.2.77"));
+        x.f.rule("\"up\":false", Reply::Transport);
+        x.intent(false).await;
+        x.ev(Event::Disable);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        x.f.clear_rules();
+        x.f.clear();
+        x.intent(true).await;
+        x.ev(Event::Enable);
+        x.sync().await;
+        x.assert_restarted("192.0.2.77:443");
+    }
+
+    // Прежний сервер сменил адрес (DDNS), пока новое имя не разрешается: туннель идёт за ним — маршрут
+    // и пир с прежним ключом. Мутация: адрес из памяти / имя записи → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_q8_waiting_follows_ddns_of_old_server() {
+        let (mut x, _) = waiting().await;
+        x.w.dns = Arc::new(OnlyOld);
+        x.go();
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        let old = x.t().working_peer().unwrap().public_key.clone();
+        assert!(has(&x.lines(), &format!("set opkgtun3 peer {old} endpoint 192.0.2.6:51820")), "{:?}", x.lines());
+        assert!(has(&x.lines(), "route replace 192.0.2.6/32"), "{:?}", x.lines());
+        assert_eq!(x.mem().endpoint, Some("192.0.2.6:51820".parse().unwrap()));
+        assert!(matches!(x.reason(), Some(Reason::Dns(_))) && x.t().restart_pending(), "{:?}", x.reason());
+
+        // Ядро перезапущено, пир в устройстве без адреса: резолв — тоже имени прежнего сервера.
+        // Мутация: имя записи → красный.
+        x.wg.set("opkgtun3", vec![PeerStat { public_key: PEER_KEY, endpoint: None, last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
+        x.go();
+        let n = x.lines().len();
+        x.ev(Event::Wan(WanChange::Down("PPPoE0".into())));
+        x.sync().await;
+        let new = x.lines()[n..].to_vec();
+        assert!(has(&new, &format!("set opkgtun3 peer {old} endpoint 192.0.2.6:51820")), "{new:?}");
+    }
+
+    /// Разрешается только прежний сервер — в новый адрес.
+    struct OnlyOld;
+
+    impl route::Resolve for OnlyOld {
+        fn resolve<'a>(
+            &'a self,
+            host: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
+            let r = if host == HOST { Ok(vec!["192.0.2.6".parse().unwrap()]) } else { Err("нет такого имени".into()) };
+            Box::pin(async move { r })
+        }
+    }
+
+    // «Старт» (или `Boot`) ждущего, выключенного из веб-морды, сорвался — не снеслось устройство либо
+    // NDMS не отдал список: следующий повод доводит. Мутация: включение не помнится / помнится до первого
+    // повода → туннель лежит, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_cut_enable_of_waiting_is_finished() {
+        for boot in [false, true] {
+            for list in [false, true] {
+                let mut x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;
+                x.adopted().await;
+                tokio::time::sleep(OWN_WINDOW * 2).await;
+                x.hooks(x.conf_hook("disabled"), true).await;
+                tokio::time::sleep(CONF_SETTLE * 2).await;
+                x.sync().await;
+                assert!(!x.t().enabled());
+                x.edit(x.new_mtu()).await;
+                x.conf("disabled");
+                x.w.ndms.ifaces().mark_dirty();
+                if list {
+                    x.f.rule("", Reply::FailList);
+                } else {
+                    x.rec.rule("link del dev opkgtun3", Run::Fail);
+                }
+                x.intent(true).await;
+                if boot {
+                    x.rebooted().await;
+                } else {
+                    x.ev(Event::Enable);
+                    x.sync().await;
+                }
+                assert!(x.reason().is_some() && x.ups().is_empty(), "{:?}", x.posts());
+                // Первый повод — тоже без списка: просьба включить его переживает.
+                tokio::time::sleep(OWN_WINDOW * 2).await;
+                x.ev(Event::World);
+                x.sync().await;
+                x.f.clear_rules();
+                x.w.ndms.ifaces().mark_dirty();
+                tokio::time::sleep(OWN_WINDOW * 2).await;
+                let dels = |x: &Fx| x.lines().iter().filter(|l| l.contains("link del dev opkgtun3")).count();
+                let n = dels(&x);
+                x.ev(if list { Event::World } else { Event::Wan(WanChange::Up("PPPoE0".into())) });
+                x.sync().await;
+                assert!(dels(&x) > n, "{boot} {list}: {:?}", x.lines());
+                if list {
+                    assert_eq!((x.ups(), x.reason(), x.t().restart_pending()), (vec![true], None, false), "{boot}");
+                }
+            }
+        }
+    }
+
+    // Р25: просьба («Старт», правка, `Boot`, `KmodLoaded`) сорвалась на списке, а туннель и так работает —
+    // включать нечего. Выключили из веб-морды: список показывает это раньше хука `conf`. Мутация: просьба
+    // помнится и у поднятого → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r25_external_off_beats_cut_enable() {
+        for dns_ok in [true, false] {
+            for how in ["старт", "правка", "boot", "kmod"] {
+                let (mut x, dns) = waiting().await;
+                if dns_ok {
+                    dns.set(Ok("192.0.2.77"));
+                }
+                x.f.rule("", Reply::FailList);
+                x.w.ndms.ifaces().mark_dirty();
+                match how {
+                    "старт" => x.ev(Event::Enable),
+                    "правка" => x.edit(peer_edit(&x.t(), |p| p.endpoint = "third.example:1".into())).await,
+                    "boot" => {
+                        x.go();
+                        x.ev(Event::Boot);
+                    }
+                    _ => x.ev(Event::KmodLoaded),
+                }
+                x.sync().await;
+                assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{how}: {:?}", x.reason());
+                x.list_back();
+                if !dns_ok {
+                    tokio::time::sleep(OWN_WINDOW * 2).await;
+                    x.ev(Event::World);
+                    x.sync().await;
+                    assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{how}: {:?}", x.reason());
+                }
+                x.web(false).await;
+                assert!(!x.t().enabled(), "{how} {dns_ok}");
+                assert!(x.posts().is_empty() && !has(&x.lines(), "link del"), "{how} {dns_ok}: {:?}", x.posts());
+                assert_eq!(x.reason(), None, "{how} {dns_ok}");
+            }
+        }
+    }
+
+    // Р25: наш `down` прошёл, снос устройства упал; в веб-морде включили и снова выключили — второе
+    // выключение не эхо нашего, и повод WAN не поднимает ни после пробы, ни до неё. Мутация: подъём
+    // не нами не закрывает нашу команду / выключение не нами не снимает признак → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r25_web_on_off_after_our_down_is_external() {
+        for settled in [true, false] {
+            let (x, dns) = waiting().await;
+            dns.set(Ok("192.0.2.77"));
+            x.rec.rule(LINK_DEL, Run::Fail);
+            x.ev(Event::World);
+            x.sync().await;
+            x.hooks(x.conf_hook("disabled"), true).await;
+            assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+            x.rec.unrule(LINK_DEL);
+            x.web(true).await;
+            assert!(x.t().enabled());
+            if settled {
+                x.web(false).await;
+                assert!(!x.t().enabled());
+            } else {
+                x.f.clear();
+                x.hooks(x.conf_hook("disabled"), true).await;
+            }
+            x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+            tokio::time::sleep(CONF_SETTLE * 2).await;
+            x.sync().await;
+            assert!(!x.t().enabled() && x.posts().is_empty(), "{settled}: {:?}", x.posts());
+        }
+    }
+
+    // Р25, контроль: перезапуск закончен, новая правка ждёт DNS — намерение следует за веб-мордой, правка
+    // доводится, когда DNS ожил. Мутация: признак перезапуска не снят → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r25_web_toggle_of_waiting_follows_user() {
+        let (x, dns) = waiting().await;
+        dns.set(Ok("192.0.2.77"));
+        x.ev(Event::World);
+        x.sync().await;
+        dns.set(Err("нет ответа"));
+        x.edit(peer_edit(&x.t(), |p| p.endpoint = "third.example:1".into())).await;
+        x.web(false).await;
+        assert!(!x.t().enabled() && x.posts().is_empty(), "{:?}", x.posts());
+        x.web(true).await;
+        assert!(x.t().enabled() && x.t().restart_pending());
+        assert!(x.posts().is_empty() && matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+        dns.set(Ok("192.0.2.33"));
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.setconf_endpoint(), "192.0.2.33:1");
+        assert_eq!((x.reason(), x.t().restart_pending()), (None, false));
+    }
+
+    // Снос устройства упал посреди перезапуска, дальше — действия в панели, падение ядра, смена WAN: после
+    // «Стоп» туннель не поднимается ни от чего, после повода включить — поднят со всей правкой.
+    // Мутация: незаконченный перезапуск поднимает и остановленный → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_cut_restart_then_panel() {
+        for how in ["стоп", "стоп упал", "падение", "снос", "wan"] {
+            let (mut x, dns) = waiting().await;
+            dns.set(Ok("192.0.2.77"));
+            x.rec.rule(LINK_DEL, Run::Fail);
+            x.ev(Event::World);
+            x.sync().await;
+            x.hooks(x.conf_hook("disabled"), true).await;
+            assert!(x.t().restart_pending() && x.reason().is_some(), "{how}");
+            if how != "стоп упал" {
+                x.rec.unrule(LINK_DEL);
+            }
+            match how {
+                "стоп" | "стоп упал" => {
+                    x.intent(false).await;
+                    x.ev(Event::Disable);
+                    x.sync().await;
+                    x.rec.unrule(LINK_DEL);
+                    x.f.clear();
+                    for ev in [Event::World, Event::Wan(WanChange::Up("PPPoE0".into()))] {
+                        tokio::time::sleep(OWN_WINDOW * 2).await;
+                        x.ev(ev);
+                        x.sync().await;
+                    }
+                    assert!(!x.t().enabled() && x.ups().is_empty(), "{how}: {:?}", x.posts());
+                    x.intent(true).await;
+                    x.ev(Event::Enable);
+                }
+                "падение" => {
+                    x.go();
+                    x.ev(Event::Boot);
+                }
+                "снос" => {
+                    x.f.drop_iface(Be::K.ndms());
+                    x.w.ndms.ifaces().mark_dirty();
+                    x.f.clear();
+                    x.ev(Event::Hook(Hook { kind: HookKind::IfDestroyed, layer: String::new(), level: String::new(), ..x.own_hook() }));
+                    x.sync().await;
+                    assert_eq!(x.reason(), Some(Reason::RemovedExternally));
+                    assert!(x.posts().is_empty() && x.t().link().is_none(), "{:?}", x.posts());
+                    continue;
+                }
+                _ => {
+                    x.isp2(true);
+                    x.edit(record::TunnelEdit { wan: Some(WanRef::Iface("ISP2".into())), ..record::TunnelEdit::default() }).await;
+                }
+            }
+            x.sync().await;
+            assert_eq!(x.ups().last(), Some(&true), "{how}: {:?}", x.posts());
+            assert_eq!(x.setconf_endpoint(), "192.0.2.77:443", "{how}");
+            assert_eq!((x.reason(), x.t().restart_pending()), (None, false), "{how}");
+        }
+    }
+
+    const LINK_DEL: &str = "link del dev opkgtun3";
+
+    impl Fx {
+        /// NDMS снова отдаёт список.
+        fn list_back(&self) {
+            self.f.clear_rules();
+            self.f.rule("\"name\":\"PPPoE0\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"ppp0"}}}"#));
+            self.w.ndms.ifaces().mark_dirty();
+        }
+
+        /// Переключение в веб-морде: слои — в порядке захвата (`hookcap`, `OpkgTun0` 00:18:18), после
+        /// каждого хука — `World` ждущему, как шлёт супервизор; список уже показывает новое.
+        async fn web(&self, on: bool) {
+            tokio::time::sleep(OWN_WINDOW * 2).await;
+            self.f.clear();
+            let level = if on { "running" } else { "disabled" };
+            self.conf(level);
+            self.w.ndms.ifaces().mark_dirty();
+            let layers = if on { ["conf", "link", "ipv4", "ctrl"] } else { ["ctrl", "ipv4", "link", "conf"] };
+            for layer in layers {
+                let h = Hook { layer: layer.into(), level: level.into(), ..self.own_hook() };
+                self.w.ndms.ifaces().apply(h.clone());
+                self.ev(Event::Hook(h));
+                self.ev(Event::World);
+                self.sync().await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            tokio::time::sleep(CONF_SETTLE * 2).await;
+            self.sync().await;
+        }
+    }
+
+    // Маршрут ждущего снят, новый не встал: видна причина маршрута, а не `dns`. По хукам она не
+    // повторяется (таблица причин), по WAN, правке и `KmodLoaded` — одна попытка на повод; встал —
+    // возвращается `dns`. Мутация: нет маршрута — не повод / попытка на каждый `World` / две на повод →
+    // красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b18_failed_route_of_waiting_is_shown_and_retried() {
+        const REPLACE: &str = "route replace";
+        let (x, _) = waiting().await;
+        let wan = |w: &str| record::TunnelEdit { wan: Some(WanRef::Iface(w.into())), ..record::TunnelEdit::default() };
+        let tries = |x: &Fx| x.lines().iter().filter(|l| l.contains(REPLACE)).count();
+        x.isp2(true);
+        x.rec.rule(REPLACE, Run::Fail);
+        x.edit(wan("ISP2")).await;
+        assert_eq!(tries(&x), 1, "{:?}", x.lines());
+        assert!(x.t().endpoint_route().is_none());
+        for (case, (ev, n)) in [
+            (Event::World, 0),
+            (Event::World, 0),
+            (Event::Wan(WanChange::Up("ISP2".into())), 1),
+            (Event::World, 0),
+            (Event::KmodLoaded, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+            let (was, all) = (tries(&x), x.lines().len());
+            x.ev(ev);
+            x.sync().await;
+            assert_eq!(tries(&x) - was, n, "{case}: {:?}", x.lines());
+            assert!(n > 0 || x.lines().len() == all, "{case}: {:?}", x.lines());
+        }
+        let was = tries(&x);
+        x.edit(record::TunnelEdit { name: Some("renamed".into()), ..record::TunnelEdit::default() }).await;
+        assert_eq!(tries(&x) - was, 1);
+        x.rec.unrule(REPLACE);
+        x.ev(Event::Wan(WanChange::Addr("ISP2".into())));
+        x.sync().await;
+        assert_eq!(x.t().endpoint_route().unwrap().wan.as_deref(), Some("ISP2"));
+        assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+    }
+
+    // То же, но маршрут не встал на прежнем месте (WAN или родитель тот же): запись о нём осталась и с
+    // WAN сходится, а попытка на повод всё равно одна, и причина — маршрута; встал — `dns`. Мутация:
+    // повод — только расхождение с записью / попытка и после своей в этом же событии → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b18_failed_route_in_place_is_retried() {
+        const REPLACE: &str = "route replace";
+        let tries = |x: &Fx| x.lines().iter().filter(|l| l.contains(REPLACE) && !l.contains("unreachable")).count();
+        for child in [false, true] {
+            let (x, own) = if child {
+                let mut x = child_with(&PARENT.parse().unwrap(), "running", "running", Some("amneziawg")).await;
+                x.swap_dns().set(Err("нет ответа"));
+                x.adopted().await;
+                x.edit(x.new_server()).await;
+                (x, Event::ParentUp)
+            } else {
+                let (x, _) = waiting().await;
+                x.isp2(true);
+                x.edit(record::TunnelEdit { wan: Some(WanRef::Iface("ISP2".into())), ..record::TunnelEdit::default() }).await;
+                (x, Event::Wan(WanChange::Up("ISP2".into())))
+            };
+            assert!(x.t().endpoint_route().is_some() && matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+            x.rec.rule(REPLACE, Run::Fail);
+            let other = || Event::Wan(WanChange::Up("PPPoE0".into()));
+            for (case, (ev, n)) in [(own, 1), (Event::World, 0), (Event::Enable, 1), (other(), 1), (Event::KmodLoaded, 1)].into_iter().enumerate() {
+                tokio::time::sleep(OWN_WINDOW * 2).await;
+                let was = tries(&x);
+                x.ev(ev);
+                x.sync().await;
+                assert_eq!(tries(&x) - was, n, "{child} {case}: {:?}", x.lines());
+                assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{child} {case}: {:?}", x.reason());
+                assert!(x.t().endpoint_route().is_some());
+            }
+            x.rec.unrule(REPLACE);
+            let was = tries(&x);
+            x.ev(other());
+            x.sync().await;
+            assert_eq!(tries(&x) - was, 1, "{child}: {:?}", x.lines());
+            assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{child}: {:?}", x.reason());
+            x.ev(Event::Enable);
+            x.sync().await;
+            assert_eq!(tries(&x) - was, 1, "{child}: {:?}", x.lines());
+        }
+    }
+
+    // Р14, Р25: наш `down` прошёл, снос упал, а его хук ещё в пути — карта хуков показывает «поднят».
+    // Просьба включить, сорвавшаяся на списке, помнится: туннель поднимает следующий повод. Мутация: карте
+    // верят и при неподтверждённом `down` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_cut_enable_after_our_down_is_finished() {
+        let (x, dns) = waiting().await;
+        dns.set(Ok("192.0.2.77"));
+        x.rec.rule(LINK_DEL, Run::Fail);
+        x.ev(Event::Suspend(tokio::sync::oneshot::channel().0));
+        x.sync().await;
+        assert_eq!(x.ups(), [false], "{:?}", x.posts());
+        x.f.rule("", Reply::FailList);
+        x.w.ndms.ifaces().mark_dirty();
+        x.ev(Event::KmodLoaded);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        x.rec.unrule(LINK_DEL);
+        x.list_back();
+        x.hooks(x.conf_hook("disabled"), true).await;
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert!(x.t().enabled());
+        assert_eq!((x.ups().last(), x.reason(), x.t().restart_pending()), (Some(&true), None, false), "{:?}", x.posts());
+    }
+
+    // Р25: две правки подряд, старт второй упал, а хуки всех трёх наших команд пришли после — ни один не
+    // «выключение не нами»: намерение и причина на месте, повод поднимает. Мутация: `running` закрывает нашу
+    // команду и в своём окне → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r25_late_own_hooks_are_not_external() {
+        for at in ["setconf", "link add", "wan"] {
+            let (x, dns) = waiting().await;
+            dns.set(Ok("192.0.2.77"));
+            x.ev(Event::World);
+            x.sync().await;
+            if at == "wan" {
+                x.no_wan();
+            } else {
+                x.rec.rule(at, Run::Fail);
+            }
+            let mut e = x.new_mtu();
+            e.interface.as_mut().unwrap().mtu = 1300;
+            x.edit(e).await;
+            assert_eq!(x.ups(), [false, true, false], "{at}: {:?}", x.posts());
+            let reason = x.reason();
+            assert!(reason.is_some(), "{at}");
+            for level in ["disabled", "running", "disabled"] {
+                x.hooks(x.conf_hook(level), true).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            tokio::time::sleep(CONF_SETTLE * 2).await;
+            x.sync().await;
+            assert_eq!((x.t().enabled(), x.reason()), (true, reason), "{at}");
+            x.rec.unrule(at);
+            x.isp2(true);
+            x.ev(Event::Wan(WanChange::Up("ISP2".into())));
+            x.sync().await;
+            assert_eq!((x.ups().last(), x.reason()), (Some(&true), None), "{at}: {:?}", x.posts());
+        }
+    }
+
+    // WAN сменили у ждущего, когда NDMS молчал: ожил — маршрут переезжает, хотя DNS всё ещё нет; дальше
+    // команд нет. Мутация: маршрут с записью не сверяется / переставляется каждый раз → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_wan_change_of_waiting_survives_silent_ndms() {
+        let (x, _) = waiting().await;
+        x.isp2(true);
+        x.f.rule("", Reply::FailList);
+        x.edit(record::TunnelEdit { wan: Some(WanRef::Iface("ISP2".into())), ..record::TunnelEdit::default() }).await;
+        assert!(x.t().stale() && matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        assert_eq!(x.t().endpoint_route().unwrap().wan.as_deref(), Some("PPPoE0"));
+        x.f.clear_rules();
+        // Правила имён WAN снялись вместе с отказом.
+        x.isp2(true);
+        x.f.rule("\"name\":\"PPPoE0\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"ppp0"}}}"#));
+        x.w.ndms.ifaces().mark_dirty();
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.t().endpoint_route().unwrap().wan.as_deref(), Some("ISP2"), "{:?}", x.lines());
+        assert_eq!(x.mem().active_wan.as_deref(), Some("ISP2"));
+        assert!(matches!(x.reason(), Some(Reason::Dns(_))) && !x.t().stale(), "{:?}", x.reason());
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        let n = x.lines().len();
+        x.ev(Event::World);
+        x.sync().await;
+        assert!(x.lines()[n..].is_empty(), "{:?}", &x.lines()[n..]);
+    }
+
+    // То же — смена родителя на другого: у обоих WAN в маршруте нет. Мутация: сверка только по WAN →
+    // красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_parent_change_of_waiting_survives_silent_ndms() {
+        let (first, second): (TunnelId, TunnelId) = (PARENT.parse().unwrap(), "t-cccccc".parse().unwrap());
+        let mut x = child_with(&first, "running", "running", Some("amneziawg")).await;
+        x.iface("OpkgTun5", "par2 [awgm:t-cccccc]", "running");
+        x.dev("opkgtun5", "amneziawg");
+        let p = second.clone();
+        x.owned(move |d, _| {
+            record::create(d, p.clone(), sample("par2"), None, 1)?;
+            record::set_enabled(d, &p, true)?;
+            record::set_link(d, &p, Some(Link::from_system(Backend::Kernel, "OpkgTun5".into(), "opkgtun5".into())))
+        })
+        .await;
+        x.swap_dns().set(Err("нет ответа"));
+        x.adopted().await;
+        x.edit(x.new_server()).await;
+        x.f.rule("", Reply::FailList);
+        x.edit(record::TunnelEdit { wan: Some(WanRef::Tunnel(second)), ..record::TunnelEdit::default() }).await;
+        assert_eq!(x.t().endpoint_route().unwrap().dev, "opkgtun4");
+        x.f.clear_rules();
+        x.w.ndms.ifaces().mark_dirty();
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(x.t().endpoint_route().unwrap().dev, "opkgtun5", "{:?}", x.lines());
+        assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+    }
+
+    // Р28, Р25: NDMS отверг остановку ради правки — по хукам она не повторяется; туннель работает, и
+    // выключение из веб-морды — не наше. «Старт» — повод. Мутация: повтор по признаку без отказа /
+    // отвергнутая остановка — «наша» → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r28_rejected_stop_of_waiting_edit() {
+        for web in [false, true] {
+            let (x, dns) = waiting().await;
+            dns.set(Ok("192.0.2.77"));
+            x.f.rule("\"up\":false", Reply::Status("busy"));
+            for _ in 0..3 {
+                x.ev(Event::World);
+                x.sync().await;
+                tokio::time::sleep(OWN_WINDOW * 2).await;
+            }
+            assert_eq!(x.ups(), [false], "{:?}", x.posts());
+            assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{:?}", x.reason());
+            x.f.clear_rules();
+            x.f.clear();
+            if web {
+                // Отказ сменился на `Dns`: повод повтора — снова любой хук.
+                dns.set(Err("нет ответа"));
+                x.ev(Event::Enable);
+                x.sync().await;
+                assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+                dns.set(Ok("192.0.2.77"));
+                x.web(false).await;
+                assert!(!x.t().enabled() && x.posts().is_empty(), "{:?}", x.posts());
+            } else {
+                x.ev(Event::Enable);
+                x.sync().await;
+                x.assert_restarted("192.0.2.77:443");
+            }
+        }
+    }
+
+    // Новое имя не разрешается никогда: в журнале одна строка, а не на каждую пачку хуков. Мутация: W на
+    // каждую попытку / отказ прежней правки глушит строку новой → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_unresolvable_name_logged_once() {
+        crate::log::take_lines();
+        let (x, dns) = waiting().await;
+        for _ in 0..5 {
+            x.ev(Event::World);
+            x.sync().await;
+        }
+        assert_eq!(logged("W ", "правка не применена").len(), 1);
+        // Правка применена; позже то же имя не разрешилось снова — новая строка.
+        dns.set(Ok("192.0.2.77"));
+        x.ev(Event::World);
+        x.sync().await;
+        dns.set(Err("нет ответа"));
+        x.edit(peer_edit(&x.t(), |p| p.endpoint = "192.0.2.9:1".into())).await;
+        assert!(!x.t().restart_pending(), "{:?}", x.reason());
+        x.edit(x.new_server()).await;
+        assert_eq!(logged("W ", "правка не применена").len(), 1);
+    }
+
+    // Ядро убито между нашим `down` и сносом устройства: конфигурация прежняя, интерфейс выключен,
+    // намерение «включён» — `Boot` поднимает со всей правкой. Мутация: `Boot` — не повод поднять →
+    // красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_boot_raises_waiting_with_live_device() {
+        let (mut x, dns) = waiting().await;
+        dns.set(Ok("192.0.2.77"));
+        x.conf("disabled");
+        x.w.ndms.ifaces().mark_dirty();
+        x.rebooted().await;
+        assert_eq!(x.ups(), [true], "{:?}", x.posts());
+        assert_eq!(x.setconf_endpoint(), "192.0.2.77:443");
+        assert_eq!((x.reason(), x.t().restart_pending()), (None, false));
+    }
+
+    // Запись ждущего снесли, пока ядро не работало: как у любого — своё убрано, `link` снят, без
+    // пересоздания. «Старт» создаёт заново. Мутация: снос — отказ правки → `link`
+    // остаётся, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_removed_while_waiting() {
+        let (mut x, dns) = waiting().await;
+        dns.set(Ok("192.0.2.77"));
+        x.f.drop_iface(Be::K.ndms());
+        x.w.ndms.ifaces().mark_dirty();
+        x.rebooted().await;
+        assert_eq!(x.reason(), Some(Reason::RemovedExternally));
+        assert!(x.posts().is_empty() && x.t().link().is_none(), "{:?}", x.posts());
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert!(!x.posts().is_empty(), "создание записи");
+    }
+
     // I1: признак в записи переживает рестарт; `Boot` новой задачи применяет запись целиком.
     // Мутация: `Boot` не повод полного применения → красный.
     #[tokio::test(start_paused = true)]
@@ -5365,6 +6703,38 @@ mod tests {
         assert!(x.posts().iter().any(|v| v.to_string().contains("renamed")), "{:?}", x.posts());
         x.pass(1).await;
         assert_eq!((p.count(), x.log(), x.check().state), (2, vec![], CheckState::Waiting));
+    }
+
+    // Р14 и П2: правка kernel ждёт DNS — туннель на прежнем сервере, и его ответы новому не засчитаны: проверка
+    // на паузе, пока холодный старт не прошёл. Мутация: проба идёт и у ждущей правки → красный.
+    #[tokio::test(start_paused = true)]
+    async fn waiting_edit_is_not_probed() {
+        let mut x = fx(Be::K, "running", dev_of(Be::K), |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+        let dns = x.swap_dns();
+        dns.set(Ok("192.0.2.5"));
+        let p = x.fake_probe().await;
+        p.answer(Duration::ZERO, None);
+        x.adopted().await;
+        x.wg.set("opkgtun3", vec![live("192.0.2.5:51820", true)]);
+        dns.set(Err("нет ответа"));
+        x.pass(1).await;
+        assert_eq!(x.check().state, CheckState::Ok);
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        x.edit(x.new_server()).await;
+        assert!(x.t().restart_pending());
+        let (was, rows) = (p.count(), x.log().len());
+        x.pass(100).await;
+        assert_eq!((p.count(), x.check().state), (was, CheckState::Paused));
+        assert!(x.log()[rows..].iter().all(|e| !e.ok && !e.server_changed), "{:?}", x.log());
+        dns.set(Ok("192.0.2.77"));
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert!(!x.t().restart_pending(), "{:?}", x.reason());
+        x.hooks(Be::K.burst(11..=11, 110..=110), true).await;
+        x.pass(1).await;
+        assert!(p.count() > was);
+        assert_eq!(x.check().state, CheckState::Ok);
+        assert!(x.log().last().is_some_and(|e| e.ok && e.server_changed), "{:?}", x.log());
     }
 
     // П2: правка уже в хранилище, а её событие ещё не в очереди (`edit_body`): итог — о прежнем сервере.
