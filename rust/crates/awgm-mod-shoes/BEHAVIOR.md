@@ -431,7 +431,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   (B10); the tag stays the name in the model, in the API and in shoes. A tunnel
   is named by its core id. A target is `direct`, `block`, a tunnel or a group; a
   rule set names the tunnel its list is downloaded through, or none. Defaults: no
-  rules, groups, sets or rewrites, everything direct, upstream `udp://1.1.1.1`
+  rules, groups, sets or rewrites, everything direct, the upstreams
+  `https://1.1.1.1/dns-query` and `https://8.8.8.8/dns-query` (B67)
   and Fake DNS on with the pools `198.18.0.0/15` and `fc00::/18`
   (`DefaultFakeIPTunParams`, `singbox/router/fakeip_provision.go`), and no rule
   list cache. No file is
@@ -975,6 +976,23 @@ tunnel interfaces that already exist, and never passes through the module itself
   (503 `unavailable`), stops shoes and waits for those that have begun, which
   answer as ever; an enable that waits for `fircd --release` is not waited for
   (B55).
+
+- **B67 - The default upstreams are encrypted, and two.** Source: acceptance of
+  2026-12-25 on a KN-1810. The provider answered `A` and `AAAA` of
+  `youtube.com`, asked of `1.1.1.1` in plain DNS, with a forged NXDOMAIN, so the
+  site did not open although its rule led into a tunnel; with DNS over HTTPS or
+  TLS it did. They are named by address, so that no name is looked up first.
+  Several upstreams without options of their own are one pool (shoes
+  `src/dns/builder.rs`, `try_build_hickory_pool_from_plans`): two are asked at a
+  time and the first valid answer is taken, an error or silence of one leaves
+  the other (`src/dns/exchange.rs`, `exchange_inner`). NXDOMAIN is a valid
+  answer: a plain upstream beside an encrypted one brings the forgery back, for
+  it is the faster. Checked with shoes `0.3.8-awgm.5`: with one of two
+  unreachable or silent names resolve, with a forging `udp://` beside DNS over
+  HTTPS they do not. A stored model keeps its upstreams. Limits: a certificate
+  needs the right time, and the clock of the router is at 1970 from a reboot
+  until NTP; until then such an upstream answers nothing. Not checked on a
+  router.
 
 ## Start, stop, removal
 

@@ -38,7 +38,7 @@ describe('shoes advanced settings', () => {
 	});
 
 	it('DNS servers are typed without a scheme and what is typed stays', async () => {
-		const { last, rerender } = show();
+		const { last, rerender } = show(model({ dnsServers: ['udp://1.1.1.1'] }));
 		expect(field('Серверы DNS').value).toBe('1.1.1.1');
 		await type('Серверы DNS', '1.1.1.1, ');
 		expect(field('Серверы DNS').value).toBe('1.1.1.1, ');
@@ -53,6 +53,29 @@ describe('shoes advanced settings', () => {
 		await type('Серверы DNS', '8.8.8.8');
 		await rerender({ draft: draftOf(model({ dnsServers: ['udp://9.9.9.9'] })) });
 		expect(field('Серверы DNS').value).toBe('9.9.9.9');
+	});
+
+	it('an unencrypted server is told at the field: noticeably, and not as an error', () => {
+		const words = /^Адрес без https:\/\/ или tls:\/\/ — обычный DNS\./;
+		const notice = () => document.querySelector('.notice');
+		// По умолчанию серверы шифрованные: хватает строки под полем.
+		for (const dnsServers of [model().dnsServers, ['tls://9.9.9.9', 'h3://dns.example/dns-query']]) {
+			show(model({ dnsServers }));
+			expect(field('Серверы DNS')).toHaveAccessibleDescription(words);
+			expect(notice()).toBeNull();
+			cleanup();
+		}
+		// Движок спрашивает серверы разом и берёт первый ответ: рядом с шифрованным обычный опережает его с подменой.
+		for (const dnsServers of [['udp://1.1.1.1'], ['tcp://1.1.1.1'], ['https://1.1.1.1/dns-query', 'udp://1.1.1.1']]) {
+			show(model({ dnsServers }));
+			expect(notice()).toHaveClass('warn');
+			expect(notice()).toHaveTextContent(words);
+			expect(field('Серверы DNS')).toHaveAccessibleDescription(words);
+			expect(field('Серверы DNS')).not.toBeInvalid();
+			expect(toggle()).toHaveAccessibleName('Дополнительные настройки');
+			expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+			cleanup();
+		}
 	});
 
 	it('an empty IPv6 pool is sent as null', async () => {

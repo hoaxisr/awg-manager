@@ -304,6 +304,14 @@ export function dnsToText(servers: string[]): string {
 	return servers.map((s) => s.replace(/^udp:\/\/(.+)$/, '$1').replace(/^\[([^\]]+)\]$/, '$1')).join(', ');
 }
 
+/**
+ * Есть ли сервер, ответы которого провайдер может подменить. Хватает одного: движок спрашивает серверы разом и берёт
+ * первый ответ (BEHAVIOR.md, B67), а подмена приходит раньше настоящего.
+ */
+export function plainDns(servers: string[]): boolean {
+	return servers.some((s) => /^(udp|tcp):/.test(s));
+}
+
 /** Подсказки до отправки; остальное называет модуль (`details.field`). */
 export function problems(m: Model): { place: Place; kind: ProblemKind }[] {
 	const found: { place: Place; kind: ProblemKind }[] = [];

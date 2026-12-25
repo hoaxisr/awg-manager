@@ -5,7 +5,7 @@
 	import { m } from '$lib/i18n';
 	import type { Model, ShoesState } from './api';
 	import { cacheErrorText } from './errors';
-	import { dnsFromText, dnsToText, problems, setCache, type Draft, type Place } from './model';
+	import { dnsFromText, dnsToText, plainDns, problems, setCache, type Draft, type Place } from './model';
 	import Notice from './Notice.svelte';
 	import SectionTable from './SectionTable.svelte';
 	import { PROBLEMS } from './words';
@@ -34,6 +34,8 @@
 	/** Введённое как есть, пока оно о тех же серверах: иначе запятая под курсором исчезала бы. */
 	let typedDns = $state('');
 	const dns = $derived(dnsFromText(typedDns).join() === model.dnsServers.join() ? typedDns : dnsToText(model.dnsServers));
+	const plain = $derived(plainDns(model.dnsServers));
+	const dnsError = $derived(model.dnsServers.length === 0 ? m.m_shoes_field_dns() : errorAt('dnsServers'));
 
 	const pool = (changes: Partial<Model['fakeIp']>) => set({ fakeIp: { ...model.fakeIp, ...changes } });
 
@@ -72,7 +74,10 @@
 			<Input
 				label={m.m_shoes_dns_servers()}
 				value={dns}
-				error={model.dnsServers.length === 0 ? m.m_shoes_field_dns() : errorAt('dnsServers')}
+				error={dnsError}
+				hint={plain ? undefined : m.m_shoes_dns_plain()}
+				describedBy={plain && !dnsError ? `${id}-plain` : undefined}
+				rows={2}
 				spellcheck={false}
 				oninput={(v) => {
 					typedDns = v;
@@ -81,6 +86,9 @@
 				fullWidth
 			/>
 		</div>
+		{#if plain}
+			<div id="{id}-plain"><Notice tone="warn">{m.m_shoes_dns_plain()}</Notice></div>
+		{/if}
 		<div class="check">
 			<Checkbox label={m.m_shoes_suppress_https()} checked={model.suppressHttps} onchange={(on) => set({ suppressHttps: on })} />
 		</div>

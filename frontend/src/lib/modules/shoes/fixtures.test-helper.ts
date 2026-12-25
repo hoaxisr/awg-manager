@@ -41,7 +41,7 @@ export function model(changes: Partial<Model> = {}): Model {
 		groups: [],
 		ruleSets: [],
 		rewrites: [],
-		dnsServers: ['udp://1.1.1.1'],
+		dnsServers: ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
 		fakeIp: { enabled: true, ipv4Range: '198.18.0.0/15', ipv6Range: 'fc00::/18' },
 		suppressHttps: false,
 		fallback: 'direct',
