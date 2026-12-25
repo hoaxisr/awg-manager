@@ -227,8 +227,9 @@ func (o *OperatorOS4Impl) Suspend(ctx context.Context, tunnelID string) error {
 // connection — see Suspend and OperatorOS5Impl.Resume.
 func (o *OperatorOS4Impl) Resume(ctx context.Context, tunnelID string) error {
 	if _, pending := o.pendingConf.Load(tunnelID); pending {
-		if err := o.ApplyConfig(ctx, tunnelID, tunnel.NewNames(tunnelID).ConfPath); err != nil {
-			o.appLog.Warn("resume", tunnelID, "отложенная правка не применена: "+err.Error())
+		confPath := tunnel.NewNames(tunnelID).ConfPath
+		if err := o.ApplyConfig(ctx, tunnelID, confPath); err != nil {
+			deliverWithKnownAddr(ctx, o.wg, o.appLog, tunnelID, tunnelID, confPath, err)
 		}
 	}
 	return nil

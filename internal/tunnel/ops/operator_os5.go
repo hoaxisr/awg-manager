@@ -961,7 +961,7 @@ func (o *OperatorOS5Impl) Resume(ctx context.Context, tunnelID string) error {
 	o.appLog.Info("resume", tunnelID, "Интерфейс возобновлён")
 	if _, pending := o.pendingConf.Load(tunnelID); pending {
 		if err := o.ApplyConfig(ctx, tunnelID, names.ConfPath); err != nil {
-			o.appLog.Warn("resume", tunnelID, "отложенная правка не применена: "+err.Error())
+			deliverWithKnownAddr(ctx, o.wg, o.appLog, tunnelID, names.IfaceName, names.ConfPath, err)
 		}
 	}
 	return nil
