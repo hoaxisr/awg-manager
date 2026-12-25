@@ -8259,13 +8259,30 @@ async fn verdict_is(h: &H, events: &mut mpsc::UnboundedReceiver<Recorded>, verdi
     assert_eq!(swap_items(h)[0]["verdict"], verdict);
 }
 
-/// Ждёт конца начатой автоподмены вместе с записью её исхода; отдаёт `getWarp`.
+/// Ждёт конца начатой автоподмены вместе с записью её исхода; отдаёт строку туннеля из `autoswap`.
 async fn auto_end(h: &H, events: &mut mpsc::UnboundedReceiver<Recorded>) -> Value {
     wait_event_reason(events, "get_warp_started").await;
     phase_is(h, events, SWAP_ID, "idle").await;
-    let gw = get_warp_state(h).await;
-    assert_eq!((&gw["auto"], &gw["running"]), (&json!(true), &json!(false)), "{gw}");
-    gw
+    auto_row(h, SWAP_ID).await
+}
+
+async fn auto_row(h: &H, id: &str) -> Value {
+    let rows = autoswap_rows(h).await;
+    rows.into_iter().find(|r| r["tunnelId"] == id).unwrap_or_else(|| panic!("нет строки {id}"))
+}
+
+/// Последняя операция поставила сервер: отказа за ней не записано.
+fn assert_swapped(row: &Value) {
+    assert_eq!((row.get("lastAttempt"), row["total"] != 0), (None, true), "{row}");
+}
+
+/// Сколько операций поиска началось с прошлого вызова.
+fn searches(events: &mut mpsc::UnboundedReceiver<Recorded>) -> usize {
+    let mut n = 0;
+    while let Ok(ev) = events.try_recv() {
+        n += usize::from(ev.body["reason"] == "get_warp_started");
+    }
+    n
 }
 
 /// Ждёт, пока исполнитель разберёт всё, что прислали до вызова. Сигналы он берёт по одному и на
@@ -8312,11 +8329,10 @@ async fn failed_event_swaps_server() {
     core_set(&h, SWAP_ID, |t| set_check(t, "down", Some("no_link")));
     check_event(&h, SWAP_ID, CheckEvent::Recovered);
     settled(&h, &mut reads, 1).await;
-    assert_eq!(get_warp_state(&h).await["runId"], 0, "лежит, но серии провалов не было");
+    assert_eq!(searches(&mut events), 0, "лежит, но серии провалов не было");
 
     check_event(&h, SWAP_ID, CheckEvent::Failed);
-    let gw = auto_end(&h, &mut events).await;
-    assert_eq!((&gw["stage"], &gw["targetId"]), (&json!("done"), &json!(SWAP_ID)), "{gw}");
+    assert_swapped(&auto_end(&h, &mut events).await);
     let runs = scout_runs(&log);
     assert_eq!(runs.len(), 1);
     assert_eq!((&runs[0]["max_candidates"], &runs[0]["exclude_endpoints"]), (&json!(400), &json!([OLD])));
@@ -8341,14 +8357,14 @@ async fn wan_pause_does_not_swap() {
     let h = auto_module("fv-auto-paused", |_| true).await;
     install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
     let m = h.started().await;
-    let mut reads = h.hits("GET", "/tunnels");
+    let (mut reads, mut events) = (h.hits("GET", "/tunnels"), h.hits("POST", "/events"));
     let states = ["paused", "waiting", "failing", "ok", "off"];
     for state in states {
         core_set(&h, SWAP_ID, |t| set_check(t, state, None));
         check_event(&h, SWAP_ID, CheckEvent::Failed);
         settled(&h, &mut reads, 1).await;
     }
-    assert_eq!(get_warp_state(&h).await["runId"], 0);
+    assert_eq!(searches(&mut events), 0);
     assert_eq!(put_bodies(&h), Vec::<Value>::new());
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -8420,9 +8436,8 @@ async fn empty_search_keeps_server() {
         let mut reads = h.hits("GET", "/tunnels");
         check_event(&h, SWAP_ID, CheckEvent::Failed);
         if [1, 2, 8].contains(&n) {
-            let gw = auto_end(&h, &mut events).await;
-            assert_eq!(gw["errorCode"], "freevpn.no_working_attempt", "{gw}");
-            assert!(gw.get("fallbackHit").is_none());
+            let row = auto_end(&h, &mut events).await;
+            assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.no_working_attempt", "{row}");
         } else {
             settled(&h, &mut reads, 1).await;
         }
@@ -8476,7 +8491,6 @@ async fn cancelled_by(name: &str, act: impl FnOnce(&H)) {
     wait_event_reason(&mut events, "get_warp_stage").await;
     act(&h);
     wait_event_reason(&mut events, "get_warp_finished").await;
-    assert_eq!(get_warp_state(&h).await["stage"], "cancelled", "{name}");
     if let Ok(pid) = std::fs::read_to_string(&pid) {
         assert!(!Path::new("/proc").join(pid.trim()).exists(), "{name}: процесс поиска жив");
     }
@@ -8530,8 +8544,8 @@ async fn recovered_by_core_cancels_before_put() {
     wait_event_reason(&mut events, "get_warp_stage").await;
     core_set(&h, SWAP_ID, |t| set_check(t, "ok", None));
     open_gate(&gate).await;
-    wait_event_reason(&mut events, "get_warp_finished").await;
-    assert_eq!(get_warp_state(&h).await["stage"], "cancelled");
+    phase_is(&h, &mut events, SWAP_ID, "idle").await;
+    assert_eq!(auto_row(&h, SWAP_ID).await["lastAttempt"]["result"], "cancelled");
     assert_eq!(put_bodies(&h), Vec::<Value>::new());
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -8545,8 +8559,8 @@ async fn silent_servers_are_one_swap() {
     let m = h.started().await;
     let mut events = h.hits("POST", "/events");
     goes_down(&h, SWAP_ID);
-    let gw = auto_end(&h, &mut events).await;
-    assert_eq!(gw["errorCode"], "freevpn.not_connected", "{gw}");
+    let row = auto_end(&h, &mut events).await;
+    assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.not_connected", "{row}");
     assert_eq!(written_endpoints(&h), pairs("PUT", &THREE));
     let items = swap_items(&h);
     assert_eq!(items.len(), 1);
@@ -8585,12 +8599,8 @@ async fn user_start_preempts_auto() {
         wait_event_reason(&mut events, "get_warp_stage").await;
         let (s, v) = h.post(&format!("/api/m/freevpn/{path}"), &body).await;
         assert_eq!(s, 200, "{path}: {v}");
-        let gw = get_warp_state(&h).await;
-        if path == "get-warp/start" {
-            assert_eq!((gw.get("auto"), &gw["running"]), (None, &json!(true)), "{gw}");
-        } else {
-            assert_eq!((&gw["auto"], &gw["stage"]), (&json!(true), &json!("cancelled")), "{path}: {gw}");
-        }
+        assert_eq!(get_warp_state(&h).await["running"], path == "get-warp/start", "{path}");
+        wait_event_reason(&mut events, "get_warp_finished").await;
         for stop in ["get-warp/stop", "scan/stop", "find-junk/stop"] {
             assert_eq!(h.post(&format!("/api/m/freevpn/{stop}"), &json!({})).await.0, 200);
         }
@@ -8606,6 +8616,35 @@ async fn user_start_preempts_auto() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+// B49, B67: `getWarp` и его поток — только об операции пользователя: предложенный ему запасной сервер
+// автоподмена не затирает, а «Отменить» её не останавливает. Мутация: отдавать последнюю операцию, чья бы
+// она ни была / слать поток автоподмены / отменять любую → красный.
+#[tokio::test]
+async fn auto_keeps_user_result() {
+    let h = auto_module("fv-auto-result", |_| true).await;
+    let offer = scout_reject(THREE[1], "colo_excluded", 20, "DME");
+    let log = install_scout_lines(&h, &[offer, scout_done(1)]);
+    let m = h.started().await;
+    let shown = run_get_warp(&h, json!({"targetId": SWAP_ID})).await;
+    assert_eq!(shown["fallbackHit"]["endpoint"], THREE[1], "{shown}");
+
+    let ran = scout_runs(&log).len();
+    let (log, gate) = install_gated_scout(&h, &scout_hit(THREE[0], 20, "FRA", "DE"));
+    let mut events = h.hits("POST", "/events");
+    h.fake.emit(CoreEvent::Viewers { present: true });
+    goes_down(&h, SWAP_ID);
+    wait_event_reason(&mut events, "get_warp_stage").await;
+    assert_eq!(get_warp_state(&h).await, shown);
+    assert_eq!(h.post("/api/m/freevpn/get-warp/stop", &json!({})).await.0, 200);
+    open_gate(&gate).await;
+    phase_is(&h, &mut events, SWAP_ID, "idle").await;
+    assert_swapped(&auto_row(&h, SWAP_ID).await);
+    assert_eq!((get_warp_state(&h).await, scout_runs(&log).len()), (shown, ran + 1));
+    assert_eq!(m.stop().await, exit::OK);
+    let streamed = h.fake.requests().iter().filter(|r| r.body["stream"] == STREAM_GET_WARP).count();
+    assert_eq!(streamed, 0);
+}
+
 // B67: поиск занят пользователем — автоподмена ждёт следующей серии. Мутация: отменять ручной → красный.
 #[tokio::test]
 async fn user_run_blocks_auto() {
@@ -8618,7 +8657,7 @@ async fn user_run_blocks_auto() {
     // Второй запуск пользователя уступить место может только автоподмене, а не первому.
     assert_eq!(h.post("/api/m/freevpn/scan/start", &json!({})).await.0, 409);
     let gw = get_warp_state(&h).await;
-    assert_eq!((&gw["runId"], &gw["running"], gw.get("auto")), (&json!(run), &json!(true), None), "{gw}");
+    assert_eq!((&gw["runId"], &gw["running"]), (&json!(run), &json!(true)), "{gw}");
     let mut events = h.hits("POST", "/events");
     assert_eq!(h.post("/api/m/freevpn/get-warp/stop", &json!({})).await.0, 200);
     wait_event_reason(&mut events, "get_warp_finished").await;
@@ -8716,16 +8755,16 @@ async fn auto_never_registers() {
         let m = h.started().await;
         let mut events = h.hits("POST", "/events");
         goes_down(&h, SWAP_ID);
-        let gw = auto_end(&h, &mut events).await;
+        let row = auto_end(&h, &mut events).await;
         if shared {
-            assert_eq!(gw["errorCode"], "freevpn.key_in_use", "{gw}");
+            assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.key_in_use", "{row}");
             assert!(!log.exists());
             assert_eq!(logged("автоподмена сервера завершилась ошибкой"), 1);
             check_event(&h, SWAP_ID, CheckEvent::Failed);
             auto_end(&h, &mut events).await;
             assert_eq!(logged("автоподмена сервера завершилась ошибкой"), 0);
         } else {
-            assert_eq!(gw["stage"], "done", "{gw}");
+            assert_swapped(&row);
             let key = sample_acct("gw-prim", "tok-gw-prim", [81u8; 32]).private_key.clone();
             assert_eq!(scout_runs(&log)[0]["private_key"], key.as_str());
         }
@@ -8751,12 +8790,18 @@ async fn auto_keeps_own_masking() {
     let config = disk_json(&h)["config"].clone();
     let mut events = h.hits("POST", "/events");
     goes_down(&h, SWAP_ID);
-    let gw = auto_end(&h, &mut events).await;
-    assert_eq!(gw["stage"], "done", "{gw}");
+    assert_swapped(&auto_end(&h, &mut events).await);
     assert_eq!(scout_runs(&log)[0]["awg"]["jc"], 3);
     assert_eq!(put_bodies(&h)[0]["interface"], Value::Null);
     assert_eq!(disk_json(&h)["config"], config);
     assert_eq!(m.stop().await, exit::OK);
+}
+
+/// Туннель получает ту маскировку, с которой серверы ответили помощнику.
+fn assert_mask_of_run(put: &Value, run: &Value) {
+    let awg = &put["interface"]["awg"];
+    assert_eq!(awg["jc"], run["awg"]["jc"], "{put}");
+    assert_eq!(awg["i1"], format!("<b 0x{}>", run["awg"]["i"][0].as_str().unwrap()));
 }
 
 // B68: свою маскировку серверы не пропускают — подобранную получает туннель, а общие настройки прежние.
@@ -8769,12 +8814,8 @@ async fn auto_adaptive_masking_goes_to_tunnel_only() {
     let config = disk_json(&h)["config"].clone();
     let mut events = h.hits("POST", "/events");
     goes_down(&h, SWAP_ID);
-    let gw = auto_end(&h, &mut events).await;
-    assert_eq!((&gw["stage"], &gw["maskAttempt"]), (&json!("done"), &json!(1)), "{gw}");
-    let awg = &put_bodies(&h)[0]["interface"]["awg"];
-    assert_eq!(awg["jc"], scout_runs(&log)[1]["awg"]["jc"]);
-    assert_eq!(awg["i1"], gw["selectedAwg"]["i1"]);
-    assert_ne!(awg["i1"], "");
+    assert_swapped(&auto_end(&h, &mut events).await);
+    assert_mask_of_run(&put_bodies(&h)[0], &scout_runs(&log)[1]);
     assert_eq!(disk_json(&h)["config"], config);
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -8792,8 +8833,8 @@ async fn auto_has_no_fallback() {
     let config = disk_json(&h)["config"].clone();
     let mut events = h.hits("POST", "/events");
     goes_down(&h, SWAP_ID);
-    let gw = auto_end(&h, &mut events).await;
-    assert_eq!((&gw["errorCode"], gw.get("fallbackHit")), (&json!("freevpn.no_working_attempt"), None), "{gw}");
+    let row = auto_end(&h, &mut events).await;
+    assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.no_working_attempt", "{row}");
     assert_eq!(disk_json(&h)["config"], config);
     assert_eq!(put_bodies(&h), Vec::<Value>::new());
     assert_eq!(m.stop().await, exit::OK);
@@ -8817,7 +8858,7 @@ async fn two_down_tunnels_in_turn() {
         let mut reads = h.hits("GET", "/tunnels");
         goes_down(&h, "t-swpbbb");
         settled(&h, &mut reads, 1).await;
-        assert_eq!(get_warp_state(&h).await["runId"], 1, "поиск один");
+        assert_eq!(searches(&mut events), 0, "поиск один");
         if revived {
             core_set(&h, "t-swpbbb", |t| set_check(t, "ok", None));
         }
@@ -8871,12 +8912,12 @@ async fn reconnect_does_not_double() {
     let mut events = h.hits("POST", "/events");
     goes_down(&h, SWAP_ID);
     auto_end(&h, &mut events).await;
-    let (ran, run) = (scout_runs(&log).len(), get_warp_state(&h).await["runId"].clone());
+    let ran = scout_runs(&log).len();
     let mut reads = h.hits("GET", "/tunnels");
     h.fake.emit(CoreEvent::Connected { core_version: VERSION.to_owned(), instance_id: "again".to_owned() });
     // Сведение читает туннели один раз, исполнитель — тоже.
     settled(&h, &mut reads, 2).await;
-    assert_eq!((scout_runs(&log).len(), get_warp_state(&h).await["runId"].clone()), (ran, run));
+    assert_eq!((scout_runs(&log).len(), searches(&mut events)), (ran, 0));
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -9041,12 +9082,11 @@ async fn enable_on_down_tunnel_starts_search() {
     let mut reads = h.hits("GET", "/tunnels");
     goes_down(&h, SWAP_ID);
     settled(&h, &mut reads, 1).await;
-    assert_eq!((scout_runs_or_none(&log), get_warp_state(&h).await["runId"].clone()), (0, json!(0)));
+    assert_eq!(scout_runs_or_none(&log), 0);
     let mut events = h.hits("POST", "/events");
     let (s, v) = switch(&h, SWAP_ID, true).await;
     assert_eq!(s, 200, "{v}");
-    let gw = auto_end(&h, &mut events).await;
-    assert_eq!(gw["stage"], "done", "{gw}");
+    assert_swapped(&auto_end(&h, &mut events).await);
     assert_eq!(put_bodies(&h).len(), 1);
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -9064,7 +9104,6 @@ async fn switch_off_cancels_swap() {
     let (s, v) = switch(&h, SWAP_ID, false).await;
     assert_eq!((s, &v["enabled"]), (200, &json!(false)), "{v}");
     wait_event_reason(&mut events, "get_warp_finished").await;
-    assert_eq!(get_warp_state(&h).await["stage"], "cancelled");
     assert_eq!(put_bodies(&h), Vec::<Value>::new());
     assert_eq!(m.stop().await, exit::OK);
 }

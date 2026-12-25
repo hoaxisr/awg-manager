@@ -148,8 +148,8 @@ pub struct GetWarpStatus {
     pub run_id: u64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub target_id: String,
-    /// Операцию начала автоподмена.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// Операцию начала автоподмена: `/state` и поток её не показывают.
+    #[serde(skip)]
     pub auto: bool,
     pub running: bool,
     pub stage: GetWarpStage,
@@ -190,6 +190,8 @@ pub struct GetWarpStatus {
 pub struct GetWarpCoordinator {
     next_run_id: u64,
     status: GetWarpStatus,
+    /// Последняя операция пользователя, если после неё была автоподмена.
+    manual: GetWarpStatus,
 }
 
 impl GetWarpCoordinator {
@@ -199,6 +201,11 @@ impl GetWarpCoordinator {
 
     pub fn status(&self) -> &GetWarpStatus {
         &self.status
+    }
+
+    /// Операция пользователя: автоподмена её итога не затирает.
+    pub fn manual(&self) -> &GetWarpStatus {
+        if self.status.auto { &self.manual } else { &self.status }
     }
 
     pub fn is_running(&self) -> bool {
@@ -224,7 +231,7 @@ impl GetWarpCoordinator {
         }
         self.next_run_id += 1;
         let run_id = self.next_run_id;
-        self.status = GetWarpStatus {
+        let status = GetWarpStatus {
             run_id,
             target_id: target_id.to_owned(),
             running: true,
@@ -234,6 +241,10 @@ impl GetWarpCoordinator {
             started_at_unix: now_unix,
             ..GetWarpStatus::default()
         };
+        let prev = std::mem::replace(&mut self.status, status);
+        if !prev.auto {
+            self.manual = prev;
+        }
         Ok(run_id)
     }
 
@@ -1461,9 +1472,8 @@ async fn write_tunnel_stage(
         }
         st_bg.publish("get_warp_finished").await;
         if st_bg.should_publish_streams() {
-            st_bg
-                .publish_get_warp_stream(&runtime_bg.get_warp_status())
-                .await;
+            let snap = runtime_bg.update_get_warp(|gw| gw.status().clone());
+            st_bg.publish_get_warp_stream(&snap).await;
         }
     });
 

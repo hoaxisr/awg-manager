@@ -732,7 +732,7 @@ impl ScannerRuntime {
     }
 
     pub fn get_warp_status(&self) -> GetWarpStatus {
-        self.lock_inner().get_warp.status().clone()
+        self.lock_inner().get_warp.manual().clone()
     }
 
     /// Проверяет, запрещены ли сейчас мутации аккаунтов из-за активного «Получить WARP»,
@@ -1062,12 +1062,13 @@ impl ScannerRuntime {
         self.stop_get_warp_for_run(None).await
     }
 
-    /// Идемпотентно отменяет операцию «Получить WARP» (при заданном `expected_run_id` — только совпадающий прогон).
+    /// Идемпотентно отменяет операцию «Получить WARP» (при заданном `expected_run_id` — только совпадающий
+    /// прогон, без него — только операцию пользователя).
     pub async fn stop_get_warp_for_run(&self, expected_run_id: Option<u64>) -> GetWarpStatus {
         let target = {
             let g = self.lock_inner();
             if let Some(ActiveKind::GetWarp(run_id)) = g.active_kind
-                && expected_run_id.is_none_or(|wanted| wanted == run_id)
+                && expected_run_id.map_or(!g.get_warp.status().auto, |wanted| wanted == run_id)
             {
                 if let Some(tx) = &g.active_cancel {
                     let _ = tx.send(true);
@@ -1080,7 +1081,7 @@ impl ScannerRuntime {
         if let Some(kind) = target {
             self.stop_active_kind(kind).await;
         }
-        self.lock_inner().get_warp.status().clone()
+        self.get_warp_status()
     }
 
     async fn publish_manual_event(&self, st: &St, kind: StartingKind, suffix: &str) {

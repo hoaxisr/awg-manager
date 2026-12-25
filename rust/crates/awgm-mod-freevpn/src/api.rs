@@ -339,7 +339,11 @@ impl St {
         }
     }
 
+    /// Автоподмену страница видит в `/state.autoswap`, поток — об операции пользователя.
     pub(crate) async fn publish_get_warp_stream(&self, status: &GetWarpStatus) {
+        if status.auto {
+            return;
+        }
         tokio::select! {
             biased;
             () = self.fetch.stopped() => {}
