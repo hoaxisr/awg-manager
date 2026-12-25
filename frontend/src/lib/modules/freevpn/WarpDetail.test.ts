@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import { m } from '$lib/i18n';
-import { row } from './rows.test-helper';
+import { NOW, auto, down, entry, row } from './rows.test-helper';
 import { contactText } from './view';
 
 const { copyToClipboard } = vi.hoisted(() => ({ copyToClipboard: vi.fn(async () => true) }));
@@ -13,8 +13,8 @@ import WarpDetail from './WarpDetail.svelte';
 const children = createRawSnippet(() => ({ render: () => '<p>дополнительно</p>' }));
 
 function show(over = {}) {
-	const on = { ontoggle: vi.fn(), onswitch: vi.fn() };
-	const props = { row: row(), locale: 'ru', toggling: false, busy: false, children, ...on, ...over };
+	const on = { ontoggle: vi.fn(), onswitch: vi.fn(), onautooff: vi.fn(), ontune: vi.fn(), onhistory: vi.fn() };
+	const props = { row: row(), checks: [entry(1)], switching: false, stopping: false, locale: 'ru', toggling: false, busy: false, children, ...on, ...over };
 	return { ...on, props, ...render(WarpDetail, { props }) };
 }
 const toggle = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Включить «WARP HEL»' });
@@ -27,15 +27,68 @@ afterEach(() => {
 });
 
 describe('WarpDetail', () => {
-	it('detail renders no checks, latency or autoswitch rows', () => {
+	it('detail shows the checks and the rows in order', () => {
 		const { container } = show();
+		const strip = screen.getByRole('slider', { name: 'Последние проверки' });
+		expect(strip.compareDocumentPosition(screen.getByText('Сервер')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect([...container.querySelectorAll('.kv-label')].map((l) => l.textContent)).toEqual([
 			'Сервер',
+			'Задержка',
 			'Последняя связь',
 			'Получено / отправлено',
+			'Если связь пропала',
+			'Смены сервера',
 			'Тариф',
 		]);
-		expect(container.textContent).not.toMatch(/Последние проверки|Задержка|Если связь пропала/);
+	});
+
+	it('what the core or the module has not told is not invented', () => {
+		const { container } = show({ row: row({ check: null, auto: null }), checks: [] });
+		expect(container.textContent).not.toMatch(/Последние проверки|Задержка|Если связь пропала|Смены сервера/);
+	});
+
+	it('no link: the reason and one way out', async () => {
+		const { rerender, onswitch, container } = show({ row: row({ status: 'noLink', check: down() }) });
+		const action = (name: string) => screen.queryByRole<HTMLButtonElement>('button', { name });
+		expect(container.textContent).toContain('Сервер не отвечает 14 минут.');
+		expect(value('Задержка')).toBe('нет ответа');
+		// Второй кнопки с тем же действием внизу нет.
+		expect(action('Сменить сервер')).toBeNull();
+		await fireEvent.click(action('Искать сейчас')!);
+		expect(onswitch).toHaveBeenCalledTimes(1);
+		await rerender({ busy: true });
+		expect(action('Искать сейчас')?.disabled).toBe(true);
+		await rerender({ row: row({ status: 'noLink', check: down(), auto: auto({ enabled: false }) }) });
+		expect(action('Искать сейчас')).toBeNull();
+		expect(action('Найти другой сервер')).not.toBeNull();
+		// Ход своей смены — над подключением: здесь о ней второй раз не говорится.
+		await rerender({ switching: true });
+		expect(container.textContent).not.toContain('Сервер не отвечает');
+	});
+
+	it('an automatic search can be turned off right there', async () => {
+		const searching = { status: 'swapping' as const, check: down(), auto: auto({ phase: 'running' }) };
+		const { onautooff, rerender } = show({ row: row(searching) });
+		expect(document.querySelector('.badge')?.textContent?.trim()).toBe('Меняем сервер');
+		const link = screen.getByRole<HTMLButtonElement>('button', { name: 'Не менять автоматически' });
+		await fireEvent.click(link);
+		expect(onautooff).toHaveBeenCalledTimes(1);
+		await rerender({ stopping: true });
+		expect(link.disabled).toBe(true);
+	});
+
+	it('opens the settings and the history of swaps', async () => {
+		const { ontune, onhistory, rerender } = show();
+		expect(value('Если связь пропала')).toBe('Сменить сервер автоматически Изменить');
+		// Смен не было — открывать нечего.
+		expect(value('Смены сервера')).toBe('ещё не было');
+		await fireEvent.click(screen.getByRole('button', { name: m.common_edit() }));
+		expect(ontune).toHaveBeenCalledTimes(1);
+		const lastAttempt = { at: NOW, result: 'empty' as const, errorCode: 'freevpn.no_working_attempt' };
+		await rerender({ row: row({ auto: auto({ enabled: false, lastAttempt }) }) });
+		expect(value('Если связь пропала')).toBe('Не менять сервер Изменить');
+		await fireEvent.click(screen.getByRole('button', { name: 'История' }));
+		expect(onhistory).toHaveBeenCalledTimes(1);
 	});
 
 	it('detail shows the plate for each status', async () => {

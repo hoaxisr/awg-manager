@@ -3,13 +3,16 @@ export {
 	getState,
 	getTargets,
 	listCoreTunnels,
+	saveCheck,
 	saveConfig,
+	setAutoswap,
 	setTunnelEnabled,
 	startGetWarp,
 	stopGetWarp,
 } from './api';
 export type {
 	ApplyResult,
+	CheckPatch,
 	CoreTunnel,
 	FreeVpnConfig,
 	FreevpnState,
@@ -36,4 +39,6 @@ export { default as WarpFailure } from './WarpFailure.svelte';
 export { default as WarpDetail } from './WarpDetail.svelte';
 export { default as WarpAdvanced } from './WarpAdvanced.svelte';
 export { default as WarpTable } from './WarpTable.svelte';
+export { default as AutoswapEditor } from './AutoswapEditor.svelte';
+export { default as SwapHistory } from './SwapHistory.svelte';
 export { default as SkipServersEditor } from './SkipServersEditor.svelte';

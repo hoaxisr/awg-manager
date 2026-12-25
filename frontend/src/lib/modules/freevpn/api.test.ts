@@ -2,11 +2,14 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+	getCheckLog,
 	getKmodAvailable,
 	getState,
 	getTargets,
 	listCoreTunnels,
+	saveCheck,
 	saveConfig,
+	setAutoswap,
 	setTunnelEnabled,
 	startGetWarp,
 	stopGetWarp,
@@ -108,6 +111,23 @@ describe('freevpn api', () => {
 		expect(sent()).toEqual({ method: 'POST', url: '/api/m/freevpn/config', body: { excludeColos: [] } });
 	});
 
+	it('setAutoswap names the tunnel and returns its row', async () => {
+		answer('{"tunnelId":"t-1","enabled":false,"phase":"idle","total":0,"swaps":[]}');
+		expect((await setAutoswap('t-1', false)).enabled).toBe(false);
+		expect(sent()).toEqual({ method: 'POST', url: '/api/m/freevpn/autoswap', body: { tunnelId: 't-1', enabled: false } });
+	});
+
+	it('checks are read and set in the core', async () => {
+		vi.stubEnv('VITE_CORE_TARGET', 'http://127.0.0.1:8090');
+		answer('{"entries":[],"next":1700}');
+		expect((await getCheckLog('t-1', 1698)).next).toBe(1700);
+		expect(sent()).toMatchObject({ method: 'GET', url: '/_core/api/pingcheck/log?id=t-1&after=1698' });
+		fetchMock.mockClear();
+		answer('{}');
+		await saveCheck('t-1', { intervalSec: 60 });
+		expect(sent()).toEqual({ method: 'PUT', url: '/_core/api/tunnels/t-1', body: { check: { intervalSec: 60 } } });
+	});
+
 	it('setTunnelEnabled posts start or stop to the core path', async () => {
 		vi.stubEnv('VITE_CORE_TARGET', 'http://127.0.0.1:8090');
 		answer(null, 204);
@@ -127,6 +147,13 @@ describe('freevpn api', () => {
 		const [t] = await listCoreTunnels();
 		expect(sent().url).toBe('/_core/api/tunnels');
 		expect(t).toMatchObject({ id: 't-7f3k2q', enabled: true, state: 'running', handshake: 1797800000, rx: 0, tx: 0, stale: false });
+		expect(t.check).toMatchObject({
+			settings: { enabled: true, intervalSec: 30, failThreshold: 3, excludeColos: ['DME'] },
+			state: 'down',
+			fails: 4,
+			failingSince: 1797799910,
+			last: { at: 1797800000, ok: false, latencyMs: 41, colo: 'DME', cause: 'skipped_place' },
+		});
 		fetchMock.mockClear();
 		// Чистый роутер: ещё не загружен, но загрузится с первым туннелем.
 		answer('{"loaded":false,"available":true,"loadedVersion":null,"diskVersion":null,"restartNeeded":false}');

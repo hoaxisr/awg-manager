@@ -1,16 +1,23 @@
 // Снимок страницы: состояние модуля, его туннели и туннели ядра. Перечитывается по событиям
-// и при возврате на вкладку; таймеров нет (MODULES.md §6).
+// и при возврате на вкладку; таймеров нет (MODULES.md §6). Проверки приходят потоком ядра.
+import { onCoreStream } from '$lib/api/coreBridge';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import {
+	getCheckLog,
 	getKmodAvailable,
 	getState,
 	getTargets,
 	listCoreTunnels,
+	type AutoswapRow,
+	type CheckEntry,
+	type CheckStreamEvent,
 	type CoreTunnel,
 	type FreevpnState,
+	type TunnelCheck,
 	type TunnelMasking,
 	type TunnelTarget,
 } from './api';
+import { mergeChecks } from './checks';
 import { moduleDown } from './errors';
 import { FREEVPN_STATE } from './resources';
 
@@ -19,6 +26,8 @@ export class FreeVpnState {
 	targets = $state.raw<TunnelTarget[]>([]);
 	masking = $state.raw<TunnelMasking[]>([]);
 	coreTunnels = $state.raw<CoreTunnel[]>([]);
+	/** Последние проверки по туннелям. */
+	checks = $state.raw<Record<string, CheckEntry[]>>({});
 	/** Список хотя бы раз прочитан: до этого пустой `targets` — не «подключений нет». */
 	tunnelsLoaded = $state(false);
 	/** Есть ли чем поднять туннель в ядре; `null` — ответа ещё не было. */
@@ -37,6 +46,10 @@ export class FreeVpnState {
 	#tunnelsRead = 0;
 	#tunnelsReading: Promise<void> | null = null;
 	#life = 0;
+	/** Проверки, пришедшие потоком за время чтения списка: они новее его. */
+	#streamed = new Map<string, TunnelCheck>();
+	/** Последний номер журнала, до которого лента туннеля прочитана без пропусков. */
+	#checksRead = new Map<string, number>();
 
 	async reload(): Promise<void> {
 		const seq = ++this.#stateSeq;
@@ -56,9 +69,13 @@ export class FreeVpnState {
 	}
 
 	/** Ответ изменяющего запроса — сразу, не дожидаясь события; остальное дочитывает `reload`. */
-	apply(patch: Partial<Pick<FreevpnState, 'config' | 'getWarp'>>): Promise<void> {
+	apply(patch: Partial<Pick<FreevpnState, 'config' | 'getWarp' | 'autoswap'>>): Promise<void> {
 		if (this.data) this.data = { ...this.data, ...patch };
 		return this.reload();
+	}
+
+	applyAutoswap(row: AutoswapRow): Promise<void> {
+		return this.apply({ autoswap: this.data?.autoswap.map((a) => (a.tunnelId === row.tunnelId ? row : a)) });
 	}
 
 	reloadTunnels(): Promise<void> {
@@ -76,6 +93,7 @@ export class FreeVpnState {
 		let version: number;
 		do {
 			version = this.#tunnelsVersion;
+			this.#streamed.clear();
 			try {
 				const [{ targets, obfuscationSources }, core, kmod] = await Promise.all([
 					getTargets(),
@@ -86,17 +104,51 @@ export class FreeVpnState {
 				if (life !== this.#life) return;
 				this.targets = targets;
 				this.masking = obfuscationSources;
-				this.coreTunnels = core;
+				this.coreTunnels = core.map((t) => ({ ...t, check: this.#streamed.get(t.id) ?? t.check }));
 				this.kmodAvailable = kmod;
 				this.tunnelsLoaded = true;
 				this.#tunnelsError = null;
 				this.#tunnelsRead = version;
+				this.#readChecks((id) => !this.#checksRead.has(id));
 			} catch (e) {
 				if (life !== this.#life) return;
 				this.#tunnelsError = e;
 			}
 		} while (version !== this.#tunnelsVersion);
 		this.#tunnelsReading = null;
+	}
+
+	/** Дочитывает ленты своих WARP — тех, для которых `which` — `true`. */
+	#readChecks(which: (id: string) => boolean = () => true): void {
+		for (const t of this.targets) {
+			if (t.owned && t.isWarp && which(t.id)) void this.#readCheckLog(t.id);
+		}
+	}
+
+	async #readCheckLog(id: string): Promise<void> {
+		const life = this.#life;
+		try {
+			const { entries, next } = await getCheckLog(id, this.#checksRead.get(id));
+			if (life !== this.#life) return;
+			this.#checksRead.set(id, next);
+			this.#addChecks(id, entries);
+		} catch {
+			// Без ленты страница цела; прочитается вместе со следующим чтением списка или при новом соединении.
+		}
+	}
+
+	#addChecks(id: string, entries: CheckEntry[]): void {
+		this.checks = { ...this.checks, [id]: mergeChecks(this.checks[id] ?? [], entries) };
+	}
+
+	#onCheck({ entry, check }: CheckStreamEvent): void {
+		// Номер — следующий по журналу: пропусков не было. Иначе их дочитает новое соединение.
+		for (const [id, read] of this.#checksRead) {
+			if (entry.n === read + 1) this.#checksRead.set(id, entry.n);
+		}
+		this.#streamed.set(entry.id, check);
+		this.coreTunnels = this.coreTunnels.map((t) => (t.id === entry.id ? { ...t, check } : t));
+		this.#addChecks(entry.id, [entry]);
 	}
 
 	#reloadAll(): void {
@@ -107,7 +159,9 @@ export class FreeVpnState {
 	/** Первая загрузка и подписки. Возвращает остановку: после неё не применяются и ответы в пути. */
 	start(): () => void {
 		const onVisible = () => {
-			if (document.visibilityState === 'visible') this.#reloadAll();
+			if (document.visibilityState !== 'visible') return;
+			this.#reloadAll();
+			this.#readChecks();
 		};
 		const offs = [
 			onResourceInvalidated(FREEVPN_STATE, () => {
@@ -116,6 +170,9 @@ export class FreeVpnState {
 			}),
 			onResourceInvalidated('tunnels', () => void this.reloadTunnels()),
 			onResourceInvalidated('modules', () => this.#reloadAll()),
+			onCoreStream('pingcheck', (data) => this.#onCheck(data as CheckStreamEvent)),
+			// Пока соединения не было, проверки шли мимо.
+			onCoreStream('connected', () => this.#readChecks()),
 		];
 		document.addEventListener('visibilitychange', onVisible);
 		this.#reloadAll();

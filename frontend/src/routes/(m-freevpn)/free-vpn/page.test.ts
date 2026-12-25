@@ -2,6 +2,7 @@
 // записанными тестами модуля.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/svelte';
+import { flushSync } from 'svelte';
 import { get } from 'svelte/store';
 
 const nav = await vi.hoisted(async () => {
@@ -11,11 +12,20 @@ const nav = await vi.hoisted(async () => {
 });
 vi.mock('$app/stores', () => ({ page: nav.page }));
 vi.mock('$app/navigation', () => ({ goto: nav.goto }));
+/** Поток ядра: подписчики по имени события. */
+const stream = vi.hoisted(() => new Map<string, Set<(data: unknown) => void>>());
+vi.mock('$lib/api/coreBridge', () => ({
+	corePath: (path: string) => path,
+	onCoreStream: (name: string, fn: (data: unknown) => void) => {
+		stream.set(name, (stream.get(name) ?? new Set()).add(fn));
+		return () => stream.get(name)?.delete(fn);
+	},
+}));
 
 import en from '../../../../messages/en.json';
 import ru from '../../../../messages/ru.json';
 import { m } from '$lib/i18n';
-import type { FreevpnState, FreevpnTargets, GetWarpStatus, TunnelTarget } from '$lib/modules/freevpn/api';
+import type { AutoswapRow, FreevpnState, FreevpnTargets, GetWarpStatus, TunnelCheck, TunnelTarget } from '$lib/modules/freevpn/api';
 import {
 	STATE_DONE,
 	STATE_FAILED,
@@ -24,6 +34,7 @@ import {
 	parseState,
 	parseTargets,
 } from '$lib/modules/freevpn/fixtures.test-helper';
+import { NOW, auto, check, down, entry } from '$lib/modules/freevpn/rows.test-helper';
 import { notifications } from '$lib/stores/notifications';
 import { LISTENER_COALESCE_MS, invalidateResource, type ResourceKey } from '$lib/stores/storeRegistry';
 import Page from './+page.svelte';
@@ -49,7 +60,7 @@ const run = (over: Partial<GetWarpStatus>): GetWarpStatus => ({
 const idle = run({ running: false, stage: 'idle', runId: 0 });
 
 /** Что отвечает роутер; тест меняет и шлёт событие. */
-let server: { state: FreevpnState; targets: TunnelTarget[]; kmod: boolean; masking: FreevpnTargets['obfuscationSources'] };
+let server: { state: FreevpnState; targets: TunnelTarget[]; kmod: boolean; masking: FreevpnTargets['obfuscationSources']; check: TunnelCheck };
 /** Изменяющие запросы: путь и тело. */
 let sent: [string, unknown][];
 const answers = new Map<string, () => Response>();
@@ -61,13 +72,14 @@ async function fetchMock(url: string, init: RequestInit = {}): Promise<Response>
 	if (init.method !== 'GET') sent.push([path, init.body ? JSON.parse(String(init.body)) : undefined]);
 	const custom = answers.get(path);
 	if (custom) return custom();
+	if (path.startsWith('/api/pingcheck/log?')) return json({ entries: [entry(1), entry(2)], next: 2 });
 	switch (path) {
 		case '/state':
 			return json(server.state);
 		case '/targets':
 			return json({ targets: server.targets, obfuscationSources: server.masking });
 		case '/api/tunnels':
-			return json(server.targets.map((t) => ({ id: t.id, enabled: true, state: 'running', rx: 0, tx: 0, stale: false })));
+			return json(server.targets.map((t) => ({ id: t.id, enabled: true, state: 'running', rx: 0, tx: 0, stale: false, check: server.check })));
 		case '/api/kmod':
 			return json({ loaded: false, available: server.kmod });
 		case '/get-warp/start': {
@@ -77,6 +89,12 @@ async function fetchMock(url: string, init: RequestInit = {}): Promise<Response>
 		}
 		case '/get-warp/stop':
 			return json({ stopped: true });
+		case '/autoswap': {
+			const { tunnelId, enabled } = JSON.parse(String(init.body));
+			const swap: AutoswapRow = { ...server.state.autoswap.find((a) => a.tunnelId === tunnelId)!, enabled, phase: 'idle' };
+			server.state = { ...server.state, autoswap: [swap] };
+			return json(swap);
+		}
 		case '/config':
 			server.state = { ...server.state, config: { ...server.state.config, ...JSON.parse(String(init.body)) } };
 			return json(server.state.config);
@@ -115,11 +133,13 @@ const SWITCH = 'Сменить сервер';
 beforeEach(() => {
 	vi.useFakeTimers();
 	vi.stubGlobal('fetch', vi.fn(fetchMock));
+	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 	server = {
 		state: { ...done, account: null, tunnelAccounts: [], owned: [], getWarp: idle },
 		targets: [],
 		masking: [],
 		kmod: true,
+		check: check(),
 	};
 	sent = [];
 	answers.clear();
@@ -278,7 +298,7 @@ describe('/free-vpn', () => {
 		const silent = { ...failed.getWarp, failedStage: 'create' as const, errorCode: 'freevpn.not_connected', fallbackHit: undefined, result };
 		server.state = { ...failed, getWarp: silent };
 		let state = 'starting';
-		answers.set('/api/tunnels', () => json([{ id: warp.id, enabled: true, state, rx: 0, tx: 0, stale: false }]));
+		answers.set('/api/tunnels', () => json([{ id: warp.id, enabled: true, state, rx: 0, tx: 0, stale: false, check: check({ state: state === 'running' ? 'ok' : 'waiting' }) }]));
 		await open();
 		expect(text()).toContain(m.m_freevpn_err_not_connected());
 		expect(text()).toContain(warp.name);
@@ -606,11 +626,104 @@ describe('/free-vpn', () => {
 		expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Cloudflare WARP']);
 	});
 
+	it('auto run shows progress, not a failure block', async () => {
+		server.targets = [warp];
+		server.check = down();
+		const lastAttempt = { at: NOW, cause: 'no_link' as const, result: 'failed' as const, errorCode: 'freevpn.scanner_unavailable' };
+		server.state = { ...server.state, autoswap: [auto({ phase: 'running', nextIn: 1, lastAttempt })] };
+		await open();
+		expect(text()).toContain('Сервер не ответил 28 раз подряд. Ищем другой.');
+		expect(document.querySelector('[aria-current="step"]')).toBeNull();
+		expect(button('Отменить')).toBeNull();
+		// Попытка кончилась ничем: блока «Не получилось» с повтором нет, о ней — в плашке подключения.
+		server.state = { ...server.state, autoswap: [auto({ nextIn: 1, lastAttempt })] };
+		await event('freevpn.state');
+		expect(text()).toContain('Последний поиск не удался.');
+		expect(text()).not.toMatch(/Сменить сервер не удалось|Другой сервер не нашёлся/);
+		expect(button(m.common_retry())).toBeNull();
+		await press('Искать сейчас');
+		expect(sent).toEqual([['/get-warp/start', { targetId: warp.id }]]);
+	});
+
+	it('switch reflects the response and rolls back on error', async () => {
+		server.targets = [warp];
+		server.check = down();
+		server.state = { ...server.state, autoswap: [auto({ phase: 'running' })] };
+		await open();
+		const row = () => screen.getByText('Если связь пропала').nextElementSibling?.textContent;
+		// Состояние не перечитывается: на странице — ответ на само нажатие, а не то, что его поправило.
+		const silent = () => json({ code: 'unavailable', message: '' }, 503);
+		answers.set('/state', silent).set('/autoswap', () => json({ code: 'freevpn.storage_error', message: 'x' }, 500));
+		await press('Не менять автоматически');
+		expect(get(notifications).at(-1)?.message).toBe(m.m_freevpn_err_storage_error());
+		expect(row()).toContain('Сменить сервер автоматически');
+		expect(button('Не менять автоматически')).toHaveProperty('disabled', false);
+
+		answers.delete('/autoswap');
+		await press('Не менять автоматически');
+		expect(sent.at(-1)).toEqual(['/autoswap', { tunnelId: warp.id, enabled: false }]);
+		expect(row()).toContain('Не менять сервер');
+		expect(button('Найти другой сервер')).not.toBeNull();
+	});
+
+	it('settings of the swap go to the core and to the module, only what changed', async () => {
+		server.targets = [warp];
+		server.state = { ...server.state, autoswap: [auto()] };
+		await open();
+		const dialog = async (change: () => void) => {
+			await press(m.common_edit());
+			change();
+			await settle();
+			await press(m.common_save());
+		};
+		await dialog(() => {
+			screen.getByRole('button', { name: 'Менять после' }).click();
+			flushSync();
+			screen.getByRole('option', { name: '5 неудач подряд' }).click();
+		});
+		expect(sent).toEqual([[`/api/tunnels/${warp.id}`, { check: { failThreshold: 5 } }]]);
+		expect(screen.queryByRole('dialog')).toBeNull();
+
+		answers.set('/autoswap', () => json({ code: 'freevpn.storage_error', message: 'x' }, 500));
+		await dialog(() => screen.getByRole('dialog').querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+		expect(sent.slice(1)).toEqual([['/autoswap', { tunnelId: warp.id, enabled: false }]]);
+		// Отказ окно не закрывает: ввод цел.
+		expect(screen.queryByRole('dialog')).not.toBeNull();
+	});
+
+	it('no timers: a new check moves the minutes without a request', async () => {
+		const intervals = vi.spyOn(globalThis, 'setInterval');
+		server.targets = [warp];
+		server.check = down();
+		server.state = { ...server.state, autoswap: [auto()] };
+		await open();
+		expect(text()).toContain('Сервер не отвечает 14 минут.');
+		const reads = vi.mocked(fetch).mock.calls.length;
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(text()).toContain('Сервер не отвечает 14 минут.');
+		const later = down({ last: { at: NOW + 600, ok: false, cause: 'no_link' } });
+		for (const fn of stream.get('pingcheck')!) fn({ entry: entry(3, { ok: false, cause: 'no_link' }), check: later });
+		await settle();
+		expect(text()).toContain('Сервер не отвечает 24 минуты.');
+		expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toContain('нет ответа');
+		expect(vi.mocked(fetch).mock.calls.length).toBe(reads);
+		expect(intervals).not.toHaveBeenCalled();
+	});
+
+	it('without internet on the router the server is not blamed', async () => {
+		server.targets = [warp];
+		server.check = down({ state: 'paused' });
+		server.state = { ...server.state, autoswap: [auto()] };
+		await open();
+		expect(text()).toContain('Работает');
+		expect(text()).not.toMatch(/не отвечает|Нет связи|нет ответа/);
+	});
+
 	it('messages carry no internal names', () => {
 		const texts = [ru, en].flatMap((dict) => Object.entries(dict).filter(([key]) => key.startsWith('m_freevpn_')));
 		expect(texts.length).toBeGreaterThan(100);
 		for (const [key, value] of texts) {
-			expect(value, key).not.toMatch(/masking|warpscout|endpoint|run_?id|ndms|colo|модул|манифест|сканер|узел|узл/i);
+			expect(JSON.stringify(value), key).not.toMatch(/masking|warpscout|endpoint|pingcheck|autoswap|run_?id|ndms|colo|модул|манифест|сканер|узел|узл/i);
 		}
 	});
 });

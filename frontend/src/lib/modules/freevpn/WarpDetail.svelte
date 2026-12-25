@@ -7,26 +7,59 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { copyToClipboard } from '$lib/utils/clipboard';
 	import { formatBytes } from '$lib/utils/format';
+	import type { CheckEntry } from './api';
+	import ChecksStrip from './ChecksStrip.svelte';
+	import { emptySearch, swapsText } from './history';
+	import { latencyText, outage, serverAge } from './outage';
 	import { placeLabel } from './places';
-	import { STATUS } from './status';
+	import { STATUS, statusText } from './status';
 	import { contactText, type WarpRow } from './view';
+	import WarpNotice from './WarpNotice.svelte';
 	import WarpReason from './WarpReason.svelte';
 
 	interface Props {
 		row: WarpRow;
+		checks: CheckEntry[];
 		locale: string;
 		toggling: boolean;
 		busy: boolean;
+		/** Сервер меняет пользователь: ход показан над подключением. */
+		switching: boolean;
+		/** Выключение автоматической смены ждёт ответа. */
+		stopping: boolean;
 		ontoggle: (on: boolean) => void;
 		onswitch: () => void;
+		/** Больше не менять сервер автоматически. */
+		onautooff: () => void;
+		/** Открыть «Если связь пропала». */
+		ontune: () => void;
+		/** Открыть историю смен. */
+		onhistory: () => void;
 		/** Дополнительные настройки — под раскрытием. */
 		children: Snippet;
 	}
 
-	let { row, locale, toggling, busy, ontoggle, onswitch, children }: Props = $props();
+	let {
+		row,
+		checks,
+		locale,
+		toggling,
+		busy,
+		switching,
+		stopping,
+		ontoggle,
+		onswitch,
+		onautooff,
+		ontune,
+		onhistory,
+		children,
+	}: Props = $props();
 
 	const status = $derived(STATUS[row.status]);
 	const place = $derived(placeLabel(row.colo, locale));
+	const age = $derived(serverAge(row));
+	const latency = $derived(latencyText(row.check));
+	const trouble = $derived(switching ? null : outage(row, locale));
 	const plan = $derived.by(() => {
 		if (!row.account) return '';
 		if (row.account.licenseUnverified) return m.m_freevpn_plan_unverified();
@@ -52,15 +85,28 @@
 		onchange={ontoggle}
 	/>
 	<b>{row.name}</b>
-	<Badge state={status.badge}>{status.text()}</Badge>
+	<span role="status"><Badge state={status.badge}>{statusText(row)}</Badge></span>
 </div>
 
 {#if row.status === 'error'}
-	<div class="why" role="alert">
-		<WarpReason reason={row.reason} />
-	</div>
+	<WarpNotice tone="error" alert><WarpReason reason={row.reason} /></WarpNotice>
+{:else if trouble}
+	<WarpNotice tone={row.status === 'swapping' ? 'warn' : 'error'} text={trouble.text}>
+		{trouble.title}
+		{#snippet action()}
+			{#if row.status === 'swapping'}
+				<button type="button" class="kv-link" disabled={stopping} onclick={onautooff}>{m.m_freevpn_auto_off()}</button>
+			{:else}
+				<Button variant="primary" size="md" disabled={busy} onclick={onswitch}>
+					{row.auto?.enabled ? m.m_freevpn_search_now() : m.m_freevpn_find_other()}
+				</Button>
+			{/if}
+		{/snippet}
+	</WarpNotice>
 {/if}
 {#if row.stale}<p class="kv-muted stale">{m.m_freevpn_stale()}</p>{/if}
+
+<ChecksStrip entries={checks} {locale} />
 
 <div class="rows">
 	<div class="kv-row">
@@ -73,8 +119,15 @@
 					<Copy size={14} aria-hidden="true" />
 				</IconButton>
 			</span>
+			{#if age}<span class="kv-muted">{age}</span>{/if}
 		</span>
 	</div>
+	{#if latency}
+		<div class="kv-row">
+			<span class="kv-label">{m.m_freevpn_latency()}</span>
+			<span class="kv-value">{latency}</span>
+		</div>
+	{/if}
 	<div class="kv-row">
 		<span class="kv-label">{m.m_freevpn_last_contact()}</span>
 		<span class="kv-value">{contactText(row.handshake)}</span>
@@ -83,6 +136,24 @@
 		<span class="kv-label">{m.m_freevpn_traffic()}</span>
 		<span class="kv-value">{formatBytes(row.rx)} / {formatBytes(row.tx)}</span>
 	</div>
+	{#if row.auto && row.check}
+		<div class="kv-row">
+			<span class="kv-label">{m.m_freevpn_if_down()}</span>
+			<span class="kv-value linked">
+				{row.auto.enabled ? m.m_freevpn_if_down_switch() : m.m_freevpn_if_down_keep()}
+				<button type="button" class="kv-link" onclick={ontune}>{m.common_edit()}</button>
+			</span>
+		</div>
+		<div class="kv-row">
+			<span class="kv-label">{m.m_freevpn_swaps()}</span>
+			<span class="kv-value linked">
+				{swapsText(row.auto)}
+				{#if row.auto.swaps.length > 0 || emptySearch(row.auto)}
+					<button type="button" class="kv-link" onclick={onhistory}>{m.m_freevpn_swaps_open()}</button>
+				{/if}
+			</span>
+		</div>
+	{/if}
 	{#if plan}
 		<div class="kv-row">
 			<span class="kv-label">{m.m_freevpn_plan()}</span>
@@ -91,9 +162,12 @@
 	{/if}
 </div>
 
-<div class="kv-actions">
-	<Button size="md" disabled={busy || !row.enabled} onclick={onswitch}>{m.m_freevpn_switch()}</Button>
-</div>
+<!-- С плашкой действие уже в ней. -->
+{#if !trouble}
+	<div class="kv-actions">
+		<Button size="md" disabled={busy || !row.enabled} onclick={onswitch}>{m.m_freevpn_switch()}</Button>
+	</div>
+{/if}
 
 <div class="more">
 	<button type="button" class="kv-link editor-more" aria-expanded={more} onclick={() => (more = !more)}>
@@ -117,18 +191,14 @@
 		font-weight: 500;
 		overflow-wrap: anywhere;
 	}
-	.why {
-		margin-top: 14px;
-		padding: 12px 14px;
-		border: 1px solid var(--ndwu-color-red-15);
-		border-radius: var(--radius-sm);
-		background: var(--ndwu-color-red-10);
-	}
 	.stale {
 		margin: 10px 0 0;
 	}
 	.rows {
 		margin-top: 14px;
+	}
+	.linked {
+		column-gap: 14px;
 	}
 	.address {
 		display: inline-flex;
@@ -139,5 +209,15 @@
 	}
 	.more {
 		margin-top: 20px;
+	}
+	/* Подпись — над значением: рядом с ней значение со ссылкой рвётся на три строки. */
+	@media (max-width: 760px) {
+		.rows :global(.kv-row),
+		.more :global(.kv-row) {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 2px;
+			min-height: 0;
+			margin-top: 12px;
+		}
 	}
 </style>

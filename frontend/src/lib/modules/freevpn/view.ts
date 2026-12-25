@@ -2,6 +2,7 @@
 import { formatLocale, m } from '$lib/i18n';
 import { formatDate } from '$lib/utils/format';
 import type {
+	AutoswapRow,
 	AwgParams,
 	CoreTunnel,
 	FreevpnState,
@@ -11,6 +12,7 @@ import type {
 	Hit,
 	PublicWarpAccount,
 	TargetMode,
+	TunnelCheck,
 	TunnelMasking,
 	TunnelState,
 	TunnelTarget,
@@ -18,7 +20,8 @@ import type {
 import { errorText, warningText } from './errors';
 
 export type PageView = 'loading' | 'down' | 'loadError' | 'empty' | 'one' | 'many';
-export type TunnelStatus = 'working' | 'connecting' | 'off' | 'error';
+/** `noLink` — сервер не проходит проверку, `swapping` — роутер сам ищет ему замену. */
+export type TunnelStatus = 'working' | 'connecting' | 'checking' | 'noLink' | 'swapping' | 'off' | 'error';
 
 export interface WarpRow {
 	id: string;
@@ -40,6 +43,10 @@ export interface WarpRow {
 	ownAccount: boolean;
 	/** У подключения своя маскировка, а не подобранная и не та, что в настройках: смена сервера её сотрёт. */
 	ownMasking: boolean;
+	/** Нет — ядро о туннеле ещё не ответило. */
+	check: TunnelCheck | null;
+	/** Нет — модуль свои туннели ещё не прочитал. */
+	auto: AutoswapRow | null;
 }
 
 const SIGNATURE = ['i1', 'i2', 'i3', 'i4', 'i5', 'contentPadding'] as const;
@@ -75,6 +82,8 @@ export function warpRows(
 			const recorded = state.tunnelAccounts.find((a) => a.tunnelId === t.id)?.account;
 			const ownAccount = recorded !== undefined && recorded.publicKey !== main?.publicKey;
 			const mask = masking.find((x) => x.id === t.id);
+			const check = c?.check ?? null;
+			const auto = state.autoswap.find((a) => a.tunnelId === t.id) ?? null;
 			return {
 				id: t.id,
 				name: t.name,
@@ -83,7 +92,7 @@ export function warpRows(
 				colo: t.colo ?? '',
 				addressV4: t.addressV4 ?? '',
 				enabled,
-				status: tunnelStatus(enabled, tunnelState),
+				status: tunnelStatus(enabled, tunnelState, check, auto?.phase === 'running'),
 				reason: reason ?? '',
 				stale,
 				handshake: c?.handshake ?? null,
@@ -92,6 +101,8 @@ export function warpRows(
 				account: ownAccount ? recorded : main,
 				ownAccount,
 				ownMasking: mask !== undefined && !mask.generated && !sameMasking(mask.awg, state.config.awg),
+				check,
+				auto,
 			};
 		});
 }
@@ -124,10 +135,29 @@ export function pageView(
 	return rows.length === 1 ? 'one' : 'many';
 }
 
-export function tunnelStatus(enabled: boolean, state: TunnelState): TunnelStatus {
+/** `searching` — автоматическая смена сервера идёт. */
+export function tunnelStatus(
+	enabled: boolean,
+	state: TunnelState,
+	check: TunnelCheck | null = null,
+	searching = false,
+): TunnelStatus {
 	if (!enabled) return 'off';
-	if (state === 'running') return 'working';
-	return state === 'error' ? 'error' : 'connecting';
+	if (state === 'error') return 'error';
+	switch (check?.state) {
+		case 'ok':
+		case 'failing':
+			return 'working';
+		case 'waiting':
+			return searching ? 'swapping' : 'checking';
+		case 'down':
+			if (searching) return 'swapping';
+			// Сервер снова ответил, но обрыв ядро закрывает второй удачей подряд.
+			return check.last?.ok ? 'checking' : 'noLink';
+		default:
+			// Проверки нет или она на паузе: о сервере она ничего не говорит.
+			return state === 'running' ? 'working' : 'connecting';
+	}
 }
 
 export type StepId = 'account' | 'search' | 'masking' | 'create' | 'swap';

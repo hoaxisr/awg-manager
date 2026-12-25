@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { row } from './rows.test-helper';
+import { down, entry, row } from './rows.test-helper';
 import WarpTable from './WarpTable.svelte';
 
 const rows = [
@@ -11,7 +11,7 @@ const rows = [
 
 function show(over = {}) {
 	const on = { ontoggle: vi.fn(), onopen: vi.fn(), onadd: vi.fn() };
-	return { ...on, ...render(WarpTable, { props: { rows, locale: 'ru', toggling: null, busy: false, ...on, ...over } }) };
+	return { ...on, ...render(WarpTable, { props: { rows, checks: { 't-plcaaa': [entry(1)] }, locale: 'ru', toggling: null, busy: false, ...on, ...over } }) };
 }
 const cells = (i: number) =>
 	[...document.querySelectorAll('tbody tr')[i].querySelectorAll('td')].map((td) => td.textContent?.replace(/\s+/g, ' ').trim());
@@ -31,18 +31,31 @@ describe('WarpTable', () => {
 		expect(add.disabled).toBe(true);
 	});
 
-	it('table has no checks column', () => {
+	it('table has a strip of checks for each connection', () => {
 		show();
-		expect(screen.getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['Подключение', 'Состояние', 'Сервер', 'Последняя связь']);
+		expect(screen.getAllByRole('columnheader').map((th) => th.textContent)).toEqual([
+			'Подключение',
+			'Состояние',
+			'Проверки',
+			'Сервер',
+			'Последняя связь',
+		]);
+		// У остальных проверок ещё не было.
+		expect(screen.getAllByRole('img')).toHaveLength(1);
+	});
+
+	it('a connection without a link says why', () => {
+		show({ rows: [row({ status: 'noLink', check: down() })] });
+		expect(cells(0)[1]).toBe('Нет связи Сервер не отвечает 14 минут.');
 	});
 
 	it('row shows state, city and last contact', () => {
 		show();
-		expect(cells(0).slice(0, 3)).toEqual(['WARP HEL', 'Работает', 'Хельсинки']);
-		expect(cells(1)).toEqual(['WARP 2', 'Ошибка Подключение не поднялось. Подробности WAN не поднят', 'Франкфурт', 'Последняя связь: ещё не было']);
+		expect(cells(0).slice(0, 4)).toEqual(['WARP HEL', 'Работает, 41 мс', '', 'Хельсинки']);
+		expect(cells(1)).toEqual(['WARP 2', 'Ошибка Подключение не поднялось. Подробности WAN не поднят', '', 'Франкфурт', 'Последняя связь: ещё не было']);
 		expect(document.querySelectorAll('details')).toHaveLength(1);
 		expect(document.querySelector('details')!.open).toBe(false);
-		expect(cells(2).slice(1, 3)).toEqual(['Выключен', '162.159.192.1:2408']);
+		expect(cells(2).slice(1, 4)).toEqual(['Выключен', '', '162.159.192.1:2408']);
 	});
 
 	it('toggle names its connection and only one request runs at a time', async () => {

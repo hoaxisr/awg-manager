@@ -2,13 +2,18 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { Button, StatusDot, Toggle } from '$lib/components/ui';
+	import type { CheckEntry } from './api';
+	import ChecksStrip from './ChecksStrip.svelte';
+	import { latencyText, outage } from './outage';
 	import { cityName } from './places';
-	import { STATUS } from './status';
+	import { STATUS, statusText } from './status';
 	import { contactText, type WarpRow } from './view';
 	import WarpReason from './WarpReason.svelte';
 
 	interface Props {
 		rows: WarpRow[];
+		/** Последние проверки по туннелям. */
+		checks: Record<string, CheckEntry[]>;
 		locale: string;
 		/** Подключение, чей выключатель ждёт ответа. */
 		toggling: string | null;
@@ -18,7 +23,7 @@
 		onadd: () => void;
 	}
 
-	let { rows, locale, toggling, busy, ontoggle, onopen, onadd }: Props = $props();
+	let { rows, checks, locale, toggling, busy, ontoggle, onopen, onadd }: Props = $props();
 
 	const server = (row: WarpRow) => cityName(row.colo, locale) || row.colo || row.endpoint;
 </script>
@@ -31,13 +36,15 @@
 		<tr>
 			<th>{m.m_freevpn_col_connection()}</th>
 			<th>{m.m_freevpn_col_state()}</th>
+			<th>{m.m_freevpn_col_checks()}</th>
 			<th>{m.m_freevpn_server()}</th>
 			<th>{m.m_freevpn_last_contact()}</th>
 		</tr>
 	</thead>
 	<tbody>
 		{#each rows as row (row.id)}
-			{@const status = STATUS[row.status]}
+			{@const trouble = outage(row, locale)}
+			{@const latency = row.status === 'working' ? latencyText(row.check) : ''}
 			<tr>
 				<td>
 					<div class="name">
@@ -55,9 +62,11 @@
 					</div>
 				</td>
 				<td>
-					<span class="state"><StatusDot variant={status.dot} />{status.text()}</span>
+					<span class="state"><StatusDot variant={STATUS[row.status].dot} />{[statusText(row), latency].filter(Boolean).join(', ')}</span>
 					{#if row.status === 'error'}<div class="why"><WarpReason reason={row.reason} /></div>{/if}
+					{#if trouble}<div class="why">{trouble.title}</div>{/if}
 				</td>
+				<td><ChecksStrip entries={checks[row.id] ?? []} {locale} compact /></td>
 				<td>{server(row)}</td>
 				<td>
 					<span class="phone-label kv-muted">{m.m_freevpn_last_contact()}:</span>
