@@ -876,19 +876,8 @@ body:has(> .modal-backdrop) .toast-container {
 	flex: none;
 }
 
-/* Строка без точки выровнена по подписи компонента над ней. */
-.settings-layout .setting-row.component-indent {
-	padding-left: 1.25rem;
-}
-
 .settings-layout .setting-description.warning {
 	color: var(--color-warning);
-}
-
-.component-sub {
-	font-size: 0.6875rem;
-	font-family: var(--font-mono);
-	color: var(--color-text-muted);
 }
 
 /* Строки, уточняющие настройку над ними (расписание под тумблером и т.п.). */
@@ -960,7 +949,7 @@ body:has(> .modal-backdrop) .toast-container {
 @media (min-width: 641px) {
 	/* Подпись не уже 12rem: не хватает места — контрол уходит под неё, а не
 	   сжимает её до слова в строке. */
-	.settings-columns .setting-row:not(.toggle-inline-row, .component-row) > *:first-child {
+	.settings-columns .setting-row:not(.toggle-inline-row) > *:first-child {
 		min-width: min(100%, 12rem);
 	}
 }
@@ -970,9 +959,6 @@ body:has(> .modal-backdrop) .toast-container {
 	.setting-actions > *,
 	.settings-layout .inline-form > * {
 		flex: 1 1 auto;
-	}
-	.setting-actions > .update-spinner {
-		flex: 0 0 20px;
 	}
 
 	.settings-layout .inline-form,

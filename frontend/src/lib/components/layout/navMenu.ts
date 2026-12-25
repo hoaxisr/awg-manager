@@ -82,7 +82,7 @@ export const NAV_SECTIONS: NavSection[] = [
 		icon: 'settings',
 		items: [
 			{ id: 'settings', label: m.nav_item_settings, href: '/settings' },
-			{ id: 'updates', label: m.nav_item_updates, href: '/settings?tab=updates', also: [{ href: '/settings?tab=components', title: m.settings_tab_components }] },
+			{ id: 'updates', label: m.nav_item_updates, href: '/updates' },
 			{ id: 'packages', label: m.nav_item_packages, href: '/diagnostics?tab=system&view=packages' },
 			{ id: 'system', label: m.nav_item_system, href: '/diagnostics?tab=system' },
 			{ id: 'terminal', label: m.nav_terminal, href: '/terminal' },

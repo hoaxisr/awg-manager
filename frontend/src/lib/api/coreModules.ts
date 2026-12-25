@@ -1,0 +1,165 @@
+// Компоненты (модули ядра 3.0): список, каталог выпуска, установка — MODULES.md §4.
+import { coreFetch } from './core';
+import { corePath } from './coreBridge';
+
+export interface L10n {
+	ru: string;
+	en: string;
+}
+
+export type ModuleState = 'stopped' | 'starting' | 'running' | 'waiting' | 'failed' | 'outdated';
+
+export interface ModuleRow {
+	name: string;
+	/** Нет, если файлы не прочитаны. */
+	version?: string;
+	/** `flag` — запущен разработчиком: не ставится и не снимается. */
+	source: 'catalog' | 'thirdParty' | 'flag';
+	title: L10n;
+	description: L10n;
+	state: ModuleState;
+	reason?: string;
+	waitingFor?: { kind: string; id: string };
+	/** У движка: группа и компонент, который в ней сейчас включён. */
+	exclusive?: { group: string; holder?: string };
+	stderrTail?: string[];
+	/** Убрать за собой не сможет: хук удаления запустить нечем, и ядро его пропустит. */
+	hookless?: boolean;
+	/** Пусто, пока над ним идёт операция. */
+	actions: string[];
+	menu: { href: string }[];
+}
+
+export interface CatalogEntry {
+	name: string;
+	title: L10n;
+	description: L10n;
+	requires: string[];
+	group: string;
+	size: number;
+	unpackedSize: number;
+	/** Сколько займёт на этом накопителе. */
+	diskBytes: number;
+	installed: boolean;
+}
+
+export interface OpError {
+	code: string;
+	message: string;
+	details?: Record<string, unknown>;
+}
+
+/** Отказ операции над компонентом; `kind` — что не вышло. */
+export type ModuleError = OpError &
+	(
+		| { kind: 'install' }
+		/** `force` — «Удалить всё равно» обойдёт этот отказ; `settings` — что просили, повтор шлёт то же. */
+		| { kind: 'uninstall'; force: boolean; settings: KeepSettings }
+	);
+
+/** Отказ загрузки по ссылке или установки нового стороннего; имя и название — если их успели прочитать. */
+export interface ThirdError extends OpError {
+	kind: 'probe' | 'install';
+	name?: string;
+	title?: L10n;
+}
+
+export interface Step {
+	name: string;
+	kind: 'install' | 'uninstall';
+	state: 'pending' | 'running' | 'done' | 'failed' | 'skipped';
+}
+
+export interface Operation {
+	id: number;
+	/** `null` — загрузка стороннего, имя ещё не известно. */
+	name: string | null;
+	/** Только у ставимого стороннего: ни в каталоге, ни в списке его ещё нет. */
+	title?: L10n;
+	kind: 'install' | 'uninstall' | 'probe';
+	/** Только у набора, пока его не прервали. */
+	cancellable: boolean;
+	/** Только у набора; у остальных операций пусто. */
+	steps: Step[];
+}
+
+export interface Pending {
+	name: string;
+	author: string | null;
+	version: string;
+	title: L10n;
+	source: string;
+	sha256: string;
+	capabilities: string[];
+	public: string[];
+	/** Движок: включён может быть только один из группы; `locks` — службы вне AWG Manager, которым он мешает. */
+	exclusive?: { group: string; locks: { title: string }[] };
+	requires: { modules: string[]; kmod: boolean };
+	missing: string[];
+	size: number;
+	unpackedSize: number;
+	/** Сколько занимает на этом накопителе, пока ждёт. */
+	diskBytes: number;
+	installed?: string;
+	installedSource?: string;
+	same: boolean;
+}
+
+export interface CatalogView {
+	modules: CatalogEntry[];
+	operation: Operation | null;
+	errors: Record<string, ModuleError>;
+	pending: Pending | null;
+	probeError: ThirdError | null;
+	/** `null` — неизвестно. */
+	freeBytes: number | null;
+	/** Запас, который установка обязана оставить. */
+	reserveBytes: number;
+	/** `replacedBytes` — сколько освободит замена версии: её манифест лежит, пока ставится новая. */
+	installed: Record<string, { diskBytes: number; replacedBytes: number }>;
+}
+
+/** Поток `modules:progress`; у шага без меры `done` и `total` — 0. */
+export interface Progress {
+	name: string | null;
+	step: 'download' | 'verify' | 'unpack' | 'start';
+	done: number;
+	total: number;
+}
+
+export type KeepSettings = 'keep' | 'delete';
+
+const BASE = '/api/modules';
+
+function send<T = void>(path: string, body?: unknown, method = 'POST'): Promise<T> {
+	return coreFetch<T>(corePath(BASE + path), { method, body });
+}
+
+const one = (name: string) => `/${encodeURIComponent(name)}`;
+
+export const listModules = () => coreFetch<ModuleRow[]>(corePath(BASE));
+
+export const getCatalog = () => coreFetch<CatalogView>(corePath(`${BASE}/catalog`));
+
+/** Набор одной операцией; `id` — её номер. */
+export const applySet = (install: string[], uninstall: { name: string; settings: KeepSettings }[]) =>
+	send<{ id: number }>('/apply', { install, uninstall });
+
+export const abortOperation = (id: number) => send(`/operation/${id}`, undefined, 'DELETE');
+
+export const installModule = (name: string) => send(`${one(name)}/install`);
+
+/** `force` — «Удалить всё равно». */
+export const uninstallModule = (name: string, settings: KeepSettings, force?: boolean) =>
+	send(`${one(name)}/uninstall`, force ? { settings, force } : { settings });
+
+export const moduleAction = (name: string, action: 'start' | 'stop' | 'reset') => send(`${one(name)}/${action}`);
+
+export const probeThirdParty = (url: string) => send('/probe', { url });
+
+export const confirmThirdParty = (sha256: string) => send('/confirm', { sha256 });
+
+export const cancelPending = () => send('/pending', undefined, 'DELETE');
+
+/** Только отказ: скачанное и загрузку могли начать с другого устройства. */
+export const hideThirdError = () => send('/probe-error', undefined, 'DELETE');

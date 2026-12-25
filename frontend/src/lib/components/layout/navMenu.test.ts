@@ -26,7 +26,7 @@ const TABLE: [string, string][] = [
 	['autolist', '/routing?tab=autolist'],
 	['geodata', '/routing?tab=geodata'],
 	['settings', '/settings'],
-	['updates', '/settings?tab=updates'],
+	['updates', '/updates'],
 	['packages', '/diagnostics?tab=system&view=packages'],
 	['system', '/diagnostics?tab=system'],
 	['terminal', '/terminal'],
@@ -62,7 +62,7 @@ describe('navMenu', () => {
 	it('пункт без параметров совпадает с любой вкладкой своей страницы, если нет более точного', () => {
 		expect(at('/settings')).toBe('settings');
 		expect(at('/settings?tab=general')).toBe('settings');
-		expect(at('/settings?tab=updates')).toBe('updates');
+		expect(at('/updates')).toBe('updates');
 		expect(at('/')).toBe('overview');
 		expect(at('/tunnels')).toBe('tunnels');
 		expect(at('/tunnels?tab=xray')).toBe('tunnels');
@@ -80,7 +80,6 @@ describe('navMenu', () => {
 	it('подсветка следует за фактическим URL после отскока', () => {
 		expect(at('/routing?tab=firc')).toBe('firc');
 		expect(at('/routing?tab=fakeip')).toBe('singbox');
-		expect(at('/settings?tab=components')).toBe('updates');
 	});
 
 	it('адрес без вкладки = вкладка по умолчанию страницы (Tabs убирает её из адреса)', () => {
@@ -95,8 +94,7 @@ describe('navMenu', () => {
 		expect(title('/routing')).toBe('AWGM Route');
 		expect(title('/settings?tab=access')).toBe('Настройки панели');
 		expect(title('/settings?tab=system')).toBe('Система и резервные копии');
-		expect(title('/settings?tab=updates')).toBe('Обновления и компоненты');
-		expect(title('/settings?tab=components')).toBe('Компоненты');
+		expect(title('/updates')).toBe('Обновления и компоненты');
 		expect(title('/tunnels/abc')).toBe('');
 	});
 

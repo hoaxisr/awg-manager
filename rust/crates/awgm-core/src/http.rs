@@ -97,6 +97,7 @@ pub fn router(app: App) -> Router {
         .route("/api/modules/probe", post(module_probe))
         .route("/api/modules/confirm", post(module_confirm))
         .route("/api/modules/pending", del(module_cancel))
+        .route("/api/modules/probe-error", del(module_dismiss))
         .route("/api/modules/operation/{id}", del(modules_abort))
         .route("/api/modules/{name}/install", post(module_install))
         .route("/api/modules/{name}/uninstall", post(module_uninstall))
@@ -221,7 +222,7 @@ impl From<TunnelError> for ApiError {
 
 impl From<ApiError> for OpError {
     fn from(e: ApiError) -> OpError {
-        OpError { code: e.code, message: e.message, details: e.details }
+        OpError { code: e.code, message: e.message, details: e.details, forcible: false }
     }
 }
 
@@ -367,6 +368,9 @@ struct ModuleOut<'a> {
     actions: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     exclusive: Option<ExclusiveState>,
+    /// Хук удаления запустить нечем: удаление его пропустит. Обычно ключа нет.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    hookless: bool,
     menu: &'a [MenuItem],
     ui: &'a Ui,
 }
@@ -428,6 +432,7 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
         stderr_tail: failed.then_some(i.stderr_tail.as_slice()),
         actions,
         exclusive,
+        hookless: i.hookless,
         menu: m.map_or(&[], |m| &m.menu),
         ui: m.map_or(&NO_UI, |m| &m.ui),
     }
@@ -479,6 +484,8 @@ struct PendingOut<'a> {
     missing: Vec<&'a ModuleName>,
     size: u64,
     unpacked_size: u64,
+    /// Сколько занимает на этом накопителе, пока ждёт.
+    disk_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     installed: Option<&'a str>,
     /// Откуда взят установленный — тоже без строки запроса.
@@ -487,7 +494,7 @@ struct PendingOut<'a> {
     same: bool,
 }
 
-fn pending_out<'a>(p: &'a Pending, mods: &Modules) -> PendingOut<'a> {
+fn pending_out<'a>(p: &'a Pending, mods: &Modules, ubifs: bool) -> PendingOut<'a> {
     let m = &*p.manifest;
     PendingOut {
         name: &m.name,
@@ -503,6 +510,7 @@ fn pending_out<'a>(p: &'a Pending, mods: &Modules) -> PendingOut<'a> {
         missing: m.requires.modules.iter().filter(|n| mods.state(n.as_str()).is_none()).collect(),
         size: p.size,
         unpacked_size: p.unpacked_size,
+        disk_bytes: disk::packed(p.unpacked_size, ubifs),
         installed: p.installed.as_deref(),
         installed_source: p.from.as_deref().map(install::shown),
         same: p.same,
@@ -527,12 +535,18 @@ async fn modules_catalog(State(a): State<App>) -> Response {
         })
     }).collect();
     let v = a.installer.view();
-    let operation = v.operation.map(|(name, kind)| serde_json::json!({ "id": v.id, "name": name, "kind": kind, "cancellable": v.cancellable, "steps": v.steps }));
-    let pending = v.pending.as_ref().map(|p| pending_out(p, &a.modules));
-    let installed: serde_json::Map<_, _> = usage.installed.iter().map(|(n, b)| (n.to_string(), serde_json::json!({ "diskBytes": b }))).collect();
+    let operation = v.operation.map(|(name, kind)| {
+        let mut op = serde_json::json!({ "id": v.id, "name": name, "kind": kind, "cancellable": v.cancellable, "steps": v.steps });
+        if let Some(t) = &v.title {
+            op["title"] = serde_json::json!(t);
+        }
+        op
+    });
+    let pending = v.pending.as_ref().map(|p| pending_out(p, &a.modules, usage.ubifs));
+    let installed: serde_json::Map<_, _> = usage.installed.iter().map(|(n, (all, replaced))| (n.to_string(), serde_json::json!({ "diskBytes": all, "replacedBytes": replaced }))).collect();
     Json(serde_json::json!({
         "modules": modules, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error,
-        "freeBytes": usage.free, "installed": installed,
+        "freeBytes": usage.free, "reserveBytes": disk::SPACE_RESERVE, "installed": installed,
     })).into_response()
 }
 
@@ -626,11 +640,17 @@ async fn module_cancel(State(a): State<App>) -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
+async fn module_dismiss(State(a): State<App>) -> StatusCode {
+    a.installer.dismiss();
+    StatusCode::NO_CONTENT
+}
+
 fn refused(name: &str, e: Refused) -> ApiError {
     match e {
         Refused::NotFound => action_error(name, ActionError::NotFound),
         Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция над компонентами"),
         Refused::BadUrl => ApiError::new(Code::InvalidBody, "ссылка на архив: нужен адрес https:// без имени и пароля, латиницей, до 2048 символов"),
+        Refused::NoOrigin => ApiError::new(Code::Conflict, "ссылка на архив компонента не прочитана: поставьте его заново по ссылке").with_details(serde_json::json!({ "relink": true })),
         Refused::Conflict(why) => ApiError::new(Code::Conflict, why),
         Refused::Invalid(why) => ApiError::new(Code::InvalidBody, why),
         Refused::Unknown(n) => action_error(&n, ActionError::NotFound).with_details(serde_json::json!({ "name": n })),
@@ -1089,9 +1109,9 @@ mod tests {
         let none = json!({"ru": "", "en": ""});
         let want = json!({
             "name": "aa", "source": "catalog", "title": {"ru": "aa", "en": "aa"}, "description": none, "state": "failed",
-            "reason": "файлы компонента повреждены: x", "stderrTail": [], "actions": ["uninstall"], "menu": [], "ui": {"routes": []}
+            "reason": "файлы компонента повреждены: x", "stderrTail": [], "actions": ["uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
         });
-        assert_eq!(v[0], want);
+        assert_eq!((&v[0], v[1].get("hookless")), (&want, None));
         assert_eq!((v[1]["name"].as_str(), v[1]["source"].as_str(), v[1]["version"].as_str()), (Some("cc"), Some("catalog"), Some(crate::VERSION)));
         let (s, v) = x.call("GET", "/api/m/aa/x", None).await;
         assert_eq!((s, v["details"]["state"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("failed")), "{v}");
@@ -1187,7 +1207,7 @@ mod tests {
         // Что не прочитано, не выдумано: название — имя, версии нет.
         let bare = json!({
             "name": "x-two", "source": "thirdParty", "title": {"ru": "x-two", "en": "x-two"}, "description": {"ru": "", "en": ""},
-            "state": "outdated", "reason": "нужна версия компонента для контракта 1", "actions": ["install", "uninstall"], "menu": [], "ui": {"routes": []}
+            "state": "outdated", "reason": "нужна версия компонента для контракта 1", "actions": ["install", "uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
         });
         assert_eq!(v[4], bare);
         m.shutdown().await;
