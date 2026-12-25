@@ -119,7 +119,47 @@ export interface FreevpnState {
 	owned: string[];
 	fetchAvailable: boolean;
 	scannerAvailable: boolean;
+	/** Только операция пользователя; автоматическая смена — в `autoswap`. */
 	getWarp: GetWarpStatus;
+	/** По строке на каждый свой туннель WARP. */
+	autoswap: AutoswapRow[];
+}
+
+/** Почему проверка не прошла; `skipped_place` и `not_warp` — связь есть, но не та. */
+export type CheckCause = 'no_link' | 'skipped_place' | 'not_warp';
+
+/** Одна смена сервера; `at` — секунды Unix. */
+export interface SwapRecord {
+	at: number;
+	auto: boolean;
+	cause?: CheckCause;
+	oldEndpoint: string;
+	newEndpoint: string;
+	oldColo?: string;
+	colo?: string;
+	/** Пропускаемый город, куда переехал прежний сервер; только при `skipped_place`. */
+	movedTo?: string;
+	/** Из поиска; нет — сервер поставлен без него. */
+	pingMs?: number;
+	/** Только у автоматической: нет — итога ещё нет. */
+	verdict?: 'works' | 'not_working';
+	/** Сервер сменили раньше, чем проверка о нём сказала: итога не будет. */
+	closed?: boolean;
+}
+
+export interface AutoswapRow {
+	tunnelId: string;
+	enabled: boolean;
+	phase: 'idle' | 'queued' | 'running';
+	/** Через сколько серий неудач следующий поиск; нет — искать нечего либо поиск уже идёт. */
+	nextIn?: number;
+	/** Когда поставлен нынешний сервер, секунды Unix. */
+	since?: number;
+	/** Смен за всё время; `swaps` — последние, новые первыми. */
+	total: number;
+	swaps: SwapRecord[];
+	/** Последняя попытка, не давшая сервера; до удачной смены. */
+	lastAttempt?: { at: number; cause?: CheckCause; result: 'empty' | 'cancelled' | 'failed'; errorCode: string };
 }
 
 export interface TunnelTarget {
@@ -149,6 +189,49 @@ export interface FreevpnTargets {
 	obfuscationSources: TunnelMasking[];
 }
 
+export interface CheckSettings {
+	enabled: boolean;
+	intervalSec: number;
+	/** Неудач подряд до `down`. */
+	failThreshold: number;
+	/** Города, выход в которых — неудача: пропускаемые без того, с которым сервер поставили. */
+	excludeColos: string[];
+}
+
+export interface TunnelCheck {
+	settings: CheckSettings;
+	/** `paused` — туннель не поднят или у роутера нет интернета; `waiting` — удачи после старта или смены сервера ещё не было. */
+	state: 'off' | 'paused' | 'waiting' | 'ok' | 'failing' | 'down';
+	/** Неудач подряд. */
+	fails: number;
+	/** Первая неудача серии, секунды Unix. */
+	failingSince?: number;
+	last?: { at: number; ok: boolean; latencyMs?: number; colo?: string; cause?: CheckCause };
+}
+
+/** Запись журнала проверок: проба или пауза. */
+export interface CheckEntry {
+	/** Номер один на весь журнал; начало — своё у каждого запуска ядра. */
+	n: number;
+	id: string;
+	at: number;
+	ok: boolean;
+	latencyMs?: number;
+	colo?: string;
+	cause?: CheckCause;
+	/** 0 — пробы не было. */
+	threshold: number;
+	transition?: 'failed' | 'recovered' | 'paused' | 'resumed';
+	/** Первая проба нового сервера. */
+	serverChanged?: boolean;
+}
+
+/** Кадр потока `pingcheck`. */
+export interface CheckStreamEvent {
+	entry: CheckEntry;
+	check: TunnelCheck;
+}
+
 /** Туннель в ответе ядра; `handshake` — секунды Unix. */
 export interface CoreTunnel {
 	id: string;
@@ -159,6 +242,7 @@ export interface CoreTunnel {
 	rx: number;
 	tx: number;
 	stale: boolean;
+	check: TunnelCheck;
 }
 
 export interface GetWarpStart {
@@ -189,12 +273,29 @@ export function saveConfig(patch: Partial<Pick<FreeVpnConfig, 'excludeColos'>>):
 	return api.post('/config', patch);
 }
 
+/** Ответ — новая строка `autoswap` этого туннеля. Выключение отменяет и идущий поиск. */
+export function setAutoswap(tunnelId: string, enabled: boolean): Promise<AutoswapRow> {
+	return api.post('/autoswap', { tunnelId, enabled });
+}
+
 export function listCoreTunnels(): Promise<CoreTunnel[]> {
 	return coreFetch(corePath('/api/tunnels'));
 }
 
 export function setTunnelEnabled(id: string, on: boolean): Promise<void> {
 	return coreFetch(corePath(`/api/tunnels/${encodeURIComponent(id)}/${on ? 'start' : 'stop'}`), { method: 'POST' });
+}
+
+export type CheckPatch = Partial<Pick<CheckSettings, 'enabled' | 'intervalSec' | 'failThreshold'>>;
+
+/** Правит только названные поля проверки. */
+export async function saveCheck(id: string, patch: CheckPatch): Promise<void> {
+	await coreFetch(corePath(`/api/tunnels/${encodeURIComponent(id)}`), { method: 'PUT', body: { check: patch } });
+}
+
+/** Записи с номером больше `after`, старые — первыми; `next` — последний выданный номер. */
+export function getCheckLog(id: string, after = 0): Promise<{ entries: CheckEntry[]; next: number }> {
+	return coreFetch(corePath(`/api/pingcheck/log?id=${encodeURIComponent(id)}&after=${after}`));
 }
 
 /** Загружен или готов загрузиться: на чистом роутере ядро грузит его с первым туннелем. */
