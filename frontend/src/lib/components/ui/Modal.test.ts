@@ -203,6 +203,34 @@ describe('Modal: фокус', () => {
 		expect(document.activeElement).toBe(last);
 	});
 
+	it('Tab обходит и уведомления: они лежат поверх окна', async () => {
+		const toasts = document.createElement('div');
+		toasts.className = 'toast-container';
+		toasts.innerHTML = '<button>Текст</button><button>Выключить</button>';
+		document.body.prepend(toasts);
+		render(Modal, { props: { open: true, title: 'Окно', onclose: vi.fn(), children: body('<input class="last" />') } });
+		await settle();
+		const [first, second] = toasts.querySelectorAll('button');
+		const last = document.querySelector<HTMLElement>('.last')!;
+		const close = document.querySelector<HTMLElement>('.modal-close')!;
+		const tab = async (shiftKey = false) => {
+			const free = await fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey });
+			return free ? 'browser' : document.activeElement;
+		};
+		last.focus();
+		expect(await tab()).toBe(first);
+		expect(await tab()).toBe('browser');
+		second.focus();
+		expect(await tab()).toBe(close);
+		expect(await tab(true)).toBe(second);
+		first.focus();
+		expect(await tab(true)).toBe(last);
+		// Уведомлений нет — круг прежний.
+		toasts.replaceChildren();
+		expect(await tab()).toBe(close);
+		toasts.remove();
+	});
+
 	it('Tab держит верхнее из двух окон', async () => {
 		render(Modal, { props: { open: true, title: 'Нижнее', onclose: vi.fn(), children: body('<input class="lower" />') } });
 		render(Modal, { props: { open: true, title: 'Верхнее', onclose: vi.fn(), children: body('<input class="upper" />') } });

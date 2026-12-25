@@ -56,15 +56,19 @@ export function holdFocus(node: HTMLElement, id: symbol, back: Element | null): 
 
 function keepTab(node: HTMLElement, e: KeyboardEvent): void {
 	const active = document.activeElement;
-	const area = active && !node.contains(active) ? floating(node, active) : null;
+	// Уведомления лежат поверх окон: круг идёт и через них.
+	const toasts = document.querySelector<HTMLElement>('.toast-container');
+	const inToasts = toasts !== null && toasts.contains(active);
+	const area = inToasts ? toasts : active && !node.contains(active) ? floating(node, active) : null;
 	const stops = tabStops(area ?? node);
 	const edge = stops[e.shiftKey ? 0 : stops.length - 1];
 	const free = area !== null || node.contains(active);
 	// Не с края — обычный Tab; назад с самого окна — это уже наружу.
 	if (free && active !== edge && !(e.shiftKey && active === node) && stops.length > 0) return;
 	e.preventDefault();
-	const own = area ? tabStops(node) : stops;
-	(own[e.shiftKey ? own.length - 1 : 0] ?? node).focus();
+	const beyond = area === null && free && toasts ? tabStops(toasts) : [];
+	const next = beyond.length > 0 ? beyond : area ? tabStops(node) : stops;
+	(next[e.shiftKey ? next.length - 1 : 0] ?? node).focus();
 }
 
 /** Список или подсказка этого окна: живут в `body` после него. Остальное вне окна — то, что под ним. */
