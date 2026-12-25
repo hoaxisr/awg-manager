@@ -366,12 +366,38 @@ func TestStart_PeerWithoutNets_Renewed(t *testing.T) {
 			f.SetDetail("Wireguard0", peerDetail("pk"))
 			f.SetRC("Wireguard0", json.RawMessage(tc.rc))
 			stored, _ := renewStored()
+			if got := o.PeerLost(context.Background(), stored); got != tc.renewed {
+				t.Errorf("PeerLost = %v", got)
+			}
 			if err := o.Start(context.Background(), stored); err != nil {
 				t.Fatal(err)
 			}
 			got, _ := srv.sent()
 			if renewed := strings.Contains(got[0], `{"key":"pk","no":true}`) && strings.Contains(got[1], "allow-ips"); renewed != tc.renewed {
 				t.Fatalf("POST'ы: %v", got)
+			}
+		})
+	}
+}
+
+// Пир потерян, только если это прочитано: пира нет в списке роутера. Интерфейса
+// нет, список не прочитан — не потерян.
+func TestPeerLost(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prepare func(*query.FakeNDMS)
+		want    bool
+	}{
+		"пира нет":           {func(f *query.FakeNDMS) { f.SetDetail("Wireguard0", peerDetail()) }, true},
+		"пир чужой":          {func(f *query.FakeNDMS) { f.SetDetail("Wireguard0", peerDetail("other")) }, true},
+		"интерфейса нет":     {func(f *query.FakeNDMS) { f.Remove("Wireguard0") }, false},
+		"список не читается": {func(f *query.FakeNDMS) { f.FailList(errors.New("нет ответа")) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, _, _, f, _ := newLifecycleOperator(t, true, true)
+			tc.prepare(f)
+			stored, _ := renewStored()
+			if got := o.PeerLost(context.Background(), stored); got != tc.want {
+				t.Fatalf("PeerLost = %v", got)
 			}
 		})
 	}

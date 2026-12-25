@@ -50,6 +50,10 @@ func (o *OperatorNativeWG) readPeers(ctx context.Context, iface query.Confirmed)
 			return routerPeers{}
 		}
 	}
+	return parsePeers(raw)
+}
+
+func parsePeers(raw []byte) routerPeers {
 	var wg types.WGInterface
 	if json.Unmarshal(raw, &wg) != nil || wg.WireGuard == nil {
 		return routerPeers{}
@@ -183,20 +187,33 @@ func (o *OperatorNativeWG) finishPeer(ctx context.Context, iface query.Confirmed
 	return nil
 }
 
-// ensurePeer возвращает пира, которого на интерфейсе нет или который остался
-// без сетей: прошлая правка сорвалась, сняв прежнего. Звать до любой команды по ключу пира — такая команда
-// создала бы пустого пира, без allowed-ips и PSK. Endpoint ставит вызывающий.
+// peerLost — пира на интерфейсе нет или он остался без сетей: прошлая правка
+// сорвалась, сняв прежнего. Не прочитано — не потерян.
+func (o *OperatorNativeWG) peerLost(ctx context.Context, ndmsName string, onRouter routerPeers, cfg payloads.PeerConfig) bool {
+	if onRouter.lacks(cfg.PublicKey) {
+		return true
+	}
+	return onRouter.known && len(cfg.AllowedIPv4) > 0 &&
+		slices.ContainsFunc(o.readRCPeers(ctx, ndmsName), func(p rcPeer) bool { return p.Key == cfg.PublicKey && len(p.AllowIPs) == 0 })
+}
+
+// PeerLost — то же для туннеля, который запускать не собирались: интерфейс при
+// загрузке роутера поднял сам NDMS. Чтения — снимок списка и дерево rc, общие
+// на все туннели. Лечит Start.
+func (o *OperatorNativeWG) PeerLost(ctx context.Context, stored *storage.AWGTunnel) bool {
+	name := NewNWGNames(stored.NWGIndex).NDMSName
+	raw, err := o.fetchInterfaceRCI(ctx, name, query.SnapshotRecent)
+	return err == nil && o.peerLost(ctx, name, parsePeers(raw), peerConfig(stored))
+}
+
+// ensurePeer возвращает потерянного пира (peerLost). Звать до любой команды по
+// ключу пира — такая команда создала бы пустого пира, без allowed-ips и PSK.
+// Endpoint ставит вызывающий.
 func (o *OperatorNativeWG) ensurePeer(ctx context.Context, iface query.Confirmed, stored *storage.AWGTunnel) error {
 	onRouter := o.readPeers(ctx, iface)
 	cfg := peerConfig(stored)
-	if !onRouter.lacks(cfg.PublicKey) {
-		if !onRouter.known || len(cfg.AllowedIPv4) == 0 {
-			return nil
-		}
-		peers := o.readRCPeers(ctx, iface.Name())
-		if !slices.ContainsFunc(peers, func(p rcPeer) bool { return p.Key == cfg.PublicKey && len(p.AllowIPs) == 0 }) {
-			return nil
-		}
+	if !o.peerLost(ctx, iface.Name(), onRouter, cfg) {
+		return nil
 	}
 	ctx, cancel := renewCtx(ctx)
 	defer cancel()

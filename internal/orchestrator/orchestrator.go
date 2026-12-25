@@ -85,6 +85,7 @@ type NativeWGExecutor interface {
 	Delete(ctx context.Context, stored *storage.AWGTunnel) error
 	SuspendProxy(ctx context.Context, stored *storage.AWGTunnel) error
 	RestoreKmodTunnel(ctx context.Context, stored *storage.AWGTunnel) error
+	PeerLost(ctx context.Context, stored *storage.AWGTunnel) bool
 	GetState(ctx context.Context, stored *storage.AWGTunnel) tunnel.StateInfo
 	ResolveActiveWAN(ctx context.Context, stored *storage.AWGTunnel) string
 	GetTrackedEndpointIP(tunnelID string) string
