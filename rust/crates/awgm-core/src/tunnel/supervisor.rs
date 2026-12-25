@@ -1467,7 +1467,7 @@ mod tests {
         x.add(B, Backend::NativeWg, 2, "running", None, |_| {}).await;
         // Адрес пира в ядре — тот же, что в записи: перерезолв `Boot` команд не шлёт.
         let ep = Some("192.0.2.1:51820".parse().unwrap());
-        x.wg.set("nwg2", vec![PeerStat { public_key: [0; 32], endpoint: ep, last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
+        x.wg.set("nwg2", vec![PeerStat { public_key: [0; 32], endpoint: ep, last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![("0.0.0.0".parse().unwrap(), 0)] }]);
         x.go();
         x.sync().await;
         let lines = x.lines();
@@ -1622,7 +1622,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn tunnels_q2_hooks_routed_by_link_only() {
         const V6: &str = "[2001:db8::1]:51820";
-        let stat = |ep: &str| vec![PeerStat { public_key: [0; 32], endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }];
+        let stat = |ep: &str| vec![PeerStat { public_key: [0; 32], endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![("0.0.0.0".parse().unwrap(), 0)] }];
         let mut x = sx().await;
         x.add(A, Backend::NativeWg, 2, "running", None, |c| c.peer.endpoint = V6.into()).await;
         // На `Boot` адрес в ядре верный (перерезолв молчит); затем его сбивает NDMS (B12).

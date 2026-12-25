@@ -191,6 +191,7 @@ impl Ndms {
     /// Адрес сервера, который NDMS отдал ядру роутера для пира `key` записи `id`: `0.0.0.0` или
     /// пира нет — ещё не отдал. В карте интерфейсов пиров нет. Чтение по имени (F546) — только
     /// записи, на команду которой NDMS только что ответил: отсутствующая дала бы E в его журнале.
+    /// Цена чтения для NDMS — как у всего списка (F546).
     pub async fn peer_remote(&self, id: &str, key: &str) -> Result<Option<IpAddr>, RciError> {
         let peers = self.rci.get(&format!("show/interface/{id}/wireguard/peer")).await?;
         let peer = peers.as_array().into_iter().flatten().find(|p| p["public-key"] == key);
