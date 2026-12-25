@@ -852,9 +852,12 @@ impl Task {
             Backend::NativeWg => {
                 let r = native::apply_edit(&self.w, &self.id, old, self.v6_endpoint(t).await).await;
                 self.stepped(r.sent, t);
-                // Новый адрес — в память: прежний сравнивал бы перерезолв не с тем (minor).
-                if let Ok(Some(ep)) = r.result {
-                    self.change_mem(|m| m.endpoint.replace(ep) != Some(ep));
+                match r.result {
+                    // Новый адрес — в память: прежний сравнивал бы перерезолв не с тем (minor).
+                    Ok(Some(ep)) => self.change_mem(|m| m.endpoint.replace(ep) != Some(ep)),
+                    // Новый пир мог встать: адрес прежнего сервера повтор поставил бы ему.
+                    Err(_) if t.peer().endpoint != old.peer().endpoint => self.change_mem(|m| m.endpoint.take().is_some()),
+                    _ => {}
                 }
                 r.result.map(|_| false)
             }
@@ -4207,6 +4210,41 @@ mod tests {
         assert!(!x.t().stale());
         let lines = x.lines();
         assert!(!lines.is_empty() && lines.iter().all(|l| l.ends_with("endpoint [2001:db8::2]:51820")), "{lines:?}");
+    }
+
+    // Ревью круга 8, N10: сервер задан именем, новый пир встал, а сети отвергнуты — прежний
+    // IPv6-адрес новому пиру повтор не ставит. Отказ правки без смены сервера адрес не забывает.
+    // Мутация: память не забыта / забыта при любом отказе → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_v6_endpoint_of_old_server_forgotten_after_failed_change() {
+        for moved in [true, false] {
+            let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+            let dns = x.swap_dns();
+            dns.set(Ok("2001:db8::1"));
+            x.wg.set("nwg2", vec![live(V6_EP, true)]);
+            x.adopted().await;
+            x.f.rule("allow-ips", Reply::Status("nope"));
+            if moved {
+                dns.set(Ok("192.0.2.77"));
+            }
+            let e = peer_edit(&x.t(), |p| if moved { p.endpoint = "other.example.com:51820".into() } else { p.allowed_ips = vec!["10.0.0.0/8".into()] });
+            x.edit(e).await;
+            assert!(x.t().stale());
+            // Новый пир — с заглушкой и без сетей.
+            x.wg.set("nwg2", vec![live(conf::NDMS_ENDPOINT_PLACEHOLDER, false)]);
+            x.lines_from = x.rec.lines().len();
+            x.f.clear_rules();
+            x.ev(Event::Enable);
+            x.sync().await;
+            assert!(!x.t().stale());
+            let lines = x.lines();
+            assert_eq!(lines.is_empty(), moved, "{lines:?}");
+            if !moved {
+                // Первым — ещё до перенацеливания: повтор с адресом из памяти.
+                assert_eq!(lines.len(), 2, "{lines:?}");
+            }
+            assert_eq!(x.mem().endpoint, Some(if moved { "192.0.2.77:51820" } else { V6_EP }.parse().unwrap()));
+        }
     }
 
     // CARRY задачи 11/12: неприменённая правка видна причиной, переживает время без
