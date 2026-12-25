@@ -880,13 +880,21 @@ func (f *lifecycleTunnels) Stop(context.Context, string) error {
 	f.calls = append(f.calls, "stop")
 	return f.stopErr
 }
-func (f *lifecycleTunnels) Start(context.Context, string) error {
-	f.calls = append(f.calls, "start")
+func (f *lifecycleTunnels) Start(ctx context.Context, _ string) error {
+	f.noteCall(ctx, "start")
 	return f.startErr
 }
-func (f *lifecycleTunnels) Restart(context.Context, string) error {
-	f.calls = append(f.calls, "restart")
+func (f *lifecycleTunnels) Restart(ctx context.Context, _ string) error {
+	f.noteCall(ctx, "restart")
 	return f.restartErr
+}
+
+// noteCall помечает подъём, пришедший на отменённом контексте или без срока.
+func (f *lifecycleTunnels) noteCall(ctx context.Context, call string) {
+	if _, limited := ctx.Deadline(); !limited || ctx.Err() != nil {
+		call += " (bad ctx)"
+	}
+	f.calls = append(f.calls, call)
 }
 func (f *lifecycleTunnels) ReplaceConfig(_ context.Context, _, cfg, _ string) error {
 	f.calls = append(f.calls, "replace")
@@ -1033,6 +1041,22 @@ func TestLocal_ReplaceTunnelConfigStopsAndStarts(t *testing.T) {
 				if got, want := ft.enabled["tn-1"], enabled && name != "none"; got != want {
 					t.Errorf("%s, enabled=%v: autostart restored = %v, want %v", name, enabled, got, want)
 				}
+			}
+		}
+	})
+
+	t.Run("the agent hanging up does not stop the bring-up", func(t *testing.T) {
+		gone, cancel := context.WithCancel(ctx)
+		cancel()
+		for want, fail := range map[string]func(*lifecycleTunnels){
+			"stop replace start": func(f *lifecycleTunnels) { f.replaceErr = tunnel.ErrParseConf },
+			"stop restart":       func(f *lifecycleTunnels) { f.stopErr = fmt.Errorf("boom") },
+		} {
+			l, ft, _ := newLifecycle(t, tunnel.StateRunning)
+			fail(ft)
+			_, _ = l.ReplaceTunnelConfig(gone, "tn-1", "cfg", "")
+			if got := strings.Join(ft.calls, " "); got != want {
+				t.Errorf("calls = %q, want %q", got, want)
 			}
 		}
 	})

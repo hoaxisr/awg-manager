@@ -155,3 +155,40 @@ func TestTunnelUpdate_FailedRestartInResponse(t *testing.T) {
 		}
 	}
 }
+
+// Вкладку закрыли, пока правка применялась: она сохранена, и перезапуск на новое
+// подключение доходит до запуска, а DNS — до выходов AWG. Прежде оркестратор
+// бросал очередь между остановкой и запуском. Мутация: контекст запроса →
+// красный.
+func TestEditTunnel_ClientGoneRestartCompletes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h, store := newTunnelsUpdateHarness(t, nil)
+	h.svc = &ispChoiceSvc{wan: wan.NewModel(), stubTunnelSvc: stubTunnelSvc{
+		stateFn:  func(string) tunnel.StateInfo { return tunnel.StateInfo{State: tunnel.StateRunning} },
+		updateFn: func(context.Context, *storage.AWGTunnel, *storage.AWGTunnel) error { cancel(); return nil },
+	}}
+	h.orch = orchestrator.New(store, nil, nil, nil, nil, nil)
+	synced := false
+	h.awgDNSSync = func(ctx context.Context, _ string) error {
+		_, limited := ctx.Deadline()
+		synced = ctx.Err() == nil && limited
+		return nil
+	}
+	seedTunnel(t, store, &storage.AWGTunnel{ID: "awg10", Name: "t", Enabled: true, Backend: "nativewg",
+		Interface: storage.AWGInterface{Address: "10.0.0.2/32", MTU: 1420},
+		Peer:      storage.AWGPeer{Endpoint: "198.51.100.1:51820", PublicKey: "pub"}})
+
+	edited, err := h.EditTunnel(ctx, "awg10", storage.AWGTunnel{ISPInterface: "eth3",
+		Interface: storage.AWGInterface{Address: "10.0.0.2/32", MTU: 1420, DNS: "9.9.9.9"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Операторов у оркестратора нет: дошедший до запуска отказывает этим.
+	if !strings.Contains(edited.StartError, "backend not available") {
+		t.Errorf("до запуска не дошло: %q", edited.StartError)
+	}
+	if !synced {
+		t.Error("DNS выходов AWG: контекст отменён или без срока")
+	}
+}

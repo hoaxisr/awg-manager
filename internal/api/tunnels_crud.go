@@ -338,6 +338,18 @@ func validateTunnelChain(store *storage.AWGTunnelStore, id, isp string) error {
 	return editRefused("цепочка туннелей замыкается на себя", "TUNNEL_CHAIN_CYCLE")
 }
 
+// bringUpLimit — предел подъёма туннеля, отвязанного от запроса: ожидание
+// замка, остановка и запуск. Зависший роутер не должен держать замок вечно.
+const bringUpLimit = 2 * time.Minute
+
+// BringUpContext — контекст подъёма туннеля, который остановили мы сами.
+// Отмену запроса он не слушает: оркестратор на отменённом контексте бросает
+// очередь между действиями (#426), и закрытая вкладка оставила бы туннель
+// остановленным (F520).
+func BringUpContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), bringUpLimit)
+}
+
 // EditedTunnel — итог EditTunnel. Warnings — конфликты адресов после правки и
 // то, что применится не сразу. NeedsRestart — правка убрала параметр
 // из .conf работающего kernel-туннеля: ядро держит прежнее значение до
@@ -522,6 +534,11 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		}
 		return EditedTunnel{}, editRefused(err.Error(), "UPDATE_FAILED")
 	}
+
+	// Правка в записи: остальное — перезапуск, DNS выходов — доводится, даже
+	// если клиент ушёл.
+	ctx, cancel := BringUpContext(ctx)
+	defer cancel()
 
 	// Sync orchestrator's in-memory cache with the new storage state
 	// before we hit StopMonitoring / RestartEvent etc. — decide() reads
@@ -929,10 +946,13 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Повторный старт откатывает НАШ Stop ниже, а не исполняет новую команду
-	// пользователя, поэтому отмену запроса он не слушает: оркестратор на
-	// отменённом контексте ничего не делает (#426), а Stop уже снял Enabled —
-	// закрытая вкладка оставила бы туннель выключенным и после ребута (F520).
-	restartCtx := context.WithoutCancel(r.Context())
+	// пользователя: Stop уже снял Enabled, и закрытая вкладка оставила бы
+	// туннель выключенным и после ребута (F520). Срок — у каждой попытки свой.
+	bringUp := func(up func(context.Context, string) error) error {
+		ctx, cancel := BringUpContext(r.Context())
+		defer cancel()
+		return up(ctx, id)
+	}
 
 	// Check if running — need to stop before replacing config. Туннель без
 	// связи (Starting, Broken) — тоже: замена .conf его и чинит (#702).
@@ -944,7 +964,7 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 		if !stored.Enabled {
 			return
 		}
-		if err := h.svc.SetEnabled(restartCtx, id, true); err != nil {
+		if err := h.svc.SetEnabled(context.WithoutCancel(r.Context()), id, true); err != nil {
 			h.log.Warn("replace", stored.Name, "Restore autostart failed: "+err.Error())
 		}
 	}
@@ -969,7 +989,7 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 			// кэш оркестратора по-прежнему считает туннель работающим, и
 			// Start был бы пустым; Restart в обоих состояниях поднимает
 			// туннель и пишет Enabled=true. Конфиг не тронут — прежний.
-			if rErr := h.svc.Restart(restartCtx, id); rErr != nil {
+			if rErr := bringUp(h.svc.Restart); rErr != nil {
 				h.log.Warn("replace", stored.Name, "Restart after failed stop failed: "+rErr.Error())
 				keepEnabled()
 			}
@@ -984,7 +1004,7 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 		// оставил бы работавший туннель выключенным (F520). Конфиг при отказе
 		// прежний — поднимается то, что работало.
 		if wasRunning {
-			if startErr := h.svc.Start(restartCtx, id); startErr != nil {
+			if startErr := bringUp(h.svc.Start); startErr != nil {
 				h.log.Warn("replace", stored.Name, "Restart after failed config replace failed: "+startErr.Error())
 				keepEnabled()
 			}
@@ -1008,7 +1028,7 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 	// Restart if was running
 	startError := ""
 	if wasRunning {
-		if err := h.svc.Start(restartCtx, id); err != nil {
+		if err := bringUp(h.svc.Start); err != nil {
 			h.log.Warn("replace", stored.Name, "Start after config replace failed: "+err.Error())
 			startError = err.Error()
 			keepEnabled()

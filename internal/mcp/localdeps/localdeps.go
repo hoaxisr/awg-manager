@@ -922,6 +922,12 @@ func (l *Local) ReplaceTunnelConfig(ctx context.Context, id, cfg, newName string
 			l.tunnelLog.Warn("replace-config", id, "Restore autostart failed (MCP): "+err.Error())
 		}
 	}
+	// Подъём откатывает НАШ Stop и отмену запроса агента не слушает (F520).
+	bringUp := func(up func(context.Context, string) error) error {
+		ctx, cancel := api.BringUpContext(ctx)
+		defer cancel()
+		return up(ctx, id)
+	}
 	if wasRunning {
 		if err := l.c.Tunnels.Stop(ctx, id); err != nil {
 			// Замок занят — конфиг и туннель не тронуты, повтор пройдёт.
@@ -930,7 +936,7 @@ func (l *Local) ReplaceTunnelConfig(ctx context.Context, id, cfg, newName string
 			// работавший туннель лежал бы и после ребута (F659). Restart, а не
 			// Start: кэш оркестратора может считать туннель работающим.
 			if !errors.Is(err, tunnel.ErrOperationInProgress) {
-				if rErr := l.c.Tunnels.Restart(context.WithoutCancel(ctx), id); rErr != nil {
+				if rErr := bringUp(l.c.Tunnels.Restart); rErr != nil {
 					l.tunnelLog.Warn("replace-config", id, "Restart after failed stop failed (MCP): "+rErr.Error())
 					keepEnabled()
 				}
@@ -941,9 +947,9 @@ func (l *Local) ReplaceTunnelConfig(ctx context.Context, id, cfg, newName string
 	if err := l.c.Tunnels.ReplaceConfig(ctx, id, cfg, newName); err != nil {
 		l.tunnelLog.Warn("replace-config", id, "Failed to replace tunnel config (MCP): "+err.Error())
 		// Туннель остановлен выше, конфиг при отказе прежний: поднимаем то,
-		// что работало (класс F520), не слушая отмену запроса агента.
+		// что работало (класс F520).
 		if wasRunning {
-			if sErr := l.c.Tunnels.Start(context.WithoutCancel(ctx), id); sErr != nil {
+			if sErr := bringUp(l.c.Tunnels.Start); sErr != nil {
 				l.tunnelLog.Warn("start", id, "Failed to restart tunnel after failed config replace (MCP): "+sErr.Error())
 				keepEnabled()
 			}
@@ -953,7 +959,7 @@ func (l *Local) ReplaceTunnelConfig(ctx context.Context, id, cfg, newName string
 	l.tunnelLog.Info("replace-config", id, "Tunnel config replaced (MCP)")
 	var warnings []string
 	if wasRunning {
-		if err := l.c.Tunnels.Start(context.WithoutCancel(ctx), id); err != nil {
+		if err := bringUp(l.c.Tunnels.Start); err != nil {
 			l.tunnelLog.Warn("start", id, "Failed to start tunnel after config replace (MCP): "+err.Error())
 			warnings = append(warnings, "tunnel config replaced but failed to restart: "+err.Error())
 			keepEnabled()

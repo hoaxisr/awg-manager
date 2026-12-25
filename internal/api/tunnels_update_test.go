@@ -298,6 +298,7 @@ type stubTunnelSvc struct {
 	replaceNames   []string
 	startCalls     int
 	startCtxErrs   []error
+	unbounded      bool // Start или Restart пришёл без срока
 	startErr       error
 	restartCalls   int
 	restartCtxErrs []error
@@ -331,6 +332,7 @@ func (s *stubTunnelSvc) Delete(ctx context.Context, tunnelID string) error {
 func (s *stubTunnelSvc) Start(ctx context.Context, _ string) error {
 	s.startCalls++
 	s.startCtxErrs = append(s.startCtxErrs, ctx.Err())
+	s.noteLimit(ctx)
 	return s.startErr
 }
 func (s *stubTunnelSvc) Stop(ctx context.Context, tunnelID string) error {
@@ -342,7 +344,13 @@ func (s *stubTunnelSvc) Stop(ctx context.Context, tunnelID string) error {
 func (s *stubTunnelSvc) Restart(ctx context.Context, _ string) error {
 	s.restartCalls++
 	s.restartCtxErrs = append(s.restartCtxErrs, ctx.Err())
+	s.noteLimit(ctx)
 	return s.restartErr
+}
+func (s *stubTunnelSvc) noteLimit(ctx context.Context) {
+	if _, ok := ctx.Deadline(); !ok {
+		s.unbounded = true
+	}
 }
 func (s *stubTunnelSvc) CheckAddressConflicts(context.Context, string) []string { return nil }
 func (s *stubTunnelSvc) GetState(_ context.Context, tunnelID string) tunnel.StateInfo {
@@ -1235,8 +1243,8 @@ func TestTunnelReplaceConf_RestartIgnoresClientCancel(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/tunnels/replace?id=awg11", bytes.NewReader(body)).WithContext(ctx)
 			h.ReplaceConf(httptest.NewRecorder(), req)
 
-			if len(stub.startCtxErrs) != 1 || stub.startCtxErrs[0] != nil {
-				t.Fatalf("Start получил контекст с ошибкой %v, ждали живой", stub.startCtxErrs)
+			if len(stub.startCtxErrs) != 1 || stub.startCtxErrs[0] != nil || stub.unbounded {
+				t.Fatalf("Start получил контекст с ошибкой %v, без срока: %v; ждали живой и со сроком", stub.startCtxErrs, stub.unbounded)
 			}
 		})
 	}
@@ -1267,7 +1275,7 @@ func TestTunnelReplaceConf_FailedStopRestartsTunnel(t *testing.T) {
 	if stub.replaceCalls != 0 {
 		t.Fatal("замена пошла после отказа Stop")
 	}
-	if stub.restartCalls != 1 || stub.restartCtxErrs[0] != nil || stub.startCalls != 0 {
+	if stub.restartCalls != 1 || stub.restartCtxErrs[0] != nil || stub.startCalls != 0 || stub.unbounded {
 		t.Fatalf("ждали один Restart на живом контексте: restart=%d ctx=%v start=%d",
 			stub.restartCalls, stub.restartCtxErrs, stub.startCalls)
 	}
