@@ -8165,7 +8165,7 @@ async fn foreign_tunnel_check_untouched() {
     let mut plain = tunnel_json("t-chkddd", "Свой, не WARP", "203.0.113.5:51820", Some("freevpn"));
     plain["peer"]["publicKey"] = json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
     for t in [&mut foreign, &mut plain] {
-        t["check"]["settings"]["excludeColos"] = json!([]);
+        t["check"]["settings"]["excludeColos"] = json!(["OVB"]);
     }
     let h = gw_module("fv-check-foreign", json!([foreign, plain])).await;
     let m = h.started().await;

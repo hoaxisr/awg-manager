@@ -740,8 +740,9 @@ mod tests {
     fn recovered_leaves_queue() {
         let mut b = Book::default();
         b.failed(A, S);
+        b.failed(B, S);
         b.recovered(A);
-        assert_eq!(b.start_next(), None);
+        assert_eq!(b.start_next().unwrap().0, B, "следующего не заслоняет");
     }
 
     // Мутация: выдавать при занятом исполнителе / общий счёт → красный.
@@ -768,10 +769,14 @@ mod tests {
         b.start_next().unwrap();
         b.forget(B);
         b.forget(A);
+        assert!(!b.is_active(A), "по этому операция узнаёт, что не нужна");
         b.ended(A, Ended::Swapped);
         assert_eq!((b.has_episode(A), b.has_episode(B)), (false, false));
         assert_eq!(b.start_next(), None);
         assert!(b.failed(A, S).queued);
+        b.failed(B, S);
+        b.forget(A);
+        assert_eq!(b.start_next().unwrap().0, B, "следующего не заслоняет");
     }
 
     // Мутация: обнулять `skipped` при выдаче → следующий поиск через шесть серий, красный.
