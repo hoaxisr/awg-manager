@@ -849,7 +849,6 @@ mod tests {
         assert_eq!(t.peer().persistent_keepalive, None);
     }
 
-    // Мутация: edit заменяет запись целиком (owned из правки, а не из текущей) → красный.
     // Р14: правка kernel помнит, с чем устройство работает: первую из двух подряд; вернулась к ней —
     // забыто. nativewg и туннелю без записи помнить нечего; имя и WAN перезапуска не просят.
     // Мутация: помнится последняя / у nativewg тоже / у выключенного нет → красный.
@@ -886,6 +885,7 @@ mod tests {
         }
     }
 
+    // Мутация: edit заменяет запись целиком (owned из правки, а не из текущей) → красный.
     #[tokio::test]
     async fn storage_b3_edit_keeps_owned_set_between_read_and_write() {
         for link_first in [true, false] {

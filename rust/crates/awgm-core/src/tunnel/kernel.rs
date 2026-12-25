@@ -519,6 +519,10 @@ async fn bring_up(
             return Err(Reason::Kernel(format!("{k}: устройство не amneziawg")));
         }
     }
+    // Старт поверх неснятой конфигурации (без «Стоп»): её серверов имён в записи может уже не быть.
+    if mode == StartMode::Cold {
+        drop_dns(op, Some(own)).await?;
+    }
     // 4. Настройки NDMS одним батчем; IPv6 в NDMS не идёт (B5).
     let i = t.interface();
     let mut cmds = Vec::new();
@@ -541,7 +545,7 @@ async fn bring_up(
         Err(_) => None,
     };
     // Сервер имён, который мог встать, — в `owned` (ревью N10): снимет его откат или «Стоп».
-    let mut set = t.dns_set().to_vec();
+    let mut set = tunnel(&w.store.get(), op.id)?.dns_set().to_vec();
     for (n, a) in i.dns.iter().enumerate() {
         let maybe = failed.as_ref().is_none_or(|f| !f.contains(&(ns + n)));
         if maybe && !set.contains(a) {
@@ -804,16 +808,14 @@ async fn retarget_steps(
     if op.kind(k) != DevKind::Amneziawg {
         return Err(Reason::Kernel(format!("{k}: устройство не amneziawg")));
     }
+    // Правка сервера не применена — работает прежний пир: `set` с ключом записи добавил бы второго.
+    let key = &t.working_peer().unwrap_or(t.peer()).public_key;
     let cmd = Cmd {
         program: AWG,
-        args: ["set", k, "peer", &t.peer().public_key, "endpoint", &endpoint.to_string()].map(str::to_owned).to_vec(),
+        args: ["set", k, "peer", key, "endpoint", &endpoint.to_string()].map(str::to_owned).to_vec(),
         stdin: None,
     };
-    // Правка сервера не применена — работает прежний пир, адрес у него уже этот; `set` с ключом
-    // записи добавил бы второго.
-    if !t.restart_pending() {
-        op.run(&cmd).await.map_err(kernel)?;
-    }
+    op.run(&cmd).await.map_err(kernel)?;
     place_route(op, endpoint.ip(), wan, parent, k).await
 }
 
