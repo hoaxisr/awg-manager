@@ -567,14 +567,16 @@ func (o *OperatorNativeWG) startNative(ctx context.Context, stored *storage.AWGT
 
 	if endpointIsV6 {
 		// NDMS применяет up асинхронно и в ходе поднятия сам переписывает
-		// kernel-endpoint значением из конфига (заглушкой) — одиночный wg set
-		// сразу после батча может проиграть гонку или застать девайс ещё не
-		// созданным. Поэтому сперва ждём, пока он отдаст ядру заглушку; не
-		// дождались — ставим так. Ретраи покрывают старт, endpoint-страж — все
+		// kernel-endpoint значением из конфига (заглушкой), поэтому wg set —
+		// последним. Ожидание перед ним гонку НЕ закрывает: у IPv6-пира
+		// NDMS всегда показывает адрес заглушки, что бы ни стояло в ядре, и
+		// чтение лишь подтверждает, что пир есть. Адрес, поставленный сразу
+		// после ответа, на KN-1810 держался. Ретраи — на случай ещё не
+		// созданного девайса, endpoint-страж — на перезапись адреса и на все
 		// дальнейшие переприменения конфига NDMS (ребут, up/down, failover,
 		// ping-check).
 		if err := o.queries.Peers.WaitEndpoint(ctx, iface, pubkey, ndmsEndpointPlaceholder); err != nil {
-			o.appLog.Full("start", names.NDMSName, "заглушку в ядре не дождались: "+err.Error())
+			o.appLog.Full("start", names.NDMSName, "пира на роутере не дождались: "+err.Error())
 		}
 		var setErr error
 		for attempt := 0; attempt < 3; attempt++ {

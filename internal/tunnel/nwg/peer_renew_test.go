@@ -179,12 +179,13 @@ func TestSyncPeer_Renew_NoKeepalive_NetsSent(t *testing.T) {
 }
 
 // Новый сервер по IPv6: в NDMS — заглушка, и сети с keepalive снова пишут её
-// ядру. Настоящий адрес ставится один раз — после них.
+// ядру. Настоящий адрес ставится один раз — после них. В списке пиров NDMS у
+// IPv6-сервера всегда адрес заглушки (KN-1810).
 func TestSyncPeer_Renew_IPv6(t *testing.T) {
 	o, _, _, f, srv := newLifecycleOperator(t, true, true)
 	f.SetDetail("Wireguard0", peerDetail("pk"))
 	stubWGTool(t, srv.log, "/opt/bin/wg", nil)
-	peerAddrs(f, srv.log, "0.0.0.0", "127.0.0.1")
+	peerAddrs(f, srv.log, "127.0.0.1")
 	stored, prev := renewStored()
 	stored.Peer.Endpoint = "[2001:db8::7]:2408"
 	if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
@@ -194,7 +195,7 @@ func TestSyncPeer_Renew_IPv6(t *testing.T) {
 	if !strings.Contains(got[0], `"no":true`) || !strings.Contains(got[0], ndmsEndpointPlaceholder) || !strings.Contains(got[1], "allow-ips") {
 		t.Fatalf("батчи: %v", got)
 	}
-	wantEvents(t, srv, "rci-batch", "адрес 0.0.0.0", "адрес 127.0.0.1", "rci-batch", "wg set nwg0 peer pk endpoint [2001:db8::7]:2408")
+	wantEvents(t, srv, "rci-batch", "адрес 127.0.0.1", "rci-batch", "wg set nwg0 peer pk endpoint [2001:db8::7]:2408")
 }
 
 // Пир с IPv6-сервером стоит, правка меняет сети или keepalive: NDMS отдаёт ядру
@@ -236,19 +237,19 @@ func TestSyncPeer_IPv6_FieldsChanged_KernelEndpointLast(t *testing.T) {
 	}
 }
 
-// Запуск с IPv6: wg set — после того, как NDMS отдал ядру заглушку.
-func TestStart_IPv6_WaitsForPlaceholder(t *testing.T) {
+// Запуск с IPv6: wg set — последним, после connect и up: они отдают ядру заглушку.
+func TestStart_IPv6_KernelEndpointLast(t *testing.T) {
 	o, _, _, f, srv := newLifecycleOperator(t, true, true)
 	f.SetDetail("Wireguard0", peerDetail("pk"))
 	stubWGTool(t, srv.log, "/opt/bin/wg", nil)
-	peerAddrs(f, srv.log, "0.0.0.0", "127.0.0.1")
+	peerAddrs(f, srv.log, "127.0.0.1")
 	stored := nwgStored(awgObfuscatedIface())
 	stored.Peer.Endpoint = "[2001:db8::7]:2408"
 	o.resolveFn = func(string) (string, int, error) { return "2001:db8::7", 2408, nil }
 	if err := o.Start(context.Background(), stored); err != nil {
 		t.Fatal(err)
 	}
-	wantEvents(t, srv, "rci-batch", "адрес 0.0.0.0", "адрес 127.0.0.1", "wg set nwg0 peer pk endpoint [2001:db8::7]:2408")
+	wantEvents(t, srv, "rci-batch", "адрес 127.0.0.1", "wg set nwg0 peer pk endpoint [2001:db8::7]:2408")
 }
 
 // Пока новый пир ждёт адреса, страж по прежней записи вернул бы снятого.

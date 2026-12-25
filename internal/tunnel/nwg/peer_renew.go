@@ -136,7 +136,9 @@ func renewCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 // подключает его по привязке туннеля, затем — при wait — ждёт, пока NDMS отдаст
 // адрес сервера ядру. Сетей и keepalive у пира ещё нет, их ставит finishPeer: и
 // то и другое начинает рукопожатие, а до адреса оно уходит на 0.0.0.0, следующее
-// — через 5 с (KN-1810, NDMS 5.2.2). Ошибка — пира на роутере может не быть.
+// — через 5 с (KN-1810, NDMS 5.2.2). У IPv6-сервера ждать нечего: NDMS всегда
+// показывает адрес заглушки, а настоящий ставит вызывающий последним (wg set).
+// Ошибка — пира на роутере может не быть.
 func (o *OperatorNativeWG) renewPeer(ctx context.Context, iface query.Confirmed, stored *storage.AWGTunnel, cfg payloads.PeerConfig, drop []string, connect, wait bool) error {
 	var cmds []any
 	for _, key := range drop {
