@@ -43,7 +43,7 @@
 		<Notice tone="warn">
 			{m.m_shoes_conflict()}
 			{#snippet actions()}
-				<Button size="md" onclick={() => page.takeRemote()}>{m.m_shoes_conflict_take()}</Button>
+				<Button size="md" onclick={() => page.cancel()}>{m.m_shoes_conflict_take()}</Button>
 				<Button size="md" onclick={() => (confirming = true)}>{m.m_shoes_conflict_force()}</Button>
 			{/snippet}
 		</Notice>

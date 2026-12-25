@@ -61,7 +61,7 @@ describe('shoes errors: a refused request', () => {
 	it('a refusal without its own code is named by what was asked', () => {
 		const e = err('internal', undefined, 500);
 		expect([errorText(e, 'enable'), errorText(e, 'disable'), errorText(e, 'save'), errorText(e, 'select')]).toEqual([
-			'Не удалось проверить, свободен ли FIRC. Повторите',
+			'Не удалось включить маршрутизацию',
 			'Не всё убрано с роутера, маршрутизация осталась включённой. Выключите ещё раз',
 			'Настройки не сохранены',
 			'Выбор не сохранён',
@@ -164,6 +164,20 @@ describe('shoes errors: the last error of the state', () => {
 			'Не всё убрано с роутера, маршрутизация осталась включённой. Выключите ещё раз',
 			'Маршрутизация выключена, но не всё убрано с роутера',
 		]);
+	});
+
+	// На что модуль повторяет уборку без права — BEHAVIOR.md, B45. Мутация: один совет на всё → красный.
+	it('what was left on the router without the right comes with what to do', () => {
+		const right = { held: false, holder: null, lock: null, error: null };
+		const engine = { status: 'absent' as const, version: null, build: null, reason: null };
+		const advice = (changes: Partial<ShoesState>) => last('shoes.teardown_failed', { right, running: false, ready: false, ...changes })?.advice;
+		const wait = 'Уборка повторится сама, когда изменится состояние любого туннеля или вы сохраните настройки этой страницы.';
+		expect([advice({}), advice({ right: { ...right, holder: 'firc' } }), advice({ engine })]).toEqual([
+			'Включите маршрутизацию и выключите снова.',
+			wait,
+			wait,
+		]);
+		expect(last('shoes.teardown_failed')?.advice).toBeUndefined();
 	});
 
 	it('lastErrorView keeps the words of the module for the details only', () => {

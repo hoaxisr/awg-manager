@@ -590,7 +590,8 @@ describe('shoes page', () => {
 		expect(screen.getAllByRole('row')).toHaveLength(3);
 		// К строке правила, а не к началу страницы: прокрутку kit отменяет только это.
 		const closing = h.goto.mock.calls.filter(([to]) => to === '/engine/shoes').map(([, options]) => options);
-		expect(closing).toEqual(Array(3).fill({ replaceState: true, keepFocus: true, noScroll: true }));
+		// За «Удалить» последней строки адрес забывает и сама страница: такого правила уже нет.
+		expect(closing).toEqual(Array(4).fill({ replaceState: true, keepFocus: true, noScroll: true }));
 	});
 
 	it('a window opened from a rule does not outlive it', async () => {
@@ -633,10 +634,32 @@ describe('shoes page', () => {
 		goTo('?rule=7');
 		await open();
 		expect(screen.getByRole('table')).toBeInTheDocument();
+		// Адрес забыт: иначе восьмое правило, добавленное потом, открылось бы по «Обновить».
+		expect(h.goto.mock.calls).toEqual([['/engine/shoes', { replaceState: true, keepFocus: true, noScroll: true }]]);
+		expect(here.search).toBe('');
 		cleanup();
+
+		h.goto.mockClear();
+		for (const [address, site] of [['?rule=0', 'a.example'], ['?rule=new', '']]) {
+			goTo(address);
+			await open();
+			expect(field('Сайты').value).toBe(site);
+			cleanup();
+		}
+		// Пока настроек нет, неизвестно, есть ли такая строка.
 		goTo('?rule=0');
-		await open();
-		expect(field('Сайты').value).toBe('a.example');
+		h.getModel.mockReturnValue(new Promise(() => {}));
+		render(Page);
+		await flush();
+		expect(h.goto).not.toHaveBeenCalled();
+	});
+
+	it('without rules yet nothing is said about the DNS of the router', async () => {
+		const { unmount } = await open(OFF, model());
+		expect(document.body).not.toHaveTextContent('Если в роутере прописан');
+		unmount();
+		await open(OFF);
+		expect(document.body).toHaveTextContent('Если в роутере прописан сервер DNS 172.18.0.2');
 	});
 
 	it('with a foreign change the marks of the running rules are not shown at the rows of the draft', async () => {

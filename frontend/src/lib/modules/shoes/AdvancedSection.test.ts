@@ -107,8 +107,14 @@ describe('shoes advanced settings', () => {
 		expect(none.last().ruleCacheDir).toBe('shoes-rules');
 	});
 
-	it('a cache warning marks the collapsed link', async () => {
-		show(model({ ruleCacheDir: 'shoes-rules' }), { state: NO_SPACE });
+	it('a cache warning opens the section; folded again, it marks the link', async () => {
+		const { rerender } = show(model({ ruleCacheDir: 'shoes-rules' }), { state: NO_SPACE });
+		expect(toggle()).toHaveAttribute('aria-expanded', 'true');
+		expect(screen.getByText(/На диске мало места/)).toBeVisible();
+		await fireEvent.click(toggle());
+		// То же предупреждение в новом ответе свёрнутое не раскрывает.
+		await rerender({ state: structuredClone(NO_SPACE) });
+		expect(toggle()).toHaveAttribute('aria-expanded', 'false');
 		expect(toggle()).toHaveAccessibleName(/На диске мало места/);
 		expect(toggle().querySelector('.variant-warning')).not.toBeNull();
 		await fireEvent.click(toggle());
@@ -118,6 +124,18 @@ describe('shoes advanced settings', () => {
 		// Копии уже выключили: говорить не о чем.
 		show(model(), { state: NO_SPACE });
 		expect(toggle()).toHaveAccessibleName('Дополнительные настройки');
+		expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+	});
+
+	it('what would not be saved here opens the section and marks it when folded', async () => {
+		show(model({ dnsServers: [] }));
+		expect(field('Серверы DNS')).toBeVisible();
+		await fireEvent.click(toggle());
+		expect(toggle()).toHaveAccessibleName(/Проверьте адрес сервера DNS/);
+		cleanup();
+		// Чужая незаполненность этот раздел не касается.
+		show(model({ fallback: { tunnel: '' } }));
+		expect(toggle()).toHaveAttribute('aria-expanded', 'false');
 	});
 
 	it('a refusal opens the section and stands at its field', async () => {

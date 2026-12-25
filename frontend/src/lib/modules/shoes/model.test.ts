@@ -27,7 +27,6 @@ import {
 	sameModel,
 	setCache,
 	twinsOf,
-	withSites,
 	type Draft,
 	type Place,
 } from './model';
@@ -214,12 +213,6 @@ describe('shoes model: fields of a rule', () => {
 				{ line: 8, text: '2001:db8::/129' },
 			],
 		});
-	});
-
-	// Мутация: писать сайты в domains → красный.
-	it('exact domains are not touched by the sites field', () => {
-		const edited = withSites(foreign.rules[0], parseSites('b.example').values);
-		expect(edited).toEqual({ ...foreign.rules[0], domains: ['exact.example'], domainSuffixes: ['b.example'] });
 	});
 
 	// Мутация: забыть одно из полей → красный.

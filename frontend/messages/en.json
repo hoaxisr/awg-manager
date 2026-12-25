@@ -7631,11 +7631,14 @@
 	"m_shoes_error_busy": "{name} controls the routes now",
 	"m_shoes_error_busy_unnamed": "Another service has taken the routes",
 	"m_shoes_error_right": "Could not check whether FIRC is free. Try again",
+	"m_shoes_error_not_enabled": "Could not turn routing on",
 	"m_shoes_error_firc_not_released": "FIRC has not released the routes yet. Turn routing on again",
 	"m_shoes_error_firc_outdated": "Update FIRC: this version cannot give up the routes",
 	"m_shoes_error_firc_release_failed": "Could not stop the rules of FIRC",
 	"m_shoes_error_teardown": "Not everything was removed from the router and routing is still on. Turn it off again",
 	"m_shoes_error_leftovers": "Routing is off, but not everything was removed from the router",
+	"m_shoes_error_leftovers_toggle": "Turn routing on and off again.",
+	"m_shoes_error_leftovers_wait": "The cleanup repeats by itself when the state of any tunnel changes or when you save the settings on this page.",
 	"m_shoes_error_not_saved": "The settings were not saved",
 	"m_shoes_error_not_running": "Routing does not work, so there is nothing to choose",
 	"m_shoes_error_choice_not_saved": "The choice was not saved",
@@ -7686,6 +7689,8 @@
 	"m_shoes_busy_open": "Open FIRC",
 	"m_shoes_engine_absent": "The engine is not installed",
 	"m_shoes_engine_unsupported": "This version of the engine is not supported",
+	"m_shoes_engine_reinstall": "Reinstall the routing component.",
+	"m_shoes_engine_update": "Update the routing component.",
 	"m_shoes_open_list": "Open the list",
 	"m_shoes_start_again": "Start again",
 	"m_shoes_blocked": [
@@ -7740,6 +7745,7 @@
 	"m_shoes_dns_title": "Set this DNS server on the router:",
 	"m_shoes_dns_text": "Without it the rules for sites will not work. Router page “Internet safety”, section “DNS configuration”.",
 	"m_shoes_dns_copy": "Copy",
+	"m_shoes_dns_remove": "If the router has {dns} set as a DNS server, remove it: without routing it does not answer.",
 	"m_shoes_pending_routes": [
 		{
 			"declarations": [

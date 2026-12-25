@@ -5,9 +5,10 @@
 	import { m } from '$lib/i18n';
 	import type { Model, ShoesState } from './api';
 	import { cacheErrorText } from './errors';
-	import { dnsFromText, dnsToText, setCache, type Draft, type Place } from './model';
+	import { dnsFromText, dnsToText, problems, setCache, type Draft, type Place } from './model';
 	import Notice from './Notice.svelte';
 	import SectionTable from './SectionTable.svelte';
+	import { PROBLEMS } from './words';
 
 	interface Props {
 		draft: Draft;
@@ -28,11 +29,6 @@
 	const model = $derived(draft.model);
 	const set = (changes: Partial<Model>) => onedit({ ...draft, model: { ...model, ...changes } });
 
-	let open = $state(false);
-	// Отказ — в свёрнутом поле не видно, что править.
-	$effect(() => {
-		if (error) open = true;
-	});
 	const errorAt = (field: string) => (error?.place.field === field ? error.text : undefined);
 
 	/** Введённое как есть, пока оно о тех же серверах: иначе запятая под курсором исчезала бы. */
@@ -43,15 +39,31 @@
 
 	const kept = $derived(model.ruleCacheDir !== null);
 	const cacheError = $derived(kept && s?.ruleCacheError ? s.ruleCacheError : null);
+
+	/** Что здесь не в порядке: не даст сохранить или не даст запуститься без интернета. */
+	const warning = $derived.by(() => {
+		const broken = problems(model).find((p) => p.place.section === 'advanced');
+		if (broken) return PROBLEMS[broken.kind]();
+		return cacheError ? cacheErrorText(cacheError, listTitle) : '';
+	});
+
+	let open = $state(false);
+	// Свёрнутый раздел не показал бы, что править. Свернуть обратно можно: раскрывает только новый повод.
+	$effect(() => {
+		if (error) open = true;
+	});
+	$effect(() => {
+		if (warning) open = true;
+	});
 </script>
 
 <div class="advanced">
 	<button type="button" class="kv-link toggle" aria-expanded={open} aria-controls={id} onclick={() => (open = !open)}>
 		{m.m_shoes_place_advanced()}
 		<span class="chevron" class:open aria-hidden="true"><ChevronDown size={16} /></span>
-		{#if cacheError && !open}
+		{#if warning && !open}
 			<StatusDot variant="warning" />
-			<span class="sr-only">{cacheErrorText(cacheError, listTitle)}</span>
+			<span class="sr-only">{warning}</span>
 		{/if}
 	</button>
 	<div {id} hidden={!open}>

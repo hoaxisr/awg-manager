@@ -7885,11 +7885,14 @@
 	"m_shoes_error_busy": "Сейчас маршрутами управляет {name}",
 	"m_shoes_error_busy_unnamed": "Маршруты заняты другой службой",
 	"m_shoes_error_right": "Не удалось проверить, свободен ли FIRC. Повторите",
+	"m_shoes_error_not_enabled": "Не удалось включить маршрутизацию",
 	"m_shoes_error_firc_not_released": "FIRC ещё не освободил маршруты. Включите ещё раз",
 	"m_shoes_error_firc_outdated": "Обновите FIRC: эта версия не умеет уступать маршруты",
 	"m_shoes_error_firc_release_failed": "Не удалось остановить правила FIRC",
 	"m_shoes_error_teardown": "Не всё убрано с роутера, маршрутизация осталась включённой. Выключите ещё раз",
 	"m_shoes_error_leftovers": "Маршрутизация выключена, но не всё убрано с роутера",
+	"m_shoes_error_leftovers_toggle": "Включите маршрутизацию и выключите снова.",
+	"m_shoes_error_leftovers_wait": "Уборка повторится сама, когда изменится состояние любого туннеля или вы сохраните настройки этой страницы.",
 	"m_shoes_error_not_saved": "Настройки не сохранены",
 	"m_shoes_error_not_running": "Маршрутизация не работает, выбрать нельзя",
 	"m_shoes_error_choice_not_saved": "Выбор не сохранён",
@@ -7940,6 +7943,8 @@
 	"m_shoes_busy_open": "Открыть FIRC",
 	"m_shoes_engine_absent": "Движок не установлен",
 	"m_shoes_engine_unsupported": "Эта версия движка не подходит",
+	"m_shoes_engine_reinstall": "Переустановите компонент маршрутизации.",
+	"m_shoes_engine_update": "Обновите компонент маршрутизации.",
 	"m_shoes_open_list": "Открыть список",
 	"m_shoes_start_again": "Запустить снова",
 	"m_shoes_blocked": [
@@ -8000,6 +8005,7 @@
 	"m_shoes_dns_title": "Укажите в роутере сервер DNS",
 	"m_shoes_dns_text": "Без этого правила по сайтам не сработают. Страница роутера «Интернет-фильтры», раздел «Настройка DNS».",
 	"m_shoes_dns_copy": "Скопировать",
+	"m_shoes_dns_remove": "Если в роутере прописан сервер DNS {dns}, уберите его: без маршрутизации он не отвечает.",
 	"m_shoes_pending_routes": [
 		{
 			"declarations": [

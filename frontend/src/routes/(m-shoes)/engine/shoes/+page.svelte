@@ -70,19 +70,26 @@
 		untrack(() => (editing = null));
 	});
 
+	/** «Назад» браузера закрытое правило не открывает. Без noScroll — в начало страницы, мимо строки, на которой фокус. */
+	const toList = () => void goto('/engine/shoes', { replaceState: true, keepFocus: true, noScroll: true });
+
+	// Такой строки нет: иначе после добавленного правила тот же адрес открыл бы чужое.
+	$effect(() => {
+		if (model && opened === null && $page.url.searchParams.has('rule')) toList();
+	});
+
 	/** Поля — по одному: новый объект заставил бы редактор снова записать в него `true`, и о том же спросили бы дважды. */
 	function forget() {
 		typed.rule = false;
 		typed.window = false;
 	}
 
-	/** Обратно к списку; «Назад» браузера закрытое правило не открывает. */
+	/** Обратно к списку. */
 	function closeRule(next: Draft | null, row: number | 'new' | null) {
 		if (next) shoes.edit(next);
 		last = row;
 		typed.rule = false;
-		// Без noScroll — в начало страницы, мимо строки, на которой фокус.
-		void goto('/engine/shoes', { replaceState: true, keepFocus: true, noScroll: true });
+		toList();
 	}
 	const rows = $derived(model?.rules.map((r) => ruleRow(r, model, shoes.state, shoes.nodes, shoes.tunnels)) ?? []);
 	/** Номера правил в состоянии — уже по чужой модели: в этом черновике они показали бы не на те строки. */
@@ -129,7 +136,7 @@
 	}
 </script>
 
-<!-- Правило открыто, даже если компонент пропал: иначе недописанное потерялось бы. -->
+<!-- Правило открыто, даже если компонент пропал: иначе недописанное потерялось бы. Конец сессии его теряет (`kept`). -->
 {#snippet editor(d: Draft, i: number | 'new')}
 	{@const rule = i === 'new' ? null : d.model.rules[i]}
 	<RuleEditor
@@ -169,6 +176,7 @@
 				<StatePanel
 					state={shoes.state}
 					draft={noted}
+					noRules={shoes.base?.rules.length === 0}
 					titleOf={listTitle}
 					tunnelName={nameOf}
 					busy={shoes.toggling}

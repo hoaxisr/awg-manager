@@ -99,7 +99,7 @@ describe('shoes page: the draft', () => {
 
 		h.getModel.mockResolvedValue(B);
 		await event('shoes.model');
-		page.takeRemote();
+		page.cancel();
 		expect([sites(), page.dirty, page.conflict]).toEqual([['foreign.example'], false, false]);
 	});
 
@@ -149,6 +149,12 @@ describe('shoes page: the draft', () => {
 		page.edit(putRule(page.draft!, 1, rule({ domainSuffixes: ['mine.example'] })));
 		page.hold(false);
 		expect([sites(), page.conflict]).toEqual([['a.example', 'mine.example'], true]);
+	});
+
+	it('a rule opened before the first model does not keep it out', async () => {
+		page.hold(true);
+		await open();
+		expect(sites()).toEqual(['a.example', 'b.example']);
 	});
 
 	it('the same model read again keeps its objects, so the rows are not made anew', async () => {
@@ -323,8 +329,30 @@ describe('shoes page: reading', () => {
 		await event('shoes.state');
 		expect(page.nodes).toBe(NODES);
 		h.getNodes.mockRejectedValue(new ApiError('shoes.not_running', 'm', 409));
+		h.getState.mockResolvedValue({ ...ON, applied: ON.applied + 1 });
 		await event('shoes.state');
 		expect(page.nodes).toBeNull();
+		// Ответа о них так и нет — следующее состояние спрашивает снова.
+		h.getNodes.mockResolvedValue(NODES);
+		await event('shoes.state');
+		expect(page.nodes).toBe(NODES);
+	});
+
+	it('nodes are read again for another configuration or choice, not for every state', async () => {
+		await open(ON);
+		h.getNodes.mockClear();
+		// Так идёт запись большого списка: событие на каждую пачку маршрутов.
+		for (const pendingRoutes of [200, 100, 0]) {
+			h.getState.mockResolvedValue({ ...ON, pendingRoutes });
+			await event('shoes.state');
+		}
+		expect(h.getNodes).not.toHaveBeenCalled();
+		h.getState.mockResolvedValue({ ...ON, choices: { g: 't-1' } });
+		await event('shoes.state');
+		expect(h.getNodes).toHaveBeenCalledTimes(1);
+		h.getState.mockResolvedValue({ ...ON, choices: { g: 't-1' }, applied: ON.applied + 1 });
+		await event('shoes.state');
+		expect(h.getNodes).toHaveBeenCalledTimes(2);
 	});
 
 	it('coming back to the tab rereads everything', async () => {
@@ -397,6 +425,13 @@ describe('shoes page: delays', () => {
 		expect(h.testDelay).toHaveBeenCalledTimes(36);
 	});
 
+	it('a tunnel whose delay the engine knows is not tested, not even on the next visit', async () => {
+		const known = ids.slice(2).map((id) => ({ id, name: id, delayMs: 0 }));
+		h.getNodes.mockResolvedValue({ tunnels: [...known, { id: 't-0', name: 't-0', delayMs: null }], groups: [] });
+		await open(ON, many);
+		expect(h.testDelay.mock.calls).toEqual([[{ tunnel: 't-0' }], [{ tunnel: 't-1' }]]);
+	});
+
 	it('another configuration of the engine is tested anew, and its old delays are not shown', async () => {
 		await open(ON, many);
 		expect(h.testDelay).toHaveBeenCalledTimes(20);
@@ -407,10 +442,11 @@ describe('shoes page: delays', () => {
 		h.getState.mockResolvedValue({ ...ON, applied: ON.applied + 1 });
 		await event('shoes.state');
 		expect(page.nodes).toBeNull();
-		expect(h.testDelay).toHaveBeenCalledTimes(40);
 		const fresh: Nodes = { tunnels: [], groups: [] };
+		h.getNodes.mockResolvedValue(fresh);
 		nodes.resolve(fresh);
 		await flush();
+		expect(h.testDelay).toHaveBeenCalledTimes(40);
 		expect(page.nodes).toBe(fresh);
 	});
 
@@ -471,6 +507,24 @@ describe('shoes page: actions', () => {
 		h.getModel.mockClear();
 		await page.choose('g', 't-1');
 		expect([h.getNodes.mock.calls.length, page.chooseError, h.getModel.mock.calls.length]).toEqual([2, { group: 'g', error }, 0]);
+	});
+
+	it('the refusal of a choice goes with the model read again and with routing turned on', async () => {
+		await open(ON);
+		h.select.mockRejectedValue(new ApiError('internal', 'm', 500));
+		await page.choose('g', 't-1');
+		await event('shoes.state');
+		expect(page.chooseError).not.toBeNull();
+		await event('shoes.model');
+		expect(page.chooseError).toBeNull();
+
+		await page.choose('g', 't-1');
+		h.enable.mockRejectedValueOnce(new ApiError('internal', 'm', 500));
+		await page.setEnabled(true);
+		expect(page.chooseError).not.toBeNull();
+		h.enable.mockResolvedValue(undefined);
+		await page.setEnabled(true);
+		expect(page.chooseError).toBeNull();
 	});
 
 	it('a choice in a group that is gone rereads the model', async () => {

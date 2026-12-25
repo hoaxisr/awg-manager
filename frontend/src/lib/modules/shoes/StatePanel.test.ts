@@ -81,7 +81,35 @@ describe('shoes state panel', () => {
 		cleanup();
 		// Движок не отвечает — совет оставил бы дом без DNS.
 		show(shoesState({ ready: false, running: false }));
+		expect(text()).not.toContain('Укажите в роутере');
+	});
+
+	it('with routing down the DNS address is to be taken off the router', async () => {
+		const down = { running: false, ready: false };
+		const remove = (dns: string) => `Если в роутере прописан сервер DNS ${dns}, уберите его: без маршрутизации он не отвечает.`;
+		const { rerender } = show(shoesState({ ...down, clientDns: '172.19.7.2' }));
+		expect(text()).toContain(remove('172.19.7.2'));
+		// Выключенная маршрутизация своего адреса не называет.
+		const off = shoesState({ ...down, right: FREE, clientDns: null });
+		await rerender({ state: off });
+		expect(text()).toContain(remove('172.18.0.2'));
+		const engine = { status: 'absent' as const, version: null, build: null, reason: null };
+		await rerender({ state: shoesState({ ...down, engine }) });
+		expect(text()).toContain(remove('172.18.0.2'));
+
+		// Правил ещё не было — и DNS никто не советовал.
+		await rerender({ state: off, noRules: true });
 		expect(text()).not.toContain('сервер DNS');
+		await rerender({ noRules: false });
+		for (const state of [
+			shoesState(),
+			shoesState({ ready: false }),
+			// По этому адресу может отвечать другой движок.
+			shoesState({ ...down, right: { ...FREE, holder: 'ibbur' } }),
+		]) {
+			await rerender({ state });
+			expect(text()).not.toContain('Если в роутере прописан');
+		}
 	});
 
 	it('the toggle is disabled while another module holds the right and while a request is in flight', async () => {
@@ -110,12 +138,14 @@ describe('shoes state panel', () => {
 		const { ontoggle, rerender } = show(shoesState({ engine: absent, right: FREE, running: false, ready: false }));
 		expect(toggle()).toBeDisabled();
 		expect(text()).toContain('Движок не установлен');
+		expect(text()).toContain('Переустановите компонент маршрутизации.');
 		expect(screen.queryByText(m.failure_details())).toBeNull();
 
 		const unsupported = { ...absent, status: 'unsupported' as const, reason: 'version 0.3.8-awgm.1 is below 0.3.8-awgm.4' };
 		await rerender({ state: shoesState({ engine: unsupported, right: FREE, running: false, ready: false }) });
 		expect(toggle()).toBeDisabled();
 		expect(text()).toContain(m.m_shoes_engine_unsupported());
+		expect(text()).toContain('Обновите компонент маршрутизации.');
 		expect(text()).toContain('version 0.3.8-awgm.1 is below');
 
 		await rerender({ state: shoesState({ engine: absent, running: false, ready: false, blocked: ['192.0.2.0/24'] }) });
@@ -137,10 +167,28 @@ describe('shoes state panel', () => {
 		await fireEvent.click(button('Запустить снова')!);
 		expect(ontoggle.mock.calls).toEqual([[true]]);
 
-		// Движок работает на прежних списках — запускать нечего.
+		// Движок работает на прежних списках: новые настройки сам он не повторит (B46).
+		ontoggle.mockClear();
 		await rerender({ state: { ...failed, running: true, ready: true } });
 		expect(button('Открыть список')).toBeInTheDocument();
 		expect(button('Запустить снова')).toBeNull();
+		await fireEvent.click(button('Повторить')!);
+		expect(ontoggle.mock.calls).toEqual([[true]]);
+	});
+
+	it('nothing is offered to repeat where turning on would only refuse or is already going on', async () => {
+		const lastError = { code: 'shoes.exited', message: 'm', ruleList: null };
+		const { rerender } = show(shoesState());
+		const offered = () => [button('Повторить'), button('Запустить снова')].some(Boolean);
+		expect(offered()).toBe(false);
+		await rerender({ state: shoesState({ ready: false, lastError }) });
+		expect(screen.getByText('Запускается')).toBeInTheDocument();
+		expect(screen.getByText('Движок перезапускался').closest('.notice')).toHaveClass('warn');
+		expect(offered()).toBe(false);
+		await rerender({ state: shoesState({ running: false, ready: false, right: { ...HELD, lock: 'FIRC' }, lastError }) });
+		expect(offered()).toBe(false);
+		await rerender({ state: shoesState({ running: false, ready: false, right: FREE, lastError }) });
+		expect(offered()).toBe(false);
 	});
 
 	it('a refused switch is told by what was asked, once', async () => {
@@ -152,7 +200,7 @@ describe('shoes state panel', () => {
 
 		const internal = new ApiError('internal', 'm', 500);
 		await rerender({ state: shoesState(off), error: { on: true, error: internal } });
-		expect(text()).toContain('Не удалось проверить, свободен ли FIRC');
+		expect(text()).toContain('Не удалось включить маршрутизацию');
 		await rerender({ state: shoesState(), error: { on: false, error: internal } });
 		expect(text()).toContain('Выключите ещё раз');
 
@@ -170,6 +218,15 @@ describe('shoes state panel', () => {
 		expect(text()).not.toContain('192.0.2.10/32');
 		await rerender({ state: shoesState({ blocked }) });
 		expect(text()).not.toContain('не открываются совсем');
+
+		// Уборка сорвалась уже без права: адреса закрыты, хотя маршрутизация выключена.
+		const lastError = { code: 'shoes.teardown_failed', message: 'm', ruleList: null };
+		await rerender({ state: shoesState({ right: { ...FREE, holder: 'firc' }, running: false, ready: false, blocked, lastError }) });
+		expect(text()).toContain('12 адресов из правил не открываются совсем');
+		expect(text()).toContain('Уборка повторится сама');
+		await rerender({ state: shoesState({ right: FREE, running: false, ready: false, blocked, lastError }) });
+		expect(text()).toContain('12 адресов из правил не открываются совсем');
+		expect(text()).toContain('Включите маршрутизацию и выключите снова.');
 	});
 
 	it('routes the router refused are told with the reason, and the writing is not shown as going on', async () => {

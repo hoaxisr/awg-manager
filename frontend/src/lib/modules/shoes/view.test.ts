@@ -36,7 +36,9 @@ describe('shoes view: mode', () => {
 		['answers', { right: HELD, running: true, ready: true }, 'on'],
 		['answers, with an error beside', { right: HELD, running: true, ready: true, lastError: ERROR }, 'on'],
 		['runs and has not answered', { right: HELD, running: true, ready: false }, 'starting'],
-		['runs, has not answered, an error is known', { right: HELD, running: true, ready: false, lastError: ERROR }, 'failed'],
+		['runs, has not answered, an error is known', { right: HELD, running: true, ready: false, lastError: { ...ERROR, code: 'shoes.rule_list' } }, 'failed'],
+		['fell and is started again', { right: HELD, running: true, ready: false, lastError: ERROR }, 'starting'],
+		['fell and stays down', { right: HELD, ...off, lastError: ERROR }, 'failed'],
 		['does not run, no reason', { right: HELD, ...off }, 'failed'],
 	])('%s', (_, changes, expected) => {
 		expect(mode(shoesState(changes))).toBe(expected);

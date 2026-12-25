@@ -25,7 +25,10 @@ import { delayTargets, mode } from './view';
 /** Столько проверок модуль держит разом (BEHAVIOR.md, B24). */
 const MAX_TESTS = 16;
 
-/** Правки страницы, которую сняли без спроса: сессия кончилась, и на её месте вход. */
+/**
+ * Правки страницы, которую сняли без спроса: сессия кончилась, и на её месте вход. Только взятое в черновик:
+ * недописанное в открытом правиле или окне живёт в самом компоненте и с концом сессии пропадает.
+ */
 let kept: { base: Model; draft: Draft } | null = null;
 
 /** Чтение, у которого ответ раннего запроса не побеждает: такой вызов дожидается последнего. */
@@ -82,6 +85,8 @@ export class ShoesPage {
 	chooseError = $state.raw<{ group: string; error: unknown } | null>(null);
 
 	#live = false;
+	/** Настройки движка и выбор, при которых читали узлы; `null` — следующее состояние перечитает их. */
+	#nodesFor: string | null = null;
 	/** Открыто окно или правило. */
 	#held = false;
 	/** Туннели, которые ещё предстоит проверить. */
@@ -101,14 +106,27 @@ export class ShoesPage {
 		},
 		(e) => (this.tunnelsError = e),
 	);
-	#loadNodes = latest(getNodes, (nodes) => (this.nodes = nodes), () => (this.nodes = null));
+	#loadNodes = latest(
+		getNodes,
+		(nodes) => {
+			this.nodes = nodes;
+			this.#testDelays();
+		},
+		() => {
+			this.nodes = null;
+			this.#nodesFor = null;
+		},
+	);
 
 	/** Первая загрузка и подписки; возвращает снятие. */
 	start(): () => void {
 		this.#live = true;
 		if (kept) ({ base: this.base, draft: this.draft } = kept);
 		kept = null;
-		const load = () => void Promise.all([this.loadState(), this.loadModel(), this.loadTunnels()]);
+		const load = () => {
+			this.#nodesFor = null;
+			void Promise.all([this.loadState(), this.loadModel(), this.loadTunnels()]);
+		};
 		const onvisible = () => {
 			if (document.visibilityState === 'visible') load();
 		};
@@ -140,14 +158,22 @@ export class ShoesPage {
 		this.stateError = null;
 		if (this.toggleError?.on ? mode(s) === 'on' : !s.right.held) this.toggleError = null;
 		if (missed) void this.loadModel();
-		if (s.ready) void this.#loadNodes();
+		// Состояние меняется и на каждой пачке записанных маршрутов: узлам до неё дела нет.
+		const nodesFor = s.ready ? JSON.stringify([s.applied, s.choices]) : null;
+		if (nodesFor !== this.#nodesFor) {
+			this.#nodesFor = nodesFor;
+			if (nodesFor) void this.#loadNodes();
+		}
 		this.#testDelays();
 	}
 
 	#gotModel(model: Model): void {
-		const follow = (!this.dirty && !this.#held) || (this.draft !== null && sameModel(this.draft.model, model));
+		// Правило бывает открыто раньше первой модели: по адресу `?rule=new`.
+		const follow = this.draft === null || (!this.dirty && !this.#held) || sameModel(this.draft.model, model);
 		this.remote = model;
 		this.modelError = null;
+		// Отказ был о прежней группе.
+		this.chooseError = null;
 		if (follow) this.#accept(model);
 		this.#testDelays();
 	}
@@ -159,21 +185,24 @@ export class ShoesPage {
 		this.saveError = null;
 	}
 
-	/** Раз на каждые настройки движка проверяет туннели, которых сам движок не проверяет: без этого у них нет задержки. */
+	/**
+	 * Проверяет туннели, которых сам движок не проверяет: без этого у них нет задержки. Раз на каждые настройки
+	 * движка и только те, чью задержку он ещё не знает, — иначе проверял бы каждый заход на страницу.
+	 */
 	#testDelays(): void {
 		if (!this.state?.ready) {
 			this.#testedFor = null;
 			this.#queue = [];
 			return;
 		}
-		if (!this.base || !this.#live) return;
+		if (!this.base || !this.nodes || !this.#live) return;
 		if (this.#testedFor !== this.state.applied) {
 			this.#testedFor = this.state.applied;
 			this.#tested.clear();
 			this.#queue = [];
 		}
 		for (const tunnel of delayTargets(this.base)) {
-			if (this.#tested.has(tunnel)) continue;
+			if (this.#tested.has(tunnel) || this.nodes.tunnels.some((t) => t.id === tunnel && t.delayMs !== null)) continue;
 			this.#tested.add(tunnel);
 			this.#queue.push(tunnel);
 		}
@@ -217,10 +246,6 @@ export class ShoesPage {
 		if (model) this.#accept(model);
 	}
 
-	takeRemote(): void {
-		this.cancel();
-	}
-
 	/** `force` — поверх чужих изменений. Без него изменённое на сервере не затирается: поднимается `conflict`. */
 	async save(force = false): Promise<void> {
 		if (!this.draft || !this.dirty || this.saving) return;
@@ -260,6 +285,7 @@ export class ShoesPage {
 		this.toggleError = null;
 		try {
 			await (on ? enable() : disable());
+			this.chooseError = null;
 		} catch (error) {
 			this.toggleError = { on, error };
 		}

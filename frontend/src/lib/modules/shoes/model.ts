@@ -78,11 +78,6 @@ function keepRules(d: Draft, keep: (r: Rule, i: number) => boolean): Draft {
 	};
 }
 
-/** Поле «Сайты» — имена с поддоменами; точные имена (`domains`) правятся своим полем. */
-export function withSites(rule: Rule, sites: string[]): Rule {
-	return { ...rule, domainSuffixes: sites };
-}
-
 /** По одному в строке; запятые и пробелы внутри строки тоже разделяют. От `#` в начале слова до конца строки — комментарий. */
 function parse(text: string, read: (token: string) => string | null): Parsed {
 	const values = new Set<string>();

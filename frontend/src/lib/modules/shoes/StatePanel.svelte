@@ -14,6 +14,8 @@
 	interface Props {
 		state: ShoesState;
 		draft: Draft | null;
+		/** В сохранённых настройках нет правил: советовать DNS было незачем. */
+		noRules?: boolean;
 		/** Название списка по тегу. */
 		titleOf: (tag: string) => string;
 		tunnelName: (id: string) => string;
@@ -25,10 +27,12 @@
 		onopenlist?: (tag: string, focus: 'via') => void;
 	}
 
-	let { state: s, draft, titleOf, tunnelName, busy, error, ontoggle, onopenlist }: Props = $props();
+	let { state: s, draft, noRules = false, titleOf, tunnelName, busy, error, ontoggle, onopenlist }: Props = $props();
 
 	/** Столько адресов называем сами, остальные — числом. */
 	const SHOWN = 10;
+	/** Адрес у модуля один (BEHAVIOR.md, B52), но у выключенной маршрутизации состояние его не называет. */
+	const CLIENT_DNS = '172.18.0.2';
 
 	const view = $derived(mode(s));
 	const held = $derived(s.right.held);
@@ -55,6 +59,8 @@
 	});
 	const failure = $derived(view === 'failed' && !last && !refusal ? { text: m.m_shoes_state_not_started(), details: '' } : last);
 
+	// Запускается — повторять нечего; занято или без движка — включение только откажет.
+	const canRetry = $derived(view === 'failed' || view === 'on');
 	const canOpenList = $derived(last?.openList !== undefined && onopenlist !== undefined);
 
 	const warned = $derived(draft && warnings(s, draft));
@@ -74,8 +80,10 @@
 	{#if canOpenList}
 		<Button size="md" onclick={() => last?.openList && onopenlist?.(last.openList, 'via')}>{m.m_shoes_open_list()}</Button>
 	{/if}
-	{#if view === 'failed'}
-		<Button size="md" loading={busy} onclick={() => ontoggle(true)}>{m.m_shoes_start_again()}</Button>
+	{#if canRetry}
+		<Button size="md" loading={busy} onclick={() => ontoggle(true)}>
+			{view === 'on' ? m.common_retry() : m.m_shoes_start_again()}
+		</Button>
 	{/if}
 {/snippet}
 
@@ -107,8 +115,13 @@
 		{m.m_shoes_busy_title({ name: holder })}
 	</Notice>
 {:else if view === 'noEngine'}
-	<Notice tone={held ? 'error' : 'warn'} details={s.engine.reason}>
-		{s.engine.status === 'absent' ? m.m_shoes_engine_absent() : m.m_shoes_engine_unsupported()}
+	{@const absent = s.engine.status === 'absent'}
+	<Notice
+		tone={held ? 'error' : 'warn'}
+		text={absent ? m.m_shoes_engine_reinstall() : m.m_shoes_engine_update()}
+		details={s.engine.reason}
+	>
+		{absent ? m.m_shoes_engine_absent() : m.m_shoes_engine_unsupported()}
 	</Notice>
 {/if}
 
@@ -121,7 +134,7 @@
 		tone={view === 'failed' ? 'error' : 'warn'}
 		text={last?.advice}
 		details={failure.details}
-		actions={canOpenList || view === 'failed' ? repair : undefined}
+		actions={canOpenList || canRetry ? repair : undefined}
 	>
 		{failure.text}
 	</Notice>
@@ -131,7 +144,8 @@
 	<Notice tone="warn" details={s.right.error}>{m.m_shoes_error_right()}</Notice>
 {/if}
 
-{#if held && !s.ready && s.blocked.length > 0}
+<!-- И без права: уборка могла сорваться, а закрытые адреса остались на роутере. -->
+{#if !s.ready && s.blocked.length > 0}
 	{@const more = s.blocked.length - SHOWN}
 	<Notice
 		tone="warn"
@@ -155,18 +169,21 @@
 	<Notice tone="warn">{m.m_shoes_unrouted_rules({ count: unroutedRules.length, rules: unroutedRules.join(', ') })}</Notice>
 {/if}
 
-<!-- Движок не отвечает — и DNS по этому адресу не отвечает: советовать его сейчас нельзя. -->
+<!-- Движок не отвечает — и DNS по этому адресу не отвечает: советовать его нельзя, а прописанный пора убрать.
+     Занято другим движком — молчим: по тому же адресу может отвечать он. -->
 {#if held && s.clientDns && (view === 'on' || view === 'starting')}
 	{@const dns = s.clientDns}
 	<Notice text={m.m_shoes_dns_text()}>
 		{m.m_shoes_dns_title()} <b>{dns}</b>
 		<button type="button" class="kv-link" onclick={() => copy(dns)}>{m.m_shoes_dns_copy()}</button>
 	</Notice>
+{:else if view !== 'on' && view !== 'starting' && view !== 'busy' && !noRules}
+	<p class="line kv-muted">{m.m_shoes_dns_remove({ dns: s.clientDns ?? CLIENT_DNS })}</p>
 {/if}
 
 <!-- С отказом запись стоит до следующего повода. -->
 {#if s.pendingRoutes > 0 && !s.routesError}
-	<p class="pending kv-muted" role="status">{m.m_shoes_pending_routes({ count: s.pendingRoutes })}</p>
+	<p class="line kv-muted" role="status">{m.m_shoes_pending_routes({ count: s.pendingRoutes })}</p>
 {/if}
 
 <style>
@@ -182,7 +199,7 @@
 		font-weight: 500;
 	}
 
-	.pending {
+	.line {
 		margin: 10px 0 0;
 	}
 </style>

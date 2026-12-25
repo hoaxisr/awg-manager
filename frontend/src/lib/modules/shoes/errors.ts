@@ -3,6 +3,7 @@ import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import type { Problem, ShoesState } from './api';
 import { fieldPlace } from './model';
+import { mode } from './view';
 
 /** О чтении страницы (`GET`): 404 здесь — модуля нет. У `select` и `delay` 404 — о группе или туннеле. */
 export function moduleDown(e: unknown): 'absent' | 'stopped' | null {
@@ -76,7 +77,7 @@ const FIELDS: Record<string, () => string> = {
 
 /** Отказ без своего кода (`internal` и ответы ядра) — по тому, что делали. */
 const DURING = {
-	enable: m.m_shoes_error_right,
+	enable: m.m_shoes_error_not_enabled,
 	disable: m.m_shoes_error_teardown,
 	save: m.m_shoes_error_not_saved,
 	select: m.m_shoes_error_choice_not_saved,
@@ -121,6 +122,15 @@ export function lastErrorView(
 			details,
 		};
 	}
+	// Уборка бывает и без права: тогда выключать уже нечего.
+	if (code === 'shoes.teardown_failed' && !s.right.held) {
+		return {
+			text: m.m_shoes_error_leftovers(),
+			// Модуль повторяет её при изменении туннеля или настроек; пока включить нельзя, другого повода нет.
+			advice: mode(s) === 'off' ? m.m_shoes_error_leftovers_toggle() : m.m_shoes_error_leftovers_wait(),
+			details,
+		};
+	}
 	return { text: stateText(code, s), details };
 }
 
@@ -132,9 +142,6 @@ function stateText(code: string, s: ShoesState): string {
 			return s.running ? m.m_shoes_error_refused() : m.m_shoes_error_config();
 		case 'shoes.exited':
 			return s.running ? m.m_shoes_error_restarted() : m.m_shoes_error_stopped();
-		// Уборка бывает и без права: тогда выключать уже нечего.
-		case 'shoes.teardown_failed':
-			return s.right.held ? m.m_shoes_error_teardown() : m.m_shoes_error_leftovers();
 		default:
 			return (TEXTS[code] ?? m.m_shoes_error_state_unknown)();
 	}
