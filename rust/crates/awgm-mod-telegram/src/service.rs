@@ -938,11 +938,19 @@ impl TelegramService {
                 return Err(e);
             }
         };
-        let web_online = reply
-            .listeners
-            .iter()
-            .any(|listener| listener.id == PRIMARY_ENDPOINT_ID);
         let error = reply.result.as_ref().err().cloned();
+        let web_online = if cfg.is_web_enabled() && cfg.primary_is_external() {
+            error.is_none()
+                && artifacts
+                    .endpoints
+                    .iter()
+                    .all(|ep| reply.listeners.iter().any(|l| l.id == ep.endpoint_id))
+        } else {
+            reply
+                .listeners
+                .iter()
+                .any(|listener| listener.id == PRIMARY_ENDPOINT_ID)
+        };
         inner.runtime = RuntimeInfo {
             web_online,
             listeners: reply.listeners,

@@ -524,7 +524,8 @@ fn p9_case09_telegram_desired_validation_and_normalization() {
     assert!(cdn_cfg.tls_domain.is_empty());
     assert!(!cdn_cfg.opens_direct_wan);
 
-    // 3. Нормализация carrier_mode: cdn_ws + https-lanes -> websocket; connection_way=direct + https-lanes -> websocket
+    // 3. Нормализация carrier_mode (#1443): cdn_ws + https-lanes -> websocket;
+    //    connection_way=direct + (None | https-lanes) -> websocket-lanes; явный websocket сохраняется.
     let ws_cfg = validate_wizard_desired(
         &WizardDesiredRequest {
             scenario: Scenario::CdnHttp,
@@ -553,7 +554,37 @@ fn p9_case09_telegram_desired_validation_and_normalization() {
         &tunnels,
     )
     .expect("direct way norm");
-    assert_eq!(dir_way_cfg.carrier_mode, CarrierMode::WebSocket);
+    assert_eq!(dir_way_cfg.carrier_mode, CarrierMode::WebSocketLanes);
+
+    let dir_default_cfg = validate_wizard_desired(
+        &WizardDesiredRequest {
+            scenario: Scenario::CdnHttp,
+            public_domain: "tg.example.test".into(),
+            connection_way: "direct".into(),
+            cdn_profile: Some(CdnProfileId::Direct),
+            carrier_mode: None,
+            ..WizardDesiredRequest::default()
+        },
+        &go_policy,
+        &tunnels,
+    )
+    .expect("direct default norm");
+    assert_eq!(dir_default_cfg.carrier_mode, CarrierMode::WebSocketLanes);
+
+    let dir_explicit_ws = validate_wizard_desired(
+        &WizardDesiredRequest {
+            scenario: Scenario::CdnHttp,
+            public_domain: "tg.example.test".into(),
+            connection_way: "direct".into(),
+            cdn_profile: Some(CdnProfileId::Direct),
+            carrier_mode: Some(CarrierMode::WebSocket),
+            ..WizardDesiredRequest::default()
+        },
+        &go_policy,
+        &tunnels,
+    )
+    .expect("direct explicit websocket");
+    assert_eq!(dir_explicit_ws.carrier_mode, CarrierMode::WebSocket);
 
     // 4. Негативные сценарии
     assert_eq!(

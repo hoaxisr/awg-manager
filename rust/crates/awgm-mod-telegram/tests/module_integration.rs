@@ -2038,3 +2038,93 @@ fn uninstall_hook_calls_wan_teardown_and_propagates_failure() {
         "{lines:?}"
     );
 }
+
+// B80, #1489: внешний бэкенд на первом домене не мешает статусу webProxyOnline/running
+// и проверке wizard/verify, при этом второй встроенный домен продолжает обслуживаться.
+#[tokio::test]
+async fn b80_primary_external_backend_reports_web_online_and_running() {
+    let h = H::new("b80-ext-primary").await;
+    h.stage_mtproto();
+
+    let ports = distinct_free_ports(4);
+    let (ext_port, emb_web_port, emb_admin_port, raw_port) = (ports[0], ports[1], ports[2], ports[3]);
+    let running = h.started().await;
+
+    let created = h
+        .post(ACTION_PATH, json!({"action": "create_user", "remark": "ExtUser"}))
+        .await;
+    assert_eq!(created.status, 200, "{:?}", created.body);
+
+    // 1. Первый домен — externalBackend, второй — встроенный.
+    let put = h
+        .put_config(json!({
+            "enabled": true,
+            "scenario": "cdn_http",
+            "publicHostname": "ext.example.com",
+            "backend": format!("127.0.0.1:{raw_port}"),
+            "endpoints": [
+                {
+                    "id": "ep-1",
+                    "hostname": "ext.example.com",
+                    "listenPort": ext_port,
+                    "adminPort": 0,
+                    "preset": "cdn_static",
+                    "isCdn": true,
+                    "enabled": true,
+                    "externalBackend": true
+                },
+                {
+                    "id": "ep-2",
+                    "hostname": "emb.example.com",
+                    "listenPort": emb_web_port,
+                    "adminPort": emb_admin_port,
+                    "preset": "static_ip",
+                    "isCdn": false,
+                    "enabled": true,
+                    "externalBackend": false
+                }
+            ]
+        }))
+        .await;
+    assert_eq!(put.status, 200, "{:?}", put.body);
+
+    let st = h.get(STATE_PATH).await;
+    assert_eq!(st.status, 200, "{:?}", st.body);
+    assert_eq!(st.body["status"]["webProxyOnline"], true, "{:?}", st.body);
+    assert_eq!(st.body["status"]["running"], true, "{:?}", st.body);
+    assert_eq!(st.body["transport"]["webTproxy"], "listening", "{:?}", st.body);
+    assert!(TcpStream::connect(("127.0.0.1", emb_web_port)).is_ok());
+
+    let verify = h.post("/api/m/telegram/wizard/verify", json!({})).await;
+    assert_eq!(verify.status, 200, "{:?}", verify.body);
+    let web_check = verify.body["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "web_tproxy_listener")
+        .expect("web_tproxy_listener check");
+    assert_eq!(web_check["status"], "ok", "{:?}", verify.body);
+
+    // 2. Только внешний бэкенд на первом домене (без встроенных доменов).
+    let put_only_ext = h
+        .put_config(json!({
+            "endpoints": [{
+                "id": "ep-1",
+                "hostname": "ext.example.com",
+                "listenPort": ext_port,
+                "adminPort": 0,
+                "preset": "cdn_static",
+                "isCdn": true,
+                "enabled": true,
+                "externalBackend": true
+            }]
+        }))
+        .await;
+    assert_eq!(put_only_ext.status, 200, "{:?}", put_only_ext.body);
+    let st2 = h.get(STATE_PATH).await;
+    assert_eq!(st2.body["status"]["webProxyOnline"], true, "{:?}", st2.body);
+    assert_eq!(st2.body["status"]["running"], true, "{:?}", st2.body);
+    assert_eq!(st2.body["transport"]["webTproxy"], "listening", "{:?}", st2.body);
+
+    assert_eq!(running.stop().await, exit::OK);
+}

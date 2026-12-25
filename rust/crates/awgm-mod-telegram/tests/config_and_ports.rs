@@ -576,3 +576,150 @@ fn b53_b54_b55_b56_tproxy_validation_rules() {
         Err(ConfigError::UnsupportedSchema { found: 99, expected: 1 })
     ));
 }
+
+// B8, #1489: внешний бэкенд не может занимать ни один порт модуля, но несколько внешних
+// эндпоинтов могут делить один внешний порт; отключённый встроенный первичный эндпоинт
+// по-прежнему резервирует свои порты.
+#[test]
+fn b8_external_backend_conflicts_with_module_ports_and_primary_disabled_reserves() {
+    // 1. Внешний бэкенд на порту direct_port или raw_port отклоняется с PortError::Conflict.
+    let mut ext_hits_direct = TelegramConfig {
+        enabled: true,
+        scenario: Scenario::Dual,
+        direct_port: 18443,
+        listen_port: 18085,
+        backend: "127.0.0.1:12398".to_owned(),
+        ..TelegramConfig::default()
+    };
+    let mut ext = sample_endpoint("ep-ext", "ext.example.com");
+    ext.external_backend = true;
+    ext.listen_port = 18443;
+    ext_hits_direct.endpoints = vec![ext.clone()];
+    assert!(matches!(
+        validate_ports_and_upstreams(&ext_hits_direct),
+        Err(PortError::Conflict { port: 18443, .. })
+    ));
+
+    // 2. Внешний бэкенд на первом домене не может конфликтовать со вторым встроенным доменом.
+    let mut ext_hits_embedded = ext_hits_direct.clone();
+    ext_hits_embedded.endpoints[0].listen_port = 18090;
+    let mut embedded = sample_endpoint("ep-2", "emb.example.com");
+    embedded.listen_port = 18090;
+    embedded.admin_port = 18092;
+    ext_hits_embedded.endpoints.push(embedded);
+    assert!(matches!(
+        validate_ports_and_upstreams(&ext_hits_embedded),
+        Err(PortError::Conflict { port: 18090, .. })
+    ));
+
+    // 3. Два внешних бэкенда могут делить один внешний порт (не совпадающий с портами модуля).
+    let mut ext_shared = ext_hits_direct.clone();
+    ext_shared.endpoints[0].listen_port = 19999;
+    let mut ext2 = sample_endpoint("ep-ext2", "ext2.example.com");
+    ext2.external_backend = true;
+    ext2.listen_port = 19999;
+    ext_shared.endpoints.push(ext2);
+    assert!(validate_ports_and_upstreams(&ext_shared).is_ok());
+
+    // 4. Отключённый встроенный первый эндпоинт по-прежнему резервирует свой порт.
+    let mut primary_disabled = TelegramConfig {
+        enabled: true,
+        scenario: Scenario::CdnHttp,
+        listen_port: 18085,
+        backend: "127.0.0.1:12398".to_owned(),
+        ..TelegramConfig::default()
+    };
+    let mut p0 = sample_endpoint("ep-1", "a.example.com");
+    p0.enabled = false;
+    p0.listen_port = 18084;
+    p0.admin_port = 18086;
+    let mut p1 = sample_endpoint("ep-2", "b.example.com");
+    p1.listen_port = 18084;
+    p1.admin_port = 18088;
+    primary_disabled.endpoints = vec![p0, p1];
+    assert!(matches!(
+        validate_ports_and_upstreams(&primary_disabled),
+        Err(PortError::Conflict { port: 18084, .. })
+    ));
+}
+
+// B53, #1489: apply_config_patch отклоняет некорректные имена новых/изменённых включённых
+// эндпоинтов даже при enabled=false или external_backend=true, сохраняя исключения для
+// пустого первого домена, выключенных и уже сохранённых записей.
+#[test]
+fn b53_apply_config_patch_validates_new_endpoint_hostnames() {
+    let policy = PortPolicy::default();
+    let base = TelegramConfig::default();
+
+    let mut bad_ext = sample_endpoint("ep-1", "https://bad.example.com/path");
+    bad_ext.external_backend = true;
+    let err = apply_config_patch(
+        &base,
+        ConfigPatch {
+            enabled: Some(false),
+            endpoints: Some(vec![bad_ext]),
+            ..ConfigPatch::default()
+        },
+        &policy,
+        1_700_000_000,
+    )
+    .expect_err("некорректный домен внешнего бэкенда должен отклоняться");
+    assert!(matches!(err, ConfigError::Address(_)), "got {err:?}");
+
+    // Пустой первый домен и выключенный второй эндпоинт допустимы.
+    let p0 = sample_endpoint("ep-1", "");
+    let mut p1 = sample_endpoint("ep-2", "not a host");
+    p1.enabled = false;
+    p1.listen_port = 18084;
+    p1.admin_port = 18086;
+    assert!(
+        apply_config_patch(
+            &base,
+            ConfigPatch {
+                enabled: Some(false),
+                endpoints: Some(vec![p0, p1]),
+                ..ConfigPatch::default()
+            },
+            &policy,
+            1_700_000_000,
+        )
+        .is_ok()
+    );
+
+    // Уже сохранённый домен не блокирует правки других полей (включая public_hostname без endpoints).
+    let legacy_saved = TelegramConfig {
+        endpoints: vec![sample_endpoint("ep-1", "legacy_invalid")],
+        ..TelegramConfig::default()
+    };
+    assert!(
+        apply_config_patch(
+            &legacy_saved,
+            ConfigPatch {
+                enabled: Some(false),
+                endpoints: Some(vec![sample_endpoint("ep-1", "legacy_invalid")]),
+                ..ConfigPatch::default()
+            },
+            &policy,
+            1_700_000_000,
+        )
+        .is_ok()
+    );
+
+    let legacy_top = TelegramConfig {
+        public_hostname: "legacy_top_only".to_owned(),
+        ..TelegramConfig::default()
+    };
+    assert!(
+        apply_config_patch(
+            &legacy_top,
+            ConfigPatch {
+                enabled: Some(false),
+                endpoints: Some(vec![sample_endpoint("ep-1", "legacy_top_only")]),
+                ..ConfigPatch::default()
+            },
+            &policy,
+            1_700_000_000,
+        )
+        .is_ok()
+    );
+}

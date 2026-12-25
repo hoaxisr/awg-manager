@@ -1476,3 +1476,44 @@ fn b23_failure_never_leaks_secret_data_across_all_error_and_status_paths() {
     .unwrap();
     assert_no_secrets("TelegramStatus JSON", &status_json);
 }
+
+// B3, B80, #1443, #1489: websocket-lanes считается не-CDN при выводе network_preset,
+// а выключенные дополнительные эндпоинты не генерируют артефакты tproxy.
+#[test]
+fn b3_b80_websocket_lanes_non_cdn_inference_and_disabled_secondary_skipped() {
+    let mut rt = FakeRuntime::with_persisted(TelegramConfig::default());
+    let mut orch = TelegramOrchestrator::new(
+        TelegramConfig::default(),
+        OrchestratorOptions::new(dummy_secret()),
+    );
+
+    let mut primary = sample_endpoint("ep-1", "myrouter.keenetic.pro", 8084, 8086);
+    primary.preset = None;
+    primary.carrier_mode = Some(CarrierMode::WebSocketLanes);
+    primary.is_cdn = false;
+
+    let mut disabled_extra = sample_endpoint("ep-2", "off.example.com", 18084, 18086);
+    disabled_extra.enabled = false;
+
+    let cand = TelegramConfig {
+        enabled: true,
+        scenario: Scenario::CdnHttp,
+        network_preset: None,
+        carrier_mode: CarrierMode::WebSocketLanes,
+        public_hostname: "myrouter.keenetic.pro".to_owned(),
+        users: vec![sample_user("u1", "Alice", secret_a(), true)],
+        endpoints: vec![primary, disabled_extra],
+        ..TelegramConfig::default()
+    };
+
+    let mut fw = FakeFirewall::default();
+    orch.apply_candidate("tx-wslanes", cand, &mut rt, &mut fw, NOW_UNIX)
+        .expect("кандидат должен примениться");
+    assert_eq!(orch.public_config().network_preset, Some(NetworkPreset::KeenDns));
+    assert!(rt.artifacts.contains_key("config.json"));
+    assert!(
+        !rt.artifacts.contains_key("config_ep-2.json"),
+        "выключенный второй эндпоинт не должен генерировать config_ep-2.json: {:?}",
+        rt.artifacts.keys().collect::<Vec<_>>()
+    );
+}

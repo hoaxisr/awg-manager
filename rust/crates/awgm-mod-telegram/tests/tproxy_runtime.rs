@@ -1220,3 +1220,75 @@ fn b12_b78_profile_update_is_not_committed_when_another_bind_fails() {
     assert_eq!(io.open_addrs(), all_addrs(&[18080, 18081, 18082, 18083]));
     rt.check_primary_ready().expect("baseline still ready");
 }
+
+// B83, #1489: обмен портами между эндпоинтами и перенос на порт удаляемого эндпоинта
+// проходят одним вызовом apply без EADDRINUSE; при отказе стороннего bind прежние слушатели целы.
+#[test]
+fn b83_endpoint_port_swap_and_handoff_in_single_apply() {
+    let io = MemoryIo::new();
+    let mut rt = TproxyRuntime::new(io.clone());
+    let base_inputs = vec![
+        input("primary", 18080, Some(18081)),
+        input("extra", 18082, Some(18083)),
+    ];
+    let base_artifacts = staged(vec![
+        artifact("primary", true, "cfg-p-v1", "prof-p"),
+        artifact("extra", false, "cfg-e-v1", "prof-e"),
+    ]);
+    rt.apply(&base_inputs, &base_artifacts).expect("baseline");
+
+    // 1. Обмен портами между primary и extra в одном apply.
+    let swapped_inputs = vec![
+        input("primary", 18082, Some(18083)),
+        input("extra", 18080, Some(18081)),
+    ];
+    let swapped_artifacts = staged(vec![
+        artifact("primary", true, "cfg-p-v2", "prof-p"),
+        artifact("extra", false, "cfg-e-v2", "prof-e"),
+    ]);
+    let report = rt
+        .apply(&swapped_inputs, &swapped_artifacts)
+        .expect("port swap must succeed");
+    assert_eq!(report.restarted, ids(&["primary", "extra"]));
+    assert!(report.removed.is_empty());
+    assert_eq!(io.open_addrs(), all_addrs(&[18080, 18081, 18082, 18083]));
+    assert_eq!(rt.endpoint("primary").unwrap().listen_addr(), addr(18082));
+    assert_eq!(rt.endpoint("extra").unwrap().listen_addr(), addr(18080));
+
+    io.push_connection(addr(18082), "to-primary-after-swap");
+    let accepted = rt
+        .try_accept("primary", TproxyListenerRole::Web)
+        .unwrap()
+        .expect("primary must accept on swapped port");
+    assert_eq!(accepted.endpoint.config_json(), "cfg-p-v2");
+    assert_eq!(accepted.stream.payload, "to-primary-after-swap");
+
+    // 2. Сбой привязки третьего эндпоинта при обратном обмене не теряет прежние слушатели.
+    io.fail_bind(addr(18090), "busy");
+    let failed_inputs = vec![
+        input("primary", 18080, Some(18081)),
+        input("extra", 18082, Some(18083)),
+        input("third", 18090, None),
+    ];
+    let failed_artifacts = staged(vec![
+        artifact("primary", true, "cfg-p-v3", "prof-p"),
+        artifact("extra", false, "cfg-e-v3", "prof-e"),
+        artifact("third", false, "cfg-t-v1", "prof-t"),
+    ]);
+    assert!(rt.apply(&failed_inputs, &failed_artifacts).is_err());
+    assert_eq!(rt.endpoint("primary").unwrap().listen_addr(), addr(18082));
+    assert_eq!(rt.endpoint("extra").unwrap().listen_addr(), addr(18080));
+    assert_eq!(io.open_addrs(), all_addrs(&[18080, 18081, 18082, 18083]));
+
+    // 3. Снятие extra с передачей его порта primary одним apply.
+    let handoff_inputs = vec![input("primary", 18080, None)];
+    let handoff_artifacts = staged(vec![artifact("primary", true, "cfg-p-v4", "prof-p")]);
+    let report = rt
+        .apply(&handoff_inputs, &handoff_artifacts)
+        .expect("handoff from removed endpoint must succeed");
+    assert_eq!(report.restarted, ids(&["primary"]));
+    assert_eq!(report.removed, ids(&["extra"]));
+    assert_eq!(io.open_addrs(), all_addrs(&[18080]));
+    assert_eq!(rt.endpoint("primary").unwrap().listen_addr(), addr(18080));
+    assert!(rt.endpoint("extra").is_none());
+}

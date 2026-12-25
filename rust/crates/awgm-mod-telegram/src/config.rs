@@ -179,6 +179,11 @@ impl CarrierMode {
             Self::WebSocketLanes => "websocket-lanes",
         }
     }
+
+    /// Возвращает `true` для WebSocket-носителей (`websocket` и `websocket-lanes`, `#1443`).
+    pub fn is_websocket(self) -> bool {
+        matches!(self, Self::WebSocket | Self::WebSocketLanes)
+    }
 }
 
 /// Параметры сетевого профиля веб-прокси (`B3`).
@@ -476,6 +481,11 @@ impl TelegramConfig {
         self.enabled && self.scenario.includes_web()
     }
 
+    /// Первый домен обслуживается внешним бэкендом: встроенный первичный `tproxy` не запускается (`#1489`).
+    pub fn primary_is_external(&self) -> bool {
+        self.endpoints.first().is_some_and(|ep| ep.external_backend)
+    }
+
     /// Нужно ли открывать прямой TCP-порт на WAN-файрволе (`B44`).
     pub fn opens_direct_wan(&self) -> bool {
         self.is_direct_enabled() && !self.direct_host.trim().is_empty()
@@ -751,6 +761,24 @@ pub fn apply_config_patch(
         next.network_preset = preset_opt;
     }
     if let Some(endpoints) = patch.endpoints {
+        // #1489: проверяем новые/изменённые включённые домены до записи и запуска;
+        // пустое имя допустимо у первого эндпоинта, а уже сохранённое имя другим правкам не мешает.
+        for (idx, ep) in endpoints.iter().enumerate() {
+            let trimmed = ep.hostname.trim();
+            let already_saved = if current.endpoints.is_empty() {
+                !current.public_hostname.trim().is_empty()
+                    && current.public_hostname.trim().eq_ignore_ascii_case(trimmed)
+            } else {
+                current
+                    .endpoints
+                    .iter()
+                    .any(|old| old.enabled && old.hostname.trim().eq_ignore_ascii_case(trimmed))
+            };
+            if !ep.enabled || (idx == 0 && trimmed.is_empty()) || already_saved {
+                continue;
+            }
+            validate_tproxy_hostname(&trimmed.to_ascii_lowercase())?;
+        }
         next.endpoints = normalize_endpoints(endpoints, &next);
         if let Some(first) = next.endpoints.first() {
             if !first.hostname.trim().is_empty() {

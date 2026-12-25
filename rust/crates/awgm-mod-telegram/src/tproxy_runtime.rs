@@ -421,32 +421,40 @@ impl DesiredEndpoint {
     }
 }
 
-enum PlannedAction<L> {
-    Unchanged,
-    HotProfiles(Box<TproxyEndpointState>),
-    /// Существующий экземпляр: неизменившиеся слушатели переиспользуются,
-    /// изменившиеся открываются заново до фиксации.
-    Apply {
-        state: Box<TproxyEndpointState>,
-        new_web: Option<L>,
-        admin: AdminPlan<L>,
-    },
-    Start {
-        state: Box<TproxyEndpointState>,
-        web: L,
-        admin: Option<L>,
-    },
+#[derive(Clone)]
+struct ReleasableListener {
+    endpoint_id: String,
+    role: TproxyListenerRole,
+}
+
+enum WebPlan<L> {
+    Reuse,
+    Transfer(ReleasableListener),
+    Bind(L),
 }
 
 enum AdminPlan<L> {
     Reuse,
     Remove,
+    Transfer(ReleasableListener),
     Replace(L),
 }
 
-struct OldListeners<L> {
-    web: Option<L>,
-    admin: Option<L>,
+enum PlannedAction<L> {
+    Unchanged,
+    HotProfiles(Box<TproxyEndpointState>),
+    /// Существующий экземпляр: неизменившиеся слушатели переиспользуются,
+    /// освобождаемые чужие переносятся без EADDRINUSE (`#1489`), новые открываются до фиксации.
+    Apply {
+        state: Box<TproxyEndpointState>,
+        web: WebPlan<L>,
+        admin: AdminPlan<L>,
+    },
+    Start {
+        state: Box<TproxyEndpointState>,
+        web: WebPlan<L>,
+        admin: Option<WebPlan<L>>,
+    },
 }
 
 type PlannedEntry<L> = (String, PlannedAction<L>);
@@ -726,53 +734,39 @@ impl<I: TproxyIo> TproxyRuntime<I> {
             last_applied,
             generation,
         } = self;
-        let mut old = std::mem::take(instances);
+        let old = std::mem::take(instances);
+        let mut old_states: BTreeMap<String, TproxyEndpointState> = BTreeMap::new();
+        let mut old_listeners: BTreeMap<(String, TproxyListenerRole), I::Listener> = BTreeMap::new();
+        for (id, inst) in old {
+            old_states.insert(id.clone(), inst.state);
+            old_listeners.insert((id.clone(), TproxyListenerRole::Web), inst.web);
+            if let Some(admin) = inst.admin {
+                old_listeners.insert((id, TproxyListenerRole::Admin), admin);
+            }
+        }
+
         let mut next = BTreeMap::new();
-        let mut to_close: Vec<OldListeners<I::Listener>> = Vec::new();
         let mut report = TproxyApplyReport::default();
 
         for (id, action) in actions {
             match action {
                 PlannedAction::Unchanged => {
-                    if let Some(inst) = old.remove(&id) {
+                    if let (Some(state), Some(web)) = (
+                        old_states.remove(&id),
+                        old_listeners.remove(&(id.clone(), TproxyListenerRole::Web)),
+                    ) {
+                        let admin = old_listeners.remove(&(id.clone(), TproxyListenerRole::Admin));
                         report.unchanged.push(id.clone());
-                        next.insert(id, inst);
+                        next.insert(id, TproxyInstance { state, web, admin });
                     }
                 }
                 PlannedAction::HotProfiles(state) => {
-                    if let Some(mut inst) = old.remove(&id) {
-                        inst.state = *state;
+                    if let (Some(_prev), Some(web)) = (
+                        old_states.remove(&id),
+                        old_listeners.remove(&(id.clone(), TproxyListenerRole::Web)),
+                    ) {
+                        let admin = old_listeners.remove(&(id.clone(), TproxyListenerRole::Admin));
                         report.profiles_updated.push(id.clone());
-                        next.insert(id, inst);
-                    }
-                }
-                PlannedAction::Apply {
-                    state,
-                    new_web,
-                    admin,
-                } => {
-                    if let Some(inst) = old.remove(&id) {
-                        let TproxyInstance {
-                            web: old_web,
-                            admin: old_admin,
-                            ..
-                        } = inst;
-                        let (web, close_web) = match new_web {
-                            Some(listener) => (listener, Some(old_web)),
-                            None => (old_web, None),
-                        };
-                        let (admin, close_admin) = match admin {
-                            AdminPlan::Reuse => (old_admin, None),
-                            AdminPlan::Remove => (None, old_admin),
-                            AdminPlan::Replace(listener) => (Some(listener), old_admin),
-                        };
-                        if close_web.is_some() || close_admin.is_some() {
-                            to_close.push(OldListeners {
-                                web: close_web,
-                                admin: close_admin,
-                            });
-                        }
-                        report.restarted.push(id.clone());
                         next.insert(
                             id,
                             TproxyInstance {
@@ -781,35 +775,82 @@ impl<I: TproxyIo> TproxyRuntime<I> {
                                 admin,
                             },
                         );
-                    } else {
-                        if let Some(listener) = new_web {
-                            io.close(listener);
+                    }
+                }
+                PlannedAction::Apply { state, web, admin } => {
+                    let _ = old_states.remove(&id);
+                    let web_listener = match web {
+                        WebPlan::Reuse => {
+                            old_listeners.remove(&(id.clone(), TproxyListenerRole::Web))
                         }
-                        if let AdminPlan::Replace(listener) = admin {
-                            io.close(listener);
+                        WebPlan::Transfer(src) => {
+                            old_listeners.remove(&(src.endpoint_id, src.role))
                         }
+                        WebPlan::Bind(listener) => Some(listener),
+                    };
+                    let admin_listener = match admin {
+                        AdminPlan::Reuse => {
+                            old_listeners.remove(&(id.clone(), TproxyListenerRole::Admin))
+                        }
+                        AdminPlan::Remove => None,
+                        AdminPlan::Transfer(src) => {
+                            old_listeners.remove(&(src.endpoint_id, src.role))
+                        }
+                        AdminPlan::Replace(listener) => Some(listener),
+                    };
+                    if let Some(web) = web_listener {
+                        report.restarted.push(id.clone());
+                        next.insert(
+                            id,
+                            TproxyInstance {
+                                state: *state,
+                                web,
+                                admin: admin_listener,
+                            },
+                        );
+                    } else if let Some(listener) = admin_listener {
+                        io.close(listener);
                     }
                 }
                 PlannedAction::Start { state, web, admin } => {
-                    report.started.push(id.clone());
-                    next.insert(
-                        id,
-                        TproxyInstance {
-                            state: *state,
-                            web,
-                            admin,
-                        },
-                    );
+                    let web_listener = match web {
+                        WebPlan::Reuse => {
+                            old_listeners.remove(&(id.clone(), TproxyListenerRole::Web))
+                        }
+                        WebPlan::Transfer(src) => {
+                            old_listeners.remove(&(src.endpoint_id, src.role))
+                        }
+                        WebPlan::Bind(listener) => Some(listener),
+                    };
+                    let admin_listener = match admin {
+                        None => None,
+                        Some(WebPlan::Reuse) => {
+                            old_listeners.remove(&(id.clone(), TproxyListenerRole::Admin))
+                        }
+                        Some(WebPlan::Transfer(src)) => {
+                            old_listeners.remove(&(src.endpoint_id, src.role))
+                        }
+                        Some(WebPlan::Bind(listener)) => Some(listener),
+                    };
+                    if let Some(web) = web_listener {
+                        report.started.push(id.clone());
+                        next.insert(
+                            id,
+                            TproxyInstance {
+                                state: *state,
+                                web,
+                                admin: admin_listener,
+                            },
+                        );
+                    } else if let Some(listener) = admin_listener {
+                        io.close(listener);
+                    }
                 }
             }
         }
 
-        for (id, inst) in old {
+        for id in old_states.into_keys() {
             report.removed.push(id);
-            to_close.push(OldListeners {
-                web: Some(inst.web),
-                admin: inst.admin,
-            });
         }
 
         *instances = next;
@@ -819,15 +860,10 @@ impl<I: TproxyIo> TproxyRuntime<I> {
         });
         *generation = generation.saturating_add(1);
 
-        // Сначала публикуем новое состояние, затем закрываем старые слушатели:
+        // Сначала публикуем новое состояние, затем закрываем оставшиеся старые слушатели:
         // переданные вызывающему соединения и снимки живут независимо от них.
-        for old in to_close {
-            if let Some(web) = old.web {
-                io.close(web);
-            }
-            if let Some(admin) = old.admin {
-                io.close(admin);
-            }
+        for listener in old_listeners.into_values() {
+            io.close(listener);
         }
         report
     }
@@ -880,10 +916,41 @@ fn prepare_actions<I: TproxyIo>(
     desired: Vec<DesiredEndpoint>,
     force_restart: bool,
 ) -> Result<PlannedEntries<I::Listener>, TproxyRuntimeError> {
+    // #1489: собираем пул собственных слушателей, освобождаемых в этом же apply
+    // (у удаляемых или меняющих адрес эндпоинтов), чтобы обмен портами проходил без EADDRINUSE.
+    let desired_by_id: BTreeMap<&str, &DesiredEndpoint> = desired
+        .iter()
+        .map(|ep| (ep.endpoint_id.as_str(), ep))
+        .collect();
+    let mut releasable: BTreeMap<SocketAddr, ReleasableListener> = BTreeMap::new();
+    for (id, inst) in instances {
+        let target = desired_by_id.get(id.as_str());
+        if target.is_none_or(|d| d.listen_addr != inst.state.listen_addr) {
+            releasable.insert(
+                inst.state.listen_addr,
+                ReleasableListener {
+                    endpoint_id: id.clone(),
+                    role: TproxyListenerRole::Web,
+                },
+            );
+        }
+        if let Some(admin_addr) = inst.state.admin_addr
+            && target.is_none_or(|d| d.admin_addr != Some(admin_addr))
+        {
+            releasable.insert(
+                admin_addr,
+                ReleasableListener {
+                    endpoint_id: id.clone(),
+                    role: TproxyListenerRole::Admin,
+                },
+            );
+        }
+    }
+
     let mut actions = Vec::with_capacity(desired.len());
     for endpoint in desired {
         let existing = instances.get(&endpoint.endpoint_id);
-        match prepare_one(io, existing, endpoint, force_restart) {
+        match prepare_one(io, existing, endpoint, force_restart, &mut releasable) {
             Ok(entry) => actions.push(entry),
             Err(err) => {
                 close_uncommitted(io, actions);
@@ -899,6 +966,7 @@ fn prepare_one<I: TproxyIo>(
     existing: Option<&TproxyInstance<I::Listener>>,
     desired: DesiredEndpoint,
     force_restart: bool,
+    releasable: &mut BTreeMap<SocketAddr, ReleasableListener>,
 ) -> Result<PlannedEntry<I::Listener>, TproxyRuntimeError> {
     let endpoint_id = desired.endpoint_id.clone();
     if let Some(inst) = existing {
@@ -923,11 +991,13 @@ fn prepare_one<I: TproxyIo>(
         }
 
         // Частичное изменение адресов: неизменившийся слушатель остаётся открытым,
-        // перепривязывается только изменившийся; при ошибке старые слушатели целы.
-        let new_web = if inst.state.listen_addr == desired.listen_addr {
-            None
+        // освобождаемый чужой переносится, новый открывается до фиксации; при ошибке старые целы.
+        let web = if inst.state.listen_addr == desired.listen_addr {
+            WebPlan::Reuse
+        } else if let Some(src) = releasable.remove(&desired.listen_addr) {
+            WebPlan::Transfer(src)
         } else {
-            Some(io.bind_loopback(desired.listen_addr).map_err(|reason| {
+            WebPlan::Bind(io.bind_loopback(desired.listen_addr).map_err(|reason| {
                 TproxyRuntimeError::Bind {
                     endpoint_id: desired.endpoint_id.clone(),
                     role: TproxyListenerRole::Web,
@@ -939,33 +1009,73 @@ fn prepare_one<I: TproxyIo>(
         let admin_plan = match desired.admin_addr {
             None => AdminPlan::Remove,
             Some(addr) if inst.state.admin_addr == Some(addr) => AdminPlan::Reuse,
-            Some(addr) => match io.bind_loopback(addr) {
-                Ok(listener) => AdminPlan::Replace(listener),
-                Err(reason) => {
-                    if let Some(listener) = new_web {
-                        io.close(listener);
+            Some(addr) => {
+                if let Some(src) = releasable.remove(&addr) {
+                    AdminPlan::Transfer(src)
+                } else {
+                    match io.bind_loopback(addr) {
+                        Ok(listener) => AdminPlan::Replace(listener),
+                        Err(reason) => {
+                            if let WebPlan::Bind(listener) = web {
+                                io.close(listener);
+                            }
+                            return Err(TproxyRuntimeError::Bind {
+                                endpoint_id: desired.endpoint_id.clone(),
+                                role: TproxyListenerRole::Admin,
+                                addr,
+                                reason,
+                            });
+                        }
                     }
-                    return Err(TproxyRuntimeError::Bind {
-                        endpoint_id: desired.endpoint_id.clone(),
-                        role: TproxyListenerRole::Admin,
-                        addr,
-                        reason,
-                    });
                 }
-            },
+            }
         };
         let state = desired.into_state(revision);
         return Ok((
             endpoint_id,
             PlannedAction::Apply {
                 state: Box::new(state),
-                new_web,
+                web,
                 admin: admin_plan,
             },
         ));
     }
 
-    let (web, admin) = bind_pair(io, &desired)?;
+    let web = if let Some(src) = releasable.remove(&desired.listen_addr) {
+        WebPlan::Transfer(src)
+    } else {
+        WebPlan::Bind(io.bind_loopback(desired.listen_addr).map_err(|reason| {
+            TproxyRuntimeError::Bind {
+                endpoint_id: desired.endpoint_id.clone(),
+                role: TproxyListenerRole::Web,
+                addr: desired.listen_addr,
+                reason,
+            }
+        })?)
+    };
+    let admin = match desired.admin_addr {
+        Some(addr) => {
+            if let Some(src) = releasable.remove(&addr) {
+                Some(WebPlan::Transfer(src))
+            } else {
+                match io.bind_loopback(addr) {
+                    Ok(listener) => Some(WebPlan::Bind(listener)),
+                    Err(reason) => {
+                        if let WebPlan::Bind(listener) = web {
+                            io.close(listener);
+                        }
+                        return Err(TproxyRuntimeError::Bind {
+                            endpoint_id: desired.endpoint_id.clone(),
+                            role: TproxyListenerRole::Admin,
+                            addr,
+                            reason,
+                        });
+                    }
+                }
+            }
+        }
+        None => None,
+    };
     let state = desired.into_state(1);
     Ok((
         endpoint_id,
@@ -977,50 +1087,20 @@ fn prepare_one<I: TproxyIo>(
     ))
 }
 
-fn bind_pair<I: TproxyIo>(
-    io: &mut I,
-    desired: &DesiredEndpoint,
-) -> Result<(I::Listener, Option<I::Listener>), TproxyRuntimeError> {
-    let web = io
-        .bind_loopback(desired.listen_addr)
-        .map_err(|reason| TproxyRuntimeError::Bind {
-            endpoint_id: desired.endpoint_id.clone(),
-            role: TproxyListenerRole::Web,
-            addr: desired.listen_addr,
-            reason,
-        })?;
-    let admin = match desired.admin_addr {
-        Some(addr) => match io.bind_loopback(addr) {
-            Ok(listener) => Some(listener),
-            Err(reason) => {
-                io.close(web);
-                return Err(TproxyRuntimeError::Bind {
-                    endpoint_id: desired.endpoint_id.clone(),
-                    role: TproxyListenerRole::Admin,
-                    addr,
-                    reason,
-                });
-            }
-        },
-        None => None,
-    };
-    Ok((web, admin))
-}
-
 fn close_uncommitted<I: TproxyIo>(io: &mut I, actions: PlannedEntries<I::Listener>) {
     for (_, action) in actions {
         match action {
             PlannedAction::Start { web, admin, .. } => {
-                io.close(web);
-                if let Some(admin) = admin {
-                    io.close(admin);
+                if let WebPlan::Bind(listener) = web {
+                    io.close(listener);
+                }
+                if let Some(WebPlan::Bind(listener)) = admin {
+                    io.close(listener);
                 }
             }
-            PlannedAction::Apply {
-                new_web, admin, ..
-            } => {
-                if let Some(web) = new_web {
-                    io.close(web);
+            PlannedAction::Apply { web, admin, .. } => {
+                if let WebPlan::Bind(listener) = web {
+                    io.close(listener);
                 }
                 if let AdminPlan::Replace(listener) = admin {
                     io.close(listener);

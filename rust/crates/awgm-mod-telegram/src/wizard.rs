@@ -442,11 +442,13 @@ pub fn validate_wizard_desired(
         }
     }
 
-    let carrier_mode = if req.cdn_profile == Some(CdnProfileId::CdnWs)
-        || ((connection_way == "direct" || req.cdn_profile == Some(CdnProfileId::Direct))
-            && matches!(req.carrier_mode, None | Some(CarrierMode::HttpsLanes)))
-    {
+    // #1443: cdn_ws → websocket; прямой способ/профиль без явного режима или с https-lanes → websocket-lanes.
+    let carrier_mode = if req.cdn_profile == Some(CdnProfileId::CdnWs) {
         CarrierMode::WebSocket
+    } else if (connection_way == "direct" || req.cdn_profile == Some(CdnProfileId::Direct))
+        && matches!(req.carrier_mode, None | Some(CarrierMode::HttpsLanes))
+    {
+        CarrierMode::WebSocketLanes
     } else {
         req.carrier_mode.unwrap_or(CarrierMode::WebSocket)
     };

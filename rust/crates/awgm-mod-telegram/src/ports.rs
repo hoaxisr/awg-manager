@@ -247,7 +247,8 @@ pub fn validate_ports_and_upstreams(cfg: &TelegramConfig) -> Result<(), PortErro
             .map_or(cfg.endpoints.as_slice(), std::slice::from_ref);
 
         for (idx, ep) in endpoints.iter().enumerate() {
-            if !ep.enabled {
+            // #1489: встроенный первичный сервер работает и при enabled=false.
+            if !ep.enabled && (idx > 0 || ep.external_backend) {
                 continue;
             }
             let ep_listen = if ep.listen_port == 0 {
@@ -255,12 +256,6 @@ pub fn validate_ports_and_upstreams(cfg: &TelegramConfig) -> Result<(), PortErro
             } else {
                 ep.listen_port
             };
-            if ep.external_backend && ep_listen == mux_port {
-                return Err(PortError::ExternalBackendSelfLoop {
-                    hostname: ep.hostname.clone(),
-                    port: mux_port,
-                });
-            }
             if !ep.external_backend {
                 reserve_port(&mut used, ep_listen, format!("tproxy endpoint {} listen", idx + 1))?;
                 let ep_admin = if ep.admin_port == 0 {
@@ -297,6 +292,32 @@ pub fn validate_ports_and_upstreams(cfg: &TelegramConfig) -> Result<(), PortErro
                         port: up_port,
                     });
                 }
+            }
+        }
+
+        // #1489: порт внешнего бэкенда не попадает в `used` (один бэкенд может обслуживать
+        // несколько доменов), но не может совпадать ни с одним портом самого модуля.
+        for ep in endpoints {
+            if !ep.enabled || !ep.external_backend {
+                continue;
+            }
+            let ep_listen = if ep.listen_port == 0 {
+                DEFAULT_ENDPOINT_LISTEN_PORT
+            } else {
+                ep.listen_port
+            };
+            if ep_listen == mux_port {
+                return Err(PortError::ExternalBackendSelfLoop {
+                    hostname: ep.hostname.clone(),
+                    port: mux_port,
+                });
+            }
+            if let Some(owner) = used.get(&ep_listen) {
+                return Err(PortError::Conflict {
+                    port: ep_listen,
+                    first: owner.clone(),
+                    second: format!("внешний бэкенд эндпоинта '{}'", ep.hostname),
+                });
             }
         }
 

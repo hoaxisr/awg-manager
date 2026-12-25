@@ -2796,7 +2796,7 @@ pub(crate) fn normalize_candidate_config(
 
     // B3: вывод сетевого профиля верхнего уровня, если он не задан явно.
     if candidate.network_preset.is_none() && candidate.scenario.includes_web() {
-        let mut is_cdn = candidate.carrier_mode != CarrierMode::WebSocket;
+        let mut is_cdn = !candidate.carrier_mode.is_websocket();
         if let Some(ep0) = candidate.endpoints.first() {
             if ep0.is_cdn
                 || matches!(
@@ -2808,7 +2808,7 @@ pub(crate) fn normalize_candidate_config(
             } else if matches!(
                 ep0.preset,
                 Some(NetworkPreset::KeenDns | NetworkPreset::StaticIp)
-            ) || ep0.carrier_mode == Some(CarrierMode::WebSocket)
+            ) || ep0.carrier_mode.is_some_and(CarrierMode::is_websocket)
             {
                 is_cdn = false;
             }
@@ -2956,8 +2956,8 @@ pub(crate) fn render_web_artifacts_for_config(
         });
     } else {
         for (idx, ep) in cfg.endpoints.iter().enumerate() {
-            if ep.external_backend {
-                // B80: внешние бэкенды не генерируют файлы tproxy.
+            if ep.external_backend || (idx > 0 && !ep.enabled) {
+                // B80, #1489: внешние бэкенды и выключенные дополнительные эндпоинты не генерируют файлы tproxy.
                 continue;
             }
             let is_primary = idx == 0;
