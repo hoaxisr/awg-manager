@@ -18,6 +18,7 @@ import {
 	newTag,
 	parseNets,
 	parseSites,
+	plainDns,
 	problems,
 	putRule,
 	removeGroup,
@@ -379,6 +380,13 @@ describe('shoes model: hints and places', () => {
 		]);
 		// Выключенные диапазоны модуль не читает.
 		expect(problems(model({ fakeIp: { enabled: false, ipv4Range: '', ipv6Range: null } }))).toEqual([]);
+	});
+
+	it('plainDns waits for the address while its start is being typed', () => {
+		const text = 'https://1.1.1.1/dns-query';
+		const typed = [...text].map((_, i) => text.slice(0, i + 1));
+		expect(typed.filter((t) => plainDns(dnsFromText(t)))).toEqual([]);
+		expect(['1', '1.1.1.1', 'dns.example', 'udp://1.1.1.1', 'tcp://1.1.1.1'].filter((t) => !plainDns(dnsFromText(t)))).toEqual([]);
 	});
 
 	// Перечень — из теста модуля b42_refusals_name_the_field и таблицы B42. Мутация: забыть rewrites → красный.

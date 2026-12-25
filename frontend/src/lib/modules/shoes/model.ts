@@ -304,12 +304,16 @@ export function dnsToText(servers: string[]): string {
 	return servers.map((s) => s.replace(/^udp:\/\/(.+)$/, '$1').replace(/^\[([^\]]+)\]$/, '$1')).join(', ');
 }
 
+const ENCRYPTED = ['https://', 'tls://', 'h3://'];
+
 /**
  * Есть ли сервер, ответы которого провайдер может подменить. Хватает одного: движок спрашивает серверы разом и берёт
  * первый ответ (BEHAVIOR.md, B67), а подмена приходит раньше настоящего.
  */
 export function plainDns(servers: string[]): boolean {
-	return servers.some((s) => /^(udp|tcp):/.test(s));
+	// Набрано только начало: `ht`, `https:/` — о каком сервере речь, ещё не видно.
+	const begun = (s: string) => ENCRYPTED.some((start) => start.startsWith(s.slice('udp://'.length)));
+	return servers.some((s) => /^(udp|tcp):/.test(s) && !begun(s));
 }
 
 /** Подсказки до отправки; остальное называет модуль (`details.field`). */

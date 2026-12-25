@@ -8004,7 +8004,7 @@
 	"m_shoes_col_address": "Address",
 	"m_shoes_dns_section": "DNS",
 	"m_shoes_dns_servers": "DNS servers",
-	"m_shoes_dns_plain": "An address without https:// or tls:// is plain DNS. The provider can forge its answers, and blocked sites will not open then.",
+	"m_shoes_dns_plain": "An address with udp://, tcp:// or no prefix is plain DNS. The provider can forge its answers, and blocked sites will not open then.",
 	"m_shoes_suppress_https": "Do not answer queries for HTTPS records",
 	"m_shoes_rewrites_title": "Your own DNS answers",
 	"m_shoes_rewrite_add": "Add a name",

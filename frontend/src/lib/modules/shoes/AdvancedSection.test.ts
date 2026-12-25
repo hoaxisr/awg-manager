@@ -56,7 +56,7 @@ describe('shoes advanced settings', () => {
 	});
 
 	it('an unencrypted server is told at the field: noticeably, and not as an error', () => {
-		const words = /^Адрес без https:\/\/ или tls:\/\/ — обычный DNS\./;
+		const words = /^Адрес с udp:\/\/, tcp:\/\/ или без начала — обычный DNS\./;
 		const notice = () => document.querySelector('.notice');
 		// По умолчанию серверы шифрованные: хватает строки под полем.
 		for (const dnsServers of [model().dnsServers, ['tls://9.9.9.9', 'h3://dns.example/dns-query']]) {

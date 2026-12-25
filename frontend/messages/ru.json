@@ -8282,7 +8282,7 @@
 	"m_shoes_col_address": "Адрес",
 	"m_shoes_dns_section": "DNS",
 	"m_shoes_dns_servers": "Серверы DNS",
-	"m_shoes_dns_plain": "Адрес без https:// или tls:// — обычный DNS. Провайдер может подменять его ответы, и заблокированные сайты тогда не откроются.",
+	"m_shoes_dns_plain": "Адрес с udp://, tcp:// или без начала — обычный DNS. Провайдер может подменять его ответы, и заблокированные сайты тогда не откроются.",
 	"m_shoes_suppress_https": "Не отвечать на запросы HTTPS-записей",
 	"m_shoes_rewrites_title": "Свои ответы DNS",
 	"m_shoes_rewrite_add": "Добавить имя",
