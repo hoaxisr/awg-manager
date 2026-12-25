@@ -1,8 +1,10 @@
 //! Проверки чужого (модульного) payload'а записи и пути чтения NDMS — до отправки (В4, В5,
 //! П15). Снос и создание интерфейса модулю доступны только через `create_guest`/`remove_guest`.
 
+use std::net::Ipv4Addr;
+
 use awgm_proto::ndms::LABEL_OPEN;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::write::walk;
 
@@ -16,6 +18,7 @@ use super::write::walk;
 ///   `interface`; `no` глубже — снятие пира — не отказ) или `parse` `no interface …` (П15);
 /// - `parse` не строкой (объект под сокращением — имя вроде политики `P`, не команда), с
 ///   символом вне белого списка `parse_char_ok` (токены не делятся надёжно).
+/// - снос списка доступа (`acl_refused`, `acl_cut`).
 ///
 /// Сначала — форма (`shape`, ревью задачи 6, раунд 2): что не разобрать однозначно, не
 /// уходит вовсе (fail-closed), а не ищется по чёрному списку.
@@ -32,6 +35,9 @@ pub fn refuse(cmds: &[Value]) -> Option<String> {
             && let Some(k) = top.keys().find(|k| cmd(k, "show"))
         {
             return Some(format!("{k:?}: чтение — GET /ndms/rci"));
+        }
+        if acl_refused(c, false) {
+            return Some(ACL_WHY.to_owned());
         }
         walk(c, &mut |o| {
             if why.is_some() {
@@ -137,7 +143,69 @@ fn parse_refused(v: &Value) -> Option<String> {
     if t.first().is_some_and(|w| cmd(w, "no")) && t.get(1).is_some_and(|w| cmd(w, "interface")) {
         return Some("parse: снос интерфейса — только DELETE /ndms/interfaces".to_owned());
     }
+    if acl_cut(&t) {
+        return Some(ACL_WHY.to_owned());
+    }
     None
+}
+
+const ACL_WHY: &str = "access-list: снимать можно только одну строку, со всеми её полями и без index — иначе роутер удалит весь список";
+
+/// Под ключом `access-list`: `no` — только у строки целиком (`acl_line`); `index` нельзя вовсе —
+/// с ним NDMS не смотрит на остальные поля; `parse` там не разобрать. `no` выше самого ключа — отказ.
+fn acl_refused(v: &Value, no: bool) -> bool {
+    match v {
+        Value::Array(a) => a.iter().any(|c| acl_refused(c, no)),
+        Value::Object(o) => {
+            let no = no || o.keys().any(|k| cmd(k, "no"));
+            o.iter().any(|(k, c)| if cmd(k, "access-list") { no || acl_bad(c) } else { acl_refused(c, no) })
+        }
+        _ => false,
+    }
+}
+
+fn acl_bad(v: &Value) -> bool {
+    match v {
+        Value::Array(a) => a.iter().any(acl_bad),
+        Value::Object(o) if o.keys().any(|k| cmd(k, "index") || cmd(k, "parse")) => true,
+        Value::Object(o) if o.keys().any(|k| cmd(k, "no")) => !acl_line(o),
+        Value::Object(o) => o.values().any(acl_bad),
+        _ => false,
+    }
+}
+
+/// Снятие одной строки: ключи — полностью и только известные, значения разобраны. Поле, которое
+/// NDMS пропустил бы, оставило бы от запроса `no` и имя списка.
+fn acl_line(o: &Map<String, Value>) -> bool {
+    const PORTS: [&str; 4] = ["src-port-operator", "source-port", "dst-port-operator", "destination-port"];
+    let s = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or_default();
+    let ip = |k: &str| s(k).parse::<Ipv4Addr>().is_ok();
+    let fields = ["no", "acl", "action", "protocol", "source", "source-mask", "destination", "destination-mask"];
+    o.keys().all(|k| fields.contains(&k.as_str()) || PORTS.contains(&k.as_str()))
+        && o.get("no") == Some(&Value::Bool(true))
+        && !s("acl").is_empty()
+        && ["permit", "deny"].contains(&s("action"))
+        && ["ip", "tcp", "udp", "icmp"].contains(&s("protocol"))
+        && fields[4..].iter().all(|k| ip(k))
+}
+
+/// `[no] [ipv6] access-list <имя> [no] …` сносит больше одной строки: `no` без действия и адресов
+/// (IPv4 — четыре: сети и маски, IPv6 — две сети) либо `index`.
+fn acl_cut(t: &[&str]) -> bool {
+    let head = t.iter().take_while(|w| cmd(w, "no") || cmd(w, "ipv6")).count();
+    if !t.get(head).is_some_and(|w| cmd(w, "access-list")) {
+        return false;
+    }
+    let tail = t.get(head + 2..).unwrap_or_default();
+    let nos = tail.iter().take_while(|w| cmd(w, "no")).count();
+    let rule = &tail[nos..];
+    if rule.iter().any(|w| cmd(w, "index")) {
+        return true;
+    }
+    let v4 = rule.iter().filter(|w| w.parse::<Ipv4Addr>().is_ok()).count();
+    let v6 = rule.iter().filter(|w| w.contains(':')).count();
+    let line = rule.first().is_some_and(|w| ["permit", "deny"].contains(w)) && (v4 == 4 || v6 == 2);
+    (nos > 0 || t[..head].iter().any(|w| cmd(w, "no"))) && !line
 }
 
 /// Есть ли ключ или строковое значение, для которого `f` истинно (обход на любой глубине).
@@ -322,6 +390,92 @@ mod tests {
             json!({"ip":{"name-server":[{"address":"1.1.1.1","interface":"Wireguard2"}]}}),
             json!({"ip":{"policy":{"P":{"permit":[{"interface":"ISP","global":true}]}}}}),
             json!({"interface":{"Wireguard2":{"ip":{"access-group":[{"acl":"x","in":true}]}}}}),
+        ] {
+            assert_eq!(refuse(std::slice::from_ref(&c)), None, "{c}");
+        }
+    }
+
+    /// Снятие строки, как его пишет ядро (`acl::remove`).
+    fn acl_remove_line() -> Value {
+        json!({"no": true, "acl": "X", "action": "permit", "protocol": "tcp", "source": "0.0.0.0", "source-mask": "0.0.0.0",
+            "destination": "0.0.0.0", "destination-mask": "0.0.0.0", "dst-port-operator": "eq", "destination-port": "22"})
+    }
+
+    // Мутации: без `acl_refused` / без `acl_cut` → свои случаи красные; без проверки `index`; без
+    // `no` у предка; `acl_line` без белого списка ключей, без разбора адресов или протокола →
+    // свой случай красный.
+    #[test]
+    fn guest_acl_list_removal_refused() {
+        let line = |f: &dyn Fn(&mut Map<String, Value>)| {
+            let mut v = acl_remove_line();
+            f(v.as_object_mut().unwrap());
+            json!({"access-list": [v]})
+        };
+        let with = |k: &str, v: Value| line(&|o| drop(o.insert(k.to_owned(), v.clone())));
+        let without = |k: &str| line(&|o| drop(o.remove(k)));
+        let mut refused = vec![
+            json!({"access-list":[{"no":true,"acl":"X"}]}),
+            json!({"access-list":{"no":true,"acl":"X"}}),
+            json!({"access-list":[{"no":true,"acl":"X","index":"bf19"}]}),
+            json!({"access-list":[{"acl":"X","index":"bf19"}]}),
+            json!({"access-list":{"X":{"no":true}}}),
+            json!({"access-list":{"X":{"permit":[{"no":true}]}}}),
+            json!({"access-list":{"X":{"parse":"no permit"}}}),
+            json!({"access-list":{"parse":"no X"}}),
+            json!({"Acc":[{"N":true,"acl":"X"}]}),
+            json!({"ipv6":{"access-list":[{"no":true,"acl":"X"}]}}),
+            json!({"ipv6":{"no":true,"access-list":{"acl":"X"}}}),
+            json!({"x":{"no":{"access-list":{"acl":"X"}}}}),
+            json!({"x":[{"access-list":[{"no":true,"acl":"X"}]}]}),
+            json!({"access-list":[acl_remove_line(), {"no":true,"acl":"X"}]}),
+            with("index", json!("bf19")),
+            with("IND", json!("bf19")),
+            with("no", json!({"acl": "Y"})),
+            with("description", json!("d")),
+            with("source", json!("any")),
+            with("destination-mask", json!(0)),
+            with("protocol", json!("tpc")),
+            with("action", json!("drop")),
+            with("acl", json!("")),
+        ];
+        refused.extend(["acl", "action", "protocol", "source", "source-mask", "destination", "destination-mask"].map(without));
+        refused.extend(
+            [
+                "no access-list X",
+                "NO\tacc  X",
+                "no ipv6 access-list X",
+                "ipv6 no access-list X",
+                "no access-list",
+                "no access-list X permit",
+                "no access-list X permit tcp",
+                "no access-list X permit tcp 0.0.0.0 0.0.0.0 0.0.0.0",
+                "no access-list X 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0",
+                "no access-list X index bf19",
+                "no access-list X permit tcp 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 ind bf19",
+                "access-list X no",
+                "access-list X no permit",
+                "access-list X index bf19",
+                "no ipv6 access-list X permit ipv6 ::/0",
+            ]
+            .map(|p| json!({ "parse": p })),
+        );
+        refused.push(json!({"ipv6":{"parse":"no access-list X"}}));
+        for c in refused {
+            assert_eq!(refuse(std::slice::from_ref(&c)).as_deref(), Some(ACL_WHY), "{c}");
+        }
+        for c in [
+            json!({"access-list":[acl_remove_line()]}),
+            json!({"access-list":acl_remove_line()}),
+            line(&|o| o.retain(|k, _| !k.contains("port"))),
+            json!({"access-list":[{"acl":"X","action":"permit","protocol":"ip","source":"0.0.0.0","source-mask":"0.0.0.0","destination":"0.0.0.0","destination-mask":"0.0.0.0","description":"d"}]}),
+            json!({"parse":"access-list X permit ip 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0"}),
+            json!({"parse":"access-list X auto-delete"}),
+            json!({"parse":"ipv6 access-list X permit ipv6 ::/0 ::/0"}),
+            json!({"parse":"no access-list X permit ip 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0"}),
+            json!({"parse":"access-list X no permit tcp 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 port eq 22"}),
+            json!({"parse":"no ipv6 access-list X permit ipv6 ::/0 ::/0"}),
+            json!({"ip":{"route":{"no":true,"address":"1.2.3.4"}}}),
+            json!({"parse":"interface Wireguard2 no ip access-group X in"}),
         ] {
             assert_eq!(refuse(std::slice::from_ref(&c)), None, "{c}");
         }

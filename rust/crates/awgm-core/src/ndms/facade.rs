@@ -37,7 +37,7 @@ pub const CREATE_CONFIRM: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct Ndms {
-    rci: Rci,
+    pub(super) rci: Rci,
     ifaces: Ifaces,
     saver: Saver,
     watchers: Watchers,

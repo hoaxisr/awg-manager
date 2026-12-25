@@ -746,7 +746,7 @@ mod tests {
     }
 
     // Всё P3, надзор модулей и установщик подключены к `serve`: метки — у `Saver::status`
-    // (потребитель — статус сохранения в UI, P4), и у `grant::Ports`.
+    // (потребитель — статус сохранения в UI, P4), у `grant::Ports` и `ndms::acl` (порты на WAN).
     // Мутация: вернуть метку на `coresock::bind` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
@@ -754,7 +754,7 @@ mod tests {
         assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
         let mut found = dead_code_markers(&crate::testutil::prod_sources());
         found.sort();
-        let want = [("grant.rs", "pub struct Ports;"), ("ndms/save.rs", "pub fn status(")];
+        let want = [("grant.rs", "pub struct Ports;"), ("ndms/mod.rs", "pub mod acl;"), ("ndms/save.rs", "pub fn status(")];
         assert_eq!(found.len(), want.len(), "{found:?}");
         assert!(found.iter().zip(want).all(|(f, w)| f.0 == w.0 && f.1.starts_with(w.1)), "{found:?}");
     }

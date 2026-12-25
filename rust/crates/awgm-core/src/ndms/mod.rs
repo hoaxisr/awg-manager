@@ -4,6 +4,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
+#[cfg_attr(not(test), expect(dead_code, reason = "потребители — порты на WAN и ACL интерфейса модуля"))]
+pub mod acl;
 pub mod bus;
 pub mod facade;
 pub mod firmware;
