@@ -118,9 +118,10 @@ export class ShoesPage {
 	loadTunnels = latest(
 		listTunnels,
 		(tunnels) => {
-			// Снова подключается — прежняя проверка об этом не знала.
+			// Снова подключается — прежняя проверка об этом не знала. Первый список — ещё не перемена.
+			const before = this.#tunnels ?? tunnels;
 			for (const { id } of tunnels.filter(connecting)) {
-				if (!this.#tunnels?.some((t) => t.id === id && connecting(t))) this.#tested.delete(id);
+				if (!before.some((t) => t.id === id && connecting(t))) this.#tested.delete(id);
 			}
 			this.#tunnels = tunnels;
 			this.tunnelsError = null;
@@ -210,7 +211,8 @@ export class ShoesPage {
 	/**
 	 * Проверяет туннели, которых сам движок не проверяет: без этого у них нет задержки. Раз на каждые настройки
 	 * движка и только те, чью задержку он ещё не знает, — иначе проверял бы каждый заход на страницу. Задержка туннеля,
-	 * который для ядра подключается, могла устареть: она держится до следующей проверки.
+	 * который для ядра подключается, могла устареть: она держится до следующей проверки. Такой проверяется и в группе:
+	 * движок проверит его сам, но узлы страница перечитывает только после своей проверки.
 	 */
 	#testDelays(): void {
 		if (!this.state?.ready) {
@@ -224,10 +226,11 @@ export class ShoesPage {
 			this.#tested.clear();
 			this.#queue = [];
 		}
-		for (const tunnel of delayTargets(this.base)) {
+		const doubted = (id: string) => this.#tunnels?.some((t) => t.id === id && connecting(t));
+		const members = this.base.groups.flatMap((g) => g.members).filter(doubted);
+		for (const tunnel of [...delayTargets(this.base), ...members]) {
 			const known = this.nodes.tunnels.some((t) => t.id === tunnel && t.delayMs !== null);
-			const doubted = this.#tunnels?.some((t) => t.id === tunnel && connecting(t));
-			if (this.#tested.has(tunnel) || (known && !doubted)) continue;
+			if (this.#tested.has(tunnel) || (known && !doubted(tunnel))) continue;
 			this.#tested.add(tunnel);
 			this.#queue.push(tunnel);
 		}

@@ -453,6 +453,44 @@ describe('shoes page: delays', () => {
 		expect(page.tunnels![0].state).toBe('starting');
 	});
 
+	it('members of the groups the engine checks itself are tested when they begin to connect, in one wave', async () => {
+		const as = (state: CoreTunnel['state']) =>
+			h.listTunnels.mockResolvedValue(['t-a', 't-b', 't-other'].map((id) => ({ ...TUNNELS[0], id, state })));
+		const nodes = (delayMs: number | null) =>
+			h.getNodes.mockResolvedValue({ tunnels: ['t-a', 't-b'].map((id) => ({ id, name: id, delayMs })), groups: [] });
+		as('running');
+		nodes(42);
+		const groups: Model['groups'] = [
+			{ tag: 'fast', kind: 'urlTest', members: ['t-a', 't-b', 't-new'] },
+			{ tag: 'spare', kind: 'fallback', members: ['t-b', 't-a'] },
+		];
+		await open(ON, model({ groups }));
+		// `t-new` движок ещё не проверял — проверит сам.
+		expect(h.testDelay).not.toHaveBeenCalled();
+
+		h.getNodes.mockClear();
+		as('starting');
+		nodes(null);
+		await event('tunnels');
+		// `t-other` в настройках не упомянут.
+		expect(h.testDelay.mock.calls).toEqual([[{ tunnel: 't-a' }], [{ tunnel: 't-b' }]]);
+		expect(h.getNodes).toHaveBeenCalledTimes(1);
+		expect(page.tunnels!.slice(0, 2).map((t) => t.state)).toEqual(['starting', 'starting']);
+		await event('tunnels');
+		expect(h.testDelay).toHaveBeenCalledTimes(2);
+	});
+
+	it('the first list of tunnels is not a change: what is being tested is not tested twice', async () => {
+		const first = deferred<CoreTunnel[]>();
+		h.listTunnels.mockReturnValue(first.promise);
+		await open(ON, model({ fallback: { tunnel: 't-1' } }));
+		expect(h.testDelay).toHaveBeenCalledTimes(1);
+		first.resolve([{ ...TUNNELS[0], state: 'starting' }]);
+		await flush();
+		expect(page.tunnels).toHaveLength(1);
+		expect(h.testDelay).toHaveBeenCalledTimes(1);
+	});
+
 	it('another configuration of the engine is tested anew, and its old delays are not shown', async () => {
 		await open(ON, many);
 		expect(h.testDelay).toHaveBeenCalledTimes(20);
