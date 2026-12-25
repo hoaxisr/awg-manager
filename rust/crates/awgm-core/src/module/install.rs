@@ -832,6 +832,9 @@ async fn unmark(ctx: &Ctx, name: &ModuleName, force: bool) -> Result<(), OpError
     };
     unless_forced(ctx.ndms.remove_labeled(Some(name)).await.map(drop).map_err(unremoved))?;
     unless_forced(ctx.ports.purge(Some(name)).await.map_err(unremoved))?;
+    if force {
+        unless_forced(ctx.ports.shut(name).await.map_err(|e| OpError::new(Code::Internal, e)))?;
+    }
     let (ndm, n) = (ctx.cfg.ndm.clone(), name.clone());
     unless_forced(files(move || disk::remove_hook_files(&ndm, Some(&n)).map(drop)).await)
 }
@@ -1876,10 +1879,12 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             x.intact("aa").await;
             assert_eq!(x.uninstall("aa", Settings::Keep, true).await, None);
             assert_eq!(x.open().1, strs(["tcp/2053", "tcp/2055"]));
+            // M3: модулю, поставленному заново, порт не достанется. Мутация: без `shut` → красный.
+            assert_eq!(x.w.store.get().ports.values().map(|c| c.off).collect::<Vec<_>>(), [true, false]);
             assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("удаление продолжено") && l.contains("список USER")));
             x.gone().await;
             x.f.clear_rules();
-            let mods = Modules::fixed(vec![(module(&x.d.join("left"), "bb", "exit 0"), None)]);
+            let mods = Modules::fixed(vec![(edit(module(&x.d.join("left"), "bb", "exit 0"), |m| m.capabilities = vec![awgm_proto::manifest::Capability::Ports]), None)]);
             let task = crate::testutil::ports(&x.w, mods).start(true);
             let mut snap = x.w.store.subscribe();
             within(snap.wait_for(|c| c.ports.len() == 1)).await.unwrap();

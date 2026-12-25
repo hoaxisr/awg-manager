@@ -190,21 +190,28 @@ impl Ports {
 
     /// Задача сверки: сразу, на каждой смене WAN и на запуске модуля с заявками — порт мог занять
     /// чужой процесс или, наоборот, освободить. Бросать можно в любой момент: сделанное видно по
-    /// строкам роутера. `read` — каталог модулей прочитан: заявки модулей, которых в нём нет, снимаются.
+    /// строкам роутера. `read` — каталог модулей прочитан: заявки модулей, которых в нём нет, снимаются
+    /// (и тех, у кого нет права: его могло забрать обновление).
     pub fn start(&self, read: bool) -> JoinHandle<()> {
         let (p, mut wans, mut tap) = (self.clone(), self.0.wans.clone(), self.0.bus.tap());
         tokio::spawn(async move {
+            p.sweep_all().await;
             loop {
                 wans.borrow_and_update();
                 if read {
-                    p.forget_absent().await;
+                    p.forget_barred().await;
                 }
                 p.converge(None).await;
                 loop {
                     tokio::select! {
                         r = wans.changed() => if r.is_err() { return } else { break },
                         e = tap.recv() => match e.as_deref() {
-                            Some(Event::Core(CoreEvent::ModuleChanged { name, state: ModuleState::Running })) => p.converge(Some(name)).await,
+                            Some(Event::Core(CoreEvent::ModuleChanged { name, state: ModuleState::Running })) => {
+                                if read {
+                                    p.forget_barred().await;
+                                }
+                                p.converge(Some(name)).await;
+                            }
                             Some(_) => {}
                             None => return,
                         },
@@ -214,21 +221,31 @@ impl Ports {
         })
     }
 
+    /// Строки без заявок, есть заявки или нет: удалённая последней иначе не нашлась бы — без заявок
+    /// сверка роутер не читает. Не вышло — снимет следующий повод или старт.
+    async fn sweep_all(&self) {
+        let _st = self.0.st.lock().await;
+        match self.0.ndms.acl_lines().await {
+            Ok(mut lines) => self.0.sweep(&mut lines).await,
+            Err(e) => log::warn(format_args!("порты модулей: правила роутера не прочитаны: {}", escape(&e.to_string()))),
+        }
+    }
+
     /// Привести строки роутера к заявкам; `Some` — только этого модуля. Не вышло — `not_applied`,
     /// доведёт следующий повод.
     async fn converge(&self, of: Option<&ModuleName>) {
         self.0.settle_all(Act::Keep, of, &mut *self.0.st.lock().await).await;
     }
 
-    /// Заявки модулей, которых уже нет: удаление прошло с `force` мимо отказа роутера. Не вышло —
-    /// `W`, повторит следующий повод; панель такую заявку показывает и снимает.
-    async fn forget_absent(&self) {
+    /// Заявки модулей, которых уже нет (удаление прошло с `force` мимо отказа роутера) или у которых
+    /// нет права. Не вышло — `W`, повторит следующий повод; панель такую заявку показывает и снимает.
+    async fn forget_barred(&self) {
         let mut st = self.0.st.lock().await;
-        let gone: BTreeSet<ModuleName> = self.0.store.get().ports.values().map(|c| c.module.clone()).filter(|m| !self.0.modules.has(m)).collect();
+        let gone: BTreeSet<ModuleName> = self.0.store.get().ports.values().map(|c| c.module.clone()).filter(|m| self.0.barred(m)).collect();
         for name in gone {
             match self.0.purge(&mut st, Some(&name)).await {
-                Ok(()) => log::warn(format_args!("модуль {name} не установлен: его порты закрыты")),
-                Err(left) => log::warn(format_args!("модуль {name} не установлен, его порты не закрыты: {}", escape(&unremoved(left).message))),
+                Ok(()) => log::warn(format_args!("модуль {name} не установлен или без права ports: его порты закрыты")),
+                Err(left) => log::warn(format_args!("модуль {name} не установлен или без права ports, его порты не закрыты: {}", escape(&unremoved(left).message))),
             }
         }
     }
@@ -264,8 +281,21 @@ impl Ports {
         r.unwrap_or_else(|e| Err(vec![Unremoved { id: None, why: GuestError::Internal(e.to_string()) }]))
     }
 
+    /// Модуль удаляют мимо отказа роутера: оставшиеся заявки — закрыты. Модулю, поставленному под тем
+    /// же именем, порт не достанется, а строку снимет сверка.
+    pub async fn shut(&self, name: &ModuleName) -> Result<(), String> {
+        let (_st, name) = (self.0.st.lock().await, name.clone());
+        let shut = move |p: &mut BTreeMap<PortKey, PortClaim>| {
+            for c in p.values_mut().filter(|c| c.module == name) {
+                c.off = true;
+                c.on.clear();
+            }
+        };
+        self.0.write(shut).await
+    }
+
     /// Закрыть порт из панели. Заявка остаётся в `removed`: сам порт не откроется ни на каком WAN,
-    /// вернёт `PUT` модуля. Модуля уже нет — уходит и заявка.
+    /// вернёт `PUT` модуля. Модуля уже нет или он без права — уходит и заявка.
     pub async fn close(&self, key: PortKey) -> Result<(), Refusal> {
         let i = self.0.clone();
         detached(async move { i.close(key).await }).await
@@ -317,9 +347,15 @@ impl Inner {
                 c
             }
         };
-        let mut seen = self.see().await;
+        let mut seen = self.see(Act::Again).await;
         self.settle(key, &c, &mut seen, Act::Again, &mut st).await;
         Ok(view(key, st.get(&key)))
+    }
+
+    /// Модуля нет или он без права `ports`. Манифест не прочитан — право могло быть.
+    fn barred(&self, m: &ModuleName) -> bool {
+        let man = self.modules.manifest(m.as_str());
+        !self.modules.has(m) || man.is_some_and(|x| Granted::<grant::Ports>::from_manifest(&x).is_none())
     }
 
     async fn foreign(&self, key: PortKey, name: &ModuleName) -> Result<bool, String> {
@@ -386,7 +422,7 @@ impl Inner {
     async fn close(&self, key: PortKey) -> Result<(), Refusal> {
         let mut st = self.st.lock().await;
         let Some(mut c) = self.store.get().ports.get(&key).cloned() else { return Ok(()) };
-        if !self.modules.has(&c.module) {
+        if self.barred(&c.module) {
             return self.withdraw(&mut st, &c.module, |k| k == key).await;
         }
         let lines = self.ndms.acl_lines().await.map_err(|e| Refusal::Ndms(guest_rci(e)))?;
@@ -413,22 +449,64 @@ impl Inner {
     }
 
     async fn settle_all(&self, act: Act, of: Option<&ModuleName>, st: &mut States) {
-        // Для модуля, которого нет, порт не открывается: заявку снимет `forget_absent`.
-        let ours = |c: &PortClaim| of.is_none_or(|m| *m == c.module) && (act == Act::Look || self.modules.has(&c.module));
+        // Для модуля, которого нет, порт не открывается: заявку снимет `forget_barred`.
+        let ours = |c: &PortClaim| of.is_none_or(|m| *m == c.module) && (act == Act::Look || !self.barred(&c.module));
         let claims: Vec<(PortKey, PortClaim)> = self.store.get().ports.iter().filter(|(_, c)| ours(c)).map(|(k, c)| (*k, c.clone())).collect();
         if claims.is_empty() {
             return;
         }
-        let mut seen = self.see().await;
+        let mut seen = self.see(act).await;
         for (key, c) in &claims {
             self.settle(*key, c, &mut seen, act, st).await;
         }
     }
 
-    async fn see(&self) -> Seen {
+    async fn see(&self, act: Act) -> Seen {
         let wans = self.wans.borrow().clone();
-        let lists = if wans.all.is_empty() { None } else { Some(self.ndms.acl_lists().await.map_err(|e| e.to_string())) };
+        let mut lists = if wans.all.is_empty() { None } else { Some(self.ndms.acl_lists().await.map_err(|e| e.to_string())) };
+        if act != Act::Look
+            && let Some(Ok(l)) = &mut lists
+        {
+            self.sweep(&mut l.lines).await;
+        }
         Seen { wans, lists }
+    }
+
+    /// Строки портов, которых нет в заявках их модуля или которые закрыл человек в панели: роутер мог
+    /// вернуть прежние настройки (питание пропало до их сохранения, восстановили копию). Снятое уходит и
+    /// из `lines`.
+    async fn sweep(&self, lines: &mut Vec<(String, Line)>) {
+        let claims = self.store.get();
+        let mut silent = false;
+        for line in std::mem::take(lines) {
+            let stray = owner_of(line.1.description())
+                .and_then(|(m, own)| Some((m, port_of(&own)?)))
+                .filter(|(m, k)| claims.ports.get(k).is_none_or(|c| c.module != *m || c.off));
+            let gone = match stray {
+                Some((m, key)) if !silent => {
+                    let r = rule(&m, key);
+                    if matches!(&line.1, Line::Known(x) if x.same(&r)) {
+                        let res = self.take_down(&m, key, &r, std::iter::once(&line)).await;
+                        // Нет ответа или связи — дальше не идём, остальное снимет следующий повод.
+                        silent = res.as_ref().is_err_and(|e| !refused(e));
+                        let how = match &res {
+                            Ok(()) => "снято".to_owned(),
+                            Err(e) if refused(e) => "не снято".to_owned(),
+                            Err(e) => format!("не снято: {e}"),
+                        };
+                        log::warn(format_args!("модуль {m}: порт {key}: лишнее правило в списке {} {how}", line.0));
+                        res.is_ok()
+                    } else {
+                        log::warn(format_args!("модуль {m}: порт {key}: {EDITED}, строка в списке {} оставлена", line.0));
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if !gone {
+                lines.push(line);
+            }
+        }
     }
 
     /// Одна заявка: строки, запись о них, состояние. На шину — только смена; равную запись хранилище в
@@ -488,14 +566,23 @@ impl Inner {
             // Строки там, где их видели, от ошибки чтения не пропали.
             Some(Err(e)) => {
                 let keep = act == Act::Look || was.is_some() && seen.wans.all.is_subset(&n.on);
+                if act == Act::Again {
+                    // Удаления могли не заметить: пропавшую строку вернуть уже попросили.
+                    n.on.clear();
+                }
                 return end(n, if keep { None } else { shut(e) });
             }
             Some(Ok(l)) => l,
         };
         let r = rule(&c.module, key);
         if act != Act::Look {
+            // Процесс модуля ещё будет: порт, может быть, слушает прежний, переживший ядро. Рассудит
+            // повод `Running`.
+            let early = self.modules.pid(c.module.as_str()).is_none()
+                && matches!(self.modules.state(c.module.as_str()), Some(ModuleState::Starting | ModuleState::Running | ModuleState::Waiting));
             match self.foreign(key, &c.module).await {
                 Ok(false) => {}
+                Ok(true) if early => return end(n, None),
                 // Строка открыла бы наружу чужую службу.
                 Ok(true) => {
                     match self.take_down(&c.module, key, &r, lists.lines.iter()).await {
@@ -556,7 +643,8 @@ impl Inner {
         };
         let other = why.or_else(|| lost.first_key_value().map(|(wan, e)| format!("{wan}: {e}")));
         // На текущем WAN порт открыт: беда на запасном — пояснение, модулю переключаться незачем.
-        let open_now = seen.wans.now.as_ref().is_some_and(|w| n.on.contains(w));
+        // Текущего нет — открыт, где строка стоит.
+        let open_now = seen.wans.now.as_ref().map_or(!n.on.is_empty(), |w| n.on.contains(w));
         let now = match (gone, other) {
             (Some(e), _) => Some(Now::new(PortState::Removed, e)),
             (None, other) if open_now && (other.is_some() || !unset) => Some(Now { reason: other, ..open }),
@@ -668,7 +756,7 @@ mod tests {
 
     fn ports(w: &World, store: StoreHandle<CoreData>, wan: watch::Receiver<Wans>) -> Ports {
         let mods = ["hello", "other"].map(|n| {
-            let mut man = crate::grant::manifest(&[]);
+            let mut man = crate::grant::manifest(&["ports"]);
             man.name = m(n);
             let i = crate::module::Installed { manifest: Arc::new(man), dir: PathBuf::new(), source: crate::module::Source::Disk, bare: false };
             (i, (n == "hello").then_some(GROUP))
@@ -749,6 +837,18 @@ mod tests {
             tokio::time::timeout(std::time::Duration::from_secs(10), self.f.wait_reqs(cond)).await.expect("запроса не было");
         }
 
+        /// Состояние и pid модуля `hello`.
+        fn module(&self, state: ModuleState, pid: Option<i32>) {
+            let slot = self.p.0.modules.x.reg.slot("hello").unwrap();
+            let mut sh = crate::module::lock(&slot.sh);
+            (sh.state, sh.pid) = (state, pid);
+        }
+
+        /// Очередь сверок дошла до конца.
+        async fn idle(&self) {
+            drop(self.p.0.st.lock().await);
+        }
+
         /// Новое ядро на тех же файлах.
         fn restart(&mut self) {
             let store = crate::store::load::<CoreData>(self.d.join("core.json"), CORE_SCHEMA, |m| log::warn(m)).unwrap();
@@ -761,6 +861,11 @@ mod tests {
     }
 
     const APPLIED: (PortState, Option<String>) = (PortState::Applied, None);
+
+    /// Списки прочитаны не меньше `n` раз.
+    fn reads(n: usize) -> impl Fn(&[crate::testutil::Req]) -> bool {
+        move |r| r.iter().filter(|q| q.path == "/rci/show/rc/access-list").count() >= n
+    }
 
     /// Предупреждения с прошлого вызова.
     fn warns() -> Vec<String> {
@@ -880,9 +985,11 @@ mod tests {
         let mut x = px().await;
         x.go(None, &[]);
         assert_eq!(x.put("hello", 2053).await, Ok((PortState::NotApplied, Some(NO_WAN.to_owned()))));
+        x.f.clear();
         let task = x.p.start(true);
-        tokio::task::yield_now().await;
-        assert_eq!((x.traffic(), x.events()), ((0, 0), vec![]));
+        x.until(reads(1)).await;
+        x.idle().await;
+        assert_eq!((x.traffic(), x.events()), ((0, 1), vec![]));
         x.go(Some(PPP), &[PPP]);
         let bind = |i: &str| json!({"parse": format!("interface {i} ip access-group _WEBADMIN_{i} in")});
         x.until(|r| r.iter().any(|q| q.body == bind(PPP))).await;
@@ -1108,8 +1215,9 @@ mod tests {
     // при успехе → `removed`, красный.
     #[tokio::test]
     async fn ports_return_survives_silence() {
-        // Третий случай — удаления никто не видел: команда ушла, строки точно нет.
-        for (silent, seen) in [("access-list", true), ("interface", true), ("access-list", false)] {
+        // Дальше — удаления никто не видел: команда ушла, строки точно нет; списки не прочитаны.
+        // Мутация: `on` при ошибке чтения остаётся → `removed`, красный.
+        for (silent, seen) in [("access-list", true), ("interface", true), ("access-list", false), ("interface", false)] {
             let x = px().await;
             x.opened(2053).await;
             x.f.acl(|l, _| l.clear());
@@ -1120,7 +1228,9 @@ mod tests {
             if silent == "interface" {
                 x.f.get_rule("/rci/show/rc/interface/", Reply::Http { status: 500, detail: "0x1" });
             }
-            assert_eq!(x.put("hello", 2053).await.unwrap().0, PortState::NotApplied);
+            // Последнему случаю судить не по чему: состояние прежнее (B8).
+            let same = !seen && silent == "interface";
+            assert_eq!(x.put("hello", 2053).await.unwrap().0, if same { PortState::Applied } else { PortState::NotApplied });
             x.f.clear_rules();
             x.p.converge(None).await;
             assert_eq!((x.state().await, x.lines().len()), (APPLIED, 1), "{silent}");
@@ -1296,29 +1406,210 @@ mod tests {
         assert_eq!(warns().len(), 1);
     }
 
+    // I1: роутер вернул прежние настройки, а заявок нет ни одной. Мутации: `start` без чтения; отказ чтения —
+    // снимать; снимается правленая; чтение без заявок и на смене WAN → красный.
+    #[tokio::test]
+    async fn ports_stray_line_removed_at_start() {
+        let mut x = px().await;
+        let edited = with(open("USER", "hello", 2054), json!({"source": "203.0.113.5", "source-mask": "255.255.255.255"}));
+        let others = [ssh(), with(open("USER", "x", 81), json!({"description": "[awgm:hello/acl-1]"})), edited];
+        x.f.acl(|l, _| *l = [&others[..], &[open("_WEBADMIN_PPPoE0", "hello", 2053)]].concat());
+        x.f.get_rule("/rci/show/rc/access-list", Reply::Http { status: 500, detail: "0x1" });
+        for (left, posts) in [(4, 0), (3, 1), (3, 0)] {
+            x.f.clear();
+            warns();
+            let task = x.p.start(true);
+            x.until(reads(1)).await;
+            x.idle().await;
+            assert_eq!((x.lines().len(), x.posts().len()), (left, posts));
+            assert!(!warns().is_empty());
+            let was = x.traffic();
+            x.p.converge(None).await;
+            assert_eq!(x.traffic(), was, "без заявок роутер не читается");
+            only_lines(&x);
+            task.abort();
+            x.restart();
+            x.f.clear_rules();
+        }
+        assert_eq!(x.lines(), others);
+        // Снимать нечего.
+        x.f.acl(|l, _| l.truncate(2));
+        x.f.clear();
+        warns();
+        let task = x.p.start(true);
+        x.until(reads(1)).await;
+        x.idle().await;
+        assert_eq!((x.posts(), warns(), x.lines().len()), (vec![], strs(&[]), 2));
+        task.abort();
+    }
+
+    // I1: закрыт в панели, а строка вернулась. Правленая — человека. Мутации: `off` не в счёт; отказ чтения —
+    // снимать; просмотр снимает → красный.
+    #[tokio::test]
+    async fn ports_closed_line_back_is_removed() {
+        let x = px().await;
+        x.opened(2053).await;
+        x.opened(2055).await;
+        x.p.close(tcp(2053)).await.unwrap();
+        let ours = open("_WEBADMIN_PPPoE0", "hello", 2053);
+        x.f.acl(|l, _| l.insert(0, ours.clone()));
+        x.f.clear();
+        x.f.get_rule("/rci/show/rc/access-list", Reply::Http { status: 500, detail: "0x1" });
+        x.p.converge(None).await;
+        x.f.clear_rules();
+        x.p.list(None).await;
+        assert_eq!((x.posts(), x.lines().len()), (vec![], 2));
+        for _ in 0..2 {
+            x.p.converge(None).await;
+            assert_eq!((x.posts().len(), x.lines()), (1, vec![open("_WEBADMIN_PPPoE0", "hello", 2055)]));
+        }
+        assert_eq!(x.saved()["tcp/2053"], json!({"module": "hello", "off": true}));
+        x.f.acl(|l, _| l.push(with(ours, json!({"action": "deny"}))));
+        x.f.clear();
+        warns();
+        x.p.converge(None).await;
+        assert_eq!((x.posts(), x.lines().len(), warns().len()), (vec![], 2, 1));
+        only_lines(&x);
+    }
+
+    // Чужая оставшаяся строка — не причина считать порт открытым: снята потом, она дала бы `removed`. Мутации:
+    // сверка по порту без модуля; снятое не убрано из прочитанного; без ответа — дальше по строкам → красный.
+    #[tokio::test]
+    async fn ports_stray_line_of_other_module_replaced() {
+        let x = px().await;
+        x.f.acl(|l, b| {
+            l.extend([open("USER", "other", 2053), open("USER", "other", 2054)]);
+            b.push((PPP.into(), "USER".into()));
+        });
+        x.opened(2053).await;
+        assert_eq!(x.lines(), [open("USER", "hello", 2053)]);
+        x.p.converge(None).await;
+        assert_eq!(x.state().await, APPLIED);
+        x.f.acl(|l, _| l.extend([open("USER", "other", 2055), open("USER", "other", 2056)]));
+        x.f.clear();
+        x.f.rule("access-list", Reply::Transport);
+        x.p.converge(None).await;
+        assert_eq!((x.posts().len(), x.lines().len()), (1, 3));
+    }
+
+    // I2: ядро упало, модуль и его слушатель живы. Мутации: без `early` → строка снята; `early` и у
+    // остановленного или после pid → чужая служба открыта, красный.
+    #[tokio::test]
+    async fn ports_survive_core_crash() {
+        let mut x = px().await;
+        x.opened(2053).await;
+        process(&x.w.proc, 42, GROUP, &[100]);
+        socket(&x.w.proc, "tcp", 2053, "0A", 100);
+        x.restart();
+        x.events();
+        x.f.clear();
+        let was = x.file();
+        // Прежний процесс ещё не снят, затем модуль запущен.
+        for (state, pid) in [(ModuleState::Starting, None), (ModuleState::Running, Some(GROUP))] {
+            x.module(state, pid);
+            x.p.converge(None).await;
+            assert_eq!((x.posts(), x.file()), (vec![], was));
+        }
+        assert_eq!((x.state().await, x.events()), (APPLIED, vec![PortState::Applied]));
+        // Порт у чужого: судят и работающего, и остановленного.
+        for (state, pid) in [(ModuleState::Running, Some(50)), (ModuleState::Stopped, None), (ModuleState::Failed, None), (ModuleState::Outdated, None)] {
+            x.f.acl(|l, _| *l = vec![open("_WEBADMIN_PPPoE0", "hello", 2053)]);
+            x.module(state, pid);
+            x.p.converge(None).await;
+            assert_eq!(x.lines(), Vec::<Value>::new(), "{state:?}");
+        }
+    }
+
+    // M2, B8: интернета нет, на одном WAN строка стоит, на другом пропала. Мутация: без текущего WAN — не
+    // открыт → `not_applied`, красный.
+    #[tokio::test]
+    async fn ports_applied_without_current_wan() {
+        let mut x = px().await;
+        x.go(Some(PPP), &[PPP, LTE]);
+        x.opened(2053).await;
+        x.events();
+        x.f.acl(|l, _| l.truncate(1));
+        x.go(None, &[PPP, LTE]);
+        x.p.converge(None).await;
+        assert_eq!(x.state().await, (PortState::Applied, Some(format!("UsbLte0: {GONE}"))));
+        assert_eq!(x.events(), [PortState::Applied]);
+        x.f.acl(|l, _| l.clear());
+        assert_eq!(x.state().await, removed(GONE));
+    }
+
+    // M3: удаление мимо отказа роутера, затем модуль с тем же именем. Мутации: `shut` не ставит отметку →
+    // порт остался; закрывает и чужие → красный.
+    #[tokio::test]
+    async fn ports_forced_removal_leaves_no_open_claim() {
+        let mut x = px().await;
+        x.opened(2053).await;
+        assert_eq!(x.put("other", 2054).await, Ok(APPLIED));
+        x.f.rule("access-list", Reply::Status("boom"));
+        x.p.purge(Some(&m("hello"))).await.unwrap_err();
+        x.p.shut(&m("hello")).await.unwrap();
+        x.f.clear_rules();
+        x.restart();
+        x.go(Some(PPP), &[PPP, LTE]);
+        x.p.converge(Some(&m("hello"))).await;
+        x.p.converge(None).await;
+        assert_eq!(x.lines(), [open("_WEBADMIN_PPPoE0", "other", 2054), open("_WEBADMIN_UsbLte0", "other", 2054)]);
+        x.p.shut(&m("other")).await.unwrap();
+        x.opened(2053).await;
+    }
+
+    // M4: обновление забрало право. Мутации: `barred` смотрит только на наличие; запуск модуля — не повод;
+    // сверка ведёт и такую заявку → строка на LTE, красный.
+    #[tokio::test]
+    async fn ports_module_without_right_is_forgotten() {
+        let x = px().await;
+        x.opened(2053).await;
+        x.f.clear();
+        let task = x.p.start(true);
+        x.until(reads(2)).await;
+        x.idle().await;
+        let bare = crate::module::Installed { manifest: Arc::new(crate::grant::manifest(&[])), dir: PathBuf::new(), source: crate::module::Source::Disk, bare: false };
+        let slot = Arc::new(crate::module::Slot::new(crate::module::Found::Ok(bare)));
+        x.p.0.modules.x.reg.lock().slots.insert(m("hello"), slot);
+        let left = with(open("USER", "x", 1), json!({"description": "моё"}));
+        x.f.acl(|l, _| l.push(left.clone()));
+        // Каталог не прочитан: не трогаем, но и нового не открываем.
+        x.wan.send_if_modified(|w| {
+            *w = wans(Some(PPP), &[PPP, LTE]);
+            false
+        });
+        x.p.converge(None).await;
+        assert_eq!(x.lines().len(), 2);
+        x.w.bus.publish(Event::Core(CoreEvent::ModuleChanged { name: m("hello"), state: ModuleState::Running }));
+        x.until(|r| r.iter().any(|q| q.body.to_string().contains("\"no\":true"))).await;
+        x.idle().await;
+        task.abort();
+        assert_eq!((x.lines(), x.saved()), (vec![left], Value::Null));
+    }
+
     // Модуль удалили мимо отказа роутера. Мутации: сверка ведёт и его заявку → строка на LTE; `start` снимает и
     // без каталога модулей; отказ роутера стирает заявку; панель оставляет `off` → красный.
     #[tokio::test]
     async fn ports_absent_module_is_forgotten() {
         let x = px().await;
         x.f.acl(|l, _| l.extend([ssh(), open("_WEBADMIN_PPPoE0", "gone", 2053), open("_WEBADMIN_PPPoE0", "gone", 2054)]));
-        seed(&x, "gone", 2053).await;
+        for n in [2053, 2054] {
+            seed(&x, "gone", n).await;
+        }
         x.go(Some(LTE), &[PPP, LTE]);
-        let reads = |n: usize| move |r: &[crate::testutil::Req]| r.iter().filter(|q| q.path == "/rci/show/rc/access-list").count() >= n;
         // Каталог не прочитан: модуль может быть установлен.
         x.p.converge(None).await;
         let task = x.p.start(false);
-        tokio::task::yield_now().await;
-        drop(x.p.0.st.lock().await);
+        x.until(reads(1)).await;
+        x.idle().await;
         task.abort();
-        assert_eq!((x.posts(), x.lines().len(), x.w.store.get().ports.len()), (vec![], 3, 1));
+        assert_eq!((x.posts(), x.lines().len(), x.w.store.get().ports.len()), (vec![], 3, 2));
 
         x.f.rule("access-list", Reply::Status("boom"));
         x.f.clear();
         let task = x.p.start(true);
         x.until(reads(2)).await;
         drop(x.p.0.st.lock().await);
-        assert_eq!((x.lines().len(), x.w.store.get().ports.len()), (3, 1));
+        assert_eq!((x.lines().len(), x.w.store.get().ports.len()), (3, 2));
         assert!(warns().iter().any(|w| w.contains("gone") && w.contains("не закрыты") && w.contains("boom")));
         // Следующий повод доводит.
         x.f.clear_rules();
