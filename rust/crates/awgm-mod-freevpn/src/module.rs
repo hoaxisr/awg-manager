@@ -214,6 +214,7 @@ async fn converge(st: &St) -> Result<bool, FreeVpnError> {
     let snapshot = st.snapshot(&data).await?;
     let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
     let core_owned = snapshot.owned_by_core_ids();
+    st.auto().own = snapshot.own_warp().map(|t| (t.id.to_string(), t.peer.endpoint.clone())).collect();
     let snapshot = Arc::new(snapshot);
 
     let skip_pending_create = st.scanner.is_create_in_flight();
@@ -248,6 +249,7 @@ async fn converge(st: &St) -> Result<bool, FreeVpnError> {
 /// Обрабатывает `tunnel.deleted` под `op_lock`.
 async fn handle_tunnel_deleted(st: &St, tunnel_id: String) -> Result<(), FreeVpnError> {
     let _guard = st.op_lock.lock().await;
+    st.auto().own.remove(&tunnel_id);
     st.update(move |d| {
         d.remove_deleted_tunnel(&tunnel_id);
         Ok(())

@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::autoswap::{self, Auto};
+use crate::autoswap::{self, Auto, LastAttempt};
 use crate::data::{
     ModuleData, PendingCreate, Place, SwapRecord, check_exclusions, exclusions_for, read_store,
     same_account_identity, update_store,
@@ -361,6 +361,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/freevpn/apply", post(apply_post))
         .route("/api/m/freevpn/export", post(export_post))
         .route("/api/m/freevpn/config", post(config_post))
+        .route("/api/m/freevpn/autoswap", post(autoswap_post))
         .route("/api/m/freevpn/scan/start", post(scan_start))
         .route("/api/m/freevpn/scan/stop", post(scan_stop))
         .route("/api/m/freevpn/find-junk/start", post(find_junk_start))
@@ -688,11 +689,59 @@ struct StateOut {
     get_warp: GetWarpStatus,
     scanner_available: bool,
     ready: bool,
+    autoswap: Vec<AutoswapOut>,
+}
+
+/// Автоподмена одного своего туннеля WARP.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoswapOut {
+    tunnel_id: String,
+    enabled: bool,
+    phase: &'static str,
+    /// Через сколько серий провалов следующий поиск; нет — туннель не лежит либо поиск уже идёт.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_in: Option<u32>,
+    /// Когда поставлен нынешний сервер, секунды Unix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<u64>,
+    /// Смен за всё время.
+    total: u32,
+    /// Последние смены, новые — первыми.
+    swaps: Vec<SwapRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_attempt: Option<LastAttempt>,
+}
+
+/// `None` — у туннеля автоподмены нет: он чужой либо не WARP.
+fn autoswap_out(data: &ModuleData, auto: &Auto, id: &str) -> Option<AutoswapOut> {
+    let server = auto.own.get(id)?;
+    let log = data.swaps.get(id);
+    Some(AutoswapOut {
+        tunnel_id: id.to_owned(),
+        enabled: !data.autoswap_off.contains(id),
+        phase: if auto.book.is_active(id) {
+            "running"
+        } else if auto.book.is_queued(id) {
+            "queued"
+        } else {
+            "idle"
+        },
+        next_in: auto.book.next_in(id),
+        since: data.server_since(id, server),
+        total: log.map_or(0, |l| l.total),
+        swaps: log.map(|l| l.items.iter().rev().cloned().collect()).unwrap_or_default(),
+        last_attempt: auto.last.get(id).cloned(),
+    })
 }
 
 async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
     require_ready(&st)?;
     let data = st.data();
+    let autoswap = {
+        let auto = st.auto();
+        auto.own.keys().filter_map(|id| autoswap_out(&data, &auto, id)).collect()
+    };
     let out = StateOut {
         account: data.account.as_ref().map(WarpAccount::to_public),
         key_change_unconfirmed: data.pending_key.is_some(),
@@ -713,6 +762,7 @@ async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
         get_warp: st.scanner.get_warp_status(),
         scanner_available: st.scanner.is_available(),
         ready: true,
+        autoswap,
     };
     Ok(Json(out))
 }
@@ -1012,6 +1062,51 @@ async fn config_post(
     })
     .await?;
     Ok(Json(saved))
+}
+
+fn no_autoswap() -> FreeVpnError {
+    FreeVpnError::InvalidInput("автоподмена есть только у туннелей WARP, созданных здесь".to_owned())
+}
+
+/// Включает и выключает автоподмену у своего туннеля WARP.
+async fn autoswap_post(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<AutoswapOut>, Fail> {
+    require_ready(&st)?;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Body {
+        tunnel_id: String,
+        enabled: bool,
+    }
+    let Body { tunnel_id: id, enabled } = parse_body(b)?;
+    let out = spawn_op(st, move |st| async move {
+        if !st.auto().own.contains_key(&id) {
+            return Err(no_autoswap());
+        }
+        if st.data().autoswap_off.contains(&id) == enabled {
+            let key = id.clone();
+            st.update(move |d| {
+                if enabled {
+                    d.autoswap_off.remove(&key);
+                } else {
+                    d.autoswap_off.insert(key);
+                }
+                Ok(())
+            })
+            .await?;
+            // Включена у лежащего — ищет сразу; выключена — идущий поиск не нужен.
+            st.signal(if enabled { autoswap::Signal::Sync } else { autoswap::Signal::Changed });
+            st.publish("autoswap_switched").await;
+        }
+        let data = st.data();
+        let auto = st.auto();
+        // Удалён, пока переключали.
+        autoswap_out(&data, &auto, &id).ok_or_else(no_autoswap)
+    })
+    .await?;
+    Ok(Json(out))
 }
 
 /// Сверяет `check.excludeColos` своих WARP-туннелей с настройками и правит разошедшиеся — одним этим

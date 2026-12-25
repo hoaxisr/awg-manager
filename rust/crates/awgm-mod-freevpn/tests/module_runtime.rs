@@ -8243,15 +8243,26 @@ async fn auto_module(name: &str, answers: impl Fn(&str) -> bool + Send + Sync + 
     h
 }
 
+/// Ждёт, пока в `/state` у туннеля не станет `phase`. Сообщения модуля — только повод перечитать: о
+/// том, какая перемена за ними, они не говорят.
+async fn phase_is(h: &H, events: &mut mpsc::UnboundedReceiver<Recorded>, id: &str, phase: &str) {
+    while !autoswap_rows(h).await.iter().any(|r| r["tunnelId"] == id && r["phase"] == phase) {
+        recv_timeout(events, phase).await;
+    }
+}
+
+/// Ждёт итога первой смены.
+async fn verdict_is(h: &H, events: &mut mpsc::UnboundedReceiver<Recorded>, verdict: &str) {
+    while swap_items(h)[0].get("verdict").is_none() {
+        recv_timeout(events, "итог").await;
+    }
+    assert_eq!(swap_items(h)[0]["verdict"], verdict);
+}
+
 /// Ждёт конца начатой автоподмены вместе с записью её исхода; отдаёт `getWarp`.
 async fn auto_end(h: &H, events: &mut mpsc::UnboundedReceiver<Recorded>) -> Value {
     wait_event_reason(events, "get_warp_started").await;
-    let (mut finished, mut counted) = (false, false);
-    while !(finished && counted) {
-        let ev = recv_timeout(events, "конец автоподмены").await;
-        finished |= ev.body["reason"] == "get_warp_finished";
-        counted |= ev.body["reason"] == "autoswap";
-    }
+    phase_is(h, events, SWAP_ID, "idle").await;
     let gw = get_warp_state(h).await;
     assert_eq!((&gw["auto"], &gw["running"]), (&json!(true), &json!(false)), "{gw}");
     gw
@@ -8361,8 +8372,7 @@ async fn verdict_works_on_recovered() {
             core_set(&h, SWAP_ID, |t| set_check(t, "ok", None));
             changed(&h, SWAP_ID);
         }
-        wait_event_reason(&mut events, "autoswap").await;
-        assert_eq!(swap_items(&h)[0]["verdict"], "works", "{by_event}");
+        verdict_is(&h, &mut events, "works").await;
         assert_eq!(put_bodies(&h).len(), 1);
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -8444,7 +8454,7 @@ async fn failed_during_search_is_dropped() {
     check_event(&h, SWAP_ID, CheckEvent::Failed);
     settled(&h, &mut reads, 1).await;
     open_gate(&gate).await;
-    wait_event_reason(&mut events, "autoswap").await;
+    phase_is(&h, &mut events, SWAP_ID, "idle").await;
     let mut reads = h.hits("GET", "/tunnels");
     settled(&h, &mut reads, 1).await;
     assert_eq!((scout_runs(&log).len(), put_bodies(&h).len()), (1, 1));
@@ -8638,14 +8648,50 @@ async fn user_start_during_put_gets_busy() {
         .await
         .expect("запуск ждёт ответа ядра");
     assert_eq!((s, v["code"].as_str()), (409, Some("freevpn.scanner_busy")), "{v}");
-    wait_event_reason(&mut events, "autoswap").await;
+    phase_is(&h, &mut events, SWAP_ID, "idle").await;
     core.release.notify_one();
     wait_event_reason(&mut events, "apply_swap").await;
     assert_eq!(swap_items(&h)[0]["newEndpoint"], THREE[0]);
     core_set(&h, SWAP_ID, |t| set_check(t, "ok", None));
     check_event(&h, SWAP_ID, CheckEvent::Recovered);
+    verdict_is(&h, &mut events, "works").await;
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+/// Сколько строк журнала с `text` прибавилось с прошлого вызова.
+fn logged(text: &str) -> usize {
+    awgm_proto::log::take_lines().iter().filter(|l| l.contains(text)).count()
+}
+
+// B67: пока туннель лежит, серия провалов приходит каждые полторы минуты. Поиск не может даже
+// начаться — в журнале об этом одна строка на обрыв и причину. Мутация: писать каждый раз → красный.
+#[tokio::test]
+async fn repeated_refusal_is_logged_once() {
+    let h = auto_module("fv-auto-refused", |_| true).await;
+    let m = h.started().await;
+    let mut events = h.hits("POST", "/events");
+    core_set(&h, SWAP_ID, |t| set_check(t, "down", Some("no_link")));
+    logged("");
+    for lines in [1, 0, 0] {
+        check_event(&h, SWAP_ID, CheckEvent::Failed);
+        // В очереди; попытка записана.
+        wait_event_reason(&mut events, "autoswap").await;
+        wait_event_reason(&mut events, "autoswap").await;
+        assert_eq!(logged("не началась"), lines);
+        let row = autoswap_rows(&h).await.remove(0);
+        assert_eq!(
+            (&row["lastAttempt"]["result"], &row["lastAttempt"]["errorCode"], &row["nextIn"]),
+            (&json!("failed"), &json!("freevpn.scanner_unavailable"), &json!(1))
+        );
+    }
+    // Новый обрыв — новая строка.
+    core_set(&h, SWAP_ID, |t| set_check(t, "ok", None));
+    check_event(&h, SWAP_ID, CheckEvent::Recovered);
     wait_event_reason(&mut events, "autoswap").await;
-    assert_eq!(swap_items(&h)[0]["verdict"], "works");
+    goes_down(&h, SWAP_ID);
+    wait_event_reason(&mut events, "autoswap").await;
+    wait_event_reason(&mut events, "autoswap").await;
+    assert_eq!(logged("не началась"), 1);
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -8674,6 +8720,10 @@ async fn auto_never_registers() {
         if shared {
             assert_eq!(gw["errorCode"], "freevpn.key_in_use", "{gw}");
             assert!(!log.exists());
+            assert_eq!(logged("автоподмена сервера завершилась ошибкой"), 1);
+            check_event(&h, SWAP_ID, CheckEvent::Failed);
+            auto_end(&h, &mut events).await;
+            assert_eq!(logged("автоподмена сервера завершилась ошибкой"), 0);
         } else {
             assert_eq!(gw["stage"], "done", "{gw}");
             let key = sample_acct("gw-prim", "tok-gw-prim", [81u8; 32]).private_key.clone();
@@ -8806,8 +8856,7 @@ async fn restart_with_down_tunnel_swaps_once() {
     core_set(&h, SWAP_ID, |t| set_check(t, "ok", None));
     let mut events = h.hits("POST", "/events");
     let m = h.started().await;
-    wait_event_reason(&mut events, "autoswap").await;
-    assert_eq!(swap_items(&h)[0]["verdict"], "works");
+    verdict_is(&h, &mut events, "works").await;
     assert_eq!(put_bodies(&h).len(), 1);
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -8844,4 +8893,298 @@ async fn shutdown_during_auto_swap() {
     let code = tokio::time::timeout(TEST_WAIT_TIMEOUT, m.stop()).await.expect("остановка ждёт поиска");
     assert_eq!(code, exit::OK);
     assert_eq!(put_bodies(&h), Vec::<Value>::new());
+}
+
+// ── Автоподмена в `/state` и выключатель (B70) ──
+
+async fn autoswap_rows(h: &H) -> Vec<Value> {
+    let (s, v) = h.get("/api/m/freevpn/state").await;
+    assert_eq!(s, 200, "{v}");
+    v["autoswap"].as_array().unwrap_or_else(|| panic!("нет autoswap: {v}")).clone()
+}
+
+async fn switch(h: &H, id: &str, enabled: bool) -> (u16, Value) {
+    h.post("/api/m/freevpn/autoswap", &json!({"tunnelId": id, "enabled": enabled})).await
+}
+
+/// Правит файл данных до старта модуля.
+fn edit_disk(h: &H, edit: impl FnOnce(&mut Value)) {
+    let mut disk = disk_json(h);
+    edit(&mut disk);
+    std::fs::write(h.data(), disk.to_string()).unwrap();
+}
+
+/// `n`-я смена: 162.159.192.n → .n+1.
+fn swap_record(n: u64) -> Value {
+    json!({"at": 1_766_600_000 + n, "auto": true, "cause": "no_link",
+        "oldEndpoint": format!("162.159.192.{n}:2408"), "newEndpoint": format!("162.159.192.{}:2408", n + 1),
+        "oldColo": "FRA", "colo": "HEL", "pingMs": 34, "verdict": "works"})
+}
+
+// B70: строка есть у каждого своего WARP, и с историей, и без неё; новые смены первыми. Время сервера
+// без известной площадки — от последней смены, а если адрес с тех пор другой, его нет. Мутация:
+// строить список по истории смен → красный.
+#[tokio::test]
+async fn state_lists_every_own_warp() {
+    let own = |id: &str, ep: &str| tunnel_json(id, "WARP", ep, Some("freevpn"));
+    let list = json!([own("t-rowaaa", OLD), own("t-rowbbb", "162.159.192.3:2408"), own("t-rowccc", OLD), own("t-rowddd", OLD)]);
+    let h = gw_module("fv-rows", list).await;
+    edit_disk(&h, |d| {
+        d["owned"] = json!(["t-rowaaa", "t-rowbbb", "t-rowccc", "t-rowddd"]);
+        d["places"] = json!({"t-rowaaa": {"colo": "HEL", "endpoint": OLD, "since": 1_766_600_100}});
+        let log = json!({"total": 7, "items": [swap_record(1), swap_record(2)]});
+        d["swaps"] = json!({"t-rowbbb": log.clone(), "t-rowddd": log});
+        d["autoswapOff"] = json!(["t-rowbbb"]);
+    });
+    let m = h.started().await;
+    let idle = |id: &str, enabled: bool, total: u32, swaps: Value| {
+        json!({"tunnelId": id, "enabled": enabled, "phase": "idle", "total": total, "swaps": swaps})
+    };
+    let with_since = |mut row: Value, since: u64| {
+        row["since"] = json!(since);
+        row
+    };
+    let swaps = json!([swap_record(2), swap_record(1)]);
+    assert_eq!(
+        autoswap_rows(&h).await,
+        [
+            with_since(idle("t-rowaaa", true, 0, json!([])), 1_766_600_100),
+            with_since(idle("t-rowbbb", false, 7, swaps.clone()), 1_766_600_002),
+            idle("t-rowccc", true, 0, json!([])),
+            idle("t-rowddd", true, 7, swaps),
+        ]
+    );
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B70: у чужого WARP и у своего туннеля с другим сервером автоподмены нет; удалённый туннель уходит из
+// списка. Мутация: `own_warp` без условия `owned` либо `is_warp` / не убирать удалённый → красный.
+#[tokio::test]
+async fn foreign_warp_absent() {
+    let foreign = tunnel_json("t-rowfor", "Чужой WARP", OLD, None);
+    let mut plain = tunnel_json("t-rowpln", "Свой, не WARP", "203.0.113.5:51820", Some("freevpn"));
+    plain["peer"]["publicKey"] = json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    let h = gw_module("fv-rows-foreign", json!([foreign, plain, own_warp_tunnel(OLD)])).await;
+    let mut events = h.hits("POST", "/events");
+    let m = h.started().await;
+    let rows = autoswap_rows(&h).await;
+    assert_eq!(rows.iter().map(|r| r["tunnelId"].clone()).collect::<Vec<_>>(), [json!(SWAP_ID)]);
+    for id in ["t-rowfor", "t-rowpln", "t-nosuch"] {
+        let (s, v) = switch(&h, id, false).await;
+        assert_eq!((s, &v["code"]), (400, &json!("freevpn.invalid_input")), "{id}: {v}");
+    }
+    assert_eq!(disk_json(&h).get("autoswapOff"), None);
+    h.fake.emit(CoreEvent::TunnelDeleted { id: SWAP_ID.parse().unwrap() });
+    wait_event_reason(&mut events, "tunnel_deleted").await;
+    assert_eq!(autoswap_rows(&h).await, Vec::<Value>::new());
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B70: выключатель переживает перезапуск, и страница о нём узнаёт. Мутация: держать в памяти / не
+// публиковать → красный.
+#[tokio::test]
+async fn switch_persists_and_publishes() {
+    let h = gw_module("fv-switch", json!([own_warp_tunnel(OLD)])).await;
+    let m = h.started().await;
+    let mut events = h.hits("POST", "/events");
+    let (s, v) = switch(&h, SWAP_ID, false).await;
+    assert_eq!((s, &v["tunnelId"], &v["enabled"]), (200, &json!(SWAP_ID), &json!(false)), "{v}");
+    wait_event_reason(&mut events, "autoswap_switched").await;
+    assert_eq!(autoswap_rows(&h).await, [v]);
+    assert_eq!(m.stop().await, exit::OK);
+
+    let m = h.started().await;
+    assert_eq!(autoswap_rows(&h).await[0]["enabled"], false);
+    let (s, v) = switch(&h, SWAP_ID, true).await;
+    assert_eq!((s, &v["enabled"]), (200, &json!(true)), "{v}");
+    assert_eq!(disk_json(&h).get("autoswapOff"), None);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B70. Мутация: не сравнивать со старым значением → красный.
+#[tokio::test]
+async fn switch_same_value_writes_nothing() {
+    let h = gw_module("fv-switch-same", json!([own_warp_tunnel(OLD)])).await;
+    let m = h.started().await;
+    let before = std::fs::metadata(h.data()).unwrap().modified().unwrap();
+    let mut events = h.hits("POST", "/events");
+    let (s, v) = switch(&h, SWAP_ID, true).await;
+    assert_eq!((s, &v["enabled"]), (200, &json!(true)), "{v}");
+    assert_eq!(std::fs::metadata(h.data()).unwrap().modified().unwrap(), before);
+    let (s, _) = switch(&h, SWAP_ID, false).await;
+    assert_eq!(s, 200);
+    // Первое сообщение — уже о настоящей смене.
+    wait_event_reason(&mut events, "autoswap_switched").await;
+    let after = std::fs::metadata(h.data()).unwrap().modified().unwrap();
+    let (s, _) = switch(&h, SWAP_ID, false).await;
+    assert_eq!(s, 200);
+    assert_eq!(std::fs::metadata(h.data()).unwrap().modified().unwrap(), after);
+    assert_eq!(m.stop().await, exit::OK);
+    let mut extra = 0;
+    while let Ok(ev) = events.try_recv() {
+        extra += usize::from(ev.body["reason"] == "autoswap_switched");
+    }
+    assert_eq!(extra, 0);
+}
+
+// B67, B70: у выключенного лежащий туннель никто не трогает; включили — поиск начинается сразу, а не
+// через полторы минуты. Мутация: ждать следующего события → красный.
+#[tokio::test]
+async fn enable_on_down_tunnel_starts_search() {
+    let h = auto_module("fv-switch-on", |_| true).await;
+    let log = install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
+    edit_disk(&h, |d| {
+        d["owned"] = json!([SWAP_ID]);
+        d["autoswapOff"] = json!([SWAP_ID]);
+    });
+    let m = h.started().await;
+    let mut reads = h.hits("GET", "/tunnels");
+    goes_down(&h, SWAP_ID);
+    settled(&h, &mut reads, 1).await;
+    assert_eq!((scout_runs_or_none(&log), get_warp_state(&h).await["runId"].clone()), (0, json!(0)));
+    let mut events = h.hits("POST", "/events");
+    let (s, v) = switch(&h, SWAP_ID, true).await;
+    assert_eq!(s, 200, "{v}");
+    let gw = auto_end(&h, &mut events).await;
+    assert_eq!(gw["stage"], "done", "{gw}");
+    assert_eq!(put_bodies(&h).len(), 1);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B67, B70: выключили — идущий поиск отменён, туннель не тронут. Мутация: выключатель исполнителя не
+// будит → красный.
+#[tokio::test]
+async fn switch_off_cancels_swap() {
+    let h = auto_module("fv-switch-off", |_| true).await;
+    let (_, _gate) = install_gated_scout(&h, &scout_hit(THREE[0], 20, "FRA", "DE"));
+    let m = h.started().await;
+    let mut events = h.hits("POST", "/events");
+    goes_down(&h, SWAP_ID);
+    wait_event_reason(&mut events, "get_warp_stage").await;
+    let (s, v) = switch(&h, SWAP_ID, false).await;
+    assert_eq!((s, &v["enabled"]), (200, &json!(false)), "{v}");
+    wait_event_reason(&mut events, "get_warp_finished").await;
+    assert_eq!(get_warp_state(&h).await["stage"], "cancelled");
+    assert_eq!(put_bodies(&h), Vec::<Value>::new());
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B69, B70: сервер поставлен автоподменой, её выключили — итог в истории всё равно появится. Мутация:
+// выключенные пропускать целиком → красный.
+#[tokio::test]
+async fn switched_off_still_gets_verdict() {
+    let h = auto_module("fv-switch-verdict", |_| true).await;
+    let log = install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
+    let m = h.started().await;
+    let mut events = h.hits("POST", "/events");
+    goes_down(&h, SWAP_ID);
+    auto_end(&h, &mut events).await;
+    let (s, _) = switch(&h, SWAP_ID, false).await;
+    assert_eq!(s, 200);
+    assert_eq!(swap_items(&h)[0].get("verdict"), None);
+    goes_down(&h, SWAP_ID);
+    verdict_is(&h, &mut events, "not_working").await;
+    let mut reads = h.hits("GET", "/tunnels");
+    settled(&h, &mut reads, 0).await;
+    assert_eq!((scout_runs(&log).len(), put_bodies(&h).len()), (1, 1));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B66, B70: пока один туннель ищет, второй ждёт очереди; пустой поиск виден как последняя попытка со
+// счётом до следующей. Удачная смена её убирает. Мутация: `queued`/`nextIn` не отдавать / не убирать
+// `lastAttempt` → красный.
+#[tokio::test]
+async fn state_follows_search() {
+    let mut second = own_warp_tunnel(OLD);
+    second["id"] = json!("t-swpbbb");
+    let mut h = gw_module("fv-rows-phase", json!([own_warp_tunnel(OLD), second])).await;
+    h.waits.connect = WAIT_SHORT;
+    let (_, gate) = install_gated_scout(&h, &scout_done(400));
+    let m = h.started().await;
+    let mut events = h.hits("POST", "/events");
+    goes_down(&h, SWAP_ID);
+    wait_event_reason(&mut events, "get_warp_stage").await;
+    goes_down(&h, "t-swpbbb");
+    phase_is(&h, &mut events, "t-swpbbb", "queued").await;
+    let rows = autoswap_rows(&h).await;
+    assert_eq!((&rows[0]["phase"], &rows[1]["phase"]), (&json!("running"), &json!("queued")), "{rows:?}");
+    assert_eq!((rows[0].get("nextIn"), rows[1].get("nextIn")), (None, None));
+
+    // Второй ожил — поиск ему не нужен; у первого кончаются оба поиска, и с подбором маскировки.
+    core_set(&h, "t-swpbbb", |t| set_check(t, "ok", None));
+    check_event(&h, "t-swpbbb", CheckEvent::Recovered);
+    phase_is(&h, &mut events, "t-swpbbb", "idle").await;
+    install_scout_lines(&h, &[scout_done(400)]);
+    open_gate(&gate).await;
+    phase_is(&h, &mut events, SWAP_ID, "idle").await;
+    let rows = autoswap_rows(&h).await;
+    let at = rows[0]["lastAttempt"]["at"].clone();
+    assert!(at.as_u64().unwrap() > 1_700_000_000, "{at}");
+    assert_eq!(
+        rows[0],
+        json!({"tunnelId": SWAP_ID, "enabled": true, "phase": "idle", "nextIn": 1, "total": 0, "swaps": [],
+            "lastAttempt": {"at": at, "cause": "no_link", "result": "empty",
+                "errorCode": "freevpn.no_working_attempt"}})
+    );
+    assert_eq!((rows[1].get("nextIn"), rows[1].get("lastAttempt")), (None, None));
+
+    install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
+    check_event(&h, SWAP_ID, CheckEvent::Failed);
+    auto_end(&h, &mut events).await;
+    let rows = autoswap_rows(&h).await;
+    assert_eq!((rows[0].get("lastAttempt"), &rows[0]["total"]), (None, &json!(1)), "{rows:?}");
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B62, B70: `/state` после автоподмены не содержит ни ключей, ни токенов. Мутация: отдать в строке
+// счёт туннеля → красный.
+#[tokio::test]
+async fn state_has_no_secrets() {
+    let h = auto_module("fv-rows-secrets", |_| true).await;
+    install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
+    let m = h.started().await;
+    let mut events = h.hits("POST", "/events");
+    goes_down(&h, SWAP_ID);
+    auto_end(&h, &mut events).await;
+    let (_, v) = h.get("/api/m/freevpn/state").await;
+    assert_eq!(v["autoswap"][0]["total"], 1, "{v}");
+    let text = v.to_string();
+    for (tok, seed) in [("tok-gw-prim", 81u8), ("tok-gw-scan", 82)] {
+        assert!(!text.contains(tok), "токен в /state");
+        let acct = sample_acct("x", tok, [seed; 32]);
+        assert!(!text.contains(&acct.private_key), "ключ в /state");
+    }
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B49, B70: 20 туннелей с полной историей — ответ целый, а в шину уходит только повод перечитать.
+// Мутация: слать строки `autoswap` событием → красный.
+#[tokio::test]
+async fn state_bounded() {
+    let ids: Vec<String> = (0..20).map(|n| format!("t-manyx{}", char::from(b'a' + n))).collect();
+    let list: Vec<Value> =
+        ids.iter().map(|id| tunnel_json(id, "WARP", "162.159.192.21:2408", Some("freevpn"))).collect();
+    let h = gw_module("fv-rows-many", json!(list)).await;
+    edit_disk(&h, |d| {
+        d["owned"] = json!(ids);
+        let items: Vec<Value> = (1..=20).map(swap_record).collect();
+        for id in &ids {
+            d["swaps"][id] = json!({"total": 20, "items": items});
+        }
+    });
+    let mut events = h.hits("POST", "/events");
+    let m = h.started().await;
+    let rows = autoswap_rows(&h).await;
+    assert_eq!(rows.len(), 20);
+    assert!(rows.iter().all(|r| r["swaps"].as_array().unwrap().len() == 20 && r["since"] == 1_766_600_020));
+    let (s, _) = switch(&h, &ids[0], false).await;
+    assert_eq!(s, 200);
+    assert_eq!(m.stop().await, exit::OK);
+    let mut seen = 0;
+    while let Ok(ev) = events.try_recv() {
+        seen += 1;
+        let size = ev.body.to_string().len();
+        assert!(size < 512, "{size} байт в событии {}", ev.body["reason"]);
+    }
+    assert!(seen > 0);
 }

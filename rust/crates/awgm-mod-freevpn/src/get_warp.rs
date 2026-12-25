@@ -598,8 +598,15 @@ pub(crate) async fn execute_get_warp_task(
         }),
         StepOutcome::Failed(stage, err) => {
             let safe_msg = scrubber.redact(&err.to_string());
-            let what = if auto.is_some() { "автоподмена сервера" } else { "операция «Получить WARP»" };
-            log::warn(format_args!("{what} завершилась ошибкой на этапе {stage:?}: {safe_msg}"));
+            let (what, news) = if auto.is_some() {
+                let news = args.st.auto().book.is_news(&args.req.target_id, err.code());
+                ("автоподмена сервера", news)
+            } else {
+                ("операция «Получить WARP»", true)
+            };
+            if news {
+                log::warn(format_args!("{what} завершилась ошибкой на этапе {stage:?}: {safe_msg}"));
+            }
             let won = found.winner();
             // Запасной сервер предлагают человеку: сама автоподмена в пропускаемый город не уходит.
             let mut fallback =

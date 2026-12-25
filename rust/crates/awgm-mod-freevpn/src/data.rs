@@ -317,6 +317,17 @@ impl ModuleData {
         log.items.drain(..extra);
     }
 
+    /// Когда туннелю поставлен сервер `endpoint`; `None` — неизвестно. Место есть не у каждого
+    /// сервера: без площадки говорит последняя смена.
+    pub fn server_since(&self, tunnel_id: &str, endpoint: &str) -> Option<u64> {
+        let place = self.place_of(tunnel_id, endpoint).map(|p| p.since).filter(|at| *at != 0);
+        let swap = || {
+            let last = self.swaps.get(tunnel_id)?.items.last()?;
+            (last.new_endpoint == endpoint).then_some(last.at)
+        };
+        place.or_else(swap)
+    }
+
     /// Ждёт ли итога хоть одна автоподмена.
     pub fn awaits_verdict(&self) -> bool {
         self.swaps

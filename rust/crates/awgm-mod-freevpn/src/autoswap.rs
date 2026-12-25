@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use awgm_proto::check::{CheckCause, CheckState};
 use awgm_proto::tunnel::Tunnel;
+use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::api::St;
@@ -49,7 +50,8 @@ impl Search {
 }
 
 /// Чем кончилась операция автоподмены.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Ended {
     /// Сервер поставлен. Работает ли он, скажет проверка туннеля.
     Swapped,
@@ -81,6 +83,8 @@ struct Episode {
     awaiting: bool,
     /// Серверы, которые за этот обрыв уже ставили.
     tried: Vec<String>,
+    /// Код последней неудачи, о которой сказано в журнале.
+    logged: Option<&'static str>,
 }
 
 impl Episode {
@@ -210,6 +214,12 @@ impl Book {
         ep.remember(endpoint);
     }
 
+    /// Нужна ли строка журнала о неудаче: одна и та же повторяется с каждой серией провалов, пока
+    /// туннель лежит.
+    pub fn is_news(&mut self, id: &str, code: &'static str) -> bool {
+        self.episodes.get_mut(id).is_none_or(|ep| ep.logged.replace(code) != Some(code))
+    }
+
     /// Туннеля нет, он выключен, либо сервер сменил пользователь.
     pub fn forget(&mut self, id: &str) {
         self.queue.retain(|q| q != id);
@@ -226,7 +236,6 @@ impl Book {
         self.active = self.active.take().filter(|id| keep(id));
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     /// Через сколько серий провалов начнётся следующий поиск; `None` — обрыва нет либо поиск уже
     /// идёт или ждёт очереди.
     pub fn next_in(&self, id: &str) -> Option<u32> {
@@ -257,11 +266,14 @@ pub(crate) enum Signal {
 }
 
 /// Чем кончилась последняя попытка, не поставившая работающего сервера.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct LastAttempt {
     /// Секунды Unix.
     pub at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cause: Option<CheckCause>,
+    #[serde(rename = "result")]
     pub ended: Ended,
     pub error_code: String,
 }
@@ -271,6 +283,8 @@ pub(crate) struct LastAttempt {
 pub(crate) struct Auto {
     pub book: Book,
     pub last: BTreeMap<String, LastAttempt>,
+    /// Свои туннели WARP и адреса их серверов — по последнему сведению с ядром.
+    pub own: BTreeMap<String, String>,
     pub tx: Option<mpsc::UnboundedSender<Signal>>,
 }
 
@@ -433,7 +447,9 @@ async fn swap(
     let end = match st.scanner.start_auto_swap(st.clone(), id, run, unix_now()).await {
         Ok(done) => watch_over(st, rx, id, server.as_deref(), done).await,
         Err(e) => {
-            log::warn(format_args!("автоподмена сервера туннеля {id} не началась: {e}"));
+            if st.auto().book.is_news(id, e.code()) {
+                log::warn(format_args!("автоподмена сервера туннеля {id} не началась: {e}"));
+            }
             AutoEnd::failed(&e)
         }
     };
@@ -701,6 +717,15 @@ mod tests {
             b.failed(A);
         }
         assert_eq!(b.next_in(A), None);
+    }
+
+    // B67. Мутация: новую причину считать повтором → красный.
+    #[test]
+    fn another_reason_is_news() {
+        let mut b = Book::default();
+        b.failed(A);
+        let got: Vec<bool> = ["x", "x", "y", "y", "x"].map(|code| b.is_news(A, code)).into();
+        assert_eq!(got, [true, false, true, false, true]);
     }
 
     // Итог сервера, о котором операция не сказала. Мутация: `awaits` только у живого обрыва → красный.
