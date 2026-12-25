@@ -86,7 +86,7 @@ export function outage(row: WarpRow, locale: string): Outage | null {
 		text.push(m.m_freevpn_down_queued());
 	} else {
 		if (empty && cause === 'no_link') text.push(m.m_freevpn_down_provider());
-		if (attempt?.errorCode === 'freevpn.key_in_use' && cause !== 'no_link') {
+		if (attempt?.errorCode === 'freevpn.key_in_use' && cause !== 'no_link' && auto?.nextIn === undefined) {
 			// Связь есть, а искать можно только ключом этого подключения: поиск не начинали.
 			if (auto?.enabled) text.push(m.m_freevpn_down_no_key());
 		} else if (attempt?.result === 'failed') {

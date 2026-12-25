@@ -54,6 +54,8 @@ describe('outage', () => {
 		expect(noLink(failed('skipped_place'), auto({ lastAttempt }))?.text).toBe(`Связь есть, но этот город вы пропускаете. ${waits} ${recheck}`);
 		// Автосмену выключили: ждать нечего.
 		expect(noLink(failed('not_warp'), auto({ enabled: false, lastAttempt }))?.text).toBe(`Автоматическая смена сервера выключена. ${recheck}`);
+		// Поиск назначен (ключ занят другим туннелем): «ждём» неверно.
+		expect(noLink(failed('not_warp'), auto({ lastAttempt, nextIn: 2 }))?.text).toContain(`Последний поиск не удался. ${m.m_freevpn_err_key_in_use()}`);
 		// Связи нет: прерывать нечего.
 		expect(noLink(down(), auto({ lastAttempt }))?.text).toContain(`Последний поиск не удался. ${m.m_freevpn_err_key_in_use()}`);
 	});
