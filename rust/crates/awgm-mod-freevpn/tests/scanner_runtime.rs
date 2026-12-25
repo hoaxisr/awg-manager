@@ -620,7 +620,7 @@ fn auto_scan_account_prefers_free_keys() {
     let same_key = tun("t-same", &own_acct.public_key);
     let pick = |d: &ModuleData, tunnels: &[&TunnelRef], outer: Option<&TunnelRef>| {
         let tunnels: Vec<TunnelRef> = tunnels.iter().map(|t| (*t).clone()).collect();
-        plan_auto_scan_account(d, &tunnels, outer, "t-own").map(|a| a.id.clone()).map_err(|e| e.code())
+        plan_auto_scan_account(d, &tunnels, outer, "t-own").map(|(a, _)| a.id.clone()).map_err(|e| e.code())
     };
     let both = data(Some(&primary), Some(&scan_slot));
     assert_eq!(pick(&both, &[&own], None), Ok("prim".to_owned()));

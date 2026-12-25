@@ -62,14 +62,6 @@ pub enum Ended {
     Failed,
 }
 
-/// Что вышло из серии провалов.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Failed {
-    pub queued: bool,
-    /// Итог прежней подмены, если он ждал.
-    pub verdict: Option<Verdict>,
-}
-
 /// Обрыв одного туннеля: от первой серии провалов до успешной проверки.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Episode {
@@ -88,6 +80,10 @@ struct Episode {
     tried: Vec<String>,
     /// Код последней неудачи, о которой сказано в журнале.
     logged: Option<&'static str>,
+    /// Ключом самого туннеля уже искали, пока связь была: этот поиск её рвёт.
+    own_key: bool,
+    /// Свободного ключа нет, а ключом туннеля искать больше нельзя: поисков не будет.
+    halted: bool,
 }
 
 impl Episode {
@@ -205,10 +201,11 @@ impl Book {
         }
     }
 
-    /// Серия провалов туннеля с сервером `server`. Уже ищется или ждёт очереди — не считается.
-    pub fn failed(&mut self, id: &str, server: &str) -> Failed {
+    /// Серия провалов туннеля с сервером `server`; ответ — итог прежней подмены, если он ждал. Уже ищется
+    /// или ждёт очереди — не считается.
+    pub fn failed(&mut self, id: &str, server: &str) -> Option<Verdict> {
         if self.is_busy(id) {
-            return Failed { queued: false, verdict: None };
+            return None;
         }
         let ep = self.episodes.entry(id.to_owned()).or_insert_with(|| Episode::at(server));
         let verdict = std::mem::take(&mut ep.awaiting).then_some(Verdict::NotWorking);
@@ -216,11 +213,22 @@ impl Book {
             ep.bad_swaps += 1;
         }
         ep.skipped = (ep.skipped + 1).min(SPARSE_EVERY);
-        let queued = !ep.sparse(ep.bad_swaps) || ep.skipped == SPARSE_EVERY;
-        if queued {
+        if !ep.sparse(ep.bad_swaps) || ep.skipped == SPARSE_EVERY {
             self.queue.push_back(id.to_owned());
         }
-        Failed { queued, verdict }
+        verdict
+    }
+
+    /// Поиск выбрал ключ: `own` — самого туннеля, `link` — связь у обрыва есть (`skipped_place`,
+    /// `not_warp`). Ключом туннеля связь рвётся, и за обрыв с рабочей связью так ищут один раз: `false` —
+    /// уже искали, поиска нет, `next_in` пуст, пока не найдётся свободный ключ.
+    pub fn key_turn(&mut self, id: &str, own: bool, link: bool) -> bool {
+        let Some(ep) = self.episodes.get_mut(id) else {
+            return true;
+        };
+        ep.halted = own && link && ep.own_key;
+        ep.own_key |= own && link;
+        !ep.halted
     }
 
     /// Проверка прошла: обрыв кончился.
@@ -304,7 +312,7 @@ impl Book {
         if self.is_busy(id) {
             return None;
         }
-        let ep = self.episodes.get(id)?;
+        let ep = self.episodes.get(id).filter(|ep| !ep.halted)?;
         if ep.sparse(ep.bad_swaps + u32::from(ep.awaiting)) {
             Some((SPARSE_EVERY - ep.skipped).max(1))
         } else {
@@ -389,12 +397,12 @@ impl AutoEnd {
     }
 }
 
-/// Нужна ли туннелю автоподмена: он включён, она не выключена, и туннель лежит. Дальше первой записи
+/// Нужна ли туннелю автоподмена: он включён, она не выключена, и туннель лежит. `down` с удачной
+/// последней пробой — первая удача из двух: сервер отвечает, менять его незачем. Дальше первой записи
 /// (`placed`) проверка говорит уже о новом сервере, и её состояние не спрашивается.
 pub(crate) fn wanted(d: &ModuleData, t: &Tunnel, placed: bool) -> bool {
-    t.enabled
-        && !d.autoswap_off.contains(&t.id.to_string())
-        && (placed || t.check.state == CheckState::Down)
+    let down = t.check.state == CheckState::Down && t.check.last.as_ref().is_none_or(|l| !l.ok);
+    t.enabled && !d.autoswap_off.contains(&t.id.to_string()) && (placed || down)
 }
 
 /// Подменяет серверы по одному туннелю; кончается вместе с `Auto::tx`.
@@ -442,6 +450,7 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
     };
     let mut verdicts = Vec::new();
     let mut settled = Vec::new();
+    let mut closed = Vec::new();
     let changed = {
         let mut auto = st.auto();
         auto.unread = false;
@@ -464,12 +473,19 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
                 auto.last.remove(&id);
             }
             let awaits = data.awaits_verdict_of(&id, server);
-            let verdict = if !t.enabled || data.autoswap_off.contains(&id) {
+            // Проверка выключена — обрыв кончился, как у выключенного туннеля.
+            let verdict = if !t.enabled || data.autoswap_off.contains(&id) || state == CheckState::Off {
                 auto.book.forget(&id);
                 match state {
                     CheckState::Ok if awaits => Some(Verdict::Works),
                     CheckState::Down if awaits => Some(Verdict::NotWorking),
-                    _ => None,
+                    // Выключен до итога: его не будет, и запись, что ждёт его, читала бы туннели вечно.
+                    _ => {
+                        if awaits && !t.enabled {
+                            closed.push((id.clone(), server.clone()));
+                        }
+                        None
+                    }
                 }
             } else {
                 let fresh = !auto.book.has_episode(&id);
@@ -482,11 +498,9 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
                         auto.book.recovered(&id)
                     }
                     (CheckState::Down, Signal::Failed(s)) if *s == id => {
-                        auto.book.failed(&id, server).verdict
+                        auto.book.failed(&id, server)
                     }
-                    (CheckState::Down, Signal::Sync) if fresh => {
-                        auto.book.failed(&id, server).verdict
-                    }
+                    (CheckState::Down, Signal::Sync) if fresh => auto.book.failed(&id, server),
                     _ => None,
                 }
             };
@@ -494,7 +508,7 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
         }
         before != auto.book
     };
-    let write = !verdicts.is_empty() || !settled.is_empty();
+    let write = !verdicts.is_empty() || !settled.is_empty() || !closed.is_empty();
     if write {
         let saved = st
             .update(move |d| {
@@ -503,6 +517,9 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
                 }
                 for (id, server, verdict) in verdicts {
                     d.set_verdict(&id, &server, verdict);
+                }
+                for (id, server) in closed {
+                    d.close_swap(&id, &server);
                 }
                 Ok(())
             })
@@ -654,7 +671,7 @@ mod tests {
     #[test]
     fn first_failed_queues_fast() {
         let mut b = Book::default();
-        assert_eq!(b.failed(A, S), Failed { queued: true, verdict: None });
+        assert_eq!(b.failed(A, S), None);
         assert_eq!(b.start_next(), Some((A.to_owned(), Search::Fast, vec![])));
     }
 
@@ -663,7 +680,7 @@ mod tests {
     fn failed_twice_queues_once() {
         let mut b = Book::default();
         b.failed(A, S);
-        assert!(!b.failed(A, S).queued);
+        b.failed(A, S);
         b.start_next().unwrap();
         b.ended(A, Ended::Cancelled);
         assert_eq!(b.start_next(), None);
@@ -677,7 +694,7 @@ mod tests {
         b.failed(A, S);
         b.start_next().unwrap();
         for _ in 0..4 {
-            assert_eq!(b.failed(A, S), Failed { queued: false, verdict: None });
+            assert_eq!(b.failed(A, S), None);
         }
         b.ended(A, Ended::Empty);
         assert_eq!(b.start_next(), None);
@@ -689,7 +706,7 @@ mod tests {
     fn bad_swap_replaces_again() {
         let mut b = Book::default();
         round(&mut b, Ended::Swapped, &["s1", "s2"]);
-        assert_eq!(b.failed(A, S), Failed { queued: true, verdict: Some(Verdict::NotWorking) });
+        assert_eq!(b.failed(A, S), Some(Verdict::NotWorking));
         assert_eq!(b.start_next(), Some((A.to_owned(), Search::Fast, vec!["s1".to_owned(), "s2".to_owned()])));
     }
 
@@ -713,9 +730,9 @@ mod tests {
         }
         assert_eq!(b.next_in(A), Some(SPARSE_EVERY));
         for n in 1..SPARSE_EVERY {
-            let f = b.failed(A, S);
-            assert!(!f.queued, "{n}");
-            assert_eq!(f.verdict.is_some(), n == 1, "итог — один раз");
+            let verdict = b.failed(A, S);
+            assert!(!b.is_queued(A), "{n}");
+            assert_eq!(verdict.is_some(), n == 1, "итог — один раз");
         }
         assert_eq!(round(&mut b, Ended::Empty, &[]), Some(Search::Short));
     }
@@ -779,7 +796,8 @@ mod tests {
         b.ended(A, Ended::Swapped);
         assert_eq!((b.has_episode(A), b.has_episode(B)), (false, false));
         assert_eq!(b.start_next(), None);
-        assert!(b.failed(A, S).queued);
+        b.failed(A, S);
+        assert!(b.is_queued(A));
         b.failed(B, S);
         b.forget(A);
         assert_eq!(b.start_next().unwrap().0, B, "следующего не заслоняет");
@@ -875,7 +893,8 @@ mod tests {
         place(&mut b, &["s3"]);
         b.ended(A, Ended::Swapped);
         assert!(b.follow(A, "s1", true));
-        assert_eq!(b.failed(A, S), Failed { queued: true, verdict: None });
+        assert_eq!(b.failed(A, S), None);
+        assert!(b.is_queued(A));
     }
 
     // Итог сервера, о котором операция не сказала. Мутация: `awaits` только у живого обрыва → красный.
@@ -884,9 +903,31 @@ mod tests {
         let mut b = Book::default();
         b.awaits(A, "s");
         b.awaits(A, "s");
-        assert_eq!(b.failed(A, S), Failed { queued: true, verdict: Some(Verdict::NotWorking) });
+        assert_eq!(b.failed(A, S), Some(Verdict::NotWorking));
         assert_eq!(b.start_next(), Some((A.to_owned(), Search::Fast, vec!["s".to_owned()])));
         b.awaits(B, "s");
         assert_eq!(b.recovered(B), Some(Verdict::Works));
+    }
+
+    // M2: ключом самого туннеля при рабочей связи ищут один раз за обрыв; свободный ключ снимает запрет;
+    // без связи (`no_link`) ничего не меняется. Мутации: `link` игнорируется → второй вызов `false` и при
+    // `no_link`; `halted` не снимается → после свободного ключа `next_in` пуст; красный.
+    #[test]
+    fn own_key_once_per_outage_with_link() {
+        let mut b = Book::default();
+        assert!(b.key_turn(A, true, true), "обрыва нет");
+        b.failed(A, S);
+        b.start_next().unwrap();
+        b.ended(A, Ended::Cancelled);
+        assert!(b.key_turn(A, true, false) && b.key_turn(A, true, false), "связи не было");
+        assert!(b.key_turn(A, true, true));
+        assert!(!b.key_turn(A, true, true));
+        assert_eq!(b.next_in(A), None);
+        assert!(b.key_turn(A, false, true), "свободный ключ");
+        assert_eq!(b.next_in(A), Some(1));
+        assert!(!b.key_turn(A, true, true), "ключ туннеля — снова нельзя");
+        b.recovered(A);
+        b.failed(A, S);
+        assert!(b.key_turn(A, true, true), "новый обрыв");
     }
 }

@@ -387,6 +387,15 @@ impl ModuleData {
         }
     }
 
+    /// Итога автоподмены, поставившей `endpoint`, не будет: туннель выключен либо проверка не идёт.
+    pub fn close_swap(&mut self, tunnel_id: &str, endpoint: &str) {
+        if self.awaits_verdict_of(tunnel_id, endpoint)
+            && let Some(last) = self.swaps.get_mut(tunnel_id).and_then(|l| l.items.last_mut())
+        {
+            last.closed = true;
+        }
+    }
+
     /// Сводит последнюю запись с тем, что у туннеля стоит `endpoint`; `true` — запись изменилась.
     /// Сервера, о котором ждали итога, больше нет — она закрыта. Если же неизвестно было, встал ли он,
     /// а стоит прежний, смены не было: записи нет, и снова ждёт итога та, что была до неё.

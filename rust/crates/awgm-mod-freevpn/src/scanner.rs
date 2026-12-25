@@ -873,15 +873,16 @@ pub fn plan_scan_account_for_route(
 
 /// Учётная запись для поиска автоподмены: основной слот, если свободен, затем `scan_account`, затем
 /// ключ самого туннеля `target_id` — он всё равно лежит, — если им не пользуется другой туннель.
-/// Регистраций у Cloudflare автоподмена не делает: `NeedDedicated` для неё — «занято».
+/// Регистраций у Cloudflare автоподмена не делает: `NeedDedicated` для неё — «занято». Второе в ответе —
+/// ключ самого туннеля: поиск им рвёт его связь.
 pub fn plan_auto_scan_account(
     data: &ModuleData,
     tunnels: &[TunnelRef],
     outer_warp: Option<&TunnelRef>,
     target_id: &str,
-) -> Result<WarpAccount, FreeVpnError> {
+) -> Result<(WarpAccount, bool), FreeVpnError> {
     let refused = match plan_scan_account_for_route(data, tunnels, outer_warp) {
-        Ok(ScanAccountPlan::Ready(acct)) => return Ok(acct),
+        Ok(ScanAccountPlan::Ready(acct)) => return Ok((acct, false)),
         Ok(ScanAccountPlan::NeedDedicated { .. }) => None,
         Err(e @ (FreeVpnError::KeyInUse { .. } | FreeVpnError::NoAccount(_))) => Some(e),
         Err(e) => return Err(e),
@@ -902,7 +903,7 @@ pub fn plan_auto_scan_account(
         .chain(&data.scan_account)
         .find(|a| a.public_key.trim() == target_key && !a.private_key.trim().is_empty());
     match own {
-        Some(acct) if owners.len() == 1 && !via_itself => Ok(acct.clone()),
+        Some(acct) if owners.len() == 1 && !via_itself => Ok((acct.clone(), true)),
         _ => Err(refused.unwrap_or_else(|| FreeVpnError::KeyInUse {
             message: "ключи WARP заняты туннелями, а новую запись автоподмена не регистрирует"
                 .to_owned(),

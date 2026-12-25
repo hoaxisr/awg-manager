@@ -556,12 +556,15 @@ impl Drop for SecretScrubber {
 /// Операция автоподмены: чем искать и кому сказать итог.
 pub(crate) struct AutoTask {
     pub run: AutoRun,
-    /// Туннель, каким он был до операции: у «переехавшего» прежний сервер работает (B67).
+    /// Туннель, каким он был до операции: у «переехавшего» прежний сервер работает, а запись, которую ядро
+    /// не применило, его не сменила (B67).
     pub before: Option<Before>,
     /// Последний сервер, который операция поставила.
     pub written: Option<String>,
     /// Отпечаток маскировки туннеля: до операции, а потом — той, что поставила она.
     pub mask: String,
+    /// Ядро не применило запись нашего сервера: туннель стоит на прежнем, возвращать нечего менять.
+    pub stale: bool,
     pub done: oneshot::Sender<AutoEnd>,
 }
 
@@ -694,12 +697,19 @@ async fn publish_stage(runtime: &ScannerRuntime, st: &St, run_id: u64, stage: Ge
 }
 
 /// Сервер «переехал», но работал, а найденные туннелю не ответили: связь важнее города — туннелю
-/// возвращается прежний, а исход операции остаётся. Отменённая операция возвращает его, только если
-/// автоподмену выключили: иначе туннель починит следующая серия провалов.
+/// возвращается прежний, а исход операции остаётся. Так же, если ядро записанный сервер не применило:
+/// туннель стоит на прежнем, а проверка у ждущей правки молчит, пока запись не станет равна ему.
+/// Отменённая операция возвращает его, только если автоподмену выключили: иначе туннель починит
+/// следующая серия провалов.
 async fn bring_back(args: &mut GetWarpTaskArgs, outcome: StepOutcome) -> StepOutcome {
     let Some(task) = &mut args.auto else {
         return outcome;
     };
+    // «Переехавший» сервер работал; не применённая ядром запись не работает ни у кого.
+    let moved = task.run.cause == Some(CheckCause::SkippedPlace);
+    if !(moved || task.stale) {
+        return outcome;
+    }
     let (Some(before), Some(from)) = (task.before.take(), task.written.take()) else {
         return outcome;
     };
@@ -814,7 +824,7 @@ async fn run_get_warp_pipeline(
         && let Some(tunnel) = snapshot.raw_tunnel(t.mode, id)
     {
         task.mask = runtime::mask_print(&tunnel.interface.awg);
-        task.before = (task.run.cause == Some(CheckCause::SkippedPlace)).then(|| Before {
+        task.before = Some(Before {
             place: data.place_of(id, &tunnel.peer.endpoint).cloned(),
             mask: data.masks.get(id).cloned(),
             tunnel,
@@ -859,9 +869,22 @@ async fn run_get_warp_pipeline(
     }
 
     let outer_warp = resolved_route.outer_tunnel;
-    let picked = if auto.is_some() {
+    let picked = if let Some(run) = &auto {
         let target_id = &args.req.target_id;
-        plan_auto_scan_account(&data, snapshot.tunnels(), outer_warp.as_ref(), target_id).map(Some)
+        let plan = plan_auto_scan_account(&data, snapshot.tunnels(), outer_warp.as_ref(), target_id);
+        // Связь есть, а ключа, кроме туннельного, нет: такой поиск её рвёт, и за обрыв он один (B68).
+        let link = matches!(run.cause, Some(CheckCause::SkippedPlace | CheckCause::NotWarp));
+        plan.and_then(|(acct, own)| {
+            if st.auto().book.key_turn(target_id, own, link) {
+                return Ok(Some(acct));
+            }
+            Err(FreeVpnError::KeyInUse {
+                message: "свободного ключа нет, а ключом самого туннеля за этот обрыв уже искали: \
+                          такой поиск рвёт связь"
+                    .to_owned(),
+                tunnels: Vec::new(),
+            })
+        })
     } else {
         resolve_or_register_scan_account_cancellable(
             &runtime,
@@ -1174,6 +1197,12 @@ async fn run_get_warp_pipeline(
             Ok(Connection::Cancelled) => return StepOutcome::Cancelled,
             // Автоподмена повторяет поиск, пока туннель лежит: о неудаче говорит строка об операции.
             Ok(Connection::Silent) if auto.is_some() => {}
+            Ok(Connection::NotApplied(why)) => {
+                if let Some(task) = &mut args.auto {
+                    task.stale = true;
+                }
+                return StepOutcome::Failed(stage, FreeVpnError::TunnelError(why));
+            }
             Ok(Connection::Silent) => log::warn(format_args!(
                 "туннель {} не подключился к серверу {}",
                 result.tunnel_id, result.endpoint
@@ -1194,6 +1223,8 @@ async fn run_get_warp_pipeline(
 enum Connection {
     Up,
     Silent,
+    /// Ядро не применило запись за срок; текст — для пользователя.
+    NotApplied(String),
     /// Операцию отменили, либо туннелем занялся пользователь.
     Cancelled,
 }
@@ -1241,7 +1272,7 @@ async fn await_connection(
             return Ok(Connection::Silent);
         }
         if last {
-            return Err(FreeVpnError::TunnelError(format!(
+            return Ok(Connection::NotApplied(format!(
                 "Роутер не применил настройки за {} с",
                 st.waits.apply.as_secs()
             )));

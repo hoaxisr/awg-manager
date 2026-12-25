@@ -8624,7 +8624,8 @@ fn user_server(h: &H, state: &str) {
     core_set(h, SWAP_ID, |t| {
         t["peer"]["endpoint"] = json!(USER);
         t["endpoint"] = json!(USER);
-        set_check(t, state, None);
+        // `down` — это три провала подряд: последняя проба неудачная.
+        set_check(t, state, (state == "down").then_some("no_link"));
     });
 }
 
@@ -9975,4 +9976,133 @@ async fn state_bounded() {
         assert!(size < 512, "{size} байт в событии {}", ev.body["reason"]);
     }
     assert!(seen > 0);
+}
+
+// B67: `down`, но последняя проба удалась — первая удача из двух, сервер ответил: ни запись, ни идущий
+// поиск этого сервера не меняют. Поиск отменяет и событие, не дожидаясь записи. Мутация: `wanted` без
+// `last.ok` → `PUT` (первый случай) либо поиск не отменён (второй), красный.
+#[tokio::test]
+async fn first_success_in_down_keeps_server() {
+    for by_event in [false, true] {
+        let h = auto_module(&format!("fv-auto-first-ok-{by_event}"), |_| true).await;
+        let (_, gate) = install_gated_scout(&h, &scout_hit(THREE[0], 20, "FRA", "DE"));
+        let m = h.started().await;
+        let mut events = h.hits("POST", "/events");
+        goes_down(&h, SWAP_ID);
+        wait_event_reason(&mut events, "get_warp_stage").await;
+        core_set(&h, SWAP_ID, |t| set_check(t, "down", None));
+        if by_event {
+            changed(&h, SWAP_ID);
+            phase_is(&h, &mut events, SWAP_ID, "idle").await;
+        } else {
+            drop(open_gate(&gate).await);
+            phase_is(&h, &mut events, SWAP_ID, "idle").await;
+        }
+        assert_eq!(auto_row(&h, SWAP_ID).await["lastAttempt"]["result"], "cancelled", "{by_event}");
+        assert_eq!(put_bodies(&h), Vec::<Value>::new(), "{by_event}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B67: автоподмена записала сервер, а ядро его не применило (туннель на прежнем, проверка молчит) —
+// модуль возвращает прежний сервер, запись истории о смене снята, следующая серия провалов ищет снова.
+// Мутация: не возвращать → один `PUT`, запись остаётся, красный.
+#[tokio::test]
+async fn auto_returns_server_the_core_did_not_apply() {
+    let mut h = auto_module("fv-auto-not-applied", |_| true).await;
+    h.waits = Waits { apply: WAIT_SHORT, connect: WAIT_SHORT };
+    *h.core_mode.lock().unwrap() = CoreMode::Accepts;
+    let log = install_scout_runs(
+        &h,
+        &[vec![scout_hit(THREE[0], 20, "FRA", "DE")], vec![scout_hit(THREE[1], 20, "FRA", "DE")]],
+    );
+    let m = h.started().await;
+    let mut events = h.hits("POST", "/events");
+    goes_down(&h, SWAP_ID);
+    let row = auto_end(&h, &mut events).await;
+    assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.tunnel_error", "{row}");
+    assert_eq!(written_endpoints(&h), pairs("PUT", &[THREE[0], OLD]));
+    assert_eq!(swap_items(&h), Vec::<Value>::new());
+    assert_eq!(h.tunnels.lock().unwrap()[0]["peer"]["endpoint"], OLD);
+
+    goes_down(&h, SWAP_ID);
+    auto_end(&h, &mut events).await;
+    assert_eq!(scout_runs(&log).len(), 2, "следующая серия ищет снова");
+    assert_eq!(written_endpoints(&h), pairs("PUT", &[THREE[0], OLD, THREE[1], OLD]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: связь есть (`skipped_place`), свободного ключа нет — поиск ключом самого туннеля идёт один раз
+// за обрыв, дальше поисков нет и `nextIn` пуст; при `no_link` ничего не меняется. Мутация: не смотреть
+// на причину / не считать поиск → второй запуск помощника, красный.
+#[tokio::test]
+async fn own_key_search_runs_once_while_link_is_up() {
+    let mut h = auto_module("fv-auto-own-key-once", |_| true).await;
+    FetchServer::install(&mut h, |_| (200, reg_ok_json("new-reg", "tok-new")));
+    edit_disk(&h, |d| {
+        d.as_object_mut().unwrap().remove("scanAccount");
+    });
+    let log = install_scout_lines(&h, &[scout_done(400)]);
+    let m = h.started().await;
+    let mut events = h.hits("POST", "/events");
+    core_set(&h, SWAP_ID, |t| set_check(t, "down", Some("skipped_place")));
+    check_event(&h, SWAP_ID, CheckEvent::Failed);
+    let row = auto_end(&h, &mut events).await;
+    assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.no_working_attempt", "{row}");
+    // Поиск — несколько запусков помощника: с маскировкой и без.
+    let runs = scout_runs(&log).len();
+
+    check_event(&h, SWAP_ID, CheckEvent::Failed);
+    let row = auto_end(&h, &mut events).await;
+    assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.key_in_use", "{row}");
+    assert_eq!((scout_runs(&log).len(), row.get("nextIn")), (runs, None), "{row}");
+
+    goes_down(&h, SWAP_ID);
+    auto_end(&h, &mut events).await;
+    assert!(scout_runs(&log).len() > runs, "связи не было");
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B67: туннель выключили до итога смены — запись истории закрыта, и дальше `tunnel.changed` туннели для
+// неё не читает; проверка выключена — обрыв забыт. Мутация: не закрывать запись → лишнее чтение на
+// каждое событие; `off` без ветви → `nextIn` остаётся; красный.
+#[tokio::test]
+async fn disabled_tunnel_closes_the_record_and_off_forgets_the_outage() {
+    let h = auto_module("fv-auto-disabled", |_| true).await;
+    install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
+    let m = h.started().await;
+    let mut events = h.hits("POST", "/events");
+    goes_down(&h, SWAP_ID);
+    auto_end(&h, &mut events).await;
+    assert_eq!(swap_items(&h)[0].get("closed"), None);
+    core_set(&h, SWAP_ID, |t| t["enabled"] = json!(false));
+    changed(&h, SWAP_ID);
+    while swap_items(&h)[0].get("closed").is_none() {
+        recv_timeout(&mut events, "запись закрыта").await;
+    }
+    tokio::time::sleep(WAIT_SHORT).await;
+    let before = count(&h, "GET", "/tunnels");
+    for _ in 0..3 {
+        changed(&h, SWAP_ID);
+        tokio::time::sleep(WAIT_SHORT).await;
+    }
+    check_event(&h, "t-barrie", CheckEvent::Failed);
+    tokio::time::sleep(WAIT_SHORT).await;
+    // Сведение с ядром читает по разу на событие, исполнитель автоподмены — только на барьер.
+    assert_eq!(count(&h, "GET", "/tunnels") - before, 3 + 1);
+    assert_eq!(m.stop().await, exit::OK);
+
+    let h = auto_module("fv-auto-check-off", |_| true).await;
+    install_scout_lines(&h, &[scout_done(400)]);
+    let m = h.started().await;
+    let mut events = h.hits("POST", "/events");
+    goes_down(&h, SWAP_ID);
+    let row = auto_end(&h, &mut events).await;
+    assert_eq!(row["nextIn"], 1, "{row}");
+    core_set(&h, SWAP_ID, |t| set_check(t, "off", None));
+    changed(&h, SWAP_ID);
+    while auto_row(&h, SWAP_ID).await.get("nextIn").is_some() {
+        recv_timeout(&mut events, "обрыв забыт").await;
+    }
+    assert_eq!(m.stop().await, exit::OK);
 }
