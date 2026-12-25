@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms"
@@ -347,4 +348,30 @@ func TestRCInterfaces_FetchWithinAndInvalidateAll(t *testing.T) {
 	if got := f.RCListCalls(); got != 3 {
 		t.Fatalf("maxAge=0: RCListCalls = %d, want 3", got)
 	}
+}
+
+// slowGetter отвечает через секунду.
+type slowGetter struct{ *FakeGetter }
+
+func (g slowGetter) Get(ctx context.Context, path string, dst any) error {
+	time.Sleep(time.Second)
+	return g.FakeGetter.Get(ctx, path, dst)
+}
+
+// Запись, пришедшаяся на время чтения дерева, в него могла не попасть: кто
+// просит дерево моложе неё, получает новое чтение.
+func TestRCInterfaces_FetchWithin_AgeFromReadStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fg := NewFakeGetter()
+		fg.SetJSON("/show/rc/interface/", `{}`)
+		s := newRCInterfaceStore(slowGetter{fg}, NopLogger(), time.Hour)
+		for i, maxAge := range []time.Duration{0, 1100 * time.Millisecond, 500 * time.Millisecond} {
+			if _, err := s.FetchWithin(context.Background(), maxAge); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := fg.Calls("/show/rc/interface/"), []int{1, 1, 2}[i]; got != want {
+				t.Fatalf("не старше %s: чтений %d, ожидалось %d", maxAge, got, want)
+			}
+		}
+	})
 }

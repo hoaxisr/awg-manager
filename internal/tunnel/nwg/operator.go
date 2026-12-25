@@ -70,6 +70,10 @@ type OperatorNativeWG struct {
 	// readPeers читает свежий.
 	peersTouched sync.Map
 
+	// rcWritten — имя NDMS → время нашей последней записи пиров мимо слоя
+	// commands: дерево rc, прочитанное раньше, о них не знает (rcMaxAge).
+	rcWritten sync.Map
+
 	// supportsASC reports native ASC firmware support. Default:
 	// ndmsinfo.SupportsWireguardASC; overridable in tests.
 	supportsASC func() bool
@@ -913,6 +917,7 @@ func nwgStalled(rci NWGState, now time.Time) bool {
 func (o *OperatorNativeWG) postIfaceBatch(ctx context.Context, iface query.Confirmed, cmds []any) ([]json.RawMessage, error) {
 	res, err := o.transport.PostBatch(ctx, cmds)
 	o.queries.Interfaces.Invalidate(iface.Name())
+	o.rcWritten.Store(iface.Name(), time.Now())
 	return res, err
 }
 

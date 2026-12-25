@@ -419,6 +419,59 @@ func TestSyncPeer_Renew_ProxySlot_BindFromRecord(t *testing.T) {
 	}
 }
 
+// Привязка каждого слота awg_proxy — из дерева rc, а оно дорогое: туннели,
+// запущенные подряд, делят одно чтение. Своя запись пира дерево старит — в
+// том числе одна привязка.
+func TestBindIface_RCReadShared(t *testing.T) {
+	ctx := context.Background()
+	for name, write := range map[string]func(*OperatorNativeWG, query.Confirmed, *storage.AWGTunnel) error{
+		"замена пира": func(o *OperatorNativeWG, iface query.Confirmed, st *storage.AWGTunnel) error {
+			prev := st.Peer
+			prev.Endpoint = "198.51.100.1:1"
+			return o.SyncPeer(ctx, iface, st, prev, false)
+		},
+		"привязка": func(o *OperatorNativeWG, iface query.Confirmed, st *storage.AWGTunnel) error {
+			bound := *st
+			bound.ISPInterface = "Wireguard1"
+			return o.SyncPeer(ctx, iface, &bound, st.Peer, false)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, _, _, f, srv := newLifecycleOperator(t, false, false)
+			f.Add(ndms.Interface{ID: "Wireguard1", Type: "Wireguard"})
+			f.Add(ndms.Interface{ID: "Wireguard2", Type: "Wireguard"})
+			for _, id := range []string{"Wireguard0", "Wireguard2"} {
+				f.SetDetail(id, json.RawMessage(`{"wireguard":{"peer":[{"public-key":"pk","via":"Wireguard1"}]}}`))
+				f.SetRC(id, json.RawMessage(`{"wireguard":{"peer":[{"key":"pk","allow-ips":[{"address":"0.0.0.0","mask":"0"}]}]}}`))
+			}
+			first, second := nwgStored(awgObfuscatedIface()), nwgStored(awgObfuscatedIface())
+			second.NWGIndex = 2
+			for _, st := range []*storage.AWGTunnel{first, second} {
+				if err := o.ensurePeer(ctx, confirmed(t, o, st), st); err != nil {
+					t.Fatal(err)
+				}
+				if got := o.bindIface(ctx, st); got != "nwg1" {
+					t.Fatalf("привязка %q", got)
+				}
+			}
+			if n := f.RCListCalls(); n != 1 {
+				t.Fatalf("чтений rc %d, ожидалось одно на всех", n)
+			}
+			srv.respond = func(string) (string, bool) { // дерево читают и посреди записи
+				o.readRCPeers(ctx, "Wireguard0")
+				return "", false
+			}
+			if err := write(o, confirmed(t, o, first), first); err != nil {
+				t.Fatal(err)
+			}
+			f.SetRC("Wireguard0", json.RawMessage(`{"wireguard":{"peer":[{"key":"pk","connect":{"via":"Wireguard1"}}]}}`))
+			if got := o.bindIface(ctx, first); got != "" {
+				t.Fatalf("дерево rc старше своей записи: привязка %q", got)
+			}
+		})
+	}
+}
+
 // refuse — отказ элемента батча вложенным статусом, как отвечает NDMS.
 func refuse(n int, bad ...int) string {
 	out := make([]string, n)

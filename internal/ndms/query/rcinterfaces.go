@@ -70,12 +70,15 @@ func (s *rcInterfaceStore) FetchWithin(ctx context.Context, maxAge time.Duration
 			}
 			s.recentMu.Unlock()
 		}
+		// Возраст — от начала чтения: запись, пришедшаяся на него, в дерево
+		// могла не попасть.
+		started := time.Now()
 		tree, err := s.Fetch(ctx)
 		if err != nil {
 			return nil, err
 		}
 		s.recentMu.Lock()
-		s.recentAt = time.Now()
+		s.recentAt = started
 		s.recentTree = tree
 		s.recentMu.Unlock()
 		return tree, nil

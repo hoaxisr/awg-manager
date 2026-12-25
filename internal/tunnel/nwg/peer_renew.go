@@ -31,7 +31,6 @@ func PeerRenewed(prev, cur storage.AWGPeer) bool {
 // routerPeers — ключи пиров интерфейса по списку NDMS.
 type routerPeers struct {
 	known bool // список пиров прочитан и у каждого есть ключ
-	fresh bool // пира ставили заново после последнего списка — прочитан новый
 	keys  []string
 }
 
@@ -55,7 +54,7 @@ func (o *OperatorNativeWG) readPeers(ctx context.Context, iface query.Confirmed)
 	if json.Unmarshal(raw, &wg) != nil || wg.WireGuard == nil {
 		return routerPeers{}
 	}
-	p := routerPeers{known: true, fresh: touched}
+	p := routerPeers{known: true}
 	for _, peer := range wg.WireGuard.Peer {
 		if peer.PublicKey == "" {
 			return routerPeers{}
@@ -76,7 +75,14 @@ type rcPeer struct {
 }
 
 // readRCPeers — пиры интерфейса из настроек; nil — не прочитаны или их нет.
-func (o *OperatorNativeWG) readRCPeers(ctx context.Context, ndmsName string, maxAge time.Duration) []rcPeer {
+// Дерево rc одно на все интерфейсы и дорогое (по имени rc не читают, F546):
+// при загрузке роутера туннели запускаются подряд и делят одно чтение. Своя
+// запись по этому интерфейсу новее дерева — читается заново.
+func (o *OperatorNativeWG) readRCPeers(ctx context.Context, ndmsName string) []rcPeer {
+	maxAge := query.SnapshotRecent
+	if at, ok := o.rcWritten.Load(ndmsName); ok {
+		maxAge = min(maxAge, time.Since(at.(time.Time)))
+	}
 	raw, found, err := o.queries.WGServers.InterfaceRCRawRecent(ctx, ndmsName, maxAge)
 	if err != nil || !found {
 		return nil
@@ -103,7 +109,7 @@ func (o *OperatorNativeWG) readRCPeers(ctx context.Context, ndmsName string, max
 // один; по ключу его не ищем: правка, сменившая и ключ, спрашивает раньше, чем
 // новый пир поставлен, а via в show — ещё прежнего.
 func (o *OperatorNativeWG) boundOnRouter(ctx context.Context, ndmsName string) bool {
-	return slices.ContainsFunc(o.readRCPeers(ctx, ndmsName, 0), func(p rcPeer) bool { return p.Connect.Via != "" })
+	return slices.ContainsFunc(o.readRCPeers(ctx, ndmsName), func(p rcPeer) bool { return p.Connect.Via != "" })
 }
 
 // ErrPeerLost — прежний пир снят, а новый не встал или встал без сетей.
@@ -187,11 +193,7 @@ func (o *OperatorNativeWG) ensurePeer(ctx context.Context, iface query.Confirmed
 		if !onRouter.known || len(cfg.AllowedIPv4) == 0 {
 			return nil
 		}
-		maxAge := query.SnapshotRecent
-		if onRouter.fresh {
-			maxAge = 0
-		}
-		peers := o.readRCPeers(ctx, iface.Name(), maxAge)
+		peers := o.readRCPeers(ctx, iface.Name())
 		if !slices.ContainsFunc(peers, func(p rcPeer) bool { return p.Key == cfg.PublicKey && len(p.AllowIPs) == 0 }) {
 			return nil
 		}

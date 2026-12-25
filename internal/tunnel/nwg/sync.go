@@ -15,6 +15,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms/payloads"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
@@ -312,6 +313,7 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 		if _, err := o.transport.Post(ctx, payloads.CmdWireguardPeerConnect(iface, stored.Peer.PublicKey, stored.ISPInterface)); err != nil {
 			o.appLog.Warn("sync-peer", ndmsName, "peer connect via: "+err.Error())
 		}
+		o.rcWritten.Store(ndmsName, time.Now())
 	}
 
 	// Последним, после всех команд пира: allowed-ips и новый keepalive заново
