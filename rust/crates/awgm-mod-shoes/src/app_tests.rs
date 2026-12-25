@@ -1283,8 +1283,13 @@ impl H {
                 stream.shutdown(std::net::Shutdown::Write).expect("closed");
                 // To its end, which comes when the module has let go of it too.
                 stream.set_read_timeout(Some(LIMIT)).expect("a limit");
-                let end = stream.read_to_end(&mut Vec::new());
-                end.expect("the module lets go of the stream");
+                // A notice it did not read makes that a reset.
+                match stream.read_to_end(&mut Vec::new()) {
+                    Err(e) if e.kind() != std::io::ErrorKind::ConnectionReset => {
+                        panic!("the module does not let go of the stream: {e}")
+                    }
+                    _ => {}
+                }
             }
         })
         .await
@@ -1614,6 +1619,9 @@ async fn b45_a_refusal_is_not_said_of_a_later_model() {
     assert_eq!(h.get("state").await.1["lastError"], refused["lastError"]);
     assert_eq!(h.hups(), 1);
 
+    // The convergence that is left over has the tunnels: it is not to meet the
+    // model that comes now.
+    h.heard().await;
     let down = tunnels_down(&h);
     model["rules"][0]["ipCidrs"] = json!(["203.0.113.0/24"]);
     h.saved(&model).await;
@@ -2463,6 +2471,13 @@ async fn b59_the_lists_are_followed_on_after_one_loss() {
     let mut all = ranges(&["192.0.2.0/24"]);
     for range in ["100.0.0.0", "102.0.0.0"] {
         h.cut().await;
+        // The module opens it on its own time.
+        within("a new stream", async {
+            while h.streams.lock().expect("no panic").is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
         all.push(format!("{range}/24"));
         h.lists(&[("ads", &all, 0)]);
         h.listed().await;
@@ -2482,8 +2497,10 @@ async fn b59_lists_that_stay_unread_are_asked_for_twice() {
     h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
     std::fs::write(h.path("unlisted"), "12345").expect("written");
     let m = h.started().await;
-    h.state_where(|s| s["ruleListsError"]["code"] == "lost")
-        .await;
+    // The reads are in the module's own time, which no line of shoes tells.
+    while h.get("state").await.1["ruleListsError"]["code"] != "lost" {
+        h.changed().await;
+    }
     let left = std::fs::read(h.path("unlisted")).expect("a file");
     assert_eq!(left.len(), 3);
     std::fs::write(h.path("unlisted"), "").expect("written");
