@@ -119,6 +119,8 @@ pub enum Refused {
     Dependents(Vec<ModuleName>),
     /// Ссылка на сторонний архив не годится (Q10). Самой ссылки в отказе нет.
     BadUrl,
+    /// Откуда взят установленный сторонний, не прочитано: обновить его неоткуда.
+    NoOrigin,
     /// Операция сейчас невозможна; причина — для панели.
     Conflict(&'static str),
     /// Набор (`apply`) составлен неверно.
@@ -735,9 +737,7 @@ async fn uninstall_step(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, settin
     if !left.is_empty() {
         return Err(dependents(&format!("компонент {name} нужен"), &left).into());
     }
-    // Манифест не прочитан: файлы повреждены или чужого контракта. Хук запустить нечем, без `force` — всегда отказ.
-    let force = ctx.modules.list().iter().any(|m| m.name == *name && m.manifest.is_none());
-    uninstall(ctx, view, name, settings, force).await
+    uninstall(ctx, view, name, settings, false).await
 }
 
 /// Удаление по просьбе пользователя. Показанный сторонний ждёт дальше, но обновлять ему уже нечего.
@@ -1074,7 +1074,7 @@ impl Installer {
         }
         if let Some(m) = list.iter().find(|m| m.name.as_str() == name && m.name.is_third_party()) {
             let from = if m.broken() { None } else { origin(&x.root, &m.name).await };
-            let from = from.ok_or(Refused::Conflict("ссылка на архив компонента не прочитана: поставьте его заново по ссылке"))?;
+            let from = from.ok_or(Refused::NoOrigin)?;
             return self.look(from.url, Some(m.name.clone()));
         }
         let name = &x.catalog.get(name).ok_or(Refused::NotFound)?.name;
@@ -1421,6 +1421,11 @@ mod tests {
         _hooks: mpsc::Sender<Hook>,
     }
 
+    /// Ожидание с потолком: след, которого не будет, — отказ теста, а не зависание.
+    async fn within<T>(f: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(120), f).await.expect("не дождались")
+    }
+
     fn name(s: &str) -> ModuleName {
         s.parse().unwrap()
     }
@@ -1590,10 +1595,10 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         async fn line(&self, f: &str) -> String {
             let p = self.d.join(f);
             let mut s = String::new();
-            tokio::task::spawn_blocking(move || {
+            within(tokio::task::spawn_blocking(move || {
                 std::io::BufRead::read_line(&mut std::io::BufReader::new(File::open(p).unwrap()), &mut s).unwrap();
                 s.trim().to_owned()
-            })
+            }))
             .await
             .unwrap()
         }
@@ -1888,9 +1893,9 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         }
     }
 
-    // B14, R018. Мутация: `hook` у повреждённого пропущен без `force` → каталог удалён, красный.
+    // B14, R018. Мутации: без `force` — отказ хука; право остаётся → красный.
     #[tokio::test]
-    async fn uninstall_broken_needs_force() {
+    async fn uninstall_broken_skips_hook() {
         let mut x = ix(|d| {
             std::fs::create_dir_all(d.join("mods/aa/1.0")).unwrap();
             std::os::unix::fs::symlink("1.0", d.join("mods/aa/current")).unwrap();
@@ -1902,12 +1907,8 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             Ok::<(), ()>(())
         }).await.unwrap();
         assert_eq!(x.row("aa").await.unwrap()["actions"], json!(["install", "uninstall"]));
-        let e = x.uninstall("aa", Settings::Delete, false).await.unwrap();
-        assert_eq!((e.code, e.message.as_str()), (Code::HookFailed, "файлы компонента повреждены"));
-        let log = x.errors();
-        assert!(matches!(&log[..], [l] if l.contains("модуль aa: хук удаления: файлы компонента повреждены")), "{log:?}");
-        assert_eq!((x.has("mods/aa/current"), x.right().as_deref(), x.has("data/aa.json")), (true, Some("aa"), true));
-        assert_eq!(x.uninstall("aa", Settings::Keep, true).await, None);
+        assert_eq!(x.uninstall("aa", Settings::Keep, false).await, None);
+        assert_eq!((x.right(), x.removals(), x.has(HOOK_FILE), x.has("data/aa.json")), (None, 1, false, true));
         x.gone().await;
         x.fin().await;
     }
@@ -2667,6 +2668,7 @@ while :; do sleep 1000 & wait; done"#;
         x.until("aa", ModuleState::Outdated).await;
         let row = x.row("aa").await.unwrap();
         assert_eq!((&row["version"], &row["actions"]), (&json!("0.9"), &json!(["reset", "install", "uninstall"])), "{row}");
+        assert_eq!(row["hookless"], true);
         std::fs::remove_file(x.d.join("space")).unwrap();
         x.fetch(GOT);
         assert_eq!(x.install("aa").await, None);
@@ -3804,10 +3806,12 @@ while :; do sleep 1000 & wait; done"#;
         b.fin().await;
     }
 
-    // B14: снимаемому без годных файлов хук не запустить — снимается сразу; у годного отказ хука остаётся отказом.
-    // Мутации: `force` — никогда; `force` — всем; только повреждённым, без чужого контракта → красный.
+    // B14: хук запустить нечем — удаление идёт без него, а отказ снятия по меткам остаётся отказом, который
+    // «Удалить всё равно» обойдёт. `aa` повреждён, `x-foo` чужого контракта, от `dd` остался один манифест; `cc` —
+    // прежней версии с файлами: его хук идёт. Мутации: хук пропускать только при повреждении, у всех прежних версий или
+    // всегда; `force` сразу → `aa` нет; отказ меток без `force` в ответе — красный.
     #[tokio::test]
-    async fn apply_removes_unreadable_at_once() {
+    async fn apply_hookless_skips_only_hook() {
         let mut x = set(|d| {
             std::fs::create_dir_all(d.join("mods/aa/1.0")).unwrap();
             std::os::unix::fs::symlink("1.0", d.join("mods/aa/current")).unwrap();
@@ -3816,14 +3820,28 @@ while :; do sleep 1000 & wait; done"#;
             let mut m: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
             (m["contract"], m["new"]) = (json!(awgm_proto::CONTRACT + 1), json!(true));
             std::fs::write(&p, m.to_string()).unwrap();
-            put(d, "cc", &with_hook("exit 0", "exit 1"), |_| {});
+            for n in ["cc", "dd"] {
+                put_at(d, n, "0.9", &with_hook("exit 0", "exit 1"), |m| m.version = "0.9".into());
+            }
+            std::fs::remove_file(d.join("mods/dd/0.9/run.sh")).unwrap();
             disk::find(&d.join("mods")).unwrap()
         })
         .await;
-        assert_eq!((x.m.state("aa"), x.m.state("x-foo")), (Some(ModuleState::Failed), Some(ModuleState::Outdated)));
-        x.applied(&[], &[("aa", "delete"), ("x-foo", "keep"), ("cc", "keep")]).await;
-        assert_eq!((x.has("mods/aa"), x.has("data/aa.json"), x.has("mods/x-foo"), x.has("mods/cc/current")), (false, false, false, true));
-        assert_eq!(x.kinds().await, json!({"cc": "uninstall"}));
+        x.f.rule(&forms::remove("Wireguard1").to_string(), Reply::Status("boom"));
+        let mut hookless = Vec::new();
+        for n in ["aa", "x-foo", "cc", "dd"] {
+            hookless.push(x.row(n).await.unwrap()["hookless"].clone());
+        }
+        assert_eq!(hookless, [json!(true), json!(true), Value::Null, json!(true)]);
+        x.applied(&[], &[("aa", "delete"), ("x-foo", "keep"), ("cc", "keep"), ("dd", "keep")]).await;
+        let left = ["aa", "x-foo", "cc", "dd"].map(|n| x.has(&format!("mods/{n}/current")));
+        assert_eq!((left, x.has("data/aa.json")), ([true, false, true, false], true));
+        let v = x.catalog().await["errors"].take();
+        assert_eq!(v.as_object().unwrap().len(), 2, "{v}");
+        assert_eq!((&v["aa"]["code"], &v["aa"]["force"], &v["cc"]["code"]), (&json!("ndms_rejected"), &json!(true), &json!("hook_failed")), "{v}");
+        assert_eq!(x.uninstall("aa", Settings::Keep, false).await.map(|e| e.code), Some(Code::NdmsRejected));
+        assert_eq!(x.uninstall("aa", Settings::Keep, true).await, None);
+        assert!(!x.has("mods/aa"));
         x.fin().await;
     }
 
@@ -3882,9 +3900,12 @@ while :; do sleep 1000 & wait; done"#;
         let mut x = set(|d| vec![logged(d, "cc", &[])]).await;
         let flight = x.w.ndms.creation_flight().await;
         assert_eq!(x.apply(&["aa"], &[("cc", "keep")]).await.0, 202);
-        while x.log().is_empty() {
-            tokio::task::yield_now().await;
-        }
+        within(async {
+            while x.log().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
         let i = x.inst.clone().shutdown();
         drop(flight);
         i.await;
@@ -4474,7 +4495,9 @@ while :; do sleep 1000 & wait; done"#;
         assert_eq!((s, &v["code"]), (409, &json!("conflict")), "{v}");
         assert_eq!(x.row("x-bad").await.unwrap()["actions"], json!(["uninstall"]));
         std::fs::remove_file(x.d.join("mods/x-foo/current/origin.json")).unwrap();
-        assert_eq!(x.call("POST", "/api/modules/x-foo/install", "").await.0, 409);
+        // Панель узнаёт, что делать, по `relink`: код общий со всеми `conflict`.
+        let (s, v) = x.call("POST", "/api/modules/x-foo/install", "").await;
+        assert_eq!((s, &v["code"], &v["details"]), (409, &json!("conflict"), &json!({"relink": true})), "{v}");
         assert!(x.reqs().is_empty() && x.inst.view().operation.is_none());
         // B14: повреждённый ставится заново по ссылке, и из того же архива.
         x.fetch(&third_archive(&x.d, "x-bad", "1.0", 'b'));

@@ -634,7 +634,10 @@ fn load(home: &Path, name: &ModuleName, link: io::Result<PathBuf>) -> Result<Fou
         }
     };
     Ok(match fit(&dir, name, &m) {
-        Ok(()) => Found::Ok(Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk }),
+        Ok(()) => {
+            let bare = !std::fs::symlink_metadata(dir.join(&m.bin)).is_ok_and(|b| b.is_file());
+            Found::Ok(Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk, bare })
+        }
         Err(e) => broken(name.clone(), Some(m.version), e),
     })
 }

@@ -368,6 +368,9 @@ struct ModuleOut<'a> {
     actions: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     exclusive: Option<ExclusiveState>,
+    /// Хук удаления запустить нечем: удаление его пропустит. Обычно ключа нет.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    hookless: bool,
     menu: &'a [MenuItem],
     ui: &'a Ui,
 }
@@ -429,6 +432,7 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
         stderr_tail: failed.then_some(i.stderr_tail.as_slice()),
         actions,
         exclusive,
+        hookless: i.hookless,
         menu: m.map_or(&[], |m| &m.menu),
         ui: m.map_or(&NO_UI, |m| &m.ui),
     }
@@ -646,6 +650,7 @@ fn refused(name: &str, e: Refused) -> ApiError {
         Refused::NotFound => action_error(name, ActionError::NotFound),
         Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция над компонентами"),
         Refused::BadUrl => ApiError::new(Code::InvalidBody, "ссылка на архив: нужен адрес https:// без имени и пароля, латиницей, до 2048 символов"),
+        Refused::NoOrigin => ApiError::new(Code::Conflict, "ссылка на архив компонента не прочитана: поставьте его заново по ссылке").with_details(serde_json::json!({ "relink": true })),
         Refused::Conflict(why) => ApiError::new(Code::Conflict, why),
         Refused::Invalid(why) => ApiError::new(Code::InvalidBody, why),
         Refused::Unknown(n) => action_error(&n, ActionError::NotFound).with_details(serde_json::json!({ "name": n })),
@@ -1104,9 +1109,9 @@ mod tests {
         let none = json!({"ru": "", "en": ""});
         let want = json!({
             "name": "aa", "source": "catalog", "title": {"ru": "aa", "en": "aa"}, "description": none, "state": "failed",
-            "reason": "файлы компонента повреждены: x", "stderrTail": [], "actions": ["uninstall"], "menu": [], "ui": {"routes": []}
+            "reason": "файлы компонента повреждены: x", "stderrTail": [], "actions": ["uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
         });
-        assert_eq!(v[0], want);
+        assert_eq!((&v[0], v[1].get("hookless")), (&want, None));
         assert_eq!((v[1]["name"].as_str(), v[1]["source"].as_str(), v[1]["version"].as_str()), (Some("cc"), Some("catalog"), Some(crate::VERSION)));
         let (s, v) = x.call("GET", "/api/m/aa/x", None).await;
         assert_eq!((s, v["details"]["state"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("failed")), "{v}");
@@ -1202,7 +1207,7 @@ mod tests {
         // Что не прочитано, не выдумано: название — имя, версии нет.
         let bare = json!({
             "name": "x-two", "source": "thirdParty", "title": {"ru": "x-two", "en": "x-two"}, "description": {"ru": "", "en": ""},
-            "state": "outdated", "reason": "нужна версия компонента для контракта 1", "actions": ["install", "uninstall"], "menu": [], "ui": {"routes": []}
+            "state": "outdated", "reason": "нужна версия компонента для контракта 1", "actions": ["install", "uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
         });
         assert_eq!(v[4], bare);
         m.shutdown().await;
