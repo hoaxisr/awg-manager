@@ -3819,6 +3819,7 @@ fn freevpn_manifest_matches_code_and_logs_only_via_log() {
             order: 300,
         }]
     );
+    assert_eq!(m.title, m.menu[0].label, "модуль и страница зовутся одинаково");
     assert_eq!(m.ui.routes, ["/free-vpn"]);
     assert_eq!(
         m.capabilities,
