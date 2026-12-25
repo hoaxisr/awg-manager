@@ -245,6 +245,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "awgm-mod-telegram"
+version = "3.0.0"
+dependencies = [
+ "aes",
+ "awgm-devkit",
+ "awgm-proto",
+ "awgm-store",
+ "axum",
+ "base64",
+ "getrandom 0.2.17",
+ "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "awgm-mod-terminal"
 version = "3.0.0"
 dependencies = [
@@ -260,6 +286,26 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tungstenite",
+]
+
+[[package]]
+name = "awgm-mtproto"
+version = "3.0.0"
+dependencies = [
+ "aes",
+ "ctr",
+ "getrandom 0.2.17",
+ "hmac",
+ "libc",
+ "portable-atomic",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "zeroize",
 ]
 
 [[package]]

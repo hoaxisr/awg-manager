@@ -1,0 +1,19 @@
+{
+  "name": "telegram",
+  "title": {"ru": "Telegram", "en": "Telegram"},
+  "description": {"ru": "Прокси Telegram: пользователи, секреты, лимиты и веб-прокси TProxy", "en": "Telegram proxy: users, secrets, limits and TProxy web proxy"},
+  "bin": "awgm-mod-telegram",
+  "executors": [{"name": "mtproto", "path": "bin/awgm-mtproto"}],
+  "requires": {"modules": [], "kmod": false},
+  "group": "servers",
+  "capabilities": ["tunnels.read", "ndms.read"],
+  "resources": ["telegram.status", "telegram.config"],
+  "streams": [],
+  "public": [],
+  "menu": [
+    {"section": "servers", "id": "telegram", "href": "/telegram",
+     "label": {"ru": "Telegram", "en": "Telegram"}, "order": 30}
+  ],
+  "ui": {"routes": ["/telegram"]},
+  "schema": 1
+}

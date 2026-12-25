@@ -1,0 +1,30 @@
+[package]
+name = "awgm-mod-telegram"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+libc = { version = "0.2", default-features = false }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "signal", "io-util", "macros", "process", "time"] }
+awgm-proto = { path = "../awgm-proto", features = ["start"] }
+awgm-store = { path = "../awgm-store" }
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+thiserror = "2"
+aes = { version = "0.9", default-features = false }
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+getrandom = { version = "0.2", default-features = false }
+hmac = { version = "0.13", default-features = false }
+sha1 = { version = "0.10", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+subtle = { version = "2.6", default-features = false }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
+awgm-devkit = { path = "../awgm-devkit" }
+tokio = { version = "1", features = ["macros", "test-util"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
