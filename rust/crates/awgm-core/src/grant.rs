@@ -9,7 +9,6 @@ pub struct NdmsRead;
 pub struct NdmsWrite;
 pub struct TunnelsRead;
 pub struct TunnelsWrite;
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — ручки портов на core.sock"))]
 pub struct Ports;
 
 pub trait Cap {

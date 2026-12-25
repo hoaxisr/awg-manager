@@ -16,6 +16,7 @@ use awgm_proto::exclusive::ExclusiveState;
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
 use awgm_proto::ndms::{CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
+use awgm_proto::ports::{PortState, PortView};
 use awgm_proto::{CORE_SOCK_FILE, HEADER_MODULE, check_sock_len};
 use axum::Router;
 use axum::extract::connect_info::{ConnectInfo, Connected};
@@ -24,15 +25,16 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::sse::{self, Sse};
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::serve::IncomingStream;
 use tokio::net::UnixListener;
 
 use crate::bus::{Bus, Event, Sub, SubKind};
 use crate::data::CoreData;
-use crate::grant::{Cap, Granted, NdmsRead, NdmsWrite, TunnelsRead, TunnelsWrite};
-use crate::http::{ApiError, Raw, body, id as tunnel_id, out, stopping};
+use crate::grant::{self, Cap, Granted, NdmsRead, NdmsWrite, TunnelsRead, TunnelsWrite};
+use crate::http::{ApiError, Raw, body, id as tunnel_id, out, port_key, stopping};
 use crate::module::exclusive::{Exclusive, Refusal};
+use crate::module::ports::{self, Ports};
 use crate::module::{Modules, ReadyError};
 use crate::ndms::facade::{GuestError, Ndms, guest_rci};
 use crate::store::StoreHandle;
@@ -52,6 +54,7 @@ pub struct CoreSock {
     pub bus: Bus,
     pub modules: Modules,
     pub exclusive: Exclusive,
+    pub ports: Ports,
 }
 
 #[derive(Clone)]
@@ -86,6 +89,8 @@ pub fn router(s: CoreSock) -> Router {
         .route("/ready", post(ready_h))
         .route("/blocked", post(blocked_h))
         .route("/exclusive", get(exclusive_get).post(exclusive_take).delete(exclusive_free))
+        .route("/ports", get(ports_list))
+        .route("/ports/{proto}/{port}", put(port_put).delete(port_delete))
         .route("/events", get(events_get).post(events_post))
         .route("/tunnels", get(tunnels_list).post(tunnel_create))
         .route("/tunnels/{id}", get(tunnel_view).put(tunnel_edit))
@@ -239,7 +244,7 @@ async fn exclusive_free(State(st): State<St>, c: Caller) -> Result<StatusCode, A
 }
 
 /// Поток модуля: `connected`, текущее `viewers`, затем события ядра, кроме `module.changed`
-/// о самом модуле. Переполнение подписки — конец потока.
+/// о самом модуле, и адресованные ему. Переполнение подписки — конец потока.
 struct ModuleEvents {
     head: VecDeque<CoreEvent>,
     sub: Sub,
@@ -259,6 +264,7 @@ impl futures_core::Stream for ModuleEvents {
             match &*e {
                 Event::Core(CoreEvent::ModuleChanged { name, .. }) if *name == self.me => {}
                 Event::Core(c) => return Poll::Ready(frame(c)),
+                Event::Module { to, event } if *to == self.me => return Poll::Ready(frame(event)),
                 Event::Module { .. } | Event::Invalidated { .. } | Event::Stream { .. } => {}
             }
         }
@@ -284,6 +290,37 @@ async fn events_post(State(st): State<St>, c: Caller, Raw(b): Raw<EVENT_BODY_MAX
         Publish::Invalidate { resource: k, .. } | Publish::Stream { stream: k, .. } => return Err(unknown(&k)),
     };
     st.s.bus.publish(e);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) fn port_refused(e: ports::Refusal) -> ApiError {
+    match e {
+        ports::Refusal::Held(m) => ApiError::new(Code::Conflict, format!("порт занят модулем {m}")).with_details(serde_json::json!({ "holder": m })),
+        ports::Refusal::Listening => ApiError::new(Code::Conflict, "порт уже слушает другая программа роутера"),
+        ports::Refusal::Ndms(e) => guest_error(e),
+        ports::Refusal::Internal(m) => ApiError::new(Code::Internal, m),
+    }
+}
+
+/// Ответ `PUT /ports/{proto}/{port}`.
+#[derive(serde::Serialize)]
+struct PortPut {
+    state: PortState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+async fn ports_list(State(st): State<St>, c: Caller, _g: Granted<grant::Ports>) -> Json<Vec<PortView>> {
+    Json(st.s.ports.list(Some(&c.name)).await.into_iter().map(|(_, v)| v).collect())
+}
+
+async fn port_put(State(st): State<St>, c: Caller, g: Granted<grant::Ports>, UrlPath(p): UrlPath<(String, String)>) -> Result<Json<PortPut>, ApiError> {
+    let v = st.s.ports.claim(&g, &c.name, port_key(&p)?).await.map_err(port_refused)?;
+    Ok(Json(PortPut { state: v.state, reason: v.reason }))
+}
+
+async fn port_delete(State(st): State<St>, c: Caller, g: Granted<grant::Ports>, UrlPath(p): UrlPath<(String, String)>) -> Result<StatusCode, ApiError> {
+    st.s.ports.release(&g, &c.name, port_key(&p)?).await.map_err(port_refused)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -448,6 +485,8 @@ mod tests {
         w: World,
         t: Tunnels,
         x: Exclusive,
+        modules: Modules,
+        ports: Ports,
         sock: PathBuf,
         _hooks: mpsc::Sender<Hook>,
     }
@@ -466,9 +505,11 @@ mod tests {
         let reg = Registry::of(mods.iter().map(|(i, _)| i.clone()).collect());
         let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), reg);
         exclusive.start().await;
-        let cs = CoreSock { tunnels: Some(t.clone()), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules: Modules::fixed(mods), exclusive: exclusive.clone() };
+        let modules = Modules::fixed(mods);
+        let ports = crate::testutil::ports(&w, modules.clone());
+        let cs = CoreSock { tunnels: Some(t.clone()), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone() };
         tokio::spawn(serve(l, router(cs), std::future::pending()));
-        Cx { f, d, w, t, x: exclusive, sock: run.join(CORE_SOCK_FILE), _hooks: hooks }
+        Cx { f, d, w, t, x: exclusive, modules, ports, sock: run.join(CORE_SOCK_FILE), _hooks: hooks }
     }
 
     async fn cx() -> Cx {
@@ -505,7 +546,7 @@ mod tests {
         async fn api(&self, method: &str, path: &str, body: Value) -> (u16, String) {
             let b = if body.is_null() { String::new() } else { body.to_string() };
             let req = axum::http::Request::builder().method(method).uri(path).body(axum::body::Body::from(b)).unwrap();
-            let app = crate::http::App { tunnels: self.t.clone(), modules: Modules::fixed(Vec::new()), exclusive: self.x.clone(), bus: self.w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()), access: crate::testutil::access(&self.w, &self.d) };
+            let app = crate::http::App { tunnels: self.t.clone(), modules: self.modules.clone(), exclusive: self.x.clone(), ports: self.ports.clone(), bus: self.w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()), access: crate::testutil::access(&self.w, &self.d) };
             let resp = crate::http::router(app).oneshot(req).await.unwrap();
             let s = resp.status().as_u16();
             (s, String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
@@ -553,7 +594,7 @@ mod tests {
     async fn coresock_tunnels_unavailable_without_supervisor() {
         let mut x = cx().await;
         let l = bind(&x.d.join("run2")).unwrap();
-        let cs = CoreSock { tunnels: None, ndms: x.w.ndms.clone(), store: x.w.store.clone(), bus: x.w.bus.clone(), modules: Modules::fixed(mods()), exclusive: x.x.clone() };
+        let cs = CoreSock { tunnels: None, ndms: x.w.ndms.clone(), store: x.w.store.clone(), bus: x.w.bus.clone(), modules: Modules::fixed(mods()), exclusive: x.x.clone(), ports: crate::testutil::ports(&x.w, Modules::fixed(mods())) };
         tokio::spawn(serve(l, router(cs), std::future::pending()));
         x.sock = x.d.join("run2").join(CORE_SOCK_FILE);
         let mut edit = create_body("b");
@@ -633,6 +674,105 @@ mod tests {
         assert_eq!(refused(shoes.exclusive_take().await).0, 500);
     }
 
+    /// `hello` и `other` с правом `ports`.
+    async fn cx_ports() -> Cx {
+        let mods = ["hello", "other"].map(|n| (installed(n, &["ports"], &[], &[]), me()));
+        cx_on(FakeNdms::start(KN1810).await, None, mods.into()).await
+    }
+
+    // MODULES.md §9. Мутации: чужой `DELETE` снимает или 404; негодный порт — 404; `holder` не в `details`;
+    // список — всех модулей; отказ NDMS — 500 → красный.
+    #[tokio::test]
+    async fn coresock_ports() {
+        let c = cx_ports().await;
+        assert_eq!(c.call("PUT", "/ports/tcp/2053", "hello", Value::Null).await, (200, json!({"state": "applied"})));
+        let (hello, other) = (c.core("hello"), c.core("other"));
+        assert_eq!(serde_json::to_value(hello.ports().await.unwrap()).unwrap(), json!([{"proto": "tcp", "port": 2053, "state": "applied"}]));
+        assert_eq!(other.ports().await.unwrap(), []);
+        let (s, v) = c.call("PUT", "/ports/tcp/2053", "other", Value::Null).await;
+        assert_eq!((s, err(&v), &v["details"]), (409, "conflict", &json!({"holder": "hello"})), "{v}");
+        let sent = cmds(&c.f).len();
+        for port in ["2053", "2054"] {
+            assert_eq!(c.call("DELETE", &format!("/ports/tcp/{port}"), "other", Value::Null).await, (204, Value::Null));
+        }
+        for bad in ["tcp/0", "tcp/65536", "tcp/02053", "tcp/x", "icmp/1", "TCP/1"] {
+            for method in ["PUT", "DELETE"] {
+                let (s, v) = c.call(method, &format!("/ports/{bad}"), "hello", Value::Null).await;
+                assert_eq!((s, err(&v)), (400, "invalid_body"), "{method} {bad}: {v}");
+            }
+        }
+        assert_eq!((cmds(&c.f).len(), hello.ports().await.unwrap().len()), (sent, 1));
+        crate::sys::listen::tests::socket(&c.w.proc, "udp", 443, "07", 200);
+        crate::sys::listen::tests::process(&c.w.proc, 50, 50, &[200]);
+        let (s, v) = c.call("PUT", "/ports/udp/443", "hello", Value::Null).await;
+        assert_eq!((s, err(&v), v.get("details")), (409, "conflict", None), "{v}");
+        c.f.rule("access-list", Reply::Status("boom"));
+        let (s, v) = c.call("DELETE", "/ports/tcp/2053", "hello", Value::Null).await;
+        assert_eq!((s, err(&v), v["message"].as_str()), (502, "ndms_rejected", Some("boom")), "{v}");
+        let (s, v) = c.call("PUT", "/ports/tcp/2054", "hello", Value::Null).await;
+        assert_eq!((s, &v["state"]), (200, &json!("not_applied")), "{v}");
+        assert!(v["reason"].as_str().is_some_and(|r| r.contains("boom")), "{v}");
+        c.f.clear_rules();
+        for port in ["2053", "2054"] {
+            assert_eq!(c.call("DELETE", &format!("/ports/tcp/{port}"), "hello", Value::Null).await, (204, Value::Null));
+        }
+        assert_eq!((hello.ports().await.unwrap(), c.f.acl(|l, _| l.len())), (vec![], 0));
+    }
+
+    // Занятый порт и событие — дело владельца. Мутации: без сверки `to`; событие модулю не отдаётся (срок) →
+    // красный.
+    #[tokio::test]
+    async fn coresock_port_event_only_to_owner() {
+        let c = cx_ports().await;
+        let (mut mine, mut theirs) = (c.core("hello").events().await.unwrap(), c.core("other").events().await.unwrap());
+        for ev in [&mut mine, &mut theirs] {
+            assert!(matches!(next(ev).await, CoreEvent::Connected { .. }));
+            assert!(matches!(next(ev).await, CoreEvent::Viewers { .. }));
+        }
+        c.core("hello").put_port(awgm_proto::ports::Proto::Tcp, 2053.try_into().unwrap()).await.unwrap();
+        c.w.bus.publish(changed(1));
+        let port = CoreEvent::PortChanged { proto: awgm_proto::ports::Proto::Tcp, port: 2053.try_into().unwrap(), state: PortState::Applied };
+        assert_eq!((next(&mut mine).await, Event::Core(next(&mut mine).await)), (port, changed(1)));
+        assert_eq!(Event::Core(next(&mut theirs).await), changed(1));
+    }
+
+    // Человек закрыл порт в панели, модуль попросил снова. Мутации: заявка стёрта; `title` — имя модуля; без
+    // `module`; негодный порт — 404 → красный.
+    #[tokio::test]
+    async fn panel_ports_list_and_close() {
+        let c = cx_ports().await;
+        let api = async |method: &str, path: &str| {
+            let (s, b) = c.api(method, path, Value::Null).await;
+            (s, if b.is_empty() { Value::Null } else { serde_json::from_str::<Value>(&b).unwrap() })
+        };
+        let row = |state: &str| json!({"proto": "tcp", "port": 2053, "state": state, "module": "hello", "title": {"ru": "П", "en": "H"}});
+        assert_eq!(api("GET", "/api/ports").await, (200, json!([])));
+        let mut ev = c.core("hello").events().await.unwrap();
+        assert_eq!(c.call("PUT", "/ports/tcp/2053", "hello", Value::Null).await.0, 200);
+        assert_eq!(api("GET", "/api/ports").await, (200, json!([row("applied")])));
+        assert_eq!(api("DELETE", "/api/ports/tcp/2053").await, (204, Value::Null));
+        assert_eq!(c.f.acl(|l, _| l.len()), 0);
+        let mut closed = row("removed");
+        closed["reason"] = "порт закрыли в панели".into();
+        assert_eq!(api("GET", "/api/ports").await, (200, json!([closed])));
+        let mut states = Vec::new();
+        while states.len() < 2 {
+            if let CoreEvent::PortChanged { state, .. } = next(&mut ev).await {
+                states.push(state);
+            }
+        }
+        assert_eq!(states, [PortState::Applied, PortState::Removed]);
+        assert_eq!(c.call("PUT", "/ports/tcp/2053", "hello", Value::Null).await, (200, json!({"state": "applied"})));
+        for bad in ["tcp/0", "tcp/65536", "icmp/1"] {
+            let (s, v) = api("DELETE", &format!("/api/ports/{bad}")).await;
+            assert_eq!((s, err(&v)), (400, "invalid_body"), "{bad}");
+        }
+        assert_eq!(api("DELETE", "/api/ports/tcp/1").await.0, 204);
+        c.f.rule("access-list", Reply::Status("boom"));
+        let (s, v) = api("DELETE", "/api/ports/tcp/2053").await;
+        assert_eq!((s, err(&v)), (502, "ndms_rejected"), "{v}");
+    }
+
     // Мутация: не сравнивать pid → третий и четвёртый случаи 200, красный.
     #[tokio::test]
     async fn coresock_identity() {
@@ -669,6 +809,9 @@ mod tests {
             ("POST", "/ndms/write", write, "ndms.write"),
             ("POST", "/ndms/interfaces", create, "ndms.write"),
             ("DELETE", "/ndms/interfaces/Wireguard5", Value::Null, "ndms.write"),
+            ("GET", "/ports", Value::Null, "ports"),
+            ("PUT", "/ports/tcp/2053", Value::Null, "ports"),
+            ("DELETE", "/ports/tcp/2053", Value::Null, "ports"),
         ] {
             let (s, v) = c.call(m, p, "ro", b).await;
             assert_eq!((s, err(&v), v["details"]["capability"].as_str()), (403, "capability_missing", Some(cap)), "{m} {p}: {v}");

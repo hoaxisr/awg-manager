@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir, exit_within, is_save, ndm_bus};
+use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir, exit_within, is_save, ndm_bus, port_line};
 use serde_json::{Value, json};
 use tokio::task::spawn_blocking;
 
@@ -366,6 +366,32 @@ async fn cleanup_clears_traces_without_module() {
     assert_eq!((code, file.exists()), (Some(0), false), "{log}");
     let writes: Vec<Value> = x.posts().into_iter().filter(|p| p.get("show").is_none() && !is_save(p)).collect();
     assert_eq!(writes, [json!({"interface": {"Wireguard9": {"no": true}}})], "{log}");
+}
+
+// Порты: по метке, с заявкой и без; правило человека, список и привязка целы, ни одной команды с `index`.
+// Отказ NDMS — в журнале, остальное снято. Мутации: `unmark_all` порты не снимает; только по заявкам; снос
+// списка; отказ не в журнале → красный.
+#[tokio::test]
+async fn cleanup_closes_ports_by_label() {
+    let x = Cx::new("ports").await;
+    x.put("aa", awgm_proto::VERSION, NONE, |_| {});
+    x.core_json(json!({"schema": 1, "ports": {"tcp/2053": {"module": "aa", "wan": "PPPoE0"}}}));
+    let mut ssh = port_line("USER", "x", 22);
+    ssh["description"] = "ssh".into();
+    let bound = ("PPPoE0".to_owned(), "USER".to_owned());
+    x.f.acl(|l, b| {
+        *l = vec![ssh.clone(), port_line("USER", "aa", 2053), port_line("USER", "gone", 2054), port_line("OLD", "gone", 2055)];
+        b.push(bound.clone());
+    });
+    x.f.rule("\"destination-port\":\"2054\"", Reply::Status("занят"));
+    let (code, log) = x.cleanup().await;
+    assert_eq!((code, x.f.acl(|l, _| l.clone())), (Some(0), vec![ssh.clone(), port_line("USER", "gone", 2054)]), "{log}");
+    assert!(log.lines().any(|l| l.starts_with("E порты модулей не закрыты: ") && l.contains("port-tcp-2054") && l.contains("занят")), "{log}");
+    assert_eq!(serde_json::from_str::<Value>(&x.text("data/core.json")).unwrap().get("ports"), None, "{log}");
+    x.f.clear_rules();
+    let (code, log) = x.cleanup().await;
+    assert_eq!((code, x.f.acl(|l, b| (l.clone(), b.clone()))), (Some(0), (vec![ssh], vec![bound])), "{log}");
+    assert!(x.posts().iter().all(|p| !p.to_string().contains("index")), "{:?}", x.posts());
 }
 
 // Скрипт хука не поставить и не снять (на его месте каталог), `core.sock` не поднять, spool не

@@ -118,6 +118,13 @@ pub(crate) fn guarded(full: Router, auth: Auth, modules: Modules) -> Router {
     r
 }
 
+/// Порты модулей; текущий WAN — PPPoE0, `/proc` пуст.
+pub(crate) fn ports(w: &World, modules: Modules) -> crate::module::ports::Ports {
+    crate::sys::listen::tests::empty(&w.proc);
+    let wan = tokio::sync::watch::channel(Some("PPPoE0".to_owned())).1;
+    crate::module::ports::Ports::new(w.store.clone(), w.bus.clone(), w.ndms.clone(), modules, w.proc.clone(), wan)
+}
+
 /// Вход в мире теста: файлы — в `dir`, баз Entware нет.
 pub(crate) fn access(w: &World, dir: &Path) -> Access {
     let files = ShadowFiles { shadow: dir.join("shadow"), passwd: dir.join("passwd") };

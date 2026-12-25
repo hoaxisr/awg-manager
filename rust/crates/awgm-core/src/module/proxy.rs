@@ -458,7 +458,7 @@ mod tests {
         let access = crate::testutil::access(&w, &d);
         let auth = access.auth.clone();
         let token = auth.sessions.create(Who { login: "admin".into(), method: session::Method::Router }, None);
-        let app = router(App { tunnels: t, modules: m.clone(), exclusive, bus: w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()), access });
+        let app = router(App { tunnels: t, modules: m.clone(), exclusive, ports: crate::testutil::ports(&w, m.clone()), bus: w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()), access });
         Px { _f: f, _d: d, m, app, auth, token, seen, sse, _hooks: hooks }
     }
 

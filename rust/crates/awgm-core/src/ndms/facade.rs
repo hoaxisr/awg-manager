@@ -596,7 +596,7 @@ pub(crate) fn guest_rci(e: RciError) -> GuestError {
     }
 }
 
-fn guest_write(e: WriteError) -> GuestError {
+pub(crate) fn guest_write(e: WriteError) -> GuestError {
     match e {
         WriteError::Transport(e) => guest_rci(e),
         WriteError::Status { failures, .. } => GuestError::Rejected(failures.into_iter().map(|m| (0, m)).collect()),

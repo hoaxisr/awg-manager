@@ -93,6 +93,12 @@ pub fn exit_within(mut child: std::process::Child, bound: Duration) -> std::proc
     }
 }
 
+/// Строка списка `acl`, открывающая tcp-порт `n` модулю, — как её отдаёт роутер.
+pub fn port_line(acl: &str, module: &str, n: u16) -> Value {
+    json!({"acl": acl, "action": "permit", "protocol": "tcp", "source": "0.0.0.0", "source-mask": "0.0.0.0", "destination": "0.0.0.0",
+        "destination-mask": "0.0.0.0", "dst-port-operator": "eq", "destination-port": n.to_string(), "description": format!("{module}: порт {n} [awgm:{module}/port-tcp-{n}]")})
+}
+
 /// Команда сохранения конфигурации NDMS.
 pub fn is_save(v: &Value) -> bool {
     *v == json!({"system": {"configuration": {"save": {}}}})
