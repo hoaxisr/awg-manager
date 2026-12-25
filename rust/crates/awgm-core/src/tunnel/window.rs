@@ -150,15 +150,18 @@ impl Window {
             self.level(running);
             return if first { HookVerdict::Confirmed } else { HookVerdict::Nothing };
         }
-        // 2. Подтверждённая команда в другую сторону сменена не нами: её эха больше не ждём.
+        let busy = self.busy(now);
+        // 2. Вне своего окна подтверждённая команда в другую сторону сменена не нами: её эха больше не
+        // ждём. В окне это может быть запоздалый хук нашей же прежней команды (две правки подряд). Цена:
+        // включили и снова выключили из веб-морды в первые `OWN_WINDOW` после нашего `down` — выключение
+        // примется за эхо.
         if running == enabled {
-            if let Some(c) = self.cmd.as_mut().filter(|c| c.confirmed) {
+            if let Some(c) = self.cmd.as_mut().filter(|c| c.confirmed && !busy) {
                 c.gone = true;
             }
             self.level(running);
             return HookVerdict::Nothing;
         }
-        let busy = self.busy(now);
         if running {
             match &mut self.cmd {
                 // 4. Запоздалый хук прежнего подъёма — решит проба.
@@ -358,7 +361,7 @@ mod tests {
                                 if first { HookVerdict::Confirmed } else { HookVerdict::Nothing }
                             }
                             2 => {
-                                if let Some(c) = c.as_mut().filter(|c| c.confirmed) {
+                                if let Some(c) = c.as_mut().filter(|c| c.confirmed && !busy) {
                                     c.gone = true;
                                 }
                                 seen(&mut ctr, &mut ctr_up, &mut wrn);

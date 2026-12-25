@@ -208,6 +208,7 @@ pub(in crate::tunnel) fn spawn(
         rev: 0,
         refusal: None,
         restarting: false,
+        routed: false,
     };
     let abort = tokio::spawn(task.run(rx)).abort_handle();
     TaskHandle { events, load, mem, abort }
@@ -240,6 +241,8 @@ struct Task {
     /// Наш перезапуск ради правки или просьба включить (`Enable`, `Boot`…) не доведены: выключенный
     /// интерфейс с живым устройством поднимаем мы. Снимает удачный старт или выключение не нами.
     restarting: bool,
+    /// Этот шаг маршрут уже переставлял, удачно или нет: попытка — одна на повод.
+    routed: bool,
 }
 
 /// Куда ведёт маршрут до endpoint: WAN (у kernel — его устройство и адрес) или родитель.
@@ -451,6 +454,7 @@ impl Task {
     /// Шаг по событию: только повод запускает `start`/`stop`; у поднятого включённого —
     /// WAN, родитель, приём, страж endpoint (`running`); остальное — наблюдение.
     async fn step(&mut self, ev: &Event, t: &Tunnel) {
+        self.routed = false;
         let reason = self.mem.borrow().reason.clone();
         let retry = reason.as_ref().is_some_and(|r| r.retry_on(ev, self.busy()));
         let kernel = t.backend() == Backend::Kernel;
@@ -496,7 +500,7 @@ impl Task {
             && (retry
                 || again
                 || matches!(ev, Event::Boot | Event::KmodLoaded))
-            && self.catch_up(ev, t, done).await
+            && self.catch_up(ev, t).await
         {
             return;
         }
@@ -839,6 +843,7 @@ impl Task {
 
     /// Новый адрес и/или путь до endpoint без перезапуска.
     async fn retarget(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>, ep: SocketAddr, parent_proven: bool) {
+        self.routed = true;
         let (r, wan_id) = match t.backend() {
             Backend::Kernel => {
                 let tg = match self.target(t, map, parent_proven) {
@@ -1104,9 +1109,11 @@ impl Task {
             Ok((_, up)) => up,
             Err(Reason::RemovedExternally) => return Ok(false),
             Err(r) => {
-                // Работающему включать нечего: выключат его позже — это не мы (Р25).
+                // Работающему включать нечего: выключат его позже — это не мы (Р25). Хук нашего `down`
+                // ещё в пути — карта от него отстаёт.
                 let map = self.w.ndms.ifaces().current().await.unwrap_or_default();
-                self.restarting |= asked && map.get(l.ndms()).is_none_or(|i| i.conf != "running");
+                let down = self.window.unconfirmed_up() == Some(false) || map.get(l.ndms()).is_none_or(|i| i.conf != "running");
+                self.restarting |= asked && down;
                 return Err(r);
             }
         };
@@ -1133,9 +1140,8 @@ impl Task {
         Ok(true)
     }
 
-    /// `kernel_catch_up` с показом отказа; `false` — нужен обычный шаг. `moved` — маршрут этот шаг
-    /// уже переставлял.
-    async fn catch_up(&mut self, ev: &Event, t: &Tunnel, moved: bool) -> bool {
+    /// `kernel_catch_up` с показом отказа; `false` — нужен обычный шаг.
+    async fn catch_up(&mut self, ev: &Event, t: &Tunnel) -> bool {
         let r = match self.kernel_catch_up(ev, t).await {
             Ok(done) => {
                 self.refusal = None;
@@ -1149,17 +1155,19 @@ impl Task {
         }
         self.refusal = Some(r.clone());
         let dns = matches!(r, Reason::Dns(_));
-        let no_route = |m: &Mem| matches!(m.reason, Some(Reason::Kernel(_)));
         // Маршрут не встал: по хукам он не повторяется (таблица причин), его причина остаётся.
-        if dns && (moved || matches!(ev, Event::World | Event::Hook(_))) && no_route(&self.mem.borrow()) {
+        let no_route = dns && matches!(self.mem.borrow().reason, Some(Reason::Kernel(_)));
+        if no_route && matches!(ev, Event::World | Event::Hook(_)) {
             return true;
         }
-        self.set_reason(Some(r));
+        if !no_route {
+            self.set_reason(Some(r));
+        }
         // Работает на прежнем: его маршрут событие касается как обычно.
         if dns && let Ok(map) = self.w.ndms.ifaces().snapshot(Duration::MAX).await {
             self.running(ev, t, &map).await;
-            if !no_route(&self.mem.borrow())
-                && self.off_route(t, &map)
+            if !self.routed
+                && (no_route || self.off_route(t, &map))
                 && let Some(ep) = self.working_endpoint(t).await
             {
                 self.retarget(t, &map, ep, false).await;
@@ -5582,6 +5590,112 @@ mod tests {
         x.sync().await;
         assert_eq!(x.t().endpoint_route().unwrap().wan.as_deref(), Some("ISP2"));
         assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+    }
+
+    // То же, но маршрут не встал на прежнем месте (WAN или родитель тот же): запись о нём осталась и с
+    // WAN сходится, а попытка на повод всё равно одна, и причина — маршрута; встал — `dns`. Мутация:
+    // повод — только расхождение с записью / попытка и после своей в этом же событии → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_b18_failed_route_in_place_is_retried() {
+        const REPLACE: &str = "route replace";
+        let tries = |x: &Fx| x.lines().iter().filter(|l| l.contains(REPLACE) && !l.contains("unreachable")).count();
+        for child in [false, true] {
+            let (x, own) = if child {
+                let mut x = child_with(&PARENT.parse().unwrap(), "running", "running", Some("amneziawg")).await;
+                x.swap_dns().set(Err("нет ответа"));
+                x.adopted().await;
+                x.edit(x.new_server()).await;
+                (x, Event::ParentUp)
+            } else {
+                let (x, _) = waiting().await;
+                x.isp2(true);
+                x.edit(record::TunnelEdit { wan: Some(WanRef::Iface("ISP2".into())), ..record::TunnelEdit::default() }).await;
+                (x, Event::Wan(WanChange::Up("ISP2".into())))
+            };
+            assert!(x.t().endpoint_route().is_some() && matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+            x.rec.rule(REPLACE, Run::Fail);
+            let other = || Event::Wan(WanChange::Up("PPPoE0".into()));
+            for (case, (ev, n)) in [(own, 1), (Event::World, 0), (Event::Enable, 1), (other(), 1), (Event::KmodLoaded, 1)].into_iter().enumerate() {
+                tokio::time::sleep(OWN_WINDOW * 2).await;
+                let was = tries(&x);
+                x.ev(ev);
+                x.sync().await;
+                assert_eq!(tries(&x) - was, n, "{child} {case}: {:?}", x.lines());
+                assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{child} {case}: {:?}", x.reason());
+                assert!(x.t().endpoint_route().is_some());
+            }
+            x.rec.unrule(REPLACE);
+            let was = tries(&x);
+            x.ev(other());
+            x.sync().await;
+            assert_eq!(tries(&x) - was, 1, "{child}: {:?}", x.lines());
+            assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{child}: {:?}", x.reason());
+            x.ev(Event::Enable);
+            x.sync().await;
+            assert_eq!(tries(&x) - was, 1, "{child}: {:?}", x.lines());
+        }
+    }
+
+    // Р14, Р25: наш `down` прошёл, снос упал, а его хук ещё в пути — карта хуков показывает «поднят».
+    // Просьба включить, сорвавшаяся на списке, помнится: туннель поднимает следующий повод. Мутация: карте
+    // верят и при неподтверждённом `down` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r14_cut_enable_after_our_down_is_finished() {
+        let (x, dns) = waiting().await;
+        dns.set(Ok("192.0.2.77"));
+        x.rec.rule(LINK_DEL, Run::Fail);
+        x.ev(Event::Suspend(tokio::sync::oneshot::channel().0));
+        x.sync().await;
+        assert_eq!(x.ups(), [false], "{:?}", x.posts());
+        x.f.rule("", Reply::FailList);
+        x.w.ndms.ifaces().mark_dirty();
+        x.ev(Event::KmodLoaded);
+        x.sync().await;
+        assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{:?}", x.reason());
+        x.rec.unrule(LINK_DEL);
+        x.list_back();
+        x.hooks(x.conf_hook("disabled"), true).await;
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert!(x.t().enabled());
+        assert_eq!((x.ups().last(), x.reason(), x.t().restart_pending()), (Some(&true), None, false), "{:?}", x.posts());
+    }
+
+    // Р25: две правки подряд, старт второй упал, а хуки всех трёх наших команд пришли после — ни один не
+    // «выключение не нами»: намерение и причина на месте, повод поднимает. Мутация: `running` закрывает нашу
+    // команду и в своём окне → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_r25_late_own_hooks_are_not_external() {
+        for at in ["setconf", "link add", "wan"] {
+            let (x, dns) = waiting().await;
+            dns.set(Ok("192.0.2.77"));
+            x.ev(Event::World);
+            x.sync().await;
+            if at == "wan" {
+                x.no_wan();
+            } else {
+                x.rec.rule(at, Run::Fail);
+            }
+            let mut e = x.new_mtu();
+            e.interface.as_mut().unwrap().mtu = 1300;
+            x.edit(e).await;
+            assert_eq!(x.ups(), [false, true, false], "{at}: {:?}", x.posts());
+            let reason = x.reason();
+            assert!(reason.is_some(), "{at}");
+            for level in ["disabled", "running", "disabled"] {
+                x.hooks(x.conf_hook(level), true).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            tokio::time::sleep(CONF_SETTLE * 2).await;
+            x.sync().await;
+            assert_eq!((x.t().enabled(), x.reason()), (true, reason), "{at}");
+            x.rec.unrule(at);
+            x.isp2(true);
+            x.ev(Event::Wan(WanChange::Up("ISP2".into())));
+            x.sync().await;
+            assert_eq!((x.ups().last(), x.reason()), (Some(&true), None), "{at}: {:?}", x.posts());
+        }
     }
 
     // WAN сменили у ждущего, когда NDMS молчал: ожил — маршрут переезжает, хотя DNS всё ещё нет; дальше
