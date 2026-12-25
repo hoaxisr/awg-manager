@@ -38,16 +38,23 @@ func TestRemoveHopByHop(t *testing.T) {
 }
 
 func TestClientIP(t *testing.T) {
+	all := map[string]string{"CF-Connecting-IP": "203.0.113.1", "X-Real-IP": "203.0.113.2", "X-Forwarded-For": "203.0.113.3"}
+	cf := func(v string) map[string]string { return map[string]string{"CF-Connecting-IP": v} }
 	tests := []struct {
 		name, remote string
 		h            map[string]string
 		want         string
 	}{
-		{"порядок заголовков", "192.0.2.1:5", map[string]string{"CF-Connecting-IP": "203.0.113.1", "X-Real-IP": "203.0.113.2"}, "203.0.113.1"},
-		{"первый из списка", "192.0.2.1:5", map[string]string{"X-Forwarded-For": "203.0.113.3, 198.51.100.1"}, "203.0.113.3"},
-		{"негодный пропущен", "192.0.2.1:5", map[string]string{"X-Real-IP": "unknown", "X-Forwarded-For": "203.0.113.3"}, "203.0.113.3"},
+		{"узел CDN", "172.71.1.2:5", all, "203.0.113.1"},
+		{"узел CDN, IPv6", "[2606:4700::1]:5", cf("2001:DB8:0::1"), "2001:db8::1"},
+		{"узел CDN на двухстековом слушателе", "[::ffff:172.71.1.2]:5", cf("203.0.113.1"), "203.0.113.1"},
+		{"узел CDN без заголовка", "172.71.1.2:5", map[string]string{"X-Forwarded-For": "203.0.113.3"}, "172.71.1.2"},
+		{"узел CDN, негодное значение", "172.71.1.2:5", cf("unknown"), "172.71.1.2"},
+		{"прямое соединение", "192.0.2.1:5", all, "192.0.2.1"},
+		{"nginx роутера, loopback", "127.0.0.1:5", all, "127.0.0.1"},
+		{"nginx роутера, адрес LAN", "192.168.0.1:5", all, "192.168.0.1"},
 		{"адрес соединения", "[2001:db8::1]:5", nil, "2001:db8::1"},
-		{"не определён", "@", nil, ""},
+		{"не определён", "@", all, ""},
 	}
 	for _, tc := range tests {
 		r := &http.Request{RemoteAddr: tc.remote, Header: http.Header{}}

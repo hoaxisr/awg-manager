@@ -1323,7 +1323,7 @@ func TestDispatcher_InProcessTgMuxFastPathHijackAndFallback(t *testing.T) {
 	mu.Lock()
 	h, xfh, xff, hop, connH, fwd, dropMe := gotHost, gotXFH, gotXFF, gotHop, gotConn, gotFwd, gotDropMe
 	mu.Unlock()
-	if h != "tg.example.test" || xfh != "tg.example.test" || xff != "203.0.113.7" ||
+	if h != "tg.example.test" || xfh != "tg.example.test" || xff != "127.0.0.1" ||
 		!strings.Contains(hop, "upstream:1") || !strings.Contains(hop, "dispatcher::9009") ||
 		connH != "" || fwd != "" || dropMe != "" {
 		t.Fatalf("unexpected forwarded metadata: host=%q xfh=%q xff=%q hop=%q conn=%q fwd=%q dropMe=%q", h, xfh, xff, hop, connH, fwd, dropMe)
