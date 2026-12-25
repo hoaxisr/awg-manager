@@ -46,6 +46,18 @@ describe('outage', () => {
 		expect(noLink(down(), a)?.text).toContain(`Последний поиск не удался. ${m.m_freevpn_err_scanner_unavailable()}`);
 	});
 
+	it('no free account while the connection works is not a failed search', () => {
+		const lastAttempt = { at: NOW, result: 'failed' as const, errorCode: 'freevpn.key_in_use' };
+		const waits = 'Новый поиск прервал бы связь. Ждём, пока освободится аккаунт WARP, или смените сервер вручную.';
+		const recheck = 'Нынешний сервер проверяем каждые 30 секунд.';
+		expect(noLink(failed('not_warp'), auto({ lastAttempt }))?.text).toBe(`${waits} ${recheck}`);
+		expect(noLink(failed('skipped_place'), auto({ lastAttempt }))?.text).toBe(`Связь есть, но этот город вы пропускаете. ${waits} ${recheck}`);
+		// Автосмену выключили: ждать нечего.
+		expect(noLink(failed('not_warp'), auto({ enabled: false, lastAttempt }))?.text).toBe(`Автоматическая смена сервера выключена. ${recheck}`);
+		// Связи нет: прерывать нечего.
+		expect(noLink(down(), auto({ lastAttempt }))?.text).toContain(`Последний поиск не удался. ${m.m_freevpn_err_key_in_use()}`);
+	});
+
 	it('a search before this outage is not told about it', () => {
 		const failingSince = NOW - 60;
 		const tell = (at: number, result: 'empty' | 'failed', over: Partial<AutoswapRow> = {}) => {

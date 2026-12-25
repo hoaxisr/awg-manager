@@ -7529,6 +7529,7 @@
 	"m_freevpn_down_provider": "It looks like your provider is blocking WARP right now.",
 	"m_freevpn_down_moved_text": "The connection works, but you skip this city.",
 	"m_freevpn_down_search_failed": "The last search failed. {reason}",
+	"m_freevpn_down_no_key": "A new search would interrupt the connection. We are waiting for a WARP account to become free, or you can switch the server manually.",
 	"m_freevpn_down_queued": "We are finding a server for another connection first, then for this one.",
 	"m_freevpn_down_manual": "Automatic server switching is off.",
 	"m_freevpn_down_recheck": "We check the current server {every}.",
