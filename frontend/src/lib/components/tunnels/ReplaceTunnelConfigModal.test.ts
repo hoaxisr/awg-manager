@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import pako from 'pako';
 import { render, fireEvent, screen, waitFor } from '@testing-library/svelte';
+import { m } from '$lib/i18n';
+import { notifications } from '$lib/stores/notifications';
 import ReplaceTunnelConfigModal from './ReplaceTunnelConfigModal.svelte';
 
 const replaceConfig = vi.fn();
@@ -66,5 +68,26 @@ describe('ReplaceTunnelConfigModal', () => {
 		await fireEvent.input(field, { target: { value: longName } });
 
 		expect(screen.getByText(/длиннее 256 байт/)).toBeTruthy();
+	});
+
+	it.each([
+		{ name: 'не запустился — причина вместо «заменена»', startError: 'адрес занят' },
+		{ name: 'запустился — «заменена»', startError: undefined }
+	])('конфигурация заменена, туннель $name', async ({ startError }) => {
+		replaceConfig.mockResolvedValue({ id: 'awg5', startError });
+		const warning = vi.spyOn(notifications, 'warning');
+		const success = vi.spyOn(notifications, 'success');
+		const onreplaced = vi.fn();
+		render(ReplaceTunnelConfigModal, { props: { ...PROPS, tunnelState: 'running', onreplaced } });
+
+		await fireEvent.click(screen.getByRole('button', { name: m.tunnel_edit_import_tab_paste() }));
+		await fireEvent.input(screen.getByPlaceholderText(/\[Interface\]/), { target: { value: '[Interface]' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Заменить' }));
+
+		await waitFor(() => expect(onreplaced).toHaveBeenCalled());
+		expect(warning.mock.calls.map((c) => c[0])).toEqual(
+			startError ? [m.tunnel_detail_saved_not_started({ reason: startError })] : []
+		);
+		expect(success.mock.calls.map((c) => c[0])).toEqual(startError ? [] : [m.tunnel_edit_replace_done()]);
 	});
 });

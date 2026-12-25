@@ -1339,7 +1339,15 @@ func TestTunnelReplaceConf_StalledRestarts(t *testing.T) {
 		if rec.Code != http.StatusOK || stub.startCalls != tc.starts {
 			t.Fatalf("%s/%v: код %d, запусков %d, ждали %d; %s", tc.backend, tc.state, rec.Code, stub.startCalls, tc.starts, rec.Body)
 		}
-		if got := strings.Contains(rec.Body.String(), "«Proton» (Wireguard2)"); got != (tc.starts > 0) {
+		var resp struct {
+			Data struct {
+				StartError string `json:"startError"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(resp.Data.StartError, "«Proton» (Wireguard2)"); got != (tc.starts > 0) {
 			t.Fatalf("%s/%v: причина в ответе = %v: %s", tc.backend, tc.state, got, rec.Body)
 		}
 	}

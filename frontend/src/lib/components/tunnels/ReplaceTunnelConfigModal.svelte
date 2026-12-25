@@ -75,7 +75,11 @@
             if (result.warnings?.length) {
                 result.warnings.forEach((w: string) => notifications.warning(w));
             }
-            notifications.success(m.tunnel_edit_replace_done());
+            if (result.startError) {
+                notifications.warning(m.tunnel_detail_saved_not_started({ reason: result.startError }));
+            } else {
+                notifications.success(m.tunnel_edit_replace_done());
+            }
             onclose();
             onreplaced?.();
         } catch (e) {

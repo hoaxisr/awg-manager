@@ -2,7 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -75,16 +78,20 @@ func TestEditTunnel_ServerWithWANAndPingCheck(t *testing.T) {
 				Interface: storage.AWGInterface{Address: "10.0.0.2/32", MTU: 1420},
 				Peer:      storage.AWGPeer{Endpoint: "198.51.100.1:51820", PublicKey: "pub"}})
 
-			if _, err := h.EditTunnel(context.Background(), "awg10", storage.AWGTunnel{
+			edited, err := h.EditTunnel(context.Background(), "awg10", storage.AWGTunnel{
 				Peer:         storage.AWGPeer{Endpoint: "198.51.100.2:51820", PublicKey: "pub"},
 				ISPInterface: "eth3",
 				PingCheck:    &storage.TunnelPingCheck{Enabled: true},
-			}); err != nil {
+			})
+			if err != nil {
 				t.Fatal(err)
 			}
 			// Операторов у оркестратора нет: перезапуск виден по его отказу.
 			if got := strings.Contains(strings.Join(log.lines, "\n"), "Restart for routing changes"); got != tc.restarted {
 				t.Errorf("перезапуск %v, ожидался %v: %q", got, tc.restarted, log.lines)
+			}
+			if got := edited.StartError != ""; got != tc.restarted {
+				t.Errorf("StartError = %q, отказ перезапуска %v", edited.StartError, tc.restarted)
 			}
 			if got := len(pings.ids) == 1; got != tc.monitored {
 				t.Errorf("мониторинг %v, ожидался %v", pings.ids, tc.monitored)
@@ -111,5 +118,40 @@ func TestEditTunnel_ApplyDeferred_SavedWithWarning(t *testing.T) {
 	}
 	if saved, _ := store.Get("awg10"); saved.Peer.Endpoint != "198.51.100.2:51820" {
 		t.Fatalf("правка не сохранена: %+v", saved.Peer)
+	}
+}
+
+// F1082: подключение сменили, перезапуск не удался — выбор сохранён, а ответ
+// называет причину. Удачной правке поля startError не достаётся.
+func TestTunnelUpdate_FailedRestartInResponse(t *testing.T) {
+	for body, wantError := range map[string]bool{
+		`{"ispInterface":"eth3"}`: true,
+		`{"name":"новое"}`:        false,
+	} {
+		h, store := newTunnelsUpdateHarness(t, nil)
+		h.svc = &ispChoiceSvc{wan: wan.NewModel(), stubTunnelSvc: stubTunnelSvc{
+			stateFn: func(string) tunnel.StateInfo { return tunnel.StateInfo{State: tunnel.StateRunning} }}}
+		h.orch = orchestrator.New(store, nil, nil, nil, nil, nil)
+		seedTunnel(t, store, &storage.AWGTunnel{ID: "awg10", Name: "t", Enabled: true, Backend: "nativewg",
+			Peer: storage.AWGPeer{Endpoint: "198.51.100.1:51820", PublicKey: "pub"}})
+
+		rec := httptest.NewRecorder()
+		h.Update(rec, httptest.NewRequest(http.MethodPost, "/tunnels/update?id=awg10", strings.NewReader(body)))
+
+		var resp struct {
+			Success bool `json:"success"`
+			Data    struct {
+				StartError string `json:"startError"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || !resp.Success {
+			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+		if got := resp.Data.StartError; (got != "") != wantError {
+			t.Errorf("%s: startError = %q", body, got)
+		}
+		if saved, _ := store.Get("awg10"); wantError && saved.ISPInterface != "eth3" {
+			t.Errorf("выбор подключения не сохранён: %q", saved.ISPInterface)
+		}
 	}
 }
