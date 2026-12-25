@@ -107,10 +107,10 @@ fn extract(f: impl Read, dir: &Path, max: u64, on: &mut dyn FnMut(u64, u64) -> i
         limit(made.len(), files)?;
         let path = dir.join(&rel);
         let mut out = OpenOptions::new().write(true).create_new(true).mode(0o644).open(&path).map_err(|e| {
-            if e.kind() == io::ErrorKind::AlreadyExists { bad(format!("повтор пути {:?}", String::from_utf8_lossy(&raw))) } else { io_fail("файл модуля", e) }
+            if e.kind() == io::ErrorKind::AlreadyExists { bad(format!("повтор пути {:?}", String::from_utf8_lossy(&raw))) } else { io_fail("файл компонента", e) }
         })?;
         // Права — явно, мимо umask и мимо архива.
-        out.set_permissions(Permissions::from_mode(0o644)).map_err(|e| io_fail("файл модуля", e))?;
+        out.set_permissions(Permissions::from_mode(0o644)).map_err(|e| io_fail("файл компонента", e))?;
         let mut left = size;
         while left > 0 {
             let want = left.min(buf.len() as u64) as usize;
@@ -118,11 +118,11 @@ fn extract(f: impl Read, dir: &Path, max: u64, on: &mut dyn FnMut(u64, u64) -> i
             if k == 0 {
                 return Err(bad("архив оборван посреди файла"));
             }
-            out.write_all(&buf[..k]).map_err(|e| io_fail("файл модуля", e))?;
+            out.write_all(&buf[..k]).map_err(|e| io_fail("файл компонента", e))?;
             left -= k as u64;
             on(sum - left, max).map_err(|e| io_fail("stdout", e))?;
         }
-        out.sync_all().map_err(|e| io_fail("файл модуля", e))?;
+        out.sync_all().map_err(|e| io_fail("файл компонента", e))?;
     }
     // Конец tar — два нулевых блока. Первый итератор уже прочитал (или упёрся в конец потока),
     // второй обязан быть нулевым: иначе обрыв на границе записей выглядел бы целым архивом.
@@ -174,15 +174,15 @@ fn mkdirs(dir: &Path, rel: &Path, made: &mut Vec<PathBuf>) -> Result<(), Fail> {
         p.push(c);
         match fs::create_dir(&p) {
             Ok(()) => {
-                fs::set_permissions(&p, Permissions::from_mode(0o755)).map_err(|e| io_fail("каталог модуля", e))?;
+                fs::set_permissions(&p, Permissions::from_mode(0o755)).map_err(|e| io_fail("каталог компонента", e))?;
                 made.push(p.clone());
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                if !fs::symlink_metadata(&p).map_err(|e| io_fail("каталог модуля", e))?.is_dir() {
+                if !fs::symlink_metadata(&p).map_err(|e| io_fail("каталог компонента", e))?.is_dir() {
                     return Err(bad(format!("путь {:?} уже занят файлом", p.strip_prefix(dir).unwrap_or(&p))));
                 }
             }
-            Err(e) => return Err(io_fail("каталог модуля", e)),
+            Err(e) => return Err(io_fail("каталог компонента", e)),
         }
     }
     Ok(())

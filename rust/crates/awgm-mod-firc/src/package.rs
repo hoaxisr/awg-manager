@@ -265,7 +265,7 @@ fn verrevcmp(left: &str, right: &str) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+    use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     struct TempRoot {
@@ -274,7 +274,7 @@ mod tests {
 
     impl TempRoot {
         fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
+            static NEXT: AtomicU32 = AtomicU32::new(0);
             let nonce = NEXT.fetch_add(1, AtomicOrdering::Relaxed);
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)

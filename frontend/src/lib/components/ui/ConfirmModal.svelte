@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import Modal from './Modal.svelte';
 	import Button from './Button.svelte';
 	import { m } from '$lib/i18n';
@@ -19,6 +20,8 @@
 		/** 'danger' uses the red destructive Button variant; 'primary' uses the accent. */
 		variant?: 'danger' | 'primary';
 		busy?: boolean;
+		/** Выбор, который уходит вместе с подтверждением (галочка), — под текстом. */
+		children?: Snippet;
 		onConfirm: () => void | Promise<void>;
 		onClose: () => void;
 	}
@@ -35,13 +38,14 @@
 		cancelLabel,
 		variant = 'danger',
 		busy = false,
+		children,
 		onConfirm,
 		onClose,
 	}: Props = $props();
 
 	// Пустое сообщение = вопроса в заголовке достаточно; тело модалки при этом
 	// не рендерится совсем, иначе его паддинг оставляет пустую полосу.
-	const hasBody = $derived(Boolean(message || filePath || secondary));
+	const hasBody = $derived(Boolean(message || filePath || secondary || children));
 </script>
 
 {#snippet body()}
@@ -55,6 +59,7 @@
 	{#if secondary}
 		<p class="confirm-secondary">{secondary}</p>
 	{/if}
+	{@render children?.()}
 {/snippet}
 
 <Modal {open} {title} size="sm" onclose={onClose} children={hasBody ? body : undefined}>

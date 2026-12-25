@@ -17,7 +17,6 @@ vi.hoisted(() => {
 import { render, screen } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import SettingsFooter from './SettingsFooter.svelte';
-import ObfuscatorRelayRow from './ObfuscatorRelayRow.svelte';
 import LoggingSettings from './LoggingSettings.svelte';
 import ExperimentalSettingsCard from './ExperimentalSettingsCard.svelte';
 import { locale } from '$lib/i18n';
@@ -43,22 +42,6 @@ describe('SettingsFooter i18n', () => {
 		expect(screen.getByText('Terms of Use')).toBeTruthy();
 		expect(screen.getByText('Report a problem')).toBeTruthy();
 		expect(screen.getByRole('link', { name: 'Open the AWG Manager GitHub repository' })).toBeTruthy();
-	});
-});
-
-describe('ObfuscatorRelayRow i18n', () => {
-	it('карточка релея и причина отключения переключаются на английский', () => {
-		render(ObfuscatorRelayRow, {
-			props: { process: false, tripped: 'oom', ontoggle: () => {} },
-		});
-		expect(screen.getByText('Phobos в ядре')).toBeTruthy();
-		expect(screen.getByText('Выключено автоматически: oom')).toBeTruthy();
-
-		locale.set('en');
-		flushSync();
-
-		expect(screen.getByText('Phobos in kernel')).toBeTruthy();
-		expect(screen.getByText('Disabled automatically: oom')).toBeTruthy();
 	});
 });
 

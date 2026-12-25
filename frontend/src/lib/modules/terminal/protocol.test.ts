@@ -1,24 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { phaseForClose, retriesAtOnce, windowSize, wsUrl, type Phase } from './protocol';
+import { phaseForClose, retriesAtOnce, windowSize, wsPath, type Phase } from './protocol';
 
 describe('terminal protocol', () => {
-	it('wsUrl: первое подключение — без sid и have', () => {
-		const url = wsUrl({ protocol: 'http:', host: '192.168.1.1:2222' }, { client: 'abc_DEF-1', cols: 80, rows: 24, takeover: false });
-		expect(url).toBe('ws://192.168.1.1:2222/api/m/terminal/ws?client=abc_DEF-1&cols=80&rows=24&takeover=0');
+	it('wsPath: первое подключение — без sid и have', () => {
+		expect(wsPath({ client: 'abc_DEF-1', cols: 80, rows: 24, takeover: false })).toBe('/ws?client=abc_DEF-1&cols=80&rows=24&takeover=0');
 	});
 
-	it('wsUrl: wss при https, sid и have, перехват', () => {
-		const url = wsUrl(
-			{ protocol: 'https:', host: 'r.example' },
-			{ client: 'client-A', sid: '0a1b', have: 0, cols: 120, rows: 40, takeover: true },
-		);
-		expect(url).toBe('wss://r.example/api/m/terminal/ws?client=client-A&sid=0a1b&have=0&cols=120&rows=40&takeover=1');
+	it('wsPath: sid и have, перехват', () => {
+		const path = wsPath({ client: 'client-A', sid: '0a1b', have: 0, cols: 120, rows: 40, takeover: true });
+		expect(path).toBe('/ws?client=client-A&sid=0a1b&have=0&cols=120&rows=40&takeover=1');
 	});
 
-	it('wsUrl: значения кодируются', () => {
-		const url = wsUrl({ protocol: 'http:', host: 'h' }, { client: 'a&b=c d', cols: 80, rows: 24, takeover: false });
-		expect(new URL(url).searchParams.get('client')).toBe('a&b=c d');
-		expect(new URL(url).searchParams.get('cols')).toBe('80');
+	it('wsPath: значения кодируются', () => {
+		const { searchParams } = new URL(wsPath({ client: 'a&b=c d', cols: 80, rows: 24, takeover: false }), 'http://h');
+		expect(searchParams.get('client')).toBe('a&b=c d');
+		expect(searchParams.get('cols')).toBe('80');
 	});
 
 	it.each<[number, boolean, Phase]>([

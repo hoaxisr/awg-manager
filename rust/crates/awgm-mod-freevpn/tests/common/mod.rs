@@ -9,12 +9,13 @@ use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use awgm_devkit::TmpDir;
-use awgm_mod_freevpn::module::run_with_hooks;
+use awgm_mod_freevpn::get_warp::{WAITS, Waits};
+use awgm_mod_freevpn::module::{RunHooks, run_with};
 use awgm_proto::testkit::{FakeCore, Recorded};
 use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev};
 use http_body_util::{BodyExt, Full};
@@ -31,9 +32,28 @@ pub struct H {
     pub d: TmpDir,
     pub fake: FakeCore,
     pub env: HashMap<&'static str, String>,
-    pub clock: Option<Arc<AtomicI64>>,
+    /// Адреса интерфейсов роутера, какими их видит модуль.
+    pub iface_ipv4: Arc<Mutex<Vec<String>>>,
+    /// Сроки «Получить WARP» после записи туннеля.
+    pub waits: Waits,
+    /// Как `live_core` поступает с записью туннеля.
+    pub core_mode: Arc<Mutex<CoreMode>>,
+    pub clock: Option<Arc<Mutex<i64>>>,
     worker_tx: watch::Sender<(u64, bool)>,
     worker_rx: watch::Receiver<(u64, bool)>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum CoreMode {
+    #[default]
+    Live,
+    /// Применяет молча: `tunnel.changed` не уходит.
+    NoEvents,
+    /// Запись принята, но не применена: в `peer` она есть, `endpoint`, `state` и рукопожатие
+    /// прежние, `tunnel.changed` не уходит.
+    Accepts,
+    /// Отвергает: туннели прежние.
+    Refuses,
 }
 
 pub struct Running {
@@ -342,6 +362,9 @@ impl H {
             d,
             fake,
             env,
+            iface_ipv4: Arc::default(),
+            waits: WAITS,
+            core_mode: Arc::default(),
             clock: None,
             worker_tx,
             worker_rx,
@@ -351,7 +374,7 @@ impl H {
     pub async fn with_clock(name: &str, now_unix: i64) -> H {
         let mut h = Self::new(name).await;
         h.fake.rule("GET", "/tunnels", 200, json!([]));
-        h.clock = Some(Arc::new(AtomicI64::new(now_unix)));
+        h.clock = Some(Arc::new(Mutex::new(now_unix)));
         h
     }
 
@@ -364,10 +387,12 @@ impl H {
     }
 
     pub fn set_clock(&self, now_unix: i64) {
-        self.clock
+        *self
+            .clock
             .as_ref()
             .expect("часы не включены")
-            .store(now_unix, Ordering::SeqCst);
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = now_unix;
     }
 
     pub fn worker_passes(&self) -> u64 {
@@ -501,18 +526,24 @@ impl H {
     pub fn spawn(&self) -> Running {
         let env = self.env.clone();
         let (stop, rx) = oneshot::channel::<()>();
+        let ips = self.iface_ipv4.clone();
         let worker_tx = self.worker_tx.clone();
         let now_fn = self.clock.as_ref().map(|clock| {
             let clock = clock.clone();
-            Arc::new(move || clock.load(Ordering::SeqCst)) as Arc<dyn Fn() -> i64 + Send + Sync>
+            Arc::new(move || *clock.lock().unwrap_or_else(|e| e.into_inner()))
+                as Arc<dyn Fn() -> i64 + Send + Sync>
         });
-        let task = tokio::spawn(run_with_hooks(
+        let task = tokio::spawn(run_with(
             move |k| env.get(k).cloned(),
             async move {
                 let _ = rx.await;
             },
-            now_fn,
-            Some(worker_tx),
+            RunHooks {
+                iface_ipv4: Arc::new(move || Ok(ips.lock().unwrap().clone())),
+                waits: self.waits,
+                now_fn,
+                worker_tx: Some(worker_tx),
+            },
         ));
         Running { task, stop }
     }

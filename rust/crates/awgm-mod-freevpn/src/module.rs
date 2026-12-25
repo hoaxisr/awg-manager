@@ -20,8 +20,9 @@ use crate::api::{self, Route, St};
 use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
+use crate::get_warp::{WAITS, Waits};
 use crate::log;
-use crate::runtime::SnapshotDir;
+use crate::runtime::{self, IfaceIpv4, SnapshotDir};
 use crate::scanner_exec::ScannerRuntime;
 use crate::warp::{self, TunnelAccount};
 
@@ -93,17 +94,37 @@ enum EventJob {
     IfaceChanged(String),
 }
 
-/// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
-pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
-    run_with_hooks(get, stop, None, None).await
+/// Настройки запуска модуля для офлайн-тестов: источник адресов интерфейсов, сроки проверки
+/// связи, подменяемые часы и наблюдатель проходов `proton_worker`.
+pub struct RunHooks {
+    pub iface_ipv4: IfaceIpv4,
+    pub waits: Waits,
+    pub now_fn: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
+    pub worker_tx: Option<watch::Sender<(u64, bool)>>,
 }
 
-/// Вариант [`run`] с подменяемыми часами и наблюдателем проходов `proton_worker` (для офлайн-тестов).
-pub async fn run_with_hooks(
+impl Default for RunHooks {
+    fn default() -> Self {
+        Self {
+            iface_ipv4: Arc::new(runtime::iface_ipv4),
+            waits: WAITS,
+            now_fn: None,
+            worker_tx: None,
+        }
+    }
+}
+
+/// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
+pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
+    run_with(get, stop, RunHooks::default()).await
+}
+
+/// `run` с другим источником адресов интерфейсов (тест не зависит от адресов машины), сроком
+/// проверки связи, подменяемыми часами и наблюдателем проходов `proton_worker`.
+pub async fn run_with(
     get: impl Fn(&str) -> Option<String>,
     stop: impl Future<Output = ()>,
-    now_fn: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
-    worker_tx: Option<watch::Sender<(u64, bool)>>,
+    hooks: RunHooks,
 ) -> u8 {
     let env = match Env::read(get) {
         Ok(env) => env,
@@ -132,9 +153,11 @@ pub async fn run_with_hooks(
         fetch,
         viewers,
         scanner,
-        now_fn,
-        worker_tx,
-    );
+        hooks.now_fn,
+        hooks.worker_tx,
+    )
+    .with_iface_ipv4(hooks.iface_ipv4)
+    .with_waits(hooks.waits);
     let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
     st.set_op_tx(Some(ops_tx));
 
@@ -410,6 +433,8 @@ async fn lifecycle(
             CoreEvent::Connected { .. } => {
                 // За время обрыва мог пропасть `tunnel.deleted` туннеля, чей ключ удерживал запись.
                 st.wake_retire(None);
+                // И `tunnel.changed`: проверка связи перечитает туннель.
+                st.note_tunnel_changed();
                 if st.data().proton.is_some() {
                     st.proton_rt.note_reason_and_wake();
                 }
@@ -419,12 +444,14 @@ async fn lifecycle(
                 });
             }
             CoreEvent::TunnelChanged { id } => {
+                st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::Converge {
                     reason: "tunnel_changed",
                     changed_tunnel: Some(id.to_string()),
                 });
             }
             CoreEvent::TunnelDeleted { id } => {
+                st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::TunnelDeleted(id.to_string()));
             }
             CoreEvent::IfaceChanged {

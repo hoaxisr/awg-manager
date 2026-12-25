@@ -81,6 +81,13 @@ describe('страница настроек: подтверждение смен
 		expect(api.serverListenConfirm).toHaveBeenCalledTimes(1);
 	});
 
+	it('прежняя вкладка в адресе не уводит со страницы, пока подтверждение разбирается', async () => {
+		nav.goto.mockReturnValue(new Promise(() => {}));
+		open(`/settings?tab=updates#listen-confirm=${TOKEN}`);
+		await waitFor(() => expect(nav.goto).toHaveBeenCalled());
+		expect(nav.goto).not.toHaveBeenCalledWith('/updates', expect.anything());
+	});
+
 	it('без токена не зовётся', async () => {
 		open('/settings?tab=access');
 		await new Promise((r) => setTimeout(r, 20));
@@ -92,18 +99,14 @@ describe('страница настроек: вкладки', () => {
 	it.each([
 		['/settings', 'Общие'],
 		['/settings?tab=logs', 'Журнал и проверки'],
-		['/settings?feedbackFab', 'Обновления'],
-		['/settings?highlight=downloads#downloads', 'Обновления'],
 		['/settings#logging', 'Журнал и проверки'],
-		['/settings#awgm-update', 'Обновления'],
 	])('%s открывает «%s»', async (href, label) => {
 		const { container } = open(href);
 		await waitFor(() => expect(activeTab(container)).toBe(label));
 	});
 
 	it.each([
-		['/settings?tab=system', 'Система и резервные копии', '/settings#awgm-update', 'Обновления'],
-		['/settings?tab=logs', 'Журнал и проверки', '/settings?feedbackFab', 'Обновления'],
+		['/settings?tab=system', 'Система и резервные копии', '/settings#logging', 'Журнал и проверки'],
 	])('ссылка поверх другой вкладки переключает её: %s (%s) → %s (%s)', async (from, before, link, after) => {
 		const { container } = open(from);
 		await waitFor(() => expect(activeTab(container)).toBe(before));
@@ -112,6 +115,31 @@ describe('страница настроек: вкладки', () => {
 		// Не отскочила назад, когда Tabs и страница дописали адрес.
 		await new Promise((r) => setTimeout(r, 20));
 		expect(activeTab(container)).toBe(after);
+	});
+
+	it('«Обновления» и «Компоненты» больше не вкладки', () => {
+		const { container } = open('/settings');
+		const labels = [...container.querySelectorAll('.overflow-tabs .tab:not([tabindex])')].map((t) => t.textContent?.trim());
+		expect(labels).toEqual(['Общие', 'Доступ', 'Журнал и проверки', 'Система и резервные копии']);
+	});
+
+	it.each(['/settings?tab=updates', '/settings?tab=components', '/settings#awgm-update', '/settings?highlight=downloads#downloads'])(
+		'%s уводит на страницу обновлений, минуя историю',
+		async (href) => {
+			nav.goto.mockResolvedValue(undefined);
+			open(href);
+			await waitFor(() => expect(nav.goto).toHaveBeenCalledExactlyOnceWith('/updates', { replaceState: true }));
+		},
+	);
+
+	it('прежняя ссылка поверх открытой вкладки уводит без записи вкладки в адрес', async () => {
+		const { container } = open('/settings?tab=logs');
+		await waitFor(() => expect(activeTab(container)).toBe('Журнал и проверки'));
+		nav.goto.mockClear().mockResolvedValue(undefined);
+		nav.page.set({ url: new URL('/settings?tab=updates', 'http://router:2222') });
+		await waitFor(() => expect(nav.goto).toHaveBeenCalled());
+		await new Promise((r) => setTimeout(r, 20));
+		expect(nav.goto.mock.calls).toEqual([['/updates', { replaceState: true }]]);
 	});
 
 	// Опросы и подписки вкладки живут, пока она смонтирована.

@@ -1,29 +1,40 @@
 //! Прокси `/api/m/<имя>/*` к сокету модуля: метод, путь, строка запроса и
-//! тело — без изменений; удостоверения клиента (`Cookie`, `Authorization`) и заголовки ядра
-//! модулю не уходят. Тела — потоком: SSE модуля доходит до клиента по событию, обрыв
+//! тело — без изменений; заголовки ядра и удостоверения клиента (`Cookie`, `Authorization`) модулю не
+//! уходят; на публичных путях `Authorization` — его, а не панели, и доходит. Ответ и туннель вошедшего
+//! кончаются вместе с его входом. Тела — потоком: SSE модуля доходит до клиента по событию, обрыв
 //! клиента закрывает соединение с модулем. WebSocket после ответа 101 — туннель до конца любой
 //! из сторон. Ответ модуля приходит на origin панели: куки он
 //! не ставит, чужим origin (CORS) его не открывает, а HTML в нём не исполняется (`nosniff`,
 //! CSP `sandbox`) — интерфейс модуля идёт только через подписанный канал `ui/`.
 
 use std::path::Path;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Duration;
 
 use awgm_proto::error::Code;
 use awgm_proto::events::ModuleState;
 use awgm_proto::{HEADER_CORE_VERSION, HEADER_MODULE};
-use axum::body::{Body, Bytes};
+use axum::BoxError;
+use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::Request;
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::{Method, StatusCode, Uri, Version};
 use axum::response::{IntoResponse, Response};
+use hyper::body::{Frame, Incoming, SizeHint};
 use hyper_util::rt::TokioIo;
 use hyper_util::server::conn::auto::upgrade;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest};
 use tokio::net::{TcpStream, UnixStream, tcp, unix};
+use tokio::time::Instant;
 
 use super::Modules;
+use crate::guard::Entry;
 use crate::http::ApiError;
 use crate::log;
+
+/// Не чаще: продление — под общим замком сессий, а ввод идёт по байту.
+const TOUCH_EVERY: Duration = Duration::from_secs(60);
 
 /// Заголовки одного соединения (RFC 9110 §7.6.1): не пересылаются ни в одну сторону.
 const HOP_BY_HOP: [HeaderName; 8] = [
@@ -55,14 +66,14 @@ fn strip(h: &mut HeaderMap, extra: &[&str]) {
 }
 
 fn unavailable(name: &str, state: ModuleState) -> Response {
-    ApiError::new(Code::ModuleUnavailable, format!("модуль {name} не работает"))
+    ApiError::new(Code::ModuleUnavailable, format!("компонент {name} не работает"))
         .with_details(serde_json::json!({ "state": state }))
         .into_response()
 }
 
-pub async fn forward(modules: &Modules, name: &str, req: Request) -> Response {
+pub async fn forward(modules: &Modules, name: &str, entry: Entry, req: Request) -> Response {
     let (Some(state), Some(sock)) = (modules.state(name), modules.sock(name)) else {
-        return ApiError::new(Code::NotFound, format!("модуля {name} нет")).into_response();
+        return ApiError::new(Code::NotFound, format!("компонента {name} нет")).into_response();
     };
     let ws = req.headers().contains_key(header::UPGRADE);
     if ws && !websocket(&req) {
@@ -71,14 +82,15 @@ pub async fn forward(modules: &Modules, name: &str, req: Request) -> Response {
     if state != ModuleState::Running {
         return unavailable(name, state);
     }
-    match send(&sock, req, ws).await {
+    match send(&sock, entry, req, ws).await {
         Some(r) => r,
         None => unavailable(name, modules.state(name).unwrap_or(state)),
     }
 }
 
-/// Рукопожатие WebSocket (RFC 6455 §4.1). Смены протокола в HTTP/1.0 нет (RFC 9110 §7.8).
-fn websocket(req: &Request) -> bool {
+/// Рукопожатие WebSocket (RFC 6455 §4.1): только такой `Upgrade` дойдёт до модуля и только на нём действует
+/// билет. Смены протокола в HTTP/1.0 нет (RFC 9110 §7.8).
+pub fn websocket(req: &Request) -> bool {
     let h = req.headers();
     *req.method() == Method::GET
         && req.version() == Version::HTTP_11
@@ -94,7 +106,7 @@ fn set_upgrade(h: &mut HeaderMap) {
 
 /// Запрос модулю; `None` — сокет не открылся или соединение оборвалось до заголовков ответа.
 /// `ws` — рукопожатие WebSocket: ответ 101 открывает туннель, любой другой — обычный.
-async fn send(sock: &Path, mut req: Request, ws: bool) -> Option<Response> {
+async fn send(sock: &Path, entry: Entry, mut req: Request, ws: bool) -> Option<Response> {
     let stream = UnixStream::connect(sock).await.ok()?;
     let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.ok()?;
     // Соединение кончается само: ответ прочитан до конца, тело ответа брошено клиентом или
@@ -102,7 +114,10 @@ async fn send(sock: &Path, mut req: Request, ws: bool) -> Option<Response> {
     tokio::spawn(conn.with_upgrades());
     let client = hyper::upgrade::on(&mut req);
     let (mut parts, body) = req.into_parts();
-    strip(&mut parts.headers, &["cookie", "authorization", HEADER_CORE_VERSION, HEADER_MODULE]);
+    strip(&mut parts.headers, &["cookie", HEADER_CORE_VERSION, HEADER_MODULE]);
+    if !matches!(entry, Entry::Public) {
+        parts.headers.remove(header::AUTHORIZATION);
+    }
     // `from_bytes` приводит имя к нижнему регистру; `&'static str` с заглавными — паника.
     let core_version = HeaderName::from_bytes(HEADER_CORE_VERSION.as_bytes()).expect("имя заголовка годно");
     parts.headers.insert(core_version, HeaderValue::from_static(crate::VERSION));
@@ -122,6 +137,7 @@ async fn send(sock: &Path, mut req: Request, ws: bool) -> Option<Response> {
     }
     parts.headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     parts.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+    let body = Body::new(Leased { body, ended: Box::pin(entry.ended()) });
     if ws && parts.status == StatusCode::SWITCHING_PROTOCOLS {
         set_upgrade(&mut parts.headers);
         // Соединение клиента отдаётся после отправки 101. Не отдано (клиент ушёл) — соединение с
@@ -129,13 +145,39 @@ async fn send(sock: &Path, mut req: Request, ws: bool) -> Option<Response> {
         tokio::spawn(async move {
             let (Ok(c), Ok(m)) = (client.await, module.await) else { return };
             match (upgrade::downcast::<TokioIo<TcpStream>>(c), m.downcast::<TokioIo<UnixStream>>()) {
-                (Ok(c), Ok(m)) => tunnel((c.io.into_inner(), c.read_buf), (m.io.into_inner(), m.read_buf)).await,
+                (Ok(c), Ok(m)) => tunnel((c.io.into_inner(), c.read_buf), (m.io.into_inner(), m.read_buf), &entry).await,
                 // Панель слушает TCP, модуль — unix-сокет: другого типа не бывает.
                 _ => log::error("туннель WebSocket: соединение не того типа"),
             }
         });
     }
-    Some(Response::from_parts(parts, Body::new(body)))
+    Some(Response::from_parts(parts, body))
+}
+
+/// Тело ответа модуля до конца входа. Конец входа — обрыв, а не конец тела: недосланное не сойдёт за целое.
+struct Leased {
+    body: Incoming,
+    ended: Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+impl HttpBody for Leased {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        if self.ended.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Some(Err("вход закончился".into())));
+        }
+        Pin::new(&mut self.body).poll_frame(cx).map_err(Into::into)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
 }
 
 /// Читающая половина сокета, конец которого виден и без чтения.
@@ -160,8 +202,9 @@ impl Side for unix::ReadHalf<'_> {
 
 /// `head` и всё из `r` — в `w`, до конца `r`. Конец виден и пока `w` не принимает: дальше `r`
 /// отдаётся, только пока `w` принимает сразу. Отказ записи — конец другой стороны, о нём скажет её
-/// `pump`, отдав остаток.
-async fn pump(head: Bytes, r: &mut impl Side, w: &mut (impl AsyncWrite + Unpin)) {
+/// `pump`, отдав остаток. `seen` видит все байты по порядку.
+async fn pump(head: Bytes, r: &mut impl Side, w: &mut (impl AsyncWrite + Unpin), mut seen: impl FnMut(&[u8])) {
+    seen(&head);
     let mut buf = vec![0; 8 * 1024];
     let mut chunk = &head[..];
     loop {
@@ -176,7 +219,10 @@ async fn pump(head: Bytes, r: &mut impl Side, w: &mut (impl AsyncWrite + Unpin))
             return r.closed().await;
         }
         match r.read(&mut buf).await {
-            Ok(n) if n > 0 => chunk = &buf[..n],
+            Ok(n) if n > 0 => {
+                chunk = &buf[..n];
+                seen(chunk);
+            }
             _ => return,
         }
     }
@@ -185,12 +231,80 @@ async fn pump(head: Bytes, r: &mut impl Side, w: &mut (impl AsyncWrite + Unpin))
 /// Сокет и байты, прочитанные из него вместе с рукопожатием.
 type Conn<S> = (S, Bytes);
 
-/// Байты в обе стороны, пока жива любая из сторон: конец одной — выход, обе закрыты.
-async fn tunnel((mut c, c_head): Conn<TcpStream>, (mut m, m_head): Conn<UnixStream>) {
+/// Заголовки кадров WebSocket (RFC 6455 §5.2) в потоке клиента. Ввод пользователя идёт двоичными
+/// кадрами; pong браузер шлёт сам, текстовые (ack на вывод) — страница, и тоже без человека.
+#[derive(Default)]
+struct Frames {
+    /// Начало заголовка, пришедшего не целиком, и сколько его есть.
+    head: [u8; 14],
+    have: usize,
+    /// Сколько байт тела впереди.
+    left: u64,
+}
+
+impl Frames {
+    /// Начался ли в `b` ввод: продолжение (opcode 0) не в счёт. Негодный кадр — дело модуля; здесь после него
+    /// ввода уже не видно.
+    fn input(&mut self, mut b: &[u8]) -> bool {
+        let mut input = false;
+        loop {
+            let body = usize::try_from(self.left).unwrap_or(usize::MAX).min(b.len());
+            self.left -= body as u64;
+            let Some((&byte, rest)) = b[body..].split_first() else { return input };
+            b = rest;
+            self.head[self.have] = byte;
+            self.have += 1;
+            if self.have < 2 {
+                continue;
+            }
+            let (opcode, masked, len) = (self.head[0] & 0x0f, self.head[1] & 0x80 != 0, self.head[1] & 0x7f);
+            if !masked || !matches!(opcode, 0..=2 | 8..=10) {
+                self.left = u64::MAX;
+                continue;
+            }
+            let long = match len {
+                126 => 2,
+                127 => 8,
+                _ => 0,
+            };
+            // За длиной — маска, 4 байта.
+            if self.have < 2 + long + 4 {
+                continue;
+            }
+            self.left = match long {
+                0 => len.into(),
+                _ => self.head[2..2 + long].iter().fold(0, |n, b| n << 8 | u64::from(*b)),
+            };
+            self.have = 0;
+            input |= opcode == 2;
+        }
+    }
+}
+
+/// Байты в обе стороны до конца любой из них или входа `entry`: выход, обе закрыты. Кадра Close при этом нет —
+/// страница видит обрыв (1006). Ввод клиента продлевает сессию, вывод модуля — нет.
+async fn tunnel((mut c, c_head): Conn<TcpStream>, (mut m, m_head): Conn<UnixStream>, entry: &Entry) {
     let ((mut cr, mut cw), (mut mr, mut mw)) = (c.split(), m.split());
+    let mut touched = Instant::now();
+    let mut frames = Frames::default();
+    let touch = |b: &[u8]| {
+        if frames.input(b) && touched.elapsed() >= TOUCH_EVERY && let Some(l) = entry.lease() {
+            l.touch();
+            touched = Instant::now();
+        }
+    };
+    // Половины — в случайном порядке: первая всегда съедала бы бюджет задачи.
+    let pumps = async {
+        tokio::select! {
+            () = pump(c_head, &mut cr, &mut mw, touch) => {}
+            () = pump(m_head, &mut mr, &mut cw, |_| ()) => {}
+        }
+    };
     tokio::select! {
-        () = pump(c_head, &mut cr, &mut mw) => {}
-        () = pump(m_head, &mut mr, &mut cw) => {}
+        // Конец входа — первым: пришедшее вместе с ним дальше не идёт.
+        biased;
+        () = entry.ended() => {}
+        () = pumps => {}
     }
 }
 
@@ -214,10 +328,13 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+    use crate::auth::Auth;
+    use crate::auth::limit::Peer;
+    use crate::auth::session::{self, COOKIE, Lookup, Who};
     use crate::http::{App, router};
     use crate::module::{Boot, Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
-    use crate::testutil::{FakeNdms, TmpDir};
+    use crate::testutil::{FakeNdms, TmpDir, guarded};
     use crate::tunnel::supervisor;
     use crate::tunnel::world::test_world;
 
@@ -269,21 +386,26 @@ mod tests {
         _d: TmpDir,
         m: Modules,
         app: Router,
+        auth: Auth,
+        /// Сессия, которой вошла страница.
+        token: String,
         seen: Seen,
         sse: SseSlot,
         _hooks: mpsc::Sender<Hook>,
     }
 
     /// Модули-скрипты: `hello` готов (`running`), `slow` не готов (`starting`), `bad` падает до
-    /// готовности (`failed`); на сокете каждого — фейковый сервер модуля.
+    /// готовности (`failed`); на сокете каждого — фейковый сервер модуля. У `hello` есть публичный путь.
     async fn px() -> Px {
         let f = FakeNdms::start(KN1810).await;
         let d = TmpDir::new("proxy");
         let (w, _rec, _dns, _wg) = test_world(&f, &d).await;
         let (hooks, rx) = mpsc::channel(HOOKS_CAP);
         let t = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
+        let mut hello = test_module(&d, "hello", "exec sleep 1000");
+        Arc::make_mut(&mut hello.manifest).public = vec!["/api/m/hello/pub".into()];
         let mods = vec![
-            test_module(&d, "hello", "exec sleep 1000"),
+            hello,
             test_module(&d, "slow", "exec sleep 1000"),
             test_module(&d, "bad", "exit 1"),
         ];
@@ -333,13 +455,23 @@ mod tests {
             tokio::spawn(async move { axum::serve(l, fake).await });
         }
         let exclusive = crate::module::exclusive::Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
-        let app = router(App { tunnels: t, modules: m.clone(), exclusive, bus: w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()), access: crate::testutil::access(&w, &d) });
-        Px { _f: f, _d: d, m, app, seen, sse, _hooks: hooks }
+        let access = crate::testutil::access(&w, &d);
+        let auth = access.auth.clone();
+        let token = auth.sessions.create(Who { login: "admin".into(), method: session::Method::Router }, None);
+        let app = router(App { tunnels: t, modules: m.clone(), exclusive, bus: w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()), access });
+        Px { _f: f, _d: d, m, app, auth, token, seen, sse, _hooks: hooks }
     }
 
     impl Px {
         async fn send(&self, req: axum::http::request::Builder, body: &str) -> Response {
+            let Lookup::Live(lease) = self.auth.sessions.lookup(&self.token) else { panic!("сессии нет") };
+            let req = req.extension(Entry::Session(lease));
             self.app.clone().oneshot(req.body(Body::from(body.to_owned())).unwrap()).await.unwrap()
+        }
+
+        async fn logout(&self) {
+            let req = Request::builder().method("POST").uri("/api/auth/logout").header("Cookie", format!("{COOKIE}={}", self.token));
+            assert_eq!(self.send(req, "").await.status(), StatusCode::NO_CONTENT);
         }
 
         async fn call(&self, method: &str, path: &str) -> (StatusCode, Value) {
@@ -420,6 +552,28 @@ mod tests {
             assert!(h.get(gone).is_none(), "{gone}: {h:?}");
         }
         assert_eq!(h.get("x-custom").unwrap(), "1");
+        x.fin().await;
+    }
+
+    // ADR-0024 п.4: `Authorization` публичного пути — модуля. Мутации: срезать и здесь; не срезать `Cookie`
+    // (в допуске и в прокси) → красный.
+    #[tokio::test]
+    async fn proxy_public_keeps_authorization_strips_cookie() {
+        let x = px().await;
+        let stack = guarded(x.app.clone(), x.auth.clone(), x.m.clone());
+        let peer = Peer { remote: "192.168.1.5:40000".parse().unwrap(), local: "192.168.1.1:80".parse().unwrap() };
+        for (path, authorization) in [("/api/m/hello/pub/rpc", Some("Bearer module")), ("/api/m/hello/x", None)] {
+            let req = Request::builder()
+                .uri(path)
+                .header("Host", "192.168.1.1")
+                .header("Cookie", format!("{COOKIE}={}", x.token))
+                .header("Authorization", "Bearer module")
+                .extension(axum::extract::ConnectInfo(peer));
+            assert_eq!(stack.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK, "{path}");
+            let h = x.seen.lock().unwrap().pop().unwrap().2;
+            assert_eq!(h.get("authorization").map(|v| v.to_str().unwrap()), authorization, "{path}");
+            assert!(h.get("cookie").is_none(), "{path}: {h:?}");
+        }
         x.fin().await;
     }
 
@@ -520,15 +674,14 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), f).await.expect("не дождались")
     }
 
-    /// API на порту, как в ядре: с проверкой источника и плавной остановкой по `stop`.
+    /// API на порту, как в ядре: с допуском и плавной остановкой по `stop`.
     async fn listen(x: &Px) -> (SocketAddr, oneshot::Sender<()>, JoinHandle<std::io::Result<()>>) {
-        let (gated, gate) = crate::http::gated();
-        gate.open(x.app.clone());
+        let gated = guarded(x.app.clone(), x.auth.clone(), x.m.clone());
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         let (stop, rx) = oneshot::channel::<()>();
         let served = tokio::spawn(async move {
-            axum::serve(l, gated)
+            axum::serve(l, gated.into_make_service_with_connect_info::<Peer>())
                 .with_graceful_shutdown(async move {
                     let _ = rx.await;
                 })
@@ -537,14 +690,15 @@ mod tests {
         (addr, stop, served)
     }
 
-    /// Рукопожатие страницы с источника `origin` и сразу за ним — `early`.
-    async fn shake(addr: SocketAddr, path: &str, origin: &str, early: &str) -> TcpStream {
+    /// Рукопожатие вошедшей страницы с источника `origin` и сразу за ним — `early`.
+    async fn shake(x: &Px, addr: SocketAddr, path: &str, origin: &str, early: &[u8]) -> TcpStream {
         let mut c = TcpStream::connect(addr).await.unwrap();
+        let token = &x.token;
         let req = format!(
-            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nConnection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\n\
-             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZQ==\r\n\r\n{early}"
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nCookie: {COOKIE}={token}\r\nConnection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZQ==\r\n\r\n"
         );
-        c.write_all(req.as_bytes()).await.unwrap();
+        c.write_all(&[req.as_bytes(), early].concat()).await.unwrap();
         c
     }
 
@@ -557,10 +711,30 @@ mod tests {
         String::from_utf8(b).unwrap().split("\r\n").map(str::to_owned).collect()
     }
 
-    async fn reads(s: &mut (impl AsyncRead + Unpin), want: &str) {
+    async fn reads(s: &mut (impl AsyncRead + Unpin), want: impl AsRef<[u8]>) {
+        let want = want.as_ref();
         let mut b = vec![0; want.len()];
         soon(s.read_exact(&mut b)).await.unwrap();
-        assert_eq!(String::from_utf8(b).unwrap(), want);
+        assert_eq!(b, want, "{}", String::from_utf8_lossy(&b));
+    }
+
+    /// Кадр клиента с телом в `len` байт. Тело похоже на заголовки: сбившийся разбор примет его за кадры.
+    fn frame_of(opcode: u8, len: usize) -> Vec<u8> {
+        let mut f = vec![0x80 | opcode];
+        match len {
+            0..126 => f.push(0x80 | len as u8),
+            126..65536 => {
+                f.push(0x80 | 126);
+                f.extend((len as u16).to_be_bytes());
+            }
+            _ => {
+                f.push(0x80 | 127);
+                f.extend((len as u64).to_be_bytes());
+            }
+        }
+        f.extend([0x82; 4]);
+        f.extend(std::iter::repeat_n(0x82, len));
+        f
     }
 
     async fn ends(s: &mut (impl AsyncRead + Unpin)) {
@@ -568,11 +742,11 @@ mod tests {
     }
 
     /// Открытый туннель `hello`: клиент, модуль и то, что каждый из них увидел в рукопожатии.
-    async fn opened(x: &Px, addr: SocketAddr) -> (TcpStream, UnixStream, Vec<String>, Vec<String>) {
+    async fn opened(x: &Px, addr: SocketAddr, path: &str) -> (TcpStream, UnixStream, Vec<String>, Vec<String>) {
         let sock = x.m.sock("hello").unwrap();
         std::fs::remove_file(&sock).unwrap();
         let l = UnixListener::bind(&sock).unwrap();
-        let mut c = shake(addr, "/api/m/hello/ws?cols=80", &format!("http://{addr}"), "ввод").await;
+        let mut c = shake(x, addr, path, &format!("http://{addr}"), &frame_of(2, 4)).await;
         let (mut m, _) = soon(l.accept()).await.unwrap();
         let req = head(&mut m).await;
         let resp = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
@@ -580,7 +754,7 @@ mod tests {
         m.write_all(resp.as_bytes()).await.unwrap();
         let resp = head(&mut c).await;
         // Байты, пришедшие одним куском с рукопожатием, не теряются.
-        reads(&mut m, "ввод").await;
+        reads(&mut m, frame_of(2, 4)).await;
         reads(&mut c, "вывод").await;
         (c, m, req, resp)
     }
@@ -595,7 +769,7 @@ mod tests {
     async fn proxy_upgrade_tunnels_bytes_both_ways() {
         let x = px().await;
         let (addr, _stop, _served) = listen(&x).await;
-        let (mut c, mut m, req, resp) = opened(&x, addr).await;
+        let (mut c, mut m, req, resp) = opened(&x, addr, "/api/m/hello/ws?cols=80").await;
         assert_eq!(req[0], "GET /api/m/hello/ws?cols=80 HTTP/1.1");
         for l in ["connection: upgrade", "upgrade: websocket", "sec-websocket-version: 13", "sec-websocket-key: dGhlIHNhbXBsZQ=="] {
             assert!(has(&req, l), "{l}: {req:?}");
@@ -680,7 +854,7 @@ mod tests {
     async fn proxy_upgrade_refusal_passes_status() {
         let x = px().await;
         let (addr, _stop, _served) = listen(&x).await;
-        let mut c = shake(addr, "/api/m/hello/err409", &format!("http://{addr}"), "").await;
+        let mut c = shake(&x, addr, "/api/m/hello/err409", &format!("http://{addr}"), b"").await;
         let h = head(&mut c).await;
         assert_eq!(h[0], "HTTP/1.1 409 Conflict");
         assert!(has(&h, "x-content-type-options: nosniff"), "{h:?}");
@@ -701,12 +875,12 @@ mod tests {
         x.fin().await;
     }
 
-    // Мутация: без проверки `Origin` в `http::own` → 200 от фейка, красный.
+    // Мутация: без проверки источника в `guard::admit` → 200 от фейка, красный.
     #[tokio::test]
     async fn proxy_upgrade_foreign_origin_never_reaches_module() {
         let x = px().await;
         let (addr, _stop, _served) = listen(&x).await;
-        let mut c = shake(addr, "/api/m/hello/ws", "http://127.0.0.1:1", "").await;
+        let mut c = shake(&x, addr, "/api/m/hello/ws", "http://127.0.0.1:1", b"").await;
         assert_eq!(head(&mut c).await[0], "HTTP/1.1 403 Forbidden");
         assert!(x.seen.lock().unwrap().is_empty());
         x.fin().await;
@@ -719,7 +893,7 @@ mod tests {
     async fn proxy_upgrade_tunnel_outlives_http_and_ends_with_module() {
         let x = px().await;
         let (addr, stop, served) = listen(&x).await;
-        let (mut c, mut m, ..) = opened(&x, addr).await;
+        let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws?cols=80").await;
         stop.send(()).unwrap();
         soon(served).await.unwrap().unwrap();
         c.write_all(b"in").await.unwrap();
@@ -728,6 +902,178 @@ mod tests {
         drop(m);
         reads(&mut c, "last").await;
         ends(&mut c).await;
+        x.fin().await;
+    }
+
+    /// Часы — сразу на `d` вперёд. Обмен через сокеты — на идущих: стоящие прыгали бы, не дождавшись его.
+    async fn pass(d: Duration) {
+        tokio::time::pause();
+        tokio::time::advance(d).await;
+        tokio::time::resume();
+    }
+
+    const MIN: Duration = Duration::from_secs(60);
+
+    // B32. Клиент видит обрыв без кадра Close (в браузере 1006), модуль — конец. Мутация: туннель без аренды →
+    // красный.
+    #[tokio::test]
+    async fn proxy_tunnel_closed_on_logout() {
+        let x = px().await;
+        let (addr, _stop, _served) = listen(&x).await;
+        let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws").await;
+        x.logout().await;
+        ends(&mut c).await;
+        ends(&mut m).await;
+        x.fin().await;
+    }
+
+    // Мутации: тело без аренды; конец входа — как конец тела → красный.
+    #[tokio::test]
+    async fn proxy_stream_body_closed_on_logout() {
+        let x = px().await;
+        let (addr, _stop, _served) = listen(&x).await;
+        let (_go_tx, go) = oneshot::channel();
+        let (closed, closed_rx) = oneshot::channel();
+        *x.sse.lock().unwrap() = Some((go, closed));
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        c.write_all(format!("GET /api/m/hello/sse HTTP/1.1\r\nHost: {addr}\r\nCookie: {COOKIE}={}\r\n\r\n", x.token).as_bytes()).await.unwrap();
+        assert_eq!(head(&mut c).await[0], "HTTP/1.1 200 OK");
+        reads(&mut c, "21\r\nevent: hello.s\ndata: {\"step\":1}\n\n\r\n").await;
+        x.logout().await;
+        // Обрыв: завершающего куска нет, и недосланное не сойдёт за целое.
+        ends(&mut c).await;
+        soon(closed_rx).await.expect("модуль не увидел закрытия");
+        x.fin().await;
+    }
+
+    // Решение 6 плана входа. Мутации: продлевать и на выводе; и на pong; и на ack; не продлевать вовсе → красный.
+    #[tokio::test]
+    async fn proxy_client_input_slides_session() {
+        let x = px().await;
+        x.auth.sessions.set_ttl(60 * MIN);
+        let (addr, _stop, _served) = listen(&x).await;
+        let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws").await;
+        for _ in 0..12 {
+            pass(10 * MIN).await;
+            c.write_all(&frame_of(2, 1)).await.unwrap();
+            reads(&mut m, frame_of(2, 1)).await;
+        }
+        for minutes in [10, 10, 10, 10, 10, 9] {
+            pass(minutes * MIN).await;
+            // Без человека: pong браузера и ack страницы на вывод.
+            let ack = [&[0x81, 0x80 | 17, 0, 0, 0, 0][..], br#"{"t":"ack","n":1}"#].concat();
+            for f in [frame_of(10, 0), ack] {
+                c.write_all(&f).await.unwrap();
+                reads(&mut m, f).await;
+            }
+            m.write_all(b"o").await.unwrap();
+            reads(&mut c, "o").await;
+        }
+        pass(MIN).await;
+        ends(&mut c).await;
+        ends(&mut m).await;
+        x.fin().await;
+    }
+
+    // Мутация: продлевать на каждый кадр → красный.
+    #[tokio::test]
+    async fn proxy_client_input_slides_at_most_once_a_minute() {
+        let x = px().await;
+        x.auth.sessions.set_ttl(60 * MIN);
+        let (addr, _stop, _served) = listen(&x).await;
+        let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws").await;
+        pass(MIN / 2).await;
+        c.write_all(&frame_of(2, 1)).await.unwrap();
+        reads(&mut m, frame_of(2, 1)).await;
+        pass(60 * MIN - MIN / 2).await;
+        ends(&mut c).await;
+        x.fin().await;
+    }
+
+    /// Сессия без ядра: она, её токен и вошедший по ней.
+    fn entered(d: &TmpDir) -> (session::Sessions, String, Entry) {
+        let (sessions, _) = session::Sessions::load(d.join("auth.json"), 60 * MIN, || 1);
+        let token = sessions.create(Who { login: "admin".into(), method: session::Method::Router }, None);
+        let Lookup::Live(lease) = sessions.lookup(&token) else { panic!("сессии нет") };
+        (sessions, token, Entry::Session(lease))
+    }
+
+    // Начало кадра пришло вместе с рукопожатием. Мутация: не разбирать его → кадр не узнан, красный.
+    #[tokio::test]
+    async fn proxy_client_frame_split_by_handshake_slides_session() {
+        let d = TmpDir::new("proxy");
+        let (sessions, token, entry) = entered(&d);
+        let ((mut c_far, c), (mut m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
+        // Без первого байта такой кадр сошёл бы за служебный.
+        let f = frame_of(2, 8);
+        let head = Bytes::copy_from_slice(&f[..1]);
+        let t = tokio::spawn(async move { tunnel((c, head), (m, Bytes::new()), &entry).await });
+        reads(&mut m_far, &f[..1]).await;
+        pass(30 * MIN).await;
+        c_far.write_all(&f[1..]).await.unwrap();
+        reads(&mut m_far, &f[1..]).await;
+        pass(59 * MIN).await;
+        assert!(sessions.peek(&token).is_some());
+        pass(MIN).await;
+        soon(t).await.unwrap();
+    }
+
+    // Мутации: ввод — и служебные кадры; и текстовые; и продолжение → красный.
+    #[test]
+    fn frames_only_binary_counts() {
+        for opcode in [0, 1, 2, 8, 9, 10] {
+            assert_eq!(Frames::default().input(&frame_of(opcode, 3)), opcode == 2, "{opcode}");
+        }
+    }
+
+    // Кадр узнан на последнем байте заголовка, как бы ни пришли байты, и следующий — на своём месте. Мутации:
+    // начало заголовка забывается между чтениями; длина 126 и 127 — сама по себе; порядок её байт; тело не
+    // пропускается → красный.
+    #[test]
+    fn frames_header_split_by_byte_and_long_lengths() {
+        for (len, header) in [(0, 6), (125, 6), (126, 8), (300, 8), (65_535, 8), (65_536, 14), (70_000, 14)] {
+            for opcode in [2, 10] {
+                let stream = [frame_of(opcode, len), frame_of(2, 0)].concat();
+                let want = if opcode == 2 { vec![header, header + len + 6] } else { vec![header + len + 6] };
+                let mut f = Frames::default();
+                let at: Vec<usize> = (1..=stream.len()).filter(|n| f.input(&stream[n - 1..*n])).collect();
+                assert_eq!(at, want, "{opcode} {len}");
+            }
+        }
+    }
+
+    // Мутация: смотреть только первый кадр чтения → красный.
+    #[test]
+    fn frames_two_in_one_read() {
+        let (pong, data) = (frame_of(10, 2), frame_of(2, 2));
+        for (read, want) in [([&pong[..], &data].concat(), true), ([&data[..], &pong].concat(), true), ([&pong[..], &pong].concat(), false)] {
+            assert_eq!(Frames::default().input(&read), want);
+        }
+    }
+
+    // Мутации: кадр без маски; неизвестный код — годные → красный.
+    #[test]
+    fn frames_after_a_bad_one_do_not_count() {
+        for bad in [&[0x82, 0][..], &[0x83, 0x80, 0, 0, 0, 0], &[0x8b, 0x80, 0, 0, 0, 0]] {
+            let mut f = Frames::default();
+            assert!(!f.input(bad) && !f.input(&frame_of(2, 1)), "{bad:?}");
+        }
+    }
+
+    // Мутация: аренда и у публичных путей → красный.
+    #[tokio::test]
+    async fn proxy_public_tunnel_outlives_logout() {
+        let x = px().await;
+        let (addr, _stop, _served) = listen(&x).await;
+        let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/pub/ws").await;
+        x.logout().await;
+        for _ in 0..2 {
+            c.write_all(b"in").await.unwrap();
+            reads(&mut m, "in").await;
+            m.write_all(b"out").await.unwrap();
+            reads(&mut c, "out").await;
+            pass(24 * 60 * MIN).await;
+        }
         x.fin().await;
     }
 
@@ -765,7 +1111,7 @@ mod tests {
     async fn tunnel_returns_when_one_side_ends() {
         for client_ends in [false, true] {
             let ((mut c_far, c), (mut m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
-            let mut t = Box::pin(tunnel((c, Bytes::new()), (m, Bytes::new())));
+            let mut t = Box::pin(tunnel((c, Bytes::new()), (m, Bytes::new()), &Entry::Public));
             stuck(&mut t).await;
             if client_ends {
                 c_far.write_all(b"last").await.unwrap();
@@ -790,7 +1136,7 @@ mod tests {
         let ((mut c_far, c), (m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
         c.writable().await.unwrap();
         let before = fill(|b| c.try_write(b));
-        let mut t = Box::pin(tunnel((c, Bytes::new()), (m, Bytes::new())));
+        let mut t = Box::pin(tunnel((c, Bytes::new()), (m, Bytes::new()), &Entry::Public));
         m_far.writable().await.unwrap();
         fill(|b| m_far.try_write(b));
         stuck(&mut t).await;
@@ -807,7 +1153,7 @@ mod tests {
         let ((mut c_far, c), (mut m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
         m.writable().await.unwrap();
         let before = fill(|b| m.try_write(b));
-        let mut t = Box::pin(tunnel((c, Bytes::new()), (m, Bytes::new())));
+        let mut t = Box::pin(tunnel((c, Bytes::new()), (m, Bytes::new()), &Entry::Public));
         c_far.write_all(&[b'x'; 16 * 1024]).await.unwrap();
         stuck(&mut t).await;
         drop(c_far);
@@ -815,6 +1161,40 @@ mod tests {
         let mut got = Vec::new();
         soon(m_far.read_to_end(&mut got)).await.unwrap();
         assert_eq!(got[..before.len()], before);
+    }
+
+    // Вход кончился раньше, чем туннель открылся: ввод модулю не идёт. Порядок ветвей `select!` случаен —
+    // отсюда повторы. Мутация: внешний `select!` без `biased` → красный.
+    #[tokio::test]
+    async fn tunnel_gives_nothing_after_the_entry_ended() {
+        let d = TmpDir::new("proxy");
+        for _ in 0..64 {
+            let (sessions, token, entry) = entered(&d);
+            sessions.end(&token);
+            let ((_c_far, c), (mut m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
+            soon(tunnel((c, Bytes::from(frame_of(2, 1))), (m, Bytes::new()), &entry)).await;
+            ends(&mut m_far).await;
+        }
+    }
+
+    // Никто не читает, обе записи встали — а вход кончился. Мутация: следить за входом только на чтении →
+    // туннель остаётся, красный.
+    #[tokio::test]
+    async fn tunnel_ends_with_the_entry_while_nobody_reads() {
+        let d = TmpDir::new("proxy");
+        let (sessions, token, entry) = entered(&d);
+        let ((c_far, c), (m_far, m)) = (tcp_pair().await, UnixStream::pair().unwrap());
+        for w in [c.writable().await, m.writable().await, c_far.writable().await, m_far.writable().await] {
+            w.unwrap();
+        }
+        fill(|b| c.try_write(b));
+        fill(|b| m.try_write(b));
+        let mut t = Box::pin(tunnel((c, Bytes::new()), (m, Bytes::new()), &entry));
+        fill(|b| c_far.try_write(b));
+        fill(|b| m_far.try_write(b));
+        stuck(&mut t).await;
+        sessions.end(&token);
+        soon(t).await;
     }
 
     // Модуль записал полный буфер и закрылся, а запись клиенту не встаёт (места у него больше):
@@ -832,7 +1212,7 @@ mod tests {
             let (mut far, mut near) = tokio::io::duplex(sent.len() * 2);
             let (mut mr, _mw) = m.split();
             {
-                let mut p = std::pin::pin!(pump(Bytes::new(), &mut mr, &mut near));
+                let mut p = std::pin::pin!(pump(Bytes::new(), &mut mr, &mut near, |_| ()));
                 let starved = std::future::poll_fn(|cx| {
                     for _ in 0..burn {
                         if let Poll::Ready(unit) = coop::poll_proceed(cx) {
@@ -861,7 +1241,7 @@ mod tests {
             c_far.write_all(b"in").await.unwrap();
             m_far.write_all(b"last").await.unwrap();
             drop(m_far);
-            soon(tunnel((c, Bytes::new()), (m, Bytes::new()))).await;
+            soon(tunnel((c, Bytes::new()), (m, Bytes::new()), &Entry::Public)).await;
             reads(&mut c_far, "last").await;
         }
     }

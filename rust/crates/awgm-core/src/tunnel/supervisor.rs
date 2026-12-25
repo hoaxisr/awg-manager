@@ -49,6 +49,8 @@ pub struct TunnelView {
 #[serde(rename_all = "camelCase")]
 pub struct KmodStatus {
     pub loaded: bool,
+    /// Загружен или загрузится при старте туннеля kernel (`Kmod::available`).
+    pub available: bool,
     pub loaded_version: Option<String>,
     pub disk_version: Option<String>,
     pub restart_needed: bool,
@@ -348,6 +350,7 @@ impl Tunnels {
         let k = &self.x.w.kmod;
         KmodStatus {
             loaded: k.loaded(),
+            available: k.available(),
             loaded_version: k.loaded_version(),
             disk_version: k.disk_version(),
             restart_needed: k.restart_needed(),
@@ -568,7 +571,7 @@ impl Inner {
         lock(&self.wan).preferred().is_some()
     }
 
-    /// Хуки пачки на шину: `iface.changed` — каждый; хук интерфейса туннеля (любой слой,
+    /// Хуки пачки на шину: сверка часов — `clock.set`, прочие — `iface.changed`; хук интерфейса туннеля (любой слой,
     /// у nativewg `link` — переход `starting ↔ running`, В12) — ещё и `tunnel.changed`.
     /// Хук к этому моменту применён к карте (контракт насоса `facade::start`): читающий по
     /// событию видит новое состояние. `tunnel.changed` — только по интерфейсу из `link`
@@ -584,6 +587,10 @@ impl Inner {
                 HookKind::IfDestroyed => HookName::IfDestroyed,
                 HookKind::IfLayerChanged => HookName::IfLayerChanged,
                 HookKind::IfIpChanged => HookName::IfIpChanged,
+                HookKind::Time => {
+                    self.w.bus.publish(BusEvent::Core(CoreEvent::ClockSet {}));
+                    continue;
+                }
             };
             self.w.bus.publish(BusEvent::Core(CoreEvent::IfaceChanged { id: h.id.clone(), hook }));
             if let Some((id, _)) = snap.tunnels.iter().find(|(_, t)| t.link().is_some_and(|l| l.ndms() == h.id)) {
@@ -1352,7 +1359,7 @@ mod tests {
         x.f.rule("", Reply::FailList);
         x.go();
         x.sync().await;
-        assert!(matches!(x.state(A).await, State::Error(Reason::Ndms(_))));
+        assert_eq!(x.state(A).await, State::Error(Reason::NdmsSilent));
         x.reset();
         tokio::time::sleep(Duration::from_secs(3600)).await;
         x.sync().await;
@@ -1464,7 +1471,7 @@ mod tests {
         x.add(B, Backend::NativeWg, 2, "running", None, |_| {}).await;
         // Адрес пира в ядре — тот же, что в записи: перерезолв `Boot` команд не шлёт.
         let ep = Some("192.0.2.1:51820".parse().unwrap());
-        x.wg.set("nwg2", vec![PeerStat { public_key: [0; 32], endpoint: ep, last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
+        x.wg.set("nwg2", vec![PeerStat { public_key: [0; 32], endpoint: ep, last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![("0.0.0.0".parse().unwrap(), 0)] }]);
         x.go();
         x.sync().await;
         let lines = x.lines();
@@ -1619,7 +1626,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn tunnels_q2_hooks_routed_by_link_only() {
         const V6: &str = "[2001:db8::1]:51820";
-        let stat = |ep: &str| vec![PeerStat { public_key: [0; 32], endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }];
+        let stat = |ep: &str| vec![PeerStat { public_key: [0; 32], endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![("0.0.0.0".parse().unwrap(), 0)] }];
         let mut x = sx().await;
         x.add(A, Backend::NativeWg, 2, "running", None, |c| c.peer.endpoint = V6.into()).await;
         // На `Boot` адрес в ядре верный (перерезолв молчит); затем его сбивает NDMS (B12).
@@ -1964,7 +1971,13 @@ mod tests {
         let s = x.t().kmod();
         assert_eq!(
             s,
-            KmodStatus { loaded: true, loaded_version: Some("1.0.1".into()), disk_version: Some("1.0.2".into()), restart_needed: true }
+            KmodStatus {
+                loaded: true,
+                available: true,
+                loaded_version: Some("1.0.1".into()),
+                disk_version: Some("1.0.2".into()),
+                restart_needed: true,
+            }
         );
     }
 
@@ -1986,7 +1999,7 @@ mod tests {
         let gets = x.f.gets("/rci/show/interface");
         let all = x.t().list().await;
         assert_eq!(all.len(), 3);
-        assert!(all.iter().all(|v| matches!(v.observed.state, State::Error(Reason::Ndms(_)))), "{all:?}");
+        assert!(all.iter().all(|v| v.observed.state == State::Error(Reason::NdmsSilent)), "{all:?}");
         assert_eq!(x.f.gets("/rci/show/interface"), gets + 1);
     }
 
@@ -1999,6 +2012,7 @@ mod tests {
                 HookKind::IfDestroyed => "ifdestroyed",
                 HookKind::IfLayerChanged => "iflayerchanged",
                 HookKind::IfIpChanged => "ifipchanged",
+                HookKind::Time => "time",
             };
             let line = format!("type={kind}&id={}&system_name={}&layer={}&level={}&address=&t=0.00\n", h.id, h.system_name, h.layer, h.level);
             let spool = self.d.join("spool").join(crate::ndms::hooks::SPOOL_FILE);
@@ -2178,6 +2192,25 @@ mod tests {
         x.sync().await;
         // Хук, начало работы задачи, опустение её очереди.
         assert_eq!(drained(&mut tap), [iface_changed("PPPoE0"), iface_changed("Wireguard2"), changed(A), changed(A), changed(A)]);
+    }
+
+    // Сверка часов — на шину только `clock.set`, на каждую; список интерфейсов не перечитан.
+    // Туннелям с причиной `Dns`/`Ndms` она повод, как любой хук (Р27): здесь таких нет.
+    // Мутация: `iface.changed` и по этому хуку → лишнее событие с пустым id, красный.
+    #[tokio::test(start_paused = true)]
+    async fn clock_set_on_every_time_hook() {
+        let mut x = sx().await;
+        x.go();
+        x.sync().await;
+        let mut tap = x.w.bus.tap();
+        let gets = x.f.gets("/rci/show/interface");
+        for _ in 0..2 {
+            x.ndm(Hook { kind: HookKind::Time, ..layer("", "", "", "") }).await;
+        }
+        x.sync().await;
+        let set = BusEvent::Core(CoreEvent::ClockSet {});
+        assert_eq!(drained(&mut tap), [set.clone(), set]);
+        assert_eq!(x.f.gets("/rci/show/interface"), gets);
     }
 
     // Событие задаче без смены памяти и записи → ровно два `tunnel.changed` на шине (начало

@@ -27,8 +27,9 @@ use awgm_mod_freevpn::runtime::{
 use awgm_mod_freevpn::scanner::{
     DEFAULT_PREFIXES, EngineEvent, FindJunkApplyRequest, FindJunkCoordinator, FindJunkRequest,
     FindJunkStatus, Hit, JunkAttempt, MAX_ENGINE_LINE_BYTES, ScanAccountPlan, ScanBuildContext,
-    ScanCoordinator, ScanRequest, ScanStage, ScanStatus, adaptive_budget_ms,
-    build_sample_endpoints, build_scan_params_for_route, normalize_find_junk_request,
+    ScanCoordinator, ScanRequest, ScanStage, ScanStatus, adaptive_budget_ms, adaptive_candidate,
+    adaptive_profiles_for, build_sample_endpoints, build_scan_params_for_route,
+    generate_find_junk_candidate, normalize_find_junk_request,
     parse_engine_event_line, plan_scan_account_for_route, resolve_scan_route,
 };
 use awgm_mod_freevpn::scanner_exec::{ProcessOutcome, ScannerRuntime, run_warpscout_process};
@@ -86,7 +87,6 @@ fn sample_tunnel(
         iface: iface.to_owned(),
         endpoint: "162.159.192.10:2408".to_owned(),
         colo: String::new(),
-        loc: String::new(),
         address_v4: "172.16.0.2".to_owned(),
         local_public_key: local_public_key.to_owned(),
         peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
@@ -212,7 +212,7 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
     let (_tx, mut rx) = watch::channel(false);
     let mut coord = ScanCoordinator::new();
     let run_id = coord.begin_preparing(100);
-    assert!(coord.activate_prepared(run_id, 2, acct.public_key.clone()));
+    assert!(coord.activate_prepared(run_id, acct.public_key.clone()));
     let outcome = run_warpscout_process(
         &check_bin,
         &params,
@@ -220,7 +220,7 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
         Instant::now() + Duration::from_secs(5),
         Duration::from_millis(200),
         |ev| {
-            let _ = coord.on_event(run_id, &ev, None);
+            let _ = coord.on_event(run_id, &ev, &params);
         },
     )
     .await
@@ -246,7 +246,7 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
         ping_ms: 1,
         ..EngineEvent::default()
     };
-    assert!(!coord.on_event(run_id + 1, &stale, None));
+    assert!(!coord.on_event(run_id + 1, &stale, &params));
     assert_eq!(coord.status().hits.len(), 2);
 
     // 2. Потолок строки stdout 1 MiB.
@@ -597,8 +597,8 @@ async fn scanner_item12_dedicated_account_first_and_narrow_fallback() {
     assert_eq!(err.code(), "freevpn.key_in_use");
 }
 
-// B28–B30: адаптивная маскировка перебирает кандидатов в рамках B26 (none/custom),
-// сохраняет флаги AWG 3.0/3.1 и записывает победившую маску один раз в `ScanStatus.awg`.
+// B28–B30: подбор маскировки в ручном скане: единичный ответ первого прогона его не кончает,
+// находки и `ScanStatus.awg` — от победившей маскировки, флаги AWG 3.0/3.1 сохраняются.
 #[tokio::test]
 async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
     let base_awg = AwgParams {
@@ -633,8 +633,7 @@ async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
         0
     );
 
-    // 2. Рабочий путь `start_scan`: первый шаг с jc=4 возвращает 0 hits,
-    //    адаптивный шаг (стадия `masking`, jc!=4) возвращает hit и сохраняет маску в `ScanStatus.awg`.
+    // 2. Рабочий путь `start_scan`: без сигнатуры отвечает один сервер из ста, с сигнатурой — все.
     let acct = sample_account("ad1", [76u8; 32]);
     let mut data = ModuleData {
         account: Some(acct),
@@ -645,7 +644,7 @@ async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
         "fv-sc-adapt",
         data,
         Some(
-            "#!/bin/sh\nbody=$(cat)\nprintf '{\"type\":\"start\",\"total\":1}\\n'\ncase \"$body\" in\n  *'\"jc\":4'*) printf '{\"type\":\"done\",\"scanned\":1,\"hits\":0,\"elapsed_ms\":10}\\n' ;;\n  *) printf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.7:2408\",\"handshake_ms\":14,\"ping_ms\":21,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'; printf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":15}\\n' ;;\nesac\n",
+            "#!/bin/sh\nbody=$(cat)\nprintf '{\"type\":\"start\",\"total\":1}\\n'\ncase \"$body\" in\n  *'\"i\":[\"\",'*) printf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.9:2408\",\"handshake_ms\":14,\"ping_ms\":1,\"colo\":\"ARN\",\"loc\":\"SE\",\"warp\":\"on\",\"tg_ok\":true}\\n'; printf '{\"type\":\"done\",\"scanned\":100,\"hits\":1,\"elapsed_ms\":10}\\n' ;;\n  *'\"emit_rejects\":true'*) printf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.7:2408\",\"handshake_ms\":14,\"ping_ms\":21,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'; printf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":15}\\n' ;;\nesac\n",
         ),
         Duration::from_millis(150),
     )
@@ -687,19 +686,113 @@ async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
     assert!(!st_final.running);
     assert_eq!(st_final.stage, ScanStage::Done);
     assert_eq!(st_final.hits.len(), 1);
+    assert_eq!(st_final.hits[0].endpoint, "162.159.192.7:2408");
+    assert_eq!(st_final.done, 1);
     let win_awg = st_final.awg.as_ref().expect("победившая маска в ScanStatus.awg");
-    assert_ne!(win_awg.jc, 4);
-    assert_eq!(win_awg.signature_profile, "none");
+    assert_eq!(win_awg.signature_profile, "quic_initial");
+    assert!(win_awg.i1.starts_with("<b 0xc"), "{}", win_awg.i1);
     assert!(win_awg.timing_jitter);
     assert_eq!(win_awg.content_padding, "10-50");
     assert!(win_awg.random_trailers);
+}
+
+// B28: кандидаты подбора — профили-генераторы с 10 мусорными пакетами; повтором считается только
+// то же сочетание профиля и мусора, поэтому настройка с jc 4 до них доходит.
+#[test]
+fn adaptive_candidates_have_enough_packets_and_skip_only_the_tried_one() {
+    let base = |profile: &str, jc: u16| AwgParams {
+        signature_profile: profile.to_owned(),
+        jc,
+        ..AwgParams::default()
+    };
+    let all = ["quic_initial", "dns", "dtls"];
+    for (tried, want) in [
+        (base("none", 4), &all[..]),
+        (base("none", 10), &all[..]),
+        (base("quic_initial", 4), &all[..]),
+        (base("quic_initial", 10), &all[1..]),
+        (AwgParams { jmin: 41, ..base("quic_initial", 10) }, &all[..]),
+        (base("dtls", 10), &all[..2]),
+    ] {
+        assert_eq!(adaptive_profiles_for(&tried), want, "{} jc {}", tried.signature_profile, tried.jc);
+    }
+    for profile in all {
+        let c = adaptive_candidate(profile, &base("none", 4)).unwrap();
+        assert_eq!((c.jc, c.jmin, c.jmax), (10, 40, 70), "{profile}");
+        assert!(!c.i1.is_empty(), "{profile}");
+    }
+}
+
+fn find_junk_of(salt: u64) -> (u16, u16, u16) {
+    let (c, _) = generate_find_junk_candidate("none", &AwgParams::default(), salt).unwrap();
+    (c.jc, c.jmin, c.jmax)
+}
+
+// B31: `find-junk` перебирает 8..=12 пакетов: с меньшим числом рукопожатие не проходит, и попытка
+// была бы потрачена зря.
+#[test]
+fn find_junk_candidates_have_enough_packets() {
+    let seen: std::collections::BTreeSet<u16> = (0..500).map(|s| find_junk_of(s).0).collect();
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [8, 9, 10, 11, 12]);
+}
+
+// B31: испробованное сочетание второй раз не проверяется.
+#[tokio::test]
+async fn find_junk_does_not_repeat_a_tried_candidate() {
+    // Соль, на которой генератор повторился бы среди 30 попыток.
+    let salts = |salt: u64| (1..=30u64).map(move |n| salt.wrapping_add(n * 0x9e37_79b9));
+    let salt = (0..5000)
+        .find(|s| {
+            let distinct: std::collections::BTreeSet<_> = salts(*s).map(find_junk_of).collect();
+            distinct.len() < 30
+        })
+        .expect("соль с повтором");
+    let (d, fake, st) = make_runtime_state(
+        "fv-fj-repeat",
+        ModuleData {
+            account: Some(sample_account("fj2", [78u8; 32])),
+            ..ModuleData::default()
+        },
+        Some("#!/bin/sh\ncat >> \"$(dirname \"$0\")/stdin.log\"\necho >> \"$(dirname \"$0\")/stdin.log\"\nprintf '{\"type\":\"done\",\"scanned\":15}\\n'\n"),
+        Duration::from_millis(150),
+    )
+    .await;
+    fake.rule("GET", "/tunnels", 200, json!([]));
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    fake.on("POST", "/events", move |r| {
+        let _ = ev_tx.send(r.body.clone());
+    });
+    st.scanner()
+        .start_find_junk(
+            st.clone(),
+            FindJunkRequest {
+                max_attempts: 30,
+                per_subnet: 1,
+                ..FindJunkRequest::default()
+            },
+            salt,
+            4000,
+        )
+        .await
+        .unwrap();
+    while ev_rx.recv().await.unwrap()["reason"] != "find_junk_finished" {}
+    let tried: Vec<Value> = std::fs::read_to_string(d.join("mod/bin/stdin.log"))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["awg"].clone())
+        .collect();
+    assert_eq!(tried.len(), 30);
+    for (i, t) in tried.iter().enumerate() {
+        assert!(!tried[..i].contains(t), "попытка {} повторяет прежнюю: {t}", i + 1);
+    }
 }
 
 // B31–B36, B38: find-junk выборка, B26-запрет именованных профилей, отсев incomplete,
 // run_id_mismatch, no_working_attempt, сохранение AWG 3.0/3.1 и потолок потоков 16 КиБ.
 #[tokio::test]
 async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
-    // 1. B26: именованные профили и пресеты доменов отклоняются 400.
+    // 1. Профили-генераторы и пресеты доменов здесь отклоняются 400: перебирается один мусор.
     for bad in ["quic_initial", "stun", "dns", "dtls", "sip"] {
         let err = normalize_find_junk_request(FindJunkRequest {
             i1_profile: bad.to_owned(),
@@ -854,7 +947,6 @@ async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
                 handshake_ms: 10,
                 ping_ms: 20,
                 colo: "HEL".to_owned(),
-                loc: "FI".to_owned(),
                 warp: "on".to_owned(),
                 tg_ok: true,
             })
@@ -1124,7 +1216,7 @@ async fn scanner_engine_error_event_redacts_secrets() {
     let (_tx, mut rx) = watch::channel(false);
     let mut coord = ScanCoordinator::new();
     let run_id = coord.begin_preparing(100);
-    assert!(coord.activate_prepared(run_id, 10, acct.public_key.clone()));
+    assert!(coord.activate_prepared(run_id, acct.public_key.clone()));
     let mut seen_messages = Vec::new();
     let err = run_warpscout_process(
         &bin,
@@ -1136,7 +1228,7 @@ async fn scanner_engine_error_event_redacts_secrets() {
             if ev.kind == "error" {
                 seen_messages.push(ev.message.clone());
             }
-            let _ = coord.on_event(run_id, &ev, None);
+            let _ = coord.on_event(run_id, &ev, &params);
         },
     )
     .await
@@ -1160,10 +1252,10 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
     // 1. Координаторы: `stop_for_run(old_id)` не трогает новый активный прогон.
     let mut sc = ScanCoordinator::new();
     let r1 = sc.begin_preparing(100);
-    assert!(sc.activate_prepared(r1, 10, "key-1".to_owned()));
+    assert!(sc.activate_prepared(r1, "key-1".to_owned()));
     sc.finish(r1, None, None, false, 101);
     let r2 = sc.begin_preparing(102);
-    assert!(sc.activate_prepared(r2, 10, "key-2".to_owned()));
+    assert!(sc.activate_prepared(r2, "key-2".to_owned()));
     assert!(!sc.stop_for_run(r1, 103));
     assert!(sc.is_running());
     assert_eq!(sc.status().run_id, r2);
@@ -1782,6 +1874,7 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     created_in_core["createdBy"] = json!("freevpn");
     created_in_core["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
     created_in_core["peer"]["endpoint"] = json!("162.159.192.6:2408");
+    created_in_core["endpoint"] = json!("162.159.192.6:2408");
     let called_post = Arc::new(AtomicBool::new(false));
     let fake_c = fake.clone();
     let tun_c = created_in_core.clone();
@@ -1968,7 +2061,16 @@ impl PausedCore {
                                 let _ = entered_tx.send(());
                                 let _ = release_rx.await;
                             }
-                            let (status, payload) = srv.0.lock().unwrap().post_tunnels.clone();
+                            let (status, payload) = {
+                                let mut srv = srv.0.lock().unwrap();
+                                let (status, payload) = srv.post_tunnels.clone();
+                                if status == 201 {
+                                    let body = srv.last_post_body.clone().unwrap();
+                                    let t = connected_tunnel(payload["id"].as_str().unwrap(), &body);
+                                    srv.tunnels.as_array_mut().unwrap().push(t);
+                                }
+                                (status, payload)
+                            };
                             return Ok(hyper::Response::builder()
                                 .status(status)
                                 .header("content-type", "application/json")
@@ -2030,6 +2132,18 @@ impl PausedCore {
         self.0.lock().unwrap().gate_post = Some((entered_tx, release_rx));
         (entered_rx, release_tx)
     }
+}
+
+/// Туннель, созданный телом `body` и уже соединившийся со своим сервером.
+fn connected_tunnel(id: &str, body: &Value) -> Value {
+    let mut t: Value =
+        serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+    t["id"] = json!(id);
+    t["createdBy"] = json!("freevpn");
+    t["name"] = body["name"].clone();
+    t["peer"]["endpoint"] = body["peer"]["endpoint"].clone();
+    t["endpoint"] = body["peer"]["endpoint"].clone();
+    t
 }
 
 async fn call_mod_http(sock: &Path, method: &str, path: &str, body: &Value) -> (u16, Value) {
@@ -2260,6 +2374,10 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
     own_tun["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
     fake.rule("GET", "/tunnels", 200, json!([own_tun]));
     fake.rule("POST", "/tunnels", 201, json!({"id": "t-gwcrd2"}));
+    let (fake_c, own_c) = (fake.clone(), own_tun.clone());
+    fake.on("POST", "/tunnels", move |r| {
+        fake_c.rule("GET", "/tunnels", 200, json!([own_c, connected_tunnel("t-gwcrd2", &r.body)]));
+    });
 
     let in_fifo = d.join("sc-in.fifo");
     let go_fifo = d.join("sc-go.fifo");
@@ -3701,4 +3819,13 @@ async fn scanner_cancel_and_disconnect_during_preparing_stage() {
     assert!(after_drop.aborted);
 
     st.scanner().shutdown().await;
+}
+
+// B53: сервер из `162.159.193.0/24` движку отвечает, а туннелю на свежем ключе — нет, поэтому
+// сам модуль её не ищет; названный пользователем адрес оттуда — его выбор. Мутация: вернуть
+// подсеть в умолчание → красный.
+#[test]
+fn scanner_default_prefixes_skip_the_leaky_subnet() {
+    assert!(!DEFAULT_PREFIXES.contains(&"162.159.193.0/24"));
+    assert!(build_sample_endpoints(1, false, 7).iter().all(|ep| !ep.starts_with("162.159.193.")));
 }

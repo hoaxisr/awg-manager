@@ -1,4 +1,4 @@
-export const SETTINGS_TABS = ['general', 'updates', 'components', 'access', 'logs', 'system'] as const;
+export const SETTINGS_TABS = ['general', 'access', 'logs', 'system'] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 export interface SettingsLink {
@@ -9,25 +9,29 @@ export interface SettingsLink {
 	listenConfirm?: string;
 }
 
-/** Куда ведёт бейдж версии, когда есть обновление. */
-export const UPDATE_SETTINGS_HREF = '/settings#awgm-update';
+export const UPDATES_HREF = '/updates';
 export const LOGGING_SETTINGS_HREF = '/settings#logging';
 
 /**
  * Глубокая ссылка на настройки → вкладка и блок на ней. Ссылки старше вкладок
- * (закладки, тосты, бейдж версии) вкладку не называют — её знает только эта
+ * (закладки, тосты) вкладку не называют — её знает только эта
  * функция. null — обычный адрес (`/settings`, `?tab=…`): ведёт сам `Tabs`.
  */
 export function resolveSettingsLink(url: URL): SettingsLink | null {
 	const listenConfirm = url.hash.match(/listen-confirm=([0-9a-f]{16,})/)?.[1];
 	if (listenConfirm) return { tab: 'access', listenConfirm };
-	if (url.searchParams.has('feedbackFab')) return { tab: 'updates', anchor: 'feedback-fab' };
-	if (url.hash === '#downloads' || url.searchParams.get('highlight') === 'downloads') {
-		return { tab: 'updates', anchor: 'downloads' };
-	}
-	if (url.hash === '#awgm-update') return { tab: 'updates', anchor: 'awgm-update' };
 	if (url.hash === '#logging') return { tab: 'logs', anchor: 'logging' };
 	return null;
+}
+
+/** Ссылка на переехавшие вкладки «Обновления» и «Компоненты» → их страница; `null` — адрес нынешний. */
+export function legacySettingsHref(url: URL): string | null {
+	if (url.pathname !== '/settings') return null;
+	const moved =
+		['updates', 'components'].includes(url.searchParams.get('tab') ?? '') ||
+		['#awgm-update', '#downloads'].includes(url.hash) ||
+		url.searchParams.get('highlight') === 'downloads';
+	return moved ? UPDATES_HREF : null;
 }
 
 /** Адрес вкладки — им заменяется разобранная ссылка, чтобы она не сработала повторно. */

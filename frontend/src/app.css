@@ -20,13 +20,14 @@
   src: url('/fonts/roboto-cyrillic-400-normal.woff2') format('woff2');
   unicode-range: U+0400-04FF, U+0500-052F;
 }
+/* Начертаний жирнее 500 нет: диапазон отдаёт им 500, а не подделанный браузером жирный. */
 @font-face {
-  font-family: 'Roboto'; font-weight: 500; font-style: normal; font-display: swap;
+  font-family: 'Roboto'; font-weight: 500 700; font-style: normal; font-display: swap;
   src: url('/fonts/roboto-latin-500-normal.woff2') format('woff2');
   unicode-range: U+0000-007F, U+0080-00FF, U+0100-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
 }
 @font-face {
-  font-family: 'Roboto'; font-weight: 500; font-style: normal; font-display: swap;
+  font-family: 'Roboto'; font-weight: 500 700; font-style: normal; font-display: swap;
   src: url('/fonts/roboto-cyrillic-500-normal.woff2') format('woff2');
   unicode-range: U+0400-04FF, U+0500-052F;
 }
@@ -875,19 +876,8 @@ body:has(> .modal-backdrop) .toast-container {
 	flex: none;
 }
 
-/* Строка без точки выровнена по подписи компонента над ней. */
-.settings-layout .setting-row.component-indent {
-	padding-left: 1.25rem;
-}
-
 .settings-layout .setting-description.warning {
 	color: var(--color-warning);
-}
-
-.component-sub {
-	font-size: 0.6875rem;
-	font-family: var(--font-mono);
-	color: var(--color-text-muted);
 }
 
 /* Строки, уточняющие настройку над ними (расписание под тумблером и т.п.). */
@@ -959,7 +949,7 @@ body:has(> .modal-backdrop) .toast-container {
 @media (min-width: 641px) {
 	/* Подпись не уже 12rem: не хватает места — контрол уходит под неё, а не
 	   сжимает её до слова в строке. */
-	.settings-columns .setting-row:not(.toggle-inline-row, .component-row) > *:first-child {
+	.settings-columns .setting-row:not(.toggle-inline-row) > *:first-child {
 		min-width: min(100%, 12rem);
 	}
 }
@@ -969,9 +959,6 @@ body:has(> .modal-backdrop) .toast-container {
 	.setting-actions > *,
 	.settings-layout .inline-form > * {
 		flex: 1 1 auto;
-	}
-	.setting-actions > .update-spinner {
-		flex: 0 0 20px;
 	}
 
 	.settings-layout .inline-form,
@@ -1891,8 +1878,8 @@ input.api-key-input {
 }
 .kv-title {
 	margin: 0;
-	font-size: 16px;
-	font-weight: 600;
+	font-size: 18px;
+	font-weight: 500;
 	color: var(--color-text-primary);
 }
 .kv-desc {
@@ -2012,7 +1999,8 @@ input.api-key-input {
 	padding: 16px;
 	border-radius: 8px;
 	background: var(--color-bg-tertiary);
-	color: var(--color-text-muted);
+	/* Не muted: на этом фоне в тёмной теме он даёт 4:1 при норме 4,5:1. */
+	color: var(--color-text-secondary);
 	font-size: 14px;
 	overflow-wrap: anywhere;
 }
@@ -2063,12 +2051,13 @@ input.api-key-input {
 	font-size: 14px;
 	color: var(--color-text-primary);
 }
-.kv-table th {
+/* Шапка одна с «Туннелями». :where — чтобы таблица могла её поправить. */
+:where(.kv-table, .tunnel-table) th {
 	padding: 8px 12px;
 	text-align: left;
 	font-size: 12px;
 	font-weight: 500;
-	color: var(--color-text-muted);
+	color: var(--color-text-secondary);
 	background: var(--color-bg-tertiary);
 	white-space: nowrap;
 }
@@ -2090,7 +2079,8 @@ input.api-key-input {
 		align-items: center;
 		column-gap: 8px;
 		row-gap: 2px;
-		padding: 8px 12px;
+		/* Без шапки-полосы строка стоит вровень с заголовком и кнопками раздела. */
+		padding: 8px 0;
 		border-bottom: 1px solid var(--color-border);
 	}
 	.kv-table td {
@@ -2169,12 +2159,14 @@ input.api-key-input {
 	white-space: nowrap;
 }
 
-.chip:hover:not(:disabled) {
+/* Состояния сильнее сброса классов вендор-копии mt-c (awgm-tokens.css) — её чипы
+   исключены здесь; :where специфичности не добавляет. */
+.chip:hover:not(:disabled):not(:where(.firc-ui *)) {
 	color: var(--color-text-primary);
 	border-color: var(--color-border-hover);
 }
 
-.chip:disabled {
+.chip:disabled:not(:where(.firc-ui *)) {
 	opacity: 0.4;
 	cursor: not-allowed;
 }

@@ -41,7 +41,7 @@ pub struct Who {
 }
 
 pub enum Lookup {
-    Live(Who, Lease),
+    Live(Lease),
     Gone,
 }
 
@@ -55,7 +55,6 @@ pub struct Lease {
     session: Option<(Sessions, String)>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 10"))]
 impl Lease {
     /// Готова сразу, если конец уже наступил.
     pub fn ended(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
@@ -255,7 +254,7 @@ impl Sessions {
         let now = Instant::now();
         let Some(s) = st.alive(&id, now) else { return Lookup::Gone };
         s.seen = now;
-        Lookup::Live(s.who.clone(), Lease { end: s.end.subscribe(), session: Some((self.clone(), id)) })
+        Lookup::Live(Lease { end: s.end.subscribe(), session: Some((self.clone(), id)) })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -321,8 +320,7 @@ impl State {
         if let Some(dir) = self.path.parent() {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         }
-        let mut part = self.path.clone().into_os_string();
-        part.push(".part");
+        let part = part(&self.path);
         // След оборванной записи: `create_new` на нём отказал бы.
         let _ = std::fs::remove_file(&part);
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
@@ -332,6 +330,23 @@ impl State {
         }
         r
     }
+}
+
+fn part(path: &Path) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".part");
+    p.into()
+}
+
+/// Снимает файл состояния и след оборванной записи; их нет — не отказ.
+pub fn remove(path: &Path) -> io::Result<()> {
+    for p in [path, &part(path)] {
+        match std::fs::remove_file(p) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Файла нет — пустое состояние. Текст отказа — без значений из файла: в нём хэши.
@@ -411,15 +426,15 @@ mod tests {
         Sessions::load(path(d), HOUR, boot).0
     }
 
-    fn live(l: Lookup) -> Option<(Who, Lease)> {
+    fn live(l: Lookup) -> Option<Lease> {
         match l {
-            Lookup::Live(w, l) => Some((w, l)),
+            Lookup::Live(l) => Some(l),
             Lookup::Gone => None,
         }
     }
 
     fn lease(s: &Sessions, token: &str) -> Lease {
-        live(s.lookup(token)).unwrap().1
+        live(s.lookup(token)).unwrap()
     }
 
     fn file(d: &Path) -> Value {
@@ -456,7 +471,7 @@ mod tests {
         let s = open(&d);
         let t = s.create(who("admin"), None);
         pass(59 * 60).await;
-        assert_eq!(live(s.lookup(&t)).unwrap().0, who("admin"));
+        assert!(live(s.lookup(&t)).is_some());
         pass(59 * 60).await;
         assert!(s.peek(&t).is_some());
         pass(2 * 60).await;
@@ -717,8 +732,7 @@ mod tests {
         assert!(live(s.redeem("чужой")).is_none());
         // Один раз и той сессией, которой выдан.
         let (ta, tb) = (s.ticket(&a).unwrap(), s.ticket(&b).unwrap());
-        assert_eq!(live(s.redeem(&ta)).unwrap().0, who("admin"));
-        assert_eq!(live(s.redeem(&tb)).unwrap().0, who("root"));
+        let (la, lb) = (live(s.redeem(&ta)).unwrap(), live(s.redeem(&tb)).unwrap());
         assert!(live(s.redeem(&ta)).is_none());
         // Срок.
         let (on_time, late) = (s.ticket(&a).unwrap(), s.ticket(&a).unwrap());
@@ -739,6 +753,7 @@ mod tests {
         s.end(&a);
         assert!(live(s.redeem(&t)).is_none());
         assert_eq!(s.ticket(&a), None);
+        assert!(ready(pin!(la.ended())).await && !ready(pin!(lb.ended())).await);
     }
 
     #[tokio::test(start_paused = true)]
@@ -749,7 +764,7 @@ mod tests {
         pass(3590).await;
         let ticket = s.ticket(&t).unwrap();
         pass(5).await;
-        let l = live(s.redeem(&ticket)).unwrap().1;
+        let l = live(s.redeem(&ticket)).unwrap();
         pass(3590).await;
         assert!(s.peek(&t).is_some());
         s.end(&t);

@@ -1,6 +1,8 @@
 // Протокол соединения с модулем: rust/crates/awgm-mod-terminal/BEHAVIOR.md, «API и события».
 
-export const CLOSE_URL = '/api/m/terminal/close';
+/** Закрытие сеанса: путь модуля и полный адрес — `sendBeacon` идёт мимо `apiFor`. */
+export const CLOSE_PATH = '/close';
+export const CLOSE_URL = `/api/m/terminal${CLOSE_PATH}`;
 
 export type Phase = 'connecting' | 'connected' | 'lost' | 'elsewhere' | 'taken' | 'closed' | 'ended' | 'noLogin';
 
@@ -8,17 +10,15 @@ export type ServerMsg =
 	| { t: 'hello'; sid: string; from: number; to: number; reset: boolean; pre?: string }
 	| { t: 'exit'; code?: number; signal?: number };
 
-export function wsUrl(
-	loc: { protocol: string; host: string },
-	q: { client: string; sid?: string; have?: number; cols: number; rows: number; takeover: boolean },
-): string {
+/** Путь соединения внутри модуля; узел, схему и билет добавляет `apiFor`. */
+export function wsPath(q: { client: string; sid?: string; have?: number; cols: number; rows: number; takeover: boolean }): string {
 	const p = new URLSearchParams({ client: q.client });
 	if (q.sid !== undefined) p.set('sid', q.sid);
 	if (q.have !== undefined) p.set('have', String(q.have));
 	p.set('cols', String(q.cols));
 	p.set('rows', String(q.rows));
 	p.set('takeover', q.takeover ? '1' : '0');
-	return `${loc.protocol === 'https:' ? 'wss:' : 'ws:'}//${loc.host}/api/m/terminal/ws?${p}`;
+	return `/ws?${p}`;
 }
 
 /** Размер окна, который примет модуль: до 500×200 (B11). `null` — экран ещё не измерен. */

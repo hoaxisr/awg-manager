@@ -20,6 +20,14 @@ pub enum FreeVpnError {
     #[error("{0}")]
     NotOwned(String),
 
+    /// Туннеля, с которым просили работать, у ядра нет.
+    #[error("{0}")]
+    TunnelGone(String),
+
+    /// Ядро отвергло запись туннеля (4xx) — она точно не применена. Текст ядра.
+    #[error("{0}")]
+    RouterRefused(String),
+
     #[error("{0}")]
     NoAccount(String),
 
@@ -68,6 +76,14 @@ pub enum FreeVpnError {
     #[error("{0}")]
     OutcomeUnknown(String),
 
+    /// Ядро не подняло туннель (`state: error`) — текст его, либо не применило запись в срок.
+    #[error("{0}")]
+    TunnelError(String),
+
+    /// Туннель записан, но ни с одним из найденных серверов связи нет.
+    #[error("{0}")]
+    NotConnected(String),
+
     #[error("{0}")]
     Storage(String),
 
@@ -86,6 +102,8 @@ impl FreeVpnError {
             Self::IncompatibleProtocol(_) => "freevpn.incompatible_protocol",
             Self::InvalidLicense(_) => "freevpn.invalid_license",
             Self::NotOwned(_) => "freevpn.not_owned",
+            Self::TunnelGone(_) => "freevpn.tunnel_gone",
+            Self::RouterRefused(_) => "freevpn.router_refused",
             Self::NoAccount(_) => "freevpn.no_account",
             Self::KeyInUse { .. } => "freevpn.key_in_use",
             Self::AddressInUse(_) => "freevpn.address_in_use",
@@ -100,6 +118,8 @@ impl FreeVpnError {
             Self::Upstream(_) => "freevpn.upstream_error",
             Self::TunnelsUnavailable(_) => "freevpn.tunnels_unavailable",
             Self::OutcomeUnknown(_) => "freevpn.outcome_unknown",
+            Self::TunnelError(_) => "freevpn.tunnel_error",
+            Self::NotConnected(_) => "freevpn.not_connected",
             Self::Storage(_) => "freevpn.storage_error",
             Self::ProtonNoSession(_) => "freevpn.proton_no_session",
             Self::ProtonKeyExpired(_) => "freevpn.proton_key_expired",
@@ -111,8 +131,10 @@ impl FreeVpnError {
         match self {
             Self::InvalidInput(_)
             | Self::IncompatibleProtocol(_)
-            | Self::InvalidLicense(_) => 400,
+            | Self::InvalidLicense(_)
+            | Self::RouterRefused(_) => 400,
             Self::NotOwned(_) => 403,
+            Self::TunnelGone(_) => 404,
             Self::NoAccount(_)
             | Self::KeyInUse { .. }
             | Self::AddressInUse(_)
@@ -126,7 +148,11 @@ impl FreeVpnError {
             | Self::ProtonKeyExpired(_) => 409,
             Self::RateLimited(_) => 429,
             Self::Storage(_) => 500,
-            Self::Upstream(_) | Self::TunnelsUnavailable(_) | Self::OutcomeUnknown(_) => 502,
+            Self::Upstream(_)
+            | Self::TunnelsUnavailable(_)
+            | Self::OutcomeUnknown(_)
+            | Self::TunnelError(_)
+            | Self::NotConnected(_) => 502,
             Self::ScannerUnavailable(_) => 503,
         }
     }

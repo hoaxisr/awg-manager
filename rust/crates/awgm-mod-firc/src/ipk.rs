@@ -389,7 +389,7 @@ mod tests {
     use flate2::write::GzEncoder;
     use std::fs;
     use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+    use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
     use std::time::{SystemTime, UNIX_EPOCH};
     use tar::{Builder, Header};
 
@@ -399,7 +399,7 @@ mod tests {
 
     impl TempFile {
         fn with_bytes(name: &str, bytes: &[u8]) -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
+            static NEXT: AtomicU32 = AtomicU32::new(0);
             let nonce = NEXT.fetch_add(1, AtomicOrdering::Relaxed);
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)

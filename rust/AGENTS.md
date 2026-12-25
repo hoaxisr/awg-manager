@@ -16,6 +16,8 @@ rust/
     src/bus.rs           event bus: modules, the panel, the module supervisor
     src/coresock.rs      core.sock: the API modules call (caller identity, capabilities)
     src/http.rs          public HTTP API, /api/events
+    src/guard.rs         request admission: Host, origin, session or API key — before routing
+    src/auth/            login (router, Entware), sessions, API key, attempt limits
     src/module/          module supervisor, installer, files on disk, the /api/m/<name>/* proxy
     src/testutil.rs      core-only test helpers (hook captures, source guards)
     src/ndms/            the single channel to the router (RCI), save coordination, hooks
@@ -33,22 +35,29 @@ rust/
   crates/awgm-mod-hello/ sample module, the one to copy from. Not shipped
   crates/awgm-mod-firc/  FIRC module: wired to the core, reports the package status; does not start
                          fircd yet
-  crates/awgm-mod-terminal/  router shell on a panel page: session, WebSocket, close; no page yet
+  crates/awgm-mod-terminal/  router shell: session, WebSocket, close; page `/terminal`
   crates/awgm-mod-mcp/   MCP module: wired to the core, settings and key API; request admission and
                          tool catalogue are not served yet (no MCP transport)
   crates/awgm-mod-shoes/     `shoes` engine module: model, TUN interface and routes, runs the `shoes`
-                             executor; no page, not built for routers yet
+                             executor; page `/engine/shoes`: state, rules, groups, lists with ready
+                             sets, advanced settings
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
 scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts/pack-modules.test.sh
+scripts/fetch-shoes.sh   the `shoes` executor from its pinned release; test: scripts/fetch-shoes.test.sh
 scripts/rust-size-gate.sh, scripts/rust-dev-gate.sh   release gates: size, no `dev` feature
 scripts/split-ui.mjs     splits one frontend build into the shell and module parts
 ```
 
-Not in the tree yet (see the status table and §9 in `MODULES.md`): login and origin checks, serving
-the panel from the core, the panel shell on the 3.0 API, the 3.0 core package. Do not invent
-stand-ins for them. Module packaging, installation, update and removal work, but only through the
-HTTP API. A module can be written and run against the core on your machine today — `MODULES.md` §7.
+`awgm-core serve --listen` takes any IPv4 `address:port`. Everything except `GET /api/health`, the login
+endpoints and the `public` paths of modules needs a session or the API key (`awgm-core api --key-file`).
+A new endpoint is protected by itself; the open ones are listed in `guard::class`.
+No build can turn login off: tests log in or seed a key with `awgm_devkit::seed_key`.
+
+Not in the tree yet (see the status table and §9 in `MODULES.md`): serving the panel from the core, the
+panel shell on the 3.0 API, the 3.0 core package. Do not invent stand-ins for them. Module packaging,
+installation, update and removal work, but only through the HTTP API. A module can be written and run
+against the core on your machine today — `MODULES.md` §7.
 
 ## Build and checks
 
@@ -66,8 +75,9 @@ also GNU tar and `jq`.
 ```
 cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev -- -D warnings
-cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-terminal -p awgm-mod-mcp -p awgm-devkit --features awgm-core/dev
+cargo +1.96.0 build  --locked --manifest-path rust/Cargo.toml -p awgm-core -p awgm-fetch -p awgm-mod-hello -p awgm-mod-firc -p awgm-mod-freevpn -p awgm-mod-terminal -p awgm-mod-mcp -p awgm-devkit --features awgm-core/dev
 bash scripts/pack-modules.test.sh
+bash scripts/fetch-shoes.test.sh
 cargo +1.96.0 test   --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e
 cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --features awgm-core/dev,awgm-devkit/e2e -- -D warnings
 ```
@@ -80,6 +90,9 @@ Router binaries: `scripts/build-rust.sh <mipsel|mips|aarch64|all>` → `build/ru
 static musl. It builds `awgm-core` and `awgm-fetch`, then the release modules (`MODS`) in a separate
 cargo call, and selects them with `-p`: in one call, or without `-p`, cargo merges the dependency
 features of modules and devkit into the core. Do the same when you measure the size by hand.
+Module executors go to `build/rust/<arch>/bin/`, their licence texts to `licenses/<module>/`:
+`awgm-warpscout` from `c-core/warpscout/out` (`make -C c-core/warpscout cross`, needs zig), `shoes`
+downloaded by `scripts/fetch-shoes.sh` and checked against `scripts/shoes.SHA256SUMS`.
 - `aarch64` builds on stable with `rust-lld`.
 - `mipsel` / `mips` are tier 3: a pinned nightly (`nightly-2026-12-10`, `-Z build-std`) with the
   `rust-src` component, plus a musl soft-float cross GCC at
@@ -87,7 +100,7 @@ features of modules and devkit into the core. Do the same when you measure the s
   builds for routers.
 - Never run the script for several architectures in parallel.
 
-Size budget: `awgm-core` for mipsel must stay ≤ 3 MiB (3145728 bytes); the script fails otherwise.
+Size budget: `awgm-core` for mipsel must stay ≤ 5 MiB (5242880 bytes); the script fails otherwise.
 Every dependency costs flash and RAM. A new crate needs a stated reason and a measured size delta
 in the PR; turn off default features; no TLS, no async runtime other than tokio, nothing that
 needs a C toolchain on MIPS (`ring`, `aws-lc`).

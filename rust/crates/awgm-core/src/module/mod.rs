@@ -43,6 +43,8 @@ pub struct Installed {
     pub manifest: Arc<Manifest>,
     pub dir: PathBuf,
     pub source: Source,
+    /// От прежней версии остался один манифест (П9): запускать нечего.
+    pub bare: bool,
 }
 
 /// Модуль установлен, но файлы его негодны (B14): в списке он `failed` с этой причиной.
@@ -76,6 +78,11 @@ impl Found {
         if let Found::Ok(i) = self { Some(i) } else { None }
     }
 
+    /// Хук удаления запустить нечем.
+    fn hookless(&self) -> bool {
+        self.installed().is_none_or(|i| i.bare)
+    }
+
     /// `None` — не прочитана.
     fn version(&self) -> Option<&str> {
         match self {
@@ -95,11 +102,11 @@ impl Found {
     }
 }
 
-const NO_KMOD: &str = "requires.kmod не поддержан";
+const NO_KMOD: &str = "компоненту нужен модуль ядра роутера: это не поддерживается";
 
 /// Причина `outdated` стороннего модуля (Q11).
 pub(crate) fn wrong_contract() -> String {
-    format!("нужна версия модуля для контракта {CONTRACT}")
+    format!("нужна версия компонента для контракта {CONTRACT}")
 }
 
 /// Установленные модули: одна карта на надзор и право группы. Замок не держится через `await`;
@@ -179,6 +186,8 @@ pub struct ModuleInfo {
     /// «Запустить» применимо (F3): `stopped`/`failed` и ожидание по `/blocked`; ожидание
     /// `requires.modules` — нет (П16).
     pub startable: bool,
+    /// Хук удаления запустить нечем: удаление обойдётся без него.
+    pub hookless: bool,
 }
 
 impl ModuleInfo {
@@ -392,7 +401,6 @@ impl Modules {
     }
 
     /// Пути, доступные без входа (ADR-0024 п.4), — из манифестов модулей с годными файлами.
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — задача 9"))]
     pub fn public_paths(&self) -> Vec<String> {
         self.x.reg.slots().iter().filter_map(|s| s.found.installed()).flat_map(|i| i.manifest.public.iter().cloned()).collect()
     }
@@ -421,6 +429,7 @@ impl Modules {
                     stderr_tail: sh.tail.iter().cloned().collect(),
                     // Процесс при `startable` — только хук, брошенный вызвавшим.
                     startable: sh.startable && !sh.claimed && sh.pid.is_none(),
+                    hookless: s.found.hookless(),
                 }
             })
             .collect()
@@ -594,7 +603,8 @@ pub struct Claim {
 impl Claim {
     /// Хук удаления (MODULES.md §4): `bin uninstall`, срок `HOOK_BOUND`, код 0 — `Ok`. Отмена
     /// хук не прерывает: он идёт под надзором владельца до конца или срока, до тех пор модуль
-    /// не запустить; повторный вызов ждёт его же, `claim` и `retire` — снимают.
+    /// не запустить; повторный вызов ждёт его же, `claim` и `retire` — снимают. Запустить
+    /// нечем (`ModuleInfo::hookless`) — `Ok` и строка `W`.
     pub async fn hook(&self) -> Result<(), HookError> {
         if self.m.x.reg.lock().closed {
             return Err(HookError::Closed);

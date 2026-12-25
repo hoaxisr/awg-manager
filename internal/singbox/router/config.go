@@ -1142,7 +1142,7 @@ func isAutolistOwnerRule(r Rule) bool {
 // The Autolist owner is protected wherever it occurs; the original four rules
 // additionally have their existing prefix semantics in systemPrefixLen.
 func isSystemRule(r Rule) bool {
-	return isSystemSniffRule(r) || isSystemHijackRule(r) || isSystemUDPTimeoutRule(r) || isSystemPrivateRule(r) || isAutolistOwnerRule(r)
+	return isSystemSniffRule(r) || isFakeIPSniffRule(r) || isSystemHijackRule(r) || isSystemUDPTimeoutRule(r) || isSystemPrivateRule(r) || isAutolistOwnerRule(r)
 }
 
 // IsSystemRule reports a rule EnsureSystemRules keeps on top (sniff,
@@ -1158,7 +1158,7 @@ func IsSystemRule(r Rule) bool { return isSystemRule(r) }
 func (c *RouterConfig) systemPrefixLen() int {
 	n := 0
 	for _, r := range c.Route.Rules {
-		if isSystemSniffRule(r) || isSystemHijackRule(r) || isSystemPrivateRule(r) {
+		if isSystemSniffRule(r) || isFakeIPSniffRule(r) || isSystemHijackRule(r) || isSystemPrivateRule(r) {
 			n++
 			continue
 		}

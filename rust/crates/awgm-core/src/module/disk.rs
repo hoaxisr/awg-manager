@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use awgm_proto::catalog::{Catalog, FILE_URL_DEV_ONLY};
 use awgm_proto::error::Code;
-use awgm_proto::manifest::{Foreign, Manifest, ManifestError};
+use awgm_proto::manifest::{Foreign, L10n, Manifest, ManifestError};
 use awgm_proto::name::ModuleName;
 use serde::{Deserialize, Serialize};
 
@@ -243,19 +243,27 @@ pub fn need(archive: u64, unpacked: u64, ubifs: bool) -> u64 {
     archive.saturating_add(packed(unpacked, ubifs)).saturating_add(SPACE_RESERVE)
 }
 
-fn packed(n: u64, ubifs: bool) -> u64 {
+/// Сколько распакованное займёт на накопителе (оценка).
+pub fn packed(n: u64, ubifs: bool) -> u64 {
     if ubifs { n / 2 } else { n }
 }
 
 /// Что освободит `strip` (П8): файлы версии, кроме её `manifest.json`. Блокирующее.
 pub fn freed(old: &Path, ubifs: bool) -> u64 {
-    fn size(p: &Path) -> u64 {
-        match std::fs::symlink_metadata(p) {
-            Ok(m) if m.is_dir() => entries(p).map(|p| size(&p)).sum(),
-            m => m.map_or(0, |m| m.len()),
-        }
-    }
     packed(entries(old).filter(|p| *p != old.join("manifest.json")).map(|p| size(&p)).sum(), ubifs)
+}
+
+/// Сколько занимает каталог версии целиком — по правилу `packed`. Блокирующее.
+pub fn occupied(dir: &Path, ubifs: bool) -> u64 {
+    packed(size(dir), ubifs)
+}
+
+/// Байты файлов под `p`; чего нет — 0.
+fn size(p: &Path) -> u64 {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() => entries(p).map(|p| size(&p)).sum(),
+        m => m.map_or(0, |m| m.len()),
+    }
 }
 
 /// Содержимое каталога; что не прочиталось — нет.
@@ -287,38 +295,42 @@ fn statfs(p: &Path) -> io::Result<libc::statfs> {
 pub struct Unfit {
     pub code: Code,
     pub why: String,
-    /// Имя из манифеста, если прочитано.
+    /// Имя и название из манифеста, если прочитаны.
     pub name: Option<ModuleName>,
+    pub title: Option<L10n>,
 }
 
 /// Распакованный каталог годен (B8). `name` — какой модуль каталога ждали; `None` — сторонний: имя
 /// `x-…` и контракт этого ядра (Q11, Q14). Блокирующее.
 pub fn accept(dir: &Path, name: Option<&ModuleName>, arch: &str) -> Result<Manifest, Unfit> {
     let mf = dir.join("manifest.json");
-    let bad = |e: &dyn std::fmt::Display| Unfit { code: Code::BadArchive, why: format!("{}: {e}", mf.display()), name: None };
-    let foreign = |name: ModuleName| Unfit { code: Code::VersionMismatch, why: wrong_contract(), name: Some(name) };
+    let bad = |e: &dyn std::fmt::Display| Unfit { code: Code::BadArchive, why: format!("{}: {e}", mf.display()), name: None, title: None };
+    let read = |code, why, m: Manifest| Unfit { code, why, name: Some(m.name), title: Some(m.title) };
     let mut b = Vec::new();
     std::fs::File::open(&mf).and_then(|f| f.take(MANIFEST_MAX + 1).read_to_end(&mut b)).map_err(|e| bad(&e))?;
     if b.len() as u64 > MANIFEST_MAX {
         return Err(bad(&format_args!("больше {MANIFEST_MAX} байт")));
     }
     let m = Manifest::parse(&b).map_err(|e| match (Foreign::read(&b).filter(|_| name.is_none()), &e) {
-        (Some(f), _) => foreign(f.name),
+        (Some(f), _) => Unfit { code: Code::VersionMismatch, why: wrong_contract(), name: Some(f.name), title: None },
         // В тексте serde — имена полей из архива как есть.
         (None, ManifestError::Json(s)) => bad(&s.escape_debug()),
         (None, e) => bad(e),
     })?;
     match name {
         Some(n) if *n != m.name => return Err(bad(&format_args!("имя {}", m.name))),
-        None if !m.name.is_third_party() => return Err(bad(&format_args!("имя {}, а у стороннего модуля — x-…", m.name))),
-        None if !m.compatible(crate::VERSION) => return Err(foreign(m.name)),
+        None if !m.name.is_third_party() => {
+            let why = bad(&format_args!("имя {}, а у стороннего компонента — x-…", m.name)).why;
+            return Err(read(Code::BadArchive, why, m));
+        }
+        None if !m.compatible(crate::VERSION) => return Err(read(Code::VersionMismatch, wrong_contract(), m)),
         // Подтверждать нечего: такой модуль не запустится.
-        None if m.requires.kmod => return Err(Unfit { code: Code::BadArchive, why: NO_KMOD.to_owned(), name: Some(m.name) }),
+        None if m.requires.kmod => return Err(read(Code::BadArchive, NO_KMOD.to_owned(), m)),
         _ => {}
     }
     match check_files(dir, &m, arch) {
         Ok(()) => Ok(m),
-        Err(why) => Err(Unfit { code: Code::BadArchive, why, name: Some(m.name) }),
+        Err(why) => Err(read(Code::BadArchive, why, m)),
     }
 }
 
@@ -594,7 +606,7 @@ pub(super) fn inspect(home: &Path, name: ModuleName, link: io::Result<PathBuf>) 
 }
 
 fn broken(name: ModuleName, version: Option<String>, why: String) -> Found {
-    Found::Broken(Broken { name, version, reason: format!("файлы модуля повреждены: {why}") })
+    Found::Broken(Broken { name, version, reason: format!("файлы компонента повреждены: {why}") })
 }
 
 /// Манифест версии, на которую указывает `current`. Хэши не пересчитываются (B4). Не разобрался,
@@ -622,7 +634,10 @@ fn load(home: &Path, name: &ModuleName, link: io::Result<PathBuf>) -> Result<Fou
         }
     };
     Ok(match fit(&dir, name, &m) {
-        Ok(()) => Found::Ok(Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk }),
+        Ok(()) => {
+            let bare = !std::fs::symlink_metadata(dir.join(&m.bin)).is_ok_and(|b| b.is_file());
+            Found::Ok(Installed { manifest: Arc::new(m), dir: home.join("current"), source: Source::Disk, bare })
+        }
         Err(e) => broken(name.clone(), Some(m.version), e),
     })
 }
@@ -753,7 +768,7 @@ mod tests {
         assert_eq!(got.keys().collect::<Vec<_>>(), ["x-alias", "x-own"]);
         for (n, r) in got {
             let why = r.unwrap_err();
-            assert!(why.starts_with("файлы модуля повреждены: ") && why.contains("colour\\u{202e}"), "{n}: {why}");
+            assert!(why.starts_with("файлы компонента повреждены: ") && why.contains("colour\\u{202e}"), "{n}: {why}");
         }
     }
 
@@ -794,7 +809,7 @@ mod tests {
         assert_eq!(got.keys().collect::<Vec<_>>(), ["bb", "cc", "cut", "dd", "ee", "gg", "hh", "real"]);
         for (n, r) in got {
             let why = r.expect_err(&n);
-            assert!(why.starts_with("файлы модуля повреждены: "), "{n}: {why}");
+            assert!(why.starts_with("файлы компонента повреждены: "), "{n}: {why}");
         }
     }
 
@@ -1105,7 +1120,7 @@ mod tests {
     fn catalog_json(version: &str, url: &str) -> String {
         let h = "0".repeat(64);
         serde_json::json!({"version": version, "modules": [{
-            "name": "aa", "title": {"ru": "А", "en": "A"}, "description": {"ru": "", "en": ""}, "requires": [],
+            "name": "aa", "title": {"ru": "А", "en": "A"}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
             "archives": {"mipsel": {"url": url, "size": 1, "unpackedSize": 1, "sha256": h}}
         }]})
         .to_string()
@@ -1186,6 +1201,18 @@ mod tests {
         let (n, ubifs) = free_space(&t.join("a/b/c")).unwrap();
         assert!(n > 0 && !ubifs);
         assert_eq!(free_space(&t.join("a/v/bin/x")), None);
+    }
+
+    // П8. Мутации: без вложенных → 400; без деления на ubifs → 1000 — красный.
+    #[test]
+    fn occupied_counts_tree_and_halves_on_ubifs() {
+        let t = TmpDir::new("occupied");
+        std::fs::create_dir_all(t.join("v/ui/_app")).unwrap();
+        for (f, n) in [("v/manifest.json", 100), ("v/bin", 300), ("v/ui/_app/a.js", 600)] {
+            std::fs::write(t.join(f), vec![0; n]).unwrap();
+        }
+        assert_eq!((occupied(&t.join("v"), false), occupied(&t.join("v"), true)), (1000, 500));
+        assert_eq!(occupied(&t.join("none"), false), 0);
     }
 
     /// Каталог с манифестом `aa` (`bin` и исполнитель `sub/ex`) и копиями `/bin/true` без права
@@ -1274,7 +1301,7 @@ mod tests {
         m.requires.kmod = true;
         put(&m, 0);
         let e = accept(&d, None, ARCH).unwrap_err();
-        assert_eq!((e.code, e.why.as_str(), e.name.as_ref()), (Code::BadArchive, "requires.kmod не поддержан", Some(&m.name)));
+        assert_eq!((e.code, e.why.as_str(), e.name.as_ref()), (Code::BadArchive, "компоненту нужен модуль ядра роутера: это не поддерживается", Some(&m.name)));
         m.requires.kmod = false;
         // Имя известно и у негодных файлов, и у чужого контракта — раньше, чем смотрятся бинари.
         std::fs::remove_file(d.join("sub/ex")).unwrap();

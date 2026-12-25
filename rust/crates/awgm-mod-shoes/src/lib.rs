@@ -18,6 +18,7 @@ mod lines;
 mod lists;
 mod log;
 mod manager;
+mod ntp;
 mod process;
 mod rulelist;
 mod supervise;

@@ -6,13 +6,14 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime};
 
 use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::exit;
 use awgm_proto::start::{self, bind, fail, serve};
-use tokio::sync::oneshot;
+use tokio::sync::{RwLock, oneshot};
 
 use crate::api;
 use crate::config::Secret;
@@ -29,6 +30,7 @@ const NAME: &str = "shoes";
 pub async fn run(
     get: impl Fn(&str) -> Option<String>,
     firc: Firc,
+    now: impl Fn() -> (SystemTime, Instant) + Send + 'static,
     stop: impl Future<Output = ()>,
 ) -> u8 {
     let env = match Env::read(get) {
@@ -63,11 +65,13 @@ pub async fn run(
         run_dir: env.run_dir.clone(),
         data_dir: data_dir.clone(),
         secret,
-        firc,
+        firc: firc.clone(),
+        now: Box::new(now),
     };
     if let Err(e) = manager::spawn(setup, tx.clone(), rx) {
         return fail(exit::CONFIG, e);
     }
+    let changes = Arc::new(RwLock::new(()));
     let app = api::router(api::St {
         core: core.clone(),
         store,
@@ -77,6 +81,9 @@ pub async fn run(
         run_dir: env.run_dir.clone(),
         data_dir,
         validating: Arc::default(),
+        selecting: Arc::default(),
+        firc,
+        changes: Arc::clone(&changes),
     });
     let server = serve(listener, app);
     let code = tokio::select! {
@@ -85,9 +92,10 @@ pub async fn run(
     };
     // shoes is stopped before the module ends; the interface stays (B39).
     let (done, stopped) = oneshot::channel();
-    if tx.send(Msg::Shutdown(done)).is_ok() {
-        let _ = stopped.await;
-    }
+    let _ = tx.send(Msg::Shutdown(done));
+    // No change begins from here on, and those that have are waited for (B66).
+    // shoes stops meanwhile, so that none waits for its controller.
+    let _ = tokio::join!(changes.write(), stopped);
     // No new connections; a request in flight does not hold the exit up.
     drop(server.close());
     code
@@ -109,6 +117,7 @@ async fn lifecycle(core: &Core, tx: &Sender<Msg>) -> u8 {
                 CoreEvent::Connected { .. }
                 | CoreEvent::TunnelChanged { .. }
                 | CoreEvent::TunnelDeleted { .. } => Msg::Converge,
+                CoreEvent::ClockSet {} => Msg::ClockSet,
                 CoreEvent::IfaceChanged {
                     id,
                     hook: HookName::IfDestroyed,

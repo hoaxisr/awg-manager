@@ -279,7 +279,7 @@ impl State {
                 // Мьютекс не держится через await ни здесь, ни в полёте — паники под ним нет.
                 HookKind::IfDestroyed => drop(self.gone.lock().unwrap_or_else(PoisonError::into_inner).insert(h.id.clone())),
                 HookKind::IfLayerChanged | HookKind::IfIpChanged => self.replay.push(h.clone()),
-                HookKind::IfCreated => {}
+                HookKind::IfCreated | HookKind::Time => {}
             }
         }
         // Имя ядра из хука (B17): годное по той же проверке, что ответ резолвера, —
@@ -313,6 +313,7 @@ impl State {
                     fields(&mut self.map, &h);
                 }
             }
+            HookKind::Time => {}
         }
     }
 
@@ -443,7 +444,7 @@ fn fields(map: &mut Map, h: &Hook) {
             _ => {}
         },
         HookKind::IfIpChanged if !h.address.is_empty() => i.address = h.address.clone(),
-        HookKind::IfIpChanged | HookKind::IfCreated | HookKind::IfDestroyed => {}
+        HookKind::IfIpChanged | HookKind::IfCreated | HookKind::IfDestroyed | HookKind::Time => {}
     }
 }
 
@@ -1170,7 +1171,10 @@ mod tests {
             }
         }
         let own = |n| ("ndms/ifaces.rs".to_owned(), n);
-        assert_eq!(found, vec![own("list literal"), own("system-name")]);
+        found.sort();
+        // `peer_remote` — единственное чтение по имени: пиров в карте нет.
+        let peers = ("ndms/facade.rs".to_owned(), "show/interface");
+        assert_eq!(found, vec![peers, own("list literal"), own("system-name")]);
     }
     // --- P3, задача 5: тип записи, имя ядра из хука, барьер списков (FakeNdms).
 

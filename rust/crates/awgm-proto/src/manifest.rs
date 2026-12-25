@@ -25,6 +25,10 @@ pub struct Manifest {
     pub bin: String,
     pub executors: Vec<Executor>,
     pub requires: Requires,
+    /// Раздел меню, под которым компонент стоит в списке панели. Сторонний может не называть, у
+    /// модуля каталога поля требует упаковка (`awgm-devkit catalog`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<ShellSection>,
     /// Группа взаимоисключения; поля нет — модуль ни с кем не делит движок.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusive: Option<Exclusive>,
@@ -177,7 +181,7 @@ impl Manifest {
         }
         for (field, set) in [("contract", self.contract.is_some()), ("author", self.author.is_some())] {
             if set != self.name.is_third_party() {
-                let why = if set { "только у стороннего модуля (имя x-…)" } else { "обязательно у стороннего модуля (имя x-…)" };
+                let why = if set { "только у стороннего компонента (имя x-…)" } else { "обязательно у стороннего компонента (имя x-…)" };
                 return Err(ManifestError::Invalid(format!("{field}: {why}")));
             }
         }
@@ -268,7 +272,7 @@ impl Manifest {
             }
         }
         if let Some(i) = self.requires.modules.iter().position(|m| *m == self.name) {
-            return bad(format!("requires.modules[{i}]"), self.name.as_str(), "модуль не зависит от себя");
+            return bad(format!("requires.modules[{i}]"), self.name.as_str(), "компонент не зависит от себя");
         }
         Ok(())
     }
@@ -372,6 +376,7 @@ mod tests {
             bin: "awgm-mod-ingress".into(),
             executors: vec![Executor { name: "xhttpd".into(), path: "bin/xhttpd".into() }],
             requires: Requires { modules: vec![], kmod: false },
+            group: None,
             exclusive: None,
             capabilities: vec![Capability::TunnelsRead, Capability::NdmsRead, Capability::NdmsWrite],
             resources: vec!["ingress.list".into(), "ingress.clients".into()],
@@ -431,6 +436,16 @@ mod tests {
             assert_eq!(serde_json::to_value(section(s).unwrap()).unwrap(), json!(s));
         }
         assert!(matches!(section("manage"), Err(ManifestError::Json(_))));
+    }
+
+    // Группа — раздел меню из того же закрытого списка; сторонний может её не называть. Мутация:
+    // `String` вместо перечисления → `vpn` принят, красный.
+    #[test]
+    fn manifest_group_optional_and_closed() {
+        let group = |v: &Value| Manifest::parse(&with(|m| m["group"] = v.clone())).map(|m| m.group);
+        assert_eq!(Manifest::parse(INGRESS.as_bytes()).unwrap().group, None);
+        assert_eq!(group(&json!("rules")).unwrap(), Some(ShellSection::Rules));
+        assert!(matches!(group(&json!("vpn")), Err(ManifestError::Json(e)) if e.contains("vpn")));
     }
 
     // Мутация: снять `deny_unknown_fields` у `Manifest` → красный.

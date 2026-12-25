@@ -37,6 +37,8 @@ pub enum RouterVerdict {
     Unavailable(&'static str),
     /// То же, но доказательство пароля роутеру уже ушло: отказ он мог засчитать.
     Unsure(&'static str),
+    /// Прекращена по `stop`: доказательство не ушло.
+    Stopped,
 }
 
 /// Проверка пары у роутера `at` — веб-сервера роутера, не RCI. `stop` прекращает её, пока доказательство пароля
@@ -47,7 +49,7 @@ pub async fn verify(at: SocketAddr, login: &str, password: Zeroizing<Vec<u8>>, k
     let r = tokio::select! {
         biased;
         r = &mut exchange => r,
-        () = stop => if sent.load(Relaxed) { exchange.await } else { Err("ядро останавливается") },
+        () = stop => if sent.load(Relaxed) { exchange.await } else { return RouterVerdict::Stopped },
     };
     r.unwrap_or_else(if sent.load(Relaxed) { RouterVerdict::Unsure } else { RouterVerdict::Unavailable })
 }

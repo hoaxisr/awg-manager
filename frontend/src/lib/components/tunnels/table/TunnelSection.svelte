@@ -93,7 +93,7 @@
 		padding: 16px;
 		border-radius: 8px;
 		background: var(--color-bg-tertiary);
-		color: var(--color-text-muted);
+		color: var(--color-text-secondary);
 		font-size: 14px;
 	}
 </style>

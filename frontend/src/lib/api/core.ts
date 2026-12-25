@@ -26,6 +26,15 @@ export function onAuthLoss(fn: (why: AuthLoss) => void): () => void {
 	};
 }
 
+/** Номер входа: 401 на запрос, отправленный до нового входа, — о прежней сессии. */
+let generation = 0;
+
+export const authGeneration = () => generation;
+
+export function authRenewed() {
+	generation++;
+}
+
 export interface CoreInit {
 	method?: string;
 	body?: unknown;
@@ -35,6 +44,7 @@ export interface CoreInit {
 
 export async function coreFetch<T>(path: string, init: CoreInit = {}): Promise<T> {
 	const { method = 'GET', body, signal, keepalive } = init;
+	const sentIn = generation;
 	const res = await fetch(path, {
 		method,
 		credentials: 'same-origin',
@@ -46,7 +56,7 @@ export async function coreFetch<T>(path: string, init: CoreInit = {}): Promise<T
 	const text = await res.text();
 	if (!res.ok) {
 		const err = errorOf(res.status, text);
-		if (err.status === 401 && (err.code === 'auth_required' || err.code === 'session_expired')) {
+		if (err.status === 401 && sentIn === generation && (err.code === 'auth_required' || err.code === 'session_expired')) {
 			for (const fn of authLossListeners) fn(err.code);
 		}
 		throw err;

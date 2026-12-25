@@ -275,7 +275,7 @@ pub async fn delete(core: &Core, id: &str) -> Result<(), CoreError> {
     }
 }
 
-async fn write(core: &Core, cmds: Vec<Value>, tolerate: &[&str]) -> Result<(), CoreError> {
+pub async fn write(core: &Core, cmds: Vec<Value>, tolerate: &[&str]) -> Result<(), CoreError> {
     let tolerate = tolerate.iter().map(|t| (*t).to_owned()).collect();
     core.ndms_write(&WriteReq { cmds, tolerate })
         .await

@@ -91,6 +91,9 @@ pub struct Access {
     files: ShadowFiles,
     bus: Bus,
     router: Arc<Mutex<Router>>,
+    /// Почему пароль не проверяется, по `Method`: в журнале это уже есть. Проверенный пароль, пусть и неверный, —
+    /// снова ничего.
+    unchecked: Arc<Mutex<[Option<String>; 2]>>,
     /// Секунды `CLOCK_BOOTTIME`.
     boot: fn() -> u64,
 }
@@ -123,7 +126,7 @@ impl Access {
         let ttl = hours(store.get().settings.auth.session_ttl_hours);
         let (sessions, stamps) = Sessions::load(state, ttl, boot);
         let router = Router { fails: RouterFails::restore(stamps, boot()), busy: Some(watch::Sender::new(())) };
-        Access { auth: Auth::new(sessions, store), kdf: Kdf::new(), ndms, files, bus, router: Arc::new(Mutex::new(router)), boot }
+        Access { auth: Auth::new(sessions, store), kdf: Kdf::new(), ndms, files, bus, router: Arc::new(Mutex::new(router)), unchecked: Arc::default(), boot }
     }
 
     /// Токен новой сессии. Проверка и запись её исхода идут своей задачей: ушедший клиент не отменяет ни
@@ -151,6 +154,9 @@ impl Access {
             Method::Router => self.by_router(key, &from, &login, password).await,
             Method::Entware => self.by_entware(&from, login, password).await,
         };
+        if !matches!(checked, Err(Refusal::Unchecked(_))) {
+            self.unchecked()[method as usize] = None;
+        }
         match checked {
             Ok(()) => {
                 log::info(format_args!("{from}: пароль принят"));
@@ -175,7 +181,7 @@ impl Access {
             Checked::Rejected => Err(wrong()),
             Checked::Weak => Err(Refusal::Counted(ApiError::new(Code::WeakPassword, "пароль по умолчанию: задайте свой командой passwd"))),
             Checked::Unavailable => {
-                log::error(format_args!("{from}: пароль не проверен: базы учёток Entware не читаются"));
+                self.not_checked(Method::Entware, from, &"базы учёток Entware не читаются");
                 Err(Refusal::Unchecked(ApiError::new(Code::EntwareUnavailable, "учётные записи Entware недоступны")))
             }
         }
@@ -183,7 +189,7 @@ impl Access {
 
     async fn by_router(&self, key: ClientKey, from: &str, login: &str, password: Zeroizing<Vec<u8>>) -> Result<(), Refusal> {
         let unavailable = |why: &dyn Display| {
-            log::error(format_args!("{from}: пароль не проверен: {why}"));
+            self.not_checked(Method::Router, from, why);
             Refusal::Unchecked(ApiError::new(Code::RouterUnavailable, "роутер не смог проверить пароль"))
         };
         let http = self.ndms.http_config().await.map_err(|e| unavailable(&e))?;
@@ -199,20 +205,37 @@ impl Access {
             RouterVerdict::Ok => Ok(()),
             RouterVerdict::Invalid => Err(wrong()),
             RouterVerdict::Unavailable(why) | RouterVerdict::Unsure(why) => Err(unavailable(&why)),
+            RouterVerdict::Stopped => Err(stopping()),
         }
+    }
+
+    /// Одна строка, пока причина та же: такие попытки клиенту не считаются, и журнал рос бы без предела.
+    fn not_checked(&self, method: Method, from: &str, why: &dyn Display) {
+        let why = Some(why.to_string());
+        let told = &mut self.unchecked()[method as usize];
+        if *told != why {
+            log::error(format_args!("{from}: пароль не проверен: {}", why.as_deref().unwrap_or_default()));
+            *told = why;
+        }
+    }
+
+    fn unchecked(&self) -> MutexGuard<'_, [Option<String>; 2]> {
+        self.unchecked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn begin_exchange(&self, key: ClientKey, from: &str, policy: &Lockout) -> Result<(RouterAttempt, watch::Receiver<()>), Refusal> {
         let mut r = self.router();
         let Some(busy) = r.busy.as_ref().map(watch::Sender::subscribe) else {
-            return Err(Refusal::Unchecked(ApiError::new(Code::Unavailable, "ядро останавливается")));
+            return Err(stopping());
         };
         let now = (self.boot)();
         let attempt = r.fails.begin(key, policy, now).map_err(|e| {
             router_closed(&mut r.fails, key, from, policy, now);
             Refusal::Unchecked(match e {
                 RouterDenied::Wait(d) => too_many(d),
-                RouterDenied::NoBudget => ApiError::new(Code::RouterUnavailable, "политика блокировки роутера не оставляет попыток"),
+                // `reason` — для панели: повтор здесь не поможет, пока не сменят политику.
+                RouterDenied::NoBudget => ApiError::new(Code::RouterUnavailable, "политика блокировки роутера не оставляет попыток")
+                    .with_details(serde_json::json!({ "reason": "lockout_policy" })),
             })
         })?;
         Ok((attempt, busy))
@@ -222,7 +245,7 @@ impl Access {
     fn end_exchange(&self, attempt: RouterAttempt, key: ClientKey, from: &str, policy: &Lockout, verdict: &RouterVerdict) {
         let mut r = self.router();
         match verdict {
-            RouterVerdict::Ok | RouterVerdict::Unavailable(_) => r.fails.released(attempt),
+            RouterVerdict::Ok | RouterVerdict::Unavailable(_) | RouterVerdict::Stopped => r.fails.released(attempt),
             RouterVerdict::Invalid | RouterVerdict::Unsure(_) => {
                 let now = (self.boot)();
                 r.fails.failed(attempt, now);
@@ -237,15 +260,21 @@ impl Access {
 
     /// Остановка ядра. Сразу: новые обмены с роутером не начинаются, а не отправившие доказательства пароля
     /// прекращаются — отказа за ними нет. Возвращённое ждёт остальных — их исход записан; каждому осталось не
-    /// больше двух запросов, то есть `2 × ROUTER_BOUND` от этого вызова.
+    /// больше двух запросов, то есть `2 × ROUTER_BOUND` от этого вызова. В конце пишет файл: обращения к
+    /// сессиям его не трогали.
     pub fn settle(&self) -> impl Future<Output = ()> + Send + use<> {
-        let busy = self.router().busy.take();
+        let x = self.clone();
+        let busy = x.router().busy.take();
         if let Some(busy) = &busy {
             busy.send_replace(());
         }
         async move {
             if let Some(busy) = busy {
                 busy.closed().await;
+            }
+            let r = x.router();
+            if let Err(e) = x.auth.sessions.save(r.fails.stamps()) {
+                log::error(format_args!("остановка: сессии и отказы роутера не записаны: {e}"));
             }
         }
     }
@@ -334,6 +363,11 @@ fn router_closed(fails: &mut RouterFails, key: ClientKey, from: &str, policy: &L
     }
 }
 
+/// Остановка ядра — не отказ проверки: строки в журнале нет, ответ один — начат обмен или нет.
+fn stopping() -> Refusal {
+    Refusal::Unchecked(ApiError::new(Code::Unavailable, "ядро останавливается"))
+}
+
 /// Один ответ на все отказы: по нему не узнать, есть ли такой логин.
 fn wrong() -> Refusal {
     Refusal::Counted(ApiError::new(Code::AuthFailed, "неверный логин или пароль"))
@@ -360,7 +394,7 @@ pub(crate) mod tests {
     use crate::module::exclusive::Exclusive;
     use crate::module::install::Installer;
     use crate::module::{Modules, Registry, disk};
-    use crate::ndms::hooks::{HOOKS_CAP, Hook};
+    use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};
     use crate::testutil::{FakeNdms, Reply, TmpDir, guarded, read_req, resp};
     use crate::tunnel::supervisor;
     use crate::tunnel::world::{World, test_world};
@@ -800,6 +834,7 @@ pub(crate) mod tests {
             crate::log::take_lines();
             let r = x.login(LAN, PASSWORD).await;
             assert_eq!(r.brief(), no(503, "router_unavailable"), "{why}");
+            assert!(r.json().get("details").is_none(), "{why}: {r:?}");
             assert!(!r.text.contains(why), "{r:?}");
             let log = crate::log::take_lines();
             assert!(log.iter().any(|l| l.starts_with("E вход: способ router, клиент 192.168.1.5: пароль не проверен: ") && l.contains(why)), "{log:?}");
@@ -811,13 +846,125 @@ pub(crate) mod tests {
         refused("роутер без пароля").await;
         x.a.set_mode(FakeMode::Normal);
         let asked = x.a.requests();
-        x.f.set_iface("Bridge0", json!({"address": ""}));
-        refused("у Bridge0 нет адреса").await;
-        x.f.set_iface("Bridge0", json!({"address": "127.0.0.1"}));
         x.f.clear_rules();
         x.f.get_rule(HTTP, Reply::Transport);
         refused(HTTP).await;
         assert_eq!(x.a.requests(), asked);
+    }
+
+    // Моста в карте нет — его ищет список, адреса нет и там — 503, но не навсегда: адрес приносит хук. Мутации: адрес
+    // только из списка; без списка, когда в карте адреса нет → красный.
+    #[tokio::test(start_paused = true)]
+    async fn login_router_address_comes_with_the_hook() {
+        let x = hx().await;
+        let hook = |kind, address: &str| Hook { kind, id: "Bridge0".into(), system_name: "br0".into(), layer: String::new(), level: String::new(), address: address.into() };
+        x.w.ndms.ifaces().apply(hook(HookKind::IfDestroyed, ""));
+        assert_eq!(x.login(LAN, PASSWORD).await.status, 200, "мост — в списке");
+        crate::log::take_lines();
+        x.f.set_iface("Bridge0", json!({"address": ""}));
+        x.w.ndms.ifaces().apply(hook(HookKind::IfDestroyed, ""));
+        let asked = x.a.requests();
+        assert_eq!(x.login(LAN, PASSWORD).await.brief(), no(503, "router_unavailable"));
+        assert_eq!(crate::log::take_lines(), ["E вход: способ router, клиент 192.168.1.5: пароль не проверен: у Bridge0 нет адреса"]);
+        assert_eq!((x.a.requests(), x.left(LAN)), (asked, 5));
+        x.w.ndms.ifaces().apply(hook(HookKind::IfIpChanged, "127.0.0.1"));
+        assert_eq!(x.login(LAN, PASSWORD).await.status, 200);
+    }
+
+    // Адрес из карты уже не роутера — новый берётся из списка один раз; чужой и там — не спрашиваем никого. Мутации:
+    // без сверки; сверять только адрес из карты → красный.
+    #[tokio::test(start_paused = true)]
+    async fn login_router_asks_only_an_own_address() {
+        let x = hx().await;
+        let moved = || {
+            let (id, system_name, address) = ("Bridge0".into(), "br0".into(), "192.0.2.1".into());
+            x.w.ndms.ifaces().apply(Hook { kind: HookKind::IfIpChanged, id, system_name, layer: String::new(), level: String::new(), address });
+        };
+        let lists = || x.f.gets("/rci/show/interface");
+        moved();
+        for _ in 0..2 {
+            assert_eq!(x.login(LAN, PASSWORD).await.status, 200);
+            assert_eq!(lists(), 1);
+        }
+        moved();
+        x.f.set_iface("Bridge0", json!({"address": "192.0.2.1"}));
+        crate::log::take_lines();
+        let (asked, t) = (x.a.requests(), Instant::now());
+        assert_eq!(x.login(LAN, PASSWORD).await.brief(), no(503, "router_unavailable"));
+        let log = crate::log::take_lines();
+        assert!(log.len() == 1 && log[0].contains("адрес Bridge0: 192.0.2.1 не на этом роутере"), "{log:?}");
+        // К чужому узлу не ходили: соединение с ним заняло бы срок запроса.
+        assert_eq!((x.a.requests(), t.elapsed(), x.stamps(), x.left(LAN)), (asked, Duration::ZERO, vec![], 5));
+    }
+
+    // Отказ «доля закрыта» клиенту не считается, поэтому и роутеру дорогим не бывает: одно чтение `ip http` и ни одного
+    // списка. Мутация: адрес — свежим списком → красный.
+    #[tokio::test(start_paused = true)]
+    async fn login_router_closed_share_reads_no_interface_list() {
+        let x = hx().await;
+        for from in [LAN, LAN2] {
+            assert_eq!(x.login(from, "wrong").await.status, 401);
+        }
+        x.f.clear();
+        let asked = x.a.requests();
+        for _ in 0..50 {
+            assert_eq!(x.login("192.168.1.7", PASSWORD).await.status, 429);
+        }
+        let read: Vec<_> = x.f.requests().into_iter().map(|r| r.path).collect();
+        assert_eq!(read, [HTTP; 50]);
+        assert_eq!(x.a.requests(), asked);
+    }
+
+    // Непроверенный пароль клиенту не считается, и строка на попытку растила бы журнал без предела. Мутации: строка на
+    // каждую; причина не сверяется; проверка — и отказом — не забывает прежнюю; память одна на оба способа → красный.
+    #[tokio::test(start_paused = true)]
+    async fn login_not_checked_is_logged_once_per_reason() {
+        let x = hx().await;
+        let lines = || -> Vec<String> { crate::log::take_lines().into_iter().filter(|l| l.starts_with("E ")).collect() };
+        let line = |method: &str, why: &str| format!("E вход: способ {method}, клиент 192.168.1.5: пароль не проверен: {why}");
+        let (open, slow) = (line("router", "роутер без пароля"), line("router", "/auth роутера не ответил в срок"));
+        let shadow = line("entware", "базы учёток Entware не читаются");
+        let router = async |mode: FakeMode, password: &str, status: u16| {
+            x.a.set_mode(mode);
+            assert_eq!(x.login(LAN, password).await.status, status);
+        };
+        let entware = async |status: u16| assert_eq!(x.entware(LAN, "root", "Hello world!").await.status, status);
+        std::fs::remove_file(x.d.join("shadow")).unwrap();
+        for _ in 0..5 {
+            router(FakeMode::Open200, PASSWORD, 503).await;
+            entware(503).await;
+        }
+        assert_eq!(lines(), [open.clone(), shadow.clone()]);
+        router(FakeMode::Stall, PASSWORD, 503).await;
+        router(FakeMode::Open200, PASSWORD, 503).await;
+        assert_eq!(lines(), [slow, open.clone()], "причина сменилась");
+        for (password, status) in [(PASSWORD, 200), ("wrong", 401)] {
+            router(FakeMode::Normal, password, status).await;
+            router(FakeMode::Open200, PASSWORD, 503).await;
+            assert_eq!(lines(), std::slice::from_ref(&open), "пароль проверялся: {status}");
+        }
+        entware(503).await;
+        assert_eq!(lines(), [""; 0], "способы — порознь");
+        std::fs::write(x.d.join("shadow"), SHADOW).unwrap();
+        entware(200).await;
+        std::fs::remove_file(x.d.join("shadow")).unwrap();
+        entware(503).await;
+        assert_eq!(lines(), [shadow]);
+    }
+
+    // Скрипт на роутере с отозванным ключом. Мутации: считать и loopback; не считать всё, что с роутера → красный.
+    #[tokio::test(start_paused = true)]
+    async fn revoked_key_on_the_router_does_not_close_the_proxy() {
+        let x = hx().await;
+        let key = x.x.issue_key().await.unwrap();
+        x.x.revoke_key().await.unwrap();
+        let bearer = format!("Bearer {key}");
+        for (from, status) in [("127.0.0.1", 200), (PROXY, 429)] {
+            for _ in 0..5 {
+                assert_eq!(x.send(from, "GET", "/api/tunnels", &[("authorization", &bearer)], "").await.status, 401);
+            }
+            assert_eq!(x.login(PROXY, PASSWORD).await.status, status, "{from}");
+        }
     }
 
     // Пароль у роутера был, ответа о нём нет: клиенту — 503 и ни отказа, роутеру — отметка. Мутация: `Unsure`
@@ -877,6 +1024,20 @@ pub(crate) mod tests {
         x.x.settle().await;
     }
 
+    // Обращения продлевают сессию только в памяти: срок после перезапуска идёт от последнего, а не от входа.
+    // Мутация: `settle` не пишет файл → 401, красный.
+    #[tokio::test(start_paused = true)]
+    async fn stop_saves_last_use_of_sessions() {
+        let mut x = hx().await;
+        let c = x.cookie().await;
+        advance(Duration::from_secs(20 * 3600)).await;
+        assert_eq!(x.with(&c, "GET", "/api/tunnels", "").await.status, 200);
+        x.x.settle().await;
+        x.restart();
+        advance(Duration::from_secs(10 * 3600)).await;
+        assert_eq!(x.with(&c, "GET", "/api/tunnels", "").await.status, 200);
+    }
+
     // Обмен стоит в очереди счёта, доказательства у роутера нет: остановка его прекращает, а не ждёт очереди.
     // Мутация: не прекращать → остановка висит, красный.
     #[tokio::test(start_paused = true)]
@@ -888,8 +1049,11 @@ pub(crate) mod tests {
         assert_eq!(x.a.requests(), 2, "ждёт счёта");
         let t = Instant::now();
         let (r, ()) = timeout(Duration::from_secs(60), async { tokio::join!(login, x.x.settle()) }).await.expect("остановка ждёт очереди счёта");
-        assert_eq!((r.brief(), t.elapsed()), (no(503, "router_unavailable"), Duration::ZERO));
+        assert_eq!((r.brief(), t.elapsed()), (no(503, "unavailable"), Duration::ZERO));
         assert_eq!((x.stamps(), x.left(LAN)), (vec![], 5));
+        // Ответ — тот же, что у входа после остановки; отказа в журнале нет.
+        assert_eq!(r.text, x.login(LAN, PASSWORD).await.text);
+        assert_eq!(crate::log::take_lines(), [] as [&str; 0]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -980,13 +1144,14 @@ pub(crate) mod tests {
         assert_eq!(x.login(LAN, PASSWORD).await.status, 200);
     }
 
-    // Мутация: `NoBudget` как `Wait` → 429, красный.
+    // Мутации: `NoBudget` как `Wait` → 429; без `reason` → красный.
     #[tokio::test(start_paused = true)]
     async fn login_router_no_budget_503() {
         let x = hx().await;
         x.threshold(Some(1));
         let r = x.login(LAN, PASSWORD).await;
         assert_eq!((r.brief(), &r.json()["message"]), (no(503, "router_unavailable"), &json!("политика блокировки роутера не оставляет попыток")));
+        assert_eq!(r.json()["details"], json!({"reason": "lockout_policy"}));
         assert_eq!(x.login(LAN2, PASSWORD).await.status, 503);
         assert_eq!((x.a.requests(), x.left(LAN)), (0, 5));
         assert_eq!(crate::log::take_lines(), ["E вход: способ router, клиент 192.168.1.5: пароль не проверен: политика блокировки роутера не оставляет попыток для локальной сети"]);
@@ -1018,7 +1183,7 @@ pub(crate) mod tests {
         let t = v["ticket"].as_str().unwrap();
         assert_eq!((r.status, t.len(), v.as_object().unwrap().len()), (200, 64, 1));
         // Билет — этой сессии: допускает рукопожатие и кончается вместе с ней.
-        let ws = async |t: &str| x.send(LAN, "GET", &format!("/api/m/nope/ws?ticket={t}"), &[("upgrade", "websocket")], "").await.brief();
+        let ws = async |t: &str| x.send(LAN, "GET", &format!("/api/m/nope/ws?ticket={t}"), &[("upgrade", "websocket"), ("connection", "Upgrade")], "").await.brief();
         assert_eq!(ws(t).await, no(404, "not_found"));
         assert_eq!(ws(t).await, no(401, "auth_required"));
         let t = x.with(&c, "POST", "/api/auth/ticket", "").await.json()["ticket"].as_str().unwrap().to_owned();
@@ -1083,7 +1248,7 @@ pub(crate) mod tests {
         assert_eq!(status().await["methods"], json!(["router", "entware"]));
     }
 
-    // Мутации: ключ в файле вместо хэша; ответ настроек с хэшем → красный.
+    // Мутации: ключ в файле вместо хэша; ответ настроек с хэшем; ответ с ключом без `no-store` → красный.
     #[tokio::test(start_paused = true)]
     async fn key_issue_shows_once_then_hash_only() {
         use sha2::Digest;
@@ -1091,7 +1256,7 @@ pub(crate) mod tests {
         let c = x.cookie().await;
         let issue = async || {
             let r = x.with(&c, "POST", "/api/auth/key", "").await;
-            assert_eq!(r.status, 201);
+            assert_eq!((r.status, r.headers["cache-control"].to_str().unwrap()), (201, "no-store"));
             r.json()["key"].as_str().unwrap().to_owned()
         };
         let key = issue().await;

@@ -303,13 +303,6 @@ export interface LoginResult {
 	login: string;
 }
 
-export interface BootStatus {
-	initializing: boolean;
-	remainingSeconds: number;
-	phase: 'waiting' | 'starting' | 'ready';
-	instanceId: string;
-}
-
 export interface UpdateInfo {
 	available: boolean;
 	currentVersion: string;
@@ -342,17 +335,6 @@ export interface UpdateSnapshotsData {
 	keep: number;
 	/** Срок жизни снимка в днях; самый новый живёт до следующего обновления. */
 	ttlDays: number;
-}
-
-export interface ChangelogGroup {
-	heading: string;
-	items: string[];
-}
-
-export interface ChangelogEntry {
-	version: string;
-	date: string;
-	groups: ChangelogGroup[];
 }
 
 // #endregion
@@ -427,24 +409,3 @@ export interface McpKeyCreated extends McpKey {
 
 // #endregion
 
-// ─────────────────────────────────────────────
-// #region Бинари обфускаторов
-// ─────────────────────────────────────────────
-
-/** Подсистема, чьи бинари ставят/снимают ручками /obfuscator/install*. */
-export type ObfuscatorSubsystem = 'obf-phobos';
-
-/** Ответ GET /obfuscator/install/status. */
-export interface ObfuscatorInstallStatus {
-	/** Исполняемый бинарь лежит на диске. */
-	binariesPresent?: boolean;
-	installAvailable?: boolean;
-	installVersion?: string;
-	installedVersion?: string;
-	updateAvailable?: boolean;
-	installing?: boolean;
-	/** Туннели с этим обфускатором, включая выключенные: гейт удаления. */
-	instances?: number;
-}
-
-// #endregion

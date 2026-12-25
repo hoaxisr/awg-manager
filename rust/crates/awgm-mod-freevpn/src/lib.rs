@@ -14,6 +14,7 @@ pub mod proton_http;
 pub mod runtime;
 pub mod scanner;
 pub mod scanner_exec;
+pub mod signature;
 pub mod warp;
 pub mod warp_http;
 mod warp_import;

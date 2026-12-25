@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
@@ -25,11 +26,14 @@ use tokio::sync::oneshot;
 use crate::api::Fail;
 use crate::config::{EngineConfig, GROUP_PREFIX, Secret};
 use crate::controller::{Client, ControllerError, StreamCloser};
-use crate::data::{Data, ListState, OverLimit, Owned, RULE_CACHE_DIR, Unrouted};
+use crate::data::{
+    Data, LIST_ROUTE_LIMIT, ListState, Model, OverLimit, Owned, RULE_CACHE_DIR, Unrouted,
+};
 use crate::engine::{Engine, EngineInfo};
 use crate::firc::Firc;
 use crate::lists::{self, Lists};
 use crate::log;
+use crate::ntp;
 use crate::process::{ConfigFile, Host, LaunchSpec};
 use crate::rulelist;
 use crate::supervise::{Applied, ApplyError, Exited, Reload, SettleError, Supervisor};
@@ -45,6 +49,8 @@ pub enum Msg {
     /// The convergence of the start: answered when it is done.
     Initial(oneshot::Sender<()>),
     IfaceDestroyed(String),
+    /// The router has set its clock, as it does every so often.
+    ClockSet,
     Enable(Done),
     /// `fircd --release` ended.
     Released(io::Result<ExitStatus>),
@@ -94,15 +100,23 @@ pub struct Shared {
     pub snapshot: Snapshot,
     /// The controller of the shoes that runs and has answered.
     pub client: Option<Arc<Client>>,
+    /// `fircd --release` runs, with the lock of FIRC (B55).
+    pub releasing: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub running: bool,
+    /// shoes is on its way: from an enable that takes the right until shoes has
+    /// answered, or will not. Without it a start that has no process yet looks
+    /// like a shoes that does not run.
+    pub starting: bool,
     pub ready: bool,
+    /// Another one for each configuration shoes put to work, which begins
+    /// without a delay history (B23), once the module has read of it.
+    pub applied: u64,
     pub interface: Option<InterfaceState>,
-    pub client_dns: Option<String>,
     pub unavailable_tunnels: Vec<TunnelId>,
     pub last_error: Option<LastError>,
     /// Routes that are still to be added or removed.
@@ -112,13 +126,25 @@ pub struct Snapshot {
     /// past the tunnel (B62). Empty: none does for that reason.
     pub lists_over_limit: Vec<OverLimit>,
     /// Why the ranges of the lists are not followed.
-    pub rule_lists_error: Option<String>,
+    pub rule_lists_error: Option<Problem>,
+    /// Why routes are missing or left over (B61), `null` while they are being
+    /// written and when they are what they should be.
+    pub routes_error: Option<Problem>,
     /// Why the lists are not, or not all, kept on disk (B56).
-    pub rule_cache_error: Option<String>,
+    pub rule_cache_error: Option<Problem>,
     /// Addresses of rules that get no route and go direct (B65).
     pub unrouted: Vec<Unrouted>,
     /// Destinations the router rejects while shoes does not take them (Q17).
     pub blocked: Vec<String>,
+}
+
+/// What does not work beside shoes, by a code the page has words for.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Problem {
+    pub code: &'static str,
+    pub message: String,
+    /// The tag of the list it is about, when it is about one.
+    pub list: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -187,14 +213,23 @@ pub struct Manager {
     data_dir: PathBuf,
     secret: Secret,
     supervisor: Option<Supervisor<ToManager>>,
-    /// The configuration last given to the supervisor.
-    wanted: Option<EngineConfig>,
+    /// The configuration last given to the supervisor, and its model.
+    wanted: Option<(EngineConfig, Model)>,
     /// A configuration that failed: events do not send it again (B46).
-    failed: Option<EngineConfig>,
+    failed: Option<Failed>,
     /// A started shoes has not answered yet; a change waits for it.
     starting: bool,
     dirty: bool,
     answered: bool,
+    /// The last read of the status failed: the next reason to converge reads
+    /// it again (B45).
+    unread: bool,
+    /// The run and the generation that `applied` stands for.
+    generation: Option<(u64, u64)>,
+    applied: u64,
+    /// The configuration shoes runs and those sent after it, each with the
+    /// model it was made of.
+    sent: Vec<(EngineConfig, Model)>,
     iface: Option<Iface>,
     configured: Option<String>,
     routes: Routes,
@@ -203,23 +238,41 @@ pub struct Manager {
     /// The stream that reports them, with its number.
     watch: Option<(u64, StreamCloser)>,
     watches: u64,
-    lists_error: Option<String>,
+    /// A lost stream is opened once more at once: there was a reason to
+    /// converge, or other lists, since the last time that was done.
+    watch_again: bool,
+    lists_error: Option<Problem>,
     /// The configuration for which the free space was last looked at, and why
     /// it is not enough for a cache.
     cache_space: Option<(EngineConfig, Option<String>)>,
     /// What shoes last could not keep.
-    not_kept: Option<String>,
+    not_kept: Option<Problem>,
     list_states: Vec<ListState>,
     unrouted: Vec<Unrouted>,
     /// A disable was asked for and did not complete, whichever step failed:
     /// while the right is still ours, nothing starts shoes.
     disable_incomplete: bool,
+    now: Box<dyn Fn() -> (SystemTime, Instant) + Send>,
+    /// The clock of the router when shoes was last tried (B69).
+    tried_at: Option<(SystemTime, Instant)>,
+    /// The time servers are to be added: by an enable, at a start of the module
+    /// that finds it unfinished, or because the last try had no answer (B68).
+    ntp_due: bool,
+    /// Why they are not, or not all, there.
+    ntp_error: Option<LastError>,
     firc: Firc,
     /// `fircd --release` runs: the enables that wait for it. A disable empties
     /// the list and leaves the command running.
     releasing: Option<Vec<Done>>,
     unavailable: Vec<TunnelId>,
+    /// What went wrong last, unless it is why `failed` did.
     last_error: Option<LastError>,
+}
+
+struct Failed {
+    config: EngineConfig,
+    model: Model,
+    why: Option<LastError>,
 }
 
 /// The routes into the TUN, written a batch at a time so that commands are
@@ -239,6 +292,7 @@ struct Routes {
     refused: BTreeSet<String>,
     /// A [`Msg::Routes`] is on its way.
     queued: bool,
+    error: Option<Problem>,
 }
 
 impl Routes {
@@ -271,10 +325,18 @@ pub struct Setup {
     pub data_dir: PathBuf,
     pub secret: Secret,
     pub firc: Firc,
+    pub now: Box<dyn Fn() -> (SystemTime, Instant) + Send>,
 }
 
 /// Starts the manager thread. It ends after [`Msg::Shutdown`].
 pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Result<()> {
+    // Not from 0: a page that was open all along would take the numbers of a
+    // module started again for those it has seen.
+    let applied = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    lock(&setup.shared).snapshot.applied = applied;
+    let ntp_due = setup.store.get().owned.ntp_unfinished;
     let mut manager = Manager {
         core: setup.core,
         store: setup.store,
@@ -291,18 +353,27 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         starting: false,
         dirty: false,
         answered: false,
+        unread: false,
+        generation: None,
+        applied,
+        sent: Vec::new(),
         iface: None,
         configured: None,
         routes: Routes::default(),
         lists: None,
         watch: None,
         watches: 0,
+        watch_again: false,
         lists_error: None,
         cache_space: None,
         not_kept: None,
         list_states: Vec::new(),
         unrouted: Vec::new(),
         disable_incomplete: false,
+        now: setup.now,
+        tried_at: None,
+        ntp_due,
+        ntp_error: None,
         firc: setup.firc,
         releasing: None,
         unavailable: Vec::new(),
@@ -328,6 +399,7 @@ impl Manager {
                     });
                 }
                 Msg::IfaceDestroyed(id) => self.iface_destroyed(&id),
+                Msg::ClockSet => self.clock_set(),
                 Msg::Enable(done) => {
                     reply = self.enable(done);
                     command = true;
@@ -343,9 +415,12 @@ impl Manager {
                 }
                 Msg::ListFailed { name, error } => self.list_failed(&name, &error),
                 Msg::ListNotKept { name, error } => {
-                    self.not_kept = Some(format!(
-                        "the rule list {name} was not kept on disk: {error}"
-                    ));
+                    self.not_kept = Some(Problem {
+                        code: "notSaved",
+                        message: format!("the rule list {name} was not kept on disk: {error}"),
+                        // The name the module wrote is a tag.
+                        list: Some(name),
+                    });
                 }
                 Msg::Lists { watch, told } => self.lists_told(watch, told),
                 Msg::Unserved => {
@@ -378,40 +453,60 @@ impl Manager {
     /// Puts the state where the API reads it and tells the panel of a change.
     fn show(&mut self, command: bool) {
         let running = self.supervisor.as_ref().is_some_and(|s| s.id().is_some());
+        // While shoes serves another model, why it does not have this one; while
+        // it does not serve, why that is so. A model saved since has not failed.
+        let model = &self.store.get().model;
+        let failed = self.failed.as_ref().filter(|f| f.model == *model);
+        let why = failed.and_then(|f| f.why.as_ref());
+        let last_error = if self.answered {
+            why.or(self.last_error.as_ref())
+        } else {
+            self.last_error.as_ref().or(why)
+        };
+        // What routing works without is said when there is nothing worse.
+        let ready = running && self.answered;
+        let last_error = last_error.or(self.ntp_error.as_ref().filter(|_| ready));
         let snapshot = Snapshot {
             running,
-            ready: running && self.answered,
+            starting: self.starting,
+            ready,
+            applied: self.applied,
             interface: self.iface.as_ref().map(|i| InterfaceState {
                 id: i.id.clone(),
                 kernel: i.kernel.clone(),
             }),
-            client_dns: self.iface.as_ref().map(|_| tun::CLIENT_DNS.to_owned()),
             unavailable_tunnels: self.unavailable.clone(),
-            last_error: self.last_error.clone(),
+            last_error: last_error.cloned(),
             pending_routes: self.routes.pending(),
             rule_lists: self.list_states.clone(),
             lists_over_limit: self
                 .list_states
                 .iter()
-                .filter(|l| l.over_limit.is_some())
+                .filter(|l| l.over_limit)
                 .map(|l| OverLimit {
                     tag: l.tag.clone(),
                     routes: l.routes,
                 })
                 .collect(),
             rule_lists_error: self.lists_error.clone(),
+            routes_error: self.routes.error.clone(),
             rule_cache_error: self
                 .cache_space
                 .as_ref()
                 .and_then(|(_, short)| short.clone())
+                .map(|message| Problem {
+                    code: "noSpace",
+                    message,
+                    list: None,
+                })
                 .or_else(|| self.not_kept.clone()),
             unrouted: self.unrouted.clone(),
-            blocked: self.blocked(running && self.answered),
+            blocked: self.blocked(ready),
         };
         let changed = {
             let mut shared = lock(&self.shared);
             shared.client = match (&self.wanted, snapshot.ready) {
-                (Some(config), true) => shared
+                (Some((config, _)), true) => shared
                     .client
                     .take()
                     .or_else(|| Some(Arc::new(Client::new(&config.controller)))),
@@ -419,6 +514,7 @@ impl Manager {
             };
             let changed = shared.snapshot != snapshot;
             shared.snapshot = snapshot;
+            shared.releasing = self.releasing.is_some();
             changed
         };
         if changed || command {
@@ -462,6 +558,17 @@ impl Manager {
         }
     }
 
+    /// The configuration last sent failed for the last error. A later one that
+    /// did not come that far has its own reason, and stays unsent.
+    fn wanted_failed(&mut self) {
+        if self.failed.is_none()
+            && let Some((config, model)) = self.wanted.clone()
+        {
+            let why = self.last_error.clone();
+            self.failed = Some(Failed { config, model, why });
+        }
+    }
+
     /// Brings the system to what the right, the tunnels and the model give (B45).
     fn converge(&mut self) {
         match self.block(self.core.exclusive()) {
@@ -492,8 +599,27 @@ impl Manager {
         }
     }
 
-    /// The interface, shoes and the routes, as the holder of the right.
+    /// Whether the clock was set since the last try of a shoes that does not run.
+    /// A new try ends that (B69).
+    fn clock_was_why(&self) -> bool {
+        let running = self.supervisor.as_ref().is_some_and(|s| s.id().is_some());
+        let set = |at| ntp::clock_was_set(at, (self.now)());
+        !running && self.tried_at.is_some_and(set)
+    }
+
+    fn clock_set(&mut self) {
+        if self.failed.is_some() && self.clock_was_why() {
+            self.converge();
+        }
+    }
+
+    /// The time servers, the interface, shoes and the routes, as the holder of
+    /// the right.
     fn engage(&mut self) {
+        // What the user removes is not added again before the next enable (B68).
+        if self.ntp_due {
+            self.add_time_servers();
+        }
         let iface = self.interface();
         self.run_engine(iface);
         // Without a shoes that answers, the routes follow the model at once:
@@ -546,11 +672,31 @@ impl Manager {
             Err(e) => return self.problem("shoes.config", e),
         };
         let config = self.fit_cache(config);
-        if self.failed.as_ref() == Some(&config) {
-            return;
+        let mut failed = false;
+        let again = self.clock_was_why();
+        if let Some(f) = self.failed.as_mut()
+            && f.config == config
+            && !again
+        {
+            // Another model can give the same configuration.
+            f.model = model.clone();
+            failed = true;
         }
         if self.starting {
-            self.dirty = true;
+            self.dirty |= !failed;
+            return;
+        }
+        if failed {
+            if self.unread {
+                self.read_again();
+            } else {
+                self.last_error = None;
+                // The model that runs is served as ever.
+                if self.answered {
+                    self.follow_lists();
+                    self.sync_routes();
+                }
+            }
             return;
         }
         if self.supervisor.is_none() {
@@ -570,41 +716,46 @@ impl Manager {
         {
             return self.problem("shoes.config", e);
         }
+        self.tried_at = Some((self.now)());
         match supervisor.apply(config.clone()) {
             Ok(applied) => {
+                let waits = supervisor.waits();
+                // The same configuration can be made of another model.
+                self.sent.retain(|(sent, _)| *sent != config);
+                self.sent.push((config.clone(), model.clone()));
                 // What was said about another configuration is past.
-                self.wanted = Some(config);
+                self.wanted = Some((config, model));
                 self.failed = None;
                 if applied != Applied::Unchanged {
                     self.not_kept = None;
                 }
                 match applied {
                     Applied::Started => {
+                        // The stream ends with the shoes before.
+                        self.unfollow_lists();
                         self.starting = true;
                         self.answered = false;
                         self.last_error = None;
                     }
                     Applied::Reloaded => self.last_error = None,
-                    Applied::Unchanged if self.answered => {
+                    // Running and settled, but its status was not read: read it
+                    // once more, on the reason that brought us here.
+                    Applied::Unchanged if !self.answered || self.unread => self.read_again(),
+                    // The line that ends the attempt is still to come.
+                    Applied::Unchanged if waits => {}
+                    Applied::Unchanged => {
                         self.last_error = None;
                         self.follow_lists();
                         self.sync_routes();
-                    }
-                    // Running and settled, but its status was not read: read it
-                    // once more, on the reason that brought us here.
-                    Applied::Unchanged => {
-                        if let Some(run) = self.supervisor.as_ref().and_then(Supervisor::run) {
-                            self.settled(run);
-                        }
                     }
                 }
             }
             Err(e) => {
                 // A signal that was not delivered is sent again by the next try.
-                if !matches!(e, ApplyError::Signal(_)) {
-                    self.failed = Some(config);
-                }
+                let again = matches!(e, ApplyError::Signal(_));
                 self.problem("shoes.config", e);
+                let why = self.last_error.clone();
+                self.failed = (!again).then_some(Failed { config, model, why });
             }
         }
     }
@@ -685,13 +836,32 @@ impl Manager {
         Ok(())
     }
 
+    /// The model that routes and lists follow: with a shoes that serves, the one
+    /// of the configuration it runs. The wanted one is that only when shoes is
+    /// known to have taken it (B45).
+    fn model(&self) -> Model {
+        let runs = self.supervisor.as_ref().and_then(Supervisor::accepted);
+        let runs = runs.filter(|_| self.answered);
+        match runs.and_then(|runs| self.sent.iter().find(|(sent, _)| sent == runs)) {
+            Some((_, model)) => model.clone(),
+            None => self.store.get().model.clone(),
+        }
+    }
+
     /// Follows the lists while the model routes by them (B59).
     fn follow_lists(&mut self) {
-        if !self.store.get().model.routes_by_lists() {
+        self.watch_again = true;
+        self.open_watch();
+    }
+
+    fn open_watch(&mut self) {
+        if !self.model().routes_by_lists() {
             self.unfollow_lists();
             return;
         }
-        let Some(config) = &self.wanted else { return };
+        let Some((config, _)) = &self.wanted else {
+            return;
+        };
         if self.watch.is_some() {
             return;
         }
@@ -703,7 +873,7 @@ impl Manager {
             let _ = tx.send(Msg::Lists { watch, told });
         }) {
             Ok(closer) => self.watch = Some((watch, closer)),
-            Err(e) => self.lists_lost(e),
+            Err(e) => self.lists_lost("notOpened", e),
         }
     }
 
@@ -720,22 +890,36 @@ impl Manager {
         }
         match told {
             Ok(lists) => {
+                // Not for the same ones: a stream that ends each time after its
+                // first answer would be opened on and on.
+                self.watch_again |= self.lists.as_ref() != Some(&lists);
                 self.lists = Some(lists);
                 self.lists_error = None;
+            }
+            // A shoes that goes on gives no reason to converge: one more try is
+            // made at once.
+            Err(e) if std::mem::take(&mut self.watch_again) => {
+                log::warn(format_args!("the rule lists are followed anew: {e}"));
+                self.watch = None;
+                self.open_watch();
             }
             // The next reason to converge follows them again.
             Err(e) => {
                 self.watch = None;
-                self.lists_lost(e);
+                self.lists_lost("lost", e);
             }
         }
         self.sync_routes();
     }
 
-    fn lists_lost(&mut self, error: ControllerError) {
+    fn lists_lost(&mut self, code: &'static str, error: ControllerError) {
         let message = format!("the addresses of the rule lists are not followed: {error}");
         log::warn(&message);
-        self.lists_error = Some(message);
+        self.lists_error = Some(Problem {
+            code,
+            message,
+            list: None,
+        });
     }
 
     /// Routes follow the model and the lists (B51, B60).
@@ -743,7 +927,7 @@ impl Manager {
         if self.iface.is_none() {
             return;
         }
-        let model = self.store.get().model.clone();
+        let model = self.model();
         // Without the lists their routes would be taken for unwanted, and what
         // they reject would go direct: until the lists are read, what is
         // recorded stays.
@@ -754,10 +938,13 @@ impl Manager {
             wanted.extend(self.store.get().owned.routes.iter().cloned());
         }
         for list in &states {
-            if let Some(why) = &list.over_limit
-                && !self.list_states.contains(list)
-            {
-                log::warn(format_args!("the rule list {}: {why}", list.tag));
+            if list.over_limit && !self.list_states.contains(list) {
+                log::warn(format_args!(
+                    "the rule list {} has no routes: it needs {}, and all lists together have at \
+                     most {LIST_ROUTE_LIMIT}. Its addresses go direct unless the connection \
+                     enters the TUN for another reason",
+                    list.tag, list.routes
+                ));
             }
         }
         self.list_states = states;
@@ -774,15 +961,29 @@ impl Manager {
         self.routes.wanted = wanted;
         self.routes.removal_failed = false;
         self.routes.refused.clear();
+        self.routes.error = None;
         // Each route is recorded before it is asked for.
         let owned: BTreeSet<String> = self.store.get().owned.routes.iter().cloned().collect();
         if !self.routes.wanted.is_subset(&owned) {
             let all: Vec<String> = owned.union(&self.routes.wanted).cloned().collect();
             if let Err(e) = self.record(move |o| o.routes = all) {
-                return self.problem("shoes.ndms", e);
+                return self.routes_failed("notAdded", e);
             }
         }
         self.route_step();
+    }
+
+    /// Codes: `notAdded`, some addresses go direct; `notRemoved`, some that are
+    /// not wanted still go into the TUN; `notRecorded`, the routes are right and
+    /// the data file is not. The last one is kept: additions come after the
+    /// removals and say more, and the record after both when all went well.
+    fn routes_failed(&mut self, code: &'static str, error: CoreError) {
+        log::warn(format_args!("routes, {code}: {error}"));
+        self.routes.error = Some(Problem {
+            code,
+            message: error.to_string(),
+            list: None,
+        });
     }
 
     /// One write, removals before additions, and a message for the next.
@@ -805,10 +1006,10 @@ impl Manager {
             if let Err(e) = self.block(tun::route(&self.core, &iface.id, &[], &add)) {
                 // Without the indices nothing is known of any of them.
                 let Some(indices) = tun::refused(&e) else {
-                    return self.problem("shoes.ndms", e);
+                    return self.routes_failed("notAdded", e);
                 };
                 refused = indices;
-                self.problem("shoes.ndms", e);
+                self.routes_failed("notAdded", e);
             }
             for (index, route) in add.into_iter().enumerate() {
                 if refused.contains(&index) {
@@ -820,7 +1021,7 @@ impl Manager {
             }
         } else if let Err(e) = self.block(tun::route(&self.core, &iface.id, &remove, &[])) {
             self.routes.removal_failed = true;
-            self.problem("shoes.ndms", e);
+            self.routes_failed("notRemoved", e);
         } else {
             for route in &remove {
                 self.routes.added.remove(route);
@@ -838,11 +1039,13 @@ impl Manager {
         if self.routes.pending() > 0 {
             return;
         }
+        // A step that was on its way can write what failed in the meantime.
+        self.routes.error = None;
         let kept: Vec<String> = self.routes.wanted.iter().cloned().collect();
         if self.store.get().owned.routes != kept
             && let Err(e) = self.record(move |o| o.routes = kept)
         {
-            self.problem("shoes.ndms", e);
+            self.routes_failed("notRecorded", e);
         }
     }
 
@@ -855,6 +1058,7 @@ impl Manager {
         self.starting = false;
         self.dirty = false;
         self.answered = false;
+        self.unread = false;
         self.wanted = None;
         self.unfollow_lists();
     }
@@ -878,8 +1082,11 @@ impl Manager {
         for id in &ids {
             self.block(tun::delete(&self.core, id))?;
         }
-        if owned != Owned::default() {
-            self.record(|o| *o = Owned::default())?;
+        if owned.tun.is_some() || !owned.routes.is_empty() {
+            self.record(|o| {
+                o.tun = None;
+                o.routes.clear();
+            })?;
         }
         self.iface = None;
         self.configured = None;
@@ -907,6 +1114,36 @@ impl Manager {
                     .filter(|e| e.code.starts_with("shoes.firc") || e.code == "shoes.not_ready");
             }
             Err(e) => self.problem("shoes.teardown_failed", e),
+        }
+        self.remove_time_servers();
+    }
+
+    /// Routing goes on whatever comes of it; what had no answer is done on the next
+    /// reason to converge, what was refused by the next enable or start of the
+    /// module.
+    fn add_time_servers(&mut self) {
+        let added = self.block(ntp::add(&self.core, &self.store));
+        self.ntp_due = added.as_ref().is_err_and(ntp::unanswered);
+        let error = added.err().map(|e| LastError {
+            code: "shoes.ndms",
+            message: format!("the time servers were not added: {e}"),
+            rule_list: None,
+        });
+        if let Some(e) = &error
+            && self.ntp_error != error
+        {
+            log::warn(&e.message);
+        }
+        self.ntp_error = error;
+    }
+
+    /// Without the right (B68). Routing is off whatever comes of it: what stays
+    /// is recorded and removed on the next reason to converge.
+    fn remove_time_servers(&mut self) {
+        self.ntp_due = false;
+        self.ntp_error = None;
+        if let Err(e) = self.block(ntp::remove(&self.core, &self.store)) {
+            log::warn(format_args!("the time servers were not removed: {e}"));
         }
     }
 
@@ -964,7 +1201,8 @@ impl Manager {
         answer(waiters, result)
     }
 
-    /// Why FIRC still has the traffic: the state keeps it, the caller gets it.
+    /// Why FIRC still has the traffic: the caller gets it, and the state keeps
+    /// it unless it ends with FIRC, whose stop is no event (B49).
     fn not_released(&mut self, ended: io::Result<ExitStatus>) -> Fail {
         let (status, code, message) = match ended {
             Ok(exit) if exit.code() == Some(1) => (
@@ -974,9 +1212,11 @@ impl Manager {
                  Enable can be repeated"
                     .to_owned(),
             ),
-            Ok(exit) if exit.code() == Some(2) => {
-                (409, "shoes.firc_outdated", "Обновите FIRC".to_owned())
-            }
+            Ok(exit) if exit.code() == Some(2) => (
+                409,
+                "shoes.firc_outdated",
+                "FIRC has no --release command: update FIRC".to_owned(),
+            ),
             Ok(exit) => (
                 502,
                 "shoes.firc_release_failed",
@@ -991,16 +1231,28 @@ impl Manager {
                 format!("fircd --release could not be run: {e}"),
             ),
         };
-        self.problem(code, &message);
+        if code == "shoes.firc_not_released" {
+            log::warn(format_args!("{code}: {message}"));
+        } else {
+            self.problem(code, &message);
+        }
         Fail::module(status, code, message)
     }
 
     fn take_right(&mut self) -> Result<(), Fail> {
+        // The right is read live, and the rest of the state is shown when the
+        // enable is over: in between this is the holder's.
+        {
+            let mut shared = lock(&self.shared);
+            shared.snapshot.starting = true;
+            shared.snapshot.last_error = None;
+        }
         self.block(self.core.exclusive_take())
             .map_err(Fail::from_core)?;
         self.failed = None;
         self.disable_incomplete = false;
         self.last_error = None;
+        self.ntp_due = true;
         self.converge();
         Ok(())
     }
@@ -1025,6 +1277,7 @@ impl Manager {
             return Err(Fail::from_core(e));
         }
         self.disable_incomplete = false;
+        self.remove_time_servers();
         Ok(())
     }
 
@@ -1084,6 +1337,12 @@ impl Manager {
         }
     }
 
+    fn read_again(&mut self) {
+        if let Some(run) = self.supervisor.as_ref().and_then(Supervisor::run) {
+            self.settled(run);
+        }
+    }
+
     fn settled(&mut self, run: u64) {
         let Some(supervisor) = &mut self.supervisor else {
             return;
@@ -1092,26 +1351,50 @@ impl Manager {
             return;
         }
         self.starting = false;
-        match supervisor.on_settled(run) {
+        let ended = supervisor.on_settled(run);
+        let waits = supervisor.waits();
+        let runs = supervisor.accepted().cloned();
+        let generation = supervisor.generation();
+        // The delay history went with the generation before (B23).
+        if generation.is_some() && generation != self.generation {
+            self.generation = generation;
+            self.applied += 1;
+        }
+        self.unread = matches!(ended, Err(SettleError::Controller(_)));
+        // Why a model saved since was not sent: no outcome of an older one is
+        // an answer to that.
+        let saved_since =
+            (self.wanted.as_ref()).is_some_and(|(_, model)| *model != self.store.get().model);
+        let unsent = self.last_error.clone().filter(|e| {
+            saved_since && matches!(e.code, "shoes.core" | "shoes.ndms" | "shoes.config")
+        });
+        match ended {
+            Ok(Some(Reload::Applied) | None) => {}
             Ok(Some(Reload::Refused(e))) => {
-                self.failed = self.wanted.clone();
                 self.engine_problem(
                     "shoes.refused",
                     format_args!("shoes refused the configuration ({}, {})", e.stage, e.kind),
                 );
-            }
-            Ok(Some(Reload::Applied) | None) => {
-                self.answered = true;
-                self.last_error = None;
-                self.follow_lists();
-                self.sync_routes();
-                self.tidy_rule_cache();
+                self.wanted_failed();
             }
             Err(e @ SettleError::Restore { .. }) => {
-                self.failed = self.wanted.clone();
                 self.problem("shoes.refused", e);
+                self.wanted_failed();
             }
-            Err(e) => self.problem("shoes.controller", e),
+            Err(e @ SettleError::Controller(_)) => self.engine_problem("shoes.controller", e),
+        }
+        if !self.unread {
+            self.answered = true;
+            if !waits {
+                self.sent.retain(|(sent, _)| Some(sent) == runs.as_ref());
+                // Why the model failed, if it did, is with `failed`.
+                self.last_error = unsent;
+            }
+            self.follow_lists();
+            self.sync_routes();
+            if !waits && self.failed.is_none() {
+                self.tidy_rule_cache();
+            }
         }
         if std::mem::take(&mut self.dirty) {
             self.converge();
@@ -1122,16 +1405,16 @@ impl Manager {
     /// other lists go, and all that shoes put there when the model keeps no
     /// lists in it (B56).
     fn tidy_rule_cache(&self) {
-        let data = self.store.get();
+        let model = self.model();
         let own = self.data_dir.join(RULE_CACHE_DIR);
-        let used = data.model.cache_dir(&self.data_dir).ok().flatten();
+        let used = model.cache_dir(&self.data_dir).ok().flatten();
         // A link to the module's directory is that directory.
         let real = |dir: &PathBuf| fs::canonicalize(dir).ok();
         let kept_here = used
             .as_ref()
             .is_some_and(|u| *u == own || real(u).is_some() && real(u) == real(&own));
         let done = if kept_here {
-            rulelist::prune(&own, &data.model.rule_sets)
+            rulelist::prune(&own, &model.rule_sets)
         } else {
             rulelist::clear(&own)
         };
@@ -1144,14 +1427,19 @@ impl Manager {
         let Some(supervisor) = &mut self.supervisor else {
             return;
         };
+        // Looked at before the restart: a clock set in between counts as set after
+        // it, which costs one try at most.
+        let at = Some((self.now)());
         let ended = supervisor.on_exited(run);
         let running = supervisor.id().is_some();
         if !matches!(ended, Ok(Exited::Expected)) {
+            self.unread = false;
             self.unfollow_lists();
         }
         match ended {
-            Ok(Exited::Expected) => {}
+            Ok(Exited::Expected) => return,
             Ok(Exited::Restarted(status)) => {
+                self.tried_at = at;
                 self.starting = true;
                 self.answered = false;
                 self.engine_problem(
@@ -1160,16 +1448,16 @@ impl Manager {
                 );
             }
             Ok(Exited::ReloadGivenUp(status)) => {
-                self.failed = self.wanted.clone();
+                self.tried_at = at;
                 self.starting = true;
                 self.answered = false;
                 self.engine_problem(
                     "shoes.exited",
                     format_args!("shoes exited ({status}) during a reload and runs the previous configuration"),
                 );
+                self.wanted_failed();
             }
             Ok(Exited::Failed(status)) => {
-                self.failed = self.wanted.clone();
                 self.starting = false;
                 self.dirty = false;
                 self.answered = false;
@@ -1177,13 +1465,21 @@ impl Manager {
                     "shoes.exited",
                     format_args!("shoes exited again ({status}) and stays stopped"),
                 );
+                self.wanted_failed();
             }
             Err(e) => {
+                self.tried_at = at;
                 self.starting = running;
                 self.answered = false;
                 self.problem("shoes.exited", e);
             }
         }
+        // That nothing runs says more than why another model does not.
+        if !running && let Some(failed) = &mut self.failed {
+            failed.why = self.last_error.clone();
+        }
+        // The clock can have been set while shoes was failing.
+        self.clock_set();
     }
 }
 

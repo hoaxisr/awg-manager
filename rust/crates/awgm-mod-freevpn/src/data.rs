@@ -60,31 +60,29 @@ pub struct PendingCreate {
     pub temp_created: bool,
 }
 
-/// Место сервера `endpoint`: код площадки Cloudflare и код страны; пустая строка — неизвестно.
+/// Место сервера `endpoint`: код площадки Cloudflare.
+// Без `deny_unknown_fields`: в файле прежних сборок рядом лежит `loc`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Place {
     pub colo: String,
-    pub loc: String,
     /// Адрес, к которому место относится: у туннеля с другим сервером оно не показывается.
     pub endpoint: String,
 }
 
 impl Place {
-    /// `None` — о месте не известно ничего.
-    pub fn new(colo: &str, loc: &str, endpoint: &str) -> Option<Self> {
-        let place = Self {
-            colo: normalize_code(colo).unwrap_or_default(),
-            loc: normalize_code(loc).unwrap_or_default(),
+    /// `None` — площадка неизвестна.
+    pub fn new(colo: &str, endpoint: &str) -> Option<Self> {
+        Some(Self {
+            colo: normalize_code(colo)?,
             endpoint: endpoint.trim().to_owned(),
-        };
-        (!place.colo.is_empty() || !place.loc.is_empty()).then_some(place)
+        })
     }
 
     /// Место сервера ProtonVPN: город (в поле `colo`, сохраняя читаемое название без
-    /// 7-символьного усечения кода площадки WARP) и код страны (`loc`).
-    /// `None` — если адрес пуст либо о месте ничего не известно.
-    pub fn for_proton(city: &str, country: &str, endpoint: &str) -> Option<Self> {
+    /// 7-символьного усечения кода площадки WARP).
+    /// `None` — если адрес или город пусты.
+    pub fn for_proton(city: &str, endpoint: &str) -> Option<Self> {
         let endpoint = endpoint.trim().to_owned();
         if endpoint.is_empty() {
             return None;
@@ -99,12 +97,7 @@ impl Place {
             .chars()
             .take(64)
             .collect();
-        let loc = normalize_code(country).unwrap_or_default();
-        (!colo.is_empty() || !loc.is_empty()).then_some(Self {
-            colo,
-            loc,
-            endpoint,
-        })
+        (!colo.is_empty()).then_some(Self { colo, endpoint })
     }
 }
 
@@ -132,6 +125,9 @@ pub struct ModuleData {
     /// Место сервера своих туннелей; ключ — id туннеля.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub places: BTreeMap<String, Place>,
+    /// Отпечатки маскировок, которые модуль собрал сам; ключ — id туннеля.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub masks: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_create: Option<PendingCreate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -152,6 +148,7 @@ impl Default for ModuleData {
             config: FreeVpnConfig::default(),
             owned: Vec::new(),
             places: BTreeMap::new(),
+            masks: BTreeMap::new(),
             pending_create: None,
             pending_retire: Vec::new(),
             proton: None,
@@ -252,6 +249,19 @@ impl ModuleData {
         }
     }
 
+    /// Запоминает отпечаток собранной модулем маскировки туннеля; `None` — маскировка дана
+    /// пользователем, восстановить её модуль не сможет.
+    pub fn set_mask(&mut self, tunnel_id: &str, print: Option<String>) {
+        match print {
+            Some(print) if self.is_owned(tunnel_id) => {
+                self.masks.insert(tunnel_id.to_owned(), print);
+            }
+            _ => {
+                self.masks.remove(tunnel_id);
+            }
+        }
+    }
+
     /// Место сервера `endpoint` туннеля, если оно известно.
     pub fn place_of(&self, tunnel_id: &str, endpoint: &str) -> Option<&Place> {
         self.places
@@ -322,8 +332,8 @@ impl ModuleData {
         self.pending_retire.len() != before
     }
 
-    /// Сверяет `owned`, `places` и `tunnel_accounts` со списком живых туннелей
-    /// ядра; `true` — в `pending_retire` появились аккаунты исчезнувших туннелей.
+    /// Сверяет `owned`, `places`, `masks` и `tunnel_accounts` со списком живых туннелей ядра; `true` — в
+    /// `pending_retire` появились аккаунты исчезнувших туннелей.
     pub fn reconcile_owned(&mut self, alive_tunnel_ids: &BTreeSet<String>) -> bool {
         self.drop_tunnels(|id| !alive_tunnel_ids.contains(id))
     }
@@ -336,6 +346,7 @@ impl ModuleData {
     fn drop_tunnels(&mut self, gone: impl Fn(&str) -> bool) -> bool {
         self.owned.retain(|id| !gone(id));
         self.places.retain(|id, _| !gone(id));
+        self.masks.retain(|id, _| !gone(id));
         let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tunnel_accounts)
             .into_iter()
             .partition(|ta| gone(&ta.tunnel_id));

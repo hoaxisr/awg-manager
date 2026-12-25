@@ -32,6 +32,7 @@ type HandshakeChecker interface {
 // handshake lands, it asks the monitoring scheduler to run an extra matrix
 // tick. The matrix snapshot then drives card latency via the
 // monitoring:matrix-update SSE event — no separate per-tunnel probe loop.
+// The tunnel list is invalidated at the same moment: its status changes too.
 type Monitor struct {
 	bus       *events.Bus
 	matrix    MatrixRunner
@@ -184,6 +185,11 @@ func (m *Monitor) awaitAndRun(pending map[string]bool) {
 					settled = append(settled, id)
 					fresh = true
 				}
+			}
+			if fresh {
+				// Список читался до рукопожатия и показывает «запускается»; сам
+				// по себе он не перечитывается (опроса у панели нет).
+				m.bus.PublishInvalidated(events.ResourceTunnels, "handshake")
 			}
 			if len(settled) > 0 && (len(pending) == 0 || !fresh) {
 				m.runMatrix(ctx, settled)

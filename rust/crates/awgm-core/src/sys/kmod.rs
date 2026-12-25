@@ -62,15 +62,14 @@ impl Kmod {
         matches!((self.loaded_version(), self.disk_version()), (Some(l), Some(d)) if l != d)
     }
 
-    pub async fn ensure(&self, run: &dyn Runner) -> Result<(), KmodError> {
-        let _g = self.gate.lock().await;
-        self.ensure_gated(run).await
+    /// Туннелю kernel модуль достанется: уже в ядре или файл пройдёт проверку `ensure`.
+    /// До первого kernel-туннеля модуль не загружен, и `loaded` об этом не говорит.
+    pub fn available(&self) -> bool {
+        self.loaded() || self.fitting().is_ok()
     }
 
-    async fn ensure_gated(&self, run: &dyn Runner) -> Result<(), KmodError> {
-        if self.loaded() {
-            return Ok(());
-        }
+    /// Файл модуля, если он есть и собран под эту модель.
+    fn fitting(&self) -> Result<PathBuf, KmodError> {
         let ko = self.dir.join(format!("{MODULE}.ko"));
         if !ko.is_file() {
             return Err(KmodError::NoFile(ko));
@@ -81,6 +80,19 @@ impl Kmod {
         if marker != model {
             return Err(KmodError::ForeignModel { marker, model: model.to_owned() });
         }
+        Ok(ko)
+    }
+
+    pub async fn ensure(&self, run: &dyn Runner) -> Result<(), KmodError> {
+        let _g = self.gate.lock().await;
+        self.ensure_gated(run).await
+    }
+
+    async fn ensure_gated(&self, run: &dyn Runner) -> Result<(), KmodError> {
+        if self.loaded() {
+            return Ok(());
+        }
+        let ko = self.fitting()?;
         match run.run(&Cmd { program: INSMOD, args: vec![ko.to_string_lossy().into_owned()], stdin: None }).await {
             // Отказ, а модуль в ядре (EEXIST: загрузил не мы) — цель достигнута.
             Err(_) if self.loaded() => Ok(()),
@@ -144,6 +156,20 @@ mod tests {
         let rec = Recorder::default();
         f.k.ensure(&rec).await.unwrap();
         assert!(rec.lines().is_empty(), "{:?}", rec.lines());
+    }
+
+    // Мутации: `available` = `loaded` → красный первый случай; без маркера → красный чужой.
+    #[test]
+    fn kmod_available_before_first_load() {
+        let f = fx(Some("KN-1810"), Some("KN-1810"));
+        assert!(f.k.available() && !f.k.loaded());
+        std::fs::remove_file(f.k.dir.join("amneziawg.ko")).unwrap();
+        assert!(!f.k.available());
+        load(&f.k, None);
+        assert!(f.k.available());
+
+        assert!(!fx(Some("KN-1810"), Some("KN-1010")).k.available());
+        assert!(!fx(None, Some("KN-1010")).k.available());
     }
 
     #[tokio::test]

@@ -26,7 +26,7 @@ impl FromStr for ModuleName {
 
     fn from_str(s: &str) -> Result<Self, String> {
         if RESERVED.contains(&s) {
-            return Err(format!("имя модуля {s:?} занято ядром"));
+            return Err(format!("имя компонента {s:?} занято ядром"));
         }
         // Дефис — только здесь: по нему кончается имя в `NN-awgm-<модуль>-*`.
         let b = s.strip_prefix(THIRD_PARTY).unwrap_or(s).as_bytes();
@@ -34,7 +34,7 @@ impl FromStr for ModuleName {
             && s.len() <= 16
             && b[0].is_ascii_lowercase()
             && b[1..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-        if ok { Ok(ModuleName(s.to_owned())) } else { Err(format!("имя модуля {s:?}: нужно [a-z][a-z0-9]{{1,15}} или x-[a-z][a-z0-9]{{1,13}}")) }
+        if ok { Ok(ModuleName(s.to_owned())) } else { Err(format!("имя компонента {s:?}: нужно [a-z][a-z0-9]{{1,15}} или x-[a-z][a-z0-9]{{1,13}}")) }
     }
 }
 
@@ -115,8 +115,8 @@ mod tests {
     // R021, ADR-0024. Мутация: убрать любое имя из `RESERVED` → красный.
     #[test]
     fn name_reserved_by_core() {
-        assert_eq!("servers".parse::<ModuleName>(), Err("имя модуля \"servers\" занято ядром".to_owned()));
-        assert_eq!("core".parse::<ModuleName>(), Err("имя модуля \"core\" занято ядром".to_owned()));
+        assert_eq!("servers".parse::<ModuleName>(), Err("имя компонента \"servers\" занято ядром".to_owned()));
+        assert_eq!("core".parse::<ModuleName>(), Err("имя компонента \"core\" занято ядром".to_owned()));
         assert!(serde_json::from_str::<ModuleName>(r#""servers""#).is_err());
         for s in ["cores", "x-core", "server", "servers1", "ingress", "x-servers"] {
             assert!(s.parse::<ModuleName>().is_ok(), "{s}");

@@ -1,16 +1,20 @@
 {
   "name": "shoes",
-  "title": {"ru": "shoes", "en": "shoes"},
-  "description": {"ru": "Маршрутизация через прокси-движок shoes", "en": "Routing through the shoes proxy engine"},
+  "title": {"ru": "Маршрутизация", "en": "Routing"},
+  "description": {"ru": "Какие сайты и адреса открывать через туннель. Движок — shoes", "en": "Which sites and addresses go through a tunnel. Engine: shoes"},
   "bin": "awgm-mod-shoes",
   "executors": [{"name": "shoes", "path": "bin/shoes"}],
   "requires": {"modules": [], "kmod": false},
+  "group": "rules",
   "exclusive": {"group": "routing", "locks": [{"path": "/tmp/firc/fircd.lock", "title": "FIRC"}]},
   "capabilities": ["tunnels.read", "ndms.read", "ndms.write"],
   "resources": ["shoes.model", "shoes.state"],
   "streams": [],
   "public": [],
-  "menu": [],
-  "ui": {"routes": []},
+  "menu": [
+    {"section": "rules", "id": "engine", "href": "/engine/shoes",
+     "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10}
+  ],
+  "ui": {"routes": ["/engine/shoes"]},
   "schema": 1
 }

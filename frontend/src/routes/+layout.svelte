@@ -7,10 +7,11 @@
 	import { locale, m } from '$lib/i18n';
 	import { serviceLetterIcons } from '$lib/stores/serviceLetterIcons';
 	import { auth, isAuthenticated, isLoading } from '$lib/stores/auth';
+	import { coreLoginShown } from '$lib/stores/coreAuth';
 	import { notifications } from '$lib/stores/notifications';
 	import { api } from '$lib/api/client';
 	import { connectSSE } from '$lib/api/events';
-	import { warpFindJunkPush, warpScanPush, warpWatchPush } from '$lib/stores/warpscout';
+	import { startCoreEvents } from '$lib/api/coreBridge';
 	import { geoDownloadProgress } from '$lib/stores/geoDownload';
 	import { singboxInstallProgress } from '$lib/stores/singboxInstall';
 	import { serverOnline } from '$lib/stores/events';
@@ -49,6 +50,9 @@
 
 	reloadStaleSingboxLists();
 	let booting = $state(false);
+
+	// Только вид оболочки: поток событий и данные 2.x от формы входа ядра не зависят.
+	const shellAuthenticated = $derived($isAuthenticated && !$coreLoginShown);
 
 	let backendOffline = $derived(!$serverOnline);
 
@@ -233,11 +237,6 @@
 			onSingboxRouterRules: singboxRouter.applyRules,
 			onSingboxRouterRuleSets: singboxRouter.applyRuleSets,
 			onSingboxRouterOutbounds: singboxRouter.applyOutbounds,
-
-			// WARP-сканер: вкладка подхватывает события из стора.
-			onWarpScoutScan: (data) => warpScanPush.set(data),
-			onWarpScoutFindJunk: (data) => warpFindJunkPush.set(data),
-			onWarpScoutWatchdog: (data) => warpWatchPush.set(data),
 		});
 	}
 
@@ -327,6 +326,9 @@
 		}
 	});
 
+	// Переходное: события ядра 3.0 для страниц модулей; без VITE_CORE_TARGET — ничего.
+	onMount(() => startCoreEvents());
+
 	onMount(async () => {
 		theme.init();
 		serviceLetterIcons.init();
@@ -360,7 +362,7 @@
 	</div>
 {:else}
 	<AppShell
-		authenticated={$isAuthenticated}
+		authenticated={shellAuthenticated}
 		authDisabled={$auth.authDisabled}
 		{currentVersion}
 		{isPreRelease}
@@ -370,7 +372,7 @@
 		{#if !$isAuthenticated && $page.url.pathname !== '/terms'}
 			<LoginForm />
 		{:else}
-			{#if $isAuthenticated}
+			{#if shellAuthenticated}
 				<RoutesMigrationBanner />
 			{/if}
 			<main class="main">
@@ -464,7 +466,7 @@
 		onclose={() => outboundReferenced.close()}
 	/>
 
-	{#if $isAuthenticated && isDevelopChannel}
+	{#if shellAuthenticated && isDevelopChannel}
 		<DevelopFeedbackFab />
 	{/if}
 {/if}

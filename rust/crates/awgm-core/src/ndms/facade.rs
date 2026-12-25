@@ -6,7 +6,7 @@ use awgm_proto::ndms::{DESCRIPTION_MAX, IfaceClass, LABEL_OPEN, labeled, owner_o
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -186,6 +186,16 @@ impl Ndms {
             true
         });
         if opened { Ok(Changed(self)) } else { Err(WriteError::Closed) }
+    }
+
+    /// Адрес сервера, который NDMS отдал ядру роутера для пира `key` записи `id`: `0.0.0.0` или
+    /// пира нет — ещё не отдал. В карте интерфейсов пиров нет. Чтение по имени (F546) — только
+    /// записи, на команду которой NDMS только что ответил: отсутствующая дала бы E в его журнале.
+    /// Цена чтения для NDMS — как у всего списка (F546).
+    pub async fn peer_remote(&self, id: &str, key: &str) -> Result<Option<IpAddr>, RciError> {
+        let peers = self.rci.get(&format!("show/interface/{id}/wireguard/peer")).await?;
+        let peer = peers.as_array().into_iter().flatten().find(|p| p["public-key"] == key);
+        Ok(peer.and_then(|p| p["remote-endpoint-address"].as_str()?.parse().ok()))
     }
 
     /// Замок «создание в полёте» (В3) — один на все создания интерфейсов: kernel-туннель,
@@ -515,20 +525,36 @@ pub struct Lockout {
     pub window: Duration,
 }
 
-/// Чтения для входа паролем роутера (П6): на каждую попытку, без кэша.
+/// Чтения для входа паролем роутера (П6).
 impl Ndms {
+    /// На каждую попытку, без кэша.
     pub async fn http_config(&self) -> Result<HttpConfig, RciError> {
         const PATH: &str = "show/rc/ip/http";
         let v = self.rci.get(PATH).await?;
         http_config(&v).ok_or_else(|| RciError::Body { op: format!("GET /rci/{PATH}"), msg: "порт или lockout-policy не разобраны".into() })
     }
 
-    /// Адрес `Bridge0` из свежего списка; записи или адреса нет — `None`, не разобран — ошибка.
+    /// Адрес `Bridge0` из карты как есть: её ведут хуки, а список на каждую попытку входа держал бы очередь RCI и
+    /// ждал бы `ListHold`. Годного адреса в карте нет (первый список не прочитан, запись снята, адрес уже не наш) —
+    /// свежий список: записи или адреса нет и в нём — `None`, не разобран или не на этом роутере — ошибка.
     pub async fn lan_address(&self) -> Result<Option<Ipv4Addr>, RciError> {
+        let known = self.ifaces.current().await?.get("Bridge0").and_then(|i| i.address.parse().ok());
+        if let Some(ip) = known.filter(|ip| own_address(*ip).is_ok()) {
+            return Ok(Some(ip));
+        }
         let Some(i) = self.ifaces.confirm("Bridge0").await?.filter(|i| !i.address.is_empty()) else { return Ok(None) };
-        let bad = |_| RciError::Body { op: "адрес Bridge0".into(), msg: format!("не IPv4: {:?}", i.address) };
-        i.address.parse().map(Some).map_err(bad)
+        let bad = |msg| RciError::Body { op: "адрес Bridge0".into(), msg };
+        let ip = i.address.parse().map_err(|_| bad(format!("не IPv4: {:?}", i.address)))?;
+        own_address(ip).map_err(|e| bad(format!("{ip} не на этом роутере: {e}")))?;
+        Ok(Some(ip))
     }
+}
+
+/// Адрес — этого роутера: чужой ядро ОС привязать не даёт (`EADDRNOTAVAIL`), пакетов нет. Годится, пока
+/// `net.ipv4.ip_nonlocal_bind` = 0, как на Keenetic. Адрес из карты бывает прежним, а пароль проверяет только сам
+/// роутер.
+fn own_address(ip: Ipv4Addr) -> io::Result<()> {
+    UdpSocket::bind((ip, 0)).map(drop)
 }
 
 /// Числа приходят и числом, и строкой — зависит от прошивки. Порта нет — 80; политики нет — пороги
@@ -691,7 +717,9 @@ pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), S
                     pump.apply(h.clone());
                     pump_watchers.lock().unwrap_or_else(PoisonError::into_inner).imported.remove(&h.id);
                 }
-                _ => pump.apply(h.clone()),
+                HookKind::IfLayerChanged | HookKind::IfIpChanged => pump.apply(h.clone()),
+                // Не об интерфейсе: карте не нужен.
+                HookKind::Time => {}
             }
             if let Some(tx) = &out
                 && tx.send(h).await.is_err()
@@ -793,7 +821,7 @@ mod tests {
     use tokio::sync::{mpsc, oneshot};
 
     const KN1810: &str = include_str!("testdata/show_interface_kn1810.json");
-    const HOOK_DIRS: [&str; 4] = ["ifcreated.d", "ifdestroyed.d", "iflayerchanged.d", "ifipchanged.d"];
+    const HOOK_DIRS: [&str; 5] = ["ifcreated.d", "ifdestroyed.d", "iflayerchanged.d", "ifipchanged.d", "time.d"];
     const STATUS_ERROR: &str = r#"{"interface":{"status":[{"status":"error","message":"boom"}]}}"#;
 
     /// Ответ фейка на запись (не список, не резолвер, не сохранение).
@@ -1117,7 +1145,7 @@ mod tests {
         *f.on_list.lock().unwrap() = Some(Box::new(move || s.lock().unwrap().push((spool.is_dir(), scripts(&ndm)))));
         let _r = started(&f, &d).await;
         assert_eq!(*seen.lock().unwrap(), vec![(true, 0)], "в момент списка: spool есть, скриптов нет");
-        assert_eq!(scripts(&d.ndm()), 4);
+        assert_eq!(scripts(&d.ndm()), HOOK_DIRS.len());
     }
 
     #[tokio::test]
@@ -1162,7 +1190,7 @@ mod tests {
         let (f, d) = (fake().await, Dirs::new());
         f.fail_list.store(true, SeqCst);
         let r = started(&f, &d).await;
-        assert_eq!(scripts(&d.ndm()), 4);
+        assert_eq!(scripts(&d.ndm()), HOOK_DIRS.len());
         f.fail_list.store(false, SeqCst);
         within(r.ndms.ifaces().snapshot(Duration::MAX)).await.unwrap();
         assert_eq!(f.gets(), 2);
@@ -1654,6 +1682,16 @@ mod tests {
         let (fill, ours): (Vec<Hook>, Vec<Hook>) = got.into_iter().partition(|h| h.id.starts_with("Filler"));
         assert_eq!(fill, (reads..pad).map(filler).collect::<Vec<_>>());
         assert_eq!(ours, hs, "порядок spool");
+    }
+
+    // Мутация: насос не отдаёт `Time` дальше → первым приходит `Filler1`, красный.
+    #[tokio::test]
+    async fn time_hook_reaches_the_receiver() {
+        let mut c = chan().await;
+        c.sp.push(&hk(HookKind::Time, "", ""));
+        c.sp.push(&filler(1));
+        assert_eq!(recv(&mut c.hooks).await, hk(HookKind::Time, "", ""));
+        assert_eq!(recv(&mut c.hooks).await, filler(1));
     }
 
     // Мутация: приёмник без потолка (unbounded) → насос применил все 200, красный.
@@ -2425,22 +2463,43 @@ mod tests {
         assert!(matches!(c.r.ndms.http_config().await, Err(RciError::Lost { .. })));
     }
 
-    // П6. Мутации: карта как есть вместо списка → прежний адрес; неразобранный адрес — `None` → красный.
+    // П6. Адреса в карте нет — спрашивает список, пока не найдёт. Мутации: без списка → `None` навсегда;
+    // неразобранный адрес — `None` → красный.
     #[tokio::test]
     async fn lan_address_is_bridge0() {
         let c = chan().await;
         let addr = async || c.r.ndms.lan_address().await;
         assert_eq!(addr().await.unwrap(), None, "адреса в фикстуре нет");
-        c.f.set_iface("Bridge0", json!({"address": "192.168.0.1"}));
-        c.f.set_iface("Bridge1", json!({"address": "192.168.1.1"}));
-        assert_eq!(addr().await.unwrap(), Some(Ipv4Addr::new(192, 168, 0, 1)));
-        c.f.set_iface("Bridge0", json!({"address": "10.0.0.1"}));
-        assert_eq!(addr().await.unwrap(), Some(Ipv4Addr::new(10, 0, 0, 1)), "свежее чтение");
-        c.f.set_iface("Bridge0", json!({"address": "10.0.0.1/24"}));
-        assert!(matches!(addr().await, Err(RciError::Body { msg, .. }) if msg.contains("10.0.0.1/24")));
-        c.f.drop_iface("Bridge0");
-        assert_eq!(addr().await.unwrap(), None);
         c.f.rule("", Reply::FailList);
         assert!(addr().await.is_err());
+        c.f.clear_rules();
+        c.f.drop_iface("Bridge0");
+        assert_eq!(addr().await.unwrap(), None);
+        c.f.set_iface("Bridge0", json!({"address": "10.0.0.1/24"}));
+        assert!(matches!(addr().await, Err(RciError::Body { msg, .. }) if msg.contains("10.0.0.1/24")));
+        c.f.set_iface("Bridge0", json!({"address": "127.0.0.2"}));
+        c.f.set_iface("Bridge1", json!({"address": "127.0.0.3"}));
+        assert_eq!(addr().await.unwrap(), Some(Ipv4Addr::new(127, 0, 0, 2)));
+    }
+
+    // Адрес есть в карте — списка нет, даже под `ListHold` и при «грязной» карте; смену адреса несёт хук.
+    // Мутации: `confirm`; `snapshot` вместо карты как есть → вход ждёт удержания, красный.
+    #[tokio::test]
+    async fn lan_address_follows_hooks_without_lists() {
+        let c = chan().await;
+        c.f.set_iface("Bridge0", json!({"address": "127.0.0.2"}));
+        let ifaces = c.r.ndms.ifaces();
+        ifaces.confirm("Bridge0").await.unwrap();
+        ifaces.mark_dirty();
+        let _hold = ifaces.hold_lists().await;
+        c.f.clear();
+        for ip in [[127, 0, 0, 2], [127, 0, 0, 3]].map(Ipv4Addr::from) {
+            let hook = |address: String| Hook { kind: HookKind::IfIpChanged, id: "Bridge0".into(), system_name: "br0".into(), layer: String::new(), level: String::new(), address };
+            ifaces.apply(hook(ip.to_string()));
+            // Без адреса — прежний: мост его потерял или ещё не получил.
+            ifaces.apply(hook(String::new()));
+            assert_eq!(within(c.r.ndms.lan_address()).await.unwrap(), Some(ip));
+        }
+        assert!(c.f.requests().is_empty(), "{:?}", c.f.requests());
     }
 }

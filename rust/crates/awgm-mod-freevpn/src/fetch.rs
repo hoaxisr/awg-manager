@@ -264,7 +264,7 @@ impl FetchClient {
 
         let mut stop_rx = self.stop.clone();
         // Пока запрос ждёт очередь `awgm-fetch`, он ещё не отправлен — остановка отменяет его сразу,
-        // не блокируя выключение сканера/модуля на 5 с grace другого запроса.
+        // не блокируя выключение сканера/модуля на 4 с grace другого запроса.
         let _guard = tokio::select! {
             biased;
             () = wait_stopped(&mut stop_rx) => return Err(FetchError::Cancelled),

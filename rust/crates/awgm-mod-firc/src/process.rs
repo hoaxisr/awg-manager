@@ -658,7 +658,7 @@ mod tests {
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::ExitStatusExt;
-    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+    use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     const READY_VERSION: &str = "0.9.3";
@@ -677,7 +677,7 @@ done
 
     impl TempDir {
         fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
+            static NEXT: AtomicU32 = AtomicU32::new(0);
             let nonce = NEXT.fetch_add(1, AtomicOrdering::Relaxed);
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)

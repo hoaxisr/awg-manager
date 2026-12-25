@@ -6,7 +6,14 @@ import {
   splitDevice,
   type IfaceItem,
 } from "../../data/iface-choices";
-import type { Tunnel, TunnelNodeCheck, TunnelProbeRow, TunnelUplink } from "../../types";
+import type {
+  Tunnel,
+  TunnelNodeCheck,
+  TunnelNodeSpeed,
+  TunnelProbeRow,
+  TunnelUplink,
+} from "../../types";
+import { dnsReason } from "../../utils/dns-reason";
 import { intervalLabel } from "../groups/intervals";
 
 type T = (key: string) => string;
@@ -29,6 +36,22 @@ export type UplinkOption = {
 export const UPLINK_MORE = "__more__";
 
 export type NodeDnD = { scope: string; key: string; edge?: "before" | "after" };
+
+export function selectOrder(tunnel: Tunnel): void {
+  tunnel.select = "order";
+  tunnel.failback = true;
+  if (tunnel.advanced.timeout === 5) tunnel.advanced.timeout = 8;
+  tunnel.selectedCheckInterval = 0;
+  tunnel.tolerance = 50;
+  delete tunnel.idleTimeout;
+}
+
+export function selectLatency(tunnel: Tunnel): void {
+  if (tunnel.select === "latency") return;
+  tunnel.select = "latency";
+  tunnel.failback = false;
+  if (tunnel.advanced.timeout === 8) tunnel.advanced.timeout = 5;
+}
 
 export function orderAfterDrop(
   visible: string[],
@@ -130,6 +153,16 @@ function preciseText(code: string, t: T): string | null {
       return t("the check passes but connections do not open ({n} in a row)");
     case "probe_timeout":
       return t("the check did not finish in time");
+    case "bw_status":
+      return t("the file server answered {n}");
+    case "bw_limited":
+      return t("the file server limits downloads (429)");
+    case "bw_no_answer":
+      return t("the file server did not answer");
+    case "bw_incomplete":
+      return t("the download broke off or gave less than 1 MiB");
+    case "bw_failed":
+      return t("the reason was not kept");
     default:
       return null;
   }
@@ -149,6 +182,8 @@ function technicalLead(code: string, t: T): string | null {
       return t("QUIC error");
     case "local":
       return t("error on the router");
+    case "bw_tls":
+      return t("file server");
     default:
       return null;
   }
@@ -311,6 +346,27 @@ export function uplinkOptions(
   return options;
 }
 
+function ifaceTargets(ifaces: IfaceItem[], keep: (i: IfaceItem) => boolean): UplinkOption[] {
+  return ifaces
+    .filter((i) => !isSynthetic(i.id) && keep(i))
+    .map((i) => {
+      const { title, sub } = ifaceTitle(i);
+      return { value: `iface:${i.id}`, label: title, description: sub, mono: true };
+    });
+}
+
+function keepSaved(options: UplinkOption[], saved: string | undefined, t: T): UplinkOption[] {
+  if (saved && !options.some((o) => o.value === saved)) {
+    options.push({
+      value: saved,
+      label: saved.replace(/^iface:/, ""),
+      missing: true,
+      tag: t("not on the router"),
+    });
+  }
+  return options;
+}
+
 export function fallbackOptions(
   self: Tunnel,
   tunnels: Tunnel[],
@@ -326,26 +382,103 @@ export function fallbackOptions(
       description: other.description || undefined,
     });
   }
-  const usable = ifaces.filter(
-    (i) =>
-      !isSynthetic(i.id) &&
-      !isTunnelDevice(i.id, tunnels) &&
-      !(self.uplink.kind === "iface" && self.uplink.ref === i.id),
+  options.push(
+    ...ifaceTargets(
+      ifaces,
+      (i) =>
+        !isTunnelDevice(i.id, tunnels) &&
+        !(self.uplink.kind === "iface" && self.uplink.ref === i.id),
+    ),
   );
-  for (const i of usable) {
-    const { title, sub } = ifaceTitle(i);
-    options.push({ value: `iface:${i.id}`, label: title, description: sub, mono: true });
-  }
-  const saved = self.desyncFallback;
-  if (saved && !options.some((o) => o.value === saved)) {
+  return keepSaved(options, self.desyncFallback, t);
+}
+
+export function fetchViaOptions(
+  self: Tunnel,
+  saved: string | undefined,
+  tunnels: Tunnel[],
+  ifaces: IfaceItem[],
+  t: T,
+): UplinkOption[] {
+  const options: UplinkOption[] = [{ value: "", label: t("Tunnel uplink") }];
+  for (const other of tunnels) {
     options.push({
-      value: saved,
-      label: saved.replace(/^iface:/, ""),
-      missing: true,
-      tag: t("not on the router"),
+      value: other.id,
+      label: other.device || other.id,
+      description: other.id === self.id ? t("this tunnel") : other.description || undefined,
     });
   }
-  return options;
+  options.push(...ifaceTargets(ifaces, (i) => !isTunnelDevice(i.id, tunnels)));
+  return keepSaved(options, saved, t);
+}
+
+export function listFetchViaOptions(
+  routing: boolean,
+  saved: string | undefined,
+  tunnels: readonly { id: string; device: string; description?: string }[],
+  ifaces: IfaceItem[],
+  t: T,
+  tunnelsKnown = true,
+): UplinkOption[] {
+  const options: UplinkOption[] = [{ value: "wan", label: "WAN" }];
+  if (routing) options.push({ value: "group", label: t("Its group") });
+  for (const tunnel of tunnels) {
+    options.push({
+      value: tunnel.id,
+      label: tunnel.device || tunnel.id,
+      description: tunnel.description || undefined,
+    });
+  }
+  options.push(
+    ...ifaceTargets(
+      ifaces,
+      (i) =>
+        !isTunnelDevice(i.id, tunnels) &&
+        (tunnelsKnown || i.role !== "tunnel" || `iface:${i.id}` === saved),
+    ),
+  );
+  if (!tunnelsKnown && saved && !saved.startsWith("iface:") && saved !== "group") {
+    if (!options.some((o) => o.value === saved)) options.push({ value: saved, label: saved });
+  }
+  return keepSaved(options, saved, t);
+}
+
+const FETCH_VIA_REFUSALS: [RegExp, (t: T) => string][] = [
+  [
+    /^fetchVia must be wan, group, a tunnel id or iface:<name>$/,
+    (t) => t("fetchVia must be wan, group, a tunnel id or iface:<name>"),
+  ],
+  [
+    /^fetchVia group is not for a list of a group whose interface is block, dns or hosts$/,
+    (t) => t("fetchVia group is not for a list of a group whose interface is block, dns or hosts"),
+  ],
+  [/^use the tunnel id, not its device$/, (t) => t("use the tunnel id, not its device")],
+  [
+    /^group "(.*)" fetches a list through tunnel (\S+), which is not there$/s,
+    (t) => t("group «{g}» fetches a list through tunnel {x}, which is not there"),
+  ],
+  [
+    /^group (.*) fetches a list through interface (\S+), which becomes tunnel (\S+)'s device: use the tunnel id$/s,
+    (t) =>
+      t(
+        "group «{g}» fetches a list through interface {d}, which becomes tunnel {x}'s device: use the tunnel id",
+      ),
+  ],
+  [
+    /^group (.*) fetches a list through tunnel (\S+)$/s,
+    (t) => t("group «{g}» fetches a list through tunnel {x}"),
+  ],
+];
+
+export function fetchViaRefusal(error: string, t: T): string {
+  for (const [pattern, text] of FETCH_VIA_REFUSALS) {
+    const m = pattern.exec(error);
+    if (!m) continue;
+    const [g, a, b] = [m[1] ?? "", m[2] ?? "", m[3] ?? ""];
+    const slots: Record<string, string> = b ? { g, d: a, x: b } : { g, x: a };
+    return text(t).replace(/\{([gdx])\}/g, (_, slot: string) => slots[slot] ?? "");
+  }
+  return error;
 }
 
 const RUN_FIELDS = [
@@ -356,6 +489,14 @@ const RUN_FIELDS = [
   "interval",
   "silence",
   "failback",
+  "select",
+  "interrupt",
+  "bandwidth",
+  "checkUrls",
+  "checkStatus",
+  "selectedCheckInterval",
+  "tolerance",
+  "idleTimeout",
   "uplink",
   "advanced",
 ] as const;
@@ -501,6 +642,46 @@ export function formatRate(bytesPerS: number, t: T): string {
     : t("{n} Kbit/s").replace("{n}", () => oneDecimal(bits / 1e3));
 }
 
+export type NodeSpeedView = {
+  main: string;
+  reason: string;
+  sub: string;
+  tip: string;
+  tone: "" | "none" | "low" | "fail";
+};
+
+export function nodeSpeedView(
+  speed: TunnelNodeSpeed | undefined,
+  sinceAnswer: number,
+  { waits, minimum }: { waits: boolean; minimum: number },
+  t: T,
+): NodeSpeedView {
+  if (!speed) {
+    return {
+      main: waits ? t("not yet") : "—",
+      reason: "",
+      sub: "",
+      tip: waits ? t("The router has not measured this node yet") : "",
+      tone: "none",
+    };
+  }
+  const ago = agoText(speed.ageS + Math.max(0, sinceAnswer), 0, t);
+  const why = speed.why ?? "";
+  const reason = why && reasonText(speed.code, speed.arg, why, t);
+  const tip = reason !== why ? why : "";
+  const sub = t("measured {ago} ago").replace("{ago}", () => ago);
+  if (speed.mbps <= 0) return { main: t("failed"), reason, sub, tip, tone: "fail" };
+  const main = `${mbpsText(speed.mbps)} ${t("Mbit/s")}`;
+  if (speed.mbps >= minimum) return { main, reason, sub, tip, tone: "" };
+  const low = t("Below the set minimum of {n} Mbit/s").replace("{n}", String(minimum));
+  return { main, reason: reason ? `${low}\n${reason}` : low, sub, tip, tone: "low" };
+}
+
+export function mbpsText(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  return v < 10 ? v.toFixed(1) : String(Math.round(v));
+}
+
 export function agoText(now: number, since: number, t: T): string {
   const s = Math.max(0, Math.floor(now - since));
   if (s < 60) return t("{n} s").replace("{n}", String(s));
@@ -551,8 +732,56 @@ export function uniqueByKey<R extends { key: string }>(rows: R[]): R[] {
 
 const ANSWERED = "the server answered: ";
 
-export function subscriptionError(error: string, t: (key: string) => string): string {
-  return error.startsWith(ANSWERED)
-    ? t("the server answered: {s}").replace("{s}", () => error.slice(ANSWERED.length))
-    : error;
+const ROUTE_REASONS: [RegExp, (t: T) => string, boolean][] = [
+  [/^tunnel (\S+) is not up$/, (t) => t("tunnel {name} is not up"), false],
+  [/^tunnel (\S+) is not on the router$/, (t) => t("tunnel {name} is not on the router"), false],
+  [
+    /^interface (\S+) is not on the router$/,
+    (t) => t("interface {name} is not on the router"),
+    true,
+  ],
+  [/^interface (\S+) is down$/, (t) => t("interface {name} is down"), true],
+  [/^interface (\S+) has no gateway yet$/, (t) => t("interface {name} has no gateway yet"), true],
+  [
+    /^the route through (\S+) could not be set up \((.*)\)$/s,
+    (t) => t("the route through {name} could not be set up ({e})"),
+    false,
+  ],
+  [
+    /^the route through (\S+) could not be written$/,
+    (t) => t("the route through {name} could not be written"),
+    false,
+  ],
+  [
+    /^the route through (\S+) is not set up$/,
+    (t) => t("the route through {name} is not set up"),
+    false,
+  ],
+];
+
+const bareName = (target: string) => target.replace(/^iface:/, "");
+
+export function subscriptionError(
+  error: string,
+  t: (key: string) => string,
+  name: (target: string) => string = bareName,
+): string {
+  if (error.startsWith(ANSWERED)) {
+    return t("the server answered: {s}").replace("{s}", () => error.slice(ANSWERED.length));
+  }
+  if (error === "the route mark could not be set") return t("the route mark could not be set");
+  if (error === "the local connection mark is not written yet") {
+    return t("the local connection mark is not written yet");
+  }
+  const dns = dnsReason(error, t);
+  if (dns !== undefined) return dns;
+  for (const [pattern, text, iface] of ROUTE_REASONS) {
+    const m = pattern.exec(error);
+    if (!m) continue;
+    const target = iface ? `iface:${m[1]}` : m[1];
+    return text(t).replace(/\{(name|e)\}/g, (_, slot: string) =>
+      slot === "name" ? name(target) : (m[2] ?? ""),
+    );
+  }
+  return error;
 }

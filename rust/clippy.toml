@@ -1,0 +1,5 @@
+# На 32-битном MIPS (mipsel, mips) 64-битных атомиков нет: сборка под роутер падает, а CI на x86 зелёный.
+disallowed-types = [
+    { path = "std::sync::atomic::AtomicU64", reason = "нет на 32-битном MIPS: AtomicU32 или Mutex<u64>" },
+    { path = "std::sync::atomic::AtomicI64", reason = "нет на 32-битном MIPS: AtomicI32 или Mutex<i64>" },
+]

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Архивы модулей выпуска (ADR-0021):
 #   pack-modules.sh --arch <arch> --bins <каталог> --out <каталог> [--no-ui] [--devkit <бинарь>] <модуль>…
-# На каждый модуль в --out: <имя>-<arch>.tar.zst (manifest.json, bin, исполнители, ui/),
+# На каждый модуль в --out: <имя>-<arch>.tar.zst (manifest.json, bin, исполнители, ui/, licenses/),
 # <имя>-<arch>.meta (`size unpackedSize sha256`) и <имя>.manifest.json; из них `awgm-devkit catalog`
 # собирает catalog.json. `bin` и исполнители берутся из --bins по путям манифеста (бинари модулей под
-# роутер — build/rust/<arch>). ui/ — из frontend/build-modules/<имя>/ui (`npm run build:split`);
-# --no-ui — упаковать без страниц: разработка и тесты, не выпуск.
+# роутер — build/rust/<arch>), licenses/ (тексты лицензий исполнителей) — из <bins>/licenses/<имя>, если
+# есть. ui/ — из frontend/build-modules/<имя>/ui (`npm run build:split`); --no-ui — упаковать без страниц:
+# разработка и тесты, не выпуск.
 # Опубликованный архив не исправить (ADR-0021): всё, что можно, проверяется до первой записи в --out.
 # Нужны GNU tar, zstd, jq. Один вход одной версией zstd даёт один и тот же архив.
 set -euo pipefail
@@ -89,6 +90,7 @@ for m in "$@"; do
     while IFS= read -r f; do
         install -D -m755 -- "$bins/$f" "$tree/$f"
     done < "$work/$m.files"
+    [[ ! -d "$bins/licenses/$m" ]] || cp -rL -- "$bins/licenses/$m" "$tree/licenses"
     [[ -n "$no_ui" || ! -d "$ui" ]] || cp -rL -- "$ui" "$tree/ui"
 
     # Как считает awgm-fetch: сумма размеров файлов.

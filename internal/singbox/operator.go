@@ -150,6 +150,24 @@ func (o *Operator) ReplySocketIsolated() bool {
 // replyIsolatedMinBuild — первая сборка форка с ответом с адреса-заглушки.
 const replyIsolatedMinBuild = 44
 
+// TunLoopSafe: direct запущенного ядра с маршрутом в его же tun уходит в WAN, а
+// не возвращается в tun (F1067). known=false — версия не определилась; это не
+// «старое ядро»: правила, которые от него зависят, трогать нельзя. Гейт двойной,
+// как у TunHotReload.
+func (o *Operator) TunLoopSafe() (safe, known bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), singboxVersionProbeTimeout)
+	defer cancel()
+	v, _ := o.detectVersionAndFeaturesCached(ctx)
+	if v == "" {
+		return false, false
+	}
+	running, pid := o.proc.IsRunning()
+	return forkBuild(v) >= tunLoopSafeMinBuild && (!running || o.exeIs(pid, o.binary)), true
+}
+
+// tunLoopSafeMinBuild — первая сборка форка, где direct обходит свой tun.
+const tunLoopSafeMinBuild = 52
+
 // forkBuild — номер сборки форка: «42», до переименования «…-awgm.40».
 // Не сборка форка — 0.
 func forkBuild(version string) int {

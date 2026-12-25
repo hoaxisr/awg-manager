@@ -16,7 +16,7 @@ use tokio::task::spawn_blocking;
 
 /// Срок-предохранитель: зависание — провал, а не вечный тест.
 const WAIT: Duration = Duration::from_secs(120);
-const HOOK_DIRS: [&str; 4] = ["ifcreated.d", "ifdestroyed.d", "iflayerchanged.d", "ifipchanged.d"];
+const HOOK_DIRS: [&str; 5] = ["ifcreated.d", "ifdestroyed.d", "iflayerchanged.d", "ifipchanged.d", "time.d"];
 /// Хук удаления, которому нечего снимать.
 const NONE: &str = "exit 0";
 
@@ -191,7 +191,7 @@ async fn cleanup_removes_modules_keeps_settings_b26() {
     let ar = json!({"url": "https://127.0.0.1:1/a", "size": 1, "unpackedSize": 1, "sha256": "0".repeat(64)});
     let text = json!({"ru": "А", "en": "A"});
     let catalog = json!({"version": awgm_proto::VERSION, "modules": [
-        {"name": "aa", "title": text, "description": text, "requires": [], "archives": {std::env::consts::ARCH: ar}}
+        {"name": "aa", "title": text, "description": text, "group": "system", "requires": [], "archives": {std::env::consts::ARCH: ar}}
     ]});
     write(x.t.join("root/opt/lib/awg-manager/catalog.json"), &catalog.to_string());
     x.core_json(json!({"schema": 1, "exclusive": {"routing": "aa", "dns": "bb"}}));
@@ -460,6 +460,21 @@ async fn cleanup_right_not_cleared_fails() {
     assert!(log.lines().last().is_some_and(|l| l.starts_with("E право модуля aa: ")), "{log}");
     assert_eq!((x.mods().exists(), x.no_scripts(), x.rights()), (false, true, json!({"routing": "aa"})), "{log}");
     assert!(x.posts().last().is_some_and(is_save), "{log}");
+}
+
+// Сессии удалённого пакета не остаются. Мутации: файл не снимается; остаётся след записи; отказ не в
+// итоге → красный.
+#[tokio::test]
+async fn cleanup_removes_auth_state() {
+    let x = Cx::new("auth").await;
+    let files = ["auth.json", "auth.json.part"].map(|f| write(x.t.join("root/var/run/awgm-core").join(f), "{}"));
+    let (code, log) = x.cleanup().await;
+    assert_eq!((code, files.iter().any(|f| f.exists())), (Some(0), false), "{log}");
+    // На месте файла — каталог: не снять и под root.
+    write(files[0].join("x"), "x");
+    let (code, log) = x.cleanup().await;
+    assert_eq!(code, Some(1), "{log}");
+    assert!(log.lines().last().is_some_and(|l| l.starts_with("E ") && l.contains("auth.json")), "{log}");
 }
 
 // Мутация: `cleanup` берёт `--listen` или не знает флага → не usage, красный.

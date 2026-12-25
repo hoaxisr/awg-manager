@@ -187,6 +187,8 @@ struct Running {
     /// The accepted file could not be written back, so the live file is not
     /// what `config` says.
     stale_file: bool,
+    /// As the last status that was read had it.
+    generation: Option<u64>,
 }
 
 struct Pending {
@@ -265,6 +267,25 @@ impl<H: Host> Supervisor<H> {
         self.running.as_ref().map(|running| running.run)
     }
 
+    /// The last configuration known to be accepted: the one shoes runs, unless
+    /// it took a waiting one that was not read of yet.
+    pub fn accepted(&self) -> Option<&EngineConfig> {
+        self.running.as_ref().map(|running| &running.accepted)
+    }
+
+    /// A reload was sent, and what became of it is not known.
+    pub fn waits(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| !r.pending.is_empty())
+    }
+
+    /// The run and the generation of the last status that was read of it.
+    pub fn generation(&self) -> Option<(u64, u64)> {
+        let running = self.running.as_ref()?;
+        running
+            .generation
+            .map(|generation| (running.run, generation))
+    }
+
     /// Brings shoes to `wanted`: starts it when it is stopped, otherwise does
     /// as little as the difference needs. The new file passes `shoes check`
     /// before the running process is touched.
@@ -324,15 +345,18 @@ impl<H: Host> Supervisor<H> {
     /// shoes, once. The answer of a new run's controller is its sign of
     /// readiness and renews the restart. Returns what became of the newest
     /// reload that waited, and `None` when none did or shoes has not read its
-    /// file yet; then another call follows. A refused one is replaced in the
-    /// file by the last accepted configuration, without a signal: shoes runs
-    /// that one already, and `--no-reload` keeps it from watching the file.
+    /// file yet; [`Self::waits`] tells the two apart, and in the second case
+    /// another call follows. After [`SettleError::Controller`] the outcome is
+    /// as unknown as before: the owner calls again. A refused reload is replaced
+    /// in the file by the last accepted configuration, without a signal: shoes
+    /// runs that one already, and `--no-reload` keeps it from watching the file.
     pub fn on_settled(&mut self, run: u64) -> Result<Option<Reload>, SettleError> {
         let Some(running) = self.running.as_mut().filter(|running| running.run == run) else {
             return Ok(None);
         };
         let status = Client::new(&running.config.controller).reload_status()?;
         self.restart_spent = false;
+        running.generation = Some(status.generation);
         // shoes may have taken an older file while a newer one waits.
         let taken = running
             .pending
@@ -415,6 +439,7 @@ impl<H: Host> Supervisor<H> {
             run: self.last_run,
             pending: Vec::new(),
             stale_file: false,
+            generation: None,
         });
         Ok(())
     }

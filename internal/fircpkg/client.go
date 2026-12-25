@@ -164,6 +164,17 @@ type GroupRule struct {
 	Proto   string `json:"proto"`
 	Ports   string `json:"ports"`
 	Comment string `json:"comment"`
+	// Answer — свой ответ на домен, Strategy — закреплённая стратегия desync
+	// (firc 0.10.0). NewRule их не несёт: такое правило заново не добавить.
+	Answer   string        `json:"answer"`
+	Strategy *RuleStrategy `json:"strategy"`
+}
+
+// RuleStrategy — закреплённые за правилом стратегии desync; пусто — выбирает
+// туннель.
+type RuleStrategy struct {
+	TCP  string `json:"tcp"`
+	QUIC string `json:"quic"`
 }
 
 // GroupList — подписанный список правил группы. Его правила демон в группе
@@ -196,8 +207,8 @@ type GroupDetail struct {
 	Lists   []GroupList `json:"lists"`
 	Resolve struct {
 		Tunnel *bool `json:"tunnel"`
-		// Server — от одного до четырёх серверов через запятую: адреса и
-		// https://…/dns-query вперемешку.
+		// Server — от одного до четырёх серверов через запятую: адреса,
+		// https://…/dns-query и tls://хост[:порт][#sni] вперемешку.
 		Server string `json:"server"`
 	} `json:"resolve"`
 }
@@ -280,26 +291,27 @@ const maxResponseBytes = 8 << 20
 // ErrResponseTooLarge — ответ демона длиннее maxResponseBytes.
 var ErrResponseTooLarge = errors.New("response is larger than 8 MiB")
 
-// StatusError — демон ответил не 2xx. Detail — текст ошибки демона
-// ({"error":"…"}); заполняется только у методов переноса правил NDMS (там
-// оператору нужна причина отказа). У остальных записей он пуст: текст
-// демона может повторять запрос.
+// StatusError — демон ответил не 2xx. Reason — поле error его ответа (пусто,
+// если ответ не JSON). Он может повторять запрос, и показывать ли его, решает
+// вызывающий; в текст ошибки попадает только с Quote — у методов переноса правил
+// NDMS: там оператору нужна причина отказа.
 type StatusError struct {
 	Path   string
 	Code   int
-	Detail string
+	Reason string
+	Quote  bool
 }
 
 func (e *StatusError) Error() string {
-	if e.Detail == "" {
+	if !e.Quote || e.Reason == "" {
 		return fmt.Sprintf("firc %s: HTTP %d", e.Path, e.Code)
 	}
-	return fmt.Sprintf("firc %s: HTTP %d: %s", e.Path, e.Code, e.Detail)
+	return fmt.Sprintf("firc %s: HTTP %d: %s", e.Path, e.Code, e.Reason)
 }
 
-// errorDetail достаёт текст ошибки из поля error ответа демона; тело, не
+// errorReason достаёт текст ошибки из поля error ответа демона; тело, не
 // похожее на {"error":…}, в ошибку не попадает.
-func errorDetail(raw []byte) string {
+func errorReason(raw []byte) string {
 	var e struct {
 		Error string `json:"error"`
 	}
@@ -436,9 +448,9 @@ func (c *Client) send(ctx context.Context, method, path string, body any) error 
 	return err
 }
 
-// sendRead — как send, но возвращает тело ответа 2xx; withDetail кладёт текст
-// отказа демона в StatusError.Detail.
-func (c *Client) sendRead(ctx context.Context, method, path string, body any, withDetail bool) ([]byte, error) {
+// sendRead — как send, но возвращает тело ответа 2xx; quoteReason — причина
+// отказа демона попадает и в текст ошибки.
+func (c *Client) sendRead(ctx context.Context, method, path string, body any, quoteReason bool) ([]byte, error) {
 	var payload io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -463,11 +475,7 @@ func (c *Client) sendRead(ctx context.Context, method, path string, body any, wi
 	// Читаем до лимита: это и возвращает соединение в пул, и даёт текст отказа.
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		se := &StatusError{Path: path, Code: resp.StatusCode}
-		if withDetail {
-			se.Detail = errorDetail(raw)
-		}
-		return nil, se
+		return nil, &StatusError{Path: path, Code: resp.StatusCode, Reason: errorReason(raw), Quote: quoteReason}
 	}
 	return raw, nil
 }

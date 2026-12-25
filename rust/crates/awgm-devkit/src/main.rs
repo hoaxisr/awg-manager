@@ -32,6 +32,7 @@ mod log {
 
 const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <каталог архивов>) [--dir <каталог>] [--listen <addr>] [--auth ndw2|ndw4]
        awgm-devkit hook [--module <имя> | --dir <каталог>] <ifcreated|ifdestroyed|iflayerchanged|ifipchanged> <id> [ключ=значение…]
+       awgm-devkit hook [--module <имя> | --dir <каталог>] time
        awgm-devkit ndms [--module <имя> | --dir <каталог>]
        awgm-devkit stamp <manifest.json> <версия>
        awgm-devkit catalog --version <v> --base-url <url> <каталог архивов>
@@ -44,7 +45,7 @@ const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <ка�
 
 /// Учётная запись фейка `/auth`.
 const LOGIN: &str = "admin";
-const PASSWORD: &str = "keenetic-dev";
+const PASSWORD: &str = "devkit";
 /// Счёт дешёвый: ждать его в разработке незачем.
 const NDW4: Scheme = Scheme::Ndw4 { iter: 1, memcost_kib: 64 };
 const DEFAULT_LISTEN: &str = "127.0.0.1:8090";
@@ -121,7 +122,8 @@ fn catalog(version: &str, base: &str, dir: &Path) -> Result<Catalog, String> {
             if m.name.as_str() != name || m.version != version {
                 return Err(format!("{}: модуль {} версии {}, а нужен {name} версии {version}", mf.display(), m.name, m.version));
             }
-            let e = Entry { name: m.name, title: m.title, description: m.description, requires: m.requires.modules, archives: BTreeMap::new() };
+            let group = m.group.ok_or_else(|| format!("{}: нужно поле group", mf.display()))?;
+            let e = Entry { name: m.name, title: m.title, description: m.description, group, requires: m.requires.modules, archives: BTreeMap::new() };
             mods.insert(name.to_owned(), e);
         }
         let mp = dir.join(format!("{stem}.meta"));
@@ -452,7 +454,7 @@ async fn run_core(core: &Path, module: Option<String>, a: &UpArgs, dir: &Path, r
                     }
                     log::out(format_args!("API: http://{listen}/"));
                     log::out(format_args!("/auth: http://{auth}/auth"));
-                    log::out(format_args!("учётная запись: {LOGIN} / {PASSWORD}"));
+                    log::out(format_args!("вход: логин {LOGIN}, пароль {PASSWORD}"));
                 }
             }
             _ = term.recv(), if !signalled => signalled = term_core(pid),
@@ -519,11 +521,14 @@ const HOOK_KINDS: [&str; 4] = ["ifcreated", "ifdestroyed", "iflayerchanged", "if
 
 fn hook(args: &[&str]) -> Result<(), String> {
     let (dir, pos) = parse_target(args)?;
-    let [kind, id, pairs @ ..] = pos.as_slice() else { return Err(USAGE.to_owned()) };
-    if !HOOK_KINDS.contains(kind) {
-        return Err(USAGE.to_owned());
-    }
-    let (mut layer, mut level, mut address, mut sysname) = ("", "", "", system_name(id));
+    let (kind, id, pairs) = match pos.as_slice() {
+        // Сверка часов — не об интерфейсе.
+        ["time"] => ("time", "", &[][..]),
+        [kind, id, pairs @ ..] if HOOK_KINDS.contains(kind) => (*kind, *id, pairs),
+        _ => return Err(USAGE.to_owned()),
+    };
+    let sysname = if kind == "time" { Some(String::new()) } else { system_name(id) };
+    let (mut layer, mut level, mut address, mut sysname) = ("", "", "", sysname);
     for p in pairs {
         match p.split_once('=') {
             Some(("layer", v)) => layer = v,
@@ -535,7 +540,7 @@ fn hook(args: &[&str]) -> Result<(), String> {
     }
     let sysname = sysname.ok_or_else(|| format!("{id}: имя устройства не выводится по id — задайте system_name="))?;
     // `&` и перевод строки дали бы лишнее поле или вторую строку в spool.
-    if let Some(v) = [*id, &sysname, layer, level, address].into_iter().find(|v| v.contains(|c: char| c == '&' || c.is_control())) {
+    if let Some(v) = [id, &sysname, layer, level, address].into_iter().find(|v| v.contains(|c: char| c == '&' || c.is_control())) {
         return Err(format!("{v:?}: `&` и управляющие символы в строке хука недопустимы"));
     }
     let up = read_up(&dir)?;
@@ -576,6 +581,7 @@ async fn ndms(args: &[&str]) -> Result<(), String> {
 mod tests {
     use super::*;
     use awgm_devkit::TmpDir;
+    use awgm_proto::manifest::ShellSection;
 
     fn hello() -> ModuleName {
         "hello".parse().unwrap()
@@ -756,9 +762,11 @@ mod tests {
     }
 
     /// Архив-заглушка модуля `name` под `arch`: манифест и `.meta` — как у `pack-modules.sh`.
+    /// Группа — `home` у `aa`, `rules` у прочих.
     fn put_archive(dir: &Path, name: &str, arch: &str, requires: &[&str]) {
+        let group = if name == "aa" { "home" } else { "rules" };
         let src = json!({"name": name, "title": {"ru": "М", "en": "M"}, "description": {"ru": "О", "en": "D"}, "bin": "b",
-            "executors": [], "requires": {"modules": requires, "kmod": false}, "capabilities": [], "resources": [],
+            "executors": [], "requires": {"modules": requires, "kmod": false}, "group": group, "capabilities": [], "resources": [],
             "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1});
         let raw = dir.join("src.json");
         std::fs::write(&raw, src.to_string()).unwrap();
@@ -808,7 +816,25 @@ mod tests {
         }
     }
 
-    // B1. Мутация: второй архив заводит строку модуля заново → первый потерян, красный.
+    // Компонент без группы каталог выпуска не примет. Мутация: убрать `group` у одного из манифестов →
+    // красный.
+    #[test]
+    fn module_manifests_name_a_group() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut seen = Vec::new();
+        for e in std::fs::read_dir(crates).unwrap() {
+            let f = e.unwrap().path().join("manifest.json");
+            if f.is_file() {
+                let m = Manifest::parse(stamp(&f, VERSION).unwrap().as_bytes()).unwrap();
+                assert!(m.group.is_some(), "{}: нет group", f.display());
+                seen.push(m.name.to_string());
+            }
+        }
+        assert!(seen.iter().any(|n| n == "firc"), "{seen:?}");
+    }
+
+    // B1. Мутации: второй архив заводит строку модуля заново → первый потерян; группа — константа, а не
+    // поле манифеста → красный.
     #[test]
     fn catalog_from_archives() {
         let d = TmpDir::new("cat");
@@ -818,14 +844,15 @@ mod tests {
         let c = catalog(VERSION, "https://h/r/", &d).unwrap();
         let ar = |f: &str| Archive { url: format!("https://h/r/{f}.tar.zst"), size: 2, unpacked_size: 70, sha256: "ab".repeat(32) };
         let l = |ru: &str, en: &str| manifest::L10n { ru: ru.into(), en: en.into() };
-        let entry = |name: &str, requires: Vec<ModuleName>, archs: &[&str]| Entry {
+        let entry = |name: &str, group: ShellSection, requires: Vec<ModuleName>, archs: &[&str]| Entry {
             name: name.parse().unwrap(),
             title: l("М", "M"),
             description: l("О", "D"),
+            group,
             requires,
             archives: archs.iter().map(|a| ((*a).to_owned(), ar(&format!("{name}-{a}")))).collect(),
         };
-        let modules = vec![entry("aa", vec![], &["mips", "x86_64"]), entry("bb", vec!["aa".parse().unwrap()], &["mipsel"])];
+        let modules = vec![entry("aa", ShellSection::Home, vec![], &["mips", "x86_64"]), entry("bb", ShellSection::Rules, vec!["aa".parse().unwrap()], &["mipsel"])];
         assert_eq!(c, Catalog { version: VERSION.to_owned(), modules });
     }
 
@@ -833,13 +860,19 @@ mod tests {
     #[test]
     fn catalog_refuses_bad_input() {
         type Case = (&'static str, &'static str, fn(&Path), &'static str);
-        let cases: [Case; 10] = [
+        let cases: [Case; 11] = [
             ("версия", "0.0.1", |_| {}, "aa.manifest.json: модуль aa версии"),
             ("чужой манифест", VERSION, |d| {
                 put_archive(d, "bb", "mips", &[]);
                 std::fs::copy(d.join("bb.manifest.json"), d.join("aa.manifest.json")).unwrap();
             }, "aa.manifest.json: модуль bb версии"),
             ("нет манифеста", VERSION, |d| std::fs::remove_file(d.join("aa.manifest.json")).unwrap(), "aa.manifest.json: "),
+            ("нет group", VERSION, |d| {
+                let p = d.join("aa.manifest.json");
+                let mut m: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+                m.as_object_mut().unwrap().remove("group").unwrap();
+                std::fs::write(p, m.to_string()).unwrap();
+            }, "aa.manifest.json: нужно поле group"),
             ("нет .meta", VERSION, |d| std::fs::remove_file(d.join("aa-mips.meta")).unwrap(), "aa-mips.meta: "),
             ("битая .meta", VERSION, |d| std::fs::write(d.join("aa-mips.meta"), "2 70").unwrap(), "aa-mips.meta: нужно"),
             ("недописанный архив", VERSION, |d| std::fs::write(d.join("aa-mips.tar.zst"), "a").unwrap(), "aa-mips.tar.zst: 1 байт, а в .meta — 2"),
@@ -954,6 +987,19 @@ mod tests {
         hook(&["--dir", d.to_str().unwrap(), "ifcreated", "Wireguard2", "level=running"]).unwrap();
         let got = std::fs::read_to_string(spool_file(&d.join("root"))).unwrap();
         assert_eq!(got, "type=ifcreated&id=Wireguard2&system_name=nwg2&layer=&level=running&address=&t=0.00\n");
+    }
+
+    // У хука часов нет интерфейса. Мутация: требовать у него id → usage, красный.
+    #[test]
+    fn hook_time_takes_no_interface() {
+        let d = TmpDir::new("hook-time");
+        std::fs::write(d.join(UP_FILE), json!({"dir": &*d}).to_string()).unwrap();
+        std::fs::create_dir_all(spool_file(&d.join("root")).parent().unwrap()).unwrap();
+        let dir = d.to_str().unwrap();
+        hook(&["--dir", dir, "time"]).unwrap();
+        let got = std::fs::read_to_string(spool_file(&d.join("root"))).unwrap();
+        assert_eq!(got, "type=time&id=&system_name=&layer=&level=&address=&t=0.00\n");
+        assert_eq!(hook(&["--dir", dir, "time", "Wireguard2"]), Err(USAGE.to_owned()));
     }
 
     // Мутация: без проверки (или проверка не всех полей) → строка в spool, красный.

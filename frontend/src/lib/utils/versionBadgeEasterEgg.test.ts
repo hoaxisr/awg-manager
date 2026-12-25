@@ -32,9 +32,9 @@ describe('handleVersionBadgeClick', () => {
 		expect(notifications.info).not.toHaveBeenCalled();
 	});
 
-	it('opens the update block on settings when update is available', () => {
+	it('opens the updates page when update is available', () => {
 		handleVersionBadgeClick({ hasUpdate: true, onSettingsPage: true });
-		expect(goto).toHaveBeenCalledExactlyOnceWith('/settings#awgm-update', { keepFocus: true, replaceState: true });
+		expect(goto).toHaveBeenCalledExactlyOnceWith('/updates', { keepFocus: true, replaceState: true });
 	});
 
 	it('shows countdown from the 7th click', () => {

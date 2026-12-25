@@ -5,6 +5,7 @@
   "bin": "awgm-mod-mcp",
   "executors": [],
   "requires": {"modules": [], "kmod": false},
+  "group": "system",
   "capabilities": [],
   "resources": ["mcp.keys", "mcp.settings"],
   "streams": [],

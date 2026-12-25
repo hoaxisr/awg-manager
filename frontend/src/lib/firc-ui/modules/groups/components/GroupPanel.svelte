@@ -43,17 +43,17 @@
     SortDesc,
     SortNeutral,
   } from "../../../components/ui/icons";
-  import { BLOCK, DNS, isSink } from "../../../data/iface-choices";
+  import { answersItself, BLOCK, DNS } from "../../../data/iface-choices";
   import { dnd_state, draggable, droppable, type Chip } from "../../../lib/dnd";
   import { type Rule } from "../../../types";
   import { defaultRule } from "../../../utils/defaults";
   import { coverageLabel } from "../../../utils/device-picker";
   import { counted } from "../../../utils/plural";
   import { type SortDirection } from "../../../utils/rule-sorter";
-  import { ifaceList } from "../iface-list";
+  import { ifaceList, isHostsGroup } from "../iface-list";
   import { intervalOptionsFor, parseIntervalSeconds } from "../intervals";
   import { listName } from "../list-name";
-  import { healthTag, resolverTag } from "../resolve-choice";
+  import { healthTag, noFallback, resolverTag } from "../resolve-choice";
   import { nextRulesEnable, rulesEnableState } from "../rules-toggle";
 
   type Props = {
@@ -103,7 +103,11 @@
 
   let hasList = $derived(Boolean(group?.lists?.length));
   let dnsUnsaved = $derived.by(() => {
-    if (!group || ifaceList(group).some(isSink) || !store.tracker.isFieldDirty(group, "resolve"))
+    if (
+      !group ||
+      ifaceList(group).some(answersItself) ||
+      !store.tracker.isFieldDirty(group, "resolve")
+    )
       return false;
     const saved = store.tracker.baseline.find((g) => g.id === group.id);
     return !resolveEqual(group.resolve, saved?.resolve);
@@ -111,11 +115,7 @@
   let resolverTagText = $derived(resolverTag(group, t, dnsUnsaved));
   let isBlock = $derived(group?.interface === BLOCK);
   let dnsHealth = $derived(
-    healthTag(
-      (group && store.liveOf(group.id)?.resolver) ?? group?.resolver,
-      t,
-      group?.interface === DNS && group.resolve.fallback === false,
-    ),
+    healthTag((group && store.liveOf(group.id)?.resolver) ?? group?.resolver, t, noFallback(group)),
   );
   let listSaved = $derived(
     group ? (group.lists ?? []).every((list) => store.listSaved(group.id, list.id)) : false,
@@ -538,6 +538,7 @@
         <span
           class="resolver-badge"
           class:blocked={isBlock}
+          class:whole={isBlock || isHostsGroup(group)}
           class:unsaved={dnsUnsaved}
           title={dnsUnsaved ? `${resolverTagText} · ${t("not saved yet")}` : resolverTagText}
           >{resolverTagText}</span
@@ -606,7 +607,7 @@
   {#snippet ifaceStack()}
     <div class="iface-stack" class:block={isBlock}>
       <IfacePicker
-        bind:value={group.interface}
+        bind:value={() => group.interface, (v) => store.setInterface(group, v)}
         live={store.liveOf(group.id)}
         unsaved={ifaceUnsaved}
         closed="active"
@@ -1593,15 +1594,19 @@
   }
 
   .group-header.mobile .group-badges {
-    flex-wrap: nowrap;
-    overflow: hidden;
+    flex-wrap: wrap;
   }
 
   .group-header.mobile .resolver-badge,
   .group-header.mobile .health-wrap {
-    flex: 0 1 auto;
+    flex: 1 1 5.5rem;
     min-width: 5.5rem;
-    max-width: none;
+    max-width: max-content;
+  }
+
+  .group-header.mobile .resolver-badge.whole {
+    flex: 0 0 auto;
+    max-width: 100%;
   }
 
   .group-header.mobile .health-wrap {

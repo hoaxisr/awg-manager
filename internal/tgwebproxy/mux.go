@@ -155,6 +155,8 @@ func (sc *sessionCache) lookupClient(ip string) (string, bool) {
 	return entry.endpointID, true
 }
 
+// extractClientIP — ключ привязки клиента к эндпоинту, как его называет CDN.
+// Для учёта и пределов не годится: там proxyutil.ClientIP.
 func extractClientIP(r *http.Request) string {
 	for _, h := range []string{"X-Real-IP", "CF-Connecting-IP", "X-Forwarded-For"} {
 		v := r.Header.Get(h)

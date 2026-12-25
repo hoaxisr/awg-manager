@@ -69,11 +69,12 @@ impl Auth {
     }
 
     /// Неверный ключ — такой же отказ клиента, как неверный пароль (Q6). `Err` — клиент закрыт. Верного ключа
-    /// блок не касается: он сверяется раньше.
+    /// блок не касается: он сверяется раньше. С loopback — не отказ: так ходят скрипты самого роутера, а счёт у
+    /// них общий с прокси, и отозванный ключ в одном из них закрывал бы вход всем, кто снаружи.
     pub fn key_refused(&self, peer: &Peer) -> Result<(), ApiError> {
         let (now, mut clients) = (Instant::now(), self.clients());
         let a = clients.begin(ClientKey::of(peer), now).map_err(too_many)?;
-        if clients.failed(a, now) {
+        if !peer.remote.ip().to_canonical().is_loopback() && clients.failed(a, now) {
             client_closed(format_args!("ключ API: клиент {}", peer.remote.ip().to_canonical()));
         }
         Ok(())

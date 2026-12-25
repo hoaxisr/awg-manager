@@ -5,6 +5,7 @@
   "bin": "awgm-mod-terminal",
   "executors": [],
   "requires": {"modules": [], "kmod": false},
+  "group": "system",
   "capabilities": [],
   "resources": [],
   "streams": [],

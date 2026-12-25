@@ -239,21 +239,12 @@
 		z-index: 1;
 	}
 
+	/* Шапка (th) — общая с .kv-table, в app.css. */
 	.tunnel-table {
 		width: 100%;
 		border-collapse: collapse;
 		font-size: 14px;
 		color: var(--color-text-primary);
-	}
-
-	th {
-		padding: 8px 12px;
-		text-align: left;
-		font-size: 12px;
-		font-weight: 500;
-		color: var(--color-text-muted);
-		background: var(--color-bg-tertiary);
-		white-space: nowrap;
 	}
 
 	td {

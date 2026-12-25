@@ -52,6 +52,20 @@ describe('router-style field frame', () => {
 		expectLabelOnBorder(inputSource, container);
 	});
 
+	it('Input with several lines: the frame is around the text, which scrolls below the label', () => {
+		render(Input, { label: 'Сайты', rows: 4 });
+		const lines = screen.getByLabelText('Сайты');
+		const frame = lines.closest('.input-control');
+		expect([lines.tagName, frame === lines]).toEqual(['TEXTAREA', false]);
+		expect(ruleFor(inputSource, '.input-control.lines', frame)).toMatch(/height:\s*auto/);
+		// Верхний отступ — рамкой поля: она, в отличие от padding, не прокручивается.
+		const text = ruleFor(inputSource, '.lines textarea', lines);
+		expect(text).toMatch(/border-width:\s*10px 0 0/);
+		expect(text).toMatch(/padding:\s*0 12px 10px/);
+		lines.focus();
+		expect(ruleFor(inputSource, '.input-control:focus-within', frame)).toMatch(/var\(--ndwu-color-brand-50\)/);
+	});
+
 	it('Input without a label reserves no space above the frame', () => {
 		const { container } = render(Input, { ariaLabel: 'Адрес' });
 		expect(container.querySelector('.field')?.matches('.field.labelled')).toBe(false);

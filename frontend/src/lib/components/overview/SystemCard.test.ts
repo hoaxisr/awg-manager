@@ -78,11 +78,11 @@ describe('SystemCard', () => {
 		expect(screen.getByText('Обновлений нет')).toBeTruthy();
 	});
 
-	it('версия: есть обновление — ссылка на вкладку обновлений', () => {
+	it('версия: есть обновление — ссылка на страницу обновлений', () => {
 		systemStats.set(stats);
 		updateAvailable.set(true);
 		render(SystemCard);
-		expect(screen.getByRole('link', { name: 'Есть обновление' }).getAttribute('href')).toBe('/settings?tab=updates');
+		expect(screen.getByRole('link', { name: 'Есть обновление' }).getAttribute('href')).toBe('/updates');
 	});
 
 	it('модель и версия ОС', () => {

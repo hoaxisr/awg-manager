@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getNote, putNote, HelloApiError } from './api';
+import { ApiError, onAuthLoss } from '$lib/api/core';
+import { getNote, putNote } from './api';
 
 const fetchMock = vi.fn();
 
@@ -35,21 +36,21 @@ describe('hello api', () => {
 			new Response(JSON.stringify({ code: 'hello.note_too_long', message: 'm' }), { status: 400 }),
 		);
 		const err = await putNote('x').catch((e: unknown) => e);
-		expect(err).toBeInstanceOf(HelloApiError);
+		expect(err).toBeInstanceOf(ApiError);
 		expect(err).toMatchObject({ code: 'hello.note_too_long', message: 'm', status: 400 });
 	});
 
-	it('non-JSON error body maps to unknown code with statusText', async () => {
-		fetchMock.mockResolvedValue(new Response('<html>', { status: 502, statusText: 'Bad Gateway' }));
-		const err = await putNote('x').catch((e: unknown) => e);
-		expect(err).toBeInstanceOf(HelloApiError);
-		expect(err).toMatchObject({ code: 'unknown', message: 'Bad Gateway', status: 502 });
-	});
-
-	it('getNote error maps code and status', async () => {
-		fetchMock.mockResolvedValue(new Response(JSON.stringify({ code: 'unavailable', message: 'core down' }), { status: 503 }));
-		const err = await getNote().catch((e: unknown) => e);
-		expect(err).toBeInstanceOf(HelloApiError);
-		expect(err).toMatchObject({ code: 'unavailable', message: 'core down', status: 503 });
+	it('goes through apiFor: 401 reaches the shell', async () => {
+		const lost = vi.fn();
+		const off = onAuthLoss(lost);
+		try {
+			for (const call of [() => getNote(), () => putNote('x')]) {
+				fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ code: 'auth_required', message: 'm' }), { status: 401 }));
+				await expect(call()).rejects.toMatchObject({ code: 'auth_required', status: 401 });
+			}
+		} finally {
+			off();
+		}
+		expect(lost.mock.calls).toEqual([['auth_required'], ['auth_required']]);
 	});
 });

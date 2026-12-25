@@ -15,6 +15,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms/payloads"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
@@ -146,15 +147,23 @@ func (o *OperatorNativeWG) SyncPrivateKey(ctx context.Context, iface query.Confi
 // (proxy-путь) endpoint не отправляется вовсе: в конфиге NDMS должен
 // стоять адрес слота awg_proxy.ko, и владеют им startProxy/SyncKmodSlot.
 //
-// previousPublicKey lets callers atomically replace the peer when the
-// public key changes (e.g. ReplaceConfig from a fresh .conf). If non-
-// empty AND different from stored.Peer.PublicKey, the old peer entry is
-// removed from NDMS in the same batch as the new one is added — without
-// this, NDMS keeps both peers (it indexes by key) and the interface
-// ends up with an orphan from the previous config. Pass "" when there
-// is no previous peer to remove (e.g. fresh tunnel start).
-func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, stored *storage.AWGTunnel, previousPublicKey string) error {
+// prev — пир до правки (нулевой — неизвестен). Сменился ключ или endpoint
+// (PeerRenewed) либо пира на интерфейсе нет (прошлая правка сорвалась
+// посередине) — пир ставится заново, renewPeer. Ключ: NDMS различает пиров по
+// нему, и прежний остался бы сиротой. Endpoint: у прежнего пира жив сеанс со
+// старым сервером, и новый молчал бы ~16 с (F1079).
+//
+// up — интерфейс запущен. У остановленного адреса в ядре не ждут и не ставят:
+// его поставит Start.
+//
+// renewed — пир поставлен заново: рукопожатия у него ещё нет.
+func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, stored *storage.AWGTunnel, prev storage.AWGPeer, up bool) (renewed bool, err error) {
 	ndmsName := iface.Name()
+	useASC := o.useASC(&stored.Interface)
+	onRouter := o.readPeers(ctx, iface)
+	keyChanged := prev.PublicKey != "" && prev.PublicKey != stored.Peer.PublicKey
+	lost := onRouter.lacks(stored.Peer.PublicKey, prev.PublicKey)
+	renew := lost || PeerRenewed(prev, stored.Peer)
 	o.appLog.Full("replace-config", stored.Name, "Syncing peer parameters to NDMS")
 
 	// NDMS отвергает IPv6-endpoint в peer-командах: в RCI уходит заглушка,
@@ -187,23 +196,27 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 					resolvedV4 = net.JoinHostPort(ip, strconv.Itoa(port))
 					rciEndpoint = resolvedV4
 				}
-			} else if !o.useASC(&stored.Interface) {
+			} else if !useASC {
 				// Proxy-путь: endpoint в конфиге NDMS всё равно не наш —
 				// см. общее правило ниже. Неудача резолва здесь ничего
 				// не решает, ошибку не поднимаем.
 				rciEndpoint = ""
-			} else if previousPublicKey != "" && previousPublicKey != stored.Peer.PublicKey {
-				// Особый угол: ключ пира сменился, значит батч ниже
-				// УДАЛИТ старого пира (CmdWireguardPeerNo) и создаст
-				// нового. Опустить endpoint здесь нельзя — прежнего
-				// адреса не останется вовсе, пир будет без endpoint'а,
-				// и туннель умрёт до ручного вмешательства. Отдавать имя
+			} else if keyChanged || lost {
+				// Особый угол: ключ пира сменился (или пира на роутере
+				// нет), значит батч ниже УДАЛИТ старого пира
+				// (CmdWireguardPeerNo) и создаст нового. Опустить
+				// endpoint здесь нельзя — прежнего адреса не останется
+				// вовсе, пир будет без endpoint'а, и туннель умрёт до
+				// ручного вмешательства. Отдавать имя
 				// тоже нельзя (см. ниже). Единственный честный выход —
 				// не применять смену: handler fail-closed не сохранит
 				// storage, и пользователь увидит ошибку вместо тихой
 				// поломки.
-				return fmt.Errorf("sync peer: резолв %s не удался, смена ключа пира не применена: %w",
-					stored.Peer.Endpoint, err)
+				what := "смена ключа пира не применена"
+				if !keyChanged {
+					what = "пир на роутер не поставлен"
+				}
+				return false, fmt.Errorf("sync peer: резолв %s не удался, %s: %w", stored.Peer.Endpoint, what, err)
 			} else if e, guarded := o.guardGet(stored.ID); guarded && e.mode == guardKernel &&
 				e.spec != stored.Peer.Endpoint {
 				// v6-история: в конфиге NDMS лежит заглушка 127.0.0.1:1,
@@ -214,8 +227,12 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 				// Отказ только на СМЕНУ endpoint'а: при прежнем spec это
 				// транзиентный сбой DNS, и ронять из-за него правку
 				// соседних полей пира нельзя.
-				return fmt.Errorf("sync peer: резолв %s не удался, а в конфиге NDMS заглушка v6 — смена endpoint не применена: %w",
+				return false, fmt.Errorf("sync peer: резолв %s не удался, а в конфиге NDMS заглушка v6 — смена endpoint не применена: %w",
 					stored.Peer.Endpoint, err)
+			} else if guarded && e.mode == guardKernel {
+				// То же, сервер прежний: сети и keepalive снова отдадут ядру
+				// заглушку, и последним обязан уйти прежний адрес (ниже).
+				kernelEndpoint, kernelV6 = e.endpoint, true
 			} else {
 				// Резолв не удался, но ключ прежний — пир в конфиге NDMS
 				// останется вместе со своим endpoint'ом. Имя не отдаём:
@@ -230,6 +247,9 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 			}
 		}
 	}
+	if useASC && !keyChanged && !lost && !v4Confirmed && !kernelV6 {
+		renew = false // нового адреса нет — прежний пир остаётся со своим
+	}
 	if kernelV6 {
 		rciEndpoint = ndmsEndpointPlaceholder
 	}
@@ -239,75 +259,73 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 	// Раньше сюда уходило доменное имя, и правка полей пира, которых нет
 	// в kmodShapingChanged (AllowedIPs, keepalive, preshared-key), уводила
 	// ядро слать хендшейки мимо прокси — без обфускации и без лечения.
-	if !o.useASC(&stored.Interface) {
+	// Когда пир ставится заново, адрес слота уходит вместе с прежним, и
+	// поставить его обязаны мы. Слот пересобирается ДО пира: иначе первое
+	// рукопожатие ушло бы прежнему серверу.
+	connect := true
+	if !useASC {
 		rciEndpoint = ""
-	}
-	peerCfg := payloads.PeerConfig{
-		PublicKey: stored.Peer.PublicKey,
-		Endpoint:  rciEndpoint,
-	}
-	// NDMS принимает keepalive числом: диапазон AWG 3.0 схлопывается в нижнюю
-	// границу. На выключенный и нечитаемый keepalive команда не отправляется
-	// вовсе — поле пира в RCI инкрементальное, поэтому в прошивке останется
-	// прежнее значение интервала, а не «выключено».
-	if n, ok := stored.Peer.PersistentKeepalive.Effective(); ok {
-		peerCfg.KeepaliveInterval = n
-	}
-	if stored.Peer.PresharedKey != "" {
-		peerCfg.PresharedKey = stored.Peer.PresharedKey
-	}
-
-	for _, raw := range stored.Peer.AllowedIPs {
-		s := strings.TrimSpace(raw)
-		if s == "" {
-			continue
-		}
-		if _, netw, err := net.ParseCIDR(s); err == nil && netw != nil {
-			ones, _ := netw.Mask.Size()
-			item := payloads.AllowedIP{Address: netw.IP.String(), Mask: strconv.Itoa(ones)}
-			if netw.IP.To4() != nil {
-				peerCfg.AllowedIPv4 = append(peerCfg.AllowedIPv4, item)
-			} else {
-				peerCfg.AllowedIPv6 = append(peerCfg.AllowedIPv6, item)
+		switch {
+		case !renew:
+		case stored.Obfuscator != nil:
+			rciEndpoint = stored.Peer.Endpoint // loopback релея
+		case o.HasKmodSlot(stored.ID):
+			var err error
+			if rciEndpoint, err = o.rebuildKmodSlot(ctx, stored); err != nil {
+				return false, fmt.Errorf("sync peer: %w", err)
 			}
-			continue
-		}
-		if ip := net.ParseIP(s); ip != nil {
-			if v4 := ip.To4(); v4 != nil {
-				peerCfg.AllowedIPv4 = append(peerCfg.AllowedIPv4, payloads.AllowedIP{
-					Address: v4.String(),
-					Mask:    "32",
-				})
-			} else {
-				peerCfg.AllowedIPv6 = append(peerCfg.AllowedIPv6, payloads.AllowedIP{
-					Address: ip.String(),
-					Mask:    "128",
-				})
-			}
+		default:
+			// Слота нет: туннель приостановлен (SuspendProxy) или не поднят —
+			// адрес и connect поставит Start.
+			connect = false
 		}
 	}
+	peerCfg := peerConfig(stored)
+	peerCfg.Endpoint = rciEndpoint
 
-	cmds := make([]any, 0, 3)
-	if previousPublicKey != "" && previousPublicKey != stored.Peer.PublicKey {
-		cmds = append(cmds, payloads.CmdWireguardPeerNo(iface, previousPublicKey))
+	// Пира на роутере, возможно, нет: команда стража по ключу создала бы
+	// пустого. Прежнего возвращает вызывающий (ErrPeerLost), не вернул —
+	// поставит следующая правка или Start (ensurePeer).
+	peerGone := func(err error) error {
+		if e, ok := o.guardGet(stored.ID); ok && e.mode != guardRelay {
+			o.guardUnregister(stored.ID)
+		}
+		return fmt.Errorf("sync peer: %w: %w", ErrPeerLost, err)
 	}
-	cmds = append(cmds, payloads.CmdWireguardPeer(iface, peerCfg))
-	_, err := o.postIfaceBatchSaved(ctx, iface, cmds)
-	if err != nil {
-		return fmt.Errorf("sync peer: %w", err)
+	if renew {
+		var cancel context.CancelFunc
+		ctx, cancel = renewCtx(ctx)
+		defer cancel()
+		defer o.guardPause(stored.ID)()
+		drop := onRouter.keys
+		if !lost {
+			drop = []string{prev.PublicKey}
+		}
+		if err := o.renewPeer(ctx, iface, stored, peerCfg, drop, connect, up); err != nil {
+			return false, peerGone(err)
+		}
+		if err := o.finishPeer(ctx, iface, peerCfg); err != nil {
+			return false, peerGone(err)
+		}
+	} else if _, err := o.postIfaceBatchSaved(ctx, iface, []any{payloads.CmdWireguardPeer(iface, peerCfg)}); err != nil {
+		return false, fmt.Errorf("sync peer: %w: %w", ErrPeerRefused, err)
 	}
 
-	if stored.ISPInterface != "" {
+	if !renew && stored.ISPInterface != "" {
 		if _, err := o.transport.Post(ctx, payloads.CmdWireguardPeerConnect(iface, stored.Peer.PublicKey, stored.ISPInterface)); err != nil {
 			o.appLog.Warn("sync-peer", ndmsName, "peer connect via: "+err.Error())
 		}
+		o.rcWritten.Store(ndmsName, time.Now())
 	}
 
+	// Последним, после всех команд пира: allowed-ips и новый keepalive заново
+	// пишут ядру адрес из конфига NDMS — у IPv6-сервера заглушку (KN-1810).
+	//
 	// Смена ключа/endpoint'а должна доехать до ядра сразу, а реестр стража —
 	// обновиться (устаревшая запись не просто восстановит старые значения:
 	// wg set по старому ключу ВОСКРЕШАЕТ удалённого RCI-батчем пира).
 	switch {
-	case kernelV6 && !o.useASC(&stored.Interface):
+	case kernelV6 && !useASC:
 		// Proxy-путь: v6-адрес живёт в слоте awg_proxy.ko (kmod умеет v6
 		// с 1.3.0), а не в ядре. Писать его через wg set значило бы гнать
 		// хендшейки мимо прокси — без обфускации. Endpoint в конфиге NDMS
@@ -347,6 +365,9 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 		// (оркестратор, другой лок-домен) мог снять туннель со стражи —
 		// безусловный register воскресил бы запись навсегда.
 		guarded := o.guardReplaceIfPresent(stored.ID, entry)
+		if !up {
+			break
+		}
 		err := setKernelPeerEndpoint(ctx, ifaceName, entry.pubkey, kernelEndpoint)
 		switch {
 		case err != nil && guarded:
@@ -369,7 +390,7 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 		// operator.go:807/849) — страж, доводящий туда реальный адрес сервера,
 		// сломал бы proxy-туннель. Non-ASC вне объёма этого плана.
 		guard, mode := guardModeForEndpoint(stored.Peer.Endpoint, false)
-		if guard && !o.useASC(&stored.Interface) {
+		if guard && !useASC {
 			// Proxy-путь: за адресом следит режим guardKmod (Task A2), его
 			// ставит startProxy. Здесь только освежаем запись — ключ или
 			// имя могли смениться, а протухший spec в реестре заставил бы
@@ -398,7 +419,7 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 			})
 			break
 		}
-		if guard && o.useASC(&stored.Interface) {
+		if guard && useASC {
 			// Hostname→v4: адрес за именем может смениться, а NDMS
 			// хранит литерал — оставляем под стражем в режиме NDMS (#702).
 			entry := guardEntry{
@@ -441,7 +462,55 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 
 	o.appLog.Full("replace-config", stored.Name, "Peer sync complete")
 	o.appLog.Info("sync-peer", ndmsName, fmt.Sprintf("allowed v4=%d, v6=%d", len(peerCfg.AllowedIPv4), len(peerCfg.AllowedIPv6)))
-	return nil
+	return renew, nil
+}
+
+// peerConfig — пир записи в форме RCI, без endpoint: им распоряжается вызывающий.
+func peerConfig(stored *storage.AWGTunnel) payloads.PeerConfig {
+	cfg := payloads.PeerConfig{
+		PublicKey: stored.Peer.PublicKey,
+	}
+	// NDMS принимает keepalive числом: диапазон AWG 3.0 схлопывается в нижнюю
+	// границу. На выключенный и нечитаемый keepalive команда не отправляется
+	// вовсе — поле пира в RCI инкрементальное, поэтому в прошивке останется
+	// прежнее значение интервала, а не «выключено».
+	if n, ok := stored.Peer.PersistentKeepalive.Effective(); ok {
+		cfg.KeepaliveInterval = n
+	}
+	if stored.Peer.PresharedKey != "" {
+		cfg.PresharedKey = stored.Peer.PresharedKey
+	}
+
+	for _, raw := range stored.Peer.AllowedIPs {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if _, netw, err := net.ParseCIDR(s); err == nil && netw != nil {
+			ones, _ := netw.Mask.Size()
+			item := payloads.AllowedIP{Address: netw.IP.String(), Mask: strconv.Itoa(ones)}
+			if netw.IP.To4() != nil {
+				cfg.AllowedIPv4 = append(cfg.AllowedIPv4, item)
+			} else {
+				cfg.AllowedIPv6 = append(cfg.AllowedIPv6, item)
+			}
+			continue
+		}
+		if ip := net.ParseIP(s); ip != nil {
+			if v4 := ip.To4(); v4 != nil {
+				cfg.AllowedIPv4 = append(cfg.AllowedIPv4, payloads.AllowedIP{
+					Address: v4.String(),
+					Mask:    "32",
+				})
+			} else {
+				cfg.AllowedIPv6 = append(cfg.AllowedIPv6, payloads.AllowedIP{
+					Address: ip.String(),
+					Mask:    "128",
+				})
+			}
+		}
+	}
+	return cfg
 }
 
 // UpdateDescription updates the NDMS interface description.
