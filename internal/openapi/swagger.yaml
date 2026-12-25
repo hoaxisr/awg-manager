@@ -22108,8 +22108,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: 'Поле startError в ответе: конфигурация заменена, но работавший
-        туннель не запустился — причина.'
+      description: |-
+        Поле startError в ответе: конфигурация заменена, но работавший туннель не запустился — причина.
+        Оно же в data при отказе: конфигурация прежняя, но и с ней туннель запустить не удалось.
       parameters:
       - description: Tunnel id
         in: query

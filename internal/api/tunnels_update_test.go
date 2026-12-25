@@ -1315,6 +1315,50 @@ func TestTunnelReplaceConf_FailedStartKeepsAutostart(t *testing.T) {
 	}
 }
 
+// Замена отклонена, и прежний туннель не поднялся — в ответе и причина отказа, и
+// причина, по которой туннель лежит. Поднялся — ответ прежний, без data.
+func TestTunnelReplaceConf_RefusalTellsTunnelIsDown(t *testing.T) {
+	down := errors.New("адрес занят")
+	for name, tc := range map[string]struct {
+		stub stubTunnelSvc
+		code int
+		text string
+	}{
+		"битый конфиг":         {stubTunnelSvc{replaceErr: fmt.Errorf("%w: строка 3", tunnel.ErrParseConf)}, http.StatusBadRequest, "BAD_REQUEST"},
+		"параметры маскировки": {stubTunnelSvc{replaceErr: fmt.Errorf("%w: H1", tunnel.ErrValidateConf)}, http.StatusBadRequest, "INVALID_AWG3"},
+		"роутер отказал":       {stubTunnelSvc{replaceErr: errors.New("rci down")}, http.StatusInternalServerError, "INTERNAL_ERROR"},
+		"остановка отказала":   {stubTunnelSvc{stopFn: func(context.Context, string) error { return errors.New("rci down") }}, http.StatusInternalServerError, "INTERNAL_ERROR"},
+	} {
+		for _, fails := range []bool{true, false} {
+			s := tc.stub
+			s.stateFn = func(string) tunnel.StateInfo { return tunnel.StateInfo{State: tunnel.StateRunning} }
+			if fails {
+				s.startErr, s.restartErr = down, down
+			}
+			h, store := newTunnelsUpdateHarness(t, &s)
+			if err := store.Create(&storage.AWGTunnel{ID: "awg11", Name: "NL"}); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			rec := httptest.NewRecorder()
+			h.ReplaceConf(rec, httptest.NewRequest(http.MethodPost, "/tunnels/replace?id=awg11", strings.NewReader(`{"content":"[Interface]\n"}`)))
+
+			var resp struct {
+				Message, Code string
+				Data          *struct{ StartError string }
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != tc.code || resp.Code != tc.text || resp.Message == "" {
+				t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
+			}
+			if fails != (resp.Data != nil && resp.Data.StartError == down.Error()) || (!fails && resp.Data != nil) {
+				t.Errorf("%s, не поднялся=%v: data = %+v", name, fails, resp.Data)
+			}
+		}
+	}
+}
+
 // Туннель без связи (Starting, Broken) замена .conf перезапускает через
 // оркестратор, и отказ запуска доходит до ответа (F1046); kernel — тоже (F799).
 // Остановленный остаётся остановленным. Мутация: wasRunning только по Running →

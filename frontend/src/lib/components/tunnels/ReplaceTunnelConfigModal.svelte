@@ -7,6 +7,7 @@
     import { isVpnLink } from '$lib/utils/vpnlink';
     import { tunnelNameError } from '$lib/utils/tunnelName';
     import { m } from '$lib/i18n';
+    import type { AWGTunnel } from '$lib/types';
 
     interface Props {
         open: boolean;
@@ -84,6 +85,10 @@
             onreplaced?.();
         } catch (e) {
             notifications.error(e instanceof Error ? e.message : m.tunnel_edit_replace_failed());
+            const data = (e as { body?: { data?: Pick<AWGTunnel, 'startError'> } } | undefined)?.body?.data;
+            if (data?.startError) {
+                notifications.warning(m.tunnel_edit_replace_failed_not_started({ reason: data.startError }));
+            }
         } finally {
             loading = false;
         }

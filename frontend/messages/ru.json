@@ -752,6 +752,7 @@
 	"tunnel_edit_vpn_decode_error": "Ошибка декодирования",
 	"tunnel_edit_replace_done": "Конфигурация заменена",
 	"tunnel_edit_replace_failed": "Ошибка замены конфигурации",
+	"tunnel_edit_replace_failed_not_started": "Осталась прежняя конфигурация, но при запуске туннеля произошла ошибка: {reason}",
 	"tunnel_edit_replace_use_link_tab": "Для vpn:// используйте вкладку «Ссылка»",
 	"tunnel_edit_replace_title": "Замена конфигурации",
 	"tunnel_edit_replace_warning": "Туннель будет остановлен, переконфигурирован и запущен автоматически. Все правила маршрутизации сохранятся.",

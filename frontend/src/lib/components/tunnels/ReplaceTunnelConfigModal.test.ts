@@ -90,4 +90,23 @@ describe('ReplaceTunnelConfigModal', () => {
 		);
 		expect(success.mock.calls.map((c) => c[0])).toEqual(startError ? [] : [m.tunnel_edit_replace_done()]);
 	});
+
+	it.each([{ startError: 'адрес занят' }, { startError: undefined }])(
+		'замена отклонена, прежний туннель: $startError',
+		async ({ startError }) => {
+			replaceConfig.mockRejectedValue(Object.assign(new Error('строка 3'), { body: { data: startError && { startError } } }));
+			const warning = vi.spyOn(notifications, 'warning');
+			const error = vi.spyOn(notifications, 'error');
+			render(ReplaceTunnelConfigModal, { props: { ...PROPS, tunnelState: 'running' } });
+
+			await fireEvent.click(screen.getByRole('button', { name: m.tunnel_edit_import_tab_paste() }));
+			await fireEvent.input(screen.getByPlaceholderText(/\[Interface\]/), { target: { value: '[Interface]' } });
+			await fireEvent.click(screen.getByRole('button', { name: 'Заменить' }));
+
+			await waitFor(() => expect(error).toHaveBeenCalledWith('строка 3'));
+			expect(warning.mock.calls.map((c) => c[0])).toEqual(
+				startError ? [m.tunnel_edit_replace_failed_not_started({ reason: startError })] : []
+			);
+		}
+	);
 });

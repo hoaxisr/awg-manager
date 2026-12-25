@@ -1045,6 +1045,23 @@ func TestLocal_ReplaceTunnelConfigStopsAndStarts(t *testing.T) {
 		}
 	})
 
+	// Агент видит и отказ замены, и то, что прежний туннель лежит.
+	t.Run("a refusal tells the tunnel is down", func(t *testing.T) {
+		for name, fail := range map[string]func(*lifecycleTunnels, error){
+			"replace": func(f *lifecycleTunnels, e error) { f.replaceErr, f.startErr = tunnel.ErrParseConf, e },
+			"stop":    func(f *lifecycleTunnels, e error) { f.stopErr, f.restartErr = tunnel.ErrParseConf, e },
+		} {
+			for _, up := range []error{fmt.Errorf("address in use"), nil} {
+				l, ft, _ := newLifecycle(t, tunnel.StateRunning)
+				fail(ft, up)
+				_, err := l.ReplaceTunnelConfig(ctx, "tn-1", "cfg", "")
+				if !errors.Is(err, tunnel.ErrParseConf) || strings.Contains(err.Error(), "address in use") != (up != nil) {
+					t.Errorf("%s, up=%v: err = %v", name, up, err)
+				}
+			}
+		}
+	})
+
 	t.Run("the agent hanging up does not stop the bring-up", func(t *testing.T) {
 		gone, cancel := context.WithCancel(ctx)
 		cancel()

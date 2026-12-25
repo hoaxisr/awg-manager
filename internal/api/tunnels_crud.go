@@ -885,6 +885,7 @@ func (h *TunnelsHandler) ExportAll(w http.ResponseWriter, r *http.Request) {
 //
 //	@Summary		Replace tunnel from conf
 //	@Description	Поле startError в ответе: конфигурация заменена, но работавший туннель не запустился — причина.
+//	@Description	Оно же в data при отказе: конфигурация прежняя, но и с ней туннель запустить не удалось.
 //	@Tags			tunnels
 //	@Accept			json
 //	@Produce		json
@@ -948,19 +949,18 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 	// Повторный старт откатывает НАШ Stop ниже, а не исполняет новую команду
 	// пользователя: Stop уже снял Enabled, и закрытая вкладка оставила бы
 	// туннель выключенным и после ребута (F520). Срок — у каждой попытки свой.
-	bringUp := func(up func(context.Context, string) error) error {
+	// Не запустился (адрес занят, F1046) — автозапуск, снятый Stop, возвращается:
+	// пользователь туннель не выключал.
+	startError := ""
+	bringUp := func(after string, up func(context.Context, string) error) {
 		ctx, cancel := BringUpContext(r.Context())
 		defer cancel()
-		return up(ctx, id)
-	}
-
-	// Check if running — need to stop before replacing config. Туннель без
-	// связи (Starting, Broken) — тоже: замена .conf его и чинит (#702).
-	wasRunning := service.ShouldSyncRuntime(h.svc.GetState(r.Context(), id))
-
-	// Не запустился (адрес занят, F1046) — автозапуск, снятый Stop ниже,
-	// возвращается: пользователь туннель не выключал.
-	keepEnabled := func() {
+		err := up(ctx, id)
+		if err == nil {
+			return
+		}
+		h.log.Warn("replace", stored.Name, "Bring-up after "+after+" failed: "+err.Error())
+		startError = err.Error()
 		if !stored.Enabled {
 			return
 		}
@@ -968,6 +968,20 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 			h.log.Warn("replace", stored.Name, "Restore autostart failed: "+err.Error())
 		}
 	}
+	// Отказ после нашего Stop: не поднялся прежний туннель — причина едет
+	// вместе с отказом, иначе человек не узнает, что туннель лежит.
+	refuse := func(status int, message, code string) {
+		if startError == "" {
+			response.ErrorWithStatus(w, status, message, code)
+			return
+		}
+		h.publishTunnelList(context.WithoutCancel(r.Context()))
+		response.ErrorWithData(w, status, message, code, map[string]any{"startError": startError})
+	}
+
+	// Check if running — need to stop before replacing config. Туннель без
+	// связи (Starting, Broken) — тоже: замена .conf его и чинит (#702).
+	wasRunning := service.ShouldSyncRuntime(h.svc.GetState(r.Context(), id))
 
 	if wasRunning {
 		if err := h.svc.Stop(r.Context(), id); err != nil {
@@ -989,11 +1003,8 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 			// кэш оркестратора по-прежнему считает туннель работающим, и
 			// Start был бы пустым; Restart в обоих состояниях поднимает
 			// туннель и пишет Enabled=true. Конфиг не тронут — прежний.
-			if rErr := bringUp(h.svc.Restart); rErr != nil {
-				h.log.Warn("replace", stored.Name, "Restart after failed stop failed: "+rErr.Error())
-				keepEnabled()
-			}
-			response.InternalError(w, "failed to stop tunnel before config replace: "+err.Error())
+			bringUp("failed stop", h.svc.Restart)
+			refuse(http.StatusInternalServerError, "failed to stop tunnel before config replace: "+err.Error(), "INTERNAL_ERROR")
 			return
 		}
 	}
@@ -1004,35 +1015,24 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 		// оставил бы работавший туннель выключенным (F520). Конфиг при отказе
 		// прежний — поднимается то, что работало.
 		if wasRunning {
-			if startErr := bringUp(h.svc.Start); startErr != nil {
-				h.log.Warn("replace", stored.Name, "Restart after failed config replace failed: "+startErr.Error())
-				keepEnabled()
-			}
+			bringUp("refused config", h.svc.Start)
 		}
-		if errors.Is(err, tunnel.ErrNotFound) {
-			response.ErrorWithStatus(w, http.StatusNotFound, err.Error(), "NOT_FOUND")
-			return
+		switch {
+		case errors.Is(err, tunnel.ErrNotFound):
+			refuse(http.StatusNotFound, err.Error(), "NOT_FOUND")
+		case errors.Is(err, tunnel.ErrParseConf):
+			refuse(http.StatusBadRequest, err.Error(), "BAD_REQUEST")
+		case errors.Is(err, tunnel.ErrValidateConf):
+			refuse(http.StatusBadRequest, err.Error(), awg3ErrorCode(err))
+		default:
+			refuse(http.StatusInternalServerError, err.Error(), "INTERNAL_ERROR")
 		}
-		if errors.Is(err, tunnel.ErrParseConf) {
-			response.BadRequest(w, err.Error())
-			return
-		}
-		if errors.Is(err, tunnel.ErrValidateConf) {
-			response.Error(w, err.Error(), awg3ErrorCode(err))
-			return
-		}
-		response.InternalError(w, err.Error())
 		return
 	}
 
 	// Restart if was running
-	startError := ""
 	if wasRunning {
-		if err := bringUp(h.svc.Start); err != nil {
-			h.log.Warn("replace", stored.Name, "Start after config replace failed: "+err.Error())
-			startError = err.Error()
-			keepEnabled()
-		}
+		bringUp("config replace", h.svc.Start)
 	}
 
 	h.publishTunnelList(r.Context())
