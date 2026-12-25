@@ -10,6 +10,9 @@ pub struct NdmsWrite;
 pub struct TunnelsRead;
 pub struct TunnelsWrite;
 pub struct Ports;
+// Ручки публикаций, которые строят это право, — следующие задачи плана.
+#[cfg_attr(not(test), expect(dead_code))]
+pub struct Publications;
 
 pub trait Cap {
     const CAP: Capability;
@@ -33,6 +36,10 @@ impl Cap for TunnelsWrite {
 
 impl Cap for Ports {
     const CAP: Capability = Capability::Ports;
+}
+
+impl Cap for Publications {
+    const CAP: Capability = Capability::Publications;
 }
 
 /// Поле приватное: вне этого модуля значение строит только `from_manifest`.
@@ -59,7 +66,7 @@ pub(crate) fn manifest(caps: &[&str]) -> Manifest {
 /// Право для тестов фасада: из манифеста со всеми правами.
 #[cfg(test)]
 pub(crate) fn granted<C: Cap>() -> Granted<C> {
-    Granted::from_manifest(&manifest(&["tunnels.read", "tunnels.write", "ndms.read", "ndms.write", "ports"])).unwrap()
+    Granted::from_manifest(&manifest(&["tunnels.read", "tunnels.write", "ndms.read", "ndms.write", "ports", "publications"])).unwrap()
 }
 
 #[cfg(test)]
@@ -76,6 +83,8 @@ mod tests {
         assert!(Granted::<NdmsRead>::from_manifest(&m).is_none());
         assert!(Granted::<Ports>::from_manifest(&m).is_none());
         assert!(Granted::<Ports>::from_manifest(&manifest(&["ports"])).is_some());
+        assert!(Granted::<Publications>::from_manifest(&m).is_none());
+        assert!(Granted::<Publications>::from_manifest(&manifest(&["publications"])).is_some());
         let m = manifest(&["ndms.read", "ndms.write"]);
         assert!(Granted::<NdmsRead>::from_manifest(&m).is_some() && Granted::<NdmsWrite>::from_manifest(&m).is_some());
         assert!(Granted::<TunnelsRead>::from_manifest(&m).is_none());
