@@ -2,6 +2,7 @@ package opkg
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -61,6 +62,36 @@ func TestInterruptedChangesWriteStatus(t *testing.T) {
 				t.Fatalf("база записана: %v, want %v", err == nil, tc.saved)
 			}
 		})
+	}
+}
+
+// Пять минут — только у команд, меняющих пакеты: остальные держат замок
+// клиента, и за ними ждут и чтения, и установка.
+func TestClientTimeouts(t *testing.T) {
+	for cmd, want := range map[string]time.Duration{
+		"install": 5 * time.Minute, "remove": 5 * time.Minute, "upgrade": 5 * time.Minute,
+		"update":         time.Minute,
+		"list-installed": 30 * time.Second, "list-upgradable": 30 * time.Second,
+		"list": 30 * time.Second, "find": 30 * time.Second,
+	} {
+		if got := clientTimeout(cmd); got != want {
+			t.Errorf("%s: срок %s, want %s", cmd, got, want)
+		}
+	}
+}
+
+// Зависшее чтение снимается по общему сроку коротких команд и отпускает замок.
+func TestClientReadTimesOut(t *testing.T) {
+	old := exec.DefaultTimeout
+	exec.DefaultTimeout = 50 * time.Millisecond
+	defer func() { exec.DefaultTimeout = old }()
+
+	bin := filepath.Join(t.TempDir(), "opkg")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&Client{Bin: bin}).ListUpgradable(); !errors.Is(err, exec.ErrTimeout) {
+		t.Fatalf("err = %v, want ErrTimeout", err)
 	}
 }
 

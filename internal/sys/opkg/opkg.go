@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 )
 
 const (
@@ -19,8 +21,6 @@ const (
 	statusFile   = "/opt/lib/opkg/status"
 	listCacheTTL = 10 * time.Minute
 	maxListScan  = 20000
-	// clientTimeout — срок одной команды Client: установка ещё качает зависимости.
-	clientTimeout = 5 * time.Minute
 )
 
 var (
@@ -64,11 +64,24 @@ func (c *Client) available() error {
 	return nil
 }
 
+// clientTimeout — срок команды клиента. Всё это время занят его замок, поэтому
+// долгий — только у команд, меняющих пакеты: они ещё качают зависимости.
+func clientTimeout(cmd string) time.Duration {
+	switch cmd {
+	case "install", "remove", "upgrade":
+		return 5 * time.Minute
+	case "update":
+		return updateTimeout
+	default:
+		return exec.DefaultTimeout
+	}
+}
+
 func (c *Client) run(ctx context.Context, args ...string) (stdout string, exitCode int, err error) {
 	if err := c.available(); err != nil {
 		return "", 0, err
 	}
-	result, runErr := runOpkg(ctx, c.bin(), "", clientTimeout, args)
+	result, runErr := runOpkg(ctx, c.bin(), "", clientTimeout(args[0]), args)
 	stdout = strings.TrimSpace(result.Stdout)
 	if stdout == "" {
 		stdout = strings.TrimSpace(result.Stderr)
