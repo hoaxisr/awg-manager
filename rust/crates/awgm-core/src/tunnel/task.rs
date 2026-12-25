@@ -17,7 +17,7 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use super::check::Checker;
-use super::checks::LogEntry;
+use super::checks::{LogEntry, shown};
 use super::kernel::{self, StartMode, Started, WanDev};
 use super::link;
 use super::native;
@@ -26,7 +26,7 @@ use super::own::{self, Claim};
 use super::probe::{Outcome, ProbeSpec};
 use super::conf;
 use super::reason::Reason;
-use super::record::{self, Backend, RecordError, Tunnel, TunnelId, WanRef};
+use super::record::{self, Backend, Probe, RecordError, Tunnel, TunnelId, WanRef};
 use super::route;
 use super::wan::{WanChange, WanModel, WanWait};
 use super::window::{HookVerdict, Settled, Window};
@@ -263,7 +263,7 @@ struct Task {
     /// отправитель не должен держать задачу живой при остановке ядра.
     probed: (mpsc::Sender<Probed>, mpsc::Receiver<Probed>),
     /// Запись, с которой начат счёт `checker`.
-    checked: Option<Tunnel>,
+    checked: Option<Probe>,
     /// Сервер сменили, а проверка с тех пор не начиналась.
     server_changed: bool,
     /// Последний отказ ждущей правки: по нему — повтор, даже когда показана другая причина; он
@@ -478,7 +478,7 @@ impl Task {
         }
         if self.prober.is_none() {
             let generation = self.checker.reset(std::mem::take(&mut self.server_changed));
-            self.checked = Some(t.clone());
+            self.checked = Some(t.probe());
             self.prober = Some(Prober { generation, flying: None, next: Instant::now() });
             self.probe();
             self.note(None);
@@ -537,7 +537,7 @@ impl Task {
         if step.action == Some(CheckEvent::Recovered) {
             self.undo_repair_reason();
         }
-        if step.state_changed || step.action.is_some() {
+        if step.state_changed || step.rising || step.action.is_some() {
             self.load.changed();
         }
         if let Some(e) = step.action {
@@ -550,7 +550,7 @@ impl Task {
     fn still_checked(&self) -> Option<Tunnel> {
         let snap = self.w.store.get();
         let t = snap.tunnels.get(&self.id)?;
-        (t.enabled() && self.checked.as_ref().is_some_and(|c| c.same_probe(t))).then(|| t.clone())
+        (t.enabled() && self.checked.as_ref().is_some_and(|c| *c == t.probe())).then(|| t.clone())
     }
 
     /// Порог без связи (pingcheck B11): адрес сервера — заново, у kernel — новый исходный порт. Интерфейс не
@@ -609,11 +609,8 @@ impl Task {
         let snap = self.w.store.get();
         let Some(t) = snap.tunnels.get(&self.id) else { return };
         // Проверка стоит, а запись с её начала правили: последняя проба — о прежнем сервере.
-        let check = match &self.checked {
-            Some(c) if c.same_probe(t) => self.checker.view(t.check(), crate::unix_now()),
-            _ => Checker::new(self.id.clone()).view(t.check(), 0),
-        };
-        self.w.checks.set(&self.id, t.clone(), check.clone());
+        let check = shown(&self.id, t, self.checked.as_ref().map(|c| (c, self.checker.view(t.check(), crate::unix_now()))));
+        self.w.checks.set(&self.id, t.probe(), check.clone());
         let Some(e) = e else { return };
         let entry = self.w.checks.push(e);
         if self.w.bus.viewers() {
@@ -6824,6 +6821,25 @@ mod tests {
         }
     }
 
+    // Первая удача из `down` — `tunnel.changed`: состояние то же, но связь через туннель уже есть, и модуль
+    // не ждёт второй. Рядовая удачная проба события не даёт. Мутации: без `rising` → 0 вместо 1; событие на
+    // каждую удачную пробу → не 0 в конце; красный.
+    #[tokio::test(start_paused = true)]
+    async fn first_success_in_down_is_announced() {
+        let (mut x, p) = probed(Be::N, 1, Some(CheckCause::NotWarp)).await;
+        x.pass(95).await;
+        assert_eq!(x.check().state, CheckState::Down);
+        p.answer(secs(1), None);
+        x.changes();
+        x.pass(45).await;
+        assert_eq!((x.check().state, x.changes()), (CheckState::Down, 1));
+        x.pass(45).await;
+        assert_eq!(x.check().state, CheckState::Ok);
+        x.changes();
+        x.pass(90).await;
+        assert_eq!((x.check().state, x.changes()), (CheckState::Ok, 0));
+    }
+
     // П4. Мутация: `path_ok = true` → `down`, красный.
     #[tokio::test(start_paused = true)]
     async fn fail_without_wan_not_counted() {
@@ -6864,7 +6880,7 @@ mod tests {
             let mut x = child_with(&parent, parent_conf, "running", Some("amneziawg")).await;
             let p = x.fake_probe().await;
             p.answer(secs(1), NO_LINK);
-            x.w.checks.set(&parent, x.t(), parent_check(cause));
+            x.w.checks.set(&parent, x.t().probe(), parent_check(cause));
             if !wan {
                 x.no_wan();
             }
@@ -6966,7 +6982,7 @@ mod tests {
         x.sync().await;
         let log = x.log();
         assert_eq!((p.count(), log.len(), x.check().state), (0, 1, CheckState::Paused));
-        assert_eq!((log[0].error.as_str(), log[0].transition, log[0].threshold), ("пропущено: туннель не работает", None, 0));
+        assert_eq!((log[0].error.as_str(), log[0].transition, log[0].threshold), ("пропущено: проверка сейчас не идёт", None, 0));
     }
 
     // --- Порог (pingcheck B11, B13, B17) ---

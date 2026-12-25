@@ -38,6 +38,8 @@ pub struct Step {
     /// Действия порога и событие модулям.
     pub action: Option<CheckEvent>,
     pub state_changed: bool,
+    /// Первая удача из `down`: состояние то же, но связь через туннель уже есть.
+    pub rising: bool,
 }
 
 impl Checker {
@@ -88,7 +90,7 @@ impl Checker {
             colo: String::new(),
             loc: String::new(),
             cause: None,
-            error: "пропущено: туннель не работает".into(),
+            error: "пропущено: проверка сейчас не идёт".into(),
             fails: 0,
             threshold: 0,
             transition: None,
@@ -135,7 +137,8 @@ impl Checker {
         let server_changed = transition != Some(Transition::Paused) && std::mem::take(&mut self.changed);
         let (n, id, fails) = (0, self.id.clone(), self.fails);
         let entry = LogEntry { n, id, at, ok, latency_ms, colo, loc, cause, error, fails, threshold, transition, server_changed };
-        Some(Step { entry, action, state_changed: self.state != was })
+        let rising = ok && was == CheckState::Down && self.state == CheckState::Down;
+        Some(Step { entry, action, state_changed: self.state != was, rising })
     }
 
     fn succeeded(&mut self) -> Option<CheckEvent> {

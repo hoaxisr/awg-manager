@@ -12,8 +12,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 
-use super::check::Checker;
-use super::checks::LogEntry;
+use super::checks::{LogEntry, shown};
 use super::conf;
 use super::observe::{Mem, Observed, admin_up, observe_on};
 use super::probe::{Outcome, ProbeSpec};
@@ -350,8 +349,8 @@ impl Tunnels {
     /// Состояние проверки. Его ведёт задача туннеля; правку она разбирает позже ответа на неё, а до первого
     /// запуска состояния нет вовсе — тогда настройки записи и «не идёт».
     fn check(&self, id: &TunnelId, t: &Tunnel) -> TunnelCheck {
-        let of_this = self.x.w.checks.view(id).filter(|(of, _)| of.same_probe(t));
-        of_this.map_or_else(|| Checker::new(id.clone()).view(t.check(), 0), |(_, c)| c)
+        let counted = self.x.w.checks.view(id);
+        shown(id, t, counted.as_ref().map(|(of, c)| (of, c.clone())))
     }
 
     /// Проверки всех туннелей (pingcheck B19) — по записям: NDMS не спрашивается.

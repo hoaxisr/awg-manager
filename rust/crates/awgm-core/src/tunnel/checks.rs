@@ -11,7 +11,8 @@ use awgm_proto::check::{CheckCause, CheckState, TunnelCheck};
 use serde::Serialize;
 use tokio::time::Instant;
 
-use super::record::{Tunnel, TunnelId};
+use super::check::Checker;
+use super::record::{Probe, Tunnel, TunnelId};
 
 pub const LOG_AGE: Duration = Duration::from_secs(2 * 3600);
 pub const LOG_MAX: usize = 4000;
@@ -60,8 +61,8 @@ pub enum Transition {
 pub struct Checks(Arc<Mutex<Book>>);
 
 struct Book {
-    /// Состояние и запись, о которой оно.
-    checks: BTreeMap<TunnelId, (Tunnel, TunnelCheck)>,
+    /// Состояние и то, о чём оно.
+    checks: BTreeMap<TunnelId, (Probe, TunnelCheck)>,
     /// Возраст — по монотонным часам: время роутера прыгает при синхронизации.
     log: VecDeque<(Instant, LogEntry)>,
     /// Последний выданный номер.
@@ -86,6 +87,15 @@ impl Book {
     }
 }
 
+/// Состояние проверки записи `t`. `counted` — счёт и то, о чём он: он показан, только если запись с его
+/// начала не правили; иначе последняя проба о прежнем сервере, и видны настройки записи и «не идёт».
+pub fn shown(id: &TunnelId, t: &Tunnel, counted: Option<(&Probe, TunnelCheck)>) -> TunnelCheck {
+    match counted {
+        Some((of, c)) if *of == t.probe() => c,
+        _ => Checker::new(id.clone()).view(t.check(), 0),
+    }
+}
+
 impl Checks {
     fn book(&self) -> MutexGuard<'_, Book> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -101,11 +111,11 @@ impl Checks {
         e
     }
 
-    pub fn set(&self, id: &TunnelId, of: Tunnel, c: TunnelCheck) {
+    pub fn set(&self, id: &TunnelId, of: Probe, c: TunnelCheck) {
         self.book().checks.insert(id.clone(), (of, c));
     }
 
-    pub fn view(&self, id: &TunnelId) -> Option<(Tunnel, TunnelCheck)> {
+    pub fn view(&self, id: &TunnelId) -> Option<(Probe, TunnelCheck)> {
         self.book().checks.get(id).cloned()
     }
 
@@ -147,7 +157,6 @@ impl Checks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tunnel::check::Checker;
     use crate::tunnel::record;
     use awgm_proto::check::{CheckProbe, CheckSettings};
 
@@ -263,7 +272,7 @@ mod tests {
             // Первый успех из двух: связь через туннель уже есть.
             (CheckState::Down, Some(None), true),
         ] {
-            c.set(&id(0), tunnel(), state(s, last));
+            c.set(&id(0), tunnel().probe(), state(s, last));
             assert_eq!(c.healthy(&id(0)), want, "{s:?} {last:?}");
         }
     }
@@ -273,12 +282,12 @@ mod tests {
     async fn forget_drops_state_and_log() {
         let c = checks();
         for i in [0, 1] {
-            c.set(&id(i), tunnel(), state(CheckState::Ok, None));
+            c.set(&id(i), tunnel().probe(), state(CheckState::Ok, None));
             c.push(entry(i));
         }
         c.forget(&id(0));
         assert_eq!((c.view(&id(0)), numbers(&c, None, 0)), (None, vec![2]));
-        assert_eq!(c.view(&id(1)), Some((tunnel(), state(CheckState::Ok, None))));
+        assert_eq!(c.view(&id(1)), Some((tunnel().probe(), state(CheckState::Ok, None))));
     }
 
     // Форма записи для панели. Мутация: пустые поля пишутся → красный.

@@ -118,6 +118,16 @@ impl Owned {
     }
 }
 
+/// Сервер, интерфейс, путь и настройки проверки: проба по одной записи говорит и о другой, если они те же.
+/// Запись целиком книга проверок не хранит.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    peer: AwgPeer,
+    interface: AwgInterface,
+    wan: WanRef,
+    check: CheckSettings,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Tunnel {
@@ -177,9 +187,9 @@ impl Tunnel {
     pub fn check(&self) -> &CheckSettings {
         &self.check
     }
-    /// Проба по `self` говорит и об `o`: сервер, интерфейс, путь и настройки проверки те же.
-    pub fn same_probe(&self, o: &Tunnel) -> bool {
-        self.peer == o.peer && self.interface == o.interface && self.wan == o.wan && self.check == o.check
+    /// Всё, от чего зависит проба этой записи.
+    pub fn probe(&self) -> Probe {
+        Probe { peer: self.peer.clone(), interface: self.interface.clone(), wan: self.wan.clone(), check: self.check.clone() }
     }
     pub fn created_by(&self) -> Option<&ModuleName> {
         self.created_by.as_ref()
