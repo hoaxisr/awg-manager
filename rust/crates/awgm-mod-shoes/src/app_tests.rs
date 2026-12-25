@@ -4183,6 +4183,8 @@ struct Clock {
     fake: FakeCore,
     servers: Arc<Mutex<Vec<String>>>,
     instead: Arc<Mutex<Option<Instead>>>,
+    /// What the router has under `ntp` beside the servers.
+    settings: Arc<Mutex<Value>>,
 }
 
 /// What comes before one write, and the answer to it when it is not carried out.
@@ -4209,6 +4211,7 @@ impl Clock {
             fake: h.fake.clone(),
             servers: Arc::default(),
             instead: Arc::default(),
+            settings: Arc::new(Mutex::new(json!({}))),
         };
         clock.set(servers);
         let c = clock.clone();
@@ -4231,11 +4234,10 @@ impl Clock {
 
     fn show(&self) {
         let there = self.there();
-        let tree = if there.is_empty() {
-            json!({})
-        } else {
-            json!({ "server": there })
-        };
+        let mut tree = self.settings.lock().expect("no panic").clone();
+        if !there.is_empty() {
+            tree["server"] = json!(there);
+        }
         self.fake.rule("GET", "/ndms/rci/ntp", 200, tree);
     }
 
@@ -4538,17 +4540,47 @@ async fn b68_a_disable_ends_an_unfinished_adding() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B68: only `{}` and an empty list are "no servers". Of another form nothing is
-// added or removed, the record stays, and what is said names the form, not what
-// was in it. Mutations: anything without `server` taken for none, the whole
-// answer in the message: red.
+// B68: a router with a setting of its own and no server has none, as a KN-1810
+// with 5.2.2 shows it: the servers are added, and removed with the setting there.
+// Mutation: only `{}` is none: red.
+#[tokio::test]
+async fn b68_other_settings_are_no_time_servers() {
+    let period = json!({"sync-period": {"period": 1440}});
+    let mut h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    *clock.settings.lock().expect("no panic") = period;
+    clock.show();
+    let m = h.started().await;
+    give_the_right(&h);
+    assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+    assert_eq!(h.serving().await["lastError"], Value::Null);
+    assert_eq!(clock.there(), NTP);
+    assert_eq!(owned_ntp(&h), json!(NTP));
+
+    // The user removes them all: the setting is alone again.
+    clock.set(&[]);
+    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+    assert_eq!(ntp_commands(&h).1, Vec::<Value>::new());
+    assert_eq!(owned_ntp(&h), json!([]));
+
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    assert_eq!(clock.there(), NTP);
+    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+    assert_eq!(clock.there(), Vec::<String>::new());
+    assert_eq!(owned_ntp(&h), json!([]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: an object without `server` and an empty list are "no servers". Of another
+// form nothing is added or removed, the record stays, and what is said names the
+// form, not what was in it. Mutations: anything without `server` taken for none,
+// the whole answer in the message: red.
 #[tokio::test]
 async fn b68_an_unknown_form_changes_nothing() {
     for (odd, form) in [
         (json!(null), "null"),
         (json!([]), "a list"),
         (json!("pool.example"), "a string"),
-        (json!({"peers": ["pool.example"]}), "an object with peers"),
         (json!({"server": null}), "server: null"),
         (
             json!({"server": ["a.example", {"server": "pool.example"}]}),

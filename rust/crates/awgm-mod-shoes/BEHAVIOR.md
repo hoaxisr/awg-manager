@@ -1064,9 +1064,11 @@ tunnel interfaces that already exist, and never passes through the module itself
   command for each. The key is the point: `no` without `server`, or with the name
   under another key, removes ALL the servers of the router, the user's included.
 
-  "No servers" is `{}` or an empty `server`, a list of strings. Any other answer is
-  a form that is not known: nothing is added or removed, the record stays, and what
-  is said has the kind of the value and names of keys, not the settings in it.
+  "No servers" is an object without `server` or an empty one: a KN-1810 with 5.2.2
+  answers `{}`, or `{"sync-period":{"period":1440}}` when only the period is set.
+  What is not an object, or has a `server` that is not a list of strings, is a form
+  that is not known: nothing is added or removed, the record stays, and what is
+  said has the kind of the value and names of keys, not the settings in it.
 
   Failure: routing is switched on or off as ever, whatever the router says to this;
   the journal has a warning. What a disable could not remove stays recorded and
@@ -1180,8 +1182,8 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   for a route that is not there; whether the router sends it as an error is not
   known) and `file exists` (2.x `toleratesRouteRemoval`); nothing is tolerated
   of an addition. The forms of B68 are those of a KN-1810 with 5.2.2, which
-  answers `GET /ndms/rci/ntp` with `{"server":["<name>","<name>"]}`, `{}` when
-  there is none.
+  answers `GET /ndms/rci/ntp` with `{"server":["<name>","<name>"]}`, an object without `server`
+  when there is none.
 - Files outside the module's directories: none are written. `fircd` of another
   package is run (B55), and whether its lock is held is read (B49).
 - Executor `shoes`: configuration and secret in a 0600 file, no TCP ports.

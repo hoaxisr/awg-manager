@@ -87,20 +87,20 @@ async fn keep_there(core: &Core, ours: &mut Vec<String>) {
     }
 }
 
-/// The servers of the router's configuration: `{}` when there is none. A form
-/// that is not known is an error: servers of the user's could be among what was
-/// not read.
+/// The servers of the router's configuration. With none it has no `server`, be it
+/// empty or with other settings of the time. A form that is not known is an error:
+/// servers of the user's could be among what was not read.
 async fn servers(core: &Core) -> Result<Vec<String>, CoreError> {
+    let unknown =
+        |form| CoreError::Transport(format!("time servers of an unknown form, {form}"));
     let answer = core.ndms_rci("ntp").await?;
-    if answer.as_object().is_some_and(serde_json::Map::is_empty) {
+    let Some(settings) = answer.as_object() else {
+        return Err(unknown(form(&answer)));
+    };
+    let Some(list) = settings.get("server") else {
         return Ok(Vec::new());
-    }
-    let list = answer.get("server");
-    list.and_then(|list| Vec::deserialize(list).ok())
-        .ok_or_else(|| {
-            let form = list.map_or_else(|| form(&answer), |l| format!("server: {}", form(l)));
-            CoreError::Transport(format!("time servers of an unknown form, {form}"))
-        })
+    };
+    Vec::deserialize(list).map_err(|_| unknown(format!("server: {}", form(list))))
 }
 
 /// The form of a value without what is in it: the journal goes into reports.
