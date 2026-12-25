@@ -6,7 +6,7 @@ import SaveBar from './SaveBar.svelte';
 const save = () => screen.getByRole<HTMLButtonElement>('button', { name: m.common_save() });
 const cancel = () => screen.getByRole<HTMLButtonElement>('button', { name: m.common_cancel() });
 
-function show(props: { dirty: boolean; saving?: boolean }) {
+function show(props: { dirty: boolean; saving?: boolean; disabled?: boolean; note?: string }) {
 	const onsave = vi.fn();
 	const oncancel = vi.fn();
 	return { onsave, oncancel, ...render(SaveBar, { props: { ...props, onsave, oncancel } }) };
@@ -39,5 +39,17 @@ describe('SaveBar', () => {
 		// Второе нажатие «Сохранить» не отправит второй запрос.
 		expect(save().disabled).toBe(true);
 		expect(save().getAttribute('aria-busy')).toBe('true');
+	});
+
+	it('SaveBar shows the note', async () => {
+		const { container, rerender } = show({ dirty: true, note: 'Соединения прервутся' });
+		expect(container.querySelector('.save-bar')?.textContent).toContain('Соединения прервутся');
+		await rerender({ dirty: false });
+		expect(container.textContent).not.toContain('Соединения прервутся');
+	});
+
+	it('disabled blocks saving and leaves cancel', () => {
+		show({ dirty: true, disabled: true });
+		expect([save().disabled, cancel().disabled]).toEqual([true, false]);
 	});
 });

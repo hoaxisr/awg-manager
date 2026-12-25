@@ -112,7 +112,14 @@ impl Default for Model {
             groups: Vec::new(),
             rule_sets: Vec::new(),
             rewrites: Vec::new(),
-            dns_servers: vec!["udp://1.1.1.1".to_owned()],
+            // Encrypted: a provider can answer plain DNS itself, and a site it
+            // blocks then does not open through a tunnel either. By address, so
+            // that no name has to be looked up first. shoes takes the first
+            // answer of the two.
+            dns_servers: vec![
+                "https://1.1.1.1/dns-query".to_owned(),
+                "https://8.8.8.8/dns-query".to_owned(),
+            ],
             fake_ip: Pools {
                 enabled: true,
                 ipv4_range: "198.18.0.0/15".to_owned(),
@@ -974,14 +981,14 @@ mod tests {
         }))
     }
 
-    // B41: the defaults and the shape of the file.
+    // B41, B67: the defaults and the shape of the file.
     #[test]
     fn b41_the_default_file() {
         assert_eq!(
             serde_json::to_value(Data::default()).expect("serializes"),
             json!({"schema": 1, "owned": {"tun": null, "routes": []}, "choices": {}, "model": {
                 "rules": [], "groups": [], "ruleSets": [], "rewrites": [],
-                "dnsServers": ["udp://1.1.1.1"],
+                "dnsServers": ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"],
                 "fakeIp": {"enabled": true, "ipv4Range": "198.18.0.0/15", "ipv6Range": "fc00::/18"},
                 "suppressHttps": false, "fallback": "direct", "ruleCacheDir": null}})
         );
@@ -1327,6 +1334,8 @@ mod tests {
     fn unrouted_for_every_reason() -> Vec<Unrouted> {
         let tunnel = json!({"tunnel": "t-aaaaaa"});
         let changes = json!({
+            // The default 8.8.8.8 would take 8.0.0.0/8 out of the routes.
+            "dnsServers": ["https://1.1.1.1/dns-query"],
             "fakeIp": {"enabled": false, "ipv4Range": "198.18.0.0/15", "ipv6Range": null},
             "ruleSets": [{"tag": "a", "url": "https://e/a", "format": "srs"}],
             "rules": [
@@ -1452,6 +1461,7 @@ mod tests {
             |tag: &str| json!({"tag": tag, "url": format!("https://e/{tag}"), "format": "srs"});
         let tunnel = json!({"tunnel": "t-aaaaaa"});
         let changes = json!({
+            "dnsServers": ["https://1.1.1.1/dns-query"],
             "ruleSets": [set("z-first"), set("big"), set("small"), set("merging")],
             "rules": [
                 {"ruleSets": ["z-first"], "target": tunnel},
@@ -1537,7 +1547,7 @@ mod tests {
     fn b51_routes_are_the_pools_and_the_safe_addresses() {
         let tunnel = json!({"tunnel": "t-aaaaaa"});
         let changes = json!({
-            "dnsServers": ["udp://9.9.9.9:53", "https://[2001:db8::53]/dns-query"],
+            "dnsServers": ["udp://9.9.9.9:53", "udp://[2001:db8::53]"],
             "rules": [
                 {"ipCidrs": ["100.64.1.0/24"], "target": "direct"},
                 {"ipCidrs": ["203.0.113.7/24", "2001:db9::/32", "198.51.100.1"], "target": tunnel},

@@ -70,6 +70,7 @@ export const NAV_SECTIONS: NavSection[] = [
 		label: m.nav_section_rules,
 		icon: 'shield',
 		items: [
+			{ id: 'engine', label: m.nav_item_engine, href: '/engine/shoes' },
 			{ id: 'firc', label: m.nav_item_firc, href: '/routing?tab=firc' },
 			{ id: 'singbox', label: m.nav_item_singbox, href: '/routing?tab=singbox', also: [{ href: '/routing?tab=fakeip' }] },
 			{ id: 'autolist', label: m.nav_item_autolist, href: '/routing?tab=autolist' },

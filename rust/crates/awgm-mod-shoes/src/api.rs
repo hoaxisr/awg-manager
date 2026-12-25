@@ -33,6 +33,7 @@ use crate::firc::{self, Firc};
 use crate::log;
 use crate::manager::{self, Msg, Shared, Snapshot, lock};
 use crate::process::{CheckError, ConfigFile, LaunchSpec};
+use crate::tun;
 
 /// The time one delay test may take, as the group checks of shoes have it.
 const DELAY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -175,6 +176,8 @@ struct StateOut {
     /// The member of each selector, whether shoes runs or not.
     choices: BTreeMap<String, TunnelId>,
     list_route_limit: usize,
+    /// Off or on: a page has to name it when it is to be taken off the router.
+    client_dns: &'static str,
     #[serde(flatten)]
     snapshot: Snapshot,
 }
@@ -278,6 +281,7 @@ async fn state(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
         right,
         choices: data.model.choices(&data.choices),
         list_route_limit: LIST_ROUTE_LIMIT,
+        client_dns: tun::CLIENT_DNS,
         snapshot,
     }))
 }

@@ -1,0 +1,18 @@
+export * from './api';
+export * from './catalog';
+export * from './errors';
+export * from './model';
+export * from './view';
+export * from './words';
+export { SHOES_RESOURCES } from './resources';
+export type { ShoesResource } from './resources';
+export { ShoesPage } from './state.svelte';
+export { default as AdvancedSection } from './AdvancedSection.svelte';
+export { default as EditWindow, type Editing } from './EditWindow.svelte';
+export { default as GroupsSection } from './GroupsSection.svelte';
+export { default as LeaveGuard } from './LeaveGuard.svelte';
+export { default as ListsSection } from './ListsSection.svelte';
+export { default as RuleEditor } from './RuleEditor.svelte';
+export { default as RulesTable } from './RulesTable.svelte';
+export { default as SavePanel } from './SavePanel.svelte';
+export { default as StatePanel } from './StatePanel.svelte';

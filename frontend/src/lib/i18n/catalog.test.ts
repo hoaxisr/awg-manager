@@ -49,6 +49,7 @@ const ALLOWED: Record<string, { lines: number; reason: string }> = {
 	'/src/lib/components/servers/telegram-proxy/tgProxyModel.ts': { lines: 1, reason: 'описание домена по умолчанию — данные на роутере' },
 	'/src/lib/utils/deviceProxyInstance.ts': { lines: 1, reason: 'имя прокси по умолчанию — данные на роутере' },
 	'/src/lib/components/sb-router/qosClasses.ts': { lines: 1, reason: 'имя класса по умолчанию — данные на роутере' },
+	'/src/lib/modules/shoes/catalog.data.ts': { lines: 10, reason: 'названия и пояснения готовых наборов парами {ru, en}, порождён скриптом' },
 	'/src/lib/utils/ispChoice.ts': { lines: 1, reason: 'регулярка по подписи «Через …» от бэкенда и из старых записей' },
 };
 
