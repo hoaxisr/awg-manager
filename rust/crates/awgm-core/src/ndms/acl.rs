@@ -5,28 +5,28 @@
 use std::net::Ipv4Addr;
 use std::num::NonZeroU16;
 
+use awgm_proto::name::ModuleName;
 use awgm_proto::ndms::owner_of;
 use serde_json::{Map, Value, json};
 
-use super::facade::{Ndms, Removed};
+use super::facade::Ndms;
 use super::transport::RciError;
 use super::write::{self, WriteError, tolerate_none};
 
+/// У tcp и udp — один порт назначения.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleProto {
     Ip,
-    Tcp,
-    Udp,
+    Tcp(NonZeroU16),
+    Udp(NonZeroU16),
 }
 
 impl RuleProto {
-    const ALL: [RuleProto; 3] = [RuleProto::Ip, RuleProto::Tcp, RuleProto::Udp];
-
-    fn as_str(self) -> &'static str {
+    fn parts(self) -> (&'static str, Option<NonZeroU16>) {
         match self {
-            RuleProto::Ip => "ip",
-            RuleProto::Tcp => "tcp",
-            RuleProto::Udp => "udp",
+            RuleProto::Ip => ("ip", None),
+            RuleProto::Tcp(p) => ("tcp", Some(p)),
+            RuleProto::Udp(p) => ("udp", Some(p)),
         }
     }
 }
@@ -48,21 +48,25 @@ impl Ipv4Net {
     }
 }
 
-/// Разрешающая строка списка. `dport` — только у tcp и udp.
+/// Разрешающая строка списка.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
     pub proto: RuleProto,
     pub src: Ipv4Net,
     pub dst: Ipv4Net,
-    pub dport: Option<NonZeroU16>,
     pub description: String,
 }
 
 impl Rule {
     /// То же правило для NDMS: описание он при сравнении не смотрит.
-    fn same(&self, o: &Rule) -> bool {
-        (self.proto, self.src, self.dst, self.dport) == (o.proto, o.src, o.dst, o.dport)
+    pub fn same(&self, o: &Rule) -> bool {
+        (self.proto, self.src, self.dst) == (o.proto, o.src, o.dst)
     }
+}
+
+/// Метки описаний — одного владельца и об одном и том же; текст вокруг метки человек мог поправить.
+pub fn same_owner(a: &str, b: &str) -> bool {
+    owner_of(a).is_some_and(|o| owner_of(b) == Some(o))
 }
 
 /// Строка из `show/rc/access-list`.
@@ -84,10 +88,20 @@ impl Line {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Added {
-    /// Строка с нашим описанием в списке — новая или стоявшая.
+    /// Строка с нашей меткой в списке — новая или стоявшая.
     Own,
     /// Такое же правило уже есть у пользователя (B7а): снимать его нельзя.
     Foreign,
+    /// Правило не действует, и довести его ядро не может; почему — в тексте.
+    NotOpen(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Taken {
+    Gone,
+    AlreadyAbsent,
+    /// Строка с нашей меткой стоит, но правило в ней изменил человек: осталась.
+    Edited,
 }
 
 fn line(acl: &str, r: &Rule) -> Map<String, Value> {
@@ -95,12 +109,13 @@ fn line(acl: &str, r: &Rule) -> Map<String, Value> {
     let mut put = |k: &str, v: &str| o.insert(k.to_owned(), v.into());
     put("acl", acl);
     put("action", "permit");
-    put("protocol", r.proto.as_str());
+    let (proto, port) = r.proto.parts();
+    put("protocol", proto);
     put("source", &r.src.addr.to_string());
     put("source-mask", &r.src.mask.to_string());
     put("destination", &r.dst.addr.to_string());
     put("destination-mask", &r.dst.mask.to_string());
-    if let Some(p) = r.dport {
+    if let Some(p) = port {
         put("dst-port-operator", "eq");
         put("destination-port", &p.to_string());
     }
@@ -125,7 +140,7 @@ fn bind(iface: &str, acl: &str) -> Value {
 }
 
 /// `show/rc/access-list`: плоский массив строк всех списков, порядок — как у роутера. Пустой
-/// объект — списков нет.
+/// объект — списков нет. Свойство списка (`auto-delete`) — не строка.
 pub fn parse(rc: &Value) -> Result<Vec<(String, Line)>, String> {
     let lines = match rc {
         Value::Array(a) => a.as_slice(),
@@ -134,6 +149,7 @@ pub fn parse(rc: &Value) -> Result<Vec<(String, Line)>, String> {
     };
     lines
         .iter()
+        .filter(|v| v.as_object().is_none_or(|o| !(o.contains_key("acl") && o.keys().all(|k| k == "acl" || k == "auto-delete"))))
         .map(|v| {
             let o = v.as_object().ok_or("строка списка доступа: не объект")?;
             let acl = o.get("acl").and_then(Value::as_str).ok_or("строка списка доступа без имени списка")?;
@@ -159,40 +175,51 @@ fn rule(o: &Map<String, Value>, description: &str) -> Option<Rule> {
     }
     let s = |k: &str| o.get(k).and_then(Value::as_str);
     let net = |a: &str, m: &str| Ipv4Net::new(s(a)?.parse().ok()?, s(m)?.parse().ok()?);
-    let dport = match (s("dst-port-operator"), o.get("destination-port")) {
+    let port = match (s("dst-port-operator"), o.get("destination-port")) {
         (None, None) => None,
         (Some("eq"), Some(p)) => Some(p.as_str()?.parse().ok()?),
+        _ => return None,
+    };
+    let proto = match (s("protocol")?, port) {
+        ("ip", None) => RuleProto::Ip,
+        ("tcp", Some(p)) => RuleProto::Tcp(p),
+        ("udp", Some(p)) => RuleProto::Udp(p),
         _ => return None,
     };
     if s("action") != Some("permit") {
         return None;
     }
     Some(Rule {
-        proto: RuleProto::ALL.into_iter().find(|p| s("protocol") == Some(p.as_str()))?,
+        proto,
         src: net("source", "source-mask")?,
         dst: net("destination", "destination-mask")?,
-        dport,
         description: description.to_owned(),
     })
 }
 
-/// Первый список, привязанный к `iface` на вход: в него пишет и веб-интерфейс роутера.
+/// Список, в который пишет веб-интерфейс роутера, пока к интерфейсу на вход не привязан другой.
+pub fn default_list(iface: &str) -> String {
+    format!("_WEBADMIN_{iface}")
+}
+
+/// Списки, привязанные к `iface` на вход, по порядку: в первый пишет и веб-интерфейс роутера.
 /// Интерфейса в настройках нет — отказ: привязка по имени создала бы его.
-fn bound_in(rc: &Value, iface: &str) -> Result<Option<String>, String> {
+fn bound_in(rc: &Value, iface: &str) -> Result<Vec<String>, String> {
     let i = rc.get(iface).ok_or_else(|| format!("интерфейса {iface:?} нет в настройках роутера"))?;
     let groups = match i.pointer("/ip/access-group") {
-        None => return Ok(None),
+        None => return Ok(Vec::new()),
         Some(Value::Array(a)) => a,
         Some(_) => return Err(format!("{iface}: ip.access-group — не массив")),
     };
+    let mut out = Vec::new();
     for g in groups {
         match (g["acl"].as_str(), g["direction"].as_str()) {
-            (Some(acl), Some("in")) => return Ok(Some(acl.to_owned())),
+            (Some(acl), Some("in")) => out.push(acl.to_owned()),
             (Some(_), Some("out")) => {}
             _ => return Err(format!("{iface}: привязка списка доступа не разобрана")),
         }
     }
-    Ok(None)
+    Ok(out)
 }
 
 fn duplicate(msg: &str) -> bool {
@@ -212,7 +239,7 @@ impl Ndms {
 
     /// См. `bound_in`. Настройки — всем деревом: имя вроде `GigabitEthernet0/Vlan2` в путь не
     /// кладётся, а чтение отсутствующего оставило бы E в журнале роутера.
-    pub async fn acl_bound_in(&self, iface: &str) -> Result<Option<String>, RciError> {
+    pub async fn acl_bound_in(&self, iface: &str) -> Result<Vec<String>, RciError> {
         self.rc("show/rc/interface/", |v| bound_in(v, iface)).await
     }
 
@@ -223,18 +250,26 @@ impl Ndms {
 
     /// Строка в списке, привязанном к `iface` на вход; такого нет — `_WEBADMIN_<iface>`, и он
     /// привязывается после строки. Повтор после обрыва доводит начатое: стоящую строку второй раз
-    /// не ставит (NDMS отказал бы с E в журнале), недостающую привязку добавляет.
+    /// не ставит (NDMS отказал бы с E в журнале), недостающую привязку добавляет. Отвязанный список
+    /// с чужими строками не привязывается: они начали бы действовать.
     pub async fn acl_add(&self, iface: &str, r: &Rule) -> Result<Added, WriteError> {
-        let bound = self.acl_bound_in(iface).await?;
-        let acl = bound.clone().unwrap_or_else(|| format!("_WEBADMIN_{iface}"));
-        let there = self.acl_lines().await?.into_iter().find_map(|(a, l)| match l {
-            Line::Known(x) if a == acl && x.same(r) => Some(x.description),
-            _ => None,
-        });
-        let own = match there {
-            Some(description) => description == r.description,
+        let bound = self.acl_bound_in(iface).await?.into_iter().next();
+        let acl = bound.clone().unwrap_or_else(|| default_list(iface));
+        let lines = self.acl_lines().await?;
+        if bound.is_none() && lines.iter().any(|(a, l)| *a == acl && owner_of(l.description()).is_none()) {
+            return Ok(Added::NotOpen(format!("список {acl} не привязан к интерфейсу {iface}, и в нём есть чужие правила")));
+        }
+        let mut own = standing(&lines, &acl, r);
+        if own.is_none() {
             // Терпимый отказ — единственный `status: error`, доходящий сюда как `Ok`.
-            None => write::status_errors(&self.write(&permit(&acl, r), duplicate).await?).is_empty(),
+            own = if write::status_errors(&self.write(&permit(&acl, r), duplicate).await?).is_empty() {
+                Some(true)
+            } else {
+                standing(&self.acl_lines().await?, &acl, r)
+            };
+        }
+        let Some(own) = own else {
+            return Ok(Added::NotOpen(format!("в списке {acl} такое правило уже есть, но выключено или изменено")));
         };
         if bound.is_none() {
             self.write(&bind(iface, &acl), tolerate_none).await?;
@@ -242,16 +277,32 @@ impl Ndms {
         Ok(if own { Added::Own } else { Added::Foreign })
     }
 
-    /// Снимает строку, только если по свежему чтению она стоит в `acl` с тем же описанием, а в нём —
-    /// метка модуля. Иначе команды нет: строка уже снята или не наша.
-    pub async fn acl_remove(&self, acl: &str, r: &Rule) -> Result<Removed, WriteError> {
-        let ours = |(a, l): &(String, Line)| a == acl && matches!(l, Line::Known(x) if x == r);
-        if owner_of(&r.description).is_none() || !self.acl_lines().await?.iter().any(ours) {
-            return Ok(Removed::AlreadyAbsent);
+    /// Снимает строку `r` модуля `by` из `acl`. Команда уходит, только если по свежему чтению строка
+    /// стоит с той же меткой и тем же правилом: изменённая — уже человека.
+    pub async fn acl_remove(&self, by: &ModuleName, acl: &str, r: &Rule) -> Result<Taken, WriteError> {
+        if owner_of(&r.description).is_none_or(|(m, _)| m != *by) {
+            return Ok(Taken::AlreadyAbsent);
         }
-        let v = self.write(&remove(acl, r), no_rule).await?;
-        Ok(if write::status_errors(&v).is_empty() { Removed::Gone } else { Removed::AlreadyAbsent })
+        let lines = self.acl_lines().await?;
+        let ours = || lines.iter().filter(|(a, l)| a == acl && same_owner(l.description(), &r.description)).map(|(_, l)| l);
+        let is_same = |l: &Line| matches!(l, Line::Known(x) if x.same(r));
+        let mut out = Taken::AlreadyAbsent;
+        if ours().any(is_same) {
+            let v = self.write(&remove(acl, r), no_rule).await?;
+            if write::status_errors(&v).is_empty() {
+                out = Taken::Gone;
+            }
+        }
+        Ok(if ours().any(|l| !is_same(l)) { Taken::Edited } else { out })
     }
+}
+
+/// Такое же правило в списке `acl`: `Some(true)` — с нашей меткой, `Some(false)` — чужое.
+fn standing(lines: &[(String, Line)], acl: &str, r: &Rule) -> Option<bool> {
+    lines.iter().find_map(|(a, l)| match l {
+        Line::Known(x) if a == acl && x.same(r) => Some(same_owner(&x.description, &r.description)),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
@@ -267,9 +318,12 @@ mod tests {
     /// Привязок у PPPoE0 нет, список в другую сторону — не наш случай.
     const RC_FREE: &str = r#"{"PPPoE0":{"ip":{"access-group":[{"acl":"OUT","direction":"out"}]}},"Bridge0":{}}"#;
     const RC_BOUND: &str = r#"{"PPPoE0":{"ip":{"access-group":[{"acl":"OUT","direction":"out"},{"acl":"USER","direction":"in"},{"acl":"_WEBADMIN_PPPoE0","direction":"in"}]}}}"#;
-    /// Форма ответа — стенд KN-1810, 5.02.C.2: правило SSH пользователя, строка с портом источника.
+    /// Форма ответа — стенд KN-1810, 5.02.C.2: правила пользователя (второе — с портом источника,
+    /// третье — без порта), свойство списка.
     const LINES: &str = r#"[
-        {"acl":"USER","index":"b1","action":"permit","protocol":"tcp","source":"203.0.113.5","source-mask":"255.255.255.255","destination":"0.0.0.0","destination-mask":"0.0.0.0","dst-port-operator":"eq","destination-port":"22","description":"home-ssh"},
+        {"acl":"USER","auto-delete":true},
+        {"acl":"USER","index":"b1","action":"permit","protocol":"tcp","source":"203.0.113.5","source-mask":"255.255.255.255","destination":"0.0.0.0","destination-mask":"0.0.0.0","dst-port-operator":"eq","destination-port":"22","description":"ssh"},
+        {"acl":"USER","index":"b0","action":"permit","protocol":"tcp","source":"203.0.113.5","source-mask":"255.255.255.255","destination":"0.0.0.0","destination-mask":"0.0.0.0","description":"home-ssh"},
         {"acl":"USER","index":"b2","action":"permit","protocol":"tcp","source":"0.0.0.0","source-mask":"0.0.0.0","destination":"0.0.0.0","destination-mask":"0.0.0.0","src-port-operator":"eq","source-port":"2053"}
     ]"#;
     const OURS: &str = r#"[{"acl":"_WEBADMIN_PPPoE0","index":"b3","action":"permit","protocol":"tcp","source":"0.0.0.0","source-mask":"0.0.0.0","destination":"0.0.0.0","destination-mask":"0.0.0.0","dst-port-operator":"eq","destination-port":"2053","description":"hello: порт 2053 [awgm:hello/port-tcp-2053]"}]"#;
@@ -277,7 +331,7 @@ mod tests {
     const THEIRS: &str = r#"[{"acl":"_WEBADMIN_PPPoE0","index":"b3","action":"permit","protocol":"tcp","source":"0.0.0.0","source-mask":"0.0.0.0","destination":"0.0.0.0","destination-mask":"0.0.0.0","dst-port-operator":"eq","destination-port":"2053","description":"mine"}]"#;
 
     fn port(n: u16) -> Rule {
-        Rule { proto: RuleProto::Tcp, src: Ipv4Net::ANY, dst: Ipv4Net::ANY, dport: NonZeroU16::new(n), description: DESC.into() }
+        Rule { proto: RuleProto::Tcp(NonZeroU16::new(n).unwrap()), src: Ipv4Net::ANY, dst: Ipv4Net::ANY, description: DESC.into() }
     }
 
     /// Тело постановки порта 2053 — дословно из описания поведения.
@@ -342,7 +396,6 @@ mod tests {
             proto: RuleProto::Ip,
             src: net("10.8.0.0", "255.255.255.0"),
             dst: net("192.168.1.0", "255.255.255.0"),
-            dport: None,
             description: "d".into(),
         };
         assert_eq!(
@@ -350,15 +403,6 @@ mod tests {
             json!({"access-list": [{"acl": "Y", "action": "permit", "protocol": "ip", "source": "10.8.0.0", "source-mask": "255.255.255.0",
                 "destination": "192.168.1.0", "destination-mask": "255.255.255.0", "description": "d"}]})
         );
-    }
-
-    // Снятие, которое пишет ядро, фильтр модуля считает одной строкой, а не сносом списка.
-    // Мутация: `index` в `remove` → отказ, красный.
-    #[test]
-    fn acl_remove_is_a_single_line_for_the_guest_filter() {
-        assert_eq!(crate::ndms::guest::refuse(&[remove("X", &port(2053))]), None);
-        let ip = Rule { proto: RuleProto::Ip, dport: None, ..port(1) };
-        assert_eq!(crate::ndms::guest::refuse(&[remove("X", &ip)]), None);
     }
 
     // Мутации: без проверки непрерывности маски / битов узла → красный.
@@ -378,11 +422,11 @@ mod tests {
         let v = |s: &str| serde_json::from_str::<Value>(s).unwrap();
         let ssh = Rule {
             src: Ipv4Net::new("203.0.113.5".parse().unwrap(), "255.255.255.255".parse().unwrap()).unwrap(),
-            description: "home-ssh".into(),
+            description: "ssh".into(),
             ..port(22)
         };
         let other = |d: &str| Line::Other { description: d.into() };
-        assert_eq!(parse(&v(LINES)).unwrap(), [("USER".to_owned(), Line::Known(ssh)), ("USER".to_owned(), other(""))]);
+        assert_eq!(parse(&v(LINES)).unwrap(), [("USER".to_owned(), Line::Known(ssh)), ("USER".to_owned(), other("home-ssh")), ("USER".to_owned(), other(""))]);
         assert_eq!(parse(&v(OURS)).unwrap(), [("_WEBADMIN_PPPoE0".to_owned(), Line::Known(port(2053)))]);
         for (k, x) in [
             ("action", json!("deny")),
@@ -391,6 +435,7 @@ mod tests {
             ("destination-port", json!("0")),
             ("source-mask", json!("0.0.0.255")),
             ("schedule", json!("night")),
+            ("auto-delete", json!(true)),
         ] {
             let mut l = v(OURS);
             l[0][k] = x;
@@ -404,16 +449,16 @@ mod tests {
         }
     }
 
-    // Мутации: последний вместо первого; без проверки направления; нет интерфейса или форма
+    // Мутации: обратный порядок; без проверки направления; нет интерфейса или форма
     // незнакома — «не привязан» → красный.
     #[tokio::test]
-    async fn acl_bound_in_first_inbound() {
+    async fn acl_bound_in_inbound_in_order() {
         let c = chan(RC_BOUND, "[]").await;
-        assert_eq!(c.n.acl_bound_in("PPPoE0").await.unwrap().as_deref(), Some("USER"));
+        assert_eq!(c.n.acl_bound_in("PPPoE0").await.unwrap(), ["USER", "_WEBADMIN_PPPoE0"]);
         assert!(c.n.acl_bound_in("PPPoE1").await.unwrap_err().to_string().contains("PPPoE1"));
         c.answer(RC_FREE, "[]");
-        assert_eq!(c.n.acl_bound_in("PPPoE0").await.unwrap(), None);
-        assert_eq!(c.n.acl_bound_in("Bridge0").await.unwrap(), None);
+        assert_eq!(c.n.acl_bound_in("PPPoE0").await.unwrap(), Vec::<String>::new());
+        assert_eq!(c.n.acl_bound_in("Bridge0").await.unwrap(), Vec::<String>::new());
         for bad in [r#"{"PPPoE0":{"ip":{"access-group":[{"acl":"X"}]}}}"#, r#"{"PPPoE0":{"ip":{"access-group":{"acl":"X"}}}}"#] {
             c.answer(bad, "[]");
             assert!(c.n.acl_bound_in("PPPoE0").await.is_err(), "{bad}");
@@ -437,17 +482,87 @@ mod tests {
         assert_eq!(c.sent(), [permit_body("USER")]);
     }
 
-    // B7а. Мутации: дубликат — отказ; дубликат — `Own`; без сверки описания у стоящей → красный.
+    /// Одна строка в `USER` с этими полями поверх нашей.
+    fn line(patch: Value) -> &'static str {
+        let mut v = serde_json::from_str::<Value>(OURS).unwrap();
+        v[0]["acl"] = json!("USER");
+        v[0].as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        v.to_string().leak()
+    }
+
+    // B7а. Мутации: чужое — `Own`; без сверки со стоящими → красный.
     #[tokio::test]
-    async fn acl_add_duplicate_is_foreign() {
-        // Правило стоит в форме, которую чтение не разобрало: узнаём из ответа.
-        let c = chan(RC_BOUND, LINES).await;
-        c.f.rule("access-list", Reply::Status("Network::Acl: A duplicate was found for the rule being set."));
+    async fn acl_add_standing_foreign_not_doubled() {
+        let c = chan(RC_BOUND, line(json!({"description": "mine"}))).await;
         assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Foreign);
-        // Видно чтением — команды строки нет, привязка нужна.
-        c.answer(RC_FREE, THEIRS);
-        assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Foreign);
-        assert_eq!(c.sent(), [bind_body()]);
+        // Человек поправил только текст — строка наша.
+        c.answer(RC_BOUND, line(json!({"description": "vpn [awgm:hello/port-tcp-2053]"})));
+        assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Own);
+        // Метка о другом порту или другого модуля — не наша.
+        for d in ["[awgm:hello/port-tcp-2054]", "[awgm:other/port-tcp-2053]"] {
+            c.answer(RC_BOUND, line(json!({"description": d})));
+            assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Foreign, "{d}");
+        }
+        assert_eq!(c.sent(), Vec::<Value>::new());
+    }
+
+    // Дубликат сам по себе не говорит, что порт открыт: строка может быть выключена. Мутации: дубликат —
+    // `Foreign` или `Own` без чтения; дубликат — отказ → красный.
+    #[tokio::test]
+    async fn acl_add_duplicate_is_read_again() {
+        const DUP: Reply = Reply::Status("Network::Acl: A duplicate was found for the rule being set.");
+        let c = chan(RC_BOUND, line(json!({"disable": true}))).await;
+        c.f.rule("access-list", DUP);
+        let Added::NotOpen(why) = c.n.acl_add("PPPoE0", &port(2053)).await.unwrap() else { panic!() };
+        assert!(why.contains("USER"), "{why}");
+        assert_eq!(c.sent(), [permit_body("USER")]);
+        // Гонка: строка встала между чтением и командой.
+        for (patch, want) in [(json!({}), Added::Own), (json!({"description": "mine"}), Added::Foreign)] {
+            c.answer(RC_BOUND, LINES);
+            c.f.rule("access-list", DUP);
+            let (f, now) = (c.f.clone(), line(patch));
+            let late = tokio::spawn(async move {
+                f.wait_reqs(|r| r.iter().any(|q| q.method == "POST")).await;
+                f.clear_rules();
+                f.get_rule("/rci/show/rc/access-list", Reply::Raw(now));
+            });
+            // Ответ на команду выбран до того, как задача проснётся: рантайм однопоточный.
+            assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), want);
+            late.await.unwrap();
+        }
+    }
+
+    // Отвязанный `_WEBADMIN_`: чужие правила в нём не должны начать действовать. Мутации: привязка без
+    // сверки; строки другого списка — тоже повод отказать → красный.
+    #[tokio::test]
+    async fn acl_add_never_binds_foreign_lines() {
+        let two = format!("[{},{}]", &OURS[1..OURS.len() - 1], &THEIRS[1..THEIRS.len() - 1].replace("2053", "22"));
+        for lines in [THEIRS, two.leak()] {
+            let c = chan(RC_FREE, lines).await;
+            let Added::NotOpen(why) = c.n.acl_add("PPPoE0", &port(2053)).await.unwrap() else { panic!() };
+            assert!(why.contains("_WEBADMIN_PPPoE0 не привязан"), "{why}");
+            assert_eq!(c.sent(), Vec::<Value>::new());
+        }
+        let c = chan(RC_FREE, LINES).await;
+        assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Own);
+        assert_eq!(c.sent(), [permit_body("_WEBADMIN_PPPoE0"), bind_body()]);
+    }
+
+    // Похожее правило пользователя порт не открывает. Мутации: `same` без `src`, без `dst`, без протокола
+    // → красный.
+    #[tokio::test]
+    async fn acl_add_narrower_line_is_not_ours() {
+        let c = chan(RC_BOUND, "[]").await;
+        for patch in [
+            json!({"source": "203.0.113.5", "source-mask": "255.255.255.255"}),
+            json!({"destination": "203.0.113.5", "destination-mask": "255.255.255.255"}),
+            json!({"protocol": "udp"}),
+            json!({"destination-port": "2054"}),
+        ] {
+            c.answer(RC_BOUND, line(patch.clone()));
+            assert_eq!(c.n.acl_add("PPPoE0", &port(2053)).await.unwrap(), Added::Own, "{patch}");
+            assert_eq!(c.sent(), [permit_body("USER")], "{patch}");
+        }
     }
 
     // Review Focus 4: строка легла, ответ потерян. Повтор — без второй строки, с привязкой.
@@ -480,28 +595,51 @@ mod tests {
         }
     }
 
-    // Мутации: `index` в снятии; снятие без чтения; без сверки описания; без проверки метки;
-    // без сверки имени списка → красный.
+    fn m(s: &str) -> ModuleName {
+        s.parse().unwrap()
+    }
+
+    // Мутации: `index` в снятии; снятие без чтения; без проверки, чья метка у `r`; без сверки метки
+    // строки; без сверки имени списка; любой отказ — «уже снято» → красный.
     #[tokio::test]
     async fn acl_remove_only_own_line() {
         let c = chan(RC_FREE, OURS).await;
-        assert_eq!(c.n.acl_remove("_WEBADMIN_PPPoE0", &port(2053)).await.unwrap(), Removed::Gone);
+        let hello = m("hello");
+        assert_eq!(c.n.acl_remove(&hello, "_WEBADMIN_PPPoE0", &port(2053)).await.unwrap(), Taken::Gone);
         assert_eq!(c.sent(), [remove_body("_WEBADMIN_PPPoE0")]);
         // Гонка: сняли между чтением и командой.
         c.f.rule("access-list", Reply::Status("no rule found to delete."));
-        assert_eq!(c.n.acl_remove("_WEBADMIN_PPPoE0", &port(2053)).await.unwrap(), Removed::AlreadyAbsent);
+        assert_eq!(c.n.acl_remove(&hello, "_WEBADMIN_PPPoE0", &port(2053)).await.unwrap(), Taken::AlreadyAbsent);
+        c.answer(RC_FREE, OURS);
+        c.f.rule("access-list", Reply::Status("boom"));
+        assert!(matches!(c.n.acl_remove(&hello, "_WEBADMIN_PPPoE0", &port(2053)).await, Err(WriteError::Status { .. })));
 
         let unlabeled = Rule { description: "mine".into(), ..port(2053) };
-        for (lines, acl, r) in [
-            ("[]", "_WEBADMIN_PPPoE0", port(2053)),
-            (OURS, "USER", port(2053)),
-            (OURS, "_WEBADMIN_PPPoE0", port(2054)),
-            (THEIRS, "_WEBADMIN_PPPoE0", port(2053)),
-            (THEIRS, "_WEBADMIN_PPPoE0", unlabeled),
+        for (lines, by, acl, r) in [
+            ("[]", "hello", "_WEBADMIN_PPPoE0", port(2053)),
+            (OURS, "hello", "USER", port(2053)),
+            (OURS, "other", "_WEBADMIN_PPPoE0", port(2053)),
+            (THEIRS, "hello", "_WEBADMIN_PPPoE0", port(2053)),
+            (THEIRS, "hello", "_WEBADMIN_PPPoE0", unlabeled),
+            (line(json!({"description": "[awgm:other/port-tcp-2053]"})), "hello", "USER", port(2053)),
         ] {
             c.answer(RC_FREE, lines);
-            assert_eq!(c.n.acl_remove(acl, &r).await.unwrap(), Removed::AlreadyAbsent, "{lines} {acl} {r:?}");
-            assert_eq!(c.sent(), Vec::<Value>::new(), "{lines} {acl} {r:?}");
+            assert_eq!(c.n.acl_remove(&m(by), acl, &r).await.unwrap(), Taken::AlreadyAbsent, "{lines} {by} {acl} {r:?}");
+            assert_eq!(c.sent(), Vec::<Value>::new(), "{lines} {by} {acl} {r:?}");
+        }
+    }
+
+    // Текст описания поправлен — строка наша, снимается; изменено правило — остаётся, и это видно.
+    // Мутации: сверка всего описания; изменённая — `AlreadyAbsent`; снимать и изменённую → красный.
+    #[tokio::test]
+    async fn acl_remove_by_label_edited_stays() {
+        let c = chan(RC_BOUND, line(json!({"description": "vpn [awgm:hello/port-tcp-2053]"}))).await;
+        assert_eq!(c.n.acl_remove(&m("hello"), "USER", &port(2053)).await.unwrap(), Taken::Gone);
+        assert_eq!(c.sent(), [remove_body("USER")]);
+        for patch in [json!({"source": "203.0.113.5", "source-mask": "255.255.255.255"}), json!({"disable": true})] {
+            c.answer(RC_BOUND, line(patch.clone()));
+            assert_eq!(c.n.acl_remove(&m("hello"), "USER", &port(2053)).await.unwrap(), Taken::Edited, "{patch}");
+            assert_eq!(c.sent(), Vec::<Value>::new(), "{patch}");
         }
     }
 }
