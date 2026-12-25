@@ -208,7 +208,7 @@ describe('failures', () => {
 		expect(at('hook_failed', true)).toMatchObject({ hint: '', forceWarning: rules });
 		// Скрипт не удалён — `internal`: отказы разнятся, а оставшееся одно.
 		for (const code of ['ndms_rejected', 'internal'])
-			expect(at(code, true)).toMatchObject({ hint: 'Интерфейсы или скрипты компонента не убраны из роутера.', forceWarning: traces });
+			expect(at(code, true)).toMatchObject({ hint: 'Интерфейсы или скрипты компонента могли остаться в роутере.', forceWarning: traces });
 		expect(at('internal', false).hint).toBe('');
 	});
 

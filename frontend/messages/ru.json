@@ -323,7 +323,7 @@
 	"components_fail_bad_archive": "архив не подходит",
 	"components_fail_archive_hint_third": "Проверьте, что по ссылке архив для этого роутера. Если так и есть — напишите автору компонента.",
 	"components_fail_hook": "компонент не убрал свои правила",
-	"components_fail_traces": "Интерфейсы или скрипты компонента не убраны из роутера.",
+	"components_fail_traces": "Интерфейсы или скрипты компонента могли остаться в роутере.",
 	"components_fail_not_found": "этого уже нет: список компонентов изменился",
 	"components_fail_link": "ссылка не подходит, нужен адрес https://",
 	"components_fail_conflict": "сейчас это сделать нельзя",

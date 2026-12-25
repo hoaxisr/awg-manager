@@ -317,7 +317,7 @@
 	"components_fail_bad_archive": "the archive is not suitable for this router",
 	"components_fail_archive_hint_third": "Check that the link leads to an archive for this router. If it does, contact the author of the component.",
 	"components_fail_hook": "the component did not clean up its rules",
-	"components_fail_traces": "The component's interfaces or scripts were not removed from the router.",
+	"components_fail_traces": "The component's interfaces or scripts may still be on the router.",
 	"components_fail_not_found": "it is gone: the list of components has changed",
 	"components_fail_link": "the link is not suitable, an https:// address is needed",
 	"components_fail_conflict": "this cannot be done right now",
