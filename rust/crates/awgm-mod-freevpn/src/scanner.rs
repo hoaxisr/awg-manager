@@ -20,9 +20,9 @@ use crate::error::FreeVpnError;
 use crate::signature::{GENERATED_PROFILES, ensure_signature};
 use crate::warp::{
     AwgParams, DEFAULT_TUNNEL_IPV4, Filters, MAX_SCAN_SIGNATURE_RAW_BYTES, NESTED_SIGNATURE_MAX,
-    Protocol, TunnelRef, WARP_PEER_PUBLIC_KEY, WarpAccount, adaptive_search_seconds, bare_ip_host,
-    fill_os_random, fit_signature_runtime, key_owners_in_list, may_interrupt_owners, normalize_content_padding,
-    normalize_filters, pick_non_colliding_ipv4, sanitize_iface_name, signature_hex_runtime,
+    Protocol, TunnelRef, WARP_JUNK, WARP_PEER_PUBLIC_KEY, WarpAccount, adaptive_search_seconds,
+    bare_ip_host, fit_signature_runtime, key_owners_in_list, may_interrupt_owners,
+    normalize_content_padding, normalize_filters, pick_non_colliding_ipv4, sanitize_iface_name, signature_hex_runtime,
     valid_ipv4_endpoint, validate_awg_params, validate_scan_iface_name,
 };
 
@@ -856,32 +856,28 @@ pub fn plan_scan_account_for_route(
     })
 }
 
-/// Профили, которые перебирает подбор маскировки: все генераторы, кроме уже испробованного.
+/// Профили, которые перебирает подбор маскировки: все генераторы с мусором [`WARP_JUNK`], кроме
+/// уже испробованного сочетания. Тот же профиль с другим мусором испробованным не считается.
 pub fn adaptive_profiles_for(base_awg: &AwgParams) -> Vec<&'static str> {
+    let junk = (base_awg.jc, base_awg.jmin, base_awg.jmax);
     GENERATED_PROFILES
         .into_iter()
-        .filter(|p| *p != base_awg.signature_profile)
+        .filter(|p| *p != base_awg.signature_profile || junk != WARP_JUNK)
         .collect()
 }
 
-/// Кандидат подбора маскировки: профиль с готовой сигнатурой и случайным мусором.
+/// Кандидат подбора маскировки: профиль с готовой сигнатурой и мусором [`WARP_JUNK`].
 pub fn adaptive_candidate(profile: &str, base_awg: &AwgParams) -> Result<AwgParams, FreeVpnError> {
-    let mut salt = [0u8; 8];
-    fill_os_random(&mut salt)?;
-    let (jc, jmin, jmax) = random_junk(u64::from_be_bytes(salt));
     ensure_signature(merge_preserved_awg3(
         AwgParams {
             signature_profile: profile.to_owned(),
-            jc,
-            jmin,
-            jmax,
             ..AwgParams::default()
         },
         base_awg,
     ))
 }
 
-/// `(Jc, Jmin, Jmax)` из `salt`.
+/// `(Jc, Jmin, Jmax)` из `salt`. Jc — не меньше 8: почему, см. [`WARP_JUNK`].
 fn random_junk(salt: u64) -> (u16, u16, u16) {
     let mut state = salt ^ 0x9e37_79b9_7f4a_7c15;
     let mut next_u64 = || {
@@ -891,7 +887,7 @@ fn random_junk(salt: u64) -> (u16, u16, u16) {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     };
-    let jc = 4 + (next_u64() % 3) as u16;
+    let jc = 8 + (next_u64() % 5) as u16;
     let jmin = 10 + (next_u64() % 41) as u16;
     let span = 20 + (next_u64() % 81) as u16;
     (jc, jmin, jmin + span)

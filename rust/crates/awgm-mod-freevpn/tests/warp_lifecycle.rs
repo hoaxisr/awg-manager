@@ -1613,8 +1613,15 @@ async fn warp_b13_b14_set_address_validation_and_conflict() {
 #[test]
 fn warp_item6_signature_profiles() {
     assert_eq!(AwgParams::default().signature_profile, "quic_initial");
+    // Мусора — с запасом к 7 пакетам, с которых провайдер пропускает рукопожатие; не названное
+    // в запросе берётся отсюда же, а не нулём.
+    let junk = |a: &AwgParams| (a.jc, a.jmin, a.jmax);
+    assert_eq!(junk(&AwgParams::default()), (10, 40, 70));
     let partial: AwgParams = serde_json::from_str(r#"{"jc":7}"#).unwrap();
     assert_eq!(partial.signature_profile, "quic_initial");
+    assert_eq!(junk(&partial), (7, 40, 70));
+    let empty: AwgParams = serde_json::from_str("{}").unwrap();
+    assert_eq!(empty, AwgParams::default());
     for profile in ["quic_initial", "dns", "dtls", "none", " QUIC_Initial "] {
         let awg = AwgParams {
             signature_profile: profile.to_owned(),
@@ -1674,7 +1681,7 @@ fn warp_item4_partial_config_patch() {
     .unwrap();
     assert!(!c1.auto_rename);
     assert_eq!(c1.warp_api_route, Some(route.clone()));
-    assert_eq!(c1.awg.jc, 4);
+    assert_eq!(c1.awg.jc, 10);
 
     let c2 = warp::apply_config_patch(
         &mut data,

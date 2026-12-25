@@ -405,51 +405,47 @@ pub struct TunnelAccount {
     pub account: WarpAccount,
 }
 
+/// Мусор перед рукопожатием WARP: `(Jc, Jmin, Jmax)`.
+///
+/// Провайдер с DPI судит по первым пакетам потока и пропускает рукопожатие, если до него ушло не
+/// меньше 7 пакетов (Jc и I1–I5 вместе). Замер 25.12.2026, 40 серверов, без сигнатуры: Jc 4 — ни
+/// одного ответа, 6 — 1–2, 7 — 32–35, 10 — 32–36; 10 — с запасом.
+pub const WARP_JUNK: (u16, u16, u16) = (10, 40, 70);
+
 /// Параметры маскировки AmneziaWG для WARP.
 /// Профиль — генератор из [`crate::signature`] (пустой `i1` означает «собрать при использовании»),
 /// `"custom"` со своими `i1..i5` или `"none"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct AwgParams {
-    #[serde(default = "default_signature_profile")]
     pub signature_profile: String,
-    #[serde(default)]
     pub jc: u16,
-    #[serde(default)]
     pub jmin: u16,
-    #[serde(default)]
     pub jmax: u16,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub i1: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub i2: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub i3: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub i4: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub i5: String,
-    #[serde(default)]
     pub timing_jitter: bool,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub content_padding: String,
-    #[serde(default)]
     pub random_trailers: bool,
-    #[serde(default)]
     pub disable_cookies: bool,
-}
-
-fn default_signature_profile() -> String {
-    GENERATED_PROFILES[0].to_owned()
 }
 
 impl Default for AwgParams {
     fn default() -> Self {
         Self {
-            signature_profile: default_signature_profile(),
-            jc: 4,
-            jmin: 40,
-            jmax: 70,
+            signature_profile: GENERATED_PROFILES[0].to_owned(),
+            jc: WARP_JUNK.0,
+            jmin: WARP_JUNK.1,
+            jmax: WARP_JUNK.2,
             i1: String::new(),
             i2: String::new(),
             i3: String::new(),

@@ -1846,20 +1846,30 @@ impl ScannerRuntime {
         let mut run_error: Option<(String, String)> = None;
         let mut was_cancelled = false;
 
+        let mut tried = BTreeSet::new();
         for attempt_num in 1..=norm.max_attempts {
             if *cancel_rx.borrow() {
                 was_cancelled = true;
                 break;
             }
-            let attempt_salt = salt.wrapping_add(u64::from(attempt_num).wrapping_mul(0x9e37_79b9));
-            let (awg, used_profile) =
+            let mut attempt_salt =
+                salt.wrapping_add(u64::from(attempt_num).wrapping_mul(0x9e37_79b9));
+            // Испробованное не повторяется: сочетаний 16 605, попыток — не больше 30.
+            let candidate = loop {
                 match generate_find_junk_candidate(&norm.i1_profile, &base_awg, attempt_salt) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        run_error = Some((e.code().to_owned(), e.to_string()));
-                        break;
+                    Ok((awg, _)) if !tried.insert((awg.jc, awg.jmin, awg.jmax)) => {
+                        attempt_salt = attempt_salt.wrapping_add(1);
                     }
-                };
+                    other => break other,
+                }
+            };
+            let (awg, used_profile) = match candidate {
+                Ok(v) => v,
+                Err(e) => {
+                    run_error = Some((e.code().to_owned(), e.to_string()));
+                    break;
+                }
+            };
 
             let progress_snap = {
                 let mut g = self.lock_inner();
