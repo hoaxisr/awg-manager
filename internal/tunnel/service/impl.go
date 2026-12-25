@@ -683,19 +683,23 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 		}
 	}
 
-	if peerChanged {
-		if err := s.nwgOperator.SyncPeer(ctx, iface, newStored, oldStored.Peer.PublicKey); err != nil {
-			s.logWarn("update", tunnelID, "Failed to sync NWG peer: "+err.Error())
-			errs = append(errs, fmt.Errorf("sync peer: %w", err))
-		}
-	}
-
+	// До пира: поставленный заново, он сразу начинает рукопожатие, и со старой
+	// маскировкой новый сервер его не принял бы.
 	if ascChanged {
 		if err := s.nwgOperator.SyncAWGParams(ctx, iface, newStored); err != nil {
 			// AWG params may need restart on some firmware — log Warn but
 			// don't fail the entire Update; user gets the rest of the diff
 			// applied and a restart hint.
 			s.logWarn("update", tunnelID, "Failed to sync NWG AWG params (restart may be required): "+err.Error())
+		}
+	}
+
+	peerFailed := false
+	if peerChanged {
+		if err := s.nwgOperator.SyncPeer(ctx, iface, newStored, oldStored.Peer, true); err != nil {
+			s.logWarn("update", tunnelID, "Failed to sync NWG peer: "+err.Error())
+			errs = append(errs, fmt.Errorf("sync peer: %w", err))
+			peerFailed = true
 		}
 	}
 
@@ -730,7 +734,11 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 	// на WAN-down (SuspendProxy снял слот, conf остался running → Broken) или
 	// не поднят, и слот строит Start. Иначе «Сохранить» у Starting/Broken
 	// (F658) обходило бы приостановку, а без связи падало бы на резолве.
-	if newStored.Obfuscator == nil && s.nwgOperator.HasKmodSlot(newStored.ID) {
+	//
+	// Пир поставлен заново — слот под него уже пересобрал SyncPeer. Пир не
+	// поставлен — endpoint слота создал бы на роутере пустого пира.
+	if newStored.Obfuscator == nil && !peerFailed && !nwg.PeerRenewed(oldStored.Peer, newStored.Peer) &&
+		s.nwgOperator.HasKmodSlot(newStored.ID) {
 		if kmodShapingChanged(oldStored, newStored) {
 			if err := s.nwgOperator.SyncKmodSlot(ctx, newStored); err != nil {
 				s.logWarn("update", tunnelID, "Failed to sync kmod slot: "+err.Error())
@@ -775,7 +783,7 @@ func (s *ServiceImpl) syncKeyAndPeer(ctx context.Context, oldStored, newStored *
 	// запись не расходятся. Сбой самого RCI-батча после этого может оставить
 	// частичное состояние, как и в посинхронной правке.
 	if peerChanged {
-		if err := s.nwgOperator.SyncPeer(ctx, iface, newStored, oldStored.Peer.PublicKey); err != nil {
+		if err := s.nwgOperator.SyncPeer(ctx, iface, newStored, oldStored.Peer, false); err != nil {
 			s.logWarn("update", newStored.ID, "Failed to sync NWG peer: "+err.Error())
 			return fmt.Errorf("sync peer: %w", err)
 		}
@@ -1242,11 +1250,11 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 		wasKernelRunning = stateInfo.State == tunnel.StateRunning || stateInfo.State == tunnel.StateStarting
 	}
 
-	// Capture the old peer's public key BEFORE overwriting Interface/Peer.
-	// SyncPeer needs it to remove the orphan peer entry from NDMS when the
-	// new conf carries a different PublicKey — without this the interface
-	// ends up with both old and new peers (NDMS indexes by key).
-	oldPublicKey := stored.Peer.PublicKey
+	// Capture the old peer BEFORE overwriting Interface/Peer. SyncPeer needs it
+	// to remove the orphan peer entry from NDMS when the new conf carries a
+	// different PublicKey — without this the interface ends up with both old
+	// and new peers (NDMS indexes by key).
+	oldPeer := stored.Peer
 
 	// Capture old DNS for the sync below: without it NDMS would keep DNS
 	// entries of the previous conf's servers.
@@ -1339,7 +1347,7 @@ func (s *ServiceImpl) ReplaceConfig(ctx context.Context, tunnelID, confContent, 
 			if err := s.nwgOperator.SyncPrivateKey(ctx, iface, stored); err != nil {
 				s.logWarn("replace-config", tunnelID, "SyncPrivateKey failed: "+err.Error())
 			}
-			if err := s.nwgOperator.SyncPeer(ctx, iface, stored, oldPublicKey); err != nil {
+			if err := s.nwgOperator.SyncPeer(ctx, iface, stored, oldPeer, false); err != nil {
 				s.logWarn("replace-config", tunnelID, "SyncPeer failed: "+err.Error())
 			}
 			if err := s.nwgOperator.SyncAddressMTU(ctx, iface, stored); err != nil {

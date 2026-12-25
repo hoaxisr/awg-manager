@@ -1,11 +1,13 @@
 package command
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms"
@@ -351,6 +353,102 @@ func (c *WireguardCommands) SetPeerEndpoint(ctx context.Context, iface query.Con
 	}
 	return postMutationChecked(ctx, c.poster, c.save, payload, "set peer endpoint "+ifaceName,
 		func() { c.invalidateServer(ifaceName) })
+}
+
+// RenewPeerEndpoint — SetPeerEndpoint для запущенного интерфейса: пир снимается
+// и ставится заново с новым endpoint. У прежнего жив сеанс со старым сервером, и
+// новый молчал бы ~16 с (F1079). Остальные поля — из rc; прочитались не целиком
+// (rcPeer) — пир не трогаем, меняется только endpoint.
+//
+// kernelAddr ставит адрес в ядро до keepalive: тот сразу начинает рукопожатие, а
+// NDMS отвечает раньше, чем отдаёт адрес ядру, — без адреса следующее через 5 с.
+func (c *WireguardCommands) RenewPeerEndpoint(ctx context.Context, iface query.Confirmed, pubKey, endpoint string, kernelAddr func(context.Context)) error {
+	if c.queries == nil || c.queries.WGServers == nil {
+		return fmt.Errorf("wireguard server store not wired")
+	}
+	raw, err := c.queries.WGServers.PeerRCRaw(ctx, iface, pubKey)
+	if err != nil {
+		return fmt.Errorf("check peer on router: %w", err)
+	}
+	old, ok := parseRCPeer(raw)
+	// IPv6 NDMS в endpoint не принимает: снимать под него пира нельзя.
+	addr, addrErr := netip.ParseAddrPort(endpoint)
+	if !ok || addrErr != nil || !addr.Addr().Is4() || old.Endpoint.Address == endpoint {
+		return c.SetPeerEndpoint(ctx, iface, pubKey, endpoint)
+	}
+
+	ifaceName := iface.Name()
+	op := "renew peer " + ifaceName
+	post := func(peers ...any) error {
+		cmds := make([]any, len(peers))
+		for i, p := range peers {
+			cmds[i] = map[string]any{"interface": map[string]any{
+				ifaceName: map[string]any{"wireguard": map[string]any{"peer": []any{p}}},
+			}}
+		}
+		return postMutationChecked(ctx, c.poster, c.save, cmds, op, func() { c.invalidateServer(ifaceName) })
+	}
+	// Отмена запроса не должна оставить интерфейс между «пир снят» и «поставлен».
+	ctx = context.WithoutCancel(ctx)
+	renewed := old
+	renewed.Endpoint, renewed.Keepalive = &rcEndpoint{Address: endpoint}, nil
+	if err := post(map[string]any{"key": pubKey, "no": true}, renewed); err != nil {
+		if rErr := post(old); rErr != nil {
+			return errors.Join(err, fmt.Errorf("прежний пир не возвращён: %w", rErr))
+		}
+		return err
+	}
+	kernelAddr(ctx)
+	if old.Keepalive == nil {
+		return nil
+	}
+	// comment: частичная правка пира без него стирает описание.
+	return post(rcPeer{Key: pubKey, Comment: old.Comment, Keepalive: old.Keepalive})
+}
+
+// rcPeer — пир rc в форме команды. Состав закрытый: незнакомое поле — пир
+// прочитан не целиком, и пересоздание его потеряло бы.
+type rcPeer struct {
+	Key          string          `json:"key"`
+	Comment      string          `json:"comment,omitempty"`
+	PresharedKey string          `json:"preshared-key,omitempty"`
+	Endpoint     *rcEndpoint     `json:"endpoint,omitempty"`
+	AllowIPs     []rcAllowIP     `json:"allow-ips,omitempty"`
+	Keepalive    json.RawMessage `json:"keepalive-interval,omitempty"`
+	Connect      json.RawMessage `json:"connect,omitempty"`
+}
+
+type rcEndpoint struct {
+	Address string `json:"address"`
+}
+
+type rcAllowIP struct {
+	Address string `json:"address"`
+	Mask    string `json:"mask"`
+}
+
+// parseRCPeer — false, если пира по записи rc целиком не поставить: незнакомое
+// поле, нет endpoint, сетей или connect, PSK не читается (не ключ).
+func parseRCPeer(raw json.RawMessage) (rcPeer, bool) {
+	var p rcPeer
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&p) != nil || p.Endpoint == nil || len(p.AllowIPs) == 0 {
+		return rcPeer{}, false
+	}
+	if p.PresharedKey != "" {
+		if key, err := base64.StdEncoding.DecodeString(p.PresharedKey); err != nil || len(key) != 32 {
+			return rcPeer{}, false
+		}
+	}
+	var on bool
+	var via struct {
+		Via string `json:"via"`
+	}
+	if json.Unmarshal(p.Connect, &on) != nil && json.Unmarshal(p.Connect, &via) != nil || !on && via.Via == "" {
+		return rcPeer{}, false
+	}
+	return p, true
 }
 
 // SetPeerConnectVia задаёт маршрут подключения пира системного WireGuard-туннеля

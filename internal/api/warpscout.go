@@ -27,6 +27,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 	"github.com/hoaxisr/awg-manager/internal/sys/httpclient"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
+	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/systemtunnel"
 	"github.com/hoaxisr/awg-manager/internal/warpscout"
@@ -56,6 +57,9 @@ type WarpTunnelOps struct {
 	// (`awg set <iface> listen-port 0`), чтобы сбросить блокировку ТСПУ
 	// по паре (IP клиента, исходный UDP-порт). В тестах подменяется.
 	RotateKernelPort func(ctx context.Context, iface string) error
+	// SetKernelEndpoint — `wg set <iface> peer <key> endpoint <addr>`; nil —
+	// настоящий. В тестах подменяется.
+	SetKernelEndpoint func(ctx context.Context, iface, pubKey, endpoint string) error
 	// ProtonKeys — открытые ключи учётной записи ProtonVPN: действующий и
 	// прежние, с которых туннели ещё не переведены.
 	ProtonKeys func() []string
@@ -1177,6 +1181,25 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 	return nil
 }
 
+// setSystemEndpoint меняет сервер системного туннеля, интерфейс которого правка
+// не перезапускает: у запущенного пир ставится заново, иначе жил бы сеанс со
+// старым сервером (F1079). Перезапуск интерфейса сеанс обрывает сам.
+func (o *WarpTunnelOps) setSystemEndpoint(ctx context.Context, iface ndmsquery.Confirmed, ref *warpscout.TunnelRef, endpoint string) error {
+	if !ref.Running {
+		return o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)
+	}
+	return o.Commands.Wireguard.RenewPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint, func(ctx context.Context) {
+		set := o.SetKernelEndpoint
+		if set == nil {
+			set = nwg.SetKernelPeerEndpoint
+		}
+		// Адрес поставит и NDMS: рукопожатие будет, но позже.
+		if err := set(ctx, ref.Iface, ref.PeerPublicKey, endpoint); err != nil && o.Tunnels != nil {
+			o.Tunnels.log.Warn("warpscout", ref.Iface, "Адрес нового сервера в ядро: "+err.Error())
+		}
+	})
+}
+
 func splitASCField(s string) string {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
@@ -1255,7 +1278,7 @@ func (o *WarpTunnelOps) swapSystem(ctx context.Context, id string, ref *warpscou
 		return fmt.Errorf("%w: смена сервера ProtonVPN в системном туннеле не поддерживается", warpscout.ErrInvalidInput)
 	}
 	if opts.Protocol == "" {
-		return o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)
+		return o.setSystemEndpoint(ctx, iface, ref, endpoint)
 	}
 
 	desiredExt := ndms.ASCParamsExtended{
@@ -1338,7 +1361,7 @@ func (o *WarpTunnelOps) swapSystem(ctx context.Context, id string, ref *warpscou
 	}
 
 	if !ascChanged {
-		return o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)
+		return o.setSystemEndpoint(ctx, iface, ref, endpoint)
 	}
 
 	bounced := false

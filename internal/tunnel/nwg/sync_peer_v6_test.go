@@ -49,7 +49,7 @@ func TestSyncPeer_IPv6EndpointUsesPlaceholderAndKernelSet(t *testing.T) {
 			Endpoint:  "[2a02:6b8::feed:ff]:51820",
 		},
 	}
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, "OLDKEY"); err != nil {
+	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{PublicKey: "OLDKEY"}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 
@@ -96,7 +96,7 @@ func TestSyncPeer_HostnameResolvesV6UsesPlaceholderAndKernelSet(t *testing.T) {
 			Endpoint:  "vpn.example.com:51820",
 		},
 	}
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, "OLDKEY"); err != nil {
+	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{PublicKey: "OLDKEY"}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 
@@ -132,15 +132,16 @@ func TestSyncPeer_V6ToV4LiteralUnregistersGuard(t *testing.T) {
 		NWGIndex: 5,
 		Peer:     storage.AWGPeer{PublicKey: "NEWKEY", Endpoint: "1.2.3.4:51820"},
 	}
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, "OLDKEY"); err != nil {
+	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{PublicKey: "OLDKEY"}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 
 	if !strings.Contains(strings.Join(cs.bodies, "\n"), "1.2.3.4:51820") {
 		t.Fatalf("real v4 endpoint must reach RCI:\n%s", strings.Join(cs.bodies, "\n"))
 	}
-	if len(*calls) != 0 {
-		t.Fatalf("wg set must not run for v4 endpoint: %v", *calls)
+	// Пир новый — его адрес ставим в ядро сами (F1079).
+	if len(*calls) != 1 || strings.Join((*calls)[0], " ") != "/opt/bin/wg set nwg5 peer NEWKEY endpoint 1.2.3.4:51820" {
+		t.Fatalf("wg set нового пира: %v", *calls)
 	}
 	if op.guardHas("awg20") {
 		t.Fatal("guard must be unregistered after switch to v4")
@@ -167,7 +168,7 @@ func TestSyncPeer_ResolveFailedChangedKeyRejectsSync(t *testing.T) {
 		NWGIndex: 5,
 		Peer:     storage.AWGPeer{PublicKey: "NEWKEY", Endpoint: "vpn.example.com:51820"},
 	}
-	err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, "OLDKEY")
+	err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{PublicKey: "OLDKEY"}, true)
 	if err == nil {
 		t.Fatal("смена ключа пира без резолвнутого endpoint'а должна отвергаться")
 	}
@@ -207,7 +208,7 @@ func TestSyncPeer_ResolveFailedUnchangedPeerKeepsGuard(t *testing.T) {
 		ResolvedEndpointIP: "1.2.3.4",
 		Peer:               storage.AWGPeer{PublicKey: "KEY", Endpoint: "vpn.example.com:51820", PersistentKeepalive: "25"},
 	}
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, ""); err != nil {
+	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 	if !op.guardHas("awg20") {
@@ -229,7 +230,7 @@ func TestSyncPeer_LiveV4ToV6TransitionRegistersGuard(t *testing.T) {
 		NWGIndex: 6,
 		Peer:     storage.AWGPeer{PublicKey: "K", Endpoint: "[2a02::1]:51820"},
 	}
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, ""); err != nil {
+	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 	if !strings.Contains(strings.Join(cs.bodies, "\n"), ndmsEndpointPlaceholder) {
@@ -260,7 +261,7 @@ func TestSyncPeer_IPv6DeviceMissingStaysUnguarded(t *testing.T) {
 		NWGIndex: 6,
 		Peer:     storage.AWGPeer{PublicKey: "K", Endpoint: "[2a02::1]:51820"},
 	}
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, ""); err != nil {
+	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 	if len(*calls) != 1 {
@@ -287,7 +288,7 @@ func TestSyncPeer_WGSetFailureStillUpdatesGuardRegistry(t *testing.T) {
 		NWGIndex: 5,
 		Peer:     storage.AWGPeer{PublicKey: "NEWKEY", Endpoint: "[2a02:6b8::feed:ff]:51820"},
 	}
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, "OLDKEY"); err != nil {
+	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{PublicKey: "OLDKEY"}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 	entry, ok := op.guardGet("awg20")
@@ -313,7 +314,7 @@ func TestSyncPeer_V6LiteralWithoutPortIsNotV4(t *testing.T) {
 		NWGIndex: 5,
 		Peer:     storage.AWGPeer{PublicKey: "K", Endpoint: "[2a02::1]"},
 	}
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, ""); err != nil {
+	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 	if resolves != 0 {
@@ -339,7 +340,7 @@ func TestSyncPeer_EmptyEndpointSkipsResolve(t *testing.T) {
 		NWGIndex: 6,
 		Peer:     storage.AWGPeer{PublicKey: "K", Endpoint: ""},
 	}
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, ""); err != nil {
+	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 	if resolves != 0 || len(*calls) != 0 {
@@ -362,7 +363,7 @@ func TestSyncPeer_ProxyFirmwareV6DoesNotBypassKmod(t *testing.T) {
 			Endpoint:  "[2001:db8::1]:51820",
 		},
 	}
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, ""); err != nil {
+	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 
@@ -398,7 +399,7 @@ func TestSyncPeer_V6ToUnresolvableHostnameRejected(t *testing.T) {
 	}
 	stored.ID = "awg10"
 
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, ""); err == nil {
+	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{}, true); err == nil {
 		t.Fatal("смена endpoint при мёртвом резолве и заглушке в NDMS должна отвергаться")
 	}
 	if len(cs.bodies) != 0 {

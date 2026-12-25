@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
@@ -64,6 +65,10 @@ type OperatorNativeWG struct {
 	// to persist storage.AWGTunnel.ResolvedEndpointIP.
 	trackedMu sync.RWMutex
 	trackedIP map[string]string
+
+	// peersTouched — после последнего списка NDMS мы ставили пира заново
+	// (renewPeer): список о пирах больше не говорит, readPeers читает свежий.
+	peersTouched atomic.Bool
 
 	// supportsASC reports native ASC firmware support. Default:
 	// ndmsinfo.SupportsWireguardASC; overridable in tests.
@@ -431,13 +436,18 @@ func (o *OperatorNativeWG) Start(ctx context.Context, stored *storage.AWGTunnel)
 
 	// Обфускацию делает userspace-релей, WireGuard под ним обычный — гейт
 	// по AWG-параметрам к этому пути не относится.
-	if stored.Obfuscator != nil {
-		return o.addressInUse(ctx, stored, iface, o.startObfuscated(ctx, stored, iface))
+	//
+	// Block plain WireGuard configs — user must add AWG obfuscation params first
+	if stored.Obfuscator == nil && !config.IsAWGObfuscated(&stored.Interface) {
+		return tunnel.ErrNotObfuscated
 	}
 
-	// Block plain WireGuard configs — user must add AWG obfuscation params first
-	if !config.IsAWGObfuscated(&stored.Interface) {
-		return tunnel.ErrNotObfuscated
+	if err := o.ensurePeer(ctx, iface, stored); err != nil {
+		return fmt.Errorf("start: %w", err)
+	}
+
+	if stored.Obfuscator != nil {
+		return o.addressInUse(ctx, stored, iface, o.startObfuscated(ctx, stored, iface))
 	}
 
 	if o.useASC(&stored.Interface) {
@@ -562,7 +572,7 @@ func (o *OperatorNativeWG) startNative(ctx context.Context, stored *storage.AWGT
 			if attempt > 0 {
 				time.Sleep(wgSetRetryDelay)
 			}
-			if setErr = setKernelPeerEndpoint(ctx, names.IfaceName, pubkey, realEndpoint); setErr == nil {
+			if setErr = SetKernelPeerEndpoint(ctx, names.IfaceName, pubkey, realEndpoint); setErr == nil {
 				break
 			}
 		}
@@ -1151,6 +1161,9 @@ func (o *OperatorNativeWG) RestoreKmodTunnel(ctx context.Context, stored *storag
 	if err != nil {
 		return fmt.Errorf("restore kmod: %w", err)
 	}
+	if err := o.ensurePeer(ctx, iface, stored); err != nil {
+		return fmt.Errorf("restore kmod: %w", err)
+	}
 	bindIface := o.ResolveActiveWAN(ctx, stored)
 
 	// Resolve with retry + cached IP fallback — boot DNS on the router may be
@@ -1205,27 +1218,42 @@ func (o *OperatorNativeWG) SyncKmodSlot(ctx context.Context, stored *storage.AWG
 	if err != nil {
 		return fmt.Errorf("sync kmod slot: %w", err)
 	}
+	proxyEndpoint, err := o.rebuildKmodSlot(ctx, stored)
+	if err != nil {
+		return err
+	}
+	// listen port likely changed on rebuild — push it to NDMS so the
+	// kernel WG peer points at the new local proxy.
+	if _, err := o.transport.Post(ctx, payloads.CmdWireguardPeerEndpoint(iface, stored.Peer.PublicKey, proxyEndpoint)); err != nil {
+		o.appLog.Warn("sync-kmod-slot", iface.Name(), "update peer endpoint to "+proxyEndpoint+": "+err.Error())
+	}
+	return nil
+}
+
+// rebuildKmodSlot пересобирает слот awg_proxy.ko по записи и возвращает его
+// адрес 127.0.0.1:<порт>; пиру в NDMS адрес ставит вызывающий.
+func (o *OperatorNativeWG) rebuildKmodSlot(ctx context.Context, stored *storage.AWGTunnel) (string, error) {
 	bindIface := o.ResolveActiveWAN(ctx, stored)
 
 	endpointIP, endpointPort, err := o.resolveEndpointWithFallback(stored)
 	if err != nil {
-		return fmt.Errorf("resolve endpoint: %w", err)
+		return "", fmt.Errorf("resolve endpoint: %w", err)
 	}
 
 	// IPv6 на старом kmod не поставится (гейт в addFreshLocked). Уронить
 	// живой слот ради заведомо провальной пересборки нельзя.
 	if strings.Contains(endpointIP, ":") && !o.kmod.SupportsIPv6() {
-		return fmt.Errorf("sync kmod slot: IPv6-endpoint %s требует awg_proxy.ko >= %s", endpointIP, kmodVersionIPv6)
+		return "", fmt.Errorf("sync kmod slot: IPv6-endpoint %s требует awg_proxy.ko >= %s", endpointIP, kmodVersionIPv6)
 	}
 
 	// То же и для AWG 3.1: старый парсер молча проглотит HP_KEY/RT.
 	if (stored.Interface.HeaderProtectionKey != "" || stored.Interface.RandomTrailers) && !o.kmod.SupportsAWG31() {
-		return fmt.Errorf("sync kmod slot: AWG 3.1 требует awg_proxy.ko >= %s", kmodVersionAWG31)
+		return "", fmt.Errorf("sync kmod slot: AWG 3.1 требует awg_proxy.ko >= %s", kmodVersionAWG31)
 	}
 
 	kmodCfg, err := buildKmodConfigResolved(stored, endpointIP, endpointPort, bindIface)
 	if err != nil {
-		return fmt.Errorf("build kmod config: %w", err)
+		return "", fmt.Errorf("build kmod config: %w", err)
 	}
 
 	names := NewNWGNames(stored.NWGIndex)
@@ -1240,14 +1268,7 @@ func (o *OperatorNativeWG) SyncKmodSlot(ctx context.Context, stored *storage.AWG
 
 	result, err := o.kmod.AddTunnel(stored.ID, kmodCfg)
 	if err != nil {
-		return fmt.Errorf("kmod add: %w", err)
-	}
-
-	// listen port likely changed on rebuild — push it to NDMS so the
-	// kernel WG peer points at the new local proxy.
-	proxyEndpoint := fmt.Sprintf("127.0.0.1:%d", result.ListenPort)
-	if _, err := o.transport.Post(ctx, payloads.CmdWireguardPeerEndpoint(iface, stored.Peer.PublicKey, proxyEndpoint)); err != nil {
-		o.appLog.Warn("sync-kmod-slot", names.NDMSName, "update peer endpoint to "+proxyEndpoint+": "+err.Error())
+		return "", fmt.Errorf("kmod add: %w", err)
 	}
 
 	// Слот только что собран — значит туннель жив, и регистрация стража
@@ -1256,8 +1277,9 @@ func (o *OperatorNativeWG) SyncKmodSlot(ctx context.Context, stored *storage.AWG
 	// появляется при правке endpoint'а с литерала на доменное имя.
 	o.guardSyncKmodEntry(stored, endpointIP, endpointPort)
 
-	o.appLog.Info("sync-kmod-slot", names.NDMSName, fmt.Sprintf("slot rebuilt → 127.0.0.1:%d", result.ListenPort))
-	return nil
+	proxyEndpoint := fmt.Sprintf("127.0.0.1:%d", result.ListenPort)
+	o.appLog.Info("sync-kmod-slot", names.NDMSName, "slot rebuilt → "+proxyEndpoint)
+	return proxyEndpoint, nil
 }
 
 // ResolveActiveWAN reads the peer "via" field from RCI and resolves the

@@ -594,6 +594,14 @@ func (s *Snapshot) Details(name string) *ndms.InterfaceDetails {
 	return detailsOf(&rec, s.started[name])
 }
 
+// LastRaw — запись name из последнего прочитанного списка как есть, без RCI:
+// для полей, которых наши записи после него не меняли. nil — записи нет.
+func (s *InterfaceStore) LastRaw(name string) json.RawMessage {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.raw[name]
+}
+
 // SnapshotRecent — возраст, до которого читатели «для показа и состояния»
 // довольствуются прочитанным: равен stateCacheTTL сервиса туннелей (2 с).
 // SnapshotLive — только что прочитанный список (пробы оркестратора).

@@ -123,7 +123,8 @@ func TestApplyDiffNWG_WritesThenKmodSlot_TwoLists(t *testing.T) {
 		Peer:      storage.AWGPeer{PublicKey: "pk", Endpoint: "198.51.100.1:51820"}}
 	upd := *old
 	upd.Interface.DNS = "9.9.9.9"
-	upd.Peer.Endpoint = "198.51.100.2:51820" // kmodShapingChanged → SyncKmodSlot
+	upd.Peer.PersistentKeepalive = "25"
+	upd.Interface.Jc = 5 // kmodShapingChanged → SyncKmodSlot
 
 	op.TrackKmodSlotForTest("awg20") // живой туннель: слот есть
 	lists := f.ListCalls()

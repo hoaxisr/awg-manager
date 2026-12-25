@@ -26,6 +26,7 @@ type WGSection struct {
 
 // WGPeer is a single WireGuard peer entry under WGSection.
 type WGPeer struct {
+	PublicKey     string `json:"public-key"`
 	Online        bool   `json:"online"`
 	LastHandshake int64  `json:"last-handshake"`
 	RxBytes       int64  `json:"rxbytes"`

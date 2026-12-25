@@ -2,6 +2,7 @@ package nwg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -78,12 +79,12 @@ func errWGToolMissing() error {
 	return fmt.Errorf("IPv6 endpoint на прошивке с нативным ASC выставляется только через wireguard-tools, бинарь wg не найден — установите пакет: opkg install wireguard-tools")
 }
 
-// setKernelPeerEndpoint выставляет endpoint пира напрямую в ядро:
+// SetKernelPeerEndpoint выставляет endpoint пира напрямую в ядро:
 // `wg set <nwgN> peer <pubkey> endpoint <[v6]:port>`.
-func setKernelPeerEndpoint(ctx context.Context, ifaceName, pubkey, endpoint string) error {
+func SetKernelPeerEndpoint(ctx context.Context, ifaceName, pubkey, endpoint string) error {
 	bin := wgToolLookup()
 	if bin == "" {
-		return errWGToolMissing()
+		return errors.New("бинарь wg не найден — установите пакет: opkg install wireguard-tools")
 	}
 	if err := wgToolRun(ctx, bin, "set", ifaceName, "peer", pubkey, "endpoint", endpoint); err != nil {
 		return fmt.Errorf("wg set %s endpoint %s: %w", ifaceName, endpoint, err)
