@@ -3793,3 +3793,12 @@ async fn scanner_cancel_and_disconnect_during_preparing_stage() {
 
     st.scanner().shutdown().await;
 }
+
+// B20: сервер из `162.159.193.0/24` движку отвечает, а туннелю на свежем ключе — нет, поэтому
+// сам модуль её не ищет; названный пользователем адрес оттуда — его выбор. Мутация: вернуть
+// подсеть в умолчание → красный.
+#[test]
+fn scanner_default_prefixes_skip_the_leaky_subnet() {
+    assert!(!DEFAULT_PREFIXES.contains(&"162.159.193.0/24"));
+    assert!(build_sample_endpoints(1, false, 7).iter().all(|ep| !ep.starts_with("162.159.193.")));
+}
