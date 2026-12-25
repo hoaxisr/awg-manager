@@ -231,8 +231,6 @@ func TestOperator_TunExternalConfig_OlderForkBuild(t *testing.T) {
 	}
 }
 
-// Ответный сокет TPROXY не занимает адрес роутера с awgm-box 44 (F910). Чужая,
-// прежняя и неизвестная сборка — false: им нужен DNS-RESCUE.
 // newVersionedOp — оператор с бинарём заданной версии; "" — версию узнать нельзя.
 func newVersionedOp(t *testing.T, version string) *Operator {
 	t.Helper()
@@ -282,6 +280,8 @@ func TestOperator_TunLoopSafe(t *testing.T) {
 	}
 }
 
+// Ответный сокет TPROXY не занимает адрес роутера с awgm-box 44 (F910). Чужая,
+// прежняя и неизвестная сборка — false: им нужен DNS-RESCUE.
 func TestOperator_ReplySocketIsolated(t *testing.T) {
 	newOp := newVersionedOp
 	for _, tc := range []struct {
