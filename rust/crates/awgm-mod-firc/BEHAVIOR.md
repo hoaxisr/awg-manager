@@ -109,7 +109,8 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
   ответ 3; upstream `docs/swagger.yaml`. Результат: группы, правила,
   списки, туннели, настройки, статистика, захват и журнал не реализуются
   заново в Rust; панель обращается к ним через модуль. Прокси пропускает
-  ровно `/groups*`, `/tunnels*`, `/strategies*`, `/system/settings`, `/system/dnsproxy`,
+  ровно `/groups*`, `/tunnels*`, `/strategies*`, `/strategy-check`,
+  `/strategy-files*`, `/strategy-finds`, `/system/settings`, `/system/dnsproxy`,
   `/system/hosts`, `/system/pool`, `/system/policies`, `/system/resolvers`,
   `/system/netfilter`, `/system/autolist*`, `/system/dnsstats`,
   `/system/capture`, `/system/interfaces`, `/system/config/save`,
@@ -157,10 +158,11 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
 
 - **B19 — Изменяющие маршруты сопоставлены ресурсам.** Источник:
   `internal/api/fircpkg_handler.go:503-511,577-586`. Результат: известные
-  мутации инвалидируют `firc.data`; чтения, предпросмотр и проба туннеля —
-  нет. Неизвестный изменяющий маршрут инвалидирует общий ключ, а не считается
-  чтением по имени метода. Не инвалидируют только `GET`, `HEAD`, `OPTIONS` и
-  любой метод на `/tunnels/preview` и `/tunnels/probe`. Проверки автосписка
+  мутации инвалидируют `firc.data`; чтения, предпросмотр и проба туннеля,
+  разбор стратегий и их проверка — нет. Неизвестный изменяющий маршрут
+  инвалидирует общий ключ, а не считается чтением по имени метода. Не инвалидируют только `GET`, `HEAD`, `OPTIONS` и
+  любой метод на `/tunnels/preview`, `/tunnels/probe`, `/strategies/parse` и
+  `/strategy-check` (`DELETE` — остановка проверки). Проверки автосписка
   меняют данные: `/system/autolist/check` выключает правила,
   `/system/autolist/probe` может добавить домен; `/system/config/save` пишет
   файл. Отказы: ошибка после возможной мутации также инвалидирует.
@@ -515,13 +517,14 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
   `/api/m/firc/v1/...`. Модуль не переписывает семантику групп, правил,
   списков, туннелей, DNS, статистики и захвата. `public` путей нет; доступ
   только через сессию панели и ядро.
-- Разрешённые семейства: `/groups*`, `/tunnels*`, `/strategies*`, `/system/settings`,
+- Разрешённые семейства: `/groups*`, `/tunnels*`, `/strategies*`, `/strategy-check`,
+  `/strategy-files*`, `/strategy-finds`, `/system/settings`,
   `/system/dnsproxy`, `/system/hosts`, `/system/pool`, `/system/policies`,
   `/system/resolvers`, `/system/netfilter`, `/system/autolist*`,
   `/system/dnsstats`, `/system/capture`, `/system/interfaces`,
   `/system/config/save`, `/system/events*`; поток один — SSE синхронизации
   списков (`/groups/{id}/sync/events`), `/system/events` — страница журнала.
-  Сверено с маршрутами `fircd` (98420c63, 2026-12-22): других семейств, кроме
+  Сверено с маршрутами `fircd` (0.10.0, 1de53ecb, 2026-12-25): других семейств, кроме
   запрещённых, у него нет. Запрещены `/auth*`, `/system/restart`, `/system/update*`,
   `/system/hooks/*`: аутентификация принадлежит ядру, перезапуск и
   самообновление — владельцу процесса, внутренние хуки не вызываются из
@@ -872,6 +875,7 @@ MCP-модуля; **не нужен** — удалённая совместим�
 | `TestV1Proxy_StreamsChunks` | B20 |
 | `TestV1Proxy_MutationPublishesInvalidation` | B18, B19 |
 | `TestV1Proxy_RejectsPathTraversal` | B16 |
+| `TestV1Proxy_StrategyEndpoints` | B15, B19 |
 | `TestWebUI_Put` | не нужен/Q3 |
 | `TestWebUI_PutSurvivesDroppedRequest` | не нужен/Q3 |
 | `TestCheck_UpdateAvailableOnlyWhenNewer` | B4, Q6 |

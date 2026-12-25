@@ -152,9 +152,13 @@ fn allowed(path: &str) -> bool {
         || path.starts_with("/tunnels/")
         || path == "/strategies"
         || path.starts_with("/strategies/")
+        || path == "/strategy-files"
+        || path.starts_with("/strategy-files/")
         || matches!(
             path,
-            "/system/settings"
+            "/strategy-check"
+                | "/strategy-finds"
+                | "/system/settings"
                 | "/system/dnsproxy"
                 | "/system/hosts"
                 | "/system/pool"
@@ -179,13 +183,14 @@ fn is_sync_events(segments: &[&str]) -> bool {
         && segments[3] == "events"
 }
 
-/// Не меняют данные только чтения, предпросмотр и проба туннеля. `autolist/check` выключает
-/// правила, `autolist/probe` может добавить домен, `config/save` пишет файл.
+/// Не меняют данные только чтения, предпросмотр и проба туннеля, разбор стратегий и их проверка
+/// (`DELETE` — стоп). `autolist/check` выключает правила, `autolist/probe` может добавить домен,
+/// `config/save` пишет файл.
 fn is_mutating(method: &str, path: &str) -> bool {
     if matches!(method, "GET" | "HEAD" | "OPTIONS") {
         return false;
     }
-    !matches!(path, "/tunnels/preview" | "/tunnels/probe")
+    !matches!(path, "/tunnels/preview" | "/tunnels/probe" | "/strategies/parse" | "/strategy-check")
 }
 
 /// Состояние прокси: сокет `fircd` и признак зрителя панели из `viewers`.
@@ -557,6 +562,12 @@ mod tests {
             ("POST", "/api/m/firc/v1/system/autolist/candidates/example.com/add", "/api/v1/system/autolist/candidates/example.com/add", true, false),
             ("GET", "/api/m/firc/v1/strategies", "/api/v1/strategies", false, false),
             ("DELETE", "/api/m/firc/v1/strategies/my", "/api/v1/strategies/my", true, false),
+            ("POST", "/api/m/firc/v1/strategies/parse", "/api/v1/strategies/parse", false, false),
+            ("POST", "/api/m/firc/v1/strategy-check", "/api/v1/strategy-check", false, false),
+            ("DELETE", "/api/m/firc/v1/strategy-check", "/api/v1/strategy-check", false, false),
+            ("GET", "/api/m/firc/v1/strategy-files", "/api/v1/strategy-files", false, false),
+            ("PUT", "/api/m/firc/v1/strategy-files/quic.bin", "/api/v1/strategy-files/quic.bin", true, false),
+            ("GET", "/api/m/firc/v1/strategy-finds", "/api/v1/strategy-finds", false, false),
             ("GET", "/api/m/firc/v1/system/dnsstats", "/api/v1/system/dnsstats", false, false),
             ("POST", "/api/m/firc/v1/system/capture", "/api/v1/system/capture", true, false),
             ("GET", "/api/m/firc/v1/system/interfaces", "/api/v1/system/interfaces", false, false),
@@ -611,6 +622,9 @@ mod tests {
         for raw in [
             "/api/m/firc/v1/metrics",
             "/api/m/firc/v1/strategiesx",
+            "/api/m/firc/v1/strategy-check/x",
+            "/api/m/firc/v1/strategy-finds/x",
+            "/api/m/firc/v1/strategy-filesx",
             "/api/m/firc/v1/groupsfoo",
             "/api/m/firc/v1/tunnelsx",
             "/api/m/firc/v1/system/settings/extra",
@@ -755,6 +769,11 @@ mod tests {
             ("OPTIONS", "/api/m/firc/v1/system/settings", false),
             ("POST", "/api/m/firc/v1/tunnels/preview", false),
             ("POST", "/api/m/firc/v1/tunnels/probe", false),
+            ("POST", "/api/m/firc/v1/strategies/parse", false),
+            ("POST", "/api/m/firc/v1/strategy-check", false),
+            ("DELETE", "/api/m/firc/v1/strategy-check?id=1", false),
+            ("POST", "/api/m/firc/v1/strategies", true),
+            ("PUT", "/api/m/firc/v1/strategy-files/quic.bin", true),
             ("POST", "/api/m/firc/v1/system/autolist/probe", true),
             ("POST", "/api/m/firc/v1/system/autolist/check", true),
             ("POST", "/api/m/firc/v1/system/config/save", true),
