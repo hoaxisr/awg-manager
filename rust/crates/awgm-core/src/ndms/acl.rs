@@ -59,7 +59,9 @@ impl Ipv4Net {
         let bad = || format!("{s:?}: нужна IPv4-сеть вида 10.8.0.0/24 (IPv6 не поддерживается)");
         let (a, len) = s.split_once('/').ok_or_else(bad)?;
         let addr: Ipv4Addr = a.parse().map_err(|_| bad())?;
-        let len: u32 = len.parse().ok().filter(|n| *n <= 32).ok_or_else(bad)?;
+        // Только цифры без ведущего нуля: `u32::from_str` принял бы `+24` и `024`.
+        let plain = !len.is_empty() && len.bytes().all(|b| b.is_ascii_digit()) && (len == "0" || !len.starts_with('0'));
+        let len: u32 = len.parse().ok().filter(|n| plain && *n <= 32).ok_or_else(bad)?;
         let mask = Ipv4Addr::from_bits(u32::MAX.checked_shl(32 - len).unwrap_or(0));
         Ipv4Net::new(addr, mask)
             .ok_or_else(|| format!("{s:?}: в адресе есть биты узла, нужна сеть {}/{len}", Ipv4Addr::from_bits(addr.to_bits() & mask.to_bits())))
@@ -341,7 +343,7 @@ impl Ndms {
     }
 }
 
-const EDITED: &str = "правило изменили в веб-интерфейсе роутера";
+pub(crate) const EDITED: &str = "правило изменили в веб-интерфейсе роутера";
 
 /// Набор пар: каждая — IPv4 CIDR, повторы — один раз, не больше `ACL_MAX`.
 fn parse_set(pairs: &[AclPair]) -> Result<Vec<(Ipv4Net, Ipv4Net)>, String> {
@@ -358,13 +360,39 @@ fn parse_set(pairs: &[AclPair]) -> Result<Vec<(Ipv4Net, Ipv4Net)>, String> {
     Ok(out)
 }
 
-/// Id метки строки интерфейса. В id нет самих адресов: ownId — до 32 знаков, а интерфейс в нём нужен —
-/// общий список двух интерфейсов не должен давать одному снимать строки другого. Хеш стабилен:
-/// метка живёт на роутере дольше версии ядра.
+/// Первые `n` байт SHA-256 в hex. Хеш стабилен: метка живёт на роутере дольше версии ядра.
+fn hash_hex(data: &str, n: usize) -> String {
+    Sha256::digest(data).iter().take(n).map(|b| format!("{b:02x}")).collect()
+}
+
+fn iface_part(iface: &str) -> String {
+    hash_hex(iface, 4)
+}
+
+fn pair_part(src: Ipv4Net, dst: Ipv4Net) -> String {
+    hash_hex(&format!("{}\0{}", src.cidr(), dst.cidr()), 8)
+}
+
+/// Id метки строки интерфейса: `acl-<хеш интерфейса>-<хеш пары>`, 29 знаков из 32 (адреса не помещаются).
+/// Интерфейс нужен, чтобы два интерфейса с общим списком не снимали строки друг друга; пара — чтобы
+/// узнать строку, у которой человек поменял адреса.
 fn acl_id(iface: &str, src: Ipv4Net, dst: Ipv4Net) -> OwnId {
-    let h = Sha256::digest(format!("{iface}\0{}\0{}", src.cidr(), dst.cidr()));
-    let hex: String = h.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    format!("acl-{hex}").parse().expect("acl- и 16 hex короче предела")
+    format!("acl-{}-{}", iface_part(iface), pair_part(src, dst)).parse().expect("29 знаков в пределе")
+}
+
+/// (хеш интерфейса, хеш пары) из id метки; `None` — id не нашей формы.
+fn acl_parts(own: &OwnId) -> Option<(&str, &str)> {
+    own.as_str().strip_prefix("acl-")?.split_once('-')
+}
+
+/// Строка цела: `ip`, и адреса в ней те, из которых посчитана метка.
+fn acl_intact(own: &OwnId, r: &Rule) -> bool {
+    r.proto == RuleProto::Ip && acl_parts(own).is_some_and(|(_, p)| p == pair_part(r.src, r.dst))
+}
+
+/// Метка ACL интерфейса, а правило под ней изменили: строка человека, ядро её не снимает.
+pub fn acl_edited(own: &OwnId, r: &Rule) -> bool {
+    acl_parts(own).is_some() && !acl_intact(own, r)
 }
 
 fn acl_rule(module: &ModuleName, iface: &str, src: Ipv4Net, dst: Ipv4Net) -> Rule {
@@ -372,62 +400,83 @@ fn acl_rule(module: &ModuleName, iface: &str, src: Ipv4Net, dst: Ipv4Net) -> Rul
     Rule { proto: RuleProto::Ip, src, dst, description }
 }
 
-/// Строки интерфейса `iface` модуля `by` во всех списках: метка — хеш от интерфейса и от адресов самой
-/// строки, поэтому строку, которую человек переписал (другие адреса, чужое описание), сюда не попадает.
-fn acl_own<'a>(lines: &'a [(String, Line)], by: &ModuleName, iface: &str) -> impl Iterator<Item = (&'a str, &'a Rule)> {
-    lines.iter().filter_map(move |(acl, l)| match l {
-        Line::Known(r) if r.proto == RuleProto::Ip && owner_of(&r.description).is_some_and(|(m, o)| m == *by && o == acl_id(iface, r.src, r.dst)) => {
-            Some((acl.as_str(), r))
-        }
-        _ => None,
-    })
-}
-
 /// ACL своего интерфейса: те же строки с меткой, но без своего хранения — набор присылает модуль.
 impl Ndms {
     /// `PUT /ndms/interfaces/{id}/acl`. Под замком создания: между проверкой «интерфейс есть» и
     /// командой его не должны снять — привязка списка создала бы интерфейс заново. Сначала
     /// добавление, потом снятие лишнего; отказ при добавлении снятия не допускает. Строку, которую
-    /// человек изменил, не трогаем и своей не считаем.
+    /// человек изменил, не трогаем, второй не ставим и в ответ не включаем.
     pub async fn set_acl(&self, _g: &Granted<NdmsWrite>, module: &ModuleName, iface: &str, set: &AclSet) -> Result<AclSet, GuestError> {
         let want = parse_set(&set.permit).map_err(GuestError::Invalid)?;
         let _flight = self.creation_flight().await;
-        match self.ifaces.confirm(iface).await.map_err(guest_rci)? {
+        let map = self.ifaces.confirm_all().await.map_err(guest_rci)?;
+        match map.get(iface) {
             None => return Err(GuestError::Unknown(format!("интерфейс не известен роутеру: список доступа на него не поставить ({iface})"))),
             Some(i) if owner_of(&i.description).is_none_or(|(m, _)| m != *module) => return Err(GuestError::NotOwned),
             Some(_) => {}
         }
         let mut seen = self.acl_lists().await.map_err(guest_rci)?;
+        let bound = seen.bound_in(iface).map_err(|msg| guest_rci(RciError::Body { op: format!("привязка списка к {iface}"), msg }))?.first().cloned();
+        let unbound = bound.is_none();
+        let list = bound.unwrap_or_else(|| default_list(iface));
+        // Чужой интерфейс с тем же списком получил бы наши разрешения.
+        let shared = seen.bound.iter().find(|(id, b)| {
+            id.as_str() != iface && b.as_ref().is_ok_and(|b| b.contains(&list)) && map.get(id.as_str()).is_none_or(|i| owner_of(&i.description).is_none_or(|(m, _)| m != *module))
+        });
+        if let Some((id, _)) = shared {
+            return Err(GuestError::SharedList(format!("список {list} привязан и к интерфейсу {id}, который модулю не принадлежит: правка списка изменила бы и его")));
+        }
+        // Правила в свежем непривязанном списке начали бы действовать, как только его привяжут.
+        if unbound && seen.lines.iter().any(|(a, l)| *a == list && owner_of(l.description()).is_none_or(|(m, _)| m != *module)) {
+            return Err(GuestError::Rejected(vec![(0, format!("список {list} не привязан к интерфейсу {iface}, и в нём есть чужие правила"))]));
+        }
         let rules: Vec<Rule> = want.iter().map(|&(s, d)| acl_rule(module, iface, s, d)).collect();
-        let mut closed = Vec::new();
-        for (r, (s, d)) in rules.iter().zip(&want) {
+        let mut placed = Vec::new();
+        for (i, (r, (s, d))) in rules.iter().zip(&want).enumerate() {
+            // Своя метка на другом правиле — правка человека: W пишет `acl_drop`.
+            if seen.lines.iter().any(|(_, l)| same_owner(l.description(), &r.description) && !matches!(l, Line::Known(x) if x.same(r))) {
+                continue;
+            }
+            let pair = format!("{} → {}", s.cidr(), d.cidr());
             match self.acl_add(iface, r, &mut seen).await.map_err(guest_write)? {
                 Added::Own => {}
-                Added::Foreign => log::warn(format_args!("модуль {module}: {iface}: {} → {}: такое правило уже есть без нашей метки, оставлено", s.cidr(), d.cidr())),
-                Added::NotOpen(why) => closed.push((0, why)),
+                Added::Foreign => log::warn(format_args!("модуль {module}: {iface}: {pair}: такое правило уже есть без нашей метки, оставлено")),
+                Added::NotOpen(why) => return Err(GuestError::Rejected(vec![(i, format!("{pair}: {why}"))])),
             }
+            placed.push(AclPair { from: s.cidr(), to: d.cidr() });
         }
-        if !closed.is_empty() {
-            return Err(GuestError::Rejected(closed));
-        }
-        self.acl_drop(module, iface, &seen.lines, &rules).await.map_err(guest_write)?;
-        Ok(AclSet { permit: want.iter().map(|(s, d)| AclPair { from: s.cidr(), to: d.cidr() }).collect() })
+        self.acl_drop(module, iface, &seen.lines, &list, &rules).await.map_err(guest_write)?;
+        Ok(AclSet { permit: placed })
     }
 
     /// Строки снятого интерфейса, которые прошивка оставила: иначе новый интерфейс с тем же id
     /// получил бы их вместе с привязкой.
     pub(super) async fn acl_leftovers(&self, module: &ModuleName, iface: &str) -> Result<(), WriteError> {
         let lines = self.acl_lines().await?;
-        self.acl_drop(module, iface, &lines, &[]).await
+        self.acl_drop(module, iface, &lines, "", &[]).await
     }
 
-    /// Снимает по одной строке интерфейса, которых нет среди `keep`. Только по одной: ни `index`, ни
-    /// списка целиком (на роутере так уходит и правило SSH владельца).
-    async fn acl_drop(&self, module: &ModuleName, iface: &str, lines: &[(String, Line)], keep: &[Rule]) -> Result<(), WriteError> {
-        for (acl, r) in acl_own(lines, module, iface).filter(|(_, r)| !keep.iter().any(|k| k.same(r))) {
-            if self.acl_remove(module, acl, r).await? == Taken::Edited {
-                log::warn(format_args!("модуль {module}: {iface}: {EDITED}, строка в списке {acl} оставлена"));
+    /// Строки интерфейса с нашей меткой: целые снимает по одной, кроме тех, что есть среди `keep` в
+    /// списке `list`; изменённые человеком оставляет с W. Только по одной: ни `index`, ни списка
+    /// целиком (на роутере так уходит и правило SSH владельца).
+    async fn acl_drop(&self, module: &ModuleName, iface: &str, lines: &[(String, Line)], list: &str, keep: &[Rule]) -> Result<(), WriteError> {
+        let mine = iface_part(iface);
+        for (acl, l) in lines {
+            let Some((m, own)) = owner_of(l.description()) else { continue };
+            if m != *module || acl_parts(&own).is_none_or(|(i, _)| i != mine) {
+                continue;
             }
+            if let Line::Known(r) = l
+                && acl_intact(&own, r)
+            {
+                if acl == list && keep.iter().any(|k| k.same(r)) {
+                    continue;
+                }
+                if self.acl_remove(module, acl, r).await? != Taken::Edited {
+                    continue;
+                }
+            }
+            log::warn(format_args!("модуль {module}: {iface}: {EDITED}, строка в списке {acl} оставлена"));
         }
         Ok(())
     }

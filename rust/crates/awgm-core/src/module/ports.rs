@@ -24,7 +24,7 @@ use crate::bus::{Bus, Event};
 use crate::data::CoreData;
 use crate::grant::{self, Granted};
 use crate::log;
-use crate::ndms::acl::{Added, Ipv4Net, Line, Lists, Rule, RuleProto, Taken, same_owner};
+use crate::ndms::acl::{Added, EDITED, Ipv4Net, Line, Lists, Rule, RuleProto, Taken, acl_edited, same_owner};
 use crate::ndms::facade::{GuestError, Ndms, Unremoved, guest_rci, guest_write};
 use crate::ndms::write::{WriteError, escape};
 use crate::store::{Changed, StoreHandle};
@@ -35,7 +35,6 @@ const NO_WAN: &str = "нет подключения к интернету";
 const UNCHECKED: &str = "правило ещё не проверено";
 const LISTENING: &str = "порт слушает другой процесс";
 const GONE: &str = "правила больше нет в настройках роутера";
-const EDITED: &str = "правило изменили в веб-интерфейсе роутера";
 const CLOSED: &str = "порт закрыли в панели";
 
 /// Ключ инвалидации панели.
@@ -356,6 +355,10 @@ impl Inner {
             let key = port_of(own);
             let r = match (key, &l.1) {
                 (Some(k), _) => self.take_down(m, k, &rule(m, k), std::iter::once(*l)).await,
+                (None, Line::Known(r)) if acl_edited(own, r) => {
+                    log::warn(format_args!("модуль {m}: {EDITED}, строка в списке {} оставлена", l.0));
+                    Ok(())
+                }
                 (None, Line::Known(r)) => self.ndms.acl_remove(m, &l.0, r).await.map(drop),
                 (None, Line::Other { .. }) => {
                     log::warn(format_args!("модуль {m}: {EDITED}, строка в списке {} оставлена", l.0));

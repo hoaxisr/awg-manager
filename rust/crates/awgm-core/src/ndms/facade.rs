@@ -140,6 +140,8 @@ pub enum GuestError {
     /// 409 `conflict`: интерфейс с меткой этого модуля и `ownId` уже есть (повтор создания
     /// после обрыва) — его id.
     Exists(String),
+    /// 403 `not_owned`: список привязан и к чужому интерфейсу — текст говорит, к какому.
+    SharedList(String),
     /// 404 `not_found`: интерфейса нет в NDMS (список доступа на него не поставить).
     Unknown(String),
 }
@@ -487,10 +489,9 @@ impl Ndms {
     /// под замком создания. Возврат — снятые id. Отказ NDMS по одному интерфейсу остальные не
     /// держит, возвращаются все; нет ответа или связи — дальше не идём.
     pub(crate) async fn remove_labeled(&self, module: Option<&ModuleName>) -> Result<Vec<String>, Vec<Unremoved>> {
-        let map = {
-            let _flight = self.creation_flight().await;
-            self.ifaces.confirm_all().await.map_err(|e| vec![Unremoved { id: None, why: guest_rci(e) }])?
-        };
+        // Замок до конца: `set_acl`, вставший в очередь, увидит интерфейс снятым, а не привяжет список заново.
+        let _flight = self.creation_flight().await;
+        let map = self.ifaces.confirm_all().await.map_err(|e| vec![Unremoved { id: None, why: guest_rci(e) }])?;
         let ours = |i: &Iface| owner_of(&i.description).is_some_and(|(m, _)| module.is_none_or(|n| *n == m));
         let own: Vec<&str> = map.values().filter(|i| ours(i)).map(|i| i.id.as_str()).collect();
         if own.is_empty() {

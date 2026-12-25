@@ -181,6 +181,7 @@ pub(crate) fn guest_error(e: GuestError) -> ApiError {
         GuestError::Timeout => ApiError::new(Code::NdmsTimeout, "NDMS не ответил: запись могла примениться"),
         GuestError::Unavailable(m) => ApiError::new(Code::Unavailable, m),
         GuestError::Internal(m) => ApiError::new(Code::Internal, m),
+        GuestError::SharedList(m) => ApiError::new(Code::NotOwned, m),
         GuestError::Unknown(m) => ApiError::new(Code::NotFound, m),
         GuestError::Exists(id) => ApiError::new(Code::Conflict, format!("интерфейс с этим ownId уже есть: {id}"))
             .with_details(serde_json::json!({ "id": id })),
@@ -1179,16 +1180,146 @@ mod tests {
         assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("10.9.0.0/16")));
         assert_eq!(put(&[(a, home)]).await, 200);
         assert_eq!(acl_cmds(&c.f), [], "строка человека не снимается");
-        // Переписали маску `a` при нашей метке: она остаётся, верная ставится.
+        // Переписали маску `a` при нашей метке: это правка человека — вторую не ставим, W, в ответ не входит.
         let at = c.f.acl(|l, _| l.iter().position(|x| x["source"] == "10.8.0.0").unwrap());
         c.f.acl(|l, _| l[at]["source-mask"] = json!("255.255.0.0"));
-        assert_eq!(put(&[(a, home)]).await, 200);
-        assert_eq!(short(acl_cmds(&c.f)), [pair(false, a, home)]);
+        crate::log::take_lines();
+        let (s, v) = c.call("PUT", "/ndms/interfaces/Wireguard5/acl", "hello", put_acl(&[(a, home), ("10.7.0.0/16", home)])).await;
+        assert_eq!((s, &v), (200, &put_acl(&[("10.7.0.0/16", home)])), "{v}");
+        assert_eq!(short(acl_cmds(&c.f)), [pair(false, "10.7.0.0/16", home)], "остальные пары — как обычно");
+        assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains(crate::ndms::acl::EDITED)));
+        // Пару убрали из набора, а её строку человек правил: остаётся, W.
+        c.f.clear();
         assert_eq!(put(&[]).await, 200);
         assert_eq!(c.f.acl(|l, _| l.iter().filter(|x| x["description"] != json!("мой vpn")).count()), 3, "ssh, порт, переписанная");
+        assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains(crate::ndms::acl::EDITED)));
     }
 
-    // Мутации: без `from_cidr` (адрес с битами узла принят); IPv6; `> ACL_MAX` → `>=`; повторы не
+    // I2. Удаление модуля снимает целые строки, а исправленную человеком оставляет; то же при снятии
+    // интерфейса. Мутации: ветка `acl_edited` в `purge` убрана / `acl_intact` всегда истинно → красный.
+    #[tokio::test]
+    async fn coresock_acl_purge_and_removal_keep_edited() {
+        let c = acl_cx().await;
+        let (a, b, home) = ("10.8.0.0/24", "10.9.0.0/16", "192.168.1.0/24");
+        let (s, _) = c.call("PUT", "/ndms/interfaces/Wireguard5/acl", "hello", put_acl(&[(a, home), (b, home)])).await;
+        assert_eq!(s, 200);
+        let at = c.f.acl(|l, _| l.iter().position(|x| x["source"] == "10.8.0.0").unwrap());
+        c.f.acl(|l, _| l[at]["source-mask"] = json!("255.255.255.255"));
+        c.f.clear();
+        crate::log::take_lines();
+        c.ports.purge(Some(&"hello".parse().unwrap())).await.unwrap();
+        // Порт модуля уходит тоже (`0.0.0.0/0`); исправленная строка — нет.
+        assert_eq!(short(acl_cmds(&c.f)), [pair(true, "0.0.0.0/0", "0.0.0.0/0"), pair(true, b, home)]);
+        assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains(crate::ndms::acl::EDITED)));
+        c.f.clear();
+        let (s, _) = c.call("DELETE", "/ndms/interfaces/Wireguard5", "hello", Value::Null).await;
+        assert_eq!((s, acl_cmds(&c.f)), (204, vec![]));
+        assert!(c.f.acl(|l, _| l.iter().any(|x| x["source"] == "10.8.0.0" && x["description"].as_str().unwrap_or("").contains("acl-"))));
+    }
+
+    // I3. Замок создания держится, пока интерфейсы модуля снимаются, а `PUT`, вставший за ним, видит
+    // интерфейс снятым: 404 и ни одной команды записи. Мутация: замок в `remove_labeled` отпущен
+    // после чтения списка → замок берётся посреди снятия, красный.
+    #[tokio::test]
+    async fn coresock_acl_put_behind_module_removal() {
+        let c = acl_cx().await;
+        c.f.rule(&forms::remove("Wireguard5").to_string(), Reply::Delay(Duration::from_millis(500), Box::new(Reply::Ok)));
+        let n = c.w.ndms.clone();
+        let rm = tokio::spawn(async move { n.remove_labeled(Some(&"hello".parse().unwrap())).await });
+        within(c.f.wait_post(&forms::remove("Wireguard5"))).await;
+        assert!(tokio::time::timeout(Duration::from_millis(100), c.w.ndms.creation_flight()).await.is_err(), "замок свободен посреди снятия");
+        let core = c.core("hello");
+        let put = tokio::spawn(async move { core.set_acl("Wireguard5", &AclSet { permit: vec![AclPair { from: "10.8.0.0/24".into(), to: "192.168.1.0/24".into() }] }).await });
+        assert_eq!(within(rm).await.unwrap(), Ok(vec!["Wireguard5".to_owned()]));
+        let e = within(put).await.unwrap().unwrap_err();
+        assert!(matches!(e, CoreError::Api { status: 404, .. }), "{e:?}");
+        assert_eq!(acl_cmds(&c.f), vec![]);
+    }
+
+    // I4. Список привязан ещё и к чужому интерфейсу — отказ без команд; к своему же — можно.
+    // Мутация: проверка убрана → 200 и строка в чужом списке, красный.
+    #[tokio::test]
+    async fn coresock_acl_shared_list_with_foreign_iface() {
+        let c = acl_cx().await;
+        let p = "/ndms/interfaces/Wireguard5/acl";
+        c.f.set_iface("Wireguard7", json!({"description": "plain"}));
+        c.f.acl(|_, b| b.push(("Wireguard7".into(), "USER".into())));
+        let (s, v) = c.call("PUT", p, "hello", put_acl(&[("10.8.0.0/24", "192.168.1.0/24")])).await;
+        assert_eq!((s, err(&v)), (403, "not_owned"), "{v}");
+        assert!(v["message"].as_str().unwrap().contains("USER") && v["message"].as_str().unwrap().contains("Wireguard7"), "{v}");
+        assert_eq!(acl_cmds(&c.f), vec![]);
+        c.f.set_iface("Wireguard7", json!({"description": "x [awgm:hello/srv-2]"}));
+        let (s, v) = c.call("PUT", p, "hello", put_acl(&[("10.8.0.0/24", "192.168.1.0/24")])).await;
+        assert_eq!(s, 200, "{v}");
+    }
+
+    // M2. Свежий непривязанный список с правилом другого модуля — чужой: отказ без команд.
+    // Мутация: `is_none_or(m != module)` → `is_none()` → красный.
+    #[tokio::test]
+    async fn coresock_acl_unbound_list_with_other_module_rules() {
+        let c = cx().await;
+        c.f.set_iface("Wireguard9", json!({"description": "[awgm:hello/srv-9]"}));
+        c.f.acl(|l, _| l.push(awgm_devkit::port_line("_WEBADMIN_Wireguard9", "other", 80)));
+        let (s, v) = c.call("PUT", "/ndms/interfaces/Wireguard9/acl", "hello", put_acl(&[("10.8.0.0/24", "192.168.1.0/24")])).await;
+        assert_eq!((s, err(&v)), (502, "ndms_rejected"), "{v}");
+        assert_eq!(acl_cmds(&c.f), vec![]);
+        assert_eq!(cmds(&c.f), Vec::<Value>::new());
+    }
+
+    // M5. Интерфейс без списка: строка в `_WEBADMIN_<id>`, затем привязка; повтор — ни команды.
+    // Мутации: привязка не шлётся; строка после привязки → красный.
+    #[tokio::test]
+    async fn coresock_acl_fresh_iface_gets_default_list() {
+        let c = cx().await;
+        c.f.set_iface("Wireguard9", json!({"description": "[awgm:hello/srv-9]"}));
+        let (s, v) = c.call("PUT", "/ndms/interfaces/Wireguard9/acl", "hello", put_acl(&[("10.8.0.0/24", "192.168.1.0/24")])).await;
+        assert_eq!(s, 200, "{v}");
+        let sent = cmds(&c.f);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0]["access-list"][0]["acl"], "_WEBADMIN_Wireguard9");
+        assert_eq!(sent[1], json!({"parse": "interface Wireguard9 ip access-group _WEBADMIN_Wireguard9 in"}));
+        c.f.clear();
+        let (s, _) = c.call("PUT", "/ndms/interfaces/Wireguard9/acl", "hello", put_acl(&[("10.8.0.0/24", "192.168.1.0/24")])).await;
+        assert_eq!((s, cmds(&c.f)), (200, vec![]));
+    }
+
+    // M4. Отказ NDMS на третьей паре: 502, поставленное остаётся, лишнее не снято; повтор доводит
+    // и только потом снимает. Мутации: снятие при отказе; повтор без чтения строк → красный.
+    #[tokio::test]
+    async fn coresock_acl_partial_failure_then_retry() {
+        let c = acl_cx().await;
+        let (x, a, b, d, home) = ("10.1.0.0/16", "10.8.0.0/24", "10.9.0.0/16", "10.10.0.0/20", "192.168.1.0/24");
+        let p = "/ndms/interfaces/Wireguard5/acl";
+        assert_eq!(c.call("PUT", p, "hello", put_acl(&[(x, home)])).await.0, 200);
+        c.f.clear();
+        c.f.rule(r#""source":"10.10.0.0""#, Reply::Status("boom"));
+        let (s, v) = c.call("PUT", p, "hello", put_acl(&[(a, home), (b, home), (d, home)])).await;
+        assert_eq!((s, err(&v)), (502, "ndms_rejected"), "{v}");
+        assert_eq!(short(acl_cmds(&c.f)), [pair(false, a, home), pair(false, b, home), pair(false, d, home)], "x не снят");
+        c.f.clear_rules();
+        c.f.clear();
+        let (s, v) = c.call("PUT", p, "hello", put_acl(&[(a, home), (b, home), (d, home)])).await;
+        assert_eq!((s, v), (200, put_acl(&[(a, home), (b, home), (d, home)])));
+        assert_eq!(short(acl_cmds(&c.f)), [pair(false, d, home), pair(true, x, home)]);
+    }
+
+    // M3. Человек привязал свой список раньше прежнего: строка ставится в него, старая снимается.
+    // Мутация: `acl_drop` сравнивает правило без имени списка → старая остаётся, красный.
+    #[tokio::test]
+    async fn coresock_acl_list_rebound_by_human() {
+        let c = acl_cx().await;
+        let p = "/ndms/interfaces/Wireguard5/acl";
+        let (a, home) = ("10.8.0.0/24", "192.168.1.0/24");
+        assert_eq!(c.call("PUT", p, "hello", put_acl(&[(a, home)])).await.0, 200);
+        c.f.acl(|_, b| b.insert(0, ("Wireguard5".into(), "MINE".into())));
+        c.f.clear();
+        assert_eq!(c.call("PUT", p, "hello", put_acl(&[(a, home)])).await.0, 200);
+        assert_eq!(short(acl_cmds(&c.f)), [pair(false, a, home), pair(true, a, home)]);
+        let lists = c.f.acl(|l, _| l.iter().filter(|x| x["source"] == "10.8.0.0").map(|x| x["acl"].as_str().unwrap().to_owned()).collect::<Vec<_>>());
+        assert_eq!(lists, ["MINE"]);
+    }
+
+    // Мутации: без `from_cidr` (адрес с битами узла принят); `+24`, `024`; IPv6; `> ACL_MAX` → `>=`; повторы не
     // сворачиваются → красный. До NDMS ничего не доходит.
     #[tokio::test]
     async fn coresock_acl_validation() {
@@ -1202,6 +1333,9 @@ mod tests {
             put_acl(&[("10.8.0.0", home)]),
             put_acl(&[("10.8.0.0/33", home)]),
             put_acl(&[("fd00::/64", home)]),
+            put_acl(&[("10.8.0.0/+24", home)]),
+            put_acl(&[("10.8.0.0/024", home)]),
+            put_acl(&[("10.8.0.0/", home)]),
             put_acl(&[("10.8.0.0/24", "fd00::/64")]),
             put_acl(&many),
             json!({"permit": [{"from": "10.8.0.0/24"}]}),
