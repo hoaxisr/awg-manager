@@ -34,7 +34,7 @@ use crate::fetch::{self, FetchClient, FetchRoute};
 use crate::get_warp::{GetWarpRequest, GetWarpStatus};
 use crate::log;
 use crate::module;
-use crate::runtime::{self, CoreWriteError, SnapshotDir};
+use crate::runtime::{self, CoreWriteError, IfaceIpv4, SnapshotDir};
 use crate::scanner::{
     FindJunkApplyRequest, FindJunkRequest, FindJunkStatus, ScanRequest, ScanStatus,
 };
@@ -65,6 +65,7 @@ pub struct St {
     pub(crate) op_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) fetch: FetchClient,
     pub(crate) scanner: ScannerRuntime,
+    iface_ipv4: IfaceIpv4,
     retire_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Route>>>>,
     op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
     retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
@@ -116,10 +117,18 @@ impl St {
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
             fetch,
             scanner,
+            iface_ipv4: Arc::new(|| Ok(Vec::new())),
             retire_tx: Arc::new(std::sync::Mutex::new(None)),
             op_tx: Arc::new(std::sync::Mutex::new(None)),
             retiring_ids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
         }
+    }
+
+    /// Откуда снимок берёт адреса интерфейсов роутера; без вызова занятыми считаются только адреса
+    /// туннелей ядра.
+    pub fn with_iface_ipv4(mut self, source: IfaceIpv4) -> Self {
+        self.iface_ipv4 = source;
+        self
     }
 
     pub fn set_viewers(&self, present: bool) {
@@ -238,8 +247,16 @@ impl St {
             () = self.fetch.stopped() => Err(FreeVpnError::TunnelsUnavailable(
                 "модуль останавливается".to_owned(),
             )),
-            res = runtime::snapshot(&self.core, data) => res,
+            res = runtime::snapshot(&self.core, data) => res.map(|s| self.with_router_ipv4(s)),
         }
+    }
+
+    fn with_router_ipv4(&self, mut snapshot: SnapshotDir) -> SnapshotDir {
+        match (self.iface_ipv4)() {
+            Ok(ips) => snapshot.add_used_ipv4(ips),
+            Err(e) => log::warn(format_args!("адреса интерфейсов роутера не прочитаны: {e}")),
+        }
+        snapshot
     }
 
     /// Свежий снимок туннелей, WAN-интерфейсов и маршрута по умолчанию; остановка ответа не ждёт.
@@ -252,7 +269,9 @@ impl St {
             () = self.fetch.stopped() => Err(FreeVpnError::TunnelsUnavailable(
                 "модуль останавливается".to_owned(),
             )),
-            res = runtime::snapshot_with_routes(&self.core, data) => res,
+            res = runtime::snapshot_with_routes(&self.core, data) => {
+                res.map(|s| self.with_router_ipv4(s))
+            }
         }
     }
 

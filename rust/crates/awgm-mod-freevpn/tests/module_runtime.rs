@@ -15,7 +15,8 @@ use awgm_devkit::TmpDir;
 use awgm_mod_freevpn::api::{RESOURCE_STATE, STREAM_FIND_JUNK, STREAM_GET_WARP, STREAM_SCAN};
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData, PendingCreate};
 use awgm_mod_freevpn::fetch::FetchRoute;
-use awgm_mod_freevpn::module::{NAME, run};
+use awgm_mod_freevpn::module::{NAME, run, run_with};
+use awgm_mod_freevpn::runtime::iface_ipv4;
 use awgm_mod_freevpn::warp::{
     API_BASE_ALT, API_BASE_PRIMARY, TargetMode, TokenOrigin, TunnelAccount, WARP_PEER_PUBLIC_KEY,
     WarpAccount,
@@ -40,6 +41,8 @@ struct H {
     d: TmpDir,
     fake: FakeCore,
     env: HashMap<&'static str, String>,
+    /// Адреса интерфейсов роутера, какими их видит модуль.
+    iface_ipv4: Arc<Mutex<Vec<String>>>,
 }
 
 struct Running {
@@ -283,7 +286,12 @@ impl H {
             (ev::RUN_DIR, p("run")),
             (ev::CORE_VERSION, VERSION.to_owned()),
         ]);
-        H { d, fake, env }
+        H {
+            d,
+            fake,
+            env,
+            iface_ipv4: Arc::default(),
+        }
     }
 
     fn data(&self) -> PathBuf {
@@ -335,9 +343,14 @@ impl H {
     fn spawn(&self) -> Running {
         let env = self.env.clone();
         let (stop, rx) = oneshot::channel::<()>();
-        let task = tokio::spawn(run(move |k| env.get(k).cloned(), async move {
-            let _ = rx.await;
-        }));
+        let ips = self.iface_ipv4.clone();
+        let task = tokio::spawn(run_with(
+            move |k| env.get(k).cloned(),
+            async move {
+                let _ = rx.await;
+            },
+            Arc::new(move || Ok(ips.lock().unwrap().clone())),
+        ));
         Running { task, stop }
     }
 
@@ -6835,4 +6848,65 @@ async fn freevpn_apply_swap_still_refused_during_get_warp() {
     assert_eq!((s, v["code"].as_str()), (409, Some("freevpn.scanner_busy")), "{v}");
     assert_eq!(count(&h, "PUT", "/tunnels"), 0);
     assert_eq!(m.stop().await, exit::OK);
+}
+
+/// Тело `POST /tunnels` последнего созданного туннеля.
+fn created_body(h: &H) -> Value {
+    h.fake
+        .requests()
+        .iter()
+        .rev()
+        .find(|r| r.method == "POST" && r.path == "/tunnels")
+        .expect("туннель не создавался")
+        .body
+        .clone()
+}
+
+// B14, B16: 172.16.0.2 Cloudflare выдаёт всем; его держит интерфейс, который завели до модуля и
+// которого среди туннелей ядра нет. Новый туннель берёт следующий свободный, заданный явно занятый
+// адрес отклоняется.
+#[tokio::test]
+async fn freevpn_address_of_foreign_interface_is_taken() {
+    let h = gw_module("fv-addr-foreign", json!([])).await;
+    *h.iface_ipv4.lock().unwrap() =
+        ["127.0.0.1", "192.168.1.1", "172.16.0.2"].map(str::to_owned).to_vec();
+    install_scout_runs(&h, &[vec![scout_hit("162.159.192.10:2408", 19, "HEL", "FI"), scout_done(1)]]);
+    let m = h.started().await;
+
+    let apply = |address: &str| {
+        json!({"action": "create", "endpoint": "162.159.192.1:2408", "reuseAccount": true,
+               "addressV4": address})
+    };
+    let (s, v) = h.post("/api/m/freevpn/apply", &apply("172.16.0.2")).await;
+    assert_eq!((s, &v["code"]), (409, &json!("freevpn.address_in_use")), "{v}");
+    let (s, v) = h
+        .post("/api/m/freevpn/account/address", &json!({"address": "172.16.0.2"}))
+        .await;
+    assert_eq!((s, &v["code"]), (409, &json!("freevpn.address_in_use")), "{v}");
+    assert_eq!(count(&h, "POST", "/tunnels"), 0);
+
+    let gw = run_get_warp(&h, json!({})).await;
+    assert_eq!(gw["stage"], "done", "{gw}");
+    assert_eq!(created_body(&h)["interface"]["addresses"], json!(["172.16.0.3/32"]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B41: адрес своего туннеля стоит на его же интерфейсе — смене сервера он не мешает и не меняется.
+#[tokio::test]
+async fn freevpn_own_address_does_not_block_server_change() {
+    let h = gw_module("fv-addr-own", json!([own_warp_tunnel("162.159.192.1:2408")])).await;
+    *h.iface_ipv4.lock().unwrap() = vec!["172.16.0.2".to_owned()];
+    install_scout_runs(&h, &[vec![scout_hit("162.159.192.10:2408", 19, "FRA", "DE"), scout_done(1)]]);
+    let m = h.started().await;
+    let gw = run_get_warp(&h, json!({"targetId": SWAP_ID})).await;
+    assert_eq!(gw["stage"], "done", "{gw}");
+    let puts = h.fake.requests();
+    let put = puts.iter().find(|r| r.method == "PUT").expect("PUT /tunnels");
+    assert_eq!(put.body["interface"]["addresses"], json!(["172.16.0.2/32"]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+#[test]
+fn iface_ipv4_reads_this_machine() {
+    assert!(iface_ipv4().unwrap().contains(&"127.0.0.1".to_owned()));
 }

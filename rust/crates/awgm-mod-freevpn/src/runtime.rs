@@ -2,6 +2,9 @@
 //! через `awgm_proto::Core`, сборка тел `POST/PUT /tunnels` и публикация событий.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::net::Ipv4Addr;
+use std::sync::Arc;
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::events::Publish;
@@ -23,6 +26,36 @@ use crate::warp::{
     WARP_KEEPALIVE_TIMEOUT, WARP_MAX_HANDSHAKE_ATTEMPTS, WARP_PEER_PUBLIC_KEY,
     WARP_REJECT_AFTER_TIME, WARP_REKEY_AFTER_TIME, WARP_REKEY_TIMEOUT, WarpCreatePlan,
 };
+
+/// Источник IPv4-адресов интерфейсов роутера; тест подставляет свой.
+pub type IfaceIpv4 = Arc<dyn Fn() -> io::Result<Vec<String>> + Send + Sync>;
+
+/// IPv4-адреса всех интерфейсов роутера, и опущенных тоже: адрес у них остаётся, и второй такой же
+/// NDMS не примет.
+pub fn iface_ipv4() -> io::Result<Vec<String>> {
+    let mut list = std::ptr::null_mut();
+    // SAFETY: `list` — место под указатель; при успехе там список, который ниже освобождается.
+    if unsafe { libc::getifaddrs(&mut list) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut out = Vec::new();
+    let mut cur = list;
+    while !cur.is_null() {
+        // SAFETY: `cur` — элемент ещё не освобождённого списка.
+        let ifa = unsafe { &*cur };
+        // SAFETY: непустой `ifa_addr` — sockaddr своего семейства, у AF_INET это sockaddr_in.
+        if !ifa.ifa_addr.is_null()
+            && i32::from(unsafe { (*ifa.ifa_addr).sa_family }) == libc::AF_INET
+        {
+            let sin = unsafe { ifa.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned() };
+            out.push(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)).to_string());
+        }
+        cur = ifa.ifa_next;
+    }
+    // SAFETY: список получен от `getifaddrs`, ссылок на него больше нет.
+    unsafe { libc::freeifaddrs(list) };
+    Ok(out)
+}
 
 /// Снимок туннелей ядра, собранный свежим `GET /tunnels` (и опционально NDMS-маршрутами).
 #[derive(Debug, Clone)]
@@ -316,6 +349,12 @@ impl SnapshotDir {
         &self.tunnels
     }
 
+    /// Занятые адреса вне туннелей ядра.
+    pub(crate) fn add_used_ipv4(&mut self, ips: Vec<String>) {
+        self.used_ipv4.extend(ips);
+    }
+
+    /// Адреса туннелей ядра и интерфейсов роутера.
     pub fn used_ipv4(&self) -> &[String] {
         &self.used_ipv4
     }

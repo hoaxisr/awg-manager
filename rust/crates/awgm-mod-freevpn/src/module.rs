@@ -21,7 +21,7 @@ use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
 use crate::log;
-use crate::runtime::SnapshotDir;
+use crate::runtime::{self, IfaceIpv4, SnapshotDir};
 use crate::scanner_exec::ScannerRuntime;
 use crate::warp::{self, TunnelAccount};
 
@@ -91,6 +91,15 @@ enum EventJob {
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
 pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
+    run_with(get, stop, Arc::new(runtime::iface_ipv4)).await
+}
+
+/// `run` с другим источником адресов интерфейсов: тест не зависит от адресов машины.
+pub async fn run_with(
+    get: impl Fn(&str) -> Option<String>,
+    stop: impl Future<Output = ()>,
+    iface_ipv4: IfaceIpv4,
+) -> u8 {
     let env = match Env::read(get) {
         Ok(env) => env,
         Err(e) => return fail(exit::CONFIG, e),
@@ -111,7 +120,8 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     let (stop_tx, stop_rx) = watch::channel(false);
     let fetch = FetchClient::new(env.fetch.clone(), Some(stop_rx));
     let scanner = ScannerRuntime::new(env.module_dir.clone());
-    let st = St::with_runtime(store, core.clone(), ready.clone(), fetch, viewers, scanner);
+    let st = St::with_runtime(store, core.clone(), ready.clone(), fetch, viewers, scanner)
+        .with_iface_ipv4(iface_ipv4);
     let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
     st.set_op_tx(Some(ops_tx));
 

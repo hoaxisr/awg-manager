@@ -8,6 +8,7 @@ aes-gcm = { version = "0.11", default-features = false, features = ["aes"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 hkdf = "0.13"
+libc = "0.2"
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 sha2 = "0.11"

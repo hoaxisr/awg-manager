@@ -127,7 +127,7 @@ pub fn may_interrupt_owners(owners: &[TunnelRef]) -> bool {
 }
 
 /// Выбирает свободный локальный IPv4 из `172.16.0.2..=254` / `172.16.1.2..=254` для отдельного
-/// аккаунта сканера или нового туннеля без коллизии с существующими туннелями.
+/// аккаунта сканера или нового туннеля без коллизии с туннелями ядра и интерфейсами роутера.
 pub fn pick_non_colliding_ipv4(preferred: &str, used_ipv4: &[String], avoid: &[&str]) -> String {
     let mut occupied = BTreeSet::new();
     for ip in used_ipv4 {
@@ -156,7 +156,7 @@ pub fn pick_non_colliding_ipv4(preferred: &str, used_ipv4: &[String], avoid: &[&
     "172.16.0.3".to_owned()
 }
 
-/// Проверяет, что IPv4-адрес не занят ни одним туннелем ядра (B14).
+/// Проверяет, что IPv4-адрес не занят ни туннелем ядра, ни интерфейсом роутера (B14).
 pub fn check_address_available(candidate: &str, used_ipv4: &[String]) -> Result<(), FreeVpnError> {
     let Some(cand_host) = bare_ip_host(candidate) else {
         return Ok(());
@@ -167,7 +167,7 @@ pub fn check_address_available(candidate: &str, used_ipv4: &[String]) -> Result<
         .any(|h| h == cand_host)
     {
         return Err(FreeVpnError::AddressInUse(format!(
-            "IPv4-адрес {cand_host} уже занят другим туннелем"
+            "IPv4-адрес {cand_host} уже занят туннелем или интерфейсом роутера"
         )));
     }
     Ok(())
