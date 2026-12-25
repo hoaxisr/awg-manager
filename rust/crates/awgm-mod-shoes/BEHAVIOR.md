@@ -423,8 +423,8 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 1: `model`, which
   has `rules`, `groups`, `ruleSets` (remote lists, B35), `rewrites`,
   `dnsServers`, `fakeIp`, `suppressHttps`, `fallback` and `ruleCacheDir` (B56),
-  `owned` (the interface and the routes, B50, B51) and `choices` (the selectors,
-  B34). A group and a rule set may have a `title`, the name the user reads: 1-64
+  `owned` (the interface, the routes and the time servers, B50, B51, B68) and
+  `choices` (the selectors, B34). A group and a rule set may have a `title`, the name the user reads: 1-64
   characters, none of them a control one, and no key when there is none; the
   spaces around it are taken off. It is
   not in the configuration of shoes, so changing it alone does not touch shoes
@@ -515,7 +515,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   only. While shoes does not serve, `lastError` tells why that is so. When a
   model saved later could not be sent, because the core gave no tunnels for
   instance, it tells that, and what becomes of an older one meanwhile does not
-  replace it. Routes have an error of their own whatever the model (B61).
+  replace it. With a shoes that serves the wanted model it has `shoes.ndms` for
+  time servers that are still to be added (B68). Routes have an error of their own
+  whatever the model (B61).
 
 - **B46 - A configuration that failed is not sent again by itself.** Source: B12,
   B37. After a refused check or reload, a given-up reload, or shoes stopped by a
@@ -523,7 +525,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   tunnel reports changes for as long as it lives, and each would be another
   attempt. A change of the model, a tunnel change that alters the configuration,
   or enable sends it. A configuration that did not pass the check stays the
-  failed one when shoes then refuses an older one that waited.
+  failed one when shoes then refuses an older one that waited. One exception: the
+  clock of the router was set since the last try (B69).
 
 - **B47 - A tunnel that cannot be used never means direct.** Source: task, core
   `link` (`MODULES.md` §1). The kernel name of a tunnel is `link.kernel`. A
@@ -775,6 +778,7 @@ tunnel interfaces that already exist, and never passes through the module itself
 
   - the routes it added, then every interface that carries its label and the
     one in `owned`; `owned` is cleared;
+  - the time servers in `owned` (B68), whatever became of the interface;
   - in `shoes-rules` beside the data file, all that shoes put there, and the
     directory when that leaves it empty;
   - in a directory the model names, the files of the model's lists only: what
@@ -796,10 +800,12 @@ tunnel interfaces that already exist, and never passes through the module itself
   thing in a line of the log, and the rest is removed anyway. Repeating it, and
   running it after a cleanup that was cut short, is safe. A data file that cannot
   be read does not stop it: the interface is found by its label and the default
-  directory by its name; a directory the model named is then not known. The right
-  of the group is not given back: the removal of the module erases it
-  (`MODULES.md` §2). `fircd --release` is not undone: FIRC takes its traffic back
-  when it starts.
+  directory by its name; a directory the model named is then not known, and
+  neither are the time servers of the module (B68): the journal says that the
+  record was not read and which of them may stay, and the exit code is that of the
+  rest. The right of the group is not given back: the removal of the module erases
+  it (`MODULES.md` §2). `fircd --release` is not undone: FIRC takes its traffic
+  back when it starts.
 
 - **B58 - A start is reported on a descriptor.** Source: decision of
   2026-12-22, shoes `src/ready.rs` and `docs/.../operations/cli.md` at
@@ -835,14 +841,20 @@ tunnel interfaces that already exist, and never passes through the module itself
   Until the first answer of a run of the module, no route of a model with such
   lists is removed: the recorded ones stay and are added again, together with
   those of the written addresses (B63). Which of them a list no longer holds is
-  learnt with the answer. Failure: shoes keeps running, the state says why the
-  lists are not followed, and a connection or a read that fails is not repeated
-  by itself. The ranges last read keep their routes; with none read yet, what is
-  recorded stays. The next reason to converge (B45), or the next start or reload
-  of shoes, opens the stream again, and its first notice brings the module back
-  in step. Until then a list that shoes refreshed is routed as it was. Codes of
-  `ruleListsError` (B49): `notOpened`, the stream could not be opened; `lost`, it
-  ended or the ranges could not be read.
+  learnt with the answer.
+
+  A shoes that goes on can still end the stream or fail a read: the module waits
+  5 s for it, and shoes answers 503 while it has no configuration. That is no
+  event, so the stream is opened once more at once. A second loss is left alone
+  unless there was a reason to converge or the lists changed since the first: a
+  stream that ends each time would else be opened on and on. Failure: shoes keeps
+  running and the state says why the lists are not followed. The ranges last read
+  keep their routes; with none read yet, what is recorded stays. The next reason
+  to converge (B45), or the next start or reload of shoes, opens the stream again,
+  and its first notice brings the module back in step. Until then a list that
+  shoes refreshed is routed as it was. Codes of `ruleListsError` (B49):
+  `notOpened`, the stream could not be opened; `lost`, it ended or the ranges
+  could not be read.
 
 - **B60 - Addresses of lists get routes.** Source: Q16,
   `fakeip_cidr_remote.go`, `fakeip_cidr_routes.go`. The ranges of a list used by
@@ -883,8 +895,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   (B51): 2.x `toleratesRouteRemoval`. Nothing is tolerated of an addition, where
   `file exists` is a real refusal (core `tolerate_file_exists`, rci B10).
   Failure: `routesError` of the state (B49) and only it: `lastError` has
-  `shoes.ndms` for the interface, not for routes. `notAdded`, the addresses of
-  some routes go direct; `notRemoved`, some that are not wanted any more still go
+  `shoes.ndms` for the interface and the time servers, not for routes.
+  `notAdded`, the addresses of some routes go direct; `notRemoved`, some that are not wanted any more still go
   into the TUN; `notRecorded`, the routes are right and the data file is not.
   When removals and additions both failed it is `notAdded`. It is `null` once the
   routes are what they should be and while they are written again. With it, routes
@@ -1016,7 +1028,106 @@ tunnel interfaces that already exist, and never passes through the module itself
 
   Limits: a certificate needs the right time, and the clock of the router is at
   1970 from a reboot until NTP; until then such an upstream answers nothing. Not
-  checked on a router.
+  checked on a router. B68 is there so that the router can set its clock.
+
+- **B68 - The router gets time servers by address.** Source: R063, decision of
+  the maintainer of 2026-12-25. The router's own time servers are names. When its
+  DNS is shoes (B52), they are looked up through encrypted upstreams, which need
+  the right time: after a reboot neither comes first. So an enable that has taken
+  the right reads `GET /ndms/rci/ntp` and, before shoes is started, adds
+  `89.109.251.21` and `194.190.168.1`. Any server of the configuration replaces
+  the router's own ones, so when the user has none, `1.ntp.keenetic.ru` and
+  `2.ntp.keenetic.ru` are added after them. What is there already is not added
+  again and not recorded: the router logs an error for it, and it is the user's.
+
+  What the module adds is in `owned.ntp`, written before the command, as with the
+  routes (B51). After a write that failed the servers are read once more and what
+  is recorded is what the router has of it, without those it refused by name,
+  which somebody added in between. A refusal of the whole request names its first
+  command only, so the numbers alone do not tell. When that read fails too, all
+  that was asked for stays recorded until the next one.
+
+  An adding is done when the router has all that was asked for, whatever its answer
+  was. One that had no answer (the time ran out, the connection broke, the core or
+  RCI was not there) is done again on the next reason to converge (B45), and on no
+  timer. One that the router answered with a refusal, or in a form that is not
+  known, is not: as in B46 each event would be the same command after the same
+  refusal, with a save of the router's settings and two writes of the data file. It
+  is tried again by an enable and at a start of the module. `owned.ntpUnfinished`
+  keeps an unfinished adding over a restart of the module and of the router, and a
+  state that did not change is not written again. Until it is done, `lastError` of a
+  shoes that serves is `shoes.ndms`. Once it is done only another enable adds: a server the user removed
+  is not put back by an event or by a restart of the module, which ask the router
+  for nothing here and keep the record. A disable or the loss of the right ends an
+  unfinished adding.
+
+  Once the right is given back or found gone, the module reads the servers again
+  and removes those that are recorded and there. A disable that fails before that
+  leaves them with the right. After a refused removal the record is what is still
+  there.
+
+  A removal is `{"ntp":{"server":[{"server":"<address>","no":true}]}}`, one
+  command for each. The key is the point: `no` without `server`, or with the name
+  under another key, removes ALL the servers of the router, the user's included.
+
+  "No servers" is an object without `server` or an empty one: a KN-1810 with 5.2.2
+  answers `{}`, or `{"sync-period":{"period":1440}}` when only the period is set.
+  What is not an object, or has a `server` that is not a list of strings, or a
+  `status`, by which RCI tells of an error, is a form that is not known: nothing is
+  added or removed, the record stays, and what is said has the kind of the value and
+  names of keys, not the settings in it.
+
+  Failure: routing is switched on or off as ever, whatever the router says to this;
+  the journal has a warning. What a disable could not remove stays recorded and
+  goes on the next reason to converge, at the next disable or at uninstall, which
+  counts it as left behind (B57).
+
+  Accepted (R063). An entry of the router has no label, so a server of the module
+  and one of the user's with the same address cannot be told apart:
+
+  - after "Reset module settings" the servers stay in the router, and the module
+    takes them for the user's from then on;
+  - when the module dies between the record and the command, or neither the write
+    nor the read after it is answered, an address that the user then adds by hand
+    is removed by a disable;
+  - when the user removes a server of the module while routing is on and later adds
+    the same one, a disable removes it.
+
+  Also accepted: that an adding is to be done is in the data file from its first
+  read of the servers on. When the module ends between taking the right and that
+  read, a moment later unless the core does not answer, the right is held without
+  the servers until the next enable. To record it before the right is taken would
+  cost each enable a third write of the file, and one more for a right that is
+  refused.
+
+  Known limits. A write without an answer that the router carries out only after
+  the module has read the servers again leaves servers that are not recorded, and
+  no disable removes them. And the addresses of the two servers are not taken out
+  of the routes, as those of the DNS servers are. A rule of the user's with a range that has
+  `89.109.251.21` or `194.190.168.1` in it, to a tunnel or to `block`, takes the
+  time of the router along: into a tunnel that itself needs the right time, or
+  nowhere, and also while shoes does not run (B63).
+
+- **B69 - A start that failed before the clock was set gets one more try.**
+  Source: R063, decision of the maintainer of 2026-12-25. From a reboot until NTP
+  no list can be downloaded over https, so without copies on disk (B56) shoes
+  gives up (B12), and by B46 nothing would start it once the time is right. The
+  module notes the clock at each start of shoes. When shoes does not run and the
+  clock was set since its last start, B46 does not hold: `clock.set` of the core
+  sends the same configuration again, and so does any other reason to converge
+  (B45). The clock is also looked at when shoes exits for the second time, since it
+  can be set, and the event come, while shoes is failing.
+
+  That is one start, with its one restart (B12), for one setting of the clock,
+  whatever the start failed for: whether the time was the reason is not known. The
+  router reports every NTP update, not the first only; one that leaves the clock as
+  it was, or finds shoes running or routing off, does nothing.
+
+  A clock was set when, against the time that passed, it moved by more than an
+  hour, in either direction. An update of a clock that is right moves it by
+  seconds. No date is compared: what a router starts with, 1970, the date of its
+  firmware or a saved time, does not matter. Failure: a clock that was wrong by
+  less than an hour gives no try.
 
 ## Start, stop, removal
 
@@ -1026,7 +1137,8 @@ tunnel interfaces that already exist, and never passes through the module itself
 - Stop: shoes is stopped (B11). The interface, the routes and the right stay; the
   next start converges. Meanwhile the routes lead to a device that is gone and
   reject what they match (B63).
-- Disable and loss of the right: routes, then the interface (B44).
+- Disable and loss of the right: routes, then the interface (B44), then the time
+  servers (B68).
 - Removal of the module: B57.
 - Exit codes: B39. When the core is gone shoes is stopped before the exit.
 
@@ -1035,7 +1147,7 @@ tunnel interfaces that already exist, and never passes through the module itself
 - Data file, `owned` by this module (Q2): see B41. By `MODULES.md` §4 the model
   cannot be edited while the module is `failed` or `waiting`, and resetting its
   settings deletes it; the module then finds its interface by the label, and
-  routes bound to it go with it.
+  routes bound to it go with it. Its time servers stay (B68).
 - Beside the data file: `shoes-rules`, the copies of the rule lists (B56).
 - In the run directory: `shoes.yaml`, the controller socket, `fake-ip.json`,
   `selections.json` and its lock.
@@ -1072,7 +1184,9 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
 ## What the core has to provide
 
 - `tunnels.read` for tunnels and their kernel names; `ndms.read` to find the
-  module's interface and its routes (`ip/route`, `ipv6/route`); `ndms.write` to create it, set it up and route to it.
+  module's interface, its routes (`ip/route`, `ipv6/route`) and the time servers
+  (`ntp`); `ndms.write` to create it, set it up and route to it, and for the time
+  servers.
 - RCI forms (taken by a KN-1810 with 5.02.C.2, those of the IPv6 pool not
   tried): interface settings and ACL commands of
   B50; `ip route` and `ipv6 route` of B51 with `auto` and `reject` (B63; 2.x
@@ -1081,7 +1195,9 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   `no such interface`, `no such route` (the message a stand note of 2.x gives
   for a route that is not there; whether the router sends it as an error is not
   known) and `file exists` (2.x `toleratesRouteRemoval`); nothing is tolerated
-  of an addition.
+  of an addition. The forms of B68 are those of a KN-1810 with 5.2.2, which
+  answers `GET /ndms/rci/ntp` with `{"server":["<name>","<name>"]}`, an object without `server`
+  when there is none.
 - Files outside the module's directories: none are written. `fircd` of another
   package is run (B55), and whether its lock is held is read (B49).
 - Executor `shoes`: configuration and secret in a 0600 file, no TCP ports.

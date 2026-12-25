@@ -476,6 +476,15 @@ fn up_hello_end_to_end() {
     let out = devkit(&["ndms", "--dir", d.to_str().unwrap()]);
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(out.status.success() && text.lines().any(|l| l == want), "{text}");
+    // Хук часов: скрипт поставило ядро, `hook time` пишет ту же строку.
+    let root = d.join("root");
+    let script = root.join("opt/etc/ndm/time.d/50-awgm-core.sh");
+    assert!(Command::new("sh").arg(script).arg("start").status().unwrap().success());
+    assert!(devkit(&["hook", "--dir", d.to_str().unwrap(), "time"]).status.success());
+    let spool = root.join(awgm_proto::SPOOL_DIR.trim_start_matches('/')).join(awgm_devkit::SPOOL_FILE);
+    let spool = std::fs::read_to_string(spool).unwrap();
+    let times: Vec<_> = spool.lines().filter(|l| l.starts_with("type=time&id=&system_name=&layer=&level=&address=&t=")).collect();
+    assert_eq!(times.len(), 2, "{spool}");
     // 5. Падение модуля после готовности — один перезапуск.
     let core = child_named(up.pid, "awgm-core");
     let module = child_named(core, "awgm-mod-hello");

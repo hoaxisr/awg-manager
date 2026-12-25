@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener as StdListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::manifest::{Capability, Manifest, stamp};
@@ -21,7 +21,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::*;
+use crate::controller::ControllerError;
+use crate::data::{ListRanges, Net};
 use crate::firc::Firc;
+use crate::lists::Lists;
 use crate::process::Host;
 use crate::testdir::TestDir;
 
@@ -64,7 +67,11 @@ struct H {
     streams: Streams,
     revision: std::cell::Cell<u64>,
     words: std::cell::Cell<u64>,
+    /// What the module takes for the time.
+    clock: Arc<Mutex<Now>>,
 }
+
+type Now = Box<dyn Fn() -> (SystemTime, Instant) + Send>;
 
 type Streams = Arc<Mutex<Vec<UnixStream>>>;
 
@@ -123,8 +130,22 @@ fn controller(run: PathBuf, streams: Streams) -> std::sync::mpsc::Receiver<(Stri
             let path = request.trim_end().trim_end_matches(" HTTP/1.1").to_owned();
             let body = String::from_utf8(body).expect("text");
             // A file `sets` holds what `GET /shoes/rule-sets` answers.
-            let sets = std::fs::read_to_string(run.join("../sets")).ok();
-            let _ = tx.send((path.clone(), body.clone()));
+            let mut sets = std::fs::read_to_string(run.join("../sets")).ok();
+            let mut said = body.clone();
+            if path == "GET /shoes/rule-sets" {
+                // A file `unlisted` fails one of these for each byte it has.
+                let fails = std::fs::read(run.join("../unlisted")).unwrap_or_default();
+                if let Some(left) = fails.get(1..) {
+                    std::fs::write(run.join("../unlisted"), left).expect("written");
+                    sets = None;
+                }
+                // The revision it is answered with.
+                let sets = sets.iter().map(|s| serde_json::from_str(s).expect("json"));
+                said = sets
+                    .map(|s: Value| s["revision"].as_str().expect("text").to_owned())
+                    .collect();
+            }
+            let _ = tx.send((path.clone(), said));
             if path.starts_with("PUT /proxies/") {
                 // What the data file has when a choice comes; a file `hold`
                 // keeps the answer back.
@@ -256,6 +277,10 @@ fn alive(pid: &str) -> bool {
     unsafe { libc::kill(pid.parse().expect("a pid"), 0) == 0 }
 }
 
+fn right_time() -> (SystemTime, Instant) {
+    (SystemTime::now(), Instant::now())
+}
+
 impl H {
     /// The right is nobody's; no tunnel is known but `t-aaaaaa`.
     async fn new() -> H {
@@ -291,6 +316,8 @@ impl H {
         fake.rule("GET", "/ndms/interfaces", 200, json!([]));
         fake.rule("GET", "/ndms/rci/ip/route", 200, json!([]));
         fake.rule("GET", "/ndms/rci/ipv6/route", 200, json!([]));
+        // The addresses of B68 are there already: an enable has none to add.
+        fake.rule("GET", "/ndms/rci/ntp", 200, json!({"server": NTP[..2]}));
         fake.rule(
             "POST",
             "/ndms/interfaces",
@@ -319,7 +346,31 @@ impl H {
             streams,
             revision: std::cell::Cell::new(0),
             words: std::cell::Cell::new(0),
+            clock: Arc::new(Mutex::new(Box::new(right_time))),
         }
+    }
+
+    /// The router was just started and no time server has answered yet.
+    fn clock_unset(&self) {
+        self.clock_at(|| (UNIX_EPOCH + Duration::from_secs(50), Instant::now()));
+    }
+
+    fn clock_at(&self, now: impl Fn() -> (SystemTime, Instant) + Send + 'static) {
+        *self.clock.lock().expect("no panic") = Box::new(now);
+    }
+
+    /// Waits until shoes was started `count` times.
+    async fn started_in_all(&mut self, count: usize) {
+        while self.starts().len() < count {
+            self.changed().await;
+        }
+    }
+
+    /// Sends the event of a set clock and one of a tunnel, and waits until both
+    /// are dealt with.
+    async fn clock_set(&self) {
+        self.fake.emit(CoreEvent::ClockSet {});
+        self.events(1).await;
     }
 
     async fn holder() -> H {
@@ -371,7 +422,9 @@ impl H {
         let revision = self.revision.get() + 1;
         self.revision.set(revision);
         let answer = json!({"revision": revision.to_string(), "ruleSets": sets});
-        std::fs::write(self.path("sets"), answer.to_string()).expect("written");
+        // Whole at once: the module can be reading them.
+        std::fs::write(self.path("sets.new"), answer.to_string()).expect("written");
+        std::fs::rename(self.path("sets.new"), self.path("sets")).expect("moved");
         for stream in self.streams.lock().expect("no panic").iter() {
             notice(stream, revision);
         }
@@ -413,7 +466,9 @@ impl H {
             config: self.path("firc.conf"),
             lock: self.path("fircd.lock"),
         };
-        let task = tokio::spawn(run(move |k| env.get(k).cloned(), firc, async move {
+        let clock = Arc::clone(&self.clock);
+        let now = move || clock.lock().expect("no panic")();
+        let task = tokio::spawn(run(move |k| env.get(k).cloned(), firc, now, async move {
             let _ = rx.await;
         }));
         Running { task, stop }
@@ -632,11 +687,25 @@ impl H {
         self.serving().await;
         let followed = !self.streams.lock().expect("no panic").is_empty();
         assert!(followed, "the lists are not followed");
-        self.asked("GET /shoes/rule-sets").await;
+        self.listed_now().await;
         let sets = std::fs::read(self.path("sets")).expect("the lists");
         let sets: Value = serde_json::from_slice(&sets).expect("json");
         self.revise(sets["ruleSets"].clone());
-        self.asked("GET /shoes/rule-sets").await;
+        self.listed_now().await;
+    }
+
+    /// Waits until the module was answered with the lists as they are now. A read
+    /// of what was there before does not count.
+    async fn listed_now(&self) {
+        let now = self.revision.get();
+        within("a read of the lists", async {
+            while !(self.controller.try_iter())
+                .any(|(r, said)| r == "GET /shoes/rule-sets" && said.parse() == Ok(now))
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
     }
 }
 
@@ -784,7 +853,7 @@ async fn b39_exit_codes() {
         }
     };
     assert_eq!(
-        run(get, Firc::default(), std::future::pending()).await,
+        run(get, Firc::default(), right_time, std::future::pending()).await,
         exit::CONFIG
     );
     for bytes in [
@@ -795,7 +864,7 @@ async fn b39_exit_codes() {
         std::fs::write(h.path("data/shoes.json"), bytes).expect("written");
         let get = |k: &str| h.env.get(k).cloned();
         assert_eq!(
-            run(get, Firc::default(), std::future::pending()).await,
+            run(get, Firc::default(), right_time, std::future::pending()).await,
             exit::CONFIG
         );
         assert_eq!(
@@ -899,7 +968,7 @@ async fn b50_b51_the_holder_brings_up_the_interface_shoes_and_routes() {
     assert_eq!(routes["cmds"].as_array().expect("commands").len(), 3);
     let at: Value = serde_json::from_str(&at).expect("json");
     let all = json!(["198.18.0.0/15", "203.0.113.0/24", "fc00::/18"]);
-    assert_eq!(at["owned"], json!({"tun": "OpkgTun0", "routes": all}));
+    assert_eq!(at["owned"], json!({"tun": "OpkgTun0", "routes": all, "ntp": []}));
 
     // A change of the model: the route that is gone is removed, the new one added.
     h.settled(1).await;
@@ -982,7 +1051,7 @@ async fn b43_losing_the_right_removes_everything() {
             .all(|c| c["ip"]["route"]["no"] == true || c["ipv6"]["route"]["no"] == true)
     );
     assert_eq!(h.count("DELETE /ndms/interfaces/OpkgTun0"), 1);
-    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": [], "ntp": []}));
     let state = h.get("state").await.1;
     assert_eq!(state["running"], false);
     assert_eq!(state["right"]["holder"], "other");
@@ -1208,7 +1277,8 @@ impl H {
         (state, self.commands().len())
     }
 
-    /// Ends the change streams of the lists from the side of shoes.
+    /// Ends the change streams of the lists from the side of shoes. The module
+    /// opens one more, unless that was just done.
     async fn cut(&self) {
         let streams = std::mem::take(&mut *self.streams.lock().expect("no panic"));
         tokio::task::spawn_blocking(move || {
@@ -1216,12 +1286,28 @@ impl H {
                 stream.shutdown(std::net::Shutdown::Write).expect("closed");
                 // To its end, which comes when the module has let go of it too.
                 stream.set_read_timeout(Some(LIMIT)).expect("a limit");
-                let end = stream.read_to_end(&mut Vec::new());
-                end.expect("the module lets go of the stream");
+                // A notice it did not read makes that a reset.
+                match stream.read_to_end(&mut Vec::new()) {
+                    Err(e) if e.kind() != std::io::ErrorKind::ConnectionReset => {
+                        panic!("the module does not let go of the stream: {e}")
+                    }
+                    _ => {}
+                }
             }
         })
         .await
         .expect("no panic");
+    }
+
+    /// Ends the change stream and the one the module opens then. Both have the
+    /// lists as they are.
+    async fn lose_the_lists(&mut self) {
+        while self.controller.try_recv().is_ok() {}
+        self.cut().await;
+        self.listed_now().await;
+        self.cut().await;
+        self.state_where(|s| s["ruleListsError"]["code"] == "lost")
+            .await;
     }
 
     fn signal(&self, signal: libc::c_int) {
@@ -1376,9 +1462,7 @@ async fn b59_the_lists_of_the_model_shoes_runs_are_followed_again() {
 
     for (event, range) in [(true, "100.0.0.0"), (false, "101.0.0.0")] {
         let before = h.commands().len();
-        h.cut().await;
-        h.state_where(|s| s["ruleListsError"]["code"] == "lost")
-            .await;
+        h.lose_the_lists().await;
         h.lists(&[("ads", &ranges(&[&format!("{range}/24")]), 0)]);
         if event {
             h.events(1).await;
@@ -1538,6 +1622,9 @@ async fn b45_a_refusal_is_not_said_of_a_later_model() {
     assert_eq!(h.get("state").await.1["lastError"], refused["lastError"]);
     assert_eq!(h.hups(), 1);
 
+    // The convergence that is left over has the tunnels: it is not to meet the
+    // model that comes now.
+    h.heard().await;
     let down = tunnels_down(&h);
     model["rules"][0]["ipCidrs"] = json!(["203.0.113.0/24"]);
     h.saved(&model).await;
@@ -1597,7 +1684,9 @@ async fn b46_a_given_up_reload_is_not_taken_after_the_restart() {
     let before = h.commands().len();
     std::fs::write(h.path("waits"), "").expect("written");
     h.reloaded(&no_list()).await;
-    h.streams.lock().expect("no panic").clear();
+    // Of the shoes that is killed: they get no notice of what is there later.
+    let old = std::mem::take(&mut *h.streams.lock().expect("no panic"));
+    while h.controller.try_recv().is_ok() {}
     h.signal(libc::SIGKILL);
     h.settled(1).await;
     h.lists(&[("ads", &ranges(&["192.0.2.0/24", "100.0.0.0/24"]), 0)]);
@@ -1608,6 +1697,7 @@ async fn b46_a_given_up_reload_is_not_taken_after_the_restart() {
     assert!(!h.yaml().contains("198.51.100"), "{}", h.yaml());
     assert_eq!(h.route_changes(before), [format!("+100.0.0.0/{C}")]);
     assert_eq!(h.starts().len(), 2);
+    drop(old);
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -2348,7 +2438,7 @@ async fn b59_lists_that_cannot_be_followed_are_said_and_followed_again() {
     assert_eq!(state["ruleListsError"], Value::Null);
 
     let before = h.commands().len();
-    h.cut().await;
+    h.lose_the_lists().await;
     let state = h.written(|s| !s["ruleListsError"].is_null()).await;
     assert_eq!(state["ruleListsError"]["code"], "lost");
     assert_eq!(state["running"], true);
@@ -2364,6 +2454,157 @@ async fn b59_lists_that_cannot_be_followed_are_said_and_followed_again() {
     );
     assert_eq!(h.starts().len(), 1);
     assert_eq!(m.stop().await, exit::OK);
+}
+
+// B59: with a shoes that goes on, one failed read and one lost stream are made up
+// for at once, without any event. Mutation: the loss waits for a reason to
+// converge: red.
+#[tokio::test]
+async fn b59_the_lists_are_followed_on_after_one_loss() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+    std::fs::write(h.path("unlisted"), "1").expect("written");
+    let m = h.started().await;
+    h.listed().await;
+    let state = h.written(|s| s["ruleLists"][0]["ranges"] == 1).await;
+    assert_eq!(state["ruleListsError"], Value::Null);
+
+    // A change of the lists allows the next.
+    let mut all = ranges(&["192.0.2.0/24"]);
+    for range in ["100.0.0.0", "102.0.0.0"] {
+        h.cut().await;
+        // The module opens it on its own time.
+        within("a new stream", async {
+            while h.streams.lock().expect("no panic").is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        all.push(format!("{range}/24"));
+        h.lists(&[("ads", &all, 0)]);
+        h.listed().await;
+        let state = h.written(|s| s["ruleLists"][0]["ranges"] == all.len()).await;
+        assert_eq!(state["ruleListsError"], Value::Null);
+        assert!(h.route_changes(0).contains(&format!("+{range}/{C}")));
+    }
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B59: lists that cannot be read are not asked for on and on: once more, and then
+// on the next reason to converge. Mutation: no end to the tries: red.
+#[tokio::test]
+async fn b59_lists_that_stay_unread_are_asked_for_twice() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+    std::fs::write(h.path("unlisted"), "12345").expect("written");
+    let m = h.started().await;
+    // The reads are in the module's own time, which no line of shoes tells.
+    while h.get("state").await.1["ruleListsError"]["code"] != "lost" {
+        h.changed().await;
+    }
+    let left = std::fs::read(h.path("unlisted")).expect("a file");
+    assert_eq!(left.len(), 3);
+    std::fs::write(h.path("unlisted"), "").expect("written");
+    h.events(1).await;
+    h.listed().await;
+    let state = h.written(|s| s["ruleLists"][0]["ranges"] == 1).await;
+    assert_eq!(state["ruleListsError"], Value::Null);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B59: a restart of shoes by the module ends the stream of the shoes before, whose
+// end is then no loss: nothing is asked of a shoes that is still on its way.
+// Mutation: the stream left to its end: red.
+#[tokio::test]
+async fn b59_a_restart_by_the_module_lets_go_of_the_lists() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+    let m = h.started().await;
+    h.listed().await;
+    std::fs::write(h.path("slow"), "").expect("written");
+    let mut other = one_list();
+    other["fakeIp"]["enabled"] = json!(true);
+    h.saved(&other).await;
+    // The shoes before is gone and the new one does not answer.
+    std::fs::remove_file(h.path("sets")).expect("removed");
+    h.cut().await;
+    h.events(1).await;
+    let state = h.get("state").await.1;
+    assert_eq!((&state["starting"], &state["ready"]), (&json!(true), &json!(false)));
+    assert_eq!(state["ruleListsError"], Value::Null);
+
+    h.lists(&[("ads", &ranges(&["198.51.100.0/24"]), 3)]);
+    std::fs::remove_file(h.path("slow")).expect("removed");
+    h.listed().await;
+    let state = h.written(|s| s["ruleLists"][0]["omitted"] == 3).await;
+    assert_eq!(state["ruleListsError"], Value::Null);
+    assert_eq!(h.streams.lock().expect("no panic").len(), 1);
+    assert_eq!(h.starts().len(), 2);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B59: what a stream that was let go of still says is nobody's: it neither
+// changes the ranges nor opens another stream. Told to the manager itself, which
+// takes its messages in order. Mutation: no look at the number: red.
+#[tokio::test]
+async fn b59_an_old_stream_is_not_listened_to() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+    let env = Env::read(|k| h.env.get(k).cloned()).expect("an environment");
+    let store = awgm_store::load(env.data_file.clone(), SCHEMA, |w| log::warn(w));
+    let shared = Arc::new(Mutex::new(Shared::default()));
+    let setup = Setup {
+        core: Core::from_env(&env, NAME.parse().expect("a name")),
+        store: store.expect("the data"),
+        shared: Arc::clone(&shared),
+        engine: Arc::new(Engine::new(h.path("mod/bin/shoes"))),
+        run_dir: h.path("run"),
+        data_dir: h.path("data"),
+        secret: secret().expect("a secret"),
+        firc: Firc {
+            program: h.path("fircd"),
+            config: h.path("firc.conf"),
+            lock: h.path("fircd.lock"),
+        },
+        now: Box::new(right_time),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    manager::spawn(setup, tx.clone(), rx).expect("a thread");
+    tx.send(Msg::Converge).expect("sent");
+    let told = || {
+        let shared = manager::lock(&shared);
+        (shared.snapshot.rule_lists.clone(), shared.snapshot.rule_lists_error.clone())
+    };
+    while told().0.is_empty() {
+        h.changed().await;
+    }
+    let before = told();
+    assert_eq!((before.0[0].ranges, &before.1), (1, &None));
+
+    // The streams are numbered from 1.
+    let nets = ["198.51.100.0/24", "100.64.0.0/24"].map(|n| Net::parse(n).expect("a range"));
+    let list = ListRanges {
+        ranges: nets.to_vec(),
+        omitted: 0,
+    };
+    let lists = Lists::from([("ads".to_owned(), list)]);
+    for told in [Ok(lists), Err(ControllerError::Ended)] {
+        tx.send(Msg::Lists { watch: 0, told }).expect("sent");
+    }
+    let (done, through) = oneshot::channel();
+    tx.send(Msg::Initial(done)).expect("sent");
+    within("the end of the messages", through).await.expect("an answer");
+    assert_eq!(told(), before);
+    let opened = h.controller.try_iter();
+    assert_eq!(opened.filter(|(r, _)| r == "GET /shoes/rule-sets/changes").count(), 1);
+
+    let (done, stopped) = oneshot::channel();
+    tx.send(Msg::Shutdown(done)).expect("sent");
+    within("the stop", stopped).await.expect("an answer");
 }
 
 /// `count` single addresses, no two of which merge.
@@ -2795,7 +3036,7 @@ async fn b61_routes_are_written_in_batches_between_commands() {
         batches.iter().sum::<usize>() < 951,
         "all was written before the disable: {batches:?}"
     );
-    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": [], "ntp": []}));
     let state = h.get("state").await.1;
     assert_eq!((&state["interface"], &state["pendingRoutes"]), (&Value::Null, &json!(0)));
     assert_eq!(m.stop().await, exit::OK);
@@ -3705,7 +3946,7 @@ async fn b66_a_disable_does_not_need_its_client() {
     std::fs::remove_file(h.path("paused")).expect("removed");
     assert_eq!(m.stop().await, exit::OK);
     assert_eq!(h.count("DELETE /exclusive"), 1);
-    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": [], "ntp": []}));
 }
 
 // B66: shoes is stopped while a change is waited for, not after it: a controller
@@ -3886,7 +4127,7 @@ async fn b57_uninstall_removes_what_is_outside_the_module() {
     let commands = h.commands();
     assert_eq!(commands.len(), 1, "{commands:?}");
     assert_eq!(commands[0]["ip"]["route"]["no"], true);
-    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": [], "ntp": []}));
 
     h.fake.rule("GET", "/ndms/interfaces", 200, json!([]));
     assert_eq!(uninstall(&h).await, exit::OK);
@@ -3935,7 +4176,7 @@ async fn b57_a_cut_short_uninstall_goes_on_where_it_stopped() {
     let left = &h.commands()[before..];
     assert_eq!(left.len(), 150);
     assert_eq!(left[0]["ip"]["route"]["network"], "192.0.2.100");
-    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": []}));
+    assert_eq!(h.data()["owned"], json!({"tun": null, "routes": [], "ntp": []}));
 }
 
 // B56: a directory the model names inside the module's own one is in use, and
@@ -4036,4 +4277,850 @@ async fn b57_a_broken_data_file_still_cleans() {
         std::fs::read(h.path("data/shoes.json")).expect("a file"),
         b"{"
     );
+}
+
+/// The time servers of B68 in their order: the two addresses, then the names of
+/// the router itself.
+const NTP: [&str; 4] = [
+    "89.109.251.21",
+    "194.190.168.1",
+    "1.ntp.keenetic.ru",
+    "2.ntp.keenetic.ru",
+];
+
+/// The time servers of a router that takes the commands as a KN-1810 with 5.2.2
+/// does: `no` without a server, or with one under another key, takes them all;
+/// one that is there cannot be added and one that is not cannot be removed.
+#[derive(Clone)]
+struct Clock {
+    fake: FakeCore,
+    servers: Arc<Mutex<Vec<String>>>,
+    instead: Arc<Mutex<Option<Instead>>>,
+    /// What the router has under `ntp` beside the servers.
+    settings: Arc<Mutex<Value>>,
+}
+
+/// What comes before one write, and the answer to it when it is not carried out.
+type Instead = Box<dyn FnOnce(&Clock) -> Option<(u16, Value)> + Send>;
+
+/// No answer: the router may have carried the write out.
+fn silent() -> Option<(u16, Value)> {
+    Some((
+        504,
+        json!({"code": "ndms_timeout", "message": "no answer"}),
+    ))
+}
+
+/// The router refused the whole request over HTTP: the core names command 0.
+fn refused_whole() -> Option<(u16, Value)> {
+    let details = json!({"errors": [{"index": 0, "message": "HTTP 500"}]});
+    let no = json!({"code": "ndms_rejected", "message": "no", "details": details});
+    Some((502, no))
+}
+
+impl Clock {
+    fn new(h: &H, servers: &[&str]) -> Clock {
+        let clock = Clock {
+            fake: h.fake.clone(),
+            servers: Arc::default(),
+            instead: Arc::default(),
+            settings: Arc::new(Mutex::new(json!({}))),
+        };
+        clock.set(servers);
+        let c = clock.clone();
+        h.fake.on("POST", "/ndms/write", move |r| c.write(r));
+        clock
+    }
+
+    fn set(&self, servers: &[&str]) {
+        *self.servers.lock().expect("no panic") = servers.iter().map(|s| (*s).into()).collect();
+        self.show();
+    }
+
+    fn next_write(&self, instead: impl FnOnce(&Clock) -> Option<(u16, Value)> + Send + 'static) {
+        *self.instead.lock().expect("no panic") = Some(Box::new(instead));
+    }
+
+    fn there(&self) -> Vec<String> {
+        self.servers.lock().expect("no panic").clone()
+    }
+
+    fn show(&self) {
+        let there = self.there();
+        let mut tree = self.settings.lock().expect("no panic").clone();
+        if !there.is_empty() {
+            tree["server"] = json!(there);
+        }
+        self.fake.rule("GET", "/ndms/rci/ntp", 200, tree);
+    }
+
+    fn write(&self, request: &Recorded) {
+        let commands = request.body["cmds"].as_array().expect("commands");
+        let ok = (200, json!({"replies": []}));
+        if commands.iter().all(|c| c["ntp"].is_null()) {
+            return self.fake.rule("POST", "/ndms/write", ok.0, ok.1);
+        }
+        let instead = self.instead.lock().expect("no panic").take();
+        if let Some((status, body)) = instead.and_then(|instead| instead(self)) {
+            return self.fake.rule("POST", "/ndms/write", status, body);
+        }
+        let mut errors = Vec::new();
+        for (index, command) in commands.iter().enumerate() {
+            let entries = match &command["ntp"]["server"] {
+                Value::Array(list) => list.clone(),
+                one => vec![one.clone()],
+            };
+            let mut servers = self.servers.lock().expect("no panic");
+            for entry in entries {
+                let at = |name: &str| servers.iter().position(|s| s == name);
+                match (entry["server"].as_str(), entry["no"] == true) {
+                    (None, true) => servers.clear(),
+                    (None, false) => {}
+                    (Some(name), no) => match (at(name), no) {
+                        (Some(at), true) => drop(servers.remove(at)),
+                        (None, false) => servers.push(name.to_owned()),
+                        (Some(_), false) => {
+                            errors.push(json!({"index": index, "message": "already exists"}));
+                        }
+                        (None, true) => {
+                            errors.push(json!({"index": index, "message": "not found"}));
+                        }
+                    },
+                }
+            }
+        }
+        self.show();
+        if errors.is_empty() {
+            self.fake.rule("POST", "/ndms/write", ok.0, ok.1);
+        } else {
+            let no = json!({"code": "ndms_rejected", "message": "no", "details": {"errors": errors}});
+            self.fake.rule("POST", "/ndms/write", 502, no);
+        }
+    }
+}
+
+/// The commands about time servers: those that add and those that remove.
+fn ntp_commands(h: &H) -> (Vec<Value>, Vec<Value>) {
+    let all = h.commands().into_iter().filter(|c| !c["ntp"].is_null());
+    all.partition(|c| !c.to_string().contains("\"no\""))
+}
+
+fn ntp_entry(server: &str) -> Value {
+    json!({"ntp": {"server": [{"server": server}]}})
+}
+
+fn ntp_removal(server: &str) -> Value {
+    json!({"ntp": {"server": [{"server": server, "no": true}]}})
+}
+
+fn owned_ntp(h: &H) -> Value {
+    h.data()["owned"]["ntp"].clone()
+}
+
+/// Which write of the data file it has: each is a new file under its name.
+fn data_file(h: &H) -> (u64, i64, i64) {
+    let file = std::fs::metadata(h.path("data/shoes.json")).expect("a file");
+    (file.ino(), file.mtime(), file.mtime_nsec())
+}
+
+// B68: with no servers of the user's the names of the router come after the two
+// addresses, before shoes is started, and each is recorded before it is asked
+// for. Mutations: the record after the write, no names, the step after the
+// convergence: red.
+#[tokio::test]
+async fn b68_enable_adds_the_time_servers() {
+    let mut h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    let m = h.started().await;
+    give_the_right(&h);
+    let (tx, mut at_write) = mpsc::unbounded_channel();
+    let (data, fake) = (h.path("data/shoes.json"), h.fake.clone());
+    h.fake.on("POST", "/ndms/write", move |r| {
+        if !r.body["cmds"][0]["ntp"].is_null() {
+            let data = std::fs::read(&data).unwrap_or_default();
+            let data: Value = serde_json::from_slice(&data).unwrap_or_default();
+            let mut before = fake.requests().into_iter();
+            let made = before.any(|r| r.method == "POST" && r.path == "/ndms/interfaces");
+            let _ = tx.send((data["owned"]["ntp"].clone(), made));
+        }
+    });
+    assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+    assert_eq!(clock.there(), NTP);
+    assert_eq!(
+        at_write.try_recv().expect("a write"),
+        (json!(NTP), false),
+        "recorded, and the interface is not made yet"
+    );
+    h.serving().await;
+    assert_eq!(ntp_commands(&h), (NTP.map(ntp_entry).to_vec(), vec![]));
+
+    // Enabled once more there is nothing to add.
+    assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+    assert_eq!(ntp_commands(&h).0.len(), 4);
+    assert_eq!(owned_ntp(&h), json!(NTP));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: servers of the user's stay, and only the addresses that are missing come
+// beside them. One the user has is not recorded: a disable leaves it. Mutations:
+// the names always, or what is there not left out: red.
+#[tokio::test]
+async fn b68_the_users_time_servers_stay() {
+    for (own, added) in [
+        (vec!["ntp.example"], &NTP[..2]),
+        (vec![NTP[0]], &NTP[1..2]),
+        (vec![NTP[1], NTP[0]], &[]),
+    ] {
+        let h = H::new().await;
+        let clock = Clock::new(&h, &own);
+        let m = h.started().await;
+        give_the_right(&h);
+        assert_eq!(h.post("enable", json!({})).await.0, 204);
+        assert_eq!(clock.there(), [&own[..], added].concat());
+        assert_eq!(owned_ntp(&h), json!(added));
+        assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+        assert_eq!(clock.there(), own);
+        assert_eq!(owned_ntp(&h), json!([]));
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B68: a removal names its server, in the one form that takes nothing else. What
+// the user removed is not asked for. Mutations: `no` without the server or with
+// it under another key, a removal of all that is recorded: red.
+#[tokio::test]
+async fn b68_a_disable_removes_only_what_is_recorded_and_there() {
+    let h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    let m = h.started().await;
+    give_the_right(&h);
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    clock.set(&["ntp.example", NTP[1], NTP[2], "pool.example"]);
+    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+    assert_eq!(clock.there(), ["ntp.example", "pool.example"]);
+    assert_eq!(
+        ntp_commands(&h).1,
+        [ntp_removal(NTP[1]), ntp_removal(NTP[2])]
+    );
+    assert_eq!(owned_ntp(&h), json!([]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: neither an event nor a restart of the module adds what the user removed,
+// or asks for the servers at all; the record stays. The next enable adds it.
+// Mutation: the step in the convergence: red.
+#[tokio::test]
+async fn b68_only_an_enable_adds_time_servers() {
+    let mut h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    let m = h.started().await;
+    give_the_right(&h);
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    clock.set(&NTP[1..]);
+    h.serving().await;
+    h.events(1).await;
+    assert_eq!(m.stop().await, exit::OK);
+    let m = h.started().await;
+    h.events(1).await;
+    assert_eq!(h.count("GET /ndms/rci/ntp"), 1);
+    assert_eq!(clock.there(), NTP[1..]);
+    assert_eq!(owned_ntp(&h), json!(NTP));
+
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    assert_eq!(ntp_commands(&h).0.len(), 5);
+    let mut there = clock.there();
+    there.sort();
+    let mut all = NTP.to_vec();
+    all.sort_unstable();
+    assert_eq!(there, all);
+    let recorded: Vec<String> = serde_json::from_value(owned_ntp(&h)).expect("a list");
+    assert_eq!(recorded.len(), 4);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: routing does not depend on the time servers. An adding that did not come to
+// its end is said in the state, is recorded as what the router has of it, and is
+// done again on the next reason to converge, once, when the router did not answer.
+// One the user adds in between stays the user's. Mutations: no second try, a try at
+// every event, the failure passed on, not said, the record as asked for: red.
+#[tokio::test]
+async fn b68_an_adding_that_failed_is_done_again() {
+    let unread: fn(&H, &Clock) = |h, _| {
+        let no = json!({"code": "unavailable", "message": "no"});
+        h.fake.rule("GET", "/ndms/rci/ntp", 503, no);
+    };
+    let unanswered: fn(&H, &Clock) = |_, clock| clock.next_write(|_| silent());
+    for fails in [unread, unanswered] {
+        for (own, added) in [(vec![], &NTP[..]), (vec![NTP[0]], &NTP[1..2])] {
+            let mut h = H::new().await;
+            let clock = Clock::new(&h, &[]);
+            let m = h.started().await;
+            give_the_right(&h);
+            fails(&h, &clock);
+            assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+            let state = h.serving().await;
+            assert_eq!(state["lastError"]["code"], "shoes.ndms", "{state}");
+            let message = state["lastError"]["message"].as_str().expect("a text");
+            assert!(message.contains("time servers"), "{message}");
+            assert_eq!(owned_ntp(&h), json!([]));
+
+            clock.set(&own);
+            h.events(1).await;
+            assert_eq!(clock.there(), [&own[..], added].concat());
+            assert_eq!(owned_ntp(&h), json!(added));
+            assert_eq!(h.get("state").await.1["lastError"], Value::Null);
+            let asked = h.count("GET /ndms/rci/ntp");
+            h.events(1).await;
+            assert_eq!(h.count("GET /ndms/rci/ntp"), asked);
+            assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+            assert_eq!(clock.there(), own);
+            assert_eq!(m.stop().await, exit::OK);
+        }
+    }
+}
+
+impl Clock {
+    /// Every write from now on is answered with this instead.
+    fn refuse(&self, refusal: fn(&Clock) -> Option<(u16, Value)>) {
+        self.next_write(move |clock| {
+            clock.refuse(refusal);
+            refusal(clock)
+        });
+    }
+}
+
+// B68: what the router refused it is not asked for again by an event, which would
+// be another command, another save of its settings and two writes of the data file
+// each time. The reason stays in the state. A start of the module and an enable
+// try again. Mutations: a refusal repeated like no answer, only one by name taken
+// for an answer, the reason dropped, the adding taken for finished: red.
+#[tokio::test]
+async fn b68_a_refused_adding_is_not_repeated_by_events() {
+    // As with a limit on their number.
+    let in_part: fn(&Clock) -> Option<(u16, Value)> = |clock| {
+        clock.set(&NTP[..1]);
+        let full = |index| json!({"index": index, "message": "too many"});
+        let details = json!({"errors": [full(1), full(2), full(3)]});
+        let no = json!({"code": "ndms_rejected", "message": "no", "details": details});
+        Some((502, no))
+    };
+    let whole: fn(&Clock) -> Option<(u16, Value)> = |_| refused_whole();
+    // The router answered, and the core does not know the form.
+    let odd: fn(&Clock) -> Option<(u16, Value)> =
+        |_| Some((500, json!({"code": "internal", "message": "no"})));
+    for (refusal, left) in [(in_part, 1), (whole, 0), (odd, 0)] {
+        let mut h = H::new().await;
+        let clock = Clock::new(&h, &[]);
+        let m = h.started().await;
+        give_the_right(&h);
+        clock.refuse(refusal);
+        assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+        h.written(|s| s["ready"] == true).await;
+        h.heard().await;
+        assert_eq!(ntp_commands(&h).0.len(), 4);
+        let (written, asked) = (data_file(&h), h.count("GET /ndms/rci/ntp"));
+        h.events(5).await;
+        assert_eq!(ntp_commands(&h).0.len(), 4);
+        assert_eq!(h.count("GET /ndms/rci/ntp"), asked);
+        assert_eq!(data_file(&h), written);
+        assert_eq!(owned_ntp(&h), json!(NTP[..left]));
+        assert_eq!(h.get("state").await.1["lastError"]["code"], "shoes.ndms");
+        assert_eq!(m.stop().await, exit::OK);
+
+        let m = h.started().await;
+        assert_eq!(ntp_commands(&h).0.len(), 8 - left);
+        h.events(1).await;
+        assert_eq!(ntp_commands(&h).0.len(), 8 - left);
+        clock.next_write(|_| None);
+        assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+        assert_eq!(clock.there(), NTP);
+        assert_eq!(h.serving().await["lastError"], Value::Null);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B68: while the router says nothing, each event asks it again, and the data file is
+// left as it is. Mutation: the mark taken off before each try: red.
+#[tokio::test]
+async fn b68_a_router_that_is_silent_costs_no_writes() {
+    let mut h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    let m = h.started().await;
+    give_the_right(&h);
+    let (status, no) = silent().expect("an answer");
+    h.fake.rule("GET", "/ndms/rci/ntp", status, no);
+    assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+    h.written(|s| s["ready"] == true).await;
+    h.heard().await;
+    let (written, asked) = (data_file(&h), h.count("GET /ndms/rci/ntp"));
+    h.events(5).await;
+    assert!(h.count("GET /ndms/rci/ntp") >= asked + 5);
+    assert_eq!(data_file(&h), written);
+    assert_eq!(h.data()["owned"]["ntpUnfinished"], true);
+    clock.show();
+    h.events(1).await;
+    assert_eq!(clock.there(), NTP);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: an adding is done when the router has all of it, whatever the answer was.
+// What it took is the module's, and what somebody else added at that moment is not.
+// Mutations: nothing recorded after a failure, the refusal by name not looked at,
+// the answer alone decides: red.
+#[tokio::test]
+async fn b68_what_a_failed_adding_left_is_recorded() {
+    let applied: Instead = Box::new(|clock| {
+        clock.set(&NTP);
+        silent()
+    });
+    let another: Instead = Box::new(|clock| {
+        clock.servers.lock().expect("no panic").push(NTP[1].into());
+        None
+    });
+    for (instead, own) in [(applied, vec![]), (another, vec![NTP[1]])] {
+        let mut h = H::new().await;
+        let clock = Clock::new(&h, &[]);
+        let m = h.started().await;
+        give_the_right(&h);
+        clock.next_write(instead);
+        assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+        let ours: Vec<&str> = NTP.into_iter().filter(|s| !own.contains(s)).collect();
+        assert_eq!(owned_ntp(&h), json!(ours));
+        assert_eq!(h.data()["owned"]["ntpUnfinished"], Value::Null);
+        assert_eq!(h.serving().await["lastError"], Value::Null);
+        let asked = h.count("GET /ndms/rci/ntp");
+        h.events(1).await;
+        assert_eq!(h.count("GET /ndms/rci/ntp"), asked);
+        assert_eq!(owned_ntp(&h), json!(ours));
+        assert_eq!(ntp_commands(&h).0.len(), 4);
+        assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+        assert_eq!(clock.there(), own);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B68: with a router that is not read after the failure either, all that was
+// asked for stays recorded, and a module that starts anew, as after a reboot,
+// goes on. Mutations: the record emptied, the adding remembered by the process
+// only: red.
+#[tokio::test]
+async fn b68_an_unfinished_adding_outlives_the_module() {
+    let h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    let m = h.started().await;
+    give_the_right(&h);
+    clock.next_write(|clock| {
+        let (status, no) = silent().expect("an answer");
+        clock.fake.rule("GET", "/ndms/rci/ntp", status, no);
+        silent()
+    });
+    assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+    assert_eq!(owned_ntp(&h), json!(NTP));
+    assert_eq!(m.stop().await, exit::OK);
+
+    clock.set(&[]);
+    let m = h.started().await;
+    assert_eq!(clock.there(), NTP);
+    assert_eq!(owned_ntp(&h), json!(NTP));
+    let done = json!({"tun": "OpkgTun0", "routes": h.data()["owned"]["routes"], "ntp": NTP});
+    assert_eq!(h.data()["owned"], done);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: a disable ends an adding that was not finished: nothing is added later,
+// and nothing is left to do. Mutation: the disable leaves it on: red.
+#[tokio::test]
+async fn b68_a_disable_ends_an_unfinished_adding() {
+    let h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    let m = h.started().await;
+    give_the_right(&h);
+    clock.next_write(|_| silent());
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+    let none = json!({"tun": null, "routes": [], "ntp": []});
+    assert_eq!(h.data()["owned"], none);
+    // The right comes back without an enable of this module.
+    h.hold();
+    h.events(1).await;
+    assert_eq!(clock.there(), Vec::<String>::new());
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: a router with a setting of its own and no server has none, as a KN-1810
+// with 5.2.2 shows it: the servers are added, and removed with the setting there.
+// Mutation: only `{}` is none: red.
+#[tokio::test]
+async fn b68_other_settings_are_no_time_servers() {
+    let period = json!({"sync-period": {"period": 1440}});
+    let mut h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    *clock.settings.lock().expect("no panic") = period;
+    clock.show();
+    let m = h.started().await;
+    give_the_right(&h);
+    assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+    assert_eq!(h.serving().await["lastError"], Value::Null);
+    assert_eq!(clock.there(), NTP);
+    assert_eq!(owned_ntp(&h), json!(NTP));
+
+    // The user removes them all: the setting is alone again.
+    clock.set(&[]);
+    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+    assert_eq!(ntp_commands(&h).1, Vec::<Value>::new());
+    assert_eq!(owned_ntp(&h), json!([]));
+
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    assert_eq!(clock.there(), NTP);
+    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+    assert_eq!(clock.there(), Vec::<String>::new());
+    assert_eq!(owned_ntp(&h), json!([]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: an object without `server` and an empty list are "no servers". Of another
+// form nothing is added or removed, the record stays, and what is said names the
+// form, not what was in it. `status` is how RCI says an error. It is an answer: no
+// event asks again. Mutations: anything without `server` taken for none, `status`
+// too, the whole answer in the message, an event asks: red.
+#[tokio::test]
+async fn b68_an_unknown_form_changes_nothing() {
+    for (odd, form) in [
+        (json!(null), "null"),
+        (json!([]), "a list"),
+        (json!("pool.example"), "a string"),
+        (json!({"server": null}), "server: null"),
+        (
+            json!({"server": ["a.example", {"server": "pool.example"}]}),
+            "server: a list with an object with server",
+        ),
+        (
+            json!({"status": [{"status": "error", "message": "no.example"}]}),
+            "an object with status",
+        ),
+    ] {
+        let mut h = H::new().await;
+        let clock = Clock::new(&h, &[]);
+        let m = h.started().await;
+        give_the_right(&h);
+        h.fake.rule("GET", "/ndms/rci/ntp", 200, odd.clone());
+        assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+        let state = h.serving().await;
+        let message = state["lastError"]["message"].as_str().expect("a text");
+        assert!(message.ends_with(form), "{message}");
+        assert!(!message.contains(".example"), "{message}");
+        assert_eq!(ntp_commands(&h), (vec![], vec![]));
+
+        h.fake.rule("GET", "/ndms/rci/ntp", 200, json!({"server": []}));
+        h.events(1).await;
+        assert_eq!(h.count("GET /ndms/rci/ntp"), 1);
+        assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
+        assert_eq!(clock.there(), NTP);
+        h.fake.rule("GET", "/ndms/rci/ntp", 200, odd);
+        assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+        assert_eq!(owned_ntp(&h), json!(NTP));
+        assert_eq!(ntp_commands(&h).1, Vec::<Value>::new());
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B68: a disable is done without the time servers; what stays is recorded, and
+// the next reason to converge removes it. Mutations: the record emptied whatever
+// the answer, no removal without the right: red.
+#[tokio::test]
+async fn b68_what_a_disable_left_is_removed_later() {
+    let h = H::new().await;
+    let clock = Clock::new(&h, &[]);
+    let m = h.started().await;
+    give_the_right(&h);
+    let f = h.fake.clone();
+    h.fake.on("DELETE", "/exclusive", move |_| {
+        f.rule("GET", "/exclusive", 200, json!({"group": "routing"}));
+    });
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    let no = json!({"code": "ndms_timeout", "message": "no answer"});
+    h.fake.rule("GET", "/ndms/rci/ntp", 504, no);
+    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+    assert_eq!(h.get("state").await.1["lastError"], Value::Null);
+    assert_eq!(owned_ntp(&h), json!(NTP));
+
+    clock.show();
+    h.events(1).await;
+    assert_eq!(clock.there(), Vec::<String>::new());
+    assert_eq!(owned_ntp(&h), json!([]));
+    let asked = h.count("GET /ndms/rci/ntp");
+    h.events(1).await;
+    assert_eq!(h.count("GET /ndms/rci/ntp"), asked);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B68: after a refused removal the record is what is still there: one that the
+// user adds then stays the user's, and what was not removed goes later. Mutations:
+// the record kept as it was, the record emptied: red.
+#[tokio::test]
+async fn b68_a_refused_removal_leaves_what_is_there_recorded() {
+    // One goes unseen: the read before the write still has it.
+    let in_part: Instead = Box::new(|clock| {
+        clock.servers.lock().expect("no panic").remove(2);
+        None
+    });
+    for (instead, left) in [
+        (in_part, &NTP[..0]),
+        (Box::new(|_: &Clock| refused_whole()), &NTP[..]),
+    ] {
+        let h = H::new().await;
+        let clock = Clock::new(&h, &[]);
+        let m = h.started().await;
+        give_the_right(&h);
+        assert_eq!(h.post("enable", json!({})).await.0, 204);
+        clock.next_write(instead);
+        assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+        assert_eq!(clock.there(), left);
+        assert_eq!(owned_ntp(&h), json!(left));
+
+        if left.is_empty() {
+            clock.set(&NTP[..1]);
+        }
+        h.fake
+            .rule("GET", "/exclusive", 200, json!({"group": "routing"}));
+        h.events(1).await;
+        let users = if left.is_empty() { &NTP[..1] } else { &[] };
+        assert_eq!(clock.there(), users);
+        assert_eq!(owned_ntp(&h), json!([]));
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B68: while the right is still held, the servers are too: a disable that stops
+// at either step before leaves them and the record, and the next one removes
+// them. Mutation: the removal at the start of the disable: red.
+#[tokio::test]
+async fn b68_a_disable_that_failed_keeps_the_time_servers() {
+    for path in ["/ndms/interfaces", "/exclusive"] {
+        let h = H::new().await;
+        let clock = Clock::new(&h, &[]);
+        let m = h.started().await;
+        give_the_right(&h);
+        assert_eq!(h.post("enable", json!({})).await.0, 204);
+        let no = json!({"code": "ndms_rejected", "message": "no"});
+        h.fake.rule("DELETE", path, 502, no);
+        assert_eq!(h.post("disable", json!({})).await.0, 502, "{path}");
+        assert_eq!(clock.there(), NTP);
+        assert_eq!(owned_ntp(&h), json!(NTP));
+
+        h.fake.rule("DELETE", path, 204, Value::Null);
+        assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+        assert_eq!(clock.there(), Vec::<String>::new());
+        assert_eq!(owned_ntp(&h), json!([]));
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B68, B57: an uninstall removes what is recorded, whatever is with the
+// interface; what stays is a failure, and the next run goes on. Mutation: the
+// record cleared with that of the interface: red.
+#[tokio::test]
+async fn b68_uninstall_removes_the_time_servers() {
+    let h = H::new().await;
+    let clock = Clock::new(&h, &["ntp.example", NTP[0], NTP[1]]);
+    installed(&h, Value::Null);
+    let mut data = h.data();
+    data["owned"]["ntp"] = json!(NTP[..2]);
+    std::fs::write(h.path("data/shoes.json"), data.to_string()).expect("written");
+    let no = json!({"code": "ndms_timeout", "message": "no answer"});
+    h.fake.rule("GET", "/ndms/rci/ntp", 504, no.clone());
+    assert_eq!(uninstall(&h).await, 1);
+    let left = json!({"tun": null, "routes": [], "ntp": NTP[..2]});
+    assert_eq!(h.data()["owned"], left);
+
+    clock.show();
+    h.fake.rule("GET", "/ndms/interfaces", 502, no);
+    assert_eq!(uninstall(&h).await, 1);
+    assert_eq!(clock.there(), ["ntp.example"]);
+    assert_eq!(owned_ntp(&h), json!([]));
+    assert_eq!(
+        ntp_commands(&h),
+        (vec![], vec![ntp_removal(NTP[0]), ntp_removal(NTP[1])])
+    );
+}
+
+/// A module whose shoes cannot get its list, as with a clock that makes every
+/// certificate one of the future. The stored model names the list.
+async fn failing_on_a_list() -> H {
+    let h = H::holder().await;
+    h.store(&one_list());
+    let line = "shoes: rule bootstrap ads: TLS handshake failed; no direct fallback\n";
+    std::fs::write(h.path("fail"), line).expect("written");
+    h
+}
+
+// B69: shoes that failed while the clock was not set is tried once more when it
+// is: on the event, or on another reason to converge that comes before it.
+// Mutations: the event ignored, or B46 kept in the convergence: red.
+#[tokio::test]
+async fn b69_a_set_clock_starts_shoes_that_failed_without_it() {
+    let changed = CoreEvent::TunnelChanged {
+        id: "t-aaaaaa".parse().expect("an id"),
+    };
+    for event in [CoreEvent::ClockSet {}, changed] {
+        let mut h = failing_on_a_list().await;
+        h.clock_unset();
+        let m = h.started().await;
+        h.state_where(|s| s["running"] == false).await;
+        assert_eq!(h.starts().len(), 2);
+        std::fs::remove_file(h.path("fail")).expect("removed");
+        h.clock_at(right_time);
+        h.fake.emit(event);
+        h.started_in_all(3).await;
+        assert_eq!(h.serving().await["lastError"], Value::Null);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B69: the new try is one, with the one restart of B12, however often the router
+// sets its clock. Mutation: what the clock was at the try not looked at: red.
+#[tokio::test]
+async fn b69_a_set_clock_gives_one_try() {
+    let mut h = failing_on_a_list().await;
+    h.clock_unset();
+    let m = h.started().await;
+    h.state_where(|s| s["running"] == false).await;
+    h.clock_at(right_time);
+    h.fake.emit(CoreEvent::ClockSet {});
+    h.started_in_all(4).await;
+    let state = h.state_where(|s| s["running"] == false).await;
+    assert_eq!(state["lastError"]["code"], "shoes.rule_list");
+    for _ in 0..2 {
+        h.clock_set().await;
+    }
+    assert_eq!(h.starts().len(), 4);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B69: an update that leaves the clock as it was, right or not, gives no try.
+// Mutation: every update gives one: red.
+#[tokio::test]
+async fn b69_a_failure_is_left_alone_with_the_same_clock() {
+    for set in [true, false] {
+        let mut h = failing_on_a_list().await;
+        if !set {
+            h.clock_unset();
+        }
+        let m = h.started().await;
+        h.state_where(|s| s["running"] == false).await;
+        h.clock_set().await;
+        assert_eq!(h.starts().len(), 2, "{set}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B69: set is a clock that no longer goes with the time that passed, by more than
+// an hour and in either direction; neither the hours that pass nor the seconds of
+// an ordinary update are that, whatever the date. Mutations: the passed time not
+// taken off, the bound left out, one direction only: red.
+#[tokio::test]
+async fn b69_a_set_clock_is_one_that_jumped() {
+    let hours = |n: u64| Duration::from_secs(n * 3600);
+    let (wall, start) = right_time();
+    for (then, now, starts) in [
+        ((wall, start), (wall + hours(3), start + hours(3)), 2),
+        ((wall, start), (wall + hours(1), start), 2),
+        ((wall, start), (wall + hours(2), start), 3),
+        ((wall, start), (wall - hours(2), start), 3),
+        ((UNIX_EPOCH, start), (UNIX_EPOCH + hours(3), start + hours(3)), 2),
+    ] {
+        let mut h = failing_on_a_list().await;
+        h.clock_at(move || then);
+        let m = h.started().await;
+        h.state_where(|s| s["running"] == false).await;
+        std::fs::remove_file(h.path("fail")).expect("removed");
+        h.clock_at(move || now);
+        h.clock_set().await;
+        assert_eq!(h.get("state").await.1["running"], starts == 3, "{starts}");
+        h.started_in_all(starts).await;
+        assert_eq!(h.starts().len(), starts);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B69: a clock that is set while shoes is on its way to the second failure, with
+// the event before it, still gives the try; one that was set for the restart of
+// B12 already gives none. Mutations: no look at the clock after the exit, or none
+// at the restart: red.
+#[tokio::test]
+async fn b69_a_clock_set_during_a_start_is_not_missed() {
+    for (set_after, all) in [(2, 4), (1, 2)] {
+        let mut h = failing_on_a_list().await;
+        let starts = h.path("starts");
+        // The module looks at the clock before a start.
+        h.clock_at(move || {
+            let starts = std::fs::read_to_string(&starts).unwrap_or_default();
+            let set = starts.lines().count() >= set_after;
+            let time = Duration::from_secs(if set { 1_800_000_000 } else { 50 });
+            (UNIX_EPOCH + time, Instant::now())
+        });
+        let m = h.started().await;
+        h.started_in_all(all).await;
+        h.state_where(|s| s["running"] == false).await;
+        h.clock_set().await;
+        assert_eq!(h.starts().len(), all);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B69: a try that does not come to a start is a try too. Mutation: only an exit
+// notes what the clock was: red.
+#[tokio::test]
+async fn b69_a_try_without_a_start_is_the_one_try() {
+    let mut h = failing_on_a_list().await;
+    h.clock_unset();
+    let m = h.started().await;
+    h.state_where(|s| s["running"] == false).await;
+    std::fs::remove_file(h.path("fail")).expect("removed");
+    let config = h.path("run/shoes.yaml");
+    std::fs::remove_file(&config).expect("removed");
+    std::fs::create_dir(&config).expect("created");
+    h.clock_at(right_time);
+    h.clock_set().await;
+    h.state_where(|s| s["lastError"]["code"] == "shoes.config")
+        .await;
+
+    std::fs::remove_dir(&config).expect("removed");
+    h.clock_set().await;
+    assert_eq!(h.get("state").await.1["running"], false);
+    assert_eq!(h.starts().len(), 2);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B69: with a shoes that serves, a set clock is no reason to do anything: neither
+// to converge nor to send a refused model again. The convergence of a lost
+// interface shows that the event is dealt with, and is the only one. Mutations:
+// every such event a convergence, or a shoes that runs not looked at: red.
+#[tokio::test]
+async fn b69_a_set_clock_is_nothing_to_a_shoes_that_runs() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    h.clock_unset();
+    let m = h.started().await;
+    h.served().await;
+    std::fs::write(h.path("reject"), REJECTED).expect("written");
+    h.reloaded(&other_rule()).await;
+    h.clock_at(right_time);
+
+    let before = h.count("GET /tunnels");
+    let (tx, mut made) = mpsc::unbounded_channel();
+    let f = h.fake.clone();
+    // A convergence makes the interface first and reads the tunnels then.
+    h.fake.on("POST", "/ndms/interfaces", move |_| {
+        let all = f.requests();
+        let _ = tx.send(all.iter().filter(|r| r.path == "/tunnels").count());
+    });
+    h.fake.emit(CoreEvent::ClockSet {});
+    h.fake.emit(CoreEvent::IfaceChanged {
+        id: "OpkgTun0".into(),
+        hook: HookName::IfDestroyed,
+    });
+    let count = within("the interface", made.recv()).await;
+    assert_eq!(count, Some(before));
+    assert_eq!(m.stop().await, exit::OK);
 }

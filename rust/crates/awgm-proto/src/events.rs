@@ -8,7 +8,7 @@ use crate::name::ModuleName;
 use crate::tunnel::TunnelId;
 
 /// Имена всех вариантов `CoreEvent` (полноту держит `names_cover_all_variants`).
-pub const NAMES: [&str; 6] = ["connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers"];
+pub const NAMES: [&str; 7] = ["connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers", "clock.set"];
 
 /// Событие ядра для модуля. Имя SSE — `name()`, тело — `data()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +26,10 @@ pub enum CoreEvent {
     ModuleChanged { name: ModuleName, state: ModuleState },
     #[serde(rename = "viewers")]
     Viewers { present: bool },
+    /// Роутер сверил часы по NTP: после каждой сверки, а не только первой. Поля — `{}`: тело
+    /// события у контракта — объект.
+    #[serde(rename = "clock.set")]
+    ClockSet {},
 }
 
 impl CoreEvent {
@@ -37,6 +41,7 @@ impl CoreEvent {
             CoreEvent::IfaceChanged { .. } => "iface.changed",
             CoreEvent::ModuleChanged { .. } => "module.changed",
             CoreEvent::Viewers { .. } => "viewers",
+            CoreEvent::ClockSet {} => "clock.set",
         }
     }
 
@@ -142,6 +147,7 @@ mod tests {
                 json!({"name":"firc","state":"running"}),
             ),
             (CoreEvent::Viewers { present: true }, "viewers", json!({"present":true})),
+            (CoreEvent::ClockSet {}, "clock.set", json!({})),
         ];
         for (e, name, data) in all {
             assert_eq!((e.name(), e.data()), (name, data), "{e:?}");
@@ -188,6 +194,7 @@ mod tests {
             IfaceChanged => CoreEvent::IfaceChanged { id: "W".into(), hook: HookName::IfCreated },
             ModuleChanged => CoreEvent::ModuleChanged { name: "firc".parse().unwrap(), state: ModuleState::Running },
             Viewers => CoreEvent::Viewers { present: true },
+            ClockSet => CoreEvent::ClockSet {},
         };
         let mut names: Vec<&str> = all.iter().map(|e| e.name()).collect();
         names.sort();
