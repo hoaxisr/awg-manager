@@ -259,7 +259,7 @@ impl futures_core::Stream for ModuleEvents {
             match &*e {
                 Event::Core(CoreEvent::ModuleChanged { name, .. }) if *name == self.me => {}
                 Event::Core(c) => return Poll::Ready(frame(c)),
-                Event::Invalidated { .. } | Event::Stream { .. } => {}
+                Event::Module { .. } | Event::Invalidated { .. } | Event::Stream { .. } => {}
             }
         }
     }

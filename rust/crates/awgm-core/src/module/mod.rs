@@ -5,7 +5,8 @@
 pub mod disk;
 pub mod exclusive;
 pub mod install;
-mod orphan;
+pub(crate) mod orphan;
+pub mod ports;
 pub mod proxy;
 mod sup;
 

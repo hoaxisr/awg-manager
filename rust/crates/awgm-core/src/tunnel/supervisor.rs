@@ -97,6 +97,8 @@ struct Inner {
     wan: Arc<Mutex<WanModel>>,
     /// Сколько раз поднимался WAN (`Tunnels::wan_ups`).
     wan_ups: watch::Sender<u64>,
+    /// WAN, который ядро считает текущим (`Tunnels::wan`).
+    wan_now: watch::Sender<Option<String>>,
     /// `None` — остановлен (`shutdown`): приём событий закрыт.
     tasks: Mutex<Option<BTreeMap<TunnelId, TaskHandle>>>,
     notify: mpsc::UnboundedSender<Notice>,
@@ -130,6 +132,7 @@ pub fn spawn(w: World, hooks: mpsc::Receiver<Hook>, rand: Box<dyn Read + Send>, 
         w,
         wan,
         wan_ups: watch::channel(0).0,
+        wan_now: watch::channel(None).0,
         tasks: Mutex::new(Some(tasks)),
         notify,
         msgs: msgs.clone(),
@@ -346,6 +349,11 @@ impl Tunnels {
         self.x.wan_ups.subscribe()
     }
 
+    /// Id NDMS текущего WAN; `None` — поднятого нет или список интерфейсов ещё не прочитан.
+    pub fn wan(&self) -> watch::Receiver<Option<String>> {
+        self.x.wan_now.subscribe()
+    }
+
     pub fn kmod(&self) -> KmodStatus {
         let k = &self.x.w.kmod;
         KmodStatus {
@@ -557,7 +565,11 @@ impl Inner {
         let snap = self.w.store.get();
         let own: BTreeSet<String> = snap.tunnels.iter().filter_map(|(_, t)| t.link().map(|l| l.ndms().to_owned())).collect();
         let ifaces = self.w.ndms.ifaces();
-        lock(&self.wan).update(map, &own, &|i| ifaces.kernel_name(i))
+        let mut wan = lock(&self.wan);
+        let changes = wan.update(map, &own, &|i| ifaces.kernel_name(i));
+        let now = wan.preferred().map(|w| w.id.clone());
+        self.wan_now.send_if_modified(|was| std::mem::replace(was, now.clone()) != now);
+        changes
     }
 
     fn count_ups(&self, changes: &[WanChange]) {
@@ -1403,6 +1415,24 @@ mod tests {
             x.sync().await;
         }
         assert_eq!(count(), 2);
+    }
+
+    // Текущий WAN — поднятый с большим `priority`; смена видна, лишних пробуждений нет. Мутации: слать на
+    // каждом хуке; слать только по `Up` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn wan_watch_follows_preferred() {
+        let mut x = sx().await;
+        x.go();
+        let mut wan = x.t().wan();
+        x.sync().await;
+        assert_eq!(wan.borrow_and_update().as_deref(), Some("PPPoE0"));
+        x.wan(true).await;
+        x.sync().await;
+        assert!(!wan.has_changed().unwrap());
+        x.wan(false).await;
+        x.sync().await;
+        assert!(wan.has_changed().unwrap());
+        assert_eq!(wan.borrow_and_update().as_deref(), None);
     }
 
     // Список к старту не прочитан или устарел, а WAN поднимается, пока супервизор его ждёт: это

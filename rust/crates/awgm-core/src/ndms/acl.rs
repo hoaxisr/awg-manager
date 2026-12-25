@@ -378,6 +378,8 @@ mod tests {
             self.f.clear();
             self.f.get_rule("/rci/show/rc/interface/", Reply::Raw(rc));
             self.f.get_rule("/rci/show/rc/access-list", Reply::Raw(lines));
+            // Команды фейк сверяет со своими строками.
+            self.f.acl(|l, _| *l = serde_json::from_str(lines).unwrap_or_default());
         }
 
         /// Команды записи по порядку, без сохранения настроек.

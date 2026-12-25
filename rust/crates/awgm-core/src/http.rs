@@ -786,7 +786,7 @@ fn panel_frame(e: &Event) -> Option<sse::Event> {
         Event::Core(CoreEvent::TunnelChanged { .. }) => invalidated("tunnels", "changed"),
         Event::Core(CoreEvent::TunnelDeleted { .. }) => invalidated("tunnels", "deleted"),
         Event::Core(CoreEvent::ModuleChanged { state, .. }) => invalidated("modules", state),
-        Event::Core(_) => return None,
+        Event::Core(_) | Event::Module { .. } => return None,
     })
 }
 

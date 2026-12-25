@@ -37,6 +37,7 @@ use http::App;
 use module::disk::{self, CATALOG_FILE, MODULES_DIR};
 use module::exclusive::Exclusive;
 use module::install::{self, Installer};
+use module::ports::Ports;
 #[cfg(feature = "dev")]
 use module::{Found, Installed, Source};
 use module::{Boot, Modules, Paths, Registry};
@@ -559,7 +560,7 @@ pub(crate) async fn serve_with(
     };
     // Задача кончается вместе с хранилищем: держит только приёмник снимков.
     tunnel::events::spawn(w.store.subscribe(), w.bus.clone());
-    let (ndms, store) = (w.ndms.clone(), w.store.clone());
+    let (ndms, store, proc) = (w.ndms.clone(), w.store.clone(), w.proc.clone());
     let access = Access::open(env.paths.run.join(AUTH_FILE), files, ndms.clone(), store.clone(), bus.clone(), boot_secs);
     let tunnels = supervisor::spawn(w, hooks, env.rand, unix_now);
     let reader_end = running.reader_end();
@@ -575,6 +576,7 @@ pub(crate) async fn serve_with(
         Ok(cl) => {
             let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog), fetch: env.paths.fetch.clone(), space: disk::free_space };
             let modules = module::spawn(env.modules, env.paths, bus.clone(), Some(tunnels.clone()), Boot::Run);
+            let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc, tunnels.wan()).start();
             let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
             let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone() });
             // Подключения модулей до `serve` ждут в очереди `listen`.
@@ -594,7 +596,9 @@ pub(crate) async fn serve_with(
                 }
             }
             let settled = access.settle();
-            (halt(&bus, (http, &what), installer, modules, cs, &cs_path).await, settled)
+            let served = halt(&bus, (http, &what), installer, modules, cs, &cs_path).await;
+            ports.abort();
+            (served, settled)
         }
     };
     tunnels.shutdown().await;
@@ -746,7 +750,7 @@ mod tests {
     }
 
     // Всё P3, надзор модулей и установщик подключены к `serve`: метки — у `Saver::status`
-    // (потребитель — статус сохранения в UI, P4), у `grant::Ports` и `ndms::acl` (порты на WAN).
+    // (потребитель — статус сохранения в UI, P4), у `grant::Ports` и части `module::ports` (ручки портов).
     // Мутация: вернуть метку на `coresock::bind` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
@@ -754,7 +758,7 @@ mod tests {
         assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
         let mut found = dead_code_markers(&crate::testutil::prod_sources());
         found.sort();
-        let want = [("grant.rs", "pub struct Ports;"), ("ndms/mod.rs", "pub mod acl;"), ("ndms/save.rs", "pub fn status(")];
+        let want = [("grant.rs", "pub struct Ports;"), ("module/ports.rs", "impl Ports {"), ("ndms/save.rs", "pub fn status(")];
         assert_eq!(found.len(), want.len(), "{found:?}");
         assert!(found.iter().zip(want).all(|(f, w)| f.0 == w.0 && f.1.starts_with(w.1)), "{found:?}");
     }

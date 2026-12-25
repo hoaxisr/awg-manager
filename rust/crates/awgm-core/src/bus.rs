@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use awgm_proto::events::CoreEvent;
+use awgm_proto::name::ModuleName;
 use tokio::sync::mpsc;
 
 /// Буфер подписчика (как `HOOKS_CAP`, П4).
@@ -17,6 +18,8 @@ pub const EVENTS_CAP: usize = 64;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Core(CoreEvent),
+    /// Событие одному модулю: другим о нём знать незачем.
+    Module { to: ModuleName, event: CoreEvent },
     Invalidated { resource: String, reason: String },
     Stream { name: String, data: serde_json::Value },
 }
