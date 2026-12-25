@@ -23,6 +23,8 @@ export interface ModuleRow {
 	/** У движка: группа и компонент, который в ней сейчас включён. */
 	exclusive?: { group: string; holder?: string };
 	stderrTail?: string[];
+	/** Убрать за собой не сможет: хук удаления запустить нечем, и ядро его пропустит. */
+	hookless?: boolean;
 	/** Пусто, пока над ним идёт операция. */
 	actions: string[];
 	menu: { href: string }[];

@@ -8,7 +8,7 @@
 	import ComponentStateModal from './ComponentStateModal.svelte';
 	import type { ComponentsState } from './componentsState.svelte';
 	import { Request } from './request.svelte';
-	import { failures, isUnreadable, progressText, refusal, tableRows, thirdFailure, titleOf, type Failure, type TableRow } from './view';
+	import { failures, progressText, refusal, tableRows, thirdFailure, titleOf, type Failure, type TableRow } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -99,15 +99,11 @@
 		openName = null;
 	}
 
-	/** Нечитаемый без `force` не удалить: о его правилах уже предупредило подтверждение. */
-	const remove = (name: string, settings: KeepSettings, force = list.some((r) => r.name === name && isUnreadable(r))) =>
-		uninstallModule(name, settings, force);
-
 	async function act(name: string, action: string, settings: KeepSettings): Promise<void> {
 		actedName = name;
 		const done = await acts.run(async () => {
 			if (action === 'install') await installModule(name);
-			else if (action === 'uninstall') await remove(name, settings);
+			else if (action === 'uninstall') await uninstallModule(name, settings);
 			else await moduleAction(name, action as 'start' | 'stop' | 'reset');
 		});
 		const here = done && openName === name;
@@ -126,7 +122,7 @@
 	async function again({ name, settings }: Failure, force?: boolean): Promise<void> {
 		retried = name;
 		await retries.run(async () => {
-			await (settings === null ? installModule(name) : remove(name, settings, force));
+			await (settings === null ? installModule(name) : uninstallModule(name, settings, force));
 			await components.reload();
 		});
 	}
@@ -280,7 +276,7 @@
 <ConfirmModal
 	open={forcing !== null}
 	title={m.components_uninstall_title({ name: forcing ? title(forcing.name) : '' })}
-	message={m.components_force_message()}
+	message={forcing?.forceWarning ?? ''}
 	secondary={forcing?.settings === 'delete' ? m.components_own_settings_deleted() : m.components_own_settings_kept()}
 	confirmLabel={m.components_force()}
 	onConfirm={force}

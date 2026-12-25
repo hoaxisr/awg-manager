@@ -64,15 +64,8 @@ function stepStatus(step: Step, progress: Progress | null): Status {
 	return { tone: 'busy', status, more: null };
 }
 
-/**
- * Файлы не прочитаны — повреждены или от другой версии: уборку при удалении ядру запустить нечем, и без `force` оно
- * откажет. `version` не признак: ядро называет её и у повреждённого, если манифест прочитан. Признак —
- * действия: `reset` у остановившегося ядро не даёт только без годных файлов (пустой список — идёт операция).
- */
-export const isUnreadable = (row: ModuleRow) =>
-	(row.state === 'failed' || row.state === 'outdated') && row.actions.length > 0 && !row.actions.includes('reset');
-
-export const isBroken = (row: ModuleRow) => row.state === 'failed' && isUnreadable(row);
+/** Файлы негодны, а не остановился сам. */
+export const isBroken = (row: ModuleRow) => row.state === 'failed' && Boolean(row.hookless);
 
 function stateStatus(row: ModuleRow, title: (name: string) => string): Status {
 	switch (row.state) {
@@ -139,6 +132,8 @@ export interface Failure {
 	/** Не вышло удаление — что просили сделать с настройками: `retry` и `force` шлют то же. `null` — не вышла установка. */
 	settings: KeepSettings | null;
 	actions: ('retry' | 'force')[];
+	/** Чем грозит «Удалить всё равно». */
+	forceWarning: string;
 }
 
 /** Коды, к которым совета нет; что именно случилось, говорит ядро под раскрытием. */
@@ -146,7 +141,6 @@ const CAUSES: Record<string, () => string> = {
 	not_found: m.components_fail_not_found,
 	// Кроме ссылки на архив, вводить на странице нечего.
 	invalid_body: m.components_fail_link,
-	conflict: m.components_fail_conflict,
 	unavailable: m.components_fail_unavailable,
 	version_mismatch: m.components_fail_version,
 	internal: m.components_fail_internal,
@@ -166,6 +160,11 @@ function explain(e: OpError, title: (name: string) => string, about: About): Pic
 		return { text: about === 'set' ? m.components_fail_set_dependents({ names }) : m.components_fail_dependents({ names }), hint: '' };
 	}
 	switch (e.code) {
+		// Остальное под этим кодом — «не сейчас», а здесь повтор не поможет.
+		case 'conflict':
+			if (d.relink === true) return { text: m.components_fail_relink(), hint: m.components_fail_relink_hint() };
+			if (typeof d.name === 'string') return { text: m.components_fail_set_changed({ name: title(d.name) }), hint: '' };
+			return { text: m.components_fail_conflict(), hint: '' };
 		case 'no_space': {
 			const advice = m.components_fail_no_space_hint();
 			const numbers =
@@ -197,23 +196,22 @@ export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Fai
 	const title = (name: string) => titleOf(name, list, cat, locale);
 	return Object.entries(cat.errors).map(([name, e]) => {
 		const row = list.find((r) => r.name === name);
-		const absent = row === undefined;
 		const actions: Failure['actions'] = [];
 		const force = e.kind === 'uninstall' && e.force;
-		// Ставится повторно только то, что есть в выпуске: сторонний взял бы прежнюю ссылку. Отсутствующее не удалить, а
-		// уборку нечитаемого повторять незачем: откажет снова.
-		if (e.kind === 'install' ? entryOf(cat, name) !== undefined : row && !(force && isUnreadable(row))) actions.push('retry');
+		// `force` обходит два отказа: компонент не убрал за собой либо ядро не убрало его интерфейсы и скрипты.
+		const traces = force && e.code !== 'hook_failed';
+		// Ставится повторно только то, что есть в выпуске: сторонний взял бы прежнюю ссылку. Отсутствующее не удалить.
+		if (e.kind === 'install' ? entryOf(cat, name) !== undefined : row) actions.push('retry');
 		if (force) actions.push('force');
-		// Уборку повреждённого и запустить нечем: «не убрал свои правила» было бы не о том.
-		const damaged = e.code === 'hook_failed' && row !== undefined && isBroken(row);
 		return {
 			name,
-			title: failureTitle(title(name), e.kind === 'uninstall', absent),
+			title: failureTitle(title(name), e.kind === 'uninstall', !row),
 			...explain(e, title, row?.source === 'thirdParty' ? 'third' : 'own'),
-			...(damaged ? { text: m.components_fail_broken() } : {}),
+			...(traces ? { hint: m.components_fail_traces() } : {}),
 			technical: e.message,
 			settings: e.kind === 'uninstall' ? e.settings : null,
 			actions,
+			forceWarning: traces ? m.components_force_traces() : m.components_force_message(),
 		};
 	});
 }
@@ -249,7 +247,8 @@ export function engineText(p: Pending, list: ModuleRow[], cat: CatalogView, loca
 	if (on && on !== p.name) return m.components_third_engine_on({ name: titleOf(on, list, cat, locale) });
 	const names = new Set([...rivals.map((r) => r.title[locale]), ...locks.map((l) => l.title)]);
 	if (names.size === 0) return m.components_third_engine_alone();
-	return m.components_third_engine_with({ names: [...names].map((name) => m.components_quoted({ name })).join(', ') });
+	const all = [m.components_third_engine_this(), ...[...names].map((name) => m.components_quoted({ name }))];
+	return m.components_third_engine_with({ names: new Intl.ListFormat(locale, { type: 'disjunction' }).format(all) });
 }
 
 /** Отказ ядра для `SaveError`: `title` называет компоненты вместо имён, совет — отдельно (`note`). */

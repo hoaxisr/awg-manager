@@ -58,7 +58,7 @@ describe('ComponentStateModal', () => {
 		open({ actions: ['start', 'reset', 'uninstall'] });
 		await click('Удалить');
 		expect(screen.getByText('Настройки компонента сохранятся.')).toBeTruthy();
-		expect(screen.queryByText(/повреждены/)).toBeNull();
+		expect(screen.queryByText(/Убрать за собой/)).toBeNull();
 		await fireEvent.click(screen.getByRole('checkbox'));
 		expect(screen.getByText('Настройки компонента будут удалены.')).toBeTruthy();
 		expect(screen.queryByText('Настройки компонента сохранятся.')).toBeNull();
@@ -66,23 +66,23 @@ describe('ComponentStateModal', () => {
 
 	it('says once that the files are damaged, the core words are under the details', () => {
 		const reason = 'файлы компонента повреждены: manifest.json: нет файла';
-		open({ actions: ['install', 'uninstall'], reason });
+		open({ actions: ['install', 'uninstall'], reason, hookless: true });
 		expect(screen.getByText('Файлы повреждены')).toBeTruthy();
 		const details = screen.getByText('Подробности').closest('details')!;
 		expect([details.open, details.textContent]).toEqual([false, `Подробности${reason}`]);
 		expect(screen.queryByText(reason, { selector: 'p' })).toBeNull();
 	});
 
-	it('warns that one of another version leaves its rules', async () => {
-		open({ state: 'outdated', actions: ['uninstall'] });
-		await click('Удалить');
-		expect(screen.getByText('Правила компонента могли остаться до перезагрузки роутера.')).toBeTruthy();
+	it('the reason of an outdated one is told at once: its state does not say it', () => {
+		const reason = 'нужна версия компонента для контракта 1';
+		open({ state: 'outdated', actions: ['install', 'uninstall'], reason, hookless: true });
+		expect(screen.getByText(reason, { selector: 'p' })).toBeTruthy();
 	});
 
-	it('warns that a damaged one leaves its rules', async () => {
-		open({ actions: ['install', 'uninstall'] });
+	it.each(['failed', 'outdated'] as const)('warns that a %s one the core cannot clean up may leave its rules', async (state) => {
+		open({ state, actions: ['uninstall'], hookless: true });
 		await click('Удалить');
-		expect(screen.getByText(/^Файлы компонента повреждены.*правила могли остаться до перезагрузки роутера\.$/)).toBeTruthy();
+		expect(screen.getByText('Убрать за собой компонент не сможет: его правила могут остаться до перезагрузки роутера.')).toBeTruthy();
 	});
 
 	it('is locked while a request is in flight and shows a refusal', () => {

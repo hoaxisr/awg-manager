@@ -34,12 +34,13 @@ describe('tableRows', () => {
 		expect(shown(gone)).toEqual(['warn', 'в этом выпуске его нет', 'details']);
 	});
 
-	it('damaged files are told from a stopped component, with or without a version', () => {
-		const broken = { state: 'failed', actions: ['install', 'uninstall'] } as const;
-		expect(shown(row('a', { ...broken, actions: [...broken.actions], version: undefined }))).toEqual(['err', 'Файлы повреждены', 'reason']);
-		expect(shown(row('a', { ...broken, actions: [...broken.actions] }))).toEqual(['err', 'Файлы повреждены', 'reason']);
-		// Идёт операция — действий нет ни у кого.
-		expect(shown(row('a', { state: 'failed', actions: [] }))).toEqual(['err', 'Остановился', 'reason']);
+	it('damaged files are told from a stopped component, whatever is offered', () => {
+		for (const actions of [['install', 'uninstall'], []]) {
+			expect(shown(row('a', { state: 'failed', actions, hookless: true }))).toEqual(['err', 'Файлы повреждены', 'reason']);
+			expect(shown(row('a', { state: 'failed', actions }))).toEqual(['err', 'Остановился', 'reason']);
+		}
+		// От прежней версии остался один манифест: он не повреждён.
+		expect(shown(row('a', { state: 'outdated', hookless: true }))[1]).toBe('Ждёт обновления');
 	});
 
 	it('waiting names the component by title and anything else by id', () => {
@@ -160,6 +161,7 @@ describe('failures', () => {
 			technical: 'не хватает места',
 			settings: null,
 			actions: ['retry'],
+			forceWarning: expect.any(String),
 		});
 		expect(one({ code: 'no_space', message: 'закончилось место' }).hint).toBe(
 			'Удалите ненужный компонент или перенесите Entware на USB-диск.',
@@ -198,21 +200,23 @@ describe('failures', () => {
 		expect(one({ code: 'internal', message: 'x' }, [tg]).settings).toBeNull();
 	});
 
-	it('a retry that is bound to fail is not offered', () => {
-		for (const state of ['failed', 'outdated'] as const) {
-			const at = (force: boolean, actions: string[]) =>
-				removal({ code: 'hook_failed', message: 'x', force }, [row('tg', { state, actions })]).actions;
-			expect(at(true, ['uninstall'])).toEqual(['force']);
-			// Отказал не хук: повтор пройдёт мимо него и может удаться.
-			expect(at(false, ['uninstall'])).toEqual(['retry']);
-			expect(at(true, ['reset', 'uninstall'])).toEqual(['retry', 'force']);
-		}
+	it('says what is left in the router and what forcing risks', () => {
+		const at = (code: string, force: boolean) => removal({ code, message: 'x', force }, [row('tg')]);
+		const rules =
+			'Правила компонента могут остаться до перезагрузки роутера. Если роутер откажется убрать его интерфейсы, они останутся и после неё.';
+		const traces = 'В настройках роутера могут остаться интерфейсы компонента, а на диске — его скрипты. Перезагрузка их не уберёт.';
+		expect(at('hook_failed', true)).toMatchObject({ hint: '', forceWarning: rules });
+		// Скрипт не удалён — `internal`: отказы разнятся, а оставшееся одно.
+		for (const code of ['ndms_rejected', 'internal'])
+			expect(at(code, true)).toMatchObject({ hint: 'Интерфейсы или скрипты компонента не убраны из роутера.', forceWarning: traces });
+		expect(at('internal', false).hint).toBe('');
 	});
 
-	it('damaged files are named as the cause, not the rules left behind', () => {
-		const e = { code: 'hook_failed', message: 'файлы компонента повреждены', force: true };
-		expect(removal(e, [row('tg', { state: 'failed', actions: ['install', 'uninstall'] })]).text).toBe('файлы компонента повреждены');
-		expect(removal(e, [row('tg', { state: 'failed', actions: ['start', 'reset', 'install', 'uninstall'] })]).text).toBe('компонент не убрал свои правила');
+	it('a conflict that will not pass by itself says what to do', () => {
+		const at = (details: Record<string, unknown>) => one({ code: 'conflict', message: 'x', details });
+		expect(at({ relink: true })).toMatchObject({ text: 'ссылка на архив не сохранилась', hint: 'Поставьте компонент заново по ссылке.' });
+		expect(at({ name: 'tg' })).toMatchObject({ text: 'набор изменился, проверьте «Телеграм»', hint: '' });
+		expect(at({ state: 'running' })).toMatchObject({ text: 'сейчас это сделать нельзя', hint: '' });
 	});
 
 	it('retry repeats what the core says failed', () => {
@@ -307,7 +311,7 @@ describe('engineText', () => {
 		expect(text([row('tg')])).toBe('Одновременно работает только один движок.');
 		const other = row('dns', { title: both('DNS'), exclusive: { group: 'dns' } });
 		expect(text([engine('a'), engine('b'), other], ['FIRC', 'Движок a'])).toBe(
-			'Одновременно работает только один движок: этот или «Движок a», «Движок b», «FIRC».',
+			'Одновременно работает только один движок: этот, «Движок a», «Движок b» или «FIRC».',
 		);
 	});
 
@@ -495,7 +499,7 @@ describe('набор', () => {
 
 		it('a stale requirement is installed anew in place of its old files but the manifest', () => {
 			const at = (n: number) => free(n, { installed: { tg: takes(2600, 2500) } });
-			const broken = row('tg', { state: 'failed', actions: ['install', 'uninstall'] });
+			const broken = row('tg', { state: 'failed', hookless: true });
 			for (const old of [row('tg', { state: 'outdated' }), broken]) {
 				expect(lacking(at(need - 2500), [old], 'tg', 'bot')).toBe(0);
 				expect(lacking(at(need - 2501), [old], 'tg', 'bot')).toBe(1);

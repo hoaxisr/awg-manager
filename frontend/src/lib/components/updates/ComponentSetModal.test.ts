@@ -87,12 +87,12 @@ it('an unread catalog is told about', async () => {
 });
 
 it('says whose rules may stay when an unreadable one is unticked', async () => {
-	const broken = row('terminal', { title: both('Терминал'), state: 'failed', actions: ['install', 'uninstall'] });
+	const broken = row('terminal', { title: both('Терминал'), state: 'failed', hookless: true });
 	await show({}, [installed[0], broken]);
 	await tick('FIRC');
 	expect(screen.queryByText(/убрать за собой/)).toBeNull();
 	await tick('Терминал');
-	expect(screen.getByText('Не смогут убрать за собой: Терминал. Правила в роутере могли остаться до его перезагрузки.')).toBeTruthy();
+	expect(screen.getByText('Не смогут убрать за собой: Терминал. Их правила могут остаться в роутере до его перезагрузки.')).toBeTruthy();
 	await tick('Терминал');
 	expect(screen.queryByText(/убрать за собой/)).toBeNull();
 });

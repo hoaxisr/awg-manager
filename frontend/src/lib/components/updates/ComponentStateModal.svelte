@@ -4,7 +4,7 @@
 	import { m } from '$lib/i18n';
 	import { SaveError } from '$lib/components/layout';
 	import { Button, ConfirmModal, Modal } from '$lib/components/ui';
-	import { actionLabel, isBroken, isUnreadable, type TableRow } from './view';
+	import { actionLabel, isBroken, type TableRow } from './view';
 
 	interface Props {
 		row: ModuleRow;
@@ -81,7 +81,7 @@
 <ConfirmModal
 	open={asking === 'uninstall'}
 	title={m.components_uninstall_title({ name: shown.title })}
-	message={isBroken(row) ? m.components_uninstall_broken() : isUnreadable(row) ? m.components_force_message() : ''}
+	message={row.hookless ? m.components_uninstall_hookless() : ''}
 	onConfirm={confirmed}
 	onClose={() => (asking = null)}
 >

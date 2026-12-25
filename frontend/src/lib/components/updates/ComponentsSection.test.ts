@@ -100,23 +100,24 @@ describe('окно причины', () => {
 		await click('Удалить');
 		await fireEvent.click(screen.getByRole('checkbox'));
 		await click('Удалить');
-		expect(api.uninstallModule).toHaveBeenCalledExactlyOnceWith('terminal', 'delete', false);
+		expect(api.uninstallModule).toHaveBeenCalledExactlyOnceWith('terminal', 'delete');
 	});
 
-	it('a damaged component is removed at once: it has nothing to clean up with', async () => {
-		await show([failed({ actions: ['install', 'uninstall'] })]);
+	it('a damaged component is removed like any other: the core knows what to skip', async () => {
+		await show([failed({ actions: ['install', 'uninstall'], hookless: true })]);
 		await click('Терминал: причина');
 		await click('Удалить');
 		await click('Удалить');
-		expect(api.uninstallModule).toHaveBeenCalledExactlyOnceWith('terminal', 'keep', true);
+		expect(api.uninstallModule).toHaveBeenCalledExactlyOnceWith('terminal', 'keep');
 	});
 
-	it('a retry of an unreadable one goes past its clean-up', async () => {
-		await show([failed({ actions: ['uninstall'] })], {
-			errors: { terminal: { code: 'internal', message: 'x', kind: 'uninstall', force: false, settings: 'delete' } },
-		});
-		await click('Повторить');
-		expect(api.uninstallModule).toHaveBeenCalledExactlyOnceWith('terminal', 'delete', true);
+	it('an update without the link tells at once to install from it', async () => {
+		await show([failed({ name: 'x-foo', title: both('Чужой'), source: 'thirdParty', actions: ['install'] })]);
+		api.installModule.mockRejectedValue(Object.assign(new Error('ссылка не прочитана'), { code: 'conflict', details: { relink: true } }));
+		await click('Чужой: причина');
+		await click('Обновить');
+		await settled();
+		expect(screen.getByText('Поставьте компонент заново по ссылке.').closest('details')).toBeNull();
 	});
 
 	it.each([
@@ -434,7 +435,7 @@ describe('отказы', () => {
 		expect(screen.getByRole('alert').textContent).toContain('Не удалось удалить «Терминал»: компонент не убрал свои правила.');
 		await click('Удалить всё равно');
 		expect(api.uninstallModule).not.toHaveBeenCalled();
-		expect(screen.getByText('Правила компонента могли остаться до перезагрузки роутера.')).toBeTruthy();
+		expect(screen.getByText(/^Правила компонента могут остаться до перезагрузки роутера\./)).toBeTruthy();
 		expect(screen.getByText('Настройки компонента сохранятся.')).toBeTruthy();
 		await click('Удалить всё равно');
 		expect(api.uninstallModule).toHaveBeenCalledExactlyOnceWith('terminal', 'keep', true);
@@ -443,9 +444,10 @@ describe('отказы', () => {
 	it('the choice about the settings survives the failure', async () => {
 		await show([terminal()], errors({ code: 'ndms_rejected', kind: 'uninstall', force: true, settings: 'delete' }));
 		await click('Повторить');
-		expect(api.uninstallModule).toHaveBeenLastCalledWith('terminal', 'delete', false);
+		expect(api.uninstallModule).toHaveBeenLastCalledWith('terminal', 'delete', undefined);
 		await settled();
 		await click('Удалить всё равно');
+		expect(screen.getByText(/интерфейсы компонента.*Перезагрузка их не уберёт\.$/)).toBeTruthy();
 		expect(screen.getByText('Настройки компонента будут удалены.')).toBeTruthy();
 		await click('Удалить всё равно');
 		expect(api.uninstallModule).toHaveBeenLastCalledWith('terminal', 'delete', true);
@@ -458,7 +460,7 @@ describe('отказы', () => {
 
 	it.each([
 		['install', 'installModule', ['terminal']],
-		['uninstall', 'uninstallModule', ['terminal', 'keep', false]],
+		['uninstall', 'uninstallModule', ['terminal', 'keep', undefined]],
 	] as const)('retry repeats a failed %s', async (kind, fn, args) => {
 		await show([terminal()], errors({ kind }));
 		await click('Повторить');

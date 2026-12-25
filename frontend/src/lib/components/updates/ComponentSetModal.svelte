@@ -10,7 +10,7 @@
 	import type { ComponentsState } from './componentsState.svelte';
 	import { Request } from './request.svelte';
 	import ThirdPartySection from './ThirdPartySection.svelte';
-	import { carryChecked, initialChecked, isUnreadable, pickGroups, pickSummary, refusal, titleOf, toggle } from './view';
+	import { carryChecked, initialChecked, pickGroups, pickSummary, refusal, titleOf, toggle } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -36,7 +36,7 @@
 	const summary = $derived(catalog ? pickSummary(list, catalog, checked) : null);
 	const changed = $derived(summary !== null && summary.install.length + summary.uninstall.length > 0);
 	/** Снимаемые, которые за собой не уберут. */
-	const messy = $derived(list.filter((r) => summary?.uninstall.includes(r.name) && isUnreadable(r)).map((r) => r.title[locale.current]));
+	const messy = $derived(list.filter((r) => summary?.uninstall.includes(r.name) && r.hookless).map((r) => r.title[locale.current]));
 	const lacking = $derived(summary?.lacking ?? 0);
 	/** Не хватает — ядро сотрёт скачанный сторонний, если он ждёт; мало и с ним — откажет всему набору. */
 	const dropping = $derived(Boolean(catalog?.pending && summary?.tight && lacking <= catalog.pending.diskBytes));
