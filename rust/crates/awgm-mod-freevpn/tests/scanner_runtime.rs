@@ -30,7 +30,8 @@ use awgm_mod_freevpn::scanner::{
     ScanCoordinator, ScanRequest, ScanStage, ScanStatus, adaptive_budget_ms, adaptive_candidate,
     adaptive_profiles_for, build_sample_endpoints, build_scan_params_for_route,
     generate_find_junk_candidate, normalize_find_junk_request,
-    parse_engine_event_line, plan_scan_account_for_route, resolve_scan_route,
+    parse_engine_event_line, plan_auto_scan_account, plan_scan_account_for_route,
+    resolve_scan_route,
 };
 use awgm_mod_freevpn::scanner_exec::{ProcessOutcome, ScannerRuntime, run_warpscout_process};
 use awgm_mod_freevpn::warp::{
@@ -593,6 +594,47 @@ async fn scanner_item12_dedicated_account_first_and_narrow_fallback() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), "freevpn.key_in_use");
+}
+
+// B68: чей ключ берёт поиск автоподмены; регистрации нет ни в одной ветви. Мутация: ключ туннеля раньше
+// `scan_account` / не смотреть, чей ключ у внешнего туннеля / без аккаунта — сразу отказ → красный.
+#[test]
+fn auto_scan_account_prefers_free_keys() {
+    let primary = sample_account("prim", [74u8; 32]);
+    let scan_slot = sample_account("scan", [75u8; 32]);
+    let own_acct = sample_account("own", [76u8; 32]);
+    let data = |account: Option<&WarpAccount>, scan: Option<&WarpAccount>| ModuleData {
+        account: account.cloned(),
+        scan_account: scan.cloned(),
+        tunnel_accounts: vec![warp::TunnelAccount {
+            tunnel_mode: TargetMode::Kernel,
+            tunnel_id: "t-own".to_owned(),
+            account: own_acct.clone(),
+        }],
+        ..ModuleData::default()
+    };
+    let tun = |id: &str, key: &str| sample_tunnel(id, id, "opkgtun1", key, true, false, false);
+    let own = tun("t-own", &own_acct.public_key);
+    let on_primary = tun("t-prim", &primary.public_key);
+    let on_scan = tun("t-scan", &scan_slot.public_key);
+    let same_key = tun("t-same", &own_acct.public_key);
+    let pick = |d: &ModuleData, tunnels: &[&TunnelRef], outer: Option<&TunnelRef>| {
+        let tunnels: Vec<TunnelRef> = tunnels.iter().map(|t| (*t).clone()).collect();
+        plan_auto_scan_account(d, &tunnels, outer, "t-own").map(|a| a.id.clone()).map_err(|e| e.code())
+    };
+    let both = data(Some(&primary), Some(&scan_slot));
+    assert_eq!(pick(&both, &[&own], None), Ok("prim".to_owned()));
+    assert_eq!(pick(&both, &[&own, &on_primary], None), Ok("scan".to_owned()));
+    assert_eq!(pick(&both, &[&own, &on_primary, &on_scan], None), Ok("own".to_owned()));
+    let one = data(Some(&primary), None);
+    assert_eq!(pick(&one, &[&own, &on_primary], None), Ok("own".to_owned()));
+    let busy = Err("freevpn.key_in_use");
+    assert_eq!(pick(&one, &[&own, &on_primary, &same_key], None), busy);
+    assert_eq!(pick(&one, &[&own, &on_primary], Some(&own)), busy, "поиск через сам туннель");
+    // Основной аккаунт удалён, а у туннеля есть свой.
+    assert_eq!(pick(&data(None, None), &[&own], None), Ok("own".to_owned()));
+    let bare = ModuleData::default();
+    assert_eq!(pick(&bare, &[&own], None), Err("freevpn.no_account"));
 }
 
 // B28–B30: подбор маскировки в ручном скане: единичный ответ первого прогона его не кончает,

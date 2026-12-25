@@ -2,7 +2,16 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::data::Verdict;
+use awgm_proto::check::{CheckCause, CheckState};
+use awgm_proto::tunnel::Tunnel;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::api::St;
+use crate::data::{ModuleData, Verdict};
+use crate::error::FreeVpnError;
+use crate::log;
+use crate::runtime::SnapshotDir;
+use crate::scanner_exec::unix_now;
 
 /// Редкий поиск — раз в столько серий провалов (≈ 9 минут при проверке раз в 30 с).
 pub const SPARSE_EVERY: u32 = 6;
@@ -121,6 +130,11 @@ impl Book {
         self.queue.iter().any(|q| q == id)
     }
 
+    /// Обрывов нет.
+    pub fn is_empty(&self) -> bool {
+        self.episodes.is_empty()
+    }
+
     pub fn has_episode(&self, id: &str) -> bool {
         self.episodes.contains_key(id)
     }
@@ -205,6 +219,14 @@ impl Book {
         }
     }
 
+    /// Оставляет только туннели, для которых `keep` — `true`.
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.queue.retain(|id| keep(id));
+        self.episodes.retain(|id, _| keep(id));
+        self.active = self.active.take().filter(|id| keep(id));
+    }
+
+    #[cfg_attr(not(test), expect(dead_code))]
     /// Через сколько серий провалов начнётся следующий поиск; `None` — обрыва нет либо поиск уже
     /// идёт или ждёт очереди.
     pub fn next_in(&self, id: &str) -> Option<u32> {
@@ -216,6 +238,254 @@ impl Book {
             Some((SPARSE_EVERY - ep.skipped).max(1))
         } else {
             Some(1)
+        }
+    }
+}
+
+// ── Исполнитель ──
+
+/// Что разбудило исполнителя. Удалённый туннель — тоже `Changed`: решает снимок ядра.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Signal {
+    /// Серия провалов (`tunnel.check`, `failed`).
+    Failed(String),
+    /// Туннель снова отвечает (`tunnel.check`, `recovered`).
+    Recovered(String),
+    Changed,
+    /// Старт либо переподключение к `/events`: события могли пройти мимо.
+    Sync,
+}
+
+/// Чем кончилась последняя попытка, не поставившая работающего сервера.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LastAttempt {
+    /// Секунды Unix.
+    pub at: u64,
+    pub cause: Option<CheckCause>,
+    pub ended: Ended,
+    pub error_code: String,
+}
+
+/// Автоподмена в памяти: счёт обрывов и вход исполнителя.
+#[derive(Default)]
+pub(crate) struct Auto {
+    pub book: Book,
+    pub last: BTreeMap<String, LastAttempt>,
+    pub tx: Option<mpsc::UnboundedSender<Signal>>,
+}
+
+impl Auto {
+    /// Сервер сменил пользователь: прежний обрыв о новом сервере ничего не говорит.
+    pub fn replaced_by_user(&mut self, id: &str) {
+        self.book.forget(id);
+        self.last.remove(id);
+    }
+}
+
+/// Одна автоподмена: каким поиском искать, каких серверов не брать и почему понадобилась.
+#[derive(Debug, Clone)]
+pub(crate) struct AutoRun {
+    pub search: Search,
+    pub tried: Vec<String>,
+    pub cause: Option<CheckCause>,
+}
+
+/// Итог операции автоподмены.
+#[derive(Debug)]
+pub(crate) struct AutoEnd {
+    pub ended: Ended,
+    /// Серверы, которые операция поставила.
+    pub placed: Vec<String>,
+    pub error_code: String,
+}
+
+impl AutoEnd {
+    pub fn cancelled() -> Self {
+        Self { ended: Ended::Cancelled, placed: Vec::new(), error_code: String::new() }
+    }
+
+    pub fn failed(e: &FreeVpnError) -> Self {
+        let ended = match e {
+            FreeVpnError::NoWorkingAttempt(_) | FreeVpnError::NotConnected(_) => Ended::Empty,
+            // Сервер, может быть, сменён: скажет проверка.
+            FreeVpnError::OutcomeUnknown(_) => Ended::Swapped,
+            // Поиском занят пользователь.
+            FreeVpnError::ScannerBusy(_) => Ended::Cancelled,
+            _ => Ended::Failed,
+        };
+        Self { ended, placed: Vec::new(), error_code: e.code().to_owned() }
+    }
+}
+
+/// Нужна ли туннелю автоподмена: он включён, она не выключена, и туннель лежит. Дальше первой записи
+/// (`placed`) проверка говорит уже о новом сервере, и её состояние не спрашивается.
+pub(crate) fn wanted(d: &ModuleData, t: &Tunnel, placed: bool) -> bool {
+    t.enabled
+        && !d.autoswap_off.contains(&t.id.to_string())
+        && (placed || t.check.state == CheckState::Down)
+}
+
+/// Подменяет серверы по одному туннелю; кончается вместе с `Auto::tx`.
+pub(crate) async fn run_worker(st: St, mut rx: mpsc::UnboundedReceiver<Signal>) {
+    while let Some(sig) = rx.recv().await {
+        let mut seen = look(&st, &sig).await;
+        loop {
+            let next = st.auto().book.start_next();
+            let Some((id, search, tried)) = next else {
+                break;
+            };
+            swap(&st, &mut rx, &id, search, tried, seen.as_ref()).await;
+            // Что сказала проверка за время операции, видно по её состоянию.
+            seen = look(&st, &Signal::Changed).await;
+        }
+    }
+}
+
+/// Перечитывает туннели, сводит с ними обрывы и ставит итоги прежних подмен. Событие `failed` —
+/// провал, только если туннель лежит и сейчас: оно могло прийти уже после смены сервера.
+async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
+    let data = st.data();
+    // `tunnel.changed` приходит на каждый хук интерфейса: ждать нечего — читать незачем.
+    if *sig == Signal::Changed && st.auto().book.is_empty() && !data.awaits_verdict() {
+        return None;
+    }
+    let snapshot = match st.snapshot(&data).await {
+        Ok(s) => s,
+        Err(e) => {
+            log::warn(format_args!("автоподмена: туннели не прочитаны: {e}"));
+            return None;
+        }
+    };
+    let mut verdicts = Vec::new();
+    let changed = {
+        let mut auto = st.auto();
+        let before = auto.book.clone();
+        let own: Vec<&Tunnel> = snapshot.own_warp().collect();
+        let alive = |id: &str| own.iter().any(|t| t.id.to_string() == id);
+        auto.book.retain(alive);
+        auto.last.retain(|id, _| alive(id));
+        for t in own {
+            let id = t.id.to_string();
+            let server = &t.peer.endpoint;
+            let state = t.check.state;
+            let awaits = data.awaits_verdict_of(&id, server);
+            let verdict = if !t.enabled || data.autoswap_off.contains(&id) {
+                auto.book.forget(&id);
+                match state {
+                    CheckState::Ok if awaits => Some(Verdict::Works),
+                    CheckState::Down if awaits => Some(Verdict::NotWorking),
+                    _ => None,
+                }
+            } else {
+                let fresh = !auto.book.has_episode(&id);
+                if awaits {
+                    auto.book.awaits(&id, server);
+                }
+                match (state, sig) {
+                    (CheckState::Ok, _) => auto.book.recovered(&id),
+                    (CheckState::Failing, Signal::Recovered(s)) if *s == id => {
+                        auto.book.recovered(&id)
+                    }
+                    (CheckState::Down, Signal::Failed(s)) if *s == id => {
+                        auto.book.failed(&id).verdict
+                    }
+                    (CheckState::Down, Signal::Sync) if fresh => auto.book.failed(&id).verdict,
+                    _ => None,
+                }
+            };
+            verdicts.extend(verdict.map(|v| (id, server.clone(), v)));
+        }
+        before != auto.book
+    };
+    let settled = !verdicts.is_empty();
+    if settled {
+        let saved = st
+            .update(move |d| {
+                for (id, server, verdict) in verdicts {
+                    d.set_verdict(&id, &server, verdict);
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(e) = saved {
+            log::warn(format_args!("итог автоподмены не записан: {e}"));
+        }
+    }
+    if changed || settled {
+        st.publish("autoswap").await;
+    }
+    Some(snapshot)
+}
+
+/// Одна операция: запускает её, следит за сигналами и записывает, чем кончилась.
+async fn swap(
+    st: &St,
+    rx: &mut mpsc::UnboundedReceiver<Signal>,
+    id: &str,
+    search: Search,
+    tried: Vec<String>,
+    seen: Option<&SnapshotDir>,
+) {
+    let now = seen.and_then(|s| s.own_warp().find(|t| t.id.to_string() == id));
+    let cause = now.and_then(|t| t.check.last.as_ref()?.cause);
+    let server = now.map(|t| t.peer.endpoint.clone());
+    let run = AutoRun { search, tried, cause };
+    let end = match st.scanner.start_auto_swap(st.clone(), id, run, unix_now()).await {
+        Ok(done) => watch_over(st, rx, id, server.as_deref(), done).await,
+        Err(e) => {
+            log::warn(format_args!("автоподмена сервера туннеля {id} не началась: {e}"));
+            AutoEnd::failed(&e)
+        }
+    };
+    {
+        let mut auto = st.auto();
+        if end.ended == Ended::Swapped {
+            auto.last.remove(id);
+        } else if auto.book.is_active(id) {
+            let last = LastAttempt {
+                at: unix_now() as u64,
+                cause,
+                ended: end.ended,
+                error_code: end.error_code,
+            };
+            auto.last.insert(id.to_owned(), last);
+        }
+        auto.book.ended(id, end.ended, end.placed);
+    }
+    st.publish("autoswap").await;
+}
+
+/// Ждёт конца операции и отменяет её, если подмена больше не нужна. `server` — адрес туннеля на
+/// старте: другой — операция уже поставила новый.
+async fn watch_over(
+    st: &St,
+    rx: &mut mpsc::UnboundedReceiver<Signal>,
+    id: &str,
+    server: Option<&str>,
+    mut done: oneshot::Receiver<AutoEnd>,
+) -> AutoEnd {
+    let mut open = true;
+    loop {
+        tokio::select! {
+            biased;
+            end = &mut done => return end.unwrap_or_else(|_| AutoEnd::cancelled()),
+            sig = rx.recv(), if open => {
+                let Some(sig) = sig else {
+                    open = false;
+                    continue;
+                };
+                let Some(snapshot) = look(st, &sig).await else {
+                    continue;
+                };
+                let data = st.data();
+                let still = snapshot.own_warp().any(|t| {
+                    t.id.to_string() == id
+                        && wanted(&data, t, server.is_none_or(|s| s != t.peer.endpoint))
+                });
+                if !still {
+                    st.scanner.stop_auto().await;
+                }
+            }
         }
     }
 }

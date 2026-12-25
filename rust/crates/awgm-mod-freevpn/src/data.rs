@@ -120,6 +120,13 @@ pub struct SwapRecord {
     pub verdict: Option<Verdict>,
 }
 
+impl SwapRecord {
+    /// Поставила автоподмена, а итога ещё нет.
+    fn awaits_verdict(&self) -> bool {
+        self.auto && self.verdict.is_none()
+    }
+}
+
 /// Смены сервера одного туннеля.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -308,6 +315,31 @@ impl ModuleData {
         log.items.push(record);
         let extra = log.items.len().saturating_sub(HISTORY_MAX);
         log.items.drain(..extra);
+    }
+
+    /// Ждёт ли итога хоть одна автоподмена.
+    pub fn awaits_verdict(&self) -> bool {
+        self.swaps
+            .values()
+            .any(|log| log.items.last().is_some_and(SwapRecord::awaits_verdict))
+    }
+
+    /// Ждёт ли итога автоподмена, которая поставила туннелю его нынешний сервер `endpoint`.
+    pub fn awaits_verdict_of(&self, tunnel_id: &str, endpoint: &str) -> bool {
+        self.swaps
+            .get(tunnel_id)
+            .and_then(|log| log.items.last())
+            .is_some_and(|r| r.awaits_verdict() && r.new_endpoint == endpoint)
+    }
+
+    /// Пишет итог автоподмены, которая поставила `endpoint`. Сервер с тех пор сменили — итог уже не
+    /// о нём, писать нечего.
+    pub fn set_verdict(&mut self, tunnel_id: &str, endpoint: &str, verdict: Verdict) {
+        if self.awaits_verdict_of(tunnel_id, endpoint)
+            && let Some(last) = self.swaps.get_mut(tunnel_id).and_then(|l| l.items.last_mut())
+        {
+            last.verdict = Some(verdict);
+        }
     }
 
     /// Запоминает отпечаток собранной модулем маскировки туннеля; `None` — маскировка дана

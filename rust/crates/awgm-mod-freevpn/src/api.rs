@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::atomic::AtomicU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use awgm_proto::check::CheckCause;
 use awgm_proto::core::Core;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::{HEADER_CORE_VERSION, VERSION};
@@ -28,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
+use crate::autoswap::{self, Auto};
 use crate::data::{
     ModuleData, PendingCreate, Place, SwapRecord, check_exclusions, exclusions_for, read_store,
     same_account_identity, update_store,
@@ -76,6 +78,7 @@ pub struct St {
     retire_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Route>>>>,
     op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
     retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
+    auto: Arc<std::sync::Mutex<Auto>>,
 }
 
 struct RetireInFlightGuard {
@@ -130,6 +133,19 @@ impl St {
             retire_tx: Arc::new(std::sync::Mutex::new(None)),
             op_tx: Arc::new(std::sync::Mutex::new(None)),
             retiring_ids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
+            auto: Arc::default(),
+        }
+    }
+
+    /// Автоподмена в памяти. Замок — только на чтение и правку полей.
+    pub(crate) fn auto(&self) -> std::sync::MutexGuard<'_, Auto> {
+        self.auto.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Будит исполнителя автоподмены.
+    pub(crate) fn signal(&self, sig: autoswap::Signal) {
+        if let Some(tx) = &self.auto().tx {
+            let _ = tx.send(sig);
         }
     }
 
@@ -475,7 +491,7 @@ fn next_seq() -> u64 {
     }
 }
 
-fn salt_now() -> u64 {
+pub(crate) fn salt_now() -> u64 {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -731,6 +747,8 @@ async fn account_register(
     warp::normalize_relay_base_url(&body.relay_url)?;
 
     let public = spawn_account_op(st, explicit_route.clone(), move |st| async move {
+        // Аккаунт есть, перевыпуска не просили — менять нечего, автоподмене он не мешает.
+        let _turn = if body.force { Some(st.scanner.yield_auto().await) } else { None };
         let public = {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
@@ -799,6 +817,7 @@ async fn account_import(
     let now = unix_now();
 
     let account = spawn_op(st, move |st| async move {
+        let _turn = st.scanner.yield_auto().await;
         let mut drafted = false;
         let result: Result<PublicWarpAccount, FreeVpnError> = async {
             let _lock = st.op_lock.lock().await;
@@ -877,6 +896,7 @@ async fn account_license(
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
 
     let public = spawn_op(st, move |st| async move {
+        let _turn = st.scanner.yield_auto().await;
         let public = {
             let _lock = st.op_lock.lock().await;
             let data = st.data();
@@ -904,6 +924,7 @@ async fn account_address(
     let body: Body = parse_body(b)?;
 
     let public = spawn_op(st, move |st| async move {
+        let _turn = st.scanner.yield_auto().await;
         let public = {
             let _lock = st.op_lock.lock().await;
             let data = st.data();
@@ -940,6 +961,7 @@ async fn account_delete(
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
 
     spawn_account_op(st, explicit_route, move |st| async move {
+        let _turn = st.scanner.yield_auto().await;
         {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
@@ -1127,6 +1149,7 @@ async fn apply_post(
                 .into());
             }
             spawn_account_op(st, explicit_route.clone(), move |st| async move {
+                let _turn = st.scanner.yield_auto().await;
                 warp_create(&st, req, explicit_route, now).await
             })
             .await?
@@ -1134,6 +1157,7 @@ async fn apply_post(
         "swap" => {
             warp::valid_endpoint(&req.endpoint)?;
             spawn_account_op(st, explicit_route, move |st| async move {
+                let _turn = st.scanner.yield_auto().await;
                 warp_swap_unified(&st, req, SwapBy::User)
                     .await?
                     .ok_or_else(|| FreeVpnError::Upstream("смена сервера отменена".to_owned()))
@@ -1414,6 +1438,8 @@ pub(crate) enum SwapBy {
         cancel: watch::Receiver<bool>,
         ping_ms: u32,
         step: SwapStep,
+        /// Операцию начала автоподмена — и почему.
+        auto: Option<Option<CheckCause>>,
     },
 }
 
@@ -1422,15 +1448,16 @@ pub(crate) enum SwapBy {
 /// поэтому занятость она не проверяет и черновики регистраций не сводит: незавершённая регистрация
 /// может ещё идти. От чужих правок на время `PUT` её защищает `mark_create_in_flight`, поэтому
 /// `op_lock` она отпускает: остальные получают отказ сразу, а не ждут ядро (B48).
-/// `None` — операция отменена до отправки `PUT`, туннель не тронут.
+/// `None` — операция отменена до отправки `PUT`, туннель не тронут; у автоподмены — ещё и когда
+/// туннель к этому времени ожил, выключен либо выключена она сама.
 pub(crate) async fn warp_swap_unified(
     st: &St,
     req: ApplyRequest,
     by: SwapBy,
 ) -> Result<Option<ApplyResult>, FreeVpnError> {
-    let (get_warp_cancel, ping_ms, step) = match by {
-        SwapBy::User => (None, 0, SwapStep::First),
-        SwapBy::GetWarp { cancel, ping_ms, step } => (Some(cancel), ping_ms, step),
+    let (get_warp_cancel, ping_ms, step, auto) = match by {
+        SwapBy::User => (None, 0, SwapStep::First, None),
+        SwapBy::GetWarp { cancel, ping_ms, step, auto } => (Some(cancel), ping_ms, step, auto),
     };
     let created = step == SwapStep::Created;
     let result = {
@@ -1470,7 +1497,9 @@ pub(crate) async fn warp_swap_unified(
         let body = serde_json::to_value(&body)
             .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
 
-        if get_warp_cancel.as_ref().is_some_and(|c| *c.borrow()) {
+        if get_warp_cancel.as_ref().is_some_and(|c| *c.borrow())
+            || auto.is_some() && !autoswap::wanted(&data, &raw_t, step != SwapStep::First)
+        {
             return Ok(None);
         }
         let lock = get_warp_cancel.is_none().then_some(lock);
@@ -1488,6 +1517,9 @@ pub(crate) async fn warp_swap_unified(
             Some(lock) => lock,
             None => st.op_lock.lock().await,
         };
+        if auto.is_none() {
+            st.auto().replaced_by_user(&prepared.target_id);
+        }
         let now = unix_now() as u64;
         let place = Place::new(&req.colo, &prepared.target_endpoint, now);
         let id = prepared.target_id.clone();
@@ -1495,8 +1527,8 @@ pub(crate) async fn warp_swap_unified(
         let swapped = raw_t.peer.endpoint != prepared.target_endpoint;
         let record = (swapped && !created).then(|| SwapRecord {
             at: now,
-            auto: false,
-            cause: None,
+            auto: auto.is_some(),
+            cause: auto.flatten(),
             old_endpoint: raw_t.peer.endpoint.clone(),
             new_endpoint: prepared.target_endpoint.clone(),
             old_colo: old_colo.unwrap_or_default(),
@@ -1594,6 +1626,7 @@ async fn scan_start(
 ) -> Result<Json<ScanStatus>, Fail> {
     require_ready(&st)?;
     let req: ScanRequest = parse_optional_body(b)?;
+    let _turn = st.scanner.yield_auto().await;
     let status = st
         .scanner
         .start_scan(st.clone(), req, salt_now(), unix_now())
@@ -1617,6 +1650,7 @@ async fn find_junk_start(
 ) -> Result<Json<FindJunkStatus>, Fail> {
     require_ready(&st)?;
     let req: FindJunkRequest = parse_optional_body(b)?;
+    let _turn = st.scanner.yield_auto().await;
     let status = st
         .scanner
         .start_find_junk(st.clone(), req, salt_now(), unix_now())
@@ -1667,6 +1701,7 @@ async fn get_warp_start(
 ) -> Result<Json<GetWarpStatus>, Fail> {
     require_ready(&st)?;
     let req: GetWarpRequest = parse_optional_body(b)?;
+    let _turn = st.scanner.yield_auto().await;
     let status = st
         .scanner
         .start_get_warp(st.clone(), req, salt_now(), unix_now())
@@ -1688,6 +1723,7 @@ async fn get_warp_stop(
 mod tests {
     use std::fs::OpenOptions;
     use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1703,8 +1739,11 @@ mod tests {
     use tokio::sync::{mpsc, oneshot};
 
     use super::{NAME, St, account_register, apply_post, spawn_op};
+    use crate::autoswap::{AutoRun, Search};
     use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
+    use crate::error::FreeVpnError;
     use crate::fetch::FetchClient;
+    use crate::scanner_exec::ScannerRuntime;
     use crate::warp::{self, TokenOrigin, WARP_PEER_PUBLIC_KEY, WarpAccount};
 
     async fn test_state(name: &str) -> (TmpDir, FakeCore, St) {
@@ -2083,6 +2122,28 @@ mod tests {
         let _ = apply_post(State(st), Ok(Bytes::from(body.to_string()))).await.ok().unwrap();
         tokio::task::yield_now().await;
         assert_eq!(*seen.lock().unwrap(), [(1, 1)]);
+    }
+
+    // B67: автоподмена отменена, а поиск ещё не начат: следующий туннель из очереди не должен занять его
+    // раньше пользователя. Мутация: метку не проверять → красный.
+    #[tokio::test]
+    async fn auto_waits_while_the_user_takes_the_search() {
+        let (dir, _fake, mut st) = test_state("fv-user-turn").await;
+        let bin = dir.join("bin/awgm-warpscout");
+        std::fs::create_dir(dir.join("bin")).unwrap();
+        // Аккаунтов нет — до запуска дело не дойдёт.
+        std::fs::write(&bin, "").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        st.scanner = ScannerRuntime::new(dir.join("."));
+        let start = || {
+            let run = AutoRun { search: Search::Fast, tried: Vec::new(), cause: None };
+            st.scanner.start_auto_swap(st.clone(), "t-swpaaa", run, 1)
+        };
+        let turn = st.scanner.yield_auto().await;
+        assert!(matches!(start().await, Err(FreeVpnError::ScannerBusy(_))));
+        drop(turn);
+        assert!(start().await.is_ok());
+        st.scanner.shutdown().await;
     }
 
     // `retire_pending_account` вне `op_lock` не отправляет `DELETE`, если аккаунт снова стал

@@ -380,6 +380,15 @@ impl SnapshotDir {
         Ok(tun.clone())
     }
 
+    /// Свои туннели WARP — те, что ведёт автоподмена.
+    pub(crate) fn own_warp(&self) -> impl Iterator<Item = &Tunnel> {
+        self.raw
+            .iter()
+            .zip(&self.tunnels)
+            .filter(|(_, t)| t.owned && t.is_warp)
+            .map(|(raw, _)| raw)
+    }
+
     pub fn raw_tunnel(&self, mode: TargetMode, id: &str) -> Option<Tunnel> {
         self.raw
             .iter()

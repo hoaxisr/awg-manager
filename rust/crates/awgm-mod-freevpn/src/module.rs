@@ -8,6 +8,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use awgm_proto::check::CheckEvent;
 use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
@@ -17,6 +18,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::api::{self, Route, St};
+use crate::autoswap::{self, Signal};
 use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
@@ -133,9 +135,10 @@ pub async fn run_with(
 
     let mut retire_worker: Option<JoinHandle<()>> = None;
     let mut event_worker: Option<JoinHandle<()>> = None;
+    let mut auto_worker: Option<JoinHandle<()>> = None;
     let code = tokio::select! {
         () = stop => exit::OK,
-        r = lifecycle(&core, &st, &mut retire_worker, &mut event_worker) => {
+        r = lifecycle(&core, &st, &mut retire_worker, &mut event_worker, &mut auto_worker) => {
             let Err(code) = r;
             code
         }
@@ -146,6 +149,10 @@ pub async fn run_with(
     server.close().await;
     st.scanner.shutdown().await;
     if let Some(worker) = event_worker.take() {
+        let _ = worker.await;
+    }
+    st.auto().tx = None;
+    if let Some(worker) = auto_worker.take() {
         let _ = worker.await;
     }
     st.set_op_tx(None);
@@ -300,6 +307,7 @@ async fn lifecycle(
     st: &St,
     retire_worker: &mut Option<JoinHandle<()>>,
     event_worker: &mut Option<JoinHandle<()>>,
+    auto_worker: &mut Option<JoinHandle<()>>,
 ) -> Result<Infallible, u8> {
     let mut events = start::connected(core).await?;
     converge(st).await.map_err(|e| {
@@ -315,6 +323,8 @@ async fn lifecycle(
     // в нём снятия.
     let (wake_tx, wake_rx) = mpsc::unbounded_channel();
     st.set_retire_tx(Some(wake_tx));
+    let (auto_tx, auto_rx) = mpsc::unbounded_channel();
+    st.auto().tx = Some(auto_tx);
     // До `POST /ready`: сразу после его ответа ядро уже проксирует запросы. При отказе снимет `run`.
     st.ready.store(true, Ordering::SeqCst);
     start::ready(core).await?;
@@ -328,6 +338,9 @@ async fn lifecycle(
     // Обработка `converge` и `tunnel.deleted` вынесена из цикла чтения `/events`.
     let (ev_tx, ev_rx) = mpsc::unbounded_channel::<EventJob>();
     *event_worker = Some(tokio::spawn(run_event_worker(st.clone(), ev_rx)));
+    // Туннель мог лечь, пока модуль не работал.
+    st.signal(Signal::Sync);
+    *auto_worker = Some(tokio::spawn(autoswap::run_worker(st.clone(), auto_rx)));
 
     loop {
         match start::next(&mut events).await? {
@@ -337,15 +350,22 @@ async fn lifecycle(
                 // И `tunnel.changed`: проверка связи перечитает туннель.
                 st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::Converge("connected"));
+                st.signal(Signal::Sync);
             }
             CoreEvent::TunnelChanged { .. } => {
                 st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::Converge("tunnel_changed"));
+                st.signal(Signal::Changed);
             }
             CoreEvent::TunnelDeleted { id } => {
                 st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::TunnelDeleted(id.to_string()));
+                st.signal(Signal::Changed);
             }
+            CoreEvent::TunnelCheck { id, state } => st.signal(match state {
+                CheckEvent::Failed => Signal::Failed(id.to_string()),
+                CheckEvent::Recovered => Signal::Recovered(id.to_string()),
+            }),
             CoreEvent::Viewers { present } => {
                 st.set_viewers(present);
             }
