@@ -465,7 +465,8 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 
 	// «Работал» — до правки: у пира, поставленного ею заново, рукопожатия ещё
 	// нет, и после svc.Update туннель выглядит поднимающимся.
-	wasRunning := h.svc.GetState(ctx, id).State == tunnel.StateRunning
+	stateBefore := h.svc.GetState(ctx, id)
+	wasRunning := stateBefore.State == tunnel.StateRunning
 
 	// Service handles runtime RCI based on the diff between existing
 	// (pre-patch snapshot) and merged (post-patch state). Storage save
@@ -544,9 +545,16 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 
 	// Handle primary connection / ISP interface route changes for running tunnels.
 	// Routing is only applied during Start, so restart the tunnel to pick up changes.
+	//
+	// NativeWG — и поднимающийся, и сломанный: другой WAN выбирают как раз
+	// туннелю, который через прежний не поднимается, а svc.Update одну привязку
+	// роутеру не шлёт. Kernel маршрут уже перенёс (applyDiffKernel).
+	// Выключенного в панели, но поднятого мимо неё, перезапуск включил бы.
+	coming := existing.Backend == "nativewg" && saved.Enabled &&
+		service.ShouldSyncRuntime(stateBefore)
 	routeChanged := merged.ISPInterface != oldISPInterface
 	restarted := false
-	if routeChanged && wasRunning {
+	if routeChanged && (wasRunning || coming) {
 		err := h.orch.HandleEvent(ctx, orchestrator.Event{
 			Type: orchestrator.EventRestart, Tunnel: id,
 		})
