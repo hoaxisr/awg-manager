@@ -209,6 +209,15 @@ describe('warpscoutUi', () => {
 		expect(active.activeProfileId).toBe('b');
 	});
 
+	it('sanitizeConfig fills cleared junk fields with the 10/40/70 default and keeps a saved jc', () => {
+		const cleared = config();
+		cleared.awg = { signatureProfile: 'quic_initial', jc: '', jmin: '', jmax: '' } as unknown as WarpConfig['awg'];
+		expect(sanitizeConfig(cleared).awg).toMatchObject({ jc: 10, jmin: 40, jmax: 70 });
+		const saved = config();
+		saved.awg.jc = 4;
+		expect(sanitizeConfig(saved).awg.jc).toBe(4);
+	});
+
 	it('sectionEqual treats an omitted and an empty activeProfileId as the same', () => {
 		const server = config({ profiles: [profile('a')] });
 		expect(sectionEqual({ ...server, activeProfileId: '' }, server, 'profiles')).toBe(true);

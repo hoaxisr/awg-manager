@@ -116,6 +116,10 @@ func TestUpdateNWG_PathSwitchStartRefused_Restores(t *testing.T) {
 			if strings.LastIndex(all, "OLDPRIV") < strings.Index(all, "NEWPRIV") {
 				t.Fatalf("прежний ключ не возвращён: %s", all)
 			}
+			// Прежний поднят перезапуском — рукопожатия у него ещё нет.
+			if got := !orch.QuiescentUntil("awg20").IsZero(); got == refuse {
+				t.Errorf("окно подъёма %v", got)
+			}
 			if got := ups(); got != 1 {
 				t.Fatalf("прежний туннель запускали %d раз, ждали 1", got)
 			}

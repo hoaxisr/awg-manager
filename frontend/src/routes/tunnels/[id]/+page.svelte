@@ -296,6 +296,7 @@
 			const saved = await tunnels.update(tunnelId, buildUpdatePayload());
 			notifications.success(m.tunnel_detail_saved());
 			if (saved.needsRestart) notifications.warning(m.tunnel_detail_saved_needs_restart());
+			saved.warnings?.forEach((w) => notifications.warning(w));
 			goto('/');
 		} catch (e) {
 			notifications.error(m.tunnels_error_with_message({ message: (e as Error).message }));
@@ -311,8 +312,11 @@
 		const isRunning = tunnel.state === 'running';
 		actionStatus = 'loading';
 		saving = true;
+		let saved = false;
 		try {
-			await tunnels.update(tunnelId, buildUpdatePayload());
+			const { warnings } = await tunnels.update(tunnelId, buildUpdatePayload());
+			saved = true;
+			warnings?.forEach((w) => notifications.warning(w));
 			if (isRunning) {
 				await tunnels.restart(tunnelId);
 			} else {
@@ -321,7 +325,9 @@
 			notifications.success(isRunning ? m.tunnel_detail_saved_restarted() : m.tunnel_detail_saved_started());
 			goto('/');
 		} catch (e) {
-			notifications.error(m.tunnels_error_with_message({ message: (e as Error).message }));
+			const reason = (e as Error).message;
+			if (saved) notifications.warning(m.tunnel_detail_saved_not_started({ reason }));
+			else notifications.error(m.tunnels_error_with_message({ message: reason }));
 			showActionResult('error');
 		} finally {
 			saving = false;
@@ -349,10 +355,12 @@
 		savingIsp = true;
 		try {
 			const ispLabel = ispLabelToSave(value, currentIsp, allTunnels, [...wanInterfaces, ...allInterfaces]);
-			await api.updateTunnel(tunnelId, {
+			const saved = await api.updateTunnel(tunnelId, {
 				ispInterface: value,
 				ispInterfaceLabel: ispLabel,
 			});
+			if (saved.startError) notifications.warning(m.tunnel_detail_saved_not_started({ reason: saved.startError }));
+			saved.warnings?.forEach((w) => notifications.warning(w));
 			tunnel.ispInterface = value === 'auto' ? '' : value;
 			tunnel.ispInterfaceLabel = ispLabel;
 			tunnels.invalidate();

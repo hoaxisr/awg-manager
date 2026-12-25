@@ -434,7 +434,7 @@ export const LIMITS = {
 	cooldownSec: { def: 120, min: 1, max: 86400 },
 	maxRttMs: { def: 0, min: 0, max: 10000 },
 	searchSeconds: { def: 30, min: 12, max: 120 },
-	jc: { def: 4, min: 0, max: 128 },
+	jc: { def: 10, min: 0, max: 128 },
 	jmin: { def: 40, min: 0, max: 1280 },
 	jmax: { def: 70, min: 0, max: 1280 },
 	maxHits: { def: 20, min: 1, max: 100 },

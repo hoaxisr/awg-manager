@@ -36,6 +36,8 @@ func (o *Orchestrator) executeOne(ctx context.Context, action Action) error {
 		return o.executeStartNativeWG(ctx, action)
 	case ActionReconcileNativeWG:
 		return o.executeReconcileNativeWG(ctx, action)
+	case ActionRepairNativeWG:
+		return o.executeRepairNativeWG(ctx, action)
 	case ActionStopKernel:
 		return o.executeStopKernel(ctx, action)
 	case ActionStopNativeWG:
@@ -460,6 +462,30 @@ func (o *Orchestrator) executeReconcileNativeWG(ctx context.Context, action Acti
 	}
 
 	return o.executeStartNativeWG(ctx, action)
+}
+
+// executeRepairNativeWG запускает туннель, у которого на роутере нет пира или его
+// сетей: сам NDMS такой не соединит. Пир на месте — ничего не делает. Замок
+// туннеля уже взят, поэтому executeActions.
+func (o *Orchestrator) executeRepairNativeWG(ctx context.Context, action Action) error {
+	if o.nwgOp == nil {
+		return fmt.Errorf("NativeWG backend not available")
+	}
+	stored, err := o.store.Get(action.Tunnel)
+	if err != nil {
+		return tunnel.ErrNotFound
+	}
+	if !o.nwgOp.PeerLost(ctx, stored) {
+		return nil
+	}
+	o.appLog.Info("repair", action.Tunnel, "на роутере нет пира туннеля или его сетей — запускаем заново")
+	actions := []Action{{Type: ActionStartNativeWG, Tunnel: action.Tunnel}}
+	o.mu.Lock()
+	if t := o.state.tunnels[action.Tunnel]; t != nil {
+		actions = appendPostStartActions(actions, t)
+	}
+	o.mu.Unlock()
+	return o.executeActions(ctx, actions)
 }
 
 // executeStopKernel stops a kernel tunnel.

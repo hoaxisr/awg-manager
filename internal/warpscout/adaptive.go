@@ -121,6 +121,7 @@ func (s *Service) runCandidates(
 	defer cancel()
 	deadline, _ := budgetCtx.Deadline()
 	r := newFindJunkRand()
+	jcs := junkCounts(r)
 	for i, c := range adaptiveCandidates {
 		remMs := int(time.Until(deadline).Milliseconds())
 		if remMs < 100 {
@@ -130,7 +131,7 @@ func (s *Service) runCandidates(
 		if pool, ok := signature.PresetDomains(c.hostPreset); c.hostPreset != "" && ok && len(pool) > 0 {
 			opts.Domain = pool[r.Intn(len(pool))]
 		}
-		cand, _, _, err := generateJunkCandidate(r, c.profile, opts, c.hostPreset, "")
+		cand, _, _, err := generateJunkCandidate(r, jcs[i%len(jcs)], c.profile, opts, c.hostPreset, "")
 		if err != nil {
 			return finish(err)
 		}

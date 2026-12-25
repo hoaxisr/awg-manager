@@ -26,7 +26,8 @@ type Deps interface {
 	// UpdateTunnelSettings changes individual settings the way the web
 	// interface's tunnel card does — same checks, a running tunnel applied
 	// live or restarted when the WAN connection changes — and returns the
-	// tunnel afterwards with any address conflicts the edit introduced.
+	// tunnel afterwards with any address conflicts the edit introduced
+	// and a note when the edit waits for the tunnel to be back online.
 	UpdateTunnelSettings(ctx context.Context, in TunnelSettingsInput) (TunnelDetail, []string, error)
 
 	ListDNSRoutes(ctx context.Context) ([]DNSRoute, error)

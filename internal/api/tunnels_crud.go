@@ -215,6 +215,7 @@ func awg3ErrorCode(err error) string {
 // Update updates an existing tunnel.
 //
 //	@Summary		Update tunnel
+//	@Description	Поле startError в ответе: правка сохранена, но перезапуск туннеля ради неё не удался — причина.
 //	@Tags			tunnels
 //	@Accept			json
 //	@Produce		json
@@ -264,6 +265,9 @@ func (h *TunnelsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if edited.NeedsRestart {
 		resp["needsRestart"] = true
+	}
+	if edited.StartError != "" {
+		resp["startError"] = edited.StartError
 	}
 	response.Success(w, resp)
 }
@@ -334,12 +338,23 @@ func validateTunnelChain(store *storage.AWGTunnelStore, id, isp string) error {
 	return editRefused("цепочка туннелей замыкается на себя", "TUNNEL_CHAIN_CYCLE")
 }
 
-// EditedTunnel — итог EditTunnel. Warnings — конфликты адресов после правки. NeedsRestart — правка убрала параметр
+// BringUpContext — контекст подъёма туннеля, который остановили мы сами, и
+// доведения сохранённой правки. Отмену запроса он не слушает: оркестратор на
+// уже отменённом контексте ничего не начинает, и закрытая вкладка оставила бы
+// туннель остановленным (F520), а правку — неприменённой.
+func BringUpContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), orchestrator.BringUpLimit)
+}
+
+// EditedTunnel — итог EditTunnel. Warnings — конфликты адресов после правки и
+// то, что применится не сразу. NeedsRestart — правка убрала параметр
 // из .conf работающего kernel-туннеля: ядро держит прежнее значение до
-// перезапуска (#1210).
+// перезапуска (#1210). StartError — правка сохранена, но перезапуск ради неё
+// не удался: причина (F1082).
 type EditedTunnel struct {
 	Warnings     []string
 	NeedsRestart bool
+	StartError   string
 }
 
 // EditTunnel применяет правку req к туннелю id — всё, что делает POST
@@ -462,12 +477,19 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		}
 	}
 
+	// «Работал» — до правки: у пира, поставленного ею заново, рукопожатия ещё
+	// нет, и после svc.Update туннель выглядит поднимающимся.
+	stateBefore := h.svc.GetState(ctx, id)
+	wasRunning := stateBefore.State == tunnel.StateRunning
+
 	// Service handles runtime RCI based on the diff between existing
 	// (pre-patch snapshot) and merged (post-patch state). Storage save
 	// happens AFTER service runs. Fail-closed: if the service can't apply
 	// the change to the running interface, we don't persist it either,
 	// otherwise on-disk state would diverge from the live state.
-	if err := h.svc.Update(ctx, existing, &merged); err != nil {
+	err = h.svc.Update(ctx, existing, &merged)
+	deferred := errors.Is(err, tunnel.ErrApplyDeferred)
+	if err != nil && !deferred {
 		if errors.Is(err, tunnel.ErrOperationInProgress) {
 			// Занятый per-tunnel замок — ретраибельный конфликт, а не отказ
 			// правки: карточка цела, туннель просто занят своим действием
@@ -509,6 +531,11 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		return EditedTunnel{}, editRefused(err.Error(), "UPDATE_FAILED")
 	}
 
+	// Правка в записи: остальное — перезапуск, DNS выходов — доводится, даже
+	// если клиент ушёл.
+	ctx, cancel := BringUpContext(ctx)
+	defer cancel()
+
 	// Sync orchestrator's in-memory cache with the new storage state
 	// before we hit StopMonitoring / RestartEvent etc. — decide() reads
 	// the cache, and a stale PingCheck flag here causes later events to
@@ -517,14 +544,15 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		h.orch.RefreshTunnelState(id)
 	}
 
+	// Остановленный, пока шла правка, работающим уже не считается: перезапуск
+	// включил бы его обратно.
+	wasRunning = wasRunning && saved.Enabled == existing.Enabled
+
 	// Handle pingCheck changes
 	if h.pingCheck != nil {
-		stateInfo := h.svc.GetState(ctx, id)
-		isRunning := stateInfo.State == tunnel.StateRunning
-
 		if oldPingCheckEnabled != newPingCheckEnabled {
 			// Toggle: start or stop monitoring
-			if newPingCheckEnabled && isRunning {
+			if newPingCheckEnabled && wasRunning {
 				h.pingCheck.StartMonitoring(id, merged.Name)
 			} else if !newPingCheckEnabled {
 				h.pingCheck.StopMonitoring(id)
@@ -536,20 +564,25 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 
 	// Handle primary connection / ISP interface route changes for running tunnels.
 	// Routing is only applied during Start, so restart the tunnel to pick up changes.
+	//
+	// NativeWG — и поднимающийся, и сломанный: другой WAN выбирают как раз
+	// туннелю, который через прежний не поднимается, а svc.Update одну привязку
+	// роутеру не шлёт. Kernel маршрут уже перенёс (applyDiffKernel).
+	// Выключенного в панели, но поднятого мимо неё, перезапуск включил бы.
+	coming := existing.Backend == "nativewg" && saved.Enabled &&
+		service.ShouldSyncRuntime(stateBefore)
 	routeChanged := merged.ISPInterface != oldISPInterface
-	restarted := false
-	if routeChanged {
-		stateInfo := h.svc.GetState(ctx, id)
-		if stateInfo.State == tunnel.StateRunning {
-			err := h.orch.HandleEvent(ctx, orchestrator.Event{
-				Type: orchestrator.EventRestart, Tunnel: id,
-			})
-			if err != nil {
-				h.log.Warn("update", merged.Name, "Restart for routing changes failed: "+err.Error())
-			} else {
-				restarted = true
-				h.log.Info("update", merged.Name, "Tunnel restarted to apply routing changes")
-			}
+	restarted, startError := false, ""
+	if routeChanged && (wasRunning || coming) {
+		err := h.orch.HandleEvent(ctx, orchestrator.Event{
+			Type: orchestrator.EventRestart, Tunnel: id,
+		})
+		if err != nil {
+			h.log.Warn("update", merged.Name, "Restart for routing changes failed: "+err.Error())
+			startError = err.Error()
+		} else {
+			restarted = true
+			h.log.Info("update", merged.Name, "Tunnel restarted to apply routing changes")
 		}
 	}
 
@@ -564,17 +597,23 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		h.svc.GetState(ctx, id).State == tunnel.StateRunning
 
 	warnings := h.svc.CheckAddressConflicts(ctx, id)
+	if deferred {
+		warnings = append(warnings, "Изменения сохранены и применятся, когда появится связь: адрес сервера сейчас не узнать")
+	}
 	// D3: DNS туннеля — адрес серверов dns-<tag> у выходов AWG на его
 	// интерфейсе; синхронизация перечитывает запись сама (R2). Карточка уже
 	// сохранена, поэтому сбой — предупреждение.
 	if h.awgDNSSync != nil && saved.Interface.DNS != existing.Interface.DNS {
-		if err := h.awgDNSSync(ctx, id); err != nil {
+		// Срок свой: перезапуск выше мог съесть общий.
+		syncCtx, cancel := BringUpContext(ctx)
+		defer cancel()
+		if err := h.awgDNSSync(syncCtx, id); err != nil {
 			h.log.Warn("update", merged.Name, "DNS выходов AWG не обновлён: "+err.Error())
 			warnings = append(warnings, "DNS выходов AWG на этом туннеле не обновлён: "+err.Error())
 		}
 	}
 
-	return EditedTunnel{Warnings: warnings, NeedsRestart: needsRestart}, nil
+	return EditedTunnel{Warnings: warnings, NeedsRestart: needsRestart, StartError: startError}, nil
 }
 
 // tunnelLockedMessage — текст 403 у всех шести защищённых операций (#818).
@@ -844,6 +883,8 @@ func (h *TunnelsHandler) ExportAll(w http.ResponseWriter, r *http.Request) {
 // If the tunnel is running, it is stopped before replacement and restarted after.
 //
 //	@Summary		Replace tunnel from conf
+//	@Description	Поле startError в ответе: конфигурация заменена, но работавший туннель не запустился — причина.
+//	@Description	Оно же в data при отказе: конфигурация прежняя, но и с ней туннель запустить не удалось.
 //	@Tags			tunnels
 //	@Accept			json
 //	@Produce		json
@@ -905,25 +946,47 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Повторный старт откатывает НАШ Stop ниже, а не исполняет новую команду
-	// пользователя, поэтому отмену запроса он не слушает: оркестратор на
-	// отменённом контексте ничего не делает (#426), а Stop уже снял Enabled —
-	// закрытая вкладка оставила бы туннель выключенным и после ребута (F520).
-	restartCtx := context.WithoutCancel(r.Context())
-
-	// Check if running — need to stop before replacing config. NativeWG без
-	// рукопожатия (Starting, Broken) — тоже: замена .conf его и чинит (#702).
-	wasRunning := service.ShouldSyncRuntime(stored, h.svc.GetState(r.Context(), id))
-
-	// Не запустился (адрес занят, F1046) — автозапуск, снятый Stop ниже,
-	// возвращается: пользователь туннель не выключал.
-	keepEnabled := func() {
+	// пользователя: Stop уже снял Enabled, и закрытая вкладка оставила бы
+	// туннель выключенным и после ребута (F520). Срок — у каждой попытки свой.
+	// Не запустился (адрес занят, F1046) — автозапуск, снятый Stop, возвращается:
+	// пользователь туннель не выключал.
+	startError := ""
+	var warnings []string
+	bringUp := func(after string, up func(context.Context, string) error) {
+		ctx, cancel := BringUpContext(r.Context())
+		defer cancel()
+		err := up(ctx, id)
+		if err == nil {
+			return
+		}
+		h.log.Warn("replace", stored.Name, "Bring-up after "+after+" failed: "+err.Error())
+		startError = err.Error()
 		if !stored.Enabled {
 			return
 		}
-		if err := h.svc.SetEnabled(restartCtx, id, true); err != nil {
+		if err := h.svc.SetEnabled(context.WithoutCancel(r.Context()), id, true); err != nil {
 			h.log.Warn("replace", stored.Name, "Restore autostart failed: "+err.Error())
+			warnings = append(warnings, "Автозапуск туннеля не восстановлен, после перезагрузки роутера он сам не поднимется: "+err.Error())
 		}
 	}
+	// Отказ после нашего Stop: не поднялся прежний туннель — причина едет
+	// вместе с отказом, иначе человек не узнает, что туннель лежит.
+	refuse := func(status int, message, code string) {
+		if startError == "" {
+			response.ErrorWithStatus(w, status, message, code)
+			return
+		}
+		h.publishTunnelList(context.WithoutCancel(r.Context()))
+		data := map[string]any{"startError": startError}
+		if len(warnings) > 0 {
+			data["warnings"] = warnings
+		}
+		response.ErrorWithData(w, status, message, code, data)
+	}
+
+	// Check if running — need to stop before replacing config. Туннель без
+	// связи (Starting, Broken) — тоже: замена .conf его и чинит (#702).
+	wasRunning := service.ShouldSyncRuntime(h.svc.GetState(r.Context(), id))
 
 	if wasRunning {
 		if err := h.svc.Stop(r.Context(), id); err != nil {
@@ -945,49 +1008,36 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 			// кэш оркестратора по-прежнему считает туннель работающим, и
 			// Start был бы пустым; Restart в обоих состояниях поднимает
 			// туннель и пишет Enabled=true. Конфиг не тронут — прежний.
-			if rErr := h.svc.Restart(restartCtx, id); rErr != nil {
-				h.log.Warn("replace", stored.Name, "Restart after failed stop failed: "+rErr.Error())
-				keepEnabled()
-			}
-			response.InternalError(w, "failed to stop tunnel before config replace: "+err.Error())
+			bringUp("failed stop", h.svc.Restart)
+			refuse(http.StatusInternalServerError, "failed to stop tunnel before config replace: "+err.Error(), "INTERNAL_ERROR")
 			return
 		}
 	}
 
 	// Replace config
-	var warnings []string
 	if err := h.svc.ReplaceConfig(r.Context(), id, req.Content, req.Name); err != nil {
 		// Туннель уже остановлен выше: без повторного старта отказ замены
 		// оставил бы работавший туннель выключенным (F520). Конфиг при отказе
 		// прежний — поднимается то, что работало.
 		if wasRunning {
-			if startErr := h.svc.Start(restartCtx, id); startErr != nil {
-				h.log.Warn("replace", stored.Name, "Restart after failed config replace failed: "+startErr.Error())
-				keepEnabled()
-			}
+			bringUp("refused config", h.svc.Start)
 		}
-		if errors.Is(err, tunnel.ErrNotFound) {
-			response.ErrorWithStatus(w, http.StatusNotFound, err.Error(), "NOT_FOUND")
-			return
+		switch {
+		case errors.Is(err, tunnel.ErrNotFound):
+			refuse(http.StatusNotFound, err.Error(), "NOT_FOUND")
+		case errors.Is(err, tunnel.ErrParseConf):
+			refuse(http.StatusBadRequest, err.Error(), "BAD_REQUEST")
+		case errors.Is(err, tunnel.ErrValidateConf):
+			refuse(http.StatusBadRequest, err.Error(), awg3ErrorCode(err))
+		default:
+			refuse(http.StatusInternalServerError, err.Error(), "INTERNAL_ERROR")
 		}
-		if errors.Is(err, tunnel.ErrParseConf) {
-			response.BadRequest(w, err.Error())
-			return
-		}
-		if errors.Is(err, tunnel.ErrValidateConf) {
-			response.Error(w, err.Error(), awg3ErrorCode(err))
-			return
-		}
-		response.InternalError(w, err.Error())
 		return
 	}
 
 	// Restart if was running
 	if wasRunning {
-		if err := h.svc.Start(restartCtx, id); err != nil {
-			warnings = append(warnings, "tunnel config replaced but failed to restart: "+err.Error())
-			keepEnabled()
-		}
+		bringUp("config replace", h.svc.Start)
 	}
 
 	h.publishTunnelList(r.Context())
@@ -997,11 +1047,12 @@ func (h *TunnelsHandler) ReplaceConf(w http.ResponseWriter, r *http.Request) {
 		response.InternalError(w, err.Error())
 		return
 	}
-	if conflicts := h.svc.CheckAddressConflicts(r.Context(), id); len(conflicts) > 0 {
-		warnings = append(warnings, conflicts...)
-	}
+	warnings = append(warnings, h.svc.CheckAddressConflicts(r.Context(), id)...)
 	if len(warnings) > 0 {
 		resp["warnings"] = warnings
+	}
+	if startError != "" {
+		resp["startError"] = startError
 	}
 	response.Success(w, resp)
 }
