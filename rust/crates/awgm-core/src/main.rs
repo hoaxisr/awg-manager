@@ -37,6 +37,7 @@ use http::App;
 use module::disk::{self, CATALOG_FILE, MODULES_DIR};
 use module::exclusive::Exclusive;
 use module::install::{self, Installer};
+use module::ports::Ports;
 #[cfg(feature = "dev")]
 use module::{Found, Installed, Source};
 use module::{Boot, Modules, Paths, Registry};
@@ -563,7 +564,7 @@ pub(crate) async fn serve_with(
     };
     // Задача кончается вместе с хранилищем: держит только приёмник снимков.
     tunnel::events::spawn(w.store.subscribe(), w.bus.clone());
-    let (ndms, store) = (w.ndms.clone(), w.store.clone());
+    let (ndms, store, proc) = (w.ndms.clone(), w.store.clone(), w.proc.clone());
     let access = Access::open(env.paths.run.join(AUTH_FILE), files, ndms.clone(), store.clone(), bus.clone(), boot_secs);
     let tunnels = supervisor::spawn(w, hooks, env.rand, unix_now);
     let reader_end = running.reader_end();
@@ -579,15 +580,17 @@ pub(crate) async fn serve_with(
         Ok(cl) => {
             let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog), fetch: env.paths.fetch.clone(), space: disk::free_space };
             let modules = module::spawn(env.modules, env.paths, bus.clone(), Some(tunnels.clone()), Boot::Run);
-            let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
-            let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone() });
+            let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc, tunnels.wans());
+            let ports_task = ports.start(env.modules_read);
+            let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
+            let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone() });
             // Подключения модулей до `serve` ждут в очереди `listen`.
             let cs = Server::spawn(|rx| {
                 coresock::serve(cl, r, async move {
                     let _ = rx.await;
                 })
             });
-            let app = App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, bus: bus.clone(), installer: installer.clone(), access: access.clone() };
+            let app = App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, bus: bus.clone(), installer: installer.clone(), access: access.clone() };
             gate.open(http::router(app), access.auth.clone(), modules.clone());
             log::info("ядро готово");
             tokio::select! {
@@ -598,7 +601,9 @@ pub(crate) async fn serve_with(
                 }
             }
             let settled = access.settle();
-            (halt(&bus, (http, &what), installer, modules, cs, &cs_path).await, settled)
+            let served = halt(&bus, (http, &what), installer, modules, cs, &cs_path).await;
+            ports_task.abort();
+            (served, settled)
         }
     };
     tunnels.shutdown().await;
@@ -654,9 +659,11 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     failed.extend(auth::session::remove(&auth_file).err().map(|e| format!("{}: {e}", auth_file.display())));
     let listener = coresock::bind(&paths.run);
     let modules = module::spawn(reg, paths, bus.clone(), None, Boot::Held);
+    // Закрыть порт можно и без WAN, а открывать здесь некому.
+    let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), under(root, "/proc"), tokio::sync::watch::channel(tunnel::wan::Wans::default()).1);
     let cs = match listener {
         Ok(cl) => {
-            let r = coresock::router(CoreSock { tunnels: None, ndms: ndms.clone(), store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone() });
+            let r = coresock::router(CoreSock { tunnels: None, ndms: ndms.clone(), store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone() });
             Some(Server::spawn(|rx| coresock::serve(cl, r, async move {
                 let _ = rx.await;
             })))
@@ -669,7 +676,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     };
     // Каталог выпуска и помощник — для установки: её здесь нет.
     let icfg = install::Cfg { modules: dir.clone(), ndm: ndm.clone(), data, catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space: disk::free_space };
-    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ndms: ndms.clone(), bus };
+    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ports, ndms: ndms.clone(), bus };
     let refused: BTreeSet<_> = install::remove_all(&ctx).await.into_iter().map(|(n, _)| n).collect();
     if let Some(cs) = cs {
         failed.extend(stop_core_sock(cs, &cs_path, Instant::now() + HTTP_DRAIN_BOUND).await.err());
@@ -750,7 +757,8 @@ mod tests {
     }
 
     // Всё P3, надзор модулей и установщик подключены к `serve`: метки — у `Saver::status`
-    // (потребитель — статус сохранения в UI, P4). Мутация: вернуть метку на `coresock::bind` → красный.
+    // (потребитель — статус сохранения в UI, P4), у `grant::Ports` и части `module::ports` (ручки портов).
+    // Мутация: вернуть метку на `coresock::bind` → красный.
     #[test]
     fn p3_no_dead_code_markers_left() {
         let planted = [("x.rs".to_owned(), "#[allow(dead_code)]\nfn f() {}\n#![cfg_attr(not(test), expect(dead_code))]\n".to_owned())];

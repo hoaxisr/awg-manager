@@ -29,6 +29,8 @@ pub struct Iface {
     pub ipv4: String,
     pub address: String,
     pub security_level: String,
+    /// `ip global`: выход в интернет.
+    pub global: bool,
     pub priority: i64,
     /// Момент списка, из которого взята запись; хуки его не двигают — это возраст полей,
     /// которых хуки не несут (F532).
@@ -52,6 +54,7 @@ impl Iface {
             ipv4: String::new(),
             address: String::new(),
             security_level: String::new(),
+            global: false,
             priority: 0,
             fetched_at: Instant::now(),
             resolved: Some(kernel.to_owned()),
@@ -504,6 +507,7 @@ fn parse_list(v: &Value, at: Instant) -> Result<BTreeMap<String, Iface>, RciErro
             ipv4: layer(e, "ipv4"),
             address: s(e, "address"),
             security_level: s(e, "security-level"),
+            global: e.get("global").and_then(Value::as_bool).unwrap_or_default(),
             priority: e.get("priority").and_then(Value::as_i64).unwrap_or_default(),
             fetched_at: at,
             resolved: None,
@@ -1163,8 +1167,9 @@ mod tests {
                 let lit = code[..i].ends_with('"') && code[i..].starts_with("show/interface/\"");
                 found.push((rel.clone(), if lit { "list literal" } else { "show/interface" }));
             }
-            if code.contains("show/rc/interface") {
-                found.push((rel.clone(), "show/rc/interface"));
+            for (i, _) in code.match_indices("show/rc/interface") {
+                let tree = code[..i].ends_with('"') && code[i..].starts_with("show/rc/interface/\"");
+                found.push((rel.clone(), if tree { "rc tree" } else { "show/rc/interface" }));
             }
             if code.contains("system-name") {
                 found.push((rel.clone(), "system-name"));
@@ -1174,7 +1179,9 @@ mod tests {
         found.sort();
         // `peer_remote` — единственное чтение по имени: пиров в карте нет.
         let peers = ("ndms/facade.rs".to_owned(), "show/interface");
-        assert_eq!(found, vec![peers, own("list literal"), own("system-name")]);
+        // Привязки списков доступа — только в настройках; читаются всем деревом, не по имени.
+        let acl = ("ndms/acl.rs".to_owned(), "rc tree");
+        assert_eq!(found, vec![acl, peers, own("list literal"), own("system-name")]);
     }
     // --- P3, задача 5: тип записи, имя ядра из хука, барьер списков (FakeNdms).
 

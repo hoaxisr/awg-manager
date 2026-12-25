@@ -20,7 +20,7 @@ use super::reason::Reason;
 use super::record::{self, Backend, EndpointRoute, RecordError, Tunnel, TunnelCreate, TunnelEdit, TunnelId, WanRef};
 use super::route;
 use super::task::{self, Event, Notice, TaskHandle};
-use super::wan::{WanChange, WanModel};
+use super::wan::{WanChange, WanModel, Wans};
 use super::world::World;
 use crate::bus::Event as BusEvent;
 use crate::data::CoreData;
@@ -101,6 +101,8 @@ struct Inner {
     wan: Arc<Mutex<WanModel>>,
     /// Сколько раз поднимался WAN (`Tunnels::wan_ups`).
     wan_ups: watch::Sender<u64>,
+    /// Выходы в интернет (`Tunnels::wans`).
+    wans: watch::Sender<Wans>,
     /// `None` — остановлен (`shutdown`): приём событий закрыт.
     tasks: Mutex<Option<BTreeMap<TunnelId, TaskHandle>>>,
     notify: mpsc::UnboundedSender<Notice>,
@@ -134,6 +136,7 @@ pub fn spawn(w: World, hooks: mpsc::Receiver<Hook>, rand: Box<dyn Read + Send>, 
         w,
         wan,
         wan_ups: watch::channel(0).0,
+        wans: watch::channel(Wans::default()).0,
         tasks: Mutex::new(Some(tasks)),
         notify,
         msgs: msgs.clone(),
@@ -399,6 +402,11 @@ impl Tunnels {
         self.x.wan_ups.subscribe()
     }
 
+    /// Выходы в интернет; пусто — нет ни одного или список интерфейсов ещё не прочитан.
+    pub fn wans(&self) -> watch::Receiver<Wans> {
+        self.x.wans.subscribe()
+    }
+
     pub fn kmod(&self) -> KmodStatus {
         let k = &self.x.w.kmod;
         KmodStatus {
@@ -610,7 +618,11 @@ impl Inner {
         let snap = self.w.store.get();
         let own: BTreeSet<String> = snap.tunnels.iter().filter_map(|(_, t)| t.link().map(|l| l.ndms().to_owned())).collect();
         let ifaces = self.w.ndms.ifaces();
-        lock(&self.wan).update(map, &own, &|i| ifaces.kernel_name(i))
+        let mut wan = lock(&self.wan);
+        let changes = wan.update(map, &own, &|i| ifaces.kernel_name(i));
+        let now = wan.global();
+        self.wans.send_if_modified(|was| std::mem::replace(was, now.clone()) != now);
+        changes
     }
 
     fn count_ups(&self, changes: &[WanChange]) {
@@ -1459,6 +1471,25 @@ mod tests {
             x.sync().await;
         }
         assert_eq!(count(), 2);
+    }
+
+    // Выходы в интернет — `ip global`, лежащие тоже; смена видна, лишних пробуждений нет. Мутации: слать на
+    // каждом хуке; слать только по `Up`; лежащий не в `all`; без `global` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn wan_watch_follows_model() {
+        let mut x = sx().await;
+        x.go();
+        let mut wan = x.t().wans();
+        x.sync().await;
+        let ppp = |now: Option<&str>| Wans { now: now.map(str::to_owned), all: ["PPPoE0".to_owned()].into() };
+        assert_eq!(*wan.borrow_and_update(), ppp(Some("PPPoE0")));
+        x.wan(true).await;
+        x.sync().await;
+        assert!(!wan.has_changed().unwrap());
+        x.wan(false).await;
+        x.sync().await;
+        assert!(wan.has_changed().unwrap());
+        assert_eq!(*wan.borrow_and_update(), ppp(None));
     }
 
     // Список к старту не прочитан или устарел, а WAN поднимается, пока супервизор его ждёт: это

@@ -6,6 +6,7 @@ use awgm_proto::name::ModuleName;
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::module::ports::{PortClaim, PortKey};
 use crate::tunnel::record::Records;
 
 /// Версия схемы `core.json`. Смена формата без миграции = отказ загрузки (storage B6).
@@ -25,11 +26,14 @@ pub struct CoreData {
     /// Группа взаимоисключения → модуль с правом (`module/exclusive.rs`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub exclusive: BTreeMap<String, ModuleName>,
+    /// Порт на WAN → заявка модуля (`module/ports.rs`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ports: BTreeMap<PortKey, PortClaim>,
 }
 
 impl Default for CoreData {
     fn default() -> Self {
-        Self { schema: CORE_SCHEMA, settings: Settings::default(), tunnels: Records::default(), exclusive: BTreeMap::new() }
+        Self { schema: CORE_SCHEMA, settings: Settings::default(), tunnels: Records::default(), exclusive: BTreeMap::new(), ports: BTreeMap::new() }
     }
 }
 

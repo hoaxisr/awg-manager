@@ -16,6 +16,9 @@ use super::write::walk;
 ///   `interface`; `no` глубже — снятие пира — не отказ) или `parse` `no interface …` (П15);
 /// - `parse` не строкой (объект под сокращением — имя вроде политики `P`, не команда), с
 ///   символом вне белого списка `parse_char_ok` (токены не делятся надёжно).
+/// - снятие строк и списков доступа (`acl_refused`, `acl_cut`);
+/// - снятие привязки списка (`no` вместе с `access-group`): у `_WEBADMIN_*` оно сносит весь список
+///   с правилами человека; привязка своего списка к своему интерфейсу разрешена.
 ///
 /// Сначала — форма (`shape`, ревью задачи 6, раунд 2): что не разобрать однозначно, не
 /// уходит вовсе (fail-closed), а не ищется по чёрному списку.
@@ -32,6 +35,12 @@ pub fn refuse(cmds: &[Value]) -> Option<String> {
             && let Some(k) = top.keys().find(|k| cmd(k, "show"))
         {
             return Some(format!("{k:?}: чтение — GET /ndms/rci"));
+        }
+        if acl_refused(c, false, "access-list") {
+            return Some(ACL_WHY.to_owned());
+        }
+        if acl_refused(c, false, "access-group") {
+            return Some(GROUP_WHY.to_owned());
         }
         walk(c, &mut |o| {
             if why.is_some() {
@@ -137,7 +146,59 @@ fn parse_refused(v: &Value) -> Option<String> {
     if t.first().is_some_and(|w| cmd(w, "no")) && t.get(1).is_some_and(|w| cmd(w, "interface")) {
         return Some("parse: снос интерфейса — только DELETE /ndms/interfaces".to_owned());
     }
+    if acl_cut(&t) {
+        return Some(ACL_WHY.to_owned());
+    }
+    if group_cut(&t) {
+        return Some(GROUP_WHY.to_owned());
+    }
     None
+}
+
+const ACL_WHY: &str = "access-list: правила снимает только ядро — через порты и ACL интерфейса; no и index модулю нельзя";
+
+const GROUP_WHY: &str = "access-group: привязку списка модуль снимать не может — у списка роутера это сносит и правила пользователя";
+
+/// Привязка списка снимается `no` при `access-group` на любом месте команды.
+fn group_cut(t: &[&str]) -> bool {
+    t.iter().any(|w| cmd(w, "no")) && t.iter().any(|w| cmd(w, "access-group"))
+}
+
+/// Под ключом `word` (`access-list`, `access-group`) — только постановка: объект или массив
+/// объектов (смысл скаляра, в том числе `false`, неизвестен); `no` и `index` (с ним NDMS сносит весь
+/// список) запрещены на любой глубине, `no` — и выше ключа или рядом с `parse`, называющим `word`.
+fn acl_refused(v: &Value, no: bool, word: &str) -> bool {
+    match v {
+        Value::Array(a) => a.iter().any(|c| acl_refused(c, no, word)),
+        Value::Object(o) => {
+            let no = no || o.keys().any(|k| cmd(k, "no"));
+            o.iter().any(|(k, c)| {
+                if cmd(k, word) {
+                    no || !(c.is_object() || c.as_array().is_some_and(|a| a.iter().all(Value::is_object))) || acl_bad(c, word)
+                } else {
+                    let line = if no && cmd(k, "parse") { c.as_str() } else { None };
+                    line.is_some_and(|p| tokens(p).any(|w| cmd(w, word))) || acl_refused(c, no, word)
+                }
+            })
+        }
+        _ => false,
+    }
+}
+
+/// У `access-group` `index` не бывает, а `in` — сокращение `index`: там `no` и `parse`.
+fn acl_bad(v: &Value, word: &str) -> bool {
+    let words: &[&str] = if word == "access-list" { &["no", "index", "parse"] } else { &["no", "parse"] };
+    match v {
+        Value::Bool(b) => !b,
+        Value::Array(a) => a.iter().any(|c| acl_bad(c, word)),
+        Value::Object(o) => o.iter().any(|(k, c)| words.iter().any(|w| cmd(k, w)) || acl_bad(c, word)),
+        _ => false,
+    }
+}
+
+/// То же в `parse` и в пути чтения: `no` и `index` — на любом месте команды `[no] [ipv6] access-list …`.
+fn acl_cut(t: &[&str]) -> bool {
+    t.iter().find(|w| !cmd(w, "no") && !cmd(w, "ipv6")).is_some_and(|w| cmd(w, "access-list")) && t.iter().any(|w| cmd(w, "no") || cmd(w, "index"))
 }
 
 /// Есть ли ключ или строковое значение, для которого `f` истинно (обход на любой глубине).
@@ -185,9 +246,11 @@ pub fn interfaces_addressed(cmds: &[Value]) -> Vec<String> {
 }
 
 /// `w` — команда `word` NDMS: любое непустое начало слова без учёта регистра (П15, стенд
-/// 21.12: `in`, `int`, `inter` приняты как `interface`).
+/// 21.12: `in`, `int`, `inter` приняты как `interface`). Сокращения по частям дефиса нет: `acc-l`
+/// NDMS не понимает (стенд 26.12, `no such command`).
 fn cmd(w: &str, word: &str) -> bool {
-    !w.is_empty() && word.starts_with(&w.to_ascii_lowercase())
+    let w = w.to_ascii_lowercase();
+    !w.is_empty() && word.starts_with(&w)
 }
 
 /// Путь `GET /ndms/rci/<path>` (В4): белый список — непустой, сегменты из
@@ -205,6 +268,12 @@ pub fn read_allowed(path: &str) -> Result<Vec<&str>, String> {
     let ok = |s: &str| !s.is_empty() && s != "." && s != ".." && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
     if let Some(bad) = segs.iter().find(|s| !ok(s)) {
         return Err(format!("сегмент пути {bad:?}: нужно [A-Za-z0-9_.-], не «.» и не «..»"));
+    }
+    if acl_cut(&segs) {
+        return Err(ACL_WHY.to_owned());
+    }
+    if group_cut(&segs) {
+        return Err(GROUP_WHY.to_owned());
     }
     if cmd(segs[0], "show") {
         let at = |i: usize, word: &str| segs.get(i).is_some_and(|s| cmd(s, word));
@@ -327,6 +396,108 @@ mod tests {
         }
     }
 
+    // Мутации: без `acl_refused` / без `acl_cut`; без `index`, без `parse`, без `false`; без `no` у предка;
+    // `no` в `parse` — только в начале → свой случай красный.
+    #[test]
+    fn guest_acl_removal_refused() {
+        let whole = json!({"no": true, "acl": "X", "action": "permit", "protocol": "tcp", "source": "0.0.0.0", "source-mask": "0.0.0.0",
+            "destination": "0.0.0.0", "destination-mask": "0.0.0.0", "dst-port-operator": "eq", "destination-port": "22"});
+        let mut refused = vec![
+            json!({"access-list":[whole]}),
+            json!({"access-list":whole}),
+            json!({"access-list":[{"no":true,"acl":"X"}]}),
+            json!({"access-list":[{"acl":"X","index":"bf19"}]}),
+            json!({"access-list":[{"acl":"X","IND":"bf19"}]}),
+            json!({"access-list":{"X":{"no":true}}}),
+            json!({"access-list":{"X":{"permit":[{"no":true}]}}}),
+            json!({"access-list":{"X":{"parse":"no permit"}}}),
+            json!({"access-list":{"parse":"no X"}}),
+            json!({"access-list":{"X":false}}),
+            json!({"access-list":false}),
+            json!({"Acc":[{"N":true,"acl":"X"}]}),
+            json!({"ipv6":{"access-list":[{"no":true,"acl":"X"}]}}),
+            json!({"ipv6":{"no":true,"access-list":{"acl":"X"}}}),
+            json!({"x":{"no":{"access-list":{"acl":"X"}}}}),
+            json!({"x":[{"access-list":[{"no":true,"acl":"X"}]}]}),
+            json!({"ipv6":{"parse":"no access-list X"}}),
+            // R2: `no` рядом с `parse` или выше него, скаляр под ключом, сокращение.
+            json!({"x":{"no":true,"parse":"access-list X"}}),
+            json!({"x":{"no":{"y":{"parse":"access-list X"}}}}),
+            json!({"x":{"no":true,"parse":"access-l X"}}),
+            json!({"x":{"no":true,"p":{"access-list":{"acl":"X"}}}}),
+            json!({"access-l":[{"acl":"X","no":true}]}),
+            json!({"access-l":[{"acl":"X","index":"b"}]}),
+            json!({"access-list":"no"}),
+            json!({"access-list":null}),
+            json!({"access-list":["x"]}),
+            json!({"parse":"no access-l X"}),
+            json!({"parse":"access-l X index bf19"}),
+        ];
+        refused.extend(
+            [
+                "no access-list X",
+                "NO\tacc  X",
+                "no ipv6 access-list X",
+                "ipv6 no access-list X",
+                "no access-list",
+                "access-list no X",
+                "ipv6 access-list no X",
+                "no access-list X permit tcp 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0",
+                "access-list X no permit tcp 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0",
+                "access-list X permit no",
+                "access-list X index bf19",
+                "no ipv6 access-list X permit ipv6 ::/0 ::/0",
+            ]
+            .map(|p| json!({ "parse": p })),
+        );
+        for c in refused {
+            assert_eq!(refuse(std::slice::from_ref(&c)).as_deref(), Some(ACL_WHY), "{c}");
+        }
+        // Отвязка списка сносит и правила человека: любая форма `no` при `access-group`.
+        for c in [
+            json!({"parse":"interface Wireguard2 no ip access-group X in"}),
+            json!({"parse":"interface Wireguard2 ip no access-group X in"}),
+            json!({"parse":"interface Wireguard2 no ipv6 access-group X in"}),
+            json!({"parse":"INT Wireguard2 N ip acc X in"}),
+            json!({"interface":{"Wireguard2":{"ip":{"access-group":{"acl":"X","direction":"in","no":true}}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"access-group":[{"acl":"X","direction":"in","no":true}]}}}}),
+            json!({"interface":{"Wireguard2":{"ipv6":{"access-group":{"no":true}}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"no":true,"access-group":{"acl":"X","direction":"in"}}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"access-group":false}}}}),
+            // R2: `parse` внутри, `no` рядом с `parse` и выше него, скаляр, сокращение.
+            json!({"interface":{"Wireguard2":{"ip":{"access-group":{"parse":"no X in"}}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"no":true,"parse":"access-group X in"}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"no":{"parse":"access-group X in"}}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"no":true,"parse":"access-g X in"}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"access-group":"no"}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"access-group":"false"}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"access-group":null}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"access-group":0}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"access-group":["no"]}}}}),
+            json!({"interface":{"Wireguard2":{"ip":{"access-g":{"acl":"X","no":true}}}}}),
+            json!({"parse":"interface Wireguard2 no ip access-g X in"}),
+            json!({"parse":"interface Wireguard2 ip n access-g X in"}),
+        ] {
+            assert_eq!(refuse(std::slice::from_ref(&c)).as_deref(), Some(GROUP_WHY), "{c}");
+        }
+        // Постановка — как у shoes (`tun.rs`).
+        for c in [
+            json!({"access-list":[{"acl":"X","action":"permit","protocol":"ip","source":"0.0.0.0","source-mask":"0.0.0.0","destination":"0.0.0.0","destination-mask":"0.0.0.0","description":"d"}]}),
+            json!({"parse":"access-list X permit ip 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0"}),
+            json!({"parse":"access-list X auto-delete"}),
+            json!({"access-list":[{"acl":"X","auto-delete":true}]}),
+            json!({"parse":"ipv6 access-list X permit ipv6 ::/0 ::/0"}),
+            json!({"parse":"interface OpkgTun0 ip access-group X in"}),
+            json!({"parse":"interface OpkgTun0 ipv6 access-group X in"}),
+            json!({"interface":{"OpkgTun0":{"ip":{"access-group":{"acl":"X","direction":"in"}}}}}),
+            json!({"interface":{"OpkgTun0":{"ip":{"access-group":[{"acl":"X","in":true}]}}}}),
+            json!({"access-list":[]}),
+            json!({"ip":{"route":{"no":true,"address":"1.2.3.4"}}}),
+        ] {
+            assert_eq!(refuse(std::slice::from_ref(&c)), None, "{c}");
+        }
+    }
+
     #[test]
     fn guest_interfaces_addressed() {
         let cmds = [
@@ -353,8 +524,9 @@ mod tests {
         for p in ["show/rc/interface/Wireguard2/wireguard/peer", "Sh/RC/int/Wireguard2", "show/running-config/interface/Wireguard2", "show/run/in/Wireguard2", "interface/Wireguard2", "I/Wireguard2/ip", "ip/x/interface/Wireguard2"] {
             assert_eq!(read_allowed(p), Ok(vec!["Wireguard2"]), "{p:?}");
         }
+        assert_eq!(read_allowed("interface/Wireguard2/ip/access-group"), Ok(vec!["Wireguard2"]));
         assert_eq!(read_allowed("interface/Wireguard2/inter/Wireguard3"), Ok(vec!["Wireguard2", "Wireguard3"]));
-        for p in ["interface", "Int", "ip/interface", "interface/Wireguard2/i"] {
+        for p in ["interface", "Int", "ip/interface", "interface/Wireguard2/i", "no/access-list/X", "access-list/no", "ipv6/acc/X/index/bf19", "interface/W/no/ip/access-group/X", "interface/W/ip/access-group/no/X", "interface/W/ip/access-g/n/X", "show/rc/interface/W/ip/access-g/no"] {
             assert!(read_allowed(p).is_err(), "{p:?}");
         }
     }

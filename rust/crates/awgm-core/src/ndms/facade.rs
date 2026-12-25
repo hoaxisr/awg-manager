@@ -37,8 +37,8 @@ pub const CREATE_CONFIRM: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct Ndms {
-    rci: Rci,
-    ifaces: Ifaces,
+    pub(super) rci: Rci,
+    pub(super) ifaces: Ifaces,
     saver: Saver,
     watchers: Watchers,
     /// Замок «создание в полёте» (В3): один на ядро.
@@ -140,6 +140,10 @@ pub enum GuestError {
     /// 409 `conflict`: интерфейс с меткой этого модуля и `ownId` уже есть (повтор создания
     /// после обрыва) — его id.
     Exists(String),
+    /// 403 `not_owned`: список привязан и к чужому интерфейсу — текст говорит, к какому.
+    SharedList(String),
+    /// 404 `not_found`: интерфейса нет в NDMS (список доступа на него не поставить).
+    Unknown(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -458,12 +462,22 @@ impl Ndms {
 
     /// `DELETE /ndms/interfaces/{id}`: владелец — по метке в свежем списке.
     pub async fn remove_guest(&self, _g: &Granted<NdmsWrite>, module: &ModuleName, id: &str) -> Result<GuestRemoved, GuestError> {
-        let Some(i) = self.ifaces.confirm(id).await.map_err(guest_rci)? else { return Ok(GuestRemoved::Absent) };
+        // Тот же замок, что у `create_guest` и `set_acl`: правка списка доступа не должна застать
+        // интерфейс снятым (привязка списка создала бы его заново).
+        let _flight = self.creation_flight().await;
+        let Some(i) = self.ifaces.confirm(id).await.map_err(guest_rci)? else {
+            // Прошлое снятие могло оборваться на строках: повтор их доводит.
+            self.acl_leftovers(module, id).await.map_err(guest_write)?;
+            return Ok(GuestRemoved::Absent);
+        };
         if owner_of(&i.description).is_none_or(|(m, _)| m != *module) {
             return Err(GuestError::NotOwned);
         }
         let hold = self.saver.hold_for_removal().await;
-        Ok(match self.remove(id, &hold).await.map_err(guest_write)? {
+        let removed = self.remove(id, &hold).await.map_err(guest_write)?;
+        // Оставшиеся строки — до отпускания удержания: сохранение заказано одно на всё снятие.
+        self.acl_leftovers(module, id).await.map_err(guest_write)?;
+        Ok(match removed {
             Removed::Gone => GuestRemoved::Gone,
             Removed::AlreadyAbsent => GuestRemoved::Absent,
         })
@@ -475,10 +489,9 @@ impl Ndms {
     /// под замком создания. Возврат — снятые id. Отказ NDMS по одному интерфейсу остальные не
     /// держит, возвращаются все; нет ответа или связи — дальше не идём.
     pub(crate) async fn remove_labeled(&self, module: Option<&ModuleName>) -> Result<Vec<String>, Vec<Unremoved>> {
-        let map = {
-            let _flight = self.creation_flight().await;
-            self.ifaces.confirm_all().await.map_err(|e| vec![Unremoved { id: None, why: guest_rci(e) }])?
-        };
+        // Замок до конца: `set_acl`, вставший в очередь, увидит интерфейс снятым, а не привяжет список заново.
+        let _flight = self.creation_flight().await;
+        let map = self.ifaces.confirm_all().await.map_err(|e| vec![Unremoved { id: None, why: guest_rci(e) }])?;
         let ours = |i: &Iface| owner_of(&i.description).is_some_and(|(m, _)| module.is_none_or(|n| *n == m));
         let own: Vec<&str> = map.values().filter(|i| ours(i)).map(|i| i.id.as_str()).collect();
         if own.is_empty() {
@@ -596,7 +609,7 @@ pub(crate) fn guest_rci(e: RciError) -> GuestError {
     }
 }
 
-fn guest_write(e: WriteError) -> GuestError {
+pub(crate) fn guest_write(e: WriteError) -> GuestError {
     match e {
         WriteError::Transport(e) => guest_rci(e),
         WriteError::Status { failures, .. } => GuestError::Rejected(failures.into_iter().map(|m| (0, m)).collect()),

@@ -18,6 +18,7 @@ use awgm_proto::events::{CoreEvent, Dep, ModuleState};
 use awgm_proto::exclusive::ExclusiveState;
 use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, MenuItem, Requires, ShellSection, Ui};
 use awgm_proto::name::ModuleName;
+use awgm_proto::ports::PortView;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
 use axum::extract::connect_info::Connected;
@@ -38,10 +39,12 @@ use crate::auth::access::{Access, AuthEdit, Credentials};
 use crate::auth::limit::Peer;
 use crate::auth::session::COOKIE;
 use crate::bus::{Bus, Event, Sub, SubKind};
+use crate::coresock::port_refused;
 use crate::guard::{self, Entry};
 use crate::module::disk::{self, ARCH};
 use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer, OpError, Pending, Refused, Removal, Settings};
+use crate::module::ports::{self, PortKey, Ports};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::checks::LogEntry;
@@ -53,6 +56,7 @@ pub struct App {
     pub tunnels: Tunnels,
     pub modules: Modules,
     pub exclusive: Exclusive,
+    pub ports: Ports,
     pub bus: Bus,
     pub installer: Installer,
     pub access: Access,
@@ -110,6 +114,8 @@ pub fn router(app: App) -> Router {
         .route("/api/modules/{name}/start", post(module_start))
         .route("/api/modules/{name}/stop", post(module_stop))
         .route("/api/modules/{name}/reset", post(module_reset))
+        .route("/api/ports", get(ports_list))
+        .route("/api/ports/{proto}/{port}", del(port_close))
         .route("/api/auth/status", get(auth_status))
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
@@ -759,7 +765,38 @@ async fn module_stop(State(a): State<App>, Path(name): Path<String>) -> Result<S
 }
 
 async fn module_reset(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
+    // Раньше настроек: отказ роутера сброс останавливает.
+    if let Ok(n) = name.parse() {
+        a.ports.forget(&n).await.map_err(port_refused)?;
+    }
     a.modules.reset(&name).await.map_err(|e| action_error(&name, e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Порт из пути `…/{proto}/{port}`.
+pub(crate) fn port_key((proto, port): &(String, String)) -> Result<PortKey, ApiError> {
+    format!("{proto}/{port}").parse().map_err(|e: String| ApiError::new(Code::InvalidBody, e))
+}
+
+/// Элемент `GET /api/ports`.
+#[derive(Serialize)]
+struct PortOut {
+    #[serde(flatten)]
+    port: PortView,
+    module: ModuleName,
+    title: L10n,
+}
+
+async fn ports_list(State(a): State<App>) -> Json<Vec<PortOut>> {
+    let out = |(module, port): (ModuleName, PortView)| {
+        let title = a.modules.manifest(module.as_str()).map_or_else(|| L10n { ru: module.to_string(), en: module.to_string() }, |m| m.title.clone());
+        PortOut { port, module, title }
+    };
+    Json(a.ports.list(None).await.into_iter().map(out).collect())
+}
+
+async fn port_close(State(a): State<App>, Path(p): Path<(String, String)>) -> Result<StatusCode, ApiError> {
+    a.ports.close(port_key(&p)?).await.map_err(port_refused)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -850,7 +887,8 @@ fn panel_frame(e: &Event) -> Option<sse::Event> {
         Event::Core(CoreEvent::TunnelChanged { .. }) => invalidated("tunnels", "changed"),
         Event::Core(CoreEvent::TunnelDeleted { .. }) => invalidated("tunnels", "deleted"),
         Event::Core(CoreEvent::ModuleChanged { state, .. }) => invalidated("modules", state),
-        Event::Core(_) => return None,
+        Event::Module { event: CoreEvent::PortChanged { state, .. }, .. } => invalidated(ports::RESOURCE, state),
+        Event::Core(_) | Event::Module { .. } => return None,
     })
 }
 
@@ -944,7 +982,8 @@ mod tests {
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
         let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
         let access = access(&w, &d);
-        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access.clone() });
+        let ports = crate::testutil::ports(&w, Modules::fixed(Vec::new()));
+        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, ports, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access.clone() });
         Hx { _f: f, d, w, t, access, app, catalog: crate::module::disk::empty_catalog(), _hooks: hooks }
     }
 
@@ -992,7 +1031,8 @@ mod tests {
             let p = Paths { run: self.d.join("run"), data: self.d.join("data"), fetch: self.d.join("awgm-fetch") };
             let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
             let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
-            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: self.access.clone() });
+            let ports = crate::testutil::ports(&self.w, m.clone());
+            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, ports, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: self.access.clone() });
             m
         }
 
@@ -1327,6 +1367,35 @@ mod tests {
         m.shutdown().await;
     }
 
+    // Мутации: сброс не снимает порты; снимает и у работающего; отказ роутера не останавливает → красный.
+    #[tokio::test]
+    async fn http_module_reset_closes_ports() {
+        use crate::module::ports::{PortClaim, PortKey};
+        let mut x = hx().await;
+        let mut tap = x.w.bus.tap();
+        let m = x.modules(vec![test_module(&x.d.join("mods"), "aa", "exec sleep 1000")]);
+        let aa: ModuleName = "aa".parse().unwrap();
+        m.ready(&aa, crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+        until(&mut tap, &m, "aa", ModuleState::Running).await;
+        let key: PortKey = "tcp/2053".parse().unwrap();
+        let claim = PortClaim { module: aa.clone(), on: ["PPPoE0".to_owned()].into(), closed: Default::default(), off: false };
+        x.w.store.update(move |c| { c.ports.insert(key, claim); Ok::<(), ()>(()) }).await.unwrap();
+        x._f.acl(|l, _| l.push(awgm_devkit::port_line("USER", "aa", 2053)));
+        let data = x.d.join("data/aa.json");
+        std::fs::write(&data, "{}").unwrap();
+        let left = |x: &Hx| (x._f.acl(|l, _| l.len()), x.w.store.get().ports.len(), data.exists());
+        let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+        assert_eq!((s, v["details"]["state"].as_str(), left(&x)), (StatusCode::CONFLICT, Some("running"), (1, 1, true)), "{v}");
+        m.stop("aa").await.unwrap();
+        x._f.rule("access-list", crate::testutil::Reply::Status("boom"));
+        let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+        assert_eq!((s, v["code"].as_str(), left(&x)), (StatusCode::BAD_GATEWAY, Some("ndms_rejected"), (1, 1, true)), "{v}");
+        x._f.clear_rules();
+        let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+        assert_eq!((s, left(&x)), (StatusCode::NO_CONTENT, (0, 0, false)), "{v}");
+        m.shutdown().await;
+    }
+
     #[tokio::test]
     async fn http_module_action_closed_503() {
         let mut x = hx().await;
@@ -1355,6 +1424,10 @@ mod tests {
         // После удаления и о неизвестном id — та же инвалидация.
         x.w.bus.publish(Event::Core(CoreEvent::TunnelChanged { id }));
         assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "tunnels", "reason": "changed"})));
+        // Событие одного модуля: панели — инвалидация.
+        let port = CoreEvent::PortChanged { proto: awgm_proto::ports::Proto::Tcp, port: 2053.try_into().unwrap(), state: awgm_proto::ports::PortState::NotApplied };
+        x.w.bus.publish(Event::Module { to: "hello".parse().unwrap(), event: port });
+        assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "ports", "reason": "not_applied"})));
         x.w.bus.publish(Event::Core(CoreEvent::ModuleChanged { name: "hello".parse().unwrap(), state: ModuleState::Failed }));
         assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "modules", "reason": "failed"})));
     }

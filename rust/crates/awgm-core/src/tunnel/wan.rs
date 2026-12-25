@@ -35,8 +35,17 @@ fn vpn_by_kernel_name(name: &str) -> bool {
 pub struct Wan {
     pub id: String,
     pub up: bool,
+    pub global: bool,
     pub priority: i64,
     pub address: String,
+}
+
+/// Выходы в интернет (`ip global`), поднятые и нет: на них открываются порты модулей.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Wans {
+    /// Текущий: поднятый с наибольшим `priority`.
+    pub now: Option<String>,
+    pub all: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +94,7 @@ impl WanModel {
             let prev = self.wans.get(&i.id).map(|w| w.address.as_str()).unwrap_or_default();
             let address = if i.address.is_empty() { prev } else { &i.address };
             let up = i.state == "up" && i.ipv4 == "running";
-            next.insert(i.id.clone(), Wan { id: i.id.clone(), up, priority: i.priority, address: address.to_owned() });
+            next.insert(i.id.clone(), Wan { id: i.id.clone(), up, global: i.global, priority: i.priority, address: address.to_owned() });
         }
         let was_up = |id: &str| self.wans.get(id).is_some_and(|w| w.up);
         let mut changes = Vec::new();
@@ -110,8 +119,19 @@ impl WanModel {
 
     /// Поднятый с наибольшим `priority`, при равенстве — меньший id.
     pub fn preferred(&self) -> Option<&Wan> {
+        self.best(|w| w.up)
+    }
+
+    fn best(&self, ok: impl Fn(&Wan) -> bool) -> Option<&Wan> {
         // Обход по возрастанию id; `max_by_key` отдаёт последний из равных — поэтому `rev`.
-        self.wans.values().rev().filter(|w| w.up).max_by_key(|w| w.priority)
+        self.wans.values().rev().filter(|w| ok(w)).max_by_key(|w| w.priority)
+    }
+
+    pub fn global(&self) -> Wans {
+        Wans {
+            now: self.best(|w| w.up && w.global).map(|w| w.id.clone()),
+            all: self.wans.values().filter(|w| w.global).map(|w| w.id.clone()).collect(),
+        }
     }
 
     pub fn is_up(&self, id: &str) -> bool {
