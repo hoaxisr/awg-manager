@@ -109,7 +109,8 @@ export function lastErrorView(
 	titleOf: (tag: string) => string,
 	tunnelName: (id: string) => string,
 ): { text: string; advice?: string; openList?: string; details: string } | null {
-	if (!s.lastError) return null;
+	// Кто держит маршруты, говорит `right`, и сейчас; причина — о прошлой попытке, FIRC мог уже остановиться.
+	if (!s.lastError || s.lastError.code === 'shoes.lock_held') return null;
 	const { code, message: details, ruleList } = s.lastError;
 	if (code === 'shoes.rule_list' && ruleList) {
 		return {
@@ -136,8 +137,6 @@ export function lastErrorView(
 
 function stateText(code: string, s: ShoesState): string {
 	switch (code) {
-		case 'shoes.lock_held':
-			return busy(s.right.lock);
 		case 'shoes.refused':
 			return s.running ? m.m_shoes_error_refused() : m.m_shoes_error_config();
 		case 'shoes.exited':

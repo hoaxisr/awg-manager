@@ -1102,7 +1102,8 @@ impl Manager {
         answer(waiters, result)
     }
 
-    /// Why FIRC still has the traffic: the state keeps it, the caller gets it.
+    /// Why FIRC still has the traffic: the caller gets it, and the state keeps
+    /// it unless it ends with FIRC, whose stop is no event (B49).
     fn not_released(&mut self, ended: io::Result<ExitStatus>) -> Fail {
         let (status, code, message) = match ended {
             Ok(exit) if exit.code() == Some(1) => (
@@ -1131,7 +1132,11 @@ impl Manager {
                 format!("fircd --release could not be run: {e}"),
             ),
         };
-        self.problem(code, &message);
+        if code == "shoes.firc_not_released" {
+            log::warn(format_args!("{code}: {message}"));
+        } else {
+            self.problem(code, &message);
+        }
         Fail::module(status, code, message)
     }
 

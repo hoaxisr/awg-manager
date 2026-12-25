@@ -693,7 +693,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   and `/opt/bin/fircd` exists, the module runs
   `/opt/bin/fircd --config /opt/etc/firc/firc.conf --release` and takes the right
   only after status 0. Every other outcome refuses the enable; the answer and the
-  state give the reason, and nothing is repeated by itself:
+  state give the reason, and nothing is repeated by itself. Status 1 is in the
+  answer only: FIRC can stop at any time and that is no event, so the state would
+  go on naming a reason that is past; that FIRC runs is `right.lock` (B49).
 
   | Outcome | Answer |
   |---|---|

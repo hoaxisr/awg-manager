@@ -1701,6 +1701,7 @@ async fn b55_a_held_right_runs_no_release() {
 
 async fn refused_by_fircd(body: Option<&str>, status: u16, code: &str, message: &str) {
     let h = H::new().await;
+    let status_1 = code == "shoes.firc_not_released";
     match body {
         Some(body) => fircd(&h, body),
         // There, and not executable.
@@ -1714,11 +1715,13 @@ async fn refused_by_fircd(body: Option<&str>, status: u16, code: &str, message: 
         "{answer}"
     );
     assert_eq!(h.count("POST /exclusive"), 0);
-    // It stays in the state, an event after it included.
+    // It stays in the state, an event after it included. That FIRC was not
+    // released is over when FIRC stops, which is no event: only the answer has it.
+    let error = json!({"code": code, "message": answer["message"], "ruleList": null});
+    let kept = if status_1 { Value::Null } else { error };
+    assert_eq!(h.get("state").await.1["lastError"], kept);
     h.events(1).await;
-    let state = h.get("state").await.1;
-    assert_eq!(state["lastError"]["code"], code);
-    assert_eq!(state["lastError"]["message"], answer["message"]);
+    assert_eq!(h.get("state").await.1["lastError"], kept);
     assert!(h.starts().is_empty());
     assert_eq!(m.stop().await, exit::OK);
 }

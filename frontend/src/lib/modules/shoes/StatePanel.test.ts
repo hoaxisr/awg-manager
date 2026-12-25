@@ -199,6 +199,17 @@ describe('shoes state panel', () => {
 		expect(button('Запустить снова')).toBeEnabled();
 	});
 
+	it('the routes given back by FIRC are not told as taken', () => {
+		const lastError = { code: 'shoes.lock_held', message: 'busy', ruleList: null };
+		show(shoesState({ running: false, ready: false, lastError }));
+		expect(text()).toContain('Движок не запущен');
+		expect(text()).not.toContain('Маршруты заняты');
+		expect(button('Запустить снова')).toBeEnabled();
+		cleanup();
+		show(shoesState({ running: false, ready: false, lastError, right: { ...HELD, lock: 'FIRC' } }));
+		expect(text().split('маршрутами управляет FIRC')).toHaveLength(2);
+	});
+
 	it('nothing is offered to repeat where turning on would only refuse or is already going on', async () => {
 		const lastError = { code: 'shoes.exited', message: 'm', ruleList: null };
 		const { rerender } = show(shoesState());
@@ -226,11 +237,6 @@ describe('shoes state panel', () => {
 		expect(text()).toContain('Не удалось включить маршрутизацию');
 		await rerender({ state: shoesState(), error: { on: false, error: internal } });
 		expect(text()).toContain('Выключите ещё раз');
-
-		// Плашка «управляет FIRC» уже всё сказала.
-		const conflict = new ApiError('conflict', 'm', 409, { lock: 'FIRC' });
-		await rerender({ state: shoesState({ ...off, right: { ...FREE, lock: 'FIRC' } }), error: { on: true, error: conflict } });
-		expect(text().split('маршрутами управляет FIRC')).toHaveLength(2);
 	});
 
 	it('addresses closed with the engine down are counted and the first ones are named', async () => {

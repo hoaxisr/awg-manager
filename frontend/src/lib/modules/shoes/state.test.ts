@@ -495,6 +495,43 @@ describe('shoes page: actions', () => {
 		expect(page.toggleError).toBeNull();
 	});
 
+	it.each([
+		['shoes.firc_not_released', undefined],
+		['conflict', { lock: 'FIRC' }],
+	])('%s is not told while the state says who has the routes, nor after', async (code, details) => {
+		const BUSY = { ...OFF, right: { ...OFF.right, lock: 'FIRC' } };
+		const error = new ApiError(code, 'm', 409, details);
+		await open();
+		h.enable.mockRejectedValue(error);
+		const answer = deferred<ShoesState>();
+		h.getState.mockReturnValue(answer.promise);
+		const done = page.setEnabled(true);
+		await flush();
+		// Ответ о маршрутах ещё в пути: отказ не мелькает.
+		expect([h.enable.mock.calls.length, page.toggling, page.toggleError]).toEqual([1, true, null]);
+		answer.resolve(BUSY);
+		await done;
+		expect([page.toggling, page.toggleError]).toEqual([false, null]);
+		h.getState.mockResolvedValue(OFF);
+		await event('shoes.state');
+		expect(page.toggleError).toBeNull();
+
+		// Никто не держит — причину больше сказать некому. Запустили FIRC и остановили: она уже не о том.
+		await page.setEnabled(true);
+		expect(page.toggleError).toEqual({ on: true, error });
+		h.getState.mockResolvedValue(BUSY);
+		await event('modules');
+		h.getState.mockResolvedValue(OFF);
+		await event('modules');
+		expect(page.toggleError).toBeNull();
+
+		// О другом отказе плашка не говорит.
+		h.getState.mockResolvedValue(BUSY);
+		h.enable.mockRejectedValue(new ApiError('shoes.firc_outdated', 'm', 409));
+		await page.setEnabled(true);
+		expect(page.toggleError).not.toBeNull();
+	});
+
 	it('a refusal to repeat stays beside a working engine until its reason is gone or something else is done', async () => {
 		const lastError = { code: 'shoes.rule_list', message: 'm', ruleList: null };
 		const failed = { ...ON, lastError };

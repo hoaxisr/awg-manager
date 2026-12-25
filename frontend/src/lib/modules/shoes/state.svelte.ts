@@ -52,6 +52,19 @@ function latest<T>(ask: () => Promise<T>, done: (value: T) => void, failed: (e: 
 	};
 }
 
+type Refusal = { on: boolean; error: unknown };
+
+/** Отказы о маршрутах, занятых другим: кем и сейчас ли, говорит состояние. */
+const TAKEN = ['conflict', 'shoes.firc_not_released'];
+
+/** При таком состоянии отказ уже ни о чём: стало как просили, или маршруты у другого — о нём говорит плашка. */
+function settles(s: ShoesState, { on, error }: Refusal): boolean {
+	if (!on) return !s.right.held;
+	if (mode(s) === 'busy') return error instanceof ApiError && TAKEN.includes(error.code);
+	// Повторяют и при работающем движке: «работает» с прежней причиной — ещё не то, о чём просили.
+	return mode(s) === 'on' && !s.lastError;
+}
+
 export class ShoesPage {
 	state = $state.raw<ShoesState | null>(null);
 	/** Отказ последнего чтения; прежний ответ остаётся. */
@@ -77,8 +90,8 @@ export class ShoesPage {
 	);
 
 	toggling = $state(false);
-	/** `on` — включали; держится до следующего действия или пока состояние не станет тем, о котором просили. */
-	toggleError = $state.raw<{ on: boolean; error: unknown } | null>(null);
+	/** `on` — включали; держится до следующего действия или пока состояние его не снимет (`settles`). */
+	toggleError = $state.raw<Refusal | null>(null);
 
 	/** Группа, в которой меняется туннель. */
 	choosing = $state<string | null>(null);
@@ -156,8 +169,7 @@ export class ShoesPage {
 		if (s.applied !== this.state?.applied) this.nodes = null;
 		this.state = s;
 		this.stateError = null;
-		// Повторяют и при работающем движке: «работает» с прежней причиной — ещё не то, о чём просили.
-		if (this.toggleError?.on ? mode(s) === 'on' && !s.lastError : !s.right.held) this.toggleError = null;
+		if (this.toggleError && settles(s, this.toggleError)) this.toggleError = null;
 		if (missed) void this.loadModel();
 		// Состояние меняется и на каждой пачке записанных маршрутов: узлам до неё дела нет.
 		const nodesFor = s.ready ? JSON.stringify([s.applied, s.choices]) : null;
@@ -285,13 +297,16 @@ export class ShoesPage {
 		if (this.toggling) return;
 		this.toggling = true;
 		this.toggleError = null;
+		let refusal: Refusal | null = null;
 		try {
 			await (on ? enable() : disable());
 			this.chooseError = null;
 		} catch (error) {
-			this.toggleError = { on, error };
+			refusal = { on, error };
 		}
 		await this.loadState();
+		// После состояния: иначе отказ, о котором говорит оно само, успел бы мелькнуть.
+		if (refusal && !(this.state && settles(this.state, refusal))) this.toggleError = refusal;
 		this.toggling = false;
 	}
 

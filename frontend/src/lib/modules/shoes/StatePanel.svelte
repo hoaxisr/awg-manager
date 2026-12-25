@@ -43,14 +43,11 @@
 	const refusal = $derived.by(() => {
 		if (!error) return null;
 		const e = error.error;
-		// То же самое говорит плашка «маршрутами управляет …».
-		if (view === 'busy' && e instanceof ApiError && e.code === 'conflict') return null;
 		const text = errorText(e, error.on ? 'enable' : 'disable');
 		return text && { text, code: e instanceof ApiError ? e.code : '', details: e instanceof Error ? e.message : '' };
 	});
 	const last = $derived.by(() => {
 		const code = s.lastError?.code;
-		if (view === 'busy' && code === 'shoes.lock_held') return null;
 		if (view === 'noEngine' && code === 'shoes.not_ready') return null;
 		if (refusal && refusal.code === code) return null;
 		return lastErrorView(s, titleOf, tunnelName);

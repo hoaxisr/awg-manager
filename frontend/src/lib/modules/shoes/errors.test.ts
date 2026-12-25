@@ -158,10 +158,8 @@ describe('shoes errors: the last error of the state', () => {
 			'Движок остановился и не запустился снова',
 			'Новые настройки не применились: движок работает на прежних',
 		]);
-		expect([text('shoes.lock_held', right({ lock: 'FIRC' })), text('shoes.lock_held')]).toEqual([
-			'Сейчас маршрутами управляет FIRC',
-			'Маршруты заняты другой службой',
-		]);
+		// Держит ли их ещё кто-то, говорит `right`, а не прошлая попытка.
+		expect([last('shoes.lock_held', right({ lock: 'FIRC' })), last('shoes.lock_held')]).toEqual([null, null]);
 		expect([text('shoes.teardown_failed'), text('shoes.teardown_failed', right({ held: false, holder: null }))]).toEqual([
 			'Не всё убрано с роутера, маршрутизация осталась включённой. Выключите ещё раз',
 			'Маршрутизация выключена, но не всё убрано с роутера',
