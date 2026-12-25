@@ -152,8 +152,8 @@ func (o *OperatorNativeWG) SyncPrivateKey(ctx context.Context, iface query.Confi
 // нему, и прежний остался бы сиротой. Endpoint: у прежнего пира жив сеанс со
 // старым сервером, и новый молчал бы ~16 с (F1079).
 //
-// up — интерфейс запущен. Остановленному адрес в ядро не ставится: его
-// поставит Start.
+// up — интерфейс запущен. У остановленного адреса в ядре не ждут и не ставят:
+// его поставит Start.
 func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, stored *storage.AWGTunnel, prev storage.AWGPeer, up bool) error {
 	ndmsName := iface.Name()
 	useASC := o.useASC(&stored.Interface)
@@ -276,6 +276,14 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 	peerCfg := peerConfig(stored)
 	peerCfg.Endpoint = rciEndpoint
 
+	// Пира на роутере, возможно, нет: команда стража по ключу создала бы
+	// пустого. Поставит следующая правка или Start (ensurePeer).
+	peerGone := func(err error) error {
+		if e, ok := o.guardGet(stored.ID); ok && e.mode != guardRelay {
+			o.guardUnregister(stored.ID)
+		}
+		return fmt.Errorf("sync peer: %w", err)
+	}
 	if renew {
 		// Отмена клиентского запроса не должна оставить туннель между «пир
 		// снят» и «пир поставлен».
@@ -284,13 +292,8 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 		if !lost {
 			drop = []string{prev.PublicKey}
 		}
-		if err := o.renewPeer(ctx, iface, stored, peerCfg, drop, connect); err != nil {
-			// Пира на роутере, возможно, нет: команда стража по ключу создала бы
-			// пустого. Поставит следующая правка или Start (ensurePeer).
-			if e, ok := o.guardGet(stored.ID); ok && e.mode != guardRelay {
-				o.guardUnregister(stored.ID)
-			}
-			return fmt.Errorf("sync peer: %w", err)
+		if err := o.renewPeer(ctx, iface, stored, peerCfg, drop, connect, up); err != nil {
+			return peerGone(err)
 		}
 	} else if _, err := o.postIfaceBatchSaved(ctx, iface, []any{payloads.CmdWireguardPeer(iface, peerCfg)}); err != nil {
 		return fmt.Errorf("sync peer: %w", err)
@@ -349,7 +352,7 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 		if !up {
 			break
 		}
-		err := SetKernelPeerEndpoint(ctx, ifaceName, entry.pubkey, kernelEndpoint)
+		err := setKernelPeerEndpoint(ctx, ifaceName, entry.pubkey, kernelEndpoint)
 		switch {
 		case err != nil && guarded:
 			o.appLog.Warn("sync-peer", ndmsName, "kernel endpoint: "+err.Error()+" — страж доведёт на ближайшем проходе")
@@ -442,8 +445,8 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 	}
 
 	if renew {
-		if err := o.startPeer(ctx, iface, stored, peerCfg, up && !(kernelV6 && useASC)); err != nil {
-			return fmt.Errorf("sync peer: %w", err)
+		if err := o.finishPeer(ctx, iface, peerCfg); err != nil {
+			return peerGone(err)
 		}
 	}
 

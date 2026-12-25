@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms"
@@ -57,6 +58,58 @@ func (s *PeerStore) Invalidate(name string) { s.store.Invalidate(name) }
 
 // InvalidateAll drops every cached entry (daemon reconfigure).
 func (s *PeerStore) InvalidateAll() { s.store.InvalidateAll() }
+
+// Ожидание адреса нового пира (F1079). Ответив на команду, NDMS сперва пишет
+// пиру в ядро 0.0.0.0 и лишь потом, из другого потока, — адрес сервера:
+// рукопожатие, начатое раньше, уходит в никуда, следующее — через 5 с. Стенд
+// KN-1810, NDMS 5.2.2: адрес виден через 1–3 чтения. Это ожидание ответа
+// роутера внутри одной правки, не фоновый опрос.
+const (
+	peerEndpointPause = 100 * time.Millisecond
+	peerEndpointLimit = 2 * time.Second
+)
+
+// WaitEndpoint ждёт, пока у пира key появится адрес из endpoint (host:port);
+// host — имя: любой адрес, кроме 0.0.0.0. Ошибка — предел или отказ чтения.
+func (s *PeerStore) WaitEndpoint(ctx context.Context, c Confirmed, key, endpoint string) error {
+	want, _, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return err
+	}
+	named := net.ParseIP(want) == nil
+	ctx, cancel := context.WithTimeout(ctx, peerEndpointLimit)
+	defer cancel()
+	for {
+		addr, err := s.liveEndpoint(ctx, c, key)
+		if err != nil {
+			return err
+		}
+		if addr == want || named && addr != "" && addr != "0.0.0.0" {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("адреса %s у пира %s нет за %s", want, c.name, peerEndpointLimit)
+		case <-time.After(peerEndpointPause):
+		}
+	}
+}
+
+// liveEndpoint — адрес пира key сейчас ("" — пира нет), мимо снимка и кэша. По
+// имени, вопреки F546: чтений до двадцати подряд, а интерфейс подтверждён и
+// только что принял нашу команду.
+func (s *PeerStore) liveEndpoint(ctx context.Context, c Confirmed, key string) (string, error) {
+	var peers []peerWire
+	if err := s.interfaces.getter.Get(ctx, fmt.Sprintf("/show/interface/%s/wireguard/peer", c.name), &peers); err != nil {
+		return "", err
+	}
+	for _, p := range peers {
+		if p.PublicKey == key {
+			return p.RemoteEndpointAddress, nil
+		}
+	}
+	return "", nil
+}
 
 // peerWire mirrors the JSON shape of one element of the
 // .wireguard.peer array inside /show/interface/{name}.

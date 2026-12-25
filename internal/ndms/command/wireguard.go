@@ -358,12 +358,13 @@ func (c *WireguardCommands) SetPeerEndpoint(ctx context.Context, iface query.Con
 // RenewPeerEndpoint — SetPeerEndpoint для запущенного интерфейса: пир снимается
 // и ставится заново с новым endpoint. У прежнего жив сеанс со старым сервером, и
 // новый молчал бы ~16 с (F1079). Остальные поля — из rc; прочитались не целиком
-// (rcPeer) — пир не трогаем, меняется только endpoint.
+// или пир отключён (rcPeer) — пир не трогаем, меняется только endpoint.
 //
-// kernelAddr ставит адрес в ядро до keepalive: тот сразу начинает рукопожатие, а
-// NDMS отвечает раньше, чем отдаёт адрес ядру, — без адреса следующее через 5 с.
-func (c *WireguardCommands) RenewPeerEndpoint(ctx context.Context, iface query.Confirmed, pubKey, endpoint string, kernelAddr func(context.Context)) error {
-	if c.queries == nil || c.queries.WGServers == nil {
+// Сети и keepalive — вторым запросом, когда NDMS отдаст ядру адрес сервера
+// (query.PeerStore.WaitEndpoint): с ними пир начинает рукопожатие. Не дождались
+// — warn, смена продолжается.
+func (c *WireguardCommands) RenewPeerEndpoint(ctx context.Context, iface query.Confirmed, pubKey, endpoint string, warn func(error)) error {
+	if c.queries == nil || c.queries.WGServers == nil || c.queries.Peers == nil {
 		return fmt.Errorf("wireguard server store not wired")
 	}
 	raw, err := c.queries.WGServers.PeerRCRaw(ctx, iface, pubKey)
@@ -390,20 +391,25 @@ func (c *WireguardCommands) RenewPeerEndpoint(ctx context.Context, iface query.C
 	}
 	// Отмена запроса не должна оставить интерфейс между «пир снят» и «поставлен».
 	ctx = context.WithoutCancel(ctx)
-	renewed := old
-	renewed.Endpoint, renewed.Keepalive = &rcEndpoint{Address: endpoint}, nil
-	if err := post(map[string]any{"key": pubKey, "no": true}, renewed); err != nil {
+	restore := func(err error) error {
 		if rErr := post(old); rErr != nil {
 			return errors.Join(err, fmt.Errorf("прежний пир не возвращён: %w", rErr))
 		}
 		return err
 	}
-	kernelAddr(ctx)
-	if old.Keepalive == nil {
-		return nil
+	// comment — в обоих: частичная правка пира без него стирает описание.
+	first := rcPeer{Key: pubKey, Comment: old.Comment, PresharedKey: old.PresharedKey,
+		Endpoint: &rcEndpoint{Address: endpoint}, Connect: old.Connect}
+	if err := post(map[string]any{"key": pubKey, "no": true}, first); err != nil {
+		return restore(err)
 	}
-	// comment: частичная правка пира без него стирает описание.
-	return post(rcPeer{Key: pubKey, Comment: old.Comment, Keepalive: old.Keepalive})
+	if err := c.queries.Peers.WaitEndpoint(ctx, iface, pubKey, endpoint); err != nil {
+		warn(err)
+	}
+	if err := post(rcPeer{Key: pubKey, Comment: old.Comment, AllowIPs: old.AllowIPs, Keepalive: old.Keepalive}); err != nil {
+		return restore(err)
+	}
+	return nil
 }
 
 // rcPeer — пир rc в форме команды. Состав закрытый: незнакомое поле — пир
@@ -415,7 +421,12 @@ type rcPeer struct {
 	Endpoint     *rcEndpoint     `json:"endpoint,omitempty"`
 	AllowIPs     []rcAllowIP     `json:"allow-ips,omitempty"`
 	Keepalive    json.RawMessage `json:"keepalive-interval,omitempty"`
-	Connect      json.RawMessage `json:"connect,omitempty"`
+	Connect      *rcConnect      `json:"connect,omitempty"`
+}
+
+type rcConnect struct {
+	Via string `json:"via"`
+	No  bool   `json:"no,omitempty"`
 }
 
 type rcEndpoint struct {
@@ -428,7 +439,10 @@ type rcAllowIP struct {
 }
 
 // parseRCPeer — false, если пира по записи rc целиком не поставить: незнакомое
-// поле, нет endpoint, сетей или connect, PSK не читается (не ключ).
+// поле, нет endpoint или сетей, PSK не читается (не ключ). Формы connect (KN-1810,
+// NDMS 5.2.2): поля нет — подключён без привязки, {"via":"PPPoE0"} — с ней,
+// {"no":true} — отключён пользователем: тоже false, поставленный заново пир
+// мог бы подключиться, а сеанса, который надо рвать, у отключённого нет.
 func parseRCPeer(raw json.RawMessage) (rcPeer, bool) {
 	var p rcPeer
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -441,11 +455,10 @@ func parseRCPeer(raw json.RawMessage) (rcPeer, bool) {
 			return rcPeer{}, false
 		}
 	}
-	var on bool
-	var via struct {
-		Via string `json:"via"`
-	}
-	if json.Unmarshal(p.Connect, &on) != nil && json.Unmarshal(p.Connect, &via) != nil || !on && via.Via == "" {
+	switch {
+	case p.Connect == nil:
+		p.Connect = &rcConnect{} // {"via":""} — подключить без привязки
+	case p.Connect.No || p.Connect.Via == "":
 		return rcPeer{}, false
 	}
 	return p, true

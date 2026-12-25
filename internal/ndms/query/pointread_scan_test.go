@@ -32,6 +32,7 @@ var byNameAllowed = map[string]string{
 	// списком — единственное чтение с именем в теле; под TestResolver_OnlyAfterList.
 	"internal/ndms/query/interfaces.go:resolveSystemNames": "F570: пакет system-name вслед за списком",
 	"internal/ndms/query/interfaces.go:fetchSystemName":    "F570: элемент того же пакета",
+	"internal/ndms/query/peers.go:liveEndpoint":            "F1079: ожидание адреса пира у подтверждённого интерфейса",
 }
 
 // fullListLiteralAllowed — где может стоять голый литерал пути полного списка

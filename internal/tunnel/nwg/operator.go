@@ -572,7 +572,7 @@ func (o *OperatorNativeWG) startNative(ctx context.Context, stored *storage.AWGT
 			if attempt > 0 {
 				time.Sleep(wgSetRetryDelay)
 			}
-			if setErr = SetKernelPeerEndpoint(ctx, names.IfaceName, pubkey, realEndpoint); setErr == nil {
+			if setErr = setKernelPeerEndpoint(ctx, names.IfaceName, pubkey, realEndpoint); setErr == nil {
 				break
 			}
 		}

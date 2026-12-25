@@ -27,7 +27,6 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 	"github.com/hoaxisr/awg-manager/internal/sys/httpclient"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
-	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/systemtunnel"
 	"github.com/hoaxisr/awg-manager/internal/warpscout"
@@ -57,9 +56,6 @@ type WarpTunnelOps struct {
 	// (`awg set <iface> listen-port 0`), чтобы сбросить блокировку ТСПУ
 	// по паре (IP клиента, исходный UDP-порт). В тестах подменяется.
 	RotateKernelPort func(ctx context.Context, iface string) error
-	// SetKernelEndpoint — `wg set <iface> peer <key> endpoint <addr>`; nil —
-	// настоящий. В тестах подменяется.
-	SetKernelEndpoint func(ctx context.Context, iface, pubKey, endpoint string) error
 	// ProtonKeys — открытые ключи учётной записи ProtonVPN: действующий и
 	// прежние, с которых туннели ещё не переведены.
 	ProtonKeys func() []string
@@ -1188,14 +1184,10 @@ func (o *WarpTunnelOps) setSystemEndpoint(ctx context.Context, iface ndmsquery.C
 	if !ref.Running {
 		return o.Commands.Wireguard.SetPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint)
 	}
-	return o.Commands.Wireguard.RenewPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint, func(ctx context.Context) {
-		set := o.SetKernelEndpoint
-		if set == nil {
-			set = nwg.SetKernelPeerEndpoint
-		}
-		// Адрес поставит и NDMS: рукопожатие будет, но позже.
-		if err := set(ctx, ref.Iface, ref.PeerPublicKey, endpoint); err != nil && o.Tunnels != nil {
-			o.Tunnels.log.Warn("warpscout", ref.Iface, "Адрес нового сервера в ядро: "+err.Error())
+	return o.Commands.Wireguard.RenewPeerEndpoint(ctx, iface, ref.PeerPublicKey, endpoint, func(err error) {
+		// Адрес всё равно поставит NDMS: рукопожатие будет, но позже.
+		if o.Tunnels != nil {
+			o.Tunnels.log.Warn("warpscout", ref.Iface, "Адрес нового сервера не дождались: "+err.Error())
 		}
 	})
 }

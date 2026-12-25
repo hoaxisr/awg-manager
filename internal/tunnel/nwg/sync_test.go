@@ -272,8 +272,9 @@ func TestSyncPeer_DifferentPreviousKey_RemovesOldPeer(t *testing.T) {
 	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{PublicKey: oldKey}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
-	if len(cs.bodies) != 1 {
-		t.Fatalf("want 1 POST batch, got %d (bodies=%v)", len(cs.bodies), cs.bodies)
+	// Второй батч — сети и keepalive нового пира (F1079).
+	if len(cs.bodies) != 2 {
+		t.Fatalf("want 2 POST batches, got %d (bodies=%v)", len(cs.bodies), cs.bodies)
 	}
 
 	body := cs.bodies[0]

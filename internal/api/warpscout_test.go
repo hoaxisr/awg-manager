@@ -1173,37 +1173,28 @@ func TestWarpOps_SwapSystem_RenewsPeer(t *testing.T) {
 		fg := ndmsquery.NewFakeGetter()
 		fg.SetJSON("/show/interface/", `{"Wireguard5":{"id":"Wireguard5","interface-name":"nwg5","type":"Wireguard"}}`)
 		fg.SetRC("Wireguard5", `{"wireguard":{"peer":[{"key":"`+warpscout.WarpPeerPublicKey+`","endpoint":{"address":"162.159.192.1:2408"},`+
-			`"allow-ips":[{"address":"0.0.0.0","mask":"0.0.0.0"}],"connect":true}]}}`)
+			`"allow-ips":[{"address":"0.0.0.0","mask":"0.0.0.0"}]}]}}`)
 		ops.Queries = ndmsquery.NewQueries(ndmsquery.Deps{Getter: fg, Logger: ndmsquery.NopLogger()})
 		ops.Commands = ndmscommand.NewCommands(ndmscommand.Deps{Poster: poster, Queries: ops.Queries,
 			Save: ndmscommand.NewSaveCoordinator(poster, nil, time.Hour, time.Hour, 0, nil)})
 		if !running {
 			sys.tunnel.Status = "down"
 		}
-		var wg []string
-		ops.SetKernelEndpoint = func(_ context.Context, iface, key, ep string) error {
-			wg = append(wg, iface+" "+key+" "+ep)
-			return errors.New("нет wg") // IPv4 поставит NDMS — смена проходит
-		}
 		// Маскировка прежняя: интерфейс не перезапускается ни с протоколом, ни без.
 		for _, opts := range []warpscout.SwapOptions{{}, {Protocol: warpscout.ProtocolAWG,
 			AWG: warpscout.AWGParams{Jc: 4, Jmin: 40, Jmax: 70}}} {
 			sys.curASC = json.RawMessage(`{"jc":4,"jmin":40,"jmax":70,"h1":"1","h2":"2","h3":"3","h4":"4"}`)
 			before := len(poster.snapshot())
-			wg = nil
 			if err := ops.SwapEndpoint(context.Background(), warpscout.TargetSystem, "Wireguard5", "162.159.192.99:2408", opts); err != nil {
 				t.Fatal(err)
 			}
-			posts := poster.snapshot()[before:]
-			if len(posts) != 1 || strings.Contains(posts[0].body, `"no":true`) != running {
+			// Адрес прочитать нечем (фейк путь не знает) — смена всё равно проходит.
+			posts, want := poster.snapshot()[before:], 1
+			if running {
+				want = 2 // пир, затем сети
+			}
+			if len(posts) != want || strings.Contains(posts[0].body, `"no":true`) != running {
 				t.Fatalf("running=%v: %+v", running, posts)
-			}
-			want := []string{"nwg5 " + warpscout.WarpPeerPublicKey + " 162.159.192.99:2408"}
-			if !running {
-				want = nil
-			}
-			if !slices.Equal(wg, want) {
-				t.Fatalf("running=%v: wg %v", running, wg)
 			}
 		}
 	}

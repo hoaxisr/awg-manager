@@ -139,9 +139,8 @@ func TestSyncPeer_V6ToV4LiteralUnregistersGuard(t *testing.T) {
 	if !strings.Contains(strings.Join(cs.bodies, "\n"), "1.2.3.4:51820") {
 		t.Fatalf("real v4 endpoint must reach RCI:\n%s", strings.Join(cs.bodies, "\n"))
 	}
-	// Пир новый — его адрес ставим в ядро сами (F1079).
-	if len(*calls) != 1 || strings.Join((*calls)[0], " ") != "/opt/bin/wg set nwg5 peer NEWKEY endpoint 1.2.3.4:51820" {
-		t.Fatalf("wg set нового пира: %v", *calls)
+	if len(*calls) != 0 {
+		t.Fatalf("wg set must not run for v4 endpoint: %v", *calls)
 	}
 	if op.guardHas("awg20") {
 		t.Fatal("guard must be unregistered after switch to v4")

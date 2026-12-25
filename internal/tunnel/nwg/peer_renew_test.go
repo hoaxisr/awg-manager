@@ -71,10 +71,32 @@ func renewStored() (stored *storage.AWGTunnel, prev storage.AWGPeer) {
 	return stored, prev
 }
 
-const fullPeer = `{"key":"pk","preshared-key":"psk","endpoint":{"address":"` + newServer + `"},"allow-ips":[{"address":"0.0.0.0","mask":"0"}]}`
+// barePeer — пир первого запроса, peerNets — то, с чем он начинает рукопожатие.
+const (
+	barePeer = `{"key":"pk","preshared-key":"psk","endpoint":{"address":"` + newServer + `"}}`
+	peerNets = `{"key":"pk","allow-ips":[{"address":"0.0.0.0","mask":"0"}],"keepalive-interval":{"interval":25}}`
+)
 
-// Пир снят и поставлен целиком одним запросом, адрес сервера — в ядро, и лишь
-// затем keepalive своим запросом: он сразу начинает рукопожатие.
+// peerAddrs — адрес пира pk в чтениях по порядку (последний повторяется); в
+// log — отметка о каждом. Первым в списке — чужой пир с готовым адресом.
+func peerAddrs(f *query.FakeNDMS, log *eventLog, addrs ...string) {
+	f.OnPeerRead(func(n int) (json.RawMessage, error) {
+		addr := addrs[min(n, len(addrs))-1]
+		log.add("адрес " + addr)
+		return json.RawMessage(`[{"public-key":"other","remote-endpoint-address":"198.51.100.7"},` +
+			`{"public-key":"pk","remote-endpoint-address":"` + addr + `"}]`), nil
+	})
+}
+
+func wantEvents(t *testing.T, srv *rciBatchServer, want ...string) {
+	t.Helper()
+	if got := srv.log.list(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("порядок %v, ожидался %v", got, want)
+	}
+}
+
+// Пир снят и поставлен одним запросом; сети и keepalive, с которыми он начинает
+// рукопожатие, — вторым, когда NDMS отдал ядру адрес сервера.
 func TestSyncPeer_EndpointChanged_RenewsPeer(t *testing.T) {
 	for _, tc := range []struct {
 		up  bool
@@ -83,22 +105,24 @@ func TestSyncPeer_EndpointChanged_RenewsPeer(t *testing.T) {
 		t.Run(fmt.Sprintf("up=%v via=%q", tc.up, tc.isp), func(t *testing.T) {
 			o, _, _, f, srv := newLifecycleOperator(t, true, true)
 			f.SetDetail("Wireguard0", peerDetail("pk"))
-			wg := stubWGTool(t, srv.log, "/opt/bin/wg", nil)
+			wg := stubWGTool(t, nil, "/opt/bin/wg", nil)
+			peerAddrs(f, srv.log, "0.0.0.0", "198.51.100.7")
 			stored, prev := renewStored()
 			stored.ISPInterface = tc.isp
 			if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, tc.up); err != nil {
 				t.Fatal(err)
 			}
 			wantPosts(t, srv,
-				"["+peerCmd(`{"key":"pk","no":true}`)+","+peerCmd(fullPeer)+","+
+				"["+peerCmd(`{"key":"pk","no":true}`)+","+peerCmd(barePeer)+","+
 					peerCmd(`{"key":"pk","connect":{"via":"`+tc.isp+`"}}`)+"]",
-				"["+peerCmd(`{"key":"pk","keepalive-interval":{"interval":25}}`)+"]")
-			events := []string{"rci-batch", "wg set nwg0 peer pk endpoint " + newServer, "rci-batch"}
-			if !tc.up { // устройства нет — wg звать незачем
-				events = []string{"rci-batch", "rci-batch"}
+				"["+peerCmd(peerNets)+"]")
+			if tc.up {
+				wantEvents(t, srv, "rci-batch", "адрес 0.0.0.0", "адрес 198.51.100.7", "rci-batch")
+			} else { // адреса не будет до запуска
+				wantEvents(t, srv, "rci-batch", "rci-batch")
 			}
-			if got := srv.log.list(); !reflect.DeepEqual(got, events) {
-				t.Fatalf("порядок %v, ожидался %v (wg=%v)", got, events, *wg)
+			if len(*wg) != 0 {
+				t.Fatalf("wg: %v", *wg)
 			}
 		})
 	}
@@ -115,45 +139,60 @@ func TestSyncPeer_SameEndpoint_KeepsPeer(t *testing.T) {
 	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 		t.Fatal(err)
 	}
-	wantPosts(t, srv, "["+peerCmd(strings.Replace(fullPeer, `{"key"`, `{"keepalive-interval":{"interval":25},"key"`, 1))+"]")
+	wantPosts(t, srv, "["+peerCmd(`{"key":"pk","preshared-key":"psk","endpoint":{"address":"`+newServer+`"},`+
+		`"allow-ips":[{"address":"0.0.0.0","mask":"0"}],"keepalive-interval":{"interval":25}}`)+"]")
 	if len(*wg) != 0 {
 		t.Fatalf("wg: %v", *wg)
 	}
 }
 
-// Отказ wg set: адрес IPv4 поставит NDMS — правка проходит, keepalive уходит.
-func TestSyncPeer_Renew_KernelEndpointRefused_NotAnError(t *testing.T) {
+// Адрес прочитать не вышло: его всё равно поставит NDMS — правка проходит, сети
+// уходят.
+func TestSyncPeer_Renew_AddressUnread_NotAnError(t *testing.T) {
 	o, _, _, f, srv := newLifecycleOperator(t, true, true)
 	f.SetDetail("Wireguard0", peerDetail("pk"))
-	stubWGTool(t, nil, "/opt/bin/wg", func(context.Context, string, ...string) error { return errors.New("no such device") })
+	f.OnPeerRead(func(int) (json.RawMessage, error) { return nil, errors.New("нет такой команды") })
 	stored, prev := renewStored()
 	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := srv.sent(); len(got) != 2 || !strings.Contains(got[1], "keepalive-interval") {
-		t.Fatalf("keepalive не ушёл: %v", got)
+	if got, _ := srv.sent(); len(got) != 2 || !strings.Contains(got[1], "allow-ips") {
+		t.Fatalf("сети не ушли: %v", got)
 	}
 }
 
-// Новый сервер по IPv6: в NDMS — заглушка, настоящий адрес — wg set, keepalive
-// после него: раньше рукопожатие ушло бы на заглушку.
+// Сети уходят и без keepalive.
+func TestSyncPeer_Renew_NoKeepalive_NetsSent(t *testing.T) {
+	o, _, _, f, srv := newLifecycleOperator(t, true, true)
+	f.SetDetail("Wireguard0", peerDetail("pk"))
+	peerAddrs(f, srv.log, "198.51.100.7")
+	stored, prev := renewStored()
+	stored.Peer.PersistentKeepalive = "0"
+	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+		t.Fatal(err)
+	}
+	wantPosts(t, srv,
+		"["+peerCmd(`{"key":"pk","no":true}`)+","+peerCmd(barePeer)+","+peerCmd(`{"key":"pk","connect":{"via":""}}`)+"]",
+		"["+peerCmd(`{"key":"pk","allow-ips":[{"address":"0.0.0.0","mask":"0"}]}`)+"]")
+}
+
+// Новый сервер по IPv6: в NDMS — заглушка. wg set — после того, как NDMS отдал
+// её ядру (иначе затрёт адрес), сети — после wg set.
 func TestSyncPeer_Renew_IPv6(t *testing.T) {
 	o, _, _, f, srv := newLifecycleOperator(t, true, true)
 	f.SetDetail("Wireguard0", peerDetail("pk"))
 	stubWGTool(t, srv.log, "/opt/bin/wg", nil)
+	peerAddrs(f, srv.log, "0.0.0.0", "127.0.0.1")
 	stored, prev := renewStored()
 	stored.Peer.Endpoint = "[2001:db8::7]:2408"
 	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := srv.sent()
-	if !strings.Contains(got[0], `"no":true`) || !strings.Contains(got[0], ndmsEndpointPlaceholder) || strings.Contains(got[0], "keepalive") {
+	if !strings.Contains(got[0], `"no":true`) || !strings.Contains(got[0], ndmsEndpointPlaceholder) {
 		t.Fatalf("батч: %s", got[0])
 	}
-	want := []string{"rci-batch", "wg set nwg0 peer pk endpoint [2001:db8::7]:2408", "rci-batch"}
-	if ev := srv.log.list(); !reflect.DeepEqual(ev, want) {
-		t.Fatalf("порядок %v, ожидался %v", ev, want)
-	}
+	wantEvents(t, srv, "rci-batch", "адрес 0.0.0.0", "адрес 127.0.0.1", "wg set nwg0 peer pk endpoint [2001:db8::7]:2408", "rci-batch")
 }
 
 // refuse — отказ элемента батча вложенным статусом, как отвечает NDMS.
@@ -200,13 +239,12 @@ func TestSyncPeer_Renew_Refused_StartRestoresPeer(t *testing.T) {
 	if len(got) < 3 {
 		t.Fatalf("POST'ы: %v", got)
 	}
-	full := strings.Replace(fullPeer, `"endpoint":{"address":"`+newServer+`"},`, "", 1)
 	srv.mu.Lock()
 	srv.bodies = srv.bodies[:2]
 	srv.mu.Unlock()
 	wantPosts(t, srv,
-		"["+peerCmd(`{"key":"leftover","no":true}`)+","+peerCmd(full)+","+peerCmd(`{"key":"pk","connect":{"via":""}}`)+"]",
-		"["+peerCmd(`{"key":"pk","keepalive-interval":{"interval":25}}`)+"]")
+		"["+peerCmd(`{"key":"leftover","no":true}`)+","+peerCmd(`{"key":"pk","preshared-key":"psk"}`)+","+peerCmd(`{"key":"pk","connect":{"via":""}}`)+"]",
+		"["+peerCmd(peerNets)+"]")
 }
 
 // Смена пути: замена сорвалась, и Start возвращает прежнюю запись в том же
@@ -260,18 +298,36 @@ func TestSyncPeer_PeerLost_Renews(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantPosts(t, srv,
-		"["+peerCmd(fullPeer)+","+peerCmd(`{"key":"pk","connect":{"via":""}}`)+"]",
-		"["+peerCmd(`{"key":"pk","keepalive-interval":{"interval":25}}`)+"]")
+		"["+peerCmd(barePeer)+","+peerCmd(`{"key":"pk","connect":{"via":""}}`)+"]",
+		"["+peerCmd(peerNets)+"]")
 }
 
-func TestSyncPeer_Renew_KeepaliveRefused_IsError(t *testing.T) {
+// Сети отвергнуты: ошибка наружу, а пир снят — без сетей он выглядел бы целым,
+// и ни следующая правка, ни Start его бы не восстановили. Страж снят с ним.
+func TestSyncPeer_Renew_NetsRefused_PeerRemoved(t *testing.T) {
 	o, _, _, f, srv := newLifecycleOperator(t, true, true)
 	f.SetDetail("Wireguard0", peerDetail("pk"))
-	stubWGTool(t, nil, "/opt/bin/wg", nil)
-	srv.respond = func(body string) (string, bool) { return refuse(1, 0), strings.Contains(body, "keepalive") }
+	peerAddrs(f, srv.log, "203.0.113.10")
+	srv.respond = func(body string) (string, bool) { return refuse(1, 0), strings.Contains(body, "allow-ips") }
 	stored, prev := renewStored()
+	stored.Peer.Endpoint = "vpn.example.com:2408" // имя — под стражем
 	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err == nil {
-		t.Fatal("отказ keepalive не дошёл до вызывающего")
+		t.Fatal("отказ сетей не дошёл до вызывающего")
+	}
+	if got, _ := srv.sent(); len(got) != 3 || strings.TrimSpace(got[2]) != "["+peerCmd(`{"key":"pk","no":true}`)+"]" {
+		t.Fatalf("POST'ы: %v", got)
+	}
+	if o.guardHas(stored.ID) {
+		t.Fatal("страж остался")
+	}
+	// Повтор той же правки ставит пира целиком, вместе с сетями.
+	f.SetDetail("Wireguard0", peerDetail())
+	srv.respond = nil
+	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, stored.Peer, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := srv.sent(); len(got) != 5 || !strings.Contains(got[3], `"preshared-key":"psk"`) || strings.TrimSpace(got[4]) != "["+peerCmd(`{"allow-ips":[{"address":"0.0.0.0","mask":"0"}],"keepalive-interval":{"interval":25},"key":"pk"}`)+"]" {
+		t.Fatalf("повтор: %v", got[3:])
 	}
 }
 
@@ -280,16 +336,26 @@ func TestSyncPeer_Renew_KeepaliveRefused_IsError(t *testing.T) {
 func TestSyncPeer_Renew_ToleratesRefusedNoAndIPv6(t *testing.T) {
 	o, _, _, f, srv := newLifecycleOperator(t, true, true)
 	f.SetDetail("Wireguard0", peerDetail("pk"))
-	stubWGTool(t, nil, "/opt/bin/wg", nil)
-	srv.respond = func(body string) (string, bool) { return refuse(4, 0, 3), !strings.Contains(body, "keepalive") }
+	peerAddrs(f, srv.log, "198.51.100.7")
+	srv.respond = func(body string) (string, bool) {
+		if strings.Contains(body, "allow-ips") {
+			return refuse(2, 1), true
+		}
+		return refuse(3, 0), true
+	}
 	stored, prev := renewStored()
 	stored.Peer.AllowedIPs = []string{"0.0.0.0/0", "::/0"}
 	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 		t.Fatal(err)
 	}
+	if got, _ := srv.sent(); len(got) != 2 {
+		t.Fatalf("POST'ы: %v", got)
+	}
 	got, _ := srv.sent()
-	if len(got) != 2 || !strings.HasSuffix(strings.TrimSpace(got[0]), peerCmd(`{"allow-ips":[{"address":"::","mask":"0"}],"key":"pk"}`)+"]") {
-		t.Fatalf("сети IPv6 — последней командой: %v", got)
+	var cmds []json.RawMessage
+	if err := json.Unmarshal([]byte(got[1]), &cmds); err != nil || len(cmds) != 2 ||
+		string(cmds[1]) != peerCmd(`{"allow-ips":[{"address":"::","mask":"0"}],"key":"pk"}`) {
+		t.Fatalf("сети IPv6 — своей командой: %s", got[1])
 	}
 }
 
@@ -316,7 +382,7 @@ func TestSyncPeer_Renew_ProxySlot(t *testing.T) {
 	t.Run("слот есть", func(t *testing.T) {
 		o, stub, _, f, srv := newLifecycleOperator(t, false, false)
 		f.SetDetail("Wireguard0", peerDetail("pk"))
-		stubWGTool(t, srv.log, "/opt/bin/wg", nil)
+		peerAddrs(f, srv.log, "0.0.0.0", "127.0.0.1")
 		if _, err := o.kmod.AddTunnel("awg0", defaultCfg()); err != nil {
 			t.Fatal(err)
 		}
@@ -335,33 +401,29 @@ func TestSyncPeer_Renew_ProxySlot(t *testing.T) {
 		if !strings.Contains(slotAtPost, newServer) || strings.Contains(slotAtPost, prev.Endpoint) {
 			t.Fatalf("слот к моменту пира: %q", slotAtPost)
 		}
-		local := ""
-		for _, ev := range srv.log.list() {
-			if a, ok := strings.CutPrefix(ev, "wg set nwg0 peer pk endpoint "); ok {
-				local = a
-			}
-		}
+		got, _ := srv.sent()
+		_, local, _ := strings.Cut(got[0], `"address":"`)
+		local, _, _ = strings.Cut(local, `"`)
 		if !strings.HasPrefix(local, "127.0.0.1:") {
-			t.Fatalf("в ядро ушёл не адрес слота: %v", srv.log.list())
+			t.Fatalf("у пира не адрес слота: %s", got[0])
 		}
 		wantPosts(t, srv,
-			"["+peerCmd(`{"key":"pk","no":true}`)+","+peerCmd(strings.Replace(fullPeer, newServer, local, 1))+","+peerCmd(`{"key":"pk","connect":{"via":""}}`)+"]",
-			"["+peerCmd(`{"key":"pk","keepalive-interval":{"interval":25}}`)+"]")
+			"["+peerCmd(`{"key":"pk","no":true}`)+","+peerCmd(strings.Replace(barePeer, newServer, local, 1))+","+peerCmd(`{"key":"pk","connect":{"via":""}}`)+"]",
+			"["+peerCmd(peerNets)+"]")
+		wantEvents(t, srv, "rci-batch", "адрес 0.0.0.0", "адрес 127.0.0.1", "rci-batch")
 	})
 	t.Run("слота нет", func(t *testing.T) {
 		o, stub, _, f, srv := newLifecycleOperator(t, false, false)
 		f.SetDetail("Wireguard0", peerDetail("pk"))
-		wg := stubWGTool(t, nil, "/opt/bin/wg", nil)
 		stored, prev := renewStored()
 		if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 			t.Fatal(err)
 		}
-		got, _ := srv.sent()
-		if strings.Contains(got[0], "endpoint") || strings.Contains(got[0], "connect") || !strings.Contains(got[0], "allow-ips") {
-			t.Fatalf("батч: %s", got[0])
-		}
-		if stub.addWrites() != 0 || len(*wg) != 0 {
-			t.Fatalf("слот %d, wg %v", stub.addWrites(), *wg)
+		wantPosts(t, srv,
+			"["+peerCmd(`{"key":"pk","no":true}`)+","+peerCmd(`{"key":"pk","preshared-key":"psk"}`)+"]",
+			"["+peerCmd(peerNets)+"]")
+		if stub.addWrites() != 0 {
+			t.Fatalf("слот собран: %d", stub.addWrites())
 		}
 	})
 	t.Run("слот не собрался", func(t *testing.T) {

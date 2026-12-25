@@ -682,8 +682,10 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 	dnsChanged := oldStored.Interface.DNS != newStored.Interface.DNS
 	peerChanged := !awgPeerEqual(oldStored.Peer, newStored.Peer)
 	ascChanged := !awgParamsEqual(oldStored.Interface, newStored.Interface)
+	targetChanged := oldStored.Obfuscator != nil && newStored.Obfuscator != nil &&
+		oldStored.Obfuscator.Target != newStored.Obfuscator.Target
 	var iface query.Confirmed
-	if keyChanged || addrChanged || dnsChanged || peerChanged || ascChanged {
+	if keyChanged || addrChanged || dnsChanged || peerChanged || ascChanged || targetChanged {
 		var err error
 		if iface, err = s.nwgOperator.RequireIface(ctx, newStored); err != nil {
 			s.logWarn("update", tunnelID, "NDMS sync: "+err.Error())
@@ -733,15 +735,8 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 		}
 	}
 
-	peerFailed := false
-	if peerChanged {
-		if err := s.nwgOperator.SyncPeer(ctx, iface, newStored, oldStored.Peer, true); err != nil {
-			s.logWarn("update", tunnelID, "Failed to sync NWG peer: "+err.Error())
-			errs = append(errs, fmt.Errorf("sync peer: %w", err))
-			peerFailed = true
-		}
-	}
-
+	// До пира: поставленный заново, он сразу начинает рукопожатие, и релей к
+	// этому времени обязан смотреть на новый сервер.
 	if !obfuscator.Equal(oldStored.Obfuscator, newStored.Obfuscator) {
 		ip, err := s.nwgOperator.SyncObfuscator(ctx, newStored)
 		if ip != "" {
@@ -757,6 +752,22 @@ func (s *ServiceImpl) applyDiffNWG(ctx context.Context, oldStored, newStored *st
 		if err != nil {
 			s.logWarn("update", tunnelID, "Failed to sync obfuscator: "+err.Error())
 			errs = append(errs, fmt.Errorf("sync obfuscator: %w", err))
+			targetChanged = false // релей со старым сервером или стоит: пир ни при чём
+		}
+	}
+
+	// Сервер обфусцированного туннеля — target релея, endpoint пира — петля и не
+	// меняется: пира со старым сеансом ставят заново и здесь (F1079).
+	prevPeer := oldStored.Peer
+	if targetChanged {
+		prevPeer.Endpoint = oldStored.Obfuscator.Target
+	}
+	peerFailed := false
+	if peerChanged || targetChanged {
+		if err := s.nwgOperator.SyncPeer(ctx, iface, newStored, prevPeer, true); err != nil {
+			s.logWarn("update", tunnelID, "Failed to sync NWG peer: "+err.Error())
+			errs = append(errs, fmt.Errorf("sync peer: %w", err))
+			peerFailed = true
 		}
 	}
 
