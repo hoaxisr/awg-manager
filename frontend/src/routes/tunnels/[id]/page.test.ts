@@ -78,6 +78,16 @@ describe('страница туннеля: правка сохранена, а �
 		expect(spies.success).not.toHaveBeenCalled();
 	});
 
+	it('«Сохранить и перезапустить»: предупреждения о правке показаны', async () => {
+		vi.spyOn(tunnels, 'update').mockResolvedValue({ ...tunnel, warnings: ['адрес пересекается с nwg3'] });
+		const restart = vi.spyOn(tunnels, 'restart').mockResolvedValue();
+		await open();
+		await fireEvent.click(screen.getByRole('button', { name: m.tunnel_edit_header_save_restart() }));
+		await waitFor(() => expect(spies.success).toHaveBeenCalledWith(m.tunnel_detail_saved_restarted()));
+		expect(spies.warning.mock.calls).toEqual([['адрес пересекается с nwg3']]);
+		expect(restart).toHaveBeenCalledWith('awg10');
+	});
+
 	it('отказ самой правки — ошибка, а не «сохранено»', async () => {
 		vi.spyOn(tunnels, 'update').mockRejectedValue(new Error('занят'));
 		await open();

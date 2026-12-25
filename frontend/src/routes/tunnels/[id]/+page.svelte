@@ -314,8 +314,9 @@
 		saving = true;
 		let saved = false;
 		try {
-			await tunnels.update(tunnelId, buildUpdatePayload());
+			const { warnings } = await tunnels.update(tunnelId, buildUpdatePayload());
 			saved = true;
+			warnings?.forEach((w) => notifications.warning(w));
 			if (isRunning) {
 				await tunnels.restart(tunnelId);
 			} else {
