@@ -356,9 +356,10 @@ func TestStart_PeerWithoutNets_Renewed(t *testing.T) {
 		rc      string
 		renewed bool
 	}{
-		"без сетей": {`{"wireguard":{"peer":[{"key":"other","allow-ips":[{"address":"10.0.0.0","mask":"8"}]},{"key":"pk"}]}}`, true},
-		"с сетями":  {`{"wireguard":{"peer":[{"key":"pk","allow-ips":[{"address":"0.0.0.0","mask":"0.0.0.0"}]}]}}`, false},
-		"нет в rc":  {`{"wireguard":{"peer":[]}}`, false},
+		"без сетей":       {`{"wireguard":{"peer":[{"key":"other","allow-ips":[{"address":"10.0.0.0","mask":"8"}]},{"key":"pk"}]}}`, true},
+		"с сетями":        {`{"wireguard":{"peer":[{"key":"pk","allow-ips":[{"address":"0.0.0.0","mask":"0.0.0.0"}]}]}}`, false},
+		"нет в rc":        {`{"wireguard":{"peer":[]}}`, false},
+		"без сетей чужой": {`{"wireguard":{"peer":[{"key":"other"},{"key":"pk","allow-ips":[{"address":"0.0.0.0","mask":"0.0.0.0"}]}]}}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			o, _, _, f, srv := newLifecycleOperator(t, true, true)
@@ -380,24 +381,27 @@ func TestStart_PeerWithoutNets_Renewed(t *testing.T) {
 // роутере сменится, — его привязка из записи, а не с роутера. Привязку сняли —
 // прежняя, ещё стоящая на роутере, за выбор NDMS не сходит.
 func TestSyncPeer_Renew_ProxySlot_BindFromRecord(t *testing.T) {
-	for name, tc := range map[string]struct{ isp, via, rc, bind string }{
-		"привязка сменилась":  {"Wireguard2", "Wireguard1", `{"via":"Wireguard1"}`, "nwg2"},
-		"пира с via нет":      {"Wireguard2", "", `{}`, "nwg2"},
-		"привязка снята":      {"", "Wireguard1", `{"via":"Wireguard1"}`, ""},
-		"WAN выбран роутером": {"", "Wireguard1", `{}`, "nwg1"},
+	for name, tc := range map[string]struct{ key, isp, via, rc, bind string }{
+		"привязка сменилась":         {"pk", "Wireguard2", "Wireguard1", `{"via":"Wireguard1"}`, "nwg2"},
+		"пира с via нет":             {"pk", "Wireguard2", "", `{}`, "nwg2"},
+		"привязка снята":             {"pk", "", "Wireguard1", `{"via":"Wireguard1"}`, ""},
+		"привязка снята, ключ новый": {"OLD", "", "Wireguard1", `{"via":"Wireguard1"}`, ""},
+		"WAN выбран роутером":        {"pk", "", "Wireguard1", `{}`, "nwg1"},
+		"WAN выбран, ключ новый":     {"OLD", "", "Wireguard1", `{}`, "nwg1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			o, stub, _, f, srv := newLifecycleOperator(t, false, false)
 			f.Add(ndms.Interface{ID: "Wireguard1", Type: "Wireguard"})
 			f.Add(ndms.Interface{ID: "Wireguard2", Type: "Wireguard"})
-			f.SetDetail("Wireguard0", json.RawMessage(`{"wireguard":{"peer":[{"public-key":"pk","via":"`+tc.via+`"}]}}`))
-			f.SetRC("Wireguard0", json.RawMessage(`{"wireguard":{"peer":[{"key":"pk","connect":`+tc.rc+`}]}}`))
+			f.SetDetail("Wireguard0", json.RawMessage(`{"wireguard":{"peer":[{"public-key":"`+tc.key+`","via":"`+tc.via+`"}]}}`))
+			f.SetRC("Wireguard0", json.RawMessage(`{"wireguard":{"peer":[{"key":"`+tc.key+`","connect":`+tc.rc+`}]}}`))
 			peerAddrs(f, srv.log, "127.0.0.1")
 			if _, err := o.kmod.AddTunnel("awg0", defaultCfg()); err != nil {
 				t.Fatal(err)
 			}
 			stored, prev := renewStored()
 			stored.ISPInterface = tc.isp
+			prev.PublicKey = tc.key
 			if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 				t.Fatal(err)
 			}

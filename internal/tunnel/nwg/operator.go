@@ -1314,7 +1314,7 @@ func (o *OperatorNativeWG) bindIface(ctx context.Context, stored *storage.AWGTun
 	if stored.ISPInterface != "" {
 		return o.wanKernelName(ctx, ndmsName, stored.ISPInterface)
 	}
-	if o.boundOnRouter(ctx, ndmsName, stored.Peer.PublicKey) {
+	if o.boundOnRouter(ctx, ndmsName) {
 		return ""
 	}
 	return o.ResolveActiveWAN(ctx, stored)

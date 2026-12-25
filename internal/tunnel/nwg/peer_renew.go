@@ -75,11 +75,11 @@ type rcPeer struct {
 	} `json:"connect"`
 }
 
-// readRCPeer — пир key из настроек; false — не прочитан или его там нет.
-func (o *OperatorNativeWG) readRCPeer(ctx context.Context, ndmsName, key string, maxAge time.Duration) (rcPeer, bool) {
+// readRCPeers — пиры интерфейса из настроек; nil — не прочитаны или их нет.
+func (o *OperatorNativeWG) readRCPeers(ctx context.Context, ndmsName string, maxAge time.Duration) []rcPeer {
 	raw, found, err := o.queries.WGServers.InterfaceRCRawRecent(ctx, ndmsName, maxAge)
 	if err != nil || !found {
-		return rcPeer{}, false
+		return nil
 	}
 	var rc struct {
 		Wireguard struct {
@@ -87,21 +87,23 @@ func (o *OperatorNativeWG) readRCPeer(ctx context.Context, ndmsName, key string,
 		} `json:"wireguard"`
 	}
 	if json.Unmarshal(raw, &rc) != nil {
-		return rcPeer{}, false
+		return nil
 	}
+	var peers []rcPeer
 	for _, peer := range rc.Wireguard.Peer {
 		var p rcPeer
-		if json.Unmarshal(peer, &p) == nil && p.Key == key {
-			return p, true
+		if json.Unmarshal(peer, &p) == nil {
+			peers = append(peers, p)
 		}
 	}
-	return rcPeer{}, false
+	return peers
 }
 
-// boundOnRouter — у пира на роутере стоит явная привязка к WAN.
-func (o *OperatorNativeWG) boundOnRouter(ctx context.Context, ndmsName, key string) bool {
-	p, ok := o.readRCPeer(ctx, ndmsName, key, 0)
-	return ok && p.Connect.Via != ""
+// boundOnRouter — у пира на роутере стоит явная привязка к WAN. Пир туннеля
+// один; по ключу его не ищем: правка, сменившая и ключ, спрашивает раньше, чем
+// новый пир поставлен, а via в show — ещё прежнего.
+func (o *OperatorNativeWG) boundOnRouter(ctx context.Context, ndmsName string) bool {
+	return slices.ContainsFunc(o.readRCPeers(ctx, ndmsName, 0), func(p rcPeer) bool { return p.Connect.Via != "" })
 }
 
 // ErrPeerLost — прежний пир снят, а новый не встал или встал без сетей.
@@ -189,7 +191,8 @@ func (o *OperatorNativeWG) ensurePeer(ctx context.Context, iface query.Confirmed
 		if onRouter.fresh {
 			maxAge = 0
 		}
-		if p, ok := o.readRCPeer(ctx, iface.Name(), cfg.PublicKey, maxAge); !ok || len(p.AllowIPs) > 0 {
+		peers := o.readRCPeers(ctx, iface.Name(), maxAge)
+		if !slices.ContainsFunc(peers, func(p rcPeer) bool { return p.Key == cfg.PublicKey && len(p.AllowIPs) == 0 }) {
 			return nil
 		}
 	}

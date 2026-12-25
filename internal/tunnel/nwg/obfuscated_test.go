@@ -463,13 +463,20 @@ func TestStartObfuscated_HostRouteViaFreshPeerVia(t *testing.T) {
 }
 
 // Привязку сняли («авто») вместе с target: на роутере via ещё прежний, но это
-// снятая привязка, а не выбор NDMS, — маршрут идёт через дефолтный шлюз.
+// снятая привязка, а не выбор NDMS, — маршрут идёт через дефолтный шлюз. Так же,
+// если той же правкой сменился ключ: на роутере пир ещё с прежним.
 func TestSyncObfuscator_BindingRemoved_IgnoresStaleVia(t *testing.T) {
+	for _, key := range []string{"PUB", "OLD"} {
+		t.Run(key, func(t *testing.T) { bindingRemoved(t, key) })
+	}
+}
+
+func bindingRemoved(t *testing.T, routerKey string) {
 	withObfDirs(t)
 	n := newCaptureNDMS(t)
 	n.ifaceResp = `{"id":"Wireguard3","type":"Wireguard","link":"up",
 		"wireguard":{"status":"up","peer":[{"online":true,"via":"PPPoE0"}]}}`
-	n.rcResp = `"wireguard":{"peer":[{"key":"PUB","connect":{"via":"PPPoE0"}}]}`
+	n.rcResp = `"wireguard":{"peer":[{"key":"` + routerKey + `","connect":{"via":"PPPoE0"}}]}`
 	op := newObfOperator(t, n, newFakeObfRunner())
 	st := obfStored()
 	st.ISPInterface = ""
