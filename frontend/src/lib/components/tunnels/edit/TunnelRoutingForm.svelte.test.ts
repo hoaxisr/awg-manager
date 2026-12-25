@@ -7,10 +7,11 @@ const h = vi.hoisted(() => ({
 	api: { getWANInterfaces: vi.fn(), getAllInterfaces: vi.fn(), updateTunnel: vi.fn(), toggleDefaultRoute: vi.fn() },
 	invalidate: vi.fn(),
 	error: vi.fn(),
+	warning: vi.fn(),
 }));
 vi.mock('$lib/api/client', () => ({ api: h.api }));
 vi.mock('$lib/stores/tunnels', () => ({ tunnels: { invalidate: h.invalidate } }));
-vi.mock('$lib/stores/notifications', () => ({ notifications: { error: h.error } }));
+vi.mock('$lib/stores/notifications', () => ({ notifications: { error: h.error, warning: h.warning } }));
 
 // jsdom не знает ResizeObserver, а он нужен раскрытому списку.
 vi.stubGlobal('ResizeObserver', class {
@@ -67,6 +68,16 @@ describe('TunnelRoutingForm', () => {
 		await fireEvent.click(await screen.findByRole('option', { name: 'DE' }));
 		await waitFor(() => expect(h.error.mock.calls[0]?.[0]).toMatch(/«NL»: Туннель занят$/));
 		expect(picker().textContent).toContain('Провайдер');
+	});
+
+	it('сохранено, а перезапуск не удался — причина показана, новый выбор остаётся', async () => {
+		h.api.updateTunnel.mockResolvedValueOnce({ startError: 'нет маршрута до ISP', warnings: ['адрес пересекается с nwg3'] });
+		show();
+		await fireEvent.click(picker());
+		await fireEvent.click(await screen.findByRole('option', { name: /Провайдер/ }));
+		await waitFor(() => expect(picker().textContent).toContain('Провайдер'));
+		expect(h.warning.mock.calls).toEqual([[m.tunnel_detail_saved_not_started({ reason: 'нет маршрута до ISP' })], ['адрес пересекается с nwg3']]);
+		expect(h.error).not.toHaveBeenCalled();
 	});
 
 	it('через туннель: в подписи — имя цели, без слова «Через»', async () => {

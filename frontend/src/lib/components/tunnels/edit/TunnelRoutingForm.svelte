@@ -5,6 +5,7 @@
 	import { api } from '$lib/api/client';
 	import { SettingsSectionLabel } from '$lib/components/settings';
 	import { Dropdown, Toggle, type DropdownOption } from '$lib/components/ui';
+	import { notifications } from '$lib/stores/notifications';
 	import { tunnels } from '$lib/stores/tunnels';
 	import type { AWGTunnel, RouterInterface, TunnelListItem, WANInterface } from '$lib/types';
 	import { notifyFailure } from '$lib/utils/failure';
@@ -79,10 +80,12 @@
 		savingIsp = true;
 		try {
 			const ispLabel = ispLabelToSave(value, currentIsp, allTunnels, [...wanInterfaces, ...allInterfaces]);
-			await api.updateTunnel(tunnel.id, {
+			const saved = await api.updateTunnel(tunnel.id, {
 				ispInterface: value,
 				ispInterfaceLabel: ispLabel,
 			});
+			if (saved.startError) notifications.warning(m.tunnel_detail_saved_not_started({ reason: saved.startError }));
+			saved.warnings?.forEach((w) => notifications.warning(w));
 			tunnel.ispInterface = value === 'auto' ? '' : value;
 			tunnel.ispInterfaceLabel = ispLabel;
 			tunnels.invalidate();
