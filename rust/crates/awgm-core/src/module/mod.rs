@@ -43,6 +43,8 @@ pub struct Installed {
     pub manifest: Arc<Manifest>,
     pub dir: PathBuf,
     pub source: Source,
+    /// От прежней версии остался один манифест (П9): запускать нечего.
+    pub bare: bool,
 }
 
 /// Модуль установлен, но файлы его негодны (B14): в списке он `failed` с этой причиной.
@@ -74,6 +76,11 @@ impl Found {
     /// `None` — файлы повреждены или контракт чужой.
     fn installed(&self) -> Option<&Installed> {
         if let Found::Ok(i) = self { Some(i) } else { None }
+    }
+
+    /// Хук удаления запустить нечем.
+    fn hookless(&self) -> bool {
+        self.installed().is_none_or(|i| i.bare)
     }
 
     /// `None` — не прочитана.
@@ -179,6 +186,8 @@ pub struct ModuleInfo {
     /// «Запустить» применимо (F3): `stopped`/`failed` и ожидание по `/blocked`; ожидание
     /// `requires.modules` — нет (П16).
     pub startable: bool,
+    /// Хук удаления запустить нечем: удаление обойдётся без него.
+    pub hookless: bool,
 }
 
 impl ModuleInfo {
@@ -420,6 +429,7 @@ impl Modules {
                     stderr_tail: sh.tail.iter().cloned().collect(),
                     // Процесс при `startable` — только хук, брошенный вызвавшим.
                     startable: sh.startable && !sh.claimed && sh.pid.is_none(),
+                    hookless: s.found.hookless(),
                 }
             })
             .collect()
@@ -593,7 +603,8 @@ pub struct Claim {
 impl Claim {
     /// Хук удаления (MODULES.md §4): `bin uninstall`, срок `HOOK_BOUND`, код 0 — `Ok`. Отмена
     /// хук не прерывает: он идёт под надзором владельца до конца или срока, до тех пор модуль
-    /// не запустить; повторный вызов ждёт его же, `claim` и `retire` — снимают.
+    /// не запустить; повторный вызов ждёт его же, `claim` и `retire` — снимают. Запустить
+    /// нечем (`ModuleInfo::hookless`) — `Ok` и строка `W`.
     pub async fn hook(&self) -> Result<(), HookError> {
         if self.m.x.reg.lock().closed {
             return Err(HookError::Closed);

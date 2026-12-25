@@ -413,9 +413,9 @@ pub(super) async fn broken(slot: Arc<Slot>, reg: Registry, paths: Arc<Paths>, bu
                 let _ = r.send(res);
             }
             Cmd::Hook(r) => {
-                // `bin` чужого контракта не прочитан: запускать нечего.
                 let why = if let Found::Foreign(_) = slot.found { wrong_contract() } else { "файлы компонента повреждены".to_owned() };
-                drop(r.send(Err(hook_failed(slot.name(), why))));
+                hook_skipped(slot.name(), &why);
+                drop(r.send(Ok(())));
             }
             Cmd::Ready(ack) | Cmd::Blocked(_, ack) => drop(ack.send(())),
             Cmd::Shutdown => return,
@@ -431,6 +431,11 @@ pub(super) async fn broken(slot: Arc<Slot>, reg: Registry, paths: Arc<Paths>, bu
 fn hook_failed(name: &ModuleName, why: String) -> HookError {
     log::error(format_args!("модуль {name}: хук удаления: {why}"));
     HookError::Failed(why)
+}
+
+/// Хук запустить нечем: удаление идёт без него, остальные его шаги — как обычно (B14).
+fn hook_skipped(name: &ModuleName, why: &str) {
+    log::warn(format_args!("модуль {name}: хук удаления пропущен: {why}"));
 }
 
 /// `prior` повреждённого; живой процесс снимается.
@@ -1140,6 +1145,11 @@ impl Owner {
             acks.push(reply);
             return;
         }
+        if self.me.bare {
+            hook_skipped(self.name(), "от прежней версии остался один манифест");
+            let _ = reply.send(Ok(()));
+            return;
+        }
         self.last_e = None;
         push_tail(&mut lock(&self.slot.sh).tail, "--- хук удаления ---".to_owned());
         match self.spawn_proc(&["uninstall"], HOOK_BOUND) {
@@ -1338,7 +1348,7 @@ pub(crate) mod tests {
         let mut m = crate::grant::manifest(&[]);
         m.name = name.parse().unwrap();
         m.bin = "run.sh".into();
-        Installed { manifest: Arc::new(m), dir, source: Source::Disk }
+        Installed { manifest: Arc::new(m), dir, source: Source::Disk, bare: false }
     }
 
     pub(crate) fn edit(i: Installed, f: impl FnOnce(&mut Manifest)) -> Installed {
@@ -1849,14 +1859,16 @@ pub(crate) mod tests {
         assert!(x.reg.manifest("aa").is_some());
     }
 
-    // B14. Мутация: `hook` повреждённого — `Ok` → красный.
+    // B14. Мутация: хук повреждённого — отказ → красный.
     #[tokio::test]
-    async fn claim_broken_entry_hook_fails_retire_removes() {
+    async fn claim_broken_entry_hook_skipped_retire_removes() {
         let x = mx(|_| Vec::new()).await;
         x.m.adopt(Found::Broken(Broken { name: "aa".parse().unwrap(), version: None, reason: "r".into() })).unwrap();
         let c = x.m.claim("aa").await.unwrap();
         assert_eq!(x.m.claim("aa").await.err(), Some(ActionError::Conflict(Failed)));
-        assert_eq!(c.hook().await, Err(HookError::Failed("файлы компонента повреждены".into())));
+        crate::log::take_lines();
+        assert_eq!(c.hook().await, Ok(()));
+        assert_eq!(crate::log::take_lines(), ["W модуль aa: хук удаления пропущен: файлы компонента повреждены"]);
         assert_eq!((x.m.state("aa"), x.reason("aa").as_str()), (Some(Failed), "r"));
         c.retire().await.unwrap();
         assert!(x.m.list().is_empty());
@@ -3921,7 +3933,8 @@ echo 0; while :; do sleep 1000 & wait; done"#;
             assert_eq!(r, Err(ActionError::Conflict(Outdated)));
         }
         let c = x.m.claim("x-foo").await.unwrap();
-        assert_eq!(c.hook().await, Err(HookError::Failed(why.into())));
+        assert_eq!(c.hook().await, Ok(()));
+        assert_eq!(crate::log::take_lines(), [format!("W модуль x-foo: хук удаления пропущен: {why}")]);
         drop(c);
         assert_eq!(x.m.state("x-foo"), Some(Outdated));
         assert!(!ver.join("count").exists());

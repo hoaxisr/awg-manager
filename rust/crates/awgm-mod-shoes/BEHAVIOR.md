@@ -200,7 +200,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `SelectorActive`), `internal/monitoring/clashstate.go`. Clients and groups come
   by name with kind, members, selected member and up to ten delay tests. The
   latency is the last test; after a failed one there is none. A reload empties
-  the history. A selector's own history
+  the history; `applied` of the state (B49) tells when. A selector's own history
   has only tests made by its own name.
 
 - **B24 - Testing one node.** Source: `delaychecker.go`, shoes
@@ -368,7 +368,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   shoes defers prints neither line until it is over; it defers only while it
   watches the underlay, which takes `auto_route`, so not with this module's
   configuration (`src/desktop/linux/spec.rs`). Failure: a status that
-  cannot be read leaves the outcome unknown until the next such line.
+  cannot be read leaves the outcome unknown until the next such line or the next
+  reason to converge, which reads it again (B45).
 
   A refused file does not stay live. The module keeps the last configuration
   shoes accepted (the started one, then each applied one, an older one too when
@@ -401,7 +402,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   `/tmp/firc/fircd.lock` titled `FIRC`, capabilities `tunnels.read`, `ndms.read`
   and `ndms.write`, resources `shoes.model` and `shoes.state`, no streams, no
   public paths, schema 1. One menu item, `engine` in the section `rules`, and one
-  page, `/engine/shoes`: another engine gets `/engine/<name>`. `/routing` is not
+  page, `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
+  module is the label of the item: the user looks for the component by the name of
+  its page; the engine is named in the description. `/routing` is not
   used: `ui.routes` are prefixes, and it would cover the page of 2.x.
 
 - **B39 - Start and stop.** Source: `MODULES.md` §4. Environment, data file,
@@ -428,7 +431,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   (B10); the tag stays the name in the model, in the API and in shoes. A tunnel
   is named by its core id. A target is `direct`, `block`, a tunnel or a group; a
   rule set names the tunnel its list is downloaded through, or none. Defaults: no
-  rules, groups, sets or rewrites, everything direct, upstream `udp://1.1.1.1`
+  rules, groups, sets or rewrites, everything direct, the upstreams
+  `https://1.1.1.1/dns-query` and `https://8.8.8.8/dns-query` (B67)
   and Fake DNS on with the pools `198.18.0.0/15` and `fc00::/18`
   (`DefaultFakeIPTunParams`, `singbox/router/fakeip_provision.go`), and no rule
   list cache. No file is
@@ -456,7 +460,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   | a title | `groups[i].title`, `ruleSets[i].title` |
   | a tag or a URL of a rule set, two ways to fetch one URL (B48) | `ruleSets[i]` |
   | a short interval while lists are kept (B56) | `ruleSets[i].updateInterval` |
-  | no upstream, or one that is not a DNS server URL | `dnsServers` |
+  | no upstream, one that is not a DNS server URL, an encrypted one by an IPv6 address (B67) | `dnsServers` |
   | a Fake DNS pool | `fakeIp.ipv4Range`, `fakeIp.ipv6Range` |
   | a rewrite: its pattern, no address, an order shoes cannot keep (B17) | `rewrites[i]`, of two the later |
   | what is not an IP address in a rewrite | `rewrites[i].addresses` |
@@ -489,17 +493,37 @@ tunnel interfaces that already exist, and never passes through the module itself
   start, on `connected`, on `tunnel.changed` and `tunnel.deleted`, and after a
   change of the model the module asks for the right, reads the tunnels and brings
   interface, configuration and routes to what they give. shoes is touched only
-  when the rendered configuration differs (B10). When shoes runs but the read of
-  its status failed, so it is not known to be ready, the next of these reasons
-  that finds the configuration unchanged reads it once more. There is no timer
-  and no polling.
+  when the rendered configuration differs (B10). When the read of the status
+  failed, after a start or after a reload, the next of these reasons that finds
+  the configuration unchanged reads it once more. There is no timer and no
+  polling.
+
+  A model counts as taken when the status that says so was read, not when the
+  signal was sent. Until then, and after a refusal or a given-up reload (B37),
+  routes and lists (B51, B59) follow the last model known to be taken, at each of
+  these reasons and each status that is read. Without a shoes that answers the
+  routes follow the wanted model, for then they only reject (B63). Failure: when
+  shoes took a file and its status could not be read, shoes runs the new model
+  and the routes are those of the one before until the status is read: addresses
+  only the new model has go direct, and those only the old one had are routed by
+  the new rules.
+
+  `lastError` tells why the wanted model failed for as long as it is wanted and
+  shoes serves another one. Neither an event, a line that shoes prints for
+  another attempt nor a crash that shoes comes back from takes that away, and an
+  error of the interface, the core or the controller meanwhile is in the journal
+  only. While shoes does not serve, `lastError` tells why that is so. When a
+  model saved later could not be sent, because the core gave no tunnels for
+  instance, it tells that, and what becomes of an older one meanwhile does not
+  replace it. Routes have an error of their own whatever the model (B61).
 
 - **B46 - A configuration that failed is not sent again by itself.** Source: B12,
   B37. After a refused check or reload, a given-up reload, or shoes stopped by a
   second exit, events do not start or reload with the same configuration: a
   tunnel reports changes for as long as it lives, and each would be another
   attempt. A change of the model, a tunnel change that alters the configuration,
-  or enable sends it.
+  or enable sends it. A configuration that did not pass the check stays the
+  failed one when shoes then refuses an older one that waited.
 
 - **B47 - A tunnel that cannot be used never means direct.** Source: task, core
   `link` (`MODULES.md` §1). The kernel name of a tunnel is `link.kernel`. A
@@ -532,11 +556,12 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B49 - State.** `GET /api/m/shoes/state`: the binary (absent, unsupported,
   ready with version and build), what the build lacks (B33), the right (holder,
   lock, error), the member of each selector (`choices`), whether shoes runs and
-  has answered, the interface, the DNS
-  address for clients, the tunnels without a link and the last error, the number
-  of routes still to be written (B61), what became of each rule list that sends
-  its addresses somewhere (B60, B62) and why the lists are not followed, if they
-  are not (B59), or not kept (B56), the lists the route limit leaves out
+  has answered, whether it is on its way (`starting`), the number of its
+  configuration (`applied`), the interface, the DNS
+  address for clients (`clientDns`, B52, always there), the tunnels without a
+  link and the last error, the number of routes still to be written and why some
+  cannot be (B61), what became of each rule list that sends its addresses
+  somewhere (B60, B62) and why the lists are not followed, if they are not (B59), or not kept (B56), the lists the route limit leaves out
   (`listsOverLimit`, B62) and the limit (`listRouteLimit`),
   the addresses of rules that get no route (`unrouted`, B65) and
   the destinations rejected while shoes does not run (`blocked`, B63). A
@@ -555,13 +580,33 @@ tunnel interfaces that already exist, and never passes through the module itself
   stopping is no event: the state is read anew by each `GET`. What could not be
   read is `right.error`.
 
+  `starting` is true from the moment an enable goes for the right until shoes has
+  answered or is known not to: the interface, the check and the process take their
+  time, and until there is one `running` is false as after a failure. `lastError`
+  of the attempt before is gone meanwhile. With the right held, neither
+  `running` nor `starting` means that shoes does not run, whether `lastError`
+  says why or not. A restart after a crash (B12) is `starting` too, and so is an
+  enable of a shoes that runs, until it is answered.
+
+  `applied` is another number when a status that was read shows another run of
+  shoes or another `generation` (`shoesReload`, shoes `src/control/reload.rs`)
+  than the one before. shoes makes a generation at a start and at each reload it
+  takes, an older file while a newer one waits and a reload of its own included;
+  a refused reload makes none. The delay history belongs to the generation
+  (B23), and a reload may change nothing else of the state: the new number is
+  what publishes it and tells the page to test the tunnels again. Failure: when
+  the status could not be read, the number follows with the read that succeeds
+  (B45); until then the page may find no delays. Numbers are compared for
+  equality only; they begin at the time of the module's start, so that one
+  started again does not repeat them.
+
   `choices` gives, for each selector of the model, the member it uses (B34): the
   user's choice while the group has it, else the first. It comes from the data
   file, so it is there when shoes does not run and `nodes` answers 409.
 
-  `ruleListsError` and `ruleCacheError` are `null` or `{"code", "message",
-  "list"}`: a code for the page, English text for the details, and the tag of the
-  list when it is about one.
+  `ruleListsError`, `ruleCacheError` and `routesError` are `null` or `{"code",
+  "message", "list"}`: a code for the page, English text for the details, and the
+  tag of the list when it is about one (`null` in `routesError`).
 
 - **B50 - The TUN interface is an `OpkgTun`.** Source:
   `singbox/router/fakeip_enable.go`, `fakeip_provision.go`,
@@ -621,7 +666,9 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B52 - Clients reach shoes by DNS.** Source: `DeriveTunDNS`
   (`singbox/router/config_fakeip.go`). A client uses `172.18.0.2` as its DNS
-  server, set by the user as in 2.x. 2.x also redirects the DNS of chosen VPN
+  server, set by the user as in 2.x. The state gives the address whether routing
+  is on or off: once it is off, a page has to name the server to be taken off the
+  router. 2.x also redirects the DNS of chosen VPN
   server interfaces with netfilter rules (`fakeip_ingress.go`); that belongs to
   the servers module and is not here (Q19).
 
@@ -646,7 +693,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   and `/opt/bin/fircd` exists, the module runs
   `/opt/bin/fircd --config /opt/etc/firc/firc.conf --release` and takes the right
   only after status 0. Every other outcome refuses the enable; the answer and the
-  state give the reason, and nothing is repeated by itself:
+  state give the reason, and nothing is repeated by itself. Status 1 is in the
+  answer only: FIRC can stop at any time and that is no event, so the state would
+  go on naming a reason that is past; that FIRC runs is `right.lock` (B49).
 
   | Outcome | Answer |
   |---|---|
@@ -833,9 +882,15 @@ tunnel interfaces that already exist, and never passes through the module itself
   when the router answers `no such interface`, `no such route` or `file exists`
   (B51): 2.x `toleratesRouteRemoval`. Nothing is tolerated of an addition, where
   `file exists` is a real refusal (core `tolerate_file_exists`, rci B10).
-  Failure: the state shows the error. When the core says which commands of a
-  write the router refused (`details.errors`), the others of that write are
-  done, the writing goes on with the rest, and the refused routes wait for the
+  Failure: `routesError` of the state (B49) and only it: `lastError` has
+  `shoes.ndms` for the interface, not for routes. `notAdded`, the addresses of
+  some routes go direct; `notRemoved`, some that are not wanted any more still go
+  into the TUN; `notRecorded`, the routes are right and the data file is not.
+  When removals and additions both failed it is `notAdded`. It is `null` once the
+  routes are what they should be and while they are written again. With it, routes
+  of `pendingRoutes` wait for the next reason to converge; without it all of them
+  are being written. When the core says which commands of a write the router
+  refused (`details.errors`), the others of that write are done, the writing goes on with the rest, and the refused routes wait for the
   next reason to converge; so one refused route holds no other back. An addition
   that fails without saying which ends the writing. A failed removal holds back
   the other removals, not the additions. The core logs each write, one line of
@@ -887,7 +942,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   after, not when shoes says it is ready (B58): shoes may be waiting for them.
 
   Failure: a route the router refuses is not there, and its traffic goes direct;
-  the state shows the error (B61).
+  `routesError` of the state tells it, whichever model runs (B61).
 
 - **B64 - Disable and uninstall take the routes off first.** A route goes, then
   the interface: an interface removed under a rejecting route can leave
@@ -932,6 +987,36 @@ tunnel interfaces that already exist, and never passes through the module itself
   (503 `unavailable`), stops shoes and waits for those that have begun, which
   answer as ever; an enable that waits for `fircd --release` is not waited for
   (B55).
+
+- **B67 - The default upstreams are encrypted, and two.** Source: acceptance of
+  2026-12-25 on a KN-1810. The provider answered `A` and `AAAA` of
+  `youtube.com`, asked of `1.1.1.1` in plain DNS, with a forged NXDOMAIN, so the
+  site did not open although its rule led into a tunnel; with DNS over HTTPS or
+  TLS it did. They are named by address, so that no name is looked up first.
+  Several upstreams without options of their own are one pool (shoes
+  `src/dns/builder.rs`, `try_build_hickory_pool_from_plans`): two are asked at a
+  time and the first answer to the question is taken, whatever its code
+  (`src/dns/exchange.rs`, `exchange_inner`, `check_answer`). So the other
+  upstream helps when one cannot be reached, is silent or has a wrong
+  certificate, and does not when one answers SERVFAIL or REFUSED first. A forged
+  NXDOMAIN is an answer too: a plain upstream beside an encrypted one brings the
+  forgery back, for it is the faster. A stored model keeps its upstreams.
+
+  Checked with shoes `0.3.8-awgm.5` through an HTTP listener: with one of two
+  unreachable or silent names resolve, with a forging `udp://` beside DNS over
+  HTTPS they do not. Queries of clients come through the TUN and take
+  `exchange_inner`, which was only read, as was what SERVFAIL and REFUSED do.
+
+  An encrypted upstream by an IPv6 address is refused with the model: shoes
+  takes the name for TLS from the URL with its brackets (`src/dns/parsed.rs`,
+  `parse_with_server_name`), `[::1]` is no name, and every query fails while
+  shoes runs. A stored model with one, even beside an upstream that works, does
+  not start (`shoes.config`) until it is taken out; no 3.0 was released with
+  such a model.
+
+  Limits: a certificate needs the right time, and the clock of the router is at
+  1970 from a reboot until NTP; until then such an upstream answers nothing. Not
+  checked on a router.
 
 ## Start, stop, removal
 

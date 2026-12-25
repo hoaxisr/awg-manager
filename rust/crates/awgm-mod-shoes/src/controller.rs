@@ -131,6 +131,9 @@ pub enum Delay {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReloadStatus {
+    /// Another number after each accepted reload, whoever asked for it. It has
+    /// the delay history: another generation begins without one.
+    pub(crate) generation: u64,
     /// SHA-256 of each configuration file of the accepted configuration.
     pub(crate) config_sha256: Vec<String>,
     /// Finished reload attempts since the process started.

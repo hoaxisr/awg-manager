@@ -38,7 +38,7 @@ use crate::ndms::forms;
 use crate::ndms::ifaces::Iface;
 use crate::ndms::write::tolerate_none;
 use crate::sys::netdev::{self, DevKind};
-use crate::sys::wgnl::Family;
+use crate::sys::wgnl::{Family, PeerStat};
 
 /// Своё окно: после шага, пославшего хоть одну команду, хуки и `World` повтором не служат —
 /// собственные команды не запускают повтор самих себя (Review Focus 10).
@@ -175,7 +175,7 @@ impl Reason {
             }
             // `KmodLoaded` — отказ `Suspend` без ответа NDMS: перезагрузки модуля не было,
             // а остановка могла пройти наполовину; поднять обратно (финальное ревью).
-            Reason::Ndms(_) => {
+            Reason::Ndms(_) | Reason::NdmsSilent => {
                 outside || matches!(ev, E::Wan(_) | E::Boot | E::Enable | E::Disable | E::Edited(_) | E::KmodLoaded)
             }
             // Р28: отказ на те же данные детерминирован, по хукам не повторяется.
@@ -680,7 +680,14 @@ impl Task {
         // Неприменённая правка (`stale`, переживает рестарт): полное применение из записи —
         // по событию таблицы причин и по поводам шага (CARRY 11/12). Это попытка: её отказ
         // шаг не держит — «Стоп» гасит, «Старт» стартует.
-        let reapplied = t.stale()
+        // Ядро упало между запросами смены сервера: пир стоит без сетей, а старт пира не досылает
+        // (B13). Признак — до применения: его отказ оставит повтор.
+        let bare = matches!(ev, Event::Boot) && !kernel && t.enabled() && !t.stale() && self.live_peer(t).await.is_some_and(|p| p.allowed_ips.is_empty());
+        if bare {
+            crate::log::warn(format_args!("туннель {}: пир без сетей — применяю запись заново", self.id));
+            self.set_stale(true).await;
+        }
+        let reapplied = (t.stale() || bare)
             && (retry || matches!(ev, Event::Enable | Event::Disable | Event::Boot | Event::Edited(_) | Event::KmodLoaded))
             && !self.external(t).await
             && match self.reapply(t).await {
@@ -989,14 +996,31 @@ impl Task {
         self.mem.borrow().active_wan.clone().or_else(|| t.endpoint_route().and_then(|r| r.wan.clone()))
     }
 
-    /// Адрес пира записи в устройстве `nwgN`; заглушка NDMS (B12) — не адрес.
-    async fn live_endpoint(&self, t: &Tunnel) -> Option<SocketAddr> {
+    /// Пир записи в устройстве `nwgN`.
+    async fn live_peer(&self, t: &Tunnel) -> Option<PeerStat> {
         let l = t.link()?;
         let (wg, dev) = (self.w.wg.clone(), l.kernel().to_owned());
         let peers = tokio::task::spawn_blocking(move || wg.peers(Family::Wireguard, &dev)).await.ok()?.ok()?;
         let key = &t.peer().public_key;
-        let ep = peers.iter().find(|p| forms::base64(&p.public_key) == *key)?.endpoint?;
-        (ep.to_string() != conf::NDMS_ENDPOINT_PLACEHOLDER).then_some(ep)
+        peers.into_iter().find(|p| forms::base64(&p.public_key) == *key)
+    }
+
+    /// Адрес пира записи в устройстве; заглушка NDMS (B12) и `0.0.0.0`, пока NDMS адреса не
+    /// поставил, — не адрес.
+    async fn live_endpoint(&self, t: &Tunnel) -> Option<SocketAddr> {
+        let ep = self.live_peer(t).await?.endpoint?;
+        (ep.to_string() != conf::NDMS_ENDPOINT_PLACEHOLDER && !ep.ip().is_unspecified()).then_some(ep)
+    }
+
+    /// Адрес, на котором стоит пир nativewg; DNS нет. Литерал записи — раньше памяти: при
+    /// неприменённой смене сервера в памяти ещё прежний. Память пуста (рестарт ядра) — адрес из
+    /// устройства.
+    async fn known_endpoint(&self, t: &Tunnel) -> Option<SocketAddr> {
+        let known = t.peer().endpoint.parse().ok().or(self.mem.borrow().endpoint);
+        match known {
+            Some(ep) => Some(ep),
+            None => self.live_endpoint(t).await,
+        }
     }
 
     /// Адрес, на котором туннель работает: память шага, иначе (рестарт ядра) — резолв.
@@ -1060,21 +1084,16 @@ impl Task {
     /// Страж IPv6-endpoint nativewg (замена тикера Go): NDMS IPv6 не принимает, адрес в ядро
     /// ставит `wg set` (B12), а переподъём пира в NDMS кладёт заглушку. На хук своего
     /// интерфейса вне своего окна адрес пира сверяется и ставится заново; в NDMS — ничего,
-    /// окно не открывается. Память пуста (рестарт ядра) — только литерал из записи: хук не
-    /// повод для DNS.
+    /// окно не открывается.
     async fn v6_guard(&self, t: &Tunnel) {
         let Some(l) = t.link() else { return };
-        let known = self.mem.borrow().endpoint;
-        let Some(want) = known.or_else(|| t.peer().endpoint.parse().ok()).filter(SocketAddr::is_ipv6) else { return };
-        let (wg, dev) = (self.w.wg.clone(), l.kernel().to_owned());
-        let Ok(Ok(peers)) = tokio::task::spawn_blocking(move || wg.peers(Family::Wireguard, &dev)).await else { return };
-        let key = &t.peer().public_key;
-        let Some(p) = peers.iter().find(|p| forms::base64(&p.public_key) == *key) else { return };
+        let Some(want) = self.known_endpoint(t).await.filter(SocketAddr::is_ipv6) else { return };
+        let Some(p) = self.live_peer(t).await else { return };
         if p.endpoint == Some(want) {
             return;
         }
         let op = kernel::Op::new(&self.w, &self.id);
-        if let Err(e) = native::wg_endpoint(&op, l.kernel(), key, want).await {
+        if let Err(e) = native::wg_endpoint(&op, l.kernel(), &t.peer().public_key, want).await {
             crate::log::warn(format_args!("туннель {}: страж endpoint: {e}", self.id));
         }
     }
@@ -1086,14 +1105,33 @@ impl Task {
             // Запись NDMS и есть конфигурация nativewg — правится и у выключенного.
             // `confirm` → `prove` — внутри `apply_edit`, до первой команды (ревью I4).
             Backend::NativeWg => {
-                let r = native::apply_edit(&self.w, &self.id, old).await;
+                let r = native::apply_edit(&self.w, &self.id, old, self.known_endpoint(t).await).await;
                 self.stepped(r.sent, t);
-                // Новый адрес — в память: прежний сравнивал бы перерезолв не с тем (minor).
-                if let Ok(Some(ep)) = r.result {
-                    self.change_mem(|m| m.endpoint.replace(ep) != Some(ep));
+                match r.result {
+                    // Новый адрес — в память: прежний сравнивал бы перерезолв не с тем (minor).
+                    Ok(Some(ep)) => self.change_mem(|m| m.endpoint.replace(ep) != Some(ep)),
+                    // Новый пир мог встать: адрес прежнего сервера повтор поставил бы ему.
+                    Err(_) if t.peer().endpoint != old.peer().endpoint => self.change_mem(|m| m.endpoint.take().is_some()),
+                    _ => {}
+                }
+                if r.result.is_ok() && t.wan() != old.wan() && self.conf_up(t).await == Some(true) {
+                    self.rebound(t);
                 }
                 r.result.map(|_| false)
             }
+        }
+    }
+
+    /// Смена WAN у поднятого nativewg применена: в память — новый, иначе состояние показывало бы
+    /// прежний, а в авто-режиме первое событие WAN дало бы лишнее перенацеливание (I4). `Auto` — выбор
+    /// модели, как у старта; поднятых нет — прежний, как у `retarget`: `Wan(Up)` его заменит.
+    fn rebound(&mut self, t: &Tunnel) {
+        let wan = match t.wan() {
+            WanRef::Iface(w) => Some(w.clone()),
+            auto => self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(auto).ok(),
+        };
+        if let Some(w) = wan {
+            self.change_mem(|m| m.active_wan.replace(w.clone()) != Some(w));
         }
     }
 
@@ -1111,7 +1149,7 @@ impl Task {
                 },
             },
             Backend::NativeWg => {
-                let r = native::reapply(&self.w, &self.id).await;
+                let r = native::reapply(&self.w, &self.id, self.known_endpoint(t).await).await;
                 self.stepped(r.sent, t);
                 r.result
             }
@@ -1125,14 +1163,14 @@ impl Task {
     /// Р5: поднят не нами при намерении «выключен» — не трогаем, и полным применением тоже
     /// (`stale` остаётся). Карта не прочитана — тоже не трогаем.
     async fn external(&self, t: &Tunnel) -> bool {
-        if t.enabled() {
-            return false;
-        }
-        let Some(l) = t.link() else { return false };
-        match self.w.ndms.ifaces().snapshot(Duration::MAX).await {
-            Ok(map) => map.get(l.ndms()).is_some_and(|i| i.conf == "running"),
-            Err(_) => true,
-        }
+        !t.enabled() && t.link().is_some() && self.conf_up(t).await.unwrap_or(true)
+    }
+
+    /// Поднята ли запись, по карте; `None` — записи нет в `link` или карта не прочитана.
+    async fn conf_up(&self, t: &Tunnel) -> Option<bool> {
+        let l = t.link()?;
+        let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.ok()?;
+        Some(map.get(l.ndms()).is_some_and(|i| i.conf == "running"))
     }
 
     async fn set_stale(&self, on: bool) {
@@ -2069,10 +2107,11 @@ mod tests {
     #[test]
     fn tunnels_q3_retry_table() {
         // Таблица брифа дословно; `World`/`Hook` — только вне своего окна.
-        let table: [(Reason, &[&str]); 11] = [
+        let table: [(Reason, &[&str]); 12] = [
             (Reason::NoModule(String::new()), &["KmodLoaded", "Enable"]),
             (Reason::Dns(String::new()), &["World", "Hook", "WanUp", "WanAddr", "Enable", "Edited"]),
             (Reason::Ndms(String::new()), &["World", "Hook", "WanUp", "WanDown", "WanAddr", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
+            (Reason::NdmsSilent, &["World", "Hook", "WanUp", "WanDown", "WanAddr", "Boot", "Enable", "Disable", "Edited", "KmodLoaded"]),
             (Reason::Rejected(String::new()), &["Enable", "Disable", "Edited"]),
             (Reason::WanDown, &["WanUp", "Boot", "Edited"]),
             (Reason::ParentDown, &["ParentUp", "Edited"]),
@@ -2379,7 +2418,7 @@ mod tests {
         assert_eq!(x.observed().await, State::Starting);
         x.f.rule("", Reply::FailList);
         x.w.ndms.ifaces().mark_dirty();
-        assert!(matches!(x.observed().await, State::Error(Reason::Ndms(_))), "{:?}", x.observed().await);
+        assert!(matches!(x.observed().await, State::Error(Reason::NdmsSilent)), "{:?}", x.observed().await);
         assert_eq!(x.reason(), None);
         x.f.clear_rules();
         assert_eq!(x.observed().await, State::Starting);
@@ -3774,6 +3813,12 @@ mod tests {
     /// Ключ пира `sample` — 32 нулевых байта.
     const PEER_KEY: [u8; 32] = [0; 32];
 
+    /// Пир записи в устройстве; `nets` — с сетями: без них `Boot` применяет запись заново.
+    fn live(ep: &str, nets: bool) -> PeerStat {
+        let allowed_ips = if nets { vec![("0.0.0.0".parse().unwrap(), 0)] } else { vec![] };
+        PeerStat { public_key: PEER_KEY, endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips }
+    }
+
     impl Fx {
         /// Поднятый не нами при включённом намерении принят задачей (`Boot`): память шага —
         /// WAN `PPPoE0`, endpoint. Счёт запросов и команд — с нуля после.
@@ -4129,10 +4174,9 @@ mod tests {
         // nativewg: перерезолв на адрес пира в ядре — тот же, команд нет; другой (DDNS
         // сменился, пока ядро стояло) — перенацеливание. Мутация: `Boot` без перерезолва →
         // второй случай без POST, красный.
-        for (live, moved) in [("192.0.2.1:51820", false), ("192.0.2.200:51820", true)] {
+        for (at, moved) in [("192.0.2.1:51820", false), ("192.0.2.200:51820", true)] {
             let mut x = fx(Be::N, "running", None, |_| {}).await;
-            let ep = live.parse().unwrap();
-            x.wg.set("nwg2", vec![PeerStat { public_key: PEER_KEY, endpoint: Some(ep), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
+            x.wg.set("nwg2", vec![live(at, true)]);
             x.go();
             x.ev(Event::Boot);
             x.sync().await;
@@ -4147,8 +4191,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn tunnels_boot_native_fills_active_wan_failback_works() {
         let mut x = fx(Be::N, "running", None, |_| {}).await;
-        let ep = "192.0.2.1:51820".parse().unwrap();
-        x.wg.set("nwg2", vec![PeerStat { public_key: PEER_KEY, endpoint: Some(ep), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
+        x.wg.set("nwg2", vec![live("192.0.2.1:51820", true)]);
         x.isp2(false);
         x.go();
         x.ev(Event::Boot);
@@ -4299,7 +4342,7 @@ mod tests {
         }
     }
 
-    // Мутация: страж без сравнения / и в своём окне → красный.
+    // Мутация: страж без сравнения / и в своём окне / и для IPv4 → красный.
     #[tokio::test(start_paused = true)]
     async fn tunnels_native_v6_endpoint_guard_resets_on_hook() {
         let stat = |ep: &str| vec![PeerStat { public_key: PEER_KEY, endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }];
@@ -4315,6 +4358,13 @@ mod tests {
         // Тот же — команд нет.
         let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = V6_EP.into()).await;
         x.wg.set("nwg2", stat(V6_EP));
+        x.go();
+        x.ev(Event::Hook(x.own_hook()));
+        x.sync().await;
+        assert_eq!(x.sent(), (0, 0));
+        // IPv4 — тоже: его адрес ведёт сам NDMS.
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.wg.set("nwg2", stat("192.0.2.9:51820"));
         x.go();
         x.ev(Event::Hook(x.own_hook()));
         x.sync().await;
@@ -4368,6 +4418,236 @@ mod tests {
         }
     }
 
+    fn peer_edit(t: &Tunnel, f: impl FnOnce(&mut record::PeerEdit)) -> record::TunnelEdit {
+        let p = t.peer().clone();
+        let mut e = record::PeerEdit {
+            public_key: p.public_key,
+            preshared_key: None,
+            endpoint: p.endpoint,
+            allowed_ips: p.allowed_ips,
+            persistent_keepalive: p.persistent_keepalive,
+        };
+        f(&mut e);
+        record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }
+    }
+
+    fn to_pppoe() -> record::TunnelEdit {
+        record::TunnelEdit { wan: Some(WanRef::Iface("PPPoE0".into())), ..record::TunnelEdit::default() }
+    }
+
+    // Ревью круга 7, N6: ядро упало между запросами смены сервера или WAN — пир стоит без сетей, `stale` не
+    // записан. Старт ядра видит это по устройству и применяет запись целиком; отказ оставляет повтор.
+    // Мутация: без признака / признак не сохранён → красный.
+    #[tokio::test]
+    async fn tunnels_n6_boot_restores_nets_lost_between_edit_requests() {
+        for (ok, wan) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut x = fx(Be::N, "running", None, |c| c.peer.persistent_keepalive = Some("25".into())).await;
+            x.f.peer_lag(u32::MAX);
+            let old = x.t();
+            let ep = if wan { "192.0.2.1:51820" } else { "192.0.2.77:2408" };
+            let e = if wan { to_pppoe() } else { peer_edit(&old, |p| p.endpoint = ep.into()) };
+            x.owned(move |d, id| record::edit(d, id, e, None)).await;
+            tokio::select! {
+                _ = native::apply_edit(&x.w, &x.id, &old, None) => panic!("ядро должно упасть во время ожидания"),
+                () = x.f.wait_reqs(|r| r.iter().any(|q| q.method == "GET" && q.path.ends_with("/wireguard/peer"))) => {}
+            }
+            assert!(x.batch_text().contains(ep) && !x.batch_text().contains("allow-ips"), "{}", x.batch_text());
+            assert!(!x.t().stale());
+            x.wg.set("nwg2", vec![live(ep, false)]);
+            x.f.clear();
+            if !ok {
+                x.f.rule("allow-ips", Reply::Status("nope"));
+            }
+            x.go();
+            x.ev(Event::Boot);
+            x.sync().await;
+            let text = x.batch_text();
+            assert!(text.contains("allow-ips") && text.contains(r#""keepalive-interval":{"interval":25}"#), "{text}");
+            assert!(!text.contains(r#"=","no":true}"#), "{text}");
+            assert_eq!((x.t().stale(), x.reason().is_some()), (!ok, !ok), "{:?}", x.reason());
+        }
+    }
+
+    // Адрес IPv6 после правки полей пира — из памяти, пустой (рестарт ядра) — из устройства; DNS нет.
+    // Адрес IPv4 держит сам NDMS. Мутация: только память / резолв / адрес не передан / `wg set` и для
+    // IPv4 → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_v6_endpoint_after_edit_from_memory_or_device() {
+        for mem in [true, false] {
+            let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+            let dns = x.swap_dns();
+            dns.set(Ok("2001:db8::1"));
+            x.wg.set("nwg2", vec![live(V6_EP, true)]);
+            if mem {
+                x.adopted().await;
+                x.wg.set("nwg2", vec![live(conf::NDMS_ENDPOINT_PLACEHOLDER, true)]);
+            } else {
+                x.go();
+            }
+            let calls = dns.calls.load(std::sync::atomic::Ordering::SeqCst);
+            x.edit(peer_edit(&x.t(), |p| p.persistent_keepalive = Some("25".into()))).await;
+            assert_eq!(x.lines(), [format!("{WG} set nwg2 peer {} endpoint {V6_EP}", forms::base64(&PEER_KEY))], "{mem}");
+            assert_eq!(dns.calls.load(std::sync::atomic::Ordering::SeqCst), calls);
+            assert_eq!(x.reason(), None);
+        }
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.wg.set("nwg2", vec![live("192.0.2.1:51820", true)]);
+        x.adopted().await;
+        x.edit(peer_edit(&x.t(), |p| p.persistent_keepalive = Some("25".into()))).await;
+        assert_eq!((x.posts().len(), x.lines().len()), (1, 0), "{:?}", x.lines());
+    }
+
+    // Смена WAN ставит нового пира на адрес из памяти или из устройства, DNS нет. `0.0.0.0` в
+    // устройстве — не адрес: резолв. Мутация: адрес не передан / только IPv6 / `0.0.0.0` в счёт →
+    // красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_wan_edit_renews_peer_at_known_endpoint() {
+        for (mem, at, resolved) in [(true, "192.0.2.5:51820", false), (false, "192.0.2.5:51820", false), (false, "0.0.0.0:51820", true)] {
+            let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+            let dns = x.swap_dns();
+            dns.set(Ok("192.0.2.5"));
+            x.wg.set("nwg2", vec![live(at, true)]);
+            if mem {
+                x.adopted().await;
+                x.wg.set("nwg2", vec![]);
+            } else {
+                x.go();
+            }
+            let calls = dns.calls.load(std::sync::atomic::Ordering::SeqCst);
+            x.edit(to_pppoe()).await;
+            assert_eq!(x.reason(), None);
+            let text = x.batch_text();
+            assert!(text.contains(r#""no":true"#) && text.contains(r#""endpoint":{"address":"192.0.2.5:51820"}"#), "{text}");
+            assert_eq!(dns.calls.load(std::sync::atomic::Ordering::SeqCst) - calls, usize::from(resolved), "{mem} {at}");
+            assert_eq!(x.mem().endpoint, Some("192.0.2.5:51820".parse().unwrap()));
+        }
+    }
+
+    // Состояние после смены WAN показывает новый: явная привязка — она, и когда это не WAN модели
+    // (`Wireguard0`), авто — выбор модели. Списков сверх обычной правки нет, событие WAN после неё
+    // лишнего не шлёт. Мутация: память прежняя / явная только из модели → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_wan_edit_updates_active_wan() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.wg.set("nwg2", vec![live("192.0.2.1:51820", true)]);
+        x.adopted().await;
+        let mut lists = Vec::new();
+        x.edit(x.rename()).await;
+        lists.push(x.gets());
+        for (wan, active) in [(WanRef::Iface("Wireguard0".into()), "Wireguard0"), (WanRef::Auto, "PPPoE0")] {
+            let before = x.gets();
+            x.edit(record::TunnelEdit { wan: Some(wan), ..record::TunnelEdit::default() }).await;
+            assert_eq!(x.reason(), None);
+            assert_eq!(observe(&x.w, &x.t(), &x.mem()).await.active_wan.as_deref(), Some(active));
+            lists.push(x.gets() - before);
+        }
+        // Чтение адреса пира — одно на смену, список — один, как у любой правки.
+        assert_eq!(lists, [1, 2, 2]);
+        let posts = x.posts().len();
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert_eq!(x.posts().len(), posts, "{:?}", x.posts());
+    }
+
+    // Отказ правки и лежащая запись память не меняют; поднятая не нами — меняет. Мутация: без
+    // проверки итога / без проверки, что поднята → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_wan_edit_keeps_active_wan_unless_applied_to_raised() {
+        for (conf, enabled, ok, want) in [
+            ("running", true, true, "Wireguard0"),
+            ("running", false, true, "Wireguard0"),
+            ("running", true, false, "PPPoE0"),
+            ("disabled", false, true, "PPPoE0"),
+        ] {
+            let mut x = fx(Be::N, "running", None, |_| {}).await;
+            x.wg.set("nwg2", vec![live("192.0.2.1:51820", true)]);
+            x.adopted().await;
+            x.intent(enabled).await;
+            x.conf(conf);
+            if !ok {
+                x.f.rule("allow-ips", Reply::Status("nope"));
+            }
+            // Вместе с сервером: правка лежащей тоже применяется.
+            let e = peer_edit(&x.t(), |p| p.endpoint = "192.0.2.7:2408".into());
+            x.edit(record::TunnelEdit { wan: Some(WanRef::Iface("Wireguard0".into())), ..e }).await;
+            assert_eq!(x.mem().active_wan.as_deref(), Some(want), "{conf} {enabled} {ok}");
+        }
+    }
+
+    // Полное применение до нового резолва: имя не разрешилось — пир остаётся на прежнем IPv6-адресе,
+    // а не на заглушке. Мутация: адрес не передан → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_v6_endpoint_survives_reapply_without_dns() {
+        let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+        x.swap_dns().set(Err("SERVFAIL"));
+        x.wg.set("nwg2", vec![live(V6_EP, true)]);
+        x.stale(true).await;
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        assert_eq!(x.lines(), [format!("{WG} set nwg2 peer {} endpoint {V6_EP}", forms::base64(&PEER_KEY))]);
+        assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
+    }
+
+    // Смена IPv6-сервера не применилась: в памяти ещё прежний, повтор ставит новый — из записи.
+    // Мутация: память раньше записи → `wg set` прежнего, красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_v6_endpoint_after_failed_server_change_is_the_new_one() {
+        let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = V6_EP.into()).await;
+        x.wg.set("nwg2", vec![live(V6_EP, true)]);
+        x.adopted().await;
+        x.f.rule("\"endpoint\"", Reply::Status("nope"));
+        x.edit(peer_edit(&x.t(), |p| p.endpoint = "[2001:db8::2]:51820".into())).await;
+        assert!(x.t().stale());
+        x.f.clear_rules();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert!(!x.t().stale());
+        let lines = x.lines();
+        assert!(!lines.is_empty() && lines.iter().all(|l| l.ends_with("endpoint [2001:db8::2]:51820")), "{lines:?}");
+    }
+
+    // Ревью круга 8, N10: сервер задан именем, новый пир встал, а сети отвергнуты — прежний
+    // IPv6-адрес новому пиру повтор не ставит. Отказ правки без смены сервера, и смены WAN, адрес не
+    // забывает.
+    // Мутация: память не забыта / забыта при любом отказе → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_v6_endpoint_of_old_server_forgotten_after_failed_change() {
+        for case in ["сервер", "сети", "WAN"] {
+            let moved = case == "сервер";
+            let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+            let dns = x.swap_dns();
+            dns.set(Ok("2001:db8::1"));
+            x.wg.set("nwg2", vec![live(V6_EP, true)]);
+            x.adopted().await;
+            x.f.rule("allow-ips", Reply::Status("nope"));
+            if moved {
+                dns.set(Ok("192.0.2.77"));
+            }
+            let e = match case {
+                "сервер" => peer_edit(&x.t(), |p| p.endpoint = "other.example.com:51820".into()),
+                "сети" => peer_edit(&x.t(), |p| p.allowed_ips = vec!["10.0.0.0/8".into()]),
+                _ => to_pppoe(),
+            };
+            x.edit(e).await;
+            assert!(x.t().stale());
+            // Новый пир — с заглушкой и без сетей.
+            x.wg.set("nwg2", vec![live(conf::NDMS_ENDPOINT_PLACEHOLDER, false)]);
+            x.lines_from = x.rec.lines().len();
+            x.f.clear_rules();
+            x.ev(Event::Enable);
+            x.sync().await;
+            assert!(!x.t().stale());
+            let lines = x.lines();
+            assert_eq!(lines.is_empty(), moved, "{case}: {lines:?}");
+            if !moved {
+                // Первым — ещё до перенацеливания: повтор с адресом из памяти.
+                assert_eq!(lines.len(), 2, "{lines:?}");
+            }
+            assert_eq!(x.mem().endpoint, Some(if moved { "192.0.2.77:51820" } else { V6_EP }.parse().unwrap()));
+        }
+    }
+
     // CARRY задачи 11/12: неприменённая правка видна причиной, переживает время без
     // повтора и применяется заново по событию таблицы. Мутация: `stale` не повод повтора по
     // таблице → описание не дослано, красный.
@@ -4392,6 +4672,54 @@ mod tests {
             // Причину снял факт приёма (ревью I3), а не применение.
             assert_eq!(x.reason(), None, "{be:?}");
             assert!(x.ups().is_empty(), "{be:?}: {:?}", x.posts());
+        }
+    }
+
+    // Смена сервера снимает пира. Снятие прошло, постановка — нет: запись не применена, и
+    // второй проход ставит пира целиком, с новым сервером и `connect`. Повод — тот же, что у
+    // смены ключа: отказ NDMS повторяют действия пользователя, обрыв — и события таблицы.
+    // Так же — отказ второго запроса, с сетями и keepalive: повтор возвращает и их. Мутация:
+    // полное применение без пира / без старта после него / отказ второго не в счёт → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_endpoint_edit_half_done_peer_restored_by_second_pass() {
+        for (at, reply, again) in [
+            ("\"endpoint\"", Reply::Status("nope"), Event::Enable),
+            ("\"endpoint\"", Reply::Transport, Event::World),
+            ("allow-ips", Reply::Status("nope"), Event::Enable),
+            ("allow-ips", Reply::Transport, Event::World),
+        ] {
+            let mut x = fx(Be::N, "running", Some("amneziawg"), |_| {}).await;
+            x.adopted().await;
+            let p = x.t().peer().clone();
+            let no = format!(r#"{{"key":"{}","no":true}}"#, p.public_key);
+            x.f.rule(at, reply);
+            let e = record::PeerEdit {
+                public_key: p.public_key,
+                preshared_key: None,
+                endpoint: "192.0.2.77:2408".into(),
+                allowed_ips: p.allowed_ips,
+                persistent_keepalive: Some("25".into()),
+            };
+            x.edit(record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }).await;
+            assert!(x.batch_text().contains(&no), "{}", x.batch_text());
+            assert!(x.t().stale());
+            assert!(x.reason().is_some());
+            // Пира на устройстве нет, либо он там без сетей: второму проходу всё равно.
+            x.wg.set("nwg2", vec![]);
+            x.f.clear_rules();
+            let sent = x.posts().len();
+            // Событие таблицы внутри своего окна — эхо, не повод.
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            x.ev(again);
+            x.sync().await;
+            let second = json!(x.posts()[sent..]).to_string();
+            let ep = r#""endpoint":{"address":"192.0.2.77:2408"}"#;
+            for want in ["allow-ips", "keepalive-interval", ep, r#""connect":"#] {
+                assert!(second.contains(want), "{want}: {second}");
+            }
+            assert!(!second.contains(&no), "{second}");
+            assert!(!x.t().stale());
+            assert_eq!(x.reason(), None);
         }
     }
 
@@ -4449,6 +4777,13 @@ mod tests {
             x.edit(x.rename()).await;
             assert_eq!(x.sent(), (0, 0), "{be:?}: {:?}", x.posts());
             assert!(x.t().stale(), "{be:?}");
+            // Карта не прочитана — неизвестно, лежит ли: применение и не начинается (его отказ
+            // оставил бы причину). Мутация: молчащая карта = «лежит» → красный.
+            x.f.rule("", Reply::FailList);
+            x.w.ndms.ifaces().mark_dirty();
+            x.ev(Event::KmodLoaded);
+            x.sync().await;
+            assert_eq!((x.sent(), x.reason()), ((0, 0), None), "{be:?}: {:?}", x.posts());
         }
     }
 
@@ -4740,15 +5075,14 @@ mod tests {
         assert_eq!(x.changes(), 2);
 
         let mut x = fx(Be::N, "running", None, |_| {}).await;
-        let ep = "192.0.2.1:51820".parse().unwrap();
-        x.wg.set(Be::N.kernel(), vec![PeerStat { public_key: [0; 32], endpoint: Some(ep), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
+        x.wg.set(Be::N.kernel(), vec![live("192.0.2.1:51820", true)]);
         x.go();
         x.hold();
         x.ev(Event::Boot);
         x.sync().await;
         // 573 и 657; перенацеливания нет — адрес в ядре тот же.
         assert_eq!(x.changes(), 2);
-        assert_eq!(x.mem().endpoint, Some(ep));
+        assert_eq!(x.mem().endpoint, Some("192.0.2.1:51820".parse().unwrap()));
     }
 
     // Событие без смены памяти и записи — ровно два уведомления: начало работы из простоя и

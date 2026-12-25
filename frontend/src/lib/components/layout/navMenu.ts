@@ -70,6 +70,7 @@ export const NAV_SECTIONS: NavSection[] = [
 		label: m.nav_section_rules,
 		icon: 'shield',
 		items: [
+			{ id: 'engine', label: m.nav_item_engine, href: '/engine/shoes' },
 			{ id: 'firc', label: m.nav_item_firc, href: '/routing?tab=firc' },
 			{ id: 'singbox', label: m.nav_item_singbox, href: '/routing?tab=singbox', also: [{ href: '/routing?tab=fakeip' }] },
 			{ id: 'autolist', label: m.nav_item_autolist, href: '/routing?tab=autolist' },
@@ -82,7 +83,7 @@ export const NAV_SECTIONS: NavSection[] = [
 		icon: 'settings',
 		items: [
 			{ id: 'settings', label: m.nav_item_settings, href: '/settings' },
-			{ id: 'updates', label: m.nav_item_updates, href: '/settings?tab=updates', also: [{ href: '/settings?tab=components', title: m.settings_tab_components }] },
+			{ id: 'updates', label: m.nav_item_updates, href: '/updates' },
 			{ id: 'packages', label: m.nav_item_packages, href: '/diagnostics?tab=system&view=packages' },
 			{ id: 'system', label: m.nav_item_system, href: '/diagnostics?tab=system' },
 			{ id: 'terminal', label: m.nav_terminal, href: '/terminal' },

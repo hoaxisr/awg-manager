@@ -8,12 +8,10 @@
 	import {
 		PukhososPatrol,
 		SettingsAccessTab,
-		SettingsComponentsTab,
 		SettingsFooter,
 		SettingsGeneralTab,
 		SettingsLogsTab,
 		SettingsSystemTab,
-		SettingsUpdatesTab,
 	} from '$lib/components/settings';
 	import { providePageState } from '$lib/components/settings/pageState.svelte';
 	import { SettingsEditor } from '$lib/components/settings/settingsEditor.svelte';
@@ -23,6 +21,7 @@
 	import { notifications } from '$lib/stores/notifications';
 	import { setSettings as setGlobalSettings } from '$lib/stores/settings';
 	import {
+		legacySettingsHref,
 		resolveSettingsLink,
 		revealSettingsTarget,
 		settingsTabHref,
@@ -37,11 +36,11 @@
 	let footerPatrolWidth = $state(0);
 
 	const link = $derived($page.url.pathname === '/settings' ? resolveSettingsLink($page.url) : null);
+	// Подтверждение адреса панели важнее вкладки, с которой пришла ссылка.
+	const moved = $derived(link ? null : legacySettingsHref($page.url));
 	let activeTab = $state<SettingsTab>(resolveSettingsLink($page.url)?.tab ?? 'general');
 	const tabs = $derived([
 		{ id: 'general', label: m.settings_tab_general() },
-		{ id: 'updates', label: m.settings_tab_updates() },
-		{ id: 'components', label: m.settings_tab_components() },
 		{ id: 'access', label: m.settings_tab_access() },
 		{ id: 'logs', label: m.settings_tab_logs() },
 		{ id: 'system', label: navLabel('backup') },
@@ -59,6 +58,10 @@
 		if (!link) return;
 		const opened = link;
 		untrack(() => followLink(opened));
+	});
+
+	$effect(() => {
+		if (moved) void goto(moved, { replaceState: true });
 	});
 
 	function followLink(link: SettingsLink) {
@@ -108,7 +111,7 @@
 	<PageHeader />
 	<!-- Пока в адресе ссылка, Tabs его не читает и не пишет: иначе прежняя вкладка
 	     вернулась бы в адрес наперегонки с её разбором. -->
-	<Tabs {tabs} active={activeTab} onchange={selectTab} urlParam={link ? undefined : 'tab'} defaultTab="general" />
+	<Tabs {tabs} active={activeTab} onchange={selectTab} urlParam={link || moved ? undefined : 'tab'} defaultTab="general" />
 	{#if loading}
 		<div class="flex justify-center py-8">
 			<LoadingSpinner size="md" />
@@ -117,10 +120,6 @@
 		<div class="settings-layout">
 			{#if activeTab === 'general'}
 				<SettingsGeneralTab />
-			{:else if activeTab === 'updates'}
-				<SettingsUpdatesTab {editor} />
-			{:else if activeTab === 'components'}
-				<SettingsComponentsTab {editor} />
 			{:else if activeTab === 'access'}
 				<SettingsAccessTab {editor} />
 			{:else if activeTab === 'logs'}

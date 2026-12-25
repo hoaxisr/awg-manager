@@ -1,0 +1,163 @@
+// Запросы модуля shoes и его типы (rust/crates/awgm-mod-shoes/BEHAVIOR.md, «API and events»).
+import { apiFor, coreFetch } from '$lib/api/core';
+import { corePath } from '$lib/api/coreBridge';
+
+const api = apiFor('shoes');
+
+export type Target = 'direct' | 'block' | { tunnel: string } | { group: string };
+
+export interface Rule {
+	/** Условие по устройству: страница его не предлагает, но сохраняет. */
+	sources: string[];
+	/** Точные имена, без поддоменов. */
+	domains: string[];
+	domainSuffixes: string[];
+	ipCidrs: string[];
+	/** Теги `Model.ruleSets`. */
+	ruleSets: string[];
+	quic: boolean;
+	target: Target;
+}
+
+export interface Group {
+	tag: string;
+	title?: string;
+	kind: 'selector' | 'urlTest' | 'fallback';
+	members: string[];
+}
+
+export interface RuleSet {
+	tag: string;
+	title?: string;
+	url: string;
+	format: 'srs' | 'json';
+	updateInterval: string | null;
+	/** Туннель, через который список скачивается; `null` — напрямую. */
+	via: string | null;
+}
+
+/** Свой ответ DNS: `*.имя` — и само имя, и поддомены; действует первый подходящий. */
+export interface Rewrite {
+	pattern: string;
+	addresses: string[];
+}
+
+export interface Model {
+	rules: Rule[];
+	groups: Group[];
+	ruleSets: RuleSet[];
+	rewrites: Rewrite[];
+	dnsServers: string[];
+	fakeIp: { enabled: boolean; ipv4Range: string; ipv6Range: string | null };
+	suppressHttps: boolean;
+	fallback: Target;
+	/** Где хранить копии списков; `null` — не хранить. */
+	ruleCacheDir: string | null;
+}
+
+export interface Problem {
+	code: string;
+	message: string;
+	/** Тег списка, если дело в одном списке. */
+	list?: string | null;
+}
+
+export type UnroutedCode = 'defaultRoute' | 'private' | 'dnsServer' | 'directOverlap' | 'afterDirect' | 'source' | 'quic';
+
+export interface Unrouted {
+	/** Номер правила с нуля. */
+	rule: number;
+	ruleSet: string | null;
+	ranges: string[];
+	count: number;
+	code: UnroutedCode;
+	/** Правило «Напрямую», из-за которого маршрута нет: у `directOverlap` и `afterDirect`. */
+	by?: number | null;
+	reason: string;
+}
+
+export interface ShoesState {
+	engine: { status: 'ready' | 'absent' | 'unsupported'; version: string | null; build: string | null; reason: string | null };
+	missing: string[];
+	/** `lock` — служба вне AWGM, занявшая маршруты; бывает и до включения. */
+	right: { held: boolean; holder: string | null; lock: string | null; error: string | null };
+	/** Туннель каждой группы «вручную»; есть и у выключенного движка. */
+	choices: Record<string, string>;
+	listRouteLimit: number;
+	running: boolean;
+	/** Включение ещё идёт, даже если процесса пока нет; прежние версии модуля поля не дают. */
+	starting?: boolean;
+	ready: boolean;
+	/** Другое — движок запустился или перечитал настройки, и прежние задержки стёрты; сравнивается только на равенство. */
+	applied: number;
+	interface: { id: string; kernel: string } | null;
+	/** Есть и у выключенной маршрутизации. */
+	clientDns: string;
+	unavailableTunnels: string[];
+	/** `ruleList.url` — без имени, пароля и параметров запроса. */
+	lastError: { code: string; message: string; ruleList: { tag: string; url: string; via: string | null } | null } | null;
+	pendingRoutes: number;
+	ruleLists: { tag: string; ranges: number; unrouted: number; omitted: number; routes: number; overLimit: boolean }[];
+	listsOverLimit: { tag: string; routes: number }[];
+	ruleListsError: Problem | null;
+	/** Маршруты не такие, как нужно, и до следующего повода не пишутся; прежние версии модуля поля не дают. */
+	routesError?: Problem | null;
+	ruleCacheError: Problem | null;
+	unrouted: Unrouted[];
+	blocked: string[];
+}
+
+export interface Nodes {
+	tunnels: { id: string; name: string | null; delayMs: number | null }[];
+	groups: { tag: string; kind: Group['kind']; now: string | null; members: string[] }[];
+}
+
+export type DelayResult = { outcome: 'ok' | 'timeout' | 'failed'; delayMs?: number } | { members: Record<string, number> };
+
+/** Туннель ядра (`GET /api/tunnels`) — поля, нужные странице. */
+export interface CoreTunnel {
+	id: string;
+	name: string;
+	enabled: boolean;
+	state: 'stopped' | 'starting' | 'running' | 'external' | 'error';
+	reason?: string;
+}
+
+export function getState(): Promise<ShoesState> {
+	return api.get('/state');
+}
+
+export function getModel(): Promise<Model> {
+	return api.get('/model');
+}
+
+/** Модель уходит как есть, вместе с ключами, которых страница не знает. Названия модуль обрезает: принятое — в `getModel`. */
+export function putModel(model: Model): Promise<void> {
+	return api.put('/model', model);
+}
+
+export function getNodes(): Promise<Nodes> {
+	return api.get('/nodes');
+}
+
+export function enable(): Promise<void> {
+	return api.post('/enable');
+}
+
+export function disable(): Promise<void> {
+	return api.post('/disable');
+}
+
+export function testDelay(target: { tunnel: string } | { group: string }): Promise<DelayResult> {
+	return api.post('/delay', target);
+}
+
+/** Выбор в группе «вручную». */
+export function select(group: string, tunnel: string): Promise<void> {
+	return api.post('/select', { group, tunnel });
+}
+
+/** Туннели ядра: имена и состояния. */
+export function listTunnels(): Promise<CoreTunnel[]> {
+	return coreFetch(corePath('/api/tunnels'));
+}

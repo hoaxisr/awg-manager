@@ -31,6 +31,14 @@
     name?: string;
     id?: string;
     fullWidth?: boolean;
+    /** Имя для скринридера, когда видимой подписи нет; к нему добавляется выбранное. */
+    ariaLabel?: string;
+    /** Без рамки, цветом ссылки: выбор внутри строки таблицы. */
+    plain?: boolean;
+    /** Действие вместо выбранного: «Сменить» рядом со значением. */
+    actionLabel?: string;
+    /** Фокус сюда при открытии окна Modal или SideDrawer. */
+    autofocus?: boolean;
     /** Выбор меняет родитель; вместе с bind:value не используется. */
     onchange?: (v: T) => void;
   }
@@ -48,6 +56,10 @@
     name,
     id,
     fullWidth = false,
+    ariaLabel,
+    plain = false,
+    actionLabel,
+    autofocus = false,
     onchange,
   }: Props = $props();
 
@@ -70,6 +82,7 @@
 
   const VIEWPORT_PADDING = 8;
   const PANEL_GAP = 4;
+  const PLAIN_PANEL_WIDTH = 220;
   const ESTIMATED_PANEL_HEIGHT = 280; // matches max-height in CSS
 
   // Portal action: appends node to document.body so the dropdown panel
@@ -85,11 +98,16 @@
     };
   }
 
+  /** В строке таблицы надпись узкая: список шире её, но не за краем окна. */
+  function placeAcross(rect: DOMRect) {
+    panelWidth = plain ? Math.max(rect.width, PLAIN_PANEL_WIDTH) : rect.width;
+    panelLeft = plain ? Math.max(VIEWPORT_PADDING, Math.min(rect.left, window.innerWidth - VIEWPORT_PADDING - panelWidth)) : rect.left;
+  }
+
   function recomputePlacement() {
     if (!triggerEl) return;
     const rect = triggerEl.getBoundingClientRect();
-    panelLeft = rect.left;
-    panelWidth = rect.width;
+    placeAcross(rect);
 
     // Use measured panel height if available, otherwise estimate.
     const measuredH = panelEl?.getBoundingClientRect().height ?? 0;
@@ -117,8 +135,7 @@
     // the portal renders at a sensible position from frame one.
     if (triggerEl) {
       const rect = triggerEl.getBoundingClientRect();
-      panelLeft = rect.left;
-      panelWidth = rect.width;
+      placeAcross(rect);
       panelTop = rect.bottom + PANEL_GAP;
     }
     // Focus the currently selected option, or the first enabled one.
@@ -279,21 +296,28 @@
         {#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label })} />{/if}
       </span>
     {/if}
+    <!-- svelte-ignore a11y_autofocus -->
     <button
       bind:this={triggerEl}
       id={fieldId}
       type="button"
       class="trigger"
       class:open
+      class:plain
+      aria-label={ariaLabel ? `${ariaLabel}: ${selectedOption?.label ?? placeholderText}` : undefined}
       aria-haspopup="listbox"
       aria-expanded={open}
       aria-controls="{fieldId}-listbox"
+      aria-describedby={error || hint ? `${fieldId}-hint` : undefined}
       {disabled}
+      {autofocus}
       onclick={toggle}
       onkeydown={handleTriggerKey}
     >
       <span class="trigger-content">
-        {#if selectedOption}
+        {#if actionLabel}
+          <span class="trigger-label">{actionLabel}</span>
+        {:else if selectedOption}
           {#if selectedOption.icon}
             <span class="trigger-icon">{@render selectedOption.icon()}</span>
           {/if}
@@ -320,7 +344,7 @@
         class="dropdown-panel"
         class:menu-up={menuUp}
         tabindex="-1"
-        aria-label={label ?? placeholderText}
+        aria-label={label ?? ariaLabel ?? placeholderText}
         style="top: {panelTop}px; left: {panelLeft}px; width: {panelWidth}px;"
         onkeydown={handlePanelKey}
       >
@@ -367,9 +391,9 @@
     {/if}
   </div>
   {#if error}
-    <span class="hint hint-error">{error}</span>
+    <span class="hint hint-error" id="{fieldId}-hint">{error}</span>
   {:else if hint}
-    <span class="hint">{hint}</span>
+    <span class="hint" id="{fieldId}-hint">{hint}</span>
   {/if}
 </div>
 
@@ -457,7 +481,23 @@
     transition: border-color var(--t-fast) ease;
   }
 
-  .trigger:hover:not(:disabled):not(.open) {
+  .trigger.plain {
+    height: 24px;
+    justify-content: flex-start;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--color-accent);
+  }
+  .trigger.plain .trigger-content { flex: 0 1 auto; }
+  .trigger.plain .chevron { color: inherit; }
+  .trigger.plain:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+  /* Палец: мельче 40 px промахивается. */
+  @media (pointer: coarse) {
+    .trigger.plain { height: 40px; }
+  }
+
+  .trigger:hover:not(:disabled):not(.open):not(.plain) {
     border-color: var(--ndwu-color-brand-30);
   }
 

@@ -7,7 +7,7 @@ import en from '../../../messages/en.json';
 // текст. Как переводить строки — CONTRIBUTING.md, «Локализация интерфейса».
 
 const sources = import.meta.glob<string>(
-	['/src/**/*.svelte', '/src/**/*.ts', '!/src/**/*.test.ts', '!/src/lib/paraglide/**', '!/src/vitest.setup.ts'],
+	['/src/**/*.svelte', '/src/**/*.ts', '!/src/**/*.test.ts', '!/src/**/*.test-helper.ts', '!/src/lib/paraglide/**', '!/src/vitest.setup.ts'],
 	{ query: '?raw', import: 'default', eager: true },
 );
 
@@ -35,6 +35,7 @@ const ALLOWED: Record<string, { lines: number; reason: string }> = {
 	'/src/lib/utils/resolve-icon-slug.ts': { lines: 14, reason: 'поисковые синонимы иконок для ввода пользователя' },
 	'/src/lib/utils/service-icons.ts': { lines: 5, reason: 'поисковые синонимы иконок для ввода пользователя' },
 	'/src/lib/utils/policy-icon.ts': { lines: 1, reason: 'ключевое слово для подбора иконки' },
+	'/src/lib/modules/freevpn/places.ts': { lines: 68, reason: 'города серверов на двух языках: данные' },
 	'/src/lib/modules/terminal/keys.ts': { lines: 1, reason: 'раскладка ЙЦУКЕН: Ctrl+с — это Ctrl+C' },
 	'/src/lib/utils/about-device.ts': { lines: 2, reason: 'регулярки по русскому тексту от бэкенда' },
 	'/src/lib/components/singbox-routing/RouteInspector.svelte': { lines: 3, reason: 'регулярки по русскому тексту от бэкенда' },
@@ -48,7 +49,7 @@ const ALLOWED: Record<string, { lines: number; reason: string }> = {
 	'/src/lib/components/servers/telegram-proxy/tgProxyModel.ts': { lines: 1, reason: 'описание домена по умолчанию — данные на роутере' },
 	'/src/lib/utils/deviceProxyInstance.ts': { lines: 1, reason: 'имя прокси по умолчанию — данные на роутере' },
 	'/src/lib/components/sb-router/qosClasses.ts': { lines: 1, reason: 'имя класса по умолчанию — данные на роутере' },
-	'/src/lib/components/warpscout/warpscoutUi.ts': { lines: 1, reason: 'сравнение с ошибкой бэкенда' },
+	'/src/lib/modules/shoes/catalog.data.ts': { lines: 10, reason: 'названия и пояснения готовых наборов парами {ru, en}, порождён скриптом' },
 	'/src/lib/utils/ispChoice.ts': { lines: 1, reason: 'регулярка по подписи «Через …» от бэкенда и из старых записей' },
 };
 

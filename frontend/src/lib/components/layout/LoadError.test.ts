@@ -8,7 +8,9 @@ describe('LoadError', () => {
 		render(LoadError, { props: { title: 'Не удалось загрузить туннели', error: 'tunnels 500', onretry } });
 		expect(screen.getByText('Не удалось загрузить туннели: роутер вернул ошибку')).toBeTruthy();
 		expect(screen.getByText('Подробности').closest('details')!.textContent).toContain('tunnels 500');
-		await fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+		const button = screen.getByRole('button', { name: 'Повторить' });
+		expect(button.classList).toContain('size-md');
+		await fireEvent.click(button);
 		expect(onretry).toHaveBeenCalledOnce();
 	});
 

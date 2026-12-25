@@ -1170,7 +1170,10 @@ mod tests {
             }
         }
         let own = |n| ("ndms/ifaces.rs".to_owned(), n);
-        assert_eq!(found, vec![own("list literal"), own("system-name")]);
+        found.sort();
+        // `peer_remote` — единственное чтение по имени: пиров в карте нет.
+        let peers = ("ndms/facade.rs".to_owned(), "show/interface");
+        assert_eq!(found, vec![peers, own("list literal"), own("system-name")]);
     }
     // --- P3, задача 5: тип записи, имя ядра из хука, барьер списков (FakeNdms).
 

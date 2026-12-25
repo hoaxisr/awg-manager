@@ -3,12 +3,10 @@
 	import { Button, Modal } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { isMockDevMode } from '$lib/env';
-	import { developFeedbackFabVisible } from '$lib/stores/developFeedbackFab';
 	import { requestDevelopFeedbackIncident } from '$lib/stores/developFeedbackIncident';
 	import { buildSuggestionIssueUrl } from '$lib/utils/githubFeedback';
 
 	let modalOpen = $state(false);
-	const showFab = $derived($developFeedbackFabVisible && !isMockDevMode());
 
 	const suggestionIssueUrl = $derived(buildSuggestionIssueUrl());
 
@@ -25,15 +23,9 @@
 		requestDevelopFeedbackIncident();
 		void goto('/diagnostics?tab=checks');
 	}
-
-	function goToFeedbackSetting(e: MouseEvent) {
-		e.preventDefault();
-		closeModal();
-		void goto('/settings?feedbackFab');
-	}
 </script>
 
-{#if showFab}
+{#if !isMockDevMode()}
 	<button
 		type="button"
 		class="fab"
@@ -49,10 +41,6 @@
 	<div class="body">
 		<p>
 			{m.layout_feedback_intro()}
-		</p>
-		<p>
-			{m.layout_feedback_hide_before()}
-			<a href="/settings?feedbackFab" onclick={goToFeedbackSetting}>{m.layout_feedback_hide_link()}</a>.
 		</p>
 	</div>
 
@@ -126,10 +114,6 @@
 
 	.body p {
 		margin: 0;
-	}
-
-	.body a {
-		color: var(--color-accent);
 	}
 
 	.feedback-actions {

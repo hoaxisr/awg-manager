@@ -1,12 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { locale } from '$lib/i18n';
-import {
-	getDevelopChannelQuizQuestions,
-	getDevelopChannelCopyCheatOptions,
-	prepareDevelopQuizSession,
-	scoreDevelopQuiz,
-	formatDevelopChannelLockoutDurationLabel,
-} from './developChannelGate';
 import { linkImportErrorText, groupLinkImportErrors } from './linkImportError';
 import {
 	buildRoutingTunnelDropdownOptions,
@@ -28,44 +21,6 @@ afterEach(() => {
 function tunnel(over: Partial<RoutingTunnel>): RoutingTunnel {
 	return { id: 'x', name: 'x', type: 'managed', available: true, ...over } as RoutingTunnel;
 }
-
-describe('developChannelGate i18n', () => {
-	it('quiz question and options follow the language, indices stay stable', () => {
-		const ru = getDevelopChannelQuizQuestions().find((q) => q.id === 'tun-interface')!;
-		expect(ru.text).toBe('Что такое tun-интерфейс?');
-		locale.set('en');
-		const en = getDevelopChannelQuizQuestions().find((q) => q.id === 'tun-interface')!;
-		expect(en.text).toBe('What is a tun interface?');
-		expect(en.options).toHaveLength(ru.options.length);
-		expect(en.options[en.correctIndex]).toBe(
-			'A virtual network interface for tunneling traffic at L3',
-		);
-		expect(en.correctIndex).toBe(ru.correctIndex);
-	});
-
-	it('answer checking uses indices in English', () => {
-		locale.set('en');
-		const questions = prepareDevelopQuizSession(7);
-		const answers: Record<string, number> = {};
-		for (const q of questions) answers[q.id] = q.correctIndex;
-		expect(scoreDevelopQuiz(questions, answers)).toBe(7);
-		const wrong = { ...answers, [questions[0].id]: (questions[0].correctIndex + 1) % questions[0].options.length };
-		expect(scoreDevelopQuiz(questions, wrong)).toBe(6);
-		expect(scoreDevelopQuiz(questions, answers, { [questions[1].id]: 'caught' })).toBe(6);
-	});
-
-	it('copy-cheat phrases and lockout label are localized', () => {
-		expect(getDevelopChannelCopyCheatOptions()[0]).toBe(
-			'Я попытался скопировать вопрос, чтобы считерить, простите меня',
-		);
-		expect(formatDevelopChannelLockoutDurationLabel(false)).toBe('30 минут');
-		locale.set('en');
-		expect(getDevelopChannelCopyCheatOptions()[0]).toBe(
-			'I tried to copy the question to cheat, forgive me',
-		);
-		expect(formatDevelopChannelLockoutDurationLabel(true)).toBe('30 seconds');
-	});
-});
 
 describe('linkImportError i18n', () => {
 	const raw = 'line 3 (clash:vless): vlink: vless: missing uuid';

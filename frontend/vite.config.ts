@@ -98,7 +98,14 @@ export default defineConfig(({ mode }) => {
 			proxy: {
 				// Модули ядра 3.0 и вход в него. Слэш обязателен: без него сюда попали бы /api/managed и /api/mcp.
 				// Без changeOrigin: ядро сверяет Host с Origin.
-				...(coreTarget ? { '/api/m/': { target: coreTarget, ws: true }, '/api/auth/': { target: coreTarget } } : {}),
+				// '/_core/' — остальные ручки ядра: их пути заняты панелью 2.x (src/lib/api/coreBridge.ts, переходное).
+				...(coreTarget
+					? {
+							'/api/m/': { target: coreTarget, ws: true },
+							'/api/auth/': { target: coreTarget },
+							'/_core/': { target: coreTarget, rewrite: (p: string) => p.replace(/^\/_core/, '') },
+						}
+					: {}),
 				'/api': {
 					target: apiTarget,
 					changeOrigin: true,

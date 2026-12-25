@@ -1410,7 +1410,7 @@ mod tests {
         x.f.rule("", Reply::FailList);
         x.go();
         x.sync().await;
-        assert!(matches!(x.state(A).await, State::Error(Reason::Ndms(_))));
+        assert_eq!(x.state(A).await, State::Error(Reason::NdmsSilent));
         x.reset();
         tokio::time::sleep(Duration::from_secs(3600)).await;
         x.sync().await;
@@ -1522,7 +1522,7 @@ mod tests {
         x.add(B, Backend::NativeWg, 2, "running", None, |_| {}).await;
         // Адрес пира в ядре — тот же, что в записи: перерезолв `Boot` команд не шлёт.
         let ep = Some("192.0.2.1:51820".parse().unwrap());
-        x.wg.set("nwg2", vec![PeerStat { public_key: [0; 32], endpoint: ep, last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }]);
+        x.wg.set("nwg2", vec![PeerStat { public_key: [0; 32], endpoint: ep, last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![("0.0.0.0".parse().unwrap(), 0)] }]);
         x.go();
         x.sync().await;
         let lines = x.lines();
@@ -1677,7 +1677,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn tunnels_q2_hooks_routed_by_link_only() {
         const V6: &str = "[2001:db8::1]:51820";
-        let stat = |ep: &str| vec![PeerStat { public_key: [0; 32], endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![] }];
+        let stat = |ep: &str| vec![PeerStat { public_key: [0; 32], endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips: vec![("0.0.0.0".parse().unwrap(), 0)] }];
         let mut x = sx().await;
         x.add(A, Backend::NativeWg, 2, "running", None, |c| c.peer.endpoint = V6.into()).await;
         // На `Boot` адрес в ядре верный (перерезолв молчит); затем его сбивает NDMS (B12).
@@ -2050,7 +2050,7 @@ mod tests {
         let gets = x.f.gets("/rci/show/interface");
         let all = x.t().list().await;
         assert_eq!(all.len(), 3);
-        assert!(all.iter().all(|v| matches!(v.observed.state, State::Error(Reason::Ndms(_)))), "{all:?}");
+        assert!(all.iter().all(|v| v.observed.state == State::Error(Reason::NdmsSilent)), "{all:?}");
         assert_eq!(x.f.gets("/rci/show/interface"), gets + 1);
     }
 

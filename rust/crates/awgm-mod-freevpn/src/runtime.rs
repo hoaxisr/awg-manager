@@ -2,6 +2,9 @@
 //! через `awgm_proto::Core`, сборка тел `POST/PUT /tunnels` и публикация событий.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::net::Ipv4Addr;
+use std::sync::Arc;
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::events::Publish;
@@ -11,6 +14,7 @@ use awgm_proto::tunnel::{
 };
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
@@ -23,6 +27,36 @@ use crate::warp::{
     WARP_KEEPALIVE_TIMEOUT, WARP_MAX_HANDSHAKE_ATTEMPTS, WARP_PEER_PUBLIC_KEY,
     WARP_REJECT_AFTER_TIME, WARP_REKEY_AFTER_TIME, WARP_REKEY_TIMEOUT, WarpCreatePlan,
 };
+
+/// Источник IPv4-адресов интерфейсов роутера; тест подставляет свой.
+pub type IfaceIpv4 = Arc<dyn Fn() -> io::Result<Vec<String>> + Send + Sync>;
+
+/// IPv4-адреса всех интерфейсов роутера, и опущенных тоже: адрес у них остаётся, и второй такой же
+/// NDMS не примет.
+pub fn iface_ipv4() -> io::Result<Vec<String>> {
+    let mut list = std::ptr::null_mut();
+    // SAFETY: `list` — место под указатель; при успехе там список, который ниже освобождается.
+    if unsafe { libc::getifaddrs(&mut list) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut out = Vec::new();
+    let mut cur = list;
+    while !cur.is_null() {
+        // SAFETY: `cur` — элемент ещё не освобождённого списка.
+        let ifa = unsafe { &*cur };
+        // SAFETY: непустой `ifa_addr` — sockaddr своего семейства, у AF_INET это sockaddr_in.
+        if !ifa.ifa_addr.is_null()
+            && i32::from(unsafe { (*ifa.ifa_addr).sa_family }) == libc::AF_INET
+        {
+            let sin = unsafe { ifa.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned() };
+            out.push(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)).to_string());
+        }
+        cur = ifa.ifa_next;
+    }
+    // SAFETY: список получен от `getifaddrs`, ссылок на него больше нет.
+    unsafe { libc::freeifaddrs(list) };
+    Ok(out)
+}
 
 /// Снимок туннелей ядра, собранный свежим `GET /tunnels` (и опционально NDMS-маршрутами).
 #[derive(Debug, Clone)]
@@ -162,12 +196,13 @@ impl SnapshotDir {
             if !address_v4.is_empty() {
                 used_ipv4.push(address_v4.clone());
             }
-            let (colo, loc) = data
+            let colo = data
                 .place_of(&id, &t.peer.endpoint)
-                .map(|p| (p.colo.clone(), p.loc.clone()))
+                .map(|p| p.colo.clone())
                 .unwrap_or_default();
             let running = t.state == TunnelState::Running;
             let awg = warp_awg_from_proto(&t.interface.awg);
+            let generated = data.masks.get(&id).is_some_and(|m| *m == mask_print(&t.interface.awg));
             sources.push(ObfuscationSource {
                 id: id.clone(),
                 name: t.name.clone(),
@@ -175,6 +210,7 @@ impl SnapshotDir {
                 mode,
                 running,
                 is_warp,
+                generated,
                 awg,
             });
             tunnels.push(TunnelRef {
@@ -184,7 +220,6 @@ impl SnapshotDir {
                 iface,
                 endpoint: t.peer.endpoint.clone(),
                 colo,
-                loc,
                 address_v4,
                 local_public_key: t.public_key.clone().unwrap_or_default(),
                 peer_public_key: t.peer.public_key.clone(),
@@ -316,6 +351,12 @@ impl SnapshotDir {
         &self.tunnels
     }
 
+    /// Занятые адреса вне туннелей ядра.
+    pub(crate) fn add_used_ipv4(&mut self, ips: Vec<String>) {
+        self.used_ipv4.extend(ips);
+    }
+
+    /// Адреса туннелей ядра и интерфейсов роутера.
     pub fn used_ipv4(&self) -> &[String] {
         &self.used_ipv4
     }
@@ -325,11 +366,17 @@ impl SnapshotDir {
     }
 
     pub fn get_tunnel(&self, mode: TargetMode, id: &str) -> Result<TunnelRef, FreeVpnError> {
-        self.tunnels
+        let tun = self
+            .tunnels
             .iter()
-            .find(|t| t.id == id && t.mode == mode)
-            .cloned()
-            .ok_or_else(|| FreeVpnError::InvalidInput(format!("туннель {id} не найден")))
+            .find(|t| t.id == id)
+            .ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))?;
+        if tun.mode != mode {
+            return Err(FreeVpnError::InvalidInput(format!(
+                "mode не совпадает с видом туннеля {id}"
+            )));
+        }
+        Ok(tun.clone())
     }
 
     pub fn raw_tunnel(&self, mode: TargetMode, id: &str) -> Option<Tunnel> {
@@ -423,6 +470,23 @@ pub fn warp_awg_from_proto(p: &ProtoAwgParams) -> WarpAwgParams {
         random_trailers: p.random_trailers,
         disable_cookies: p.disable_cookies,
     }
+}
+
+/// Отпечаток всего, что смена сервера перезаписывает; `qlen` она сохраняет.
+fn mask_print(awg: &ProtoAwgParams) -> String {
+    let awg = ProtoAwgParams {
+        qlen: 0,
+        ..awg.clone()
+    };
+    warp::hex_encode(&Sha256::digest(serde_json::to_vec(&awg).unwrap_or_default()))
+}
+
+/// Отпечаток маскировки, с которой туннель уходит в ядро. `None` — её дал пользователь.
+pub(crate) fn generated_mask_print(
+    awg: &WarpAwgParams,
+    protocol: Option<Protocol>,
+) -> Option<String> {
+    (awg.signature_profile != "custom").then(|| mask_print(&proto_awg_from_warp(awg, protocol)))
 }
 
 /// Преобразует доменные параметры маскировки в поле `awg` тела `POST`/`PUT /tunnels`.
@@ -661,8 +725,9 @@ pub fn write_error(e: CoreError) -> CoreWriteError {
             };
             let err = match status {
                 403 if body.code == "not_owned" => FreeVpnError::NotOwned(msg),
+                404 => FreeVpnError::TunnelGone(msg),
                 409 => FreeVpnError::Conflict(msg),
-                _ => FreeVpnError::InvalidInput(msg),
+                _ => FreeVpnError::RouterRefused(msg),
             };
             CoreWriteError::Definite(err)
         }
@@ -718,7 +783,6 @@ pub fn created_tunnel_ref(mode: TargetMode, id: &str, name: &str) -> TunnelRef {
         iface: String::new(),
         endpoint: String::new(),
         colo: String::new(),
-        loc: String::new(),
         address_v4: String::new(),
         local_public_key: String::new(),
         peer_public_key: String::new(),

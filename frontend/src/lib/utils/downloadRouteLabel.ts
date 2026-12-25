@@ -1,5 +1,3 @@
-import type { DownloadOutbound } from '$lib/types';
-
 function maskSensitiveToken(token: string): string {
 	if (!token) return token;
 	if (token.length <= 6) return '*'.repeat(token.length);
@@ -29,8 +27,4 @@ export function displayRouteName(label: string, kind?: string): string {
 		return base;
 	}
 	return `${base} (${k})`;
-}
-
-export function displayOutboundName(ob: Pick<DownloadOutbound, 'label' | 'kind'>): string {
-	return displayRouteName(ob.label, ob.kind);
 }

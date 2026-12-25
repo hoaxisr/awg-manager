@@ -207,6 +207,10 @@ pub struct TunnelLink {
     pub kernel: String,
 }
 
+/// `reason` при `error`, когда NDMS не отдал ядру список интерфейсов. Отказ не туннеля: ядро
+/// вычисляет его на каждый запрос, и следующий ответ бывает уже настоящим.
+pub const NDMS_SILENT: &str = "NDMS не отвечает";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TunnelState {

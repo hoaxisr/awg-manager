@@ -1,7 +1,7 @@
 {
   "name": "shoes",
-  "title": {"ru": "shoes", "en": "shoes"},
-  "description": {"ru": "Маршрутизация через прокси-движок shoes", "en": "Routing through the shoes proxy engine"},
+  "title": {"ru": "Маршрутизация", "en": "Routing"},
+  "description": {"ru": "Какие сайты и адреса открывать через туннель. Движок — shoes", "en": "Which sites and addresses go through a tunnel. Engine: shoes"},
   "bin": "awgm-mod-shoes",
   "executors": [{"name": "shoes", "path": "bin/shoes"}],
   "requires": {"modules": [], "kmod": false},

@@ -6,6 +6,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener as StdListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::manifest::{Capability, Manifest, stamp};
@@ -42,6 +43,7 @@ check)
   trap 'echo >> "$D/hups"; [ -f "$D/unsaved" ] && cat "$D/unsaved"; if [ -f "$D/reject" ]; then cat "$D/reject"; else echo "Servers ready"; fi' HUP
   trap 'cat "$D/say"' USR1
   trap '[ -z "$S" ] || kill $S; exit 0' TERM
+  if [ -f "$D/slow" ]; then : > "$D/slowed"; fi
   while [ -f "$D/slow" ]; do sleep 0.02; done
   echo 'Servers ready'; printf 1 >"/dev/fd/$3"
   while :; do sleep 30 >/dev/null 2>&1 & S=$!; wait $S; kill $S 2>/dev/null; done ;;
@@ -73,6 +75,17 @@ fn notice(mut stream: &UnixStream, revision: u64) {
     let _ = stream.write_all(text.as_bytes());
 }
 
+/// What a broken module never does ends the test, not the run of all of them.
+/// Far more than any of it takes.
+const LIMIT: Duration = Duration::from_secs(30);
+
+async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    match tokio::time::timeout(LIMIT, wait).await {
+        Ok(done) => done,
+        Err(_) => panic!("{what} did not come in {LIMIT:?}"),
+    }
+}
+
 struct Running {
     task: JoinHandle<u8>,
     stop: oneshot::Sender<()>,
@@ -90,6 +103,8 @@ fn controller(run: PathBuf, streams: Streams) -> std::sync::mpsc::Receiver<(Stri
     let listener = StdListener::bind(run.join("clash.sock")).expect("a free socket");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        // The generation shoes runs and the hash of its file.
+        let mut accepted = (0, String::new());
         for stream in listener.incoming() {
             let mut stream = stream.expect("a connection");
             let mut reader = BufReader::new(stream.try_clone().expect("a second handle"));
@@ -133,33 +148,44 @@ fn controller(run: PathBuf, streams: Streams) -> std::sync::mpsc::Receiver<(Stri
                 streams.push(stream);
                 continue;
             }
-            // A file `unread` fails one status read.
-            let unread = path == "GET /configs" && std::fs::remove_file(run.join("unread")).is_ok();
-            let (status, answer) = if unread {
+            // A file `unread` fails one status read, after as many as it says.
+            let skip = std::fs::read_to_string(run.join("unread"))
+                .ok()
+                .filter(|_| path == "GET /configs")
+                .map(|n| n.parse().unwrap_or(0));
+            match skip {
+                Some(0) => std::fs::remove_file(run.join("unread")).expect("removed"),
+                Some(n) => {
+                    std::fs::write(run.join("unread"), (n - 1).to_string()).expect("written");
+                }
+                None => {}
+            }
+            let (status, answer) = if skip == Some(0) {
                 ("503 Service Unavailable", String::new())
-            } else if path == "GET /configs"
-                && run.join("../reject").exists()
-                && run.join("../hups").exists()
-            {
-                // The latest attempt read the live file and failed.
-                let yaml = std::fs::read(run.join("shoes.yaml")).unwrap_or_default();
-                let sha: String = Sha256::digest(yaml)
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
-                let error = json!({"stage": "prepare", "kind": "other"});
-                let last = json!({"applied": false, "configSha256": [sha], "error": error});
-                let reload =
-                    json!({"generation": 1, "configSha256": ["0"], "attempts": 1, "last": last});
-                ("200 OK", json!({ "shoesReload": reload }).to_string())
             } else if path == "GET /configs" {
                 let yaml = std::fs::read(run.join("shoes.yaml")).unwrap_or_default();
                 let sha: String = Sha256::digest(yaml)
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect();
-                let reload =
-                    json!({"generation": 1, "configSha256": [sha], "attempts": 0, "last": null});
+                // With a file `waits` shoes has not read the live file yet.
+                // With `reject` the latest attempt read it and failed.
+                let waits = run.join("../waits").exists();
+                let refused =
+                    !waits && run.join("../reject").exists() && run.join("../hups").exists();
+                // A file `again` is a reload shoes made of itself.
+                let again = std::fs::remove_file(run.join("../again")).is_ok();
+                if !waits && !refused && accepted.1 != sha {
+                    accepted = (accepted.0 + 1, sha.clone());
+                } else if again {
+                    accepted.0 += 1;
+                }
+                let last = refused.then(|| {
+                    let error = json!({"stage": "prepare", "kind": "other"});
+                    json!({"applied": false, "configSha256": [sha], "error": error})
+                });
+                let reload = json!({"generation": accepted.0, "configSha256": [accepted.1],
+                                    "attempts": u8::from(refused), "last": last});
                 ("200 OK", json!({ "shoesReload": reload }).to_string())
             } else if path == "GET /shoes/rule-sets" {
                 match sets {
@@ -539,7 +565,10 @@ impl H {
 
     /// The next publication of the state.
     async fn changed(&mut self) {
-        while self.published.recv().await.expect("a publication") != "shoes.state" {}
+        within("a publication of the state", async {
+            while self.published.recv().await.expect("a publication") != "shoes.state" {}
+        })
+        .await;
     }
 
     /// Waits until the module has dealt with all it was told, by one more line of
@@ -572,7 +601,9 @@ impl H {
             });
         }
         for _ in 0..=count {
-            seen.recv().await.expect("a convergence");
+            within("a convergence", seen.recv())
+                .await
+                .expect("a convergence");
         }
     }
 
@@ -587,9 +618,12 @@ impl H {
 
     /// Waits until the module has asked the controller for this.
     async fn asked(&self, wanted: &str) {
-        while !self.controller.try_iter().any(|(r, _)| r == wanted) {
-            tokio::task::yield_now().await;
-        }
+        within(wanted, async {
+            while !self.controller.try_iter().any(|(r, _)| r == wanted) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
     }
 
     /// Waits until the ranges of the lists as they are now are with the module: it
@@ -607,7 +641,7 @@ impl H {
 }
 
 // B38. Mutations: another resource in the manifest or the code, a right more
-// or less, another lock, page or menu item: red.
+// or less, another title, lock, page or menu item: red.
 #[test]
 fn b38_the_manifest_matches_the_code() {
     let m = Manifest::parse(&stamp(include_bytes!("../manifest.json"), VERSION).expect("stamps"))
@@ -641,6 +675,8 @@ fn b38_the_manifest_matches_the_code() {
         json!([{"section": "rules", "id": "engine", "href": "/engine/shoes",
                 "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10}])
     );
+    // The user looks for the component by the name of its page.
+    assert_eq!(v["title"], v["menu"][0]["label"]);
     assert_eq!(m.ui.routes, ["/engine/shoes"]);
 }
 
@@ -672,6 +708,29 @@ async fn b39_start_order_without_the_right() {
     assert_eq!(m.stop().await, exit::OK);
     assert!(h.starts().is_empty());
     assert!(!h.path("data/shoes.json").exists());
+}
+
+// B49, B52: the DNS address for clients is there before the first enable and
+// after a disable, without an interface.
+#[tokio::test]
+async fn b52_the_dns_address_is_told_while_routing_is_off() {
+    let h = H::new().await;
+    let m = h.started().await;
+    give_the_right(&h);
+    for enabled in [false, true] {
+        if enabled {
+            assert_eq!(h.post("enable", json!({})).await.0, 204);
+            assert!(h.get("state").await.1["interface"].is_object());
+            assert_eq!(h.post("disable", json!({})).await.0, 204);
+        }
+        let state = h.get("state").await.1;
+        assert_eq!(
+            (&state["running"], &state["interface"]),
+            (&json!(false), &Value::Null)
+        );
+        assert_eq!(state["clientDns"], "172.18.0.2");
+    }
+    assert_eq!(m.stop().await, exit::OK);
 }
 
 // B39. SIGTERM stops shoes and leaves the interface, the routes and the right.
@@ -957,6 +1016,51 @@ async fn b44_enable_passes_refusals_on() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+// B49: while an enable brings shoes up the state says so, and nothing of the
+// attempt before; a start that failed is not a start that goes on.
+#[tokio::test]
+async fn b49_a_start_is_told_from_a_failure() {
+    let mut h = H::new().await;
+    let m = h.started().await;
+    let told = |s: &Value| {
+        let held = s["right"]["held"].clone();
+        json!([held, s["running"], s["starting"], s["lastError"]["code"]])
+    };
+    let answer = json!({"code": "internal", "message": "no"});
+    h.fake.rule("POST", "/exclusive", 500, answer);
+    assert_eq!(h.post("enable", json!({})).await.0, 500);
+    let state = h.get("state").await.1;
+    assert_eq!(told(&state), json!([false, false, false, null]));
+
+    h.fake.rule("POST", "/exclusive", 204, Value::Null);
+    give_the_right(&h);
+    std::fs::write(h.path("refuse"), "bad\n").expect("written");
+    assert_eq!(h.post("enable", json!({})).await.0, 204);
+    let state = h.get("state").await.1;
+    let failed = json!([true, false, false, "shoes.config"]);
+    assert_eq!(told(&state), failed);
+
+    // The right is taken, shoes is not there yet.
+    std::fs::remove_file(h.path("refuse")).expect("removed");
+    std::fs::write(h.path("pause"), "").expect("written");
+    let (answer, state) = tokio::join!(h.post("enable", json!({})), async {
+        within("a check", async {
+            while !h.path("paused").exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let state = h.get("state").await.1;
+        std::fs::remove_file(h.path("paused")).expect("removed");
+        state
+    });
+    assert_eq!(answer.0, 204);
+    assert_eq!(told(&state), json!([true, false, true, null]));
+    let state = h.serving().await;
+    assert_eq!(told(&state), json!([true, true, false, null]));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B44: enable takes the right and starts; disable gives it back only when shoes
 // is gone and the routes and the interface are removed.
 #[tokio::test]
@@ -1077,6 +1181,464 @@ async fn b45_a_failed_status_read_is_repeated_on_the_next_event() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+/// [`one_rule`] with other addresses.
+fn other_rule() -> Value {
+    let mut other = one_rule();
+    other["rules"][0]["ipCidrs"] = json!(["198.51.100.0/24"]);
+    other
+}
+
+/// [`one_list`] with other addresses and without its list.
+fn no_list() -> Value {
+    let mut other = one_list();
+    other["rules"][0]["ipCidrs"] = json!(["198.51.100.0/24"]);
+    other["rules"][0]["ruleSets"] = json!([]);
+    other["ruleSets"] = json!([]);
+    other
+}
+
+const REJECTED: &str = "Reload rejected; current servers retained: x\n";
+
+impl H {
+    /// A shoes that serves [`one_rule`]: its state and the commands so far.
+    async fn served(&mut self) -> (Value, usize) {
+        self.serving().await;
+        self.settled(1).await;
+        let state = self.written(|s| s["ready"] == true).await;
+        (state, self.commands().len())
+    }
+
+    /// Ends the change streams of the lists from the side of shoes.
+    async fn cut(&self) {
+        let streams = std::mem::take(&mut *self.streams.lock().expect("no panic"));
+        tokio::task::spawn_blocking(move || {
+            for mut stream in streams {
+                stream.shutdown(std::net::Shutdown::Write).expect("closed");
+                // To its end, which comes when the module has let go of it too.
+                stream.set_read_timeout(Some(LIMIT)).expect("a limit");
+                let end = stream.read_to_end(&mut Vec::new());
+                end.expect("the module lets go of the stream");
+            }
+        })
+        .await
+        .expect("no panic");
+    }
+
+    fn signal(&self, signal: libc::c_int) {
+        let pid = self.starts().pop().expect("a shoes");
+        // SAFETY: the shoes of this test.
+        unsafe { libc::kill(pid.parse().expect("a pid"), signal) };
+    }
+
+    /// Sends the model and waits until the module has converged to it and once
+    /// more by an event. The convergence of the change is not taken for one of
+    /// an event: that would be left over.
+    async fn saved(&self, model: &Value) {
+        let mut seen = self.hits("GET", "/exclusive");
+        assert_eq!(self.put_model(model).await.0, 204);
+        within("a convergence", seen.recv())
+            .await
+            .expect("a convergence");
+        self.events(1).await;
+    }
+
+    /// Sends the model and waits until the module has dealt with the first
+    /// read of the status after shoes said that it is through. No event.
+    async fn reloaded(&mut self, model: &Value) -> Value {
+        assert_eq!(self.put_model(model).await.0, 204);
+        self.asked("GET /configs").await;
+        self.asked("GET /configs").await;
+        self.heard().await;
+        self.get("state").await.1
+    }
+}
+
+// B45: while the outcome of a reload was not read, its model is not taken for
+// the one shoes runs. The next event reads it: here a refusal.
+#[tokio::test]
+async fn b45_an_unread_refusal_is_read_on_the_next_event() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let m = h.started().await;
+    let (served, before) = h.served().await;
+    std::fs::write(h.path("reject"), REJECTED).expect("written");
+    // The read before the signal gets its answer.
+    std::fs::write(h.path("run/unread"), "1").expect("written");
+    let state = h.reloaded(&other_rule()).await;
+    assert_eq!(state["lastError"]["code"], "shoes.controller");
+    for _ in 0..2 {
+        h.events(1).await;
+        let state = h.written(|_| true).await;
+        assert_eq!(state["lastError"]["code"], "shoes.refused");
+        assert_eq!(state["ready"], true);
+        assert_eq!(state["applied"], served["applied"]);
+        assert_eq!(h.route_changes(before), Vec::<String>::new());
+        assert!(!h.yaml().contains("198.51.100"), "{}", h.yaml());
+    }
+    assert_eq!((h.starts().len(), h.hups()), (1, 1));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B45, B49: and here shoes took it: the routes follow then, and `applied` tells
+// that the delay history is gone.
+#[tokio::test]
+async fn b45_an_unread_reload_is_read_on_the_next_event() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let m = h.started().await;
+    let (served, before) = h.served().await;
+    std::fs::write(h.path("run/unread"), "1").expect("written");
+    let state = h.reloaded(&other_rule()).await;
+    assert_eq!(state["lastError"]["code"], "shoes.controller");
+    assert_eq!(h.route_changes(before), Vec::<String>::new());
+    h.events(1).await;
+    let state = h.written(|_| true).await;
+    assert_eq!(state["lastError"], Value::Null);
+    assert_ne!(state["applied"], served["applied"]);
+    let routes = [format!("-203.0.113.0/{C}"), format!("+198.51.100.0/{C}")];
+    assert_eq!(h.route_changes(before), routes);
+    assert_eq!((h.starts().len(), h.hups()), (1, 1));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B45, B49: an attempt that was for an older file says nothing of the model, and
+// neither does an event: no routes and no number until shoes has read it, and
+// why the attempt failed stays in the state.
+#[tokio::test]
+async fn b45_a_model_shoes_has_not_read_is_not_taken() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let m = h.started().await;
+    let (served, before) = h.served().await;
+    std::fs::write(h.path("waits"), "").expect("written");
+    let line = REJECTED.replace(": x", ": rule bootstrap ads: HTTP 404");
+    std::fs::write(h.path("reject"), line).expect("written");
+    let mut state = h.reloaded(&other_rule()).await;
+    for _ in 0..2 {
+        assert_eq!(state["lastError"]["code"], "shoes.rule_list");
+        assert_eq!(state["applied"], served["applied"]);
+        assert_eq!(h.route_changes(before), Vec::<String>::new());
+        h.events(1).await;
+        state = h.written(|_| true).await;
+    }
+    std::fs::remove_file(h.path("reject")).expect("removed");
+    std::fs::remove_file(h.path("waits")).expect("removed");
+    // The line that ends the attempt for the new file.
+    h.signal(libc::SIGHUP);
+    h.settled(1).await;
+    let state = h.written(|_| true).await;
+    assert_eq!(state["lastError"], Value::Null);
+    assert_ne!(state["applied"], served["applied"]);
+    let routes = [format!("-203.0.113.0/{C}"), format!("+198.51.100.0/{C}")];
+    assert_eq!(h.route_changes(before), routes);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B45, B59: with a refused model the routes go on following the lists of the one
+// shoes runs.
+#[tokio::test]
+async fn b45_the_lists_are_followed_for_the_model_shoes_runs() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+    let m = h.started().await;
+    h.listed().await;
+    h.written(|s| !s["ruleLists"][0].is_null()).await;
+    std::fs::write(h.path("reject"), REJECTED).expect("written");
+    while h.controller.try_recv().is_ok() {}
+    let before = h.commands().len();
+    let state = h.reloaded(&no_list()).await;
+    assert_eq!(state["lastError"]["code"], "shoes.refused");
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24", "100.0.0.0/24"]), 0)]);
+    h.listed().await;
+    let state = h.written(|s| s["ruleLists"][0]["ranges"] == 2).await;
+    assert_eq!(state["lastError"]["code"], "shoes.refused");
+    assert_eq!(h.route_changes(before), [format!("+100.0.0.0/{C}")]);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B45, B59: with a refused model a lost stream of the lists is opened again for
+// the one that runs, by an event and by a reload of shoes itself, and a route
+// that failed is tried again. The refusal stays what the state tells.
+#[tokio::test]
+async fn b59_the_lists_of_the_model_shoes_runs_are_followed_again() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+    let m = h.started().await;
+    h.listed().await;
+    h.written(|s| !s["ruleLists"][0].is_null()).await;
+    std::fs::write(h.path("reject"), REJECTED).expect("written");
+    while h.controller.try_recv().is_ok() {}
+    let state = h.reloaded(&no_list()).await;
+    assert_eq!(state["lastError"]["code"], "shoes.refused");
+    std::fs::remove_file(h.path("reject")).expect("removed");
+
+    for (event, range) in [(true, "100.0.0.0"), (false, "101.0.0.0")] {
+        let before = h.commands().len();
+        h.cut().await;
+        h.state_where(|s| s["ruleListsError"]["code"] == "lost")
+            .await;
+        h.lists(&[("ads", &ranges(&[&format!("{range}/24")]), 0)]);
+        if event {
+            h.events(1).await;
+        } else {
+            while h.controller.try_recv().is_ok() {}
+            h.signal(libc::SIGHUP);
+            h.asked("GET /configs").await;
+            h.heard().await;
+        }
+        h.listed().await;
+        let added = format!("+{range}/{C}");
+        let state = h.written(|s| s["ruleListsError"].is_null()).await;
+        assert!(h.route_changes(before).contains(&added), "{range}");
+        assert_eq!(state["lastError"]["code"], "shoes.refused");
+    }
+
+    let no = json!({"code": "ndms_rejected", "message": "no"});
+    h.fake.rule("POST", "/ndms/write", 502, no);
+    h.lists(&[("ads", &ranges(&["102.0.0.0/24"]), 0)]);
+    h.listed().await;
+    // The removal before it failed too: that some addresses go direct says more.
+    // Each notice of the lists begins both writes anew, so either error can be
+    // there in between.
+    let mut state = h.get("state").await.1;
+    while state["routesError"]["code"] != "notAdded" {
+        h.changed().await;
+        state = h.get("state").await.1;
+    }
+    assert_ne!(state["pendingRoutes"], 0);
+    assert_eq!(state["lastError"]["code"], "shoes.refused");
+    h.fake
+        .rule("POST", "/ndms/write", 200, json!({"replies": []}));
+    h.events(1).await;
+    let state = h.written(|s| s["pendingRoutes"] == 0).await;
+    assert_eq!(state["routesError"], Value::Null);
+    assert_eq!(state["lastError"]["code"], "shoes.refused");
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B45: a crash after a refusal does not take its reason away once shoes serves
+// again. When shoes stays stopped, that is what the state tells.
+#[tokio::test]
+async fn b45_a_refusal_outlives_a_crash_of_shoes() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let m = h.started().await;
+    let (served, _) = h.served().await;
+    std::fs::write(h.path("reject"), REJECTED).expect("written");
+    let refused = h.reloaded(&other_rule()).await;
+    assert_eq!(refused["lastError"]["code"], "shoes.refused");
+    std::fs::remove_file(h.path("reject")).expect("removed");
+    h.signal(libc::SIGKILL);
+    h.settled(1).await;
+    let state = h.written(|s| s["ready"] == true).await;
+    assert_eq!(state["lastError"], refused["lastError"]);
+    assert_ne!(state["applied"], served["applied"]);
+    assert_eq!(h.starts().len(), 2);
+
+    std::fs::write(h.path("fail"), "shoes: broken\n").expect("written");
+    h.signal(libc::SIGKILL);
+    while h.get("state").await.1["running"] == true {
+        h.changed().await;
+    }
+    for _ in 0..2 {
+        let state = h.get("state").await.1;
+        assert_eq!(state["lastError"]["code"], "shoes.exited");
+        h.events(1).await;
+    }
+    assert_eq!(h.starts().len(), 3);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B45, B48: the list that failed a reload is still named when the outcome of the
+// reload is read later.
+#[tokio::test]
+async fn b48_a_list_is_named_although_the_outcome_was_not_read() {
+    let mut h = H::holder().await;
+    h.store(&no_list());
+    let m = h.started().await;
+    h.served().await;
+    let line = REJECTED.replace(": x", ": rule bootstrap ads: HTTP 404");
+    std::fs::write(h.path("reject"), line).expect("written");
+    std::fs::write(h.path("run/unread"), "1").expect("written");
+    let unread = h.reloaded(&one_list()).await;
+    assert_eq!(unread["lastError"]["ruleList"]["tag"], "ads");
+    h.events(1).await;
+    let state = h.get("state").await.1;
+    assert_eq!(state["lastError"], unread["lastError"]);
+    // The refusal was read: the refused file is replaced.
+    assert!(!h.yaml().contains("lists.example"), "{}", h.yaml());
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B46: a refusal of a configuration that waited says nothing of a later one that
+// did not pass the check: its error stays, and it is not checked again.
+#[tokio::test]
+async fn b46_an_older_refusal_does_not_replace_a_failed_check() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let m = h.started().await;
+    h.served().await;
+    std::fs::write(h.path("waits"), "").expect("written");
+    h.reloaded(&other_rule()).await;
+    std::fs::write(h.path("refuse"), "shoes: no\n").expect("written");
+    let moved = tunnels(&[("t-aaaaaa", Some("nwg7"))]);
+    h.fake.rule("GET", "/tunnels", 200, moved);
+    h.events(1).await;
+    let state = h.get("state").await.1;
+    assert_eq!(state["lastError"]["code"], "shoes.config");
+    // A second check would let it through.
+    std::fs::remove_file(h.path("refuse")).expect("removed");
+    std::fs::remove_file(h.path("waits")).expect("removed");
+    std::fs::write(h.path("reject"), REJECTED).expect("written");
+    h.signal(libc::SIGHUP);
+    h.settled(1).await;
+    assert_eq!(h.get("state").await.1["lastError"], state["lastError"]);
+    assert_eq!(h.hups(), 2);
+    assert!(h.yaml().contains("203.0.113"), "{}", h.yaml());
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+/// The convergences from now on get no tunnels from the core while `down` is
+/// set. The check of a model that is saved gets them.
+fn tunnels_down(h: &H) -> Arc<std::sync::atomic::AtomicBool> {
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (f, d) = (h.fake.clone(), Arc::clone(&down));
+    h.fake.on("GET", "/exclusive", move |_| {
+        let no = json!({"code": "internal", "message": "no"});
+        if d.load(std::sync::atomic::Ordering::SeqCst) {
+            f.rule("GET", "/tunnels", 500, no);
+        } else {
+            let there = tunnels(&[("t-aaaaaa", Some("nwg0"))]);
+            f.rule("GET", "/tunnels", 200, there);
+        }
+    });
+    down
+}
+
+// B45: why a model was refused is said of another one that gives the same
+// configuration, and not of one that has its own reason not to be sent.
+#[tokio::test]
+async fn b45_a_refusal_is_not_said_of_a_later_model() {
+    let mut h = H::holder().await;
+    let mut model = no_list();
+    h.store(&model);
+    let m = h.started().await;
+    h.served().await;
+    std::fs::write(h.path("reject"), REJECTED).expect("written");
+    model["rules"][0]["ipCidrs"] = json!(["192.0.2.0/24"]);
+    let refused = h.reloaded(&model).await;
+    assert_eq!(refused["lastError"]["code"], "shoes.refused");
+    std::fs::remove_file(h.path("reject")).expect("removed");
+
+    // Fake DNS is off, so shoes does not get the range.
+    model["fakeIp"]["ipv4Range"] = json!("198.18.0.0/16");
+    h.saved(&model).await;
+    assert_eq!(h.get("state").await.1["lastError"], refused["lastError"]);
+    assert_eq!(h.hups(), 1);
+
+    let down = tunnels_down(&h);
+    model["rules"][0]["ipCidrs"] = json!(["203.0.113.0/24"]);
+    h.saved(&model).await;
+    assert_eq!(h.get("state").await.1["lastError"]["code"], "shoes.core");
+    assert_eq!(h.hups(), 1);
+
+    down.store(false, std::sync::atomic::Ordering::SeqCst);
+    while h.controller.try_recv().is_ok() {}
+    h.events(1).await;
+    h.settled(2).await;
+    assert_eq!(h.get("state").await.1["lastError"], Value::Null);
+    assert_eq!(h.hups(), 2);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B45: nor is what became of a model that waited, taken or refused, an answer to
+// why the later one was not sent.
+#[tokio::test]
+async fn b45_an_older_outcome_does_not_hide_why_a_model_was_not_sent() {
+    for refused in [false, true] {
+        let mut h = H::holder().await;
+        h.store(&one_rule());
+        let m = h.started().await;
+        h.served().await;
+        std::fs::write(h.path("waits"), "").expect("written");
+        h.reloaded(&other_rule()).await;
+        tunnels_down(&h);
+        h.saved(&no_list()).await;
+        if refused {
+            std::fs::write(h.path("reject"), REJECTED).expect("written");
+        }
+        std::fs::remove_file(h.path("waits")).expect("removed");
+        while h.controller.try_recv().is_ok() {}
+        h.signal(libc::SIGHUP);
+        h.asked("GET /configs").await;
+        h.heard().await;
+        let state = h.get("state").await.1;
+        assert_eq!(state["lastError"]["code"], "shoes.core", "{refused}");
+        // The outcome was read: the live file is the accepted one.
+        assert_eq!(h.yaml().contains("198.51.100"), !refused);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B37, B46: a crash during a reload brings the accepted configuration back, and
+// its answer is none for the model that was given up. The lists are followed
+// again for the one that runs.
+#[tokio::test]
+async fn b46_a_given_up_reload_is_not_taken_after_the_restart() {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+    let m = h.started().await;
+    h.listed().await;
+    let served = h.written(|s| !s["ruleLists"][0].is_null()).await;
+    while h.controller.try_recv().is_ok() {}
+    let before = h.commands().len();
+    std::fs::write(h.path("waits"), "").expect("written");
+    h.reloaded(&no_list()).await;
+    h.streams.lock().expect("no panic").clear();
+    h.signal(libc::SIGKILL);
+    h.settled(1).await;
+    h.lists(&[("ads", &ranges(&["192.0.2.0/24", "100.0.0.0/24"]), 0)]);
+    h.listed().await;
+    let state = h.written(|s| s["ruleLists"][0]["ranges"] == 2).await;
+    assert_eq!(state["lastError"]["code"], "shoes.exited");
+    assert_ne!(state["applied"], served["applied"]);
+    assert!(!h.yaml().contains("198.51.100"), "{}", h.yaml());
+    assert_eq!(h.route_changes(before), [format!("+100.0.0.0/{C}")]);
+    assert_eq!(h.starts().len(), 2);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B46, B49: a reload shoes makes of itself is another generation, which gets a
+// number although its line was for no reload of the module. It says nothing of
+// the model refused before, read at once or on the next event.
+#[tokio::test]
+async fn b46_a_refusal_outlives_a_reload_of_shoes_itself() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let m = h.started().await;
+    let (served, _) = h.served().await;
+    std::fs::write(h.path("reject"), REJECTED).expect("written");
+    let mut last = h.reloaded(&other_rule()).await;
+    assert_eq!(last["applied"], served["applied"]);
+    std::fs::remove_file(h.path("reject")).expect("removed");
+    for unread in [false, true] {
+        if unread {
+            std::fs::write(h.path("run/unread"), "").expect("written");
+        }
+        std::fs::write(h.path("again"), "").expect("written");
+        h.signal(libc::SIGHUP);
+        h.settled(1).await;
+        let state = h.written(|_| true).await;
+        assert_eq!(state["lastError"]["code"], "shoes.refused");
+        assert_ne!(state["applied"], last["applied"]);
+        last = state;
+    }
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 /// A stand-in `fircd`: notes its arguments, then does `body`.
 fn fircd(h: &H, body: &str) {
     let script =
@@ -1139,6 +1701,7 @@ async fn b55_a_held_right_runs_no_release() {
 
 async fn refused_by_fircd(body: Option<&str>, status: u16, code: &str, message: &str) {
     let h = H::new().await;
+    let status_1 = code == "shoes.firc_not_released";
     match body {
         Some(body) => fircd(&h, body),
         // There, and not executable.
@@ -1152,11 +1715,13 @@ async fn refused_by_fircd(body: Option<&str>, status: u16, code: &str, message: 
         "{answer}"
     );
     assert_eq!(h.count("POST /exclusive"), 0);
-    // It stays in the state, an event after it included.
+    // It stays in the state, an event after it included. That FIRC was not
+    // released is over when FIRC stops, which is no event: only the answer has it.
+    let error = json!({"code": code, "message": answer["message"], "ruleList": null});
+    let kept = if status_1 { Value::Null } else { error };
+    assert_eq!(h.get("state").await.1["lastError"], kept);
     h.events(1).await;
-    let state = h.get("state").await.1;
-    assert_eq!(state["lastError"]["code"], code);
-    assert_eq!(state["lastError"]["message"], answer["message"]);
+    assert_eq!(h.get("state").await.1["lastError"], kept);
     assert!(h.starts().is_empty());
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -1467,6 +2032,54 @@ async fn b45_b47_tunnel_events_reconfigure_only_on_a_difference() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+// B49: a reload is published although nothing else of the state changes, with
+// another number; so is a new run of shoes. A refused reload has neither.
+// Mutations: `applied` that never grows, does so on a start only, on a reload
+// only, or on each read of the status: red.
+#[tokio::test]
+async fn b49_a_reload_with_the_same_state_is_published() {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let m = h.started().await;
+    let mut state = h.serving().await;
+    h.settled(1).await;
+    let mut other = one_rule();
+    other["rules"][0]["domains"] = json!(["a.example"]);
+    while h.published.try_recv().is_ok() {}
+    assert_eq!(h.put_model(&other).await.0, 204);
+    h.settled(2).await;
+    let published: Vec<String> = std::iter::from_fn(|| h.published.try_recv().ok()).collect();
+    assert_eq!(published, ["shoes.model", "shoes.state"]);
+    let mut reloaded = h.get("state").await.1;
+    let first = state["applied"].take();
+    let second = reloaded["applied"].take();
+    assert!(first.is_u64() && second.is_u64(), "{first} {second}");
+    assert_ne!(first, second);
+    assert_eq!(state, reloaded);
+
+    // SAFETY: the shoes of this test.
+    unsafe { libc::kill(h.starts()[0].parse().expect("a pid"), libc::SIGKILL) };
+    h.settled(1).await;
+    assert_eq!(h.starts().len(), 2);
+    let state = h.get("state").await.1;
+    assert_eq!(state["ready"], true);
+    assert_ne!(state["applied"], second);
+
+    // The controller tells of a refusal from the first reload on.
+    std::fs::remove_file(h.path("hups")).expect("removed");
+    std::fs::write(
+        h.path("reject"),
+        "Reload rejected; current servers retained: x\n",
+    )
+    .expect("written");
+    assert_eq!(h.put_model(&one_rule()).await.0, 204);
+    h.settled(2).await;
+    let refused = h.get("state").await.1;
+    assert_eq!(refused["lastError"]["code"], "shoes.refused");
+    assert_eq!(refused["applied"], state["applied"]);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B46: a configuration shoes does not take stays unsent, and what was said of it
 // is past once the running one is wanted again.
 #[tokio::test]
@@ -1735,16 +2348,7 @@ async fn b59_lists_that_cannot_be_followed_are_said_and_followed_again() {
     assert_eq!(state["ruleListsError"], Value::Null);
 
     let before = h.commands().len();
-    let streams = std::mem::take(&mut *h.streams.lock().expect("no panic"));
-    tokio::task::spawn_blocking(move || {
-        for mut stream in streams {
-            stream.shutdown(std::net::Shutdown::Write).expect("closed");
-            // To its end, which comes when the module has let go of it too.
-            stream.read_to_end(&mut Vec::new()).expect("closed");
-        }
-    })
-    .await
-    .expect("no panic");
+    h.cut().await;
     let state = h.written(|s| !s["ruleListsError"].is_null()).await;
     assert_eq!(state["ruleListsError"]["code"], "lost");
     assert_eq!(state["running"], true);
@@ -1929,7 +2533,7 @@ async fn b61_what_a_failed_write_may_have_added_is_removed() {
     router.broken.store(usize::MAX, std::sync::atomic::Ordering::SeqCst);
     let m = h.started().await;
     h.listed().await;
-    h.state_where(|s| s["lastError"]["code"] == "shoes.ndms").await;
+    h.state_where(|s| s["routesError"]["code"] == "notAdded").await;
     assert_eq!(router.table(), routed(&["45.0.0.0", "45.0.2.0"]));
 
     let without = model(json!({
@@ -1963,7 +2567,7 @@ async fn b61_a_failed_addition_does_not_repeat_the_removals() {
     router.broken.store(usize::MAX, std::sync::atomic::Ordering::SeqCst);
     h.lists(&[("ads", &ranges(&["45.0.2.0/24"]), 0)]);
     h.listed().await;
-    h.state_where(|s| s["lastError"]["code"] == "shoes.ndms").await;
+    h.state_where(|s| s["routesError"]["code"] == "notAdded").await;
     router.broken.store(0, std::sync::atomic::Ordering::SeqCst);
     h.events(1).await;
     h.written(|_| true).await;
@@ -1995,7 +2599,7 @@ async fn b61_a_refused_removal_does_not_hold_back_the_additions() {
     h.lists(&[("ads", &ranges(&["45.0.2.0/24"]), 0)]);
     h.listed().await;
     let state = h
-        .state_where(|s| s["lastError"]["code"] == "shoes.ndms" && s["pendingRoutes"] == 1)
+        .state_where(|s| s["routesError"]["code"] == "notRemoved" && s["pendingRoutes"] == 1)
         .await;
     assert_eq!(state["running"], true);
     assert_eq!(router.table(), routed(&["203.0.113.0", "45.0.2.0"]));
@@ -2076,15 +2680,70 @@ async fn b61_a_refused_route_holds_no_other_back() {
     let state = h
         .state_where(|s| s["ruleLists"][0]["ranges"] == 150 && s["pendingRoutes"] == 1)
         .await;
-    assert_eq!(state["lastError"]["code"], "shoes.ndms");
+    let error = &state["routesError"];
+    assert_eq!((&error["code"], &error["list"]), (&json!("notAdded"), &Value::Null));
+    assert!(!error["message"].as_str().expect("text").is_empty());
+    assert_eq!(state["lastError"], Value::Null);
     // The written range and all of the list but one.
     assert_eq!(router.table().len(), 1 + 149);
     assert!(!router.table().contains(&bad));
 
     router.refuses.lock().expect("no panic").clear();
     h.events(1).await;
-    h.written(|_| true).await;
+    let state = h.written(|_| true).await;
+    assert_eq!(state["routesError"], Value::Null);
     assert!(router.table().contains(&bad));
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B61: a write that fails as a whole while the next step is on its way already is
+// made good by that step, and the error goes with it.
+#[tokio::test]
+async fn b61_a_step_that_was_on_its_way_ends_the_error() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let mut h = H::holder().await;
+    let mut model = no_list();
+    // Two writes.
+    let many: Vec<String> = (0..150)
+        .map(|i| format!("45.0.{}.{}/32", i / 100, i % 100 * 2))
+        .collect();
+    model["rules"][0]["ipCidrs"] = json!(many);
+    h.store(&model);
+    // Of the writes of routes those before the readiness fail, and then the
+    // second one.
+    let writes = Arc::new(AtomicUsize::new(0));
+    let slow = h.path("slow");
+    let (fake, count, held) = (h.fake.clone(), Arc::clone(&writes), slow.clone());
+    h.fake.on("POST", "/ndms/write", move |r| {
+        let cmds = r.body["cmds"].as_array().expect("commands");
+        let routes = cmds.iter().any(|c| c["ip"]["route"].is_object());
+        if routes && (held.exists() || count.fetch_add(1, SeqCst) == 1) {
+            let no = json!({"code": "ndms_timeout", "message": "late"});
+            fake.rule("POST", "/ndms/write", 504, no);
+        } else {
+            fake.rule("POST", "/ndms/write", 200, json!({"replies": []}));
+        }
+    });
+    std::fs::write(&slow, "").expect("written");
+    let m = h.started().await;
+    within("a start", async {
+        while !h.path("slowed").exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    // The readiness finds a reason to converge waiting for it: the routes are
+    // begun twice in one go.
+    h.events(1).await;
+    // The second time for what the last event left to do.
+    h.heard().await;
+    h.heard().await;
+    let state = h.get("state").await.1;
+    assert_eq!(state["routesError"]["code"], "notAdded");
+    std::fs::remove_file(&slow).expect("removed");
+    let state = h.written(|s| s["ready"] == true).await;
+    assert_eq!(state["routesError"], Value::Null);
+    assert_eq!(writes.load(SeqCst), 3);
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -2191,7 +2850,8 @@ async fn b63_the_link_and_the_routes_do_not_wait_for_a_ready_shoes() {
     h.events(1).await;
     assert!(router.table().contains(&route), "{:?}", router.table());
     let state = h.get("state").await.1;
-    assert_eq!((&state["running"], &state["ready"]), (&json!(true), &json!(false)));
+    let told = json!([state["running"], state["starting"], state["ready"]]);
+    assert_eq!(told, json!([true, true, false]));
     assert!(state["interface"].is_object(), "{state}");
     let up = h
         .commands()
@@ -2220,6 +2880,7 @@ async fn b63_routes_stay_when_shoes_dies_for_good() {
     unsafe { libc::kill(pid, libc::SIGKILL) };
     h.changed().await;
     let state = h.state_where(|s| s["running"] == false).await;
+    assert_eq!(state["starting"], false);
     // The pools of Fake DNS are routes too.
     let all = json!(["198.18.0.0/15", "203.0.113.0/24", "fc00::/18"]);
     assert_eq!(state["blocked"], all);
@@ -2389,9 +3050,8 @@ async fn b2_the_version_is_asked_once_per_binary() {
     };
     assert_eq!(asked(), 1);
     // As an update does: another file under the same name.
-    let binary = h.path("mod/bin/shoes");
-    std::fs::copy(&binary, h.path("mod/bin/next")).expect("copied");
-    std::fs::rename(h.path("mod/bin/next"), &binary).expect("replaced");
+    let next = h.d.script("next", SHOES);
+    std::fs::rename(next, h.path("mod/bin/shoes")).expect("replaced");
     assert_eq!(h.get("state").await.0, 200);
     assert_eq!(asked(), 2);
     assert_eq!(m.stop().await, exit::OK);

@@ -1,0 +1,378 @@
+// Черновик модели маршрутизации: правки меняют только свои ключи, остальное уходит обратно как пришло.
+import { isIPv4 } from '$lib/utils/cidr';
+import { isIPv6Entry } from '$lib/utils/ipFamily';
+import type { Group, Model, Rewrite, Rule, RuleSet, Target } from './api';
+
+export interface Draft {
+	model: Model;
+	/** `ruleKeys[i]` — номер правила `i` в сохранённой модели; `null` — новое. */
+	ruleKeys: (number | null)[];
+}
+
+export type Place = { section: 'rules' | 'groups' | 'lists' | 'advanced' | 'model'; index?: number; field?: string };
+
+export type ProblemKind = 'emptyRule' | 'noTarget' | 'noMembers' | 'noUrl' | 'shortInterval' | 'noDns' | 'dnsIpv6' | 'noPool';
+
+export interface Parsed {
+	values: string[];
+	errors: { line: number; text: string }[];
+}
+
+/** Каталог копий по умолчанию — `RULE_CACHE_DIR` модуля. */
+const CACHE_DIR = 'shoes-rules';
+/** Чаще хранимые списки не обновляются, секунды — `MIN_CACHED_INTERVAL` модуля. */
+const MIN_CACHED_INTERVAL = 6 * 3600;
+
+export function draftOf(base: Model): Draft {
+	return { model: base, ruleKeys: base.rules.map((_, i) => i) };
+}
+
+/** Порядок ключей не важен, порядок массивов важен; ключ с `undefined` — всё равно что без ключа: в запрос он не попадёт. */
+export function sameModel(a: Model, b: Model): boolean {
+	return same(a, b);
+}
+
+function same(a: unknown, b: unknown): boolean {
+	if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i]));
+	if (!isRecord(a) || !isRecord(b)) return a === b;
+	return [...new Set([...Object.keys(a), ...Object.keys(b)])].every((k) => same(a[k], b[k]));
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+	return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+const patch = (d: Draft, changes: Partial<Model>): Draft => ({ ...d, model: { ...d.model, ...changes } });
+
+export function moveRule(d: Draft, i: number, by: -1 | 1): Draft {
+	const to = i + by;
+	if (to < 0 || to >= d.model.rules.length) return d;
+	const swap = <T>(list: T[]) => {
+		const next = [...list];
+		[next[i], next[to]] = [next[to], next[i]];
+		return next;
+	};
+	return { model: { ...d.model, rules: swap(d.model.rules) }, ruleKeys: swap(d.ruleKeys) };
+}
+
+/** `i === null` — новое правило, в конец. Правку собирать из прежнего правила: `{ ...rule, … }`. */
+export function putRule(d: Draft, i: number | null, rule: Rule): Draft {
+	if (i === null) return { model: { ...d.model, rules: [...d.model.rules, rule] }, ruleKeys: [...d.ruleKeys, null] };
+	return patch(d, { rules: d.model.rules.map((r, n) => (n === i ? rule : r)) });
+}
+
+/** Правило до первого поля: направление страница не подставляет. */
+export function newRule(): Rule {
+	return { sources: [], domains: [], domainSuffixes: [], ipCidrs: [], ruleSets: [], quic: false, target: { tunnel: '' } };
+}
+
+export function removeRule(d: Draft, i: number): Draft {
+	return keepRules(d, (_, n) => n !== i);
+}
+
+function keepRules(d: Draft, keep: (r: Rule, i: number) => boolean): Draft {
+	const kept = d.model.rules.map(keep);
+	return {
+		model: { ...d.model, rules: d.model.rules.filter((_, i) => kept[i]) },
+		ruleKeys: d.ruleKeys.filter((_, i) => kept[i]),
+	};
+}
+
+/** По одному в строке; запятые и пробелы внутри строки тоже разделяют. От `#` в начале слова до конца строки — комментарий. */
+function parse(text: string, read: (token: string) => string | null): Parsed {
+	const values = new Set<string>();
+	const errors: Parsed['errors'] = [];
+	text.split('\n').forEach((line, i) => {
+		for (const token of line.replace(/(^|\s)#[^]*/, '').split(/[\s,;]+/).filter(Boolean)) {
+			const value = read(token);
+			if (value === null) errors.push({ line: i + 1, text: token });
+			else values.add(value);
+		}
+	});
+	return { values: [...values], errors };
+}
+
+export function parseSites(text: string): Parsed {
+	return parse(text, site);
+}
+
+/** Группа — по тегу: известная меняется на месте, новая — в конец. */
+export function putGroup(d: Draft, group: Group): Draft {
+	const known = d.model.groups.some((g) => g.tag === group.tag);
+	return patch(d, { groups: known ? d.model.groups.map((g) => (g.tag === group.tag ? group : g)) : [...d.model.groups, group] });
+}
+
+/** Текст поля → значения. Нетронутое — как пришло: страница такого могла и не принять бы. */
+export function edited(text: string, before: string[], read: (text: string) => Parsed): Parsed {
+	return text === before.join('\n') ? { values: before, errors: [] } : read(text);
+}
+
+function site(token: string): string | null {
+	const host = token
+		.replace(/^([a-z][a-z0-9+.-]*:)?\/\//i, '')
+		.replace(/[/?#].*$/, '')
+		.replace(/:\d+$/, '')
+		.replace(/^(\*?\.)/, '')
+		.replace(/\.$/, '');
+	return hostName(host);
+}
+
+function hostName(host: string): string | null {
+	const name = ascii(host)?.toLowerCase();
+	if (!name || name.length > 253) return null;
+	const labels = name.split('.');
+	// Имя с числом на конце — это адрес: ему место в «Адресах и подсетях».
+	if (/^\d+$/.test(labels[labels.length - 1])) return null;
+	return labels.every((l) => /^[a-z0-9_-]{1,63}$/.test(l)) ? name : null;
+}
+
+/** Имя с буквами не из ASCII — в punycode: другого модуль не принимает. Тире и кавычки URL тоже перевёл бы, поэтому проверка до него. */
+function ascii(host: string): string | null {
+	if (/^[\x21-\x7e]*$/.test(host)) return host;
+	if (!/^[\p{L}\p{M}\p{N}._\-。]+$/u.test(host)) return null;
+	try {
+		return new URL(`http://${host}`).hostname;
+	} catch {
+		return null;
+	}
+}
+
+export function parseNets(text: string): Parsed {
+	return parse(text, (token) => (isNet(token) ? token : null));
+}
+
+export function parseAddresses(text: string): Parsed {
+	return parse(text, (token) => (!token.includes('/') && isNet(token) ? token : null));
+}
+
+/** Имя своего ответа DNS: `имя`, `*.имя` или звёздочка внутри метки, кроме последней; `null` — не имя. */
+export function parsePattern(text: string): string | null {
+	const [, subtree = '', name] = /^(\*\.)?(.*)$/.exec(text.trim()) ?? [];
+	if (name === undefined) return null;
+	if (!name.includes('*')) {
+		const host = hostName(name.replace(/\.$/, ''));
+		return host && subtree + host;
+	}
+	if (subtree !== '' || !/^[^*]*\*[^*]*\.[^*]+$/.test(name) || ascii(name) !== name) return null;
+	const pattern = name.toLowerCase().replace(/\.$/, '');
+	return hostName(pattern.replace('*', 'a')) && pattern;
+}
+
+function isNet(token: string): boolean {
+	if (token.includes(':')) return isIPv6Entry(token) && !isMapped(token.split('/')[0]);
+	const [address, prefix, ...rest] = token.split('/');
+	return rest.length === 0 && isIPv4(address) && (prefix === undefined || (/^\d{1,2}$/.test(prefix) && Number(prefix) <= 32));
+}
+
+/** Адрес IPv4 в записи IPv6 (`::ffff:1.2.3.4`): модуль его не принимает. */
+function isMapped(address: string): boolean {
+	return /^\[::ffff:[0-9a-f]+:[0-9a-f]+\]$/.test(new URL(`http://[${address}]/`).hostname);
+}
+
+/** Правило без условий; «только QUIC» условием здесь не считается: такое правило ловит весь QUIC. */
+export function emptyRule(r: Rule): boolean {
+	return [r.sources, r.domains, r.domainSuffixes, r.ipCidrs, r.ruleSets].every((x) => x.length === 0);
+}
+
+const indexes = <T>(list: T[], is: (x: T) => boolean): number[] => list.flatMap((x, i) => (is(x) ? [i] : []));
+
+export function listUsers(m: Model, tag: string): number[] {
+	return indexes(m.rules, (r) => r.ruleSets.includes(tag));
+}
+
+export function groupUsers(m: Model, tag: string): { rules: number[]; fallback: boolean } {
+	const uses = (t: Target) => typeof t === 'object' && 'group' in t && t.group === tag;
+	return { rules: indexes(m.rules, (r) => uses(r.target)), fallback: uses(m.fallback) };
+}
+
+/** Снимает список с правил; правило, оставшееся без условий, удаляется. `removedRules` — номера в `d`. */
+export function removeList(d: Draft, tag: string): { draft: Draft; removedRules: number[] } {
+	const without = (r: Rule): Rule => ({ ...r, ruleSets: r.ruleSets.filter((x) => x !== tag) });
+	const users = listUsers(d.model, tag);
+	const removedRules = users.filter((i) => emptyRule(without(d.model.rules[i])));
+	const cleared = patch(d, {
+		ruleSets: d.model.ruleSets.filter((s) => s.tag !== tag),
+		rules: d.model.rules.map((r, i) => (users.includes(i) ? without(r) : r)),
+	});
+	return { draft: keepRules(cleared, (_, i) => !removedRules.includes(i)), removedRules };
+}
+
+/** `null`, пока на группу есть ссылки: другое направление выбирает пользователь. */
+export function removeGroup(d: Draft, tag: string): Draft | null {
+	const users = groupUsers(d.model, tag);
+	if (users.rules.length > 0 || users.fallback) return null;
+	return patch(d, { groups: d.model.groups.filter((g) => g.tag !== tag) });
+}
+
+/**
+ * Действует первый подходящий, поэтому имя встаёт перед более общим: за ним его ответа не было бы. Более точное,
+ * которое закрыло бы оно само, остаётся перед ним. Имена, которым нечего делить, порядка не меняют.
+ */
+export function putRewrite(d: Draft, i: number | null, r: Rewrite): Draft {
+	const { rewrites } = d.model;
+	if (i !== null && rewrites[i].pattern === r.pattern) return patch(d, { rewrites: rewrites.map((x, n) => (n === i ? r : x)) });
+	const others = rewrites.filter((_, n) => n !== i);
+	const at = others.findIndex((x) => hides(x.pattern, r.pattern));
+	if (at === -1) return patch(d, { rewrites: [...others, r] });
+	const rest = others.slice(at);
+	const hidden = rest.filter((x) => hides(r.pattern, x.pattern));
+	return patch(d, { rewrites: [...others.slice(0, at), ...hidden, r, ...rest.filter((x) => !hidden.includes(x))] });
+}
+
+/** Впереди `b` имя `a` забрало бы его ответы. */
+const hides = (a: string, b: string) => meet(a, b) && moreGeneral(a, b);
+
+/** Есть имя, которое подходит обоим; `*.x` отвечает и за само `x`. */
+function meet(a: string, b: string): boolean {
+	const [short, long] = [a, b]
+		.map((p) => ({ below: p.startsWith('*.'), labels: p.toLowerCase().replace(/^\*\.|\.$/g, '').split('.').reverse() }))
+		.sort((x, y) => x.labels.length - y.labels.length);
+	return (
+		(short.below || short.labels.length === long.labels.length) && short.labels.every((l, i) => labelsMeet(l, long.labels[i]))
+	);
+}
+
+/** Метки с одной звёздочкой или без неё. */
+function labelsMeet(a: string, b: string): boolean {
+	const [[head, tail], [otherHead, otherTail]] = [a.split('*'), b.split('*')];
+	if (tail === undefined && otherTail === undefined) return a === b;
+	if (tail === undefined) return a.length >= b.length - 1 && a.startsWith(otherHead) && a.endsWith(otherTail);
+	if (otherTail === undefined) return labelsMeet(b, a);
+	const starts = head.startsWith(otherHead) || otherHead.startsWith(head);
+	return starts && (tail.endsWith(otherTail) || otherTail.endsWith(tail));
+}
+
+/** Порядок движка: точное имя, потом самое длинное имя со звёздочкой, потом по алфавиту. */
+function moreGeneral(a: string, b: string): boolean {
+	if (!a.includes('*')) return false;
+	return !b.includes('*') || a.length < b.length || (a.length === b.length && a > b);
+}
+
+export function removeRewrite(d: Draft, i: number): Draft {
+	return patch(d, { rewrites: d.model.rewrites.filter((_, n) => n !== i) });
+}
+
+/** Списки с одним адресом и форматом скачиваются один раз: интервал и туннель у них общие, иначе модуль откажет. */
+export function saveList(d: Draft, edited: RuleSet): Draft {
+	const set = { ...edited, url: edited.url.trim() };
+	const { updateInterval, via } = set;
+	const twin = (s: RuleSet) => s.url === set.url && s.format === set.format;
+	const known = d.model.ruleSets.some((s) => s.tag === set.tag);
+	const others = d.model.ruleSets.map((s) => (s.tag === set.tag ? set : twin(s) ? { ...s, updateInterval, via } : s));
+	return patch(d, { ruleSets: known ? others : [...others, set] });
+}
+
+/** Формат по имени файла в ссылке; `null` — по ней не видно. */
+export function formatOf(url: string): RuleSet['format'] | null {
+	const [, format] = /\.(srs|json)$/i.exec(new URL(listUrl(url) ?? 'x:').pathname) ?? [];
+	return (format?.toLowerCase() as RuleSet['format'] | undefined) ?? null;
+}
+
+/** Ссылка в том виде, в каком её примет модуль; `null` — не ссылка. Переписывается только то, чего он не принял бы. */
+export function listUrl(text: string): string | null {
+	const url = text.trim();
+	if (!/^https?:\/\/[^\s/]\S*$/i.test(url) || !URL.canParse(url)) return null;
+	return /^https?:\/\/[\x21-\x7e]+$/.test(url) ? url : new URL(url).href;
+}
+
+/** Списки с тем же адресом; формат ещё не известен — с любым. */
+export function twinsOf(m: Model, url: string, format: RuleSet['format'] | null, exceptTag?: string): RuleSet[] {
+	const own = listUrl(url) ?? url.trim();
+	return m.ruleSets.filter((s) => s.url === own && (format === null || s.format === format) && s.tag !== exceptTag);
+}
+
+/** Хвост случайный: выбор в удалённой группе модуль хранит по тегу, и новая группа с тем же тегом его унаследовала бы. */
+export function newTag(prefix: 'list' | 'group', taken: string[]): string {
+	let tag: string;
+	do tag = `${prefix}-${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`;
+	while (taken.includes(tag));
+	return tag;
+}
+
+/** Каталог, заданный не здесь, не трогается: снять и поставить галочку — вернуть его. */
+export function setCache(d: Draft, on: boolean, base: Model): Draft {
+	return patch(d, { ruleCacheDir: on ? (d.model.ruleCacheDir ?? base.ruleCacheDir ?? CACHE_DIR) : null });
+}
+
+export function dnsFromText(text: string): string[] {
+	const tokens = text.split(/[\s,;]+/).filter(Boolean);
+	// Адрес IPv6 в URL — в скобках.
+	return tokens.map((t) => (t.includes('://') ? t : `udp://${isIPv6Entry(t) ? `[${t}]` : t}`));
+}
+
+export function dnsToText(servers: string[]): string {
+	return servers.map((s) => s.replace(/^udp:\/\/(.+)$/, '$1').replace(/^\[([^\]]+)\]$/, '$1')).join(', ');
+}
+
+const ENCRYPTED = ['https://', 'tls://', 'h3://'];
+
+/**
+ * Есть ли сервер, ответы которого провайдер может подменить. Хватает одного: движок спрашивает серверы разом и берёт
+ * первый ответ (BEHAVIOR.md, B67), а подмена приходит раньше настоящего.
+ */
+export function plainDns(servers: string[]): boolean {
+	// Набрано только начало: `ht`, `https:/` — о каком сервере речь, ещё не видно.
+	const begun = (s: string) => ENCRYPTED.some((start) => start.startsWith(s.slice('udp://'.length)));
+	return servers.some((s) => /^(udp|tcp):/.test(s) && !begun(s));
+}
+
+/** Подсказки до отправки; остальное называет модуль (`details.field`). */
+export function problems(m: Model): { place: Place; kind: ProblemKind }[] {
+	const found: { place: Place; kind: ProblemKind }[] = [];
+	m.rules.forEach((r, index) => {
+		// Правило «весь QUIC» модуль принимает.
+		if (emptyRule(r) && !r.quic) found.push({ place: { section: 'rules', index }, kind: 'emptyRule' });
+		if (noTarget(r.target)) found.push({ place: { section: 'rules', index, field: 'target' }, kind: 'noTarget' });
+	});
+	if (noTarget(m.fallback)) found.push({ place: { section: 'rules', field: 'fallback' }, kind: 'noTarget' });
+	m.groups.forEach((g, index) => {
+		if (g.members.length === 0) found.push({ place: { section: 'groups', index, field: 'members' }, kind: 'noMembers' });
+	});
+	m.ruleSets.forEach((s, index) => {
+		if (s.url.trim() === '') found.push({ place: { section: 'lists', index, field: 'url' }, kind: 'noUrl' });
+		if (m.ruleCacheDir !== null && tooOften(s.updateInterval)) {
+			found.push({ place: { section: 'lists', index, field: 'updateInterval' }, kind: 'shortInterval' });
+		}
+	});
+	if (m.dnsServers.length === 0) found.push({ place: { section: 'advanced', field: 'dnsServers' }, kind: 'noDns' });
+	// Имя для TLS движок берёт из URL вместе со скобками, и с таким именем не соединяется (BEHAVIOR.md, B67).
+	if (m.dnsServers.some((s) => /^(https|tls|h3):\/\/[^/?#]*\[/.test(s))) {
+		found.push({ place: { section: 'advanced', field: 'dnsServers' }, kind: 'dnsIpv6' });
+	}
+	// Выключенные диапазоны модуль не читает.
+	if (m.fakeIp.enabled && m.fakeIp.ipv4Range === '') found.push({ place: { section: 'advanced', field: 'fakeIp.ipv4Range' }, kind: 'noPool' });
+	return found;
+}
+
+/** Направление ещё не выбрано — пустой id туннеля или тег группы. */
+export function noTarget(t: Target): boolean {
+	return typeof t === 'object' && ('tunnel' in t ? t.tunnel : t.group) === '';
+}
+
+const UNIT: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
+
+/** Чаще, чем можно, пока копии хранятся на диске. */
+export function tooOften(interval: string | null): boolean {
+	const [, number, unit] = /^(\d+)([smhd])$/.exec(interval ?? '') ?? [];
+	return number !== undefined && Number(number) * UNIT[unit] < MIN_CACHED_INTERVAL;
+}
+
+const ROWS: Record<string, Place['section']> = { rules: 'rules', groups: 'groups', ruleSets: 'lists' };
+
+/** Место из `details.field` модуля. Номер — в отправленной модели, то есть строка черновика на миг отправки. */
+export function fieldPlace(field: string | undefined): Place {
+	const [, list, index, own] = /^(rules|groups|ruleSets|rewrites)\[(\d+)\](?:\.(\w+))?$/.exec(field ?? '') ?? [];
+	if (list === 'rewrites') return { section: 'advanced', index: Number(index), field: own ? `rewrites.${own}` : 'rewrites' };
+	if (list) return { section: ROWS[list], index: Number(index), ...(own ? { field: own } : {}) };
+	switch (field) {
+		case 'fallback':
+			return { section: 'rules', field };
+		case 'dnsServers':
+		case 'fakeIp.ipv4Range':
+		case 'fakeIp.ipv6Range':
+		case 'ruleCacheDir':
+			return { section: 'advanced', field };
+		default:
+			return { section: 'model' };
+	}
+}

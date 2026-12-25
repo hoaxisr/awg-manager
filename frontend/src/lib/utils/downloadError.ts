@@ -11,6 +11,7 @@
  * the raw text (kept for logs / "details"). See humanizeDownloadError().
  */
 import { m } from '$lib/i18n';
+import { UPDATES_HREF } from './settingsLink';
 
 export type DownloadErrorKind =
 	| 'singbox-off'
@@ -34,8 +35,7 @@ export interface HumanizedDownloadError {
 	code?: string;
 }
 
-/** Deep-link that scrolls to and glows the "Загрузки и обновления" card. */
-export const DOWNLOAD_SETTINGS_HREF = '/settings?highlight=downloads#downloads';
+export const DOWNLOAD_SETTINGS_HREF = UPDATES_HREF;
 
 interface ExtractedError {
 	raw: string;
@@ -123,9 +123,7 @@ function classify(raw: string, code: string): DownloadErrorKind {
  * Classify a caught download error into a friendly, actionable message.
  *
  * Usage:
- *   const h = humanizeDownloadError(e);
- *   notifications.error(downloadErrorToText(h));   // toast (no link)
- *   <DownloadErrorNotice error={e} />              // inline (with link)
+ *   <DownloadErrorNotice error={e} />              // inline, with link
  */
 export function humanizeDownloadError(err: unknown): HumanizedDownloadError {
 	const { raw, code } = extractError(err);
@@ -186,26 +184,4 @@ export function humanizeDownloadError(err: unknown): HumanizedDownloadError {
 				title: raw || m.download_error_generic_title(),
 			};
 	}
-}
-
-/**
- * Flatten a humanized error into a single line for toast contexts that can't
- * render a link. Appends a "go to settings" cue when relevant.
- */
-export function downloadErrorToText(input: unknown): string {
-	const h =
-		isHumanized(input) ? input : humanizeDownloadError(input);
-	const parts = [h.title];
-	if (h.detail) parts.push(h.detail);
-	else if (h.needsDownloadSettings) parts.push(m.download_error_open_settings());
-	return parts.join(' ');
-}
-
-function isHumanized(v: unknown): v is HumanizedDownloadError {
-	return (
-		typeof v === 'object' &&
-		v !== null &&
-		'kind' in v &&
-		'needsDownloadSettings' in v
-	);
 }
