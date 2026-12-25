@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 
 use crate::api::{self, Route, St};
 use crate::autoswap::{self, Signal};
-use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
+use crate::data::{DATA_SCHEMA_VERSION, ModuleData, Place};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
 use crate::get_warp::{WAITS, Waits};
@@ -177,6 +177,16 @@ pub(crate) fn reconcile_pending_create(d: &mut ModuleData, snapshot: &SnapshotDi
     }
     if let Some(found) = snapshot.find_created_tunnel(&known_owned) {
         d.mark_owned(found.id.clone());
+        // Место сервера записать не успели. Список городов, с которым модуль туннель создал, стоит в ядре:
+        // пропускаемый, которого там нет, выбрал пользователь.
+        if let Some(raw) = snapshot.raw_tunnel(found.mode, &found.id)
+            && !raw.check.settings.exclude_colos.is_empty()
+        {
+            let listed = &raw.check.settings.exclude_colos;
+            let chosen = d.config.exclude_colos.iter().find(|c| !listed.contains(c));
+            let place = Place::new(chosen.map_or("", String::as_str), &found.endpoint, 0, true);
+            d.set_place(&found.id, place);
+        }
         let already = d
             .tunnel_accounts
             .iter()
@@ -349,6 +359,8 @@ async fn lifecycle(
             CoreEvent::Connected { .. } => {
                 // За время обрыва мог пропасть `tunnel.deleted` туннеля, чей ключ удерживал запись.
                 st.wake_retire(None);
+                // И ядро могло перезапуститься: отказ на список городов — уже не ответ.
+                st.auto().refused.clear();
                 // И `tunnel.changed`: проверка связи перечитает туннель.
                 st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::Converge("connected"));

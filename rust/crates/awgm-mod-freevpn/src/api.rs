@@ -36,7 +36,7 @@ use crate::data::{
 };
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
-use crate::get_warp::{GetWarpRequest, GetWarpStatus, WAITS, Waits};
+use crate::get_warp::{Before, GetWarpRequest, GetWarpStatus, WAITS, Waits};
 use crate::log;
 use crate::module;
 use crate::runtime::{self, CoreWriteError, IfaceIpv4, SnapshotDir};
@@ -802,7 +802,8 @@ async fn account_register(
 
     let public = spawn_account_op(st, explicit_route.clone(), move |st| async move {
         // Аккаунт есть, перевыпуска не просили — менять нечего, автоподмене он не мешает.
-        let _turn = if body.force { Some(st.scanner.yield_auto().await) } else { None };
+        let registers = body.force || st.data().account.is_none();
+        let _turn = if registers { Some(st.scanner.yield_auto().await) } else { None };
         let public = {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
@@ -1114,7 +1115,8 @@ async fn autoswap_post(
 }
 
 /// Сверяет `check.excludeColos` своих WARP-туннелей с настройками и правит разошедшиеся — одним этим
-/// полем (B65). Вызывается под `op_lock`. Отказ ядра — только в журнал: туннель работает и так.
+/// полем (B65). Вызывается под `op_lock`. Отказ ядра — только в журнал и один раз: туннель работает и так,
+/// а `tunnel.changed` приходит на каждый хук интерфейса.
 pub(crate) async fn sync_exclusions(st: &St, snapshot: &SnapshotDir) {
     let data = st.data();
     for t in snapshot.tunnels().iter().filter(|t| t.owned && t.is_warp) {
@@ -1122,11 +1124,16 @@ pub(crate) async fn sync_exclusions(st: &St, snapshot: &SnapshotDir) {
             continue;
         };
         // Операция уже записала туннель с нужным списком, а место сервера ещё нет.
-        if data.place_of(&t.id, &t.endpoint).is_none() && st.scanner.is_create_in_flight() {
+        if data.colo_of(&t.id, &t.endpoint).is_none() && st.scanner.is_create_in_flight() {
             continue;
         }
         let want = check_exclusions(&data, &t.id, &t.endpoint);
         if raw.check.settings.exclude_colos == want {
+            st.auto().refused.remove(&t.id);
+            continue;
+        }
+        let again = st.auto().refused.get(&t.id).filter(|(list, _)| *list == want).cloned();
+        if again.as_ref().is_some_and(|(_, definite)| *definite) {
             continue;
         }
         let body = json!({"check": {"excludeColos": want}});
@@ -1136,7 +1143,11 @@ pub(crate) async fn sync_exclusions(st: &St, snapshot: &SnapshotDir) {
             res = st.core.edit_tunnel(&raw.id, &body) => res,
         };
         if let Err(e) = res {
-            log::warn(format_args!("проверка туннеля {} не поправлена: {e}", t.id));
+            if again.is_none() {
+                log::warn(format_args!("проверка туннеля {} не поправлена: {e}", t.id));
+            }
+            let definite = matches!(runtime::write_error(e), CoreWriteError::Definite(_));
+            st.auto().refused.insert(t.id.clone(), (want, definite));
         }
     }
 }
@@ -1408,7 +1419,7 @@ pub(crate) async fn warp_create_unified(
             return Ok(None);
         }
 
-        let place = Place::new(&req.colo, &req.endpoint, unix_now() as u64);
+        let place = Place::new(&req.colo, &req.endpoint, unix_now() as u64, !opts.hold_op_lock);
         let exclude_colos =
             exclusions_for(&st.data().config, place.as_ref().map(|p| p.colo.as_str()));
         let body = match runtime::build_create_body(&plan, exclude_colos) {
@@ -1583,8 +1594,10 @@ pub(crate) async fn warp_swap_unified(
             })?;
         let tunnel_id = runtime::tunnel_id(&prepared.target_id)?;
         let old = &raw_t.peer.endpoint;
-        let old_colo = data.place_of(target_id, old).map(|p| p.colo.clone());
-        let colo = warp::normalize_code(&req.colo)
+        let old_colo = data.colo_of(target_id, old).map(str::to_owned);
+        let found = get_warp_cancel.is_some();
+        let colo = Place::new(&req.colo, &prepared.target_endpoint, 0, found)
+            .map(|p| p.colo)
             .or_else(|| old_colo.clone().filter(|_| *old == prepared.target_endpoint));
         let body = runtime::build_swap_body(
             &raw_t,
@@ -1597,19 +1610,32 @@ pub(crate) async fn warp_swap_unified(
             .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
 
         if get_warp_cancel.as_ref().is_some_and(|c| *c.borrow())
-            || auto.is_some() && !autoswap::wanted(&data, &raw_t, step != SwapStep::First)
+            || auto.is_some()
+                && !(autoswap::wanted(&data, &raw_t, step != SwapStep::First)
+                    && st.auto().book.placing(target_id, old, &prepared.target_endpoint))
         {
             return Ok(None);
         }
         let lock = get_warp_cancel.is_none().then_some(lock);
-        if let Err(e) = st.core.edit_tunnel(&tunnel_id, &body).await {
-            match runtime::write_error(e) {
-                CoreWriteError::Definite(err) => return Err(err),
-                CoreWriteError::Ambiguous(err) => {
-                    check_swap_applied(st, &prepared, &raw_t.peer.endpoint, err).await?;
-                }
+        let written = match st.core.edit_tunnel(&tunnel_id, &body).await.map_err(runtime::write_error) {
+            Ok(()) => Ok(()),
+            Err(CoreWriteError::Definite(err)) => Err(err),
+            Err(CoreWriteError::Ambiguous(err)) => {
+                check_swap_applied(st, &prepared, &raw_t.peer.endpoint, err).await
             }
-        }
+        };
+        let unsure = match written {
+            Ok(()) => None,
+            // Сервер, может быть, сменён: итог скажет проверка, и ему нужна запись в истории. Не
+            // сменён — исполнитель её закроет.
+            Err(e @ FreeVpnError::OutcomeUnknown(_)) if auto.is_some() => Some(e),
+            Err(e) => {
+                if auto.is_some() {
+                    st.auto().book.not_placed(target_id);
+                }
+                return Err(e);
+            }
+        };
 
         // Сервер уже сменён: отказ записи истории, места и отпечатка не делает смену неудачной.
         let _lock = match lock {
@@ -1620,7 +1646,9 @@ pub(crate) async fn warp_swap_unified(
             st.auto().replaced_by_user(&prepared.target_id);
         }
         let now = unix_now() as u64;
-        let place = Place::new(&req.colo, &prepared.target_endpoint, now);
+        let place = Place::new(&req.colo, &prepared.target_endpoint, now, found);
+        // Место и отпечаток прежнего сервера затирать нечем: встал ли новый, неизвестно.
+        let place = place.filter(|_| unsure.is_none());
         let id = prepared.target_id.clone();
         // Тот же сервер — правка одной маскировки, а не смена.
         let swapped = raw_t.peer.endpoint != prepared.target_endpoint;
@@ -1634,6 +1662,7 @@ pub(crate) async fn warp_swap_unified(
             colo: colo.unwrap_or_default(),
             ping_ms,
             verdict: None,
+            closed: false,
         });
         // Снаружи `None` — маскировку смена не трогала.
         let opts = &prepared.swap_opts;
@@ -1643,6 +1672,7 @@ pub(crate) async fn warp_swap_unified(
             (None, Some(wg)) => Some(runtime::generated_mask_print(&AwgParams::default(), Some(wg))),
             (None, None) => None,
         };
+        let mask = mask.filter(|_| unsure.is_none());
         if let Err(e) = st
             .update(move |d| {
                 d.set_place(&id, place);
@@ -1661,6 +1691,9 @@ pub(crate) async fn warp_swap_unified(
                 prepared.target_id
             ));
         }
+        if let Some(e) = unsure {
+            return Err(e);
+        }
 
         let final_name = prepared
             .new_name
@@ -1676,6 +1709,33 @@ pub(crate) async fn warp_swap_unified(
 
     st.publish("apply_swap").await;
     Ok(Some(result))
+}
+
+/// Возвращает туннелю сервер, маскировку и место, с которыми его застала автоподмена (B67). Не трогает
+/// его, если сервер `from`, который она поставила, сменил человек либо туннель выключен или удалён.
+pub(crate) async fn return_server(
+    st: &St,
+    before: &Before,
+    from: &str,
+) -> Result<(), FreeVpnError> {
+    let snapshot = st.snapshot(&st.data()).await?;
+    let now = snapshot.own_warp().find(|t| t.id == before.tunnel.id);
+    let Some(now) = now.filter(|t| t.enabled && t.peer.endpoint == from) else {
+        return Ok(());
+    };
+    let body = serde_json::to_value(runtime::build_return_body(now, &before.tunnel))
+        .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
+    st.core.edit_tunnel(&now.id, &body).await.map_err(|e| match runtime::write_error(e) {
+        CoreWriteError::Definite(err) | CoreWriteError::Ambiguous(err) => err,
+    })?;
+    let _lock = st.op_lock.lock().await;
+    let (id, from) = (before.tunnel.id.to_string(), from.to_owned());
+    let (place, mask) = (before.place.clone(), before.mask.clone());
+    st.update(move |d| {
+        d.undo_swap(&id, &from, place, mask);
+        Ok(())
+    })
+    .await
 }
 
 /// Исход `PUT` неизвестен (обрыв, 5xx): один раз перечитывает туннель. `Ok` — сервер сменён.

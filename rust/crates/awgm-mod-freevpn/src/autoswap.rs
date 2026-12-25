@@ -79,8 +79,11 @@ struct Episode {
     bad_swaps: u32,
     /// Серий с последнего поиска — для редкого.
     skipped: u32,
-    /// Сервер поставлен, итога ещё нет.
+    /// Последний из `servers` поставлен автоподменой, итога ещё нет.
     awaiting: bool,
+    /// Сервер, о котором обрыв, и те, что операция ставит вместо него. Другого адреса у туннеля быть не
+    /// может: его вписал человек.
+    servers: Vec<String>,
     /// Серверы, которые за этот обрыв уже ставили.
     tried: Vec<String>,
     /// Код последней неудачи, о которой сказано в журнале.
@@ -88,6 +91,10 @@ struct Episode {
 }
 
 impl Episode {
+    fn at(server: &str) -> Self {
+        Self { servers: vec![server.to_owned()], ..Self::default() }
+    }
+
     fn remember(&mut self, server: &str) {
         if !self.tried.iter().any(|t| t == server) {
             self.tried.push(server.to_owned());
@@ -112,13 +119,20 @@ impl Episode {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Active {
+    id: String,
+    /// Операция дошла до записи: состояние проверки — уже не о прежнем сервере.
+    placed: bool,
+}
+
 /// Обрывы и очередь туннелей: ищет один исполнитель, туннели — по одному. Счёт — по сериям провалов
 /// из ядра, своих часов здесь нет.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Book {
     episodes: BTreeMap<String, Episode>,
     queue: VecDeque<String>,
-    active: Option<String>,
+    active: Option<Active>,
 }
 
 impl Book {
@@ -127,7 +141,7 @@ impl Book {
     }
 
     pub fn is_active(&self, id: &str) -> bool {
-        self.active.as_deref() == Some(id)
+        self.active.as_ref().is_some_and(|a| a.id == id)
     }
 
     pub fn is_queued(&self, id: &str) -> bool {
@@ -143,12 +157,60 @@ impl Book {
         self.episodes.contains_key(id)
     }
 
-    /// Серия провалов туннеля. Уже ищется или ждёт очереди — не считается.
-    pub fn failed(&mut self, id: &str) -> Failed {
+    /// Дошла ли операция туннеля до записи.
+    fn is_placed(&self, id: &str) -> bool {
+        self.active.as_ref().is_some_and(|a| a.id == id && a.placed)
+    }
+
+    /// Сверяет обрыв с нынешним сервером туннеля; `false` — такого модуль не ставил. `idle` — модуль ничего
+    /// не пишет: адрес окончательный.
+    pub fn follow(&mut self, id: &str, server: &str, idle: bool) -> bool {
+        let Some(ep) = self.episodes.get_mut(id) else {
+            return true;
+        };
+        if !ep.servers.iter().any(|s| s == server) {
+            return false;
+        }
+        if idle {
+            // Ждали итога другого сервера, а он не встал.
+            ep.awaiting &= ep.servers.last().is_some_and(|s| s == server);
+            ep.servers = vec![server.to_owned()];
+        }
+        true
+    }
+
+    /// Операция сейчас сменит `old` на `new`. `false` — нельзя: обрыва больше нет либо сервер не тот, что
+    /// она оставила, — его сменил человек.
+    pub fn placing(&mut self, id: &str, old: &str, new: &str) -> bool {
+        let Some(active) = self.active.as_mut().filter(|a| a.id == id) else {
+            return false;
+        };
+        let Some(ep) = self.episodes.get_mut(id) else {
+            return false;
+        };
+        if ep.servers.last().is_none_or(|s| s != old) {
+            return false;
+        }
+        active.placed = true;
+        ep.servers.push(new.to_owned());
+        true
+    }
+
+    /// Ядро сервер не приняло: туннель на прежнем, а о новом это ничего не говорит.
+    pub fn not_placed(&mut self, id: &str) {
+        if self.is_active(id)
+            && let Some(ep) = self.episodes.get_mut(id)
+        {
+            ep.servers.pop();
+        }
+    }
+
+    /// Серия провалов туннеля с сервером `server`. Уже ищется или ждёт очереди — не считается.
+    pub fn failed(&mut self, id: &str, server: &str) -> Failed {
         if self.is_busy(id) {
             return Failed { queued: false, verdict: None };
         }
-        let ep = self.episodes.entry(id.to_owned()).or_default();
+        let ep = self.episodes.entry(id.to_owned()).or_insert_with(|| Episode::at(server));
         let verdict = std::mem::take(&mut ep.awaiting).then_some(Verdict::NotWorking);
         if verdict.is_some() {
             ep.bad_swaps += 1;
@@ -174,15 +236,15 @@ impl Book {
             return None;
         }
         let id = self.queue.pop_front()?;
-        let ep = self.episodes.entry(id.clone()).or_default();
+        // Кого в очереди нет, у того нет и обрыва.
+        let ep = self.episodes.get(&id)?;
         let next = (id.clone(), ep.search(), ep.tried.clone());
-        self.active = Some(id);
+        self.active = Some(Active { id, placed: false });
         Some(next)
     }
 
-    /// Поиск кончился; `placed` — серверы, которые он поставил, в том числе не ответившие.
-    /// Отмена и отказ счёта не меняют: следующая серия повторит тот же поиск.
-    pub fn ended(&mut self, id: &str, e: Ended, placed: Vec<String>) {
+    /// Поиск кончился. Отмена и отказ счёта не меняют: следующая серия повторит тот же поиск.
+    pub fn ended(&mut self, id: &str, e: Ended) {
         if !self.is_active(id) {
             return;
         }
@@ -190,8 +252,8 @@ impl Book {
         let Some(ep) = self.episodes.get_mut(id) else {
             return;
         };
-        for server in placed {
-            ep.remember(&server);
+        for server in ep.servers.clone().iter().skip(1) {
+            ep.remember(server);
         }
         match e {
             Ended::Swapped => {
@@ -209,7 +271,7 @@ impl Book {
     /// Сервер `endpoint` поставлен автоподменой и ждёт итога. Говорит об этом история смен: операция
     /// могла не успеть — запись дошла уже после отмены, либо модуль перезапущен.
     pub fn awaits(&mut self, id: &str, endpoint: &str) {
-        let ep = self.episodes.entry(id.to_owned()).or_default();
+        let ep = self.episodes.entry(id.to_owned()).or_insert_with(|| Episode::at(endpoint));
         ep.awaiting = true;
         ep.remember(endpoint);
     }
@@ -233,7 +295,7 @@ impl Book {
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.queue.retain(|id| keep(id));
         self.episodes.retain(|id, _| keep(id));
-        self.active = self.active.take().filter(|id| keep(id));
+        self.active = self.active.take().filter(|a| keep(&a.id));
     }
 
     /// Через сколько серий провалов начнётся следующий поиск; `None` — обрыва нет либо поиск уже
@@ -285,6 +347,10 @@ pub(crate) struct Auto {
     pub last: BTreeMap<String, LastAttempt>,
     /// Свои туннели WARP и адреса их серверов — по последнему сведению с ядром.
     pub own: BTreeMap<String, String>,
+    /// Списки городов, которые ядро не приняло; `true` — отвергло, а не промолчало: повторять незачем.
+    pub refused: BTreeMap<String, (Vec<String>, bool)>,
+    /// Последнее чтение туннелей не удалось, и об этом сказано.
+    unread: bool,
     pub tx: Option<mpsc::UnboundedSender<Signal>>,
 }
 
@@ -308,14 +374,12 @@ pub(crate) struct AutoRun {
 #[derive(Debug)]
 pub(crate) struct AutoEnd {
     pub ended: Ended,
-    /// Серверы, которые операция поставила.
-    pub placed: Vec<String>,
     pub error_code: String,
 }
 
 impl AutoEnd {
     pub fn cancelled() -> Self {
-        Self { ended: Ended::Cancelled, placed: Vec::new(), error_code: String::new() }
+        Self { ended: Ended::Cancelled, error_code: String::new() }
     }
 
     pub fn failed(e: &FreeVpnError) -> Self {
@@ -327,7 +391,7 @@ impl AutoEnd {
             FreeVpnError::ScannerBusy(_) => Ended::Cancelled,
             _ => Ended::Failed,
         };
-        Self { ended, placed: Vec::new(), error_code: e.code().to_owned() }
+        Self { ended, error_code: e.code().to_owned() }
     }
 }
 
@@ -348,7 +412,14 @@ pub(crate) async fn run_worker(st: St, mut rx: mpsc::UnboundedReceiver<Signal>) 
             let Some((id, search, tried)) = next else {
                 break;
             };
-            swap(&st, &mut rx, &id, search, tried, seen.as_ref()).await;
+            // Пока туннель ждал очереди, его проверка могла встать на паузу: упал WAN, сменили сервер.
+            let now = seen.iter().flat_map(|s| s.own_warp()).find(|t| t.id.to_string() == id);
+            if let Some(now) = now.filter(|t| wanted(&st.data(), t, false)) {
+                swap(&st, &mut rx, &id, search, tried, now).await;
+            } else {
+                st.auto().book.ended(&id, Ended::Cancelled);
+                st.publish("autoswap").await;
+            }
             // Что сказала проверка за время операции, видно по её состоянию.
             seen = look(&st, &Signal::Changed).await;
         }
@@ -357,7 +428,10 @@ pub(crate) async fn run_worker(st: St, mut rx: mpsc::UnboundedReceiver<Signal>) 
 
 /// Перечитывает туннели, сводит с ними обрывы и ставит итоги прежних подмен. Событие `failed` —
 /// провал, только если туннель лежит и сейчас: оно могло прийти уже после смены сервера.
+///
+/// Порядок чтений важен: пока модуль пишет, адрес в снимке — ещё не окончательный.
 async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
+    let writing = st.scanner.is_create_in_flight();
     let data = st.data();
     // `tunnel.changed` приходит на каждый хук интерфейса: ждать нечего — читать незачем.
     if *sig == Signal::Changed && st.auto().book.is_empty() && !data.awaits_verdict() {
@@ -366,13 +440,17 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
     let snapshot = match st.snapshot(&data).await {
         Ok(s) => s,
         Err(e) => {
-            log::warn(format_args!("автоподмена: туннели не прочитаны: {e}"));
+            if !std::mem::replace(&mut st.auto().unread, true) && !st.fetch.is_stopped() {
+                log::warn(format_args!("автоподмена: туннели не прочитаны: {e}"));
+            }
             return None;
         }
     };
     let mut verdicts = Vec::new();
+    let mut closed = Vec::new();
     let changed = {
         let mut auto = st.auto();
+        auto.unread = false;
         let before = auto.book.clone();
         let own: Vec<&Tunnel> = snapshot.own_warp().collect();
         let alive = |id: &str| own.iter().any(|t| t.id.to_string() == id);
@@ -382,6 +460,13 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
             let id = t.id.to_string();
             let server = &t.peer.endpoint;
             let state = t.check.state;
+            let idle = !writing && !auto.book.is_active(&id);
+            if data.verdict_is_stale(&id, server) {
+                closed.push((id.clone(), server.clone()));
+            }
+            if !auto.book.follow(&id, server, idle) {
+                auto.replaced_by_user(&id);
+            }
             let awaits = data.awaits_verdict_of(&id, server);
             let verdict = if !t.enabled || data.autoswap_off.contains(&id) {
                 auto.book.forget(&id);
@@ -401,9 +486,11 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
                         auto.book.recovered(&id)
                     }
                     (CheckState::Down, Signal::Failed(s)) if *s == id => {
-                        auto.book.failed(&id).verdict
+                        auto.book.failed(&id, server).verdict
                     }
-                    (CheckState::Down, Signal::Sync) if fresh => auto.book.failed(&id).verdict,
+                    (CheckState::Down, Signal::Sync) if fresh => {
+                        auto.book.failed(&id, server).verdict
+                    }
                     _ => None,
                 }
             };
@@ -411,12 +498,15 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
         }
         before != auto.book
     };
-    let settled = !verdicts.is_empty();
+    let settled = !verdicts.is_empty() || !closed.is_empty();
     if settled {
         let saved = st
             .update(move |d| {
                 for (id, server, verdict) in verdicts {
                     d.set_verdict(&id, &server, verdict);
+                }
+                for (id, server) in closed {
+                    d.close_swap(&id, &server);
                 }
                 Ok(())
             })
@@ -438,14 +528,12 @@ async fn swap(
     id: &str,
     search: Search,
     tried: Vec<String>,
-    seen: Option<&SnapshotDir>,
+    now: &Tunnel,
 ) {
-    let now = seen.and_then(|s| s.own_warp().find(|t| t.id.to_string() == id));
-    let cause = now.and_then(|t| t.check.last.as_ref()?.cause);
-    let server = now.map(|t| t.peer.endpoint.clone());
+    let cause = now.check.last.as_ref().and_then(|l| l.cause);
     let run = AutoRun { search, tried, cause };
     let end = match st.scanner.start_auto_swap(st.clone(), id, run, unix_now()).await {
-        Ok(done) => watch_over(st, rx, id, server.as_deref(), done).await,
+        Ok(done) => watch_over(st, rx, id, done).await,
         Err(e) => {
             if st.auto().book.is_news(id, e.code()) {
                 log::warn(format_args!("автоподмена сервера туннеля {id} не началась: {e}"));
@@ -466,18 +554,16 @@ async fn swap(
             };
             auto.last.insert(id.to_owned(), last);
         }
-        auto.book.ended(id, end.ended, end.placed);
+        auto.book.ended(id, end.ended);
     }
     st.publish("autoswap").await;
 }
 
-/// Ждёт конца операции и отменяет её, если подмена больше не нужна. `server` — адрес туннеля на
-/// старте: другой — операция уже поставила новый.
+/// Ждёт конца операции и отменяет её, если подмена больше не нужна.
 async fn watch_over(
     st: &St,
     rx: &mut mpsc::UnboundedReceiver<Signal>,
     id: &str,
-    server: Option<&str>,
     mut done: oneshot::Receiver<AutoEnd>,
 ) -> AutoEnd {
     let mut open = true;
@@ -494,10 +580,14 @@ async fn watch_over(
                     continue;
                 };
                 let data = st.data();
-                let still = snapshot.own_warp().any(|t| {
-                    t.id.to_string() == id
-                        && wanted(&data, t, server.is_none_or(|s| s != t.peer.endpoint))
-                });
+                let (active, placed) = {
+                    let auto = st.auto();
+                    (auto.book.is_active(id), auto.book.is_placed(id))
+                };
+                let still = active
+                    && snapshot
+                        .own_warp()
+                        .any(|t| t.id.to_string() == id && wanted(&data, t, placed));
                 if !still {
                     st.scanner.stop_auto().await;
                 }
@@ -512,13 +602,25 @@ mod tests {
 
     const A: &str = "t-a";
     const B: &str = "t-b";
+    const S: &str = "s0";
+
+    /// Операция туннеля `A` ставит `servers` один за другим.
+    fn place(b: &mut Book, servers: &[&str]) {
+        for new in servers {
+            let old = b.episodes[A].servers.last().unwrap().clone();
+            assert!(b.placing(A, &old, new));
+        }
+    }
 
     /// Серия провалов, начавшийся по ней поиск и его конец; `None` — поиска не было.
     fn round(b: &mut Book, e: Ended, placed: &[&str]) -> Option<Search> {
-        b.failed(A);
+        b.failed(A, S);
         let (id, search, _) = b.start_next()?;
         assert_eq!(id, A);
-        b.ended(A, e, placed.iter().map(|s| (*s).to_owned()).collect());
+        place(b, placed);
+        b.ended(A, e);
+        let now = b.episodes[A].servers.last().unwrap().clone();
+        assert!(b.follow(A, &now, true));
         Some(search)
     }
 
@@ -552,7 +654,7 @@ mod tests {
     #[test]
     fn first_failed_queues_fast() {
         let mut b = Book::default();
-        assert_eq!(b.failed(A), Failed { queued: true, verdict: None });
+        assert_eq!(b.failed(A, S), Failed { queued: true, verdict: None });
         assert_eq!(b.start_next(), Some((A.to_owned(), Search::Fast, vec![])));
     }
 
@@ -560,10 +662,10 @@ mod tests {
     #[test]
     fn failed_twice_queues_once() {
         let mut b = Book::default();
-        b.failed(A);
-        assert!(!b.failed(A).queued);
+        b.failed(A, S);
+        assert!(!b.failed(A, S).queued);
         b.start_next().unwrap();
-        b.ended(A, Ended::Cancelled, vec![]);
+        b.ended(A, Ended::Cancelled);
         assert_eq!(b.start_next(), None);
     }
 
@@ -572,12 +674,12 @@ mod tests {
     fn failed_while_active_is_dropped() {
         let mut b = Book::default();
         round(&mut b, Ended::Empty, &[]);
-        b.failed(A);
+        b.failed(A, S);
         b.start_next().unwrap();
         for _ in 0..4 {
-            assert_eq!(b.failed(A), Failed { queued: false, verdict: None });
+            assert_eq!(b.failed(A, S), Failed { queued: false, verdict: None });
         }
-        b.ended(A, Ended::Empty, vec![]);
+        b.ended(A, Ended::Empty);
         assert_eq!(b.start_next(), None);
         assert_eq!(b.next_in(A), Some(SPARSE_EVERY));
     }
@@ -587,7 +689,7 @@ mod tests {
     fn bad_swap_replaces_again() {
         let mut b = Book::default();
         round(&mut b, Ended::Swapped, &["s1", "s2"]);
-        assert_eq!(b.failed(A), Failed { queued: true, verdict: Some(Verdict::NotWorking) });
+        assert_eq!(b.failed(A, S), Failed { queued: true, verdict: Some(Verdict::NotWorking) });
         assert_eq!(b.start_next(), Some((A.to_owned(), Search::Fast, vec!["s1".to_owned(), "s2".to_owned()])));
     }
 
@@ -611,7 +713,7 @@ mod tests {
         }
         assert_eq!(b.next_in(A), Some(SPARSE_EVERY));
         for n in 1..SPARSE_EVERY {
-            let f = b.failed(A);
+            let f = b.failed(A, S);
             assert!(!f.queued, "{n}");
             assert_eq!(f.verdict.is_some(), n == 1, "итог — один раз");
         }
@@ -627,15 +729,15 @@ mod tests {
         assert_eq!(b.recovered(A), Some(Verdict::Works));
         assert_eq!(b.recovered(A), None);
         assert_eq!((b.has_episode(A), b.next_in(A)), (false, None));
-        b.failed(A);
+        b.failed(A, S);
         assert_eq!(b.start_next(), Some((A.to_owned(), Search::Fast, vec![])));
-        b.ended(A, Ended::Empty, vec![]);
+        b.ended(A, Ended::Empty);
         assert_eq!(b.recovered(A), None, "сервера не ставили");
         // Ответил во время поиска: конец поиска обрыва не возвращает.
-        b.failed(A);
+        b.failed(A, S);
         b.start_next().unwrap();
         b.recovered(A);
-        b.ended(A, Ended::Swapped, vec!["s".to_owned()]);
+        b.ended(A, Ended::Swapped);
         assert!(!b.has_episode(A));
     }
 
@@ -643,7 +745,7 @@ mod tests {
     #[test]
     fn recovered_leaves_queue() {
         let mut b = Book::default();
-        b.failed(A);
+        b.failed(A, S);
         b.recovered(A);
         assert_eq!(b.start_next(), None);
     }
@@ -653,13 +755,13 @@ mod tests {
     fn two_tunnels_one_at_a_time() {
         let mut b = Book::default();
         round(&mut b, Ended::Empty, &["s"]);
-        b.failed(A);
-        b.failed(B);
+        b.failed(A, S);
+        b.failed(B, S);
         assert_eq!(b.start_next(), Some((A.to_owned(), Search::Full, vec!["s".to_owned()])));
         assert_eq!(b.start_next(), None);
-        b.ended(B, Ended::Empty, vec![]);
+        b.ended(B, Ended::Empty);
         assert_eq!(b.start_next(), None, "конец чужого поиска места не освобождает");
-        b.ended(A, Ended::Empty, vec![]);
+        b.ended(A, Ended::Empty);
         assert_eq!(b.start_next(), Some((B.to_owned(), Search::Fast, vec![])));
     }
 
@@ -667,15 +769,15 @@ mod tests {
     #[test]
     fn forget_active_and_queued() {
         let mut b = Book::default();
-        b.failed(A);
-        b.failed(B);
+        b.failed(A, S);
+        b.failed(B, S);
         b.start_next().unwrap();
         b.forget(B);
         b.forget(A);
-        b.ended(A, Ended::Swapped, vec!["s".to_owned()]);
+        b.ended(A, Ended::Swapped);
         assert_eq!((b.has_episode(A), b.has_episode(B)), (false, false));
         assert_eq!(b.start_next(), None);
-        assert!(b.failed(A).queued);
+        assert!(b.failed(A, S).queued);
     }
 
     // Мутация: обнулять `skipped` при выдаче → следующий поиск через шесть серий, красный.
@@ -696,7 +798,7 @@ mod tests {
             assert_eq!(round(&mut b, e, &[]), Some(Search::Short));
         }
         assert_eq!(b.next_in(A), Some(SPARSE_EVERY));
-        b.failed(A);
+        b.failed(A, S);
         assert_eq!(b.episodes[A].tried, ["s"], "поставленный до отмены помнится");
     }
 
@@ -705,16 +807,16 @@ mod tests {
     fn next_in_counts_down() {
         let mut b = Book::default();
         assert_eq!(b.next_in(A), None);
-        b.failed(A);
+        b.failed(A, S);
         assert_eq!(b.next_in(A), None, "ждёт очереди");
         b.start_next().unwrap();
         assert_eq!(b.next_in(A), None, "идёт");
-        b.ended(A, Ended::Empty, vec![]);
+        b.ended(A, Ended::Empty);
         assert_eq!(b.next_in(A), Some(1));
         round(&mut b, Ended::Empty, &[]);
         for left in (1..=SPARSE_EVERY).rev() {
             assert_eq!(b.next_in(A), Some(left));
-            b.failed(A);
+            b.failed(A, S);
         }
         assert_eq!(b.next_in(A), None);
     }
@@ -723,9 +825,52 @@ mod tests {
     #[test]
     fn another_reason_is_news() {
         let mut b = Book::default();
-        b.failed(A);
+        b.failed(A, S);
         let got: Vec<bool> = ["x", "x", "y", "y", "x"].map(|code| b.is_news(A, code)).into();
         assert_eq!(got, [true, false, true, false, true]);
+    }
+
+    // B67: адреса, которого модуль не ставил, обрыв не знает. Мутация: `follow` всегда `true` / не сверять
+    // прежний адрес перед записью → красный.
+    #[test]
+    fn servers_of_others_are_seen() {
+        let mut b = Book::default();
+        assert!(b.follow(A, "x", true), "обрыва нет");
+        b.failed(A, S);
+        assert!(!b.placing(A, S, "s1"), "операция не идёт");
+        b.start_next().unwrap();
+        assert!(!b.is_placed(A));
+        assert!(!b.placing(A, "x", "s1"));
+        place(&mut b, &["s1"]);
+        assert!(b.is_placed(A));
+        // Запись ещё в пути: адрес может быть любым из двух.
+        assert!(b.follow(A, S, false) && b.follow(A, "s1", false));
+        assert!(!b.follow(A, "x", false));
+        b.ended(A, Ended::Cancelled);
+        assert!(b.follow(A, "s1", true));
+        assert!(!b.follow(A, S, true), "прежний вернул человек");
+        b.forget(A);
+        assert!(!b.placing(A, "s1", "s2"));
+    }
+
+    // Сервер не встал: ядро отвергло запись либо молчит о ней, а в снимке прежний. Итога ждать не о чем.
+    // Мутация: не убирать отвергнутый / ждать итога прежнего → красный.
+    #[test]
+    fn server_that_did_not_land() {
+        let mut b = Book::default();
+        b.failed(A, S);
+        b.start_next().unwrap();
+        place(&mut b, &["s1", "s2"]);
+        b.not_placed(A);
+        b.ended(A, Ended::Failed);
+        assert_eq!(b.episodes[A].tried, ["s1"]);
+        assert!(b.follow(A, "s1", true));
+        b.failed(A, S);
+        b.start_next().unwrap();
+        place(&mut b, &["s3"]);
+        b.ended(A, Ended::Swapped);
+        assert!(b.follow(A, "s1", true));
+        assert_eq!(b.failed(A, S), Failed { queued: true, verdict: None });
     }
 
     // Итог сервера, о котором операция не сказала. Мутация: `awaits` только у живого обрыва → красный.
@@ -734,7 +879,7 @@ mod tests {
         let mut b = Book::default();
         b.awaits(A, "s");
         b.awaits(A, "s");
-        assert_eq!(b.failed(A), Failed { queued: true, verdict: Some(Verdict::NotWorking) });
+        assert_eq!(b.failed(A, S), Failed { queued: true, verdict: Some(Verdict::NotWorking) });
         assert_eq!(b.start_next(), Some((A.to_owned(), Search::Fast, vec!["s".to_owned()])));
         b.awaits(B, "s");
         assert_eq!(b.recovered(B), Some(Verdict::Works));

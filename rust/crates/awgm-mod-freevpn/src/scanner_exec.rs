@@ -927,7 +927,7 @@ impl ScannerRuntime {
             max_candidates: run.search.candidates(),
             ..GetWarpRequest::default()
         };
-        let auto = AutoTask { run, placed: Vec::new(), done };
+        let auto = AutoTask { run, before: None, written: None, done };
         self.launch_get_warp(st, req, api::salt_now(), now_unix, Some(auto)).await?;
         Ok(end)
     }

@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use awgm_proto::check::CheckCause;
 use awgm_proto::tunnel::{NDMS_SILENT, Tunnel, TunnelState};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
@@ -21,6 +22,7 @@ use zeroize::Zeroize;
 
 use crate::api::{self, St, SwapBy, SwapStep, WarpCreateOptions};
 use crate::autoswap::{AutoEnd, AutoRun, Ended};
+use crate::data::Place;
 use crate::error::FreeVpnError;
 use crate::fetch;
 use crate::log;
@@ -554,9 +556,18 @@ impl Drop for SecretScrubber {
 /// Операция автоподмены: чем искать и кому сказать итог.
 pub(crate) struct AutoTask {
     pub run: AutoRun,
-    /// Серверы, которые операция уже поставила.
-    pub placed: Vec<String>,
+    /// Туннель, каким он был до операции: у «переехавшего» прежний сервер работает (B67).
+    pub before: Option<Before>,
+    /// Последний сервер, который операция поставила.
+    pub written: Option<String>,
     pub done: oneshot::Sender<AutoEnd>,
+}
+
+/// Туннель и всё, что модуль о нём помнит.
+pub(crate) struct Before {
+    pub tunnel: Tunnel,
+    pub place: Option<Place>,
+    pub mask: Option<String>,
 }
 
 pub(crate) struct GetWarpTaskArgs {
@@ -588,13 +599,13 @@ pub(crate) async fn execute_get_warp_task(
 
     let mut found = MaskSearch::default();
     let outcome = run_get_warp_pipeline(&mut args, &mut scrubber, &mut found).await;
+    let outcome = bring_back(&mut args, outcome).await;
     let auto = args.auto.take().map(|task| {
-        let mut end = match &outcome {
+        let end = match &outcome {
             StepOutcome::Done(_) => AutoEnd { ended: Ended::Swapped, ..AutoEnd::cancelled() },
             StepOutcome::Cancelled => AutoEnd::cancelled(),
             StepOutcome::Failed(_, e) => AutoEnd::failed(e),
         };
-        end.placed = task.placed;
         (task.done, end)
     });
 
@@ -680,6 +691,50 @@ async fn publish_stage(runtime: &ScannerRuntime, st: &St, run_id: u64, stage: Ge
     }
 }
 
+/// Сервер «переехал», но работал, а найденные туннелю не ответили: связь важнее города — туннелю
+/// возвращается прежний, а исход операции остаётся. Отменённая операция возвращает его, только если
+/// автоподмену выключили: иначе туннель починит следующая серия провалов.
+async fn bring_back(args: &mut GetWarpTaskArgs, outcome: StepOutcome) -> StepOutcome {
+    let Some(task) = &mut args.auto else {
+        return outcome;
+    };
+    let (Some(before), Some(from)) = (task.before.take(), task.written.take()) else {
+        return outcome;
+    };
+    let cancelled = match &outcome {
+        StepOutcome::Done(_)
+        | StepOutcome::Failed(_, FreeVpnError::OutcomeUnknown(_) | FreeVpnError::TunnelGone(_)) => {
+            return outcome;
+        }
+        StepOutcome::Failed(..) => false,
+        StepOutcome::Cancelled => {
+            let off = args.st.data().autoswap_off.contains(&args.req.target_id);
+            if !off || args.runtime.is_create_in_flight() {
+                return outcome;
+            }
+            true
+        }
+    };
+    let guard = args.runtime.mark_create_in_flight();
+    let (tx, rx) = oneshot::channel();
+    let st = args.st.clone();
+    args.runtime.spawn_bg_task(async move {
+        let _guard = guard;
+        if let Err(e) = api::return_server(&st, &before, &from).await {
+            log::warn(format_args!("прежний сервер туннеля {} не возвращён: {e}", before.tunnel.id));
+        }
+        let _ = tx.send(());
+    });
+    if cancelled {
+        return outcome;
+    }
+    tokio::select! {
+        biased;
+        _ = args.cancel_rx.wait_for(|c| *c) => StepOutcome::Cancelled,
+        _ = rx => outcome,
+    }
+}
+
 /// Туннель, у которого операция меняет сервер.
 struct SwapTarget {
     mode: TargetMode,
@@ -751,6 +806,16 @@ async fn run_get_warp_pipeline(
             Err(e) => return StepOutcome::Failed(GetWarpStage::Account, e),
         }
     };
+    if let (Some(task), Some(t)) = (&mut args.auto, &target)
+        && task.run.cause == Some(CheckCause::SkippedPlace)
+    {
+        let id = &args.req.target_id;
+        task.before = snapshot.raw_tunnel(t.mode, id).map(|tunnel| Before {
+            place: data.place_of(id, &tunnel.peer.endpoint).cloned(),
+            mask: data.masks.get(id).cloned(),
+            tunnel,
+        });
+    }
     let resolved_route = match resolve_scan_route(
         &args.req.ifname,
         &data.config.scan_interface,
@@ -822,14 +887,7 @@ async fn run_get_warp_pipeline(
     // ── Стадия 2: поиск рабочего сервера (без пропускаемых площадок и нынешнего сервера) ──
     publish_stage(&runtime, &st, run_id, GetWarpStage::Search).await;
 
-    // С этой маскировкой идёт поиск, её же получит туннель. Автоподмена чинит туннель, а не меняет
-    // его настройки: начинает с его собственной.
-    let own_awg = target.as_ref().filter(|_| auto.is_some()).map(|t| &t.awg);
-    let wanted_awg = own_awg.unwrap_or(&data.config.awg);
-    let base_awg = match warp::resolve_awg_for_conf(wanted_awg, None, Protocol::Awg) {
-        Ok(a) => a,
-        Err(e) => return StepOutcome::Failed(GetWarpStage::Search, e),
-    };
+    let own_awg = target.as_ref().filter(|_| auto.is_some()).map(|t| t.awg.clone());
     let mut filters = build_get_warp_filters(&args.req, &data.config.exclude_colos);
     if let Some(run) = &auto {
         filters.adaptive = run.search.masking();
@@ -856,11 +914,28 @@ async fn run_get_warp_pipeline(
         salt: args.salt,
         emit_rejects: true,
     };
-    let params = match build_scan_params_for_route(&scan_req, &scan_account, &base_awg, &build_ctx)
-    {
-        Ok(p) => p,
-        Err(e) => return StepOutcome::Failed(GetWarpStage::Search, e),
+    let search_with = |awg: &AwgParams| {
+        let awg = warp::resolve_awg_for_conf(awg, None, Protocol::Awg)?;
+        let params = build_scan_params_for_route(&scan_req, &scan_account, &awg, &build_ctx)?;
+        Ok::<_, FreeVpnError>((awg, params))
     };
+    // С этой маскировкой идёт поиск, её же получит туннель. Автоподмена чинит туннель, а не меняет
+    // его настройки: начинает с его собственной. Её движок не принимает — это то же, что «с ней не
+    // ответил ни один»: сразу наборы подбора, и туннель получает сработавший.
+    let mut unfit = false;
+    let (base_awg, params) = match (search_with(own_awg.as_ref().unwrap_or(&data.config.awg)), &own_awg) {
+        (Ok(ready), _) => ready,
+        (Err(e), None) => return StepOutcome::Failed(GetWarpStage::Search, e),
+        (Err(_), Some(own)) => {
+            unfit = true;
+            let set = AwgParams::default();
+            match search_with(&merge_preserved_awg3(set.clone(), own)).or_else(|_| search_with(&set)) {
+                Ok(ready) => ready,
+                Err(e) => return StepOutcome::Failed(GetWarpStage::Search, e),
+            }
+        }
+    };
+    filters.adaptive |= unfit;
 
     let mut last_pub = Instant::now()
         .checked_sub(STREAM_PROGRESS_THROTTLE)
@@ -975,9 +1050,8 @@ async fn run_get_warp_pipeline(
     // Маскировку, которую нашёл подбор, получает и туннель. Найденная автоподменой — только он:
     // общие настройки меняет человек. Своя подошла — в записи её нет, туннель остаётся при ней.
     let (selected_awg, put_awg) = if auto.is_some() {
-        let picked = found.picked().cloned().map(|p| {
-            validate_awg_params(merge_preserved_awg3(p, &base_awg))
-        });
+        let picked = found.picked().cloned().or_else(|| unfit.then(|| base_awg.clone()));
+        let picked = picked.map(|p| validate_awg_params(merge_preserved_awg3(p, &base_awg)));
         match picked.transpose() {
             Ok(picked) => (picked.clone().unwrap_or(base_awg), picked),
             Err(e) => return StepOutcome::Failed(GetWarpStage::Masking, e),
@@ -1067,7 +1141,7 @@ async fn run_get_warp_pipeline(
             return outcome;
         };
         if let Some(task) = &mut args.auto {
-            task.placed.push(result.endpoint.clone());
+            task.written = Some(result.endpoint.clone());
         }
         // Смена сервера о создании не знает: это из первой записи.
         if let Some(first) = written.take() {
@@ -1086,6 +1160,8 @@ async fn run_get_warp_pipeline(
         match await_connection(&st, &result, &mut changes, &mut args.cancel_rx).await {
             Ok(Connection::Up) => return StepOutcome::Done(result),
             Ok(Connection::Cancelled) => return StepOutcome::Cancelled,
+            // Автоподмена повторяет поиск, пока туннель лежит: о неудаче говорит строка об операции.
+            Ok(Connection::Silent) if auto.is_some() => {}
             Ok(Connection::Silent) => log::warn(format_args!(
                 "туннель {} не подключился к серверу {}",
                 result.tunnel_id, result.endpoint

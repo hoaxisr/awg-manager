@@ -198,9 +198,9 @@ impl SnapshotDir {
                 used_ipv4.push(address_v4.clone());
             }
             let colo = data
-                .place_of(&id, &t.peer.endpoint)
-                .map(|p| p.colo.clone())
-                .unwrap_or_default();
+                .colo_of(&id, &t.peer.endpoint)
+                .unwrap_or_default()
+                .to_owned();
             let running = t.state == TunnelState::Running;
             let awg = warp_awg_from_proto(&t.interface.awg);
             let generated = data.masks.get(&id).is_some_and(|m| *m == mask_print(&t.interface.awg));
@@ -614,6 +614,18 @@ struct EditInterface {
     awg: ProtoAwgParams,
 }
 
+impl EditInterface {
+    /// Интерфейс туннеля `t`, каким был, с маскировкой `awg`.
+    fn with_awg(t: &Tunnel, awg: ProtoAwgParams) -> Self {
+        Self {
+            addresses: t.interface.addresses.clone(),
+            mtu: t.interface.mtu,
+            dns: t.interface.dns.iter().map(ToString::to_string).collect(),
+            awg,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct EditPeer {
@@ -727,12 +739,7 @@ pub fn build_swap_body(
                 })
                 .unwrap_or_else(|| t.interface.awg.clone())
         };
-        Some(EditInterface {
-            addresses: t.interface.addresses.clone(),
-            mtu: t.interface.mtu,
-            dns: t.interface.dns.iter().map(ToString::to_string).collect(),
-            awg,
-        })
+        Some(EditInterface::with_awg(t, awg))
     } else {
         None
     };
@@ -747,6 +754,16 @@ pub fn build_swap_body(
         },
         check: (t.check.settings.exclude_colos != exclude_colos).then_some(EditCheck { exclude_colos }),
     }
+}
+
+/// Тело `PUT`, которое возвращает туннелю `now` сервер, маскировку и города проверки, какими они были у
+/// `before`.
+pub fn build_return_body(now: &Tunnel, before: &Tunnel) -> EditSwapBody {
+    let colos = before.check.settings.exclude_colos.clone();
+    let mut body = build_swap_body(now, &before.peer.endpoint, None, &SwapOptions::default(), colos);
+    let awg = &before.interface.awg;
+    body.interface = (now.interface.awg != *awg).then(|| EditInterface::with_awg(now, awg.clone()));
+    body
 }
 
 #[derive(Debug)]

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::error::FreeVpnError;
-use crate::scanner::is_zero_u32;
+use crate::scanner::{is_false, is_zero_u32};
 use crate::warp::{
     AwgParams, FreeVpnConfig, TunnelAccount, WarpAccount, normalize_awg_params, normalize_code,
     normalize_config,
@@ -61,7 +61,7 @@ pub struct PendingCreate {
     pub temp_created: bool,
 }
 
-/// Место сервера `endpoint`: код площадки Cloudflare.
+/// Место сервера `endpoint`, который поставил модуль: код площадки Cloudflare, пусто — неизвестна.
 // Без `deny_unknown_fields`: в файле прежних сборок рядом лежит `loc`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,13 +75,10 @@ pub struct Place {
 }
 
 impl Place {
-    /// `None` — площадка неизвестна.
-    pub fn new(colo: &str, endpoint: &str, since: u64) -> Option<Self> {
-        Some(Self {
-            colo: normalize_code(colo)?,
-            endpoint: endpoint.trim().to_owned(),
-            since,
-        })
+    /// `None` — сервер поставил не модуль: он не из поиска (`found`), и площадку никто не назвал.
+    pub fn new(colo: &str, endpoint: &str, since: u64, found: bool) -> Option<Self> {
+        let colo = normalize_code(colo).or_else(|| found.then(String::new))?;
+        Some(Self { colo, endpoint: endpoint.trim().to_owned(), since })
     }
 }
 
@@ -118,12 +115,15 @@ pub struct SwapRecord {
     /// Только у автоподмены: пусто — итога ещё нет.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
+    /// Сервер сменили раньше, чем проверка о нём сказала: итога не будет.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub closed: bool,
 }
 
 impl SwapRecord {
     /// Поставила автоподмена, а итога ещё нет.
     fn awaits_verdict(&self) -> bool {
-        self.auto && self.verdict.is_none()
+        self.auto && self.verdict.is_none() && !self.closed
     }
 }
 
@@ -311,10 +311,29 @@ impl ModuleData {
             *last = record;
             return;
         }
+        if let Some(last) = log.items.last_mut() {
+            last.closed |= last.awaits_verdict();
+        }
         log.total = log.total.saturating_add(1);
         log.items.push(record);
         let extra = log.items.len().saturating_sub(HISTORY_MAX);
         log.items.drain(..extra);
+    }
+
+    /// Отменяет смену, последним сервером которой был `from`: туннелю вернули прежний, с его местом и
+    /// отпечатком маскировки.
+    pub fn undo_swap(&mut self, id: &str, from: &str, place: Option<Place>, mask: Option<String>) {
+        match place {
+            Some(place) => self.places.insert(id.to_owned(), place),
+            None => self.places.remove(id),
+        };
+        self.set_mask(id, mask);
+        if let Some(log) = self.swaps.get_mut(id)
+            && log.items.last().is_some_and(|r| r.auto && r.new_endpoint == from)
+        {
+            log.items.pop();
+            log.total = log.total.saturating_sub(1);
+        }
     }
 
     /// Когда туннелю поставлен сервер `endpoint`; `None` — неизвестно. Место есть не у каждого
@@ -353,6 +372,23 @@ impl ModuleData {
         }
     }
 
+    /// Стоит ли у туннеля не тот сервер, о котором история ждёт итога.
+    pub fn verdict_is_stale(&self, tunnel_id: &str, endpoint: &str) -> bool {
+        self.swaps
+            .get(tunnel_id)
+            .and_then(|log| log.items.last())
+            .is_some_and(|r| r.awaits_verdict() && r.new_endpoint != endpoint)
+    }
+
+    /// Закрывает без итога запись о сервере, которого у туннеля больше нет: стоит `endpoint`.
+    pub fn close_swap(&mut self, tunnel_id: &str, endpoint: &str) {
+        if self.verdict_is_stale(tunnel_id, endpoint)
+            && let Some(last) = self.swaps.get_mut(tunnel_id).and_then(|l| l.items.last_mut())
+        {
+            last.closed = true;
+        }
+    }
+
     /// Запоминает отпечаток собранной модулем маскировки туннеля; `None` — маскировка дана
     /// пользователем, восстановить её модуль не сможет.
     pub fn set_mask(&mut self, tunnel_id: &str, print: Option<String>) {
@@ -371,6 +407,16 @@ impl ModuleData {
         self.places
             .get(tunnel_id)
             .filter(|p| p.endpoint == endpoint)
+    }
+
+    /// Площадка сервера `endpoint`: `Some("")` — неизвестна, `None` — сервер поставил не модуль. Если об
+    /// исходе `PUT` ядро не сказало, места нет, а запись истории есть.
+    pub fn colo_of(&self, tunnel_id: &str, endpoint: &str) -> Option<&str> {
+        let swap = || {
+            let last = self.swaps.get(tunnel_id)?.items.last()?;
+            (last.auto && last.new_endpoint == endpoint).then_some(last.colo.as_str())
+        };
+        self.place_of(tunnel_id, endpoint).map(|p| p.colo.as_str()).or_else(swap)
     }
 
     /// Проверяет, совпадает ли аккаунт с текущим основным слотом (защищает от снятия регистрации
@@ -466,23 +512,22 @@ impl ModuleData {
 }
 
 /// Города, выход в которых проверка ядра считает провалом: пропускаемые, кроме `colo` — города, с
-/// которым сервер поставлен. Поиск пропускаемых не выдаёт, такой город там — выбор пользователя.
+/// которым сервер поставлен. Поиск пропускаемых не выдаёт, такой город там — выбор пользователя. `None` —
+/// сервер поставил не модуль: города никто не выбирал, судить по нему нельзя.
 /// По алфавиту: список сверяется с тем, что стоит в ядре.
 pub fn exclusions_for(config: &FreeVpnConfig, colo: Option<&str>) -> Vec<String> {
-    let mut out: Vec<String> = config
-        .exclude_colos
-        .iter()
-        .filter(|c| Some(c.as_str()) != colo)
-        .cloned()
-        .collect();
+    let Some(colo) = colo else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> =
+        config.exclude_colos.iter().filter(|c| *c != colo).cloned().collect();
     out.sort_unstable();
     out
 }
 
 /// [`exclusions_for`] своего туннеля с сервером `endpoint`.
 pub fn check_exclusions(d: &ModuleData, tunnel_id: &str, endpoint: &str) -> Vec<String> {
-    let place = d.place_of(tunnel_id, endpoint);
-    exclusions_for(&d.config, place.map(|p| p.colo.as_str()))
+    exclusions_for(&d.config, d.colo_of(tunnel_id, endpoint))
 }
 
 /// Сопоставляет две учётные записи WARP.
@@ -519,6 +564,7 @@ mod tests {
             colo: String::new(),
             ping_ms: 0,
             verdict: None,
+            closed: false,
         }
     }
 
@@ -536,6 +582,19 @@ mod tests {
         let log = &d.swaps["t-1"];
         assert_eq!((log.total, log.items.len()), (25, HISTORY_MAX));
         assert_eq!((log.items[0].at, log.items[19].at), (6, 25));
+    }
+
+    // B69: следующая смена закрывает запись, чей итог так и не пришёл. Мутация: не закрывать → красный.
+    #[test]
+    fn next_swap_closes_the_last_one() {
+        let mut d = ModuleData::default();
+        d.mark_owned("t-1".to_owned());
+        for (n, auto) in [(1, true), (2, true), (3, false), (4, false)] {
+            d.record_swap("t-1", SwapRecord { auto, ..record(n) }, false);
+        }
+        let closed: Vec<bool> = d.swaps["t-1"].items.iter().map(|r| r.closed).collect();
+        assert_eq!(closed, [true, true, false, false]);
+        assert!(!d.awaits_verdict());
     }
 
     // Файл прежней сборки: ни одного нового поля, `loc` у места, `autoRename` в настройках.
