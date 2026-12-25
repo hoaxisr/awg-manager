@@ -424,6 +424,14 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<Option<SocketAddr>,
     {
         wg_endpoint(op, l.kernel(), &t.peer().public_key, ep).await?;
     }
+    // keepalive нового пира — отдельным запросом, когда адрес сервера уже в ядре: он сразу
+    // начинает рукопожатие. Внутри батча порядок не помогает: адрес NDMS отдаёт ядру в конце
+    // запроса, рукопожатие уходит без него, следующее — через 5 с. Стенд (KN-1810, NDMS 5.2.2),
+    // до рукопожатия: одним запросом — 5,0–5,2 с, 8 из 8; двумя подряд — 0,2 с, 6 из 8 (оба
+    // промаха — один и тот же сервер). Отказ — как отказ батча: повтор ставит пира целиком.
+    if renewed && let Some(ka) = &t.peer().persistent_keepalive {
+        op.batch(&[own.peer(own::peer_keepalive(&t.peer().public_key, Some(ka)))], None).await?;
+    }
     Ok(ep)
 }
 
@@ -536,10 +544,7 @@ fn peer_renewed(t: &Tunnel, old: &Tunnel) -> bool {
 
 /// Пир целиком. Пир ставится заново — `peer no` старого в том же батче (B13) и `connect`
 /// нового: у свежего пира его нет, а старт идёт только при следующем запуске.
-/// keepalive нового пира — последней командой: он шлёт рукопожатие сразу, и, поставленный до
-/// `allow-ips` и `connect`, первое рукопожатие терял — WireGuard повторяет через 5 с. Стенд
-/// (KN-1810, NDMS 5.2.2), до рукопожатия: вместе с пиром — 4,8 / 0 / 4,6 / 0 с, последним —
-/// 0,2 с в 8 прогонах из 8.
+/// keepalive нового пира здесь нет: его ставит `edit_steps` после батча.
 /// `ep` — у нового пира; иначе endpoint не шлётся.
 fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>) -> Vec<Value> {
     let (p, op) = (t.peer(), old.peer());
@@ -555,15 +560,14 @@ fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>)
     };
     let allowed = allowed_ips(&p.allowed_ips);
     let ep = ep.map(ndms_endpoint);
-    let ka = p.persistent_keepalive.as_deref();
     if renewed {
         return vec![
             own.peer(own::peer_no(&op.public_key)),
             own.peer(own::peer_new(&p.public_key, psk, ep.as_deref(), &allowed)),
             own.peer(own::peer_connect(&p.public_key, via_of(t))),
-            own.peer(own::peer_keepalive(&p.public_key, ka)),
         ];
     }
+    let ka = p.persistent_keepalive.as_deref();
     let mut cmds = vec![own.peer(own::peer_full(&p.public_key, psk, ep.as_deref(), &allowed, ka))];
     // `allow-ips` инкрементальное: снятые правкой сети — своими командами (приёмка
     // задачи 17), после полного пира: отвергнут он — работающий пир не теряет прежние
@@ -974,7 +978,6 @@ mod tests {
             "allow-ips": [{"address": "0.0.0.0", "mask": "0.0.0.0"}]}));
         let new = b.iter().position(|c| *c == full).unwrap_or_else(|| panic!("новый пир: {b:?}"));
         assert!(no < new, "{b:?}");
-        assert_eq!(b.last(), Some(&peer_b(json!({"key": NEW_KEY, "keepalive-interval": {"no": true}}))), "{b:?}");
     }
 
     fn allow_no_b(a: &str, m: &str) -> Value {
@@ -1487,15 +1490,15 @@ mod tests {
     }
 
     // Смена сервера у прежнего ключа: пир снят и поставлен заново одним батчем — сеанс с прежним
-    // сервером не переживает правку. PSK — из записи: он ушёл вместе с пиром. keepalive —
-    // последним: он шлёт рукопожатие сразу, и до `allow-ips` и `connect` оно терялось (5 с).
-    // Мутация: без `peer no` / PSK `Keep` / без `connect` / keepalive вместе с пиром или до
-    // `connect` → красный.
+    // сервером не переживает правку. PSK — из записи: он ушёл вместе с пиром. keepalive — вторым
+    // запросом: до конца первого адреса сервера в ядре нет, и рукопожатие терялось (5 с). Нет его в
+    // записи — нет и запроса. Мутация: без `peer no` / PSK `Keep` / без `connect` / keepalive в
+    // батче / снятие отсутствующего → красный.
     #[tokio::test]
     async fn tunnels_edit_endpoint_same_key_renews_peer_in_one_batch() {
-        for (conf, wan, connect, ka, sent) in [
-            ("running", WanRef::Auto, json!(true), Some("25"), json!({"interval": 25})),
-            ("disabled", WanRef::Iface("PPPoE0".into()), json!({"via": "PPPoE0"}), None, json!({"no": true})),
+        for (conf, wan, connect, ka) in [
+            ("running", WanRef::Auto, json!(true), Some("25")),
+            ("disabled", WanRef::Iface("PPPoE0".into()), json!({"via": "PPPoE0"}), None),
         ] {
             let x = linked(
                 tun_with(|c| {
@@ -1518,31 +1521,36 @@ mod tests {
             assert_eq!(r.result, Ok(Some("192.0.2.7:2408".parse().unwrap())), "{conf}");
             let full = json!({"key": KEY, "preshared-key": PSK, "endpoint": {"address": "192.0.2.7:2408"},
                 "allow-ips": [{"address": "10.1.0.0", "mask": "255.255.0.0"}]});
-            let want = [
-                json!({"key": KEY, "no": true}),
-                full,
-                json!({"key": KEY, "connect": connect}),
-                json!({"key": KEY, "keepalive-interval": sent}),
-            ]
-            .map(peer_b);
-            assert_eq!(x.posts(), [json!(want)], "{conf}");
+            let batch = [json!({"key": KEY, "no": true}), full, json!({"key": KEY, "connect": connect})].map(peer_b);
+            let mut want = vec![json!(batch)];
+            if ka.is_some() {
+                want.push(json!([peer_b(json!({"key": KEY, "keepalive-interval": {"interval": 25}}))]));
+            }
+            assert_eq!(x.posts(), want, "{conf}");
             assert!(x.rec.lines().is_empty(), "{:?}", x.rec.lines());
         }
     }
 
-    // Новый сервер по IPv6: в батче заглушка, настоящий адрес — `wg set` после него.
-    // Мутация: `wg set` только при смене WAN → красный.
+    // Новый сервер по IPv6: в батче заглушка, настоящий адрес — `wg set` после него, и лишь затем
+    // keepalive: раньше рукопожатие ушло бы на заглушку. Порядок виден по отказу `wg set`: запроса
+    // с keepalive нет. Мутация: `wg set` только при смене WAN / keepalive до него → красный.
     #[tokio::test]
     async fn tunnels_edit_endpoint_to_v6_renews_peer_then_wg_set() {
-        let x = linked(tun_with(|_| {}), LABEL, "running").await;
-        let old = x.edit(|p| p.endpoint = "[2001:db8::7]:2408".into()).await;
-        assert!(matches!(apply_edit(&x.w, &x.id, &old).await.result, Ok(Some(_))));
-        let posts = x.posts();
-        let b = posts[0].as_array().unwrap();
-        assert_eq!(b[0], peer_b(json!({"key": KEY, "no": true})), "{b:?}");
-        assert!(b[1].to_string().contains(r#""endpoint":{"address":"127.0.0.1:1"}"#), "{b:?}");
-        assert_eq!(b[2], peer_b(json!({"key": KEY, "connect": true})), "{b:?}");
-        assert_eq!(x.rec.lines(), vec![format!("{WG} set {K} peer {KEY} endpoint [2001:db8::7]:2408")]);
+        for wg_ok in [true, false] {
+            let x = linked(tun_with(|c| c.peer.persistent_keepalive = Some("25".into())), LABEL, "running").await;
+            if !wg_ok {
+                x.rec.rule("endpoint", Run::Fail);
+            }
+            let old = x.edit(|p| p.endpoint = "[2001:db8::7]:2408".into()).await;
+            assert_eq!(apply_edit(&x.w, &x.id, &old).await.result.is_ok(), wg_ok);
+            let posts = x.posts();
+            let b = posts[0].as_array().unwrap();
+            assert_eq!(b[0], peer_b(json!({"key": KEY, "no": true})), "{b:?}");
+            assert!(b[1].to_string().contains(r#""endpoint":{"address":"127.0.0.1:1"}"#), "{b:?}");
+            assert_eq!(b[2], peer_b(json!({"key": KEY, "connect": true})), "{b:?}");
+            assert_eq!(x.rec.lines(), vec![format!("{WG} set {K} peer {KEY} endpoint [2001:db8::7]:2408")]);
+            assert_eq!(posts.len(), if wg_ok { 2 } else { 1 }, "{posts:?}");
+        }
     }
 
     // Сервер и WAN одной правкой: `connect` один, по новой привязке. Мутация: `connect` ещё и

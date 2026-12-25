@@ -204,7 +204,7 @@ pub fn peer_full(key: &str, psk: Psk<'_>, endpoint: Option<&str>, allowed: &[(St
     p
 }
 
-/// Пир без keepalive: у нового пира он — последней командой (`peer_keepalive`).
+/// Пир без keepalive: у нового пира он — отдельным запросом (`peer_keepalive`).
 pub fn peer_new(key: &str, psk: Psk<'_>, endpoint: Option<&str>, allowed: &[(String, String)]) -> Value {
     let allow: Vec<Value> = allowed.iter().map(|(a, m)| json!({"address": a, "mask": m})).collect();
     let mut p = json!({"key": key, "allow-ips": allow});
