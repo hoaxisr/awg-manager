@@ -444,9 +444,15 @@ impl Inner {
             st.insert(key, now);
             return;
         }
-        if now.state == PortState::NotApplied && now.reason.as_deref() != Some(NO_WAN) {
+        let whole = match now.state {
+            PortState::NotApplied => now.reason.as_deref() == Some(NO_WAN),
+            PortState::Applied => now.reason.is_none(),
+            PortState::Removed => true,
+        };
+        if !whole {
             let why = now.reason.as_deref().filter(|_| !told).unwrap_or("роутер отказал");
-            log::warn(format_args!("модуль {m}: порт {key} не открыт: {why}"));
+            let what = if now.state == PortState::Applied { "открыт не везде" } else { "не открыт" };
+            log::warn(format_args!("модуль {m}: порт {key} {what}: {why}"));
         }
         self.bus.publish(Event::Module { to: m.clone(), event: CoreEvent::PortChanged { proto: key.proto, port: key.port, state: now.state } });
         st.insert(key, now);
@@ -545,11 +551,14 @@ impl Inner {
             Some(w) => lost.get(w),
             None => lost.values().next().filter(|_| n.on.is_empty()),
         };
-        let now = match (gone, why, lost.first_key_value()) {
-            (Some(e), ..) => Some(Now::new(PortState::Removed, e)),
-            (None, Some(e), _) => shut(&e),
-            (None, None, Some((wan, e))) => shut(&format!("{wan}: {e}")),
-            (None, None, None) => (!unset).then_some(open),
+        let other = why.or_else(|| lost.first_key_value().map(|(wan, e)| format!("{wan}: {e}")));
+        // На текущем WAN порт открыт: беда на запасном — пояснение, модулю переключаться незачем.
+        let open_now = seen.wans.now.as_ref().is_some_and(|w| n.on.contains(w));
+        let now = match (gone, other) {
+            (Some(e), _) => Some(Now::new(PortState::Removed, e)),
+            (None, other) if open_now && (other.is_some() || !unset) => Some(Now { reason: other, ..open }),
+            (None, Some(e)) => shut(&e),
+            (None, None) => (!unset).then_some(open),
         };
         Step { claim: n, now, told }
     }
@@ -900,21 +909,25 @@ mod tests {
         task.abort();
     }
 
-    // На новом WAN не вышло — порт открыт не везде. Мутация: `applied`, если стоит хотя бы на текущем → красный.
+    // На запасном WAN не вышло — на текущем порт открыт, причина видна; стал текущим — не открыт. Мутации:
+    // `not_applied` от беды на запасном; причина потеряна → красный.
     #[tokio::test]
-    async fn ports_applied_only_if_everywhere() {
+    async fn ports_state_is_of_current_wan() {
         let mut x = px().await;
         x.opened(2053).await;
         x.go(Some(PPP), &[PPP, LTE]);
         x.f.rule("access-list", Reply::Status("boom"));
         x.p.converge(None).await;
         let (state, why) = x.state().await;
-        assert_eq!(state, PortState::NotApplied);
+        assert_eq!(state, PortState::Applied);
         assert!(why.as_deref().is_some_and(|w| w.starts_with("UsbLte0: ") && w.contains("boom")), "{why:?}");
-        assert_eq!(x.events(), [PortState::Applied, PortState::NotApplied]);
+        assert_eq!(x.events(), [PortState::Applied, PortState::Applied]);
         // Отказ в журнале один раз, порт в нём назван. Мутация: текст отказа и у службы → красный.
         let w = warns();
         assert_eq!((w.len(), w.iter().filter(|w| w.contains("boom")).count(), w.iter().filter(|w| w.contains("tcp/2053")).count()), (2, 1, 1), "{w:?}");
+        x.go(Some(LTE), &[PPP, LTE]);
+        x.p.converge(None).await;
+        assert_eq!(x.state().await.0, PortState::NotApplied);
         x.f.clear_rules();
         x.p.converge(None).await;
         assert_eq!((x.state().await, x.lines().len()), (APPLIED, 2));
@@ -1060,7 +1073,7 @@ mod tests {
         // На новом WAN её никто не удалял; на прежнем — по-прежнему нет.
         x.go(Some(LTE), &[PPP, LTE]);
         x.p.converge(None).await;
-        assert_eq!(x.state().await, (PortState::NotApplied, Some(format!("PPPoE0: {GONE}"))));
+        assert_eq!(x.state().await, (PortState::Applied, Some(format!("PPPoE0: {GONE}"))));
         assert_eq!(x.lines(), [open("_WEBADMIN_UsbLte0", "hello", 2053)]);
         x.go(Some(PPP), &[PPP, LTE]);
         x.p.converge(None).await;
@@ -1132,7 +1145,7 @@ mod tests {
         x.go(Some(LTE), &[PPP, LTE]);
         x.p.converge(None).await;
         x.p.converge(None).await;
-        assert_eq!(x.state().await, (PortState::NotApplied, Some(format!("PPPoE0: {EDITED}"))));
+        assert_eq!(x.state().await, (PortState::Applied, Some(format!("PPPoE0: {EDITED}"))));
         assert_eq!(x.lines(), [theirs.clone(), open("_WEBADMIN_UsbLte0", "hello", 2053)]);
         let left = |w: &[String]| w.len() == 1 && w[0].contains("tcp/2053") && w[0].contains("_WEBADMIN_PPPoE0");
         assert_eq!(warns().len(), 1);
