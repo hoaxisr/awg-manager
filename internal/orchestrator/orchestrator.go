@@ -734,8 +734,8 @@ func (o *Orchestrator) HandleEvent(ctx context.Context, event Event) error {
 	return o.executeActions(execCtx, actions)
 }
 
-// BringUpLimit — предел подъёма туннеля, отвязанного от вызывающего: ожидание
-// замка, остановка и запуск. Зависший роутер не должен держать замок вечно.
+// BringUpLimit — предел подъёма туннеля, отвязанного от вызывающего: остановка
+// и запуск. У перезапуска отсчёт идёт после взятия замка. Зависший роутер не должен держать замок вечно.
 const BringUpLimit = 2 * time.Minute
 
 // restartContext — контекст остановки и запуска одного перезапуска. Отмену

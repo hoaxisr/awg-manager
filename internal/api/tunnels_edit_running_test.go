@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
@@ -190,4 +192,34 @@ func TestEditTunnel_ClientGoneRestartCompletes(t *testing.T) {
 	if !synced {
 		t.Error("DNS выходов AWG: контекст отменён или без срока")
 	}
+}
+
+// slowConflictsSvc съедает весь срок, данный доведению правки.
+type slowConflictsSvc struct{ *ispChoiceSvc }
+
+func (s slowConflictsSvc) CheckAddressConflicts(ctx context.Context, _ string) []string {
+	<-ctx.Done()
+	return nil
+}
+
+// Перезапуск съел общий срок — DNS выходов AWG получает свой, а не истёкший.
+// Мутация: awgDNSSync(ctx, …) → красный.
+func TestEditTunnel_DNSSyncHasOwnDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, store := newTunnelsUpdateHarness(t, nil)
+		h.svc = slowConflictsSvc{&ispChoiceSvc{wan: wan.NewModel()}}
+		var syncErr error = errors.New("не вызван")
+		h.awgDNSSync = func(ctx context.Context, _ string) error { syncErr = ctx.Err(); return nil }
+		seedTunnel(t, store, &storage.AWGTunnel{ID: "awg10", Name: "t", Backend: "nativewg",
+			Interface: storage.AWGInterface{Address: "10.0.0.2/32", MTU: 1420},
+			Peer:      storage.AWGPeer{Endpoint: "198.51.100.1:51820", PublicKey: "pub"}})
+
+		if _, err := h.EditTunnel(context.Background(), "awg10", storage.AWGTunnel{
+			Interface: storage.AWGInterface{Address: "10.0.0.2/32", MTU: 1420, DNS: "9.9.9.9"}}); err != nil {
+			t.Fatal(err)
+		}
+		if syncErr != nil {
+			t.Errorf("DNS выходов AWG: %v", syncErr)
+		}
+	})
 }

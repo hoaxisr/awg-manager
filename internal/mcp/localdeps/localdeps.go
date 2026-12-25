@@ -938,7 +938,7 @@ func (l *Local) ReplaceTunnelConfig(ctx context.Context, id, cfg, newName string
 			return nil, err
 		}
 		l.publishTunnelList("mcp-replace-config")
-		return nil, fmt.Errorf("%w; the previous config is kept, but starting the tunnel again failed: %v", err, upErr)
+		return nil, fmt.Errorf("%w; the previous config is kept, but an error occurred while starting the tunnel again: %v", err, upErr)
 	}
 	if wasRunning {
 		if err := l.c.Tunnels.Stop(ctx, id); err != nil {

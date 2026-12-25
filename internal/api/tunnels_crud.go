@@ -604,7 +604,10 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 	// интерфейсе; синхронизация перечитывает запись сама (R2). Карточка уже
 	// сохранена, поэтому сбой — предупреждение.
 	if h.awgDNSSync != nil && saved.Interface.DNS != existing.Interface.DNS {
-		if err := h.awgDNSSync(ctx, id); err != nil {
+		// Срок свой: перезапуск выше мог съесть общий.
+		syncCtx, cancel := BringUpContext(ctx)
+		defer cancel()
+		if err := h.awgDNSSync(syncCtx, id); err != nil {
 			h.log.Warn("update", merged.Name, "DNS выходов AWG не обновлён: "+err.Error())
 			warnings = append(warnings, "DNS выходов AWG на этом туннеле не обновлён: "+err.Error())
 		}
