@@ -834,6 +834,7 @@ func TestWarpOps_SwapManaged_UpdatesObfuscationAndRestartsActiveTunnel(t *testin
 	ops, svc, store, rotated := newWarpOpsHarness(t, map[string]tunnel.State{
 		"awg11": tunnel.StateRunning,
 		"awg50": tunnel.StateRunning,
+		"awg51": tunnel.StateDisabled,
 		"awg12": tunnel.StateStopped,
 	})
 	initObf := storage.AWGObfuscation{
@@ -896,7 +897,8 @@ func TestWarpOps_SwapManaged_UpdatesObfuscationAndRestartsActiveTunnel(t *testin
 		t.Fatalf("повторная подмена kernel с той же обфускацией должна только ротировать порт: restarts=%d rotated=%v", svc.restartCalls, *rotated)
 	}
 
-	// NativeWG: смена обфускации тоже перезапускает активный туннель, повтор без изменений — без рестарта.
+	// NativeWG: со сменой сервера правка сама отдаёт маскировку и ставит пира
+	// заново — рестарта нет. Маскировка при прежнем сервере — рестарт.
 	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg50", "162.159.192.201:1002", nextOpts); err != nil {
 		t.Fatalf("SwapEndpoint native obf change: %v", err)
 	}
@@ -904,14 +906,32 @@ func TestWarpOps_SwapManaged_UpdatesObfuscationAndRestartsActiveTunnel(t *testin
 	if got50.Interface.AWGObfuscation.Jc != 8 || got50.Interface.AWGObfuscation.I1 != "<b 0xaa>" {
 		t.Fatalf("обфускация awg50 не обновилась: %+v", got50.Interface.AWGObfuscation)
 	}
-	if svc.restartCalls != 2 {
-		t.Fatalf("при смене маскировки NativeWG должен перезапускаться: restarts=%d", svc.restartCalls)
+	if svc.restartCalls != 1 {
+		t.Fatalf("пир NativeWG поставлен заново, рестарт лишний: restarts=%d", svc.restartCalls)
 	}
-	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg50", "162.159.192.202:1002", nextOpts); err != nil {
+	sameServer := nextOpts
+	sameServer.AWG.Jc = 9
+	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg50", "162.159.192.201:1002", sameServer); err != nil {
+		t.Fatalf("SwapEndpoint native same server: %v", err)
+	}
+	if svc.restartCalls != 2 {
+		t.Fatalf("при смене одной маскировки NativeWG должен перезапускаться: restarts=%d", svc.restartCalls)
+	}
+	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg50", "162.159.192.202:1002", sameServer); err != nil {
 		t.Fatalf("SwapEndpoint native same obf: %v", err)
 	}
 	if svc.restartCalls != 2 {
 		t.Fatalf("повторная подмена NativeWG с той же обфускацией не должна перезапускать: restarts=%d", svc.restartCalls)
+	}
+
+	// NativeWG включён, но интерфейс не поднят: правка живого пира не ставила, и
+	// поднимает его перезапуск.
+	seedWarpTunnel(t, store, "awg51", "nativewg")
+	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg51", "162.159.192.201:1002", nextOpts); err != nil {
+		t.Fatalf("SwapEndpoint native not running: %v", err)
+	}
+	if svc.restartCalls != 3 {
+		t.Fatalf("неподнятый NativeWG должен перезапускаться: restarts=%d", svc.restartCalls)
 	}
 
 	// Выключенный туннель: обновляет стор, но не запускается автоматически.
@@ -919,7 +939,7 @@ func TestWarpOps_SwapManaged_UpdatesObfuscationAndRestartsActiveTunnel(t *testin
 		t.Fatalf("SwapEndpoint stopped: %v", err)
 	}
 	got12, _ := store.Get("awg12")
-	if got12.Interface.AWGObfuscation.Jc != 8 || svc.restartCalls != 2 {
+	if got12.Interface.AWGObfuscation.Jc != 8 || svc.restartCalls != 3 {
 		t.Fatalf("остановленный туннель должен обновить стор без Restart: obf=%+v restarts=%d", got12.Interface.AWGObfuscation, svc.restartCalls)
 	}
 }

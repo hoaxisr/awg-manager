@@ -27,6 +27,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 	"github.com/hoaxisr/awg-manager/internal/sys/httpclient"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
+	"github.com/hoaxisr/awg-manager/internal/tunnel/nwg"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/systemtunnel"
 	"github.com/hoaxisr/awg-manager/internal/warpscout"
@@ -1084,6 +1085,8 @@ func encodeASCJSON(v any) (json.RawMessage, error) {
 //  3. При изменении параметров обфускации AWG (или переходе на штатный WG)
 //     активный туннель (`kernel` или `nativewg`) перезапускается через `svc.Restart`,
 //     чтобы новые параметры ASC / kmod и свежая сессия вступили в силу целиком.
+//     Кроме NativeWG со сменой сервера: правка уже отдала маскировку и поставила
+//     пира заново — второй обрыв ничего не добавил бы.
 func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, opts warpscout.SwapOptions) error {
 	if o.Svc == nil || o.Store == nil || o.Tunnels == nil {
 		return errors.New("сервис туннелей недоступен")
@@ -1150,7 +1153,14 @@ func (o *WarpTunnelOps) swapManaged(ctx context.Context, id, endpoint string, op
 	if tw == nil {
 		return nil
 	}
-	needRestart := (cfgChanged && tw.State != tunnel.StateStopped) ||
+	newPeer := existing.Peer
+	newPeer.Endpoint = endpoint
+	if opts.PeerPublicKey != "" {
+		newPeer.PublicKey = opts.PeerPublicKey
+	}
+	renewed := existing.Backend == "nativewg" && nwg.PeerRenewed(existing.Peer, newPeer) &&
+		service.ShouldSyncRuntime(tunnel.StateInfo{State: tw.State})
+	needRestart := (cfgChanged && !renewed && tw.State != tunnel.StateStopped) ||
 		(existing.Backend != "nativewg" && (tw.State == tunnel.StateStarting || tw.State == tunnel.StateBroken))
 	if needRestart {
 		// Рестарт безусловно включает туннель: если его успели остановить
