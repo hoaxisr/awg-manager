@@ -8959,6 +8959,37 @@ async fn moved_server_returns_if_none_answers() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+// B67, B69: возврат прежнего сервера кончился сбоем ядра. Туннель на прежнем — всё как до операции; нет —
+// смена остаётся в истории. Мутация: не перечитывать / отменять смену, не сверив адрес → красный.
+#[tokio::test]
+async fn lost_answer_to_the_return() {
+    for applied in [true, false] {
+        let (h, _) = moved_module(&format!("fv-auto-moved-lost-{applied}")).await;
+        let (fake, mode) = (h.fake.clone(), h.core_mode.clone());
+        h.fake.on("PUT", "/tunnels/", move |r| {
+            if r.body["peer"]["endpoint"] == OLD {
+                fake.rule("PUT", "/tunnels/", 502, json!({"code": "internal", "message": "сбой"}));
+            } else if r.body["peer"]["endpoint"] == THREE[2] && !applied {
+                *mode.lock().unwrap() = CoreMode::Refuses;
+            }
+        });
+        let m = h.started().await;
+        let disk = disk_json(&h);
+        let mut events = h.hits("POST", "/events");
+        moves_to_skipped_city(&h);
+        auto_end(&h, &mut events).await;
+        assert_eq!(written_endpoints(&h), pairs("PUT", &[THREE[0], THREE[1], THREE[2], OLD]));
+        if applied {
+            assert_moved_back(&h, &disk);
+        } else {
+            let now = disk_json(&h);
+            assert_eq!(now["places"][SWAP_ID]["endpoint"], THREE[2]);
+            assert_eq!((&now["swaps"][SWAP_ID]["total"], swap_items(&h).len()), (&json!(10), 1));
+        }
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
 // B67: автоподмену выключили, пока туннель стоял на молчащей находке: чинить его больше некому. Мутация:
 // возвращать прежний только после неудачи → красный.
 #[tokio::test]
@@ -9678,8 +9709,8 @@ fn swap_record(n: u64) -> Value {
 }
 
 // B70: строка есть у каждого своего WARP, и с историей, и без неё; новые смены первыми. Время сервера
-// без известной площадки — от последней смены, а если адрес с тех пор другой, его нет. Мутация:
-// строить список по истории смен → красный.
+// без известной площадки — от последней смены, а если адрес с тех пор другой, его нет. Запас истории (B69)
+// страница не видит. Мутация: строить список по истории смен / отдавать все записи → красный.
 #[tokio::test]
 async fn state_lists_every_own_warp() {
     let own = |id: &str, ep: &str| tunnel_json(id, "WARP", ep, Some("freevpn"));
@@ -9689,7 +9720,8 @@ async fn state_lists_every_own_warp() {
         d["owned"] = json!(["t-rowaaa", "t-rowbbb", "t-rowccc", "t-rowddd"]);
         d["places"] = json!({"t-rowaaa": {"colo": "HEL", "endpoint": OLD, "since": 1_766_600_100}});
         let log = json!({"total": 7, "items": [swap_record(1), swap_record(2)]});
-        d["swaps"] = json!({"t-rowbbb": log.clone(), "t-rowddd": log});
+        let full = json!({"total": 30, "items": (1..=22).map(swap_record).collect::<Vec<_>>()});
+        d["swaps"] = json!({"t-rowbbb": log, "t-rowddd": full});
         d["autoswapOff"] = json!(["t-rowbbb"]);
     });
     let m = h.started().await;
@@ -9705,9 +9737,9 @@ async fn state_lists_every_own_warp() {
         autoswap_rows(&h).await,
         [
             with_since(idle("t-rowaaa", true, 0, json!([])), 1_766_600_100),
-            with_since(idle("t-rowbbb", false, 7, swaps.clone()), 1_766_600_002),
+            with_since(idle("t-rowbbb", false, 7, swaps), 1_766_600_002),
             idle("t-rowccc", true, 0, json!([])),
-            idle("t-rowddd", true, 7, swaps),
+            idle("t-rowddd", true, 30, (3..=22).rev().map(swap_record).collect()),
         ]
     );
     assert_eq!(m.stop().await, exit::OK);

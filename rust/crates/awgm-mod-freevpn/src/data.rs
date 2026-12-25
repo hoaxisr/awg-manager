@@ -82,8 +82,12 @@ impl Place {
     }
 }
 
-/// Сколько последних смен сервера хранит история туннеля.
+/// Сколько последних смен сервера показывает история туннеля.
 pub const HISTORY_MAX: usize = 20;
+
+/// Сколько записей файл держит сверх [`HISTORY_MAX`]: столько смен одной операции могут оказаться
+/// отменёнными — неподтверждённая и та, вместо которой вернули прежний сервер.
+const HISTORY_SPARE: usize = 2;
 
 /// Итог автоподмены: говорит проверка туннеля в ядре, а не ответ на запись.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,7 +331,7 @@ impl ModuleData {
         }
         log.total = log.total.saturating_add(1);
         log.items.push(record);
-        let extra = log.items.len().saturating_sub(HISTORY_MAX);
+        let extra = log.items.len().saturating_sub(HISTORY_MAX + HISTORY_SPARE);
         log.items.drain(..extra);
     }
 
@@ -604,8 +608,31 @@ mod tests {
             d.record_swap("t-1", record(n), false);
         }
         let log = &d.swaps["t-1"];
-        assert_eq!((log.total, log.items.len()), (25, HISTORY_MAX));
-        assert_eq!((log.items[0].at, log.items[19].at), (6, 25));
+        assert_eq!((log.total, log.items.len()), (25, HISTORY_MAX + HISTORY_SPARE));
+        assert_eq!((log.items[0].at, log.items[21].at), (4, 25));
+    }
+
+    // B69: снятые смены (не вставший сервер, затем возврат прежнего) не стоят полной истории старых записей.
+    // Мутация: запас 1 / без запаса → красный.
+    #[test]
+    fn undone_swaps_keep_old_records() {
+        let mut d = ModuleData::default();
+        d.mark_owned("t-1".to_owned());
+        for n in 1..=20 {
+            d.record_swap("t-1", record(n), false);
+        }
+        let before = d.swaps.clone();
+        let swap = |n, unsure| SwapRecord {
+            auto: true,
+            unsure,
+            old_endpoint: format!("s{}", n - 1),
+            ..record(n)
+        };
+        d.record_swap("t-1", swap(21, false), false);
+        d.record_swap("t-1", swap(22, true), true);
+        assert!(d.settle_swap("t-1", "s21"));
+        d.undo_swap("t-1", "s21", None, None);
+        assert_eq!(d.swaps, before);
     }
 
     // B69: следующая смена закрывает запись, чей итог так и не пришёл. Мутация: не закрывать → красный.

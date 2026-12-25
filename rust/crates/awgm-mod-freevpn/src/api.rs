@@ -29,8 +29,8 @@ use tokio::sync::{mpsc, watch};
 
 use crate::autoswap::{self, Auto, LastAttempt};
 use crate::data::{
-    ModuleData, PendingCreate, Place, SwapRecord, check_exclusions, exclusions_for, read_store,
-    same_account_identity, update_store,
+    HISTORY_MAX, ModuleData, PendingCreate, Place, SwapRecord, check_exclusions, exclusions_for,
+    read_store, same_account_identity, update_store,
 };
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
@@ -719,7 +719,10 @@ fn autoswap_out(data: &ModuleData, auto: &Auto, id: &str) -> Option<AutoswapOut>
         total: log.map_or(0, |l| l.total),
         // `unsure` — внутреннее: следующее чтение туннеля решит, есть ли запись.
         swaps: log
-            .map(|l| l.items.iter().rev().map(|r| SwapRecord { unsure: false, ..r.clone() }).collect())
+            .map(|l| {
+                let last = l.items.iter().rev().take(HISTORY_MAX);
+                last.map(|r| SwapRecord { unsure: false, ..r.clone() }).collect()
+            })
             .unwrap_or_default(),
         last_attempt: auto.last.get(id).cloned(),
     })
@@ -1723,9 +1726,19 @@ pub(crate) async fn return_server(
     let own_mask = runtime::mask_print(&now.interface.awg) == mask;
     let body = serde_json::to_value(runtime::build_return_body(now, &before.tunnel, own_mask))
         .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
-    st.core.edit_tunnel(&now.id, &body).await.map_err(|e| match runtime::write_error(e) {
-        CoreWriteError::Definite(err) | CoreWriteError::Ambiguous(err) => err,
-    })?;
+    match st.core.edit_tunnel(&now.id, &body).await.map_err(runtime::write_error) {
+        Ok(()) => {}
+        Err(CoreWriteError::Definite(err)) => return Err(err),
+        // Исход неизвестен: один раз перечитываем туннель, как после обычной смены.
+        Err(CoreWriteError::Ambiguous(err)) => {
+            let old = &before.tunnel;
+            let read = st.snapshot(&st.data()).await;
+            let mut own = read.iter().flat_map(|s| s.own_warp());
+            if !own.any(|t| t.id == old.id && t.peer.endpoint == old.peer.endpoint) {
+                return Err(err);
+            }
+        }
+    }
     let _lock = st.op_lock.lock().await;
     let (id, from) = (before.tunnel.id.to_string(), from.to_owned());
     let (place, mask) = (before.place.clone(), before.mask.clone().filter(|_| own_mask));
