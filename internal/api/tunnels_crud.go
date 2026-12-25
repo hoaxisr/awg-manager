@@ -334,7 +334,8 @@ func validateTunnelChain(store *storage.AWGTunnelStore, id, isp string) error {
 	return editRefused("цепочка туннелей замыкается на себя", "TUNNEL_CHAIN_CYCLE")
 }
 
-// EditedTunnel — итог EditTunnel. Warnings — конфликты адресов после правки. NeedsRestart — правка убрала параметр
+// EditedTunnel — итог EditTunnel. Warnings — конфликты адресов после правки и
+// то, что применится не сразу. NeedsRestart — правка убрала параметр
 // из .conf работающего kernel-туннеля: ядро держит прежнее значение до
 // перезапуска (#1210).
 type EditedTunnel struct {
@@ -462,12 +463,18 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		}
 	}
 
+	// «Работал» — до правки: у пира, поставленного ею заново, рукопожатия ещё
+	// нет, и после svc.Update туннель выглядит поднимающимся.
+	wasRunning := h.svc.GetState(ctx, id).State == tunnel.StateRunning
+
 	// Service handles runtime RCI based on the diff between existing
 	// (pre-patch snapshot) and merged (post-patch state). Storage save
 	// happens AFTER service runs. Fail-closed: if the service can't apply
 	// the change to the running interface, we don't persist it either,
 	// otherwise on-disk state would diverge from the live state.
-	if err := h.svc.Update(ctx, existing, &merged); err != nil {
+	err = h.svc.Update(ctx, existing, &merged)
+	deferred := errors.Is(err, tunnel.ErrApplyDeferred)
+	if err != nil && !deferred {
 		if errors.Is(err, tunnel.ErrOperationInProgress) {
 			// Занятый per-tunnel замок — ретраибельный конфликт, а не отказ
 			// правки: карточка цела, туннель просто занят своим действием
@@ -517,14 +524,15 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		h.orch.RefreshTunnelState(id)
 	}
 
+	// Остановленный, пока шла правка, работающим уже не считается: перезапуск
+	// включил бы его обратно.
+	wasRunning = wasRunning && saved.Enabled == existing.Enabled
+
 	// Handle pingCheck changes
 	if h.pingCheck != nil {
-		stateInfo := h.svc.GetState(ctx, id)
-		isRunning := stateInfo.State == tunnel.StateRunning
-
 		if oldPingCheckEnabled != newPingCheckEnabled {
 			// Toggle: start or stop monitoring
-			if newPingCheckEnabled && isRunning {
+			if newPingCheckEnabled && wasRunning {
 				h.pingCheck.StartMonitoring(id, merged.Name)
 			} else if !newPingCheckEnabled {
 				h.pingCheck.StopMonitoring(id)
@@ -538,18 +546,15 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 	// Routing is only applied during Start, so restart the tunnel to pick up changes.
 	routeChanged := merged.ISPInterface != oldISPInterface
 	restarted := false
-	if routeChanged {
-		stateInfo := h.svc.GetState(ctx, id)
-		if stateInfo.State == tunnel.StateRunning {
-			err := h.orch.HandleEvent(ctx, orchestrator.Event{
-				Type: orchestrator.EventRestart, Tunnel: id,
-			})
-			if err != nil {
-				h.log.Warn("update", merged.Name, "Restart for routing changes failed: "+err.Error())
-			} else {
-				restarted = true
-				h.log.Info("update", merged.Name, "Tunnel restarted to apply routing changes")
-			}
+	if routeChanged && wasRunning {
+		err := h.orch.HandleEvent(ctx, orchestrator.Event{
+			Type: orchestrator.EventRestart, Tunnel: id,
+		})
+		if err != nil {
+			h.log.Warn("update", merged.Name, "Restart for routing changes failed: "+err.Error())
+		} else {
+			restarted = true
+			h.log.Info("update", merged.Name, "Tunnel restarted to apply routing changes")
 		}
 	}
 
@@ -564,6 +569,9 @@ func (h *TunnelsHandler) EditTunnelWith(ctx context.Context, id string, build fu
 		h.svc.GetState(ctx, id).State == tunnel.StateRunning
 
 	warnings := h.svc.CheckAddressConflicts(ctx, id)
+	if deferred {
+		warnings = append(warnings, "Изменения сохранены и применятся, когда появится связь: адрес сервера сейчас не узнать")
+	}
 	// D3: DNS туннеля — адрес серверов dns-<tag> у выходов AWG на его
 	// интерфейсе; синхронизация перечитывает запись сама (R2). Карточка уже
 	// сохранена, поэтому сбой — предупреждение.

@@ -39,6 +39,8 @@ type OperatorOS4Impl struct {
 	// DNS tracking (tunnelID -> DNS servers applied via NDMS)
 	appliedDNS   map[string][]string
 	appliedDNSMu sync.RWMutex
+
+	pendingConf sync.Map // см. OperatorOS5Impl.pendingConf
 }
 
 // NewOperatorOS4 creates a new OS4 operator.
@@ -221,8 +223,14 @@ func (o *OperatorOS4Impl) Suspend(ctx context.Context, tunnelID string) error {
 	return nil
 }
 
-// Resume on OS4 is a no-op — see Suspend.
+// Resume on OS4 only delivers an edit the kernel could not take without a
+// connection — see Suspend and OperatorOS5Impl.Resume.
 func (o *OperatorOS4Impl) Resume(ctx context.Context, tunnelID string) error {
+	if _, pending := o.pendingConf.Load(tunnelID); pending {
+		if err := o.ApplyConfig(ctx, tunnelID, tunnel.NewNames(tunnelID).ConfPath); err != nil {
+			o.appLog.Warn("resume", tunnelID, "отложенная правка не применена: "+err.Error())
+		}
+	}
 	return nil
 }
 
@@ -271,8 +279,10 @@ func (o *OperatorOS4Impl) Reconcile(ctx context.Context, cfg tunnel.Config) erro
 // ApplyConfig applies a new WireGuard config to a running tunnel.
 func (o *OperatorOS4Impl) ApplyConfig(ctx context.Context, tunnelID, configPath string) error {
 	if err := o.wg.SetConf(ctx, tunnelID, configPath); err != nil {
+		o.pendingConf.Store(tunnelID, true)
 		return tunnel.NewOpError("apply_config", tunnelID, "wg", err)
 	}
+	o.pendingConf.Delete(tunnelID)
 	return nil
 }
 

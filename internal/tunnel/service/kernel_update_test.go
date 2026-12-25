@@ -2,13 +2,16 @@ package service
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/orchestrator"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/sys/exec"
 	"github.com/hoaxisr/awg-manager/internal/tunnel"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/ops"
 )
@@ -81,6 +84,26 @@ func wantApplied(t *testing.T, op *confAtApply) {
 	if len(op.CleanupEndpointRouteCalls) != 1 || len(op.SetupEndpointRouteCalls) != 1 ||
 		op.SetupEndpointRouteCalls[0].Endpoint != "198.51.100.2:51820" {
 		t.Errorf("маршрут: снято %v, поставлено %v", op.CleanupEndpointRouteCalls, op.SetupEndpointRouteCalls)
+	}
+}
+
+// wantReverted — отказ после применения: прежнее вернулось в ядро целиком.
+func wantReverted(t *testing.T, op *confAtApply) {
+	t.Helper()
+	if len(op.applied) != 2 || !strings.Contains(op.applied[1], "old-key") || strings.Contains(op.applied[1], "new-key") {
+		t.Errorf("в ядро ушло: %q", op.applied)
+	}
+	if n := len(op.SetMTUCalls); n != 2 || op.SetMTUCalls[1].MTU != 1420 {
+		t.Errorf("MTU: %v", op.SetMTUCalls)
+	}
+	if n := len(op.SyncDNSCalls); n != 2 || op.SyncDNSCalls[1][0] != "1.1.1.1" {
+		t.Errorf("DNS: %v", op.SyncDNSCalls)
+	}
+	if n := len(op.SetupEndpointRouteCalls); n != 2 || op.SetupEndpointRouteCalls[1].Endpoint != "198.51.100.1:51820" {
+		t.Errorf("маршрут: %v", op.SetupEndpointRouteCalls)
+	}
+	if got := readConf(t); !strings.Contains(got, "old-key") {
+		t.Errorf(".conf: %q", got)
 	}
 }
 
@@ -179,6 +202,10 @@ func TestUpdate_Kernel_RouteRefused(t *testing.T) {
 			if err := s.Update(context.Background(), old, upd); (err != nil) != refused {
 				t.Fatalf("Update: %v", err)
 			}
+			if refused {
+				wantReverted(t, op)
+				return
+			}
 			wantApplied(t, op)
 		})
 	}
@@ -195,5 +222,91 @@ func TestUpdate_Kernel_Refused_ConfRestored(t *testing.T) {
 	}
 	if got := readConf(t); !strings.Contains(got, "old-key") || strings.Contains(got, "new-key") {
 		t.Fatalf(".conf: %q", got)
+	}
+}
+
+// Туннель без связи: `awg setconf` не узнал адреса сервера. Правка не теряется —
+// вызывающий сохраняет её и предупреждает; остальное применено, маршрут старого
+// сервера снят, новый ставит возобновление. Прочие отказы остаются отказами.
+func TestUpdate_Kernel_NoLink_ServerUnresolved_Deferred(t *testing.T) {
+	origLookup := lookupHost
+	t.Cleanup(func() { lookupHost = origLookup })
+	for name, tc := range map[string]struct {
+		state    tunnel.State
+		endpoint string
+		apply    error
+		lookup   error
+		deferred bool
+	}{
+		"имя не узнать":              {tunnel.StateStarting, "vpn.example:51820", errStub("setconf"), errStub("no dns"), true},
+		"не дождались":               {tunnel.StateStarting, "vpn.example:51820", exec.ErrTimeout, nil, true},
+		"имя узнаётся":               {tunnel.StateStarting, "vpn.example:51820", errStub("setconf"), nil, false},
+		"адрес, а не имя":            {tunnel.StateStarting, "198.51.100.2:51820", errStub("setconf"), errStub("no dns"), false},
+		"туннель работает со связью": {tunnel.StateRunning, "vpn.example:51820", errStub("setconf"), errStub("no dns"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lookupHost = func(context.Context, string) ([]string, error) { return []string{"198.51.100.2"}, tc.lookup }
+			s, op, _ := kernelUpdateRig(t, tc.state)
+			op.applyConfigError = tc.apply
+			old, upd := kernelEdit()
+			upd.Peer.Endpoint = tc.endpoint
+			err := s.Update(context.Background(), old, upd)
+			if err == nil || errors.Is(err, tunnel.ErrApplyDeferred) != tc.deferred {
+				t.Fatalf("Update: %v", err)
+			}
+			if !tc.deferred {
+				if !strings.Contains(readConf(t), "old-key") {
+					t.Fatal("отвергнутая правка осталась в .conf")
+				}
+				return
+			}
+			if !strings.Contains(readConf(t), "new-key") || len(op.applied) != 1 {
+				t.Fatalf(".conf возвращён: %q", op.applied)
+			}
+			if len(op.SetMTUCalls) != 1 || len(op.SyncDNSCalls) != 1 {
+				t.Fatalf("остальное не применено: %v %v", op.SetMTUCalls, op.SyncDNSCalls)
+			}
+			if len(op.CleanupEndpointRouteCalls) != 1 || len(op.SetupEndpointRouteCalls) != 0 {
+				t.Fatalf("маршрут: снято %v, поставлено %v", op.CleanupEndpointRouteCalls, op.SetupEndpointRouteCalls)
+			}
+		})
+	}
+}
+
+// deadlineOp запоминает срок, отпущенный применению .conf.
+type deadlineOp struct {
+	*MockOperator
+	left time.Duration
+}
+
+func (o *deadlineOp) ApplyConfig(ctx context.Context, _, _ string) error {
+	if d, ok := ctx.Deadline(); ok {
+		o.left = time.Until(d)
+	}
+	return nil
+}
+
+// Без связи утилита ждёт резолва до упора, а замок туннеля держит событие о
+// вернувшемся WAN: срок короткий.
+func TestUpdate_Kernel_NoLink_ShortLimit(t *testing.T) {
+	s, _, _ := kernelUpdateRig(t, tunnel.StateStarting)
+	op := &deadlineOp{MockOperator: &MockOperator{}}
+	s.legacyOperator = op
+	old, upd := kernelEdit()
+	if err := s.Update(context.Background(), old, upd); err != nil {
+		t.Fatal(err)
+	}
+	if op.left <= 0 || op.left > 5*time.Second {
+		t.Fatalf("срок применения %v, ожидалось не больше 5 с", op.left)
+	}
+}
+
+// Вернуть прежнее тоже не вышло — ошибка говорит и об этом.
+func TestUpdate_Kernel_RevertFailed_Told(t *testing.T) {
+	s, op, _ := kernelUpdateRig(t, tunnel.StateRunning)
+	op.applyConfigError = errStub("setconf")
+	old, upd := kernelEdit()
+	if err := s.Update(context.Background(), old, upd); err == nil || !strings.Contains(err.Error(), "перезапустите туннель") {
+		t.Fatalf("Update: %v", err)
 	}
 }

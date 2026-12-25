@@ -896,8 +896,7 @@ func (l *Local) ImportTunnel(ctx context.Context, name, cfg string) (mcpsrv.Tunn
 // ReplaceTunnelConfig mirrors api.TunnelsHandler.ReplaceConfig
 // (internal/api/tunnels_crud.go): stop a RUNNING tunnel, replace, start it
 // again, and report CheckAddressConflicts warnings. Calling ReplaceConfig
-// alone only reaches `wg setconf`, so a changed Address/DNS/MTU would never
-// take effect on a running kernel tunnel.
+// alone does not reach a running kernel interface at all.
 func (l *Local) ReplaceTunnelConfig(ctx context.Context, id, cfg, newName string) ([]string, error) {
 	if l.c.Tunnels == nil {
 		return nil, errUnavailable("tunnels")

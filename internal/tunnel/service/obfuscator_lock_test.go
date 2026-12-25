@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,6 +36,16 @@ func nwgOperatorOnStub(t *testing.T) *nwg.OperatorNativeWG {
 // nwgOperatorOnStubPosts — то же, но каждая команда батча видна onCmd.
 func nwgOperatorOnStubPosts(t *testing.T, onCmd func(cmd string)) *nwg.OperatorNativeWG {
 	t.Helper()
+	return nwgOperatorOnStubReplies(t, func(cmd string) string { onCmd(cmd); return "{}" })
+}
+
+// nwgOperatorOnStubReplies — то же с ответом на каждую команду. Адрес пира в
+// ядре — последний принятый.
+func nwgOperatorOnStubReplies(t *testing.T, onCmd func(cmd string) (reply string)) *nwg.OperatorNativeWG {
+	t.Helper()
+	var mu sync.Mutex
+	addr := "127.0.0.1"
+	addrRe := regexp.MustCompile(`"address":"([0-9.]+):\d+"`)
 	// Интерфейс отвечает «поднят»: иначе Update решит, что синхронизировать
 	// нечего, и до ветки под замком не дойдёт.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,18 +62,30 @@ func nwgOperatorOnStubPosts(t *testing.T, onCmd func(cmd string)) *nwg.OperatorN
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/wireguard/peer") {
-			_, _ = w.Write([]byte(`[{"public-key":"PUB","remote-endpoint-address":"127.0.0.1"}]`))
+			mu.Lock()
+			defer mu.Unlock()
+			_, _ = w.Write([]byte(`[{"public-key":"PUB","remote-endpoint-address":"` + addr + `"}]`))
 			return
 		}
 		if r.Method == http.MethodPost {
+			// Маскировка уходит одиночной командой, остальное — батчем.
+			b, _ := io.ReadAll(r.Body)
 			var cmds []json.RawMessage
-			if json.NewDecoder(r.Body).Decode(&cmds) == nil {
-				for _, c := range cmds {
-					onCmd(string(c))
-				}
-				_, _ = w.Write([]byte("[" + strings.TrimSuffix(strings.Repeat("{},", len(cmds)), ",") + "]"))
+			if json.Unmarshal(b, &cmds) != nil {
+				_, _ = w.Write([]byte(onCmd(string(b))))
 				return
 			}
+			replies := make([]string, len(cmds))
+			for i, c := range cmds {
+				replies[i] = onCmd(string(c))
+				if m := addrRe.FindSubmatch(c); m != nil && replies[i] == "{}" {
+					mu.Lock()
+					addr = string(m[1])
+					mu.Unlock()
+				}
+			}
+			_, _ = w.Write([]byte("[" + strings.Join(replies, ",") + "]"))
+			return
 		}
 		_, _ = w.Write([]byte(`{"show":{"interface":{"id":"Wireguard0","link":"up","state":"up",
 			"summary":{"layer":{"conf":"running","link":"running"}},

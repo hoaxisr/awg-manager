@@ -89,15 +89,16 @@ func (p loggedPoster) Post(ctx context.Context, payload any) (json.RawMessage, e
 	return p.FakeNDMS.Post(ctx, payload)
 }
 
-// Слот не собрался — прежний пир не тронут, и второй раз слот не собирают.
+// Слот не собрался — прежний пир не тронут, и второй раз новый слот не собирают:
+// вторая сборка — возврат прежнего.
 func TestApplyDiffNWG_EndpointChanged_SlotOnce(t *testing.T) {
 	op, _, bodies := nwgOnOracle(t)
 	s := &ServiceImpl{state: NewMockStateManager(), nwgOperator: op}
 	op.TrackKmodSlotForTest("awg20")
 	old, upd := renewTunnel()
 	err := s.applyDiffNWG(context.Background(), old, upd)
-	if err == nil || strings.Count(err.Error(), "kmod add:") != 1 {
-		t.Fatalf("сборка слота должна быть одна: %v", err)
+	if err == nil || strings.Count(err.Error(), "kmod add:") != 2 || strings.Contains(err.Error(), "без пира") {
+		t.Fatalf("сборка слота должна быть одна и одна в возврате: %v", err)
 	}
 	if len(bodies()) != 0 {
 		t.Fatalf("прежний пир тронут: %v", bodies())
@@ -116,7 +117,8 @@ func TestApplyDiffNWG_PeerFailed_NoSlotAfter(t *testing.T) {
 	upd.Peer.PersistentKeepalive = "30"
 	upd.Interface.Jc = 9
 	err := s.applyDiffNWG(context.Background(), old, &upd)
-	if err == nil || strings.Count(err.Error(), "kmod add:") != 1 {
+	// Одна сборка — от самого пира, вторая — от возврата прежнего.
+	if err == nil || strings.Count(err.Error(), "kmod add:") != 2 {
 		t.Fatalf("после отказа пира слот не собирают: %v", err)
 	}
 }

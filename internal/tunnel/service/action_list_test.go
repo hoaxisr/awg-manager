@@ -132,8 +132,10 @@ func TestApplyDiffNWG_WritesThenKmodSlot_TwoLists(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "kmod add") {
 		t.Fatalf("SyncKmodSlot не дошёл до слота: %v", err)
 	}
-	if got := f.ListCalls() - lists; got != 2 {
-		t.Fatalf("правка с записями + SyncKmodSlot: %d списков, want 2", got)
+	// Третий — возврат: слот здесь не собирается никогда, правка отвергнута, и
+	// прежние DNS и слот ставятся обратно; снимок снова читают после записи.
+	if got := f.ListCalls() - lists; got != 3 {
+		t.Fatalf("правка с записями + SyncKmodSlot: %d списков, want 3", got)
 	}
 	if f.E != 0 || f.Phantoms != 0 {
 		t.Fatalf("E=%d phantoms=%d", f.E, f.Phantoms)

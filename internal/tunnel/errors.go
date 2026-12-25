@@ -39,6 +39,11 @@ var (
 	// рукопожатия он мог быть подвешен на WAN-down (F658).
 	ErrPathSwitchNotRunning = errors.New("правка меняет путь туннеля (ASC ↔ awg_proxy), а туннель сейчас не подключён — запустите его или дождитесь подключения и повторите")
 
+	// ErrApplyDeferred — правка kernel-туннеля принята, но в ядро не легла: связи
+	// нет, и адрес сервера не узнать. Не отказ: запись сохраняют, .conf уже
+	// новый, и применит его возобновление туннеля.
+	ErrApplyDeferred = errors.New("правка применится, когда появится связь")
+
 	// ErrAddressInUse indicates the tunnel address is already assigned to a system interface.
 	ErrAddressInUse = errors.New("address already in use")
 

@@ -8,6 +8,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/api"
 	mcpsrv "github.com/hoaxisr/awg-manager/internal/mcp"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/tunnel"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/service"
 	"github.com/hoaxisr/awg-manager/internal/tunnel/wan"
 )
@@ -30,6 +31,7 @@ func (f *ispTunnels) WANModel() *wan.Model { return f.wan }
 func (f *ispTunnels) Update(context.Context, *storage.AWGTunnel, *storage.AWGTunnel) error {
 	return nil
 }
+func (f *ispTunnels) GetState(context.Context, string) tunnel.StateInfo      { return tunnel.StateInfo{} }
 func (f *ispTunnels) CheckAddressConflicts(context.Context, string) []string { return nil }
 
 // TestLocal_ISPInterfaceRoundTrip — прочитанную привязку можно прислать
