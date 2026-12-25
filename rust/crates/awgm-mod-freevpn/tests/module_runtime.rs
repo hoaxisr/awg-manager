@@ -5968,6 +5968,9 @@ fn apply_puts(h: &H, tunnels: Value) {
                 if r.body["name"].is_string() {
                     t["name"] = r.body["name"].clone();
                 }
+                if r.body["interface"]["awg"].is_object() {
+                    t["interface"]["awg"] = r.body["interface"]["awg"].clone();
+                }
             }
         }
         fake.rule("GET", "/tunnels", 200, list.clone());
@@ -6905,4 +6908,65 @@ async fn freevpn_own_address_does_not_block_server_change() {
 #[test]
 fn iface_ipv4_reads_this_machine() {
     assert!(iface_ipv4().unwrap().contains(&"127.0.0.1".to_owned()));
+}
+
+// B43: `generated` у источника маскировки — её собрал модуль, и с тех пор она не менялась; панель
+// спрашивает перед заменой только о той, которую иначе не вернуть. Туннель правили в карточке,
+// маскировку дал пользователь — признака нет.
+#[tokio::test]
+async fn freevpn_generated_masking_is_told_from_own() {
+    let h = gw_module("fv-mask-own", json!([])).await;
+    install_scout_runs(&h, &[vec![scout_hit("162.159.192.10:2408", 19, "HEL", "FI"), scout_done(1)]]);
+    let m = h.started().await;
+    let gw = run_get_warp(&h, json!({})).await;
+    assert_eq!(gw["stage"], "done", "{gw}");
+
+    let generated = async || {
+        let (s, v) = h.get("/api/m/freevpn/targets").await;
+        assert_eq!(s, 200, "{v}");
+        v["obfuscationSources"][0]["generated"].clone()
+    };
+    let mut created = tunnel_json("t-gwnew2", "WARP HEL", "162.159.192.10:2408", Some("freevpn"));
+    created["interface"]["awg"] = created_body(&h)["interface"]["awg"].clone();
+    h.fake.rule("GET", "/tunnels", 200, json!([created]));
+    assert_eq!(generated().await, true, "после «Получить»");
+    assert_eq!(m.stop().await, exit::OK);
+    let m = h.started().await;
+    assert_eq!(generated().await, true, "после перезапуска");
+
+    let mut edited = created.clone();
+    edited["interface"]["awg"]["i1"] = json!("<b 0x01>");
+    h.fake.rule("GET", "/tunnels", 200, json!([edited]));
+    assert_eq!(generated().await, false, "I1 сменили в карточке туннеля");
+
+    apply_puts(&h, json!([created]));
+    h.fake.rule("GET", "/tunnels", 200, json!([created]));
+    let gw = run_get_warp(&h, json!({"targetId": "t-gwnew2"})).await;
+    assert_eq!(gw["stage"], "done", "{gw}");
+    let (_, v) = h.get("/api/m/freevpn/targets").await;
+    assert_ne!(
+        v["obfuscationSources"][0]["awg"]["i1"], created["interface"]["awg"]["i1"],
+        "смена сервера обязана принести новую сигнатуру"
+    );
+    assert_eq!(generated().await, true, "после «Сменить сервер»");
+
+    let swap = async |extra: Value| {
+        let mut b = json!({"action": "swap", "targetId": "t-gwnew2", "endpoint": "162.159.192.11:2408"});
+        b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let (s, v) = h.post("/api/m/freevpn/apply", &b).await;
+        assert_eq!(s, 200, "{v}");
+        generated().await
+    };
+    assert_eq!(swap(json!({})).await, true, "маскировку не трогали");
+    let own = json!({"signatureProfile": "custom", "jc": 4, "jmin": 40, "jmax": 70, "i1": "<b 0x01>"});
+    assert_eq!(swap(json!({"awg": own})).await, false, "маскировка пользователя");
+    assert_eq!(swap(json!({"protocol": "wg"})).await, true, "без маскировки");
+    assert_eq!(disk_json(&h)["masks"].as_object().unwrap().len(), 1);
+
+    let mut events = h.hits("POST", "/events");
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    h.fake.emit(CoreEvent::TunnelDeleted { id: "t-gwnew2".parse().unwrap() });
+    wait_event_reason(&mut events, "tunnel_deleted").await;
+    assert!(disk_json(&h).get("masks").is_none());
+    assert_eq!(m.stop().await, exit::OK);
 }

@@ -1265,6 +1265,7 @@ pub(crate) async fn warp_create_unified(
         };
 
         let place = Place::new(&req.colo, &req.endpoint);
+        let mask = runtime::generated_mask_print(plan.awg(), Some(plan.protocol()));
         let executed = Arc::new(plan.finish(created));
         let exec_commit = executed.clone();
         let hold_op_lock = opts.hold_op_lock;
@@ -1283,6 +1284,7 @@ pub(crate) async fn warp_create_unified(
                 };
                 let committed = exec_commit.commit_to_data(d);
                 d.set_place(exec_commit.tunnel_id(), place);
+                d.set_mask(exec_commit.tunnel_id(), mask);
                 Ok::<_, FreeVpnError>((committed, stale))
             })
             .await
@@ -1386,22 +1388,33 @@ pub(crate) async fn warp_swap_unified(
             }
         }
 
-        // Сервер уже сменён: отказ записи места не делает смену неудачной.
+        // Сервер уже сменён: отказ записи места и отпечатка не делает смену неудачной.
         let _lock = match lock {
             Some(lock) => lock,
             None => st.op_lock.lock().await,
         };
         let place = Place::new(&req.colo, &prepared.target_endpoint);
         let id = prepared.target_id.clone();
+        // Снаружи `None` — маскировку смена не трогала.
+        let opts = &prepared.swap_opts;
+        let mask = match (&opts.awg, opts.protocol) {
+            (Some(awg), protocol) => Some(runtime::generated_mask_print(awg, protocol)),
+            // WireGuard — без маскировки, терять нечего.
+            (None, Some(wg)) => Some(runtime::generated_mask_print(&AwgParams::default(), Some(wg))),
+            (None, None) => None,
+        };
         if let Err(e) = st
             .update(move |d| {
                 d.set_place(&id, place);
+                if let Some(mask) = mask {
+                    d.set_mask(&id, mask);
+                }
                 Ok(())
             })
             .await
         {
             log::warn(format_args!(
-                "место нового сервера туннеля {} не записано: {e}",
+                "место сервера и отпечаток маскировки туннеля {} не записаны: {e}",
                 prepared.target_id
             ));
         }

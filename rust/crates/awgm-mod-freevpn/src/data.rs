@@ -103,6 +103,9 @@ pub struct ModuleData {
     /// Место сервера своих туннелей; ключ — id туннеля.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub places: BTreeMap<String, Place>,
+    /// Отпечатки маскировок, которые модуль собрал сам; ключ — id туннеля.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub masks: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_create: Option<PendingCreate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -121,6 +124,7 @@ impl Default for ModuleData {
             config: FreeVpnConfig::default(),
             owned: Vec::new(),
             places: BTreeMap::new(),
+            masks: BTreeMap::new(),
             pending_create: None,
             pending_retire: Vec::new(),
         }
@@ -220,6 +224,19 @@ impl ModuleData {
         }
     }
 
+    /// Запоминает отпечаток собранной модулем маскировки туннеля; `None` — маскировка дана
+    /// пользователем, восстановить её модуль не сможет.
+    pub fn set_mask(&mut self, tunnel_id: &str, print: Option<String>) {
+        match print {
+            Some(print) if self.is_owned(tunnel_id) => {
+                self.masks.insert(tunnel_id.to_owned(), print);
+            }
+            _ => {
+                self.masks.remove(tunnel_id);
+            }
+        }
+    }
+
     /// Место сервера `endpoint` туннеля, если оно известно.
     pub fn place_of(&self, tunnel_id: &str, endpoint: &str) -> Option<&Place> {
         self.places
@@ -290,7 +307,7 @@ impl ModuleData {
         self.pending_retire.len() != before
     }
 
-    /// Сверяет `owned`, `places` и `tunnel_accounts` со списком живых туннелей ядра; `true` — в
+    /// Сверяет `owned`, `places`, `masks` и `tunnel_accounts` со списком живых туннелей ядра; `true` — в
     /// `pending_retire` появились аккаунты исчезнувших туннелей.
     pub fn reconcile_owned(&mut self, alive_tunnel_ids: &BTreeSet<String>) -> bool {
         self.drop_tunnels(|id| !alive_tunnel_ids.contains(id))
@@ -304,6 +321,7 @@ impl ModuleData {
     fn drop_tunnels(&mut self, gone: impl Fn(&str) -> bool) -> bool {
         self.owned.retain(|id| !gone(id));
         self.places.retain(|id, _| !gone(id));
+        self.masks.retain(|id, _| !gone(id));
         let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tunnel_accounts)
             .into_iter()
             .partition(|ta| gone(&ta.tunnel_id));

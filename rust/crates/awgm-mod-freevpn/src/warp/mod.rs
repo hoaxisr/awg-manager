@@ -624,6 +624,8 @@ pub struct ObfuscationSource {
     pub mode: TargetMode,
     pub running: bool,
     pub is_warp: bool,
+    /// Маскировку собрал модуль, и с тех пор её не меняли: своего у пользователя в ней нет.
+    pub generated: bool,
     pub awg: AwgParams,
 }
 
