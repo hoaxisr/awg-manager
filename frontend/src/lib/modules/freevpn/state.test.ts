@@ -338,6 +338,15 @@ describe('checks', () => {
 		expect(s.coreTunnels[0].check.state).toBe('down');
 	});
 
+	it('a pause without a probe waits for the list', async () => {
+		const s = await started();
+		checked(entry(104, { ok: false, cause: 'no_link' }), down());
+		checked(entry(105, { ok: false, threshold: 0, transition: 'paused' }), check({ state: 'paused', last: undefined }));
+		await settle();
+		expect(numbers(s)).toEqual([100, 101, 104]);
+		expect(s.coreTunnels[0].check.state).toBe('down');
+	});
+
 	it('reconnect fetches the gap by number, without duplicates', async () => {
 		const s = await started();
 		// 104 — соседний туннель: номера общие, пропуска нет.

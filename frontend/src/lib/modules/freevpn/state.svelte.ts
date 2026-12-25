@@ -146,9 +146,11 @@ export class FreeVpnState {
 		for (const [id, read] of this.#checksRead) {
 			if (entry.n === read + 1) this.#checksRead.set(id, entry.n);
 		}
+		this.#addChecks(entry.id, [entry]);
+		// Пробы не было: туннель опустили, и его новое состояние несёт список. Одна проверка без него разошлась бы с ним.
+		if (entry.threshold === 0) return;
 		this.#streamed.set(entry.id, check);
 		this.coreTunnels = this.coreTunnels.map((t) => (t.id === entry.id ? { ...t, check } : t));
-		this.#addChecks(entry.id, [entry]);
 	}
 
 	#reloadAll(): void {
