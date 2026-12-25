@@ -386,7 +386,12 @@ impl Task {
     async fn handle(&mut self, ev: Event, t: &Tunnel) -> ControlFlow<()> {
         let check_only = if let Event::Edited(old) = &ev { self.check_edited(old, t) } else { false };
         match ev {
-            Event::Edited(_) if check_only => {}
+            // Выключена сама проверка — `recovered`, с которым ушла бы причина лечения, не будет.
+            Event::Edited(_) if check_only => {
+                if !t.check().enabled {
+                    self.undo_repair_reason();
+                }
+            }
             Event::CheckNow => match &self.prober {
                 Some(p) if p.flying.is_none() => self.probe(),
                 None if t.check().enabled => self.note(Some(self.checker.skipped(crate::unix_now()))),
@@ -1213,6 +1218,8 @@ impl Task {
         self.stepped(report.sent, t);
         match report.result {
             Ok(Started::Up(ep)) => {
+                // Причина снимается мимо `set_reason` — и отметка о ней здесь.
+                self.before_repair = None;
                 self.change_mem(|m| {
                     let before = m.clone();
                     m.reason = None;
@@ -5420,6 +5427,44 @@ mod tests {
         p.answer(secs(1), None);
         x.pass(90).await;
         assert_eq!((x.check_events(), x.reason()), (vec![CheckEvent::Failed, CheckEvent::Recovered], Some(Reason::WanDown)));
+    }
+
+    // Отказ поднятия, перекрытый лечением, снят удачным стартом: возвращать нечего. Мутация: `started` не
+    // забывает о лечении → отказ поднятия у работающего, красный.
+    #[tokio::test(start_paused = true)]
+    async fn recovered_after_restart_brings_no_old_reason() {
+        let mut x = fx(Be::K, "running", dev_of(Be::K), |_| {}).await;
+        x.rec.rule("route replace", Run::Fail);
+        x.rec.rule("endpoint", Run::Fail);
+        let p = x.fake_probe().await;
+        p.answer(secs(1), NO_LINK);
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        let start = x.reason();
+        x.pass(95).await;
+        assert!(start.is_some() && x.reason().is_some() && x.reason() != start, "{start:?} {:?}", x.reason());
+        x.rec.unrule("route replace");
+        x.rec.unrule("endpoint");
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert_eq!(x.reason(), None);
+        p.answer(secs(1), None);
+        x.pass(90).await;
+        assert_eq!((x.check_events(), x.reason()), (vec![CheckEvent::Failed, CheckEvent::Recovered], None));
+    }
+
+    // Выключенная проверка `recovered` не даст: причина лечения уходит с ней, а с правкой периода — остаётся.
+    // Мутации: не снимать; снимать при любой правке проверки → красный.
+    #[tokio::test(start_paused = true)]
+    async fn check_off_clears_repair_reason() {
+        let (x, _p) = probed(Be::K, 1, NO_LINK).await;
+        x.rec.rule("route replace", Run::Fail);
+        x.pass(95).await;
+        x.edit(check_edit(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() })).await;
+        assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+        x.edit(check_edit(CheckEdit { enabled: Some(false), ..CheckEdit::default() })).await;
+        assert_eq!((x.reason(), x.check().state), (None, CheckState::Off));
     }
 
     // Правка одной проверки во время лечения: провал отброшен, `failed` не ушёл — не будет и `recovered`, который
