@@ -458,7 +458,6 @@ async fn warp_item5_new_registration_and_create_fallback_to_alt_host() {
         action: "create".to_owned(),
         endpoint: "162.159.192.1:2408".to_owned(),
         colo: "HEL".to_owned(),
-        loc: String::new(),
         mode: TargetMode::Kernel,
         target_id: String::new(),
         name: "WARP".to_owned(),
@@ -471,6 +470,7 @@ async fn warp_item5_new_registration_and_create_fallback_to_alt_host() {
         cfetch.client(),
         &cstore,
         CreateNewParams {
+            tunnels: &[],
             used_ipv4: &[],
             req: &req,
             secret: [5u8; 32],
@@ -626,7 +626,6 @@ async fn warp_retired_draft_is_not_queued_again() {
         action: "create".to_owned(),
         endpoint: "162.159.192.1:2408".to_owned(),
         colo: String::new(),
-        loc: String::new(),
         mode: TargetMode::Kernel,
         target_id: String::new(),
         name: "WARP".to_owned(),
@@ -639,6 +638,7 @@ async fn warp_retired_draft_is_not_queued_again() {
         f2.client(),
         &st2,
         CreateNewParams {
+            tunnels: &[],
             used_ipv4: &[],
             req: &req,
             secret: [73u8; 32],
@@ -951,7 +951,6 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
             action: "create".to_owned(),
             endpoint: "162.159.192.1:2408".to_owned(),
             colo: String::new(),
-            loc: String::new(),
             mode: TargetMode::Kernel,
             target_id: String::new(),
             name: "WARP".to_owned(),
@@ -1491,7 +1490,6 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
         action: "create".to_owned(),
         endpoint: "162.159.192.1:2408".to_owned(),
         colo: String::new(),
-        loc: String::new(),
         mode: TargetMode::Kernel,
         target_id: String::new(),
         name: "WARP".to_owned(),
@@ -1504,6 +1502,7 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
         warn_fetch.client(),
         &st3,
         CreateNewParams {
+            tunnels: &[],
             used_ipv4: &[],
             req: &req,
             secret: [16u8; 32],
@@ -1521,7 +1520,6 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
             iface: String::new(),
             endpoint: "162.159.192.1:2408".to_owned(),
             colo: String::new(),
-            loc: String::new(),
             address_v4: "172.16.0.2".to_owned(),
             local_public_key: String::new(),
             peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
@@ -1572,7 +1570,6 @@ async fn warp_b13_b14_set_address_validation_and_conflict() {
         action: "create".to_owned(),
         endpoint: "162.159.192.1:2408".to_owned(),
         colo: String::new(),
-        loc: String::new(),
         mode: TargetMode::Kernel,
         target_id: String::new(),
         name: "WARP".to_owned(),
@@ -1600,6 +1597,7 @@ async fn warp_b13_b14_set_address_validation_and_conflict() {
             zero_fetch.client(),
             &store,
             CreateNewParams {
+                tunnels: &[],
                 used_ipv4: &used,
                 req: &busy_new,
                 secret: [18u8; 32],
@@ -1614,12 +1612,29 @@ async fn warp_b13_b14_set_address_validation_and_conflict() {
     );
 }
 
-// B26: по умолчанию `signatureProfile = "none"`; допускаются только `none` и `custom`;
-// все прочие профили (`quic_initial`, `stun`, `dns`, `dtls`, `sip`) отклоняются `400`.
+// B26: умолчание — `quic_initial`, и у нового файла данных, и у файла без поля; годны ещё `dns`,
+// `dtls`, `none` и `custom`, прочие профили (`stun`, `sip`) отклоняются `400`.
 #[test]
-fn warp_item6_signature_none_and_custom_only() {
-    assert_eq!(AwgParams::default().signature_profile, "none");
-    for rejected in ["quic_initial", "stun", "dns", "dtls", "sip", "bogus"] {
+fn warp_item6_signature_profiles() {
+    assert_eq!(AwgParams::default().signature_profile, "quic_initial");
+    // Мусора — с запасом к 7 пакетам, с которых провайдер пропускает рукопожатие; не названное
+    // в запросе берётся отсюда же, а не нулём.
+    let junk = |a: &AwgParams| (a.jc, a.jmin, a.jmax);
+    assert_eq!(junk(&AwgParams::default()), (10, 40, 70));
+    let partial: AwgParams = serde_json::from_str(r#"{"jc":7}"#).unwrap();
+    assert_eq!(partial.signature_profile, "quic_initial");
+    assert_eq!(junk(&partial), (7, 40, 70));
+    let empty: AwgParams = serde_json::from_str("{}").unwrap();
+    assert_eq!(empty, AwgParams::default());
+    for profile in ["quic_initial", "dns", "dtls", "none", " QUIC_Initial "] {
+        let awg = AwgParams {
+            signature_profile: profile.to_owned(),
+            ..AwgParams::default()
+        };
+        let ok = warp::validate_awg_params(awg).unwrap();
+        assert_eq!(ok.signature_profile, profile.trim().to_lowercase());
+    }
+    for rejected in ["stun", "sip", "bogus"] {
         let awg = AwgParams {
             signature_profile: rejected.to_owned(),
             ..AwgParams::default()
@@ -1670,7 +1685,7 @@ fn warp_item4_partial_config_patch() {
     .unwrap();
     assert!(!c1.auto_rename);
     assert_eq!(c1.warp_api_route, Some(route.clone()));
-    assert_eq!(c1.awg.jc, 4);
+    assert_eq!(c1.awg.jc, 10);
 
     let c2 = warp::apply_config_patch(
         &mut data,
@@ -1699,6 +1714,38 @@ fn warp_item4_partial_config_patch() {
     assert!(c3.warp_api_route.is_none());
     assert_eq!(c3.awg.jc, 7);
     assert_eq!(c3.awg.i1, "<b 0x0102>");
+}
+
+// B26: сигнатура прежнего профиля в новый не переезжает; присланная вместе с профилем остаётся.
+#[test]
+fn warp_config_profile_change_drops_old_signature() {
+    let mut data = ModuleData::default();
+    let mut patch = |awg: AwgParamsPatch| {
+        let patch = ConfigPatch {
+            awg: Some(awg),
+            ..ConfigPatch::default()
+        };
+        warp::apply_config_patch(&mut data, patch).unwrap().awg
+    };
+    let own = AwgParamsPatch {
+        signature_profile: Some("custom".to_owned()),
+        i1: Some("<b 0x0102>".to_owned()),
+        i2: Some("<r 5>".to_owned()),
+        ..AwgParamsPatch::default()
+    };
+    assert_eq!(patch(own).i1, "<b 0x0102>");
+    let profile = |p: &str| AwgParamsPatch {
+        signature_profile: Some(p.to_owned()),
+        ..AwgParamsPatch::default()
+    };
+    let dns = patch(profile("dns"));
+    assert_eq!((dns.i1.as_str(), dns.i2.as_str()), ("", ""));
+    let ready = AwgParamsPatch {
+        i1: Some("<b 0x0304>".to_owned()),
+        ..profile("dtls")
+    };
+    assert_eq!(patch(ready).i1, "<b 0x0304>");
+    assert_eq!(patch(profile("dtls")).i1, "<b 0x0304>", "тот же профиль сигнатуру не трогает");
 }
 
 // B27, B39, B45: сборка .conf, derive_warp_tunnel_name и отсутствие секретов в Debug.
@@ -2214,7 +2261,6 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
         action: "create".to_owned(),
         endpoint: "162.159.192.1:2408".to_owned(),
         colo: String::new(),
-        loc: String::new(),
         mode: TargetMode::Kernel,
         target_id: String::new(),
         name: "WARP".to_owned(),
@@ -2227,6 +2273,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
         f3.client(),
         &st3,
         CreateNewParams {
+            tunnels: &[],
             used_ipv4: &[],
             req: &req,
             secret: [26u8; 32],
@@ -2269,6 +2316,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
         f4.client(),
         &st4,
         CreateNewParams {
+            tunnels: &[],
             used_ipv4: &[],
             req: &req,
             secret: [27u8; 32],
@@ -2289,7 +2337,6 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
             iface: String::new(),
             endpoint: "162.159.192.1:2408".to_owned(),
             colo: String::new(),
-            loc: String::new(),
             address_v4: "172.16.0.2".to_owned(),
             local_public_key: String::new(),
             peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
@@ -2415,7 +2462,6 @@ async fn warp_force_draft_registration_preserves_old_account_and_failed_delete_k
         action: "create".to_owned(),
         endpoint: "162.159.192.1:2408".to_owned(),
         colo: String::new(),
-        loc: String::new(),
         mode: TargetMode::Kernel,
         target_id: String::new(),
         name: "WARP".to_owned(),
@@ -2428,6 +2474,7 @@ async fn warp_force_draft_registration_preserves_old_account_and_failed_delete_k
         f2.client(),
         &st2,
         CreateNewParams {
+            tunnels: &[],
             used_ipv4: &[],
             req: &req,
             secret: [31u8; 32],
@@ -2769,7 +2816,6 @@ async fn warp_b3_storage_error_with_failed_delete_keeps_pending_token() {
             action: "create".to_owned(),
             endpoint: "162.159.192.1:2408".to_owned(),
             colo: String::new(),
-            loc: String::new(),
             mode: TargetMode::Kernel,
             target_id: String::new(),
             name: "WARP".to_owned(),
@@ -2782,6 +2828,7 @@ async fn warp_b3_storage_error_with_failed_delete_keeps_pending_token() {
             fetch.client(),
             &store,
             CreateNewParams {
+                tunnels: &[],
                 used_ipv4: &[],
                 req: &req,
                 secret: [46u8; 32],
@@ -2901,7 +2948,6 @@ async fn warp_b5_cancel_during_create_license_carry_aborts_before_plan() {
         action: "create".to_owned(),
         endpoint: "162.159.192.1:2408".to_owned(),
         colo: String::new(),
-        loc: String::new(),
         mode: TargetMode::Kernel,
         target_id: String::new(),
         name: "WARP".to_owned(),
@@ -2942,6 +2988,7 @@ async fn warp_b5_cancel_during_create_license_carry_aborts_before_plan() {
             fetch.client(),
             &store,
             CreateNewParams {
+                tunnels: &[],
                 used_ipv4: &[],
                 req: &req,
                 secret: [51u8; 32],
@@ -2994,6 +3041,7 @@ async fn warp_b5_cancel_during_create_license_carry_aborts_before_plan() {
             fetch.client(),
             &store,
             CreateNewParams {
+                tunnels: &[],
                 used_ipv4: &[],
                 req: &req,
                 secret: [52u8; 32],
@@ -3247,7 +3295,6 @@ fn warp_delete_accounts_retires_primary_and_scan_slot() {
         iface: "opkgtun1".to_owned(),
         endpoint: "162.159.192.1:2408".to_owned(),
         colo: String::new(),
-        loc: String::new(),
         address_v4: "172.16.0.3".to_owned(),
         local_public_key: scan_slot.public_key.clone(),
         peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),

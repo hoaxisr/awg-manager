@@ -31,16 +31,16 @@ use tokio::sync::{mpsc, watch};
 use crate::data::{ModuleData, PendingCreate, Place, read_store, same_account_identity, update_store};
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
-use crate::get_warp::{GetWarpRequest, GetWarpStatus};
+use crate::get_warp::{GetWarpRequest, GetWarpStatus, WAITS, Waits};
 use crate::log;
 use crate::module;
-use crate::runtime::{self, CoreWriteError, SnapshotDir};
+use crate::runtime::{self, CoreWriteError, IfaceIpv4, SnapshotDir};
 use crate::scanner::{
     FindJunkApplyRequest, FindJunkRequest, FindJunkStatus, ScanRequest, ScanStatus,
 };
 use crate::scanner_exec::ScannerRuntime;
 use crate::warp::{
-    self, ApplyRequest, ApplyResult, AwgParams, ConfigPatch, ExportRequest, ExportResult,
+    self, ApplyRequest, ApplyResult, AwgParams, BeforeWrite, ConfigPatch, ExportRequest, ExportResult,
     FreeVpnConfig, PreparedWarpSwap, Protocol, PublicWarpAccount, RegisterRequest, TargetMode,
     TargetsSnapshot, WarpAccount, WarpCreatePlan,
 };
@@ -65,6 +65,11 @@ pub struct St {
     pub(crate) op_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) fetch: FetchClient,
     pub(crate) scanner: ScannerRuntime,
+    iface_ipv4: IfaceIpv4,
+    /// Отметка каждого `tunnel.changed` и `tunnel.deleted` (и переподключения к `/events`): её ждёт
+    /// проверка связи.
+    tunnel_changes: Arc<watch::Sender<()>>,
+    pub(crate) waits: Waits,
     retire_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Route>>>>,
     op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
     retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
@@ -116,10 +121,34 @@ impl St {
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
             fetch,
             scanner,
+            iface_ipv4: Arc::new(|| Ok(Vec::new())),
+            tunnel_changes: Arc::new(watch::Sender::new(())),
+            waits: WAITS,
             retire_tx: Arc::new(std::sync::Mutex::new(None)),
             op_tx: Arc::new(std::sync::Mutex::new(None)),
             retiring_ids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
         }
+    }
+
+    /// Откуда снимок берёт адреса интерфейсов роутера; без вызова занятыми считаются только адреса
+    /// туннелей ядра.
+    pub fn with_iface_ipv4(mut self, source: IfaceIpv4) -> Self {
+        self.iface_ipv4 = source;
+        self
+    }
+
+    /// Сроки «Получить WARP» после записи туннеля; без вызова — `WAITS`.
+    pub fn with_waits(mut self, waits: Waits) -> Self {
+        self.waits = waits;
+        self
+    }
+
+    pub(crate) fn note_tunnel_changed(&self) {
+        self.tunnel_changes.send_replace(());
+    }
+
+    pub(crate) fn tunnel_changes(&self) -> watch::Receiver<()> {
+        self.tunnel_changes.subscribe()
     }
 
     pub fn set_viewers(&self, present: bool) {
@@ -238,8 +267,16 @@ impl St {
             () = self.fetch.stopped() => Err(FreeVpnError::TunnelsUnavailable(
                 "модуль останавливается".to_owned(),
             )),
-            res = runtime::snapshot(&self.core, data) => res,
+            res = runtime::snapshot(&self.core, data) => res.map(|s| self.with_router_ipv4(s)),
         }
+    }
+
+    fn with_router_ipv4(&self, mut snapshot: SnapshotDir) -> SnapshotDir {
+        match (self.iface_ipv4)() {
+            Ok(ips) => snapshot.add_used_ipv4(ips),
+            Err(e) => log::warn(format_args!("адреса интерфейсов роутера не прочитаны: {e}")),
+        }
+        snapshot
     }
 
     /// Свежий снимок туннелей, WAN-интерфейсов и маршрута по умолчанию; остановка ответа не ждёт.
@@ -252,7 +289,9 @@ impl St {
             () = self.fetch.stopped() => Err(FreeVpnError::TunnelsUnavailable(
                 "модуль останавливается".to_owned(),
             )),
-            res = runtime::snapshot_with_routes(&self.core, data) => res,
+            res = runtime::snapshot_with_routes(&self.core, data) => {
+                res.map(|s| self.with_router_ipv4(s))
+            }
         }
     }
 
@@ -993,8 +1032,6 @@ struct ApplyApiRequest {
     endpoint: String,
     #[serde(default)]
     colo: String,
-    #[serde(default)]
-    loc: String,
     #[serde(default = "default_mode")]
     mode: TargetMode,
     #[serde(default)]
@@ -1030,7 +1067,6 @@ async fn apply_post(
         action: body.action,
         endpoint: body.endpoint,
         colo: body.colo,
-        loc: body.loc,
         mode: body.mode,
         target_id: body.target_id,
         name: body.name,
@@ -1182,6 +1218,7 @@ pub(crate) async fn warp_create_unified(
                 &st.fetch,
                 &st.store,
                 CreateNewParams {
+                    tunnels: snapshot.tunnels(),
                     used_ipv4: snapshot.used_ipv4(),
                     req: &req,
                     secret,
@@ -1248,7 +1285,8 @@ pub(crate) async fn warp_create_unified(
             },
         };
 
-        let place = Place::new(&req.colo, &req.loc, &req.endpoint);
+        let place = Place::new(&req.colo, &req.endpoint);
+        let mask = runtime::generated_mask_print(plan.awg(), Some(plan.protocol()));
         let executed = Arc::new(plan.finish(created));
         let exec_commit = executed.clone();
         let hold_op_lock = opts.hold_op_lock;
@@ -1267,6 +1305,7 @@ pub(crate) async fn warp_create_unified(
                 };
                 let committed = exec_commit.commit_to_data(d);
                 d.set_place(exec_commit.tunnel_id(), place);
+                d.set_mask(exec_commit.tunnel_id(), mask);
                 Ok::<_, FreeVpnError>((committed, stale))
             })
             .await
@@ -1340,7 +1379,7 @@ pub(crate) async fn warp_swap_unified(
         }
         let target_id = req.target_id.trim();
         let tun = snapshot.get_tunnel(req.mode, target_id)?;
-        let prepared = PreparedWarpSwap::prepare(&data, &tun, &req)?;
+        let prepared = PreparedWarpSwap::prepare(&data, &tun, snapshot.tunnels(), &req)?;
 
         let raw_t = snapshot
             .raw_tunnel(prepared.target_mode, &prepared.target_id)
@@ -1370,22 +1409,33 @@ pub(crate) async fn warp_swap_unified(
             }
         }
 
-        // Сервер уже сменён: отказ записи места не делает смену неудачной.
+        // Сервер уже сменён: отказ записи места и отпечатка не делает смену неудачной.
         let _lock = match lock {
             Some(lock) => lock,
             None => st.op_lock.lock().await,
         };
-        let place = Place::new(&req.colo, &req.loc, &prepared.target_endpoint);
+        let place = Place::new(&req.colo, &prepared.target_endpoint);
         let id = prepared.target_id.clone();
+        // Снаружи `None` — маскировку смена не трогала.
+        let opts = &prepared.swap_opts;
+        let mask = match (&opts.awg, opts.protocol) {
+            (Some(awg), protocol) => Some(runtime::generated_mask_print(awg, protocol)),
+            // WireGuard — без маскировки, терять нечего.
+            (None, Some(wg)) => Some(runtime::generated_mask_print(&AwgParams::default(), Some(wg))),
+            (None, None) => None,
+        };
         if let Err(e) = st
             .update(move |d| {
                 d.set_place(&id, place);
+                if let Some(mask) = mask {
+                    d.set_mask(&id, mask);
+                }
                 Ok(())
             })
             .await
         {
             log::warn(format_args!(
-                "место нового сервера туннеля {} не записано: {e}",
+                "место сервера и отпечаток маскировки туннеля {} не записаны: {e}",
                 prepared.target_id
             ));
         }
@@ -1394,7 +1444,12 @@ pub(crate) async fn warp_swap_unified(
             .new_name
             .clone()
             .unwrap_or_else(|| prepared.current_name.clone());
-        prepared.finish(final_name)
+        let before = BeforeWrite {
+            enabled: raw_t.enabled,
+            handshake: raw_t.handshake,
+            reason: raw_t.reason,
+        };
+        prepared.finish(final_name, before)
     };
 
     st.publish("apply_swap").await;
@@ -1422,9 +1477,13 @@ async fn check_swap_applied(
         Ok(fresh) => fresh,
         Err(read_err) => return Err(unknown(&read_err.to_string())),
     };
-    let applied = fresh
-        .raw_tunnel(prepared.target_mode, &prepared.target_id)
-        .is_some_and(|t| t.peer.endpoint == prepared.target_endpoint);
+    let Some(t) = fresh.raw_tunnel(prepared.target_mode, &prepared.target_id) else {
+        return Err(FreeVpnError::TunnelGone(format!(
+            "туннель {} не найден",
+            prepared.target_id
+        )));
+    };
+    let applied = t.peer.endpoint == prepared.target_endpoint;
     if applied && old_endpoint == prepared.target_endpoint {
         return Err(unknown("прежний и новый адрес совпадают"));
     }

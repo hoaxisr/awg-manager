@@ -6,29 +6,33 @@
 //! - дедупликация, сортировка (`ping_ms == 0` в конец) и обрезка до `max_hits`;
 //! - сопоставление интерфейса по `link.kernel` и учёт маршрута по умолчанию (`defaultRoute`);
 //! - планирование отдельной учётной записи сканера до любого прерывания одиночного туннеля;
-//! - адаптивный подбор маскировки и `find-junk` строго в разрешённом B26 пространстве (`none`/`custom`).
+//! - адаптивный подбор маскировки (по одной попытке на профиль-генератор) и `find-junk` (`none`/`custom`).
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::Zeroize;
 
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
+use crate::signature::{GENERATED_PROFILES, ensure_signature};
 use crate::warp::{
     AwgParams, DEFAULT_TUNNEL_IPV4, Filters, MAX_SCAN_SIGNATURE_RAW_BYTES, NESTED_SIGNATURE_MAX,
-    Protocol, TunnelRef, WARP_PEER_PUBLIC_KEY, WarpAccount, adaptive_search_seconds, bare_ip_host,
-    fit_signature_runtime, key_owners_in_list, may_interrupt_owners, normalize_content_padding,
-    normalize_filters, pick_non_colliding_ipv4, sanitize_iface_name, signature_hex_runtime,
+    Protocol, TunnelRef, WARP_JUNK, WARP_PEER_PUBLIC_KEY, WarpAccount, adaptive_search_seconds,
+    bare_ip_host, fit_signature_runtime, key_owners_in_list, may_interrupt_owners,
+    normalize_content_padding, normalize_filters, pick_non_colliding_ipv4, sanitize_iface_name, signature_hex_runtime,
     valid_ipv4_endpoint, validate_awg_params, validate_scan_iface_name,
 };
 
 /// Подсети Cloudflare WARP по умолчанию.
+///
+/// `162.159.193.0/24` нет намеренно: движку она отвечает, а туннелю на свежем ключе — нет. Стенд
+/// KN-1810, рукопожатий из 40 (ключ туннеля / другой аккаунт): 193 — 7–21 / 37–40; 192 —
+/// 36–37 / 38–40; 195 — 39/39; 188.114.97 — 19/20; 8.34.70 — 37/40.
 pub const DEFAULT_PREFIXES: &[&str] = &[
     "162.159.192.0/24",
-    "162.159.193.0/24",
     "162.159.195.0/24",
     "188.114.96.0/24",
     "188.114.97.0/24",
@@ -79,15 +83,6 @@ pub(crate) const ERR_SCANNER_UNAVAILABLE: &str = "сканер WARP недост
 pub(crate) const ADAPTIVE_MIN_TRIAL_MS: u32 = 2500;
 pub(crate) const ADAPTIVE_CANDIDATES_PER_SEC: u32 = 20;
 pub(crate) const ADAPTIVE_MIN_CANDIDATES: u32 = 50;
-
-/// Запасные профили `(Jc, Jmin, Jmax)` для адаптивного подбора в разрешённом B26-пространстве.
-const ADAPTIVE_JUNK_PRESETS: &[(u16, u16, u16)] = &[
-    (4, 15, 45),
-    (5, 30, 80),
-    (6, 40, 110),
-    (3, 10, 30),
-    (0, 0, 0),
-];
 
 const FIND_JUNK_DEFAULT_ATTEMPTS: u32 = 10;
 const FIND_JUNK_MAX_ATTEMPTS: u32 = 30;
@@ -146,6 +141,11 @@ pub struct EngineAwg {
 
 fn is_zero_u32(v: &u32) -> bool {
     *v == 0
+}
+
+/// Неизмеренное время движок пишет как `-1` — это 0, а не повод потерять событие.
+fn ms_or_zero<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    i64::deserialize(d).map(|ms| ms.clamp(0, i64::from(u32::MAX)) as u32)
 }
 
 pub(crate) fn is_false(v: &bool) -> bool {
@@ -258,12 +258,13 @@ pub struct EngineEvent {
     pub hits: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub endpoint: String,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[serde(default, skip_serializing_if = "is_zero_u32", deserialize_with = "ms_or_zero")]
     pub handshake_ms: u32,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[serde(default, skip_serializing_if = "is_zero_u32", deserialize_with = "ms_or_zero")]
     pub ping_ms: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub colo: String,
+    /// Страна выходного адреса клиента, а не сервера: Cloudflare так отвечает на `cdn-cgi/trace`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub loc: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -301,7 +302,6 @@ impl EngineEvent {
             handshake_ms: self.handshake_ms,
             ping_ms: self.ping_ms,
             colo: bound_field(&self.colo, 32),
-            loc: bound_field(&self.loc, 32),
             warp: bound_field(&self.warp, 32),
             tg_ok: self.tg_ok,
         }
@@ -334,7 +334,6 @@ pub struct Hit {
     pub handshake_ms: u32,
     pub ping_ms: u32,
     pub colo: String,
-    pub loc: String,
     pub warp: String,
     pub tg_ok: bool,
 }
@@ -363,6 +362,124 @@ pub fn upsert_hit(hits: &mut Vec<Hit>, hit: Hit, max_hits: usize) {
     sort_hits(hits);
     if hits.len() > max_hits {
         hits.truncate(max_hits);
+    }
+}
+
+/// Один прогон сканера с одной маскировкой.
+#[derive(Debug, Default)]
+pub struct MaskRun {
+    pub awg: Option<AwgParams>,
+    pub hits: Vec<Hit>,
+    /// Лучший сервер из отброшенных только за площадку.
+    pub fallback: Option<Hit>,
+    /// Серверы, ответившие на рукопожатие: находки и всё отброшенное после него.
+    answered: u32,
+    scanned: u32,
+}
+
+impl MaskRun {
+    fn on_event(&mut self, ev: &EngineEvent, params: &ScanParams) {
+        match ev.kind.as_str() {
+            "progress" => self.scanned = ev.done,
+            "done" => self.scanned = ev.scanned,
+            "hit" if !ev.endpoint.trim().is_empty() => {
+                self.answered += 1;
+                upsert_hit(&mut self.hits, ev.to_hit(), params.max_hits as usize);
+            }
+            // `socket_error` — пакет не ушёл; остальные причины движок называет после рукопожатия.
+            "reject" if ev.reason != "socket_error" => {
+                self.answered += 1;
+                self.keep_reject(ev, params);
+            }
+            _ => {}
+        }
+    }
+
+    /// Запасной сервер — ответивший на ping и отброшенный только за площадку; остаётся самый
+    /// быстрый. Площадку движок проверяет раньше страны и Telegram: страну сверяем здесь, а о
+    /// Telegram у отброшенного ничего не известно — при `requireTelegram` запасного нет.
+    fn keep_reject(&mut self, ev: &EngineEvent, params: &ScanParams) {
+        let country_ok = params.allowed_countries.is_empty()
+            || params
+                .allowed_countries
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(&ev.loc));
+        if ev.reason == "colo_excluded"
+            && ev.ping_ms > 0
+            && country_ok
+            && !params.require_tg
+            && self.fallback.as_ref().is_none_or(|h| ev.ping_ms < h.ping_ms)
+        {
+            self.fallback = Some(ev.to_hit());
+        }
+    }
+
+    /// Маскировка работает: ответила хотя бы пятая часть проверенных и серверу есть что
+    /// предложить. Единичные ответы — рукопожатия, которые провайдер пропустил случайно.
+    pub fn is_convincing(&self) -> bool {
+        self.answered > 0
+            && self.answered.saturating_mul(5) >= self.scanned
+            && (!self.hits.is_empty() || self.fallback.is_some())
+    }
+
+    /// Прогон лучше `other`: убедительный, с находками, с запасным сервером, с большей долей
+    /// ответивших — в этом порядке.
+    fn beats(&self, other: &Self) -> bool {
+        let rank = |r: &Self| (r.is_convincing(), !r.hits.is_empty(), r.fallback.is_some());
+        let share = |a: &Self, b: &Self| {
+            u64::from(a.answered) * u64::from(b.scanned.max(b.answered))
+        };
+        (rank(self), share(self, other)) > (rank(other), share(other, self))
+    }
+}
+
+/// Прогоны одного поиска. Находки разных маскировок не смешиваются: сервер, найденный с одной,
+/// с другой может не ответить.
+#[derive(Debug, Default)]
+pub struct MaskSearch {
+    /// Маскировка первого прогона — с которой подбор начинали.
+    base: Option<AwgParams>,
+    best: MaskRun,
+    current: MaskRun,
+}
+
+impl MaskSearch {
+    /// Начинает прогон с маскировкой `awg`.
+    pub fn begin(&mut self, awg: Option<AwgParams>) {
+        if self.base.is_none() {
+            self.base.clone_from(&awg);
+        }
+        let run = MaskRun {
+            awg,
+            ..MaskRun::default()
+        };
+        let done = std::mem::replace(&mut self.current, run);
+        if done.beats(&self.best) {
+            self.best = done;
+        }
+    }
+
+    pub fn on_event(&mut self, ev: &EngineEvent, params: &ScanParams) {
+        self.current.on_event(ev, params);
+    }
+
+    pub fn current(&self) -> &MaskRun {
+        &self.current
+    }
+
+    /// Маскировка лучшего прогона, если её нашёл подбор, а не дал первый прогон.
+    pub fn picked(&self) -> Option<&AwgParams> {
+        let won = self.winner().awg.as_ref();
+        won.filter(|_| won != self.base.as_ref())
+    }
+
+    /// Лучший прогон на этот момент.
+    pub fn winner(&self) -> &MaskRun {
+        if self.current.beats(&self.best) {
+            &self.current
+        } else {
+            &self.best
+        }
     }
 }
 
@@ -436,6 +553,9 @@ pub struct ScanStatus {
     pub total: u32,
     pub done: u32,
     pub hits: Vec<Hit>,
+    /// Находок нет, но ответил сервер пропускаемой площадки: лучший из них.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_hit: Option<Hit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awg: Option<AwgParams>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -499,10 +619,11 @@ pub struct ScanBuildContext<'a> {
 }
 
 /// Проверяет `ScanRequest`, параметры маскировки (B26) и собирает `ScanParams` (B20–B22).
+/// `awg` — маскировка прогона; `req.override_awg` учитывает тот, кто её выбирал.
 pub fn build_scan_params_for_route(
     req: &ScanRequest,
     account: &WarpAccount,
-    base_awg: &AwgParams,
+    awg: &AwgParams,
     ctx: &ScanBuildContext<'_>,
 ) -> Result<ScanParams, FreeVpnError> {
     let ifname = validate_scan_common_inputs(&req.endpoints, req.timeout_ms, ctx.ifname)?;
@@ -532,10 +653,7 @@ pub fn build_scan_params_for_route(
         req.timeout_ms
     };
 
-    let mut awg = match &req.override_awg {
-        Some(ovr) => validate_awg_params(ovr.clone())?,
-        None => validate_awg_params(base_awg.clone())?,
-    };
+    let mut awg = validate_awg_params(awg.clone())?;
     let engine_awg = if filters.protocol == Protocol::Awg {
         if outer_is_warp {
             awg = fit_signature_runtime(awg, NESTED_SIGNATURE_MAX)?;
@@ -753,48 +871,29 @@ pub fn plan_scan_account_for_route(
     })
 }
 
-/// Строит список запасных кандидатов маскировки для адаптивного поиска в рамках B26 (`none`/`custom`).
-pub fn adaptive_candidates_for(base_awg: &AwgParams) -> Vec<AwgParams> {
-    let mut out = Vec::new();
-    let has_custom_sig = base_awg.signature_profile == "custom" && !base_awg.i1.trim().is_empty();
-
-    if has_custom_sig {
-        let mut custom_alt = base_awg.clone();
-        custom_alt.jc = if base_awg.jc == 5 { 4 } else { 5 };
-        custom_alt.jmin = 20;
-        custom_alt.jmax = 60;
-        if let Ok(valid) = validate_awg_params(custom_alt) {
-            out.push(valid);
-        }
-    }
-
-    for &(jc, jmin, jmax) in ADAPTIVE_JUNK_PRESETS {
-        let cand = merge_preserved_awg3(
-            AwgParams {
-                signature_profile: "none".to_owned(),
-                jc,
-                jmin,
-                jmax,
-                ..AwgParams::default()
-            },
-            base_awg,
-        );
-        if let Ok(valid) = validate_awg_params(cand)
-            && valid != *base_awg
-            && !out.contains(&valid)
-        {
-            out.push(valid);
-        }
-    }
-    out
+/// Профили, которые перебирает подбор маскировки: все генераторы с мусором [`WARP_JUNK`], кроме
+/// уже испробованного сочетания. Тот же профиль с другим мусором испробованным не считается.
+pub fn adaptive_profiles_for(base_awg: &AwgParams) -> Vec<&'static str> {
+    let junk = (base_awg.jc, base_awg.jmin, base_awg.jmax);
+    GENERATED_PROFILES
+        .into_iter()
+        .filter(|p| *p != base_awg.signature_profile || junk != WARP_JUNK)
+        .collect()
 }
 
-/// Генерирует кандидата маскировки AWG для одной попытки `find-junk` в рамках B26 (`none`/`custom`).
-pub fn generate_find_junk_candidate(
-    i1_profile: &str,
-    base_awg: &AwgParams,
-    salt: u64,
-) -> Result<(AwgParams, String), FreeVpnError> {
+/// Кандидат подбора маскировки: профиль с готовой сигнатурой и мусором [`WARP_JUNK`].
+pub fn adaptive_candidate(profile: &str, base_awg: &AwgParams) -> Result<AwgParams, FreeVpnError> {
+    ensure_signature(merge_preserved_awg3(
+        AwgParams {
+            signature_profile: profile.to_owned(),
+            ..AwgParams::default()
+        },
+        base_awg,
+    ))
+}
+
+/// `(Jc, Jmin, Jmax)` из `salt`. Jc — не меньше 8: почему, см. [`WARP_JUNK`].
+fn random_junk(salt: u64) -> (u16, u16, u16) {
     let mut state = salt ^ 0x9e37_79b9_7f4a_7c15;
     let mut next_u64 = || {
         state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -803,11 +902,19 @@ pub fn generate_find_junk_candidate(
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     };
-    let jc = 4 + (next_u64() % 3) as u16;
+    let jc = 8 + (next_u64() % 5) as u16;
     let jmin = 10 + (next_u64() % 41) as u16;
     let span = 20 + (next_u64() % 81) as u16;
-    let jmax = jmin + span;
+    (jc, jmin, jmin + span)
+}
 
+/// Генерирует кандидата маскировки AWG для одной попытки `find-junk` в рамках B26 (`none`/`custom`).
+pub fn generate_find_junk_candidate(
+    i1_profile: &str,
+    base_awg: &AwgParams,
+    salt: u64,
+) -> Result<(AwgParams, String), FreeVpnError> {
+    let (jc, jmin, jmax) = random_junk(salt);
     let cand = if i1_profile == "custom" {
         if base_awg.i1.trim().is_empty() {
             return Err(FreeVpnError::InvalidInput(
@@ -847,8 +954,8 @@ pub fn generate_find_junk_candidate(
 #[derive(Debug, Default)]
 pub struct ScanCoordinator {
     next_run_id: u64,
-    active_max_hits: usize,
     active_scan_key: Option<String>,
+    masks: MaskSearch,
     status: ScanStatus,
 }
 
@@ -873,8 +980,8 @@ impl ScanCoordinator {
     pub fn begin_preparing(&mut self, now_unix: i64) -> u64 {
         self.next_run_id += 1;
         let run_id = self.next_run_id;
-        self.active_max_hits = 20;
         self.active_scan_key = None;
+        self.masks = MaskSearch::default();
         self.status = ScanStatus {
             run_id,
             running: true,
@@ -886,21 +993,11 @@ impl ScanCoordinator {
         run_id
     }
 
-    /// Переводит подготовленный прогон в активное сканирование с фиксацией `max_hits` и ключа.
-    pub fn activate_prepared(
-        &mut self,
-        run_id: u64,
-        max_hits: u32,
-        scan_public_key: String,
-    ) -> bool {
+    /// Переводит подготовленный прогон в активное сканирование с фиксацией ключа.
+    pub fn activate_prepared(&mut self, run_id: u64, scan_public_key: String) -> bool {
         if !self.status.running || self.status.run_id != run_id {
             return false;
         }
-        self.active_max_hits = if !(1..=100).contains(&max_hits) {
-            20
-        } else {
-            max_hits as usize
-        };
         self.active_scan_key = Some(scan_public_key);
         self.status.stage = ScanStage::Scanning;
         true
@@ -915,16 +1012,45 @@ impl ScanCoordinator {
         true
     }
 
+    /// Начинает прогон с маскировкой `awg` (`None` — обычный WireGuard).
+    pub(crate) fn begin_mask(&mut self, run_id: u64, awg: Option<AwgParams>) {
+        if self.status.running && self.status.run_id == run_id {
+            self.masks.begin(awg);
+        }
+    }
+
+    pub(crate) fn masks(&self) -> &MaskSearch {
+        &self.masks
+    }
+
+    /// Прогон подбора кончился ошибкой: если серверы уже найдены, итог скана — они, а не ошибка.
+    pub(crate) fn keep_hits_on_trial_error(&mut self, run_id: u64) -> bool {
+        if !self.status.running || self.status.run_id != run_id || self.status.hits.is_empty() {
+            return false;
+        }
+        self.status.error_code.clear();
+        self.status.error.clear();
+        true
+    }
+
+    /// Итог скана из нескольких прогонов: проверенные в последнем и общее время.
+    pub(crate) fn set_totals(&mut self, run_id: u64, done: u32, elapsed_ms: u32) {
+        if self.status.running && self.status.run_id == run_id {
+            self.status.done = done;
+            self.status.elapsed_ms = elapsed_ms;
+        }
+    }
+
     /// Принимает событие сканера, отбрасывая поздние/устаревшие ответы чужого `run_id` (B24).
-    pub fn on_event(
-        &mut self,
-        run_id: u64,
-        ev: &EngineEvent,
-        winning_awg: Option<&AwgParams>,
-    ) -> bool {
+    /// Находки и маскировка в статусе — всегда от одного, лучшего на этот момент прогона.
+    pub fn on_event(&mut self, run_id: u64, ev: &EngineEvent, params: &ScanParams) -> bool {
         if !self.status.running || self.status.run_id != run_id {
             return false;
         }
+        self.masks.on_event(ev, params);
+        let winner = self.masks.winner();
+        self.status.hits = winner.hits.clone();
+        self.status.awg = winner.awg.clone().filter(|_| !winner.hits.is_empty());
         match ev.kind.as_str() {
             "start" => {
                 self.status.total = ev.total;
@@ -932,15 +1058,6 @@ impl ScanCoordinator {
             "progress" => {
                 self.status.done = ev.done;
                 self.status.total = ev.total;
-            }
-            "hit" => {
-                if ev.endpoint.trim().is_empty() {
-                    return true;
-                }
-                if let Some(awg) = winning_awg {
-                    self.status.awg = Some(awg.clone());
-                }
-                upsert_hit(&mut self.status.hits, ev.to_hit(), self.active_max_hits);
             }
             "done" => {
                 self.status.done = ev.scanned;
@@ -980,6 +1097,17 @@ impl ScanCoordinator {
             self.status.error = bound_scan_error(&msg);
             self.status.stage = ScanStage::Failed;
         } else if !self.status.error.is_empty() {
+            self.status.stage = ScanStage::Failed;
+        } else if self.status.hits.is_empty()
+            && let Some(fallback) = self.masks.winner().fallback.clone()
+        {
+            let err = FreeVpnError::NoWorkingAttempt(
+                "отвечают только серверы пропускаемых площадок".to_owned(),
+            );
+            self.status.error_code = err.code().to_owned();
+            self.status.error = err.to_string();
+            self.status.fallback_hit = Some(fallback);
+            self.status.awg = self.masks.winner().awg.clone();
             self.status.stage = ScanStage::Failed;
         } else {
             self.status.stage = ScanStage::Done;
