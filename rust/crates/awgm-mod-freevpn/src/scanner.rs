@@ -139,7 +139,7 @@ pub struct EngineAwg {
     pub i: [String; 5],
 }
 
-fn is_zero_u32(v: &u32) -> bool {
+pub(crate) fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 

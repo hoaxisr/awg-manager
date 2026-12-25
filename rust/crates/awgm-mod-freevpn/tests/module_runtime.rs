@@ -473,7 +473,31 @@ fn tunnel_json(id: &str, name: &str, endpoint: &str, created_by: Option<&str>) -
     } else if let Some(obj) = t.as_object_mut() {
         obj.remove("createdBy");
     }
+    set_check(&mut t, "ok", None);
+    t["check"]["settings"]["excludeColos"] = json!(["DME", "LED"]);
     t
+}
+
+/// Состояние проверки туннеля в ядре; `cause` — у провала.
+fn set_check(t: &mut Value, state: &str, cause: Option<&str>) {
+    let settings = t["check"]["settings"].clone();
+    t["check"] = json!({
+        "settings": settings,
+        "state": state,
+        "fails": if state == "down" { 3 } else { 0 },
+        "target": "http://cp.cloudflare.com/cdn-cgi/trace",
+        "last": {"at": 1_797_800_000, "ok": cause.is_none()},
+    });
+    if let Some(cause) = cause {
+        t["check"]["last"]["cause"] = json!(cause);
+    }
+}
+
+/// Правка `check` из тела запроса — по полям, как в ядре.
+fn edit_check(t: &mut Value, body: &Value) {
+    for (k, v) in body["check"].as_object().into_iter().flatten() {
+        t["check"]["settings"][k] = v.clone();
+    }
 }
 
 fn reg_ok_json(id: &str, token: &str) -> String {
@@ -1584,17 +1608,21 @@ async fn freevpn_http_api_end_to_end_warp() {
     assert_eq!((s_bad, v_bad["code"].as_str()), (400, Some("freevpn.invalid_input")));
 
     let (s_c1, c1) = h
-        .post("/api/m/freevpn/config", &json!({"autoRename": false}))
+        .post("/api/m/freevpn/config", &json!({"scanInterface": "eth3"}))
         .await;
     assert_eq!(s_c1, 200);
-    assert_eq!(c1["autoRename"], false);
+    assert_eq!(c1["scanInterface"], "eth3");
     assert_eq!(c1["awg"]["signatureProfile"], "quic_initial");
 
     let (s_c2, c2) = h
         .post("/api/m/freevpn/config", &json!({"awg": {"jc": 6}}))
         .await;
     assert_eq!(s_c2, 200);
-    assert_eq!(c2["autoRename"], false, "второе сохранение не затёрло autoRename");
+    assert_eq!(c2["scanInterface"], "eth3", "второе сохранение не затёрло scanInterface");
+    let (s_c3, _) = h
+        .post("/api/m/freevpn/config", &json!({"scanInterface": ""}))
+        .await;
+    assert_eq!(s_c3, 200);
     assert_eq!(c2["awg"]["jc"], 6);
 
     // Импорт с маршрутом (ifname, dns) сохраняет маршрут в config.warpApiRoute.
@@ -1763,11 +1791,7 @@ async fn freevpn_http_api_end_to_end_warp() {
         "swap wg обязан сохранить persistentKeepalive"
     );
 
-    // Swap с autoRename=true и новым colo отправляет ОДИН PUT с `name` и `peer` в том же теле.
-    let (s_ar, _) = h
-        .post("/api/m/freevpn/config", &json!({"autoRename": true}))
-        .await;
-    assert_eq!(s_ar, 200);
+    // Swap на другую площадку — ОДИН PUT, имя туннеля прежнее.
     let puts_before_rename = h
         .fake
         .requests()
@@ -1787,10 +1811,10 @@ async fn freevpn_http_api_end_to_end_warp() {
         )
         .await;
     assert_eq!(s_ren, 200);
-    assert_eq!(sw_ren["name"], "WARP FRA");
+    assert_eq!(sw_ren["name"], "WARP");
     assert_eq!(sw_ren["endpoint"], "162.159.192.6:2408");
-    let put_ren = recv_timeout(&mut put_hits, "единый PUT /tunnels/t-ownaaa с name").await;
-    assert_eq!(put_ren.body["name"], "WARP FRA");
+    let put_ren = recv_timeout(&mut put_hits, "единый PUT /tunnels/t-ownaaa").await;
+    assert_eq!(put_ren.body["name"], Value::Null);
     assert_eq!(put_ren.body["peer"]["endpoint"], "162.159.192.6:2408");
     assert_eq!(put_ren.body["peer"]["persistentKeepalive"], "25-35");
     let puts_after_rename = h
@@ -5805,7 +5829,7 @@ async fn freevpn_place_removed_with_tunnel() {
     wait_event_reason(&mut events, "tunnel_deleted").await;
     assert_eq!(
         disk_json(&h)["places"],
-        json!({"t-plcccc": {"colo": "FRA", "endpoint": "162.159.192.2:2408"}})
+        json!({"t-plcccc": {"colo": "FRA", "endpoint": "162.159.192.2:2408", "since": 0}})
     );
     assert_eq!(m.stop().await, exit::OK);
 
@@ -5836,7 +5860,7 @@ async fn freevpn_config_exclude_colos_default_patch_and_empty() {
         .await;
     assert_eq!((s, &v["excludeColos"]), (200, &json!(["KJA"])));
     let (s, v) = h
-        .post("/api/m/freevpn/config", &json!({"autoRename": false}))
+        .post("/api/m/freevpn/config", &json!({"scanInterface": ""}))
         .await;
     assert_eq!((s, &v["excludeColos"]), (200, &json!(["KJA"])));
     assert_eq!(m.stop().await, exit::OK);
@@ -5863,6 +5887,13 @@ async fn freevpn_config_exclude_colos_default_patch_and_empty() {
     assert_eq!(exclude_colos_of(&h).await, json!(["DME", "LED"]));
     let (_, st) = h.get("/api/m/freevpn/state").await;
     assert_eq!(st["config"]["awg"]["jc"], 7);
+    // Настройка прежних сборок читается и отбрасывается.
+    assert_eq!(st["config"].get("autoRename"), None);
+    let (s, v) = h
+        .post("/api/m/freevpn/config", &json!({"awg": {"jc": 8}}))
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(disk_json(&h)["config"].get("autoRename"), None);
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -5877,11 +5908,22 @@ async fn freevpn_config_exclude_colos_rejects_bad_code() {
         .await;
     assert_eq!(s, 200, "{v}");
     let before = std::fs::read(h.data()).unwrap();
-    for bad in ["moscow", "kja", "K1A", "KJ", ""] {
+    // 65 кодов ядро в проверку туннеля не примет.
+    let many: Vec<String> = (0..65u8)
+        .map(|i| String::from_utf8(vec![b'A', b'A' + i / 26, b'A' + i % 26]).unwrap())
+        .collect();
+    for bad in [
+        json!(["LED", "moscow"]),
+        json!(["LED", "kja"]),
+        json!(["LED", "K1A"]),
+        json!(["LED", "KJ"]),
+        json!(["LED", ""]),
+        json!(many),
+    ] {
         let (s, v) = h
             .post(
                 "/api/m/freevpn/config",
-                &json!({"autoRename": false, "excludeColos": ["LED", bad]}),
+                &json!({"scanInterface": "eth3", "excludeColos": bad}),
             )
             .await;
         assert_eq!(
@@ -6029,6 +6071,7 @@ fn live_core(
         t["interface"]["addresses"] = r.body["interface"]["addresses"].clone();
         t["interface"]["awg"] = r.body["interface"]["awg"].clone();
         t["peer"]["endpoint"] = r.body["peer"]["endpoint"].clone();
+        edit_check(&mut t, &r.body);
         if *mode_post.lock().unwrap() == CoreMode::Accepts {
             t["state"] = json!("starting");
             for k in ["endpoint", "handshake"] {
@@ -6047,6 +6090,10 @@ fn live_core(
         let mut list = list.lock().unwrap();
         for t in list.as_array_mut().unwrap() {
             if r.path.ends_with(t["id"].as_str().unwrap()) {
+                edit_check(t, &r.body);
+                if r.body["peer"].is_null() {
+                    continue;
+                }
                 t["peer"]["endpoint"] = r.body["peer"]["endpoint"].clone();
                 if r.body["name"].is_string() {
                     t["name"] = r.body["name"].clone();
@@ -6139,7 +6186,7 @@ async fn get_warp_request_overrides_saved_exclusions() {
 }
 
 // B47: смена сервера одной операцией — account, search, swap; туннель правится одним `PUT`,
-// новый не создаётся, имя и место — от найденного сервера.
+// новый не создаётся, место — от найденного сервера.
 #[tokio::test]
 async fn get_warp_swap_end_to_end() {
     let tun = own_warp_tunnel("162.159.192.1:2408");
@@ -6195,14 +6242,14 @@ async fn get_warp_swap_end_to_end() {
     assert_eq!(puts.len(), 1);
     assert_eq!(puts[0].path, format!("/tunnels/{SWAP_ID}"));
     assert_eq!(puts[0].body["peer"]["endpoint"], "162.159.193.7:2408");
-    assert_eq!(puts[0].body["name"], "WARP FRA");
+    assert_eq!(puts[0].body["name"], Value::Null);
     assert_eq!(puts[0].body["interface"]["awg"]["jc"], 7);
 
     let gw = get_warp_state(&h).await;
     assert_eq!((&gw["stage"], &gw["step"]), (&json!("done"), &json!(4)));
     assert_eq!(gw["targetId"], SWAP_ID);
     assert_eq!(gw["result"]["tunnelId"], SWAP_ID);
-    assert_eq!(gw["result"]["name"], "WARP FRA");
+    assert_eq!(gw["result"]["name"], "WARP HEL", "смена сервера имени не меняет");
     assert_eq!(gw["result"]["endpoint"], "162.159.193.7:2408");
     let t = target_of(&h, SWAP_ID).await;
     assert_eq!(t["colo"], "FRA");
@@ -6926,7 +6973,7 @@ async fn scan_with_only_excluded_colos_tells_why() {
 }
 
 // B39: имя, которое даёт модуль, свободно среди туннелей ядра, своих и чужих; введённое
-// пользователем не меняется, кроме стандартного вида при `autoRename`.
+// пользователем не меняется, кроме стандартного вида.
 #[tokio::test]
 async fn freevpn_given_name_is_free_among_tunnels() {
     let named = |id: &str, name: &str| {
@@ -6940,24 +6987,22 @@ async fn freevpn_given_name_is_free_among_tunnels() {
         named("t-namccc", "WARP HEL 4"),
         named("t-namddd", "WARP"),
     ]);
-    for (case, auto, name, want) in [
-        ("auto", true, "", "WARP HEL 3"),
-        ("auto-std", true, "WARP", "WARP HEL 3"),
-        ("auto-num", true, "WARP 5", "WARP HEL 5"),
-        ("auto-num-taken", true, "WARP 4", "WARP HEL 3"),
-        ("auto-own", true, "Мой", "Мой"),
-        ("auto-typed", true, "WARP HEL", "WARP HEL"),
-        ("plain", false, "", "WARP 2"),
-        ("typed", false, "WARP", "WARP"),
+    for (case, colo, name, want) in [
+        ("empty", "HEL", "", "WARP HEL 3"),
+        ("std", "HEL", "WARP", "WARP HEL 3"),
+        ("num", "HEL", "WARP 5", "WARP HEL 5"),
+        ("num-taken", "HEL", "WARP 4", "WARP HEL 3"),
+        ("own", "HEL", "Мой", "Мой"),
+        ("typed", "HEL", "WARP HEL", "WARP HEL"),
+        ("no-colo", "", "", "WARP 2"),
+        ("no-colo-typed", "", "WARP", "WARP"),
     ] {
         let h = gw_module(&format!("fv-name-{case}"), list.clone()).await;
         let m = h.started().await;
-        let (s, v) = h.post("/api/m/freevpn/config", &json!({"autoRename": auto})).await;
-        assert_eq!(s, 200, "{v}");
         let (s, v) = h
             .post(
                 "/api/m/freevpn/apply",
-                &json!({"action": "create", "endpoint": "162.159.192.9:2408", "colo": "HEL",
+                &json!({"action": "create", "endpoint": "162.159.192.9:2408", "colo": colo,
                         "name": name, "reuseAccount": true}),
             )
             .await;
@@ -6967,41 +7012,40 @@ async fn freevpn_given_name_is_free_among_tunnels() {
     }
 }
 
-// B39, B41: смена площадки даёт туннелю первое свободное имя новой площадки, номер прежнего имени
-// не переносится; площадка та же — имя прежнее.
+// B39, B41: смена сервера имени туннеля не трогает. Имя по площадке даёт только создание: его первый
+// сервер не ответил, туннель ставится на следующий — первое свободное имя новой площадки.
+// Мутация: `created: true` при смене → красный.
 #[tokio::test]
-async fn freevpn_swap_gives_a_free_name() {
-    for (case, own, others, want) in [
-        ("free", "WARP HEL", &["Дом"][..], json!("WARP FRA")),
-        ("taken", "WARP HEL", &["WARP FRA", "WARP FRA 2"][..], json!("WARP FRA 3")),
-        ("number", "WARP HEL 2", &["WARP HEL", "WARP FRA"][..], json!("WARP FRA 2")),
-        ("number-dropped", "WARP HEL 2", &["WARP HEL"][..], json!("WARP FRA")),
-        ("number-first-free", "WARP HEL 3", &["WARP HEL", "WARP FRA"][..], json!("WARP FRA 2")),
-        ("no-colo", "WARP 2", &["WARP"][..], json!("WARP FRA")),
-        ("same", "WARP FRA", &["WARP HEL"][..], Value::Null),
-        ("same-number", "WARP FRA 2", &["WARP HEL"][..], Value::Null),
+async fn freevpn_only_creation_names_the_tunnel_by_place() {
+    for (case, others, want) in [
+        ("free", &["Дом"][..], "WARP ARN"),
+        ("taken", &["WARP ARN", "WARP ARN 2"][..], "WARP ARN 3"),
+        ("number-dropped", &["WARP FRA"][..], "WARP ARN"),
     ] {
-        let mut tun = own_warp_tunnel("162.159.192.1:2408");
-        tun["name"] = json!(own);
-        let mut list = vec![tun];
-        for (id, name) in ["t-othaaa", "t-othbbb"].iter().zip(others) {
-            list.push(tunnel_json(id, name, "192.0.2.1:51820", None));
-        }
-        let h = gw_module(&format!("fv-swap-name-{case}"), Value::Array(list)).await;
+        let list = ["t-othaaa", "t-othbbb"]
+            .iter()
+            .zip(others)
+            .map(|(id, name)| tunnel_json(id, name, "192.0.2.1:51820", None))
+            .collect();
+        let mut h =
+            gw_module_with(&format!("fv-name-{case}"), Value::Array(list), |ep| ep == THREE[1]).await;
+        h.waits.connect = WAIT_SHORT;
+        install_scout_lines(&h, &three_hits());
         let m = h.started().await;
-        let (s, v) = h
-            .post(
-                "/api/m/freevpn/apply",
-                &json!({"action": "swap", "targetId": SWAP_ID, "endpoint": "162.159.192.9:2408",
-                        "colo": "FRA"}),
-            )
-            .await;
-        assert_eq!(s, 200, "{case}: {v}");
-        let requests = h.fake.requests();
-        let put = requests.iter().find(|r| r.method == "PUT").expect("PUT /tunnels");
-        assert_eq!(put.body["name"], want, "{case}");
+        let gw = run_get_warp(&h, json!({})).await;
+        assert_eq!(gw["result"]["name"], want, "{case}: {gw}");
         assert_eq!(m.stop().await, exit::OK);
     }
+
+    let h = gw_module("fv-name-swap", json!([own_warp_tunnel("162.159.192.1:2408")])).await;
+    install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);
+    let m = h.started().await;
+    let gw = run_get_warp(&h, json!({"targetId": SWAP_ID})).await;
+    assert_eq!((&gw["stage"], &gw["result"]["name"]), (&json!("done"), &json!("WARP HEL")), "{gw}");
+    let (s, v) = h.post("/api/m/freevpn/apply", &swap_to("162.159.192.9:2408", "ARN")).await;
+    assert_eq!((s, &v["name"]), (200, &json!("WARP HEL")), "{v}");
+    assert!(put_bodies(&h).iter().all(|b| b.get("name").is_none()));
+    assert_eq!(m.stop().await, exit::OK);
 }
 
 // B47: чужой туннель и свой не-WARP — отказ до поиска.
@@ -7352,7 +7396,7 @@ async fn get_warp_moves_to_next_hit_when_server_is_silent() {
         let gw = run_get_warp(&h, body).await;
         assert_eq!(gw["stage"], "done", "{gw}");
         assert_eq!(gw["result"]["endpoint"], THREE[1]);
-        assert_eq!(gw["result"]["name"], "WARP ARN");
+        assert_eq!(gw["result"]["name"], if swap { "WARP HEL" } else { "WARP ARN" });
         assert_eq!(gw["result"]["accountReused"], !swap, "это из создания");
         assert_eq!(gw["result"]["tunnelId"], if swap { SWAP_ID } else { "t-gwnew2" });
         assert_eq!(gw["selectedHit"]["endpoint"], THREE[1]);
@@ -7361,7 +7405,18 @@ async fn get_warp_moves_to_next_hit_when_server_is_silent() {
             pairs(if swap { "PUT" } else { "POST" }, &THREE[..2])
         );
         let id = if swap { SWAP_ID } else { "t-gwnew2" };
-        assert_eq!(disk_json(&h)["places"][id]["colo"], "ARN");
+        let disk = disk_json(&h);
+        assert_eq!(disk["places"][id]["colo"], "ARN");
+        // B69: в истории одна смена, а у созданного туннеля — ни одной.
+        let log = &disk["swaps"][id];
+        if swap {
+            assert_eq!((&log["total"], log["items"].as_array().unwrap().len()), (&json!(1), 1));
+            let item = &log["items"][0];
+            assert_eq!(item["oldEndpoint"], "162.159.192.1:2408", "{item}");
+            assert_eq!((&item["newEndpoint"], &item["pingMs"]), (&json!(THREE[1]), &json!(21)));
+        } else {
+            assert_eq!(*log, Value::Null);
+        }
         assert_eq!(m.stop().await, exit::OK);
     }
 }
@@ -7940,4 +7995,195 @@ async fn freevpn_apply_does_not_wait_for_connection() {
     }
     assert_eq!(written_endpoints(&h), pairs("POST", &THREE[..2]));
     assert_eq!(m.stop().await, exit::OK);
+}
+
+fn swap_to(endpoint: &str, colo: &str) -> Value {
+    json!({"action": "swap", "targetId": SWAP_ID, "endpoint": endpoint, "colo": colo})
+}
+
+fn put_bodies(h: &H) -> Vec<Value> {
+    h.fake.requests().into_iter().filter(|r| r.method == "PUT").map(|r| r.body).collect()
+}
+
+// B64: туннель создаётся с проверкой WARP раз в 30 с. Мутация: без `method` / другой период → красный.
+#[tokio::test]
+async fn create_sends_warp_check() {
+    let h = gw_module("fv-check-create", json!([])).await;
+    let m = h.started().await;
+    let (s, v) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({"action": "create", "endpoint": "162.159.192.9:2408", "colo": "HEL",
+                    "reuseAccount": true}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        created_body(&h)["check"],
+        json!({"method": "warp", "intervalSec": 30, "excludeColos": ["DME", "LED"]})
+    );
+    assert_eq!(put_bodies(&h), Vec::<Value>::new());
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B65: город, который выбрал пользователь, провалом не считается; остальные пропускаемые — считаются.
+// Мутация: отдать список настроек целиком → красный (выбранная Москва — вечный провал).
+#[tokio::test]
+async fn exclusions_spare_chosen_place() {
+    let h = gw_module("fv-check-spare", json!([])).await;
+    let m = h.started().await;
+    let (s, v) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({"action": "create", "endpoint": "162.159.192.9:2408", "colo": "DME",
+                    "reuseAccount": true}),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(created_body(&h)["check"]["excludeColos"], json!(["LED"]));
+    assert_eq!(m.stop().await, exit::OK);
+
+    let h = gw_module("fv-check-spare-swap", json!([own_warp_tunnel("162.159.192.1:2408")])).await;
+    let mut events = h.hits("POST", "/events");
+    let m = h.started().await;
+    for (endpoint, colo, want) in [
+        ("162.159.192.3:2408", "LED", json!({"excludeColos": ["DME"]})),
+        // Правка одной маскировки: место прежнее и без названной площадки.
+        ("162.159.192.3:2408", "", Value::Null),
+        ("162.159.192.4:2408", "ARN", json!({"excludeColos": ["DME", "LED"]})),
+        ("162.159.192.5:2408", "FRA", Value::Null),
+    ] {
+        let (s, v) = h.post("/api/m/freevpn/apply", &swap_to(endpoint, colo)).await;
+        assert_eq!(s, 200, "{v}");
+        assert_eq!(put_bodies(&h).last().unwrap()["check"], want, "{endpoint} {colo}");
+        // Сведение по событию этой же записи ничего не правит.
+        wait_event_reason(&mut events, "tunnel_changed").await;
+    }
+    assert_eq!(put_bodies(&h).len(), 4);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B65: сменили список в настройках — у каждого своего WARP одна правка одним полем; дальше сводить
+// нечего, а чужой WARP и свой не-WARP не трогаются. Мутация: без сравнения с ядром → `PUT` на каждое
+// `tunnel.changed`, красный.
+#[tokio::test]
+async fn config_change_updates_own_tunnels_once() {
+    let own = |id: &str| tunnel_json(id, "WARP HEL", "162.159.192.1:2408", Some("freevpn"));
+    let h = gw_module("fv-check-config", json!([own("t-chkaaa"), own("t-chkbbb")])).await;
+    let mut events = h.hits("POST", "/events");
+    let m = h.started().await;
+    assert_eq!(count(&h, "PUT", "/tunnels"), 0, "список прежний");
+    let (s, v) = h.post("/api/m/freevpn/config", &json!({"excludeColos": ["WAW", "KJA"]})).await;
+    assert_eq!(s, 200, "{v}");
+    let want = json!({"check": {"excludeColos": ["KJA", "WAW"]}});
+    assert_eq!(put_bodies(&h), [want.clone(), want]);
+    let (s, _) = h.post("/api/m/freevpn/config", &json!({"excludeColos": ["KJA", "WAW"]})).await;
+    assert_eq!(s, 200);
+    h.fake.emit(CoreEvent::TunnelChanged { id: "t-chkaaa".parse().unwrap() });
+    h.fake.emit(CoreEvent::Connected { core_version: VERSION.to_owned(), instance_id: "chk".to_owned() });
+    wait_event_reason(&mut events, "connected").await;
+    assert_eq!(count(&h, "PUT", "/tunnels"), 2);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B65. Мутация: снять условие `owned` либо `is_warp` → красный.
+#[tokio::test]
+async fn foreign_tunnel_check_untouched() {
+    let mut foreign = tunnel_json("t-chkccc", "Чужой WARP", "162.159.192.1:2408", None);
+    let mut plain = tunnel_json("t-chkddd", "Свой, не WARP", "203.0.113.5:51820", Some("freevpn"));
+    plain["peer"]["publicKey"] = json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    for t in [&mut foreign, &mut plain] {
+        t["check"]["settings"]["excludeColos"] = json!([]);
+    }
+    let h = gw_module("fv-check-foreign", json!([foreign, plain])).await;
+    let m = h.started().await;
+    let (s, v) = h.post("/api/m/freevpn/config", &json!({"excludeColos": ["KJA"]})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(count(&h, "PUT", "/tunnels"), 0);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B65: модуль ведёт только `excludeColos`; период и способ — пользователя. Туннель прежней сборки
+// правится при старте. Мутация: слать весь блок → красный.
+#[tokio::test]
+async fn converge_keeps_user_interval() {
+    let mut tun = own_warp_tunnel("162.159.192.1:2408");
+    tun["check"]["settings"] = json!({"enabled": true, "method": "http", "target": "http://a/",
+        "intervalSec": 60, "failThreshold": 5, "excludeColos": []});
+    let h = gw_module("fv-check-interval", json!([tun])).await;
+    let m = h.started().await;
+    assert_eq!(put_bodies(&h), [json!({"check": {"excludeColos": ["DME", "LED"]}})]);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B69: каждая смена сервера — запись истории; правка маскировки у того же сервера — нет, и время
+// постановки сервера она не меняет. Мутация: писать всегда → красный.
+#[tokio::test]
+async fn swap_history_is_written() {
+    let h = gw_module("fv-history", json!([own_warp_tunnel("162.159.192.1:2408")])).await;
+    install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);
+    let mut disk = disk_json(&h);
+    disk["owned"] = json!([SWAP_ID]);
+    disk["places"] = json!({SWAP_ID: {"colo": "HEL", "endpoint": "162.159.192.1:2408"}});
+    std::fs::write(h.data(), disk.to_string()).unwrap();
+    let m = h.started().await;
+    let gw = run_get_warp(&h, json!({"targetId": SWAP_ID})).await;
+    assert_eq!(gw["stage"], "done", "{gw}");
+    let log = disk_json(&h)["swaps"][SWAP_ID].clone();
+    let at = log["items"][0]["at"].as_u64().unwrap();
+    assert!(at > 1_700_000_000, "{log}");
+    let first = json!({"at": at, "auto": false, "oldEndpoint": "162.159.192.1:2408",
+        "newEndpoint": "162.159.193.7:2408", "oldColo": "HEL", "colo": "FRA", "pingMs": 20});
+    assert_eq!(log, json!({"total": 1, "items": [first]}));
+    assert_eq!(disk_json(&h)["places"][SWAP_ID]["since"], at);
+
+    // Перепишем время, чтобы увидеть, что вторая запись его не трогает.
+    assert_eq!(m.stop().await, exit::OK);
+    let mut disk = disk_json(&h);
+    disk["places"][SWAP_ID]["since"] = json!(5);
+    std::fs::write(h.data(), disk.to_string()).unwrap();
+    let m = h.started().await;
+    let mut same = swap_to("162.159.193.7:2408", "FRA");
+    same["awg"] = json!({"jc": 5});
+    let (s, v) = h.post("/api/m/freevpn/apply", &same).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(disk_json(&h)["swaps"][SWAP_ID]["total"], 1);
+    assert_eq!(disk_json(&h)["places"][SWAP_ID]["since"], 5);
+
+    let (s, v) = h.post("/api/m/freevpn/apply", &swap_to("162.159.192.9:2408", "ARN")).await;
+    assert_eq!(s, 200, "{v}");
+    let log = disk_json(&h)["swaps"][SWAP_ID].clone();
+    assert_eq!((&log["total"], &log["items"][0]), (&json!(2), &first));
+    assert_eq!((&log["items"][1]["oldColo"], &log["items"][1]["colo"]), (&json!("FRA"), &json!("ARN")));
+    assert_eq!(log["items"][1].get("pingMs"), None);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B69, B70: история и выключатель уходят вместе с туннелем — и по событию, и при сведении. Мутация:
+// не чистить `swaps` либо `autoswapOff` → красный.
+#[tokio::test]
+async fn deleted_tunnel_drops_swaps_and_switch() {
+    for by_event in [true, false] {
+        let own = |id: &str| tunnel_json(id, "WARP HEL", "162.159.192.1:2408", Some("freevpn"));
+        let list = if by_event { json!([own(SWAP_ID), own("t-keepaa")]) } else { json!([own("t-keepaa")]) };
+        let h = gw_module(&format!("fv-drop-swaps-{by_event}"), list).await;
+        let log = json!({"total": 7, "items": [{"at": 5, "auto": true, "cause": "no_link",
+            "oldEndpoint": "a", "newEndpoint": "b", "verdict": "not_working"}]});
+        let mut disk = disk_json(&h);
+        disk["owned"] = json!([SWAP_ID, "t-keepaa"]);
+        disk["swaps"] = json!({SWAP_ID: log.clone(), "t-keepaa": log.clone()});
+        disk["autoswapOff"] = json!([SWAP_ID, "t-keepaa"]);
+        std::fs::write(h.data(), disk.to_string()).unwrap();
+        let mut events = h.hits("POST", "/events");
+        let m = h.started().await;
+        if by_event {
+            assert_eq!(disk_json(&h)["swaps"][SWAP_ID], log);
+            h.fake.emit(CoreEvent::TunnelDeleted { id: SWAP_ID.parse().unwrap() });
+            wait_event_reason(&mut events, "tunnel_deleted").await;
+        }
+        let disk = disk_json(&h);
+        assert_eq!(disk["swaps"], json!({"t-keepaa": log}), "{by_event}");
+        assert_eq!(disk["autoswapOff"], json!(["t-keepaa"]), "{by_event}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
 }

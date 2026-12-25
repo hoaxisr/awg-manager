@@ -570,8 +570,7 @@ async fn scanner_item12_dedicated_account_first_and_narrow_fallback() {
         Duration::from_millis(100),
     )
     .await;
-    let mut def_tun: Value =
-        serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+    let mut def_tun: Value = core_tunnel();
     def_tun["id"] = json!("t-defaaa");
     def_tun["link"] = json!({"ndms": "OpkgTun3", "kernel": "opkgtun3"});
     def_tun["defaultRoute"] = json!(true);
@@ -1291,8 +1290,7 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
     )
     .unwrap();
     let fake = FakeCore::start(&d.join("c.sock")).await;
-    let mut own_tun: Value =
-        serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+    let mut own_tun: Value = core_tunnel();
     own_tun["id"] = json!("t-ownaaa");
     own_tun["defaultRoute"] = json!(false);
     own_tun["createdBy"] = json!("freevpn");
@@ -1865,8 +1863,7 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
 
     // 5. Неопределённый отказ POST /tunnels (502), но туннель уже создан в ядре (переименованный):
     //    find_created_tunnel находит его по createdBy="freevpn" и завершает операцию успехом.
-    let mut created_in_core: Value =
-        serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+    let mut created_in_core: Value = core_tunnel();
     created_in_core["id"] = json!("t-amb222");
     created_in_core["name"] = json!("Renamed By User");
     created_in_core["backend"] = json!("kernel");
@@ -2134,9 +2131,17 @@ impl PausedCore {
 }
 
 /// Туннель, созданный телом `body` и уже соединившийся со своим сервером.
-fn connected_tunnel(id: &str, body: &Value) -> Value {
+/// Туннель из ответа ядра; проверка пройдена.
+fn core_tunnel() -> Value {
     let mut t: Value =
         serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+    t["check"]["state"] = json!("ok");
+    t["check"]["settings"]["excludeColos"] = json!(["DME", "LED"]);
+    t
+}
+
+fn connected_tunnel(id: &str, body: &Value) -> Value {
+    let mut t: Value = core_tunnel();
     t["id"] = json!(id);
     t["createdBy"] = json!("freevpn");
     t["name"] = body["name"].clone();
@@ -2364,8 +2369,7 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
     let fake = FakeCore::start(&d.join("c.sock")).await;
     let primary = sample_account("coord-prim", [93u8; 32]);
     let primary_pub = primary.public_key.clone();
-    let mut own_tun: Value =
-        serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+    let mut own_tun: Value = core_tunnel();
     own_tun["id"] = json!("t-own333");
     own_tun["defaultRoute"] = json!(false);
     own_tun["createdBy"] = json!("freevpn");
@@ -2706,8 +2710,7 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
 
     // 2. Отмена во время POST /tunnels, затем ядро отвечает 502 (неопределённо), но туннель создан
     //    (с переименованным именем и createdBy="freevpn") — фоновая задача усыновляет его без потери.
-    let mut amb_tun: Value =
-        serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+    let mut amb_tun: Value = core_tunnel();
     amb_tun["id"] = json!("t-gwamb2");
     amb_tun["name"] = json!("Renamed In Core");
     amb_tun["backend"] = json!("kernel");
@@ -2871,7 +2874,7 @@ async fn scanner_start_preparation_protects_keys_without_holding_op_lock() {
         &mod_sock,
         "POST",
         "/api/m/freevpn/config",
-        &json!({"autoRename": true}),
+        &json!({"scanInterface": ""}),
     )
     .await;
     assert_eq!(s_cfg, 200, "op_lock не должен удерживаться во время сетевой подготовки скана");
@@ -2963,8 +2966,7 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
         let (core_srv, mut ev_rx) = PausedCore::start(&d.join("c.sock")).await;
         let primary = sample_account("race-p1", [97u8; 32]);
         let primary_pub = primary.public_key.clone();
-        let mut own_tun: Value =
-            serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+        let mut own_tun: Value = core_tunnel();
         own_tun["id"] = json!("t-raceaa");
         own_tun["defaultRoute"] = json!(false);
         own_tun["createdBy"] = json!("freevpn");
@@ -3331,8 +3333,7 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
         std::fs::create_dir(d.join("data")).unwrap();
         let fake = FakeCore::start(&d.join("c.sock")).await;
         let primary = sample_account("sc-disk-p", [99u8; 32]);
-        let mut own_tun: Value =
-            serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+        let mut own_tun: Value = core_tunnel();
         own_tun["id"] = json!("t-scdisk");
         own_tun["defaultRoute"] = json!(false);
         own_tun["createdBy"] = json!("freevpn");
@@ -3592,8 +3593,7 @@ async fn get_warp_cancel_during_license_carry_failed_delete_queues_retire_and_pe
     let d = TmpDir::new("fv-rollback-put-503");
     std::fs::create_dir(d.join("data")).unwrap();
     let fake = FakeCore::start(&d.join("c.sock")).await;
-    let mut occupied: Value =
-        serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+    let mut occupied: Value = core_tunnel();
     occupied["id"] = json!("t-occaaa");
     occupied["interface"]["addresses"] = json!(["172.16.0.2/32"]);
     occupied["createdBy"] = json!("freevpn");

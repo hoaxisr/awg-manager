@@ -68,7 +68,6 @@ export interface FetchRoute {
 }
 
 export interface FreeVpnConfig {
-	autoRename: boolean;
 	warpApiRoute?: FetchRoute;
 	scanInterface?: string;
 	excludeColos: string[];

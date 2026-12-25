@@ -19,7 +19,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use zeroize::Zeroize;
 
-use crate::api::{self, St, WarpCreateOptions};
+use crate::api::{self, St, SwapBy, SwapStep, WarpCreateOptions};
 use crate::error::FreeVpnError;
 use crate::fetch;
 use crate::log;
@@ -954,14 +954,23 @@ async fn run_get_warp_pipeline(
                 awg: Some(selected_awg.clone()),
                 reuse_account: false,
             };
-            let (st_put, cancel) = (st.clone(), args.cancel_rx.clone());
+            let st_put = st.clone();
+            let by = SwapBy::GetWarp {
+                cancel: args.cancel_rx.clone(),
+                ping_ms: hit.ping_ms,
+                step: match (&target, &written) {
+                    (None, _) => SwapStep::Created,
+                    (_, None) => SwapStep::First,
+                    (_, Some(_)) => SwapStep::Next,
+                },
+            };
             write_tunnel_stage(
                 &runtime,
                 &st,
                 run_id,
                 stage,
                 &hit,
-                async move { api::warp_swap_unified(&st_put, req, Some(cancel)).await },
+                async move { api::warp_swap_unified(&st_put, req, by).await },
                 scrubber.clone(),
                 &mut args.cancel_rx,
             )

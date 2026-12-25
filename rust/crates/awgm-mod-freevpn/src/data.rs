@@ -7,11 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use awgm_proto::check::CheckCause;
 use awgm_store::{StoreHandle, UpdateError};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::error::FreeVpnError;
+use crate::scanner::is_zero_u32;
 use crate::warp::{
     AwgParams, FreeVpnConfig, TunnelAccount, WarpAccount, normalize_awg_params, normalize_code,
     normalize_config,
@@ -67,16 +69,65 @@ pub struct Place {
     pub colo: String,
     /// Адрес, к которому место относится: у туннеля с другим сервером оно не показывается.
     pub endpoint: String,
+    /// Когда сервер поставлен, секунды Unix; 0 — неизвестно (файл прежних сборок).
+    #[serde(default)]
+    pub since: u64,
 }
 
 impl Place {
     /// `None` — площадка неизвестна.
-    pub fn new(colo: &str, endpoint: &str) -> Option<Self> {
+    pub fn new(colo: &str, endpoint: &str, since: u64) -> Option<Self> {
         Some(Self {
             colo: normalize_code(colo)?,
             endpoint: endpoint.trim().to_owned(),
+            since,
         })
     }
+}
+
+/// Сколько последних смен сервера хранит история туннеля.
+pub const HISTORY_MAX: usize = 20;
+
+/// Итог автоподмены: говорит проверка туннеля в ядре, а не ответ на запись.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Works,
+    NotWorking,
+}
+
+/// Одна смена сервера. Страны нет: `loc` движка и ядра — страна клиента, а не сервера (B41).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SwapRecord {
+    /// Секунды Unix.
+    pub at: u64,
+    pub auto: bool,
+    /// Почему сервер сменила автоподмена.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<CheckCause>,
+    pub old_endpoint: String,
+    pub new_endpoint: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub old_colo: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub colo: String,
+    /// Из поиска; 0 — сервер поставлен без него.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ping_ms: u32,
+    /// Только у автоподмены: пусто — итога ещё нет.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
+}
+
+/// Смены сервера одного туннеля.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SwapLog {
+    /// За всё время, а не только в `items`.
+    pub total: u32,
+    /// Новые — в конце.
+    pub items: Vec<SwapRecord>,
 }
 
 /// Состояние `AWGM_DATA_FILE` (схема 1). Секреты хранятся только внутри `WarpAccount`
@@ -106,6 +157,12 @@ pub struct ModuleData {
     /// Отпечатки маскировок, которые модуль собрал сам; ключ — id туннеля.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub masks: BTreeMap<String, String>,
+    /// История смен сервера своих туннелей; ключ — id туннеля.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub swaps: BTreeMap<String, SwapLog>,
+    /// Туннели, у которых автоподмена выключена.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub autoswap_off: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_create: Option<PendingCreate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -125,6 +182,8 @@ impl Default for ModuleData {
             owned: Vec::new(),
             places: BTreeMap::new(),
             masks: BTreeMap::new(),
+            swaps: BTreeMap::new(),
+            autoswap_off: BTreeSet::new(),
             pending_create: None,
             pending_retire: Vec::new(),
         }
@@ -215,13 +274,40 @@ impl ModuleData {
     }
 
     /// Запоминает место сервера своего туннеля. `None` — неизвестно: прежняя запись остаётся,
-    /// к другому адресу она не относится.
+    /// к другому адресу она не относится. Сервер тот же — `since` прежний.
     pub fn set_place(&mut self, tunnel_id: &str, place: Option<Place>) {
-        if let Some(place) = place
+        if let Some(mut place) = place
             && self.is_owned(tunnel_id)
         {
+            if let Some(old) = self.place_of(tunnel_id, &place.endpoint)
+                && old.since != 0
+            {
+                place.since = old.since;
+            }
             self.places.insert(tunnel_id.to_owned(), place);
         }
+    }
+
+    /// Дописывает смену сервера своего туннеля в историю. `again` — прежний сервер той же операции не
+    /// ответил, и она поставила следующий: смена одна, в записи остаётся последний.
+    pub fn record_swap(&mut self, tunnel_id: &str, mut record: SwapRecord, again: bool) {
+        if !self.is_owned(tunnel_id) {
+            return;
+        }
+        let log = self.swaps.entry(tunnel_id.to_owned()).or_default();
+        if again
+            && let Some(last) = log.items.last_mut()
+            && last.new_endpoint == record.old_endpoint
+        {
+            record.old_endpoint = std::mem::take(&mut last.old_endpoint);
+            record.old_colo = std::mem::take(&mut last.old_colo);
+            *last = record;
+            return;
+        }
+        log.total = log.total.saturating_add(1);
+        log.items.push(record);
+        let extra = log.items.len().saturating_sub(HISTORY_MAX);
+        log.items.drain(..extra);
     }
 
     /// Запоминает отпечаток собранной модулем маскировки туннеля; `None` — маскировка дана
@@ -307,8 +393,8 @@ impl ModuleData {
         self.pending_retire.len() != before
     }
 
-    /// Сверяет `owned`, `places`, `masks` и `tunnel_accounts` со списком живых туннелей ядра; `true` — в
-    /// `pending_retire` появились аккаунты исчезнувших туннелей.
+    /// Сверяет `owned` и всё, что хранится по id туннеля, со списком живых туннелей ядра; `true` —
+    /// в `pending_retire` появились аккаунты исчезнувших туннелей.
     pub fn reconcile_owned(&mut self, alive_tunnel_ids: &BTreeSet<String>) -> bool {
         self.drop_tunnels(|id| !alive_tunnel_ids.contains(id))
     }
@@ -322,6 +408,8 @@ impl ModuleData {
         self.owned.retain(|id| !gone(id));
         self.places.retain(|id, _| !gone(id));
         self.masks.retain(|id, _| !gone(id));
+        self.swaps.retain(|id, _| !gone(id));
+        self.autoswap_off.retain(|id| !gone(id));
         let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tunnel_accounts)
             .into_iter()
             .partition(|ta| gone(&ta.tunnel_id));
@@ -332,6 +420,26 @@ impl ModuleData {
         }
         added
     }
+}
+
+/// Города, выход в которых проверка ядра считает провалом: пропускаемые, кроме `colo` — города, с
+/// которым сервер поставлен. Поиск пропускаемых не выдаёт, такой город там — выбор пользователя.
+/// По алфавиту: список сверяется с тем, что стоит в ядре.
+pub fn exclusions_for(config: &FreeVpnConfig, colo: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = config
+        .exclude_colos
+        .iter()
+        .filter(|c| Some(c.as_str()) != colo)
+        .cloned()
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// [`exclusions_for`] своего туннеля с сервером `endpoint`.
+pub fn check_exclusions(d: &ModuleData, tunnel_id: &str, endpoint: &str) -> Vec<String> {
+    let place = d.place_of(tunnel_id, endpoint);
+    exclusions_for(&d.config, place.map(|p| p.colo.as_str()))
 }
 
 /// Сопоставляет две учётные записи WARP.
@@ -351,4 +459,56 @@ pub(crate) fn same_account_identity(a: &WarpAccount, b: &WarpAccount) -> bool {
     let pub_a = a.public_key.trim();
     let pub_b = b.public_key.trim();
     !pub_a.is_empty() && pub_a == pub_b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(n: u32) -> SwapRecord {
+        SwapRecord {
+            at: u64::from(n),
+            auto: false,
+            cause: None,
+            old_endpoint: String::new(),
+            new_endpoint: format!("s{n}"),
+            old_colo: String::new(),
+            colo: String::new(),
+            ping_ms: 0,
+            verdict: None,
+        }
+    }
+
+    // B69: счётчик — за всё время, записей — 20 последних. Мутация: чистить с конца / `total` по
+    // длине списка → красный.
+    #[test]
+    fn history_keeps_20_and_total() {
+        let mut d = ModuleData::default();
+        d.record_swap("t-1", record(0), false);
+        assert!(d.swaps.is_empty(), "туннель не свой");
+        d.mark_owned("t-1".to_owned());
+        for n in 1..=25 {
+            d.record_swap("t-1", record(n), false);
+        }
+        let log = &d.swaps["t-1"];
+        assert_eq!((log.total, log.items.len()), (25, HISTORY_MAX));
+        assert_eq!((log.items[0].at, log.items[19].at), (6, 25));
+    }
+
+    // Файл прежней сборки: ни одного нового поля, `loc` у места, `autoRename` в настройках.
+    // Мутация: снять `default` у нового поля / вернуть `deny_unknown_fields` настройкам → красный.
+    #[test]
+    fn old_data_file_loads() {
+        let d: ModuleData = serde_json::from_str(
+            r#"{"schema":1,"tunnelAccounts":[],"config":{"autoRename":true,"awg":{}},"owned":["t-1"],
+                "places":{"t-1":{"colo":"HEL","loc":"FI","endpoint":"a"}}}"#,
+        )
+        .unwrap();
+        assert_eq!((d.places["t-1"].colo.as_str(), d.places["t-1"].since), ("HEL", 0));
+        assert!(d.swaps.is_empty() && d.autoswap_off.is_empty());
+        let out = serde_json::to_string(&d).unwrap();
+        for gone in ["autoRename", "swaps", "autoswapOff"] {
+            assert!(!out.contains(gone), "{gone}: {out}");
+        }
+    }
 }

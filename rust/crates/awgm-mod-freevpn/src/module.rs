@@ -196,7 +196,8 @@ pub(crate) fn reconcile_pending_register(d: &mut ModuleData) -> bool {
     }
 }
 
-/// Сводит `owned`/`tunnel_accounts`/`pending_create`/`pending_register` с `GET /tunnels` под `op_lock`.
+/// Сводит `owned`/`tunnel_accounts`/`pending_create`/`pending_register` с `GET /tunnels` под `op_lock`
+/// и правит у своих туннелей города, которые проверка считает провалом.
 ///
 /// Запросы к Cloudflare здесь не выполняются: аккаунты к снятию остаются в `pending_retire` на диске
 /// до успешного `DELETE`. `true` — там появились новые, пора разбудить снятие.
@@ -206,14 +207,16 @@ async fn converge(st: &St) -> Result<bool, FreeVpnError> {
     let snapshot = st.snapshot(&data).await?;
     let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
     let core_owned = snapshot.owned_by_core_ids();
+    let snapshot = Arc::new(snapshot);
 
     let skip_pending_create = st.scanner.is_create_in_flight();
     let skip_pending_register = st.scanner.is_reg_in_flight();
+    let seen = snapshot.clone();
     let apply_converge = move |d: &mut ModuleData| -> bool {
         let mut fresh = if skip_pending_create {
             false
         } else {
-            reconcile_pending_create(d, &snapshot)
+            reconcile_pending_create(d, &seen)
         };
         if !skip_pending_register {
             fresh |= reconcile_pending_register(d);
@@ -226,11 +229,13 @@ async fn converge(st: &St) -> Result<bool, FreeVpnError> {
 
     let mut preview = data.clone();
     let _ = apply_converge(&mut preview);
-    if preview == data {
-        return Ok(false);
-    }
-
-    st.update(move |d| Ok(apply_converge(d))).await
+    let fresh = if preview == data {
+        false
+    } else {
+        st.update(move |d| Ok(apply_converge(d))).await?
+    };
+    api::sync_exclusions(st, &snapshot).await;
+    Ok(fresh)
 }
 
 /// Обрабатывает `tunnel.deleted` под `op_lock`.

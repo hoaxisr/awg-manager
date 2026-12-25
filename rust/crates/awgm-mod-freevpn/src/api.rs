@@ -28,7 +28,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::data::{ModuleData, PendingCreate, Place, read_store, same_account_identity, update_store};
+use crate::data::{
+    ModuleData, PendingCreate, Place, SwapRecord, check_exclusions, exclusions_for, read_store,
+    same_account_identity, update_store,
+};
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
 use crate::get_warp::{GetWarpRequest, GetWarpStatus, WAITS, Waits};
@@ -971,13 +974,50 @@ async fn config_post(
     let saved = spawn_op(st, move |st| async move {
         let saved = {
             let _lock = st.op_lock.lock().await;
-            st.update(move |d| warp::apply_config_patch(d, patch)).await?
+            let new_colos = patch.exclude_colos.is_some();
+            let saved = st.update(move |d| warp::apply_config_patch(d, patch)).await?;
+            if new_colos {
+                match st.snapshot(&st.data()).await {
+                    Ok(snapshot) => sync_exclusions(&st, &snapshot).await,
+                    // Настройка сохранена; проверку поправит следующее сведение.
+                    Err(e) => log::warn(format_args!("проверка туннелей WARP не поправлена: {e}")),
+                }
+            }
+            saved
         };
         st.publish("config_saved").await;
         Ok(saved)
     })
     .await?;
     Ok(Json(saved))
+}
+
+/// Сверяет `check.excludeColos` своих WARP-туннелей с настройками и правит разошедшиеся — одним этим
+/// полем (B65). Вызывается под `op_lock`. Отказ ядра — только в журнал: туннель работает и так.
+pub(crate) async fn sync_exclusions(st: &St, snapshot: &SnapshotDir) {
+    let data = st.data();
+    for t in snapshot.tunnels().iter().filter(|t| t.owned && t.is_warp) {
+        let Some(raw) = snapshot.raw_tunnel(t.mode, &t.id) else {
+            continue;
+        };
+        // Операция уже записала туннель с нужным списком, а место сервера ещё нет.
+        if data.place_of(&t.id, &t.endpoint).is_none() && st.scanner.is_create_in_flight() {
+            continue;
+        }
+        let want = check_exclusions(&data, &t.id, &t.endpoint);
+        if raw.check.settings.exclude_colos == want {
+            continue;
+        }
+        let body = json!({"check": {"excludeColos": want}});
+        let res = tokio::select! {
+            biased;
+            () = st.fetch.stopped() => return,
+            res = st.core.edit_tunnel(&raw.id, &body) => res,
+        };
+        if let Err(e) = res {
+            log::warn(format_args!("проверка туннеля {} не поправлена: {e}", t.id));
+        }
+    }
 }
 
 /// `/export` только читает снимок состояния и не берёт `op_lock`.
@@ -1094,7 +1134,7 @@ async fn apply_post(
         "swap" => {
             warp::valid_endpoint(&req.endpoint)?;
             spawn_account_op(st, explicit_route, move |st| async move {
-                warp_swap_unified(&st, req, None)
+                warp_swap_unified(&st, req, SwapBy::User)
                     .await?
                     .ok_or_else(|| FreeVpnError::Upstream("смена сервера отменена".to_owned()))
             })
@@ -1245,7 +1285,10 @@ pub(crate) async fn warp_create_unified(
             return Ok(None);
         }
 
-        let body = match runtime::build_create_body(&plan) {
+        let place = Place::new(&req.colo, &req.endpoint, unix_now() as u64);
+        let exclude_colos =
+            exclusions_for(&st.data().config, place.as_ref().map(|p| p.colo.as_str()));
+        let body = match runtime::build_create_body(&plan, exclude_colos) {
             Ok(body) => body,
             Err(err) => {
                 abort_pending_create(st, &plan, create_route, move_to_retire).await;
@@ -1285,7 +1328,6 @@ pub(crate) async fn warp_create_unified(
             },
         };
 
-        let place = Place::new(&req.colo, &req.endpoint);
         let mask = runtime::generated_mask_print(plan.awg(), Some(plan.protocol()));
         let executed = Arc::new(plan.finish(created));
         let exec_commit = executed.clone();
@@ -1353,8 +1395,30 @@ async fn warp_create(
     .ok_or_else(|| FreeVpnError::Upstream("создание туннеля отменено".to_owned()))
 }
 
+/// Чем запись приходится операции «Получить WARP».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SwapStep {
+    First,
+    /// Прежний сервер этой же операции не ответил.
+    Next,
+    /// То же у туннеля, который она создала: это ещё создание, и имя даёт она.
+    Created,
+}
+
+/// Кто меняет сервер.
+pub(crate) enum SwapBy {
+    /// `/apply`.
+    User,
+    /// Операция «Получить WARP».
+    GetWarp {
+        cancel: watch::Receiver<bool>,
+        ping_ms: u32,
+        step: SwapStep,
+    },
+}
+
 /// Единый путь смены сервера для `/apply` (`action="swap"`) и стадии `swap` операции «Получить
-/// WARP» (`get_warp_cancel` — её отмена), B41, B47. Операция сама и есть то, чем занят поиск,
+/// WARP», B41, B47. Операция сама и есть то, чем занят поиск,
 /// поэтому занятость она не проверяет и черновики регистраций не сводит: незавершённая регистрация
 /// может ещё идти. От чужих правок на время `PUT` её защищает `mark_create_in_flight`, поэтому
 /// `op_lock` она отпускает: остальные получают отказ сразу, а не ждут ядро (B48).
@@ -1362,8 +1426,13 @@ async fn warp_create(
 pub(crate) async fn warp_swap_unified(
     st: &St,
     req: ApplyRequest,
-    get_warp_cancel: Option<watch::Receiver<bool>>,
+    by: SwapBy,
 ) -> Result<Option<ApplyResult>, FreeVpnError> {
+    let (get_warp_cancel, ping_ms, step) = match by {
+        SwapBy::User => (None, 0, SwapStep::First),
+        SwapBy::GetWarp { cancel, ping_ms, step } => (Some(cancel), ping_ms, step),
+    };
+    let created = step == SwapStep::Created;
     let result = {
         let lock = st.op_lock.lock().await;
         if get_warp_cancel.is_none() {
@@ -1379,7 +1448,7 @@ pub(crate) async fn warp_swap_unified(
         }
         let target_id = req.target_id.trim();
         let tun = snapshot.get_tunnel(req.mode, target_id)?;
-        let prepared = PreparedWarpSwap::prepare(&data, &tun, snapshot.tunnels(), &req)?;
+        let prepared = PreparedWarpSwap::prepare(&data, &tun, snapshot.tunnels(), &req, created)?;
 
         let raw_t = snapshot
             .raw_tunnel(prepared.target_mode, &prepared.target_id)
@@ -1387,11 +1456,16 @@ pub(crate) async fn warp_swap_unified(
                 FreeVpnError::TunnelsUnavailable("туннель исчез из снимка перед обновлением".to_owned())
             })?;
         let tunnel_id = runtime::tunnel_id(&prepared.target_id)?;
+        let old = &raw_t.peer.endpoint;
+        let old_colo = data.place_of(target_id, old).map(|p| p.colo.clone());
+        let colo = warp::normalize_code(&req.colo)
+            .or_else(|| old_colo.clone().filter(|_| *old == prepared.target_endpoint));
         let body = runtime::build_swap_body(
             &raw_t,
             &prepared.target_endpoint,
             prepared.new_name.as_deref(),
             &prepared.swap_opts,
+            exclusions_for(&data.config, colo.as_deref()),
         );
         let body = serde_json::to_value(&body)
             .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
@@ -1409,13 +1483,27 @@ pub(crate) async fn warp_swap_unified(
             }
         }
 
-        // Сервер уже сменён: отказ записи места и отпечатка не делает смену неудачной.
+        // Сервер уже сменён: отказ записи истории, места и отпечатка не делает смену неудачной.
         let _lock = match lock {
             Some(lock) => lock,
             None => st.op_lock.lock().await,
         };
-        let place = Place::new(&req.colo, &prepared.target_endpoint);
+        let now = unix_now() as u64;
+        let place = Place::new(&req.colo, &prepared.target_endpoint, now);
         let id = prepared.target_id.clone();
+        // Тот же сервер — правка одной маскировки, а не смена.
+        let swapped = raw_t.peer.endpoint != prepared.target_endpoint;
+        let record = (swapped && !created).then(|| SwapRecord {
+            at: now,
+            auto: false,
+            cause: None,
+            old_endpoint: raw_t.peer.endpoint.clone(),
+            new_endpoint: prepared.target_endpoint.clone(),
+            old_colo: old_colo.unwrap_or_default(),
+            colo: colo.unwrap_or_default(),
+            ping_ms,
+            verdict: None,
+        });
         // Снаружи `None` — маскировку смена не трогала.
         let opts = &prepared.swap_opts;
         let mask = match (&opts.awg, opts.protocol) {
@@ -1427,6 +1515,9 @@ pub(crate) async fn warp_swap_unified(
         if let Err(e) = st
             .update(move |d| {
                 d.set_place(&id, place);
+                if let Some(record) = record {
+                    d.record_swap(&id, record, step == SwapStep::Next);
+                }
                 if let Some(mask) = mask {
                     d.set_mask(&id, mask);
                 }
@@ -1435,7 +1526,7 @@ pub(crate) async fn warp_swap_unified(
             .await
         {
             log::warn(format_args!(
-                "место сервера и отпечаток маскировки туннеля {} не записаны: {e}",
+                "история, место сервера и отпечаток маскировки туннеля {} не записаны: {e}",
                 prepared.target_id
             ));
         }
@@ -1795,7 +1886,7 @@ mod tests {
                 let _ = release_rx.await;
                 st_in
                     .update(|d| {
-                        d.config.auto_rename = false;
+                        d.config.scan_interface = "wg0".to_owned();
                         Ok(())
                     })
                     .await
@@ -1825,8 +1916,9 @@ mod tests {
             .await
             .expect("таймаут дренажа spawn_op");
         assert!(drained.is_none(), "после завершения задачи канал обязан закрыться");
-        assert!(
-            !st.data().config.auto_rename,
+        assert_eq!(
+            st.data().config.scan_interface,
+            "wg0",
             "отцепленная операция обязана довести запись в хранилище до конца"
         );
     }
@@ -1957,6 +2049,40 @@ mod tests {
         assert_eq!(after3.tunnel_accounts.len(), 1);
         assert_eq!(after3.tunnel_accounts[0].account.id, "abort-2");
         assert_eq!(uf.calls().len(), 3);
+    }
+
+    // B69: история и место — одной записью файла. Мутация: `set_place` отдельным `update` → красный.
+    #[tokio::test]
+    async fn swap_and_place_in_one_write() {
+        let (_dir, fake, st) = test_state("fv-api-one-write").await;
+        let mut t: Value =
+            serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+        t["id"] = json!("t-oneaaa");
+        t["createdBy"] = json!(NAME);
+        t["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
+        t["peer"]["endpoint"] = json!("162.159.192.1:2408");
+        fake.rule("GET", "/tunnels", 200, json!([t]));
+        fake.rule("PUT", "/tunnels/t-oneaaa", 204, Value::Null);
+        st.update(|d| {
+            d.mark_owned("t-oneaaa".to_owned());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let mut snaps = st.store.subscribe();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_in = seen.clone();
+        tokio::spawn(async move {
+            while snaps.changed().await.is_ok() {
+                let d = snaps.borrow_and_update().clone();
+                seen_in.lock().unwrap().push((d.places.len(), d.swaps.len()));
+            }
+        });
+        let body = json!({"action": "swap", "targetId": "t-oneaaa", "colo": "HEL",
+                          "endpoint": "162.159.192.2:2408"});
+        let _ = apply_post(State(st), Ok(Bytes::from(body.to_string()))).await.ok().unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(*seen.lock().unwrap(), [(1, 1)]);
     }
 
     // `retire_pending_account` вне `op_lock` не отправляет `DELETE`, если аккаунт снова стал

@@ -103,7 +103,7 @@ describe('freevpn api', () => {
 	});
 
 	it('saveConfig sends the patch and returns the saved settings', async () => {
-		answer('{"autoRename":true,"excludeColos":[],"awg":{}}');
+		answer('{"excludeColos":[],"awg":{}}');
 		expect((await saveConfig({ excludeColos: [] })).excludeColos).toEqual([]);
 		expect(sent()).toEqual({ method: 'POST', url: '/api/m/freevpn/config', body: { excludeColos: [] } });
 	});

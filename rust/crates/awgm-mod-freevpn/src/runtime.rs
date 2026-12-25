@@ -6,6 +6,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
+use awgm_proto::check::CheckMethod;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::events::Publish;
 use awgm_proto::ndms::IfaceOut;
@@ -569,6 +570,19 @@ struct CreatePeer {
     persistent_keepalive: Option<String>,
 }
 
+/// Проверка туннеля, как её ставит модуль. Дальше он ведёт только `excludeColos`: остальное —
+/// настройка пользователя, а ядро правит `check` по полям.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateCheck {
+    method: CheckMethod,
+    interval_sec: u32,
+    exclude_colos: Vec<String>,
+}
+
+/// Провал — три пробы подряд: сервер меняется минуты через полторы после обрыва.
+const CHECK_INTERVAL_SEC: u32 = 30;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateBody {
@@ -579,6 +593,7 @@ struct CreateBody {
     wan: &'static str,
     interface: CreateInterface,
     peer: CreatePeer,
+    check: CreateCheck,
 }
 
 #[derive(Debug, Serialize)]
@@ -602,16 +617,28 @@ struct EditPeer {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct EditCheck {
+    exclude_colos: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EditSwapBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     interface: Option<EditInterface>,
     peer: EditPeer,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check: Option<EditCheck>,
 }
 
-/// Собирает тело `POST /tunnels` напрямую из плана создания (без промежуточного `.conf`).
-pub fn build_create_body(plan: &WarpCreatePlan) -> Result<Value, FreeVpnError> {
+/// Собирает тело `POST /tunnels` напрямую из плана создания (без промежуточного `.conf`);
+/// `exclude_colos` — города, выход в которых проверка туннеля считает провалом.
+pub fn build_create_body(
+    plan: &WarpCreatePlan,
+    exclude_colos: Vec<String>,
+) -> Result<Value, FreeVpnError> {
     let acct = plan.tunnel_account();
     let mut addr = plan.address_v4().trim().to_owned();
     if addr.is_empty() {
@@ -655,17 +682,24 @@ pub fn build_create_body(plan: &WarpCreatePlan) -> Result<Value, FreeVpnError> {
             allowed_ips: vec!["0.0.0.0/0".to_owned()],
             persistent_keepalive,
         },
+        check: CreateCheck {
+            method: CheckMethod::Warp,
+            interval_sec: CHECK_INTERVAL_SEC,
+            exclude_colos,
+        },
     };
     serde_json::to_value(&body)
         .map_err(|e| FreeVpnError::InvalidInput(format!("сериализация тела туннеля: {e}")))
 }
 
 /// Собирает тело `PUT /tunnels/{id}` без потери посторонних полей туннеля, включая `qlen` и `name`.
+/// `exclude_colos` уходит, если в ядре стоят другие.
 pub fn build_swap_body(
     t: &Tunnel,
     endpoint: &str,
     new_name: Option<&str>,
     opts: &SwapOptions,
+    exclude_colos: Vec<String>,
 ) -> EditSwapBody {
     let clears_wg = opts.protocol == Some(Protocol::Wg);
     let interface = if clears_wg || opts.awg.is_some() {
@@ -702,6 +736,7 @@ pub fn build_swap_body(
             allowed_ips: t.peer.allowed_ips.clone(),
             persistent_keepalive: t.peer.persistent_keepalive.clone(),
         },
+        check: (t.check.settings.exclude_colos != exclude_colos).then_some(EditCheck { exclude_colos }),
     }
 }
 
