@@ -656,6 +656,13 @@ pub(crate) fn resolve_create_address_v4(
     Ok(candidate)
 }
 
+/// Имя без номера в конце: «WARP HEL 2» → «WARP HEL».
+fn without_number(name: &str) -> &str {
+    name.rsplit_once(' ')
+        .filter(|(_, num)| num.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(name, |(base, _)| base)
+}
+
 /// Имя, которое даёт сам модуль, свободное среди туннелей: занято — первый свободный номер
 /// («WARP HEL», «WARP HEL 2», «WARP HEL 3»).
 fn free_tunnel_name(name: String, tunnels: &[TunnelRef]) -> String {
@@ -663,10 +670,7 @@ fn free_tunnel_name(name: String, tunnels: &[TunnelRef]) -> String {
     if !taken(&name) {
         return name;
     }
-    let base = name
-        .rsplit_once(' ')
-        .filter(|(_, num)| num.bytes().all(|b| b.is_ascii_digit()))
-        .map_or(name.as_str(), |(base, _)| base);
+    let base = without_number(&name);
     let mut next = base.to_owned();
     let mut num = 1u32;
     while taken(&next) {
@@ -677,7 +681,8 @@ fn free_tunnel_name(name: String, tunnels: &[TunnelRef]) -> String {
 }
 
 /// Вычисляет имя создаваемого туннеля с учётом `autoRename` и `colo`. Введённое пользователем не
-/// меняется, даже если занято.
+/// меняется, даже если занято, — кроме имени стандартного вида («WARP», «WARP 4») при `autoRename`:
+/// в него вставляется код площадки.
 pub(crate) fn resolve_create_name(
     raw_name: &str,
     colo: &str,
@@ -798,8 +803,10 @@ impl PreparedWarpSwap {
         check_owned_warp_target_exact(tun, req.mode, target_id, &data.owned)?;
 
         let new_name = if data.config.auto_rename && !req.colo.trim().is_empty() {
-            // Выведенное имя с нынешним не совпадает, поэтому сам туннель его не занимает.
-            derive_warp_tunnel_name(&tun.name, &req.colo).map(|n| free_tunnel_name(n, tunnels))
+            // Номер прежнего имени относился к прежней площадке. Площадка та же — имени здесь нет
+            // (`None`), поэтому сам туннель новое имя не занимает.
+            derive_warp_tunnel_name(&tun.name, &req.colo)
+                .map(|n| free_tunnel_name(without_number(&n).to_owned(), tunnels))
         } else {
             None
         };

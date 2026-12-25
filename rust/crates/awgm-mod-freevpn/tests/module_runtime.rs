@@ -6837,7 +6837,7 @@ async fn scan_with_only_excluded_colos_tells_why() {
 }
 
 // B39: имя, которое даёт модуль, свободно среди туннелей ядра, своих и чужих; введённое
-// пользователем не меняется.
+// пользователем не меняется, кроме стандартного вида при `autoRename`.
 #[tokio::test]
 async fn freevpn_given_name_is_free_among_tunnels() {
     let named = |id: &str, name: &str| {
@@ -6878,15 +6878,19 @@ async fn freevpn_given_name_is_free_among_tunnels() {
     }
 }
 
-// B39, B41: смена сервера переименовывает туннель тоже в свободное имя; нынешнее имя самого
-// туннеля ему не помеха.
+// B39, B41: смена площадки даёт туннелю первое свободное имя новой площадки, номер прежнего имени
+// не переносится; площадка та же — имя прежнее.
 #[tokio::test]
 async fn freevpn_swap_gives_a_free_name() {
     for (case, own, others, want) in [
         ("free", "WARP HEL", &["Дом"][..], json!("WARP FRA")),
         ("taken", "WARP HEL", &["WARP FRA", "WARP FRA 2"][..], json!("WARP FRA 3")),
         ("number", "WARP HEL 2", &["WARP HEL", "WARP FRA"][..], json!("WARP FRA 2")),
+        ("number-dropped", "WARP HEL 2", &["WARP HEL"][..], json!("WARP FRA")),
+        ("number-first-free", "WARP HEL 3", &["WARP HEL", "WARP FRA"][..], json!("WARP FRA 2")),
+        ("no-colo", "WARP 2", &["WARP"][..], json!("WARP FRA")),
         ("same", "WARP FRA", &["WARP HEL"][..], Value::Null),
+        ("same-number", "WARP FRA 2", &["WARP HEL"][..], Value::Null),
     ] {
         let mut tun = own_warp_tunnel("162.159.192.1:2408");
         tun["name"] = json!(own);
