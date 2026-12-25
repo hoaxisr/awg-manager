@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use awgm_proto::tunnel::{Tunnel, TunnelState};
+use awgm_proto::tunnel::{NDMS_SILENT, Tunnel, TunnelState};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
@@ -47,9 +47,23 @@ pub const GET_WARP_TOTAL_STEPS: u32 = 4;
 const GET_WARP_MAX_HITS: u32 = 20;
 const GET_WARP_KEEP_HITS: usize = 10;
 
-/// Сколько ждать связи с одним сервером. Первое рукопожатие уходит сразу после записи, повтор — через
-/// 5 с: срок вмещает и его ответ. На стенде живой сервер отвечал за 0–5 с.
-pub const CONNECT_WAIT: Duration = Duration::from_secs(8);
+/// Сроки после записи туннеля. Отдельно от констант — чтобы тест не ждал их.
+#[derive(Debug, Clone, Copy)]
+pub struct Waits {
+    /// Пока ядро применяет запись: на неё оно отвечает раньше.
+    pub apply: Duration,
+    /// Связи с одним сервером — с чтения, где ядро уже на его адресе.
+    pub connect: Duration,
+}
+
+/// Связь: первое рукопожатие уходит сразу (стенд KN-1810, NDMS 5.2.2: живой сервер отвечает за
+/// 0,2 с), потерянное WireGuard повторяет через 5 с — срок вмещает и ответ на повтор. Применение:
+/// перебирать серверы, пока ядро занято прежней записью, незачем — срок только затем, чтобы
+/// операция не повисла.
+pub const WAITS: Waits = Waits {
+    apply: Duration::from_secs(30),
+    connect: Duration::from_secs(8),
+};
 /// Серверов на одну операцию — не больше.
 const CONNECT_ATTEMPTS: usize = 3;
 
@@ -380,10 +394,17 @@ impl GetWarpCoordinator {
     /// Фиксирует созданный в ядре туннель, если `POST /tunnels` успел завершиться после отмены
     /// стадии `create`: итог становится `done` с этим туннелем (без противоречия `cancelled` + туннель).
     /// Отменён перебор серверов — туннель уже был в `result`: меняется только его сервер.
-    pub fn set_late_result(&mut self, run_id: u64, result: ApplyResult, now_unix: i64) -> bool {
+    pub fn set_late_result(
+        &mut self,
+        run_id: u64,
+        hit: &Hit,
+        result: ApplyResult,
+        now_unix: i64,
+    ) -> bool {
         if self.status.run_id != run_id {
             return false;
         }
+        self.status.selected_hit = Some(hit.clone());
         if let Some(written) = &mut self.status.result {
             written.name = result.name;
             written.endpoint = result.endpoint;
@@ -939,6 +960,7 @@ async fn run_get_warp_pipeline(
                 &st,
                 run_id,
                 stage,
+                &hit,
                 async move { api::warp_swap_unified(&st_put, req, Some(cancel)).await },
                 scrubber.clone(),
                 &mut args.cancel_rx,
@@ -952,6 +974,7 @@ async fn run_get_warp_pipeline(
         if let Some(first) = written.take() {
             result.account_reused = first.account_reused;
             result.warnings = first.warnings;
+            result.before.enabled = first.before.enabled;
         }
         let snap = runtime.update_get_warp(|gw| {
             gw.set_written(run_id, &hit, result.clone());
@@ -984,18 +1007,21 @@ async fn run_get_warp_pipeline(
 enum Connection {
     Up,
     Silent,
+    /// Операцию отменили, либо туннелем занялся пользователь.
     Cancelled,
 }
 
 /// Ждёт связи туннеля с только что записанным сервером: перечитывает его по `tunnel.changed`, а
-/// по сроку — ещё раз (у kernel события о рукопожатии нет). Опроса нет.
+/// по сроку — ещё раз (у kernel события о рукопожатии нет). Опроса нет. Срок связи идёт с чтения,
+/// где ядро уже на новом адресе: применение записи сервера не касается.
 async fn await_connection(
     st: &St,
     written: &ApplyResult,
     changes: &mut watch::Receiver<()>,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<Connection, FreeVpnError> {
-    let deadline = Instant::now() + st.connect_wait;
+    let mut deadline = Instant::now() + st.waits.apply;
+    let mut applied = false;
     let mut last = false;
     loop {
         let read = tokio::select! {
@@ -1004,17 +1030,33 @@ async fn await_connection(
             r = st.core.tunnels() => r,
         };
         match read {
-            Ok(tunnels) => {
-                if is_connected(&tunnels, written, last)? {
-                    return Ok(Connection::Up);
+            Ok(tunnels) => match look(&tunnels, written, last)? {
+                Seen::Connected => return Ok(Connection::Up),
+                Seen::Taken => {
+                    log::warn(format_args!(
+                        "туннель {} изменён или выключен во время «Получить WARP»: операция закончена",
+                        written.tunnel_id
+                    ));
+                    return Ok(Connection::Cancelled);
                 }
-            }
+                Seen::Applied if !applied => {
+                    applied = true;
+                    last = false;
+                    deadline = Instant::now() + st.waits.connect;
+                }
+                Seen::Applied | Seen::Pending => {}
+            },
             Err(e) if last => return Err(FreeVpnError::TunnelsUnavailable(e.to_string())),
             // Решит чтение по следующему событию или по сроку.
             Err(_) => {}
         }
-        if last {
+        if last && applied {
             return Ok(Connection::Silent);
+        }
+        if last {
+            return Err(FreeVpnError::NotConnected(
+                "ядро не применило настройки туннеля в срок".to_owned(),
+            ));
         }
         tokio::select! {
             biased;
@@ -1025,33 +1067,57 @@ async fn await_connection(
     }
 }
 
-/// Соединился ли туннель с сервером из `written`. Ядро отвечает на запись раньше, чем применяет
-/// её, а хук `link` приходит ещё позже: до них `running`, рукопожатие и причина — прежнего
-/// сервера. Поэтому `running` считается, только когда ядро уже на новом адресе и рукопожатие не
-/// то, что было до записи. Прежняя причина — ошибка, лишь если пережила срок (`last`).
-/// У выключенного туннеля связи не бывает — ждать нечего.
-fn is_connected(
-    tunnels: &[Tunnel],
-    written: &ApplyResult,
-    last: bool,
-) -> Result<bool, FreeVpnError> {
+/// Туннель после записи `written`, как его показывает ядро.
+enum Seen {
+    /// Запись ещё не применена.
+    Pending,
+    /// Ядро на новом адресе, рукопожатия нет.
+    Applied,
+    Connected,
+    /// Туннелем занялся пользователь: в записи другой сервер, либо включённый туннель выключен.
+    Taken,
+}
+
+/// Связь доказывает рукопожатие, которого до записи не было, при ядре уже на новом адресе: до
+/// применения рукопожатие — прежнего сервера. `state` не спрашивается: `running` у nativewg ставит
+/// NDMS через несколько секунд после рукопожатия (стенд KN-1810, NDMS 5.2.2), и работающий туннель
+/// казался бы молчащим.
+///
+/// Ошибка ядра кончает операцию сразу. Кроме двух: прежняя причина (правка её, может быть, снимет) и
+/// «NDMS не отвечает» (это не о туннеле) — ошибки, лишь если пережили срок (`last`).
+///
+/// У выключенного до операции туннеля связи не бывает — ждать нечего.
+fn look(tunnels: &[Tunnel], written: &ApplyResult, last: bool) -> Result<Seen, FreeVpnError> {
     let id = &written.tunnel_id;
+    let before = &written.before;
     let t = tunnels
         .iter()
         .find(|t| t.id.to_string() == *id)
         .ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))?;
-    if !t.enabled {
-        return Ok(true);
+    // Запись ложится в хранилище ядра до его ответа: другой адрес — уже не наш.
+    if t.peer.endpoint != written.endpoint || (before.enabled && !t.enabled) {
+        return Ok(Seen::Taken);
     }
-    if t.state == TunnelState::Error && (last || t.reason != written.before.reason) {
-        return Err(FreeVpnError::TunnelError(t.reason.clone().unwrap_or_default()));
+    if !t.enabled {
+        return Ok(Seen::Connected);
+    }
+    let failed = t.state == TunnelState::Error;
+    let passing = t.reason == before.reason || t.reason.as_deref() == Some(NDMS_SILENT);
+    let error = || FreeVpnError::TunnelError(t.reason.clone().unwrap_or_default());
+    if failed && !passing {
+        return Err(error());
     }
     let moved = written
         .endpoint
         .parse::<SocketAddr>()
         .is_ok_and(|ep| t.endpoint == Some(ep));
-    let shaken = t.handshake.is_some() && t.handshake != written.before.handshake;
-    Ok(t.state == TunnelState::Running && moved && shaken)
+    if moved && t.handshake.is_some() && t.handshake != before.handshake {
+        return Ok(Seen::Connected);
+    }
+    if failed && last {
+        return Err(error());
+    }
+    Ok(if moved { Seen::Applied } else { Seen::Pending })
 }
 
 /// Регистрирует основной аккаунт WARP в координируемой отслеживаемой задаче через `pendingRegister`
@@ -1253,6 +1319,7 @@ async fn create_warp_tunnel_stage(
         st,
         run_id,
         GetWarpStage::Create,
+        best_hit,
         async move { api::warp_create_unified(&st_post, opts).await },
         scrubber,
         cancel_rx,
@@ -1264,11 +1331,13 @@ async fn create_warp_tunnel_stage(
 /// `in_flight_guard`. `stop_get_warp` не блокируется на ответе ядра (в это время новые мутации
 /// отклоняются `409 scanner_busy` через `in_flight_creates > 0`); если ядро запись всё же приняло,
 /// `set_late_result` переводит итог в `done`, поздняя ошибка уходит в журнал.
+#[allow(clippy::too_many_arguments)]
 async fn write_tunnel_stage(
     runtime: &ScannerRuntime,
     st: &St,
     run_id: u64,
     stage: GetWarpStage,
+    hit: &Hit,
     write: impl Future<Output = Result<Option<ApplyResult>, FreeVpnError>> + Send + 'static,
     scrubber: SecretScrubber,
     cancel_rx: &mut watch::Receiver<bool>,
@@ -1277,6 +1346,7 @@ async fn write_tunnel_stage(
     let (res_tx, mut res_rx) = oneshot::channel::<Result<Option<ApplyResult>, FreeVpnError>>();
     let st_bg = st.clone();
     let runtime_bg = runtime.clone();
+    let hit = hit.clone();
     runtime.spawn_bg_task(async move {
         let _in_flight_guard = in_flight_guard;
         let Err(late) = res_tx.send(write.await) else {
@@ -1285,7 +1355,7 @@ async fn write_tunnel_stage(
         match late {
             Ok(None) => return,
             Ok(Some(result)) => {
-                runtime_bg.update_get_warp(|gw| gw.set_late_result(run_id, result, unix_now()));
+                runtime_bg.update_get_warp(|gw| gw.set_late_result(run_id, &hit, result, unix_now()));
             }
             Err(err) => {
                 let msg = scrubber.redact(&err.to_string());

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_has_atomic = "64")]
 use std::sync::atomic::AtomicU64;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use awgm_proto::core::Core;
 use awgm_proto::error::{Code, ErrorBody};
@@ -31,7 +31,7 @@ use tokio::sync::{mpsc, watch};
 use crate::data::{ModuleData, PendingCreate, Place, read_store, same_account_identity, update_store};
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
-use crate::get_warp::{CONNECT_WAIT, GetWarpRequest, GetWarpStatus};
+use crate::get_warp::{GetWarpRequest, GetWarpStatus, WAITS, Waits};
 use crate::log;
 use crate::module;
 use crate::runtime::{self, CoreWriteError, IfaceIpv4, SnapshotDir};
@@ -69,7 +69,7 @@ pub struct St {
     /// Отметка каждого `tunnel.changed` и `tunnel.deleted` (и переподключения к `/events`): её ждёт
     /// проверка связи.
     tunnel_changes: Arc<watch::Sender<()>>,
-    pub(crate) connect_wait: Duration,
+    pub(crate) waits: Waits,
     retire_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Route>>>>,
     op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
     retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
@@ -123,7 +123,7 @@ impl St {
             scanner,
             iface_ipv4: Arc::new(|| Ok(Vec::new())),
             tunnel_changes: Arc::new(watch::Sender::new(())),
-            connect_wait: CONNECT_WAIT,
+            waits: WAITS,
             retire_tx: Arc::new(std::sync::Mutex::new(None)),
             op_tx: Arc::new(std::sync::Mutex::new(None)),
             retiring_ids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
@@ -137,9 +137,9 @@ impl St {
         self
     }
 
-    /// Сколько «Получить WARP» ждёт связи с одним сервером; без вызова — `CONNECT_WAIT`.
-    pub fn with_connect_wait(mut self, wait: Duration) -> Self {
-        self.connect_wait = wait;
+    /// Сроки «Получить WARP» после записи туннеля; без вызова — `WAITS`.
+    pub fn with_waits(mut self, waits: Waits) -> Self {
+        self.waits = waits;
         self
     }
 
@@ -1445,6 +1445,7 @@ pub(crate) async fn warp_swap_unified(
             .clone()
             .unwrap_or_else(|| prepared.current_name.clone());
         let before = BeforeWrite {
+            enabled: raw_t.enabled,
             handshake: raw_t.handshake,
             reason: raw_t.reason,
         };

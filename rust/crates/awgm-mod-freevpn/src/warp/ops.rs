@@ -62,11 +62,21 @@ pub struct ApplyResult {
     pub before: BeforeWrite,
 }
 
-/// Что ядро говорило о туннеле до записи; у нового — ничего.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Что ядро говорило о туннеле до записи.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BeforeWrite {
+    pub enabled: bool,
     pub handshake: Option<u64>,
     pub reason: Option<String>,
+}
+
+impl BeforeWrite {
+    /// Туннеля ещё не было; создаётся он включённым.
+    const NEW: BeforeWrite = BeforeWrite {
+        enabled: true,
+        handshake: None,
+        reason: None,
+    };
 }
 
 /// Все туннели ядра, работающие на ключе `pub_key`: по `publicKey` из `GET /tunnels` — чьи бы они
@@ -613,7 +623,7 @@ impl WarpCreatePlan {
             endpoint: self.endpoint,
             account_reused: self.account_reused,
             warnings: self.warnings,
-            before: BeforeWrite::default(),
+            before: BeforeWrite::NEW,
         };
         ExecutedWarpCreate {
             mode: self.mode,
