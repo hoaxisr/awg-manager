@@ -244,7 +244,7 @@ fn sample_free_proton(seed_byte: u8, exp: i64, refresh: i64, servers_at: i64) ->
     }
 }
 
-// B53, B55, B64, п. 9: совместимость вывода Ed25519 SPKI PEM из закрытого ключа WireGuard
+// B70, B72, B78, п. 9: совместимость вывода Ed25519 SPKI PEM из закрытого ключа WireGuard
 // (все 5 векторов RFC 8032 §7.1 без SHA-512 и поля `seed`), разбор `.conf`, строгая проверка
 // `Status == 1` в `/vpn/v2/logicals` и скрытие секретов в Debug.
 #[test]
@@ -480,7 +480,7 @@ fn b53_ed25519_spki_rfc8032_wg_key_compat_conf_and_logicals_status() {
     assert!(!snap_empty.is_wan_iface("OpkgTun5"));
     assert!(!snap_empty.is_wan_iface("GigabitEthernet0/0"));
 
-    // B64: секреты скрыты в Debug.
+    // B78: секреты скрыты в Debug.
     let acct = sample_free_proton(7, 2000, 1500, 1000);
     let acct_dbg = format!("{acct:?}");
     for sec in [&acct.secrets.private_key, "uid-seed", "at-seed", "rt-seed"] {
@@ -526,7 +526,7 @@ async fn proton_item2_realtime_timerfd_deadline() {
     assert!(!fired, "далёкий timerfd не должен срабатывать раньше срока");
 }
 
-// B53, B54, B56, B64, пп. 10, 11, 14: официальный гостевой поток, `Mode:"persistent"` + `Duration`
+// B70, B71, B73, B78, пп. 10, 11, 14: официальный гостевой поток, `Mode:"persistent"` + `Duration`
 // + `Renew:true`, лимит `/logicals` = 8 МиБ, валидация `(interface, dns)`, `401` только по HTTP-статусу
 // (а не по `Code: 401`/`10013` при HTTP 400) и отсутствие секретов в API.
 #[tokio::test]
@@ -620,7 +620,7 @@ async fn proton_b53_b54_item14_official_guest_flow_persistent_cert_and_renew_fla
 
     let m = h.started().await;
 
-    // B54: неполная пара (interface без dns) отклоняется 400 до сети.
+    // B71: неполная пара (interface без dns) отклоняется 400 до сети.
     let (st_bad, v_bad) = h
         .post("/api/m/freevpn/proton/connect", &json!({"ifname": "opkgtun0"}))
         .await;
@@ -630,7 +630,7 @@ async fn proton_b53_b54_item14_official_guest_flow_persistent_cert_and_renew_fla
     );
     assert!(fs.calls().is_empty());
 
-    // B53 + п. 14: подключение через явный маршрут (ifname + dns).
+    // B70 + п. 14: подключение через явный маршрут (ifname + dns).
     let (st_conn, v_conn) = h
         .post(
             "/api/m/freevpn/proton/connect",
@@ -645,7 +645,7 @@ async fn proton_b53_b54_item14_official_guest_flow_persistent_cert_and_renew_fla
     assert_eq!(v_conn["certRefreshUnix"], 1_700_518_400i64);
     assert_eq!(v_conn["servers"][0]["name"], "JP-FREE#2");
 
-    // B64: ни один секрет не попадает в ответ connect и GET /state.
+    // B78: ни один секрет не попадает в ответ connect и GET /state.
     let (_, st_json) = h.get("/api/m/freevpn/state").await;
     let combined = format!("{v_conn} {st_json}");
     for secret in [
@@ -910,7 +910,7 @@ async fn proton_item1_custom_to_free_and_foreign_server_not_added() {
     }
 }
 
-// П. 13 (B57), п. 3 (`isProton` без `protonTunnels`, запрет второго туннеля на том же ключе):
+// П. 13 (B74), п. 3 (`isProton` без `protonTunnels`, запрет второго туннеля на том же ключе):
 // сохранение сервера своего туннеля при выпадении из свежего `/vpn/v2/logicals`, распознавание
 // `isProton` по `publicKey`/`oldKeys` даже без `protonTunnels` и `409 key_in_use` на второй туннель.
 #[tokio::test]
@@ -1152,7 +1152,7 @@ async fn proton_item13_tunnel_ownership_server_retention_second_tunnel_and_is_pr
     }
 }
 
-// П. 15 (B58), п. 3 (нет таймерного повтора через advance, `needKey` проверяется после прохода),
+// П. 15 (B75), п. 3 (нет таймерного повтора через advance, `needKey` проверяется после прохода),
 // п. 4 (причины повтора — только выбранный маршрут / WAN и туннели ProtonVPN).
 #[tokio::test]
 async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_stops_auto() {
@@ -1533,7 +1533,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
     }
 }
 
-// П. 16 (B59), п. 3 (остановка перевода на чужих туннелях и по `SIGTERM`), п. 5 (пропуск `PUT`
+// П. 16 (B76), п. 3 (остановка перевода на чужих туннелях и по `SIGTERM`), п. 5 (пропуск `PUT`
 // для туннеля, у которого `publicKey` уже новый).
 #[tokio::test]
 async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_foreign_and_stop() {
@@ -1983,7 +1983,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
     }
 }
 
-// Пп. 6, 7, 8, 17 (B61):
+// Пп. 6, 7, 8, 17 (B77):
 // - сбой `/logicals` после `/certificate` сохраняет токены/срок и будит `proton_worker` для взвода дедлайна (п. 7);
 // - `SIGTERM` во время `/auth/v4/refresh` даёт запросу 5 с дойти и записать новый токен (п. 6),
 //   а зависший запрос ограничен 5 с (`TestStop_IsBounded`);
@@ -2404,7 +2404,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     }
 }
 
-// B55, B59 и изоляция WARP ↔ Proton: импорт `.conf` без сессии (`proton_no_session` на refresh),
+// B72, B76 и изоляция WARP ↔ Proton: импорт `.conf` без сессии (`proton_no_session` на refresh),
 // удаление только при свободном ключе, запрет cross-provider swap и конфликта ключа с WARP.
 #[tokio::test]
 async fn proton_b55_b59_import_custom_no_session_delete_and_warp_isolation() {
@@ -2528,7 +2528,7 @@ async fn proton_b55_b59_import_custom_no_session_delete_and_warp_isolation() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// П. 15 (B58): одноразовый дедлайн `certRefreshUnix` срабатывает ровно один раз, а устаревший на
+// П. 15 (B75): одноразовый дедлайн `certRefreshUnix` срабатывает ровно один раз, а устаревший на
 // 48 ч список серверов НЕ вызывает TTL-обновление до наступления дедлайна.
 #[tokio::test]
 async fn proton_item15_one_shot_deadline_fires_once_and_no_24h_server_ttl() {
@@ -2615,7 +2615,7 @@ async fn proton_item15_one_shot_deadline_fires_once_and_no_24h_server_ttl() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B58 + п. 3: защита от бесконечных продлений, когда сервер вернул `RefreshTime <= now` или при
+// B75 + п. 3: защита от бесконечных продлений, когда сервер вернул `RefreshTime <= now` или при
 // спешащих часах роутера (`PROTON_CLOCK_HINT`), проверяемая ПОСЛЕ повторного прохода `proton_worker`
 // и сдвига виртуального времени `tokio::time::advance`.
 #[tokio::test]
@@ -2820,7 +2820,7 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
     }
 }
 
-// B53, B56, B58: классификация статусов `/auth/v4/refresh` (403/429/500 не убивают сессию и не
+// B70, B73, B75: классификация статусов `/auth/v4/refresh` (403/429/500 не убивают сессию и не
 // заменяют ключ), строгий успех `HTTP 200 && Code == 1000` и видимость `needKey` в `protonError`
 // сразу после перезапуска модуля.
 #[tokio::test]
@@ -2896,7 +2896,7 @@ async fn proton_b56_refresh_status_classification_and_strict_code_1000() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// П. 16 (B59): при смене ключа, если прежний сервер туннеля отмечен Proton как `down`,
+// П. 16 (B76): при смене ключа, если прежний сервер туннеля отмечен Proton как `down`,
 // перевод детерминированно выбирает лучший доступный сервер из нового списка, сохраняя
 // посторонние поля туннеля (`qlen`, `persistentKeepalive`), и `delete` очищает `protonTunnels`.
 #[tokio::test]
@@ -4507,7 +4507,7 @@ fn req_count(h: &H, method: &str, path: &str) -> usize {
         .count()
 }
 
-// B37, B43, B59, B61 (#1493): место сервера (`places` с адресом `endpoint`) пишется на всех
+// B37, B43, B76, B77 (#1493): место сервера (`places` с адресом `endpoint`) пишется на всех
 // путях ProtonVPN (create, swap, перевод при смене ключа и импорте), скрывается при внешней
 // правке адреса, удаляется вместе с туннелем, а `config.excludeColos` относится только к WARP.
 #[tokio::test]
@@ -4698,7 +4698,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B59, B61 (#1493): `freevpn.outcome_unknown` и однократная сверка при неопределённом сбое ядра
+// B76, B77 (#1493): `freevpn.outcome_unknown` и однократная сверка при неопределённом сбое ядра
 // на создании, смене сервера и переводе ключа ProtonVPN, с готовыми фразами без ответов ядра.
 #[tokio::test]
 async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
@@ -5082,7 +5082,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
     }
 }
 
-// B59, B61 (#1493): `proton_create`, `proton_swap` и `move_proton_tunnels` отпускают `op_lock`
+// B76, B77 (#1493): `proton_create`, `proton_swap` и `move_proton_tunnels` отпускают `op_lock`
 // на время записи в ядро под стражем занятости: конкурирующие ручные запросы Proton сразу
 // получают 409 `freevpn.conflict`, а `POST /config` и `tunnel.deleted` не ждут ядро; при удалении
 // туннеля во время `PUT` осиротевшего `places`/`protonTunnels` не остаётся.
@@ -6594,5 +6594,240 @@ async fn proton_review_8066167843_mask_clock_ahead_fdinfo_and_error_codes() {
                 "ожидается settime flags: 03 (TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET), получено {raw_flags:?}:\n{fdinfo}"
             );
         }
+    }
+}
+
+/// Регрессия P2 (частичный успех ручного `POST /api/m/freevpn/proton/refresh`):
+/// 1) при висящем `needKey` (`freevpn.proton_need_key`) ручной `POST /proton/refresh` обновляет
+///    сертификат, очищает `needKey` на диске, а при отказе `/vpn/v2/logicals`:
+///    - публикует инвалидацию `freevpn.state` (`proton_refreshed`);
+///    - заменяет устаревший `proton_need_key` на `freevpn.proton_servers_refresh_failed` и фразу
+///      «Ключ продлён, список серверов обновить не удалось»;
+///    - не уходит в немедленный автоповтор без новой причины;
+///    - по следующей целевой причине (WAN) догружает только `/logicals` (без повторного
+///      `/certificate`) и снимает `protonError`/`protonErrorCode`;
+/// 2) то же при предшествующем в памяти `freevpn.proton_renew_failed` после сбоя автопродления.
+#[tokio::test]
+async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_recovery() {
+    // 1. Исходное состояние: сохранённый `needKey` (`freevpn.proton_need_key`).
+    {
+        let mut h = H::with_clock("fv-p-man-part-needkey", 1_700_600_100).await;
+        let mut acct = sample_free_proton(144, 1_700_600_000, 1_700_513_600, 1_700_000_000);
+        acct.need_key = "ключ больше не действует — нажмите «Сменить ключ»".to_owned();
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                proton: Some(acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        mock_pppoe0_wan(&h);
+
+        let cert_calls = Arc::new(AtomicUsize::new(0));
+        let log_calls = Arc::new(AtomicUsize::new(0));
+        let cert_in = cert_calls.clone();
+        let log_in = log_calls.clone();
+        let k9 = b64_key(9);
+        let _fs = FetchServer::install(&mut h, move |req| {
+            let url = req["url"].as_str().unwrap_or("");
+            if url.ends_with("/vpn/v1/certificate") {
+                cert_in.fetch_add(1, Ordering::SeqCst);
+                (
+                    200,
+                    json!({
+                        "Code": 1000,
+                        "ExpirationTime": 1_701_200_000i64,
+                        "RefreshTime": 1_701_100_000i64
+                    })
+                    .to_string(),
+                )
+            } else if url.contains("/vpn/v2/logicals") {
+                let n = log_in.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    (503, json!({"Code": 503, "Error": "logicals down"}).to_string())
+                } else {
+                    (
+                        200,
+                        sample_logicals_json(&[(
+                            "CH-FREE#9",
+                            "CH",
+                            "Zurich",
+                            5,
+                            0,
+                            1,
+                            "203.0.113.99",
+                            &k9,
+                            1,
+                        )]),
+                    )
+                }
+            } else {
+                panic!("неожиданный запрос: {req}");
+            }
+        });
+
+        let mut ev_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        let p1 = h.wait_worker_pass(1).await;
+        let (_, st0) = h.get("/api/m/freevpn/state").await;
+        assert_eq!(st0["protonErrorCode"], PROTON_ERR_NEED_KEY, "{st0}");
+        assert_eq!(st0["proton"]["needKey"], "ключ больше не действует — нажмите «Сменить ключ»");
+        assert_eq!((cert_calls.load(Ordering::SeqCst), log_calls.load(Ordering::SeqCst)), (0, 0));
+
+        // Ручной refresh: сертификат обновляется, /logicals падает с 503.
+        let (s_ref, v_ref) = h.post("/api/m/freevpn/proton/refresh", &json!({})).await;
+        assert_eq!(s_ref, 502, "{v_ref}");
+        wait_event_reason(&mut ev_rx, "proton_refreshed").await;
+        let _ = h.wait_worker_pass(p1 + 1).await;
+        let _ = h.nudge_proton_worker().await;
+        assert_eq!(
+            (cert_calls.load(Ordering::SeqCst), log_calls.load(Ordering::SeqCst)),
+            (1, 1),
+            "без новой внешней причины немедленного автоповтора /logicals быть не должно"
+        );
+
+        let (_, st_mid) = h.get("/api/m/freevpn/state").await;
+        assert_eq!(st_mid["proton"]["certExpiresUnix"], 1_701_200_000i64);
+        assert_eq!(st_mid["proton"]["certRefreshUnix"], 1_701_100_000i64);
+        assert!(st_mid["proton"].get("needKey").is_none(), "{st_mid}");
+        assert_eq!(
+            st_mid["protonErrorCode"],
+            PROTON_ERR_SERVERS_REFRESH_FAILED,
+            "устаревший proton_need_key обязан смениться на proton_servers_refresh_failed: {st_mid}"
+        );
+        assert!(
+            st_mid["protonError"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Ключ продлён, список серверов обновить не удалось"),
+            "{st_mid}"
+        );
+
+        // По следующей целевой причине WAN воркер догружает только /logicals и снимает ошибку.
+        h.fake.emit(CoreEvent::IfaceChanged {
+            id: "PPPoE0".to_owned(),
+            hook: HookName::IfIpChanged,
+        });
+        wait_event_reason(&mut ev_rx, "proton_refreshed").await;
+        let _ = h.wait_worker_idle().await;
+        assert_eq!(
+            (cert_calls.load(Ordering::SeqCst), log_calls.load(Ordering::SeqCst)),
+            (1, 2),
+            "автодогрузка обязана вызвать только /logicals без повторного /certificate"
+        );
+        let (_, st_ok) = h.get("/api/m/freevpn/state").await;
+        assert!(st_ok.get("protonError").is_none(), "{st_ok}");
+        assert!(st_ok.get("protonErrorCode").is_none(), "{st_ok}");
+        assert_eq!(st_ok["proton"]["servers"][0]["endpoint"], "203.0.113.99:51820");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+
+    // 2. Исходное состояние: `freevpn.proton_renew_failed` в памяти после сбоя автопродления.
+    {
+        let mut h = H::with_clock("fv-p-man-part-renfail", 1_700_600_100).await;
+        let acct = sample_free_proton(145, 1_700_600_000, 1_700_513_600, 1_700_000_000);
+        std::fs::write(
+            h.data(),
+            serde_json::to_vec_pretty(&ModuleData {
+                proton: Some(acct),
+                ..ModuleData::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        mock_pppoe0_wan(&h);
+
+        let cert_calls = Arc::new(AtomicUsize::new(0));
+        let log_calls = Arc::new(AtomicUsize::new(0));
+        let cert_in = cert_calls.clone();
+        let log_in = log_calls.clone();
+        let k9 = b64_key(9);
+        let _fs = FetchServer::install(&mut h, move |req| {
+            let url = req["url"].as_str().unwrap_or("");
+            if url.ends_with("/vpn/v1/certificate") {
+                let n = cert_in.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    (503, json!({"Code": 503, "Error": "cert offline"}).to_string())
+                } else {
+                    (
+                        200,
+                        json!({
+                            "Code": 1000,
+                            "ExpirationTime": 1_701_200_000i64,
+                            "RefreshTime": 1_701_100_000i64
+                        })
+                        .to_string(),
+                    )
+                }
+            } else if url.contains("/vpn/v2/logicals") {
+                let n = log_in.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    (503, json!({"Code": 503, "Error": "logicals offline"}).to_string())
+                } else {
+                    (
+                        200,
+                        sample_logicals_json(&[(
+                            "CH-FREE#9",
+                            "CH",
+                            "Zurich",
+                            5,
+                            0,
+                            1,
+                            "203.0.113.99",
+                            &k9,
+                            1,
+                        )]),
+                    )
+                }
+            } else {
+                panic!("неожиданный запрос: {req}");
+            }
+        });
+
+        let mut ev_rx = h.hits("POST", "/events");
+        let m = h.started().await;
+        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
+        let p1 = h.wait_worker_pass(1).await;
+        let (_, st_fail) = h.get("/api/m/freevpn/state").await;
+        assert_eq!(st_fail["protonErrorCode"], PROTON_ERR_RENEW_FAILED, "{st_fail}");
+
+        // Ручной refresh: сертификат продлён, /logicals падает -> ошибка и код обновляются + инвалидация.
+        let (s_ref, v_ref) = h.post("/api/m/freevpn/proton/refresh", &json!({})).await;
+        assert_eq!(s_ref, 502, "{v_ref}");
+        wait_event_reason(&mut ev_rx, "proton_refreshed").await;
+        let _ = h.wait_worker_pass(p1 + 1).await;
+        let _ = h.nudge_proton_worker().await;
+        assert_eq!((cert_calls.load(Ordering::SeqCst), log_calls.load(Ordering::SeqCst)), (2, 1));
+
+        let (_, st_mid) = h.get("/api/m/freevpn/state").await;
+        assert_eq!(st_mid["proton"]["certExpiresUnix"], 1_701_200_000i64);
+        assert_eq!(
+            st_mid["protonErrorCode"],
+            PROTON_ERR_SERVERS_REFRESH_FAILED,
+            "{st_mid}"
+        );
+        assert!(
+            st_mid["protonError"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Ключ продлён, список серверов обновить не удалось"),
+            "{st_mid}"
+        );
+
+        // Целевое событие WAN догружает только /logicals и очищает состояние ошибки.
+        h.fake.emit(CoreEvent::IfaceChanged {
+            id: "PPPoE0".to_owned(),
+            hook: HookName::IfIpChanged,
+        });
+        wait_event_reason(&mut ev_rx, "proton_refreshed").await;
+        let _ = h.wait_worker_idle().await;
+        assert_eq!((cert_calls.load(Ordering::SeqCst), log_calls.load(Ordering::SeqCst)), (2, 2));
+        let (_, st_ok) = h.get("/api/m/freevpn/state").await;
+        assert!(st_ok.get("protonError").is_none(), "{st_ok}");
+        assert!(st_ok.get("protonErrorCode").is_none(), "{st_ok}");
+        assert_eq!(st_ok["proton"]["servers"][0]["endpoint"], "203.0.113.99:51820");
+        assert_eq!(m.stop().await, exit::OK);
     }
 }

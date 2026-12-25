@@ -1286,6 +1286,7 @@ async fn refresh_proton_inner(
         .await
         .map_err(ProtonRenewFailure::Renew)?;
         st.proton_rt.clear_no_auto();
+        st.proton_rt.clear_proton_error_only();
         st.proton_rt.set_servers_refresh_pending(true);
     }
 
@@ -1301,6 +1302,8 @@ async fn refresh_proton_inner(
                 ));
                 return connect_or_rotate_inner(st, explicit_route, by_user).await;
             }
+            let cancelled = err.is_cancelled();
+            let dom = err.into_domain();
             if by_user {
                 let why_fail = renew_why(
                     st.proton_rt.reason_seq(),
@@ -1309,9 +1312,20 @@ async fn refresh_proton_inner(
                     st.proton_rt.now_unix(),
                     st.proton_rt.is_servers_refresh_pending(),
                 );
-                st.proton_rt.mark_renew_tried(why_fail);
+                if cancelled || st.fetch.is_stopped() {
+                    st.proton_rt.clear_renew_error(why_fail);
+                } else {
+                    let msg = format!("Ключ продлён, список серверов обновить не удалось: {dom}");
+                    log::warn(format_args!("ProtonVPN: {msg}"));
+                    st.proton_rt.set_renew_error(
+                        why_fail,
+                        PROTON_ERR_SERVERS_REFRESH_FAILED,
+                        msg,
+                    );
+                }
+                st.publish("proton_refreshed").await;
             }
-            return Err(ProtonRenewFailure::Servers(err.into_domain()));
+            return Err(ProtonRenewFailure::Servers(dom));
         }
     }
 
@@ -1945,7 +1959,7 @@ pub(crate) async fn proton_swap(
             "срок ключа ProtonVPN истёк — нажмите «Сменить ключ» и повторите смену сервера",
         )?;
         let raw_t = snapshot.raw_tunnel(req.mode, target_id).ok_or_else(|| {
-            FreeVpnError::TunnelsUnavailable("туннель не найден перед обновлением".to_owned())
+            FreeVpnError::TunnelGone(format!("туннель {target_id} не найден"))
         })?;
         let tid = runtime::tunnel_id(target_id)?;
         let body = runtime::build_proton_edit_body(

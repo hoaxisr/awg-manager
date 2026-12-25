@@ -663,7 +663,7 @@ where
 
 /// Под `op_lock` сводит незавершённые `pending_create` и `pending_register` со снимком ядра
 /// до проверок занятости ключа и владения, затем перечитывает состояние и снимок.
-pub(crate) async fn reconcile_pending_if_any(
+async fn reconcile_pending_if_any(
     st: &St,
     data: &mut ModuleData,
     snapshot: &mut SnapshotDir,
