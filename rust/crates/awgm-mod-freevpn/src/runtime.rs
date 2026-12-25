@@ -202,7 +202,7 @@ impl SnapshotDir {
                 .unwrap_or_default();
             let running = t.state == TunnelState::Running;
             let awg = warp_awg_from_proto(&t.interface.awg);
-            let generated = data.masks.get(&id).is_some_and(|m| *m == mask_print(&awg));
+            let generated = data.masks.get(&id).is_some_and(|m| *m == mask_print(&t.interface.awg));
             sources.push(ObfuscationSource {
                 id: id.clone(),
                 name: t.name.clone(),
@@ -472,19 +472,21 @@ pub fn warp_awg_from_proto(p: &ProtoAwgParams) -> WarpAwgParams {
     }
 }
 
-fn mask_print(as_read: &WarpAwgParams) -> String {
-    let json = serde_json::to_vec(as_read).unwrap_or_default();
-    warp::hex_encode(&Sha256::digest(json))
+/// Отпечаток всего, что смена сервера перезаписывает; `qlen` она сохраняет.
+fn mask_print(awg: &ProtoAwgParams) -> String {
+    let awg = ProtoAwgParams {
+        qlen: 0,
+        ..awg.clone()
+    };
+    warp::hex_encode(&Sha256::digest(serde_json::to_vec(&awg).unwrap_or_default()))
 }
 
-/// Отпечаток маскировки, с которой туннель уходит в ядро, — такой, какой её вернёт `GET /tunnels`.
-/// `None` — её дал пользователь.
+/// Отпечаток маскировки, с которой туннель уходит в ядро. `None` — её дал пользователь.
 pub(crate) fn generated_mask_print(
     awg: &WarpAwgParams,
     protocol: Option<Protocol>,
 ) -> Option<String> {
-    (awg.signature_profile != "custom")
-        .then(|| mask_print(&warp_awg_from_proto(&proto_awg_from_warp(awg, protocol))))
+    (awg.signature_profile != "custom").then(|| mask_print(&proto_awg_from_warp(awg, protocol)))
 }
 
 /// Преобразует доменные параметры маскировки в поле `awg` тела `POST`/`PUT /tunnels`.
