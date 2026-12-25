@@ -111,7 +111,7 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
             }
         }
     };
-    Observed { state, active_wan: active_wan(t, mem), endpoint: mem.endpoint, handshake, rx, tx, stale: t.stale() }
+    Observed { state, active_wan: active_wan(t, mem), endpoint: mem.endpoint, handshake, rx, tx, stale: t.stale() || t.restart_pending() }
 }
 
 fn fresh(hs: u64) -> bool {

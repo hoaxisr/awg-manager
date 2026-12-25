@@ -89,10 +89,19 @@ struct Owned {
     /// только полное применение из записи (задача туннеля); переживает рестарт ядра.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     stale: bool,
-    /// Неприменённая правка kernel задела `interface`/`peer`: приём (`syncconf`) всего не ставит,
-    /// поднятому нужен холодный старт. Без `stale` не бывает.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    restart: bool,
+    /// kernel: конфигурация, с которой устройство работает, пока запись от неё отличается, —
+    /// нужен холодный старт (приём, `syncconf`, всего не ставит). Ставит мутатор правки;
+    /// снимает удавшийся холодный старт, «Стоп» пользователя или правка, вернувшая запись к ней.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    working: Option<Box<Working>>,
+}
+
+/// Часть записи, которую kernel применяет только холодным стартом (Р14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::tunnel) struct Working {
+    interface: AwgInterface,
+    peer: AwgPeer,
 }
 
 impl Owned {
@@ -171,8 +180,16 @@ impl Tunnel {
     pub fn stale(&self) -> bool {
         self.owned.stale
     }
-    pub fn needs_restart(&self) -> bool {
-        self.owned.restart
+    /// Включённый kernel работает не с конфигурацией записи: правка ждёт холодного старта.
+    pub fn restart_pending(&self) -> bool {
+        self.enabled && self.owned.working.is_some()
+    }
+    /// Пир, с которым работает устройство, если запись от него отличается.
+    pub fn working_peer(&self) -> Option<&AwgPeer> {
+        self.owned.working.as_ref().map(|w| &w.peer)
+    }
+    pub(in crate::tunnel) fn config(&self) -> Working {
+        Working { interface: self.interface.clone(), peer: self.peer.clone() }
     }
 }
 
@@ -296,7 +313,9 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
 
 /// Запись с применённой правкой, без сохранения. Разбор без `..`: новое поле не
 /// компилируется, пока его не отнесли к правимым или защищённым (storage B12).
-/// Защищены: `enabled`, `backend`, `created_at`, `created_by`, `intent_rev`, `owned`.
+/// Защищены: `enabled`, `backend`, `created_at`, `created_by`, `intent_rev`, `owned` (кроме
+/// `working`: правка kernel запоминает, с чем настроено его устройство, — и у выключенного:
+/// выключенный из веб-морды оставляет устройство живым, Р25).
 pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
     let Tunnel { name, enabled, backend, default_route, wan, interface, peer, created_at, created_by, intent_rev, owned } =
         t.clone();
@@ -326,7 +345,9 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
             persistent_keepalive: persistent_keepalive.clone(),
         },
     };
-    let t = Tunnel {
+    let working = t.owned.working.as_deref().cloned();
+    let working = working.or_else(|| (backend == Backend::Kernel && t.link().is_some()).then(|| t.config()));
+    let mut t = Tunnel {
         name: e_name.as_deref().map_or(name, |n| n.trim().to_owned()),
         enabled,
         backend,
@@ -340,6 +361,8 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
         owned,
     };
     check(&t)?;
+    let now = t.config();
+    t.owned.working = working.filter(|w| *w != now).map(Box::new);
     Ok(t)
 }
 
@@ -425,15 +448,16 @@ pub(in crate::tunnel) fn set_endpoint_route(
 }
 
 pub(in crate::tunnel) fn set_stale(d: &mut CoreData, id: &TunnelId, stale: bool) -> Result<(), RecordError> {
-    let o = &mut record_mut(d, id)?.owned;
-    o.stale = stale;
-    o.restart &= stale;
+    record_mut(d, id)?.owned.stale = stale;
     Ok(())
 }
 
-pub(in crate::tunnel) fn set_needs_restart(d: &mut CoreData, id: &TunnelId) -> Result<(), RecordError> {
-    let o = &mut record_mut(d, id)?.owned;
-    (o.stale, o.restart) = (true, true);
+/// Устройство kernel настроено с `w` (`None` — устройства нет). Запись могли сменить за время
+/// старта — тогда правка ждёт.
+pub(in crate::tunnel) fn set_working(d: &mut CoreData, id: &TunnelId, w: Option<Working>) -> Result<(), RecordError> {
+    let t = record_mut(d, id)?;
+    let now = t.config();
+    t.owned.working = w.filter(|w| *w != now).map(Box::new);
     Ok(())
 }
 
@@ -770,7 +794,7 @@ mod tests {
         set_endpoint_route(d, i, Some(route())).unwrap();
         set_creating(d, i, Some("OpkgTun4".into())).unwrap();
         set_dns(d, i, vec!["10.0.0.1".parse().unwrap()]).unwrap();
-        set_needs_restart(d, i).unwrap();
+        set_stale(d, i, true).unwrap();
     }
 
     // Приёмка задачи 17: allowedIps — адрес сети и каноничный IPv6 при приёме записи
@@ -813,7 +837,7 @@ mod tests {
         assert_eq!(t.endpoint_route(), Some(&route()));
         assert_eq!(t.creating(), Some("OpkgTun4"));
         assert_eq!(t.dns_set(), before.dns_set());
-        assert!(t.stale() && t.needs_restart());
+        assert!(t.stale());
         assert_eq!(t.backend(), before.backend());
         assert_eq!(t.created_at, before.created_at);
         // Правимые — новые.
@@ -826,6 +850,42 @@ mod tests {
     }
 
     // Мутация: edit заменяет запись целиком (owned из правки, а не из текущей) → красный.
+    // Р14: правка kernel помнит, с чем устройство работает: первую из двух подряд; вернулась к ней —
+    // забыто. nativewg и туннелю без записи помнить нечего; имя и WAN перезапуска не просят.
+    // Мутация: помнится последняя / у nativewg тоже / у выключенного нет → красный.
+    #[test]
+    fn tunnels_r14_edit_remembers_working_config() {
+        let i = id("t-aaaaaa");
+        let mtu = |d: &CoreData, mtu| {
+            let i = d.tunnels.get(&i).unwrap().interface().clone();
+            let e = InterfaceEdit { private_key: None, addresses: i.addresses, mtu, dns: i.dns, awg: i.awg };
+            TunnelEdit { interface: Some(e), ..TunnelEdit::default() }
+        };
+        for (backend, linked) in [(Backend::Kernel, true), (Backend::Kernel, false), (Backend::NativeWg, true)] {
+            let mut d = CoreData::default();
+            create(&mut d, i.clone(), TunnelCreate { backend, ..new("x") }, None, 7).unwrap();
+            if linked {
+                set_link(&mut d, &i, Some(link())).unwrap();
+            }
+            let was = d.tunnels.get(&i).unwrap().config();
+            let rest = TunnelEdit { name: Some("renamed".into()), wan: Some(WanRef::Iface("PPPoE0".into())), ..TunnelEdit::default() };
+            edit(&mut d, &i, rest, None).unwrap();
+            assert_eq!(d.tunnels.get(&i).unwrap().owned.working, None);
+            for m in [1300, 1290] {
+                let e = mtu(&d, m);
+                edit(&mut d, &i, e, None).unwrap();
+            }
+            let want = (backend == Backend::Kernel && linked).then(|| Box::new(was));
+            let t = d.tunnels.get(&i).unwrap();
+            assert_eq!((&t.owned.working, t.restart_pending()), (&want, false));
+            set_enabled(&mut d, &i, true).unwrap();
+            assert_eq!(d.tunnels.get(&i).unwrap().restart_pending(), want.is_some());
+            let e = mtu(&d, 1420);
+            edit(&mut d, &i, e, None).unwrap();
+            assert_eq!(d.tunnels.get(&i).unwrap().owned.working, None);
+        }
+    }
+
     #[tokio::test]
     async fn storage_b3_edit_keeps_owned_set_between_read_and_write() {
         for link_first in [true, false] {

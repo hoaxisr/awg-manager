@@ -47,7 +47,8 @@ pub struct WanDev<'a> {
 }
 
 /// Старт (B8). Запись туннеля читается здесь же (`w.store.get()`). Ни `WAN`, ни родителя —
-/// отказ `WanDown` до любой команды. `ep` — уже разрешённый адрес сервера; `None` — резолв здесь.
+/// отказ `WanDown` до любой команды. `ep` — уже разрешённый адрес с именем, чей он:
+/// имя в записи успели сменить — резолв здесь, как и без него.
 ///
 /// Не отменять (не класть в `select!`): брошенный после POST создания шаг оставит запись
 /// без подтверждения и сноса (контракт `Ndms::create`), а начатую подмену устройства — на
@@ -57,7 +58,7 @@ pub async fn start(
     id: &TunnelId,
     wan: Option<WanDev<'_>>,
     parent_dev: Option<&str>,
-    ep: Option<SocketAddr>,
+    ep: Option<(&str, SocketAddr)>,
     mode: StartMode,
 ) -> Report<Started> {
     let mut op = Op::new(w, id);
@@ -204,12 +205,15 @@ async fn start_steps(
     op: &mut Op<'_>,
     wan: Option<WanDev<'_>>,
     parent: Option<&str>,
-    ep: Option<SocketAddr>,
+    ep: Option<(&str, SocketAddr)>,
     mode: StartMode,
 ) -> Result<Started, Reason> {
     let w = op.w;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
+    // Приём неприменённой правки поставил бы её наполовину. Проверка — по той же записи, с
+    // которой идёт старт: правка могла прийти после решения задачи.
+    let mode = if t.restart_pending() { StartMode::Cold } else { mode };
     // Без пути до endpoint шаг 10 не встанет — отказ до любой команды (ревью M3).
     if wan.is_none() && parent.is_none() {
         return Err(Reason::WanDown);
@@ -218,8 +222,8 @@ async fn start_steps(
     // не крутит «создать запись → снести».
     w.kmod.ensure(&*op).await.map_err(|e| Reason::NoModule(e.to_string()))?;
     let resolved = match ep {
-        Some(ep) => Ok(ep),
-        None => route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await,
+        Some((name, ep)) if name == t.peer().endpoint => Ok(ep),
+        _ => route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await,
     };
     let ep = match resolved {
         Ok(ep) => ep,
@@ -252,6 +256,8 @@ async fn start_steps(
             return Err(e);
         }
     }
+    let config = t.config();
+    op.save(move |d, id| record::set_working(d, id, Some(config))).await?;
     // 10. Без маршрута до endpoint маршрута по умолчанию нет (Р16): интерфейс остаётся поднят.
     place_route(op, ep.ip(), wan, parent, &dev).await?;
     // 11.
@@ -805,7 +811,7 @@ async fn retarget_steps(
     };
     // Правка сервера не применена — работает прежний пир, адрес у него уже этот; `set` с ключом
     // записи добавил бы второго.
-    if !t.needs_restart() {
+    if !t.restart_pending() {
         op.run(&cmd).await.map_err(kernel)?;
     }
     place_route(op, endpoint.ip(), wan, parent, k).await
@@ -1346,6 +1352,40 @@ mod tests {
         let l = x.lines();
         assert!(l.iter().all(|c| !c.contains("link del") && !c.contains("link add")), "{l:?}");
         assert!(l.contains(&awg("syncconf opkgtun3 /dev/stdin")), "{l:?}");
+    }
+
+    // Правка пришла после решения задачи о приёме: старт по этой записи — холодный, адрес прежнего
+    // имени новому не достаётся; правка, пришедшая во время старта, ждёт дальше. Мутация: приём
+    // ждущей правки / адрес без имени / ожидание снято не по снимку старта → красный.
+    #[tokio::test]
+    async fn tunnels_r14_edit_between_decision_and_start() {
+        let x = linked(tun_with(|_| {}), LABEL, "running", Some("amneziawg")).await;
+        x.gw();
+        let edit = |ep: &str| {
+            let ep = ep.to_owned();
+            move |d: &mut CoreData, id: &TunnelId| {
+                let p = d.tunnels.get(id).unwrap().peer().clone();
+                let peer = record::PeerEdit {
+                    public_key: p.public_key,
+                    preshared_key: None,
+                    endpoint: ep,
+                    allowed_ips: p.allowed_ips,
+                    persistent_keepalive: None,
+                };
+                record::edit(d, id, record::TunnelEdit { peer: Some(peer), ..Default::default() }, None)
+            }
+        };
+        x.owned(edit("192.0.2.7:443")).await;
+        let (old, ep) = ("192.0.2.1:51820", "192.0.2.1:51820".parse().unwrap());
+        let r = super::start(&x.w, &x.id, Some(WAN), None, Some((old, ep)), StartMode::Adopt).await;
+        assert_eq!(r.result, Ok(Started::Up(Some("192.0.2.7:443".parse().unwrap()))));
+        assert!(x.lines().contains(&awg("setconf opkgtun3 /dev/stdin")), "{:?}", x.lines());
+        assert!(!x.t().restart_pending());
+        // Во время старта: снимок записи он берёт первым же шагом.
+        let (r, ()) = tokio::join!(x.start(StartMode::Cold), x.owned(edit("192.0.2.9:443")));
+        assert_eq!(r.result, Ok(Started::Up(Some("192.0.2.7:443".parse().unwrap()))));
+        assert!(x.t().restart_pending());
+        assert_eq!(x.t().working_peer().unwrap().endpoint, "192.0.2.7:443");
     }
 
     #[tokio::test]
