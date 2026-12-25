@@ -2,12 +2,12 @@
 //! манифест, реальные настройки/пользователи/лимиты через библиотеку и `awgm-store`,
 //! события ядра и безопасный loopback TProxy без сети хоста и iptables.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use awgm_devkit::TmpDir;
@@ -159,6 +159,7 @@ def bind_tcp(addr_str, err_code, require_loopback=False):
     if require_loopback and not ipaddress.ip_address(h).is_loopback:
         fail("invalid_listen", 2)
     s = socket.socket(fam, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         s.bind((h, p))
         s.listen(16)
@@ -217,6 +218,8 @@ try:
             conn.close()
 finally:
     for s in socks:
+        try: s.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
         try: s.close()
         except OSError: pass
     if stats_sock:
@@ -354,14 +357,10 @@ sys.exit(0)
     }
 }
 
+static ALLOCATED_PORTS: OnceLock<StdMutex<HashSet<u16>>> = OnceLock::new();
+
 fn free_port() -> u16 {
-    loop {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        if ![2398, 8084, 8085, 8086, 8443].contains(&port) {
-            return port;
-        }
-    }
+    distinct_free_ports(1)[0]
 }
 
 fn web_config_with_raw(web_port: u16, admin_port: u16, raw_port: u16) -> Value {
@@ -384,13 +383,21 @@ fn web_config_with_raw(web_port: u16, admin_port: u16, raw_port: u16) -> Value {
 }
 
 fn distinct_free_ports(count: usize) -> Vec<u16> {
+    let mut used = ALLOCATED_PORTS
+        .get_or_init(|| StdMutex::new(HashSet::new()))
+        .lock()
+        .unwrap();
+    let mut held = Vec::with_capacity(count);
     let mut out = Vec::with_capacity(count);
     while out.len() < count {
-        let p = free_port();
-        if !out.contains(&p) {
+        let listener = TcpListener::bind("0.0.0.0:0").unwrap();
+        let p = listener.local_addr().unwrap().port();
+        if ![2398, 8084, 8085, 8086, 8443].contains(&p) && used.insert(p) {
             out.push(p);
+            held.push(listener);
         }
     }
+    drop(held);
     out
 }
 
