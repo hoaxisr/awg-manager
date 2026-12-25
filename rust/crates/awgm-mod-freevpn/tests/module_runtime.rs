@@ -1544,7 +1544,7 @@ async fn freevpn_http_api_end_to_end_warp() {
     let (s_bad, v_bad) = h
         .post(
             "/api/m/freevpn/config",
-            &json!({"awg": {"signatureProfile": "quic_initial"}}),
+            &json!({"awg": {"signatureProfile": "stun"}}),
         )
         .await;
     assert_eq!((s_bad, v_bad["code"].as_str()), (400, Some("freevpn.invalid_input")));
@@ -1554,7 +1554,7 @@ async fn freevpn_http_api_end_to_end_warp() {
         .await;
     assert_eq!(s_c1, 200);
     assert_eq!(c1["autoRename"], false);
-    assert_eq!(c1["awg"]["signatureProfile"], "none");
+    assert_eq!(c1["awg"]["signatureProfile"], "quic_initial");
 
     let (s_c2, c2) = h
         .post("/api/m/freevpn/config", &json!({"awg": {"jc": 6}}))
@@ -4537,9 +4537,9 @@ async fn freevpn_get_warp_adaptive_masking_and_occupied_key_second_tunnel() {
         json!(["172.16.0.3/32"]),
         "второй туннель должен получить свободный неконфликтующий IPv4"
     );
-    assert_eq!(create_req.body["interface"]["awg"]["jc"], 4);
-    assert_eq!(create_req.body["interface"]["awg"]["jmin"], 15);
-    assert_eq!(create_req.body["interface"]["awg"]["jmax"], 45);
+    // Первый кандидат после умолчания `quic_initial` — `dns`.
+    let i1 = create_req.body["interface"]["awg"]["i1"].as_str().unwrap().to_owned();
+    assert!(i1.starts_with("<r 2><b 0x0100"), "{i1}");
 
     let (s_st, st_after) = h.get("/api/m/freevpn/state").await;
     assert_eq!(s_st, 200);
@@ -4548,8 +4548,9 @@ async fn freevpn_get_warp_adaptive_masking_and_occupied_key_second_tunnel() {
     assert!(st_after["getWarp"]["maskTotal"].as_u64().unwrap() >= 1);
     assert_eq!(st_after["getWarp"]["result"]["tunnelId"], "t-gw2222");
     assert_eq!(st_after["getWarp"]["result"]["accountReused"], false);
-    assert_eq!(st_after["config"]["awg"]["jmin"], 15);
-    assert_eq!(st_after["config"]["awg"]["jmax"], 45);
+    assert_eq!(st_after["config"]["awg"]["signatureProfile"], "dns");
+    assert_eq!(st_after["config"]["awg"]["i1"], i1.as_str());
+    assert_eq!(st_after["config"]["awg"]["jc"], create_req.body["interface"]["awg"]["jc"]);
     assert_eq!(st_after["owned"], json!(["t-own224", "t-gw2222"]));
 
     // Секреты (лицензия и токены) не утекли в GET /state.
@@ -5875,6 +5876,26 @@ fn install_scout_lines(h: &H, lines: &[Value]) -> PathBuf {
     log
 }
 
+/// Подменный помощник, у которого каждый запуск печатает свои строки; последние — и дальше.
+fn install_scout_runs(h: &H, runs: &[Vec<Value>]) -> PathBuf {
+    let log = h.d.join("scout-stdin.jsonl");
+    for (i, lines) in runs.iter().enumerate() {
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(h.d.join(format!("scout-out-{}.jsonl", i + 1)), text).unwrap();
+    }
+    h.install_fake_warpscout(&format!(
+        "#!/bin/sh\nbody=$(cat)\nprintf '%s\\n' \"$body\" >> '{log}'\nn=$(wc -l < '{log}')\n[ $n -le {last} ] || n={last}\ncat '{dir}'/scout-out-$((n)).jsonl\n",
+        log = log.display(),
+        last = runs.len(),
+        dir = h.d.display()
+    ));
+    log
+}
+
+fn scout_done(scanned: u32) -> Value {
+    json!({"type": "done", "scanned": scanned, "hits": 0, "elapsed_ms": 10})
+}
+
 /// Что получал помощник: по записи на запуск.
 fn scout_runs(log: &Path) -> Vec<Value> {
     std::fs::read_to_string(log)
@@ -6508,7 +6529,7 @@ async fn freevpn_apply_swap_wrong_mode_is_not_a_missing_tunnel() {
 async fn get_warp_bad_saved_masking_is_invalid_input() {
     let h = gw_module("fv-gw-bad-mask", json!([])).await;
     let mut data = disk_json(&h);
-    data["config"]["awg"]["signatureProfile"] = json!("quic_initial");
+    data["config"]["awg"]["signatureProfile"] = json!("stun");
     std::fs::write(h.data(), data.to_string()).unwrap();
     install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);
     let m = h.started().await;
@@ -6519,6 +6540,124 @@ async fn get_warp_bad_saved_masking_is_invalid_input() {
         "{gw}"
     );
     assert_eq!(count(&h, "POST", "/tunnels"), 0);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B26, B47: сигнатура, с которой искали, у туннеля та же, байт в байт; в настройках остаётся
+// профиль, а не готовый пакет, поэтому следующему туннелю соберётся своя.
+#[tokio::test]
+async fn get_warp_search_and_tunnel_share_one_generated_signature() {
+    let h = gw_module("fv-gw-one-sig", json!([])).await;
+    let log = install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);
+    let m = h.started().await;
+    let mut creates = h.hits("POST", "/tunnels");
+    let mut used = Vec::new();
+    for run in 0..2 {
+        let gw = run_get_warp(&h, json!({"reuseAccount": true})).await;
+        assert_eq!(gw["stage"], "done", "{gw}");
+        let searched = scout_runs(&log)[run]["awg"]["i"][0].as_str().unwrap().to_owned();
+        assert_eq!(searched.len(), 2400, "QUIC Initial — 1200 байт");
+        let i1 = format!("<b 0x{searched}>");
+        let create = recv_timeout(&mut creates, "POST /tunnels").await;
+        assert_eq!(create.body["interface"]["awg"]["i1"], i1);
+        assert_eq!(gw["selectedAwg"]["i1"], i1);
+        used.push(searched);
+    }
+    assert_ne!(used[0], used[1]);
+    let (_, st) = h.get("/api/m/freevpn/state").await;
+    assert_eq!(st["config"]["awg"]["signatureProfile"], "quic_initial");
+    assert!(st["config"]["awg"].get("i1").is_none(), "{st}");
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B28, B47: единичные ответы — не рабочая маскировка: подбор идёт дальше и кончается на первой, с
+// которой отвечает хотя бы пятая часть. Ответившим считается и сервер, отброшенный после
+// рукопожатия (`ping_ms: -1` у `no_ping`), но не `socket_error`. Сервер, запасные и сохранённая
+// маскировка — от неё же.
+#[tokio::test]
+async fn get_warp_leaked_answers_do_not_win_over_working_mask() {
+    let h = gw_module("fv-gw-leak", json!([])).await;
+    let mut leaked = vec![scout_hit("162.159.192.1:2408", 1, "ARN", "SE")];
+    leaked.extend((0..30).map(|i| scout_reject(&format!("8.6.112.{i}:500"), "socket_error", 0, "")));
+    leaked.push(scout_done(100));
+    let mut working = vec![
+        scout_hit("162.159.193.7:2408", 40, "FRA", "DE"),
+        scout_hit("162.159.193.8:2408", 30, "HEL", "FI"),
+    ];
+    working.extend((0..18).map(|i| scout_reject(&format!("8.6.112.{i}:500"), "no_ping", -1, "")));
+    working.push(scout_done(100));
+    let log = install_scout_runs(&h, &[leaked, working]);
+    let m = h.started().await;
+    let mut creates = h.hits("POST", "/tunnels");
+    let gw = run_get_warp(&h, json!({"reuseAccount": true})).await;
+    assert_eq!(gw["stage"], "done", "{gw}");
+    let runs = scout_runs(&log);
+    assert_eq!(runs.len(), 2, "после убедительного прогона подбор кончен");
+    let endpoints: Vec<&str> = gw["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["endpoint"].as_str().unwrap())
+        .collect();
+    assert_eq!(endpoints, ["162.159.193.8:2408", "162.159.193.7:2408"]);
+    let create = recv_timeout(&mut creates, "POST /tunnels").await;
+    assert_eq!(create.body["peer"]["endpoint"], "162.159.193.8:2408");
+    let (_, st) = h.get("/api/m/freevpn/state").await;
+    let saved = &st["config"]["awg"];
+    assert_eq!(saved["signatureProfile"], "dns");
+    assert_eq!(create.body["interface"]["awg"]["i1"], saved["i1"]);
+    assert_eq!(runs[1]["awg"]["jmin"], saved["jmin"]);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B28, B47: ни одна маскировка не убедительна — туннель всё равно создаётся, с той, где доля
+// ответивших больше; победил прогон с маскировкой настроек — они не меняются. Сбой помощника во
+// время подбора найденного не отменяет.
+#[tokio::test]
+async fn get_warp_without_convincing_mask_takes_best_share() {
+    let run = |endpoint: &str, scanned: u32| {
+        vec![scout_hit(endpoint, 20, "FRA", "DE"), scout_done(scanned)]
+    };
+    let (first, second, third) = ("162.159.193.1:2408", "162.159.193.2:2408", "162.159.193.3:2408");
+    let broken = vec![json!({"type": "error", "message": "сбой"})];
+    for (name, runs, want, profile) in [
+        ("second", [run(first, 300), run(second, 50), run(third, 100)], second, "dns"),
+        ("first", [run(first, 50), run(second, 300), run(third, 300)], first, "quic_initial"),
+        ("empty", [run(first, 300), vec![scout_done(50)], vec![scout_done(50)]], first, "quic_initial"),
+        ("broken", [run(first, 300), broken.clone(), broken], first, "quic_initial"),
+    ] {
+        let h = gw_module(&format!("fv-gw-share-{name}"), json!([])).await;
+        let log = install_scout_runs(&h, &runs);
+        let m = h.started().await;
+        let mut creates = h.hits("POST", "/tunnels");
+        let gw = run_get_warp(&h, json!({"reuseAccount": true})).await;
+        assert_eq!(gw["stage"], "done", "{name}: {gw}");
+        assert_eq!(scout_runs(&log).len(), if name == "broken" { 2 } else { 3 }, "{name}");
+        assert_eq!(gw["hits"].as_array().unwrap().len(), 1, "{name}: {gw}");
+        let create = recv_timeout(&mut creates, "POST /tunnels").await;
+        assert_eq!(create.body["peer"]["endpoint"], want, "{name}");
+        let (_, st) = h.get("/api/m/freevpn/state").await;
+        assert_eq!(st["config"]["awg"]["signatureProfile"], profile, "{name}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B47: маскировка работает, но нашлись только пропускаемые площадки — другая маскировка площадку не
+// сменит: подбор не начинается, а пользователю предлагается запасной сервер.
+#[tokio::test]
+async fn get_warp_working_mask_with_only_excluded_colos_stops_search() {
+    let h = gw_module("fv-gw-only-excl", json!([])).await;
+    let lines = [
+        scout_reject("162.159.192.11:2408", "colo_excluded", 20, "DME"),
+        scout_reject("162.159.192.12:2408", "colo_excluded", 12, "LED"),
+        scout_done(10),
+    ];
+    let log = install_scout_lines(&h, &lines);
+    let m = h.started().await;
+    let gw = run_get_warp(&h, json!({})).await;
+    assert_eq!((&gw["stage"], &gw["failedStage"]), (&json!("failed"), &json!("search")), "{gw}");
+    assert_eq!(gw["fallbackHit"]["endpoint"], "162.159.192.12:2408");
+    assert_eq!(scout_runs(&log).len(), 1);
     assert_eq!(m.stop().await, exit::OK);
 }
 

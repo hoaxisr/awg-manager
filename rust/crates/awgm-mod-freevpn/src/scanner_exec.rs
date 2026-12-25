@@ -37,7 +37,7 @@ use crate::scanner::{
     ERR_SCANNER_UNAVAILABLE, EngineAwg, EngineEvent, FindJunkCoordinator, FindJunkRequest,
     FindJunkStatus, JunkAttempt, LimitedStderr, MAX_ENGINE_LINE_BYTES, ResolvedScanRoute,
     ScanAccountPlan, ScanBuildContext, ScanCoordinator, ScanParams, ScanRequest, ScanStage,
-    ScanStatus, adaptive_budget_ms, adaptive_candidates_for, bound_scan_error,
+    ScanStatus, adaptive_budget_ms, adaptive_candidate, adaptive_profiles_for, bound_scan_error,
     build_sample_endpoints, build_scan_params_for_route, find_junk_deadline_ms,
     generate_find_junk_candidate, is_usable_junk_attempt, merge_preserved_awg3,
     normalize_find_junk_request, parse_engine_event_line, plan_scan_account_for_route,
@@ -46,7 +46,7 @@ use crate::scanner::{
 use crate::warp::{
     AwgParams, Filters, MAX_SCAN_SIGNATURE_RAW_BYTES, Protocol, TunnelRef, WarpAccount,
     bare_ip_host, key_owners_in_list, normalize_filters, pick_non_colliding_ipv4,
-    signature_hex_runtime, validate_awg_params,
+    resolve_awg_for_conf, signature_hex_runtime, validate_awg_params,
 };
 use crate::warp_http;
 
@@ -70,7 +70,8 @@ pub(crate) struct AdaptiveTrialSpec {
 
 /// Единый пошаговый планировщик адаптивного перебора для ручного скана и «Получить WARP».
 pub(crate) struct AdaptivePlanner {
-    candidates: std::vec::IntoIter<AwgParams>,
+    base_awg: AwgParams,
+    profiles: std::vec::IntoIter<&'static str>,
     total: usize,
     index: usize,
     budget_deadline: Instant,
@@ -78,14 +79,15 @@ pub(crate) struct AdaptivePlanner {
 
 impl AdaptivePlanner {
     pub fn new(base_awg: &AwgParams, budget_ms: u32) -> Self {
-        let candidates = if budget_ms > 0 {
-            adaptive_candidates_for(base_awg)
+        let profiles = if budget_ms > 0 {
+            adaptive_profiles_for(base_awg)
         } else {
             Vec::new()
         };
-        let total = candidates.len();
+        let total = profiles.len();
         Self {
-            candidates: candidates.into_iter(),
+            base_awg: base_awg.clone(),
+            profiles: profiles.into_iter(),
             total,
             index: 0,
             budget_deadline: Instant::now() + Duration::from_millis(u64::from(budget_ms)),
@@ -104,7 +106,7 @@ impl AdaptivePlanner {
         &mut self,
         base_params: &ScanParams,
     ) -> Result<Option<AdaptiveTrialSpec>, FreeVpnError> {
-        let Some(candidate) = self.candidates.next() else {
+        let Some(profile) = self.profiles.next() else {
             return Ok(None);
         };
         let rem_ms = self
@@ -114,6 +116,7 @@ impl AdaptivePlanner {
         if rem_ms < 100 {
             return Ok(None);
         }
+        let candidate = adaptive_candidate(profile, &self.base_awg)?;
         let sig = signature_hex_runtime(&candidate, MAX_SCAN_SIGNATURE_RAW_BYTES)?;
         let left_slots = (self.total - self.index) as u32;
         let share = rem_ms / left_slots;
@@ -1394,13 +1397,19 @@ impl ScannerRuntime {
             return Ok(self.scan_status());
         };
 
-        let base_awg = prep.fresh_data.config.awg.clone();
+        let filters = normalize_filters(req.filters.clone());
         let outer_warp = prep.resolved_route.outer_tunnel;
+        let nested = outer_warp.as_ref().is_some_and(|t| t.is_warp);
+        let budget_ms = if req.override_awg.is_none() {
+            adaptive_budget_ms(&filters, nested)
+        } else {
+            0
+        };
         let build_res = (|| {
-            let effective_awg = validate_awg_params(
-                req.override_awg
-                    .clone()
-                    .unwrap_or_else(|| base_awg.clone()),
+            let awg = resolve_awg_for_conf(
+                &prep.fresh_data.config.awg,
+                req.override_awg.as_ref(),
+                filters.protocol,
             )?;
             let build_ctx = ScanBuildContext {
                 ifname: &prep.resolved_route.ifname,
@@ -1408,13 +1417,14 @@ impl ScannerRuntime {
                 exclude_endpoints: &[],
                 used_ipv4: prep.snapshot.used_ipv4(),
                 salt,
-                emit_rejects: false,
+                // По отброшенным видно, работает ли маскировка.
+                emit_rejects: budget_ms > 0,
             };
             let params =
-                build_scan_params_for_route(&req, &prep.scan_account, &base_awg, &build_ctx)?;
-            Ok::<_, FreeVpnError>((effective_awg, params))
+                build_scan_params_for_route(&req, &prep.scan_account, &awg, &build_ctx)?;
+            Ok::<_, FreeVpnError>((awg, params))
         })();
-        let (effective_awg, params) = match build_res {
+        let (awg, params) = match build_res {
             Ok(v) => v,
             Err(e) => {
                 self.finish_manual_preparing(
@@ -1430,13 +1440,9 @@ impl ScannerRuntime {
         };
 
         let run_id = prep.run_id;
-        let max_hits = params.max_hits;
         let scan_pub_key = prep.scan_account.public_key.clone();
         let binary = prep.binary;
-        let filters = normalize_filters(req.filters);
-        let nested = outer_warp.as_ref().is_some_and(|t| t.is_warp);
-        let allow_adaptive = req.override_awg.is_none();
-        let step0_awg = (filters.protocol == Protocol::Awg).then_some(effective_awg);
+        let step0_awg = (filters.protocol == Protocol::Awg).then_some(awg);
         let runtime_clone = self.clone();
         let st_clone = st.clone();
 
@@ -1447,7 +1453,7 @@ impl ScannerRuntime {
                 prep.start_seq,
                 run_id,
                 |g| {
-                    g.scan.activate_prepared(run_id, max_hits, scan_pub_key);
+                    g.scan.activate_prepared(run_id, scan_pub_key);
                     (g.scan.status().clone(), ActiveKind::Scan(run_id))
                 },
                 |cancel_rx, started_rx| {
@@ -1458,11 +1464,8 @@ impl ScannerRuntime {
                                 binary,
                                 run_id,
                                 params,
-                                base_awg,
                                 step0_awg,
-                                filters,
-                                nested,
-                                allow_adaptive,
+                                budget_ms,
                                 cancel_rx,
                                 started_rx,
                             )
@@ -1485,21 +1488,13 @@ impl ScannerRuntime {
         binary: PathBuf,
         run_id: u64,
         params: ScanParams,
-        base_awg: AwgParams,
         step0_awg: Option<AwgParams>,
-        filters: Filters,
-        nested: bool,
-        allow_adaptive: bool,
+        budget_ms: u32,
         mut cancel_rx: watch::Receiver<bool>,
         started_rx: oneshot::Receiver<()>,
     ) {
         let _ = started_rx.await;
         let started = Instant::now();
-        let budget_ms = if allow_adaptive {
-            adaptive_budget_ms(&filters, nested)
-        } else {
-            0
-        };
         let mut last_pub = Instant::now()
             .checked_sub(STREAM_PROGRESS_THROTTLE)
             .unwrap_or_else(Instant::now);
@@ -1511,7 +1506,6 @@ impl ScannerRuntime {
         let step0_deadline = Instant::now()
             + Duration::from_millis(u64::from(params.deadline_ms))
             + HARD_DEADLINE_GRACE;
-        let mut step0_hits = 0usize;
 
         let step0_res = self
             .run_single_scan_step(
@@ -1519,13 +1513,12 @@ impl ScannerRuntime {
                 &binary,
                 run_id,
                 &params,
-                step0_awg.as_ref(),
+                step0_awg.clone(),
                 budget_ms > 0,
                 &mut cancel_rx,
                 step0_deadline,
                 &mut last_pub,
                 &mut last_done,
-                &mut step0_hits,
             )
             .await;
 
@@ -1537,7 +1530,11 @@ impl ScannerRuntime {
                 run_error = Some((e.code().to_owned(), e.to_string()));
             }
             Ok(ProcessOutcome::Completed) => {
-                if step0_hits == 0 && budget_ms > 0 && !*cancel_rx.borrow() {
+                let convincing = self.lock_inner().scan.masks().current().is_convincing();
+                if let Some(base_awg) = step0_awg
+                    && !convincing
+                    && !*cancel_rx.borrow()
+                {
                     let mut planner = AdaptivePlanner::new(&base_awg, budget_ms);
                     if !planner.is_empty() {
                         let stage_snap = {
@@ -1563,20 +1560,18 @@ impl ScannerRuntime {
                                 break;
                             }
                         };
-                        let mut trial_hits = 0usize;
                         let step_res = self
                             .run_single_scan_step(
                                 &st,
                                 &binary,
                                 run_id,
                                 &trial.params,
-                                Some(&trial.candidate),
+                                Some(trial.candidate),
                                 true,
                                 &mut cancel_rx,
                                 trial.hard_deadline,
                                 &mut last_pub,
                                 &mut last_done,
-                                &mut trial_hits,
                             )
                             .await;
                         match step_res {
@@ -1585,12 +1580,17 @@ impl ScannerRuntime {
                                 break;
                             }
                             Ok(ProcessOutcome::Completed) => {
-                                if trial_hits > 0 {
+                                if self.lock_inner().scan.masks().current().is_convincing() {
                                     break;
                                 }
                             }
                             Err(e) => {
                                 if planner.budget_expired() && !*cancel_rx.borrow() {
+                                    break;
+                                }
+                                // Подбор не удался, но серверы уже есть — они и остаются итогом.
+                                if self.lock_inner().scan.keep_hits_on_trial_error(run_id) {
+                                    log::warn(format_args!("подбор маскировки прерван: {e}"));
                                     break;
                                 }
                                 run_error = Some((e.code().to_owned(), e.to_string()));
@@ -1604,10 +1604,9 @@ impl ScannerRuntime {
 
         let final_status = {
             let mut g = self.lock_inner();
-            if let Some(mut done_ev) = last_done {
-                done_ev.aborted = was_cancelled;
-                done_ev.elapsed_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-                g.scan.on_event(run_id, &done_ev, None);
+            if let Some(done_ev) = last_done {
+                let elapsed_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                g.scan.set_totals(run_id, done_ev.scanned, elapsed_ms);
             }
             let (err_code, err_msg) = match &run_error {
                 Some((code, msg)) => (Some(code.as_str()), Some(msg.clone())),
@@ -1640,14 +1639,14 @@ impl ScannerRuntime {
         binary: &Path,
         run_id: u64,
         params: &ScanParams,
-        winning_awg: Option<&AwgParams>,
+        awg: Option<AwgParams>,
         defer_done: bool,
         cancel_rx: &mut watch::Receiver<bool>,
         hard_deadline: Instant,
         last_pub: &mut Instant,
         last_done: &mut Option<EngineEvent>,
-        hits_found: &mut usize,
     ) -> Result<ProcessOutcome, FreeVpnError> {
+        self.lock_inner().scan.begin_mask(run_id, awg);
         let (pub_tx, mut pub_rx) = tokio::sync::mpsc::unbounded_channel::<ScanStatus>();
         let st_pub = st.clone();
         let pub_task = tokio::spawn(async move {
@@ -1664,30 +1663,22 @@ impl ScannerRuntime {
             cancel_rx,
             hard_deadline,
             self.kill_grace,
-            |ev| {
+            |mut ev| {
                 if ev.kind == "done" && defer_done {
-                    *last_done = Some(ev);
-                    return;
-                }
-                if ev.kind == "hit" && !ev.endpoint.trim().is_empty() {
-                    *hits_found += 1;
+                    // Итог всего скана подведёт `execute_scan_task`, прогону нужно число проверенных.
+                    *last_done = Some(ev.clone());
+                    ev.aborted = false;
+                    ev.elapsed_ms = 0;
                 }
                 let is_immediate = matches!(ev.kind.as_str(), "start" | "hit" | "done" | "error");
-                let snap = {
-                    let mut g = self.lock_inner();
-                    let accepted = g.scan.on_event(run_id, &ev, winning_awg);
-                    if accepted {
-                        Some(g.scan.status().clone())
-                    } else {
-                        None
-                    }
-                };
-                if let Some(snap) = snap {
-                    let now = Instant::now();
-                    if is_immediate || now.duration_since(*last_pub) >= STREAM_PROGRESS_THROTTLE {
-                        *last_pub = now;
-                        let _ = pub_tx.send(snap);
-                    }
+                let mut g = self.lock_inner();
+                if !g.scan.on_event(run_id, &ev, params) {
+                    return;
+                }
+                let now = Instant::now();
+                if is_immediate || now.duration_since(*last_pub) >= STREAM_PROGRESS_THROTTLE {
+                    *last_pub = now;
+                    let _ = pub_tx.send(g.scan.status().clone());
                 }
             },
         )

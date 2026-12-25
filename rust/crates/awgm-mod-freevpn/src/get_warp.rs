@@ -1,6 +1,6 @@
 //! Единая фоновая операция «Получить WARP»:
 //! учётная запись → поиск рабочего сервера (без пропускаемых площадок из настроек) →
-//! адаптивный подбор маскировки (при 0 находок) → создание включённого туннеля через ядро
+//! адаптивный подбор маскировки (если серверы почти не отвечают) → создание включённого туннеля через ядро
 //! либо, с `targetId`, смена сервера у своего туннеля.
 //!
 //! Операция живёт в собственной задаче модуля (`tokio::spawn`), переживает закрытие
@@ -23,9 +23,9 @@ use crate::fetch;
 use crate::log;
 use crate::runtime::{self, SnapshotDir};
 use crate::scanner::{
-    ERR_SCANNER_UNAVAILABLE, EngineEvent, Hit, ScanBuildContext, ScanParams, ScanRequest,
+    ERR_SCANNER_UNAVAILABLE, Hit, MaskSearch, ScanBuildContext, ScanParams, ScanRequest,
     adaptive_budget_ms, bound_scan_error, build_scan_params_for_route, is_false,
-    merge_preserved_awg3, resolve_scan_route, upsert_hit, validate_scan_common_inputs,
+    merge_preserved_awg3, resolve_scan_route, validate_scan_common_inputs,
 };
 use crate::scanner_exec::{
     AdaptivePlanner, HARD_DEADLINE_GRACE, InFlightRegKind, ProcessOutcome,
@@ -259,6 +259,7 @@ impl GetWarpCoordinator {
         self.status.mask_total = total;
         self.status.done = 0;
         self.status.total = 0;
+        self.status.hits_found = 0;
         true
     }
 
@@ -491,34 +492,6 @@ pub(crate) struct GetWarpTaskArgs {
     pub cancel_rx: watch::Receiver<bool>,
 }
 
-/// Что принёс поиск: находки и лучший сервер из отброшенных по площадке.
-#[derive(Default)]
-struct Found {
-    hits: Vec<Hit>,
-    fallback: Option<Hit>,
-}
-
-impl Found {
-    /// Запасной сервер — ответивший на ping и отброшенный только за площадку; остаётся самый
-    /// быстрый. Площадку движок проверяет раньше страны и Telegram: страну сверяем здесь, а о
-    /// Telegram у отброшенного ничего не известно — при `requireTelegram` запасного нет.
-    fn keep_reject(&mut self, ev: &EngineEvent, params: &ScanParams) {
-        let country_ok = params.allowed_countries.is_empty()
-            || params
-                .allowed_countries
-                .iter()
-                .any(|c| c.eq_ignore_ascii_case(&ev.loc));
-        if ev.reason == "colo_excluded"
-            && ev.ping_ms > 0
-            && country_ok
-            && !params.require_tg
-            && self.fallback.as_ref().is_none_or(|h| ev.ping_ms < h.ping_ms)
-        {
-            self.fallback = Some(ev.to_hit());
-        }
-    }
-}
-
 enum StepOutcome {
     Done(ApplyResult),
     Cancelled,
@@ -534,7 +507,7 @@ pub(crate) async fn execute_get_warp_task(
     scrubber.push_relay_url(&args.req.relay_url);
     let _ = started_rx.await;
 
-    let mut found = Found::default();
+    let mut found = MaskSearch::default();
     let outcome = run_get_warp_pipeline(&mut args, &mut scrubber, &mut found).await;
 
     let final_status = match outcome {
@@ -551,7 +524,8 @@ pub(crate) async fn execute_get_warp_task(
             log::warn(format_args!(
                 "операция «Получить WARP» завершилась ошибкой на этапе {stage:?}: {safe_msg}"
             ));
-            let fallback = found.fallback.filter(|_| found.hits.is_empty());
+            let won = found.winner();
+            let fallback = won.fallback.clone().filter(|_| won.hits.is_empty());
             args.runtime.update_get_warp(|gw| {
                 gw.finish_failed(args.run_id, stage, &err, &safe_msg, fallback, unix_now());
                 gw.status().clone()
@@ -611,7 +585,7 @@ fn swap_target(
 async fn run_get_warp_pipeline(
     args: &mut GetWarpTaskArgs,
     scrubber: &mut SecretScrubber,
-    found: &mut Found,
+    found: &mut MaskSearch,
 ) -> StepOutcome {
     let st = args.st.clone();
     let runtime = args.runtime.clone();
@@ -709,7 +683,11 @@ async fn run_get_warp_pipeline(
     // ── Стадия 2: поиск рабочего сервера (без пропускаемых площадок и нынешнего сервера) ──
     publish_stage(&runtime, &st, run_id, GetWarpStage::Search).await;
 
-    let base_awg = data.config.awg.clone();
+    // С этой маскировкой идёт поиск, её же получит туннель.
+    let base_awg = match warp::resolve_awg_for_conf(&data.config.awg, None, Protocol::Awg) {
+        Ok(a) => a,
+        Err(e) => return StepOutcome::Failed(GetWarpStage::Search, e),
+    };
     let filters = build_get_warp_filters(&args.req, &data.config.exclude_colos);
     let scan_req = ScanRequest {
         filters: filters.clone(),
@@ -741,6 +719,7 @@ async fn run_get_warp_pipeline(
         + Duration::from_millis(u64::from(params.deadline_ms))
         + HARD_DEADLINE_GRACE;
 
+    found.begin(Some(base_awg.clone()));
     let step0_res = run_get_warp_scan_step(
         &runtime,
         &st,
@@ -763,13 +742,12 @@ async fn run_get_warp_pipeline(
         return StepOutcome::Cancelled;
     }
 
-    // ── Стадия 3: адаптивный подбор маскировки (если первичный поиск дал 0 находок) ──
+    // ── Стадия 3: адаптивный подбор маскировки (если с нынешней серверы почти не отвечают) ──
     let nested = outer_warp.as_ref().is_some_and(|t| t.is_warp);
     let budget_ms = adaptive_budget_ms(&filters, nested);
     let mut ran_masking = false;
-    let mut winning_adaptive_awg: Option<AwgParams> = None;
 
-    if found.hits.is_empty() && budget_ms > 0 {
+    if !found.current().is_convincing() && budget_ms > 0 {
         let mut planner = AdaptivePlanner::new(&base_awg, budget_ms);
         if !planner.is_empty() {
             ran_masking = true;
@@ -791,6 +769,7 @@ async fn run_get_warp_pipeline(
                     st.publish_get_warp_stream(&snap).await;
                 }
 
+                found.begin(Some(trial.candidate));
                 let step_res = run_get_warp_scan_step(
                     &runtime,
                     &st,
@@ -806,13 +785,17 @@ async fn run_get_warp_pipeline(
                 match step_res {
                     Ok(ProcessOutcome::Cancelled) => return StepOutcome::Cancelled,
                     Ok(ProcessOutcome::Completed) => {
-                        if !found.hits.is_empty() {
-                            winning_adaptive_awg = Some(trial.candidate);
+                        if found.current().is_convincing() {
                             break;
                         }
                     }
                     Err(e) => {
                         if planner.budget_expired() && !*args.cancel_rx.borrow() {
+                            break;
+                        }
+                        if !found.winner().hits.is_empty() {
+                            // Подбор не удался, но сервер уже есть.
+                            log::warn(format_args!("подбор маскировки прерван: {e}"));
                             break;
                         }
                         return StepOutcome::Failed(GetWarpStage::Masking, e);
@@ -825,8 +808,10 @@ async fn run_get_warp_pipeline(
     if *args.cancel_rx.borrow() {
         return StepOutcome::Cancelled;
     }
-    found.hits.truncate(GET_WARP_KEEP_HITS);
-    let Some(best_hit) = found.hits.first().cloned() else {
+    let won = found.winner();
+    let mut hits = won.hits.clone();
+    hits.truncate(GET_WARP_KEEP_HITS);
+    let Some(best_hit) = hits.first().cloned() else {
         let failed_stage = if ran_masking {
             GetWarpStage::Masking
         } else {
@@ -838,34 +823,32 @@ async fn run_get_warp_pipeline(
         );
     };
 
-    // Если адаптивный подбор нашёл рабочую маску — сохраняем её в config.awg (с сохранением AWG 3.0/3.1)
-    // и используем ту же объединённую маску в статусе и POST /tunnels.
-    let selected_awg = if let Some(won) = winning_adaptive_awg {
-        let saved = {
-            let _op_lock = st.op_lock.lock().await;
-            st.update(move |d| {
-                let merged = merge_preserved_awg3(won, &d.config.awg);
-                let valid = validate_awg_params(merged)?;
-                Ok(d.set_awg(valid))
-            })
-            .await
-        };
-        match saved {
-            Ok(a) => {
-                st.publish("config_saved").await;
-                a
+    // Маскировка, которую нашёл подбор, сохраняется в настройках (с нынешними AWG 3.0/3.1), и её же
+    // получает туннель.
+    let selected_awg = match won.awg.clone() {
+        Some(trial_awg) if trial_awg != base_awg => {
+            let saved = {
+                let _op_lock = st.op_lock.lock().await;
+                st.update(move |d| {
+                    let merged = merge_preserved_awg3(trial_awg, &d.config.awg);
+                    let valid = validate_awg_params(merged)?;
+                    Ok(d.set_awg(valid))
+                })
+                .await
+            };
+            match saved {
+                Ok(a) => {
+                    st.publish("config_saved").await;
+                    a
+                }
+                Err(e) => return StepOutcome::Failed(GetWarpStage::Masking, e),
             }
-            Err(e) => return StepOutcome::Failed(GetWarpStage::Masking, e),
         }
-    } else {
-        match validate_awg_params(base_awg.clone()) {
-            Ok(a) => a,
-            Err(e) => return StepOutcome::Failed(GetWarpStage::Masking, e),
-        }
+        _ => base_awg,
     };
 
     runtime.update_get_warp(|gw| {
-        gw.set_selection(run_id, found.hits.clone(), selected_awg.clone());
+        gw.set_selection(run_id, hits, selected_awg.clone());
     });
 
     if *args.cancel_rx.borrow() {
@@ -1012,7 +995,7 @@ async fn run_get_warp_scan_step(
     cancel_rx: &mut watch::Receiver<bool>,
     hard_deadline: Instant,
     last_pub: &mut Instant,
-    found: &mut Found,
+    found: &mut MaskSearch,
 ) -> Result<ProcessOutcome, FreeVpnError> {
     let (pub_tx, mut pub_rx) = tokio::sync::mpsc::unbounded_channel::<GetWarpStatus>();
     let st_pub = st.clone();
@@ -1034,6 +1017,7 @@ async fn run_get_warp_scan_step(
         hard_deadline,
         runtime.kill_grace(),
         |ev| {
+            found.on_event(&ev, params);
             let mut is_immediate = false;
             match ev.kind.as_str() {
                 "start" => {
@@ -1044,16 +1028,8 @@ async fn run_get_warp_scan_step(
                     cur_done = ev.done;
                     cur_total = ev.total;
                 }
-                "hit" => {
-                    if !ev.endpoint.trim().is_empty() {
-                        upsert_hit(&mut found.hits, ev.to_hit(), GET_WARP_MAX_HITS as usize);
-                        is_immediate = true;
-                    }
-                }
-                "reject" => {
-                    found.keep_reject(&ev, params);
-                    return;
-                }
+                "hit" => is_immediate = true,
+                "reject" => return,
                 "done" => {
                     cur_done = ev.scanned;
                     is_immediate = true;
@@ -1061,7 +1037,7 @@ async fn run_get_warp_scan_step(
                 _ => {}
             }
             let snap = runtime.update_get_warp(|gw| {
-                gw.set_scan_progress(run_id, cur_done, cur_total, found.hits.len() as u32);
+                gw.set_scan_progress(run_id, cur_done, cur_total, found.current().hits.len() as u32);
                 gw.status().clone()
             });
             let now = Instant::now();

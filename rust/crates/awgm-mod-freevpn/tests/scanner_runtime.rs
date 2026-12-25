@@ -211,7 +211,7 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
     let (_tx, mut rx) = watch::channel(false);
     let mut coord = ScanCoordinator::new();
     let run_id = coord.begin_preparing(100);
-    assert!(coord.activate_prepared(run_id, 2, acct.public_key.clone()));
+    assert!(coord.activate_prepared(run_id, acct.public_key.clone()));
     let outcome = run_warpscout_process(
         &check_bin,
         &params,
@@ -219,7 +219,7 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
         Instant::now() + Duration::from_secs(5),
         Duration::from_millis(200),
         |ev| {
-            let _ = coord.on_event(run_id, &ev, None);
+            let _ = coord.on_event(run_id, &ev, &params);
         },
     )
     .await
@@ -245,7 +245,7 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
         ping_ms: 1,
         ..EngineEvent::default()
     };
-    assert!(!coord.on_event(run_id + 1, &stale, None));
+    assert!(!coord.on_event(run_id + 1, &stale, &params));
     assert_eq!(coord.status().hits.len(), 2);
 
     // 2. Потолок строки stdout 1 MiB.
@@ -596,8 +596,8 @@ async fn scanner_item12_dedicated_account_first_and_narrow_fallback() {
     assert_eq!(err.code(), "freevpn.key_in_use");
 }
 
-// B28–B30: адаптивная маскировка перебирает кандидатов в рамках B26 (none/custom),
-// сохраняет флаги AWG 3.0/3.1 и записывает победившую маску один раз в `ScanStatus.awg`.
+// B28–B30: подбор маскировки в ручном скане: единичный ответ первого прогона его не кончает,
+// находки и `ScanStatus.awg` — от победившей маскировки, флаги AWG 3.0/3.1 сохраняются.
 #[tokio::test]
 async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
     let base_awg = AwgParams {
@@ -632,8 +632,7 @@ async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
         0
     );
 
-    // 2. Рабочий путь `start_scan`: первый шаг с jc=4 возвращает 0 hits,
-    //    адаптивный шаг (стадия `masking`, jc!=4) возвращает hit и сохраняет маску в `ScanStatus.awg`.
+    // 2. Рабочий путь `start_scan`: без сигнатуры отвечает один сервер из ста, с сигнатурой — все.
     let acct = sample_account("ad1", [76u8; 32]);
     let mut data = ModuleData {
         account: Some(acct),
@@ -644,7 +643,7 @@ async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
         "fv-sc-adapt",
         data,
         Some(
-            "#!/bin/sh\nbody=$(cat)\nprintf '{\"type\":\"start\",\"total\":1}\\n'\ncase \"$body\" in\n  *'\"jc\":4'*) printf '{\"type\":\"done\",\"scanned\":1,\"hits\":0,\"elapsed_ms\":10}\\n' ;;\n  *) printf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.7:2408\",\"handshake_ms\":14,\"ping_ms\":21,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'; printf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":15}\\n' ;;\nesac\n",
+            "#!/bin/sh\nbody=$(cat)\nprintf '{\"type\":\"start\",\"total\":1}\\n'\ncase \"$body\" in\n  *'\"i\":[\"\",'*) printf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.9:2408\",\"handshake_ms\":14,\"ping_ms\":1,\"colo\":\"ARN\",\"loc\":\"SE\",\"warp\":\"on\",\"tg_ok\":true}\\n'; printf '{\"type\":\"done\",\"scanned\":100,\"hits\":1,\"elapsed_ms\":10}\\n' ;;\n  *'\"emit_rejects\":true'*) printf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.7:2408\",\"handshake_ms\":14,\"ping_ms\":21,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'; printf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":15}\\n' ;;\nesac\n",
         ),
         Duration::from_millis(150),
     )
@@ -686,9 +685,11 @@ async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
     assert!(!st_final.running);
     assert_eq!(st_final.stage, ScanStage::Done);
     assert_eq!(st_final.hits.len(), 1);
+    assert_eq!(st_final.hits[0].endpoint, "162.159.192.7:2408");
+    assert_eq!(st_final.done, 1);
     let win_awg = st_final.awg.as_ref().expect("победившая маска в ScanStatus.awg");
-    assert_ne!(win_awg.jc, 4);
-    assert_eq!(win_awg.signature_profile, "none");
+    assert_eq!(win_awg.signature_profile, "quic_initial");
+    assert!(win_awg.i1.starts_with("<b 0xc"), "{}", win_awg.i1);
     assert!(win_awg.timing_jitter);
     assert_eq!(win_awg.content_padding, "10-50");
     assert!(win_awg.random_trailers);
@@ -698,7 +699,7 @@ async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
 // run_id_mismatch, no_working_attempt, сохранение AWG 3.0/3.1 и потолок потоков 16 КиБ.
 #[tokio::test]
 async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
-    // 1. B26: именованные профили и пресеты доменов отклоняются 400.
+    // 1. Профили-генераторы и пресеты доменов здесь отклоняются 400: перебирается один мусор.
     for bad in ["quic_initial", "stun", "dns", "dtls", "sip"] {
         let err = normalize_find_junk_request(FindJunkRequest {
             i1_profile: bad.to_owned(),
@@ -1123,7 +1124,7 @@ async fn scanner_engine_error_event_redacts_secrets() {
     let (_tx, mut rx) = watch::channel(false);
     let mut coord = ScanCoordinator::new();
     let run_id = coord.begin_preparing(100);
-    assert!(coord.activate_prepared(run_id, 10, acct.public_key.clone()));
+    assert!(coord.activate_prepared(run_id, acct.public_key.clone()));
     let mut seen_messages = Vec::new();
     let err = run_warpscout_process(
         &bin,
@@ -1135,7 +1136,7 @@ async fn scanner_engine_error_event_redacts_secrets() {
             if ev.kind == "error" {
                 seen_messages.push(ev.message.clone());
             }
-            let _ = coord.on_event(run_id, &ev, None);
+            let _ = coord.on_event(run_id, &ev, &params);
         },
     )
     .await
@@ -1159,10 +1160,10 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
     // 1. Координаторы: `stop_for_run(old_id)` не трогает новый активный прогон.
     let mut sc = ScanCoordinator::new();
     let r1 = sc.begin_preparing(100);
-    assert!(sc.activate_prepared(r1, 10, "key-1".to_owned()));
+    assert!(sc.activate_prepared(r1, "key-1".to_owned()));
     sc.finish(r1, None, None, false, 101);
     let r2 = sc.begin_preparing(102);
-    assert!(sc.activate_prepared(r2, 10, "key-2".to_owned()));
+    assert!(sc.activate_prepared(r2, "key-2".to_owned()));
     assert!(!sc.stop_for_run(r1, 103));
     assert!(sc.is_running());
     assert_eq!(sc.status().run_id, r2);
