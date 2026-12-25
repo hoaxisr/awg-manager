@@ -524,16 +524,15 @@ impl Task {
     async fn repair(&mut self, t: &Tunnel) {
         let Ok(map) = self.w.ndms.ifaces().current().await else { return };
         let was = self.mem.borrow().reason.clone();
-        self.reresolve(t, &map, false).await;
+        self.reresolve(t, &map, true).await;
         let now = self.mem.borrow().reason.clone();
         if let Some(r) = now.filter(|r| Some(r) != was.as_ref()) {
             crate::log::warn(format_args!("туннель {}: проверка: адрес сервера не применён: {r}", self.id));
         }
-        if t.backend() == Backend::Kernel {
-            // Своего окна нет: хуков смена порта не даёт, ждать нечего.
-            if let Err(e) = kernel::renew_port(&self.w, &self.id).await.result {
-                crate::log::warn(format_args!("туннель {}: проверка: порт не сменён: {e}", self.id));
-            }
+        if t.backend() == Backend::Kernel
+            && let Err(e) = kernel::renew_port(&self.w, &self.id).await.result
+        {
+            crate::log::warn(format_args!("туннель {}: проверка: порт не сменён: {e}", self.id));
         }
     }
 
@@ -871,7 +870,7 @@ impl Task {
                     WanRef::Tunnel(_) => false,
                 };
                 if !kernel || ours {
-                    self.reresolve(t, map, true).await
+                    self.reresolve(t, map, false).await
                 }
             }
             // B18, F806: маршрут ребёнка — в поднявшегося родителя.
@@ -905,35 +904,39 @@ impl Task {
     /// Q8: адрес endpoint заново; сменился IP — перенацеливание, тот же — команд нет. Отказ
     /// резолва — W без причины: туннель работает на прежнем адресе.
     ///
-    /// Кроме того перенацеливание идёт и на том же IP: у kernel — по смене WAN `wan` (финальное
-    /// ревью C1: устройство WAN пересоздано — строка маршрута ушла вместе с ним, а хуки пачки
+    /// Кроме того перенацеливание идёт и на том же IP: у kernel — всегда (финальное ревью
+    /// C1: устройство WAN пересоздано — строка маршрута ушла вместе с ним, а хуки пачки
     /// дают `Up`/`Addr` или ничего); в авто-режиме — когда выбор WAN сменился (I4: вернулся
-    /// предпочтительный, failback). Резолв не удался — тогда на известном адресе.
-    async fn reresolve(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>, wan: bool) {
+    /// предпочтительный, failback). Резолв не удался — тогда на известном адресе. Повтор на
+    /// живом связь не рвёт (строка заменяется, а не снимается) и на флеш не пишет.
+    ///
+    /// `repair` — лечение на пороге проверки.
+    async fn reresolve(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>, repair: bool) {
+        let kernel = t.backend() == Backend::Kernel;
         let failback = *t.wan() == WanRef::Auto && {
             let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan()).ok();
             // Активный неизвестен (nativewg после рестарта ядра) — сравнивать не с чем.
             let active = self.active_wan(t);
             picked.is_some() && active.is_some() && picked != active
         };
-        let same_ip = failback || (wan && t.backend() == Backend::Kernel);
-        // На каком адресе туннель работает. kernel — адрес маршрута до endpoint: не встал маршрут — не
-        // работает ни на каком. nativewg — память, а пуста она (рестарт ядра) — адрес пира в ядре (без
-        // DNS), он же — в память.
-        let mut known = match t.backend() {
-            Backend::Kernel => t.endpoint_route().map(|r| r.ip),
-            Backend::NativeWg => self.mem.borrow().endpoint.map(|e| e.ip()),
-        };
-        if known.is_none() && t.backend() == Backend::NativeWg {
-            let live = self.live_endpoint(t).await;
-            self.change_mem(|m| {
-                let fill = m.endpoint.is_none() && live.is_some();
-                if fill {
-                    m.endpoint = live;
+        // Память пуста (рестарт ядра): kernel — адрес маршрута до endpoint; nativewg — адрес
+        // пира в ядре (без DNS), он же — в память.
+        let mut known = self.mem.borrow().endpoint.map(|e| e.ip());
+        if known.is_none() {
+            known = match t.backend() {
+                Backend::Kernel => t.endpoint_route().map(|r| r.ip),
+                Backend::NativeWg => {
+                    let live = self.live_endpoint(t).await;
+                    self.change_mem(|m| {
+                        let fill = m.endpoint.is_none() && live.is_some();
+                        if fill {
+                            m.endpoint = live;
+                        }
+                        fill
+                    });
+                    live.map(|e| e.ip())
                 }
-                fill
-            });
-            known = live.map(|e| e.ip());
+            };
         }
         let ep = match route::resolve_keeping(&*self.w.dns, &t.peer().endpoint, known).await {
             Ok(ep) => ep,
@@ -941,13 +944,17 @@ impl Task {
                 crate::log::warn(format_args!("туннель {}: перерезолв endpoint: {e}", self.id));
                 let known = self.mem.borrow().endpoint;
                 match known {
-                    Some(ep) if same_ip => ep,
+                    Some(ep) if kernel || failback => ep,
                     _ => return,
                 }
             }
         };
-        if known != Some(ep.ip()) || same_ip {
-            self.retarget(t, map, ep, false).await;
+        if known != Some(ep.ip()) || kernel || failback {
+            let sent = self.redirect(t, map, ep, false).await;
+            // В лечении kernel своего окна нет: хуков `awg` и `ip` не дают, ждать нечего.
+            if !(repair && kernel) {
+                self.stepped(sent, t);
+            }
         }
     }
 
@@ -978,11 +985,20 @@ impl Task {
 
     /// Новый адрес и/или путь до endpoint без перезапуска.
     async fn retarget(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>, ep: SocketAddr, parent_proven: bool) {
+        let sent = self.redirect(t, map, ep, parent_proven).await;
+        self.stepped(sent, t);
+    }
+
+    /// `retarget` без своего окна: его по ответу открывает вызвавший.
+    async fn redirect(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>, ep: SocketAddr, parent_proven: bool) -> Sent {
         let (r, wan_id) = match t.backend() {
             Backend::Kernel => {
                 let tg = match self.target(t, map, parent_proven) {
                     Ok(tg) => tg,
-                    Err(r) => return self.set_reason(Some(r)),
+                    Err(r) => {
+                        self.set_reason(Some(r));
+                        return Sent::default();
+                    }
                 };
                 (kernel::retarget(&self.w, &self.id, ep, tg.wan(), tg.parent.as_deref()).await, tg.wan_id)
             }
@@ -994,7 +1010,6 @@ impl Task {
                 (native::retarget(&self.w, &self.id, ep, via_of(t)).await, wan_id)
             }
         };
-        self.stepped(r.sent, t);
         match r.result {
             Ok(()) => {
                 // Снимаются только причины пути (ревью I4): отказ записи ретаргет не чинит.
@@ -1014,6 +1029,7 @@ impl Task {
             }
             Err(e) => self.step_failed(Some(e), r.sent),
         }
+        r.sent
     }
 
     /// Страж IPv6-endpoint nativewg (замена тикера Go): NDMS IPv6 не принимает, адрес в ядро
@@ -5152,7 +5168,7 @@ mod tests {
 
     // B2, B11. Файл заменяется записью целиком: тот же inode — записи не было. Адресов у имени два, порядок
     // каждый раз другой. Мутации: первый адрес ответа вместо прежнего → `core.json` переписан, у nativewg —
-    // POST; kernel перенацеливается и на прежний адрес → `endpoint` среди команд, красный.
+    // POST; прежний адрес перенацеливает и nativewg → POST, красный.
     #[tokio::test(start_paused = true)]
     async fn probes_write_no_flash() {
         use std::os::unix::fs::MetadataExt;
@@ -5170,9 +5186,13 @@ mod tests {
             assert_eq!((p.count(), x.check().fails), (100, 100), "{be:?}");
             assert_eq!(dns.calls.load(Ordering::SeqCst) - asked, 33, "{be:?}");
             assert_eq!((stat(), x.posts()), (before, vec![]), "{be:?}");
-            let lines = x.lines();
-            let want = if be == Be::K { 33 } else { 0 };
-            assert_eq!((lines.len(), x.renewed()), (want, want), "{be:?}: {lines:?}");
+            // kernel ставит адрес и маршрут заново, но те же.
+            let ip = x.mem().endpoint.unwrap().ip();
+            let (lines, want) = (x.lines(), if be == Be::K { 33 } else { 0 });
+            for cmd in [format!("endpoint {ip}:51820"), format!("route get {ip} "), format!("route replace {ip}/32 "), RENEW.into()] {
+                assert_eq!(lines.iter().filter(|l| l.contains(&cmd)).count(), want, "{be:?} {cmd}: {lines:?}");
+            }
+            assert_eq!(lines.len(), 4 * want, "{be:?}: {lines:?}");
         }
     }
 
@@ -5306,22 +5326,26 @@ mod tests {
         assert_eq!((x.renewed(), x.check_events()), (2, vec![CheckEvent::Recovered]));
     }
 
-    // Перенацеливание по смене WAN сорвалось: прежний маршрут снят, новый не встал. Мутация: адрес kernel — из
-    // памяти шага, а не из маршрута → «не изменился», маршрута нет, красный.
+    // Строка маршрута пропала (её снесли, запись о ней цела), адрес сервера прежний: лечение ставит её, а живую
+    // заменяет — не снимает. Мутации: kernel на прежнем адресе без команд; строка снимается перед постановкой →
+    // красный.
     #[tokio::test(start_paused = true)]
     async fn repair_restores_missing_route() {
         let (x, _p) = probed(Be::K, 1, NO_LINK).await;
-        x.owned(|d, id| record::set_endpoint_route(d, id, None)).await;
+        let route = x.t().endpoint_route().cloned();
+        assert!(route.is_some());
         x.pass(95).await;
-        assert_eq!(x.renewed(), 1);
-        assert!(has(&x.lines(), "route replace 192.0.2.1/32"), "{:?}", x.lines());
-        assert!(x.t().endpoint_route().is_some());
+        let lines = x.lines();
+        let want = ["endpoint 192.0.2.1:51820", "route get 192.0.2.1 ", "route replace 192.0.2.1/32 ", RENEW];
+        assert_eq!(lines.len(), want.len(), "{lines:?}");
+        assert!(lines.iter().zip(want).all(|(l, w)| l.contains(w)), "{lines:?}");
+        assert_eq!((x.t().endpoint_route().cloned(), x.reason()), (route, None));
     }
 
-    // Смена порта хуков не даёт: своё окно подавило бы повтор причин, а его конец — лишние `tunnel.changed`.
-    // Мутация: окно после смены порта → красный.
+    // Команды лечения kernel хуков не дают: своё окно подавило бы повтор причин, а его конец — лишние
+    // `tunnel.changed`. Мутации: окно после смены порта; после перенацеливания → красный.
     #[tokio::test(start_paused = true)]
-    async fn renewed_port_opens_no_window() {
+    async fn kernel_repair_opens_no_window() {
         let (mut x, p) = probed(Be::K, 1, NO_LINK).await;
         x.pass(95).await;
         assert_eq!((p.count(), x.renewed()), (3, 1));
@@ -5335,7 +5359,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn repair_refusal_still_announces() {
         for refused in ["endpoint", RENEW] {
-            let (mut x, _p, _dns) = moved(Be::K).await;
+            let (mut x, _p) = probed(Be::K, 1, NO_LINK).await;
             x.rec.rule(refused, Run::Fail);
             crate::log::take_lines();
             x.pass(100).await;
