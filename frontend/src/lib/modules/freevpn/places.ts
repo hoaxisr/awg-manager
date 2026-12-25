@@ -1,74 +1,75 @@
 // Города серверов WARP по коду площадки Cloudflare (`colo` в cdn-cgi/trace, код аэропорта).
 // Английские названия — cloudflarestatus.com, раздел «Cloudflare Sites and Services», снято 24.12.2026;
 // KJA, OVB и SVX там нет — названия по коду аэропорта. Русские — наш перевод.
-export const CITIES: Record<string, { ru: string; en: string }> = {
-	DME: { ru: 'Москва', en: 'Moscow' },
-	LED: { ru: 'Петербург', en: 'Saint Petersburg' },
-	KJA: { ru: 'Красноярск', en: 'Krasnoyarsk' },
-	OVB: { ru: 'Новосибирск', en: 'Novosibirsk' },
-	SVX: { ru: 'Екатеринбург', en: 'Yekaterinburg' },
-	ALA: { ru: 'Алматы', en: 'Almaty' },
-	AMM: { ru: 'Амман', en: 'Amman' },
-	AMS: { ru: 'Амстердам', en: 'Amsterdam' },
-	ARN: { ru: 'Стокгольм', en: 'Stockholm' },
-	ATH: { ru: 'Афины', en: 'Athens' },
-	BAH: { ru: 'Манама', en: 'Manama' },
-	BCN: { ru: 'Барселона', en: 'Barcelona' },
-	BEG: { ru: 'Белград', en: 'Belgrade' },
-	BEY: { ru: 'Бейрут', en: 'Beirut' },
-	BRU: { ru: 'Брюссель', en: 'Brussels' },
-	BTS: { ru: 'Братислава', en: 'Bratislava' },
-	BUD: { ru: 'Будапешт', en: 'Budapest' },
-	CDG: { ru: 'Париж', en: 'Paris' },
-	CPH: { ru: 'Копенгаген', en: 'Copenhagen' },
-	DOH: { ru: 'Доха', en: 'Doha' },
-	DUB: { ru: 'Дублин', en: 'Dublin' },
-	DUS: { ru: 'Дюссельдорф', en: 'Düsseldorf' },
-	DXB: { ru: 'Дубай', en: 'Dubai' },
-	DYU: { ru: 'Душанбе', en: 'Dushanbe' },
-	EVN: { ru: 'Ереван', en: 'Yerevan' },
-	FCO: { ru: 'Рим', en: 'Rome' },
-	FRA: { ru: 'Франкфурт', en: 'Frankfurt' },
-	FRU: { ru: 'Бишкек', en: 'Bishkek' },
-	GOT: { ru: 'Гётеборг', en: 'Gothenburg' },
-	GVA: { ru: 'Женева', en: 'Geneva' },
-	GYD: { ru: 'Баку', en: 'Baku' },
-	HAM: { ru: 'Гамбург', en: 'Hamburg' },
-	HEL: { ru: 'Хельсинки', en: 'Helsinki' },
-	IST: { ru: 'Стамбул', en: 'Istanbul' },
-	KBP: { ru: 'Киев', en: 'Kyiv' },
-	KEF: { ru: 'Рейкьявик', en: 'Reykjavík' },
-	KIV: { ru: 'Кишинёв', en: 'Chișinău' },
-	LCA: { ru: 'Никосия', en: 'Nicosia' },
-	LHR: { ru: 'Лондон', en: 'London' },
-	LIS: { ru: 'Лиссабон', en: 'Lisbon' },
-	LJU: { ru: 'Любляна', en: 'Ljubljana' },
-	LUX: { ru: 'Люксембург', en: 'Luxembourg City' },
-	MAD: { ru: 'Мадрид', en: 'Madrid' },
-	MAN: { ru: 'Манчестер', en: 'Manchester' },
-	MRS: { ru: 'Марсель', en: 'Marseille' },
-	MSQ: { ru: 'Минск', en: 'Minsk' },
-	MUC: { ru: 'Мюнхен', en: 'Munich' },
-	MXP: { ru: 'Милан', en: 'Milan' },
-	NQZ: { ru: 'Астана', en: 'Astana' },
-	OSL: { ru: 'Осло', en: 'Oslo' },
-	OTP: { ru: 'Бухарест', en: 'Bucharest' },
-	PRG: { ru: 'Прага', en: 'Prague' },
-	RIX: { ru: 'Рига', en: 'Riga' },
-	RUH: { ru: 'Эр-Рияд', en: 'Riyadh' },
-	SKG: { ru: 'Салоники', en: 'Thessaloniki' },
-	SKP: { ru: 'Скопье', en: 'Skopje' },
-	SOF: { ru: 'София', en: 'Sofia' },
-	TBS: { ru: 'Тбилиси', en: 'Tbilisi' },
-	TIA: { ru: 'Тирана', en: 'Tirana' },
-	TLL: { ru: 'Таллин', en: 'Tallinn' },
-	TLV: { ru: 'Тель-Авив', en: 'Tel Aviv' },
-	TXL: { ru: 'Берлин', en: 'Berlin' },
-	VIE: { ru: 'Вена', en: 'Vienna' },
-	VNO: { ru: 'Вильнюс', en: 'Vilnius' },
-	WAW: { ru: 'Варшава', en: 'Warsaw' },
-	ZAG: { ru: 'Загреб', en: 'Zagreb' },
-	ZRH: { ru: 'Цюрих', en: 'Zurich' },
+// `country` — страна города, ISO 3166-1.
+export const CITIES: Record<string, { country: string; ru: string; en: string }> = {
+	DME: { country: 'RU', ru: 'Москва', en: 'Moscow' },
+	LED: { country: 'RU', ru: 'Петербург', en: 'Saint Petersburg' },
+	KJA: { country: 'RU', ru: 'Красноярск', en: 'Krasnoyarsk' },
+	OVB: { country: 'RU', ru: 'Новосибирск', en: 'Novosibirsk' },
+	SVX: { country: 'RU', ru: 'Екатеринбург', en: 'Yekaterinburg' },
+	ALA: { country: 'KZ', ru: 'Алматы', en: 'Almaty' },
+	AMM: { country: 'JO', ru: 'Амман', en: 'Amman' },
+	AMS: { country: 'NL', ru: 'Амстердам', en: 'Amsterdam' },
+	ARN: { country: 'SE', ru: 'Стокгольм', en: 'Stockholm' },
+	ATH: { country: 'GR', ru: 'Афины', en: 'Athens' },
+	BAH: { country: 'BH', ru: 'Манама', en: 'Manama' },
+	BCN: { country: 'ES', ru: 'Барселона', en: 'Barcelona' },
+	BEG: { country: 'RS', ru: 'Белград', en: 'Belgrade' },
+	BEY: { country: 'LB', ru: 'Бейрут', en: 'Beirut' },
+	BRU: { country: 'BE', ru: 'Брюссель', en: 'Brussels' },
+	BTS: { country: 'SK', ru: 'Братислава', en: 'Bratislava' },
+	BUD: { country: 'HU', ru: 'Будапешт', en: 'Budapest' },
+	CDG: { country: 'FR', ru: 'Париж', en: 'Paris' },
+	CPH: { country: 'DK', ru: 'Копенгаген', en: 'Copenhagen' },
+	DOH: { country: 'QA', ru: 'Доха', en: 'Doha' },
+	DUB: { country: 'IE', ru: 'Дублин', en: 'Dublin' },
+	DUS: { country: 'DE', ru: 'Дюссельдорф', en: 'Düsseldorf' },
+	DXB: { country: 'AE', ru: 'Дубай', en: 'Dubai' },
+	DYU: { country: 'TJ', ru: 'Душанбе', en: 'Dushanbe' },
+	EVN: { country: 'AM', ru: 'Ереван', en: 'Yerevan' },
+	FCO: { country: 'IT', ru: 'Рим', en: 'Rome' },
+	FRA: { country: 'DE', ru: 'Франкфурт', en: 'Frankfurt' },
+	FRU: { country: 'KG', ru: 'Бишкек', en: 'Bishkek' },
+	GOT: { country: 'SE', ru: 'Гётеборг', en: 'Gothenburg' },
+	GVA: { country: 'CH', ru: 'Женева', en: 'Geneva' },
+	GYD: { country: 'AZ', ru: 'Баку', en: 'Baku' },
+	HAM: { country: 'DE', ru: 'Гамбург', en: 'Hamburg' },
+	HEL: { country: 'FI', ru: 'Хельсинки', en: 'Helsinki' },
+	IST: { country: 'TR', ru: 'Стамбул', en: 'Istanbul' },
+	KBP: { country: 'UA', ru: 'Киев', en: 'Kyiv' },
+	KEF: { country: 'IS', ru: 'Рейкьявик', en: 'Reykjavík' },
+	KIV: { country: 'MD', ru: 'Кишинёв', en: 'Chișinău' },
+	LCA: { country: 'CY', ru: 'Никосия', en: 'Nicosia' },
+	LHR: { country: 'GB', ru: 'Лондон', en: 'London' },
+	LIS: { country: 'PT', ru: 'Лиссабон', en: 'Lisbon' },
+	LJU: { country: 'SI', ru: 'Любляна', en: 'Ljubljana' },
+	LUX: { country: 'LU', ru: 'Люксембург', en: 'Luxembourg City' },
+	MAD: { country: 'ES', ru: 'Мадрид', en: 'Madrid' },
+	MAN: { country: 'GB', ru: 'Манчестер', en: 'Manchester' },
+	MRS: { country: 'FR', ru: 'Марсель', en: 'Marseille' },
+	MSQ: { country: 'BY', ru: 'Минск', en: 'Minsk' },
+	MUC: { country: 'DE', ru: 'Мюнхен', en: 'Munich' },
+	MXP: { country: 'IT', ru: 'Милан', en: 'Milan' },
+	NQZ: { country: 'KZ', ru: 'Астана', en: 'Astana' },
+	OSL: { country: 'NO', ru: 'Осло', en: 'Oslo' },
+	OTP: { country: 'RO', ru: 'Бухарест', en: 'Bucharest' },
+	PRG: { country: 'CZ', ru: 'Прага', en: 'Prague' },
+	RIX: { country: 'LV', ru: 'Рига', en: 'Riga' },
+	RUH: { country: 'SA', ru: 'Эр-Рияд', en: 'Riyadh' },
+	SKG: { country: 'GR', ru: 'Салоники', en: 'Thessaloniki' },
+	SKP: { country: 'MK', ru: 'Скопье', en: 'Skopje' },
+	SOF: { country: 'BG', ru: 'София', en: 'Sofia' },
+	TBS: { country: 'GE', ru: 'Тбилиси', en: 'Tbilisi' },
+	TIA: { country: 'AL', ru: 'Тирана', en: 'Tirana' },
+	TLL: { country: 'EE', ru: 'Таллин', en: 'Tallinn' },
+	TLV: { country: 'IL', ru: 'Тель-Авив', en: 'Tel Aviv' },
+	TXL: { country: 'DE', ru: 'Берлин', en: 'Berlin' },
+	VIE: { country: 'AT', ru: 'Вена', en: 'Vienna' },
+	VNO: { country: 'LT', ru: 'Вильнюс', en: 'Vilnius' },
+	WAW: { country: 'PL', ru: 'Варшава', en: 'Warsaw' },
+	ZAG: { country: 'HR', ru: 'Загреб', en: 'Zagreb' },
+	ZRH: { country: 'CH', ru: 'Цюрих', en: 'Zurich' },
 };
 
 /** Пустая строка — города в таблице нет. */
@@ -84,18 +85,12 @@ export function cityVia(colo: string, locale: string): string {
 	return locale === 'ru' ? city.replace(/а$/, 'у').replace(/я$/, 'ю') : city;
 }
 
-function countryName(loc: string, locale: string): string {
-	// На не-код `of` бросает RangeError, на незнакомый (у Cloudflare бывают XX и T1) с `none` — undefined.
-	if (!/^[A-Z]{2}$/.test(loc)) return '';
-	return new Intl.DisplayNames([locale], { type: 'region', fallback: 'none' }).of(loc) ?? '';
-}
-
-/** «Хельсинки, Финляндия»; города нет в таблице — «Финляндия · XXX»; ничего не известно — пустая строка. */
-export function placeLabel(colo: string, loc: string, locale: string): string {
+/** «Хельсинки, Финляндия»; вне таблицы — код. */
+export function placeLabel(colo: string, locale: string): string {
 	const city = cityName(colo, locale);
-	const country = countryName(loc, locale);
-	if (city) return country ? `${city}, ${country}` : city;
-	return [country, colo].filter(Boolean).join(' · ');
+	if (!city) return colo;
+	const country = new Intl.DisplayNames([locale], { type: 'region' }).of(CITIES[colo].country);
+	return country === city ? city : `${city}, ${country}`;
 }
 
 /** «Москва, Петербург»; хоть один код без города — пустая строка: без кода его не назвать. */

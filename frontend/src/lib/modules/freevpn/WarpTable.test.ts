@@ -5,8 +5,8 @@ import WarpTable from './WarpTable.svelte';
 
 const rows = [
 	row(),
-	row({ id: 't-2', name: 'WARP 2', colo: 'FRA', loc: 'DE', status: 'error', reason: 'WAN не поднят', handshake: null }),
-	row({ id: 't-3', name: 'WARP 3', colo: '', loc: '', status: 'off', enabled: false }),
+	row({ id: 't-2', name: 'WARP 2', colo: 'FRA', status: 'error', reason: 'WAN не поднят', handshake: null }),
+	row({ id: 't-3', name: 'WARP 3', colo: '', status: 'off', enabled: false }),
 ];
 
 function show(over = {}) {

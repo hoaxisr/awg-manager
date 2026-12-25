@@ -33,11 +33,11 @@ describe('WarpFailure', () => {
 	});
 
 	it('a server outside the city table is still offered', () => {
-		const { text } = show({ ...failed, fallback: { ...failed.fallback!, colo: 'XXX', loc: 'FI' } });
-		expect(text).toContain('Отвечает только Финляндия · XXX,');
+		const { text } = show({ ...failed, fallback: { ...failed.fallback!, colo: 'XXX' } });
+		expect(text).toContain('Отвечает только XXX,');
 		expect(buttons()).toEqual(['Повторить поиск', 'Подключиться через этот сервер, 12 мс']);
 		cleanup();
-		expect(show({ ...failed, fallback: { ...failed.fallback!, colo: '', loc: '' } }).text).toContain('только 162.159.192.12:2408,');
+		expect(show({ ...failed, fallback: { ...failed.fallback!, colo: '' } }).text).toContain('только 162.159.192.12:2408,');
 	});
 
 	it('failure without fallback shows the reason and no fallback link', () => {

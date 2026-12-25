@@ -32,7 +32,7 @@ const done = parseState(STATE_DONE);
 const failed = parseState(STATE_FAILED);
 const recorded = parseTargets(TARGETS);
 const [warp] = recorded.targets;
-const second: TunnelTarget = { ...warp, id: 't-2', name: 'WARP 2', colo: 'FRA', loc: 'DE' };
+const second: TunnelTarget = { ...warp, id: 't-2', name: 'WARP 2', colo: 'FRA' };
 
 let nextRun = 1000;
 /** Операция с новым временем начала: каждый запуск свой. */
@@ -229,6 +229,15 @@ describe('/free-vpn', () => {
 		const [confirm] = [...screen.getByRole('dialog').querySelectorAll('button')].filter((b) => b.textContent?.trim() === SWITCH);
 		confirm.click();
 		await settle();
+		expect(sent).toEqual([['/get-warp/start', { targetId: 't-plcaaa' }]]);
+	});
+
+	it('switches without a question when the masking was picked for the connection', async () => {
+		server.targets = [warp];
+		server.masking = recorded.obfuscationSources.map((s) => ({ ...s, generated: true }));
+		await open();
+		await press(SWITCH);
+		expect(screen.queryByRole('dialog')).toBeNull();
 		expect(sent).toEqual([['/get-warp/start', { targetId: 't-plcaaa' }]]);
 	});
 

@@ -3,7 +3,7 @@
 	import { X } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
 	import { Button, IconButton } from '$lib/components/ui';
-	import { cityName, cityVia, placeLabel } from './places';
+	import { cityName, cityVia } from './places';
 	import type { Failure } from './view';
 	import WarpBox from './WarpBox.svelte';
 	import WarpReason from './WarpReason.svelte';
@@ -41,7 +41,7 @@
 		if (unknown) return [failure.text];
 		const parts: string[] = [];
 		if (hit) {
-			const city = cityName(hit.colo, locale) || placeLabel(hit.colo, hit.loc, locale) || hit.endpoint;
+			const city = cityName(hit.colo, locale) || hit.colo || hit.endpoint;
 			parts.push(m.m_freevpn_fallback_only({ city }));
 		} else if (!noServer && failure.text) {
 			parts.push(failure.text);

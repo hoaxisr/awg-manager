@@ -103,7 +103,7 @@ describe('WarpDetail', () => {
 	});
 
 	it('server row falls back to the address without place', () => {
-		show({ row: row({ colo: '', loc: '' }) });
+		show({ row: row({ colo: '' }) });
 		expect(value('Сервер')).toBe('162.159.192.1:2408');
 	});
 

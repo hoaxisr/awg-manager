@@ -26,7 +26,6 @@ export interface WarpRow {
 	mode: TargetMode;
 	endpoint: string;
 	colo: string;
-	loc: string;
 	addressV4: string;
 	enabled: boolean;
 	status: TunnelStatus;
@@ -39,7 +38,7 @@ export interface WarpRow {
 	account: PublicWarpAccount | null;
 	/** Аккаунт свой, а не основной: действия страницы над аккаунтом его не касаются. */
 	ownAccount: boolean;
-	/** Маскировка подключения не та, что в настройках: смена сервера её заменит, прежняя потеряется. */
+	/** У подключения своя маскировка, а не подобранная и не та, что в настройках: смена сервера её сотрёт. */
 	ownMasking: boolean;
 }
 
@@ -75,14 +74,13 @@ export function warpRows(
 			// Запись есть у каждого туннеля модуля; основной аккаунт узнаётся по ключу.
 			const recorded = state.tunnelAccounts.find((a) => a.tunnelId === t.id)?.account;
 			const ownAccount = recorded !== undefined && recorded.publicKey !== main?.publicKey;
-			const awg = masking.find((x) => x.id === t.id)?.awg;
+			const mask = masking.find((x) => x.id === t.id);
 			return {
 				id: t.id,
 				name: t.name,
 				mode: t.mode,
 				endpoint: t.endpoint,
 				colo: t.colo ?? '',
-				loc: t.loc ?? '',
 				addressV4: t.addressV4 ?? '',
 				enabled,
 				status: tunnelStatus(enabled, tunnelState),
@@ -93,7 +91,7 @@ export function warpRows(
 				tx: c?.tx ?? 0,
 				account: ownAccount ? recorded : main,
 				ownAccount,
-				ownMasking: awg !== undefined && !sameMasking(awg, state.config.awg),
+				ownMasking: mask !== undefined && !mask.generated && !sameMasking(mask.awg, state.config.awg),
 			};
 		});
 }

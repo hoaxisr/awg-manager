@@ -41,7 +41,7 @@ describe('freevpn api', () => {
 		expect(sent()).toMatchObject({ method: 'GET', url: '/api/m/freevpn/state' });
 		expect(s.getWarp).toMatchObject({ runId: 1, startedAtUnix: 1798124135, running: false, stage: 'done', maskTotal: 0, accountCreated: true });
 		expect(s.getWarp.result?.tunnelId).toBe('t-gwaaaa');
-		expect(s.getWarp.selectedHit).toMatchObject({ colo: 'HEL', loc: 'FI', pingMs: 19 });
+		expect(s.getWarp.selectedHit).toMatchObject({ colo: 'HEL', pingMs: 19 });
 		expect(s.config.excludeColos).toEqual(['DME', 'LED']);
 		expect(s.account?.publicKey).toBe(s.tunnelAccounts[0].account.publicKey);
 		expect(s.owned).toEqual(['t-gwaaaa']);
@@ -53,9 +53,9 @@ describe('freevpn api', () => {
 		expect((await getState()).getWarp).toMatchObject({
 			running: false,
 			stage: 'failed',
-			failedStage: 'masking',
+			failedStage: 'search',
 			errorCode: 'freevpn.no_working_attempt',
-			fallbackHit: { endpoint: '162.159.192.12:2408', colo: 'DME', loc: 'RU', pingMs: 12 },
+			fallbackHit: { endpoint: '162.159.192.12:2408', colo: 'DME', pingMs: 12 },
 		});
 		answer(STATE_UNKNOWN_CREATE);
 		expect((await getState()).getWarp).toMatchObject({ running: false, stage: 'unknown', failedStage: 'create' });
@@ -73,14 +73,13 @@ describe('freevpn api', () => {
 			endpoint: '162.159.192.1:2408',
 			addressV4: '172.16.0.2',
 			colo: 'HEL',
-			loc: 'FI',
 			isWarp: true,
 			owned: true,
 			state: 'running',
 			stale: false,
 		});
 		expect(targets[1].owned).toBe(false);
-		expect(obfuscationSources[0]).toMatchObject({ id: 't-plcaaa', awg: { signatureProfile: 'custom', jc: 4, i1: '<b 0x01>' } });
+		expect(obfuscationSources[0]).toMatchObject({ id: 't-plcaaa', generated: false, awg: { signatureProfile: 'custom', jc: 4, i1: '<b 0x01>' } });
 	});
 
 	it('startGetWarp sends an empty object by default and only the given fields', async () => {

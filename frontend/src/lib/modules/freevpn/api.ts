@@ -46,7 +46,8 @@ export interface TunnelAccountEntry {
 }
 
 export interface AwgParams {
-	signatureProfile: 'none' | 'custom';
+	/** Кроме `none` и `custom` — вид пакета, который модуль собирает сам; пустая `i1` — соберёт при запуске. */
+	signatureProfile: 'none' | 'custom' | 'quic_initial' | 'dns' | 'dtls';
 	jc: number;
 	jmin: number;
 	jmax: number;
@@ -79,7 +80,6 @@ export interface Hit {
 	handshakeMs: number;
 	pingMs: number;
 	colo: string;
-	loc: string;
 	warp: string;
 	tgOk: boolean;
 }
@@ -130,7 +130,6 @@ export interface TunnelTarget {
 	endpoint: string;
 	addressV4?: string;
 	colo?: string;
-	loc?: string;
 	isWarp: boolean;
 	owned: boolean;
 	state: TunnelState;
@@ -141,6 +140,8 @@ export interface TunnelTarget {
 /** Нынешняя маскировка туннеля: смена сервера заменяет её. */
 export interface TunnelMasking {
 	id: string;
+	/** Её подобрал модуль, и с тех пор она не менялась: у пользователя своего в ней нет. */
+	generated: boolean;
 	awg: AwgParams;
 }
 

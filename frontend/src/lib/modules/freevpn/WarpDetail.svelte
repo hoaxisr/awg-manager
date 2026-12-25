@@ -26,7 +26,7 @@
 	let { row, locale, toggling, busy, ontoggle, onswitch, children }: Props = $props();
 
 	const status = $derived(STATUS[row.status]);
-	const place = $derived(placeLabel(row.colo, row.loc, locale));
+	const place = $derived(placeLabel(row.colo, locale));
 	const plan = $derived.by(() => {
 		if (!row.account) return '';
 		if (row.account.licenseUnverified) return m.m_freevpn_plan_unverified();

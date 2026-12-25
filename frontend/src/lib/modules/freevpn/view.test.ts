@@ -66,7 +66,7 @@ describe('warpRows', () => {
 		expect(rows).toHaveLength(2);
 		expect(rows[0]).toMatchObject({ id: 't-plcaaa', name: 'WARP HEL', handshake: null, rx: 0, tx: 0, enabled: true, status: 'working' });
 		expect(rows[1]).toMatchObject({ id: 't-second', handshake: 1797800000, rx: 5, tx: 7 });
-		expect(rows[0]).toMatchObject({ endpoint: '162.159.192.1:2408', colo: 'HEL', loc: 'FI', addressV4: '172.16.0.2', mode: 'kernel' });
+		expect(rows[0]).toMatchObject({ endpoint: '162.159.192.1:2408', colo: 'HEL', addressV4: '172.16.0.2', mode: 'kernel' });
 	});
 
 	it('state, reason and stale come from the core', () => {
@@ -82,8 +82,8 @@ describe('warpRows', () => {
 	});
 
 	it('missing place and address are empty strings', () => {
-		const bare = target({ colo: undefined, loc: undefined, addressV4: undefined });
-		expect(warpRows([bare], [], state, [])[0]).toMatchObject({ colo: '', loc: '', addressV4: '', reason: '' });
+		const bare = target({ colo: undefined, addressV4: undefined });
+		expect(warpRows([bare], [], state, [])[0]).toMatchObject({ colo: '', addressV4: '', reason: '' });
 	});
 
 	it('account is own only when its key differs from the main one', () => {
@@ -104,8 +104,10 @@ describe('warpRows', () => {
 	it('own masking is told from the saved one', () => {
 		const saved = state.config.awg;
 		const flag = (awg: typeof saved, config = saved) =>
-			warpRows([own], [], { ...state, config: { ...state.config, awg: config } }, [{ id: own.id, awg }])[0].ownMasking;
+			warpRows([own], [], { ...state, config: { ...state.config, awg: config } }, [{ id: own.id, generated: false, awg }])[0].ownMasking;
 		expect(warpRows([own], [], state, masking)[0].ownMasking).toBe(true);
+		// Подобранную модулем терять не жалко, даже если в настройках уже другая.
+		expect(warpRows([own], [], state, [{ ...masking[0], generated: true }])[0].ownMasking).toBe(false);
 		expect(flag(saved)).toBe(false);
 		expect(flag({ ...saved, i1: '', contentPadding: '' })).toBe(false);
 		for (const change of [
@@ -186,7 +188,14 @@ describe('steps', () => {
 
 	it('a finished run stops where it ended', () => {
 		expect(line(state.getWarp)).toEqual(['account:done', 'search:done', 'create:done']);
-		expect(line(parseState(STATE_FAILED).getWarp)).toEqual(['account:done', 'search:done', 'masking:now', 'create:todo']);
+		const lost = parseState(STATE_FAILED).getWarp;
+		expect(line(lost)).toEqual(['account:done', 'search:now', 'create:todo']);
+		expect(line({ ...lost, failedStage: 'masking', maskTotal: 3 })).toEqual([
+			'account:done',
+			'search:done',
+			'masking:now',
+			'create:todo',
+		]);
 		expect(line(parseState(STATE_UNKNOWN_SWAP).getWarp)).toEqual(['search:done', 'swap:now']);
 	});
 });
@@ -198,7 +207,7 @@ describe('failure', () => {
 		expect(failure(failed, '', true)).toEqual({
 			outcome: 'failed',
 			run: '1:1798124135',
-			stage: 'masking',
+			stage: 'search',
 			code: 'freevpn.no_working_attempt',
 			text: m.m_freevpn_err_no_working_attempt(),
 			reason: '',

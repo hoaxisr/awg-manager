@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { Button, StatusDot, Toggle } from '$lib/components/ui';
-	import { cityName, placeLabel } from './places';
+	import { cityName } from './places';
 	import { STATUS } from './status';
 	import { contactText, type WarpRow } from './view';
 	import WarpReason from './WarpReason.svelte';
@@ -20,7 +20,7 @@
 
 	let { rows, locale, toggling, busy, ontoggle, onopen, onadd }: Props = $props();
 
-	const server = (row: WarpRow) => cityName(row.colo, locale) || placeLabel(row.colo, row.loc, locale) || row.endpoint;
+	const server = (row: WarpRow) => cityName(row.colo, locale) || row.colo || row.endpoint;
 </script>
 
 <div class="kv-actions add">
