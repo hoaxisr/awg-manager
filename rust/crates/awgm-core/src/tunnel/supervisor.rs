@@ -2194,8 +2194,9 @@ mod tests {
         assert_eq!(drained(&mut tap), [iface_changed("PPPoE0"), iface_changed("Wireguard2"), changed(A), changed(A), changed(A)]);
     }
 
-    // Сверка часов — `clock.set` и ничего больше, на каждую. Мутация: `iface.changed` и по этому
-    // хуку → лишнее событие с пустым id, красный.
+    // Сверка часов — на шину только `clock.set`, на каждую; список интерфейсов не перечитан.
+    // Туннелям с причиной `Dns`/`Ndms` она повод, как любой хук (Р27): здесь таких нет.
+    // Мутация: `iface.changed` и по этому хуку → лишнее событие с пустым id, красный.
     #[tokio::test(start_paused = true)]
     async fn clock_set_on_every_time_hook() {
         let mut x = sx().await;
