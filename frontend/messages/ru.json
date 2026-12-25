@@ -7567,6 +7567,8 @@
 	"m_freevpn_err_tunnels_unavailable": "Роутер не ответил на запрос о подключениях. Попробуйте ещё раз.",
 	"m_freevpn_err_outcome_unknown": "Роутер не подтвердил изменение, но оно могло примениться. Проверьте подключения, прежде чем повторять.",
 	"m_freevpn_err_storage_error": "Не удалось сохранить настройки на роутере.",
+	"m_freevpn_err_proton_no_session": "У аккаунта ProtonVPN нет сессии, поэтому обновить его нельзя.",
+	"m_freevpn_err_proton_key_expired": "Срок действия ключа ProtonVPN истёк. Обновите или смените ключ и попробуйте ещё раз.",
 	"m_freevpn_err_not_found": "Не найдено: возможно, уже удалено.",
 	"m_freevpn_err_unavailable": "Роутер ещё не готов ответить. Попробуйте ещё раз.",
 	"m_freevpn_err_module_unavailable": "Бесплатные VPN сейчас не запущены.",

@@ -28,6 +28,8 @@ const TEXTS: Record<string, () => string> = {
 	'freevpn.tunnels_unavailable': m.m_freevpn_err_tunnels_unavailable,
 	'freevpn.outcome_unknown': m.m_freevpn_err_outcome_unknown,
 	'freevpn.storage_error': m.m_freevpn_err_storage_error,
+	'freevpn.proton_no_session': m.m_freevpn_err_proton_no_session,
+	'freevpn.proton_key_expired': m.m_freevpn_err_proton_key_expired,
 	invalid_body: m.m_freevpn_err_invalid_input,
 	conflict: m.m_freevpn_err_conflict,
 	not_found: m.m_freevpn_err_not_found,
