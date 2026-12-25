@@ -4,6 +4,7 @@
 	import { systemInfo } from '$lib/stores/system';
 	import { updateAvailable } from '$lib/stores/updateAvailable';
 	import { formatUptimeClock } from '$lib/utils/format';
+	import { UPDATES_HREF } from '$lib/utils/settingsLink';
 	import { SparkBars } from '$lib/components/ui';
 	import { m, locale } from '$lib/i18n';
 
@@ -59,7 +60,7 @@
 		<dd>
 			<span>{info?.version ?? '—'}</span>
 			{#if $updateAvailable}
-				<a href="/settings?tab=updates">{m.overview_system_update()}</a>
+				<a href={UPDATES_HREF}>{m.overview_system_update()}</a>
 			{:else}
 				{m.overview_system_no_update()}
 			{/if}

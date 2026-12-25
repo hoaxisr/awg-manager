@@ -317,7 +317,7 @@ pub(crate) mod tests {
         m.name = name.parse().unwrap();
         let locks = if locks { vec![LockFile { path: LOCK.into(), title: "FIRC".into() }] } else { vec![] };
         m.exclusive = Some(Decl { group: "routing".into(), locks });
-        Installed { manifest: Arc::new(m), dir: PathBuf::new(), source: Source::Disk }
+        Installed { manifest: Arc::new(m), dir: PathBuf::new(), source: Source::Disk, bare: false }
     }
 
     /// Служба вне AWGM: берёт замок, как `fircd`; `None` — занят. `Flock` — ради явного снятия:

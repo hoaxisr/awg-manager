@@ -1,0 +1,48 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { both, catalog, entry, row } from '$lib/components/updates/fixtures.test-helper';
+
+const api = vi.hoisted(() => ({ listModules: vi.fn(), getCatalog: vi.fn() }));
+vi.mock('$lib/api/coreModules', () => api);
+vi.mock('$app/stores', async () => {
+	const { readable } = await import('svelte/store');
+	return { page: readable({ url: new URL('http://router:2222/updates') }) };
+});
+vi.mock('$app/navigation', () => ({ beforeNavigate: vi.fn(), goto: vi.fn() }));
+
+import Page from './+page.svelte';
+
+const terminal = { title: both('Терминал'), description: both('Командная строка') };
+
+beforeEach(() => {
+	vi.resetAllMocks();
+	api.listModules.mockResolvedValue([row('terminal', terminal)]);
+	api.getCatalog.mockResolvedValue(catalog({ modules: [entry('terminal', terminal)] }));
+});
+
+describe('страница «Обновления и компоненты»', () => {
+	it('shows load error when the core does not answer, and retries', async () => {
+		api.getCatalog.mockRejectedValueOnce(new Error('ядро не отвечает'));
+		render(Page);
+		expect((await screen.findByRole('alert')).textContent).toContain('ядро не отвечает');
+		expect(screen.queryByRole('button', { name: 'Изменить набор компонентов' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+		expect(await screen.findByRole('table')).toBeTruthy();
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(api.getCatalog).toHaveBeenCalledTimes(2);
+	});
+
+	it('renders components section after load', async () => {
+		render(Page);
+		expect(screen.queryByRole('table')).toBeNull();
+		expect((await screen.findByRole('table')).textContent).toContain('Терминал');
+	});
+
+	it('opens and closes the set window', async () => {
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Изменить набор компонентов' }));
+		expect(await screen.findByRole('dialog', { name: 'Набор компонентов' })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+	});
+});

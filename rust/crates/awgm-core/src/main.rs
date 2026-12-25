@@ -161,7 +161,7 @@ fn load_dev_module(spec: &str, run: &Path) -> Result<Installed, String> {
         return Err(fail(format!("{} — не исполняемый файл", bin.display())));
     }
     awgm_proto::check_sock_len(&module::sock_path(run, &name)).map_err(fail)?;
-    Ok(Installed { manifest: Arc::new(manifest), dir, source: Source::Flag })
+    Ok(Installed { manifest: Arc::new(manifest), dir, source: Source::Flag, bare: false })
 }
 
 /// Все `--module`: одно имя дважды — отказ (у двух модулей был бы один сокет).
@@ -1289,7 +1289,7 @@ mod tests {
         assert_eq!(*tokens.list.lock().unwrap(), [(2, "xkeen"), (4, "awg-manager")]);
     }
 
-    // П14. Хук повреждённых не запустить; `aa` удалён всё равно, `bb` не удаляется. Мутации: без
+    // П14. `current` — каталог: такие модули `remove` не берёт; `aa` удалён всё равно, `bb` не удаляется. Мутации: без
     // строки; строка без проверки каталога → `bb` «удалён» — красный. Под root прав не отнять: `bb`
     // там удаляется.
     #[tokio::test(start_paused = true)]
@@ -1297,10 +1297,9 @@ mod tests {
         let (t, _f, _tokens, cfg) = cleanup_env().await;
         let mods = t.join("root/opt/lib/awg-manager/modules");
         for n in ["aa", "bb"] {
-            put(mods.join(n).join("1.0/x"), "x");
-            std::os::unix::fs::symlink("нет", mods.join(n).join("current")).unwrap();
+            put(mods.join(n).join("current/x"), "x");
         }
-        let ro = mods.join("bb/1.0");
+        let ro = mods.join("bb/current");
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
         let denied = std::fs::File::create(ro.join("y")).is_err();
         log::take_lines();
@@ -1310,10 +1309,10 @@ mod tests {
             std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let at = |l: &str| lines.iter().position(|x| x == l);
-        let refused = at("E модуль aa: хук удаления: файлы компонента повреждены");
+        let refused = |n: &str| lines.iter().position(|x| x.starts_with(&format!("E модуль {n}: удаление: ")));
         let gone = at("I модуль aa: файлы удалены, несмотря на отказ");
-        assert!(refused.is_some() && refused < gone && !mods.join("aa").exists(), "{lines:?}");
-        assert!(at("E модуль bb: хук удаления: файлы компонента повреждены").is_some(), "{lines:?}");
+        assert!(refused("aa").is_some() && refused("aa") < gone && !mods.join("aa").exists(), "{lines:?}");
+        assert!(refused("bb").is_some(), "{lines:?}");
         assert_eq!((r.is_err(), ro.exists(), at("I модуль bb: файлы удалены, несмотря на отказ").is_none()), (denied, denied, denied), "{lines:?}");
     }
 

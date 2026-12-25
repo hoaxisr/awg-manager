@@ -1,8 +1,6 @@
 import { m } from '$lib/i18n';
 import type {
 	AuthStatus,
-	BootStatus,
-	ChangelogEntry,
 	ConnectionsResponse,
 	ConnectivityResult,
 	DiagEvent,
@@ -23,8 +21,6 @@ import type {
 	McpKey,
 	McpKeyCreated,
 	MonitoringSnapshot,
-	ObfuscatorInstallStatus,
-	ObfuscatorSubsystem,
 	RouterInterface,
 	ServerListenChangeResult,
 	ServerListenState,
@@ -217,18 +213,6 @@ export class SystemClient extends TunnelsClient {
 		return this.request(`/system/update/check${query}`);
 	}
 
-	/** version — та, что подтвердил человек; на сервере уже другая → 409 UPDATE_VERSION_CHANGED. */
-	async applyUpdate(version: string): Promise<{ status: string }> {
-		return this.request('/system/update/apply', { method: 'POST', body: JSON.stringify({ version }) });
-	}
-
-	async getUpdateChangelog(from: string, to: string): Promise<{ entries: ChangelogEntry[] }> {
-		const parts = [`to=${encodeURIComponent(to)}`];
-		// Omit `from` for the current minor line up to `to` (2.11.0…2.11.2 on 2.11.2+r70).
-		if (from) parts.push(`from=${encodeURIComponent(from)}`);
-		return this.request(`/system/update/changelog?${parts.join('&')}`);
-	}
-
 	// #endregion
 
 
@@ -265,26 +249,6 @@ export class SystemClient extends TunnelsClient {
 
 	async regenerateApiKey(): Promise<Settings> {
 		return this.request('/settings/regenerate-api-key', { method: 'POST' });
-	}
-
-	// Выключатель ядро/процесс Phobos-релея — отдельной ручкой: общий
-	// /settings/update поле не пишет (устаревшее тело с другой вкладки
-	// снимало бы срабатывание сторожа).
-	async setObfuscatorRelay(process: boolean): Promise<Settings> {
-		return this.request('/settings/obfuscator-relay', { method: 'POST', body: JSON.stringify({ process }) });
-	}
-
-	async obfuscatorInstallStatus(subsystem: ObfuscatorSubsystem): Promise<ObfuscatorInstallStatus> {
-		return this.request<ObfuscatorInstallStatus>(`/obfuscator/install/status?subsystem=${subsystem}`);
-	}
-
-	async obfuscatorInstall(subsystem: ObfuscatorSubsystem): Promise<void> {
-		await this.request('/obfuscator/install', { method: 'POST', body: JSON.stringify({ subsystem }) });
-	}
-
-	/** Снять бинарь. Отклоняется, пока есть туннели с этим обфускатором. */
-	async obfuscatorUninstall(subsystem: ObfuscatorSubsystem): Promise<void> {
-		await this.request('/obfuscator/install/uninstall', { method: 'POST', body: JSON.stringify({ subsystem }) });
 	}
 
 	// #endregion
@@ -360,20 +324,6 @@ export class SystemClient extends TunnelsClient {
 
 	// #endregion
 
-
-	// ─────────────────────────────────────────────
-	// #region Boot status (public, direct JSON)
-	// ─────────────────────────────────────────────
-
-	async getBootStatus(): Promise<BootStatus> {
-		const response = await fetch(`${this.baseUrl}/boot-status`);
-		if (!response.ok) {
-			throw new Error('Boot status unavailable');
-		}
-		return response.json();
-	}
-
-	// #endregion
 
 
 	// ─────────────────────────────────────────────

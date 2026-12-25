@@ -3,7 +3,7 @@ import { get } from 'svelte/store';
 import { goto } from '$app/navigation';
 import { experimentalSettingsUnlocked } from '$lib/stores/experimentalSettingsUnlocked';
 import { poniesUnlocked } from '$lib/stores/poniesUnlocked';
-import { UPDATE_SETTINGS_HREF } from './settingsLink';
+import { UPDATES_HREF } from './settingsLink';
 import { notifications } from '$lib/stores/notifications';
 
 export const VERSION_EASTER_EGG_CLICKS = 10;
@@ -36,10 +36,8 @@ export function handleVersionBadgeClick(options: { hasUpdate: boolean; onSetting
 	}
 
 	if (hasUpdate) {
-		// keepFocus: бейдж щёлкают подряд, а сброс фокуса SvelteKit ещё и вернул бы
-		// в адрес якорь, который страница уже разобрала. replaceState: иначе каждый
-		// щелчок добавлял бы шаг в историю.
-		void goto(UPDATE_SETTINGS_HREF, { keepFocus: true, replaceState: true });
+		// Бейдж щёлкают подряд: фокус остаётся на нём, а щелчок не добавляет шаг в историю.
+		void goto(UPDATES_HREF, { keepFocus: true, replaceState: true });
 	}
 
 	if (clickCount >= 7 && clickCount < VERSION_EASTER_EGG_CLICKS) {
