@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	ndms "github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/obfuscator"
@@ -122,7 +124,50 @@ func (h *SystemTunnelsHandler) listSystemTunnels(ctx context.Context) ([]ndms.Sy
 		return nil, err
 	}
 
-	// Filter out server-marked, managed server, and AWG Manager-managed NativeWG tunnels
+	excludeSet := h.excludedIDs()
+	visible := make([]ndms.SystemWireguardTunnel, 0, len(tunnels))
+	for _, t := range tunnels {
+		if !excludeSet[t.ID] {
+			visible = append(visible, t)
+		}
+	}
+
+	if visible == nil {
+		visible = []ndms.SystemWireguardTunnel{}
+	}
+	markExternal(visible, obfuscator.DetectForeign)
+	return visible, nil
+}
+
+// PublishLinkChange — хук NDMS: у Wireguard id пропало или вернулось
+// рукопожатие. Своего наблюдателя у системных туннелей нет, и карточка
+// показывала бы прежнее до случайной перечитки списка. Прочие интерфейсы, свои
+// туннели и серверы не публикуются.
+//
+// Снимок списка интерфейсов сбрасывается до публикации: прочитанный за секунду до
+// хука, он отдал бы панели прежнее. Список перечитывается здесь же: чтение,
+// начатое до хука, к публикации закончено, и запрос панели к нему не
+// присоединится.
+func (h *SystemTunnelsHandler) PublishLinkChange(ctx context.Context, id string, ifaces interface{ Invalidate(name string) }, bus *events.Bus) {
+	if !isValidWireguardName(id) || h.excludedIDs()[id] {
+		return
+	}
+	ifaces.Invalidate(id)
+	// При сбое RCI здесь прежний список; ошибка — списка не было ни разу, и
+	// панели устареть нечему.
+	list, _ := h.listSystemTunnels(ctx)
+	// Нет в списке — встроенный сервер. Не поднят — рукопожатия карточка не
+	// показывает, а создаваемый нами туннель, ещё не записанный в стор, мелькнул
+	// бы в «системных».
+	if !slices.ContainsFunc(list, func(t ndms.SystemWireguardTunnel) bool { return t.ID == id && t.Status == "up" }) {
+		return
+	}
+	bus.PublishInvalidated(events.ResourceTunnels, "ndms-link")
+}
+
+// excludedIDs — Wireguard, которые панель показывает не как системные туннели:
+// server-marked, managed server, and AWG Manager-managed NativeWG tunnels.
+func (h *SystemTunnelsHandler) excludedIDs() map[string]bool {
 	serverIfaces := h.settings.GetServerInterfaces()
 	managedNWG := managedNativeWGNames(h.awgStore)
 	excludeSet := make(map[string]bool, len(serverIfaces)+len(managedNWG)+1)
@@ -138,19 +183,7 @@ func (h *SystemTunnelsHandler) listSystemTunnels(ctx context.Context) ([]ndms.Sy
 			excludeSet[ms.InterfaceName] = true
 		}
 	}
-
-	visible := make([]ndms.SystemWireguardTunnel, 0, len(tunnels))
-	for _, t := range tunnels {
-		if !excludeSet[t.ID] {
-			visible = append(visible, t)
-		}
-	}
-
-	if visible == nil {
-		visible = []ndms.SystemWireguardTunnel{}
-	}
-	markExternal(visible, obfuscator.DetectForeign)
-	return visible, nil
+	return excludeSet
 }
 
 // markExternal помечает системные туннели чужой установки Phobos. Условие

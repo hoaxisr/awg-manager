@@ -370,6 +370,14 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux, h *routeHandlers) {
 		h.hookHandler.SetEndpointGuardNudge(s.nwgOp.NudgeEndpointGuard)
 	}
 	h.hookHandler.SetIPv4RunningHook(s.onIPv4Running)
+	h.hookHandler.SetLinkHook(func(ndmsID string) {
+		if h.systemTunnelHandler == nil || s.ndmsQueries == nil || s.ndmsQueries.Interfaces == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		h.systemTunnelHandler.PublishLinkChange(ctx, ndmsID, s.ndmsQueries.Interfaces, s.bus)
+	})
 	h.hookHandler.SetIfDestroyedHook(s.onIfDestroyed)
 
 	// WAN status (protected) — event ingress is the NDMS hook spool.
