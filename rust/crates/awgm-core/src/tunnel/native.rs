@@ -418,19 +418,25 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel) -> Result<Option<SocketAddr>,
     let r = op.batch(&cmds, None).await;
     dns.save(op, t, &r).await?;
     r?;
-    if let Some(ep) = ep
-        && ep.is_ipv6()
-        && running
-    {
-        wg_endpoint(op, l.kernel(), &t.peer().public_key, ep).await?;
-    }
-    // keepalive нового пира — отдельным запросом, когда адрес сервера уже в ядре: он сразу
-    // начинает рукопожатие. Внутри батча порядок не помогает: адрес NDMS отдаёт ядру в конце
-    // запроса, рукопожатие уходит без него, следующее — через 5 с. Стенд (KN-1810, NDMS 5.2.2),
-    // до рукопожатия: одним запросом — 5,0–5,2 с, 8 из 8; двумя подряд — 0,2 с, 6 из 8 (оба
-    // промаха — один и тот же сервер). Отказ — как отказ батча: повтор ставит пира целиком.
-    if renewed && let Some(ka) = &t.peer().persistent_keepalive {
-        op.batch(&[own.peer(own::peer_keepalive(&t.peer().public_key, Some(ka)))], None).await?;
+    // Адрес нового пира — в ядро роутера самим (`ep` есть только у него): NDMS отвечает на батч
+    // раньше, чем отдаёт туда адрес сервера, а IPv6 не принимает вовсе (B12). keepalive сразу
+    // начинает рукопожатие, поэтому он — отдельным запросом, когда адрес уже на месте; без адреса
+    // следующее рукопожатие — через 5 с. Стенд (KN-1810, NDMS 5.2.2), до рукопожатия: одним запросом —
+    // 5,0–5,2 с, 8 из 8; двумя подряд в одном соединении — столько же, 6 из 6; с `wg set` между ними —
+    // 0,2 с, 6 из 6. Отказ keepalive — как отказ батча: повтор ставит пира целиком.
+    if let Some(ep) = ep {
+        let (key, ka) = (&t.peer().public_key, &t.peer().persistent_keepalive);
+        // Без keepalive рукопожатие начнёт трафик: IPv4 к тому времени поставит NDMS.
+        if running && (ep.is_ipv6() || ka.is_some()) {
+            match wg_endpoint(op, l.kernel(), key, ep).await {
+                // Адрес IPv4 поставит и NDMS — рукопожатие будет, но позже.
+                Err(e) if ep.is_ipv4() => crate::log::warn(format_args!("туннель {}: адрес нового пира: {e}", op.id)),
+                r => r?,
+            }
+        }
+        if let Some(ka) = ka {
+            op.batch(&[own.peer(own::peer_keepalive(key, Some(ka)))], None).await?;
+        }
     }
     Ok(ep)
 }
@@ -1527,8 +1533,51 @@ mod tests {
                 want.push(json!([peer_b(json!({"key": KEY, "keepalive-interval": {"interval": 25}}))]));
             }
             assert_eq!(x.posts(), want, "{conf}");
-            assert!(x.rec.lines().is_empty(), "{:?}", x.rec.lines());
         }
+    }
+
+    // Приёмка (стенд KN-1810): NDMS отвечает на батч раньше, чем отдаёт адрес сервера в ядро, —
+    // его ставит `wg set` между батчем и keepalive, при новом endpoint и при новом ключе. Нет
+    // keepalive — рукопожатия он не начнёт, лежит запись — устройства нет: `wg set` не зовётся.
+    // Мутация: без `wg set` для IPv4 / `wg set` до батча или после keepalive / без условия
+    // `running` / без условия keepalive → красный.
+    #[tokio::test]
+    async fn tunnels_edit_sets_new_peer_endpoint_between_batch_and_keepalive() {
+        for new_key in [false, true] {
+            for (conf, ka, set) in [("running", true, true), ("running", false, false), ("disabled", true, false)] {
+                let x = linked(tun_with(|c| c.peer.persistent_keepalive = ka.then(|| "25".into())), LABEL, conf).await;
+                // Батчи, ушедшие к моменту `wg set`.
+                let sent = Arc::new(std::sync::Mutex::new(None));
+                let (seen, f) = (sent.clone(), x.f.clone());
+                x.rec.rule("endpoint", Run::Call(Box::new(move || {
+                    *seen.lock().unwrap() = Some(f.posts().into_iter().filter(Value::is_array).collect::<Vec<_>>());
+                })));
+                let old = x
+                    .edit(move |p| if new_key { p.public_key = NEW_KEY.into() } else { p.endpoint = "192.0.2.7:2408".into() })
+                    .await;
+                assert!(matches!(apply_edit(&x.w, &x.id, &old).await.result, Ok(Some(_))));
+                let (key, ep) = if new_key { (NEW_KEY, "192.0.2.1:51820") } else { (KEY, "192.0.2.7:2408") };
+                let want: Vec<String> = set.then(|| format!("{WG} set {K} peer {key} endpoint {ep}")).into_iter().collect();
+                assert_eq!(x.rec.lines(), want, "{conf} {ka}");
+                let posts = x.posts();
+                assert_eq!(posts.len(), 1 + usize::from(ka), "{posts:?}");
+                assert_eq!(*sent.lock().unwrap(), set.then(|| posts[..1].to_vec()));
+            }
+        }
+    }
+
+    // `wg set` для IPv4 отказал: адрес поставит и NDMS — правка применена, keepalive ушёл.
+    // Мутация: отказ роняет шаг → красный.
+    #[tokio::test]
+    async fn tunnels_edit_v4_endpoint_set_failure_is_not_fatal() {
+        let x = linked(tun_with(|c| c.peer.persistent_keepalive = Some("25".into())), LABEL, "running").await;
+        x.rec.rule("endpoint", Run::Fail);
+        let old = x.edit(|p| p.endpoint = "192.0.2.7:2408".into()).await;
+        assert_eq!(apply_edit(&x.w, &x.id, &old).await.result, Ok(Some("192.0.2.7:2408".parse().unwrap())));
+        assert_eq!(x.rec.lines().len(), 1);
+        let posts = x.posts();
+        assert_eq!(posts.len(), 2, "{posts:?}");
+        assert_eq!(posts[1], json!([peer_b(json!({"key": KEY, "keepalive-interval": {"interval": 25}}))]));
     }
 
     // Новый сервер по IPv6: в батче заглушка, настоящий адрес — `wg set` после него, и лишь затем

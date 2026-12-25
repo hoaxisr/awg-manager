@@ -228,6 +228,7 @@ type OnCreated = Arc<dyn Fn(&str) + Send + Sync>;
 /// `up` в POST меняет его вместе с `state`.
 /// Фейк пишет принятое, отвечает по правилам и ведёт список
 /// интерфейсов ровно в объёме, описанном у `apply`; остального NDMS не моделирует.
+#[derive(Clone)]
 pub struct FakeNdms {
     addr: SocketAddr,
     st: Arc<Mutex<FakeState>>,
