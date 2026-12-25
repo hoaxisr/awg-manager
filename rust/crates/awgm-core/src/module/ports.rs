@@ -195,9 +195,10 @@ impl Ports {
     pub fn start(&self, read: bool) -> JoinHandle<()> {
         let (p, mut wans, mut tap) = (self.clone(), self.0.wans.clone(), self.0.bus.tap());
         tokio::spawn(async move {
-            p.sweep_all().await;
+            let mut swept = false;
             loop {
                 wans.borrow_and_update();
+                swept = swept || p.sweep_all().await;
                 if read {
                     p.forget_barred().await;
                 }
@@ -222,12 +223,15 @@ impl Ports {
     }
 
     /// Строки без заявок, есть заявки или нет: удалённая последней иначе не нашлась бы — без заявок
-    /// сверка роутер не читает. Не вышло — снимет следующий повод или старт.
-    async fn sweep_all(&self) {
+    /// сверка роутер не читает. `false` — не вышло: повторит смена WAN.
+    async fn sweep_all(&self) -> bool {
         let _st = self.0.st.lock().await;
         match self.0.ndms.acl_lines().await {
-            Ok(mut lines) => self.0.sweep(&mut lines).await,
-            Err(e) => log::warn(format_args!("порты модулей: правила роутера не прочитаны: {}", escape(&e.to_string()))),
+            Ok(mut lines) => self.0.sweep(&mut lines, true).await,
+            Err(e) => {
+                log::warn(format_args!("порты модулей: правила роутера не прочитаны: {}", escape(&e.to_string())));
+                false
+            }
         }
     }
 
@@ -467,15 +471,16 @@ impl Inner {
         if act != Act::Look
             && let Some(Ok(l)) = &mut lists
         {
-            self.sweep(&mut l.lines).await;
+            self.sweep(&mut l.lines, false).await;
         }
         Seen { wans, lists }
     }
 
     /// Строки портов, которых нет в заявках их модуля или которые закрыл человек в панели: роутер мог
     /// вернуть прежние настройки (питание пропало до их сохранения, восстановили копию). Снятое уходит и
-    /// из `lines`.
-    async fn sweep(&self, lines: &mut Vec<(String, Line)>) {
+    /// из `lines`. О правленых человеком пишет, только если `tell`: стоять они могут всегда. `false` — роутер
+    /// перестал отвечать.
+    async fn sweep(&self, lines: &mut Vec<(String, Line)>, tell: bool) -> bool {
         let claims = self.store.get();
         let mut silent = false;
         for line in std::mem::take(lines) {
@@ -497,7 +502,9 @@ impl Inner {
                         log::warn(format_args!("модуль {m}: порт {key}: лишнее правило в списке {} {how}", line.0));
                         res.is_ok()
                     } else {
-                        log::warn(format_args!("модуль {m}: порт {key}: {EDITED}, строка в списке {} оставлена", line.0));
+                        if tell {
+                            log::warn(format_args!("модуль {m}: порт {key}: {EDITED}, строка в списке {} оставлена", line.0));
+                        }
                         false
                     }
                 }
@@ -507,6 +514,7 @@ impl Inner {
                 lines.push(line);
             }
         }
+        !silent
     }
 
     /// Одна заявка: строки, запись о них, состояние. На шину — только смена; равную запись хранилище в
@@ -576,10 +584,9 @@ impl Inner {
         };
         let r = rule(&c.module, key);
         if act != Act::Look {
-            // Процесс модуля ещё будет: порт, может быть, слушает прежний, переживший ядро. Рассудит
-            // повод `Running`.
-            let early = self.modules.pid(c.module.as_str()).is_none()
-                && matches!(self.modules.state(c.module.as_str()), Some(ModuleState::Starting | ModuleState::Running | ModuleState::Waiting));
+            // Порт, может быть, слушает прежний процесс модуля, переживший ядро: его снимают, пока модуль в
+            // `starting`. Рассудит повод `Running`. У ждущего (`waiting`) процесса уже нет.
+            let early = self.modules.pid(c.module.as_str()).is_none() && self.modules.state(c.module.as_str()) == Some(ModuleState::Starting);
             match self.foreign(key, &c.module).await {
                 Ok(false) => {}
                 Ok(true) if early => return end(n, None),
@@ -649,7 +656,9 @@ impl Inner {
             (Some(e), _) => Some(Now::new(PortState::Removed, e)),
             (None, other) if open_now && (other.is_some() || !unset) => Some(Now { reason: other, ..open }),
             (None, Some(e)) => shut(&e),
-            (None, None) => (!unset).then_some(open),
+            (None, None) if !unset => Some(open),
+            // Прежнее «открыт» опровергнуто: строки нет нигде, а когда её убрали, не видели.
+            (None, None) => was.filter(|w| w.state == PortState::Applied && n.on.is_empty()).map(|_| Now::new(PortState::NotApplied, UNCHECKED)),
         };
         Step { claim: n, now, told }
     }
@@ -1232,6 +1241,10 @@ mod tests {
             let same = !seen && silent == "interface";
             assert_eq!(x.put("hello", 2053).await.unwrap().0, if same { PortState::Applied } else { PortState::NotApplied });
             x.f.clear_rules();
+            if same {
+                // Мутация: просмотр без строк оставляет прежнее «открыт» → красный.
+                assert_eq!(x.state().await, (PortState::NotApplied, Some(UNCHECKED.into())));
+            }
             x.p.converge(None).await;
             assert_eq!((x.state().await, x.lines().len()), (APPLIED, 1), "{silent}");
         }
@@ -1443,6 +1456,37 @@ mod tests {
         task.abort();
     }
 
+    // Чтение или снятие на старте сорвалось, заявок нет: повторяет смена WAN, и только она. Мутации: без
+    // повтора; повтор и после удачи; обрыв посреди снятия — удача → красный.
+    #[tokio::test]
+    async fn ports_stray_sweep_retried_on_wan_change() {
+        let x = px().await;
+        x.f.acl(|l, _| l.push(open("_WEBADMIN_PPPoE0", "hello", 2053)));
+        x.f.get_rule("/rci/show/rc/access-list", Reply::Http { status: 500, detail: "0x1" });
+        let task = x.p.start(true);
+        x.until(reads(1)).await;
+        x.idle().await;
+        x.f.clear_rules();
+        x.f.rule("access-list", Reply::Transport);
+        x.f.clear();
+        x.go(None, &[]);
+        x.until(|r| r.iter().any(|q| q.method == "POST")).await;
+        x.idle().await;
+        assert_eq!(x.lines().len(), 1);
+        x.f.clear_rules();
+        x.f.clear();
+        x.go(Some(PPP), &[PPP]);
+        x.until(|r| r.iter().any(|q| q.method == "POST")).await;
+        x.idle().await;
+        assert_eq!(x.lines(), Vec::<Value>::new());
+        x.f.clear();
+        x.go(None, &[]);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        x.idle().await;
+        assert_eq!(x.traffic(), (0, 0));
+        task.abort();
+    }
+
     // I1: закрыт в панели, а строка вернулась. Правленая — человека. Мутации: `off` не в счёт; отказ чтения —
     // снимать; просмотр снимает → красный.
     #[tokio::test]
@@ -1468,7 +1512,7 @@ mod tests {
         x.f.clear();
         warns();
         x.p.converge(None).await;
-        assert_eq!((x.posts(), x.lines().len(), warns().len()), (vec![], 2, 1));
+        assert_eq!((x.posts(), x.lines().len(), warns()), (vec![], 2, strs(&[])));
         only_lines(&x);
     }
 
@@ -1512,7 +1556,7 @@ mod tests {
         }
         assert_eq!((x.state().await, x.events()), (APPLIED, vec![PortState::Applied]));
         // Порт у чужого: судят и работающего, и остановленного.
-        for (state, pid) in [(ModuleState::Running, Some(50)), (ModuleState::Stopped, None), (ModuleState::Failed, None), (ModuleState::Outdated, None)] {
+        for (state, pid) in [(ModuleState::Running, Some(50)), (ModuleState::Waiting, None), (ModuleState::Stopped, None), (ModuleState::Failed, None), (ModuleState::Outdated, None)] {
             x.f.acl(|l, _| *l = vec![open("_WEBADMIN_PPPoE0", "hello", 2053)]);
             x.module(state, pid);
             x.p.converge(None).await;
