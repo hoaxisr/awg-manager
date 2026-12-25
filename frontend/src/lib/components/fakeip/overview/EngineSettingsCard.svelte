@@ -45,6 +45,8 @@
 		wanInterface?: string;
 		/** Sniffing включён. */
 		snifferEnabled: boolean;
+		/** Почему включённый сниффер не действует (замечание статуса). */
+		snifferIssue?: string;
 		/** TCP/IP-стек fakeip-tun. */
 		fakeipStack?: TunStack;
 		/** fakeip-пул v4 (CIDR). */
@@ -70,6 +72,7 @@
 		wanAutoDetect,
 		wanInterface,
 		snifferEnabled,
+		snifferIssue,
 		fakeipStack,
 		fakeipPool4,
 		fakeipPool6,
@@ -263,8 +266,8 @@
 			</span>
 		</div>
 
-		<!-- Sniffing (SNI/host). -->
-		<div class="erow">
+		<!-- Sniffing (SNI/host); замечание — под переключателем, на всю ячейку. -->
+		<div class="erow erow-sniff">
 			<span class="k">Sniffing (SNI/host)</span>
 			<span class="val">
 				<Toggle
@@ -275,6 +278,12 @@
 					onchange={handleSniffer}
 				/>
 			</span>
+			{#if snifferIssue}
+				<span class="warn">
+					<TriangleAlert size={13} />
+					{snifferIssue}
+				</span>
+			{/if}
 		</div>
 
 		<!-- DNS для клиентов (read-only из статуса). -->
@@ -440,6 +449,14 @@
 	.warn :global(svg) {
 		flex-shrink: 0;
 		margin-top: 0.125rem;
+	}
+
+	.erow-sniff {
+		flex-wrap: wrap;
+	}
+
+	.erow-sniff .warn {
+		flex-basis: 100%;
 	}
 
 	.erow-hint {

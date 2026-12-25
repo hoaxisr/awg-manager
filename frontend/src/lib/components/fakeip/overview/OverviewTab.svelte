@@ -75,6 +75,10 @@
 		}
 	}
 
+	const snifferIssue = $derived(
+		(status?.issues ?? []).find((i) => i.kind === 'fakeip-sniffer-inert')?.message,
+	);
+
 	// engineLive — gate для живых блоков (composite-выборы, live-трафик).
 	const engineLive = $derived(engineState !== 'stopped' && engineState !== 'clash-down');
 	const notLiveReason = $derived<'stopped' | 'clash-down' | undefined>(
@@ -119,6 +123,7 @@
 		{wanAutoDetect}
 		{wanInterface}
 		{snifferEnabled}
+		{snifferIssue}
 		{fakeipStack}
 		{fakeipPool4}
 		{fakeipPool6}

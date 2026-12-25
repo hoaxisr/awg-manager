@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 )
 
 // opkgTimeout bounds the opkg calls below: they may run with a background
@@ -60,11 +62,9 @@ func (i *Installer) IsLegacyOpkgInstalled(ctx context.Context) bool {
 var defaultOpkgRemove = func(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, opkgTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "opkg", "remove", "sing-box-naive")
-	cmd.WaitDelay = 5 * time.Second
-	out, err := cmd.CombinedOutput()
+	out, err := opkg.Remove(ctx, "opkg", "sing-box-naive")
 	if err != nil {
-		return fmt.Errorf("opkg remove sing-box-naive: %s: %w", string(out), err)
+		return fmt.Errorf("opkg remove sing-box-naive: %s: %w", out, err)
 	}
 	return nil
 }

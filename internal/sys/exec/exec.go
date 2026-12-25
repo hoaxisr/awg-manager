@@ -19,6 +19,9 @@ var (
 
 	// DefaultTimeout for commands.
 	DefaultTimeout = 30 * time.Second
+
+	// pipeWait — сколько ждать потомков, унаследовавших трубы вывода.
+	pipeWait = 5 * time.Second
 )
 
 // Result holds command execution result.
@@ -34,6 +37,10 @@ type Options struct {
 	Env     []string
 	Dir     string
 	Stdin   io.Reader
+	// InterruptGrace > 0 — по сроку или отмене группа процессов сначала получает
+	// SIGINT и столько времени на то, чтобы дописать своё состояние, и только
+	// потом SIGKILL. 0 — SIGKILL сразу.
+	InterruptGrace time.Duration
 }
 
 // Run executes command with default timeout.
@@ -59,7 +66,11 @@ func RunWithOptions(ctx context.Context, name string, args []string, opts Option
 	// Even after Cancel kills the group, a detached descendant (double-fork
 	// daemon) can keep the output pipes open. WaitDelay forces Wait to give
 	// up on the pipes instead of blocking Run forever.
-	cmd.WaitDelay = 5 * time.Second
+	cmd.WaitDelay = pipeWait
+
+	if opts.InterruptGrace > 0 {
+		interruptBeforeKill(cmd, opts.InterruptGrace)
+	}
 
 	if opts.Dir != "" {
 		cmd.Dir = opts.Dir

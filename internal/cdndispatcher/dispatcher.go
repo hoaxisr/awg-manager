@@ -927,24 +927,11 @@ func (d *Dispatcher) buildSnapshot(cfg Config) (*routeSnapshot, error) {
 				pr.Out.Host = pr.In.Host
 				pr.Out.Header.Add("X-Awgm-Proxy-Hop", "dispatcher:"+listenAddr)
 
-				clientIP := pr.In.Header.Get("CF-Connecting-IP")
-				if clientIP == "" {
-					clientIP = pr.In.Header.Get("X-Real-IP")
-				}
-				if clientIP == "" {
-					clientIP = pr.In.Header.Get("X-Forwarded-For")
-				}
-				if clientIP != "" {
-					parts := strings.Split(clientIP, ",")
-					firstIP := strings.TrimSpace(parts[0])
-					if ip := net.ParseIP(firstIP); ip != nil {
-						pr.Out.Header.Set("X-Forwarded-For", firstIP)
-					}
-				} else if pr.In.RemoteAddr != "" {
-					host, _, _ := net.SplitHostPort(pr.In.RemoteAddr)
-					if host != "" {
-						pr.Out.Header.Set("X-Forwarded-For", host)
-					}
+				// CF-Connecting-IP у xhttpd приоритетнее X-Forwarded-For, а адрес
+				// уже определён здесь. Присланный X-Forwarded-* срезал Rewrite.
+				pr.Out.Header.Del("CF-Connecting-IP")
+				if ip := proxyutil.ClientIP(pr.In); ip != "" {
+					pr.Out.Header.Set("X-Forwarded-For", ip)
 				}
 
 				isFP := strings.TrimSpace(pr.In.Header.Get("X-FP-Version")) != "" || strings.TrimSpace(pr.In.Header.Get("X-FP-Auth")) != ""
@@ -1046,6 +1033,9 @@ func (d *Dispatcher) buildSnapshot(cfg Config) (*routeSnapshot, error) {
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if inProcPort() != targetPort {
+				// По сети мультиплексор видит адрес роутера: для учёта все
+				// клиенты — один. Пределы Telegram-прокси на адрес
+				// (max_sessions_per_ip, max_bootstraps_per_ip) выключены.
 				rp.ServeHTTP(w, r)
 				return
 			}
