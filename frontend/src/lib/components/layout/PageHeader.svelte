@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { Snippet } from 'svelte';
+    import { onMount, type Snippet } from 'svelte';
     import { page } from '$app/stores';
     import { BackLink } from '$lib/components/ui';
     import { navTitle } from './navMenu';
@@ -10,9 +10,18 @@
         description?: string;
         actions?: Snippet;
         backTo?: string;
+        /** Другой вид на той же странице: при открытии фокус — на заголовке, чтобы диктор его прочёл. */
+        autofocus?: boolean;
     }
 
-    let { title, description, actions, backTo }: Props = $props();
+    let { title, description, actions, backTo, autofocus = false }: Props = $props();
+
+    let h1 = $state<HTMLHeadingElement>();
+    onMount(() => {
+        if (!autofocus || !h1) return;
+        h1.tabIndex = -1;
+        h1.focus();
+    });
 
     const heading = $derived(title ?? navTitle($page.url));
 </script>
@@ -27,7 +36,7 @@
             <BackLink href={backTo} />
         {/if}
         <div>
-            <h1>{heading}</h1>
+            <h1 bind:this={h1}>{heading}</h1>
             {#if description}
                 <p class="description">{description}</p>
             {/if}
@@ -64,6 +73,8 @@
         font-weight: 400;
         color: var(--ndwu-color-gray-80);
         margin: 0;
+        /* В фокусе бывает только программно. */
+        outline: none;
     }
 
     .description {

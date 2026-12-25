@@ -7204,6 +7204,7 @@
 	"nav_item_clientvpn": "VPN для устройств",
 	"nav_item_policy": "Политики доступа",
 	"nav_item_dns": "DNS",
+	"nav_item_engine": "Маршрутизация",
 	"nav_item_firc": "AWGM Route",
 	"nav_item_singbox": "Sing-box",
 	"nav_item_autolist": "Автолист",
@@ -7548,6 +7549,451 @@
 	"m_hello_tunnels_running": "Работающих туннелей: {count}",
 	"m_hello_note_too_long": "Заметка слишком длинная: не более 200 байт",
 	"m_hello_saved": "Сохранено",
+	"m_shoes_error_list": "Не скачался список «{title}».",
+	"m_shoes_error_list_unnamed": "Не скачался один из списков.",
+	"m_shoes_error_list_try_tunnel": "Попробуйте скачивать его через туннель — это поле есть в настройках списка.",
+	"m_shoes_error_list_check_tunnel": "Проверьте туннель «{name}».",
+	"m_shoes_error_config": "Движок не принял настройки",
+	"m_shoes_error_refused": "Новые настройки не применились: движок работает на прежних",
+	"m_shoes_error_restarted": "Движок упал, запускается снова",
+	"m_shoes_error_stopped": "Движок остановился и не запустился снова",
+	"m_shoes_error_controller": "Состояние движка неизвестно",
+	"m_shoes_error_router": "Роутер не принял часть настроек",
+	"m_shoes_error_core": "Нет связи с ядром",
+	"m_shoes_error_not_ready": "Движок не установлен или не подходит",
+	"m_shoes_error_right": "Не удалось проверить, свободен ли FIRC. Повторите",
+	"m_shoes_error_not_enabled": "Не удалось включить маршрутизацию",
+	"m_shoes_error_firc_not_released": "FIRC ещё не освободил маршруты. Включите ещё раз",
+	"m_shoes_error_firc_outdated": "Обновите FIRC: эта версия не умеет уступать маршруты",
+	"m_shoes_error_firc_release_failed": "Не удалось остановить правила FIRC",
+	"m_shoes_error_teardown": "Не всё убрано с роутера, маршрутизация осталась включённой. Выключите ещё раз",
+	"m_shoes_error_leftovers": "Маршрутизация выключена, но не всё убрано с роутера",
+	"m_shoes_error_leftovers_toggle": "Включите маршрутизацию и выключите снова.",
+	"m_shoes_error_leftovers_wait": "Уборка повторится сама, когда изменится состояние любого туннеля или вы сохраните настройки этой страницы.",
+	"m_shoes_error_not_saved": "Настройки не сохранены",
+	"m_shoes_error_not_running": "Маршрутизация не работает, выбрать нельзя",
+	"m_shoes_error_choice_not_saved": "Выбор не сохранён",
+	"m_shoes_error_choice_not_kept": "Туннель сменился, но выбор не сохранился: когда маршрутизация запустится заново, вернётся прежний",
+	"m_shoes_error_stopping": "Компонент маршрутизации останавливается. Повторите, когда он запустится снова",
+	"m_shoes_error_component_absent": "Компонент маршрутизации не установлен",
+	"m_shoes_error_component_down": "Компонент маршрутизации не запущен",
+	"m_shoes_error_version": "Обновите страницу: панель и компонент разных версий",
+	"m_shoes_error_state_unknown": "Маршрутизация сообщила об ошибке",
+	"m_shoes_error_request": "Не удалось выполнить запрос",
+	"m_shoes_field_rule_empty": "Заполните хотя бы одно условие",
+	"m_shoes_field_target": "Такого направления больше нет. Выберите другое",
+	"m_shoes_field_sites": "Здесь есть неверное имя сайта",
+	"m_shoes_field_nets": "Здесь есть неверный адрес",
+	"m_shoes_field_rule_lists": "Одного из списков больше нет",
+	"m_shoes_field_group": "В группе нужен хотя бы один туннель, и каждый — один раз",
+	"m_shoes_field_members": "Одного из туннелей группы больше нет",
+	"m_shoes_field_title": "Название — от 1 до 64 символов",
+	"m_shoes_field_list": "Проверьте ссылку: она начинается с http:// или https://",
+	"m_shoes_field_via": "Туннеля для скачивания больше нет",
+	"m_shoes_field_interval": "Пока копии хранятся на диске, список обновляется не чаще раза в 6 часов",
+	"m_shoes_field_dns": "Проверьте адрес сервера DNS",
+	"m_shoes_field_dns_ipv6": "Шифрованный DNS с адресом IPv6 не поддерживается. Укажите адрес IPv4",
+	"m_shoes_field_pool": "Проверьте диапазон адресов",
+	"m_shoes_field_rewrite": "Проверьте имя: оно неверное, без адреса или спорит с именем выше",
+	"m_shoes_field_cache": "Копии списков сюда сохранить нельзя",
+	"m_shoes_unrouted_default_route": "весь интернет адресом задать нельзя",
+	"m_shoes_unrouted_private": "адреса домашней сети всегда идут напрямую",
+	"m_shoes_unrouted_dns_server": "здесь сервер DNS из настроек",
+	"m_shoes_unrouted_direct_overlap": "эти адреса уже отправлены напрямую правилом {by}",
+	"m_shoes_unrouted_direct_overlap_unnamed": "эти адреса уже отправлены напрямую другим правилом",
+	"m_shoes_unrouted_after_direct": "выше стоит правило {by} «Напрямую», которое может забрать любые адреса",
+	"m_shoes_unrouted_after_direct_unnamed": "выше стоит правило «Напрямую», которое может забрать любые адреса",
+	"m_shoes_unrouted_source": "у правила условие по устройству",
+	"m_shoes_unrouted_quic": "правило только для QUIC",
+	"m_shoes_unrouted_other": "эти адреса идут мимо туннеля",
+	"m_shoes_cache_no_space": "На диске мало места: списки не сохраняются, без интернета маршрутизация не запустится",
+	"m_shoes_cache_not_saved": "Список «{title}» не сохранился на диск",
+	"m_shoes_cache_other": "Списки не сохраняются на диск",
+	"m_shoes_desc": "Какие сайты и адреса открывать через туннель. Остальное идёт как обычно.",
+	"m_shoes_state_on": "Включена",
+	"m_shoes_state_off": "Выключена",
+	"m_shoes_state_working": "Работает",
+	"m_shoes_state_starting": "Запускается",
+	"m_shoes_state_broken": "Не работает",
+	"m_shoes_state_not_started": "Движок не запущен",
+	"m_shoes_busy_title": "Сейчас маршрутами управляет {name}.",
+	"m_shoes_busy_text": "Вместе они работать не могут. Выключите {name}, и маршрутизацию можно будет включить.",
+	"m_shoes_busy_open": "Открыть FIRC",
+	"m_shoes_engine_absent": "Движок не установлен",
+	"m_shoes_engine_unsupported": "Эта версия движка не подходит",
+	"m_shoes_engine_reinstall": "Переустановите компонент маршрутизации.",
+	"m_shoes_engine_update": "Обновите компонент маршрутизации.",
+	"m_shoes_open_list": "Открыть список",
+	"m_shoes_start_again": "Запустить снова",
+	"m_shoes_blocked": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Пока маршрутизация не работает, {count} адрес из правил не открывается совсем",
+				"countPlural=few": "Пока маршрутизация не работает, {count} адреса из правил не открываются совсем",
+				"countPlural=many": "Пока маршрутизация не работает, {count} адресов из правил не открываются совсем",
+				"countPlural=*": "Пока маршрутизация не работает, {count} адреса из правил не открываются совсем"
+			}
+		}
+	],
+	"m_shoes_and_more": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "и ещё {count}",
+				"countPlural=few": "и ещё {count}",
+				"countPlural=many": "и ещё {count}",
+				"countPlural=*": "и ещё {count}"
+			}
+		}
+	],
+	"m_shoes_over_limit": "Список «{title}» слишком большой: ему нужно {routes} маршрутов, а на все списки отведено {limit}.",
+	"m_shoes_over_limit_text": "Его адреса идут мимо туннеля.",
+	"m_shoes_unrouted_rules": [
+		{
+			"declarations": [
+				"input count",
+				"input rules",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Часть адресов идёт мимо туннеля: правило {rules}",
+				"countPlural=few": "Часть адресов идёт мимо туннеля: правила {rules}",
+				"countPlural=many": "Часть адресов идёт мимо туннеля: правила {rules}",
+				"countPlural=*": "Часть адресов идёт мимо туннеля: правила {rules}"
+			}
+		}
+	],
+	"m_shoes_unrouted_some": "Часть адресов идёт мимо туннеля",
+	"m_shoes_dns_title": "Укажите в роутере сервер DNS",
+	"m_shoes_dns_text": "Без этого правила по сайтам не сработают. Страница роутера «Интернет-фильтры», раздел «Настройка DNS».",
+	"m_shoes_dns_copy": "Скопировать",
+	"m_shoes_dns_remove": "Если в роутере прописан сервер DNS {dns}, уберите его: без маршрутизации он не отвечает.",
+	"m_shoes_dns_down": "Пока маршрутизация не работает, DNS {dns} не отвечает.",
+	"m_shoes_pending_routes": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Записываются маршруты, остался {count}",
+				"countPlural=few": "Записываются маршруты, осталось {count}",
+				"countPlural=many": "Записываются маршруты, осталось {count}",
+				"countPlural=*": "Записываются маршруты, осталось {count}"
+			}
+		}
+	],
+	"m_shoes_rules_title": "Правила",
+	"m_shoes_rules_desc": "Проверяются сверху вниз, действует первое подходящее.",
+	"m_shoes_rules_empty": "Правил пока нет: весь трафик идёт напрямую.",
+	"m_shoes_rules_empty_blocked": "Правил пока нет: весь трафик заблокирован.",
+	"m_shoes_rules_empty_via": "Правил пока нет: весь трафик идёт через «{name}».",
+	"m_shoes_rule_add": "Добавить правило",
+	"m_shoes_col_what": "Что",
+	"m_shoes_col_where": "Куда",
+	"m_shoes_rule_rest": "Всё остальное",
+	"m_shoes_rule_up": "Правило {rule}: выше",
+	"m_shoes_rule_down": "Правило {rule}: ниже",
+	"m_shoes_rule_moved": "Теперь это правило {rule} из {of}",
+	"m_shoes_quoted": "«{name}»",
+	"m_shoes_rule_lists": [
+		{
+			"declarations": [
+				"input count",
+				"input names",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Список {names}",
+				"countPlural=few": "Списки {names}",
+				"countPlural=many": "Списки {names}",
+				"countPlural=*": "Списки {names}"
+			}
+		}
+	],
+	"m_shoes_rule_all_quic": "Весь QUIC",
+	"m_shoes_rule_no_sites": "Без сайтов и адресов",
+	"m_shoes_rest_sites": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "ещё {count} сайт",
+				"countPlural=few": "ещё {count} сайта",
+				"countPlural=many": "ещё {count} сайтов",
+				"countPlural=*": "ещё {count} сайта"
+			}
+		}
+	],
+	"m_shoes_rest_lists": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "ещё {count} список",
+				"countPlural=few": "ещё {count} списка",
+				"countPlural=many": "ещё {count} списков",
+				"countPlural=*": "ещё {count} списка"
+			}
+		}
+	],
+	"m_shoes_rest_nets": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "ещё {count} адрес",
+				"countPlural=few": "ещё {count} адреса",
+				"countPlural=many": "ещё {count} адресов",
+				"countPlural=*": "ещё {count} адреса"
+			}
+		}
+	],
+	"m_shoes_rest_more": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "ещё {count} условие",
+				"countPlural=few": "ещё {count} условия",
+				"countPlural=many": "ещё {count} условий",
+				"countPlural=*": "ещё {count} условия"
+			}
+		}
+	],
+	"m_shoes_rest_list_content": "адреса и сайты из списка",
+	"m_shoes_mark_quic": "только QUIC",
+	"m_shoes_mark_sources": "условие по устройству задано не здесь",
+	"m_shoes_target_direct": "Напрямую",
+	"m_shoes_target_block": "Заблокировать",
+	"m_shoes_target_none": "Выберите направление",
+	"m_shoes_target_groups": "Группы",
+	"m_shoes_target_tunnels": "Туннели",
+	"m_shoes_target_stopped": "{name} (остановлен)",
+	"m_shoes_target_starting": "{name} (подключается)",
+	"m_shoes_target_failed": "{name} (не работает)",
+	"m_shoes_target_deleted": "{name} (удалён)",
+	"m_shoes_target_now": "сейчас «{name}»",
+	"m_shoes_delay": "{ms} мс",
+	"m_shoes_tunnel_stopped": "туннель остановлен",
+	"m_shoes_tunnel_stopped_sites": "туннель остановлен, сайты не откроются",
+	"m_shoes_tunnel_starting": "туннель подключается",
+	"m_shoes_tunnel_starting_sites": "туннель подключается, сайты пока не откроются",
+	"m_shoes_tunnel_failed": "туннель не работает",
+	"m_shoes_tunnel_failed_sites": "туннель не работает, сайты не откроются",
+	"m_shoes_tunnel_deleted": "туннель удалён",
+	"m_shoes_save_at": "{place}: {reason}",
+	"m_shoes_save_note": "Открытые через туннели соединения прервутся и установятся заново.",
+	"m_shoes_place_rule": "Правило {rule}",
+	"m_shoes_place_group": "Группа «{title}»",
+	"m_shoes_place_list": "Список «{title}»",
+	"m_shoes_place_advanced": "Дополнительные настройки",
+	"m_shoes_conflict": "Настройки изменили в другом окне или программой",
+	"m_shoes_conflict_take": "Взять новые",
+	"m_shoes_conflict_force": "Сохранить мои поверх",
+	"m_shoes_conflict_confirm_title": "Сохранить поверх чужих изменений?",
+	"m_shoes_conflict_confirm_text": "Изменения, сделанные в другом окне или программой, пропадут.",
+	"m_shoes_leave_text": "Правки маршрутизации пропадут.",
+	"m_shoes_leave_typed": "Введённое здесь пропадёт. Остальные правки останутся.",
+	"m_shoes_load_state": "Состояние маршрутизации не получено",
+	"m_shoes_load_model": "Настройки маршрутизации не получены",
+	"m_shoes_load_tunnels": "Список туннелей не получен",
+	"m_shoes_rule_title": "Правило",
+	"m_shoes_rule_desc": "Достаточно заполнить что-то одно. Подходит любое совпадение.",
+	"m_shoes_rule_sites": "Сайты",
+	"m_shoes_rule_sites_hint": "По одному в строке. Поддомены входят.",
+	"m_shoes_rule_exact": "Только эти имена, без поддоменов",
+	"m_shoes_rule_nets": "Адреса и подсети",
+	"m_shoes_rule_sources": "У правила есть условие по устройству. Оно задано не здесь и сохранится.",
+	"m_shoes_lists_title": "Списки",
+	"m_shoes_rule_target": "Направление",
+	"m_shoes_rule_quic": "Только для QUIC (UDP, порт 443)",
+	"m_shoes_rule_quic_all": "Без сайтов и адресов правило заберёт весь QUIC",
+	"m_shoes_line_not_site": "Строка {line}: «{text}» — не имя сайта",
+	"m_shoes_line_not_net": "Строка {line}: «{text}» — не адрес",
+	"m_shoes_tunnel_create": "Создать туннель",
+	"m_shoes_name": "Название",
+	"m_shoes_group_title": "Группа туннелей",
+	"m_shoes_group_new": "Новая группа",
+	"m_shoes_groups_title": "Группы туннелей",
+	"m_shoes_groups_desc": "Несколько туннелей под одним именем. Группу можно выбрать в правиле.",
+	"m_shoes_group_add": "Добавить группу",
+	"m_shoes_col_group": "Группа",
+	"m_shoes_col_kind": "Как выбирается",
+	"m_shoes_col_now": "Сейчас",
+	"m_shoes_kind_selector": "Вручную",
+	"m_shoes_kind_url_test": "С наименьшей задержкой",
+	"m_shoes_kind_fallback": "Запасной",
+	"m_shoes_kind_selector_hint": "Туннель выбираете вы; сначала — первый по порядку",
+	"m_shoes_kind_url_test_hint": "Туннели проверяются раз в минуту, трафик идёт через самый быстрый",
+	"m_shoes_kind_fallback_hint": "Первый работающий по порядку",
+	"m_shoes_member_up": "{name}: выше",
+	"m_shoes_member_down": "{name}: ниже",
+	"m_shoes_change": "Сменить",
+	"m_shoes_change_in": "Сменить туннель группы «{title}»",
+	"m_shoes_rules_numbered": [
+		{
+			"declarations": [
+				"input count",
+				"input rules",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "правило {rules}",
+				"countPlural=few": "правила {rules}",
+				"countPlural=many": "правила {rules}",
+				"countPlural=*": "правила {rules}"
+			}
+		}
+	],
+	"m_shoes_group_used": "Группа выбрана направлением: {places}.",
+	"m_shoes_group_used_text": "Сначала выберите там другое.",
+	"m_shoes_lists_desc": "Готовые списки сайтов и адресов. Скачиваются по ссылке и обновляются сами.",
+	"m_shoes_lists_not_followed": "Изменения адресов в списках не отслеживаются",
+	"m_shoes_list_title": "Список",
+	"m_shoes_list_new": "Новый список",
+	"m_shoes_col_list": "Список",
+	"m_shoes_col_interval": "Обновление",
+	"m_shoes_col_state": "Состояние",
+	"m_shoes_interval_6h": "Раз в 6 часов",
+	"m_shoes_interval_12h": "Раз в 12 часов",
+	"m_shoes_interval_1d": "Раз в сутки",
+	"m_shoes_interval_7d": "Раз в неделю",
+	"m_shoes_list_direct": "напрямую",
+	"m_shoes_list_through": "через «{name}»",
+	"m_shoes_list_loaded": "Скачан",
+	"m_shoes_list_loaded_ranges": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Скачан · {count} адрес",
+				"countPlural=few": "Скачан · {count} адреса",
+				"countPlural=many": "Скачан · {count} адресов",
+				"countPlural=*": "Скачан · {count} адреса"
+			}
+		}
+	],
+	"m_shoes_list_failed": "Не скачался",
+	"m_shoes_list_unused": "Не используется",
+	"m_shoes_list_too_big": "Слишком большой: его адреса идут мимо туннеля",
+	"m_shoes_list_url": "Ссылка",
+	"m_shoes_list_format": "Формат",
+	"m_shoes_list_format_pick": "Выберите формат",
+	"m_shoes_list_format_srs": "SRS (двоичный)",
+	"m_shoes_list_format_json": "JSON (текст)",
+	"m_shoes_list_via_hint": "Если сервер списка напрямую недоступен, выберите туннель",
+	"m_shoes_list_known": "Этот адрес уже есть: список «{title}»",
+	"m_shoes_list_twins": "Один адрес у нескольких списков: {names}. Обновление и «Скачивать через» у них общие.",
+	"m_shoes_list_delete": "Удалить список «{title}»?",
+	"m_shoes_list_delete_users": "Он есть в правилах и уйдёт из них: {places}.",
+	"m_shoes_list_delete_rules": [
+		{
+			"declarations": [
+				"input count",
+				"input places",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Удалится и {places}: других условий там нет.",
+				"countPlural=few": "Удалятся и {places}: других условий там нет.",
+				"countPlural=many": "Удалятся и {places}: других условий там нет.",
+				"countPlural=*": "Удалятся и {places}: других условий там нет."
+			}
+		}
+	],
+	"m_shoes_list_via": "Скачивать через",
+	"m_shoes_col_name": "Имя",
+	"m_shoes_col_address": "Адрес",
+	"m_shoes_dns_section": "DNS",
+	"m_shoes_dns_servers": "Серверы DNS",
+	"m_shoes_dns_plain": "Адрес с udp://, tcp:// или без начала — обычный DNS. Провайдер может подменять его ответы, и заблокированные сайты тогда не откроются.",
+	"m_shoes_suppress_https": "Не отвечать на запросы HTTPS-записей",
+	"m_shoes_rewrites_title": "Свои ответы DNS",
+	"m_shoes_rewrite_add": "Добавить имя",
+	"m_shoes_rewrite_title": "Свой ответ DNS",
+	"m_shoes_rewrite_new": "Новое имя",
+	"m_shoes_rewrite_name_hint": "Например, nas.home или *.home — вместе с поддоменами",
+	"m_shoes_rewrite_bad_name": "Это не имя сайта",
+	"m_shoes_rewrite_known": "Это имя уже есть",
+	"m_shoes_rewrite_addresses": "Адреса",
+	"m_shoes_rewrite_addresses_hint": "По одному в строке. 0.0.0.0 — заблокировать имя.",
+	"m_shoes_pools_title": "Служебные адреса",
+	"m_shoes_pools_desc": "Их получают сайты из правил. Меняйте, только если они заняты в вашей сети.",
+	"m_shoes_copies_title": "Хранение списков",
+	"m_shoes_copies": "Хранить копии на диске, чтобы запускаться без интернета",
+	"m_shoes_list_from_sets": "Добавить из готовых",
+	"m_shoes_list_from_link": "Добавить по ссылке",
+	"m_shoes_sets_title": "Готовые наборы",
+	"m_shoes_sets_search": "Найти набор",
+	"m_shoes_sets_none": "Ничего не нашлось",
+	"m_shoes_sets_covered": "Входит в «{title}»",
+	"m_shoes_sets_there": "Такой список уже есть, его настройки не изменятся",
+	"m_shoes_sets_social": "Соцсети и общение",
+	"m_shoes_sets_media": "Видео и музыка",
+	"m_shoes_sets_ai": "ИИ",
+	"m_shoes_sets_developer": "Работа и разработка",
+	"m_shoes_sets_cloud": "Крупные компании и облака",
+	"m_shoes_sets_gaming": "Игры",
+	"m_shoes_sets_restricted": "Ограничения",
+	"m_shoes_sets_ads": "Реклама",
+	"m_shoes_routes_not_added": "Роутер не принял часть маршрутов: эти адреса идут мимо туннеля",
+	"m_shoes_routes_not_removed": "Роутер не убрал часть ненужных маршрутов: эти адреса ещё идут через туннель",
+	"m_shoes_routes_not_recorded": "Маршруты верны, но запись о них не сохранилась на диск",
+	"m_shoes_routes_other": "Маршруты записаны не полностью: часть адресов может идти мимо туннеля",
 	"m_terminal_page_title": "Терминал — AWG Manager",
 	"m_terminal_previous_ended": "Прежний сеанс завершён",
 	"m_terminal_state_connecting": "Подключение…",
@@ -7679,6 +8125,14 @@
 	"tunnel_state_reason_not_running": "включён, но не запущен",
 	"tunnel_status_load_failed": "Не удалось загрузить состояние туннеля",
 	"save_error_title": "Не сохранено",
+	"module_down_absent": "Компонент «{title}» не установлен",
+	"module_down_stopped": "Компонент «{title}» не запущен",
+	"module_down_starting": "Компонент «{title}» ещё запускается",
+	"module_down_waiting": "Компонент «{title}» не запущен: ждёт другой компонент или туннель",
+	"module_down_failed": "Компонент «{title}» не запущен: он остановился из-за ошибки",
+	"module_down_outdated": "Компонент «{title}» не запущен: его нужно обновить",
+	"module_down_silent": "Компонент «{title}» не отвечает",
+	"module_down_retry": "Проверить снова",
 	"servers_wg_save_partial_note": "Уже применённое осталось в силе.",
 	"servers_wg_asc_unverified": "Сервер создан, но маскировка не подтверждена — проверьте её настройки",
 	"servers_reset_failed": "Не сброшено",

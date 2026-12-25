@@ -4,6 +4,7 @@
 	import type { Snippet } from 'svelte';
 	import IconButton from './IconButton.svelte';
 	import { X } from 'lucide-svelte';
+	import { holdFocus, openWindow, takesEscape } from './windows';
 
 	interface Props {
 		open: boolean;
@@ -23,9 +24,21 @@
 	let sheetDragging = $state(false);
 	let sheetTouchStartY = 0;
 
+	const id = Symbol('drawer');
+	$effect(() => {
+		if (open) return openWindow(id);
+	});
+
 	function handleEsc(e: KeyboardEvent) {
-		if (open && e.key === 'Escape') onClose();
+		if (takesEscape(id, e)) onClose();
 	}
+
+	// Кто был в фокусе до открытия: запоминается до отрисовки окна, поле внутри может забрать фокус сразу.
+	let opener: Element | null = null;
+	$effect.pre(() => {
+		if (open) opener = document.activeElement;
+	});
+	const windowFocus = (node: HTMLElement) => holdFocus(node, id, opener);
 
 	function resetSheetDrag() {
 		sheetDragging = false;
@@ -92,6 +105,8 @@
 		role="dialog"
 		aria-modal="true"
 		aria-label={title}
+		tabindex="-1"
+		use:windowFocus
 	>
 		<div class="drawer-handle" aria-hidden="true" use:sheetSwipeTarget></div>
 		<header class="drawer-header" use:sheetSwipeTarget>
@@ -138,6 +153,8 @@
 		display: flex;
 		flex-direction: column;
 		-webkit-overflow-scrolling: touch;
+		/* В фокусе бывает только программно, при открытии. */
+		outline: none;
 	}
 
 	.drawer-handle {
@@ -149,6 +166,7 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 12px;
+		flex-shrink: 0;
 		padding: 24px 24px 16px; /* ndw: drawer — разделителей нет */
 	}
 
@@ -162,6 +180,8 @@
 
 	.drawer-body {
 		flex: 1;
+		/* Прокручивается содержимое: шапка и подвал остаются в окне целиком. */
+		min-height: 0;
 		padding: 0 24px 24px;
 		overflow-y: auto;
 	}
@@ -170,6 +190,7 @@
 		display: flex;
 		justify-content: flex-end;
 		gap: 0.5rem;
+		flex-shrink: 0;
 		padding: 16px 24px 24px; /* ndw: drawer-footer-gap 16 */
 		background: var(--color-bg-secondary);
 	}
@@ -242,11 +263,6 @@
 
 		.drawer-close {
 			display: none;
-		}
-
-		.drawer-body {
-			max-height: calc(85vh - 60px);
-			overflow-y: auto;
 		}
 	}
 </style>

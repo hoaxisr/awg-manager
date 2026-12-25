@@ -1,0 +1,70 @@
+<!-- Галочка с подписью: нажимается вся строка. -->
+<script lang="ts">
+	import type { Snippet } from 'svelte';
+
+	interface Props {
+		checked: boolean;
+		label: string;
+		disabled?: boolean;
+		/** Мелко под подписью; диктор читает его вместе с галочкой. */
+		note?: Snippet;
+		onchange: (checked: boolean) => void;
+	}
+
+	let { checked, label, disabled = false, note, onchange }: Props = $props();
+	const id = $props.id();
+</script>
+
+<label class="check-row" class:is-disabled={disabled}>
+	<input
+		type="checkbox"
+		{checked}
+		{disabled}
+		aria-labelledby="{id}-label"
+		aria-describedby={note ? `${id}-note` : undefined}
+		onchange={(e) => onchange(e.currentTarget.checked)}
+	/>
+	<span class="text">
+		<span id="{id}-label">{label}</span>
+		{#if note}<small id="{id}-note">{@render note()}</small>{/if}
+	</span>
+</label>
+
+<style>
+	.check-row {
+		display: flex;
+		align-items: flex-start;
+		gap: 10px;
+		margin: 0;
+		padding: 7px 0;
+		font-size: 14px;
+		line-height: 1.45;
+		color: var(--color-text-primary);
+		cursor: pointer;
+	}
+
+	input {
+		flex: none;
+		width: 18px;
+		height: 18px;
+		margin: 1px 0 0;
+		accent-color: var(--color-accent);
+		cursor: inherit;
+	}
+
+	.text {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	small {
+		display: block;
+		font-size: 13px;
+		color: var(--color-text-muted);
+	}
+
+	.is-disabled {
+		color: var(--color-text-muted);
+		cursor: not-allowed;
+	}
+</style>

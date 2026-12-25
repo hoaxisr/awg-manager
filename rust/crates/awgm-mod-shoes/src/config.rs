@@ -241,6 +241,11 @@ pub enum ConfigError {
     InvalidDnsServer {
         value: String,
     },
+    /// shoes takes the name for TLS from the URL, brackets included, and refuses
+    /// it at every query (`src/dns/parsed.rs`, B67).
+    EncryptedDnsByIpv6 {
+        value: String,
+    },
     InvalidRewritePattern {
         pattern: String,
     },
@@ -306,6 +311,10 @@ impl fmt::Display for ConfigError {
             }
             Self::NoDnsServers => write!(f, "no DNS server is set"),
             Self::InvalidDnsServer { value } => write!(f, "{value:?} is not a DNS server URL"),
+            Self::EncryptedDnsByIpv6 { value } => write!(
+                f,
+                "{value:?}: shoes cannot use an encrypted DNS server given by an IPv6 address"
+            ),
             Self::InvalidRewritePattern { pattern } => {
                 write!(f, "{pattern:?} is not a name or a pattern with one *")
             }
@@ -782,6 +791,15 @@ fn dns(dns: &Dns) -> Result<String, Refused> {
             });
         if !valid {
             return Err(at("dnsServers")(ConfigError::InvalidDnsServer {
+                value: server.clone(),
+            }));
+        }
+        let encrypted = ["tls://", "https://", "h3://"]
+            .iter()
+            .find_map(|scheme| server.strip_prefix(scheme));
+        let authority = encrypted.and_then(|rest| rest.split(['/', '?', '#']).next());
+        if authority.is_some_and(|authority| authority.contains('[')) {
+            return Err(at("dnsServers")(ConfigError::EncryptedDnsByIpv6 {
                 value: server.clone(),
             }));
         }
@@ -1757,6 +1775,27 @@ pub(crate) mod tests {
                 }
             );
         }
+        for server in [
+            "https://[2001:db8::53]/dns-query",
+            "tls://[2001:db8::53]:853",
+            "h3://[2001:db8::53]/dns-query",
+        ] {
+            let mut config = minimal();
+            config.dns.servers = strings(&["https://1.1.1.1/dns-query", server]);
+            assert_eq!(
+                error(&config),
+                ConfigError::EncryptedDnsByIpv6 {
+                    value: server.to_owned()
+                }
+            );
+        }
+        let mut config = minimal();
+        config.dns.servers = strings(&[
+            "udp://[2001:db8::53]",
+            "tcp://[2001:db8::53]:53",
+            "https://dns.example/[a]",
+        ]);
+        render(&config).expect("renders");
         assert_eq!(
             edit(|c| c.dns.fake_ip.as_mut().expect("set").ipv4_range = "fc00::/18".to_owned()),
             ConfigError::InvalidFakeRange {

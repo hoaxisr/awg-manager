@@ -6958,6 +6958,7 @@
 	"nav_item_clientvpn": "Device VPN",
 	"nav_item_policy": "Access policies",
 	"nav_item_dns": "DNS",
+	"nav_item_engine": "Routing",
 	"nav_item_firc": "AWGM Route",
 	"nav_item_singbox": "Sing-box",
 	"nav_item_autolist": "Autolist",
@@ -7302,6 +7303,427 @@
 	"m_hello_tunnels_running": "Running tunnels: {count}",
 	"m_hello_note_too_long": "The note is too long: 200 bytes at most",
 	"m_hello_saved": "Saved",
+	"m_shoes_error_list": "The list “{title}” was not downloaded.",
+	"m_shoes_error_list_unnamed": "One of the lists was not downloaded.",
+	"m_shoes_error_list_try_tunnel": "Try downloading it through a tunnel: the list settings have a field for it.",
+	"m_shoes_error_list_check_tunnel": "Check the tunnel “{name}”.",
+	"m_shoes_error_config": "The engine did not accept the settings",
+	"m_shoes_error_refused": "The new settings were not applied: the engine runs with the previous ones",
+	"m_shoes_error_restarted": "The engine crashed and is starting again",
+	"m_shoes_error_stopped": "The engine stopped and did not start again",
+	"m_shoes_error_controller": "The state of the engine is unknown",
+	"m_shoes_error_router": "The router did not accept some of the settings",
+	"m_shoes_error_core": "No connection to the core",
+	"m_shoes_error_not_ready": "The engine is not installed or this version is not supported",
+	"m_shoes_error_right": "Could not check whether FIRC is free. Try again",
+	"m_shoes_error_not_enabled": "Could not turn routing on",
+	"m_shoes_error_firc_not_released": "FIRC has not released the routes yet. Turn routing on again",
+	"m_shoes_error_firc_outdated": "Update FIRC: this version cannot give up the routes",
+	"m_shoes_error_firc_release_failed": "Could not stop the rules of FIRC",
+	"m_shoes_error_teardown": "Not everything was removed from the router and routing is still on. Turn it off again",
+	"m_shoes_error_leftovers": "Routing is off, but not everything was removed from the router",
+	"m_shoes_error_leftovers_toggle": "Turn routing on and off again.",
+	"m_shoes_error_leftovers_wait": "The cleanup repeats by itself when the state of any tunnel changes or when you save the settings on this page.",
+	"m_shoes_error_not_saved": "The settings were not saved",
+	"m_shoes_error_not_running": "Routing does not work, so there is nothing to choose",
+	"m_shoes_error_choice_not_saved": "The choice was not saved",
+	"m_shoes_error_choice_not_kept": "The tunnel was changed, but the choice was not saved: the previous one returns when routing starts again",
+	"m_shoes_error_stopping": "The routing component is stopping. Try again when it has started",
+	"m_shoes_error_component_absent": "The routing component is not installed",
+	"m_shoes_error_component_down": "The routing component is not running",
+	"m_shoes_error_version": "Reload the page: the panel and the component have different versions",
+	"m_shoes_error_state_unknown": "Routing reported an error",
+	"m_shoes_error_request": "The request failed",
+	"m_shoes_field_rule_empty": "Fill in at least one condition",
+	"m_shoes_field_target": "This destination no longer exists. Choose another one",
+	"m_shoes_field_sites": "One of the site names is not valid",
+	"m_shoes_field_nets": "One of the addresses is not valid",
+	"m_shoes_field_rule_lists": "One of the lists no longer exists",
+	"m_shoes_field_group": "A group needs at least one tunnel, each of them once",
+	"m_shoes_field_members": "One of the tunnels of the group no longer exists",
+	"m_shoes_field_title": "A name has 1 to 64 characters",
+	"m_shoes_field_list": "Check the link: it starts with http:// or https://",
+	"m_shoes_field_via": "The tunnel for downloading no longer exists",
+	"m_shoes_field_interval": "While copies are kept on disk, a list is updated no more than once in 6 hours",
+	"m_shoes_field_dns": "Check the address of the DNS server",
+	"m_shoes_field_dns_ipv6": "Encrypted DNS with an IPv6 address is not supported. Enter an IPv4 address",
+	"m_shoes_field_pool": "Check the address range",
+	"m_shoes_field_rewrite": "Check the name: it is not valid, has no address or conflicts with a name above",
+	"m_shoes_field_cache": "Copies of the lists cannot be kept there",
+	"m_shoes_unrouted_default_route": "the whole internet cannot be given as an address",
+	"m_shoes_unrouted_private": "home network addresses always go directly",
+	"m_shoes_unrouted_dns_server": "this is where the DNS server from the settings is",
+	"m_shoes_unrouted_direct_overlap": "rule {by} already sends these addresses directly",
+	"m_shoes_unrouted_direct_overlap_unnamed": "another rule already sends these addresses directly",
+	"m_shoes_unrouted_after_direct": "rule {by} “Directly” is above and may take any address",
+	"m_shoes_unrouted_after_direct_unnamed": "a “Directly” rule is above and may take any address",
+	"m_shoes_unrouted_source": "the rule has a device condition",
+	"m_shoes_unrouted_quic": "the rule is for QUIC only",
+	"m_shoes_unrouted_other": "these addresses go past the tunnel",
+	"m_shoes_cache_no_space": "Not enough disk space: the lists are not kept, so routing will not start without the internet",
+	"m_shoes_cache_not_saved": "The list “{title}” was not kept on disk",
+	"m_shoes_cache_other": "The lists are not kept on disk",
+	"m_shoes_desc": "Which sites and addresses to open through a tunnel. Everything else goes as usual.",
+	"m_shoes_state_on": "On",
+	"m_shoes_state_off": "Off",
+	"m_shoes_state_working": "Working",
+	"m_shoes_state_starting": "Starting",
+	"m_shoes_state_broken": "Not working",
+	"m_shoes_state_not_started": "The engine is not running",
+	"m_shoes_busy_title": "{name} controls the routes now.",
+	"m_shoes_busy_text": "They cannot work together. Turn {name} off, and routing can be turned on.",
+	"m_shoes_busy_open": "Open FIRC",
+	"m_shoes_engine_absent": "The engine is not installed",
+	"m_shoes_engine_unsupported": "This version of the engine is not supported",
+	"m_shoes_engine_reinstall": "Reinstall the routing component.",
+	"m_shoes_engine_update": "Update the routing component.",
+	"m_shoes_open_list": "Open the list",
+	"m_shoes_start_again": "Start again",
+	"m_shoes_blocked": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "While routing is not working, {count} address from the rules does not open at all",
+				"countPlural=*": "While routing is not working, {count} addresses from the rules do not open at all"
+			}
+		}
+	],
+	"m_shoes_and_more": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "and {count} more",
+				"countPlural=*": "and {count} more"
+			}
+		}
+	],
+	"m_shoes_over_limit": "The list “{title}” is too large: it needs {routes} routes, and all lists together have {limit}.",
+	"m_shoes_over_limit_text": "Its addresses go past the tunnel.",
+	"m_shoes_unrouted_rules": [
+		{
+			"declarations": [
+				"input count",
+				"input rules",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Some addresses go past the tunnel: rule {rules}",
+				"countPlural=*": "Some addresses go past the tunnel: rules {rules}"
+			}
+		}
+	],
+	"m_shoes_unrouted_some": "Some addresses go past the tunnel",
+	"m_shoes_dns_title": "Set this DNS server on the router:",
+	"m_shoes_dns_text": "Without it the rules for sites will not work. Router page “Internet safety”, section “DNS configuration”.",
+	"m_shoes_dns_copy": "Copy",
+	"m_shoes_dns_remove": "If the router has {dns} set as a DNS server, remove it: without routing it does not answer.",
+	"m_shoes_dns_down": "While routing is not working, the DNS server {dns} does not answer.",
+	"m_shoes_pending_routes": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Writing routes, {count} left",
+				"countPlural=*": "Writing routes, {count} left"
+			}
+		}
+	],
+	"m_shoes_rules_title": "Rules",
+	"m_shoes_rules_desc": "Checked from top to bottom, the first match applies.",
+	"m_shoes_rules_empty": "No rules yet: all traffic goes directly.",
+	"m_shoes_rules_empty_blocked": "No rules yet: all traffic is blocked.",
+	"m_shoes_rules_empty_via": "No rules yet: all traffic goes through “{name}”.",
+	"m_shoes_rule_add": "Add a rule",
+	"m_shoes_col_what": "What",
+	"m_shoes_col_where": "Where to",
+	"m_shoes_rule_rest": "Everything else",
+	"m_shoes_rule_up": "Rule {rule}: move up",
+	"m_shoes_rule_down": "Rule {rule}: move down",
+	"m_shoes_rule_moved": "This is now rule {rule} of {of}",
+	"m_shoes_quoted": "“{name}”",
+	"m_shoes_rule_lists": [
+		{
+			"declarations": [
+				"input count",
+				"input names",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "List {names}",
+				"countPlural=*": "Lists {names}"
+			}
+		}
+	],
+	"m_shoes_rule_all_quic": "All QUIC",
+	"m_shoes_rule_no_sites": "No sites or addresses",
+	"m_shoes_rest_sites": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} more site",
+				"countPlural=*": "{count} more sites"
+			}
+		}
+	],
+	"m_shoes_rest_lists": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} more list",
+				"countPlural=*": "{count} more lists"
+			}
+		}
+	],
+	"m_shoes_rest_nets": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} more address",
+				"countPlural=*": "{count} more addresses"
+			}
+		}
+	],
+	"m_shoes_rest_more": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} more condition",
+				"countPlural=*": "{count} more conditions"
+			}
+		}
+	],
+	"m_shoes_rest_list_content": "addresses and sites from the list",
+	"m_shoes_mark_quic": "QUIC only",
+	"m_shoes_mark_sources": "the condition on devices was not set here",
+	"m_shoes_target_direct": "Directly",
+	"m_shoes_target_block": "Block",
+	"m_shoes_target_none": "Choose where to",
+	"m_shoes_target_groups": "Groups",
+	"m_shoes_target_tunnels": "Tunnels",
+	"m_shoes_target_stopped": "{name} (stopped)",
+	"m_shoes_target_starting": "{name} (connecting)",
+	"m_shoes_target_failed": "{name} (not working)",
+	"m_shoes_target_deleted": "{name} (deleted)",
+	"m_shoes_target_now": "now “{name}”",
+	"m_shoes_delay": "{ms} ms",
+	"m_shoes_tunnel_stopped": "the tunnel is stopped",
+	"m_shoes_tunnel_stopped_sites": "the tunnel is stopped, sites will not open",
+	"m_shoes_tunnel_starting": "the tunnel is connecting",
+	"m_shoes_tunnel_starting_sites": "the tunnel is connecting, sites will not open yet",
+	"m_shoes_tunnel_failed": "the tunnel does not work",
+	"m_shoes_tunnel_failed_sites": "the tunnel does not work, sites will not open",
+	"m_shoes_tunnel_deleted": "the tunnel is deleted",
+	"m_shoes_save_at": "{place}: {reason}",
+	"m_shoes_save_note": "Connections open through the tunnels will break and be set up again.",
+	"m_shoes_place_rule": "Rule {rule}",
+	"m_shoes_place_group": "Group “{title}”",
+	"m_shoes_place_list": "List “{title}”",
+	"m_shoes_place_advanced": "Advanced settings",
+	"m_shoes_conflict": "The settings were changed in another window or by a program",
+	"m_shoes_conflict_take": "Take the new ones",
+	"m_shoes_conflict_force": "Save mine over them",
+	"m_shoes_conflict_confirm_title": "Save over the other changes?",
+	"m_shoes_conflict_confirm_text": "The changes made in the other window or by the program will be lost.",
+	"m_shoes_leave_text": "The changes to routing will be lost.",
+	"m_shoes_leave_typed": "What you typed here will be lost. The other changes will stay.",
+	"m_shoes_load_state": "Could not get the state of routing",
+	"m_shoes_load_model": "Could not get the routing settings",
+	"m_shoes_load_tunnels": "Could not get the list of tunnels",
+	"m_shoes_rule_title": "Rule",
+	"m_shoes_rule_desc": "One field is enough. Any match counts.",
+	"m_shoes_rule_sites": "Sites",
+	"m_shoes_rule_sites_hint": "One per line. Subdomains are included.",
+	"m_shoes_rule_exact": "These names only, without subdomains",
+	"m_shoes_rule_nets": "Addresses and subnets",
+	"m_shoes_rule_sources": "The rule has a condition on the device. It is set elsewhere and will be kept.",
+	"m_shoes_lists_title": "Lists",
+	"m_shoes_rule_target": "Direction",
+	"m_shoes_rule_quic": "For QUIC only (UDP, port 443)",
+	"m_shoes_rule_quic_all": "Without sites and addresses the rule takes all QUIC",
+	"m_shoes_line_not_site": "Line {line}: “{text}” is not a site name",
+	"m_shoes_line_not_net": "Line {line}: “{text}” is not an address",
+	"m_shoes_tunnel_create": "Create a tunnel",
+	"m_shoes_name": "Name",
+	"m_shoes_group_title": "Tunnel group",
+	"m_shoes_group_new": "New group",
+	"m_shoes_groups_title": "Tunnel groups",
+	"m_shoes_groups_desc": "Several tunnels under one name. A group can be chosen in a rule.",
+	"m_shoes_group_add": "Add a group",
+	"m_shoes_col_group": "Group",
+	"m_shoes_col_kind": "How it chooses",
+	"m_shoes_col_now": "Now",
+	"m_shoes_kind_selector": "By hand",
+	"m_shoes_kind_url_test": "With the lowest delay",
+	"m_shoes_kind_fallback": "Backup",
+	"m_shoes_kind_selector_hint": "You choose the tunnel; at first it is the first one in order",
+	"m_shoes_kind_url_test_hint": "Tunnels are checked every minute, traffic goes through the fastest one",
+	"m_shoes_kind_fallback_hint": "The first working one in order",
+	"m_shoes_member_up": "{name}: up",
+	"m_shoes_member_down": "{name}: down",
+	"m_shoes_change": "Change",
+	"m_shoes_change_in": "Change the tunnel of the group “{title}”",
+	"m_shoes_rules_numbered": [
+		{
+			"declarations": [
+				"input count",
+				"input rules",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "rule {rules}",
+				"countPlural=*": "rules {rules}"
+			}
+		}
+	],
+	"m_shoes_group_used": "The group is chosen as the direction: {places}.",
+	"m_shoes_group_used_text": "Choose another one there first.",
+	"m_shoes_lists_desc": "Ready lists of sites and addresses. They are downloaded from a link and update themselves.",
+	"m_shoes_lists_not_followed": "Changes of addresses in the lists are not followed",
+	"m_shoes_list_title": "List",
+	"m_shoes_list_new": "New list",
+	"m_shoes_col_list": "List",
+	"m_shoes_col_interval": "Update",
+	"m_shoes_col_state": "State",
+	"m_shoes_interval_6h": "Every 6 hours",
+	"m_shoes_interval_12h": "Every 12 hours",
+	"m_shoes_interval_1d": "Once a day",
+	"m_shoes_interval_7d": "Once a week",
+	"m_shoes_list_direct": "directly",
+	"m_shoes_list_through": "through “{name}”",
+	"m_shoes_list_loaded": "Downloaded",
+	"m_shoes_list_loaded_ranges": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Downloaded · {count} address",
+				"countPlural=*": "Downloaded · {count} addresses"
+			}
+		}
+	],
+	"m_shoes_list_failed": "Not downloaded",
+	"m_shoes_list_unused": "Not used",
+	"m_shoes_list_too_big": "Too large: its addresses go past the tunnel",
+	"m_shoes_list_url": "Link",
+	"m_shoes_list_format": "Format",
+	"m_shoes_list_format_pick": "Choose the format",
+	"m_shoes_list_format_srs": "SRS (binary)",
+	"m_shoes_list_format_json": "JSON (text)",
+	"m_shoes_list_via_hint": "If the server of the list cannot be reached directly, choose a tunnel",
+	"m_shoes_list_known": "This address is already there: the list “{title}”",
+	"m_shoes_list_twins": "Several lists have one address: {names}. They share the update and “Download through”.",
+	"m_shoes_list_delete": "Delete the list “{title}”?",
+	"m_shoes_list_delete_users": "Rules have it and will lose it: {places}.",
+	"m_shoes_list_delete_rules": [
+		{
+			"declarations": [
+				"input count",
+				"input places",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Also deleted: {places}, nothing else is set there.",
+				"countPlural=*": "Also deleted: {places}, nothing else is set there."
+			}
+		}
+	],
+	"m_shoes_list_via": "Download through",
+	"m_shoes_col_name": "Name",
+	"m_shoes_col_address": "Address",
+	"m_shoes_dns_section": "DNS",
+	"m_shoes_dns_servers": "DNS servers",
+	"m_shoes_dns_plain": "An address with udp://, tcp:// or no prefix is plain DNS. The provider can forge its answers, and blocked sites will not open then.",
+	"m_shoes_suppress_https": "Do not answer queries for HTTPS records",
+	"m_shoes_rewrites_title": "Your own DNS answers",
+	"m_shoes_rewrite_add": "Add a name",
+	"m_shoes_rewrite_title": "Your own DNS answer",
+	"m_shoes_rewrite_new": "New name",
+	"m_shoes_rewrite_name_hint": "For example, nas.home or *.home — with its subdomains",
+	"m_shoes_rewrite_bad_name": "This is not a site name",
+	"m_shoes_rewrite_known": "This name is already there",
+	"m_shoes_rewrite_addresses": "Addresses",
+	"m_shoes_rewrite_addresses_hint": "One per line. 0.0.0.0 blocks the name.",
+	"m_shoes_pools_title": "Service addresses",
+	"m_shoes_pools_desc": "Sites from the rules get them. Change them only if your network uses them.",
+	"m_shoes_copies_title": "Keeping lists",
+	"m_shoes_copies": "Keep copies on the disk to start without the internet",
+	"m_shoes_list_from_sets": "Add from ready ones",
+	"m_shoes_list_from_link": "Add from a link",
+	"m_shoes_sets_title": "Ready sets",
+	"m_shoes_sets_search": "Find a set",
+	"m_shoes_sets_none": "Nothing found",
+	"m_shoes_sets_covered": "Part of “{title}”",
+	"m_shoes_sets_there": "This list is already there, its settings will not change",
+	"m_shoes_sets_social": "Social networks and messengers",
+	"m_shoes_sets_media": "Video and music",
+	"m_shoes_sets_ai": "AI",
+	"m_shoes_sets_developer": "Work and development",
+	"m_shoes_sets_cloud": "Large companies and clouds",
+	"m_shoes_sets_gaming": "Games",
+	"m_shoes_sets_restricted": "Restricted",
+	"m_shoes_sets_ads": "Ads",
+	"m_shoes_routes_not_added": "The router refused some of the routes: these addresses go past the tunnel",
+	"m_shoes_routes_not_removed": "The router kept some routes that are no longer needed: these addresses still go through the tunnel",
+	"m_shoes_routes_not_recorded": "The routes are correct, but the record of them was not saved to the disk",
+	"m_shoes_routes_other": "Not all routes were written: some addresses may go past the tunnel",
 	"m_terminal_page_title": "Terminal — AWG Manager",
 	"m_terminal_previous_ended": "The previous session has ended",
 	"m_terminal_state_connecting": "Connecting…",
@@ -7433,6 +7855,14 @@
 	"tunnel_state_reason_not_running": "turned on, but not running",
 	"tunnel_status_load_failed": "Could not load the tunnel state",
 	"save_error_title": "Not saved",
+	"module_down_absent": "The “{title}” component is not installed",
+	"module_down_stopped": "The “{title}” component is not running",
+	"module_down_starting": "The “{title}” component is still starting",
+	"module_down_waiting": "The “{title}” component is not running: it is waiting for another component or a tunnel",
+	"module_down_failed": "The “{title}” component is not running: it stopped because of an error",
+	"module_down_outdated": "The “{title}” component is not running: it needs an update",
+	"module_down_silent": "The “{title}” component is not responding",
+	"module_down_retry": "Check again",
 	"servers_wg_save_partial_note": "What was already applied stays in effect.",
 	"servers_wg_asc_unverified": "The server was created, but its obfuscation is not confirmed — check its settings",
 	"servers_reset_failed": "Not reset",
