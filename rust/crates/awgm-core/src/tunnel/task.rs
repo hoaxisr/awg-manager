@@ -859,8 +859,24 @@ impl Task {
                     Err(_) if t.peer().endpoint != old.peer().endpoint => self.change_mem(|m| m.endpoint.take().is_some()),
                     _ => {}
                 }
+                if r.result.is_ok() && t.wan() != old.wan() && self.conf_up(t).await == Some(true) {
+                    self.rebound(t);
+                }
                 r.result.map(|_| false)
             }
+        }
+    }
+
+    /// Смена WAN у поднятого nativewg применена: в память — новый, иначе состояние показывало бы
+    /// прежний, а в авто-режиме первое событие WAN дало бы лишнее перенацеливание (I4). `Auto` — выбор
+    /// модели, как у старта; поднятых нет — прежний, как у `retarget`: `Wan(Up)` его заменит.
+    fn rebound(&mut self, t: &Tunnel) {
+        let wan = match t.wan() {
+            WanRef::Iface(w) => Some(w.clone()),
+            auto => self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(auto).ok(),
+        };
+        if let Some(w) = wan {
+            self.change_mem(|m| m.active_wan.replace(w.clone()) != Some(w));
         }
     }
 
@@ -892,14 +908,14 @@ impl Task {
     /// Р5: поднят не нами при намерении «выключен» — не трогаем, и полным применением тоже
     /// (`stale` остаётся). Карта не прочитана — тоже не трогаем.
     async fn external(&self, t: &Tunnel) -> bool {
-        if t.enabled() {
-            return false;
-        }
-        let Some(l) = t.link() else { return false };
-        match self.w.ndms.ifaces().snapshot(Duration::MAX).await {
-            Ok(map) => map.get(l.ndms()).is_some_and(|i| i.conf == "running"),
-            Err(_) => true,
-        }
+        !t.enabled() && t.link().is_some() && self.conf_up(t).await.unwrap_or(true)
+    }
+
+    /// Поднята ли запись, по карте; `None` — записи нет в `link` или карта не прочитана.
+    async fn conf_up(&self, t: &Tunnel) -> Option<bool> {
+        let l = t.link()?;
+        let map = self.w.ndms.ifaces().snapshot(Duration::MAX).await.ok()?;
+        Some(map.get(l.ndms()).is_some_and(|i| i.conf == "running"))
     }
 
     async fn set_stale(&self, on: bool) {
@@ -4217,6 +4233,57 @@ mod tests {
         }
     }
 
+    // Состояние после смены WAN показывает новый: явная привязка — она, и когда это не WAN модели
+    // (`Wireguard0`), авто — выбор модели. Списков сверх обычной правки нет, событие WAN после неё
+    // лишнего не шлёт. Мутация: память прежняя / явная только из модели → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_wan_edit_updates_active_wan() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.wg.set("nwg2", vec![live("192.0.2.1:51820", true)]);
+        x.adopted().await;
+        let mut lists = Vec::new();
+        x.edit(x.rename()).await;
+        lists.push(x.gets());
+        for (wan, active) in [(WanRef::Iface("Wireguard0".into()), "Wireguard0"), (WanRef::Auto, "PPPoE0")] {
+            let before = x.gets();
+            x.edit(record::TunnelEdit { wan: Some(wan), ..record::TunnelEdit::default() }).await;
+            assert_eq!(x.reason(), None);
+            assert_eq!(observe(&x.w, &x.t(), &x.mem()).await.active_wan.as_deref(), Some(active));
+            lists.push(x.gets() - before);
+        }
+        // Чтение адреса пира — одно на смену, список — один, как у любой правки.
+        assert_eq!(lists, [1, 2, 2]);
+        let posts = x.posts().len();
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert_eq!(x.posts().len(), posts, "{:?}", x.posts());
+    }
+
+    // Отказ правки и лежащая запись память не меняют; поднятая не нами — меняет. Мутация: без
+    // проверки итога / без проверки, что поднята → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_wan_edit_keeps_active_wan_unless_applied_to_raised() {
+        for (conf, enabled, ok, want) in [
+            ("running", true, true, "Wireguard0"),
+            ("running", false, true, "Wireguard0"),
+            ("running", true, false, "PPPoE0"),
+            ("disabled", false, true, "PPPoE0"),
+        ] {
+            let mut x = fx(Be::N, "running", None, |_| {}).await;
+            x.wg.set("nwg2", vec![live("192.0.2.1:51820", true)]);
+            x.adopted().await;
+            x.intent(enabled).await;
+            x.conf(conf);
+            if !ok {
+                x.f.rule("allow-ips", Reply::Status("nope"));
+            }
+            // Вместе с сервером: правка лежащей тоже применяется.
+            let e = peer_edit(&x.t(), |p| p.endpoint = "192.0.2.7:2408".into());
+            x.edit(record::TunnelEdit { wan: Some(WanRef::Iface("Wireguard0".into())), ..e }).await;
+            assert_eq!(x.mem().active_wan.as_deref(), Some(want), "{conf} {enabled} {ok}");
+        }
+    }
+
     // Полное применение до нового резолва: имя не разрешилось — пир остаётся на прежнем IPv6-адресе,
     // а не на заглушке. Мутация: адрес не передан → красный.
     #[tokio::test(start_paused = true)]
@@ -4420,6 +4487,13 @@ mod tests {
             x.edit(x.rename()).await;
             assert_eq!(x.sent(), (0, 0), "{be:?}: {:?}", x.posts());
             assert!(x.t().stale(), "{be:?}");
+            // Карта не прочитана — неизвестно, лежит ли: применение и не начинается (его отказ
+            // оставил бы причину). Мутация: молчащая карта = «лежит» → красный.
+            x.f.rule("", Reply::FailList);
+            x.w.ndms.ifaces().mark_dirty();
+            x.ev(Event::KmodLoaded);
+            x.sync().await;
+            assert_eq!((x.sent(), x.reason()), ((0, 0), None), "{be:?}: {:?}", x.posts());
         }
     }
 
