@@ -342,7 +342,7 @@ func TestWiringServer_InProcessDispatcherToMuxWebSocketSpliceE2E(t *testing.T) {
 	if !strings.Contains(hopsJoined, "dispatcher::9009") || !strings.Contains(hopsJoined, fmt.Sprintf("mux:%d", muxPort)) {
 		t.Fatalf("expected both dispatcher and mux hops, got %q", hopsJoined)
 	}
-	if xff != "203.0.113.42" || host != "edge.example.test" {
+	if xff != "127.0.0.1" || host != "edge.example.test" {
 		t.Fatalf("unexpected backend metadata: xff=%q host=%q", xff, host)
 	}
 

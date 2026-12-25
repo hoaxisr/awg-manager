@@ -58,7 +58,7 @@ type replaceIn struct {
 type replaceOut struct {
 	TunnelID string   `json:"tunnelId"`
 	Replaced bool     `json:"replaced"`
-	Warnings []string `json:"warnings,omitempty" jsonschema:"non-fatal problems: the tunnel failed to start again after the replace, or its new address conflicts with another interface — show these to the user"`
+	Warnings []string `json:"warnings,omitempty" jsonschema:"non-fatal problems: an error occurred while starting the tunnel again after the replace, or its new address conflicts with another interface — show these to the user"`
 }
 
 type exportOut struct {

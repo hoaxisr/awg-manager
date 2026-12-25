@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/cdndispatcher"
 	"github.com/hoaxisr/awg-manager/internal/testutil"
 	"github.com/hoaxisr/awg-manager/internal/xhttpserver"
 	"github.com/hoaxisr/awg-manager/internal/xhttpserver/xhttptest"
@@ -329,6 +331,59 @@ func TestXHTTPServer_PreAuthAutoExpiry(t *testing.T) {
 		t.Fatalf("expiry took %s: daemon ignored pre_auth_ttl_ms", fastest)
 	}
 	post("preauth_after_ttl")
+}
+
+// Пределы «на адрес» за диспетчером: клиенты CDN считаются порознь по адресу,
+// который сообщил узел CDN; у остальных адрес — адрес соединения.
+func TestXHTTPServer_PerAddressLimitBehindDispatcher(t *testing.T) {
+	echoIP, echoPort, _, closeEcho := startEchoTCPServer(t)
+	defer closeEcho()
+	const clientUUID = "11111111-2222-3333-4444-555555555555"
+	authPrefix := xhttptest.BuildVLESSReq(t, clientUUID, echoIP, echoPort, nil)[:17]
+	srv := newCServer(t, xhttpserver.Config{
+		ListenAddr:       testutil.FreeAddr(t),
+		PathPrefix:       "/cdn-bridge",
+		Clients:          []string{clientUUID},
+		TrustedProxies:   []string{"127.0.0.1/32"},
+		MaxSessionsPerIP: 2,
+		Egress:           xhttpserver.EgressConfig{Mode: "direct", AllowPrivateDestinations: true},
+	})
+	if err := srv.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer srv.Stop()
+	d := cdndispatcher.NewWithDataDir(t.TempDir(), cdndispatcher.Config{
+		XrayTarget:     "http://" + srv.Addr(),
+		XrayPathPrefix: "/cdn-bridge",
+	})
+
+	sid := 0
+	open := func(remote, client string) int {
+		sid++
+		r := httptest.NewRequest(http.MethodPost, "/cdn-bridge/?sid=addr_"+strconv.Itoa(sid)+"&page=0", bytes.NewReader(authPrefix))
+		r.RemoteAddr = remote + ":40000"
+		for _, name := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
+			r.Header.Set(name, client)
+		}
+		w := httptest.NewRecorder()
+		d.ServeHTTP(w, r)
+		return w.Code
+	}
+	const cdnNode = "172.71.1.2"
+	for i, step := range []struct {
+		remote, client string
+		want           int
+	}{
+		{cdnNode, "203.0.113.1", 200}, {cdnNode, "203.0.113.1", 200}, {cdnNode, "203.0.113.1", 429},
+		{cdnNode, "203.0.113.2", 200}, // другой клиент того же узла
+		{"127.0.0.1", "203.0.113.11", 200}, {"127.0.0.1", "203.0.113.12", 200}, {"127.0.0.1", "203.0.113.13", 429},
+		{"192.0.2.7", "203.0.113.21", 200}, {"192.0.2.7", "203.0.113.22", 200}, {"192.0.2.7", "203.0.113.23", 429},
+		{"192.0.2.8", "203.0.113.21", 200},
+	} {
+		if got := open(step.remote, step.client); got != step.want {
+			t.Errorf("шаг %d, соединение %s, заголовок %s: код %d, want %d", i, step.remote, step.client, got, step.want)
+		}
+	}
 }
 
 func TestXHTTPServer_TrustedProxyAndSpoofedForwardedFor(t *testing.T) {

@@ -1460,3 +1460,48 @@ func TestColdStart_AddressInUse_PlainText(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// Правка туннеля без связи до ядра не дошла (адрес сервера не узнать) — её
+// доводит возобновление после возврата WAN, и только один раз.
+func TestResume_DeliversPendingConf(t *testing.T) {
+	ctx := context.Background()
+	osv5, _, rec := newOS5Lifecycle(t)
+	wg4 := &MockWGClient{}
+	for name, tc := range map[string]struct {
+		op interface {
+			ApplyConfig(context.Context, string, string) error
+			Resume(context.Context, string) error
+		}
+		wg *MockWGClient
+	}{
+		"os5": {osv5, osv5.wg.(*MockWGClient)},
+		"os4": {NewOperatorOS4(nil, nil, wg4, &MockBackend{}, &MockFirewall{}), wg4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resume := func(want int) {
+				t.Helper()
+				if err := tc.op.Resume(ctx, "awg10"); err != nil {
+					t.Fatal(err)
+				}
+				if len(tc.wg.SetConfCalls) != want {
+					t.Fatalf("setconf: %v, ожидалось %d", tc.wg.SetConfCalls, want)
+				}
+			}
+			resume(0)
+			tc.wg.setConfError = errors.New("resolve")
+			if err := tc.op.ApplyConfig(ctx, "awg10", "x.conf"); err == nil {
+				t.Fatal("ожидался отказ")
+			}
+			resume(2) // имя всё ещё не узнать — правка ждёт дальше
+			tc.wg.setConfError = nil
+			resume(3)
+			if got := tc.wg.SetConfCalls[2].Path; got != tunnel.NewNames("awg10").ConfPath {
+				t.Fatalf("файл %q", got)
+			}
+			resume(3)
+		})
+	}
+	if !hasCall(rec.Calls, "/opt/sbin/ip link set up dev opkgtun10") {
+		t.Fatalf("линк не поднят: %v", rec.Calls)
+	}
+}

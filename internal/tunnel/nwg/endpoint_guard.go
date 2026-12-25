@@ -91,6 +91,9 @@ type guardEntry struct {
 	// предупредили (см. ветку guardNDMS в guardSweep). Без этой памяти
 	// предупреждение печаталось бы каждые guardInterval.
 	warnedNoV4 string
+	// paused — пира этой записи сейчас меняют (guardPause): страж не
+	// действует, см. guardCurrent.
+	paused bool
 }
 
 // guardModeForEndpoint решает, как страж следит за endpoint'ом:
@@ -161,6 +164,28 @@ func (o *OperatorNativeWG) guardGet(id string) (guardEntry, bool) {
 	defer o.guardMu.Unlock()
 	e, ok := o.guard[id]
 	return e, ok
+}
+
+// guardCurrent — запись стража всё ещё та, что в снимке e, и её пира не меняют.
+func (o *OperatorNativeWG) guardCurrent(id string, e guardEntry) bool {
+	cur, ok := o.guardGet(id)
+	return ok && !cur.paused && cur.mode == e.mode && cur.pubkey == e.pubkey && cur.iface == e.iface && cur.spec == e.spec
+}
+
+// guardPause останавливает стража на время замены пира: по прежней записи он
+// вернул бы снятого пира или прежний адрес. Новая запись (Register, Replace)
+// приходит уже без паузы; прежнюю, если она осталась, отпускает resume.
+func (o *OperatorNativeWG) guardPause(id string) (resume func()) {
+	set := func(paused bool) {
+		o.guardMu.Lock()
+		defer o.guardMu.Unlock()
+		if e, ok := o.guard[id]; ok {
+			e.paused = paused
+			o.guard[id] = e
+		}
+	}
+	set(true)
+	return func() { set(false) }
 }
 
 // guardReplaceIfPresent обновляет запись, только если туннель всё ещё в
@@ -315,7 +340,7 @@ func (o *OperatorNativeWG) guardSweep(ctx context.Context) {
 			// Гонка со Stop/Delete/SyncPeer здесь опаснее, чем там:
 			// wg set правит эфемерное состояние ядра, а это — конфиг
 			// NDMS, который переживёт и рестарт, и ребут.
-			if cur, ok := o.guardGet(id); !ok || cur.pubkey != e.pubkey || cur.iface != e.iface || cur.spec != e.spec {
+			if !o.guardCurrent(id, e) {
 				continue
 			}
 			// Команда по снятому интерфейсу создала бы его заново (F546).
@@ -366,7 +391,7 @@ func (o *OperatorNativeWG) guardSweep(ctx context.Context) {
 				continue
 			}
 			// Перепроверка перед дорогой операцией — как в двух ветках выше.
-			if cur, ok := o.guardGet(id); !ok || cur.pubkey != e.pubkey || cur.iface != e.iface || cur.spec != e.spec {
+			if !o.guardCurrent(id, e) {
 				continue
 			}
 			stored, lookupErr := o.tunnelLookup(id)
@@ -401,7 +426,7 @@ func (o *OperatorNativeWG) guardSweep(ctx context.Context) {
 		// мог удалить или заменить запись, пока sweep резолвил и читал
 		// wg show — wg set по устаревшей записи воскресил бы удалённого
 		// пира (wg set создаёт пира, если ключа на интерфейсе нет).
-		if cur, ok := o.guardGet(id); !ok || cur.pubkey != e.pubkey || cur.iface != e.iface || cur.spec != e.spec {
+		if !o.guardCurrent(id, e) {
 			continue
 		}
 		if err := wgToolRun(ctx, bin, "set", e.iface, "peer", e.pubkey, "endpoint", expected); err != nil {

@@ -15,6 +15,8 @@ const h = await vi.hoisted(async () => {
 		goto: vi.fn(),
 		refetch: vi.fn(),
 		getTunnel: vi.fn(),
+		update: vi.fn(),
+		restart: vi.fn(),
 		before: null as ((nav: unknown) => void) | null,
 	};
 });
@@ -29,7 +31,7 @@ vi.mock('$lib/stores/tunnels', async () => {
 		tunnels: {
 			subscribe: h.list.subscribe, refetch: h.refetch, invalidate: vi.fn(),
 			connectivityMap: writable(new Map()), unsettled: writable(new Set()), linkGeneration: () => 0, updateConnectivity: vi.fn(),
-			start: vi.fn(), stop: vi.fn(),
+			start: vi.fn(), stop: vi.fn(), update: h.update, restart: h.restart,
 		},
 	};
 });
@@ -48,6 +50,8 @@ vi.stubGlobal('ResizeObserver', class {
 	disconnect() {}
 });
 
+import { m } from '$lib/i18n';
+import { notifications } from '$lib/stores/notifications';
 import Page from './+page.svelte';
 
 const info = (up: boolean) => ({ opkgTunExists: up, processRunning: up, interfaceUp: up }) as AWGTunnel['stateInfo'];
@@ -172,5 +176,34 @@ describe('карточка туннеля: несохранённые правк
 		expect(navigate(`${get(h.page).url.pathname}?tab=routing`).cancel).not.toHaveBeenCalled();
 		expect(navigate('/', { willUnload: true, to: null }).cancel).toHaveBeenCalled();
 		expect(question()).toBeNull();
+	});
+});
+
+describe('карточка туннеля: «Сохранить и перезапустить»', () => {
+	const spies = {
+		warning: vi.spyOn(notifications, 'warning'),
+		success: vi.spyOn(notifications, 'success'),
+		error: vi.spyOn(notifications, 'error'),
+	};
+	async function saveRestart() {
+		await open();
+		await fireEvent.click(screen.getByRole('button', { name: m.tunnel_edit_header_save_restart() }));
+	}
+
+	it('предупреждения о правке показаны', async () => {
+		h.update.mockResolvedValue(tunnel({ warnings: ['адрес пересекается с nwg3'] }));
+		h.restart.mockResolvedValue(undefined);
+		await saveRestart();
+		await waitFor(() => expect(spies.success).toHaveBeenCalledWith(m.tunnel_detail_saved_restarted()));
+		expect(spies.warning.mock.calls).toEqual([['адрес пересекается с nwg3']]);
+		expect(h.restart).toHaveBeenCalledWith('t1');
+	});
+
+	it('перезапуск не удался — видно, что правка сохранена', async () => {
+		h.update.mockResolvedValue(tunnel());
+		h.restart.mockRejectedValue(new Error('нет маршрута до eth3'));
+		await saveRestart();
+		await waitFor(() => expect(spies.error.mock.calls[0]?.[0]).toBe(m.tunnel_saved_not_restarted({ name: 'NL', reason: 'нет маршрута до eth3' })));
+		expect(spies.success).not.toHaveBeenCalled();
 	});
 });

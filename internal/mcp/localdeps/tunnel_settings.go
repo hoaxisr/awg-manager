@@ -102,11 +102,15 @@ func (l *Local) UpdateTunnelSettings(ctx context.Context, in mcpsrv.TunnelSettin
 		return mcpsrv.TunnelDetail{}, nil, err
 	}
 	l.tunnelLog.Info("update", stored.Name, "Tunnel settings changed (MCP)")
+	warnings := edited.Warnings
+	if edited.StartError != "" {
+		warnings = append(warnings, "the settings are saved, but restarting the tunnel to apply them failed: "+edited.StartError)
+	}
 	detail, err := l.GetTunnel(ctx, in.TunnelID)
 	if err != nil {
-		return mcpsrv.TunnelDetail{}, edited.Warnings, fmt.Errorf("the settings are applied, but the tunnel could not be read back: %w", err)
+		return mcpsrv.TunnelDetail{}, warnings, fmt.Errorf("the settings are applied, but the tunnel could not be read back: %w", err)
 	}
-	return detail, edited.Warnings, nil
+	return detail, warnings, nil
 }
 
 // ispChoice is ispInterface backwards: the stored connection as the value

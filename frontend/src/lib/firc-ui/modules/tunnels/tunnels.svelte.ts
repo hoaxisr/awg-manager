@@ -1,6 +1,7 @@
 import { fetchInterfaces, interfaces } from "../../data/interfaces.svelte";
 import { t } from "../../data/locale.svelte";
 import { settings } from "../settings/settings.svelte";
+import { loadStrategies } from "./strategies.svelte";
 
 import type {
   DesyncGroup,
@@ -17,7 +18,8 @@ import type {
 import { overlay, toast } from "../../utils/events";
 import { fetcher, HttpError } from "../../utils/fetcher";
 import { inboundRefusal } from "./inbounds";
-import { deviceProblem, restartingDevices } from "./tunnel-editor";
+import { lacksTestFile } from "./speed-choice";
+import { deviceProblem, fetchViaRefusal, restartingDevices } from "./tunnel-editor";
 import {
   defaultDesyncTunnel,
   defaultTunnel,
@@ -71,6 +73,7 @@ export class TunnelsStore {
   }
 
   get dirty() {
+    if (this.data.some(lacksTestFile)) return true;
     return JSON.stringify(plain($state.snapshot(this.data) as Tunnel[])) !== this.#baseline;
   }
 
@@ -279,6 +282,12 @@ export class TunnelsStore {
     this.saving = true;
     this.fieldError = null;
     for (const tn of this.data) {
+      if (lacksTestFile(tn)) {
+        const error = t("Enter the address of a test file: without it speed cannot be measured");
+        this.fieldError = { tunnel: tn.id, field: "bandwidth.url", error };
+        this.saving = false;
+        return;
+      }
       const refusal = inboundRefusal(
         tn.inbounds,
         this.data.filter((o) => o.key !== tn.key),
@@ -301,7 +310,8 @@ export class TunnelsStore {
       void fetchInterfaces();
       void this.pollState();
     } catch (error) {
-      this.fieldError = fieldRefusal(error);
+      const refusal = fieldRefusal(error);
+      this.fieldError = refusal && { ...refusal, error: fetchViaRefusal(refusal.error, t) };
       if (savedNotApplied(error)) await this.load();
     } finally {
       overlay.hide();
@@ -435,15 +445,23 @@ export class TunnelsStore {
     if (!this.#active) return;
     if (document.visibilityState === "visible") {
       void this.pollState();
+      this.#refreshStrategies();
       this.#arm();
     } else {
       this.#disarm();
     }
   };
 
+  #refreshStrategies() {
+    if (this.data.some((tunnel) => tunnel.desync)) void loadStrategies(true);
+  }
+
   #arm() {
     this.#disarm();
-    this.#timer = setInterval(() => void this.pollState(), STATE_POLL_MS);
+    this.#timer = setInterval(() => {
+      void this.pollState();
+      this.#refreshStrategies();
+    }, STATE_POLL_MS);
     this.polling = true;
   }
 

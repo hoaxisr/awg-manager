@@ -10,11 +10,76 @@
 
   let { store, tunnel = $bindable() }: { store: TunnelsStore; tunnel: ClientTunnel } = $props();
 
+  const isLatency = $derived(tunnel.select === "latency");
+  const timeoutMax = $derived(isLatency ? 60 : 600);
   const timeoutBad = $derived(
     !Number.isInteger(tunnel.advanced.timeout) ||
       tunnel.advanced.timeout < 1 ||
-      tunnel.advanced.timeout > 600,
+      tunnel.advanced.timeout > timeoutMax,
   );
+  const refusal = $derived(store.refusalFor(tunnel.id));
+  const parseUrls = (val: string) =>
+    val
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  let urlsDraft = $state("");
+  $effect(() => {
+    const joined = (tunnel.checkUrls ?? []).join("\n");
+    if (parseUrls(urlsDraft).join("\n") !== joined) {
+      urlsDraft = joined;
+    }
+  });
+  const hasCheckUrls = $derived((tunnel.checkUrls?.length ?? 0) > 0);
+  const selIv = $derived(
+    tunnel.selectedCheckInterval === undefined ? 0 : tunnel.selectedCheckInterval,
+  );
+  const selIvBad = $derived(!Number.isInteger(selIv) || selIv < 0 || selIv >= tunnel.interval);
+  const tol = $derived(tunnel.tolerance === undefined ? 50 : tunnel.tolerance);
+  const tolBad = $derived(!Number.isInteger(tol) || tol < 0 || tol > 10000);
+  let idleEl: HTMLInputElement | undefined = $state();
+  let idleBadInput = $state(false);
+  let lastIdleWant = "";
+  const idleBad = $derived(
+    idleBadInput ||
+      (tunnel.idleTimeout != null &&
+        (!Number.isInteger(tunnel.idleTimeout) ||
+          tunnel.idleTimeout < 0 ||
+          tunnel.idleTimeout > 86400 ||
+          (tunnel.idleTimeout > 0 && tunnel.idleTimeout < tunnel.interval))),
+  );
+  $effect(() => {
+    const want = tunnel.idleTimeout == null ? "" : String(tunnel.idleTimeout);
+    const changed = want !== lastIdleWant;
+    lastIdleWant = want;
+    if (changed) idleBadInput = false;
+    if (idleEl && !idleBadInput && idleEl.value !== want) {
+      idleEl.value = want;
+    }
+  });
+  function onCheckUrls(e: Event) {
+    urlsDraft = (e.currentTarget as HTMLTextAreaElement).value;
+    tunnel.checkUrls = parseUrls(urlsDraft);
+    if (tunnel.checkUrls.length === 0) tunnel.checkStatus = "";
+  }
+  function onCheckUrlsBlur() {
+    urlsDraft = (tunnel.checkUrls ?? []).join("\n");
+  }
+  function onIdleInput(e: Event) {
+    const el = e.currentTarget as HTMLInputElement;
+    if (el.validity?.badInput) {
+      idleBadInput = true;
+      return;
+    }
+    idleBadInput = false;
+    const raw = el.value.trim();
+    tunnel.idleTimeout = raw === "" ? undefined : Number(raw);
+  }
+  function onIdleBlur() {
+    if (!idleEl || !idleBadInput) return;
+    idleBadInput = false;
+    idleEl.value = tunnel.idleTimeout == null ? "" : String(tunnel.idleTimeout);
+  }
   const tcpPort = $derived(store.stateOf(tunnel.id)?.tcpPort ?? 0);
   const tcpSkipped = $derived(
     skippedLabels(store.stateOf(tunnel.id)?.tcpSkipped ?? [], interfaces.list),
@@ -45,13 +110,20 @@
   <div class="row">
     <div class="label">
       <div class="name">{t("Connect timeout")}</div>
-      <div class="hint">{t("How long to wait for a node to answer a new connection")}</div>
+      <div class="hint">
+        {isLatency
+          ? t("How long to wait for a node check, 1 to 60 s")
+          : t("How long to wait for a node to answer a new connection")}
+      </div>
+      {#if refusal?.field === "advanced.timeout"}
+        <div class="hint bad">{refusal.error}</div>
+      {/if}
     </div>
     <div class="controls">
       <input
         type="number"
         min="1"
-        max="600"
+        max={timeoutMax}
         aria-label={t("Connect timeout")}
         class:invalid={timeoutBad}
         aria-invalid={timeoutBad}
@@ -60,6 +132,118 @@
       <span class="unit">{t("s")}</span>
     </div>
   </div>
+  {#if isLatency}
+    <div class="row">
+      <div class="label">
+        <div class="name">{t("Active node check")}</div>
+        <div class="hint">
+          {t("How often to check active nodes; 0 uses the main interval")}
+        </div>
+        {#if refusal?.field === "selectedCheckInterval"}
+          <div class="hint bad">{refusal.error}</div>
+        {/if}
+      </div>
+      <div class="controls">
+        <input
+          type="number"
+          min="0"
+          max="86400"
+          aria-label={t("Active node check")}
+          class:invalid={selIvBad}
+          aria-invalid={selIvBad}
+          bind:value={tunnel.selectedCheckInterval}
+        />
+        <span class="unit">{t("s")}</span>
+      </div>
+    </div>
+    <div class="row">
+      <div class="label">
+        <div class="name">{t("Latency margin")}</div>
+        <div class="hint">{t("Switch only when a reserve is faster by more than this")}</div>
+        {#if refusal?.field === "tolerance"}
+          <div class="hint bad">{refusal.error}</div>
+        {/if}
+      </div>
+      <div class="controls">
+        <input
+          type="number"
+          min="0"
+          max="10000"
+          aria-label={t("Latency margin")}
+          class:invalid={tolBad}
+          aria-invalid={tolBad}
+          bind:value={tunnel.tolerance}
+        />
+        <span class="unit">{t("ms")}</span>
+      </div>
+    </div>
+  {/if}
+  <div class="row">
+    <div class="label">
+      <div class="name">{t("Idle pause")}</div>
+      <div class="hint">
+        {t("Pause background checks when there is no traffic; empty uses the default")}
+      </div>
+      {#if refusal?.field === "idleTimeout"}
+        <div class="hint bad">{refusal.error}</div>
+      {/if}
+    </div>
+    <div class="controls">
+      <input
+        type="number"
+        min="0"
+        max="86400"
+        aria-label={t("Idle pause")}
+        placeholder={isLatency ? String(Math.max(1800, tunnel.interval)) : "0"}
+        class:invalid={idleBad}
+        aria-invalid={idleBad}
+        bind:this={idleEl}
+        oninput={onIdleInput}
+        onblur={onIdleBlur}
+      />
+      <span class="unit">{t("s")}</span>
+    </div>
+  </div>
+  <div class="row">
+    <div class="label">
+      <div class="name">{t("Custom check URLs")}</div>
+      <div class="hint">{t("One URL per line, up to 8; empty uses the global check address")}</div>
+      {#if refusal?.field.startsWith("checkUrls")}
+        <div class="hint bad">{refusal.error}</div>
+      {/if}
+    </div>
+    <div class="controls">
+      <textarea
+        rows="3"
+        class="wide"
+        aria-label={t("Custom check URLs")}
+        placeholder="https://example.com/"
+        value={urlsDraft}
+        oninput={onCheckUrls}
+        onblur={onCheckUrlsBlur}
+      ></textarea>
+    </div>
+  </div>
+  {#if hasCheckUrls}
+    <div class="row">
+      <div class="label">
+        <div class="name">{t("Accepted HTTP codes")}</div>
+        <div class="hint">{t("Examples: *, 204, 200-299")}</div>
+        {#if refusal?.field === "checkStatus"}
+          <div class="hint bad">{refusal.error}</div>
+        {/if}
+      </div>
+      <div class="controls">
+        <input
+          type="text"
+          class="wide"
+          aria-label={t("Accepted HTTP codes")}
+          placeholder={(tunnel.checkUrls?.length ?? 0) > 1 ? "200-299" : ""}
+          bind:value={tunnel.checkStatus}
+        />
+      </div>
+    </div>
+  {/if}
   <div class="row">
     <div class="label">
       <div class="name">{t("Certificate check")}</div>

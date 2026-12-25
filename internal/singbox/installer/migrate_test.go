@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"testing"
+
+	"github.com/hoaxisr/awg-manager/internal/testutil"
 )
 
 type fakeLifecycle struct {
@@ -205,5 +208,35 @@ func TestIsLegacyOpkgInstalled_PositivePath(t *testing.T) {
 	}
 	if inst.IsLegacyOpkgInstalled(context.Background()) {
 		t.Error("IsLegacyOpkgInstalled should return false on opkg error")
+	}
+}
+
+// Удаление прежнего пакета, прерванное сроком, успевает записать базу opkg.
+func TestDefaultOpkgRemove_InterruptedWritesStatus(t *testing.T) {
+	// Прогон из фона оболочки наследует игнорирование SIGINT, а sh такой сигнал
+	// перехватить не может. Notify возвращает потомкам действие по умолчанию.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	defer signal.Stop(sig)
+
+	dir := t.TempDir()
+	ready, status := filepath.Join(dir, "ready"), filepath.Join(dir, "status")
+	script := "#!/bin/sh\n[ \"$*\" = 'remove sing-box-naive' ] || exit 9\n" +
+		"trap 'echo saved > " + status + "; exit 130' INT\n: > " + ready + "\nwhile :; do sleep 0.05; done\n"
+	if err := os.WriteFile(filepath.Join(dir, "opkg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- defaultOpkgRemove(ctx) }()
+	testutil.WaitFor(t, func() bool { _, err := os.Stat(ready); return err == nil }, "opkg не запустился")
+	cancel()
+	if err := <-done; err == nil {
+		t.Error("прерванное удаление сочтено удачным")
+	}
+	if _, err := os.Stat(status); err != nil {
+		t.Errorf("база не записана: %v", err)
 	}
 }

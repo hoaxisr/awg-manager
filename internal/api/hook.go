@@ -42,6 +42,7 @@ type HookHandler struct {
 	endpointNudge func()
 	wanNudge      func() // nil — выключено; см. SetWANChangeNudge
 	ipv4Running   func(ndmsID string)
+	linkChanged   func(ndmsID string)
 	ifDestroyed   func(ndmsID string)
 	wanPublic     func(ndmsID string) bool // nil — проверка «потерянного» WAN выключена
 	uptime        func() float64           // nil — events.ReadUptime; см. SetUptimeReader
@@ -106,6 +107,12 @@ func (h *HookHandler) SetWANPublicCheck(fn func(ndmsID string) bool) {
 // (F497; ядро снимает `default dev` на down/up интерфейса).
 func (h *HookHandler) SetIPv4RunningHook(fn func(ndmsID string)) {
 	h.ipv4Running = fn
+}
+
+// SetLinkHook — колбэк на iflayerchanged layer=link, level=pending|running,
+// ЛЮБОГО интерфейса. У Wireguard это потеря и возврат рукопожатия.
+func (h *HookHandler) SetLinkHook(fn func(ndmsID string)) {
+	h.linkChanged = fn
 }
 
 // SetIfDestroyedHook — колбэк на снятие ЛЮБОГО интерфейса NDMS, своё или чужое.
@@ -242,6 +249,9 @@ func (h *HookHandler) Handle(event events.Event) {
 	if event.Type == events.EventIfLayerChanged {
 		if event.Layer == "ipv4" && event.Level == "running" && h.ipv4Running != nil {
 			go h.ipv4Running(event.ID)
+		}
+		if event.Layer == "link" && (event.Level == "running" || event.Level == "pending") && h.linkChanged != nil {
+			go h.linkChanged(event.ID)
 		}
 		if event.Layer == "ipv4" {
 			h.handleWANLayerEvent(event)

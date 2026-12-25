@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import pako from 'pako';
 import { render, fireEvent, screen, waitFor } from '@testing-library/svelte';
+import { m } from '$lib/i18n';
+import { notifications } from '$lib/stores/notifications';
 import ReplaceTunnelConfigModal from './ReplaceTunnelConfigModal.svelte';
 
 const replaceConfig = vi.fn();
@@ -79,4 +81,44 @@ describe('ReplaceTunnelConfigModal', () => {
 
 		expect(screen.getByText(/длиннее 256 байт/)).toBeTruthy();
 	});
+
+	it.each([
+		{ name: 'не запустился — причина вместо «заменена»', startError: 'адрес занят' },
+		{ name: 'запустился — «заменена»', startError: undefined }
+	])('конфигурация заменена, туннель $name', async ({ startError }) => {
+		replaceConfig.mockResolvedValue({ id: 'awg5', startError });
+		const warning = vi.spyOn(notifications, 'warning');
+		const success = vi.spyOn(notifications, 'success');
+		const onreplaced = vi.fn();
+		render(ReplaceTunnelConfigModal, { props: { ...PROPS, running: true, onreplaced } });
+
+		await fireEvent.click(screen.getByRole('button', { name: m.tunnel_edit_import_tab_paste() }));
+		await fireEvent.input(screen.getByPlaceholderText(/\[Interface\]/), { target: { value: '[Interface]' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Заменить' }));
+
+		await waitFor(() => expect(onreplaced).toHaveBeenCalled());
+		expect(warning.mock.calls.map((c) => c[0])).toEqual(
+			startError ? [m.tunnel_detail_saved_not_started({ reason: startError })] : []
+		);
+		expect(success.mock.calls.map((c) => c[0])).toEqual(startError ? [] : [m.tunnel_edit_replace_done()]);
+	});
+
+	it.each([{ startError: 'адрес занят' }, { startError: undefined }])(
+		'замена отклонена, прежний туннель: $startError',
+		async ({ startError }) => {
+			replaceConfig.mockRejectedValue(Object.assign(new Error('строка 3'), { body: { data: startError && { startError, warnings: ['автозапуск не восстановлен'] } } }));
+			const warning = vi.spyOn(notifications, 'warning');
+			const error = vi.spyOn(notifications, 'error');
+			render(ReplaceTunnelConfigModal, { props: { ...PROPS, running: true } });
+
+			await fireEvent.click(screen.getByRole('button', { name: m.tunnel_edit_import_tab_paste() }));
+			await fireEvent.input(screen.getByPlaceholderText(/\[Interface\]/), { target: { value: '[Interface]' } });
+			await fireEvent.click(screen.getByRole('button', { name: 'Заменить' }));
+
+			await waitFor(() => expect(error.mock.calls[0]?.[0]).toBe(m.tunnel_edit_replace_failed({ name: PROPS.tunnelName, reason: 'строка 3' })));
+			expect(warning.mock.calls.map((c) => c[0])).toEqual(
+				startError ? [m.tunnel_edit_replace_failed_not_started({ reason: startError }), 'автозапуск не восстановлен'] : []
+			);
+		}
+	);
 });
