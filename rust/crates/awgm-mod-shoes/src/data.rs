@@ -86,6 +86,13 @@ pub struct Owned {
     /// for.
     #[serde(default)]
     pub ntp: Vec<String>,
+    /// The adding of them did not come to its end.
+    #[serde(
+        default,
+        rename = "ntpUnfinished",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub ntp_unfinished: bool,
 }
 
 /// What the user sets up. `PUT model` replaces it whole.

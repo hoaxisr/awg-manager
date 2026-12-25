@@ -1,6 +1,6 @@
 //! The `shoes` module of AWG Manager (BEHAVIOR.md).
 
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use awgm_mod_shoes::{Firc, run, uninstall};
 use awgm_proto::start;
@@ -18,5 +18,6 @@ fn main() {
         std::process::exit(code.into());
     }
     let env = |k: &str| std::env::var(k).ok();
-    start::main(|stop| run(env, Firc::default(), SystemTime::now, stop))
+    let now = || (SystemTime::now(), Instant::now());
+    start::main(|stop| run(env, Firc::default(), now, stop))
 }

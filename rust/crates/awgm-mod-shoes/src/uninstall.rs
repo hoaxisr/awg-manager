@@ -32,6 +32,7 @@ pub async fn uninstall(get: impl Fn(&str) -> Option<String>) -> u8 {
     let store = awgm_store::load::<Data>(env.data_file.clone(), SCHEMA, |w| log::warn(w))
         .map_err(log::warn)
         .ok();
+    let recorded = store.is_some();
     let data = store
         .as_ref()
         .map_or_else(Data::default, |store| Data::clone(&store.get()));
@@ -60,8 +61,16 @@ pub async fn uninstall(get: impl Fn(&str) -> Option<String>) -> u8 {
             log::warn(format_args!("the data file was not written: {e:?}"));
         }
     }
-    if left.is_empty() {
+    if !recorded {
+        let servers = [ntp::ADDRESSES, ntp::NAMES].concat().join(", ");
+        log::warn(format_args!(
+            "uninstall: the record of what the module added was not read. Entries of the router \
+             may stay, such as the time servers {servers}"
+        ));
+    } else if left.is_empty() {
         log::info("uninstall: nothing of the module is left outside its directories");
+    }
+    if left.is_empty() {
         return exit::OK;
     }
     for what in left {

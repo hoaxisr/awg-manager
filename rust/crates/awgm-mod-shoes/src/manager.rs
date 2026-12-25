@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
@@ -249,9 +249,13 @@ pub struct Manager {
     /// A disable was asked for and did not complete, whichever step failed:
     /// while the right is still ours, nothing starts shoes.
     disable_incomplete: bool,
-    now: Box<dyn Fn() -> SystemTime + Send>,
-    /// The clock of the router was not set when shoes was last tried (B69).
-    tried_unset: bool,
+    now: Box<dyn Fn() -> (SystemTime, Instant) + Send>,
+    /// The clock of the router when shoes was last tried (B69).
+    tried_at: Option<(SystemTime, Instant)>,
+    /// The time servers are to be added: by an enable, or because the last try
+    /// failed, for this reason (B68).
+    ntp_due: bool,
+    ntp_error: Option<LastError>,
     firc: Firc,
     /// `fircd --release` runs: the enables that wait for it. A disable empties
     /// the list and leaves the command running.
@@ -317,7 +321,7 @@ pub struct Setup {
     pub data_dir: PathBuf,
     pub secret: Secret,
     pub firc: Firc,
-    pub now: Box<dyn Fn() -> SystemTime + Send>,
+    pub now: Box<dyn Fn() -> (SystemTime, Instant) + Send>,
 }
 
 /// Starts the manager thread. It ends after [`Msg::Shutdown`].
@@ -328,6 +332,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
     lock(&setup.shared).snapshot.applied = applied;
+    let ntp_due = setup.store.get().owned.ntp_unfinished;
     let mut manager = Manager {
         core: setup.core,
         store: setup.store,
@@ -361,7 +366,9 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         unrouted: Vec::new(),
         disable_incomplete: false,
         now: setup.now,
-        tried_unset: false,
+        tried_at: None,
+        ntp_due,
+        ntp_error: None,
         firc: setup.firc,
         releasing: None,
         unavailable: Vec::new(),
@@ -451,10 +458,13 @@ impl Manager {
         } else {
             self.last_error.as_ref().or(why)
         };
+        // What routing works without is said when there is nothing worse.
+        let ready = running && self.answered;
+        let last_error = last_error.or(self.ntp_error.as_ref().filter(|_| ready));
         let snapshot = Snapshot {
             running,
             starting: self.starting,
-            ready: running && self.answered,
+            ready,
             applied: self.applied,
             interface: self.iface.as_ref().map(|i| InterfaceState {
                 id: i.id.clone(),
@@ -486,7 +496,7 @@ impl Manager {
                 })
                 .or_else(|| self.not_kept.clone()),
             unrouted: self.unrouted.clone(),
-            blocked: self.blocked(running && self.answered),
+            blocked: self.blocked(ready),
         };
         let changed = {
             let mut shared = lock(&self.shared);
@@ -584,11 +594,12 @@ impl Manager {
         }
     }
 
-    /// Whether the last try of a shoes that does not run was made with a clock
-    /// that is right only now. A new try ends that (B69).
+    /// Whether the clock was set since the last try of a shoes that does not run.
+    /// A new try ends that (B69).
     fn clock_was_why(&self) -> bool {
         let running = self.supervisor.as_ref().is_some_and(|s| s.id().is_some());
-        !running && self.tried_unset && ntp::clock_is_set((self.now)())
+        let set = |at| ntp::clock_was_set(at, (self.now)());
+        !running && self.tried_at.is_some_and(set)
     }
 
     fn clock_set(&mut self) {
@@ -597,8 +608,13 @@ impl Manager {
         }
     }
 
-    /// The interface, shoes and the routes, as the holder of the right.
+    /// The time servers, the interface, shoes and the routes, as the holder of
+    /// the right.
     fn engage(&mut self) {
+        // What the user removes is not added again before the next enable (B68).
+        if self.ntp_due {
+            self.add_time_servers();
+        }
         let iface = self.interface();
         self.run_engine(iface);
         // Without a shoes that answers, the routes follow the model at once:
@@ -695,7 +711,7 @@ impl Manager {
         {
             return self.problem("shoes.config", e);
         }
-        self.tried_unset = !ntp::clock_is_set((self.now)());
+        self.tried_at = Some((self.now)());
         match supervisor.apply(config.clone()) {
             Ok(applied) => {
                 let waits = supervisor.waits();
@@ -1080,9 +1096,29 @@ impl Manager {
         self.remove_time_servers();
     }
 
+    /// Routing goes on whatever comes of it; what is not done is done on the next
+    /// reason to converge.
+    fn add_time_servers(&mut self) {
+        let added = self.block(ntp::add(&self.core, &self.store));
+        self.ntp_due = added.is_err();
+        let error = added.err().map(|e| LastError {
+            code: "shoes.ndms",
+            message: format!("the time servers were not added: {e}"),
+            rule_list: None,
+        });
+        if let Some(e) = &error
+            && self.ntp_error != error
+        {
+            log::warn(&e.message);
+        }
+        self.ntp_error = error;
+    }
+
     /// Without the right (B68). Routing is off whatever comes of it: what stays
     /// is recorded and removed on the next reason to converge.
-    fn remove_time_servers(&self) {
+    fn remove_time_servers(&mut self) {
+        self.ntp_due = false;
+        self.ntp_error = None;
         if let Err(e) = self.block(ntp::remove(&self.core, &self.store)) {
             log::warn(format_args!("the time servers were not removed: {e}"));
         }
@@ -1193,11 +1229,7 @@ impl Manager {
         self.failed = None;
         self.disable_incomplete = false;
         self.last_error = None;
-        // Only here: what the user removes is not added again before the next
-        // enable (B68).
-        if let Err(e) = self.block(ntp::add(&self.core, &self.store)) {
-            log::warn(format_args!("the time servers were not added: {e}"));
-        }
+        self.ntp_due = true;
         self.converge();
         Ok(())
     }
@@ -1372,9 +1404,9 @@ impl Manager {
         let Some(supervisor) = &mut self.supervisor else {
             return;
         };
-        // Looked at before the restart: a clock set in between counts as not set,
-        // which costs one try at most.
-        let unset = !ntp::clock_is_set((self.now)());
+        // Looked at before the restart: a clock set in between counts as set after
+        // it, which costs one try at most.
+        let at = Some((self.now)());
         let ended = supervisor.on_exited(run);
         let running = supervisor.id().is_some();
         if !matches!(ended, Ok(Exited::Expected)) {
@@ -1384,7 +1416,7 @@ impl Manager {
         match ended {
             Ok(Exited::Expected) => return,
             Ok(Exited::Restarted(status)) => {
-                self.tried_unset = unset;
+                self.tried_at = at;
                 self.starting = true;
                 self.answered = false;
                 self.engine_problem(
@@ -1393,7 +1425,7 @@ impl Manager {
                 );
             }
             Ok(Exited::ReloadGivenUp(status)) => {
-                self.tried_unset = unset;
+                self.tried_at = at;
                 self.starting = true;
                 self.answered = false;
                 self.engine_problem(
@@ -1413,7 +1445,7 @@ impl Manager {
                 self.wanted_failed();
             }
             Err(e) => {
-                self.tried_unset = unset;
+                self.tried_at = at;
                 self.starting = running;
                 self.answered = false;
                 self.problem("shoes.exited", e);

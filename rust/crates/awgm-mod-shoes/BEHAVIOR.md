@@ -515,7 +515,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   only. While shoes does not serve, `lastError` tells why that is so. When a
   model saved later could not be sent, because the core gave no tunnels for
   instance, it tells that, and what becomes of an older one meanwhile does not
-  replace it. Routes have an error of their own whatever the model (B61).
+  replace it. With a shoes that serves the wanted model it has `shoes.ndms` for
+  time servers that are still to be added (B68). Routes have an error of their own
+  whatever the model (B61).
 
 - **B46 - A configuration that failed is not sent again by itself.** Source: B12,
   B37. After a refused check or reload, a given-up reload, or shoes stopped by a
@@ -523,8 +525,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   tunnel reports changes for as long as it lives, and each would be another
   attempt. A change of the model, a tunnel change that alters the configuration,
   or enable sends it. A configuration that did not pass the check stays the
-  failed one when shoes then refuses an older one that waited. One exception: a
-  try made before the clock of the router was set (B69).
+  failed one when shoes then refuses an older one that waited. One exception: the
+  clock of the router was set since the last try (B69).
 
 - **B47 - A tunnel that cannot be used never means direct.** Source: task, core
   `link` (`MODULES.md` §1). The kernel name of a tunnel is `link.kernel`. A
@@ -798,10 +800,12 @@ tunnel interfaces that already exist, and never passes through the module itself
   thing in a line of the log, and the rest is removed anyway. Repeating it, and
   running it after a cleanup that was cut short, is safe. A data file that cannot
   be read does not stop it: the interface is found by its label and the default
-  directory by its name; a directory the model named is then not known. The right
-  of the group is not given back: the removal of the module erases it
-  (`MODULES.md` §2). `fircd --release` is not undone: FIRC takes its traffic back
-  when it starts.
+  directory by its name; a directory the model named is then not known, and
+  neither are the time servers of the module (B68): the journal says that the
+  record was not read and which of them may stay, and the exit code is that of the
+  rest. The right of the group is not given back: the removal of the module erases
+  it (`MODULES.md` §2). `fircd --release` is not undone: FIRC takes its traffic
+  back when it starts.
 
 - **B58 - A start is reported on a descriptor.** Source: decision of
   2026-12-22, shoes `src/ready.rs` and `docs/.../operations/cli.md` at
@@ -885,8 +889,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   (B51): 2.x `toleratesRouteRemoval`. Nothing is tolerated of an addition, where
   `file exists` is a real refusal (core `tolerate_file_exists`, rci B10).
   Failure: `routesError` of the state (B49) and only it: `lastError` has
-  `shoes.ndms` for the interface, not for routes. `notAdded`, the addresses of
-  some routes go direct; `notRemoved`, some that are not wanted any more still go
+  `shoes.ndms` for the interface and the time servers, not for routes.
+  `notAdded`, the addresses of some routes go direct; `notRemoved`, some that are not wanted any more still go
   into the TUN; `notRecorded`, the routes are right and the data file is not.
   When removals and additions both failed it is `notAdded`. It is `null` once the
   routes are what they should be and while they are written again. With it, routes
@@ -1031,46 +1035,77 @@ tunnel interfaces that already exist, and never passes through the module itself
   again and not recorded: the router logs an error for it, and it is the user's.
 
   What the module adds is in `owned.ntp`, written before the command, as with the
-  routes (B51). A server that the router refuses by name is taken off the record;
-  after an answer that does not come it stays there, for the router may have it.
+  routes (B51). After a write that failed the servers are read once more and what
+  is recorded is what the router has of it, without those it refused by name,
+  which somebody added in between. A refusal of the whole request names its first
+  command only, so the numbers alone do not tell. When that read fails too, all
+  that was asked for stays recorded until the next one.
+
+  An adding that failed is done again on the next reason to converge (B45), and on
+  no timer; `owned.ntpUnfinished` keeps that over a restart of the module and of
+  the router. Until it is done, `lastError` of a shoes that serves is
+  `shoes.ndms`. Once it is done only another enable adds: a server the user removed
+  is not put back by an event or by a restart of the module, which ask the router
+  for nothing here and keep the record. A disable or the loss of the right ends an
+  unfinished adding.
+
   Once the right is given back or found gone, the module reads the servers again
-  and removes those that are recorded and there. Only an enable adds: a server the
-  user removed is not put back by an event or by a restart of the module, which
-  ask the router for nothing here and keep the record.
+  and removes those that are recorded and there. A disable that fails before that
+  leaves them with the right. After a refused removal the record is what is still
+  there.
 
   A removal is `{"ntp":{"server":[{"server":"<address>","no":true}]}}`, one
   command for each. The key is the point: `no` without `server`, or with the name
   under another key, removes ALL the servers of the router, the user's included.
 
-  Failure: a router that refuses, does not answer or lists servers in a form the
-  module does not know is a warning in the journal, and routing is switched on or
-  off as ever. Nothing is added after a read that failed. What a disable could not
-  remove stays recorded and goes on the next reason to converge (B45), at the
-  next disable or at uninstall, which counts it as left behind (B57).
+  "No servers" is `{}` or an empty `server`, a list of strings. Any other answer is
+  a form that is not known: nothing is added or removed, the record stays, and what
+  is said has the kind of the value and names of keys, not the settings in it.
 
-  Accepted (2026-12-25): after "Reset module settings" the servers stay in the
-  router, for they have no label; and when the module dies between the record and
-  the command, an address the user then adds by hand is removed by a disable.
+  Failure: routing is switched on or off as ever, whatever the router says to this;
+  the journal has a warning. What a disable could not remove stays recorded and
+  goes on the next reason to converge, at the next disable or at uninstall, which
+  counts it as left behind (B57).
+
+  Accepted (R063). An entry of the router has no label, so a server of the module
+  and one of the user's with the same address cannot be told apart:
+
+  - after "Reset module settings" the servers stay in the router, and the module
+    takes them for the user's from then on;
+  - when the module dies between the record and the command, or neither the write
+    nor the read after it is answered, an address that the user then adds by hand
+    is removed by a disable;
+  - when the user removes a server of the module while routing is on and later adds
+    the same one, a disable removes it.
+
+  Known limits. A write without an answer that the router carries out only after
+  the module has read the servers again leaves servers that are not recorded, and
+  no disable removes them. And the addresses of the two servers are not taken out of the routes, as
+  those of the DNS servers are. A rule of the user's with a range that has
+  `89.109.251.21` or `194.190.168.1` in it, to a tunnel or to `block`, takes the
+  time of the router along: into a tunnel that itself needs the right time, or
+  nowhere, and also while shoes does not run (B63).
 
 - **B69 - A start that failed before the clock was set gets one more try.**
   Source: R063, decision of the maintainer of 2026-12-25. From a reboot until NTP
   no list can be downloaded over https, so without copies on disk (B56) shoes
   gives up (B12), and by B46 nothing would start it once the time is right. The
-  module notes at each start of shoes whether the clock was set. When shoes does
-  not run, its last start was made without the time and the clock is right now,
-  B46 does not hold: `clock.set` of the core sends the same configuration again,
-  and so does any other reason to converge (B45). The clock is also looked at when
-  shoes exits for the second time, since it can be set, and the event come, while
-  shoes is failing.
+  module notes the clock at each start of shoes. When shoes does not run and the
+  clock was set since its last start, B46 does not hold: `clock.set` of the core
+  sends the same configuration again, and so does any other reason to converge
+  (B45). The clock is also looked at when shoes exits for the second time, since it
+  can be set, and the event come, while shoes is failing.
 
-  That is one start, with its one restart (B12): it is made with the right time,
-  so a failure of it is an ordinary one. The router reports every NTP update, not
-  the first only; one that finds shoes running, routing off or a failure that is
-  not about the clock does nothing.
+  That is one start, with its one restart (B12), for one setting of the clock,
+  whatever the start failed for: whether the time was the reason is not known. The
+  router reports every NTP update, not the first only; one that leaves the clock as
+  it was, or finds shoes running or routing off, does nothing.
 
-  The clock counts as not set before 2026-01-01: no build of this module is older
-  than that, and a router begins at 1970. Failure: a router whose clock begins
-  later than that is taken for one that is right, and B46 holds.
+  A clock was set when, against the time that passed, it moved by more than an
+  hour, in either direction. An update of a clock that is right moves it by
+  seconds. No date is compared: what a router starts with, 1970, the date of its
+  firmware or a saved time, does not matter. Failure: a clock that was wrong by
+  less than an hour gives no try.
 
 ## Start, stop, removal
 
