@@ -4105,6 +4105,48 @@ mod tests {
         }
     }
 
+    // Смена сервера снимает пира. Снятие прошло, постановка — нет: запись не применена, и
+    // второй проход ставит пира целиком, с новым сервером и `connect`. Повод — тот же, что у
+    // смены ключа: отказ NDMS повторяют действия пользователя, обрыв — и события таблицы.
+    // Мутация: полное применение без пира / без старта после него → красный.
+    #[tokio::test(start_paused = true)]
+    async fn tunnels_endpoint_edit_half_done_peer_restored_by_second_pass() {
+        for (reply, again) in [(Reply::Status("nope"), Event::Enable), (Reply::Transport, Event::World)] {
+            let mut x = fx(Be::N, "running", Some("amneziawg"), |_| {}).await;
+            x.adopted().await;
+            let p = x.t().peer().clone();
+            let no = format!(r#"{{"key":"{}","no":true}}"#, p.public_key);
+            x.f.rule("keepalive-interval", reply);
+            let e = record::PeerEdit {
+                public_key: p.public_key,
+                preshared_key: None,
+                endpoint: "192.0.2.77:2408".into(),
+                allowed_ips: p.allowed_ips,
+                persistent_keepalive: p.persistent_keepalive,
+            };
+            x.edit(record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }).await;
+            assert!(x.batch_text().contains(&no), "{}", x.batch_text());
+            assert!(x.t().stale());
+            assert!(x.reason().is_some());
+            // Пира на устройстве больше нет.
+            x.wg.set("nwg2", vec![]);
+            x.f.clear_rules();
+            let sent = x.posts().len();
+            // Событие таблицы внутри своего окна — эхо, не повод.
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            x.ev(again);
+            x.sync().await;
+            let second = json!(x.posts()[sent..]).to_string();
+            let ep = r#""endpoint":{"address":"192.0.2.77:2408"}"#;
+            for want in ["allow-ips", "keepalive-interval", ep, r#""connect":"#] {
+                assert!(second.contains(want), "{want}: {second}");
+            }
+            assert!(!second.contains(&no), "{second}");
+            assert!(!x.t().stale());
+            assert_eq!(x.reason(), None);
+        }
+    }
+
     // C1: детерминированный отказ полного применения не держит шаг. Мутация: отказ
     // применения — конец шага → `up:false` не ушёл, красный.
     #[tokio::test(start_paused = true)]
