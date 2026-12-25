@@ -1,16 +1,18 @@
-//! Запуск внешней команды со сроком: `opkg` и `awgm-fetch` (B31).
+//! Запуск внешних команд со сроком: `opkg`, `awgm-fetch` (B31),
+//! `fircd --release` (B25) и `S99firc` (B32, B36).
 
 use std::fs::File;
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, ErrorKind, Read, Seek, Write};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::process::ExitInfo;
+use crate::process::{ExitInfo, ReadyCancel, poll_timeout_ms, wait_unreaped};
 
 /// Предел текста вывода команды в ошибке, байт (как `clip(out, 2048)` в Go).
 pub(crate) const OUTPUT_MAX: usize = 2048;
@@ -21,6 +23,38 @@ pub(crate) struct Limits {
     pub(crate) bound: Duration,
     /// Сколько ждать после SIGINT, прежде чем снять SIGKILL; `None` — SIGKILL сразу.
     pub(crate) grace: Option<Duration>,
+}
+
+/// Режим сессии запускаемой команды.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Session {
+    /// Наследовать группу процесса модуля (`fircd --release`, `S99firc stop`).
+    Inherit,
+    /// Отдельный сеанс `setsid()` со сбросом `SIGINT` на `SIG_DFL` (`opkg`, `awgm-fetch`, `S99firc start`).
+    Detached,
+}
+
+/// Политика при выходе срока, отмене или ошибке `poll`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OnAbort {
+    /// Снять процесс (или всю сессию при [`Session::Detached`]); при `signal: Some((sig, grace))`
+    /// сначала посылается `sig` и ждётся `grace`, затем при необходимости добивается `SIGKILL`.
+    Kill {
+        signal: Option<(libc::c_int, Duration)>,
+    },
+    /// Не посылать никаких сигналов ни при ненулевом коде, ни по сроку, ни при отмене.
+    /// Перехват дочернего процесса выполняет фоновый поток `firc-reap`.
+    LeaveRunning,
+}
+
+/// Итог [`run_with`].
+#[derive(Debug)]
+pub(crate) enum RunOutcome {
+    Exited(Output),
+    Timeout(Output),
+    Cancelled(Output),
+    StillRunning,
+    CancelledDetached,
 }
 
 /// Законченная команда. Вывод хранится целиком: разбор `opkg info` не зависит от усечения.
@@ -53,8 +87,15 @@ impl Output {
     }
 }
 
-/// Запустить и дождаться конца. `request` — stdin; без него — `/dev/null`. По сроку команда
-/// снимается вместе с потомками, см. [`Output::cut`].
+#[derive(Debug)]
+enum PollEvent {
+    Done,
+    Timeout,
+    Cancelled,
+}
+
+/// Запустить и дождаться конца (`opkg`, `awgm-fetch`). `request` — stdin; без него — `/dev/null`.
+/// По сроку команда снимается вместе с потомками, см. [`Output::cut`].
 ///
 /// Команда идёт в своём сеансе: снять можно всю её группу, а SIGKILL группе модуля (MODULES.md §4)
 /// до неё не доходит — `opkg` заканчивает работу и без модуля. `awgm-fetch` модуль не переживает:
@@ -63,86 +104,236 @@ impl Output {
 ///
 /// Ввод и вывод — файлы без имени в `dir`, а не трубы: запись в трубу умершего модуля убила бы
 /// `opkg`, а служба, запущенная `postinst`, держала бы трубу открытой и после конца `opkg`.
-pub(crate) fn run(mut command: Command, request: Option<&[u8]>, limits: Limits, dir: &Path) -> Result<Output, String> {
+pub(crate) fn run(command: Command, request: Option<&[u8]>, limits: Limits, dir: &Path) -> Result<Output, String> {
     let program = command.get_program().to_string_lossy().into_owned();
-    let failed = |e: io::Error| format!("{program}: {e}");
+    let on_abort = OnAbort::Kill {
+        signal: limits.grace.map(|grace| (libc::SIGINT, grace)),
+    };
+    let outcome = run_with(
+        command,
+        request,
+        limits.bound,
+        Session::Detached,
+        on_abort,
+        None,
+        dir,
+    )
+    .map_err(|e| format!("{program}: {e}"))?;
+    match outcome {
+        RunOutcome::Exited(out) => Ok(out),
+        RunOutcome::Timeout(mut out) => {
+            out.cut = Some(format!("не закончилась за {} с, снята", limits.bound.as_secs()));
+            Ok(out)
+        }
+        RunOutcome::Cancelled(mut out) => {
+            out.cut = Some("снята по отмене".to_owned());
+            Ok(out)
+        }
+        RunOutcome::StillRunning | RunOutcome::CancelledDetached => {
+            unreachable!("OnAbort::Kill не возвращает detached-исходы")
+        }
+    }
+}
+
+/// Общий запуск внешней команды с `O_TMPFILE`-захватом вывода, трубой завершения и
+/// опциональной отменой. Все файловые дескрипторы создаются до `spawn()`.
+pub(crate) fn run_with(
+    mut command: Command,
+    request: Option<&[u8]>,
+    timeout: Duration,
+    session: Session,
+    on_abort: OnAbort,
+    cancel: Option<&ReadyCancel>,
+    dir: &Path,
+) -> io::Result<RunOutcome> {
     let unnamed = || File::options().read(true).write(true).custom_flags(libc::O_TMPFILE).open(dir);
-    let (mut stdout, mut stderr) = (unnamed().map_err(failed)?, unnamed().map_err(failed)?);
+    let (mut stdout, mut stderr) = (unnamed()?, unnamed()?);
     let stdin = match request {
         None => Stdio::null(),
         Some(body) => {
-            let mut file = unnamed().map_err(failed)?;
-            file.write_all(body).and_then(|()| file.rewind()).map_err(failed)?;
+            let mut file = unnamed()?;
+            file.write_all(body).and_then(|()| file.rewind())?;
             file.into()
         }
     };
+    // На Linux std::io::pipe() сразу ставит O_CLOEXEC.
+    let (done_read, done_write) = io::pipe()?;
     command
         .stdin(stdin)
-        .stdout(stdout.try_clone().map_err(failed)?)
-        .stderr(stderr.try_clone().map_err(failed)?);
-    // SAFETY: между `fork` и `exec` — только системные вызовы без указателей.
-    unsafe {
-        command.pre_exec(|| {
-            // Игнорирование SIGINT наследуется через `exec`: у модуля, запущенного из фона
-            // оболочки, оно стоит, и сценарии `opkg` SIGINT не заметили бы.
-            if libc::setsid() < 0 || libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = command.spawn().map_err(failed)?;
-    let pid = child.id();
-    // Конец процесса со сроком: pidfd на ядрах Keenetic (4.9) нет, поэтому ждёт отдельный поток.
-    let (tx, ended) = mpsc::channel();
-    let cut = thread::scope(|scope| {
-        let wait = move || {
-            wait_ended(pid);
-            let _ = tx.send(());
-        };
-        // Поток не создан — `tx` закрыт, ждать нечем: процесс снимается сразу.
-        let _ = thread::Builder::new().spawn_scoped(scope, wait);
-        let cut = match ended.recv_timeout(limits.bound) {
-            Ok(()) => return None,
-            Err(RecvTimeoutError::Timeout) => format!("не закончилась за {} с, снята", limits.bound.as_secs()),
-            Err(RecvTimeoutError::Disconnected) => "снята: нет потока для ожидания".to_owned(),
-        };
-        // SAFETY: системный вызов без указателей. Процесс ещё не подобран, номер группы — его.
-        let signal = |signal| unsafe { libc::kill(-(pid as libc::pid_t), signal) };
-        if let Some(grace) = limits.grace {
-            signal(libc::SIGINT);
-            let _ = ended.recv_timeout(grace);
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?);
+    if session == Session::Detached {
+        // SAFETY: между `fork` и `exec` — только системные вызовы без указателей.
+        unsafe {
+            command.pre_exec(|| {
+                // Игнорирование SIGINT наследуется через `exec`: у модуля, запущенного из фона
+                // оболочки, оно стоит, и сценарии `opkg` SIGINT не заметили бы.
+                if libc::setsid() < 0 || libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
         }
-        // И после конца самой команды: потомок мог SIGINT не послушаться.
-        signal(libc::SIGKILL);
-        Some(cut)
-    });
-    let status = child.wait().map_err(failed)?;
-    Ok(Output {
-        cut,
-        status,
-        stdout: text(&mut stdout).map_err(failed)?,
-        stderr: text(&mut stderr).map_err(failed)?,
-    })
+    }
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    let deadline = Instant::now() + timeout;
+
+    match on_abort {
+        OnAbort::LeaveRunning => {
+            let (status_tx, status_rx) = mpsc::sync_channel(1);
+            thread::Builder::new()
+                .name("firc-reap".to_owned())
+                .spawn(move || {
+                    let status = child.wait();
+                    // Статус отправляется до закрытия трубы, чтобы recv после POLLHUP не проиграл гонку.
+                    let _ = status_tx.send(status);
+                    drop(done_write);
+                })?;
+            match poll_done_or_cancel(done_read.as_raw_fd(), deadline, cancel)? {
+                PollEvent::Done => {
+                    let status = status_rx
+                        .recv()
+                        .map_err(|_| io::Error::other("firc-reap завершился без статуса"))??;
+                    Ok(RunOutcome::Exited(Output {
+                        cut: None,
+                        status,
+                        stdout: text(&mut stdout)?,
+                        stderr: text(&mut stderr)?,
+                    }))
+                }
+                PollEvent::Timeout => Ok(RunOutcome::StillRunning),
+                PollEvent::Cancelled => Ok(RunOutcome::CancelledDetached),
+            }
+        }
+        OnAbort::Kill { signal } => {
+            let group = session == Session::Detached;
+            let poll_res = thread::scope(|scope| {
+                let spawn_res = thread::Builder::new().spawn_scoped(scope, move || {
+                    // Конец процесса со сроком: pidfd на ядрах Keenetic (4.9) нет, поэтому ждёт отдельный поток.
+                    let _ = wait_unreaped(pid);
+                    drop(done_write);
+                });
+                if let Err(error) = spawn_res {
+                    // Поток ожидания не создался: снимаем процесс сразу и возвращаем ошибку.
+                    signal_target(pid, libc::SIGKILL, group);
+                    return Err(error);
+                }
+                let res = poll_done_or_cancel(done_read.as_raw_fd(), deadline, cancel);
+                if !matches!(res, Ok(PollEvent::Done)) {
+                    abort_target(pid, done_read.as_raw_fd(), group, signal);
+                }
+                res
+            });
+            let status = child.wait();
+            let event = poll_res?;
+            let output = Output {
+                cut: None,
+                status: status?,
+                stdout: text(&mut stdout)?,
+                stderr: text(&mut stderr)?,
+            };
+            Ok(match event {
+                PollEvent::Done => RunOutcome::Exited(output),
+                PollEvent::Timeout => RunOutcome::Timeout(output),
+                PollEvent::Cancelled => RunOutcome::Cancelled(output),
+            })
+        }
+    }
+}
+
+fn abort_target(
+    pid: u32,
+    done_fd: RawFd,
+    group: bool,
+    signal: Option<(libc::c_int, Duration)>,
+) {
+    if let Some((sig, grace)) = signal {
+        signal_target(pid, sig, group);
+        let exited = matches!(
+            poll_done_or_cancel(done_fd, Instant::now() + grace, None),
+            Ok(PollEvent::Done)
+        );
+        // Для отдельной сессии добиваем группу всегда: потомки могли не послушаться сигнала.
+        if group || !exited {
+            signal_target(pid, libc::SIGKILL, group);
+        }
+    } else {
+        signal_target(pid, libc::SIGKILL, group);
+    }
+}
+
+fn signal_target(pid: u32, sig: libc::c_int, group: bool) {
+    let target = if group {
+        -(pid as libc::pid_t)
+    } else {
+        pid as libc::pid_t
+    };
+    // SAFETY: системный вызов без указателей. Процесс ещё не подобран, PID и группа — его.
+    unsafe {
+        libc::kill(target, sig);
+    }
+}
+
+fn poll_done_or_cancel(
+    done_fd: RawFd,
+    deadline: Instant,
+    cancel: Option<&ReadyCancel>,
+) -> io::Result<PollEvent> {
+    loop {
+        if cancel.is_some_and(ReadyCancel::is_cancelled) {
+            return Ok(PollEvent::Cancelled);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(PollEvent::Timeout);
+        }
+        let timeout_ms = poll_timeout_ms(deadline.saturating_duration_since(now));
+        let mut pollfds = [
+            libc::pollfd {
+                fd: done_fd,
+                events: libc::POLLIN | libc::POLLHUP,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: cancel.map_or(-1, ReadyCancel::raw_fd),
+                events: libc::POLLIN | libc::POLLHUP,
+                revents: 0,
+            },
+        ];
+        let nfds = if cancel.is_some() { 2 } else { 1 };
+        // SAFETY: валидный массив pollfds длины nfds, указатель не сохраняется.
+        let rc = unsafe { libc::poll(pollfds.as_mut_ptr(), nfds, timeout_ms) };
+        if rc < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if rc == 0 {
+            if Instant::now() >= deadline {
+                return Ok(PollEvent::Timeout);
+            }
+            continue;
+        }
+        if pollfds[0].revents & libc::POLLNVAL != 0
+            || (cancel.is_some() && pollfds[1].revents & libc::POLLNVAL != 0)
+        {
+            return Err(io::Error::from_raw_os_error(libc::EBADF));
+        }
+        if pollfds[0].revents != 0 {
+            return Ok(PollEvent::Done);
+        }
+        if cancel.is_some_and(|c| pollfds[1].revents != 0 || c.is_cancelled()) {
+            return Ok(PollEvent::Cancelled);
+        }
+    }
 }
 
 /// `что: подробность`, а без подробности — только `что`.
 pub(crate) fn with_detail(what: &str, detail: &str) -> String {
     if detail.is_empty() { what.to_owned() } else { format!("{what}: {detail}") }
-}
-
-/// Дождаться конца процесса, не подбирая его: номер остаётся за ним.
-fn wait_ended(pid: u32) {
-    loop {
-        // SAFETY: нулевой `siginfo_t` годен, `info` живёт до конца вызова.
-        let rc = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT)
-        };
-        if rc == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            return;
-        }
-    }
 }
 
 fn text(file: &mut File) -> io::Result<String> {
@@ -190,4 +381,16 @@ fn find_url(text: &str) -> Option<usize> {
         .into_iter()
         .flatten()
         .min()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poll_done_or_cancel_reports_pollnval_as_ebadf() {
+        let err = poll_done_or_cancel(999_999, Instant::now() + Duration::from_secs(5), None)
+            .expect_err("невалидный fd должен вернуть ошибку, а не timeout/cancel");
+        assert_eq!(err.raw_os_error(), Some(libc::EBADF));
+    }
 }

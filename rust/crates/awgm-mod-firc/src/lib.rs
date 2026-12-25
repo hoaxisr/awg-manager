@@ -25,9 +25,10 @@ pub use package::{
 pub use pkgops::{PackageOpError, PackageOps, Prepared};
 pub use process::{
     ExitInfo, ExitWatcher, FircdProcess, LaunchRefused, LaunchSpec, ProcessControl, ReadyCancel,
-    ReadyError, ShutdownError, SpawnError, TerminateError, TrackedReadyError, WaitError,
+    ReadyError, SpawnError, TerminateError, TrackedReadyError, WaitError,
 };
 pub use system::{
-    InitError, InitOutcome, ReleaseError, ReleaseOutcome, disabled_present, is_instance_lock_held,
-    remove_disabled, run_release, set_disabled, start_standalone, stop_standalone,
+    InitError, MIN_STOP_STANDALONE_TIMEOUT, ReleaseError, ReleaseOutcome, StartOutcome,
+    StopOutcome, disabled_present, remove_disabled, run_release, set_disabled, start_standalone,
+    stop_standalone,
 };
