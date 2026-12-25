@@ -175,10 +175,9 @@ fn acl_refused(v: &Value, no: bool, word: &str) -> bool {
             o.iter().any(|(k, c)| {
                 if cmd(k, word) {
                     no || !(c.is_object() || c.as_array().is_some_and(|a| a.iter().all(Value::is_object))) || acl_bad(c, word)
-                } else if no && cmd(k, "parse") {
-                    c.as_str().is_some_and(|p| tokens(p).any(|w| cmd(w, word)))
                 } else {
-                    acl_refused(c, no, word)
+                    let line = if no && cmd(k, "parse") { c.as_str() } else { None };
+                    line.is_some_and(|p| tokens(p).any(|w| cmd(w, word))) || acl_refused(c, no, word)
                 }
             })
         }
@@ -428,6 +427,7 @@ mod tests {
             json!({"x":{"no":true,"parse":"access-list X"}}),
             json!({"x":{"no":{"y":{"parse":"access-list X"}}}}),
             json!({"x":{"no":true,"parse":"acc-l X"}}),
+            json!({"x":{"no":true,"p":{"access-list":{"acl":"X"}}}}),
             json!({"acc-l":[{"acl":"X","no":true}]}),
             json!({"acc-l":[{"acl":"X","index":"b"}]}),
             json!({"access-list":"no"}),
