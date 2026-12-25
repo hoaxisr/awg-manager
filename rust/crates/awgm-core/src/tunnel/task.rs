@@ -4176,7 +4176,9 @@ mod tests {
         x.wg.set("nwg2", vec![live("192.0.2.1:51820", true)]);
         x.adopted().await;
         x.edit(peer_edit(&x.t(), |p| p.persistent_keepalive = Some("25".into()))).await;
-        assert_eq!((x.posts().len(), x.lines().len()), (1, 0), "{:?}", x.lines());
+        x.edit(record::TunnelEdit { wan: Some(WanRef::Iface("PPPoE0".into())), ..record::TunnelEdit::default() }).await;
+        assert!(x.batch_text().contains(r#""connect":{"via":"PPPoE0"}"#), "{}", x.batch_text());
+        assert_eq!((x.posts().len(), x.lines().len()), (2, 0), "{:?}", x.lines());
     }
 
     // Полное применение до нового резолва: имя не разрешилось — пир остаётся на прежнем IPv6-адресе,

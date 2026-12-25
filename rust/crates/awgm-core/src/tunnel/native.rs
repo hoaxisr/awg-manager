@@ -71,7 +71,8 @@ pub async fn remove(w: &World, id: &TunnelId) -> Report<()> {
 
 /// Правка работающей записи (Р14): новая запись — из хранилища, `old` — какой была.
 /// `Some` — новый адрес endpoint ушёл в NDMS: память задачи берёт его (финальное ревью).
-/// `v6` — IPv6-адрес, на котором пир стоит сейчас: правка его полей адрес затирает (`wg_endpoint`).
+/// `v6` — IPv6-адрес, на котором пир стоит сейчас: правка его полей и WAN адрес затирает
+/// (`wg_endpoint`).
 pub async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel, v6: Option<SocketAddr>) -> Report<Option<SocketAddr>> {
     let mut op = Op::new(w, id);
     let r = edit_steps(&mut op, old, v6).await;
@@ -309,9 +310,10 @@ fn addresses(own: &OwnedIface, t: &Tunnel) -> Vec<Value> {
 }
 
 /// IPv6-endpoint — в ядро по имени `nwgN` (B12): NDMS его не принимает. Звать последним: новые
-/// `allow-ips` и новое значение keepalive заново пишут пиру адрес из NDMS, то есть заглушку; то же
-/// значение и `connect` — нет. Запись — до ответа на команду, позже её нет: `wg set` сразу после
-/// ответа держится, 9 из 9 (стенд KN-1810, NDMS 5.2.2).
+/// `allow-ips`, новое значение keepalive и `connect` с другой привязкой заново пишут пиру адрес из
+/// NDMS, то есть заглушку; то же значение и та же привязка — нет. Запись — до ответа на команду,
+/// позже её нет: `wg set` сразу после ответа держится, 9 из 9, после смены привязки — 5 из 5 (стенд
+/// KN-1810, NDMS 5.2.2).
 pub(super) async fn wg_endpoint(op: &Op<'_>, k: &str, key: &str, ep: SocketAddr) -> Result<(), Reason> {
     let cmd = Cmd { program: WG, args: ["set", k, "peer", key, "endpoint", &ep.to_string()].map(str::to_owned).to_vec(), stdin: None };
     op.run(&cmd).await.map(drop).map_err(kernel::kernel)
@@ -452,7 +454,8 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, v6: Option<SocketAddr>) -> Re
         cmds.extend(nets.take());
     }
     // Привязка к WAN у работающей — сразу (M4); у нового пира `connect` уже в `peer_cmds`.
-    if t.wan() != old.wan() && running && !renewed {
+    let rebound = t.wan() != old.wan();
+    if rebound && running && !renewed {
         cmds.push(own.peer(own::peer_connect(&t.peer().public_key, via_of(t))));
     }
     // Изменилось только то, что живёт от старта (DNS выключенной записи), — слать нечего.
@@ -462,7 +465,7 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, v6: Option<SocketAddr>) -> Re
     let r = op.batch(&cmds, None).await;
     // И при отказе: батч мог примениться частью.
     let back = match v6 {
-        Some(v6) if peer_changed && !renewed && running => wg_endpoint(op, l.kernel(), &p.public_key, v6).await,
+        Some(v6) if (peer_changed || rebound) && !renewed && running => wg_endpoint(op, l.kernel(), &p.public_key, v6).await,
         _ => Ok(()),
     };
     dns.save(op, t, &r).await?;
@@ -1706,15 +1709,15 @@ mod tests {
         }
     }
 
-    // Приёмка (стенд KN-1810): `allow-ips` и новое значение keepalive пишут пиру заглушку заново —
-    // правка полей пира с IPv6-сервером кончается `wg set` прежнего адреса, и при отказе батча: он мог
-    // примениться частью. Имя, WAN и лежащая запись адреса не трогают, новому серверу прежний адрес не
-    // нужен. Мутация: без `wg set` / до батча / только при успехе / при любой правке / у лежащей / у
-    // нового пира → красный.
+    // Приёмка (стенд KN-1810): `allow-ips`, новое значение keepalive и `connect` с другой привязкой
+    // пишут пиру заглушку заново — такая правка у туннеля с IPv6-сервером кончается `wg set` прежнего
+    // адреса, и при отказе батча: он мог примениться частью. Имя и лежащая запись адреса не трогают,
+    // новому серверу прежний адрес не нужен. Мутация: без `wg set` (и только при смене WAN) / до батча /
+    // только при успехе / при любой правке / у лежащей / у нового пира → красный.
     #[tokio::test]
     async fn tunnels_edit_of_peer_fields_restores_v6_endpoint() {
         type Edit = fn(&mut TunnelEdit, &mut PeerEdit);
-        let cases: [(Edit, &str, bool, bool); 8] = [
+        let cases: [(Edit, &str, bool, bool); 11] = [
             (|_, p| p.persistent_keepalive = Some("25".into()), "running", true, true),
             (|_, p| p.allowed_ips = vec!["10.0.0.0/8".into()], "running", true, true),
             (|_, p| p.preshared_key = Some(PSK.into()), "running", true, true),
@@ -1722,12 +1725,24 @@ mod tests {
             (|_, p| p.persistent_keepalive = Some("25".into()), "disabled", true, false),
             (|_, p| p.endpoint = "192.0.2.7:2408".into(), "running", true, false),
             (|e, _| e.name = Some("other".into()), "running", true, false),
-            (|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into())), "running", true, false),
+            (|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into())), "running", true, true),
+            (|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into())), "running", false, true),
+            (|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into())), "disabled", true, false),
+            (
+                |e, p| {
+                    e.wan = Some(WanRef::Iface("PPPoE0".into()));
+                    p.endpoint = "192.0.2.7:2408".into();
+                },
+                "running",
+                true,
+                false,
+            ),
         ];
         for (n, (f, conf, ok, set)) in cases.into_iter().enumerate() {
             let x = linked(tun_with(|c| c.peer.endpoint = "vpn.example.com:51820".into()), LABEL, conf).await;
             if !ok {
                 x.f.rule("keepalive", Reply::Status("nope"));
+                x.f.rule("connect", Reply::Status("nope"));
             }
             let sent = Arc::new(AtomicUsize::new(0));
             let (seen, fake) = (sent.clone(), x.f.clone());
