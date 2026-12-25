@@ -6,9 +6,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(target_has_atomic = "64")]
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use awgm_proto::core::Core;
@@ -453,23 +451,8 @@ fn unix_now() -> i64 {
 }
 
 fn next_seq() -> u64 {
-    #[cfg(target_has_atomic = "64")]
-    static SEQ: AtomicU64 = AtomicU64::new(1);
-    #[cfg(not(target_has_atomic = "64"))]
-    static SEQ: std::sync::Mutex<u64> = std::sync::Mutex::new(1);
-    #[cfg(target_has_atomic = "64")]
-    {
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    }
-    #[cfg(not(target_has_atomic = "64"))]
-    {
-        let mut next = SEQ
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let current = *next;
-        *next = current.wrapping_add(1);
-        current
-    }
+    static SEQ: AtomicU32 = AtomicU32::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed).into()
 }
 
 fn salt_now() -> u64 {
