@@ -292,8 +292,7 @@ impl H {
         fake.rule("GET", "/ndms/rci/ip/route", 200, json!([]));
         fake.rule("GET", "/ndms/rci/ipv6/route", 200, json!([]));
         // The addresses of B68 are there already: an enable has none to add.
-        let servers = json!([{"server": NTP[0]}, {"server": NTP[1]}]);
-        fake.rule("GET", "/ndms/rci/ntp", 200, json!({"server": servers}));
+        fake.rule("GET", "/ndms/rci/ntp", 200, json!({"server": NTP[..2]}));
         fake.rule(
             "POST",
             "/ndms/interfaces",
@@ -4081,13 +4080,11 @@ impl Clock {
     }
 
     fn show(&self) {
-        let list: Vec<Value> = (self.there().iter())
-            .map(|s| json!({ "server": s }))
-            .collect();
-        let tree = if list.is_empty() {
+        let there = self.there();
+        let tree = if there.is_empty() {
             json!({})
         } else {
-            json!({ "server": list })
+            json!({ "server": there })
         };
         self.fake.rule("GET", "/ndms/rci/ntp", 200, tree);
     }
@@ -4275,7 +4272,7 @@ async fn b68_a_refusal_does_not_stop_an_enable() {
     let refused = json!({"code": "ndms_rejected", "message": "no",
                          "details": {"errors": [{"index": 1, "message": "already exists"}]}});
     let silent = json!({"code": "ndms_timeout", "message": "no answer"});
-    let odd = json!({"server": ["pool.example"]});
+    let odd = json!({"server": [{"server": "pool.example"}]});
     for (tree, write, recorded) in [
         ((502, no), None, json!([])),
         ((200, odd), None, json!([])),

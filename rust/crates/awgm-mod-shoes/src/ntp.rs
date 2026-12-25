@@ -4,6 +4,7 @@
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_store::StoreHandle;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::data::Data;
@@ -63,18 +64,12 @@ pub async fn remove(core: &Core, store: &StoreHandle<Data>) -> Result<(), CoreEr
 /// error: servers of the user's could be among what was not read.
 async fn servers(core: &Core) -> Result<Vec<String>, CoreError> {
     let answer = core.ndms_rci("ntp").await?;
-    // A list, or a single entry as an object.
-    let entries = match &answer["server"] {
-        Value::Null => &[],
-        Value::Array(list) => list.as_slice(),
-        one => std::slice::from_ref(one),
+    // `{}` when there is none.
+    let Some(list) = answer.get("server") else {
+        return Ok(Vec::new());
     };
-    let names = entries
-        .iter()
-        .map(|e| Some(e["server"].as_str()?.to_owned()));
-    names
-        .collect::<Option<_>>()
-        .ok_or_else(|| CoreError::Transport(format!("time servers of an unknown form: {answer}")))
+    Vec::deserialize(list)
+        .map_err(|_| CoreError::Transport(format!("time servers of an unknown form: {answer}")))
 }
 
 async fn write(core: &Core, servers: &[String], no: bool) -> Result<(), CoreError> {

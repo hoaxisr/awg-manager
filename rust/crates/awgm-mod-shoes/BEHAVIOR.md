@@ -1047,11 +1047,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   remove stays recorded and goes on the next reason to converge (B45), at the
   next disable or at uninstall, which counts it as left behind (B57).
 
-  Limits: a server has no label. After "Reset module settings" the module does not
-  know which are its own, and they stay in the router. When a module dies between
-  the record and the command, and the user then adds the same address by hand, a
-  disable removes it. Whether the clock is right before shoes starts after a
-  reboot was not checked; B46 is as it was for a start that failed before that.
+  Accepted (2026-12-25): after "Reset module settings" the servers stay in the
+  router, for they have no label; and when the module dies between the record and
+  the command, an address the user then adds by hand is removed by a disable.
 
 ## Start, stop, removal
 
@@ -1119,10 +1117,9 @@ Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
   `no such interface`, `no such route` (the message a stand note of 2.x gives
   for a route that is not there; whether the router sends it as an error is not
   known) and `file exists` (2.x `toleratesRouteRemoval`); nothing is tolerated
-  of an addition. The forms of B68 to add and to remove a time server were taken
-  by a KN-1810 with 5.2.2, which answers `{}` to `GET /ndms/rci/ntp` when there
-  is none; the form of that answer with servers in it was not written down, and
-  is read as `{"server": [{"server": "<name>"}]}` or one entry as an object.
+  of an addition. The forms of B68 are those of a KN-1810 with 5.2.2, which
+  answers `GET /ndms/rci/ntp` with `{"server":["<name>","<name>"]}`, `{}` when
+  there is none.
 - Files outside the module's directories: none are written. `fircd` of another
   package is run (B55), and whether its lock is held is read (B49).
 - Executor `shoes`: configuration and secret in a 0600 file, no TCP ports.
