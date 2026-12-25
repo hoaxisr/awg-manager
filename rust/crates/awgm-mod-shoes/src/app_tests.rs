@@ -641,7 +641,7 @@ impl H {
 }
 
 // B38. Mutations: another resource in the manifest or the code, a right more
-// or less, another lock, page or menu item: red.
+// or less, another title, lock, page or menu item: red.
 #[test]
 fn b38_the_manifest_matches_the_code() {
     let m = Manifest::parse(&stamp(include_bytes!("../manifest.json"), VERSION).expect("stamps"))
@@ -675,6 +675,8 @@ fn b38_the_manifest_matches_the_code() {
         json!([{"section": "rules", "id": "engine", "href": "/engine/shoes",
                 "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10}])
     );
+    // The user looks for the component by the name of its page.
+    assert_eq!(v["title"], v["menu"][0]["label"]);
     assert_eq!(m.ui.routes, ["/engine/shoes"]);
 }
 

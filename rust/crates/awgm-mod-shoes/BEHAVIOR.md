@@ -402,7 +402,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   `/tmp/firc/fircd.lock` titled `FIRC`, capabilities `tunnels.read`, `ndms.read`
   and `ndms.write`, resources `shoes.model` and `shoes.state`, no streams, no
   public paths, schema 1. One menu item, `engine` in the section `rules`, and one
-  page, `/engine/shoes`: another engine gets `/engine/<name>`. `/routing` is not
+  page, `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
+  module is the label of the item: the user looks for the component by the name of
+  its page; the engine is named in the description. `/routing` is not
   used: `ui.routes` are prefixes, and it would cover the page of 2.x.
 
 - **B39 - Start and stop.** Source: `MODULES.md` §4. Environment, data file,
