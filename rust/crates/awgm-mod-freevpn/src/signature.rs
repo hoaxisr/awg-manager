@@ -551,13 +551,13 @@ mod tests {
     /// Строки сняты с генератора 2.x.
     #[test]
     fn dns_and_dtls_match_go_reference() {
-        assert_eq!(dns("online.sberbank.ru", 65), 
+        assert_eq!(dns("online.sberbank.ru", 65),
             "<r 2><b 0x01000001000000000001066f6e6c696e65087362657262616e6b027275000041000100002904d0000000000000>"
         );
-        assert_eq!(dns("online.sberbank.ru", 1), 
+        assert_eq!(dns("online.sberbank.ru", 1),
             "<r 2><b 0x01000001000000000001066f6e6c696e65087362657262616e6b027275000001000100002904d0000000000000>"
         );
-        assert_eq!(dtls("gosuslugi.ru"), 
+        assert_eq!(dtls("gosuslugi.ru"),
             "<b 0x16fefd000000000000000000ae010000a200000000000000a2fefd><t><r 28><b 0x20><r 32><b 0x00000cc02bc02fcca9c02c009c009d0100004c00000011000f00000c676f7375736c7567692e7275000a00080006001d00170018000b00020100000d00140012040308040401050308050501080606010807000e0005000200010000170000>"
         );
     }
