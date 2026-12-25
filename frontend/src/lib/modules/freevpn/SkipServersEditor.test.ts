@@ -27,6 +27,12 @@ describe('SkipServersEditor', () => {
 		expect(onsave.mock.calls).toEqual([[['LED', 'SVX', 'HEL']]]);
 	});
 
+	it('footer starts with saving', () => {
+		show();
+		const footer = [...document.querySelectorAll('.kv-actions .btn')].map((b) => b.textContent?.trim());
+		expect(footer).toEqual([m.common_save(), m.common_cancel()]);
+	});
+
 	it('takes the list anew every time it opens', async () => {
 		const { rerender } = show();
 		await press('+ Красноярск (KJA)');

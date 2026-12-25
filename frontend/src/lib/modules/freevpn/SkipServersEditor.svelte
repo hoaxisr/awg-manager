@@ -115,8 +115,10 @@
 		</form>
 	</div>
 	{#snippet footer()}
-		<Button size="md" disabled={saving} onclick={requestClose}>{m.common_cancel()}</Button>
-		<Button variant="primary" size="md" loading={saving} onclick={save}>{m.common_save()}</Button>
+		<div class="kv-actions footer">
+			<Button variant="primary" size="md" loading={saving} onclick={save}>{m.common_save()}</Button>
+			<Button size="md" disabled={saving} onclick={requestClose}>{m.common_cancel()}</Button>
+		</div>
 	{/snippet}
 </SideDrawer>
 
@@ -152,6 +154,11 @@
 		gap: 8px;
 		padding: 4px 0;
 		border-bottom: 1px solid var(--color-border);
+	}
+	/* Подвал шторки прижимает кнопки вправо, а здесь они слева. */
+	.footer {
+		flex: 1;
+		margin-top: 0;
 	}
 	form {
 		display: flex;
