@@ -319,8 +319,9 @@ pub(super) async fn wg_endpoint(op: &Op<'_>, k: &str, key: &str, ep: SocketAddr)
 
 /// Предел ожидания адреса пира и пауза между чтениями. На стенде адрес вставал через 0,2–0,6 с, а
 /// под нагрузкой на RCI после `up` — через 2,8–3 с: с пределом 2 с `wg set` затирался, 2 из 3.
+/// Пауза — не больше 20 чтений за предел: каждое стоит NDMS как весь список.
 const PEER_ADDRESS_WAIT: Duration = Duration::from_secs(5);
-const PEER_ADDRESS_PAUSE: Duration = Duration::from_millis(100);
+const PEER_ADDRESS_PAUSE: Duration = Duration::from_millis(250);
 
 /// Ждёт, пока NDMS отдаст ядру роутера адрес пира, посланный батчем: на батч он отвечает раньше,
 /// ставит пиру `0.0.0.0`, а адрес пишет потом, из другого потока. До этого рукопожатие уходит в
@@ -329,8 +330,7 @@ const PEER_ADDRESS_PAUSE: Duration = Duration::from_millis(100);
 /// 5 с в 3–7 случаях из 12, с `wg set` и без.
 /// Это ожидание ответа роутера внутри шага, с пределом, — не опрос. Не дождались — шаг идёт
 /// дальше: адрес IPv4 NDMS всё равно поставит, рукопожатие лишь запоздает; затёртый IPv6 вернёт
-/// страж (`v6_guard`) по хуку. Адреса нет (например, лежит WAN) — чтения идут до предела, каждое
-/// ценой в список интерфейсов.
+/// страж (`v6_guard`) по хуку. Адреса нет (например, лежит WAN) — чтения идут до предела.
 async fn await_peer_address(op: &Op<'_>, own: &OwnedIface, key: &str, ep: SocketAddr) {
     let want = if ep.is_ipv4() { ep.ip() } else { placeholder().ip() };
     let ready = async {
