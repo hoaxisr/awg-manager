@@ -118,12 +118,22 @@ pub struct SwapRecord {
     /// Сервер сменили раньше, чем проверка о нём сказала: итога не будет.
     #[serde(default, skip_serializing_if = "is_false")]
     pub closed: bool,
+    /// Ядро не сказало, принят ли сервер. Скажет следующее чтение туннеля ([`ModuleData::settle_swap`]).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unsure: bool,
 }
 
 impl SwapRecord {
     /// Поставила автоподмена, а итога ещё нет.
     fn awaits_verdict(&self) -> bool {
         self.auto && self.verdict.is_none() && !self.closed
+    }
+
+    /// Сервер этой записи не ответил, и та же операция поставила следующий: смена одна.
+    fn moved_on(&mut self, next: SwapRecord) {
+        let old_endpoint = std::mem::take(&mut self.old_endpoint);
+        let old_colo = std::mem::take(&mut self.old_colo);
+        *self = SwapRecord { old_endpoint, old_colo, ..next };
     }
 }
 
@@ -296,23 +306,21 @@ impl ModuleData {
     }
 
     /// Дописывает смену сервера своего туннеля в историю. `again` — прежний сервер той же операции не
-    /// ответил, и она поставила следующий: смена одна, в записи остаётся последний.
-    pub fn record_swap(&mut self, tunnel_id: &str, mut record: SwapRecord, again: bool) {
+    /// ответил, и она поставила следующий: смена одна, в записи остаётся последний. Встал ли он,
+    /// неизвестно (`unsure`) — запись о прежнем ждёт рядом.
+    pub fn record_swap(&mut self, tunnel_id: &str, record: SwapRecord, again: bool) {
         if !self.is_owned(tunnel_id) {
             return;
         }
+        self.settle_swap(tunnel_id, &record.old_endpoint);
         let log = self.swaps.entry(tunnel_id.to_owned()).or_default();
-        if again
-            && let Some(last) = log.items.last_mut()
-            && last.new_endpoint == record.old_endpoint
-        {
-            record.old_endpoint = std::mem::take(&mut last.old_endpoint);
-            record.old_colo = std::mem::take(&mut last.old_colo);
-            *last = record;
-            return;
-        }
         if let Some(last) = log.items.last_mut() {
-            last.closed |= last.awaits_verdict();
+            if !again || last.new_endpoint != record.old_endpoint {
+                last.closed |= last.awaits_verdict();
+            } else if !record.unsure {
+                last.moved_on(record);
+                return;
+            }
         }
         log.total = log.total.saturating_add(1);
         log.items.push(record);
@@ -372,21 +380,32 @@ impl ModuleData {
         }
     }
 
-    /// Стоит ли у туннеля не тот сервер, о котором история ждёт итога.
-    pub fn verdict_is_stale(&self, tunnel_id: &str, endpoint: &str) -> bool {
-        self.swaps
-            .get(tunnel_id)
-            .and_then(|log| log.items.last())
-            .is_some_and(|r| r.awaits_verdict() && r.new_endpoint != endpoint)
-    }
-
-    /// Закрывает без итога запись о сервере, которого у туннеля больше нет: стоит `endpoint`.
-    pub fn close_swap(&mut self, tunnel_id: &str, endpoint: &str) {
-        if self.verdict_is_stale(tunnel_id, endpoint)
-            && let Some(last) = self.swaps.get_mut(tunnel_id).and_then(|l| l.items.last_mut())
-        {
-            last.closed = true;
+    /// Сводит последнюю запись с тем, что у туннеля стоит `endpoint`; `true` — запись изменилась.
+    /// Сервера, о котором ждали итога, больше нет — она закрыта. Если же неизвестно было, встал ли он,
+    /// а стоит прежний, смены не было: записи нет, и снова ждёт итога та, что была до неё.
+    pub fn settle_swap(&mut self, tunnel_id: &str, endpoint: &str) -> bool {
+        let Some(log) = self.swaps.get_mut(tunnel_id) else {
+            return false;
+        };
+        let Some(mut last) = log.items.pop_if(|r| r.unsure) else {
+            let stale = |r: &&mut SwapRecord| r.awaits_verdict() && r.new_endpoint != endpoint;
+            return log.items.last_mut().filter(stale).map(|r| r.closed = true).is_some();
+        };
+        if endpoint == last.old_endpoint {
+            log.total = log.total.saturating_sub(1);
+            return true;
         }
+        last.unsure = false;
+        last.closed = endpoint != last.new_endpoint;
+        // Открытая предыдущая — той же операции: чужую закрыла бы `record_swap`.
+        match log.items.last_mut().filter(|r| r.awaits_verdict()) {
+            Some(first) => {
+                first.moved_on(last);
+                log.total = log.total.saturating_sub(1);
+            }
+            None => log.items.push(last),
+        }
+        true
     }
 
     /// Запоминает отпечаток собранной модулем маскировки туннеля; `None` — маскировка дана
@@ -565,6 +584,7 @@ mod tests {
             ping_ms: 0,
             verdict: None,
             closed: false,
+            unsure: false,
         }
     }
 
@@ -590,11 +610,57 @@ mod tests {
         let mut d = ModuleData::default();
         d.mark_owned("t-1".to_owned());
         for (n, auto) in [(1, true), (2, true), (3, false), (4, false)] {
-            d.record_swap("t-1", SwapRecord { auto, ..record(n) }, false);
+            let old_endpoint = format!("s{}", n - 1);
+            d.record_swap("t-1", SwapRecord { auto, old_endpoint, ..record(n) }, false);
         }
         let closed: Vec<bool> = d.swaps["t-1"].items.iter().map(|r| r.closed).collect();
         assert_eq!(closed, [true, true, false, false]);
         assert!(!d.awaits_verdict());
+    }
+
+    // B69: исход `PUT` неизвестен (`unsure`), решает следующее чтение. Прежний адрес — смены не было, и запись
+    // до неё не тронута; новый или третий — смена одна на операцию. Человек, вернувший прежний сервер после
+    // подтверждённой смены, её не стирает. Мутация: снимать и подтверждённую / оставлять предыдущую
+    // открытой → красный.
+    #[test]
+    fn unsure_swap_is_settled_by_the_next_read() {
+        let swap = |old: &str, new: &str, unsure| SwapRecord {
+            auto: true,
+            unsure,
+            old_endpoint: old.to_owned(),
+            new_endpoint: new.to_owned(),
+            ..record(1)
+        };
+        let begun = || {
+            let mut d = ModuleData::default();
+            d.mark_owned("t-1".to_owned());
+            d.record_swap("t-1", swap("a", "b", false), false);
+            d.record_swap("t-1", swap("b", "c", true), true);
+            d
+        };
+        let seen = |d: &ModuleData| {
+            let log = &d.swaps["t-1"];
+            let rows = log.items.iter();
+            let rows = rows.map(|r| (r.old_endpoint.clone(), r.new_endpoint.clone(), r.closed));
+            (log.total, rows.collect::<Vec<_>>())
+        };
+        let one = |new: &str, closed| (1, vec![("a".to_owned(), new.to_owned(), closed)]);
+        for (endpoint, want) in [("b", one("b", false)), ("c", one("c", false)), ("x", one("c", true))] {
+            let mut d = begun();
+            assert!(d.settle_swap("t-1", endpoint));
+            assert_eq!(seen(&d), want, "{endpoint}");
+            assert!(!d.settle_swap("t-1", endpoint), "второй раз сводить нечего: {endpoint}");
+        }
+        let mut d = begun();
+        d.settle_swap("t-1", "c");
+        assert!(d.settle_swap("t-1", "a"));
+        assert_eq!(seen(&d), one("c", true));
+
+        // Следующую смену пишут раньше, чем туннель прочли: сводит она сама.
+        let mut d = begun();
+        d.record_swap("t-1", swap("b", "d", false), false);
+        let rows = [("a", "b", true), ("b", "d", false)];
+        assert_eq!(seen(&d), (2, rows.map(|(o, n, c)| (o.to_owned(), n.to_owned(), c)).to_vec()));
     }
 
     // Файл прежней сборки: ни одного нового поля, `loc` у места, `autoRename` в настройках.

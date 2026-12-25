@@ -717,7 +717,10 @@ fn autoswap_out(data: &ModuleData, auto: &Auto, id: &str) -> Option<AutoswapOut>
         next_in: auto.book.next_in(id),
         since: data.server_since(id, server),
         total: log.map_or(0, |l| l.total),
-        swaps: log.map(|l| l.items.iter().rev().cloned().collect()).unwrap_or_default(),
+        // `unsure` — внутреннее: следующее чтение туннеля решит, есть ли запись.
+        swaps: log
+            .map(|l| l.items.iter().rev().map(|r| SwapRecord { unsure: false, ..r.clone() }).collect())
+            .unwrap_or_default(),
         last_attempt: auto.last.get(id).cloned(),
     })
 }
@@ -1531,9 +1534,16 @@ pub(crate) enum SwapBy {
         cancel: watch::Receiver<bool>,
         ping_ms: u32,
         step: SwapStep,
-        /// Операцию начала автоподмена — и почему.
-        auto: Option<Option<CheckCause>>,
+        auto: Option<AutoPut>,
     },
+}
+
+/// Операцию начала автоподмена.
+pub(crate) struct AutoPut {
+    pub cause: Option<CheckCause>,
+    /// Отпечаток маскировки, с которой операция туннель застала или которую поставила сама. Другую
+    /// поставил человек.
+    pub mask: String,
 }
 
 /// Единый путь смены сервера для `/apply` (`action="swap"`) и стадии `swap` операции «Получить
@@ -1545,7 +1555,7 @@ pub(crate) enum SwapBy {
 /// туннель к этому времени ожил, выключен либо выключена она сама.
 pub(crate) async fn warp_swap_unified(
     st: &St,
-    req: ApplyRequest,
+    mut put: ApplyRequest,
     by: SwapBy,
 ) -> Result<Option<ApplyResult>, FreeVpnError> {
     let (get_warp_cancel, ping_ms, step, auto) = match by {
@@ -1559,27 +1569,29 @@ pub(crate) async fn warp_swap_unified(
             ensure_not_getting_warp(st)?;
         }
         let mut data = st.data();
-        if req.reuse_account {
+        if put.reuse_account {
             ensure_primary_key_not_scanning(st, &data)?;
         }
         let mut snapshot = st.snapshot(&data).await?;
         if get_warp_cancel.is_none() {
             reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
         }
-        let target_id = req.target_id.trim();
-        let tun = snapshot.get_tunnel(req.mode, target_id)?;
-        let prepared = PreparedWarpSwap::prepare(&data, &tun, snapshot.tunnels(), &req, created)?;
-
-        let raw_t = snapshot
-            .raw_tunnel(prepared.target_mode, &prepared.target_id)
-            .ok_or_else(|| {
-                FreeVpnError::TunnelsUnavailable("туннель исчез из снимка перед обновлением".to_owned())
-            })?;
+        let target_id = put.target_id.trim();
+        let tun = snapshot.get_tunnel(put.mode, target_id)?;
+        let raw_t = snapshot.raw_tunnel(put.mode, target_id).ok_or_else(|| {
+            FreeVpnError::TunnelsUnavailable("туннель исчез из снимка перед обновлением".to_owned())
+        })?;
+        // Маскировку за время операции поправил человек: сменится только сервер.
+        if auto.as_ref().is_some_and(|a| a.mask != runtime::mask_print(&raw_t.interface.awg)) {
+            put.awg = None;
+            put.protocol.clear();
+        }
+        let prepared = PreparedWarpSwap::prepare(&data, &tun, snapshot.tunnels(), &put, created)?;
         let tunnel_id = runtime::tunnel_id(&prepared.target_id)?;
         let old = &raw_t.peer.endpoint;
         let old_colo = data.colo_of(target_id, old).map(str::to_owned);
         let found = get_warp_cancel.is_some();
-        let colo = Place::new(&req.colo, &prepared.target_endpoint, 0, found)
+        let colo = Place::new(&put.colo, &prepared.target_endpoint, 0, found)
             .map(|p| p.colo)
             .or_else(|| old_colo.clone().filter(|_| *old == prepared.target_endpoint));
         let body = runtime::build_swap_body(
@@ -1610,7 +1622,7 @@ pub(crate) async fn warp_swap_unified(
         let unsure = match written {
             Ok(()) => None,
             // Сервер, может быть, сменён: итог скажет проверка, и ему нужна запись в истории. Не
-            // сменён — исполнитель её закроет.
+            // сменён — исполнитель её уберёт.
             Err(e @ FreeVpnError::OutcomeUnknown(_)) if auto.is_some() => Some(e),
             Err(e) => {
                 if auto.is_some() {
@@ -1626,7 +1638,7 @@ pub(crate) async fn warp_swap_unified(
             None => st.op_lock.lock().await,
         };
         let now = unix_now() as u64;
-        let place = Place::new(&req.colo, &prepared.target_endpoint, now, found);
+        let place = Place::new(&put.colo, &prepared.target_endpoint, now, found);
         // Место и отпечаток прежнего сервера затирать нечем: встал ли новый, неизвестно.
         let place = place.filter(|_| unsure.is_none());
         let id = prepared.target_id.clone();
@@ -1635,7 +1647,7 @@ pub(crate) async fn warp_swap_unified(
         let record = (swapped && !created).then(|| SwapRecord {
             at: now,
             auto: auto.is_some(),
-            cause: auto.flatten(),
+            cause: auto.and_then(|a| a.cause),
             old_endpoint: raw_t.peer.endpoint.clone(),
             new_endpoint: prepared.target_endpoint.clone(),
             old_colo: old_colo.unwrap_or_default(),
@@ -1643,6 +1655,7 @@ pub(crate) async fn warp_swap_unified(
             ping_ms,
             verdict: None,
             closed: false,
+            unsure: unsure.is_some(),
         });
         // Снаружи `None` — маскировку смена не трогала.
         let opts = &prepared.swap_opts;
@@ -1693,24 +1706,27 @@ pub(crate) async fn warp_swap_unified(
 
 /// Возвращает туннелю сервер, маскировку и место, с которыми его застала автоподмена (B67). Не трогает
 /// его, если сервер `from`, который она поставила, сменил человек либо туннель выключен или удалён.
+/// Маскировка возвращается, только если нынешняя (отпечаток `mask`) — от операции, а не от человека.
 pub(crate) async fn return_server(
     st: &St,
     before: &Before,
     from: &str,
+    mask: &str,
 ) -> Result<(), FreeVpnError> {
     let snapshot = st.snapshot(&st.data()).await?;
     let now = snapshot.own_warp().find(|t| t.id == before.tunnel.id);
     let Some(now) = now.filter(|t| t.enabled && t.peer.endpoint == from) else {
         return Ok(());
     };
-    let body = serde_json::to_value(runtime::build_return_body(now, &before.tunnel))
+    let own_mask = runtime::mask_print(&now.interface.awg) == mask;
+    let body = serde_json::to_value(runtime::build_return_body(now, &before.tunnel, own_mask))
         .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
     st.core.edit_tunnel(&now.id, &body).await.map_err(|e| match runtime::write_error(e) {
         CoreWriteError::Definite(err) | CoreWriteError::Ambiguous(err) => err,
     })?;
     let _lock = st.op_lock.lock().await;
     let (id, from) = (before.tunnel.id.to_string(), from.to_owned());
-    let (place, mask) = (before.place.clone(), before.mask.clone());
+    let (place, mask) = (before.place.clone(), before.mask.clone().filter(|_| own_mask));
     st.update(move |d| {
         d.undo_swap(&id, &from, place, mask);
         Ok(())

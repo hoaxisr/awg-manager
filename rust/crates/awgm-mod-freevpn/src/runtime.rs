@@ -483,7 +483,7 @@ pub fn warp_awg_from_proto(p: &ProtoAwgParams) -> WarpAwgParams {
 }
 
 /// Отпечаток всего, что смена сервера перезаписывает; `qlen` она сохраняет.
-fn mask_print(awg: &ProtoAwgParams) -> String {
+pub(crate) fn mask_print(awg: &ProtoAwgParams) -> String {
     let awg = ProtoAwgParams {
         qlen: 0,
         ..awg.clone()
@@ -756,13 +756,13 @@ pub fn build_swap_body(
     }
 }
 
-/// Тело `PUT`, которое возвращает туннелю `now` сервер, маскировку и города проверки, какими они были у
-/// `before`.
-pub fn build_return_body(now: &Tunnel, before: &Tunnel) -> EditSwapBody {
+/// Тело `PUT`, которое возвращает туннелю `now` сервер и города проверки, какими они были у `before`, а
+/// при `own_mask` — и маскировку.
+pub fn build_return_body(now: &Tunnel, before: &Tunnel, own_mask: bool) -> EditSwapBody {
     let colos = before.check.settings.exclude_colos.clone();
     let mut body = build_swap_body(now, &before.peer.endpoint, None, &SwapOptions::default(), colos);
     let awg = &before.interface.awg;
-    body.interface = (now.interface.awg != *awg).then(|| EditInterface::with_awg(now, awg.clone()));
+    body.interface = (own_mask && now.interface.awg != *awg).then(|| EditInterface::with_awg(now, awg.clone()));
     body
 }
 

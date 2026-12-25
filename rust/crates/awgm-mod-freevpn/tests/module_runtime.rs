@@ -8721,6 +8721,8 @@ async fn unknown_put_is_remembered() {
         phase_is(&h, &mut events, SWAP_ID, "idle").await;
         let item = swap_items(&h).remove(0);
         assert_eq!((&item["newEndpoint"], item.get("verdict")), (&json!(THREE[0]), None), "{item}");
+        assert_eq!(item["unsure"], true);
+        assert_eq!(auto_row(&h, SWAP_ID).await["swaps"][0].get("unsure"), None, "страницу не касается");
         assert_eq!(known(&h), before, "встал ли новый сервер, неизвестно");
         h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
         core_set(&h, SWAP_ID, |t| {
@@ -8733,16 +8735,127 @@ async fn unknown_put_is_remembered() {
         auto_end(&h, &mut events).await;
         let item = swap_items(&h).remove(0);
         let last = scout_runs(&log).pop().unwrap();
+        assert_eq!((item.get("unsure"), item.get("closed")), (None, None), "{item}");
         if applied {
-            assert_eq!((&item["verdict"], item.get("closed")), (&json!("not_working"), None));
+            assert_eq!(item["verdict"], "not_working");
             assert_eq!(swap_items(&h)[1]["oldColo"], "FRA");
             assert_eq!(last["exclude_endpoints"], json!([THREE[0]]));
         } else {
-            assert_eq!((item.get("verdict"), &item["closed"]), (None, &json!(true)));
+            assert_eq!((&item["oldEndpoint"], &item["newEndpoint"]), (&json!(OLD), &json!(THREE[1])));
+            assert_eq!((swap_items(&h).len(), &disk_json(&h)["swaps"][SWAP_ID]["total"]), (1, &json!(1)));
             assert_eq!(last["exclude_endpoints"], json!([THREE[0], OLD]));
         }
         assert_eq!(m.stop().await, exit::OK);
     }
+}
+
+// B69: первый сервер операции молчит, исход второго `PUT` неизвестен; второй не встал, а первый ожил — его
+// запись цела и получила итог. Встал второй — смена одна, как и без сбоя. Мутация: сразу слить записи / не
+// снимать неприменённую → красный.
+#[tokio::test]
+async fn unknown_second_put_keeps_the_first() {
+    for applied in [true, false] {
+        let h = auto_module(&format!("fv-auto-unknown2-{applied}"), |_| false).await;
+        let hits = [0, 1].map(|n| scout_hit(THREE[n], 20, "FRA", "DE"));
+        install_scout_lines(&h, &hits);
+        let (fake, puts) = (h.fake.clone(), AtomicUsize::new(0));
+        h.fake.on("PUT", "/tunnels/", move |_| {
+            if puts.fetch_add(1, Ordering::SeqCst) == 1 {
+                let err = json!({"code": "internal", "message": "сбой"});
+                fake.rule("PUT", "/tunnels/", 502, err.clone());
+                fake.rule("GET", "/tunnels", 500, err);
+            }
+        });
+        let m = h.started().await;
+        let mut events = h.hits("POST", "/events");
+        goes_down(&h, SWAP_ID);
+        auto_end(&h, &mut events).await;
+        assert_eq!(swap_items(&h).len(), 2);
+        let stays = THREE[usize::from(applied)];
+        core_set(&h, SWAP_ID, |t| {
+            t["peer"]["endpoint"] = json!(stays);
+            set_check(t, "ok", None);
+        });
+        check_event(&h, SWAP_ID, CheckEvent::Recovered);
+        while swap_items(&h).len() != 1 {
+            recv_timeout(&mut events, "записи сведены").await;
+        }
+        let item = swap_items(&h).remove(0);
+        assert_eq!(
+            (&item["oldEndpoint"], &item["newEndpoint"], &item["verdict"]),
+            (&json!(OLD), &json!(stays), &json!("works")),
+            "{item}"
+        );
+        assert_eq!((item.get("unsure"), item.get("closed")), (None, None), "{item}");
+        assert_eq!(disk_json(&h)["swaps"][SWAP_ID]["total"], 1);
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B67, B69: ядро отвергло сервер либо ответило сбоем, а перечитывание показало прежний: смены не было —
+// ни записи, ни «уже пробовали». Мутация: не снимать отвергнутый адрес / писать и такую → красный.
+#[tokio::test]
+async fn refused_put_leaves_no_trace() {
+    for status in [400, 502] {
+        let h = auto_module(&format!("fv-auto-put-{status}"), |_| true).await;
+        *h.core_mode.lock().unwrap() = CoreMode::Refuses;
+        h.fake.rule("PUT", "/tunnels/", status, json!({"code": "invalid", "message": "нет"}));
+        let log = install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
+        let m = h.started().await;
+        let mut events = h.hits("POST", "/events");
+        for _ in 0..2 {
+            goes_down(&h, SWAP_ID);
+            let row = auto_end(&h, &mut events).await;
+            assert_eq!((&row["lastAttempt"]["result"], &row["total"]), (&json!("failed"), &json!(0)), "{row}");
+        }
+        assert_eq!(disk_json(&h).get("swaps"), None);
+        assert_eq!(scout_runs(&log)[1]["exclude_endpoints"], json!([OLD]));
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B66, B67: операцию отменили при `PUT` в пути, и чтение туннелей началось до ответа ядра, а кончилось
+// после: прежний адрес в нём — ещё не «сервер сменил человек». Счёт обрыва цел. Мутация: смотреть, идёт
+// ли запись, уже после чтения → красный.
+#[tokio::test]
+async fn stale_read_keeps_the_episode() {
+    let mut h = auto_module("fv-auto-stale-read", |_| false).await;
+    *h.core_mode.lock().unwrap() = CoreMode::NoEvents;
+    let log = install_scout_lines(&h, &[scout_done(400)]);
+    let mut core = SilentCore::install(&mut h);
+    let m = h.started().await;
+    let mut events = h.hits("POST", "/events");
+    goes_down(&h, SWAP_ID);
+    auto_end(&h, &mut events).await;
+    install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
+    let old = h.tunnels.lock().unwrap().clone();
+    core.hold("PUT /tunnels");
+    check_event(&h, SWAP_ID, CheckEvent::Failed);
+    recv_timeout(&mut core.held, "PUT /tunnels").await;
+    core.hold("GET /tunnels");
+    assert_eq!(h.post("/api/m/freevpn/get-warp/start", &json!({})).await.0, 409);
+    recv_timeout(&mut core.held, "GET /tunnels исполнителя").await;
+    core.hold("-");
+    core.release.notify_one();
+    wait_event_reason(&mut events, "apply_swap").await;
+    // Запись кончилась: занятость сняла её же фоновая задача, уже после сообщения.
+    wait_event_reason(&mut events, "get_warp_finished").await;
+    autoswap_rows(&h).await;
+    let mut reads = h.hits("GET", "/tunnels");
+    h.fake.rule("GET", "/tunnels", 200, old);
+    core.release.notify_one();
+    recv_timeout(&mut reads, "чтение кончилось").await;
+
+    core_set(&h, SWAP_ID, |t| set_check(t, "down", Some("no_link")));
+    check_event(&h, SWAP_ID, CheckEvent::Failed);
+    auto_end(&h, &mut events).await;
+    let last = scout_runs(&log).pop().unwrap();
+    assert_eq!(
+        (&last["max_candidates"], &last["exclude_endpoints"]),
+        (&json!(1500), &json!([THREE[0]])),
+        "{last}"
+    );
+    assert_eq!(m.stop().await, exit::OK);
 }
 
 /// Сервер работает, но переехал в пропускаемый город.
@@ -8854,6 +8967,74 @@ async fn return_leaves_user_choice() {
     })
     .await;
     assert_eq!(puts, pairs("PUT", &THREE[..1]));
+}
+
+// B67: туннель выключили, пока он стоял на находке: возвращать связь некому. Мутация: не смотреть
+// `enabled` → красный.
+#[tokio::test]
+async fn return_leaves_disabled_tunnel() {
+    let puts = moved_then("fv-auto-moved-disabled", async |h| {
+        core_set(h, SWAP_ID, |t| t["enabled"] = json!(false));
+        assert_eq!(switch(h, SWAP_ID, false).await.0, 200);
+    })
+    .await;
+    assert_eq!(puts, pairs("PUT", &THREE[..1]));
+}
+
+// B67: автоподмену выключили, пока ядро пишет следующую находку: вторая запись поверх неё не уходит.
+// Мутация: не смотреть, идёт ли `PUT` → красный.
+#[tokio::test]
+async fn switch_off_does_not_race_the_put() {
+    let (mut h, _) = moved_module("fv-auto-moved-race").await;
+    let mut core = SilentCore::install(&mut h);
+    let m = h.started().await;
+    let mut events = h.hits("POST", "/events");
+    core.hold("PUT /tunnels");
+    moves_to_skipped_city(&h);
+    recv_timeout(&mut core.held, "первый PUT").await;
+    core.release.notify_one();
+    recv_timeout(&mut core.held, "второй PUT").await;
+    core.hold("-");
+    assert_eq!(switch(&h, SWAP_ID, false).await.0, 200);
+    phase_is(&h, &mut events, SWAP_ID, "idle").await;
+    // Время на лишнюю запись: ей хватило бы двух запросов к ядру.
+    for _ in 0..20 {
+        autoswap_rows(&h).await;
+    }
+    core.release.notify_one();
+    while swap_items(&h)[0]["newEndpoint"] != THREE[1] {
+        recv_timeout(&mut events, "вторая запись").await;
+    }
+    assert_eq!(m.stop().await, exit::OK);
+    assert_eq!(written_endpoints(&h), pairs("PUT", &THREE[..2]));
+}
+
+// B67, B68: маскировку туннеля человек поправил, пока операция ждала ответа находки. Ни следующая находка,
+// ни возврат прежнего сервера её не затирают. Мутация: слать подобранную / возвращать прежнюю → красный.
+#[tokio::test]
+async fn user_masking_survives_the_operation() {
+    for (at, edited) in [(0, "первой"), (2, "последней")] {
+        let (h, _) = moved_module(&format!("fv-auto-user-mask-{at}")).await;
+        let (fake, list) = (h.fake.clone(), h.tunnels.clone());
+        h.fake.on("PUT", "/tunnels/", move |r| {
+            if r.body["peer"]["endpoint"] == THREE[at] {
+                let mut list = list.lock().unwrap();
+                list[0]["interface"]["awg"]["jc"] = json!(77);
+                fake.rule("GET", "/tunnels", 200, list.clone());
+            }
+        });
+        let m = h.started().await;
+        let mut events = h.hits("POST", "/events");
+        moves_to_skipped_city(&h);
+        auto_end(&h, &mut events).await;
+        assert_eq!(written_endpoints(&h), pairs("PUT", &[THREE[0], THREE[1], THREE[2], OLD]));
+        for (n, body) in put_bodies(&h).iter().enumerate() {
+            assert_eq!(body["interface"].is_object(), n <= at, "поправил на {edited}: {n}");
+        }
+        assert_eq!(h.tunnels.lock().unwrap()[0]["interface"]["awg"]["jc"], 77);
+        assert_eq!(disk_json(&h).get("masks"), None, "маскировка больше не от модуля");
+        assert_eq!(m.stop().await, exit::OK);
+    }
 }
 
 // B67: поиск занял пользователь, автоподмена включена: туннель починит следующая серия провалов.

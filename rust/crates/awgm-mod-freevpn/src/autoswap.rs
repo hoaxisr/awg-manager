@@ -424,7 +424,7 @@ pub(crate) async fn run_worker(st: St, mut rx: mpsc::UnboundedReceiver<Signal>) 
 /// Порядок чтений важен: пока модуль пишет, адрес в снимке — ещё не окончательный.
 async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
     let writing = st.scanner.is_create_in_flight();
-    let data = st.data();
+    let mut data = st.data();
     // `tunnel.changed` приходит на каждый хук интерфейса: ждать нечего — читать незачем.
     if *sig == Signal::Changed && st.auto().book.is_empty() && !data.awaits_verdict() {
         return None;
@@ -439,7 +439,7 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
         }
     };
     let mut verdicts = Vec::new();
-    let mut closed = Vec::new();
+    let mut settled = Vec::new();
     let changed = {
         let mut auto = st.auto();
         auto.unread = false;
@@ -453,8 +453,8 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
             let server = &t.peer.endpoint;
             let state = t.check.state;
             let idle = !writing && !auto.book.is_active(&id);
-            if data.verdict_is_stale(&id, server) {
-                closed.push((id.clone(), server.clone()));
+            if data.settle_swap(&id, server) {
+                settled.push((id.clone(), server.clone()));
             }
             if !auto.book.follow(&id, server, idle) {
                 // Сервер сменил пользователь: прежний обрыв о новом ничего не говорит.
@@ -492,15 +492,15 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
         }
         before != auto.book
     };
-    let settled = !verdicts.is_empty() || !closed.is_empty();
-    if settled {
+    let write = !verdicts.is_empty() || !settled.is_empty();
+    if write {
         let saved = st
             .update(move |d| {
+                for (id, server) in settled {
+                    d.settle_swap(&id, &server);
+                }
                 for (id, server, verdict) in verdicts {
                     d.set_verdict(&id, &server, verdict);
-                }
-                for (id, server) in closed {
-                    d.close_swap(&id, &server);
                 }
                 Ok(())
             })
@@ -509,7 +509,7 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
             log::warn(format_args!("итог автоподмены не записан: {e}"));
         }
     }
-    if changed || settled {
+    if changed || write {
         st.publish("autoswap").await;
     }
     Some(snapshot)

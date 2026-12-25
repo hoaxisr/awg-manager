@@ -20,7 +20,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use zeroize::Zeroize;
 
-use crate::api::{self, St, SwapBy, SwapStep, WarpCreateOptions};
+use crate::api::{self, AutoPut, St, SwapBy, SwapStep, WarpCreateOptions};
 use crate::autoswap::{AutoEnd, AutoRun, Ended};
 use crate::data::Place;
 use crate::error::FreeVpnError;
@@ -560,6 +560,8 @@ pub(crate) struct AutoTask {
     pub before: Option<Before>,
     /// Последний сервер, который операция поставила.
     pub written: Option<String>,
+    /// Отпечаток маскировки туннеля: до операции, а потом — той, что поставила она.
+    pub mask: String,
     pub done: oneshot::Sender<AutoEnd>,
 }
 
@@ -715,12 +717,13 @@ async fn bring_back(args: &mut GetWarpTaskArgs, outcome: StepOutcome) -> StepOut
             true
         }
     };
+    let mask = std::mem::take(&mut task.mask);
     let guard = args.runtime.mark_create_in_flight();
     let (tx, rx) = oneshot::channel();
     let st = args.st.clone();
     args.runtime.spawn_bg_task(async move {
         let _guard = guard;
-        if let Err(e) = api::return_server(&st, &before, &from).await {
+        if let Err(e) = api::return_server(&st, &before, &from, &mask).await {
             log::warn(format_args!("прежний сервер туннеля {} не возвращён: {e}", before.tunnel.id));
         }
         let _ = tx.send(());
@@ -806,11 +809,12 @@ async fn run_get_warp_pipeline(
             Err(e) => return StepOutcome::Failed(GetWarpStage::Account, e),
         }
     };
+    let id = &args.req.target_id;
     if let (Some(task), Some(t)) = (&mut args.auto, &target)
-        && task.run.cause == Some(CheckCause::SkippedPlace)
+        && let Some(tunnel) = snapshot.raw_tunnel(t.mode, id)
     {
-        let id = &args.req.target_id;
-        task.before = snapshot.raw_tunnel(t.mode, id).map(|tunnel| Before {
+        task.mask = runtime::mask_print(&tunnel.interface.awg);
+        task.before = (task.run.cause == Some(CheckCause::SkippedPlace)).then(|| Before {
             place: data.place_of(id, &tunnel.peer.endpoint).cloned(),
             mask: data.masks.get(id).cloned(),
             tunnel,
@@ -1123,7 +1127,10 @@ async fn run_get_warp_pipeline(
                     (_, None) => SwapStep::First,
                     (_, Some(_)) => SwapStep::Next,
                 },
-                auto: auto.as_ref().map(|run| run.cause),
+                auto: args
+                    .auto
+                    .as_ref()
+                    .map(|task| AutoPut { cause: task.run.cause, mask: task.mask.clone() }),
             };
             write_tunnel_stage(
                 &runtime,
@@ -1142,6 +1149,10 @@ async fn run_get_warp_pipeline(
         };
         if let Some(task) = &mut args.auto {
             task.written = Some(result.endpoint.clone());
+            if let Some(awg) = &put_awg {
+                let awg = runtime::proto_awg_from_warp(awg, Some(Protocol::Awg));
+                task.mask = runtime::mask_print(&awg);
+            }
         }
         // Смена сервера о создании не знает: это из первой записи.
         if let Some(first) = written.take() {
