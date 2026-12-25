@@ -197,6 +197,7 @@ HTTP/1.1 поверх unix-сокета, слушает ядро. Каждый �
 | `tunnel.deleted` | `{"id":"t-…"}` | после удаления записи |
 | `iface.changed` | `{"id":"Wireguard2","hook":"ifcreated"}` | хук NDMS: `ifcreated`, `ifdestroyed`, `iflayerchanged`, `ifipchanged` — включая вызванные самим модулем |
 | `module.changed` | `{"name":"firc","state":"running"}` | состояние другого модуля сменилось |
+| `clock.set` | `{}` | роутер сверил часы по NTP (хук NDMS `time`): после **каждой** сверки, не только первой после загрузки. Поднялось ядро позже сверки — события о ней не будет: время читается на старте модуля |
 | `viewers` | `{"present":true}` | сразу после `connected` — текущее значение; дальше — когда появился первый или пропал последний зритель панели |
 
 Правила:
@@ -509,6 +510,7 @@ rust/target/debug/awgm-devkit up --module hello      # или --module terminal,
 | `awgm-devkit up --module <имя> [--dir <каталог>] [--listen <addr>] [--auth ndw2\|ndw4]` | фейк RCI, фейк роутерного `/auth`, ядро и модуль из `rust/target/debug`. Каталог по умолчанию — `rust/target/dev/<имя>` (внутри `data`, `root`, `module`), адрес — `127.0.0.1:8090`. Печатает адреса, логин и пароль фейка, дальше — журнал ядра. Ctrl-C останавливает всё |
 | `awgm-devkit up --release <каталог архивов> [--dir …] [--listen …] [--auth …]` | то же, но модули ставит само ядро из архивов `pack-modules.sh` (запросами §4). Нужен собранный `awgm-fetch`. Каталог по умолчанию — `rust/target/dev/.release`; данные и установленное остаются в нём до следующего запуска |
 | `awgm-devkit hook --module <имя> <ifcreated\|ifdestroyed\|iflayerchanged\|ifipchanged> <id> [ключ=значение…]` | подать ядру хук NDMS. Ключи: `layer`, `level`, `address`, `system_name` |
+| `awgm-devkit hook --module <имя> time` | подать ядру сверку часов (`clock.set`) |
 | `awgm-devkit ndms --module <имя>` | показать POST-запросы, принятые фейком RCI, по строке JSON на запрос |
 | `awgm-devkit stamp <manifest.json> <версия>` | проверить манифест, дописать `version` и напечатать; у стороннего версия своя (§3) |
 | `awgm-devkit catalog --version <v> --base-url <url> <каталог архивов>` | напечатать каталог выпуска по архивам `pack-modules.sh` |

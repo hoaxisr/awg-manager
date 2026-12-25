@@ -549,7 +549,7 @@ impl Spool {
         self.hooks.join(SPOOL_FILE)
     }
 
-    /// Строка хука в формате скрипта; `kind` — `ifcreated`, `ifdestroyed`, `iflayerchanged`, `ifipchanged`.
+    /// Строка хука в формате скрипта; `kind` — `ifcreated`, `ifdestroyed`, `iflayerchanged`, `ifipchanged`, `time`.
     pub fn push_line(&self, kind: &str, id: &str, system_name: &str, layer: &str, level: &str, address: &str) {
         push_hook_line(&self.file(), kind, id, system_name, layer, level, address).unwrap();
     }

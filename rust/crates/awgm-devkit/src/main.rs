@@ -32,6 +32,7 @@ mod log {
 
 const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <каталог архивов>) [--dir <каталог>] [--listen <addr>] [--auth ndw2|ndw4]
        awgm-devkit hook [--module <имя> | --dir <каталог>] <ifcreated|ifdestroyed|iflayerchanged|ifipchanged> <id> [ключ=значение…]
+       awgm-devkit hook [--module <имя> | --dir <каталог>] time
        awgm-devkit ndms [--module <имя> | --dir <каталог>]
        awgm-devkit stamp <manifest.json> <версия>
        awgm-devkit catalog --version <v> --base-url <url> <каталог архивов>
@@ -520,11 +521,14 @@ const HOOK_KINDS: [&str; 4] = ["ifcreated", "ifdestroyed", "iflayerchanged", "if
 
 fn hook(args: &[&str]) -> Result<(), String> {
     let (dir, pos) = parse_target(args)?;
-    let [kind, id, pairs @ ..] = pos.as_slice() else { return Err(USAGE.to_owned()) };
-    if !HOOK_KINDS.contains(kind) {
-        return Err(USAGE.to_owned());
-    }
-    let (mut layer, mut level, mut address, mut sysname) = ("", "", "", system_name(id));
+    let (kind, id, pairs) = match pos.as_slice() {
+        // Сверка часов — не об интерфейсе.
+        ["time"] => ("time", "", &[][..]),
+        [kind, id, pairs @ ..] if HOOK_KINDS.contains(kind) => (*kind, *id, pairs),
+        _ => return Err(USAGE.to_owned()),
+    };
+    let sysname = if kind == "time" { Some(String::new()) } else { system_name(id) };
+    let (mut layer, mut level, mut address, mut sysname) = ("", "", "", sysname);
     for p in pairs {
         match p.split_once('=') {
             Some(("layer", v)) => layer = v,
@@ -536,7 +540,7 @@ fn hook(args: &[&str]) -> Result<(), String> {
     }
     let sysname = sysname.ok_or_else(|| format!("{id}: имя устройства не выводится по id — задайте system_name="))?;
     // `&` и перевод строки дали бы лишнее поле или вторую строку в spool.
-    if let Some(v) = [*id, &sysname, layer, level, address].into_iter().find(|v| v.contains(|c: char| c == '&' || c.is_control())) {
+    if let Some(v) = [id, &sysname, layer, level, address].into_iter().find(|v| v.contains(|c: char| c == '&' || c.is_control())) {
         return Err(format!("{v:?}: `&` и управляющие символы в строке хука недопустимы"));
     }
     let up = read_up(&dir)?;
@@ -983,6 +987,19 @@ mod tests {
         hook(&["--dir", d.to_str().unwrap(), "ifcreated", "Wireguard2", "level=running"]).unwrap();
         let got = std::fs::read_to_string(spool_file(&d.join("root"))).unwrap();
         assert_eq!(got, "type=ifcreated&id=Wireguard2&system_name=nwg2&layer=&level=running&address=&t=0.00\n");
+    }
+
+    // У хука часов нет интерфейса. Мутация: требовать у него id → usage, красный.
+    #[test]
+    fn hook_time_takes_no_interface() {
+        let d = TmpDir::new("hook-time");
+        std::fs::write(d.join(UP_FILE), json!({"dir": &*d}).to_string()).unwrap();
+        std::fs::create_dir_all(spool_file(&d.join("root")).parent().unwrap()).unwrap();
+        let dir = d.to_str().unwrap();
+        hook(&["--dir", dir, "time"]).unwrap();
+        let got = std::fs::read_to_string(spool_file(&d.join("root"))).unwrap();
+        assert_eq!(got, "type=time&id=&system_name=&layer=&level=&address=&t=0.00\n");
+        assert_eq!(hook(&["--dir", dir, "time", "Wireguard2"]), Err(USAGE.to_owned()));
     }
 
     // Мутация: без проверки (или проверка не всех полей) → строка в spool, красный.

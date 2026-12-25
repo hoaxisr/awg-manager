@@ -101,6 +101,7 @@ impl Spool {
             HookKind::IfDestroyed => "ifdestroyed",
             HookKind::IfLayerChanged => "iflayerchanged",
             HookKind::IfIpChanged => "ifipchanged",
+            HookKind::Time => "time",
         };
         self.0.push_line(kind, &h.id, &h.system_name, &h.layer, &h.level, &h.address);
     }

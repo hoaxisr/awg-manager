@@ -707,7 +707,9 @@ pub async fn start(cfg: NdmsConfig) -> Result<(Running, mpsc::Receiver<Hook>), S
                     pump.apply(h.clone());
                     pump_watchers.lock().unwrap_or_else(PoisonError::into_inner).imported.remove(&h.id);
                 }
-                _ => pump.apply(h.clone()),
+                HookKind::IfLayerChanged | HookKind::IfIpChanged => pump.apply(h.clone()),
+                // Не об интерфейсе: карте не нужен.
+                HookKind::Time => {}
             }
             if let Some(tx) = &out
                 && tx.send(h).await.is_err()
@@ -809,7 +811,7 @@ mod tests {
     use tokio::sync::{mpsc, oneshot};
 
     const KN1810: &str = include_str!("testdata/show_interface_kn1810.json");
-    const HOOK_DIRS: [&str; 4] = ["ifcreated.d", "ifdestroyed.d", "iflayerchanged.d", "ifipchanged.d"];
+    const HOOK_DIRS: [&str; 5] = ["ifcreated.d", "ifdestroyed.d", "iflayerchanged.d", "ifipchanged.d", "time.d"];
     const STATUS_ERROR: &str = r#"{"interface":{"status":[{"status":"error","message":"boom"}]}}"#;
 
     /// Ответ фейка на запись (не список, не резолвер, не сохранение).
@@ -1133,7 +1135,7 @@ mod tests {
         *f.on_list.lock().unwrap() = Some(Box::new(move || s.lock().unwrap().push((spool.is_dir(), scripts(&ndm)))));
         let _r = started(&f, &d).await;
         assert_eq!(*seen.lock().unwrap(), vec![(true, 0)], "в момент списка: spool есть, скриптов нет");
-        assert_eq!(scripts(&d.ndm()), 4);
+        assert_eq!(scripts(&d.ndm()), HOOK_DIRS.len());
     }
 
     #[tokio::test]
@@ -1178,7 +1180,7 @@ mod tests {
         let (f, d) = (fake().await, Dirs::new());
         f.fail_list.store(true, SeqCst);
         let r = started(&f, &d).await;
-        assert_eq!(scripts(&d.ndm()), 4);
+        assert_eq!(scripts(&d.ndm()), HOOK_DIRS.len());
         f.fail_list.store(false, SeqCst);
         within(r.ndms.ifaces().snapshot(Duration::MAX)).await.unwrap();
         assert_eq!(f.gets(), 2);
@@ -1670,6 +1672,16 @@ mod tests {
         let (fill, ours): (Vec<Hook>, Vec<Hook>) = got.into_iter().partition(|h| h.id.starts_with("Filler"));
         assert_eq!(fill, (reads..pad).map(filler).collect::<Vec<_>>());
         assert_eq!(ours, hs, "порядок spool");
+    }
+
+    // Мутация: насос не отдаёт `Time` дальше → первым приходит `Filler1`, красный.
+    #[tokio::test]
+    async fn time_hook_reaches_the_receiver() {
+        let mut c = chan().await;
+        c.sp.push(&hk(HookKind::Time, "", ""));
+        c.sp.push(&filler(1));
+        assert_eq!(recv(&mut c.hooks).await, hk(HookKind::Time, "", ""));
+        assert_eq!(recv(&mut c.hooks).await, filler(1));
     }
 
     // Мутация: приёмник без потолка (unbounded) → насос применил все 200, красный.
