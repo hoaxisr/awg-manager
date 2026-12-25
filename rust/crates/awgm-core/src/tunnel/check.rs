@@ -69,8 +69,10 @@ impl Checker {
     }
 
     /// Проверка остановлена в `at` (секунды Unix); `None` — уже на паузе. Номер записи ставит `Checks::push`.
+    /// Прежняя проба забыта: `no_link` у паузы значит «путь не работает», а здесь туннель опущен.
     pub fn pause(&mut self, at: u64) -> Option<LogEntry> {
         let was = self.state;
+        self.last = None;
         self.clear(CheckState::Paused);
         if was == CheckState::Paused {
             return None;
@@ -349,7 +351,7 @@ mod tests {
         assert_eq!(feed(&mut c, g, "--+"), "...");
     }
 
-    // B4. Мутации: пауза без записи о ней; запись и до первого старта → красный.
+    // B4. Мутации: пауза без записи о ней; запись и до первого старта; прежняя проба остаётся → красный.
     #[test]
     fn pause_logged_once_and_resumed() {
         let mut c = checker();
@@ -358,7 +360,7 @@ mod tests {
         feed(&mut c, g, "+-");
         let e = c.pause(102).unwrap();
         assert_eq!((e.transition, e.at, e.fails, e.ok), (Some(Transition::Paused), 102, 0, false));
-        assert_eq!((c.pause(103), c.state, c.fails), (None, CheckState::Paused, 0));
+        assert_eq!((c.pause(103), c.state, c.fails, c.last.is_none()), (None, CheckState::Paused, 0, true));
         let g = c.reset(false);
         let s = c.result(g, outcome(true), true, 100, T).unwrap();
         assert_eq!((s.entry.transition, s.entry.server_changed), (Some(Transition::Resumed), false));

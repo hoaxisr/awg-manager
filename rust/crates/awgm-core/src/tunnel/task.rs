@@ -6784,15 +6784,14 @@ mod tests {
         }
     }
 
-    // Сервер сменили у туннеля, который не работает: проверять некому, а последняя проба — о прежнем.
-    // Мутация: состояние — как у счёта → красный.
+    // Туннель опущен — последняя проба не о нём, и после правки тоже. Мутация: `pause` пробу оставляет → красный.
     #[tokio::test(start_paused = true)]
-    async fn paused_edit_forgets_last_answer() {
+    async fn lowered_iface_forgets_last_answer() {
         let (x, _p) = probed(Be::K, 1, NO_LINK).await;
         x.pass(5).await;
         assert!(x.check().last.is_some());
         x.disabled_burst().await;
-        assert_eq!((x.check().state, x.check().last.is_some()), (CheckState::Paused, true));
+        assert_eq!((x.check().state, x.check().last), (CheckState::Paused, None));
         x.edit(x.new_endpoint()).await;
         assert_eq!((x.check().state, x.check().last), (CheckState::Paused, None));
     }
