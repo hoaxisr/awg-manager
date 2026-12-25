@@ -1033,6 +1033,9 @@ func (d *Dispatcher) buildSnapshot(cfg Config) (*routeSnapshot, error) {
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if inProcPort() != targetPort {
+				// По сети мультиплексор видит адрес роутера: для учёта все
+				// клиенты — один. Пределы Telegram-прокси на адрес
+				// (max_sessions_per_ip, max_bootstraps_per_ip) выключены.
 				rp.ServeHTTP(w, r)
 				return
 			}

@@ -88,8 +88,10 @@ var cdnNets = func() (nets []netip.Prefix) {
 // списка tproxy не принимает.
 //
 // Публикации KeenDNS приходят с адреса самого роутера, и настоящего адреса его
-// nginx не передаёт: все они — один клиент. Предел на каждого из них держит сам
-// nginx (limit_conn и limit_req по адресу соединения).
+// nginx не передаёт: все они — один клиент. Предел на каждого держит сам nginx
+// (limit_conn и limit_req), но по адресу своего соединения: при прямом доступе
+// это адрес клиента, за CDN — адрес узла, общий для его клиентов. Какой адрес
+// nginx видит в облачном режиме KeenDNS, не проверено.
 func ClientIP(r *http.Request) string {
 	conn, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
