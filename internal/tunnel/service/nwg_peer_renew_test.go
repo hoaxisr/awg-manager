@@ -68,7 +68,7 @@ func TestApplyDiffNWG_EndpointAndASC_ASCFirst(t *testing.T) {
 	s := &ServiceImpl{state: NewMockStateManager(), nwgOperator: op}
 	old, upd := renewTunnel()
 	upd.Interface.Jc = 9
-	if err := s.applyDiffNWG(context.Background(), old, upd); err != nil {
+	if _, err := s.applyDiffNWG(context.Background(), old, upd); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -96,7 +96,7 @@ func TestApplyDiffNWG_EndpointChanged_SlotOnce(t *testing.T) {
 	s := &ServiceImpl{state: NewMockStateManager(), nwgOperator: op}
 	op.TrackKmodSlotForTest("awg20")
 	old, upd := renewTunnel()
-	err := s.applyDiffNWG(context.Background(), old, upd)
+	_, err := s.applyDiffNWG(context.Background(), old, upd)
 	if err == nil || strings.Count(err.Error(), "kmod add:") != 2 || strings.Contains(err.Error(), "без пира") {
 		t.Fatalf("сборка слота должна быть одна и одна в возврате: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestApplyDiffNWG_PeerFailed_NoSlotAfter(t *testing.T) {
 	upd := *old
 	upd.Peer.PersistentKeepalive = "30"
 	upd.Interface.Jc = 9
-	err := s.applyDiffNWG(context.Background(), old, &upd)
+	_, err := s.applyDiffNWG(context.Background(), old, &upd)
 	// Одна сборка — от самого пира, вторая — от возврата прежнего.
 	if err == nil || strings.Count(err.Error(), "kmod add:") != 2 {
 		t.Fatalf("после отказа пира слот не собирают: %v", err)

@@ -45,7 +45,7 @@ func TestApplyDiffNWG_InterfaceGone_NoCommands(t *testing.T) {
 	upd.Interface.MTU = 1400
 	upd.Interface.DNS = "9.9.9.9"
 
-	err := s.applyDiffNWG(context.Background(), old, &upd)
+	_, err := s.applyDiffNWG(context.Background(), old, &upd)
 	if !errors.Is(err, tunnel.ErrInterfaceGone) {
 		t.Fatalf("want ErrInterfaceGone, got %v", err)
 	}

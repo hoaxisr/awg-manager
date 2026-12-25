@@ -79,7 +79,7 @@ func TestApplyDiffNWG_WithKmodSlot_OneList(t *testing.T) {
 
 	op.TrackKmodSlotForTest("awg20") // живой туннель: слот есть
 	lists := f.ListCalls()
-	err := s.applyDiffNWG(context.Background(), old, &upd)
+	_, err := s.applyDiffNWG(context.Background(), old, &upd)
 	// Слот на хосте теста не собирается (/proc/awg_proxy нет): ошибка шага
 	// kmod — доказательство, что SyncKmodSlot прошёл своё подтверждение.
 	if err == nil || !strings.Contains(err.Error(), "kmod add") {
@@ -106,7 +106,7 @@ func TestApplyDiffNWG_NoSlotSkipsRebuild(t *testing.T) {
 	upd := *old
 	upd.Interface.AWGObfuscation.Jc = 5 // kmodShapingChanged
 
-	if err := s.applyDiffNWG(context.Background(), old, &upd); err != nil {
+	if _, err := s.applyDiffNWG(context.Background(), old, &upd); err != nil {
 		t.Fatalf("правка без слота: %v", err)
 	}
 }
@@ -128,7 +128,7 @@ func TestApplyDiffNWG_WritesThenKmodSlot_TwoLists(t *testing.T) {
 
 	op.TrackKmodSlotForTest("awg20") // живой туннель: слот есть
 	lists := f.ListCalls()
-	err := s.applyDiffNWG(context.Background(), old, &upd)
+	_, err := s.applyDiffNWG(context.Background(), old, &upd)
 	if err == nil || !strings.Contains(err.Error(), "kmod add") {
 		t.Fatalf("SyncKmodSlot не дошёл до слота: %v", err)
 	}

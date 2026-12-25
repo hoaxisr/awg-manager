@@ -111,7 +111,7 @@ func TestSyncPeer_EndpointChanged_RenewsPeer(t *testing.T) {
 			peerAddrs(f, srv.log, "0.0.0.0", "198.51.100.7")
 			stored, prev := renewStored()
 			stored.ISPInterface = tc.isp
-			if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, tc.up); err != nil {
+			if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, tc.up); err != nil {
 				t.Fatal(err)
 			}
 			wantPosts(t, srv,
@@ -138,7 +138,7 @@ func TestSyncPeer_SameEndpoint_KeepsPeer(t *testing.T) {
 	stored, _ := renewStored()
 	prev := stored.Peer
 	prev.PersistentKeepalive = "15"
-	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+	if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 		t.Fatal(err)
 	}
 	wantPosts(t, srv, "["+peerCmd(`{"key":"pk","preshared-key":"psk","endpoint":{"address":"`+newServer+`"},`+
@@ -155,7 +155,7 @@ func TestSyncPeer_Renew_AddressUnread_NotAnError(t *testing.T) {
 	f.SetDetail("Wireguard0", peerDetail("pk"))
 	f.OnPeerRead(func(int) (json.RawMessage, error) { return nil, errors.New("нет такой команды") })
 	stored, prev := renewStored()
-	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+	if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := srv.sent(); len(got) != 2 || !strings.Contains(got[1], "allow-ips") {
@@ -170,7 +170,7 @@ func TestSyncPeer_Renew_NoKeepalive_NetsSent(t *testing.T) {
 	peerAddrs(f, srv.log, "198.51.100.7")
 	stored, prev := renewStored()
 	stored.Peer.PersistentKeepalive = "0"
-	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+	if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 		t.Fatal(err)
 	}
 	wantPosts(t, srv,
@@ -187,7 +187,7 @@ func TestSyncPeer_Renew_IPv6(t *testing.T) {
 	peerAddrs(f, srv.log, "0.0.0.0", "127.0.0.1")
 	stored, prev := renewStored()
 	stored.Peer.Endpoint = "[2001:db8::7]:2408"
-	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+	if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := srv.sent()
@@ -222,7 +222,7 @@ func TestSyncPeer_IPv6_FieldsChanged_KernelEndpointLast(t *testing.T) {
 			prev := stored.Peer
 			prev.PersistentKeepalive = "15"
 			o.guardRegister(stored.ID, guardEntry{iface: "nwg0", pubkey: "pk", endpoint: "[2001:db8::7]:2408", spec: tc.endpoint, name: "Wireguard0"})
-			if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+			if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 				t.Fatal(err)
 			}
 			got := srv.log.list()
@@ -269,7 +269,7 @@ func TestSyncPeer_Renew_GuardPausedWhileWaiting(t *testing.T) {
 		}
 		return json.RawMessage(`[{"public-key":"pk","remote-endpoint-address":"198.51.100.7"}]`), nil
 	})
-	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+	if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 		t.Fatal(err)
 	}
 	if !swept || len(*wg) != 0 {
@@ -307,7 +307,7 @@ func TestSyncPeer_Renew_HungRCI_Bounded(t *testing.T) {
 	stored, prev := renewStored()
 	iface := confirmed(t, o, stored)
 	start := time.Now()
-	if err := o.SyncPeer(context.Background(), iface, stored, prev, true); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrPeerLost) {
+	if _, err := o.SyncPeer(context.Background(), iface, stored, prev, true); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrPeerLost) {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 	f.SetDetail("Wireguard0", peerDetail())
@@ -339,7 +339,7 @@ func TestReadPeers_TouchedPerInterface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := o.SyncPeer(ctx, iface, stored, prev, false); err != nil {
+	if _, err := o.SyncPeer(ctx, iface, stored, prev, false); err != nil {
 		t.Fatal(err)
 	}
 	f.SetDetail("Wireguard0", peerDetail("fresh"))
@@ -428,7 +428,7 @@ func TestSyncPeer_Renew_ProxySlot_BindFromRecord(t *testing.T) {
 			stored, prev := renewStored()
 			stored.ISPInterface = tc.isp
 			prev.PublicKey = tc.key
-			if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+			if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 				t.Fatal(err)
 			}
 			added := ""
@@ -454,12 +454,14 @@ func TestBindIface_RCReadShared(t *testing.T) {
 		"замена пира": func(o *OperatorNativeWG, iface query.Confirmed, st *storage.AWGTunnel) error {
 			prev := st.Peer
 			prev.Endpoint = "198.51.100.1:1"
-			return o.SyncPeer(ctx, iface, st, prev, false)
+			_, err := o.SyncPeer(ctx, iface, st, prev, false)
+			return err
 		},
 		"привязка": func(o *OperatorNativeWG, iface query.Confirmed, st *storage.AWGTunnel) error {
 			bound := *st
 			bound.ISPInterface = "Wireguard1"
-			return o.SyncPeer(ctx, iface, &bound, st.Peer, false)
+			_, err := o.SyncPeer(ctx, iface, &bound, st.Peer, false)
+			return err
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -521,7 +523,7 @@ func TestSyncPeer_Renew_Refused_StartRestoresPeer(t *testing.T) {
 		stored, prev := renewStored()
 		o.guardRegister(stored.ID, guardEntry{iface: "nwg0", pubkey: "pk", name: "Wireguard0", mode: guardNDMS})
 		srv.respond = func(string) (string, bool) { return refuse(3, bad), true }
-		if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); !errors.Is(err, ErrPeerLost) {
+		if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); !errors.Is(err, ErrPeerLost) {
 			t.Fatalf("отказ пира не дошёл до вызывающего: %v", err)
 		}
 		if got, _ := srv.sent(); len(got) != 1 || len(*wg) != 0 {
@@ -562,7 +564,7 @@ func TestStart_AfterFailedRenew_SameAction_RestoresPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.respond = func(string) (string, bool) { return refuse(3, 1), true }
-	if err := o.SyncPeer(ctx, iface, stored, prev, false); err == nil {
+	if _, err := o.SyncPeer(ctx, iface, stored, prev, false); err == nil {
 		t.Fatal("ожидался отказ")
 	}
 	srv.respond = nil
@@ -597,7 +599,7 @@ func TestSyncPeer_PeerLost_Renews(t *testing.T) {
 	f.SetDetail("Wireguard0", peerDetail())
 	stubWGTool(t, nil, "/opt/bin/wg", nil)
 	stored, _ := renewStored()
-	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, stored.Peer, true); err != nil {
+	if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, stored.Peer, true); err != nil {
 		t.Fatal(err)
 	}
 	wantPosts(t, srv,
@@ -614,7 +616,7 @@ func TestSyncPeer_Renew_NetsRefused(t *testing.T) {
 	srv.respond = func(body string) (string, bool) { return refuse(1, 0), strings.Contains(body, "allow-ips") }
 	stored, prev := renewStored()
 	stored.Peer.Endpoint = "vpn.example.com:2408" // имя — под стражем
-	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); !errors.Is(err, ErrPeerLost) {
+	if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); !errors.Is(err, ErrPeerLost) {
 		t.Fatalf("отказ сетей не дошёл до вызывающего: %v", err)
 	}
 	if got, _ := srv.sent(); len(got) != 2 {
@@ -639,7 +641,7 @@ func TestSyncPeer_Renew_ToleratesRefusedNoAndIPv6(t *testing.T) {
 	}
 	stored, prev := renewStored()
 	stored.Peer.AllowedIPs = []string{"0.0.0.0/0", "::/0"}
-	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+	if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := srv.sent(); len(got) != 2 {
@@ -661,7 +663,7 @@ func TestSyncPeer_EndpointUnresolved_KeepsPeer(t *testing.T) {
 	f.SetDetail("Wireguard0", peerDetail("pk"))
 	stored, prev := renewStored()
 	stored.Peer.Endpoint = "vpn.example.com:2408"
-	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+	if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := srv.sent(); len(got) != 1 || strings.Contains(got[0], `"no"`) || strings.Contains(got[0], "endpoint") {
@@ -689,7 +691,7 @@ func TestSyncPeer_Renew_ProxySlot(t *testing.T) {
 			return "", false
 		}
 		stored, prev := renewStored()
-		if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+		if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(slotAtPost, newServer) || strings.Contains(slotAtPost, prev.Endpoint) {
@@ -710,7 +712,7 @@ func TestSyncPeer_Renew_ProxySlot(t *testing.T) {
 		o, stub, _, f, srv := newLifecycleOperator(t, false, false)
 		f.SetDetail("Wireguard0", peerDetail("pk"))
 		stored, prev := renewStored()
-		if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+		if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 			t.Fatal(err)
 		}
 		wantPosts(t, srv,
@@ -729,7 +731,7 @@ func TestSyncPeer_Renew_ProxySlot(t *testing.T) {
 		}
 		o.resolveFn = func(string) (string, int, error) { return "", 0, errors.New("dns") }
 		stored, prev := renewStored()
-		if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err == nil {
+		if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err == nil {
 			t.Fatal("ожидалась ошибка")
 		}
 		if got, _ := srv.sent(); len(got) != 0 {
@@ -746,7 +748,7 @@ func TestSyncPeer_Renew_ObfuscatedKeepsLoopback(t *testing.T) {
 	stored, prev := renewStored()
 	stored.Obfuscator = &storage.Obfuscator{LocalPort: 13255}
 	stored.Peer.Endpoint, prev.Endpoint, prev.PublicKey = "127.0.0.1:13255", "127.0.0.1:13255", "OLD"
-	if err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
+	if _, err := o.SyncPeer(context.Background(), confirmed(t, o, stored), stored, prev, true); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := srv.sent(); !strings.Contains(got[0], `"endpoint":{"address":"127.0.0.1:13255"}`) || !strings.Contains(got[0], `{"key":"OLD","no":true}`) {

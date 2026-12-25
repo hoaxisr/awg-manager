@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -92,11 +93,14 @@ func TestApplyDiffNWG_PeerRefused_PreviousRestored(t *testing.T) {
 			var sent []string
 			s := refusing(t, &sent, bad)
 			old, upd := revertEdit()
-			err := s.applyDiffNWG(context.Background(), old, upd)
+			renewed, err := s.applyDiffNWG(context.Background(), old, upd)
 			if err == nil || strings.Contains(err.Error(), "без пира") || strings.Contains(err.Error(), "не полностью") {
 				t.Fatalf("ошибка: %v", err)
 			}
 			wantOnRouter(t, sent)
+			if !renewed {
+				t.Error("прежний пир поставлен заново, а об этом не сказано")
+			}
 		})
 	}
 }
@@ -107,9 +111,9 @@ func TestApplyDiffNWG_NothingAccepted_SaysNoPeer(t *testing.T) {
 	var sent []string
 	s := refusing(t, &sent, `"address"`)
 	old, upd := revertEdit()
-	err := s.applyDiffNWG(context.Background(), old, upd)
-	if err == nil || !strings.Contains(err.Error(), "туннель без пира, перезапустите его") {
-		t.Fatalf("ошибка: %v", err)
+	renewed, err := s.applyDiffNWG(context.Background(), old, upd)
+	if err == nil || renewed || !strings.Contains(err.Error(), "туннель без пира, перезапустите его") {
+		t.Fatalf("ошибка: %v, пир заново: %v", err, renewed)
 	}
 	if !strings.Contains(lastWith(sent, `"address"`), "198.51.100.1:51820") {
 		t.Fatalf("прежнего пира не пробовали вернуть: %v", sent)
@@ -124,9 +128,9 @@ func TestApplyDiffNWG_PeerFieldsRefused_PreviousResent(t *testing.T) {
 	s := refusing(t, &sent, `"interval":30`)
 	old, upd := revertEdit()
 	upd.Peer.Endpoint = old.Peer.Endpoint
-	err := s.applyDiffNWG(context.Background(), old, upd)
-	if err == nil || strings.Contains(err.Error(), "без пира") {
-		t.Fatalf("ошибка: %v", err)
+	renewed, err := s.applyDiffNWG(context.Background(), old, upd)
+	if err == nil || renewed || strings.Contains(err.Error(), "без пира") {
+		t.Fatalf("ошибка: %v, пир заново: %v", err, renewed)
 	}
 	wantOnRouter(t, sent)
 }
@@ -182,6 +186,73 @@ func TestSyncKeyAndPeer_Refused_PreviousRestored(t *testing.T) {
 				t.Fatalf("прежний ключ не возвращён: %s", got)
 			}
 		})
+	}
+}
+
+// Новый пир встал, но правку отвергли по другой причине, а прежний назад не
+// встал: туннель без пира, ждать рукопожатия не от кого.
+func TestApplyDiffNWG_RenewedThenLost_NotRenewed(t *testing.T) {
+	ascFirmware(t)
+	var sent []string
+	s := refusing(t, &sent, "new-private", `"address":"198.51.100.1:51820"`)
+	old, upd := revertEdit()
+	renewed, err := s.applyDiffNWG(context.Background(), old, upd)
+	if err == nil || renewed || !strings.Contains(err.Error(), "без пира") {
+		t.Fatalf("ошибка: %v, пир заново: %v", err, renewed)
+	}
+}
+
+// Правка полей у туннеля, чей пир с роутера пропал, ставит его заново; пир на
+// месте — не ставит.
+func TestApplyDiffNWG_LostPeer_Renewed(t *testing.T) {
+	ascFirmware(t)
+	for detail, want := range map[string]bool{
+		`{"wireguard":{"status":"up","peer":[]}}`:                    true,
+		`{"wireguard":{"status":"up","peer":[{"public-key":"pk"}]}}`: false,
+	} {
+		op, f, _ := nwgOnOracle(t)
+		f.SetDetail("Wireguard0", json.RawMessage(detail))
+		s := &ServiceImpl{state: NewMockStateManager(), nwgOperator: op}
+		old, _ := renewTunnel()
+		upd := *old
+		upd.Peer.PersistentKeepalive = "30"
+		if renewed, err := s.applyDiffNWG(context.Background(), old, &upd); err != nil || renewed != want {
+			t.Errorf("%s: пир заново %v, %v", detail, renewed, err)
+		}
+	}
+}
+
+// Смена пути туннеля — перезапуск: рукопожатие начинается заново.
+func TestApplyDiffNWG_PathSwitch_Renewed(t *testing.T) {
+	ascFirmware(t)
+	op, _, _ := nwgOnOracle(t)
+	s := &ServiceImpl{state: NewMockStateManager(), nwgOperator: op}
+	upd, old := renewTunnel()
+	old.Peer = upd.Peer
+	old.Interface.HeaderProtectionKey = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	if renewed, err := s.applyDiffNWG(context.Background(), old, upd); err != nil || !renewed {
+		t.Fatalf("пир заново %v, %v", renewed, err)
+	}
+}
+
+// Правка отвергнута, прежний пир возвращён — оркестратор узнаёт и об этом.
+func TestUpdate_NativeWG_PeerRestored_NotesOrchestrator(t *testing.T) {
+	ascFirmware(t)
+	var sent []string
+	s := refusing(t, &sent, `"address":"198.51.100.2:51820"`)
+	_, store, _, rec := obfTunnelInStore(t)
+	old, upd := revertEdit()
+	if err := store.Update(rec.ID, func(r *storage.AWGTunnel) error { *r = *old; r.Enabled = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	orch := orchestrator.New(store, nil, s.nwgOperator, nil, wan.NewModel(), nil)
+	orch.LoadState(context.Background())
+	s.SetOrchestrator(orch)
+	if err := s.Update(context.Background(), old, upd); err == nil {
+		t.Fatal("ожидался отказ")
+	}
+	if orch.QuiescentUntil("awg20").IsZero() {
+		t.Fatal("окно подъёма не открыто")
 	}
 }
 

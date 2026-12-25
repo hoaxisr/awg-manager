@@ -155,7 +155,9 @@ func (o *OperatorNativeWG) SyncPrivateKey(ctx context.Context, iface query.Confi
 //
 // up — интерфейс запущен. У остановленного адреса в ядре не ждут и не ставят:
 // его поставит Start.
-func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, stored *storage.AWGTunnel, prev storage.AWGPeer, up bool) error {
+//
+// renewed — пир поставлен заново: рукопожатия у него ещё нет.
+func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, stored *storage.AWGTunnel, prev storage.AWGPeer, up bool) (renewed bool, err error) {
 	ndmsName := iface.Name()
 	useASC := o.useASC(&stored.Interface)
 	onRouter := o.readPeers(ctx, iface)
@@ -214,7 +216,7 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 				if !keyChanged {
 					what = "пир на роутер не поставлен"
 				}
-				return fmt.Errorf("sync peer: резолв %s не удался, %s: %w", stored.Peer.Endpoint, what, err)
+				return false, fmt.Errorf("sync peer: резолв %s не удался, %s: %w", stored.Peer.Endpoint, what, err)
 			} else if e, guarded := o.guardGet(stored.ID); guarded && e.mode == guardKernel &&
 				e.spec != stored.Peer.Endpoint {
 				// v6-история: в конфиге NDMS лежит заглушка 127.0.0.1:1,
@@ -225,7 +227,7 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 				// Отказ только на СМЕНУ endpoint'а: при прежнем spec это
 				// транзиентный сбой DNS, и ронять из-за него правку
 				// соседних полей пира нельзя.
-				return fmt.Errorf("sync peer: резолв %s не удался, а в конфиге NDMS заглушка v6 — смена endpoint не применена: %w",
+				return false, fmt.Errorf("sync peer: резолв %s не удался, а в конфиге NDMS заглушка v6 — смена endpoint не применена: %w",
 					stored.Peer.Endpoint, err)
 			} else if guarded && e.mode == guardKernel {
 				// То же, сервер прежний: сети и keepalive снова отдадут ядру
@@ -270,7 +272,7 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 		case o.HasKmodSlot(stored.ID):
 			var err error
 			if rciEndpoint, err = o.rebuildKmodSlot(ctx, stored); err != nil {
-				return fmt.Errorf("sync peer: %w", err)
+				return false, fmt.Errorf("sync peer: %w", err)
 			}
 		default:
 			// Слота нет: туннель приостановлен (SuspendProxy) или не поднят —
@@ -300,13 +302,13 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 			drop = []string{prev.PublicKey}
 		}
 		if err := o.renewPeer(ctx, iface, stored, peerCfg, drop, connect, up); err != nil {
-			return peerGone(err)
+			return false, peerGone(err)
 		}
 		if err := o.finishPeer(ctx, iface, peerCfg); err != nil {
-			return peerGone(err)
+			return false, peerGone(err)
 		}
 	} else if _, err := o.postIfaceBatchSaved(ctx, iface, []any{payloads.CmdWireguardPeer(iface, peerCfg)}); err != nil {
-		return fmt.Errorf("sync peer: %w: %w", ErrPeerRefused, err)
+		return false, fmt.Errorf("sync peer: %w: %w", ErrPeerRefused, err)
 	}
 
 	if !renew && stored.ISPInterface != "" {
@@ -460,7 +462,7 @@ func (o *OperatorNativeWG) SyncPeer(ctx context.Context, iface query.Confirmed, 
 
 	o.appLog.Full("replace-config", stored.Name, "Peer sync complete")
 	o.appLog.Info("sync-peer", ndmsName, fmt.Sprintf("allowed v4=%d, v6=%d", len(peerCfg.AllowedIPv4), len(peerCfg.AllowedIPv6)))
-	return nil
+	return renew, nil
 }
 
 // peerConfig — пир записи в форме RCI, без endpoint: им распоряжается вызывающий.
