@@ -233,6 +233,10 @@ struct FakeState {
     acl: Vec<Value>,
     /// Привязки списков на вход: интерфейс, список.
     acl_in: Vec<(String, String)>,
+    /// Записи `ip http proxy` по имени — как в `show/rc/ip/http` (`FakeNdms::proxies`).
+    proxies: serde_json::Map<String, Value>,
+    /// `booked` и `domain` из `show/ndns` (`FakeNdms::ndns`).
+    ndns: Option<(String, String)>,
 }
 
 struct FakePeer {
@@ -249,8 +253,8 @@ type OnCreated = Arc<dyn Fn(&str) + Send + Sync>;
 /// (на живой 5.02.C.2 он есть у каждой записи: `running` у включённой, `disabled` у выключенной);
 /// `up` в POST меняет его вместе с `state`.
 /// Фейк пишет принятое, отвечает по правилам и ведёт список интерфейсов и их пиров (ключ и
-/// адрес) ровно в объёме, описанном у `apply`, и строки списков доступа (`acl_cmd`); остального NDMS
-/// не моделирует.
+/// адрес) ровно в объёме, описанном у `apply`, строки списков доступа (`acl_cmd`), записи
+/// `ip http proxy` (`proxy_cmd`) и имя KeenDNS; остального NDMS не моделирует.
 #[derive(Clone)]
 pub struct FakeNdms {
     addr: SocketAddr,
@@ -301,6 +305,7 @@ impl FakeState {
             Reply::Ok => {}
             _ => return,
         }
+        self.proxy_cmd(cmd);
         let Some(Value::Object(ifs)) = cmd.get("interface") else { return };
         for (id, v) in ifs {
             if v["no"] == true {
@@ -326,6 +331,26 @@ impl FakeState {
                     self.peers.push(FakePeer { iface: id.clone(), key: key.into(), address: a.into(), lag: self.peer_lag });
                 }
             }
+        }
+    }
+
+    /// Создание, замена и снятие записи `ip http proxy`. Без `ssl` в запросе прошивка ставит
+    /// `ssl.redirect: true` (стенд KN-1810, 22.12); `auth: {no: true}` в записи не остаётся.
+    fn proxy_cmd(&mut self, cmd: &Value) {
+        let Some(Value::Object(names)) = cmd.pointer("/ip/http/proxy") else { return };
+        for (name, v) in names {
+            if v["no"] == true {
+                self.proxies.remove(name);
+                continue;
+            }
+            let mut rec = v.clone();
+            if let Some(o) = rec.as_object_mut() {
+                if o.get("auth").is_some_and(|a| a["no"] == true) {
+                    o.remove("auth");
+                }
+                o.entry("ssl").or_insert_with(|| json!({"redirect": true}));
+            }
+            self.proxies.insert(name.clone(), rec);
         }
     }
 
@@ -517,6 +542,16 @@ impl FakeNdms {
         f(&mut st.acl, &mut st.acl_in)
     }
 
+    /// Записи `ip http proxy` — посмотреть или поправить, как человек в веб-интерфейсе.
+    pub fn proxies<T>(&self, f: impl FnOnce(&mut serde_json::Map<String, Value>) -> T) -> T {
+        f(&mut self.st.lock().unwrap().proxies)
+    }
+
+    /// Имя KeenDNS: `booked` и `domain`; `None` (так с начала) — не настроен.
+    pub fn ndns(&self, name: Option<(&str, &str)>) {
+        self.st.lock().unwrap().ndns = name.map(|(b, d)| (b.to_owned(), d.to_owned()));
+    }
+
     pub fn clear_rules(&self) {
         let mut st = self.st.lock().unwrap();
         st.rules.clear();
@@ -591,6 +626,13 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen: Arc<Notif
                     (Duration::ZERO, Some(resp("200 OK", "", &peers.to_string())))
                 } else if path == "/rci/show/rc/access-list" {
                     let v = if g.acl.is_empty() { json!({}) } else { json!(g.acl) };
+                    (Duration::ZERO, Some(resp("200 OK", "", &v.to_string())))
+                } else if path == "/rci/show/rc/ip/http" {
+                    // Записей нет — ключа `proxy` нет.
+                    let v = if g.proxies.is_empty() { json!({}) } else { json!({"proxy": g.proxies}) };
+                    (Duration::ZERO, Some(resp("200 OK", "", &v.to_string())))
+                } else if path == "/rci/show/ndns" {
+                    let v = g.ndns.as_ref().map_or_else(|| json!({}), |(b, d)| json!({"booked": b, "domain": d}));
                     (Duration::ZERO, Some(resp("200 OK", "", &v.to_string())))
                 } else if path == "/rci/show/rc/interface/" {
                     (Duration::ZERO, Some(resp("200 OK", "", &g.rc_ifaces().to_string())))
@@ -865,6 +907,26 @@ mod tests {
         assert_eq!(call(f.addr(), "GET", "/rci/show/version", "").await.1, r#"{"release":"5.02"}"#);
         assert_eq!(call(f.addr(), "GET", "/rci/show/raw/x", "").await.1, "не json");
         assert!(list(&f).await.contains_key("OpkgTun10"));
+    }
+
+    // Мутации: запись сливается с прежней; без `ssl` ничего не ставится; `no` не снимает → красный.
+    #[tokio::test]
+    async fn fake_http_proxy_and_ndns() {
+        let f = FakeNdms::start(KN1810).await;
+        let cmd = |name: &str, v: Value| json!({"ip": {"http": {"proxy": {name: v}}}});
+        let get = async |p: &'static str| serde_json::from_str::<Value>(&call(f.addr(), "GET", p, "").await.1).unwrap();
+        post(&f, cmd("a", json!({"preserve-host": true, "auth": {"no": true}}))).await;
+        post(&f, cmd("b", json!({"ssl": {"redirect": false}, "auth": true}))).await;
+        assert_eq!(
+            get("/rci/show/rc/ip/http").await,
+            json!({"proxy": {"a": {"preserve-host": true, "ssl": {"redirect": true}}, "b": {"ssl": {"redirect": false}, "auth": true}}})
+        );
+        post(&f, cmd("a", json!({"domain": {"ndns": true}}))).await;
+        post(&f, cmd("b", json!({"no": true}))).await;
+        assert_eq!(f.proxies(|p| Value::Object(p.clone())), json!({"a": {"domain": {"ndns": true}, "ssl": {"redirect": true}}}));
+        assert_eq!(get("/rci/show/ndns").await, json!({}));
+        f.ndns(Some(("example", "crazedns.ru")));
+        assert_eq!(get("/rci/show/ndns").await, json!({"booked": "example", "domain": "crazedns.ru"}));
     }
 
     // Мутации: `index` в снятии не смотрится; повтор строки принят; снятие не сверяет поля → красный.
