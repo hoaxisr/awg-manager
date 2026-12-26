@@ -12,10 +12,9 @@
 	interface Props {
 		mobileOpen: boolean;
 		onCloseMobile: () => void;
-		updateAvailable: boolean;
 	}
 
-	let { mobileOpen, onCloseMobile, updateAvailable }: Props = $props();
+	let { mobileOpen, onCloseMobile }: Props = $props();
 
 	// Меню видно на любой странице: без этого статус firc знали бы только «Туннели» и «Маршрутизация».
 	$effect(() => watchFircStatus());
@@ -64,9 +63,6 @@
 						onclick={() => mobileOpen && onCloseMobile()}
 					>
 						{item.label()}
-						{#if item.id === 'updates' && updateAvailable}
-							<span class="update-dot" data-update-dot aria-hidden="true"></span>
-						{/if}
 					</a>
 				{/each}
 			{/if}
@@ -138,14 +134,6 @@
 	.item:hover,
 	.item[aria-current='page'] {
 		background: var(--color-bg-hover);
-	}
-
-	.update-dot {
-		width: 8px;
-		height: 8px;
-		margin-left: auto;
-		border-radius: 50%;
-		background: var(--color-accent);
 	}
 
 	.hide {

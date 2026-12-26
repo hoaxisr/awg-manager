@@ -11,7 +11,6 @@ export { default as McpSection } from './McpSection.svelte';
 export { default as AccessCard } from './AccessCard.svelte';
 export { default as PingTargetsCard } from './PingTargetsCard.svelte';
 export { default as ApiKeysCard } from './ApiKeysCard.svelte';
-export { default as ServiceActionsCard } from './ServiceActionsCard.svelte';
 export { default as SettingsGeneralTab } from './SettingsGeneralTab.svelte';
 export { default as SettingsAccessTab } from './SettingsAccessTab.svelte';
 export { default as SettingsLogsTab } from './SettingsLogsTab.svelte';

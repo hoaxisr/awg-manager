@@ -2,7 +2,6 @@
 // ядра AmneziaWG — у самого ядра (MODULES.md §6). Поля — по rust/crates/awgm-mod-freevpn; пустые
 // строки модуль не отдаёт, поэтому такие поля необязательны.
 import { apiFor, coreFetch } from '$lib/api/core';
-import { corePath } from '$lib/api/coreBridge';
 
 const api = apiFor('freevpn');
 
@@ -279,26 +278,26 @@ export function setAutoswap(tunnelId: string, enabled: boolean): Promise<Autoswa
 }
 
 export function listCoreTunnels(): Promise<CoreTunnel[]> {
-	return coreFetch(corePath('/api/tunnels'));
+	return coreFetch('/api/tunnels');
 }
 
 export function setTunnelEnabled(id: string, on: boolean): Promise<void> {
-	return coreFetch(corePath(`/api/tunnels/${encodeURIComponent(id)}/${on ? 'start' : 'stop'}`), { method: 'POST' });
+	return coreFetch(`/api/tunnels/${encodeURIComponent(id)}/${on ? 'start' : 'stop'}`, { method: 'POST' });
 }
 
 export type CheckPatch = Partial<Pick<CheckSettings, 'enabled' | 'intervalSec' | 'failThreshold'>>;
 
 /** Правит только названные поля проверки. */
 export async function saveCheck(id: string, patch: CheckPatch): Promise<void> {
-	await coreFetch(corePath(`/api/tunnels/${encodeURIComponent(id)}`), { method: 'PUT', body: { check: patch } });
+	await coreFetch(`/api/tunnels/${encodeURIComponent(id)}`, { method: 'PUT', body: { check: patch } });
 }
 
 /** Записи с номером больше `after`, старые — первыми; `next` — последний выданный номер. */
 export function getCheckLog(id: string, after = 0): Promise<{ entries: CheckEntry[]; next: number }> {
-	return coreFetch(corePath(`/api/pingcheck/log?id=${encodeURIComponent(id)}&after=${after}`));
+	return coreFetch(`/api/pingcheck/log?id=${encodeURIComponent(id)}&after=${after}`);
 }
 
 /** Загружен или готов загрузиться: на чистом роутере ядро грузит его с первым туннелем. */
 export async function getKmodAvailable(): Promise<boolean> {
-	return (await coreFetch<{ available: boolean }>(corePath('/api/kmod'))).available;
+	return (await coreFetch<{ available: boolean }>('/api/kmod')).available;
 }

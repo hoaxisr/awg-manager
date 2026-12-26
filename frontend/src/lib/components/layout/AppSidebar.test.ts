@@ -20,7 +20,7 @@ vi.mock('$lib/stores/firc', () => ({ watchFircStatus: () => () => {} }));
 import AppSidebar from './AppSidebar.svelte';
 import { navCollapsed } from '$lib/stores/navCollapsed';
 
-const props = { mobileOpen: false, onCloseMobile: () => {}, updateAvailable: false };
+const props = { mobileOpen: false, onCloseMobile: () => {} };
 
 afterEach(() => {
 	locale.set('ru');
@@ -57,13 +57,6 @@ describe('AppSidebar', () => {
 		render(AppSidebar, { props });
 		expect(screen.queryByText('Туннели')).toBeNull();
 		expect(screen.getByRole('button', { name: /Показать меню/ })).toBeTruthy();
-	});
-
-	it('точка обновления на пункте «Обновления и компоненты»', () => {
-		render(AppSidebar, { props: { ...props, updateAvailable: true } });
-		const link = screen.getByRole('link', { name: /Обновления и компоненты/ });
-		expect(link.querySelector('[data-update-dot]')).toBeTruthy();
-		expect(document.querySelectorAll('[data-update-dot]')).toHaveLength(1);
 	});
 
 	it('мобильное: клик по пункту и Esc вызывают onCloseMobile', async () => {

@@ -27,7 +27,7 @@ describe('AppSidebar: статус firc на любой странице', () =>
 	it('сам запрашивает статус; selected — «Подписки» пропадает', async () => {
 		let resolve!: (v: unknown) => void;
 		getStatus.mockReturnValue(new Promise((r) => (resolve = r)));
-		render(AppSidebar, { props: { mobileOpen: false, onCloseMobile: () => {}, updateAvailable: false } });
+		render(AppSidebar, { props: { mobileOpen: false, onCloseMobile: () => {} } });
 		expect(getStatus).toHaveBeenCalledTimes(1);
 		expect(screen.getByRole('link', { name: 'Подписки' })).toBeTruthy();
 		resolve({ selected: true, state: 'ready' });
@@ -37,7 +37,7 @@ describe('AppSidebar: статус firc на любой странице', () =>
 	it('подсказка firc — статус запрашивается повторно', async () => {
 		getStatus.mockReset();
 		getStatus.mockResolvedValue({ selected: false, state: 'ready' });
-		render(AppSidebar, { props: { mobileOpen: false, onCloseMobile: () => {}, updateAvailable: false } });
+		render(AppSidebar, { props: { mobileOpen: false, onCloseMobile: () => {} } });
 		await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(1));
 		invalidateResource('firc');
 		await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(2));

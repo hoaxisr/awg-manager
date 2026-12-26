@@ -23,7 +23,7 @@ afterEach(() => {
 });
 
 describe('AppHeader', () => {
-	it('надпись, индикатор, колокольчик и шестерёнка', () => {
+	it('надпись, колокольчик и шестерёнка', () => {
 		render(AppHeader, { props });
 		const brand = screen.getByRole('link', { name: 'AWG MANAGER' });
 		expect(brand.getAttribute('href')).toBe('/');

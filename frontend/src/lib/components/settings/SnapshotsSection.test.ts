@@ -16,10 +16,6 @@ vi.mock('$lib/api/client', () => ({
 		downloadUpdateSnapshot: vi.fn()
 	}
 }));
-// Ожидание перезапуска демона в тесте не нужно: сразу «не дождались».
-vi.mock('$lib/restartRecovery', () => ({
-	waitForBackendRestart: vi.fn().mockResolvedValue('timeout')
-}));
 vi.mock('$lib/stores/notifications', () => ({
 	notifications: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }
 }));

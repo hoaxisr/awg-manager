@@ -20,10 +20,8 @@ import AppShell from './AppShell.svelte';
 const children = createRawSnippet(() => ({ render: () => '<p>страница</p>' }));
 const props = {
 	authenticated: true,
-	authDisabled: false,
 	currentVersion: '3.0.0',
 	isPreRelease: false,
-	updateAvailable: false,
 	onOpenDonate: () => {},
 	children,
 };

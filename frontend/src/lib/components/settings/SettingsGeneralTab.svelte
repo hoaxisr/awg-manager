@@ -3,13 +3,11 @@
 	import { experimentalSettingsUnlocked } from '$lib/stores/experimentalSettingsUnlocked';
 	import ExperimentalSettingsCard from './ExperimentalSettingsCard.svelte';
 	import LanguageCard from './LanguageCard.svelte';
-	import ServiceActionsCard from './ServiceActionsCard.svelte';
 </script>
 
 <div class="settings-columns">
 	<div class="settings-column">
 		<LanguageCard />
-		<ServiceActionsCard />
 		{#if $experimentalSettingsUnlocked}
 			<ExperimentalSettingsCard />
 		{/if}

@@ -14,9 +14,8 @@ vi.mock('$app/stores', () => ({ page: nav.page }));
 vi.mock('$app/navigation', () => ({ goto: nav.goto }));
 /** Поток ядра: подписчики по имени события. */
 const stream = vi.hoisted(() => new Map<string, Set<(data: unknown) => void>>());
-vi.mock('$lib/api/coreBridge', () => ({
-	corePath: (path: string) => path,
-	onCoreStream: (name: string, fn: (data: unknown) => void) => {
+vi.mock('$lib/api/events', () => ({
+	onStream: (name: string, fn: (data: unknown) => void) => {
 		stream.set(name, (stream.get(name) ?? new Set()).add(fn));
 		return () => stream.get(name)?.delete(fn);
 	},

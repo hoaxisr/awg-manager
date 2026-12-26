@@ -1,7 +1,7 @@
 import { get } from 'svelte/store';
 import { m } from '$lib/i18n';
 import { api } from '$lib/api/client';
-import { auth } from '$lib/stores/auth';
+import { coreAuth } from '$lib/stores/coreAuth';
 import { reloadSettings, settings } from '$lib/stores/settings';
 import { singboxStatus } from '$lib/stores/singbox';
 import { systemInfo } from '$lib/stores/system';
@@ -262,8 +262,7 @@ export async function collectDiagnosticsEnvironmentSnapshot(): Promise<Diagnosti
 			buildAwgmServicesSnapshot({
 				theme: get(theme),
 				settings: get(settings),
-				authDisabled: get(auth).authDisabled,
-				authenticated: get(auth).authenticated,
+				authenticated: get(coreAuth).authenticated,
 				singbox: get(singboxStatus).data,
 				deviceProxy: counts.deviceProxy ?? null,
 				deviceProxyRuntime: counts.deviceProxyRuntime ?? null,

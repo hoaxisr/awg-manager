@@ -22,7 +22,7 @@ const foreignModule = (...own) => ({
 	message: 'импорт из чужого модуля запрещён (MODULES.md §6)',
 });
 const client2x = {
-	group: ['$lib/api/client*', '$lib/api/events'],
+	group: ['$lib/api/client*'],
 	message: 'клиент 2.x ядро не понимает: модулю — $lib/api/core (MODULES.md §6)',
 };
 

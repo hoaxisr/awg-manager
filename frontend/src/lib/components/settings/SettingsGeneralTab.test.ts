@@ -13,7 +13,7 @@ import SettingsGeneralTab from './SettingsGeneralTab.svelte';
 describe('SettingsGeneralTab', () => {
 	it('язык, формат даты и перезапуск — по одному разу', () => {
 		render(SettingsGeneralTab);
-		for (const label of [m.settings_language_label(), m.settings_date_format_label(), m.settings_page_restart_label()]) {
+		for (const label of [m.settings_language_label(), m.settings_date_format_label()]) {
 			expect(screen.getAllByText(label)).toHaveLength(1);
 		}
 	});

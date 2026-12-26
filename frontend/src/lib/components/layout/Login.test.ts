@@ -1,13 +1,13 @@
-// Форма входа ядра вокруг страницы: настоящие стор и транспорт, подменён только fetch.
+// Форма входа вокруг страницы: настоящие стор и транспорт, подменён только fetch.
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { createRawSnippet, tick, type Component, type Snippet } from 'svelte';
+import { createRawSnippet, tick } from 'svelte';
 import { get } from 'svelte/store';
 import { coreFetch } from '$lib/api/core';
 import { locale, m } from '$lib/i18n';
 import { coreAuth } from '$lib/stores/coreAuth';
-import CoreLogin from './CoreLogin.svelte';
+import Login from './Login.svelte';
 
 const fetchMock = vi.fn();
 const children = createRawSnippet(() => ({ render: () => '<p>страница модуля</p>' }));
@@ -26,7 +26,7 @@ const choice = () => screen.queryByRole('group', { name: m.login_method_aria() }
 /** Форма после ответа ядра; способы от прошлого теста уже сменились. */
 async function form(methods = ['router']) {
 	answer(200, { authenticated: false, methods });
-	render(CoreLogin, { children });
+	render(Login, { children });
 	await waitFor(() => expect(get(coreAuth).methods).toEqual(methods));
 	await tick();
 }
@@ -51,12 +51,12 @@ afterEach(async () => {
 	localStorage.clear();
 });
 
-describe('CoreLogin', () => {
+describe('Login', () => {
 	// Первый в файле: стор ещё не спрашивал ядро.
 	it('shows neither the page nor the form before the first answer', async () => {
 		let reply!: (r: Response) => void;
 		fetchMock.mockReturnValueOnce(new Promise((done) => (reply = done)));
-		render(CoreLogin, { children });
+		render(Login, { children });
 		expect(page()).toBeNull();
 		expect(screen.queryByRole('textbox')).toBeNull();
 		reply(response(200, IN));
@@ -153,7 +153,7 @@ describe('CoreLogin', () => {
 
 	it('auth_required: the form without a reason', async () => {
 		answer(200, IN);
-		render(CoreLogin, { children });
+		render(Login, { children });
 		await waitFor(() => expect(page()).toBeInTheDocument());
 		answer(401, { code: 'auth_required', message: 'm' });
 		await coreFetch('/api/m/hello/note').catch(() => {});
@@ -187,7 +187,7 @@ describe('CoreLogin', () => {
 		answer(200, IN);
 		await coreAuth.check();
 		fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-		render(CoreLogin, { children });
+		render(Login, { children });
 		expect(page()).toBeInTheDocument();
 		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 		await tick();
@@ -214,7 +214,7 @@ describe('способы входа неизвестны', () => {
 		['ответ панели 2.x', async () => response(200, { authenticated: false }), 'Панель ответила не так, как ожидалось'],
 	])('reason and a retry button instead of the fields: %s', async (_, reply, text) => {
 		fetchMock.mockImplementationOnce(reply);
-		render(CoreLogin, { children });
+		render(Login, { children });
 		expect((await screen.findByRole('alert')).textContent).toBe(text);
 		expect(retry()).toBeEnabled();
 		expect(document.querySelector('input')).toBeNull();
@@ -226,7 +226,7 @@ describe('способы входа неизвестны', () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
 		try {
 			fetchMock.mockImplementation(() => Promise.reject(new TypeError('Failed to fetch')));
-			render(CoreLogin, { children });
+			render(Login, { children });
 			await vi.advanceTimersByTimeAsync(600_000);
 			expect(screen.getByRole('alert')).toBeInTheDocument();
 			expect(fetchMock).toHaveBeenCalledOnce();
@@ -238,7 +238,7 @@ describe('способы входа неизвестны', () => {
 
 	async function refused() {
 		fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-		render(CoreLogin, { children });
+		render(Login, { children });
 		await screen.findByRole('alert');
 	}
 
@@ -256,25 +256,5 @@ describe('способы входа неизвестны', () => {
 		await waitFor(() => expect(login()).toHaveFocus());
 		expect(choice()).toBeInTheDocument();
 		expect(screen.queryByRole('alert')).toBeNull();
-	});
-});
-
-describe('страницы модулей', () => {
-	const layouts = import.meta.glob<{ default: Component<{ children: Snippet }> }>('../../routes/*/+layout.svelte');
-	const groups = new Set(Object.keys(import.meta.glob('../../routes/*/**/+page.svelte')).flatMap((path) => /routes\/\((m-\w+)\)\//.exec(path)?.[1] ?? []));
-
-	it('groups are found', () => {
-		expect([...groups]).toEqual(expect.arrayContaining(['m-hello', 'm-terminal']));
-	});
-
-	it.each([...groups])('are behind the login: %s', async (group) => {
-		const { default: Layout } = await layouts[`../../routes/(${group})/+layout.svelte`]();
-		answer(200, IN);
-		render(Layout, { children });
-		await waitFor(() => expect(page()).toBeInTheDocument());
-		answer(401, { code: 'session_expired', message: 'm' });
-		await coreFetch('/api/m/hello/note').catch(() => {});
-		await waitFor(() => expect(login()).toBeInTheDocument());
-		expect(page()).toBeNull();
 	});
 });

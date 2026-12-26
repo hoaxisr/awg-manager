@@ -10,8 +10,8 @@ const { listModules, getCatalog, streams } = vi.hoisted(() => ({
 	streams: new Map<string, (data: unknown) => void>(),
 }));
 vi.mock('$lib/api/coreModules', () => ({ listModules, getCatalog }));
-vi.mock('$lib/api/coreBridge', () => ({
-	onCoreStream: (name: string, fn: (data: unknown) => void) => {
+vi.mock('$lib/api/events', () => ({
+	onStream: (name: string, fn: (data: unknown) => void) => {
 		streams.set(name, fn);
 		return () => streams.delete(name);
 	},

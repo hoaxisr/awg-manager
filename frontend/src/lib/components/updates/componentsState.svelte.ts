@@ -1,5 +1,5 @@
 // Состояние страницы «Обновления и компоненты»: список, каталог и ход установки.
-import { onCoreStream } from '$lib/api/coreBridge';
+import { onStream } from '$lib/api/events';
 import { getCatalog, listModules, type CatalogView, type ModuleRow, type Progress } from '$lib/api/coreModules';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 
@@ -21,7 +21,7 @@ export class ComponentsState {
 	start(): () => void {
 		const off = [
 			onResourceInvalidated('modules', () => void this.reload()),
-			onCoreStream('modules:progress', (data) => {
+			onStream('modules:progress', (data) => {
 				this.progress = data as Progress;
 				this.#beforeProgress = this.#sent;
 			}),

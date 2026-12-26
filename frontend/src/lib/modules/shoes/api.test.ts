@@ -63,14 +63,11 @@ describe('shoes api', () => {
 		expect(sent()).toEqual(expected);
 	});
 
-	// Мутация: путь без corePath → красный.
-	it('listTunnels asks the core, past the panel of 2.x', async () => {
+	it('listTunnels asks the core', async () => {
 		const tunnels = [{ id: 't-a', name: 'A', enabled: true, state: 'running' }];
-		fetchMock.mockImplementation(async () => answer(JSON.stringify(tunnels)));
+		fetchMock.mockResolvedValue(answer(JSON.stringify(tunnels)));
 		expect(await listTunnels()).toEqual(tunnels);
-		vi.stubEnv('VITE_CORE_TARGET', 'http://127.0.0.1:8090');
-		await listTunnels();
-		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/tunnels', '/_core/api/tunnels']);
+		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/tunnels']);
 	});
 
 	it('goes through apiFor: 401 reaches the shell', async () => {

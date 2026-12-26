@@ -1,20 +1,9 @@
-// Поток событий ядра (panel.md B29–B34): один на вкладку. Ниже — клиент 2.x, удаляется с оболочкой 2.x.
+// Поток событий ядра (panel.md B29–B34): один на вкладку.
 import { version } from '$app/environment';
 import { get } from 'svelte/store';
 import { coreAuth } from '$lib/stores/coreAuth';
 import { link, mismatch } from '$lib/stores/link';
 import { invalidateAll, invalidateResource } from '$lib/stores/storeRegistry';
-import type {
-	SingboxTraffic,
-	SingboxDelayEvent,
-	MonitoringSnapshot,
-	SingboxRouterStatus,
-	SingboxRouterRule,
-	SingboxRouterRuleSet,
-	SingboxRouterOutbound,
-	SingboxRouterTransitionData,
-	SystemStats,
-} from '$lib/types';
 
 /** Та же пауза, что `retry` ядра (SSE_RETRY в http.rs): не растёт. */
 const REOPEN_MS = 2000;
@@ -99,7 +88,8 @@ export function startEvents({ source = (url: string) => new EventSource(url) } =
 	};
 }
 
-// --- Клиент 2.x ---
+// --- Типы событий панели 2.x: их ещё берут сторы 2.x ---
+
 
 export interface LogEntryEvent {
 	timestamp: string;
@@ -169,143 +159,4 @@ export interface SingboxInstallProgressEvent {
 export interface ResourceInvalidatedEvent {
 	resource: string;
 	reason?: string;
-}
-
-export interface SSEEventHandlers {
-	// Connection lifecycle
-	onConnected?: (data?: { ok?: boolean; instanceId?: string }) => void;
-	onDisconnected?: () => void;
-	/** Любая ошибка потока, в том числе перед автопереподключением. */
-	onError?: () => void;
-
-	// System events
-	onSystemReady?: (data: { ok: boolean; instanceId: string }) => void;
-	onSystemBooting?: (data: SystemBootingEvent) => void;
-	onSystemStats?: (data: SystemStats) => void;
-
-	// Incremental streams (push-only — no REST equivalent)
-	onTunnelTraffic?: (data: TunnelTrafficEvent) => void;
-	onTunnelConnectivity?: (data: TunnelConnectivityEvent) => void;
-	onLogEntry?: (data: LogEntryEvent) => void;
-	onPingCheckLog?: (data: PingCheckLogEvent) => void;
-
-	// Sing-box streams (traffic + delay remain push-only)
-	onSingboxTraffic?: (data: SingboxTraffic[]) => void;
-	// Кумулятивные счётчики Clash за всю жизнь процесса (включая закрытые
-	// соединения) — монотонны до рестарта движка.
-	onSingboxTrafficTotals?: (data: { downloadTotal: number; uploadTotal: number }) => void;
-	onSingboxDelay?: (data: SingboxDelayEvent) => void;
-	onSingboxMemory?: (data: { memory: number }) => void;
-
-	// Sing-box Router push events (status + rules/rule-sets/outbounds snapshots)
-	onSingboxRouterStatus?: (data: SingboxRouterStatus) => void;
-	onSingboxRouterTransition?: (data: SingboxRouterTransitionData) => void;
-	onSingboxRouterRules?: (data: SingboxRouterRule[]) => void;
-	onSingboxRouterRuleSets?: (data: SingboxRouterRuleSet[]) => void;
-	onSingboxRouterOutbounds?: (data: SingboxRouterOutbound[]) => void;
-	// NOTE: staging updates arrive via resource:invalidated ("singbox.router.staging"),
-	// not as a direct push event. No onSingboxRouterStaging handler here.
-
-	// Geo file download progress
-	onGeoProgress?: (data: GeoDownloadProgressEvent) => void;
-
-	// Sing-box install/update lifecycle progress
-	onSingboxInstallProgress?: (data: SingboxInstallProgressEvent) => void;
-
-	// Generic resource invalidation hint (state-sync redesign)
-	onResourceInvalidated?: (data: ResourceInvalidatedEvent) => void;
-
-	// Device-proxy: selected outbound was deleted while the proxy was active.
-	// Backend disables the proxy and emits this event so the UI can show a banner.
-	onDeviceProxyMissingTarget?: (data: { wasTag: string }) => void;
-
-	// Monitoring matrix snapshot (every scheduler tick).
-	onMonitoringMatrixUpdate?: (data: MonitoringSnapshot) => void;
-}
-
-export function parseConnectedEvent(data: string): { ok?: boolean; instanceId?: string } | undefined {
-	try {
-		const parsed: unknown = JSON.parse(data);
-		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
-		return parsed;
-	} catch {
-		return undefined;
-	}
-}
-
-export function connectSSE(handlers: SSEEventHandlers): () => void {
-	const es = new EventSource('/api/events');
-
-	const handle = <T>(type: string, handler?: (data: T) => void) => {
-		if (!handler) return;
-		es.addEventListener(type, ((e: MessageEvent) => {
-			try {
-				// SSE payloads arrive as JSON strings; each handler declares its own
-				// data shape on SSEEventHandlers, so narrow at this trust boundary.
-				handler(JSON.parse(e.data) as T);
-			} catch {
-				/* ignore parse errors */
-			}
-		}) as EventListener);
-	};
-
-	// System events
-	handle('system:ready', handlers.onSystemReady);
-	handle('system:booting', handlers.onSystemBooting);
-	handle('system:stats', handlers.onSystemStats);
-
-	// Incremental streams
-	handle('tunnel:traffic', handlers.onTunnelTraffic);
-	handle('tunnel:connectivity', handlers.onTunnelConnectivity);
-	handle('log:entry', handlers.onLogEntry);
-	handle('pingcheck:log', handlers.onPingCheckLog);
-
-	// Sing-box streams
-	handle('singbox:traffic', handlers.onSingboxTraffic);
-	handle('singbox:traffic-totals', handlers.onSingboxTrafficTotals);
-	handle('singbox:delay', handlers.onSingboxDelay);
-	handle('singbox:memory', handlers.onSingboxMemory);
-
-	// Sing-box Router events
-	handle('singbox-router:status', handlers.onSingboxRouterStatus);
-	handle('singbox-router:transition', handlers.onSingboxRouterTransition);
-	handle('singbox-router:rules', handlers.onSingboxRouterRules);
-	handle('singbox-router:rulesets', handlers.onSingboxRouterRuleSets);
-	handle('singbox-router:outbounds', handlers.onSingboxRouterOutbounds);
-	// singbox-router:staging is NOT a direct push event; staging state arrives via
-	// resource:invalidated → onResourceInvalidated → singboxRouter.loadStaging()
-
-	// Geo data events
-	handle('geo:progress', handlers.onGeoProgress);
-
-	// Sing-box install/update progress
-	handle('singbox:install-progress', handlers.onSingboxInstallProgress);
-
-	// Generic resource invalidation hint (state-sync redesign)
-	handle('resource:invalidated', handlers.onResourceInvalidated);
-
-	// Device-proxy missing-target notification
-	handle('deviceproxy:missing-target', handlers.onDeviceProxyMissingTarget);
-
-	// Monitoring matrix snapshots
-	handle('monitoring:matrix-update', handlers.onMonitoringMatrixUpdate);
-
-	// Server sends "connected" event immediately on stream start
-	es.addEventListener('connected', ((e: MessageEvent) => {
-		const data = parseConnectedEvent(e.data);
-		if (data) {
-			handlers.onConnected?.(data);
-		} else {
-			handlers.onConnected?.();
-		}
-	}) as EventListener);
-
-	es.onerror = () => {
-		handlers.onError?.();
-		if (es.readyState === EventSource.CLOSED) {
-			handlers.onDisconnected?.();
-		}
-	};
-
-	return () => es.close();
 }

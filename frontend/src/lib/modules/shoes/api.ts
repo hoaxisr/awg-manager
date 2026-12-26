@@ -1,6 +1,5 @@
 // Запросы модуля shoes и его типы (rust/crates/awgm-mod-shoes/BEHAVIOR.md, «API and events»).
 import { apiFor, coreFetch } from '$lib/api/core';
-import { corePath } from '$lib/api/coreBridge';
 
 const api = apiFor('shoes');
 
@@ -159,5 +158,5 @@ export function select(group: string, tunnel: string): Promise<void> {
 
 /** Туннели ядра: имена и состояния. */
 export function listTunnels(): Promise<CoreTunnel[]> {
-	return coreFetch(corePath('/api/tunnels'));
+	return coreFetch('/api/tunnels');
 }

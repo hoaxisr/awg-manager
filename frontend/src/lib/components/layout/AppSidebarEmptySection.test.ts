@@ -20,7 +20,7 @@ vi.mock('./navMenu', async (orig) => ({
 
 import AppSidebar from './AppSidebar.svelte';
 
-const props = { mobileOpen: false, onCloseMobile: () => {}, updateAvailable: false };
+const props = { mobileOpen: false, onCloseMobile: () => {} };
 
 afterEach(() => navCollapsed.set(false));
 

@@ -6,7 +6,6 @@ describe('awgmServicesRows', () => {
 	const snap = buildAwgmServicesSnapshot({
 		theme: null,
 		settings: null,
-		authDisabled: true,
 		authenticated: false,
 		singbox: null,
 		deviceProxy: { enabled: false, port: 1080, selectedOutbound: '' } as never,
@@ -37,7 +36,6 @@ describe('приватность окружения в отчёте', () => {
 		const input = {
 			theme: null,
 			settings: {} as never,
-			authDisabled: false,
 			authenticated: true,
 			login: 'admin-secret',
 			singbox: null,

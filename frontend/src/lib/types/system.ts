@@ -290,7 +290,6 @@ export interface Settings {
 
 export interface AuthStatus {
 	authenticated: boolean;
-	authDisabled?: boolean;
 	login?: string;
 	expiresIn?: number;
 }

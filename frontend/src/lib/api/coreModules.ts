@@ -1,6 +1,5 @@
 // Компоненты (модули ядра 3.0): список, каталог выпуска, установка — MODULES.md §4.
 import { coreFetch } from './core';
-import { corePath } from './coreBridge';
 
 export interface L10n {
 	ru: string;
@@ -132,14 +131,14 @@ export type KeepSettings = 'keep' | 'delete';
 const BASE = '/api/modules';
 
 function send<T = void>(path: string, body?: unknown, method = 'POST'): Promise<T> {
-	return coreFetch<T>(corePath(BASE + path), { method, body });
+	return coreFetch<T>(BASE + path, { method, body });
 }
 
 const one = (name: string) => `/${encodeURIComponent(name)}`;
 
-export const listModules = () => coreFetch<ModuleRow[]>(corePath(BASE));
+export const listModules = () => coreFetch<ModuleRow[]>(BASE);
 
-export const getCatalog = () => coreFetch<CatalogView>(corePath(`${BASE}/catalog`));
+export const getCatalog = () => coreFetch<CatalogView>(`${BASE}/catalog`);
 
 /** Набор одной операцией; `id` — её номер. */
 export const applySet = (install: string[], uninstall: { name: string; settings: KeepSettings }[]) =>

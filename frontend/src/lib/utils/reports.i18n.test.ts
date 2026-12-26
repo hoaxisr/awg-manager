@@ -15,7 +15,6 @@ const snapshot = () =>
 	buildAwgmServicesSnapshot({
 		theme: null,
 		settings: null,
-		authDisabled: true,
 		authenticated: false,
 		singbox: null,
 		deviceProxy: null,

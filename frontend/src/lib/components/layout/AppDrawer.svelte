@@ -1,24 +1,22 @@
 <!-- Панель по шестерёнке (как выезжающая справа панель роутера): язык, тема,
      справка, поддержка проекта; внизу версия и выход. -->
 <script lang="ts">
-	import { afterNavigate, goto } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { SideDrawer, SegmentedControl, Button } from '$lib/components/ui';
 	import type { SegmentedOption } from '$lib/components/ui/segmentedControl';
 	import { m, locale, LOCALES, LOCALE_LABELS, type Locale } from '$lib/i18n';
 	import { theme, type ThemeModePreference } from '$lib/stores/theme';
 	import { handleVersionBadgeClick } from '$lib/utils/versionBadgeEasterEgg';
-	import { logoutRequest } from '$lib/stores/logoutRequest';
 
 	interface Props {
 		open: boolean;
 		onClose: () => void;
-		authDisabled: boolean;
 		currentVersion: string;
 		isPreRelease: boolean;
 		onOpenDonate: () => void;
 	}
 
-	let { open, onClose, authDisabled, currentVersion, isPreRelease, onOpenDonate }: Props = $props();
+	let { open, onClose, currentVersion, isPreRelease, onOpenDonate }: Props = $props();
 
 	const localeOptions: SegmentedOption<Locale>[] = LOCALES.map((value) => ({ value, label: LOCALE_LABELS[value] }));
 	const themeOptions = $derived<{ value: ThemeModePreference; label: string }[]>([
@@ -27,17 +25,10 @@
 		{ value: 'dark', label: m.drawer_theme_dark() },
 	]);
 
-	// Любой завершённый переход снимает просьбу: и сам выход (`/logout` её уже прочла),
-	// и обычный — после «Остаться» в вопросе страницы.
-	afterNavigate(() => {
-		logoutRequest.pending = false;
-	});
-
 	/** Выход — переход: страница, которую нельзя бросить молча, спросит, как при любом уходе. */
 	function logout() {
 		onClose();
-		logoutRequest.pending = true;
-		void goto('/logout');
+		void goto('/logout', { state: { logout: true } });
 	}
 </script>
 
@@ -82,9 +73,7 @@
 			>v{currentVersion}</button>
 		{/if}
 
-		{#if !authDisabled}
-			<Button variant="primary" fullWidth onclick={logout}>{m.header_logout()}</Button>
-		{/if}
+		<Button variant="primary" fullWidth onclick={logout}>{m.header_logout()}</Button>
 	</div>
 </SideDrawer>
 

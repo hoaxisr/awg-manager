@@ -556,10 +556,10 @@ tar --format=ustar --owner=0 --group=0 --numeric-owner -C x-foo -cf - . | zstd -
 - остальное — `frontend/src/lib/modules/<имя>/` (компоненты, `api.ts`, сторы, `resources.ts`).
 
 Правила для кода модуля:
-- импорт — из `$lib/components/ui`, `$lib/components/layout`, `$lib/i18n` (тексты страниц), `$lib/stores/storeRegistry` (подписка на инвалидацию `onResourceInvalidated`), `$lib/stores/notifications`, `$lib/stores/persisted` (что помнит браузер), `$lib/api/core`, `$lib/api/coreBridge` (только `corePath`, переходное), `$lib/utils` и своего каталога; из каталога другого модуля — нельзя. Импорт `$lib/modules/<другой>` ловит lint, относительный путь туда же он не видит;
-- `api.ts` модуля к своим ручкам обращается только через `apiFor('<имя>')` из `$lib/api/core`, как в `lib/modules/hello/api.ts`: успех — голое тело, отказ — `ApiError` с `code`, `message`, `status`, `details`. 401 обрабатывает оболочка: вместо страницы встаёт форма входа. Свой `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` и импорт клиента 2.x (`$lib/api/client*`, `$lib/api/events`) в `lib/modules/**` и `routes/(m-*)/**` запрещает lint;
-- у группы страниц есть `+layout.svelte` с `CoreLogin` (`$lib/components/CoreLogin.svelte`), как у `(m-hello)`: страница видна только вошедшему;
-- запросы — только к `/api/m/<имя>/…` и к публичному API ядра (`/api/tunnels` и т.п.), вторые — `coreFetch(corePath('/api/tunnels'))`: пока оболочка живёт на API 2.x, эти пути заняты ею;
+- импорт — из `$lib/components/ui`, `$lib/components/layout`, `$lib/i18n` (тексты страниц), `$lib/stores/storeRegistry` (подписка на инвалидацию `onResourceInvalidated`), `$lib/stores/notifications`, `$lib/stores/persisted` (что помнит браузер), `$lib/api/core`, `$lib/api/events` (только `onStream`), `$lib/utils` и своего каталога; из каталога другого модуля — нельзя. Импорт `$lib/modules/<другой>` ловит lint, относительный путь туда же он не видит;
+- `api.ts` модуля к своим ручкам обращается только через `apiFor('<имя>')` из `$lib/api/core`, как в `lib/modules/hello/api.ts`: успех — голое тело, отказ — `ApiError` с `code`, `message`, `status`, `details`. 401 обрабатывает оболочка: вместо страницы встаёт форма входа. Свой `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` и импорт клиента 2.x (`$lib/api/client*`) в `lib/modules/**` и `routes/(m-*)/**` запрещает lint;
+- вход — один на всю оболочку (корневой layout): страница видна только вошедшему, своей обёртки группе не нужно;
+- запросы — только к `/api/m/<имя>/…` и к публичному API ядра (`/api/tunnels` и т.п.), вторые — `coreFetch('/api/tunnels')`;
 - проверки туннелей — у публичного API ядра: `GET /api/pingcheck` → `[{"id","check"}]` (`check` — §1); журнал — `GET /api/pingcheck/log?id=&after=` → `{"entries":[…],"next":n}`, оба параметра необязательны. Клиент заменяет свой `after` на `next` из ответа **безусловно**, не выбирая большее: номера растут в пределах одного запуска ядра, а у следующего начинаются со случайного места, и по номерам записи разных запусков не сортируются. `DELETE /api/pingcheck/log` — 204; `POST /api/pingcheck/run` `{"id"?}` — «Проверить сейчас», 202, итог идёт в журнал и в счёт; `POST /api/tunnels/{id}/test/connectivity` → `{"ok","latencyMs"?,"reason"?}`, разовая проба мимо счёта и журнала, туннель не работает — 409 `tunnel_not_running`. Каждая запись журнала приходит и в `GET /api/events` потоком `pingcheck`: `{"entry","check"}`;
 - ключи событий — union в `resources.ts`, тест сверяет его с `resources`/`streams` манифеста в обе стороны. Список добавляется в `MODULE_RESOURCE_KEYS` (`lib/modules/resources.ts`): по нему страницы перечитываются после обрыва потока событий;
 - несохранённый ввод перечитывание не затирает, поздний ответ прежнего запроса отбрасывается — образец в странице `hello`;
@@ -583,13 +583,10 @@ tar --format=ustar --owner=0 --group=0 --numeric-owner -C x-foo -cf - . | zstd -
 Живая страница — с запущенным ядром из §7, тоже из `frontend/`:
 
 ```
-VITE_CORE_TARGET=http://127.0.0.1:8090 VITE_API_TARGET=http://127.0.0.1:8090 npm run dev
+VITE_CORE_TARGET=http://127.0.0.1:8090 npm run dev
 ```
 
-Страница — по адресу из `ui.routes` модуля на адресе, который напечатал Vite; вход — логин и пароль фейка. `VITE_API_TARGET` — панель 2.x; без неё подойдёт то же ядро: форма входа будет от 2.x, часть запросов оболочки получит 404, часть — ответ в форме ядра, странице модуля это не мешает; события придут и через поток 2.x, поэтому сам мост так не проверить. Оболочка панели пока работает с API 2.x, поэтому между страницей и ядром стоит мост `$lib/api/coreBridge.ts`. Он переходный: порт оболочки на API ядра его удалит.
-- Прокси Vite: `/api/m/…` и `/api/auth/…` идут в ядро как есть, `/_core/…` — в ядро без приставки, остальное `/api/…` — на `VITE_API_TARGET`.
-- `corePath('/api/tunnels')` даёт `/_core/api/tunnels`. Без `VITE_CORE_TARGET` и в сборке путь не меняется.
-- События ядра (`/_core/api/events`) приходят подписчикам `onResourceInvalidated`. Поток открыт, пока страница числит вход; после обрыва перечитываются `tunnels`, `modules`, `settings` и ключи всех модулей. Если за обрывом ядро ответило отказом (перезапуск ядра), браузер поток закрывает — он откроется при следующем открытии страницы модуля.
+Страница — по адресу из `ui.routes` модуля на адресе, который напечатал Vite; вход — логин и пароль фейка. Vite проксирует всё `/api` в ядро.
 
 ## 7. Запуск без роутера и модуль-образец
 
@@ -670,7 +667,6 @@ crates/awgm-mod-hello/
   src/api.rs      GET/PUT /api/m/hello/note (PUT: update → POST /events hello.note)
   src/data.rs     #[serde(deny_unknown_fields)] struct Data { schema: u32, note: String }
   tests/          SIGTERM и `uninstall` настоящему бинарю
-frontend/src/routes/(m-hello)/+layout.svelte   вход ядра вокруг страниц
 frontend/src/routes/(m-hello)/hello/+page.svelte
 frontend/src/lib/modules/hello/{api.ts,resources.ts,index.ts}
 ```

@@ -1,13 +1,13 @@
 <script lang="ts">
-	// Вход в ядро 3.0 вокруг страниц модуля: не вошёл — форма вместо страницы, адрес прежний (B15).
+	// Вход в ядро вокруг содержимого оболочки: не вошёл — форма на его месте, адрес прежний (B15).
 	import { onMount, tick, type Snippet } from 'svelte';
 	import { ApiError } from '$lib/api/core';
 	import { m, locale, LOCALES, LOCALE_LABELS, type Locale } from '$lib/i18n';
 	import { Button, Card, Input, SegmentedControl } from '$lib/components/ui';
 	import type { SegmentedOption } from '$lib/components/ui/segmentedControl';
-	import BrandLogoMark from '$lib/components/layout/BrandLogoMark.svelte';
-	import LoadingSpinner from '$lib/components/layout/LoadingSpinner.svelte';
-	import { coreAuth, coreLoginShown, type AuthMethod } from '$lib/stores/coreAuth';
+	import BrandLogoMark from './BrandLogoMark.svelte';
+	import LoadingSpinner from './LoadingSpinner.svelte';
+	import { coreAuth, type AuthMethod } from '$lib/stores/coreAuth';
 	import { createPersistedStore } from '$lib/stores/persisted';
 	import { failure } from '$lib/utils/failure';
 
@@ -21,7 +21,7 @@
 	let asking = $state(false);
 	let form: HTMLFormElement | undefined = $state();
 
-	// Тот же выбор, что у формы 2.x: способ входа помнит браузер.
+	// Способ входа помнит браузер.
 	const preferred = createPersistedStore<AuthMethod>('awgm-login-method', {
 		defaultValue: 'router',
 		deserialize: (raw) => (raw === 'entware' ? 'entware' : 'router'),
@@ -37,14 +37,6 @@
 	]);
 
 	const languageOptions: SegmentedOption<Locale>[] = LOCALES.map((value) => ({ value, label: LOCALE_LABELS[value] }));
-
-	// До ответа ядра меню остаётся: у вошедшего оно мигало бы на каждой странице модуля.
-	const formShown = $derived($coreAuth.checked && !$coreAuth.authenticated);
-	$effect(() => {
-		if (!formShown) return;
-		coreLoginShown.set(true);
-		return () => coreLoginShown.set(false);
-	});
 
 	onMount(ask);
 
@@ -117,7 +109,7 @@
 	{@render children()}
 {:else}
 	<div class="core-login">
-		{#if formShown}
+		{#if $coreAuth.checked}
 			<div class="core-login-card">
 				<Card padding="lg">
 					<div class="language">
@@ -216,14 +208,13 @@
 		max-width: 380px;
 	}
 
-	/* Там же, где у формы 2.x. */
 	.language {
 		display: flex;
 		justify-content: flex-end;
 		margin: -1.25rem -1.25rem 0.5rem 0;
 	}
 
-	/* Здесь переключатель во всю ширину: у формы 2.x он вылезает за правый край полей. */
+	/* На узком экране переключатель во всю ширину: сдвиг вправо вывел бы его за край полей. */
 	@media (max-width: 640px) {
 		.language {
 			margin-right: 0;

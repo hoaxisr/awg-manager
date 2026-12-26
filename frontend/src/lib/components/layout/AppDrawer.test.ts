@@ -20,7 +20,6 @@ import AppDrawer from './AppDrawer.svelte';
 const props = {
 	open: true,
 	onClose: () => {},
-	authDisabled: false,
 	currentVersion: '3.0.0',
 	isPreRelease: false,
 	onOpenDonate: () => {},
@@ -40,19 +39,11 @@ describe('AppDrawer', () => {
 		expect(document.documentElement.getAttribute('data-theme')).toBe('light');
 	});
 
-	it('нет «Выйти» при authDisabled', () => {
-		const { unmount } = render(AppDrawer, { props });
-		expect(screen.getByRole('button', { name: 'Выйти' })).toBeTruthy();
-		unmount();
-		render(AppDrawer, { props: { ...props, authDisabled: true } });
-		expect(screen.queryByRole('button', { name: 'Выйти' })).toBeNull();
-	});
-
 	it('«Выйти» — переход: его видит beforeNavigate страницы', async () => {
 		const onClose = vi.fn();
 		render(AppDrawer, { props: { ...props, onClose } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Выйти' }));
-		expect(nav.goto).toHaveBeenCalledExactlyOnceWith('/logout');
+		expect(nav.goto).toHaveBeenCalledExactlyOnceWith('/logout', { state: { logout: true } });
 		expect(onClose).toHaveBeenCalledOnce();
 	});
 

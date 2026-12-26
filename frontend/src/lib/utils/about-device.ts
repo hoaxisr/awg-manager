@@ -350,7 +350,6 @@ export function buildRouterClientContext(
 export function buildAwgmServicesSnapshot(input: {
 	theme: ThemeState | null;
 	settings: Settings | null;
-	authDisabled: boolean;
 	authenticated: boolean;
 	singbox: SingboxStatus | null;
 	deviceProxy: DeviceProxyConfig | null;
@@ -367,8 +366,7 @@ export function buildAwgmServicesSnapshot(input: {
 }): AwgmServicesSnapshot {
 	let auth = '—';
 	if (input.settings) {
-		if (input.authDisabled) auth = m.about_device_value_auth_disabled();
-		else if (input.authenticated) auth = m.about_device_value_auth_enabled();
+		if (input.authenticated) auth = m.about_device_value_auth_enabled();
 		else auth = m.about_device_value_auth_none();
 	}
 

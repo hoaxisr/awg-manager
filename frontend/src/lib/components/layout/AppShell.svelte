@@ -10,16 +10,13 @@
 
 	interface Props {
 		authenticated: boolean;
-		authDisabled: boolean;
 		currentVersion: string;
 		isPreRelease: boolean;
-		updateAvailable: boolean;
 		onOpenDonate: () => void;
 		children: Snippet;
 	}
 
-	let { authenticated, authDisabled, currentVersion, isPreRelease, updateAvailable, onOpenDonate, children }: Props =
-		$props();
+	let { authenticated, currentVersion, isPreRelease, onOpenDonate, children }: Props = $props();
 
 	let mobileMenuOpen = $state(false);
 	let drawerOpen = $state(false);
@@ -46,12 +43,11 @@
 
 {#if authenticated}
 	<div class="sidebar-slot">
-		<AppSidebar mobileOpen={mobileMenuOpen} onCloseMobile={() => (mobileMenuOpen = false)} {updateAvailable} />
+		<AppSidebar mobileOpen={mobileMenuOpen} onCloseMobile={() => (mobileMenuOpen = false)} />
 	</div>
 	<AppDrawer
 		open={drawerOpen}
 		onClose={() => (drawerOpen = false)}
-		{authDisabled}
 		{currentVersion}
 		{isPreRelease}
 		onOpenDonate={() => {

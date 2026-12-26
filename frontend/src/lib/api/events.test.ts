@@ -7,7 +7,7 @@ import { coreAuth } from '$lib/stores/coreAuth';
 import { link, mismatch } from '$lib/stores/link';
 import { LISTENER_COALESCE_MS, onResourceInvalidated, type ResourceKey } from '$lib/stores/storeRegistry';
 import { coreFetch } from './core';
-import { onStream, parseConnectedEvent, startEvents } from './events';
+import { onStream, startEvents } from './events';
 
 /** Кадры ядра: `events` в rust/crates/awgm-core/src/http.rs. */
 class FakeSource extends EventTarget {
@@ -290,22 +290,5 @@ describe('onStream', () => {
 		last().emit('modules:progress', { done: 5 });
 		expect(early.mock.calls).toEqual([[{ done: 1 }], [{ done: 2 }]]);
 		expect(late.mock.calls).toEqual([1, 2, 3, 5].map((done) => [{ done }]));
-	});
-});
-
-describe('parseConnectedEvent', () => {
-	it('parses valid connected payload', () => {
-		const got = parseConnectedEvent('{"ok":true,"instanceId":"abc"}');
-		expect(got).toEqual({ ok: true, instanceId: 'abc' });
-	});
-
-	it('returns undefined for invalid JSON', () => {
-		const got = parseConnectedEvent('{invalid');
-		expect(got).toBeUndefined();
-	});
-
-	it('parses JSON without instanceId', () => {
-		const got = parseConnectedEvent('{"ok":true}');
-		expect(got).toEqual({ ok: true });
 	});
 });
