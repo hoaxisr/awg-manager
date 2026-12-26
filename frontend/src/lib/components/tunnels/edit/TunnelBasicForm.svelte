@@ -2,122 +2,118 @@
 <script lang="ts">
 	import { Network, Server, Tag } from 'lucide-svelte';
 	import { SettingsSectionLabel } from '$lib/components/settings';
-	import type { EditTunnel } from '$lib/schemas/tunnel';
-	import type { AWGTunnel } from '$lib/types';
-	import { keepaliveHint, keepaliveIsZeroed } from '$lib/utils/keepalive';
-	import type { TunnelFormErrors } from '$lib/utils/tunnelForm';
+	import { Toggle } from '$lib/components/ui';
+	import type { Tunnel } from '$lib/api/tunnels';
+	import { keepaliveHint } from '$lib/utils/keepalive';
+	import type { TunnelForm, TunnelFormErrors } from './model';
 	import { m } from '$lib/i18n';
 
 	interface Props {
-		tunnel: AWGTunnel;
-		form: EditTunnel;
-		/** Адрес в форме — два поля, хранится одной строкой. */
-		ipv4Address: string;
-		ipv6Address: string;
+		tunnel: Tunnel;
+		form: TunnelForm;
 		errors: TunnelFormErrors;
-		/** Сервер обфускатора; есть — endpoint показываем, но не правим. */
-		obfTarget?: string;
 		onsubmit: () => void;
 	}
 
-	let {
-		tunnel,
-		form = $bindable(),
-		ipv4Address = $bindable(),
-		ipv6Address = $bindable(),
-		errors,
-		obfTarget,
-		onsubmit,
-	}: Props = $props();
-
-	// Address editable: NativeWG always (NDMS SyncAddressMTU); kernel — only before OpkgTun/process exist
-	const addressDisabled = $derived.by(() => {
-		if (tunnel.backend === 'nativewg' || tunnel.state === 'not_created') return false;
-		const info = tunnel.stateInfo;
-		return !(info && !info.opkgTunExists && !info.processRunning);
-	});
+	let { tunnel, form = $bindable(), errors, onsubmit }: Props = $props();
 
 	const keepaliveApplied = $derived(keepaliveHint(tunnel.backend, form.persistentKeepalive));
 </script>
+
+{#snippet error(field: string)}
+	{#if errors[field]}<p class="field-hint is-error">{errors[field]}</p>{/if}
+{/snippet}
 
 <form class="tab-form" onsubmit={(e) => { e.preventDefault(); onsubmit(); }}>
 	<section class="card tunnel-section">
 		<SettingsSectionLabel label={m.tunnel_detail_section_name()} icon={Tag} tone="slate" header />
 		<div class="flex flex-col gap-1.5">
 			<label class="field-label" for="name">{m.tunnel_edit_name_label()}</label>
-			<input
-				type="text"
-				id="name"
-				class="field-input"
-				class:is-error={!!errors.name}
-				bind:value={form.name}
-			/>
-			{#if errors.name}<p class="field-hint is-error">{errors.name}</p>{/if}
+			<input type="text" id="name" class="field-input" class:is-error={!!errors.name} bind:value={form.name} />
+			{@render error('name')}
 		</div>
 	</section>
 
 	<section class="card tunnel-section">
 		<SettingsSectionLabel label={m.tunnel_detail_section_interface()} icon={Network} tone="teal" header />
-		<div class="inline-fields">
-			<div class="flex flex-col gap-1.5" style="flex:1">
-				<label class="field-label" for="address-v4">{m.tunnel_detail_ipv4_address()}</label>
-				<input type="text" id="address-v4" class="field-input" class:is-error={!!errors.address} bind:value={ipv4Address} disabled={addressDisabled} placeholder="10.0.0.2/32" />
+		<div class="flex flex-col gap-1.5 row">
+			<label class="field-label" for="private-key">{m.tunnel_card_private_key()}</label>
+			<input type="password" id="private-key" autocomplete="new-password" class="field-input" class:is-error={!!errors.privateKey} bind:value={form.privateKey} />
+			{@render error('privateKey')}
+			<p class="field-hint">{m.tunnel_card_private_key_hint()}</p>
+		</div>
+		{#if tunnel.publicKey}
+			<div class="flex flex-col gap-1.5 row">
+				<span class="field-label">{m.tunnel_card_our_key()}</span>
+				<code class="pubkey-value">{tunnel.publicKey}</code>
 			</div>
-			<div class="flex flex-col gap-1.5" style="width:120px">
+		{/if}
+		<div class="inline-fields">
+			<div class="flex flex-col gap-1.5 grow">
+				<label class="field-label" for="address-v4">{m.tunnel_detail_ipv4_address()}</label>
+				<input type="text" id="address-v4" class="field-input" class:is-error={!!errors.ipv4} bind:value={form.ipv4} placeholder="10.0.0.2/32" />
+				{@render error('ipv4')}
+			</div>
+			<div class="flex flex-col gap-1.5 narrow">
 				<label class="field-label" for="mtu">MTU</label>
 				<input type="number" id="mtu" class="field-input" class:is-error={!!errors.mtu} bind:value={form.mtu} />
-				{#if errors.mtu}<p class="field-hint is-error">{errors.mtu}</p>{/if}
+				{@render error('mtu')}
 			</div>
 		</div>
-		<div class="flex flex-col gap-1.5" style="margin-top:12px">
+		<div class="flex flex-col gap-1.5 gap-top">
 			<label class="field-label" for="address-v6">{m.tunnel_detail_ipv6_address()}</label>
-			<input type="text" id="address-v6" class="field-input" bind:value={ipv6Address} disabled={addressDisabled} placeholder={m.tunnel_detail_ipv6_placeholder()} />
+			<input type="text" id="address-v6" class="field-input" class:is-error={!!errors.ipv6} bind:value={form.ipv6} placeholder={m.tunnel_detail_ipv6_placeholder()} />
+			{@render error('ipv6')}
 		</div>
-		{#if addressDisabled && tunnel.backend !== 'nativewg'}
-			<p class="field-hint">{m.tunnel_detail_address_locked_kernel()}</p>
-		{/if}
-		{#if errors.address}<p class="field-hint is-error">{errors.address}</p>{/if}
-		<div class="flex flex-col gap-1.5" style="margin-top:12px">
+		<div class="flex flex-col gap-1.5 gap-top">
 			<label class="field-label" for="dns">DNS</label>
 			<input type="text" id="dns" class="field-input" class:is-error={!!errors.dns} bind:value={form.dns} placeholder="1.1.1.1, 8.8.8.8" />
-			{#if errors.dns}<p class="field-hint is-error">{errors.dns}</p>{/if}
-			<p class="field-hint">{m.tunnel_detail_dns_hint()}</p>
+			{@render error('dns')}
 		</div>
 	</section>
 
 	<section class="card tunnel-section">
 		<SettingsSectionLabel label={m.tunnel_detail_section_peer()} icon={Server} tone="indigo" header />
-		<div class="flex flex-col gap-1.5 pubkey-row">
+		<div class="flex flex-col gap-1.5 row">
 			<span class="field-label">{m.tunnel_detail_public_key()}</span>
 			<code class="pubkey-value">{tunnel.peer.publicKey}</code>
 		</div>
-		<div class="flex flex-col gap-1.5" style="margin-bottom:12px">
+		<div class="flex flex-col gap-1.5 row">
 			<label class="field-label" for="endpoint">Endpoint</label>
-			{#if obfTarget !== undefined}
-				<input type="text" id="endpoint" class="field-input" value={obfTarget} disabled />
-				<p class="field-hint">{m.tunnel_detail_endpoint_obf_hint()}</p>
-			{:else}
-				<input type="text" id="endpoint" class="field-input" class:is-error={!!errors.endpoint} placeholder={m.tunnel_detail_endpoint_placeholder()} bind:value={form.endpoint} />
-				{#if errors.endpoint}<p class="field-hint is-error">{errors.endpoint}</p>{/if}
-			{/if}
+			<input type="text" id="endpoint" class="field-input" class:is-error={!!errors.endpoint} placeholder={m.tunnel_detail_endpoint_placeholder()} bind:value={form.endpoint} />
+			{@render error('endpoint')}
 		</div>
 		<div class="inline-fields">
-			<div class="flex flex-col gap-1.5" style="flex:1">
+			<div class="flex flex-col gap-1.5 grow">
 				<label class="field-label" for="allowedIPs">AllowedIPs</label>
 				<input type="text" id="allowedIPs" class="field-input" class:is-error={!!errors.allowedIPs} bind:value={form.allowedIPs} />
-				{#if errors.allowedIPs}<p class="field-hint is-error">{errors.allowedIPs}</p>{/if}
+				{@render error('allowedIPs')}
 			</div>
-			<div class="flex flex-col gap-1.5" style="width:120px">
+			<div class="flex flex-col gap-1.5 narrow">
 				<label class="field-label" for="persistentKeepalive">Keepalive</label>
-				<input type="text" inputmode="text" id="persistentKeepalive" class="field-input" class:is-error={!!errors.persistentKeepalive} bind:value={form.persistentKeepalive} />
-				{#if errors.persistentKeepalive}<p class="field-hint is-error">{errors.persistentKeepalive}</p>{/if}
+				<input type="text" id="persistentKeepalive" class="field-input" class:is-error={!!errors.persistentKeepalive} bind:value={form.persistentKeepalive} />
+				{@render error('persistentKeepalive')}
 			</div>
 		</div>
 		{#if keepaliveApplied !== null}
 			<p class="field-hint">{m.tunnel_detail_keepalive_applied({ seconds: keepaliveApplied })}</p>
-		{:else if keepaliveIsZeroed(form.persistentKeepalive)}
-			<p class="field-hint">{m.tunnel_detail_keepalive_zero()}</p>
+		{:else if form.persistentKeepalive.trim() === ''}
+			<p class="field-hint">{m.tunnel_card_keepalive_off()}</p>
 		{/if}
+		<div class="flex flex-col gap-1.5 gap-top">
+			<label class="field-label" for="psk">{m.tunnel_card_psk()}</label>
+			<input type="password" id="psk" autocomplete="new-password" class="field-input" class:is-error={!!errors.presharedKey} bind:value={form.presharedKey} disabled={form.pskRemove} />
+			{@render error('presharedKey')}
+			<p class="field-hint">{m.tunnel_card_psk_hint()}</p>
+			<Toggle
+				checked={form.pskRemove}
+				onchange={(on) => {
+					form.pskRemove = on;
+					if (on) form.presharedKey = '';
+				}}
+				label={m.tunnel_card_psk_remove()}
+			/>
+		</div>
 	</section>
 </form>
 
@@ -129,12 +125,25 @@
 		align-items: flex-start;
 	}
 
+	.grow {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.narrow {
+		width: 120px;
+	}
+
 	.tunnel-section {
 		background: var(--color-settings-surface-bg);
 	}
 
-	.pubkey-row {
-		margin-bottom: 16px;
+	.row {
+		margin-bottom: 12px;
+	}
+
+	.gap-top {
+		margin-top: 12px;
 	}
 
 	.pubkey-value {
@@ -153,7 +162,7 @@
 		}
 
 		.inline-fields > div {
-			width: 100% !important;
+			width: 100%;
 		}
 	}
 </style>

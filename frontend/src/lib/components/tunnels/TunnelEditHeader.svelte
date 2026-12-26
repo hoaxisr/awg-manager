@@ -1,80 +1,44 @@
+<!-- Полоса карточки туннеля: имя, «не применено», замена конфигурации, сохранение и отказ ядра. -->
 <script lang="ts">
-	import { Download, RefreshCw, Save, SaveAll } from 'lucide-svelte';
-	import { Button, BackLink } from '$lib/components/ui';
+	import { RefreshCw, Save } from 'lucide-svelte';
+	import { Badge, Button, BackLink } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
-	import type { WarpAutopilotInfo } from '$lib/types';
-	import WarpAutopilotBadge from './WarpAutopilotBadge.svelte';
 
 	interface Props {
 		tunnelName: string;
-		/** Туннель включён: правки вступят в силу после перезапуска — предлагаем его сразу. */
-		running: boolean;
-		locked?: boolean;
-		warpAutopilot?: WarpAutopilotInfo | null;
-		/** Какая из кнопок сохранения сейчас работает. */
-		saving: 'save' | 'restart' | null;
+		/** Правка записи ядром ещё не применена. */
+		stale: boolean;
+		dirty: boolean;
+		saving: boolean;
+		/** Отказ ядра на последнее сохранение. */
+		error: string;
 		onReplace: () => void;
-		onExport: () => void;
 		onSave: () => void;
-		onSaveAndRestart: () => void;
 	}
 
-	let {
-		tunnelName,
-		running,
-		locked = false,
-		warpAutopilot,
-		saving,
-		onReplace,
-		onExport,
-		onSave,
-		onSaveAndRestart
-	}: Props = $props();
-
-	const lockNote = $derived(locked ? m.tunnels_card_locked_title() : undefined);
+	let { tunnelName, stale, dirty, saving, error, onReplace, onSave }: Props = $props();
 </script>
 
 <div class="sticky-header">
 	<div class="header-left flex items-center gap-4">
 		<BackLink href="/tunnels" />
-		<div class="flex items-center gap-2.5">
+		<div class="flex items-center gap-2.5 flex-wrap">
 			<h1 class="page-title text-lg font-semibold">{tunnelName}</h1>
-			<WarpAutopilotBadge autopilot={warpAutopilot} size="sm" />
+			{#if stale}<Badge state="warn">{m.tunnel_state_not_applied()}</Badge>{/if}
 		</div>
 	</div>
 
 	<div class="header-actions flex items-center gap-2">
-		<Button variant="secondary" disabled={locked} title={lockNote} onclick={onReplace}>
+		<Button variant="secondary" onclick={onReplace}>
 			{#snippet iconBefore()}<RefreshCw size={16} strokeWidth={2} aria-hidden="true" />{/snippet}
 			{m.tunnels_replace()}
 		</Button>
-		<Button variant="secondary" onclick={onExport}>
-			{#snippet iconBefore()}<Download size={16} strokeWidth={2} aria-hidden="true" />{/snippet}
-			{m.common_download()}
-		</Button>
-		{#if running}
-			<Button
-				variant="secondary"
-				disabled={saving !== null || locked}
-				title={lockNote}
-				loading={saving === 'restart'}
-				onclick={onSaveAndRestart}
-			>
-				{#snippet iconBefore()}<SaveAll size={16} strokeWidth={2} aria-hidden="true" />{/snippet}
-				{m.tunnel_edit_header_save_restart()}
-			</Button>
-		{/if}
-		<Button
-			variant="primary"
-			disabled={saving !== null || locked}
-			title={lockNote}
-			loading={saving === 'save'}
-			onclick={onSave}
-		>
+		<Button variant="primary" disabled={!dirty || saving} loading={saving} onclick={onSave}>
 			{#snippet iconBefore()}<Save size={16} strokeWidth={2} aria-hidden="true" />{/snippet}
 			{m.common_save()}
 		</Button>
 	</div>
+	{#if error}<p class="save-error" role="alert">{error}</p>{/if}
 </div>
 
 <style>
@@ -95,6 +59,14 @@
 	}
 
 	.page-title {
+		overflow-wrap: anywhere;
+	}
+
+	.save-error {
+		flex-basis: 100%;
+		margin: 0;
+		font-size: 13px;
+		color: var(--color-error);
 		overflow-wrap: anywhere;
 	}
 

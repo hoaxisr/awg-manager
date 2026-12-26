@@ -3,6 +3,9 @@ import { m } from '$lib/i18n';
 import { MAX_SIGNATURE_CHARS } from '$lib/utils/protocols';
 import { TUNNEL_NAME_MAX_BYTES, tunnelNameBytes } from '$lib/utils/tunnelName';
 
+// Пределы — из проверок ядра: awgm-core/src/tunnel/{record,conf}.rs. Чего здесь нет
+// (имя узла в endpoint и в адресе проверки), скажет отказ самого ядра.
+
 // Header protection takes its 12-byte nonce from the front of the Sx junk
 // padding (S1 initiation, S2 response, S3 cookie, S4 transport), so shorter
 // padding leaves the two sides with different nonces and every packet drops.
@@ -31,31 +34,39 @@ const intField = (min: number, max: number) => {
     return z.coerce.number({ error }).int({ error }).min(min, { error }).max(max, { error });
 };
 
-// S1-S4 — паддинг пакета: больше MTU смысла нет, а меньший предел отвергал бы
-// рабочие значения из импортированных конфигов.
-const MAX_PADDING = 1280;
+/** Канонический base64 от 32 байт — `is_key` ядра. */
+const isKey = (v: string) => /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/.test(v);
+const keyField = () =>
+    z.string().trim().default('').refine((v) => v === '' || isKey(v), { error: () => m.validation_key() });
 
-// Edit tunnel schema - flat structure matching the edit form
+export const listOf = (v: string) => v.split(',').map((s) => s.trim()).filter(Boolean);
+
+function isPrefix(v: string): boolean {
+    const [addr, len, rest] = v.split('/');
+    if (rest !== undefined || !/^(0|[1-9]\d{0,2})$/.test(len ?? '')) return false;
+    if (addr.includes(':')) return /^[0-9a-fA-F:.]+$/.test(addr) && Number(len) <= 128;
+    return /^(\d{1,3}\.){3}\d{1,3}$/.test(addr) && Number(len) <= 32;
+}
+
+const prefixList = () =>
+    z.string().default('').refine((v) => listOf(v).every(isPrefix), { error: () => m.validation_prefix_list() });
+
+/** Поля формы карточки туннеля. */
 export const editTunnelSchema = z.object({
-    // Имя — описание записи интерфейса в NDMS, а не имя интерфейса ядра:
-    // сервер (tunnel.ValidateName) требует непустое имя (не из одних пробелов)
-    // и ограничивает длину в байтах UTF-8.
+    // Ядро отрезает пробелы по краям и хранит не длиннее 256 байт.
     name: z.string()
         .refine((v) => v.trim() !== '', { error: () => m.validation_name_required() })
-        .refine((v) => tunnelNameBytes(v) <= TUNNEL_NAME_MAX_BYTES, {
+        .refine((v) => tunnelNameBytes(v.trim()) <= TUNNEL_NAME_MAX_BYTES, {
             error: () => m.validation_tunnel_name_too_long({ max: TUNNEL_NAME_MAX_BYTES }),
         }),
-    ispInterface: z.string().default(''),
     // Interface fields
-    address: z.string().min(1, { error: () => m.validation_address_required() }),
-    mtu: intField(576, 65535).default(1280),
+    ipv4: prefixList(),
+    ipv6: prefixList(),
+    mtu: intField(576, 1500),
     dns: z.string().default('').refine(val => {
-        if (!val) return true;
-        return val.split(',').every(s => {
-            const trimmed = s.trim();
-            return trimmed === '' || /^(\d{1,3}\.){3}\d{1,3}$/.test(trimmed) || /^[0-9a-fA-F:]+$/.test(trimmed);
-        });
+        return listOf(val).every(s => /^(\d{1,3}\.){3}\d{1,3}$/.test(s) || /^[0-9a-fA-F:]+$/.test(s));
     }, { error: () => m.validation_dns_list() }),
+    privateKey: keyField(),
     // Peer fields
     // Accepts host:port, IPv4:port, and [IPv6]:port. IPv6 literals MUST be
     // bracketed — a bare "2001:db8::1:51820" is ambiguous with the port
@@ -76,29 +87,21 @@ export const editTunnelSchema = z.object({
             ? m.validation_endpoint_ipv6_brackets()
             : m.validation_endpoint_host_port(),
     }),
-    allowedIPs: z.string().min(1, { error: () => m.validation_allowed_ips_required() }),
-    // В AWG 3.0 keepalive стал диапазоном "min-max", из которого пир берёт
-    // случайное значение на каждый взвод таймера. Диапазон принимают оба
-    // бэкенда: kernel применяет его целиком, NativeWG отдаёт прошивке нижнюю
-    // границу (storage.Keepalive.Effective).
-    //
-    // Нулевая нижняя граница отвергается отдельным предикатом, а не правкой
-    // isU16Range: 0 означает «keepalive выключен», и с диапазоном это
-    // противоречие — а вот у device-параметров AWG 3.0 нулевая нижняя граница
-    // законна (ContentPaddingAddition = 0-64), и общий предикат им нужен как
-    // есть. Зеркало config.ValidateKeepaliveSubmitted на бэкенде.
-    persistentKeepalive: z.coerce.string().default('25')
-        .refine(isU16Range, { error: () => m.validation_u16_range() })
-        .refine(v => !(v.includes('-') && Number(v.split('-')[0]) === 0),
-            { error: () => m.validation_keepalive_zero_range() }),
+    allowedIPs: prefixList(),
+    // `N` или `A-B`, 1…65535; пусто — keepalive выключен. «0» ядро не принимает.
+    persistentKeepalive: z.string().default('').refine(
+        (v) => v === '' || (isU16Range(v) && !v.split('-').some((n) => !/^[1-9]/.test(n))),
+        { error: () => m.validation_keepalive() },
+    ),
+    presharedKey: keyField(),
     // AWG params
-    jc: intField(0, 128).default(4),
-    jmin: intField(0, 1280).default(40),
-    jmax: intField(0, 1280).default(70),
-    s1: intField(0, MAX_PADDING).default(0),
-    s2: intField(0, MAX_PADDING).default(0),
-    s3: intField(0, MAX_PADDING).default(0),
-    s4: intField(0, MAX_PADDING).default(0),
+    jc: intField(0, 65535),
+    jmin: intField(0, 65535),
+    jmax: intField(0, 65535),
+    s1: intField(0, 65535),
+    s2: intField(0, 65535),
+    s3: intField(0, 65535),
+    s4: intField(0, 65535),
     h1: z.string().default(''),
     h2: z.string().default(''),
     h3: z.string().default(''),
@@ -108,18 +111,26 @@ export const editTunnelSchema = z.object({
     i3: z.string().default(''),
     i4: z.string().default(''),
     i5: z.string().default(''),
-    // AWG 3.0 device params (kernel mode only). headerProtectionKey is a
-    // base64 key; the rest are u16 int-or-range values.
-    headerProtectionKey: z.string().default(''),
+    // AWG 3.0 device params. headerProtectionKey is a base64 key; the rest are
+    // u16 int-or-range values.
+    headerProtectionKey: keyField(),
     contentPaddingAddition: u16RangeField(),
     rekeyAfterTime: u16RangeField(),
     rekeyTimeout: u16RangeField(),
     rejectAfterTime: u16RangeField(),
     keepaliveTimeout: u16RangeField(),
     maxHandshakeAttempts: u16RangeField(),
-    // AWG 3.1 device flags — read-only, set only by an imported .conf.
-    randomTrailers: z.boolean().default(false),
-    disableCookies: z.boolean().default(false),
+    // Проверка связи. Без `http://` ядро допишет его само; https не проверяется.
+    checkTarget: z.string().trim().default('').refine(
+        (v) => v.length <= 2048 && (!v.includes('://') || v.startsWith('http://')),
+        { error: () => m.validation_check_target() },
+    ),
+    checkInterval: intField(10, 3600),
+    checkThreshold: intField(1, 10),
+    excludeColos: z.string().default('').refine(
+        (v) => listOf(v).length <= 64 && listOf(v).every((c) => /^[A-Za-z0-9]{1,7}$/.test(c)),
+        { error: () => m.validation_colos() },
+    ),
 }).refine(data => {
     return (data.i1 + data.i2 + data.i3 + data.i4 + data.i5).length <= MAX_SIGNATURE_CHARS;
 }, { error: () => m.validation_signature_total_length({ max: MAX_SIGNATURE_CHARS }), path: ['i1'] })
@@ -128,6 +139,3 @@ export const editTunnelSchema = z.object({
         error: () => m.validation_header_protection_padding({ min: HEADER_PROTECTION_MIN_PADDING }),
         path: ['headerProtectionKey'],
     });
-
-// Infer types from schemas
-export type EditTunnel = z.infer<typeof editTunnelSchema>;

@@ -6,6 +6,7 @@
 	import { page } from '$app/stores';
 	import { ApiError } from '$lib/api/core';
 	import { LoadError, LoadingSpinner, ModuleDown, PageContainer, PageHeader } from '$lib/components/layout';
+	import { LeaveGuard } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import {
 		AdvancedSection,
@@ -13,7 +14,6 @@
 		errorText,
 		fieldPlace,
 		GroupsSection,
-		LeaveGuard,
 		ListsSection,
 		mode,
 		moveRule,
@@ -268,6 +268,8 @@
 <LeaveGuard
 	dirty={shoes.dirty || typed.rule || typed.window}
 	typed={typed.rule || typed.window}
+	text={m.m_shoes_leave_text()}
+	typedText={m.m_shoes_leave_typed()}
 	ondiscard={() => {
 		forget();
 		shoes.cancel();

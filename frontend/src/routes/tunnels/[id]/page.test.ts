@@ -1,209 +1,251 @@
-// Карточка туннеля: состояние — из живой строки списка, форма — из своего
-// запроса; одно не должно портить другое.
+// Карточка туннеля на ядре: тело PUT, ввод против свежих данных, отказы, уход со страницы.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { get } from 'svelte/store';
-import type { AWGTunnel, TunnelListItem } from '$lib/types';
+import { flushSync } from 'svelte';
+import type { Tunnel } from '$lib/api/tunnels';
+import { ApiError } from '$lib/api/core';
+import { m } from '$lib/i18n';
 
-type Nav = { willUnload?: boolean; type?: string; delta?: number; to: { url: URL } | null; cancel: () => void };
-
-const h = await vi.hoisted(async () => {
-	const { writable } = await import('svelte/store');
-	return {
-		page: writable({ params: { id: 't1' }, url: new URL('http://router/tunnels/t1') }),
-		list: writable<unknown>(null),
-		goto: vi.fn(),
-		refetch: vi.fn(),
-		getTunnel: vi.fn(),
-		update: vi.fn(),
-		restart: vi.fn(),
-		before: null as ((nav: unknown) => void) | null,
-	};
+const h = vi.hoisted(() => ({
+	refetch: vi.fn(),
+	edit: vi.fn(),
+	wan: vi.fn(),
+	system: vi.fn(),
+	success: vi.fn(),
+	error: vi.fn(),
+	goto: vi.fn(),
+	guard: null as null | ((nav: unknown) => void),
+	page: null as null | { set: (v: unknown) => void },
+}));
+vi.mock('$lib/stores/tunnels', async () => {
+	const { get, writable } = await import('svelte/store');
+	const state = writable({ data: null as unknown, status: 'loading', error: null as unknown });
+	return { tunnels: { subscribe: state.subscribe, set: state.set, peek: () => get(state), refetch: h.refetch } };
 });
-vi.mock('$app/stores', () => ({ page: h.page }));
+vi.mock('$lib/api/tunnels', () => ({ edit: h.edit, wan: h.wan, system: h.system }));
+vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success, error: h.error, warning: vi.fn() } }));
 vi.mock('$app/navigation', () => ({
 	goto: h.goto,
-	beforeNavigate: (cb: (nav: unknown) => void) => (h.before = cb),
+	replaceState: vi.fn(),
+	beforeNavigate: (fn: (nav: unknown) => void) => (h.guard = fn),
 }));
-vi.mock('$lib/stores/legacyTunnels', async () => {
+vi.mock('$app/stores', async () => {
 	const { writable } = await import('svelte/store');
-	return {
-		tunnels: {
-			subscribe: h.list.subscribe, refetch: h.refetch, invalidate: vi.fn(),
-			connectivityMap: writable(new Map()), unsettled: writable(new Set()), linkGeneration: () => 0, updateConnectivity: vi.fn(),
-			start: vi.fn(), stop: vi.fn(), update: h.update, restart: h.restart,
-		},
-	};
-});
-vi.mock('$lib/api/client', () => ({
-	api: {
-		getTunnel: h.getTunnel,
-		getSystemInfo: () => Promise.resolve({}),
-		checkConnectivity: () => new Promise(() => {}),
-	},
-}));
-
-// jsdom не знает ResizeObserver, а он нужен раскрытому списку.
-vi.stubGlobal('ResizeObserver', class {
-	observe() {}
-	unobserve() {}
-	disconnect() {}
+	const page = writable({ params: { id: 't-aaaaaa' }, url: new URL('http://localhost/tunnels/t-aaaaaa') });
+	h.page = page as unknown as typeof h.page;
+	return { page };
 });
 
-import { m } from '$lib/i18n';
-import { notifications } from '$lib/stores/notifications';
+import { tunnels } from '$lib/stores/tunnels';
 import Page from './+page.svelte';
 
-const info = (up: boolean) => ({ opkgTunExists: up, processRunning: up, interfaceUp: up }) as AWGTunnel['stateInfo'];
-const tunnel = (over: Partial<AWGTunnel> = {}): AWGTunnel => ({
-	id: 't1', name: 'NL', type: 'awg', enabled: true, defaultRoute: false, backend: 'kernel', state: 'running', stateInfo: info(true),
-	interface: { privateKey: 'k', address: '10.0.0.2/32', mtu: 1280 } as AWGTunnel['interface'],
-	peer: { publicKey: 'p', endpoint: 'nl.example:51820', allowedIPs: ['0.0.0.0/0'], persistentKeepalive: 25 },
-	...over,
-});
-const row = (over: Partial<TunnelListItem> = {}): TunnelListItem => ({
-	id: 't1', name: 'NL', type: 'awg', status: 'running', enabled: true, endpoint: '', address: '', backend: 'kernel',
-	lastHandshake: new Date().toISOString(),
-	pingCheck: { status: 'disabled', restartCount: 0, failCount: 0, failThreshold: 3 },
-	...over,
-});
-const setList = (...rows: TunnelListItem[]) => h.list.set({ data: { tunnels: rows, external: [], system: [] }, status: 'fresh', error: null });
+vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 
-function navigate(to: string, over: Partial<Nav> = {}) {
-	const nav: Nav = { type: 'link', to: { url: new URL(to, 'http://router') }, cancel: vi.fn(), ...over };
-	h.before!(nav);
-	return nav;
-}
-const nameField = () => screen.getByLabelText<HTMLInputElement>('Название туннеля');
-const addressField = () => document.querySelector<HTMLInputElement>('#address-v4')!;
-async function open() {
-	render(Page);
-	await waitFor(() => expect(nameField()).toBeTruthy());
+const KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+
+const tunnel = (over: Partial<Tunnel> = {}): Tunnel => ({
+	id: 't-aaaaaa',
+	name: 'Германия',
+	enabled: false,
+	backend: 'kernel',
+	defaultRoute: true,
+	wan: 'auto',
+	publicKey: KEY,
+	interface: { addresses: ['10.0.0.2/32'], mtu: 1280, dns: [], awg: { qlen: 0, jc: 4, jmin: 40, jmax: 70, s1: 0, s2: 0, s3: 0, s4: 0, h1: '1', h2: '2', h3: '3', h4: '4' } },
+	peer: { publicKey: KEY, endpoint: 'de.example:51820', allowedIps: ['0.0.0.0/0'], persistentKeepalive: '25' },
+	link: null,
+	state: 'stopped',
+	rx: 0,
+	tx: 0,
+	stale: false,
+	check: { settings: { enabled: true, method: 'http', target: '', intervalSec: 45, failThreshold: 3, excludeColos: [] }, state: 'off', fails: 0, target: 'http://cp.cloudflare.com/' },
+	...over,
+});
+
+const set = (data: Tunnel[] | null, status = 'fresh', error: unknown = null) => {
+	(tunnels as unknown as { set: (v: unknown) => void }).set({ data, status, error });
+	flushSync();
+};
+
+const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
+const type = (label: string, value: string) => fireEvent.input(field(label), { target: { value } });
+const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Сохранить' });
+const tab = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const sentBody = () => h.edit.mock.calls[0][1];
+
+async function save() {
+	await fireEvent.click(saveButton());
+	await waitFor(() => expect(h.edit).toHaveBeenCalled());
 }
 
 beforeEach(() => {
-	vi.clearAllMocks();
-	h.before = null;
-	h.page.set({ params: { id: 't1' }, url: new URL('http://router/tunnels/t1') });
-	h.getTunnel.mockImplementation(async (id: string) => tunnel({ id }));
-	setList(row());
+	vi.resetAllMocks();
+	h.refetch.mockResolvedValue(undefined);
+	h.edit.mockResolvedValue(undefined);
+	h.wan.mockResolvedValue([
+		{ id: 'ISP', label: 'Провайдер', up: true },
+		{ id: 'UsbLte0', label: 'Модем', up: false },
+	]);
+	h.system.mockReturnValue(new Promise(() => {}));
+	h.page!.set({ params: { id: 't-aaaaaa' }, url: new URL('http://localhost/tunnels/t-aaaaaa') });
+	set([tunnel()]);
 });
 
-describe('карточка туннеля: состояние', () => {
-	it('выключили — stateInfo перечитан, адрес снова правится, введённое в форме цело', async () => {
-		await open();
-		expect(addressField().disabled).toBe(true);
-		await fireEvent.input(nameField(), { target: { value: 'Новое имя' } });
-		h.getTunnel.mockResolvedValue(tunnel({ name: 'С сервера', state: 'stopped', stateInfo: info(false) }));
-		setList(row({ status: 'disabled', enabled: false }));
-		await waitFor(() => expect(addressField().disabled).toBe(false));
-		expect(nameField().value).toBe('Новое имя');
-		// «Сохранить и перезапустить» — только у работающего.
-		expect(screen.queryByRole('button', { name: /перезапустить/i })).toBeNull();
-	});
-
-	it('список не загрузился — сказано об этом, форма остаётся', async () => {
-		h.list.set({ data: null, status: 'error', error: new TypeError('Failed to fetch') });
-		await open();
-		await fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
-		expect(screen.getByRole('alert').textContent).toContain('панель не отвечает');
-		expect(h.refetch).toHaveBeenCalled();
-	});
-
-	it('открыли другой туннель, пока грузился первый, — запоздалый ответ его не подменяет', async () => {
-		let first!: (t: AWGTunnel) => void;
-		h.getTunnel.mockImplementation((id: string) =>
-			id === 't1' ? new Promise((r) => (first = r)) : Promise.resolve(tunnel({ id, name: 'Второй' })),
-		);
+describe('карточка туннеля', () => {
+	it('card_put_only_changed_blocks: правка имени шлёт только имя', async () => {
 		render(Page);
-		await waitFor(() => expect(h.getTunnel).toHaveBeenCalledWith('t1'));
-		h.page.set({ params: { id: 't2' }, url: new URL('http://router/tunnels/t2') });
-		await waitFor(() => expect(nameField().value).toBe('Второй'));
-		first(tunnel({ name: 'Первый' }));
-		await new Promise((r) => setTimeout(r, 0));
-		expect(nameField().value).toBe('Второй');
-	});
-});
-
-describe('карточка туннеля: несохранённые правки', () => {
-	const question = () => screen.queryByText('Уйти без сохранения?');
-
-	it('правок нет — уходим без вопроса', async () => {
-		await open();
-		expect(navigate('/servers').cancel).not.toHaveBeenCalled();
-		expect(question()).toBeNull();
+		expect(saveButton().disabled).toBe(true);
+		await type('Название туннеля', 'Дом');
+		await save();
+		expect(h.edit.mock.calls[0][0]).toBe('t-aaaaaa');
+		expect(sentBody()).toEqual({ name: 'Дом' });
+		await waitFor(() => expect(saveButton().disabled).toBe(true));
 	});
 
-	it('правки есть: «Остаться» оставляет, «Уйти без сохранения» ведёт туда, куда шли', async () => {
-		await open();
-		await fireEvent.input(nameField(), { target: { value: 'X' } });
-		expect(navigate('/servers?tab=a').cancel).toHaveBeenCalled();
-		await waitFor(() => expect(question()).toBeTruthy());
-		await fireEvent.click(screen.getByRole('button', { name: 'Остаться' }));
-		await waitFor(() => expect(question()).toBeNull());
-		expect(h.goto).not.toHaveBeenCalled();
-		expect(nameField().value).toBe('X');
-
-		navigate('/servers?tab=a');
-		await fireEvent.click(await screen.findByRole('button', { name: 'Уйти без сохранения' }));
-		expect(String(h.goto.mock.calls[0][0])).toBe('http://router/servers?tab=a');
-		// Повторный переход, который делает goto, уже не останавливаем.
-		expect(navigate('/servers?tab=a').cancel).not.toHaveBeenCalled();
+	it('card_never_sends_empty_private_key: блок interface целиком, ключа нет', async () => {
+		render(Page);
+		await type('MTU', '1400');
+		await save();
+		expect(sentBody()).toEqual({
+			interface: { addresses: ['10.0.0.2/32'], mtu: 1400, dns: [], awg: tunnel().interface.awg },
+		});
+		expect(sentBody().interface).not.toHaveProperty('privateKey');
 	});
 
-	it('ушли без сохранения на другой туннель — о его правках спрашиваем снова', async () => {
-		await open();
-		await fireEvent.input(nameField(), { target: { value: 'X' } });
-		navigate('/tunnels/t2');
-		await fireEvent.click(await screen.findByRole('button', { name: 'Уйти без сохранения' }));
-		h.getTunnel.mockImplementation(async (id: string) => tunnel({ id, name: 'Второй' }));
-		h.page.set({ params: { id: 't2' }, url: new URL('http://router/tunnels/t2') });
-		await waitFor(() => expect(nameField().value).toBe('Второй'));
-		await fireEvent.input(nameField(), { target: { value: 'Y' } });
-		expect(navigate('/servers').cancel).toHaveBeenCalled();
+	it('введённый приватный ключ уходит, а после сохранения поле пустое', async () => {
+		render(Page);
+		await type('Приватный ключ', KEY);
+		await save();
+		expect(sentBody().interface.privateKey).toBe(KEY);
+		await waitFor(() => expect(field('Приватный ключ').value).toBe(''));
+		expect(saveButton().disabled).toBe(true);
 	});
 
-	it('вернули поле к прежнему — вопроса нет', async () => {
-		await open();
-		await fireEvent.input(nameField(), { target: { value: 'X' } });
-		await fireEvent.input(nameField(), { target: { value: 'NL' } });
-		expect(navigate('/servers').cancel).not.toHaveBeenCalled();
+	it('общий ключ: не трогали — поля нет, «Снять» — пустая строка', async () => {
+		render(Page);
+		await type('Endpoint', 'nl.example:51820');
+		await save();
+		expect(sentBody().peer).not.toHaveProperty('presharedKey');
+		expect(sentBody()).not.toHaveProperty('interface');
+		h.edit.mockClear();
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Снять общий ключ' }));
+		await save();
+		expect(sentBody().peer.presharedKey).toBe('');
 	});
 
-	it('вкладка карточки — не уход; закрытие вкладки браузера спрашивает браузер', async () => {
-		await open();
-		await fireEvent.input(nameField(), { target: { value: 'X' } });
-		expect(navigate(`${get(h.page).url.pathname}?tab=routing`).cancel).not.toHaveBeenCalled();
-		expect(navigate('/', { willUnload: true, to: null }).cancel).toHaveBeenCalled();
-		expect(question()).toBeNull();
-	});
-});
-
-describe('карточка туннеля: «Сохранить и перезапустить»', () => {
-	const spies = {
-		warning: vi.spyOn(notifications, 'warning'),
-		success: vi.spyOn(notifications, 'success'),
-		error: vi.spyOn(notifications, 'error'),
-	};
-	async function saveRestart() {
-		await open();
-		await fireEvent.click(screen.getByRole('button', { name: m.tunnel_edit_header_save_restart() }));
-	}
-
-	it('предупреждения о правке показаны', async () => {
-		h.update.mockResolvedValue(tunnel({ warnings: ['адрес пересекается с nwg3'] }));
-		h.restart.mockResolvedValue(undefined);
-		await saveRestart();
-		await waitFor(() => expect(spies.success).toHaveBeenCalledWith(m.tunnel_detail_saved_restarted()));
-		expect(spies.warning.mock.calls).toEqual([['адрес пересекается с nwg3']]);
-		expect(h.restart).toHaveBeenCalledWith('t1');
+	it('проверка — по полям', async () => {
+		render(Page);
+		await tab('Проверка');
+		await type('Период, с', '60');
+		await save();
+		expect(sentBody()).toEqual({ check: { intervalSec: 60 } });
 	});
 
-	it('перезапуск не удался — видно, что правка сохранена', async () => {
-		h.update.mockResolvedValue(tunnel());
-		h.restart.mockRejectedValue(new Error('нет маршрута до eth3'));
-		await saveRestart();
-		await waitFor(() => expect(spies.error.mock.calls[0]?.[0]).toBe(m.tunnel_saved_not_restarted({ name: 'NL', reason: 'нет маршрута до eth3' })));
-		expect(spies.success).not.toHaveBeenCalled();
+	it('свежие данные не затирают ввод, нетронутое обновляется; «не применено» в шапке', async () => {
+		render(Page);
+		await type('Название туннеля', 'Дом');
+		set([tunnel({ name: 'Другое', stale: true, interface: { ...tunnel().interface, mtu: 1380 } })]);
+		expect(field('Название туннеля').value).toBe('Дом');
+		expect(field('MTU').value).toBe('1380');
+		expect(screen.getByText('Изменения не применены')).toBeTruthy();
+		await save();
+		expect(sentBody()).toEqual({ name: 'Дом' });
+	});
+
+	it('отказ ядра — текстом у полосы сохранения, ввод остаётся', async () => {
+		h.edit.mockRejectedValue(new ApiError('invalid_body', 'неверное значение: endpoint host:port', 400));
+		render(Page);
+		await type('Название туннеля', 'Дом');
+		await save();
+		await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('неверное значение: endpoint host:port'));
+		expect(field('Название туннеля').value).toBe('Дом');
+		expect(saveButton().disabled).toBe(false);
+	});
+
+	it('негодное поле не отправляется, ошибка у поля', async () => {
+		render(Page);
+		await type('MTU', '9000');
+		await fireEvent.click(saveButton());
+		expect(h.edit).not.toHaveBeenCalled();
+		expect(screen.getByText('Целое число от 576 до 1500')).toBeTruthy();
+	});
+
+	it.each<[string, Partial<Tunnel>, boolean]>([
+		['проверка не прошла при свежем рукопожатии', { state: 'running', handshake: Math.floor(Date.now() / 1000) - 30, check: { ...tunnel().check, state: 'down' } }, true],
+		['проверка не прошла, рукопожатие давно', { state: 'running', handshake: Math.floor(Date.now() / 1000) - 3600, check: { ...tunnel().check, state: 'down' } }, false],
+		['проверка проходит', { state: 'running', handshake: Math.floor(Date.now() / 1000) - 30, check: { ...tunnel().check, state: 'ok' } }, false],
+	])('card_hint_r055: %s', (_, over, shown) => {
+		set([tunnel(over)]);
+		render(Page);
+		expect(screen.queryByText(m.tunnel_card_hint_check_down()) !== null).toBe(shown);
+	});
+
+	it('card_asks_before_leaving_dirty: уход спрашивает, согласие уводит', async () => {
+		render(Page);
+		const at = (path: string) => {
+			const url = new URL(path, 'http://localhost');
+			const id = url.pathname.split('/')[2];
+			return { url, route: { id: id ? '/tunnels/[id]' : '/tunnels' }, params: { id } };
+		};
+		const nav = (path: string) => ({
+			type: 'link',
+			from: at('/tunnels/t-aaaaaa'),
+			to: at(path),
+			willUnload: false,
+			cancel: vi.fn(),
+		});
+		const clean = nav('/tunnels');
+		h.guard!(clean);
+		expect(clean.cancel).not.toHaveBeenCalled();
+
+		await type('Название туннеля', 'Дом');
+		const sameRouteOtherId = nav('/tunnels/t-bbbbbb');
+		h.guard!(sameRouteOtherId);
+		expect(sameRouteOtherId.cancel).toHaveBeenCalled();
+		const otherTab = nav('/tunnels/t-aaaaaa?tab=check');
+		h.guard!(otherTab);
+		expect(otherTab.cancel).not.toHaveBeenCalled();
+
+		flushSync();
+		await fireEvent.click(screen.getByRole('button', { name: 'Уйти без сохранения' }));
+		expect(h.goto.mock.calls[0][0].pathname).toBe('/tunnels/t-bbbbbb');
+		expect(field('Название туннеля').value).toBe('Германия');
+	});
+
+	it('туннеля нет — так и сказано, после перечитывания списка', async () => {
+		let done!: () => void;
+		h.refetch.mockReturnValue(new Promise<void>((ok) => (done = ok)));
+		set([]);
+		render(Page);
+		expect(screen.queryByText('Туннеля нет')).toBeNull();
+		done();
+		await waitFor(() => expect(screen.getByText('Туннеля нет')).toBeTruthy());
+		expect(screen.getByRole('button', { name: m.tunnels_back_to_list() }).getAttribute('href')).toBe('/tunnels');
+	});
+
+	it('подключение: ни себя, ни своих потомков; пропавший интерфейс виден и выбран', async () => {
+		set([
+			tunnel({ wan: { iface: 'Gone0' } }),
+			tunnel({ id: 't-bbbbbb', name: 'Дочерний', wan: { tunnel: 't-aaaaaa' } }),
+			tunnel({ id: 't-cccccc', name: 'Внук', wan: { tunnel: 't-bbbbbb' } }),
+			tunnel({ id: 't-dddddd', name: 'Сосед' }),
+		]);
+		render(Page);
+		await tab('Маршрутизация');
+		const trigger = await waitFor(() => screen.getByRole('button', { name: /Gone0 — сейчас нет на роутере/ }));
+		await fireEvent.click(trigger);
+		const options = screen.getAllByRole('option').map((o) => o.textContent!.trim());
+		expect(options).toEqual(['Автоматически', 'Gone0 — сейчас нет на роутере', 'Провайдер (ISP)', 'Модем (UsbLte0) — нет подключения', 'Сосед']);
+	});
+
+	it('NativeWG: туннелей в подключениях нет, маршрут по умолчанию не переключить', async () => {
+		set([tunnel({ backend: 'nativewg', defaultRoute: false }), tunnel({ id: 't-dddddd', name: 'Сосед' })]);
+		render(Page);
+		await tab('Маршрутизация');
+		await waitFor(() => expect(h.wan).toHaveBeenCalled());
+		await fireEvent.click(screen.getByRole('button', { name: /Автоматически/ }));
+		expect(screen.queryByRole('option', { name: /Сосед/ })).toBeNull();
+		expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Маршрут по умолчанию' }).disabled).toBe(true);
+		expect(screen.getByText(m.tunnel_card_default_route_nativewg())).toBeTruthy();
 	});
 });

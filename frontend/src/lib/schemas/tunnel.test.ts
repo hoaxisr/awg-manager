@@ -2,13 +2,14 @@ import { describe, it, expect } from 'vitest';
 import { editTunnelSchema } from './tunnel';
 import { tunnelNameError } from '$lib/utils/tunnelName';
 
-// Minimal valid payload; individual tests override `endpoint`.
+// Minimal valid payload; individual tests override fields.
 function base(endpoint: string) {
     return {
         name: 'wg0',
-        address: '10.0.0.2/32',
         endpoint,
-        allowedIPs: '0.0.0.0/0',
+        mtu: 1280,
+        jc: 4, jmin: 40, jmax: 70, s1: 0, s2: 0, s3: 0, s4: 0,
+        checkInterval: 45, checkThreshold: 3,
     };
 }
 
@@ -94,7 +95,7 @@ describe('editTunnelSchema persistentKeepalive', () => {
     it('принимает число и диапазон', () => {
         expect(kaErr('25')).toBeUndefined();
         expect(kaErr('22-30')).toBeUndefined();
-        expect(kaErr('0')).toBeUndefined();
+        expect(kaErr('')).toBeUndefined();
     });
 
     it('отклоняет мусор и перевёрнутый диапазон', () => {
@@ -102,6 +103,8 @@ describe('editTunnelSchema persistentKeepalive', () => {
         expect(kaErr('30-22')).toBeDefined();
         expect(kaErr('70000')).toBeDefined();
         expect(kaErr('22-')).toBeDefined();
+        // «Выключен» — пустое поле: ноль ядро не принимает.
+        expect(kaErr('0')).toBeDefined();
     });
 
     // Ноль означает «keepalive выключен», диапазон — «случайное значение из
@@ -221,5 +224,27 @@ describe('editTunnelSchema name', () => {
     it('пустое имя и имя из пробелов отвергаются (F531)', () => {
         expect(nameErr('')).toBeDefined();
         expect(nameErr('   ')).toBeDefined();
+    });
+});
+
+describe('пределы ядра', () => {
+    function err(field: string, value: unknown): boolean {
+        const res = editTunnelSchema.safeParse({ ...base('1.2.3.4:51820'), [field]: value });
+        return !res.success && res.error.issues.some(i => i.path[0] === field);
+    }
+
+    it.each([
+        ['mtu', [576, 1500], [575, 1501]],
+        ['checkInterval', [10, 3600], [9, 3601]],
+        ['checkThreshold', [1, 10], [0, 11]],
+        ['jc', [0, 65535], [-1, 65536]],
+        ['ipv4', ['', '10.0.0.2/32, 10.0.0.3/24'], ['10.0.0.2', '10.0.0.2/33']],
+        ['ipv6', ['fd00::2/128'], ['fd00::2/129']],
+        ['privateKey', ['', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='], ['abc', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB=']],
+        ['checkTarget', ['', 'example.com/x', 'http://a/b'], ['https://a']],
+        ['excludeColos', ['', 'ams, FRA'], ['ab cd', 'ABCDEFGH']],
+    ] as const)('%s', (field, good, bad) => {
+        for (const v of good) expect(err(field, v), String(v)).toBe(false);
+        for (const v of bad) expect(err(field, v), String(v)).toBe(true);
     });
 });

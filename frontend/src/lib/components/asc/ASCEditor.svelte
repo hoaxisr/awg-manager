@@ -20,7 +20,8 @@
 	import { Fingerprint, Hash, MoveHorizontal, Shredder, ShieldCheck, Shuffle } from 'lucide-svelte';
 
 	type GenerateMode = 'protocol' | 'domain';
-	type SignatureModes = 'both' | 'domain' | 'none';
+	// `manual` — поля I1–I5 без генератора: в ядре 3.0 ручек генерации и захвата нет.
+	type SignatureModes = 'both' | 'domain' | 'none' | 'manual';
 
 	type ASCErrorFields = Partial<Record<keyof ASCParamsExtended, string[]>>;
 
@@ -28,7 +29,6 @@
 		params = $bindable(),
 		extended = undefined,
 		awg3 = false,
-		awg3Limited = false,
 		errors = {},
 		hints = undefined,
 		signatureModes = 'both',
@@ -38,9 +38,6 @@
 		params: ASCParams;
 		extended?: boolean;
 		awg3?: boolean;
-		// NativeWG through awg_proxy (firmware before 5.02.A.11) can only do header
-		// protection + random trailers — not timers / content padding. Hide those when true.
-		awg3Limited?: boolean;
 		errors?: ASCErrorFields;
 		hints?: Record<string, string>;
 		signatureModes?: SignatureModes;
@@ -73,21 +70,7 @@
 			label: 'DisableCookies',
 		},
 	];
-	// На пути awg_proxy действуют только HeaderProtectionKey и RandomTrailers
-	// (F311): DisableCookies нельзя показывать включённым.
-	const ext31Flags = $derived(
-		AWG31_FLAGS.filter(
-			(f) => (params as ASCParamsExtended)[f.key] && !(awg3Limited && f.key === 'disableCookies'),
-		),
-	);
-	// Значения приходят из импортированного .conf, поля при awg3Limited скрыты.
-	const ignoredParams = $derived.by(() => {
-		if (!awg3Limited) return [];
-		const ext = params as ASCParamsExtended;
-		const names = awg3RangeFields.filter((f) => ext[f.key]).map((f) => f.label);
-		if (ext.disableCookies) names.push('DisableCookies');
-		return names;
-	});
+	const ext31Flags = $derived(AWG31_FLAGS.filter((f) => (params as ASCParamsExtended)[f.key]));
 
 	let selectedProtocol = $state<ProtocolKey>('quic_initial');
 	let generateMode = $state<GenerateMode>('protocol');
@@ -255,96 +238,98 @@
 			<SettingsSectionLabel label={m.asc_signature_title()} icon={Fingerprint} tone="green" header />
 			<p class="group-desc">{m.asc_signature_desc()}</p>
 
-			{#if signatureModes === 'both'}
-				<div class="mode-options">
-					<div class="mode-options-radios">
-						<label class="mode-option">
-							<input type="radio" value="protocol" bind:group={generateMode} />
-							<span>{m.asc_mode_protocol()}</span>
-						</label>
-						<label class="mode-option">
-							<input type="radio" value="domain" bind:group={generateMode} />
-							<span>{m.asc_mode_domain()}</span>
-						</label>
+			{#if signatureModes !== 'manual'}
+				{#if signatureModes === 'both'}
+					<div class="mode-options">
+						<div class="mode-options-radios">
+							<label class="mode-option">
+								<input type="radio" value="protocol" bind:group={generateMode} />
+								<span>{m.asc_mode_protocol()}</span>
+							</label>
+							<label class="mode-option">
+								<input type="radio" value="domain" bind:group={generateMode} />
+								<span>{m.asc_mode_domain()}</span>
+							</label>
+						</div>
+						{#if captureSource && !captureError}
+							<span class="capture-badge">{captureSource.toUpperCase()}</span>
+						{/if}
 					</div>
-					{#if captureSource && !captureError}
+				{:else if captureSource && !captureError}
+					<div class="mode-options mode-options-badge-only">
 						<span class="capture-badge">{captureSource.toUpperCase()}</span>
-					{/if}
-				</div>
-			{:else if captureSource && !captureError}
-				<div class="mode-options mode-options-badge-only">
-					<span class="capture-badge">{captureSource.toUpperCase()}</span>
-				</div>
-			{/if}
-
-			{#if signatureModes === 'domain' || generateMode === 'domain'}
-				<div class="generate-row">
-					<input
-						type="text"
-						class="field-input"
-						bind:value={domainInput}
-						placeholder="example.com"
-						disabled={capturing}
-						onkeydown={(e) => {
-							if (e.key === 'Enter') {
-								e.preventDefault();
-								handleCapture();
-							}
-						}}
-					/>
-					<Button
-						variant="secondary"
-						size="sm"
-						onclick={handleCapture}
-						disabled={capturing || !domainInput.trim()}
-						loading={capturing}
-					>
-						{capturing ? m.asc_capturing() : m.asc_capture()}
-					</Button>
-				</div>
-				{#if captureError}
-					<p class="capture-info" class:capture-warning={!!captureSource}>{captureError}</p>
-				{/if}
-			{:else}
-				{@const protocolOpts: DropdownOption<ProtocolKey>[] = Object.entries(protocols).map(
-					([key, proto]) => ({
-						value: key as ProtocolKey,
-						label: proto.name,
-						description: proto.description,
-					}),
-				)}
-				<div class="generate-row">
-					<div class="protocol-select">
-						<Dropdown bind:value={selectedProtocol} options={protocolOpts} fullWidth />
 					</div>
-					<Button
-						variant="secondary"
-						size="sm"
-						onclick={handleGenerate}
-						disabled={generating || capturing}
-						loading={generating}
-					>
-						{generating ? m.asc_generating() : m.common_generate()}
-					</Button>
-				</div>
-				<div class="host-preset-block">
-					<Dropdown
-						label={m.protocols_host_preset_label()}
-						bind:value={hostPreset}
-						options={signatureHostPresetOptions()}
-						fullWidth
-					/>
-					{#if hostPreset === 'custom'}
+				{/if}
+
+				{#if signatureModes === 'domain' || generateMode === 'domain'}
+					<div class="generate-row">
 						<input
 							type="text"
 							class="field-input"
-							bind:value={customDomainInput}
-							placeholder={m.protocols_custom_domain_placeholder()}
-							disabled={generating}
+							bind:value={domainInput}
+							placeholder="example.com"
+							disabled={capturing}
+							onkeydown={(e) => {
+								if (e.key === 'Enter') {
+									e.preventDefault();
+									handleCapture();
+								}
+							}}
 						/>
-						<p class="group-desc">{m.protocols_custom_domain_hint()}</p>
+						<Button
+							variant="secondary"
+							size="sm"
+							onclick={handleCapture}
+							disabled={capturing || !domainInput.trim()}
+							loading={capturing}
+						>
+							{capturing ? m.asc_capturing() : m.asc_capture()}
+						</Button>
+					</div>
+					{#if captureError}
+						<p class="capture-info" class:capture-warning={!!captureSource}>{captureError}</p>
 					{/if}
-				</div>
+				{:else}
+					{@const protocolOpts: DropdownOption<ProtocolKey>[] = Object.entries(protocols).map(
+						([key, proto]) => ({
+							value: key as ProtocolKey,
+							label: proto.name,
+							description: proto.description,
+						}),
+					)}
+					<div class="generate-row">
+						<div class="protocol-select">
+							<Dropdown bind:value={selectedProtocol} options={protocolOpts} fullWidth />
+						</div>
+						<Button
+							variant="secondary"
+							size="sm"
+							onclick={handleGenerate}
+							disabled={generating || capturing}
+							loading={generating}
+						>
+							{generating ? m.asc_generating() : m.common_generate()}
+						</Button>
+					</div>
+					<div class="host-preset-block">
+						<Dropdown
+							label={m.protocols_host_preset_label()}
+							bind:value={hostPreset}
+							options={signatureHostPresetOptions()}
+							fullWidth
+						/>
+						{#if hostPreset === 'custom'}
+							<input
+								type="text"
+								class="field-input"
+								bind:value={customDomainInput}
+								placeholder={m.protocols_custom_domain_placeholder()}
+								disabled={generating}
+							/>
+							<p class="group-desc">{m.protocols_custom_domain_hint()}</p>
+						{/if}
+					</div>
+				{/if}
 			{/if}
 
 			<div class="signature-fields">
@@ -379,12 +364,8 @@
 		<section class="card param-section">
 			<SettingsSectionLabel label="AmneziaWG 3.0" icon={ShieldCheck} tone="purple" header />
 			<p class="group-desc">
-				{#if awg3Limited}
-					{m.asc_awg3_limited_note()}
-				{:else}
-					{m.asc_awg3_full_note_before()}
-					<code>min-max</code> {m.asc_awg3_full_note_after()}
-				{/if}
+				{m.asc_awg3_full_note_before()}
+				<code>min-max</code> {m.asc_awg3_full_note_after()}
 			</p>
 
 			<div class="form-group">
@@ -401,31 +382,23 @@
 				{/if}
 			</div>
 
-			{#if ignoredParams.length > 0}
-				<p class="capture-info capture-warning">
-					{m.asc_awg3_ignored_params({ params: ignoredParams.join(', ') })}
-				</p>
-			{/if}
-
-			{#if !awg3Limited}
-				<div class="inline-row inline-row-2">
-					{#each awg3RangeFields as f}
-						{@render paramLabel(f.key, f.label)}
-						<input
-							type="text"
-							id={fieldId(f.key)}
-							class="field-input"
-							bind:value={ext[f.key]}
-							placeholder={m.asc_timer_placeholder()}
-						/>
-					{/each}
-				</div>
+			<div class="inline-row inline-row-2">
 				{#each awg3RangeFields as f}
-					{#if errors[f.key]}
-						<p class="field-error">{f.label}: {errors[f.key]}</p>
-					{/if}
+					{@render paramLabel(f.key, f.label)}
+					<input
+						type="text"
+						id={fieldId(f.key)}
+						class="field-input"
+						bind:value={ext[f.key]}
+						placeholder={m.asc_timer_placeholder()}
+					/>
 				{/each}
-			{/if}
+			</div>
+			{#each awg3RangeFields as f}
+				{#if errors[f.key]}
+					<p class="field-error">{f.label}: {errors[f.key]}</p>
+				{/if}
+			{/each}
 		</section>
 	{/if}
 

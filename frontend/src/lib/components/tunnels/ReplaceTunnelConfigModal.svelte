@@ -1,41 +1,28 @@
 <script lang="ts">
     import { TriangleAlert } from 'lucide-svelte';
-    import { Badge, Modal, Button } from '$lib/components/ui';
+    import { Badge, Modal, Button, type StatusDotVariant } from '$lib/components/ui';
     import TunnelConfigImportPanel from './TunnelConfigImportPanel.svelte';
-    import { api } from '$lib/api/client';
+    import { edit, type Tunnel } from '$lib/api/tunnels';
     import { notifications } from '$lib/stores/notifications';
+    import { backendLabel } from '$lib/utils/backendAvailability';
     import { notifyFailure } from '$lib/utils/failure';
-    import { TONE_BADGE, type TunnelState } from '$lib/utils/legacyTunnelState';
+    import { tunnelStatus } from '$lib/utils/tunnelState';
     import { isVpnLink } from '$lib/utils/vpnlink';
     import { tunnelNameError } from '$lib/utils/tunnelName';
     import { m } from '$lib/i18n';
-    import type { AWGTunnel } from '$lib/types';
 
     interface Props {
         open: boolean;
-        tunnelId: string;
-        tunnelName: string;
-        /** Туннель включён: замена конфига его перезапустит. */
-        running: boolean;
-        /** Состояние — то же, что в карточке. */
-        liveState: TunnelState;
-        backendLabel: string;
-        ndmsName: string;
+        tunnel: Tunnel;
+        /** На странице есть несохранённые правки: замена их сбросит. */
+        dirty: boolean;
         onclose: () => void;
-        onreplaced?: () => void;
+        onreplaced: () => void;
     }
 
-    let {
-        open = $bindable(false),
-        tunnelId,
-        tunnelName,
-        running,
-        liveState,
-        backendLabel,
-        ndmsName,
-        onclose,
-        onreplaced
-    }: Props = $props();
+    let { open, tunnel, dirty, onclose, onreplaced }: Props = $props();
+
+    const BADGE: Partial<Record<StatusDotVariant, 'ok' | 'warn' | 'err'>> = { success: 'ok', warning: 'warn', error: 'err' };
 
     let loading = $state(false);
     let importContent = $state('');
@@ -44,13 +31,12 @@
     let vpnPasteInput = $state('');
     let linkPreview = $state('');
     let wasOpen = $state(false);
-    // Сервер валидирует длину имени только при его изменении
-    // (internal/api/tunnels_crud.go) — иначе неизменённое старое длинное имя
-    // ловилось бы полем, хотя запрос его даже не тронет.
-    let nameError = $derived(newName !== tunnelName ? tunnelNameError(newName) : '');
+    // Неизменённое имя не отправляется и не проверяется.
+    let nameError = $derived(newName !== tunnel.name ? tunnelNameError(newName) : '');
+    const st = $derived(tunnelStatus(tunnel));
 
-    // Reset state when modal opens (only once per open cycle so polling-tick
-    // re-runs don't wipe user edits).
+    // Reset state when modal opens (only once per open cycle so store updates
+    // don't wipe user edits).
     $effect(() => {
         if (!open) {
             wasOpen = false;
@@ -59,7 +45,7 @@
         if (wasOpen) return;
         wasOpen = true;
         importContent = '';
-        newName = tunnelName;
+        newName = tunnel.name;
         activeTab = 'file';
         vpnPasteInput = '';
         linkPreview = '';
@@ -67,7 +53,7 @@
     });
 
     async function handleReplace() {
-        let content = importContent.trim();
+        const content = importContent.trim();
         if (!content || nameError) return;
 
         // Auto-detect vpn:// in paste tab (vpn tab already decodes via VpnLinkPasteImport)
@@ -76,26 +62,15 @@
             return;
         }
 
+        const { id, name } = tunnel;
         loading = true;
         try {
-            const result = await api.replaceConfig(tunnelId, content, newName !== tunnelName ? newName : undefined);
-            if (result.warnings?.length) {
-                result.warnings.forEach((w: string) => notifications.warning(w));
-            }
-            if (result.startError) {
-                notifications.warning(m.tunnel_detail_saved_not_started({ reason: result.startError }));
-            } else {
-                notifications.success(m.tunnel_edit_replace_done());
-            }
+            await edit(id, { conf: content, ...(newName !== name && { name: newName }) });
+            notifications.success(m.tunnel_edit_replace_done());
             onclose();
-            onreplaced?.();
+            onreplaced();
         } catch (e) {
-            notifyFailure((reason) => m.tunnel_edit_replace_failed({ name: tunnelName, reason }), e);
-            const data = (e as { body?: { data?: Pick<AWGTunnel, 'startError' | 'warnings'> } } | undefined)?.body?.data;
-            if (data?.startError) {
-                notifications.warning(m.tunnel_edit_replace_failed_not_started({ reason: data.startError }));
-            }
-            data?.warnings?.forEach((w) => notifications.warning(w));
+            notifyFailure((reason) => m.tunnel_edit_replace_failed({ name, reason }), e);
         } finally {
             loading = false;
         }
@@ -104,19 +79,20 @@
 
 <Modal {open} title={m.tunnel_edit_replace_title()} size="lg" {onclose}>
     <div class="replace-info">
-        <span class="replace-tunnel-label">{ndmsName}</span>
+        <span class="replace-tunnel-label">{tunnel.link?.ndms ?? tunnel.id}</span>
         <span class="replace-dot">&middot;</span>
-        <span>{backendLabel}</span>
+        <span>{backendLabel(tunnel.backend)}</span>
         <span class="replace-dot">&middot;</span>
-        <Badge state={TONE_BADGE[liveState.tone]}>{liveState.label}</Badge>
+        <Badge state={BADGE[st.tone] ?? 'off'}>{st.text()}</Badge>
     </div>
 
-    {#if running}
-        <div class="replace-warning">
-            <TriangleAlert size={16} aria-hidden="true" style="flex-shrink: 0; margin-top: 1px;" />
-            {m.tunnel_edit_replace_warning()}
+    <div class="replace-warning">
+        <TriangleAlert size={16} aria-hidden="true" style="flex-shrink: 0; margin-top: 1px;" />
+        <div>
+            {m.tunnel_card_replace_warning()}
+            {#if dirty}<br />{m.tunnel_card_replace_dirty()}{/if}
         </div>
-    {/if}
+    </div>
 
     <TunnelConfigImportPanel
         variant="modal"
@@ -128,7 +104,7 @@
 
     <div class="name-field">
         <label class="field-label" for="replace-name">{m.tunnel_edit_replace_name()}</label>
-        <input type="text" id="replace-name" class="name-input" bind:value={newName} placeholder={tunnelName}>
+        <input type="text" id="replace-name" class="name-input" bind:value={newName} placeholder={tunnel.name}>
         <div class="field-hint">{m.tunnel_edit_replace_name_hint()}</div>
         <p class="error-text" class:visible={!!nameError}>{nameError}</p>
     </div>
