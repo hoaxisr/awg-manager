@@ -11,7 +11,6 @@
 	import type { ASCParams, ASCParamsExtended } from '$lib/types';
 	import { isExtendedASCParams } from '$lib/utils/asc-validation';
 	import { awgParamHints } from '$lib/utils/awgParamHints';
-	import { notifications } from '$lib/stores/notifications';
 	import { Dropdown, Input, type DropdownOption } from '$lib/components/ui';
 
 	type ASCErrorFields = Partial<Record<keyof ASCParamsExtended, string[]>>;
@@ -67,6 +66,8 @@
 	let customDomain = $state('');
 	let domainBad = $state(false);
 	let generating = $state(false);
+	/** Что сгенерировано последним: имя зашито в пакет, в полях его не видно. */
+	let generated = $state<{ name: string; domain: string }>();
 
 	let totalChars = $derived.by(() => {
 		if (!showExtended) return 0;
@@ -100,6 +101,7 @@
 		if (generating) return;
 		generating = true;
 		domainBad = false;
+		generated = undefined;
 		try {
 			const { generateSignature, SignatureDomainError } = await import('$lib/signature');
 			try {
@@ -108,7 +110,7 @@
 					domain: hostPreset === 'custom' ? customDomain : undefined,
 				});
 				Object.assign(params, packets);
-				notifications.success(m.asc_signature_generated_domain({ name: protocols[selectedProtocol].name, domain }));
+				generated = { name: protocols[selectedProtocol].name, domain };
 			} catch (e) {
 				if (!(e instanceof SignatureDomainError)) throw e;
 				domainBad = true;
@@ -220,6 +222,7 @@
 				{/if}
 				<div class="kv-links">
 					<button type="submit" class="kv-link" disabled={generating}>{m.common_generate()}</button>
+					<span class="kv-muted" role="status">{generated ? m.asc_signature_generated_domain(generated) : ''}</span>
 				</div>
 			</form>
 
