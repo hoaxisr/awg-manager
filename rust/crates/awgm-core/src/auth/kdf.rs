@@ -8,6 +8,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
 
 use super::shadow::{self, Checked, ShadowFiles};
+use crate::sys::procfs;
 
 /// Пределы параметров Argon2id, которые задаёт роутер; сейчас он отдаёт 8 КиБ и 2 прохода.
 pub const ARGON_MEM_MAX_KIB: u32 = 65_536;
@@ -50,7 +51,7 @@ impl Kdf {
         let params = Params::new(mem_kib, iter, 1, Some(64)).map_err(|_| KdfError::TooCostly)?;
         let turn = self.turn().await;
         // Своя очередь подошла: предыдущий счёт память уже отдал.
-        let free = (self.meminfo)().ok().and_then(|t| mem_available_kib(&t));
+        let free = (self.meminfo)().ok().and_then(|t| procfs::kb(&t, "MemAvailable"));
         if free.is_none_or(|free| mem_kib > free / 2) {
             return Err(KdfError::MemoryShort);
         }
@@ -90,11 +91,6 @@ impl Kdf {
         });
         counted.await.expect("счёт не отменяется и не паникует")
     }
-}
-
-/// `MemAvailable` из `/proc/meminfo`, КиБ.
-fn mem_available_kib(meminfo: &str) -> Option<u32> {
-    meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().strip_suffix(" kB")?.parse().ok()
 }
 
 #[cfg(test)]
@@ -265,13 +261,6 @@ pub(super) mod tests {
         let kdf = Kdf::with_meminfo(short[0]);
         assert!(argon(&kdf, 1, 50).await.is_ok());
         assert_eq!(kdf.started(), 1);
-    }
-
-    #[test]
-    fn kdf_mem_available_parses_proc_meminfo() {
-        let sample = "MemTotal:         252188 kB\nMemFree:           28652 kB\nMemAvailable:     101244 kB\nBuffers:           12180 kB\n";
-        assert_eq!(mem_available_kib(sample), Some(101_244));
-        assert!(mem_available_kib(&std::fs::read_to_string("/proc/meminfo").unwrap()).is_some());
     }
 
     // Мутации: снять предел памяти; снять предел проходов → красный.

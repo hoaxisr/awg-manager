@@ -13,6 +13,7 @@ use tokio::time::{Instant, sleep_until};
 use super::bus::{Bus, BusState};
 use super::transport::Rci;
 use super::write::{post_checked, tolerate_none};
+use crate::sys::procfs;
 
 /// Окно склейки: полёт — через 3 с после последнего заказа…
 pub const SAVE_WINDOW: Duration = Duration::from_secs(3);
@@ -100,7 +101,7 @@ impl Drop for RemovalHold {
 /// uptime ядра из `/proc/uptime` (первое поле) — тот же домен часов, что `raise_time`
 /// шины. procfs — память ядра, не флеш: блокирующее чтение мгновенно.
 pub fn read_uptime() -> Option<f64> {
-    std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()
+    procfs::parse_uptime(&std::fs::read_to_string("/proc/uptime").ok()?)
 }
 
 /// Заказы, ещё не покрытые полётом.

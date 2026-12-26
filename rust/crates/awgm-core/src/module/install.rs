@@ -1612,7 +1612,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let publications = crate::testutil::publications(&w, m.clone());
         let wan = watch::channel(0).0;
         let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ports: ports.clone(), publications: publications.clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
-        let app = http::router(App { system: Default::default(), tunnels: t, modules: m.clone(), exclusive: ex.clone(), ports, publications, bus: w.bus.clone(), installer: inst.clone(), access: crate::testutil::access(&w, &d) });
+        let app = http::router(App { system: Default::default(), stats: crate::sys::stats::Stats::idle(), tunnels: t, modules: m.clone(), exclusive: ex.clone(), ports, publications, bus: w.bus.clone(), installer: inst.clone(), access: crate::testutil::access(&w, &d) });
         crate::log::take_lines();
         Ix { f, d, w, m, ex, inst, app, tap, wan, _fifos: fifos, _hooks: hooks }
     }

@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use awgm_proto::catalog::Catalog;
 use awgm_proto::check::TunnelCheck;
@@ -37,6 +37,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Semaphore, SetOnce};
 
+mod system;
+
+pub use system::System;
+#[cfg(test)]
+use system::OFFSET_TIMEOUT;
+
 use crate::auth::Auth;
 use crate::auth::access::{Access, AuthEdit, Credentials};
 use crate::auth::limit::Peer;
@@ -49,25 +55,20 @@ use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer, OpError, Pending, Refused, Removal, Settings};
 use crate::module::ports::{PortKey, Ports};
 use crate::module::publications::{Overview, Publications};
+#[cfg(test)]
 use crate::ndms::firmware::Release;
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::checks::LogEntry;
+use crate::sys::stats::{self, Stats};
 use crate::tunnel::parse;
 use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
 
-/// Неизменное за жизнь процесса — для `GET /api/system` (system B15).
-#[derive(Default)]
-pub struct System {
-    pub release: Option<Release>,
-    /// Старт ядра, секунды Unix.
-    pub started: u64,
-}
-
 #[derive(Clone)]
 pub struct App {
     pub system: Arc<System>,
+    pub stats: Stats,
     pub tunnels: Tunnels,
     pub modules: Modules,
     pub exclusive: Exclusive,
@@ -116,7 +117,8 @@ pub fn router(app: App) -> Router {
         .route("/api/pingcheck/run", post(check_run))
         .route("/api/kmod", get(|State(t): State<Tunnels>| async move { Json(t.kmod()) }))
         .route("/api/kmod/reload", post(kmod_reload))
-        .route("/api/system", get(system))
+        .route("/api/system", get(system::system))
+        .route("/api/system/stats", get(stats::get_view))
         .route("/api/wan", get(|State(t): State<Tunnels>| async move { Json(t.wan_list().await) }))
         .route("/api/modules", get(modules_list))
         .route("/api/modules/catalog", get(modules_catalog))
@@ -451,25 +453,6 @@ async fn start(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Status
 async fn stop(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<StatusCode, ApiError> {
     t.set_enabled(&id(&s)?, false).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Пояс — справочное: занятый NDMS не должен держать весь ответ `/api/system`, его ждёт «Добавить туннель».
-const OFFSET_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// system B15: что за роутер и сборка. Флагов «какая прошивка» нет — только возможности.
-async fn system(State(a): State<App>) -> Json<serde_json::Value> {
-    let offset = tokio::time::timeout(OFFSET_TIMEOUT, a.tunnels.utc_offset()).await.ok().flatten();
-    let r = a.system.release.as_ref();
-    Json(serde_json::json!({
-        "version": crate::VERSION,
-        "arch": ARCH,
-        "model": r.map(|r| &r.model),
-        "firmware": r.map(|r| format!("{}.{:02}.{}.{}", r.fw.major, r.fw.minor, r.stage, r.build)),
-        "time": SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
-        "offset": offset,
-        "startedAt": a.system.started,
-        "backends": { "nativewg": r.is_some_and(Release::supports_nativewg), "kernel": a.tunnels.kmod() },
-    }))
 }
 
 /// Проверки туннелей (pingcheck B18–B21).
@@ -1222,7 +1205,7 @@ mod tests {
         let ports = crate::testutil::ports(&w, Modules::fixed(Vec::new()));
         let publications = crate::testutil::publications(&w, Modules::fixed(Vec::new()));
         let system = Arc::new(System { release: None, started: 1 });
-        let app = router(App { system: system.clone(), tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, ports, publications, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access.clone() });
+        let app = router(App { system: system.clone(), stats: Stats::idle(), tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, ports, publications, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access.clone() });
         Hx { _f: f, d, w, t, access, app, catalog: crate::module::disk::empty_catalog(), system, _hooks: hooks }
     }
 
@@ -1272,7 +1255,7 @@ mod tests {
             let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
             let ports = crate::testutil::ports(&self.w, m.clone());
             let publications = crate::testutil::publications(&self.w, m.clone());
-            self.app = router(App { system: self.system.clone(), tunnels: self.t.clone(), modules: m.clone(), exclusive, ports, publications, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: self.access.clone() });
+            self.app = router(App { system: self.system.clone(), stats: Stats::idle(), tunnels: self.t.clone(), modules: m.clone(), exclusive, ports, publications, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: self.access.clone() });
             m
         }
 
