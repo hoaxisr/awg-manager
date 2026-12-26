@@ -2906,10 +2906,9 @@ kill 9, $k; waitpid $k, 0; $| = 1; print "$$\n"; sleep 1000 while 1'"#;
         })
         .await;
         x.expect("hello", Starting).await;
-        for _ in 0..2 {
-            tokio::time::advance(STOP_BOUND).await;
-        }
         let mut old = old.unwrap();
+        tokio::time::advance(STOP_BOUND).await;
+        wait_dead(old.id() as i32).await;
         let got = x.next("hello").await;
         old.kill().unwrap();
         old.wait().unwrap();

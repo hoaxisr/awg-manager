@@ -208,6 +208,16 @@ impl FetchClient {
         &self,
         req: FetchRequest<'_>,
     ) -> Result<(u16, BTreeMap<String, String>, String), FetchError> {
+        self.request_with_stop_grace(req, None).await
+    }
+
+    /// Выполняет один HTTPS-запрос через `awgm-fetch request`, при `stop_grace = Some(d)` не
+    /// обрывая уже отправленный запрос сразу по остановке модуля, а давая ему дойти в пределах `d`.
+    pub async fn request_with_stop_grace(
+        &self,
+        req: FetchRequest<'_>,
+        stop_grace: Option<Duration>,
+    ) -> Result<(u16, BTreeMap<String, String>, String), FetchError> {
         if self.is_stopped() {
             return Err(FetchError::Cancelled);
         }
@@ -252,7 +262,14 @@ impl FetchClient {
             .map_err(|_| FetchError::InvalidRequest("не удалось сформировать запрос".to_owned()))?;
         payload.push(b'\n');
 
-        let _guard = self.serial.lock().await;
+        let mut stop_rx = self.stop.clone();
+        // Пока запрос ждёт очередь `awgm-fetch`, он ещё не отправлен — остановка отменяет его сразу,
+        // не блокируя выключение сканера/модуля на 4 с grace другого запроса.
+        let _guard = tokio::select! {
+            biased;
+            () = wait_stopped(&mut stop_rx) => return Err(FetchError::Cancelled),
+            g = self.serial.lock() => g,
+        };
         if self.is_stopped() {
             return Err(FetchError::Cancelled);
         }
@@ -280,7 +297,6 @@ impl FetchClient {
         let max_body = usize::try_from(max_limit).unwrap_or(DEFAULT_MAX_RESPONSE as usize);
         let max_stdout = max_body.saturating_add(MAX_HEAD_BYTES).saturating_add(1);
         let bound = Duration::from_secs(req_timeout.saturating_add(PARENT_TIMEOUT_GRACE_SEC));
-        let mut stop_rx = self.stop.clone();
 
         let work = async {
             let feed = async move {
@@ -302,7 +318,7 @@ impl FetchClient {
 
         let cut = tokio::select! {
             biased;
-            () = wait_stopped(&mut stop_rx) => FetchError::Cancelled,
+            () = wait_stopped_with_grace(&mut stop_rx, stop_grace) => FetchError::Cancelled,
             res = tokio::time::timeout(bound, work) => match res {
                 Ok((stdin_res, stdout_res, stderr_bytes, status_res)) => {
                     let status = status_res.map_err(|e| {
@@ -346,6 +362,16 @@ async fn wait_stopped(rx: &mut Option<watch::Receiver<bool>>) {
             let _ = r.wait_for(|&v| v).await;
         }
         None => std::future::pending::<()>().await,
+    }
+}
+
+async fn wait_stopped_with_grace(
+    rx: &mut Option<watch::Receiver<bool>>,
+    grace: Option<Duration>,
+) {
+    wait_stopped(rx).await;
+    if let Some(d) = grace {
+        tokio::time::sleep(d).await;
     }
 }
 

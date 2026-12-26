@@ -22,5 +22,13 @@
   "handshake": 1797800000,
   "rx": 0,
   "tx": 0,
-  "stale": false
+  "stale": false,
+  "check": {
+    "settings": {"enabled": true, "method": "warp", "target": "", "intervalSec": 30, "failThreshold": 3, "excludeColos": ["DME"]},
+    "state": "down",
+    "fails": 4,
+    "failingSince": 1797799910,
+    "target": "http://cp.cloudflare.com/cdn-cgi/trace",
+    "last": {"at": 1797800000, "ok": false, "latencyMs": 41, "colo": "DME", "loc": "RU", "cause": "skipped_place", "error": "выход в пропускаемом городе"}
+  }
 }

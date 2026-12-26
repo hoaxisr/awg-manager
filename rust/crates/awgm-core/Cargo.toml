@@ -37,8 +37,10 @@ subtle = { version = "2.6", default-features = false }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 awgm-store = { path = "../awgm-store" }
 awgm-proto = { path = "../awgm-proto" }
+awgm-net = { path = "../awgm-net" }
 
 [dev-dependencies]
 awgm-devkit = { path = "../awgm-devkit" }
+awgm-net = { path = "../awgm-net", features = ["testkit"] }
 tokio = { version = "1", features = ["macros", "test-util"] }
 tower = { version = "0.5", features = ["util"] }

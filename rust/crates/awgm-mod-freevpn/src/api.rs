@@ -9,8 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use awgm_proto::check::CheckCause;
 use awgm_proto::core::Core;
 use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::tunnel::{Backend, Tunnel};
 use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use awgm_store::StoreHandle;
 use axum::Router;
@@ -26,12 +28,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::data::{ModuleData, PendingCreate, Place, read_store, same_account_identity, update_store};
+use crate::autoswap::{self, Auto, LastAttempt};
+use crate::data::{
+    HISTORY_MAX, ModuleData, PendingCreate, Place, SwapRecord, check_exclusions, exclusions_for,
+    read_store, same_account_identity, update_store,
+};
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
-use crate::get_warp::{GetWarpRequest, GetWarpStatus, WAITS, Waits};
+use crate::get_warp::{Before, GetWarpRequest, GetWarpStatus, WAITS, Waits};
 use crate::log;
 use crate::module;
+use crate::proton::{
+    ProtonApplyRequest, ProtonImportRequest, ProviderKind, PublicProtonAccount,
+};
+use crate::proton_http::{
+    self, PROTON_CLOCK_HINT, PROTON_ERR_CLOCK_SKEW, PROTON_ERR_NEED_KEY, ProtonRuntime,
+    apply_tokens_overlay,
+};
 use crate::runtime::{self, CoreWriteError, IfaceIpv4, SnapshotDir};
 use crate::scanner::{
     FindJunkApplyRequest, FindJunkRequest, FindJunkStatus, ScanRequest, ScanStatus,
@@ -61,7 +74,9 @@ pub struct St {
     pub(crate) ready: Arc<AtomicBool>,
     pub(crate) viewers: Arc<AtomicBool>,
     pub(crate) op_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) proton_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) fetch: FetchClient,
+    pub(crate) proton_rt: Arc<ProtonRuntime>,
     pub(crate) scanner: ScannerRuntime,
     iface_ipv4: IfaceIpv4,
     /// Отметка каждого `tunnel.changed` и `tunnel.deleted` (и переподключения к `/events`): её ждёт
@@ -71,6 +86,7 @@ pub struct St {
     retire_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Route>>>>,
     op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
     retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
+    auto: Arc<std::sync::Mutex<Auto>>,
 }
 
 struct RetireInFlightGuard {
@@ -111,13 +127,29 @@ impl St {
         viewers: Arc<AtomicBool>,
         scanner: ScannerRuntime,
     ) -> Self {
+        Self::with_runtime_and_hooks(store, core, ready, fetch, viewers, scanner, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_runtime_and_hooks(
+        store: StoreHandle<ModuleData>,
+        core: Core,
+        ready: Arc<AtomicBool>,
+        fetch: FetchClient,
+        viewers: Arc<AtomicBool>,
+        scanner: ScannerRuntime,
+        now_fn: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
+        worker_tx: Option<watch::Sender<(u64, bool)>>,
+    ) -> Self {
         Self {
             store,
             core,
             ready,
             viewers,
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            proton_lock: Arc::new(tokio::sync::Mutex::new(())),
             fetch,
+            proton_rt: Arc::new(ProtonRuntime::new(now_fn, worker_tx)),
             scanner,
             iface_ipv4: Arc::new(|| Ok(Vec::new())),
             tunnel_changes: Arc::new(watch::Sender::new(())),
@@ -125,6 +157,19 @@ impl St {
             retire_tx: Arc::new(std::sync::Mutex::new(None)),
             op_tx: Arc::new(std::sync::Mutex::new(None)),
             retiring_ids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
+            auto: Arc::default(),
+        }
+    }
+
+    /// Автоподмена в памяти. Замок — только на чтение и правку полей.
+    pub(crate) fn auto(&self) -> std::sync::MutexGuard<'_, Auto> {
+        self.auto.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Будит исполнителя автоподмены.
+    pub(crate) fn signal(&self, sig: autoswap::Signal) {
+        if let Some(tx) = &self.auto().tx {
+            let _ = tx.send(sig);
         }
     }
 
@@ -162,16 +207,34 @@ impl St {
     }
 
     pub fn data(&self) -> ModuleData {
-        read_store(&self.store)
+        let mut data = read_store(&self.store);
+        self.proton_rt.apply_unsaved_tokens(&mut data);
+        data
     }
 
     /// Чистая мутация через `awgm-store::update`: при ошибке файл и состояние не меняются.
+    /// Несохранённые одноразовые токены ProtonVPN из памяти подмешиваются перед записью и
+    /// снимаются из памяти после успешного сохранения.
     pub async fn update<T, F>(&self, f: F) -> Result<T, FreeVpnError>
     where
         T: Send + 'static,
         F: FnOnce(&mut ModuleData) -> Result<T, FreeVpnError> + Send + 'static,
     {
-        update_store(&self.store, f).await
+        let unsaved = self.proton_rt.unsaved_tokens();
+        let unsaved_in = unsaved.clone();
+        let res = update_store(&self.store, move |d| {
+            if let Some(tokens) = &unsaved_in {
+                apply_tokens_overlay(d, tokens);
+            }
+            f(d)
+        })
+        .await;
+        if res.is_ok()
+            && let Some(tokens) = &unsaved
+        {
+            self.proton_rt.clear_unsaved_tokens_if_eq(tokens);
+        }
+        res
     }
 
     pub(crate) fn set_retire_tx(&self, tx: Option<mpsc::UnboundedSender<Route>>) {
@@ -318,7 +381,11 @@ impl St {
         }
     }
 
+    /// Автоподмену страница видит в `/state.autoswap`, поток — об операции пользователя.
     pub(crate) async fn publish_get_warp_stream(&self, status: &GetWarpStatus) {
+        if status.auto {
+            return;
+        }
         tokio::select! {
             biased;
             () = self.fetch.stopped() => {}
@@ -340,6 +407,11 @@ pub fn router(st: St) -> Router {
         .route("/api/m/freevpn/apply", post(apply_post))
         .route("/api/m/freevpn/export", post(export_post))
         .route("/api/m/freevpn/config", post(config_post))
+        .route("/api/m/freevpn/proton/connect", post(proton_connect))
+        .route("/api/m/freevpn/proton/import", post(proton_import))
+        .route("/api/m/freevpn/proton/refresh", post(proton_refresh))
+        .route("/api/m/freevpn/proton/delete", post(proton_delete))
+        .route("/api/m/freevpn/autoswap", post(autoswap_post))
         .route("/api/m/freevpn/scan/start", post(scan_start))
         .route("/api/m/freevpn/scan/stop", post(scan_stop))
         .route("/api/m/freevpn/find-junk/start", post(find_junk_start))
@@ -455,7 +527,7 @@ fn next_seq() -> u64 {
     SEQ.fetch_add(1, Ordering::Relaxed).into()
 }
 
-fn salt_now() -> u64 {
+pub(crate) fn salt_now() -> u64 {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -463,7 +535,7 @@ fn salt_now() -> u64 {
     nanos.wrapping_mul(1_000_003).wrapping_add(next_seq())
 }
 
-fn ensure_not_getting_warp(st: &St) -> Result<(), FreeVpnError> {
+pub(crate) fn ensure_not_getting_warp(st: &St) -> Result<(), FreeVpnError> {
     if st.scanner.is_operation_busy_for_account() {
         return Err(FreeVpnError::ScannerBusy(
             "выполняется операция «Получить WARP» или завершается фоновая регистрация — дождитесь завершения или отмените её"
@@ -553,6 +625,61 @@ where
         async move {
             let result = op.await;
             st.wake_retire(route);
+            result
+        }
+    })
+    .await
+}
+
+/// [`spawn_op`] для операций ProtonVPN: при активной записи туннеля ProtonVPN в ядро сразу
+/// возвращает `409 freevpn.conflict` без ожидания ядра; иначе берёт `proton_lock` и по завершении
+/// (при любом исходе) будит фоновую задачу продления, чтобы срок сертификата всегда был взведён.
+async fn spawn_proton_op<T, F, Fut>(st: St, f: F) -> Result<T, Fail>
+where
+    T: Send + 'static,
+    F: FnOnce(St) -> Fut,
+    Fut: Future<Output = Result<T, FreeVpnError>> + Send + 'static,
+{
+    if st.proton_rt.is_core_write_in_flight() {
+        return Err(FreeVpnError::Conflict(proton_http::PROTON_CORE_WRITE_BUSY.to_owned()).into());
+    }
+    spawn_op(st, |st| {
+        let op = f(st.clone());
+        async move {
+            let mut cw_rx = st.proton_rt.core_write_rx();
+            if *cw_rx.borrow() {
+                return Err(FreeVpnError::Conflict(
+                    proton_http::PROTON_CORE_WRITE_BUSY.to_owned(),
+                ));
+            }
+            let guard = tokio::select! {
+                biased;
+                () = st.fetch.stopped() => {
+                    return Err(FreeVpnError::TunnelsUnavailable(
+                        "модуль останавливается".to_owned(),
+                    ));
+                }
+                is_busy = async { cw_rx.wait_for(|busy| *busy).await.is_ok() } => {
+                    if is_busy {
+                        return Err(FreeVpnError::Conflict(
+                            proton_http::PROTON_CORE_WRITE_BUSY.to_owned(),
+                        ));
+                    }
+                    tokio::select! {
+                        biased;
+                        () = st.fetch.stopped() => {
+                            return Err(FreeVpnError::TunnelsUnavailable(
+                                "модуль останавливается".to_owned(),
+                            ));
+                        }
+                        guard = st.proton_lock.lock() => guard,
+                    }
+                }
+                guard = st.proton_lock.lock() => guard,
+            };
+            let result = op.await;
+            drop(guard);
+            st.proton_rt.wake();
             result
         }
     })
@@ -652,11 +779,104 @@ struct StateOut {
     get_warp: GetWarpStatus,
     scanner_available: bool,
     ready: bool,
+    proton: Option<PublicProtonAccount>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_error: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_error_code: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_move_error: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_move_error_code: String,
+    autoswap: Vec<AutoswapOut>,
+}
+
+/// Автоподмена одного своего туннеля WARP.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoswapOut {
+    tunnel_id: String,
+    enabled: bool,
+    phase: &'static str,
+    /// Через сколько серий провалов следующий поиск; нет — туннель не лежит, поиск уже идёт либо искать
+    /// нечем.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_in: Option<u32>,
+    /// Когда поставлен нынешний сервер, секунды Unix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<u64>,
+    /// Смен за всё время.
+    total: u32,
+    /// Последние смены, новые — первыми.
+    swaps: Vec<SwapRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_attempt: Option<LastAttempt>,
+}
+
+/// `None` — у туннеля автоподмены нет: он чужой либо не WARP.
+fn autoswap_out(data: &ModuleData, auto: &Auto, id: &str) -> Option<AutoswapOut> {
+    let server = auto.own.get(id)?;
+    let log = data.swaps.get(id);
+    Some(AutoswapOut {
+        tunnel_id: id.to_owned(),
+        enabled: !data.autoswap_off.contains(id),
+        phase: if auto.book.is_quiet(id) {
+            "idle"
+        } else if auto.book.is_active(id) {
+            "running"
+        } else if auto.book.is_queued(id) {
+            "queued"
+        } else {
+            "idle"
+        },
+        next_in: auto.book.next_in(id),
+        since: data.server_since(id, server),
+        total: log.map_or(0, |l| l.total),
+        // `unsure` — внутреннее: следующее чтение туннеля решит, есть ли запись.
+        swaps: log
+            .map(|l| {
+                let last = l.items.iter().rev().take(HISTORY_MAX);
+                last.map(|r| SwapRecord { unsure: false, ..r.clone() }).collect()
+            })
+            .unwrap_or_default(),
+        last_attempt: auto.last.get(id).cloned(),
+    })
 }
 
 async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
     require_ready(&st)?;
     let data = st.data();
+    let now = st.proton_rt.now_unix();
+    let (
+        mut proton_error_code,
+        mut proton_error,
+        mut proton_move_error_code,
+        mut proton_move_error,
+    ) = st.proton_rt.errors();
+    if let Some(p) = &data.proton {
+        if !p.need_key.is_empty() {
+            proton_error = p.need_key.clone();
+            proton_error_code = PROTON_ERR_NEED_KEY.to_owned();
+        } else if (proton_error_code == PROTON_ERR_CLOCK_SKEW || proton_error == PROTON_CLOCK_HINT)
+            && !p.is_expired(now)
+        {
+            proton_error.clear();
+            proton_error_code.clear();
+        }
+        if p.old_keys.is_empty() {
+            proton_move_error.clear();
+            proton_move_error_code.clear();
+        }
+    } else {
+        proton_error.clear();
+        proton_error_code.clear();
+        proton_move_error.clear();
+        proton_move_error_code.clear();
+    }
+    let autoswap = {
+        let auto = st.auto();
+        auto.own.keys().filter_map(|id| autoswap_out(&data, &auto, id)).collect()
+    };
     let out = StateOut {
         account: data.account.as_ref().map(WarpAccount::to_public),
         key_change_unconfirmed: data.pending_key.is_some(),
@@ -677,6 +897,12 @@ async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
         get_warp: st.scanner.get_warp_status(),
         scanner_available: st.scanner.is_available(),
         ready: true,
+        proton: data.proton.as_ref().map(|p| p.to_public(now)),
+        proton_error,
+        proton_error_code,
+        proton_move_error,
+        proton_move_error_code,
+        autoswap,
     };
     Ok(Json(out))
 }
@@ -711,6 +937,9 @@ async fn account_register(
     warp::normalize_relay_base_url(&body.relay_url)?;
 
     let public = spawn_account_op(st, explicit_route.clone(), move |st| async move {
+        // Аккаунт есть, перевыпуска не просили — менять нечего, автоподмене он не мешает.
+        let registers = body.force || st.data().account.is_none();
+        let _turn = if registers { Some(st.scanner.yield_auto().await) } else { None };
         let public = {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
@@ -779,6 +1008,7 @@ async fn account_import(
     let now = unix_now();
 
     let account = spawn_op(st, move |st| async move {
+        let _turn = st.scanner.yield_auto().await;
         let mut drafted = false;
         let result: Result<PublicWarpAccount, FreeVpnError> = async {
             let _lock = st.op_lock.lock().await;
@@ -857,6 +1087,7 @@ async fn account_license(
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
 
     let public = spawn_op(st, move |st| async move {
+        let _turn = st.scanner.yield_auto().await;
         let public = {
             let _lock = st.op_lock.lock().await;
             let data = st.data();
@@ -884,6 +1115,7 @@ async fn account_address(
     let body: Body = parse_body(b)?;
 
     let public = spawn_op(st, move |st| async move {
+        let _turn = st.scanner.yield_auto().await;
         let public = {
             let _lock = st.op_lock.lock().await;
             let data = st.data();
@@ -920,6 +1152,7 @@ async fn account_delete(
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
 
     spawn_account_op(st, explicit_route, move |st| async move {
+        let _turn = st.scanner.yield_auto().await;
         {
             let _lock = st.op_lock.lock().await;
             let mut data = st.data();
@@ -951,16 +1184,112 @@ async fn config_post(
 ) -> Result<Json<FreeVpnConfig>, Fail> {
     require_ready(&st)?;
     let patch: ConfigPatch = parse_body(b)?;
+    let route_changed = patch.warp_api_route.is_some();
     let saved = spawn_op(st, move |st| async move {
         let saved = {
             let _lock = st.op_lock.lock().await;
-            st.update(move |d| warp::apply_config_patch(d, patch)).await?
+            let new_colos = patch.exclude_colos.is_some();
+            let saved = st.update(move |d| warp::apply_config_patch(d, patch)).await?;
+            if new_colos {
+                match st.snapshot(&st.data()).await {
+                    Ok(snapshot) => sync_exclusions(&st, &snapshot).await,
+                    // Настройка сохранена; проверку поправит следующее сведение.
+                    Err(e) => log::warn(format_args!("проверка туннелей WARP не поправлена: {e}")),
+                }
+            }
+            saved
         };
+        if route_changed {
+            st.proton_rt.note_reason_and_wake();
+        }
         st.publish("config_saved").await;
         Ok(saved)
     })
     .await?;
     Ok(Json(saved))
+}
+
+fn no_autoswap() -> FreeVpnError {
+    FreeVpnError::InvalidInput("автоподмена есть только у туннелей WARP, созданных здесь".to_owned())
+}
+
+/// Включает и выключает автоподмену у своего туннеля WARP.
+async fn autoswap_post(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<AutoswapOut>, Fail> {
+    require_ready(&st)?;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Body {
+        tunnel_id: String,
+        enabled: bool,
+    }
+    let Body { tunnel_id: id, enabled } = parse_body(b)?;
+    let out = spawn_op(st, move |st| async move {
+        if !st.auto().own.contains_key(&id) {
+            return Err(no_autoswap());
+        }
+        if st.data().autoswap_off.contains(&id) == enabled {
+            let key = id.clone();
+            st.update(move |d| {
+                if enabled {
+                    d.autoswap_off.remove(&key);
+                } else {
+                    d.autoswap_off.insert(key);
+                }
+                Ok(())
+            })
+            .await?;
+            // Включена у лежащего — ищет сразу; выключена — идущий поиск не нужен.
+            st.signal(if enabled { autoswap::Signal::Sync } else { autoswap::Signal::Changed });
+            st.publish("autoswap_switched").await;
+        }
+        let data = st.data();
+        let auto = st.auto();
+        // Удалён, пока переключали.
+        autoswap_out(&data, &auto, &id).ok_or_else(no_autoswap)
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+/// Сверяет `check.excludeColos` своих WARP-туннелей с настройками и правит разошедшиеся — одним этим
+/// полем (B65). Вызывается под `op_lock`. Отказ ядра — только в журнал и один раз: туннель работает и так,
+/// а `tunnel.changed` приходит на каждый хук интерфейса.
+pub(crate) async fn sync_exclusions(st: &St, snapshot: &SnapshotDir) {
+    let data = st.data();
+    for t in snapshot.tunnels().iter().filter(|t| t.owned && t.is_warp) {
+        let Some(raw) = snapshot.raw_tunnel(t.mode, &t.id) else {
+            continue;
+        };
+        // Операция уже записала туннель с нужным списком, а место сервера ещё нет.
+        if data.colo_of(&t.id, &t.endpoint).is_none() && st.scanner.is_create_in_flight() {
+            continue;
+        }
+        let want = check_exclusions(&data, &t.id, &t.endpoint);
+        if raw.check.settings.exclude_colos == want {
+            st.auto().refused.remove(&t.id);
+            continue;
+        }
+        let again = st.auto().refused.get(&t.id).filter(|(list, _)| *list == want).cloned();
+        if again.as_ref().is_some_and(|(_, definite)| *definite) {
+            continue;
+        }
+        let body = json!({"check": {"excludeColos": want}});
+        let res = tokio::select! {
+            biased;
+            () = st.fetch.stopped() => return,
+            res = st.core.edit_tunnel(&raw.id, &body) => res,
+        };
+        if let Err(e) = res {
+            if again.is_none() {
+                log::warn(format_args!("проверка туннеля {} не поправлена: {e}", t.id));
+            }
+            let definite = matches!(runtime::write_error(e), CoreWriteError::Definite(_));
+            st.auto().refused.insert(t.id.clone(), (want, definite));
+        }
+    }
 }
 
 /// `/export` только читает снимок состояния и не берёт `op_lock`.
@@ -1033,10 +1362,23 @@ struct ApplyApiRequest {
     ifname: String,
     #[serde(default)]
     dns: Vec<String>,
+    #[serde(default)]
+    provider: ProviderKind,
 }
 
 fn default_mode() -> TargetMode {
     TargetMode::Kernel
+}
+
+fn validate_apply_protocol(mode: TargetMode, raw_protocol: &str) -> Result<Protocol, Fail> {
+    let protocol = Protocol::parse(raw_protocol)?;
+    if mode == TargetMode::Native && protocol == Protocol::Wg {
+        return Err(FreeVpnError::IncompatibleProtocol(
+            "тип Native WG требует протокол AmneziaWG".to_owned(),
+        )
+        .into());
+    }
+    Ok(protocol)
 }
 
 async fn apply_post(
@@ -1046,6 +1388,48 @@ async fn apply_post(
     require_ready(&st)?;
     let body: ApplyApiRequest = parse_body(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
+    let action = body.action.as_str();
+    if !matches!(action, "create" | "swap") {
+        return Err(
+            FreeVpnError::InvalidInput("action должен быть create или swap".to_owned()).into(),
+        );
+    }
+    warp::valid_endpoint(body.endpoint.trim())?;
+    let protocol = if action == "create" || !body.protocol.trim().is_empty() {
+        validate_apply_protocol(body.mode, &body.protocol)?
+    } else {
+        Protocol::Awg
+    };
+
+    if body.provider == ProviderKind::Proton {
+        if action == "swap" && body.target_id.trim().is_empty() {
+            return Err(FreeVpnError::InvalidInput(
+                "не указан туннель для обновления ProtonVPN".to_owned(),
+            )
+            .into());
+        }
+        let preq = ProtonApplyRequest {
+            mode: body.mode,
+            target_id: body.target_id,
+            name: body.name,
+            endpoint: body.endpoint,
+            colo: body.colo,
+            protocol,
+            awg: body.awg,
+        };
+        let is_create = action == "create";
+        let result = spawn_proton_op(st, move |st| async move {
+            let _turn = st.scanner.yield_auto().await;
+            if is_create {
+                proton_http::proton_create(&st, preq).await
+            } else {
+                proton_http::proton_swap(&st, preq).await
+            }
+        })
+        .await?;
+        return Ok(Json(result));
+    }
+
     let req = ApplyRequest {
         action: body.action,
         endpoint: body.endpoint,
@@ -1059,36 +1443,20 @@ async fn apply_post(
         reuse_account: body.reuse_account,
     };
     let now = unix_now();
-    let result = match req.action.as_str() {
-        "create" => {
-            warp::valid_endpoint(&req.endpoint)?;
-            let protocol = Protocol::parse(&req.protocol)?;
-            if req.mode == TargetMode::Native && protocol == Protocol::Wg {
-                return Err(FreeVpnError::IncompatibleProtocol(
-                    "тип Native WG требует протокол AmneziaWG".to_owned(),
-                )
-                .into());
-            }
-            spawn_account_op(st, explicit_route.clone(), move |st| async move {
-                warp_create(&st, req, explicit_route, now).await
-            })
-            .await?
-        }
-        "swap" => {
-            warp::valid_endpoint(&req.endpoint)?;
-            spawn_account_op(st, explicit_route, move |st| async move {
-                warp_swap_unified(&st, req, None)
-                    .await?
-                    .ok_or_else(|| FreeVpnError::Upstream("смена сервера отменена".to_owned()))
-            })
-            .await?
-        }
-        _ => {
-            return Err(FreeVpnError::InvalidInput(
-                "action должен быть create или swap".to_owned(),
-            )
-            .into());
-        }
+    let result = if req.action == "create" {
+        spawn_account_op(st, explicit_route.clone(), move |st| async move {
+            let _turn = st.scanner.yield_auto().await;
+            warp_create(&st, req, explicit_route, now).await
+        })
+        .await?
+    } else {
+        spawn_account_op(st, explicit_route, move |st| async move {
+            let _turn = st.scanner.yield_auto().await;
+            warp_swap_unified(&st, req, SwapBy::User)
+                .await?
+                .ok_or_else(|| FreeVpnError::Upstream("смена сервера отменена".to_owned()))
+        })
+        .await?
     };
     Ok(Json(result))
 }
@@ -1228,7 +1596,10 @@ pub(crate) async fn warp_create_unified(
             return Ok(None);
         }
 
-        let body = match runtime::build_create_body(&plan) {
+        let place = Place::new(&req.colo, &req.endpoint, unix_now() as u64, !opts.hold_op_lock);
+        let exclude_colos =
+            exclusions_for(&st.data().config, place.as_ref().map(|p| p.colo.as_str()));
+        let body = match runtime::build_create_body(&plan, exclude_colos) {
             Ok(body) => body,
             Err(err) => {
                 abort_pending_create(st, &plan, create_route, move_to_retire).await;
@@ -1247,7 +1618,9 @@ pub(crate) async fn warp_create_unified(
                     let data_now = st.data();
                     match st.snapshot(&data_now).await {
                         Ok(fresh) => {
-                            if let Some(found) = fresh.find_created_tunnel(&known_ids) {
+                            if let Some(found) = fresh
+                                .find_created_tunnel(&known_ids, &plan.tunnel_account().peer_public_key)
+                            {
                                 found
                             } else {
                                 abort_pending_create(st, &plan, create_route, move_to_retire).await;
@@ -1268,7 +1641,6 @@ pub(crate) async fn warp_create_unified(
             },
         };
 
-        let place = Place::new(&req.colo, &req.endpoint);
         let mask = runtime::generated_mask_print(plan.awg(), Some(plan.protocol()));
         let executed = Arc::new(plan.finish(created));
         let exec_commit = executed.clone();
@@ -1336,69 +1708,150 @@ async fn warp_create(
     .ok_or_else(|| FreeVpnError::Upstream("создание туннеля отменено".to_owned()))
 }
 
+/// Чем запись приходится операции «Получить WARP».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SwapStep {
+    First,
+    /// Прежний сервер этой же операции не ответил.
+    Next,
+    /// То же у туннеля, который она создала: это ещё создание, и имя даёт она.
+    Created,
+}
+
+/// Кто меняет сервер.
+pub(crate) enum SwapBy {
+    /// `/apply`.
+    User,
+    /// Операция «Получить WARP».
+    GetWarp {
+        cancel: watch::Receiver<bool>,
+        ping_ms: u32,
+        step: SwapStep,
+        auto: Option<AutoPut>,
+    },
+}
+
+/// Операцию начала автоподмена.
+pub(crate) struct AutoPut {
+    pub cause: Option<CheckCause>,
+    pub moved_to: Option<String>,
+    /// Отпечаток маскировки, с которой операция туннель застала или которую поставила сама. Другую
+    /// поставил человек.
+    pub mask: String,
+}
+
 /// Единый путь смены сервера для `/apply` (`action="swap"`) и стадии `swap` операции «Получить
-/// WARP» (`get_warp_cancel` — её отмена), B41, B47. Операция сама и есть то, чем занят поиск,
+/// WARP», B41, B47. Операция сама и есть то, чем занят поиск,
 /// поэтому занятость она не проверяет и черновики регистраций не сводит: незавершённая регистрация
 /// может ещё идти. От чужих правок на время `PUT` её защищает `mark_create_in_flight`, поэтому
 /// `op_lock` она отпускает: остальные получают отказ сразу, а не ждут ядро (B48).
-/// `None` — операция отменена до отправки `PUT`, туннель не тронут.
+/// `None` — операция отменена до отправки `PUT`, туннель не тронут; у автоподмены — ещё и когда
+/// туннель к этому времени ожил, выключен либо выключена она сама.
 pub(crate) async fn warp_swap_unified(
     st: &St,
-    req: ApplyRequest,
-    get_warp_cancel: Option<watch::Receiver<bool>>,
+    mut put: ApplyRequest,
+    by: SwapBy,
 ) -> Result<Option<ApplyResult>, FreeVpnError> {
+    let (get_warp_cancel, ping_ms, step, auto) = match by {
+        SwapBy::User => (None, 0, SwapStep::First, None),
+        SwapBy::GetWarp { cancel, ping_ms, step, auto } => (Some(cancel), ping_ms, step, auto),
+    };
+    let created = step == SwapStep::Created;
     let result = {
         let lock = st.op_lock.lock().await;
         if get_warp_cancel.is_none() {
             ensure_not_getting_warp(st)?;
         }
         let mut data = st.data();
-        if req.reuse_account {
+        if put.reuse_account {
             ensure_primary_key_not_scanning(st, &data)?;
         }
         let mut snapshot = st.snapshot(&data).await?;
         if get_warp_cancel.is_none() {
             reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
         }
-        let target_id = req.target_id.trim();
-        let tun = snapshot.get_tunnel(req.mode, target_id)?;
-        let prepared = PreparedWarpSwap::prepare(&data, &tun, snapshot.tunnels(), &req)?;
-
-        let raw_t = snapshot
-            .raw_tunnel(prepared.target_mode, &prepared.target_id)
-            .ok_or_else(|| {
-                FreeVpnError::TunnelsUnavailable("туннель исчез из снимка перед обновлением".to_owned())
-            })?;
+        let target_id = put.target_id.trim();
+        let tun = snapshot.get_tunnel(put.mode, target_id)?;
+        let raw_t = snapshot.raw_tunnel(put.mode, target_id).ok_or_else(|| {
+            FreeVpnError::TunnelsUnavailable("туннель исчез из снимка перед обновлением".to_owned())
+        })?;
+        // Маскировку за время операции поправил человек: сменится только сервер.
+        if auto.as_ref().is_some_and(|a| a.mask != runtime::mask_print(&raw_t.interface.awg)) {
+            put.awg = None;
+            put.protocol.clear();
+        }
+        let prepared = PreparedWarpSwap::prepare(&data, &tun, snapshot.tunnels(), &put, created)?;
         let tunnel_id = runtime::tunnel_id(&prepared.target_id)?;
+        let old = &raw_t.peer.endpoint;
+        let old_colo = data.colo_of(target_id, old).map(str::to_owned);
+        let found = get_warp_cancel.is_some();
+        let colo = Place::new(&put.colo, &prepared.target_endpoint, 0, found)
+            .map(|p| p.colo)
+            .or_else(|| old_colo.clone().filter(|_| *old == prepared.target_endpoint));
         let body = runtime::build_swap_body(
             &raw_t,
             &prepared.target_endpoint,
             prepared.new_name.as_deref(),
             &prepared.swap_opts,
+            exclusions_for(&data.config, colo.as_deref()),
         );
         let body = serde_json::to_value(&body)
             .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
 
-        if get_warp_cancel.as_ref().is_some_and(|c| *c.borrow()) {
+        if get_warp_cancel.as_ref().is_some_and(|c| *c.borrow())
+            || auto.is_some()
+                && !(autoswap::wanted(&data, &raw_t, step != SwapStep::First)
+                    && st.auto().book.placing(target_id, old, &prepared.target_endpoint))
+        {
             return Ok(None);
         }
         let lock = get_warp_cancel.is_none().then_some(lock);
-        if let Err(e) = st.core.edit_tunnel(&tunnel_id, &body).await {
-            match runtime::write_error(e) {
-                CoreWriteError::Definite(err) => return Err(err),
-                CoreWriteError::Ambiguous(err) => {
-                    check_swap_applied(st, &prepared, &raw_t.peer.endpoint, err).await?;
-                }
+        let written = match st.core.edit_tunnel(&tunnel_id, &body).await.map_err(runtime::write_error) {
+            Ok(()) => Ok(()),
+            Err(CoreWriteError::Definite(err)) => Err(err),
+            Err(CoreWriteError::Ambiguous(err)) => {
+                check_swap_applied(st, &prepared, &raw_t.peer.endpoint, err).await
             }
-        }
+        };
+        let unsure = match written {
+            Ok(()) => None,
+            // Сервер, может быть, сменён: итог скажет проверка, и ему нужна запись в истории. Не
+            // сменён — исполнитель её уберёт.
+            Err(e @ FreeVpnError::OutcomeUnknown(_)) if auto.is_some() => Some(e),
+            Err(e) => {
+                if auto.is_some() {
+                    st.auto().book.not_placed(target_id);
+                }
+                return Err(e);
+            }
+        };
 
-        // Сервер уже сменён: отказ записи места и отпечатка не делает смену неудачной.
+        // Сервер уже сменён: отказ записи истории, места и отпечатка не делает смену неудачной.
         let _lock = match lock {
             Some(lock) => lock,
             None => st.op_lock.lock().await,
         };
-        let place = Place::new(&req.colo, &prepared.target_endpoint);
+        let now = unix_now() as u64;
+        let place = Place::new(&put.colo, &prepared.target_endpoint, now, found);
+        // Место и отпечаток прежнего сервера затирать нечем: встал ли новый, неизвестно.
+        let place = place.filter(|_| unsure.is_none());
         let id = prepared.target_id.clone();
+        // Тот же сервер — правка одной маскировки, а не смена.
+        let swapped = raw_t.peer.endpoint != prepared.target_endpoint;
+        let record = (swapped && !created).then(|| SwapRecord {
+            at: now,
+            auto: auto.is_some(),
+            cause: auto.as_ref().and_then(|a| a.cause),
+            moved_to: auto.and_then(|a| a.moved_to),
+            old_endpoint: raw_t.peer.endpoint.clone(),
+            new_endpoint: prepared.target_endpoint.clone(),
+            old_colo: old_colo.unwrap_or_default(),
+            colo: colo.unwrap_or_default(),
+            ping_ms,
+            verdict: None,
+            closed: false,
+            unsure: unsure.is_some(),
+        });
         // Снаружи `None` — маскировку смена не трогала.
         let opts = &prepared.swap_opts;
         let mask = match (&opts.awg, opts.protocol) {
@@ -1407,9 +1860,13 @@ pub(crate) async fn warp_swap_unified(
             (None, Some(wg)) => Some(runtime::generated_mask_print(&AwgParams::default(), Some(wg))),
             (None, None) => None,
         };
+        let mask = mask.filter(|_| unsure.is_none());
         if let Err(e) = st
             .update(move |d| {
                 d.set_place(&id, place);
+                if let Some(record) = record {
+                    d.record_swap(&id, record, step == SwapStep::Next);
+                }
                 if let Some(mask) = mask {
                     d.set_mask(&id, mask);
                 }
@@ -1418,9 +1875,12 @@ pub(crate) async fn warp_swap_unified(
             .await
         {
             log::warn(format_args!(
-                "место сервера и отпечаток маскировки туннеля {} не записаны: {e}",
+                "история, место сервера и отпечаток маскировки туннеля {} не записаны: {e}",
                 prepared.target_id
             ));
+        }
+        if let Some(e) = unsure {
+            return Err(e);
         }
 
         let final_name = prepared
@@ -1437,6 +1897,50 @@ pub(crate) async fn warp_swap_unified(
 
     st.publish("apply_swap").await;
     Ok(Some(result))
+}
+
+/// Возвращает туннелю сервер, маскировку и место, с которыми его застала автоподмена (B67). Не трогает
+/// его, если сервер `from`, который она поставила, сменил человек либо туннель выключен или удалён.
+/// Маскировка возвращается, только если нынешняя (отпечаток `mask`) — от операции, а не от человека.
+/// `moved` — прежний сервер работал; иначе он нужен, только пока правка у kernel так и не применена.
+/// `endpoint` этого не говорит: сервер уже новый, но маршрут к нему не встал — а в `endpoint` ещё прежний.
+pub(crate) async fn return_server(
+    st: &St,
+    before: &Before,
+    from: &str,
+    mask: &str,
+    moved: bool,
+) -> Result<(), FreeVpnError> {
+    let snapshot = st.snapshot(&st.data()).await?;
+    let now = snapshot.own_warp().find(|t| t.id == before.tunnel.id);
+    let needed = |t: &Tunnel| moved || (t.backend == Backend::Kernel && t.stale);
+    let Some(now) = now.filter(|t| t.enabled && t.peer.endpoint == from && needed(t)) else {
+        return Ok(());
+    };
+    let own_mask = runtime::mask_print(&now.interface.awg) == mask;
+    let body = serde_json::to_value(runtime::build_return_body(now, &before.tunnel, own_mask))
+        .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT: {e}")))?;
+    match st.core.edit_tunnel(&now.id, &body).await.map_err(runtime::write_error) {
+        Ok(()) => {}
+        Err(CoreWriteError::Definite(err)) => return Err(err),
+        // Исход неизвестен: один раз перечитываем туннель, как после обычной смены.
+        Err(CoreWriteError::Ambiguous(err)) => {
+            let old = &before.tunnel;
+            let read = st.snapshot(&st.data()).await;
+            let mut own = read.iter().flat_map(|s| s.own_warp());
+            if !own.any(|t| t.id == old.id && t.peer.endpoint == old.peer.endpoint) {
+                return Err(err);
+            }
+        }
+    }
+    let _lock = st.op_lock.lock().await;
+    let (id, from) = (before.tunnel.id.to_string(), from.to_owned());
+    let (place, mask) = (before.place.clone(), before.mask.clone().filter(|_| own_mask));
+    st.update(move |d| {
+        d.undo_swap(&id, &from, place, mask);
+        Ok(())
+    })
+    .await
 }
 
 /// Исход `PUT` неизвестен (обрыв, 5xx): один раз перечитывает туннель. `Ok` — сервер сменён.
@@ -1475,6 +1979,68 @@ async fn check_swap_applied(
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProtonRouteBody {
+    #[serde(default, alias = "interface")]
+    ifname: String,
+    #[serde(default)]
+    dns: Vec<String>,
+}
+
+async fn proton_connect(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<PublicProtonAccount>, Fail> {
+    require_ready(&st)?;
+    let body: ProtonRouteBody = parse_optional_body(b)?;
+    let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
+
+    let public = spawn_proton_op(st, move |st| async move {
+        proton_http::connect_or_rotate(&st, explicit_route, true).await
+    })
+    .await?;
+    Ok(Json(public))
+}
+
+async fn proton_import(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<PublicProtonAccount>, Fail> {
+    require_ready(&st)?;
+    let body: ProtonImportRequest = parse_body(b)?;
+
+    let public = spawn_proton_op(st, move |st| async move {
+        proton_http::import_proton(&st, body).await
+    })
+    .await?;
+    Ok(Json(public))
+}
+
+async fn proton_refresh(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<PublicProtonAccount>, Fail> {
+    require_ready(&st)?;
+    let body: ProtonRouteBody = parse_optional_body(b)?;
+    let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
+
+    let public = spawn_proton_op(st, move |st| async move {
+        proton_http::refresh_proton(&st, explicit_route, true).await
+    })
+    .await?;
+    Ok(Json(public))
+}
+
+async fn proton_delete(State(st): State<St>) -> Result<Json<Value>, Fail> {
+    require_ready(&st)?;
+    spawn_proton_op(st, move |st| async move {
+        proton_http::delete_proton(&st).await
+    })
+    .await?;
+    Ok(Json(json!({"deleted": true})))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StopRunRequest {
     #[serde(default)]
     run_id: Option<u64>,
@@ -1486,6 +2052,7 @@ async fn scan_start(
 ) -> Result<Json<ScanStatus>, Fail> {
     require_ready(&st)?;
     let req: ScanRequest = parse_optional_body(b)?;
+    let _turn = st.scanner.yield_auto().await;
     let status = st
         .scanner
         .start_scan(st.clone(), req, salt_now(), unix_now())
@@ -1509,6 +2076,7 @@ async fn find_junk_start(
 ) -> Result<Json<FindJunkStatus>, Fail> {
     require_ready(&st)?;
     let req: FindJunkRequest = parse_optional_body(b)?;
+    let _turn = st.scanner.yield_auto().await;
     let status = st
         .scanner
         .start_find_junk(st.clone(), req, salt_now(), unix_now())
@@ -1559,6 +2127,7 @@ async fn get_warp_start(
 ) -> Result<Json<GetWarpStatus>, Fail> {
     require_ready(&st)?;
     let req: GetWarpRequest = parse_optional_body(b)?;
+    let _turn = st.scanner.yield_auto().await;
     let status = st
         .scanner
         .start_get_warp(st.clone(), req, salt_now(), unix_now())
@@ -1580,6 +2149,7 @@ async fn get_warp_stop(
 mod tests {
     use std::fs::OpenOptions;
     use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1595,8 +2165,11 @@ mod tests {
     use tokio::sync::{mpsc, oneshot};
 
     use super::{NAME, St, account_register, apply_post, spawn_op};
+    use crate::autoswap::{AutoRun, Search};
     use crate::data::{DATA_SCHEMA_VERSION, ModuleData};
+    use crate::error::FreeVpnError;
     use crate::fetch::FetchClient;
+    use crate::scanner_exec::ScannerRuntime;
     use crate::warp::{self, TokenOrigin, WARP_PEER_PUBLIC_KEY, WarpAccount};
 
     async fn test_state(name: &str) -> (TmpDir, FakeCore, St) {
@@ -1778,7 +2351,7 @@ mod tests {
                 let _ = release_rx.await;
                 st_in
                     .update(|d| {
-                        d.config.auto_rename = false;
+                        d.config.scan_interface = "wg0".to_owned();
                         Ok(())
                     })
                     .await
@@ -1808,8 +2381,9 @@ mod tests {
             .await
             .expect("таймаут дренажа spawn_op");
         assert!(drained.is_none(), "после завершения задачи канал обязан закрыться");
-        assert!(
-            !st.data().config.auto_rename,
+        assert_eq!(
+            st.data().config.scan_interface,
+            "wg0",
             "отцепленная операция обязана довести запись в хранилище до конца"
         );
     }
@@ -1940,6 +2514,63 @@ mod tests {
         assert_eq!(after3.tunnel_accounts.len(), 1);
         assert_eq!(after3.tunnel_accounts[0].account.id, "abort-2");
         assert_eq!(uf.calls().len(), 3);
+    }
+
+    // B69: история и место — одной записью файла. Мутация: `set_place` отдельным `update` → красный.
+    #[tokio::test]
+    async fn swap_and_place_in_one_write() {
+        let (_dir, fake, st) = test_state("fv-api-one-write").await;
+        let mut t: Value =
+            serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+        t["id"] = json!("t-oneaaa");
+        t["createdBy"] = json!(NAME);
+        t["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
+        t["peer"]["endpoint"] = json!("162.159.192.1:2408");
+        fake.rule("GET", "/tunnels", 200, json!([t]));
+        fake.rule("PUT", "/tunnels/t-oneaaa", 204, Value::Null);
+        st.update(|d| {
+            d.mark_owned("t-oneaaa".to_owned());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let mut snaps = st.store.subscribe();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_in = seen.clone();
+        tokio::spawn(async move {
+            while snaps.changed().await.is_ok() {
+                let d = snaps.borrow_and_update().clone();
+                seen_in.lock().unwrap().push((d.places.len(), d.swaps.len()));
+            }
+        });
+        let body = json!({"action": "swap", "targetId": "t-oneaaa", "colo": "HEL",
+                          "endpoint": "162.159.192.2:2408"});
+        let _ = apply_post(State(st), Ok(Bytes::from(body.to_string()))).await.ok().unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(*seen.lock().unwrap(), [(1, 1)]);
+    }
+
+    // B67: автоподмена отменена, а поиск ещё не начат: следующий туннель из очереди не должен занять его
+    // раньше пользователя. Мутация: метку не проверять → красный.
+    #[tokio::test]
+    async fn auto_waits_while_the_user_takes_the_search() {
+        let (dir, _fake, mut st) = test_state("fv-user-turn").await;
+        let bin = dir.join("bin/awgm-warpscout");
+        std::fs::create_dir(dir.join("bin")).unwrap();
+        // Аккаунтов нет — до запуска дело не дойдёт.
+        std::fs::write(&bin, "").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        st.scanner = ScannerRuntime::new(dir.join("."));
+        let start = || {
+            let run =
+                AutoRun { search: Search::Fast, tried: Vec::new(), cause: None, moved_to: None };
+            st.scanner.start_auto_swap(st.clone(), "t-swpaaa", run, 1)
+        };
+        let turn = st.scanner.yield_auto().await;
+        assert!(matches!(start().await, Err(FreeVpnError::ScannerBusy(_))));
+        drop(turn);
+        assert!(start().await.is_ok());
+        st.scanner.shutdown().await;
     }
 
     // `retire_pending_account` вне `op_lock` не отправляет `DELETE`, если аккаунт снова стал

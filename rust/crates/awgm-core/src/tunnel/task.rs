@@ -1,7 +1,8 @@
 //! Задача туннеля: события по одному, в порядке прихода; шаг `start`/`stop` — только по
 //! поводу; повтор отказа — только по событию из таблицы причин (Q3, ADR-0013), таймера
 //! повтора нет. Своё окно и переключатель не от нас (задача 13) решает автомат `Window`;
-//! единственный таймер — его проба `Settle`, она команд не шлёт.
+//! его таймер — проба `Settle`, она команд не шлёт. Второй и последний — период проверки
+//! туннеля (pingcheck B5): пробу ведёт отдельная задача, счёт — здесь.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -10,21 +11,27 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use awgm_proto::check::{CheckCause, CheckEvent};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use super::check::Checker;
+use super::checks::{LogEntry, shown};
 use super::kernel::{self, StartMode, Started, WanDev};
 use super::link;
 use super::native;
 use super::observe::{Mem, admin_up};
 use super::own::{self, Claim};
+use super::probe::{Outcome, ProbeSpec};
 use super::conf;
 use super::reason::Reason;
-use super::record::{self, Backend, RecordError, Tunnel, TunnelId, WanRef};
+use super::record::{self, Backend, Probe, RecordError, Tunnel, TunnelId, WanRef};
 use super::route;
 use super::wan::{WanChange, WanModel, WanWait};
 use super::window::{HookVerdict, Settled, Window};
 use super::world::{Report, Sent, World};
+use crate::bus::Event as BusEvent;
 use crate::data::CoreData;
 use crate::store::Changed;
 use crate::ndms::hooks::{Hook, HookKind};
@@ -57,6 +64,8 @@ pub(in crate::tunnel) enum Event {
     Suspend(oneshot::Sender<Result<(), Reason>>),
     /// Проба своего интерфейса на поколение окна; шлёт сама задача по сроку.
     Settle(u64),
+    /// Внеочередная проба туннеля (pingcheck B20).
+    CheckNow,
     Delete(oneshot::Sender<Result<(), Reason>>),
     /// Тестовая точка синхронизации: ответ — все события до неё разобраны.
     #[cfg(test)]
@@ -69,6 +78,9 @@ pub(in crate::tunnel) enum Notice {
     /// Наблюдаемое туннеля могло смениться (П2): память задачи изменилась, задача начала
     /// работу из простоя или очередь опустела после разбора — `tunnel.changed`.
     Changed(TunnelId),
+    /// Порог проверки или восстановление (pingcheck B17) — `tunnel.check`. Через супервизора, как и `Changed`:
+    /// порядок событий модулям — порядок отправки задачей.
+    Check(TunnelId, CheckEvent),
 }
 
 /// Работа задачи: события в очереди и разбираемое (`busy` наблюдения). Переходы простой ↔
@@ -104,14 +116,15 @@ impl Load {
     }
 }
 
-/// Событие в счёте работы. Тестовая проба — нет: ни `busy`, ни переходы простоя (П2) её не
-/// видят, иначе счёт `tunnel.changed` в тестах зависел бы от проб.
-fn counted(_ev: &Event) -> bool {
+/// Событие в счёте работы. Проверка туннеля — нет: она состояния туннеля не меняет. Тестовая проба —
+/// тоже: ни `busy`, ни переходы простоя (П2) её не видят, иначе счёт `tunnel.changed` в тестах
+/// зависел бы от проб.
+fn counted(ev: &Event) -> bool {
     #[cfg(test)]
-    if matches!(_ev, Event::Probe(_)) {
+    if matches!(ev, Event::Probe(_)) {
         return false;
     }
-    true
+    !matches!(ev, Event::CheckNow)
 }
 
 pub(in crate::tunnel) struct TaskHandle {
@@ -195,6 +208,11 @@ pub(in crate::tunnel) fn spawn(
     let (mem_tx, mem) = watch::channel(Mem::default());
     let load = Arc::new(Load { n: AtomicUsize::new(0), notify: notify.clone(), id: id.clone() });
     let task = Task {
+        checker: Checker::new(id.clone()),
+        prober: None,
+        probed: mpsc::channel(1),
+        checked: None,
+        server_changed: false,
         id,
         w,
         wan,
@@ -205,6 +223,7 @@ pub(in crate::tunnel) fn spawn(
         settle_at: None,
         settle_by_hooks: false,
         on_cmd: None,
+        before_repair: None,
         rev: 0,
         refusal: None,
         restarting: false,
@@ -232,9 +251,21 @@ struct Task {
     /// Причина `Ndms` — обрыв самой команды `up` (`true`) / `down` (`false`): хук или проба
     /// с её уровнем её снимает. Отказ другого элемента шага — `None` (ревью T7).
     on_cmd: Option<bool>,
+    /// Причину поставило лечение проверки; внутри — та, что была до него.
+    before_repair: Option<Option<Reason>>,
     /// `intent_rev` записи на момент последнего факта, решающего о выключении не нами
     /// (шаг с командами, встречный хук строк 6–7): запись намерения — только при нём (I3).
     rev: u64,
+    checker: Checker,
+    /// Идёт проверка туннеля; `None` — выключена либо туннель не работает (pingcheck B3).
+    prober: Option<Prober>,
+    /// Итоги проб — мимо очереди событий: проба не работа (`busy`), а её
+    /// отправитель не должен держать задачу живой при остановке ядра.
+    probed: (mpsc::Sender<Probed>, mpsc::Receiver<Probed>),
+    /// Запись, с которой начат счёт `checker`.
+    checked: Option<Probe>,
+    /// Сервер сменили, а проверка с тех пор не начиналась.
+    server_changed: bool,
     /// Последний отказ ждущей правки: по нему — повтор, даже когда показана другая причина; он
     /// возвращается, когда причина пути снята.
     refusal: Option<Reason>,
@@ -243,6 +274,26 @@ struct Task {
     restarting: bool,
     /// Этот шаг маршрут уже переставлял, удачно или нет: попытка — одна на повод.
     routed: bool,
+}
+
+/// Поколение пробы и её итог.
+type Probed = (u64, Outcome);
+
+/// Идущая проверка. Снята — летящая проба брошена, её срока никто не ждёт.
+struct Prober {
+    generation: u64,
+    /// Проба в полёте — до разбора её итога.
+    flying: Option<AbortHandle>,
+    /// Начало следующей пробы.
+    next: Instant,
+}
+
+impl Drop for Prober {
+    fn drop(&mut self) {
+        if let Some(p) = &self.flying {
+            p.abort();
+        }
+    }
 }
 
 /// Куда ведёт маршрут до endpoint: WAN (у kernel — его устройство и адрес) или родитель.
@@ -287,6 +338,13 @@ impl Task {
                             None => std::future::pending().await,
                         }
                     };
+                    let next_probe = self.prober.as_ref().filter(|p| p.flying.is_none()).map(|p| p.next);
+                    let probe = async {
+                        match next_probe {
+                            Some(at) => tokio::time::sleep_until(at).await,
+                            None => std::future::pending().await,
+                        }
+                    };
                     tokio::select! {
                         biased;
                         ev = rx.recv() => match ev {
@@ -299,6 +357,15 @@ impl Task {
                                 self.load.changed();
                             }
                             Event::Settle(g)
+                        }
+                        // Очередь пуста: итог пробы разбирается после всего, что случилось до него.
+                        Some((g, o)) = self.probed.1.recv() => {
+                            self.probe_done(g, o).await;
+                            continue;
+                        }
+                        () = probe => {
+                            self.probe();
+                            continue;
                         }
                     }
                 }
@@ -326,6 +393,7 @@ impl Task {
             if flow.is_break() {
                 return;
             }
+            self.sync_check().await;
             // П2: очередь опустела — `busy` снят, состояние могло смениться. Кончившаяся
             // задача (снос) не шлёт: о ней скажет `tunnel.deleted`.
             if drained {
@@ -335,7 +403,19 @@ impl Task {
     }
 
     async fn handle(&mut self, ev: Event, t: &Tunnel) -> ControlFlow<()> {
+        let check_only = if let Event::Edited(old) = &ev { self.check_edited(old, t) } else { false };
         match ev {
+            // Выключена сама проверка — `recovered`, с которым ушла бы причина лечения, не будет.
+            Event::Edited(_) if check_only => {
+                if !t.check().enabled {
+                    self.undo_repair_reason();
+                }
+            }
+            Event::CheckNow => match &self.prober {
+                Some(p) if p.flying.is_none() => self.probe(),
+                None if t.check().enabled => self.note(Some(self.checker.skipped(crate::unix_now()))),
+                _ => {}
+            },
             #[cfg(test)]
             Event::Probe(reply) => {
                 let _ = reply.send(());
@@ -379,6 +459,164 @@ impl Task {
             }
         }
         ControlFlow::Continue(())
+    }
+
+    /// Проверка идёт, пока включены она и туннель, а интерфейс поднят (pingcheck B3, B4). Карта — как
+    /// есть: список ради проверки не спрашивается.
+    async fn sync_check(&mut self) {
+        let Ok(map) = self.w.ndms.ifaces().current().await else { return };
+        let snap = self.w.store.get();
+        let Some(t) = snap.tunnels.get(&self.id) else { return };
+        let up = t.link().is_some_and(|l| admin_up(t, map.get(l.ndms()), &self.dev(t)));
+        // Правка ждёт холодного старта — туннель работает на прежнем сервере, о новом проба не скажет.
+        // Проба ещё идёт — событие правки в пути, её снимет оно (`check_edited`).
+        let waits = t.restart_pending() && self.prober.is_none();
+        if !(up && t.enabled() && t.check().enabled) || waits {
+            self.prober = None;
+            let paused = self.checker.pause(crate::unix_now());
+            return self.note(paused);
+        }
+        if self.prober.is_none() {
+            let generation = self.checker.reset(std::mem::take(&mut self.server_changed));
+            self.checked = Some(t.probe());
+            self.prober = Some(Prober { generation, flying: None, next: Instant::now() });
+            self.probe();
+            self.note(None);
+        }
+    }
+
+    /// Правка сервера, адресов, пути или самой проверки: счёт — заново, проба по старой записи брошена
+    /// (pingcheck П2); новую начнёт `sync_check`. `true` — правили только проверку: системе применять нечего.
+    fn check_edited(&mut self, old: &Tunnel, t: &Tunnel) -> bool {
+        let (check, wan) = (t.check() != old.check(), t.wan() != old.wan());
+        let body = t.interface() != old.interface() || t.peer() != old.peer();
+        if check || wan || body {
+            self.prober = None;
+            self.server_changed |= t.peer().endpoint != old.peer().endpoint;
+        }
+        check && !wan && !body && t.name() == old.name() && t.default_route() == old.default_route()
+    }
+
+    /// Проба с настройками записи; период — от начала предыдущей (pingcheck B5).
+    fn probe(&mut self) {
+        let snap = self.w.store.get();
+        let (Some(p), Some(t)) = (&mut self.prober, snap.tunnels.get(&self.id)) else { return };
+        p.next = Instant::now() + Duration::from_secs(t.check().interval_sec.into());
+        let Some(spec) = ProbeSpec::of(t, t.check()) else { return };
+        let (probe, tx, generation) = (self.w.probe.clone(), self.probed.0.clone(), p.generation);
+        let run = async move {
+            let o = probe.run(spec).await;
+            // Приёмника нет — нет и задачи туннеля.
+            let _ = tx.send((generation, o)).await;
+        };
+        p.flying = Some(tokio::spawn(run).abort_handle());
+    }
+
+    async fn probe_done(&mut self, generation: u64, o: Outcome) {
+        let Some(p) = self.prober.as_mut().filter(|p| p.generation == generation) else { return };
+        p.flying = None;
+        // Интерфейс опустился, а хук ещё в пути: провал — его след, а не отказ туннеля (pingcheck B4).
+        self.sync_check().await;
+        if self.prober.is_none() {
+            return self.load.changed();
+        }
+        let path_ok = o.cause != Some(CheckCause::NoLink) || self.path_ok().await;
+        let Some(t) = self.still_checked() else { return };
+        let before = self.checker.clone();
+        let Some(step) = self.checker.result(generation, o, path_ok, crate::unix_now(), t.check().fail_threshold) else { return };
+        if step.action == Some(CheckEvent::Failed) && step.entry.cause == Some(CheckCause::NoLink) {
+            self.repair(&t).await;
+            if self.still_checked().is_none() {
+                // Этого провала не было: иначе ответ нового сервера дал бы `recovered` без `failed`.
+                self.checker = before;
+                self.undo_repair_reason();
+                return;
+            }
+        }
+        self.note(Some(step.entry));
+        if step.action == Some(CheckEvent::Recovered) {
+            self.undo_repair_reason();
+        }
+        if step.state_changed || step.rising || step.action.is_some() {
+            self.load.changed();
+        }
+        if let Some(e) = step.action {
+            let _ = self.notify.send(Notice::Check(self.id.clone(), e));
+        }
+    }
+
+    /// Запись туннеля, если счёт — о ней. Правка ложится в хранилище раньше, чем её событие — в очередь: до
+    /// него итог пробы ещё может прийти, но он о прежнем сервере. Новую проверку начнёт само событие.
+    fn still_checked(&self) -> Option<Tunnel> {
+        let snap = self.w.store.get();
+        let t = snap.tunnels.get(&self.id)?;
+        (t.enabled() && self.checked.as_ref().is_some_and(|c| *c == t.probe())).then(|| t.clone())
+    }
+
+    /// Порог без связи (pingcheck B11): адрес сервера — заново, у kernel — новый исходный порт. Интерфейс не
+    /// опускается; отказ — в журнал, событие модулям уйдёт и так.
+    async fn repair(&mut self, t: &Tunnel) {
+        let Ok(map) = self.w.ndms.ifaces().current().await else { return };
+        let was = self.mem.borrow().reason.clone();
+        let earlier = self.before_repair.take();
+        self.reresolve(t, &map).await;
+        let now = self.mem.borrow().reason.clone();
+        let new = now.as_ref().filter(|r| Some(*r) != was.as_ref());
+        if let Some(r) = new {
+            crate::log::warn(format_args!("туннель {}: проверка: адрес сервера не применён: {r}", self.id));
+        }
+        // Та же причина — от прошлой серии лечения или чужая.
+        self.before_repair = if new.is_some() { earlier.or(Some(was)) } else { earlier.filter(|_| now.is_some()) };
+        if t.backend() == Backend::Kernel
+            && let Err(e) = kernel::renew_port(&self.w, &self.id).await.result
+        {
+            crate::log::warn(format_args!("туннель {}: проверка: порт не сменён: {e}", self.id));
+        }
+    }
+
+    /// Связь есть, а таблица повторов причину лечения не снимет: `Kernel` ждёт WAN или правку. Чужая причина
+    /// остаётся, в том числе перекрытая лечением.
+    fn undo_repair_reason(&mut self) {
+        if let Some(r) = self.before_repair.take() {
+            self.set_reason(r);
+        }
+    }
+
+    /// Здоров ли путь до сервера (pingcheck П4): есть WAN, а у туннеля через туннель родитель поднят, его
+    /// последняя проба связь нашла и здоров его собственный путь. Запросов в NDMS нет.
+    async fn path_ok(&self) -> bool {
+        let Ok(map) = self.w.ndms.ifaces().current().await else { return false };
+        let snap = self.w.store.get();
+        let mut next = snap.tunnels.get(&self.id);
+        // Круг из родителей возможен только в правленном руками файле.
+        for _ in 0..snap.tunnels.len() {
+            let Some(t) = next else { return false };
+            let picked = self.wan.lock().unwrap_or_else(PoisonError::into_inner).pick(t.wan());
+            match picked {
+                Ok(_) => return true,
+                Err(WanWait::ViaTunnel(p)) if self.parent_dev(&p, &map, false).is_some() && self.w.checks.healthy(&p) => {
+                    next = snap.tunnels.get(&p);
+                }
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
+    /// Состояние проверки — в книгу, `e` — в журнал и, пока есть зритель, в поток панели (pingcheck B18).
+    /// Удалённого за время шага туннеля там быть не должно.
+    fn note(&self, e: Option<LogEntry>) {
+        let snap = self.w.store.get();
+        let Some(t) = snap.tunnels.get(&self.id) else { return };
+        // Проверка стоит, а запись с её начала правили: последняя проба — о прежнем сервере.
+        let check = shown(&self.id, t, self.checked.as_ref().map(|c| (c, self.checker.view(t.check(), crate::unix_now()))));
+        self.w.checks.set(&self.id, t.probe(), check.clone());
+        let Some(e) = e else { return };
+        let entry = self.w.checks.push(e);
+        if self.w.bus.viewers() {
+            let data = serde_json::json!({ "entry": entry, "check": check });
+            self.w.bus.publish(BusEvent::Stream { name: "pingcheck".to_owned(), data });
+        }
     }
 
     fn busy(&self) -> bool {
@@ -431,6 +669,7 @@ impl Task {
 
     fn set_reason(&mut self, r: Option<Reason>) {
         self.on_cmd = None;
+        self.before_repair = None;
         self.change_mem(|m| {
             let changed = m.reason != r;
             m.reason = r;
@@ -741,7 +980,8 @@ impl Task {
     /// Кроме того перенацеливание идёт и на том же IP: у kernel — всегда (финальное ревью
     /// C1: устройство WAN пересоздано — строка маршрута ушла вместе с ним, а хуки пачки
     /// дают `Up`/`Addr` или ничего); в авто-режиме — когда выбор WAN сменился (I4: вернулся
-    /// предпочтительный, failback). Резолв не удался — тогда на известном адресе.
+    /// предпочтительный, failback). Резолв не удался — тогда на известном адресе. Повтор на
+    /// живом связь не рвёт (строка заменяется, а не снимается) и на флеш не пишет.
     async fn reresolve(&mut self, t: &Tunnel, map: &BTreeMap<String, Iface>) {
         let kernel = t.backend() == Backend::Kernel;
         let failback = *t.wan() == WanRef::Auto && {
@@ -749,19 +989,6 @@ impl Task {
             // Активный неизвестен (nativewg после рестарта ядра) — сравнивать не с чем.
             let active = self.active_wan(t);
             picked.is_some() && active.is_some() && picked != active
-        };
-        // Правка не применена — туннель работает на сервере, которого в записи уже нет.
-        let server = &t.working_peer().unwrap_or(t.peer()).endpoint;
-        let ep = match route::resolve_endpoint(&*self.w.dns, server).await {
-            Ok(ep) => ep,
-            Err(e) => {
-                crate::log::warn(format_args!("туннель {}: перерезолв endpoint: {e}", self.id));
-                let known = if kernel { self.working_endpoint(t).await } else { self.mem.borrow().endpoint };
-                match known {
-                    Some(ep) if kernel || failback => ep,
-                    _ => return,
-                }
-            }
         };
         // Память пуста (рестарт ядра): kernel — адрес маршрута до endpoint; nativewg — адрес
         // пира в ядре (без DNS), он же — в память.
@@ -782,6 +1009,19 @@ impl Task {
                 }
             };
         }
+        // Правка не применена — туннель работает на сервере, которого в записи уже нет.
+        let server = &t.working_peer().unwrap_or(t.peer()).endpoint;
+        let ep = match route::resolve_keeping(&*self.w.dns, server, known).await {
+            Ok(ep) => ep,
+            Err(e) => {
+                crate::log::warn(format_args!("туннель {}: перерезолв endpoint: {e}", self.id));
+                let known = if kernel { self.working_endpoint(t).await } else { self.mem.borrow().endpoint };
+                match known {
+                    Some(ep) if kernel || failback => ep,
+                    _ => return,
+                }
+            }
+        };
         if known != Some(ep.ip()) || kernel || failback {
             self.retarget(t, map, ep, false).await;
         }
@@ -848,7 +1088,10 @@ impl Task {
             Backend::Kernel => {
                 let tg = match self.target(t, map, parent_proven) {
                     Ok(tg) => tg,
-                    Err(r) => return self.set_reason(Some(r)),
+                    Err(r) => {
+                        self.set_reason(Some(r));
+                        return;
+                    }
                 };
                 (kernel::retarget(&self.w, &self.id, ep, tg.wan(), tg.parent.as_deref()).await, tg.wan_id)
             }
@@ -1191,6 +1434,8 @@ impl Task {
         self.stepped(report.sent, t);
         match report.result {
             Ok(Started::Up(ep)) => {
+                // Причина снимается мимо `set_reason` — и отметка о ней здесь.
+                self.before_repair = None;
                 self.restarting = false;
                 self.change_mem(|m| {
                     let before = m.clone();
@@ -1656,7 +1901,7 @@ mod tests {
             loop {
                 match self.notices.as_mut().unwrap().try_recv() {
                     Ok(Notice::Up(id)) => return id == self.id,
-                    Ok(Notice::Changed(_)) => {}
+                    Ok(_) => {}
                     Err(_) => return false,
                 }
             }
@@ -3722,6 +3967,11 @@ mod tests {
         fn set(&self, r: Result<&str, &str>) {
             *self.answer.lock().unwrap() = Some(r.map(|a| vec![a.parse().unwrap()]).map_err(str::to_owned));
         }
+
+        /// Несколько адресов; порядок в каждом ответе — следующий по кругу.
+        fn set_all(&self, ips: &[&str]) {
+            *self.answer.lock().unwrap() = Some(Ok(ips.iter().map(|a| a.parse().unwrap()).collect()));
+        }
     }
 
     impl route::Resolve for SwapDns {
@@ -3730,7 +3980,11 @@ mod tests {
             host: &'a str,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<IpAddr>, String>> + Send + 'a>> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let r = self.answer.lock().unwrap().clone().unwrap_or_else(|| Err(format!("{host}: нет ответа")));
+            let mut answer = self.answer.lock().unwrap();
+            let r = answer.clone().unwrap_or_else(|| Err(format!("{host}: нет ответа")));
+            if let Some(Ok(ips)) = &mut *answer {
+                ips.rotate_left(1);
+            }
             Box::pin(async move { r })
         }
     }
@@ -3999,6 +4253,30 @@ mod tests {
         assert_eq!(x.posts(), Vec::<Value>::new());
         assert_eq!(x.mem().endpoint, Some("192.0.2.7:51820".parse().unwrap()));
         assert_eq!(x.reason(), None);
+    }
+
+    // pingcheck B11: адрес держится, пока он среди ответов, а смена WAN kernel перенацеливает и на нём (C1).
+    // Мутация: первый адрес ответа вместо прежнего → `awg set` и POST с другим, красный.
+    #[tokio::test(start_paused = true)]
+    async fn wan_change_keeps_address_still_in_answer() {
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "disabled", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+            let dns = x.swap_dns();
+            dns.set_all(&["192.0.2.1", "192.0.2.7"]);
+            x.converge().await;
+            let ep = x.mem().endpoint.unwrap();
+            for _ in 0..3 {
+                x.f.clear();
+                x.lines_from = x.rec.lines().len();
+                x.ev(Event::Wan(WanChange::Addr("PPPoE0".into())));
+                x.sync().await;
+                assert_eq!(x.mem().endpoint, Some(ep), "{be:?}");
+                assert_eq!(x.posts(), Vec::<Value>::new(), "{be:?}");
+                let route = format!("route replace {}/32", ep.ip());
+                assert_eq!(has(&x.lines(), &route), be == Be::K, "{be:?}: {:?}", x.lines());
+                assert!(!has(&x.lines(), "route del"), "{be:?}: {:?}", x.lines());
+            }
+        }
     }
 
     // Перенацеливание nativewg — команды NDMS: их хуки повтором отказа не служат, чужой хук после
@@ -6230,5 +6508,723 @@ mod tests {
         x.sync().await;
         assert_eq!(x.reason(), None);
         assert_eq!(x.ups(), [true]);
+    }
+
+    // --- Проверка туннеля (pingcheck B2–B6) ---
+
+    use crate::tunnel::checks::Transition;
+    use crate::tunnel::probe::FakeProbe;
+    use awgm_proto::check::{CheckEdit, CheckMethod, CheckProbe, CheckSettings, CheckState, TunnelCheck};
+
+    const NO_LINK: Option<CheckCause> = Some(CheckCause::NoLink);
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    impl Fx {
+        /// Пробы — подставные; карта знает интерфейсы, список ради проверки не нужен. До `go`.
+        async fn fake_probe(&mut self) -> Arc<FakeProbe> {
+            let p = Arc::new(FakeProbe::default());
+            self.w.probe = p.clone();
+            self.w.ndms.ifaces().snapshot(Duration::MAX).await.unwrap();
+            p
+        }
+
+        fn check(&self) -> TunnelCheck {
+            self.w.checks.view(&self.id).expect("состояния проверки нет").1
+        }
+
+        fn log(&self) -> Vec<LogEntry> {
+            self.w.checks.log(Some(&self.id), 0).0
+        }
+
+        /// Прошло `n` секунд, всё накопившееся разобрано.
+        async fn pass(&self, n: u64) {
+            tokio::time::sleep(secs(n)).await;
+            self.sync().await;
+        }
+
+        fn new_endpoint(&self) -> record::TunnelEdit {
+            let p = self.t().peer().clone();
+            let e = record::PeerEdit {
+                public_key: p.public_key,
+                preshared_key: None,
+                endpoint: "192.0.2.9:51820".into(),
+                allowed_ips: p.allowed_ips,
+                persistent_keepalive: p.persistent_keepalive,
+            };
+            record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }
+        }
+    }
+
+    fn check_edit(e: CheckEdit) -> record::TunnelEdit {
+        record::TunnelEdit { check: Some(e), ..record::TunnelEdit::default() }
+    }
+
+    fn dev_of(be: Be) -> Option<&'static str> {
+        (be == Be::K).then_some("amneziawg")
+    }
+
+    /// Поднятый туннель принят, первая проба — в полёте.
+    async fn probed(be: Be, after: u64, cause: Option<CheckCause>) -> (Fx, Arc<FakeProbe>) {
+        let mut x = fx(be, "running", dev_of(be), |_| {}).await;
+        let p = x.fake_probe().await;
+        p.answer(secs(after), cause);
+        x.adopted().await;
+        assert_eq!(p.count(), 1);
+        (x, p)
+    }
+
+    // B5. Мутация: срок следующей — от конца пробы → 0, 52, 104, красный.
+    #[tokio::test(start_paused = true)]
+    async fn probe_starts_at_once_then_by_period() {
+        let (x, p) = probed(Be::K, 7, None).await;
+        x.pass(100).await;
+        let runs = p.runs();
+        let at: Vec<u64> = runs.iter().map(|(t, _)| (*t - runs[0].0).as_secs()).collect();
+        assert_eq!(at, [0, 45, 90]);
+        let s = &runs[0].1;
+        assert_eq!((s.iface.as_str(), s.method), ("opkgtun3", CheckMethod::Http));
+        let c = x.check();
+        assert_eq!((c.state, c.last.unwrap().latency_ms), (CheckState::Ok, Some(40)));
+    }
+
+    // B3. Интерфейс поднят не нами. Мутация: условие без `enabled` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn disabled_tunnel_not_probed() {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        let p = x.fake_probe().await;
+        x.intent(false).await;
+        x.go();
+        x.ev(Event::World);
+        x.pass(100).await;
+        assert_eq!((p.count(), x.check().state), (0, CheckState::Paused));
+        x.intent(true).await;
+        x.ev(Event::World);
+        x.sync().await;
+        assert_eq!(p.count(), 1);
+    }
+
+    // B3. Мутация: условие без `check.enabled` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn check_off_not_probed() {
+        let mut x = fx(Be::N, "running", None, |c| c.check = Some(CheckEdit { enabled: Some(false), ..CheckEdit::default() })).await;
+        let p = x.fake_probe().await;
+        x.adopted().await;
+        x.pass(100).await;
+        x.ev(Event::CheckNow);
+        x.sync().await;
+        assert_eq!((p.count(), x.check().state, x.log()), (0, CheckState::Off, vec![]));
+        // Включили — проба сразу; выключили посреди неё — брошена.
+        x.edit(check_edit(CheckEdit { enabled: Some(true), ..CheckEdit::default() })).await;
+        assert_eq!((p.count(), p.live(), x.check().state), (1, 1, CheckState::Waiting));
+        x.edit(check_edit(CheckEdit { enabled: Some(false), ..CheckEdit::default() })).await;
+        until(|| p.live() == 0).await;
+        assert_eq!(x.check().state, CheckState::Off);
+    }
+
+    // B4. Мутация: `sync_check` без `admin_up` → проба живёт, красный.
+    #[tokio::test(start_paused = true)]
+    async fn iface_down_pauses() {
+        for be in [Be::K, Be::N] {
+            let (x, p) = probed(be, 0, None).await;
+            x.pass(1).await;
+            p.hang();
+            x.pass(45).await;
+            assert_eq!((p.count(), p.live(), x.check().state), (2, 1, CheckState::Ok), "{be:?}");
+            x.disabled_burst().await;
+            // Сразу, а не когда выключение не нами дойдёт до намерения записи.
+            assert_eq!((x.t().enabled(), x.check().state), (true, CheckState::Paused), "{be:?}");
+            until(|| p.live() == 0).await;
+            x.pass(100).await;
+            assert_eq!((p.count(), x.check().state), (2, CheckState::Paused), "{be:?}");
+            let log = x.log();
+            assert_eq!(log.last().unwrap().transition, Some(Transition::Paused), "{be:?}: {log:?}");
+            assert_eq!(log.len(), 2, "{be:?}: {log:?}");
+        }
+    }
+
+    // B4. Мутация: первая проба после паузы — через период → красный.
+    #[tokio::test(start_paused = true)]
+    async fn iface_up_resumes_with_immediate_probe() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        let p = x.fake_probe().await;
+        p.answer(Duration::ZERO, None);
+        x.converge().await;
+        assert_eq!(p.count(), 1);
+        x.pass(1).await;
+        x.disabled_burst().await;
+        let paused = p.count();
+        x.hooks(Be::N.burst(11..=18, 110..=113), true).await;
+        assert_eq!(p.count(), paused + 1);
+        x.pass(1).await;
+        let log = x.log();
+        assert_eq!(log.last().unwrap().transition, Some(Transition::Resumed), "{log:?}");
+        assert_eq!(x.check().state, CheckState::Ok);
+    }
+
+    // B6, П2. Мутация: `check_edited` без сравнения `peer` → второй пробы нет, красный.
+    #[tokio::test(start_paused = true)]
+    async fn endpoint_edit_restarts_probe() {
+        for be in [Be::K, Be::N] {
+            let (x, p) = probed(be, 20, NO_LINK).await;
+            p.answer(secs(1), None);
+            x.edit(x.new_endpoint()).await;
+            if be == Be::K {
+                // Правка у kernel — холодный старт: интерфейс поднят, когда об этом скажет хук.
+                assert_eq!(x.check().state, CheckState::Paused);
+                x.hooks(be.burst(11..=11, 110..=110), true).await;
+            }
+            assert_eq!((p.count(), x.check().state), (2, CheckState::Waiting), "{be:?}");
+            x.pass(30).await;
+            let log = x.log();
+            assert!(log.iter().all(|e| e.cause.is_none()), "{be:?}: {log:?}");
+            assert!(log.last().is_some_and(|e| e.ok && e.server_changed), "{be:?}: {log:?}");
+        }
+    }
+
+    // П2: итог пробы ждёт в канале, пока идёт шаг, а за шагом в очереди — смена сервера: итог —
+    // о прежнем, в счёт не идёт. Мутация: итог любого поколения засчитан → провал в журнале, красный.
+    #[tokio::test(start_paused = true)]
+    async fn late_answer_of_old_server_dropped() {
+        let (x, p) = probed(Be::N, 5, NO_LINK).await;
+        x.f.rule("description", Reply::Delay(secs(10), Box::new(Reply::Ok)));
+        for e in [x.rename(), x.new_endpoint()] {
+            let old = x.t();
+            x.owned(move |d, id| record::edit(d, id, e, None)).await;
+            x.ev(Event::Edited(Box::new(old)));
+        }
+        p.hang();
+        x.sync().await;
+        assert!(x.posts().iter().any(|v| v.to_string().contains("renamed")), "{:?}", x.posts());
+        x.pass(1).await;
+        assert_eq!((p.count(), x.log(), x.check().state), (2, vec![], CheckState::Waiting));
+    }
+
+    // Р14 и П2: правка kernel ждёт DNS — туннель на прежнем сервере, и его ответы новому не засчитаны: проверка
+    // на паузе, пока холодный старт не прошёл. Мутация: проба идёт и у ждущей правки → красный.
+    #[tokio::test(start_paused = true)]
+    async fn waiting_edit_is_not_probed() {
+        let mut x = fx(Be::K, "running", dev_of(Be::K), |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+        let dns = x.swap_dns();
+        dns.set(Ok("192.0.2.5"));
+        let p = x.fake_probe().await;
+        p.answer(Duration::ZERO, None);
+        x.adopted().await;
+        x.wg.set("opkgtun3", vec![live("192.0.2.5:51820", true)]);
+        dns.set(Err("нет ответа"));
+        x.pass(1).await;
+        assert_eq!(x.check().state, CheckState::Ok);
+        tokio::time::sleep(OWN_WINDOW * 2).await;
+        x.edit(x.new_server()).await;
+        assert!(x.t().restart_pending());
+        let (was, rows) = (p.count(), x.log().len());
+        x.pass(100).await;
+        assert_eq!((p.count(), x.check().state), (was, CheckState::Paused));
+        assert!(x.log()[rows..].iter().all(|e| !e.ok && !e.server_changed), "{:?}", x.log());
+        dns.set(Ok("192.0.2.77"));
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert!(!x.t().restart_pending(), "{:?}", x.reason());
+        x.hooks(Be::K.burst(11..=11, 110..=110), true).await;
+        x.pass(1).await;
+        assert!(p.count() > was);
+        assert_eq!(x.check().state, CheckState::Ok);
+        assert!(x.log().last().is_some_and(|e| e.ok && e.server_changed), "{:?}", x.log());
+    }
+
+    // П2: правка уже в хранилище, а её событие ещё не в очереди (`edit_body`): итог — о прежнем сервере.
+    // Мутация: счёт без сверки записи → лечение и `failed`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn edit_stored_before_event_drops_answer() {
+        for be in [Be::K, Be::N] {
+            let period = check_edit(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() });
+            let (x, _p) = probed(be, 10, NO_LINK).await;
+            for e in [x.new_endpoint(), x.new_mtu(), period] {
+                let (mut x, p) = probed(be, 10, NO_LINK).await;
+                // Два провала засчитаны, третья проба летит.
+                x.pass(95).await;
+                assert_eq!((p.count(), p.live(), x.check().fails), (3, 1, 2), "{be:?}");
+                let old = x.t();
+                x.owned(move |d, id| record::edit(d, id, e, None)).await;
+                x.pass(10).await;
+                assert_eq!((x.check_events(), x.log().len(), x.check().fails), (vec![], 2, 2), "{be:?}");
+                assert_eq!((x.lines(), x.posts()), (vec![], vec![]), "{be:?}");
+                x.ev(Event::Edited(Box::new(old)));
+                x.sync().await;
+                let c = x.check();
+                assert_eq!((c.fails, c.last), (0, None), "{be:?}");
+            }
+        }
+    }
+
+    // То же, а правка или выключение легли, пока шло лечение. Мутации: без сверки после него → `failed`;
+    // счёт не возвращён → `recovered` от нового сервера без `failed`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn edit_stored_during_repair_withholds_failed() {
+        for off in [true, false] {
+            let (mut x, p, _dns) = moved(Be::N).await;
+            x.f.rule("192.0.2.77", Reply::Delay(secs(10), Box::new(Reply::Ok)));
+            // Третья проба кончилась на 91-й секунде, лечение — до 101-й.
+            tokio::time::sleep(secs(95)).await;
+            assert_eq!((x.posts().len(), x.check().fails), (1, 2), "{:?}", x.posts());
+            let (old, e) = (x.t(), x.new_endpoint());
+            x.owned(move |d, id| if off { record::set_enabled(d, id, false) } else { record::edit(d, id, e, None) }).await;
+            x.pass(10).await;
+            assert_eq!((x.check_events(), x.log().iter().filter(|e| e.transition == Some(Transition::Failed)).count()), (vec![], 0));
+            if off {
+                continue;
+            }
+            p.answer(secs(1), None);
+            x.ev(Event::Edited(Box::new(old)));
+            x.pass(5).await;
+            assert_eq!((x.check_events(), x.check().state), (vec![], CheckState::Ok));
+            assert!(x.log().last().is_some_and(|e| e.ok && e.server_changed), "{:?}", x.log());
+        }
+    }
+
+    // Туннель опущен — последняя проба не о нём, и после правки тоже. Мутация: `pause` пробу оставляет → красный.
+    #[tokio::test(start_paused = true)]
+    async fn lowered_iface_forgets_last_answer() {
+        let (x, _p) = probed(Be::K, 1, NO_LINK).await;
+        x.pass(5).await;
+        assert!(x.check().last.is_some());
+        x.disabled_burst().await;
+        assert_eq!((x.check().state, x.check().last), (CheckState::Paused, None));
+        x.edit(x.new_endpoint()).await;
+        assert_eq!((x.check().state, x.check().last), (CheckState::Paused, None));
+    }
+
+    // Мутации: `check` в сравнении `kernel_edit` вместе со снятием обхода в `handle`; один снятый обход
+    // (у лежащего правка повторяет шаг) → красный.
+    #[tokio::test(start_paused = true)]
+    async fn check_only_edit_sends_nothing() {
+        let period = |n| check_edit(CheckEdit { interval_sec: Some(n), ..CheckEdit::default() });
+        for be in [Be::K, Be::N] {
+            let (x, p) = probed(be, 0, None).await;
+            x.edit(period(60)).await;
+            assert_eq!((x.posts(), x.lines()), (vec![], vec![]), "{be:?}");
+            assert!(!x.t().stale(), "{be:?}");
+            assert_eq!((p.count(), x.check().settings.interval_sec), (2, 60), "{be:?}");
+            // Лежит с причиной, которую снимает правка.
+            let mut x = fx(be, "disabled", None, |_| {}).await;
+            x.f.rule("\"up\":true", Reply::Status("busy"));
+            x.go();
+            x.ev(Event::Enable);
+            x.sync().await;
+            assert!(matches!(x.reason(), Some(Reason::Rejected(_))), "{be:?}: {:?}", x.reason());
+            let before = x.sent();
+            x.edit(period(60)).await;
+            assert_eq!(x.sent(), before, "{be:?}");
+        }
+    }
+
+    // Первая удача из `down` — `tunnel.changed`: состояние то же, но связь через туннель уже есть, и модуль
+    // не ждёт второй. Рядовая удачная проба события не даёт. Мутации: без `rising` → 0 вместо 1; событие на
+    // каждую удачную пробу → не 0 в конце; красный.
+    #[tokio::test(start_paused = true)]
+    async fn first_success_in_down_is_announced() {
+        let (mut x, p) = probed(Be::N, 1, Some(CheckCause::NotWarp)).await;
+        x.pass(95).await;
+        assert_eq!(x.check().state, CheckState::Down);
+        p.answer(secs(1), None);
+        x.changes();
+        x.pass(45).await;
+        assert_eq!((x.check().state, x.changes()), (CheckState::Down, 1));
+        x.pass(45).await;
+        assert_eq!(x.check().state, CheckState::Ok);
+        x.changes();
+        x.pass(90).await;
+        assert_eq!((x.check().state, x.changes()), (CheckState::Ok, 0));
+    }
+
+    // П4. Мутация: `path_ok = true` → `down`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn fail_without_wan_not_counted() {
+        let (x, p) = probed(Be::N, 1, NO_LINK).await;
+        x.no_wan();
+        x.pass(150).await;
+        assert_eq!(p.count(), 4);
+        let log = x.log();
+        // Пауза записана один раз, счёта в ней нет.
+        assert_eq!((x.check().state, x.check().fails, log.len()), (CheckState::Paused, 0, 1), "{log:?}");
+        assert_eq!((log[0].cause, log[0].transition), (NO_LINK, Some(Transition::Paused)));
+        // WAN вернулся — счёт пошёл.
+        x.wan.lock().unwrap().update(&map_from_fixture(KN1810), &BTreeSet::new(), &|_| Some("eth3".into()));
+        x.pass(45).await;
+        assert_eq!((x.check().state, x.check().fails), (CheckState::Waiting, 1));
+    }
+
+    fn parent_check(cause: Option<CheckCause>) -> TunnelCheck {
+        let last = CheckProbe { at: 1, ok: cause.is_none(), latency_ms: None, colo: String::new(), loc: String::new(), cause, error: String::new() };
+        let state = if cause.is_none() { CheckState::Ok } else { CheckState::Failing };
+        TunnelCheck { settings: CheckSettings::default(), state, fails: 0, failing_since: None, target: String::new(), last: Some(last) }
+    }
+
+    // П4. Мутации: у родителя смотреть только на интерфейс → `failed` в первом случае; родитель здоров без
+    // своего WAN → в последнем, красный.
+    #[tokio::test(start_paused = true)]
+    async fn fail_with_dead_parent_not_counted() {
+        let parent: TunnelId = PARENT.parse().unwrap();
+        for (parent_conf, cause, wan, want) in [
+            ("running", NO_LINK, true, CheckState::Paused),
+            ("running", None, true, CheckState::Down),
+            // Выход родителя не в том месте, но трафик через него идёт.
+            ("running", Some(CheckCause::SkippedPlace), true, CheckState::Down),
+            ("disabled", None, true, CheckState::Paused),
+            ("running", None, false, CheckState::Paused),
+        ] {
+            let case = format!("{parent_conf} {cause:?} {wan}");
+            let mut x = child_with(&parent, parent_conf, "running", Some("amneziawg")).await;
+            let p = x.fake_probe().await;
+            p.answer(secs(1), NO_LINK);
+            x.w.checks.set(&parent, x.t().probe(), parent_check(cause));
+            if !wan {
+                x.no_wan();
+            }
+            // Задача `child_with` держит прежний мир — новая с подставной пробой.
+            x.go();
+            x.ev(Event::World);
+            x.pass(100).await;
+            assert_eq!((p.count(), x.check().state), (3, want), "{case}");
+        }
+    }
+
+    // П6. Мутация: `load.changed()` на каждый итог → красный.
+    #[tokio::test(start_paused = true)]
+    async fn routine_success_is_silent() {
+        let (mut x, p) = probed(Be::N, 1, None).await;
+        x.changes();
+        tokio::time::sleep(secs(10)).await;
+        assert_eq!(x.changes(), 1, "waiting → ok");
+        // Своё окно приёма позади: его проба — тоже работа задачи.
+        tokio::time::sleep(secs(90)).await;
+        x.changes();
+        tokio::time::sleep(secs(450)).await;
+        assert_eq!((p.count(), x.log().len()), (13, 13));
+        assert_eq!(x.changes(), 0);
+        // Первый провал — смена состояния, второй — рядовой, третий — порог.
+        p.answer(secs(1), NO_LINK);
+        for want in [1, 0, 1] {
+            tokio::time::sleep(secs(45)).await;
+            assert_eq!(x.changes(), want);
+        }
+    }
+
+    // B2, B11. Файл заменяется записью целиком: тот же inode — записи не было. Адресов у имени два, порядок
+    // каждый раз другой. Мутации: первый адрес ответа вместо прежнего → `core.json` переписан, у nativewg —
+    // POST; прежний адрес перенацеливает и nativewg → POST, красный.
+    #[tokio::test(start_paused = true)]
+    async fn probes_write_no_flash() {
+        use std::os::unix::fs::MetadataExt;
+        for be in [Be::K, Be::N] {
+            let mut x = fx(be, "running", dev_of(be), |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+            let dns = x.swap_dns();
+            dns.set_all(&["192.0.2.1", "192.0.2.7"]);
+            let p = x.fake_probe().await;
+            p.answer(secs(1), NO_LINK);
+            x.adopted().await;
+            let core = x._d.join("core.json");
+            let stat = || std::fs::metadata(&core).map(|m| (m.ino(), m.mtime_nsec(), m.len())).unwrap();
+            let (before, asked) = (stat(), dns.calls.load(Ordering::SeqCst));
+            x.pass(45 * 99 + 10).await;
+            assert_eq!((p.count(), x.check().fails), (100, 100), "{be:?}");
+            assert_eq!(dns.calls.load(Ordering::SeqCst) - asked, 33, "{be:?}");
+            assert_eq!((stat(), x.posts()), (before, vec![]), "{be:?}");
+            // kernel ставит адрес и маршрут заново, но те же.
+            let ip = x.mem().endpoint.unwrap().ip();
+            let (lines, want) = (x.lines(), if be == Be::K { 33 } else { 0 });
+            for cmd in [format!("endpoint {ip}:51820"), format!("route get {ip} "), format!("route replace {ip}/32 "), RENEW.into()] {
+                assert_eq!(lines.iter().filter(|l| l.contains(&cmd)).count(), want, "{be:?} {cmd}: {lines:?}");
+            }
+            assert_eq!(lines.len(), 4 * want, "{be:?}: {lines:?}");
+        }
+    }
+
+    // B2. Мутация: `counted` считает `CheckNow` → `tunnel.changed`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn probe_not_busy() {
+        let (mut x, p) = probed(Be::K, 7, None).await;
+        x.wg.set("opkgtun3", vec![peer(Some(now_unix()), 1, 1)]);
+        assert_eq!((x.mem().busy, x.observed().await), (false, State::Running));
+        x.changes();
+        x.ev(Event::CheckNow);
+        assert!(!x.mem().busy);
+        x.sync().await;
+        assert_eq!((p.live(), x.changes(), x.observed().await), (1, 0, State::Running));
+    }
+
+    // B20. Мутация: `CheckNow` без условия «проба не в полёте» → вторая проба, красный.
+    #[tokio::test(start_paused = true)]
+    async fn check_now_skips_probe_in_flight() {
+        let (x, p) = probed(Be::N, 7, None).await;
+        x.ev(Event::CheckNow);
+        x.sync().await;
+        assert_eq!(p.count(), 1);
+        x.pass(10).await;
+        let asked = Instant::now();
+        x.ev(Event::CheckNow);
+        x.pass(100).await;
+        // Внеочередная идёт в счёт, и период — от неё.
+        let at: Vec<u64> = p.runs().iter().skip(1).map(|(t, _)| (*t - asked).as_secs()).collect();
+        assert_eq!((at, x.log().len()), (vec![0, 45, 90], 4));
+    }
+
+    // B20: туннель не работает — запись без пробы и счёта, как и состояние.
+    #[tokio::test(start_paused = true)]
+    async fn check_now_of_lowered_iface_logged_as_skipped() {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        let p = x.fake_probe().await;
+        x.go();
+        x.ev(Event::CheckNow);
+        x.sync().await;
+        let log = x.log();
+        assert_eq!((p.count(), log.len(), x.check().state), (0, 1, CheckState::Paused));
+        assert_eq!((log[0].error.as_str(), log[0].transition, log[0].threshold), ("пропущено: проверка сейчас не идёт", None, 0));
+    }
+
+    // --- Порог (pingcheck B11, B13, B17) ---
+
+    const RENEW: &str = "listen-port 0";
+
+    impl Fx {
+        /// События модулям, уже отправленные задачей.
+        fn check_events(&mut self) -> Vec<CheckEvent> {
+            let rx = self.notices.as_mut().unwrap();
+            std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|n| if let Notice::Check(_, e) = n { Some(e) } else { None }).collect()
+        }
+
+        fn renewed(&self) -> usize {
+            self.lines().iter().filter(|l| l.contains(RENEW)).count()
+        }
+    }
+
+    /// Принятый туннель без связи, чьё имя уже ведёт на другой адрес.
+    async fn moved(be: Be) -> (Fx, Arc<FakeProbe>, Arc<SwapDns>) {
+        let mut x = fx(be, "running", dev_of(be), |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+        let dns = x.swap_dns();
+        dns.set(Ok("192.0.2.1"));
+        let p = x.fake_probe().await;
+        p.answer(secs(1), NO_LINK);
+        x.adopted().await;
+        dns.set(Ok("192.0.2.77"));
+        (x, p, dns)
+    }
+
+    // Мутация: порог без перерезолва → прежний адрес, красный.
+    #[tokio::test(start_paused = true)]
+    async fn threshold_reresolves_domain_endpoint() {
+        for be in [Be::K, Be::N] {
+            let (x, p, dns) = moved(be).await;
+            // Два провала — порога нет, имя не спрашивается.
+            let asked = dns.calls.load(Ordering::SeqCst);
+            x.pass(50).await;
+            assert_eq!((p.count(), dns.calls.load(Ordering::SeqCst)), (2, asked), "{be:?}");
+            x.pass(50).await;
+            assert_eq!((p.count(), x.check().state), (3, CheckState::Down), "{be:?}");
+            assert_eq!(x.mem().endpoint, Some("192.0.2.77:51820".parse().unwrap()), "{be:?}");
+            let sent = format!("{:?}{:?}", x.lines(), x.posts());
+            assert!(sent.contains("192.0.2.77"), "{be:?}: {sent}");
+            // Интерфейс не опускался, причины нет.
+            assert_eq!((x.ups(), x.reason()), (vec![], None), "{be:?}");
+            assert!(!sent.contains("link del"), "{be:?}: {sent}");
+        }
+    }
+
+    // У nativewg порт ведёт NDMS. Мутация: порт — любому бэкенду → красный.
+    #[tokio::test(start_paused = true)]
+    async fn threshold_renews_kernel_port_only() {
+        for (be, want) in [(Be::K, 1), (Be::N, 0)] {
+            let (mut x, _p) = probed(be, 1, NO_LINK).await;
+            x.pass(100).await;
+            assert_eq!((x.renewed(), x.check_events()), (want, vec![CheckEvent::Failed]), "{be:?}: {:?}", x.lines());
+        }
+        // Устройства не стало, а хука ещё нет: это опущенный интерфейс, а не порог.
+        let (mut x, _p) = probed(Be::K, 1, NO_LINK).await;
+        x.pass(50).await;
+        std::fs::remove_dir_all(x.w.sysfs.join(Be::K.kernel())).unwrap();
+        x.pass(100).await;
+        assert_eq!((x.lines(), x.check_events(), x.check().state), (vec![], vec![], CheckState::Paused));
+    }
+
+    // П5: связь есть — чинить нечего. Мутация: лечение без условия на причину → красный.
+    #[tokio::test(start_paused = true)]
+    async fn skipped_place_has_no_repair() {
+        for cause in [CheckCause::SkippedPlace, CheckCause::NotWarp] {
+            let (mut x, _p) = probed(Be::K, 1, Some(cause)).await;
+            x.pass(100).await;
+            assert_eq!((x.check_events(), x.check().state), (vec![CheckEvent::Failed], CheckState::Down), "{cause:?}");
+            assert_eq!((x.lines(), x.posts()), (vec![], vec![]), "{cause:?}");
+        }
+    }
+
+    // B13. Мутация: лечение один раз на переход в `down` → красный.
+    #[tokio::test(start_paused = true)]
+    async fn repair_repeats_every_series() {
+        let (mut x, p) = probed(Be::K, 1, NO_LINK).await;
+        x.pass(45 * 5 + 10).await;
+        assert_eq!((p.count(), x.renewed()), (6, 2), "{:?}", x.lines());
+        assert_eq!(x.check_events(), [CheckEvent::Failed; 2]);
+        // Восстановление — событие без команд.
+        p.answer(secs(1), None);
+        x.pass(90).await;
+        assert_eq!((x.renewed(), x.check_events()), (2, vec![CheckEvent::Recovered]));
+    }
+
+    // Строка маршрута пропала (её снесли, запись о ней цела), адрес сервера прежний: лечение ставит её, а живую
+    // заменяет — не снимает. Мутации: kernel на прежнем адресе без команд; строка снимается перед постановкой →
+    // красный.
+    #[tokio::test(start_paused = true)]
+    async fn repair_restores_missing_route() {
+        let (x, _p) = probed(Be::K, 1, NO_LINK).await;
+        let route = x.t().endpoint_route().cloned();
+        assert!(route.is_some());
+        x.pass(95).await;
+        let lines = x.lines();
+        let want = ["endpoint 192.0.2.1:51820", "route get 192.0.2.1 ", "route replace 192.0.2.1/32 ", RENEW];
+        assert_eq!(lines.len(), want.len(), "{lines:?}");
+        assert!(lines.iter().zip(want).all(|(l, w)| l.contains(w)), "{lines:?}");
+        assert_eq!((x.t().endpoint_route().cloned(), x.reason()), (route, None));
+    }
+
+    // Причина отказа лечения уходит вместе с `recovered`: туннель работает. Мутации: не снимать; вторая серия с
+    // той же причиной считается чужой → `error`, красный.
+    #[tokio::test(start_paused = true)]
+    async fn recovered_clears_repair_reason() {
+        for series in [1, 2] {
+            let (mut x, p) = probed(Be::K, 1, NO_LINK).await;
+            x.rec.rule("route replace", Run::Fail);
+            x.pass(45 * (3 * series - 1) + 5).await;
+            assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+            x.wg.set("opkgtun3", vec![peer(Some(now_unix()), 1, 1)]);
+            assert!(matches!(x.observed().await, State::Error(_)));
+            p.answer(secs(1), None);
+            x.pass(45).await;
+            assert!(x.reason().is_some(), "первый успех из двух");
+            x.changes();
+            tokio::time::sleep(secs(45)).await;
+            assert_eq!((x.reason(), x.observed().await), (None, State::Running), "{series}");
+            let last = std::iter::from_fn(|| x.notices.as_mut().unwrap().try_recv().ok()).collect::<Vec<_>>();
+            let at = |f: fn(&Notice) -> bool| last.iter().position(f);
+            let changed = at(|n| matches!(n, Notice::Changed(_)));
+            assert!(changed.is_some() && changed < at(|n| matches!(n, Notice::Check(_, CheckEvent::Recovered))), "{series}");
+        }
+    }
+
+    // Чужая причина `recovered` переживает: отказ поднятия — с тем же текстом, что у лечения, и перекрытый им;
+    // WAN — поставленная после лечения. Мутации: снимать любую; `set_reason` не забывает о лечении → красный.
+    #[tokio::test(start_paused = true)]
+    async fn recovered_keeps_foreign_reason() {
+        for repair_fails_at in ["route replace", "endpoint"] {
+            let mut x = fx(Be::K, "running", dev_of(Be::K), |_| {}).await;
+            x.rec.rule("route replace", Run::Fail);
+            x.rec.rule(repair_fails_at, Run::Fail);
+            let p = x.fake_probe().await;
+            p.answer(secs(1), NO_LINK);
+            x.go();
+            x.ev(Event::Boot);
+            x.sync().await;
+            let start = x.reason();
+            assert!(matches!(start, Some(Reason::Kernel(_))), "{start:?}");
+            x.pass(95).await;
+            assert_eq!(x.reason() == start, repair_fails_at == "route replace", "{:?}", x.reason());
+            p.answer(secs(1), None);
+            x.pass(90).await;
+            assert_eq!((x.check_events(), x.reason()), (vec![CheckEvent::Failed, CheckEvent::Recovered], start), "{repair_fails_at}");
+        }
+
+        let mut x = fx(Be::K, "running", dev_of(Be::K), |c| c.wan = WanRef::Iface("PPPoE0".into())).await;
+        let p = x.fake_probe().await;
+        p.answer(secs(1), NO_LINK);
+        x.adopted().await;
+        x.rec.rule("route replace", Run::Fail);
+        x.pass(95).await;
+        assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+        x.no_wan();
+        x.ev(Event::Wan(WanChange::Down("PPPoE0".into())));
+        p.answer(secs(1), None);
+        x.pass(90).await;
+        assert_eq!((x.check_events(), x.reason()), (vec![CheckEvent::Failed, CheckEvent::Recovered], Some(Reason::WanDown)));
+    }
+
+    // Отказ поднятия, перекрытый лечением, снят удачным стартом: возвращать нечего. Мутация: `started` не
+    // забывает о лечении → отказ поднятия у работающего, красный.
+    #[tokio::test(start_paused = true)]
+    async fn recovered_after_restart_brings_no_old_reason() {
+        let mut x = fx(Be::K, "running", dev_of(Be::K), |_| {}).await;
+        x.rec.rule("route replace", Run::Fail);
+        x.rec.rule("endpoint", Run::Fail);
+        let p = x.fake_probe().await;
+        p.answer(secs(1), NO_LINK);
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        let start = x.reason();
+        x.pass(95).await;
+        assert!(start.is_some() && x.reason().is_some() && x.reason() != start, "{start:?} {:?}", x.reason());
+        x.rec.unrule("route replace");
+        x.rec.unrule("endpoint");
+        x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+        x.sync().await;
+        assert_eq!(x.reason(), None);
+        p.answer(secs(1), None);
+        x.pass(90).await;
+        assert_eq!((x.check_events(), x.reason()), (vec![CheckEvent::Failed, CheckEvent::Recovered], None));
+    }
+
+    // Выключенная проверка `recovered` не даст: причина лечения уходит с ней, а с правкой периода — остаётся.
+    // Мутации: не снимать; снимать при любой правке проверки → красный.
+    #[tokio::test(start_paused = true)]
+    async fn check_off_clears_repair_reason() {
+        let (x, _p) = probed(Be::K, 1, NO_LINK).await;
+        x.rec.rule("route replace", Run::Fail);
+        x.pass(95).await;
+        x.edit(check_edit(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() })).await;
+        assert!(matches!(x.reason(), Some(Reason::Kernel(_))), "{:?}", x.reason());
+        x.edit(check_edit(CheckEdit { enabled: Some(false), ..CheckEdit::default() })).await;
+        assert_eq!((x.reason(), x.check().state), (None, CheckState::Off));
+    }
+
+    // Правка одной проверки во время лечения: провал отброшен, `failed` не ушёл — не будет и `recovered`, который
+    // снял бы причину. Мутация: причина остаётся → красный.
+    #[tokio::test(start_paused = true)]
+    async fn dropped_repair_leaves_no_reason() {
+        let (x, _p, _dns) = moved(Be::N).await;
+        x.f.rule("192.0.2.77", Reply::Delay(secs(10), Box::new(Reply::Status("busy"))));
+        tokio::time::sleep(secs(95)).await;
+        assert_eq!(x.posts().len(), 1, "{:?}", x.posts());
+        crate::log::take_lines();
+        x.edit(check_edit(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() })).await;
+        assert_eq!(logged("W ", "адрес сервера не применён").len(), 1);
+        assert_eq!((x.reason(), x.check().fails), (None, 0));
+    }
+
+    // Команды лечения kernel хуков не дают: своё окно подавило бы повтор причин, а его конец — лишние
+    // `tunnel.changed`. Мутации: окно после смены порта; после перенацеливания → красный.
+    #[tokio::test(start_paused = true)]
+    async fn kernel_repair_opens_no_window() {
+        let (mut x, p) = probed(Be::K, 1, NO_LINK).await;
+        x.pass(95).await;
+        assert_eq!((p.count(), x.renewed()), (3, 1));
+        x.changes();
+        // До следующей серии: провалы в `down` — рядовые.
+        tokio::time::sleep(secs(100)).await;
+        assert_eq!((p.count(), x.renewed(), x.changes()), (5, 1, 0));
+    }
+
+    // B17: отказ шага событие не отменяет. Мутация: `return` на отказе → события нет, красный.
+    #[tokio::test(start_paused = true)]
+    async fn repair_refusal_still_announces() {
+        for refused in ["endpoint", RENEW] {
+            let (mut x, _p) = probed(Be::K, 1, NO_LINK).await;
+            x.rec.rule(refused, Run::Fail);
+            crate::log::take_lines();
+            x.pass(100).await;
+            assert_eq!(x.check_events(), [CheckEvent::Failed], "{refused}");
+            assert_eq!(logged("W ", "проверка:").len(), 1, "{refused}");
+            assert_eq!(x.renewed(), 1, "{refused}");
+            assert_eq!(x.log().last().unwrap().transition, Some(Transition::Failed), "{refused}");
+        }
     }
 }

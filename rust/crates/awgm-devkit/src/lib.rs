@@ -93,6 +93,12 @@ pub fn exit_within(mut child: std::process::Child, bound: Duration) -> std::proc
     }
 }
 
+/// Строка списка `acl`, открывающая tcp-порт `n` модулю, — как её отдаёт роутер.
+pub fn port_line(acl: &str, module: &str, n: u16) -> Value {
+    json!({"acl": acl, "action": "permit", "protocol": "tcp", "source": "0.0.0.0", "source-mask": "0.0.0.0", "destination": "0.0.0.0",
+        "destination-mask": "0.0.0.0", "dst-port-operator": "eq", "destination-port": n.to_string(), "description": format!("{module}: порт {n} [awgm:{module}/port-tcp-{n}]")})
+}
+
 /// Команда сохранения конфигурации NDMS.
 pub fn is_save(v: &Value) -> bool {
     *v == json!({"system": {"configuration": {"save": {}}}})
@@ -223,6 +229,10 @@ struct FakeState {
     peers: Vec<FakePeer>,
     /// `peer_lag` для пиров, которым адрес поставят дальше.
     peer_lag: u32,
+    /// Строки всех списков доступа по порядку (`FakeNdms::acl`).
+    acl: Vec<Value>,
+    /// Привязки списков на вход: интерфейс, список.
+    acl_in: Vec<(String, String)>,
 }
 
 struct FakePeer {
@@ -239,7 +249,8 @@ type OnCreated = Arc<dyn Fn(&str) + Send + Sync>;
 /// (на живой 5.02.C.2 он есть у каждой записи: `running` у включённой, `disabled` у выключенной);
 /// `up` в POST меняет его вместе с `state`.
 /// Фейк пишет принятое, отвечает по правилам и ведёт список интерфейсов и их пиров (ключ и
-/// адрес) ровно в объёме, описанном у `apply`; остального NDMS не моделирует.
+/// адрес) ровно в объёме, описанном у `apply`, и строки списков доступа (`acl_cmd`); остального NDMS
+/// не моделирует.
 #[derive(Clone)]
 pub struct FakeNdms {
     addr: SocketAddr,
@@ -328,6 +339,56 @@ impl FakeState {
             p.lag = p.lag.saturating_sub(1);
         }
         Some(Value::Array(out))
+    }
+
+    /// `show/rc/interface/`: интерфейсы списка и привязки к ним.
+    fn rc_ifaces(&self) -> Value {
+        let mut out = serde_json::Map::new();
+        for id in self.list.values().filter_map(|e| e["id"].as_str()) {
+            let groups: Vec<Value> = self.acl_in.iter().filter(|(i, _)| i == id).map(|(_, a)| json!({"acl": a, "direction": "in"})).collect();
+            out.insert(id.to_owned(), if groups.is_empty() { json!({}) } else { json!({"ip": {"access-group": groups}}) });
+        }
+        Value::Object(out)
+    }
+
+    /// Строка списка доступа или привязка списка на вход; `None` — команда не о них. Формы ответов —
+    /// стенд KN-1810, 5.02.C.2; снятие с `index` сносит весь список, как у роутера.
+    fn acl_cmd(&mut self, cmd: &Value) -> Option<Value> {
+        if let Some(p) = cmd["parse"].as_str() {
+            let ["interface", id, "ip", "access-group", acl, "in"] = p.split(' ').collect::<Vec<_>>()[..] else { return None };
+            let b = (id.to_owned(), acl.to_owned());
+            if !self.acl_in.contains(&b) {
+                self.acl_in.push(b);
+            }
+            return Some(json!({}));
+        }
+        let rule = |v: &Value| {
+            let mut o = v.as_object().cloned().unwrap_or_default();
+            o.retain(|k, _| !["no", "index", "description"].contains(&k.as_str()));
+            o
+        };
+        let mut said = Vec::new();
+        for l in cmd["access-list"].as_array()? {
+            let at = self.acl.iter().position(|x| rule(x) == rule(l));
+            let (status, message) = match at {
+                _ if l["no"] == true && l.get("index").is_some() => {
+                    self.acl.retain(|x| x["acl"] != l["acl"]);
+                    ("message", "rule deleted.")
+                }
+                Some(i) if l["no"] == true => {
+                    self.acl.remove(i);
+                    ("message", "rule deleted.")
+                }
+                None if l["no"] == true => ("error", "no rule found to delete."),
+                Some(_) => ("error", "a duplicate was found for the rule being set."),
+                None => {
+                    self.acl.push(l.clone());
+                    ("message", "rule accepted.")
+                }
+            };
+            said.push(json!({"status": status, "message": message}));
+        }
+        Some(json!({"access-list": {"status": said}}))
     }
 
     /// Id голой формы создания (`{"interface":{"<id>":{}}}`, `forms::create` ядра), которого
@@ -448,6 +509,14 @@ impl FakeNdms {
         self.st.lock().unwrap().get_rules.push((path_prefix.to_lowercase(), reply));
     }
 
+    /// Списки доступа: строки в форме `show/rc/access-list` и привязки на вход (интерфейс, список) —
+    /// посмотреть или поправить, как человек в веб-интерфейсе.
+    pub fn acl<T>(&self, f: impl FnOnce(&mut Vec<Value>, &mut Vec<(String, String)>) -> T) -> T {
+        let mut st = self.st.lock().unwrap();
+        let st = &mut *st;
+        f(&mut st.acl, &mut st.acl_in)
+    }
+
     pub fn clear_rules(&self) {
         let mut st = self.st.lock().unwrap();
         st.rules.clear();
@@ -520,6 +589,11 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen: Arc<Notif
                     (Duration::ZERO, Some(resp("500 Internal Server Error", "", "")))
                 } else if let Some(peers) = g.peers_at(&path) {
                     (Duration::ZERO, Some(resp("200 OK", "", &peers.to_string())))
+                } else if path == "/rci/show/rc/access-list" {
+                    let v = if g.acl.is_empty() { json!({}) } else { json!(g.acl) };
+                    (Duration::ZERO, Some(resp("200 OK", "", &v.to_string())))
+                } else if path == "/rci/show/rc/interface/" {
+                    (Duration::ZERO, Some(resp("200 OK", "", &g.rc_ifaces().to_string())))
                 } else {
                     (g.list_delay, Some(resp("200 OK", "", &Value::Object(g.list.clone()).to_string())))
                 }
@@ -541,6 +615,12 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen: Arc<Notif
                         g.set_iface(&id, &json!({}));
                         out.push(json!({"interface": {"status": [{"status": "message", "message": format!("\"{id}\" interface created.")}]}}));
                         created.push((f, id));
+                        continue;
+                    }
+                    if matches!(r, Reply::Ok)
+                        && let Some(j) = g.acl_cmd(c)
+                    {
+                        out.push(j);
                         continue;
                     }
                     wait = wait.max(delay_of(&r));
@@ -785,6 +865,38 @@ mod tests {
         assert_eq!(call(f.addr(), "GET", "/rci/show/version", "").await.1, r#"{"release":"5.02"}"#);
         assert_eq!(call(f.addr(), "GET", "/rci/show/raw/x", "").await.1, "не json");
         assert!(list(&f).await.contains_key("OpkgTun10"));
+    }
+
+    // Мутации: `index` в снятии не смотрится; повтор строки принят; снятие не сверяет поля → красный.
+    #[tokio::test]
+    async fn fake_access_lists() {
+        let f = FakeNdms::start(KN1810).await;
+        let line = |acl: &str, port: &str| json!({"acl": acl, "action": "permit", "destination-port": port, "description": "d"});
+        let cmd = |l: Value| json!({"access-list": [l]});
+        let no = |mut l: Value| {
+            l["no"] = json!(true);
+            l
+        };
+        let said = |v: Value| v["access-list"]["status"][0]["message"].as_str().unwrap_or_default().to_owned();
+        for p in ["1", "2"] {
+            assert_eq!(said(post(&f, cmd(line("A", p))).await), "rule accepted.");
+        }
+        assert_eq!(said(post(&f, cmd(line("B", "1"))).await), "rule accepted.");
+        assert!(said(post(&f, cmd(line("A", "1"))).await).contains("duplicate"));
+        assert_eq!(said(post(&f, cmd(no(line("A", "3")))).await), "no rule found to delete.");
+        assert_eq!(said(post(&f, cmd(no(line("A", "1")))).await), "rule deleted.");
+        assert_eq!(f.acl(|l, _| l.clone()), [line("A", "2"), line("B", "1")]);
+        post(&f, json!({"parse": "interface PPPoE0 ip access-group A in"})).await;
+        let get = |p: &'static str| call(f.addr(), "GET", p, "");
+        let rc: Value = serde_json::from_str(&get("/rci/show/rc/interface/").await.1).unwrap();
+        assert_eq!(rc["PPPoE0"], json!({"ip": {"access-group": [{"acl": "A", "direction": "in"}]}}));
+        assert_eq!(rc["Bridge0"], json!({}));
+        let mut all = no(line("B", "7"));
+        all["index"] = json!("b1");
+        post(&f, cmd(all)).await;
+        assert_eq!(serde_json::from_str::<Value>(&get("/rci/show/rc/access-list").await.1).unwrap(), json!([line("A", "2")]));
+        f.acl(|l, _| l.clear());
+        assert_eq!(get("/rci/show/rc/access-list").await.1, "{}");
     }
 
     // Мутация: отдавать принятые в обратном порядке (или GET вместе с POST) → красный.

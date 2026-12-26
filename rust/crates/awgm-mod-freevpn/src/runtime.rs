@@ -6,6 +6,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
+use awgm_proto::check::CheckMethod;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::events::Publish;
 use awgm_proto::ndms::IfaceOut;
@@ -67,6 +68,8 @@ pub struct SnapshotDir {
     used_ipv4: Vec<String>,
     wan_routes: Vec<RouteRef>,
     default_wan: String,
+    ndms_to_kernel: BTreeMap<String, String>,
+    ndms_to_wan_kernel: BTreeMap<String, String>,
 }
 
 fn is_vpn_or_local_kernel(name: &str) -> bool {
@@ -158,6 +161,7 @@ impl SnapshotDir {
         let mut tunnels = Vec::with_capacity(raw.len());
         let mut sources = Vec::with_capacity(raw.len());
         let mut used_ipv4 = Vec::new();
+        let proton_keys: BTreeSet<String> = data.proton_keys().into_iter().collect();
         let mut tunnel_kernels = BTreeSet::new();
         for t in &raw {
             let id = t.id.to_string();
@@ -170,6 +174,7 @@ impl SnapshotDir {
                 || t.created_by
                     .as_ref()
                     .is_some_and(|m| m.as_str() == crate::api::NAME);
+            let local_public_key = t.public_key.clone().unwrap_or_default();
             let is_warp = account.is_some()
                 || t.peer.public_key == WARP_PEER_PUBLIC_KEY
                 || (owned
@@ -177,7 +182,10 @@ impl SnapshotDir {
                         .account
                         .as_ref()
                         .is_some_and(|a| a.peer_public_key == t.peer.public_key));
-            let protected = !owned && is_warp;
+            let is_proton = !is_warp
+                && !local_public_key.is_empty()
+                && proton_keys.contains(local_public_key.trim());
+            let protected = !owned && (is_warp || is_proton);
             // Для маршрутизации awgm-fetch и awgm-warpscout нужно имя интерфейса ядра (link.kernel).
             let iface = t.link.as_ref().map(|l| l.kernel.clone()).unwrap_or_default();
             if let Some(link) = &t.link {
@@ -197,9 +205,9 @@ impl SnapshotDir {
                 used_ipv4.push(address_v4.clone());
             }
             let colo = data
-                .place_of(&id, &t.peer.endpoint)
-                .map(|p| p.colo.clone())
-                .unwrap_or_default();
+                .colo_of(&id, &t.peer.endpoint)
+                .unwrap_or_default()
+                .to_owned();
             let running = t.state == TunnelState::Running;
             let awg = warp_awg_from_proto(&t.interface.awg);
             let generated = data.masks.get(&id).is_some_and(|m| *m == mask_print(&t.interface.awg));
@@ -221,9 +229,10 @@ impl SnapshotDir {
                 endpoint: t.peer.endpoint.clone(),
                 colo,
                 address_v4,
-                local_public_key: t.public_key.clone().unwrap_or_default(),
+                local_public_key,
                 peer_public_key: t.peer.public_key.clone(),
                 is_warp,
+                is_proton,
                 owned,
                 running,
                 state: t.state,
@@ -251,15 +260,17 @@ impl SnapshotDir {
             }
         }
 
+        let mut ndms_to_kernel = BTreeMap::new();
         let mut ndms_to_wan_kernel = BTreeMap::new();
         for i in ndms_ifaces {
             if let Some(raw_k) = i.kernel.as_deref() {
                 let k = warp::sanitize_iface_name(raw_k);
-                if !k.is_empty()
-                    && !i.id.trim().is_empty()
-                    && is_wan_ndms_iface(i, &k, &tunnel_kernels, &explicit_wan_refs)
-                {
-                    ndms_to_wan_kernel.insert(i.id.trim().to_owned(), k);
+                let id = i.id.trim();
+                if !k.is_empty() && !id.is_empty() {
+                    ndms_to_kernel.insert(id.to_owned(), k.clone());
+                    if is_wan_ndms_iface(i, &k, &tunnel_kernels, &explicit_wan_refs) {
+                        ndms_to_wan_kernel.insert(id.to_owned(), k);
+                    }
                 }
             }
         }
@@ -344,11 +355,66 @@ impl SnapshotDir {
             used_ipv4,
             wan_routes,
             default_wan,
+            ndms_to_kernel,
+            ndms_to_wan_kernel,
         }
+    }
+
+    /// Проверяет, соответствует ли интерфейс события `iface_id` (NDMS ID или имя ядра)
+    /// выбранному маршруту `route_ifname` (имени ядра из `config.warpApiRoute`).
+    pub fn matches_route_iface(&self, iface_id: &str, route_ifname: &str) -> bool {
+        let iface = iface_id.trim();
+        let route = route_ifname.trim();
+        if iface.is_empty() || route.is_empty() {
+            return false;
+        }
+        if iface == route {
+            return true;
+        }
+        if self.ndms_to_kernel.get(iface).is_some_and(|k| k == route) {
+            return true;
+        }
+        self.raw.iter().any(|raw| {
+            raw.link
+                .as_ref()
+                .is_some_and(|l| l.kernel == route && l.ndms == iface)
+        })
+    }
+
+    /// Проверяет, относится ли `iface_id` (NDMS ID или имя ядра) к WAN-интерфейсам.
+    /// Использует явные ссылки туннелей и метаданные NDMS (LAN-VLAN без IP отсеиваются);
+    /// без списка NDMS имена интерфейсов не угадываются.
+    pub fn is_wan_iface(&self, iface_id: &str) -> bool {
+        let iface = iface_id.trim();
+        if iface.is_empty() {
+            return false;
+        }
+        if self.raw.iter().any(|raw| {
+            raw.link
+                .as_ref()
+                .is_some_and(|l| l.ndms == iface || l.kernel == iface)
+        }) {
+            return false;
+        }
+        if self.raw.iter().any(|raw| {
+            raw.active_wan.as_deref() == Some(iface)
+                || matches!(&raw.wan, awgm_proto::tunnel::WanRef::Iface(w) if w == iface)
+        }) {
+            return true;
+        }
+        if !self.ndms_to_kernel.is_empty() {
+            return self.ndms_to_wan_kernel.contains_key(iface)
+                || self.wan_routes.iter().any(|w| w.name == iface);
+        }
+        false
     }
 
     pub fn tunnels(&self) -> &[TunnelRef] {
         &self.tunnels
+    }
+
+    pub fn raw_tunnels(&self) -> &[Tunnel] {
+        &self.raw
     }
 
     /// Занятые адреса вне туннелей ядра.
@@ -377,6 +443,15 @@ impl SnapshotDir {
             )));
         }
         Ok(tun.clone())
+    }
+
+    /// Свои туннели WARP — те, что ведёт автоподмена.
+    pub(crate) fn own_warp(&self) -> impl Iterator<Item = &Tunnel> {
+        self.raw
+            .iter()
+            .zip(&self.tunnels)
+            .filter(|(_, t)| t.owned && t.is_warp)
+            .map(|(raw, _)| raw)
     }
 
     pub fn raw_tunnel(&self, mode: TargetMode, id: &str) -> Option<Tunnel> {
@@ -408,9 +483,15 @@ impl SnapshotDir {
             .collect()
     }
 
-    /// Ищет незавершённое создание только по `createdBy == "freevpn"` и отсутствию в `exclude_ids`
-    /// (незавершённое создание всегда одно, туннель могли переименовать или изменить).
-    pub fn find_created_tunnel(&self, exclude_ids: &BTreeSet<String>) -> Option<TunnelRef> {
+    /// Ищет незавершённое создание туннеля WARP по `createdBy == "freevpn"`, отсутствию в
+    /// `exclude_ids` и принадлежности к WARP (`!is_proton`, `is_warp` или совпадение
+    /// `peer.publicKey` с ожидаемым пиром WARP), чтобы не захватить конкурирующий туннель ProtonVPN.
+    pub fn find_created_tunnel(
+        &self,
+        exclude_ids: &BTreeSet<String>,
+        expected_peer_pub: &str,
+    ) -> Option<TunnelRef> {
+        let peer_pub = expected_peer_pub.trim();
         self.raw.iter().find_map(|raw| {
             let id = raw.id.to_string();
             let is_creator = raw
@@ -420,7 +501,13 @@ impl SnapshotDir {
             if !is_creator || exclude_ids.contains(&id) {
                 return None;
             }
-            self.tunnels.iter().find(|t| t.id == id).cloned()
+            let tun = self.tunnels.iter().find(|t| t.id == id)?;
+            if tun.is_proton {
+                return None;
+            }
+            let peer_matches = tun.is_warp
+                || (!peer_pub.is_empty() && raw.peer.public_key.trim() == peer_pub);
+            peer_matches.then(|| tun.clone())
         })
     }
 }
@@ -473,7 +560,7 @@ pub fn warp_awg_from_proto(p: &ProtoAwgParams) -> WarpAwgParams {
 }
 
 /// Отпечаток всего, что смена сервера перезаписывает; `qlen` она сохраняет.
-fn mask_print(awg: &ProtoAwgParams) -> String {
+pub(crate) fn mask_print(awg: &ProtoAwgParams) -> String {
     let awg = ProtoAwgParams {
         qlen: 0,
         ..awg.clone()
@@ -569,6 +656,19 @@ struct CreatePeer {
     persistent_keepalive: Option<String>,
 }
 
+/// Проверка туннеля, как её ставит модуль. Дальше он ведёт только `excludeColos`: остальное —
+/// настройка пользователя, а ядро правит `check` по полям.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateCheck {
+    method: CheckMethod,
+    interval_sec: u32,
+    exclude_colos: Vec<String>,
+}
+
+/// Провал — три пробы подряд: сервер меняется минуты через полторы после обрыва.
+const CHECK_INTERVAL_SEC: u32 = 30;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateBody {
@@ -579,18 +679,35 @@ struct CreateBody {
     wan: &'static str,
     interface: CreateInterface,
     peer: CreatePeer,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check: Option<CreateCheck>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct EditInterface {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    private_key: Option<String>,
     addresses: Vec<String>,
     mtu: u16,
     dns: Vec<String>,
     awg: ProtoAwgParams,
 }
 
-#[derive(Debug, Serialize)]
+impl EditInterface {
+    /// Интерфейс туннеля `t`, каким был, с маскировкой `awg`.
+    fn with_awg(t: &Tunnel, awg: ProtoAwgParams) -> Self {
+        Self {
+            private_key: None,
+            addresses: t.interface.addresses.clone(),
+            mtu: t.interface.mtu,
+            dns: t.interface.dns.iter().map(ToString::to_string).collect(),
+            awg,
+        }
+    }
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct EditPeer {
     public_key: String,
@@ -600,7 +717,13 @@ struct EditPeer {
     persistent_keepalive: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EditCheck {
+    exclude_colos: Vec<String>,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditSwapBody {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -608,27 +731,37 @@ pub struct EditSwapBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     interface: Option<EditInterface>,
     peer: EditPeer,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check: Option<EditCheck>,
 }
 
-/// Собирает тело `POST /tunnels` напрямую из плана создания (без промежуточного `.conf`).
-pub fn build_create_body(plan: &WarpCreatePlan) -> Result<Value, FreeVpnError> {
-    let acct = plan.tunnel_account();
-    let mut addr = plan.address_v4().trim().to_owned();
+/// Общие параметры сборки тела `POST /tunnels` для туннелей WARP и ProtonVPN.
+pub struct TunnelCreateSpec<'a> {
+    pub mode: TargetMode,
+    pub name: &'a str,
+    pub private_key: &'a str,
+    pub address_v4: &'a str,
+    pub peer_public_key: &'a str,
+    pub endpoint: &'a str,
+    pub protocol: Protocol,
+    pub awg: &'a WarpAwgParams,
+    /// Города, которые проверка WARP считает провалом. `None` — проверку ведёт умолчание ядра.
+    pub exclude_colos: Option<Vec<String>>,
+}
+
+/// Собирает тело `POST /tunnels` напрямую (без промежуточного `.conf`), сразу включая туннель.
+pub fn build_tunnel_create_body(spec: TunnelCreateSpec<'_>) -> Result<Value, FreeVpnError> {
+    let mut addr = spec.address_v4.trim().to_owned();
     if addr.is_empty() {
         addr = DEFAULT_TUNNEL_IPV4.to_owned();
     }
     if !addr.contains('/') {
         addr.push_str("/32");
     }
-    let peer_public_key = if acct.peer_public_key.is_empty() {
-        WARP_PEER_PUBLIC_KEY.to_owned()
-    } else {
-        acct.peer_public_key.clone()
-    };
     let persistent_keepalive = Some(
-        if plan.protocol() != Protocol::Wg
-            && plan.mode() == TargetMode::Kernel
-            && plan.awg().timing_jitter
+        if spec.protocol != Protocol::Wg
+            && spec.mode == TargetMode::Kernel
+            && spec.awg.timing_jitter
         {
             WARP_JITTER_KEEPALIVE.to_owned()
         } else {
@@ -636,36 +769,64 @@ pub fn build_create_body(plan: &WarpCreatePlan) -> Result<Value, FreeVpnError> {
         },
     );
     let body = CreateBody {
-        name: plan.name().trim().to_owned(),
+        name: spec.name.trim().to_owned(),
         // Туннель создаёт пользователь кнопкой — он ждёт его работающим.
         enabled: true,
-        backend: backend_of(plan.mode()),
+        backend: backend_of(spec.mode),
         default_route: false,
         wan: "auto",
         interface: CreateInterface {
-            private_key: acct.private_key.clone(),
+            private_key: spec.private_key.to_owned(),
             addresses: vec![addr],
             mtu: DEFAULT_MTU,
             dns: vec!["1.1.1.1".to_owned(), "1.0.0.1".to_owned()],
-            awg: proto_awg_from_warp(plan.awg(), Some(plan.protocol())),
+            awg: proto_awg_from_warp(spec.awg, Some(spec.protocol)),
         },
         peer: CreatePeer {
-            public_key: peer_public_key,
-            endpoint: plan.endpoint().to_owned(),
+            public_key: spec.peer_public_key.to_owned(),
+            endpoint: spec.endpoint.to_owned(),
             allowed_ips: vec!["0.0.0.0/0".to_owned()],
             persistent_keepalive,
         },
+        check: spec.exclude_colos.map(|exclude_colos| CreateCheck {
+            method: CheckMethod::Warp,
+            interval_sec: CHECK_INTERVAL_SEC,
+            exclude_colos,
+        }),
     };
     serde_json::to_value(&body)
         .map_err(|e| FreeVpnError::InvalidInput(format!("сериализация тела туннеля: {e}")))
 }
 
+/// Собирает тело `POST /tunnels` напрямую из плана создания WARP.
+pub fn build_create_body(plan: &WarpCreatePlan, exclude_colos: Vec<String>) -> Result<Value, FreeVpnError> {
+    let acct = plan.tunnel_account();
+    let peer_public_key = if acct.peer_public_key.is_empty() {
+        WARP_PEER_PUBLIC_KEY
+    } else {
+        acct.peer_public_key.as_str()
+    };
+    build_tunnel_create_body(TunnelCreateSpec {
+        mode: plan.mode(),
+        name: plan.name(),
+        private_key: &acct.private_key,
+        address_v4: plan.address_v4(),
+        peer_public_key,
+        endpoint: plan.endpoint(),
+        protocol: plan.protocol(),
+        awg: plan.awg(),
+        exclude_colos: Some(exclude_colos),
+    })
+}
+
 /// Собирает тело `PUT /tunnels/{id}` без потери посторонних полей туннеля, включая `qlen` и `name`.
+/// `exclude_colos` уходит, если в ядре стоят другие.
 pub fn build_swap_body(
     t: &Tunnel,
     endpoint: &str,
     new_name: Option<&str>,
     opts: &SwapOptions,
+    exclude_colos: Vec<String>,
 ) -> EditSwapBody {
     let clears_wg = opts.protocol == Some(Protocol::Wg);
     let interface = if clears_wg || opts.awg.is_some() {
@@ -684,12 +845,7 @@ pub fn build_swap_body(
                 })
                 .unwrap_or_else(|| t.interface.awg.clone())
         };
-        Some(EditInterface {
-            addresses: t.interface.addresses.clone(),
-            mtu: t.interface.mtu,
-            dns: t.interface.dns.iter().map(ToString::to_string).collect(),
-            awg,
-        })
+        Some(EditInterface::with_awg(t, awg))
     } else {
         None
     };
@@ -702,7 +858,45 @@ pub fn build_swap_body(
             allowed_ips: t.peer.allowed_ips.clone(),
             persistent_keepalive: t.peer.persistent_keepalive.clone(),
         },
+        check: (t.check.settings.exclude_colos != exclude_colos).then_some(EditCheck { exclude_colos }),
     }
+}
+
+/// Собирает тело `PUT /tunnels/{id}` для смены сервера и/или ключа ProtonVPN, сохраняя
+/// все посторонние поля туннеля (`addresses`, `mtu`, `dns`, `awg` с `qlen`, `allowedIps`,
+/// `persistentKeepalive`).
+pub fn build_proton_edit_body(
+    t: &Tunnel,
+    endpoint: &str,
+    peer_public_key: &str,
+    private_key: Option<&str>,
+) -> Result<Value, FreeVpnError> {
+    let body = EditSwapBody {
+        name: None,
+        interface: private_key.map(|pk| EditInterface {
+            private_key: Some(pk.to_owned()),
+            ..EditInterface::with_awg(t, t.interface.awg.clone())
+        }),
+        peer: EditPeer {
+            public_key: peer_public_key.to_owned(),
+            endpoint: endpoint.to_owned(),
+            allowed_ips: t.peer.allowed_ips.clone(),
+            persistent_keepalive: t.peer.persistent_keepalive.clone(),
+        },
+        check: None,
+    };
+    serde_json::to_value(&body)
+        .map_err(|e| FreeVpnError::InvalidInput(format!("тело PUT туннеля ProtonVPN: {e}")))
+}
+
+/// Тело `PUT`, которое возвращает туннелю `now` сервер и города проверки, какими они были у `before`, а
+/// при `own_mask` — и маскировку.
+pub fn build_return_body(now: &Tunnel, before: &Tunnel, own_mask: bool) -> EditSwapBody {
+    let colos = before.check.settings.exclude_colos.clone();
+    let mut body = build_swap_body(now, &before.peer.endpoint, None, &SwapOptions::default(), colos);
+    let awg = &before.interface.awg;
+    body.interface = (own_mask && now.interface.awg != *awg).then(|| EditInterface::with_awg(now, awg.clone()));
+    body
 }
 
 #[derive(Debug)]
@@ -787,6 +981,7 @@ pub fn created_tunnel_ref(mode: TargetMode, id: &str, name: &str) -> TunnelRef {
         local_public_key: String::new(),
         peer_public_key: String::new(),
         is_warp: true,
+        is_proton: false,
         owned: true,
         running: false,
         state: TunnelState::Stopped,

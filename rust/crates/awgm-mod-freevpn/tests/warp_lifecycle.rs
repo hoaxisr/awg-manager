@@ -1524,6 +1524,7 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
             local_public_key: String::new(),
             peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
             is_warp: true,
+            is_proton: false,
             owned: true,
             running: false,
             state: TunnelState::Stopped,
@@ -1675,22 +1676,20 @@ fn warp_item4_partial_config_patch() {
     let c1 = warp::apply_config_patch(
         &mut data,
         ConfigPatch {
-            auto_rename: Some(false),
             warp_api_route: Some(Some(route.clone())),
-            scan_interface: None,
+            scan_interface: Some("opkgtun3".to_owned()),
             exclude_colos: None,
             awg: None,
         },
     )
     .unwrap();
-    assert!(!c1.auto_rename);
+    assert_eq!(c1.scan_interface, "opkgtun3");
     assert_eq!(c1.warp_api_route, Some(route.clone()));
     assert_eq!(c1.awg.jc, 10);
 
     let c2 = warp::apply_config_patch(
         &mut data,
         ConfigPatch {
-            auto_rename: None,
             warp_api_route: None,
             scan_interface: None,
             exclude_colos: None,
@@ -1703,7 +1702,7 @@ fn warp_item4_partial_config_patch() {
         },
     )
     .unwrap();
-    assert!(!c2.auto_rename);
+    assert_eq!(c2.scan_interface, "opkgtun3");
     assert_eq!(c2.warp_api_route, Some(route));
     assert_eq!(c2.awg.jc, 7);
     assert_eq!(c2.awg.jmin, 40);
@@ -2341,6 +2340,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
             local_public_key: String::new(),
             peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
             is_warp: true,
+            is_proton: false,
             owned: true,
             running: false,
             state: TunnelState::Stopped,
@@ -3263,10 +3263,10 @@ fn warp_item4_config_patch_preserves_scan_interface() {
     let c1 = warp::apply_config_patch(&mut data, p1).unwrap();
     assert_eq!(c1.scan_interface, "opkgtun3");
 
-    // Правка autoRename не сбрасывает scanInterface.
-    let p2: ConfigPatch = serde_json::from_str(r#"{"autoRename":false}"#).unwrap();
+    // Правка другого поля не сбрасывает scanInterface.
+    let p2: ConfigPatch = serde_json::from_str(r#"{"excludeColos":["KJA"]}"#).unwrap();
     let c2 = warp::apply_config_patch(&mut data, p2).unwrap();
-    assert!(!c2.auto_rename);
+    assert_eq!(c2.exclude_colos, ["KJA"]);
     assert_eq!(c2.scan_interface, "opkgtun3");
 
     // Пустая строка сбрасывает на маршрут по умолчанию.
@@ -3299,6 +3299,7 @@ fn warp_delete_accounts_retires_primary_and_scan_slot() {
         local_public_key: scan_slot.public_key.clone(),
         peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
         is_warp: true,
+        is_proton: false,
         owned: false,
         running: true,
         state: TunnelState::Running,

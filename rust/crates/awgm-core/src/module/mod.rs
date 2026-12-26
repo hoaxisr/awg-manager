@@ -5,7 +5,8 @@
 pub mod disk;
 pub mod exclusive;
 pub mod install;
-mod orphan;
+pub(crate) mod orphan;
+pub mod ports;
 pub mod proxy;
 mod sup;
 
@@ -407,6 +408,11 @@ impl Modules {
 
     /// pid процесса модуля, запущенного ядром; `None` — не запущен. Владелец снимает pid под
     /// тем же замком, что и подбирает процесс: повторно выданный номер опознание не пройдёт.
+    /// Есть в реестре, и повреждённый тоже.
+    pub fn has(&self, name: &ModuleName) -> bool {
+        self.x.reg.slot(name.as_str()).is_some()
+    }
+
     pub fn pid(&self, name: &str) -> Option<i32> {
         self.x.reg.slot(name).and_then(|s| lock(&s.sh).pid)
     }

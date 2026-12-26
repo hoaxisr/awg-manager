@@ -414,6 +414,7 @@
 	"components_right_tunnels_write": "creates and changes its own tunnels",
 	"components_right_ndms_read": "reads the router settings",
 	"components_right_ndms_write": "changes the router settings",
+	"components_right_ports": "opens ports to connections from the internet",
 	"components_third_cancel": "Cancel",
 	"settings_tab_access": "Access",
 	"settings_tab_logs": "Log and checks",
@@ -7297,6 +7298,13 @@
 	"m_freevpn_err_tunnels_unavailable": "The router did not answer the request about connections. Try again.",
 	"m_freevpn_err_outcome_unknown": "The router did not confirm the change, but it may have been applied. Check the connections before trying again.",
 	"m_freevpn_err_storage_error": "Could not save the settings on the router.",
+	"m_freevpn_err_proton_no_session": "This ProtonVPN account has no session, so it cannot be refreshed.",
+	"m_freevpn_err_proton_key_expired": "The ProtonVPN key has expired. Refresh or replace the key and try again.",
+	"m_freevpn_err_proton_need_key": "The ProtonVPN key no longer works. Replace the key.",
+	"m_freevpn_err_proton_clock_skew": "By the router clock, the ProtonVPN key expired right after it was renewed. Check the router time.",
+	"m_freevpn_err_proton_renew_failed": "Could not renew the ProtonVPN key.",
+	"m_freevpn_err_proton_servers_refresh_failed": "The ProtonVPN key was renewed, but the server list could not be updated.",
+	"m_freevpn_err_proton_servers_empty": "The ProtonVPN server list is empty, so the tunnels stayed on the previous key. Refresh the server list.",
 	"m_freevpn_err_not_found": "Not found: it may have been deleted already.",
 	"m_freevpn_err_unavailable": "The router is not ready to answer yet. Try again.",
 	"m_freevpn_err_module_unavailable": "Free VPN is not running right now.",
@@ -7385,6 +7393,211 @@
 	"m_freevpn_warn_unverified": "The WARP+ key was sent, but Cloudflare has not confirmed the plan yet.",
 	"m_freevpn_warn_free_tier": "The WARP+ key was accepted, but Cloudflare kept the free plan.",
 	"m_freevpn_warn_no_key": "The connection works without WARP+: the account has no saved key.",
+	"m_freevpn_status_paused": "Waiting for internet",
+	"m_freevpn_paused": "Checks are paused: the router has no internet, or the connection WARP goes through is down. They will resume on their own.",
+	"m_freevpn_status_checking": "Checking",
+	"m_freevpn_status_swapping": "Switching server",
+	"m_freevpn_status_no_link": "No connection",
+	"m_freevpn_status_moved": "Server moved",
+	"m_freevpn_status_bypass": "WARP not working",
+	"m_freevpn_col_checks": "Checks",
+	"m_freevpn_checks": "Recent checks",
+	"m_freevpn_checks_successful": "successful",
+	"m_freevpn_checks_average": "average",
+	"m_freevpn_checks_summary": "Successful checks: {percent}.",
+	"m_freevpn_checks_summary_delay": "Latency from {min} to {max} ms, {avg} ms on average.",
+	"m_freevpn_checks_summary_slow": "Slow: {count}.",
+	"m_freevpn_checks_summary_cities": "Cities: {cities}.",
+	"m_freevpn_check_ok": "responding",
+	"m_freevpn_check_slow": "slow",
+	"m_freevpn_check_fail": "failed",
+	"m_freevpn_check_changed": "server switched",
+	"m_freevpn_check_silent": "no response",
+	"m_freevpn_check_skipped": "skipped city",
+	"m_freevpn_check_bypass": "WARP is not working",
+	"m_freevpn_ms": "{ms} ms",
+	"m_freevpn_latency": "Latency",
+	"m_freevpn_server_for": "running for {time}",
+	"m_freevpn_less_minute": "less than a minute",
+	"m_freevpn_minutes": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} minute",
+				"countPlural=*": "{count} minutes"
+			}
+		}
+	],
+	"m_freevpn_hours": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} hour",
+				"countPlural=*": "{count} hours"
+			}
+		}
+	],
+	"m_freevpn_days": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} day",
+				"countPlural=*": "{count} days"
+			}
+		}
+	],
+	"m_freevpn_every_seconds": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "every {count} second",
+				"countPlural=*": "every {count} seconds"
+			}
+		}
+	],
+	"m_freevpn_every_minute": "every minute",
+	"m_freevpn_every_minutes": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "every {count} minute",
+				"countPlural=*": "every {count} minutes"
+			}
+		}
+	],
+	"m_freevpn_after_fails": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} failure",
+				"countPlural=*": "{count} failures in a row"
+			}
+		}
+	],
+	"m_freevpn_down_times": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "The server did not respond {count} time in a row.",
+				"countPlural=*": "The server did not respond {count} times in a row."
+			}
+		}
+	],
+	"m_freevpn_down_silent": "The server has not responded for {time}",
+	"m_freevpn_down_moved": "The server moved to another city ({city})",
+	"m_freevpn_down_bypass": "The server responds, but WARP does not work on it",
+	"m_freevpn_down_none_found": ", no other one was found",
+	"m_freevpn_down_searching": "Looking for another one.",
+	"m_freevpn_down_searching_only": "Looking for another server.",
+	"m_freevpn_down_stopping": "Stopping the search.",
+	"m_freevpn_down_search_hint": "The connection and routes will stay the same. This usually takes up to two minutes.",
+	"m_freevpn_down_placed": "Found another server, checking it.",
+	"m_freevpn_down_provider": "It looks like your provider is blocking WARP right now.",
+	"m_freevpn_down_moved_text": "The connection works, but you skip this city.",
+	"m_freevpn_down_search_failed": "The last search failed. {reason}",
+	"m_freevpn_down_no_key": "A new search would interrupt the connection. We are waiting for a WARP account to become free, or you can switch the server manually.",
+	"m_freevpn_down_queued": "We are finding a server for another connection first, then for this one.",
+	"m_freevpn_down_manual": "Automatic server switching is off.",
+	"m_freevpn_down_recheck": "We check the current server {every}.",
+	"m_freevpn_down_recheck_next": "We check the current server {every}, the next search is in about {time}.",
+	"m_freevpn_search_now": "Search now",
+	"m_freevpn_find_other": "Find another server",
+	"m_freevpn_auto_off": "Do not switch automatically",
+	"m_freevpn_if_down": "If the connection drops",
+	"m_freevpn_if_down_switch": "Switch the server automatically",
+	"m_freevpn_if_down_keep": "Keep the server",
+	"m_freevpn_if_down_unchecked": "Will not change: the check is off",
+	"m_freevpn_if_down_check_off": "The check of this connection is off.",
+	"m_freevpn_if_down_check_on": "Without it the router will not know that the link is lost. Saving turns the check on.",
+	"m_freevpn_if_down_desc": "The router will find another WARP server and put it into the same connection.",
+	"m_freevpn_if_down_toggle": "Switch the server automatically",
+	"m_freevpn_if_down_when": "When to switch",
+	"m_freevpn_if_down_silent": "The server does not respond",
+	"m_freevpn_if_down_moved": "The server moved to a city you skip: {cities}",
+	"m_freevpn_if_down_bypass": "The server responds, but WARP does not work on it",
+	"m_freevpn_if_down_check": "Check",
+	"m_freevpn_if_down_interval": "Check",
+	"m_freevpn_if_down_threshold": "Switch after",
+	"m_freevpn_swaps": "Server changes",
+	"m_freevpn_swaps_none": "none yet",
+	"m_freevpn_swaps_today": "{count} in total, the last one today at {time}",
+	"m_freevpn_swaps_on": "{count} in total, the last one {date} at {time}",
+	"m_freevpn_swaps_open": "History",
+	"m_freevpn_swaps_today_at": "Today, {time}",
+	"m_freevpn_swaps_shown": [
+		{
+			"declarations": [
+				"input total",
+				"input shown",
+				"local shownPlural = shown: plural"
+			],
+			"selectors": [
+				"shownPlural"
+			],
+			"match": {
+				"shownPlural=one": "Showing the last {shown} change of {total}.",
+				"shownPlural=*": "Showing the last {shown} changes of {total}."
+			}
+		}
+	],
+	"m_freevpn_swap_when": "When",
+	"m_freevpn_swap_why": "Why",
+	"m_freevpn_swap_outcome": "Result",
+	"m_freevpn_swap_silent": "Did not respond",
+	"m_freevpn_swap_moved": "Moved to a skipped city",
+	"m_freevpn_swap_moved_to": "Moved: {city}",
+	"m_freevpn_swap_bypass": "WARP did not work",
+	"m_freevpn_swap_auto": "Automatically",
+	"m_freevpn_swap_manual": "Switched by hand",
+	"m_freevpn_swap_works": "Works",
+	"m_freevpn_swap_works_ms": "Works, {ms} ms",
+	"m_freevpn_swap_not_working": "Did not work",
+	"m_freevpn_swap_waiting": "Checking",
+	"m_freevpn_swap_closed": "Switched again before it was checked",
+	"m_freevpn_swap_unchecked": "Not checked",
+	"m_freevpn_swap_none": "No other one was found",
 	"tunnel_state_up": "Running",
 	"tunnel_state_no_link": "No connection",
 	"tunnel_state_connecting": "Connecting",

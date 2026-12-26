@@ -1308,12 +1308,7 @@ pub(crate) async fn prepare_create_new_account_with_options(
     let awg = warp::resolve_awg_for_conf(&data.config.awg, req.awg.as_ref(), protocol)?;
     let address_v4 =
         warp::resolve_create_address_v4(&req.address_v4, &primary.address_v4, params.used_ipv4)?;
-    let name = warp::resolve_create_name(
-        &req.name,
-        &req.colo,
-        data.config.auto_rename,
-        params.tunnels,
-    );
+    let name = warp::resolve_create_name(&req.name, &req.colo, params.tunnels);
 
     if cancel_rx.is_some_and(|c| *c.borrow()) {
         return Ok(None);

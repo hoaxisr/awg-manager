@@ -504,11 +504,10 @@ pub struct Filters {
 }
 
 /// Конфигурация модуля `freevpn` (WARP + сканер и маскировка).
+// Без `deny_unknown_fields`: в файле прежних сборок лежит `autoRename`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct FreeVpnConfig {
-    #[serde(default = "default_true")]
-    pub auto_rename: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warp_api_route: Option<FetchRoute>,
     /// Явное имя интерфейса ядра (`link.kernel`) для сканера; пусто — маршрут по умолчанию.
@@ -521,10 +520,6 @@ pub struct FreeVpnConfig {
     pub awg: AwgParams,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 fn default_exclude_colos() -> Vec<String> {
     DEFAULT_EXCLUDE_COLOS.iter().map(|c| (*c).to_owned()).collect()
 }
@@ -532,7 +527,6 @@ fn default_exclude_colos() -> Vec<String> {
 impl Default for FreeVpnConfig {
     fn default() -> Self {
         Self {
-            auto_rename: true,
             warp_api_route: None,
             scan_interface: String::new(),
             exclude_colos: default_exclude_colos(),
@@ -545,8 +539,6 @@ impl Default for FreeVpnConfig {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConfigPatch {
-    #[serde(default)]
-    pub auto_rename: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub warp_api_route: Option<Option<FetchRoute>>,
     #[serde(default)]
@@ -584,6 +576,7 @@ pub struct TunnelRef {
     #[serde(skip_serializing)]
     pub peer_public_key: String,
     pub is_warp: bool,
+    pub is_proton: bool,
     pub owned: bool,
     pub running: bool,
     pub state: TunnelState,

@@ -233,6 +233,7 @@ const RIGHTS: Record<string, () => string> = {
 	'tunnels.write': m.components_right_tunnels_write,
 	'ndms.read': m.components_right_ndms_read,
 	'ndms.write': m.components_right_ndms_write,
+	ports: m.components_right_ports,
 };
 
 /** Право словами; незнакомое (панель старше ядра) — как есть: скрыть его нельзя. */

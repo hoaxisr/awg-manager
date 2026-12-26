@@ -212,6 +212,7 @@ mod recorder {
             self.rules.lock().unwrap().push((args_contain.to_owned(), reply));
         }
 
+        /// Снимает правила с этой подстрокой: дальше команда проходит.
         pub(crate) fn unrule(&self, args_contain: &str) {
             self.rules.lock().unwrap().retain(|(s, _)| s != args_contain);
         }
