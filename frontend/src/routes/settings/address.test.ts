@@ -106,7 +106,7 @@ describe('«Адрес панели»', () => {
 		await shown();
 		expect(screen.queryByText(/перестанет открывать/)).toBeNull();
 		await fireEvent.click(box('Гостевая сеть'));
-		expect(screen.getByText('Панель откроется по адресу http://10.1.30.1:2222 и попросит его подтвердить')).toBeTruthy();
+		expect(screen.getByText('После сохранения откройте http://10.1.30.1:2222 и подтвердите новый адрес')).toBeTruthy();
 		expect(screen.queryByText(/перестанет открывать/)).toBeNull();
 		await type('8080');
 		expect(screen.getByText('panel.example.keenetic.pro перестанет открывать панель.')).toBeTruthy();
@@ -149,22 +149,82 @@ describe('«Адрес панели»', () => {
 		expect(api.putAuth.mock.invocationCallOrder[1]).toBeLessThan(api.putListen.mock.invocationCallOrder[0]);
 	});
 
-	it('адрес другой — уход на первый, ссылки на все и отсчёт', async () => {
+	it('адрес другой — без перехода: кнопка на первый, остальные ссылками, отсчёт', async () => {
 		await shown();
 		await type('8080');
 		vi.useFakeTimers();
 		await fireEvent.click(save());
 		await vi.advanceTimersByTimeAsync(0);
-		const links = screen.getAllByRole('link', { name: /^http:\/\// });
-		expect(links.map((a) => a.textContent)).toEqual(moved().urls);
-		expect(left).toHaveBeenCalledExactlyOnceWith(links[0].getAttribute('href'));
-		const href = new URL(links[1].getAttribute('href')!);
-		expect(href.origin + href.pathname).toBe('http://192.168.1.1:8080/listen/confirm');
+		const [first, second] = moved().urls;
+		// Ссылка-кнопка — общий Button с `href`.
+		const main = screen.getByRole('button', { name: `Открыть ${first}` });
+		expect(main.getAttribute('href')!.startsWith(`${first}/listen/confirm#token=tok&`)).toBe(true);
+		const other = screen.getByRole('link', { name: second });
+		expect(screen.queryByRole('link', { name: first })).toBeNull();
+		const href = new URL(other.getAttribute('href')!);
+		expect(href.origin + href.pathname).toBe(`${second}/listen/confirm`);
 		expect(readConfirmHash(href.hash)).toEqual({ token: 'tok', until: Date.now() + 60_000, prev: '192.168.1.1:2222' });
-		expect(screen.getByText(/вернётся через 1:00/)).toBeTruthy();
+		expect(left).not.toHaveBeenCalled();
+		expect(screen.getByText(/из выбранной сети и подтвердите его, иначе через 1:00/)).toBeTruthy();
 		await vi.advanceTimersByTimeAsync(1000);
-		expect(screen.getByText(/вернётся через 0:59/)).toBeTruthy();
+		expect(screen.getByText(/через 0:59/)).toBeTruthy();
+		expect(port().disabled).toBe(true);
 		expect(screen.queryByRole('button', { name: 'Сохранить' })).toBeNull();
+	});
+
+	it('один новый адрес — «Открыть новый адрес», ссылок нет', async () => {
+		api.putListen.mockResolvedValue(moved({ urls: ['http://192.168.1.1:8080'] }));
+		await shown();
+		await type('8080');
+		await fireEvent.click(save());
+		const main = await screen.findByRole('button', { name: 'Открыть новый адрес' });
+		expect(main.getAttribute('href')).toContain('http://192.168.1.1:8080/listen/confirm#');
+		expect(screen.queryByRole('link', { name: /^http:\/\// })).toBeNull();
+	});
+
+	it.each([
+		['не подтвердили', VIEW.port, null, true],
+		['подтвердили с нового адреса', 8080, null, false],
+		['не прочитался', VIEW.port, new Error('ядро не отвечает'), false],
+	])('срок вышел, %s: «вернулся прежний» — %s', async (_, after, failure, told) => {
+		await shown();
+		await type('8080');
+		vi.useFakeTimers();
+		await fireEvent.click(save());
+		await vi.advanceTimersByTimeAsync(0);
+		const reads = api.getListen.mock.calls.length;
+		view.port = after;
+		if (failure) api.getListen.mockRejectedValue(failure);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(api.getListen.mock.calls.length).toBe(reads + 1);
+		expect(screen.queryByText('Новый адрес не подтвердили — вернулся прежний.') !== null).toBe(told);
+		expect(screen.queryByRole('button', { name: /^Открыть / })).toBeNull();
+	});
+
+	it('подтвердили раньше срока: по ключу listen ссылки уходят, форма открыта', async () => {
+		await shown();
+		await type('8080');
+		vi.useFakeTimers();
+		await fireEvent.click(save());
+		await vi.advanceTimersByTimeAsync(0);
+		view.port = 8080;
+		invalidateResource('listen');
+		await vi.advanceTimersByTimeAsync(LISTENER_COALESCE_MS);
+		expect(screen.queryByRole('button', { name: /^Открыть / })).toBeNull();
+		expect(port().disabled).toBe(false);
+	});
+
+	it.each([
+		['192.168.1.1', 'сеть добавили', null, 'Панель откроется по адресу http://192.168.1.1 и попросит его подтвердить'],
+		['panel.example.keenetic.pro', 'сеть добавили', null, 'Панель откроется по адресу http://panel.example.keenetic.pro и попросит его подтвердить'],
+		['192.168.1.1', 'порт сменили', '8080', 'После сохранения откройте http://10.1.30.1:8080 и подтвердите новый адрес'],
+		['nas.lan', 'сеть добавили', null, 'После сохранения откройте http://10.1.30.1:2222 и подтвердите новый адрес'],
+	])('строка у «Сохранить»: открыта по %s, %s', async (hostname, _, newPort, note) => {
+		vi.stubGlobal('location', { hostname, host: hostname, origin: `http://${hostname}` });
+		await shown();
+		await fireEvent.click(box('Гостевая сеть'));
+		if (newPort) await type(newPort);
+		expect(screen.getByText(note)).toBeTruthy();
 	});
 
 	it('адрес остаётся — подтверждение на нём же', async () => {
@@ -174,7 +234,7 @@ describe('«Адрес панели»', () => {
 		await fireEvent.click(save());
 		await waitFor(() => expect(left).toHaveBeenCalledTimes(1));
 		expect(left.mock.calls[0][0].startsWith(`${location.origin}/listen/confirm#token=tok&`)).toBe(true);
-		expect(screen.queryByRole('link', { name: /^http:\/\// })).toBeNull();
+		expect(screen.queryByRole('button', { name: /^Открыть / })).toBeNull();
 	});
 
 	it('тот же набор (200) — никуда не уходим, черновика нет', async () => {

@@ -1,8 +1,7 @@
 <!-- Адрес панели: сети и порт. Сохраняет общая полоса страницы. -->
 <script lang="ts">
-	import { foreignHost, upstreamAddress } from '$lib/utils/keendns';
 	import { LoadError } from '$lib/components/layout';
-	import { Checkbox, Input } from '$lib/components/ui';
+	import { Button, Checkbox, Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { clockText, secondsUntil } from '$lib/utils/countdown.svelte';
 	import { listenErrorText } from '$lib/utils/listenError';
@@ -15,18 +14,16 @@
 	let { address }: Props = $props();
 
 	const view = $derived(address.server.data);
-	const pending = secondsUntil(() => view?.until ?? 0);
-	const moving = secondsUntil(() => address.move?.until ?? 0);
-	const move = $derived(moving.left > 0 ? address.move : null);
+	const clock = secondsUntil(() => address.waiting?.until ?? 0);
+	const waiting = $derived(clock.left > 0 ? address.waiting : null);
+	const origin = (link: string) => new URL(link).origin;
 
-	/** Чужие записи KeenDNS, ведущие на адрес панели: после смены порта они перестанут. */
-	const stale = $derived.by(() => {
-		const names = address.publications.data;
-		if (!view || !names || !address.portChanged) return [];
-		return names.foreign
-			.filter((r) => view.addresses.includes(upstreamAddress(r.upstream)))
-			.map((r) => foreignHost(names, r.name));
+	$effect(() => {
+		if (address.waiting && clock.left === 0) void address.expired();
 	});
+
+	/** Записи KeenDNS, которые после смены порта перестанут открывать панель. */
+	const stale = $derived(address.portChanged ? address.panelNames : []);
 </script>
 
 <section class="kv-section">
@@ -35,15 +32,23 @@
 
 	{#if view}
 		{#if view.fixed}<p class="kv-desc">{m.address_fixed()}</p>{/if}
-		{#if move}
-			<p class="kv-desc">{m.address_moving({ time: clockText(moving.left) })}</p>
-			<div class="kv-links">
-				{#each move.links as link (link)}
-					<a class="kv-link" href={link}>{new URL(link).origin}</a>
-				{/each}
-			</div>
-		{:else if view.pending}
-			<p class="kv-desc">{m.address_pending({ time: clockText(pending.left) })}</p>
+		{#if waiting?.links.length}
+			{@const [first, ...others] = waiting.links}
+			<p class="kv-desc">{m.address_moving({ time: clockText(clock.left) })}</p>
+			<Button variant="primary" size="md" href={first}>
+				{others.length ? m.address_open_url({ url: origin(first) }) : m.address_open()}
+			</Button>
+			{#if others.length}
+				<div class="kv-links">
+					{#each others as link (link)}
+						<a class="kv-link" href={link}>{origin(link)}</a>
+					{/each}
+				</div>
+			{/if}
+		{:else if waiting}
+			<p class="kv-desc">{m.address_pending({ time: clockText(clock.left) })}</p>
+		{:else if address.returned}
+			<p class="kv-plate kv-warn" role="status">{m.address_returned()}</p>
 		{/if}
 
 		{#each address.rows as row (row.id)}
@@ -82,7 +87,7 @@
 				<b>{m.address_stale_title({ host })}</b>
 				{m.address_stale_text({ port: view.port })}
 				<!-- Открыли по этому же имени: после смены порта оно не откроется и для подтверждения. -->
-				{#if host.toLowerCase() === location.hostname}{m.address_stale_here()}{/if}
+				{#if host === location.hostname}{m.address_stale_here()}{/if}
 			</p>
 		{/each}
 

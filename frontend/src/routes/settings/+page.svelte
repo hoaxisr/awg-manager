@@ -19,6 +19,11 @@
 	const address = new AddressDraft();
 
 	const dirty = $derived(settings.dirty || address.dirty);
+	const note = $derived.by(() => {
+		const next = address.next;
+		if (!next) return '';
+		return next.stays ? m.address_note({ url: next.url }) : m.address_note_open({ url: next.url });
+	});
 
 	/** Одна кнопка на оба черновика; настройки не записались — адрес не трогаем. */
 	async function save(): Promise<void> {
@@ -54,7 +59,7 @@
 			{dirty}
 			saving={settings.writing.busy || address.writing.busy}
 			disabled={address.dirty && !address.portValid}
-			note={address.nextUrl && m.address_note({ url: address.nextUrl })}
+			{note}
 			onsave={() => void save()}
 			oncancel={reset}
 		>

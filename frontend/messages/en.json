@@ -1550,7 +1550,7 @@
 	"address_missing": "This network is no longer on the router",
 	"address_fixed": "The address was set at startup with --listen and cannot be changed here.",
 	"address_pending": "The address is changing: the previous one returns in {time} unless the new one is confirmed.",
-	"address_moving": "Open the panel at the new address and confirm it. The previous one returns in {time}.",
+	"address_moving": "Open the new address from a selected network and confirm it, or the previous one returns in {time}.",
 	"address_note": "The panel will open at {url} and ask you to confirm it",
 	"address_stale_title": "{host} will stop opening the panel.",
 	"address_stale_text": "This KeenDNS record points to port {port}. Fix it on the router after changing the port.",
@@ -1580,5 +1580,9 @@
 	"listen_open": "Open the panel",
 	"listen_broken_title": "This link does not work",
 	"listen_broken_text": "It carries nothing to confirm. If the new address is not confirmed, the previous one returns in a minute.",
-	"address_stale_here": "You opened the panel by this name: the new address can only be confirmed from a selected network."
+	"address_stale_here": "You opened the panel by this name: the new address can only be confirmed from a selected network.",
+	"address_open": "Open the new address",
+	"address_open_url": "Open {url}",
+	"address_note_open": "After saving, open {url} and confirm the new address",
+	"address_returned": "The new address was not confirmed — the previous one is back."
 }
