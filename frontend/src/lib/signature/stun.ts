@@ -35,7 +35,6 @@ const PROVIDERS: Provider[] = [
 		software: TWILIO_SOFTWARE,
 		allocate: 0,
 		lifetime: [300, 600],
-		kind: 'twilio',
 	},
 	{
 		servers: [

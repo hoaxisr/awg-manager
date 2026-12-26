@@ -15,7 +15,7 @@ describe('generateSignature', () => {
 		// По обычному HTTP subtle нет.
 		vi.stubGlobal('crypto', { getRandomValues: real.getRandomValues.bind(real) });
 		for (const protocol of ALL) {
-			const { domain, packets } = generateSignature(protocol, { domain: 'https://Gosuslugi.RU:443/lk' });
+			const { domain, packets } = generateSignature(protocol, { domain: 'HTTPS://Gosuslugi.RU:443/lk' });
 			expect(domain).toBe('gosuslugi.ru');
 			expect(tokens(packets.i1).length).toBeGreaterThan(0);
 			expect(packets.i2 !== '').toBe(protocol === 'sip');
@@ -27,16 +27,18 @@ describe('generateSignature', () => {
 
 	it('size_within_3500', () => {
 		expect(LONGEST.length).toBe(128);
-		for (const protocol of ALL.filter((p) => p !== 'sip')) {
+		for (const protocol of ALL) {
 			const { packets } = generateSignature(protocol, { domain: LONGEST });
 			expect(calcTotalChars(packets)).toBeLessThanOrEqual(MAX_SIGNATURE_CHARS);
+			expect(packets.i1).not.toBe('');
+			// SIP повторяет имя в двух пакетах: пара не влезла — остаётся первый.
+			expect(packets.i2).toBe('');
 		}
-		// SIP повторяет имя в двух пакетах: не влезло — отказ, а не негодная сигнатура.
-		expect(() => generateSignature('sip', { domain: LONGEST })).toThrow(SignatureDomainError);
-		// А любое имя из таблиц влезает.
+		// Любое имя из таблиц влезает парой.
 		const longest = [...HOST_POOL, ...CDN_POOL, ...RU_WHITELIST_POOL].reduce((a, b) => (b.length > a.length ? b : a));
 		for (let i = 0; i < 500; i++) {
 			const { packets } = generateSignature('sip', { domain: longest });
+			expect(packets.i2).not.toBe('');
 			expect(calcTotalChars(packets)).toBeLessThanOrEqual(MAX_SIGNATURE_CHARS);
 		}
 	});

@@ -106,8 +106,7 @@ export function pickHost(): string {
 export function validateDomain(raw: string): string {
 	const d = raw
 		.trim()
-		.replace(/^https:\/\//, '')
-		.replace(/^http:\/\//, '')
+		.replace(/^https?:\/\//i, '')
 		.split('/')[0]
 		.replace(/^([^:]*):[^:]*$/, '$1')
 		.replace(/\.$/, '')

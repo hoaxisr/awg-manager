@@ -57,7 +57,7 @@ export function generateSignature(
 ): { domain: string; packets: SignaturePackets } {
 	const { host, i1, i2 = '' } = BUILDERS[protocol](chooseDomain(opts.domain ?? '', opts.hostPreset ?? 'default'));
 	const packets = { i1, i2, i3: '', i4: '', i5: '' };
-	// Не влезает только SIP с длинным доменом: имя повторяется в обоих пакетах.
-	if (calcTotalChars(packets) > MAX_SIGNATURE_CHARS) throw new SignatureDomainError(host);
+	// Не влезает только пара SIP с длинным доменом: остаётся первый REGISTER, он годен и сам по себе.
+	if (calcTotalChars(packets) > MAX_SIGNATURE_CHARS) packets.i2 = '';
 	return { domain: host, packets };
 }

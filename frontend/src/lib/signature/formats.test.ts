@@ -84,6 +84,7 @@ describe('stun', () => {
 		const users = all.map(({ msg }) => stunAttrs(msg).get(0x0006)!.toString());
 		expect(users.some((u) => /^WA-[1-9]\d{9}[:@]/.test(u))).toBe(true);
 		expect(users.some((u) => /^[0-9a-f]{8}:stun/.test(u))).toBe(true);
+		expect(users.filter((u) => u.endsWith(':global.stun.twilio.com')).every((u) => /^[0-9a-f]{8}:/.test(u))).toBe(true);
 	});
 
 	it('stun_custom_domain', () => {
