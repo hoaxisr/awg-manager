@@ -2,6 +2,7 @@ mod apiclient;
 mod auth;
 mod bus;
 mod cli;
+mod conn;
 mod coresock;
 mod data;
 #[cfg(feature = "dev")]
@@ -20,7 +21,6 @@ mod tunnel;
 mod ui;
 
 use auth::access::Access;
-use auth::limit::Peer;
 use auth::shadow::ShadowFiles;
 use awgm_store as store;
 use std::collections::BTreeSet;
@@ -35,6 +35,7 @@ use std::time::Duration;
 use awgm_proto::catalog::Catalog;
 use awgm_proto::{CORE_SOCK_FILE, RUN_DIR, SPOOL_DIR};
 use cli::{CLI_TOKEN_DESCRIPTION, USAGE};
+use conn::{Conns, Limits, NOFILE_NEED, Nofile};
 use coresock::CoreSock;
 use data::{CORE_SCHEMA, CoreData};
 #[cfg(feature = "dev")]
@@ -58,6 +59,7 @@ use ndms::token::{self, SysNdmc, TOKEN_DESCRIPTION};
 use ndms::transport::RciConfig;
 use ndms::write::escape;
 use store::StoreHandle;
+use sys::accept::Acceptor;
 use sys::clock::{boot_secs, unix_now};
 use sys::exec::{EXEC_TIMEOUT, SysRunner};
 use sys::nginx::Nginx;
@@ -427,7 +429,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let mut term = signal(SignalKind::terminate()).map_err(|e| format!("SIGTERM: {e}"))?;
     let mut int = signal(SignalKind::interrupt()).map_err(|e| format!("SIGINT: {e}"))?;
     // Порт — до канала: занятый порт не должен ставить скрипты хуков и трогать NDMS.
-    let l = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("listen {listen}: {e}"))?;
+    let l = Acceptor::bind(listen.into()).map_err(|e| format!("listen {listen}: {e}"))?;
     // После отказов старта: их строка — первая и единственная.
     if root != Path::new("/") {
         log::warn(format_args!("тестовый режим: системные пути под --sys-root {}", root.display()));
@@ -436,6 +438,9 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     log::warn(format_args!("сборка dev ({DEV_MARKER}): неподписанные модули разрешены"));
     if unknown_release {
         log::warn(format_args!("версия прошивки не прочитана ({}): nativewg и модуль ядра недоступны", components.display()));
+    }
+    if let Nofile::Short { have } = conn::ensure_nofile(NOFILE_NEED) {
+        log::warn(format_args!("дескрипторов процессу доступно {have}, нужно {NOFILE_NEED}: часть соединений может ждать"));
     }
     if let Some(e) = unread {
         log::error(format_args!("каталог модулей {}: {e}; ядро работает без его модулей", modules_dir.display()));
@@ -456,7 +461,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
 /// нет) → сохранение несохранённого и снятие spool. Конец читателя — та же остановка, но
 /// код ≠ 0: без хуков карта молча устаревает (Р6).
 pub(crate) async fn serve_with(
-    l: tokio::net::TcpListener,
+    l: Acceptor,
     cfg: NdmsConfig,
     env: TunnelEnv,
     stop: impl Future<Output = ()> + Send + 'static,
@@ -469,12 +474,14 @@ pub(crate) async fn serve_with(
     let (gated, gate) = http::gated(ui::Ui::new(&env.root));
     let closing = gate.clone();
     let http = Server::spawn(|rx| async move {
-        axum::serve(module::proxy::Clients(l), gated.into_make_service_with_connect_info::<Peer>())
-            .with_graceful_shutdown(async move {
-                let _ = rx.await;
-                closing.close();
-            })
-            .await
+        let conns = Conns::new(gated, Limits::PANEL);
+        let accept = conns.accept(l);
+        let _ = rx.await;
+        closing.close();
+        accept.abort();
+        let _ = accept.await;
+        conns.drain().await;
+        Ok(())
     });
     log::info(format_args!("HTTP: {addr}"));
     let files = ShadowFiles { shadow: under(&env.root, SHADOW), passwd: under(&env.root, PASSWD) };
@@ -860,7 +867,7 @@ mod tests {
         let root = t.join("root");
         std::fs::create_dir_all(root.join("sys/class/net")).unwrap();
         let cfg = ndms_config(&root, Some(f.addr()), None, Arc::new(SpoolLock::take(t.join("spool")).unwrap()));
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l = Acceptor::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = l.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
         let env = test_env(t);
@@ -1094,7 +1101,7 @@ mod tests {
         // Соединения принимает ядро ОС, отвечать некому.
         let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let cfg = ndms_config(&root, Some(mute.local_addr().unwrap()), None, Arc::new(SpoolLock::take(t.join("spool")).unwrap()));
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l = Acceptor::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = l.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
         let core = tokio::spawn(serve_with(l, cfg, test_env(&t), async move {

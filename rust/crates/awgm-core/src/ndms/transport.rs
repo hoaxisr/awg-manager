@@ -808,7 +808,8 @@ pub(in crate::ndms) mod tests {
                     ("auth/router.rs", "TcpStream" | "hyper::client") => {}
                     // Прокси `/api/m/*` — сокет модуля, не RCI.
                     ("module/proxy.rs", "UnixStream::connect" | "hyper::client") => {}
-                    ("module/proxy.rs", "TcpStream") if !code.contains("TcpStream::connect") => {}
+                    // Принятые соединения панели и входа.
+                    ("module/proxy.rs" | "conn.rs" | "sys/accept.rs", "TcpStream") if !code.contains("TcpStream::connect") => {}
                     // Вход — цели модулей: сокет или порт из их заявок, не RCI.
                     ("ingress.rs", "UnixStream::connect" | "hyper::client" | "TcpStream") => {}
                     // Проба туннеля — всегда из его интерфейса: до RCI на loopback ей не дойти.

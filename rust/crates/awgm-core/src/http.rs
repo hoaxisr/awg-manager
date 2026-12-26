@@ -4,7 +4,6 @@
 //! и прокси `/api/m/<имя>/*`.
 
 use std::convert::Infallible;
-use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
@@ -18,7 +17,6 @@ use awgm_proto::ports::PortView;
 use awgm_proto::publications::Label;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
-use axum::extract::connect_info::Connected;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, FromRef, FromRequest, Path, Request, State};
 use axum::http::{Method, StatusCode, Uri};
@@ -26,7 +24,6 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderMap, RETRY_AFTER, SE
 use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete as del, get, post, put};
-use axum::serve::IncomingStream;
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -88,14 +85,6 @@ impl FromRef<App> for Tunnels {
 impl FromRef<App> for Access {
     fn from_ref(a: &App) -> Access {
         a.access.clone()
-    }
-}
-
-impl Connected<IncomingStream<'_, proxy::Clients>> for Peer {
-    fn connect_info(s: IncomingStream<'_, proxy::Clients>) -> Peer {
-        // Свой адрес принятого соединения известен всегда; иначе — не «за прокси»: у прямых правила строже.
-        let local = s.io().local_addr().unwrap_or(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)));
-        Peer { remote: *s.remote_addr(), local }
     }
 }
 
@@ -980,6 +969,7 @@ mod tests {
     use crate::testutil::{self, FakeNdms, TmpDir, access, app as test_app, guarded};
     use crate::tunnel::observe::{Observed, State as St};
     use crate::bus::Event;
+    use crate::conn::{Conns, Limits};
     use crate::tunnel::world::{World, test_world};
     use crate::tunnel::{conf, supervisor};
     use awgm_proto::catalog::Catalog;
@@ -1314,9 +1304,10 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         let x = hx().await;
         let (app, gate) = x.gate();
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l = crate::sys::accept::Acceptor::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = l.local_addr().unwrap();
-        tokio::spawn(axum::serve(crate::module::proxy::Clients(l), app.clone().into_make_service_with_connect_info::<Peer>()).into_future());
+        // Предел соединений — не раньше предела мест.
+        Conns::new(app.clone(), Limits { lan: 0, local: HELD_MAX + 1, per_addr: 0 }).accept(l);
         let held = &gate.0.held;
         let mut clients = Vec::new();
         for _ in 0..HELD_MAX {

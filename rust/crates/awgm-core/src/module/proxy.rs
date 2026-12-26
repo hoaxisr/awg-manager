@@ -8,7 +8,6 @@
 //! CSP `sandbox`) — интерфейс модуля идёт только через подписанный канал `ui/`.
 
 use std::io::{self, IoSlice};
-use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::pin::Pin;
@@ -25,16 +24,15 @@ use axum::extract::Request;
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::{Method, StatusCode, Uri, Version};
 use axum::response::{IntoResponse, Response};
-use axum::serve::Listener;
 use hyper::body::{Frame, Incoming, SizeHint};
 use hyper_util::rt::TokioIo;
-use hyper_util::server::conn::auto::upgrade;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest, ReadBuf};
-use tokio::net::{TcpListener, TcpStream, UnixStream, tcp, unix};
+use tokio::net::{TcpStream, UnixStream, tcp, unix};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::Modules;
+use crate::conn::Slot;
 use crate::guard::Entry;
 use crate::http::ApiError;
 use crate::log;
@@ -137,6 +135,7 @@ async fn send(sock: &Path, entry: Entry, mut req: Request, ws: bool) -> Option<R
     });
     let client = hyper::upgrade::on(&mut req);
     let (mut parts, body) = req.into_parts();
+    let slot = parts.extensions.remove::<Arc<Slot>>();
     strip(&mut parts.headers, &["cookie", HEADER_CORE_VERSION, HEADER_MODULE]);
     if !matches!(entry, Entry::Public) {
         parts.headers.remove(header::AUTHORIZATION);
@@ -169,11 +168,13 @@ async fn send(sock: &Path, entry: Entry, mut req: Request, ws: bool) -> Option<R
         // модулем закрывается.
         tokio::spawn(async move {
             let (Ok(c), Ok(m)) = (client.await, module.await) else { return };
-            match (upgrade::downcast::<TokioIo<Watched>>(c), m.downcast::<TokioIo<UnixStream>>()) {
+            match (c.downcast::<TokioIo<Watched>>(), m.downcast::<TokioIo<UnixStream>>()) {
                 (Ok(c), Ok(m)) => tunnel((c.io.into_inner().into_inner(), c.read_buf), (m.io.into_inner(), m.read_buf), &entry).await,
                 // Панель слушает TCP, модуль — unix-сокет: другого типа не бывает.
                 _ => log::error("туннель WebSocket: соединение не того типа"),
             }
+            // Место соединения — туннеля, до его конца.
+            drop(slot);
         });
     }
     Some(Response::from_parts(parts, body))
@@ -225,10 +226,6 @@ impl Watched {
         // `PRIORITY` — как у `Side::closed`.
         let gone = Box::pin(async move { drop(seen.ready(Interest::PRIORITY).await) });
         Watched { r, w, gone: Some(gone) }
-    }
-
-    pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.w.local_addr()
     }
 
     /// Сокет без наблюдателя — туннелю.
@@ -294,23 +291,6 @@ impl AsyncWrite for Watched {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.w).poll_shutdown(cx)
-    }
-}
-
-/// Слушатель панели: уход её клиентов виден так же.
-pub(crate) struct Clients(pub(crate) TcpListener);
-
-impl Listener for Clients {
-    type Io = Watched;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Watched, SocketAddr) {
-        let (s, from) = Listener::accept(&mut self.0).await;
-        (Watched::new(s), from)
-    }
-
-    fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.0.local_addr()
     }
 }
 
@@ -484,9 +464,11 @@ pub(crate) mod tests {
     use crate::auth::Auth;
     use crate::auth::limit::Peer;
     use crate::auth::session::{self, COOKIE, Lookup, Who};
+    use crate::conn::{Conns, Limits};
     use crate::http::router;
     use crate::module::{Boot, Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
+    use crate::sys::accept::Acceptor;
     use crate::testutil::{FakeNdms, TmpDir, guarded};
     use crate::tunnel::supervisor;
     use crate::tunnel::world::test_world;
@@ -828,20 +810,14 @@ pub(crate) mod tests {
         tokio::time::timeout(Duration::from_secs(10), f).await.expect("не дождались")
     }
 
-    /// API на порту, как в ядре: с допуском и плавной остановкой по `stop`.
-    async fn listen(x: &Px) -> (SocketAddr, oneshot::Sender<()>, JoinHandle<std::io::Result<()>>) {
+    /// API на порту, как в ядре: с допуском; соединения и задача приёма.
+    async fn listen(x: &Px) -> (SocketAddr, Conns, JoinHandle<()>) {
         let gated = guarded(x.app.clone(), x.auth.clone(), x.m.clone());
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l = Acceptor::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = l.local_addr().unwrap();
-        let (stop, rx) = oneshot::channel::<()>();
-        let served = tokio::spawn(async move {
-            axum::serve(Clients(l), gated.into_make_service_with_connect_info::<Peer>())
-                .with_graceful_shutdown(async move {
-                    let _ = rx.await;
-                })
-                .await
-        });
-        (addr, stop, served)
+        let conns = Conns::new(gated, Limits::PANEL);
+        let accept = conns.accept(l);
+        (addr, conns, accept)
     }
 
     /// Рукопожатие вошедшей страницы с источника `origin` и сразу за ним — `early`.
@@ -969,7 +945,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn proxy_upgrade_tunnels_bytes_both_ways() {
         let x = px().await;
-        let (addr, _stop, _served) = listen(&x).await;
+        let (addr, _conns, _accept) = listen(&x).await;
         let (mut c, mut m, req, resp) = opened(&x, addr, "/api/m/hello/ws?cols=80").await;
         assert_eq!(req[0], "GET /api/m/hello/ws?cols=80 HTTP/1.1");
         for l in ["connection: upgrade", "upgrade: websocket", "sec-websocket-version: 13", "sec-websocket-key: dGhlIHNhbXBsZQ=="] {
@@ -1054,7 +1030,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn proxy_upgrade_refusal_passes_status() {
         let x = px().await;
-        let (addr, _stop, _served) = listen(&x).await;
+        let (addr, _conns, _accept) = listen(&x).await;
         let mut c = shake(&x, addr, "/api/m/hello/err409", &format!("http://{addr}"), b"").await;
         let h = head(&mut c).await;
         assert_eq!(h[0], "HTTP/1.1 409 Conflict");
@@ -1080,7 +1056,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn proxy_upgrade_foreign_origin_never_reaches_module() {
         let x = px().await;
-        let (addr, _stop, _served) = listen(&x).await;
+        let (addr, _conns, _accept) = listen(&x).await;
         let mut c = shake(&x, addr, "/api/m/hello/ws", "http://127.0.0.1:1", b"").await;
         assert_eq!(head(&mut c).await[0], "HTTP/1.1 403 Forbidden");
         assert!(x.seen.lock().unwrap().is_empty());
@@ -1088,15 +1064,17 @@ pub(crate) mod tests {
     }
 
     /// Включены ли проверки, через сколько секунд молчания, как часто и сколько раз.
-    fn keepalive_of(s: &TcpStream) -> [libc::c_int; 4] {
-        [(libc::SOL_SOCKET, libc::SO_KEEPALIVE), (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE), (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL), (libc::IPPROTO_TCP, libc::TCP_KEEPCNT)].map(|(level, name)| {
-            let mut v: libc::c_int = 0;
-            let mut len = size_of_val(&v) as libc::socklen_t;
-            // SAFETY: дескриптор открыт; `v` и `len` живут весь вызов, `len` — размер `v`.
-            let rc = unsafe { libc::getsockopt(s.as_raw_fd(), level, name, (&raw mut v).cast(), &raw mut len) };
-            assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
-            v
-        })
+    pub(crate) fn keepalive_of(s: &TcpStream) -> [libc::c_int; 4] {
+        [(libc::SOL_SOCKET, libc::SO_KEEPALIVE), (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE), (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL), (libc::IPPROTO_TCP, libc::TCP_KEEPCNT)].map(|(level, name)| option_of(s, level, name))
+    }
+
+    pub(crate) fn option_of(s: &TcpStream, level: libc::c_int, name: libc::c_int) -> libc::c_int {
+        let mut v: libc::c_int = 0;
+        let mut len = size_of_val(&v) as libc::socklen_t;
+        // SAFETY: дескриптор открыт; `v` и `len` живут весь вызов, `len` — размер `v`.
+        let rc = unsafe { libc::getsockopt(s.as_raw_fd(), level, name, (&raw mut v).cast(), &raw mut len) };
+        assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+        v
     }
 
     // Мутации: не ставить; любое из значений; панель — без `Watched` → красный.
@@ -1104,7 +1082,7 @@ pub(crate) mod tests {
     async fn proxy_clients_are_checked_by_keepalive() {
         assert_eq!(keepalive_of(&Watched::new(tcp_pair().await.1).into_inner()), [1, 60, 10, 3]);
         let x = px().await;
-        let (addr, _stop, _served) = listen(&x).await;
+        let (addr, _conns, _accept) = listen(&x).await;
         checked(addr).await;
         x.fin().await;
     }
@@ -1113,7 +1091,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn proxy_client_gone_with_unread_closes_upstream() {
         let x = px().await;
-        let (addr, _stop, _served) = listen(&x).await;
+        let (addr, _conns, _accept) = listen(&x).await;
         let sock = x.m.sock("hello").unwrap();
         std::fs::remove_file(&sock).unwrap();
         let l = UnixListener::bind(&sock).unwrap();
@@ -1125,7 +1103,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn proxy_forwards_chunked_body_of_get() {
         let x = px().await;
-        let (addr, _stop, _served) = listen(&x).await;
+        let (addr, _conns, _accept) = listen(&x).await;
         for method in ["GET", "HEAD"] {
             let mut c = TcpStream::connect(addr).await.unwrap();
             let req = format!("{method} /api/m/hello/x HTTP/1.1\r\nHost: {addr}\r\nCookie: {COOKIE}={}\r\nTransfer-Encoding: chunked\r\n\r\n3\r\none\r\n0\r\n\r\n", x.token);
@@ -1143,16 +1121,40 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn proxy_upgrade_tunnel_outlives_http_and_ends_with_module() {
         let x = px().await;
-        let (addr, stop, served) = listen(&x).await;
+        let (addr, conns, accept) = listen(&x).await;
         let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws?cols=80").await;
-        stop.send(()).unwrap();
-        soon(served).await.unwrap().unwrap();
+        accept.abort();
+        soon(conns.drain()).await;
         c.write_all(b"in").await.unwrap();
         reads(&mut m, "in").await;
         m.write_all(b"last").await.unwrap();
         drop(m);
         reads(&mut c, "last").await;
         ends(&mut c).await;
+        x.fin().await;
+    }
+
+    // B16. Мутация: место кончается вместе с обслуживанием HTTP (не уносить `Slot` в туннель) → красный.
+    #[tokio::test]
+    async fn conn_slot_held_by_tunnel() {
+        let x = px().await;
+        let (addr, conns, accept) = listen(&x).await;
+        let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws").await;
+        // Обслуживание HTTP у открытого туннеля уже кончилось.
+        accept.abort();
+        soon(conns.clone().drain()).await;
+        assert_eq!(conns.open(), 1);
+        c.write_all(b"in").await.unwrap();
+        reads(&mut m, "in").await;
+        assert_eq!(conns.open(), 1);
+        drop(c);
+        ends(&mut m).await;
+        soon(async {
+            while conns.open() > 0 {
+                yield_now().await;
+            }
+        })
+        .await;
         x.fin().await;
     }
 
@@ -1170,7 +1172,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn proxy_tunnel_closed_on_logout() {
         let x = px().await;
-        let (addr, _stop, _served) = listen(&x).await;
+        let (addr, _conns, _accept) = listen(&x).await;
         let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws").await;
         x.logout().await;
         ends(&mut c).await;
@@ -1182,7 +1184,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn proxy_stream_body_closed_on_logout() {
         let x = px().await;
-        let (addr, _stop, _served) = listen(&x).await;
+        let (addr, _conns, _accept) = listen(&x).await;
         let (_go_tx, go) = oneshot::channel();
         let (closed, closed_rx) = oneshot::channel();
         *x.sse.lock().unwrap() = Some((go, closed));
@@ -1202,7 +1204,7 @@ pub(crate) mod tests {
     async fn proxy_client_input_slides_session() {
         let x = px().await;
         x.auth.sessions.set_ttl(60 * MIN);
-        let (addr, _stop, _served) = listen(&x).await;
+        let (addr, _conns, _accept) = listen(&x).await;
         let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws").await;
         for _ in 0..12 {
             pass(10 * MIN).await;
@@ -1231,7 +1233,7 @@ pub(crate) mod tests {
     async fn proxy_client_input_slides_at_most_once_a_minute() {
         let x = px().await;
         x.auth.sessions.set_ttl(60 * MIN);
-        let (addr, _stop, _served) = listen(&x).await;
+        let (addr, _conns, _accept) = listen(&x).await;
         let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws").await;
         pass(MIN / 2).await;
         c.write_all(&frame_of(2, 1)).await.unwrap();
@@ -1315,7 +1317,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn proxy_public_tunnel_outlives_logout() {
         let x = px().await;
-        let (addr, _stop, _served) = listen(&x).await;
+        let (addr, _conns, _accept) = listen(&x).await;
         let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/pub/ws").await;
         x.logout().await;
         for _ in 0..2 {
@@ -1328,7 +1330,7 @@ pub(crate) mod tests {
         x.fin().await;
     }
 
-    async fn tcp_pair() -> (TcpStream, TcpStream) {
+    pub(crate) async fn tcp_pair() -> (TcpStream, TcpStream) {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (a, b) = tokio::join!(TcpStream::connect(l.local_addr().unwrap()), l.accept());
         (a.unwrap(), b.unwrap().0)

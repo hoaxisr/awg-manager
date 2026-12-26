@@ -1773,7 +1773,7 @@ mod tests {
         std::fs::write(d.join("core.json"), json!({"schema": 1, "ports": {"tcp/2053": {"module": "hello"}, "tcp/2054": {"module": "gone"}}}).to_string()).unwrap();
         let cfg = crate::ndms_config(&root, Some(f.addr()), None, Arc::new(SpoolLock::take(d.join("spool")).unwrap()));
         f.acl(|l, _| l.push(open("_WEBADMIN_PPPoE0", "gone", 2054)));
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l = crate::sys::accept::Acceptor::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let hello = crate::module::Found::Broken(crate::module::Broken { name: m("hello"), version: None, reason: "r".into() });
         let env = crate::TunnelEnv { modules: crate::module::Registry::new(vec![hello]).unwrap(), ..crate::test_env(&d) };
         let core = tokio::spawn(crate::serve_with(l, cfg, env, std::future::pending()));

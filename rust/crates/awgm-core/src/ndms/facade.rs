@@ -834,6 +834,7 @@ mod tests {
     use crate::ndms::transport::tests::{read_req, resp};
     use crate::ndms::transport::RciError;
     use crate::ndms::write::tolerate_none;
+    use crate::sys::accept::Acceptor;
     use crate::testutil::TmpDir;
     use serde_json::json;
     use std::io::Write;
@@ -1295,8 +1296,8 @@ mod tests {
     // Сохранение несохранённого на остановке держит rci_shutdown_flushes_pending_save_then_removes_spool;
     // туннелей в `test_env` нет — `serve_with` здесь записей не даёт.
 
-    async fn http_listener() -> TcpListener {
-        TcpListener::bind("127.0.0.1:0").await.unwrap()
+    fn http_listener() -> Acceptor {
+        Acceptor::bind("127.0.0.1:0".parse().unwrap()).unwrap()
     }
 
     /// GET /api/health по сырому TCP: статусная строка ответа.
@@ -1313,7 +1314,7 @@ mod tests {
     #[tokio::test]
     async fn serve_stop_signal_stops_cleanly() {
         let (f, d) = (fake().await, Dirs::new());
-        let l = http_listener().await;
+        let l = http_listener();
         let addr = l.local_addr().unwrap();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let task = tokio::spawn(crate::serve_with(l, d.cfg(f.addr), crate::test_env(&d.d), async move {
@@ -1337,7 +1338,7 @@ mod tests {
     #[tokio::test]
     async fn serve_reader_end_stops_with_error() {
         let (f, d) = (fake().await, Dirs::new());
-        let task = tokio::spawn(crate::serve_with(http_listener().await, d.cfg(f.addr), crate::test_env(&d.d), std::future::pending()));
+        let task = tokio::spawn(crate::serve_with(http_listener(), d.cfg(f.addr), crate::test_env(&d.d), std::future::pending()));
         within(async {
             while scripts(&d.ndm()) < 4 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1367,7 +1368,7 @@ mod tests {
         });
         let mut cfg = d.cfg(rci_addr);
         cfg.rci.timeout = Duration::from_secs(30);
-        let r = within(crate::serve_with(http_listener().await, cfg, crate::test_env(&d.d), async move {
+        let r = within(crate::serve_with(http_listener(), cfg, crate::test_env(&d.d), async move {
             let _ = stop_rx.await;
         }))
         .await;
@@ -1389,7 +1390,7 @@ mod tests {
         env.modules = crate::module::Registry::of(vec![member("shoes", true)]);
         let root = env.root.clone();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
-        let task = tokio::spawn(crate::serve_with(http_listener().await, cfg, env, async move {
+        let task = tokio::spawn(crate::serve_with(http_listener(), cfg, env, async move {
             let _ = stop_rx.await;
         }));
         let _conn = within(rci.accept()).await.unwrap();

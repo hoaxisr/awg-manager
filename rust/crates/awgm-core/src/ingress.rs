@@ -8,12 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
 use std::future::poll_fn;
-use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll, ready};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use awgm_proto::events::ModuleState;
@@ -27,8 +27,6 @@ use axum::http::{Method, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use tokio::io::Interest;
-use tokio::io::unix::AsyncFd;
 use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
@@ -37,6 +35,7 @@ use crate::auth::session;
 use crate::log;
 use crate::module::Modules;
 use crate::module::proxy::{Socket, Watched, keep_body, pumps, set_upgrade, strip, upgrade_of};
+use crate::sys::accept::Acceptor;
 
 /// Адрес входа: на него указывают записи `ip http proxy` (B11).
 pub const ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 9009);
@@ -131,7 +130,7 @@ impl Drop for Slot {
 
 /// Слушатель — здесь, а не у задачи: закрыть его и занять порт снова можно сразу, не дожидаясь её конца.
 struct Live {
-    listener: AsyncFd<TcpListener>,
+    listener: Acceptor,
     accept: JoinHandle<()>,
 }
 
@@ -154,7 +153,7 @@ impl Ingress {
     /// `None` — вход не слушает.
     #[cfg(test)]
     pub fn local_addr(&self) -> Option<SocketAddr> {
-        lock(&self.x.live).as_ref()?.listener.get_ref().local_addr().ok()
+        lock(&self.x.live).as_ref()?.listener.local_addr().ok()
     }
 
     /// Новая таблица. С первым путём адрес занимается, без путей — освобождается; принятые соединения доживают
@@ -166,7 +165,7 @@ impl Ingress {
                 l.accept.abort();
             }
         } else if live.is_none() {
-            let listener = listen(self.x.addr).map_err(|e| format!("порт входа занят: {}: {e}", self.x.addr))?;
+            let listener = Acceptor::bind(self.x.addr).map_err(|e| format!("порт входа занят: {}: {e}", self.x.addr))?;
             *live = Some(Live { listener, accept: tokio::spawn(accept(self.x.clone())) });
         }
         lock(&self.x.down).retain(|d| table.hops().any(|h| h.dest == *d));
@@ -179,14 +178,6 @@ impl Ingress {
         // Без путей адрес не занимается — отказать нечему.
         let _ = self.set(Table::default());
     }
-}
-
-fn listen(addr: SocketAddr) -> io::Result<AsyncFd<TcpListener>> {
-    let l = TcpListener::bind(addr)?;
-    l.set_nonblocking(true)?;
-    // SAFETY: слушатель отдан AsyncFd во владение и наружу — только по ссылке: дескриптор не закрывается и не
-    // подменяется, пока жив AsyncFd, а `as_raw_fd` всегда возвращает его же.
-    Ok(unsafe { AsyncFd::register_with_interest(l, Interest::READABLE) }?)
 }
 
 async fn accept(x: Arc<Inner>) {
@@ -225,17 +216,7 @@ impl Inner {
         let live = lock(&self.live);
         // Слушатель закрыт — задача уже отменена.
         let Some(l) = &*live else { return Poll::Pending };
-        loop {
-            // Проба — на каждое пробуждение: ждать может и соединение, на которое не хватило дескрипторов или
-            // памяти. Повтор ему — со следующим соединением или с концом принятого, а не сразу по кругу; остаток —
-            // освободилось не у входа: об этом не узнать.
-            if let Ok((s, _)) = l.listener.get_ref().accept() {
-                return Poll::Ready(s);
-            }
-            // Отказ — только без рантайма.
-            let Ok(mut on) = ready!(l.listener.poll_read_ready(cx)) else { return Poll::Pending };
-            on.clear_ready();
-        }
+        l.listener.poll_accept(cx).map(|(s, _)| s)
     }
 
     /// Строка — на смену «отвечает → не отвечает», без пути и заголовков клиента (B14). Причина бывает и не у цели:
@@ -375,6 +356,9 @@ fn panel_key(v: &HeaderValue) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::net::TcpListener;
+
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
     use tokio::net::UnixListener;
     use tokio::task::yield_now;
