@@ -95,6 +95,8 @@ pub enum Capability {
     NdmsWrite,
     #[serde(rename = "ports")]
     Ports,
+    #[serde(rename = "publications")]
+    Publications,
 }
 
 impl Capability {
@@ -105,6 +107,7 @@ impl Capability {
             Capability::NdmsRead => "ndms.read",
             Capability::NdmsWrite => "ndms.write",
             Capability::Ports => "ports",
+            Capability::Publications => "publications",
         }
     }
 }
@@ -437,6 +440,14 @@ mod tests {
         let m = Manifest::parse(&with(|v| v["capabilities"] = json!(["ports"]))).unwrap();
         assert_eq!(m.capabilities, [Capability::Ports]);
         assert_eq!(serde_json::to_value(Capability::Ports).unwrap(), Capability::Ports.as_str());
+    }
+
+    // Мутация: снять `rename` у `Publications` → красный.
+    #[test]
+    fn publications_capability_parses() {
+        let m = Manifest::parse(&with(|v| v["capabilities"] = json!(["publications"]))).unwrap();
+        assert_eq!(m.capabilities, [Capability::Publications]);
+        assert_eq!(serde_json::to_value(Capability::Publications).unwrap(), Capability::Publications.as_str());
     }
 
     // П14: разделы оболочки — закрытый список. Мутации: убрать `Rules`; добавить `Manage` → красный.

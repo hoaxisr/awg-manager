@@ -187,8 +187,12 @@ pub enum Reply {
     Created(&'static str),
     /// Ответ `interface.wireguard.import` (rci B7); запись `created` появляется в списке.
     Imported { created: &'static str, intersects: &'static str },
-    /// Обрыв соединения без ответа.
+    /// Обрыв соединения без ответа; команда не применена.
     Transport,
+    /// То же, но команда применена: ответ потерян.
+    Lost,
+    /// `ip http proxy`: запись заведена без `upstream`, отказ — у этого поля.
+    Partial,
     /// Ответ внутреннего правила не раньше чем через срок.
     Delay(Duration, Box<Reply>),
     /// Каждый GET списка интерфейсов → 500; подстрока правила игнорируется; действует, пока
@@ -233,6 +237,10 @@ struct FakeState {
     acl: Vec<Value>,
     /// Привязки списков на вход: интерфейс, список.
     acl_in: Vec<(String, String)>,
+    /// Записи `ip http proxy` по имени — как в `show/rc/ip/http` (`FakeNdms::proxies`).
+    proxies: serde_json::Map<String, Value>,
+    /// `booked` и `domain` из `show/ndns` (`FakeNdms::ndns`).
+    ndns: Option<(String, String)>,
 }
 
 struct FakePeer {
@@ -249,8 +257,8 @@ type OnCreated = Arc<dyn Fn(&str) + Send + Sync>;
 /// (на живой 5.02.C.2 он есть у каждой записи: `running` у включённой, `disabled` у выключенной);
 /// `up` в POST меняет его вместе с `state`.
 /// Фейк пишет принятое, отвечает по правилам и ведёт список интерфейсов и их пиров (ключ и
-/// адрес) ровно в объёме, описанном у `apply`, и строки списков доступа (`acl_cmd`); остального NDMS
-/// не моделирует.
+/// адрес) ровно в объёме, описанном у `apply`, строки списков доступа (`acl_cmd`), записи
+/// `ip http proxy` (`proxy_cmd`) и имя KeenDNS; остального NDMS не моделирует.
 #[derive(Clone)]
 pub struct FakeNdms {
     addr: SocketAddr,
@@ -298,9 +306,10 @@ impl FakeState {
         match reply {
             Reply::Created(id) => self.set_iface(id, &json!({})),
             Reply::Imported { created, .. } => self.set_iface(created, &json!({})),
-            Reply::Ok => {}
+            Reply::Ok | Reply::Lost => {}
             _ => return,
         }
+        self.proxy_cmd(cmd);
         let Some(Value::Object(ifs)) = cmd.get("interface") else { return };
         for (id, v) in ifs {
             if v["no"] == true {
@@ -327,6 +336,44 @@ impl FakeState {
                 }
             }
         }
+    }
+
+    /// Команда `ip http proxy`; `None` — команда не о них. Как у роутера (стенд KN-1810, 22.12 и 26.12): поля
+    /// вливаются в запись, не названные остаются; новой без `ssl` прошивка ставит `ssl.redirect: true`;
+    /// `auth: {no: true}` убирает ключ `auth`; снятие отсутствующей — отказ.
+    fn proxy_cmd(&mut self, cmd: &Value) -> Option<Value> {
+        let names = cmd.pointer("/ip/http/proxy")?.as_object()?;
+        let mut said = serde_json::Map::new();
+        for (name, v) in names {
+            if v["no"] == true {
+                if self.proxies.remove(name).is_none() {
+                    let why = json!({"status": "error", "code": "18483202", "ident": "Http::Manager", "message": format!("no such proxy: \"{name}\".")});
+                    said.insert(name.clone(), json!({"status": [why]}));
+                }
+                continue;
+            }
+            let rec = self.proxies.entry(name.clone()).or_insert_with(|| json!({"ssl": {"redirect": true}}));
+            merge(rec, v);
+            if v["auth"]["no"] == true
+                && let Some(o) = rec.as_object_mut()
+            {
+                o.remove("auth");
+            }
+        }
+        Some(if said.is_empty() { json!({}) } else { json!({"ip": {"http": {"proxy": said}}}) })
+    }
+
+    /// `Reply::Partial`: форма ответа и записи — с роутера (26.12).
+    fn proxy_partial(&mut self, cmd: &Value) -> Option<Value> {
+        let mut cmd = cmd.clone();
+        let (name, v) = cmd.pointer_mut("/ip/http/proxy")?.as_object_mut()?.iter_mut().next()?;
+        let (name, up) = (name.clone(), v.as_object_mut()?.remove("upstream")?);
+        self.proxy_cmd(&cmd);
+        let said = |status: &str, code: &str, ident: &str, message: String| json!({"status": [{"status": status, "code": code, "ident": ident, "message": message}]});
+        let mut of = said("message", "18483152", "Http::Manager", format!("created proxy \"{name}\"."));
+        of["upstream"] = said("error", "18546804", "Http::Proxy", format!("\"{name}\": invalid upstream port: {}.", up["port"]));
+        of["domain"] = json!({"ndns": said("message", "18547321", "Http::Proxy", format!("\"{name}\": enabled NDNS domain."))});
+        Some(json!({"ip": {"http": {"proxy": {name: of}}}}))
     }
 
     /// Ответ на `show/interface/<id>/wireguard/peer` (путь — в нижнем регистре); `None` — путь не тот.
@@ -411,7 +458,7 @@ impl FakeState {
 
 fn reply_json(r: &Reply) -> Option<Value> {
     Some(match r {
-        Reply::Ok | Reply::FailList => json!({}),
+        Reply::Ok | Reply::Partial | Reply::FailList => json!({}),
         Reply::Status(m) => json!({"interface": {"status": [{"status": "error", "message": m}]}}),
         Reply::Created(id) => {
             json!({"interface": {"status": [{"status": "message", "message": format!("\"{id}\" interface created.")}]}})
@@ -420,7 +467,7 @@ fn reply_json(r: &Reply) -> Option<Value> {
             json!({"interface": {"wireguard": {"import": {"created": created, "intersects": intersects}}}})
         }
         Reply::Raw(t) => serde_json::from_str(t).unwrap(),
-        Reply::Transport | Reply::Http { .. } | Reply::Body(_) => return None,
+        Reply::Transport | Reply::Lost | Reply::Http { .. } | Reply::Body(_) => return None,
         Reply::Delay(_, r) => return reply_json(r),
     })
 }
@@ -517,6 +564,16 @@ impl FakeNdms {
         f(&mut st.acl, &mut st.acl_in)
     }
 
+    /// Записи `ip http proxy` — посмотреть или поправить, как человек в веб-интерфейсе.
+    pub fn proxies<T>(&self, f: impl FnOnce(&mut serde_json::Map<String, Value>) -> T) -> T {
+        f(&mut self.st.lock().unwrap().proxies)
+    }
+
+    /// Имя KeenDNS: `booked` и `domain`; `None` (так с начала) — не настроен.
+    pub fn ndns(&self, name: Option<(&str, &str)>) {
+        self.st.lock().unwrap().ndns = name.map(|(b, d)| (b.to_owned(), d.to_owned()));
+    }
+
     pub fn clear_rules(&self) {
         let mut st = self.st.lock().unwrap();
         st.rules.clear();
@@ -557,7 +614,7 @@ impl FakeNdms {
 /// Ответ на запрос целиком: HTTP-текст или обрыв (`None`).
 fn http_of(r: &Reply) -> Option<String> {
     match r {
-        Reply::Transport => None,
+        Reply::Transport | Reply::Lost => None,
         Reply::Http { status, detail } => Some(resp(&format!("{status} Error"), &format!("x-detail: {detail}\r\n"), "")),
         Reply::Body(t) | Reply::Raw(t) => Some(resp("200 OK", "", t)),
         Reply::Delay(_, r) => http_of(r),
@@ -592,6 +649,13 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen: Arc<Notif
                 } else if path == "/rci/show/rc/access-list" {
                     let v = if g.acl.is_empty() { json!({}) } else { json!(g.acl) };
                     (Duration::ZERO, Some(resp("200 OK", "", &v.to_string())))
+                } else if path == "/rci/show/rc/ip/http" {
+                    // Записей нет — ключа `proxy` нет.
+                    let v = if g.proxies.is_empty() { json!({}) } else { json!({"proxy": g.proxies}) };
+                    (Duration::ZERO, Some(resp("200 OK", "", &v.to_string())))
+                } else if path == "/rci/show/ndns" {
+                    let v = g.ndns.as_ref().map_or_else(|| json!({}), |(b, d)| json!({"booked": b, "domain": d}));
+                    (Duration::ZERO, Some(resp("200 OK", "", &v.to_string())))
                 } else if path == "/rci/show/rc/interface/" {
                     (Duration::ZERO, Some(resp("200 OK", "", &g.rc_ifaces().to_string())))
                 } else {
@@ -618,7 +682,13 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen: Arc<Notif
                         continue;
                     }
                     if matches!(r, Reply::Ok)
-                        && let Some(j) = g.acl_cmd(c)
+                        && let Some(j) = g.acl_cmd(c).or_else(|| g.proxy_cmd(c))
+                    {
+                        out.push(j);
+                        continue;
+                    }
+                    if matches!(r, Reply::Partial)
+                        && let Some(j) = g.proxy_partial(c)
                     {
                         out.push(j);
                         continue;
@@ -865,6 +935,48 @@ mod tests {
         assert_eq!(call(f.addr(), "GET", "/rci/show/version", "").await.1, r#"{"release":"5.02"}"#);
         assert_eq!(call(f.addr(), "GET", "/rci/show/raw/x", "").await.1, "не json");
         assert!(list(&f).await.contains_key("OpkgTun10"));
+    }
+
+    // Мутации: запись заменяет прежнюю; без `ssl` ничего не ставится; `ssl` ставится и прежней; `auth` остаётся;
+    // `no` не снимает; снятие отсутствующей — успех; `Lost` не применяет;
+    // `Partial` записи не заводит или пишет `upstream` → красный.
+    #[tokio::test]
+    async fn fake_http_proxy_and_ndns() {
+        let f = FakeNdms::start(KN1810).await;
+        let cmd = |name: &str, v: Value| json!({"ip": {"http": {"proxy": {name: v}}}});
+        let get = async |p: &'static str| serde_json::from_str::<Value>(&call(f.addr(), "GET", p, "").await.1).unwrap();
+        post(&f, cmd("a", json!({"preserve-host": true, "auth": {"no": true}}))).await;
+        post(&f, cmd("b", json!({"ssl": {"redirect": false}, "auth": true}))).await;
+        assert_eq!(
+            get("/rci/show/rc/ip/http").await,
+            json!({"proxy": {"a": {"preserve-host": true, "ssl": {"redirect": true}}, "b": {"ssl": {"redirect": false}, "auth": true}}})
+        );
+        f.proxies(|p| p["a"] = json!({"preserve-host": true, "auth": true, "upstream": {"port": "1", "proto": "http"}}));
+        assert_eq!(post(&f, cmd("a", json!({"domain": {"ndns": true}, "upstream": {"port": "2"}}))).await, json!({}));
+        assert_eq!(post(&f, cmd("b", json!({"no": true}))).await, json!({}));
+        let a = json!({"preserve-host": true, "auth": true, "upstream": {"port": "2", "proto": "http"}, "domain": {"ndns": true}});
+        assert_eq!(f.proxies(|p| Value::Object(p.clone())), json!({"a": a}));
+        post(&f, cmd("a", json!({"auth": {"no": true}}))).await;
+        assert_eq!(f.proxies(|p| p["a"].get("auth").cloned()), None);
+        let r = post(&f, cmd("b", json!({"no": true}))).await;
+        // Дословно с роутера (26.12).
+        assert_eq!(r, json!({"ip":{"http":{"proxy":{"b":{"status":[{"status":"error","code":"18483202","ident":"Http::Manager","message":"no such proxy: \"b\"."}]}}}}}));
+        f.rule("\"part\"", Reply::Partial);
+        let r = post(&f, cmd("part", json!({"upstream": {"port": "99999"}, "domain": {"ndns": true}}))).await;
+        assert_eq!(r, json!({"ip":{"http":{"proxy":{"part":{
+            "status":[{"status":"message","code":"18483152","ident":"Http::Manager","message":"created proxy \"part\"."}],
+            "upstream":{"status":[{"status":"error","code":"18546804","ident":"Http::Proxy","message":"\"part\": invalid upstream port: \"99999\"."}]},
+            "domain":{"ndns":{"status":[{"status":"message","code":"18547321","ident":"Http::Proxy","message":"\"part\": enabled NDNS domain."}]}},
+        }}}}}));
+        assert_eq!(f.proxies(|p| p.remove("part")), Some(json!({"domain": {"ndns": true}, "ssl": {"redirect": true}})));
+        f.rule("proxy", Reply::Lost);
+        let (mut s, body) = (TcpStream::connect(f.addr()).await.unwrap(), cmd("a", json!({"no": true})).to_string());
+        s.write_all(format!("POST /rci/ HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        assert_eq!(s.read_to_end(&mut Vec::new()).await.unwrap(), 0);
+        assert_eq!(f.proxies(|p| p.len()), 0);
+        assert_eq!(get("/rci/show/ndns").await, json!({}));
+        f.ndns(Some(("example", "crazedns.ru")));
+        assert_eq!(get("/rci/show/ndns").await, json!({"booked": "example", "domain": "crazedns.ru"}));
     }
 
     // Мутации: `index` в снятии не смотрится; повтор строки принят; снятие не сверяет поля → красный.

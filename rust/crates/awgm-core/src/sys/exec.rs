@@ -1,4 +1,4 @@
-//! Внешние команды (`ip`, `awg`, `insmod`): единственное место ядра, кроме ndmc
+//! Внешние команды (`ip`, `awg`, `insmod`, `mount`, `nginx`): единственное место ядра, кроме ndmc
 //! (`ndms/token.rs`), процессов модулей (`module/sup.rs`) и `awgm-fetch`
 //! (`module/install.rs`), которое запускает процессы
 //! (страж `rci_b5_ndmc_only_from_token`).
@@ -21,6 +21,10 @@ pub const AWG: &str = "/opt/sbin/awg";
 pub const WG: &str = "/opt/bin/wg";
 pub const INSMOD: &str = "insmod";
 pub const RMMOD: &str = "rmmod";
+pub const MOUNT: &str = "mount";
+pub const UMOUNT: &str = "umount";
+/// Прошивки: в `PATH` раньше мог бы оказаться nginx из Entware.
+pub const NGINX: &str = "/usr/sbin/nginx";
 
 /// Срок одной команды (global-constraints): одиночное ожидание, не повтор.
 pub const EXEC_TIMEOUT: Duration = Duration::from_secs(10);

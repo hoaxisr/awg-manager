@@ -234,6 +234,7 @@ const RIGHTS: Record<string, () => string> = {
 	'ndms.read': m.components_right_ndms_read,
 	'ndms.write': m.components_right_ndms_write,
 	ports: m.components_right_ports,
+	publications: m.components_right_publications,
 };
 
 /** Право словами; незнакомое (панель старше ядра) — как есть: скрыть его нельзя. */

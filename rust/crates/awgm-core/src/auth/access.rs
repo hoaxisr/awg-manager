@@ -483,10 +483,11 @@ pub(crate) mod tests {
         let tunnels = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
         let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
         let ports = crate::testutil::ports(&w, Modules::fixed(Vec::new()));
+        let publications = crate::testutil::publications(&w, Modules::fixed(Vec::new()));
         let bus = w.bus.clone();
         let app_of = Box::new(move |x: Access| {
             let modules = Modules::fixed(Vec::new());
-            let app = App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), bus: bus.clone(), installer: Installer::idle(disk::empty_catalog()), access: x.clone() };
+            let app = App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), bus: bus.clone(), installer: Installer::idle(disk::empty_catalog()), access: x.clone() };
             guarded(api(app), x.auth, modules)
         });
         crate::log::take_lines();

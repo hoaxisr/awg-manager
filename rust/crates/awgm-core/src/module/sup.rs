@@ -324,7 +324,7 @@ fn waiting<'a>(gone: &'a mut Option<oneshot::Receiver<()>>, lock_file: &Path) ->
     })
 }
 
-fn run_path(paths: &Paths, name: &ModuleName) -> PathBuf {
+pub(super) fn run_path(paths: &Paths, name: &ModuleName) -> PathBuf {
     paths.run.join(module_run_dir(name))
 }
 
