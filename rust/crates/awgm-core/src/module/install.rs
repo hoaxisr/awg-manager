@@ -30,7 +30,7 @@ use crate::grant::{self, Granted};
 use super::sup::{self, STDERR_LINE_MAX};
 use super::{ActionError, Claim, HookError, ModuleInfo, Modules, Source, disk, lock};
 use crate::bus::{Bus, Event};
-use crate::coresock::guest_error;
+use crate::coresock::{guest_error, port_refused};
 use crate::http::{action_error, dependents, no_space};
 use crate::log;
 use crate::ndms::facade::{Ndms, Unremoved};
@@ -530,6 +530,16 @@ async fn settle(ctx: &Ctx, m: &Manifest, new: PathBuf, claim: &mut Option<Claim>
     let (modules, n, version) = (ctx.cfg.modules.clone(), name.clone(), m.version.clone());
     files(move || disk::place(&modules, &n, &version, &new)).await?;
     // Заявки версии без права отзываются сразу, до её запуска.
+    // `forget`, не `purge`: тот снял бы и доступ с интерфейса — его право другое.
+    if Granted::<grant::Ports>::from_manifest(m).is_none()
+        && let Err(left) = ctx.ports.forget(name).await
+    {
+        log::warn(format_args!("модуль {name}: порты не закрыты: {}", escape(&OpError::from(port_refused(left)).message)));
+        // Порт модулю без права открыт не будет: заявки закрываются, строки снимет сверка.
+        if let Err(e) = ctx.ports.shut(name).await {
+            log::error(format_args!("модуль {name}: {}", escape(&e)));
+        }
+    }
     if Granted::<grant::Publications>::from_manifest(m).is_none()
         && let Err(left) = ctx.publications.purge(Some(name)).await
     {
@@ -1984,6 +1994,39 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             assert_eq!(x.published(), want, "{keeps} {refused}");
             if refused {
                 assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("публикаций не сняты")));
+            }
+            x.fin().await;
+        }
+    }
+
+    // Версия без права `ports` закрывает порты сразу. Мутации: без отзыва; отзыв и у версии с правом; отказ
+    // роутера без `shut`; `purge` вместо `forget` — уходит и доступ с интерфейса → красный.
+    #[tokio::test]
+    async fn update_without_right_closes_ports() {
+        for (keeps, refused) in [(true, false), (false, false), (false, true)] {
+            let mut x = ix(|d| {
+                tree(d, "aa", |m| if keeps { m.capabilities = vec![awgm_proto::manifest::Capability::Ports] });
+                own(d, "aa", RUN)
+            })
+            .await;
+            x.ports().await;
+            // Строка `aa`, но не порта.
+            x.f.acl(|l, _| {
+                let mut access = port_line("aa", 2060);
+                access["description"] = "aa: доступ [awgm:aa/s1]".into();
+                l.push(access);
+            });
+            if refused {
+                x.f.rule("access-list", Reply::Status("boom"));
+            }
+            x.fetch(GOT);
+            assert_eq!(x.install("aa").await, None);
+            let all = (strs(["22", "2053", "2054", "2055", "2060"]), strs(["tcp/2053", "tcp/2055"]));
+            let want = if keeps || refused { all } else { (strs(["22", "2054", "2055", "2060"]), strs(["tcp/2055"])) };
+            assert_eq!(x.open(), want, "{keeps} {refused}");
+            assert_eq!(x.w.store.get().ports.values().map(|c| c.off).filter(|off| *off).count(), usize::from(refused), "{keeps} {refused}");
+            if refused {
+                assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("порты не закрыты")));
             }
             x.fin().await;
         }
