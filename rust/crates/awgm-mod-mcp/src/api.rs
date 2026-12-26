@@ -25,7 +25,6 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{delete, get};
 use serde::{Deserialize, Serialize};
 
-
 /// Ключи инвалидации; те же — в `resources` манифеста (держит тест манифеста).
 pub const KEYS_RESOURCE: &str = "mcp.keys";
 pub const SETTINGS_RESOURCE: &str = "mcp.settings";

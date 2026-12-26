@@ -24,7 +24,7 @@ pub type Get = fn(&str) -> Option<String>;
 pub type Stop = Pin<Box<dyn Future<Output = ()>>>;
 
 /// Процесс модуля: однопоточный рантайм, SIGTERM → `Stop`, выход с кодом `run`. С аргументом
-/// `uninstall` (хук удаления, MODULES.md §9) — вместо `run` работает `uninstall`, и SIGTERM его
+/// `uninstall` (хук удаления, MODULES.md §4) — вместо `run` работает `uninstall`, и SIGTERM его
 /// прерывает. Модулю, которому нечего снимать, — `async { exit::OK }`.
 pub fn main<F: Future<Output = u8>>(uninstall: impl Future<Output = u8>, run: impl FnOnce(Get, Stop) -> F) -> ! {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("рантайм tokio");

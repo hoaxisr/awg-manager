@@ -1,5 +1,5 @@
 //! `bin uninstall`: what the module changed outside its own directories is
-//! undone before the core removes it (B57, `MODULES.md` §9). The module is
+//! undone before the core removes it (B57, `MODULES.md` §4). The module is
 //! stopped then, and so is shoes. The right of the group is not given back
 //! here: the removal of the module erases it (`MODULES.md` §2).
 
