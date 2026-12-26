@@ -7911,6 +7911,7 @@
 	"tunnel_state_reason_not_running": "включён, но не запущен",
 	"tunnel_status_load_failed": "Не удалось загрузить состояние туннеля",
 	"save_error_title": "Не сохранено",
+	"page_not_found": "Нет такой страницы",
 	"module_down_absent": "Компонент «{title}» не установлен",
 	"module_down_stopped": "Компонент «{title}» не запущен",
 	"module_down_starting": "Компонент «{title}» ещё запускается",

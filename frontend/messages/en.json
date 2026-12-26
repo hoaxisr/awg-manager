@@ -7625,6 +7625,7 @@
 	"tunnel_state_reason_not_running": "turned on, but not running",
 	"tunnel_status_load_failed": "Could not load the tunnel state",
 	"save_error_title": "Not saved",
+	"page_not_found": "No such page",
 	"module_down_absent": "The “{title}” component is not installed",
 	"module_down_stopped": "The “{title}” component is not running",
 	"module_down_starting": "The “{title}” component is still starting",
