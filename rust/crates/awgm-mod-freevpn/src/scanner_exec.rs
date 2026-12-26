@@ -32,6 +32,7 @@ use crate::get_warp::{
     validate_get_warp_request,
 };
 use crate::log;
+use crate::scan_route;
 use crate::runtime::SnapshotDir;
 use crate::scanner::{
     ADAPTIVE_CANDIDATES_PER_SEC, ADAPTIVE_MIN_CANDIDATES, ADAPTIVE_MIN_TRIAL_MS,
@@ -42,7 +43,7 @@ use crate::scanner::{
     build_sample_endpoints, build_scan_params_for_route, find_junk_deadline_ms,
     generate_find_junk_candidate, is_usable_junk_attempt, merge_preserved_awg3,
     normalize_find_junk_request, parse_engine_event_line, plan_scan_account_for_route,
-    resolve_scan_route, scanner_binary_path, validate_scan_common_inputs,
+    scanner_binary_path, validate_scan_common_inputs,
 };
 use crate::warp::{
     AwgParams, Filters, MAX_SCAN_SIGNATURE_RAW_BYTES, NESTED_SIGNATURE_MAX, Protocol, TunnelRef,
@@ -1276,12 +1277,7 @@ impl ScannerRuntime {
                 }
                 res = st.snapshot_with_routes(&data) => res?,
             };
-            let resolved_route = resolve_scan_route(
-                req_ifname,
-                &data.config.scan_interface,
-                snapshot.tunnels(),
-                snapshot.default_wan(),
-            )?;
+            let resolved_route = scan_route::resolve(&snapshot, req_ifname, &data.config.scan_interface)?;
             if custom_i1_required && !resolved_route.outer_tunnel.as_ref().is_some_and(|t| t.is_warp)
             {
                 let _ = signature_hex_runtime(&data.config.awg, MAX_SCAN_SIGNATURE_RAW_BYTES)?;

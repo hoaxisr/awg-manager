@@ -13,6 +13,7 @@ pub mod module;
 pub mod proton;
 pub mod proton_http;
 pub mod runtime;
+mod scan_route;
 pub mod scanner;
 pub mod scanner_exec;
 pub mod signature;

@@ -9874,3 +9874,6 @@ async fn disabled_tunnel_closes_the_record_and_off_forgets_the_outage() {
     }
     assert_eq!(m.stop().await, exit::OK);
 }
+
+#[path = "module_runtime_parts/scan_route.rs"]
+mod scan_route;

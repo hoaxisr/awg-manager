@@ -431,6 +431,10 @@ impl SnapshotDir {
         &self.default_wan
     }
 
+    pub(crate) fn wan_routes(&self) -> &[RouteRef] {
+        &self.wan_routes
+    }
+
     pub fn get_tunnel(&self, mode: TargetMode, id: &str) -> Result<TunnelRef, FreeVpnError> {
         let tun = self
             .tunnels
