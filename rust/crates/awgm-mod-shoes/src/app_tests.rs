@@ -27,30 +27,16 @@ use crate::firc::Firc;
 use crate::lists::Lists;
 use crate::process::Host;
 use crate::testdir::TestDir;
-#[path = "card_tests.rs"] mod card_tests;
+
+#[path = "card_tests.rs"]
+mod card_tests;
+
 /// Serves until SIGTERM, says so on a start and a SIGHUP, and notes both. On
 /// SIGUSR1 it says what the file `say` has. A file `fail` makes a start print it
 /// and exit, but not the tenth: a module that starts shoes on and on ends up with
 /// one that serves, which no such test wants. `refuse` makes `check` fail and
 /// `pause` stops the next one until `paused`, its new name, is removed.
-const SHOES: &str = r#"D=$(dirname "$0")/../..
-case "$1" in
--V) echo >> "$D/asked"; echo 'shoes 0.3.8-awgm.4+gtest' ;;
-check)
-  if [ -f "$D/pause" ]; then mv "$D/pause" "$D/paused"; while [ -f "$D/paused" ]; do sleep 0.02; done; fi
-  if [ -f "$D/refuse" ]; then cat "$D/refuse" >&2; exit 1; fi ;;
-*)
-  echo $$ >> "$D/starts"
-  if [ -f "$D/run/selections.json" ]; then cp "$D/run/selections.json" "$D/given"; else : > "$D/given"; fi
-  if [ -f "$D/fail" ] && [ $(wc -l <"$D/starts") -lt 10 ]; then cat "$D/fail"; exit 1; fi
-  trap 'echo >> "$D/hups"; [ -f "$D/unsaved" ] && cat "$D/unsaved"; if [ -f "$D/reject" ]; then cat "$D/reject"; else echo "Servers ready"; fi' HUP
-  trap 'cat "$D/say"' USR1
-  trap '[ -z "$S" ] || kill $S; exit 0' TERM
-  if [ -f "$D/slow" ]; then : > "$D/slowed"; fi
-  while [ -f "$D/slow" ]; do sleep 0.02; done
-  echo 'Servers ready'; printf 1 >"/dev/fd/$3"
-  while :; do sleep 30 >/dev/null 2>&1 & S=$!; wait $S; kill $S 2>/dev/null; done ;;
-esac"#;
+const SHOES: &str = include_str!("app_tests_shoes.sh");
 
 /// `/proxies` of the fake controller, unless a file `proxies` has another.
 const PROXIES: &str = r#"{"proxies":{
@@ -302,7 +288,7 @@ impl H {
         ]);
         let (tx, published) = mpsc::unbounded_channel();
         fake.on("POST", "/events", move |r| {
-            let _ = r.body["resource"].as_str().filter(|r| *r != publish::CARD).map(|r| tx.send(r.to_owned()));
+            let _ = r.body["resource"].as_str().filter(|r| *r != manager::CARD).map(|r| tx.send(r.to_owned()));
         });
         fake.rule("GET", "/exclusive", 200, json!({"group": "routing"}));
         fake.rule("POST", "/exclusive", 204, Value::Null);

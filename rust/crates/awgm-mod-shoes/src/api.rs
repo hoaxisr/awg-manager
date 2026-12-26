@@ -26,7 +26,7 @@ use serde_json::json;
 use tokio::sync::{RwLock, oneshot};
 
 use crate::config::{GROUP_CHECK_URL, GROUP_PREFIX, Secret, render};
-use crate::controller::{Client, ControllerError, Delay, latency};
+use crate::controller::{Client, ControllerError, Delay, PATIENCE, latency};
 use crate::data::{Data, GroupKindModel, LIST_ROUTE_LIMIT, Model};
 use crate::engine::{Engine, EngineInfo, Feature, missing_features};
 use crate::firc::Firc;
@@ -282,7 +282,7 @@ async fn set_model(st: St, model: Model) -> Result<StatusCode, Fail> {
     };
     match st.store.update(set).await {
         Ok(Changed::Written) => {
-            manager::publish_async(&st.core, manager::MODEL).await;
+            manager::publish_change(&st.core, manager::MODEL).await;
             // Without a manager the module is stopping: the next start converges.
             let _ = st.tx.send(Msg::Converge);
         }
@@ -380,15 +380,20 @@ pub(crate) struct TunnelNode {
 #[derive(Serialize)]
 pub(crate) struct GroupNode {
     pub(crate) tag: String,
-    kind: GroupKindModel,
+    pub(crate) kind: GroupKindModel,
     pub(crate) now: Option<String>,
-    members: Vec<TunnelId>,
+    pub(crate) members: Vec<TunnelId>,
 }
 
 /// B53.
 pub(crate) async fn nodes(State(st): State<St>) -> Result<Json<NodesOut>, Fail> {
+    read_nodes(st, PATIENCE).await.map(Json)
+}
+
+/// What [`nodes`] answers; shoes is waited for `patience` a read.
+pub(crate) async fn read_nodes(st: St, patience: Duration) -> Result<NodesOut, Fail> {
     let client = client(&st)?;
-    let nodes = blocking(move || client.nodes())
+    let nodes = blocking(move || client.nodes_within(patience))
         .await?
         .map_err(engine_error)?;
     let known = st.core.tunnels().await.map_err(Fail::from_core)?;
@@ -420,7 +425,7 @@ pub(crate) async fn nodes(State(st): State<St>) -> Result<Json<NodesOut>, Fail> 
             members: group.members,
         })
         .collect();
-    Ok(Json(NodesOut { tunnels, groups }))
+    Ok(NodesOut { tunnels, groups })
 }
 
 #[derive(Deserialize)]
@@ -521,7 +526,7 @@ async fn choose(st: St, SelectIn { group, tunnel }: SelectIn) -> Result<StatusCo
     });
     let error = match kept.await {
         Ok(_) => {
-            manager::publish_async(&st.core, manager::STATE).await;
+            manager::publish_change(&st.core, manager::STATE).await;
             return Ok(StatusCode::NO_CONTENT);
         }
         Err(UpdateError::Rejected(never)) => match never {},

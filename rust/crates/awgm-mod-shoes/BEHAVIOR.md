@@ -1133,12 +1133,16 @@ tunnel interfaces that already exist, and never passes through the module itself
   state of the page (off, working, starting, not working) with its tone and, with
   the right, the number of rules and, while shoes serves, a row per group: the
   server it uses and its delay, none for a tunnel without a connection. Without
-  the right it is the one row, and shoes is not asked. More groups than rows left
-  end in a row that counts them. `shoes.card` is published with a saved model, a
-  choice (B34), a command, a tunnel event and a change of what the card shows of
-  the state (running, starting, ready, the code of the last error, a reload, the
-  tunnels without a connection). A choice an url-test group makes by itself and
-  a new delay are shown at the next of these: nothing is polled.
+  the right it is the one row, and shoes is not asked. The groups are waited for
+  2 s; a shoes that is silent or broken leaves the card without them. A long name
+  or title is cut so that the delay stays. More groups than rows left end in a
+  row that counts them. `shoes.card` is published with a saved model, a choice
+  (B34), a command, a change or a removal of a tunnel of the model while shoes
+  serves, and a change of what the card shows of the state (running, starting,
+  ready, the code of the last error, a reload, the tunnels without a connection).
+  Nothing is polled: a choice an url-test group makes by itself and a new delay
+  are shown at the next of these, and a lock of another service that appears or
+  goes has no event of its own, so it too is seen at the next of these.
 
 ## Start, stop, removal
 

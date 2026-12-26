@@ -22,7 +22,6 @@ use crate::engine::Engine;
 use crate::firc::Firc;
 use crate::log;
 use crate::manager::{self, Msg, Setup, Shared};
-use crate::publish;
 
 const NAME: &str = "shoes";
 
@@ -114,15 +113,9 @@ async fn lifecycle(core: &Core, tx: &Sender<Msg>) -> u8 {
         }
         start::ready(core).await?;
         loop {
-            let event = start::next(&mut events).await?;
-            // The card names the server of each group.
-            if matches!(event, CoreEvent::TunnelChanged { .. } | CoreEvent::TunnelDeleted { .. }) {
-                publish::send(core, publish::CARD).await;
-            }
-            let msg = match event {
-                CoreEvent::Connected { .. }
-                | CoreEvent::TunnelChanged { .. }
-                | CoreEvent::TunnelDeleted { .. } => Msg::Converge,
+            let msg = match start::next(&mut events).await? {
+                CoreEvent::Connected { .. } => Msg::Converge,
+                CoreEvent::TunnelChanged { id } | CoreEvent::TunnelDeleted { id } => Msg::Tunnel(id),
                 CoreEvent::ClockSet {} => Msg::ClockSet,
                 CoreEvent::IfaceChanged {
                     id,

@@ -1,11 +1,14 @@
 //! The card of the overview (MODULES.md §6): the state of routing, the rules and
 //! the server each group uses.
 
-use awgm_proto::card::{Card, ROWS_MAX, Row, Text, Tone, fit, l10n};
+use std::time::Duration;
+
+use awgm_proto::card::{Card, ROWS_MAX, Row, TEXT_MAX, Text, Tone, cut, fit, l10n};
 use axum::extract::State;
 use axum::response::Json;
 
-use crate::api::{Fail, NodesOut, St, nodes, right};
+use crate::api::{Fail, NodesOut, St, read_nodes, right};
+use crate::data::Model;
 use crate::log;
 use crate::manager::{Snapshot, lock};
 
@@ -39,29 +42,44 @@ fn status(held: bool, locked: bool, s: &Snapshot) -> (Text, Tone) {
     (l10n(ru, en).into(), tone)
 }
 
+/// The groups are waited for no longer than this: the panel gives the whole card
+/// 5 s, and the rows of the state must not be lost with a silent shoes.
+const NODES_BUDGET: Duration = Duration::from_secs(2);
+
+/// What a name may take of a text: the delay after it must stay.
+const NAME_SHOWN: usize = TEXT_MAX - 16;
+
 pub(crate) async fn get(State(st): State<St>) -> Result<Json<Card>, Fail> {
     let right = right(&st).await?;
     let snapshot = lock(&st.shared).snapshot.clone();
-    let (word, tone) = status(right.held, right.lock.is_some(), &snapshot);
-    let mut rows = vec![Row::new(l10n("Состояние", "Status"), word).tone(tone)];
-    if right.held {
-        let model = st.store.get().model.clone();
-        rows.push(Row::new(l10n("Правил", "Rules"), model.rules.len().to_string()));
-        if snapshot.ready && !model.groups.is_empty() {
-            match nodes(State(st)).await {
-                Ok(Json(found)) => {
-                    let groups = groups(found, &model, &snapshot);
-                    rows.extend(fit(groups, ROWS_MAX - rows.len()));
-                }
-                Err(e) => log::warn(format_args!("the groups of the card were not read: {e:?}")),
-            }
+    let model = st.store.get().model.clone();
+    let mut found = None;
+    if right.held && snapshot.ready && !model.groups.is_empty() {
+        match tokio::time::timeout(NODES_BUDGET, read_nodes(st, NODES_BUDGET)).await {
+            Ok(Ok(nodes)) => found = Some(nodes),
+            Ok(Err(e)) => log::warn(format_args!("the groups of the card were not read: {e:?}")),
+            Err(_) => log::warn("the groups of the card were not read in time"),
         }
     }
+    let rows = rows(right.held, right.lock.is_some(), &snapshot, &model, found);
     Ok(Json(Card { rows }))
 }
 
+fn rows(held: bool, locked: bool, s: &Snapshot, model: &Model, found: Option<NodesOut>) -> Vec<Row> {
+    let (word, tone) = status(held, locked, s);
+    let mut rows = vec![Row::new(l10n("Состояние", "Status"), word).tone(tone)];
+    if held {
+        rows.push(Row::new(l10n("Правил", "Rules"), model.rules.len().to_string()));
+        if let Some(found) = found {
+            let groups = groups(found, model, s);
+            rows.extend(fit(groups, ROWS_MAX - rows.len()));
+        }
+    }
+    rows
+}
+
 /// A row per group: the server it uses now and its delay.
-fn groups(found: NodesOut, model: &crate::data::Model, s: &Snapshot) -> Vec<Row> {
+fn groups(found: NodesOut, model: &Model, s: &Snapshot) -> Vec<Row> {
     found
         .groups
         .into_iter()
@@ -72,12 +90,14 @@ fn groups(found: NodesOut, model: &crate::data::Model, s: &Snapshot) -> Vec<Row>
                 .find(|g| g.tag == group.tag)
                 .and_then(|g| g.title.clone())
                 .unwrap_or(group.tag);
+            let title = cut(&title, NAME_SHOWN);
             let label = l10n(format!("Группа «{title}»"), format!("Group “{title}”"));
             let Some(now) = group.now else {
                 return Row::new(label, "—");
             };
             let tunnel = found.tunnels.iter().find(|t| t.id.to_string() == now);
             let name = tunnel.and_then(|t| t.name.clone()).unwrap_or(now);
+            let name = cut(&name, NAME_SHOWN);
             // Of a tunnel without a connection the delay is about the past.
             let delay = tunnel
                 .filter(|t| !s.unavailable_tunnels.contains(&t.id))
@@ -89,3 +109,7 @@ fn groups(found: NodesOut, model: &crate::data::Model, s: &Snapshot) -> Vec<Row>
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "card_rows_tests.rs"]
+mod tests;

@@ -43,7 +43,8 @@ async fn card_shape() {
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }
 
-// Mutation: the rows of an engine that is off are asked for all the same: red.
+// B70. Mutations: the rows of an engine that is off are asked for all the same; a
+// tunnel publishes the card while shoes does not serve: red.
 #[tokio::test]
 async fn card_engine_off_is_one_row() {
     let h = H::new().await;
@@ -51,6 +52,12 @@ async fn card_engine_off_is_one_row() {
     let m = h.started().await;
     assert_eq!(card(&h).await, json!({"rows": [state("Выключена", "Off", "off")]}));
     assert!(h.controller.try_recv().is_err(), "shoes was asked");
+
+    // Nor does a tunnel of the model change what is shown.
+    let mut posted = h.hits("POST", "/events");
+    quiet(&mut posted).await;
+    h.fake.emit(changed("t-aaaaaa"));
+    assert_eq!(cards(&quiet(&mut posted).await), 0);
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }
 
@@ -73,30 +80,72 @@ async fn card_carries_no_secrets() {
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }
 
-// Mutations: the manager publishes the state only; a saved model and a change of
-// a tunnel do not publish the card: red.
+/// What is published until nothing is for half a second: the resources.
+async fn quiet(posted: &mut tokio::sync::mpsc::UnboundedReceiver<awgm_proto::testkit::Recorded>) -> Vec<Value> {
+    let mut told = Vec::new();
+    let silence = std::time::Duration::from_millis(500);
+    while let Ok(Some(event)) = tokio::time::timeout(silence, posted.recv()).await {
+        told.push(event.body["resource"].clone());
+    }
+    told
+}
+
+fn cards(told: &[Value]) -> usize {
+    told.iter().filter(|r| *r == "shoes.card").count()
+}
+
+fn changed(id: &str) -> awgm_proto::events::CoreEvent {
+    awgm_proto::events::CoreEvent::TunnelChanged { id: id.parse().expect("an id") }
+}
+
+// B70. Mutations: a saved model, a choice, a tunnel or a command does not
+// publish the card; a tunnel of no model publishes it: the count is wrong.
 #[tokio::test]
 async fn card_invalidated_on_change() {
     let (h, m) = working().await;
     let mut posted = h.hits("POST", "/events");
-    let mut published = async |what: &str| {
-        let wait = async { while posted.recv().await.expect("runs").body["resource"] != "shoes.card" {} };
-        tokio::time::timeout(std::time::Duration::from_secs(30), wait)
-            .await
-            .unwrap_or_else(|_| panic!("no card after {what}"));
-        while posted.try_recv().is_ok() {}
-    };
+    // The start still tells of itself.
+    quiet(&mut posted).await;
+
     // A choice sends the manager no command: only the API says it.
     assert_eq!(h.post("select", json!({"group": "auto", "tunnel": "t-bbbbbb"})).await.0, 204);
-    published("a choice").await;
+    assert_eq!(cards(&quiet(&mut posted).await), 1, "a choice");
     // A title alone changes nothing for shoes: only the saved model says it.
     let mut titled = h.get("model").await.1;
     titled["groups"][0]["title"] = json!("Другая");
     assert_eq!(h.put_model(&titled).await.0, 204);
-    published("a saved model").await;
-    h.fake.emit(awgm_proto::events::CoreEvent::TunnelChanged { id: "t-aaaaaa".parse().expect("an id") });
-    published("a change of a tunnel").await;
+    assert_eq!(cards(&quiet(&mut posted).await), 1, "a saved model");
+    h.fake.emit(changed("t-ffffff"));
+    assert_eq!(cards(&quiet(&mut posted).await), 0, "a tunnel of no model");
+    h.fake.emit(changed("t-aaaaaa"));
+    assert_eq!(cards(&quiet(&mut posted).await), 1, "a tunnel of the model");
     assert_eq!(h.call("POST", "disable", Some(awgm_proto::VERSION), "").await.0, 204);
-    published("a command").await;
+    assert_eq!(cards(&quiet(&mut posted).await), 1, "a command");
+    assert_eq!(m.stop().await, awgm_proto::exit::OK);
+}
+
+// B70. Mutations: the card waits for shoes as long as the other requests do;
+// it fails with shoes: red.
+#[tokio::test]
+async fn card_without_the_groups_of_a_silent_or_broken_shoes() {
+    let (h, m) = working().await;
+    let socket = h.path("run/clash.sock");
+    for silent in [true, false] {
+        std::fs::remove_file(&socket).expect("removed");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bound");
+        // Takes the connections; keeps them without a word, or drops them.
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            for stream in listener.incoming() {
+                if silent {
+                    kept.push(stream);
+                }
+            }
+        });
+        let asked = std::time::Instant::now();
+        let card = card(&h).await;
+        assert!(asked.elapsed() < std::time::Duration::from_secs(4), "{:?}", asked.elapsed());
+        assert_eq!(card["rows"].as_array().map(Vec::len), Some(2), "{card}");
+    }
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }

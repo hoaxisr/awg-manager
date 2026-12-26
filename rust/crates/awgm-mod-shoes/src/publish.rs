@@ -17,7 +17,7 @@ pub fn publish(rt: &Handle, core: &Core, resource: &str) {
 }
 
 /// A change the user made through the API: the card shows it too.
-pub async fn publish_async(core: &Core, resource: &str) {
+pub async fn publish_change(core: &Core, resource: &str) {
     send(core, resource).await;
     send(core, CARD).await;
 }

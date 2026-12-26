@@ -21,7 +21,7 @@ use crate::config::{Controller, Secret};
 use crate::http::{self, Message, Request};
 
 /// How long shoes may stay silent before a request is given up.
-const PATIENCE: Duration = Duration::from_secs(5);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Delay tests shoes runs at a time. It queues the others, but the wait counts
 /// against their own timeout.
@@ -224,12 +224,18 @@ impl Client {
     }
 
     /// Every client and group by name, `DIRECT` and `REJECT` included.
+    #[cfg(test)]
     pub fn nodes(&self) -> Result<BTreeMap<String, Node>, ControllerError> {
+        self.nodes_within(PATIENCE)
+    }
+
+    /// [`Self::nodes`] for a caller that waits less than the others.
+    pub fn nodes_within(&self, patience: Duration) -> Result<BTreeMap<String, Node>, ControllerError> {
         #[derive(Deserialize)]
         struct Body {
             proxies: BTreeMap<String, Node>,
         }
-        Ok(self.get::<Body>("/proxies", PATIENCE)?.proxies)
+        Ok(self.get::<Body>("/proxies", patience)?.proxies)
     }
 
     /// Makes `member` the one a selector group uses for new connections.

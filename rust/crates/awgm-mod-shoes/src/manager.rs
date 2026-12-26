@@ -39,11 +39,13 @@ use crate::supervise::{Applied, ApplyError, Exited, Reload, SettleError, Supervi
 use crate::tun::{self, Iface};
 use crate::uninstall::{known_routes, remove_routes};
 
-pub use crate::publish::{CARD, MODEL, STATE, publish, publish_async};
+pub use crate::publish::{CARD, MODEL, STATE, publish, publish_change};
 
 pub enum Msg {
     /// An event of the core or a change of the model.
     Converge,
+    /// A tunnel changed or was deleted: a convergence, and its card (B70).
+    Tunnel(TunnelId),
     /// The convergence of the start: answered when it is done.
     Initial(oneshot::Sender<()>),
     IfaceDestroyed(String),
@@ -388,8 +390,13 @@ impl Manager {
         for msg in rx {
             let mut reply: Answer = Box::new(|| {});
             let mut command = false;
+            let mut touched = None;
             match msg {
                 Msg::Converge => self.converge(),
+                Msg::Tunnel(id) => {
+                    touched = Some(id);
+                    self.converge();
+                }
                 Msg::Initial(done) => {
                     self.converge();
                     reply = Box::new(move || {
@@ -439,7 +446,7 @@ impl Manager {
                 }
             }
             // The state is there before the answer to the command.
-            self.show(command);
+            self.show(command, touched);
             reply();
         }
     }
@@ -449,7 +456,7 @@ impl Manager {
     }
 
     /// Puts the state where the API reads it and tells the panel of a change.
-    fn show(&mut self, command: bool) {
+    fn show(&mut self, command: bool, touched: Option<TunnelId>) {
         let running = self.supervisor.as_ref().is_some_and(|s| s.id().is_some());
         // While shoes serves another model, why it does not have this one; while
         // it does not serve, why that is so. A model saved since has not failed.
@@ -519,7 +526,9 @@ impl Manager {
         if changed || command {
             publish(&self.rt, &self.core, STATE);
         }
-        if moved || command {
+        // Of a tunnel the card shows the name, and only while shoes serves.
+        let named = touched.is_some_and(|id| ready && self.store.get().model.tunnels().contains(&id));
+        if moved || command || named {
             publish(&self.rt, &self.core, CARD);
         }
     }
