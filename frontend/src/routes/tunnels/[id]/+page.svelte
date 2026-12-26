@@ -168,7 +168,7 @@
 				<TunnelBasicForm {tunnel} bind:form {errors} onsubmit={() => void save()} />
 			{:else if activeTab === 'obfuscation'}
 				<div class="tab-form">
-					<ASCEditor bind:params={form} extended {awg3} {errors} signatureModes="manual" />
+					<ASCEditor bind:params={form} extended {awg3} {errors} />
 				</div>
 			{:else if activeTab === 'routing'}
 				<TunnelRoutingForm {tunnel} {list} bind:form />

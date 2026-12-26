@@ -1,8 +1,10 @@
-import { describe, it, expect } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, it, expect, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
 import ASCEditor from './ASCEditor.svelte';
 import type { ASCParamsExtended } from '$lib/types';
+
+vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 
 function params(): ASCParamsExtended {
 	return {
@@ -41,5 +43,48 @@ describe('ASCEditor fields', () => {
 		render(ASCEditor, { props: { params: p, extended: true, awg3: true } });
 		await fireEvent.input(screen.getByLabelText('RekeyTimeout'), { target: { value: '5-7' } });
 		expect(p.rekeyTimeout).toBe('5-7');
+	});
+});
+
+describe('ASCEditor signature generator', () => {
+	const pick = async (label: string, option: RegExp) => {
+		await fireEvent.click(screen.getByLabelText(label));
+		await fireEvent.click(screen.getByRole('option', { name: option }));
+	};
+
+	it('editor_fills_and_clears_rest', async () => {
+		const p = { ...params(), i1: 'a', i2: 'b', i3: 'c', i4: 'd', i5: 'e' };
+		render(ASCEditor, { props: { params: p, extended: true } });
+		await pick('Протокол', /SIP/);
+		await fireEvent.click(screen.getByText('Сгенерировать'));
+		await waitFor(() => expect(p.i1).toMatch(/^<b 0x/));
+		expect(p.i2).toMatch(/^<b 0x/);
+		expect([p.i3, p.i4, p.i5]).toEqual(['', '', '']);
+		expect([p.jc, p.h1]).toEqual([4, '1']);
+	});
+
+	it('own domain goes into the packet, a bad one is refused at the field', async () => {
+		const p = { ...params(), i1: 'a', i2: 'b' };
+		render(ASCEditor, { props: { params: p, extended: true } });
+		await pick('Протокол', /DNS/);
+		await pick('Пул доменов I1', /Свой домен/);
+		const field = screen.getByLabelText('Свой домен / список');
+		await fireEvent.input(field, { target: { value: 'localhost' } });
+		await fireEvent.click(screen.getByText('Сгенерировать'));
+		await waitFor(() => expect(field.getAttribute('aria-invalid')).toBe('true'));
+		expect([p.i1, p.i2]).toEqual(['a', 'b']);
+
+		await fireEvent.input(field, { target: { value: 'vk.com' } });
+		expect(field.getAttribute('aria-invalid')).not.toBe('true');
+		await fireEvent.click(screen.getByText('Сгенерировать'));
+		// Метки QNAME: 2"vk" 3"com" 0.
+		await waitFor(() => expect(p.i1).toContain('02766b03636f6d00'));
+		expect(p.i2).toBe('');
+	});
+
+	it('is absent where I1–I5 are not used', () => {
+		render(ASCEditor, { props: { params: params(), extended: true, signature: false } });
+		expect(screen.queryByLabelText('I1')).toBeNull();
+		expect(screen.queryByText('Сгенерировать')).toBeNull();
 	});
 });

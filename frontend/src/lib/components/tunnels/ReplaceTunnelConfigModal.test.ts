@@ -102,6 +102,6 @@ describe('ReplaceTunnelConfigModal', () => {
 	it('поле вставки находится по подписи на рамке', async () => {
 		render(ReplaceTunnelConfigModal, { props: PROPS });
 		await fireEvent.click(screen.getByRole('button', { name: m.tunnel_edit_import_tab_paste() }));
-		expect(screen.getByLabelText(m.tunnel_new_conf_title()).tagName).toBe('TEXTAREA');
+		expect(screen.getByLabelText(m.tunnel_new_conf_text()).tagName).toBe('TEXTAREA');
 	});
 });

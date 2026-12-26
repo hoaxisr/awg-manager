@@ -20,7 +20,7 @@ vi.mock('$lib/stores/tunnels', async () => {
 	return { tunnels: { subscribe: state.subscribe, set: state.set, refetch: h.refetch } };
 });
 vi.mock('$lib/api/tunnels', () => ({ start: h.start, stop: h.stop, remove: h.remove, testConnectivity: h.testConnectivity }));
-vi.mock('$lib/api/coreModules', () => ({ listModules: h.listModules }));
+vi.mock('$lib/api/coreModules', () => ({ listModules: h.listModules, getCatalog: vi.fn() }));
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success, error: h.error, warning: vi.fn() } }));
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
 vi.mock('$app/stores', async () => {

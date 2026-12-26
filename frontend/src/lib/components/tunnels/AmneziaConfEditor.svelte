@@ -77,7 +77,7 @@
 <!-- Same stacking model as ShareLinksTextarea: fixed outer height, inner textarea scrolls, sync pre. -->
 <!-- Подпись на рамке — родными fieldset/legend; растягивается блок внутри рамки. -->
 <fieldset class="ace-frame">
-<legend>{m.tunnel_new_conf_title()}</legend>
+<legend>{m.tunnel_new_conf_text()}</legend>
 <div
 	class="ace-root"
 	class:ace-page={variant === 'page'}
@@ -94,7 +94,7 @@
 			bind:this={ta}
 			bind:value
 			rows={1}
-			aria-label={m.tunnel_new_conf_title()}
+			aria-label={m.tunnel_new_conf_text()}
 			{placeholder}
 			{disabled}
 			{readonly}

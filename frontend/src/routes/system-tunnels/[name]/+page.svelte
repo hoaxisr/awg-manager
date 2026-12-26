@@ -153,7 +153,7 @@
 		<div class="tab-content">
 			<!-- У интерфейса-сервера сигнатура принадлежит его пирам (CONTEXT.md
 			     «Сигнатура AWG»): правится в редакторе клиента, не здесь. -->
-			<ASCEditor bind:params={ascParams} idPrefix="sys-" signatureModes={isServer ? 'none' : 'both'} />
+			<ASCEditor bind:params={ascParams} idPrefix="sys-" signature={!isServer} />
 		</div>
 	{/if}
 	</div>

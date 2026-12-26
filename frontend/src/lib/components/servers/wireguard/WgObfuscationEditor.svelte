@@ -146,7 +146,7 @@
 	{:else if loadError}
 		<LoadError title={m.servers_asc_load_failed()} error={loadError} onretry={load} />
 	{:else if params}
-		<ASCEditor bind:params signatureModes="none" idPrefix="managed-" />
+		<ASCEditor bind:params signature={false} idPrefix="managed-" />
 	{/if}
 	<SaveError error={saveError} />
 
