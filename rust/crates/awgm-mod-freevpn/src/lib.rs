@@ -17,6 +17,7 @@ mod scan_route;
 pub mod scanner;
 pub mod scanner_exec;
 pub mod signature;
+mod wan_ifaces;
 pub mod warp;
 pub mod warp_http;
 mod warp_import;

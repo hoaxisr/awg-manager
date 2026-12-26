@@ -32,8 +32,8 @@ use crate::get_warp::{
     validate_get_warp_request,
 };
 use crate::log;
-use crate::scan_route;
 use crate::runtime::SnapshotDir;
+use crate::scan_route;
 use crate::scanner::{
     ADAPTIVE_CANDIDATES_PER_SEC, ADAPTIVE_MIN_CANDIDATES, ADAPTIVE_MIN_TRIAL_MS,
     ERR_SCANNER_UNAVAILABLE, EngineAwg, EngineEvent, FindJunkCoordinator, FindJunkRequest,

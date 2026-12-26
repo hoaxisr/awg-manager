@@ -26,8 +26,8 @@ use crate::data::Place;
 use crate::error::FreeVpnError;
 use crate::fetch;
 use crate::log;
-use crate::scan_route;
 use crate::runtime::{self, SnapshotDir};
+use crate::scan_route;
 use crate::scanner::{
     ERR_SCANNER_UNAVAILABLE, Hit, MaskSearch, ScanBuildContext, ScanParams, ScanRequest,
     adaptive_budget_ms, bound_scan_error, build_scan_params_for_route, is_false,
