@@ -12,15 +12,19 @@ const h = vi.hoisted(() => {
 	return {
 		core: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
 		goto: vi.fn(),
-		state: { logout: false },
+		url: 'http://router/tunnels',
+		after: [] as ((nav: { to: { url: URL } }) => void)[],
 	};
 });
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://router/tunnels') }) };
 });
-vi.mock('$app/state', () => ({ page: { get state() { return h.state; } } }));
-vi.mock('$app/navigation', () => ({ goto: h.goto, afterNavigate: () => {} }));
+vi.mock('$app/state', () => ({ page: { get url() { return new URL(h.url); } } }));
+vi.mock('$app/navigation', () => ({
+	goto: h.goto,
+	afterNavigate: (fn: (nav: { to: { url: URL } }) => void) => h.after.push(fn),
+}));
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 vi.stubGlobal('fetch', h.core);
 
@@ -51,7 +55,9 @@ import { createRawSnippet, mount, unmount } from 'svelte';
 import { version } from '$app/environment';
 import { coreFetch } from '$lib/api/core';
 import { m } from '$lib/i18n';
+import { hasSecrets, secret } from '$lib/modules/terminal/prefs';
 import { coreAuth } from '$lib/stores/coreAuth';
+import { logoutIntent } from '$lib/stores/logoutIntent';
 import Layout from './+layout.svelte';
 import LogoutPage from './logout/+page.svelte';
 
@@ -69,7 +75,10 @@ const calls = (url: string) => h.core.mock.calls.filter(([u]) => u === url);
 let signedIn = false;
 beforeEach(() => {
 	signedIn = false;
-	h.state = { logout: false };
+	h.url = 'http://router/tunnels';
+	h.after = [];
+	logoutIntent.asked = false;
+	sessionStorage.clear();
 	h.goto.mockReset();
 	h.core.mockReset().mockImplementation(async (url) => {
 		if (url === '/api/auth/status') return json(signedIn ? IN : OUT);
@@ -168,24 +177,36 @@ describe('вход на всю оболочку', () => {
 		sessionStorage.clear();
 	});
 
-	it('layout_logout_posts_once: «Выйти» — один POST, новый вход не выводит', async () => {
+	/** Оболочка и кнопка настоящие, переходы — подменённые: `ask.cancel` — вопрос страницы отменил переход. */
+	async function openSignedIn() {
 		signedIn = true;
-		let page: ReturnType<typeof mount> | undefined;
 		const logoutPage = createRawSnippet(() => ({
 			render: () => '<div></div>',
 			setup: (target) => {
-				page = mount(LogoutPage, { target });
-				return () => void unmount(page!);
+				const page = mount(LogoutPage, { target });
+				return () => void unmount(page);
 			},
 		}));
 		const view = open();
-		h.goto.mockImplementation(async (url: string, opts?: { state?: { logout: boolean } }) => {
-			h.state = opts?.state ?? { logout: false };
+		const ask = { cancel: false };
+		h.goto.mockImplementation(async (url: string) => {
+			if (ask.cancel) return;
 			await view.rerender({ children: url === '/logout' ? logoutPage : text('страница') });
+			for (const fn of h.after) fn({ to: { url: new URL(url, 'http://router') } });
 		});
 		await waitFor(() => expect(screen.getByText('страница')).toBeInTheDocument());
+		await secret('password', sessionStorage, async () => 'p');
+		return ask;
+	}
+
+	async function pressLogout() {
 		await fireEvent.click(screen.getByRole('button', { name: m.header_panel() }));
 		await fireEvent.click(screen.getByRole('button', { name: m.header_logout() }));
+	}
+
+	it('layout_logout_posts_once: «Выйти» — один POST, новый вход не выводит', async () => {
+		await openSignedIn();
+		await pressLogout();
 		await waitFor(() => expect(password()).toBeInTheDocument());
 		await waitFor(() => expect(h.goto).toHaveBeenLastCalledWith('/', { replaceState: true, keepFocus: true }));
 		expect(calls('/api/auth/logout')).toHaveLength(1);
@@ -193,5 +214,29 @@ describe('вход на всю оболочку', () => {
 		await signIn();
 		expect(calls('/api/auth/logout')).toHaveLength(1);
 		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+
+	it('страница с вопросом отменила переход и повторила его — выход состоялся', async () => {
+		const ask = await openSignedIn();
+		ask.cancel = true;
+		await pressLogout();
+		expect(calls('/api/auth/logout')).toHaveLength(0);
+		ask.cancel = false;
+		await h.goto('/logout');
+		await waitFor(() => expect(password()).toBeInTheDocument());
+		expect(calls('/api/auth/logout')).toHaveLength(1);
+		expect(hasSecrets(sessionStorage)).toBe(false);
+	});
+
+	it('«Остаться», потом обычный переход — адрес /logout уже не выводит', async () => {
+		const ask = await openSignedIn();
+		ask.cancel = true;
+		await pressLogout();
+		ask.cancel = false;
+		await h.goto('/routing');
+		await h.goto('/logout');
+		await waitFor(() => expect(h.goto).toHaveBeenLastCalledWith('/', { replaceState: true, keepFocus: true }));
+		expect(calls('/api/auth/logout')).toHaveLength(0);
+		expect(hasSecrets(sessionStorage)).toBe(true);
 	});
 });

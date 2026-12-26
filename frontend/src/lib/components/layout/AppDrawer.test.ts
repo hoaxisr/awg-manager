@@ -15,6 +15,7 @@ vi.mock('$app/navigation', () => nav);
 
 import { render, screen, fireEvent } from '@testing-library/svelte';
 import { locale } from '$lib/i18n';
+import { logoutIntent } from '$lib/stores/logoutIntent';
 import AppDrawer from './AppDrawer.svelte';
 
 const props = {
@@ -43,7 +44,8 @@ describe('AppDrawer', () => {
 		const onClose = vi.fn();
 		render(AppDrawer, { props: { ...props, onClose } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Выйти' }));
-		expect(nav.goto).toHaveBeenCalledExactlyOnceWith('/logout', { state: { logout: true } });
+		expect(nav.goto).toHaveBeenCalledExactlyOnceWith('/logout');
+		expect(logoutIntent.asked).toBe(true);
 		expect(onClose).toHaveBeenCalledOnce();
 	});
 
