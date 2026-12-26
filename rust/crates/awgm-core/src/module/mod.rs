@@ -407,14 +407,19 @@ impl Modules {
         self.x.reg.slots().iter().filter_map(|s| s.found.installed()).flat_map(|i| i.manifest.public.iter().cloned()).collect()
     }
 
-    /// Чьи `ui/` отдавать (`Ui::serve`): не `outdated`, по алфавиту; у стороннего — версия, не прочитана она —
-    /// отдавать нечего.
+    /// Чьи `ui/` отдавать (`Ui::serve`): годные этому ядру (B2), по алфавиту; у стороннего — версия, не прочитана
+    /// она — отдавать нечего. По манифесту, а не по состоянию: `outdated` владелец ставит позже.
     pub fn live_ui(&self) -> Vec<(ModuleName, Option<String>)> {
         let of = |s: &Arc<Slot>| match s.name().is_third_party() {
             true => Some((s.name().clone(), Some(s.found.version()?.to_owned()))),
             false => Some((s.name().clone(), None)),
         };
-        self.x.reg.slots().iter().filter(|s| s.state() != ModuleState::Outdated).filter_map(of).collect()
+        let fits = |s: &&Arc<Slot>| match &s.found {
+            Found::Ok(i) => i.manifest.compatible(crate::VERSION),
+            Found::Broken(_) => true,
+            Found::Foreign(_) => false,
+        };
+        self.x.reg.slots().iter().filter(fits).filter_map(of).collect()
     }
 
     /// pid процесса модуля, запущенного ядром; `None` — не запущен. Владелец снимает pid под

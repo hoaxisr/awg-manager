@@ -185,10 +185,14 @@ pub fn gated(ui: crate::ui::Ui) -> (Router, Gate) {
     (r, gate)
 }
 
-/// Не `/api` — статика: без входа, при любом `Host` и до `open` (panel B3, B9). Дальше: правило `Host` → 503
+/// `/mcp` и `/.well-known/*` — JSON 404 при любом методе (B2, api B13). Прочее не `/api` — статика: без входа, при любом `Host` и до `open` (panel B3, B9). Дальше: правило `Host` → 503
 /// «ядро запускается» до `open`, а `/api/events` его ждёт (B31) → допуск → полный API.
 async fn pass(State(g): State<Gate>, ConnectInfo(peer): ConnectInfo<Peer>, mut req: Request) -> Result<Response, ApiError> {
     let (start, path) = (&*g.0, req.uri().path());
+    // Их ищут программы, а не человек: `index.html` с кодом 200 сбил бы клиента MCP.
+    if path == "/mcp" || path.starts_with("/mcp/") || path.starts_with("/.well-known/") {
+        return Err(ApiError::new(Code::NotFound, "нет такого пути"));
+    }
     if path != "/api" && !path.starts_with("/api/") {
         // До `open` модулей ещё нет.
         let live = start.full.get().and_then(Option::as_ref).map(|f| f.modules.live_ui()).unwrap_or_default();
@@ -1318,6 +1322,26 @@ mod tests {
         assert_eq!(ask("192.168.1.1", "/_app/aa.js").await, is(200, "AA"));
     }
 
+    // B2, api B13. Мутации: без проверки (GET — 200 `index.html`, POST — 405); только GET; `starts_with("/mcp")`
+    // без границы сегмента → красный.
+    #[tokio::test]
+    async fn mcp_and_well_known_are_json_404() {
+        let x = hx().await;
+        let (app, gate) = x.gate();
+        let ask = async |method, path| said(app.clone().oneshot(lan(method, "evil.example", path, "")).await.unwrap()).await;
+        for open in [false, true] {
+            if open {
+                gate.open(x.app.clone(), x.access.auth.clone(), Modules::fixed(Vec::new()));
+            }
+            for path in ["/mcp", "/mcp/", "/mcp/x", "/.well-known/x"] {
+                for method in ["GET", "POST", "DELETE"] {
+                    assert_eq!(ask(method, path).await, (404, "not_found".to_owned()), "{method} {path} {open}");
+                }
+            }
+            assert_eq!(ask("GET", "/mcpx").await, (200, "INDEX".to_owned()));
+        }
+    }
+
     // B31. Мутации: 503 до `open`; пропуск без `admit`; правило `Host` — только после `open`; ждать и прочим
     // ручкам или методам → красный.
     #[tokio::test(start_paused = true)]
@@ -1354,7 +1378,7 @@ mod tests {
         let (app, gate) = x.gate();
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        tokio::spawn(axum::serve(l, app.clone().into_make_service_with_connect_info::<Peer>()).into_future());
+        tokio::spawn(axum::serve(crate::module::proxy::Clients(l), app.clone().into_make_service_with_connect_info::<Peer>()).into_future());
         let held = &gate.0.held;
         let mut clients = Vec::new();
         for _ in 0..HELD_MAX {
@@ -1553,6 +1577,8 @@ mod tests {
         let mut tap = x.w.bus.tap();
         let reg = Registry::new(vec![broken("aa"), broken("zz"), Found::Ok(old("oo")), Found::Ok(old("pp")), Found::Ok(old("qq"))]).unwrap();
         let m = x.registry(reg);
+        // Чужая версия не отдаётся и до того, как владелец поставил `outdated`. Мутация: отбирать по состоянию → красный.
+        assert_eq!(m.live_ui(), [("aa".parse().unwrap(), None), ("zz".parse().unwrap(), None)]);
         until(&mut tap, &m, "oo", ModuleState::Outdated).await;
         until(&mut tap, &m, "pp", ModuleState::Outdated).await;
         until(&mut tap, &m, "qq", ModuleState::Outdated).await;
