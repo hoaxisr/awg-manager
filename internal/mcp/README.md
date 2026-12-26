@@ -265,19 +265,16 @@ protecting, which turns a routine downgrade into an MCP outage.
 
 ## Regenerate, never hand-edit, the spec chain
 
-A field added to an API DTO (`internal/api/*.go`) flows through two
-generated files, and CI checks both for drift:
+A field added to an API DTO (`internal/api/*.go`) flows into a generated
+file, and CI checks it for drift:
 
 ```
-Go annotations  →  internal/openapi/swagger.yaml  →  frontend/src/lib/api/schemas.gen.ts
-                   go generate ./cmd/awg-manager     cd frontend && npm run gen:api
+Go annotations  →  internal/openapi/swagger.yaml
+                   go generate ./cmd/awg-manager
 ```
 
-Run both commands in that order and commit what they produce. Editing
-`schemas.gen.ts` by hand, even correctly, leaves `swagger.yaml` stale and
-fails the "Swagger drift" check; the frontend check then fails too because
-the file is fresher than its own source. The read-only key scope shipped
-with exactly this mistake and cost a CI round trip.
+Run the command and commit what it produces. Editing `swagger.yaml` by
+hand, even correctly, fails the "Swagger drift" check.
 
 ## Mirror the REST handler's side effects
 
@@ -365,6 +362,6 @@ wrong.
 - [ ] No secret crosses the boundary (grep test)
 - [ ] Invalidation event published, scoped log line with `(MCP)`
 - [ ] Persisted-format version bumped if a stored field was added
-- [ ] API DTO changed → `go generate ./cmd/awg-manager` then `npm run gen:api`, both outputs committed
+- [ ] API DTO changed → `go generate ./cmd/awg-manager`, its output committed
 - [ ] Adapter tests run in the container, not only typechecked
 - [ ] Description names what the result does not mean; CHANGELOG entry

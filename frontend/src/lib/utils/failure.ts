@@ -1,5 +1,6 @@
 // Отказ для показа человеку: причина по-русски и отдельно — технический текст.
 import { get } from 'svelte/store';
+import { ApiError } from '$lib/api/core';
 import { locale, m } from '$lib/i18n';
 import { notificationCenter, type CenterEntry } from '$lib/stores/notificationCenter';
 import { notifications } from '$lib/stores/notifications';
@@ -46,6 +47,8 @@ if (typeof window !== 'undefined') {
 
 /** Уведомление об отказе: «Не удалось …: причина», техническое — под раскрытием. */
 export function notifyFailure(message: (reason: string) => string, e: unknown): void {
+	// Вход кончился: об этом говорит форма входа, а запросы в полёте оборвала панель.
+	if ((e instanceof ApiError && e.status === 401) || (e instanceof DOMException && e.name === 'AbortError')) return;
 	if (e instanceof TypeError) {
 		if (hidden) return;
 		if (asked) before ??= get(notificationCenter);

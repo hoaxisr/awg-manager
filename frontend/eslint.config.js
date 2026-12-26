@@ -49,9 +49,7 @@ export default tseslint.config(
 		languageOptions: {
 			parser: tseslint.parser,
 			parserOptions: {
-				// tailwind.config.ts sits outside the tsconfig project graph
-				// (vite.config.ts is inside it); lint it via the default project.
-				projectService: { allowDefaultProject: ['tailwind.config.ts'] },
+				projectService: true,
 				tsconfigRootDir: import.meta.dirname,
 			},
 		},

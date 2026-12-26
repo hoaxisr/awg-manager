@@ -215,6 +215,20 @@ describe('startEvents', () => {
 		expect(reload).toHaveBeenCalledTimes(2);
 	});
 
+	// Мутации: без try/catch; при отказе хранилища всё равно перезагрузить → красный.
+	it('events_version_mismatch_without_storage_shows_strip', () => {
+		vi.stubGlobal('sessionStorage', {
+			getItem: () => {
+				throw new DOMException('denied', 'SecurityError');
+			},
+			clear: () => {},
+		});
+		start();
+		last().connected('3.0.1');
+		expect(reload).not.toHaveBeenCalled();
+		expect(get(mismatch)).toEqual({ shell: '3.0.0', core: '3.0.1' });
+	});
+
 	// Мутации: пауза растёт; без запроса статуса; запрос и при обрыве → красный.
 	it('events_closed_asks_auth_once', async () => {
 		start();

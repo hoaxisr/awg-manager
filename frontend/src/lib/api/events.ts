@@ -27,11 +27,21 @@ export function onStream(name: string, fn: (data: unknown) => void): () => void 
 function checkVersion(core: string) {
 	if (core === version) {
 		mismatch.set(null);
-	} else if (sessionStorage.getItem(RELOADED_FOR) === core) {
+	} else if (reloadedFor(core)) {
 		mismatch.set({ shell: version, core });
 	} else {
-		sessionStorage.setItem(RELOADED_FOR, core);
 		location.reload();
+	}
+}
+
+/** Уже перезагружались ради этой версии; нет — запомнить. Хранилище закрыто браузером — считать, что да: иначе перезагрузкам не было бы конца. */
+function reloadedFor(core: string): boolean {
+	try {
+		if (sessionStorage.getItem(RELOADED_FOR) === core) return true;
+		sessionStorage.setItem(RELOADED_FOR, core);
+		return false;
+	} catch {
+		return true;
 	}
 }
 
@@ -88,11 +98,7 @@ export function startEvents({ source = (url: string) => new EventSource(url) } =
 	};
 }
 
-// --- Типы событий панели 2.x: их ещё берут сторы 2.x ---
-
-// --- Incremental payloads ---
-
-export interface ResourceInvalidatedEvent {
+interface ResourceInvalidatedEvent {
 	resource: string;
 	reason?: string;
 }

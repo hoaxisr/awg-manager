@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const error = vi.hoisted(() => vi.fn());
 vi.mock('$lib/stores/notifications', () => ({ notifications: { error } }));
 
+import { ApiError } from '$lib/api/core';
 import { failure, failureText, notifyActionFailure, notifyDeleteFailure, notifyToggleFailure, reasonText } from './failure';
 
 describe('failure', () => {
@@ -53,6 +54,15 @@ describe('уведомления об отказе', () => {
 		expect(error).toHaveBeenLastCalledWith('Не удалось включить «Дом»: роутер вернул ошибку', { details: 'ndmc exit 1' });
 		notifyToggleFailure('Дом', false, new Error('Порт занят'));
 		expect(error).toHaveBeenLastCalledWith('Не удалось выключить «Дом»: Порт занят', { details: undefined });
+	});
+
+	// Мутации: без проверки 401; без AbortError; молчать о любом отказе ядра → красный.
+	it('конец входа и оборванный панелью запрос — не уведомление', () => {
+		notifyActionFailure('Не вышло', new ApiError('session_expired', 'вход кончился', 401));
+		notifyActionFailure('Не вышло', new DOMException('aborted', 'AbortError'));
+		expect(error).not.toHaveBeenCalled();
+		notifyActionFailure('Не вышло', new ApiError('forbidden', 'нельзя', 403));
+		expect(error).toHaveBeenCalledOnce();
 	});
 
 	it('удаление и действие без имени', () => {
