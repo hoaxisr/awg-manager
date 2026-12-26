@@ -60,7 +60,7 @@
 {:else if view === 'late'}
 	<GateCard title={m.listen_late_title()} subtitle={m.listen_late_text()} width={420}>
 		{#if link!.prev}
-			<div class="line column"><span>{m.listen_late_at()}</span><b>{link!.prev}</b></div>
+			<div class="line last"><span>{m.listen_late_at()}</span><b>{link!.prev}</b></div>
 			<Button variant="primary" size="md" fullWidth href="http://{link!.prev}/">{m.listen_open()}</Button>
 		{/if}
 	</GateCard>
@@ -84,8 +84,7 @@
 		color: var(--color-text-muted);
 	}
 
-	.column {
-		flex-direction: column;
+	.last {
 		margin-bottom: 12px;
 	}
 

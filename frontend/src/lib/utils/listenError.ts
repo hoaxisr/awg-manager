@@ -20,6 +20,13 @@ const TEXTS: Record<string, () => string> = {
 	store: m.address_err_store,
 };
 
+/** Для `SaveError`: он ждёт причину без заглавной буквы и точки. */
+export function listenFailure(e: unknown): unknown {
+	if (!(e instanceof ApiError)) return e;
+	const text = listenErrorText(e).replace(/\.$/, '');
+	return new Error(text.charAt(0).toLowerCase() + text.slice(1));
+}
+
 export function listenErrorText(e: unknown): string {
 	if (!(e instanceof ApiError)) return reasonText(e);
 	const reason = String(e.details?.reason ?? '');

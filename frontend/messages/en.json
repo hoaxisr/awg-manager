@@ -1584,5 +1584,6 @@
 	"address_open": "Open the new address",
 	"address_open_url": "Open {url}",
 	"address_note_open": "After saving, open {url} and confirm the new address",
-	"address_returned": "The new address was not confirmed — the previous one is back."
+	"address_returned": "The new address was not confirmed — the previous one is back.",
+	"address_current": "The panel currently works at {url}"
 }

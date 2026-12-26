@@ -13,6 +13,7 @@
 	} from '$lib/components/settings';
 	import { LeaveGuard, SaveBar } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
+	import { listenFailure } from '$lib/utils/listenError';
 	import { legacySettingsHref } from '$lib/utils/settingsLink';
 
 	const settings = new SettingsDraft();
@@ -21,12 +22,13 @@
 	const dirty = $derived(settings.dirty || address.dirty);
 	const note = $derived.by(() => {
 		const next = address.next;
-		if (!next) return '';
+		if (!next || settings.writing.error || address.writing.error) return '';
 		return next.stays ? m.address_note({ url: next.url }) : m.address_note_open({ url: next.url });
 	});
 
 	/** Одна кнопка на оба черновика; настройки не записались — адрес не трогаем. */
 	async function save(): Promise<void> {
+		address.writing.error = null;
 		if (settings.dirty && !(await settings.save())) return;
 		if (address.dirty) await address.save();
 	}
@@ -64,6 +66,7 @@
 			oncancel={reset}
 		>
 			<SaveError error={settings.writing.error} />
+			<SaveError error={listenFailure(address.writing.error)} />
 		</SaveBar>
 	{:else if settings.server.error}
 		<LoadError title={m.settings_load_failed()} error={settings.server.error} onretry={() => settings.server.reload()} />

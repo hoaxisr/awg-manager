@@ -33,6 +33,8 @@
     max?: string;
     /** Шаг для type="number" (проксируется в input). */
     step?: string;
+    /** Клавиатура на телефоне, когда `type` её не задаёт: число без стрелок — text + numeric. */
+    inputmode?: 'numeric';
     /** Проверка орфографии браузером (проксируется в input); для адресов и доменов — false. */
     spellcheck?: boolean;
     maxlength?: number;
@@ -67,6 +69,7 @@
     min,
     max,
     step,
+    inputmode,
     spellcheck,
     maxlength,
     rows,
@@ -155,6 +158,7 @@
         {min}
         {max}
         {step}
+        {inputmode}
         {spellcheck}
         {maxlength}
         {autofocus}

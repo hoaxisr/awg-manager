@@ -62,6 +62,14 @@ const shown = async () => {
 	await screen.findByRole('checkbox', { name: 'Домашняя сеть' });
 	return done;
 };
+/** Смена ждёт: прежний выбор строкой, формы и плашек нет. */
+const expectWaiting = () => {
+	expect(screen.getByText('Сейчас панель работает по адресу http://192.168.1.1:2222')).toBeTruthy();
+	expect(screen.queryByLabelText('Порт')).toBeNull();
+	expect(screen.queryByRole('checkbox', { name: 'Домашняя сеть' })).toBeNull();
+	expect(screen.queryByText(/Отметьте сети/)).toBeNull();
+	expect(screen.queryByText(/перестанет открывать/)).toBeNull();
+};
 const pickTtl = async () => {
 	await fireEvent.click(screen.getByLabelText('Выходить, если панель не открывали'));
 	await fireEvent.click(screen.getByRole('option', { name: '7 дней' }));
@@ -96,6 +104,7 @@ describe('«Адрес панели»', () => {
 		await shown();
 		expect([box('Умный дом').disabled, box('Gone0').disabled]).toEqual([false, false]);
 		expect(screen.getByText('У сети сейчас нет адреса')).toBeTruthy();
+		expect(screen.getByText(/Отметьте сети/)).toBeTruthy();
 		expect(screen.getByText('Этой сети на роутере больше нет')).toBeTruthy();
 		await fireEvent.click(box('Умный дом'));
 		await fireEvent.click(box('Gone0'));
@@ -168,7 +177,7 @@ describe('«Адрес панели»', () => {
 		expect(screen.getByText(/из выбранной сети и подтвердите его, иначе через 1:00/)).toBeTruthy();
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(screen.getByText(/через 0:59/)).toBeTruthy();
-		expect(port().disabled).toBe(true);
+		expectWaiting();
 		expect(screen.queryByRole('button', { name: 'Сохранить' })).toBeNull();
 	});
 
@@ -248,16 +257,19 @@ describe('«Адрес панели»', () => {
 	});
 
 	it.each([
-		['pending', 'Смена адреса уже ждёт подтверждения. Подтвердите её или подождите минуту.'],
-		['module_port', 'Этот порт открыт компонентом, выберите другой.'],
-		['router', 'Роутер не отдал список сетей, попробуйте ещё раз.'],
-		['новое', 'Не получилось: ядро сказало'],
+		['pending', 'смена адреса уже ждёт подтверждения. Подтвердите её или подождите минуту'],
+		['module_port', 'этот порт открыт компонентом, выберите другой'],
+		['router', 'роутер не отдал список сетей, попробуйте ещё раз'],
+		['новое', 'не получилось: ядро сказало'],
 	])('отказ %s — своим текстом, выбор цел', async (reason, text) => {
 		api.putListen.mockRejectedValue(refused(reason));
 		await shown();
 		await type('8080');
 		await fireEvent.click(save());
-		expect((await screen.findByRole('alert')).textContent).toBe(text);
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent!.trim()).toBe(`Не сохранено: ${text}`);
+		expect(alert.closest('.save-bar')).not.toBeNull();
+		expect(screen.queryByText(/После сохранения откройте/)).toBeNull();
 		expect(port().value).toBe('8080');
 		expect(left).not.toHaveBeenCalled();
 	});
@@ -277,7 +289,7 @@ describe('«Адрес панели»', () => {
 		invalidateResource('listen');
 		await vi.advanceTimersByTimeAsync(LISTENER_COALESCE_MS);
 		expect(screen.getByText(/через 0:30 вернётся прежний/)).toBeTruthy();
-		expect(port().disabled).toBe(true);
+		expectWaiting();
 		expect(screen.queryByRole('button', { name: 'Сохранить' })).toBeNull();
 	});
 
