@@ -159,8 +159,9 @@ struct Start {
     ui: crate::ui::Ui,
 }
 
-/// Вкладке хватает одного места; сверх — 503, как прочим ручкам.
-const HELD_MAX: usize = 32;
+/// Вкладке хватает одного места; сверх — 503, как прочим ручкам. Половина запаса роутера: ждут без входа и без
+/// срока, а `/api/health` обязан отвечать и во время старта.
+const HELD_MAX: usize = crate::conn::LOCAL_MAX / 2;
 
 struct Full {
     router: Router,
