@@ -51,6 +51,7 @@ use crate::scanner::{
     FindJunkApplyRequest, FindJunkRequest, FindJunkStatus, ScanRequest, ScanStatus,
 };
 use crate::scanner_exec::ScannerRuntime;
+use crate::secret_body::secret_body;
 use crate::warp::{
     self, ApplyRequest, ApplyResult, AwgParams, BeforeWrite, ConfigPatch, ExportRequest, ExportResult,
     FreeVpnConfig, PreparedWarpSwap, Protocol, PublicWarpAccount, RegisterRequest, TargetMode,
@@ -870,7 +871,7 @@ async fn account_register(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<PublicWarpAccount>, Fail> {
     require_ready(&st)?;
-    let body: RegisterBody = parse_optional_body(b)?;
+    let body: RegisterBody = secret_body(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
     warp::normalize_relay_base_url(&body.relay_url)?;
 
@@ -941,7 +942,7 @@ async fn account_import(
         #[serde(default)]
         dns: Vec<String>,
     }
-    let Body { raw, ifname, dns } = body::json(b)?;
+    let Body { raw, ifname, dns } = secret_body(b)?;
     let explicit_route = parse_optional_route(&ifname, &dns)?;
     let now = unix_now();
 
@@ -1020,7 +1021,7 @@ async fn account_license(
         #[serde(default)]
         dns: Vec<String>,
     }
-    let body: Body = body::json(b)?;
+    let body: Body = secret_body(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
 
     let public = spawn_op(st, move |st| async move {
@@ -1943,7 +1944,7 @@ async fn proton_import(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<PublicProtonAccount>, Fail> {
     require_ready(&st)?;
-    let body: ProtonImportRequest = body::json(b)?;
+    let body: ProtonImportRequest = secret_body(b)?;
 
     let public = spawn_proton_op(st, move |st| async move {
         proton_http::import_proton(&st, body).await
@@ -2063,7 +2064,7 @@ async fn get_warp_start(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<GetWarpStatus>, Fail> {
     require_ready(&st)?;
-    let req: GetWarpRequest = parse_optional_body(b)?;
+    let req: GetWarpRequest = secret_body(b)?;
     let _turn = st.scanner.yield_auto().await;
     let status = st
         .scanner

@@ -9451,3 +9451,6 @@ async fn disabled_tunnel_closes_the_record_and_off_forgets_the_outage() {
 
 #[path = "module_runtime_parts/scan_route.rs"]
 mod scan_route;
+
+#[path = "module_runtime_parts/secret_body.rs"]
+mod secret_body;

@@ -15,6 +15,8 @@ pub fn raw(b: Result<Bytes, BytesRejection>) -> Result<Bytes, Fail> {
     })
 }
 
+/// Тело JSON. Текст отказа — от serde, а он цитирует присланное. Телу с ключом, паролем или учётной записью
+/// нужны [`raw`] и постоянный текст.
 pub fn json<T: DeserializeOwned>(b: Result<Bytes, BytesRejection>) -> Result<T, Fail> {
     serde_json::from_slice(&raw(b)?).map_err(|e| Fail::common(Code::InvalidBody, e.to_string()))
 }
