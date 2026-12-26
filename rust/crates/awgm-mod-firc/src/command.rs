@@ -343,15 +343,30 @@ fn text(file: &mut File) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Последние [`OUTPUT_MAX`] байт без пробелов по краям; ссылки заменены на `[url]` (B17).
+/// Последние [`OUTPUT_MAX`] байт без пробелов по краям и без цветов терминала (`S99firc` красит
+/// вывод всегда); ссылки заменены на `[url]` (B17).
 pub(crate) fn tail(text: &str) -> String {
-    let clean = redact_urls(text);
+    let clean = redact_urls(&strip_colors(text));
     let clean = clean.trim();
     let mut start = clean.len().saturating_sub(OUTPUT_MAX);
     while !clean.is_char_boundary(start) {
         start += 1;
     }
     clean[start..].trim_start().to_owned()
+}
+
+/// Убрать `ESC [ … <буква>`.
+fn strip_colors(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            chars.by_ref().find(char::is_ascii_alphabetic);
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn redact_urls(text: &str) -> String {
@@ -386,6 +401,13 @@ fn find_url(text: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // B32/B36: `S99firc stop` при отказе пишет только в stdout и в цвете.
+    #[test]
+    fn b36_tail_drops_terminal_colors() {
+        let out = "\x1b[1;37m Shutting down firc... \x1b[m            \x1b[1;31m failed. \x1b[m\n";
+        assert_eq!(tail(out), "Shutting down firc...              failed.");
+    }
 
     #[test]
     fn poll_done_or_cancel_reports_pollnval_as_ebadf() {

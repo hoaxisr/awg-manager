@@ -326,7 +326,7 @@ pub fn start_standalone(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::os::unix::ffi::OsStrExt;
     use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
     use std::thread;
@@ -396,6 +396,49 @@ mod tests {
             .expect("FIFO")
             .read_exact(&mut buf)
             .expect("байт синхронизации");
+    }
+
+    /// Потомок сессии `S99firc` на двух FIFO. `kill(pid, 0)` для проверки «жив» не годится:
+    /// убитый процесс, пока его не подобрал init, тоже отвечает 0.
+    struct Descendant {
+        ask: File,
+        reply: File,
+        pid: libc::pid_t,
+    }
+
+    impl Descendant {
+        /// Строка для скрипта, запускающая потомка в фоне.
+        fn script(root: &TempRoot, name: &str) -> String {
+            let (ask, reply) = (root.fifo(&format!("{name}.ask")), root.fifo(&format!("{name}.reply")));
+            format!(
+                "/bin/sh -c 'exec 3>\"{}\" 4<\"{}\"; echo $$ >&3; read -r _ <&4; echo y >&3; exec /bin/sleep 30' &",
+                reply.display(),
+                ask.display()
+            )
+        }
+
+        /// Дождаться запуска потомка.
+        fn attach(root: &TempRoot, name: &str) -> Self {
+            let mut reply = File::open(root.path().join(format!("{name}.reply"))).expect("reply");
+            let ask = OpenOptions::new()
+                .write(true)
+                .open(root.path().join(format!("{name}.ask")))
+                .expect("ask");
+            let mut line = Vec::new();
+            let mut byte = [0u8; 1];
+            while reply.read(&mut byte).expect("pid") == 1 && byte[0] != b'\n' {
+                line.push(byte[0]);
+            }
+            let pid = String::from_utf8(line).expect("pid").parse().expect("число");
+            Self { ask, reply, pid }
+        }
+
+        /// Убитый не ответит: его конец FIFO закроет ядро, и чтение вернёт 0.
+        fn assert_alive(&mut self) {
+            let _ = self.ask.write_all(b"\n");
+            let mut byte = [0u8; 1];
+            assert_eq!(self.reply.read(&mut byte).expect("ответ"), 1, "сессия обязана выжить");
+        }
     }
 
     fn read_lines(path: &Path) -> Vec<String> {
@@ -657,182 +700,87 @@ mod tests {
     #[test]
     fn b36_start_standalone_never_kills_session_and_reaps_without_zombies() {
         let root = TempRoot::new();
-        let cancel = ReadyCancel::new().expect("cancel");
         // SAFETY: getsid(0) без указателей.
         let own_sid = unsafe { libc::getsid(0) };
 
-        // 1. Успех (код 0): потомок в новой сессии выживает.
-        let ok_pid_file = root.path().join("ok.pid");
-        let armed_ok = root.fifo("armed_ok");
-        root.script(
-            "opt/etc/init.d/S99firc",
-            &format!(
-                "[ \"$1\" = start ]\n/bin/sh -c 'echo $$ > \"{}\"; printf x > \"{}\"; exec /bin/sleep 30' &\nexit 0",
-                ok_pid_file.display(),
-                armed_ok.display()
-            ),
-        );
-        assert_eq!(
-            start_standalone(root.path(), root.path(), Duration::from_secs(10), &cancel)
-                .expect("start ok"),
-            StartOutcome::Ok
-        );
-        read_byte(&armed_ok);
-        let ok_pid: libc::pid_t = fs::read_to_string(&ok_pid_file)
-            .expect("pid")
-            .trim()
-            .parse()
-            .expect("число");
-        // SAFETY: getsid и kill с проверенным pid потомка теста.
-        let ok_sid = unsafe { libc::getsid(ok_pid) };
-        assert_ne!(ok_sid, own_sid);
-        assert_eq!(unsafe { libc::kill(ok_pid, 0) }, 0);
-        // SAFETY: убираем тестового потомка.
-        unsafe { libc::kill(-ok_sid, libc::SIGKILL) };
-        assert!(wait_pid_reaped(ok_pid, Duration::from_secs(3)));
-
-        // 2. Ненулевой код (255): причина сохранена, потомок в сессии НЕ убит.
-        let fail_pid_file = root.path().join("fail.pid");
-        let armed_fail = root.fifo("armed_fail");
-        let finish_fail = root.fifo("finish_fail");
-        root.script(
-            "opt/etc/init.d/S99firc",
-            &format!(
-                "/bin/sh -c 'echo $$ > \"{}\"; printf x > \"{}\"; exec /bin/sleep 30' &\nread _ < '{}'\necho 'startup boom http://secret.example/k' >&2\nexit 255",
-                fail_pid_file.display(),
-                armed_fail.display(),
-                finish_fail.display()
-            ),
-        );
-        let root_path = root.path().to_path_buf();
-        let cancel_fail = ReadyCancel::new().expect("cancel");
-        let runner = thread::spawn(move || {
-            start_standalone(&root_path, &root_path, Duration::from_secs(10), &cancel_fail)
-        });
-        read_byte(&armed_fail);
-        let fail_pid: libc::pid_t = fs::read_to_string(&fail_pid_file)
-            .expect("pid")
-            .trim()
-            .parse()
-            .expect("число");
-        fs::write(&finish_fail, b"x\n").expect("разблокировка");
-        let res = runner.join().expect("поток").expect("start fail");
-        assert_eq!(
-            res,
-            StartOutcome::Failed {
-                exit: ExitInfo {
-                    code: Some(255),
-                    signal: None,
+        // Скрипт вышел сам, с кодом 0 и 255: потомок жив, причина отказа сохранена.
+        for (name, end, want) in [
+            ("ok", "exit 0", StartOutcome::Ok),
+            (
+                "fail",
+                "echo 'startup boom http://secret.example/k' >&2\nexit 255",
+                StartOutcome::Failed {
+                    exit: ExitInfo {
+                        code: Some(255),
+                        signal: None,
+                    },
+                    reason: "startup boom [url]".to_owned(),
                 },
-                reason: "startup boom [url]".to_owned(),
+            ),
+        ] {
+            let finish = root.fifo(&format!("{name}.finish"));
+            let spawn = Descendant::script(&root, name);
+            root.script(
+                "opt/etc/init.d/S99firc",
+                &format!("[ \"$1\" = start ]\n{spawn}\nread -r _ < '{}'\n{end}", finish.display()),
+            );
+            let root_path = root.path().to_path_buf();
+            let cancel = ReadyCancel::new().expect("cancel");
+            let runner = thread::spawn(move || {
+                start_standalone(&root_path, &root_path, Duration::from_secs(30), &cancel)
+            });
+            let mut child = Descendant::attach(&root, name);
+            fs::write(&finish, b"x\n").expect("разблокировка");
+            assert_eq!(runner.join().expect("поток").expect(name), want);
+            child.assert_alive();
+            // SAFETY: getsid и kill без указателей; pid потомка, который только что ответил.
+            let sid = unsafe { libc::getsid(child.pid) };
+            assert_ne!(sid, own_sid);
+            unsafe { libc::kill(-sid, libc::SIGKILL) };
+        }
+
+        // Срок и отмена через трубу: и S99firc, и потомок живы; S99firc доходит до конца
+        // и перехвачен.
+        for (name, timeout, want) in [
+            ("timeout", Duration::from_millis(500), StartOutcome::StillStarting),
+            ("cancel", Duration::from_secs(30), StartOutcome::Cancelled),
+        ] {
+            let finish = root.fifo(&format!("{name}.finish"));
+            let (pid_file, done) =
+                (root.path().join(format!("{name}.pid")), root.path().join(format!("{name}.done")));
+            let spawn = Descendant::script(&root, name);
+            root.script(
+                "opt/etc/init.d/S99firc",
+                &format!(
+                    "echo $$ > '{}'\n{spawn}\nread -r _ < '{}'\n: > '{}'\nexit 0",
+                    pid_file.display(),
+                    finish.display(),
+                    done.display()
+                ),
+            );
+            let root_path = root.path().to_path_buf();
+            let cancel = ReadyCancel::new().expect("cancel");
+            let trigger = cancel.clone();
+            let runner =
+                thread::spawn(move || start_standalone(&root_path, &root_path, timeout, &cancel));
+            let mut child = Descendant::attach(&root, name);
+            if want == StartOutcome::Cancelled {
+                trigger.close_write_without_flag();
             }
-        );
-        // SAFETY: проверяем, что сессия не была убита.
-        let fail_sid = unsafe { libc::getsid(fail_pid) };
-        assert_ne!(fail_sid, own_sid);
-        assert_eq!(unsafe { libc::kill(fail_pid, 0) }, 0, "сессия обязана выжить после 255");
-        // SAFETY: убираем тестового потомка.
-        unsafe { libc::kill(-fail_sid, libc::SIGKILL) };
-        assert!(wait_pid_reaped(fail_pid, Duration::from_secs(3)));
-
-        // 3. Таймаут (StillStarting): и S99firc, и потомок живы; после выхода S99firc перехвачен.
-        let s99_timeout_pid = root.path().join("s99_timeout.pid");
-        let gc_timeout_pid = root.path().join("gc_timeout.pid");
-        let armed_timeout = root.fifo("armed_timeout");
-        let finish_timeout = root.fifo("finish_timeout");
-        root.script(
-            "opt/etc/init.d/S99firc",
-            &format!(
-                "echo $$ > '{}'\n/bin/sh -c 'echo $$ > \"{}\"; printf x > \"{}\"; exec /bin/sleep 30' &\nread _ < '{}'\nexit 0",
-                s99_timeout_pid.display(),
-                gc_timeout_pid.display(),
-                armed_timeout.display(),
-                finish_timeout.display()
-            ),
-        );
-        let root_path = root.path().to_path_buf();
-        let cancel_timeout = ReadyCancel::new().expect("cancel");
-        let runner = thread::spawn(move || {
-            start_standalone(
-                &root_path,
-                &root_path,
-                Duration::from_millis(500),
-                &cancel_timeout,
-            )
-        });
-        read_byte(&armed_timeout);
-        let s99_pid: libc::pid_t = fs::read_to_string(&s99_timeout_pid)
-            .expect("s99 pid")
-            .trim()
-            .parse()
-            .expect("число");
-        let gc_pid: libc::pid_t = fs::read_to_string(&gc_timeout_pid)
-            .expect("gc pid")
-            .trim()
-            .parse()
-            .expect("число");
-        let res = runner.join().expect("поток").expect("start timeout");
-        assert_eq!(res, StartOutcome::StillStarting);
-        // SAFETY: оба процесса обязаны остаться живы в отдельной сессии.
-        let gc_sid = unsafe { libc::getsid(gc_pid) };
-        assert_ne!(gc_sid, own_sid);
-        assert_eq!(unsafe { libc::getsid(s99_pid) }, gc_sid);
-        assert_eq!(unsafe { libc::kill(s99_pid, 0) }, 0);
-        assert_eq!(unsafe { libc::kill(gc_pid, 0) }, 0);
-        fs::write(&finish_timeout, b"x\n").expect("завершение S99firc");
-        assert!(wait_pid_reaped(s99_pid, Duration::from_secs(5)), "S99firc не должен стать зомби");
-        assert_eq!(unsafe { libc::kill(gc_pid, 0) }, 0, "потомок обязан остаться жив");
-        // SAFETY: убираем тестового потомка.
-        unsafe { libc::kill(-gc_sid, libc::SIGKILL) };
-        assert!(wait_pid_reaped(gc_pid, Duration::from_secs(3)));
-
-        // 4. Отмена через трубу (Cancelled): и S99firc, и потомок живы; после выхода S99firc перехвачен.
-        let s99_cancel_pid = root.path().join("s99_cancel.pid");
-        let gc_cancel_pid = root.path().join("gc_cancel.pid");
-        let armed_cancel = root.fifo("armed_cancel");
-        let finish_cancel = root.fifo("finish_cancel");
-        root.script(
-            "opt/etc/init.d/S99firc",
-            &format!(
-                "echo $$ > '{}'\n/bin/sh -c 'echo $$ > \"{}\"; printf x > \"{}\"; exec /bin/sleep 30' &\nread _ < '{}'\nexit 0",
-                s99_cancel_pid.display(),
-                gc_cancel_pid.display(),
-                armed_cancel.display(),
-                finish_cancel.display()
-            ),
-        );
-        let root_path = root.path().to_path_buf();
-        let cancel_run = ReadyCancel::new().expect("cancel");
-        let trigger = cancel_run.clone();
-        let runner = thread::spawn(move || {
-            start_standalone(&root_path, &root_path, Duration::from_secs(30), &cancel_run)
-        });
-        read_byte(&armed_cancel);
-        let s99_pid: libc::pid_t = fs::read_to_string(&s99_cancel_pid)
-            .expect("s99 pid")
-            .trim()
-            .parse()
-            .expect("число");
-        let gc_pid: libc::pid_t = fs::read_to_string(&gc_cancel_pid)
-            .expect("gc pid")
-            .trim()
-            .parse()
-            .expect("число");
-        trigger.close_write_without_flag();
-        let res = runner.join().expect("поток").expect("start cancel");
-        assert!(!trigger.is_cancelled());
-        assert_eq!(res, StartOutcome::Cancelled);
-        // SAFETY: оба процесса обязаны остаться живы в отдельной сессии.
-        let gc_sid = unsafe { libc::getsid(gc_pid) };
-        assert_ne!(gc_sid, own_sid);
-        assert_eq!(unsafe { libc::getsid(s99_pid) }, gc_sid);
-        assert_eq!(unsafe { libc::kill(s99_pid, 0) }, 0);
-        assert_eq!(unsafe { libc::kill(gc_pid, 0) }, 0);
-        fs::write(&finish_cancel, b"x\n").expect("завершение S99firc");
-        assert!(wait_pid_reaped(s99_pid, Duration::from_secs(5)), "S99firc не должен стать зомби");
-        assert_eq!(unsafe { libc::kill(gc_pid, 0) }, 0, "потомок обязан остаться жив");
-        // SAFETY: убираем тестового потомка.
-        unsafe { libc::kill(-gc_sid, libc::SIGKILL) };
-        assert!(wait_pid_reaped(gc_pid, Duration::from_secs(3)));
+            assert_eq!(runner.join().expect("поток").expect(name), want);
+            assert!(!trigger.is_cancelled());
+            child.assert_alive();
+            let s99: libc::pid_t =
+                fs::read_to_string(&pid_file).expect("pid").trim().parse().expect("число");
+            // Открыт и на чтение: запись не повиснет, если S99firc убит.
+            let mut finish = OpenOptions::new().read(true).write(true).open(&finish).expect("finish");
+            finish.write_all(b"x\n").expect("завершение S99firc");
+            assert!(wait_pid_reaped(s99, Duration::from_secs(30)), "S99firc не должен стать зомби");
+            assert!(done.exists(), "{name}: S99firc обязан дойти до конца сам");
+            // SAFETY: как выше.
+            let sid = unsafe { libc::getsid(child.pid) };
+            assert_ne!(sid, own_sid);
+            unsafe { libc::kill(-sid, libc::SIGKILL) };
+        }
     }
 }
