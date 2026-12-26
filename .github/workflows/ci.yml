@@ -310,6 +310,39 @@ jobs:
           GOOS=linux  GOARCH=amd64 go build -o /dev/null ./cmd/mcp-dev
           go test ./internal/mcp/ ./internal/mcp/mcptest/ ./cmd/mcp-dev/ -count=1
 
+  code:
+    name: Code size and duplication
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          # У коммита слияния PR первый родитель — база: с ней и сравнение.
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: File size
+        run: |
+          set -euo pipefail
+          node --test scripts/file-size-gate.test.mjs
+          node scripts/file-size-gate.mjs HEAD^1
+
+      - name: New duplicates
+        if: ${{ !cancelled() }}
+        run: frontend/node_modules/.bin/jscpd --baseline-from-ref HEAD^1 --fail-on-new-clones --new-only
+
   frontend:
     name: Frontend checks
     runs-on: ubuntu-latest

@@ -35,6 +35,7 @@
     "@types/pako": "^2.0.4",
     "eslint": "^9.39.4",
     "eslint-plugin-svelte": "^3.20.0",
+    "jscpd": "5.4.4",
     "jsdom": "^29.1.1",
     "svelte": "^5.49.2",
     "svelte-check": "^4.3.6",
