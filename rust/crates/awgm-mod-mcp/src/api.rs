@@ -13,14 +13,13 @@ use awgm_proto::core::Core;
 use awgm_proto::error::Code;
 use awgm_proto::events::Publish;
 use awgm_proto::fail::Fail;
-use awgm_proto::{HEADER_CORE_VERSION, VERSION};
+use awgm_proto::routes::{refusals, same_version};
 use awgm_store::{Changed, StoreHandle, UpdateError};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection};
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{delete, get};
 use serde::{Deserialize, Serialize};
@@ -41,29 +40,16 @@ pub struct St {
 }
 
 pub fn router(st: St) -> Router {
-    Router::new()
+    let app = Router::new()
         .route(SETTINGS_PATH, get(settings_get).put(settings_put))
         .route(KEYS_PATH, get(keys_list).post(key_create))
-        .route(&format!("{KEYS_PATH}/{{id}}"), delete(key_revoke))
-        .fallback(|| async { Fail::common(Code::NotFound, "нет такого пути") })
-        .method_not_allowed_fallback(|| async { Fail::common(Code::MethodNotAllowed, "метод не поддерживается") })
-        .layer(middleware::from_fn(same_version))
-        .with_state(st)
+        .route(&format!("{KEYS_PATH}/{{id}}"), delete(key_revoke));
+    same_version(refusals(app)).with_state(st)
 }
 
 /// Доменный код `mcp.invalid_name` (B12).
 fn invalid_name(e: keys::NameError) -> Fail {
     Fail::module(400, "mcp.invalid_name", e.to_string())
-}
-
-/// B40: версия ядра в заголовке прокси — только своя; нет заголовка — тоже несовпадение.
-async fn same_version(req: Request, next: Next) -> Response {
-    let got = req.headers().get(HEADER_CORE_VERSION).and_then(|v| v.to_str().ok());
-    if got != Some(VERSION) {
-        let msg = format!("версия ядра {}, модуля {VERSION}", got.unwrap_or("не указана"));
-        return Fail::common(Code::VersionMismatch, msg).into_response();
-    }
-    next.run(req).await
 }
 
 /// Правка файла данных. Не записалось — состояние прежнее, 500 и строка `E` (B16). `true` —

@@ -11,16 +11,15 @@ use awgm_proto::body;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
+use awgm_proto::routes::{refusals, same_version};
 use awgm_proto::tunnel::TunnelId;
-use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use awgm_store::{Changed, StoreHandle, UpdateError};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{Request, State};
+use axum::extract::State;
 use axum::http::StatusCode;
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Json, Response};
+use axum::response::Json;
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -60,20 +59,15 @@ pub struct St {
 }
 
 pub fn router(st: St) -> Router {
-    Router::new()
+    let app = Router::new()
         .route("/api/m/shoes/state", get(state))
         .route("/api/m/shoes/enable", post(enable))
         .route("/api/m/shoes/disable", post(disable))
         .route("/api/m/shoes/model", get(model_get).put(model_put))
         .route("/api/m/shoes/nodes", get(nodes))
         .route("/api/m/shoes/delay", post(delay))
-        .route("/api/m/shoes/select", post(select))
-        .fallback(|| async { Fail::common(Code::NotFound, "no such path") })
-        .method_not_allowed_fallback(|| async {
-            Fail::common(Code::MethodNotAllowed, "the method is not supported")
-        })
-        .layer(middleware::from_fn(same_version))
-        .with_state(st)
+        .route("/api/m/shoes/select", post(select));
+    same_version(refusals(app)).with_state(st)
 }
 
 /// What the core answered is passed on with its details.
@@ -85,22 +79,6 @@ pub fn from_core(error: CoreError) -> Fail {
         ),
         other => Fail::common(Code::Unavailable, other.to_string()),
     }
-}
-
-/// B54: only a request of the module's own core version.
-async fn same_version(req: Request, next: Next) -> Response {
-    let got = req
-        .headers()
-        .get(HEADER_CORE_VERSION)
-        .and_then(|v| v.to_str().ok());
-    if got != Some(VERSION) {
-        let msg = format!(
-            "the core has version {}, the module {VERSION}",
-            got.unwrap_or("none")
-        );
-        return Fail::common(Code::VersionMismatch, msg).into_response();
-    }
-    next.run(req).await
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Fail> {

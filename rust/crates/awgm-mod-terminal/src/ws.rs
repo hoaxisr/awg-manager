@@ -7,16 +7,15 @@ use std::time::Duration;
 
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
-use awgm_proto::{HEADER_CORE_VERSION, VERSION};
+use awgm_proto::routes::{refusals, same_version};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{RawQuery, Request, State};
+use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -77,21 +76,9 @@ pub fn router(hub: Hub, net: Net) -> (Router, Conns) {
     let conns = Conns(Arc::default());
     let app = Router::new()
         .route(WS_PATH, get(open))
-        .route(CLOSE_PATH, post(close))
-        .fallback(|| async { Fail::common(Code::NotFound, "нет такого пути") })
-        .method_not_allowed_fallback(|| async { Fail::common(Code::MethodNotAllowed, "метод не поддерживается") })
-        .layer(middleware::from_fn(same_version))
-        .with_state(St { hub, net, conns: conns.clone() });
+        .route(CLOSE_PATH, post(close));
+    let app = same_version(refusals(app)).with_state(St { hub, net, conns: conns.clone() });
     (app, conns)
-}
-
-/// B31: версия ядра в заголовке прокси — только своя; нет заголовка — тоже несовпадение.
-async fn same_version(req: Request, next: Next) -> Response {
-    let got = req.headers().get(HEADER_CORE_VERSION).and_then(|v| v.to_str().ok());
-    if got != Some(VERSION) {
-        return Fail::common(Code::VersionMismatch, format!("версия ядра {}, модуля {VERSION}", got.unwrap_or("не указана"))).into_response();
-    }
-    next.run(req).await
 }
 
 #[derive(Deserialize)]
@@ -319,6 +306,7 @@ pub mod tests {
     use super::*;
 
     use awgm_devkit::TmpDir;
+    use awgm_proto::{HEADER_CORE_VERSION, VERSION};
     use hyper_util::rt::TokioIo;
     use hyper_util::service::TowerToHyperService;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, duplex};

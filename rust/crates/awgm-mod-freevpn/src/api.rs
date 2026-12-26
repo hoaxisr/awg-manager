@@ -14,15 +14,14 @@ use awgm_proto::check::CheckCause;
 use awgm_proto::core::Core;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
+use awgm_proto::routes::{refusals, same_version};
 use awgm_proto::tunnel::{Backend, Tunnel};
-use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use awgm_store::StoreHandle;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{Request, State};
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Json, Response};
+use axum::extract::State;
+use axum::response::Json;
 use axum::routing::{get, post};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -396,7 +395,7 @@ impl St {
 }
 
 pub fn router(st: St) -> Router {
-    Router::new()
+    let app = Router::new()
         .route(STATUS_PATH, get(status))
         .route("/api/m/freevpn/state", get(state_get))
         .route("/api/m/freevpn/targets", get(targets_get))
@@ -419,13 +418,8 @@ pub fn router(st: St) -> Router {
         .route("/api/m/freevpn/find-junk/stop", post(find_junk_stop))
         .route("/api/m/freevpn/find-junk/apply", post(find_junk_apply))
         .route("/api/m/freevpn/get-warp/start", post(get_warp_start))
-        .route("/api/m/freevpn/get-warp/stop", post(get_warp_stop))
-        .fallback(|| async { Fail::common(Code::NotFound, "нет такого пути") })
-        .method_not_allowed_fallback(|| async {
-            Fail::common(Code::MethodNotAllowed, "метод не поддерживается")
-        })
-        .layer(middleware::from_fn(same_version))
-        .with_state(st)
+        .route("/api/m/freevpn/get-warp/stop", post(get_warp_stop));
+    same_version(refusals(app)).with_state(st)
 }
 
 impl From<FreeVpnError> for Fail {
@@ -436,21 +430,6 @@ impl From<FreeVpnError> for Fail {
             _ => fail,
         }
     }
-}
-
-async fn same_version(req: Request, next: Next) -> Response {
-    let got = req
-        .headers()
-        .get(HEADER_CORE_VERSION)
-        .and_then(|v| v.to_str().ok());
-    if got != Some(VERSION) {
-        let msg = format!(
-            "версия ядра {}, модуля {VERSION}",
-            got.unwrap_or("не указана")
-        );
-        return Fail::common(Code::VersionMismatch, msg).into_response();
-    }
-    next.run(req).await
 }
 
 fn require_ready(st: &St) -> Result<(), Fail> {

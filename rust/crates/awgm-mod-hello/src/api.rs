@@ -8,16 +8,15 @@ use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::events::Publish;
 use awgm_proto::fail::Fail;
+use awgm_proto::routes::{refusals, same_version};
 use awgm_proto::tunnel::TunnelState;
-use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use awgm_store::{Changed, StoreHandle, UpdateError};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{Request, State};
+use axum::extract::State;
 use axum::http::StatusCode;
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Json, Response};
+use axum::response::Json;
 use axum::routing::get;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -36,22 +35,8 @@ pub struct St {
 }
 
 pub fn router(st: St) -> Router {
-    Router::new()
-        .route(NOTE_PATH, get(note_get).put(note_put))
-        .fallback(|| async { Fail::common(Code::NotFound, "нет такого пути") })
-        .method_not_allowed_fallback(|| async { Fail::common(Code::MethodNotAllowed, "метод не поддерживается") })
-        .layer(middleware::from_fn(same_version))
-        .with_state(st)
-}
-
-/// B9: версия ядра в заголовке прокси — только своя; нет заголовка — тоже несовпадение.
-async fn same_version(req: Request, next: Next) -> Response {
-    let got = req.headers().get(HEADER_CORE_VERSION).and_then(|v| v.to_str().ok());
-    if got != Some(VERSION) {
-        let msg = format!("версия ядра {}, модуля {VERSION}", got.unwrap_or("не указана"));
-        return Fail::common(Code::VersionMismatch, msg).into_response();
-    }
-    next.run(req).await
+    let app = Router::new().route(NOTE_PATH, get(note_get).put(note_put));
+    same_version(refusals(app)).with_state(st)
 }
 
 #[derive(Serialize)]
