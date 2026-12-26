@@ -176,6 +176,8 @@ impl Conns {
 }
 
 /// B17: клиент, который не читает ответ, теряет соединение — срок считает ядро Linux. Действует и после `Upgrade`.
+/// На ядре 4.9 с этим сроком число проб keepalive не действует: молчащее соединение рвётся после первой пробы без
+/// ответа, около 70 с. Терминал и поток событий переподключаются сами.
 fn tune(s: &TcpStream) {
     let ms = USER_TIMEOUT_MS;
     // SAFETY: дескриптор открыт, пока жив `s`; `ms` живёт весь вызов, длина — его. Отказа у TCP-сокета с этим
@@ -479,6 +481,17 @@ pub(crate) mod tests {
         assert_eq!(p.conns.open(), 1);
         drop(first);
         assert!(reads(&second, "ok").await.starts_with("HTTP/1.1 200 "));
+    }
+
+    // B16. Слушатель сети берёт место сети, хоть клиент и с самого роутера: место роутера он меняет после приёма.
+    // Мутация: запас всегда роутера → соединение ждёт, красный.
+    #[tokio::test(start_paused = true)]
+    async fn conn_lan_listener_takes_lan_place() {
+        let conns = Conns::new(Router::new(), Limits { lan: 1, local: 0, per_addr: 1 });
+        let at = Acceptor::bind("0.0.0.0:0".parse().unwrap()).unwrap();
+        let addr = (Ipv4Addr::LOCALHOST, at.local_addr().unwrap().port()).into();
+        conns.accept(at);
+        ends(&client(addr, "").unwrap()).await;
     }
 
     // B17. Мутации: не ставить; не звать у принятых; ставить в `Watched::new` → красный.
