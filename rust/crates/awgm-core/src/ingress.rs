@@ -3,8 +3,6 @@
 //! изменений и без накопления; `Upgrade` — туннель. Сессия и ключ панели цели не уходят, поставить cookie
 //! сессии цель не может. Заголовки о клиенте снимаются: их пишет он сам (R023), а своего адреса у ядра нет.
 //! Срок один — на заголовки запроса.
-// Зовёт реестр публикаций — следующая задача плана.
-#![cfg_attr(not(test), expect(dead_code))]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -154,6 +152,7 @@ impl Ingress {
     }
 
     /// `None` — вход не слушает.
+    #[cfg(test)]
     pub fn local_addr(&self) -> Option<SocketAddr> {
         lock(&self.x.live).as_ref()?.listener.get_ref().local_addr().ok()
     }

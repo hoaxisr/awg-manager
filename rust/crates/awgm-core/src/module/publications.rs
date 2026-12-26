@@ -2,8 +2,6 @@
 //! ведёт за неё запись `ip http proxy <имя>` и таблицу входа. Свои записи — только имена из `owned`: поля под
 //! метку у записи нет, чужая не правится и не снимается (B4). Поводы сверить записи — старт ядра, заявка,
 //! отзыв и «Применить» (B7); показ состояния роутер читает, но ничего не меняет.
-// Зовут ручки и `serve` — следующая задача плана.
-#![cfg_attr(not(test), expect(dead_code))]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -37,6 +35,7 @@ const FOREIGN: &str = "имя занято записью роутера";
 const DRIFTED: &str = "запись в роутере удалили или изменили";
 const UNCHECKED: &str = "публикация ещё не проверена";
 const OWNERLESS: &str = "владельцев нет, запись ещё не снята";
+const NO_RIGHT: &str = "владелец не установлен или без права publications";
 
 /// Ключ инвалидации панели.
 pub const RESOURCE: &str = "publications";
@@ -558,6 +557,10 @@ impl Inner {
     /// Состояние по чтению, без правок: «применено» — запись на месте и вход имя обслуживает.
     fn look(&self, name: &Label, st: &States, seen: &Seen) -> Now {
         let was = st.get(name).cloned().unwrap_or_else(|| Now::new(None, UNCHECKED));
+        // Вход такое имя не обслуживает (`table`).
+        if self.store.get().publications.claims.get(name).is_some_and(|c| c.keys().all(|m| self.barred(m))) {
+            return Now::new(was.fqdn, NO_RIGHT);
+        }
         let Ok(r) = seen else { return was };
         let now = r.aim(name, self.store.get().publications.owned.contains(name));
         if now.why.is_some() {
@@ -1236,6 +1239,20 @@ mod tests {
         x.f.clear_rules();
         x.p.start(true).await.unwrap();
         assert_eq!((x.records(), x.saved()), (json!({}), Value::Null));
+    }
+
+    // Вход имя без владельцев с правом не обслуживает — «применено» ему не говорят. Мутации: без проверки; хватает
+    // одного владельца без права → красный.
+    #[tokio::test]
+    async fn publications_barred_owner_not_applied() {
+        let x = px().await;
+        let claim = |who: &str, path: &str| (m(who), paths(&[path]));
+        let claims = [(l("a"), [claim("gone", "/")].into()), (l("b"), [claim("gone", "/g"), claim("hello", "/h")].into())].into();
+        x.seed(Published { owned: [l("a"), l("b")].into(), claims }).await;
+        x.f.proxies(|p| p.extend(["a", "b"].map(|n| (n.to_owned(), record(n)))));
+        x.p.apply().await;
+        assert_eq!(x.state("a").await, not(NO_RIGHT));
+        assert_eq!(x.state("b").await, APPLIED);
     }
 
     // B9. Мутации: событие всем; событие и при отказе; инвалидации нет → красный.

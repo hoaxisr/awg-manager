@@ -38,7 +38,9 @@ use http::App;
 use module::disk::{self, CATALOG_FILE, MODULES_DIR};
 use module::exclusive::Exclusive;
 use module::install::{self, Installer};
+use ingress::Ingress;
 use module::ports::Ports;
+use module::publications::Publications;
 #[cfg(feature = "dev")]
 use module::{Found, Installed, Source};
 use module::{Boot, Modules, Paths, Registry};
@@ -52,6 +54,7 @@ use ndms::transport::RciConfig;
 use ndms::write::escape;
 use store::StoreHandle;
 use sys::exec::{EXEC_TIMEOUT, SysRunner};
+use sys::nginx::Nginx;
 use sys::kmod::Kmod;
 use sys::wgnl::Netlink;
 use tokio::signal::unix::{SignalKind, signal};
@@ -522,7 +525,7 @@ pub(crate) async fn serve_with(
     let files = ShadowFiles { shadow: under(&env.root, SHADOW), passwd: under(&env.root, PASSWD) };
     // До старта канала (он ждёт NDMS до 75 с): служба вне AWGM стартует вместе с роутером и за
     // это время заняла бы замок.
-    let exclusive = Exclusive::new(env.store.clone(), env.bus.clone(), env.root, env.modules.clone());
+    let exclusive = Exclusive::new(env.store.clone(), env.bus.clone(), env.root.clone(), env.modules.clone());
     exclusive.start().await;
     let (sysfs, ndm) = (cfg.sysfs.clone(), cfg.ndm_dir.clone());
     let started = tokio::select! {
@@ -580,18 +583,23 @@ pub(crate) async fn serve_with(
         }
         Ok(cl) => {
             let icfg = install::Cfg { modules: env.modules_dir, ndm, data: env.paths.data.clone(), catalog: Arc::new(env.catalog), fetch: env.paths.fetch.clone(), space: disk::free_space };
+            let run = env.paths.run.clone();
             let modules = module::spawn(env.modules, env.paths, bus.clone(), Some(tunnels.clone()), Boot::Run);
-            let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc, tunnels.wans());
+            let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc.clone(), tunnels.wans());
             let ports_task = ports.start(env.modules_read);
-            let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
-            let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone() });
+            let ingress = Ingress::new(ingress::ADDR, ingress::MAX_CONNS, modules.clone());
+            let nginx = Nginx::new(env.root, run, Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
+            let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc, ingress.clone(), nginx);
+            let publications_task = publications.start(env.modules_read);
+            let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
+            let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
             // Подключения модулей до `serve` ждут в очереди `listen`.
             let cs = Server::spawn(|rx| {
                 coresock::serve(cl, r, async move {
                     let _ = rx.await;
                 })
             });
-            let app = App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, bus: bus.clone(), installer: installer.clone(), access: access.clone() };
+            let app = App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone() };
             gate.open(http::router(app), access.auth.clone(), modules.clone());
             log::info("ядро готово");
             tokio::select! {
@@ -604,6 +612,8 @@ pub(crate) async fn serve_with(
             let settled = access.settle();
             let served = halt(&bus, (http, &what), installer, modules, cs, &cs_path).await;
             ports_task.abort();
+            publications_task.abort();
+            ingress.shutdown();
             (served, settled)
         }
     };
@@ -655,6 +665,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     // Без хуков: события здесь никто не ждёт, а отказ spool или скриптов отменил бы удаление.
     let ndms = facade::connect(cfg);
     let paths = Paths { run: under(root, RUN_DIR), data: data_dir.join("modules"), fetch: fetch_bin()? };
+    let run = paths.run.clone();
     let (cs_path, data) = (paths.run.join(CORE_SOCK_FILE), paths.data.clone());
     let auth_file = paths.run.join(AUTH_FILE);
     failed.extend(auth::session::remove(&auth_file).err().map(|e| format!("{}: {e}", auth_file.display())));
@@ -662,9 +673,13 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     let modules = module::spawn(reg, paths, bus.clone(), None, Boot::Held);
     // Закрыть порт можно и без WAN, а открывать здесь некому.
     let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), under(root, "/proc"), tokio::sync::watch::channel(tunnel::wan::Wans::default()).1);
+    // Без `start`: здесь только снимают, вход не занимается.
+    let ingress = Ingress::new(ingress::ADDR, ingress::MAX_CONNS, modules.clone());
+    let nginx = Nginx::new(root.to_owned(), run, Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
+    let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), under(root, "/proc"), ingress, nginx);
     let cs = match listener {
         Ok(cl) => {
-            let r = coresock::router(CoreSock { tunnels: None, ndms: ndms.clone(), store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone() });
+            let r = coresock::router(CoreSock { tunnels: None, ndms: ndms.clone(), store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
             Some(Server::spawn(|rx| coresock::serve(cl, r, async move {
                 let _ = rx.await;
             })))
@@ -677,7 +692,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     };
     // Каталог выпуска и помощник — для установки: её здесь нет.
     let icfg = install::Cfg { modules: dir.clone(), ndm: ndm.clone(), data, catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space: disk::free_space };
-    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ports, ndms: ndms.clone(), bus };
+    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ports, publications, ndms: ndms.clone(), bus };
     let refused: BTreeSet<_> = install::remove_all(&ctx).await.into_iter().map(|(n, _)| n).collect();
     if let Some(cs) = cs {
         failed.extend(stop_core_sock(cs, &cs_path, Instant::now() + HTTP_DRAIN_BOUND).await.err());
@@ -766,8 +781,7 @@ mod tests {
         assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
         let mut found = dead_code_markers(&crate::testutil::prod_sources());
         found.sort();
-        // Публикации KeenDNS подключаются к `serve` последней задачей своего плана: метки уйдут с ней.
-        let want = [("ingress.rs", ""), ("module/publications.rs", ""), ("ndms/save.rs", "pub fn status("), ("sys/nginx.rs", "")];
+        let want = [("ndms/save.rs", "pub fn status(")];
         assert_eq!(found.len(), want.len(), "{found:?}");
         assert!(found.iter().zip(want).all(|(f, w)| f.0 == w.0 && f.1.starts_with(w.1)), "{found:?}");
     }

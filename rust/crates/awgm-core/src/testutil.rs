@@ -129,11 +129,13 @@ pub(crate) fn ports(w: &World, modules: Modules) -> crate::module::ports::Ports 
 /// Публикации; `/proc` пуст. Порт входа — настоящий, а адрес loopback у каждого свой: занятый порт дал бы отказ
 /// параллельному тесту.
 pub(crate) fn publications(w: &World, modules: Modules) -> crate::module::publications::Publications {
-    use std::sync::atomic::{AtomicU8, Ordering};
-    static NEXT: AtomicU8 = AtomicU8::new(1);
+    use std::sync::atomic::{AtomicU16, Ordering};
+    // Тестов с публикациями больше 256: одного байта на адрес мало.
+    static NEXT: AtomicU16 = AtomicU16::new(1);
     crate::sys::listen::tests::empty(&w.proc);
     let [.., a, b] = std::process::id().to_be_bytes();
-    let addr = std::net::SocketAddr::from(([127, a | 1, b, NEXT.fetch_add(1, Ordering::Relaxed)], crate::ingress::ADDR.port()));
+    let [hi, lo] = NEXT.fetch_add(1, Ordering::Relaxed).to_be_bytes();
+    let addr = std::net::SocketAddr::from(([127, a | 1, b.wrapping_add(hi), lo], crate::ingress::ADDR.port()));
     let ingress = crate::ingress::Ingress::new(addr, 8, modules.clone());
     // Прошивки с nginx здесь нет: правка не делает ничего.
     let root = w.proc.join("no-nginx");

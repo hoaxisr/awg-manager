@@ -17,6 +17,7 @@ use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
 use awgm_proto::ndms::{AclSet, CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
 use awgm_proto::ports::{PortState, PortView};
+use awgm_proto::publications::{PublicationPut, PublicationView};
 use awgm_proto::{CORE_SOCK_FILE, HEADER_MODULE, check_sock_len};
 use axum::Router;
 use axum::extract::connect_info::{ConnectInfo, Connected};
@@ -32,9 +33,10 @@ use tokio::net::UnixListener;
 use crate::bus::{Bus, Event, Sub, SubKind};
 use crate::data::CoreData;
 use crate::grant::{self, Cap, Granted, NdmsRead, NdmsWrite, TunnelsRead, TunnelsWrite};
-use crate::http::{ApiError, Raw, body, id as tunnel_id, out, port_key, stopping};
+use crate::http::{ApiError, Raw, body, id as tunnel_id, label, out, port_key, stopping};
 use crate::module::exclusive::{Exclusive, Refusal};
 use crate::module::ports::{self, Ports};
+use crate::module::publications::{self, Publications};
 use crate::module::{Modules, ReadyError};
 use crate::ndms::facade::{GuestError, Ndms, guest_rci};
 use crate::store::StoreHandle;
@@ -55,6 +57,7 @@ pub struct CoreSock {
     pub modules: Modules,
     pub exclusive: Exclusive,
     pub ports: Ports,
+    pub publications: Publications,
 }
 
 #[derive(Clone)]
@@ -91,6 +94,8 @@ pub fn router(s: CoreSock) -> Router {
         .route("/exclusive", get(exclusive_get).post(exclusive_take).delete(exclusive_free))
         .route("/ports", get(ports_list))
         .route("/ports/{proto}/{port}", put(port_put).delete(port_delete))
+        .route("/publications", get(publications_list))
+        .route("/publications/{name}", put(publication_put).delete(publication_delete))
         .route("/events", get(events_get).post(events_post))
         .route("/tunnels", get(tunnels_list).post(tunnel_create))
         .route("/tunnels/{id}", get(tunnel_view).put(tunnel_edit))
@@ -305,6 +310,30 @@ pub(crate) fn port_refused(e: ports::Refusal) -> ApiError {
     }
 }
 
+pub(crate) fn publication_refused(e: publications::Refusal) -> ApiError {
+    match e {
+        publications::Refusal::Held(m) => ApiError::new(Code::Conflict, format!("путь занят модулем {m}")).with_details(serde_json::json!({ "holder": m })),
+        publications::Refusal::Foreign => ApiError::new(Code::Conflict, "занято записью роутера"),
+        publications::Refusal::Listening => ApiError::new(Code::Conflict, "порт слушает другой процесс"),
+        publications::Refusal::Ndms(e) => guest_error(e),
+        publications::Refusal::Internal(m) => ApiError::new(Code::Internal, m),
+    }
+}
+
+async fn publications_list(State(st): State<St>, c: Caller, _g: Granted<grant::Publications>) -> Json<Vec<PublicationView>> {
+    Json(st.s.publications.list(Some(&c.name)).await.into_iter().map(|(_, v)| v).collect())
+}
+
+async fn publication_put(State(st): State<St>, c: Caller, g: Granted<grant::Publications>, UrlPath(name): UrlPath<String>, Raw(b): Raw) -> Result<Json<PublicationView>, ApiError> {
+    let (name, put) = (label(&name)?, body::<PublicationPut>(&b)?);
+    st.s.publications.claim(&g, &c.name, name, put.routes).await.map(Json).map_err(publication_refused)
+}
+
+async fn publication_delete(State(st): State<St>, c: Caller, g: Granted<grant::Publications>, UrlPath(name): UrlPath<String>) -> Result<StatusCode, ApiError> {
+    st.s.publications.release(&g, &c.name, &label(&name)?).await.map_err(publication_refused)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Ответ `PUT /ports/{proto}/{port}`.
 #[derive(serde::Serialize)]
 struct PortPut {
@@ -433,6 +462,7 @@ mod tests {
     use awgm_proto::core::{Core, CoreError, Events};
     use awgm_proto::events::ModuleState;
     use awgm_proto::ndms::{AclPair, IfaceClass};
+    use awgm_proto::publications::{Label, PublicationState, Route};
     use awgm_proto::tunnel::TunnelId;
     use axum::body::Bytes;
     use http_body_util::{BodyExt, Full};
@@ -496,6 +526,7 @@ mod tests {
         x: Exclusive,
         modules: Modules,
         ports: Ports,
+        publications: Publications,
         sock: PathBuf,
         _hooks: mpsc::Sender<Hook>,
     }
@@ -516,9 +547,10 @@ mod tests {
         exclusive.start().await;
         let modules = Modules::fixed(mods);
         let ports = crate::testutil::ports(&w, modules.clone());
-        let cs = CoreSock { tunnels: Some(t.clone()), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone() };
+        let publications = crate::testutil::publications(&w, modules.clone());
+        let cs = CoreSock { tunnels: Some(t.clone()), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() };
         tokio::spawn(serve(l, router(cs), std::future::pending()));
-        Cx { f, d, w, t, x: exclusive, modules, ports, sock: run.join(CORE_SOCK_FILE), _hooks: hooks }
+        Cx { f, d, w, t, x: exclusive, modules, ports, publications, sock: run.join(CORE_SOCK_FILE), _hooks: hooks }
     }
 
     async fn cx() -> Cx {
@@ -555,7 +587,7 @@ mod tests {
         async fn api(&self, method: &str, path: &str, body: Value) -> (u16, String) {
             let b = if body.is_null() { String::new() } else { body.to_string() };
             let req = axum::http::Request::builder().method(method).uri(path).body(axum::body::Body::from(b)).unwrap();
-            let app = crate::http::App { tunnels: self.t.clone(), modules: self.modules.clone(), exclusive: self.x.clone(), ports: self.ports.clone(), bus: self.w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()), access: crate::testutil::access(&self.w, &self.d) };
+            let app = crate::http::App { tunnels: self.t.clone(), modules: self.modules.clone(), exclusive: self.x.clone(), ports: self.ports.clone(), publications: self.publications.clone(), bus: self.w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()), access: crate::testutil::access(&self.w, &self.d) };
             let resp = crate::http::router(app).oneshot(req).await.unwrap();
             let s = resp.status().as_u16();
             (s, String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
@@ -603,7 +635,7 @@ mod tests {
     async fn coresock_tunnels_unavailable_without_supervisor() {
         let mut x = cx().await;
         let l = bind(&x.d.join("run2")).unwrap();
-        let cs = CoreSock { tunnels: None, ndms: x.w.ndms.clone(), store: x.w.store.clone(), bus: x.w.bus.clone(), modules: Modules::fixed(mods()), exclusive: x.x.clone(), ports: crate::testutil::ports(&x.w, Modules::fixed(mods())) };
+        let cs = CoreSock { tunnels: None, ndms: x.w.ndms.clone(), store: x.w.store.clone(), bus: x.w.bus.clone(), modules: Modules::fixed(mods()), exclusive: x.x.clone(), ports: crate::testutil::ports(&x.w, Modules::fixed(mods())), publications: crate::testutil::publications(&x.w, Modules::fixed(mods())) };
         tokio::spawn(serve(l, router(cs), std::future::pending()));
         x.sock = x.d.join("run2").join(CORE_SOCK_FILE);
         let mut edit = create_body("b");
@@ -780,6 +812,105 @@ mod tests {
         c.f.rule("access-list", Reply::Status("boom"));
         let (s, v) = api("DELETE", "/api/ports/tcp/2053").await;
         assert_eq!((s, err(&v)), (502, "ndms_rejected"), "{v}");
+    }
+
+    /// `hello` и `other` с правом `publications`, `ro` — без; имя KeenDNS — `h.keenetic.pro`.
+    async fn cx_publications() -> Cx {
+        let f = FakeNdms::start(KN1810).await;
+        f.ndns(Some(("h", "keenetic.pro")));
+        let mods = [("hello", &["publications"][..]), ("other", &["publications"]), ("ro", &[])].map(|(n, c)| (installed(n, c, &[], &[]), me()));
+        cx_on(f, None, mods.into()).await
+    }
+
+    fn route_body(path: &str) -> Value {
+        json!({"routes": [{"pathPrefix": path, "target": {"port": 8080}}]})
+    }
+
+    // MODULES.md §9. Мутации: право не проверяется; негодное имя — 404; чужой `DELETE` снимает или 404; список —
+    // всех модулей; `holder` не в `details`; событие всем модулям или никому → красный.
+    #[tokio::test]
+    async fn coresock_publications() {
+        let c = cx_publications().await;
+        for (m, p, b) in [("GET", "/publications", Value::Null), ("PUT", "/publications/cloud", route_body("/a")), ("DELETE", "/publications/cloud", Value::Null)] {
+            let (s, v) = c.call(m, p, "ro", b).await;
+            assert_eq!((s, err(&v), v["details"]["capability"].as_str()), (403, "capability_missing", Some("publications")), "{m} {p}: {v}");
+        }
+        let (hello, other) = (c.core("hello"), c.core("other"));
+        let (mut mine, mut theirs) = (hello.events().await.unwrap(), other.events().await.unwrap());
+        for ev in [&mut mine, &mut theirs] {
+            assert!(matches!(next(ev).await, CoreEvent::Connected { .. }));
+            assert!(matches!(next(ev).await, CoreEvent::Viewers { .. }));
+        }
+        let name: Label = "cloud".parse().unwrap();
+        let routes: Vec<Route> = serde_json::from_value(route_body("/a")["routes"].clone()).unwrap();
+        let v = hello.put_publication(&name, &routes).await.unwrap();
+        assert_eq!((v.state, v.fqdn.as_deref(), &v.routes), (PublicationState::Applied, Some("cloud.h.keenetic.pro"), &routes));
+        c.w.bus.publish(changed(1));
+        let told = CoreEvent::PublicationChanged { name: name.clone(), state: PublicationState::Applied };
+        assert_eq!((next(&mut mine).await, Event::Core(next(&mut mine).await)), (told, changed(1)));
+        assert_eq!(Event::Core(next(&mut theirs).await), changed(1));
+
+        let sent = cmds(&c.f).len();
+        let (s, v) = c.call("PUT", "/publications/cloud", "other", route_body("/a/b")).await;
+        assert_eq!((s, err(&v), &v["details"]), (409, "conflict", &json!({"holder": "hello"})), "{v}");
+        for bad in ["Admin", "no", "a.b"] {
+            for (method, body) in [("PUT", route_body("/")), ("DELETE", Value::Null)] {
+                let (s, v) = c.call(method, &format!("/publications/{bad}"), "hello", body).await;
+                assert_eq!((s, err(&v)), (400, "invalid_body"), "{method} {bad}: {v}");
+            }
+        }
+        for target in [json!({"port": 0}), json!({"host": "1.2.3.4"}), json!({"unix": "../x"})] {
+            let (s, v) = c.call("PUT", "/publications/nas", "hello", json!({"routes": [{"pathPrefix": "/", "target": target}]})).await;
+            assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
+        }
+        other.delete_publication(&name).await.unwrap();
+        assert_eq!(c.call("DELETE", "/publications/none", "hello", Value::Null).await, (204, Value::Null));
+        assert_eq!((cmds(&c.f).len(), hello.publications().await.unwrap().len(), other.publications().await.unwrap()), (sent, 1, vec![]));
+        hello.delete_publication(&name).await.unwrap();
+        assert_eq!((hello.publications().await.unwrap(), c.f.proxies(|p| p.len())), (vec![], 0));
+    }
+
+    // B24, решения контроллера. Мутации: «Снять» ищет среди всех записей роутера; чужая не в `foreign` или своя в
+    // нём; «Применить» — только показ; отказ роутера — 500 или заявка стёрта; `apply` не снять → красный.
+    #[tokio::test]
+    async fn panel_publications_list_apply_unpublish() {
+        let c = cx_publications().await;
+        let nas = json!({"upstream": {"proto": "http", "upstream": "192.168.0.1", "port": "2222"}});
+        c.f.proxies(|p| drop(p.insert("nas".into(), nas.clone())));
+        let api = async |method: &str, path: &str| {
+            let (s, b) = c.api(method, path, Value::Null).await;
+            (s, if b.is_empty() { Value::Null } else { serde_json::from_str::<Value>(&b).unwrap() })
+        };
+        assert_eq!(c.call("PUT", "/publications/cloud", "hello", route_body("/a")).await.0, 200);
+        let route = json!({"pathPrefix": "/a", "module": "hello", "title": {"ru": "П", "en": "H"}, "running": false});
+        let page = json!({
+            "keendns": {"configured": true, "name": "h.keenetic.pro", "mode": "cloud", "ssl": false},
+            "items": [{"name": "cloud", "fqdn": "cloud.h.keenetic.pro", "state": "applied", "routes": [route]}],
+            "foreign": [{"name": "nas", "upstream": "http://192.168.0.1:2222"}],
+        });
+        assert_eq!(api("GET", "/api/publications").await, (200, page.clone()));
+        c.f.proxies(|p| drop(p.remove("cloud")));
+        assert_eq!(api("GET", "/api/publications").await.1["items"][0]["state"], "not_applied");
+        assert_eq!(api("POST", "/api/publications/apply").await, (200, page));
+
+        let sent = cmds(&c.f).len();
+        let (s, v) = api("DELETE", "/api/publications/nas").await;
+        assert_eq!((s, err(&v)), (404, "not_found"), "{v}");
+        let (s, v) = api("DELETE", "/api/publications/Admin").await;
+        assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
+        assert_eq!((cmds(&c.f).len(), c.f.proxies(|p| p["nas"].clone())), (sent, nas));
+        for (reply, status, code) in [(Reply::Status("boom"), 502, "ndms_rejected"), (Reply::Transport, 504, "ndms_timeout")] {
+            c.f.rule("proxy", reply);
+            let (s, v) = api("DELETE", "/api/publications/cloud").await;
+            assert_eq!((s, err(&v)), (status, code), "{v}");
+            assert_eq!(c.core("hello").publications().await.unwrap().len(), 1);
+            c.f.clear_rules();
+        }
+        assert_eq!(api("DELETE", "/api/publications/cloud").await, (204, Value::Null));
+        assert_eq!(c.core("hello").publications().await.unwrap(), []);
+        assert_eq!(c.call("PUT", "/publications/apply", "hello", route_body("/")).await.0, 200);
+        assert_eq!(api("DELETE", "/api/publications/apply").await, (204, Value::Null));
+        assert_eq!(c.f.proxies(|p| p.keys().cloned().collect::<Vec<_>>()), ["nas"]);
     }
 
     // Мутация: не сравнивать pid → третий и четвёртый случаи 200, красный.

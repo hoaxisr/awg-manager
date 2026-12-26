@@ -421,6 +421,7 @@
 	"components_right_ndms_read": "читает настройки роутера",
 	"components_right_ndms_write": "меняет настройки роутера",
 	"components_right_ports": "открывает порты для подключений из интернета",
+	"components_right_publications": "публикует адреса через KeenDNS",
 	"components_third_cancel": "Отменить",
 	"settings_tab_access": "Доступ",
 	"settings_tab_logs": "Журнал и проверки",
