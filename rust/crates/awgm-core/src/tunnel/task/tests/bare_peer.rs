@@ -42,8 +42,9 @@ async fn tunnels_n6_boot_restores_nets_lost_between_edit_requests() {
 async fn tunnels_start_interrupted_before_nets_is_completed_later() {
     let mut x = fx(Be::N, "disabled", None, |_| {}).await;
     x.f.peer_lag(u32::MAX);
+    let mut applied = None;
     tokio::select! {
-        _ = native::start(&x.w, &x.id, None) => panic!("ядро должно упасть во время ожидания"),
+        _ = native::start(&x.w, &x.id, None, &mut applied) => panic!("ядро должно упасть во время ожидания"),
         () = x.f.wait_reqs(|r| r.iter().any(|q| q.path.ends_with("/wireguard/peer"))) => {}
     }
     assert_eq!((x.ups(), x.batch_text().contains("allow-ips"), x.t().stale()), (vec![true], false, false));

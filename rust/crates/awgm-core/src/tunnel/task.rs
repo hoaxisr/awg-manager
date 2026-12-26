@@ -282,7 +282,7 @@ struct Task {
     /// Старт ядра застал запись поднятой, а пира в устройстве не видно: его смотрит хук (`bare`), пока
     /// намерение — этой ревизии.
     unseen: Option<u64>,
-    /// nativewg: запись, применённая последней (правкой или целиком), — от неё считается следующая правка.
+    /// nativewg: запись, применённая последней (правкой, целиком или импортом), — от неё считается следующая правка.
     applied: Option<Tunnel>,
 }
 
@@ -452,7 +452,7 @@ impl Task {
             }
             // Р13: запись nativewg — сразу при создании туннеля; kernel — при первом запуске.
             Event::Created if t.backend() == Backend::NativeWg => {
-                let r = native::ensure_record(&self.w, &self.id).await;
+                let r = native::ensure_record(&self.w, &self.id, &mut self.applied).await;
                 self.stepped(r.sent, t);
                 self.set_reason(r.result.err());
             }
@@ -877,7 +877,7 @@ impl Task {
                 let r = native::retarget(&self.w, &self.id, ep, via_of(t)).await;
                 Report { result: r.result.map(|()| Started::Up(Some(ep))), sent: r.sent }
             }
-            Backend::NativeWg => native::start(&self.w, &self.id, via_of(t)).await,
+            Backend::NativeWg => native::start(&self.w, &self.id, via_of(t), &mut self.applied).await,
         };
         self.started(t, report, tg.wan_id).await;
     }
@@ -3057,21 +3057,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn tunnels_t5_import_raising_interface_is_not_external_up() {
         let mut x = fx(Be::N, "disabled", None, |_| {}).await;
-        x.f.drop_iface(Be::N.ndms());
-        x.f.rule("\"import\"", Reply::Imported { created: "Wireguard2", intersects: "" });
-        x.owned(|d, id| {
-            record::set_link(d, id, None)?;
-            record::set_enabled(d, id, false)
-        })
-        .await;
+        x.intent(false).await;
         x.go();
         crate::log::take_lines();
+        x.unlink().await;
         x.ev(Event::Created);
-        // Хук `ifcreated` на POST импорта — подтверждение создания (контракт фасада).
-        until(|| x.posts().iter().any(|p| p.to_string().contains("\"import\""))).await;
-        let line = "type=ifcreated&id=Wireguard2&system_name=nwg2&layer=&level=&address=&t=0.00\n";
-        let spool = x._d.join("spool").join(crate::ndms::hooks::SPOOL_FILE);
-        std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(spool).unwrap(), line.as_bytes()).unwrap();
+        x.import_seen().await;
         x.sync().await;
         assert_eq!(x.reason(), None);
         assert!(x.t().link().is_some());

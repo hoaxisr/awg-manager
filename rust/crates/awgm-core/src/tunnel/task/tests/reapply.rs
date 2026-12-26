@@ -14,6 +14,22 @@ impl Fx {
         x
     }
 
+    /// Записи в NDMS больше нет и `link` снят: следующий старт (`Created`) её импортирует.
+    pub(super) async fn unlink(&self) {
+        self.f.drop_iface(self.be.ndms());
+        self.f.rule("\"import\"", Reply::Imported { created: "Wireguard2", intersects: "" });
+        self.owned(|d, id| record::set_link(d, id, None)).await;
+        self.w.ndms.ifaces().mark_dirty();
+    }
+
+    /// Хук `ifcreated` на POST импорта — подтверждение создания (контракт фасада).
+    pub(super) async fn import_seen(&self) {
+        until(|| self.posts().iter().any(|p| p.to_string().contains("\"import\""))).await;
+        let line = "type=ifcreated&id=Wireguard2&system_name=nwg2&layer=&level=&address=&t=0.00\n";
+        let spool = self._d.join("spool").join(crate::ndms::hooks::SPOOL_FILE);
+        std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(spool).unwrap(), line.as_bytes()).unwrap();
+    }
+
     /// Правка в хранилище, событие ещё не послано; ответ — прежняя запись.
     async fn stored(&self, f: impl FnOnce(&mut record::PeerEdit)) -> Tunnel {
         let old = self.t();
@@ -117,4 +133,65 @@ async fn tunnels_reapplied_edit_is_not_applied_twice() {
         assert!(text.contains(&format!(r#"{{"key":"{key}","no":true}}"#)) && text.contains("EEEE"), "{by}: {text}");
         assert_eq!((x.t().stale(), x.reason()), (false, None), "{by}");
     }
+}
+
+/// `peer no` ключу `key` среди посланного.
+fn gone(x: &Fx, key: &str) -> usize {
+    x.batch_text().matches(&format!(r#"{{"key":"{key}","no":true}}"#)).count()
+}
+
+/// Все события разобраны — или срок.
+async fn done(x: &Fx) {
+    tokio::time::timeout(Duration::from_secs(60), x.sync()).await.expect("шаг не кончился");
+}
+
+// Запись снесли, ключ сменили, и импорт (старта или создания) собрал её уже с новым ключом, а `Edited` ещё
+// в очереди: прежнего пира в новой записи нет, снимать его нельзя — отказ и `stale`. Правка после импорта
+// применяется от его ключа. Мутация: импорт не запомнен → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_imported_edit_is_not_applied_twice() {
+    for ev in [Event::Enable, Event::Created] {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.go();
+        // Применённой запомнена запись с прежним ключом.
+        x.edit(x.new_mtu()).await;
+        x.unlink().await;
+        let old = x.stored(|p| p.public_key = KEYS[0].into()).await;
+        x.ev(ev);
+        x.import_seen().await;
+        done(&x).await;
+        assert!(x.t().link().is_some(), "{:?}", x.reason());
+        x.f.clear();
+        let was = old.peer().public_key.clone();
+        x.f.rule(&format!(r#""key":"{was}","no":true"#), Reply::Status("no such peer"));
+        x.ev(Event::Edited(Box::new(old)));
+        done(&x).await;
+        assert_eq!((gone(&x, &was), x.t().stale(), x.reason()), (0, false, None), "{}", x.batch_text());
+        let next = x.stored(|p| p.public_key = KEYS[1].into()).await;
+        x.f.clear();
+        x.ev(Event::Edited(Box::new(next)));
+        done(&x).await;
+        assert_eq!((gone(&x, KEYS[0]), x.t().stale(), x.reason()), (1, false, None), "{}", x.batch_text());
+    }
+}
+
+// Лежащая запись, ключ сменили, `Edited` в очереди: старт снимает не прежний ключ, а новый (его ещё нет —
+// отказ прощён), прежний пир остаётся в записи. Снимает его `Edited`, один раз и без отказа. Мутация: старт
+// запомнил запись применённой → прежний пир остался бы навсегда, красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_start_before_queued_key_edit_leaves_old_peer_to_it() {
+    let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+    x.go();
+    x.edit(x.new_mtu()).await;
+    x.f.clear();
+    let old = x.stored(|p| p.public_key = KEYS[0].into()).await;
+    let was = old.peer().public_key.clone();
+    x.f.rule(&format!(r#""key":"{}","no":true"#, KEYS[0]), Reply::Status("no such peer"));
+    x.conf("disabled");
+    x.ev(Event::Enable);
+    done(&x).await;
+    assert_eq!((x.ups(), gone(&x, KEYS[0]), gone(&x, &was)), (vec![true], 1, 0), "{}", x.batch_text());
+    x.ev(Event::Edited(Box::new(old)));
+    done(&x).await;
+    assert_eq!((gone(&x, &was), x.t().stale(), x.reason()), (1, false, None), "{}", x.batch_text());
 }

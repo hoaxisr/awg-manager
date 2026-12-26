@@ -24,17 +24,21 @@ use crate::sys::wgnl::Family;
 /// Запись в NDMS, если её нет (B11): импорт `.conf`, затем настройки по подтверждённому
 /// имени. Не отменять (не класть в `select!`): брошенный после POST импорта шаг оставит
 /// запись без настроек и без сноса (контракт `Ndms::import_wireguard`).
-pub async fn ensure_record(w: &World, id: &TunnelId) -> Report<()> {
+/// `applied` — запись, ушедшая импортом: от неё задача считает следующую правку. Не импортировали —
+/// прежнее.
+pub async fn ensure_record(w: &World, id: &TunnelId, applied: &mut Option<Tunnel>) -> Report<()> {
     let mut op = Op::new(w, id);
     // Туннель только что создан — своей записи с меткой быть не может: без списка (П3).
-    let r = ensure_steps(&mut op, None, false).await;
+    let r = ensure_steps(&mut op, None, false, applied).await;
     op.report(r)
 }
 
-/// Старт. `via` — id WAN при явной привязке; `None` — через любой (`connect: true`).
-pub async fn start(w: &World, id: &TunnelId, via: Option<&str>) -> Report<Started> {
+/// Старт. `via` — id WAN при явной привязке; `None` — через любой (`connect: true`). `applied` — как у
+/// `ensure_record`: у лежащей записи старт пира с прежним ключом не снимает, и помнить новую нельзя —
+/// его снимет правка.
+pub async fn start(w: &World, id: &TunnelId, via: Option<&str>, applied: &mut Option<Tunnel>) -> Report<Started> {
     let mut op = Op::new(w, id);
-    let r = start_steps(&mut op, via).await;
+    let r = start_steps(&mut op, via, applied).await;
     op.report(r)
 }
 
@@ -132,7 +136,7 @@ async fn claim(op: &Op<'_>, l: &Link) -> Result<Option<OwnedIface>, Reason> {
 
 /// `ep` — уже разрешённый адрес (старт); `None` — разрешить здесь. `resume` — искать свою
 /// запись без `link` (Р22): у старта — да, у только что созданного туннеля — нет (П3).
-async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool) -> Result<(), Reason> {
+async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, applied: &mut Option<Tunnel>) -> Result<(), Reason> {
     let w = op.w;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
@@ -184,6 +188,7 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool) -> 
         discard(op, &name).await;
         return Err(e);
     }
+    *applied = Some(t.clone());
     Ok(())
 }
 
@@ -233,7 +238,7 @@ async fn discard(op: &Op<'_>, name: &str) {
     }
 }
 
-async fn start_steps(op: &mut Op<'_>, via: Option<&str>) -> Result<Started, Reason> {
+async fn start_steps(op: &mut Op<'_>, via: Option<&str>, applied: &mut Option<Tunnel>) -> Result<Started, Reason> {
     let w = op.w;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
@@ -245,7 +250,7 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>) -> Result<Started, Reas
     }
     // `link` нет — запись создаётся здесь, при любом поводе старта (`Enable`, повтор
     // причины по таблице задачи 12 и т. д.).
-    ensure_steps(op, Some(ep), true).await?;
+    ensure_steps(op, Some(ep), true, applied).await?;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
     let l = t.link().ok_or_else(|| Reason::Kernel("link пропал после создания".into()))?;
@@ -699,18 +704,18 @@ mod tests {
         }
 
         async fn start(&self, via: Option<&str>) -> Report<Started> {
-            self.with_hook(super::start(&self.w, &self.id, via)).await
+            self.with_hook(super::start(&self.w, &self.id, via, &mut None)).await
         }
 
         async fn ensure(&self) -> Report<()> {
-            self.with_hook(super::ensure_record(&self.w, &self.id)).await
+            self.with_hook(super::ensure_record(&self.w, &self.id, &mut None)).await
         }
 
         /// Создание записи из старта (`resume`, Р22) — без самого старта.
         async fn ensure_resume(&self) -> Report<()> {
             self.with_hook(async {
                 let mut op = Op::new(&self.w, &self.id);
-                let r = super::ensure_steps(&mut op, None, true).await;
+                let r = super::ensure_steps(&mut op, None, true, &mut None).await;
                 op.report(r)
             })
             .await
@@ -1366,16 +1371,16 @@ mod tests {
     async fn tunnels_q6_ensure_record_refused_without_release() {
         let mut x = fresh(tun_with(|_| {})).await;
         x.w.release = Some(Release { fw: Firmware { major: 5, minor: 2 }, stage: 'A', build: 10, model: "KN-1810".into() });
-        let r = super::ensure_record(&x.w, &x.id).await;
+        let r = super::ensure_record(&x.w, &x.id, &mut None).await;
         assert!(matches!(r.result, Err(Reason::Unsupported(_))), "{:?}", r.result);
         assert!(x.posts().is_empty());
         x.w.release = None;
-        let r = super::ensure_record(&x.w, &x.id).await;
+        let r = super::ensure_record(&x.w, &x.id, &mut None).await;
         assert!(matches!(r.result, Err(Reason::Unsupported(_))), "{:?}", r.result);
         assert_eq!(r.sent, Sent::default());
         // Запись уже есть — проверки прошивки нет.
         let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
-        assert_eq!(super::ensure_record(&x.w, &x.id).await.result, Ok(()));
+        assert_eq!(super::ensure_record(&x.w, &x.id, &mut None).await.result, Ok(()));
     }
 
     fn edit_iface(old: &Tunnel, f: impl FnOnce(&mut record::InterfaceEdit)) -> TunnelEdit {
