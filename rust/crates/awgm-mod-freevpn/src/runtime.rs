@@ -66,7 +66,7 @@ pub struct SnapshotDir {
     tunnels: Vec<TunnelRef>,
     sources: Vec<ObfuscationSource>,
     used_ipv4: Vec<String>,
-    wan_routes: Vec<RouteRef>,
+    pub(crate) wan_routes: Vec<RouteRef>,
     default_wan: String,
     ndms_to_kernel: BTreeMap<String, String>,
     ndms_to_wan_kernel: BTreeMap<String, String>,
@@ -429,10 +429,6 @@ impl SnapshotDir {
 
     pub fn default_wan(&self) -> &str {
         &self.default_wan
-    }
-
-    pub(crate) fn wan_routes(&self) -> &[RouteRef] {
-        &self.wan_routes
     }
 
     pub fn get_tunnel(&self, mode: TargetMode, id: &str) -> Result<TunnelRef, FreeVpnError> {

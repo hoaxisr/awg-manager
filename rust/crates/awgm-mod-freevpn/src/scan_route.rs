@@ -18,7 +18,7 @@ pub(crate) fn resolve(
     let found = match &route.outer_tunnel {
         Some(t) => Some((t.name.as_str(), t.running)),
         None => snapshot
-            .wan_routes()
+            .wan_routes
             .iter()
             .find(|w| w.name == route.ifname)
             .map(|w| (w.label.as_str(), w.up)),
@@ -28,7 +28,7 @@ pub(crate) fn resolve(
         Some((name, false)) => Err(FreeVpnError::ScanRouteUnavailable(format!(
             "подключение «{name}», выбранное для поиска сервера, не работает"
         ))),
-        None if snapshot.wan_routes().is_empty() => Ok(route),
+        None if snapshot.wan_routes.is_empty() => Ok(route),
         None => Err(FreeVpnError::ScanRouteUnavailable(
             "подключения, выбранного для поиска сервера, больше нет".to_owned(),
         )),
