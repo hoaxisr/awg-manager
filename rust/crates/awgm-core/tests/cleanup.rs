@@ -394,6 +394,21 @@ async fn cleanup_closes_ports_by_label() {
     assert!(x.posts().iter().all(|p| !p.to_string().contains("index")), "{:?}", x.posts());
 }
 
+// Публикации: снимаются записи из `owned`, и без заявки тоже; чужая цела, даже с назначением на порт входа.
+// Мутации: `unmark_all` публикаций не снимает; снимать все записи с нашим портом → красный.
+#[tokio::test]
+async fn cleanup_removes_owned_records_only() {
+    let x = Cx::new("pubs").await;
+    x.put("aa", awgm_proto::VERSION, NONE, |_| {});
+    let route = json!([{"pathPrefix": "/", "target": {"port": 8080}}]);
+    x.core_json(json!({"schema": 1, "publications": {"owned": ["cloud", "old"], "claims": {"cloud": {"aa": route}}}}));
+    let ours = json!({"upstream": {"proto": "http", "upstream": "127.0.0.1", "port": "9009"}});
+    x.f.proxies(|p| p.extend(["cloud", "old", "nas"].map(|n| (n.to_owned(), ours.clone()))));
+    let (code, log) = x.cleanup().await;
+    assert_eq!((code, x.f.proxies(|p| Value::Object(p.clone()))), (Some(0), json!({"nas": ours})), "{log}");
+    assert_eq!(serde_json::from_str::<Value>(&x.text("data/core.json")).unwrap().get("publications"), None, "{log}");
+}
+
 // Скрипт хука не поставить и не снять (на его месте каталог), `core.sock` не поднять, spool не
 // читать: код 1, а модуль, его следы, право, каталог и остальные скрипты сняты. Мутации: `start`
 // вместо `connect` → канал не поднялся, модуль на месте; отказ `bind` — выход → то же; отказ `hooks::remove`

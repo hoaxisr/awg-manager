@@ -19,6 +19,7 @@ use awgm_proto::exclusive::ExclusiveState;
 use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, MenuItem, Requires, ShellSection, Ui};
 use awgm_proto::name::ModuleName;
 use awgm_proto::ports::PortView;
+use awgm_proto::publications::Label;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
 use axum::extract::connect_info::Connected;
@@ -39,12 +40,13 @@ use crate::auth::access::{Access, AuthEdit, Credentials};
 use crate::auth::limit::Peer;
 use crate::auth::session::COOKIE;
 use crate::bus::{Bus, Event, Sub, SubKind};
-use crate::coresock::port_refused;
+use crate::coresock::{port_refused, publication_refused};
 use crate::guard::{self, Entry};
 use crate::module::disk::{self, ARCH};
 use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer, OpError, Pending, Refused, Removal, Settings};
 use crate::module::ports::{self, PortKey, Ports};
+use crate::module::publications::{Overview, Publications};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::checks::LogEntry;
@@ -57,6 +59,7 @@ pub struct App {
     pub modules: Modules,
     pub exclusive: Exclusive,
     pub ports: Ports,
+    pub publications: Publications,
     pub bus: Bus,
     pub installer: Installer,
     pub access: Access,
@@ -74,8 +77,8 @@ impl FromRef<App> for Access {
     }
 }
 
-impl Connected<IncomingStream<'_, tokio::net::TcpListener>> for Peer {
-    fn connect_info(s: IncomingStream<'_, tokio::net::TcpListener>) -> Peer {
+impl Connected<IncomingStream<'_, proxy::Clients>> for Peer {
+    fn connect_info(s: IncomingStream<'_, proxy::Clients>) -> Peer {
         // Свой адрес принятого соединения известен всегда; иначе — не «за прокси»: у прямых правила строже.
         let local = s.io().local_addr().unwrap_or(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)));
         Peer { remote: *s.remote_addr(), local }
@@ -116,6 +119,10 @@ pub fn router(app: App) -> Router {
         .route("/api/modules/{name}/reset", post(module_reset))
         .route("/api/ports", get(ports_list))
         .route("/api/ports/{proto}/{port}", del(port_close))
+        .route("/api/publications", get(publications_list))
+        // `apply` — годное имя: его «Снять» не должно упереться в ручку «Применить».
+        .route("/api/publications/apply", post(publications_apply).delete(|a: State<App>| publication_close(a, Path("apply".to_owned()))))
+        .route("/api/publications/{name}", del(publication_close))
         .route("/api/auth/status", get(auth_status))
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
@@ -768,6 +775,7 @@ async fn module_reset(State(a): State<App>, Path(name): Path<String>) -> Result<
     // Раньше настроек: отказ роутера сброс останавливает.
     if let Ok(n) = name.parse() {
         a.ports.forget(&n).await.map_err(port_refused)?;
+        a.publications.forget(&n).await.map_err(publication_refused)?;
     }
     a.modules.reset(&name).await.map_err(|e| action_error(&name, e))?;
     Ok(StatusCode::NO_CONTENT)
@@ -789,7 +797,7 @@ struct PortOut {
 
 async fn ports_list(State(a): State<App>) -> Json<Vec<PortOut>> {
     let out = |(module, port): (ModuleName, PortView)| {
-        let title = a.modules.manifest(module.as_str()).map_or_else(|| L10n { ru: module.to_string(), en: module.to_string() }, |m| m.title.clone());
+        let title = title_of(&a.modules, &module);
         PortOut { port, module, title }
     };
     Json(a.ports.list(None).await.into_iter().map(out).collect())
@@ -797,6 +805,61 @@ async fn ports_list(State(a): State<App>) -> Json<Vec<PortOut>> {
 
 async fn port_close(State(a): State<App>, Path(p): Path<(String, String)>) -> Result<StatusCode, ApiError> {
     a.ports.close(port_key(&p)?).await.map_err(port_refused)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Подпись модуля; манифеста нет — имя.
+fn title_of(modules: &Modules, module: &ModuleName) -> L10n {
+    modules.manifest(module.as_str()).map_or_else(|| L10n { ru: module.to_string(), en: module.to_string() }, |m| m.title.clone())
+}
+
+/// Имя из пути `…/publications/{name}`.
+pub(crate) fn label(s: &str) -> Result<Label, ApiError> {
+    s.parse().map_err(|e: String| ApiError::new(Code::InvalidBody, e))
+}
+
+/// Страница «Публикации» (B24). `error` — роутер не прочитан: имя и чужие записи пусты поэтому.
+fn publications_out(modules: &Modules, o: Overview) -> Json<serde_json::Value> {
+    let keendns = match o.keendns {
+        Some(k) => serde_json::json!({ "configured": true, "name": k.name, "mode": if k.direct { "direct" } else { "cloud" }, "ssl": o.ssl }),
+        None => serde_json::json!({ "configured": false }),
+    };
+    let items = o.items.into_iter().map(|i| {
+        let routes = i.claims.into_iter().flat_map(|(module, routes)| {
+            let title = title_of(modules, &module);
+            let running = modules.state(module.as_str()) == Some(ModuleState::Running);
+            routes.into_iter().map(move |r| serde_json::json!({ "pathPrefix": r.path_prefix, "module": &module, "title": &title, "running": running }))
+        });
+        let mut v = serde_json::json!({ "name": i.name, "state": i.state, "routes": routes.collect::<Vec<_>>() });
+        if let Some(f) = i.fqdn {
+            v["fqdn"] = f.into();
+        }
+        if let Some(r) = i.reason {
+            v["reason"] = r.into();
+        }
+        v
+    });
+    let foreign = o.foreign.into_iter().map(|f| serde_json::json!({ "name": f.name, "upstream": f.upstream }));
+    let mut v = serde_json::json!({ "keendns": keendns, "items": items.collect::<Vec<_>>(), "foreign": foreign.collect::<Vec<_>>() });
+    if let Some(e) = o.error {
+        v["error"] = e.into();
+    }
+    Json(v)
+}
+
+async fn publications_list(State(a): State<App>) -> Json<serde_json::Value> {
+    publications_out(&a.modules, a.publications.overview().await)
+}
+
+async fn publications_apply(State(a): State<App>) -> Json<serde_json::Value> {
+    publications_out(&a.modules, a.publications.apply().await)
+}
+
+async fn publication_close(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
+    let name = label(&name)?;
+    if !a.publications.unpublish(&name).await.map_err(publication_refused)? {
+        return Err(ApiError::new(Code::NotFound, format!("публикации {name} нет")));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -983,7 +1046,8 @@ mod tests {
         let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
         let access = access(&w, &d);
         let ports = crate::testutil::ports(&w, Modules::fixed(Vec::new()));
-        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, ports, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access.clone() });
+        let publications = crate::testutil::publications(&w, Modules::fixed(Vec::new()));
+        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, ports, publications, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access.clone() });
         Hx { _f: f, d, w, t, access, app, catalog: crate::module::disk::empty_catalog(), _hooks: hooks }
     }
 
@@ -1032,7 +1096,8 @@ mod tests {
             let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
             let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
             let ports = crate::testutil::ports(&self.w, m.clone());
-            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, ports, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: self.access.clone() });
+            let publications = crate::testutil::publications(&self.w, m.clone());
+            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, ports, publications, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: self.access.clone() });
             m
         }
 
@@ -1388,6 +1453,34 @@ mod tests {
         assert_eq!((s, v["details"]["state"].as_str(), left(&x)), (StatusCode::CONFLICT, Some("running"), (1, 1, true)), "{v}");
         m.stop("aa").await.unwrap();
         x._f.rule("access-list", crate::testutil::Reply::Status("boom"));
+        let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+        assert_eq!((s, v["code"].as_str(), left(&x)), (StatusCode::BAD_GATEWAY, Some("ndms_rejected"), (1, 1, true)), "{v}");
+        x._f.clear_rules();
+        let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+        assert_eq!((s, left(&x)), (StatusCode::NO_CONTENT, (0, 0, false)), "{v}");
+        m.shutdown().await;
+    }
+
+    // B9. Мутации: сброс не снимает публикации; снимает и у работающего; отказ роутера не останавливает → красный.
+    #[tokio::test]
+    async fn http_module_reset_removes_publications() {
+        let mut x = hx().await;
+        let mut tap = x.w.bus.tap();
+        let m = x.modules(vec![test_module(&x.d.join("mods"), "aa", "exec sleep 1000")]);
+        let aa: ModuleName = "aa".parse().unwrap();
+        m.ready(&aa, crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+        until(&mut tap, &m, "aa", ModuleState::Running).await;
+        let p = json!({"owned": ["cloud"], "claims": {"cloud": {"aa": [{"pathPrefix": "/", "target": {"port": 8080}}]}}});
+        let p: crate::module::publications::Published = serde_json::from_value(p).unwrap();
+        x.w.store.update(move |c| { c.publications = p; Ok::<(), ()>(()) }).await.unwrap();
+        x._f.proxies(|p| drop(p.insert("cloud".into(), json!({}))));
+        let data = x.d.join("data/aa.json");
+        std::fs::write(&data, "{}").unwrap();
+        let left = |x: &Hx| (x._f.proxies(|p| p.len()), x.w.store.get().publications.claims.len(), data.exists());
+        let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+        assert_eq!((s, v["details"]["state"].as_str(), left(&x)), (StatusCode::CONFLICT, Some("running"), (1, 1, true)), "{v}");
+        m.stop("aa").await.unwrap();
+        x._f.rule("proxy", crate::testutil::Reply::Status("boom"));
         let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
         assert_eq!((s, v["code"].as_str(), left(&x)), (StatusCode::BAD_GATEWAY, Some("ndms_rejected"), (1, 1, true)), "{v}");
         x._f.clear_rules();

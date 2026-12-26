@@ -18,6 +18,7 @@ use crate::events::{Blocked, CoreEvent, Dep, Publish, Ready};
 use crate::name::ModuleName;
 use crate::ndms::{AclSet, CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
 use crate::ports::{PortState, PortView, Proto};
+use crate::publications::{Label, PublicationPut, PublicationView, Route};
 use crate::tunnel::{Tunnel, TunnelId};
 use crate::{CONTRACT, HEADER_MODULE, VERSION};
 
@@ -193,6 +194,22 @@ impl Core {
     /// Отозвать заявку; заявки нет — тоже успех.
     pub async fn delete_port(&self, proto: Proto, port: NonZeroU16) -> Result<(), CoreError> {
         self.call(Method::DELETE, &port_path(proto, port), None::<&()>).await.map(drop)
+    }
+
+    /// Свои публикации.
+    pub async fn publications(&self) -> Result<Vec<PublicationView>, CoreError> {
+        self.json(Method::GET, "/publications", None::<&()>).await
+    }
+
+    /// Заявить весь свой набор путей на имени. Чужая пара или чужая запись роутера — 409 `conflict`.
+    pub async fn put_publication(&self, name: &Label, routes: &[Route]) -> Result<PublicationView, CoreError> {
+        let body = PublicationPut { routes: routes.to_vec() };
+        self.json(Method::PUT, &format!("/publications/{name}"), Some(&body)).await
+    }
+
+    /// Отозвать свою заявку; заявки нет — тоже успех.
+    pub async fn delete_publication(&self, name: &Label) -> Result<(), CoreError> {
+        self.call(Method::DELETE, &format!("/publications/{name}"), None::<&()>).await.map(drop)
     }
 
     async fn json<T: DeserializeOwned>(&self, method: Method, path: &str, body: Option<&impl Serialize>) -> Result<T, CoreError> {
@@ -446,6 +463,26 @@ mod tests {
         assert_eq!(got, want.map(|(m, p)| (m.to_owned(), p.to_owned(), json!(null))));
         fake.rule("PUT", "/ports/", 200, json!({"state":"opened"}));
         assert!(matches!(core.put_port(Proto::Tcp, port).await, Err(CoreError::Transport(_))), "незнакомое состояние");
+    }
+
+    // Мутации: другой метод или путь; тело не уходит; ответ не разбирается → красный.
+    #[tokio::test]
+    async fn core_publications_calls() {
+        let (_s, fake, core) = setup().await;
+        let name: Label = "cloud".parse().unwrap();
+        let routes = json!([{"pathPrefix":"/","target":{"port":1}}]);
+        let view = json!({"name":"cloud","state":"applied","routes":routes});
+        fake.rule("GET", "/publications", 200, json!([view]));
+        fake.rule("PUT", "/publications/", 200, view.clone());
+        fake.rule("DELETE", "/publications/", 204, json!(null));
+        let put: PublicationPut = serde_json::from_value(json!({"routes": routes})).unwrap();
+        let want_view: PublicationView = serde_json::from_value(view).unwrap();
+        assert_eq!(core.publications().await.unwrap(), std::slice::from_ref(&want_view));
+        assert_eq!(core.put_publication(&name, &put.routes).await.unwrap(), want_view);
+        core.delete_publication(&name).await.unwrap();
+        let got: Vec<(String, String, serde_json::Value)> = fake.requests().into_iter().map(|r| (r.method, r.path, r.body)).collect();
+        let want = [("GET", "/publications", json!(null)), ("PUT", "/publications/cloud", json!({"routes": routes})), ("DELETE", "/publications/cloud", json!(null))];
+        assert_eq!(got, want.map(|(m, p, b)| (m.to_owned(), p.to_owned(), b)));
     }
 
     // Мутации: другой метод или путь; тело не уходит; ответ не разбирается → красный.

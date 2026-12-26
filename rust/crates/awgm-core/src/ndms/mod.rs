@@ -11,6 +11,7 @@ pub mod firmware;
 pub mod forms;
 pub mod guest;
 pub mod hooks;
+pub mod httpproxy;
 pub mod ifaces;
 pub mod save;
 mod scgi;
