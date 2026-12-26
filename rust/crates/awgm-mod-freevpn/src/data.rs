@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::error::FreeVpnError;
+use crate::proton::ProtonAccount;
 use crate::scanner::{is_false, is_zero_u32};
 use crate::warp::{
     AwgParams, FreeVpnConfig, TunnelAccount, WarpAccount, normalize_awg_params, normalize_code,
@@ -79,6 +80,27 @@ impl Place {
     pub fn new(colo: &str, endpoint: &str, since: u64, found: bool) -> Option<Self> {
         let colo = normalize_code(colo).or_else(|| found.then(String::new))?;
         Some(Self { colo, endpoint: endpoint.trim().to_owned(), since })
+    }
+
+    /// Место сервера ProtonVPN: город (в поле `colo`, сохраняя читаемое название без
+    /// 7-символьного усечения кода площадки WARP).
+    /// `None` — если адрес или город пусты.
+    pub fn for_proton(city: &str, endpoint: &str, since: u64) -> Option<Self> {
+        let endpoint = endpoint.trim().to_owned();
+        if endpoint.is_empty() {
+            return None;
+        }
+        let colo: String = city
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(64)
+            .collect();
+        (!colo.is_empty()).then_some(Self { colo, endpoint, since })
     }
 }
 
@@ -191,6 +213,8 @@ pub struct ModuleData {
     pub pending_create: Option<PendingCreate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_retire: Vec<WarpAccount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proton: Option<ProtonAccount>,
 }
 
 impl Default for ModuleData {
@@ -210,6 +234,7 @@ impl Default for ModuleData {
             autoswap_off: BTreeSet::new(),
             pending_create: None,
             pending_retire: Vec::new(),
+            proton: None,
         }
     }
 }
@@ -543,6 +568,14 @@ impl ModuleData {
             added |= self.push_pending_retire(ta.account);
         }
         added
+    }
+
+    /// Все открытые ключи текущей учётной записи ProtonVPN (действующий + непереведённые прежние).
+    pub fn proton_keys(&self) -> Vec<String> {
+        self.proton
+            .as_ref()
+            .map(ProtonAccount::all_keys)
+            .unwrap_or_default()
     }
 }
 

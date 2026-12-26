@@ -7,6 +7,7 @@ edition.workspace = true
 aes-gcm = { version = "0.11", default-features = false, features = ["aes"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
+curve25519-dalek = { version = "5.1.0", default-features = false }
 hkdf = "0.13"
 libc = "0.2"
 serde = { version = "1", default-features = false, features = ["std", "derive"] }

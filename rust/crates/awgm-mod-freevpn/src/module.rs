@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use awgm_proto::check::CheckEvent;
 use awgm_proto::core::Core;
 use awgm_proto::env::Env;
-use awgm_proto::events::CoreEvent;
+use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::exit;
 use awgm_proto::start::{self, bind, fail, serve};
 use tokio::sync::{mpsc, watch};
@@ -88,22 +88,45 @@ async fn run_retire_worker(st: St, mut wake: mpsc::UnboundedReceiver<Route>) {
 }
 
 enum EventJob {
-    Converge(&'static str),
+    Converge {
+        reason: &'static str,
+        changed_tunnel: Option<String>,
+    },
     TunnelDeleted(String),
+    IfaceChanged(String),
+}
+
+/// Настройки запуска модуля для офлайн-тестов: источник адресов интерфейсов, сроки проверки
+/// связи, подменяемые часы и наблюдатель проходов `proton_worker`.
+pub struct RunHooks {
+    pub iface_ipv4: IfaceIpv4,
+    pub waits: Waits,
+    pub now_fn: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
+    pub worker_tx: Option<watch::Sender<(u64, bool)>>,
+}
+
+impl Default for RunHooks {
+    fn default() -> Self {
+        Self {
+            iface_ipv4: Arc::new(runtime::iface_ipv4),
+            waits: WAITS,
+            now_fn: None,
+            worker_tx: None,
+        }
+    }
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
 pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
-    run_with(get, stop, Arc::new(runtime::iface_ipv4), WAITS).await
+    run_with(get, stop, RunHooks::default()).await
 }
 
-/// `run` с другим источником адресов интерфейсов (тест не зависит от адресов машины) и сроком
-/// проверки связи.
+/// `run` с другим источником адресов интерфейсов (тест не зависит от адресов машины), сроком
+/// проверки связи, подменяемыми часами и наблюдателем проходов `proton_worker`.
 pub async fn run_with(
     get: impl Fn(&str) -> Option<String>,
     stop: impl Future<Output = ()>,
-    iface_ipv4: IfaceIpv4,
-    waits: Waits,
+    hooks: RunHooks,
 ) -> u8 {
     let env = match Env::read(get) {
         Ok(env) => env,
@@ -125,20 +148,37 @@ pub async fn run_with(
     let (stop_tx, stop_rx) = watch::channel(false);
     let fetch = FetchClient::new(env.fetch.clone(), Some(stop_rx));
     let scanner = ScannerRuntime::new(env.module_dir.clone());
-    let st = St::with_runtime(store, core.clone(), ready.clone(), fetch, viewers, scanner)
-        .with_iface_ipv4(iface_ipv4)
-        .with_waits(waits);
+    let st = St::with_runtime_and_hooks(
+        store,
+        core.clone(),
+        ready.clone(),
+        fetch,
+        viewers,
+        scanner,
+        hooks.now_fn,
+        hooks.worker_tx,
+    )
+    .with_iface_ipv4(hooks.iface_ipv4)
+    .with_waits(hooks.waits);
     let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
     st.set_op_tx(Some(ops_tx));
 
     let server = serve(listener, api::router(st.clone()));
 
     let mut retire_worker: Option<JoinHandle<()>> = None;
+    let mut proton_worker: Option<JoinHandle<()>> = None;
     let mut event_worker: Option<JoinHandle<()>> = None;
     let mut auto_worker: Option<JoinHandle<()>> = None;
     let code = tokio::select! {
         () = stop => exit::OK,
-        r = lifecycle(&core, &st, &mut retire_worker, &mut event_worker, &mut auto_worker) => {
+        r = lifecycle(
+            &core,
+            &st,
+            &mut retire_worker,
+            &mut proton_worker,
+            &mut event_worker,
+            &mut auto_worker,
+        ) => {
             let Err(code) = r;
             code
         }
@@ -161,6 +201,10 @@ pub async fn run_with(
     if let Some(worker) = retire_worker.take() {
         let _ = worker.await;
     }
+    st.proton_rt.set_wake_tx(None);
+    if let Some(worker) = proton_worker.take() {
+        let _ = worker.await;
+    }
     code
 }
 
@@ -175,7 +219,9 @@ pub(crate) fn reconcile_pending_create(d: &mut ModuleData, snapshot: &SnapshotDi
     for ta in &d.tunnel_accounts {
         known_owned.insert(ta.tunnel_id.clone());
     }
-    if let Some(found) = snapshot.find_created_tunnel(&known_owned) {
+    if let Some(found) =
+        snapshot.find_created_tunnel(&known_owned, &pending.account.peer_public_key)
+    {
         d.mark_owned(found.id.clone());
         // Место сервера записать не успели. Список городов, с которым модуль туннель создал, стоит в ядре:
         // пропускаемый, которого там нет, выбрал пользователь.
@@ -217,8 +263,8 @@ pub(crate) fn reconcile_pending_register(d: &mut ModuleData) -> bool {
 /// и правит у своих туннелей города, которые проверка считает провалом.
 ///
 /// Запросы к Cloudflare здесь не выполняются: аккаунты к снятию остаются в `pending_retire` на диске
-/// до успешного `DELETE`. `true` — там появились новые, пора разбудить снятие.
-async fn converge(st: &St) -> Result<bool, FreeVpnError> {
+/// до успешного `DELETE`. Возвращает `(fresh_retire, snapshot)`.
+async fn converge(st: &St) -> Result<(bool, Arc<SnapshotDir>), FreeVpnError> {
     let _guard = st.op_lock.lock().await;
     let data = st.data();
     let snapshot = st.snapshot(&data).await?;
@@ -253,16 +299,22 @@ async fn converge(st: &St) -> Result<bool, FreeVpnError> {
         st.update(move |d| Ok(apply_converge(d))).await?
     };
     api::sync_exclusions(st, &snapshot).await;
-    Ok(fresh)
+    Ok((fresh, snapshot))
 }
 
-/// Обрабатывает `tunnel.deleted` под `op_lock`.
-async fn handle_tunnel_deleted(st: &St, tunnel_id: String) -> Result<(), FreeVpnError> {
+/// Обрабатывает `tunnel.deleted` под `op_lock`; возвращает `true`, если событие касается ProtonVPN
+/// (удалён наблюдаемый туннель ProtonVPN либо открыт перевод `oldKeys`).
+async fn handle_tunnel_deleted(st: &St, tunnel_id: String) -> Result<bool, FreeVpnError> {
     let _guard = st.op_lock.lock().await;
+    let was_proton = st.proton_rt.remove_observed_proton_tunnel(&tunnel_id);
     st.auto().own.remove(&tunnel_id);
     st.update(move |d| {
+        let relevant = d
+            .proton
+            .as_ref()
+            .is_some_and(|p| was_proton || !p.old_keys.is_empty());
         d.remove_deleted_tunnel(&tunnel_id);
-        Ok(())
+        Ok(relevant)
     })
     .await
 }
@@ -271,11 +323,26 @@ async fn run_event_worker(st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) 
     while let Some(mut job) = ev_rx.recv().await {
         loop {
             match job {
-                EventJob::Converge(mut reason) => {
+                EventJob::Converge {
+                    mut reason,
+                    changed_tunnel,
+                } => {
+                    let mut changed_ids = BTreeSet::new();
+                    if let Some(id) = changed_tunnel {
+                        changed_ids.insert(id);
+                    }
                     let mut next_job = None;
                     while let Ok(more) = ev_rx.try_recv() {
                         match more {
-                            EventJob::Converge(r) => reason = r,
+                            EventJob::Converge {
+                                reason: r,
+                                changed_tunnel: cid,
+                            } => {
+                                reason = r;
+                                if let Some(id) = cid {
+                                    changed_ids.insert(id);
+                                }
+                            }
                             other => {
                                 next_job = Some(other);
                                 break;
@@ -283,10 +350,27 @@ async fn run_event_worker(st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) 
                         }
                     }
                     match converge(&st).await {
-                        // Только новое: `tunnel.changed` приходит на каждый хук интерфейса, и
-                        // неудавшийся `DELETE` он повторять не должен.
-                        Ok(true) => st.wake_retire(None),
-                        Ok(false) => {}
+                        Ok((fresh, snapshot)) => {
+                            // Только новое: `tunnel.changed` приходит на каждый хук интерфейса, и
+                            // неудавшийся `DELETE` он повторять не должен.
+                            if fresh {
+                                st.wake_retire(None);
+                            }
+                            if !changed_ids.is_empty() {
+                                let data = st.data();
+                                if data.proton.is_some()
+                                    && st.proton_rt.observe_tunnels_and_check_retry(
+                                        &changed_ids,
+                                        &data,
+                                        &snapshot,
+                                    )
+                                {
+                                    st.proton_rt.note_reason_and_wake();
+                                }
+                            } else {
+                                st.proton_rt.observe_tunnels(&snapshot);
+                            }
+                        }
                         Err(e) => log::warn(format_args!("сведение с ядром ({reason}): {e}")),
                     }
                     st.publish(reason).await;
@@ -297,14 +381,32 @@ async fn run_event_worker(st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) 
                 }
                 EventJob::TunnelDeleted(id) => {
                     match handle_tunnel_deleted(&st, id.clone()).await {
-                        Ok(()) => {
-                            // И для чужого туннеля: его ключ мог удерживать запись.
+                        Ok(proton_relevant) => {
+                            // И для чужого туннеля: его ключ мог удерживать запись WARP или перевод Proton.
                             st.wake_retire(None);
+                            if proton_relevant {
+                                st.proton_rt.note_reason_and_wake();
+                            }
                             st.publish("tunnel_deleted").await;
                         }
                         Err(e) => {
                             log::warn(format_args!("туннель {id} не удалён из данных: {e}"))
                         }
+                    }
+                    break;
+                }
+                EventJob::IfaceChanged(iface_id) => {
+                    let data = st.data();
+                    if st.proton_rt.needs_iface_retry_check(&data)
+                        && let Ok(snapshot) = st.snapshot_with_routes(&data).await
+                        && crate::proton_http::is_proton_retry_iface(
+                            &iface_id,
+                            &data,
+                            &snapshot,
+                            &st.proton_rt,
+                        )
+                    {
+                        st.proton_rt.note_reason_and_wake();
                     }
                     break;
                 }
@@ -318,11 +420,12 @@ async fn lifecycle(
     core: &Core,
     st: &St,
     retire_worker: &mut Option<JoinHandle<()>>,
+    proton_worker: &mut Option<JoinHandle<()>>,
     event_worker: &mut Option<JoinHandle<()>>,
     auto_worker: &mut Option<JoinHandle<()>>,
 ) -> Result<Infallible, u8> {
     let mut events = start::connected(core).await?;
-    converge(st).await.map_err(|e| {
+    let (_, initial_snapshot) = converge(st).await.map_err(|e| {
         let code = if matches!(e, FreeVpnError::Storage(_)) {
             exit::CONFIG
         } else {
@@ -330,21 +433,27 @@ async fn lifecycle(
         };
         fail(code, format_args!("сведение с ядром не удалось: {e}"))
     })?;
+    st.proton_rt.observe_tunnels(&initial_snapshot);
 
     // Канал — до готовности: сигнал и маршрут запроса, пришедшего раньше ответа на `/ready`, ждут
     // в нём снятия.
     let (wake_tx, wake_rx) = mpsc::unbounded_channel();
     st.set_retire_tx(Some(wake_tx));
+    let (proton_tx, proton_rx) = mpsc::unbounded_channel();
+    st.proton_rt.set_wake_tx(Some(proton_tx));
     let (auto_tx, auto_rx) = mpsc::unbounded_channel();
     st.auto().tx = Some(auto_tx);
     // До `POST /ready`: сразу после его ответа ядро уже проксирует запросы. При отказе снимет `run`.
     st.ready.store(true, Ordering::SeqCst);
     start::ready(core).await?;
 
-    // Фоновое снятие регистраций запускается строго после `POST /ready`; первый сигнал — всему,
-    // что осталось на диске.
+    // Фоновое снятие регистраций и автопродление ProtonVPN запускаются строго после `POST /ready`.
     *retire_worker = Some(tokio::spawn(run_retire_worker(st.clone(), wake_rx)));
     st.wake_retire(None);
+    *proton_worker = Some(tokio::spawn(crate::proton_http::run_proton_worker(
+        st.clone(),
+        proton_rx,
+    )));
     st.publish("ready").await;
 
     // Обработка `converge` и `tunnel.deleted` вынесена из цикла чтения `/events`.
@@ -363,18 +472,33 @@ async fn lifecycle(
                 st.auto().refused.clear();
                 // И `tunnel.changed`: проверка связи перечитает туннель.
                 st.note_tunnel_changed();
-                let _ = ev_tx.send(EventJob::Converge("connected"));
+                if st.data().proton.is_some() {
+                    st.proton_rt.note_reason_and_wake();
+                }
+                let _ = ev_tx.send(EventJob::Converge {
+                    reason: "connected",
+                    changed_tunnel: None,
+                });
                 st.signal(Signal::Sync);
             }
-            CoreEvent::TunnelChanged { .. } => {
+            CoreEvent::TunnelChanged { id } => {
                 st.note_tunnel_changed();
-                let _ = ev_tx.send(EventJob::Converge("tunnel_changed"));
+                let _ = ev_tx.send(EventJob::Converge {
+                    reason: "tunnel_changed",
+                    changed_tunnel: Some(id.to_string()),
+                });
                 st.signal(Signal::Changed);
             }
             CoreEvent::TunnelDeleted { id } => {
                 st.note_tunnel_changed();
                 let _ = ev_tx.send(EventJob::TunnelDeleted(id.to_string()));
                 st.signal(Signal::Changed);
+            }
+            CoreEvent::IfaceChanged {
+                id,
+                hook: HookName::IfCreated | HookName::IfLayerChanged | HookName::IfIpChanged,
+            } => {
+                let _ = ev_tx.send(EventJob::IfaceChanged(id));
             }
             CoreEvent::TunnelCheck { id, state } => st.signal(match state {
                 CheckEvent::Failed => Signal::Failed(id.to_string()),
