@@ -36,6 +36,8 @@ export interface ModuleRow {
 	/** Пусто, пока над ним идёт операция. */
 	actions: string[];
 	menu: MenuItem[];
+	/** Файл страницы: только у стороннего, у которого она есть; в адресе — версия. */
+	entry?: string;
 }
 
 export interface CatalogEntry {

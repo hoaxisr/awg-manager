@@ -39,8 +39,8 @@ export default defineConfig(({ mode }) => {
 		server: {
 			// Манифесты модулей для lib/modules/routes.ts лежат вне frontend/.
 			fs: { allow: ['../rust/crates'] },
-			// Всё API — ядро 3.0. Без changeOrigin: ядро сверяет Host с Origin.
-			proxy: coreTarget ? { '/api': { target: coreTarget, ws: true } } : undefined
+			// Всё API и файлы сторонних страниц — ядро 3.0. Без changeOrigin: ядро сверяет Host с Origin.
+			proxy: coreTarget ? { '/api': { target: coreTarget, ws: true }, '/_x/': coreTarget } : undefined
 		}
 	};
 });
