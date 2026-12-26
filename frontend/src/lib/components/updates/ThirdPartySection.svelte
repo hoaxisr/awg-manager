@@ -236,6 +236,11 @@
 		display: none;
 	}
 
+	/* Подпись поля сидит на его рамке: вплотную к линии строки не ставить. */
+	.listed + .link {
+		margin-top: 20px;
+	}
+
 	.loading {
 		display: flex;
 		align-items: center;
