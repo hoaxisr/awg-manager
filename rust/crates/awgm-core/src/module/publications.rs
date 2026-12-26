@@ -144,6 +144,7 @@ struct Router {
 type Seen = Result<Router, String>;
 
 impl Router {
+    /// Имя — как есть: NDMS приводит имена записей к нижнему регистру (стенд 26.12), `Label` и так строчный.
     fn record(&self, name: &Label) -> Option<&Record> {
         self.records.iter().find(|r| r.name == name.as_str())
     }
@@ -361,7 +362,12 @@ impl Inner {
             if left.is_empty() {
                 log::warn(format_args!("модуль {m} не установлен или без права publications: его публикации сняты"));
             } else {
+                let silent = left.iter().any(|u| !matches!(u.why, GuestError::Rejected(_)));
                 log::warn(format_args!("модуль {m} не установлен или без права publications, его публикации не сняты: {}", escape(&unremoved(left).message)));
+                // Роутер молчит: каждый следующий модуль ждал бы под замком столько же.
+                if silent {
+                    break;
+                }
             }
         }
     }
@@ -415,39 +421,47 @@ impl Inner {
         // Отказ роутера в журнале уже есть (`warn_rejected`).
         let mut told = BTreeSet::new();
         for name in todo {
-            let why = match &seen {
-                Ok(_) => match self.put(&name).await {
-                    Ok(()) => continue,
-                    Err(Put::File(e)) => e,
-                    Err(Put::Ndms(e @ WriteError::Status { .. })) => {
-                        told.insert(name.clone());
-                        // Отказ бывает и по одному полю, а запись при этом заводится (стенд 26.12). Записи нет —
-                        // имя не наше: ту, что под ним заведёт человек, не трогаем.
-                        if self.ndms.proxy_records().await.is_ok_and(|(rs, _)| rs.iter().all(|r| r.name != name.as_str())) {
+            let owned = d.publications.owned.contains(&name);
+            let mut now = match &seen {
+                // Перечитано после чужой неудачи: имя мог занять человек.
+                Ok(r) => r.aim(&name, owned),
+                // Роутер замолчал — остальным именам команд нет.
+                Err(e) => Now::new(next[&name].fqdn.clone(), e),
+            };
+            if now.why.is_none() && let Err(e) = self.put(&name).await {
+                now.why = match e {
+                    Put::File(e) => Some(e),
+                    Put::Ndms(e) => {
+                        let why = e.to_string();
+                        if matches!(e, WriteError::Status { .. }) {
+                            told.insert(name.clone());
+                        }
+                        seen = self.see().await;
+                        let gone = seen.as_ref().is_ok_and(|r| r.record(&name).is_none());
+                        let ours = match guest_write(e) {
+                            // Команда не ушла: наша запись — только прежняя.
+                            GuestError::Unavailable(_) => owned && !gone,
+                            // Отказ бывает и по одному полю, а запись при этом заводится (стенд 26.12).
+                            GuestError::Rejected(_) => !gone,
+                            // Ответа нет: запись могла лечь.
+                            _ => true,
+                        };
+                        // Имя не наше: запись, которую под ним заведёт человек, не трогаем.
+                        if !ours {
                             let n = name.clone();
                             let disown = move |p: &mut Published| {
                                 p.owned.remove(&n);
                             };
-                            if let Err(e) = self.write(disown).await {
+                            if let Err(e) = self.save(disown).await {
                                 log::warn(format_args!("публикация {name}: {}", escape(&e)));
                             }
                         }
-                        e.to_string()
+                        let stands = ours && seen.as_ref().is_ok_and(|r| r.stands(&name, port));
+                        (!stands).then_some(why)
                     }
-                    // Ответа нет: запись могла лечь. Роутер молчит и дальше — остальным именам команд нет.
-                    Err(Put::Ndms(e)) => {
-                        seen = self.see().await;
-                        if seen.as_ref().is_ok_and(|r| r.stands(&name, port)) {
-                            continue;
-                        }
-                        e.to_string()
-                    }
-                },
-                Err(e) => e.clone(),
-            };
-            if let Some(n) = next.get_mut(&name) {
-                n.why = Some(why);
+                };
             }
+            next.insert(name, now);
         }
         self.tell(st, &next, &told);
         *st = next;
@@ -461,7 +475,8 @@ impl Inner {
         let own = |p: &mut Published| {
             p.owned.insert(n);
         };
-        self.write(own).await.map_err(Put::File)?;
+        // Панель узнает об имени со сменой его состояния.
+        self.save(own).await.map_err(Put::File)?;
         self.ndms.proxy_publish(name, self.ingress.port()).await.map_err(Put::Ndms)
     }
 
@@ -589,12 +604,17 @@ impl Inner {
         self.bus.publish(Event::Invalidated { resource: RESOURCE.to_owned(), reason: "changed".to_owned() });
     }
 
-    async fn write(&self, f: impl FnOnce(&mut Published) + Send + 'static) -> Result<(), String> {
+    /// `true` — файл изменился.
+    async fn save(&self, f: impl FnOnce(&mut Published) + Send + 'static) -> Result<bool, String> {
         let r = self.store.update(move |c| {
             f(&mut c.publications);
             Ok::<(), std::convert::Infallible>(())
         });
-        if r.await.map_err(|e| format!("core.json: {e}"))? == Changed::Written {
+        Ok(r.await.map_err(|e| format!("core.json: {e}"))? == Changed::Written)
+    }
+
+    async fn write(&self, f: impl FnOnce(&mut Published) + Send + 'static) -> Result<(), String> {
+        if self.save(f).await? {
             self.invalidate();
         }
         Ok(())
@@ -959,7 +979,8 @@ mod tests {
         x.cloud(&["/a", "/b"]).await;
         let (events, told) = x.events();
         assert_eq!(events, [("hello".to_owned(), "cloud".to_owned(), PublicationState::Applied)]);
-        assert!(told > 0);
+        // Заявка и смена состояния. Мутация: запись `owned` — ещё одна → красный.
+        assert_eq!(told, 2);
         x.f.clear();
         let was = x.inode();
         x.cloud(&["/a", "/b"]).await;
@@ -1143,6 +1164,27 @@ mod tests {
         assert_eq!(x.saved(), Value::Null);
     }
 
+    // Старт: модулей уже нет. Роутер молчит — на одной команде и стоп, отказ остальных не держит. Мутации: идти
+    // дальше и при молчании; стоп и на отказе → красный.
+    #[tokio::test]
+    async fn publications_silent_router_stops_forgetting() {
+        let x = px().await;
+        let claims = [("a", "gone"), ("b", "lost")].map(|(n, who)| (l(n), [(m(who), paths(&["/"]))].into())).into();
+        x.seed(Published { owned: [l("a"), l("b")].into(), claims }).await;
+        let was = x.saved();
+        x.f.proxies(|p| p.extend(["a", "b"].map(|n| (n.to_owned(), record(n)))));
+        for (reply, n) in [(Reply::Transport, 1), (Reply::Status("boom"), 2)] {
+            x.f.clear();
+            x.f.clear_rules();
+            x.f.rule("proxy", reply);
+            x.p.start(true).await.unwrap();
+            assert_eq!((x.posts().len(), x.saved()), (n, was.clone()));
+        }
+        x.f.clear_rules();
+        x.p.start(true).await.unwrap();
+        assert_eq!((x.records(), x.saved()), (json!({}), Value::Null));
+    }
+
     // B9. Мутации: событие всем; событие и при отказе; инвалидации нет → красный.
     #[tokio::test]
     async fn publications_unpublish_tells_every_owner() {
@@ -1208,7 +1250,7 @@ mod tests {
     // убирать и при потере ответа; убирать без чтения (отказ в правке) → красный.
     #[tokio::test]
     async fn publications_refused_name_is_not_ours() {
-        for (reply, ours) in [(Reply::Status("boom"), false), (Reply::Transport, true)] {
+        for (reply, ours) in [(Reply::Status("boom"), false), (FAIL, false), (Reply::Transport, true)] {
             let x = px().await;
             x.f.rule("proxy", reply);
             assert_eq!(x.put("hello", "cloud", paths(&["/"])).await.unwrap().0, PublicationState::NotApplied);
@@ -1233,6 +1275,106 @@ mod tests {
                 assert_eq!((x.posts(), x.records()), (vec![], json!({"cloud": theirs})));
             }
         }
+    }
+
+    // Решение контроллера: команда не ушла — нашей может быть только прежняя запись. Мутации: как потеря ответа;
+    // имя новое, а чтения нет или запись завёл человек — оставить; имя прежнее, а чтения нет — убрать → красный.
+    #[tokio::test]
+    async fn publications_unsent_command_name_is_not_ours() {
+        for (owned, read, theirs, left) in [
+            (false, true, false, false),
+            (false, false, false, false),
+            (false, true, true, false),
+            (true, true, false, false),
+            (true, false, false, true),
+        ] {
+            let x = px().await;
+            let claims = [(l("cloud"), [(m("hello"), paths(&["/"]))].into())].into();
+            x.seed(Published { owned: owned.then(|| l("cloud")).into_iter().collect(), claims }).await;
+            x.w.ndms.close().await.unwrap();
+            let i = &x.p.0;
+            let mut st = i.st.lock().await;
+            let seen = i.see().await;
+            if theirs {
+                x.f.proxies(|p| drop(p.insert("cloud".into(), record("cloud"))));
+            }
+            if !read {
+                x.f.get_rule(HTTP, FAIL);
+            }
+            assert_eq!(i.settle(&mut st, None, seen).await, read);
+            assert_eq!((x.posts(), st[&l("cloud")].state()), (vec![], PublicationState::NotApplied));
+            assert_eq!(x.saved().get("owned").is_some(), left, "{owned} {read} {theirs}");
+        }
+    }
+
+    // Запись второго имени человек завёл, пока роутер отвечал на команду первого. Мутации: после отказа не
+    // перечитывать; прочитанное ко второму имени не применять; роутер замолчал — команды дальше → красный.
+    #[tokio::test]
+    async fn publications_settle_looks_before_every_command() {
+        for (reply, read) in [(Reply::Transport, true), (Reply::Status("boom"), true), (Reply::Status("boom"), false)] {
+            let x = px().await;
+            x.f.ndns(None);
+            for n in ["a", "b"] {
+                assert_eq!(x.put("hello", n, paths(&["/"])).await, Ok(not(NO_KEENDNS)));
+            }
+            x.f.ndns(Some(("h", "keenetic.pro")));
+            let i = &x.p.0;
+            let mut st = i.st.lock().await;
+            let seen = i.see().await;
+            let theirs = json!({"upstream": {"proto": "http", "upstream": "192.168.0.1", "port": "2222"}, "auth": true});
+            x.f.proxies(|p| drop(p.insert("b".into(), theirs.clone())));
+            x.f.rule("\"a\"", reply);
+            if !read {
+                x.f.get_rule(HTTP, FAIL);
+            }
+            assert_eq!(i.settle(&mut st, None, seen).await, read);
+            assert_eq!((x.posts(), x.records()), (vec![publish("a")], json!({"b": theirs})));
+            assert!(!x.saved()["owned"].to_string().contains("\"b\""));
+            let why = st[&l("b")].why.as_deref().unwrap();
+            assert!(if read { why == FOREIGN } else { why.contains("500") }, "{why}");
+        }
+    }
+
+    // Мутация: сводить все имена на каждой заявке → красный.
+    #[tokio::test]
+    async fn publications_claim_settles_only_its_name() {
+        let x = px().await;
+        x.f.ndns(None);
+        for (who, n) in [("hello", "a"), ("other", "b")] {
+            assert_eq!(x.put(who, n, paths(&["/"])).await, Ok(not(NO_KEENDNS)));
+        }
+        x.f.ndns(Some(("h", "keenetic.pro")));
+        assert_eq!(x.put("other", "b", paths(&["/"])).await, Ok(APPLIED));
+        assert_eq!((x.posts(), x.records()), (vec![publish("b")], json!({"b": record("b")})));
+    }
+
+    // `core.json` не пишется. Мутации: заявка принята; `owned` не записан, а команда ушла; ошибка отзыва
+    // проглочена → красный.
+    #[tokio::test]
+    async fn publications_unwritable_core_json() {
+        let x = px().await;
+        // И у root: на месте временного файла — непустой каталог.
+        let part = x.d.join("core.json.part");
+        let broken = |on: bool| if on { std::fs::create_dir_all(part.join("x")) } else { std::fs::remove_dir_all(&part) }.unwrap();
+        x.f.ndns(None);
+        assert_eq!(x.put("hello", "cloud", paths(&["/"])).await, Ok(not(NO_KEENDNS)));
+        x.f.ndns(Some(("h", "keenetic.pro")));
+        let was = x.saved();
+        broken(true);
+        assert!(matches!(x.put("hello", "new", paths(&["/"])).await, Err(Refusal::Internal(e)) if e.contains("core.json")));
+        x.p.apply().await;
+        let (state, why) = x.state("cloud").await;
+        assert!(state == PublicationState::NotApplied && why.as_ref().is_some_and(|w| w.contains("core.json")), "{why:?}");
+        assert_eq!((x.posts(), x.saved()), (vec![], was));
+        broken(false);
+        x.applied("cloud").await;
+        let was = x.saved();
+        broken(true);
+        assert!(matches!(x.delete("hello", "cloud").await, Err(Refusal::Ndms(GuestError::Internal(e))) if e.contains("core.json")));
+        assert_eq!((x.records(), x.saved(), x.p.list(None).await.len()), (json!({}), was, 1));
+        broken(false);
+        x.delete("hello", "cloud").await.unwrap();
+        assert_eq!(x.saved(), Value::Null);
     }
 
     // Стенд 26.12: отказ у одного поля, а запись заведена — она наша, и отзыв её снимает. Чтение после отказа не
