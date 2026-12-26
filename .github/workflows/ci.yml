@@ -364,3 +364,4 @@ jobs:
           node --test ../scripts/split-ui.test.mjs
           npm run build:split
           node ../scripts/split-ui.mjs . --check
+          node ../scripts/check-ui-build.mjs .

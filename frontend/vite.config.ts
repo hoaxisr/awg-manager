@@ -95,6 +95,8 @@ export default defineConfig(({ mode }) => {
 			}
 		},
 		server: {
+			// Манифесты модулей для lib/modules/routes.ts лежат вне frontend/.
+			fs: { allow: ['../rust/crates'] },
 			proxy: {
 				// Модули ядра 3.0 и вход в него. Слэш обязателен: без него сюда попали бы /api/managed и /api/mcp.
 				// Без changeOrigin: ядро сверяет Host с Origin.
