@@ -138,7 +138,7 @@ IPK-пакет для Entware (Keenetic):
 
 ## Тестирование
 
-Для backend-тестов на macOS, Linux и Windows нужен Docker (Desktop или Engine) с Linux-контейнерами и Compose v2 или новее. Все команды запускаются из корня репозитория. Для frontend-тестов отдельно нужны Node.js и npm.
+Для backend-тестов на macOS, Linux и Windows нужен Docker (Desktop или Engine) с Linux-контейнерами и Compose v2 или новее. Все команды запускаются из корня репозитория. Для frontend-тестов отдельно нужен Node.js 24 или новее: с ним идёт npm 11, та же версия, что в CI.
 
 ### Backend (Go)
 
