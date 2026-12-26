@@ -7,6 +7,7 @@ use std::path::{Component, Path};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::card::CardDecl;
 use crate::name::{ModuleName, THIRD_PARTY};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +41,9 @@ pub struct Manifest {
     pub public: Vec<String>,
     pub menu: Vec<MenuItem>,
     pub ui: Ui,
+    /// Карточка на «Обзоре»; поля нет — нет и карточки.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardDecl>,
     pub schema: u32,
 }
 
@@ -275,6 +279,19 @@ impl Manifest {
                 id(format!("menu[{i}].section.id"), s)?;
                 label(&format!("menu[{i}].section.label"), l)?;
                 text(format!("menu[{i}].section.icon"), icon, LABEL_MAX)?;
+            }
+        }
+        if let Some(c) = &self.card {
+            if let Some(t) = &c.title {
+                label("card.title", t)?;
+            }
+            if let Some(h) = &c.href {
+                addr("card.href".to_owned(), h)?;
+            }
+            // Без ключа ядро не примет инвалидацию, и карточка молча не обновлялась бы.
+            let res = format!("{key}card");
+            if !self.resources.contains(&res) {
+                return Err(ManifestError::Invalid(format!("card: нужен ресурс {res:?} в resources")));
             }
         }
         if let Some(x) = &self.exclusive {

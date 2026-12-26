@@ -159,3 +159,26 @@ async fn modules_list_outdated_with_unread_catalog() {
     assert_eq!((&v[0]["state"], &v[0]["reason"]), (&json!("outdated"), &json!("каталог выпуска не прочитан")), "{v}");
     m.shutdown().await;
 }
+
+// Мутации: ключ отдаётся всегда; умолчания не подставлены → красный.
+#[tokio::test]
+async fn http_modules_card_resolved() {
+    let mut x = hx().await;
+    let d = x.d.join("mods");
+    let carded = |name: &str, card: Option<Value>| {
+        let mut i = test_module(&d, name, "exec sleep 1000");
+        let m = Arc::make_mut(&mut i.manifest);
+        m.menu = serde_json::from_value(json!([{"section": "system", "id": "p", "href": "/p", "label": {"ru": "П", "en": "P"}, "order": 1}])).unwrap();
+        m.card = card.map(|c| serde_json::from_value(c).unwrap());
+        i
+    };
+    let own = json!({"title": {"ru": "Своя", "en": "Own"}, "href": "/own"});
+    let m = x.modules(vec![carded("aa", Some(json!({}))), carded("bb", Some(own.clone())), carded("cc", None)]);
+    let (_, v) = x.call("GET", "/api/modules", None).await;
+    let aa = &v[0];
+    assert_eq!(aa["card"], json!({"title": aa["title"], "href": aa["menu"][0]["href"]}), "{aa}");
+    assert_eq!(aa["card"]["href"], "/p", "{aa}");
+    assert_eq!(v[1]["card"], own);
+    assert!(v[2].get("card").is_none(), "{v}");
+    m.shutdown().await;
+}

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use awgm_proto::card::CardDecl;
 use awgm_proto::catalog::Catalog;
 use awgm_proto::events::{Dep, ModuleState};
 use awgm_proto::exclusive::ExclusiveState;
@@ -48,6 +49,9 @@ struct ModuleOut<'a> {
     /// Вход страницы стороннего модуля; у прочих ключа нет (panel B26).
     #[serde(skip_serializing_if = "Option::is_none")]
     entry: Option<String>,
+    /// Карточка на «Обзоре», умолчания подставлены; не объявлена или манифест не прочитан — ключа нет.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    card: Option<CardDecl>,
 }
 
 /// B25: вход есть, пока есть файл, — читается на каждый ответ. Тот же отказ модуля подряд — одной строкой журнала.
@@ -129,6 +133,7 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
         menu: m.map_or(&[], |m| &m.menu),
         ui: m.map_or(&NO_UI, |m| &m.ui),
         entry,
+        card: m.and_then(|m| m.card.as_ref().map(|c| c.resolved(m))),
     }
 }
 

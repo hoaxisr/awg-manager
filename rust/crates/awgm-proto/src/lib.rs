@@ -1,6 +1,7 @@
 //! Контракт модуля awg-manager 3.0 (`rust/MODULES.md`): имена, коды, окружение, манифест,
 //! типы провода между ядром и модулями.
 
+pub mod card;
 pub mod catalog;
 pub mod check;
 pub mod core;

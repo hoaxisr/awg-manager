@@ -29,6 +29,7 @@ fn expected() -> Manifest {
             order: 20,
         }],
         ui: Ui { routes: vec!["/servers/vless".into()] },
+        card: None,
         schema: 1,
     }
 }
@@ -455,4 +456,55 @@ fn manifest_rules_reject() {
     assert_eq!(Capability::TunnelsWrite.as_str(), "tunnels.write");
     let src = with(|v| v["capabilities"][0] = json!("tunnels.delete"));
     assert!(matches!(Manifest::parse(&src), Err(ManifestError::Json(e)) if e.contains("tunnels.delete")));
+}
+
+/// Пример с объявленной карточкой и её ресурсом.
+fn carded(card: Value, f: impl FnOnce(&mut Value)) -> Vec<u8> {
+    with(|v| {
+        v["card"] = card;
+        v["resources"] = json!(["ingress.card"]);
+        f(v);
+    })
+}
+
+// Мутации: поле обязательное; без `deny_unknown_fields` → красный.
+#[test]
+fn manifest_card_optional_and_closed() {
+    let card = |src: Vec<u8>| Manifest::parse(&src).map(|m| m.card);
+    assert_eq!(card(INGRESS.into()).unwrap(), None);
+    assert_eq!(card(carded(json!({}), |_| {})).unwrap(), Some(CardDecl { href: None, title: None }));
+    assert!(matches!(card(carded(json!({"icon": "g"}), |_| {})), Err(ManifestError::Json(e)) if e.contains("icon")));
+}
+
+// Мутация: снять проверку ресурса → красный.
+#[test]
+fn manifest_card_needs_resource() {
+    let src = with(|v| v["card"] = json!({}));
+    assert!(matches!(Manifest::parse(&src), Err(ManifestError::Invalid(e)) if e.contains("ingress.card")));
+}
+
+// Мутация: свой разбор адреса вместо `addr` → красный.
+#[test]
+fn manifest_card_third_party_href_inside_own_pages() {
+    let foo = |href: &str| {
+        Manifest::parse(&third(|v| {
+            v["resources"] = json!(["x-foo.card"]);
+            v["card"] = json!({"href": href});
+        }))
+    };
+    assert!(foo("/x/x-foo/a").is_ok());
+    for bad in ["/x/x-bar", "/tunnels", "/x/x-foo/../y", "//evil"] {
+        assert!(matches!(foo(bad), Err(ManifestError::Invalid(e)) if e.starts_with("card.href")), "{bad}");
+    }
+    let own = Manifest::parse(&carded(json!({"href": "/api/x"}), |_| {}));
+    assert!(matches!(own, Err(ManifestError::Invalid(e)) if e.starts_with("card.href")));
+}
+
+// Мутация: не звать `label` для `card.title` → красный.
+#[test]
+fn manifest_card_title_rules() {
+    for bad in ["я".repeat(65).as_str(), "а\nб", "а\u{200B}б"] {
+        let src = carded(json!({"title": {"ru": bad, "en": "ok"}}), |_| {});
+        assert!(matches!(Manifest::parse(&src), Err(ManifestError::Invalid(e)) if e.starts_with("card.title.ru")), "{bad:?}");
+    }
 }
