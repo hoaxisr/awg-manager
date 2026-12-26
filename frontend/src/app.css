@@ -620,7 +620,7 @@ label {
 	color: var(--text-secondary);
 	font-size: 13px;
 	padding: 6px 10px;
-	border-radius: 6px;
+	border-radius: var(--radius-sm);
 	transition: all 0.15s;
 }
 
@@ -1298,7 +1298,7 @@ input.api-key-input {
 	padding: 0.5rem 0.625rem;
 	background: var(--bg-primary);
 	border: 1px solid var(--border);
-	border-radius: 6px;
+	border-radius: var(--radius-sm);
 	cursor: pointer;
 	font-size: 0.8125rem;
 }
@@ -1351,7 +1351,7 @@ input.api-key-input {
 	padding: 0.625rem 0.75rem;
 	background: var(--bg-secondary);
 	border: 1px solid var(--border);
-	border-radius: 6px;
+	border-radius: var(--radius-sm);
 }
 
 .tunnel-default-label {
@@ -1446,7 +1446,7 @@ input.api-key-input {
 
 .bulk-btn {
 	padding: 0.5rem 0.875rem;
-	border-radius: 6px;
+	border-radius: var(--radius-sm);
 	font-size: 0.75rem;
 	font-weight: 500;
 	cursor: pointer;
@@ -1526,7 +1526,7 @@ input.api-key-input {
 	color: var(--text-primary);
 	background: var(--bg-secondary);
 	padding: 0.4375rem 0.5rem;
-	border-radius: 5px;
+	border-radius: var(--radius-sm);
 	font-size: 0.75rem;
 	min-width: 0;
 }
@@ -1535,7 +1535,7 @@ input.api-key-input {
 	background: #8b5cf6;
 	color: #fff;
 	padding: 0.4375rem 0.875rem;
-	border-radius: 5px;
+	border-radius: var(--radius-sm);
 	font-size: 0.75rem;
 	font-weight: 600;
 	border: none;
@@ -2100,7 +2100,7 @@ input.api-key-input {
 	height: 28px;
 	padding: 0;
 	border: 1px solid transparent;
-	border-radius: 6px;
+	border-radius: var(--radius-sm);
 	background: transparent;
 	color: var(--ndwu-color-gray-40);
 	cursor: pointer;
@@ -2283,7 +2283,7 @@ html.awgm-dnd-dragging * {
 	gap: 0.5rem;
 	max-width: min(22rem, calc(100vw - 2rem));
 	padding: 0.4rem 0.7rem;
-	border-radius: 0.6rem;
+	border-radius: var(--radius);
 	background: var(--color-bg-secondary);
 	border: 1px solid color-mix(in oklab, var(--color-accent) 45%, transparent);
 	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);

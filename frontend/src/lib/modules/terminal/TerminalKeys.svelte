@@ -53,7 +53,7 @@
 		height: 40px;
 		padding: 0;
 		border: 0;
-		border-radius: 6px;
+		border-radius: var(--radius-sm);
 		background: var(--color-bg-hover);
 		color: var(--color-text-primary);
 		font: inherit;
