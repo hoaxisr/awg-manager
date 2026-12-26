@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { CatalogEntry, CatalogView, KeepSettings, ModuleError, ModuleRow, OpError, Progress, ThirdError } from '$lib/api/coreModules';
+import type { CatalogEntry, CatalogView, KeepSettings, ModuleError, ModuleRow, OpError, Progress, ThirdError, MenuItem } from '$lib/api/coreModules';
 import { ApiError } from '$lib/api/core';
 import { locale } from '$lib/i18n';
 import { failure } from '$lib/utils/failure';
@@ -129,7 +129,7 @@ describe('tableRows', () => {
 	});
 
 	it('tableRows links only components with a menu', () => {
-		const menu = [{ href: '/terminal' }];
+		const menu = [{ href: '/terminal' } as MenuItem];
 		const list = [row('firc'), row('terminal', { menu }), row('x-foo', { menu, source: 'thirdParty' })];
 		const cat = catalog({ installed: { firc: takes(900) } });
 		expect(tableRows(list, cat, null, 'ru').map((r) => [r.href, r.thirdParty, r.diskBytes])).toEqual([

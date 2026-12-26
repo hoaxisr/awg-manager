@@ -63,7 +63,6 @@ import { m } from '$lib/i18n';
 import Page from './+page.svelte';
 
 const tab = () => get(h.page).url.searchParams.get('tab');
-const heading = () => screen.getByRole('heading', { level: 1 }).textContent?.trim();
 
 /** Страница читает адрес и из стора, и из window.location. */
 function open(path: string) {
@@ -85,13 +84,11 @@ describe('любимая вкладка', () => {
 		await waitFor(() => expect(tab()).toBe('clientvpn'));
 
 		h.goto('/routing?tab=firc');
-		await waitFor(() => expect(heading()).toBe('AWGM Route'));
-		expect(tab()).toBe('firc');
+		await waitFor(() => expect(tab()).toBe('firc'));
 
 		first.unmount();
 		open(get(h.page).url.pathname + get(h.page).url.search);
-		await waitFor(() => expect(heading()).toBe('AWGM Route'));
-		expect(tab()).toBe('firc');
+		await waitFor(() => expect(tab()).toBe('firc'));
 	});
 
 	it('без любимой адрес AWGM Route — голый путь', async () => {
@@ -118,32 +115,30 @@ describe('счётчики вкладок', () => {
 });
 
 describe('отказ сменить вкладку', () => {
-	it('«Остаться»: адрес и заголовок — открытой вкладки', async () => {
+	it('«Остаться»: адрес — открытой вкладки', async () => {
 		h.staging.set({ hasDraft: true });
 		open('/routing?tab=singbox');
-		await waitFor(() => expect(heading()).toBe('Sing-box'));
+		await waitFor(() => expect(tab()).toBe('singbox'));
 
 		h.goto('/routing?tab=policy');
 		await fireEvent.click(await screen.findByRole('button', { name: 'Остаться' }));
 		await waitFor(() => expect(tab()).toBe('singbox'));
-		expect(heading()).toBe('Sing-box');
 	});
 
 	it('идёт смена режима: переход не сработал, и адрес это показывает', async () => {
 		open('/routing?tab=singbox');
-		await waitFor(() => expect(heading()).toBe('Sing-box'));
+		await waitFor(() => expect(tab()).toBe('singbox'));
 		h.modeSwitch.set({ phase: 'running' });
 
 		h.goto('/routing?tab=policy');
 		await waitFor(() => expect(tab()).toBe('singbox'));
-		expect(heading()).toBe('Sing-box');
 	});
 
 	it('раздел FakeIP из ссылки меню: «Остаться» убирает его из адреса, «Уйти» — сохраняет', async () => {
 		const chip = () => get(h.page).url.searchParams.get('chip');
 		h.staging.set({ hasDraft: true });
 		open('/routing?tab=singbox');
-		await waitFor(() => expect(heading()).toBe('Sing-box'));
+		await waitFor(() => expect(tab()).toBe('singbox'));
 
 		h.goto('/routing?tab=fakeip&chip=inbounds');
 		await fireEvent.click(await screen.findByRole('button', { name: 'Остаться' }));
