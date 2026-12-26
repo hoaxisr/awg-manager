@@ -2,7 +2,7 @@
 	// Терминал (rust/crates/awgm-mod-terminal/BEHAVIOR.md): экран, полоса и ряд клавиш вокруг
 	// одного Link. Сеанс живёт на роутере; страница закрывает его, только когда с неё уходят (B17).
 	import { onDestroy, onMount } from 'svelte';
-	import { MediaQuery } from 'svelte/reactivity';
+	import { phoneQuery, touchQuery } from '$lib/utils/phone';
 	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import { m } from '$lib/i18n';
 	import {
@@ -26,9 +26,8 @@
 	} from '$lib/modules/terminal';
 	import type { Keyboard, Link, Phase, SecretKind } from '$lib/modules/terminal';
 
-	const narrow = new MediaQuery('max-width: 760px');
-	/** Палец: экранная клавиатура есть и у планшета, и у телефона набок. */
-	const coarse = new MediaQuery('pointer: coarse');
+	const narrow = phoneQuery();
+	const coarse = touchQuery();
 
 	let root: HTMLDivElement;
 	let screen: TerminalScreen;
