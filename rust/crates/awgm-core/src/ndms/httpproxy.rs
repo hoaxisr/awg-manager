@@ -1,7 +1,5 @@
 //! Записи `ip http proxy` и имя KeenDNS (публикации, B1). Кэша нет: каждое сведение читает
 //! роутер заново. Чужие записи отсюда только читаются — чьё имя, решает вызывающий (B4).
-// Зовут реестр и ручки публикаций — следующие задачи плана.
-#![cfg_attr(not(test), expect(dead_code))]
 
 use awgm_proto::publications::Label;
 use serde_json::{Value, json};
@@ -74,6 +72,11 @@ pub fn keendns(ndns: &Value) -> Option<KeenDns> {
     Some(KeenDns { name: format!("{}.{}", s("booked")?, s("domain")?), direct: s("access") == Some("direct") })
 }
 
+/// Снятие отсутствующей записи (стенд 26.12): `no such proxy: "<имя>"` — исход тот же.
+fn no_proxy(msg: &str) -> bool {
+    msg.to_ascii_lowercase().contains("no such proxy: \"")
+}
+
 impl Ndms {
     /// Записи и включён ли SSL веб-сервера роутера.
     pub async fn proxy_records(&self) -> Result<(Vec<Record>, bool), RciError> {
@@ -96,8 +99,9 @@ impl Ndms {
         self.write(&publish(name, port), tolerate_none).await.map(drop)
     }
 
+    /// Записи уже нет — успех.
     pub async fn proxy_unpublish(&self, name: &Label) -> Result<(), WriteError> {
-        self.write(&unpublish(name), tolerate_none).await.map(drop)
+        self.write(&unpublish(name), no_proxy).await.map(drop)
     }
 }
 
@@ -205,6 +209,19 @@ mod tests {
         assert_eq!(n.keendns().await.unwrap(), None);
         answer(Reply::Http { status: 500, detail: "" });
         assert!(matches!(n.keendns().await, Err(RciError::Http { status: 500, .. })));
+    }
+
+    // Мутации: `tolerate_none`; терпеть любой отказ → красный.
+    #[tokio::test]
+    async fn httpproxy_unpublish_absent_is_done() {
+        let (f, n, _d) = chan().await;
+        n.proxy_unpublish(&label()).await.unwrap();
+        assert_eq!(f.posts().iter().filter(|p| !awgm_devkit::is_save(p)).count(), 1);
+        for refusal in ["boom", "no such command: proxy"] {
+            f.clear_rules();
+            f.rule("proxy", Reply::Status(refusal));
+            assert!(matches!(n.proxy_unpublish(&label()).await, Err(WriteError::Status { .. })), "{refusal}");
+        }
     }
 
     // Мутации: `proxy_publish` не шлёт команду; `ssl` всегда false → красный.

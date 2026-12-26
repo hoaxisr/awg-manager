@@ -8,6 +8,7 @@ pub mod install;
 pub(crate) mod orphan;
 pub mod ports;
 pub mod proxy;
+pub mod publications;
 mod sup;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -449,6 +450,11 @@ impl Modules {
     pub fn sock(&self, name: &str) -> Option<PathBuf> {
         let s = self.x.reg.slot(name)?;
         Some(sock_path(&self.x.env.as_ref()?.paths.run, s.name()))
+    }
+
+    /// `AWGM_RUN_DIR` модуля; `None` — реестр без процессов (тесты).
+    pub fn run_dir(&self, name: &ModuleName) -> Option<PathBuf> {
+        Some(sup::run_path(&self.x.env.as_ref()?.paths, name))
     }
 
     fn tx(&self, name: &str) -> Option<mpsc::UnboundedSender<Cmd>> {
