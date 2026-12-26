@@ -731,7 +731,7 @@ fn networks(list: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn is_prefix(s: &str) -> bool {
+pub(in crate::tunnel) fn is_prefix(s: &str) -> bool {
     let Some((a, p)) = s.split_once('/') else { return false };
     let max = match a.parse::<IpAddr>() {
         Ok(IpAddr::V4(_)) => 32,
@@ -742,7 +742,7 @@ fn is_prefix(s: &str) -> bool {
 }
 
 /// `host:port`: имя LDH, IPv4 или IPv6 в скобках; порт 1…65535.
-fn is_endpoint(s: &str) -> bool {
+pub(in crate::tunnel) fn is_endpoint(s: &str) -> bool {
     let Some((host, port)) = s.rsplit_once(':') else { return false };
     let host_ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
         Some(v6) => v6.parse::<Ipv6Addr>().is_ok(),

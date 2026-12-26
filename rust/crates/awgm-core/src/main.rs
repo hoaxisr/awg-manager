@@ -554,6 +554,7 @@ pub(crate) async fn serve_with(
             log::error(format_args!("уборка каталога модулей: {e}"));
         }
     }
+    let system = Arc::new(http::System { release: env.release.clone(), root: env.root.clone(), started: unix_now() });
     let bus = env.bus.clone();
     let w = World {
         ndms: running.ndms.clone(),
@@ -602,7 +603,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            let app = App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone() };
+            let app = App { system, tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone() };
             gate.open(http::router(app), access.auth.clone(), modules.clone());
             log::info("ядро готово");
             tokio::select! {
