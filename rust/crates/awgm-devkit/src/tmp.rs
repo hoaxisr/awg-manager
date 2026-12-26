@@ -1,11 +1,13 @@
 //! Временный каталог теста и то, что в него кладут: файлы, исполняемые скрипты, FIFO.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tokio::sync::oneshot;
 
 /// Каталог в `std::env::temp_dir()`, а не в `target/`: под ним как под `--sys-root` лежат
 /// сокеты (`var/run/awgm-core/core.sock`, `mod-<имя>.sock`, шина ndm), а путь сокета короче
@@ -87,4 +89,15 @@ pub fn fifo(path: &Path) {
 pub fn pipe(path: &Path) -> File {
     fifo(path);
     OpenOptions::new().read(true).write(true).open(path).unwrap()
+}
+
+/// Строка, которую скрипт пишет в `pipe`. Читает свой поток, а не `spawn_blocking`: его рантайм ждал бы и после
+/// срока.
+pub async fn pipe_line(pipe: File) -> String {
+    let (tx, line) = oneshot::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = tx.send(BufReader::new(pipe).read_line(&mut line).map(|_| line.trim().to_owned()));
+    });
+    crate::rig::within("строка из FIFO", line).await.unwrap().unwrap()
 }

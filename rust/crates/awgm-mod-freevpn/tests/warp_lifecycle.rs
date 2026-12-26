@@ -7,11 +7,10 @@ mod account;
 mod fetch;
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use awgm_devkit::{TmpDir, executable};
+use awgm_devkit::{TmpDir, executable, pipe_line};
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData, PendingCreate, read_store};
 use awgm_mod_freevpn::fetch::{FetchClient, FetchError, FetchRequest, FetchRoute};
 use awgm_mod_freevpn::warp::{
@@ -1799,19 +1798,7 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
             })
             .await
     });
-    let started_line = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        tokio::task::spawn_blocking(move || {
-            let mut line = String::new();
-            let mut br = BufReader::new(started_rw);
-            br.read_line(&mut line).unwrap();
-            line
-        }),
-    )
-    .await
-    .expect("таймаут запуска fetch-slow.sh")
-    .unwrap();
-    assert_eq!(started_line.trim(), "started");
+    assert_eq!(pipe_line(started_rw).await, "started");
     stop_tx.send(true).unwrap();
     let res = tokio::time::timeout(std::time::Duration::from_secs(10), task)
         .await

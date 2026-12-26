@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use awgm_devkit::fifo;
+use awgm_devkit::{fifo, pipe_line};
 use awgm_devkit::rig::{Running, call};
 use awgm_devkit::wired::{refuses_bad_data, wired};
 use awgm_mod_freevpn::api::{RESOURCE_STATE, STREAM_FIND_JUNK, STREAM_GET_WARP, STREAM_SCAN};
@@ -3594,13 +3594,7 @@ async fn freevpn_get_warp_end_to_end_empty_to_tunnel_default_colos_and_disconnec
     assert_eq!(started["runId"], 1);
 
     // Клиентское HTTP-соединение уже закрыто (h.call завершён), а фоновая задача доходит до awgm-fetch.
-    let wait_entered = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        let mut br = BufReader::new(entered_rw);
-        let _ = br.read_line(&mut line);
-        line
-    });
-    assert_eq!(wait_entered.await.unwrap().trim(), "IN");
+    assert_eq!(pipe_line(entered_rw).await, "IN");
 
     // Отпускаем регистрацию Cloudflare — задача завершает все 4 стадии сама.
     release_rw.write_all(b"GO\n").unwrap();
@@ -3883,13 +3877,7 @@ async fn get_warp_redacts_normalized_relay_url_and_blocks_account_mutations_via_
         )
         .await;
     assert_eq!(s_go, 200);
-    let wait_busy = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        let mut br = BufReader::new(busy_rw);
-        let _ = br.read_line(&mut line);
-        line
-    });
-    assert_eq!(wait_busy.await.unwrap().trim(), "BUSY_HTTP");
+    assert_eq!(pipe_line(busy_rw).await, "BUSY_HTTP");
 
     for (path, body) in [
         ("/api/m/freevpn/account/register", json!({"force": true})),
@@ -4704,20 +4692,7 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
         )
         .await;
     assert_eq!(s_sc, 200);
-    let wait_started = tokio::task::spawn_blocking(move || {
-        use std::io::BufRead;
-        let mut line = String::new();
-        let _ = std::io::BufReader::new(started_rw).read_line(&mut line);
-        line
-    });
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(5), wait_started)
-            .await
-            .expect("таймаут старта сканера")
-            .unwrap()
-            .trim(),
-        "STARTED"
-    );
+    assert_eq!(pipe_line(started_rw).await, "STARTED");
 
     // Будим `retire_worker` событием `TunnelDeleted`, пока скан активен на ключе `prot-retire-1`.
     // Снятие следующей записи `prot-sentinel-2` детерминированно доказывает, что `retire_worker`
