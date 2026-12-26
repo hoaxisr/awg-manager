@@ -1,7 +1,7 @@
 //! Доменная логика ProtonVPN (пункты 13–17 разбора #1486, #1480/#1482):
 //! типы учётных записей и привязок туннелей, вывод открытого ключа Ed25519 из закрытого
 //! ключа WireGuard через audited `curve25519-dalek`, разбор `.conf`, потоковый разбор
-//! `/vpn/v2/logicals` без полного DOM, сохранение серверов собственных туннелей и проверки владения.
+//! `/vpn/v1/logicals` без полного DOM, сохранение серверов собственных туннелей и проверки владения.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -459,7 +459,7 @@ pub fn generate_proton_keys(mut secret_bytes: [u8; 32]) -> ProtonDerivedKeys {
     }
 }
 
-// ── Серверы, `.conf` и потоковый разбор `/vpn/v2/logicals` ─────────────────
+// ── Серверы, `.conf` и потоковый разбор `/vpn/v1/logicals` ─────────────────
 
 /// Серверы собственных туннелей ProtonVPN на записи Free `prev`, выпавшие из свежего списка
 /// Proton (`fresh`), но не отмеченные им как снятые с работы (`down`).
@@ -653,7 +653,7 @@ pub fn parse_import_confs(
     Ok((priv_key, pub_key, servers))
 }
 
-/// Результат потокового разбора `/vpn/v2/logicals`: бесплатные рабочие серверы и адреса
+/// Результат потокового разбора `/vpn/v1/logicals`: бесплатные рабочие серверы и адреса
 /// наблюдаемых туннелей, которые Proton отметил неработающими.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedLogicals {
@@ -882,7 +882,7 @@ impl<'de, 'w> DeserializeSeed<'de> for EnvelopeSeed<'w> {
             type Value = StreamEnvelope<'w>;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("Proton /vpn/v2/logicals JSON object")
+                f.write_str("Proton /vpn/v1/logicals JSON object")
             }
 
             fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -919,7 +919,7 @@ impl<'de, 'w> DeserializeSeed<'de> for EnvelopeSeed<'w> {
     }
 }
 
-/// Потоковый разбор `/vpn/v2/logicals` без построения `serde_json::Value` DOM.
+/// Потоковый разбор `/vpn/v1/logicals` без построения `serde_json::Value` DOM.
 pub fn stream_parse_free_servers(
     status: u16,
     body: &str,

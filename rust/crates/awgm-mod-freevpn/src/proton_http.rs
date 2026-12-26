@@ -49,7 +49,7 @@ const PROTON_ACCEPT: &str = "application/vnd.protonmail.v1+json";
 /// Предел тела и срок для коротких управляющих вызовов API Proton.
 pub const PROTON_CTRL_MAX_BYTES: u64 = 4 << 20;
 pub const PROTON_CTRL_TIMEOUT_SEC: u64 = 30;
-/// Предел тела и срок для каталога `/vpn/v2/logicals` (8 МиБ для роутеров со 128 МБ ОЗУ).
+/// Предел тела и срок для каталога `/vpn/v1/logicals` (8 МиБ для роутеров со 128 МБ ОЗУ).
 pub const PROTON_LOGICALS_MAX_BYTES: u64 = 8 << 20;
 pub const PROTON_LOGICALS_TIMEOUT_SEC: u64 = 60;
 /// Время на завершение уже отправленного `/auth/v4/refresh` при остановке модуля
@@ -58,8 +58,9 @@ pub const PROTON_REFRESH_STOP_GRACE: Duration = Duration::from_secs(4);
 /// Окно подавления собственного эха после неудачного `PUT /tunnels/{id}` (как `protonEcho` в 2.x).
 pub const PROTON_FAILED_PUT_ECHO: Duration = Duration::from_secs(30);
 
+/// v2 не отдаёт `Status` и `Load` логического сервера (проверено на настоящем API 26.12.2026).
 const PROTON_LOGICALS_PATH: &str =
-    "/vpn/v2/logicals?WithEntriesForProtocols=WireGuardUDP&WithState=true";
+    "/vpn/v1/logicals?Tier=0&WithEntriesForProtocols=WireGuardUDP";
 pub(crate) const PROTON_CLOCK_HINT: &str =
     "по часам роутера ключ истёк сразу после продления — проверьте время роутера";
 pub(crate) const PROTON_CORE_WRITE_BUSY: &str =
@@ -987,7 +988,7 @@ where
     }
 }
 
-/// Загружает `/vpn/v2/logicals`, сливает с рабочими серверами своих туннелей от прежней записи
+/// Загружает `/vpn/v1/logicals`, сливает с рабочими серверами своих туннелей от прежней записи
 /// Free (`prev_free`) и сохраняет обновлённый список серверов в `d.proton`.
 async fn load_and_save_servers(
     st: &St,
@@ -1159,7 +1160,7 @@ async fn connect_or_rotate_inner(
     apply_cert_times(&mut promoted, cert.expiration_unix, cert.refresh_unix, now);
 
     // П. 17: сохраняем новый аккаунт, токены, срок сертификата и `oldKeys` СРАЗУ после
-    // `/vpn/v1/certificate`, до загрузки `/vpn/v2/logicals`.
+    // `/vpn/v1/certificate`, до загрузки `/vpn/v1/logicals`.
     let mut active = match st
         .update(move |d| {
             let mut next = promoted;
@@ -1303,7 +1304,7 @@ async fn refresh_proton_inner(
         acct.need_key.clear();
 
         // П. 17: срок сертификата сохраняется СРАЗУ после `/vpn/v1/certificate`,
-        // до загрузки `/vpn/v2/logicals`.
+        // до загрузки `/vpn/v1/logicals`.
         let exp = acct.cert_expires_unix;
         let ref_t = acct.cert_refresh_unix;
         update_proton_for_key(st, &acct.public_key, move |cur| {

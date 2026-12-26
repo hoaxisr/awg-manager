@@ -210,7 +210,7 @@ fn other_running_tunnel_json(id: &str) -> Value {
 
 // B71, B73, B79, п. 9: совместимость вывода Ed25519 SPKI PEM из закрытого ключа WireGuard
 // (все 5 векторов RFC 8032 §7.1 без SHA-512 и поля `seed`), разбор `.conf`, строгая проверка
-// `Status == 1` в `/vpn/v2/logicals` и скрытие секретов в Debug.
+// `Status == 1` в `/vpn/v1/logicals` и скрытие секретов в Debug.
 #[test]
 fn b53_ed25519_spki_rfc8032_wg_key_compat_conf_and_logicals_status() {
     // 5 официальных векторов RFC 8032 §7.1: `clamp(SHA-512(seed)[..32])` -> Ed25519 pubkey + SPKI PEM.
@@ -290,7 +290,7 @@ fn b53_ed25519_spki_rfc8032_wg_key_compat_conf_and_logicals_status() {
     );
     assert!(parse_proton_conf(&bad_v6).is_err());
 
-    // П. 9: в `/vpn/v2/logicals` рабочей считается строго `Status == 1` (отсутствующий `Status`,
+    // П. 9: в `/vpn/v1/logicals` рабочей считается строго `Status == 1` (отсутствующий `Status`,
     // `Status == 0` и `Status == 2` отвергаются; наблюдаемый адрес без `Status == 1` помечается down).
     let k1 = b64_key(1);
     let k2 = b64_key(2);
@@ -549,7 +549,9 @@ async fn proton_b53_b54_item14_official_guest_flow_persistent_cert_and_renew_fla
                 })
                 .to_string(),
             )
-        } else if url.contains("/vpn/v2/logicals") {
+        } else if url.contains("/vpn/v1/logicals") {
+            // Только v1 отдаёт `Status` и `Load` логического сервера; без `Tier=0` ответ впятеро больше.
+            assert!(url.ends_with("/vpn/v1/logicals?Tier=0&WithEntriesForProtocols=WireGuardUDP"), "{url}");
             assert_eq!(req["timeoutSec"], 60);
             assert_eq!(req["max"], PROTON_LOGICALS_MAX_BYTES);
             assert_eq!(PROTON_LOGICALS_MAX_BYTES, 8 << 20);
@@ -696,7 +698,7 @@ async fn proton_item1_custom_to_free_and_foreign_server_not_added() {
                     json!({"Code": 1000, "ExpirationTime": 1_700_600_000i64, "RefreshTime": 1_700_510_000i64})
                         .to_string(),
                 )
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (
                     200,
                     sample_logicals_json(&[(
@@ -846,7 +848,7 @@ async fn proton_item1_custom_to_free_and_foreign_server_not_added() {
                     json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64})
                         .to_string(),
                 )
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (
                     200,
                     sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]),
@@ -875,7 +877,7 @@ async fn proton_item1_custom_to_free_and_foreign_server_not_added() {
 }
 
 // П. 13 (B75), п. 3 (`isProton` без `protonTunnels`, запрет второго туннеля на том же ключе):
-// сохранение сервера своего туннеля при выпадении из свежего `/vpn/v2/logicals`, распознавание
+// сохранение сервера своего туннеля при выпадении из свежего `/vpn/v1/logicals`, распознавание
 // `isProton` по `publicKey`/`oldKeys` даже без `protonTunnels` и `409 key_in_use` на второй туннель.
 #[tokio::test]
 async fn proton_item13_tunnel_ownership_server_retention_second_tunnel_and_is_proton_without_bindings() {
@@ -963,7 +965,7 @@ async fn proton_item13_tunnel_ownership_server_retention_second_tunnel_and_is_pr
                     json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64})
                         .to_string(),
                 )
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 let n = round_in.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
                     (
@@ -1207,7 +1209,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
                     json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64})
                         .to_string(),
                 )
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (
                     200,
                     sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 20, 0, 1, "203.0.113.10", &k1, 1)]),
@@ -1368,7 +1370,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
                     json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64})
                         .to_string(),
                 )
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (
                     200,
                     sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 20, 0, 1, "203.0.113.10", &k1, 1)]),
@@ -1519,7 +1521,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
                 }
             } else if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
                 (200, json!({"Code": 1000, "UID": "u-c2500", "AccessToken": "a-c2500", "RefreshToken": "r-c2500"}).to_string())
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -1577,7 +1579,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
                 (200, json!({"Code": 1000, "UID": "u2", "AccessToken": "a2", "RefreshToken": "r2"}).to_string())
             } else if url.ends_with("/vpn/v1/certificate") {
                 (200, json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_610_000i64}).to_string())
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("CH-FREE#9", "CH", "Zurich", 10, 0, 1, "203.0.113.90", &k9, 1)]))
             } else {
                 panic!("неожиданный вызов: {req}");
@@ -1656,7 +1658,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
                 (200, json!({"Code": 1000, "UID": "u3", "AccessToken": "a3", "RefreshToken": "r3"}).to_string())
             } else if url.ends_with("/vpn/v1/certificate") {
                 (200, json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_610_000i64}).to_string())
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный вызов: {req}");
@@ -2015,7 +2017,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
                 (200, json!({"Code": 1000, "UID": "u17a", "AccessToken": "a17a", "RefreshToken": "r17a"}).to_string())
             } else if url.ends_with("/vpn/v1/certificate") {
                 (200, json!({"Code": 1000, "ExpirationTime": expires_at, "RefreshTime": refresh_at}).to_string())
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 if fail_in.load(Ordering::SeqCst) > 0 {
                     fail_in.fetch_sub(1, Ordering::SeqCst);
                     (502, json!({"Code": 502, "Error": "upstream down"}).to_string())
@@ -2277,7 +2279,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
                             .to_string(),
                     )
                 }
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -2335,7 +2337,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
                 let _ = cert_tx.send(());
                 gate_in.wait();
                 (200, json!({"Code": 1000, "ExpirationTime": 1_700_777_000i64, "RefreshTime": 1_700_700_000i64}).to_string())
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -2569,7 +2571,7 @@ async fn proton_item15_one_shot_deadline_fires_once_and_no_24h_server_ttl() {
                 })
                 .to_string(),
             )
-        } else if url.contains("/vpn/v2/logicals") {
+        } else if url.contains("/vpn/v1/logicals") {
             (
                 200,
                 sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 12, 0, 1, "203.0.113.10", &k1, 1)]),
@@ -2690,7 +2692,7 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
                     })
                     .to_string(),
                 )
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -2776,7 +2778,7 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
                     })
                     .to_string(),
                 )
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -2941,7 +2943,7 @@ async fn proton_item16_down_server_fallback_and_delete_clears_bindings() {
             (200, json!({"Code": 1000, "UID": "u-df", "AccessToken": "a-df", "RefreshToken": "r-df"}).to_string())
         } else if url.ends_with("/vpn/v1/certificate") {
             (200, json!({"Code": 1000, "ExpirationTime": 1_700_800_000i64, "RefreshTime": 1_700_710_000i64}).to_string())
-        } else if url.contains("/vpn/v2/logicals") {
+        } else if url.contains("/vpn/v1/logicals") {
             (
                 200,
                 sample_logicals_json(&[
@@ -3296,7 +3298,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
                     })
                     .to_string(),
                 )
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (
                     200,
                     sample_logicals_json(&[(
@@ -3462,7 +3464,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
     }
 }
 
-/// F1 (P0): переход `custom -> Free`, когда `/vpn/v2/logicals` отвечает 502:
+/// F1 (P0): переход `custom -> Free`, когда `/vpn/v1/logicals` отвечает 502:
 /// ни `connect`, ни проснувшийся `proton_worker` НЕ переводят туннель на custom-сервер
 /// с бесплатным ключом (0 `PUT`, `oldKeys` остаётся); после восстановления `/logicals`
 /// туннель переводится на сервер Free с новым ключом Free и `oldKeys` очищается.
@@ -3533,7 +3535,7 @@ async fn proton_f1_custom_to_free_logicals_fail_keeps_old_keys_until_free_list_l
             (200, json!({"Code": 1000, "UID": "u-f1", "AccessToken": "at-f1", "RefreshToken": "rt-f1"}).to_string())
         } else if url.ends_with("/vpn/v1/certificate") {
             (200, json!({"Code": 1000, "ExpirationTime": 1_700_600_000i64, "RefreshTime": 1_700_500_000i64}).to_string())
-        } else if url.contains("/vpn/v2/logicals") {
+        } else if url.contains("/vpn/v1/logicals") {
             if logicals_ok_in.load(Ordering::SeqCst) == 0 {
                 (502, json!({"Code": 502, "Error": "logicals unavailable"}).to_string())
             } else {
@@ -3672,7 +3674,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
             }
             if url.ends_with("/vpn/v1/certificate") {
                 (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}).to_string())
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -3744,7 +3746,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
             }
             if url.ends_with("/vpn/v1/certificate") {
                 (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}).to_string())
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -3848,7 +3850,7 @@ async fn proton_f6_f7_f8_broken_disk_no_auto_swap_save_failure_and_scan_key_conf
                 }
             } else if url.ends_with("/vpn/v1/certificate") {
                 (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}).to_string())
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -4056,7 +4058,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
                 (200, json!({"Code": 1000, "UID": "u-sw", "AccessToken": "at-sw", "RefreshToken": "rt-sw"}).to_string())
             } else if url.ends_with("/vpn/v1/certificate") {
                 (200, json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_610_000i64}).to_string())
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (
                     200,
                     sample_logicals_json(&[
@@ -4283,7 +4285,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
                 (200, json!({"Code": 1000, "UID": "uid-auto-new", "AccessToken": "at-auto-new", "RefreshToken": "rt-auto-new"}).to_string())
             } else if url.ends_with("/vpn/v1/certificate") && uid == "uid-auto-new" {
                 (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}).to_string())
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -4359,7 +4361,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
                 } else {
                     (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}).to_string())
                 }
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -4545,7 +4547,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
                 json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64})
                     .to_string(),
             )
-        } else if url.contains("/vpn/v2/logicals") {
+        } else if url.contains("/vpn/v1/logicals") {
             // Прежний Tokyo отмечен `down`, остаётся New York (длинный город с пробелом).
             (
                 200,
@@ -5022,7 +5024,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
                     json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64})
                         .to_string(),
                 )
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (
                     200,
                     sample_logicals_json(&[
@@ -5513,7 +5515,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
                 (200, json!({"Code": 1000, "UID": "uid-bgw", "AccessToken": "at-bgw", "RefreshToken": "rt-bgw"}).to_string())
             } else if url.ends_with("/vpn/v1/certificate") && uid == "uid-bgw" {
                 (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}).to_string())
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -5644,7 +5646,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             if online_in.load(Ordering::SeqCst) == 0 {
                 return (503, json!({"Code": 503, "Error": "offline"}).to_string());
             }
-            if url.contains("/vpn/v2/logicals") {
+            if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -5804,7 +5806,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
                 (200, json!({"Code": 1000, "UID": "u-man", "AccessToken": "a-man", "RefreshToken": "r-man"}).to_string())
             } else if url.ends_with("/vpn/v1/certificate") {
                 (200, json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64}).to_string())
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -5828,7 +5830,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         assert_eq!(m.stop().await, exit::OK);
     }
 
-    // 3 (Обязательно #4): частичное автопродление — сертификат обновился, но `/vpn/v2/logicals`
+    // 3 (Обязательно #4): частичное автопродление — сертификат обновился, но `/vpn/v1/logicals`
     // упал с 503 при непустом старом списке серверов. По следующей причине воркер догружает ТОЛЬКО
     // `/logicals` (без повторного `/certificate`), обновляет серверы и снимает `protonError`.
     {
@@ -5860,7 +5862,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
                     json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64})
                         .to_string(),
                 )
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 let n = log_in.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
                     (503, json!({"Code": 503, "Error": "logicals down"}).to_string())
@@ -6067,7 +6069,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
                 let _ = cert_tx.send(());
                 gate_in.wait();
                 (200, json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64}).to_string())
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -6186,7 +6188,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
                     json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64})
                         .to_string(),
                 )
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -6255,7 +6257,7 @@ async fn proton_review_8032794573_real_clock_timerfd_and_parser_edges() {
                     json!({"Code": 1000, "ExpirationTime": exp, "RefreshTime": exp - 86_400})
                         .to_string(),
                 )
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (
                     200,
                     sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]),
@@ -6501,7 +6503,7 @@ async fn proton_review_8066167843_mask_clock_ahead_fdinfo_and_error_codes() {
                         .to_string(),
                     )
                 }
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 (
                     200,
                     sample_logicals_json(&[(
@@ -6601,7 +6603,7 @@ async fn proton_review_8066167843_mask_clock_ahead_fdinfo_and_error_codes() {
 
 /// Регрессия P2 (частичный успех ручного `POST /api/m/freevpn/proton/refresh`):
 /// 1) при висящем `needKey` (`freevpn.proton_need_key`) ручной `POST /proton/refresh` обновляет
-///    сертификат, очищает `needKey` на диске, а при отказе `/vpn/v2/logicals`:
+///    сертификат, очищает `needKey` на диске, а при отказе `/vpn/v1/logicals`:
 ///    - публикует инвалидацию `freevpn.state` (`proton_refreshed`);
 ///    - заменяет устаревший `proton_need_key` на `freevpn.proton_servers_refresh_failed` и фразу
 ///      «Ключ продлён, список серверов обновить не удалось»;
@@ -6645,7 +6647,7 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
                     })
                     .to_string(),
                 )
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 let n = log_in.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
                     (503, json!({"Code": 503, "Error": "logicals down"}).to_string())
@@ -6763,7 +6765,7 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
                         .to_string(),
                     )
                 }
-            } else if url.contains("/vpn/v2/logicals") {
+            } else if url.contains("/vpn/v1/logicals") {
                 let n = log_in.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
                     (503, json!({"Code": 503, "Error": "logicals offline"}).to_string())
