@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 use std::future::poll_fn;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::fd::AsRawFd;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -24,6 +23,7 @@ use crate::auth::limit::{ClientKey, Peer};
 use crate::ingress;
 use crate::module::proxy::Watched;
 use crate::sys::accept::Acceptor;
+use crate::sys::sockopt;
 
 /// Мест соединениям из сети и с самого роутера (KeenDNS, команды ядра): сеть не займёт места роутера. Числа — до
 /// замера на KN-1810.
@@ -179,10 +179,8 @@ impl Conns {
 /// На ядре 4.9 с этим сроком число проб keepalive не действует: молчащее соединение рвётся после первой пробы без
 /// ответа, около 70 с. Терминал и поток событий переподключаются сами.
 fn tune(s: &TcpStream) {
-    let ms = USER_TIMEOUT_MS;
-    // SAFETY: дескриптор открыт, пока жив `s`; `ms` живёт весь вызов, длина — его. Отказа у TCP-сокета с этим
-    // значением не бывает.
-    unsafe { libc::setsockopt(s.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, (&raw const ms).cast(), size_of_val(&ms) as libc::socklen_t) };
+    // Отказа у TCP-сокета с этим значением не бывает.
+    let _ = sockopt::set(s, libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, USER_TIMEOUT_MS);
 }
 
 /// Хватит ли процессу дескрипторов (B18).

@@ -8,7 +8,6 @@
 //! CSP `sandbox`) — интерфейс модуля идёт только через подписанный канал `ui/`.
 
 use std::io::{self, IoSlice};
-use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -36,6 +35,7 @@ use crate::conn::Slot;
 use crate::guard::Entry;
 use crate::http::ApiError;
 use crate::log;
+use crate::sys::sockopt;
 
 /// Не чаще: продление — под общим замком сессий, а ввод идёт по байту.
 const TOUCH_EVERY: Duration = Duration::from_secs(60);
@@ -246,10 +246,8 @@ fn keepalive(s: &TcpStream) {
         (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 10),
         (libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3),
     ] {
-        let value: libc::c_int = value;
-        // SAFETY: дескриптор открыт, пока жив `s`; `value` живёт весь вызов, длина — его. Отказа у TCP-сокета с
-        // этими значениями не бывает.
-        unsafe { libc::setsockopt(s.as_raw_fd(), level, name, (&raw const value).cast(), size_of_val(&value) as libc::socklen_t) };
+        // Отказа у TCP-сокета с этими значениями не бывает.
+        let _ = sockopt::set(s, level, name, value);
     }
 }
 

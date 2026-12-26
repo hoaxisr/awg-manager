@@ -3,7 +3,7 @@
 //! `0.0.0.0` не слушаем никогда. Закрывается только слушатель: принятые им соединения живут дальше.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, ErrorKind};
+use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::NonZeroU16;
 use std::pin::Pin;
@@ -255,8 +255,6 @@ impl Owner {
             }
             match Acceptor::bind(addr.into()) {
                 Ok(at) => drop(self.open.insert(addr, self.conns.accept(at))),
-                // В карте адрес есть, а у системы его нет — то же, что нет адреса.
-                Err(e) if e.kind() == ErrorKind::AddrNotAvailable => log::warn(format_args!("адрес панели: {addr}: {e}")),
                 Err(e) => log::error(format_args!("адрес панели: {addr}: {e}")),
             }
         }

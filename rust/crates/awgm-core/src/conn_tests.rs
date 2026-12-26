@@ -1,5 +1,6 @@
 use std::convert::Infallible;
 use std::io::{ErrorKind, Write};
+use std::os::fd::AsRawFd;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 

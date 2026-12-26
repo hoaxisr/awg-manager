@@ -10,5 +10,6 @@ pub mod netdev;
 pub mod nginx;
 pub mod procfs;
 pub mod sampler;
+pub mod sockopt;
 pub mod stats;
 pub mod wgnl;
