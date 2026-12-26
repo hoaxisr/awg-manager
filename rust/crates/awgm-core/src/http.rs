@@ -519,6 +519,17 @@ async fn modules_list(State(a): State<App>) -> Response {
     Json(out).into_response()
 }
 
+#[derive(Serialize)]
+struct ExternalOut<'a> {
+    name: &'a ModuleName,
+    title: &'a L10n,
+    description: &'a L10n,
+    group: ShellSection,
+    author: &'a str,
+    url: &'a str,
+    installed: bool,
+}
+
 /// Строка `GET /api/modules/catalog` (В1): модуль, у которого есть архив под это ядро.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -604,6 +615,18 @@ async fn modules_catalog(State(a): State<App>) -> Response {
             installed: a.modules.state(e.name.as_str()).is_some(),
         })
     }).collect();
+    // Сторонние из нашего списка (B29): только с архивом под это ядро. Ссылка — из репозитория, целиком.
+    let external: Vec<ExternalOut> = a.installer.catalog().external.iter().filter_map(|e| {
+        Some(ExternalOut {
+            url: e.archives.get(ARCH)?,
+            name: &e.name,
+            title: &e.title,
+            description: &e.description,
+            group: e.group,
+            author: &e.author,
+            installed: a.modules.state(e.name.as_str()).is_some(),
+        })
+    }).collect();
     let v = a.installer.view();
     let operation = v.operation.map(|(name, kind)| {
         let mut op = serde_json::json!({ "id": v.id, "name": name, "kind": kind, "cancellable": v.cancellable, "steps": v.steps });
@@ -615,7 +638,7 @@ async fn modules_catalog(State(a): State<App>) -> Response {
     let pending = v.pending.as_ref().map(|p| pending_out(p, &a.modules, usage.ubifs));
     let installed: serde_json::Map<_, _> = usage.installed.iter().map(|(n, (all, replaced))| (n.to_string(), serde_json::json!({ "diskBytes": all, "replacedBytes": replaced }))).collect();
     Json(serde_json::json!({
-        "modules": modules, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error,
+        "modules": modules, "external": external, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error,
         "freeBytes": usage.free, "reserveBytes": disk::SPACE_RESERVE, "installed": installed,
     })).into_response()
 }
@@ -1288,6 +1311,32 @@ mod tests {
             assert_eq!((&r["state"], &r["reason"], &r["actions"]), (&json!("outdated"), &json!("в этом выпуске компонента нет"), &json!(["reset", "uninstall"])), "{r}");
         }
         assert_eq!((&pp["state"], pp.get("reason"), &pp["actions"]), (&json!("outdated"), None, &json!(["reset", "install", "uninstall"])), "{pp}");
+        m.shutdown().await;
+    }
+
+    // B29. Мутации: архив не под `ARCH` не отсеян; `url` чужой архитектуры; `installed` всегда
+    // false или true → красный.
+    #[tokio::test]
+    async fn modules_catalog_lists_external_b29() {
+        let mut x = hx().await;
+        let other = if ARCH == "mipsel" { "mips" } else { "mipsel" };
+        let ext = |name: &str, archs: Value| {
+            json!({"name": name, "title": {"ru": "Т", "en": "T"}, "description": {"ru": "р", "en": "d"}, "group": "servers", "author": "Автор", "archives": archs})
+        };
+        let c = json!({"version": crate::VERSION, "modules": [], "external": [
+            ext("x-aa", json!({ARCH: "https://h/aa?v=1", other: "https://h/other"})),
+            ext("x-bb", json!({ARCH: "https://h/bb"})),
+            ext("x-cc", json!({other: "https://h/cc"})),
+        ]});
+        x.catalog = Catalog::parse(c.to_string().as_bytes()).unwrap();
+        let broken = Found::Broken(Broken { name: "x-aa".parse().unwrap(), version: None, reason: "x".into() });
+        let m = x.registry(Registry::new(vec![broken]).unwrap());
+        let (s, v) = x.call("GET", "/api/modules/catalog", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let row = |name: &str, url: &str, installed: bool| {
+            json!({"name": name, "title": {"ru": "Т", "en": "T"}, "description": {"ru": "р", "en": "d"}, "group": "servers", "author": "Автор", "url": url, "installed": installed})
+        };
+        assert_eq!(v["external"], json!([row("x-aa", "https://h/aa?v=1", true), row("x-bb", "https://h/bb", false)]));
         m.shutdown().await;
     }
 

@@ -82,7 +82,7 @@ pub(super) fn origin(dir: &Path) -> Option<Origin> {
 
 /// Каталог выпуска без модулей.
 pub fn empty_catalog() -> Catalog {
-    Catalog { version: crate::VERSION.to_owned(), modules: Vec::new() }
+    Catalog { version: crate::VERSION.to_owned(), modules: Vec::new(), external: Vec::new() }
 }
 
 /// Файла нет — пустой каталог молча. Файл не читается, битый или другой версии, а в выпускной
@@ -109,10 +109,12 @@ pub fn load_catalog(path: &Path) -> Catalog {
         return bad(format!("версия {:?}, ядро {}", c.version, crate::VERSION));
     }
     // Ссылку в текст не берём: в `https://` бывает строка запроса, а у `file:///` — имя модуля.
-    if !cfg!(feature = "dev")
-        && let Some(e) = c.modules.iter().find(|e| e.archives.values().any(|a| a.url.starts_with("file:///")))
-    {
-        return bad(format!("модуль {}: {FILE_URL_DEV_ONLY}", e.name));
+    if !cfg!(feature = "dev") {
+        let local = |url: &String| url.starts_with("file:///");
+        let ours = c.modules.iter().find(|e| e.archives.values().any(|a| local(&a.url))).map(|e| &e.name);
+        if let Some(name) = ours.or_else(|| c.external.iter().find(|e| e.archives.values().any(local)).map(|e| &e.name)) {
+            return bad(format!("модуль {name}: {FILE_URL_DEV_ONLY}"));
+        }
     }
     c
 }
@@ -1172,6 +1174,15 @@ mod tests {
         assert!(lines.len() == 1 && lines[0].starts_with("E каталог выпуска ") && lines[0].contains("aa"), "{lines:?}");
         // По концу строки отказ узнаёт `awgm-devkit up`.
         assert!(lines[0].ends_with(FILE_URL_DEV_ONLY), "{lines:?}");
+        assert!(!lines[0].contains("secret"), "{lines:?}");
+
+        // То же у стороннего из списка (B29). Мутация: `external` не смотреть → красный.
+        let mut c: serde_json::Value = serde_json::from_str(&catalog_json(crate::VERSION, "https://h/a.tar.zst")).unwrap();
+        c["external"] = serde_json::json!([{"name": "x-bb", "title": {"ru": "т", "en": "t"}, "description": {"ru": "", "en": ""},
+            "group": "system", "author": "a", "archives": {"mipsel": "file:///opt/secret/b.tar.zst"}}]);
+        let (n, lines) = load(&t, &c.to_string());
+        assert_eq!(n, 0);
+        assert!(lines.len() == 1 && lines[0].contains("x-bb") && lines[0].ends_with(FILE_URL_DEV_ONLY), "{lines:?}");
         assert!(!lines[0].contains("secret"), "{lines:?}");
     }
 
