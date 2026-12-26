@@ -135,7 +135,10 @@ pub(crate) fn publications(w: &World, modules: Modules) -> crate::module::public
     let [.., a, b] = std::process::id().to_be_bytes();
     let addr = std::net::SocketAddr::from(([127, a | 1, b, NEXT.fetch_add(1, Ordering::Relaxed)], crate::ingress::ADDR.port()));
     let ingress = crate::ingress::Ingress::new(addr, 8, modules.clone());
-    crate::module::publications::Publications::new(w.store.clone(), w.bus.clone(), w.ndms.clone(), modules, w.proc.clone(), ingress)
+    // Прошивки с nginx здесь нет: правка не делает ничего.
+    let root = w.proc.join("no-nginx");
+    let nginx = crate::sys::nginx::Nginx::new(root.clone(), root, std::sync::Arc::new(crate::sys::exec::Recorder::default()));
+    crate::module::publications::Publications::new(w.store.clone(), w.bus.clone(), w.ndms.clone(), modules, w.proc.clone(), ingress, nginx)
 }
 
 /// Вход в мире теста: файлы — в `dir`, баз Entware нет.

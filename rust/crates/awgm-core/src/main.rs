@@ -766,8 +766,8 @@ mod tests {
         assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
         let mut found = dead_code_markers(&crate::testutil::prod_sources());
         found.sort();
-        // Публикации KeenDNS подключаются к `serve` последней задачей своего плана: две метки уйдут с ней.
-        let want = [("ingress.rs", ""), ("module/publications.rs", ""), ("ndms/save.rs", "pub fn status(")];
+        // Публикации KeenDNS подключаются к `serve` последней задачей своего плана: метки уйдут с ней.
+        let want = [("ingress.rs", ""), ("module/publications.rs", ""), ("ndms/save.rs", "pub fn status("), ("sys/nginx.rs", "")];
         assert_eq!(found.len(), want.len(), "{found:?}");
         assert!(found.iter().zip(want).all(|(f, w)| f.0 == w.0 && f.1.starts_with(w.1)), "{found:?}");
     }
