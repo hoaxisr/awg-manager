@@ -23,7 +23,7 @@ func repoRoot(t *testing.T) string {
 
 // TestResourceKeys_KnownToFrontend — ключ, который бэкенд публикует, а фронт
 // не знает, уходит в никуда: invalidateResource на незнакомом ключе молча
-// ничего не делает. Сверяем набор с union ResourceKey.
+// ничего не делает. Сверяем набор с ключами storeRegistry.ts: список ядра и ключи 2.x.
 //
 // Направление одностороннее (Go ⊆ TS) нарочно: обратное — ключ, объявленный
 // на фронте без публикатора — бывает законным ('singbox.proxies' помечен там
@@ -35,7 +35,7 @@ func TestResourceKeys_KnownToFrontend(t *testing.T) {
 		t.Fatalf("читаем %s: %v", path, err)
 	}
 	known := map[string]bool{}
-	for _, m := range regexp.MustCompile(`\|\s*'([^']+)'`).FindAllStringSubmatch(string(data), -1) {
+	for _, m := range regexp.MustCompile(`[|\[,]\s*'([^']+)'`).FindAllStringSubmatch(string(data), -1) {
 		known[m[1]] = true
 	}
 	if len(known) == 0 {

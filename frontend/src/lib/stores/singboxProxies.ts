@@ -1,11 +1,10 @@
 /**
- * Polling store (5 с) for sing-box composite proxy groups. Шаг частый
- * намеренно: выбранный член urltest меняет сам движок, событий об этом нет.
+ * Store for sing-box composite proxy groups.
  * Drives runtime controls in the Outbounds sub-tab — selector member,
  * urltest member, latency display.
  *
  * Active only while at least one component subscribes (the polling
- * helper auto-starts/stops). Per-member latency history is kept as a
+ * helper counts subscribers). Per-member latency history is kept as a
  * 20-point ring buffer in module scope; lost on page reload (matches
  * spec — no localStorage persistence).
  */
@@ -66,9 +65,7 @@ async function fetchProxies(): Promise<SingboxProxyGroup[]> {
 
 export const singboxProxies: PollingStore<SingboxProxyGroup[]> = createPollingStore<SingboxProxyGroup[]>(
 	fetchProxies,
-	// Таймер сохранён: ключа singbox.proxies в наборе events.Resource* НЕТ,
-	// бэкенд его не публикует — без опроса стор замрёт.
-	{ staleTime: 5_000, pollInterval: 5_000 }
+	{ staleTime: 5_000 }
 );
 
 registerStore('singbox.proxies', singboxProxies);

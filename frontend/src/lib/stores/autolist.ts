@@ -7,14 +7,10 @@ async function fetchAutolistStatus(): Promise<AutolistStatus> {
 	return api.getAutolistStatus();
 }
 
-/**
- * Operational статус сателлита awgmautolist. SSE-инвалидаций о внешнем
- * демоне бэкенд не публикует, поэтому опрос периодический. Интервал
- * умеренный: карточки кандидатов меняются по мере проверок.
- */
+/** Operational статус сателлита awgmautolist. */
 export const autolistStatus: PollingStore<AutolistStatus> = createPollingStore<AutolistStatus>(
 	fetchAutolistStatus,
-	{ staleTime: 30_000, pollInterval: 45_000 },
+	{ staleTime: 30_000 },
 );
 
 const REGISTRY = {
@@ -22,7 +18,7 @@ const REGISTRY = {
 } as const;
 
 // Ключа в union ResourceKey нет: публикатора SSE-ресурса для внешнего
-// сателлита на бэкенде нет, стор обновляется опросом и refetch после мутаций.
+// сателлита на бэкенде нет, стор обновляется refetch после мутаций.
 // Регистрация в общем реестре всё равно нужна: invalidateAll() после
 // восстановления бэкенда перечитывает и его.
 registerStore(REGISTRY.autolistStatus as Parameters<typeof registerStore>[0], autolistStatus);

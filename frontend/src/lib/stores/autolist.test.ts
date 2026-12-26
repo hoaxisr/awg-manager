@@ -42,19 +42,6 @@ afterEach(() => {
 });
 
 describe('Autolist status store', () => {
-	it('fetches on subscribe and keeps polling without SSE invalidations', async () => {
-		autolistStatus.invalidate();
-		const unsubscribe = autolistStatus.subscribe(() => {});
-		await flushPromises();
-		expect(mocks.getStatus).toHaveBeenCalledTimes(1);
-		expect(autolistStatus.peek().data).toEqual(status(false));
-
-		await vi.advanceTimersByTimeAsync(90_000);
-		expect(mocks.getStatus.mock.calls.length).toBeGreaterThanOrEqual(2);
-
-		unsubscribe();
-	});
-
 	it('refetches after invalidate() while subscribed', async () => {
 		autolistStatus.invalidate();
 		const unsubscribe = autolistStatus.subscribe(() => {});

@@ -16,15 +16,30 @@ use tokio::sync::mpsc;
 /// Буфер подписчика (как `HOOKS_CAP`, П4).
 pub const EVENTS_CAP: usize = 64;
 
-/// Ключ ядра в инвалидации панели. Набор закрытый: фронт знает его весь.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Resource {
-    Modules,
-    Ports,
-    Publications,
-    Settings,
-    Tunnels,
+/// Вариант, его имя на проводе и место в `ALL` — одной строкой: в перечне для сверки с фронтом
+/// не бывает пропусков.
+macro_rules! resources {
+    ($($variant:ident => $name:literal),+) => {
+        /// Ключ ядра в инвалидации панели. Набор закрытый: фронт знает его весь.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Resource {
+            $($variant),+
+        }
+
+        impl Resource {
+            #[cfg(test)]
+            const ALL: &[Resource] = &[$(Resource::$variant),+];
+
+            fn as_str(self) -> &'static str {
+                match self {
+                    $(Resource::$variant => $name),+
+                }
+            }
+        }
+    };
 }
+
+resources!(Modules => "modules", Ports => "ports", Publications => "publications", Settings => "settings", Tunnels => "tunnels");
 
 /// Ключ модуля: только объявленный в его манифесте, а такой начинается с `<имя>.` (`Manifest::parse`) и с
 /// ключом ядра не совпадёт.
@@ -47,11 +62,7 @@ pub enum Key {
 impl Key {
     pub fn as_str(&self) -> &str {
         match self {
-            Key::Core(Resource::Modules) => "modules",
-            Key::Core(Resource::Ports) => "ports",
-            Key::Core(Resource::Publications) => "publications",
-            Key::Core(Resource::Settings) => "settings",
-            Key::Core(Resource::Tunnels) => "tunnels",
+            Key::Core(r) => r.as_str(),
             Key::Module(k) => &k.0,
         }
     }
@@ -231,6 +242,24 @@ impl Drop for Sub {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// Ключи модулей сверяют их манифесты: frontend/src/lib/modules/*/resources.test.ts.
+    #[test]
+    fn resource_keys_match_frontend_union() {
+        let ts = include_str!("../../../../frontend/src/lib/stores/storeRegistry.ts");
+        // Тип собран из этого списка: ключ, дописанный мимо него, роняет тест.
+        assert!(ts.contains(
+            "export type ResourceKey = (typeof CORE_RESOURCE_KEYS)[number] | ModuleResourceKey;\n"
+        ));
+        let (_, list) = ts.split_once("export const CORE_RESOURCE_KEYS = [").unwrap();
+        let (list, _) = list.split_once("] as const;").unwrap();
+        let mut front: Vec<&str> =
+            list.split(',').map(|k| k.trim().trim_matches('\'')).filter(|k| !k.is_empty()).collect();
+        front.sort_unstable();
+        let mut core: Vec<&str> = Resource::ALL.iter().map(|r| r.as_str()).collect();
+        core.sort_unstable();
+        assert_eq!(front, core);
+    }
 
     fn ev(n: u32) -> Event {
         Event::Invalidated { resource: Key::module("r"), reason: n.to_string() }

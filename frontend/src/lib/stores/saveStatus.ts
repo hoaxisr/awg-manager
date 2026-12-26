@@ -30,10 +30,6 @@ export const saveStatus: PollingStore<SaveStatus> = createPollingStore<SaveStatu
 	() => api.getSaveStatus(),
 	{
 		staleTime: 30_000,
-		// Без таймера (F983): ручка отдаёт только состояние нашего координатора
-		// (api/ndms.go GetSaveStatus), а он публикует каждый свой переход через
-		// SSE. Чужие правки из веб-морды роутера опрос всё равно не видел.
-		pollInterval: 0,
 	},
 );
 

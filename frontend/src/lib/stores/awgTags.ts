@@ -6,9 +6,8 @@
  * sing-box router sub-tab and the routing wizard.
  *
  * No SSE invalidation: there's no ResourceKey for AWG tags — adding
- * one requires backend coordination. AWG tunnel CRUD is rare enough
- * that 30s polling is acceptable; in-session navigation also triggers
- * a fresh fetch (last-unsubscribe semantics in createPollingStore).
+ * one requires backend coordination. Перечитывается при новой подписке после
+ * staleTime.
  */
 import { createPollingStore, type PollingStore } from './polling';
 import { api } from '$lib/api/client';
@@ -18,9 +17,7 @@ async function fetchAWGTags(): Promise<AWGTagInfo[]> {
 	return api.getAWGTags();
 }
 
-// Таймер сохранён: стор не зарегистрирован в storeRegistry, подсказки
-// инвалидации до него не доходят.
 export const awgTags: PollingStore<AWGTagInfo[]> = createPollingStore<AWGTagInfo[]>(
 	fetchAWGTags,
-	{ staleTime: 30_000, pollInterval: 30_000 },
+	{ staleTime: 30_000 },
 );

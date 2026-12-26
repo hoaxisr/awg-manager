@@ -11,7 +11,7 @@
 import { derived, type Readable } from 'svelte/store';
 import { api } from '$lib/api/client';
 import { createPollingStore, type PollingStore, type PollingState } from './polling';
-import { registerStore, type ResourceKey } from './storeRegistry';
+import { registerStore, type LegacyResourceKey } from './storeRegistry';
 import type {
 	AccessPolicy,
 	PolicyDevice,
@@ -20,10 +20,9 @@ import type {
 	RoutingTunnel,
 } from '$lib/types';
 
-function createSection<T>(load: () => Promise<T[]>, resourceKey: ResourceKey): PollingStore<T[]> {
+function createSection<T>(load: () => Promise<T[]>, resourceKey: LegacyResourceKey): PollingStore<T[]> {
 	const store = createPollingStore<T[]>(async () => (await load()) ?? [], {
 		staleTime: 30_000,
-		pollInterval: 0,
 	});
 	registerStore(resourceKey, store);
 	return store;

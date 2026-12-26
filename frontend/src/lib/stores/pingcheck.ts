@@ -5,17 +5,9 @@ import { registerStore } from './storeRegistry';
 import type { TunnelPingStatus, PingLogEntry } from '$lib/types';
 import type { PingCheckLogEvent } from '$lib/api/events';
 
-// State — polling (cold 30s).
+// State.
 export const pingCheckStatus = createPollingStore<TunnelPingStatus[]>(() => api.getPingCheckStatus(), {
 	staleTime: 30_000,
-	// Таймера нет: бэкенд публикует `pingcheck` по итогу КАЖДОЙ проверки —
-	// и kernel-монитор (на успехе и на отказе), и nativewg-монитор (при
-	// ненулевой дельте, то есть когда NDMS реально проверил). Раньше
-	// публиковалась только СМЕНА состояния, и таблица показывала
-	// lastCheck/failCount/successCount момента открытия страницы — из-за
-	// чего таймер и понадобился (F354). Теперь обновление приходит ровно
-	// тогда, когда есть что показать (F364).
-	pollInterval: 0,
 });
 registerStore('pingcheck', pingCheckStatus);
 

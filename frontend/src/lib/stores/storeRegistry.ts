@@ -1,15 +1,19 @@
 import type { PollingStore } from './polling';
-import type { ModuleResourceKey } from '$lib/modules/resources';
+import { MODULE_RESOURCE_KEYS, type ModuleResourceKey } from '$lib/modules/resources';
 
 /**
- * Closed set of resource keys recognised by the invalidation pipeline.
- * Each value MUST match the corresponding Go constant (ResourceXxx) in
- * `internal/events/resources.go`. When adding a new state resource, update
- * BOTH sides in the same commit — TestResourceKeys_KnownToFrontend читает
- * этот union и падает на ключе, который бэкенд публикует, а фронт не знает.
+ * Ключи инвалидации ядра. Набор закрытый и равен `Resource::ALL`
+ * (rust/crates/awgm-core/src/bus.rs) — сверяет `resource_keys_match_frontend_union`.
  */
-export type ResourceKey =
-	| 'tunnels'                     // ResourceTunnels
+export const CORE_RESOURCE_KEYS = ['modules', 'ports', 'publications', 'settings', 'tunnels'] as const;
+
+/** Ключ ядра или модуля (lib/modules/resources.ts). */
+export type ResourceKey = (typeof CORE_RESOURCE_KEYS)[number] | ModuleResourceKey;
+
+const KNOWN_KEYS: ReadonlySet<string> = new Set([...CORE_RESOURCE_KEYS, ...MODULE_RESOURCE_KEYS]);
+
+/** Ключи панели 2.x — до задачи 19. */
+export type LegacyResourceKey =
 	| 'servers'                     // ResourceServers
 	| 'singbox.status'              // ResourceSingboxStatus
 	| 'singbox.tunnels'             // ResourceSingboxTunnels
@@ -18,7 +22,6 @@ export type ResourceKey =
 	| 'sysInfo'                     // ResourceSysInfo
 	| 'pingcheck'                   // ResourcePingcheck
 	| 'saveStatus'                  // ResourceSaveStatus
-	| 'settings'                    // ResourceSettings
 	| 'routing.accessPolicies'      // ResourceRoutingAccessPolicies
 	| 'routing.policyDevices'       // ResourceRoutingPolicyDevices
 	| 'routing.policyInterfaces'    // ResourceRoutingPolicyInterfaces
@@ -39,9 +42,7 @@ export type ResourceKey =
 	| 'keendnsCloud'                // ResourceKeenDNSCloud — модуль KeenDNS Cloud
 	| 'singbox.router.desyncScan'   // ResourceSingboxDesyncScan — ход подбора desync
 	| 'obfuscator.binaries'         // ResourceObfuscatorBinaries — установка/удаление бинарей wg-obfuscator
-	| 'routesMigration'             // ResourceRoutesMigration — перенос правил NDMS в firc
-	| 'modules'                     // публикует ядро 3.0, не Go-константа: состояния и установка модулей
-	| ModuleResourceKey;            // ключи модулей (lib/modules/resources.ts); публикует модуль, не Go-константа
+	| 'routesMigration';            // ResourceRoutesMigration — перенос правил NDMS в firc
 
 /**
  * Resource key → list of polling stores. Multiple stores can register under
@@ -56,7 +57,7 @@ const registry = new Map<string, { store: PollingStore<unknown>; skipReason?: st
  * Register a polling store under a resource key. Call this once per store,
  * typically at store construction. Subsequent `invalidateResource(key)` calls
  * will trigger an immediate refetch on all stores registered for that key.
- * Typed by `ResourceKey` so typos become compile errors rather than silent
+ * Typed by the key unions so typos become compile errors rather than silent
  * invalidation misses.
  *
  * `skipReason` — причина подсказки, по которой этот стор НЕ перезапрашивается
@@ -64,7 +65,7 @@ const registry = new Map<string, { store: PollingStore<unknown>; skipReason?: st
  * того, что стор показывает: `pingcheck` приходит на каждую проверку, а
  * снимку туннелей важна только смена состояния.
  */
-export function registerStore<T>(resource: ResourceKey, store: PollingStore<T>, skipReason?: string): void {
+export function registerStore<T>(resource: ResourceKey | LegacyResourceKey, store: PollingStore<T>, skipReason?: string): void {
 	const stores = registry.get(resource) ?? [];
 	stores.push({ store: store as PollingStore<unknown>, skipReason });
 	registry.set(resource, stores);
@@ -101,7 +102,7 @@ function notifyListeners(resource: string, reason?: string): void {
 	}, LISTENER_COALESCE_MS);
 }
 
-export function onResourceInvalidated(resource: ResourceKey, fn: (reason?: string) => void): () => void {
+export function onResourceInvalidated(resource: ResourceKey | LegacyResourceKey, fn: (reason?: string) => void): () => void {
 	const set = listeners.get(resource) ?? new Set();
 	set.add(fn);
 	listeners.set(resource, set);
@@ -111,15 +112,16 @@ export function onResourceInvalidated(resource: ResourceKey, fn: (reason?: strin
 }
 
 /**
- * Trigger `invalidate()` on all stores registered under `resource`. No-op if
- * no store is registered — either because the resource key is unknown, or
- * because the store has not been migrated to createPollingStore yet.
+ * Trigger `invalidate()` on all stores registered under `resource`.
  *
  * Accepts plain `string` because this is called from the SSE listener with
- * payload that is unknown at compile time; the no-op-on-unknown-key behaviour
- * is intentional.
+ * payload that is unknown at compile time. Незнакомый ключ — строка в консоль;
+ * `x-…` — сторонний модуль, его ключей оболочка не знает.
  */
 export function invalidateResource(resource: string, reason?: string): void {
+	if (!KNOWN_KEYS.has(resource) && !resource.startsWith('x-')) {
+		console.warn(`events: unknown resource key "${resource}"`);
+	}
 	for (const { store, skipReason } of registry.get(resource) ?? []) {
 		if (skipReason && reason === skipReason) continue;
 		store.invalidate();

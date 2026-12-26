@@ -65,7 +65,7 @@ const basePolling: PollingStore<TunnelsSnapshot> = createPollingStore<TunnelsSna
 	fetchTunnels,
 	// Без таймера (F983): штамп рукопожатия sysfs-поллер кладёт в tunnel:traffic
 	// раз в 30 с при открытой панели, остальное приходит подсказками ресурса.
-	{ staleTime: 5_000, pollInterval: 0 }
+	{ staleTime: 5_000 }
 );
 
 registerStore('tunnels', basePolling);

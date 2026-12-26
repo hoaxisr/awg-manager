@@ -11,7 +11,7 @@ import type { UpdateSnapshotsData } from '$lib/types';
 
 export const updateSnapshots: PollingStore<UpdateSnapshotsData> = createPollingStore<UpdateSnapshotsData>(
 	() => api.listUpdateSnapshots(),
-	{ staleTime: 5_000, pollInterval: 0 }
+	{ staleTime: 5_000 }
 );
 
 registerStore('updateSnapshots', updateSnapshots);

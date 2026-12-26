@@ -31,7 +31,7 @@ async function fetchStatus(): Promise<SingboxStatus> {
 
 export const singboxStatus: PollingStore<SingboxStatus> = createPollingStore<SingboxStatus>(
 	fetchStatus,
-	{ staleTime: 30_000, pollInterval: 0 }
+	{ staleTime: 30_000 }
 );
 
 registerStore('singbox.status', singboxStatus);
@@ -45,7 +45,7 @@ async function fetchTunnels(): Promise<SingboxTunnel[]> {
 
 export const singboxTunnels: PollingStore<SingboxTunnel[]> = createPollingStore<SingboxTunnel[]>(
 	fetchTunnels,
-	{ staleTime: 5_000, pollInterval: 0 }
+	{ staleTime: 5_000 }
 );
 
 registerStore('singbox.tunnels', singboxTunnels);

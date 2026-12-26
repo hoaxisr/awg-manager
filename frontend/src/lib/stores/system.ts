@@ -17,7 +17,6 @@ import type { SystemInfo } from '$lib/types';
 
 export const systemInfo: PollingStore<SystemInfo> = createPollingStore<SystemInfo>(() => api.getSystemInfo(), {
 	staleTime: 30_000,
-	pollInterval: 0,
 });
 
 registerStore('sysInfo', systemInfo);
