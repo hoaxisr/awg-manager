@@ -240,3 +240,29 @@ describe('вход на всю оболочку', () => {
 		expect(hasSecrets(sessionStorage)).toBe(true);
 	});
 });
+
+describe('без входа', () => {
+	it('форма ведёт к соглашению', async () => {
+		open();
+		await waitFor(() => expect(password()).toBeInTheDocument());
+		expect(screen.getByRole('link', { name: m.login_terms_link() }).getAttribute('href')).toBe('/terms');
+		expect(screen.getByText(m.login_hint_router())).toBeInTheDocument();
+	});
+
+	it('/terms показывает соглашение без формы и меню', async () => {
+		h.url = 'http://router/terms';
+		open();
+		await waitFor(() => expect(calls('/api/auth/status')).toHaveLength(1));
+		expect(screen.getByText('страница')).toBeInTheDocument();
+		expect(password()).toBeNull();
+		expect(menu()).toBeNull();
+		expect(Source.all).toHaveLength(0);
+	});
+
+	it('другой адрес — форма, а не страница', async () => {
+		h.url = 'http://router/terms-of-something';
+		open();
+		await waitFor(() => expect(password()).toBeInTheDocument());
+		expect(screen.queryByText('страница')).toBeNull();
+	});
+});
