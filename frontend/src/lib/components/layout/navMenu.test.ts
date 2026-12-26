@@ -26,6 +26,7 @@ const TABLE: [string, string][] = [
 	['singbox', '/routing?tab=singbox'],
 	['autolist', '/routing?tab=autolist'],
 	['geodata', '/routing?tab=geodata'],
+	['external-access', '/external-access'],
 	['settings', '/settings'],
 	['updates', '/updates'],
 	['packages', '/diagnostics?tab=system&view=packages'],

@@ -41,6 +41,8 @@ export type ResourceKey =
 	| 'obfuscator.binaries'         // ResourceObfuscatorBinaries — установка/удаление бинарей wg-obfuscator
 	| 'routesMigration'             // ResourceRoutesMigration — перенос правил NDMS в firc
 	| 'modules'                     // публикует ядро 3.0, не Go-константа: состояния и установка модулей
+	| 'ports'                       // публикует ядро 3.0: порты на WAN
+	| 'publications'                // публикует ядро 3.0: имена KeenDNS
 	| ModuleResourceKey;            // ключи модулей (lib/modules/resources.ts); публикует модуль, не Go-константа
 
 /**
