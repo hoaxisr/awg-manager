@@ -53,7 +53,9 @@ scripts/split-ui.mjs     splits one frontend build into the shell and module par
 scripts/file-size-gate.mjs, .jscpd.json   file size and new duplicates (Hard rules); test: scripts/file-size-gate.test.mjs
 ```
 
-`awgm-core serve --listen` takes any IPv4 `address:port`. Everything except `GET /api/health`, the
+`awgm-core serve` listens on `127.0.0.1` and on the addresses of the interfaces chosen in `core.json`
+(`listen`, by default `Bridge0` and port 2222). `--listen <IPv4:port>` replaces all of them with exactly that
+address; `0.0.0.0` is refused. Everything except `GET /api/health`, the
 panel files (`ui.rs`: not under `/api/`), the login endpoints and the `public` paths of modules needs a
 session or the API key (`awgm-core api --key-file`).
 A new endpoint is protected by itself; the open ones are listed in `guard::class`.
