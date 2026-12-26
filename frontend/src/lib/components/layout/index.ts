@@ -6,6 +6,7 @@ export { default as EmptyState } from './EmptyState.svelte';
 export { default as LoadError } from './LoadError.svelte';
 export { default as SaveError } from './SaveError.svelte';
 export { default as ModuleDown } from './ModuleDown.svelte';
+export { default as LinkLost } from './LinkLost.svelte';
 export { default as AppHeader } from './AppHeader.svelte';
 export { default as BrandLogoMark } from './BrandLogoMark.svelte';
 export { default as DevelopFeedbackFab } from './DevelopFeedbackFab.svelte';

@@ -75,6 +75,41 @@ describe('coreFetch', () => {
 		expect(seen).toHaveLength(2);
 	});
 
+	// Мутации: 401 не отменяет; отменяет и вопросы о входе; отмена на все будущие запросы → красный.
+	it('core_401_aborts_inflight', async () => {
+		// Как настоящий fetch: до ответа отвергается по сигналу.
+		const hang = () =>
+			fetchMock.mockImplementationOnce(
+				(_url: string, { signal }: RequestInit) =>
+					new Promise((_done, fail) => signal?.addEventListener('abort', () => fail(signal.reason as Error))),
+			);
+		const seen = (p: Promise<unknown>) => {
+			const end = vi.fn();
+			p.then(() => end('ответ'), (e: Error) => end(e.name));
+			return end;
+		};
+		for (let i = 0; i < 3; i++) hang();
+		const plain = seen(coreFetch('/api/tunnels'));
+		const own = seen(coreFetch('/api/modules', { signal: new AbortController().signal }));
+		const status = seen(coreFetch('/api/auth/status'));
+
+		answer(401, '{"code":"auth_failed","message":"m"}');
+		await failure(coreFetch('/api/x'));
+		expect(plain).not.toHaveBeenCalled();
+
+		answer(401, '{"code":"session_expired","message":"m"}');
+		expect(await failure(coreFetch('/api/x'))).toMatchObject({ code: 'session_expired' });
+		await new Promise((done) => setTimeout(done));
+		expect(plain.mock.calls).toEqual([['AbortError']]);
+		expect(own.mock.calls).toEqual([['AbortError']]);
+		expect(status).not.toHaveBeenCalled();
+
+		hang();
+		const next = seen(coreFetch('/api/tunnels'));
+		await new Promise((done) => setTimeout(done));
+		expect(next).not.toHaveBeenCalled();
+	});
+
 	it('returns undefined on 204', async () => {
 		answer(204, null);
 		expect(await coreFetch('/api/x', { method: 'DELETE' })).toBeUndefined();

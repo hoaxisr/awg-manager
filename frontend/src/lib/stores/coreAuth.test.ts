@@ -158,6 +158,18 @@ describe('coreAuth', () => {
 		expect(get(coreAuth)).toMatchObject({ authenticated: true, login: 'admin' });
 	});
 
+	// Мутация: выход запросы не отменяет → красный.
+	it('logout aborts requests in flight', async () => {
+		await signedIn();
+		answer(200, []);
+		await coreFetch('/api/tunnels');
+		const { signal } = fetchMock.mock.calls.at(-1)![1] as { signal: AbortSignal };
+		expect(signal.aborted).toBe(false);
+		answer(204);
+		await coreAuth.logout();
+		expect(signal.aborted).toBe(true);
+	});
+
 	it('logout: signed out only when the core has agreed', async () => {
 		await signedIn();
 		fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));

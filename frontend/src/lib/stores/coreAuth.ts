@@ -1,6 +1,6 @@
 // Вход в ядро 3.0 (panel.md B15–B18). Вход панели 2.x — stores/auth.ts, живёт отдельно.
 import { writable } from 'svelte/store';
-import { ApiError, authGeneration, authRenewed, coreFetch, onAuthLoss, type AuthLoss } from '$lib/api/core';
+import { ApiError, abortInFlight, authGeneration, authRenewed, coreFetch, onAuthLoss, type AuthLoss } from '$lib/api/core';
 import { m } from '$lib/i18n';
 
 export type AuthMethod = 'router' | 'entware';
@@ -73,6 +73,7 @@ function createCoreAuth() {
 		/** Отказ — сессия на роутере осталась, и состояние прежнее. */
 		async logout(): Promise<void> {
 			await coreFetch('/api/auth/logout', { method: 'POST' });
+			abortInFlight();
 			update((s) => ({ ...s, ...signedOut, lost: null }));
 		},
 	};

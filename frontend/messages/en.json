@@ -7682,6 +7682,8 @@
 	"module_down_outdated": "The “{title}” component is not running: it needs an update",
 	"module_down_silent": "The “{title}” component is not responding",
 	"module_down_retry": "Check again",
+	"link_lost": "No connection to the core",
+	"link_version_mismatch": "Panel version {shell} does not match core {core}: reinstall the package",
 	"servers_wg_save_partial_note": "What was already applied stays in effect.",
 	"servers_wg_asc_unverified": "The server was created, but its obfuscation is not confirmed — check its settings",
 	"servers_reset_failed": "Not reset",

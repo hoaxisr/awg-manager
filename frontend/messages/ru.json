@@ -7968,6 +7968,8 @@
 	"module_down_outdated": "Компонент «{title}» не запущен: его нужно обновить",
 	"module_down_silent": "Компонент «{title}» не отвечает",
 	"module_down_retry": "Проверить снова",
+	"link_lost": "Нет связи с ядром",
+	"link_version_mismatch": "Панель версии {shell} не подходит ядру {core}: переустановите пакет",
 	"servers_wg_save_partial_note": "Уже применённое осталось в силе.",
 	"servers_wg_asc_unverified": "Сервер создан, но маскировка не подтверждена — проверьте её настройки",
 	"servers_reset_failed": "Не сброшено",
