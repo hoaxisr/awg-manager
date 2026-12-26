@@ -83,7 +83,7 @@ describe('порты', () => {
 			['443 TCP', 'Серверы VLESS', 'Открыт', 'Закрыть'],
 			['8443 TCP', 'Telegram-прокси', 'Не открыт Порт занят другой программой. Выберите другой на странице компонента.', ''],
 			['2053 TCP', 'Серверы VLESS', 'Закрыт Правило удалили на роутере. Чтобы открыть порт, включите доступ на странице компонента.', ''],
-			['5000 UDP', 'x-foo', 'Не открыт нет подключения к интернету', ''],
+			['5000 UDP', 'x-foo', 'Не открыт Нет подключения к интернету.', ''],
 		]);
 		expect(screen.getAllByRole('link', { name: 'Серверы VLESS' })[0].getAttribute('href')).toBe('/vless');
 		expect(screen.queryByRole('link', { name: 'x-foo' })).toBeNull();
@@ -94,7 +94,7 @@ describe('порты', () => {
 		await show([port(443)]);
 		await fireEvent.click(button('Закрыть'));
 		expect(dialog().getByText('Закрыть порт 443?')).toBeTruthy();
-		expect(dialog().getByText('«Серверы VLESS» перестанут принимать подключения из интернета. Открыть порт снова можно на странице компонента.')).toBeTruthy();
+		expect(dialog().getByText('Компонент «Серверы VLESS» перестанет принимать подключения из интернета. Открыть порт снова можно на странице компонента.')).toBeTruthy();
 		expect(api.closePort).not.toHaveBeenCalled();
 
 		await fireEvent.click(dialog().getByRole('button', { name: 'Отмена' }));
@@ -114,7 +114,7 @@ describe('порты', () => {
 		done();
 		await settled();
 		expect(screen.queryByRole('dialog')).toBeNull();
-		expect(cells()[0][2]).toBe('Закрыт порт закрыли в панели');
+		expect(cells()[0][2]).toBe('Закрыт Порт закрыли в панели.');
 	});
 
 	it('shows the refusal of the core in the dialog', async () => {
@@ -153,9 +153,9 @@ describe('имена KeenDNS', () => {
 			['tg.example.keenetic.pro/proxy', 'Telegram-прокси', 'Работает', 'Отключить'],
 			['stop.example.keenetic.pro', 'Серверы VLESS', 'Не работает Компонент остановлен.', 'Отключить'],
 			['home.example.keenetic.pro', 'Серверы VLESS', 'Не работает Имя «home» уже занято на роутере. Выберите другое на странице компонента.', 'Отключить'],
-			['bad.example.keenetic.pro', 'Серверы VLESS', 'Не работает роутер отказал', 'Отключить'],
-			['left.example.keenetic.pro', '—', 'Не работает владельцев нет, запись ещё не снята', 'Отключить'],
-			['big.example.keenetic.pro', 'Серверы VLESS', 'Работает долгие закачки не действуют', 'Отключить'],
+			['bad.example.keenetic.pro', 'Серверы VLESS', 'Не работает Роутер отказал.', 'Отключить'],
+			['left.example.keenetic.pro', '—', 'Не работает Владельцев нет, запись ещё не снята.', 'Отключить'],
+			['big.example.keenetic.pro', 'Серверы VLESS', 'Работает Долгие закачки не действуют.', 'Отключить'],
 		]);
 		expect(screen.getByText('Работают по HTTPS, порты для них открывать не нужно.')).toBeTruthy();
 	});
