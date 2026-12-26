@@ -1,0 +1,9 @@
+{
+  "path": ["rust/crates", "frontend/src"],
+  "minTokens": 60,
+  "minLines": 6,
+  "mode": "weak",
+  "format": ["rust", "typescript", "svelte", "css"],
+  "ignore": ["**/testdata/**", "**/*.gen.ts"],
+  "ignorePattern": ["(?m)^\\s*(pub(\\([a-z]+\\))? )?use [^;]*;", "(?m)^import [^;]*;"]
+}

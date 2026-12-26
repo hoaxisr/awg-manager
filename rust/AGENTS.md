@@ -50,6 +50,7 @@ scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts
 scripts/fetch-shoes.sh   the `shoes` executor from its pinned release; test: scripts/fetch-shoes.test.sh
 scripts/rust-size-gate.sh, scripts/rust-dev-gate.sh   release gates: size, no `dev` feature
 scripts/split-ui.mjs     splits one frontend build into the shell and module parts
+scripts/file-size-gate.mjs, .jscpd.json   file size and new duplicates (Hard rules); test: scripts/file-size-gate.test.mjs
 ```
 
 `awgm-core serve --listen` takes any IPv4 `address:port`. Everything except `GET /api/health`, the
@@ -90,6 +91,15 @@ cargo +1.96.0 clippy --locked --manifest-path rust/Cargo.toml --all-targets --fe
 All of them must pass. The `dev` feature only allows running a module outside the release catalog
 and `file:///` archive links; it must never reach a release binary (`scripts/rust-dev-gate.sh`). Do
 not silence clippy with `#[allow]` unless a comment next to it says why.
+
+CI also compares the branch with its base: big files must not grow and new duplicates must not appear
+(Hard rules). Commit first — the size check reads commits:
+
+```
+B=$(git merge-base HEAD origin/module/30-with-rust)
+node scripts/file-size-gate.mjs $B
+(cd frontend && npm ci) && frontend/node_modules/.bin/jscpd --baseline-from-ref $B --fail-on-new-clones --new-only
+```
 
 Router binaries: `scripts/build-rust.sh <mipsel|mips|aarch64|all>` → `build/rust/<arch>/<bin>`,
 static musl. It builds `awgm-core` and `awgm-fetch`, then the release modules (`MODS`) in a separate
@@ -156,6 +166,14 @@ Stop and ask when the request has several readings, or something is unclear. Sta
 - **Minimal code.** Nothing speculative: no features beyond the task, no configurability nobody
   asked for, no abstraction for a single use, no handling of impossible cases. If 200 lines could
   be 50, rewrite.
+- **No duplicated code.** Look for an existing piece before writing: `awgm-proto`, `awgm-devkit`, the
+  crate's neighbours, `frontend/src/lib/components/ui`, `frontend/src/lib/utils`. If something close
+  exists, extract the shared part and move both places to it; a second copy is not accepted, in tests
+  either. CI rejects a new clone of 60 tokens; imports do not count.
+- **A new feature is a new file.** A big file only gets the wiring (route, field, call), and gives up
+  at least as many lines as it takes. Limits, in lines: Rust code 500, inline tests 300, a test file
+  1000, `.svelte` 300, other `.ts` and `.css` 500. A new file stays within them; a file already over
+  a limit must not grow. There is no exception list.
 - **Surgical changes.** Touch only what the task requires; do not reformat or refactor neighbours.
   Follow the repository's conventions for naming and layout; follow engineering standards for
   correctness, failure behaviour and secrets even where neighbouring code does not — and say so.
