@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use tokio::time::Instant;
 
@@ -12,6 +12,7 @@ use super::reason::Reason;
 use super::record::{Backend, Tunnel, WanRef};
 use super::world::World;
 use crate::ndms::ifaces::Iface;
+use crate::sys::clock::unix_now;
 use crate::sys::netdev::{self, DevKind};
 use crate::sys::wgnl::{self, Family};
 
@@ -78,7 +79,8 @@ pub async fn observe(w: &World, t: &Tunnel, mem: &Mem) -> Observed {
 /// списка туннелей, а не на туннель — иначе при зависшем ndm GET ждал бы N × 30 с
 /// (финальное ревью I3).
 pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<String, Iface>>) -> Observed {
-    let (handshake, rx, tx) = counters(w, t).await;
+    let (handshake, bytes) = counters(w, t).await;
+    let (rx, tx) = bytes.unwrap_or_default();
     let state = match (map, &mem.reason) {
         // Р19: вычисляется на каждый запрос, в `mem` не попадает.
         (None, _) => State::Error(Reason::NdmsSilent),
@@ -115,14 +117,13 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
 }
 
 fn fresh(hs: u64) -> bool {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    now.saturating_sub(hs) < HANDSHAKE_FRESH.as_secs()
+    unix_now().saturating_sub(hs) < HANDSHAKE_FRESH.as_secs()
 }
 
 /// Рукопожатие (последнее по пирам) и счётчики: kernel — устройства, nativewg — сумма по
-/// пирам. Ошибка netlink — рукопожатия нет, состояние от неё не зависит.
-async fn counters(w: &World, t: &Tunnel) -> (Option<u64>, u64, u64) {
-    let Some(l) = t.link() else { return (None, 0, 0) };
+/// пирам; `None` — не прочитались. Ошибка netlink — рукопожатия нет, состояние от неё не зависит.
+pub(super) async fn counters(w: &World, t: &Tunnel) -> (Option<u64>, Option<(u64, u64)>) {
+    let Some(l) = t.link() else { return (None, None) };
     let family = match t.backend() {
         Backend::Kernel => Family::Amneziawg,
         Backend::NativeWg => Family::Wireguard,
@@ -130,11 +131,11 @@ async fn counters(w: &World, t: &Tunnel) -> (Option<u64>, u64, u64) {
     let (wg, dev) = (w.wg.clone(), l.kernel().to_owned());
     let peers = tokio::task::spawn_blocking(move || wg.peers(family, &dev)).await.ok().and_then(Result::ok);
     let handshake = peers.as_ref().and_then(|p| p.iter().filter_map(|p| p.last_handshake).max());
-    let (rx, tx) = match t.backend() {
-        Backend::Kernel => wgnl::iface_bytes(&w.sysfs, l.kernel()).unwrap_or_default(),
-        Backend::NativeWg => peers.iter().flatten().fold((0, 0), |(rx, tx), p| (rx + p.rx, tx + p.tx)),
+    let bytes = match t.backend() {
+        Backend::Kernel => wgnl::iface_bytes(&w.sysfs, l.kernel()),
+        Backend::NativeWg => peers.map(|p| p.iter().fold((0, 0), |(rx, tx), p| (rx + p.rx, tx + p.tx))),
     };
-    (handshake, rx, tx)
+    (handshake, bytes)
 }
 
 /// Память пуста (рестарт ядра) — kernel: WAN маршрута до endpoint; nativewg: явная привязка.

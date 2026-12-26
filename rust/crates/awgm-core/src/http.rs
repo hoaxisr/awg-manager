@@ -63,11 +63,13 @@ use crate::sys::stats::{self, Stats};
 use crate::tunnel::parse;
 use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
+use crate::tunnel::traffic::{self, Traffic};
 
 #[derive(Clone)]
 pub struct App {
     pub system: Arc<System>,
     pub stats: Stats,
+    pub traffic: Traffic,
     pub tunnels: Tunnels,
     pub modules: Modules,
     pub exclusive: Exclusive,
@@ -118,6 +120,7 @@ pub fn router(app: App) -> Router {
         .route("/api/kmod/reload", post(kmod_reload))
         .route("/api/system", get(system::system))
         .route("/api/system/stats", get(stats::get_view))
+        .route("/api/traffic", get(traffic::get_view))
         .route("/api/wan", get(|State(t): State<Tunnels>| async move { Json(t.wan_list().await) }))
         .route("/api/modules", get(modules_list))
         .route("/api/modules/catalog", get(modules_catalog))

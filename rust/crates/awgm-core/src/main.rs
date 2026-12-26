@@ -526,7 +526,7 @@ pub(crate) async fn serve_with(
     tunnel::events::spawn(w.store.subscribe(), w.bus.clone());
     let (ndms, store, proc) = (w.ndms.clone(), w.store.clone(), w.proc.clone());
     let access = Access::open(env.paths.run.join(AUTH_FILE), files, ndms.clone(), store.clone(), bus.clone(), boot_secs);
-    let tunnels = supervisor::spawn(w, hooks, env.rand, unix_now);
+    let tunnels = supervisor::spawn(w.clone(), hooks, env.rand, unix_now);
     let reader_end = running.reader_end();
     let cs_path = env.paths.run.join(CORE_SOCK_FILE);
     let mut died = false;
@@ -545,6 +545,7 @@ pub(crate) async fn serve_with(
             let ports_task = ports.start(env.modules_read);
             let ingress = Ingress::new(ingress::ADDR, ingress::MAX_CONNS, modules.clone());
             let stats = sys::stats::spawn(proc.clone(), under(&env.root, sys::stats::THERMAL), bus.clone(), ndms.ifaces().clone());
+            let traffic = tunnel::traffic::spawn(w, unix_now);
             let nginx = Nginx::new(env.root, run, Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
             let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc, ingress.clone(), nginx);
             let publications_task = publications.start(env.modules_read);
@@ -556,7 +557,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            let app = App { system, stats: stats.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone() };
+            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone() };
             gate.open(http::router(app), access.auth.clone(), modules.clone());
             log::info("ядро готово");
             tokio::select! {
@@ -572,6 +573,7 @@ pub(crate) async fn serve_with(
             publications_task.abort();
             ingress.shutdown();
             stats.shutdown();
+            traffic.shutdown();
             (served, settled)
         }
     };
