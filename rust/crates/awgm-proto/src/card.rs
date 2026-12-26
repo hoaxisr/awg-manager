@@ -39,6 +39,14 @@ pub fn l10n(ru: impl Into<String>, en: impl Into<String>) -> L10n {
     L10n { ru: ru.into(), en: en.into() }
 }
 
+/// Не длиннее `max` символов; обрезанное кончается многоточием, как у панели.
+pub fn cut(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_owned();
+    }
+    s.chars().take(max.saturating_sub(1)).chain(['…']).collect()
+}
+
 /// Не больше `room` строк: не поместившиеся заменяет последняя — сколько их.
 pub fn fit(mut rows: Vec<Row>, room: usize) -> Vec<Row> {
     if rows.len() > room {
