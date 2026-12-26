@@ -251,7 +251,11 @@ impl Manifest {
                 return if plain_path(s) && under(s, &own) { Ok(()) } else { bad(field, s, &format!("у стороннего компонента — {own:?} или ниже, без символов % ; ? # и сегментов . и ..")) };
             }
             let path = s.split(['?', '#']).next().unwrap_or_default();
-            match ["/x", "/_x", "/_app", "/api"].into_iter().find(|b| under(path, b)) {
+            // `..`, `.` и `%` браузер или маршрутизатор панели свернёт — занятое начало иначе не увидеть.
+            if !plain_path(path) {
+                return bad(field, s, "путь без //, .., сегмента . и символов % ;");
+            }
+            match ["/x", "/_x", "/_app", "/api", "/mcp", "/.well-known"].into_iter().find(|b| under(path, b)) {
                 Some(b) => bad(field, s, &format!("начало {b}/ занято")),
                 None => Ok(()),
             }
@@ -671,7 +675,7 @@ mod tests {
         check(
             &[("menu[0].href", |v, s| v["menu"][0]["href"] = json!(s)), ("ui.routes[0]", |v, s| v["ui"]["routes"][0] = json!(s))],
             &["", "a/b", "//evil.example/x", "/\\evil.example", "/a\\b", "/a b", "/я", "/a\nb", "/a\u{202e}b", &long(257)],
-            &["/", "/a", "/a//b?c=%20&d#e", &long(256)],
+            &["/", "/a", "/a/b?c=%20&d#e", &long(256)],
         );
         check(
             &[("menu[0].id", |v, s| v["menu"][0]["id"] = json!(s)), ("menu[0].section.id", |v, s| v["menu"][0]["section"] = json!({"id": s, "label": {"ru": "В", "en": "V"}, "icon": "globe"}))],
@@ -707,11 +711,17 @@ mod tests {
     #[test]
     fn manifest_catalog_routes_not_reserved() {
         for (field, put) in ADDRESSES {
-            for bad in ["/x", "/x/a", "/_x/a", "/_app", "/_app/a", "/api", "/api/m/ingress", "/api?a"] {
+            for bad in ["/x", "/x/a", "/_x/a", "/_app", "/_app/a", "/api", "/api/m/ingress", "/api?a", "/mcp", "/mcp/a", "/.well-known", "/.well-known/x"] {
                 refused(with(|v| put(v, bad)), field);
             }
-            for ok in ["/xray", "/x-a", "/apis", "/_apps", "/a/api"] {
+            for ok in ["/xray", "/x-a", "/apis", "/_apps", "/a/api", "/mcpx"] {
                 Manifest::parse(&with(|v| put(v, ok))).unwrap();
+            }
+        }
+        // Записи, которые браузер или маршрутизатор панели свернёт в занятое начало.
+        for (field, put) in ADDRESSES {
+            for bad in ["/a/../x/x-foo", "/./_app/a", "/%78/x-foo"] {
+                refused(with(|v| put(v, bad)), field);
             }
         }
         // Манифесты модулей из дерева правилу отвечают.

@@ -540,6 +540,18 @@ pub struct Lockout {
 
 /// Чтения для входа паролем роутера (П6).
 impl Ndms {
+    /// Смещение пояса роутера от UTC сейчас, секунды к востоку. NDMS не ответил или форма иная — `None`.
+    pub async fn utc_offset(&self) -> Option<i64> {
+        let v = self.rci.get("show/clock/date").await.ok()?;
+        let tz = v.get("tz")?.get(0)?;
+        let dst = match v.get("dst")?.as_str()? {
+            "active" => tz.get("dstoffset")?.as_i64()?,
+            "inactive" => 0,
+            _ => return None,
+        };
+        tz.get("stdoffset")?.as_i64()?.checked_add(dst)
+    }
+
     /// На каждую попытку, без кэша.
     pub async fn http_config(&self) -> Result<HttpConfig, RciError> {
         const PATH: &str = "show/rc/ip/http";

@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use awgm_proto::catalog::Catalog;
 use awgm_proto::check::TunnelCheck;
@@ -34,6 +34,7 @@ use axum::serve::IncomingStream;
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::{Semaphore, SetOnce};
 
 use crate::auth::Auth;
@@ -48,14 +49,25 @@ use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer, OpError, Pending, Refused, Removal, Settings};
 use crate::module::ports::{PortKey, Ports};
 use crate::module::publications::{Overview, Publications};
+use crate::ndms::firmware::Release;
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
 use crate::tunnel::checks::LogEntry;
+use crate::tunnel::parse;
 use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
 
+/// Неизменное за жизнь процесса — для `GET /api/system` (system B15).
+#[derive(Default)]
+pub struct System {
+    pub release: Option<Release>,
+    /// Старт ядра, секунды Unix.
+    pub started: u64,
+}
+
 #[derive(Clone)]
 pub struct App {
+    pub system: Arc<System>,
     pub tunnels: Tunnels,
     pub modules: Modules,
     pub exclusive: Exclusive,
@@ -104,6 +116,8 @@ pub fn router(app: App) -> Router {
         .route("/api/pingcheck/run", post(check_run))
         .route("/api/kmod", get(|State(t): State<Tunnels>| async move { Json(t.kmod()) }))
         .route("/api/kmod/reload", post(kmod_reload))
+        .route("/api/system", get(system))
+        .route("/api/wan", get(|State(t): State<Tunnels>| async move { Json(t.wan_list().await) }))
         .route("/api/modules", get(modules_list))
         .route("/api/modules/catalog", get(modules_catalog))
         .route("/api/modules/update", post(modules_update))
@@ -365,15 +379,56 @@ async fn view(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Respons
     Ok(Json(out(&v)).into_response())
 }
 
+/// Тело туннеля; вместо `interface` и `peer` может быть `conf` — текст `.conf` (panel В2). Ни
+/// текст, ни ключи из него в отказ не попадают.
+fn tunnel_body<T: DeserializeOwned>(b: &Bytes, edit: bool) -> Result<T, ApiError> {
+    let mut v: Value = tunnel_json(b)?;
+    let Some(o) = v.as_object_mut() else { return tunnel_json(b) };
+    let Some(conf) = o.remove("conf") else { return tunnel_json(b) };
+    let bad = |m: String| ApiError::new(Code::InvalidBody, m);
+    if o.contains_key("interface") || o.contains_key("peer") {
+        return Err(bad("conf — вместо interface и peer, а не вместе с ними".to_owned()));
+    }
+    let Value::String(text) = conf else { return Err(bad("conf: ожидается текст .conf".to_owned())) };
+    let (interface, mut peer) = parse::conf(&text).map_err(|e| bad(format!("conf: {e}")))?;
+    // Правка заменяет пира целиком: без PresharedKey в файле прежний снимается.
+    if edit {
+        peer.preshared_key.get_or_insert_default();
+    }
+    o.insert("interface".to_owned(), serde_json::json!(interface));
+    o.insert("peer".to_owned(), serde_json::json!(peer));
+    serde_json::from_value(v).map_err(tunnel_error)
+}
+
+/// [`body`] для тела туннеля.
+pub(crate) fn tunnel_json<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
+    serde_json::from_slice(b).map_err(tunnel_error)
+}
+
+/// В теле туннеля бывают ключи, а serde повторяет значение: наружу — имя поля или место.
+fn tunnel_error(e: serde_json::Error) -> ApiError {
+    let m = e.to_string();
+    // Незнакомое имя поля — тоже ввод вызывающего: длинное не повторяется.
+    let unknown = m.strip_prefix("unknown field `").and_then(|r| r.split_once('`')).is_some_and(|(n, _)| n.len() <= 40);
+    let m = if unknown || m.starts_with("missing field `") {
+        m
+    } else if e.line() == 0 {
+        "неверное значение в теле".to_owned()
+    } else {
+        format!("неверное значение в теле: строка {}, столбец {}", e.line(), e.column())
+    };
+    ApiError::new(Code::InvalidBody, m)
+}
+
 async fn create(State(t): State<Tunnels>, Raw(b): Raw) -> Result<Response, ApiError> {
-    let c: TunnelCreate = body(&b)?;
+    let c: TunnelCreate = tunnel_body(&b, false)?;
     let id = t.create(c).await?;
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response())
 }
 
 async fn edit(State(t): State<Tunnels>, Path(s): Path<String>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let id = id(&s)?;
-    let e: TunnelEdit = body(&b)?;
+    let e: TunnelEdit = tunnel_body(&b, true)?;
     t.edit(&id, e).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -392,6 +447,22 @@ async fn start(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Status
 async fn stop(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<StatusCode, ApiError> {
     t.set_enabled(&id(&s)?, false).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// system B15: что за роутер и сборка. Флагов «какая прошивка» нет — только возможности.
+async fn system(State(a): State<App>) -> Json<serde_json::Value> {
+    let offset = a.tunnels.utc_offset().await;
+    let r = a.system.release.as_ref();
+    Json(serde_json::json!({
+        "version": crate::VERSION,
+        "arch": ARCH,
+        "model": r.map(|r| &r.model),
+        "firmware": r.map(|r| format!("{}.{:02}.{}.{}", r.fw.major, r.fw.minor, r.stage, r.build)),
+        "time": SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+        "offset": offset,
+        "startedAt": a.system.started,
+        "backends": { "nativewg": r.is_some_and(Release::supports_nativewg), "kernel": a.tunnels.kmod() },
+    }))
 }
 
 /// Проверки туннелей (pingcheck B18–B21).
@@ -577,6 +648,17 @@ async fn modules_list(State(a): State<App>) -> Response {
     Json(out).into_response()
 }
 
+#[derive(Serialize)]
+struct ExternalOut<'a> {
+    name: &'a ModuleName,
+    title: &'a L10n,
+    description: &'a L10n,
+    group: ShellSection,
+    author: &'a str,
+    url: &'a str,
+    installed: bool,
+}
+
 /// Строка `GET /api/modules/catalog` (В1): модуль, у которого есть архив под это ядро.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -662,6 +744,18 @@ async fn modules_catalog(State(a): State<App>) -> Response {
             installed: a.modules.state(e.name.as_str()).is_some(),
         })
     }).collect();
+    // Сторонние из нашего списка (B29): только с архивом под это ядро. Ссылка — из репозитория, целиком.
+    let external: Vec<ExternalOut> = a.installer.catalog().external.iter().filter_map(|e| {
+        Some(ExternalOut {
+            url: e.archives.get(ARCH)?,
+            name: &e.name,
+            title: &e.title,
+            description: &e.description,
+            group: e.group,
+            author: &e.author,
+            installed: a.modules.state(e.name.as_str()).is_some(),
+        })
+    }).collect();
     let v = a.installer.view();
     let operation = v.operation.map(|(name, kind)| {
         let mut op = serde_json::json!({ "id": v.id, "name": name, "kind": kind, "cancellable": v.cancellable, "steps": v.steps });
@@ -673,7 +767,7 @@ async fn modules_catalog(State(a): State<App>) -> Response {
     let pending = v.pending.as_ref().map(|p| pending_out(p, &a.modules, usage.ubifs));
     let installed: serde_json::Map<_, _> = usage.installed.iter().map(|(n, (all, replaced))| (n.to_string(), serde_json::json!({ "diskBytes": all, "replacedBytes": replaced }))).collect();
     Json(serde_json::json!({
-        "modules": modules, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error,
+        "modules": modules, "external": external, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error,
         "freeBytes": usage.free, "reserveBytes": disk::SPACE_RESERVE, "installed": installed,
     })).into_response()
 }
@@ -1084,6 +1178,7 @@ mod tests {
         access: Access,
         app: Router,
         catalog: Catalog,
+        system: Arc<System>,
         _hooks: mpsc::Sender<Hook>,
     }
 
@@ -1093,6 +1188,11 @@ mod tests {
 
     /// `up` — поднятый туннель `UP`, пробы — эти.
     async fn hx_with(up: Option<&Arc<FakeProbe>>) -> Hx {
+        hx_prep(up, |_, _| {}).await
+    }
+
+    /// `prep` — до старта супервизора.
+    async fn hx_prep(up: Option<&Arc<FakeProbe>>, prep: impl FnOnce(&FakeNdms, &World)) -> Hx {
         let f = FakeNdms::start(KN1810).await;
         let d = TmpDir::new("http");
         let (mut w, _rec, _dns, _wg) = test_world(&f, &d).await;
@@ -1100,6 +1200,7 @@ mod tests {
             w.probe = p.clone();
             crate::tunnel::world::test_up(&w, &f, UP).await;
         }
+        prep(&f, &w);
         let (hooks, rx) = mpsc::channel(HOOKS_CAP);
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
@@ -1107,8 +1208,9 @@ mod tests {
         let access = access(&w, &d);
         let ports = crate::testutil::ports(&w, Modules::fixed(Vec::new()));
         let publications = crate::testutil::publications(&w, Modules::fixed(Vec::new()));
-        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, ports, publications, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access.clone() });
-        Hx { _f: f, d, w, t, access, app, catalog: crate::module::disk::empty_catalog(), _hooks: hooks }
+        let system = Arc::new(System { release: None, started: 1 });
+        let app = router(App { system: system.clone(), tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, ports, publications, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access.clone() });
+        Hx { _f: f, d, w, t, access, app, catalog: crate::module::disk::empty_catalog(), system, _hooks: hooks }
     }
 
     fn create_body(name: &str, wan: Value) -> Value {
@@ -1157,7 +1259,7 @@ mod tests {
             let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
             let ports = crate::testutil::ports(&self.w, m.clone());
             let publications = crate::testutil::publications(&self.w, m.clone());
-            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, ports, publications, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: self.access.clone() });
+            self.app = router(App { system: self.system.clone(), tunnels: self.t.clone(), modules: m.clone(), exclusive, ports, publications, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: self.access.clone() });
             m
         }
 
@@ -1613,6 +1715,32 @@ mod tests {
         m.shutdown().await;
     }
 
+    // B29. Мутации: архив не под `ARCH` не отсеян; `url` чужой архитектуры; `installed` всегда
+    // false или true → красный.
+    #[tokio::test]
+    async fn modules_catalog_lists_external_b29() {
+        let mut x = hx().await;
+        let other = if ARCH == "mipsel" { "mips" } else { "mipsel" };
+        let ext = |name: &str, archs: Value| {
+            json!({"name": name, "title": {"ru": "Т", "en": "T"}, "description": {"ru": "р", "en": "d"}, "group": "servers", "author": "Автор", "archives": archs})
+        };
+        let c = json!({"version": crate::VERSION, "modules": [], "external": [
+            ext("x-aa", json!({ARCH: "https://h/aa?v=1", other: "https://h/other"})),
+            ext("x-bb", json!({ARCH: "https://h/bb"})),
+            ext("x-cc", json!({other: "https://h/cc"})),
+        ]});
+        x.catalog = Catalog::parse(c.to_string().as_bytes()).unwrap();
+        let broken = Found::Broken(Broken { name: "x-aa".parse().unwrap(), version: None, reason: "x".into() });
+        let m = x.registry(Registry::new(vec![broken]).unwrap());
+        let (s, v) = x.call("GET", "/api/modules/catalog", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let row = |name: &str, url: &str, installed: bool| {
+            json!({"name": name, "title": {"ru": "Т", "en": "T"}, "description": {"ru": "р", "en": "d"}, "group": "servers", "author": "Автор", "url": url, "installed": installed})
+        };
+        assert_eq!(v["external"], json!([row("x-aa", "https://h/aa?v=1", true), row("x-bb", "https://h/bb", false)]));
+        m.shutdown().await;
+    }
+
     // Q11, Q14. Мутации: `source` всем с диска `catalog`; причина `outdated` стороннего — от каталога
     // выпуска → красный.
     #[tokio::test]
@@ -1655,7 +1783,8 @@ mod tests {
     #[tokio::test]
     async fn modules_list_entry_only_with_index_js() {
         let mut x = hx().await;
-        let d = x.d.join("mods");
+        // Каталог модулей — тот, из которого раздаёт `gate`.
+        let d = x.d.join("panel/opt/lib/awg-manager/modules");
         let at = |name: &str, contract: Option<u32>| {
             let mut i = test_module(&d, name, "exec sleep 1000");
             let m = Arc::make_mut(&mut i.manifest);
@@ -1675,7 +1804,21 @@ mod tests {
         for p in [&own_ui, &old_ui] {
             std::fs::write(p.join("index.js"), "").unwrap();
         }
-        let m = x.registry(Registry::new(vec![own, old, foo]).unwrap());
+        #[allow(unused_mut, reason = "без `dev` добавлять нечего")]
+        let mut all = vec![own, old, foo];
+        // `serve --module` dev-ядра: каталога версии раздача не видит — адреса нет.
+        #[cfg(feature = "dev")]
+        {
+            let (mut flag, ui) = at("x-dev", Some(1));
+            std::fs::write(ui.join("index.js"), "").unwrap();
+            if let Found::Ok(i) = &mut flag {
+                i.source = Source::Flag;
+            }
+            all.push(flag);
+        }
+        let m = x.registry(Registry::new(all).unwrap());
+        let (panel, gate) = x.gate();
+        gate.open(x.app.clone(), x.access.auth.clone(), m.clone());
         let entries = async || {
             let (_, v) = x.call("GET", "/api/modules", None).await;
             v.as_array().unwrap().iter().filter_map(|r| Some(json!([r["name"], r.get("entry")?]))).collect::<Vec<_>>()
@@ -1685,6 +1828,11 @@ mod tests {
         for file in ["index.js", "index.js.gz"] {
             std::fs::write(ui.join(file), "").unwrap();
             assert_eq!(entries().await, want, "{file}");
+            // По названному адресу вход отдаётся.
+            let peer = Peer { remote: "192.168.1.5:40000".parse().unwrap(), local: "192.168.1.1:80".parse().unwrap() };
+            let mut r = Request::builder().uri("/_x/x-foo/0.4.1/index.js").header("accept-encoding", "gzip").extension(ConnectInfo(peer));
+            r = r.header("host", "192.168.1.1");
+            assert_eq!(panel.clone().oneshot(r.body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK, "{file}");
             std::fs::remove_file(ui.join(file)).unwrap();
             assert_eq!(entries().await, Vec::<Value>::new(), "без {file}");
         }
@@ -2334,5 +2482,171 @@ mod tests {
         }
         assert_eq!((x.logged(1).await["entries"][0]["ok"].clone(), p.count()), (json!(true), 1));
         assert_eq!(x.admitted("GET", "/api/pingcheck", ("cookie", &x.login())).await.status(), StatusCode::OK);
+    }
+
+    // --- Сведения о системе, список WAN, `.conf` (panel В1, В2) ---
+
+    const CONF: &str = "[Interface]\nPrivateKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=\nAddress = 10.0.0.7/32\n\
+        [Peer]\nPublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nPresharedKey = CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=\n\
+        Endpoint = 192.0.2.7:51820\n";
+
+    fn conf_body(name: &str, conf: Value) -> Value {
+        json!({"name": name, "backend": "kernel", "defaultRoute": false, "wan": "auto", "conf": conf})
+    }
+
+    /// Ни приватного, ни общего ключа (открытый ключ пира в ответах есть).
+    fn no_key(text: &str) {
+        for k in [PRIV, PSK] {
+            assert!(!text.contains(&k[..20]), "{text}");
+        }
+    }
+
+    // Мутация: поле `isOS5`/`supports*` в ответе.
+    #[tokio::test]
+    async fn system_has_no_firmware_flags() {
+        let mut x = hx().await;
+        let (s, v) = x.call("GET", "/api/system", None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&v), ["arch", "backends", "firmware", "model", "offset", "startedAt", "time", "version"]);
+        assert_eq!(keys(&v["backends"]), ["kernel", "nativewg"]);
+        assert_eq!((&v["model"], &v["firmware"], &v["offset"], &v["backends"]["nativewg"]), (&Value::Null, &Value::Null, &Value::Null, &json!(false)));
+        assert_eq!(v["backends"]["kernel"], x.call("GET", "/api/kmod", None).await.1);
+        assert_eq!((&v["version"], &v["arch"], &v["startedAt"]), (&json!(crate::VERSION), &json!(ARCH), &json!(1)));
+        assert!(v["time"].as_u64().unwrap() > 1_700_000_000, "{v}");
+
+        let fw = crate::ndms::Firmware { major: 5, minor: 2 };
+        x.system = Arc::new(System { release: Some(Release { fw, stage: 'C', build: 2, model: "KN-1810".into() }), started: 7 });
+        x.modules(Vec::new());
+        let v = x.call("GET", "/api/system", None).await.1;
+        assert_eq!((&v["model"], &v["firmware"], &v["backends"]["nativewg"]), (&json!("KN-1810"), &json!("5.02.C.2"), &json!(true)), "{v}");
+    }
+
+    // Мутация: без `dstoffset` / он же при `inactive` / 0 вместо `null`.
+    #[tokio::test]
+    async fn system_offset_comes_from_router_clock() {
+        for (body, want) in [
+            (r#"{"dst":"inactive","tz":[{"locality":"Europe/Moscow","stdoffset":10800,"dstoffset":3600,"usesdst":false,"rule":"MSK-3"}]}"#, json!(10800)),
+            (r#"{"dst":"active","tz":[{"stdoffset":-18000,"dstoffset":3600}]}"#, json!(-14400)),
+            (r#"{"dst":"active","tz":[{"stdoffset":0}]}"#, Value::Null),
+            (r#"{"tz":[{"stdoffset":10800,"dstoffset":0}]}"#, Value::Null),
+            (r#"{"dst":"inactive","tz":[]}"#, Value::Null),
+            ("not json", Value::Null),
+        ] {
+            let x = hx().await;
+            x._f.get_rule("/rci/show/clock/date", crate::testutil::Reply::Raw(body));
+            let v = x.call("GET", "/api/system", None).await.1;
+            assert_eq!(v["offset"], want, "{body}: {v}");
+        }
+    }
+
+    // Мутация: `label` из id при непустом описании / пустой список.
+    #[tokio::test]
+    async fn http_wan_lists_router_exits() {
+        let x = hx_prep(None, |f, w| {
+            f.rule("\"name\":\"PPPoE0\"", crate::testutil::Reply::Raw(r#"{"show":{"interface":{"system-name":"ppp0"}}}"#));
+            std::fs::create_dir_all(w.sysfs.join("ppp0")).unwrap();
+            w.ndms.ifaces().apply(Hook {
+                kind: crate::ndms::hooks::HookKind::IfLayerChanged,
+                id: "PPPoE0".into(),
+                system_name: "ppp0".into(),
+                layer: "ipv4".into(),
+                level: "running".into(),
+                address: String::new(),
+            });
+        })
+        .await;
+        x.t.sync().await;
+        let (s, v) = x.call("GET", "/api/wan", None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let desc = serde_json::from_str::<Value>(KN1810).unwrap()["PPPoE0"]["description"].as_str().unwrap_or_default().to_owned();
+        assert!(!desc.is_empty());
+        assert_eq!(v, json!([{"id": "PPPoE0", "label": desc, "up": true}]));
+    }
+
+    // Мутация: `conf` не подставляется вместо `interface`/`peer`; правка оставляет прежний PSK.
+    #[tokio::test]
+    async fn create_and_edit_from_conf() {
+        let x = hx().await;
+        let (s, text) = x.raw("POST", "/api/tunnels", &conf_body("c", json!(CONF)).to_string()).await;
+        assert_eq!(s, StatusCode::CREATED, "{text}");
+        no_key(&text);
+        let id = serde_json::from_str::<Value>(&text).unwrap()["id"].as_str().unwrap().to_owned();
+        let t = x.disk()["tunnels"][&id].clone();
+        assert_eq!((&t["interface"]["privateKey"], &t["interface"]["addresses"], &t["peer"]["presharedKey"]), (&json!(PRIV), &json!(["10.0.0.7/32"]), &json!(PSK)), "{t}");
+        no_key(&x.raw("GET", &format!("/api/tunnels/{id}"), "").await.1);
+
+        let next = CONF.replace("10.0.0.7", "10.0.0.8").replace(&format!("PresharedKey = {PSK}\n"), "");
+        let (s, text) = x.raw("PUT", &format!("/api/tunnels/{id}"), &json!({ "conf": next }).to_string()).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{text}");
+        let t = x.disk()["tunnels"][&id].clone();
+        assert_eq!((&t["name"], &t["interface"]["addresses"]), (&json!("c"), &json!(["10.0.0.8/32"])), "{t}");
+        assert!(t["peer"].get("presharedKey").is_none(), "{t}");
+    }
+
+    // Мутация: при обоих берётся одно из двух.
+    #[tokio::test]
+    async fn create_refuses_conf_with_interface() {
+        let x = hx().await;
+        for extra in ["interface", "peer"] {
+            let mut b = conf_body("c", json!(CONF));
+            b[extra] = create_body("c", json!("auto"))[extra].clone();
+            let (s, text) = x.raw("POST", "/api/tunnels", &b.to_string()).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{extra}: {text}");
+            assert!(text.contains("conf"), "{text}");
+            no_key(&text);
+        }
+        assert_eq!(x.call("GET", "/api/tunnels", None).await.1, json!([]));
+    }
+
+    // Мутация: значение поля или сам `conf` в тексте отказа.
+    #[tokio::test]
+    async fn http_conf_refusal_carries_no_key() {
+        let x = hx().await;
+        let interface = |line: String| json!(CONF.replace("[Peer]", &format!("{line}\n[Peer]")));
+        let bad = [
+            (json!(CONF.replace("192.0.2.7:51820", PSK)), "conf"),
+            (json!(CONF.replace(PRIV, &PRIV[..40])), "conf"),
+            (json!([CONF]), "conf"),
+            (json!({ CONF: 1 }), "conf"),
+            (interface(format!("H1 = {PRIV}")), "H1"),
+            (interface(format!("RekeyAfterTime = {PSK}")), "RekeyAfterTime"),
+            (interface(format!("I1 = <r {PRIV}>")), "I1"),
+        ];
+        for (conf, word) in bad {
+            let (s, text) = x.raw("POST", "/api/tunnels", &conf_body("c", conf).to_string()).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{text}");
+            assert!(text.contains(word), "{text}");
+            no_key(&text);
+        }
+    }
+
+    // Отказ на тело туннеля называет поле или место, но не значение; длинное имя поля тоже.
+    #[tokio::test]
+    async fn http_body_refusal_carries_no_value() {
+        let x = hx().await;
+        let id = x.create("t", json!("auto")).await;
+        let with = |k: &str, v: Value| {
+            let mut b = create_body("c", json!("auto"));
+            b[k] = v;
+            b.to_string()
+        };
+        let bad = [
+            with("interface", json!(CONF)),
+            with("wan", json!({ "tunnel": PRIV })),
+            with("backend", json!(PRIV)),
+            with(PRIV, json!(1)),
+            json!(CONF).to_string(),
+        ];
+        for b in &bad {
+            for (m, path) in [("POST", "/api/tunnels".to_owned()), ("PUT", format!("/api/tunnels/{id}"))] {
+                let (s, text) = x.raw(m, &path, b).await;
+                assert_eq!(s, StatusCode::BAD_REQUEST, "{b}: {text}");
+                no_key(&text);
+            }
+        }
+        // Короткое незнакомое имя поля остаётся в тексте.
+        let (_, text) = x.raw("POST", "/api/tunnels", &with("colour", json!(1))).await;
+        assert!(text.contains("colour"), "{text}");
     }
 }

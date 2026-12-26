@@ -55,15 +55,21 @@
 		});
 	}
 
-	async function probe(e: SubmitEvent): Promise<void> {
-		e.preventDefault();
-		if (!url || operation) return;
+	const listed = $derived(catalog?.external.filter((e) => !e.installed) ?? []);
+
+	async function check(link: string, sent?: () => void): Promise<void> {
+		if (!link || operation) return;
 		updating = null;
 		await send(async () => {
-			await probeThirdParty(url);
-			// В ссылке бывает ключ доступа: дальше показывается только адрес от ядра.
-			url = '';
+			await probeThirdParty(link);
+			sent?.();
 		});
+	}
+
+	async function probe(e: SubmitEvent): Promise<void> {
+		e.preventDefault();
+		// В ссылке бывает ключ доступа: дальше показывается только адрес от ядра.
+		await check(url, () => (url = ''));
 	}
 
 	async function confirm({ name, sha256 }: Pending): Promise<void> {
@@ -157,6 +163,20 @@
 			</Button>
 		</div>
 	{:else}
+		{#each listed as e (e.name)}
+			<div class="listed">
+				<span class="name">{e.title[locale.current]}</span>
+				<Button
+					variant="secondary"
+					size="md"
+					ariaLabel={m.components_third_check_named({ name: e.title[locale.current] })}
+					disabled={request.busy || operation !== null}
+					onclick={() => void check(e.url)}>{m.common_check()}</Button
+				>
+				<p class="about">{e.description[locale.current]}</p>
+				<p class="about">{m.components_third_author()}: {e.author}</p>
+			</div>
+		{/each}
 		<form class="link" onsubmit={probe}>
 			<div class="field">
 				<Input
@@ -188,6 +208,37 @@
 	.third {
 		margin-top: 32px;
 		padding-bottom: 16px;
+	}
+
+	.listed {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 0 12px;
+		padding: 10px 12px;
+		border-bottom: 1px solid var(--color-border);
+		font-size: 14px;
+		overflow-wrap: anywhere;
+	}
+
+	.name {
+		color: var(--color-text-primary);
+	}
+
+	.about {
+		grid-column: 1 / -1;
+		margin: 4px 0 0;
+		font-size: 13px;
+		color: var(--color-text-muted);
+	}
+
+	.about:empty {
+		display: none;
+	}
+
+	/* Подпись поля сидит на его рамке: вплотную к линии строки не ставить. */
+	.listed + .link {
+		margin-top: 20px;
 	}
 
 	.loading {

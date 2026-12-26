@@ -1,4 +1,4 @@
-import type { CatalogEntry, CatalogView, L10n, ModuleRow, Operation, Pending } from '$lib/api/coreModules';
+import type { CatalogEntry, CatalogExternal, CatalogView, L10n, ModuleRow, Operation, Pending } from '$lib/api/coreModules';
 
 export const both = (s: string): L10n => ({ ru: s, en: s });
 
@@ -32,9 +32,23 @@ export function entry(name: string, over: Partial<CatalogEntry> = {}): CatalogEn
 	};
 }
 
+export function external(name: string, over: Partial<CatalogExternal> = {}): CatalogExternal {
+	return {
+		name,
+		title: both(name),
+		description: both(''),
+		group: 'servers',
+		author: 'Ivan',
+		url: `https://example.org/${name}`,
+		installed: false,
+		...over,
+	};
+}
+
 export function catalog(over: Partial<CatalogView> = {}): CatalogView {
 	return {
 		modules: [],
+		external: [],
 		operation: null,
 		errors: {},
 		pending: null,

@@ -117,6 +117,11 @@ impl WanModel {
         changes
     }
 
+    /// Все выходы в интернет модели, по возрастанию id.
+    pub fn all(&self) -> impl Iterator<Item = &Wan> {
+        self.wans.values()
+    }
+
     /// Поднятый с наибольшим `priority`, при равенстве — меньший id.
     pub fn preferred(&self) -> Option<&Wan> {
         self.best(|w| w.up)

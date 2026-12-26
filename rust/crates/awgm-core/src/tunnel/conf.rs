@@ -130,8 +130,8 @@ pub fn check(t: &Tunnel, release: Option<&Release>) -> Result<(), String> {
     check_tags(p)?;
     check_awg3(p)?;
     check_headers(p)?;
-    if let Some(k) = t.peer().persistent_keepalive.as_deref().filter(|k| !record::is_keepalive(k)) {
-        return Err(format!("PersistentKeepalive = {k:?}: число 1…65535 или диапазон min-max"));
+    if t.peer().persistent_keepalive.as_deref().is_some_and(|k| !record::is_keepalive(k)) {
+        return Err("PersistentKeepalive: число 1…65535 или диапазон min-max".to_owned());
     }
     Ok(())
 }
@@ -351,7 +351,7 @@ fn check_tags(p: &AwgParams) -> Result<(), String> {
             }
             let arg = arg.trim();
             if !(digits(arg) && arg.parse::<u64>().is_ok_and(|n| n <= MAX_SPLITTABLE_TAG)) {
-                return Err(format!("{slot}: неверный тег <{tag} {arg}> — размер 0…{MAX_SPLITTABLE_TAG}"));
+                return Err(format!("{slot}: неверный тег <{tag}> — размер 0…{MAX_SPLITTABLE_TAG}"));
             }
         }
     }
@@ -370,7 +370,7 @@ fn check_awg3(p: &AwgParams) -> Result<(), String> {
     ];
     for (name, (_, v)) in names.into_iter().zip(awg3_ranges(p)) {
         if !v.is_empty() && u16_range(v).is_none() {
-            return Err(format!("{name} = {v:?}: укажите число 0-65535 или диапазон min-max"));
+            return Err(format!("{name}: укажите число 0-65535 или диапазон min-max"));
         }
     }
     if p.header_protection_key.is_empty() {
@@ -404,7 +404,7 @@ fn check_headers(p: &AwgParams) -> Result<(), String> {
             Some((a, b)) => u32(a).zip(u32(b)).filter(|(a, b)| a <= b),
             None => u32(&v).map(|n| (n, n)),
         };
-        r[i] = range.ok_or_else(|| format!("H{} = {v:?}: ожидается число или диапазон min-max", i + 1))?;
+        r[i] = range.ok_or_else(|| format!("H{}: ожидается число или диапазон min-max", i + 1))?;
         shown[i] = v;
     }
     for i in 0..4 {
@@ -873,5 +873,26 @@ mod tests {
             let t = raw(&base, |v| v["peer"]["persistentKeepalive"] = json!(k));
             assert_eq!(check(&t, Some(&r)).is_ok(), ok, "{k}");
         }
+    }
+
+    // Значения полей в тексте отказа нет: по ошибке там бывает ключ.
+    #[test]
+    fn conf_refusals_carry_no_value() {
+        const S: &str = "SECRETsecretSECRETsecretSECRETsecretSECRET1=";
+        type Case = (&'static str, fn(&mut AwgParams));
+        let cases: &[Case] = &[
+            ("H1", |p| p.h1 = S.into()),
+            ("RekeyAfterTime", |p| p.rekey_after_time = S.into()),
+            ("I1", |p| p.i1 = format!("<r {S}>")),
+        ];
+        for (field, f) in cases {
+            let mut p = AwgParams::default();
+            f(&mut p);
+            let t = raw(&tunnel(|_| {}), |v| v["interface"]["awg"] = serde_json::to_value(&p).unwrap());
+            let e = check(&t, None).unwrap_err();
+            assert!(e.starts_with(field) && !e.contains("SECRET"), "{field}: {e}");
+        }
+        let t = raw(&tunnel(|_| {}), |v| v["peer"]["persistentKeepalive"] = S.into());
+        assert!(!check(&t, None).unwrap_err().contains("SECRET"));
     }
 }

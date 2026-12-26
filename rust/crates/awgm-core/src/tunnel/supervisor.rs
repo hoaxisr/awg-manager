@@ -91,6 +91,15 @@ enum Msg {
     Probe(oneshot::Sender<()>),
 }
 
+/// Строка `GET /api/wan`.
+#[derive(Debug, serde::Serialize)]
+pub struct WanEntry {
+    pub id: String,
+    /// Описание интерфейса в NDMS; пустое — id.
+    pub label: String,
+    pub up: bool,
+}
+
 #[derive(Clone)]
 pub struct Tunnels {
     x: Arc<Inner>,
@@ -405,6 +414,23 @@ impl Tunnels {
     /// Выходы в интернет; пусто — нет ни одного или список интерфейсов ещё не прочитан.
     pub fn wans(&self) -> watch::Receiver<Wans> {
         self.x.wans.subscribe()
+    }
+
+    /// Смещение пояса роутера — для «Обзора».
+    pub async fn utc_offset(&self) -> Option<i64> {
+        self.x.w.ndms.utc_offset().await
+    }
+
+    /// Выходы в интернет, какими их видит модель WAN (B26), с названиями.
+    pub async fn wan_list(&self) -> Vec<WanEntry> {
+        let map = self.map().await;
+        let wan = lock(&self.x.wan);
+        wan.all()
+            .map(|w| {
+                let description = map.as_ref().and_then(|m| m.get(&w.id)).map(|i| i.description.as_str()).filter(|d| !d.is_empty());
+                WanEntry { id: w.id.clone(), label: description.unwrap_or(&w.id).to_owned(), up: w.up }
+            })
+            .collect()
     }
 
     pub fn kmod(&self) -> KmodStatus {
@@ -1095,6 +1121,25 @@ mod tests {
 
     fn id(s: &str) -> TunnelId {
         s.parse().unwrap()
+    }
+
+    // Мутация: `wan_list` без модели (вся карта) или модель без `own`.
+    #[tokio::test(start_paused = true)]
+    async fn wan_list_excludes_own_tunnels() {
+        let mut x = sx().await;
+        x.add(A, Backend::Kernel, 0, "disabled", None, |_| {}).await;
+        x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
+        // Обе записи для модели — выходы в интернет; первая — наша (`link`).
+        for (id, sys) in [("OpkgTun0", "eth8"), ("Other0", "eth9")] {
+            x.f.set_iface(id, json!({"type": "Unknown", "security-level": "public", "state": "up"}));
+            std::fs::create_dir_all(x.w.sysfs.join(sys)).unwrap();
+            x.w.ndms.ifaces().apply(layer(id, sys, "ipv4", "running"));
+        }
+        x.w.ndms.ifaces().mark_dirty();
+        x.go();
+        x.sync().await;
+        let ids: Vec<String> = x.t().wan_list().await.into_iter().map(|w| w.id).collect();
+        assert_eq!(ids, ["Other0", "PPPoE0"]);
     }
 
     // --- Команды пользователя: намерение до события (Review Focus 5) ---
