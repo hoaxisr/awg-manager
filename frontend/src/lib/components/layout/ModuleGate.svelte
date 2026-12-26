@@ -10,7 +10,7 @@
 	import ComponentActions, { runAction } from '$lib/components/updates/ComponentActions.svelte';
 	import ComponentReason from '$lib/components/updates/ComponentReason.svelte';
 	import FailureNotice from '$lib/components/updates/FailureNotice.svelte';
-	import { Request } from '$lib/components/updates/request.svelte';
+	import { Request } from '$lib/utils/request.svelte';
 	import { activeSteps, DOT, failures, progressText, refusal, stateStatus, stepStatus, titleOf, type Status } from '$lib/components/updates/view';
 	import { locale, m } from '$lib/i18n';
 	import type { GateCard } from '$lib/shell/gate';

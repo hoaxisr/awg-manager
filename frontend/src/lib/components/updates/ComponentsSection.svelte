@@ -9,7 +9,7 @@
 	import ComponentStateModal from './ComponentStateModal.svelte';
 	import type { ComponentsState } from './componentsState.svelte';
 	import FailureNotice from './FailureNotice.svelte';
-	import { Request } from './request.svelte';
+	import { Request } from '$lib/utils/request.svelte';
 	import { DOT, failures, progressText, refusal, tableRows, thirdFailure, titleOf } from './view';
 
 	interface Props {

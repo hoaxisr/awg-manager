@@ -2,8 +2,7 @@
 	// Выключатель, состояние маршрутизации и всё, что о ней стоит знать до правил.
 	import { m } from '$lib/i18n';
 	import { Badge, Button, Toggle } from '$lib/components/ui';
-	import { notifications } from '$lib/stores/notifications';
-	import { copyToClipboard } from '$lib/utils/clipboard';
+	import { copyNotify } from '$lib/utils/copyNotify';
 	import { ApiError } from '$lib/api/core';
 	import type { ShoesState } from './api';
 	import { errorText, holderName, lastErrorView, routesErrorText } from './errors';
@@ -60,11 +59,6 @@
 
 	const warned = $derived(draft && warnings(s, draft));
 	const unroutedRules = $derived(warned ? [...warned.unroutedByRow.keys()].sort((a, b) => a - b).map((row) => row + 1) : []);
-
-	async function copy(text: string) {
-		if (await copyToClipboard(text)) notifications.success(m.common_copied());
-		else notifications.error(m.diag_about_copy_failed());
-	}
 </script>
 
 {#snippet openFirc()}
@@ -170,7 +164,7 @@
 {#if view === 'on' || view === 'starting'}
 	<Notice text={m.m_shoes_dns_text()}>
 		{m.m_shoes_dns_title()} <b>{s.clientDns}</b>
-		<Button variant="link" onclick={() => copy(s.clientDns)}>{m.m_shoes_dns_copy()}</Button>
+		<Button variant="link" onclick={() => copyNotify(s.clientDns)}>{m.m_shoes_dns_copy()}</Button>
 	</Notice>
 {:else if view !== 'busy' && !noRules}
 	<p class="line kv-muted">

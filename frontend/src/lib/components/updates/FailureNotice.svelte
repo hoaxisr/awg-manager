@@ -5,7 +5,7 @@
 	import { m } from '$lib/i18n';
 	import { SaveError } from '$lib/components/layout';
 	import { Button, ConfirmModal } from '$lib/components/ui';
-	import { Request } from './request.svelte';
+	import { Request } from '$lib/utils/request.svelte';
 	import { refusal, type Failure } from './view';
 
 	interface Props {

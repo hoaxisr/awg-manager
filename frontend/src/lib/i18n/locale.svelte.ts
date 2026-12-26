@@ -65,8 +65,8 @@ let dateFormatPref = $state<DateFormat>(readDateFormat());
  * английский язык браузера американский, иначе en-GB (24 часа, день перед
  * месяцем, как в русском).
  */
-export function autoFormatLocale(): string {
-	if (current !== 'en') return 'ru-RU';
+export function autoFormatLocale(lang: Locale = current): string {
+	if (lang !== 'en') return 'ru-RU';
 	try {
 		const langs = navigator.languages?.length ? navigator.languages : [navigator.language];
 		const english = langs.find((l) => l.toLowerCase().startsWith('en'));

@@ -2,6 +2,7 @@
 @import '@skeletonlabs/skeleton';
 @import './lib/styles/ndw-tokens.css';
 @import './lib/styles/tunnel-layout.css';
+@import './lib/styles/kv-fields.css';
 
 /* ─── Self-hosted Roboto (Latin + Cyrillic subsets); 600/700 — синтетический жирный от 500 ─── */
 @font-face {
@@ -806,27 +807,6 @@ body:has(> .modal-backdrop) .toast-container {
 	flex-wrap: wrap;
 	gap: 8px 18px;
 	margin-top: 10px;
-}
-/* Поля раздела столбиком; kv-fields-row — поле и узкое рядом. */
-.kv-fields {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	margin-top: 8px;
-}
-.kv-fields > .kv-desc {
-	margin: 0;
-}
-.kv-fields-row {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) 120px;
-	align-items: start;
-	gap: 8px 12px;
-}
-@media (max-width: 600px) {
-	.kv-fields-row {
-		grid-template-columns: minmax(0, 1fr);
-	}
 }
 /* Ряд кнопок раздела (kv-links — только для ссылок-действий). */
 .kv-actions {

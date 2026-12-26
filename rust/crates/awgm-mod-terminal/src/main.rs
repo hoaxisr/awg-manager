@@ -325,7 +325,7 @@ mod tests {
         }
         let [MenuItem { section, id, href, order, .. }] = &m.menu[..] else { panic!("{:?}", m.menu) };
         assert_eq!(section, &Section::Shell(ShellSection::System));
-        assert_eq!((id.as_str(), href.as_str(), *order), ("terminal", "/terminal", 800));
+        assert_eq!((id.as_str(), href.as_str(), *order), ("terminal", "/terminal", 50));
         assert_eq!(m.ui.routes, ["/terminal"]);
     }
 }

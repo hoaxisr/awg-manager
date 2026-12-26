@@ -2,6 +2,7 @@
 // и при возврате на вкладку; таймеров нет (MODULES.md §6). Проверки приходят потоком ядра.
 import { onStream } from '$lib/api/events';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
+import { onTabVisible } from '$lib/utils/onTabVisible';
 import {
 	getCheckLog,
 	getKmodAvailable,
@@ -161,11 +162,6 @@ export class FreeVpnState {
 
 	/** Первая загрузка и подписки. Возвращает остановку: после неё не применяются и ответы в пути. */
 	start(): () => void {
-		const onVisible = () => {
-			if (document.visibilityState !== 'visible') return;
-			this.#reloadAll();
-			this.#readChecks();
-		};
 		const offs = [
 			onResourceInvalidated(FREEVPN_STATE, () => {
 				this.#tunnelsVersion++;
@@ -176,12 +172,14 @@ export class FreeVpnState {
 			onStream('pingcheck', (data) => this.#onCheck(data as CheckStreamEvent)),
 			// Пока соединения не было, проверки шли мимо.
 			onStream('connected', () => this.#readChecks()),
+			onTabVisible(() => {
+				this.#reloadAll();
+				this.#readChecks();
+			}),
 		];
-		document.addEventListener('visibilitychange', onVisible);
 		this.#reloadAll();
 		return () => {
 			for (const off of offs) off();
-			document.removeEventListener('visibilitychange', onVisible);
 			this.#stateSeq++;
 			this.#life++;
 			this.#tunnelsReading = null;

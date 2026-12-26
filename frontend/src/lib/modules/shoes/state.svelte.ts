@@ -3,6 +3,7 @@
 // прочитанная, `draft` — правки пользователя.
 import { ApiError } from '$lib/api/core';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
+import { onTabVisible } from '$lib/utils/onTabVisible';
 import {
 	disable,
 	enable,
@@ -159,24 +160,20 @@ export class ShoesPage {
 			this.#nodesFor = null;
 			void Promise.all([this.loadState(), this.loadModel(), this.loadTunnels()]);
 		};
-		const onvisible = () => {
-			if (document.visibilityState === 'visible') load();
-		};
 		const off = [
 			onResourceInvalidated('shoes.state', () => void this.loadState()),
 			// Держатель маршрутов меняется и без события модуля.
 			onResourceInvalidated('modules', () => void this.loadState()),
 			onResourceInvalidated('shoes.model', () => void this.loadModel()),
 			onResourceInvalidated('tunnels', () => void this.loadTunnels()),
+			onTabVisible(load),
 		];
-		document.addEventListener('visibilitychange', onvisible);
 		load();
 		return () => {
 			this.#live = false;
 			this.#queue = [];
 			// После осознанного ухода черновик уже чист.
 			kept = this.dirty ? { base: this.base!, draft: this.draft! } : null;
-			document.removeEventListener('visibilitychange', onvisible);
 			for (const stop of off) stop();
 		};
 	}

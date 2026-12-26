@@ -12,7 +12,7 @@
   "public": [],
   "menu": [
     {"section": "system", "id": "terminal", "href": "/terminal",
-     "label": {"ru": "Терминал", "en": "Terminal"}, "order": 800}
+     "label": {"ru": "Терминал", "en": "Terminal"}, "order": 50}
   ],
   "ui": {"routes": ["/terminal"]},
   "schema": 1
