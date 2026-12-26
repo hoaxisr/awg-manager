@@ -29,10 +29,6 @@ describe('порядок карточек «Обзора»: две колонк�
 		});
 	});
 
-	it('миграция линейного порядка: чётные индексы влево, нечётные вправо', () => {
-		expect(readOrder('["routing","traffic","system","tunnels","routing"]')).toEqual({ left: ['routing', 'system'], right: ['traffic', 'tunnels'] });
-	});
-
 	it('новая карточка — в короткую колонку, при равенстве в левую', () => {
 		const present = [...CORE_CARDS, 'shoes', 'x-telegram', 'freevpn'];
 		const want = { left: ['tunnels', 'traffic', 'x-telegram'], right: ['system', 'shoes', 'freevpn'] };

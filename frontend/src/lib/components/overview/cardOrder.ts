@@ -16,8 +16,7 @@ export const GRID_IDS = Symbol('overview-grid');
 
 const defaults = (): OverviewColumns => ({ left: [...DEFAULT_COLUMNS.left], right: [...DEFAULT_COLUMNS.right] });
 
-/** Сохранённое → колонки. Прежний линейный порядок: чётные индексы влево, нечётные
- *  вправо (так он и выглядел). Не строки и повторы выкинуты, незнакомые id остаются. */
+/** Сохранённое → колонки. Не строки и повторы выкинуты, незнакомые id остаются. */
 export function readOrder(raw: string | null): OverviewColumns {
 	let parsed: unknown = null;
 	try {
@@ -32,10 +31,6 @@ export function readOrder(raw: string | null): OverviewColumns {
 			seen.add(id);
 			return true;
 		});
-	if (Array.isArray(parsed)) {
-		const linear = keep(parsed);
-		return { left: linear.filter((_, i) => i % 2 === 0), right: linear.filter((_, i) => i % 2 === 1) };
-	}
 	if (parsed && typeof parsed === 'object' && 'left' in parsed && 'right' in parsed && Array.isArray(parsed.left) && Array.isArray(parsed.right)) {
 		return { left: keep(parsed.left), right: keep(parsed.right) };
 	}
