@@ -527,9 +527,8 @@ mod tests {
         w: World,
         t: Tunnels,
         x: Exclusive,
-        modules: Modules,
         ports: Ports,
-        publications: Publications,
+        app: crate::http::App,
         sock: PathBuf,
         _hooks: mpsc::Sender<Hook>,
     }
@@ -549,11 +548,12 @@ mod tests {
         let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), reg);
         exclusive.start().await;
         let modules = Modules::fixed(mods);
-        let ports = crate::testutil::ports(&w, modules.clone());
-        let publications = crate::testutil::publications(&w, modules.clone());
-        let cs = CoreSock { tunnels: Some(t.clone()), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() };
+        let app = crate::testutil::app(&w, &d, t.clone(), modules.clone(), crate::testutil::access(&w, &d));
+        let app = crate::http::App { exclusive: exclusive.clone(), ..app };
+        let ports = app.ports.clone();
+        let cs = CoreSock { tunnels: Some(t.clone()), ndms: w.ndms.clone(), store: w.store.clone(), bus: w.bus.clone(), modules, exclusive: exclusive.clone(), ports: ports.clone(), publications: app.publications.clone() };
         tokio::spawn(serve(l, router(cs), std::future::pending()));
-        Cx { f, d, w, t, x: exclusive, modules, ports, publications, sock: run.join(CORE_SOCK_FILE), _hooks: hooks }
+        Cx { f, d, w, t, x: exclusive, ports, app, sock: run.join(CORE_SOCK_FILE), _hooks: hooks }
     }
 
     async fn cx() -> Cx {
@@ -590,8 +590,7 @@ mod tests {
         async fn api(&self, method: &str, path: &str, body: Value) -> (u16, String) {
             let b = if body.is_null() { String::new() } else { body.to_string() };
             let req = axum::http::Request::builder().method(method).uri(path).body(axum::body::Body::from(b)).unwrap();
-            let app = crate::http::App { system: Default::default(), stats: crate::sys::stats::Stats::idle(), tunnels: self.t.clone(), modules: self.modules.clone(), exclusive: self.x.clone(), ports: self.ports.clone(), publications: self.publications.clone(), bus: self.w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()), access: crate::testutil::access(&self.w, &self.d) };
-            let resp = crate::http::router(app).oneshot(req).await.unwrap();
+            let resp = crate::http::router(self.app.clone()).oneshot(req).await.unwrap();
             let s = resp.status().as_u16();
             (s, String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
         }

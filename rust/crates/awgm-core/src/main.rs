@@ -30,7 +30,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use awgm_proto::catalog::Catalog;
 use awgm_proto::{CORE_SOCK_FILE, RUN_DIR, SPOOL_DIR};
@@ -58,6 +58,7 @@ use ndms::token::{self, SysNdmc, TOKEN_DESCRIPTION};
 use ndms::transport::RciConfig;
 use ndms::write::escape;
 use store::StoreHandle;
+use sys::clock::{boot_secs, unix_now};
 use sys::exec::{EXEC_TIMEOUT, SysRunner};
 use sys::nginx::Nginx;
 use sys::kmod::Kmod;
@@ -448,19 +449,6 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     serve_with(l, cfg, env, stop).await
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-/// Секунды с загрузки роутера вместе со сном; перевод часов их не двигает.
-fn boot_secs() -> u64 {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: `t` — наша живая timespec, больше вызов ничего не пишет.
-    let r = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) };
-    assert_eq!(r, 0, "CLOCK_BOOTTIME есть в каждом Linux с 2.6.39");
-    t.tv_sec as u64
-}
-
 /// HTTP, канал NDMS, туннели, `core.sock` и модули до `stop` или до конца читателя хуков.
 /// Порядок: HTTP сразу (до готовности — только `/api/health`, R001) → старт канала (`stop` во
 /// время старта бросает его: Drop читателя снимает spool) → туннели → `core.sock` → модули →
@@ -538,7 +526,7 @@ pub(crate) async fn serve_with(
     tunnel::events::spawn(w.store.subscribe(), w.bus.clone());
     let (ndms, store, proc) = (w.ndms.clone(), w.store.clone(), w.proc.clone());
     let access = Access::open(env.paths.run.join(AUTH_FILE), files, ndms.clone(), store.clone(), bus.clone(), boot_secs);
-    let tunnels = supervisor::spawn(w, hooks, env.rand, unix_now);
+    let tunnels = supervisor::spawn(w.clone(), hooks, env.rand, unix_now);
     let reader_end = running.reader_end();
     let cs_path = env.paths.run.join(CORE_SOCK_FILE);
     let mut died = false;
@@ -557,6 +545,7 @@ pub(crate) async fn serve_with(
             let ports_task = ports.start(env.modules_read);
             let ingress = Ingress::new(ingress::ADDR, ingress::MAX_CONNS, modules.clone());
             let stats = sys::stats::spawn(proc.clone(), under(&env.root, sys::stats::THERMAL), bus.clone(), ndms.ifaces().clone());
+            let traffic = tunnel::traffic::spawn(w, unix_now);
             let nginx = Nginx::new(env.root, run, Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
             let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc, ingress.clone(), nginx);
             let publications_task = publications.start(env.modules_read);
@@ -568,7 +557,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            let app = App { system, stats: stats.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone() };
+            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone() };
             gate.open(http::router(app), access.auth.clone(), modules.clone());
             log::info("ядро готово");
             tokio::select! {
@@ -584,6 +573,7 @@ pub(crate) async fn serve_with(
             publications_task.abort();
             ingress.shutdown();
             stats.shutdown();
+            traffic.shutdown();
             (served, settled)
         }
     };

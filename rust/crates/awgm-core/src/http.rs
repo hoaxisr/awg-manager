@@ -12,7 +12,6 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use awgm_proto::catalog::Catalog;
-use awgm_proto::check::TunnelCheck;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::events::{CoreEvent, Dep, ModuleState};
 use awgm_proto::exclusive::ExclusiveState;
@@ -37,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Semaphore, SetOnce};
 
+mod pingcheck;
 mod system;
 
 pub use system::System;
@@ -59,16 +59,17 @@ use crate::module::publications::{Overview, Publications};
 use crate::ndms::firmware::Release;
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
-use crate::tunnel::checks::LogEntry;
 use crate::sys::stats::{self, Stats};
 use crate::tunnel::parse;
 use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
+use crate::tunnel::traffic::{self, Traffic};
 
 #[derive(Clone)]
 pub struct App {
     pub system: Arc<System>,
     pub stats: Stats,
+    pub traffic: Traffic,
     pub tunnels: Tunnels,
     pub modules: Modules,
     pub exclusive: Exclusive,
@@ -111,14 +112,15 @@ pub fn router(app: App) -> Router {
         .route("/api/tunnels/{id}", get(view).put(edit).delete(delete))
         .route("/api/tunnels/{id}/start", post(start))
         .route("/api/tunnels/{id}/stop", post(stop))
-        .route("/api/tunnels/{id}/test/connectivity", post(connectivity))
-        .route("/api/pingcheck", get(checks))
-        .route("/api/pingcheck/log", get(check_log).delete(check_log_clear))
-        .route("/api/pingcheck/run", post(check_run))
+        .route("/api/tunnels/{id}/test/connectivity", post(pingcheck::connectivity))
+        .route("/api/pingcheck", get(pingcheck::checks))
+        .route("/api/pingcheck/log", get(pingcheck::check_log).delete(pingcheck::check_log_clear))
+        .route("/api/pingcheck/run", post(pingcheck::check_run))
         .route("/api/kmod", get(|State(t): State<Tunnels>| async move { Json(t.kmod()) }))
         .route("/api/kmod/reload", post(kmod_reload))
         .route("/api/system", get(system::system))
         .route("/api/system/stats", get(stats::get_view))
+        .route("/api/traffic", get(traffic::get_view))
         .route("/api/wan", get(|State(t): State<Tunnels>| async move { Json(t.wan_list().await) }))
         .route("/api/modules", get(modules_list))
         .route("/api/modules/catalog", get(modules_catalog))
@@ -322,6 +324,11 @@ pub(crate) fn body<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
     serde_json::from_slice(b).map_err(|e| ApiError::new(Code::InvalidBody, e.to_string()))
 }
 
+/// Значение `name` из строки запроса; без percent-декодирования.
+pub(crate) fn param<'a>(uri: &'a Uri, name: &str) -> Option<&'a str> {
+    uri.query()?.split('&').find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
+}
+
 /// Негодный id — такого туннеля нет.
 pub(crate) fn id(s: &str) -> Result<TunnelId, ApiError> {
     s.parse().map_err(|_| ApiError::new(Code::NotFound, format!("туннеля {s} нет")))
@@ -453,63 +460,6 @@ async fn start(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Status
 async fn stop(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<StatusCode, ApiError> {
     t.set_enabled(&id(&s)?, false).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Проверки туннелей (pingcheck B18–B21).
-async fn checks(State(t): State<Tunnels>) -> Response {
-    #[derive(Serialize)]
-    struct Out {
-        id: TunnelId,
-        check: TunnelCheck,
-    }
-    Json(t.checks().into_iter().map(|(id, check)| Out { id, check }).collect::<Vec<_>>()).into_response()
-}
-
-/// `?id=&after=`. Журнал — не о туннеле, а о пробах: неизвестный id — пустой ответ, а не 404.
-async fn check_log(State(t): State<Tunnels>, uri: Uri) -> Result<Response, ApiError> {
-    #[derive(Serialize)]
-    struct Out {
-        entries: Vec<LogEntry>,
-        next: u64,
-    }
-    let param = |name| uri.query()?.split('&').find_map(|p: &str| p.strip_prefix(name)?.strip_prefix('='));
-    let after = param("after").unwrap_or("0");
-    let after = after.parse().map_err(|_| ApiError::new(Code::InvalidBody, format!("after: {after} — не номер записи")))?;
-    let id = param("id").map(str::parse::<TunnelId>).transpose();
-    let (mut entries, next) = t.check_log(id.as_ref().ok().and_then(Option::as_ref), after);
-    if id.is_err() {
-        entries.clear();
-    }
-    Ok(Json(Out { entries, next }).into_response())
-}
-
-async fn check_log_clear(State(t): State<Tunnels>) -> StatusCode {
-    t.clear_check_log();
-    StatusCode::NO_CONTENT
-}
-
-async fn check_run(State(t): State<Tunnels>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Run {
-        id: Option<TunnelId>,
-    }
-    t.check_now(body::<Run>(&b)?.id.as_ref())?;
-    Ok(StatusCode::ACCEPTED)
-}
-
-async fn connectivity(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Response, ApiError> {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Out {
-        ok: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        latency_ms: Option<u32>,
-        #[serde(skip_serializing_if = "String::is_empty")]
-        reason: String,
-    }
-    let o = t.connectivity(&id(&s)?).await?.ok_or_else(|| ApiError::new(Code::TunnelNotRunning, "туннель не работает"))?;
-    Ok(Json(Out { ok: o.ok, latency_ms: o.latency_ms, reason: o.error }).into_response())
 }
 
 async fn kmod_reload(State(t): State<Tunnels>) -> Result<StatusCode, ApiError> {
@@ -1153,7 +1103,7 @@ mod tests {
     use crate::auth::session::{Method, Who};
     use crate::module::{Boot, Broken, Found, Installed, Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
-    use crate::testutil::{FakeNdms, TmpDir, access, guarded};
+    use crate::testutil::{self, FakeNdms, TmpDir, access, app as test_app, guarded};
     use crate::tunnel::observe::{Observed, State as St};
     use crate::bus::Event;
     use crate::tunnel::world::{World, test_world};
@@ -1200,12 +1150,9 @@ mod tests {
         let (hooks, rx) = mpsc::channel(HOOKS_CAP);
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
-        let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
         let access = access(&w, &d);
-        let ports = crate::testutil::ports(&w, Modules::fixed(Vec::new()));
-        let publications = crate::testutil::publications(&w, Modules::fixed(Vec::new()));
         let system = Arc::new(System { release: None, started: 1 });
-        let app = router(App { system: system.clone(), stats: Stats::idle(), tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, ports, publications, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access.clone() });
+        let app = router(App { system: system.clone(), ..test_app(&w, &d, t.clone(), Modules::fixed(Vec::new()), access.clone()) });
         Hx { _f: f, d, w, t, access, app, catalog: crate::module::disk::empty_catalog(), system, _hooks: hooks }
     }
 
@@ -1253,18 +1200,15 @@ mod tests {
             let p = Paths { run: self.d.join("run"), data: self.d.join("data"), fetch: self.d.join("awgm-fetch") };
             let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
             let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
-            let ports = crate::testutil::ports(&self.w, m.clone());
-            let publications = crate::testutil::publications(&self.w, m.clone());
-            self.app = router(App { system: self.system.clone(), stats: Stats::idle(), tunnels: self.t.clone(), modules: m.clone(), exclusive, ports, publications, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: self.access.clone() });
+            let app = test_app(&self.w, &self.d, self.t.clone(), m.clone(), self.access.clone());
+            self.app = router(App { system: self.system.clone(), exclusive, installer: Installer::idle(self.catalog.clone()), ..app });
             m
         }
 
         /// Запрос со страницы панели через допуск; `who` — заголовок входа.
         async fn admitted(&self, method: &str, path: &str, who: (&str, &str)) -> Response {
             let stack = guarded(self.app.clone(), self.access.auth.clone(), Modules::fixed(Vec::new()));
-            let peer = Peer { remote: "192.168.1.5:40000".parse().unwrap(), local: "192.168.1.1:80".parse().unwrap() };
-            let r = Request::builder().method(method).uri(path).header("host", "192.168.1.1").header("origin", "http://192.168.1.1");
-            stack.oneshot(r.header(who.0, who.1).extension(ConnectInfo(peer)).body(Body::empty()).unwrap()).await.unwrap()
+            testutil::from_page(stack, method, path, who).await
         }
 
         /// `Cookie` новой сессии.

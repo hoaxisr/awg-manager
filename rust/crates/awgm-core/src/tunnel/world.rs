@@ -118,7 +118,7 @@ pub(crate) async fn test_world(
 #[cfg(test)]
 pub(crate) async fn test_up(w: &World, fake: &crate::testutil::FakeNdms, id: &'static str) {
     use super::link::Link;
-    use super::record::{self, Backend, TunnelCreate, TunnelId};
+    use super::record::{self, Backend, TunnelCreate};
     use awgm_proto::check::CheckEdit;
     let iface = serde_json::json!({
         "description": format!("tun [awgm:{id}]"), "state": "up", "summary": {"layer": {"conf": "running"}}, "conf-layer": "running"
@@ -128,13 +128,18 @@ pub(crate) async fn test_up(w: &World, fake: &crate::testutil::FakeNdms, id: &'s
     w.ndms.ifaces().snapshot(std::time::Duration::MAX).await.unwrap();
     let link = Link::from_system(Backend::NativeWg, "Wireguard2".into(), "nwg2".into());
     let check = CheckEdit { target: Some("a.example".into()), ..CheckEdit::default() };
-    let c = TunnelCreate { backend: Backend::NativeWg, check: Some(check), ..record::sample("tun") };
+    test_record(w, id, TunnelCreate { enabled: true, backend: Backend::NativeWg, check: Some(check), ..record::sample("tun") }, Some(link)).await;
+}
+
+/// Запись туннеля мимо супервизора.
+#[cfg(test)]
+pub(crate) async fn test_record(w: &World, id: &'static str, c: super::record::TunnelCreate, link: Option<super::link::Link>) {
+    use super::record::{self, TunnelId};
     w.store
         .update(move |d| {
             let id: TunnelId = id.parse().unwrap();
             record::create(d, id.clone(), c, None, 1)?;
-            record::set_enabled(d, &id, true)?;
-            record::set_link(d, &id, Some(link))
+            record::set_link(d, &id, link)
         })
         .await
         .unwrap();

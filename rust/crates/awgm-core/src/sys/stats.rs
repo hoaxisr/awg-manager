@@ -10,10 +10,11 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::watch;
-use tokio::task::{AbortHandle, JoinSet};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use super::procfs::{kb, parse_stat, parse_uptime};
+use super::sampler::Sampler;
 use crate::bus::{Bus, Event};
 use crate::http::App;
 use crate::ndms::ifaces::Ifaces;
@@ -94,26 +95,12 @@ fn parse_temp(text: &str) -> Option<i16> {
     i16::try_from(c).ok().filter(|&c| c != 0)
 }
 
-#[derive(Clone)]
-pub struct Stats {
-    view: watch::Receiver<Value>,
-    task: AbortHandle,
-}
+pub type Stats = Sampler<Value>;
 
 impl Stats {
     /// Тело последнего замера; `null` — замера ещё не было.
     pub fn view(&self) -> Value {
-        self.view.borrow().clone()
-    }
-
-    /// Без сборщика — для тестов, которым замеры не нужны.
-    #[cfg(test)]
-    pub fn idle() -> Stats {
-        Stats { view: watch::channel(Value::Null).1, task: tokio::spawn(async {}).abort_handle() }
-    }
-
-    pub fn shutdown(&self) {
-        self.task.abort();
+        self.with(Value::clone)
     }
 }
 
@@ -130,9 +117,7 @@ pub async fn get_view(State(s): State<Stats>) -> Json<Value> {
 
 /// `proc` — `/proc`, `thermal` — файл `temp` датчика процессора.
 pub fn spawn(proc: PathBuf, thermal: PathBuf, bus: Bus, ifaces: Ifaces) -> Stats {
-    let (tx, view) = watch::channel(Value::Null);
-    let task = tokio::spawn(run(proc, thermal, bus, ifaces, tx)).abort_handle();
-    Stats { view, task }
+    Sampler::spawn(|view| run(proc, thermal, bus, ifaces, view))
 }
 
 async fn run(proc: PathBuf, thermal: PathBuf, bus: Bus, ifaces: Ifaces, view: watch::Sender<Value>) {
@@ -190,11 +175,9 @@ async fn run(proc: PathBuf, thermal: PathBuf, bus: Bus, ifaces: Ifaces, view: wa
 mod tests {
     use super::*;
     use crate::bus::SubKind;
-    use crate::testutil::{FakeNdms, TmpDir};
+    use crate::testutil::{FakeNdms, TmpDir, streamed};
     use crate::tunnel::world::{World, test_world};
     use serde_json::json;
-    use std::sync::Arc;
-    use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::time::sleep;
 
     const KN1810: &str = include_str!("../ndms/testdata/show_interface_kn1810.json");
@@ -256,15 +239,6 @@ mod tests {
 
     async fn hx() -> Hx {
         hx_prep(|_| {}).await
-    }
-
-    fn published(tap: &mut UnboundedReceiver<Arc<Event>>) -> Vec<Value> {
-        std::iter::from_fn(|| tap.try_recv().ok())
-            .filter_map(|e| match &*e {
-                Event::Stream { name, data } if name == "system.stats" => Some(data.clone()),
-                _ => None,
-            })
-            .collect()
     }
 
     fn len(v: &Value) -> usize {
@@ -336,11 +310,11 @@ mod tests {
         for i in 1..=9 {
             x.step(i).await;
         }
-        assert_eq!(published(&mut tap), Vec::<Value>::new());
+        assert_eq!(streamed(&mut tap, EVENT), Vec::<Value>::new());
         assert_eq!(len(&s.view()), 9);
         let _panel = x.w.bus.subscribe(SubKind::Panel).unwrap();
         x.step(10).await;
-        let got = published(&mut tap);
+        let got = streamed(&mut tap, EVENT);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0]["history"]["cpu"], json!([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
         assert_eq!(got[0], s.view());
