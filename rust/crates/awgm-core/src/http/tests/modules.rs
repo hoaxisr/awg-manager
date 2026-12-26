@@ -1,0 +1,161 @@
+//! `GET /api/modules`: строки списка.
+
+use super::*;
+
+// B14, B20. Повреждённый модуль — название из каталога выпуска, нет там — имя; `outdated`
+// вне каталога или без архива под это ядро — «в этом выпуске компонента нет» и без «Обновить», с
+// архивом — без причины. Мутации: название всегда имя; причина всем `outdated`; причина никому;
+// причина только по имени в каталоге → красный.
+#[tokio::test]
+async fn modules_list_broken_and_outdated_rows() {
+    let mut x = hx().await;
+    let h = "0".repeat(64);
+    let other = if ARCH == "mipsel" { "mips" } else { "mipsel" };
+    let entry = |n: &str, ru: &str, arch: &str| {
+        json!({"name": n, "title": {"ru": ru, "en": n}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
+            "archives": {arch: {"url": "https://h/a", "size": 1, "unpackedSize": 1, "sha256": h}}})
+    };
+    let c = json!({"version": crate::VERSION, "modules": [entry("aa", "Альфа", ARCH), entry("pp", "Пэ", ARCH), entry("qq", "Ку", other)]});
+    x.catalog = awgm_proto::catalog::Catalog::parse(c.to_string().as_bytes()).unwrap();
+    let d = x.d.join("mods");
+    let old = |name: &str| {
+        let mut i = test_module(&d, name, "exec sleep 1000");
+        Arc::make_mut(&mut i.manifest).version = "0.0.1".into();
+        i
+    };
+    let broken = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
+    let mut tap = x.w.bus.tap();
+    let reg = Registry::new(vec![broken("aa"), broken("zz"), Found::Ok(old("oo")), Found::Ok(old("pp")), Found::Ok(old("qq"))]).unwrap();
+    let m = x.registry(reg);
+    // Чужая версия не отдаётся и до того, как владелец поставил `outdated`. Мутация: отбирать по состоянию → красный.
+    assert_eq!(m.live_ui(), [("aa".parse().unwrap(), None), ("zz".parse().unwrap(), None)]);
+    until(&mut tap, &m, "oo", ModuleState::Outdated).await;
+    until(&mut tap, &m, "pp", ModuleState::Outdated).await;
+    until(&mut tap, &m, "qq", ModuleState::Outdated).await;
+    let (s, v) = x.call("GET", "/api/modules", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let row = |n: &str| v.as_array().unwrap().iter().find(|r| r["name"] == n).unwrap().clone();
+    let (aa, zz, pp) = (row("aa"), row("zz"), row("pp"));
+    assert_eq!((&aa["title"], &aa["state"], aa.get("version")), (&json!({"ru": "Альфа", "en": "aa"}), &json!("failed"), None), "{aa}");
+    assert_eq!(&zz["title"], &json!({"ru": "zz", "en": "zz"}), "{zz}");
+    for r in [row("oo"), row("qq")] {
+        assert_eq!((&r["state"], &r["reason"], &r["actions"]), (&json!("outdated"), &json!("в этом выпуске компонента нет"), &json!(["reset", "uninstall"])), "{r}");
+    }
+    assert_eq!((&pp["state"], pp.get("reason"), &pp["actions"]), (&json!("outdated"), None, &json!(["reset", "install", "uninstall"])), "{pp}");
+    // Файлы страниц — всех, кроме `outdated` (panel B2). Мутация: отдавать и их → красный.
+    assert_eq!(m.live_ui(), [("aa".parse().unwrap(), None), ("zz".parse().unwrap(), None)]);
+    m.shutdown().await;
+}
+
+// Q11, Q14. Мутации: `source` всем с диска `catalog`; причина `outdated` стороннего — от каталога
+// выпуска → красный.
+#[tokio::test]
+async fn modules_list_third_party_rows() {
+    let mut x = hx().await;
+    let third = |name: &str, contract| {
+        let mut i = test_module(&x.d.join("mods"), name, "exec sleep 1000");
+        let m = Arc::make_mut(&mut i.manifest);
+        (m.version, m.contract, m.author) = ("0.4.1".into(), Some(contract), Some("a".into()));
+        Found::Ok(i)
+    };
+    let bad = Found::Broken(Broken { name: "x-bad".parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
+    let foreign = |n: &str, v: Option<&str>| Found::Foreign(Foreign { name: n.parse().unwrap(), version: v.map(str::to_owned) });
+    let reg = Registry::new(vec![third("x-foo", 1), third("x-new", 2), bad, foreign("x-too", Some("2.0")), foreign("x-two", None)]).unwrap();
+    let m = x.registry(reg);
+    m.sync().await;
+    let (_, v) = x.call("GET", "/api/modules", None).await;
+    let rows: Vec<Value> = v.as_array().unwrap().iter().map(|r| json!([r["name"], r["source"], r["state"], r["version"], r["reason"]])).collect();
+    let want = [
+        json!(["x-bad", "thirdParty", "failed", null, "файлы компонента повреждены: x"]),
+        json!(["x-foo", "thirdParty", "starting", "0.4.1", null]),
+        json!(["x-new", "thirdParty", "outdated", "0.4.1", "нужна версия компонента для контракта 1"]),
+        json!(["x-too", "thirdParty", "outdated", "2.0", "нужна версия компонента для контракта 1"]),
+        json!(["x-two", "thirdParty", "outdated", null, "нужна версия компонента для контракта 1"]),
+    ];
+    assert_eq!(rows, want);
+    // Мутации: версия не отдаётся; `x-bad` без версии — как модуль каталога → красный.
+    assert_eq!(m.live_ui(), [("x-foo".parse().unwrap(), Some("0.4.1".to_owned()))]);
+    // Что не прочитано, не выдумано: название — имя, версии нет.
+    let bare = json!({
+        "name": "x-two", "source": "thirdParty", "title": {"ru": "x-two", "en": "x-two"}, "description": {"ru": "", "en": ""},
+        "state": "outdated", "reason": "нужна версия компонента для контракта 1", "actions": ["install", "uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
+    });
+    assert_eq!(v[4], bare);
+    m.shutdown().await;
+}
+
+// B25, B26. Мутации: поле всегда; без `.gz`; вход модулю каталога или чужого контракта; наличие не с диска
+// на каждый ответ → красный.
+#[tokio::test]
+async fn modules_list_entry_only_with_index_js() {
+    let mut x = hx().await;
+    // Каталог модулей — тот, из которого раздаёт `gate`.
+    let d = x.d.join("panel/opt/lib/awg-manager/modules");
+    let at = |name: &str, contract: Option<u32>| {
+        let mut i = test_module(&d, name, "exec sleep 1000");
+        let m = Arc::make_mut(&mut i.manifest);
+        if let Some(c) = contract {
+            (m.version, m.contract, m.author) = ("0.4.1".into(), Some(c), Some("a".into()));
+        }
+        let version = d.join(name).join(&m.version);
+        std::fs::create_dir_all(version.join("ui")).unwrap();
+        // Как на роутере: `dir` — ссылка `current` рядом с каталогом версии.
+        std::os::unix::fs::symlink(".", i.dir.join("current")).unwrap();
+        i.dir = i.dir.join("current");
+        (Found::Ok(i), version.join("ui"))
+    };
+    let (own, own_ui) = at("hello", None);
+    let (old, old_ui) = at("x-old", Some(2));
+    let (foo, ui) = at("x-foo", Some(1));
+    for p in [&own_ui, &old_ui] {
+        std::fs::write(p.join("index.js"), "").unwrap();
+    }
+    #[allow(unused_mut, reason = "без `dev` добавлять нечего")]
+    let mut all = vec![own, old, foo];
+    // `serve --module` dev-ядра: каталога версии раздача не видит — адреса нет.
+    #[cfg(feature = "dev")]
+    {
+        let (mut flag, ui) = at("x-dev", Some(1));
+        std::fs::write(ui.join("index.js"), "").unwrap();
+        if let Found::Ok(i) = &mut flag {
+            i.source = Source::Flag;
+        }
+        all.push(flag);
+    }
+    let m = x.registry(Registry::new(all).unwrap());
+    let (panel, gate) = x.gate();
+    gate.open(x.app.clone(), x.access.auth.clone(), m.clone());
+    let entries = async || {
+        let (_, v) = x.call("GET", "/api/modules", None).await;
+        v.as_array().unwrap().iter().filter_map(|r| Some(json!([r["name"], r.get("entry")?]))).collect::<Vec<_>>()
+    };
+    assert_eq!(entries().await, Vec::<Value>::new());
+    let want = [json!(["x-foo", "/_x/x-foo/0.4.1/index.js"])];
+    for file in ["index.js", "index.js.gz"] {
+        std::fs::write(ui.join(file), "").unwrap();
+        assert_eq!(entries().await, want, "{file}");
+        // По названному адресу вход отдаётся.
+        let peer = Peer { remote: "192.168.1.5:40000".parse().unwrap(), local: "192.168.1.1:80".parse().unwrap() };
+        let mut r = Request::builder().uri("/_x/x-foo/0.4.1/index.js").header("accept-encoding", "gzip").extension(ConnectInfo(peer));
+        r = r.header("host", "192.168.1.1");
+        assert_eq!(panel.clone().oneshot(r.body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK, "{file}");
+        std::fs::remove_file(ui.join(file)).unwrap();
+        assert_eq!(entries().await, Vec::<Value>::new(), "без {file}");
+    }
+    m.shutdown().await;
+}
+
+// M5: каталог не прочитан — `outdated` получает «каталог выпуска не прочитан», а не «модуля
+// нет». Мутация: причина всегда «в этом выпуске компонента нет» → красный.
+#[tokio::test]
+async fn modules_list_outdated_with_unread_catalog() {
+    let mut x = hx().await;
+    let mut old = test_module(&x.d.join("mods"), "oo", "exec sleep 1000");
+    Arc::make_mut(&mut old.manifest).version = "0.0.1".into();
+    let mut tap = x.w.bus.tap();
+    let m = x.modules(vec![old]);
+    until(&mut tap, &m, "oo", ModuleState::Outdated).await;
+    let (_, v) = x.call("GET", "/api/modules", None).await;
+    assert_eq!((&v[0]["state"], &v[0]["reason"]), (&json!("outdated"), &json!("каталог выпуска не прочитан")), "{v}");
+    m.shutdown().await;
+}
