@@ -191,6 +191,8 @@ pub enum Reply {
     Transport,
     /// То же, но команда применена: ответ потерян.
     Lost,
+    /// `ip http proxy`: запись заведена без `upstream`, отказ — у этого поля.
+    Partial,
     /// Ответ внутреннего правила не раньше чем через срок.
     Delay(Duration, Box<Reply>),
     /// Каждый GET списка интерфейсов → 500; подстрока правила игнорируется; действует, пока
@@ -361,6 +363,19 @@ impl FakeState {
         Some(if said.is_empty() { json!({}) } else { json!({"ip": {"http": {"proxy": said}}}) })
     }
 
+    /// `Reply::Partial`: форма ответа и записи — с роутера (26.12).
+    fn proxy_partial(&mut self, cmd: &Value) -> Option<Value> {
+        let mut cmd = cmd.clone();
+        let (name, v) = cmd.pointer_mut("/ip/http/proxy")?.as_object_mut()?.iter_mut().next()?;
+        let (name, up) = (name.clone(), v.as_object_mut()?.remove("upstream")?);
+        self.proxy_cmd(&cmd);
+        let said = |status: &str, code: &str, ident: &str, message: String| json!({"status": [{"status": status, "code": code, "ident": ident, "message": message}]});
+        let mut of = said("message", "18483152", "Http::Manager", format!("created proxy \"{name}\"."));
+        of["upstream"] = said("error", "18546804", "Http::Proxy", format!("\"{name}\": invalid upstream port: {}.", up["port"]));
+        of["domain"] = json!({"ndns": said("message", "18547321", "Http::Proxy", format!("\"{name}\": enabled NDNS domain."))});
+        Some(json!({"ip": {"http": {"proxy": {name: of}}}}))
+    }
+
     /// Ответ на `show/interface/<id>/wireguard/peer` (путь — в нижнем регистре); `None` — путь не тот.
     fn peers_at(&mut self, path: &str) -> Option<Value> {
         let id = path.strip_prefix("/rci/show/interface/")?.strip_suffix("/wireguard/peer")?;
@@ -443,7 +458,7 @@ impl FakeState {
 
 fn reply_json(r: &Reply) -> Option<Value> {
     Some(match r {
-        Reply::Ok | Reply::FailList => json!({}),
+        Reply::Ok | Reply::Partial | Reply::FailList => json!({}),
         Reply::Status(m) => json!({"interface": {"status": [{"status": "error", "message": m}]}}),
         Reply::Created(id) => {
             json!({"interface": {"status": [{"status": "message", "message": format!("\"{id}\" interface created.")}]}})
@@ -668,6 +683,12 @@ async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen: Arc<Notif
                     }
                     if matches!(r, Reply::Ok)
                         && let Some(j) = g.acl_cmd(c).or_else(|| g.proxy_cmd(c))
+                    {
+                        out.push(j);
+                        continue;
+                    }
+                    if matches!(r, Reply::Partial)
+                        && let Some(j) = g.proxy_partial(c)
                     {
                         out.push(j);
                         continue;
@@ -917,7 +938,8 @@ mod tests {
     }
 
     // Мутации: запись заменяет прежнюю; без `ssl` ничего не ставится; `ssl` ставится и прежней; `auth` остаётся;
-    // `no` не снимает; снятие отсутствующей — успех; `Lost` не применяет → красный.
+    // `no` не снимает; снятие отсутствующей — успех; `Lost` не применяет;
+    // `Partial` записи не заводит или пишет `upstream` → красный.
     #[tokio::test]
     async fn fake_http_proxy_and_ndns() {
         let f = FakeNdms::start(KN1810).await;
@@ -939,6 +961,14 @@ mod tests {
         let r = post(&f, cmd("b", json!({"no": true}))).await;
         // Дословно с роутера (26.12).
         assert_eq!(r, json!({"ip":{"http":{"proxy":{"b":{"status":[{"status":"error","code":"18483202","ident":"Http::Manager","message":"no such proxy: \"b\"."}]}}}}}));
+        f.rule("\"part\"", Reply::Partial);
+        let r = post(&f, cmd("part", json!({"upstream": {"port": "99999"}, "domain": {"ndns": true}}))).await;
+        assert_eq!(r, json!({"ip":{"http":{"proxy":{"part":{
+            "status":[{"status":"message","code":"18483152","ident":"Http::Manager","message":"created proxy \"part\"."}],
+            "upstream":{"status":[{"status":"error","code":"18546804","ident":"Http::Proxy","message":"\"part\": invalid upstream port: \"99999\"."}]},
+            "domain":{"ndns":{"status":[{"status":"message","code":"18547321","ident":"Http::Proxy","message":"\"part\": enabled NDNS domain."}]}},
+        }}}}}));
+        assert_eq!(f.proxies(|p| p.remove("part")), Some(json!({"domain": {"ndns": true}, "ssl": {"redirect": true}})));
         f.rule("proxy", Reply::Lost);
         let (mut s, body) = (TcpStream::connect(f.addr()).await.unwrap(), cmd("a", json!({"no": true})).to_string());
         s.write_all(format!("POST /rci/ HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();

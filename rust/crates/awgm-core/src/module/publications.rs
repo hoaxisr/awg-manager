@@ -421,8 +421,9 @@ impl Inner {
                     Err(Put::File(e)) => e,
                     Err(Put::Ndms(e @ WriteError::Status { .. })) => {
                         told.insert(name.clone());
-                        // Создать не дали — имя не наше: запись, которую под ним заведёт человек, чужая.
-                        if seen.as_ref().is_ok_and(|r| r.record(&name).is_none()) {
+                        // Отказ бывает и по одному полю, а запись при этом заводится (стенд 26.12). Записи нет —
+                        // имя не наше: ту, что под ним заведёт человек, не трогаем.
+                        if self.ndms.proxy_records().await.is_ok_and(|(rs, _)| rs.iter().all(|r| r.name != name.as_str())) {
                             let n = name.clone();
                             let disown = move |p: &mut Published| {
                                 p.owned.remove(&n);
@@ -1203,8 +1204,8 @@ mod tests {
         }
     }
 
-    // Решение контроллера: отказ в создании — имя не наше, нет ответа — запись могла лечь. Мутации: не убирать;
-    // убирать и при потере ответа; убирать и при отказе в правке → красный.
+    // Решение контроллера: отказ, и записи нет — имя не наше; нет ответа — запись могла лечь. Мутации: не убирать;
+    // убирать и при потере ответа; убирать без чтения (отказ в правке) → красный.
     #[tokio::test]
     async fn publications_refused_name_is_not_ours() {
         for (reply, ours) in [(Reply::Status("boom"), false), (Reply::Transport, true)] {
@@ -1234,14 +1235,39 @@ mod tests {
         }
     }
 
-    // Отказ — не потерянный ответ: перечитывать нечего, и текст в журнале один. Мутации: перечитывать и после
-    // отказа; текст отказа и у службы → красный.
+    // Стенд 26.12: отказ у одного поля, а запись заведена — она наша, и отзыв её снимает. Чтение после отказа не
+    // вышло — тоже наша. Мутации: убирать имя без чтения; убирать, когда прочитать не вышло → красный.
+    #[tokio::test]
+    async fn publications_partly_created_record_is_ours() {
+        let x = px().await;
+        x.f.rule("proxy", Reply::Partial);
+        assert_eq!(x.put("hello", "cloud", paths(&["/"])).await, Ok(not(r#"ndms: "cloud": invalid upstream port: "9009"."#)));
+        let mut part = record("cloud");
+        part.as_object_mut().unwrap().remove("upstream");
+        assert_eq!((x.records(), x.saved()["owned"].clone()), (json!({"cloud": part}), json!(["cloud"])));
+        x.f.clear_rules();
+        x.delete("hello", "cloud").await.unwrap();
+        assert_eq!((x.records(), x.saved()), (json!({}), Value::Null));
+        x.f.ndns(None);
+        assert_eq!(x.put("hello", "cloud", paths(&["/"])).await, Ok(not(NO_KEENDNS)));
+        x.f.ndns(Some(("h", "keenetic.pro")));
+        let i = &x.p.0;
+        let mut st = i.st.lock().await;
+        let seen = i.see().await;
+        x.f.rule("proxy", Reply::Status("boom"));
+        x.f.get_rule(HTTP, FAIL);
+        i.settle(&mut st, None, seen).await;
+        assert_eq!((st[&l("cloud")].why.as_deref(), x.saved()["owned"].clone()), (Some("ndms: boom"), json!(["cloud"])));
+    }
+
+    // Отказ — не потерянный ответ: команда одна, чтение после неё одно, и текст в журнале один. Мутации: читать
+    // дважды; текст отказа и у службы → красный.
     #[tokio::test]
     async fn publications_refusal_is_final_and_logged_once() {
         let x = px().await;
         x.f.rule("proxy", Reply::Status("boom"));
         assert_eq!(x.put("hello", "cloud", paths(&["/"])).await, Ok(not("ndms: boom")));
-        assert_eq!((x.posts().len(), x.f.gets(HTTP)), (1, 1));
+        assert_eq!((x.posts().len(), x.f.gets(HTTP)), (1, 2));
         let w = warns();
         assert_eq!((w.len(), w.iter().filter(|w| w.contains("boom")).count(), w.iter().filter(|w| w.contains("публикация cloud")).count()), (2, 1, 1), "{w:?}");
     }
