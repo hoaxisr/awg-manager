@@ -6,8 +6,8 @@
 	import { ApiError } from '$lib/api/core';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { notifications } from '$lib/stores/notifications';
-	import { PageContainer } from '$lib/components/layout';
-	import { BackLink, Button, Dropdown, Input } from '$lib/components/ui';
+	import { PageContainer, PageHeader } from '$lib/components/layout';
+	import { Button, Dropdown, Input } from '$lib/components/ui';
 	import TunnelConfigImportPanel, {
 		type TunnelImportTab
 	} from '$lib/components/tunnels/TunnelConfigImportPanel.svelte';
@@ -101,8 +101,10 @@
 			if (!left) void goto(`/tunnels/${id}`);
 		} catch (e) {
 			busy = false;
-			if (left) notifyFailure((reason) => m.tunnel_import_failed({ reason }), e);
-			else refused = e instanceof ApiError ? e.message : () => failureText(m.tunnel_new_add_failed(), e);
+			// Отказ ядра — его словами; оборванный запрос мог туннель и добавить.
+			const known = e instanceof ApiError;
+			if (left) notifyFailure((reason) => (known ? m.tunnel_import_failed({ reason }) : m.tunnel_new_add_unknown()), e);
+			else refused = known ? e.message : () => m.tunnel_new_add_unknown();
 		}
 	}
 </script>
@@ -111,14 +113,10 @@
 	<title>{m.tunnel_edit_new_page_title()}</title>
 </svelte:head>
 
-<PageContainer>
-	<div class="page-header">
-		<BackLink href="/tunnels" />
-		<h2 class="page-title">{m.tunnel_edit_new_heading()}</h2>
-	</div>
+<PageContainer width="narrow">
+	<PageHeader title={m.tunnel_edit_new_heading()} description={m.tunnel_edit_new_supported_hint()} backTo="/tunnels" />
 
 	<form
-		class="new-tunnel"
 		onsubmit={(e) => {
 			e.preventDefault();
 			void add();
@@ -126,7 +124,6 @@
 	>
 		<section class="kv-section">
 			<h2 class="kv-title">{m.tunnel_new_conf_title()}</h2>
-			<p class="kv-desc">{m.tunnel_edit_new_supported_hint()}</p>
 			<TunnelConfigImportPanel
 				bind:importContent
 				bind:activeTab
@@ -140,7 +137,7 @@
 
 		<section class="kv-section">
 			<h2 class="kv-title">{m.tunnel_new_tunnel_title()}</h2>
-			<div class="fields">
+			<div class="kv-fields">
 				<Input
 					id="import-name"
 					label={m.tunnel_edit_name_label()}
@@ -179,26 +176,6 @@
 </PageContainer>
 
 <style>
-	.page-header {
-		justify-content: flex-start;
-	}
-
-	.new-tunnel {
-		max-width: 700px;
-		margin: 0 auto;
-	}
-
-	.fields {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-		margin-top: 8px;
-	}
-
-	.fields .kv-desc {
-		margin: 0;
-	}
-
 	.refused {
 		margin: 0 0 12px;
 		font-size: 13px;

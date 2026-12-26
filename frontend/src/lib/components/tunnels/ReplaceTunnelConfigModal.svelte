@@ -1,15 +1,15 @@
 <script lang="ts">
-    import { TriangleAlert } from 'lucide-svelte';
     import { Badge, Modal, Button, Input, type StatusDotVariant } from '$lib/components/ui';
     import TunnelConfigImportPanel from './TunnelConfigImportPanel.svelte';
     import { edit, type Tunnel } from '$lib/api/tunnels';
     import { notifications } from '$lib/stores/notifications';
     import { backendLabel } from '$lib/utils/backendAvailability';
-    import { notifyFailure } from '$lib/utils/failure';
+    import { notifyFailure, reasonText } from '$lib/utils/failure';
+    import { ApiError } from '$lib/api/core';
     import { tunnelStatus } from '$lib/utils/tunnelState';
     import { isVpnLink } from '$lib/utils/vpnlink';
     import { tunnelNameError } from '$lib/utils/tunnelName';
-    import { m } from '$lib/i18n';
+    import { m, uiText, type UiText } from '$lib/i18n';
 
     interface Props {
         open: boolean;
@@ -31,6 +31,8 @@
     let vpnPasteInput = $state('');
     let linkPreview = $state('');
     let wasOpen = $state(false);
+    /** Отказ замены — в окне, пока оно открыто. */
+    let refused = $state<UiText>('');
     // Неизменённое имя не отправляется и не проверяется.
     let nameError = $derived(newName !== tunnel.name ? tunnelNameError(newName) : '');
     const st = $derived(tunnelStatus(tunnel));
@@ -50,6 +52,7 @@
         vpnPasteInput = '';
         linkPreview = '';
         loading = false;
+        refused = '';
     });
 
     async function handleReplace() {
@@ -58,19 +61,22 @@
 
         // Auto-detect vpn:// in paste tab (vpn tab already decodes via VpnLinkPasteImport)
         if (activeTab === 'paste' && isVpnLink(content)) {
-            notifications.error(m.tunnel_edit_replace_use_link_tab());
+            refused = () => m.tunnel_edit_replace_use_link_tab();
             return;
         }
 
         const { id, name } = tunnel;
         loading = true;
+        refused = '';
         try {
             await edit(id, { conf: content, ...(newName !== name && { name: newName }) });
             notifications.success(m.tunnel_edit_replace_done());
             onclose();
             onreplaced();
         } catch (e) {
-            notifyFailure((reason) => m.tunnel_edit_replace_failed({ name, reason }), e);
+            const failed = (reason: string) => m.tunnel_edit_replace_failed({ name, reason });
+            if (!open) notifyFailure(failed, e);
+            else refused = () => failed(e instanceof ApiError ? e.message : reasonText(e));
         } finally {
             loading = false;
         }
@@ -86,13 +92,10 @@
         <Badge state={BADGE[st.tone] ?? 'off'}>{st.text()}</Badge>
     </div>
 
-    <div class="replace-warning">
-        <TriangleAlert size={16} aria-hidden="true" style="flex-shrink: 0; margin-top: 1px;" />
-        <div>
-            {m.tunnel_card_replace_warning()}
-            {#if dirty}<br />{m.tunnel_card_replace_dirty()}{/if}
-        </div>
-    </div>
+    <p class="field-callout-warn replace-warning">
+        {m.tunnel_card_replace_warning()}
+        {#if dirty}<br />{m.tunnel_card_replace_dirty()}{/if}
+    </p>
 
     <TunnelConfigImportPanel
         variant="modal"
@@ -113,6 +116,10 @@
         />
     </div>
 
+    {#if refused}
+        <p class="refused" role="alert">{uiText(refused)}</p>
+    {/if}
+
     {#snippet actions()}
         <Button variant="secondary" onclick={onclose} disabled={loading}>{m.common_cancel()}</Button>
         <Button variant="primary" onclick={handleReplace} disabled={!importContent.trim() || !!nameError} loading={loading}>
@@ -127,33 +134,27 @@
         align-items: center;
         gap: 6px;
         font-size: 0.75rem;
-        color: var(--text-muted);
+        color: var(--color-text-muted);
         margin-bottom: 12px;
     }
 
     .replace-tunnel-label {
         font-weight: 600;
-        color: var(--text-secondary);
-    }
-
-    .replace-dot {
-        color: var(--text-muted);
+        color: var(--color-text-secondary);
     }
 
     .replace-warning {
-        display: flex;
-        align-items: flex-start;
-        gap: 8px;
-        padding: 10px 14px;
-        background: rgba(224, 175, 104, 0.08);
-        border: 1px solid rgba(224, 175, 104, 0.25);
-        border-radius: var(--radius-sm);
-        font-size: 0.75rem;
-        color: var(--warning, #e0af68);
         margin-bottom: 12px;
     }
 
     .name-field {
         margin-top: 16px;
+    }
+
+    .refused {
+        margin: 12px 0 0;
+        font-size: 13px;
+        color: var(--color-error);
+        overflow-wrap: anywhere;
     }
 </style>

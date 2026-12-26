@@ -120,6 +120,23 @@ describe('новый туннель', () => {
 		expect(h.create).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		['на странице', false],
+		['уже ушли', true],
+	])('связь прервалась во время POST (%s) — исход неизвестен, так и сказано', async (_, leave) => {
+		let fail!: (e: unknown) => void;
+		h.create.mockReturnValue(new Promise((_, no) => (fail = no)));
+		const { container, unmount } = open();
+		await conf(container);
+		await submit(container);
+		await waitFor(() => expect(h.create).toHaveBeenCalled());
+		if (leave) unmount();
+		fail(new TypeError('Failed to fetch'));
+		const said = 'Связь прервалась: туннель мог добавиться. Проверьте список туннелей.';
+		if (leave) await waitFor(() => expect(h.toast.error.mock.calls[0]?.[0]).toBe(said));
+		else expect((await screen.findByRole('alert')).textContent).toBe(said);
+	});
+
 	it('new_error_names_field: отказ ядра — его текстом у формы, введённое на месте', async () => {
 		h.create.mockRejectedValue(new ApiError('invalid_body', 'conf: нет PublicKey в [Peer]', 400));
 		const { container } = open();

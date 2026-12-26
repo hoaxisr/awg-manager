@@ -1,7 +1,6 @@
 <!-- Верх карточки туннеля: состояние словами, связь, трафик и действия над туннелем. -->
 <script lang="ts">
-	import { Radio, Trash2 } from 'lucide-svelte';
-	import { Badge, Button, ConfirmModal, Toggle, type StatusDotVariant } from '$lib/components/ui';
+	import { Badge, ConfirmModal, Toggle, type StatusDotVariant } from '$lib/components/ui';
 	import * as api from '$lib/api/tunnels';
 	import type { Tunnel } from '$lib/api/tunnels';
 	import { canCheck } from '$lib/components/tunnels/sections/awgRows';
@@ -75,41 +74,34 @@
 	}
 </script>
 
-<section class="card status" aria-label={m.tunnels_col_state()}>
+<section class="kv-section" aria-label={m.tunnels_col_state()}>
 	<div class="status-main">
 		<Toggle checked={t.enabled} onchange={toggle} loading={busy} disabled={busy} ariaLabel={t.name} spinner="overlay" controlled />
 		<Badge state={BADGE[st.tone] ?? 'off'} size="md">{st.text()}</Badge>
+		{#if t.stale}<Badge state="warn" size="md">{m.tunnel_state_not_applied()}</Badge>{/if}
 		{#if t.reason}<span class="reason">{t.reason}</span>{/if}
 	</div>
 
 	{#if noInternet}<p class="hint">{m.tunnel_card_hint_check_down()}</p>{/if}
 
-	<dl class="facts">
-		<div>
-			<dt>{m.tunnel_status_last_link()}</dt>
-			<dd>{handshake}</dd>
-		</div>
-		<div>
-			<dt>{m.overview_traffic_rx()}</dt>
-			<dd>{formatBytes(t.rx)}</dd>
-		</div>
-		<div>
-			<dt>{m.overview_traffic_tx()}</dt>
-			<dd>{formatBytes(t.tx)}</dd>
-		</div>
-	</dl>
+	<div class="kv-row">
+		<span class="kv-label">{m.tunnel_status_last_link()}</span>
+		<span class="kv-value">{handshake}</span>
+	</div>
+	<div class="kv-row">
+		<span class="kv-label">{m.overview_traffic_rx()}</span>
+		<span class="kv-value">{formatBytes(t.rx)}</span>
+	</div>
+	<div class="kv-row">
+		<span class="kv-label">{m.overview_traffic_tx()}</span>
+		<span class="kv-value">{formatBytes(t.tx)}</span>
+	</div>
 
-	<div class="actions">
+	<div class="kv-links">
 		{#if canCheck(t)}
-			<Button variant="secondary" size="sm" loading={checking} onclick={() => void check()}>
-				{#snippet iconBefore()}<Radio size={14} aria-hidden="true" />{/snippet}
-				{m.tunnels_menu_check()}
-			</Button>
+			<button type="button" class="kv-link" disabled={checking} onclick={() => void check()}>{m.tunnels_menu_check()}</button>
 		{/if}
-		<Button variant="outline-danger" size="sm" loading={deleting} onclick={() => (askDelete = true)}>
-			{#snippet iconBefore()}<Trash2 size={14} aria-hidden="true" />{/snippet}
-			{m.common_delete()}
-		</Button>
+		<button type="button" class="kv-link kv-link-danger" disabled={deleting} onclick={() => (askDelete = true)}>{m.common_delete()}</button>
 	</div>
 </section>
 
@@ -122,18 +114,12 @@
 />
 
 <style>
-	.status {
-		display: flex;
-		flex-direction: column;
-		gap: 16px;
-		margin-bottom: 20px;
-	}
-
 	.status-main {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 8px 12px;
+		margin-bottom: 8px;
 	}
 
 	.reason {
@@ -143,32 +129,8 @@
 	}
 
 	.hint {
-		margin: 0;
+		margin: 0 0 8px;
 		font-size: 14px;
 		color: var(--color-warning);
-	}
-
-	.facts {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 12px 32px;
-		margin: 0;
-	}
-
-	.facts dt {
-		font-size: 12px;
-		color: var(--color-text-muted);
-	}
-
-	.facts dd {
-		margin: 0;
-		font-size: 14px;
-		color: var(--color-text-primary);
-	}
-
-	.actions {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 8px;
 	}
 </style>

@@ -1,10 +1,8 @@
 <!-- Вкладка «Проверка» карточки туннеля: настройки проверки связи. -->
 <script lang="ts">
-	import { HeartPulse } from 'lucide-svelte';
-	import { SettingsSectionLabel } from '$lib/components/settings';
-	import { Dropdown, Toggle } from '$lib/components/ui';
+	import { Dropdown, Input, Toggle } from '$lib/components/ui';
 	import type { CheckMethod } from '$lib/api/tunnels';
-	import type { TunnelForm, TunnelFormErrors } from './model';
+	import { numberOf, type TunnelForm, type TunnelFormErrors } from './model';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -20,17 +18,14 @@
 		{ value: 'http' as CheckMethod, label: m.tunnel_card_check_http() },
 		{ value: 'warp' as CheckMethod, label: m.tunnel_card_check_warp() },
 	]);
+	const err = (field: string) => errors[field]?.join(', ');
 </script>
 
-{#snippet error(field: string)}
-	{#if errors[field]}<p class="field-hint is-error">{errors[field]}</p>{/if}
-{/snippet}
-
 <div class="tab-form">
-	<section class="card tunnel-section">
-		<SettingsSectionLabel label={m.tunnel_card_check_section()} icon={HeartPulse} tone="green" header />
-		<Toggle checked={form.checkEnabled} onchange={(on) => (form.checkEnabled = on)} label={m.tunnel_card_check_enabled()} spinner="none" />
-		<div class="flex flex-col gap-1.5 field">
+	<section class="kv-section">
+		<h2 class="kv-title">{m.tunnel_card_check_section()}</h2>
+		<div class="kv-fields">
+			<Toggle checked={form.checkEnabled} onchange={(on) => (form.checkEnabled = on)} label={m.tunnel_card_check_enabled()} spinner="none" />
 			<Dropdown
 				label={m.tunnel_card_check_method()}
 				value={form.checkMethod}
@@ -42,41 +37,13 @@
 				}}
 				fullWidth
 			/>
-		</div>
-		{#if form.checkMethod === 'http'}
-			<div class="flex flex-col gap-1.5 field">
-				<label class="field-label" for="check-target">{m.tunnel_card_check_target()}</label>
-				<input type="text" id="check-target" class="field-input" class:is-error={!!errors.checkTarget} bind:value={form.checkTarget} />
-				{@render error('checkTarget')}
-				<p class="field-hint">{m.tunnel_card_check_target_hint({ target })}</p>
-			</div>
-		{:else}
-			<div class="flex flex-col gap-1.5 field">
-				<label class="field-label" for="check-colos">{m.tunnel_card_check_colos()}</label>
-				<input type="text" id="check-colos" class="field-input" class:is-error={!!errors.excludeColos} bind:value={form.excludeColos} />
-				{@render error('excludeColos')}
-				<p class="field-hint">{m.tunnel_card_check_colos_hint()}</p>
-			</div>
-		{/if}
-		<div class="flex flex-col gap-1.5 field">
-			<label class="field-label" for="check-interval">{m.tunnel_card_check_interval()}</label>
-			<input type="number" id="check-interval" class="field-input" class:is-error={!!errors.checkInterval} bind:value={form.checkInterval} />
-			{@render error('checkInterval')}
-		</div>
-		<div class="flex flex-col gap-1.5 field">
-			<label class="field-label" for="check-threshold">{m.tunnel_card_check_threshold()}</label>
-			<input type="number" id="check-threshold" class="field-input" class:is-error={!!errors.checkThreshold} bind:value={form.checkThreshold} />
-			{@render error('checkThreshold')}
+			{#if form.checkMethod === 'http'}
+				<Input id="check-target" label={m.tunnel_card_check_target()} hint={m.tunnel_card_check_target_hint({ target })} error={err('checkTarget')} fullWidth bind:value={form.checkTarget} />
+			{:else}
+				<Input id="check-colos" label={m.tunnel_card_check_colos()} hint={m.tunnel_card_check_colos_hint()} error={err('excludeColos')} fullWidth bind:value={form.excludeColos} />
+			{/if}
+			<Input id="check-interval" type="number" label={m.tunnel_card_check_interval()} error={err('checkInterval')} fullWidth value={String(form.checkInterval ?? '')} oninput={(v) => (form.checkInterval = numberOf(v))} />
+			<Input id="check-threshold" type="number" label={m.tunnel_card_check_threshold()} error={err('checkThreshold')} fullWidth value={String(form.checkThreshold ?? '')} oninput={(v) => (form.checkThreshold = numberOf(v))} />
 		</div>
 	</section>
 </div>
-
-<style>
-	.tunnel-section {
-		background: var(--color-settings-surface-bg);
-	}
-
-	.field {
-		margin-top: 12px;
-	}
-</style>

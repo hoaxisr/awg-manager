@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { highlightAmneziaConfContent } from '$lib/utils/amneziaConfHighlight';
 	import { tick } from 'svelte';
+	import { m } from '$lib/i18n';
 
 	type Variant = 'page' | 'modal' | 'preview' | 'modal-preview';
 
@@ -74,6 +75,9 @@
 </script>
 
 <!-- Same stacking model as ShareLinksTextarea: fixed outer height, inner textarea scrolls, sync pre. -->
+<!-- Подпись на рамке — родными fieldset/legend; растягивается блок внутри рамки. -->
+<fieldset class="ace-frame">
+<legend>{m.tunnel_new_conf_title()}</legend>
 <div
 	class="ace-root"
 	class:ace-page={variant === 'page'}
@@ -90,6 +94,7 @@
 			bind:this={ta}
 			bind:value
 			rows={1}
+			aria-label={m.tunnel_new_conf_title()}
 			{placeholder}
 			{disabled}
 			{readonly}
@@ -101,6 +106,7 @@
 		></textarea>
 	</div>
 </div>
+</fieldset>
 
 <style>
 	/* Mirror ShareLinksTextarea: mono + pre-wrap + inner scroll; highlight spans must NOT change advance width. */
@@ -120,51 +126,60 @@
 		letter-spacing: inherit;
 		tab-size: 4;
 		color: var(--color-text-primary, var(--text-primary));
-		transition: border-color 0.15s;
 		resize: vertical;
 		overflow: hidden;
 	}
 
+	.ace-frame {
+		min-width: 0;
+		margin: 0;
+		padding: 0;
+		background: var(--ndwu-color-gray-0);
+		border: 1px solid var(--ndwu-color-gray-20);
+		border-radius: 3px;
+	}
+
+	.ace-frame:focus-within {
+		border-color: var(--ndwu-color-brand-50);
+	}
+
+	.ace-frame legend {
+		margin-left: 8px;
+		padding: 0 2px;
+		color: var(--ndwu-color-gray-50);
+		font-size: 11px;
+		line-height: 1;
+	}
+
 	.ace-page {
 		min-height: 300px;
-		padding: 14px;
+		padding: 8px 12px 12px;
 		font-size: 13px;
-		background: var(--color-bg-secondary);
-		border: 1px solid var(--color-border);
-		border-radius: 3px;
 	}
 
 	.ace-modal {
 		min-height: 180px;
-		padding: 12px;
+		padding: 8px 12px 12px;
 		font-size: 0.75rem;
-		color: var(--text-primary);
-		background: var(--bg-primary);
-		border: 1px solid var(--border);
-		border-radius: 3px;
 	}
 
 	.ace-preview {
 		min-height: 200px;
-		margin-top: 12px;
-		padding: 14px;
+		padding: 8px 12px 12px;
 		font-size: 13px;
-		background: var(--color-bg-secondary, var(--bg-primary));
-		border: 1px solid var(--color-border, var(--border));
-		border-radius: 3px;
 		opacity: 0.92;
 	}
 
 	.ace-modal-preview {
 		min-height: 120px;
-		margin-top: 8px;
-		padding: 12px;
+		padding: 8px 12px 12px;
 		font-size: 0.75rem;
-		color: var(--text-primary);
-		background: var(--bg-primary);
-		border: 1px solid var(--border);
-		border-radius: 3px;
 		opacity: 0.85;
+	}
+
+	.ace-preview,
+	.ace-modal-preview {
+		margin-top: 4px;
 	}
 
 	.ace-disabled {
@@ -260,20 +275,6 @@
 
 	.ace-ta:focus-visible {
 		outline: none;
-	}
-
-	.ace-page:focus-within {
-		border-color: var(--color-accent);
-	}
-	.ace-modal:focus-within {
-		border-color: var(--accent);
-	}
-	.ace-preview:focus-within {
-		border-color: var(--color-accent, var(--accent));
-	}
-
-	.ace-modal-preview:focus-within {
-		border-color: var(--accent);
 	}
 
 	.ace-ta::selection {

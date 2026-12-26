@@ -1,9 +1,7 @@
 <!-- Вкладка «Маршрутизация» карточки туннеля: подключение и маршрут по умолчанию. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Route, Router } from 'lucide-svelte';
 	import { wan, type Tunnel, type WanEntry } from '$lib/api/tunnels';
-	import { SettingsSectionLabel } from '$lib/components/settings';
 	import { Dropdown, Toggle, type DropdownOption } from '$lib/components/ui';
 	import { notifyFailure } from '$lib/utils/failure';
 	import { selfAndChildren, type TunnelForm } from './model';
@@ -56,50 +54,37 @@
 </script>
 
 <div class="tab-form">
-	<section class="card tunnel-section">
-		<SettingsSectionLabel label={m.tunnel_detail_section_isp()} icon={Router} tone="orange" header />
-		<p class="section-hint">{m.tunnel_detail_isp_hint()}</p>
-		<Dropdown value={form.wan} {options} onchange={(v) => (form.wan = v)} fullWidth />
-		{#if native}<p class="section-hint after">{m.tunnel_card_wan_nativewg()}</p>{/if}
+	<section class="kv-section">
+		<h2 class="kv-title">{m.tunnel_detail_section_isp()}</h2>
+		<p class="kv-desc">{m.tunnel_detail_isp_hint()}</p>
+		<div class="kv-fields">
+			<Dropdown label="WAN" value={form.wan} {options} onchange={(v) => (form.wan = v)} fullWidth />
+		</div>
+		{#if native}<p class="kv-desc">{m.tunnel_card_wan_nativewg()}</p>{/if}
 	</section>
 
-	<section class="card tunnel-section">
-		<SettingsSectionLabel label={m.tunnel_detail_section_default_route()} icon={Route} tone="green" header />
-		<div class="setting-row toggle-inline-row">
-			<div class="flex flex-col gap-1">
-				<span class="font-medium">NDMS Default Route</span>
-				<span class="setting-description">
-					{#if native}
-						{m.tunnel_card_default_route_nativewg()}
-					{:else}
-						{m.tunnel_detail_default_route_desc_1()} <br>
-						{m.tunnel_detail_default_route_desc_2()} <br>
-						{m.tunnel_detail_default_route_desc_3()}
-					{/if}
-				</span>
-			</div>
-			<Toggle
-				checked={form.defaultRoute}
-				onchange={(on) => (form.defaultRoute = on)}
-				disabled={native}
-				ariaLabel={m.tunnel_detail_section_default_route()}
-			/>
+	<section class="kv-section">
+		<h2 class="kv-title">{m.tunnel_detail_section_default_route()}</h2>
+		<p class="kv-desc">
+			{#if native}
+				{m.tunnel_card_default_route_nativewg()}
+			{:else}
+				{m.tunnel_detail_default_route_desc_1()} <br>
+				{m.tunnel_detail_default_route_desc_2()} <br>
+				{m.tunnel_detail_default_route_desc_3()}
+			{/if}
+		</p>
+		<div class="kv-row">
+			<span class="kv-label">NDMS Default Route</span>
+			<span class="kv-value">
+				<Toggle
+					checked={form.defaultRoute}
+					onchange={(on) => (form.defaultRoute = on)}
+					disabled={native}
+					ariaLabel={m.tunnel_detail_section_default_route()}
+					spinner="none"
+				/>
+			</span>
 		</div>
 	</section>
 </div>
-
-<style>
-	.tunnel-section {
-		background: var(--color-settings-surface-bg);
-	}
-
-	.section-hint {
-		color: var(--color-text-muted);
-		font-size: 0.8125rem;
-		margin: 0 0 12px 0;
-	}
-
-	.after {
-		margin: 12px 0 0;
-	}
-</style>

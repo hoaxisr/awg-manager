@@ -56,6 +56,9 @@ export function formOf(t: Tunnel) {
 	};
 }
 
+/** Числовое поле: пустое — `null`, как у `bind:value` на `type="number"`. */
+export const numberOf = (v: string) => (v === '' ? null : Number(v)) as number;
+
 export type TunnelForm = ReturnType<typeof formOf>;
 export type TunnelFormErrors = Partial<Record<string, string[]>>;
 

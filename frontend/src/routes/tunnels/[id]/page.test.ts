@@ -142,6 +142,15 @@ describe('карточка туннеля', () => {
 		expect(sentBody().peer.presharedKey).toBe('');
 	});
 
+	it('ошибка числового поля маскировки видна у него', async () => {
+		render(Page);
+		await tab('Маскировка');
+		await type('Jc', '-1');
+		await fireEvent.click(saveButton());
+		expect(h.edit).not.toHaveBeenCalled();
+		expect(field('Jc').getAttribute('aria-invalid')).toBe('true');
+	});
+
 	it('проверка — по полям', async () => {
 		render(Page);
 		await tab('Проверка');
@@ -150,7 +159,7 @@ describe('карточка туннеля', () => {
 		expect(sentBody()).toEqual({ check: { intervalSec: 60 } });
 	});
 
-	it('свежие данные не затирают ввод, нетронутое обновляется; «не применено» в шапке', async () => {
+	it('свежие данные не затирают ввод, нетронутое обновляется; «не применено» у состояния', async () => {
 		render(Page);
 		await type('Название туннеля', 'Дом');
 		set([tunnel({ name: 'Другое', stale: true, interface: { ...tunnel().interface, mtu: 1380 } })]);
@@ -229,7 +238,7 @@ describe('карточка туннеля', () => {
 		expect(screen.queryByText('Туннеля нет')).toBeNull();
 		done();
 		await waitFor(() => expect(screen.getByText('Туннеля нет')).toBeTruthy());
-		expect(screen.getByRole('button', { name: m.tunnels_back_to_list() }).getAttribute('href')).toBe('/tunnels');
+		expect(screen.getByRole('link', { name: m.tunnels_back_to_list() }).getAttribute('href')).toBe('/tunnels');
 	});
 
 	it('подключение: ни себя, ни своих потомков; пропавший интерфейс виден и выбран', async () => {
@@ -241,7 +250,8 @@ describe('карточка туннеля', () => {
 		]);
 		render(Page);
 		await tab('Маршрутизация');
-		const trigger = await waitFor(() => screen.getByRole('button', { name: /Gone0 — сейчас нет на роутере/ }));
+		const trigger = screen.getByLabelText('WAN');
+		await waitFor(() => expect(trigger.textContent).toContain('Gone0 — сейчас нет на роутере'));
 		await fireEvent.click(trigger);
 		const options = screen.getAllByRole('option').map((o) => o.textContent!.trim());
 		expect(options).toEqual(['Автоматически', 'Gone0 — сейчас нет на роутере', 'Провайдер (ISP)', 'Модем (UsbLte0) — нет подключения', 'Сосед']);
@@ -252,7 +262,7 @@ describe('карточка туннеля', () => {
 		render(Page);
 		await tab('Маршрутизация');
 		await waitFor(() => expect(h.wan).toHaveBeenCalled());
-		await fireEvent.click(screen.getByRole('button', { name: /Автоматически/ }));
+		await fireEvent.click(screen.getByLabelText('WAN'));
 		expect(screen.queryByRole('option', { name: /Сосед/ })).toBeNull();
 		expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Маршрут по умолчанию' }).disabled).toBe(true);
 		expect(screen.getByText(m.tunnel_card_default_route_nativewg())).toBeTruthy();

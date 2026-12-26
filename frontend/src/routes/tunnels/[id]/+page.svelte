@@ -7,7 +7,7 @@
 	import { tunnels } from '$lib/stores/tunnels';
 	import { notifications } from '$lib/stores/notifications';
 	import { EmptyState, LoadError, LoadingSpinner, PageContainer } from '$lib/components/layout';
-	import { BackLink, Button, LeaveGuard, Tabs } from '$lib/components/ui';
+	import { BackLink, LeaveGuard, Tabs } from '$lib/components/ui';
 	import { ASCEditor } from '$lib/components/asc';
 	import { ReplaceTunnelConfigModal, TunnelEditHeader } from '$lib/components/tunnels';
 	import TunnelBasicForm from '$lib/components/tunnels/edit/TunnelBasicForm.svelte';
@@ -15,7 +15,7 @@
 	import TunnelCheckForm from '$lib/components/tunnels/edit/TunnelCheckForm.svelte';
 	import TunnelStatusPanel from '$lib/components/tunnels/edit/TunnelStatusPanel.svelte';
 	import { editBody, errorTab, formErrors, formOf, isDirty, mergeForm, type CardTab, type TunnelForm } from '$lib/components/tunnels/edit/model';
-	import { supportsAwg3 } from '$lib/utils/backendAvailability';
+	import { backendLabel, supportsAwg3 } from '$lib/utils/backendAvailability';
 	import { notifyFailure } from '$lib/utils/failure';
 	import { m } from '$lib/i18n';
 
@@ -148,10 +148,10 @@
 </svelte:head>
 
 {#if ready && tunnel && form}
-	<PageContainer width="wide">
+	<PageContainer width="narrow">
 		<TunnelEditHeader
 			tunnelName={tunnel.name}
-			stale={tunnel.stale}
+			description={[backendLabel(tunnel.backend), tunnel.link?.ndms].filter(Boolean).join(' · ')}
 			{dirty}
 			{saving}
 			error={refused}
@@ -186,7 +186,7 @@
 		onreplaced={() => void replaced()}
 	/>
 {:else if !tunnel && confirmed === tunnelId}
-	<PageContainer width="wide">
+	<PageContainer width="narrow">
 		<div class="load-failed">
 			<div><BackLink href="/tunnels" /></div>
 			{#if $tunnels.error}
@@ -194,7 +194,7 @@
 			{:else}
 				<EmptyState title={m.tunnel_card_missing()}>
 					{#snippet action()}
-						<Button variant="secondary" href="/tunnels">{m.tunnels_back_to_list()}</Button>
+						<a class="kv-link" href="/tunnels">{m.tunnels_back_to_list()}</a>
 					{/snippet}
 				</EmptyState>
 			{/if}

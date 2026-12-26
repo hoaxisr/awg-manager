@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import pako from 'pako';
 import { render, fireEvent, screen, waitFor } from '@testing-library/svelte';
 import type { Tunnel } from '$lib/api/tunnels';
+import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import ReplaceTunnelConfigModal from './ReplaceTunnelConfigModal.svelte';
 
@@ -87,14 +88,20 @@ describe('ReplaceTunnelConfigModal', () => {
 		expect(h.success).toHaveBeenCalledWith(m.tunnel_edit_replace_done());
 	});
 
-	it('отказ ядра — его текстом, окно не закрывается', async () => {
-		h.edit.mockRejectedValue(new Error('conf: нет PrivateKey'));
+	it('отказ ядра — его текстом в окне, окно не закрывается', async () => {
+		h.edit.mockRejectedValue(new ApiError('invalid_body', 'conf: нет PrivateKey', 400));
 		const onclose = vi.fn();
 		render(ReplaceTunnelConfigModal, { props: { ...PROPS, onclose } });
 		await paste('[Interface]');
-		await waitFor(() =>
-			expect(h.error.mock.calls[0]?.[0]).toBe(m.tunnel_edit_replace_failed({ name: 'fx-tunnel-old', reason: 'conf: нет PrivateKey' })),
-		);
+		const said = m.tunnel_edit_replace_failed({ name: 'fx-tunnel-old', reason: 'conf: нет PrivateKey' });
+		await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(said));
+		expect(h.error).not.toHaveBeenCalled();
 		expect(onclose).not.toHaveBeenCalled();
+	});
+
+	it('поле вставки находится по подписи на рамке', async () => {
+		render(ReplaceTunnelConfigModal, { props: PROPS });
+		await fireEvent.click(screen.getByRole('button', { name: m.tunnel_edit_import_tab_paste() }));
+		expect(screen.getByLabelText(m.tunnel_new_conf_title()).tagName).toBe('TEXTAREA');
 	});
 });
