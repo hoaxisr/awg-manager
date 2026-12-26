@@ -12,6 +12,32 @@ function bytesText(bytes: number, digits: Intl.NumberFormatOptions): string {
     return `${(bytes / Math.pow(1024, i)).toLocaleString(locale.current, digits)} ${units[i]}`;
 }
 
+/** Скорость в байтах/с как биты/с («1,1 Мбит/с»). */
+export function formatBitRate(bytesPerSec: number): string {
+    return bitRateText(bytesPerSec, 1);
+}
+
+/** Скорость для легенды и колонок под графиком: без дробной части, чтобы живое значение не дёргалось. */
+export function formatChartRate(bytesPerSec: number): string {
+    return bitRateText(bytesPerSec, 0);
+}
+
+function bitRateText(bytesPerSec: number, digits: number): string {
+    const bits = bytesPerSec * 8;
+    const units = [m.format_bitrate_bit(), m.format_bitrate_kbit(), m.format_bitrate_mbit(), m.format_bitrate_gbit()];
+    const i = bits > 0 ? Math.min(Math.max(Math.floor(Math.log10(bits) / 3), 0), units.length - 1) : 0;
+    return `${(bits / 1000 ** i).toLocaleString(locale.current, { maximumFractionDigits: digits })} ${units[i]}`;
+}
+
+/** Время работы как часы: «19:46:08», от суток — «3 д 04:12:00». */
+export function formatUptimeClock(sec: number): string {
+    const t = Math.max(0, Math.floor(sec));
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const hms = `${pad(Math.floor((t % 86400) / 3600))}:${pad(Math.floor((t % 3600) / 60))}:${pad(t % 60)}`;
+    const d = Math.floor(t / 86400);
+    return d > 0 ? m.format_uptime_days({ d, hms }) : hms;
+}
+
 /**
  * Format timestamp to time only (HH:MM:SS)
  */
