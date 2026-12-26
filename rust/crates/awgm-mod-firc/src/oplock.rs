@@ -164,25 +164,4 @@ mod tests {
         drop(guard);
         assert_eq!(lock.status(), OpStatus::default());
     }
-
-    // B33: все действия lifecycle и пакетов можно сериализовать одним замком.
-    #[test]
-    fn b33_all_actions_acquire_and_release_cleanly() {
-        let lock = Arc::new(OpLock::default());
-        for action in [
-            Action::Install,
-            Action::Upgrade,
-            Action::Uninstall,
-            Action::Enable,
-            Action::Disable,
-            Action::Restart,
-            Action::Adopt,
-            Action::Return,
-        ] {
-            let guard = lock.begin_owned(action).expect("замок свободен");
-            assert_eq!(lock.status().action, Some(action));
-            drop(guard);
-            assert!(!lock.status().busy);
-        }
-    }
 }

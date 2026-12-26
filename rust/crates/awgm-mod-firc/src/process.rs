@@ -973,12 +973,13 @@ done
         FircdProcess::spawn(spec(dir, script))
     }
 
-    fn read_byte(path: &Path) {
+    fn read_byte(path: &Path) -> u8 {
         let mut byte = [0u8; 1];
         File::open(path)
             .expect("FIFO открывается")
             .read_exact(&mut byte)
             .expect("байт синхронизации читается");
+        byte[0]
     }
 
     fn assert_reaped(pid: u32) {
@@ -1368,13 +1369,18 @@ done
     fn b35_wait_ready_failure_delivers_sigterm() {
         let dir = TempDir::new();
         let got_term = dir.fifo("got_term");
+        let go = dir.fifo("go");
+        // Без SIGTERM скрипт дождётся `go` и ответит `N`: тест краснеет, а не висит.
         let script = dir.ready_script(
             "term-on-fail.sh",
             &format!(
-                "trap 'printf T > \"{}\"; exit 0' TERM\neval \"printf '2' >&$ready_fd\"\neval \"exec $ready_fd>&-\"\nwhile :; do :; done",
-                got_term.display()
+                "trap 'printf T > \"{got}\"; exit 0' TERM\neval \"printf '2' >&$ready_fd\"\neval \"exec $ready_fd>&-\"\nread -r _ < '{go}' || :\nprintf N > '{got}'",
+                got = got_term.display(),
+                go = go.display()
             ),
         );
+        // Открыт и на чтение: ни открытие в скрипте, ни запись ниже не повиснут.
+        let mut go = File::options().read(true).write(true).open(&go).expect("go");
         let cancel = ReadyCancel::new().expect("cancel");
         let process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
@@ -1387,7 +1393,8 @@ done
             "{err}"
         );
         let leftover = err.process.expect("процесс заблокирован на FIFO до чтения T");
-        read_byte(&got_term);
+        io::Write::write_all(&mut go, b"x\n").expect("go");
+        assert_eq!(read_byte(&got_term), b'T', "SIGTERM не доставлен");
         let (_ctrl, watcher) = leftover.into_tracked();
         assert_eq!(watcher.wait().expect("перехват").code(), Some(0));
         assert_reaped(pid);

@@ -173,7 +173,7 @@ impl Error for InitError {
     }
 }
 
-/// Запускает `/opt/bin/fircd --config /opt/etc/firc/firc.conf --release` в группе
+/// Запускает `/opt/bin/fircd --config /opt/etc/firc/firc.conf --output-floor warn --release` в группе
 /// процесса модуля (без `setsid`), захватывая вывод через `O_TMPFILE` в `tmp_dir`.
 /// При отсутствии бинаря возвращает [`ReleaseError::BinaryMissing`] (fail-closed, B25).
 pub fn run_release(
@@ -188,7 +188,7 @@ pub fn run_release(
     }
     let conf = root.join(CONF_PATH);
     let mut cmd = Command::new(&bin);
-    cmd.arg("--config").arg(&conf).arg("--release");
+    cmd.arg("--config").arg(&conf).args(["--output-floor", "warn", "--release"]);
     let outcome = command::run_with(
         cmd,
         None,
@@ -287,6 +287,8 @@ pub fn stop_standalone(
 ///
 /// Возврат [`StartOutcome::Ok`] означает только код выхода `0` скрипта, а не
 /// готовность `fircd`: при наличии метки `disabled` `S99firc start` выходит с `0`.
+///
+/// Код `255` в окне загрузки — не конец: цикл `S99firc` ещё до 5 минут сам поднимает `fircd`.
 pub fn start_standalone(
     root: &Path,
     tmp_dir: &Path,
@@ -330,7 +332,10 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
     use std::thread;
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// Срок, который не должен выйти: проверяется событие, а не время.
+    const NEVER: Duration = Duration::from_secs(3600);
 
     struct TempRoot {
         path: PathBuf,
@@ -449,22 +454,6 @@ mod tests {
             .collect()
     }
 
-    fn wait_pid_reaped(pid: libc::pid_t, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        loop {
-            // SAFETY: kill(pid, 0) проверяет существование процесса (зомби ещё даёт 0);
-            // ESRCH подтверждает, что процесс завершён и перехвачен.
-            let rc = unsafe { libc::kill(pid, 0) };
-            if rc != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            thread::yield_now();
-        }
-    }
-
     // B14/Q9: disabled_present повторяет семантику stat (ошибка кроме ENOENT = присутствует);
     // set/remove идемпотентны и создают пустую метку.
     #[test]
@@ -501,12 +490,12 @@ mod tests {
     fn b25_run_release_fails_closed_without_binary() {
         let root = TempRoot::new();
         let cancel = ReadyCancel::new().expect("cancel");
-        let err = run_release(root.path(), root.path(), Duration::from_secs(5), &cancel)
+        let err = run_release(root.path(), root.path(), NEVER, &cancel)
             .expect_err("нет бинаря — отказ");
         assert!(matches!(err, ReleaseError::BinaryMissing(_)), "{err}");
     }
 
-    // B25: run_release проверяет точный argv (--config <conf> --release), наследует группу
+    // B25: run_release проверяет точный argv (--config <conf> --output-floor warn --release), наследует группу
     // модуля, различает коды 0/1/2/сигнал и возвращает очищенный хвост вывода.
     #[test]
     fn b25_run_release_checks_exact_argv_maps_codes_and_captures_reason() {
@@ -528,12 +517,12 @@ mod tests {
             ),
         );
         assert_eq!(
-            run_release(root.path(), root.path(), Duration::from_secs(5), &cancel).expect("exit 0"),
+            run_release(root.path(), root.path(), NEVER, &cancel).expect("exit 0"),
             ReleaseOutcome::Released
         );
         assert_eq!(
             read_lines(&args_file),
-            vec!["--config".to_owned(), want_conf, "--release".to_owned()]
+            ["--config", &want_conf, "--output-floor", "warn", "--release"]
         );
         let child_pgid: libc::pid_t = fs::read_to_string(&pgid_file)
             .expect("pgid")
@@ -548,7 +537,7 @@ mod tests {
             "echo 'stdout info'\necho 'stderr fail http://user:pass@example.com/sub' >&2\nexit 1",
         );
         assert_eq!(
-            run_release(root.path(), root.path(), Duration::from_secs(5), &cancel).expect("exit 1"),
+            run_release(root.path(), root.path(), NEVER, &cancel).expect("exit 1"),
             ReleaseOutcome::NotReleased {
                 reason: "stderr fail [url]".to_owned(),
             }
@@ -560,7 +549,7 @@ mod tests {
             "echo 'old binary https://example.com/docs'\nexit 2",
         );
         assert_eq!(
-            run_release(root.path(), root.path(), Duration::from_secs(5), &cancel).expect("exit 2"),
+            run_release(root.path(), root.path(), NEVER, &cancel).expect("exit 2"),
             ReleaseOutcome::Unsupported {
                 reason: "old binary [url]".to_owned(),
             }
@@ -569,7 +558,7 @@ mod tests {
         // Код 1 без вывода → причина из статуса.
         root.script("opt/bin/fircd", "exit 1");
         assert_eq!(
-            run_release(root.path(), root.path(), Duration::from_secs(5), &cancel)
+            run_release(root.path(), root.path(), NEVER, &cancel)
                 .expect("exit 1 empty"),
             ReleaseOutcome::NotReleased {
                 reason: "код 1".to_owned(),
@@ -579,7 +568,7 @@ mod tests {
         // Сигнал.
         root.script("opt/bin/fircd", "kill -KILL $$");
         assert_eq!(
-            run_release(root.path(), root.path(), Duration::from_secs(5), &cancel).expect("signal"),
+            run_release(root.path(), root.path(), NEVER, &cancel).expect("signal"),
             ReleaseOutcome::Failed {
                 exit: ExitInfo {
                     code: None,
@@ -603,7 +592,7 @@ mod tests {
         let trigger = cancel.clone();
         let root_path = root.path().to_path_buf();
         let runner = thread::spawn(move || {
-            run_release(&root_path, &root_path, Duration::from_secs(30), &cancel)
+            run_release(&root_path, &root_path, NEVER, &cancel)
         });
         read_byte(&armed);
         trigger.close_write_without_flag();
@@ -619,7 +608,7 @@ mod tests {
         let root = TempRoot::new();
         let cancel = ReadyCancel::new().expect("cancel");
         assert!(matches!(
-            stop_standalone(root.path(), root.path(), Duration::from_secs(5), &cancel),
+            stop_standalone(root.path(), root.path(), NEVER, &cancel),
             Err(InitError::ScriptMissing(_))
         ));
 
@@ -636,7 +625,7 @@ mod tests {
             ),
         );
         assert_eq!(
-            stop_standalone(root.path(), root.path(), Duration::from_secs(5), &cancel)
+            stop_standalone(root.path(), root.path(), NEVER, &cancel)
                 .expect("stop ok"),
             StopOutcome::Ok
         );
@@ -654,7 +643,7 @@ mod tests {
             "echo 'stop failed http://secret.example/x' >&2\nexit 255",
         );
         assert_eq!(
-            stop_standalone(root.path(), root.path(), Duration::from_secs(5), &cancel)
+            stop_standalone(root.path(), root.path(), NEVER, &cancel)
                 .expect("stop fail"),
             StopOutcome::Failed {
                 exit: ExitInfo {
@@ -675,7 +664,7 @@ mod tests {
         let trigger = cancel_run.clone();
         let root_path = root.path().to_path_buf();
         let runner = thread::spawn(move || {
-            stop_standalone(&root_path, &root_path, Duration::from_secs(30), &cancel_run)
+            stop_standalone(&root_path, &root_path, NEVER, &cancel_run)
         });
         read_byte(&armed_cancel);
         trigger.close_write_without_flag();
@@ -696,9 +685,9 @@ mod tests {
     }
 
     // B36: start_standalone никогда не шлёт сигналы отдельной сессии (код 0, код 255,
-    // таймаут, отмена через трубу) и перехватывает завершившийся S99firc без зомби.
+    // таймаут, отмена через трубу). Подбор без зомби — `b36_reaper_leaves_no_zombie`.
     #[test]
-    fn b36_start_standalone_never_kills_session_and_reaps_without_zombies() {
+    fn b36_start_standalone_never_kills_session() {
         let root = TempRoot::new();
         // SAFETY: getsid(0) без указателей.
         let own_sid = unsafe { libc::getsid(0) };
@@ -727,7 +716,7 @@ mod tests {
             let root_path = root.path().to_path_buf();
             let cancel = ReadyCancel::new().expect("cancel");
             let runner = thread::spawn(move || {
-                start_standalone(&root_path, &root_path, Duration::from_secs(30), &cancel)
+                start_standalone(&root_path, &root_path, NEVER, &cancel)
             });
             let mut child = Descendant::attach(&root, name);
             fs::write(&finish, b"x\n").expect("разблокировка");
@@ -739,23 +728,20 @@ mod tests {
             unsafe { libc::kill(-sid, libc::SIGKILL) };
         }
 
-        // Срок и отмена через трубу: и S99firc, и потомок живы; S99firc доходит до конца
-        // и перехвачен.
+        // Срок и отмена через трубу: и S99firc, и потомок живы; S99firc доходит до конца.
         for (name, timeout, want) in [
             ("timeout", Duration::from_millis(500), StartOutcome::StillStarting),
-            ("cancel", Duration::from_secs(30), StartOutcome::Cancelled),
+            ("cancel", NEVER, StartOutcome::Cancelled),
         ] {
             let finish = root.fifo(&format!("{name}.finish"));
-            let (pid_file, done) =
-                (root.path().join(format!("{name}.pid")), root.path().join(format!("{name}.done")));
+            let done = root.fifo(&format!("{name}.done"));
             let spawn = Descendant::script(&root, name);
             root.script(
                 "opt/etc/init.d/S99firc",
                 &format!(
-                    "echo $$ > '{}'\n{spawn}\nread -r _ < '{}'\n: > '{}'\nexit 0",
-                    pid_file.display(),
-                    finish.display(),
-                    done.display()
+                    "{spawn}\nexec 5>'{}'\nread -r _ < '{}'\necho >&5\nexit 0",
+                    done.display(),
+                    finish.display()
                 ),
             );
             let root_path = root.path().to_path_buf();
@@ -764,19 +750,20 @@ mod tests {
             let runner =
                 thread::spawn(move || start_standalone(&root_path, &root_path, timeout, &cancel));
             let mut child = Descendant::attach(&root, name);
+            // Потомок дескриптора 5 не держит: конец файла — это конец самого S99firc.
+            let mut done = File::open(&done).expect("done");
             if want == StartOutcome::Cancelled {
                 trigger.close_write_without_flag();
             }
             assert_eq!(runner.join().expect("поток").expect(name), want);
             assert!(!trigger.is_cancelled());
             child.assert_alive();
-            let s99: libc::pid_t =
-                fs::read_to_string(&pid_file).expect("pid").trim().parse().expect("число");
             // Открыт и на чтение: запись не повиснет, если S99firc убит.
             let mut finish = OpenOptions::new().read(true).write(true).open(&finish).expect("finish");
             finish.write_all(b"x\n").expect("завершение S99firc");
-            assert!(wait_pid_reaped(s99, Duration::from_secs(30)), "S99firc не должен стать зомби");
-            assert!(done.exists(), "{name}: S99firc обязан дойти до конца сам");
+            let mut end = Vec::new();
+            done.read_to_end(&mut end).expect("конец S99firc");
+            assert_eq!(end, b"\n", "{name}: S99firc обязан дойти до конца сам");
             // SAFETY: как выше.
             let sid = unsafe { libc::getsid(child.pid) };
             assert_ne!(sid, own_sid);

@@ -7,7 +7,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -175,21 +175,14 @@ pub(crate) fn run_with(
             });
         }
     }
-    let mut child = command.spawn()?;
-    let pid = child.id();
-    let deadline = Instant::now() + timeout;
-
     match on_abort {
         OnAbort::LeaveRunning => {
-            let (status_tx, status_rx) = mpsc::sync_channel(1);
-            thread::Builder::new()
-                .name("firc-reap".to_owned())
-                .spawn(move || {
-                    let status = child.wait();
-                    // Статус отправляется до закрытия трубы, чтобы recv после POLLHUP не проиграл гонку.
-                    let _ = status_tx.send(status);
-                    drop(done_write);
-                })?;
+            // Поток — до запуска: не создался — и служба не запущена без присмотра.
+            let (child_tx, status_rx) = reaper(done_write)?;
+            child_tx
+                .send(command.spawn()?)
+                .map_err(|_| io::Error::other("firc-reap не принял процесс"))?;
+            let deadline = Instant::now() + timeout;
             match poll_done_or_cancel(done_read.as_raw_fd(), deadline, cancel)? {
                 PollEvent::Done => {
                     let status = status_rx
@@ -207,6 +200,9 @@ pub(crate) fn run_with(
             }
         }
         OnAbort::Kill { signal } => {
+            let mut child = command.spawn()?;
+            let pid = child.id();
+            let deadline = Instant::now() + timeout;
             let group = session == Session::Detached;
             let poll_res = thread::scope(|scope| {
                 let spawn_res = thread::Builder::new().spawn_scoped(scope, move || {
@@ -240,6 +236,22 @@ pub(crate) fn run_with(
             })
         }
     }
+}
+
+type Reaper = (mpsc::SyncSender<Child>, mpsc::Receiver<io::Result<ExitStatus>>);
+
+/// Поток, который дождётся присланного процесса, отдаст статус и закроет `done_write`.
+fn reaper(done_write: io::PipeWriter) -> io::Result<Reaper> {
+    let (child_tx, child_rx) = mpsc::sync_channel::<Child>(1);
+    let (status_tx, status_rx) = mpsc::sync_channel(1);
+    thread::Builder::new().name("firc-reap".to_owned()).spawn(move || {
+        if let Ok(mut child) = child_rx.recv() {
+            // Статус отправляется до закрытия трубы, чтобы recv после POLLHUP не проиграл гонку.
+            let _ = status_tx.send(child.wait());
+        }
+        drop(done_write);
+    })?;
+    Ok((child_tx, status_rx))
 }
 
 fn abort_target(
@@ -407,6 +419,19 @@ mod tests {
     fn b36_tail_drops_terminal_colors() {
         let out = "\x1b[1;37m Shutting down firc... \x1b[m            \x1b[1;31m failed. \x1b[m\n";
         assert_eq!(tail(out), "Shutting down firc...              failed.");
+    }
+
+    // B36: присланный процесс подобран к моменту, когда пришёл статус.
+    #[test]
+    fn b36_reaper_leaves_no_zombie() {
+        let (_done_read, done_write) = io::pipe().expect("труба");
+        let (child_tx, status_rx) = reaper(done_write).expect("поток");
+        let child = Command::new("/bin/sh").args(["-c", "exit 7"]).spawn().expect("запуск");
+        let pid = child.id() as libc::pid_t;
+        child_tx.send(child).expect("передача");
+        assert_eq!(status_rx.recv().expect("статус").expect("wait").code(), Some(7));
+        // SAFETY: kill с сигналом 0 только проверяет процесс; зомби ответил бы 0.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
     }
 
     #[test]
