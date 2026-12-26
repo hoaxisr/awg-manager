@@ -12,39 +12,33 @@ use awgm_proto::events::CoreEvent;
 use awgm_proto::exit;
 use awgm_proto::invalidate::invalidate;
 use awgm_proto::log;
-use awgm_proto::module::Module;
+use awgm_proto::module;
 use awgm_proto::start;
 
 const NAME: &str = "hello";
 
 fn main() {
     // B12: вне своих каталогов модуль ничего не создаёт — снимать нечего.
-    start::main(async { exit::OK }, |stop| run(|k| std::env::var(k).ok(), stop))
+    start::main(async { exit::OK }, run)
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
 /// Сокет слушается с самого начала: до `ready` ядро к модулю запросов не проксирует (§4).
 pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
     let load = |env: &Env| awgm_store::load(env.data_file.clone(), data::HELLO_SCHEMA, |w| log::warn(w));
-    let (module, store) = match Module::open(NAME, get, load) {
-        Ok(opened) => opened,
-        Err(code) => return code,
-    };
-    let core = module.core.clone();
-    let app = api::router(api::St { store, core: core.clone() });
     // B7: по `stop` новых соединений нет, запросы в полёте дорабатывают.
-    module.run(app, stop, lifecycle(&core)).await
+    module::run(NAME, get, stop, load, |core, store| (api::router(api::St { store, core: core.clone() }), lifecycle(core))).await
 }
 
 /// Шаги §4 после сокета (B1, B10) и разбор событий (B5, B6); кончается только отказом, с кодом выхода.
-async fn lifecycle(core: &Core) -> Result<Infallible, u8> {
-    let mut events = start::connected(core).await?;
+async fn lifecycle(core: Core) -> Result<Infallible, u8> {
+    let mut events = start::connected(&core).await?;
     let mut last = None;
-    recount(core, &mut last).await;
-    start::ready(core).await?;
+    recount(&core, &mut last).await;
+    start::ready(&core).await?;
     loop {
         if let CoreEvent::Connected { .. } | CoreEvent::TunnelChanged { .. } | CoreEvent::TunnelDeleted { .. } = start::next(&mut events).await? {
-            recount(core, &mut last).await;
+            recount(&core, &mut last).await;
         }
     }
 }

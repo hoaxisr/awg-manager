@@ -405,7 +405,7 @@ let view = core.put_publication(&"cloud".parse()?, &routes).await?; // соке�
 
 - статический, с musl. Цели Rust: `mipsel-unknown-linux-musl`, `mips-unknown-linux-musl`, `aarch64-unknown-linux-musl`; для MIPS — soft-float.
 - Образец целей, тулчейна и флагов — `scripts/build-rust.sh`; сам он собирает только ядро, `awgm-fetch` и модули выпуска из этого репозитория.
-- `awgm-proto` берётся из этого репозитория. Каркас по §4 даёт feature `start`: `start::main` — процесс, SIGTERM и `uninstall`; `module::Module` — `open` (окружение, данные, сокет) и `run` (запросы и жизнь модуля до остановки); `start::hold` — жизнь модуля, которому события не нужны; `fail::Fail` — отказ; `body` — разбор тела; `routes::refusals` — 404 и 405; `invalidate` — подсказка панели. Порядок шагов и коды выхода повторять не нужно; образец — `hello` (§7). `routes::same_version` сторонний модуль не зовёт: у него версия своя. Без `awgm-proto` модуль говорит с ядром сам, по §0–§4.
+- `awgm-proto` берётся из этого репозитория. Каркас по §4 даёт feature `start`: `start::main` — процесс, SIGTERM и `uninstall`; `module::run` — модуль целиком: окружение, данные, сокет, запросы и жизнь до остановки (у кого свой порядок остановки — `Module::open`, `Module::serve` и `until`); `start::hold` — жизнь модуля, которому события не нужны; `fail::Fail` — отказ; `body` — разбор тела; `routes::refusals` — 404 и 405; `invalidate` — подсказка панели. Порядок шагов и коды выхода повторять не нужно; образец — `hello` (§7). `routes::same_version` сторонний модуль не зовёт: у него версия своя. Без `awgm-proto` модуль говорит с ядром сам, по §0–§4.
 - Ядро смотрит только заголовок ELF: разрядность, порядок байт и `e_machine`. Бинарь, который роутер не исполнит (например, собранный динамически), поставится и упадёт при запуске.
 
 Упаковать, имея `manifest.json` с `"bin": "awgm-mod-x-foo"` и собранный бинарь:
@@ -741,7 +741,7 @@ api -X POST -d '{"sha256":"<sha256 из pending>"}' $A/api/modules/confirm
 crates/awgm-mod-hello/
   manifest.json   capabilities: ["tunnels.read"], resources: ["hello.note"], один пункт меню
   BEHAVIOR.md     описание поведения по BEHAVIOR-TEMPLATE.md
-  src/main.rs     `Module::open` и `Module::run` из `awgm_proto` (§4); своё — чтение туннелей до `ready` и по событиям; тесты
+  src/main.rs     `start::main` и `module::run` из `awgm_proto` (§4); своё — чтение туннелей до `ready` и по событиям; тесты
   src/api.rs      GET/PUT /api/m/hello/note (PUT: update → POST /events hello.note)
   src/data.rs     #[serde(deny_unknown_fields)] struct Data { schema: u32, note: String }
   tests/binary.rs SIGTERM и `uninstall` настоящему бинарю

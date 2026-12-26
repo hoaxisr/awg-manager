@@ -38,20 +38,28 @@ impl Module {
     pub fn serve(self, app: axum::Router) -> Server {
         start::serve(self.listener, app)
     }
+}
 
-    /// Запросы и `life` до `stop` или отказа `life`; запросы в полёте дорабатывают, новых соединений
-    /// нет. Модуль, которому при остановке есть что закончить, зовёт `serve` и [`until`] сам.
-    pub async fn run(
-        self,
-        app: axum::Router,
-        stop: impl Future<Output = ()>,
-        life: impl Future<Output = Result<Infallible, u8>>,
-    ) -> u8 {
-        let server = self.serve(app);
-        let code = until(stop, life).await;
-        server.close().await;
-        code
-    }
+/// Модуль целиком: открыть, отдавать запросы и жить до `stop` или отказа жизни. `parts` из ядра и
+/// прочитанных данных делает роутер и жизнь: приведение системы, `ready`, события ([`start::hold`] — если
+/// приводить нечего). Запросы в полёте дорабатывают, новых соединений нет. Модуль, которому при остановке
+/// есть что закончить, зовёт [`Module::open`], [`Module::serve`] и [`until`] сам.
+pub async fn run<D, E: Display, L: Future<Output = Result<Infallible, u8>>>(
+    name: &str,
+    get: impl Fn(&str) -> Option<String>,
+    stop: impl Future<Output = ()>,
+    data: impl FnOnce(&Env) -> Result<D, E>,
+    parts: impl FnOnce(Core, D) -> (axum::Router, L),
+) -> u8 {
+    let (module, data) = match Module::open(name, get, data) {
+        Ok(opened) => opened,
+        Err(code) => return code,
+    };
+    let (app, life) = parts(module.core.clone(), data);
+    let server = module.serve(app);
+    let code = until(stop, life).await;
+    server.close().await;
+    code
 }
 
 /// Код выхода: 0 по `stop`, иначе — отказ `life`; сама она иначе не кончается.
@@ -130,9 +138,11 @@ mod tests {
         let d = TmpDir::new("run");
         let sock = d.join("m.sock");
         let stop = async { assert!(accepts(&sock).await) };
-        assert_eq!(open(&d).run(axum::Router::new(), stop, pending()).await, exit::OK);
+        let no_data = |_: &Env| Ok::<_, Infallible>(());
+        assert_eq!(run("hello", vars(&d), stop, no_data, |_, ()| (axum::Router::new(), pending())).await, exit::OK);
         assert!(sock.exists() && !accepts(&sock).await);
-        assert_eq!(open(&d).run(axum::Router::new(), pending(), async { Err(75) }).await, 75);
+        let life = async { Err(75) };
+        assert_eq!(run("hello", vars(&d), pending(), no_data, |_, ()| (axum::Router::new(), life)).await, 75);
         assert!(sock.exists() && !accepts(&sock).await);
     }
 

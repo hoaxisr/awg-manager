@@ -25,7 +25,7 @@ const NAME: &str = "terminal";
 fn main() {
     let net = Net { ping: ws::PING_EVERY, pong: ws::PONG_BOUND };
     // Хук удаления: вне своих каталогов модуль ничего не создаёт — снимать нечего.
-    start::main(async { exit::OK }, |stop| run(|k| std::env::var(k).ok(), stop, Cfg::login(&pty::LOGIN.map(Path::new)), net))
+    start::main(async { exit::OK }, |get, stop| run(get, stop, Cfg::login(&pty::LOGIN.map(Path::new)), net))
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4). Файла данных у
@@ -39,7 +39,7 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
     let hub = Hub::spawn(cfg);
     let (app, conns) = ws::router(hub.clone(), net);
     let server = module.serve(app);
-    let code = until(stop, hold(&core)).await;
+    let code = until(stop, hold(core)).await;
     // B18: сеанс закрыт, окна получили 1001, запросы в полёте доработаны — всё одним сроком: через 5 с
     // ядро пришлёт SIGKILL. Файл сокета снимает ядро.
     let bound = Instant::now() + HUP_BOUND;

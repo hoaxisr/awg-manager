@@ -5,20 +5,19 @@ use std::convert::Infallible;
 
 use awgm_devkit::rig::{Rig, Stop, Vars};
 use awgm_devkit::wired::wired;
-use awgm_proto::module::Module;
+use awgm_proto::env::Env;
+use awgm_proto::module;
 use awgm_proto::routes::{refusals, same_version};
 use awgm_proto::start::hold;
-use axum::Router;
-use axum::routing::get;
+use axum::{Router, routing};
 
-async fn run(vars: Vars, stop: Stop) -> u8 {
-    let module = match Module::open("hello", vars, |_| Ok::<_, Infallible>(())) {
-        Ok((module, ())) => module,
-        Err(code) => return code,
-    };
-    let core = module.core.clone();
-    let app = Router::new().route("/api/m/hello/a", get(|| async {}));
-    module.run(same_version(refusals(app)), stop, hold(&core)).await
+async fn run(get: Vars, stop: Stop) -> u8 {
+    let no_data = |_: &Env| Ok::<_, Infallible>(());
+    module::run("hello", get, stop, no_data, |core, ()| {
+        let app = Router::new().route("/api/m/hello/a", routing::get(|| async {}));
+        (same_version(refusals(app)), hold(core))
+    })
+    .await
 }
 
 // Мутации — в `awgm_proto`: `ready` до `events`; любой отказ `ready` → один код; потеря ядра → 0; сокет

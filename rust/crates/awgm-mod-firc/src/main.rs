@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use awgm_proto::env::Env;
 use awgm_proto::exit;
 use awgm_proto::log;
-use awgm_proto::module::Module;
+use awgm_proto::module;
 use awgm_proto::start::{self, hold};
 
 const NAME: &str = "firc";
@@ -20,7 +20,7 @@ const PACKAGE_ROOT: &str = "/";
 
 fn main() {
     // B39: своего в системе модуль пока не создаёт — снимать нечего.
-    start::main(async { exit::OK }, |stop| run(|k| std::env::var(k).ok(), stop))
+    start::main(async { exit::OK }, run)
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
@@ -31,14 +31,8 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
 
 async fn run_at(root: PathBuf, get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
     let load = |env: &Env| awgm_store::load::<data::Data>(env.data_file.clone(), data::FIRC_SCHEMA, |w| log::warn(w));
-    let (module, _store) = match Module::open(NAME, get, load) {
-        Ok(opened) => opened,
-        Err(code) => return code,
-    };
-    let core = module.core.clone();
-    let app = api::router(api::St { root });
     // B7: по `stop` новых соединений нет, запросы в полёте дорабатывают.
-    module.run(app, stop, hold(&core)).await
+    module::run(NAME, get, stop, load, |core, _store| (api::router(api::St { root }), hold(core))).await
 }
 
 #[cfg(test)]
