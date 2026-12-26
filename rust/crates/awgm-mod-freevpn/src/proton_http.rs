@@ -8,12 +8,13 @@
 //! - автопродление по `timerfd` (`CLOCK_REALTIME`, `TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET`)
 //!   и целевым событиям (маршрут / WAN и туннели ProtonVPN) без таймерных повторов и опроса.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use awgm_proto::tunnel::WanRef;
+use awgm_proto::check::CheckState;
+use awgm_proto::tunnel::{Tunnel, WanRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
@@ -116,9 +117,22 @@ struct ProtonRuntimeInner {
     core_write_in_flight: bool,
     failed_move_at: Option<Instant>,
     down_tunnels: BTreeSet<String>,
+    /// Туннели, какими их застал последний `tunnel.changed`.
+    seen: BTreeMap<String, Tunnel>,
     proton_tunnel_ids: BTreeSet<String>,
     wake_tx: Option<mpsc::UnboundedSender<()>>,
     unsaved_tokens: Option<UnsavedProtonTokens>,
+}
+
+/// Туннель без счётчиков и хода проверки: из неё важно только, лежит ли он.
+fn settled(t: &Tunnel) -> Tunnel {
+    let mut t = t.clone();
+    (t.handshake, t.rx, t.tx) = (None, 0, 0);
+    (t.check.fails, t.check.failing_since, t.check.last) = (0, None, None);
+    if t.check.state != CheckState::Down {
+        t.check.state = CheckState::Ok;
+    }
+    t
 }
 
 struct MoveGuard<'a>(&'a ProtonRuntime);
@@ -171,6 +185,7 @@ impl ProtonRuntime {
                 core_write_in_flight: false,
                 failed_move_at: None,
                 down_tunnels: BTreeSet::new(),
+                seen: BTreeMap::new(),
                 proton_tunnel_ids: BTreeSet::new(),
                 wake_tx: None,
                 unsaved_tokens: None,
@@ -222,6 +237,7 @@ impl ProtonRuntime {
         }
         let mut g = self.lock();
         g.down_tunnels.remove(tid);
+        g.seen.remove(tid);
         g.proton_tunnel_ids.remove(tid)
     }
 
@@ -432,6 +448,7 @@ impl ProtonRuntime {
             .filter(|t| t.is_proton)
             .map(|t| t.id.clone())
             .collect();
+        g.seen = snapshot.raw_tunnels().iter().map(|t| (t.id.to_string(), settled(t))).collect();
         for t in snapshot.tunnels() {
             if !t.running {
                 g.down_tunnels.insert(t.id.clone());
@@ -445,7 +462,9 @@ impl ProtonRuntime {
     /// повторить продление/перевод:
     /// - выключенный туннель (`!running`) не даёт причину, а фиксируется для будущего `down -> up`;
     /// - эхо собственного неудачного `PUT` в пределах `PROTON_FAILED_PUT_ECHO` гасится, если
-    ///   туннель не прошёл `down -> up`.
+    ///   туннель не прошёл `down -> up`;
+    /// - ядро шлёт его и на каждую серию провалов проверки: туннель, который лежит, как лежал, причины
+    ///   не даёт — иначе повторы шли бы по времени.
     pub(crate) fn observe_tunnels_and_check_retry(
         &self,
         changed_ids: &BTreeSet<String>,
@@ -477,15 +496,24 @@ impl ProtonRuntime {
             if tid.is_empty() {
                 continue;
             }
-            let Some(tun) = snapshot.tunnels().iter().find(|t| t.id == tid) else {
+            let mut found = snapshot.tunnels().iter().zip(snapshot.raw_tunnels());
+            let Some((tun, raw)) = found.find(|(t, _)| t.id == tid) else {
                 continue;
             };
+            let now = settled(raw);
+            let changed = g.seen.insert(tid.to_owned(), now.clone()).is_none_or(|mut was| {
+                if now.check.state == CheckState::Down {
+                    was.check.state = CheckState::Down;
+                }
+                was != now
+            });
             if !tun.running {
                 g.down_tunnels.insert(tid.to_owned());
                 continue;
             }
             let came_up = g.down_tunnels.remove(tid);
-            if is_proton_retry_tunnel(tid, data, snapshot)
+            if (changed || came_up)
+                && is_proton_retry_tunnel(tid, data, snapshot)
                 && !(tun.is_proton && echo && !came_up)
             {
                 wake = true;

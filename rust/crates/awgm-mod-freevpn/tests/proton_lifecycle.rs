@@ -1116,6 +1116,44 @@ async fn proton_item13_tunnel_ownership_server_retention_second_tunnel_and_is_pr
     }
 }
 
+// B76: ядро шлёт `tunnel.changed` на каждую серию провалов проверки. Туннель, который лежит, как лежал, —
+// не причина повторить продление, оживший — причина. Мутация: не сравнивать туннель с прежним → красный.
+#[tokio::test]
+async fn proton_failed_checks_are_not_a_reason() {
+    let mut h = H::with_clock("fv-p-checks", 1_700_600_100).await;
+    let acct = sample_free_proton(31, 1_700_600_000, 1_700_513_600, 1_700_000_000);
+    let (id, server) = ("t-expeaa", &acct.servers[0]);
+    let mut tunnel = proton_tunnel_json(
+        id,
+        "ProtonExp",
+        &acct.public_key,
+        &server.public_key,
+        &server.endpoint,
+        true,
+        1000,
+    );
+    h.fake.rule("GET", "/tunnels", 200, json!([tunnel]));
+    let data = ModuleData { owned: vec![id.to_owned()], proton: Some(acct), ..ModuleData::default() };
+    std::fs::write(h.data(), serde_json::to_vec(&data).unwrap()).unwrap();
+    let fs = FetchServer::install(&mut h, |_| (503, json!({"Code": 503, "Error": "offline"}).to_string()));
+    let mut ev_rx = h.hits("POST", "/events");
+    let m = h.started().await;
+    h.wait_worker_pass(1).await;
+    assert_eq!(fs.calls().len(), 1);
+
+    for (state, fails, calls) in [("down", 3, 1), ("down", 6, 1), ("down", 9, 1), ("ok", 0, 2)] {
+        tunnel["check"]["state"] = json!(state);
+        tunnel["check"]["fails"] = json!(fails);
+        tunnel["tx"] = json!(fails);
+        h.fake.rule("GET", "/tunnels", 200, json!([tunnel]));
+        h.fake.emit(CoreEvent::TunnelChanged { id: id.parse().unwrap() });
+        wait_event_reason(&mut ev_rx, "tunnel_changed").await;
+        h.nudge_proton_worker().await;
+        assert_eq!(fs.calls().len(), calls, "{state} {fails}");
+    }
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // П. 15 (B76), п. 3 (нет таймерного повтора через advance, `needKey` проверяется после прохода),
 // п. 4 (причины повтора — только выбранный маршрут / WAN и туннели ProtonVPN).
 #[tokio::test]
