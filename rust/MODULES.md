@@ -9,7 +9,7 @@ awg-manager 3.0 — ядро (`awgm-core`) и модули. Модуль — о�
 | Часть | Состояние |
 |---|---|
 | Ядро: туннели, канал к NDMS, журнал, `awgm-core serve` | есть (`crates/awgm-core`) |
-| Крейт `awgm-proto`: типы провода, манифест, окружение, клиент `Core`, коды выхода, журнал модуля, старт и остановка по §4 (feature `start`), `testkit` | есть |
+| Крейт `awgm-proto`: типы провода, манифест, окружение, клиент `Core`, коды выхода, журнал модуля, каркас модуля по §4 (feature `start`), `testkit` | есть |
 | Крейт `awgm-store`: файл данных модуля (§5) | есть |
 | `core.sock` со всеми ручками §1, события §2 | есть |
 | Надзор за процессом (§4), прокси `/api/m/<имя>/*`, `GET /api/modules`, «Запустить», «Остановить» и «Сбросить настройки», `GET /api/events` для панели | есть |
@@ -405,7 +405,7 @@ let view = core.put_publication(&"cloud".parse()?, &routes).await?; // соке�
 
 - статический, с musl. Цели Rust: `mipsel-unknown-linux-musl`, `mips-unknown-linux-musl`, `aarch64-unknown-linux-musl`; для MIPS — soft-float.
 - Образец целей, тулчейна и флагов — `scripts/build-rust.sh`; сам он собирает только ядро, `awgm-fetch` и модули выпуска из этого репозитория.
-- `awgm-proto` берётся из этого репозитория. Старт и остановку по §4 даёт его модуль `start` (feature `start`): порядок шагов и коды выхода повторять не нужно. Без `awgm-proto` модуль говорит с ядром сам, по §0–§4.
+- `awgm-proto` берётся из этого репозитория. Каркас по §4 даёт feature `start`: `start::main` — процесс, SIGTERM и `uninstall`; `module::Module` — `open` (окружение, данные, сокет) и `run` (запросы и жизнь модуля до остановки); `start::hold` — жизнь модуля, которому события не нужны; `fail::Fail` — отказ; `body` — разбор тела; `routes::refusals` — 404 и 405; `invalidate` — подсказка панели. Порядок шагов и коды выхода повторять не нужно; образец — `hello` (§7). `routes::same_version` сторонний модуль не зовёт: у него версия своя. Без `awgm-proto` модуль говорит с ядром сам, по §0–§4.
 - Ядро смотрит только заголовок ELF: разрядность, порядок байт и `e_machine`. Бинарь, который роутер не исполнит (например, собранный динамически), поставится и упадёт при запуске.
 
 Упаковать, имея `manifest.json` с `"bin": "awgm-mod-x-foo"` и собранный бинарь:
@@ -729,7 +729,7 @@ api -X POST -d '{"sha256":"<sha256 из pending>"}' $A/api/modules/confirm
 2. Пароль, как и на роутере, проверяет «роутер» — фейк `/auth` из devkit: `x-ndw4`, как KeeneticOS 5.2, а с `up --auth ndw2` — `x-ndw2`/md5 прежних прошивок. **Обхода входа в ядре не будет ни в какой сборке.**
 3. Cargo feature `dev` ядра добавляет два отличия: флаг `serve --module <имя>=<каталог с manifest.json и бинарём>` — запуск модуля мимо каталога выпуска — и ссылки `file:///` на архивы. Модуль из флага не ставится и не удаляется: 409. Сверка версии, права, `SO_PEERCRED`, надзор работают как в выпуске. В выпускаемый бинарь feature не попадает — это проверяет гейт сборки.
 4. Туннель без роутера создаётся и правится, но до `running` не доходит: трафика, WireGuard и модуля ядра в фейке нет.
-5. Для юнит-тестов — `awgm_proto::testkit::FakeCore` (feature `testkit`), фейковый `core.sock`: записывает запросы, отвечает по правилам, шлёт события. `awgm-devkit` как библиотека даёт `TmpDir`, `FakeNdms`, `Spool`.
+5. Для юнит-тестов — `awgm_proto::testkit::FakeCore` (feature `testkit`), фейковый `core.sock`: записывает запросы, отвечает по правилам, шлёт события. `awgm-devkit` как библиотека даёт `TmpDir`, `FakeNdms`, `Spool` и `rig::Rig` — модуль под фейком ядра: окружение §0, запуск `run`, запросы к сокету, как их шлёт прокси. Что каркас подключён, проверяет один вызов `wired::wired` (модулю каталога: сверяет и версию ядра); негодный файл данных — `wired::refuses_bad_data`; SIGTERM и `uninstall` настоящему бинарю — `wired::sigterm` и `wired::uninstall_is_idle`.
 6. Фейк роутера на `no interface` запись убирает, но хука `ifdestroyed` не шлёт и устройство ядра не снимает: номер `OpkgTun` остаётся занятым до конца `up`. Хук подаётся руками: `awgm-devkit hook --module <имя> ifdestroyed <id>`.
 7. Создание интерфейса модулем через `POST /ndms/interfaces` проверено тестами ядра и devkit по отдельности, сквозного прогона с настоящим модулем ещё не было: у `hello` нет права `ndms.write`.
 
@@ -741,10 +741,10 @@ api -X POST -d '{"sha256":"<sha256 из pending>"}' $A/api/modules/confirm
 crates/awgm-mod-hello/
   manifest.json   capabilities: ["tunnels.read"], resources: ["hello.note"], один пункт меню
   BEHAVIOR.md     описание поведения по BEHAVIOR-TEMPLATE.md
-  src/main.rs     старт по §4 через `awgm_proto::start`: данные → сокет → /events → /ready; SIGTERM → 0; `uninstall` → 0; тесты
+  src/main.rs     `Module::open` и `Module::run` из `awgm_proto` (§4); своё — чтение туннелей до `ready` и по событиям; тесты
   src/api.rs      GET/PUT /api/m/hello/note (PUT: update → POST /events hello.note)
   src/data.rs     #[serde(deny_unknown_fields)] struct Data { schema: u32, note: String }
-  tests/          SIGTERM и `uninstall` настоящему бинарю
+  tests/binary.rs SIGTERM и `uninstall` настоящему бинарю
 frontend/src/routes/(m-hello)/hello/+page.svelte
 frontend/src/lib/modules/hello/{api.ts,resources.ts,index.ts}
 ```

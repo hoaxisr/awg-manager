@@ -30,9 +30,11 @@ rust/
   crates/awgm-net/       TCP and DNS bound to a network interface; shared by the core and awgm-fetch
   crates/awgm-proto/     the module contract as types: wire formats, manifest, release catalog,
                          environment, exit codes, the `Core` client, module log; feature
-                         `testkit` = fake core.sock
+                         `start` = the frame of a module: open, run, stop, refusals, request
+                         body, core version check; feature `testkit` = fake core.sock
   crates/awgm-store/     atomic JSON store: owner task, update(|data| …) with a pure mutator
-  crates/awgm-devkit/    dev tool and test library: fake RCI, fake /auth, hook spool, temp dir;
+  crates/awgm-devkit/    dev tool and test library: fake RCI, fake /auth, hook spool, temp dir, a
+                         module under a fake core (`rig`) and the checks of its frame (`wired`);
                          `up` / `hook` / `ndms` and `stamp` / `catalog` (packaging) commands.
                          Not shipped
   crates/awgm-mod-hello/ sample module, the one to copy from. Not shipped
