@@ -5,6 +5,7 @@ import type { ScanRoute } from './api';
 export function scanViaLabel(iface: string | undefined, routes: ScanRoute[]): string {
 	if (!iface) return m.m_freevpn_via_main();
 	const route = routes.find((r) => r.name === iface);
-	if (!route) return m.m_freevpn_via_gone();
+	// Без единого WAN список не прочитан: о пропаже судить нечем.
+	if (!route) return routes.some((r) => r.kind === 'wan') ? m.m_freevpn_via_gone() : m.m_freevpn_via_unread();
 	return route.up ? route.label : m.m_freevpn_via_down({ name: route.label });
 }

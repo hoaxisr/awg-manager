@@ -1126,6 +1126,7 @@
 	"m_freevpn_via_main": "Main connection",
 	"m_freevpn_via_down": "{name} — not working",
 	"m_freevpn_via_gone": "The chosen connection no longer exists",
+	"m_freevpn_via_unread": "Could not read the list of connections",
 	"m_freevpn_via_desc": "The server is searched for through this connection, both when you search yourself and on automatic switching. WARP itself connects the way its own settings say.",
 	"m_freevpn_via_warp": "This is also a WARP connection: searching through it is more careful and takes longer.",
 	"m_freevpn_err_scan_route_unavailable": "The connection to search through is missing or not working. Choose another one in the advanced settings.",
