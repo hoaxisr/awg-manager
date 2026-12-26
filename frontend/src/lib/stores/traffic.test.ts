@@ -57,9 +57,9 @@ describe('traffic', () => {
 		get.mockReturnValue(new Promise((r) => (answer = r)));
 		fakeStream.emit('connected', {});
 		fakeStream.emit('traffic', out(1010, [2]));
-		answer(out(1000, [1]));
-		await Promise.resolve();
-		await Promise.resolve();
-		expect(rx()).toEqual([1, 2]);
+		// Ответ отличим от прежнего окна: ждать, пока применится именно он.
+		answer(out(990, [9, 1]));
+		await vi.waitFor(() => expect(traffic.data!.start).toBe(990));
+		expect(rx()).toEqual([9, 1, 2]);
 	});
 });
