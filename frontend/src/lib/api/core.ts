@@ -2,6 +2,7 @@
 // (ADR-0008). Клиент 2.x (client.ts) со своим конвертом живёт отдельно.
 import { m } from '$lib/i18n';
 import { noteServerDate } from '$lib/utils/serverClock';
+import { readCapped } from './readCapped';
 
 export class ApiError extends Error {
 	constructor(
@@ -49,10 +50,12 @@ export interface CoreInit {
 	body?: unknown;
 	signal?: AbortSignal;
 	keepalive?: boolean;
+	/** Тело длиннее — `bad_response`, чтение обрывается. */
+	maxBytes?: number;
 }
 
 export async function coreFetch<T>(path: string, init: CoreInit = {}): Promise<T> {
-	const { method = 'GET', body, signal, keepalive } = init;
+	const { method = 'GET', body, signal, keepalive, maxBytes } = init;
 	const sentIn = generation;
 	// Вопросы о самом входе его конец не отменяет: по ним форма узнаёт, что показать.
 	const life = path.startsWith('/api/auth/') ? undefined : inFlight.signal;
@@ -66,7 +69,8 @@ export async function coreFetch<T>(path: string, init: CoreInit = {}): Promise<T
 	// «Сколько прошло» считается по часам роутера.
 	noteServerDate(res.headers.get('date'));
 	// Чтение и разбор порознь: отмена и обрыв на чтении — не «ответ не разобрался».
-	const text = await res.text();
+	const text = maxBytes === undefined ? await res.text() : await readCapped(res, maxBytes);
+	if (text === null) throw badResponse(res.status);
 	if (!res.ok) {
 		const err = errorOf(res.status, text);
 		if (err.status === 401 && sentIn === generation && (err.code === 'auth_required' || err.code === 'session_expired')) {

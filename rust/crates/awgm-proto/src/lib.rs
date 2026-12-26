@@ -3,6 +3,7 @@
 
 #[cfg(feature = "start")]
 pub mod body;
+pub mod card;
 pub mod catalog;
 pub mod check;
 pub mod core;
