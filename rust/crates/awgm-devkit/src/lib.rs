@@ -341,11 +341,12 @@ impl FakeState {
     /// `auth: {no: true}` убирает ключ `auth`; снятие отсутствующей — отказ.
     fn proxy_cmd(&mut self, cmd: &Value) -> Option<Value> {
         let names = cmd.pointer("/ip/http/proxy")?.as_object()?;
-        let mut said = Vec::new();
+        let mut said = serde_json::Map::new();
         for (name, v) in names {
             if v["no"] == true {
                 if self.proxies.remove(name).is_none() {
-                    said.push(json!({"status": "error", "message": format!("no such proxy: \"{name}\"")}));
+                    let why = json!({"status": "error", "code": "18483202", "ident": "Http::Manager", "message": format!("no such proxy: \"{name}\".")});
+                    said.insert(name.clone(), json!({"status": [why]}));
                 }
                 continue;
             }
@@ -357,7 +358,7 @@ impl FakeState {
                 o.remove("auth");
             }
         }
-        Some(if said.is_empty() { json!({}) } else { json!({"ip": {"http": {"proxy": {"status": said}}}}) })
+        Some(if said.is_empty() { json!({}) } else { json!({"ip": {"http": {"proxy": said}}}) })
     }
 
     /// Ответ на `show/interface/<id>/wireguard/peer` (путь — в нижнем регистре); `None` — путь не тот.
@@ -936,7 +937,8 @@ mod tests {
         post(&f, cmd("a", json!({"auth": {"no": true}}))).await;
         assert_eq!(f.proxies(|p| p["a"].get("auth").cloned()), None);
         let r = post(&f, cmd("b", json!({"no": true}))).await;
-        assert_eq!(r["ip"]["http"]["proxy"]["status"], json!([{"status": "error", "message": "no such proxy: \"b\""}]));
+        // Дословно с роутера (26.12).
+        assert_eq!(r, json!({"ip":{"http":{"proxy":{"b":{"status":[{"status":"error","code":"18483202","ident":"Http::Manager","message":"no such proxy: \"b\"."}]}}}}}));
         f.rule("proxy", Reply::Lost);
         let (mut s, body) = (TcpStream::connect(f.addr()).await.unwrap(), cmd("a", json!({"no": true})).to_string());
         s.write_all(format!("POST /rci/ HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();

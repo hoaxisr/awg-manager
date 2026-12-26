@@ -421,6 +421,16 @@ impl Inner {
                     Err(Put::File(e)) => e,
                     Err(Put::Ndms(e @ WriteError::Status { .. })) => {
                         told.insert(name.clone());
+                        // Создать не дали — имя не наше: запись, которую под ним заведёт человек, чужая.
+                        if seen.as_ref().is_ok_and(|r| r.record(&name).is_none()) {
+                            let n = name.clone();
+                            let disown = move |p: &mut Published| {
+                                p.owned.remove(&n);
+                            };
+                            if let Err(e) = self.write(disown).await {
+                                log::warn(format_args!("публикация {name}: {}", escape(&e)));
+                            }
+                        }
                         e.to_string()
                     }
                     // Ответа нет: запись могла лечь. Роутер молчит и дальше — остальным именам команд нет.
@@ -1190,6 +1200,37 @@ mod tests {
             assert_eq!(x.saved()["owned"], json!(["cloud"]));
             x.f.clear_rules();
             x.applied("cloud").await;
+        }
+    }
+
+    // Решение контроллера: отказ в создании — имя не наше, нет ответа — запись могла лечь. Мутации: не убирать;
+    // убирать и при потере ответа; убирать и при отказе в правке → красный.
+    #[tokio::test]
+    async fn publications_refused_name_is_not_ours() {
+        for (reply, ours) in [(Reply::Status("boom"), false), (Reply::Transport, true)] {
+            let x = px().await;
+            x.f.rule("proxy", reply);
+            assert_eq!(x.put("hello", "cloud", paths(&["/"])).await.unwrap().0, PublicationState::NotApplied);
+            assert_eq!((x.owners("cloud").len(), x.saved()["owned"] == json!(["cloud"])), (1, ours));
+            // Запись под этим именем завёл человек.
+            let theirs = json!({"upstream": {"proto": "http", "upstream": "192.168.0.1", "port": "2222"}});
+            x.f.proxies(|p| p.insert("cloud".into(), theirs.clone()));
+            x.f.clear_rules();
+            x.f.clear();
+            if ours {
+                x.applied("cloud").await;
+                // Отказ в правке стоящей записи: она по-прежнему наша.
+                x.f.proxies(|p| p["cloud"]["upstream"]["port"] = json!("22"));
+                x.f.rule("proxy", Reply::Status("boom"));
+                x.p.apply().await;
+                assert_eq!((x.state("cloud").await, x.saved()["owned"].clone()), (not("ndms: boom"), json!(["cloud"])));
+            } else {
+                x.p.apply().await;
+                assert_eq!(x.state("cloud").await, not(FOREIGN));
+                assert_eq!(x.put("hello", "cloud", paths(&["/"])).await, Err(Refusal::Foreign));
+                x.delete("hello", "cloud").await.unwrap();
+                assert_eq!((x.posts(), x.records()), (vec![], json!({"cloud": theirs})));
+            }
         }
     }
 
