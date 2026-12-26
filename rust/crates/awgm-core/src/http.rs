@@ -485,6 +485,21 @@ struct ModuleOut<'a> {
     hookless: bool,
     menu: &'a [MenuItem],
     ui: &'a Ui,
+    /// Вход страницы стороннего модуля; у прочих ключа нет (panel B26).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entry: Option<String>,
+}
+
+/// B25: вход есть, пока есть файл, — читается на каждый ответ.
+async fn entry(i: &ModuleInfo) -> Option<String> {
+    let dir = i.pages.clone()?;
+    match tokio::task::spawn_blocking(move || crate::ui::has_entry(&dir)).await.unwrap_or_else(|e| Err(e.into())) {
+        Ok(found) => found.then(|| Some(format!("/_x/{}/{}/index.js", i.name, i.version.as_deref()?)))?,
+        Err(e) => {
+            crate::log::warn(format_args!("модуль {}: вход страницы не читается: {e}", i.name));
+            None
+        }
+    }
 }
 
 /// B20: прежняя версия модуля, которого в этом выпуске нет (или нет под это ядро), — только удалить.
@@ -494,7 +509,7 @@ const NOT_IN_RELEASE: &str = "в этом выпуске компонента н
 const CATALOG_UNREAD: &str = "каталог выпуска не прочитан";
 
 /// `busy` — над модулем идёт операция: действий у него нет (В1).
-fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveState>, catalog: &'a Catalog) -> ModuleOut<'a> {
+fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveState>, catalog: &'a Catalog, entry: Option<String>) -> ModuleOut<'a> {
     use ModuleState::*;
     static NO_TEXT: L10n = L10n { ru: String::new(), en: String::new() };
     static NO_UI: Ui = Ui { routes: Vec::new() };
@@ -547,6 +562,7 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
         hookless: i.hookless,
         menu: m.map_or(&[], |m| &m.menu),
         ui: m.map_or(&NO_UI, |m| &m.ui),
+        entry,
     }
 }
 
@@ -556,7 +572,7 @@ async fn modules_list(State(a): State<App>) -> Response {
     let mut out = Vec::with_capacity(list.len());
     for i in &list {
         let busy = op.as_ref().is_some_and(|(n, _)| n.as_ref() == Some(&i.name));
-        out.push(module_out(i, busy, a.exclusive.view(&i.name).await, a.installer.catalog()));
+        out.push(module_out(i, busy, a.exclusive.view(&i.name).await, a.installer.catalog(), entry(i).await));
     }
     Json(out).into_response()
 }
@@ -1631,6 +1647,47 @@ mod tests {
             "state": "outdated", "reason": "нужна версия компонента для контракта 1", "actions": ["install", "uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
         });
         assert_eq!(v[4], bare);
+        m.shutdown().await;
+    }
+
+    // B25, B26. Мутации: поле всегда; без `.gz`; вход модулю каталога или чужого контракта; наличие не с диска
+    // на каждый ответ → красный.
+    #[tokio::test]
+    async fn modules_list_entry_only_with_index_js() {
+        let mut x = hx().await;
+        let d = x.d.join("mods");
+        let at = |name: &str, contract: Option<u32>| {
+            let mut i = test_module(&d, name, "exec sleep 1000");
+            let m = Arc::make_mut(&mut i.manifest);
+            if let Some(c) = contract {
+                (m.version, m.contract, m.author) = ("0.4.1".into(), Some(c), Some("a".into()));
+            }
+            let version = d.join(name).join(&m.version);
+            std::fs::create_dir_all(version.join("ui")).unwrap();
+            // Как на роутере: `dir` — ссылка `current` рядом с каталогом версии.
+            std::os::unix::fs::symlink(".", i.dir.join("current")).unwrap();
+            i.dir = i.dir.join("current");
+            (Found::Ok(i), version.join("ui"))
+        };
+        let (own, own_ui) = at("hello", None);
+        let (old, old_ui) = at("x-old", Some(2));
+        let (foo, ui) = at("x-foo", Some(1));
+        for p in [&own_ui, &old_ui] {
+            std::fs::write(p.join("index.js"), "").unwrap();
+        }
+        let m = x.registry(Registry::new(vec![own, old, foo]).unwrap());
+        let entries = async || {
+            let (_, v) = x.call("GET", "/api/modules", None).await;
+            v.as_array().unwrap().iter().filter_map(|r| Some(json!([r["name"], r.get("entry")?]))).collect::<Vec<_>>()
+        };
+        assert_eq!(entries().await, Vec::<Value>::new());
+        let want = [json!(["x-foo", "/_x/x-foo/0.4.1/index.js"])];
+        for file in ["index.js", "index.js.gz"] {
+            std::fs::write(ui.join(file), "").unwrap();
+            assert_eq!(entries().await, want, "{file}");
+            std::fs::remove_file(ui.join(file)).unwrap();
+            assert_eq!(entries().await, Vec::<Value>::new(), "без {file}");
+        }
         m.shutdown().await;
     }
 

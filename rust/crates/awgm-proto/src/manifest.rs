@@ -240,8 +240,21 @@ impl Manifest {
                 return bad(format!("public[{i}]"), p, &format!("после {public:?} — непустой путь, видимые ASCII, без / на конце, //, .., сегмента . и символов % \\ ; ? #"));
             }
         }
+        let own = format!("/x/{}", self.name);
+        let under = |s: &str, base: &str| s.strip_prefix(base).is_some_and(|r| r.is_empty() || r.starts_with('/'));
         let addr = |field: String, s: &str| {
-            if addr_ok(s) { Ok(()) } else { bad(field, s, &format!("адрес панели: начинается с / (не //), видимые ASCII без \\, до {TEXT_MAX}")) }
+            if !addr_ok(s) {
+                return bad(field, s, &format!("адрес панели: начинается с / (не //), видимые ASCII без \\, до {TEXT_MAX}"));
+            }
+            // B26: страницы стороннего — только свои; `plain_path` — чтобы `..` не увёл браузер из них.
+            if self.name.is_third_party() {
+                return if plain_path(s) && under(s, &own) { Ok(()) } else { bad(field, s, &format!("у стороннего компонента — {own:?} или ниже, без символов % ; ? # и сегментов . и ..")) };
+            }
+            let path = s.split(['?', '#']).next().unwrap_or_default();
+            match ["/x", "/_x", "/_app", "/api"].into_iter().find(|b| under(path, b)) {
+                Some(b) => bad(field, s, &format!("начало {b}/ занято")),
+                None => Ok(()),
+            }
         };
         let id = |field: String, s: &str| {
             let ok = (1..=LABEL_MAX).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
@@ -510,6 +523,8 @@ mod tests {
             }
             v["resources"] = json!(["x-foo.list"]);
             v["streams"] = json!([]);
+            v["menu"][0]["href"] = json!("/x/x-foo");
+            v["ui"]["routes"] = json!(["/x/x-foo"]);
             f(v);
         })
     }
@@ -663,6 +678,49 @@ mod tests {
             &["", "a b", "a/b", "я", "a\nb", "a\u{202e}b", &"a".repeat(65)],
             &["srv-wireguard", "A.b_1", &"a".repeat(64)],
         );
+    }
+
+    type Put = fn(&mut Value, &str);
+    const ADDRESSES: [(&str, Put); 2] = [("menu[0].href", |v, s| v["menu"][0]["href"] = json!(s)), ("ui.routes[0]", |v, s| v["ui"]["routes"][0] = json!(s))];
+
+    fn refused(src: Vec<u8>, field: &str) {
+        match Manifest::parse(&src) {
+            Err(ManifestError::Invalid(e)) => assert!(e.starts_with(field), "{field}: {e}"),
+            r => panic!("{field}: {r:?}"),
+        }
+    }
+
+    // B26. Мутации: `starts_with` без границы сегмента; без `plain_path`; без правила → красный.
+    #[test]
+    fn manifest_third_party_routes_under_x() {
+        for (field, put) in ADDRESSES {
+            for ok in ["/x/x-foo", "/x/x-foo/", "/x/x-foo/a/b"] {
+                Manifest::parse(&third(|v| put(v, ok))).unwrap();
+            }
+            for bad in ["/x/x-foobar", "/x/other", "/x", "/settings", "/x/x-foo/../x-bar", "/x/x-foo/%2e%2e/a", "/x/x-foo?a=1"] {
+                refused(third(|v| put(v, bad)), field);
+            }
+        }
+    }
+
+    // B26. Мутации: без правила; `starts_with` без границы сегмента; путь вместе с запросом → красный.
+    #[test]
+    fn manifest_catalog_routes_not_reserved() {
+        for (field, put) in ADDRESSES {
+            for bad in ["/x", "/x/a", "/_x/a", "/_app", "/_app/a", "/api", "/api/m/ingress", "/api?a"] {
+                refused(with(|v| put(v, bad)), field);
+            }
+            for ok in ["/xray", "/x-a", "/apis", "/_apps", "/a/api"] {
+                Manifest::parse(&with(|v| put(v, ok))).unwrap();
+            }
+        }
+        // Манифесты модулей из дерева правилу отвечают.
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let all: Vec<_> = std::fs::read_dir(crates).unwrap().filter_map(|d| std::fs::read(d.unwrap().path().join("manifest.json")).ok()).collect();
+        assert!(all.len() >= 6, "{}", all.len());
+        for src in all {
+            Manifest::parse(&stamp(&src, "3.1.0").unwrap()).unwrap();
+        }
     }
 
     // Q11: чужой контракт узнаётся и там, где строгий разбор отказывает. Мутации: без сверки имени →

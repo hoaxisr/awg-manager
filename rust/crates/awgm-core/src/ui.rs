@@ -151,6 +151,11 @@ impl Ui {
     }
 }
 
+/// Есть ли у версии стороннего вход `ui/index.js` (или `.gz`) — тем же поиском, что и раздача. Блокирующее.
+pub(crate) fn has_entry(version: &Path) -> io::Result<bool> {
+    Ok(open(|| Ok(version.canonicalize()?.join("ui")), &["index.js"])?.is_some())
+}
+
 /// Сегменты пути (B4). Путь — сырой: `%2e%2e` — имя, а не «выше», файлов с `%` в сборке нет. С чертой на конце —
 /// адрес страницы, не файла: сегментов нет, это `index.html`; под `/_app` и `/_x` страниц нет.
 fn resolve(path: &str) -> Option<Vec<&str>> {

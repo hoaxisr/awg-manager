@@ -190,6 +190,8 @@ pub struct ModuleInfo {
     pub startable: bool,
     /// Хук удаления запустить нечем: удаление обойдётся без него.
     pub hookless: bool,
+    /// Каталог версии стороннего, годного ядру: в его `ui/` — вход страницы (panel B25).
+    pub pages: Option<PathBuf>,
 }
 
 impl ModuleInfo {
@@ -452,6 +454,11 @@ impl Modules {
                     // Процесс при `startable` — только хук, брошенный вызвавшим.
                     startable: sh.startable && !sh.claimed && sh.pid.is_none(),
                     hookless: s.found.hookless(),
+                    pages: s
+                        .found
+                        .installed()
+                        .filter(|i| s.name().is_third_party() && i.manifest.compatible(crate::VERSION))
+                        .map(|i| i.dir.with_file_name(&i.manifest.version)),
                 }
             })
             .collect()
