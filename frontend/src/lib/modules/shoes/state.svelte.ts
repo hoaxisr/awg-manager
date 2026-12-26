@@ -73,7 +73,6 @@ export class ShoesPage {
 	state = $state.raw<ShoesState | null>(null);
 	/** Отказ последнего чтения; прежний ответ остаётся. */
 	stateError = $state.raw<unknown>(null);
-	readonly down = $derived(moduleDown(this.stateError));
 	/** `null` и когда движок не отвечает: об этом говорит состояние. */
 	nodes = $state.raw<Nodes | null>(null);
 	/** Как их видит ядро. */
@@ -184,7 +183,7 @@ export class ShoesPage {
 
 	#gotState(s: ShoesState): void {
 		// Пока модуля не было, его события сюда не доходили.
-		const missed = this.down !== null || moduleDown(this.modelError) !== null;
+		const missed = moduleDown(this.stateError) !== null || moduleDown(this.modelError) !== null;
 		// Задержки и «сейчас» — от прежних настроек движка.
 		if (s.applied !== this.state?.applied) this.nodes = null;
 		this.state = s;

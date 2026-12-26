@@ -136,10 +136,9 @@ describe('warpRows', () => {
 
 describe('pageView', () => {
 	const rows = warpRows([own, target({ id: 't-second' })], [], state, []);
-	const s = { data: state, tunnelsLoaded: true, down: null as unknown, loadError: null as unknown };
+	const s = { data: state, tunnelsLoaded: true, loadError: null as unknown };
 
 	it('picks the view', () => {
-		expect(pageView({ ...s, down: 'absent', loadError: new Error('x') }, rows)).toBe('down');
 		expect(pageView({ ...s, data: null }, [])).toBe('loading');
 		expect(pageView({ ...s, data: null, loadError: new Error('x') }, [])).toBe('loadError');
 		expect(pageView(s, [])).toBe('empty');

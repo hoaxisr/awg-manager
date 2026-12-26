@@ -67,7 +67,7 @@
 </script>
 
 <svelte:head>
-	<title>{m.m_hello_title()}</title>
+	<title>{m.m_hello_title()} - AWG Manager</title>
 </svelte:head>
 
 <PageContainer width="narrow">

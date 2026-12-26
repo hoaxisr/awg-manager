@@ -1,5 +1,4 @@
 import { describe, it, expect, vi } from 'vitest';
-import { DOWNLOAD_SETTINGS_HREF } from './downloadError';
 import {
 	LOGGING_SETTINGS_HREF,
 	UPDATES_HREF,
@@ -32,7 +31,6 @@ describe('resolveSettingsLink', () => {
 	);
 
 	it('ссылки, которые панель ставит сама, разбираются', () => {
-		expect(DOWNLOAD_SETTINGS_HREF).toBe('/updates');
 		expect(resolve(LOGGING_SETTINGS_HREF)?.anchor).toBe('logging');
 	});
 

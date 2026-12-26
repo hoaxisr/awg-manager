@@ -11,7 +11,6 @@
  * the raw text (kept for logs / "details"). See humanizeDownloadError().
  */
 import { m } from '$lib/i18n';
-import { UPDATES_HREF } from './settingsLink';
 
 export type DownloadErrorKind =
 	| 'singbox-off'
@@ -27,15 +26,11 @@ export interface HumanizedDownloadError {
 	/** Optional actionable hint (what to do next). */
 	detail?: string;
 	kind: DownloadErrorKind;
-	/** True when pointing the user at Settings → Downloads is useful. */
-	needsDownloadSettings: boolean;
 	/** Original backend message — keep for logs / collapsible details. */
 	raw: string;
 	/** Backend envelope code, when present (e.g. GEO_DOWNLOAD_ROUTE_ERROR). */
 	code?: string;
 }
-
-export const DOWNLOAD_SETTINGS_HREF = UPDATES_HREF;
 
 interface ExtractedError {
 	raw: string;
@@ -123,7 +118,7 @@ function classify(raw: string, code: string): DownloadErrorKind {
  * Classify a caught download error into a friendly, actionable message.
  *
  * Usage:
- *   <DownloadErrorNotice error={e} />              // inline, with link
+ *   <DownloadErrorNotice error={e} />              // inline
  */
 export function humanizeDownloadError(err: unknown): HumanizedDownloadError {
 	const { raw, code } = extractError(err);
@@ -135,7 +130,6 @@ export function humanizeDownloadError(err: unknown): HumanizedDownloadError {
 				kind,
 				code,
 				raw,
-				needsDownloadSettings: true,
 				title: m.download_error_singbox_off_title(),
 				detail: m.download_error_singbox_off_detail(),
 			};
@@ -144,7 +138,6 @@ export function humanizeDownloadError(err: unknown): HumanizedDownloadError {
 				kind,
 				code,
 				raw,
-				needsDownloadSettings: true,
 				title: m.download_error_awg_down_title(),
 				detail: m.download_error_awg_down_detail(),
 			};
@@ -153,7 +146,6 @@ export function humanizeDownloadError(err: unknown): HumanizedDownloadError {
 				kind,
 				code,
 				raw,
-				needsDownloadSettings: true,
 				title: m.download_error_timeout_title(),
 				detail: m.download_error_timeout_detail(),
 			};
@@ -162,7 +154,6 @@ export function humanizeDownloadError(err: unknown): HumanizedDownloadError {
 				kind,
 				code,
 				raw,
-				needsDownloadSettings: true,
 				title: m.download_error_network_title(),
 				detail: m.download_error_network_detail(),
 			};
@@ -171,7 +162,6 @@ export function humanizeDownloadError(err: unknown): HumanizedDownloadError {
 				kind,
 				code,
 				raw,
-				needsDownloadSettings: true,
 				title: m.download_error_route_title(),
 				detail: m.download_error_route_detail(),
 			};
@@ -180,7 +170,6 @@ export function humanizeDownloadError(err: unknown): HumanizedDownloadError {
 				kind,
 				code,
 				raw,
-				needsDownloadSettings: false,
 				title: raw || m.download_error_generic_title(),
 			};
 	}

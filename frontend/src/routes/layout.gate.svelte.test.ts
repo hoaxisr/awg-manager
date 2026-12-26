@@ -59,7 +59,7 @@ const row = (state: string, over = {}) => ({
 	menu: [{ section: 'system', id: 'hello', href: '/hello', label: { ru: 'Заметка', en: 'Note' }, order: 900 }],
 	...over,
 });
-const catalog = (over = {}) => ({ modules: [{ name: 'hello', title: { ru: 'Заметка', en: 'Note' } }], external: [], operation: null, ...over });
+const catalog = (over = {}) => ({ modules: [{ name: 'hello', title: { ru: 'Заметка', en: 'Note' }, description: { ru: '', en: '' } }], external: [], operation: null, errors: {}, pending: null, installed: {}, ...over });
 
 /** Ответ ядра на `/api/modules` и каталог; `null` — отказ. */
 let rows: unknown[] | null;
@@ -128,7 +128,8 @@ describe('gate_does_not_render_page_when_not_running', () => {
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Заметка' })).toBeInTheDocument());
 		expect(document.title).toBe('Заметка - AWG Manager');
 		expect(mounted).not.toHaveBeenCalled();
-		expect(asked('/api/modules/catalog')).toBe(0);
+		// Гарду каталог не нужен; читает его карточка — отказы и идущую операцию.
+		expect(asked('/api/modules/catalog')).toBe(1);
 	});
 
 	it('не установлен: каталог спросили один раз', async () => {

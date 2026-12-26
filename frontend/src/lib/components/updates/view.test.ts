@@ -46,7 +46,7 @@ describe('tableRows', () => {
 	it('waiting names the component by title and anything else by id', () => {
 		const waits = (kind: string, id: string) => row('a', { state: 'waiting', waitingFor: { kind, id } });
 		expect(shown(waits('module', 'tg'), [row('tg', { title: both('Телеграм') })])[1]).toBe('Ждёт: Телеграм');
-		expect(shown(waits('iface', 'Wireguard0'))).toEqual(['warn', 'Ждёт: Wireguard0', 'details']);
+		expect(shown(waits('iface', 'Wireguard0'))).toEqual(['warn', 'Ждёт: интерфейс Wireguard0', 'details']);
 	});
 
 	describe('operation', () => {

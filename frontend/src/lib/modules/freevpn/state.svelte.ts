@@ -18,7 +18,6 @@ import {
 	type TunnelTarget,
 } from './api';
 import { mergeChecks } from './checks';
-import { moduleDown } from './errors';
 import { FREEVPN_STATE } from './resources';
 
 export class FreeVpnState {
@@ -35,7 +34,6 @@ export class FreeVpnState {
 	#stateError = $state.raw<unknown>(null);
 	#tunnelsError = $state.raw<unknown>(null);
 	loadError = $derived(this.#stateError ?? this.#tunnelsError);
-	down = $derived(moduleDown(this.#stateError));
 
 	// Номер запроса состояния: ответ более раннего отбрасывается.
 	#stateSeq = 0;

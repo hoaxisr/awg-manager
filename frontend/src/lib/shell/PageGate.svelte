@@ -43,7 +43,8 @@
 <svelte:head>{#if gate.kind === 'error'}<title>AWG Manager</title>{/if}</svelte:head>
 
 {#if gate.kind === 'card'}
-	<ModuleGate {gate} />
+	<!-- Отказ действия и ход не переезжают на карточку другого компонента. -->
+	{#key gate.module}<ModuleGate {gate} />{/key}
 {:else if gate.kind === 'error'}
 	<PageContainer>
 		<LoadError

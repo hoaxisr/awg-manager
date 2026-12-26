@@ -1,14 +1,16 @@
 <!-- Раздел «Компоненты»: установленные, ход установки, отказы. Меняют набор — в окне (`onpick`). -->
 <script lang="ts">
-	import { abortOperation, hideThirdError, installModule, moduleAction, uninstallModule, type KeepSettings } from '$lib/api/coreModules';
+	import { abortOperation, hideThirdError, type KeepSettings } from '$lib/api/coreModules';
 	import { locale, m } from '$lib/i18n';
 	import { LoadError, LoadingSpinner, SaveError } from '$lib/components/layout';
-	import { Button, ConfirmModal, StatusDot, type StatusDotVariant } from '$lib/components/ui';
+	import { Button, StatusDot } from '$lib/components/ui';
 	import { formatBytes } from '$lib/utils/format';
+	import { runAction } from './ComponentActions.svelte';
 	import ComponentStateModal from './ComponentStateModal.svelte';
 	import type { ComponentsState } from './componentsState.svelte';
+	import FailureNotice from './FailureNotice.svelte';
 	import { Request } from './request.svelte';
-	import { failures, progressText, refusal, tableRows, thirdFailure, titleOf, type Failure, type TableRow } from './view';
+	import { DOT, failures, progressText, refusal, tableRows, thirdFailure, titleOf } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -18,8 +20,6 @@
 
 	// `state` в разметке занял бы имя руны.
 	let { state: components, onpick }: Props = $props();
-
-	const DOT: Record<Exclude<TableRow['tone'], 'busy'>, StatusDotVariant> = { ok: 'success', err: 'error', warn: 'warning', off: 'muted' };
 
 	const list = $derived(components.list ?? []);
 	const catalog = $derived(components.catalog);
@@ -101,11 +101,7 @@
 
 	async function act(name: string, action: string, settings: KeepSettings): Promise<void> {
 		actedName = name;
-		const done = await acts.run(async () => {
-			if (action === 'install') await installModule(name);
-			else if (action === 'uninstall') await uninstallModule(name, settings);
-			else await moduleAction(name, action as 'start' | 'stop' | 'reset');
-		});
+		const done = await acts.run(() => runAction(name, action, settings));
 		const here = done && openName === name;
 		if (here) openName = null;
 		await components.reload();
@@ -114,33 +110,7 @@
 		if (third && (catalog?.pending || catalog?.operation?.kind === 'probe')) onpick();
 	}
 
-	/** Повтор и «Удалить всё равно» — у плашки отказа. */
-	const retries = new Request();
-	let retried = $state<string | null>(null);
-	let forcing = $state<Failure | null>(null);
-
-	async function again({ name, settings }: Failure, force?: boolean): Promise<void> {
-		retried = name;
-		await retries.run(async () => {
-			await (settings === null ? installModule(name) : uninstallModule(name, settings, force));
-			await components.reload();
-		});
-	}
-
-	function force(): void {
-		if (!forcing) return;
-		void again(forcing, true);
-		forcing = null;
-	}
 </script>
-
-{#snippet why(f: Pick<Failure, 'title' | 'text' | 'hint' | 'technical'>)}
-	<p>{f.title}: {f.text}.</p>
-	{#if f.hint}<p class="hint">{f.hint}</p>{/if}
-	{#if f.technical !== f.text}
-		<details><summary>{m.failure_details()}</summary>{f.technical}</details>
-	{/if}
-{/snippet}
 
 <section class="kv-section">
 	<h2 class="kv-title">{m.components_title()}</h2>
@@ -151,41 +121,15 @@
 	{/if}
 
 	{#each failed as f (f.name)}
-		<div class="failure" role="alert">
-			{@render why(f)}
-			{#if f.actions.length}
-				<div class="kv-links">
-					{#if f.actions.includes('retry')}
-						<button
-							type="button"
-							class="kv-link"
-							disabled={retries.busy || Boolean(catalog?.operation)}
-							onclick={() => void again(f)}>{m.common_retry()}</button
-						>
-					{/if}
-					{#if f.actions.includes('force')}
-						<button
-							type="button"
-							class="kv-link"
-							disabled={retries.busy || Boolean(catalog?.operation)}
-							onclick={() => (forcing = f)}>{m.components_force()}</button
-						>
-					{/if}
-				</div>
-			{/if}
-			{#if retried === f.name && retries.error}
-				<SaveError title={m.failure_not_done()} {...refusal(retries.error, title)} />
-			{/if}
-		</div>
+		<FailureNotice failure={f} {title} operating={Boolean(catalog?.operation)} reload={() => components.reload()} />
 	{/each}
 	{#if thirdFailed}
-		<div class="failure" role="alert">
-			{@render why(thirdFailed)}
+		<FailureNotice failure={thirdFailed}>
 			<div class="kv-links">
 				<button type="button" class="kv-link" disabled={hides.busy} onclick={hide}>{m.common_hide()}</button>
 			</div>
 			{#if hidden !== null}<SaveError title={m.failure_not_done()} error={hides.error} />{/if}
-		</div>
+		</FailureNotice>
 	{/if}
 	{#if acts.error && actedName !== null && !actedHere}
 		<div class="refused"><SaveError title={m.components_act_failed({ name: title(actedName) })} {...refusal(acts.error, title)} /></div>
@@ -273,51 +217,7 @@
 	/>
 {/if}
 
-<ConfirmModal
-	open={forcing !== null}
-	title={m.components_uninstall_title({ name: forcing ? title(forcing.name) : '' })}
-	message={forcing?.forceWarning ?? ''}
-	secondary={forcing?.settings === 'delete' ? m.components_own_settings_deleted() : m.components_own_settings_kept()}
-	confirmLabel={m.components_force()}
-	onConfirm={force}
-	onClose={() => (forcing = null)}
-/>
-
 <style>
-	.failure {
-		margin-top: 14px;
-		padding: 12px 14px;
-		border: 1px solid var(--ndwu-color-red-15);
-		border-radius: var(--radius-sm);
-		background: var(--ndwu-color-red-10);
-		font-size: 14px;
-		overflow-wrap: anywhere;
-	}
-
-	.failure p {
-		margin: 0;
-	}
-
-	.failure .hint {
-		margin-top: 2px;
-		color: var(--color-text-secondary);
-	}
-
-	.failure details {
-		margin-top: 6px;
-		font-size: 12px;
-		color: var(--color-text-secondary);
-		white-space: pre-wrap;
-	}
-
-	.failure summary {
-		cursor: pointer;
-	}
-
-	.failure :global(.save-error) {
-		margin-top: 10px;
-	}
-
 	.refused {
 		margin-top: 14px;
 	}

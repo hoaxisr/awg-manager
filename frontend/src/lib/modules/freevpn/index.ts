@@ -26,7 +26,7 @@ export type {
 	TunnelState,
 	TunnelTarget,
 } from './api';
-export { apiErrorMessage, errorReason, errorText, moduleDown, warningText } from './errors';
+export { apiErrorMessage, errorReason, errorText, warningText } from './errors';
 export { FREEVPN_RESOURCES, FREEVPN_STATE } from './resources';
 export type { FreevpnResource } from './resources';
 export { cityName, cityVia, placeLabel, skipCities, skipLabel } from './places';

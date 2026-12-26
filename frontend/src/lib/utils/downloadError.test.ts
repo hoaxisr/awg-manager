@@ -23,14 +23,12 @@ describe('humanizeDownloadError', () => {
 			new Error('outbound "sub-14ddb10d" is unavailable: sing-box is not running'),
 		);
 		expect(h.kind).toBe('singbox-off');
-		expect(h.needsDownloadSettings).toBe(true);
 		expect(h.title).toMatch(/sing-box/i);
 	});
 
 	it('classifies awg-down from missing interface', () => {
 		const h = humanizeDownloadError('outbound "awg-de" interface "awg0" is not present');
 		expect(h.kind).toBe('awg-down');
-		expect(h.needsDownloadSettings).toBe(true);
 	});
 
 	it('classifies timeout', () => {
@@ -68,7 +66,6 @@ describe('humanizeDownloadError', () => {
 	it('falls back to raw message for unknown errors', () => {
 		const h = humanizeDownloadError('repository quota exceeded');
 		expect(h.kind).toBe('generic');
-		expect(h.needsDownloadSettings).toBe(false);
 		expect(h.title).toBe('repository quota exceeded');
 	});
 

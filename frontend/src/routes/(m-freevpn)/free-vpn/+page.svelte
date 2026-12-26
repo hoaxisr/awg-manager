@@ -2,9 +2,8 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
-	import { ApiError } from '$lib/api/core';
 	import { locale, m } from '$lib/i18n';
-	import { LoadError, LoadingSpinner, ModuleDown, PageContainer, PageHeader } from '$lib/components/layout';
+	import { LoadError, LoadingSpinner, PageContainer, PageHeader } from '$lib/components/layout';
 	import { ConfirmModal } from '$lib/components/ui';
 	import {
 		AutoswapEditor,
@@ -213,14 +212,7 @@
 <PageContainer>
 	<PageHeader description={m.m_freevpn_page_desc()} backTo={view === 'many' && detail ? HOME : undefined} />
 
-	{#if st.down}
-		<ModuleDown
-			kind={st.down}
-			title={m.nav_item_freevpn()}
-			state={st.loadError instanceof ApiError ? String(st.loadError.details?.state ?? '') : ''}
-			onretry={reloadAll}
-		/>
-	{:else if view === 'loading'}
+	{#if view === 'loading'}
 		<LoadingSpinner />
 	{:else}
 		{#if st.loadError}

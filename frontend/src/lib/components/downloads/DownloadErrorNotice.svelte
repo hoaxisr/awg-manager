@@ -1,10 +1,6 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import {
-		DOWNLOAD_SETTINGS_HREF,
-		humanizeDownloadError,
-		type HumanizedDownloadError,
-	} from '$lib/utils/downloadError';
+	import { humanizeDownloadError, type HumanizedDownloadError } from '$lib/utils/downloadError';
 
 	interface Props {
 		/** Anything caught at a call site: Error, API error, or string. */
@@ -23,11 +19,6 @@
 	<span class="dl-error-title">{info.title}</span>
 	{#if info.detail}
 		<span class="dl-error-detail">{info.detail}</span>
-	{/if}
-	{#if info.needsDownloadSettings}
-		<a class="dl-error-link" href={DOWNLOAD_SETTINGS_HREF}>
-			{m.downloads_error_open_settings()}
-		</a>
 	{/if}
 	{#if showRaw}
 		<details class="dl-error-raw">
@@ -55,13 +46,6 @@
 	.dl-error-detail {
 		color: var(--text-muted, var(--color-text-muted));
 		font-weight: 400;
-	}
-
-	.dl-error-link {
-		align-self: flex-start;
-		color: var(--accent);
-		text-decoration: underline;
-		font-weight: 500;
 	}
 
 	.dl-error-raw {

@@ -19,7 +19,7 @@ import type {
 } from './api';
 import { errorText, warningText } from './errors';
 
-export type PageView = 'loading' | 'down' | 'loadError' | 'empty' | 'one' | 'many';
+export type PageView = 'loading' | 'loadError' | 'empty' | 'one' | 'many';
 /** `noLink` — сервер не проходит проверку, `swapping` — роутер сам ищет ему замену, `paused` — проверять не через что. */
 export type TunnelStatus = 'working' | 'connecting' | 'checking' | 'noLink' | 'swapping' | 'paused' | 'off' | 'error';
 
@@ -129,10 +129,9 @@ export function contactText(handshake: number | null): string {
 
 /** `tunnelsLoaded: false` — списка ещё не было: «нет подключений» сказать нельзя. */
 export function pageView(
-	s: { data: FreevpnState | null; tunnelsLoaded: boolean; down: unknown; loadError: unknown },
+	s: { data: FreevpnState | null; tunnelsLoaded: boolean; loadError: unknown },
 	rows: WarpRow[],
 ): PageView {
-	if (s.down) return 'down';
 	// Прочитанное раньше остаётся на экране: неудачное перечитывание его не прячет.
 	if (!s.data || !s.tunnelsLoaded) return s.loadError ? 'loadError' : 'loading';
 	// Последнее чтение не удалось — подключение могло появиться: «нет WARP» и его кнопку не показываем.
