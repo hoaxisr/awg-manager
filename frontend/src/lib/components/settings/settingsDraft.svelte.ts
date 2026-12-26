@@ -1,6 +1,6 @@
 // Черновик «Настроек панели»: помнит только тронутое — остальное идёт за сервером и браузером.
 import { getSettings, putAuth } from '$lib/api/coreSettings';
-import { Request } from '$lib/components/updates/request.svelte';
+import { Request } from '$lib/utils/request.svelte';
 import { dateFormat, locale, m, type DateFormat, type Locale } from '$lib/i18n';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import { Loaded } from '$lib/utils/loaded.svelte';

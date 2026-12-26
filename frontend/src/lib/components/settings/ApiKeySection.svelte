@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { issueKey, revokeKey } from '$lib/api/coreSettings';
 	import { Badge, Button, ConfirmModal, Modal } from '$lib/components/ui';
-	import { Request } from '$lib/components/updates/request.svelte';
+	import { Request } from '$lib/utils/request.svelte';
 	import { m } from '$lib/i18n';
 	import { copyNotify } from '$lib/utils/copyNotify';
 	import { notifyActionFailure } from '$lib/utils/failure';

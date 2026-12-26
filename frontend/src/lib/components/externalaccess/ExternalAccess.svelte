@@ -4,7 +4,7 @@
 	import { locale, m } from '$lib/i18n';
 	import { LoadError, LoadingSpinner, SaveError } from '$lib/components/layout';
 	import { Button, Modal, StatusDot, type StatusDotVariant } from '$lib/components/ui';
-	import { Request } from '$lib/components/updates/request.svelte';
+	import { Request } from '$lib/utils/request.svelte';
 	import { modules } from '$lib/stores/modules';
 	import { portReason, publicationReason } from './reasons';
 	import type { AccessState } from './state.svelte';

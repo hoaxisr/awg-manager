@@ -355,7 +355,6 @@
 	"validation_u16_range": "Укажите число 0-65535 или диапазон min-max",
 	"validation_signature_total_length": "Суммарная длина I1-I5 не должна превышать {max} символов",
 	"validation_header_protection_padding": "При заданном HeaderProtectionKey значения S1-S4 должны быть не меньше {min} — из этих байт берётся nonce",
-	"diag_about_copy_failed": "Не удалось скопировать",
 	"routing_page_stay": "Остаться",
 	"ui_tabs_hidden_items": "В других разделах есть записи",
 	"ui_dropdown_placeholder": "— выбрать —",

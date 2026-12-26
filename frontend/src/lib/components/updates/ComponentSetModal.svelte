@@ -8,7 +8,7 @@
 	import { formatBytes } from '$lib/utils/format';
 	import ComponentPickRow from './ComponentPickRow.svelte';
 	import type { ComponentsState } from './componentsState.svelte';
-	import { Request } from './request.svelte';
+	import { Request } from '$lib/utils/request.svelte';
 	import ThirdPartySection from './ThirdPartySection.svelte';
 	import { carryChecked, initialChecked, pickGroups, pickSummary, refusal, titleOf, toggle } from './view';
 

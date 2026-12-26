@@ -349,7 +349,6 @@
 	"validation_u16_range": "Enter a number 0-65535 or a min-max range",
 	"validation_signature_total_length": "The total length of I1-I5 must not exceed {max} characters",
 	"validation_header_protection_padding": "When HeaderProtectionKey is set, S1-S4 must be at least {min} — the nonce is taken from these bytes",
-	"diag_about_copy_failed": "Failed to copy",
 	"routing_page_stay": "Stay",
 	"ui_tabs_hidden_items": "Other sections have items",
 	"ui_dropdown_placeholder": "— select —",

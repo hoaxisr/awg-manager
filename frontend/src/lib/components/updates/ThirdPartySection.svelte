@@ -7,7 +7,7 @@
 	import { Button, Input } from '$lib/components/ui';
 	import { formatBytes } from '$lib/utils/format';
 	import type { ComponentsState } from './componentsState.svelte';
-	import { Request } from './request.svelte';
+	import { Request } from '$lib/utils/request.svelte';
 	import { engineText, failures, progressText, refusal, rightText, thirdFailureTitle, titleOf } from './view';
 
 	interface Props {
