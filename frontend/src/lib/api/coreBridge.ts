@@ -57,7 +57,7 @@ export function startCoreEvents(
 		const es = source(corePath('/api/events'));
 		es.addEventListener('connected', () => {
 			if (wasConnected) {
-				for (const key of ['tunnels', 'modules', 'settings', ...MODULE_RESOURCE_KEYS]) invalidateResource(key, 'reconnected');
+				for (const key of ['tunnels', 'modules', 'ports', 'publications', 'settings', ...MODULE_RESOURCE_KEYS]) invalidateResource(key, 'reconnected');
 			}
 			wasConnected = true;
 		});

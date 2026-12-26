@@ -1,0 +1,40 @@
+// «Доступ из интернета»: порты на WAN и имена KeenDNS (docs/rust/behavior/firewall.md, publications.md).
+import { coreFetch } from './core';
+import { corePath } from './coreBridge';
+
+export interface PortRow {
+	proto: 'tcp' | 'udp';
+	port: number;
+	state: 'applied' | 'not_applied' | 'removed';
+	reason?: string;
+	module: string;
+}
+
+export interface PublicationRow {
+	name: string;
+	/** Нет, пока KeenDNS не настроен. */
+	fqdn?: string;
+	state: 'applied' | 'not_applied';
+	reason?: string;
+	/** Пусто — владельцев нет, а запись роутер не дал снять. */
+	routes: { pathPrefix: string; module: string; running: boolean }[];
+}
+
+export interface Publications {
+	keendns: { configured: boolean; name?: string };
+	items: PublicationRow[];
+	/** Записи роутера, заведённые не ядром. */
+	foreign: { name: string; upstream: string }[];
+	/** Роутер не прочитан: `keendns` и `foreign` пусты поэтому. */
+	error?: string;
+}
+
+export const listPorts = () => coreFetch<PortRow[]>(corePath('/api/ports'));
+
+export const closePort = (proto: PortRow['proto'], port: number) =>
+	coreFetch<void>(corePath(`/api/ports/${proto}/${port}`), { method: 'DELETE' });
+
+export const listPublications = () => coreFetch<Publications>(corePath('/api/publications'));
+
+export const removePublication = (name: string) =>
+	coreFetch<void>(corePath(`/api/publications/${encodeURIComponent(name)}`), { method: 'DELETE' });
