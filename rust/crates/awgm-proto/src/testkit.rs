@@ -16,7 +16,45 @@ use tokio::sync::mpsc;
 
 use crate::HEADER_MODULE;
 use crate::error::{Code, ErrorBody};
+use crate::card::{BODY_MAX, ROWS_MAX, TEXT_MAX};
 use crate::events::CoreEvent;
+
+/// Ответ `GET …/card`: форма и пределы `awgm_proto::card`, ни одной из строк `secrets`.
+pub fn assert_card(card: &Value, secrets: &[&str]) {
+    let whole = card.to_string();
+    assert!(whole.len() <= BODY_MAX, "карточка {} байт", whole.len());
+    let rows = card["rows"].as_array().unwrap_or_else(|| panic!("нет rows: {card}"));
+    assert!(rows.len() <= ROWS_MAX, "{} строк: {card}", rows.len());
+    for text in rows.iter().flat_map(|r| [&r["label"], &r["value"]]) {
+        let languages = text.as_str().map_or_else(|| vec![text["ru"].as_str(), text["en"].as_str()], |s| vec![Some(s)]);
+        for s in languages {
+            let s = s.unwrap_or_else(|| panic!("не текст: {text}"));
+            assert!(s.chars().count() <= TEXT_MAX, "длинный текст: {s}");
+        }
+    }
+    for secret in secrets {
+        assert!(!secret.is_empty() && !whole.contains(secret), "в карточке {secret:?}: {card}");
+    }
+}
+
+/// Запрос к API модуля через его сокет, как шлёт прокси ядра; тело ответа — JSON или `Null`.
+#[cfg(feature = "start")]
+pub async fn ask(app: axum::Router, method: &str, path: &str, body: &str) -> (u16, Value) {
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let sock = std::env::temp_dir().join(format!("awgm-ask-{}-{n}.sock", std::process::id()));
+    let server = crate::start::serve(crate::start::bind(&sock).expect("свободный сокет"), app);
+    let stream = tokio::net::UnixStream::connect(&sock).await.expect("слушает");
+    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.expect("рукопожатие");
+    tokio::spawn(conn);
+    let req = Request::builder().method(method).uri(path).header("host", "localhost").header(crate::HEADER_CORE_VERSION, crate::VERSION);
+    let resp = tx.send_request(req.body(http_body_util::Full::new(Bytes::from(body.to_owned()))).expect("запрос")).await.expect("ответ");
+    let status = resp.status().as_u16();
+    let b = resp.into_body().collect().await.expect("тело").to_bytes();
+    drop(server.close());
+    let _ = std::fs::remove_file(sock);
+    (status, if b.is_empty() { Value::Null } else { serde_json::from_slice(&b).expect("JSON") })
+}
 
 /// Принятый запрос.
 #[derive(Debug, Clone, PartialEq)]

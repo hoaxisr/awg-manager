@@ -34,6 +34,21 @@ impl CardDecl {
     }
 }
 
+/// Подпись на двух языках.
+pub fn l10n(ru: impl Into<String>, en: impl Into<String>) -> L10n {
+    L10n { ru: ru.into(), en: en.into() }
+}
+
+/// Не больше `room` строк: не поместившиеся заменяет последняя — сколько их.
+pub fn fit(mut rows: Vec<Row>, room: usize) -> Vec<Row> {
+    if rows.len() > room {
+        let left = rows.len() - room.saturating_sub(1);
+        rows.truncate(room - 1);
+        rows.push(Row::new(l10n("Ещё", "More"), left.to_string()));
+    }
+    rows
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Card {
     pub rows: Vec<Row>,
@@ -106,6 +121,16 @@ pub enum Tone {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // Мутации: лишние строки отбрасываются молча; счёт без строки, занятой под «Ещё» → красный.
+    #[test]
+    fn card_fit_tells_what_is_left() {
+        let rows = |n: usize| (0..n).map(|i| Row::new("a", i.to_string())).collect::<Vec<_>>();
+        assert_eq!(fit(rows(3), 3), rows(3));
+        let cut = fit(rows(5), 3);
+        assert_eq!(cut[..2], rows(2)[..]);
+        assert_eq!(cut[2], Row::new(l10n("Ещё", "More"), "3"));
+    }
 
     // Мутации: ключи `null` вместо отсутствия; тон с заглавной → красный.
     #[test]
