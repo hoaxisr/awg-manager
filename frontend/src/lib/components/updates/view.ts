@@ -310,7 +310,7 @@ const GROUPS: { id: string; label: () => string }[] = [
 	{ id: 'servers', label: m.nav_section_servers },
 	{ id: 'home', label: m.nav_section_home },
 	{ id: 'rules', label: m.nav_section_rules },
-	{ id: LAST_GROUP, label: m.nav_section_manage },
+	{ id: LAST_GROUP, label: m.nav_section_system },
 ];
 
 export function initialChecked(list: ModuleRow[]): Set<string> {

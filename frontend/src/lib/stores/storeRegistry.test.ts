@@ -14,16 +14,16 @@ describe('onResourceInvalidated', () => {
 
 	it('склеивает пачку подсказок в одно перечитывание с последней причиной', () => {
 		const fn = vi.fn();
-		const unsub = onResourceInvalidated('firc', fn);
-		invalidateResource('firc', 'a');
-		invalidateResource('firc', 'b');
-		invalidateResource('firc', 'c');
+		const unsub = onResourceInvalidated('tunnels', fn);
+		invalidateResource('tunnels', 'a');
+		invalidateResource('tunnels', 'b');
+		invalidateResource('tunnels', 'c');
 		expect(fn).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(LISTENER_COALESCE_MS);
 		expect(fn).toHaveBeenCalledTimes(1);
 		expect(fn).toHaveBeenCalledWith('c');
 
-		invalidateResource('firc', 'd');
+		invalidateResource('tunnels', 'd');
 		vi.advanceTimersByTime(LISTENER_COALESCE_MS);
 		expect(fn).toHaveBeenCalledTimes(2);
 		unsub();
@@ -31,19 +31,19 @@ describe('onResourceInvalidated', () => {
 
 	it('не зовёт отписавшегося и чужой ключ', () => {
 		const fn = vi.fn();
-		const unsub = onResourceInvalidated('servers.ingress', fn);
-		invalidateResource('firc', 'x');
+		const unsub = onResourceInvalidated('modules', fn);
+		invalidateResource('tunnels', 'x');
 		vi.advanceTimersByTime(LISTENER_COALESCE_MS);
 		expect(fn).not.toHaveBeenCalled();
 		unsub();
-		invalidateResource('servers.ingress', 'y');
+		invalidateResource('modules', 'y');
 		vi.advanceTimersByTime(LISTENER_COALESCE_MS);
 		expect(fn).not.toHaveBeenCalled();
 	});
 
 	it('invalidateAll доходит до подписчиков-функций', () => {
 		const fn = vi.fn();
-		const unsub = onResourceInvalidated('servers.ingress', fn);
+		const unsub = onResourceInvalidated('modules', fn);
 		invalidateAll();
 		vi.advanceTimersByTime(LISTENER_COALESCE_MS);
 		expect(fn).toHaveBeenCalledTimes(1);

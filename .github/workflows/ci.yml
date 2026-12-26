@@ -65,15 +65,15 @@ jobs:
             exit 1
           }
 
-      - name: Go tests that read frontend/src
-        # Джоба go на правке одной панели не идёт, а эти тесты читают её исходники: общие с Go
-        # ключи и поиск личных данных и секретов. Переименовали тест — счёт не сойдётся.
+      - name: Go test that reads frontend/src
+        # Джоба go на правке одной панели не идёт, а этот тест ищет в её исходниках личные данные
+        # и секреты. Переименовали тест — счёт не сойдётся.
         run: |
           set -euo pipefail
-          out=$(go test ./internal/events ./internal/pingcheck ./internal/serverwizard -count=1 -v \
-            -run '^(TestResourceKeys_KnownToFrontend|TestReasonRoutineCheck_KnownToFrontend|TestNoPersonalDomainsInDefaults)$') || { echo "$out"; exit 1; }
+          out=$(go test ./internal/serverwizard -count=1 -v \
+            -run '^TestNoPersonalDomainsInDefaults$') || { echo "$out"; exit 1; }
           echo "$out"
-          test "$(grep -c '^--- PASS' <<<"$out")" -eq 3
+          test "$(grep -c '^--- PASS' <<<"$out")" -eq 1
 
   rust:
     name: Rust checks
