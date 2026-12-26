@@ -4,6 +4,8 @@
 //! его таймер — проба `Settle`, она команд не шлёт. Второй и последний — период проверки
 //! туннеля (pingcheck B5): пробу ведёт отдельная задача, счёт — здесь.
 
+mod reapply;
+
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::ops::ControlFlow;
@@ -23,6 +25,7 @@ use super::link;
 use super::native;
 use super::observe::{Mem, admin_up};
 use super::own::{self, Claim};
+use super::peer::{self, via_of};
 use super::probe::{Outcome, ProbeSpec};
 use super::conf;
 use super::reason::Reason;
@@ -228,6 +231,8 @@ pub(in crate::tunnel) fn spawn(
         refusal: None,
         restarting: false,
         routed: false,
+        unseen: None,
+        applied: None,
     };
     let abort = tokio::spawn(task.run(rx)).abort_handle();
     TaskHandle { events, load, mem, abort }
@@ -274,6 +279,11 @@ struct Task {
     restarting: bool,
     /// Этот шаг маршрут уже переставлял, удачно или нет: попытка — одна на повод.
     routed: bool,
+    /// Старт ядра застал запись поднятой, а пира в устройстве не видно: его смотрит хук (`bare`), пока
+    /// намерение — этой ревизии.
+    unseen: Option<u64>,
+    /// nativewg: запись, применённая последней (правкой, целиком или импортом), — от неё считается следующая правка.
+    applied: Option<Tunnel>,
 }
 
 /// Поколение пробы и её итог.
@@ -442,7 +452,7 @@ impl Task {
             }
             // Р13: запись nativewg — сразу при создании туннеля; kernel — при первом запуске.
             Event::Created if t.backend() == Backend::NativeWg => {
-                let r = native::ensure_record(&self.w, &self.id).await;
+                let r = native::ensure_record(&self.w, &self.id, &mut self.applied).await;
                 self.stepped(r.sent, t);
                 self.set_reason(r.result.err());
             }
@@ -697,27 +707,13 @@ impl Task {
         let reason = self.mem.borrow().reason.clone();
         let retry = reason.as_ref().is_some_and(|r| r.retry_on(ev, self.busy()));
         let kernel = t.backend() == Backend::Kernel;
-        // Неприменённая правка (`stale`, переживает рестарт): полное применение из записи —
-        // по событию таблицы причин и по поводам шага (CARRY 11/12). Это попытка: её отказ
-        // шаг не держит — «Стоп» гасит, «Старт» стартует.
-        // Ядро упало между запросами смены сервера: пир стоит без сетей, а старт пира не досылает
-        // (B13). Признак — до применения: его отказ оставит повтор.
-        let bare = matches!(ev, Event::Boot) && !kernel && t.enabled() && !t.stale() && self.live_peer(t).await.is_some_and(|p| p.allowed_ips.is_empty());
-        if bare {
-            crate::log::warn(format_args!("туннель {}: пир без сетей — применяю запись заново", self.id));
-            self.set_stale(true).await;
-        }
+        // Неприменённая правка (`stale`, переживает рестарт) и пир без сетей (`bare`): полное применение из
+        // записи — по событию таблицы причин и по поводам шага (CARRY 11/12).
+        let bare = self.bare(ev, t).await;
         let reapplied = (t.stale() || bare)
-            && (retry || matches!(ev, Event::Enable | Event::Disable | Event::Boot | Event::Edited(_) | Event::KmodLoaded))
+            && (bare || retry || matches!(ev, Event::Enable | Event::Disable | Event::Boot | Event::Edited(_) | Event::KmodLoaded))
             && !self.external(t).await
-            && match self.reapply(t).await {
-                Ok(()) => true,
-                Err(r) => {
-                    crate::log::warn(format_args!("туннель {}: запись не применена заново: {r}", self.id));
-                    self.set_reason(Some(r));
-                    false
-                }
-            };
+            && self.reapplied(t).await;
         let mut done = false;
         // Правка (Р14) — по различиям с прежней записью, если NDMS её держит. После полного
         // применения у kernel различия ещё нужны: перезапуск (`interface`/`peer`), WAN.
@@ -881,7 +877,7 @@ impl Task {
                 let r = native::retarget(&self.w, &self.id, ep, via_of(t)).await;
                 Report { result: r.result.map(|()| Started::Up(Some(ep))), sent: r.sent }
             }
-            Backend::NativeWg => native::start(&self.w, &self.id, via_of(t)).await,
+            Backend::NativeWg => native::start(&self.w, &self.id, via_of(t), &mut self.applied).await,
         };
         self.started(t, report, tg.wan_id).await;
     }
@@ -1142,7 +1138,7 @@ impl Task {
             return;
         }
         let op = kernel::Op::new(&self.w, &self.id);
-        if let Err(e) = native::wg_endpoint(&op, l.kernel(), &t.peer().public_key, want).await {
+        if let Err(e) = peer::wg_endpoint(&op, l.kernel(), &t.peer().public_key, want).await {
             crate::log::warn(format_args!("туннель {}: страж endpoint: {e}", self.id));
         }
     }
@@ -1153,21 +1149,7 @@ impl Task {
             Backend::Kernel => self.kernel_edit(old, t).await,
             // Запись NDMS и есть конфигурация nativewg — правится и у выключенного.
             // `confirm` → `prove` — внутри `apply_edit`, до первой команды (ревью I4).
-            Backend::NativeWg => {
-                let r = native::apply_edit(&self.w, &self.id, old, self.known_endpoint(t).await).await;
-                self.stepped(r.sent, t);
-                match r.result {
-                    // Новый адрес — в память: прежний сравнивал бы перерезолв не с тем (minor).
-                    Ok(Some(ep)) => self.change_mem(|m| m.endpoint.replace(ep) != Some(ep)),
-                    // Новый пир мог встать: адрес прежнего сервера повтор поставил бы ему.
-                    Err(_) if t.peer().endpoint != old.peer().endpoint => self.change_mem(|m| m.endpoint.take().is_some()),
-                    _ => {}
-                }
-                if r.result.is_ok() && t.wan() != old.wan() && self.conf_up(t).await == Some(true) {
-                    self.rebound(t);
-                }
-                r.result.map(|_| false)
-            }
+            Backend::NativeWg => self.native_edit(old, t).await.map(|()| false),
         }
     }
 
@@ -1182,31 +1164,6 @@ impl Task {
         if let Some(w) = wan {
             self.change_mem(|m| m.active_wan.replace(w.clone()) != Some(w));
         }
-    }
-
-    /// Полное применение записи (`stale`): всё из хранилища, без прежней записи. Применено —
-    /// `stale` снят.
-    async fn reapply(&mut self, t: &Tunnel) -> Result<(), Reason> {
-        let r = match t.backend() {
-            // kernel: в NDMS только описание и маршрут по умолчанию; конфигурацию устройства
-            // у поднятого применит приём (`syncconf`) шага, у лежащего — старт.
-            Backend::Kernel => match t.link() {
-                None => Ok(()),
-                Some(l) => match self.kernel_own(t, l).await {
-                    Ok((own, up)) => self.kernel_record(t, &own, up, true, true).await,
-                    Err(e) => Err(e),
-                },
-            },
-            Backend::NativeWg => {
-                let r = native::reapply(&self.w, &self.id, self.known_endpoint(t).await).await;
-                self.stepped(r.sent, t);
-                r.result
-            }
-        };
-        if r.is_ok() {
-            self.set_stale(false).await;
-        }
-        r
     }
 
     /// Р5: поднят не нами при намерении «выключен» — не трогаем, и полным применением тоже
@@ -1565,15 +1522,12 @@ impl Task {
             Ok(m) => m,
             Err(e) => return self.set_reason(Some(Reason::Ndms(e.to_string()))),
         };
-        let iface = t.link().and_then(|l| map.get(l.ndms()));
         // Карта (её ведут хуки) уже `disabled`: выключили после пробы — команд нет, решит
         // более новый хук (Р25), иначе приём послал бы `up:true` (ре-ревью).
-        if iface.is_some_and(|i| i.conf != "running") {
+        if t.link().and_then(|l| map.get(l.ndms())).is_some_and(|i| i.conf != "running") {
             return;
         }
-        let dev = self.dev(&t);
-        let up = admin_up(&t, iface, &dev);
-        self.start(&t, &map, dev, up, false, false).await;
+        self.adopt_external(t, &map).await;
     }
 
     /// Р25: выключен не нами — намерение «выключен», команд нет (у kernel устройство,
@@ -1644,17 +1598,11 @@ impl Task {
     }
 }
 
-/// `connect` пира: `Iface` — через него, `Auto` — через любой WAN (`Tunnel` у nativewg
-/// запись не принимает, Р26).
-fn via_of(t: &Tunnel) -> Option<&str> {
-    match t.wan() {
-        WanRef::Iface(v) => Some(v.as_str()),
-        WanRef::Auto | WanRef::Tunnel(_) => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    mod bare_peer;
+    mod reapply;
+
     use super::*;
     use crate::data::CoreData;
     use crate::ndms::Firmware;
@@ -2926,6 +2874,13 @@ mod tests {
             self.hooks(self.be.burst(20..=23, 114..=117), true).await;
         }
 
+        /// Подъём не нами: пачка хуков стенда, срок пробы вышел, она разобрана.
+        async fn raised_outside(&self) {
+            self.hooks(cap(11..=18, "Wireguard2", self.be), true).await;
+            tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+            self.sync().await;
+        }
+
         /// Конец своего окна прошёл, `Settle` разобран.
         async fn after_window(&self) {
             tokio::time::sleep(OWN_WINDOW + Duration::from_secs(1)).await;
@@ -3073,9 +3028,7 @@ mod tests {
             x.sync().await;
             assert!(!x.t().enabled(), "via_stop={via_stop}");
             crate::log::take_lines();
-            x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
-            tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
-            x.sync().await;
+            x.raised_outside().await;
             assert!(x.t().enabled(), "via_stop={via_stop}");
             assert_eq!(logged("I ", NOT_US_ENABLE).len(), 1, "via_stop={via_stop}");
             assert!(logged("W ", NOT_US_UP).is_empty());
@@ -3104,21 +3057,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn tunnels_t5_import_raising_interface_is_not_external_up() {
         let mut x = fx(Be::N, "disabled", None, |_| {}).await;
-        x.f.drop_iface(Be::N.ndms());
-        x.f.rule("\"import\"", Reply::Imported { created: "Wireguard2", intersects: "" });
-        x.owned(|d, id| {
-            record::set_link(d, id, None)?;
-            record::set_enabled(d, id, false)
-        })
-        .await;
+        x.intent(false).await;
         x.go();
         crate::log::take_lines();
+        x.unlink().await;
         x.ev(Event::Created);
-        // Хук `ifcreated` на POST импорта — подтверждение создания (контракт фасада).
-        until(|| x.posts().iter().any(|p| p.to_string().contains("\"import\""))).await;
-        let line = "type=ifcreated&id=Wireguard2&system_name=nwg2&layer=&level=&address=&t=0.00\n";
-        let spool = x._d.join("spool").join(crate::ndms::hooks::SPOOL_FILE);
-        std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(spool).unwrap(), line.as_bytes()).unwrap();
+        x.import_seen().await;
         x.sync().await;
         assert_eq!(x.reason(), None);
         assert!(x.t().link().is_some());
@@ -3368,9 +3312,7 @@ mod tests {
         crate::log::take_lines();
         tokio::time::sleep(Duration::from_secs(10)).await;
         x.conf("running");
-        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
-        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
-        x.sync().await;
+        x.raised_outside().await;
         assert!(x.t().enabled());
         assert_eq!(logged("I ", NOT_US_ENABLE).len(), 1);
         assert!(logged("W ", NOT_US_UP).is_empty());
@@ -3410,9 +3352,7 @@ mod tests {
         x.sync().await;
         x.disabled_burst().await;
         tokio::time::sleep(Duration::from_secs(10)).await;
-        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
-        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
-        x.sync().await;
+        x.raised_outside().await;
         assert!(x.t().enabled());
         assert!(!x.posts().is_empty());
         crate::log::take_lines();
@@ -3467,9 +3407,7 @@ mod tests {
         x.sync().await;
         assert!(!x.t().enabled());
         assert_eq!(logged("I ", NOT_US_DOWN).len(), 1);
-        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
-        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
-        x.sync().await;
+        x.raised_outside().await;
         assert!(x.t().enabled());
         assert_eq!(logged("I ", NOT_US_ENABLE).len(), 1);
         assert_eq!(x.ups(), [true], "{:?}", x.posts());
@@ -4638,39 +4576,6 @@ mod tests {
 
     fn to_pppoe() -> record::TunnelEdit {
         record::TunnelEdit { wan: Some(WanRef::Iface("PPPoE0".into())), ..record::TunnelEdit::default() }
-    }
-
-    // Ревью круга 7, N6: ядро упало между запросами смены сервера или WAN — пир стоит без сетей, `stale` не
-    // записан. Старт ядра видит это по устройству и применяет запись целиком; отказ оставляет повтор.
-    // Мутация: без признака / признак не сохранён → красный.
-    #[tokio::test]
-    async fn tunnels_n6_boot_restores_nets_lost_between_edit_requests() {
-        for (ok, wan) in [(true, false), (false, false), (true, true), (false, true)] {
-            let mut x = fx(Be::N, "running", None, |c| c.peer.persistent_keepalive = Some("25".into())).await;
-            x.f.peer_lag(u32::MAX);
-            let old = x.t();
-            let ep = if wan { "192.0.2.1:51820" } else { "192.0.2.77:2408" };
-            let e = if wan { to_pppoe() } else { peer_edit(&old, |p| p.endpoint = ep.into()) };
-            x.owned(move |d, id| record::edit(d, id, e, None)).await;
-            tokio::select! {
-                _ = native::apply_edit(&x.w, &x.id, &old, None) => panic!("ядро должно упасть во время ожидания"),
-                () = x.f.wait_reqs(|r| r.iter().any(|q| q.method == "GET" && q.path.ends_with("/wireguard/peer"))) => {}
-            }
-            assert!(x.batch_text().contains(ep) && !x.batch_text().contains("allow-ips"), "{}", x.batch_text());
-            assert!(!x.t().stale());
-            x.wg.set("nwg2", vec![live(ep, false)]);
-            x.f.clear();
-            if !ok {
-                x.f.rule("allow-ips", Reply::Status("nope"));
-            }
-            x.go();
-            x.ev(Event::Boot);
-            x.sync().await;
-            let text = x.batch_text();
-            assert!(text.contains("allow-ips") && text.contains(r#""keepalive-interval":{"interval":25}"#), "{text}");
-            assert!(!text.contains(r#"=","no":true}"#), "{text}");
-            assert_eq!((x.t().stale(), x.reason().is_some()), (!ok, !ok), "{:?}", x.reason());
-        }
     }
 
     // Адрес IPv6 после правки полей пира — из памяти, пустой (рестарт ядра) — из устройства; DNS нет.

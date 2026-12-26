@@ -37,10 +37,7 @@ use crate::tunnel::world::World;
 /// `'"'` — символ, а не начало строки.
 pub(crate) fn prod_code(src: &str) -> String {
     let lines: Vec<&str> = src.lines().collect();
-    let end = lines
-        .windows(2)
-        .position(|w| w[0].trim() == "#[cfg(test)]" && w[1].trim_end().ends_with("mod tests {"))
-        .unwrap_or(lines.len());
+    let end = tests_at(&lines).unwrap_or(lines.len());
     let mut code = String::new();
     for line in &lines[..end] {
         let b = line.as_bytes();
@@ -64,14 +61,33 @@ pub(crate) fn prod_code(src: &str) -> String {
     code
 }
 
+/// Строка `#[cfg(test)]` тестового модуля файла.
+fn tests_at(lines: &[&str]) -> Option<usize> {
+    lines.windows(2).position(|w| w[0].trim() == "#[cfg(test)]" && w[1].trim_end().ends_with("mod tests {"))
+}
+
+/// Вынесенные тесты: файл лежит в `X/tests/`, а модуль `tests` в `X.rs` (`X/mod.rs`) — под `#[cfg(test)]`.
+/// Или это `X_tests.rs`, подключённый из `X.rs` под `#[cfg(test)]`. Иначе файл — прод, и стражи его видят.
+fn moved_tests(file: &Path) -> bool {
+    let name = file.file_name().unwrap().to_str().unwrap();
+    if let Some(x) = name.strip_suffix("_tests.rs") {
+        let link = format!("#[cfg(test)]\n#[path = \"{name}\"]\n");
+        return std::fs::read_to_string(file.with_file_name(format!("{x}.rs"))).is_ok_and(|s| s.contains(&link));
+    }
+    file.ancestors().filter(|d| d.ends_with("tests")).filter_map(Path::parent).any(|x| {
+        let owner = std::fs::read_to_string(x.with_extension("rs")).or_else(|_| std::fs::read_to_string(x.join("mod.rs")));
+        owner.is_ok_and(|s| tests_at(&s.lines().collect::<Vec<_>>()).is_some())
+    })
+}
+
 /// Прод-код всех файлов крейта: (путь от `src/`, код). Проверка `main.rs` — гард видит
 /// прод-код и за ранним `#[cfg(test)] mod testutil;` (раньше файл резался на нём).
 pub(crate) fn prod_sources() -> Vec<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     rust_files(&src, &mut files);
-    // Весь файл — под `#[cfg(test)]`: харнесс и вынесенные тесты — не прод.
-    files.retain(|f| f != &src.join("testutil.rs") && !f.to_string_lossy().ends_with("_tests.rs") && !f.parent().is_some_and(|d| d.ends_with("tests")));
+    // Весь файл — `#[cfg(test)] mod testutil;`: харнесс тестов — не прод. Как и вынесенные тесты.
+    files.retain(|f| f != &src.join("testutil.rs") && !moved_tests(f));
     let out: Vec<(String, String)> = files
         .iter()
         .map(|f| (f.strip_prefix(&src).unwrap().to_string_lossy().into_owned(), prod_code(&std::fs::read_to_string(f).unwrap())))
@@ -352,6 +368,36 @@ mod tests {
         let back: Vec<Hook> = text.lines().map(|l| parse_line(l).unwrap()).collect();
         assert_eq!(back, hs);
         assert_eq!(sp.file().parent().unwrap(), sp.dir());
+    }
+
+    // Каталог `tests/` — тесты, лишь когда модуль `tests` хозяина под `#[cfg(test)]`: иначе прод ушёл бы
+    // от стражей. Так же `X_tests.rs`. Мутация: любой `tests/` или `_tests.rs` — тесты / хозяин `mod.rs` не найден → красный.
+    #[test]
+    fn testutil_moved_tests_need_cfg_test_owner() {
+        let d = TmpDir::new("moved");
+        let put = |rel: &str, text: &str| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, text).unwrap();
+            p
+        };
+        let cfg = "#[cfg(test)]\nmod tests {\n    mod x;\n}\n";
+        for (owner, text, want) in [
+            ("a.rs", cfg, true),
+            ("b/mod.rs", cfg, true),
+            ("c.rs", "mod tests {\n    mod x;\n}\n", false),
+            ("e/mod.rs", "mod tests;\n", false),
+            ("g/other.rs", cfg, false),
+        ] {
+            put(owner, text);
+            let dir = owner.split(['/', '.']).next().unwrap();
+            assert_eq!(moved_tests(&put(&format!("{dir}/tests/x.rs"), "")), want, "{owner}");
+        }
+        assert!(!moved_tests(&put("a/x.rs", "")));
+        for (x, cfg, want) in [("h", "#[cfg(test)]\n", true), ("i", "", false)] {
+            put(&format!("{x}.rs"), &format!("{cfg}#[path = \"{x}_tests.rs\"]\nmod tests;\n"));
+            assert_eq!(moved_tests(&put(&format!("{x}_tests.rs"), "")), want, "{x}");
+        }
     }
 
     // Мутация: сменить `SPOOL_FILE` в devkit → красный.
