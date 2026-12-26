@@ -67,6 +67,14 @@ pub(crate) fn strip(h: &mut HeaderMap, extra: &[&str]) {
     }
 }
 
+/// Тело, о длине которого заголовки больше не говорят (`strip` снял), — кусками: у `GET` и `HEAD` hyper без
+/// этого молча его бросает.
+pub(crate) fn keep_body(h: &mut HeaderMap, body: &Body) {
+    if !body.is_end_stream() && !h.contains_key(header::CONTENT_LENGTH) {
+        h.insert(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+    }
+}
+
 fn unavailable(name: &str, state: ModuleState) -> Response {
     ApiError::new(Code::ModuleUnavailable, format!("компонент {name} не работает"))
         .with_details(serde_json::json!({ "state": state }))

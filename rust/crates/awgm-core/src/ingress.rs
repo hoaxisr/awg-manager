@@ -38,7 +38,7 @@ use tokio::task::JoinHandle;
 use crate::auth::session;
 use crate::log;
 use crate::module::Modules;
-use crate::module::proxy::{Socket, Watched, pumps, set_upgrade, strip, upgrade_of};
+use crate::module::proxy::{Socket, Watched, keep_body, pumps, set_upgrade, strip, upgrade_of};
 
 /// Адрес входа: на него указывают записи `ip http proxy` (B11).
 pub const ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 9009);
@@ -239,10 +239,11 @@ impl Inner {
         }
     }
 
-    /// Строка — на смену «отвечает → не отвечает», без пути и заголовков клиента (B14).
+    /// Строка — на смену «отвечает → не отвечает», без пути и заголовков клиента (B14). Причина бывает и не у цели:
+    /// ядру не хватило дескрипторов.
     fn failed(&self, hop: &Hop, e: &BoxError) {
         if lock(&self.down).insert(hop.dest.clone()) {
-            log::warn(format_args!("вход: цель модуля {} не отвечает ({}): {e}", hop.owner, hop.dest));
+            log::warn(format_args!("вход: запрос к цели модуля {} не удался ({}): {e}", hop.owner, hop.dest));
         }
     }
 }
@@ -308,16 +309,23 @@ async fn send<S: Socket>(target: S, slot: Arc<Slot>, mut req: Request) -> Result
     // HTTP/2 внутри туннеля унёс бы запросы мимо выбора пути и снятия заголовков.
     let to = upgrade_of(&req).filter(|v| !v.as_bytes().split(|b| *b == b',').any(|p| p.trim_ascii().eq_ignore_ascii_case(b"h2c"))).cloned();
     let client = hyper::upgrade::on(&mut req);
-    let h = req.headers_mut();
+    let (mut parts, body) = req.into_parts();
+    let h = &mut parts.headers;
+    // `Connection: Host` не оставит цель без имени.
+    let host = h.get(HOST).cloned();
     strip(h, NOT_FOR_TARGET);
+    if let Some(host) = host {
+        h.insert(HOST, host);
+    }
+    keep_body(h, &body);
     rewrite(h, COOKIE, without_session);
     rewrite(h, AUTHORIZATION, |v| (!panel_key(v)).then(|| v.clone()));
     let asked = to.is_some();
     if let Some(to) = to {
         set_upgrade(h, to);
     }
-    *req.version_mut() = Version::HTTP_11;
-    let mut resp = tx.send_request(req).await?;
+    parts.version = Version::HTTP_11;
+    let mut resp = tx.send_request(Request::from_parts(parts, body)).await?;
     let target = hyper::upgrade::on(&mut resp);
     let mut resp = resp.map(Body::new);
     let to = resp.headers().get(UPGRADE).cloned();
@@ -612,7 +620,7 @@ mod tests {
     }
 
     // Мутации: `Cookie` целиком — снять или отдать; снять любой `Authorization`; не снимать ключ; не снимать
-    // заголовки о клиенте; смотреть только первое значение → красный.
+    // заголовки о клиенте; смотреть только первое значение; не вернуть `Host` → красный.
     #[tokio::test]
     async fn ingress_strips_panel_credentials_and_forwarded() {
         let (i, l) = single(MAX_CONNS).await;
@@ -632,6 +640,9 @@ mod tests {
         let mut got: Vec<&str> = h[1..].iter().map(String::as_str).filter(|l| !l.is_empty()).collect();
         got.sort();
         assert_eq!(got, ["authorization: Basic x", "cookie: a=1; b=2", &format!("host: {NAME}"), "x-custom: 1"]);
+
+        let h = ask("Connection: Host\r\n").await;
+        assert!(has(&h, &format!("host: {NAME}")), "{h:?}");
 
         for (sent, want) in [
             ("awgm_session=S; b=2", Some("b=2")),
@@ -682,6 +693,38 @@ mod tests {
             reads(&mut t, s).await;
             t.write_all(s.as_bytes()).await.unwrap();
             reads(&mut c, s).await;
+        }
+        i.fin().await;
+    }
+
+    // Мутация: не ставить `Transfer-Encoding` → тела у цели нет, красный.
+    #[tokio::test]
+    async fn ingress_forwards_chunked_body_of_get() {
+        let (i, l) = single(MAX_CONNS).await;
+        for method in ["GET", "HEAD"] {
+            let body = "3\r\none\r\n0\r\n\r\n";
+            let _c = i.write(format!("{method} / HTTP/1.1\r\nHost: {NAME}\r\nTransfer-Encoding: chunked\r\n\r\n{body}")).await;
+            let (mut t, _) = soon(l.accept()).await.unwrap();
+            let h = head(&mut t).await;
+            assert!(has(&h, "transfer-encoding: chunked"), "{method}: {h:?}");
+            reads(&mut t, body).await;
+        }
+        i.fin().await;
+    }
+
+    // Мутации: `CLIENT_BUF`, `TARGET_BUF` — вдвое меньше; вдвое больше → красный.
+    #[tokio::test]
+    async fn ingress_bounds_headers_of_both_sides() {
+        let (i, l) = single(MAX_CONNS).await;
+        let long = |kib: usize| format!("X-Long: {}\r\n", "x".repeat(kib * 1024));
+        for (client, target, want) in [(15, 7, "200 OK"), (17, 0, "431 Request Header Fields Too Large"), (0, 9, "502 Bad Gateway")] {
+            let mut c = i.write(format!("GET / HTTP/1.1\r\nHost: {NAME}\r\n{}\r\n", long(client))).await;
+            if client < 16 {
+                let (mut t, _) = soon(l.accept()).await.unwrap();
+                head(&mut t).await;
+                t.write_all(format!("HTTP/1.1 200 OK\r\n{}Content-Length: 0\r\n\r\n", long(target)).as_bytes()).await.unwrap();
+            }
+            assert_eq!(head(&mut c).await[0], format!("HTTP/1.1 {want}"));
         }
         i.fin().await;
     }
@@ -789,7 +832,26 @@ mod tests {
         i.fin().await;
     }
 
-    // Мутации: без предела; разрешение не возвращается; туннель разрешения не держит → красный.
+    // Простой между запросами — тот же срок, отсчёт с конца ответа. Мутация: снять срок → красный.
+    #[tokio::test]
+    async fn ingress_idle_keep_alive_ends_by_deadline() {
+        let (i, l) = single(MAX_CONNS).await;
+        let mut c = i.write("").await;
+        for _ in 0..2 {
+            c.write_all(format!("GET / HTTP/1.1\r\nHost: {NAME}\r\n\r\n").as_bytes()).await.unwrap();
+            answer(&mut soon(l.accept()).await.unwrap().0, "").await;
+            assert_eq!(head(&mut c).await[0], "HTTP/1.1 200 OK");
+            stuck(&mut Box::pin(ends(&mut c))).await;
+            pass(HEADERS_WAIT / 2).await;
+            stuck(&mut Box::pin(ends(&mut c))).await;
+        }
+        pass(HEADERS_WAIT / 2).await;
+        ends(&mut c).await;
+        i.fin().await;
+    }
+
+    // Мутации: без предела; разрешение не возвращается; туннель разрешения не держит; закрыть с непрочитанным
+    // запросом (сброс вместо конца) → красный.
     #[tokio::test]
     async fn ingress_connection_limit_answers_503() {
         let (i, l) = single(2).await;
@@ -800,8 +862,12 @@ mod tests {
         answer(&mut soon(l.accept()).await.unwrap().0, "").await;
         assert_eq!(head(&mut second).await[0], "HTTP/1.1 200 OK");
 
-        for _ in 0..2 {
-            let mut third = i.write("").await;
+        for req in ["", &format!("GET / HTTP/1.1\r\nHost: {NAME}\r\n\r\n")] {
+            // Без передышки входу: запрос — в сокете раньше, чем его примут.
+            let mut third = std::net::TcpStream::connect(i.x.local_addr().unwrap()).unwrap();
+            third.write_all(req.as_bytes()).unwrap();
+            third.set_nonblocking(true).unwrap();
+            let mut third = TcpStream::from_std(third).unwrap();
             assert_eq!(head(&mut third).await[0], "HTTP/1.1 503 Service Unavailable");
             ends(&mut third).await;
         }
@@ -920,7 +986,7 @@ mod tests {
         lines();
         assert_eq!((ask().await, ask().await), (502, 502));
         let said = lines();
-        assert!(said.len() == 1 && said[0].starts_with("W вход: цель модуля app не отвечает (сокет "), "{said:?}");
+        assert!(said.len() == 1 && said[0].starts_with("W вход: запрос к цели модуля app не удался (сокет "), "{said:?}");
         for own in ["secret", "token", "header", NAME, "127.0.0.1"] {
             assert!(!said[0].contains(own), "{own}: {said:?}");
         }
