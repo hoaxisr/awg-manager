@@ -38,7 +38,7 @@ use tokio::task::JoinHandle;
 use crate::auth::session;
 use crate::log;
 use crate::module::Modules;
-use crate::module::proxy::{Socket, Watched, keep_body, keepalive, pumps, set_upgrade, strip, upgrade_of};
+use crate::module::proxy::{Socket, Watched, keep_body, pumps, set_upgrade, strip, upgrade_of};
 
 /// Адрес входа: на него указывают записи `ip http proxy` (B11).
 pub const ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 9009);
@@ -185,7 +185,6 @@ impl Ingress {
 fn listen(addr: SocketAddr) -> io::Result<AsyncFd<TcpListener>> {
     let l = TcpListener::bind(addr)?;
     l.set_nonblocking(true)?;
-    keepalive(&l)?;
     // SAFETY: слушатель отдан AsyncFd во владение и наружу — только по ссылке: дескриптор не закрывается и не
     // подменяется, пока жив AsyncFd, а `as_raw_fd` всегда возвращает его же.
     Ok(unsafe { AsyncFd::register_with_interest(l, Interest::READABLE) }?)
@@ -383,7 +382,7 @@ mod tests {
 
     use super::*;
     use crate::bus::Bus;
-    use crate::module::proxy::tests::{abandoned, ends, has, head, keepalive_of, pass, reads, soon, stuck};
+    use crate::module::proxy::tests::{abandoned, checked, ends, has, head, pass, reads, soon, stuck};
     use crate::module::{Boot, Paths, Registry, test_module};
     use crate::testutil::TmpDir;
 
@@ -875,14 +874,11 @@ mod tests {
         i.fin().await;
     }
 
-    // Мутация: не ставить → красный.
+    // Мутация: hyper — сам сокет → красный.
     #[tokio::test]
     async fn ingress_clients_are_checked_by_keepalive() {
         let (i, _l) = single(MAX_CONNS).await;
-        let _c = std::net::TcpStream::connect(i.x.local_addr().unwrap()).unwrap();
-        // Приём ещё не шёл: поток у теста.
-        let s = poll_fn(|cx| i.x.x.poll_accept(cx)).await;
-        assert_eq!(keepalive_of(&s), [1, 60, 10, 3]);
+        checked(i.x.local_addr().unwrap()).await;
         i.fin().await;
     }
 

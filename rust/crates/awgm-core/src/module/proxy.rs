@@ -218,6 +218,7 @@ pub(crate) struct Watched {
 
 impl Watched {
     pub(crate) fn new(s: TcpStream) -> Watched {
+        keepalive(&s);
         let (r, w) = s.into_split();
         let r = Arc::new(r);
         let seen = r.clone();
@@ -235,6 +236,23 @@ impl Watched {
         drop(self.gone);
         let r = Arc::into_inner(self.r).expect("вторая ссылка — у наблюдателя");
         r.reunite(self.w).expect("половины одного сокета")
+    }
+}
+
+/// Проверки ядра ОС, жив ли молчащий клиент. Нужны для ушедшего с непереданным остатком: конец соединения идёт за
+/// последним байтом, и иначе о таком уходе не узнать. На принятом, а не на слушателе: соединение, пришедшее между
+/// `bind` и настройкой, осталось бы без них.
+fn keepalive(s: &TcpStream) {
+    for (level, name, value) in [
+        (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 60),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 10),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3),
+    ] {
+        let value: libc::c_int = value;
+        // SAFETY: дескриптор открыт, пока жив `s`; `value` живёт весь вызов, длина — его. Отказа у TCP-сокета с
+        // этими значениями не бывает.
+        unsafe { libc::setsockopt(s.as_raw_fd(), level, name, (&raw const value).cast(), size_of_val(&value) as libc::socklen_t) };
     }
 }
 
@@ -279,34 +297,8 @@ impl AsyncWrite for Watched {
     }
 }
 
-/// Проверки ядра ОС на молчащих соединениях `l`: принятые их наследуют. Нужны для клиента, ушедшего с непереданным
-/// остатком: конец соединения идёт за последним байтом, и без них о таком уходе не узнать.
-pub(crate) fn keepalive(l: &impl AsRawFd) -> io::Result<()> {
-    for (level, name, value) in [
-        (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
-        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 60),
-        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 10),
-        (libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3),
-    ] {
-        let value: libc::c_int = value;
-        // SAFETY: дескриптор открыт, пока жив `l`; `value` живёт весь вызов, длина — его.
-        let rc = unsafe { libc::setsockopt(l.as_raw_fd(), level, name, (&raw const value).cast(), size_of_val(&value) as libc::socklen_t) };
-        if rc != 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
-}
-
 /// Слушатель панели: уход её клиентов виден так же.
-pub(crate) struct Clients(TcpListener);
-
-impl Clients {
-    pub(crate) fn new(l: TcpListener) -> io::Result<Clients> {
-        keepalive(&l)?;
-        Ok(Clients(l))
-    }
-}
+pub(crate) struct Clients(pub(crate) TcpListener);
 
 impl Listener for Clients {
     type Io = Watched;
@@ -844,7 +836,7 @@ pub(crate) mod tests {
         let addr = l.local_addr().unwrap();
         let (stop, rx) = oneshot::channel::<()>();
         let served = tokio::spawn(async move {
-            axum::serve(Clients::new(l).unwrap(), gated.into_make_service_with_connect_info::<Peer>())
+            axum::serve(Clients(l), gated.into_make_service_with_connect_info::<Peer>())
                 .with_graceful_shutdown(async move {
                     let _ = rx.await;
                 })
@@ -881,12 +873,25 @@ pub(crate) mod tests {
         assert_eq!(b, want, "{}", String::from_utf8_lossy(&b));
     }
 
-    /// Непрочитанное сокетом `127.0.0.1:at` от `127.0.0.1:from`.
-    fn unread(at: u16, from: u16) -> usize {
+    /// Сокет `127.0.0.1:at`, принявший `127.0.0.1:from`: поля `/proc/net/tcp`.
+    fn accepted(at: u16, from: u16) -> Vec<String> {
         let ends = [at, from].map(|port| format!("0100007F:{port:04X}"));
         let all = std::fs::read_to_string("/proc/net/tcp").unwrap();
-        let row: Vec<&str> = all.lines().map(|l| l.split_whitespace().collect()).find(|f: &Vec<_>| f[1..3] == ends).unwrap();
-        usize::from_str_radix(row[4].split_once(':').unwrap().1, 16).unwrap()
+        all.lines().map(|l| l.split_whitespace().map(str::to_owned).collect()).find(|f: &Vec<_>| f[1..3] == ends).unwrap()
+    }
+
+    fn hex(s: &str) -> usize {
+        usize::from_str_radix(s, 16).unwrap()
+    }
+
+    /// Молчащее соединение со слушателем `addr` ядро проверит в пределах минуты.
+    pub(crate) async fn checked(addr: SocketAddr) {
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        stuck(&mut Box::pin(ends(&mut c))).await;
+        let row = accepted(addr.port(), c.local_addr().unwrap().port());
+        // Таймер 2 — keepalive; срок — в сотых секунды.
+        let (timer, left) = row[5].split_once(':').unwrap();
+        assert!(timer == "02" && (5000..=6000).contains(&hex(left)), "{row:?}");
     }
 
     /// Цель `l` приняла запрос и молчит, клиент ушёл, а от него осталось непрочитанное: соединение с целью
@@ -905,7 +910,7 @@ pub(crate) mod tests {
             loop {
                 stuck(&mut Box::pin(async { drop(t.ready(Interest::PRIORITY).await) })).await;
                 // Больше, чем hyper держит у себя: дальше он не читает. И меньше приёмного буфера: конец дойдёт.
-                if rest.is_some() || unread(addr.port(), c.local_addr().unwrap().port()) > 32 * 1024 {
+                if rest.is_some() || hex(accepted(addr.port(), c.local_addr().unwrap().port())[4].split_once(':').unwrap().1) > 32 * 1024 {
                     break;
                 }
                 c.write_all(&[b'x'; 8 * 1024]).await.unwrap();
@@ -1084,7 +1089,7 @@ pub(crate) mod tests {
     }
 
     /// Включены ли проверки, через сколько секунд молчания, как часто и сколько раз.
-    pub(crate) fn keepalive_of(s: &impl AsRawFd) -> [libc::c_int; 4] {
+    fn keepalive_of(s: &TcpStream) -> [libc::c_int; 4] {
         [(libc::SOL_SOCKET, libc::SO_KEEPALIVE), (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE), (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL), (libc::IPPROTO_TCP, libc::TCP_KEEPCNT)].map(|(level, name)| {
             let mut v: libc::c_int = 0;
             let mut len = size_of_val(&v) as libc::socklen_t;
@@ -1095,13 +1100,14 @@ pub(crate) mod tests {
         })
     }
 
-    // Мутация: не ставить → красный.
+    // Мутации: не ставить; любое из значений; панель — без `Watched` → красный.
     #[tokio::test]
     async fn proxy_clients_are_checked_by_keepalive() {
-        let mut l = Clients::new(TcpListener::bind("127.0.0.1:0").await.unwrap()).unwrap();
-        let _c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
-        let (s, _) = soon(l.accept()).await;
-        assert_eq!(keepalive_of(&s.into_inner()), [1, 60, 10, 3]);
+        assert_eq!(keepalive_of(&Watched::new(tcp_pair().await.1).into_inner()), [1, 60, 10, 3]);
+        let x = px().await;
+        let (addr, _stop, _served) = listen(&x).await;
+        checked(addr).await;
+        x.fin().await;
     }
 
     // Мутации: hyper — сам сокет; не рвать брошенное соединение с модулем → красный.
