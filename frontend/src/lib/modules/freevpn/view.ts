@@ -2,6 +2,7 @@
 import { formatLocale, m } from '$lib/i18n';
 import { formatDate } from '$lib/utils/format';
 import type {
+	AutoswapRow,
 	AwgParams,
 	CoreTunnel,
 	FreevpnState,
@@ -11,6 +12,7 @@ import type {
 	Hit,
 	PublicWarpAccount,
 	TargetMode,
+	TunnelCheck,
 	TunnelMasking,
 	TunnelState,
 	TunnelTarget,
@@ -18,7 +20,8 @@ import type {
 import { errorText, warningText } from './errors';
 
 export type PageView = 'loading' | 'down' | 'loadError' | 'empty' | 'one' | 'many';
-export type TunnelStatus = 'working' | 'connecting' | 'off' | 'error';
+/** `noLink` — сервер не проходит проверку, `swapping` — роутер сам ищет ему замену, `paused` — проверять не через что. */
+export type TunnelStatus = 'working' | 'connecting' | 'checking' | 'noLink' | 'swapping' | 'paused' | 'off' | 'error';
 
 export interface WarpRow {
 	id: string;
@@ -40,6 +43,10 @@ export interface WarpRow {
 	ownAccount: boolean;
 	/** У подключения своя маскировка, а не подобранная и не та, что в настройках: смена сервера её сотрёт. */
 	ownMasking: boolean;
+	/** Нет — ядро о туннеле ещё не ответило. */
+	check: TunnelCheck | null;
+	/** Нет — модуль свои туннели ещё не прочитал. */
+	auto: AutoswapRow | null;
 }
 
 const SIGNATURE = ['i1', 'i2', 'i3', 'i4', 'i5', 'contentPadding'] as const;
@@ -75,6 +82,8 @@ export function warpRows(
 			const recorded = state.tunnelAccounts.find((a) => a.tunnelId === t.id)?.account;
 			const ownAccount = recorded !== undefined && recorded.publicKey !== main?.publicKey;
 			const mask = masking.find((x) => x.id === t.id);
+			const check = c?.check ?? null;
+			const auto = state.autoswap.find((a) => a.tunnelId === t.id) ?? null;
 			return {
 				id: t.id,
 				name: t.name,
@@ -83,7 +92,7 @@ export function warpRows(
 				colo: t.colo ?? '',
 				addressV4: t.addressV4 ?? '',
 				enabled,
-				status: tunnelStatus(enabled, tunnelState),
+				status: tunnelStatus(enabled, tunnelState, check, auto?.phase === 'running'),
 				reason: reason ?? '',
 				stale,
 				handshake: c?.handshake ?? null,
@@ -92,8 +101,15 @@ export function warpRows(
 				account: ownAccount ? recorded : main,
 				ownAccount,
 				ownMasking: mask !== undefined && !mask.generated && !sameMasking(mask.awg, state.config.awg),
+				check,
+				auto,
 			};
 		});
+}
+
+/** Проверка выключена вместе с подключением или сама: её прежние итоги — не о нынешнем. */
+export function unchecked(row: WarpRow): boolean {
+	return !row.enabled || row.check?.state === 'off';
 }
 
 /** Время последней связи; год — только если он не текущий. */
@@ -124,10 +140,33 @@ export function pageView(
 	return rows.length === 1 ? 'one' : 'many';
 }
 
-export function tunnelStatus(enabled: boolean, state: TunnelState): TunnelStatus {
+/** `searching` — автоматическая смена сервера идёт. */
+export function tunnelStatus(
+	enabled: boolean,
+	state: TunnelState,
+	check: TunnelCheck | null = null,
+	searching = false,
+): TunnelStatus {
 	if (!enabled) return 'off';
-	if (state === 'running') return 'working';
-	return state === 'error' ? 'error' : 'connecting';
+	if (state === 'error') return 'error';
+	const byState = state === 'running' ? 'working' : 'connecting';
+	switch (check?.state) {
+		case 'ok':
+		case 'failing':
+			return 'working';
+		case 'waiting':
+			return searching ? 'swapping' : 'checking';
+		case 'down':
+			if (searching) return 'swapping';
+			// Сервер снова ответил, но обрыв ядро закрывает второй удачей подряд.
+			return check.last?.ok ? 'checking' : 'noLink';
+		case 'paused':
+			// Без неудачной пробы это не обрыв: интерфейс ещё поднимается или проверка начинается заново.
+			return check.last?.cause === 'no_link' ? 'paused' : byState;
+		default:
+			// Проверки нет: о сервере она ничего не говорит.
+			return byState;
+	}
 }
 
 export type StepId = 'account' | 'search' | 'masking' | 'create' | 'swap';
@@ -224,7 +263,10 @@ export function targetGone(f: Failure, rows: WarpRow[], tunnelsLoaded: boolean):
 
 /** Туннель подключился уже после отказа: блок о неудаче над работающим подключением неверен. */
 export function connectedSince(f: Failure, rows: WarpRow[]): boolean {
-	return f.outcome === 'failed' && rows.some((r) => r.id === f.written && r.status === 'working');
+	return (
+		f.outcome === 'failed' &&
+		rows.some((r) => r.id === f.written && (r.status === 'working' || (r.status === 'paused' && r.handshake !== null)))
+	);
 }
 
 /** Чем повторить: туннель, который операция уже создала, повтор меняет, а не создаёт второй. */

@@ -38,6 +38,8 @@ pub struct H {
     pub waits: Waits,
     /// Как `live_core` поступает с записью туннеля.
     pub core_mode: Arc<Mutex<CoreMode>>,
+    /// Туннели `live_core`.
+    pub tunnels: Arc<Mutex<Value>>,
     pub clock: Option<Arc<Mutex<i64>>>,
     worker_tx: watch::Sender<(u64, bool)>,
     worker_rx: watch::Receiver<(u64, bool)>,
@@ -54,6 +56,10 @@ pub enum CoreMode {
     Accepts,
     /// Отвергает: туннели прежние.
     Refuses,
+    /// Запись принята, а шаг туннеля отказал: `state: error` с причиной и `tunnel.changed`; `endpoint`
+    /// прежний. `applied` — устройство уже на новом сервере, не встал маршрут до него: `stale` снят.
+    /// Запись вернули к прежней — ждать нечего.
+    Fails { applied: bool },
 }
 
 pub struct Running {
@@ -365,6 +371,7 @@ impl H {
             iface_ipv4: Arc::default(),
             waits: WAITS,
             core_mode: Arc::default(),
+            tunnels: Arc::default(),
             clock: None,
             worker_tx,
             worker_rx,
@@ -550,6 +557,7 @@ impl H {
 
     pub async fn started(&self) -> Running {
         let mut ready = self.hits("POST", "/ready");
+        let mut reads = self.hits("GET", "/tunnels");
         let mut m = self.spawn();
         tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
             tokio::select! {
@@ -559,6 +567,9 @@ impl H {
         })
         .await
         .expect("таймаут запуска модуля до POST /ready");
+        // Готовый модуль ещё раз читает туннели: не лежит ли какой (B67).
+        while reads.try_recv().is_ok() {}
+        recv_timeout(&mut reads, "сверка автоподмены на старте").await;
         m
     }
 

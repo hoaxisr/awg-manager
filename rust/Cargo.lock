@@ -80,6 +80,7 @@ version = "3.0.0"
 dependencies = [
  "argon2",
  "awgm-devkit",
+ "awgm-net",
  "awgm-proto",
  "awgm-store",
  "axum",
@@ -127,6 +128,7 @@ dependencies = [
 name = "awgm-fetch"
 version = "3.0.0"
 dependencies = [
+ "awgm-net",
  "awgm-proto",
  "http-body-util",
  "hyper",
@@ -261,6 +263,16 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tungstenite",
+]
+
+[[package]]
+name = "awgm-net"
+version = "3.0.0"
+dependencies = [
+ "awgm-devkit",
+ "libc",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

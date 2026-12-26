@@ -1495,7 +1495,7 @@ pub(crate) async fn move_proton_tunnels(
             if tun.local_public_key.trim() == acct.public_key.trim() {
                 let place = acct
                     .find_server(&tun.endpoint)
-                    .and_then(|s| Place::for_proton(&s.city, &s.endpoint));
+                    .and_then(|s| Place::for_proton(&s.city, &s.endpoint, st.proton_rt.now_unix() as u64));
                 (true, tun.endpoint.clone(), place, None)
             } else {
                 let Some(raw) = snapshot.raw_tunnel(tun.mode, &tun.id) else {
@@ -1503,7 +1503,7 @@ pub(crate) async fn move_proton_tunnels(
                     failed_msgs.push(format!("туннель {:?} не найден", tun.name));
                     continue;
                 };
-                let target = select_server_for_move(acct, &tun);
+                let target = select_server_for_move(acct, &tun, st.proton_rt.now_unix());
                 let tid = match runtime::tunnel_id(&tun.id) {
                     Ok(id) => id,
                     Err(e) => {
@@ -1676,7 +1676,7 @@ struct MoveServerTarget {
     place: Option<Place>,
 }
 
-fn select_server_for_move(acct: &ProtonAccount, tun: &TunnelRef) -> MoveServerTarget {
+fn select_server_for_move(acct: &ProtonAccount, tun: &TunnelRef, now: i64) -> MoveServerTarget {
     if let Some(srv) = acct
         .find_server(&tun.endpoint)
         .or_else(|| acct.servers.first())
@@ -1685,7 +1685,7 @@ fn select_server_for_move(acct: &ProtonAccount, tun: &TunnelRef) -> MoveServerTa
             endpoint: srv.endpoint.clone(),
             peer_public_key: srv.public_key.clone(),
             name: srv.name.clone(),
-            place: Place::for_proton(&srv.city, &srv.endpoint),
+            place: Place::for_proton(&srv.city, &srv.endpoint, now as u64),
         };
     }
     MoveServerTarget {
@@ -1700,12 +1700,13 @@ fn proton_place_from(
     srv: Option<&ProtonServer>,
     fallback_colo: &str,
     endpoint: &str,
+    now: i64,
 ) -> Option<Place> {
     let city = srv
         .map(|s| s.city.as_str())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(fallback_colo);
-    Place::for_proton(city, endpoint)
+    Place::for_proton(city, endpoint, now as u64)
 }
 
 fn find_created_proton_tunnel(
@@ -1860,7 +1861,7 @@ pub(crate) async fn proton_create(
             req.name.trim().to_owned()
         };
         let known_ids: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
-        let body = runtime::build_tunnel_create_body(&TunnelCreateSpec {
+        let body = runtime::build_tunnel_create_body(TunnelCreateSpec {
             mode: req.mode,
             name: &name,
             private_key: &acct.secrets.private_key,
@@ -1869,8 +1870,9 @@ pub(crate) async fn proton_create(
             endpoint: &srv.endpoint,
             protocol: req.protocol,
             awg: &awg,
+            exclude_colos: None,
         })?;
-        let place = proton_place_from(Some(&srv), &req.colo, &srv.endpoint);
+        let place = proton_place_from(Some(&srv), &req.colo, &srv.endpoint, st.proton_rt.now_unix());
         let core_guard = st.proton_rt.begin_core_write()?;
         (acct, srv, place, mask, name, known_ids, body, core_guard)
     };
@@ -1968,7 +1970,7 @@ pub(crate) async fn proton_swap(
             &srv.public_key,
             Some(&acct.secrets.private_key),
         )?;
-        let place = proton_place_from(Some(&srv), &req.colo, &srv.endpoint);
+        let place = proton_place_from(Some(&srv), &req.colo, &srv.endpoint, st.proton_rt.now_unix());
         let core_guard = st.proton_rt.begin_core_write()?;
         (tun, acct, srv, place, raw_t, tid, body, core_guard)
     };

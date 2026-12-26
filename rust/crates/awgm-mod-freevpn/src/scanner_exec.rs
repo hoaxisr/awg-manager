@@ -24,10 +24,11 @@ use tokio::time::{Instant, timeout};
 use zeroize::Zeroize;
 
 use crate::api::{self, St};
+use crate::autoswap::{AutoEnd, AutoRun};
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 use crate::get_warp::{
-    GetWarpCoordinator, GetWarpRequest, GetWarpStatus, GetWarpTaskArgs, execute_get_warp_task,
+    AutoTask, GetWarpCoordinator, GetWarpRequest, GetWarpStatus, GetWarpTaskArgs, execute_get_warp_task,
     validate_get_warp_request,
 };
 use crate::log;
@@ -624,6 +625,18 @@ impl Drop for InFlightCreateGuard {
     }
 }
 
+/// Метка «поиск нужен пользователю»: пока она жива, автоподмена не начинается.
+pub(crate) struct UserTurn {
+    inner: Arc<StdMutex<ScannerInner>>,
+}
+
+impl Drop for UserTurn {
+    fn drop(&mut self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.user_turns = g.user_turns.saturating_sub(1);
+    }
+}
+
 struct ActiveTask {
     kind: ActiveKind,
     handle: JoinHandle<()>,
@@ -655,6 +668,7 @@ struct ScannerInner {
     active_find_junk_key: Option<String>,
     active_get_warp_key: Option<String>,
     in_flight_creates: usize,
+    user_turns: usize,
     in_flight_primary_reg: Option<InFlightRegRx>,
     in_flight_scan_reg: Option<InFlightRegRx>,
     bg_tasks: BTreeMap<u64, JoinHandle<()>>,
@@ -735,7 +749,7 @@ impl ScannerRuntime {
     }
 
     pub fn get_warp_status(&self) -> GetWarpStatus {
-        self.lock_inner().get_warp.status().clone()
+        self.lock_inner().get_warp.manual().clone()
     }
 
     /// Проверяет, запрещены ли сейчас мутации аккаунтов из-за активного «Получить WARP»,
@@ -924,6 +938,58 @@ impl ScannerRuntime {
         salt: u64,
         now_unix: i64,
     ) -> Result<GetWarpStatus, FreeVpnError> {
+        self.launch_get_warp(st, req, salt, now_unix, None).await
+    }
+
+    /// Начинает автоподмену сервера туннеля `id` тем же путём, что и «Найти другой сервер»; итог
+    /// придёт в канал. Занятый пользователем поиск — `ScannerBusy`.
+    pub(crate) async fn start_auto_swap(
+        &self,
+        st: St,
+        id: &str,
+        run: AutoRun,
+        now_unix: i64,
+    ) -> Result<oneshot::Receiver<AutoEnd>, FreeVpnError> {
+        let (done, end) = oneshot::channel();
+        let req = GetWarpRequest {
+            target_id: id.to_owned(),
+            max_candidates: run.search.candidates(),
+            ..GetWarpRequest::default()
+        };
+        let auto = AutoTask { run, before: None, written: None, mask: String::new(), done };
+        self.launch_get_warp(st, req, api::salt_now(), now_unix, Some(auto)).await?;
+        Ok(end)
+    }
+
+    /// Отменяет автоподмену, если идёт она, и ждёт конца поиска. Уже отправленную ядру запись не
+    /// ждёт: до ответа занятость держит она.
+    pub(crate) async fn stop_auto(&self) {
+        let run_id = {
+            let g = self.lock_inner();
+            let s = g.get_warp.status();
+            (s.running && s.auto).then_some(s.run_id)
+        };
+        if let Some(run_id) = run_id {
+            self.stop_get_warp_for_run(Some(run_id)).await;
+        }
+    }
+
+    /// Уступает поиск пользователю: автоподмена отменена и не начнётся, пока жива метка.
+    pub(crate) async fn yield_auto(&self) -> UserTurn {
+        self.lock_inner().user_turns += 1;
+        let turn = UserTurn { inner: self.inner.clone() };
+        self.stop_auto().await;
+        turn
+    }
+
+    async fn launch_get_warp(
+        &self,
+        st: St,
+        req: GetWarpRequest,
+        salt: u64,
+        now_unix: i64,
+        auto: Option<AutoTask>,
+    ) -> Result<GetWarpStatus, FreeVpnError> {
         let explicit_api_route = validate_get_warp_request(&req)?;
         let Some(binary) = self.binary_path() else {
             return Err(FreeVpnError::ScannerUnavailable(
@@ -942,8 +1008,9 @@ impl ScannerRuntime {
                         "модуль останавливается".to_owned(),
                     ));
                 }
-                let other_busy = g.is_any_busy();
+                let other_busy = g.is_any_busy() || (auto.is_some() && g.user_turns > 0);
                 let run_id = g.get_warp.start(true, other_busy, &req.target_id, now_unix)?;
+                g.get_warp.mark_auto(run_id, auto.is_some());
                 let (cancel_tx, cancel_rx) = watch::channel(false);
                 g.active_kind = Some(ActiveKind::GetWarp(run_id));
                 g.active_cancel = Some(cancel_tx);
@@ -962,6 +1029,7 @@ impl ScannerRuntime {
                 explicit_api_route,
                 salt,
                 cancel_rx,
+                auto,
             };
             let handle = tokio::spawn(async move {
                 execute_get_warp_task(task_args, started_rx).await;
@@ -1024,12 +1092,13 @@ impl ScannerRuntime {
         self.stop_get_warp_for_run(None).await
     }
 
-    /// Идемпотентно отменяет операцию «Получить WARP» (при заданном `expected_run_id` — только совпадающий прогон).
+    /// Идемпотентно отменяет операцию «Получить WARP» (при заданном `expected_run_id` — только совпадающий
+    /// прогон, без него — только операцию пользователя).
     pub async fn stop_get_warp_for_run(&self, expected_run_id: Option<u64>) -> GetWarpStatus {
         let target = {
             let g = self.lock_inner();
             if let Some(ActiveKind::GetWarp(run_id)) = g.active_kind
-                && expected_run_id.is_none_or(|wanted| wanted == run_id)
+                && expected_run_id.map_or(!g.get_warp.status().auto, |wanted| wanted == run_id)
             {
                 if let Some(tx) = &g.active_cancel {
                     let _ = tx.send(true);
@@ -1042,7 +1111,7 @@ impl ScannerRuntime {
         if let Some(kind) = target {
             self.stop_active_kind(kind).await;
         }
-        self.lock_inner().get_warp.status().clone()
+        self.get_warp_status()
     }
 
     async fn publish_manual_event(&self, st: &St, kind: StartingKind, suffix: &str) {

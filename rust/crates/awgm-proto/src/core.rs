@@ -1,6 +1,7 @@
 //! Клиент модуля к `core.sock` (MODULES.md §1–2): соединение на запрос, заголовок
 //! `Awgm-Module` в каждом, поток событий с одним переподключением.
 
+use std::num::NonZeroU16;
 use std::path::PathBuf;
 
 use http_body_util::{BodyExt, Full};
@@ -15,7 +16,8 @@ use crate::error::ErrorBody;
 use crate::exclusive::ExclusiveState;
 use crate::events::{Blocked, CoreEvent, Dep, Publish, Ready};
 use crate::name::ModuleName;
-use crate::ndms::{CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
+use crate::ndms::{AclSet, CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
+use crate::ports::{PortState, PortView, Proto};
 use crate::tunnel::{Tunnel, TunnelId};
 use crate::{CONTRACT, HEADER_MODULE, VERSION};
 
@@ -148,6 +150,11 @@ impl Core {
         self.call(Method::DELETE, &format!("/ndms/interfaces/{}", path_arg(id)?), None::<&()>).await.map(drop)
     }
 
+    /// Полный набор разрешений своего интерфейса; ядро само ставит недостающее и снимает лишнее.
+    pub async fn set_acl(&self, id: &str, set: &AclSet) -> Result<AclSet, CoreError> {
+        self.json(Method::PUT, &format!("/ndms/interfaces/{}/acl", path_arg(id)?), Some(set)).await
+    }
+
     /// Состояние своей группы. Держателю с занятым чужим замком — 409 `conflict`,
     /// `details.lock`: движок не включать.
     pub async fn exclusive(&self) -> Result<ExclusiveState, CoreError> {
@@ -163,6 +170,29 @@ impl Core {
     /// Вернуть право — когда движок остановлен и его правила сняты.
     pub async fn exclusive_free(&self) -> Result<(), CoreError> {
         self.call(Method::DELETE, "/exclusive", None::<&()>).await.map(drop)
+    }
+
+    /// Свои порты на WAN.
+    pub async fn ports(&self) -> Result<Vec<PortView>, CoreError> {
+        self.json(Method::GET, "/ports", None::<&()>).await
+    }
+
+    /// Открыть порт на WAN. Внешний адрес слушать только при `Applied`. Занят другим модулем или
+    /// чужим процессом — 409 `conflict`.
+    pub async fn put_port(&self, proto: Proto, port: NonZeroU16) -> Result<PortView, CoreError> {
+        #[derive(serde::Deserialize)]
+        struct Put {
+            state: PortState,
+            #[serde(default)]
+            reason: Option<String>,
+        }
+        let Put { state, reason } = self.json(Method::PUT, &port_path(proto, port), None::<&()>).await?;
+        Ok(PortView { proto, port, state, reason })
+    }
+
+    /// Отозвать заявку; заявки нет — тоже успех.
+    pub async fn delete_port(&self, proto: Proto, port: NonZeroU16) -> Result<(), CoreError> {
+        self.call(Method::DELETE, &port_path(proto, port), None::<&()>).await.map(drop)
     }
 
     async fn json<T: DeserializeOwned>(&self, method: Method, path: &str, body: Option<&impl Serialize>) -> Result<T, CoreError> {
@@ -199,6 +229,10 @@ impl Core {
         let req = req.body(Full::new(Bytes::from(body))).map_err(|e| e.to_string())?;
         tx.send_request(req).await.map_err(|e| e.to_string())
     }
+}
+
+fn port_path(proto: Proto, port: NonZeroU16) -> String {
+    format!("/ports/{}/{port}", proto.as_str())
 }
 
 /// Аргумент, подставляемый в путь: пустой, `?`, `#`, пробелы и управляющие символы сменили бы смысл
@@ -283,7 +317,7 @@ mod tests {
     use super::*;
     use crate::{CONTRACT, VERSION};
     use crate::events::{DepKind, HookName};
-    use crate::ndms::IfaceClass;
+    use crate::ndms::{AclPair, IfaceClass};
     use crate::testkit::FakeCore;
     use serde_json::json;
     use std::path::Path;
@@ -393,6 +427,37 @@ mod tests {
         fake.rule("PUT", "/tunnels/", 403, json!({"code": "not_owned", "message": "чужой"}));
         let e = core.edit_tunnel(&id, &json!({})).await.unwrap_err();
         assert!(matches!(e, CoreError::Api { status: 403, ref body } if body.code == "not_owned"), "{e:?}");
+    }
+
+    // Мутации: другой путь или метод; `reason` не из ответа; `port` из ответа, которого там нет → красный.
+    #[tokio::test]
+    async fn core_ports_calls() {
+        let (_s, fake, core) = setup().await;
+        let port = NonZeroU16::new(2053).unwrap();
+        let view = |state, reason: Option<&str>| PortView { proto: Proto::Tcp, port, state, reason: reason.map(str::to_owned) };
+        fake.rule("GET", "/ports", 200, json!([{"proto":"tcp","port":2053,"state":"removed"}]));
+        fake.rule("PUT", "/ports/", 200, json!({"state":"not_applied","reason":"нет WAN"}));
+        fake.rule("DELETE", "/ports/", 204, json!(null));
+        assert_eq!(core.ports().await.unwrap(), [view(PortState::Removed, None)]);
+        assert_eq!(core.put_port(Proto::Tcp, port).await.unwrap(), view(PortState::NotApplied, Some("нет WAN")));
+        core.delete_port(Proto::Udp, port).await.unwrap();
+        let got: Vec<(String, String, serde_json::Value)> = fake.requests().into_iter().map(|r| (r.method, r.path, r.body)).collect();
+        let want = [("GET", "/ports"), ("PUT", "/ports/tcp/2053"), ("DELETE", "/ports/udp/2053")];
+        assert_eq!(got, want.map(|(m, p)| (m.to_owned(), p.to_owned(), json!(null))));
+        fake.rule("PUT", "/ports/", 200, json!({"state":"opened"}));
+        assert!(matches!(core.put_port(Proto::Tcp, port).await, Err(CoreError::Transport(_))), "незнакомое состояние");
+    }
+
+    // Мутации: другой метод или путь; тело не уходит; ответ не разбирается → красный.
+    #[tokio::test]
+    async fn core_set_acl_call() {
+        let (_s, fake, core) = setup().await;
+        let set = AclSet { permit: vec![AclPair { from: "10.8.0.0/24".into(), to: "192.168.1.0/24".into() }] };
+        fake.rule("PUT", "/ndms/interfaces/", 200, json!({"permit":[{"from":"10.8.0.0/24","to":"192.168.1.0/24"}]}));
+        assert_eq!(core.set_acl("Wireguard5", &set).await.unwrap(), set);
+        let r = fake.requests().pop().unwrap();
+        assert_eq!((r.method.as_str(), r.path.as_str(), r.body), ("PUT", "/ndms/interfaces/Wireguard5/acl", json!({"permit":[{"from":"10.8.0.0/24","to":"192.168.1.0/24"}]})));
+        assert!(matches!(core.set_acl("a/../b?", &set).await, Err(CoreError::Transport(_))));
     }
 
     // Мутация: тело ошибки → `Transport` / потеря `details` → красный.

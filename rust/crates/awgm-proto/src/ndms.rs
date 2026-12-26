@@ -56,6 +56,21 @@ pub struct CreatedIface {
     pub kernel: String,
 }
 
+/// Пара «откуда — куда» списка доступа интерфейса: IPv4 CIDR без битов узла.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AclPair {
+    pub from: String,
+    pub to: String,
+}
+
+/// Тело `PUT /ndms/interfaces/{id}/acl` и ответ 200: полный набор разрешений интерфейса.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AclSet {
+    pub permit: Vec<AclPair>,
+}
+
 /// Элемент `GET /ndms/interfaces` — поля карты интерфейсов ядра (`ndms/ifaces.rs` `Iface`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -1,4 +1,3 @@
-mod dns;
 mod fetch;
 mod file;
 mod module;

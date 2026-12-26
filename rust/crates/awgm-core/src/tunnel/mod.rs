@@ -1,5 +1,7 @@
 //! Туннели (P3): запись в core.json, связь с системой (`link`), метка владения (ADR-0010).
 
+pub mod check;
+pub mod checks;
 pub mod conf;
 pub mod events;
 pub mod kernel;
@@ -7,6 +9,7 @@ pub mod link;
 pub mod native;
 pub mod observe;
 pub mod own;
+pub mod probe;
 pub mod reason;
 pub mod record;
 pub mod route;

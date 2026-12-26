@@ -24,6 +24,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
 
 use super::exclusive::Exclusive;
+use super::ports::Ports;
 use super::sup::{self, STDERR_LINE_MAX};
 use super::{ActionError, Claim, HookError, ModuleInfo, Modules, Source, disk, lock};
 use crate::bus::{Bus, Event};
@@ -63,6 +64,7 @@ pub struct Ctx {
     pub cfg: Cfg,
     pub modules: Modules,
     pub exclusive: Exclusive,
+    pub ports: Ports,
     pub ndms: Ndms,
     pub bus: Bus,
 }
@@ -818,7 +820,7 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
     Ok(())
 }
 
-/// Снять то, что узнаётся по метке модуля (Q3): интерфейсы NDMS и файлы хуков NDM. С `force` отказ —
+/// Снять то, что узнаётся по метке модуля (Q3): интерфейсы NDMS, порты и файлы хуков NDM. С `force` отказ —
 /// `W` (В6).
 async fn unmark(ctx: &Ctx, name: &ModuleName, force: bool) -> Result<(), OpError> {
     let unless_forced = |r: Result<(), OpError>| match r {
@@ -829,12 +831,16 @@ async fn unmark(ctx: &Ctx, name: &ModuleName, force: bool) -> Result<(), OpError
         r => r.map_err(|e| OpError { forcible: true, ..e }),
     };
     unless_forced(ctx.ndms.remove_labeled(Some(name)).await.map(drop).map_err(unremoved))?;
+    unless_forced(ctx.ports.purge(Some(name)).await.map_err(unremoved))?;
+    if force {
+        unless_forced(ctx.ports.shut(name).await.map_err(|e| OpError::new(Code::Internal, e)))?;
+    }
     let (ndm, n) = (ctx.cfg.ndm.clone(), name.clone());
     unless_forced(files(move || disk::remove_hook_files(&ndm, Some(&n)).map(drop)).await)
 }
 
-/// Код — первого отказа, в тексте — все, с именами интерфейсов.
-fn unremoved(left: Vec<Unremoved>) -> OpError {
+/// Код — первого отказа, в тексте — все, с именами интерфейсов и списков.
+pub(super) fn unremoved(left: Vec<Unremoved>) -> OpError {
     let one = |u: Unremoved| {
         let mut e = OpError::from(guest_error(u.why));
         if let Some(id) = u.id {
@@ -856,6 +862,9 @@ fn unremoved(left: Vec<Unremoved>) -> OpError {
 pub async fn unmark_all(ctx: &Ctx) -> Result<(), OpError> {
     if let Err(left) = ctx.ndms.remove_labeled(None).await {
         log::error(format_args!("интерфейсы модулей не сняты: {}", escape(&unremoved(left).message)));
+    }
+    if let Err(left) = ctx.ports.purge(None).await {
+        log::error(format_args!("порты модулей не закрыты: {}", escape(&unremoved(left).message)));
     }
     let ndm = ctx.cfg.ndm.clone();
     files(move || disk::remove_hook_files(&ndm, None).map(drop)).await
@@ -1574,9 +1583,10 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let p = Paths { run: d.join("run"), data: d.join("data"), fetch: d.join("awgm-fetch") };
         let m = crate::module::spawn(reg, p, w.bus.clone(), Some(t.clone()), Boot::Run);
         let cfg = Cfg { modules: d.join("mods"), ndm: d.join("ndm"), data: d.join("data"), catalog: Arc::new(catalog), fetch: d.join("awgm-fetch"), space };
+        let ports = crate::testutil::ports(&w, m.clone());
         let wan = watch::channel(0).0;
-        let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
-        let app = http::router(App { tunnels: t, modules: m.clone(), exclusive: ex.clone(), bus: w.bus.clone(), installer: inst.clone(), access: crate::testutil::access(&w, &d) });
+        let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ports: ports.clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
+        let app = http::router(App { tunnels: t, modules: m.clone(), exclusive: ex.clone(), ports, bus: w.bus.clone(), installer: inst.clone(), access: crate::testutil::access(&w, &d) });
         crate::log::take_lines();
         Ix { f, d, w, m, ex, inst, app, tap, wan, _fifos: fifos, _hooks: hooks }
     }
@@ -1794,7 +1804,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             Found::Ok(put(d, "bb", &with_hook("exit 0", NO_HOOK), needs("aa"))),
         ]).await;
         let cfg = Cfg { modules: x.d.join("mods"), ndm: x.d.join("ndm"), data: x.d.join("data"), catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space };
-        let ctx = Ctx { cfg, modules: x.m.clone(), exclusive: x.ex.clone(), ndms: x.w.ndms.clone(), bus: x.w.bus.clone() };
+        let ctx = Ctx { cfg, modules: x.m.clone(), exclusive: x.ex.clone(), ports: crate::testutil::ports(&x.w, x.m.clone()), ndms: x.w.ndms.clone(), bus: x.w.bus.clone() };
         let failed = remove_all(&ctx).await;
         assert_eq!(failed.iter().map(|(n, e)| (n.as_str(), e.code)).collect::<Vec<_>>(), [("aa", Code::HookFailed)]);
         assert!(x.m.pid("aa").is_none() && x.has("mods/aa/current") && !x.has("mods/bb"));
@@ -1803,6 +1813,85 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         assert_eq!((x.removals(), x.has(HOOK_FILE)), (1, false));
         assert!(x.has("data/aa.json") && x.has("data/bb.json"));
         x.fin().await;
+    }
+
+    fn port_line(module: &str, n: u16) -> Value {
+        awgm_devkit::port_line("USER", module, n)
+    }
+
+    impl Ix {
+        /// Порты `aa`: заявка со строкой и строка без заявки; рядом — порт `bb` и правило человека.
+        async fn ports(&self) {
+            for (who, n) in [("aa", 2053), ("bb", 2055)] {
+                let c = crate::module::ports::PortClaim { module: name(who), on: ["PPPoE0".to_owned()].into(), closed: BTreeSet::new(), off: false };
+                self.w.store.update(move |d| { d.ports.insert(format!("tcp/{n}").parse().unwrap(), c); Ok::<(), ()>(()) }).await.unwrap();
+            }
+            let mut ssh = port_line("x", 22);
+            ssh["description"] = "ssh".into();
+            self.f.acl(|l, _| *l = vec![ssh, port_line("aa", 2053), port_line("aa", 2054), port_line("bb", 2055)]);
+        }
+
+        /// Порты из описаний строк и порты заявок.
+        fn open(&self) -> (Vec<String>, Vec<String>) {
+            let lines = self.f.acl(|l, _| l.iter().map(|l| l["destination-port"].as_str().unwrap().to_owned()).collect());
+            (lines, self.w.store.get().ports.keys().map(ToString::to_string).collect())
+        }
+    }
+
+    fn strs<const N: usize>(a: [&str; N]) -> Vec<String> {
+        a.map(str::to_owned).into()
+    }
+
+    // B6. Правило, исправленное человеком, остаётся и удалению не мешает. Мутации: `unmark` порты не снимает;
+    // снимаются и чужие; правленая — отказ → красный.
+    #[tokio::test]
+    async fn uninstall_closes_ports() {
+        let mut x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook(RUN, "exit 0"), |_| {}))]).await;
+        x.ports().await;
+        x.f.acl(|l, _| {
+            let mut edited = port_line("aa", 2056);
+            edited["source"] = "203.0.113.5".into();
+            edited["source-mask"] = "255.255.255.255".into();
+            l.push(edited);
+        });
+        assert_eq!(x.uninstall("aa", Settings::Keep, false).await, None);
+        assert_eq!(x.open(), (strs(["22", "2055", "2056"]), strs(["tcp/2055"])));
+        assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("tcp/2056") && l.contains("оставлена")));
+        x.gone().await;
+        x.fin().await;
+    }
+
+    // Review Focus 5: NDMS отказала или молчит. Без `force` модуль остаётся; с ним — удалён, а порт закрывает
+    // следующий старт ядра. Мутации: отказ — лишь `W`; отказ останавливает и `force`; заявка при отказе
+    // стёрта (закрыть порт больше некому) → красный.
+    #[tokio::test]
+    async fn uninstall_ports_refused_by_ndms() {
+        for (reply, code) in [(Reply::Status("boom"), Code::NdmsRejected), (Reply::Transport, Code::NdmsTimeout)] {
+            let mut x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook(RUN, "exit 0"), |_| {}))]).await;
+            x.ports().await;
+            x.f.rule("access-list", reply);
+            x.running_holder("aa").await;
+            let e = x.uninstall("aa", Settings::Delete, false).await.unwrap();
+            assert_eq!((e.code, e.forcible), (code, true), "{e:?}");
+            assert!(e.message.contains("список USER"), "{e:?}");
+            assert_eq!(x.open(), (strs(["22", "2053", "2054", "2055"]), strs(["tcp/2053", "tcp/2055"])));
+            assert_eq!(x.right().as_deref(), Some("aa"));
+            x.intact("aa").await;
+            assert_eq!(x.uninstall("aa", Settings::Keep, true).await, None);
+            assert_eq!(x.open().1, strs(["tcp/2053", "tcp/2055"]));
+            // M3: модулю, поставленному заново, порт не достанется. Мутация: без `shut` → красный.
+            assert_eq!(x.w.store.get().ports.values().map(|c| c.off).collect::<Vec<_>>(), [true, false]);
+            assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("удаление продолжено") && l.contains("список USER")));
+            x.gone().await;
+            x.f.clear_rules();
+            let mods = Modules::fixed(vec![(edit(module(&x.d.join("left"), "bb", "exit 0"), |m| m.capabilities = vec![awgm_proto::manifest::Capability::Ports]), None)]);
+            let task = crate::testutil::ports(&x.w, mods).start(true);
+            let mut snap = x.w.store.subscribe();
+            within(snap.wait_for(|c| c.ports.len() == 1)).await.unwrap();
+            task.abort();
+            assert_eq!(x.open(), (strs(["22", "2055"]), strs(["tcp/2055"])));
+            x.fin().await;
+        }
     }
 
     // R018. Мутация: `remove` не зовёт `forget` → `holder` = aa, красный.
@@ -2168,13 +2257,15 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         })
     }
 
-    // Хук и модуль глухи к SIGTERM: команда — обоим сразу, SIGKILL обоих — через один `STOP_BOUND`.
+    // Хук и модуль по SIGTERM не выходят: команда — обоим сразу, SIGKILL обоих — через один `STOP_BOUND`.
+    // Часы — после SIGTERM обоим: к нему владелец уже взвёл границу. Одного `yield_now` мало: чужой поток
+    // (SIGCHLD соседнего теста) отмечает владельца разбуженным раньше, чем ставит в очередь.
     // Мутации: ждать установщик, потом звать `modules.shutdown()` → модули не закрыты, висит;
     // наоборот → установщик не закрыт; прерванное удаление — отказ → красный.
     #[tokio::test(start_paused = true)]
     async fn halt_stops_installer_and_modules_together() {
         let h = hold();
-        let deaf = |f: &str| format!("trap '' TERM; echo $$ > \"$D/{f}\"; while :; do sleep 1000; done");
+        let deaf = |f: &str| format!("trap 'echo TERM > \"$D/{f}\"' TERM; echo $$ > \"$D/{f}\"; while :; do sleep 1000 & wait; done");
         let mut x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook("exit 0", &deaf("at")), |_| {})), Found::Ok(put(d, "bb", &deaf("mods/bb/current/up"), |_| {}))]).await;
         x.line("mods/bb/current/up").await;
         x.until("aa", ModuleState::Stopped).await;
@@ -2188,6 +2279,9 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             tokio::task::yield_now().await;
             assert_eq!(x.inst.uninstall("bb", Settings::Keep, false).await, Err(Refused::Closed));
             assert_eq!(x.m.claim("bb").await.err(), Some(ActionError::Closed));
+            for f in ["at", "mods/bb/current/up"] {
+                assert_eq!(x.line(f).await, "TERM");
+            }
             tokio::time::advance(STOP_BOUND).await;
         });
         assert_eq!((r, t0.elapsed()), (Ok(()), STOP_BOUND));

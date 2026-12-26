@@ -111,7 +111,13 @@ fn proton_tunnel_json(
         "state": "running",
         "rx": 0,
         "tx": 0,
-        "stale": false
+        "stale": false,
+        "check": {
+            "settings": {"enabled": true, "method": "http", "target": "", "intervalSec": 45, "failThreshold": 3, "excludeColos": []},
+            "state": "ok",
+            "fails": 0,
+            "target": "http://cp.cloudflare.com/generate_204",
+        }
     });
     if owned {
         v["createdBy"] = json!(NAME);
@@ -244,7 +250,7 @@ fn sample_free_proton(seed_byte: u8, exp: i64, refresh: i64, servers_at: i64) ->
     }
 }
 
-// B70, B72, B78, п. 9: совместимость вывода Ed25519 SPKI PEM из закрытого ключа WireGuard
+// B71, B73, B79, п. 9: совместимость вывода Ed25519 SPKI PEM из закрытого ключа WireGuard
 // (все 5 векторов RFC 8032 §7.1 без SHA-512 и поля `seed`), разбор `.conf`, строгая проверка
 // `Status == 1` в `/vpn/v2/logicals` и скрытие секретов в Debug.
 #[test]
@@ -480,7 +486,7 @@ fn b53_ed25519_spki_rfc8032_wg_key_compat_conf_and_logicals_status() {
     assert!(!snap_empty.is_wan_iface("OpkgTun5"));
     assert!(!snap_empty.is_wan_iface("GigabitEthernet0/0"));
 
-    // B78: секреты скрыты в Debug.
+    // B79: секреты скрыты в Debug.
     let acct = sample_free_proton(7, 2000, 1500, 1000);
     let acct_dbg = format!("{acct:?}");
     for sec in [&acct.secrets.private_key, "uid-seed", "at-seed", "rt-seed"] {
@@ -526,7 +532,7 @@ async fn proton_item2_realtime_timerfd_deadline() {
     assert!(!fired, "далёкий timerfd не должен срабатывать раньше срока");
 }
 
-// B70, B71, B73, B78, пп. 10, 11, 14: официальный гостевой поток, `Mode:"persistent"` + `Duration`
+// B71, B72, B74, B79, пп. 10, 11, 14: официальный гостевой поток, `Mode:"persistent"` + `Duration`
 // + `Renew:true`, лимит `/logicals` = 8 МиБ, валидация `(interface, dns)`, `401` только по HTTP-статусу
 // (а не по `Code: 401`/`10013` при HTTP 400) и отсутствие секретов в API.
 #[tokio::test]
@@ -620,7 +626,7 @@ async fn proton_b53_b54_item14_official_guest_flow_persistent_cert_and_renew_fla
 
     let m = h.started().await;
 
-    // B71: неполная пара (interface без dns) отклоняется 400 до сети.
+    // B72: неполная пара (interface без dns) отклоняется 400 до сети.
     let (st_bad, v_bad) = h
         .post("/api/m/freevpn/proton/connect", &json!({"ifname": "opkgtun0"}))
         .await;
@@ -630,7 +636,7 @@ async fn proton_b53_b54_item14_official_guest_flow_persistent_cert_and_renew_fla
     );
     assert!(fs.calls().is_empty());
 
-    // B70 + п. 14: подключение через явный маршрут (ifname + dns).
+    // B71 + п. 14: подключение через явный маршрут (ifname + dns).
     let (st_conn, v_conn) = h
         .post(
             "/api/m/freevpn/proton/connect",
@@ -645,7 +651,7 @@ async fn proton_b53_b54_item14_official_guest_flow_persistent_cert_and_renew_fla
     assert_eq!(v_conn["certRefreshUnix"], 1_700_518_400i64);
     assert_eq!(v_conn["servers"][0]["name"], "JP-FREE#2");
 
-    // B78: ни один секрет не попадает в ответ connect и GET /state.
+    // B79: ни один секрет не попадает в ответ connect и GET /state.
     let (_, st_json) = h.get("/api/m/freevpn/state").await;
     let combined = format!("{v_conn} {st_json}");
     for secret in [
@@ -910,7 +916,7 @@ async fn proton_item1_custom_to_free_and_foreign_server_not_added() {
     }
 }
 
-// П. 13 (B74), п. 3 (`isProton` без `protonTunnels`, запрет второго туннеля на том же ключе):
+// П. 13 (B75), п. 3 (`isProton` без `protonTunnels`, запрет второго туннеля на том же ключе):
 // сохранение сервера своего туннеля при выпадении из свежего `/vpn/v2/logicals`, распознавание
 // `isProton` по `publicKey`/`oldKeys` даже без `protonTunnels` и `409 key_in_use` на второй туннель.
 #[tokio::test]
@@ -1152,7 +1158,7 @@ async fn proton_item13_tunnel_ownership_server_retention_second_tunnel_and_is_pr
     }
 }
 
-// П. 15 (B75), п. 3 (нет таймерного повтора через advance, `needKey` проверяется после прохода),
+// П. 15 (B76), п. 3 (нет таймерного повтора через advance, `needKey` проверяется после прохода),
 // п. 4 (причины повтора — только выбранный маршрут / WAN и туннели ProtonVPN).
 #[tokio::test]
 async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_stops_auto() {
@@ -1533,7 +1539,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
     }
 }
 
-// П. 16 (B76), п. 3 (остановка перевода на чужих туннелях и по `SIGTERM`), п. 5 (пропуск `PUT`
+// П. 16 (B77), п. 3 (остановка перевода на чужих туннелях и по `SIGTERM`), п. 5 (пропуск `PUT`
 // для туннеля, у которого `publicKey` уже новый).
 #[tokio::test]
 async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_foreign_and_stop() {
@@ -1983,7 +1989,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
     }
 }
 
-// Пп. 6, 7, 8, 17 (B77):
+// Пп. 6, 7, 8, 17 (B78):
 // - сбой `/logicals` после `/certificate` сохраняет токены/срок и будит `proton_worker` для взвода дедлайна (п. 7);
 // - `SIGTERM` во время `/auth/v4/refresh` даёт запросу 5 с дойти и записать новый токен (п. 6),
 //   а зависший запрос ограничен 5 с (`TestStop_IsBounded`);
@@ -2216,7 +2222,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         // Чиним диск и сохраняем любую другую настройку (`POST /config`).
         std::fs::remove_dir_all(&part_dir).unwrap();
         let (st_cfg, _) = h
-            .post("/api/m/freevpn/config", &json!({"autoRename": false}))
+            .post("/api/m/freevpn/config", &json!({"scanInterface": "eth3"}))
             .await;
         assert_eq!(st_cfg, 200);
 
@@ -2404,7 +2410,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     }
 }
 
-// B72, B76 и изоляция WARP ↔ Proton: импорт `.conf` без сессии (`proton_no_session` на refresh),
+// B73, B77 и изоляция WARP ↔ Proton: импорт `.conf` без сессии (`proton_no_session` на refresh),
 // удаление только при свободном ключе, запрет cross-provider swap и конфликта ключа с WARP.
 #[tokio::test]
 async fn proton_b55_b59_import_custom_no_session_delete_and_warp_isolation() {
@@ -2528,7 +2534,7 @@ async fn proton_b55_b59_import_custom_no_session_delete_and_warp_isolation() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// П. 15 (B75): одноразовый дедлайн `certRefreshUnix` срабатывает ровно один раз, а устаревший на
+// П. 15 (B76): одноразовый дедлайн `certRefreshUnix` срабатывает ровно один раз, а устаревший на
 // 48 ч список серверов НЕ вызывает TTL-обновление до наступления дедлайна.
 #[tokio::test]
 async fn proton_item15_one_shot_deadline_fires_once_and_no_24h_server_ttl() {
@@ -2615,7 +2621,7 @@ async fn proton_item15_one_shot_deadline_fires_once_and_no_24h_server_ttl() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B75 + п. 3: защита от бесконечных продлений, когда сервер вернул `RefreshTime <= now` или при
+// B76 + п. 3: защита от бесконечных продлений, когда сервер вернул `RefreshTime <= now` или при
 // спешащих часах роутера (`PROTON_CLOCK_HINT`), проверяемая ПОСЛЕ повторного прохода `proton_worker`
 // и сдвига виртуального времени `tokio::time::advance`.
 #[tokio::test]
@@ -2820,7 +2826,7 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
     }
 }
 
-// B70, B73, B75: классификация статусов `/auth/v4/refresh` (403/429/500 не убивают сессию и не
+// B71, B74, B76: классификация статусов `/auth/v4/refresh` (403/429/500 не убивают сессию и не
 // заменяют ключ), строгий успех `HTTP 200 && Code == 1000` и видимость `needKey` в `protonError`
 // сразу после перезапуска модуля.
 #[tokio::test]
@@ -2896,7 +2902,7 @@ async fn proton_b56_refresh_status_classification_and_strict_code_1000() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// П. 16 (B76): при смене ключа, если прежний сервер туннеля отмечен Proton как `down`,
+// П. 16 (B77): при смене ключа, если прежний сервер туннеля отмечен Proton как `down`,
 // перевод детерминированно выбирает лучший доступный сервер из нового списка, сохраняя
 // посторонние поля туннеля (`qlen`, `persistentKeepalive`), и `delete` очищает `protonTunnels`.
 #[tokio::test]
@@ -4507,7 +4513,7 @@ fn req_count(h: &H, method: &str, path: &str) -> usize {
         .count()
 }
 
-// B37, B43, B76, B77 (#1493): место сервера (`places` с адресом `endpoint`) пишется на всех
+// B37, B43, B77, B78 (#1493): место сервера (`places` с адресом `endpoint`) пишется на всех
 // путях ProtonVPN (create, swap, перевод при смене ключа и импорте), скрывается при внешней
 // правке адреса, удаляется вместе с туннелем, а `config.excludeColos` относится только к WARP.
 #[tokio::test]
@@ -4598,7 +4604,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     assert!(t.get("loc").is_none(), "{t}");
     assert_eq!(
         proton_disk_json(&h)["places"]["t-p2aaaa"],
-        json!({"colo": "Amsterdam", "endpoint": "203.0.113.10:51820"})
+        json!({"colo": "Amsterdam", "endpoint": "203.0.113.10:51820", "since": 1_700_000_000})
     );
 
     // 3. Ручная смена сервера обновляет `places` новым городом и адресом.
@@ -4620,7 +4626,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     assert!(t.get("loc").is_none(), "{t}");
     assert_eq!(
         proton_disk_json(&h)["places"]["t-p2aaaa"],
-        json!({"colo": "Tokyo", "endpoint": "203.0.113.20:51820"})
+        json!({"colo": "Tokyo", "endpoint": "203.0.113.20:51820", "since": 1_700_000_000})
     );
 
     // Переживает перезапуск модуля.
@@ -4641,7 +4647,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     assert!(t.get("loc").is_none(), "{t}");
     assert_eq!(
         proton_disk_json(&h)["places"]["t-p2aaaa"],
-        json!({"colo": "New York", "endpoint": "203.0.113.30:51820"})
+        json!({"colo": "New York", "endpoint": "203.0.113.30:51820", "since": 1_700_000_000})
     );
 
     // 5. Импорт пользовательского `.conf` (`# DE-CUSTOM#1`, город неизвестен):
@@ -4662,7 +4668,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     assert!(t.get("loc").is_none(), "{t}");
     assert_eq!(
         proton_disk_json(&h)["places"]["t-p2aaaa"],
-        json!({"colo": "New York", "endpoint": "203.0.113.30:51820"})
+        json!({"colo": "New York", "endpoint": "203.0.113.30:51820", "since": 1_700_000_000})
     );
 
     // 6. Внешняя правка адреса туннеля в ядре скрывает прежнее место.
@@ -4698,7 +4704,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B76, B77 (#1493): `freevpn.outcome_unknown` и однократная сверка при неопределённом сбое ядра
+// B77, B78 (#1493): `freevpn.outcome_unknown` и однократная сверка при неопределённом сбое ядра
 // на создании, смене сервера и переводе ключа ProtonVPN, с готовыми фразами без ответов ядра.
 #[tokio::test]
 async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
@@ -4795,7 +4801,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
                 assert_eq!(v["tunnelId"], "t-p2cccc");
                 assert_eq!(
                     proton_disk_json(&h)["places"]["t-p2cccc"],
-                    json!({"colo": "Amsterdam", "endpoint": "203.0.113.10:51820"})
+                    json!({"colo": "Amsterdam", "endpoint": "203.0.113.10:51820", "since": 1_700_000_000})
                 );
             }
             "silent" => {
@@ -5050,7 +5056,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
                 assert!(v.get("oldKeys").is_none(), "{v}");
                 assert_eq!(
                     proton_disk_json(&h)["places"]["t-p2eeee"],
-                    json!({"colo": "Tokyo", "endpoint": "203.0.113.20:51820"})
+                    json!({"colo": "Tokyo", "endpoint": "203.0.113.20:51820", "since": 1_700_000_000})
                 );
             }
             "silent" | "no_pubkey" => {
@@ -5082,7 +5088,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
     }
 }
 
-// B76, B77 (#1493): `proton_create`, `proton_swap` и `move_proton_tunnels` отпускают `op_lock`
+// B77, B78 (#1493): `proton_create`, `proton_swap` и `move_proton_tunnels` отпускают `op_lock`
 // на время записи в ядро под стражем занятости: конкурирующие ручные запросы Proton сразу
 // получают 409 `freevpn.conflict`, а `POST /config` и `tunnel.deleted` не ждут ядро; при удалении
 // туннеля во время `PUT` осиротевшего `places`/`protonTunnels` не остаётся.
@@ -5160,11 +5166,11 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         // `op_lock` отпущен: `POST /config` и `CoreEvent::TunnelDeleted` проходят сразу.
         let (s_cfg, v_cfg) = tokio::time::timeout(
             common::TEST_WAIT_TIMEOUT,
-            h.post("/api/m/freevpn/config", &json!({"autoRename": false})),
+            h.post("/api/m/freevpn/config", &json!({"scanInterface": "eth3"})),
         )
         .await
         .expect("POST /config не должен ждать PUT Proton");
-        assert_eq!((s_cfg, &v_cfg["autoRename"]), (200, &json!(false)));
+        assert_eq!((s_cfg, &v_cfg["scanInterface"]), (200, &json!("eth3")));
 
         h.fake.emit(CoreEvent::TunnelDeleted {
             id: "t-p2ffff".parse().unwrap(),
@@ -5234,7 +5240,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
 
         let (s_cfg, _) = tokio::time::timeout(
             common::TEST_WAIT_TIMEOUT,
-            h.post("/api/m/freevpn/config", &json!({"autoRename": false})),
+            h.post("/api/m/freevpn/config", &json!({"scanInterface": "eth3"})),
         )
         .await
         .expect("POST /config не должен ждать PUT воркера");
@@ -5245,7 +5251,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         wait_event_reason(&mut ev_rx, "proton_tunnels_moved").await;
         assert_eq!(
             proton_disk_json(&h)["places"]["t-p2gggg"],
-            json!({"colo": "Amsterdam", "endpoint": "203.0.113.10:51820"})
+            json!({"colo": "Amsterdam", "endpoint": "203.0.113.10:51820", "since": 1_700_000_000})
         );
 
         // После снятия стража ручная смена проходит штатно.
@@ -5264,7 +5270,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         assert_eq!(s_ok, 200, "{v_ok}");
         assert_eq!(
             proton_disk_json(&h)["places"]["t-p2gggg"],
-            json!({"colo": "Tokyo", "endpoint": "203.0.113.20:51820"})
+            json!({"colo": "Tokyo", "endpoint": "203.0.113.20:51820", "since": 1_700_000_000})
         );
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -5322,7 +5328,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
 
         let (s_cfg, _) = tokio::time::timeout(
             common::TEST_WAIT_TIMEOUT,
-            h.post("/api/m/freevpn/config", &json!({"autoRename": false})),
+            h.post("/api/m/freevpn/config", &json!({"scanInterface": "eth3"})),
         )
         .await
         .expect("POST /config не должен ждать POST /tunnels Proton");
@@ -5333,7 +5339,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         wait_event_reason(&mut ev_rx, "apply_create").await;
         assert_eq!(
             proton_disk_json(&h)["places"]["t-p2hhhh"],
-            json!({"colo": "Amsterdam", "endpoint": "203.0.113.10:51820"})
+            json!({"colo": "Amsterdam", "endpoint": "203.0.113.10:51820", "since": 1_700_000_000})
         );
         assert_eq!(m.stop().await, exit::OK);
     }

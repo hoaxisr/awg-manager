@@ -3,6 +3,7 @@
 //! гостевой поток и автопродление ProtonVPN, туннели ядра, хранилище и HTTP API по MODULES.md.
 
 pub mod api;
+mod autoswap;
 pub mod data;
 pub mod error;
 pub mod fetch;

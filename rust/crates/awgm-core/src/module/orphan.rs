@@ -122,7 +122,7 @@ fn left_group(proc: &Path, text: &str) -> std::io::Result<Option<i32>> {
 
 /// Состояние, `pgrp` и `session` из `/proc/<pid>/stat`; имя процесса может содержать скобки и
 /// пробелы.
-fn state_group_session(stat: &str) -> Option<(char, i32, i32)> {
+pub(crate) fn state_group_session(stat: &str) -> Option<(char, i32, i32)> {
     let mut f = stat.rsplit_once(')')?.1.split_whitespace();
     let state = f.next()?.chars().next()?;
     Some((state, f.nth(1)?.parse().ok()?, f.next()?.parse().ok()?))

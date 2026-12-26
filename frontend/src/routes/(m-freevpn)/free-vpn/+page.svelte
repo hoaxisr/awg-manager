@@ -7,7 +7,9 @@
 	import { LoadError, LoadingSpinner, ModuleDown, PageContainer, PageHeader } from '$lib/components/layout';
 	import { ConfirmModal } from '$lib/components/ui';
 	import {
+		AutoswapEditor,
 		SkipServersEditor,
+		SwapHistory,
 		WarpAdvanced,
 		WarpDetail,
 		WarpEmpty,
@@ -27,14 +29,18 @@
 		retryTarget,
 		runKey,
 		runNews,
+		saveCheck,
 		saveConfig,
+		setAutoswap,
 		setTunnelEnabled,
 		skipLabel,
 		startGetWarp,
 		steps,
 		stopGetWarp,
 		targetGone,
+		unchecked,
 		warpRows,
+		type CheckPatch,
 		type Failure,
 		type GetWarpStart,
 	} from '$lib/modules/freevpn';
@@ -76,6 +82,12 @@
 	let toggling = $state<string | null>(null);
 	let editing = $state(false);
 	let saving = $state(false);
+	/** Подключение, у которого открыты «Если связь пропала» и «Смены сервера». */
+	let tuning = $state('');
+	let history = $state('');
+	const tuned = $derived(rows.find((r) => r.id === tuning));
+	const recalled = $derived(rows.find((r) => r.id === history));
+	let autoStopping = $state(false);
 	/** Смена сервера, ждущая согласия заменить свою маскировку подключения. */
 	let asking = $state.raw<GetWarpStart | null>(null);
 
@@ -136,6 +148,33 @@
 			const config = await saveConfig({ excludeColos });
 			editing = false;
 			void st.apply({ config });
+		} catch (e) {
+			failed(e);
+		} finally {
+			saving = false;
+		}
+	}
+
+	async function autoOff(id: string): Promise<void> {
+		autoStopping = true;
+		try {
+			void st.applyAutoswap(await setAutoswap(id, false));
+		} catch (e) {
+			failed(e);
+		} finally {
+			autoStopping = false;
+		}
+	}
+
+	async function saveTuning(id: string, change: { enabled?: boolean; check?: CheckPatch }): Promise<void> {
+		saving = true;
+		try {
+			if (change.check) {
+				await saveCheck(id, change.check);
+				void st.reloadTunnels();
+			}
+			if (change.enabled !== undefined) void st.applyAutoswap(await setAutoswap(id, change.enabled));
+			tuning = '';
 		} catch (e) {
 			failed(e);
 		} finally {
@@ -220,11 +259,17 @@
 				{#if detail}
 					<WarpDetail
 						row={detail}
+						checks={st.checks[detail.id] ?? []}
 						locale={locale.current}
 						toggling={toggling === detail.id}
 						{busy}
+						switching={running && gw.targetId === detail.id}
+						stopping={autoStopping}
 						ontoggle={(on) => toggle(detail.id, on)}
 						onswitch={() => launch({ targetId: detail.id })}
+						onautooff={() => autoOff(detail.id)}
+						ontune={() => (tuning = detail.id)}
+						onhistory={() => (history = detail.id)}
 					>
 						<WarpAdvanced
 							row={detail}
@@ -237,6 +282,7 @@
 				{:else if view === 'many'}
 					<WarpTable
 						{rows}
+						checks={st.checks}
 						locale={locale.current}
 						{toggling}
 						{busy}
@@ -267,6 +313,28 @@
 		{saving}
 		onsave={saveSkip}
 		onclose={() => (editing = false)}
+	/>
+{/if}
+
+{#if tuned?.auto && tuned.check}
+	<AutoswapEditor
+		auto={tuned.auto}
+		check={tuned.check}
+		locale={locale.current}
+		{saving}
+		onsave={(change) => saveTuning(tuned.id, change)}
+		onclose={() => (tuning = '')}
+	/>
+{/if}
+
+{#if recalled?.auto}
+	<SwapHistory
+		auto={recalled.auto}
+		colo={recalled.colo}
+		endpoint={recalled.endpoint}
+		unchecked={unchecked(recalled)}
+		locale={locale.current}
+		onclose={() => (history = '')}
 	/>
 {/if}
 

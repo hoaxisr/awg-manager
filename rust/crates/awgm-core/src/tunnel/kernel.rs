@@ -47,7 +47,8 @@ pub struct WanDev<'a> {
 }
 
 /// Старт (B8). Запись туннеля читается здесь же (`w.store.get()`). Ни `WAN`, ни родителя —
-/// отказ `WanDown` до любой команды.
+/// отказ `WanDown` до любой команды. `ep` — уже разрешённый адрес с именем, чей он:
+/// имя в записи успели сменить — резолв здесь, как и без него.
 ///
 /// Не отменять (не класть в `select!`): брошенный после POST создания шаг оставит запись
 /// без подтверждения и сноса (контракт `Ndms::create`), а начатую подмену устройства — на
@@ -57,10 +58,11 @@ pub async fn start(
     id: &TunnelId,
     wan: Option<WanDev<'_>>,
     parent_dev: Option<&str>,
+    ep: Option<(&str, SocketAddr)>,
     mode: StartMode,
 ) -> Report<Started> {
     let mut op = Op::new(w, id);
-    let r = start_steps(&mut op, wan, parent_dev, mode).await;
+    let r = start_steps(&mut op, wan, parent_dev, ep, mode).await;
     op.report(r)
 }
 
@@ -90,6 +92,13 @@ pub async fn retarget(
 ) -> Report<()> {
     let mut op = Op::new(w, id);
     let r = retarget_steps(&mut op, endpoint, wan, parent_dev).await;
+    op.report(r)
+}
+
+/// Новый исходный порт (pingcheck B11): провайдер режет по кортежу адресов и портов. Интерфейс не опускается.
+pub async fn renew_port(w: &World, id: &TunnelId) -> Report<()> {
+    let op = Op::new(w, id);
+    let r = renew_port_steps(&op).await;
     op.report(r)
 }
 
@@ -203,11 +212,15 @@ async fn start_steps(
     op: &mut Op<'_>,
     wan: Option<WanDev<'_>>,
     parent: Option<&str>,
+    ep: Option<(&str, SocketAddr)>,
     mode: StartMode,
 ) -> Result<Started, Reason> {
     let w = op.w;
     let snap = w.store.get();
     let t = tunnel(&snap, op.id)?;
+    // Приём неприменённой правки поставил бы её наполовину. Проверка — по той же записи, с
+    // которой идёт старт: правка могла прийти после решения задачи.
+    let mode = if t.restart_pending() { StartMode::Cold } else { mode };
     // Без пути до endpoint шаг 10 не встанет — отказ до любой команды (ревью M3).
     if wan.is_none() && parent.is_none() {
         return Err(Reason::WanDown);
@@ -215,7 +228,11 @@ async fn start_steps(
     // 1. Модуль и адрес endpoint — до любой команды в NDMS и ядро (ревью N8): повтор `Dns`
     // не крутит «создать запись → снести».
     w.kmod.ensure(&*op).await.map_err(|e| Reason::NoModule(e.to_string()))?;
-    let ep = match route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await {
+    let resolved = match ep {
+        Some((name, ep)) if name == t.peer().endpoint => Ok(ep),
+        _ => route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await,
+    };
+    let ep = match resolved {
         Ok(ep) => ep,
         Err(e) => {
             // Приём работающего (ревью T6): туннель живёт на прежнем адресе — отказ резолва
@@ -246,6 +263,8 @@ async fn start_steps(
             return Err(e);
         }
     }
+    let config = t.config();
+    op.save(move |d, id| record::set_working(d, id, Some(config))).await?;
     // 10. Без маршрута до endpoint маршрута по умолчанию нет (Р16): интерфейс остаётся поднят.
     place_route(op, ep.ip(), wan, parent, &dev).await?;
     // 11.
@@ -507,6 +526,10 @@ async fn bring_up(
             return Err(Reason::Kernel(format!("{k}: устройство не amneziawg")));
         }
     }
+    // Старт поверх неснятой конфигурации (без «Стоп»): её серверов имён в записи может уже не быть.
+    if mode == StartMode::Cold {
+        drop_dns(op, Some(own)).await?;
+    }
     // 4. Настройки NDMS одним батчем; IPv6 в NDMS не идёт (B5).
     let i = t.interface();
     let mut cmds = Vec::new();
@@ -529,7 +552,7 @@ async fn bring_up(
         Err(_) => None,
     };
     // Сервер имён, который мог встать, — в `owned` (ревью N10): снимет его откат или «Стоп».
-    let mut set = t.dns_set().to_vec();
+    let mut set = tunnel(&w.store.get(), op.id)?.dns_set().to_vec();
     for (n, a) in i.dns.iter().enumerate() {
         let maybe = failed.as_ref().is_none_or(|f| !f.contains(&(ns + n)));
         if maybe && !set.contains(a) {
@@ -776,6 +799,22 @@ async fn del_leftover(op: &Op<'_>, k: &str) -> Result<(), Reason> {
     }
 }
 
+/// Имя своего устройства amneziawg; другому (`tun` прошивки) и пропавшему команд `awg` не шлём.
+fn running_dev<'t>(op: &Op<'_>, t: &'t Tunnel) -> Result<&'t str, Reason> {
+    let k = t.link().ok_or_else(|| Reason::Kernel("туннель не запущен".into()))?.kernel();
+    if op.kind(k) != DevKind::Amneziawg {
+        return Err(Reason::Kernel(format!("{k}: устройство не amneziawg")));
+    }
+    Ok(k)
+}
+
+async fn renew_port_steps(op: &Op<'_>) -> Result<(), Reason> {
+    let snap = op.w.store.get();
+    let k = running_dev(op, tunnel(&snap, op.id)?)?;
+    let cmd = Cmd { program: AWG, args: ["set", k, "listen-port", "0"].map(str::to_owned).to_vec(), stdin: None };
+    op.run(&cmd).await.map(drop).map_err(kernel)
+}
+
 async fn retarget_steps(
     op: &mut Op<'_>,
     endpoint: SocketAddr,
@@ -787,14 +826,12 @@ async fn retarget_steps(
     }
     let snap = op.w.store.get();
     let t = tunnel(&snap, op.id)?;
-    let l = t.link().ok_or_else(|| Reason::Kernel("туннель не запущен".into()))?;
-    let k = l.kernel();
-    if op.kind(k) != DevKind::Amneziawg {
-        return Err(Reason::Kernel(format!("{k}: устройство не amneziawg")));
-    }
+    let k = running_dev(op, t)?;
+    // Правка сервера не применена — работает прежний пир: `set` с ключом записи добавил бы второго.
+    let key = &t.working_peer().unwrap_or(t.peer()).public_key;
     let cmd = Cmd {
         program: AWG,
-        args: ["set", k, "peer", &t.peer().public_key, "endpoint", &endpoint.to_string()].map(str::to_owned).to_vec(),
+        args: ["set", k, "peer", key, "endpoint", &endpoint.to_string()].map(str::to_owned).to_vec(),
         stdin: None,
     };
     op.run(&cmd).await.map_err(kernel)?;
@@ -942,7 +979,7 @@ mod tests {
         }
 
         async fn start(&self, mode: StartMode) -> Report<Started> {
-            super::start(&self.w, &self.id, Some(WAN), None, mode).await
+            super::start(&self.w, &self.id, Some(WAN), None, None, mode).await
         }
 
         /// NDMS на POST создания: устройство tun и хук `ifcreated` с именем ядра.
@@ -1336,6 +1373,40 @@ mod tests {
         let l = x.lines();
         assert!(l.iter().all(|c| !c.contains("link del") && !c.contains("link add")), "{l:?}");
         assert!(l.contains(&awg("syncconf opkgtun3 /dev/stdin")), "{l:?}");
+    }
+
+    // Правка пришла после решения задачи о приёме: старт по этой записи — холодный, адрес прежнего
+    // имени новому не достаётся; правка, пришедшая во время старта, ждёт дальше. Мутация: приём
+    // ждущей правки / адрес без имени / ожидание снято не по снимку старта → красный.
+    #[tokio::test]
+    async fn tunnels_r14_edit_between_decision_and_start() {
+        let x = linked(tun_with(|_| {}), LABEL, "running", Some("amneziawg")).await;
+        x.gw();
+        let edit = |ep: &str| {
+            let ep = ep.to_owned();
+            move |d: &mut CoreData, id: &TunnelId| {
+                let p = d.tunnels.get(id).unwrap().peer().clone();
+                let peer = record::PeerEdit {
+                    public_key: p.public_key,
+                    preshared_key: None,
+                    endpoint: ep,
+                    allowed_ips: p.allowed_ips,
+                    persistent_keepalive: None,
+                };
+                record::edit(d, id, record::TunnelEdit { peer: Some(peer), ..Default::default() }, None)
+            }
+        };
+        x.owned(edit("192.0.2.7:443")).await;
+        let (old, ep) = ("192.0.2.1:51820", "192.0.2.1:51820".parse().unwrap());
+        let r = super::start(&x.w, &x.id, Some(WAN), None, Some((old, ep)), StartMode::Adopt).await;
+        assert_eq!(r.result, Ok(Started::Up(Some("192.0.2.7:443".parse().unwrap()))));
+        assert!(x.lines().contains(&awg("setconf opkgtun3 /dev/stdin")), "{:?}", x.lines());
+        assert!(!x.t().restart_pending());
+        // Во время старта: снимок записи он берёт первым же шагом.
+        let (r, ()) = tokio::join!(x.start(StartMode::Cold), x.owned(edit("192.0.2.9:443")));
+        assert_eq!(r.result, Ok(Started::Up(Some("192.0.2.7:443".parse().unwrap()))));
+        assert!(x.t().restart_pending());
+        assert_eq!(x.t().working_peer().unwrap().endpoint, "192.0.2.7:443");
     }
 
     #[tokio::test]
@@ -1765,8 +1836,8 @@ mod tests {
             created()
         };
         let (a, b, created) = tokio::join!(
-            super::start(&x.w, &x.id, Some(WAN), None, StartMode::Cold),
-            super::start(&x.w, &other, Some(WAN), None, StartMode::Cold),
+            super::start(&x.w, &x.id, Some(WAN), None, None, StartMode::Cold),
+            super::start(&x.w, &other, Some(WAN), None, None, StartMode::Cold),
             hooks
         );
         assert_eq!(created.len(), 2, "{created:?}");
@@ -1802,7 +1873,7 @@ mod tests {
     #[tokio::test]
     async fn tunnels_m3_no_wan_no_parent_refused_without_commands() {
         let x = linked(tun_with(|_| {}), LABEL, "disabled", None).await;
-        let r = super::start(&x.w, &x.id, None, None, StartMode::Cold).await;
+        let r = super::start(&x.w, &x.id, None, None, None, StartMode::Cold).await;
         assert_eq!((r.result, r.sent), (Err(Reason::WanDown), Sent::default()));
         let ep: SocketAddr = "203.0.113.9:51820".parse().unwrap();
         let r = super::retarget(&x.w, &x.id, ep, None, None).await;
@@ -1927,5 +1998,20 @@ mod tests {
         assert_eq!(r.result, Err(Reason::Rejected("нет свободного номера".into())));
         assert_eq!(created(&x).len(), 1);
         assert_eq!(x.t().creating(), None);
+    }
+
+    // pingcheck B11. Мутация: без проверки вида устройства → `awg set` чужому или пропавшему, красный.
+    #[tokio::test]
+    async fn pingcheck_renew_port_only_for_own_device() {
+        let x = linked(tun_with(|_| {}), LABEL, "running", Some("amneziawg")).await;
+        let r = renew_port(&x.w, &x.id).await;
+        assert_eq!((r.result, x.lines()), (Ok(()), vec![awg("set opkgtun3 listen-port 0")]));
+        assert!(r.sent.any && r.sent.updown.is_none());
+        for dev in [None, Some("tun")] {
+            let x = linked(tun_with(|_| {}), LABEL, "running", dev).await;
+            let r = renew_port(&x.w, &x.id).await;
+            assert!(matches!(r.result, Err(Reason::Kernel(_))), "{dev:?}: {:?}", r.result);
+            assert_eq!((r.sent, x.lines()), (Sent::default(), vec![]), "{dev:?}");
+        }
     }
 }

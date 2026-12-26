@@ -478,6 +478,9 @@ pub fn delete_account(
     Ok(())
 }
 
+/// Предел `check.excludeColos` в ядре.
+const EXCLUDE_COLOS_MAX: usize = 64;
+
 /// Проверяет список пропускаемых площадок и убирает повторы (B37, B46).
 pub(crate) fn validate_exclude_colos(raw: Vec<String>) -> Result<Vec<String>, FreeVpnError> {
     let mut out: Vec<String> = Vec::new();
@@ -491,6 +494,12 @@ pub(crate) fn validate_exclude_colos(raw: Vec<String>) -> Result<Vec<String>, Fr
             out.push(code);
         }
     }
+    // Список уходит и в проверку туннелей: длиннее ядро не примет, и не создался бы ни один.
+    if out.len() > EXCLUDE_COLOS_MAX {
+        return Err(FreeVpnError::InvalidInput(format!(
+            "пропускаемых серверов не больше {EXCLUDE_COLOS_MAX}"
+        )));
+    }
     Ok(out)
 }
 
@@ -500,9 +509,6 @@ pub fn apply_config_patch(
     patch: ConfigPatch,
 ) -> Result<FreeVpnConfig, FreeVpnError> {
     let mut cfg = data.config.clone();
-    if let Some(auto_rename) = patch.auto_rename {
-        cfg.auto_rename = auto_rename;
-    }
     if let Some(route_opt) = patch.warp_api_route {
         cfg.warp_api_route = route_opt;
     }
@@ -706,21 +712,16 @@ fn free_tunnel_name(name: String, tunnels: &[TunnelRef]) -> String {
     next
 }
 
-/// Вычисляет имя создаваемого туннеля с учётом `autoRename` и `colo`. Введённое пользователем не
-/// меняется, даже если занято, — кроме имени стандартного вида («WARP», «WARP 4») при `autoRename`:
-/// в него вставляется код площадки.
+/// Вычисляет имя создаваемого туннеля с учётом `colo`. Введённое пользователем не меняется, даже
+/// если занято, — кроме имени стандартного вида («WARP», «WARP 4»): в него вставляется код площадки.
 pub(crate) fn resolve_create_name(
     raw_name: &str,
     colo: &str,
-    auto_rename: bool,
     tunnels: &[TunnelRef],
 ) -> String {
     let given = raw_name.trim();
     let name = if given.is_empty() { "WARP" } else { given };
-    let derived = auto_rename
-        .then(|| derive_warp_tunnel_name(name, colo))
-        .flatten();
-    match derived {
+    match derive_warp_tunnel_name(name, colo) {
         Some(derived) => free_tunnel_name(derived, tunnels),
         None if given.is_empty() => free_tunnel_name(name.to_owned(), tunnels),
         None => name.to_owned(),
@@ -759,7 +760,7 @@ pub fn prepare_create_reuse_account(
     )?;
     let clean = validate_account_for_conf(&primary)?;
     let address_v4 = resolve_create_address_v4(&req.address_v4, &clean.address_v4, used_ipv4)?;
-    let name = resolve_create_name(&req.name, &req.colo, data.config.auto_rename, tunnels);
+    let name = resolve_create_name(&req.name, &req.colo, tunnels);
     Ok(WarpCreatePlan {
         mode: req.mode,
         name,
@@ -786,11 +787,14 @@ pub struct PreparedWarpSwap {
 }
 
 impl PreparedWarpSwap {
+    /// `rename` — дать туннелю имя по новой площадке: только что созданному, чей первый сервер не
+    /// ответил. У остальных смена сервера имени не трогает.
     pub fn prepare(
         data: &ModuleData,
         tun: &TunnelRef,
         tunnels: &[TunnelRef],
         req: &ApplyRequest,
+        rename: bool,
     ) -> Result<Self, FreeVpnError> {
         valid_endpoint(&req.endpoint)?;
         if req.action != "swap" {
@@ -828,7 +832,7 @@ impl PreparedWarpSwap {
 
         check_owned_warp_target_exact(tun, req.mode, target_id, &data.owned)?;
 
-        let new_name = if data.config.auto_rename && !req.colo.trim().is_empty() {
+        let new_name = if rename {
             // Номер прежнего имени относился к прежней площадке. Площадка та же — имени здесь нет
             // (`None`), поэтому сам туннель новое имя не занимает.
             derive_warp_tunnel_name(&tun.name, &req.colo)

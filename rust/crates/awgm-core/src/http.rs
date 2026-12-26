@@ -12,17 +12,19 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use awgm_proto::catalog::Catalog;
+use awgm_proto::check::TunnelCheck;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::events::{CoreEvent, Dep, ModuleState};
 use awgm_proto::exclusive::ExclusiveState;
 use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, MenuItem, Requires, ShellSection, Ui};
 use awgm_proto::name::ModuleName;
+use awgm_proto::ports::PortView;
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
 use axum::extract::connect_info::Connected;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, FromRef, FromRequest, Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
 use axum::http::header::{CACHE_CONTROL, HeaderMap, RETRY_AFTER, SET_COOKIE};
 use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -37,12 +39,15 @@ use crate::auth::access::{Access, AuthEdit, Credentials};
 use crate::auth::limit::Peer;
 use crate::auth::session::COOKIE;
 use crate::bus::{Bus, Event, Sub, SubKind};
+use crate::coresock::port_refused;
 use crate::guard::{self, Entry};
 use crate::module::disk::{self, ARCH};
 use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer, OpError, Pending, Refused, Removal, Settings};
+use crate::module::ports::{self, PortKey, Ports};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
+use crate::tunnel::checks::LogEntry;
 use crate::tunnel::record::{self, RecordError, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
 
@@ -51,6 +56,7 @@ pub struct App {
     pub tunnels: Tunnels,
     pub modules: Modules,
     pub exclusive: Exclusive,
+    pub ports: Ports,
     pub bus: Bus,
     pub installer: Installer,
     pub access: Access,
@@ -88,6 +94,10 @@ pub fn router(app: App) -> Router {
         .route("/api/tunnels/{id}", get(view).put(edit).delete(delete))
         .route("/api/tunnels/{id}/start", post(start))
         .route("/api/tunnels/{id}/stop", post(stop))
+        .route("/api/tunnels/{id}/test/connectivity", post(connectivity))
+        .route("/api/pingcheck", get(checks))
+        .route("/api/pingcheck/log", get(check_log).delete(check_log_clear))
+        .route("/api/pingcheck/run", post(check_run))
         .route("/api/kmod", get(|State(t): State<Tunnels>| async move { Json(t.kmod()) }))
         .route("/api/kmod/reload", post(kmod_reload))
         .route("/api/modules", get(modules_list))
@@ -104,6 +114,8 @@ pub fn router(app: App) -> Router {
         .route("/api/modules/{name}/start", post(module_start))
         .route("/api/modules/{name}/stop", post(module_stop))
         .route("/api/modules/{name}/reset", post(module_reset))
+        .route("/api/ports", get(ports_list))
+        .route("/api/ports/{proto}/{port}", del(port_close))
         .route("/api/auth/status", get(auth_status))
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
@@ -295,6 +307,7 @@ pub(crate) fn out(v: &TunnelView) -> proto::Tunnel {
         rx: o.rx,
         tx: o.tx,
         stale: o.stale,
+        check: v.check.clone(),
         created_by: t.created_by().cloned(),
     }
 }
@@ -337,6 +350,63 @@ async fn start(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Status
 async fn stop(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<StatusCode, ApiError> {
     t.set_enabled(&id(&s)?, false).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Проверки туннелей (pingcheck B18–B21).
+async fn checks(State(t): State<Tunnels>) -> Response {
+    #[derive(Serialize)]
+    struct Out {
+        id: TunnelId,
+        check: TunnelCheck,
+    }
+    Json(t.checks().into_iter().map(|(id, check)| Out { id, check }).collect::<Vec<_>>()).into_response()
+}
+
+/// `?id=&after=`. Журнал — не о туннеле, а о пробах: неизвестный id — пустой ответ, а не 404.
+async fn check_log(State(t): State<Tunnels>, uri: Uri) -> Result<Response, ApiError> {
+    #[derive(Serialize)]
+    struct Out {
+        entries: Vec<LogEntry>,
+        next: u64,
+    }
+    let param = |name| uri.query()?.split('&').find_map(|p: &str| p.strip_prefix(name)?.strip_prefix('='));
+    let after = param("after").unwrap_or("0");
+    let after = after.parse().map_err(|_| ApiError::new(Code::InvalidBody, format!("after: {after} — не номер записи")))?;
+    let id = param("id").map(str::parse::<TunnelId>).transpose();
+    let (mut entries, next) = t.check_log(id.as_ref().ok().and_then(Option::as_ref), after);
+    if id.is_err() {
+        entries.clear();
+    }
+    Ok(Json(Out { entries, next }).into_response())
+}
+
+async fn check_log_clear(State(t): State<Tunnels>) -> StatusCode {
+    t.clear_check_log();
+    StatusCode::NO_CONTENT
+}
+
+async fn check_run(State(t): State<Tunnels>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Run {
+        id: Option<TunnelId>,
+    }
+    t.check_now(body::<Run>(&b)?.id.as_ref())?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn connectivity(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Response, ApiError> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Out {
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        latency_ms: Option<u32>,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        reason: String,
+    }
+    let o = t.connectivity(&id(&s)?).await?.ok_or_else(|| ApiError::new(Code::TunnelNotRunning, "туннель не работает"))?;
+    Ok(Json(Out { ok: o.ok, latency_ms: o.latency_ms, reason: o.error }).into_response())
 }
 
 async fn kmod_reload(State(t): State<Tunnels>) -> Result<StatusCode, ApiError> {
@@ -695,7 +765,38 @@ async fn module_stop(State(a): State<App>, Path(name): Path<String>) -> Result<S
 }
 
 async fn module_reset(State(a): State<App>, Path(name): Path<String>) -> Result<StatusCode, ApiError> {
+    // Раньше настроек: отказ роутера сброс останавливает.
+    if let Ok(n) = name.parse() {
+        a.ports.forget(&n).await.map_err(port_refused)?;
+    }
     a.modules.reset(&name).await.map_err(|e| action_error(&name, e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Порт из пути `…/{proto}/{port}`.
+pub(crate) fn port_key((proto, port): &(String, String)) -> Result<PortKey, ApiError> {
+    format!("{proto}/{port}").parse().map_err(|e: String| ApiError::new(Code::InvalidBody, e))
+}
+
+/// Элемент `GET /api/ports`.
+#[derive(Serialize)]
+struct PortOut {
+    #[serde(flatten)]
+    port: PortView,
+    module: ModuleName,
+    title: L10n,
+}
+
+async fn ports_list(State(a): State<App>) -> Json<Vec<PortOut>> {
+    let out = |(module, port): (ModuleName, PortView)| {
+        let title = a.modules.manifest(module.as_str()).map_or_else(|| L10n { ru: module.to_string(), en: module.to_string() }, |m| m.title.clone());
+        PortOut { port, module, title }
+    };
+    Json(a.ports.list(None).await.into_iter().map(out).collect())
+}
+
+async fn port_close(State(a): State<App>, Path(p): Path<(String, String)>) -> Result<StatusCode, ApiError> {
+    a.ports.close(port_key(&p)?).await.map_err(port_refused)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -786,7 +887,8 @@ fn panel_frame(e: &Event) -> Option<sse::Event> {
         Event::Core(CoreEvent::TunnelChanged { .. }) => invalidated("tunnels", "changed"),
         Event::Core(CoreEvent::TunnelDeleted { .. }) => invalidated("tunnels", "deleted"),
         Event::Core(CoreEvent::ModuleChanged { state, .. }) => invalidated("modules", state),
-        Event::Core(_) => return None,
+        Event::Module { event: CoreEvent::PortChanged { state, .. }, .. } => invalidated(ports::RESOURCE, state),
+        Event::Core(_) | Event::Module { .. } => return None,
     })
 }
 
@@ -863,15 +965,25 @@ mod tests {
     }
 
     async fn hx() -> Hx {
+        hx_with(None).await
+    }
+
+    /// `up` — поднятый туннель `UP`, пробы — эти.
+    async fn hx_with(up: Option<&Arc<FakeProbe>>) -> Hx {
         let f = FakeNdms::start(KN1810).await;
         let d = TmpDir::new("http");
-        let (w, _rec, _dns, _wg) = test_world(&f, &d).await;
+        let (mut w, _rec, _dns, _wg) = test_world(&f, &d).await;
+        if let Some(p) = up {
+            w.probe = p.clone();
+            crate::tunnel::world::test_up(&w, &f, UP).await;
+        }
         let (hooks, rx) = mpsc::channel(HOOKS_CAP);
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
         let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
         let access = access(&w, &d);
-        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access.clone() });
+        let ports = crate::testutil::ports(&w, Modules::fixed(Vec::new()));
+        let app = router(App { tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, ports, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access.clone() });
         Hx { _f: f, d, w, t, access, app, catalog: crate::module::disk::empty_catalog(), _hooks: hooks }
     }
 
@@ -919,7 +1031,8 @@ mod tests {
             let p = Paths { run: self.d.join("run"), data: self.d.join("data"), fetch: self.d.join("awgm-fetch") };
             let exclusive = Exclusive::new(self.w.store.clone(), self.w.bus.clone(), self.d.join("root"), reg.clone());
             let m = crate::module::spawn(reg, p, self.w.bus.clone(), Some(self.t.clone()), Boot::Run);
-            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: self.access.clone() });
+            let ports = crate::testutil::ports(&self.w, m.clone());
+            self.app = router(App { tunnels: self.t.clone(), modules: m.clone(), exclusive, ports, bus: self.w.bus.clone(), installer: Installer::idle(self.catalog.clone()), access: self.access.clone() });
             m
         }
 
@@ -1254,6 +1367,35 @@ mod tests {
         m.shutdown().await;
     }
 
+    // Мутации: сброс не снимает порты; снимает и у работающего; отказ роутера не останавливает → красный.
+    #[tokio::test]
+    async fn http_module_reset_closes_ports() {
+        use crate::module::ports::{PortClaim, PortKey};
+        let mut x = hx().await;
+        let mut tap = x.w.bus.tap();
+        let m = x.modules(vec![test_module(&x.d.join("mods"), "aa", "exec sleep 1000")]);
+        let aa: ModuleName = "aa".parse().unwrap();
+        m.ready(&aa, crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
+        until(&mut tap, &m, "aa", ModuleState::Running).await;
+        let key: PortKey = "tcp/2053".parse().unwrap();
+        let claim = PortClaim { module: aa.clone(), on: ["PPPoE0".to_owned()].into(), closed: Default::default(), off: false };
+        x.w.store.update(move |c| { c.ports.insert(key, claim); Ok::<(), ()>(()) }).await.unwrap();
+        x._f.acl(|l, _| l.push(awgm_devkit::port_line("USER", "aa", 2053)));
+        let data = x.d.join("data/aa.json");
+        std::fs::write(&data, "{}").unwrap();
+        let left = |x: &Hx| (x._f.acl(|l, _| l.len()), x.w.store.get().ports.len(), data.exists());
+        let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+        assert_eq!((s, v["details"]["state"].as_str(), left(&x)), (StatusCode::CONFLICT, Some("running"), (1, 1, true)), "{v}");
+        m.stop("aa").await.unwrap();
+        x._f.rule("access-list", crate::testutil::Reply::Status("boom"));
+        let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+        assert_eq!((s, v["code"].as_str(), left(&x)), (StatusCode::BAD_GATEWAY, Some("ndms_rejected"), (1, 1, true)), "{v}");
+        x._f.clear_rules();
+        let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+        assert_eq!((s, left(&x)), (StatusCode::NO_CONTENT, (0, 0, false)), "{v}");
+        m.shutdown().await;
+    }
+
     #[tokio::test]
     async fn http_module_action_closed_503() {
         let mut x = hx().await;
@@ -1276,11 +1418,16 @@ mod tests {
         let id: TunnelId = "t-abcdef".parse().unwrap();
         x.w.bus.publish(Event::Core(CoreEvent::IfaceChanged { id: "Wireguard2".into(), hook: awgm_proto::events::HookName::IfCreated }));
         x.w.bus.publish(Event::Core(CoreEvent::Viewers { present: true }));
+        x.w.bus.publish(Event::Core(CoreEvent::TunnelCheck { id: id.clone(), state: awgm_proto::check::CheckEvent::Failed }));
         x.w.bus.publish(Event::Core(CoreEvent::TunnelDeleted { id: id.clone() }));
         assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "tunnels", "reason": "deleted"})));
         // После удаления и о неизвестном id — та же инвалидация.
         x.w.bus.publish(Event::Core(CoreEvent::TunnelChanged { id }));
         assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "tunnels", "reason": "changed"})));
+        // Событие одного модуля: панели — инвалидация.
+        let port = CoreEvent::PortChanged { proto: awgm_proto::ports::Proto::Tcp, port: 2053.try_into().unwrap(), state: awgm_proto::ports::PortState::NotApplied };
+        x.w.bus.publish(Event::Module { to: "hello".parse().unwrap(), event: port });
+        assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "ports", "reason": "not_applied"})));
         x.w.bus.publish(Event::Core(CoreEvent::ModuleChanged { name: "hello".parse().unwrap(), state: ModuleState::Failed }));
         assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "modules", "reason": "failed"})));
     }
@@ -1414,6 +1561,31 @@ mod tests {
         assert!(v["message"].as_str().is_some_and(|m| !m.is_empty()), "{v}");
     }
 
+    // pingcheck B6, B19: блок задаётся при создании, правится по полям, виден в ответе. Мутация: в ответе —
+    // умолчания вместо записи → красный.
+    #[tokio::test]
+    async fn http_tunnel_check_settings_roundtrip() {
+        let x = hx().await;
+        let mut c = create_body("tun", json!("auto"));
+        c["check"] = json!({"method": "warp", "excludeColos": ["DME"]});
+        let (s, v) = x.call("POST", "/api/tunnels", Some(c)).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let path = format!("/api/tunnels/{}", v["id"].as_str().unwrap());
+        let (s, v) = x.call("PUT", &path, Some(json!({"check": {"intervalSec": 30}}))).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+        let want = json!({
+            "settings": {"enabled": true, "method": "warp", "target": "", "intervalSec": 30, "failThreshold": 3, "excludeColos": ["DME"]},
+            "state": "paused",
+            "fails": 0,
+            "target": "http://cp.cloudflare.com/cdn-cgi/trace",
+        });
+        assert_eq!(x.call("GET", &path, None).await.1["check"], want);
+        let (s, v) = x.call("PUT", &path, Some(json!({"check": {"target": "https://example.com/"}}))).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_body")), "{v}");
+        x.call("PUT", &path, Some(json!({"check": {"enabled": false}}))).await;
+        assert_eq!(x.call("GET", &path, None).await.1["check"]["state"], "off");
+    }
+
     // Р2. Мутация: поле `privateKey` в `proto::TunnelInterface` (или `presharedKey` в `TunnelPeer`) →
     // ключ в теле, красный.
     #[tokio::test]
@@ -1526,7 +1698,8 @@ mod tests {
         let tunnel = x.w.store.get().tunnels.get(&id).unwrap().clone();
         let observed =
             Observed { state: St::External, active_wan: None, endpoint: None, handshake: None, rx: 0, tx: 0, stale: true };
-        let v = serde_json::to_value(out(&TunnelView { id, tunnel, observed })).unwrap();
+        let check = x.t.view(&id).await.unwrap().check;
+        let v = serde_json::to_value(out(&TunnelView { id, tunnel, observed, check })).unwrap();
         assert_eq!((v["state"].as_str(), v["stale"].as_bool()), (Some("external"), Some(true)));
         assert!(v.get("reason").is_none(), "{v}");
     }
@@ -1556,5 +1729,219 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(v["loaded"], true, "{v}");
         assert_eq!(v["restartNeeded"], false, "{v}");
+    }
+
+    // --- Проверка туннелей (pingcheck B18–B21) ---
+
+    use crate::tunnel::probe::{DEFAULT_URL, FakeProbe};
+    use awgm_proto::check::CheckCause;
+
+    const UP: &str = "t-aaaaaa";
+
+    /// Поднятый туннель `UP`: первая проба закончилась этим итогом.
+    async fn probed(cause: Option<CheckCause>) -> (Hx, Arc<FakeProbe>) {
+        let p = Arc::new(FakeProbe::default());
+        p.answer(Duration::ZERO, cause);
+        let x = hx_with(Some(&p)).await;
+        x.logged(1).await;
+        (x, p)
+    }
+
+    impl Hx {
+        /// Записей журнала стало `n`; ответ — журнал.
+        async fn logged(&self, n: usize) -> Value {
+            let all = async {
+                loop {
+                    let v = self.log("").await;
+                    if v["entries"].as_array().unwrap().len() >= n {
+                        return v;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            };
+            let v = tokio::time::timeout(Duration::from_secs(60), all).await.expect("записи нет");
+            assert_eq!(v["entries"].as_array().unwrap().len(), n, "{v}");
+            v
+        }
+
+        async fn log(&self, query: &str) -> Value {
+            let (s, v) = self.call("GET", &format!("/api/pingcheck/log{query}"), None).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            v
+        }
+
+        async fn run_check(&self, body: Value) {
+            assert_eq!(self.call("POST", "/api/pingcheck/run", Some(body)).await, (StatusCode::ACCEPTED, Value::Null));
+        }
+
+        async fn check_of(&self) -> Value {
+            let (s, v) = self.call("GET", "/api/pingcheck", None).await;
+            assert_eq!((s, v.as_array().unwrap().len(), v[0]["id"].as_str()), (StatusCode::OK, 1, Some(UP)), "{v}");
+            v[0]["check"].clone()
+        }
+    }
+
+    // Мутация: `after` не учтён, либо `next` — номер последней отданной записи (у пустого ответа — 0) → красный.
+    #[tokio::test]
+    async fn log_after_returns_newer_only() {
+        let (x, _p) = probed(None).await;
+        let first = x.log("").await;
+        let next = first["next"].as_u64().unwrap();
+        assert_eq!((first["entries"][0]["n"].as_u64(), &first["entries"][0]["ok"]), (Some(next), &json!(true)));
+        x.run_check(json!({"id": UP})).await;
+        x.logged(2).await;
+        for q in [format!("?after={next}"), format!("?id={UP}&after={next}")] {
+            let v = x.log(&q).await;
+            assert_eq!((v["entries"].as_array().unwrap().len(), v["entries"][0]["n"].as_u64()), (1, Some(next + 1)), "{q}: {v}");
+            assert_eq!(v["next"], next + 1, "{q}");
+        }
+        assert_eq!(x.log(&format!("?after={}", next + 1)).await, json!({"entries": [], "next": next + 1}));
+        // Номер прошлого запуска ядра — журнал целиком, а `next` — уже этого.
+        let v = x.log(&format!("?after={}", next + 100)).await;
+        assert_eq!((v["entries"].as_array().unwrap().len(), v["next"].as_u64()), (2, Some(next + 1)));
+        let (s, v) = x.call("GET", "/api/pingcheck/log?after=x", None).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_body")));
+        // Очистка нумерации не сбрасывает.
+        assert_eq!(x.call("DELETE", "/api/pingcheck/log", None).await, (StatusCode::NO_CONTENT, Value::Null));
+        assert_eq!(x.log("").await, json!({"entries": [], "next": next + 1}));
+    }
+
+    // Мутация: негодный id — как без id → красный.
+    #[tokio::test]
+    async fn log_of_unknown_id_is_empty() {
+        let (x, _p) = probed(None).await;
+        let next = x.log("").await["next"].clone();
+        for id in ["t-bbbbbb", "BAD", ""] {
+            assert_eq!(x.log(&format!("?id={id}")).await, json!({"entries": [], "next": next}), "{id}");
+        }
+    }
+
+    // B20. Мутация: итог внеочередной пробы не засчитан → порога нет, красный.
+    #[tokio::test]
+    async fn run_is_202_and_counts_as_regular() {
+        let (x, p) = probed(Some(CheckCause::SkippedPlace)).await;
+        let c = x.check_of().await;
+        assert_eq!((c["state"].as_str(), c["fails"].as_u64()), (Some("waiting"), Some(1)), "{c}");
+        let mut tap = x.w.bus.tap();
+        for (n, body) in [(2, json!({"id": UP})), (3, json!({}))] {
+            x.run_check(body).await;
+            x.logged(n).await;
+        }
+        let c = x.check_of().await;
+        assert_eq!((c["state"].as_str(), c["fails"].as_u64(), p.count()), (Some("down"), Some(3), 3), "{c}");
+        let failed = CoreEvent::TunnelCheck { id: UP.parse().unwrap(), state: awgm_proto::check::CheckEvent::Failed };
+        let seen = async { while *tap.recv().await.unwrap() != Event::Core(failed.clone()) {} };
+        tokio::time::timeout(Duration::from_secs(60), seen).await.expect("события нет");
+    }
+
+    // Мутация: `check_now` без поиска записи → 202, красный.
+    #[tokio::test]
+    async fn run_unknown_tunnel_404() {
+        let x = hx().await;
+        let run = |b: Value| x.call("POST", "/api/pingcheck/run", Some(b));
+        let (s, v) = run(json!({"id": "t-bbbbbb"})).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")));
+        let (s, v) = run(json!({"tunnel": "t-bbbbbb"})).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_body")));
+        assert_eq!(run(json!({})).await.0, StatusCode::ACCEPTED);
+    }
+
+    fn streams(tap: &mut mpsc::UnboundedReceiver<Arc<Event>>) -> usize {
+        std::iter::from_fn(|| tap.try_recv().ok()).filter(|e| matches!(**e, Event::Stream { .. })).count()
+    }
+
+    // B18. Мутация: публиковать всегда → красный.
+    #[tokio::test]
+    async fn stream_only_with_viewer() {
+        let (x, _p) = probed(None).await;
+        let mut tap = x.w.bus.tap();
+        x.run_check(json!({})).await;
+        x.logged(2).await;
+        assert_eq!(streams(&mut tap), 0);
+        let (mut body, mut buf) = (x.events().await, Vec::new());
+        assert_eq!(frame(&mut body, &mut buf).await.0, "connected");
+        x.run_check(json!({})).await;
+        let (name, v) = frame(&mut body, &mut buf).await;
+        let log = x.logged(3).await;
+        assert_eq!((name.as_str(), &v["entry"], &v["check"]), ("pingcheck", &log["entries"][2], &x.check_of().await));
+        assert_eq!(v["check"]["last"]["latencyMs"], 40);
+        drop(body);
+        streams(&mut tap);
+        x.run_check(json!({})).await;
+        x.logged(4).await;
+        assert_eq!(streams(&mut tap), 0);
+    }
+
+    // B18: рядовая проба — кадр потока и только он. Мутация: инвалидация на каждую → красный.
+    #[tokio::test]
+    async fn stream_does_not_invalidate() {
+        let (x, _p) = probed(None).await;
+        let (mut body, mut buf) = (x.events().await, Vec::new());
+        assert_eq!(frame(&mut body, &mut buf).await.0, "connected");
+        for n in 2..5 {
+            x.run_check(json!({})).await;
+            x.logged(n).await;
+        }
+        x.t.sync().await;
+        x.w.bus.publish(Event::Invalidated { resource: "end".into(), reason: "r".into() });
+        for want in ["pingcheck", "pingcheck", "pingcheck", "resource:invalidated"] {
+            let (name, v) = frame(&mut body, &mut buf).await;
+            assert_eq!(name, want, "{v}");
+            assert!(name == "pingcheck" || v["resource"] == "end", "{v}");
+        }
+    }
+
+    // B21. Мутации: проба с настройками туннеля → адрес не общий; итог — в счёт → красный.
+    #[tokio::test]
+    async fn connectivity_leaves_counters() {
+        let (x, p) = probed(Some(CheckCause::SkippedPlace)).await;
+        let (log, check) = (x.log("").await, x.check_of().await);
+        let path = format!("/api/tunnels/{UP}/test/connectivity");
+        p.answer(Duration::ZERO, None);
+        assert_eq!(x.call("POST", &path, None).await, (StatusCode::OK, json!({"ok": true, "latencyMs": 40})));
+        assert_eq!(p.runs().iter().map(|(_, s)| s.url.clone()).collect::<Vec<_>>(), ["http://a.example", DEFAULT_URL]);
+        p.answer(Duration::ZERO, Some(CheckCause::NoLink));
+        assert_eq!(x.call("POST", &path, None).await, (StatusCode::OK, json!({"ok": false, "reason": "NoLink"})));
+        x.t.sync().await;
+        assert_eq!((x.log("").await, x.check_of().await), (log, check));
+        // Проверка выключена — связность проверить можно.
+        x.call("PUT", &format!("/api/tunnels/{UP}"), Some(json!({"check": {"enabled": false}}))).await;
+        assert_eq!(x.call("POST", &path, None).await.0, StatusCode::OK);
+    }
+
+    // B21. Мутация: без проверки `is_up` → 200, красный.
+    #[tokio::test]
+    async fn connectivity_needs_running_tunnel() {
+        let (x, p) = probed(None).await;
+        let stopped = x.create("tun", json!("auto")).await;
+        let post = async |id: &str| x.call("POST", &format!("/api/tunnels/{id}/test/connectivity"), None).await;
+        let (s, v) = post(&stopped).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("tunnel_not_running")), "{v}");
+        let (s, v) = post("t-bbbbbb").await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")), "{v}");
+        // Включён, но интерфейс опустили.
+        let iface = |state: &str, conf: &str| json!({"state": state, "summary": {"layer": {"conf": conf}}, "conf-layer": conf});
+        x._f.set_iface("Wireguard2", iface("down", "disabled"));
+        x.w.ndms.ifaces().mark_dirty();
+        assert_eq!(post(UP).await.0, StatusCode::CONFLICT);
+        assert_eq!(p.count(), 1);
+    }
+
+    // Мутация: пути проверки — `Open` в `guard::class` → 200, красный.
+    #[tokio::test]
+    async fn pingcheck_routes_guarded() {
+        let (x, p) = probed(None).await;
+        let test = format!("/api/tunnels/{UP}/test/connectivity");
+        for (m, path) in [
+            ("GET", "/api/pingcheck"),
+            ("GET", "/api/pingcheck/log"),
+            ("DELETE", "/api/pingcheck/log"),
+            ("POST", "/api/pingcheck/run"),
+            ("POST", test.as_str()),
+        ] {
+            assert_eq!(x.admitted(m, path, ("x-none", "1")).await.status(), StatusCode::UNAUTHORIZED, "{m} {path}");
+        }
+        assert_eq!((x.logged(1).await["entries"][0]["ok"].clone(), p.count()), (json!(true), 1));
+        assert_eq!(x.admitted("GET", "/api/pingcheck", ("cookie", &x.login())).await.status(), StatusCode::OK);
     }
 }

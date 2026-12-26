@@ -2,6 +2,7 @@
 //! типы провода между ядром и модулями.
 
 pub mod catalog;
+pub mod check;
 pub mod core;
 pub mod env;
 pub mod error;
@@ -13,6 +14,7 @@ pub mod log;
 pub mod manifest;
 pub mod name;
 pub mod ndms;
+pub mod ports;
 #[cfg(feature = "start")]
 pub mod start;
 #[cfg(feature = "testkit")]
