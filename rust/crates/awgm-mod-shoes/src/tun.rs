@@ -298,15 +298,15 @@ pub fn refused(error: &CoreError) -> Option<BTreeSet<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testdir::TestDir;
+    use awgm_devkit::TmpDir;
     use awgm_proto::testkit::FakeCore;
 
     // B51: the routes of the configuration, in the forms of 2.x
     // (`StaticRouteEntry`): only those to the interface with the comment.
     #[tokio::test]
     async fn b51_the_routes_of_the_router_are_read_by_their_comment() {
-        let dir = TestDir::new("tun");
-        let socket = dir.path().join("c.sock");
+        let dir = TmpDir::new("tun");
+        let socket = dir.join("c.sock");
         let fake = FakeCore::start(&socket).await;
         let entry = |more: Value| {
             let mut e = json!({"interface": "OpkgTun0", "comment": "awgm shoes", "auto": true});
@@ -344,8 +344,8 @@ mod tests {
     // and a list that is bound already gets no rule again.
     #[tokio::test]
     async fn b50_the_access_lists_of_the_two_families() {
-        let dir = TestDir::new("tun");
-        let socket = dir.path().join("c.sock");
+        let dir = TmpDir::new("tun");
+        let socket = dir.join("c.sock");
         let fake = FakeCore::start(&socket).await;
         fake.rule("POST", "/ndms/write", 200, json!({"replies": []}));
         let core = Core::new(socket.clone(), "shoes".parse().expect("a name"));
@@ -398,8 +398,8 @@ mod tests {
     // `file exists` for an addition, or not for a removal: red.
     #[tokio::test]
     async fn b61_only_a_removal_tolerates_file_exists() {
-        let dir = TestDir::new("tun");
-        let socket = dir.path().join("c.sock");
+        let dir = TmpDir::new("tun");
+        let socket = dir.join("c.sock");
         let fake = FakeCore::start(&socket).await;
         fake.rule("POST", "/ndms/write", 200, json!({"replies": []}));
         let core = Core::new(socket.clone(), "shoes".parse().expect("a name"));

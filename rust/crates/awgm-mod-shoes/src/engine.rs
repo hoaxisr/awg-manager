@@ -269,7 +269,7 @@ pub(crate) fn parse_version_line(line: &str) -> Option<(Version, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testdir::TestDir;
+    use awgm_devkit::TmpDir;
 
     fn ready(version: Version, build: &str) -> EngineInfo {
         EngineInfo::Ready {
@@ -281,9 +281,9 @@ mod tests {
     // B2: no file at the executor path is "absent", not an error.
     #[test]
     fn b2_missing_executor_is_absent() {
-        let dir = TestDir::new("engine");
+        let dir = TmpDir::new("engine");
         assert_eq!(
-            detect(&dir.path().join("shoes"), MINIMUM_VERSION).expect("state is readable"),
+            detect(&dir.join("shoes"), MINIMUM_VERSION).expect("state is readable"),
             EngineInfo::Absent
         );
     }
@@ -292,7 +292,7 @@ mod tests {
     // for display and does not take part in the comparison.
     #[test]
     fn b2_version_comes_from_the_binary() {
-        let dir = TestDir::new("engine");
+        let dir = TmpDir::new("engine");
         let script = dir.script(
             "shoes",
             "[ \"$1\" = -V ] || exit 9\necho 'shoes 0.3.8-awgm.4+g6d999799abcd'\necho 'target: x'",
@@ -306,7 +306,7 @@ mod tests {
     // B2: a version below the minimum is unsupported, with both versions named.
     #[test]
     fn b2_old_version_is_unsupported() {
-        let dir = TestDir::new("engine");
+        let dir = TmpDir::new("engine");
         let script = dir.script("shoes", "echo 'shoes 0.3.8-awgm.3'");
         assert_eq!(
             detect(&script, MINIMUM_VERSION).expect("state is readable"),
@@ -325,7 +325,7 @@ mod tests {
     // B2: versions compare by number, not as text.
     #[test]
     fn b2_versions_compare_numerically() {
-        let dir = TestDir::new("engine");
+        let dir = TmpDir::new("engine");
         let script = dir.script("shoes", "echo 'shoes 0.10.0-awgm.1'");
         assert!(matches!(
             detect(&script, MINIMUM_VERSION).expect("state is readable"),
@@ -336,7 +336,7 @@ mod tests {
     // B2: output that is not a shoes version line is unsupported.
     #[test]
     fn b2_unrecognized_output_is_unsupported() {
-        let dir = TestDir::new("engine");
+        let dir = TmpDir::new("engine");
         for body in [
             "echo 'sing-box version 1.14.0'",
             "echo 'shoes 0.3'",
@@ -358,7 +358,7 @@ mod tests {
     // B2: a build without the marker is unsupported however high its number.
     #[test]
     fn b2_build_without_the_marker_is_unsupported() {
-        let dir = TestDir::new("engine");
+        let dir = TmpDir::new("engine");
         for line in ["9.0.0", "0.3.8+g6d999799abcd", "0.4.0-awgm.0"] {
             let script = dir.script("shoes", &format!("echo 'shoes {line}'"));
             assert!(
@@ -383,7 +383,7 @@ mod tests {
     // B2: a file that cannot be executed is unsupported, not absent.
     #[test]
     fn b2_non_executable_file_is_unsupported() {
-        let dir = TestDir::new("engine");
+        let dir = TmpDir::new("engine");
         let path = dir.file("shoes", b"not a program");
         assert_eq!(
             detect(&path, MINIMUM_VERSION).expect("state is readable"),
@@ -396,7 +396,7 @@ mod tests {
     // B2: a path that cannot be examined is an error, not "absent".
     #[test]
     fn b2_unreadable_path_is_an_error() {
-        let dir = TestDir::new("engine");
+        let dir = TmpDir::new("engine");
         let file = dir.file("plain", b"");
         let error = detect(&file.join("shoes"), MINIMUM_VERSION).expect_err("ENOTDIR");
         assert!(error.to_string().contains("plain"), "{error}");

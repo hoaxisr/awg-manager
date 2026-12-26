@@ -241,7 +241,7 @@ pub mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
-    use awgm_devkit::TmpDir;
+    use awgm_devkit::{TmpDir, fifo};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::unix::pipe;
 
@@ -329,21 +329,15 @@ pub mod tests {
         }
     }
 
-    fn mkfifo(p: &Path) {
-        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
-        // SAFETY: строка с завершающим нулём живёт до конца вызова.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "{p:?}");
-    }
-
     /// FIFO, который пишет скрипт. Открыт и на запись: между записями нет конца файла.
     pub fn from_child(p: &Path) -> BufReader<pipe::Receiver> {
-        mkfifo(p);
+        fifo(p);
         BufReader::new(pipe::OpenOptions::new().read_write(true).open_receiver(p).unwrap())
     }
 
     /// FIFO, который скрипт читает.
     pub fn to_child(p: &Path) -> pipe::Sender {
-        mkfifo(p);
+        fifo(p);
         pipe::OpenOptions::new().read_write(true).open_sender(p).unwrap()
     }
 
@@ -608,7 +602,7 @@ pub mod tests {
     async fn hangup_kills_stubborn_leader_b14_b15() {
         let d = TmpDir::new("stubborn");
         let (f, a, b) = (d.join("f"), d.join("a"), d.join("b"));
-        mkfifo(&f);
+        fifo(&f);
         let mut held = pipe::OpenOptions::new().open_receiver(&f).unwrap();
         let (mut said, mut say) = (from_child(&a), to_child(&b));
         let job = format!("echo up >{0}; read x <{1}; echo alive >{0}", a.display(), b.display());

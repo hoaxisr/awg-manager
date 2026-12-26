@@ -8,12 +8,11 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use awgm_devkit::TmpDir;
+use awgm_devkit::{TmpDir, executable, fifo};
 use awgm_mod_freevpn::get_warp::{WAITS, Waits};
 use awgm_mod_freevpn::module::{RunHooks, run_with};
 use awgm_mod_freevpn::proton::{
@@ -196,11 +195,7 @@ pub struct FifoTap {
 
 impl FifoTap {
     pub fn new(fifo_path: &Path) -> Self {
-        let status = Command::new("mkfifo")
-            .arg(fifo_path)
-            .status()
-            .expect("mkfifo");
-        assert!(status.success(), "mkfifo failed");
+        fifo(fifo_path);
         let rw = OpenOptions::new()
             .read(true)
             .write(true)
@@ -265,10 +260,8 @@ impl FetchServer {
         std::fs::create_dir(&base_dir).unwrap();
         let req_fifo = base_dir.join("req.fifo");
         let resp_fifo = base_dir.join("resp.fifo");
-        for fifo in [&req_fifo, &resp_fifo] {
-            let status = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
-            assert!(status.success(), "mkfifo failed");
-        }
+        fifo(&req_fifo);
+        fifo(&resp_fifo);
         let req_rw = OpenOptions::new()
             .read(true)
             .write(true)
@@ -541,41 +534,21 @@ impl H {
         panic!("таймаут ожидания начала остановки модуля");
     }
 
-    /// Исполняемый файл пишет `install`: дескриптор записи этого процесса попал бы в чужой `fork`
-    /// параллельного теста и дал бы ETXTBSY при запуске.
     pub fn install_fake_fetch(&mut self, script_body: &str) -> PathBuf {
         self.install_fake_fetch_named("fake-fetch.sh", script_body)
     }
 
     pub fn install_fake_fetch_named(&mut self, file_name: &str, script_body: &str) -> PathBuf {
-        let src = self.d.join(format!("{file_name}.src"));
         let path = self.d.join(file_name);
-        std::fs::write(&src, script_body).unwrap();
-        let status = Command::new("install")
-            .arg("-m755")
-            .arg(&src)
-            .arg(&path)
-            .status()
-            .expect("install -m755");
-        assert!(status.success(), "install -m755 failed");
+        executable(&path, script_body);
         self.env
             .insert(ev::FETCH, path.to_string_lossy().into_owned());
         path
     }
 
     pub fn install_fake_warpscout(&self, script_body: &str) -> PathBuf {
-        let bin_dir = self.d.join("mod/bin");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        let src = self.d.join("awgm-warpscout.src");
-        let path = bin_dir.join("awgm-warpscout");
-        std::fs::write(&src, script_body).unwrap();
-        let status = Command::new("install")
-            .arg("-m755")
-            .arg(&src)
-            .arg(&path)
-            .status()
-            .expect("install -m755");
-        assert!(status.success(), "install -m755 failed");
+        let path = self.d.join("mod/bin/awgm-warpscout");
+        executable(&path, script_body);
         path
     }
 

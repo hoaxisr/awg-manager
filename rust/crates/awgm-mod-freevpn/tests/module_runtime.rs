@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use awgm_devkit::fifo;
 use awgm_mod_freevpn::api::{RESOURCE_STATE, STREAM_FIND_JUNK, STREAM_GET_WARP, STREAM_SCAN};
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData, PendingCreate, Place};
 use awgm_mod_freevpn::fetch::FetchRoute;
@@ -3684,10 +3685,8 @@ async fn freevpn_get_warp_end_to_end_empty_to_tunnel_default_colos_and_disconnec
     let stdin_log = h.d.join("gw-stdin.jsonl");
     let entered_fifo = h.d.join("gw-entered.fifo");
     let release_fifo = h.d.join("gw-release.fifo");
-    for fifo in [&entered_fifo, &release_fifo] {
-        let st = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
-        assert!(st.success());
-    }
+    fifo(&entered_fifo);
+    fifo(&release_fifo);
     let entered_rw = OpenOptions::new()
         .read(true)
         .write(true)
@@ -4033,13 +4032,7 @@ async fn get_warp_redacts_normalized_relay_url_and_blocks_account_mutations_via_
     // 2. Во время активного get-warp все мутации account/* и apply(create) отклоняются 409 scanner_busy.
     let mut h2 = H::new("fv-gw-busy-http").await;
     let busy_fifo = h2.d.join("gw-http-busy.fifo");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&busy_fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
+    fifo(&busy_fifo);
     let busy_rw = OpenOptions::new()
         .read(true)
         .write(true)
@@ -4118,13 +4111,7 @@ async fn get_warp_redacts_normalized_relay_url_and_blocks_account_mutations_via_
 async fn freevpn_stop_endpoints_respect_optional_run_id() {
     let mut h = H::new("fv-stop-runid").await;
     let ready_fifo = h.d.join("stop-runid-ready.fifo");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&ready_fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
+    fifo(&ready_fifo);
     let ready_rw = OpenOptions::new()
         .read(true)
         .write(true)
@@ -4861,13 +4848,7 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
     });
 
     let started_fifo = h.d.join("scan-started.fifo");
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(&started_fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
+    fifo(&started_fifo);
     let started_rw = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -5912,7 +5893,7 @@ async fn get_warp_swap_cancel_before_put_leaves_tunnel_untouched() {
     let mut h = gw_module("fv-gw-swap-early", json!([tun])).await;
     let mut core = SilentCore::install(&mut h);
     let gate = h.d.join("scout-go");
-    assert!(Command::new("mkfifo").arg(&gate).status().unwrap().success());
+    fifo(&gate);
     h.install_fake_warpscout(&format!(
         "#!/bin/sh\ncat >/dev/null\nread -r _ < '{}'\nprintf '%s\\n' '{}'\n",
         gate.display(),
@@ -7729,7 +7710,7 @@ fn swap_items(h: &H) -> Vec<Value> {
 /// Подменный помощник, который отвечает `line`, когда откроют FIFO; отдаёт журнал и FIFO.
 fn install_gated_scout(h: &H, line: &Value) -> (PathBuf, PathBuf) {
     let (log, gate) = (h.d.join("scout-stdin.jsonl"), h.d.join("scout-go"));
-    assert!(Command::new("mkfifo").arg(&gate).status().unwrap().success());
+    fifo(&gate);
     h.install_fake_warpscout(&format!(
         "#!/bin/sh\nbody=$(cat)\nprintf '%s\\n' \"$body\" >> '{}'\nread -r _ < '{}'\nprintf '%s\\n' '{line}'\n",
         log.display(),

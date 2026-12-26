@@ -5,11 +5,11 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use awgm_devkit::fifo;
 use awgm_mod_freevpn::data::ModuleData;
 use awgm_mod_freevpn::fetch::FetchRoute;
 use awgm_mod_freevpn::module::NAME;
@@ -5389,7 +5389,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         mock_pppoe0_wan(&h);
 
         let started_fifo = h.d.join("gw-started.fifo");
-        assert!(Command::new("mkfifo").arg(&started_fifo).status().unwrap().success());
+        fifo(&started_fifo);
         let _start_rw = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -5493,7 +5493,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         mock_pppoe0_wan(&h);
 
         let started_fifo = h.d.join("gw2-started.fifo");
-        assert!(Command::new("mkfifo").arg(&started_fifo).status().unwrap().success());
+        fifo(&started_fifo);
         let _start_rw = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -5628,7 +5628,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         mock_pppoe0_wan(&h);
 
         let started_fifo = h.d.join("gw3-started.fifo");
-        assert!(Command::new("mkfifo").arg(&started_fifo).status().unwrap().success());
+        fifo(&started_fifo);
         let _start_rw = std::fs::OpenOptions::new()
             .read(true)
             .write(true)

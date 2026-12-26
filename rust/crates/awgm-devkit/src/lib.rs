@@ -3,14 +3,13 @@
 //! каталоги копятся, поэтому `TmpDir` удаляется вместе с содержимым и при панике (Drop на раскрутке).
 
 pub mod auth;
+mod tmp;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
-use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,46 +17,14 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+pub use tmp::{TmpDir, executable, fifo};
+
 /// Список интерфейсов KN-1810 (`show/interface/`) — фикстура ядра.
 pub const KN1810: &str = include_str!("../../awgm-core/src/ndms/testdata/show_interface_kn1810.json");
 
 /// Имя файла spool в каталоге хуков; совпадение с ядром держит тест ядра
 /// `testutil_spool_file_name_matches_core`.
 pub const SPOOL_FILE: &str = "ndm-hooks";
-
-/// Каталог в `std::env::temp_dir()`, а не в `target/`: под ним как под `--sys-root` лежат
-/// сокеты (`var/run/awgm-core/core.sock`, `mod-<имя>.sock`, шина ndm), а путь сокета короче
-/// 108 байт `sun_path` (SUN_LEN). Имя `awgm-<pid>-<n>-<name>` в `/tmp` даёт 65 байт до
-/// `core.sock` и 81 до `mod-<16 букв>.sock`; в `rust/target/tmp` того же — 137, за пределом.
-pub struct TmpDir(PathBuf);
-
-impl TmpDir {
-    /// Уникальное имя: pid + счётчик процесса, `name` — для узнаваемости при разборе.
-    pub fn new(name: &str) -> Self {
-        static SEQ: AtomicUsize = AtomicUsize::new(0);
-        let d = std::env::temp_dir().join(format!(
-            "awgm-{}-{}-{name}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        TmpDir(d)
-    }
-}
-
-impl Deref for TmpDir {
-    type Target = Path;
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TmpDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Выпущенный ключ API: sha256 — в `core.json` каталога `data` (прочее в нём цело), сам ключ — в файле рядом,
 /// путь которого и возвращается. Звать до старта ядра.

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use awgm_devkit::TmpDir;
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::manifest::{Capability, Manifest, stamp};
 use awgm_proto::testkit::{FakeCore, Recorded};
@@ -26,7 +27,6 @@ use crate::data::{ListRanges, Net};
 use crate::firc::Firc;
 use crate::lists::Lists;
 use crate::process::Host;
-use crate::testdir::TestDir;
 
 /// Serves until SIGTERM, says so on a start and a SIGHUP, and notes both. On
 /// SIGUSR1 it says what the file `say` has. A file `fail` makes a start print it
@@ -58,7 +58,7 @@ const PROXIES: &str = r#"{"proxies":{
   "auto":{"type":"Selector","name":"auto","now":"via.t-aaaaaa","all":["via.t-aaaaaa","via.t-bbbbbb"],"history":[]}}}"#;
 
 struct H {
-    d: TestDir,
+    d: TmpDir,
     fake: FakeCore,
     env: HashMap<&'static str, String>,
     published: mpsc::UnboundedReceiver<String>,
@@ -284,14 +284,13 @@ fn right_time() -> (SystemTime, Instant) {
 impl H {
     /// The right is nobody's; no tunnel is known but `t-aaaaaa`.
     async fn new() -> H {
-        let d = TestDir::new("app");
-        for dir in ["data", "run", "mod/bin"] {
-            std::fs::create_dir_all(d.path().join(dir)).expect("a directory");
+        let d = TmpDir::new("app");
+        for dir in ["data", "run"] {
+            std::fs::create_dir_all(d.join(dir)).expect("a directory");
         }
-        let script = d.script("shoes", SHOES);
-        std::fs::rename(script, d.path().join("mod/bin/shoes")).expect("moved");
-        let fake = FakeCore::start(&d.path().join("c.sock")).await;
-        let p = |s: &str| d.path().join(s).to_string_lossy().into_owned();
+        d.script("mod/bin/shoes", SHOES);
+        let fake = FakeCore::start(&d.join("c.sock")).await;
+        let p = |s: &str| d.join(s).to_string_lossy().into_owned();
         let env = HashMap::from([
             (ev::CORE_SOCK, p("c.sock")),
             (ev::MODULE_SOCK, p("m.sock")),
@@ -336,7 +335,7 @@ impl H {
             );
         });
         let streams = Streams::default();
-        let controller = controller(d.path().join("run"), Arc::clone(&streams));
+        let controller = controller(d.join("run"), Arc::clone(&streams));
         H {
             d,
             fake,
@@ -389,7 +388,7 @@ impl H {
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.d.path().join(name)
+        self.d.join(name)
     }
 
     fn store(&self, model: &Value) {

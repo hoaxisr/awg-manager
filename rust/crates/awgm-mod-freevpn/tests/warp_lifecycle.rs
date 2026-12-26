@@ -5,11 +5,10 @@ use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use awgm_devkit::TmpDir;
+use awgm_devkit::{TmpDir, executable, fifo};
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData, PendingCreate, read_store};
 use awgm_mod_freevpn::fetch::{FetchClient, FetchError, FetchRequest, FetchRoute};
 use awgm_mod_freevpn::warp::{
@@ -80,10 +79,8 @@ impl FakeFetch {
         let dir = TmpDir::new(name);
         let req_fifo = dir.join("req.fifo");
         let resp_fifo = dir.join("resp.fifo");
-        for fifo in [&req_fifo, &resp_fifo] {
-            let status = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
-            assert!(status.success(), "mkfifo failed");
-        }
+        fifo(&req_fifo);
+        fifo(&resp_fifo);
 
         let req_rw = OpenOptions::new()
             .read(true)
@@ -257,19 +254,9 @@ fn sample_official_account(id: &str, token: &str, seed: [u8; 32]) -> WarpAccount
     }
 }
 
-/// Исполняемый файл пишет `install`: дескриптор записи этого процесса попал бы в чужой `fork`
-/// параллельного теста и дал бы ETXTBSY при запуске.
 fn write_script(dir: &TmpDir, name: &str, body: &str) -> PathBuf {
-    let src = dir.join(format!("{name}.src"));
     let path = dir.join(name);
-    std::fs::write(&src, body).unwrap();
-    let status = Command::new("install")
-        .arg("-m755")
-        .arg(&src)
-        .arg(&path)
-        .status()
-        .expect("install -m755");
-    assert!(status.success(), "install -m755 failed");
+    executable(&path, body);
     path
 }
 
@@ -1922,11 +1909,7 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
     assert_eq!(echoed["dns"], json!(["1.1.1.1"]));
 
     let started_fifo = dir.join("slow-started.fifo");
-    let mk_st = Command::new("mkfifo")
-        .arg(&started_fifo)
-        .status()
-        .expect("mkfifo");
-    assert!(mk_st.success(), "mkfifo failed");
+    fifo(&started_fifo);
     let started_rw = OpenOptions::new()
         .read(true)
         .write(true)

@@ -463,10 +463,11 @@ fn sha256(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use awgm_devkit::TmpDir;
     use crate::config::Secret;
     use crate::config::tests::full;
     use crate::engine::{EngineInfo, MINIMUM_VERSION};
-    use crate::testdir::{DAEMON, Event, TestDir, TestHost};
+    use crate::testdir::{DAEMON, Event, TestHost};
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
@@ -474,7 +475,7 @@ mod tests {
     use std::sync::mpsc::Receiver;
 
     struct Fixture {
-        dir: TestDir,
+        dir: TmpDir,
         supervisor: Supervisor<TestHost>,
         events: Receiver<Event>,
     }
@@ -483,7 +484,7 @@ mod tests {
         /// `check` and `run` are what the stand-in does when it is asked to
         /// check a file and to run.
         fn new(check: &str, run: &str) -> Self {
-            let dir = TestDir::new("supervise");
+            let dir = TmpDir::new("supervise");
             let script = dir.script(
                 "shoes",
                 &format!("if [ \"$1\" = check ]; then\n{check}\nexit 0\nfi\n{run}"),
@@ -492,7 +493,7 @@ mod tests {
                 version: MINIMUM_VERSION,
                 build: "0.3.8-awgm.4".to_owned(),
             };
-            let spec = LaunchSpec::authorize(script, ConfigFile::in_dir(dir.path()), &engine)
+            let spec = LaunchSpec::authorize(script, ConfigFile::in_dir(&dir), &engine)
                 .expect("a ready engine is authorized");
             let (host, events) = TestHost::new();
             Self {
@@ -503,7 +504,7 @@ mod tests {
         }
 
         fn config(&self) -> EngineConfig {
-            full(self.dir.path())
+            full(&self.dir)
         }
 
         fn live_file(&self) -> Option<String> {

@@ -655,51 +655,37 @@ mod tests {
             let opkg = r#"case "$1" in update|info|install) . "$D/$1.sh" ;; *) exit 90 ;; esac"#;
             let fetch = "req=$(cat)\nprintf '%s\\n' \"$req\" >> \"$D/requests\"\nout=${req##*\\\"out\\\":\\\"}\nout=${out%%\\\"*}\n. \"$D/fetch.sh\"";
             for (name, body) in [("opkg", opkg), ("awgm-fetch", fetch)] {
-                let src = fx.write(
-                    &format!("{name}.src"),
-                    format!("#!/bin/sh\nD='{}'\nprintf '%s\\n' \"{name} $*\" >> \"$D/calls\"\n{body}\n", fx.d.display()),
-                );
-                // Исполняемый файл пишет `install`, не этот процесс: копия нашего дескриптора записи
-                // в чужом `fork` параллельного теста дала бы ETXTBSY при запуске.
-                let status = Command::new("install").arg("-m755").arg(&src).arg(fx.d.join(name)).status();
-                assert!(status.unwrap().success());
+                fx.d.script(name, &format!("D='{}'\nprintf '%s\\n' \"{name} $*\" >> \"$D/calls\"\n{body}", fx.d.display()));
             }
             fx.hook("update", "echo Updated list of available packages");
             fx.hook("info", "cat \"$D/info\"");
             fx.hook("install", &fx.installs(VERSION));
             fx.hook("fetch", "cp \"$D/source.ipk\" \"$out\"");
-            fx.write("source.ipk", ipk_bytes(VERSION));
-            fx.write("root/opt/etc/opkg.conf", ENTWARE_CONF);
-            fx.write("root/opt/etc/opkg/awg_manager.conf", OUR_CONF);
+            fx.d.file("source.ipk", ipk_bytes(VERSION));
+            fx.d.file("root/opt/etc/opkg.conf", ENTWARE_CONF);
+            fx.d.file("root/opt/etc/opkg/awg_manager.conf", OUR_CONF);
             fx.list("entware", OTHER);
             fx.publish(&entry(VERSION, FILENAME, SHA, 2244868));
             fx
         }
 
-        fn write(&self, name: &str, body: impl AsRef<[u8]>) -> PathBuf {
-            let path = self.d.join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, body).unwrap();
-            path
-        }
-
         fn hook(&self, step: &str, body: &str) {
-            self.write(&format!("{step}.sh"), body);
+            self.d.file(&format!("{step}.sh"), body);
         }
 
         /// Сжатый список фида, как его оставляет `opkg update`.
         fn list(&self, feed: &str, text: &str) {
-            self.write(&format!("root/opt/var/opkg-lists/{feed}"), gz(text.as_bytes()));
+            self.d.file(&format!("root/opt/var/opkg-lists/{feed}"), gz(text.as_bytes()));
         }
 
         /// Запись — и в нашем фиде, и в `opkg info`.
         fn publish(&self, entry: &str) {
             self.list("hoaxisr", &format!("{OTHER}{entry}"));
-            self.write("info", entry);
+            self.d.file("info", entry);
         }
 
         fn install_control(&self, version: &str) {
-            self.write("root/opt/lib/opkg/info/firc.control", format!("Package: firc\nVersion: {version}\n"));
+            self.d.file("root/opt/lib/opkg/info/firc.control", format!("Package: firc\nVersion: {version}\n"));
         }
 
         /// Скрипт удачного `opkg install`.
@@ -758,7 +744,7 @@ mod tests {
     /// того, кто не придёт, нельзя. Скрипт открывает свой конец до того, как подать знак: без
     /// второй стороны открытие FIFO ждёт само.
     fn fifo(path: &Path) -> (File, File) {
-        assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+        awgm_devkit::fifo(path);
         let both = File::options().read(true).write(true).open(path).unwrap();
         let read = File::open(path).unwrap();
         let write = File::options().write(true).open(path).unwrap();
@@ -820,7 +806,7 @@ mod tests {
         let fx = Fx::new("stale");
         let fresh = entry(VERSION, FILENAME, SHA, 5);
         fx.list("fresh", &fresh);
-        fx.write("fresh-info", format!("{}{fresh}", OTHER.repeat(60)));
+        fx.d.file("fresh-info", format!("{}{fresh}", OTHER.repeat(60)));
         assert!(OTHER.len() * 60 > OUTPUT_MAX);
         fx.publish(&entry("0.10.0-0", "firc_old.ipk", SHA, 5));
         fx.hook("update", "L=\"$D/root/opt/var/opkg-lists\"; mv \"$L/fresh\" \"$L/hoaxisr\"; mv \"$D/fresh-info\" \"$D/info\"");
@@ -848,8 +834,8 @@ mod tests {
         }
 
         let fx = Fx::new("plain");
-        fx.write("root/opt/etc/opkg/awg_manager.conf", "src hoaxisr http://repo.hoaxisr.ru/mipsel-k3.4/\n");
-        fx.write("root/opt/var/opkg-lists/hoaxisr", ours.replace('\n', "\r\n").replace(SHA, &SHA.to_uppercase()));
+        fx.d.file("root/opt/etc/opkg/awg_manager.conf", "src hoaxisr http://repo.hoaxisr.ru/mipsel-k3.4/\n");
+        fx.d.file("root/opt/var/opkg-lists/hoaxisr", ours.replace('\n', "\r\n").replace(SHA, &SHA.to_uppercase()));
         fx.install().unwrap();
         assert_eq!(fx.requests()[0].url, URL);
     }
@@ -872,7 +858,7 @@ mod tests {
         let fx = Fx::new("unread");
         fs::remove_file(fx.d.join("root/opt/var/opkg-lists/entware")).unwrap();
         // Список `src/gz` лежит несжатым.
-        fx.write("root/opt/var/opkg-lists/hoaxisr", entry(VERSION, FILENAME, SHA, 2244868));
+        fx.d.file("root/opt/var/opkg-lists/hoaxisr", entry(VERSION, FILENAME, SHA, 2244868));
         let e = refused(&fx);
         assert!(e.contains("фида entware не прочитан: ") && e.contains("фида hoaxisr не прочитан: "), "{e}");
 
@@ -881,7 +867,7 @@ mod tests {
         refused(&fx);
 
         let fx = Fx::new("one-unread");
-        fx.write("root/opt/var/opkg-lists/entware", "не gzip");
+        fx.d.file("root/opt/var/opkg-lists/entware", "не gzip");
         fx.install().unwrap();
         assert_eq!(fx.requests()[0].url, URL);
     }
@@ -890,7 +876,7 @@ mod tests {
     #[test]
     fn b31_unpacked_list_is_bounded() {
         let fx = Fx::new("bomb");
-        fx.write("root/opt/var/opkg-lists/hoaxisr", [gz(&vec![b' '; MAX_LIST as usize]), gz(entry(VERSION, FILENAME, SHA, 2244868).as_bytes())].concat());
+        fx.d.file("root/opt/var/opkg-lists/hoaxisr", [gz(&vec![b' '; MAX_LIST as usize]), gz(entry(VERSION, FILENAME, SHA, 2244868).as_bytes())].concat());
         let e = fx.install().unwrap_err().to_string();
         assert!(e.contains("фида hoaxisr не прочитан: распакованный больше"), "{e}");
     }
@@ -905,7 +891,7 @@ mod tests {
             ("file:///opt/feed", None),
         ] {
             let fx = Fx::new("scheme");
-            fx.write("root/opt/etc/opkg/awg_manager.conf", format!("src/gz hoaxisr {base}\n"));
+            fx.d.file("root/opt/etc/opkg/awg_manager.conf", format!("src/gz hoaxisr {base}\n"));
             let r = fx.install();
             assert_eq!(fx.requests().first().map(|r| r.url.as_str()), url, "{base}");
             assert_eq!(r.is_ok(), url.is_some(), "{base}");
@@ -955,7 +941,7 @@ mod tests {
                 fx.install_control(version);
             }
             if binary {
-                fx.write("root/opt/sbin/fircd", "x");
+                fx.d.file("root/opt/sbin/fircd", "x");
             }
             let ops = fx.ops();
             let e = if upgrade { ops.prepare_upgrade() } else { ops.prepare_install() }.unwrap_err().to_string();
@@ -1062,7 +1048,7 @@ mod tests {
             (b"not an ipk".to_vec(), "пакет не разобран"),
         ] {
             let fx = Fx::new("inside");
-            fx.write("source.ipk", ipk);
+            fx.d.file("source.ipk", ipk);
             let e = fx.install().unwrap_err();
             assert!(matches!(e, PackageOpError::Verify(_)) && e.to_string().contains(why), "{e}");
             assert_eq!((fx.calls(), fx.left()), (fx.whole()[..3].to_vec(), vec![]));
@@ -1174,7 +1160,7 @@ mod tests {
             ("option overlay_root /opt/lists", "opt/var/opkg-lists"),
         ] {
             let fx = Fx::new("lists");
-            fx.write("root/opt/etc/opkg.conf", format!("dest root /\n{line}\n"));
+            fx.d.file("root/opt/etc/opkg.conf", format!("dest root /\n{line}\n"));
             let lists = fx.d.join("root/opt/var/opkg-lists");
             let to = fx.d.join("root").join(dir);
             fs::rename(&lists, fx.d.join("moved")).unwrap();
@@ -1189,8 +1175,8 @@ mod tests {
     #[test]
     fn b31_only_conf_files_are_read_and_any_bytes_are_fine() {
         let fx = Fx::new("conf");
-        fx.write("root/opt/etc/opkg/zz.conf.bak", "lists_dir ext /opt/nowhere\n");
-        fx.write("root/opt/etc/opkg/awg_manager.conf", [b"# \xcf\xf0\xe8\xe2\xe5\xf2\n", OUR_CONF.as_bytes()].concat());
+        fx.d.file("root/opt/etc/opkg/zz.conf.bak", "lists_dir ext /opt/nowhere\n");
+        fx.d.file("root/opt/etc/opkg/awg_manager.conf", [b"# \xcf\xf0\xe8\xe2\xe5\xf2\n", OUR_CONF.as_bytes()].concat());
         fx.install().unwrap();
         assert_eq!(fx.requests()[0].url, URL);
     }

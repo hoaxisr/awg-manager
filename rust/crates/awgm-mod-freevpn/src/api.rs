@@ -2089,12 +2089,11 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
-    use std::process::Command;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use awgm_devkit::TmpDir;
+    use awgm_devkit::{TmpDir, executable, fifo};
     use awgm_proto::core::Core;
     use awgm_proto::testkit::FakeCore;
     use axum::body::Bytes;
@@ -2144,10 +2143,8 @@ mod tests {
             let dir = TmpDir::new(name);
             let req_fifo = dir.join("req.fifo");
             let resp_fifo = dir.join("resp.fifo");
-            for fifo in [&req_fifo, &resp_fifo] {
-                let st = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
-                assert!(st.success(), "mkfifo failed");
-            }
+            fifo(&req_fifo);
+            fifo(&resp_fifo);
             let req_rw = OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -2160,11 +2157,10 @@ mod tests {
                 .open(&resp_fifo)
                 .expect("open resp.fifo");
 
-            let src = dir.join("fake-fetch.sh.src");
             let script: PathBuf = dir.join("fake-fetch.sh");
-            std::fs::write(
-                &src,
-                format!(
+            executable(
+                &script,
+                &format!(
                     "#!/bin/sh\n\
                      IFS= read -r line\n\
                      printf '%s\\n' \"$line\" > '{}'\n\
@@ -2173,15 +2169,7 @@ mod tests {
                     req_fifo.display(),
                     resp_fifo.display()
                 ),
-            )
-            .unwrap();
-            let st = Command::new("install")
-                .arg("-m755")
-                .arg(&src)
-                .arg(&script)
-                .status()
-                .expect("install -m755");
-            assert!(st.success(), "install -m755 failed");
+            );
 
             let reply_dir = dir.join("replies");
             std::fs::create_dir(&reply_dir).unwrap();

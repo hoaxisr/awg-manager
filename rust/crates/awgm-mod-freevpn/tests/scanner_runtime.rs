@@ -6,12 +6,11 @@
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use awgm_devkit::TmpDir;
+use awgm_devkit::{TmpDir, executable, fifo};
 use awgm_mod_freevpn::api::St;
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData};
 use awgm_mod_freevpn::fetch::FetchClient;
@@ -112,24 +111,6 @@ fn sample_tunnel(
     }
 }
 
-/// Исполняемый файл ставится через `install -m755`, чтобы не держать дескриптор записи
-/// в процессе Rust и исключить ETXTBSY при параллельном запуске тестов.
-fn write_exec(path: &Path, body: &str) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
-    let src = path.with_extension("src");
-    std::fs::write(&src, body).unwrap();
-    let status = Command::new("install")
-        .arg("-m755")
-        .arg(&src)
-        .arg(path)
-        .status()
-        .expect("install -m755");
-    assert!(status.success(), "install -m755 failed");
-    let _ = std::fs::remove_file(&src);
-}
-
 async fn make_runtime_state(
     name: &str,
     data: ModuleData,
@@ -153,7 +134,7 @@ async fn make_runtime_state(
     .unwrap();
     let mod_dir = d.join("mod");
     if let Some(script) = warpscout_script {
-        write_exec(&mod_dir.join("bin/awgm-warpscout"), script);
+        executable(&mod_dir.join("bin/awgm-warpscout"), script);
     }
     let scanner = ScannerRuntime::with_kill_grace(mod_dir, kill_grace);
     let st = St::with_runtime(
@@ -201,7 +182,7 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
     // 1. Проверяем пустой argv, чистое окружение и валидный JSON в stdin.
     let check_bin = dir.join("check-env.sh");
     let captured = dir.join("captured.txt");
-    write_exec(
+    executable(
         &check_bin,
         &format!(
             "#!/bin/sh\nprintf 'ARGC=%s\\n' \"$#\" > '{}'\nprintf 'ENV_HOME=%s\\n' \"$HOME\" >> '{}'\ncat >> '{}'\nprintf '{{\"type\":\"start\",\"total\":3}}\\n'\nprintf '{{\"type\":\"hit\",\"endpoint\":\"162.159.192.1:2408\",\"handshake_ms\":20,\"ping_ms\":0,\"colo\":\"FRA\",\"loc\":\"DE\",\"warp\":\"on\",\"tg_ok\":true}}\\n'\nprintf '{{\"type\":\"hit\",\"endpoint\":\"162.159.192.2:2408\",\"handshake_ms\":15,\"ping_ms\":45,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}}\\n'\nprintf '{{\"type\":\"hit\",\"endpoint\":\"162.159.192.2:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}}\\n'\nprintf '{{\"type\":\"hit\",\"endpoint\":\"162.159.192.3:2408\",\"handshake_ms\":18,\"ping_ms\":30,\"colo\":\"ARN\",\"loc\":\"SE\",\"warp\":\"on\",\"tg_ok\":true}}\\n'\nprintf '{{\"type\":\"done\",\"scanned\":3,\"hits\":3,\"elapsed_ms\":55}}\\n'\n",
@@ -256,7 +237,7 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
 
     // 3. Ошибка процесса вычищает private_key и ограничивает stderr.
     let fail_bin = dir.join("fail-secret.sh");
-    write_exec(
+    executable(
         &fail_bin,
         &format!(
             "#!/bin/sh\ncat >/dev/null\nprintf 'secret leak %s and %s ' '{}' 'SUPER-SECRET-PSK' >&2\nexit 2\n",
@@ -1247,7 +1228,7 @@ async fn scanner_engine_error_event_redacts_secrets() {
     params.preshared_key = "TOP-SECRET-PSK-VAL".to_owned();
 
     let bin = dir.join("err-ev.sh");
-    write_exec(
+    executable(
         &bin,
         &format!(
             "#!/bin/sh\ncat >/dev/null\nprintf '{{\"type\":\"error\",\"message\":\"leak %s and %s\"}}\\n' '{}' 'TOP-SECRET-PSK-VAL'\nexit 1\n",
@@ -1343,15 +1324,13 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
 
     let entered_fifo = d.join("entered.fifo");
     let release_fifo = d.join("release.fifo");
-    for fifo in [&entered_fifo, &release_fifo] {
-        let st = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
-        assert!(st.success());
-    }
+    fifo(&entered_fifo);
+    fifo(&release_fifo);
     let entered_rw = OpenOptions::new().read(true).write(true).open(&entered_fifo).unwrap();
     let mut release_rw = OpenOptions::new().read(true).write(true).open(&release_fifo).unwrap();
 
     let fake_fetch = d.join("fake-fetch.sh");
-    write_exec(
+    executable(
         &fake_fetch,
         &format!(
             "#!/bin/sh\nread -r _line\nprintf 'IN\\n' > '{}'\nread -r _go < '{}'\nprintf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-reg-1\",\"token\":\"tok-reg-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n",
@@ -1362,7 +1341,7 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
     );
     let spawned_marker = d.join("warpscout-spawned");
     let mod_dir = d.join("mod");
-    write_exec(
+    executable(
         &mod_dir.join("bin/awgm-warpscout"),
         &format!(
             "#!/bin/sh\ncat >/dev/null\ntouch '{}'\nprintf '{{\"type\":\"done\",\"scanned\":0,\"hits\":0}}\\n'\n",
@@ -1433,7 +1412,7 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
     // 3. Активный find-junk: stop_scan не снимает ключ, а конкурентные start_scan/start_find_junk
     //    отклоняются scanner_busy БЕЗ дополнительных обращений к GET /tunnels.
     let busy_bin = d.join("mod/bin/awgm-warpscout");
-    write_exec(
+    executable(
         &busy_bin,
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":15}\\n'\nexec sleep 30\n",
     );
@@ -1594,15 +1573,13 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
 
     let entered_fifo = d.join("gw-c-in.fifo");
     let release_fifo = d.join("gw-c-go.fifo");
-    for fifo in [&entered_fifo, &release_fifo] {
-        let st = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
-        assert!(st.success());
-    }
+    fifo(&entered_fifo);
+    fifo(&release_fifo);
     let entered_rw = OpenOptions::new().read(true).write(true).open(&entered_fifo).unwrap();
     let mut release_rw = OpenOptions::new().read(true).write(true).open(&release_fifo).unwrap();
 
     let fake_fetch = d.join("fake-fetch.sh");
-    write_exec(
+    executable(
         &fake_fetch,
         &format!(
             "#!/bin/sh\nread -r _line\nprintf 'IN\\n' > '{}'\nread -r _go < '{}'\nprintf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-persisted-1\",\"token\":\"tok-persisted-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n",
@@ -1613,7 +1590,7 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
     );
     let spawned_marker = d.join("warpscout-spawned");
     let mod_dir = d.join("mod");
-    write_exec(
+    executable(
         &mod_dir.join("bin/awgm-warpscout"),
         &format!(
             "#!/bin/sh\ncat >/dev/null\ntouch '{}'\nprintf '{{\"type\":\"start\",\"total\":5}}\\n'\nexec sleep 30\n",
@@ -1683,10 +1660,9 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
 
     // 2. Повторный запуск уже с аккаунтом доходит до сканера; отмена убивает процесс и не создаёт туннель.
     let scout_in_fifo = d.join("gw-sc-in.fifo");
-    let st_mk = Command::new("mkfifo").arg(&scout_in_fifo).status().expect("mkfifo");
-    assert!(st_mk.success());
+    fifo(&scout_in_fifo);
     let scout_in_rw = OpenOptions::new().read(true).write(true).open(&scout_in_fifo).unwrap();
-    write_exec(
+    executable(
         &mod_dir.join("bin/awgm-warpscout"),
         &format!(
             "#!/bin/sh\ncat >/dev/null\ntrap '' TERM\nprintf 'SCOUT\\n' > '{}'\nprintf '{{\"type\":\"start\",\"total\":10}}\\n'\nexec sleep 30\n",
@@ -1754,12 +1730,12 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     let fetch_log = d.join("fetch.jsonl");
     let fake_fetch = d.join("fake-fetch.sh");
     // 1. Отказ на этапе account (HTTP 500 от Cloudflare).
-    write_exec(
+    executable(
         &fake_fetch,
         "#!/bin/sh\nread -r _line\nprintf '{\"status\":500,\"headers\":{}}\\n{\"errors\":[{\"message\":\"cf down\"}]}\\n'\n",
     );
     let mod_dir = d.join("mod");
-    write_exec(
+    executable(
         &mod_dir.join("bin/awgm-warpscout"),
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":0}\\n'\n",
     );
@@ -1828,7 +1804,7 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     assert!(st.data().account.is_some());
 
     // 3. Приватность: ошибка движка, содержащая private_key, вычищается до записи в GetWarpStatus.
-    write_exec(
+    executable(
         &mod_dir.join("bin/awgm-warpscout"),
         &format!(
             "#!/bin/sh\ncat >/dev/null\nprintf '{{\"type\":\"error\",\"message\":\"leak {primary_priv} {primary_tok}\"}}\\n'\nexit 1\n",
@@ -1856,14 +1832,14 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
 
     // 4. Отказ POST /tunnels (400) при reuse_account=false: временный аккаунт отзывается (DELETE),
     //    pending_create и pending_retire очищаются.
-    write_exec(
+    executable(
         &fake_fetch,
         &format!(
             "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-temp-drop\",\"token\":\"tok-temp-drop\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
             fetch_log.display(),
         ),
     );
-    write_exec(
+    executable(
         &mod_dir.join("bin/awgm-warpscout"),
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
     );
@@ -1956,10 +1932,9 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     //    отклоняются scanner_busy без обращений к /tunnels, а stop_scan/stop_find_junk его не трогают.
     fake.rule("GET", "/tunnels", 200, json!([]));
     let busy_fifo = d.join("gw-busy.fifo");
-    let st_mk = Command::new("mkfifo").arg(&busy_fifo).status().expect("mkfifo");
-    assert!(st_mk.success());
+    fifo(&busy_fifo);
     let busy_rw = OpenOptions::new().read(true).write(true).open(&busy_fifo).unwrap();
-    write_exec(
+    executable(
         &mod_dir.join("bin/awgm-warpscout"),
         &format!(
             "#!/bin/sh\ncat >/dev/null\nprintf 'BUSY\\n' > '{}'\nprintf '{{\"type\":\"start\",\"total\":5}}\\n'\nexec sleep 30\n",
@@ -2231,15 +2206,14 @@ async fn get_warp_temp_reg_cancel_boundary_and_shutdown_drains_in_flight() {
 
     let entered_fifo = d.join("temp-in.fifo");
     let release_fifo = d.join("temp-go.fifo");
-    for fifo in [&entered_fifo, &release_fifo] {
-        assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-    }
+    fifo(&entered_fifo);
+    fifo(&release_fifo);
     let entered_rw = OpenOptions::new().read(true).write(true).open(&entered_fifo).unwrap();
     let mut release_rw = OpenOptions::new().read(true).write(true).open(&release_fifo).unwrap();
 
     let fetch_log = d.join("temp-fetch.jsonl");
     let fake_fetch = d.join("fake-fetch-temp.sh");
-    write_exec(
+    executable(
         &fake_fetch,
         &format!(
             "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-temp-b1\",\"token\":\"tok-temp-b1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"PUT\"'*)\n    printf 'IN_PUT\\n' > '{}'\n    read -r _go < '{}'\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"account_type\":\"unlimited\",\"warp_plus\":true}}\\n'\n    ;;\n  *'\"method\":\"GET\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"account_type\":\"unlimited\",\"warp_plus\":true}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
@@ -2249,7 +2223,7 @@ async fn get_warp_temp_reg_cancel_boundary_and_shutdown_drains_in_flight() {
         ),
     );
     let mod_dir = d.join("mod");
-    write_exec(
+    executable(
         &mod_dir.join("bin/awgm-warpscout"),
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
     );
@@ -2339,13 +2313,12 @@ async fn get_warp_temp_reg_cancel_boundary_and_shutdown_drains_in_flight() {
     fake2.rule("GET", "/tunnels", 200, json!([]));
     let in2 = d2.join("p-in.fifo");
     let go2 = d2.join("p-go.fifo");
-    for fifo in [&in2, &go2] {
-        assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-    }
+    fifo(&in2);
+    fifo(&go2);
     let in2_rw = OpenOptions::new().read(true).write(true).open(&in2).unwrap();
     let mut go2_rw = OpenOptions::new().read(true).write(true).open(&go2).unwrap();
     let fake_fetch2 = d2.join("fake-fetch-prim.sh");
-    write_exec(
+    executable(
         &fake_fetch2,
         &format!(
             "#!/bin/sh\nread -r _line\nprintf 'IN_PRIM\\n' > '{}'\nread -r _go < '{}'\nprintf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-shut-prim\",\"token\":\"tok-shut-prim\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n",
@@ -2354,7 +2327,7 @@ async fn get_warp_temp_reg_cancel_boundary_and_shutdown_drains_in_flight() {
         ),
     );
     let mod_dir2 = d2.join("mod");
-    write_exec(
+    executable(
         &mod_dir2.join("bin/awgm-warpscout"),
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
     );
@@ -2427,16 +2400,15 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
 
     let in_fifo = d.join("sc-in.fifo");
     let go_fifo = d.join("sc-go.fifo");
-    for fifo in [&in_fifo, &go_fifo] {
-        assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-    }
+    fifo(&in_fifo);
+    fifo(&go_fifo);
     let in_rw = OpenOptions::new().read(true).write(true).open(&in_fifo).unwrap();
     let mut go_rw = OpenOptions::new().read(true).write(true).open(&go_fifo).unwrap();
 
     let reg_cnt = d.join("reg-cnt.txt");
     let fetch_log = d.join("coord-fetch.jsonl");
     let fake_fetch = d.join("fake-fetch-coord.sh");
-    write_exec(
+    executable(
         &fake_fetch,
         &format!(
             "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    c=$(cat '{}' 2>/dev/null || echo 0)\n    c=$((c+1))\n    echo \"$c\" > '{}'\n    if [ \"$c\" -eq 1 ]; then\n      printf 'IN_SCAN\\n' > '{}'\n      read -r _go < '{}'\n      printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-coord-1\",\"token\":\"tok-coord-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    else\n      printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"tun-coord-'\"$c\"'\",\"token\":\"tok-tun-'\"$c\"'\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    fi\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
@@ -2448,7 +2420,7 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
         ),
     );
     let mod_dir = d.join("mod");
-    write_exec(
+    executable(
         &mod_dir.join("bin/awgm-warpscout"),
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.7:2408\",\"handshake_ms\":10,\"ping_ms\":18,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
     );
@@ -2568,14 +2540,13 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
     fake2.rule("GET", "/tunnels", 200, json!([own_tun]));
     let in2 = d2.join("sg-in.fifo");
     let go2 = d2.join("sg-go.fifo");
-    for fifo in [&in2, &go2] {
-        assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-    }
+    fifo(&in2);
+    fifo(&go2);
     let in2_rw = OpenOptions::new().read(true).write(true).open(&in2).unwrap();
     let mut go2_rw = OpenOptions::new().read(true).write(true).open(&go2).unwrap();
     let log2 = d2.join("guard-fetch.jsonl");
     let fetch2 = d2.join("fake-fetch-guard.sh");
-    write_exec(
+    executable(
         &fetch2,
         &format!(
             "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf 'IN_GUARD\\n' > '{}'\n    read -r _go < '{}'\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-loser\",\"token\":\"tok-loser\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
@@ -2585,7 +2556,7 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
         ),
     );
     let mod2 = d2.join("mod");
-    write_exec(
+    executable(
         &mod2.join("bin/awgm-warpscout"),
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
     );
@@ -2653,7 +2624,7 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
 
     let fetch_log = d.join("create-cancel-fetch.jsonl");
     let fake_fetch = d.join("fake-fetch-cc.sh");
-    write_exec(
+    executable(
         &fake_fetch,
         &format!(
             "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-cc-temp\",\"token\":\"tok-cc-temp\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
@@ -2661,7 +2632,7 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
         ),
     );
     let mod_dir = d.join("mod");
-    write_exec(
+    executable(
         &mod_dir.join("bin/awgm-warpscout"),
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
     );
@@ -2855,7 +2826,7 @@ async fn scanner_start_preparation_protects_keys_without_holding_op_lock() {
     let (core_srv, _ev_rx) = PausedCore::start(&d.join("c.sock")).await;
 
     let mod_dir = d.join("mod");
-    write_exec(
+    executable(
         &mod_dir.join("bin/awgm-warpscout"),
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":0,\"elapsed_ms\":5}\\n'\n",
     );
@@ -3020,16 +2991,15 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
 
         let in_fifo = d.join("in.fifo");
         let go_fifo = d.join("go.fifo");
-        for fifo in [&in_fifo, &go_fifo] {
-            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-        }
+        fifo(&in_fifo);
+        fifo(&go_fifo);
         let in_rw = OpenOptions::new().read(true).write(true).open(&in_fifo).unwrap();
         let mut go_rw = OpenOptions::new().read(true).write(true).open(&go_fifo).unwrap();
 
         let fetch_log = d.join("fetch.jsonl");
         let reg_cnt = d.join("cnt.txt");
         let fake_fetch = d.join("fetch.sh");
-        write_exec(
+        executable(
             &fake_fetch,
             &format!(
                 "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    c=$(cat '{}' 2>/dev/null || echo 0)\n    c=$((c+1))\n    echo \"$c\" > '{}'\n    if [ \"$c\" -eq 1 ]; then\n      printf 'IN\\n' > '{}'\n      read -r _go < '{}'\n      printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-race-1\",\"token\":\"tok-sr-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    else\n      printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"tun-race-'\"$c\"'\",\"token\":\"tok-tr-'\"$c\"'\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    fi\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
@@ -3041,7 +3011,7 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
             ),
         );
         let mod_dir = d.join("mod");
-        write_exec(
+        executable(
             &mod_dir.join("bin/awgm-warpscout"),
             "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.7:2408\",\"handshake_ms\":10,\"ping_ms\":18,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
         );
@@ -3146,16 +3116,15 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
 
         let in_fifo = d.join("in.fifo");
         let go_fifo = d.join("go.fifo");
-        for fifo in [&in_fifo, &go_fifo] {
-            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-        }
+        fifo(&in_fifo);
+        fifo(&go_fifo);
         let in_rw = OpenOptions::new().read(true).write(true).open(&in_fifo).unwrap();
         let mut go_rw = OpenOptions::new().read(true).write(true).open(&go_fifo).unwrap();
 
         let fetch_log = d.join("fetch.jsonl");
         let reg_cnt = d.join("cnt.txt");
         let fake_fetch = d.join("fetch.sh");
-        write_exec(
+        executable(
             &fake_fetch,
             &format!(
                 "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    c=$(cat '{}' 2>/dev/null || echo 0)\n    c=$((c+1))\n    echo \"$c\" > '{}'\n    if [ \"$c\" -eq 1 ]; then\n      printf 'IN\\n' > '{}'\n      read -r _go < '{}'\n    fi\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"prim-race-'\"$c\"'\",\"token\":\"tok-pr-'\"$c\"'\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
@@ -3167,7 +3136,7 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
             ),
         );
         let mod_dir = d.join("mod");
-        write_exec(
+        executable(
             &mod_dir.join("bin/awgm-warpscout"),
             "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.7:2408\",\"handshake_ms\":10,\"ping_ms\":18,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
         );
@@ -3275,14 +3244,13 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
 
         let put_in = d.join("put-in.fifo");
         let put_go = d.join("put-go.fifo");
-        for fifo in [&put_in, &put_go] {
-            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-        }
+        fifo(&put_in);
+        fifo(&put_go);
         let put_in_rw = OpenOptions::new().read(true).write(true).open(&put_in).unwrap();
         let mut put_go_rw = OpenOptions::new().read(true).write(true).open(&put_go).unwrap();
 
         let fake_fetch = d.join("fetch.sh");
-        write_exec(
+        executable(
             &fake_fetch,
             &format!(
                 "#!/bin/sh\nread -r line\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-disk-1\",\"token\":\"tok-disk-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"PUT\"'*)\n    printf 'IN_PUT\\n' > '{}'\n    read -r _go < '{}'\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"account_type\":\"unlimited\",\"warp_plus\":true}}\\n'\n    ;;\n  *'\"method\":\"GET\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"account_type\":\"unlimited\",\"warp_plus\":true}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":503,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
@@ -3291,7 +3259,7 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
             ),
         );
         let mod_dir = d.join("mod");
-        write_exec(
+        executable(
             &mod_dir.join("bin/awgm-warpscout"),
             "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
         );
@@ -3386,14 +3354,13 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
 
         let patch_in = d.join("patch-in.fifo");
         let patch_go = d.join("patch-go.fifo");
-        for fifo in [&patch_in, &patch_go] {
-            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-        }
+        fifo(&patch_in);
+        fifo(&patch_go);
         let patch_in_rw = OpenOptions::new().read(true).write(true).open(&patch_in).unwrap();
         let mut patch_go_rw = OpenOptions::new().read(true).write(true).open(&patch_go).unwrap();
 
         let fake_fetch = d.join("fetch.sh");
-        write_exec(
+        executable(
             &fake_fetch,
             &format!(
                 "#!/bin/sh\nread -r line\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-disk-1\",\"token\":\"tok-sd-1\",\"warp_enabled\":false,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"PATCH\"'*)\n    printf 'IN_PATCH\\n' > '{}'\n    read -r _go < '{}'\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-disk-1\",\"token\":\"tok-sd-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\nesac\n",
@@ -3402,7 +3369,7 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
             ),
         );
         let mod_dir = d.join("mod");
-        write_exec(
+        executable(
             &mod_dir.join("bin/awgm-warpscout"),
             "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
         );
@@ -3645,14 +3612,13 @@ async fn get_warp_cancel_during_license_carry_failed_delete_queues_retire_and_pe
 
     let put_in = d.join("put-in.fifo");
     let put_go = d.join("put-go.fifo");
-    for fifo in [&put_in, &put_go] {
-        assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-    }
+    fifo(&put_in);
+    fifo(&put_go);
     let put_in_rw = OpenOptions::new().read(true).write(true).open(&put_in).unwrap();
     let mut put_go_rw = OpenOptions::new().read(true).write(true).open(&put_go).unwrap();
 
     let fake_fetch = d.join("fetch.sh");
-    write_exec(
+    executable(
         &fake_fetch,
         &format!(
             "#!/bin/sh\nread -r line\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-put-503\",\"token\":\"tok-put-503\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"PUT\"'*)\n    printf 'IN_PUT\\n' > '{}'\n    read -r _go < '{}'\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"account_type\":\"unlimited\",\"warp_plus\":true}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":503,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
@@ -3661,7 +3627,7 @@ async fn get_warp_cancel_during_license_carry_failed_delete_queues_retire_and_pe
         ),
     );
     let mod_dir = d.join("mod");
-    write_exec(
+    executable(
         &mod_dir.join("bin/awgm-warpscout"),
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
     );
@@ -3754,7 +3720,7 @@ async fn scanner_cancel_and_disconnect_during_preparing_stage() {
     core_srv.set_tunnels(json!([]));
 
     let mod_dir = d.join("mod");
-    write_exec(
+    executable(
         &mod_dir.join("bin/awgm-warpscout"),
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
     );
