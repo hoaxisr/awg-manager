@@ -9,7 +9,7 @@ const h = vi.hoisted(() => {
 		configurable: true,
 		value: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
 	});
-	return { core: vi.fn<(url: string) => Promise<Response>>(), goto: vi.fn(), reload: vi.fn() };
+	return { core: vi.fn<(url: string) => Promise<Response>>(), goto: vi.fn(), reload: vi.fn(), leaving: vi.fn<(nav: unknown) => void>() };
 });
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
@@ -26,7 +26,7 @@ vi.mock('$app/state', () => ({
 		status: 200,
 	},
 }));
-vi.mock('$app/navigation', () => ({ goto: h.goto, afterNavigate: vi.fn() }));
+vi.mock('$app/navigation', () => ({ goto: h.goto, afterNavigate: vi.fn(), beforeNavigate: (fn: (nav: unknown) => void) => h.leaving.mockImplementation(fn) }));
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 vi.stubGlobal('fetch', h.core);
 
@@ -113,8 +113,8 @@ beforeEach(() => {
 	kit.path = '/x/x-foo';
 	rows = [row()];
 	for (const fn of [v1, v2, h.goto, h.reload]) fn.mockReset();
-	h.goto.mockImplementation((path: string) => {
-		kit.path = path;
+	h.goto.mockImplementation((path: string | URL) => {
+		kit.path = new URL(path, 'http://router').pathname;
 		return Promise.resolve();
 	});
 	h.core.mockReset().mockImplementation(async (url) => {
@@ -266,6 +266,132 @@ it('notify: текст как текст, чужой вид — отказ', asy
 	ctx.notify('success', '<b>сохранено</b>');
 	await waitFor(() => expect(screen.getByText('<b>сохранено</b>')).toBeInTheDocument());
 	expect(() => ctx.notify('clearAll' as never, 'x')).toThrow(TypeError);
+});
+
+describe('tp_header_is_drawn_by_shell', () => {
+	const heading = () => document.querySelector('main h1');
+
+	it('без вызова — название из манифеста; с вызовом — заголовок, «Назад» и кнопки', async () => {
+		const save = vi.fn();
+		const { ctx, target } = await opened();
+		expect(heading()).toHaveTextContent('Чужой');
+		expect(target.contains(heading())).toBe(false);
+
+		ctx.header({
+			title: '<b>Список</b>',
+			back: '/',
+			actions: [{ label: 'Сохранить', kind: 'primary', onClick: save }, { label: 'Стереть', kind: 'danger', disabled: true, onClick: save }],
+		});
+		await waitFor(() => expect(heading()).toHaveTextContent('<b>Список</b>'));
+		await waitFor(() => expect(document.title).toBe('<b>Список</b> - AWG Manager'));
+		expect(screen.getByRole('link', { name: m.common_back() })).toHaveAttribute('href', '/x/x-foo/');
+		expect(screen.getByRole('button', { name: 'Стереть' })).toBeDisabled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+		expect(save).toHaveBeenCalledExactlyOnceWith();
+
+		// Второй вызов заменяет шапку, а не дополняет.
+		ctx.header({});
+		await waitFor(() => expect(heading()).toHaveTextContent('Чужой'));
+		expect(screen.queryByRole('button', { name: 'Сохранить' })).toBeNull();
+		expect(screen.queryByRole('link', { name: m.common_back() })).toBeNull();
+	});
+
+	it('обработчик отказал — строка в консоли с именем компонента', async () => {
+		const { ctx } = await opened();
+		ctx.header({ actions: [{ label: 'Сломать', onClick: async () => { throw new Error('ой'); } }] });
+		await fireEvent.click(await screen.findByRole('button', { name: 'Сломать' }));
+		await waitFor(() => expect(console.error).toHaveBeenCalledWith(expect.stringContaining('x-foo'), expect.objectContaining({ message: 'ой' })));
+	});
+
+	it('негодное — отказ, прежняя шапка на месте', async () => {
+		const { ctx } = await opened();
+		expect(() => ctx.header({ back: '/../../tunnels' })).toThrow(TypeError);
+		expect(() => ctx.header({ actions: [{ label: 'a', kind: 'link' as never, onClick: () => {} }] })).toThrow(TypeError);
+		expect(() => ctx.header({ actions: [{ label: 'a' } as never] })).toThrow(TypeError);
+		expect(heading()).toHaveTextContent('Чужой');
+	});
+
+	it('новая версия начинает с чистой шапки, прежняя её не трогает', async () => {
+		const { ctx } = await opened();
+		ctx.header({ title: 'Прежняя' });
+		await waitFor(() => expect(heading()).toHaveTextContent('Прежняя'));
+		await to(row({ entry: entry('2.0') }));
+		await waitFor(() => expect(v2).toHaveBeenCalledTimes(1));
+		ctx.header({ title: 'Поздняя' });
+		await new Promise((done) => setTimeout(done));
+		expect(heading()).toHaveTextContent('Чужой');
+	});
+});
+
+describe('tp_unsaved_asks_before_leave', () => {
+	/** Уход на адрес; ответ — остановлен ли он. */
+	function go(path: string, type = 'link'): boolean {
+		const side = (p: string) => {
+			const [, first, name] = p.split('/');
+			return { url: new URL(p, 'http://router'), route: { id: first === 'x' ? '/x/[name]/[...path]' : `/${first}` }, params: first === 'x' ? { name } : {} };
+		};
+		const cancel = vi.fn();
+		h.leaving({ type, from: side(kit.path), to: type === 'leave' ? null : side(path), cancel, willUnload: false });
+		return cancel.mock.calls.length > 0;
+	}
+
+	it('спрашивает об уходе с компонента, а внутри него — нет', async () => {
+		const { ctx } = await opened();
+		expect(go('/tunnels')).toBe(false);
+		ctx.unsaved(true);
+		expect(go('/x/x-foo/list')).toBe(false);
+		expect(go('', 'leave')).toBe(true);
+		expect(screen.queryByText(m.third_page_unsaved())).toBeNull();
+		// Маршрут у всех сторонних один: чужое имя — уже уход.
+		expect(go('/x/x-bar')).toBe(true);
+		expect(await screen.findByText(m.third_page_unsaved())).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: m.tunnel_unsaved_confirm() }));
+		expect(h.goto).toHaveBeenCalledExactlyOnceWith(new URL('http://router/x/x-bar'), expect.anything());
+		expect(go('/tunnels')).toBe(false);
+	});
+
+	it('сохранили или страницу сменила новая версия — вопроса нет', async () => {
+		const { ctx } = await opened();
+		ctx.unsaved(true);
+		ctx.unsaved(false);
+		expect(go('/tunnels')).toBe(false);
+		ctx.unsaved(true);
+		expect(go('/tunnels')).toBe(true);
+		await to(row({ entry: entry('2.0') }));
+		await waitFor(() => expect(v2).toHaveBeenCalledTimes(1));
+		ctx.unsaved(true);
+		expect(go('/tunnels')).toBe(false);
+	});
+});
+
+describe('tp_confirm', () => {
+	const question = { title: 'Стереть?', text: 'Список <b>пропадёт</b>.', confirmLabel: 'Стереть', danger: true };
+
+	it('согласие, отказ и второй вопрос поверх первого', async () => {
+		const { ctx } = await opened();
+		const yes = ctx.confirm(question);
+		expect(await screen.findByText(question.text)).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: 'Стереть' }));
+		expect(await yes).toBe(true);
+		await waitFor(() => expect(screen.queryByText(question.text)).toBeNull());
+
+		const first = ctx.confirm(question);
+		const second = ctx.confirm({ ...question, title: 'Второй' });
+		expect(await first).toBe(false);
+		await fireEvent.click(await screen.findByRole('button', { name: m.common_cancel() }));
+		expect(await second).toBe(false);
+	});
+
+	it('страницу сняли — ответ «нет», окна не осталось; после снятия вопроса нет вовсе', async () => {
+		const { ctx } = await opened();
+		const pending = ctx.confirm(question);
+		await screen.findByText(question.text);
+		await to(row({ entry: entry('2.0') }));
+		expect(await pending).toBe(false);
+		expect(await ctx.confirm(question)).toBe(false);
+		await waitFor(() => expect(screen.queryByText(question.text)).toBeNull());
+		expect(() => ctx.confirm({ title: 'a', text: 'b' } as never)).toThrow(TypeError);
+	});
 });
 
 describe('tp_failure_keeps_shell', () => {

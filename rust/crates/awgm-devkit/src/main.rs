@@ -1,6 +1,9 @@
 //! `awgm-devkit`: ядро dev-сборки с модулем из исходников или с каталогом упакованных модулей
 //! против фейков роутера (`up`), хук ndm руками (`hook`), принятые фейком записи (`ndms`); шаги
-//! упаковки — версия в манифест (`stamp`) и каталог выпуска (`catalog`). На роутер не ставится.
+//! упаковки — версия в манифест (`stamp`) и каталог выпуска (`catalog`);
+//! проверка стилей стороннего модуля (`css`). На роутер не ставится.
+
+mod css;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -36,6 +39,7 @@ const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <ка�
        awgm-devkit ndms [--module <имя> | --dir <каталог>]
        awgm-devkit stamp <manifest.json> <версия>
        awgm-devkit catalog --version <v> --base-url <url> [--external <файл>] <каталог архивов>
+       awgm-devkit css <имя> <каталог ui>
        stamp и up: у стороннего модуля (x-…) версия своя, из исходного манифеста
        ключи hook: layer, level, address, system_name
        up без --dir: rust/target/dev/<имя>, с --release — rust/target/dev/.release; данные и
@@ -71,6 +75,7 @@ fn main() -> ExitCode {
         ["hook", rest @ ..] => hook(rest),
         ["ndms", rest @ ..] => rt.block_on(ndms(rest)),
         ["stamp", file, version] => stamp(Path::new(file), version).map(log::out),
+        ["css", name, dir] => css::check(name, Path::new(dir)),
         ["catalog", "--version", v, "--base-url", url, dir] => catalog(v, url, Path::new(dir), None).map(|c| log::out(to_json(&c))),
         ["catalog", "--version", v, "--base-url", url, "--external", f, dir] => catalog(v, url, Path::new(dir), Some(Path::new(f))).map(|c| log::out(to_json(&c))),
         _ => Err(USAGE.to_owned()),

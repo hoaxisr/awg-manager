@@ -29,8 +29,8 @@
 		if (nav.type === 'leave') return nav.cancel();
 		if (!nav.to) return;
 		const { url } = nav.to;
-		// Вкладка или правило открываются на этой же странице; тот же маршрут с другим id — уже другая.
-		const inside = nav.to.route.id === nav.from?.route.id && nav.to.params?.id === nav.from?.params?.id;
+		// Вкладка или правило открываются на этой же странице; тот же маршрут с другим id или именем — уже другая.
+		const inside = nav.to.route.id === nav.from?.route.id && nav.to.params?.id === nav.from?.params?.id && nav.to.params?.name === nav.from?.params?.name;
 		const rule = url.searchParams.get('rule');
 		if (inside && (!typed || rule === nav.from?.url.searchParams.get('rule'))) return;
 		const delta = nav.type === 'popstate' ? nav.delta : undefined;
