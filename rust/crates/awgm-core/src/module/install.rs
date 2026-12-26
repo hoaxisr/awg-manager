@@ -1608,11 +1608,10 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let p = Paths { run: d.join("run"), data: d.join("data"), fetch: d.join("awgm-fetch") };
         let m = crate::module::spawn(reg, p, w.bus.clone(), Some(t.clone()), Boot::Run);
         let cfg = Cfg { modules: d.join("mods"), ndm: d.join("ndm"), data: d.join("data"), catalog: Arc::new(catalog), fetch: d.join("awgm-fetch"), space };
-        let ports = crate::testutil::ports(&w, m.clone());
-        let publications = crate::testutil::publications(&w, m.clone());
+        let app = crate::testutil::app(&w, &d, t, m.clone(), crate::testutil::access(&w, &d));
         let wan = watch::channel(0).0;
-        let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ports: ports.clone(), publications: publications.clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
-        let app = http::router(App { system: Default::default(), stats: crate::sys::stats::Stats::idle(), tunnels: t, modules: m.clone(), exclusive: ex.clone(), ports, publications, bus: w.bus.clone(), installer: inst.clone(), access: crate::testutil::access(&w, &d) });
+        let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ports: app.ports.clone(), publications: app.publications.clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
+        let app = http::router(App { exclusive: ex.clone(), installer: inst.clone(), ..app });
         crate::log::take_lines();
         Ix { f, d, w, m, ex, inst, app, tap, wan, _fifos: fifos, _hooks: hooks }
     }

@@ -3,18 +3,32 @@
 
 use std::ops::RangeInclusive;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) use awgm_devkit::{FakeNdms, Reply, Req, TmpDir, read_req, resp};
 
 use axum::Router;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Request};
+use axum::response::Response;
+use serde_json::Value;
+use tokio::sync::mpsc::UnboundedReceiver;
+use tower::ServiceExt;
 
 use crate::auth::Auth;
 use crate::auth::access::Access;
+use crate::auth::limit::Peer;
 use crate::auth::shadow::ShadowFiles;
-use crate::http;
-use crate::module::Modules;
+use crate::bus::Event;
+use crate::http::{self, App};
+use crate::module::disk::empty_catalog;
+use crate::module::exclusive::Exclusive;
+use crate::module::install::Installer;
+use crate::module::{Modules, Registry};
 use crate::ndms::hooks::{Hook, HookKind};
+use crate::sys::sampler::Sampler;
+use crate::tunnel::supervisor::Tunnels;
 use crate::tunnel::world::World;
 
 /// Прод-часть файла без комментариев: до тестового модуля (`#[cfg(test)]`, за которым
@@ -116,6 +130,40 @@ pub(crate) fn guarded(full: Router, auth: Auth, modules: Modules) -> Router {
     let (r, gate) = http::gated(Default::default());
     gate.open(full, auth, modules);
     r
+}
+
+/// Запрос со страницы панели, открытой по адресу роутера; `who` — заголовок входа. `stack` — за допуском.
+pub(crate) async fn from_page(stack: Router, method: &str, path: &str, who: (&str, &str)) -> Response {
+    let peer = Peer { remote: "192.168.1.5:40000".parse().unwrap(), local: "192.168.1.1:80".parse().unwrap() };
+    let r = Request::builder().method(method).uri(path).header("host", "192.168.1.1").header("origin", "http://192.168.1.1");
+    stack.oneshot(r.header(who.0, who.1).extension(ConnectInfo(peer)).body(Body::empty()).unwrap()).await.unwrap()
+}
+
+/// `App` мира теста: сборщики и установщик стоят, исключительных групп нет, корень системы — `<dir>/root`. Своё
+/// ставится поверх: `App { installer, ..app(…) }`.
+pub(crate) fn app(w: &World, dir: &Path, tunnels: Tunnels, modules: Modules, access: Access) -> App {
+    App {
+        system: Default::default(),
+        stats: Sampler::idle(),
+        exclusive: Exclusive::new(w.store.clone(), w.bus.clone(), dir.join("root"), Registry::of(Vec::new())),
+        ports: ports(w, modules.clone()),
+        publications: publications(w, modules.clone()),
+        bus: w.bus.clone(),
+        installer: Installer::idle(empty_catalog()),
+        tunnels,
+        modules,
+        access,
+    }
+}
+
+/// События потока `name`, накопленные в `tap`.
+pub(crate) fn streamed(tap: &mut UnboundedReceiver<Arc<Event>>, name: &str) -> Vec<Value> {
+    std::iter::from_fn(|| tap.try_recv().ok())
+        .filter_map(|e| match &*e {
+            Event::Stream { name: n, data } if n == name => Some(data.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Порты модулей; WAN один — PPPoE0, `/proc` пуст.

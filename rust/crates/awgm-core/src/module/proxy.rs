@@ -484,7 +484,7 @@ pub(crate) mod tests {
     use crate::auth::Auth;
     use crate::auth::limit::Peer;
     use crate::auth::session::{self, COOKIE, Lookup, Who};
-    use crate::http::{App, router};
+    use crate::http::router;
     use crate::module::{Boot, Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{FakeNdms, TmpDir, guarded};
@@ -607,11 +607,10 @@ pub(crate) mod tests {
             let fake = fake.clone();
             tokio::spawn(async move { axum::serve(l, fake).await });
         }
-        let exclusive = crate::module::exclusive::Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
         let access = crate::testutil::access(&w, &d);
         let auth = access.auth.clone();
         let token = auth.sessions.create(Who { login: "admin".into(), method: session::Method::Router }, None);
-        let app = router(App { system: Default::default(), stats: crate::sys::stats::Stats::idle(), tunnels: t, modules: m.clone(), exclusive, ports: crate::testutil::ports(&w, m.clone()), publications: crate::testutil::publications(&w, m.clone()), bus: w.bus.clone(), installer: crate::module::install::Installer::idle(crate::module::disk::empty_catalog()), access });
+        let app = router(crate::testutil::app(&w, &d, t, m.clone(), access));
         Px { _f: f, _d: d, m, app, auth, token, seen, sse, _hooks: hooks }
     }
 

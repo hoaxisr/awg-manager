@@ -391,11 +391,9 @@ pub(crate) mod tests {
     use tower::ServiceExt;
 
     use crate::http::{App, router as api};
-    use crate::module::exclusive::Exclusive;
-    use crate::module::install::Installer;
-    use crate::module::{Modules, Registry, disk};
+    use crate::module::Modules;
     use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};
-    use crate::testutil::{FakeNdms, Reply, TmpDir, guarded, read_req, resp};
+    use crate::testutil::{FakeNdms, Reply, TmpDir, app, guarded, read_req, resp};
     use crate::tunnel::supervisor;
     use crate::tunnel::world::{World, test_world};
 
@@ -481,14 +479,10 @@ pub(crate) mod tests {
         let x = open(&w, &d);
         let (hooks, rx) = mpsc::channel(HOOKS_CAP);
         let tunnels = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
-        let exclusive = Exclusive::new(w.store.clone(), w.bus.clone(), d.join("root"), Registry::of(Vec::new()));
-        let ports = crate::testutil::ports(&w, Modules::fixed(Vec::new()));
-        let publications = crate::testutil::publications(&w, Modules::fixed(Vec::new()));
-        let bus = w.bus.clone();
+        let base = app(&w, &d, tunnels, Modules::fixed(Vec::new()), x.clone());
         let app_of = Box::new(move |x: Access| {
-            let modules = Modules::fixed(Vec::new());
-            let app = App { system: Default::default(), stats: crate::sys::stats::Stats::idle(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), bus: bus.clone(), installer: Installer::idle(disk::empty_catalog()), access: x.clone() };
-            guarded(api(app), x.auth, modules)
+            let app = App { access: x.clone(), ..base.clone() };
+            guarded(api(app), x.auth, base.modules.clone())
         });
         crate::log::take_lines();
         Hx { app: app_of(x.clone()), app_of, f, a, d, w, x, _hooks: hooks }

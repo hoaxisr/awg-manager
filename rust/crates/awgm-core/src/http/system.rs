@@ -2,11 +2,12 @@
 
 use axum::Json;
 use axum::extract::State;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use super::App;
 use crate::module::disk::ARCH;
 use crate::ndms::firmware::Release;
+use crate::sys::clock::unix_now;
 
 /// Неизменное за жизнь процесса — для `GET /api/system` (system B15).
 #[derive(Default)]
@@ -28,7 +29,7 @@ pub(super) async fn system(State(a): State<App>) -> Json<serde_json::Value> {
         "arch": ARCH,
         "model": r.map(|r| &r.model),
         "firmware": r.map(|r| format!("{}.{:02}.{}.{}", r.fw.major, r.fw.minor, r.stage, r.build)),
-        "time": SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+        "time": unix_now(),
         "offset": offset,
         "startedAt": a.system.started,
         "backends": { "nativewg": r.is_some_and(Release::supports_nativewg), "kernel": a.tunnels.kmod() },

@@ -1,0 +1,69 @@
+//! Проверки туннелей (pingcheck B18–B21): `/api/pingcheck*` и «Связность».
+
+use awgm_proto::check::TunnelCheck;
+use awgm_proto::error::Code;
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::{StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+
+use super::{ApiError, Raw, body, id, param};
+use crate::tunnel::checks::LogEntry;
+use crate::tunnel::record::TunnelId;
+use crate::tunnel::supervisor::Tunnels;
+
+pub(super) async fn checks(State(t): State<Tunnels>) -> Response {
+    #[derive(Serialize)]
+    struct Out {
+        id: TunnelId,
+        check: TunnelCheck,
+    }
+    Json(t.checks().into_iter().map(|(id, check)| Out { id, check }).collect::<Vec<_>>()).into_response()
+}
+
+/// `?id=&after=`. Журнал — не о туннеле, а о пробах: неизвестный id — пустой ответ, а не 404.
+pub(super) async fn check_log(State(t): State<Tunnels>, uri: Uri) -> Result<Response, ApiError> {
+    #[derive(Serialize)]
+    struct Out {
+        entries: Vec<LogEntry>,
+        next: u64,
+    }
+    let after = param(&uri, "after").unwrap_or("0");
+    let after = after.parse().map_err(|_| ApiError::new(Code::InvalidBody, format!("after: {after} — не номер записи")))?;
+    let id = param(&uri, "id").map(str::parse::<TunnelId>).transpose();
+    let (mut entries, next) = t.check_log(id.as_ref().ok().and_then(Option::as_ref), after);
+    if id.is_err() {
+        entries.clear();
+    }
+    Ok(Json(Out { entries, next }).into_response())
+}
+
+pub(super) async fn check_log_clear(State(t): State<Tunnels>) -> StatusCode {
+    t.clear_check_log();
+    StatusCode::NO_CONTENT
+}
+
+pub(super) async fn check_run(State(t): State<Tunnels>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Run {
+        id: Option<TunnelId>,
+    }
+    t.check_now(body::<Run>(&b)?.id.as_ref())?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+pub(super) async fn connectivity(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Response, ApiError> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Out {
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        latency_ms: Option<u32>,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        reason: String,
+    }
+    let o = t.connectivity(&id(&s)?).await?.ok_or_else(|| ApiError::new(Code::TunnelNotRunning, "туннель не работает"))?;
+    Ok(Json(Out { ok: o.ok, latency_ms: o.latency_ms, reason: o.error }).into_response())
+}
