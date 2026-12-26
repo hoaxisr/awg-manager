@@ -55,7 +55,7 @@ fn named(h: &HeaderMap) -> impl Iterator<Item = &str> {
 
 /// Снимает заголовки соединения, названные в `Connection` (имена собираются до его снятия),
 /// и `extra`.
-fn strip(h: &mut HeaderMap, extra: &[&str]) {
+pub(crate) fn strip(h: &mut HeaderMap, extra: &[&str]) {
     let named: Vec<HeaderName> = named(h).filter_map(|t| HeaderName::from_bytes(t.as_bytes()).ok()).collect();
     for n in HOP_BY_HOP.iter().chain(&named) {
         h.remove(n);
@@ -89,19 +89,22 @@ pub async fn forward(modules: &Modules, name: &str, entry: Entry, req: Request) 
 }
 
 /// Рукопожатие WebSocket (RFC 6455 §4.1): только такой `Upgrade` дойдёт до модуля и только на нём действует
-/// билет. Смены протокола в HTTP/1.0 нет (RFC 9110 §7.8).
+/// билет.
 pub fn websocket(req: &Request) -> bool {
-    let h = req.headers();
-    *req.method() == Method::GET
-        && req.version() == Version::HTTP_11
-        && h.get(header::UPGRADE).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
-        && named(h).any(|t| t.eq_ignore_ascii_case("upgrade"))
+    upgrade_of(req).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
 }
 
-/// `strip` снимает и эти два: при WebSocket они ставятся заново в обе стороны.
-fn set_upgrade(h: &mut HeaderMap) {
+/// На что клиент просит сменить протокол. В HTTP/1.0 такой смены нет (RFC 9110 §7.8).
+pub(crate) fn upgrade_of(req: &Request) -> Option<&HeaderValue> {
+    let h = req.headers();
+    let asked = *req.method() == Method::GET && req.version() == Version::HTTP_11 && named(h).any(|t| t.eq_ignore_ascii_case("upgrade"));
+    h.get(header::UPGRADE).filter(|_| asked)
+}
+
+/// `strip` снимает и эти два: при смене протокола они ставятся заново в обе стороны.
+pub(crate) fn set_upgrade(h: &mut HeaderMap, to: HeaderValue) {
     h.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
-    h.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    h.insert(header::UPGRADE, to);
 }
 
 /// Запрос модулю; `None` — сокет не открылся или соединение оборвалось до заголовков ответа.
@@ -122,7 +125,7 @@ async fn send(sock: &Path, entry: Entry, mut req: Request, ws: bool) -> Option<R
     let core_version = HeaderName::from_bytes(HEADER_CORE_VERSION.as_bytes()).expect("имя заголовка годно");
     parts.headers.insert(core_version, HeaderValue::from_static(crate::VERSION));
     if ws {
-        set_upgrade(&mut parts.headers);
+        set_upgrade(&mut parts.headers, HeaderValue::from_static("websocket"));
     }
     // Только путь и строка запроса: модулю — как клиент их прислал.
     parts.uri = parts.uri.path_and_query().cloned().map_or_else(|| Uri::from_static("/"), Uri::from);
@@ -139,7 +142,7 @@ async fn send(sock: &Path, entry: Entry, mut req: Request, ws: bool) -> Option<R
     parts.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
     let body = Body::new(Leased { body, ended: Box::pin(entry.ended()) });
     if ws && parts.status == StatusCode::SWITCHING_PROTOCOLS {
-        set_upgrade(&mut parts.headers);
+        set_upgrade(&mut parts.headers, HeaderValue::from_static("websocket"));
         // Соединение клиента отдаётся после отправки 101. Не отдано (клиент ушёл) — соединение с
         // модулем закрывается.
         tokio::spawn(async move {
@@ -181,11 +184,11 @@ impl HttpBody for Leased {
 }
 
 /// Читающая половина сокета, конец которого виден и без чтения.
-trait Side: AsyncRead + Unpin {
+pub(crate) trait Side: AsyncRead + Unpin + Send {
     /// Сокет закрыт с той стороны, даже если непрочитанное ещё лежит. `PRIORITY`: в его
     /// готовность входит конец чтения, а сами байты (`READABLE`) — нет, они будили бы без конца;
     /// срочных данных tokio у этих сокетов не ждёт.
-    async fn closed(&self);
+    fn closed(&self) -> impl Future<Output = ()> + Send;
 }
 
 impl Side for tcp::ReadHalf<'_> {
@@ -200,10 +203,27 @@ impl Side for unix::ReadHalf<'_> {
     }
 }
 
+/// Сокет туннеля: делится на половины без копии.
+pub(crate) trait Socket: AsyncRead + AsyncWrite + Unpin + Send + 'static {
+    fn halves(&mut self) -> (impl Side, impl AsyncWrite + Unpin + Send);
+}
+
+impl Socket for TcpStream {
+    fn halves(&mut self) -> (impl Side, impl AsyncWrite + Unpin + Send) {
+        self.split()
+    }
+}
+
+impl Socket for UnixStream {
+    fn halves(&mut self) -> (impl Side, impl AsyncWrite + Unpin + Send) {
+        self.split()
+    }
+}
+
 /// `head` и всё из `r` — в `w`, до конца `r`. Конец виден и пока `w` не принимает: дальше `r`
 /// отдаётся, только пока `w` принимает сразу. Отказ записи — конец другой стороны, о нём скажет её
 /// `pump`, отдав остаток. `seen` видит все байты по порядку.
-async fn pump(head: Bytes, r: &mut impl Side, w: &mut (impl AsyncWrite + Unpin), mut seen: impl FnMut(&[u8])) {
+pub(crate) async fn pump(head: Bytes, r: &mut impl Side, w: &mut (impl AsyncWrite + Unpin), mut seen: impl FnMut(&[u8])) {
     seen(&head);
     let mut buf = vec![0; 8 * 1024];
     let mut chunk = &head[..];
@@ -229,7 +249,17 @@ async fn pump(head: Bytes, r: &mut impl Side, w: &mut (impl AsyncWrite + Unpin),
 }
 
 /// Сокет и байты, прочитанные из него вместе с рукопожатием.
-type Conn<S> = (S, Bytes);
+pub(crate) type Conn<S> = (S, Bytes);
+
+/// Байты в обе стороны до конца любой из них; выход закрывает обе. `seen` видит байты клиента.
+pub(crate) async fn pumps((mut c, c_head): Conn<impl Socket>, (mut m, m_head): Conn<impl Socket>, seen: impl FnMut(&[u8])) {
+    let ((mut cr, mut cw), (mut mr, mut mw)) = (c.halves(), m.halves());
+    // Половины — в случайном порядке: первая всегда съедала бы бюджет задачи.
+    tokio::select! {
+        () = pump(c_head, &mut cr, &mut mw, seen) => {}
+        () = pump(m_head, &mut mr, &mut cw, |_| ()) => {}
+    }
+}
 
 /// Заголовки кадров WebSocket (RFC 6455 §5.2) в потоке клиента. Ввод пользователя идёт двоичными
 /// кадрами; pong браузер шлёт сам, текстовые (ack на вывод) — страница, и тоже без человека.
@@ -283,8 +313,7 @@ impl Frames {
 
 /// Байты в обе стороны до конца любой из них или входа `entry`: выход, обе закрыты. Кадра Close при этом нет —
 /// страница видит обрыв (1006). Ввод клиента продлевает сессию, вывод модуля — нет.
-async fn tunnel((mut c, c_head): Conn<TcpStream>, (mut m, m_head): Conn<UnixStream>, entry: &Entry) {
-    let ((mut cr, mut cw), (mut mr, mut mw)) = (c.split(), m.split());
+async fn tunnel(c: Conn<TcpStream>, m: Conn<UnixStream>, entry: &Entry) {
     let mut touched = Instant::now();
     let mut frames = Frames::default();
     let touch = |b: &[u8]| {
@@ -293,23 +322,16 @@ async fn tunnel((mut c, c_head): Conn<TcpStream>, (mut m, m_head): Conn<UnixStre
             touched = Instant::now();
         }
     };
-    // Половины — в случайном порядке: первая всегда съедала бы бюджет задачи.
-    let pumps = async {
-        tokio::select! {
-            () = pump(c_head, &mut cr, &mut mw, touch) => {}
-            () = pump(m_head, &mut mr, &mut cw, |_| ()) => {}
-        }
-    };
     tokio::select! {
         // Конец входа — первым: пришедшее вместе с ним дальше не идёт.
         biased;
         () = entry.ended() => {}
-        () = pumps => {}
+        () = pumps(c, m, touch) => {}
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::convert::Infallible;
     use std::net::SocketAddr;
     use std::pin::Pin;
@@ -670,7 +692,7 @@ mod tests {
     }
 
     /// Граница ожидания: без неё зависший туннель — вечный тест, а не красный.
-    async fn soon<F: Future>(f: F) -> F::Output {
+    pub(crate) async fn soon<F: Future>(f: F) -> F::Output {
         tokio::time::timeout(Duration::from_secs(10), f).await.expect("не дождались")
     }
 
@@ -703,7 +725,7 @@ mod tests {
     }
 
     /// Строки до пустой включительно.
-    async fn head(s: &mut (impl AsyncRead + Unpin)) -> Vec<String> {
+    pub(crate) async fn head(s: &mut (impl AsyncRead + Unpin)) -> Vec<String> {
         let mut b = Vec::new();
         while !b.ends_with(b"\r\n\r\n") {
             b.push(soon(s.read_u8()).await.expect("конец до пустой строки"));
@@ -711,7 +733,7 @@ mod tests {
         String::from_utf8(b).unwrap().split("\r\n").map(str::to_owned).collect()
     }
 
-    async fn reads(s: &mut (impl AsyncRead + Unpin), want: impl AsRef<[u8]>) {
+    pub(crate) async fn reads(s: &mut (impl AsyncRead + Unpin), want: impl AsRef<[u8]>) {
         let want = want.as_ref();
         let mut b = vec![0; want.len()];
         soon(s.read_exact(&mut b)).await.unwrap();
@@ -737,7 +759,7 @@ mod tests {
         f
     }
 
-    async fn ends(s: &mut (impl AsyncRead + Unpin)) {
+    pub(crate) async fn ends(s: &mut (impl AsyncRead + Unpin)) {
         assert_eq!(soon(s.read(&mut [0; 16])).await.unwrap(), 0, "не конец");
     }
 
@@ -759,7 +781,7 @@ mod tests {
         (c, m, req, resp)
     }
 
-    fn has(h: &[String], line: &str) -> bool {
+    pub(crate) fn has(h: &[String], line: &str) -> bool {
         h.iter().any(|l| l == line)
     }
 
@@ -906,7 +928,7 @@ mod tests {
     }
 
     /// Часы — сразу на `d` вперёд. Обмен через сокеты — на идущих: стоящие прыгали бы, не дождавшись его.
-    async fn pass(d: Duration) {
+    pub(crate) async fn pass(d: Duration) {
         tokio::time::pause();
         tokio::time::advance(d).await;
         tokio::time::resume();
@@ -1097,7 +1119,7 @@ mod tests {
     }
 
     /// Туннель, который дошёл до ожидания и не кончился.
-    async fn stuck(t: &mut (impl Future<Output = ()> + Unpin)) {
+    pub(crate) async fn stuck(t: &mut (impl Future<Output = ()> + Unpin)) {
         tokio::select! {
             biased;
             () = t => panic!("туннель кончился раньше стороны"),
