@@ -7,9 +7,11 @@
 //! не ставит, чужим origin (CORS) его не открывает, а HTML в нём не исполняется (`nosniff`,
 //! CSP `sandbox`) — интерфейс модуля идёт только через подписанный канал `ui/`.
 
+use std::io::{self, IoSlice};
 use std::path::Path;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::sync::Arc;
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use awgm_proto::error::Code;
@@ -24,7 +26,7 @@ use axum::response::{IntoResponse, Response};
 use hyper::body::{Frame, Incoming, SizeHint};
 use hyper_util::rt::TokioIo;
 use hyper_util::server::conn::auto::upgrade;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest, ReadBuf};
 use tokio::net::{TcpStream, UnixStream, tcp, unix};
 use tokio::time::Instant;
 
@@ -180,6 +182,76 @@ impl HttpBody for Leased {
 
     fn size_hint(&self) -> SizeHint {
         self.body.size_hint()
+    }
+}
+
+/// Сокет клиента под hyper, который ждёт ответа цели. Сам hyper видит уход клиента только чтением, а не читает,
+/// пока тело не берёт цель или пока лежит начало следующего запроса. Здесь уход — отказ `poll_flush`: его hyper
+/// зовёт всякий раз, когда писать больше нечего. Остаток: конец приходит за последним байтом, и клиент, чьи байты
+/// не поместились в приёмный буфер сокета, ушедшим не виден.
+pub(crate) struct Watched {
+    r: Arc<tcp::OwnedReadHalf>,
+    w: tcp::OwnedWriteHalf,
+    /// `None` — ушёл.
+    gone: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+}
+
+impl Watched {
+    pub(crate) fn new(s: TcpStream) -> Watched {
+        let (r, w) = s.into_split();
+        let r = Arc::new(r);
+        let seen = r.clone();
+        // `PRIORITY` — как у `Side::closed`.
+        let gone = Box::pin(async move { drop(seen.ready(Interest::PRIORITY).await) });
+        Watched { r, w, gone: Some(gone) }
+    }
+
+    /// Сокет без наблюдателя — туннелю.
+    pub(crate) fn into_inner(self) -> TcpStream {
+        drop(self.gone);
+        let r = Arc::into_inner(self.r).expect("вторая ссылка — у наблюдателя");
+        r.reunite(self.w).expect("половины одного сокета")
+    }
+}
+
+impl AsyncRead for Watched {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let s: &TcpStream = (*self.r).as_ref();
+        loop {
+            ready!(s.poll_read_ready(cx))?;
+            match s.try_read_buf(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                r => return Poll::Ready(r.map(drop)),
+            }
+        }
+    }
+}
+
+impl AsyncWrite for Watched {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.w).poll_write(cx, b)
+    }
+
+    fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &[IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.w).poll_write_vectored(cx, b)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.w.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(gone) = &mut self.gone {
+            if gone.as_mut().poll(cx).is_pending() {
+                return Poll::Ready(Ok(()));
+            }
+            self.gone = None;
+        }
+        Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.w).poll_shutdown(cx)
     }
 }
 
@@ -738,6 +810,40 @@ pub(crate) mod tests {
         let mut b = vec![0; want.len()];
         soon(s.read_exact(&mut b)).await.unwrap();
         assert_eq!(b, want, "{}", String::from_utf8_lossy(&b));
+    }
+
+    /// Непрочитанное сокетом `127.0.0.1:at` от `127.0.0.1:from`.
+    fn unread(at: u16, from: u16) -> usize {
+        let ends = [at, from].map(|port| format!("0100007F:{port:04X}"));
+        let all = std::fs::read_to_string("/proc/net/tcp").unwrap();
+        let row: Vec<&str> = all.lines().map(|l| l.split_whitespace().collect()).find(|f: &Vec<_>| f[1..3] == ends).unwrap();
+        usize::from_str_radix(row[4].split_once(':').unwrap().1, 16).unwrap()
+    }
+
+    /// Цель `l` приняла запрос и молчит, клиент ушёл, а от него осталось непрочитанное: соединение с целью
+    /// кончается. `headers` — в каждый запрос.
+    pub(crate) async fn abandoned(addr: SocketAddr, l: &UnixListener, path: &str, headers: &str) {
+        for (start, own, rest) in [
+            ("POST", "Content-Length: 1048576\r\n", None),
+            ("POST", "Content-Length: 20971520\r\n", None),
+            ("GET", "", Some("GET / HT")),
+            ("GET", "Connection: Upgrade\r\nUpgrade: websocket\r\n", Some("early")),
+        ] {
+            let mut c = TcpStream::connect(addr).await.unwrap();
+            c.write_all(format!("{start} {path} HTTP/1.1\r\n{headers}{own}\r\n{}", rest.unwrap_or_default()).as_bytes()).await.unwrap();
+            let (mut t, _) = soon(l.accept()).await.unwrap();
+            head(&mut t).await;
+            loop {
+                stuck(&mut Box::pin(async { drop(t.ready(Interest::PRIORITY).await) })).await;
+                // Больше, чем hyper держит у себя: дальше он не читает. И меньше приёмного буфера: конец дойдёт.
+                if rest.is_some() || unread(addr.port(), c.local_addr().unwrap().port()) > 32 * 1024 {
+                    break;
+                }
+                c.write_all(&[b'x'; 8 * 1024]).await.unwrap();
+            }
+            drop(c);
+            assert!(soon(t.ready(Interest::PRIORITY)).await.unwrap().is_read_closed(), "{start} {own}");
+        }
     }
 
     /// Кадр клиента с телом в `len` байт. Тело похоже на заголовки: сбившийся разбор примет его за кадры.

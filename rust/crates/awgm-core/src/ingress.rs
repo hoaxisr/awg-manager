@@ -32,13 +32,13 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::net::{TcpStream, UnixStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
 
 use crate::auth::session;
 use crate::log;
 use crate::module::Modules;
-use crate::module::proxy::{Socket, pumps, set_upgrade, strip, upgrade_of};
+use crate::module::proxy::{Socket, Watched, pumps, set_upgrade, strip, upgrade_of};
 
 /// Адрес входа: на него указывают записи `ip http proxy` (B11).
 pub const ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 9009);
@@ -108,11 +108,27 @@ struct Inner {
     addr: SocketAddr,
     table: watch::Sender<Arc<Table>>,
     live: Mutex<Option<Live>>,
-    /// Одно разрешение — одно принятое соединение, до его конца.
     slots: Arc<Semaphore>,
+    /// Место освободилось.
+    freed: Notify,
     modules: Modules,
     /// Цели, об отказе которых уже сказано (B14).
     down: Mutex<BTreeSet<Dest>>,
+}
+
+/// Место одного принятого соединения, до его конца — и конца его туннеля.
+struct Slot {
+    x: Arc<Inner>,
+    /// Конец — соединениям с целью.
+    over: Arc<Notify>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.over.notify_waiters();
+        self.x.freed.notify_one();
+    }
 }
 
 /// Слушатель — здесь, а не у задачи: закрыть его и занять порт снова можно сразу, не дожидаясь её конца.
@@ -129,7 +145,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Ingress {
     /// Адрес не занимается до первого пути.
     pub fn new(addr: SocketAddr, max_conns: usize, modules: Modules) -> Ingress {
-        let x = Inner { addr, table: watch::Sender::default(), live: Mutex::default(), slots: Arc::new(Semaphore::new(max_conns)), modules, down: Mutex::default() };
+        let x = Inner { addr, table: watch::Sender::default(), live: Mutex::default(), slots: Arc::new(Semaphore::new(max_conns)), freed: Notify::new(), modules, down: Mutex::default() };
         Ingress { x: Arc::new(x) }
     }
 
@@ -178,18 +194,22 @@ async fn accept(x: Arc<Inner>) {
     let mut http = hyper::server::conn::http1::Builder::new();
     http.timer(TokioTimer::new()).header_read_timeout(HEADERS_WAIT).max_buf_size(CLIENT_BUF);
     loop {
-        let s = poll_fn(|cx| x.poll_accept(cx)).await;
-        let Ok(slot) = x.slots.clone().try_acquire_owned() else {
+        let s = tokio::select! {
+            s = poll_fn(|cx| x.poll_accept(cx)) => s,
+            // Соединение кончилось — и дескриптор свободен.
+            () = x.freed.notified() => continue,
+        };
+        let Ok(permit) = x.slots.clone().try_acquire_owned() else {
             refuse(s);
             continue;
         };
         let Ok(s) = s.set_nonblocking(true).and_then(|()| TcpStream::from_std(s)) else { continue };
-        let (x, slot) = (x.clone(), Arc::new(slot));
+        let slot = Arc::new(Slot { x: x.clone(), over: Arc::default(), _permit: permit });
         let serve = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
-            let answer = handle(x.clone(), slot.clone(), req.map(Body::new));
+            let answer = handle(slot.clone(), req.map(Body::new));
             async move { Ok::<_, Infallible>(answer.await) }
         });
-        tokio::spawn(http.serve_connection(TokioIo::new(s), serve).with_upgrades());
+        tokio::spawn(http.serve_connection(TokioIo::new(Watched::new(s)), serve).with_upgrades());
     }
 }
 
@@ -207,14 +227,15 @@ impl Inner {
         // Слушатель закрыт — задача уже отменена.
         let Some(l) = &*live else { return Poll::Pending };
         loop {
+            // Проба — на каждое пробуждение: ждать может и соединение, на которое не хватило дескрипторов или
+            // памяти. Повтор ему — со следующим соединением или с концом принятого, а не сразу по кругу; остаток —
+            // освободилось не у входа: об этом не узнать.
+            if let Ok((s, _)) = l.listener.get_ref().accept() {
+                return Poll::Ready(s);
+            }
             // Отказ — только без рантайма.
             let Ok(mut on) = ready!(l.listener.poll_read_ready(cx)) else { return Poll::Pending };
-            match on.try_io(|l| l.get_ref().accept()) {
-                Ok(Ok((s, _))) => return Poll::Ready(s),
-                // Кончились дескрипторы или память: повтор — со следующим соединением, а не сразу по кругу.
-                Ok(Err(_)) => on.clear_ready(),
-                Err(_would_block) => {}
-            }
+            on.clear_ready();
         }
     }
 
@@ -239,7 +260,8 @@ fn host(req: &Request) -> Option<&str> {
     }
 }
 
-async fn handle(x: Arc<Inner>, slot: Arc<OwnedSemaphorePermit>, req: Request) -> Response {
+async fn handle(slot: Arc<Slot>, req: Request) -> Response {
+    let x = slot.x.clone();
     let Some(host) = host(&req) else { return StatusCode::BAD_REQUEST.into_response() };
     let table = x.table.borrow().clone();
     let Some(hop) = table.resolve(host, req.uri().path()) else { return StatusCode::NOT_FOUND.into_response() };
@@ -272,10 +294,17 @@ async fn handle(x: Arc<Inner>, slot: Arc<OwnedSemaphorePermit>, req: Request) ->
 
 /// Запрос цели; `Err` — соединение оборвалось до заголовков ответа. Ответ 101 открывает туннель, и `slot`
 /// держит он.
-async fn send<S: Socket>(target: S, slot: Arc<OwnedSemaphorePermit>, mut req: Request) -> Result<Response, BoxError> {
+async fn send<S: Socket>(target: S, slot: Arc<Slot>, mut req: Request) -> Result<Response, BoxError> {
     let (mut tx, conn) = hyper::client::conn::http1::Builder::new().max_buf_size(TARGET_BUF).handshake(TokioIo::new(target)).await?;
-    // Соединение кончается само: ответ прочитан до конца либо брошен вместе с клиентом.
-    tokio::spawn(conn.with_upgrades());
+    // Соединение кончается само: ответ прочитан до конца либо брошен. Но брошенное hyper сперва дописывает, а цель
+    // может не читать: клиента оно не переживает.
+    let over = slot.over.clone().notified_owned();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = conn.with_upgrades() => {}
+            () = over => {}
+        }
+    });
     // HTTP/2 внутри туннеля унёс бы запросы мимо выбора пути и снятия заголовков.
     let to = upgrade_of(&req).filter(|v| !v.as_bytes().split(|b| *b == b',').any(|p| p.trim_ascii().eq_ignore_ascii_case(b"h2c"))).cloned();
     let client = hyper::upgrade::on(&mut req);
@@ -301,8 +330,8 @@ async fn send<S: Socket>(target: S, slot: Arc<OwnedSemaphorePermit>, mut req: Re
         // закрывается.
         tokio::spawn(async move {
             let (Ok(c), Ok(t)) = (client.await, target.await) else { return };
-            if let (Ok(c), Ok(t)) = (c.downcast::<TokioIo<TcpStream>>(), t.downcast::<TokioIo<S>>()) {
-                pumps((c.io.into_inner(), c.read_buf), (t.io.into_inner(), t.read_buf), |_| ()).await;
+            if let (Ok(c), Ok(t)) = (c.downcast::<TokioIo<Watched>>(), t.downcast::<TokioIo<S>>()) {
+                pumps((c.io.into_inner().into_inner(), c.read_buf), (t.io.into_inner(), t.read_buf), |_| ()).await;
             }
             drop(slot);
         });
@@ -350,7 +379,7 @@ mod tests {
 
     use super::*;
     use crate::bus::Bus;
-    use crate::module::proxy::tests::{ends, has, head, pass, reads, soon, stuck};
+    use crate::module::proxy::tests::{abandoned, ends, has, head, pass, reads, soon, stuck};
     use crate::module::{Boot, Paths, Registry, test_module};
     use crate::testutil::TmpDir;
 
@@ -784,6 +813,18 @@ mod tests {
         i.fin().await;
     }
 
+    // Предел — 1: разрешение ушедшего нужно следующему. Мутации: hyper — сам сокет; наблюдатель остаётся после 101
+    // (туннели — красные) → красный.
+    #[tokio::test]
+    async fn ingress_client_gone_with_unread_frees_its_slot() {
+        let (i, l) = single(1).await;
+        abandoned(i.x.local_addr().unwrap(), &l, "/", &format!("Host: {NAME}\r\n")).await;
+        let mut c = i.write(format!("GET / HTTP/1.1\r\nHost: {NAME}\r\n\r\n")).await;
+        answer(&mut soon(l.accept()).await.unwrap().0, "").await;
+        assert_eq!(head(&mut c).await[0], "HTTP/1.1 200 OK");
+        i.fin().await;
+    }
+
     /// Копию слушателя держит процесс, который параллельный тест сейчас запускает, — до своего `exec`. Ожидание
     /// занимает поток: задачи входа за это время не идут. Попыток меньше, чем мест в очереди `listen`.
     fn by_itself(mut ok: impl FnMut() -> bool) {
@@ -826,6 +867,44 @@ mod tests {
         }
         i.x.clone().shutdown();
         closed();
+        i.fin().await;
+    }
+
+    // Дескрипторы кончились, когда пришёл следующий. Свой процесс: параллельным тестам они нужны. Мутация: не
+    // будить приём концом соединения → красный.
+    #[tokio::test]
+    async fn ingress_accepts_waiting_client_when_a_connection_ends() {
+        const CHILD: &str = "AWGM_INGRESS_TEST_DESCRIPTORS";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new("sh")
+                .args(["-c", "ulimit -n 64; exec \"$0\" --exact ingress::tests::ingress_accepts_waiting_client_when_a_connection_ends"])
+                .arg(std::env::current_exe().unwrap())
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let (i, l) = single(MAX_CONNS).await;
+        let get = format!("GET / HTTP/1.1\r\nHost: {NAME}\r\n\r\n");
+        let mut first = i.write(&get).await;
+        let (mut t, _) = soon(l.accept()).await.unwrap();
+        answer(&mut t, "").await;
+        assert_eq!(head(&mut first).await[0], "HTTP/1.1 200 OK");
+        ends(&mut t).await;
+        drop(t);
+
+        let mut taken: Vec<_> = std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
+        taken.pop();
+        let mut next = i.write(&get).await;
+        stuck(&mut Box::pin(ends(&mut next))).await;
+        // Освободилось не у входа — ждёт и дальше: проба была, и была отказом.
+        drop(taken);
+        stuck(&mut Box::pin(async { drop(l.accept().await) })).await;
+        drop(first);
+        answer(&mut soon(l.accept()).await.unwrap().0, "").await;
+        assert_eq!(head(&mut next).await[0], "HTTP/1.1 200 OK");
         i.fin().await;
     }
 
