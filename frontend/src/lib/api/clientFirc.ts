@@ -28,7 +28,6 @@ export class FircClient extends SubscriptionsClient {
 		}
 
 		if (response.status === 401) {
-			this.onUnauthorized?.();
 			throw new Error(m.api_session_expired());
 		}
 

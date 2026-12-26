@@ -1,10 +1,11 @@
 <!-- Панель по шестерёнке (как выезжающая справа панель роутера): язык, тема,
      справка, поддержка проекта; внизу версия и выход. -->
 <script lang="ts">
-	import { goto } from '$app/navigation';
+	import { afterNavigate, goto } from '$app/navigation';
 	import { SideDrawer, SegmentedControl, Button } from '$lib/components/ui';
 	import type { SegmentedOption } from '$lib/components/ui/segmentedControl';
 	import { m, locale, LOCALES, LOCALE_LABELS, type Locale } from '$lib/i18n';
+	import { logoutIntent } from '$lib/stores/logoutIntent';
 	import { theme, type ThemeModePreference } from '$lib/stores/theme';
 	import { handleVersionBadgeClick } from '$lib/utils/versionBadgeEasterEgg';
 
@@ -28,8 +29,14 @@
 	/** Выход — переход: страница, которую нельзя бросить молча, спросит, как при любом уходе. */
 	function logout() {
 		onClose();
-		void goto('/logout', { state: { logout: true } });
+		logoutIntent.asked = true;
+		void goto('/logout');
 	}
+
+	// Переход завершился не на выход («Остаться», потом другой раздел) — просьба забыта.
+	afterNavigate(({ to }) => {
+		if (to?.url.pathname !== '/logout') logoutIntent.asked = false;
+	});
 </script>
 
 <SideDrawer {open} {onClose} title={m.header_panel()} width={384}>

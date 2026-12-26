@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CatalogView, ModuleError, ModuleRow } from '$lib/api/coreModules';
+import type { CatalogView, ModuleError, ModuleRow, MenuItem } from '$lib/api/coreModules';
 import { ApiError } from '$lib/api/core';
 import { applying, both, catalog, entry, pending, row, single, takes } from './fixtures.test-helper';
 
@@ -40,7 +40,7 @@ afterEach(() => Object.values(api).forEach((fn) => fn.mockReset()));
 
 describe('таблица', () => {
 	it('renders a row per installed component with state and size', async () => {
-		await show([terminal({ menu: [{ href: '/terminal' }] }), row('x-foo', { title: both('Чужой'), source: 'thirdParty', state: 'stopped' })], {
+		await show([terminal({ menu: [{ href: '/terminal' } as MenuItem] }), row('x-foo', { title: both('Чужой'), source: 'thirdParty', state: 'stopped' })], {
 			installed: { terminal: takes(1258291) },
 		});
 		const cells = screen.getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell').map((c) => c.textContent?.replace(/\s+/g, ' ').trim()));

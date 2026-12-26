@@ -49,6 +49,8 @@
 		sign_out: { 24: sign_out_L, 16: sign_out_S },
 	};
 
+	export const isNdwIcon = (name: string): name is NdwIconName => Object.hasOwn(ICONS, name);
+
 	let instance = 0;
 </script>
 

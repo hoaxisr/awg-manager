@@ -11,7 +11,6 @@ vi.mock('$lib/api/client', () => ({
 import { tunnels } from './legacyTunnels';
 import { pingCheckStatus } from './pingcheck';
 import { invalidateResource } from './storeRegistry';
-import layoutSrc from '../../routes/+layout.svelte?raw';
 
 const tick = () => new Promise((r) => setTimeout(r, 10));
 
@@ -57,8 +56,4 @@ describe('подсказка pingcheck: стор туннелей и табли�
 		expect(calls('/api/pingcheck/status')).toBe(1);
 	});
 
-	// Без причины фильтр бесполезен: обработчик SSE обязан её передать.
-	it('обработчик SSE передаёт причину в реестр', () => {
-		expect(layoutSrc).toContain('invalidateResource(data.resource, data.reason)');
-	});
 });

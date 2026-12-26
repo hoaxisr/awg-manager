@@ -1,18 +1,10 @@
 /**
  * saveStatus — polling store for GET /api/ndms/save-status.
  *
- * Показывает индикатор в шапке (layout/SaveStatusLed.svelte). До 17.09 стор
- * не импортировал НИКТО: registerStore не выполнялся, и событие координатора
- * уходило в никуда — индикатора в панели не было вовсе (F358). Сторож на этот
- * случай — в SaveStatusLed.test.ts.
- *
  * Mirrors the former save:status SSE event one-for-one. SaveCoordinator
  * now publishes a `resource:invalidated` hint with Resource="saveStatus"
  * on every state transition — the store registry calls `.invalidate()`
  * which triggers an immediate refetch while a subscriber is active.
- *
- * Subscribe from any header/footer component that renders the save
- * indicator and read `$saveStatus.data?.state`.
  */
 import { api } from '$lib/api/client';
 import { createPollingStore, type PollingStore } from './polling';

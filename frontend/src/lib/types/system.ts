@@ -288,12 +288,6 @@ export interface Settings {
 // #region Auth & Boot
 // ─────────────────────────────────────────────
 
-export interface AuthStatus {
-	authenticated: boolean;
-	login?: string;
-	expiresIn?: number;
-}
-
 /** Чем проверять логин: учётка роутера или Entware (/opt/etc/shadow). */
 export type LoginMethod = 'router' | 'entware';
 

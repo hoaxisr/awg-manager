@@ -4,6 +4,6 @@ import { FREEVPN_RESOURCES } from './freevpn/resources';
 import { HELLO_RESOURCES } from './hello/resources';
 import { SHOES_RESOURCES } from './shoes/resources';
 
-/** Перечитываются после обрыва потока событий ядра. */
+/** Реестр принимает только известные ключи: незнакомый он молча пропускает. */
 export const MODULE_RESOURCE_KEYS = [...HELLO_RESOURCES, ...FREEVPN_RESOURCES, ...SHOES_RESOURCES] as const;
 export type ModuleResourceKey = (typeof MODULE_RESOURCE_KEYS)[number];

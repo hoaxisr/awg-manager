@@ -8,6 +8,15 @@ export interface L10n {
 
 export type ModuleState = 'stopped' | 'starting' | 'running' | 'waiting' | 'failed' | 'outdated';
 
+/** Пункт меню из манифеста; `section` объектом — новый раздел. */
+export interface MenuItem {
+	section: string | { id: string; label: L10n; icon: string };
+	id: string;
+	href: string;
+	label: L10n;
+	order: number;
+}
+
 export interface ModuleRow {
 	name: string;
 	/** Нет, если файлы не прочитаны. */
@@ -26,7 +35,7 @@ export interface ModuleRow {
 	hookless?: boolean;
 	/** Пусто, пока над ним идёт операция. */
 	actions: string[];
-	menu: { href: string }[];
+	menu: MenuItem[];
 }
 
 export interface CatalogEntry {

@@ -1,6 +1,7 @@
 <!-- Оболочка: один вход ядра на всё (panel.md B15), один поток событий, шапка, меню, тосты. -->
 <script lang="ts">
 	import { onMount, type Snippet } from 'svelte';
+	import { page } from '$app/state';
 	import { onStream, startEvents } from '$lib/api/events';
 	import { AppShell, DonateModal, LinkLost, Login } from '$lib/components/layout';
 	import { locale, m } from '$lib/i18n';
@@ -35,7 +36,8 @@
 </script>
 
 <AppShell authenticated={$coreAuth.authenticated} currentVersion={version} {isPreRelease} onOpenDonate={openDonateModal}>
-	<Login>
+	<!-- Соглашение читают до входа: на него ведёт форма. -->
+	<Login open={page.url.pathname === '/terms'}>
 		<LinkLost />
 		<main class="main">
 			{@render children()}

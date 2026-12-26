@@ -37,7 +37,7 @@ import type {
 	SingboxRouterWANInterface
 } from '$lib/types';
 import { sanitizeDnsServerForApi } from '$lib/utils/dnsServerDetour';
-import { ApiEntryChangedError, apiErrorCode, type IndexedList } from './clientCore';
+import { ApiEntryChangedError, apiErrorCode } from './clientCore';
 import { SingboxClient } from './clientSingbox';
 
 export class SbRouterClient extends SingboxClient {
@@ -50,7 +50,6 @@ export class SbRouterClient extends SingboxClient {
 			return await this.request<T>(endpoint, { method: 'POST', body: JSON.stringify(body) });
 		} catch (e) {
 			if (apiErrorCode(e) !== 'ENTRY_CHANGED') throw e;
-			this.onEntryChanged?.(endpoint.startsWith('/singbox/fakeip/') ? 'fakeip' : 'router');
 			throw new ApiEntryChangedError();
 		}
 	}

@@ -100,9 +100,6 @@ function gatewayMessage(status: number): string | undefined {
 }
 
 
-/** Чьи строки правились по номеру: слот TProxy (и перезаписи DNS) или FakeIP. */
-export type IndexedList = 'router' | 'fakeip';
-
 /** Код ошибки из тела ответа (request кладёт его в body); undefined — кода нет. */
 export function apiErrorCode(err: unknown): string | undefined {
 	const code = (err as { body?: { code?: unknown } } | null | undefined)?.body?.code;
@@ -155,32 +152,11 @@ export function combineAbortSignals(
 
 export class CoreClient {
 	protected baseUrl = '/api';
-	protected onUnauthorized?: () => void;
 	protected onConnectionLost?: () => void;
-	protected onEntryChanged?: (list: IndexedList) => void;
 	protected abortController = new AbortController();
-
-	setUnauthorizedHandler(handler: () => void) {
-		this.onUnauthorized = handler;
-	}
-
-	/** Истёкшая сессия, замеченная вне клиента (вендор-копия UI mt-c). */
-	notifyUnauthorized() {
-		this.onUnauthorized?.();
-	}
 
 	setConnectionLostHandler(handler: () => void) {
 		this.onConnectionLost = handler;
-	}
-
-	/** Правка по номеру строки отклонена — обработчик перечитывает этот список. */
-	setEntryChangedHandler(handler: (list: IndexedList) => void) {
-		this.onEntryChanged = handler;
-	}
-
-	abortAll() {
-		this.abortController.abort();
-		this.abortController = new AbortController();
 	}
 
 	protected async request<T>(
@@ -217,7 +193,6 @@ export class CoreClient {
 
 			// Handle 401 Unauthorized
 			if (response.status === 401) {
-				this.onUnauthorized?.();
 				throw new Error(m.api_session_expired());
 			}
 

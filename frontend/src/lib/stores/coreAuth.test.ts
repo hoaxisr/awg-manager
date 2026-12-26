@@ -51,6 +51,18 @@ describe('coreAuth', () => {
 		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/status', '/api/auth/status']);
 	});
 
+	it('ответ check, отправленный до выхода, не возвращает вход', async () => {
+		await signedIn();
+		let reply!: (r: Response) => void;
+		fetchMock.mockReturnValueOnce(new Promise<Response>((done) => (reply = done)));
+		const late = coreAuth.check();
+		answer(204);
+		await coreAuth.logout();
+		reply(new Response(JSON.stringify(IN)));
+		expect(await late).toBe(false);
+		expect(get(coreAuth).authenticated).toBe(false);
+	});
+
 	it('has no dev bypass', async () => {
 		vi.stubEnv('DEV', true);
 		answer(200, OUT);

@@ -141,12 +141,6 @@ export interface SingboxTraffic {
 	download: number;
 }
 
-export interface SingboxDelayEvent {
-	tag: string;
-	delay: number;
-	timestamp: number;
-}
-
 // #endregion
 
 // #region Monitoring (Phase 3)

@@ -125,7 +125,6 @@ export class TunnelsClient extends CoreClient {
 			throw new Error(body?.message || m.api_conflict_rejected());
 		}
 		if (res.status === 401) {
-			this.onUnauthorized?.();
 			throw new Error(m.api_session_expired());
 		}
 		if (!res.ok) {

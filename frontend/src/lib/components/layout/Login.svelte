@@ -11,7 +11,12 @@
 	import { createPersistedStore } from '$lib/stores/persisted';
 	import { failure } from '$lib/utils/failure';
 
-	let { children }: { children: Snippet } = $props();
+	interface Props {
+		/** Эта страница открыта и без входа (соглашение). */
+		open?: boolean;
+		children: Snippet;
+	}
+	let { open = false, children }: Props = $props();
 
 	let login = $state('');
 	let password = $state('');
@@ -105,7 +110,7 @@
 	}
 </script>
 
-{#if $coreAuth.authenticated}
+{#if open || $coreAuth.authenticated}
 	{@render children()}
 {:else}
 	<div class="core-login">
@@ -185,7 +190,9 @@
 								{submitting ? m.login_submitting() : m.login_submit()}
 							</Button>
 						</form>
+						<p class="hint">{isEntware ? m.login_hint_entware() : m.login_hint_router()}</p>
 					{/if}
+					<p class="hint terms">{m.login_terms_prefix()} <a href="/terms">{m.login_terms_link()}</a></p>
 				</Card>
 			</div>
 		{:else}
@@ -244,6 +251,24 @@
 	.subtitle {
 		color: var(--color-text-secondary);
 		font-size: 0.875rem;
+	}
+
+	.hint {
+		margin-top: 1.5rem;
+		text-align: center;
+		font-size: 0.75rem;
+		color: var(--color-text-muted);
+	}
+
+	.hint.terms {
+		margin-top: 0.2rem;
+	}
+
+	.hint a {
+		/* Не `--color-accent`: на белой карточке он бледнее текста рядом. */
+		color: var(--color-accent-hover);
+		text-decoration: underline;
+		text-underline-offset: 2px;
 	}
 
 	.notice {

@@ -5,6 +5,7 @@
 	import { LoadError, LoadingSpinner, SaveError } from '$lib/components/layout';
 	import { Button, Modal, StatusDot, type StatusDotVariant } from '$lib/components/ui';
 	import { Request } from '$lib/components/updates/request.svelte';
+	import { modules } from '$lib/stores/modules';
 	import { portReason, publicationReason } from './reasons';
 	import type { AccessState } from './state.svelte';
 
@@ -32,7 +33,8 @@
 	};
 
 	function component(name: string): { title: string; href?: string } {
-		const found = access.modules.data?.find((r) => r.name === name);
+		// Только названия и ссылки: отказ не показываем, остаются имена.
+		const found = $modules.data?.find((r) => r.name === name);
 		return found ? { title: found.title[locale.current], href: found.menu[0]?.href } : { title: name };
 	}
 
