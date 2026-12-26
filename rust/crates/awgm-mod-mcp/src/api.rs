@@ -9,8 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use awgm_mod_mcp::data::{Data, KeyNotFound};
 use awgm_mod_mcp::keys::{self, KeyOut, LastUsed};
 use awgm_proto::core::Core;
-use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::error::Code;
 use awgm_proto::events::Publish;
+use awgm_proto::fail::Fail;
 use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use awgm_store::{Changed, StoreHandle, UpdateError};
 use axum::Router;
@@ -50,25 +51,9 @@ pub fn router(st: St) -> Router {
         .with_state(st)
 }
 
-/// Тело ошибки контракта (MODULES.md §0) со статусом.
-struct Fail(StatusCode, ErrorBody);
-
-impl Fail {
-    fn common(code: Code, message: impl Into<String>) -> Fail {
-        // Статусы `Code::status` — из стандартного диапазона.
-        Fail(StatusCode::from_u16(code.status()).expect("статус Code годен"), ErrorBody::new(code, message))
-    }
-
-    /// Доменный код `mcp.invalid_name` (B12).
-    fn invalid_name(e: keys::NameError) -> Fail {
-        Fail(StatusCode::BAD_REQUEST, ErrorBody { code: "mcp.invalid_name".into(), message: e.to_string(), details: None })
-    }
-}
-
-impl IntoResponse for Fail {
-    fn into_response(self) -> Response {
-        (self.0, Json(self.1)).into_response()
-    }
+/// Доменный код `mcp.invalid_name` (B12).
+fn invalid_name(e: keys::NameError) -> Fail {
+    Fail::module(400, "mcp.invalid_name", e.to_string())
 }
 
 /// B40: версия ядра в заголовке прокси — только своя; нет заголовка — тоже несовпадение.
@@ -173,7 +158,7 @@ struct Created<'a> {
 
 async fn key_create(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> Result<Response, Fail> {
     let KeyIn { name, read_only } = body(b)?;
-    let name = keys::name(&name).map_err(Fail::invalid_name)?;
+    let name = keys::name(&name).map_err(invalid_name)?;
     // Часы до 1970 года — ноль, а не отказ.
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let (key, token) =

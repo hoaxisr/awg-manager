@@ -11,7 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use awgm_proto::check::CheckCause;
 use awgm_proto::core::Core;
-use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::error::Code;
+use awgm_proto::fail::Fail;
 use awgm_proto::tunnel::{Backend, Tunnel};
 use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use awgm_store::StoreHandle;
@@ -427,43 +428,13 @@ pub fn router(st: St) -> Router {
         .with_state(st)
 }
 
-pub struct Fail(StatusCode, ErrorBody);
-
-impl Fail {
-    pub fn common(code: Code, message: impl Into<String>) -> Fail {
-        Fail(
-            StatusCode::from_u16(code.status()).expect("статус Code годен"),
-            ErrorBody::new(code, message),
-        )
-    }
-
-    fn with_details(mut self, details: Value) -> Fail {
-        self.1.details = Some(details);
-        self
-    }
-}
-
 impl From<FreeVpnError> for Fail {
     fn from(e: FreeVpnError) -> Self {
-        let status =
-            StatusCode::from_u16(e.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        Fail(
-            status,
-            ErrorBody {
-                code: e.code().to_owned(),
-                message: e.to_string(),
-                details: match e {
-                    FreeVpnError::KeyInUse { tunnels, .. } => Some(json!({"tunnels": tunnels})),
-                    _ => None,
-                },
-            },
-        )
-    }
-}
-
-impl IntoResponse for Fail {
-    fn into_response(self) -> Response {
-        (self.0, Json(self.1)).into_response()
+        let fail = Fail::module(e.http_status(), e.code(), e.to_string());
+        match e {
+            FreeVpnError::KeyInUse { tunnels, .. } => fail.with_details(json!({"tunnels": tunnels})),
+            _ => fail,
+        }
     }
 }
 

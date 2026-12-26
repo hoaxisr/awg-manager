@@ -16,6 +16,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::events::Publish;
+use awgm_proto::fail::Fail;
 use awgm_proto::tunnel::TunnelId;
 use awgm_store::StoreHandle;
 use serde::Serialize;
@@ -23,7 +24,7 @@ use serde_json::json;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
-use crate::api::Fail;
+use crate::api::from_core;
 use crate::config::{EngineConfig, GROUP_PREFIX, Secret};
 use crate::controller::{Client, ControllerError, StreamCloser};
 use crate::data::{
@@ -1182,7 +1183,7 @@ impl Manager {
             }
             // Only the holder is answered with an error about the locks.
             Ok(_) | Err(CoreError::Api { .. }) => {}
-            Err(e) => return answer(vec![done], Err(Fail::from_core(e))),
+            Err(e) => return answer(vec![done], Err(from_core(e))),
         }
         let result = self.take_right();
         answer(vec![done], result)
@@ -1248,7 +1249,7 @@ impl Manager {
             shared.snapshot.last_error = None;
         }
         self.block(self.core.exclusive_take())
-            .map_err(Fail::from_core)?;
+            .map_err(from_core)?;
         self.failed = None;
         self.disable_incomplete = false;
         self.last_error = None;
@@ -1274,7 +1275,7 @@ impl Manager {
         self.last_error = None;
         if let Err(e) = self.block(self.core.exclusive_free()) {
             self.problem("shoes.right_not_freed", &e);
-            return Err(Fail::from_core(e));
+            return Err(from_core(e));
         }
         self.disable_incomplete = false;
         self.remove_time_servers();

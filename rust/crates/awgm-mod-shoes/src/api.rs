@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use awgm_proto::core::{Core, CoreError};
-use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::error::Code;
+use awgm_proto::fail::Fail;
 use awgm_proto::tunnel::TunnelId;
 use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use awgm_store::{Changed, StoreHandle, UpdateError};
@@ -75,41 +76,14 @@ pub fn router(st: St) -> Router {
         .with_state(st)
 }
 
-/// An error body of the contract (`MODULES.md` §0) with its status.
-#[derive(Debug, Clone)]
-pub struct Fail(StatusCode, ErrorBody);
-
-impl Fail {
-    pub fn common(code: Code, message: impl Into<String>) -> Fail {
-        let status = StatusCode::from_u16(code.status()).expect("a status of Code");
-        Fail(status, ErrorBody::new(code, message))
-    }
-
-    /// A code of this module, `shoes.…`.
-    pub fn module(status: u16, code: &str, message: impl Into<String>) -> Fail {
-        let body = ErrorBody {
-            code: code.to_owned(),
-            message: message.into(),
-            details: None,
-        };
-        Fail(StatusCode::from_u16(status).expect("a valid status"), body)
-    }
-
-    /// What the core answered is passed on with its details.
-    pub fn from_core(error: CoreError) -> Fail {
-        match error {
-            CoreError::Api { status, body } => Fail(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-                body,
-            ),
-            other => Fail::common(Code::Unavailable, other.to_string()),
-        }
-    }
-}
-
-impl IntoResponse for Fail {
-    fn into_response(self) -> Response {
-        (self.0, Json(self.1)).into_response()
+/// What the core answered is passed on with its details.
+pub fn from_core(error: CoreError) -> Fail {
+    match error {
+        CoreError::Api { status, body } => Fail(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+            body,
+        ),
+        other => Fail::common(Code::Unavailable, other.to_string()),
     }
 }
 
@@ -271,7 +245,7 @@ async fn state(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
                 error: (status != 409).then_some(body.message),
             }
         }
-        Err(e) => return Err(Fail::from_core(e)),
+        Err(e) => return Err(from_core(e)),
     };
     let snapshot = lock(&st.shared).snapshot.clone();
     let data = st.store.get();
@@ -344,7 +318,7 @@ fn invalid(message: String, details: Option<serde_json::Value>) -> Fail {
 }
 
 async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
-    let known = st.core.tunnels().await.map_err(Fail::from_core)?;
+    let known = st.core.tunnels().await.map_err(from_core)?;
     let stored = st.store.get().model.tunnels();
     for (field, id) in model.named_tunnels() {
         if !stored.contains(id) && !known.iter().any(|t| t.id == *id) {
@@ -434,7 +408,7 @@ async fn nodes(State(st): State<St>) -> Result<Json<NodesOut>, Fail> {
     let nodes = blocking(move || client.nodes())
         .await?
         .map_err(engine_error)?;
-    let known = st.core.tunnels().await.map_err(Fail::from_core)?;
+    let known = st.core.tunnels().await.map_err(from_core)?;
     let model = st.store.get().model.clone();
     let tunnels = model
         .tunnels()

@@ -9,6 +9,8 @@ pub mod error;
 pub mod events;
 pub mod exclusive;
 pub mod exit;
+#[cfg(feature = "start")]
+pub mod fail;
 pub mod fetch;
 pub mod log;
 pub mod manifest;

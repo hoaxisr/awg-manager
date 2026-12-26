@@ -4,11 +4,11 @@
 use std::path::PathBuf;
 
 use awgm_mod_firc::{MINIMUM_VERSION, PackageInfo, UnsupportedReason, detect};
-use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::error::Code;
+use awgm_proto::fail::Fail;
 use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
@@ -30,22 +30,6 @@ pub fn router(st: St) -> Router {
         .method_not_allowed_fallback(|| async { Fail::common(Code::MethodNotAllowed, "метод не поддерживается") })
         .layer(middleware::from_fn(same_version))
         .with_state(st)
-}
-
-/// Тело ошибки контракта (MODULES.md §0) со статусом.
-struct Fail(StatusCode, ErrorBody);
-
-impl Fail {
-    fn common(code: Code, message: impl Into<String>) -> Fail {
-        // Статусы `Code::status` — из стандартного диапазона.
-        Fail(StatusCode::from_u16(code.status()).expect("статус Code годен"), ErrorBody::new(code, message))
-    }
-}
-
-impl IntoResponse for Fail {
-    fn into_response(self) -> Response {
-        (self.0, Json(self.1)).into_response()
-    }
 }
 
 /// B9/B39: версия ядра в заголовке прокси — только своя; нет заголовка — тоже несовпадение.

@@ -13,8 +13,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use awgm_proto::core::Core;
-use awgm_proto::error::ErrorBody;
 use awgm_proto::events::Publish;
+use awgm_proto::fail::Fail;
 use awgm_proto::{HEADER_CORE_VERSION, HEADER_MODULE};
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
@@ -22,7 +22,7 @@ use axum::http::header::{
     self, HeaderMap, HeaderName, HeaderValue,
 };
 use axum::http::{StatusCode, Uri, Version};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use futures_core::Stream;
 use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
@@ -332,17 +332,7 @@ fn upstream_uri(path: &str, query: Option<&str>) -> Option<Uri> {
 }
 
 fn failure(status: StatusCode, code: &str, message: &str) -> Response {
-    let body = ErrorBody {
-        code: code.to_owned(),
-        message: message.to_owned(),
-        details: None,
-    };
-    let bytes = serde_json::to_vec(&body).expect("тело ошибки сериализуется");
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(bytes))
-        .expect("ответ ошибки собирается")
+    Fail::module(status.as_u16(), code, message).into_response()
 }
 
 fn route_failure(error: RouteError) -> Response {

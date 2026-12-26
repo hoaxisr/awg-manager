@@ -4,8 +4,9 @@
 use std::convert::Infallible;
 
 use awgm_proto::core::{Core, CoreError};
-use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::error::Code;
 use awgm_proto::events::Publish;
+use awgm_proto::fail::Fail;
 use awgm_proto::tunnel::TunnelState;
 use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use awgm_store::{Changed, StoreHandle, UpdateError};
@@ -40,37 +41,6 @@ pub fn router(st: St) -> Router {
         .method_not_allowed_fallback(|| async { Fail::common(Code::MethodNotAllowed, "метод не поддерживается") })
         .layer(middleware::from_fn(same_version))
         .with_state(st)
-}
-
-/// Тело ошибки контракта (MODULES.md §0) со статусом.
-struct Fail(StatusCode, ErrorBody);
-
-impl Fail {
-    fn common(code: Code, message: impl Into<String>) -> Fail {
-        // Статусы `Code::status` — из стандартного диапазона.
-        Fail(StatusCode::from_u16(code.status()).expect("статус Code годен"), ErrorBody::new(code, message))
-    }
-}
-
-impl IntoResponse for Fail {
-    fn into_response(self) -> Response {
-        (self.0, Json(self.1)).into_response()
-    }
-}
-
-/// Доменные коды модуля: префикс — имя модуля (MODULES.md §0).
-#[derive(Debug, Clone, Copy)]
-enum HelloCode {
-    NoteTooLong,
-}
-
-impl HelloCode {
-    fn fail(self, message: String) -> Fail {
-        let (status, code, details) = match self {
-            HelloCode::NoteTooLong => (StatusCode::BAD_REQUEST, "hello.note_too_long", json!({ "max": NOTE_MAX })),
-        };
-        Fail(status, ErrorBody { code: code.into(), message, details: Some(details) })
-    }
 }
 
 /// B9: версия ядра в заголовке прокси — только своя; нет заголовка — тоже несовпадение.
@@ -114,7 +84,8 @@ fn raw(b: Result<Bytes, BytesRejection>) -> Result<Bytes, Fail> {
 async fn note_put(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> Result<StatusCode, Fail> {
     let NoteIn { note } = serde_json::from_slice(&raw(b)?).map_err(|e| Fail::common(Code::InvalidBody, e.to_string()))?;
     if note.len() > NOTE_MAX {
-        return Err(HelloCode::NoteTooLong.fail(format!("заметка {} байт, предел {NOTE_MAX}", note.len())));
+        let message = format!("заметка {} байт, предел {NOTE_MAX}", note.len());
+        return Err(Fail::module(400, "hello.note_too_long", message).with_details(json!({ "max": NOTE_MAX })));
     }
     let set = move |d: &mut Data| {
         d.note = note;
