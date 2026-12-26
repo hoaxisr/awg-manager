@@ -13,6 +13,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use awgm_proto::spawn::SpawnError;
+
 use crate::config::Secret;
 use crate::engine::EngineInfo;
 use crate::lines::for_each_line;
@@ -239,25 +241,6 @@ fn redacted(line: &str, secret: &Secret) -> String {
         line.to_owned()
     } else {
         line.replace(secret.expose(), "***")
-    }
-}
-
-/// shoes could not be started.
-#[derive(Debug)]
-pub struct SpawnError {
-    executable: PathBuf,
-    source: io::Error,
-}
-
-impl fmt::Display for SpawnError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.executable.display(), self.source)
-    }
-}
-
-impl Error for SpawnError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.source)
     }
 }
 
@@ -572,7 +555,7 @@ impl Drop for ShoesProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use awgm_devkit::TmpDir;
+    use awgm_devkit::{TmpDir, assert_reaped};
     use crate::engine::{MINIMUM_VERSION, UnsupportedReason};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::ExitStatusExt;
@@ -607,12 +590,6 @@ mod tests {
 
     fn not_ready() -> Event {
         Event::Line("W shoes ended without saying that it was ready".to_owned())
-    }
-
-    fn assert_reaped(pid: u32) {
-        // SAFETY: signal 0 only asks whether the process exists.
-        assert_eq!(-1, unsafe { libc::kill(pid as libc::pid_t, 0) });
-        assert_eq!(Some(libc::ESRCH), io::Error::last_os_error().raw_os_error());
     }
 
     // B5: only a ready engine may be started.

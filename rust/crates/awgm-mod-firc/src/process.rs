@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use awgm_proto::spawn::SpawnError;
+
 use crate::package::{MINIMUM_VERSION, PackageInfo, is_supported};
 
 /// Проверенный запуск существующего `fircd`.
@@ -75,31 +77,6 @@ impl LaunchSpec {
 
     pub fn config(&self) -> &Path {
         &self.config
-    }
-}
-
-/// Ошибка запуска дочернего процесса.
-#[derive(Debug)]
-pub struct SpawnError {
-    executable: PathBuf,
-    source: io::Error,
-}
-
-impl SpawnError {
-    pub fn executable(&self) -> &Path {
-        &self.executable
-    }
-}
-
-impl fmt::Display for SpawnError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.executable.display(), self.source)
-    }
-}
-
-impl Error for SpawnError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.source)
     }
 }
 
@@ -871,7 +848,7 @@ fn await_ready_inner(
 mod tests {
     use super::*;
     use crate::test_script::script;
-    use awgm_devkit::TmpDir;
+    use awgm_devkit::{TmpDir, assert_reaped};
     use std::fs::{self, File};
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
@@ -934,13 +911,6 @@ done
             .read_exact(&mut byte)
             .expect("байт синхронизации читается");
         byte[0]
-    }
-
-    fn assert_reaped(pid: u32) {
-        // SAFETY: kill с сигналом 0 проверяет существование процесса и не
-        // разыменовывает память; pid принадлежал запущенному нами процессу.
-        assert_eq!(-1, unsafe { libc::kill(pid as libc::pid_t, 0) });
-        assert_eq!(Some(libc::ESRCH), io::Error::last_os_error().raw_os_error());
     }
 
     fn wait_until_exited_unreaped(pid: u32) {
@@ -1102,7 +1072,7 @@ done
         let missing = dir.join("missing-fircd");
         let process = spawn_process(&dir, &missing);
         let error = process.expect_err("запуск должен упасть");
-        assert_eq!(error.executable(), missing);
+        assert_eq!(error.executable, missing);
 
         let not_executable = dir.join("not-executable");
         fs::write(&not_executable, "#!/bin/sh\nexit 0\n").expect("файл записывается");
@@ -1113,7 +1083,7 @@ done
         fs::set_permissions(&not_executable, permissions).expect("права файла");
         let process = spawn_process(&dir, &not_executable);
         let error = process.expect_err("запуск без execute должен упасть");
-        assert_eq!(error.executable(), not_executable);
+        assert_eq!(error.executable, not_executable);
     }
 
     // B35: потомки остаются в группе процессов модуля, новая сессия не создаётся.

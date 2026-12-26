@@ -27,7 +27,7 @@ pub use package::{
 pub use pkgops::{PackageOpError, PackageOps, Prepared};
 pub use process::{
     ExitInfo, ExitWatcher, FircdProcess, LaunchRefused, LaunchSpec, ProcessControl, ReadyCancel,
-    ReadyError, SpawnError, TerminateError, TrackedReadyError, WaitError,
+    ReadyError, TerminateError, TrackedReadyError, WaitError,
 };
 pub use system::{
     InitError, MIN_STOP_STANDALONE_TIMEOUT, ReleaseError, ReleaseOutcome, StartOutcome,

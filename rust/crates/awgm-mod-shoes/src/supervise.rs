@@ -4,13 +4,13 @@ use std::io;
 use std::process::ExitStatus;
 use std::sync::Arc;
 
+use awgm_proto::spawn::SpawnError;
 use sha2::{Digest, Sha256};
 
 use crate::config::{Apply, ConfigError, EngineConfig, apply_kind, render};
 use crate::controller::{Client, ControllerError, ReloadError, ReloadStatus};
 use crate::process::{
-    CheckError, ConfigFile, Host, LaunchSpec, ShoesProcess, ShutdownError, SignalError, SpawnError,
-    WaitError,
+    CheckError, ConfigFile, Host, LaunchSpec, ShoesProcess, ShutdownError, SignalError, WaitError,
 };
 
 /// How [`Supervisor::apply`] brought shoes to the wanted configuration.

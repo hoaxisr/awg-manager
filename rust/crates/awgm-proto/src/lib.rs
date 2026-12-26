@@ -28,6 +28,8 @@ pub mod publications;
 #[cfg(feature = "start")]
 pub mod routes;
 #[cfg(feature = "start")]
+pub mod spawn;
+#[cfg(feature = "start")]
 pub mod start;
 #[cfg(feature = "testkit")]
 pub mod testkit;

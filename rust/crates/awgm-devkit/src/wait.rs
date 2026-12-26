@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::panic::Location;
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::mpsc;
 use std::thread;
@@ -49,5 +50,26 @@ pub fn exit_within(mut child: Child, bound: Duration) -> ExitStatus {
             let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
             panic!("процесс {pid} не вышел за {bound:?}");
         }
+    }
+}
+
+/// Процесс `pid` подобран: и зомби от него не осталось.
+pub fn assert_reaped(pid: u32) {
+    assert!(!Path::new(&format!("/proc/{pid}")).exists(), "процесс {pid} не подобран");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Мутация: проверка всегда проходит → красный.
+    #[test]
+    fn unreaped_process_is_noticed() {
+        let mut child = Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        // Работает он ещё или уже зомби — не подобран.
+        assert!(std::panic::catch_unwind(|| assert_reaped(pid)).is_err());
+        child.wait().unwrap();
+        assert_reaped(pid);
     }
 }
