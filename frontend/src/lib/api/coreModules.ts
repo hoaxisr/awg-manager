@@ -36,9 +36,10 @@ export interface ModuleRow {
 	/** Пусто, пока над ним идёт операция. */
 	actions: string[];
 	menu: MenuItem[];
-	card?: { title: { ru: string; en: string }; href: string };
 	/** Файл страницы: только у стороннего, у которого она есть; в адресе — версия. */
 	entry?: string;
+	/** Карточка на «Обзоре»: объявил модуль в манифесте. `href` нет — вести некуда. */
+	card?: { title: L10n; href?: string };
 }
 
 export interface CatalogEntry {

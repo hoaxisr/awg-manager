@@ -132,7 +132,8 @@ async fn run(proc: PathBuf, thermal: PathBuf, bus: Bus, ifaces: Ifaces, view: wa
     let mut tick = interval(STEP);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        tick.tick().await;
+        // Минута — по назначенному времени тика: опоздание чтения сдвинуло бы её на лишний тик.
+        let t = tick.tick().await;
         let cpu_now = parse_stat(&read(&proc.join("stat")));
         let mem = read(&proc.join("meminfo"));
         let sample = Sample {
@@ -150,8 +151,8 @@ async fn run(proc: PathBuf, thermal: PathBuf, bus: Bus, ifaces: Ifaces, view: wa
         while let Some(done) = wifi.try_join_next() {
             temps = done.unwrap_or_default();
         }
-        if viewers && wifi.is_empty() && wifi_at.is_none_or(|t| t.elapsed() >= WIFI_EVERY) {
-            wifi_at = Some(Instant::now());
+        if viewers && wifi.is_empty() && wifi_at.is_none_or(|w| t - w >= WIFI_EVERY) {
+            wifi_at = Some(t);
             let ifaces = ifaces.clone();
             wifi.spawn(async move {
                 // Возраст меньше периода: прошлый наш список к этому тику уже старый.
@@ -347,7 +348,12 @@ mod tests {
         sleep(Duration::from_secs(300)).await;
         assert_eq!(x.f.gets(LIST), before);
         let _panel = x.w.bus.subscribe(SubKind::Panel).unwrap();
-        sleep(Duration::from_secs(180)).await;
+        // Тик 303 обработан на 4 мс позже срока (до 5 мс tokio расписание не сдвигает): следующее чтение
+        // всё равно в тик 363, а не 366.
+        tokio::time::advance(Duration::from_millis(2004)).await;
+        sleep(Duration::from_secs(61)).await;
+        assert_eq!(x.f.gets(LIST) - before, 2);
+        sleep(Duration::from_secs(117)).await;
         let asked = x.f.gets(LIST) - before;
         assert!((3..=4).contains(&asked), "{asked}");
         let v = s.view();

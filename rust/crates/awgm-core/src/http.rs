@@ -3,7 +3,6 @@
 //! структуры ответа их полей не имеют. Модули — список и действия (В9), события панели (В7)
 //! и прокси `/api/m/<имя>/*`.
 
-use std::borrow::Cow;
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
@@ -11,11 +10,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use awgm_proto::catalog::Catalog;
 use awgm_proto::error::{Code, ErrorBody};
-use awgm_proto::events::{CoreEvent, Dep, ModuleState};
-use awgm_proto::exclusive::ExclusiveState;
-use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, MenuItem, Requires, ShellSection, Ui};
+use awgm_proto::events::{CoreEvent, ModuleState};
+use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, Requires, ShellSection};
 use awgm_proto::name::ModuleName;
 use awgm_proto::ports::PortView;
 use awgm_proto::publications::Label;
@@ -36,9 +33,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Semaphore, SetOnce};
 
+mod modules;
 mod pingcheck;
 mod system;
 
+use modules::modules_list;
 pub use system::System;
 #[cfg(test)]
 use system::OFFSET_TIMEOUT;
@@ -57,7 +56,7 @@ use crate::module::ports::{PortKey, Ports};
 use crate::module::publications::{Overview, Publications};
 #[cfg(test)]
 use crate::ndms::firmware::Release;
-use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
+use crate::module::{ActionError, Modules, proxy};
 use crate::tunnel::observe::State as TunnelState;
 use crate::sys::stats::{self, Stats};
 use crate::tunnel::parse;
@@ -465,133 +464,6 @@ async fn stop(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<StatusC
 async fn kmod_reload(State(t): State<Tunnels>) -> Result<StatusCode, ApiError> {
     t.kmod_reload().await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Строка `GET /api/modules` (В9): `reason` и `stderrTail` — только у `failed`,
-/// `waitingFor` — только у `waiting`, исключение — `outdated` вне каталога выпуска (B20) и сторонний
-/// (Q11): причина есть и у него. У повреждённого модуля манифеста нет: название — из каталога выпуска, нет
-/// там — имя; без `version`, `menu` и `ui` пусты. Так же у манифеста чужого контракта, но `version` —
-/// если прочитана.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ModuleOut<'a> {
-    name: &'a ModuleName,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    version: Option<&'a str>,
-    source: &'static str,
-    title: Cow<'a, L10n>,
-    description: &'a L10n,
-    state: ModuleState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    waiting_for: Option<&'a Dep>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stderr_tail: Option<&'a [String]>,
-    actions: Vec<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    exclusive: Option<ExclusiveState>,
-    /// Хук удаления запустить нечем: удаление его пропустит. Обычно ключа нет.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    hookless: bool,
-    menu: &'a [MenuItem],
-    ui: &'a Ui,
-    /// Вход страницы стороннего модуля; у прочих ключа нет (panel B26).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    entry: Option<String>,
-}
-
-/// B25: вход есть, пока есть файл, — читается на каждый ответ. Тот же отказ модуля подряд — одной строкой журнала.
-async fn entry(i: &ModuleInfo) -> Option<String> {
-    let dir = i.pages.clone()?;
-    match tokio::task::spawn_blocking(move || crate::ui::has_entry(&dir)).await.unwrap_or_else(|e| Err(e.into())) {
-        Ok(found) => found.then(|| Some(format!("/_x/{}/{}/index.js", i.name, i.version.as_deref()?)))?,
-        Err(e) => {
-            static SAID: std::sync::Mutex<std::collections::BTreeMap<ModuleName, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
-            let e = e.to_string();
-            let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if said.get(&i.name) != Some(&e) {
-                crate::log::warn(format_args!("модуль {}: вход страницы не читается: {e}", i.name));
-                said.insert(i.name.clone(), e);
-            }
-            None
-        }
-    }
-}
-
-/// B20: прежняя версия модуля, которого в этом выпуске нет (или нет под это ядро), — только удалить.
-const NOT_IN_RELEASE: &str = "в этом выпуске компонента нет";
-/// Каталог выпуска пуст — не прочитан (нет файла, битый, чужая версия, П10): «модуля нет» было
-/// бы ложью и подсказкой удалить живой модуль. Годный каталог без модулей не бывает.
-const CATALOG_UNREAD: &str = "каталог выпуска не прочитан";
-
-/// `busy` — над модулем идёт операция: действий у него нет (В1).
-fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveState>, catalog: &'a Catalog, entry: Option<String>) -> ModuleOut<'a> {
-    use ModuleState::*;
-    static NO_TEXT: L10n = L10n { ru: String::new(), en: String::new() };
-    static NO_UI: Ui = Ui { routes: Vec::new() };
-    let m = i.manifest.as_deref();
-    let failed = i.state == Failed;
-    // «Запустить» решает владелец модуля (F3: ожидание `requires.modules` — нет).
-    let mut actions = Vec::new();
-    if i.startable {
-        actions.push("start");
-    }
-    if matches!(i.state, Starting | Running | Waiting) {
-        actions.push("stop");
-    }
-    if m.is_some() && matches!(i.state, Stopped | Failed | Waiting | Outdated) {
-        actions.push("reset");
-    }
-    let in_release = catalog.get(i.name.as_str()).is_some_and(|e| e.archives.contains_key(ARCH));
-    if i.source == Source::Disk {
-        // Сторонний обновляется по своей ссылке (Q15); у повреждённого её не прочитать.
-        if in_release || i.name.is_third_party() && !i.broken() {
-            actions.push("install");
-        }
-        actions.push("uninstall");
-    }
-    if busy {
-        actions.clear();
-    }
-    ModuleOut {
-        name: &i.name,
-        version: i.version.as_deref(),
-        source: match i.source {
-            Source::Disk if i.name.is_third_party() => "thirdParty",
-            Source::Disk => "catalog",
-            #[cfg(feature = "dev")]
-            Source::Flag => "flag",
-        },
-        title: match (m, catalog.get(i.name.as_str())) {
-            (Some(m), _) => Cow::Borrowed(&m.title),
-            (None, Some(e)) => Cow::Borrowed(&e.title),
-            (None, None) => Cow::Owned(L10n { ru: i.name.to_string(), en: i.name.to_string() }),
-        },
-        description: m.map_or(&NO_TEXT, |m| &m.description),
-        state: i.state,
-        reason: i.reason.as_deref().filter(|_| failed || i.state == Outdated).or((i.state == Outdated && !in_release)
-            .then_some(if catalog.modules.is_empty() { CATALOG_UNREAD } else { NOT_IN_RELEASE })),
-        waiting_for: i.waiting_for.as_ref().filter(|_| i.state == Waiting),
-        stderr_tail: failed.then_some(i.stderr_tail.as_slice()),
-        actions,
-        exclusive,
-        hookless: i.hookless,
-        menu: m.map_or(&[], |m| &m.menu),
-        ui: m.map_or(&NO_UI, |m| &m.ui),
-        entry,
-    }
-}
-
-async fn modules_list(State(a): State<App>) -> Response {
-    let list = a.modules.list();
-    let op = a.installer.view().operation;
-    let mut out = Vec::with_capacity(list.len());
-    for i in &list {
-        let busy = op.as_ref().is_some_and(|(n, _)| n.as_ref() == Some(&i.name));
-        out.push(module_out(i, busy, a.exclusive.view(&i.name).await, a.installer.catalog(), entry(i).await));
-    }
-    Json(out).into_response()
 }
 
 #[derive(Serialize)]
@@ -1091,6 +963,8 @@ async fn module_proxy(State(a): State<App>, Extension(entry): Extension<Entry>, 
 
 #[cfg(test)]
 mod tests {
+    mod modules;
+
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
@@ -1108,6 +982,7 @@ mod tests {
     use crate::bus::Event;
     use crate::tunnel::world::{World, test_world};
     use crate::tunnel::{conf, supervisor};
+    use awgm_proto::catalog::Catalog;
     use awgm_proto::manifest::{Foreign, Manifest};
     use std::sync::Arc;
 
@@ -1615,51 +1490,6 @@ mod tests {
         }
     }
 
-    // B14, B20. Повреждённый модуль — название из каталога выпуска, нет там — имя; `outdated`
-    // вне каталога или без архива под это ядро — «в этом выпуске компонента нет» и без «Обновить», с
-    // архивом — без причины. Мутации: название всегда имя; причина всем `outdated`; причина никому;
-    // причина только по имени в каталоге → красный.
-    #[tokio::test]
-    async fn modules_list_broken_and_outdated_rows() {
-        let mut x = hx().await;
-        let h = "0".repeat(64);
-        let other = if ARCH == "mipsel" { "mips" } else { "mipsel" };
-        let entry = |n: &str, ru: &str, arch: &str| {
-            json!({"name": n, "title": {"ru": ru, "en": n}, "description": {"ru": "", "en": ""}, "group": "system", "requires": [],
-                "archives": {arch: {"url": "https://h/a", "size": 1, "unpackedSize": 1, "sha256": h}}})
-        };
-        let c = json!({"version": crate::VERSION, "modules": [entry("aa", "Альфа", ARCH), entry("pp", "Пэ", ARCH), entry("qq", "Ку", other)]});
-        x.catalog = awgm_proto::catalog::Catalog::parse(c.to_string().as_bytes()).unwrap();
-        let d = x.d.join("mods");
-        let old = |name: &str| {
-            let mut i = test_module(&d, name, "exec sleep 1000");
-            Arc::make_mut(&mut i.manifest).version = "0.0.1".into();
-            i
-        };
-        let broken = |n: &str| Found::Broken(Broken { name: n.parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
-        let mut tap = x.w.bus.tap();
-        let reg = Registry::new(vec![broken("aa"), broken("zz"), Found::Ok(old("oo")), Found::Ok(old("pp")), Found::Ok(old("qq"))]).unwrap();
-        let m = x.registry(reg);
-        // Чужая версия не отдаётся и до того, как владелец поставил `outdated`. Мутация: отбирать по состоянию → красный.
-        assert_eq!(m.live_ui(), [("aa".parse().unwrap(), None), ("zz".parse().unwrap(), None)]);
-        until(&mut tap, &m, "oo", ModuleState::Outdated).await;
-        until(&mut tap, &m, "pp", ModuleState::Outdated).await;
-        until(&mut tap, &m, "qq", ModuleState::Outdated).await;
-        let (s, v) = x.call("GET", "/api/modules", None).await;
-        assert_eq!(s, StatusCode::OK);
-        let row = |n: &str| v.as_array().unwrap().iter().find(|r| r["name"] == n).unwrap().clone();
-        let (aa, zz, pp) = (row("aa"), row("zz"), row("pp"));
-        assert_eq!((&aa["title"], &aa["state"], aa.get("version")), (&json!({"ru": "Альфа", "en": "aa"}), &json!("failed"), None), "{aa}");
-        assert_eq!(&zz["title"], &json!({"ru": "zz", "en": "zz"}), "{zz}");
-        for r in [row("oo"), row("qq")] {
-            assert_eq!((&r["state"], &r["reason"], &r["actions"]), (&json!("outdated"), &json!("в этом выпуске компонента нет"), &json!(["reset", "uninstall"])), "{r}");
-        }
-        assert_eq!((&pp["state"], pp.get("reason"), &pp["actions"]), (&json!("outdated"), None, &json!(["reset", "install", "uninstall"])), "{pp}");
-        // Файлы страниц — всех, кроме `outdated` (panel B2). Мутация: отдавать и их → красный.
-        assert_eq!(m.live_ui(), [("aa".parse().unwrap(), None), ("zz".parse().unwrap(), None)]);
-        m.shutdown().await;
-    }
-
     // B29. Мутации: архив не под `ARCH` не отсеян; `url` чужой архитектуры; `installed` всегда
     // false или true → красный.
     #[tokio::test]
@@ -1683,119 +1513,6 @@ mod tests {
             json!({"name": name, "title": {"ru": "Т", "en": "T"}, "description": {"ru": "р", "en": "d"}, "group": "servers", "author": "Автор", "url": url, "installed": installed})
         };
         assert_eq!(v["external"], json!([row("x-aa", "https://h/aa?v=1", true), row("x-bb", "https://h/bb", false)]));
-        m.shutdown().await;
-    }
-
-    // Q11, Q14. Мутации: `source` всем с диска `catalog`; причина `outdated` стороннего — от каталога
-    // выпуска → красный.
-    #[tokio::test]
-    async fn modules_list_third_party_rows() {
-        let mut x = hx().await;
-        let third = |name: &str, contract| {
-            let mut i = test_module(&x.d.join("mods"), name, "exec sleep 1000");
-            let m = Arc::make_mut(&mut i.manifest);
-            (m.version, m.contract, m.author) = ("0.4.1".into(), Some(contract), Some("a".into()));
-            Found::Ok(i)
-        };
-        let bad = Found::Broken(Broken { name: "x-bad".parse().unwrap(), version: None, reason: "файлы компонента повреждены: x".into() });
-        let foreign = |n: &str, v: Option<&str>| Found::Foreign(Foreign { name: n.parse().unwrap(), version: v.map(str::to_owned) });
-        let reg = Registry::new(vec![third("x-foo", 1), third("x-new", 2), bad, foreign("x-too", Some("2.0")), foreign("x-two", None)]).unwrap();
-        let m = x.registry(reg);
-        m.sync().await;
-        let (_, v) = x.call("GET", "/api/modules", None).await;
-        let rows: Vec<Value> = v.as_array().unwrap().iter().map(|r| json!([r["name"], r["source"], r["state"], r["version"], r["reason"]])).collect();
-        let want = [
-            json!(["x-bad", "thirdParty", "failed", null, "файлы компонента повреждены: x"]),
-            json!(["x-foo", "thirdParty", "starting", "0.4.1", null]),
-            json!(["x-new", "thirdParty", "outdated", "0.4.1", "нужна версия компонента для контракта 1"]),
-            json!(["x-too", "thirdParty", "outdated", "2.0", "нужна версия компонента для контракта 1"]),
-            json!(["x-two", "thirdParty", "outdated", null, "нужна версия компонента для контракта 1"]),
-        ];
-        assert_eq!(rows, want);
-        // Мутации: версия не отдаётся; `x-bad` без версии — как модуль каталога → красный.
-        assert_eq!(m.live_ui(), [("x-foo".parse().unwrap(), Some("0.4.1".to_owned()))]);
-        // Что не прочитано, не выдумано: название — имя, версии нет.
-        let bare = json!({
-            "name": "x-two", "source": "thirdParty", "title": {"ru": "x-two", "en": "x-two"}, "description": {"ru": "", "en": ""},
-            "state": "outdated", "reason": "нужна версия компонента для контракта 1", "actions": ["install", "uninstall"], "hookless": true, "menu": [], "ui": {"routes": []}
-        });
-        assert_eq!(v[4], bare);
-        m.shutdown().await;
-    }
-
-    // B25, B26. Мутации: поле всегда; без `.gz`; вход модулю каталога или чужого контракта; наличие не с диска
-    // на каждый ответ → красный.
-    #[tokio::test]
-    async fn modules_list_entry_only_with_index_js() {
-        let mut x = hx().await;
-        // Каталог модулей — тот, из которого раздаёт `gate`.
-        let d = x.d.join("panel/opt/lib/awg-manager/modules");
-        let at = |name: &str, contract: Option<u32>| {
-            let mut i = test_module(&d, name, "exec sleep 1000");
-            let m = Arc::make_mut(&mut i.manifest);
-            if let Some(c) = contract {
-                (m.version, m.contract, m.author) = ("0.4.1".into(), Some(c), Some("a".into()));
-            }
-            let version = d.join(name).join(&m.version);
-            std::fs::create_dir_all(version.join("ui")).unwrap();
-            // Как на роутере: `dir` — ссылка `current` рядом с каталогом версии.
-            std::os::unix::fs::symlink(".", i.dir.join("current")).unwrap();
-            i.dir = i.dir.join("current");
-            (Found::Ok(i), version.join("ui"))
-        };
-        let (own, own_ui) = at("hello", None);
-        let (old, old_ui) = at("x-old", Some(2));
-        let (foo, ui) = at("x-foo", Some(1));
-        for p in [&own_ui, &old_ui] {
-            std::fs::write(p.join("index.js"), "").unwrap();
-        }
-        #[allow(unused_mut, reason = "без `dev` добавлять нечего")]
-        let mut all = vec![own, old, foo];
-        // `serve --module` dev-ядра: каталога версии раздача не видит — адреса нет.
-        #[cfg(feature = "dev")]
-        {
-            let (mut flag, ui) = at("x-dev", Some(1));
-            std::fs::write(ui.join("index.js"), "").unwrap();
-            if let Found::Ok(i) = &mut flag {
-                i.source = Source::Flag;
-            }
-            all.push(flag);
-        }
-        let m = x.registry(Registry::new(all).unwrap());
-        let (panel, gate) = x.gate();
-        gate.open(x.app.clone(), x.access.auth.clone(), m.clone());
-        let entries = async || {
-            let (_, v) = x.call("GET", "/api/modules", None).await;
-            v.as_array().unwrap().iter().filter_map(|r| Some(json!([r["name"], r.get("entry")?]))).collect::<Vec<_>>()
-        };
-        assert_eq!(entries().await, Vec::<Value>::new());
-        let want = [json!(["x-foo", "/_x/x-foo/0.4.1/index.js"])];
-        for file in ["index.js", "index.js.gz"] {
-            std::fs::write(ui.join(file), "").unwrap();
-            assert_eq!(entries().await, want, "{file}");
-            // По названному адресу вход отдаётся.
-            let peer = Peer { remote: "192.168.1.5:40000".parse().unwrap(), local: "192.168.1.1:80".parse().unwrap() };
-            let mut r = Request::builder().uri("/_x/x-foo/0.4.1/index.js").header("accept-encoding", "gzip").extension(ConnectInfo(peer));
-            r = r.header("host", "192.168.1.1");
-            assert_eq!(panel.clone().oneshot(r.body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK, "{file}");
-            std::fs::remove_file(ui.join(file)).unwrap();
-            assert_eq!(entries().await, Vec::<Value>::new(), "без {file}");
-        }
-        m.shutdown().await;
-    }
-
-    // M5: каталог не прочитан — `outdated` получает «каталог выпуска не прочитан», а не «модуля
-    // нет». Мутация: причина всегда «в этом выпуске компонента нет» → красный.
-    #[tokio::test]
-    async fn modules_list_outdated_with_unread_catalog() {
-        let mut x = hx().await;
-        let mut old = test_module(&x.d.join("mods"), "oo", "exec sleep 1000");
-        Arc::make_mut(&mut old.manifest).version = "0.0.1".into();
-        let mut tap = x.w.bus.tap();
-        let m = x.modules(vec![old]);
-        until(&mut tap, &m, "oo", ModuleState::Outdated).await;
-        let (_, v) = x.call("GET", "/api/modules", None).await;
-        assert_eq!((&v[0]["state"], &v[0]["reason"]), (&json!("outdated"), &json!("каталог выпуска не прочитан")), "{v}");
         m.shutdown().await;
     }
 
