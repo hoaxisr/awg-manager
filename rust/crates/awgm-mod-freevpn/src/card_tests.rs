@@ -1,6 +1,6 @@
 use super::*;
 use crate::api::{self, tests::sample_account, tests::test_state};
-use crate::data::ModuleData;
+use crate::data::{HISTORY_MAX, HISTORY_SPARE, ModuleData, SwapLog};
 use awgm_proto::testkit::{FakeCore, ask, assert_card};
 use serde_json::{Value, json};
 
@@ -161,19 +161,110 @@ async fn card_carries_no_secrets() {
     assert_eq!(v["rows"][7]["label"]["ru"], "Замена сервера");
 }
 
-// Мутации: не публиковать `freevpn.card` с состоянием или на событии своего туннеля → красный.
+fn swap_log(records: &[(u64, bool)]) -> SwapLog {
+    let items: Vec<Value> = records
+        .iter()
+        .map(|(at, unsure)| {
+            json!({"at": at, "auto": true, "oldEndpoint": "a:1", "newEndpoint": "b:2", "unsure": unsure})
+        })
+        .collect();
+    serde_json::from_value(json!({"total": items.len(), "items": items})).unwrap()
+}
+
+/// Значение строки замены при такой истории единственного туннеля WARP.
+async fn swap_row(records: Vec<(u64, bool)>) -> Value {
+    let (_dir, fake, st) = test_state("fv-card-swaps").await;
+    fake.rule("GET", "/tunnels", 200, json!([tunnel("t-aaaaaa", "WARP", "ok")]));
+    own(&st, &["t-aaaaaa"]).await;
+    st.auto().own.insert("t-aaaaaa".into(), "162.159.192.1:2408".into());
+    st.update(move |d| {
+        d.swaps.insert("t-aaaaaa".into(), swap_log(&records));
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let (_, v) = ask(api::router(st), "GET", CARD, "").await;
+    v["rows"][1]["value"]["ru"].clone()
+}
+
+// B80. Мутации: считать `unsure`; не ставить `+` на полной истории; ставить его при старой записи в
+// ней; считать «сутки» по отставшим часам → красный.
+#[tokio::test]
+async fn card_swaps_of_a_day() {
+    let now = u64::try_from(unix_now()).unwrap();
+    let young = |n: usize| vec![(now - 60, false); n];
+    let full = HISTORY_MAX + HISTORY_SPARE;
+    assert_eq!(swap_row(vec![(now - 60, false), (now - 30, true)]).await, "Включена, замен за сутки: 1");
+    assert_eq!(swap_row(young(full - 1)).await, format!("Включена, замен за сутки: {}", full - 1));
+    assert_eq!(swap_row(young(full)).await, format!("Включена, замен за сутки: {full}+"));
+    let mut old = young(full);
+    old[0].0 = now - 90_000;
+    assert_eq!(swap_row(old).await, format!("Включена, замен за сутки: {}", full - 1));
+    assert_eq!(swap_row(vec![(now + 3600, false)]).await, "Включена");
+}
+
+// B80. Мутация: брать `is_active` вместо `phase` → красный.
+#[tokio::test]
+async fn card_quiet_search_is_not_shown() {
+    let (_dir, fake, st) = test_state("fv-card-quiet").await;
+    fake.rule("GET", "/tunnels", 200, json!([tunnel("t-aaaaaa", "WARP", "waiting")]));
+    own(&st, &["t-aaaaaa"]).await;
+    let word = async || ask(api::router(st.clone()), "GET", CARD, "").await.1["rows"][0]["value"]["ru"].clone();
+    {
+        let book = &mut st.auto().book;
+        book.failed("t-aaaaaa", "a:1");
+        book.start_next();
+        book.key_turn("t-aaaaaa", true, true);
+    }
+    assert_eq!(word().await, "Меняем сервер");
+    // Второй раз за обрыв свободного ключа нет: поиск идёт молча.
+    st.auto().book.key_turn("t-aaaaaa", true, true);
+    assert_eq!(word().await, "Проверяем");
+}
+
+// B80. Мутация: отказ ядра отдавать пустой карточкой → красный.
+#[tokio::test]
+async fn card_without_tunnels_of_the_core_is_an_error() {
+    let (_dir, fake, st) = test_state("fv-card-down").await;
+    fake.rule("GET", "/tunnels", 500, json!({"code": "internal", "message": "нет"}));
+    let (status, v) = ask(api::router(st), "GET", CARD, "").await;
+    assert_eq!((status, &v["code"]), (503, &json!("unavailable")), "{v}");
+}
+
+// B80. Мутация: не укорачивать имя → красный.
+#[tokio::test]
+async fn card_cuts_a_long_name() {
+    let (_dir, fake, st) = test_state("fv-card-long").await;
+    fake.rule("GET", "/tunnels", 200, json!([tunnel("t-aaaaaa", &"я".repeat(256), "ok")]));
+    own(&st, &["t-aaaaaa"]).await;
+    let (_, v) = ask(api::router(st), "GET", CARD, "").await;
+    assert_card(&v, &[]);
+    assert_eq!(v["rows"][0]["label"], json!(format!("{}…", "я".repeat(127))));
+    assert_eq!(v["rows"][0]["value"]["ru"], "Работает");
+}
+
+// B80. Мутации: карточка на любую причину; не публиковать её вовсе; публиковать на чужой туннель, на
+// удаление или на сверку часов без перемен → счёт не тот.
 #[tokio::test]
 async fn card_invalidated_on_change() {
     let (_dir, fake, st) = test_state("fv-card-events").await;
     own(&st, &["t-aaaaaa"]).await;
     st.auto().own.insert("t-aaaaaa".into(), "162.159.192.1:2408".into());
+    publish_state(&st, "ready").await;
+    for reason in ["iface_changed", "scan_finished", "find_junk_stage", "account_license", "proton_clock_ok"] {
+        publish_state(&st, reason).await;
+    }
+    assert_eq!(publications(&fake), ["ready"]);
+
     let body = r#"{"tunnelId":"t-aaaaaa","enabled":false}"#;
     let (s, v) = ask(api::router(st.clone()), "POST", "/api/m/freevpn/autoswap", body).await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(publications(&fake), ["autoswap_switched"]);
+    assert_eq!(publications(&fake), ["ready", "autoswap_switched"]);
 
-    let event = |id: &str| CoreEvent::TunnelChanged { id: id.parse().unwrap() };
-    on_event(&st, &event("t-ffffff")).await;
-    on_event(&st, &event("t-aaaaaa")).await;
-    assert_eq!(publications(&fake), ["autoswap_switched", "tunnel"]);
+    let id = |id: &str| id.parse().unwrap();
+    on_event(&st, &CoreEvent::TunnelChanged { id: id("t-ffffff") }).await;
+    on_event(&st, &CoreEvent::TunnelDeleted { id: id("t-aaaaaa") }).await;
+    on_event(&st, &CoreEvent::ClockSet {}).await;
+    on_event(&st, &CoreEvent::TunnelChanged { id: id("t-aaaaaa") }).await;
+    assert_eq!(publications(&fake), ["ready", "autoswap_switched", "tunnel"]);
 }

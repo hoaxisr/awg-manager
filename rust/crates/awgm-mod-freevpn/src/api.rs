@@ -90,6 +90,8 @@ pub struct St {
     op_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
     retiring_ids: Arc<std::sync::Mutex<BTreeSet<String>>>,
     auto: Arc<std::sync::Mutex<Auto>>,
+    /// Что карточка показывала при последней инвалидации (B80).
+    pub(crate) card_shown: Arc<std::sync::Mutex<Option<crate::card::Shown>>>,
 }
 
 struct RetireInFlightGuard {
@@ -161,6 +163,7 @@ impl St {
             op_tx: Arc::new(std::sync::Mutex::new(None)),
             retiring_ids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
             auto: Arc::default(),
+            card_shown: Arc::default(),
         }
     }
 
@@ -364,7 +367,7 @@ impl St {
         tokio::select! {
             biased;
             () = self.fetch.stopped() => {}
-            () = crate::card::publish_state(&self.core, reason) => {}
+            () = crate::card::publish_state(self, reason) => {}
         }
     }
 
@@ -810,15 +813,7 @@ fn autoswap_out(data: &ModuleData, auto: &Auto, id: &str) -> Option<AutoswapOut>
     Some(AutoswapOut {
         tunnel_id: id.to_owned(),
         enabled: !data.autoswap_off.contains(id),
-        phase: if auto.book.is_quiet(id) {
-            "idle"
-        } else if auto.book.is_active(id) {
-            "running"
-        } else if auto.book.is_queued(id) {
-            "queued"
-        } else {
-            "idle"
-        },
+        phase: auto.book.phase(id),
         next_in: auto.book.next_in(id),
         since: data.server_since(id, server),
         total: log.map_or(0, |l| l.total),

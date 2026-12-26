@@ -11,6 +11,7 @@ pub mod fetch;
 pub mod get_warp;
 mod log;
 pub mod module;
+mod phase;
 pub mod proton;
 pub mod proton_http;
 mod retire;

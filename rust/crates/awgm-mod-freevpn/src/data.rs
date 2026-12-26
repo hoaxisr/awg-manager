@@ -109,7 +109,7 @@ pub const HISTORY_MAX: usize = 20;
 
 /// Сколько записей файл держит сверх [`HISTORY_MAX`]: столько смен одной операции могут оказаться
 /// отменёнными — неподтверждённая и та, вместо которой вернули прежний сервер.
-const HISTORY_SPARE: usize = 2;
+pub(crate) const HISTORY_SPARE: usize = 2;
 
 /// Итог автоподмены: говорит проверка туннеля в ядре, а не ответ на запись.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
