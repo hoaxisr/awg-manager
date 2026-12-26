@@ -400,6 +400,7 @@
 	"components_third_missing": "Не хватает: {names}. Без этого компонент не запустится.",
 	"components_third_install": "Установить",
 	"components_third_name": "Название",
+	"components_third_check_named": "Проверить «{name}»",
 	"components_third_author": "Автор",
 	"components_third_version": "Версия",
 	"components_third_version_installed": "установлена {version}",

@@ -394,6 +394,7 @@
 	"components_third_missing": "Missing: {names}. The component will not start without this.",
 	"components_third_install": "Install",
 	"components_third_name": "Name",
+	"components_third_check_named": "Check “{name}”",
 	"components_third_author": "Author",
 	"components_third_version": "Version",
 	"components_third_version_installed": "{version} is installed",
