@@ -13,16 +13,22 @@ mod package;
 mod pkgops;
 mod process;
 pub mod proxy;
+mod system;
 
 pub use ipk::{IpkError, version_from_ipk};
 pub use opkg::{MetadataError, PackageRecord, newest_record};
-pub use oplock::{Action, OpGuard, OpLock, OpStatus};
+pub use oplock::{Action, OpGuard, OpLock, OpStatus, OwnedOpGuard};
 pub use package::{
-    MINIMUM_VERSION, PackageInfo, PackageStateError, UnsupportedReason, compare_versions, detect,
-    is_supported,
+    MINIMUM_VERSION, PackageInfo, PackageStateError, UnsupportedReason, binary_path,
+    compare_versions, detect, is_supported,
 };
 pub use pkgops::{PackageOpError, PackageOps, Prepared};
 pub use process::{
-    ExitInfo, FircdProcess, LaunchRefused, LaunchSpec, ReadyError, ShutdownError, SpawnError,
-    TerminateError, WaitError,
+    ExitInfo, ExitWatcher, FircdProcess, LaunchRefused, LaunchSpec, ProcessControl, ReadyCancel,
+    ReadyError, SpawnError, TerminateError, TrackedReadyError, WaitError,
+};
+pub use system::{
+    InitError, MIN_STOP_STANDALONE_TIMEOUT, ReleaseError, ReleaseOutcome, StartOutcome,
+    StopOutcome, disabled_present, remove_disabled, run_release, set_disabled, start_standalone,
+    stop_standalone,
 };

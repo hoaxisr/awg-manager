@@ -227,10 +227,10 @@ mod tests {
         let h = H::new("b39pkg").await;
         let m = h.started().await;
         let root = h.package_root();
-        write_control(&root, "0.9.3-1");
+        write_control(&root, "0.10.0-1");
         let (st, v) = h.status().await;
         assert_eq!(st, 200, "{v}");
-        assert_eq!(v, json!({"state": "ready", "version": "0.9.3-1", "minVersion": MINIMUM_VERSION}));
+        assert_eq!(v, json!({"state": "ready", "version": "0.10.0-1", "minVersion": MINIMUM_VERSION}));
         write_control(&root, "0.9.2-1");
         let (st, v) = h.status().await;
         assert_eq!(st, 200, "{v}");
