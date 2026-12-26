@@ -1582,5 +1582,12 @@
 	"overview_traffic_empty": "Нет включённых туннелей",
 	"overview_traffic_rx_total": "Принято",
 	"overview_traffic_tx_total": "Отдано",
-	"overview_traffic_load_error": "Не удалось получить историю трафика"
+	"overview_traffic_load_error": "Не удалось получить историю трафика",
+	"overview_title_system": "Система",
+	"overview_title_traffic": "Трафик туннелей",
+	"overview_card_state": "Состояние",
+	"overview_card_load_error": "Не удалось получить карточку",
+	"overview_card_timeout": "Компонент не ответил за 5 секунд",
+	"overview_card_invalid": "Компонент прислал негодный ответ",
+	"overview_card_reset_order": "Сбросить порядок карточек"
 }

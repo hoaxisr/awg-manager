@@ -1534,5 +1534,12 @@
 	"overview_traffic_empty": "No enabled tunnels",
 	"overview_traffic_rx_total": "Received",
 	"overview_traffic_tx_total": "Sent",
-	"overview_traffic_load_error": "Could not load traffic history"
+	"overview_traffic_load_error": "Could not load traffic history",
+	"overview_title_system": "System",
+	"overview_title_traffic": "Tunnel traffic",
+	"overview_card_state": "Status",
+	"overview_card_load_error": "Could not load the card",
+	"overview_card_timeout": "The component did not answer within 5 seconds",
+	"overview_card_invalid": "The component sent an invalid response",
+	"overview_card_reset_order": "Reset card order"
 }
