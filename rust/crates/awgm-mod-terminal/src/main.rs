@@ -56,185 +56,83 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use awgm_devkit::TmpDir;
+    use awgm_devkit::rig::{Rig, Running, Stop, Vars, within};
+    use awgm_devkit::wired::{refuses_connections, wired};
+    use awgm_proto::VERSION;
     use awgm_proto::manifest::{Manifest, MenuItem, Section, ShellSection, stamp};
-    use awgm_proto::testkit::FakeCore;
-    use awgm_proto::{VERSION, env as ev};
-    use serde_json::{Value, json};
-    use std::collections::HashMap;
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-    use std::path::PathBuf;
     use std::time::Duration;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::UnixStream;
-    use tokio::sync::{mpsc, oneshot};
-    use tokio::task::JoinHandle;
+    use tokio::sync::oneshot;
 
-    use crate::pty::tests::{STAY, from_child, line, within};
+    use crate::pty::tests::{STAY, from_child, line};
     use crate::session::tests::{Killed, dead, pair_cfg, sh_cfg};
     use crate::ws::tests::Win;
 
     const NET: Net = Net { ping: ws::PING_EVERY, pong: ws::PONG_BOUND };
 
-    fn no_login() -> Cfg {
-        Cfg::login(&[])
+    async fn rig(name: &str) -> Rig {
+        Rig::new(name, NAME).await
     }
 
-    /// Фейк ядра на сокете в `TmpDir` и окружение §0. Имена сокетов короткие — предел `sun_path`.
-    struct H {
-        d: TmpDir,
-        fake: FakeCore,
-        env: HashMap<&'static str, String>,
+    fn no_login(get: Vars, stop: Stop) -> impl Future<Output = u8> + Send {
+        run(get, stop, Cfg::login(&[]), NET)
     }
 
-    /// Запущенный модуль.
-    struct Running {
-        task: JoinHandle<u8>,
-        stop: oneshot::Sender<()>,
-    }
-
-    impl Running {
-        async fn stop(self) -> u8 {
-            self.stop.send(()).unwrap();
-            self.task.await.unwrap()
-        }
-    }
-
-    impl H {
-        async fn new(name: &str) -> H {
-            let d = TmpDir::new(name);
-            let fake = FakeCore::start(&d.join("c.sock")).await;
-            let p = |s: &str| d.join(s).to_string_lossy().into_owned();
-            let env = HashMap::from([
-                (ev::CORE_SOCK, p("c.sock")),
-                (ev::MODULE_SOCK, p("m.sock")),
-                (ev::MODULE_DIR, p("mod")),
-                (ev::DATA_FILE, p("terminal.json")),
-                (ev::RUN_DIR, p("run")),
-                (ev::CORE_VERSION, VERSION.to_owned()),
-            ]);
-            H { d, fake, env }
-        }
-
-        fn sock(&self) -> PathBuf {
-            self.d.join("m.sock")
-        }
-
-        fn spawn(&self, cfg: Cfg) -> Running {
-            let env = self.env.clone();
-            let (stop, rx) = oneshot::channel::<()>();
+    /// `run` в своём рантайме на отдельном потоке: рантайм снят сразу после возврата, как процесс
+    /// модуля. Возврат — остановка и код.
+    fn apart(h: &Rig, cfg: Cfg) -> (oneshot::Sender<()>, oneshot::Receiver<u8>) {
+        let env = h.env.clone();
+        let (stop, rx) = oneshot::channel::<()>();
+        let (code, exited) = oneshot::channel();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let stopped = async move {
                 let _ = rx.await;
             };
-            Running { task: tokio::spawn(run(move |k| env.get(k).cloned(), stopped, cfg, NET)), stop }
-        }
-
-        /// `run` в своём рантайме на отдельном потоке: рантайм снят сразу после возврата, как процесс
-        /// модуля. Возврат — остановка и код.
-        fn apart(&self, cfg: Cfg) -> (oneshot::Sender<()>, oneshot::Receiver<u8>) {
-            let env = self.env.clone();
-            let (stop, rx) = oneshot::channel::<()>();
-            let (code, exited) = oneshot::channel();
-            std::thread::spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-                let stopped = async move {
-                    let _ = rx.await;
-                };
-                let c = rt.block_on(run(move |k| env.get(k).cloned(), stopped, cfg, NET));
-                drop(rt);
-                let _ = code.send(c);
-            });
-            (stop, exited)
-        }
-
-        /// Канал, в который придёт приём фейком `POST /ready`.
-        fn ready(&self) -> mpsc::UnboundedReceiver<()> {
-            let (tx, ready) = mpsc::unbounded_channel();
-            self.fake.on("POST", "/ready", move |_| {
-                let _ = tx.send(());
-            });
-            ready
-        }
-
-        async fn win(&self) -> Win<UnixStream> {
-            Win::new(UnixStream::connect(self.sock()).await.unwrap(), "client=client-A").await
-        }
-
-        /// `run` до приёма фейком `POST /ready`; модуль вышел раньше — провал с его кодом.
-        async fn started(&self, cfg: Cfg) -> Running {
-            let mut ready = self.ready();
-            let mut m = self.spawn(cfg);
-            tokio::select! {
-                _ = ready.recv() => {}
-                c = &mut m.task => panic!("модуль вышел до ready: {c:?}"),
-            }
-            m
-        }
+            let c = rt.block_on(run(move |k| env.get(k).cloned(), stopped, cfg, NET));
+            drop(rt);
+            let _ = code.send(c);
+        });
+        (stop, exited)
     }
 
-    // B1–B3. Старый файл сокета на месте — снимается. Файл данных: нет — не создаётся, есть — не
-    // читается. Мутации: `awgm_store::load` → на чужом содержимом выход до ready; создать
-    // `AWGM_RUN_DIR`; `ready` до `events`; сокет без chmod — красный.
-    #[tokio::test]
-    async fn terminal_start_reaches_ready_without_data_file() {
-        for data in [None, Some("чужое")] {
-            let h = H::new("start").await;
-            std::fs::write(h.sock(), b"old").unwrap();
-            let file = h.d.join("terminal.json");
-            if let Some(text) = data {
-                std::fs::write(&file, text).unwrap();
-            }
-            let m = h.started(no_login()).await;
-            let meta = std::fs::metadata(h.sock()).unwrap();
-            assert_eq!((meta.file_type().is_socket(), meta.permissions().mode() & 0o777), (true, 0o600));
-            let got: Vec<(String, String)> = h.fake.requests().into_iter().map(|r| (r.method, r.path)).collect();
-            assert_eq!(got, [("GET", "/events"), ("POST", "/ready")].map(|(m, p)| (m.to_owned(), p.to_owned())));
-            assert_eq!(m.stop().await, exit::OK);
-            assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), data);
-            assert!(!h.d.join("run").exists());
-        }
+    async fn win(h: &Rig) -> Win<UnixStream> {
+        Win::new(UnixStream::connect(h.sock()).await.unwrap(), "client=client-A").await
     }
 
-    // Запрос через прокси не повисает: незнакомый путь — 404 в форме контракта (MODULES.md §0).
-    // Мутация: без `fallback` → тело пустое, красный.
+    // B1, B3: каркас подключён. Мутация: `ws::router` без `routes::same_version` → красный.
     #[tokio::test]
-    async fn terminal_unknown_path_404() {
-        let h = H::new("404").await;
-        let m = h.started(no_login()).await;
-        let mut s = UnixStream::connect(h.sock()).await.unwrap();
-        let head = format!("GET /api/m/terminal/x HTTP/1.1\r\nhost: localhost\r\nawgm-core-version: {VERSION}\r\nconnection: close\r\n\r\n");
-        s.write_all(head.as_bytes()).await.unwrap();
-        let mut got = String::new();
-        s.read_to_string(&mut got).await.unwrap();
-        let (head, body) = got.split_once("\r\n\r\n").unwrap();
-        assert!(head.starts_with("HTTP/1.1 404 "), "{head}");
-        assert_eq!(serde_json::from_str::<Value>(body).unwrap()["code"], json!("not_found"));
+    async fn terminal_is_wired() {
+        wired(async || rig("wired").await, no_login, ws::CLOSE_PATH).await;
+    }
+
+    // B2. Файл данных модулю не нужен: чужой не читается, каталог `AWGM_RUN_DIR` не создаётся.
+    // Мутации: `awgm_store::load` → выход до ready; создать `AWGM_RUN_DIR` → красный.
+    #[tokio::test]
+    async fn terminal_does_not_read_a_data_file() {
+        let h = rig("start").await;
+        std::fs::write(h.data(), "чужое").unwrap();
+        let m = h.started(no_login).await;
+        assert_eq!(h.requests(), ["GET /events", "POST /ready"]);
         assert_eq!(m.stop().await, exit::OK);
-    }
-
-    // Мутация: на `CoreGone` выходить с 0 → красный.
-    #[tokio::test]
-    async fn terminal_core_gone_exits_75() {
-        let h = H::new("gone").await;
-        let m = h.started(no_login()).await;
-        h.fake.refuse_events(true);
-        h.fake.drop_events();
-        assert_eq!(m.task.await.unwrap(), exit::CORE_GONE);
+        assert_eq!(std::fs::read_to_string(h.data()).unwrap(), "чужое");
+        assert!(!h.d.join("run").exists());
     }
 
     /// Остановка при работающем сеансе: окно не читает, и его сокет полон, пока программа не вышла, —
     /// закрытие остаётся последним, что держит модуль. Возврат — код выхода.
-    async fn stopped_with_session(name: &str, end: impl FnOnce(&H, oneshot::Sender<()>)) -> u8 {
-        let h = H::new(name).await;
+    async fn stopped_with_session(name: &str, end: impl FnOnce(&Rig, oneshot::Sender<()>)) -> u8 {
+        let h = rig(name).await;
         let f = h.d.join("f");
         let mut said = from_child(&f);
         // Меньше окна B26, но больше буфера сокета.
         let (cfg, pids) = sh_cfg(&format!("trap 'echo hup >{0}; exit' HUP; head -c 250000 /dev/zero; echo full >{0}; {STAY}", f.display()));
         let _killed = Killed(pids.clone());
-        let mut ready = h.ready();
-        let (stop, mut exited) = h.apart(cfg);
+        let mut ready = h.hits("POST", "/ready");
+        let (stop, mut exited) = apart(&h, cfg);
         within("ready", ready.recv()).await;
-        let mut a = h.win().await;
+        let mut a = win(&h).await;
         assert_eq!(line(&mut said).await, "full");
         end(&h, stop);
         assert_eq!(line(&mut said).await, "hup");
@@ -259,8 +157,7 @@ mod tests {
         let mut held = None;
         let code = stopped_with_session("rungone", |h, stop| {
             held = Some(stop);
-            h.fake.refuse_events(true);
-            h.fake.drop_events();
+            h.lose_core();
         });
         assert_eq!(code.await, exit::CORE_GONE);
     }
@@ -270,35 +167,23 @@ mod tests {
     // `PONG_BOUND`; ожидания друг за другом; у сервера срока нет; приём закрыт последним → красный.
     #[tokio::test]
     async fn run_stop_with_silent_client_in_bound() {
-        let h = H::new("silent").await;
+        let h = rig("silent").await;
         let (cfg, mut far, pids) = pair_cfg();
         let _killed = Killed(pids.clone());
-        let Running { task, stop } = h.started(cfg).await;
-        let _a = h.win().await;
+        let Running { task, stop } = h.started(|get, stop| run(get, stop, cfg, NET)).await;
+        let _a = win(&h).await;
         let _far = far.recv().await;
         let mut half = UnixStream::connect(h.sock()).await.unwrap();
         let head = format!("POST {} HTTP/1.1\r\nhost: t\r\nawgm-core-version: {VERSION}\r\ncontent-length: 100\r\n\r\n{{", ws::CLOSE_PATH);
         half.write_all(head.as_bytes()).await.unwrap();
         let t = Instant::now();
         stop.send(()).unwrap();
-        // Повтором: о закрытии слушателя чужому процессу ничто не сообщает. Срок держит `within`.
-        let closed = async { while UnixStream::connect(h.sock()).await.is_ok() { tokio::time::sleep(Duration::from_millis(1)).await } };
-        within("конец приёма", closed).await;
+        refuses_connections(&h).await;
         assert!(!dead(pids.only()));
         assert_eq!(within("остановка", task).await.unwrap(), exit::OK);
         // Часы настоящие: программу ждёт ядро ОС. Через 5 с ядро панели шлёт SIGKILL.
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         assert!(dead(pids.only()));
-    }
-
-    // MODULES.md §4, шаг 5. Мутация: любой отказ `ready` → один код → красный.
-    #[tokio::test]
-    async fn terminal_ready_refused_exit_code() {
-        for (status, code, want) in [(409, "version_mismatch", exit::CONFIG), (500, "internal", exit::CORE_GONE)] {
-            let h = H::new("refused").await;
-            h.fake.rule("POST", "/ready", status, json!({"code": code, "message": "m"}));
-            assert_eq!(h.spawn(no_login()).task.await.unwrap(), want, "{status}");
-        }
     }
 
     // B1, П14. Мутация: `capabilities: ["tunnels.read"]` → красный.

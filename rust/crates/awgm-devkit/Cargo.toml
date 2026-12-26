@@ -6,7 +6,10 @@ edition.workspace = true
 [dependencies]
 serde_json = { version = "1", default-features = false, features = ["std"] }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util", "sync", "process", "signal", "macros"] }
-awgm-proto = { path = "../awgm-proto" }
+awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = { version = "0.1", default-features = false }
 md-5 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
@@ -15,8 +18,6 @@ hmac = { version = "0.13", default-features = false }
 base64ct = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
 tokio = { version = "1", features = ["macros", "test-util"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 

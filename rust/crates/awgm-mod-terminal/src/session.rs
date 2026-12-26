@@ -521,11 +521,12 @@ pub mod tests {
     use std::os::unix::net::UnixStream as StdStream;
 
     use awgm_devkit::TmpDir;
+    use awgm_devkit::rig::{LIMIT, within};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixStream;
     use tokio::time::sleep;
 
-    use crate::pty::tests::{BOUND, STAY, from_child, idle, line, to_child, within};
+    use crate::pty::tests::{STAY, from_child, idle, line, to_child};
 
     const SEC: Duration = Duration::from_secs(1);
 
@@ -587,7 +588,7 @@ pub mod tests {
             Ok((pty, child))
         };
         // Срок трубки — запасной: оболочка выходит по SIGHUP.
-        (Cfg { open: Box::new(open), idle: IDLE_BOUND, hup: BOUND / 2 }, pids)
+        (Cfg { open: Box::new(open), idle: IDLE_BOUND, hup: LIMIT / 2 }, pids)
     }
 
     pub fn sh(script: &str) -> (Hub, Pids, Killed) {

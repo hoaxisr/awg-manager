@@ -66,123 +66,25 @@ async fn recount(core: &Core, last: &mut Option<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use awgm_devkit::TmpDir;
+    use awgm_devkit::rig::{Rig, mtime};
+    use awgm_devkit::wired::{refuses_bad_data, wired};
     use awgm_proto::events::{CoreEvent, HookName};
     use awgm_proto::manifest::{Capability, Manifest, stamp};
-    use awgm_proto::testkit::{FakeCore, Recorded};
-    use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev};
-    use http_body_util::{BodyExt, Full};
-    use hyper::body::Bytes;
-    use hyper_util::rt::TokioIo;
+    use awgm_proto::VERSION;
     use serde_json::{Value, json};
-    use std::collections::HashMap;
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-    use std::path::PathBuf;
-    use tokio::sync::{mpsc, oneshot};
-    use tokio::task::JoinHandle;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::sync::mpsc;
 
-    /// Фейк ядра на сокете в `TmpDir`, окружение §0 и запуск `run` в задаче теста. Пути
-    /// сокетов короткие (`c.sock`, `m.sock`) — предел `sun_path`.
-    struct H {
-        d: TmpDir,
-        fake: FakeCore,
-        env: HashMap<&'static str, String>,
+    async fn rig(name: &str) -> Rig {
+        Rig::new(name, NAME).await
     }
 
-    /// Запущенный модуль.
-    struct Running {
-        task: JoinHandle<u8>,
-        stop: oneshot::Sender<()>,
+    async fn get(h: &Rig) -> (u16, Value) {
+        h.call("GET", api::NOTE_PATH, "").await
     }
 
-    impl Running {
-        async fn stop(self) -> u8 {
-            self.stop.send(()).unwrap();
-            self.task.await.unwrap()
-        }
-    }
-
-    impl H {
-        async fn new(name: &str) -> H {
-            let d = TmpDir::new(name);
-            std::fs::create_dir(d.join("data")).unwrap();
-            let fake = FakeCore::start(&d.join("c.sock")).await;
-            let p = |s: &str| d.join(s).to_string_lossy().into_owned();
-            let env = HashMap::from([
-                (ev::CORE_SOCK, p("c.sock")),
-                (ev::MODULE_SOCK, p("m.sock")),
-                (ev::MODULE_DIR, p("mod")),
-                (ev::DATA_FILE, p("data/hello.json")),
-                (ev::RUN_DIR, p("run")),
-                (ev::CORE_VERSION, VERSION.to_owned()),
-            ]);
-            H { d, fake, env }
-        }
-
-        fn data(&self) -> PathBuf {
-            self.d.join("data/hello.json")
-        }
-
-        fn sock(&self) -> PathBuf {
-            self.d.join("m.sock")
-        }
-
-        /// `run` в задаче; `stop` срабатывает по `Running::stop`.
-        fn spawn(&self) -> Running {
-            let env = self.env.clone();
-            let (stop, rx) = oneshot::channel::<()>();
-            let task = tokio::spawn(run(move |k| env.get(k).cloned(), async move {
-                let _ = rx.await;
-            }));
-            Running { task, stop }
-        }
-
-        /// `run` до приёма фейком `POST /ready`; модуль вышел раньше — провал с его кодом.
-        async fn started(&self) -> Running {
-            let mut ready = self.hits("POST", "/ready");
-            let mut m = self.spawn();
-            tokio::select! {
-                _ = ready.recv() => {}
-                c = &mut m.task => panic!("модуль вышел до ready: {c:?}"),
-            }
-            m
-        }
-
-        /// Каждый принятый фейком запрос с `method` и префиксом `path` — в канал, при приёме.
-        fn hits(&self, method: &str, path: &str) -> mpsc::UnboundedReceiver<Recorded> {
-            let (tx, rx) = mpsc::unbounded_channel();
-            self.fake.on(method, path, move |r| {
-                let _ = tx.send(r.clone());
-            });
-            rx
-        }
-
-        fn count(&self, method: &str, path: &str) -> usize {
-            self.fake.requests().iter().filter(|r| r.method == method && r.path == path).count()
-        }
-
-        /// Запрос к сокету модуля, как его шлёт прокси ядра.
-        async fn call(&self, method: &str, version: Option<&str>, body: &str) -> (u16, Value) {
-            let s = tokio::net::UnixStream::connect(self.sock()).await.unwrap();
-            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s)).await.unwrap();
-            tokio::spawn(conn);
-            let mut req = hyper::Request::builder().method(method).uri(api::NOTE_PATH).header("host", "localhost");
-            if let Some(v) = version {
-                req = req.header(HEADER_CORE_VERSION, v);
-            }
-            let resp = tx.send_request(req.body(Full::new(Bytes::from(body.to_owned()))).unwrap()).await.unwrap();
-            let status = resp.status().as_u16();
-            let b = resp.into_body().collect().await.unwrap().to_bytes();
-            (status, if b.is_empty() { Value::Null } else { serde_json::from_slice(&b).unwrap() })
-        }
-
-        async fn get(&self) -> (u16, Value) {
-            self.call("GET", Some(VERSION), "").await
-        }
-
-        async fn put(&self, body: &str) -> (u16, Value) {
-            self.call("PUT", Some(VERSION), body).await
-        }
+    async fn put(h: &Rig, body: &str) -> (u16, Value) {
+        h.call("PUT", api::NOTE_PATH, body).await
     }
 
     /// Ответ `GET /tunnels`: пример MODULES.md §1 (фикстура `awgm-proto`) в данных состояниях.
@@ -201,35 +103,19 @@ mod tests {
         "t-aaaaaa".parse().unwrap()
     }
 
-    fn mtime(p: &std::path::Path) -> (u64, i64, i64) {
-        let m = std::fs::metadata(p).unwrap();
-        (m.ino(), m.mtime(), m.mtime_nsec())
-    }
-
-    fn has_error(lines: &[String], parts: &[&str]) -> bool {
-        lines.iter().any(|l| l.starts_with("E ") && parts.iter().all(|p| l.contains(p)))
-    }
-
-    // B1. Старый файл сокета на месте — снимается. Мутации: `ready` до `events` → порядок
-    // другой; сокет без chmod → права не 0600; не снимать старый файл → bind падает, выход
-    // до ready — красный.
+    // B1, B6, B7, B9, B10, B11: каркас подключён. Мутация: `api::router` без `routes::same_version`,
+    // `lifecycle` без `start::ready` → красный.
     #[tokio::test]
-    async fn hello_b1_start_order() {
-        let h = H::new("b1").await;
-        std::fs::write(h.sock(), b"old").unwrap();
-        let (tx, mut seen) = mpsc::unbounded_channel();
-        let sock = h.sock();
-        h.fake.on("POST", "/ready", move |_| {
-            let m = std::fs::metadata(&sock).ok().map(|m| (m.file_type().is_socket(), m.permissions().mode() & 0o777));
-            let _ = tx.send(m);
-        });
-        let m = h.started().await;
-        assert_eq!(seen.recv().await.unwrap(), Some((true, 0o600)));
-        let got: Vec<(String, String)> = h.fake.requests().into_iter().map(|r| (r.method, r.path)).collect();
-        let want = [("GET", "/events"), ("GET", "/tunnels"), ("POST", "/ready")];
-        assert_eq!(got, want.map(|(m, p)| (m.to_owned(), p.to_owned())));
-        assert_eq!(h.fake.requests()[2].body, json!({ "version": VERSION, "contract": awgm_proto::CONTRACT }));
-        assert!(!h.data().exists());
+    async fn hello_is_wired() {
+        wired(async || rig("wired").await, run, api::NOTE_PATH).await;
+    }
+
+    // B1. Мутация: `ready` до чтения туннелей → красный.
+    #[tokio::test]
+    async fn hello_b1_reads_tunnels_before_ready() {
+        let h = rig("b1").await;
+        let m = h.started(run).await;
+        assert_eq!(h.requests(), ["GET /events", "GET /tunnels", "POST /ready"]);
         assert_eq!(m.stop().await, exit::OK);
     }
 
@@ -237,18 +123,18 @@ mod tests {
     // смены фикстуры прежнее, красный.
     #[tokio::test]
     async fn hello_b2_get_note_counts_running() {
-        let h = H::new("b2").await;
+        let h = rig("b2").await;
         h.fake.rule("GET", "/tunnels", 200, tunnels(&["running", "starting", "stopped", "error"]));
-        let m = h.started().await;
-        assert_eq!(h.get().await, (200, json!({"note": "", "tunnelsRunning": 1})));
+        let m = h.started(run).await;
+        assert_eq!(get(&h).await, (200, json!({"note": "", "tunnelsRunning": 1})));
         // Читается в момент запроса, без события.
         h.fake.rule("GET", "/tunnels", 200, tunnels(&["running", "running"]));
-        let before = h.count("GET", "/tunnels");
-        assert_eq!(h.get().await, (200, json!({"note": "", "tunnelsRunning": 2})));
-        assert_eq!(h.count("GET", "/tunnels"), before + 1);
+        let before = h.count("GET /tunnels");
+        assert_eq!(get(&h).await, (200, json!({"note": "", "tunnelsRunning": 2})));
+        assert_eq!(h.count("GET /tunnels"), before + 1);
         // Ядро отказало — 503 `unavailable`.
         h.fake.rule("GET", "/tunnels", 503, json!({"code": "unavailable", "message": "m"}));
-        let (s, v) = h.get().await;
+        let (s, v) = get(&h).await;
         assert_eq!((s, v["code"].as_str()), (503, Some("unavailable")), "{v}");
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -258,22 +144,22 @@ mod tests {
     // экстрактор `Bytes` без `raw` → 413 текстом — красный.
     #[tokio::test]
     async fn hello_b3_put_rejects_and_keeps_file() {
-        let h = H::new("b3").await;
-        let m = h.started().await;
-        let (s, v) = h.put(r#"{"note":"x","colour":1}"#).await;
+        let h = rig("b3").await;
+        let m = h.started(run).await;
+        let (s, v) = put(&h, r#"{"note":"x","colour":1}"#).await;
         assert_eq!((s, v["code"].as_str()), (400, Some("invalid_body")), "{v}");
         assert!(v["message"].as_str().unwrap().contains("colour"), "{v}");
         let long = format!("{}a", "я".repeat(100));
         assert_eq!(long.len(), 201);
-        let (s, v) = h.put(&json!({ "note": long }).to_string()).await;
+        let (s, v) = put(&h, &json!({ "note": long }).to_string()).await;
         assert_eq!((s, v["code"].as_str()), (400, Some("hello.note_too_long")), "{v}");
         assert_eq!(v["details"], json!({"max": 200}));
-        let (s, v) = h.put(&" ".repeat(2 * 1024 * 1024 + 1)).await;
+        let (s, v) = put(&h, &" ".repeat(2 * 1024 * 1024 + 1)).await;
         assert_eq!((s, v["code"].as_str()), (413, Some("body_too_large")), "{v}");
         assert!(!h.data().exists());
-        assert_eq!(h.count("POST", "/events"), 0);
+        assert_eq!(h.count("POST /events"), 0);
         // Предел — включительно и в байтах.
-        assert_eq!(h.put(&json!({"note": "я".repeat(100)}).to_string()).await.0, 204);
+        assert_eq!(put(&h, &json!({"note": "я".repeat(100)}).to_string()).await.0, 204);
         assert_eq!(m.stop().await, exit::OK);
     }
 
@@ -281,14 +167,14 @@ mod tests {
     // `Unchanged` → второе событие — красный.
     #[tokio::test]
     async fn hello_b4_put_writes_then_publishes_once() {
-        let h = H::new("b4").await;
-        let m = h.started().await;
+        let h = rig("b4").await;
+        let m = h.started(run).await;
         let (tx, mut at_publish) = mpsc::unbounded_channel();
         let data = h.data();
         h.fake.on("POST", "/events", move |r| {
             let _ = tx.send((r.body.clone(), std::fs::read(&data).ok()));
         });
-        assert_eq!(h.put(r#"{"note":"привет"}"#).await, (204, Value::Null));
+        assert_eq!(put(&h, r#"{"note":"привет"}"#).await, (204, Value::Null));
         let want = json!({"schema": 1, "note": "привет"});
         let file = std::fs::read(h.data()).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&file).unwrap(), want);
@@ -298,8 +184,8 @@ mod tests {
         assert_eq!(seen.map(|b| serde_json::from_slice::<Value>(&b).unwrap()), Some(want));
         // То же значение: 204, файл не тронут, события нет.
         let before = mtime(&h.data());
-        assert_eq!(h.put(r#"{"note":"привет"}"#).await, (204, Value::Null));
-        assert_eq!(h.count("POST", "/events"), 1);
+        assert_eq!(put(&h, r#"{"note":"привет"}"#).await, (204, Value::Null));
+        assert_eq!(h.count("POST /events"), 1);
         assert_eq!(mtime(&h.data()), before);
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -310,9 +196,9 @@ mod tests {
     // `iface.changed` → лишний `GET`; публиковать без сравнения → лишнее событие — красный.
     #[tokio::test]
     async fn hello_b5_rereads_on_tunnel_events() {
-        let h = H::new("b5").await;
+        let h = rig("b5").await;
         h.fake.rule("GET", "/tunnels", 200, tunnels(&["running"]));
-        let m = h.started().await;
+        let m = h.started(run).await;
         let start = h.fake.requests().len();
         let f = h.fake.clone();
         h.fake.on("GET", "/events", move |_| f.rule("GET", "/tunnels", 200, tunnels(&["running"; 3])));
@@ -345,100 +231,11 @@ mod tests {
         assert_eq!(m.stop().await, exit::OK);
     }
 
-    // B6. Мутации: на `CoreGone` выходить с 0; строка `E` с другим текстом → красный.
-    #[tokio::test]
-    async fn hello_b6_core_gone_exits_75() {
-        let h = H::new("b6").await;
-        let m = h.started().await;
-        awgm_proto::log::take_lines();
-        h.fake.refuse_events(true);
-        h.fake.drop_events();
-        assert_eq!(m.task.await.unwrap(), exit::CORE_GONE);
-        let lines = awgm_proto::log::take_lines();
-        assert!(has_error(&lines, &["поток событий ядра оборвался и не восстановился"]), "{lines:?}");
-        assert_eq!(h.count("GET", "/events"), 2);
-    }
-
-    // B7. Мутации: снимать файл сокета при выходе → файла нет; не закрывать сокет → соединение
-    // принято — красный.
-    #[tokio::test]
-    async fn hello_b7_sigterm_exits_0_and_leaves_socket_file() {
-        let h = H::new("b7").await;
-        let m = h.started().await;
-        assert!(h.sock().exists());
-        assert_eq!(m.stop().await, exit::OK);
-        assert!(h.sock().exists());
-        assert!(tokio::net::UnixStream::connect(h.sock()).await.is_err());
-    }
-
-    // B8. Мутации: продолжать старт при отказе загрузки → не 78; строка без пути → красный.
+    // B8. Мутация: продолжать старт при отказе загрузки → красный.
     #[tokio::test]
     async fn hello_b8_corrupt_or_newer_file_exits_78_untouched() {
-        let h = H::new("b8").await;
-        let path = h.data().to_string_lossy().into_owned();
-        for (bytes, parts) in [(&br#"{"schema":1,"note":"#[..], vec![path.as_str(), "строка 1"]), (br#"{"schema":2,"note":""}"#, vec![path.as_str(), "schema 2"])] {
-            std::fs::write(h.data(), bytes).unwrap();
-            awgm_proto::log::take_lines();
-            let get = |k: &str| h.env.get(k).cloned();
-            assert_eq!(run(get, std::future::pending()).await, exit::CONFIG);
-            let lines = awgm_proto::log::take_lines();
-            assert!(has_error(&lines, &parts), "{lines:?}");
-            assert_eq!(std::fs::read(h.data()).unwrap(), bytes);
-            let names: Vec<_> = std::fs::read_dir(h.d.join("data")).unwrap().map(|e| e.unwrap().file_name()).collect();
-            assert_eq!(names, ["hello.json"]);
-            assert!(!h.sock().exists());
-        }
-        assert_eq!(h.fake.requests(), vec![]);
-    }
-
-    // B9. Мутация: снять проверку версии → 200 — красный.
-    #[tokio::test]
-    async fn hello_b9_version_header_mismatch_409() {
-        let h = H::new("b9").await;
-        let m = h.started().await;
-        for version in [Some("0.0.0"), None] {
-            let (s, v) = h.call("GET", version, "").await;
-            assert_eq!((s, v["code"].as_str()), (409, Some("version_mismatch")), "{version:?}: {v}");
-        }
-        // Правка с чужой версией не пишет файл.
-        assert_eq!(h.call("PUT", Some("0.0.0"), r#"{"note":"x"}"#).await.0, 409);
-        assert!(!h.data().exists());
-        assert_eq!(m.stop().await, exit::OK);
-    }
-
-    // B10. Мутация: отказ `ready` пропускать → модуль работает, задача не кончается (тест
-    // висит); выходить с 0 → красный.
-    #[tokio::test]
-    async fn hello_b10_ready_409_exits_78() {
-        let h = H::new("b10").await;
-        h.fake.rule("POST", "/ready", 409, json!({"code": "version_mismatch", "message": "версия"}));
-        awgm_proto::log::take_lines();
-        let m = h.spawn();
-        assert_eq!(m.task.await.unwrap(), exit::CONFIG);
-        assert!(has_error(&awgm_proto::log::take_lines(), &["version_mismatch"]));
-    }
-
-    // B10 (Q1). Мутация: любой отказ `ready` → 78 (прежнее правило) → красный.
-    #[tokio::test]
-    async fn hello_b10_ready_other_failure_exits_75() {
-        let h = H::new("b10b").await;
-        h.fake.rule("POST", "/ready", 500, json!({"code": "internal", "message": "сбой"}));
-        awgm_proto::log::take_lines();
-        let m = h.spawn();
-        assert_eq!(m.task.await.unwrap(), exit::CORE_GONE);
-        assert!(has_error(&awgm_proto::log::take_lines(), &["ready", "internal"]));
-    }
-
-    // B11. Мутация: строка без имени переменной / код не 78 → красный.
-    #[tokio::test]
-    async fn hello_b11_missing_env_exits_78() {
-        let h = H::new("b11").await;
-        awgm_proto::log::take_lines();
-        let get = |k: &str| if k == ev::MODULE_SOCK { None } else { h.env.get(k).cloned() };
-        assert_eq!(run(get, std::future::pending()).await, exit::CONFIG);
-        let lines = awgm_proto::log::take_lines();
-        assert!(has_error(&lines, &[ev::MODULE_SOCK]), "{lines:?}");
-        assert_eq!(h.fake.requests(), vec![]);
+        let cases = [(r#"{"schema":1,"note":"#, "строка 1"), (r#"{"schema":2,"note":""}"#, "schema 2")];
+        refuses_bad_data(&rig("b8").await, run, &cases).await;
     }
 
     // Мутации: другой ключ в `RESOURCE` или в манифесте; лишнее право — красный.

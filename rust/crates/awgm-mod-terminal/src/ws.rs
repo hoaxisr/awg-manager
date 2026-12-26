@@ -306,6 +306,7 @@ pub mod tests {
     use super::*;
 
     use awgm_devkit::TmpDir;
+    use awgm_devkit::rig::within;
     use awgm_proto::{HEADER_CORE_VERSION, VERSION};
     use hyper_util::rt::TokioIo;
     use hyper_util::service::TowerToHyperService;
@@ -316,7 +317,7 @@ pub mod tests {
     use tokio_tungstenite::tungstenite::protocol::CloseFrame as Bye;
     use tokio_tungstenite::{WebSocketStream, client_async};
 
-    use crate::pty::tests::{from_child, line, to_child, within};
+    use crate::pty::tests::{from_child, line, to_child};
     use crate::session::tests::{EVAL, Pair, bytes, dead, sh};
     use crate::session::{Cfg, INPUT_MAX};
 

@@ -241,18 +241,13 @@ pub mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
+    use awgm_devkit::rig::{LIMIT, within};
     use awgm_devkit::{TmpDir, fifo};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::unix::pipe;
 
-    /// Граница ожидания события: только чтобы сломанный код дал провал, а не зависание.
-    pub const BOUND: Duration = Duration::from_secs(30);
     /// Процесс жив и держит терминал, пока жив `sleep`; `wait` прерывается ловушками сигналов.
     pub const STAY: &str = "sleep 1000 & while kill -0 $! 2>/dev/null; do wait; done";
-
-    pub async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-        tokio::time::timeout(BOUND, f).await.unwrap_or_else(|_| panic!("не дождались: {what}"))
-    }
 
     /// Прямо сейчас не готово.
     pub async fn idle(f: impl Future<Output = ()>) -> bool {
@@ -591,7 +586,7 @@ pub mod tests {
         let mut said = from_child(&f);
         let mut r = Run::sh(&format!("trap 'echo hup >{}; exit 0' HUP; echo R; {STAY}", f.display()));
         r.until("R").await;
-        assert_eq!(r.hangup(BOUND / 2).await, Exit::Code(0));
+        assert_eq!(r.hangup(LIMIT / 2).await, Exit::Code(0));
         assert_eq!(line(&mut said).await, "hup");
     }
 
@@ -628,7 +623,7 @@ pub mod tests {
         let job = format!("echo up >{0}; read x <{1}; echo alive >{0}", a.display(), b.display());
         let mut r = Run::sh(&format!("nohup sh -c '{job}' </dev/null >/dev/null 2>&1 & read x"));
         assert_eq!(line(&mut said).await, "up");
-        r.hangup(BOUND / 2).await;
+        r.hangup(LIMIT / 2).await;
         say.write_all(b"\n").await.unwrap();
         assert_eq!(line(&mut said).await, "alive");
     }

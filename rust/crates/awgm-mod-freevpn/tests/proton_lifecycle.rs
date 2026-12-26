@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use awgm_devkit::fifo;
+use awgm_devkit::rig::call;
 use awgm_mod_freevpn::data::ModuleData;
 use awgm_mod_freevpn::fetch::FetchRoute;
 use awgm_mod_freevpn::module::NAME;
@@ -36,9 +37,6 @@ use base64::engine::general_purpose::STANDARD as B64_STD;
 use common::{
     FetchServer, Gate, H, SilentCore, b64_key, recv_timeout, sample_free_proton, wait_event_reason,
 };
-use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
-use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -3346,22 +3344,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
         // для `scanAccount`): он переходит в `preparing` и ждёт очередь без дедлока.
         let sock = h.sock();
         let scan_call = tokio::spawn(async move {
-            let s = tokio::net::UnixStream::connect(&sock).await.unwrap();
-            let (mut tx, conn) =
-                hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(s))
-                    .await
-                    .unwrap();
-            tokio::spawn(conn);
-            let req = hyper::Request::builder()
-                .method("POST")
-                .uri("/api/m/freevpn/scan/start")
-                .header("host", "localhost")
-                .header("content-type", "application/json")
-                .header(awgm_proto::HEADER_CORE_VERSION, awgm_proto::VERSION)
-                .body(http_body_util::Full::new(hyper::body::Bytes::from("{}")))
-                .unwrap();
-            let resp = tx.send_request(req).await.unwrap();
-            resp.status().as_u16()
+            call(sock, "POST", "/api/m/freevpn/scan/start", "{}").await.0
         });
 
         wait_event_reason(&mut ev_rx, "scan_started").await;
@@ -6086,24 +6069,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         // Второй запрос встаёт в очередь `spawn_proton_op` (`tokio::select!`) ДО `begin_core_write()`.
         let sock2 = h.sock();
         let queued_task = tokio::spawn(async move {
-            let s = tokio::net::UnixStream::connect(sock2).await.unwrap();
-            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
-                .await
-                .unwrap();
-            tokio::spawn(conn);
-            let req = hyper::Request::builder()
-                .method("POST")
-                .uri("/api/m/freevpn/proton/delete")
-                .header("host", "localhost")
-                .header("content-type", "application/json")
-                .header(awgm_proto::HEADER_CORE_VERSION, awgm_proto::VERSION)
-                .body(Full::new(Bytes::from_static(b"{}")))
-                .unwrap();
-            let resp = tx.send_request(req).await.unwrap();
-            let st = resp.status().as_u16();
-            let b = resp.into_body().collect().await.unwrap().to_bytes();
-            let v: Value = serde_json::from_slice(&b).unwrap();
-            (st, v)
+            call(sock2, "POST", "/api/m/freevpn/proton/delete", "{}").await
         });
         for _ in 0..8 {
             tokio::task::yield_now().await;

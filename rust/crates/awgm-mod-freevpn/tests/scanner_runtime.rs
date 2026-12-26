@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use awgm_devkit::rig::call;
 use awgm_devkit::{TmpDir, executable, fifo};
 use awgm_mod_freevpn::api::St;
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData};
@@ -41,7 +42,6 @@ use awgm_mod_freevpn::warp::{
 use awgm_proto::core::Core;
 use awgm_proto::testkit::FakeCore;
 use awgm_proto::tunnel::TunnelState;
-use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
@@ -2168,31 +2168,6 @@ fn connected_tunnel(id: &str, body: &Value) -> Value {
     t
 }
 
-async fn call_mod_http(sock: &Path, method: &str, path: &str, body: &Value) -> (u16, Value) {
-    let stream = tokio::net::UnixStream::connect(sock).await.unwrap();
-    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-        .await
-        .unwrap();
-    tokio::spawn(conn);
-    let req = hyper::Request::builder()
-        .method(method)
-        .uri(path)
-        .header("host", "localhost")
-        .header("content-type", "application/json")
-        .header(HEADER_CORE_VERSION, VERSION)
-        .body(Full::new(Bytes::from(body.to_string())))
-        .unwrap();
-    let resp = tx.send_request(req).await.unwrap();
-    let status = resp.status().as_u16();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    let json = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap()
-    };
-    (status, json)
-}
-
 // B48: отмена временной регистрации туннеля на границе переноса лицензии гарантированно
 // отзывает аккаунт в Cloudflare (`DELETE /reg/{id}`), а `shutdown()` дожидается
 // незавершённой фоновой первичной регистрации до устойчивой записи на диск.
@@ -2878,25 +2853,25 @@ async fn scanner_start_preparation_protects_keys_without_holding_op_lock() {
     get_in_1.await.unwrap();
 
     // Во время подготовки `/state` уже показывает `running: true, stage: "preparing"`.
-    let (s_st1, st_body1) = call_mod_http(&mod_sock, "GET", "/api/m/freevpn/state", &json!({})).await;
+    let (s_st1, st_body1) = call(&mod_sock, "GET", "/api/m/freevpn/state", "").await;
     assert_eq!(s_st1, 200);
     assert_eq!(st_body1["scanner"]["running"], true);
     assert_eq!(st_body1["scanner"]["stage"], "preparing");
 
     // `op_lock` НЕ удерживается поверх сети: `POST /config` (берущий op_lock) и `/export` отвечают сразу 200.
-    let (s_cfg, _) = call_mod_http(
+    let (s_cfg, _) = call(
         &mod_sock,
         "POST",
         "/api/m/freevpn/config",
-        &json!({"scanInterface": ""}),
+        r#"{"scanInterface": ""}"#,
     )
     .await;
     assert_eq!(s_cfg, 200, "op_lock не должен удерживаться во время сетевой подготовки скана");
-    let (s_exp, _) = call_mod_http(
+    let (s_exp, _) = call(
         &mod_sock,
         "POST",
         "/api/m/freevpn/export",
-        &json!({"endpoint": "162.159.192.5:2408", "protocol": "awg"}),
+        r#"{"endpoint": "162.159.192.5:2408", "protocol": "awg"}"#,
     )
     .await;
     assert_eq!(s_exp, 200);
@@ -2916,7 +2891,7 @@ async fn scanner_start_preparation_protects_keys_without_holding_op_lock() {
             json!({"action": "create", "mode": "kernel", "endpoint": "162.159.192.5:2408", "protocol": "awg", "reuseAccount": true}),
         ),
     ] {
-        let (code, resp) = call_mod_http(&mod_sock, "POST", path, &body).await;
+        let (code, resp) = call(&mod_sock, "POST", path, &body.to_string()).await;
         assert_eq!(
             code, 409,
             "ожидался 409 на {path} во время подготовки скана, получено {code}: {resp}"
@@ -2948,13 +2923,13 @@ async fn scanner_start_preparation_protects_keys_without_holding_op_lock() {
             .await
     });
     get_in_2.await.unwrap();
-    let (s_st2, st_body2) = call_mod_http(&mod_sock, "GET", "/api/m/freevpn/state", &json!({})).await;
+    let (s_st2, st_body2) = call(&mod_sock, "GET", "/api/m/freevpn/state", "").await;
     assert_eq!(s_st2, 200);
     assert_eq!(st_body2["findJunk"]["running"], true);
     assert_eq!(st_body2["findJunk"]["stage"], "preparing");
 
     let (s_del, del_body) =
-        call_mod_http(&mod_sock, "POST", "/api/m/freevpn/account/delete", &json!({})).await;
+        call(&mod_sock, "POST", "/api/m/freevpn/account/delete", "{}").await;
     assert_eq!(s_del, 409);
     assert_eq!(del_body["code"], "freevpn.key_in_use");
 
