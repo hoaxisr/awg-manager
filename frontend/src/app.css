@@ -1925,6 +1925,27 @@ input.api-key-input {
 	gap: 8px 18px;
 	margin-top: 10px;
 }
+/* Поля раздела столбиком; kv-fields-row — поле и узкое рядом. */
+.kv-fields {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin-top: 8px;
+}
+.kv-fields > .kv-desc {
+	margin: 0;
+}
+.kv-fields-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 120px;
+	align-items: start;
+	gap: 8px 12px;
+}
+@media (max-width: 600px) {
+	.kv-fields-row {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
 /* Ряд кнопок раздела (kv-links — только для ссылок-действий). */
 .kv-actions {
 	display: flex;

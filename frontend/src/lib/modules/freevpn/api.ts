@@ -2,12 +2,13 @@
 // ядра AmneziaWG — у самого ядра (MODULES.md §6). Поля — по rust/crates/awgm-mod-freevpn; пустые
 // строки модуль не отдаёт, поэтому такие поля необязательны.
 import { apiFor, coreFetch } from '$lib/api/core';
+import type { CheckCause, Tunnel, TunnelState } from '$lib/api/tunnels';
+
+export type { CheckCause, TunnelState };
 
 const api = apiFor('freevpn');
 
 export type TargetMode = 'kernel' | 'native';
-/** `external` — выключен, но интерфейс поднят не ядром. */
-export type TunnelState = 'stopped' | 'starting' | 'running' | 'external' | 'error';
 /** Конец операции — `running: false`, а не стадия. `unknown` — исход записи туннеля не подтверждён. */
 export type GetWarpStage =
 	| 'idle'
@@ -124,9 +125,6 @@ export interface FreevpnState {
 	autoswap: AutoswapRow[];
 }
 
-/** Почему проверка не прошла; `skipped_place` и `not_warp` — связь есть, но не та. */
-export type CheckCause = 'no_link' | 'skipped_place' | 'not_warp';
-
 /** Одна смена сервера; `at` — секунды Unix. */
 export interface SwapRecord {
 	at: number;
@@ -231,18 +229,8 @@ export interface CheckStreamEvent {
 	check: TunnelCheck;
 }
 
-/** Туннель в ответе ядра; `handshake` — секунды Unix. */
-export interface CoreTunnel {
-	id: string;
-	enabled: boolean;
-	state: TunnelState;
-	reason?: string;
-	handshake?: number;
-	rx: number;
-	tx: number;
-	stale: boolean;
-	check: TunnelCheck;
-}
+/** Туннель ядра — поля, нужные странице. */
+export type CoreTunnel = Pick<Tunnel, 'id' | 'enabled' | 'state' | 'reason' | 'handshake' | 'rx' | 'tx' | 'stale'> & { check: TunnelCheck };
 
 export interface GetWarpStart {
 	mode?: TargetMode;

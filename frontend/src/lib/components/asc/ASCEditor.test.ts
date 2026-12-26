@@ -1,24 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
-
-// ASCEditor imports the settings barrel, which pulls in the theme store
-// (reads matchMedia on import). Stub it before imports resolve — vi.hoisted.
-vi.hoisted(() => {
-	Object.defineProperty(globalThis, 'matchMedia', {
-		writable: true,
-		configurable: true,
-		value: (query: string) => ({
-			matches: false,
-			media: query,
-			onchange: null,
-			addEventListener: () => {},
-			removeEventListener: () => {},
-			addListener: () => {},
-			removeListener: () => {},
-			dispatchEvent: () => false,
-		}),
-	});
-});
+import { describe, it, expect } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 
 import ASCEditor from './ASCEditor.svelte';
 import type { ASCParamsExtended } from '$lib/types';
@@ -45,32 +26,20 @@ describe('ASCEditor awg3 section', () => {
 	});
 });
 
-describe('ASCEditor awg_proxy path', () => {
-	const limited = (extra: Partial<ASCParamsExtended>) =>
-		render(ASCEditor, {
-			props: { params: { ...params(), ...extra }, extended: true, awg3: true, awg3Limited: true },
-		});
-
-	it('names imported params that are not applied', () => {
-		limited({ rekeyTimeout: '5', disableCookies: true });
-		expect(screen.getByText(/RekeyTimeout, DisableCookies/)).toBeTruthy();
+describe('ASCEditor fields', () => {
+	// Сервер и системный туннель шлют объект параметров как есть: число не должно стать строкой.
+	it('a typed number stays a number, an emptied field is null', async () => {
+		const p = params();
+		render(ASCEditor, { props: { params: p, extended: true } });
+		await fireEvent.input(screen.getByLabelText('Jc'), { target: { value: '7' } });
+		await fireEvent.input(screen.getByLabelText('S3'), { target: { value: '' } });
+		expect([p.jc, p.s3]).toEqual([7, null]);
 	});
 
-	it('does not show DisableCookies as enabled', () => {
-		limited({ disableCookies: true });
-		expect(screen.queryByText('AmneziaWG 3.1')).toBeNull();
-	});
-
-	it('keeps RandomTrailers: it does work on this path', () => {
-		limited({ randomTrailers: true });
-		expect(screen.getByText('AmneziaWG 3.1')).toBeTruthy();
-		expect(screen.queryByText(/не применяются|not applied/)).toBeNull();
-	});
-
-	it('stays silent on the full path', () => {
-		render(ASCEditor, {
-			props: { params: { ...params(), rekeyTimeout: '5' }, extended: true, awg3: true },
-		});
-		expect(screen.queryByText(/не применяются|not applied/)).toBeNull();
+	it('renders and edits params without the optional AWG 3.0 keys', async () => {
+		const p = params();
+		render(ASCEditor, { props: { params: p, extended: true, awg3: true } });
+		await fireEvent.input(screen.getByLabelText('RekeyTimeout'), { target: { value: '5-7' } });
+		expect(p.rekeyTimeout).toBe('5-7');
 	});
 });

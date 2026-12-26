@@ -5,7 +5,7 @@ import { get } from 'svelte/store';
 const getTunnelsAll = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/client', () => ({ api: { getTunnelsAll } }));
 
-import { tunnels } from './tunnels';
+import { tunnels } from './legacyTunnels';
 
 const snapshot = {
 	tunnels: [

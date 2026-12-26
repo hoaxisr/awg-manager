@@ -3,7 +3,7 @@
 import { api } from '$lib/api/client';
 import { m } from '$lib/i18n';
 import { notifications } from '$lib/stores/notifications';
-import { tunnels } from '$lib/stores/tunnels';
+import { tunnels } from '$lib/stores/legacyTunnels';
 import type { AWGTunnel, ImportConfRequest, TunnelReferencedError } from '$lib/types';
 import { notifyFailure } from './failure';
 import { isTunnelOn } from './tunnelStatus';

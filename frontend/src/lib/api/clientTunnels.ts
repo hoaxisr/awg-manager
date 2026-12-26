@@ -35,7 +35,7 @@ export class TunnelsClient extends CoreClient {
 		return this.request('/tunnels/list');
 	}
 
-	async getTunnelsAll(): Promise<import('$lib/stores/tunnels').TunnelsSnapshot> {
+	async getTunnelsAll(): Promise<import('$lib/stores/legacyTunnels').TunnelsSnapshot> {
 		return this.request('/tunnels/all');
 	}
 

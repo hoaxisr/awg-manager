@@ -1,5 +1,6 @@
 // Запросы модуля shoes и его типы (rust/crates/awgm-mod-shoes/BEHAVIOR.md, «API and events»).
 import { apiFor, coreFetch } from '$lib/api/core';
+import type { Tunnel } from '$lib/api/tunnels';
 
 const api = apiFor('shoes');
 
@@ -113,14 +114,8 @@ export interface Nodes {
 
 export type DelayResult = { outcome: 'ok' | 'timeout' | 'failed'; delayMs?: number } | { members: Record<string, number> };
 
-/** Туннель ядра (`GET /api/tunnels`) — поля, нужные странице. */
-export interface CoreTunnel {
-	id: string;
-	name: string;
-	enabled: boolean;
-	state: 'stopped' | 'starting' | 'running' | 'external' | 'error';
-	reason?: string;
-}
+/** Туннель ядра — поля, нужные странице. */
+export type CoreTunnel = Pick<Tunnel, 'id' | 'name' | 'enabled' | 'state' | 'reason'>;
 
 export function getState(): Promise<ShoesState> {
 	return api.get('/state');

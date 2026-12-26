@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, apiFor, coreFetch, onAuthLoss, type AuthLoss } from './core';
+import { noteServerDate, serverNow } from '$lib/utils/serverClock';
 
 const fetchMock = vi.fn();
 const sockets: string[] = [];
@@ -33,6 +34,14 @@ const failure = (p: Promise<unknown>) =>
 	);
 
 describe('coreFetch', () => {
+	it('takes the router clock from the Date header', async () => {
+		const hour = 3_600_000;
+		fetchMock.mockResolvedValueOnce(new Response('{}', { headers: { date: new Date(Date.now() + hour).toUTCString() } }));
+		await coreFetch('/api/settings');
+		expect(Math.abs(serverNow() - Date.now() - hour)).toBeLessThan(5_000);
+		noteServerDate(new Date().toUTCString());
+	});
+
 	it('returns the bare body', async () => {
 		answer(200, '{"note":"hi"}');
 		expect(await coreFetch('/api/settings')).toEqual({ note: 'hi' });

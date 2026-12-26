@@ -10,7 +10,6 @@ export { ShoesPage } from './state.svelte';
 export { default as AdvancedSection } from './AdvancedSection.svelte';
 export { default as EditWindow, type Editing } from './EditWindow.svelte';
 export { default as GroupsSection } from './GroupsSection.svelte';
-export { default as LeaveGuard } from './LeaveGuard.svelte';
 export { default as ListsSection } from './ListsSection.svelte';
 export { default as RuleEditor } from './RuleEditor.svelte';
 export { default as RulesTable } from './RulesTable.svelte';

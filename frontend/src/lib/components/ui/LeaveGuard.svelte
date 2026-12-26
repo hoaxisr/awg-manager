@@ -2,19 +2,23 @@
 <script lang="ts">
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { m } from '$lib/i18n';
-	import { ConfirmModal } from '$lib/components/ui';
+	import ConfirmModal from './ConfirmModal.svelte';
 
 	interface Props {
 		dirty: boolean;
-		/** Недописанное в правиле или окне: его теряет и переход внутри страницы. */
-		typed: boolean;
+		/** Что пропадёт при уходе. */
+		text: string;
 		/** Согласие уйти: правки больше не нужны. */
 		ondiscard: () => void;
+		cancelLabel?: string;
+		/** Недописанное в правиле или окне: его теряет и переход внутри страницы. */
+		typed?: boolean;
+		typedText?: string;
 		/** Согласие уйти к списку или в другое правило: не нужно только недописанное. */
-		ondrop: () => void;
+		ondrop?: () => void;
 	}
 
-	let { dirty, typed, ondiscard, ondrop }: Props = $props();
+	let { dirty, text, ondiscard, cancelLabel, typed = false, typedText, ondrop }: Props = $props();
 
 	/** Продолжение ухода, пока открыт вопрос; `inside` — в пределах страницы. */
 	let leave = $state.raw<{ go: () => void; inside: boolean } | null>(null);
@@ -25,8 +29,8 @@
 		if (nav.type === 'leave') return nav.cancel();
 		if (!nav.to) return;
 		const { url } = nav.to;
-		// Правило открывается и закрывается на этой же странице.
-		const inside = nav.to.route.id === nav.from?.route.id;
+		// Вкладка или правило открываются на этой же странице; тот же маршрут с другим id — уже другая.
+		const inside = nav.to.route.id === nav.from?.route.id && nav.to.params?.id === nav.from?.params?.id;
 		const rule = url.searchParams.get('rule');
 		if (inside && (!typed || rule === nav.from?.url.searchParams.get('rule'))) return;
 		const delta = nav.type === 'popstate' ? nav.delta : undefined;
@@ -45,10 +49,11 @@
 <ConfirmModal
 	open={leave !== null}
 	title={m.tunnel_unsaved_title()}
-	message={leave?.inside ? m.m_shoes_leave_typed() : m.m_shoes_leave_text()}
+	message={leave?.inside ? (typedText ?? text) : text}
 	confirmLabel={m.tunnel_unsaved_confirm()}
+	{cancelLabel}
 	onConfirm={() => {
-		if (leave?.inside) ondrop();
+		if (leave?.inside) ondrop?.();
 		else ondiscard();
 		leave?.go();
 		leave = null;

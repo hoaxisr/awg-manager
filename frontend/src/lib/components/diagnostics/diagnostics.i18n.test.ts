@@ -5,7 +5,6 @@ import RebindCard from './RebindCard.svelte';
 import StaticRecordsCard from './StaticRecordsCard.svelte';
 import { locale } from '$lib/i18n';
 import { tunnelNameError } from '$lib/utils/tunnelName';
-import { describeRouterReference } from '$lib/utils/tunnelRefs';
 import { editTunnelSchema } from '$lib/schemas/tunnel';
 import { awgParamHints } from '$lib/utils/awgParamHints';
 import { getPlannedTests } from './ChecksGroup.svelte';
@@ -47,12 +46,9 @@ describe('diagnostics i18n', () => {
 		expect(tunnelNameError(long)).toBe('tunnel name is longer than 256 bytes (router limit)');
 	});
 
-	it('describeRouterReference и подсказки AWG берут текст при вызове', () => {
-		const loc = 'route.rules[4]';
-		expect(describeRouterReference(loc).text).toBe('TProxy → Используется в правиле #4');
+	it('подсказки AWG берут текст при вызове', () => {
 		expect(awgParamHints().jc).toContain('Диапазон: 0-128');
 		locale.set('en');
-		expect(describeRouterReference(loc).text).toBe('TProxy → Used in rule #4');
 		expect(awgParamHints().jc).toContain('Range: 0-128');
 	});
 
@@ -64,7 +60,7 @@ describe('diagnostics i18n', () => {
 
 	it('editTunnelSchema: сообщение валидации формируется в момент проверки', () => {
 		const messageFor = () => {
-			const res = editTunnelSchema.safeParse({ name: '', address: 'x', endpoint: 'h:1', allowedIPs: '0.0.0.0/0' });
+			const res = editTunnelSchema.safeParse({ name: '', endpoint: 'h:1', mtu: 1280 });
 			return res.success ? '' : res.error.issues.find((i) => i.path[0] === 'name')?.message;
 		};
 		expect(messageFor()).toBe('Название обязательно');

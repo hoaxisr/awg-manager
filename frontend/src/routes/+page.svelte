@@ -3,17 +3,9 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { PageContainer, PageHeader } from '$lib/components/layout';
-	import Button from '$lib/components/ui/Button.svelte';
-	import { OverviewCard, overviewOrder, OverviewGrid, RoutingCard, SystemCard, TrafficCard, TunnelsCard, type OverviewCardId } from '$lib/components/overview';
+	import { OverviewCard, TunnelsCard } from '$lib/components/overview';
 	import { legacySubscriptionsHref, legacyTunnelsHref } from '$lib/utils/legacyRoutes';
 	import { m } from '$lib/i18n';
-
-	const CARDS: Record<OverviewCardId, { title: () => string; href: string }> = {
-		tunnels: { title: m.overview_title_tunnels, href: '/tunnels' },
-		system: { title: m.overview_title_system, href: '/diagnostics?tab=system' },
-		traffic: { title: m.overview_title_traffic, href: '/traffic' },
-		routing: { title: m.overview_title_routing, href: '/routing' },
-	};
 
 	onMount(() => {
 		const href = legacyTunnelsHref($page.url);
@@ -21,34 +13,10 @@
 	});
 </script>
 
-{#snippet card(id: OverviewCardId)}
-	<OverviewCard {id} title={CARDS[id].title()} href={CARDS[id].href}>
-		{#if id === 'tunnels'}
-			<TunnelsCard />
-		{:else if id === 'system'}
-			<SystemCard />
-		{:else if id === 'traffic'}
-			<TrafficCard />
-		{:else}
-			<RoutingCard />
-		{/if}
-	</OverviewCard>
-{/snippet}
-
 <PageContainer width="full">
 	<PageHeader />
 
-	<OverviewGrid {card} />
-
-	<div class="ov-footer">
-		<Button variant="secondary" size="sm" onclick={() => overviewOrder.reset()}>{m.overview_card_reset()}</Button>
-	</div>
+	<OverviewCard title={m.overview_title_tunnels()} href="/tunnels">
+		<TunnelsCard />
+	</OverviewCard>
 </PageContainer>
-
-<style>
-	.ov-footer {
-		display: flex;
-		justify-content: flex-end;
-		margin-top: 1rem;
-	}
-</style>

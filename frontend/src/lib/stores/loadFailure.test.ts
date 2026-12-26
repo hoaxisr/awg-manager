@@ -13,7 +13,7 @@ import {
 import { saveStatus } from './saveStatus';
 import { servers } from './servers';
 import { systemInfo } from './system';
-import { tunnels } from './tunnels';
+import { tunnels } from './legacyTunnels';
 
 const fetchMock = vi.fn();
 vi.stubGlobal('fetch', fetchMock);
