@@ -1,4 +1,3 @@
-import { api } from "$lib/api/client";
 
 import { t } from "../data/locale.svelte";
 
@@ -42,7 +41,6 @@ export async function fetcher<T>(...args: any[]): Promise<T> {
     const res = await fetch(`${API_BASE}${url}`, ...args);
 
     if (res.status === 401) {
-      api.notifyUnauthorized(); // awgm: истёкшая сессия — штатный выход панели
       throw new Error("Unauthorized");
     }
 

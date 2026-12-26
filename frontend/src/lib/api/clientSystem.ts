@@ -1,6 +1,5 @@
 import { m } from '$lib/i18n';
 import type {
-	AuthStatus,
 	ConnectionsResponse,
 	ConnectivityResult,
 	DiagEvent,
@@ -312,16 +311,6 @@ export class SystemClient extends TunnelsClient {
 		});
 	}
 
-	async getAuthStatus(): Promise<AuthStatus> {
-		const response = await fetch(`${this.baseUrl}/auth/status`, {
-			credentials: 'same-origin'
-		});
-		if (!response.ok) {
-			return { authenticated: false };
-		}
-		return response.json();
-	}
-
 	// #endregion
 
 
@@ -596,7 +585,6 @@ export class SystemClient extends TunnelsClient {
 			signal: this.abortController.signal
 		});
 		if (res.status === 401) {
-			this.onUnauthorized?.();
 			throw new Error(m.api_session_expired());
 		}
 		if (!res.ok) {
@@ -620,7 +608,6 @@ export class SystemClient extends TunnelsClient {
 			signal: this.abortController.signal
 		});
 		if (res.status === 401) {
-			this.onUnauthorized?.();
 			throw new Error(m.api_session_expired());
 		}
 		const contentType = res.headers.get('content-type') || '';
@@ -856,7 +843,6 @@ export class SystemClient extends TunnelsClient {
 			signal: this.abortController.signal,
 		});
 		if (res.status === 401) {
-			this.onUnauthorized?.();
 			throw new Error(m.api_session_expired());
 		}
 		const body = (await res.json()) as { success?: boolean; data?: { path: string }; message?: string };

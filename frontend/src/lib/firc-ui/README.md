@@ -35,8 +35,8 @@
 - `modules/groups/components/GroupIcon.svelte` — чёрные значки реестра выворачиваются в
   белые только на тёмной теме: у mt-c светлой нет.
 - `components/ui/Kbd.svelte` — цвета клавиш из токенов: на светлой теме текст был тёмным на тёмном.
-- `utils/fetcher.ts` — база `/api/firc/v1`, без `X-Firc-Token`, 401 → `api.notifyUnauthorized()`.
-- `modules/groups/lists.svelte.ts` — поток синхронизации без токена, 401 → сессия панели.
+- `utils/fetcher.ts` — база `/api/firc/v1`, без `X-Firc-Token`.
+- `modules/groups/lists.svelte.ts` — поток синхронизации без токена.
 - `data/locale.svelte.ts` — язык из настройки панели.
 - `modules/settings/catalogue.ts` — без секции «Обновления»: firc обновляет установщик панели.
 - `app.css` — токены на `.firc-ui` вместо `:root`; правила `html`/`body` и

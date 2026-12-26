@@ -1,6 +1,5 @@
 import { array, object, optional, parse, string } from "valibot";
 
-import { api } from "$lib/api/client"; // awgm:
 import { locale, t } from "../../data/locale.svelte";
 import { ask } from "../../utils/confirm.svelte";
 
@@ -851,7 +850,6 @@ export class ListsController {
     });
 
     if (response.status === 401) {
-      api.notifyUnauthorized(); // awgm: сессия панели
       this.#clearProgress(groupId);
       return true;
     }

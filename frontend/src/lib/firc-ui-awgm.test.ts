@@ -5,7 +5,6 @@ import postcss, { type Rule } from 'postcss';
 import { compile } from 'svelte/compiler';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { api } from '$lib/api/client';
 import { fircUiScope } from '$lib/firc-ui-scope';
 import { fetcher } from '$lib/firc-ui/utils/fetcher';
 import FircUiRoot from '$lib/firc-ui/FircUiRoot.svelte';
@@ -56,15 +55,13 @@ describe('firc-ui: правки панели', () => {
 		expect(JSON.stringify(opts.headers ?? {})).not.toContain('X-Firc-Token');
 	});
 
-	it('401 отдаёт сессию панели и не показывает тост', async () => {
+	it('401 не показывает тост', async () => {
 		fetchMock.mockResolvedValueOnce(new Response('', { status: 401 }));
-		const expired = vi.spyOn(api, 'notifyUnauthorized');
 		const toasts: Event[] = [];
 		const onToast = (e: Event) => toasts.push(e);
 		window.addEventListener('toast', onToast);
 		await expect(fetcher.get('/groups')).rejects.toThrow();
 		window.removeEventListener('toast', onToast);
-		expect(expired).toHaveBeenCalledOnce();
 		expect(toasts).toHaveLength(0);
 	});
 
@@ -221,7 +218,6 @@ describe('firc-ui: правки панели', () => {
 	it('поток синхронизации списков идёт через прокси панели без токена', async () => {
 		const { ListsController } = await import('$lib/firc-ui/modules/groups/lists.svelte');
 		fetchMock.mockResolvedValueOnce(new Response('', { status: 401 }));
-		const expired = vi.spyOn(api, 'notifyUnauthorized');
 		const lists = new ListsController(() => ({ id: 'g1', lists: [] }) as never, {
 			listGroups: () => [],
 			isOpen: () => false,
@@ -235,7 +231,6 @@ describe('firc-ui: правки панели', () => {
 		const [url, opts] = fetchMock.mock.calls[0] as [string, RequestInit];
 		expect(url).toBe('/api/firc/v1/groups/g1/sync/events');
 		expect(JSON.stringify(opts.headers ?? {})).not.toContain('X-Firc-Token');
-		expect(expired).toHaveBeenCalledOnce();
 	});
 
 	it('опросы останавливаются после unmount', async () => {

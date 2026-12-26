@@ -11,7 +11,7 @@ import { m } from '$lib/i18n';
 import SettingsGeneralTab from './SettingsGeneralTab.svelte';
 
 describe('SettingsGeneralTab', () => {
-	it('язык, формат даты и перезапуск — по одному разу', () => {
+	it('язык и формат даты — по одному разу', () => {
 		render(SettingsGeneralTab);
 		for (const label of [m.settings_language_label(), m.settings_date_format_label()]) {
 			expect(screen.getAllByText(label)).toHaveLength(1);
