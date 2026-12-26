@@ -14,6 +14,8 @@ mod sys;
 #[cfg(test)]
 mod testutil;
 mod tunnel;
+#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — http.rs (раздача панели, задача 3)"))]
+mod ui;
 
 use auth::access::Access;
 use auth::limit::Peer;
@@ -765,7 +767,7 @@ mod tests {
         assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
         let mut found = dead_code_markers(&crate::testutil::prod_sources());
         found.sort();
-        let want = [("ndms/save.rs", "pub fn status(")];
+        let want = [("main.rs", "mod ui;"), ("ndms/save.rs", "pub fn status(")];
         assert_eq!(found.len(), want.len(), "{found:?}");
         assert!(found.iter().zip(want).all(|(f, w)| f.0 == w.0 && f.1.starts_with(w.1)), "{found:?}");
     }

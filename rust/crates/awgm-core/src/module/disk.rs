@@ -20,6 +20,9 @@ use crate::log;
 /// Каталог модулей на роутере.
 pub const MODULES_DIR: &str = "/opt/lib/awg-manager/modules";
 
+/// Файлы панели из пакета ядра: ядро их только читает.
+pub const UI_DIR: &str = "/opt/share/awg-manager/ui";
+
 /// Каталог выпуска: какие модули в нём есть и откуда их качать.
 pub const CATALOG_FILE: &str = "/opt/lib/awg-manager/catalog.json";
 
