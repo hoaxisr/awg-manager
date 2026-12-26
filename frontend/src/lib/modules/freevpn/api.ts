@@ -181,8 +181,17 @@ export interface TunnelMasking {
 	awg: AwgParams;
 }
 
+/** Подключение, через которое можно искать сервер. `name` — имя в ядре, на экран идёт `label`. */
+export interface ScanRoute {
+	name: string;
+	label: string;
+	kind: 'wan' | 'warp' | 'tunnel';
+	up: boolean;
+}
+
 export interface FreevpnTargets {
 	targets: TunnelTarget[];
+	routes: ScanRoute[];
 	obfuscationSources: TunnelMasking[];
 }
 
@@ -256,7 +265,7 @@ export async function stopGetWarp(runId: number): Promise<void> {
 	await api.post('/get-warp/stop', { runId });
 }
 
-export function saveConfig(patch: Partial<Pick<FreeVpnConfig, 'excludeColos'>>): Promise<FreeVpnConfig> {
+export function saveConfig(patch: Partial<Pick<FreeVpnConfig, 'excludeColos' | 'scanInterface'>>): Promise<FreeVpnConfig> {
 	return api.post('/config', patch);
 }
 

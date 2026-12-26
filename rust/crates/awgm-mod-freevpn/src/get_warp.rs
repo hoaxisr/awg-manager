@@ -27,10 +27,11 @@ use crate::error::FreeVpnError;
 use crate::fetch;
 use crate::log;
 use crate::runtime::{self, SnapshotDir};
+use crate::scan_route;
 use crate::scanner::{
     ERR_SCANNER_UNAVAILABLE, Hit, MaskSearch, ScanBuildContext, ScanParams, ScanRequest,
     adaptive_budget_ms, bound_scan_error, build_scan_params_for_route, is_false,
-    merge_preserved_awg3, plan_auto_scan_account, resolve_scan_route, validate_scan_common_inputs,
+    merge_preserved_awg3, plan_auto_scan_account, validate_scan_common_inputs,
 };
 use crate::scanner_exec::{
     AdaptivePlanner, HARD_DEADLINE_GRACE, InFlightRegKind, ProcessOutcome,
@@ -826,12 +827,8 @@ async fn run_get_warp_pipeline(
             tunnel,
         });
     }
-    let resolved_route = match resolve_scan_route(
-        &args.req.ifname,
-        &data.config.scan_interface,
-        snapshot.tunnels(),
-        snapshot.default_wan(),
-    ) {
+    let resolved_route = match scan_route::resolve(&snapshot, &args.req.ifname, &data.config.scan_interface)
+    {
         Ok(r) => r,
         Err(e) => return StepOutcome::Failed(GetWarpStage::Account, e),
     };

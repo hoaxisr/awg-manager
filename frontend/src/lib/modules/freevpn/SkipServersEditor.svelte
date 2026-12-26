@@ -3,7 +3,8 @@
 	import { untrack } from 'svelte';
 	import { X } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
-	import { Button, ConfirmModal, IconButton, Input, SideDrawer } from '$lib/components/ui';
+	import { Button, IconButton, Input } from '$lib/components/ui';
+	import DraftDrawer from './DraftDrawer.svelte';
 	import { skipLabel } from './places';
 
 	interface Props {
@@ -24,7 +25,6 @@
 	let draft = $state.raw<string[]>([]);
 	let code = $state('');
 	let invalid = $state(false);
-	let asking = $state(false);
 
 	const shown = $derived(open);
 	$effect.pre(() => {
@@ -32,7 +32,7 @@
 		untrack(() => {
 			initial = draft = [...codes];
 			code = '';
-			invalid = asking = false;
+			invalid = false;
 		});
 	});
 
@@ -57,91 +57,58 @@
 	function save(): void {
 		if (addTyped()) onsave(draft);
 	}
-
-	function requestClose(): void {
-		if (saving || asking) return;
-		if (dirty) asking = true;
-		else onclose();
-	}
 </script>
 
-<SideDrawer {open} title={m.m_freevpn_skip()} onClose={requestClose}>
-	<div class="editor">
-		<p class="kv-muted">{m.m_freevpn_skip_desc()}</p>
-		{#if draft.length > 0}
-			<ul>
-				{#each draft as c (c)}
-					<li>
-						{skipLabel([c], locale)}
-						<IconButton
-							ariaLabel={m.m_freevpn_skip_remove({ server: skipLabel([c], locale) })}
-							disabled={saving}
-							onclick={() => (draft = draft.filter((x) => x !== c))}
-						>
-							<X size={14} aria-hidden="true" />
-						</IconButton>
-					</li>
-				{/each}
-			</ul>
-		{:else}
-			<p>{m.m_freevpn_skip_none()}</p>
-		{/if}
-		{#if quick.length > 0}
-			<div class="kv-links">
-				{#each quick as c (c)}
-					<Button variant="link" disabled={saving} onclick={() => add(c)}>+ {skipLabel([c], locale)}</Button>
-				{/each}
-			</div>
-		{/if}
-		<form
-			onsubmit={(e) => {
-				e.preventDefault();
-				addTyped();
-			}}
-		>
-			<Input
-				bind:value={code}
-				label={m.m_freevpn_skip_code()}
-				hint={m.m_freevpn_skip_code_hint()}
-				error={invalid ? m.m_freevpn_skip_code_invalid() : undefined}
-				disabled={saving}
-				spellcheck={false}
-				autocomplete="off"
-				maxlength={8}
-				fullWidth
-				oninput={() => (invalid = false)}
-			/>
-			<Button type="submit" size="md" disabled={saving || code.trim() === ''}>{m.common_add()}</Button>
-		</form>
-	</div>
-	{#snippet footer()}
-		<div class="kv-actions footer">
-			<Button variant="primary" size="md" loading={saving} onclick={save}>{m.common_save()}</Button>
-			<Button size="md" disabled={saving} onclick={requestClose}>{m.common_cancel()}</Button>
+<DraftDrawer {open} title={m.m_freevpn_skip()} {dirty} {saving} onsave={save} {onclose}>
+	<p class="kv-muted">{m.m_freevpn_skip_desc()}</p>
+	{#if draft.length > 0}
+		<ul>
+			{#each draft as c (c)}
+				<li>
+					{skipLabel([c], locale)}
+					<IconButton
+						ariaLabel={m.m_freevpn_skip_remove({ server: skipLabel([c], locale) })}
+						disabled={saving}
+						onclick={() => (draft = draft.filter((x) => x !== c))}
+					>
+						<X size={14} aria-hidden="true" />
+					</IconButton>
+				</li>
+			{/each}
+		</ul>
+	{:else}
+		<p>{m.m_freevpn_skip_none()}</p>
+	{/if}
+	{#if quick.length > 0}
+		<div class="kv-links">
+			{#each quick as c (c)}
+				<Button variant="link" disabled={saving} onclick={() => add(c)}>+ {skipLabel([c], locale)}</Button>
+			{/each}
 		</div>
-	{/snippet}
-</SideDrawer>
-
-<ConfirmModal
-	open={open && asking}
-	title={m.editor_discard_title()}
-	message={m.editor_discard_message()}
-	confirmLabel={m.editor_discard_confirm()}
-	cancelLabel={m.routing_page_stay()}
-	onConfirm={onclose}
-	onClose={() => (asking = false)}
-/>
+	{/if}
+	<form
+		onsubmit={(e) => {
+			e.preventDefault();
+			addTyped();
+		}}
+	>
+		<Input
+			bind:value={code}
+			label={m.m_freevpn_skip_code()}
+			hint={m.m_freevpn_skip_code_hint()}
+			error={invalid ? m.m_freevpn_skip_code_invalid() : undefined}
+			disabled={saving}
+			spellcheck={false}
+			autocomplete="off"
+			maxlength={8}
+			fullWidth
+			oninput={() => (invalid = false)}
+		/>
+		<Button type="submit" size="md" disabled={saving || code.trim() === ''}>{m.common_add()}</Button>
+	</form>
+</DraftDrawer>
 
 <style>
-	.editor {
-		display: flex;
-		flex-direction: column;
-		gap: 14px;
-		font-size: 14px;
-	}
-	p {
-		margin: 0;
-	}
 	ul {
 		margin: 0;
 		padding: 0;
@@ -154,11 +121,6 @@
 		gap: 8px;
 		padding: 4px 0;
 		border-bottom: 1px solid var(--color-border);
-	}
-	/* Подвал шторки прижимает кнопки вправо, а здесь они слева. */
-	.footer {
-		flex: 1;
-		margin-top: 0;
 	}
 	form {
 		display: flex;

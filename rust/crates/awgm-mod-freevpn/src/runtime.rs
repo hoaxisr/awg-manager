@@ -21,6 +21,8 @@ use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 use crate::get_warp::GetWarpStatus;
 use crate::log;
+use crate::wan_ifaces::is_wan_ndms_iface;
+pub use crate::wan_ifaces::parse_default_route_iface;
 use crate::scanner::{FindJunkStatus, ScanStatus};
 use crate::warp::{
     self, AwgParams as WarpAwgParams, DEFAULT_MTU, DEFAULT_TUNNEL_IPV4, ObfuscationSource,
@@ -66,85 +68,10 @@ pub struct SnapshotDir {
     tunnels: Vec<TunnelRef>,
     sources: Vec<ObfuscationSource>,
     used_ipv4: Vec<String>,
-    wan_routes: Vec<RouteRef>,
+    pub(crate) wan_routes: Vec<RouteRef>,
     default_wan: String,
     ndms_to_kernel: BTreeMap<String, String>,
     ndms_to_wan_kernel: BTreeMap<String, String>,
-}
-
-fn is_vpn_or_local_kernel(name: &str) -> bool {
-    name == "lo"
-        || name.starts_with("br")
-        || name.starts_with("opkgtun")
-        || name.starts_with("awg")
-        || name.starts_with("nwg")
-        || name.starts_with("wg")
-        || name.starts_with("wireguard")
-        || name.starts_with("ipsec")
-        || name.starts_with("sstp")
-        || name.starts_with("openvpn")
-        || name.starts_with("proxy")
-        || name.starts_with("t2s")
-}
-
-fn is_wan_ndms_iface(
-    iface: &IfaceOut,
-    kernel: &str,
-    tunnel_kernels: &BTreeSet<String>,
-    explicit_wan_refs: &BTreeSet<&str>,
-) -> bool {
-    if tunnel_kernels.contains(kernel) || is_vpn_or_local_kernel(kernel) {
-        return false;
-    }
-    if iface.r#type == "Vlan" {
-        // На Keenetic домашние/гостевые LAN-VLAN входят в Bridge0 без собственного IP-адреса.
-        // Пропускаем VLAN как WAN только при наличии IP-адреса или явного упоминания в маршруте/activeWan.
-        return !iface.address.trim().is_empty()
-            || explicit_wan_refs.contains(iface.id.trim())
-            || explicit_wan_refs.contains(kernel);
-    }
-    !matches!(
-        iface.r#type.as_str(),
-        "Wireguard"
-            | "OpkgTun"
-            | "Proxy"
-            | "Bridge"
-            | "Port"
-            | "AccessPoint"
-            | "WifiMaster"
-            | "Loopback"
-            | "Null"
-    )
-}
-
-/// Извлекает имя интерфейса маршрута по умолчанию (`0.0.0.0/0` или `default`) из ответа
-/// `GET /ndms/rci/show/ip/route`.
-pub fn parse_default_route_iface(val: &Value) -> Option<String> {
-    let entries = val
-        .as_array()
-        .or_else(|| val.get("route").and_then(Value::as_array))?;
-    for entry in entries {
-        let dest = entry
-            .get("destination")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if dest != "0.0.0.0/0" && dest != "default" {
-            continue;
-        }
-        if entry.get("reject").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        let iface = entry
-            .get("interface")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if !iface.is_empty() {
-            return Some(iface.to_owned());
-        }
-    }
-    None
 }
 
 impl SnapshotDir {
@@ -306,9 +233,10 @@ impl SnapshotDir {
                 continue;
             };
             let kernel = warp::sanitize_iface_name(raw_k);
-            if kernel.is_empty()
-                || !is_wan_ndms_iface(i, &kernel, &tunnel_kernels, &explicit_wan_refs)
-            {
+            let is_wan = is_wan_ndms_iface(i, &kernel, &tunnel_kernels, &explicit_wan_refs);
+            // B40: названный для поиска VLAN без адреса остаётся в списке неработающим.
+            let chosen_only = !is_wan && i.r#type == "Vlan" && kernel == data.config.scan_interface;
+            if kernel.is_empty() || !(is_wan || chosen_only) {
                 continue;
             }
             if !seen_wan.insert(kernel.clone()) {
@@ -316,7 +244,7 @@ impl SnapshotDir {
             }
             let has_addr = !i.address.trim().is_empty();
             let is_def = !default_wan.is_empty() && kernel == default_wan;
-            let up = i.state == "up" && i.conf != "disabled" && (i.link_up || has_addr || is_def);
+            let up = !chosen_only && i.state == "up" && i.conf != "disabled" && (i.link_up || has_addr || is_def);
             let label = if !i.description.trim().is_empty() {
                 i.description.trim().to_owned()
             } else if !i.id.trim().is_empty() {

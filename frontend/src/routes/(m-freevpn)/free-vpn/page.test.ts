@@ -42,6 +42,7 @@ const done = parseState(STATE_DONE);
 const failed = parseState(STATE_FAILED);
 const recorded = parseTargets(TARGETS);
 const [warp] = recorded.targets;
+const ROUTES = [{ name: 'usb0', label: 'USB-модем', kind: 'wan', up: true }];
 const second: TunnelTarget = { ...warp, id: 't-2', name: 'WARP 2', colo: 'FRA' };
 
 let nextRun = 1000;
@@ -76,7 +77,7 @@ async function fetchMock(url: string, init: RequestInit = {}): Promise<Response>
 		case '/state':
 			return json(server.state);
 		case '/targets':
-			return json({ targets: server.targets, obfuscationSources: server.masking });
+			return json({ targets: server.targets, obfuscationSources: server.masking, routes: ROUTES });
 		case '/api/tunnels':
 			return json(server.targets.map((t) => ({ id: t.id, enabled: true, state: 'running', rx: 0, tx: 0, stale: false, check: server.check })));
 		case '/api/kmod':
@@ -119,6 +120,11 @@ async function open() {
 }
 async function press(name: string | RegExp) {
 	screen.getByRole<HTMLButtonElement>('button', { name }).click();
+	await settle();
+}
+/** «Изменить» в строке дополнительных настроек. */
+async function edit(row: string) {
+	screen.getByText(row).nextElementSibling!.querySelector('button')!.click();
 	await settle();
 }
 const button = (name: string) => screen.queryByRole('button', { name });
@@ -531,7 +537,7 @@ describe('/free-vpn', () => {
 		server.targets = [warp];
 		await open();
 		await press(m.m_freevpn_more());
-		await press(m.common_edit());
+		await edit(m.m_freevpn_skip());
 		await press('Больше не пропускать: Москва (DME)');
 		answers.set('/state', () => json({ code: 'module_unavailable', message: '', details: { state: 'starting' } }, 503));
 		await event('modules');
@@ -549,7 +555,7 @@ describe('/free-vpn', () => {
 		await open();
 		await press(m.m_freevpn_more());
 		expect(text()).toContain('Москва (DME), Петербург (LED)');
-		await press(m.common_edit());
+		await edit(m.m_freevpn_skip());
 		await press('Больше не пропускать: Москва (DME)');
 		// Ответ записи — раньше перечитывания.
 		answers.set('/state', () => json({ code: 'unavailable', message: '' }, 503));
@@ -560,11 +566,26 @@ describe('/free-vpn', () => {
 		expect(row?.textContent).toMatch(/^\s*Петербург \(LED\)\s+Изменить/);
 	});
 
+	it('the connection to search through is saved and shown by its name', async () => {
+		server.targets = [warp];
+		await open();
+		await press(m.m_freevpn_more());
+		await edit(m.m_freevpn_via());
+		screen.getByRole('dialog').querySelector<HTMLElement>('[aria-haspopup]')!.click();
+		flushSync();
+		screen.getByRole('option', { name: 'USB-модем' }).click();
+		await settle();
+		await press(m.common_save());
+		expect(sent).toEqual([['/config', { scanInterface: 'usb0' }]]);
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(screen.getByText(m.m_freevpn_via()).nextElementSibling?.textContent).toMatch(/^\s*USB-модем\s+Изменить/);
+	});
+
 	it('a refused save keeps the editor and says why', async () => {
 		server.targets = [warp];
 		await open();
 		await press(m.m_freevpn_more());
-		await press(m.common_edit());
+		await edit(m.m_freevpn_skip());
 		answers.set('/config', () => json({ code: 'freevpn.storage_error', message: 'x' }, 500));
 		await press('Больше не пропускать: Москва (DME)');
 		await press(m.common_save());

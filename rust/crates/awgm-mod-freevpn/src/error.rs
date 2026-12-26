@@ -62,6 +62,10 @@ pub enum FreeVpnError {
     #[error("{0}")]
     ScannerUnavailable(String),
 
+    /// Подключения, выбранного для поиска, нет или оно не работает (B40).
+    #[error("{0}")]
+    ScanRouteUnavailable(String),
+
     #[error("{0}")]
     RateLimited(String),
 
@@ -114,6 +118,7 @@ impl FreeVpnError {
             Self::RunIdMismatch(_) => "freevpn.run_id_mismatch",
             Self::NoWorkingAttempt(_) => "freevpn.no_working_attempt",
             Self::ScannerUnavailable(_) => "freevpn.scanner_unavailable",
+            Self::ScanRouteUnavailable(_) => "freevpn.scan_route_unavailable",
             Self::RateLimited(_) => "freevpn.rate_limited",
             Self::Upstream(_) => "freevpn.upstream_error",
             Self::TunnelsUnavailable(_) => "freevpn.tunnels_unavailable",
@@ -144,6 +149,7 @@ impl FreeVpnError {
             | Self::ScannerBusy(_)
             | Self::RunIdMismatch(_)
             | Self::NoWorkingAttempt(_)
+            | Self::ScanRouteUnavailable(_)
             | Self::ProtonNoSession(_)
             | Self::ProtonKeyExpired(_) => 409,
             Self::RateLimited(_) => 429,

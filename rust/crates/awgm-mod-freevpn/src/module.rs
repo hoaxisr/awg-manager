@@ -93,7 +93,7 @@ enum EventJob {
         changed_tunnel: Option<String>,
     },
     TunnelDeleted(String),
-    IfaceChanged(String),
+    IfaceChanged(String, HookName),
 }
 
 /// Настройки запуска модуля для офлайн-тестов: источник адресов интерфейсов, сроки проверки
@@ -395,9 +395,11 @@ async fn run_event_worker(st: St, mut ev_rx: mpsc::UnboundedReceiver<EventJob>) 
                     }
                     break;
                 }
-                EventJob::IfaceChanged(iface_id) => {
+                EventJob::IfaceChanged(iface_id, hook) => {
+                    st.publish("iface_changed").await; // B40: список подключений мог измениться.
                     let data = st.data();
-                    if st.proton_rt.needs_iface_retry_check(&data)
+                    if hook != HookName::IfDestroyed
+                        && st.proton_rt.needs_iface_retry_check(&data)
                         && let Ok(snapshot) = st.snapshot_with_routes(&data).await
                         && crate::proton_http::is_proton_retry_iface(
                             &iface_id,
@@ -494,11 +496,8 @@ async fn lifecycle(
                 let _ = ev_tx.send(EventJob::TunnelDeleted(id.to_string()));
                 st.signal(Signal::Changed);
             }
-            CoreEvent::IfaceChanged {
-                id,
-                hook: HookName::IfCreated | HookName::IfLayerChanged | HookName::IfIpChanged,
-            } => {
-                let _ = ev_tx.send(EventJob::IfaceChanged(id));
+            CoreEvent::IfaceChanged { id, hook } => {
+                let _ = ev_tx.send(EventJob::IfaceChanged(id, hook));
             }
             CoreEvent::TunnelCheck { id, state } => st.signal(match state {
                 CheckEvent::Failed => Signal::Failed(id.to_string()),
