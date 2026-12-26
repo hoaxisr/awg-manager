@@ -1663,7 +1663,7 @@ mod tests {
         // Сохранение после остановки туннелей проходит (очередь RCI освобождает срок запроса).
         let saver = x.w.ndms.saver();
         saver.request();
-        saver.flush().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(600), saver.flush()).await.expect("сохранение не дождалось").unwrap();
         tokio::time::sleep(Duration::from_secs(600)).await;
         let reqs = x.f.requests();
         let save = json!({"system":{"configuration":{"save":{}}}});
@@ -2195,7 +2195,7 @@ mod tests {
         x.go();
         x.sync().await;
         let ex = |kind, level: &str| Hook { kind, level: level.into(), ..layer("Wireguard2", "nwg2", if level.is_empty() { "" } else { "conf" }, "") };
-        let lists = |x: &Sx| x.f.gets("/rci/show/interface/");
+        let lists = |x: &Sx| x.f.requests().iter().filter(|r| r.method == "GET" && r.path == "/rci/show/interface/").count();
         let g = lists(&x);
         let mut c = sample("new");
         c.backend = Backend::NativeWg;
