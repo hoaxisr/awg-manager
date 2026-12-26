@@ -2260,7 +2260,11 @@ pub async fn wait_realtime_timespec(tv_sec: i64, tv_nsec: i64) -> std::io::Resul
     use std::os::fd::AsRawFd;
     use tokio::io::{Interest, unix::AsyncFd};
 
-    let owned = arm_realtime_timerfd(tv_sec, tv_nsec)?;
+    let owned = match arm_realtime_timerfd(tv_sec, tv_nsec) {
+        // Часы перевели между созданием таймера и взводом (`timerfd_create(2)`): срок пересчитает задача.
+        Err(e) if e.raw_os_error() == Some(libc::ECANCELED) => return Ok(()),
+        armed => armed?,
+    };
 
     // SAFETY: `owned` — открытый `OwnedFd` от `timerfd_create`, переданный `AsyncFd` во владение:
     // он не закрывается и не подменяется, пока жив `AsyncFd`, а `as_raw_fd` всегда возвращает его же.
