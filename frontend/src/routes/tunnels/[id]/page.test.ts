@@ -92,6 +92,15 @@ beforeEach(() => {
 });
 
 describe('карточка туннеля', () => {
+	it('у тумблеров нет отступа под спиннер — край общий с полями', async () => {
+		const { container } = render(Page);
+		for (const name of ['Основное', 'Проверка']) {
+			await tab(name);
+			expect(container.querySelector('.tab-form .toggle-container')).not.toBeNull();
+			expect(container.querySelector('.tab-form .toggle-spinner-slot')).toBeNull();
+		}
+	});
+
 	it('card_put_only_changed_blocks: правка имени шлёт только имя', async () => {
 		render(Page);
 		expect(saveButton().disabled).toBe(true);

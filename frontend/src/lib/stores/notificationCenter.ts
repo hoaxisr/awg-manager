@@ -167,7 +167,12 @@ export function createNotificationCenterStore() {
     set(commit([]));
   }
 
-  return { subscribe, record, markRead, markAllRead, remove, clearAll };
+  /** Вернуть записи к прежнему снимку. */
+  function restore(entries: CenterEntry[]) {
+    set(commit(entries));
+  }
+
+  return { subscribe, record, restore, markRead, markAllRead, remove, clearAll };
 }
 
 export const notificationCenter = createNotificationCenterStore();

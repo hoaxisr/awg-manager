@@ -1,6 +1,8 @@
 // Отказ для показа человеку: причина по-русски и отдельно — технический текст.
+import { get } from 'svelte/store';
 import { locale, m } from '$lib/i18n';
 import { ApiNetworkError, ApiRawResponseError } from '$lib/api/clientCore';
+import { notificationCenter, type CenterEntry } from '$lib/stores/notificationCenter';
 import { notifications } from '$lib/stores/notifications';
 
 export interface Failure {
@@ -24,8 +26,34 @@ export function failure(e: unknown): Failure {
 	return { reason: m.failure_technical(), details: text || undefined };
 }
 
+// Запрос, оборванный уходом или перезагрузкой страницы, — не отказ. Chromium отклоняет fetch
+// уже после `pagehide`, Firefox — между `beforeunload` и `pagehide`: там уведомление сначала
+// есть, и `pagehide` возвращает центр к виду до него. Уход отменили — `pagehide` не будет.
+let hidden = false;
+let asked = false;
+let before: CenterEntry[] | null = null;
+
+if (typeof window !== 'undefined') {
+	window.addEventListener('beforeunload', () => {
+		asked = true;
+		before = null;
+	});
+	window.addEventListener('pagehide', () => {
+		hidden = true;
+		if (before) notificationCenter.restore(before);
+	});
+	window.addEventListener('pageshow', () => {
+		hidden = asked = false;
+		before = null;
+	});
+}
+
 /** Уведомление об отказе: «Не удалось …: причина», техническое — под раскрытием. */
 export function notifyFailure(message: (reason: string) => string, e: unknown): void {
+	if (e instanceof TypeError || e instanceof ApiNetworkError) {
+		if (hidden) return;
+		if (asked) before ??= get(notificationCenter);
+	}
 	const f = failure(e);
 	notifications.error(message(f.reason), { details: f.details });
 }

@@ -7791,7 +7791,7 @@
 	"tunnel_card_hint_check_down": "Туннель не выходит в интернет — укажите адрес внутри сети или выключите проверку.",
 	"tunnel_card_private_key": "Приватный ключ",
 	"tunnel_card_private_key_hint": "Ключ задан. Введите новый, чтобы заменить.",
-	"tunnel_card_our_key": "Открытый ключ роутера",
+	"tunnel_card_our_key": "Публичный ключ роутера",
 	"tunnel_card_psk": "Общий ключ (PresharedKey)",
 	"tunnel_card_psk_hint": "Пусто — прежний.",
 	"tunnel_card_psk_remove": "Снять общий ключ",

@@ -82,7 +82,8 @@ export function awgRows(list: Tunnel[], h: AwgRowHandlers, view: AwgRowView): Tu
 			typeSub: [backendLabel(t.backend), t.createdBy && m.tunnels_created_by({ name: view.moduleTitle(t.createdBy) })]
 				.filter(Boolean)
 				.join(' ·\u00a0'),
-			notDefaultRoute: !t.defaultRoute,
+			// nativewg ядро маршрут по умолчанию запрещает — пометка там была бы постоянной.
+			notDefaultRoute: t.backend === 'kernel' && !t.defaultRoute,
 			server: t.peer.endpoint
 				? { ...splitEndpoint(t.peer.endpoint), hidden: !view.endpointVisible[t.id], ontoggle: () => h.toggleEndpoint(t.id) }
 				: undefined,

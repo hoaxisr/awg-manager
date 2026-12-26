@@ -112,6 +112,7 @@
 					if (on) form.presharedKey = '';
 				}}
 				label={m.tunnel_card_psk_remove()}
+				spinner="none"
 			/>
 		</div>
 	</section>

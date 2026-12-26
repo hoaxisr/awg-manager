@@ -29,7 +29,7 @@
 <div class="tab-form">
 	<section class="card tunnel-section">
 		<SettingsSectionLabel label={m.tunnel_card_check_section()} icon={HeartPulse} tone="green" header />
-		<Toggle checked={form.checkEnabled} onchange={(on) => (form.checkEnabled = on)} label={m.tunnel_card_check_enabled()} />
+		<Toggle checked={form.checkEnabled} onchange={(on) => (form.checkEnabled = on)} label={m.tunnel_card_check_enabled()} spinner="none" />
 		<div class="flex flex-col gap-1.5 field">
 			<Dropdown
 				label={m.tunnel_card_check_method()}
