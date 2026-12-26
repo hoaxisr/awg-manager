@@ -271,7 +271,7 @@ async fn listen_change_keeps_chosen_global_interface() {
     assert!(matches!(p.listen.change(choice(port, &["Bridge0"]), p.at(1).into()).await, Ok(Changed::Pending { .. })));
 }
 
-// B8. Мутация: решать по карте, какая есть → красный.
+// B8. Мутации: решать по карте, какая есть; читать список ещё и во владельце → красный.
 #[tokio::test(start_paused = true)]
 async fn listen_change_reads_fresh_list() {
     for patch in [json!({"global": true}), json!({"security-level": "public"})] {
@@ -279,8 +279,10 @@ async fn listen_change_reads_fresh_list() {
         p.relisted("Bridge1", json!({"address": "127.0.0.3", "security-level": "private"})).await;
         assert!(p.view().await.choices.iter().any(|c| c.id == "Bridge1"));
         p.f.set_iface("Bridge1", patch);
+        let before = p.f.requests().len();
         let e = p.listen.change(choice(port, &["Bridge0", "Bridge1"]), p.at(1).into()).await.unwrap_err();
         assert_eq!(e, Refusal::External("Bridge1".into()));
+        assert_eq!(p.f.requests().len(), before + 1);
         refuses(lo(3, port));
     }
 }
