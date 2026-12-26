@@ -276,7 +276,8 @@ async fn send<S: Socket>(target: S, slot: Arc<OwnedSemaphorePermit>, mut req: Re
     let (mut tx, conn) = hyper::client::conn::http1::Builder::new().max_buf_size(TARGET_BUF).handshake(TokioIo::new(target)).await?;
     // Соединение кончается само: ответ прочитан до конца либо брошен вместе с клиентом.
     tokio::spawn(conn.with_upgrades());
-    let to = upgrade_of(&req).cloned();
+    // HTTP/2 внутри туннеля унёс бы запросы мимо выбора пути и снятия заголовков.
+    let to = upgrade_of(&req).filter(|v| !v.as_bytes().split(|b| *b == b',').any(|p| p.trim_ascii().eq_ignore_ascii_case(b"h2c"))).cloned();
     let client = hyper::upgrade::on(&mut req);
     let h = req.headers_mut();
     strip(h, NOT_FOR_TARGET);
@@ -706,6 +707,16 @@ mod tests {
         head(&mut t).await;
         t.write_all(b"HTTP/1.1 101 X\r\nConnection: upgrade\r\nUpgrade: X-Test/1\r\n\r\n").await.unwrap();
         assert_eq!(head(&mut c).await[0], "HTTP/1.1 502 Bad Gateway");
+
+        // HTTP/2 — не туннель: запрос идёт без `Upgrade`, 101 на него — отказ.
+        for to in ["h2c", "X-Test/1, H2C"] {
+            let mut c = i.write(handshake("GET").replace("X-Test/1", to)).await;
+            let (mut t, _) = soon(l.accept()).await.unwrap();
+            let h = head(&mut t).await;
+            assert!(!h.iter().any(|l| l.to_ascii_lowercase().starts_with("upgrade:")), "{h:?}");
+            t.write_all(b"HTTP/1.1 101 X\r\nConnection: upgrade\r\nUpgrade: h2c\r\n\r\n").await.unwrap();
+            assert_eq!(head(&mut c).await[0], "HTTP/1.1 502 Bad Gateway");
+        }
 
         // И по TCP; уходит клиент.
         i.x.set(on_name(vec![hop("/", "app", &port)])).unwrap();
