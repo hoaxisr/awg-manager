@@ -11,6 +11,7 @@ use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
 use awgm_proto::exit;
+use awgm_proto::invalidate::invalidate;
 use awgm_proto::start::{self, bind, fail, serve};
 
 const NAME: &str = "hello";
@@ -73,7 +74,7 @@ async fn recount(core: &Core, last: &mut Option<usize>) {
     match api::running(core).await {
         Ok(n) => {
             if last.is_some_and(|prev| prev != n) {
-                api::publish(core, "tunnels").await;
+                invalidate(core, api::RESOURCE, "tunnels").await;
             }
             *last = Some(n);
         }

@@ -337,30 +337,15 @@ mod tests {
     use crate::ndms::{AclPair, IfaceClass};
     use crate::testkit::FakeCore;
     use serde_json::json;
+    use awgm_devkit::TmpDir;
     use std::path::Path;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// Путь сокета в `temp_dir()`; файл снимается при выходе из теста.
-    struct Sock(PathBuf);
-
-    impl Sock {
-        fn new() -> Sock {
-            static SEQ: AtomicUsize = AtomicUsize::new(0);
-            Sock(std::env::temp_dir().join(format!("awgmp-{}-{}.sock", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed))))
-        }
-    }
-
-    impl Drop for Sock {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-
-    async fn setup() -> (Sock, FakeCore, Core) {
-        let s = Sock::new();
-        let fake = FakeCore::start(&s.0).await;
-        let core = Core::new(s.0.clone(), "hello".parse().unwrap());
-        (s, fake, core)
+    async fn setup() -> (TmpDir, FakeCore, Core) {
+        let d = TmpDir::new("core");
+        let sock = d.join("core.sock");
+        let fake = FakeCore::start(&sock).await;
+        let core = Core::new(sock, "hello".parse().unwrap());
+        (d, fake, core)
     }
 
     fn count(fake: &FakeCore, method: &str, path: &str) -> usize {

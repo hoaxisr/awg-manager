@@ -11,6 +11,7 @@ use awgm_proto::body;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
+use awgm_proto::invalidate::invalidate;
 use awgm_proto::routes::{refusals, same_version};
 use awgm_proto::tunnel::TunnelId;
 use awgm_store::{Changed, StoreHandle, UpdateError};
@@ -267,7 +268,7 @@ async fn set_model(st: St, model: Model) -> Result<StatusCode, Fail> {
     };
     match st.store.update(set).await {
         Ok(Changed::Written) => {
-            manager::publish_async(&st.core, manager::MODEL).await;
+            invalidate(&st.core, manager::MODEL, manager::CHANGED).await;
             // Without a manager the module is stopping: the next start converges.
             let _ = st.tx.send(Msg::Converge);
         }
@@ -506,7 +507,7 @@ async fn choose(st: St, SelectIn { group, tunnel }: SelectIn) -> Result<StatusCo
     });
     let error = match kept.await {
         Ok(_) => {
-            manager::publish_async(&st.core, manager::STATE).await;
+            invalidate(&st.core, manager::STATE, manager::CHANGED).await;
             return Ok(StatusCode::NO_CONTENT);
         }
         Err(UpdateError::Rejected(never)) => match never {},

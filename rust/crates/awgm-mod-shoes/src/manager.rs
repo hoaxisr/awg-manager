@@ -15,8 +15,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
-use awgm_proto::events::Publish;
 use awgm_proto::fail::Fail;
+use awgm_proto::invalidate::invalidate;
 use awgm_proto::tunnel::TunnelId;
 use awgm_store::StoreHandle;
 use serde::Serialize;
@@ -43,6 +43,8 @@ use crate::uninstall::{known_routes, remove_routes};
 
 pub const MODEL: &str = "shoes.model";
 pub const STATE: &str = "shoes.state";
+/// The reason in every invalidation of the module.
+pub const CHANGED: &str = "changed";
 
 pub enum Msg {
     /// An event of the core or a change of the model.
@@ -519,7 +521,7 @@ impl Manager {
             changed
         };
         if changed || command {
-            publish(&self.rt, &self.core, STATE);
+            self.rt.block_on(invalidate(&self.core, STATE, CHANGED));
         }
     }
 
@@ -1509,21 +1511,6 @@ fn write_choices(path: &Path, choices: &BTreeMap<String, TunnelId>) -> io::Resul
             .to_string()
             .as_bytes(),
     )
-}
-
-/// An invalidation for the panel. A failure is a warning: the change happened.
-pub fn publish(rt: &Handle, core: &Core, resource: &str) {
-    rt.block_on(publish_async(core, resource));
-}
-
-pub async fn publish_async(core: &Core, resource: &str) {
-    let publish = Publish::Invalidate {
-        resource: resource.to_owned(),
-        reason: "changed".to_owned(),
-    };
-    if let Err(e) = core.publish(&publish).await {
-        log::warn(format_args!("{resource} was not published: {e}"));
-    }
 }
 
 /// The answer of a manager that is gone.

@@ -14,6 +14,7 @@ use awgm_proto::check::CheckCause;
 use awgm_proto::core::Core;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
+use awgm_proto::invalidate::invalidate;
 use awgm_proto::routes::{refusals, same_version};
 use awgm_proto::tunnel::{Backend, Tunnel};
 use awgm_store::StoreHandle;
@@ -361,7 +362,7 @@ impl St {
         tokio::select! {
             biased;
             () = self.fetch.stopped() => {}
-            () = runtime::publish_resource(&self.core, RESOURCE_STATE, reason) => {}
+            () = invalidate(&self.core, RESOURCE_STATE, reason) => {}
         }
     }
 

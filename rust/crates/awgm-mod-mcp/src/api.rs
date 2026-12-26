@@ -11,8 +11,8 @@ use awgm_mod_mcp::keys::{self, KeyOut, LastUsed};
 use awgm_proto::body;
 use awgm_proto::core::Core;
 use awgm_proto::error::Code;
-use awgm_proto::events::Publish;
 use awgm_proto::fail::Fail;
+use awgm_proto::invalidate::invalidate;
 use awgm_proto::routes::{refusals, same_version};
 use awgm_store::{Changed, StoreHandle, UpdateError};
 use axum::Router;
@@ -69,14 +69,6 @@ async fn write<E: Send + 'static>(
     }
 }
 
-/// Инвалидация (B19). Отказ — строка `W`: изменение уже случилось, ответ о нём не зависит.
-async fn publish(st: &St, resource: &str, reason: &str) {
-    let p = Publish::Invalidate { resource: resource.into(), reason: reason.into() };
-    if let Err(e) = st.core.publish(&p).await {
-        log::warn(format_args!("событие {resource} ({reason}) не опубликовано: {e}"));
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
@@ -94,7 +86,7 @@ async fn settings_put(State(st): State<St>, b: Result<Bytes, BytesRejection>) ->
         Ok::<(), Infallible>(())
     };
     match write(&st, set).await? {
-        Ok(true) => publish(&st, SETTINGS_RESOURCE, "saved").await,
+        Ok(true) => invalidate(&st.core, SETTINGS_RESOURCE, "saved").await,
         Ok(false) => {}
         Err(never) => match never {},
     }
@@ -151,7 +143,7 @@ async fn key_create(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> R
     if let Err(never) = write(&st, push).await? {
         match never {}
     }
-    publish(&st, KEYS_RESOURCE, "created").await;
+    invalidate(&st.core, KEYS_RESOURCE, "created").await;
     Ok((StatusCode::CREATED, Json(Created { record: (&key).into(), key: token })).into_response())
 }
 
@@ -161,6 +153,6 @@ async fn key_revoke(State(st): State<St>, id: Result<Path<String>, PathRejection
     write(&st, move |d: &mut Data| d.revoke(&id))
         .await?
         .map_err(|e: KeyNotFound| Fail::common(Code::NotFound, e.to_string()))?;
-    publish(&st, KEYS_RESOURCE, "revoked").await;
+    invalidate(&st.core, KEYS_RESOURCE, "revoked").await;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -14,6 +14,8 @@ pub mod exit;
 #[cfg(feature = "start")]
 pub mod fail;
 pub mod fetch;
+#[cfg(feature = "start")]
+pub mod invalidate;
 pub mod log;
 pub mod manifest;
 pub mod name;

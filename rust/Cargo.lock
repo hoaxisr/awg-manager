@@ -279,6 +279,7 @@ dependencies = [
 name = "awgm-proto"
 version = "3.0.0"
 dependencies = [
+ "awgm-devkit",
  "awgm-proto",
  "axum",
  "http-body-util",

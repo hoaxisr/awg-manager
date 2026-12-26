@@ -926,18 +926,6 @@ pub fn tunnel_id(id: &str) -> Result<TunnelId, FreeVpnError> {
         .map_err(|_| FreeVpnError::InvalidInput(format!("некорректный id туннеля {id:?}")))
 }
 
-pub async fn publish_resource(core: &Core, resource: &str, reason: &str) {
-    let p = Publish::Invalidate {
-        resource: resource.to_owned(),
-        reason: reason.to_owned(),
-    };
-    if let Err(e) = core.publish(&p).await {
-        log::warn(format_args!(
-            "событие {resource} ({reason}) не опубликовано: {e}"
-        ));
-    }
-}
-
 /// Потолок тела события `POST /events` в ядре (`MODULES.md` §2).
 pub const MAX_EVENT_BODY_BYTES: usize = 16 * 1024;
 

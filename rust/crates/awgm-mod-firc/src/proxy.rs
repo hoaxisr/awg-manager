@@ -13,8 +13,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use awgm_proto::core::Core;
-use awgm_proto::events::Publish;
 use awgm_proto::fail::Fail;
+use awgm_proto::invalidate::invalidate;
 use awgm_proto::{HEADER_CORE_VERSION, HEADER_MODULE};
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
@@ -28,8 +28,6 @@ use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
-
-use awgm_proto::log;
 
 /// Сокет существующего демона FIRC (B10, B15).
 pub const DEFAULT_SOCKET: &str = "/tmp/firc/firc.sock";
@@ -268,7 +266,7 @@ impl Proxy {
             // после ответа демона. Исход неизвестен — событие тоже нужно (B18).
             tokio::spawn(async move {
                 let sent = sender.send_request(request).await;
-                publish_data(&core).await;
+                invalidate(&core, RESOURCE_DATA, INVALIDATE_REASON).await;
                 sent
             })
             .await
@@ -390,20 +388,11 @@ fn strip_response_headers(headers: &mut HeaderMap) {
     headers.remove(header::SET_COOKIE);
 }
 
-async fn publish_data(core: &Core) {
-    let event = Publish::Invalidate {
-        resource: RESOURCE_DATA.to_owned(),
-        reason: INVALIDATE_REASON.to_owned(),
-    };
-    if core.publish(&event).await.is_err() {
-        log::warn("событие firc.data не опубликовано");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use awgm_devkit::TmpDir;
+    use awgm_proto::events::Publish;
     use awgm_proto::testkit::FakeCore;
     use axum::Router;
     use axum::extract::Request as AxumRequest;

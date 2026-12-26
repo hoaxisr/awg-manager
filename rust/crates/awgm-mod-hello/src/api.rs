@@ -6,8 +6,8 @@ use std::convert::Infallible;
 use awgm_proto::body;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
-use awgm_proto::events::Publish;
 use awgm_proto::fail::Fail;
+use awgm_proto::invalidate::invalidate;
 use awgm_proto::routes::{refusals, same_version};
 use awgm_proto::tunnel::TunnelState;
 use awgm_store::{Changed, StoreHandle, UpdateError};
@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::data::{Data, NOTE_MAX};
-use crate::log;
 
 /// Ключ инвалидации заметки; тот же — в `resources` манифеста (держит тест манифеста).
 pub const RESOURCE: &str = "hello.note";
@@ -70,7 +69,7 @@ async fn note_put(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> Res
         Ok::<(), Infallible>(())
     };
     match st.store.update(set).await {
-        Ok(Changed::Written) => publish(&st.core, "saved").await,
+        Ok(Changed::Written) => invalidate(&st.core, RESOURCE, "saved").await,
         Ok(Changed::Unchanged) => {}
         Err(UpdateError::Rejected(never)) => match never {},
         Err(UpdateError::Io(e)) => return Err(Fail::common(Code::Internal, e.to_string())),
@@ -82,12 +81,4 @@ async fn note_put(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> Res
 /// Число туннелей ядра в состоянии `running`.
 pub async fn running(core: &Core) -> Result<usize, CoreError> {
     Ok(core.tunnels().await?.iter().filter(|t| t.state == TunnelState::Running).count())
-}
-
-/// Инвалидация `hello.note`. Отказ — строка `W`: изменение уже случилось, ответ о нём не зависит.
-pub async fn publish(core: &Core, reason: &str) {
-    let p = Publish::Invalidate { resource: RESOURCE.into(), reason: reason.into() };
-    if let Err(e) = core.publish(&p).await {
-        log::warn(format_args!("событие {RESOURCE} ({reason}) не опубликовано: {e}"));
-    }
 }
