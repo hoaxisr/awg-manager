@@ -870,6 +870,12 @@ body:has(> .modal-backdrop) .toast-container {
 	color: var(--color-text-primary);
 	font-weight: 500;
 }
+/* Жёлтое предупреждение: своя геометрия — у того, кто ставит. */
+.kv-warn {
+	border: 1px solid var(--ndwu-color-yellow-15);
+	background: var(--ndwu-color-yellow-10);
+	color: var(--color-text-primary);
+}
 
 /* Окна-редакторы в стиле роутера: жирный подзаголовок группы полей и ссылка
    «Показать дополнительные настройки ⌄». */

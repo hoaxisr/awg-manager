@@ -3,9 +3,9 @@
 	import { onMount, tick, type Snippet } from 'svelte';
 	import { ApiError } from '$lib/api/core';
 	import { m, locale, LOCALES, LOCALE_LABELS, type Locale } from '$lib/i18n';
-	import { Button, Card, Input, SegmentedControl } from '$lib/components/ui';
+	import { Button, Input, SegmentedControl } from '$lib/components/ui';
 	import type { SegmentedOption } from '$lib/components/ui/segmentedControl';
-	import BrandLogoMark from './BrandLogoMark.svelte';
+	import GateCard from './GateCard.svelte';
 	import LoadingSpinner from './LoadingSpinner.svelte';
 	import { coreAuth, type AuthMethod } from '$lib/stores/coreAuth';
 	import { createPersistedStore } from '$lib/stores/persisted';
@@ -113,92 +113,82 @@
 {#if open || $coreAuth.authenticated}
 	{@render children()}
 {:else}
-	<div class="core-login">
-		{#if $coreAuth.checked}
-			<div class="core-login-card">
-				<Card padding="lg">
-					<div class="language">
-						<SegmentedControl
-							value={locale.current}
-							options={languageOptions}
-							ariaLabel={m.settings_language_label()}
-							onchange={(next) => locale.set(next)}
-						/>
-					</div>
+	{#if $coreAuth.checked}
+		<GateCard title="AWG Manager" subtitle={methods.length > 0 ? (isEntware ? m.login_subtitle_entware() : m.login_subtitle_router()) : undefined}>
+			{#snippet top()}
+				<div class="language">
+					<SegmentedControl
+						value={locale.current}
+						options={languageOptions}
+						ariaLabel={m.settings_language_label()}
+						onchange={(next) => locale.set(next)}
+					/>
+				</div>
+			{/snippet}
 
-					<div class="header">
-						<BrandLogoMark dimension={52} />
-						<h1>AWG Manager</h1>
-						{#if methods.length > 0}
-							<p class="subtitle">{isEntware ? m.login_subtitle_entware() : m.login_subtitle_router()}</p>
-						{/if}
-					</div>
-
-					{#if methods.length === 0}
-						<!-- Способов ядро не назвало: пароль ушёл бы не туда, а сессия, может быть, жива. -->
-						<div class="stack">
-							{#if error}
-								<p class="notice notice-error" role="alert">{errorText(error)}</p>
-							{/if}
-							<Button variant="primary" size="md" fullWidth loading={asking} onclick={ask}>{m.common_retry()}</Button>
-						</div>
-					{:else}
-						<form class="stack" onsubmit={submit} bind:this={form} use:focusEmpty>
-							{#if expired}
-								<p class="notice" id="core-login-expired">{m.api_session_expired()}</p>
-							{/if}
-							{#if error}
-								<p class="notice notice-error" role="alert">{errorText(error)}</p>
-							{/if}
-							{#if methods.length > 1}
-								<SegmentedControl
-									value={method}
-									options={methodOptions}
-									ariaLabel={m.login_method_aria()}
-									disabled={submitting}
-									fullWidth
-									onchange={(value) => {
-										preferred.set(value);
-										clearError();
-									}}
-								/>
-							{/if}
-							<Input
-								label={m.login_label_login()}
-								placeholder={isEntware ? m.login_placeholder_login_entware() : m.login_placeholder_login_router()}
-								name="login"
-								autocomplete="username"
-								describedBy={expired ? 'core-login-expired' : undefined}
-								disabled={submitting}
-								bind:value={login}
-								oninput={clearError}
-								fullWidth
-							/>
-							<Input
-								type="password"
-								label={m.login_label_password()}
-								placeholder={isEntware ? m.login_placeholder_password_entware() : m.login_placeholder_password_router()}
-								name="password"
-								autocomplete="current-password"
-								describedBy={expired ? 'core-login-expired' : undefined}
-								disabled={submitting}
-								bind:value={password}
-								oninput={clearError}
-								fullWidth
-							/>
-							<Button type="submit" variant="primary" size="md" fullWidth loading={submitting} disabled={!login || !password}>
-								{submitting ? m.login_submitting() : m.login_submit()}
-							</Button>
-						</form>
-						<p class="hint">{isEntware ? m.login_hint_entware() : m.login_hint_router()}</p>
-					{/if}
-					<p class="hint terms">{m.login_terms_prefix()} <a href="/terms">{m.login_terms_link()}</a></p>
-				</Card>
+		{#if methods.length === 0}
+			<!-- Способов ядро не назвало: пароль ушёл бы не туда, а сессия, может быть, жива. -->
+			<div class="stack">
+				{#if error}
+					<p class="notice notice-error" role="alert">{errorText(error)}</p>
+				{/if}
+				<Button variant="primary" size="md" fullWidth loading={asking} onclick={ask}>{m.common_retry()}</Button>
 			</div>
 		{:else}
-			<LoadingSpinner />
+			<form class="stack" onsubmit={submit} bind:this={form} use:focusEmpty>
+				{#if expired}
+					<p class="notice" id="core-login-expired">{m.api_session_expired()}</p>
+				{/if}
+				{#if error}
+					<p class="notice notice-error" role="alert">{errorText(error)}</p>
+				{/if}
+				{#if methods.length > 1}
+					<SegmentedControl
+						value={method}
+						options={methodOptions}
+						ariaLabel={m.login_method_aria()}
+						disabled={submitting}
+						fullWidth
+						onchange={(value) => {
+							preferred.set(value);
+							clearError();
+						}}
+					/>
+				{/if}
+				<Input
+					label={m.login_label_login()}
+					placeholder={isEntware ? m.login_placeholder_login_entware() : m.login_placeholder_login_router()}
+					name="login"
+					autocomplete="username"
+					describedBy={expired ? 'core-login-expired' : undefined}
+					disabled={submitting}
+					bind:value={login}
+					oninput={clearError}
+					fullWidth
+				/>
+				<Input
+					type="password"
+					label={m.login_label_password()}
+					placeholder={isEntware ? m.login_placeholder_password_entware() : m.login_placeholder_password_router()}
+					name="password"
+					autocomplete="current-password"
+					describedBy={expired ? 'core-login-expired' : undefined}
+					disabled={submitting}
+					bind:value={password}
+					oninput={clearError}
+					fullWidth
+				/>
+				<Button type="submit" variant="primary" size="md" fullWidth loading={submitting} disabled={!login || !password}>
+					{submitting ? m.login_submitting() : m.login_submit()}
+				</Button>
+			</form>
+			<p class="hint">{isEntware ? m.login_hint_entware() : m.login_hint_router()}</p>
 		{/if}
-	</div>
+		<p class="hint terms">{m.login_terms_prefix()} <a href="/terms">{m.login_terms_link()}</a></p>
+		</GateCard>
+	{:else}
+		<div class="core-login"><LoadingSpinner /></div>
+	{/if}
 {/if}
 
 <style>
@@ -207,12 +197,6 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		padding: 1rem;
-	}
-
-	.core-login-card {
-		width: 100%;
-		max-width: 380px;
 	}
 
 	.language {
@@ -228,29 +212,10 @@
 		}
 	}
 
-	/* Отступ — здесь: сброс margin из app.css сильнее утилит Tailwind. */
-	.header {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 0.5rem;
-		margin-bottom: 1.5rem;
-		text-align: center;
-	}
-
-	h1 {
-		font-size: 1.5rem;
-	}
-
 	.stack {
 		display: flex;
 		flex-direction: column;
 		gap: 1rem;
-	}
-
-	.subtitle {
-		color: var(--color-text-secondary);
-		font-size: 0.875rem;
 	}
 
 	.hint {

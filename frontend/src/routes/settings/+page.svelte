@@ -3,17 +3,41 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { LoadError, LoadingSpinner, PageContainer, PageHeader, SaveError } from '$lib/components/layout';
-	import { ApiKeySection, LanguageSection, LoginSection, SettingsDraft } from '$lib/components/settings';
+	import {
+		AddressDraft,
+		AddressSection,
+		ApiKeySection,
+		LanguageSection,
+		LoginSection,
+		SettingsDraft,
+	} from '$lib/components/settings';
 	import { LeaveGuard, SaveBar } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { legacySettingsHref } from '$lib/utils/settingsLink';
 
 	const settings = new SettingsDraft();
+	const address = new AddressDraft();
+
+	const dirty = $derived(settings.dirty || address.dirty);
+
+	/** Одна кнопка на оба черновика; настройки не записались — адрес не трогаем. */
+	async function save(): Promise<void> {
+		if (settings.dirty && !(await settings.save())) return;
+		if (address.dirty) await address.save();
+	}
+
+	function reset(): void {
+		settings.reset();
+		address.reset();
+	}
 
 	onMount(() => {
 		const moved = legacySettingsHref(page.url);
 		if (moved) return void goto(moved, { replaceState: true });
-		return settings.start();
+		const off = [settings.start(), address.start()];
+		return () => {
+			for (const stop of off) stop();
+		};
 	});
 </script>
 
@@ -23,9 +47,17 @@
 	{#if settings.auth}
 		<LanguageSection {settings} />
 		<LoginSection {settings} />
+		<AddressSection {address} />
 		<ApiKeySection issued={settings.auth.apiKey} onchanged={() => void settings.server.reload()} />
 
-		<SaveBar dirty={settings.dirty} saving={settings.writing.busy} onsave={() => void settings.save()} oncancel={settings.reset}>
+		<SaveBar
+			{dirty}
+			saving={settings.writing.busy || address.writing.busy}
+			disabled={address.dirty && !address.portValid}
+			note={address.nextUrl && m.address_note({ url: address.nextUrl })}
+			onsave={() => void save()}
+			oncancel={reset}
+		>
 			<SaveError error={settings.writing.error} />
 		</SaveBar>
 	{:else if settings.server.error}
@@ -35,4 +67,4 @@
 	{/if}
 </PageContainer>
 
-<LeaveGuard dirty={settings.dirty} text={m.settings_unsaved()} ondiscard={settings.reset} />
+<LeaveGuard {dirty} text={m.settings_unsaved()} ondiscard={reset} />

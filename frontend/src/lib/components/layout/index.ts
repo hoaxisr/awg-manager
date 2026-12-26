@@ -8,5 +8,6 @@ export { default as ModuleGate } from './ModuleGate.svelte';
 export { default as PageProblem } from './PageProblem.svelte';
 export { default as LinkLost } from './LinkLost.svelte';
 export { default as Login } from './Login.svelte';
+export { default as GateCard } from './GateCard.svelte';
 export { default as DonateModal } from './DonateModal.svelte';
 export { default as AppShell } from './AppShell.svelte';

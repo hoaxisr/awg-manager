@@ -6,6 +6,7 @@
 	import { Button, Modal, StatusDot, type StatusDotVariant } from '$lib/components/ui';
 	import { Request } from '$lib/utils/request.svelte';
 	import { modules } from '$lib/stores/modules';
+	import { foreignHost, upstreamAddress } from '$lib/utils/keendns';
 	import { portReason, publicationReason } from './reasons';
 	import type { AccessState } from './state.svelte';
 
@@ -161,7 +162,7 @@
 	<section class="kv-section">
 		<h2 class="kv-title">{m.extaccess_names_title()}</h2>
 		{#if noDns}
-			<div class="nodns">
+			<div class="nodns kv-warn">
 				{m.extaccess_nodns_title()}
 				<span>{m.extaccess_nodns_text()}</span>
 			</div>
@@ -217,8 +218,8 @@
 			<tbody>
 				{#each foreign as row (row.name)}
 					<tr>
-						<td>{@render address(`${row.name}.${names!.keendns.name}`)}</td>
-						<td class="address">{row.upstream.replace(/^http:\/\//, '')}</td>
+						<td>{@render address(foreignHost(names!, row.name))}</td>
+						<td class="address">{upstreamAddress(row.upstream)}</td>
 					</tr>
 				{/each}
 			</tbody>
@@ -297,9 +298,7 @@
 	.nodns {
 		margin-top: 14px;
 		padding: 12px 14px;
-		border: 1px solid var(--ndwu-color-yellow-15);
 		border-radius: var(--radius-sm);
-		background: var(--ndwu-color-yellow-10);
 		font-size: 14px;
 	}
 
