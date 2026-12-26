@@ -14,6 +14,8 @@ mod pkgops;
 mod process;
 pub mod proxy;
 mod system;
+#[cfg(test)]
+mod test_script;
 
 pub use ipk::{IpkError, version_from_ipk};
 pub use opkg::{MetadataError, PackageRecord, newest_record};

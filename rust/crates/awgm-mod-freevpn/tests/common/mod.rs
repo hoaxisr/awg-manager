@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use awgm_devkit::rig::{Rig, Running, send};
-use awgm_devkit::{executable, pipe};
+use awgm_devkit::{executable, pipe, within};
 use awgm_mod_freevpn::get_warp::{WAITS, Waits};
 use awgm_mod_freevpn::module::{NAME, RunHooks, run_with};
 use awgm_mod_freevpn::proton::{
@@ -124,10 +124,7 @@ impl DerefMut for H {
 }
 
 pub async fn recv_timeout<T>(rx: &mut mpsc::UnboundedReceiver<T>, what: &str) -> T {
-    tokio::time::timeout(TEST_WAIT_TIMEOUT, rx.recv())
-        .await
-        .unwrap_or_else(|_| panic!("таймаут ожидания: {what}"))
-        .unwrap_or_else(|| panic!("канал закрыт при ожидании: {what}"))
+    within(what, rx.recv()).await.unwrap_or_else(|| panic!("канал закрыт при ожидании: {what}"))
 }
 
 pub async fn wait_event_reason(rx: &mut mpsc::UnboundedReceiver<Recorded>, wanted: &str) {

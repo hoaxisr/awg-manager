@@ -870,6 +870,7 @@ fn await_ready_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_script::script;
     use awgm_devkit::TmpDir;
     use std::fs::{self, File};
     use std::io::Read;
@@ -886,10 +887,6 @@ for arg in \"$@\"; do
 done
 [ -n \"$ready_fd\" ]
 ";
-
-    fn script(dir: &TmpDir, name: &str, body: &str) -> PathBuf {
-        dir.script(name, &format!("set -eu\n{body}"))
-    }
 
     fn ready_script(dir: &TmpDir, name: &str, body: &str) -> PathBuf {
         script(dir, name, &format!("{READY_FD_ARG}{body}"))

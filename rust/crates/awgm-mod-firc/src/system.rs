@@ -328,16 +328,13 @@ pub fn start_standalone(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_script::script;
     use awgm_devkit::TmpDir;
     use std::io::{Read, Write};
     use std::thread;
 
     /// Срок, который не должен выйти: проверяется событие, а не время.
     const NEVER: Duration = Duration::from_secs(3600);
-
-    fn script(root: &TmpDir, name: &str, body: &str) -> PathBuf {
-        root.script(name, &format!("set -eu\n{body}"))
-    }
 
     fn read_byte(path: &Path) {
         let mut buf = [0u8; 1];
