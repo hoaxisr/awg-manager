@@ -118,7 +118,8 @@ export function buildRailItems(
 		name: EXTERNAL_ACCESS_LABELS.telegramTitle,
 		iface: m.servers_rail_tg_sub(),
 		listenPort: '',
-		status: tgStatus?.running ? 'running' : 'stopped',
+		status:
+			tgStatus?.running || tgStatus?.webproxy_online || tgStatus?.direct_online ? 'running' : 'stopped',
 		kind: 'tgwebproxy',
 	});
 

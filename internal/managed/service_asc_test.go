@@ -555,8 +555,12 @@ func TestCreate_ASCUnverifiedKeepsServer(t *testing.T) {
 	if !strings.Contains(err.Error(), server.InterfaceName+" создан") {
 		t.Fatalf("ошибка не говорит, что сервер создан: %v", err)
 	}
-	if _, ok := store.GetManagedServerByID(server.InterfaceName); !ok {
+	stored, ok := store.GetManagedServerByID(server.InterfaceName)
+	if !ok {
 		t.Fatal("сервер не сохранён")
+	}
+	if len(stored.ASC) != 0 { // что встало на роутере, неизвестно — дочитает MigrateServerASC
+		t.Fatalf("в записи непроверенный ASC: %s", stored.ASC)
 	}
 	for _, p := range poster.posts {
 		if intf, ok := p["interface"].(map[string]interface{}); ok {
@@ -599,8 +603,8 @@ func TestSetASCParams_ReadErrorIsUnverified(t *testing.T) {
 	if !errors.Is(err, ErrASCUnverified) {
 		t.Fatalf("want ErrASCUnverified, got %v", err)
 	}
-	if reads != 3 {
-		t.Fatalf("деревьев rc: %d, want 3 (1 до записи + 2 сверки)", reads)
+	if reads != 4 {
+		t.Fatalf("деревьев rc: %d, want 4 (1 до записи + 2 сверки + 1 для записи сервера)", reads)
 	}
 }
 

@@ -76,6 +76,7 @@ func (h *SingboxRouterHandler) AddRule(w http.ResponseWriter, r *http.Request) {
 //	@Param			body	body		SingboxRouterRuleUpdateRequest	true	"Index + replacement rule"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/router/rules/update [post]
 func (h *SingboxRouterHandler) UpdateRule(w http.ResponseWriter, r *http.Request) {
@@ -84,14 +85,15 @@ func (h *SingboxRouterHandler) UpdateRule(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var body struct {
-		Index int         `json:"index"`
-		Rule  router.Rule `json:"rule"`
+		Index    int          `json:"index"`
+		Rule     router.Rule  `json:"rule"`
+		Expected *router.Rule `json:"expected"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.UpdateRule(r.Context(), body.Index, body.Rule); err != nil {
+	if err := h.svc.UpdateRule(r.Context(), body.Index, body.Rule, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}
@@ -112,6 +114,7 @@ func (h *SingboxRouterHandler) UpdateRule(w http.ResponseWriter, r *http.Request
 //	@Param			body	body		SingboxRouterRuleBulkOutboundRequest	true	"Rule indices + new outbound tag"
 //	@Success		200		{object}	SingboxRouterBulkUpdatedResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/router/rules/bulk-outbound [post]
 func (h *SingboxRouterHandler) BulkSetRuleOutbound(w http.ResponseWriter, r *http.Request) {
@@ -119,12 +122,16 @@ func (h *SingboxRouterHandler) BulkSetRuleOutbound(w http.ResponseWriter, r *htt
 		response.MethodNotAllowed(w)
 		return
 	}
-	var body SingboxRouterRuleBulkOutboundRequest
+	var body struct {
+		Indices  []int         `json:"indices"`
+		Outbound string        `json:"outbound"`
+		Expected []router.Rule `json:"expected"`
+	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.BulkSetRuleOutbound(r.Context(), body.Indices, body.Outbound); err != nil {
+	if err := h.svc.BulkSetRuleOutbound(r.Context(), body.Indices, body.Outbound, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}
@@ -144,6 +151,7 @@ func (h *SingboxRouterHandler) BulkSetRuleOutbound(w http.ResponseWriter, r *htt
 //	@Param			body	body		SingboxRouterRuleDeleteRequest	true	"Index of the rule to remove"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/router/rules/delete [post]
 func (h *SingboxRouterHandler) DeleteRule(w http.ResponseWriter, r *http.Request) {
@@ -152,13 +160,14 @@ func (h *SingboxRouterHandler) DeleteRule(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var body struct {
-		Index int `json:"index"`
+		Index    int          `json:"index"`
+		Expected *router.Rule `json:"expected"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.DeleteRule(r.Context(), body.Index); err != nil {
+	if err := h.svc.DeleteRule(r.Context(), body.Index, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}
@@ -177,6 +186,7 @@ func (h *SingboxRouterHandler) DeleteRule(w http.ResponseWriter, r *http.Request
 //	@Param			body	body		SingboxRouterRuleMoveRequest	true	"From-index and to-index"
 //	@Success		200		{object}	OkResponse
 //	@Failure		400		{object}	APIErrorEnvelope
+//	@Failure		409		{object}	APIErrorEnvelope
 //	@Failure		500		{object}	APIErrorEnvelope
 //	@Router			/singbox/router/rules/move [post]
 func (h *SingboxRouterHandler) MoveRule(w http.ResponseWriter, r *http.Request) {
@@ -185,14 +195,15 @@ func (h *SingboxRouterHandler) MoveRule(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var body struct {
-		From int `json:"from"`
-		To   int `json:"to"`
+		From     int          `json:"from"`
+		To       int          `json:"to"`
+		Expected *router.Rule `json:"expected"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		response.BadRequest(w, err.Error())
 		return
 	}
-	if err := h.svc.MoveRule(r.Context(), body.From, body.To); err != nil {
+	if err := h.svc.MoveRule(r.Context(), body.From, body.To, body.Expected); err != nil {
 		h.handleErr(w, "request", err)
 		return
 	}

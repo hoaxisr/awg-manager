@@ -1,6 +1,8 @@
 import { m } from '$lib/i18n';
 import type { DropdownOption } from '$lib/components/ui';
 import type { ServersSnapshot } from '$lib/stores/servers';
+import { isIPv4 } from '$lib/utils/cidr';
+import { maskToPrefix } from '$lib/utils/network';
 
 export type ServerPeerKind = 'managed' | 'system';
 
@@ -79,15 +81,28 @@ export function systemPeerTunnelIP(p: { tunnelIP?: string; allowedIPs?: string[]
 	return raw.includes('/') ? raw : `${raw}/32`;
 }
 
-/** Следующий свободный /32 в /24 сервера. */
-export function suggestNextPeerIP(address: string, usedIPs: string[]): string {
-	const parts = address.split('.');
-	if (parts.length !== 4) return '';
-	const base = parts.slice(0, 3).join('.');
+/**
+ * Следующий свободный /32 в подсети сервера по её маске — то же правило, что
+ * peerip.NextFree на бэкенде: со второго адреса, первый — последним.
+ */
+export function suggestNextPeerIP(address: string, mask: string, usedIPs: string[]): string {
+	const prefix = Number(maskToPrefix(mask));
+	if (!isIPv4(address) || mask === '' || !(prefix >= 0 && prefix <= 32)) return '';
+	const size = 2 ** (32 - prefix);
+	const host = address.split('.').reduce((n, octet) => n * 256 + Number(octet), 0);
+	const network = Math.floor(host / size) * size;
+	// У /31 и /32 адресов сети и широковещательного нет.
+	const edge = prefix < 31 ? 1 : 0;
+	const first = network + edge;
+	const last = network + size - 1 - edge;
 	const used = new Set([address, ...usedIPs]);
-	for (let i = 2; i < 255; i++) {
-		const candidate = `${base}.${i}`;
-		if (!used.has(candidate)) return `${candidate}/32`;
+	const free = (n: number) => {
+		const ip = [24, 16, 8, 0].map((shift) => Math.floor(n / 2 ** shift) % 256).join('.');
+		return used.has(ip) ? '' : `${ip}/32`;
+	};
+	for (let n = first + 1; n <= last; n++) {
+		const ip = free(n);
+		if (ip) return ip;
 	}
-	return '';
+	return free(first);
 }

@@ -16,7 +16,7 @@ vi.mock('$lib/stores/singboxRouter', () => ({
 
 import { api } from '$lib/api/client';
 import { singboxRouter } from '$lib/stores/singboxRouter';
-import { BYPASS_PRESETS, mergeAndSaveSettings } from './settingsActions';
+import { BYPASS_PRESETS, mergeAndSaveSettings, withSettingsLock } from './settingsActions';
 
 const baseSettings: SingboxRouterSettings = {
   enabled: true,
@@ -100,6 +100,44 @@ describe('settingsActions', () => {
     (api.singboxRouterGetSettings as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('offline'));
     await expect(mergeAndSaveSettings({ snifferEnabled: true })).rejects.toThrow('offline');
     expect(api.singboxRouterPutSettings).not.toHaveBeenCalled();
+  });
+
+  // Настройки пишутся целиком: второе сохранение, прочитавшее их до записи
+  // первого, вернуло бы его поле обратно.
+  it('mergeAndSaveSettings: одновременные сохранения не затирают друг друга', async () => {
+    let stored = baseSettings;
+    vi.mocked(api.singboxRouterGetSettings).mockImplementation(async () => stored);
+    vi.mocked(api.singboxRouterPutSettings).mockImplementation(async (next) => {
+      stored = next;
+    });
+    await Promise.all([mergeAndSaveSettings({ snifferEnabled: true }), mergeAndSaveSettings({ policyName: 'p2' })]);
+    expect(stored).toEqual({ ...baseSettings, snifferEnabled: true, policyName: 'p2' });
+  });
+
+  it('withSettingsLock: своя запись настроек стоит в той же очереди', async () => {
+    let stored = baseSettings;
+    vi.mocked(api.singboxRouterGetSettings).mockImplementation(async () => stored);
+    vi.mocked(api.singboxRouterPutSettings).mockImplementation(async (next) => {
+      stored = next;
+    });
+    await Promise.all([
+      mergeAndSaveSettings({ snifferEnabled: true }),
+      withSettingsLock(async () => {
+        const s = await api.singboxRouterGetSettings();
+        await api.singboxRouterPutSettings({ ...s, ingressInterfaces: ['iface:br0'] });
+      }),
+    ]);
+    expect(stored).toEqual({ ...baseSettings, snifferEnabled: true, ingressInterfaces: ['iface:br0'] });
+  });
+
+  it('mergeAndSaveSettings: отказ одного не останавливает следующее', async () => {
+    vi.mocked(api.singboxRouterPutSettings).mockReset().mockRejectedValueOnce(new Error('boom'));
+    const [first, second] = await Promise.allSettled([
+      mergeAndSaveSettings({ snifferEnabled: true }),
+      mergeAndSaveSettings({ policyName: 'p2' }),
+    ]);
+    expect([first.status, second.status]).toEqual(['rejected', 'fulfilled']);
+    expect(api.singboxRouterPutSettings).toHaveBeenLastCalledWith({ ...baseSettings, policyName: 'p2' });
   });
 
   it('mergeAndSaveSettings: empty patch → put with current', async () => {

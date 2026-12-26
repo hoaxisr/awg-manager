@@ -70,8 +70,7 @@ func (o *OperatorNativeWG) syncRelayTarget(ctx context.Context, id string, e gua
 func (o *OperatorNativeWG) restartRelayForNewTarget(ctx context.Context, id string, e guardEntry, expected string) {
 	// Перепроверка под замком: Stop туннеля мог успеть снять запись, и тогда
 	// рестарт поднял бы релей погашенного туннеля.
-	if cur, ok := o.guardGet(id); !ok || cur.spec != e.spec || cur.mode != guardRelay ||
-		cur.pubkey != e.pubkey || cur.iface != e.iface {
+	if !o.guardCurrent(id, e) {
 		return
 	}
 	stored, lookupErr := o.tunnelLookup(id)

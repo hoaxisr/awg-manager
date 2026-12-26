@@ -305,6 +305,9 @@ func (d *Dispatcher) refreshAfterOverflow() {
 	if d.queries.RunningConfig != nil {
 		d.queries.RunningConfig.InvalidateAll()
 	}
+	if d.queries.StaticNAT != nil {
+		d.queries.StaticNAT.InvalidateAll()
+	}
 }
 
 // apply dispatches a single event to the appropriate store mutator(s).
@@ -362,6 +365,10 @@ func (d *Dispatcher) apply(e Event) {
 		}
 		if d.queries.WGServers != nil {
 			d.queries.WGServers.InvalidateAll()
+		}
+		// Вместе с интерфейсом ушли и правила `ip static` на него (F1038).
+		if d.queries.StaticNAT != nil {
+			d.queries.StaticNAT.InvalidateAll()
 		}
 	case EventIfIPChanged:
 		if d.queries.Routes != nil {

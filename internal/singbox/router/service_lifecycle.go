@@ -1172,8 +1172,16 @@ func (s *ServiceImpl) healTunSettings(ctx context.Context, slot orchestrator.Slo
 	inboundOK := in.UDPTimeout == effective && in.UDPNATMax == sr.UDPNATMax &&
 		in.Stack == sr.FakeIPStack && in.ExternalConfiguration == external &&
 		in.DNSMode == tunDNSMode
-	if inboundOK && systemUDPTimeoutRuleOK(cfg.Route.Rules, effective) {
+	// Правило sniff зависит и от ядра, а его меняют без перевключения режима. В
+	// policy-tun правило ведёт EnsureSystemRules.
+	sniff := slot == orchestrator.SlotFakeIP && s.fakeIPSniffWant(sr, cfg)
+	sniffOK := slot != orchestrator.SlotFakeIP ||
+		slices.ContainsFunc(cfg.Route.Rules, isFakeIPSniffRule) == sniff
+	if inboundOK && sniffOK && systemUDPTimeoutRuleOK(cfg.Route.Rules, effective) {
 		return
+	}
+	if !sniffOK {
+		forceSniffFirst(cfg, sniff)
 	}
 	in.UDPTimeout = effective
 	in.UDPNATMax = sr.UDPNATMax
@@ -1489,6 +1497,17 @@ func (s *ServiceImpl) emitRulesEvent() {
 	events.PublishInvalidatedTo(s.deps.Bus, events.ResourceSingboxRouterRules, "")
 }
 
+// emitFakeIPEvent — слот FakeIP изменён. Списки в событие не кладём: их вид
+// singbox-router:* фронт относит к TProxy (F1053), а страница FakeIP
+// перечитывает свои сама. Прокси для устройств выходы FakeIP не предлагает,
+// будить его незачем. what — что изменилось: rules, outbounds, …
+func (s *ServiceImpl) emitFakeIPEvent(what string) {
+	if s.deps.Bus != nil {
+		events.PublishInvalidatedTo(s.deps.Bus, events.ResourceSingboxFakeIP, what)
+	}
+	s.emitCfgEvent("status", nil) // статус у режимов общий
+}
+
 func (s *ServiceImpl) GetStatus(ctx context.Context) (Status, error) {
 	settings, _ := s.deps.Settings.Load()
 	sr := storage.SingboxRouterSettings{}
@@ -1703,6 +1722,9 @@ func (s *ServiceImpl) GetStatus(ctx context.Context) (Status, error) {
 			msg = "QoS DSCP: расширение iptables «dscp» недоступно — классы QoS не будут применены"
 		}
 		issues = append(issues, Issue{Severity: "warning", Kind: "qos-xt-dscp", Message: msg})
+	}
+	if issue, ok := s.fakeIPSniffIssue(sr); ok && !fircActive {
+		issues = append(issues, issue)
 	}
 	// Перехват IPv6 выбран, но правила не стоят — причина из последней сверки.
 	if issue, ok := s.v6Issue(sr); ok {

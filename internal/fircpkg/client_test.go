@@ -298,6 +298,17 @@ func TestClient_WritesSendWhatTheInterfaceSends(t *testing.T) {
 	}
 }
 
+// A proxy page or an empty body has no reason in it, and that is not an error.
+func TestClient_WriteRefusalWithoutJSON(t *testing.T) {
+	c := NewClient(serveSocket(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "<html>", http.StatusBadGateway)
+	}))
+	var status *StatusError
+	if err := c.SyncGroup(context.Background(), "a0000001"); !errors.As(err, &status) || status.Code != http.StatusBadGateway || status.Reason != "" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 // An id goes into the request path: anything but eight hex digits never
 // reaches the daemon.
 func TestClient_WritesRefuseMalformedIDs(t *testing.T) {
@@ -321,15 +332,15 @@ func TestClient_WritesRefuseMalformedIDs(t *testing.T) {
 	}
 }
 
-// A refusal carries its status and nothing of the body: the daemon's
-// text can repeat the request.
+// A refusal carries its status and the daemon's reason, but the error's own
+// text does not quote it: it can repeat the request.
 func TestClient_WriteRefusalIsAStatusError(t *testing.T) {
 	c := NewClient(serveSocket(t, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"error":"rule SECRET-BODY is invalid"}`, http.StatusUnprocessableEntity)
 	}))
 	err := c.AddGroupRule(context.Background(), "a0000001", NewRule{Type: "namespace", Rule: "example.com"})
 	var status *StatusError
-	if !errors.As(err, &status) || status.Code != http.StatusUnprocessableEntity || strings.Contains(err.Error(), "SECRET-BODY") {
+	if !errors.As(err, &status) || status.Code != http.StatusUnprocessableEntity || status.Reason != "rule SECRET-BODY is invalid" || strings.Contains(err.Error(), "SECRET-BODY") {
 		t.Fatalf("err = %v", err)
 	}
 }

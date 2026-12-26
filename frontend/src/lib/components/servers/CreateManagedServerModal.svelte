@@ -184,7 +184,7 @@
 			{:else}
 				<span class="wan-value wan-error">{m.servers_create_wan_failed()}</span>
 			{/if}
-			<span class="wan-hint">{m.servers_create_wan_hint({ host: endpoint || wanIP || '...', port: listenPort })}</span>
+			<span class="wan-hint">{endpoint ? m.servers_create_wan_hint({ host: endpoint, port: listenPort }) : m.servers_edit_wan_will_be_used({ ip: wanIP || '...' })}</span>
 		</div>
 
 		<div class="form-group">

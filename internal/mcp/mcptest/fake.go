@@ -1508,7 +1508,8 @@ func (f *Fake) AddServerPeer(_ context.Context, in mcpsrv.AddPeerInput) (mcpsrv.
 		// typed error when the subnet is exhausted. Only the leaf package
 		// is imported — internal/managed itself does not build on darwin,
 		// and CI cross-builds cmd/mcp-dev there.
-		ip = peerip.NextFree(f.ServerAddresses[in.ServerID], used)
+		server, subnet, _ := net.ParseCIDR(f.ServerAddresses[in.ServerID])
+		ip = peerip.NextFree(server, subnet, used)
 		if ip == "" {
 			return mcpsrv.ServerPeer{}, peerip.ErrNoFree
 		}
@@ -1924,9 +1925,9 @@ func (f *Fake) SingboxStaging(context.Context) (mcpsrv.SingboxStaging, error) {
 }
 
 // knownOutbound mirrors the service's validation: a rule may target a
-// composite group, a configured proxy, or the two built-ins.
+// composite group, a configured proxy, or the built-in direct.
 func (f *Fake) knownOutbound(tag string) bool {
-	if tag == "direct" || tag == "block" {
+	if tag == "direct" {
 		return true
 	}
 	for _, o := range f.RouterOutbounds {

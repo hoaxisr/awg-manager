@@ -40,6 +40,7 @@
 	}: Props = $props();
 
 	let realityToggling = $state(false);
+	let endpointToggling = $state(false);
 
 	let totalRoutesCount = $derived(endpoints.length + (hasRealityRoute ? 1 : 0));
 	let realityPublicHost = $derived(
@@ -90,6 +91,7 @@
 			notifications.error(m.servers_xray_route_keep_one());
 			return;
 		}
+		endpointToggling = true;
 		try {
 			const nextList = endpoints.map((item) =>
 				item.id === ep.id ? { ...item, enabled: nextEnabled } : item
@@ -104,6 +106,8 @@
 			await onchanged(saved);
 		} catch (e) {
 			notifications.error(e instanceof Error ? e.message : m.servers_xray_route_toggle_failed());
+		} finally {
+			endpointToggling = false;
 		}
 	}
 
@@ -161,6 +165,8 @@
 					<div class="endpoint-info">
 						<Toggle
 							checked={ep.enabled}
+							controlled
+							loading={endpointToggling}
 							onchange={() => void handleToggleEndpoint(ep)}
 						/>
 						<div class="endpoint-meta">
@@ -212,7 +218,9 @@
 					<div class="endpoint-info">
 						<Toggle
 							checked={rEnabled}
+							controlled
 							disabled={realityToggling}
+							loading={realityToggling}
 							onchange={() => void handleToggleRealityRoute(!rEnabled)}
 						/>
 						<div class="endpoint-meta">

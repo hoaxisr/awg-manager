@@ -2,6 +2,8 @@
   import { Dialog } from "bits-ui";
   import { createEventDispatcher } from "svelte";
 
+  import { t } from "../../data/locale.svelte";
+
   import { Add } from "./icons";
 
   export let open = false;
@@ -31,7 +33,7 @@
     {#snippet child({ props })}
       <div {...props} class="modal {contentClass}">
         <Dialog.Title class="title">{title}<slot name="title" /></Dialog.Title>
-        <Dialog.Close class="close">
+        <Dialog.Close class="close" aria-label={t("Close")}>
           <Add size={22} style="transform:rotate(45deg)" />
         </Dialog.Close>
         <form on:submit|preventDefault={() => dispatch("submit")}>

@@ -79,3 +79,21 @@ func TestParseHTTPProxies_Empty(t *testing.T) {
 		t.Errorf("got %#v, want nil", entries)
 	}
 }
+
+// Неожиданная форма поля портит только само поле: запись остаётся в списке (имя
+// занято) с пометкой, остальные записи и поля читаются.
+func TestParseHTTPProxies_UnexpectedField(t *testing.T) {
+	entries, err := parseHTTPProxies([]byte(`{"proxy":{
+		"odd": {"upstream":{"proto":"http","upstream":"127.0.0.1","port":9009},"domain":{"ndns":true},"preserve-host":{"no":true}},
+		"tg": {"upstream":{"proto":"http","upstream":"127.0.0.1","port":"9009"},"preserve-host":true}
+	}}`))
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("записи %+v, ошибка %v", entries, err)
+	}
+	if odd := entries[0]; odd.Name != "odd" || !odd.Incomplete || !odd.DomainNDNS || odd.UpstreamHost != "127.0.0.1" || odd.RawJSON == "" {
+		t.Errorf("odd: %+v", odd)
+	}
+	if tg := entries[1]; tg.Name != "tg" || tg.Incomplete || !tg.PreserveHost || tg.UpstreamPort != "9009" {
+		t.Errorf("tg: %+v", tg)
+	}
+}

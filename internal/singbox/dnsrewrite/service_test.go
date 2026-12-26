@@ -60,10 +60,10 @@ func TestServiceMoveRejectsManaged(t *testing.T) {
 		{Pattern: "home.netcraze.pro", IPs: []string{"192.168.1.1"}, Managed: ManagedKeenDNS},
 	}}
 	svc := NewService(store, newFakeOrch())
-	if err := svc.Move(1, 0); err == nil {
+	if err := svc.Move(1, 0, nil); err == nil {
 		t.Fatal("Move of managed rewrite must fail")
 	}
-	if err := svc.Move(0, 1); err == nil {
+	if err := svc.Move(0, 1, nil); err == nil {
 		t.Fatal("Move onto managed rewrite must fail")
 	}
 	if store.items[0].Pattern != "a.lan" || store.items[1].Managed != ManagedKeenDNS {
@@ -127,7 +127,7 @@ func TestServiceDeleteDisablesSlotWhenEmpty(t *testing.T) {
 	orch := newFakeOrch()
 	store := &fakeStore{items: []DNSRewrite{{Pattern: "a.lan", IPs: []string{"1.1.1.1"}}}}
 	svc := NewService(store, orch)
-	if err := svc.Delete(0); err != nil {
+	if err := svc.Delete(0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if orch.enabled[SlotName] {

@@ -260,22 +260,37 @@ func TestChangelogFetcher_UsesDownloaderRequest(t *testing.T) {
 	}
 }
 
+// fakeIPKSum — sha256 содержимого «ipk», которое пишет fakeIPKDownload.
+const fakeIPKSum = "e1a46534019edc5f6ba61481f95765aa5ef5a4b17a7629a11b4961326d253acd"
+
+// fakeIPKDownload уводит downloadDir во временный каталог и возвращает
+// скачивание, которое кладёт туда пакет с суммой fakeIPKSum.
+func fakeIPKDownload(t *testing.T) func(context.Context, downloader.FileRequest) (downloader.FileResult, error) {
+	t.Helper()
+	old := downloadDir
+	downloadDir = t.TempDir()
+	t.Cleanup(func() { downloadDir = old })
+	return func(_ context.Context, req downloader.FileRequest) (downloader.FileResult, error) {
+		return downloader.FileResult{Path: req.DestPath, Size: 3}, os.WriteFile(req.DestPath, []byte("ipk"), 0o644)
+	}
+}
+
 func TestUpgradeWithDownloader_UsesFileRequest(t *testing.T) {
-	// downloadDir is constant; verify destination suffix and purpose.
+	download := fakeIPKDownload(t)
 	var seen downloader.FileRequest
 	dl := &fakeDownloader{
-		downloadFileFn: func(_ context.Context, req downloader.FileRequest) (downloader.FileResult, error) {
+		downloadFileFn: func(ctx context.Context, req downloader.FileRequest) (downloader.FileResult, error) {
 			seen = req
-			return downloader.FileResult{Path: req.DestPath, Size: 123}, nil
+			return download(ctx, req)
 		},
 	}
 
 	oldStart := startDetachedUpgrade
-	startDetachedUpgrade = func(_ string, _ func(error)) error { return nil }
+	startDetachedUpgrade = func(_, _ string, _ func(error)) error { return nil }
 	t.Cleanup(func() { startDetachedUpgrade = oldStart })
 
 	url := "http://repo.local/aarch64-k3.10/awg-manager_2.12.0_aarch64-3.10-kn.ipk?token=x"
-	if err := upgradeWithDownloader(context.Background(), url, "", dl, nil, nil); err != nil {
+	if err := upgradeWithDownloader(context.Background(), url, "2.12.0", fakeIPKSum, dl, nil, nil); err != nil {
 		t.Fatalf("upgradeWithDownloader: %v", err)
 	}
 	if seen.Request.Purpose != "awgm-update-ipk" {
@@ -299,14 +314,10 @@ func TestUpgradeWithDownloader_UsesFileRequest(t *testing.T) {
 }
 
 func TestApplyUpgrade_SnapshotsBeforeInstall(t *testing.T) {
-	dl := &fakeDownloader{
-		downloadFileFn: func(_ context.Context, req downloader.FileRequest) (downloader.FileResult, error) {
-			return downloader.FileResult{Path: req.DestPath, Size: 123}, nil
-		},
-	}
+	dl := &fakeDownloader{downloadFileFn: fakeIPKDownload(t)}
 	var calls []string
 	oldStart := startDetachedUpgrade
-	startDetachedUpgrade = func(_ string, _ func(error)) error { calls = append(calls, "install"); return nil }
+	startDetachedUpgrade = func(_, _ string, _ func(error)) error { calls = append(calls, "install"); return nil }
 	t.Cleanup(func() { startDetachedUpgrade = oldStart })
 
 	s := New("2.11.0", nil, nil, t.TempDir(), nil)
@@ -319,8 +330,8 @@ func TestApplyUpgrade_SnapshotsBeforeInstall(t *testing.T) {
 		}
 		return backup.Snapshot{}, errors.New("мало места")
 	}
-	s.cached = &UpdateInfo{DownloadURL: "http://repo.local/aarch64-k3.10/awg-manager_2.12.0_aarch64-3.10-kn.ipk"}
-	if err := s.ApplyUpgrade(context.Background()); err != nil {
+	s.cached = &UpdateInfo{DownloadURL: "http://repo.local/aarch64-k3.10/awg-manager_2.12.0_aarch64-3.10-kn.ipk", SHA256: fakeIPKSum}
+	if err := s.ApplyUpgrade(context.Background(), ""); err != nil {
 		t.Fatalf("ApplyUpgrade: %v", err)
 	}
 	if strings.Join(calls, ",") != "snapshot,install" {
@@ -329,13 +340,9 @@ func TestApplyUpgrade_SnapshotsBeforeInstall(t *testing.T) {
 }
 
 func TestUpgradeWithDownloader_NoSnapshotWhenPackageRejected(t *testing.T) {
-	dl := &fakeDownloader{
-		downloadFileFn: func(_ context.Context, req downloader.FileRequest) (downloader.FileResult, error) {
-			return downloader.FileResult{Path: req.DestPath, Size: 123}, nil
-		},
-	}
+	dl := &fakeDownloader{downloadFileFn: fakeIPKDownload(t)}
 	oldStart := startDetachedUpgrade
-	startDetachedUpgrade = func(_ string, _ func(error)) error {
+	startDetachedUpgrade = func(_, _ string, _ func(error)) error {
 		t.Fatal("установка после отвергнутого пакета")
 		return nil
 	}
@@ -343,8 +350,8 @@ func TestUpgradeWithDownloader_NoSnapshotWhenPackageRejected(t *testing.T) {
 
 	called := false
 	url := "http://repo.local/aarch64-k3.10/awg-manager_2.12.0_aarch64-3.10-kn.ipk"
-	// Файла нет, контрольная сумма задана — проверка пакета не проходит.
-	if err := upgradeWithDownloader(context.Background(), url, strings.Repeat("0", 64), dl, func(string) { called = true }, nil); err == nil {
+	// Сумма скачанного не та — проверка пакета не проходит.
+	if err := upgradeWithDownloader(context.Background(), url, "2.12.0", strings.Repeat("0", 64), dl, func(string) { called = true }, nil); err == nil {
 		t.Fatal("ожидалась ошибка проверки пакета")
 	}
 	if called {
@@ -354,14 +361,10 @@ func TestUpgradeWithDownloader_NoSnapshotWhenPackageRejected(t *testing.T) {
 
 // Снимок, выключенный в настройках, не снимается, а установка идёт.
 func TestApplyUpgrade_SnapshotDisabledInSettings(t *testing.T) {
-	dl := &fakeDownloader{
-		downloadFileFn: func(_ context.Context, req downloader.FileRequest) (downloader.FileResult, error) {
-			return downloader.FileResult{Path: req.DestPath, Size: 123}, nil
-		},
-	}
+	dl := &fakeDownloader{downloadFileFn: fakeIPKDownload(t)}
 	var calls []string
 	oldStart := startDetachedUpgrade
-	startDetachedUpgrade = func(_ string, _ func(error)) error { calls = append(calls, "install"); return nil }
+	startDetachedUpgrade = func(_, _ string, _ func(error)) error { calls = append(calls, "install"); return nil }
 	t.Cleanup(func() { startDetachedUpgrade = oldStart })
 
 	dir := t.TempDir()
@@ -375,8 +378,8 @@ func TestApplyUpgrade_SnapshotDisabledInSettings(t *testing.T) {
 		calls = append(calls, "snapshot")
 		return backup.Snapshot{}, nil
 	}
-	s.cached = &UpdateInfo{DownloadURL: "http://repo.local/aarch64-k3.10/awg-manager_2.12.0_aarch64-3.10-kn.ipk"}
-	if err := s.ApplyUpgrade(context.Background()); err != nil {
+	s.cached = &UpdateInfo{DownloadURL: "http://repo.local/aarch64-k3.10/awg-manager_2.12.0_aarch64-3.10-kn.ipk", SHA256: fakeIPKSum}
+	if err := s.ApplyUpgrade(context.Background(), ""); err != nil {
 		t.Fatalf("ApplyUpgrade: %v", err)
 	}
 	if strings.Join(calls, ",") != "install" {

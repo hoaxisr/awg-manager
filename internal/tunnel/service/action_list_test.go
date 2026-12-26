@@ -79,7 +79,7 @@ func TestApplyDiffNWG_WithKmodSlot_OneList(t *testing.T) {
 
 	op.TrackKmodSlotForTest("awg20") // живой туннель: слот есть
 	lists := f.ListCalls()
-	err := s.applyDiffNWG(context.Background(), old, &upd)
+	_, err := s.applyDiffNWG(context.Background(), old, &upd)
 	// Слот на хосте теста не собирается (/proc/awg_proxy нет): ошибка шага
 	// kmod — доказательство, что SyncKmodSlot прошёл своё подтверждение.
 	if err == nil || !strings.Contains(err.Error(), "kmod add") {
@@ -106,7 +106,7 @@ func TestApplyDiffNWG_NoSlotSkipsRebuild(t *testing.T) {
 	upd := *old
 	upd.Interface.AWGObfuscation.Jc = 5 // kmodShapingChanged
 
-	if err := s.applyDiffNWG(context.Background(), old, &upd); err != nil {
+	if _, err := s.applyDiffNWG(context.Background(), old, &upd); err != nil {
 		t.Fatalf("правка без слота: %v", err)
 	}
 }
@@ -123,25 +123,29 @@ func TestApplyDiffNWG_WritesThenKmodSlot_TwoLists(t *testing.T) {
 		Peer:      storage.AWGPeer{PublicKey: "pk", Endpoint: "198.51.100.1:51820"}}
 	upd := *old
 	upd.Interface.DNS = "9.9.9.9"
-	upd.Peer.Endpoint = "198.51.100.2:51820" // kmodShapingChanged → SyncKmodSlot
+	upd.Peer.PersistentKeepalive = "25"
+	upd.Interface.Jc = 5 // kmodShapingChanged → SyncKmodSlot
 
 	op.TrackKmodSlotForTest("awg20") // живой туннель: слот есть
 	lists := f.ListCalls()
-	err := s.applyDiffNWG(context.Background(), old, &upd)
+	_, err := s.applyDiffNWG(context.Background(), old, &upd)
 	if err == nil || !strings.Contains(err.Error(), "kmod add") {
 		t.Fatalf("SyncKmodSlot не дошёл до слота: %v", err)
 	}
-	if got := f.ListCalls() - lists; got != 2 {
-		t.Fatalf("правка с записями + SyncKmodSlot: %d списков, want 2", got)
+	// Третий — возврат: слот здесь не собирается никогда, правка отвергнута, и
+	// прежние DNS и слот ставятся обратно; снимок снова читают после записи.
+	if got := f.ListCalls() - lists; got != 3 {
+		t.Fatalf("правка с записями + SyncKmodSlot: %d списков, want 3", got)
 	}
 	if f.E != 0 || f.Phantoms != 0 {
 		t.Fatalf("E=%d phantoms=%d", f.E, f.Phantoms)
 	}
 }
 
-// F557: замена конфига работающего nativewg (RequireIface, Stop, синхронизация,
-// Start) — один список (было 3).
-func TestReplaceConfigNWG_Running_OneList(t *testing.T) {
+// F557: замена конфига nativewg (RequireIface и синхронизация) — один список.
+// Остановку и запуск ведёт вызывающий через оркестратор: свой Start в замене
+// прятал бы отказ от него и от пользователя (F1046).
+func TestReplaceConfigNWG_OneList_NoLifecycle(t *testing.T) {
 	op, f, bodies := nwgOnOracle(t)
 	s, _ := serviceWithStore(t)
 	s.nwgOperator = op
@@ -155,9 +159,8 @@ func TestReplaceConfigNWG_Running_OneList(t *testing.T) {
 	if err := s.ReplaceConfig(context.Background(), "awg20", sampleConf, ""); err != nil {
 		t.Fatal(err)
 	}
-	// Stop работающего туннеля — `interface Wireguard0 up:false` батчем.
-	if !anyContains(bodies(), `"up":false`) {
-		t.Fatalf("Stop не прошёл (туннель не признан работающим): %v", bodies())
+	if anyContains(bodies(), `"up"`) {
+		t.Fatalf("замена сама трогает up: %v", bodies())
 	}
 	if got := f.ListCalls() - lists; got != 1 {
 		t.Fatalf("ReplaceConfig работающего: %d списков, want 1", got)
@@ -209,7 +212,7 @@ func TestApplyDiffKernel_MTUDNSAddress_OneList(t *testing.T) {
 	upd.Interface.DNS = "9.9.9.9"
 
 	lists := f.ListCalls()
-	if err := s.applyDiffKernel(context.Background(), old, &upd); err != nil {
+	if err := s.applyDiffKernel(context.Background(), old, &upd, true); err != nil {
 		t.Fatal(err)
 	}
 	if op.confirms != 3 {

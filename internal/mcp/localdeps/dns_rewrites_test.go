@@ -73,7 +73,7 @@ func TestLocal_DNSRewriteRealService(t *testing.T) {
 		t.Fatalf("dual-stack slot: %s", slot.data)
 	}
 	// The web edits only IPs. A pattern-only precondition would lose this change.
-	if err := svc.Update(0, dnsrewrite.DNSRewrite{Pattern: row.Pattern, IPs: []string{"192.0.2.2"}}); err != nil {
+	if err := svc.Update(0, dnsrewrite.DNSRewrite{Pattern: row.Pattern, IPs: []string{"192.0.2.2"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	calls := slot.saves

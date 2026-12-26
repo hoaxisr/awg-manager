@@ -38,11 +38,15 @@ func (s *recDNSRewritesSvc) List() ([]dnsrewrite.DNSRewrite, error) {
 func (s *recDNSRewritesSvc) Add(rw dnsrewrite.DNSRewrite) error {
 	return s.rec("Add:%s:%v", rw.Pattern, rw.IPs)
 }
-func (s *recDNSRewritesSvc) Update(idx int, rw dnsrewrite.DNSRewrite) error {
+func (s *recDNSRewritesSvc) Update(idx int, rw dnsrewrite.DNSRewrite, _ *dnsrewrite.DNSRewrite) error {
 	return s.rec("Update:%d:%s", idx, rw.Pattern)
 }
-func (s *recDNSRewritesSvc) Delete(idx int) error    { return s.rec("Delete:%d", idx) }
-func (s *recDNSRewritesSvc) Move(from, to int) error { return s.rec("Move:%d:%d", from, to) }
+func (s *recDNSRewritesSvc) Delete(idx int, _ *dnsrewrite.DNSRewrite) error {
+	return s.rec("Delete:%d", idx)
+}
+func (s *recDNSRewritesSvc) Move(from, to int, _ *dnsrewrite.DNSRewrite) error {
+	return s.rec("Move:%d:%d", from, to)
+}
 
 // У DNSRewritesHandler нет SetEventBus и публикаций (dns_rewrites.go:57-60) — зонд не
 // подключаем.

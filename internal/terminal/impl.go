@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,12 +19,6 @@ import (
 )
 
 const (
-	// ttydPort is the SINGLE fixed port we reserve for ttyd. The previous
-	// port-range search [7681..7690] let orphan ttyd processes from
-	// nechistogo-zавершённых awg-manager runs occupy slots one-by-one,
-	// up to 10 zombies. With a fixed port + killOrphanTtyd at startup,
-	// at most one ttyd process exists at any time.
-	ttydPort    = 7681
 	ttydBinary  = "ttyd"
 	loginBinary = "login"
 	opkgBinary  = "opkg"
@@ -32,20 +27,63 @@ const (
 	// Retry once to hide transient cold-start failures without masking persistent errors.
 	startAttempts  = 2
 	startRetryWait = 1 * time.Second
-	stopTimeout    = 5 * time.Second
 
 	logGroup    = "terminal"
 	logSubgroup = ""
 )
 
+// stopTimeout — сколько ждать выхода ttyd после SIGTERM до SIGKILL.
+// Переменная — тесты укорачивают.
+var stopTimeout = 5 * time.Second
+
+// ttydPort is the SINGLE fixed port we reserve for ttyd. The previous
+// port-range search [7681..7690] let orphan ttyd processes from
+// nechistogo-zавершённых awg-manager runs occupy slots one-by-one,
+// up to 10 zombies. With a fixed port + killOrphanTtyd at startup,
+// at most one ttyd process exists at any time.
+// Переменная — тесты подменяют порт.
+var ttydPort = 7681
+
+// ttydArgs — аргументы нашего ttyd. По ним же его узнают orphanTtyd и prerm
+// пакета (entware/control/prerm) — менять вместе.
+//
+// `-d 3` keeps the lws log mask at ERR|WARN only. Without it the
+// default mask includes NOTICE, and Entware's libwebsockets build
+// emits N-level messages straight into syslog (router log) —
+// bypassing our cmd.Stderr redirect. Most of the spam is the lws
+// captive-portal-detection probe to connectivitycheck.android.com
+// firing on every terminal session start. Level-mask gates messages
+// before any emit function, so suppressing NOTICE silences syslog,
+// stderr, and any other emit channel at once. ERR+WARN still surface
+// real failures into stderr (collected in syncBuffer for diagnostics).
+//
+// БЕЗ --once: с ним ttyd выходил бы вместе с первым же соединением. Без него
+// обрыв (сон вкладки, обрыв прокси) завершает только оболочку этого
+// соединения, а ttyd ждёт следующего — фронт переподключается без ручного
+// Start и получает новый вход (#588). Безопасность не ослаблена: ttyd слушает
+// только lo, доступ — через наш авторизованный single-session прокси; явный
+// Stop (крестик, уход со страницы) и Shutdown-хук по-прежнему гасят процесс.
+func ttydArgs(port int, login string) []string {
+	return []string{"--writable", "-d", "3", "--port", strconv.Itoa(port), "--interface", "lo", login}
+}
+
 // ManagerImpl implements the Manager interface.
 type ManagerImpl struct {
-	log           logging.AppLogger
-	mu            sync.Mutex
-	cmd           *exec.Cmd
-	port          int
-	sessionActive bool
+	log  logging.AppLogger
+	mu   sync.Mutex
+	cmd  *exec.Cmd
+	port int
+	// exited закроется, когда процесс cmd завершится и состояние о нём стёрто.
+	exited chan struct{}
+	// stopping — cmd уже останавливают: его порт новому сеансу отдавать нельзя.
+	stopping bool
+	// session — занявший сеанс; nil — сеанс свободен.
+	session *session
 }
+
+// session — отметка владельца сеанса. Не пустая: у пустых структур адреса
+// могут совпасть.
+type session struct{ _ byte }
 
 // IsInstalled checks if ttyd is available via PATH lookup.
 func (m *ManagerImpl) IsInstalled(ctx context.Context) bool {
@@ -72,6 +110,18 @@ func (m *ManagerImpl) Start(ctx context.Context) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	for m.cmd != nil && m.stopping {
+		exited := m.exited
+		m.mu.Unlock()
+		select {
+		case <-exited:
+		case <-ctx.Done():
+		}
+		m.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	if m.cmd != nil {
 		m.log.AppLog(logging.LevelInfo, logGroup, logSubgroup, "start", "ttyd", fmt.Sprintf("already running on port %d", m.port))
 		return m.port, nil // already running
@@ -79,6 +129,7 @@ func (m *ManagerImpl) Start(ctx context.Context) (int, error) {
 
 	// Reap orphan ttyd zombies before claiming the port. No-op on success
 	// path; logs how many were killed when there were any.
+	var portWait time.Duration
 	if killed := killOrphanTtyd(); len(killed) > 0 {
 		pids := make([]string, len(killed))
 		for i, p := range killed {
@@ -86,15 +137,15 @@ func (m *ManagerImpl) Start(ctx context.Context) (int, error) {
 		}
 		m.log.AppLog(logging.LevelInfo, logGroup, logSubgroup, "cleanup", "ttyd",
 			fmt.Sprintf("killed %d orphan ttyd process(es): %s", len(killed), strings.Join(pids, ", ")))
-		// Kernel needs a moment to release the TCP socket after SIGKILL.
-		time.Sleep(200 * time.Millisecond)
+		// Порт убитого процесса ядро освобождает не сразу.
+		portWait = stopTimeout
 	}
 
 	m.log.AppLog(logging.LevelInfo, logGroup, logSubgroup, "start", "ttyd", "starting ttyd")
 
 	var lastErr error
 	for attempt := 1; attempt <= startAttempts; attempt++ {
-		port, err := m.claimPort()
+		port, err := m.claimPort(portWait)
 		if err != nil {
 			return 0, err
 		}
@@ -102,42 +153,23 @@ func (m *ManagerImpl) Start(ctx context.Context) (int, error) {
 		// Collect ttyd output so API errors include real failure reason (not generic timeout).
 		output := &syncBuffer{}
 		loginPath := resolveLoginBinary()
-		// `-d 3` keeps the lws log mask at ERR|WARN only. Without it the
-		// default mask includes NOTICE, and Entware's libwebsockets build
-		// emits N-level messages straight into syslog (router log) —
-		// bypassing our cmd.Stderr redirect. Most of the spam is the lws
-		// captive-portal-detection probe to connectivitycheck.android.com
-		// firing on every terminal session start. Level-mask gates messages
-		// before any emit function, so suppressing NOTICE silences syslog,
-		// stderr, and any other emit channel at once. ERR+WARN still surface
-		// real failures into stderr (collected in syncBuffer for diagnostics).
-		// БЕЗ --once: ttyd переживает обрыв WS-клиента (сон вкладки, обрыв
-		// прокси) — фронт может переподключиться без ручного Start (#588).
-		// Безопасность не ослаблена: ttyd слушает только lo, доступ — через
-		// наш авторизованный single-session прокси; явный Stop (крестик,
-		// уход со страницы) и Shutdown-хук по-прежнему гасят процесс.
-		cmd := exec.Command(ttydBinary,
-			"--writable",
-			"-d", "3",
-			"--port", fmt.Sprintf("%d", port),
-			"--interface", "lo",
-			loginPath,
-		)
+		cmd := exec.Command(ttydBinary, ttydArgs(port, loginPath)...)
 		cmd.Stdout = output
 		cmd.Stderr = output
+		// Унаследуй вывод кто-то ещё, выхода ttyd ждали бы, пока жив и он.
+		cmd.WaitDelay = stopTimeout
 		setTerminalSysProcAttr(cmd)
 
-		if err := cmd.Start(); err != nil {
+		exited := make(chan struct{})
+		if err := m.runTtyd(cmd, exited); err != nil {
 			lastErr = fmt.Errorf("failed to start ttyd: %w", err)
 			break
 		}
 
 		m.cmd = cmd
 		m.port = port
+		m.exited = exited
 		m.log.AppLog(logging.LevelInfo, logGroup, logSubgroup, "start", "ttyd", fmt.Sprintf("ttyd started on port %d (pid %d)", port, cmd.Process.Pid))
-
-		// Background goroutine to reap process on exit (crash/kill).
-		go m.waitForExit(cmd)
 
 		// Wait for ttyd to be ready and fail fast if process exits immediately.
 		m.mu.Unlock()
@@ -148,9 +180,7 @@ func (m *ManagerImpl) Start(ctx context.Context) (int, error) {
 		}
 
 		if m.cmd == cmd {
-			m.cmd = nil
-			m.port = 0
-			m.sessionActive = false
+			m.forgetTtyd()
 		}
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
@@ -271,6 +301,24 @@ func (b *syncBuffer) String() string {
 	return b.b.String()
 }
 
+// runTtyd запускает cmd и в фоне ждёт его выхода (crash/kill). Pdeathsig
+// привязан к потоку ОС, создавшему процесс, а не к нашему процессу
+// (golang/go#27505), поэтому поток закреплён, пока ttyd жив.
+func (m *ManagerImpl) runTtyd(cmd *exec.Cmd, exited chan<- struct{}) error {
+	started := make(chan error)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		err := cmd.Start()
+		started <- err
+		if err == nil {
+			m.waitForExit(cmd)
+			close(exited)
+		}
+	}()
+	return <-started
+}
+
 // waitForExit waits for the ttyd process to finish, then cleans up state.
 func (m *ManagerImpl) waitForExit(cmd *exec.Cmd) {
 	_ = cmd.Wait()
@@ -285,13 +333,19 @@ func (m *ManagerImpl) waitForExit(cmd *exec.Cmd) {
 			pid = cmd.Process.Pid
 		}
 		m.log.AppLog(logging.LevelInfo, logGroup, logSubgroup, "exit", "ttyd", fmt.Sprintf("ttyd process exited (pid %d)", pid))
-		m.cmd = nil
-		m.port = 0
-		m.sessionActive = false
+		m.forgetTtyd()
 	}
 }
 
-// Stop kills the running ttyd process.
+// forgetTtyd стирает состояние о завершившемся ttyd. Must be called with mu held.
+func (m *ManagerImpl) forgetTtyd() {
+	m.cmd = nil
+	m.port = 0
+	m.session = nil
+	m.stopping = false
+}
+
+// Stop kills the running ttyd process and waits until it is gone.
 func (m *ManagerImpl) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	if m.cmd == nil || m.cmd.Process == nil {
@@ -299,36 +353,29 @@ func (m *ManagerImpl) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	proc := m.cmd.Process
+	proc, exited := m.cmd.Process, m.exited
 	pid := proc.Pid
+	m.stopping = true
 	m.mu.Unlock() // Release lock before waiting — waitForExit also needs it.
 
 	m.log.AppLog(logging.LevelInfo, logGroup, logSubgroup, "stop", "ttyd", fmt.Sprintf("stopping ttyd (pid %d)", pid))
 
 	// SIGTERM first.
-	if err := terminateProcess(proc); err != nil {
-		return nil // process already gone
-	}
+	_ = terminateProcess(proc)
 
 	// Wait for graceful exit or force kill.
-	done := make(chan struct{})
-	go func() {
-		for {
-			if err := proc.Signal(syscall.Signal(0)); err != nil {
-				close(done)
-				return
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-	}()
-
 	select {
-	case <-done:
+	case <-exited:
 		return nil
 	case <-time.After(stopTimeout):
-		m.log.AppLog(logging.LevelWarn, logGroup, logSubgroup, "stop", "ttyd", "ttyd did not exit gracefully, sending SIGKILL")
-		_ = proc.Kill()
+	}
+	m.log.AppLog(logging.LevelWarn, logGroup, logSubgroup, "stop", "ttyd", "ttyd did not exit gracefully, sending SIGKILL")
+	_ = proc.Kill()
+	select {
+	case <-exited:
 		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -351,14 +398,26 @@ func (m *ManagerImpl) IsRunning() bool {
 func (m *ManagerImpl) HasActiveSession() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.sessionActive
+	return m.session != nil
 }
 
-// SetSessionActive sets the session active flag.
-func (m *ManagerImpl) SetSessionActive(active bool) {
+// AcquireSession занимает единственный сеанс; ok=false — он уже занят. release
+// освобождает только своё занятие, звать его можно повторно.
+func (m *ManagerImpl) AcquireSession() (release func(), ok bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.sessionActive = active
+	if m.session != nil {
+		return nil, false
+	}
+	own := &session{}
+	m.session = own
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.session == own {
+			m.session = nil
+		}
+	}, true
 }
 
 // Port returns the current ttyd port.
@@ -371,13 +430,19 @@ func (m *ManagerImpl) Port() int {
 // claimPort returns the reserved ttyd port if it is free. Called after
 // killOrphanTtyd, so a busy port here means something else (not our prior
 // orphan) is holding it — surface as error rather than fall back to a
-// different port.
+// different port. wait — сколько ждать, пока порт освободит убитая сирота.
 // Must be called with mu held.
-func (m *ManagerImpl) claimPort() (int, error) {
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", ttydPort))
-	if err != nil {
-		return 0, fmt.Errorf("port %d busy after orphan cleanup: %w", ttydPort, err)
+func (m *ManagerImpl) claimPort(wait time.Duration) (int, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", ttydPort))
+		if err == nil {
+			ln.Close()
+			return ttydPort, nil
+		}
+		if !time.Now().Before(deadline) {
+			return 0, fmt.Errorf("port %d busy after orphan cleanup: %w", ttydPort, err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	ln.Close()
-	return ttydPort, nil
 }

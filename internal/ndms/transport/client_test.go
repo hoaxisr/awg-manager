@@ -119,6 +119,25 @@ func TestGetRaw_RcInterfaceByName_BypassesBatch(t *testing.T) {
 	}
 }
 
+// Ожидание адреса пира (F1079) читает прямым GET: ответ снят только так.
+func TestGetRaw_WireguardPeer_BypassesBatch(t *testing.T) {
+	methods := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods <- r.Method + " " + r.URL.Path
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	t.Cleanup(srv.Close)
+	cli := NewWithURL(srv.URL, NewSemaphore(30))
+	cli.batcher = newBatcher(cli, 10*time.Millisecond, 64, 256)
+	cli.batcher.Start()
+	t.Cleanup(cli.batcher.Close)
+
+	_, err := cli.GetRaw(context.Background(), "/show/interface/Wireguard0/wireguard/peer")
+	if got := <-methods; err != nil || got != "GET /show/interface/Wireguard0/wireguard/peer" {
+		t.Fatalf("запрос %q, err %v", got, err)
+	}
+}
+
 func TestClient_Get_NonOKStatus(t *testing.T) {
 	c, _ := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)

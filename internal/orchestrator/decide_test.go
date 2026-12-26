@@ -226,7 +226,7 @@ func TestDecide_Reconnect_NonASCResync_StartsMonitoringOnce(t *testing.T) {
 	s := newState()
 	s.supportsASC = false
 	s.tunnels["awg0"] = &tunnelState{
-		ID: "awg0", Backend: "nativewg", Running: true, NWGIndex: 0, Monitoring: true,
+		ID: "awg0", Backend: "nativewg", Running: true, NWGIndex: 0,
 		PingCheck: &storage.TunnelPingCheck{Enabled: true},
 	}
 
@@ -346,7 +346,7 @@ func TestDecide_Reconnect_ASCResync_StartsMonitoringOnce(t *testing.T) {
 	s := newState()
 	s.supportsASC = true
 	s.tunnels["awg0"] = &tunnelState{
-		ID: "awg0", Backend: "nativewg", Running: true, NWGIndex: 0, Monitoring: true,
+		ID: "awg0", Backend: "nativewg", Running: true, NWGIndex: 0,
 		PingCheck: &storage.TunnelPingCheck{Enabled: true},
 	}
 
@@ -495,7 +495,7 @@ func TestDecide_Start_NoPingCheck(t *testing.T) {
 func TestDecide_Stop_RunningKernel(t *testing.T) {
 	s := newState()
 	s.tunnels["awg0"] = &tunnelState{
-		ID: "awg0", Backend: "kernel", Running: true, Monitoring: true,
+		ID: "awg0", Backend: "kernel", Running: true,
 		PingCheck: &storage.TunnelPingCheck{Enabled: true},
 	}
 
@@ -521,7 +521,7 @@ func TestDecide_Stop_RunningKernel(t *testing.T) {
 func TestDecide_Quiesce_StopsRunningWithoutPersist(t *testing.T) {
 	s := newState()
 	s.tunnels["awg0"] = &tunnelState{
-		ID: "awg0", Backend: "kernel", Running: true, Monitoring: true,
+		ID: "awg0", Backend: "kernel", Running: true,
 	}
 	s.tunnels["awg1"] = &tunnelState{
 		ID: "awg1", Backend: "nativewg", Running: false,
@@ -569,7 +569,7 @@ func TestDecide_Stop_NotRunning_StillFiresActions(t *testing.T) {
 func TestDecide_Stop_NativeWG_RemovesPingCheck(t *testing.T) {
 	s := newState()
 	s.tunnels["awg0"] = &tunnelState{
-		ID: "awg0", Backend: "nativewg", Running: true, NWGIndex: 0, Monitoring: true,
+		ID: "awg0", Backend: "nativewg", Running: true, NWGIndex: 0,
 		PingCheck: &storage.TunnelPingCheck{Enabled: true},
 	}
 
@@ -596,7 +596,7 @@ func TestDecide_Stop_NotFound(t *testing.T) {
 func TestDecide_Stop_MonitoringOrder(t *testing.T) {
 	s := newState()
 	s.tunnels["awg0"] = &tunnelState{
-		ID: "awg0", Backend: "kernel", Running: true, Monitoring: true,
+		ID: "awg0", Backend: "kernel", Running: true,
 	}
 
 	actions := decide(Event{Type: EventStop, Tunnel: "awg0"}, &s)
@@ -878,7 +878,7 @@ func TestDecide_WANDown_NoFailoverIfNoAlternateWAN(t *testing.T) {
 func TestDecide_Delete_RunningTunnel(t *testing.T) {
 	s := newState()
 	s.tunnels["awg0"] = &tunnelState{
-		ID: "awg0", Backend: "kernel", Running: true, Monitoring: true,
+		ID: "awg0", Backend: "kernel", Running: true,
 	}
 
 	actions := decide(Event{Type: EventDelete, Tunnel: "awg0"}, &s)
@@ -929,7 +929,7 @@ func TestDecide_Delete_NotFound(t *testing.T) {
 func TestDecide_Delete_RunningNativeWG_RemovesPingCheck(t *testing.T) {
 	s := newState()
 	s.tunnels["awg0"] = &tunnelState{
-		ID: "awg0", Backend: "nativewg", Running: true, Monitoring: true, NWGIndex: 0,
+		ID: "awg0", Backend: "nativewg", Running: true, NWGIndex: 0,
 		PingCheck: &storage.TunnelPingCheck{Enabled: true},
 	}
 
@@ -1003,7 +1003,7 @@ func TestDecide_Restart_StopThenStart(t *testing.T) {
 	s := newState()
 	s.anyWANUpFn = func() bool { return true }
 	s.tunnels["awg0"] = &tunnelState{
-		ID: "awg0", Backend: "kernel", Running: true, Monitoring: true,
+		ID: "awg0", Backend: "kernel", Running: true,
 	}
 
 	actions := decide(Event{Type: EventRestart, Tunnel: "awg0"}, &s)
@@ -1062,7 +1062,7 @@ func TestDecide_Restart_NotFound(t *testing.T) {
 func TestDecide_Restart_StopOrder(t *testing.T) {
 	s := newState()
 	s.tunnels["awg0"] = &tunnelState{
-		ID: "awg0", Backend: "kernel", Running: true, Monitoring: true,
+		ID: "awg0", Backend: "kernel", Running: true,
 	}
 
 	actions := decide(Event{Type: EventRestart, Tunnel: "awg0"}, &s)
@@ -1754,5 +1754,24 @@ func TestDecideLocked_DeferredBootWaitsForRealWAN(t *testing.T) {
 	actions2, deferred2, _ := o.decideLocked(Event{Type: EventWANUp, WANIface: "ppp0"})
 	if !deferred2 || len(filterActions(actions2, ActionStartNativeWG)) != 1 {
 		t.Errorf("настоящий WAN обязан запустить отложенный бут: %v", actions2)
+	}
+}
+
+// Монитор, включённый из карточки работающего туннеля, заводит API в обход
+// оркестратора: остановка, перезапуск, quiesce и удаление обязаны снять и его
+// (#1474 — монитор переживал «Стоп»).
+func TestDecide_StopPaths_AlwaysStopMonitoring(t *testing.T) {
+	for _, backend := range []string{"kernel", "nativewg"} {
+		for _, ev := range []EventType{EventStop, EventRestart, EventQuiesce, EventDelete} {
+			s := newState()
+			s.tunnels["awg0"] = &tunnelState{
+				ID: "awg0", Backend: backend, Running: true,
+				PingCheck: &storage.TunnelPingCheck{Enabled: true},
+			}
+			actions := decide(Event{Type: ev, Tunnel: "awg0"}, &s)
+			if len(actions) == 0 || actions[0].Type != ActionStopMonitoring {
+				t.Errorf("%s, событие %v: первым ждали ActionStopMonitoring, actions = %+v", backend, ev, actions)
+			}
+		}
 	}
 }

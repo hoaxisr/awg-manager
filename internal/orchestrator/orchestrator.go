@@ -85,6 +85,7 @@ type NativeWGExecutor interface {
 	Delete(ctx context.Context, stored *storage.AWGTunnel) error
 	SuspendProxy(ctx context.Context, stored *storage.AWGTunnel) error
 	RestoreKmodTunnel(ctx context.Context, stored *storage.AWGTunnel) error
+	PeerLost(ctx context.Context, stored *storage.AWGTunnel) bool
 	GetState(ctx context.Context, stored *storage.AWGTunnel) tunnel.StateInfo
 	ResolveActiveWAN(ctx context.Context, stored *storage.AWGTunnel) string
 	GetTrackedEndpointIP(tunnelID string) string
@@ -104,6 +105,8 @@ type Orchestrator struct {
 
 	// tunnelLockOwner: tunnelID -> lockHolder, кто держит tunnelMu.
 	tunnelLockOwner sync.Map
+
+	tunnelFreed atomic.Pointer[func(tunnelID string)] // см. SetTunnelFreed
 
 	// Executors (no decision logic, only execution)
 	store    *storage.AWGTunnelStore
@@ -274,7 +277,7 @@ func (o *Orchestrator) SetSupportsASC(fn func() bool) {
 // the next lifecycle event and triggers NDMS "interface has no
 // assigned profile" warnings.
 //
-// Runtime-only fields (Running, Monitoring, quiescentUntil,
+// Runtime-only fields (Running, quiescentUntil,
 // lastConfRunningAt, absorbedDisabledAt, recheckScheduled) live only in the orchestrator's cache, so they are preserved across
 // the refresh — reloading them from storage would clobber the action
 // layer's view of the world.
@@ -289,7 +292,6 @@ func (o *Orchestrator) RefreshTunnelState(tunnelID string) {
 	fresh := tunnelStateFromStored(stored)
 	if cur, ok := o.state.tunnels[tunnelID]; ok {
 		fresh.Running = cur.Running
-		fresh.Monitoring = cur.Monitoring
 		fresh.quiescentUntil = cur.quiescentUntil
 		fresh.lastConfRunningAt = cur.lastConfRunningAt
 		fresh.absorbedDisabledAt = cur.absorbedDisabledAt
@@ -327,10 +329,6 @@ func (o *Orchestrator) LoadState(ctx context.Context) {
 		} else if t.Backend != "nativewg" {
 			info := o.stateMgr.GetState(ctx, t.ID)
 			t.Running = info.State == tunnel.StateRunning
-		}
-
-		if t.Running && t.PingCheck != nil && t.PingCheck.Enabled {
-			t.Monitoring = true
 		}
 	}
 }
@@ -723,7 +721,35 @@ func (o *Orchestrator) HandleEvent(ctx context.Context, event Event) error {
 		return err
 	}
 	defer o.unlockTunnel(tunnelID)
+	if event.Type == EventRestart {
+		// Отмена, пришедшая до замка: туннель не тронут (lockTunnel при
+		// свободном замке может его и отдать).
+		if err := execCtx.Err(); err != nil {
+			return err
+		}
+		restartCtx, cancel := restartContext(execCtx, baseCtx)
+		defer cancel()
+		execCtx = restartCtx
+	}
 	return o.executeActions(execCtx, actions)
+}
+
+// BringUpLimit — предел подъёма туннеля, отвязанного от вызывающего: остановка
+// и запуск. У перезапуска отсчёт идёт после взятия замка. Зависший роутер не должен держать замок вечно.
+const BringUpLimit = 2 * time.Minute
+
+// restartContext — контекст остановки и запуска одного перезапуска. Отмену
+// вызывающего он не слушает: executeActions бросает очередь между действиями
+// (#426), и закрытая вкладка оставила бы туннель остановленным. Прерывают
+// предел и конец жизни демона: включённый туннель тогда поднимет следующий
+// запуск панели.
+func restartContext(ctx, base context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), BringUpLimit)
+	if base == nil {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(base, cancel)
+	return ctx, func() { stop(); cancel() }
 }
 
 // scheduleFn — o.schedule или time.AfterFunc.
@@ -940,6 +966,7 @@ func (o *Orchestrator) lockBusyErr(tunnelID, owner, reason string) error {
 // существовавший ID туннеля (пул номеров OpkgTun конечен — см.
 // opkgtun.Ceiling).
 func (o *Orchestrator) unlockTunnel(tunnelID string) {
+	freed := false
 	if hAny, ok := o.tunnelLockOwner.LoadAndDelete(tunnelID); ok {
 		h := hAny.(*lockHolder)
 		held := time.Since(h.since)
@@ -947,6 +974,7 @@ func (o *Orchestrator) unlockTunnel(tunnelID string) {
 		// держание само по себе штатно: boot/reconnect на медленном NDMS
 		// переваливает за tunnelLockTimeout каждый ребут.
 		if refused := h.refused.Load(); refused > 0 {
+			freed = true
 			o.appLog.Warn("tunnel-lock", tunnelID,
 				fmt.Sprintf("освобождён: %s держал %s, отказано попыткам: %d",
 					h.owner, held.Round(time.Second), refused))
@@ -961,7 +989,15 @@ func (o *Orchestrator) unlockTunnel(tunnelID string) {
 		default: // already released — no-op
 		}
 	}
+	if fn := o.tunnelFreed.Load(); freed && fn != nil {
+		(*fn)(tunnelID)
+	}
 }
+
+// SetTunnelFreed подключает коллбэк «освободился туннель, которому кому-то
+// отказали»: отказанный может повторить по причине, а не по таймеру. Обязан
+// быть неблокирующим.
+func (o *Orchestrator) SetTunnelFreed(fn func(tunnelID string)) { o.tunnelFreed.Store(&fn) }
 
 // executeActions executes a list of actions sequentially.
 // Updates state cache after each successful action.
@@ -1142,10 +1178,7 @@ func (o *Orchestrator) updateState(action Action) {
 	switch action.Type {
 	case ActionColdStartKernel, ActionStartNativeWG, ActionReconcileNativeWG, ActionReconcileKernel, ActionResumeKernel:
 		t.Running = true
-		t.quiescentUntil = o.nowFn().Add(bootQuiescenceWindow)
-		// Новое окно — грань прошлого подъёма к нему не относится (L1′(d)).
-		t.absorbedDisabledAt = time.Time{}
-		t.recheckScheduled = false
+		o.openWindowLocked(t)
 		o.appLog.Debug("boot-trace", t.ID, fmt.Sprintf("tunnel-start action=%d", action.Type))
 		// Refresh ActiveWAN from store. Execute layer persists the resolved
 		// WAN; we mirror it into the in-memory cache so decideWANDown can
@@ -1155,17 +1188,12 @@ func (o *Orchestrator) updateState(action Action) {
 		}
 	case ActionStopKernel, ActionStopNativeWG:
 		t.Running = false
-		t.Monitoring = false
 		t.ActiveWAN = ""
 		o.appLog.Debug("boot-trace", t.ID, fmt.Sprintf("tunnel-stop action=%d", action.Type))
 	case ActionSuspendProxy, ActionSuspendKernel:
 		// Keep t.Running=true so the next WANUp picks Resume/Reconcile,
 		// not a fresh ColdStart. Keep ActiveWAN so a duplicate WANDown
 		// for the same iface does not re-trigger failover.
-	case ActionStartMonitoring:
-		t.Monitoring = true
-	case ActionStopMonitoring:
-		t.Monitoring = false
 	case ActionDeleteKernel, ActionDeleteNativeWG:
 		delete(o.state.tunnels, action.Tunnel)
 	}
@@ -1174,13 +1202,7 @@ func (o *Orchestrator) updateState(action Action) {
 	if o.bus != nil {
 		switch action.Type {
 		case ActionColdStartKernel, ActionStartNativeWG, ActionReconcileNativeWG, ActionReconcileKernel, ActionResumeKernel:
-			// tunnel:state is still consumed internally by
-			// connectivity.Monitor (listens for "running" to trigger an
-			// immediate check). Keep it until that dependency is
-			// migrated. Frontend no longer listens.
-			o.bus.Publish("tunnel:state", events.TunnelStateEvent{
-				ID: t.ID, Name: t.Name, State: "running", Backend: t.Backend,
-			})
+			o.publishRunning(t)
 			o.bus.PublishInvalidated(events.ResourceTunnels, "state-running")
 			// Kernel tunnels: NDMS iflayerchanged hooks are unreliable for
 			// OpkgTun, so the cache invalidate done at InterfaceUp can snapshot
@@ -1208,6 +1230,47 @@ func (o *Orchestrator) updateState(action Action) {
 			o.bus.PublishInvalidated(events.ResourceTunnels, "deleted")
 		}
 	}
+}
+
+// NoteStopped сообщает, что туннель остановлен мимо оркестратора и поднять его
+// не удалось: иначе кэш считал бы его работающим и «Запустить» был бы пустым.
+// Зовут под WithTunnelLock.
+func (o *Orchestrator) NoteStopped(tunnelID string) {
+	o.updateState(Action{Type: ActionStopNativeWG, Tunnel: tunnelID})
+}
+
+// NotePeerRenewed сообщает, что правка поставила пира работающего туннеля заново:
+// рукопожатия у него ещё нет, и до него туннель поднимается, а не сломан. Окно и
+// событие — те же, что после запуска: по событию connectivity.Monitor ждёт
+// рукопожатие и сообщает панели.
+func (o *Orchestrator) NotePeerRenewed(tunnelID string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	t := o.state.tunnels[tunnelID]
+	if t == nil || !t.Running {
+		return
+	}
+	o.openWindowLocked(t)
+	if o.bus != nil {
+		o.publishRunning(t)
+	}
+}
+
+// openWindowLocked открывает окно подъёма туннеля; под o.mu.
+func (o *Orchestrator) openWindowLocked(t *tunnelState) {
+	t.quiescentUntil = o.nowFn().Add(bootQuiescenceWindow)
+	// Новое окно — грань прошлого подъёма к нему не относится (L1′(d)).
+	t.absorbedDisabledAt = time.Time{}
+	t.recheckScheduled = false
+}
+
+// publishRunning — tunnel:state is still consumed internally by
+// connectivity.Monitor (listens for "running" to trigger an immediate check).
+// Keep it until that dependency is migrated. Frontend no longer listens.
+func (o *Orchestrator) publishRunning(t *tunnelState) {
+	o.bus.Publish("tunnel:state", events.TunnelStateEvent{
+		ID: t.ID, Name: t.Name, State: "running", Backend: t.Backend,
+	})
 }
 
 // QuiescentUntil returns the tunnel's current boot-quiescence deadline (the

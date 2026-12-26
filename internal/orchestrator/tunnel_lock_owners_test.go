@@ -51,6 +51,33 @@ func TestWithTunnelLock_ReleasesAfterWork(t *testing.T) {
 	o.unlockTunnel("awg0")
 }
 
+// Освобождение будит отказанного: только если отказ был и уже после отпускания
+// замка — иначе повтор снова упрётся в него.
+func TestUnlockTunnel_TunnelFreed(t *testing.T) {
+	o := &Orchestrator{state: newState()}
+	freed := 0
+	o.SetTunnelFreed(func(id string) {
+		freed++
+		if !o.tryLockTunnel(id, "повтор") {
+			t.Error("замок ещё не отпущен")
+		}
+	})
+	if err := o.WithTunnelLock(context.Background(), "awg0", "правка", func() error { return nil }); err != nil || freed != 0 {
+		t.Fatalf("никому не отказывали: %d, %v", freed, err)
+	}
+	err := o.WithTunnelLock(context.Background(), "awg0", "держатель", func() error {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if o.WithTunnelLock(ctx, "awg0", "перевод ключа", func() error { return nil }) == nil {
+			t.Error("занятый замок обязан отказать")
+		}
+		return nil
+	})
+	if err != nil || freed != 1 {
+		t.Fatalf("об освобождении не сказано: %d, %v", freed, err)
+	}
+}
+
 // Адрес target'а обязан попасть в запись той же транзакцией, что и ActiveWAN:
 // ActionPersistRunning доезжает лишь через несколько действий, а до тех пор
 // сосед с тем же target читает из стора прежний адрес.

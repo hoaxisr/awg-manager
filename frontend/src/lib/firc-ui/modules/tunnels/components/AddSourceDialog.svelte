@@ -9,24 +9,31 @@
 
   import type { TunnelHeader, TunnelSource } from "../../../types";
   import { headerRows, headersProblem, overridesOf } from "../headers";
-  import { linkProblem, subscriptionIntervals, subscriptionProblem } from "../tunnel-editor";
+  import {
+    linkProblem,
+    subscriptionIntervals,
+    subscriptionProblem,
+    type UplinkOption,
+  } from "../tunnel-editor";
 
   type Props = {
     kind: "subscription" | "link";
     source: TunnelSource | null;
     taken: string[];
     defaults: TunnelHeader[];
+    routes: UplinkOption[];
     onsave: (source: TunnelSource) => void;
     onclose: () => void;
   };
 
-  let { kind, source, taken, defaults, onsave, onclose }: Props = $props();
+  let { kind, source, taken, defaults, routes, onsave, onclose }: Props = $props();
 
   const initial = untrack(() => source);
   let name = $state(initial?.name ?? "");
   let url = $state(initial?.url ?? "");
   let interval = $state(String(initial?.interval ?? 21600));
   let link = $state(initial?.link ?? "");
+  let via = $state(initial?.fetchVia ?? "");
   let tried = $state(false);
   let rows = $state(untrack(() => headerRows(defaults, initial?.headers ?? {})));
   let headersOpen = $state(Object.keys(initial?.headers ?? {}).length > 0);
@@ -58,6 +65,7 @@
             url: url.trim(),
             interval: Number(interval),
             ...(Object.keys(own).length > 0 ? { headers: own } : {}),
+            ...(via ? { fetchVia: via } : {}),
           } as TunnelSource)
         : ({ ...id, kind, link: link.trim() } as TunnelSource),
     );
@@ -95,6 +103,10 @@
           options={subscriptionIntervals(Number(interval), t)}
           bind:selected={interval}
         />
+      </div>
+      <div class="row">
+        <span>{t("Fetch through:")}</span>
+        <Select ariaLabel={t("Fetch through")} options={routes} bind:selected={via} />
       </div>
       <HeadersEditor {defaults} bind:rows bind:open={headersOpen} onedit={() => (edited = true)} />
     {:else}

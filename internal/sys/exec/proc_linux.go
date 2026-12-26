@@ -5,6 +5,9 @@ package exec
 import (
 	"os/exec"
 	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func setCommandProcessGroup(cmd *exec.Cmd) {
@@ -19,6 +22,34 @@ func setCommandProcessGroup(cmd *exec.Cmd) {
 			return nil
 		}
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+}
+
+// interruptBeforeKill меняет снятие команды: сначала SIGINT группе, и только
+// когда сама команда вышла или кончился grace — SIGKILL тому, что осталось.
+//
+// Ждём внутри Cancel, а не через WaitDelay: он один на срок до SIGKILL и на
+// ожидание труб, и потомок, держащий вывод, задержал бы Run на весь grace, хотя
+// команда уже вышла.
+func interruptBeforeKill(cmd *exec.Cmd, grace time.Duration) {
+	cmd.Cancel = func() error {
+		pid := cmd.Process.Pid
+		if err := syscall.Kill(-pid, syscall.SIGINT); err != nil {
+			return err
+		}
+		exited := make(chan struct{})
+		go func() {
+			defer close(exited)
+			// WNOWAIT: код выхода забирает cmd.Wait; забрал раньше — ECHILD.
+			for unix.Waitid(unix.P_PID, pid, nil, unix.WEXITED|unix.WNOWAIT, nil) == unix.EINTR {
+			}
+		}()
+		select {
+		case <-exited:
+		case <-time.After(grace):
+		}
+		killCommandProcessGroup(cmd)
+		return nil
 	}
 }
 

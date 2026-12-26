@@ -17,7 +17,7 @@ func TestLoad_Schema41NotRewritten(t *testing.T) {
 	}{{CurrentSchemaVersion - 1, false}, {CurrentSchemaVersion - 2, true}} {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "settings.json")
-		body := []byte(fmt.Sprintf(`{"schemaVersion":%d,"sessionTtlHours":%d}`, tc.schema, DefaultSessionTTLHours))
+		body := []byte(fmt.Sprintf(`{"schemaVersion":%d,"sessionTtlHours":%d,"usageLevel":"basic"}`, tc.schema, DefaultSessionTTLHours))
 		if err := os.WriteFile(path, body, 0o644); err != nil {
 			t.Fatal(err)
 		}

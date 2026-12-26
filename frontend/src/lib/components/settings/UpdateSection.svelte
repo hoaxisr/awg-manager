@@ -1,11 +1,13 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
+	import { apiErrorCode } from '$lib/api/clientCore';
 	import { notifications } from '$lib/stores/notifications';
 	import { Modal, Button } from '$lib/components/ui';
 	import ChangelogModal from './ChangelogModal.svelte';
 	import DownloadErrorNotice from '$lib/components/downloads/DownloadErrorNotice.svelte';
 	import { downloadErrorToText } from '$lib/utils/downloadError';
+	import { packageErrorText } from '$lib/utils/packageError';
 	import { formatDate } from '$lib/utils/format';
 	import type { UpdateInfo } from '$lib/types';
 	import { pageState } from './pageState.svelte';
@@ -19,7 +21,12 @@
 	// Обновление идёт минуту и дольше — признак переживает уход со вкладки.
 	const op = pageState('update-op', () => ({ checking: false, upgrading: false }));
 	let showConfirm = $state(false);
+	// Версия, показанная в окне подтверждения: ставится ровно она.
+	let confirmVersion = $state('');
 	let showChangelog = $state(false);
+
+	// Нулевое время Go: с запуска панели проверок не было.
+	const neverChecked = $derived(!!updateInfo?.checkedAt?.startsWith('0001-'));
 
 	const failureHint = $derived(
 		updateInfo?.upgradeErrorHint === 'dns'
@@ -62,11 +69,13 @@
 
 	function confirmUpgrade() {
 		if (op.checking || !updateInfo?.available) return;
+		confirmVersion = updateInfo.latestVersion ?? '';
 		showConfirm = true;
 	}
 
 	async function applyUpgrade() {
 		if (op.checking || !updateInfo?.available) return;
+		const version = confirmVersion;
 		showConfirm = false;
 		op.upgrading = true;
 
@@ -78,9 +87,18 @@
 		} catch { /* proceed anyway */ }
 
 		try {
-			await api.applyUpdate();
+			await api.applyUpdate(version);
 		} catch (e) {
-			notifications.error(m.settings_update_start_failed({ error: downloadErrorToText(e) }));
+			const code = apiErrorCode(e);
+			if (code === 'UPGRADE_IN_PROGRESS') {
+				notifications.info(m.settings_update_still_running());
+			} else if (code === 'UPDATE_VERSION_CHANGED') {
+				updateInfo = await api.checkUpdate(true).catch(() => updateInfo);
+				notifications.error(m.settings_update_version_changed());
+			} else {
+				const error = packageErrorText(code) ?? downloadErrorToText(e);
+				notifications.error(m.settings_update_start_failed({ error }));
+			}
 			op.upgrading = false;
 			return;
 		}
@@ -89,9 +107,12 @@
 		// Detect restart via instanceId change, then reload to pick up new frontend.
 		// opkg update перед установкой удлиняет её — ждём до двух минут.
 		const maxAttempts = 60;
+		// Прежний демон отвечает и отказа не сообщает — opkg ещё работает.
+		let stillRunning = false;
 
 		for (let i = 0; i < maxAttempts; i++) {
 			await new Promise(r => setTimeout(r, 2000));
+			stillRunning = false;
 			try {
 				const status = await api.getBootStatus();
 				if (status.instanceId !== previousInstanceId && !status.initializing) {
@@ -108,13 +129,15 @@
 						op.upgrading = false;
 						return;
 					}
+					stillRunning = true;
 				}
 			} catch {
 				// Server still down — expected during upgrade
 			}
 		}
 
-		notifications.error(m.settings_update_no_response());
+		if (stillRunning) notifications.info(m.settings_update_still_running());
+		else notifications.error(m.settings_update_no_response());
 		op.upgrading = false;
 	}
 </script>
@@ -131,14 +154,16 @@
 			</span>
 		{:else if updateInfo?.error}
 			<DownloadErrorNotice error={updateInfo.error} hideSettingsLink />
-		{:else}
-			<span class="font-medium" class:update-available={updateInfo}>
-				{m.settings_update_latest()}
+		{:else if !updateInfo?.upgradeError}
+			<span class="font-medium" class:update-available={updateInfo && !neverChecked}>
+				{neverChecked ? m.settings_update_never_checked() : m.settings_update_latest()}
 			</span>
 		{/if}
 		{#if updateInfo && !op.upgrading}
 			<span class="setting-description">
-				{m.settings_update_checked({ version: updateInfo.currentVersion, date: formatDate(updateInfo.checkedAt) })}
+				{neverChecked
+					? `AWGM ${updateInfo.currentVersion}`
+					: m.settings_update_checked({ version: updateInfo.currentVersion, date: formatDate(updateInfo.checkedAt) })}
 			</span>
 		{/if}
 		{#if updateInfo?.warning}
@@ -198,7 +223,7 @@
 	onclose={() => showConfirm = false}
 >
 	<p class="modal-text">
-		{m.settings_update_confirm_text({ version: updateInfo?.latestVersion ?? '' })}
+		{m.settings_update_confirm_text({ version: confirmVersion })}
 	</p>
 
 	{#snippet actions()}

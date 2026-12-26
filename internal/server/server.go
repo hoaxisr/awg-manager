@@ -154,6 +154,7 @@ type Server struct {
 	obfuscatorRelayChanged     func()
 	dnsCheckService            *dnscheck.Service
 	warpScout                  *warpscout.Service
+	protonEvents               protonEvents // тот же warpScout; nil — не собран
 	authMiddleware             *auth.Middleware
 	mcpKeys                    *storage.McpKeyStore
 	// mcpCalls is cancelled by Shutdown so in-flight MCP tool calls stop
@@ -510,20 +511,26 @@ func generateInstanceID() string {
 
 // FindFreePort finds an available port.
 // Priority: 1) preferred port from settings, 2) default port (2222), 3) fallback range (8080-8090).
+// Порт, на который ведёт домен Telegram-прокси, не берётся: его бэкенд может быть
+// лишь остановлен.
 func (s *Server) FindFreePort(preferredPort int) (int, error) {
+	usable := func(port int) bool {
+		return IsPortFree(port) && (s.serverIngressCoordinator == nil || s.serverIngressCoordinator.ValidatePanelPort(port) == nil)
+	}
+
 	// Try preferred port from settings
-	if preferredPort > 0 && preferredPort <= 65535 && IsPortFree(preferredPort) {
+	if preferredPort > 0 && preferredPort <= 65535 && usable(preferredPort) {
 		return preferredPort, nil
 	}
 
 	// Try default port (2222)
-	if IsPortFree(DefaultPort) {
+	if usable(DefaultPort) {
 		return DefaultPort, nil
 	}
 
 	// Fallback to range 8080-8090
 	for port := FallbackPortStart; port <= FallbackPortEnd; port++ {
-		if IsPortFree(port) {
+		if usable(port) {
 			return port, nil
 		}
 	}
@@ -556,6 +563,58 @@ func (s *Server) SetWANChangeNudge(fn func()) {
 // level=running (F497: переприменение клиентских маршрутов system:-выхода).
 func (s *Server) SetIPv4RunningHook(fn func(string)) {
 	s.ipv4RunningHook = fn
+}
+
+// protonEvents — причины повторить неудавшееся с ключом ProtonVPN.
+type protonEvents interface {
+	ProtonWANChanged()
+	ProtonRouteUp(name func() string)
+	ProtonTunnelFreed(tunnelID string)
+}
+
+// onWANChange — переход WAN: коллбэк проводки и продление ключа ProtonVPN.
+func (s *Server) onWANChange() {
+	if s.wanChangeNudge != nil {
+		s.wanChangeNudge()
+	}
+	if s.protonEvents != nil {
+		s.protonEvents.ProtonWANChanged()
+	}
+}
+
+// onIPv4Running — поднялся интерфейс: коллбэк проводки и ключ ProtonVPN, если
+// этого интерфейса ждали продление или перевод туннеля.
+func (s *Server) onIPv4Running(ndmsID string) {
+	if s.ipv4RunningHook != nil {
+		s.ipv4RunningHook(ndmsID)
+	}
+	if s.protonEvents != nil && s.ndmsQueries != nil && s.ndmsQueries.Interfaces != nil {
+		s.protonEvents.ProtonRouteUp(func() string {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			return s.ndmsQueries.Interfaces.ResolveSystemName(ctx, ndmsID)
+		})
+	}
+}
+
+// onIfDestroyed — NDMS снял интерфейс: профиль автопилота системного туннеля
+// уходит вместе с ним. Хук опаздывает на секунды (см. handleIfDestroyed
+// оркестратора), и под тем же именем интерфейс мог появиться снова — решает
+// свежий список. Он не прочитан — профиль остаётся до проверки автопилота.
+func (s *Server) onIfDestroyed(ndmsID string) {
+	if s.warpScout == nil || !s.warpScout.HasTarget(ndmsID) || s.ndmsQueries == nil || s.ndmsQueries.Interfaces == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, _, present, err := s.ndmsQueries.Interfaces.Confirm(ctx, ndmsID)
+	if err != nil {
+		s.appLog.Warn("autopilot", ndmsID, "интерфейс снят, но список не прочитан — профиль автопилота пока остаётся: "+err.Error())
+		return
+	}
+	if !present {
+		s.warpScout.TunnelRemoved(ndmsID)
+	}
 }
 
 // Start starts the HTTP server.

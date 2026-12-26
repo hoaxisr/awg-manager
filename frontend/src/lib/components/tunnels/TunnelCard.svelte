@@ -10,7 +10,7 @@
 	import TunnelPingButton from '$lib/components/tunnels/TunnelPingButton.svelte';
 	import TunnelTitleRow from '$lib/components/tunnels/TunnelTitleRow.svelte';
 	import TunnelLockGlyph from './TunnelLockGlyph.svelte';
-	import { isEnabledButDown } from './tunnelPageSelectors';
+	import { isEnabledButDown, managedRouteMeta, tunnelRoute } from './tunnelPageSelectors';
 	import { awgLedToStatusDot } from '$lib/utils/statusDot';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { api } from '$lib/api/client';
@@ -179,12 +179,8 @@
 		return full.slice(0, 12) + '...' + full.slice(-8);
 	});
 
-	let connectionDisplay = $derived.by(() => {
-		const iface = tunnel.resolvedIspInterface || tunnel.ispInterface || '';
-		const label = tunnel.resolvedIspInterfaceLabel || tunnel.ispInterfaceLabel || '';
-		if (!iface) return '';
-		return label ? `${label} (${iface})` : iface;
-	});
+	let hasConnection = $derived(!!(tunnel.resolvedIspInterface || tunnel.ispInterface));
+	let connectionDisplay = $derived(hasConnection ? managedRouteMeta(tunnel) : '');
 
 	let listStatusText = $derived.by(() => {
 		if (tunnel.hasAddressConflict) return m.tunnels_card_status_ip_conflict();
@@ -330,6 +326,7 @@
 					>
 						<Toggle
 							checked={isOn}
+							controlled
 							onchange={() => onToggleOnOff?.()}
 							loading={toggleLoading}
 							disabled={toggleDisabled}
@@ -408,6 +405,7 @@
 						>
 							<Toggle
 								checked={isOn}
+								controlled
 								onchange={() => onToggleOnOff?.()}
 								loading={toggleLoading}
 								disabled={toggleDisabled}
@@ -536,17 +534,15 @@
 				</div>
 			</div>
 
-			{#if tunnel.resolvedIspInterface || tunnel.ispInterface}
-				{@const iface = tunnel.resolvedIspInterface || tunnel.ispInterface}
-				{@const label = tunnel.resolvedIspInterfaceLabel || tunnel.ispInterfaceLabel || ''}
+			{#if hasConnection}
+				{@const { label, iface } = tunnelRoute(tunnel)}
 				<div class="kv-row">
 					<div class="kv">
 						<span class="kv-label">{m.tunnels_card_connection()}</span>
 						<span class="kv-value">
-							{#if label}
-								{label} <span class="kv-secondary">({iface})</span>
-							{:else}
-								{iface}
+							{label}
+							{#if iface}
+								<span class="kv-secondary">({iface})</span>
 							{/if}
 						</span>
 					</div>

@@ -7,7 +7,7 @@ import { ChangeTracker } from "../../utils/change-tracker.svelte";
 import { ask } from "../../utils/confirm.svelte";
 import { listKey, ListsController } from "./lists.svelte";
 
-import { DNS, isSink } from "../../data/iface-choices";
+import { answerMode, answersItself, DNS, type AnswerMode } from "../../data/iface-choices";
 import {
   DEFAULT_RESOLVE,
   ruleTakesPorts,
@@ -24,10 +24,16 @@ import { fetcher, HttpError, onWrite } from "../../utils/fetcher";
 import { counted } from "../../utils/plural";
 import { randomId } from "../../utils/random-id";
 import { type SortDirection } from "../../utils/rule-sorter";
-import { isValidPorts, VALIDATOP_MAP } from "../../utils/rule-validators";
+import {
+  isSinkAnswer,
+  isValidAnswer,
+  isValidPorts,
+  VALIDATOP_MAP,
+} from "../../utils/rule-validators";
 import {
   cloneGroupsWithNewIds as cloneGroupsWithNewIdsData,
   cloneGroupWithNewIds as cloneGroupWithNewIdsData,
+  effectiveFetchVia,
   prependGroups as prependGroupsData,
   prependRules as prependRulesData,
   restoreGroupRulesOrder as restoreGroupRulesOrderData,
@@ -89,7 +95,16 @@ export function patternIsInvalid(
   return !validator || !validator(rule.rule);
 }
 
-export function ruleIsInvalid(rule: Rule, accepted: ReadonlySet<string> = NONE_ACCEPTED): boolean {
+export function ruleIsInvalid(
+  rule: Rule,
+  accepted: ReadonlySet<string> = NONE_ACCEPTED,
+  mode: AnswerMode = "none",
+): boolean {
+  if (mode === "hosts" && (ruleTakesPorts(rule.type) || !isValidAnswer(rule.answer ?? "")))
+    return true;
+  if (mode === "routed" && rule.answer && !ruleTakesPorts(rule.type)) {
+    if (!isValidAnswer(rule.answer) || isSinkAnswer(rule.answer)) return true;
+  }
   if (rule.proto || rule.ports) {
     if (!ruleTakesPorts(rule.type) || !rule.proto) return true;
     if (rule.ports && !isValidPorts(rule.ports)) return true;
@@ -98,7 +113,13 @@ export function ruleIsInvalid(rule: Rule, accepted: ReadonlySet<string> = NONE_A
 }
 
 export function ruleIsBlank(rule: Rule): boolean {
-  return !rule.rule?.trim() && !rule.comment?.trim() && !rule.proto && !rule.ports;
+  return (
+    !rule.rule?.trim() &&
+    !rule.comment?.trim() &&
+    !rule.proto &&
+    !rule.ports &&
+    !rule.answer?.trim()
+  );
 }
 
 export function invalidRulesByGroup(
@@ -107,8 +128,9 @@ export function invalidRulesByGroup(
 ): Map<string, string[]> {
   const byGroup = new Map<string, string[]>();
   for (const group of groups) {
+    const mode = answerMode(group);
     const ids = (group.rules ?? [])
-      .filter((rule) => !ruleIsBlank(rule) && ruleIsInvalid(rule, accepted))
+      .filter((rule) => !ruleIsBlank(rule) && ruleIsInvalid(rule, accepted, mode))
       .map((rule) => rule.id);
     if (ids.length > 0) byGroup.set(group.id, ids);
   }
@@ -165,9 +187,10 @@ export type GroupDialogPayload = {
   icon?: string;
   interface: string | string[];
   devices: DeviceSelector;
-  lists?: { id?: string; url: string; interval: number; viaGroup?: boolean }[];
+  lists?: { id?: string; url: string; interval: number; fetchVia: string }[];
   resolve: GroupResolve;
   cloudflare: boolean;
+  check?: string;
   position?: "start" | "end";
 };
 
@@ -175,7 +198,7 @@ export const LISTS_MAX = 16;
 
 function newList(
   taken: GroupList[],
-  item: { url: string; interval: number; viaGroup?: boolean },
+  item: { url: string; interval: number; fetchVia?: string },
 ): GroupList {
   let id = randomId();
   while (taken.some((list) => list.id === id)) id = randomId();
@@ -183,7 +206,7 @@ function newList(
     id,
     url: item.url,
     interval: item.interval,
-    ...(item.viaGroup ? { viaGroup: true } : {}),
+    fetchVia: item.fetchVia ?? "wan",
     lastUpdate: 0,
     rulesTotal: 0,
     sync: syncIdle(),
@@ -264,7 +287,7 @@ const LIST_UNTRACKED = [
   "url",
   "savedUrl",
   "interval",
-  "viaGroup",
+  "fetchVia",
 ];
 
 const DAEMON_ONLY = ["live", "liveReason", "active", "interfaces"];
@@ -327,7 +350,7 @@ function bodyShape(group: any): Group {
       id: list.id,
       url: list.url,
       interval: list.interval,
-      viaGroup: list.viaGroup ? true : undefined,
+      fetchVia: effectiveFetchVia(rest.interface, list),
     })),
   }) as Group;
 }
@@ -378,7 +401,7 @@ export class GroupsStore {
 
   #listMetaBaseline = new Map<
     string,
-    { url: string; daemonUrl: string; interval: number; viaGroup: boolean }
+    { url: string; daemonUrl: string; interval: number; fetchVia: string }
   >();
 
   resetListMetaBaseline(groups: Group[], { saved = false } = {}) {
@@ -389,7 +412,7 @@ export class GroupsStore {
           url: saved ? list.url : (list.savedUrl ?? list.url),
           daemonUrl: list.url,
           interval: list.interval ?? 86400,
-          viaGroup: Boolean(list.viaGroup),
+          fetchVia: effectiveFetchVia(group.interface, list),
         });
       }
     }
@@ -414,7 +437,7 @@ export class GroupsStore {
         list.url !== baseline.url ||
         list.url !== baseline.daemonUrl ||
         (list.interval ?? 86400) !== baseline.interval ||
-        Boolean(list.viaGroup) !== baseline.viaGroup
+        effectiveFetchVia(group.interface, list) !== baseline.fetchVia
       ) {
         return true;
       }
@@ -596,18 +619,26 @@ export class GroupsStore {
 
   setSelectedChain(list: string[]) {
     this.#editSelected((group) => {
-      if (sharedChain([group, { interface: list }]) === null) group.interface = ifaceValue(list);
+      if (sharedChain([group, { interface: list }]) !== null) return;
+      this.setInterface(group, ifaceValue(list));
     });
+  }
+
+  setInterface(group: Group, value: string | string[]) {
+    group.interface = value;
   }
 
   setSelectedResolve(r: GroupResolve) {
     this.#editSelected((group) => {
-      if (ifaceList(group).some(isSink) || resolveEqual(group.resolve, r)) return;
+      if (ifaceList(group).some(answersItself)) return;
       if (group.interface === DNS) {
         if (r.server !== "") group.resolve = { ...group.resolve, server: r.server };
         return;
       }
-      group.resolve = { tunnel: r.tunnel, server: r.server };
+      const keepOff = r.tunnel && group.resolve?.fallback === false;
+      const next: GroupResolve = { tunnel: r.tunnel, server: r.server };
+      if (keepOff) next.fallback = false;
+      if (!resolveEqual(group.resolve, next)) group.resolve = next;
     });
   }
 
@@ -1415,7 +1446,7 @@ export class GroupsStore {
         };
       } else {
         answer = await fetcher.put<{ groups?: any[] }>(`/groups${save(edits.length === 0)}`, {
-          groups: bodyGroups.map((g) => ({ ...g, icon: g.icon ?? null })),
+          groups: bodyGroups.map((g) => ({ ...g, icon: g.icon ?? null, check: g.check ?? null })),
         });
         landed++;
       }
@@ -1455,7 +1486,6 @@ export class GroupsStore {
           ? { ...group, resolver: answerById.get(group.id).resolver }
           : group;
         if (!withResolver.lists?.length) return withResolver;
-        /* List sync fields from live data, not `current`: a sync can land mid-Save. */
         const live = this.data.find((g) => g.id === group.id);
         const fresh = live ? ($state.snapshot(live) as Group) : undefined;
         return {
@@ -1466,7 +1496,7 @@ export class GroupsStore {
               id: list.id,
               url: list.url,
               interval: list.interval,
-              ...(list.viaGroup ? { viaGroup: true } : {}),
+              fetchVia: effectiveFetchVia(withResolver.interface, list),
               rulesTotal: now?.rulesTotal ?? list.rulesTotal,
               lastUpdate: now?.lastUpdate ?? list.lastUpdate,
               sync: now?.sync ?? list.sync,
@@ -1484,7 +1514,6 @@ export class GroupsStore {
     } catch (error) {
       this.groupFieldError = groupRefusal(error);
       const answered = error instanceof HttpError;
-      /* An unanswered request may still have applied: the daemon applies a PUT before answering. */
       if (landed > 0 || !answered) {
         try {
           await fetcher.post("/system/config/save", {});
@@ -2010,6 +2039,7 @@ export class GroupsStore {
       devices: payload.devices,
       resolve: { ...payload.resolve },
       cloudflare: payload.cloudflare,
+      ...(payload.check ? { check: payload.check } : {}),
       rules: [],
       lists: [],
     };
@@ -2092,6 +2122,11 @@ export class GroupsStore {
       group.cloudflare = payload.cloudflare;
       changed = true;
     }
+    if ((group.check ?? "") !== (payload.check ?? "")) {
+      if (payload.check) group.check = payload.check;
+      else delete group.check;
+      changed = true;
+    }
 
     if (payload.lists) {
       const was = group.lists ?? [];
@@ -2116,8 +2151,8 @@ export class GroupsStore {
           live.interval = item.interval;
           changed = true;
         }
-        if (Boolean(live.viaGroup) !== Boolean(item.viaGroup)) {
-          live.viaGroup = Boolean(item.viaGroup);
+        if ((live.fetchVia ?? "wan") !== (item.fetchVia ?? "wan")) {
+          live.fetchVia = item.fetchVia ?? "wan";
           changed = true;
         }
         next.push(live);

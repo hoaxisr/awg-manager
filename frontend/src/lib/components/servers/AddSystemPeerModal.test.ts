@@ -10,7 +10,7 @@ vi.mock('$lib/api/client', () => ({
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('$lib/stores/servers', () => ({ servers: { applyMutationResponse: vi.fn() } }));
 
-const server = { id: 'Wireguard0', address: '10.9.0.1', peers: [] } as unknown as WireguardServer;
+const server = { id: 'Wireguard0', address: '10.9.0.1', mask: '255.255.255.0', peers: [] } as unknown as WireguardServer;
 
 function openModal() {
 	return render(AddSystemPeerModal, {

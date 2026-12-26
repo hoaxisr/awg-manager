@@ -51,7 +51,7 @@ func TestValidateTproxyFiles_ValidAndInvalid(t *testing.T) {
 	ep0 := cfg.GetEndpoints()[0]
 	ep0.ListenPort = testutil.FreePort(t)
 	ep0.AdminPort = testutil.FreePort(t)
-	cfgBytes, err := GenerateEndpointTproxyConfigJSON(ep0, profPath, keyPath)
+	cfgBytes, err := GenerateEndpointTproxyConfigJSON(ep0, "", profPath, keyPath)
 	if err != nil {
 		t.Fatalf("GenerateEndpointTproxyConfigJSON: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestValidateTproxyFiles_ValidAndInvalid(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stagingDir, "profiles.json.candidate"), profBytes, 0600); err != nil {
 		t.Fatal(err)
 	}
-	cfgCandBytes, err := GenerateEndpointTproxyConfigJSON(ep0, "/opt/nonexistent/profiles.json", keyPath)
+	cfgCandBytes, err := GenerateEndpointTproxyConfigJSON(ep0, "", "/opt/nonexistent/profiles.json", keyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestTproxyEngine_ApplyProfilesUpdateAndStop(t *testing.T) {
 		if err := os.WriteFile(epProf, epProfBytes, 0600); err != nil {
 			t.Fatal(err)
 		}
-		epCfgBytes, err := GenerateEndpointTproxyConfigJSON(ep1, epProf, keyPath)
+		epCfgBytes, err := GenerateEndpointTproxyConfigJSON(ep1, "", epProf, keyPath)
 		if err != nil {
 			t.Fatal(err)
 		}

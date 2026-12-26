@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { patchSystemServerEnabledInSnapshot, systemServerIsUp } from './systemServerState';
+import { patchManagedServerEnabledInSnapshot, patchSystemServerEnabledInSnapshot, systemServerIsUp } from './systemServerState';
 
 describe('systemServerIsUp', () => {
 	it('prefers NDMS enabled flag when known', () => {
@@ -39,5 +39,21 @@ describe('patchSystemServerEnabledInSnapshot', () => {
 		const patched = patchSystemServerEnabledInSnapshot(snapshot, 'Wireguard0', false);
 		expect(systemServerIsUp(patched.servers[0])).toBe(false);
 		expect(patched.servers[0].status).toBe('down');
+	});
+});
+
+describe('patchManagedServerEnabledInSnapshot', () => {
+	it.each([true, false])('состояние сервера — то, что выбрано (%s), соседи и клиенты прежние', (enabled) => {
+		const before = enabled ? 'down' : 'up';
+		const peers = [{ publicKey: 'k', endpoint: '', rxBytes: 1, txBytes: 2, lastHandshake: '', online: false }];
+		const snapshot = {
+			servers: [],
+			managed: [],
+			managedStats: { a: { status: before, peers }, b: { status: before, peers: [] } },
+		};
+		expect(patchManagedServerEnabledInSnapshot(snapshot, 'a', enabled).managedStats).toEqual({
+			a: { status: enabled ? 'up' : 'down', peers },
+			b: { status: before, peers: [] },
+		});
 	});
 });

@@ -196,7 +196,7 @@ func (s *Service) runAutoInstallActions(ctx context.Context) {
 			FromVersion:   s.version,
 			ToVersion:     info.LatestVersion,
 		})
-		if err := s.ApplyUpgrade(ctx); err != nil && !errors.Is(err, ErrUpgradeInProgress) {
+		if err := s.applyUpgrade(ctx, info); err != nil && !errors.Is(err, ErrUpgradeInProgress) {
 			s.appLog.Warn("auto-install", "", "ApplyUpgrade: "+err.Error())
 		}
 		return

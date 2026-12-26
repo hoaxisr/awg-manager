@@ -199,3 +199,23 @@ func TestLocal_SetWireguardServerObfuscationKeepsTheCause(t *testing.T) {
 		}
 	}
 }
+
+// ASC в записи сервера несёт ключ защиты заголовков — наружу через MCP он не
+// уходит ни карточкой, ни списком.
+func TestLocal_WireguardServerHasNoASC(t *testing.T) {
+	m := serverWritesHarness()
+	m.servers[0].ASC = json.RawMessage(`{"header-protection-key":"hpkey-test"}`)
+	l := New(Config{Managed: m})
+	card, err := l.readServer(context.Background(), "Wireguard3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := l.ListManagedServers(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal([]any{card, list})
+	if !strings.Contains(string(raw), "Wireguard3") || strings.Contains(string(raw), "hpkey-test") {
+		t.Fatalf("ответ MCP: %s", raw)
+	}
+}

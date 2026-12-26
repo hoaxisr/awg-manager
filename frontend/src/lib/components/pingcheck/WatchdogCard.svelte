@@ -90,7 +90,13 @@
 		<div class="wd-stats">
 			<div class="wd-stat"><span class="v">{fmt(stats.avgMs)}</span><span class="k">avg</span></div>
 			<div class="wd-stat"><span class="v">{stats.failsLabel}</span><span class="k">{m.pingcheck_stat_fails()}</span></div>
-			<div class="wd-stat"><span class="v"><RotateCcw size={13} />{stats.restarts}</span><span class="k">{m.pingcheck_stat_restarts()}</span></div>
+			<!-- Kernel-туннель мониторинг не перезапускает (F746): это счётчик
+			     попыток, а не рестартов (#1474). NativeWG перезапускает NDMS. -->
+			{#if backend === 'kernel'}
+				<div class="wd-stat" title={m.pingcheck_stat_attempts_title()}><span class="v"><RotateCcw size={13} />{stats.restarts}</span><span class="k">{m.pingcheck_stat_attempts()}</span></div>
+			{:else}
+				<div class="wd-stat"><span class="v"><RotateCcw size={13} />{stats.restarts}</span><span class="k">{m.pingcheck_stat_restarts()}</span></div>
+			{/if}
 			<div class="wd-stat"><span class="v" class:loss={stats.lossPct > 0}>{stats.lossPct}%</span><span class="k">loss</span></div>
 		</div>
 

@@ -76,13 +76,21 @@ export function isManagedTunnelOn(tunnel: TunnelListItem): boolean {
 	return ['running', 'starting', 'broken'].includes(tunnel.status);
 }
 
-export function managedRouteMeta(tunnel: TunnelListItem): string {
+/**
+ * Куда подключён туннель: подпись и имя интерфейса рядом с ней. Имени нет, если
+ * оно повторяет подпись или это «tunnel:<id>» — значение выбора, а не интерфейс.
+ */
+export function tunnelRoute(tunnel: TunnelListItem): { label: string; iface: string } {
 	const iface = tunnel.resolvedIspInterface || tunnel.ispInterface || '';
 	const label = tunnel.resolvedIspInterfaceLabel || tunnel.ispInterfaceLabel || '';
-	if (label && iface) return label === iface ? label : `${label} (${iface})`;
-	if (label) return label;
-	if (iface) return iface;
-	return m.tunnels_route_not_set();
+	if (!label) return { label: iface, iface: '' };
+	return { label, iface: iface === label || iface.startsWith('tunnel:') ? '' : iface };
+}
+
+export function managedRouteMeta(tunnel: TunnelListItem): string {
+	const { label, iface } = tunnelRoute(tunnel);
+	if (iface) return `${label} (${iface})`;
+	return label || m.tunnels_route_not_set();
 }
 
 export function systemStatusVariant(tunnel: SystemTunnel): 'success' | 'muted' {

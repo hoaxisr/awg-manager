@@ -16,6 +16,7 @@ vi.hoisted(() => {
 });
 import { render } from '@testing-library/svelte';
 import WatchdogCard from './WatchdogCard.svelte';
+import { m } from '$lib/i18n';
 import type { PingLogEntry } from '$lib/types';
 
 const entry = (over: Partial<PingLogEntry>): PingLogEntry => ({
@@ -52,5 +53,31 @@ describe('WatchdogCard: последние проверки', () => {
 			},
 		});
 		expect(container.querySelectorAll('.wd-log-row')).toHaveLength(2);
+	});
+});
+
+// Kernel-туннель мониторинг не перезапускает — «рестарты» обещали бы лишнее (#1474).
+describe('WatchdogCard: подпись счётчика', () => {
+	it.each([
+		['kernel', () => m.pingcheck_stat_attempts()],
+		['nativewg', () => m.pingcheck_stat_restarts()],
+	] as const)('%s', (backend, label) => {
+		const { container } = render(WatchdogCard, {
+			props: {
+				name: 'warp',
+				backend,
+				statusKind: 'recovering',
+				hasPingcheck: true,
+				isWatchdog: true,
+				configLine: 'HTTP',
+				stats: { avgMs: null, minMs: null, maxMs: null, lossPct: 100, failsLabel: '0/3', restarts: 2, history: [], recent: [] },
+				onConfigure: () => {},
+				onCheckNow: () => {},
+				onDisable: () => {},
+				onEnable: () => {},
+			},
+		});
+		const labels = [...container.querySelectorAll('.wd-stat .k')].map((e) => e.textContent);
+		expect(labels[2]).toBe(label());
 	});
 });

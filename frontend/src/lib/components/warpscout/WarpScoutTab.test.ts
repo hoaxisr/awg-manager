@@ -167,6 +167,55 @@ describe('WarpScoutTab', () => {
 		expect(api.warpscoutState.mock.calls.length).toBe(calls);
 	});
 
+	it('keeps the event snapshots when an older state response arrives after them', async () => {
+		let answer!: (s: WarpScoutState) => void;
+		api.warpscoutTargets.mockResolvedValue([]);
+		api.warpscoutState.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+		const { container } = render(WarpScoutTab);
+
+		// Поиск закончился, а find-junk применился, пока ответ был в пути.
+		const best = {
+			attempt: 1,
+			awg: { signatureProfile: 'stun', jc: 6, jmin: 30, jmax: 90 },
+			profile: 'stun',
+			working: 14,
+			scanned: 15,
+			total: 15,
+			pct: 93,
+			durationMs: 2200,
+		};
+		const junk = { runId: 1, attempt: 1, maxAttempts: 8, thresholdPct: 95 };
+		warpScanPush.set({ running: false, total: 200, done: 200, hits: [] });
+		warpFindJunkPush.set({ ...junk, running: false, attempts: [best], best, applied: true, appliedAttempt: 1 });
+
+		answer(
+			state(
+				{},
+				{
+					scan: { running: true, owner: 'manual', total: 200, done: 50, hits: [] },
+					findJunk: { ...junk, running: true, attempts: [] },
+				},
+			),
+		);
+		await waitFor(() => expect(container.querySelector('.top-bar')).not.toBeNull());
+
+		// Законченный поиск оставляет полный прогресс, поздний ответ вернул бы 25 % и ход.
+		expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('100');
+		expect(container.querySelector('.scan-progress .bar.running')).toBeNull();
+		expect(chip(container, 0).textContent).toContain('stun');
+	});
+
+	it('takes the scan from a state response requested after the event', async () => {
+		const { container } = await mount(state());
+		warpScanPush.set({ running: true, owner: 'manual', total: 200, done: 50, hits: [] });
+		await tick();
+		expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+
+		// Событие о конце поиска потерялось — его заменяет новый ответ.
+		document.dispatchEvent(new Event('visibilitychange'));
+		await waitFor(() => expect(container.querySelector('[role="progressbar"]')).toBeNull());
+	});
+
 	it('ignores a scan event that was published before the tab opened', async () => {
 		warpScanPush.set({ running: true, owner: 'manual', total: 10, done: 5, hits: [] });
 		const { container } = await mount(state());
@@ -1193,6 +1242,34 @@ describe('WarpScoutTab', () => {
 			const list = get(notifications);
 			expect(list.some((n) => n.type === 'success' && n.message.includes('WARP HEL'))).toBe(true);
 			expect(list.some((n) => n.type === 'warning' && n.message.includes('достигнут лимит устройств'))).toBe(true);
+		});
+	});
+
+	it('называет причину, если туннель создан, но не запустился', async () => {
+		const initial: WarpScoutState = {
+			...acctState(),
+			scan: {
+				running: false,
+				total: 1,
+				done: 1,
+				hits: [{ endpoint: '162.159.193.9:2408', handshakeMs: 20, pingMs: 42, colo: 'HEL', loc: 'FI', warp: 'on', tgOk: true }],
+			},
+		};
+		api.warpscoutApply.mockResolvedValue({
+			tunnel: { mode: 'kernel', id: 'awg9', name: 'WARP HEL', iface: 'awg9', endpoint: '162.159.193.9:2408', isWarp: true, running: false, protected: false, startError: 'адрес 172.16.0.2/32 пересекается с включённым интерфейсом «WARP FRA» (Wireguard2)' },
+		});
+
+		await mount(initial);
+		const createButtons = await screen.findAllByRole('button', { name: 'Создать' });
+		await fireEvent.click(createButtons[0]);
+		const modalCreateButtons = await screen.findAllByRole('button', { name: 'Создать' });
+		await fireEvent.click(modalCreateButtons.at(-1)!);
+
+		await waitFor(() => expect(api.warpscoutApply).toHaveBeenCalledTimes(1));
+		await waitFor(() => {
+			const list = get(notifications);
+			expect(list.some((n) => n.type === 'success' && n.message.includes('WARP HEL'))).toBe(true);
+			expect(list.some((n) => n.type === 'warning' && n.message.includes('не запущен: адрес 172.16.0.2/32 пересекается'))).toBe(true);
 		});
 	});
 

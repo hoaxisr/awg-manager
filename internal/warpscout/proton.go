@@ -47,6 +47,9 @@ const (
 	protonReqTimeout   = 30 * time.Second
 	protonServersTTL   = 24 * time.Hour
 	protonMaxConfs     = 64
+
+	// protonNetHint — что делать, когда до сервиса или до API Proton не достучаться.
+	protonNetHint = "проверьте маршрут запросов: напрямую из России Proton обычно недоступен, выберите туннель WARP"
 )
 
 // Адреса API — переменные для тестов.
@@ -79,7 +82,14 @@ type ProtonAccount struct {
 	CertRefresh time.Time      `json:"certRefresh,omitzero"`
 	Servers     []ProtonServer `json:"servers"`
 	ServersAt   time.Time      `json:"serversAt,omitzero"`
-	sec         protonSecrets
+	// OldKeys — прежние открытые ключи, с которых туннели ещё не переведены
+	// на PublicKey. Пишутся вместе с новым ключом, до правки туннелей: сбой
+	// посередине не оставит туннель чужим для своей учётной записи.
+	OldKeys []string `json:"oldKeys,omitempty"`
+	// NeedKey — ключ больше не продлить, а новый зарегистрировать сам AWG
+	// Manager не смог: почему. Дальше — только по кнопке «Сменить ключ».
+	NeedKey string `json:"needKey,omitempty"`
+	sec     protonSecrets
 }
 
 // protonSecrets — то, что на диске лежит только шифрованным.
@@ -94,6 +104,7 @@ type protonSecrets struct {
 func (a *ProtonAccount) clone() *ProtonAccount {
 	c := *a
 	c.Servers = append([]ProtonServer(nil), a.Servers...)
+	c.OldKeys = append([]string(nil), a.OldKeys...)
 	return &c
 }
 
@@ -135,7 +146,14 @@ func protonKeys(seed []byte) (wgPriv, wgPub, certPEM string, err error) {
 		string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), nil
 }
 
-// protonAPIError — отказ API Proton; Auth — сессия недействительна.
+// Коды API Proton (открытые клиенты: win-app, ResponseCodes.cs).
+const (
+	protonCodeKeyConflict = 2500 // ключ уже зарегистрирован
+	protonCodeOldApp      = 5003
+	protonCodeOldAPI      = 5005
+)
+
+// protonAPIError — отказ API Proton.
 type protonAPIError struct {
 	Status int
 	Code   int
@@ -143,12 +161,34 @@ type protonAPIError struct {
 }
 
 func (e *protonAPIError) Error() string {
-	return fmt.Sprintf("API Proton: HTTP %d, код %d: %s", e.Status, e.Code, e.Msg)
+	msg := fmt.Sprintf("API Proton: HTTP %d, код %d: %s", e.Status, e.Code, e.Msg)
+	switch {
+	case e.Status == http.StatusUnauthorized:
+		msg += " — сессия больше не действует, нажмите «Сменить ключ»"
+	case e.Code == protonCodeKeyConflict:
+		msg += " — ключ занят другой учётной записью, нажмите «Сменить ключ»"
+	case e.Code == protonCodeOldApp || e.Code == protonCodeOldAPI:
+		msg += " — Proton не принимает эту версию клиента, обновите AWG Manager"
+	case e.Status == http.StatusTooManyRequests:
+		msg += " — Proton ограничил число запросов, повторите позже"
+	}
+	return msg
 }
 
 func isProtonAuthError(err error) bool {
 	var pe *protonAPIError
 	return errors.As(err, &pe) && pe.Status == http.StatusUnauthorized
+}
+
+// errProtonSessionDead — Proton отверг и токен, и его обновление.
+var errProtonSessionDead = errors.New("сессия ProtonVPN больше не действует")
+
+// protonNeedsNewKey — прежним ключом не продлиться: сессии нет, а чужой
+// сессии Proton этот ключ уже не отдаст. Остаётся новая запись с новым ключом.
+func protonNeedsNewKey(err error) bool {
+	var pe *protonAPIError
+	return errors.Is(err, errProtonSessionDead) || isProtonAuthError(err) ||
+		errors.As(err, &pe) && pe.Code == protonCodeKeyConflict
 }
 
 func readLimited(r io.Reader) ([]byte, error) {
@@ -209,7 +249,7 @@ func protonDo(ctx context.Context, c *http.Client, method, path string, sec *pro
 		}
 		resp, err := protonClientVia(c, ip).Do(req)
 		if err != nil {
-			lastErr = fmt.Errorf("API Proton: %w", err)
+			lastErr = fmt.Errorf("API Proton: %w — %s", err, protonNetHint)
 			if ctx.Err() != nil {
 				break
 			}
@@ -284,7 +324,7 @@ func protonFreeSession(ctx context.Context, c *http.Client) (protonSecrets, erro
 	req.Header.Set("Referer", protonSessionOrig+"/")
 	resp, err := c.Do(req)
 	if err != nil {
-		return protonSecrets{}, fmt.Errorf("сервис учётных записей: %w", err)
+		return protonSecrets{}, fmt.Errorf("сервис учётных записей: %w — %s", err, protonNetHint)
 	}
 	defer resp.Body.Close()
 	data, err := readLimited(resp.Body)
@@ -304,21 +344,28 @@ func protonFreeSession(ctx context.Context, c *http.Client) (protonSecrets, erro
 		return protonSecrets{}, fmt.Errorf("сервис учётных записей: HTTP %d, ответ не разобран", resp.StatusCode)
 	}
 	if !r.OK || r.Session.UID == "" || r.Session.AccessToken == "" {
-		return protonSecrets{}, fmt.Errorf("сервис учётных записей: HTTP %d: %s", resp.StatusCode, r.Error)
+		return protonSecrets{}, fmt.Errorf("сервис учётных записей не выдал запись: HTTP %d: %s — повторите позже или импортируйте свой конфиг ProtonVPN", resp.StatusCode, r.Error)
 	}
 	return protonSecrets{UID: r.Session.UID, AccessToken: r.Session.AccessToken, RefreshToken: r.Session.RefreshToken}, nil
 }
 
-// protonRefreshToken продлевает сессию у Proton по refresh-токену.
+// protonRefreshToken продлевает сессию у Proton по refresh-токену. Отказ
+// самого Proton — errProtonSessionDead. Статусы — те же, по которым сессию
+// признаёт мёртвой веб-клиент (refreshHandlers.ts); 403, 409, 429, 5xx и
+// обрыв связи значат «позже».
 func protonRefreshToken(ctx context.Context, c *http.Client, sec *protonSecrets) error {
 	if sec.RefreshToken == "" {
-		return errors.New("нет refresh-токена")
+		return errProtonSessionDead
 	}
 	var r struct{ AccessToken, RefreshToken string }
 	err := protonDo(ctx, c, http.MethodPost, "/auth/v4/refresh", &protonSecrets{UID: sec.UID}, map[string]string{
 		"UID": sec.UID, "RefreshToken": sec.RefreshToken, "ResponseType": "token",
 		"GrantType": "refresh_token", "RedirectURI": "https://protonmail.ch",
 	}, &r)
+	var pe *protonAPIError
+	if errors.As(err, &pe) && (pe.Status == http.StatusBadRequest || pe.Status == http.StatusUnauthorized || pe.Status == http.StatusUnprocessableEntity) {
+		return fmt.Errorf("%w: %w", errProtonSessionDead, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -332,7 +379,9 @@ func protonRefreshToken(ctx context.Context, c *http.Client, sec *protonSecrets)
 	return nil
 }
 
-// protonRegisterCert регистрирует ключ сертификата (из seed) на учётную запись сессии.
+// protonRegisterCert регистрирует ключ сертификата (из seed) на учётную
+// запись сессии. Уже зарегистрированный ключ продлевается с Renew — так же
+// делает «Extend» на сайте Proton; без него API отвечает, что ключ занят.
 func protonRegisterCert(ctx context.Context, c *http.Client, a *ProtonAccount, now time.Time) error {
 	seed, err := base64.StdEncoding.DecodeString(a.sec.Seed)
 	if err != nil {
@@ -342,10 +391,14 @@ func protonRegisterCert(ctx context.Context, c *http.Client, a *ProtonAccount, n
 	if err != nil {
 		return err
 	}
-	var r struct{ ExpirationTime, RefreshTime int64 }
-	if err := protonDo(ctx, c, http.MethodPost, "/vpn/v1/certificate", &a.sec, map[string]string{
+	body := map[string]any{
 		"ClientPublicKey": certPEM, "Mode": "persistent", "DeviceName": "AWG Manager", "Duration": protonCertDuration,
-	}, &r); err != nil {
+	}
+	if !a.CertExpires.IsZero() {
+		body["Renew"] = true
+	}
+	var r struct{ ExpirationTime, RefreshTime int64 }
+	if err := protonDo(ctx, c, http.MethodPost, "/vpn/v1/certificate", &a.sec, body, &r); err != nil {
 		return err
 	}
 	a.CertExpires = time.Unix(r.ExpirationTime, 0).UTC()
@@ -375,18 +428,28 @@ type protonLogical struct {
 
 // protonFetchServers — бесплатные серверы Proton в работе, по одному
 // адресу входа на логический сервер.
-func protonFetchServers(ctx context.Context, c *http.Client, sec *protonSecrets) ([]ProtonServer, error) {
+// Второй ответ — адреса, которые Proton сам отметил неработающими.
+func protonFetchServers(ctx context.Context, c *http.Client, sec *protonSecrets) ([]ProtonServer, map[string]bool, error) {
 	var r struct{ LogicalServers []protonLogical }
 	if err := protonDo(ctx, c, http.MethodGet, "/vpn/v1/logicals?WithEntriesForProtocols=WireGuardUDP", sec, nil, &r); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return freeServers(r.LogicalServers), nil
+	list, down := freeServers(r.LogicalServers)
+	return list, down, nil
 }
 
-func freeServers(logicals []protonLogical) []ProtonServer {
+func freeServers(logicals []protonLogical) ([]ProtonServer, map[string]bool) {
 	out := []ProtonServer{}
+	working, down := map[string]bool{}, map[string]bool{}
 	seen := map[string]bool{}
 	for _, l := range logicals {
+		for _, s := range l.Servers {
+			// Один адрес бывает у нескольких записей: снят, только если не работает ни одна.
+			ep := net.JoinHostPort(strings.TrimSpace(s.EntryIP), strconv.Itoa(protonPort))
+			if up := l.Status == 1 && s.Status == 1; up || !working[ep] {
+				working[ep], down[ep] = up, !up
+			}
+		}
 		if l.Tier != 0 || l.Status != 1 {
 			continue
 		}
@@ -410,7 +473,7 @@ func freeServers(logicals []protonLogical) []ProtonServer {
 	if len(out) > protonMaxServers {
 		out = out[:protonMaxServers]
 	}
-	return out
+	return out, down
 }
 
 // sortProtonServers — сначала измеренные по пингу (быстрые выше), затем по нагрузке.
@@ -511,6 +574,18 @@ func (s *Store) Proton() *ProtonAccount {
 	return s.proton.clone()
 }
 
+// ProtonKeys — открытые ключи учётной записи Proton: действующий и прежние, с
+// которых туннели ещё не переведены. Есть и у записи, которую не удалось
+// расшифровать: по ним туннель находит новую запись.
+func (s *Store) ProtonKeys() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Proton == nil {
+		return nil
+	}
+	return append([]string{s.state.Proton.PublicKey}, s.state.Proton.OldKeys...)
+}
+
 // ProtonUnreadable — запись на диске есть, но не расшифровывается (секрет устройства сменился).
 func (s *Store) ProtonUnreadable() bool {
 	s.mu.Lock()
@@ -518,10 +593,24 @@ func (s *Store) ProtonUnreadable() bool {
 	return s.state.Proton != nil && s.proton == nil
 }
 
-// SetProton шифрует и сохраняет запись Proton (nil — удалить).
-func (s *Store) SetProton(a *ProtonAccount) error {
+// SetProton шифрует и сохраняет запись Proton (nil — удалить). Не
+// записалось на диск — в памяти остаётся прежняя, но с новыми токенами:
+// refresh-токен одноразовый, прежний Proton уже погасил.
+func (s *Store) SetProton(a *ProtonAccount) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prevDisk, prev := s.state.Proton, s.proton
+	defer func() {
+		if err == nil {
+			return
+		}
+		if next := s.state.Proton; a != nil && prev != nil && next != prevDisk && prev.PublicKey == a.PublicKey {
+			d, p := *prevDisk, prev.clone()
+			d.SecretsCipher, p.sec = next.SecretsCipher, a.sec
+			prevDisk, prev = &d, p
+		}
+		s.state.Proton, s.proton = prevDisk, prev
+	}()
 	if a == nil {
 		s.state.Proton, s.proton = nil, nil
 		return s.saveLocked()

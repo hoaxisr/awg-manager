@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/hoaxisr/awg-manager/internal/downloader"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 	"github.com/hoaxisr/awg-manager/internal/updater"
 )
 
@@ -150,10 +153,60 @@ func TestApplyConflict(t *testing.T) {
 	}{
 		{updater.ErrUpgradeInProgress, "UPGRADE_IN_PROGRESS", true},
 		{fmt.Errorf("apply: %w", updater.ErrRestoreInProgress), "RESTORE_IN_PROGRESS", true},
-		{errors.New("no download URL"), "", false},
+		{updater.ErrVersionChanged, "UPDATE_VERSION_CHANGED", true},
+		{fmt.Errorf("awg-manager: %w", opkg.ErrNoChecksum), "UPDATE_NO_CHECKSUM", true},
+		{errors.New("disk full"), "", false},
 	} {
 		if _, code, ok := applyConflict(c.err); code != c.code || ok != c.ok {
 			t.Errorf("%v: code %q ok %v, want %q %v", c.err, code, ok, c.code, c.ok)
+		}
+	}
+}
+
+// indexDownloader — репозиторий, где лежит version без контрольной суммы.
+type indexDownloader struct {
+	failingDownloader
+	version string
+}
+
+func (d indexDownloader) ReadAll(context.Context, downloader.Request) ([]byte, downloader.ResponseMeta, error) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	fmt.Fprintf(zw, "Package: awg-manager\nVersion: %s\nFilename: awg-manager_%s.ipk\n\n", d.version, d.version)
+	_ = zw.Close()
+	return buf.Bytes(), downloader.ResponseMeta{StatusCode: http.StatusOK}, nil
+}
+
+// Версия из тела доходит до сервиса; тело без неё и пустое — прежний вызов.
+func TestUpdateHandler_Apply_ConfirmedVersion(t *testing.T) {
+	for _, c := range []struct {
+		name, body, code string
+		status           int
+	}{
+		{"другая версия", `{"version":"9.9.9"}`, "UPDATE_VERSION_CHANGED", http.StatusConflict},
+		{"та же версия, суммы нет", `{"version":"9.9.8"}`, "UPDATE_NO_CHECKSUM", http.StatusConflict},
+	} {
+		h := newUpdateHandlerForTest(t, false)
+		h.updater.SetDownloader(indexDownloader{version: "9.9.8"})
+		h.updater.CheckNow(context.Background())
+		rr := perform(h.Apply, http.MethodPost, "/api/system/update/apply", c.body)
+		if body := decodeJSONBody(t, rr); rr.Code != c.status || body["code"] != c.code {
+			t.Errorf("%s: %d %s, want %d %s", c.name, rr.Code, rr.Body.String(), c.status, c.code)
+		}
+	}
+	for _, c := range []struct {
+		name, body, code string
+		status           int
+	}{
+		// Проверок ещё не было: ставить нечего, но и другой версии нет.
+		{"с версией", `{"version":"9.9.9"}`, "UPDATE_CHECK_REQUIRED", http.StatusConflict},
+		{"без тела", "", "UPDATE_CHECK_REQUIRED", http.StatusConflict},
+		{"без версии", "{}", "UPDATE_CHECK_REQUIRED", http.StatusConflict},
+		{"не JSON", "{", "INVALID_JSON", http.StatusBadRequest},
+	} {
+		rr := perform(newUpdateHandlerForTest(t, false).Apply, http.MethodPost, "/api/system/update/apply", c.body)
+		if body := decodeJSONBody(t, rr); rr.Code != c.status || body["code"] != c.code {
+			t.Errorf("%s: %d %s, want %d %s", c.name, rr.Code, rr.Body.String(), c.status, c.code)
 		}
 	}
 }

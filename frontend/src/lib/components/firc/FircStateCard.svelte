@@ -6,6 +6,7 @@
 	import { m } from '$lib/i18n';
 	import { Button, Card } from '$lib/components/ui';
 	import { AlertTriangle } from 'lucide-svelte';
+	import { packageErrorText } from '$lib/utils/packageError';
 	import type { FircStatus } from '$lib/types/firc';
 
 	interface Props {
@@ -49,7 +50,7 @@
 		{#if status.op.busy}
 			<progress class="op-progress" max="1" value={status.op.progress} aria-label={opLabel}></progress>
 		{/if}
-		{#if status.op.error}<p class="state-text state-error" role="alert">{status.op.error}</p>{/if}
+		{#if status.op.error}<p class="state-text state-error" role="alert">{packageErrorText(status.op.errorCode) ?? status.op.error}</p>{/if}
 
 		<div class="state-actions">
 			{#if kind === 'absent'}

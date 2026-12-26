@@ -1,4 +1,5 @@
 import type { DeviceSelector, Rule } from "../../types";
+import { parseV4, parseV6 } from "../../utils/device-validators";
 
 export type OverlapKind = "shadowed" | "split";
 
@@ -19,6 +20,15 @@ export type OverlapGroup = {
 
 export function ruleKey(rule: Pick<Rule, "type" | "rule" | "proto" | "ports">): string {
   return `${rule.type}:${rule.rule}:${rule.proto ?? ""}:${rule.ports ?? ""}`;
+}
+
+function answerKey(answer: string | undefined): string {
+  if (!answer) return "";
+  const v4 = parseV4(answer);
+  if (v4 !== null) return `4:${v4.join(".")}`;
+  const v6 = parseV6(answer);
+  if (v6 !== null) return `6:${v6.join(":")}`;
+  return answer.replace(/\.$/, "").toLowerCase();
 }
 
 const entries = (list: string[]) => new Set(list.map((e) => e.trim()).filter(Boolean));
@@ -47,9 +57,12 @@ export function computeOverlaps(groups: OverlapGroup[]): Map<string, RuleOverlap
         before = [];
         earlier.set(key, before);
       }
-      if (before.length > 0) {
-        const shadow = before.find((e) => admitsEveryDeviceOf(e.group.devices, group.devices));
-        const named = shadow ?? before[0];
+      const rivals = before.filter(
+        (e) => e.group !== group || answerKey(e.rule.answer) === answerKey(rule.answer),
+      );
+      if (rivals.length > 0) {
+        const shadow = rivals.find((e) => admitsEveryDeviceOf(e.group.devices, group.devices));
+        const named = shadow ?? rivals[0];
         overlaps.set(rule.id, {
           kind: shadow ? "shadowed" : "split",
           groupId: named.group.id,

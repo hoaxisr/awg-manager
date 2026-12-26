@@ -122,7 +122,7 @@
 			</div>
 			{#if ready && !st.conflict}
 				<div class="firc-webui">
-					<Toggle checked={st.webUi.enabled} onchange={setWebUi} disabled={busy} label={m.firc_pkg_webui()} ariaLabel={m.firc_pkg_webui()} size="sm" />
+					<Toggle checked={st.webUi.enabled} controlled onchange={setWebUi} disabled={busy} label={m.firc_pkg_webui()} ariaLabel={m.firc_pkg_webui()} size="sm" />
 					{#if !st.webUi.enabled}
 						<span class="firc-webui-hint">{m.firc_pkg_webui_off_hint()}</span>
 					{:else if webUrl}

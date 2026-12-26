@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -24,6 +27,7 @@ type fakeTerminalManager struct {
 	installs      int
 	starts        int
 	stops         int
+	stopped       bool
 	sessionActive atomic.Bool
 }
 
@@ -42,10 +46,12 @@ func (f *fakeTerminalManager) Stop(context.Context) error {
 	return nil
 }
 func (f *fakeTerminalManager) Shutdown(context.Context) error { return nil }
-func (f *fakeTerminalManager) IsRunning() bool                { return true }
+func (f *fakeTerminalManager) IsRunning() bool                { return !f.stopped }
 func (f *fakeTerminalManager) HasActiveSession() bool         { return f.sessionActive.Load() }
-func (f *fakeTerminalManager) SetSessionActive(active bool)   { f.sessionActive.Store(active) }
 func (f *fakeTerminalManager) Port() int                      { return f.port }
+func (f *fakeTerminalManager) AcquireSession() (func(), bool) {
+	return func() { f.sessionActive.Store(false) }, f.sessionActive.CompareAndSwap(false, true)
+}
 
 // startFakeTtyd поднимает ws-эхо-сервер, изображающий ttyd (subprotocol "tty").
 func startFakeTtyd(t *testing.T) int {
@@ -69,12 +75,152 @@ func startFakeTtyd(t *testing.T) int {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	portStr := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
-	port, err := strconv.Atoi(portStr)
+	return serverPort(t, srv)
+}
+
+func serverPort(t *testing.T, srv *httptest.Server) int {
+	t.Helper()
+	port, err := strconv.Atoi(srv.URL[strings.LastIndex(srv.URL, ":")+1:])
 	if err != nil {
 		t.Fatalf("порт fake-ttyd: %v", err)
 	}
 	return port
+}
+
+func terminalWSURL(srv *httptest.Server) string {
+	return "ws" + strings.TrimPrefix(srv.URL, "http")
+}
+
+// Два одновременных подключения: второе получает 409, пока первое ещё жмёт
+// руку ttyd, — а не вторую оболочку.
+func TestTerminalWS_ConcurrentConnectGetsOneShell(t *testing.T) {
+	arrived, proceed := make(chan struct{}, 2), make(chan struct{})
+	ttyd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
+		<-proceed
+		if conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"tty"}}); err == nil {
+			_, _, _ = conn.Read(r.Context())
+			conn.CloseNow()
+		}
+	}))
+	defer ttyd.Close()
+	h := NewTerminalHandler(&fakeTerminalManager{port: serverPort(t, ttyd)}, nil)
+	srv := httptest.NewServer(http.HandlerFunc(h.WebSocket))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	first, _, err := websocket.Dial(ctx, terminalWSURL(srv), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.CloseNow()
+	<-arrived
+
+	second, resp, err := websocket.Dial(ctx, terminalWSURL(srv), nil)
+	if err == nil {
+		second.CloseNow()
+	}
+	close(proceed)
+	if err == nil || resp == nil || resp.StatusCode != http.StatusConflict {
+		t.Fatalf("второе подключение: err = %v, want 409", err)
+	}
+}
+
+// Каждый отказ до начала сеанса возвращает его свободным.
+func TestTerminalWS_RefusalFreesSession(t *testing.T) {
+	dead := httptest.NewServer(nil)
+	deadPort := serverPort(t, dead)
+	dead.Close()
+
+	for name, c := range map[string]struct {
+		mgr *fakeTerminalManager
+		ws  bool
+	}{
+		"ttyd не запущен":     {mgr: &fakeTerminalManager{stopped: true}},
+		"запрос не WebSocket": {mgr: &fakeTerminalManager{}},
+		"ttyd не отвечает":    {mgr: &fakeTerminalManager{port: deadPort}, ws: true},
+	} {
+		h := NewTerminalHandler(c.mgr, nil)
+		if !c.ws {
+			perform(h.WebSocket, http.MethodGet, "/api/terminal/ws", "")
+		} else {
+			done := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(done)
+				h.WebSocket(w, r)
+			}))
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			if conn, _, err := websocket.Dial(ctx, terminalWSURL(srv), nil); err == nil {
+				_, _, _ = conn.Read(ctx)
+				conn.CloseNow()
+			}
+			<-done
+			cancel()
+			srv.Close()
+		}
+		if c.mgr.HasActiveSession() {
+			t.Errorf("%s: сеанс остался занятым", name)
+		}
+	}
+}
+
+// Конец оболочки (ttyd прислал кадр закрытия) фронт отличает от обрыва по
+// коду 4000. Кадр пишется руками: библиотека не даёт отправить 1006, а ttyd
+// 1.7 шлёт именно его при ненулевом коде выхода.
+func TestTerminalWS_ShellExitIsNotConnectionLoss(t *testing.T) {
+	for name, c := range map[string]struct {
+		frame []byte
+		want  websocket.StatusCode
+	}{
+		"exit 0":                 {[]byte{0x88, 2, 0x03, 0xE8}, 4000}, // 1000
+		"exit 1, ttyd 1.7":       {[]byte{0x88, 2, 0x03, 0xEE}, 4000}, // 1006
+		"exit 1, ttyd 1.6":       {[]byte{0x88, 2, 0x03, 0xF3}, 4000}, // 1011
+		"ttyd завершается, 1001": {[]byte{0x88, 2, 0x03, 0xE9}, -1},
+		"ttyd умер":              {nil, -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ttyd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+				conn, buf, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				fmt.Fprintf(buf, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
+					"Sec-WebSocket-Accept: %s\r\nSec-WebSocket-Protocol: tty\r\n\r\n", base64.StdEncoding.EncodeToString(sum[:]))
+				buf.Write([]byte{0x82, 4, '0', 'b', 'y', 'e'})
+				buf.Write(c.frame)
+				buf.Flush()
+				if c.frame != nil {
+					_, _ = buf.ReadByte() // ответный кадр закрытия
+				}
+			}))
+			defer ttyd.Close()
+			mgr := &fakeTerminalManager{port: serverPort(t, ttyd)}
+			srv := httptest.NewServer(http.HandlerFunc(NewTerminalHandler(mgr, nil).WebSocket))
+			defer srv.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			conn, _, err := websocket.Dial(ctx, terminalWSURL(srv), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.CloseNow()
+			if _, data, err := conn.Read(ctx); err != nil || string(data) != "0bye" {
+				t.Fatalf("последний вывод = %q, %v", data, err)
+			}
+			_, _, err = conn.Read(ctx)
+			if got := websocket.CloseStatus(err); got != c.want {
+				t.Fatalf("код закрытия %d (%v), want %d", got, err, c.want)
+			}
+			// «Начать новый сеанс» сразу после конца не должен встретить 409.
+			if c.want == 4000 && mgr.HasActiveSession() {
+				t.Fatal("сеанс ещё занят, а фронт уже знает о конце")
+			}
+		})
+	}
 }
 
 // TestTerminalWS_KeepalivePings — прокси должен слать WS-ping'и клиенту,

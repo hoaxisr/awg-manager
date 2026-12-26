@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,12 +16,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 )
 
 // opsHost — поддельные демон и opkg с общим журналом вызовов. Пакет «ставится»
 // в каталог opkg под root, чтобы Detector видел результат как на роутере;
 // postinst запускает демон, только если метки нет.
 type opsHost struct {
+	t          *testing.T
 	root, conf string
 	engine     *Engine
 	engineName string
@@ -28,7 +32,11 @@ type opsHost struct {
 
 	running, autostart bool
 	installVersion     string
+	pkg                []byte // .ipk, который отдаёт fetch; nil — версии installVersion
+	noop               bool   // opkg install отвечает успехом и ничего не ставит
+	availErr           error
 	updateErr          error
+	fetchErr           error
 	installErr         error
 	removeErr          error
 	updateGate         chan struct{}
@@ -43,6 +51,7 @@ func newOpsHost(t *testing.T, s State) *opsHost {
 	t.Helper()
 	root := stateRoot(t, s)
 	h := &opsHost{
+		t:              t,
 		root:           root,
 		conf:           filepath.Join(root, "opt/etc/firc/firc.conf"),
 		engineName:     "sing-box",
@@ -138,7 +147,7 @@ func (h *opsHost) put() error {
 
 func (h *opsHost) Install(_ context.Context, target string) error {
 	h.calls = append(h.calls, "install:"+target)
-	if h.installErr != nil {
+	if h.installErr != nil || h.noop {
 		return h.installErr
 	}
 	if strings.HasSuffix(target, ".ipk") {
@@ -150,8 +159,17 @@ func (h *opsHost) Install(_ context.Context, target string) error {
 // fetch — пакет из канала панели: файл, который «Обновить» ставит.
 func (h *opsHost) fetch(context.Context) (string, error) {
 	h.calls = append(h.calls, "fetch")
-	return "/tmp/firc_new.ipk", nil
+	if h.fetchErr != nil {
+		return "", h.fetchErr
+	}
+	body := h.pkg
+	if body == nil {
+		body = ipkBytes(h.t, "Package: firc\nVersion: "+h.installVersion+"\n")
+	}
+	return h.newIPK(), os.WriteFile(h.newIPK(), body, 0o644)
 }
+
+func (h *opsHost) newIPK() string { return filepath.Join(h.root, "firc_new.ipk") }
 
 func (h *opsHost) Remove(_ context.Context, name string) error {
 	h.calls = append(h.calls, "remove:"+name)
@@ -163,7 +181,7 @@ func (h *opsHost) Remove(_ context.Context, name string) error {
 }
 
 func (h *opsHost) Available(context.Context, string) (string, error) {
-	return "", errors.New("not used")
+	return h.installVersion, h.availErr
 }
 
 func (h *opsHost) Download(context.Context, string, string) (string, string, error) {
@@ -182,7 +200,7 @@ func TestInstall_SetsFlagBeforeOpkg(t *testing.T) {
 			}
 			h.wait(t)
 			flag := map[string]string{"sing-box": "autostart:off", "firc": "autostart:on"}[engine]
-			if len(h.calls) < 3 || !slices.Equal(h.calls[:3], []string{flag, "update", "install:firc"}) {
+			if len(h.calls) < 3 || !slices.Equal(h.calls[:3], []string{"update", flag, "install:firc"}) {
 				t.Fatalf("calls = %v", h.calls)
 			}
 		})
@@ -206,7 +224,7 @@ func TestInstall_FreshTurnsWebUIOffBeforeFirstStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.wait(t)
-	if want := []string{"autostart:off", "update", "install:firc", "start"}; !slices.Equal(h.calls, want) {
+	if want := []string{"update", "autostart:off", "install:firc", "start"}; !slices.Equal(h.calls, want) {
 		t.Fatalf("calls = %v, want %v", h.calls, want)
 	}
 	if st := m.Status(); st.Busy || st.Error != "" || st.Progress != 1 {
@@ -289,10 +307,34 @@ func TestInstall_EngineOffLeavesFlagAndDaemonDown(t *testing.T) {
 	}
 }
 
+// В репозитории ниже минимальной: пакет не ставится, метка и firc.conf не тронуты.
+func TestInstall_RepoBelowMinRefusedBeforeInstall(t *testing.T) {
+	setMinVersion(t, "2.0")
+	h := newOpsHost(t, StateAbsent)
+	h.engineName = "firc"
+	h.autostart = true
+	m := h.manager()
+	if err := m.StartInstall(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if st := m.Status(); !strings.Contains(st.Error, "в репозитории firc 1.0, панели нужен 2.0") {
+		t.Fatalf("status = %+v", st)
+	}
+	if !slices.Equal(h.calls, []string{"update"}) || !h.autostart || len(h.marks) != 0 {
+		t.Fatalf("calls = %v autostart=%v marks=%v", h.calls, h.autostart, h.marks)
+	}
+	if info := detect(t, h.root); info.State != StateAbsent {
+		t.Fatalf("state = %v", info.State)
+	}
+}
+
+// Версию в фидах не узнать — страхует проверка после установки.
 func TestInstall_VersionBelowMinReportsUnsupportedAndStaysDown(t *testing.T) {
 	setMinVersion(t, "2.0")
 	h := newOpsHost(t, StateAbsent)
 	h.engineName = "firc"
+	h.availErr = errors.New("opkg info: сбой")
 	m := h.manager()
 	if err := m.StartInstall(); err != nil {
 		t.Fatal(err)
@@ -328,7 +370,7 @@ func TestUpgrade_SyncsFlagToEngineStateFirst(t *testing.T) {
 			}
 			h.wait(t)
 			flag := map[string]string{"sing-box": "autostart:off", "firc": "autostart:on"}[engine]
-			if want := []string{flag, "fetch", "install:/tmp/firc_new.ipk"}; !slices.Equal(h.calls, want) {
+			if want := []string{"fetch", flag, "install:" + h.newIPK()}; !slices.Equal(h.calls, want) {
 				t.Fatalf("calls = %v, want %v", h.calls, want)
 			}
 			if st := m.Status(); st.Error != "" || h.running != (engine == "firc") {
@@ -407,12 +449,55 @@ func TestUpgrade_UnsupportedStoppedStaysDown(t *testing.T) {
 	}
 }
 
-// В репозитории не новее: opkg upgrade ничего не сделал — работавший демон не
-// останавливается и метка не ставится.
-func TestUpgrade_NothingNewerLeavesDaemonAlone(t *testing.T) {
+// В репозитории ниже минимальной (та же версия или промежуточная): отказ до
+// остановки. Иначе включённый AWGM Route остался бы без демона, а запустить
+// firc неподдерживаемой версии панель не даёт.
+func TestUpgrade_RepoBelowMinChangesNothing(t *testing.T) {
+	for _, version := range []string{"1.0", "1.5"} {
+		for _, engine := range []string{"firc", "sing-box"} {
+			for _, running := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/%s/running=%v", version, engine, running), func(t *testing.T) {
+					h, hooks := unsupportedRunning(t, false)
+					h.engineName, h.running, h.autostart, h.installVersion = engine, running, running, version
+					m := h.manager()
+					if err := m.StartUpgrade(); err != nil {
+						t.Fatal(err)
+					}
+					h.wait(t)
+					if st := m.Status(); !strings.Contains(st.Error, "в репозитории firc "+version+", панели нужен 2.0") {
+						t.Fatalf("status = %+v", st)
+					}
+					if !slices.Equal(h.calls, []string{"fetch"}) || h.running != running || h.autostart != running ||
+						h.engineName != engine || len(*hooks) != 0 {
+						t.Fatalf("calls=%v running=%v autostart=%v engine=%s hooks=%v", h.calls, h.running, h.autostart, h.engineName, *hooks)
+					}
+					if _, err := os.Stat(h.newIPK()); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("скачанный пакет остался: %v", err)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestUpgrade_UnreadablePackageChangesNothing(t *testing.T) {
+	h := newOpsHost(t, StateReady)
+	h.engineName, h.running, h.autostart, h.pkg = "firc", true, true, []byte("не пакет")
+	m := h.manager()
+	if err := m.StartUpgrade(); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t)
+	if st := m.Status(); st.Error == "" || !slices.Equal(h.calls, []string{"fetch"}) {
+		t.Fatalf("status = %+v calls = %v", st, h.calls)
+	}
+}
+
+// opkg ответил успехом, а версия прежняя: работавший демон не останавливается,
+// метка возвращается.
+func TestUpgrade_OpkgDidNothingLeavesDaemonAlone(t *testing.T) {
 	h, _ := unsupportedRunning(t, false)
-	h.engineName = "firc"
-	h.installVersion = "1.0"
+	h.noop = true
 	m := h.manager()
 	if err := m.StartUpgrade(); err != nil {
 		t.Fatal(err)
@@ -421,26 +506,8 @@ func TestUpgrade_NothingNewerLeavesDaemonAlone(t *testing.T) {
 	if st := m.Status(); !strings.Contains(st.Error, "1.0") {
 		t.Fatalf("status = %+v", st)
 	}
-	if slices.Contains(h.calls, "stop") || !h.autostart {
-		t.Fatalf("calls = %v autostart=%v", h.calls, h.autostart)
-	}
-}
-
-// N-4: новее, но всё ещё ниже минимальной; демон работал мимо AWGM Route —
-// остаётся работать, как до нажатия, а «ниже минимальной» видно в статусе.
-func TestUpgrade_StillUnsupportedRunningKeepsRunning(t *testing.T) {
-	h, hooks := unsupportedRunning(t, false)
-	h.installVersion = "1.5"
-	m := h.manager()
-	if err := m.StartUpgrade(); err != nil {
-		t.Fatal(err)
-	}
-	h.wait(t)
-	if st := m.Status(); !strings.Contains(st.Error, "1.5") {
-		t.Fatalf("status = %+v", st)
-	}
-	if !h.running || !h.autostart || h.engineName != "sing-box" || len(*hooks) != 0 {
-		t.Fatalf("running=%v autostart=%v engine=%s hooks=%v calls=%v", h.running, h.autostart, h.engineName, *hooks, h.calls)
+	if slices.Contains(h.calls, "stop") || !h.running || !h.autostart {
+		t.Fatalf("calls = %v running=%v autostart=%v", h.calls, h.running, h.autostart)
 	}
 }
 
@@ -680,6 +747,30 @@ func TestOps_OnFinishedCalledOnErrorToo(t *testing.T) {
 	h.wait(t)
 	if st := m.Status(); st.Error != "" {
 		t.Fatalf("status = %+v", st)
+	}
+}
+
+// Отказ без контрольной суммы панель переводит по коду; прочие идут текстом.
+func TestUpgrade_NoChecksumHasCode(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		code string
+	}{
+		{fmt.Errorf("firc: %w", opkg.ErrNoChecksum), `"errorCode":"UPDATE_NO_CHECKSUM"`},
+		{errors.New("нет сети"), ""},
+	} {
+		h := newOpsHost(t, StateReady)
+		h.fetchErr = c.err
+		m := h.manager()
+		if err := m.StartUpgrade(); err != nil {
+			t.Fatal(err)
+		}
+		h.wait(t)
+		body, _ := json.Marshal(m.Status())
+		if !strings.Contains(string(body), c.err.Error()) || !strings.Contains(string(body), c.code) ||
+			strings.Contains(string(body), "errorCode") != (c.code != "") {
+			t.Errorf("%v: status = %s", c.err, body)
+		}
 	}
 }
 

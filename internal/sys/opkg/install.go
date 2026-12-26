@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -23,7 +24,12 @@ const (
 	installTimeout = 3 * time.Minute
 	// maxUpdateErr — сколько stderr от update (по строке на фид) уходит в ошибку.
 	maxUpdateErr = 512
+	// interruptGrace — сколько opkg после SIGINT может писать базу до SIGKILL.
+	interruptGrace = time.Minute
 )
+
+// ErrNoChecksum — в списке пакетов репозитория нет контрольной суммы.
+var ErrNoChecksum = errors.New("в списке пакетов репозитория нет контрольной суммы — пакет не скачан и не установлен")
 
 // Update — `opkg update`.
 func Update(ctx context.Context, bin string) error {
@@ -101,11 +107,48 @@ func removeGlob(pattern string) error {
 	return nil
 }
 
+// runOpkg — единственный запуск команд, меняющих установленные пакеты. Базу
+// состояния opkg пишет один раз, в конце, а по SIGINT дописывает её и выходит
+// (openwrt/opkg-lede, libopkg/opkg_cmd.c: sigint_handler). Снятый сразу SIGKILL
+// оставил бы файлы уже поставленных пакетов без записи в базе, и следующая
+// установка отказывала бы «file is already provided by <no package>». По той же
+// причине opkg не должен зависеть от жизни панели: её останавливают и посреди
+// установки, в том числе сам opkg, обновляя пакет панели (prerm).
+func runOpkg(ctx context.Context, bin, dir string, timeout time.Duration, args []string) (*exec.Result, error) {
+	opts := exec.Options{Timeout: timeout, Dir: dir}
+	switch args[0] {
+	case "install", "remove", "upgrade":
+		opts.InterruptGrace = interruptGrace
+		opts.SurviveParent = true
+	}
+	return exec.RunWithOptions(ctx, bin, args, opts)
+}
+
 func runOut(ctx context.Context, bin, dir string, args ...string) (string, error) {
-	res, err := exec.RunWithOptions(ctx, bin, args, exec.Options{Timeout: installTimeout, Dir: dir})
+	res, err := runOpkg(ctx, bin, dir, installTimeout, args)
 	var out string
 	if res != nil {
 		out = strings.TrimSpace(strings.TrimSpace(res.Stdout) + "\n" + res.Stderr)
 	}
+	if err == nil {
+		err = keptOldVersion(args[0], out)
+	}
 	return out, err
+}
+
+var missingDependency = regexp.MustCompile(`cannot find dependency (\S+) for (\S+)`)
+
+// keptOldVersion — opkg не нашёл зависимость новой версии, оставил прежнюю
+// («Package X (версия) installed in root is up to date») и вышел с 0. cmd —
+// команда opkg: кроме install и upgrade, судить не о чем.
+func keptOldVersion(cmd, out string) error {
+	if cmd != "install" && cmd != "upgrade" {
+		return nil
+	}
+	for _, m := range missingDependency.FindAllStringSubmatch(out, -1) {
+		if strings.Contains(out, "Package "+m[2]+" (") {
+			return fmt.Errorf("пакет %s остался прежней версии: в репозиториях нет зависимости %s", m[2], m[1])
+		}
+	}
+	return nil
 }

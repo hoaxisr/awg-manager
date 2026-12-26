@@ -193,6 +193,9 @@
 						? m.warpscout_created_with_auto({ name: created })
 						: m.warpscout_created_ok({ name: created }),
 			);
+			if (res.tunnel?.startError) {
+				notifications.warning(m.warpscout_created_not_started({ name: created, reason: res.tunnel.startError }));
+			}
 			if (res.licenseWarning) {
 				notifications.warning(
 					m.warpscout_created_license_warn({ name: created, reason: licenseWarnReason[res.licenseWarning]() }),

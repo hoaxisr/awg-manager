@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -189,6 +190,16 @@ func (s *WizardService) SetKeenDNS(k serveringress.KeenDNSOperator) {
 	}
 }
 
+// dispatcherPort — порт диспетчера: его задают в настройках VLESS.
+func (s *WizardService) dispatcherPort() int {
+	if s.xray != nil {
+		if port := s.xray.GetConfig().DispatcherPort; port > 0 {
+			return port
+		}
+	}
+	return 9009
+}
+
 // DiscoverKeenDNS reads current KeenDNS status, publications, and local WAN address facts.
 func (s *WizardService) DiscoverKeenDNS(ctx context.Context) serveringress.KeenDNSDiscovery {
 	if s.keendns == nil {
@@ -197,11 +208,7 @@ func (s *WizardService) DiscoverKeenDNS(ctx context.Context) serveringress.KeenD
 			StatusMessage: "Подсистема KeenDNS недоступна",
 		}
 	}
-	dispPort := 9009
-	if s.xray != nil && s.xray.GetConfig().DispatcherPort > 0 {
-		dispPort = s.xray.GetConfig().DispatcherPort
-	}
-	disc, err := s.keendns.Discover(ctx, dispPort)
+	disc, err := s.keendns.Discover(ctx, s.dispatcherPort())
 	if err != nil {
 		return serveringress.KeenDNSDiscovery{
 			State:         "read_error",
@@ -1058,6 +1065,24 @@ func (s *WizardService) executeApplyJob(ctx context.Context, jobID string, rec *
 	s.jobRunner.SucceedJob(jobID, creds)
 }
 
+// routedHosts — домены с маршрутом в диспетчере. Закрытые в карточке отвечать не
+// должны; без единой записи диспетчер пропускает все прежние имена.
+func (s *WizardService) routedHosts(raw string, routed func(cdndispatcher.CDNRouteRule) bool) []string {
+	hosts := SplitPublicHostnames(raw)
+	if s.disp == nil {
+		return hosts
+	}
+	routes := s.disp.GetConfig().Routes
+	if len(routes) == 0 {
+		return hosts
+	}
+	return slices.DeleteFunc(hosts, func(host string) bool {
+		return !slices.ContainsFunc(routes, func(r cdndispatcher.CDNRouteRule) bool {
+			return r.Enabled && routed(r) && strings.EqualFold(strings.TrimSpace(r.Domain), host)
+		})
+	})
+}
+
 func (s *WizardService) probeTopologyReadiness(ctx context.Context, topo serveringress.IngressTopology) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1226,7 +1251,7 @@ func (s *WizardService) probeTopologyReadiness(ctx context.Context, topo serveri
 				attemptOk := true
 
 				if checkXray {
-					for _, h := range SplitPublicHostnames(xrayHost) {
+					for _, h := range s.routedHosts(xrayHost, func(r cdndispatcher.CDNRouteRule) bool { return r.RouteXray }) {
 						xrayUrl := fmt.Sprintf("http://127.0.0.1:%d%s", dispPort, xrayPath)
 						hReq, err := http.NewRequestWithContext(ctx, "GET", xrayUrl, nil)
 						if err != nil {
@@ -1250,7 +1275,7 @@ func (s *WizardService) probeTopologyReadiness(ctx context.Context, topo serveri
 				}
 
 				if attemptOk && checkTg {
-					for _, h := range SplitPublicHostnames(tgHost) {
+					for _, h := range s.routedHosts(tgHost, func(r cdndispatcher.CDNRouteRule) bool { return r.RouteTelegram }) {
 						tgUrl := fmt.Sprintf("http://127.0.0.1:%d/", dispPort)
 						hReq, err := http.NewRequestWithContext(ctx, "GET", tgUrl, nil)
 						if err != nil {

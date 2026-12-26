@@ -19,7 +19,7 @@ import (
 // маршрутов, Enabled=false. Автопересоздания нет.
 func TestDecide_IfDestroyed_KernelRunning_Stops(t *testing.T) {
 	s := newState()
-	s.tunnels["awg10"] = &tunnelState{ID: "awg10", Backend: "kernel", Running: true, Enabled: true, Monitoring: true}
+	s.tunnels["awg10"] = &tunnelState{ID: "awg10", Backend: "kernel", Running: true, Enabled: true}
 
 	got := decide(Event{Type: EventNDMSIfDestroyed, NDMSName: "OpkgTun10"}, &s)
 	want := decideStop(Event{Type: EventStop, Tunnel: "awg10"}, &s)

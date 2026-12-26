@@ -57,6 +57,17 @@ export class ApiNetworkError extends Error {
 	}
 }
 
+/**
+ * Правка по номеру строки отклонена: под этим номером на сервере уже другая
+ * запись (409 ENTRY_CHANGED). Ничего не изменено, список на экране устарел.
+ */
+export class ApiEntryChangedError extends Error {
+	constructor() {
+		super(m.api_entry_changed());
+		this.name = 'ApiEntryChangedError';
+	}
+}
+
 /** Текст gateway-ошибки по статусу; undefined — статус не gateway-ский. */
 function gatewayMessage(status: number): string | undefined {
 	switch (status) {
@@ -71,6 +82,15 @@ function gatewayMessage(status: number): string | undefined {
 	}
 }
 
+
+/** Чьи строки правились по номеру: слот TProxy (и перезаписи DNS) или FakeIP. */
+export type IndexedList = 'router' | 'fakeip';
+
+/** Код ошибки из тела ответа (request кладёт его в body); undefined — кода нет. */
+export function apiErrorCode(err: unknown): string | undefined {
+	const code = (err as { body?: { code?: unknown } } | null | undefined)?.body?.code;
+	return typeof code === 'string' ? code : undefined;
+}
 
 /** Распознаёт отмену запроса (DOMException AbortError или Error c name === 'AbortError'). */
 export function isAbortError(err: unknown): boolean {
@@ -120,6 +140,7 @@ export class CoreClient {
 	protected baseUrl = '/api';
 	protected onUnauthorized?: () => void;
 	protected onConnectionLost?: () => void;
+	protected onEntryChanged?: (list: IndexedList) => void;
 	protected abortController = new AbortController();
 
 	setUnauthorizedHandler(handler: () => void) {
@@ -133,6 +154,11 @@ export class CoreClient {
 
 	setConnectionLostHandler(handler: () => void) {
 		this.onConnectionLost = handler;
+	}
+
+	/** Правка по номеру строки отклонена — обработчик перечитывает этот список. */
+	setEntryChangedHandler(handler: (list: IndexedList) => void) {
+		this.onEntryChanged = handler;
 	}
 
 	abortAll() {

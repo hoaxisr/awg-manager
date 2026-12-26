@@ -483,6 +483,9 @@ type SingboxRouterTransitionData struct {
 type SingboxRouterRuleUpdateRequest struct {
 	Index int                  `json:"index" example:"0"`
 	Rule  SingboxRouterRuleDTO `json:"rule"`
+	// Expected — запись, какой её видел клиент. Необязательна; если прислана и
+	// под этим номером уже стоит другая, правка не выполняется и ответ — 409.
+	Expected *SingboxRouterRuleDTO `json:"expected,omitempty"`
 }
 
 // SingboxRouterRuleBulkOutboundRequest is the body for POST
@@ -490,6 +493,10 @@ type SingboxRouterRuleUpdateRequest struct {
 type SingboxRouterRuleBulkOutboundRequest struct {
 	Indices  []int  `json:"indices" example:"0,2"`
 	Outbound string `json:"outbound" example:"my-selector"`
+	// Expected — правила, какими их видел клиент, в порядке indices.
+	// Необязательно; если хоть одно не совпало с текущим, не меняется ни одно
+	// и ответ — 409.
+	Expected []SingboxRouterRuleDTO `json:"expected,omitempty"`
 }
 
 // SingboxRouterRuleSetBulkDetourRequest is the body for POST
@@ -515,12 +522,18 @@ type SingboxRouterBulkUpdatedResponse struct {
 // SingboxRouterRuleDeleteRequest is the body for POST /singbox/router/rules/delete.
 type SingboxRouterRuleDeleteRequest struct {
 	Index int `json:"index" example:"0"`
+	// Expected — запись, какой её видел клиент. Необязательна; если прислана и
+	// под этим номером уже стоит другая, правка не выполняется и ответ — 409.
+	Expected *SingboxRouterRuleDTO `json:"expected,omitempty"`
 }
 
 // SingboxRouterRuleMoveRequest is the body for POST /singbox/router/rules/move.
 type SingboxRouterRuleMoveRequest struct {
 	From int `json:"from" example:"3"`
 	To   int `json:"to" example:"0"`
+	// Expected — запись, какой её видел клиент. Необязательна; если прислана и
+	// под этим номером уже стоит другая, правка не выполняется и ответ — 409.
+	Expected *SingboxRouterRuleDTO `json:"expected,omitempty"`
 }
 
 // SingboxRouterRuleSetDeleteRequest is the body for POST /singbox/router/rulesets/delete.

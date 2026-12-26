@@ -68,6 +68,19 @@ func TestLocal_UpdateTunnelSettingsSendsWholeBlocks(t *testing.T) {
 		t.Fatalf("warnings = %v", warnings)
 	}
 
+	// F1082: the edit is saved, the restart it asked for failed — the agent is told.
+	edit := l.c.TunnelEdit
+	l.c.TunnelEdit = func(ctx context.Context, id string, build func(storage.AWGTunnel) (storage.AWGTunnel, error)) (api.EditedTunnel, error) {
+		edited, err := edit(ctx, id, build)
+		edited.StartError = "no route to ppp0"
+		return edited, err
+	}
+	_, warnings, err = l.UpdateTunnelSettings(context.Background(), mcpsrv.TunnelSettingsInput{TunnelID: "tn-1", ISPInterface: ptr("wan:ppp0")})
+	if err != nil || len(warnings) != 2 || !strings.Contains(warnings[1], "saved") || !strings.Contains(warnings[1], "no route to ppp0") {
+		t.Fatalf("warnings = %v, err = %v", warnings, err)
+	}
+	l.c.TunnelEdit = edit
+
 	// Only the connectivity check: no interface or peer block at all.
 	if _, _, err := l.UpdateTunnelSettings(context.Background(), mcpsrv.TunnelSettingsInput{TunnelID: "tn-1", ConnectivityCheck: ptr("ping"), PingTarget: "8.8.8.8"}); err != nil {
 		t.Fatal(err)

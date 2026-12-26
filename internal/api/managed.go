@@ -153,7 +153,7 @@ type CreateServerRequestDTO struct {
 	Mask        string `json:"mask" example:"255.255.255.0"`
 	ListenPort  int    `json:"listenPort" example:"51821"`
 	Description string `json:"description,omitempty" example:"My WG Server"`
-	Endpoint    string `json:"endpoint,omitempty" example:"203.0.113.42:51821"`
+	Endpoint    string `json:"endpoint,omitempty" example:"203.0.113.42"`
 	DNS         string `json:"dns,omitempty" example:"8.8.8.8"`
 	MTU         int    `json:"mtu,omitempty" example:"1420"`
 	GenerateASC *bool  `json:"generateAsc,omitempty" example:"true"`
@@ -166,7 +166,7 @@ type UpdateServerRequestDTO struct {
 	Mask        string  `json:"mask" example:"255.255.255.0"`
 	ListenPort  int     `json:"listenPort" example:"51821"`
 	Description *string `json:"description,omitempty" example:"My WG Server"`
-	Endpoint    *string `json:"endpoint,omitempty" example:"203.0.113.42:51821"`
+	Endpoint    *string `json:"endpoint,omitempty" example:"203.0.113.42"`
 	DNS         *string `json:"dns,omitempty" example:"8.8.8.8"`
 	MTU         *int    `json:"mtu,omitempty" example:"1420"`
 }

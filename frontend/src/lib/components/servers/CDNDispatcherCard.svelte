@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { m } from '$lib/i18n';
 	import { api } from '$lib/api/client';
+	import { apiErrorCode } from '$lib/api/clientCore';
 	import { notifications } from '$lib/stores/notifications';
 	import { Button } from '$lib/components/ui';
 	import type { CDNDispatcherConfig, CDNRouteRule } from '$lib/types';
@@ -16,6 +17,8 @@
 	let { onStatusChange }: Props = $props();
 
 	let config = $state<CDNDispatcherConfig | null>(null);
+	// Маршруты, какими их отдал сервер: по ним он узнаёт, что их сменили без нас.
+	let loadedRoutes = $state.raw<CDNRouteRule[]>([]);
 	let loading = $state(true);
 	let saving = $state(false);
 
@@ -47,8 +50,10 @@
 	async function loadConfig() {
 		loading = true;
 		try {
-			config = await api.getDispatcherConfig();
-			onStatusChange?.(Boolean(config.running));
+			const loaded = await api.getDispatcherConfig();
+			config = loaded;
+			loadedRoutes = loaded.routes ?? [];
+			onStatusChange?.(Boolean(loaded.running));
 		} catch (e) {
 			notifications.error(e instanceof Error ? e.message : m.servers_cdn_load_error());
 		} finally {
@@ -143,8 +148,18 @@
 		if (!config) return;
 		saving = true;
 		try {
-			const updated = await api.updateDispatcherConfig(config);
+			// Карточка правит только маршруты и ответ по умолчанию; остальное за время
+			// её жизни могли сменить настройки VLESS и Telegram. tg_target — той же
+			// давности, что и маршруты: по нему сервер переводит их цели на новый порт.
+			const updated = await api.updateDispatcherConfig({
+				...(await api.getDispatcherConfig()),
+				tg_target: config.tg_target,
+				routes: config.routes,
+				expected_routes: loadedRoutes,
+				default_action: config.default_action,
+			});
 			config = updated;
+			loadedRoutes = updated.routes ?? [];
 			onStatusChange?.(Boolean(updated.running));
 			if (updated.warning) {
 				notifications.warning(updated.warning);
@@ -152,6 +167,11 @@
 				notifications.success(m.servers_cdn_saved());
 			}
 		} catch (e) {
+			if (apiErrorCode(e) === 'ROUTES_CHANGED') {
+				notifications.error(m.servers_cdn_routes_changed());
+				await loadConfig();
+				return;
+			}
 			notifications.error(e instanceof Error ? e.message : m.servers_cdn_save_error());
 		} finally {
 			saving = false;

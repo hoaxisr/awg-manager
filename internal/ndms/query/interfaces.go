@@ -594,6 +594,14 @@ func (s *Snapshot) Details(name string) *ndms.InterfaceDetails {
 	return detailsOf(&rec, s.started[name])
 }
 
+// LastRaw — запись name из последнего прочитанного списка как есть, без RCI:
+// для полей, которых наши записи после него не меняли. nil — записи нет.
+func (s *InterfaceStore) LastRaw(name string) json.RawMessage {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.raw[name]
+}
+
 // SnapshotRecent — возраст, до которого читатели «для показа и состояния»
 // довольствуются прочитанным: равен stateCacheTTL сервиса туннелей (2 с).
 // SnapshotLive — только что прочитанный список (пробы оркестратора).
@@ -963,12 +971,8 @@ func (s *InterfaceStore) List(ctx context.Context) ([]ndms.Interface, error) {
 // Description — человекочитаемое имя сегмента (NDMS description, напр. "LAN").
 type LANBridge struct{ Name, Description, Address, Mask string }
 
-// ListLANBridges возвращает LAN-бриджи (type=Bridge) с адресом/маской.
-func (s *InterfaceStore) ListLANBridges(ctx context.Context) ([]LANBridge, error) {
-	ifaces, err := s.List(ctx)
-	if err != nil {
-		return nil, err
-	}
+// LANBridgesOf — LAN-бриджи (type=Bridge) с адресом/маской из списка ifaces.
+func LANBridgesOf(ifaces []ndms.Interface) []LANBridge {
 	out := []LANBridge{}
 	for _, i := range ifaces {
 		if !strings.EqualFold(i.Type, "Bridge") || i.Address == "" {
@@ -976,7 +980,7 @@ func (s *InterfaceStore) ListLANBridges(ctx context.Context) ([]LANBridge, error
 		}
 		out = append(out, LANBridge{Name: i.ID, Description: i.Description, Address: i.Address, Mask: i.Mask})
 	}
-	return out, nil
+	return out
 }
 
 // ListWAN returns public-facing WAN interfaces filtered for ISP use.

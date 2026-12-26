@@ -76,6 +76,9 @@
 					{#if o.error}
 						<div class="reasons">{o.error}</div>
 					{/if}
+					{#if o.warning}
+						<div class="reasons">{o.warning}</div>
+					{/if}
 				</div>
 			{/each}
 		</div>

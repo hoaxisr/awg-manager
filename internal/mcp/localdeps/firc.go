@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/events"
 	"github.com/hoaxisr/awg-manager/internal/fircmigrate"
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
+	"github.com/hoaxisr/awg-manager/internal/logging"
 	mcpsrv "github.com/hoaxisr/awg-manager/internal/mcp"
 )
 
@@ -257,9 +259,10 @@ func fircGroupByID(ctx context.Context, r FIRCRuntime, id string) (*fircpkg.Grou
 	return nil, fmt.Errorf("no AWGM Route group has id %q; get_firc_status lists them", id)
 }
 
-// fircWriteError words a write the daemon did not carry out. Its answer
-// is not quoted: only whether it refused (nothing changed) or could not
-// be reached (unknown).
+// fircWriteError words a write the daemon did not carry out: it refused,
+// with its reason (nothing changed), or could not be reached (unknown).
+// The reason is the daemon's sentence and can quote the group, so any
+// address in it loses its path and query.
 func fircWriteError(ctx context.Context, err error, what string) error {
 	// The call ended with the request already sent: the daemon may have
 	// carried it out. The bare context error would not say so.
@@ -268,9 +271,21 @@ func fircWriteError(ctx context.Context, err error, what string) error {
 	}
 	var status *fircpkg.StatusError
 	if errors.As(err, &status) && status.Code >= 400 && status.Code < 500 {
-		return fmt.Errorf("the AWGM Route daemon refused to %s (HTTP %d). Nothing was changed", what, status.Code)
+		reason := sanitizeText(logging.RedactURLs(status.Reason), maxMessageRunes)
+		if reason != "" {
+			reason = ": " + reason
+		}
+		return fmt.Errorf("the AWGM Route daemon refused to %s (HTTP %d)%s. Nothing was changed", what, status.Code, reason)
 	}
 	return fmt.Errorf("the AWGM Route daemon did not confirm it could %s; it is NOT known whether anything changed — read get_firc_group", what)
+}
+
+// fircRuleStrategy is the pinned desync strategy of a rule, nil without one.
+func fircRuleStrategy(s *fircpkg.RuleStrategy) *mcpsrv.FIRCRuleStrategy {
+	if s == nil {
+		return nil
+	}
+	return &mcpsrv.FIRCRuleStrategy{TCP: sanitizeLabel(s.TCP), QUIC: sanitizeLabel(s.QUIC)}
 }
 
 func fircRuleOf(r fircpkg.GroupRule) mcpsrv.FIRCRule {
@@ -278,6 +293,7 @@ func fircRuleOf(r fircpkg.GroupRule) mcpsrv.FIRCRule {
 		ID: sanitizeLabel(r.ID), Type: token(r.Type), Rule: sanitizeText(r.Rule, maxFIRCRuleRunes),
 		Enabled: r.Enable == nil || *r.Enable,
 		Proto:   token(r.Proto), Ports: sanitizeText(r.Ports, maxSettingRunes), Comment: sanitizeText(r.Comment, maxFIRCRuleRunes),
+		Answer: sanitizeText(r.Answer, maxFIRCRuleRunes), Strategy: fircRuleStrategy(r.Strategy),
 	}
 }
 
@@ -289,6 +305,10 @@ func (l *Local) FIRCAddRule(ctx context.Context, groupID string, rule mcpsrv.FIR
 	g, err := fircGroupByID(ctx, r, groupID)
 	if err != nil {
 		return mcpsrv.FIRCRuleChange{}, err
+	}
+	// The daemon takes only rules with an answer there, and add_firc_rule has none.
+	if slices.Contains(g.Interface, "hosts") {
+		return mcpsrv.FIRCRuleChange{}, errors.New("the group answers its names itself (outbound hosts): every rule of it needs its own answer, which add_firc_rule does not take. Add it in the web interface, or pick a group that routes. Nothing was changed")
 	}
 	before := make(map[string]bool, len(g.Rules))
 	for _, have := range g.Rules {
@@ -349,6 +369,9 @@ func (l *Local) FIRCRemoveRule(ctx context.Context, groupID, ruleID string) (mcp
 	// Only what add_firc_rule can put back: the tool promises that undo.
 	if !mcpsrv.FIRCRuleAddable(removed.Type) {
 		return mcpsrv.FIRCRuleChange{}, fmt.Errorf("rule %q is a %s rule, which add_firc_rule could not put back; remove it in the web interface. Nothing was changed", ruleID, token(removed.Type))
+	}
+	if removed.Answer != "" || removed.Strategy != nil {
+		return mcpsrv.FIRCRuleChange{}, fmt.Errorf("rule %q has an answer of its own or a pinned desync strategy, which add_firc_rule could not put back; remove it in the web interface. Nothing was changed", ruleID)
 	}
 	if err := w.DeleteGroupRule(ctx, groupID, ruleID); err != nil {
 		return mcpsrv.FIRCRuleChange{}, fircWriteError(ctx, err, "remove the rule")
@@ -421,7 +444,7 @@ func (l *Local) fircOutbounds(ctx context.Context, r FIRCRuntime, ifaces []strin
 	var order []string
 	for _, iface := range ifaces {
 		switch iface {
-		case "", "dns", "block", "blackhole":
+		case "", "dns", "hosts", "block", "blackhole":
 			continue
 		}
 		if !want[iface] {
@@ -556,8 +579,9 @@ func fircGroupStatus(g fircpkg.GroupBrief) mcpsrv.FIRCGroupStatus {
 	}
 	row.Live = &g.Live
 	// fircd can echo interface[0] as active on a non-live group. The dns,
-	// block and blackhole targets are actions and have no egress interface.
-	if g.Enable && g.Live && g.Active != "block" && g.Active != "blackhole" && g.Active != "dns" {
+	// hosts, block and blackhole targets are actions and have no egress
+	// interface.
+	if g.Enable && g.Live && !slices.Contains([]string{"dns", "hosts", "block", "blackhole"}, g.Active) {
 		row.ActiveOutbound = sanitizeLabel(g.Active)
 	}
 	return row
@@ -665,6 +689,7 @@ func fircGroupDetail(g *fircpkg.GroupDetail, contains string, offset int) mcpsrv
 			Enabled: r.Enable == nil || *r.Enable,
 			// A port list cut short would read as "these ports only".
 			Proto: token(r.Proto), Ports: sanitizeText(r.Ports, maxSettingRunes), Comment: sanitizeText(r.Comment, maxSettingRunes),
+			Answer: sanitizeText(r.Answer, maxFIRCRuleRunes), Strategy: fircRuleStrategy(r.Strategy),
 		})
 	}
 	out.RulesTotal = len(rules)
@@ -708,9 +733,10 @@ func fircDevices(in []string) []string {
 }
 
 // fircDNSServers names a group's resolvers. The daemon keeps one to four
-// of them in one comma-separated field, plain addresses and
-// https://…/dns-query mixed (firc-ui resolve-choice.ts): an address
-// passes as it is, a DoH address by its host only.
+// of them in one comma-separated field, plain addresses,
+// https://…/dns-query and tls://host[:port][#sni] mixed (firc-ui
+// resolve-choice.ts): an address passes as it is, a DoH or DoT address
+// by its host only.
 func fircDNSServers(s string) []string {
 	out := []string{}
 	for _, entry := range strings.Split(s, ",") {
@@ -720,6 +746,9 @@ func fircDNSServers(s string) []string {
 		entry = strings.TrimSpace(entry)
 		host := hostOf(entry)
 		if host == "" {
+			if len(entry) > 6 && strings.EqualFold(entry[:6], "tls://") {
+				entry, _, _ = strings.Cut(entry[6:], "#")
+			}
 			host = hostShaped(entry)
 		}
 		if host != "" {

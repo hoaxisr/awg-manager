@@ -37,7 +37,7 @@ type tunnelSettingsIn struct {
 
 type tunnelSettingsOut struct {
 	TunnelDetail
-	Warnings []string `json:"warnings,omitempty" jsonschema:"address conflicts the edit introduced — show them to the user"`
+	Warnings []string `json:"warnings,omitempty" jsonschema:"address conflicts the edit introduced, or an edit saved but not applied until the tunnel is back online — show them to the user"`
 }
 
 var headerShape = regexp.MustCompile(`^[0-9]{1,10}(-[0-9]{1,10})?$`)

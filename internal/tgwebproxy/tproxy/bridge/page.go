@@ -368,7 +368,7 @@ function openWebSocketLane(lane){
  socket.onerror=()=>{};
  socket.onclose=()=>{
   if(closed||lane.finished)return;
-  if(!lane.opened){fail();return}
+  if(!lane.opened&&lanes.size===1){fail();return}
   finishWebSocketLane(lane,!lane.localClosed&&!lane.remoteClosed);
  };
 }

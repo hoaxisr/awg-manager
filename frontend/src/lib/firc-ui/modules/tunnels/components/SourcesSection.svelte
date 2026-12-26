@@ -2,6 +2,7 @@
   import Button from "../../../components/ui/Button.svelte";
   import Select from "../../../components/ui/Select.svelte";
   import Tooltip from "../../../components/ui/Tooltip.svelte";
+  import { interfaces } from "../../../data/interfaces.svelte";
   import { locale, t } from "../../../data/locale.svelte";
   import { ask } from "../../../utils/confirm.svelte";
   import type { TunnelsStore } from "../tunnels.svelte";
@@ -19,16 +20,17 @@
     Refresh,
     RSS,
   } from "../../../components/ui/icons";
-  import type { TunnelSource } from "../../../types";
+  import type { Tunnel, TunnelSource } from "../../../types";
   import { counted } from "../../../utils/plural";
   import { expiryText, expiryTone, trafficText, trafficTone } from "../sub-usage";
   import {
+    fetchViaOptions,
     linkName,
     middleEllipsis,
     subscriptionError,
     subscriptionIntervals,
   } from "../tunnel-editor";
-  import type { ClientTunnel } from "../tunnels-data";
+  import { plain, type ClientTunnel } from "../tunnels-data";
 
   let { store, tunnel = $bindable() }: { store: TunnelsStore; tunnel: ClientTunnel } = $props();
 
@@ -39,6 +41,12 @@
   const live = $derived(store.stateOf(tunnel.id));
   const saved = $derived(store.isSaved(tunnel.id));
   const now = $derived(live ? Date.now() / 1000 : 0);
+  const tunnels = $derived(plain(store.data as Tunnel[]));
+  const routeNames = $derived(fetchViaOptions(tunnel, undefined, tunnels, interfaces.list, t));
+
+  function routeName(target: string) {
+    return routeNames.find((o) => o.value === target)?.label ?? target.replace(/^iface:/, "");
+  }
 
   function subState(name: string | undefined) {
     return live?.subscriptions.find((s) => s.name === name);
@@ -111,11 +119,18 @@
             {/if}
             {#if sub?.error}
               <span class="badge red"
-                >{t("error: {e}").replace("{e}", () => subscriptionError(sub.error, t))}</span
+                >{t("error: {e}").replace("{e}", () =>
+                  subscriptionError(sub.error, t, routeName),
+                )}</span
               >
             {/if}
             {#if source.headers && Object.keys(source.headers).length > 0}
               <span class="badge">{t("own headers")}</span>
+            {/if}
+            {#if source.fetchVia}
+              <span class="badge" data-fetch-via
+                >{t("via {name}").replace("{name}", () => routeName(source.fetchVia ?? ""))}</span
+              >
             {/if}
           </span>
           <span class="line url"
@@ -213,6 +228,13 @@
       .filter((s, i) => s.kind === "subscription" && i !== dialog?.index)
       .map((s) => s.name ?? "")}
     defaults={store.headerDefaults}
+    routes={fetchViaOptions(
+      tunnel,
+      dialog.index === null ? undefined : tunnel.sources[dialog.index]?.fetchVia,
+      tunnels,
+      interfaces.list,
+      t,
+    )}
     onsave={saveSource}
     onclose={() => (dialog = null)}
   />

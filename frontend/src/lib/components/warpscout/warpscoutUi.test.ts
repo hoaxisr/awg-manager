@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { m } from '$lib/i18n';
+import { api } from '$lib/api/client';
 import type { WarpConfig, WarpHit, WarpProfile, WarpRouteRef } from '$lib/types/warpscout';
 import {
 	LIMITS,
@@ -108,12 +110,26 @@ describe('warpscoutUi', () => {
 		expect(watchStateView('weird').label).toBe('weird');
 	});
 
-	it('warpErrorMessage uses codes and keeps INVALID_INPUT message', () => {
-		const invalid = Object.assign(new Error('профиль «x» — не выбран туннель'), { code: 'INVALID_INPUT' });
-		expect(warpErrorMessage(invalid)).toBe('профиль «x» — не выбран туннель');
-		const busy = Object.assign(new Error('scan running'), { code: 'WARP_BUSY' });
-		expect(warpErrorMessage(busy)).toContain('Сканер занят');
-		expect(warpErrorMessage(busy)).toContain('scan running');
+	// Ошибку делает настоящий клиент: код лежит в теле ответа, и подделанная
+	// ошибка скрыла бы чтение не из того поля.
+	it('warpErrorMessage подписывает отказ сервера по коду, а INVALID_INPUT оставляет текстом', async () => {
+		const refusal = async (status: number, code: string, message: string) => {
+			const fetchMock = vi
+				.spyOn(globalThis, 'fetch')
+				.mockResolvedValue(Response.json({ error: true, message, code }, { status }));
+			try {
+				return await api.warpscoutTargets().then(
+					() => expect.unreachable(),
+					(e: unknown) => warpErrorMessage(e),
+				);
+			} finally {
+				fetchMock.mockRestore();
+			}
+		};
+		expect(await refusal(400, 'INVALID_INPUT', 'профиль «x» — не выбран туннель')).toBe('профиль «x» — не выбран туннель');
+		expect(await refusal(409, 'WARP_BUSY', 'scan running')).toBe(`${m.warpscout_err_busy()} (scan running)`);
+		expect(await refusal(409, 'WARP_ENGINE_MISSING', '')).toContain(m.warpscout_err_engine_missing());
+		expect(await refusal(400, 'TUNNEL_CHAIN_CYCLE', 'ответ сервера')).toBe(m.tunnel_detail_isp_cycle());
 		expect(warpErrorMessage(new Error('boom'))).toBe('boom');
 	});
 
@@ -191,6 +207,15 @@ describe('warpscoutUi', () => {
 
 		const active = sanitizeConfig(config({ profiles: [profile('a'), profile('b', { enabled: true })] }));
 		expect(active.activeProfileId).toBe('b');
+	});
+
+	it('sanitizeConfig fills cleared junk fields with the 10/40/70 default and keeps a saved jc', () => {
+		const cleared = config();
+		cleared.awg = { signatureProfile: 'quic_initial', jc: '', jmin: '', jmax: '' } as unknown as WarpConfig['awg'];
+		expect(sanitizeConfig(cleared).awg).toMatchObject({ jc: 10, jmin: 40, jmax: 70 });
+		const saved = config();
+		saved.awg.jc = 4;
+		expect(sanitizeConfig(saved).awg.jc).toBe(4);
 	});
 
 	it('sectionEqual treats an omitted and an empty activeProfileId as the same', () => {

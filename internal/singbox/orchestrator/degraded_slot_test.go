@@ -179,9 +179,12 @@ func TestEnabledOutboundTags_VisibilityMatchesPrune(t *testing.T) {
 	if tags["vpn"] {
 		t.Error("vpn from the PARKED router slot must not be visible")
 	}
-	for _, b := range []string{"direct", "block", "dns"} {
-		if !tags[b] {
-			t.Errorf("builtin %q missing", b)
+	if !tags["direct"] {
+		t.Error(`builtin "direct" missing`)
+	}
+	for _, legacy := range []string{"block", "dns"} {
+		if tags[legacy] {
+			t.Errorf("%q is not declared implicitly by sing-box 1.13+ and must not be visible", legacy)
 		}
 	}
 	if tags["device-proxy-office-selector"] {

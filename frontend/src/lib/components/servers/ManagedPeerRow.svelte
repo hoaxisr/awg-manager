@@ -12,7 +12,7 @@
 		<div class="name-cell">
 			{#if showToggle}
 				<span class="peer-inline-toggle">
-					<Toggle checked={vm.enabled} onchange={() => onToggle(peer)} disabled={toggling} size="sm" spinner="none" />
+					<Toggle checked={vm.enabled} controlled onchange={() => onToggle(peer)} disabled={toggling} size="sm" spinner="none" />
 				</span>
 			{/if}
 			<span class="peer-name">{vm.name}</span>

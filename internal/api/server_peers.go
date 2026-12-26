@@ -792,6 +792,10 @@ func (h *ServersHandler) ServerPeerConf(w http.ResponseWriter, r *http.Request, 
 		response.MethodNotAllowed(w)
 		return
 	}
+	endpoint, ok := queryEndpointHost(w, r)
+	if !ok {
+		return
+	}
 	server, ok := h.requireListedServer(r.Context(), w, name)
 	if !ok {
 		return
@@ -805,12 +809,23 @@ func (h *ServersHandler) ServerPeerConf(w http.ResponseWriter, r *http.Request, 
 		response.Error(w, "ключ клиента недоступен (создан вне AWG Manager или через KeenDNS)", "CONF_UNAVAILABLE")
 		return
 	}
-	conf, err := h.generateServerPeerConf(r.Context(), server, pubkey, sec, r.URL.Query().Get("endpoint"))
+	conf, err := h.generateServerPeerConf(r.Context(), server, pubkey, sec, endpoint)
 	if err != nil {
 		response.Error(w, err.Error(), "CONF_FAILED")
 		return
 	}
 	response.Success(w, map[string]string{"conf": conf})
+}
+
+// queryEndpointHost — ?endpoint= ручек conf: уходит в файл клиента дословно,
+// поэтому только хост. Отказ уже записан в w.
+func queryEndpointHost(w http.ResponseWriter, r *http.Request) (string, bool) {
+	host, err := managed.NormalizeEndpointHost(r.URL.Query().Get("endpoint"))
+	if err != nil {
+		response.Error(w, err.Error(), "INVALID_REQUEST")
+		return "", false
+	}
+	return host, true
 }
 
 // generateServerPeerConf: непустой endpointHost идёт в [Peer] Endpoint без
@@ -882,7 +897,7 @@ func (h *ServersHandler) generateServerPeerConf(ctx context.Context, server *ndm
 	if sec.PresharedKey != "" {
 		b.WriteString(fmt.Sprintf("PresharedKey = %s\n", sec.PresharedKey))
 	}
-	b.WriteString(fmt.Sprintf("Endpoint = %s:%d\n", formatWireguardEndpointHost(endpoint), server.ListenPort))
+	b.WriteString(fmt.Sprintf("Endpoint = %s:%d\n", managed.FormatEndpointHost(endpoint), server.ListenPort))
 	allowed := sec.ClientAllowedIPs
 	if allowed == "" {
 		allowed = peersubnet.DefaultClientAllowedIPs
@@ -893,20 +908,11 @@ func (h *ServersHandler) generateServerPeerConf(ctx context.Context, server *ndm
 }
 
 func (h *ServersHandler) resolveServerEndpoint(ctx context.Context, serverID string) (string, error) {
-	var storedEndpoint, keenDNSDomain string
+	var storedEndpoint string
 	if meta, ok := h.settings.GetServerInterfaceMeta(serverID); ok {
 		storedEndpoint = meta.Endpoint
 	}
-	// Имя KeenDNS годится Endpoint'ом ТОЛЬКО при прямом доступе: в остальных
-	// режимах оно ведёт на прокси NDMS, который проксирует HTTP, а не порт
-	// WireGuard-сервера. Конфигурация с таким Endpoint выглядит правильной и
-	// не подключается, а узнаёт об этом клиент, не владелец (F392).
-	if h.queries != nil && h.queries.KeenDNS != nil {
-		if info, err := h.queries.KeenDNS.Get(ctx); err == nil && info.DirectAccess() {
-			keenDNSDomain = info.Domain
-		}
-	}
-	if host := resolveWireguardClientEndpointHost(storedEndpoint, keenDNSDomain); host != "" {
+	if host := managed.ClientEndpointHost(ctx, h.queries, storedEndpoint); host != "" {
 		return host, nil
 	}
 	h.log.Info("endpoint", serverID, "KeenDNS/CrazeDNS не настроен — endpoint WireGuard-сервера будет указан как WAN IP")
@@ -1031,9 +1037,11 @@ func (h *ServersHandler) validateServerPeerTunnelIP(server *ndms.WireguardServer
 		_, bits := ipNet.Mask.Size()
 		return fmt.Errorf("tunnel IP %s must be a host address (/%d)", tunnelIP, bits)
 	}
+	// Подсеть не разобралась — отказ, а не пропуск: проверить адрес не с чем
+	// (F1037, как у серверов панели).
 	serverNet := serverSubnetOf(server)
 	if serverNet == nil {
-		return nil
+		return fmt.Errorf("подсеть сервера неизвестна (адрес %q, маска %q)", server.Address, server.Mask)
 	}
 	serverIP := net.ParseIP(server.Address)
 	if !serverNet.Contains(ip) {
@@ -1088,6 +1096,7 @@ func (h *ServersHandler) enrichServerDTO(ctx context.Context, srv ndms.Wireguard
 	if h.queries != nil && h.queries.KeenDNS != nil {
 		if info, err := h.queries.KeenDNS.Get(ctx); err == nil && info != nil {
 			dto.KeenDNSDomain = info.Domain
+			dto.KeenDNSDirect = info.DirectAccess()
 		}
 	}
 	if meta, ok := h.settings.GetServerInterfaceMeta(srv.ID); ok {

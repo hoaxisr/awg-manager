@@ -54,7 +54,7 @@ function ingestSnapshot(snapshot: SingboxProxiesListResponse): SingboxProxyGroup
 async function fetchProxies(): Promise<SingboxProxyGroup[]> {
 	let st = singboxStatus.peek().data;
 	if (!st) {
-		await singboxStatus.refetch().catch(() => {});
+		await singboxStatus.load();
 		st = singboxStatus.peek().data;
 	}
 	if (!st?.installed || !st?.running) {

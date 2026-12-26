@@ -1,6 +1,8 @@
 import { m } from '$lib/i18n';
 import { writable, derived, get } from 'svelte/store';
 import { api } from '$lib/api/client';
+import { isAbortError } from '$lib/api/clientCore';
+import { notifications } from './notifications';
 import { awgTags } from './awgTags';
 import { subscriptionsStore } from './subscriptions';
 import { singboxTunnels } from './singbox';
@@ -68,9 +70,32 @@ function createFakeipConfigStore() {
 		ruleSets.set(normalizeRuleSetsForUI(next));
 	}
 
-	async function loadAll(): Promise<void> {
+	// Своя правка и подсказка о ней приходят вместе: вторая загрузка не
+	// начинается, пока идёт первая, а повторяет её один раз после. Итог первой
+	// тогда не показываем: он уже мог устареть.
+	let inFlight: Promise<void> | null = null;
+	let again = false;
+
+	function loadAll(): Promise<void> {
+		if (inFlight) {
+			again = true;
+			return inFlight;
+		}
 		loading.set(true);
 		error.set(null);
+		inFlight = (async () => {
+			do {
+				again = false;
+				await fetchAll();
+			} while (again);
+			inFlight = null;
+			loading.set(false);
+			initialized.set(true);
+		})();
+		return inFlight;
+	}
+
+	async function fetchAll(): Promise<void> {
 		try {
 			const [r, rs, o, ds, dr, dg] = await Promise.all([
 				api.singboxFakeIPListRules(),
@@ -80,6 +105,7 @@ function createFakeipConfigStore() {
 				api.singboxFakeIPListDNSRules(),
 				api.singboxFakeIPGetDNSGlobals(),
 			]);
+			if (again) return;
 			setRulesWithKeys(r);
 			setRuleSetsForUI(rs);
 			outbounds.set(o);
@@ -87,10 +113,13 @@ function createFakeipConfigStore() {
 			dnsRules.set(dr);
 			dnsGlobals.set(dg);
 		} catch (e) {
-			error.set(e instanceof Error ? e.message : m.fakeip_config_load_failed());
-		} finally {
-			loading.set(false);
-			initialized.set(true);
+			if (again) return;
+			const message = e instanceof Error ? e.message : String(e);
+			// На экране остаётся прежний список — без сообщения он выглядит свежим.
+			if (!isAbortError(e)) {
+				notifications.error(`${m.fakeip_config_load_failed()}: ${message}`);
+			}
+			error.set(message);
 		}
 	}
 

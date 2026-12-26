@@ -19,7 +19,9 @@ export type DnsDecision =
   | "pool-refused"
   | "passed"
   | "blocked"
-  | "dns-only";
+  | "dns-only"
+  | "hosts"
+  | "https-cut";
 
 export type DnsResolverSource =
   | "upstream"

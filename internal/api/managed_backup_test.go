@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/hoaxisr/awg-manager/internal/events"
@@ -161,5 +163,61 @@ func TestHasActionableMutation(t *testing.T) {
 		if got := hasActionableMutation([]managed.RestoreOutcome{tc.in}); got != tc.want {
 			t.Fatalf("%s: hasActionableMutation(%+v)=%v want %v", tc.name, tc.in, got, tc.want)
 		}
+	}
+}
+
+// Файл несёт сервер целиком: новое поле записи обязано попасть и в экспорт, и в
+// импорт — либо быть названо здесь.
+func TestBackupDTO_CarriesEveryField(t *testing.T) {
+	src := storage.ManagedServer{
+		InterfaceName: "Wireguard7", Description: "дом", Address: "10.7.0.1", Mask: "255.255.255.0", ListenPort: 51827,
+		Endpoint: "vpn.example.com", DNS: "9.9.9.9", MTU: 1400, NATEnabled: true, NATMode: "internet-only",
+		NATStaticWANs: []string{"PPPoE0", "Wireguard2"}, LANSegments: []string{"Bridge0"},
+		PrivateKey: "PRIV=", Policy: "Policy0", ASC: json.RawMessage(`{"jc":3}`),
+		Peers: []storage.ManagedPeer{{
+			PublicKey: "P", PrivateKey: "PP", PresharedKey: "PSK", Description: "телефон", TunnelIP: "10.7.0.2/32", DNS: "1.1.1.1", Enabled: true,
+			ClientAllowedIPs: "10.7.0.0/24", RemoteSubnets: []string{"192.168.77.0/24"},
+			I1: "I1", I2: "I2", I3: "I3", I4: "I4", I5: "I5", SignatureProfile: "stun",
+		}},
+	}
+	// Прежние поля записи: NATStaticWAN уходит списком, сигнатура — у пиров.
+	legacy := []string{"NATStaticWAN", "LegacyI1", "LegacyI2", "LegacyI3", "LegacyI4", "LegacyI5"}
+	for _, v := range []reflect.Value{reflect.ValueOf(src), reflect.ValueOf(src.Peers[0])} {
+		for i := range v.NumField() {
+			if name := v.Type().Field(i).Name; v.Field(i).IsZero() && !slices.Contains(legacy, name) {
+				t.Errorf("%s.%s не проверяется", v.Type().Name(), name)
+			}
+		}
+	}
+
+	raw, err := json.Marshal(managedServerToBackupDTO(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dto ManagedServerBackupDTO
+	if err := json.Unmarshal(raw, &dto); err != nil {
+		t.Fatal(err)
+	}
+	if got := backupDTOToManagedServer(dto); !reflect.DeepEqual(got, src) {
+		t.Errorf("после файла: %+v\nбыло: %+v", got, src)
+	}
+
+	src.NATStaticWAN, src.NATStaticWANs = "PPPoE0", nil
+	if got := managedServerToBackupDTO(src).NATStaticWANs; !slices.Equal(got, []string{"PPPoE0"}) {
+		t.Errorf("прежний одиночный выход: %v", got)
+	}
+}
+
+// Файл без новых полей импортируется как раньше: режим NAT выводится из
+// natEnabled при восстановлении.
+func TestBackupDTO_OldFileWithoutNewFields(t *testing.T) {
+	var dto ManagedServerBackupDTO
+	if err := json.Unmarshal([]byte(`{"interfaceName":"Wireguard7","address":"10.7.0.1","mask":"255.255.255.0","listenPort":51827,"natEnabled":true,"policy":"none","peers":[{"publicKey":"P","tunnelIP":"10.7.0.2/32","enabled":true}]}`), &dto); err != nil {
+		t.Fatal(err)
+	}
+	got := backupDTOToManagedServer(dto)
+	if !got.NATEnabled || got.NATMode != "" || got.NATStaticWANs != nil || got.LANSegments != nil ||
+		got.Peers[0].ClientAllowedIPs != "" || got.Peers[0].RemoteSubnets != nil {
+		t.Errorf("%+v", got)
 	}
 }

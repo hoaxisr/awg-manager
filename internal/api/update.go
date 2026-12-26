@@ -1,12 +1,15 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/response"
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 	"github.com/hoaxisr/awg-manager/internal/updater"
 )
 
@@ -60,6 +63,14 @@ type ChangelogData struct {
 type ChangelogResponse struct {
 	Success bool          `json:"success" example:"true"`
 	Data    ChangelogData `json:"data"`
+}
+
+// UpdateApplyRequest is the optional body of POST /system/update/apply.
+type UpdateApplyRequest struct {
+	// Version — версия, которую видел и подтвердил человек. Если последняя
+	// проверка нашла уже другую, ответ — 409 UPDATE_VERSION_CHANGED. Без
+	// поля ставится найденная последней.
+	Version string `json:"version,omitempty" example:"2.22.2"`
 }
 
 // UpdateApplyData is the payload for POST /system/update/apply.
@@ -151,11 +162,13 @@ func (h *UpdateHandler) Check(w http.ResponseWriter, r *http.Request) {
 //
 //	@Summary		Apply system update
 //	@Tags			update
+//	@Accept			json
 //	@Produce		json
 //	@Security		CookieAuth
+//	@Param			request	body		UpdateApplyRequest	false	"Confirmed version"
 //	@Success		200	{object}	UpdateApplyResponse
 //	@Failure		400	{object}	APIErrorEnvelope
-//	@Failure		409	{object}	APIErrorEnvelope	"UPGRADE_IN_PROGRESS — an update is being installed; RESTORE_IN_PROGRESS — a restore is running"
+//	@Failure		409	{object}	APIErrorEnvelope	"UPGRADE_IN_PROGRESS — an update is being installed; RESTORE_IN_PROGRESS — a restore is running; UPDATE_VERSION_CHANGED — the latest check found another version, re-read /system/update/check; UPDATE_CHECK_REQUIRED — no version to install is known, run /system/update/check first; UPDATE_NO_CHECKSUM — the repository index has no checksum for the package"
 //	@Failure		500	{object}	APIErrorEnvelope
 //	@Router			/system/update/apply [post]
 func (h *UpdateHandler) Apply(w http.ResponseWriter, r *http.Request) {
@@ -164,9 +177,17 @@ func (h *UpdateHandler) Apply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var req UpdateApplyRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			response.Error(w, "invalid JSON", "INVALID_JSON")
+			return
+		}
+	}
+
 	h.log.Info("update", "", "Starting update from GitHub release")
 
-	if err := h.updater.ApplyUpgrade(r.Context()); err != nil {
+	if err := h.updater.ApplyUpgrade(r.Context(), req.Version); err != nil {
 		if message, code, ok := applyConflict(err); ok {
 			response.ErrorWithStatus(w, http.StatusConflict, message, code)
 			return
@@ -184,13 +205,20 @@ func (h *UpdateHandler) Apply(w http.ResponseWriter, r *http.Request) {
 
 // applyConflict maps ApplyUpgrade's refusals to a 409: an update already
 // being installed or a restore in progress is a state to wait out and
-// retry, not a server fault.
+// retry, a changed version is one to confirm anew, an unknown one needs a check, a missing checksum is up to
+// the repository — none is a server fault.
 func applyConflict(err error) (message, code string, ok bool) {
 	switch {
 	case errors.Is(err, updater.ErrUpgradeInProgress):
 		return "Upgrade already in progress", "UPGRADE_IN_PROGRESS", true
 	case errors.Is(err, updater.ErrRestoreInProgress):
 		return err.Error(), "RESTORE_IN_PROGRESS", true
+	case errors.Is(err, updater.ErrVersionChanged):
+		return err.Error(), "UPDATE_VERSION_CHANGED", true
+	case errors.Is(err, updater.ErrCheckRequired):
+		return err.Error(), "UPDATE_CHECK_REQUIRED", true
+	case errors.Is(err, opkg.ErrNoChecksum):
+		return err.Error(), "UPDATE_NO_CHECKSUM", true
 	}
 	return "", "", false
 }

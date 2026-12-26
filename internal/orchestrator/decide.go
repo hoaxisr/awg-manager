@@ -89,6 +89,10 @@ func decideBoot(event Event, state *State) []Action {
 				// endpoint 127.0.0.1 слота (tunnelState.AWG3).
 				actions = append(actions, Action{Type: ActionStartNativeWG, Tunnel: t.ID})
 				actions = appendPostStartActions(actions, t)
+			} else {
+				// NDMS поднял туннель сам — если правка, оборванная вместе с
+				// демоном, не оставила его без пира.
+				actions = append(actions, Action{Type: ActionRepairNativeWG, Tunnel: t.ID})
 			}
 		}
 	}
@@ -219,10 +223,9 @@ func decideStop(event Event, state *State) []Action {
 
 	var actions []Action
 
-	// Stop monitoring first
-	if t.Monitoring {
-		actions = append(actions, Action{Type: ActionStopMonitoring, Tunnel: t.ID})
-	}
+	// Stop monitoring first. Безусловно: монитор заводит и API в обход
+	// оркестратора (#1474), а без монитора это пустая операция.
+	actions = append(actions, Action{Type: ActionStopMonitoring, Tunnel: t.ID})
 
 	// Remove NDMS ping-check profile (NativeWG only)
 	if t.Backend == "nativewg" && t.PingCheck != nil && t.PingCheck.Enabled {
@@ -441,9 +444,7 @@ func decideDelete(event Event, state *State) []Action {
 	var actions []Action
 
 	// Stop monitoring
-	if t.Monitoring {
-		actions = append(actions, Action{Type: ActionStopMonitoring, Tunnel: t.ID})
-	}
+	actions = append(actions, Action{Type: ActionStopMonitoring, Tunnel: t.ID})
 
 	// Remove NDMS ping-check profile if running NativeWG
 	if t.Running && t.Backend == "nativewg" && t.PingCheck != nil && t.PingCheck.Enabled {
@@ -484,9 +485,7 @@ func decideQuiesce(state *State) []Action {
 }
 
 func appendQuiesceStopActions(actions []Action, t *tunnelState) []Action {
-	if t.Monitoring {
-		actions = append(actions, Action{Type: ActionStopMonitoring, Tunnel: t.ID})
-	}
+	actions = append(actions, Action{Type: ActionStopMonitoring, Tunnel: t.ID})
 	if t.Backend == "nativewg" && t.PingCheck != nil && t.PingCheck.Enabled {
 		actions = append(actions, Action{Type: ActionRemovePingCheck, Tunnel: t.ID})
 	}

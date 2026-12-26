@@ -121,10 +121,12 @@ func (m *mockRouterSvc) PolicyTunNATPreview(ctx context.Context) (router.NATPrev
 }
 func (m *mockRouterSvc) ListRules(ctx context.Context) ([]router.Rule, error) { return nil, nil }
 func (m *mockRouterSvc) AddRule(ctx context.Context, rule router.Rule) error  { return nil }
-func (m *mockRouterSvc) UpdateRule(ctx context.Context, index int, rule router.Rule) error {
+func (m *mockRouterSvc) UpdateRule(ctx context.Context, index int, rule router.Rule, expected *router.Rule) error {
 	return nil
 }
-func (m *mockRouterSvc) DeleteRule(ctx context.Context, index int) error { return nil }
+func (m *mockRouterSvc) DeleteRule(ctx context.Context, index int, expected *router.Rule) error {
+	return nil
+}
 func (m *mockRouterSvc) TeardownAutolistObjects(ctx context.Context) (router.AutolistTeardownResult, error) {
 	m.teardownCalls++
 	return router.AutolistTeardownResult{BackupSaved: m.teardownBackupSaved}, m.teardownErr
@@ -134,10 +136,12 @@ func (m *mockRouterSvc) AutolistBackupInfo(ctx context.Context) (bool, time.Time
 	return m.backupExists, m.backupCapturedAt, nil
 }
 func (m *mockRouterSvc) DeleteAutolistBackup(ctx context.Context) error { return nil }
-func (m *mockRouterSvc) BulkSetRuleOutbound(ctx context.Context, indices []int, outbound string) error {
+func (m *mockRouterSvc) BulkSetRuleOutbound(ctx context.Context, indices []int, outbound string, expected []router.Rule) error {
 	return m.bulkOutboundErr
 }
-func (m *mockRouterSvc) MoveRule(ctx context.Context, from, to int) error           { return nil }
+func (m *mockRouterSvc) MoveRule(ctx context.Context, from, to int, expected *router.Rule) error {
+	return nil
+}
 func (m *mockRouterSvc) SetRouteFinal(ctx context.Context, tag string) error        { return nil }
 func (m *mockRouterSvc) ListRuleSets(ctx context.Context) ([]router.RuleSet, error) { return nil, nil }
 func (m *mockRouterSvc) AddRuleSet(ctx context.Context, rs router.RuleSet) error {
@@ -227,16 +231,22 @@ func (m *mockRouterSvc) SetDNSServerDetour(ctx context.Context, tag, detour stri
 func (m *mockRouterSvc) DeleteDNSServer(ctx context.Context, tag string, force bool) error {
 	return nil
 }
-func (m *mockRouterSvc) MoveDNSServer(ctx context.Context, from, to int) error      { return nil }
+func (m *mockRouterSvc) MoveDNSServer(ctx context.Context, from, to int, expected *router.DNSServer) error {
+	return nil
+}
 func (m *mockRouterSvc) ListDNSRules(ctx context.Context) ([]router.DNSRule, error) { return nil, nil }
 func (m *mockRouterSvc) AddDNSRule(ctx context.Context, r router.DNSRule) error {
 	return m.dnsRuleErr
 }
-func (m *mockRouterSvc) UpdateDNSRule(ctx context.Context, index int, r router.DNSRule) error {
+func (m *mockRouterSvc) UpdateDNSRule(ctx context.Context, index int, r router.DNSRule, expected *router.DNSRule) error {
 	return m.dnsRuleErr
 }
-func (m *mockRouterSvc) DeleteDNSRule(ctx context.Context, index int) error  { return nil }
-func (m *mockRouterSvc) MoveDNSRule(ctx context.Context, from, to int) error { return nil }
+func (m *mockRouterSvc) DeleteDNSRule(ctx context.Context, index int, expected *router.DNSRule) error {
+	return nil
+}
+func (m *mockRouterSvc) MoveDNSRule(ctx context.Context, from, to int, expected *router.DNSRule) error {
+	return nil
+}
 func (m *mockRouterSvc) GetDNSGlobals(ctx context.Context) (string, string, string, error) {
 	return "", "", "", nil
 }

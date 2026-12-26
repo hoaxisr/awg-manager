@@ -131,7 +131,8 @@ func (h *VlessServerHandler) UpdateConfig(w http.ResponseWriter, r *http.Request
 			WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if errors.Is(err, vlessserver.ErrRecoveryRequired) || errors.Is(err, serveringress.ErrRecoveryRequired) {
+		if errors.Is(err, vlessserver.ErrRecoveryRequired) || errors.Is(err, serveringress.ErrRecoveryRequired) ||
+			errors.Is(err, serveringress.ErrListenPortTaken) {
 			WriteError(w, http.StatusConflict, err.Error())
 			return
 		}

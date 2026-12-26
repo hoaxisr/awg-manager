@@ -7,8 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
-	"strings"
 	"syscall"
 )
 
@@ -19,6 +19,7 @@ func setTerminalSysProcAttr(cmd *exec.Cmd) {
 		// dies (including SIGKILL/crash). Without this the child outlives
 		// us and keeps holding its TCP port — over multiple awg-manager
 		// restarts the [7681..N] range fills with orphaned ttyd zombies.
+		// Сигнал приходит по смерти потока, создавшего ttyd, — см. runTtyd.
 		Pdeathsig: syscall.SIGTERM,
 	}
 }
@@ -27,58 +28,58 @@ func terminateProcess(proc *os.Process) error {
 	return proc.Signal(syscall.SIGTERM)
 }
 
-// killOrphanTtyd scans /proc for ttyd processes whose cmdline matches the
-// pattern we spawn (--writable --port <p> --interface lo --once) and kills
-// them. Defends against orphans left by SIGKILL'd / crashed previous
-// awg-manager instances — Pdeathsig only protects against future deaths,
-// not past ones.
-func killOrphanTtyd() []int {
-	entries, err := os.ReadDir("/proc")
+// procDir — переменная, тесты подменяют путь.
+var procDir = "/proc"
+
+// ownTtydRe — cmdline (через пробел) ttyd, который запускали мы: нынешний вид
+// (ttydArgs) и прежние — с --once, а до него и без -d.
+var ownTtydRe = regexp.MustCompile(`^(?:\S*/)?ttyd --writable(?: -d 3)? --port (\d+) --interface lo(?: --once)? (?:\S*/)?login$`)
+
+// orphanTtyd ищет наши ttyd, оставшиеся без демона: родитель — init. ttyd
+// живого демона и запущенный пользователем сюда не попадают.
+func orphanTtyd() []int {
+	entries, err := os.ReadDir(procDir)
 	if err != nil {
 		return nil
 	}
-	var killed []int
+	var pids []int
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		raw, err := os.ReadFile(filepath.Join(procDir, e.Name(), "cmdline"))
 		if err != nil {
 			continue
 		}
 		// /proc cmdline uses NUL separators between argv items.
-		args := bytes.Split(bytes.TrimRight(raw, "\x00"), []byte{0})
-		if len(args) < 2 {
+		match := ownTtydRe.FindSubmatch(bytes.ReplaceAll(bytes.TrimRight(raw, "\x00"), []byte{0}, []byte{' '}))
+		if match == nil {
 			continue
 		}
-		exe := string(args[0])
-		if filepath.Base(exe) != ttydBinary {
+		// Прежние версии занимали первый свободный из 7681..7690.
+		if port, _ := strconv.Atoi(string(match[1])); port != ttydPort && (port < 7681 || port > 7690) {
 			continue
 		}
-		// Match our spawn signature: --writable + --interface lo + --once.
-		joined := strings.Join(stringsFromBytes(args[1:]), " ")
-		if !strings.Contains(joined, "--writable") ||
-			!strings.Contains(joined, "--interface lo") ||
-			!strings.Contains(joined, "--once") {
+		status, err := os.ReadFile(filepath.Join(procDir, e.Name(), "status"))
+		if err != nil || !bytes.Contains(status, []byte("\nPPid:\t1\n")) {
 			continue
 		}
-		// SIGKILL — orphaned --once ttyd may already be holding a session,
-		// SIGTERM with grace period would prolong startup unnecessarily.
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+// killOrphanTtyd kills orphans left by SIGKILL'd / crashed previous
+// awg-manager instances — Pdeathsig only protects against future deaths,
+// not past ones. SIGKILL: an orphan may still be holding a session, SIGTERM
+// with grace period would prolong startup unnecessarily.
+func killOrphanTtyd() []int {
+	var killed []int
+	for _, pid := range orphanTtyd() {
 		if err := syscall.Kill(pid, syscall.SIGKILL); err == nil {
 			killed = append(killed, pid)
 		}
 	}
 	return killed
-}
-
-func stringsFromBytes(in [][]byte) []string {
-	out := make([]string, len(in))
-	for i, b := range in {
-		out[i] = string(b)
-	}
-	return out
 }

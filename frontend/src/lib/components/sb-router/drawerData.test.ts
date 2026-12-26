@@ -90,7 +90,7 @@ describe('deriveIssues', () => {
 
   // F387: подсказка не отправляет туда, где решения нет.
   it('без ctaHint у замечаний, которые в Эксперте не чинятся', () => {
-    for (const kind of ['policy-tun-route-lost', 'policy-tun-unbound', 'engine-dead-interception']) {
+    for (const kind of ['policy-tun-route-lost', 'policy-tun-unbound', 'engine-dead-interception', 'fakeip-sniffer-inert']) {
       const out = deriveIssues(status({ issues: [{ severity: 'error', kind, message: 'x' }] }));
       expect(out[0].ctaHint, kind).toBeUndefined();
     }

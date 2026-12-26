@@ -293,6 +293,8 @@
 					<span title={tunnel.locked ? m.tunnels_card_locked_title() : undefined}>
 						<Toggle
 							checked={ctx.isManagedTunnelOn(tunnel)}
+							controlled
+							loading={ctx.toggleLoading[tunnel.id] ?? false}
 							size="sm"
 							variant="flip"
 							tint={awgToggleTint(tunnel, connectivity)}

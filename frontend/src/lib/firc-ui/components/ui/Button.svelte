@@ -8,7 +8,7 @@
     small?: boolean;
     general?: boolean;
     inactive?: boolean;
-    onclick?: () => void;
+    onclick?: (event: MouseEvent) => void;
     [key: string]: any;
   };
   let { children, onclick, small, general, inactive, ...rest }: Props = $props();

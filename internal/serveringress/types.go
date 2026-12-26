@@ -20,6 +20,9 @@ var (
 	ErrKeenDNSConflict         = errors.New("KeenDNS publication name conflict")
 	ErrKeenDNSUnavailable      = errors.New("KeenDNS subsystem unavailable or unconfigured")
 	ErrKeenDNSReadbackMismatch = errors.New("KeenDNS publication readback verification failed")
+	ErrListenPortTaken         = errors.New("порт занят")
+	ErrDomainTaken             = errors.New("домен занят")
+	ErrRoutesChanged           = errors.New("настройки изменились, обновите страницу")
 )
 
 type StateFingerprintFunc func(ctx context.Context) (string, error)
@@ -225,6 +228,11 @@ type FactoryResetter interface {
 // DispatcherSystemHookCleaner removes Keenetic nginx/netfilter hooks when the dispatcher is completely reset.
 type DispatcherSystemHookCleaner interface {
 	CleanupSystemHooks()
+}
+
+// PublicationChecker — диспетчер, проверяющий публикации роутера по событию.
+type PublicationChecker interface {
+	CheckPublications()
 }
 
 // KeenDNSResetOperator is an optional capability on KeenDNSOperator to safely delete non-shared ingress publications.

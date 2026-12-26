@@ -67,6 +67,7 @@
 	function suggestNextIP(): string {
 		return suggestNextPeerIP(
 			server.address,
+			server.mask,
 			(server.peers ?? []).map((p) => p.tunnelIP.replace(/\/\d+$/, ''))
 		);
 	}

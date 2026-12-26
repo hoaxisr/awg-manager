@@ -27,19 +27,20 @@ func (s *Service) ExportAll(ctx context.Context) ([]ManagedServerExport, error) 
 }
 
 // presenceFn is the NDMS-interface-presence indirection used by tests.
-type presenceFn func(ndmsName string) bool
+type presenceFn func(ndmsName string) (bool, error)
 
 // Drift returns ManagedServer entries present in settings.json but missing
 // from the NDMS interface cache. Used by the boot-time drift banner and
 // the restore-drift HTTP endpoint to recover settings that survived an
-// NDMS reset.
+// NDMS reset. Сбой чтения — ошибка, а не «пропал»: иначе живой сервер
+// предлагался бы к восстановлению.
 func (s *Service) Drift(ctx context.Context) ([]ManagedServerExport, error) {
-	return s.driftWith(ctx, func(name string) bool {
+	return s.driftWith(ctx, func(name string) (bool, error) {
 		if s.queries == nil || s.queries.Interfaces == nil {
-			return false
+			return false, fmt.Errorf("interface store not wired")
 		}
 		iface, err := s.queries.Interfaces.Get(ctx, name)
-		return err == nil && iface != nil
+		return iface != nil, err
 	})
 }
 
@@ -47,7 +48,11 @@ func (s *Service) driftWith(ctx context.Context, present presenceFn) ([]ManagedS
 	servers := s.settings.GetManagedServers()
 	out := make([]ManagedServerExport, 0, len(servers))
 	for _, sv := range servers {
-		if !present(sv.InterfaceName) {
+		ok, err := present(sv.InterfaceName)
+		if err != nil {
+			return nil, fmt.Errorf("read interface %s: %w", sv.InterfaceName, err)
+		}
+		if !ok {
 			out = append(out, sv)
 		}
 	}

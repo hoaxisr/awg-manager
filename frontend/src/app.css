@@ -1889,12 +1889,14 @@ input.api-key-input {
 	white-space: nowrap;
 }
 
-.chip:hover:not(:disabled) {
+/* Состояния сильнее сброса классов вендор-копии mt-c (awgm-tokens.css) — её чипы
+   исключены здесь; :where специфичности не добавляет. */
+.chip:hover:not(:disabled):not(:where(.firc-ui *)) {
 	color: var(--color-text-primary);
 	border-color: var(--color-border-hover);
 }
 
-.chip:disabled {
+.chip:disabled:not(:where(.firc-ui *)) {
 	opacity: 0.4;
 	cursor: not-allowed;
 }

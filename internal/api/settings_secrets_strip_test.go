@@ -18,6 +18,7 @@ const (
 	testManagedSrvKey  = "srvkey-test-CCCC="
 	testManagedPeerKey = "peerkey-test-DDDD="
 	testManagedPeerPSK = "psk-test-EEEE="
+	testManagedSrvASC  = "hpkey-test-GGGG="
 	testManagedSrvID   = "Wireguard9"
 	testManagedPeerPub = "pubkey-test-FFFF="
 )
@@ -35,6 +36,7 @@ func seedSettingsSecrets(t *testing.T, store *storage.SettingsStore) {
 	if err := store.AddManagedServer(storage.ManagedServer{
 		InterfaceName: testManagedSrvID,
 		PrivateKey:    testManagedSrvKey,
+		ASC:           json.RawMessage(`{"jc":4,"header-protection-key":"` + testManagedSrvASC + `"}`),
 		Peers: []storage.ManagedPeer{{
 			PublicKey:    testManagedPeerPub,
 			PrivateKey:   testManagedPeerKey,
@@ -52,6 +54,7 @@ func assertNoSecretsInBody(t *testing.T, body string) {
 	for _, s := range []struct{ name, value string }{
 		{"приватный ключ пира системного сервера", testPeerPrivKey},
 		{"приватный ключ managed-сервера", testManagedSrvKey},
+		{"ключ защиты заголовков managed-сервера", testManagedSrvASC},
 		{"приватный ключ пира managed-сервера", testManagedPeerKey},
 		{"preshared-ключ пира managed-сервера", testManagedPeerPSK},
 	} {

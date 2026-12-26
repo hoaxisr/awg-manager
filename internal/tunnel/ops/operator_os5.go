@@ -261,6 +261,11 @@ type OperatorOS5Impl struct {
 	// Used to clean up DNS entries on Stop/Delete.
 	appliedDNS   map[string][]string
 	appliedDNSMu sync.RWMutex
+
+	// pendingConf — туннели, чей .conf ядро не приняло (tunnelID): без связи не
+	// узнать адрес сервера. Доводит его Resume. В памяти: рестарт демона
+	// применяет .conf сам (Reconcile).
+	pendingConf sync.Map
 }
 
 // NewOperatorOS5 creates a new OS5 operator.
@@ -441,6 +446,9 @@ func (o *OperatorOS5Impl) ColdStart(ctx context.Context, cfg tunnel.Config) erro
 	up = true
 	if err := o.commands.Interfaces.InterfaceUp(ctx, iface); err != nil {
 		o.rollbackStart(ctx, cfg, names, iface, justCreated, up, applied)
+		if errors.Is(err, tunnel.ErrAddressInUse) {
+			return err // текст уже для пользователя
+		}
 		return tunnel.NewOpError("start", cfg.ID, "ndms", fmt.Errorf("interface up: %w", err))
 	}
 
@@ -942,6 +950,8 @@ func (o *OperatorOS5Impl) Suspend(ctx context.Context, tunnelID string) error {
 }
 
 // Resume sets link up after Suspend. NDMS restores routing automatically.
+// Правка, не дошедшая до ядра без связи, применяется здесь же: маршрут до
+// сервера вызывающий ставит по адресу из ядра.
 func (o *OperatorOS5Impl) Resume(ctx context.Context, tunnelID string) error {
 	names := tunnel.NewNames(tunnelID)
 	if result, err := o.ipRun(ctx, "/opt/sbin/ip", "link", "set", "up", "dev", names.IfaceName); err != nil {
@@ -949,6 +959,11 @@ func (o *OperatorOS5Impl) Resume(ctx context.Context, tunnelID string) error {
 	}
 	o.logInfo("resume", tunnelID, "Interface resumed (link up)")
 	o.appLog.Info("resume", tunnelID, "Интерфейс возобновлён")
+	if _, pending := o.pendingConf.Load(tunnelID); pending {
+		if err := o.ApplyConfig(ctx, tunnelID, names.ConfPath); err != nil {
+			deliverWithKnownAddr(ctx, o.wg, o.appLog, tunnelID, names.IfaceName, names.ConfPath, err)
+		}
+	}
 	return nil
 }
 
@@ -957,8 +972,10 @@ func (o *OperatorOS5Impl) ApplyConfig(ctx context.Context, tunnelID, configPath 
 	names := tunnel.NewNames(tunnelID)
 
 	if err := o.wg.SetConf(ctx, names.IfaceName, configPath); err != nil {
+		o.pendingConf.Store(tunnelID, true)
 		return tunnel.NewOpError("apply_config", tunnelID, "wg", err)
 	}
+	o.pendingConf.Delete(tunnelID)
 
 	o.logInfo("apply_config", tunnelID, "Config applied")
 	return nil

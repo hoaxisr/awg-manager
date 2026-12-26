@@ -329,8 +329,10 @@ func BuildDesiredConfig(ctx context.Context, egressResolver egress.Resolver, req
 		desired.CDNProfileID = cdnProfile
 
 		// Resolve egress via typed resolver
-		if cdnProfile == "cdn_ws" || ((desired.ConnectionWay == "direct" || cdnProfile == "direct") && (req.CarrierMode == "" || req.CarrierMode == "https-lanes")) {
+		if cdnProfile == "cdn_ws" {
 			desired.CarrierMode = "websocket"
+		} else if (desired.ConnectionWay == "direct" || cdnProfile == "direct") && (req.CarrierMode == "" || req.CarrierMode == "https-lanes") {
+			desired.CarrierMode = "websocket-lanes"
 		} else if req.CarrierMode != "" {
 			desired.CarrierMode = req.CarrierMode
 		} else {

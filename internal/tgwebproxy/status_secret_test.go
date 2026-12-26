@@ -49,7 +49,7 @@ func statusLeakFixture() (cfg Config, forbidden []string) {
 		forbidden = append(forbidden, sec, strings.ToUpper(sec))
 		forbidden = append(forbidden, "ee"+sec+hex.EncodeToString([]byte(cfg.TlsDomain)))
 		for _, h := range hosts {
-			forbidden = append(forbidden, DeriveBridgeToken(h, sec), DeriveFileBridgeToken(h, sec))
+			forbidden = append(forbidden, DeriveBridgeToken(h, sec))
 		}
 	}
 	return cfg, forbidden

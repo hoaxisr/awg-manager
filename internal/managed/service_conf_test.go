@@ -2,6 +2,7 @@ package managed
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -67,6 +68,29 @@ func TestGenerateConf_NoASC_SkipsSignature(t *testing.T) {
 	}
 	if strings.Contains(conf, "I1 =") || strings.Contains(conf, "Jc =") {
 		t.Fatalf("plain WG server must not emit AWG params:\n%s", conf)
+	}
+}
+
+// Сбой чтения ASC не глотаем: файл без Jc/H1… выглядит правильным, а клиент
+// сервера с обфускацией с ним не подключится (F800, как F549 у WG-серверов).
+func TestGenerateConf_ASCReadFailure(t *testing.T) {
+	svc, store, getter := newCreateTestService(t)
+	if err := store.AddManagedServer(storage.ManagedServer{InterfaceName: "Wireguard1", Address: "10.0.0.1", Mask: "255.255.255.0", ListenPort: 51820, Endpoint: "vpn.example.org", Policy: "none",
+		Peers: []storage.ManagedPeer{{PublicKey: "PUB", PrivateKey: "PRIV", TunnelIP: "10.0.0.2/32", Enabled: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	// Сам сервер в кэше, а дерево настроек сброшено правкой другого интерфейса:
+	// сбой достаётся только чтению ASC.
+	if _, err := svc.queries.WGServers.Get(context.Background(), "Wireguard1"); err != nil {
+		t.Fatal(err)
+	}
+	svc.queries.WGServers.Invalidate("Wireguard9")
+	rciDown := errors.New("rci down")
+	getter.rcHook = func() error { return rciDown }
+
+	conf, err := svc.GenerateConf(context.Background(), "Wireguard1", "PUB", "")
+	if !errors.Is(err, rciDown) || conf != "" {
+		t.Fatalf("сбой чтения ASC проглочен: err=%v, конфиг:\n%s", err, conf)
 	}
 }
 

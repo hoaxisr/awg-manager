@@ -9,6 +9,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/api"
 	mcpsrv "github.com/hoaxisr/awg-manager/internal/mcp"
 	"github.com/hoaxisr/awg-manager/internal/storage"
+	"github.com/hoaxisr/awg-manager/internal/tunnel"
 )
 
 // UpdateTunnelSettings goes through api.TunnelsHandler.EditTunnelWith — the
@@ -101,11 +102,33 @@ func (l *Local) UpdateTunnelSettings(ctx context.Context, in mcpsrv.TunnelSettin
 		return mcpsrv.TunnelDetail{}, nil, err
 	}
 	l.tunnelLog.Info("update", stored.Name, "Tunnel settings changed (MCP)")
+	warnings := edited.Warnings
+	if edited.StartError != "" {
+		warnings = append(warnings, "the settings are saved, but restarting the tunnel to apply them failed: "+edited.StartError)
+	}
 	detail, err := l.GetTunnel(ctx, in.TunnelID)
 	if err != nil {
-		return mcpsrv.TunnelDetail{}, edited.Warnings, fmt.Errorf("the settings are applied, but the tunnel could not be read back: %w", err)
+		return mcpsrv.TunnelDetail{}, warnings, fmt.Errorf("the settings are applied, but the tunnel could not be read back: %w", err)
 	}
-	return detail, edited.Warnings, nil
+	return detail, warnings, nil
+}
+
+// ispChoice is ispInterface backwards: the stored connection as the value
+// update_tunnel_settings takes, so what was read can be sent back. An
+// interface that is neither a WAN nor another awg-manager tunnel has no such
+// form and is shown under its own name.
+func (l *Local) ispChoice(id, raw string) string {
+	isp := raw
+	if st := l.stored(id); st != nil {
+		isp = api.ISPChoiceFor(l.c.Tunnels, l.c.TunnelStore, st)
+	}
+	if isp == "" {
+		return "auto"
+	}
+	if !tunnel.IsTunnelRoute(isp) && l.c.Tunnels.WANModel().Known(isp) {
+		return "wan:" + isp
+	}
+	return isp
 }
 
 // ispInterface turns the tool's value into what the tunnel card sends:

@@ -96,10 +96,9 @@ type docGroup struct {
 }
 
 type docList struct {
-	URL        string           `yaml:"url"`
-	Interval   any              `yaml:"interval"`
-	LastUpdate any              `yaml:"last_update"`
-	Overrides  []map[string]any `yaml:"overrides"`
+	URL       string           `yaml:"url"`
+	Interval  any              `yaml:"interval"`
+	Overrides []map[string]any `yaml:"overrides"`
 }
 
 type tunnelsDoc struct {
@@ -127,12 +126,12 @@ func groupNames(gs []docGroup) []string {
 }
 
 // listShape — поля списка и его правок по значению, без порядка ключей, который
-// загрузчик вправе переложить. Ключ, которого загрузчик не прочёл (lastUpdate вместо
-// last_update), в выводе станет нулём, а в эталоне останется пустым — расхождение.
+// загрузчик вправе переложить. last_update не сверяется: с 0.9.0 firc его в файле
+// не держит, время обновления — у файла списка.
 func listShape(ls []docList) []string {
 	var out []string
 	for _, l := range ls {
-		out = append(out, "url "+l.URL+" interval="+fmtAny(l.Interval)+" last_update="+fmtAny(l.LastUpdate))
+		out = append(out, "url "+l.URL+" interval="+fmtAny(l.Interval))
 		for _, o := range l.Overrides {
 			out = append(out, "override "+fmtAny(o["rule"])+" list_type="+fmtAny(o["list_type"])+
 				" type="+fmtAny(o["type"])+" enable="+fmtAny(o["enable"]))

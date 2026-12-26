@@ -25,7 +25,7 @@ func (s *Service) peerSubnetACLRules(ctx context.Context, server *storage.Manage
 	if err != nil {
 		return nil, err
 	}
-	bridges, err := s.queries.Interfaces.ListLANBridges(ctx)
+	bridges, err := s.lanBridges(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list LAN bridges: %w", err)
 	}
@@ -90,7 +90,7 @@ func (s *Service) planPeerSubnetsACL(ctx context.Context, server *storage.Manage
 // попадают и правила пользователя; для них это лишь сверка вместо точечной
 // правки: applyLANSegmentsRaw снимает только свои строки (#1159).
 func (s *Service) lanACLHasOrphans(ctx context.Context, server *storage.ManagedServer, nets, rules []string) (bool, error) {
-	bridges, err := s.queries.Interfaces.ListLANBridges(ctx)
+	bridges, err := s.lanBridges(ctx)
 	if err != nil {
 		return false, fmt.Errorf("list LAN bridges: %w", err)
 	}

@@ -8,7 +8,14 @@
 	import RichText from '$lib/components/ui/RichText.svelte';
 	import { notifications } from '$lib/stores/notifications';
 	import { warpFindJunkPush, warpScanPush, warpWatchPush } from '$lib/stores/warpscout';
-	import type { WarpConfig, WarpRouteRef, WarpScoutState, WarpTunnelRef } from '$lib/types/warpscout';
+	import type {
+		WarpConfig,
+		WarpFindJunkStatus,
+		WarpRouteRef,
+		WarpScanStatus,
+		WarpScoutState,
+		WarpTunnelRef,
+	} from '$lib/types/warpscout';
 	import WarpAccountChip from './WarpAccountChip.svelte';
 	import WarpAwgPopover from './WarpAwgPopover.svelte';
 	import WarpRoutePicker from './WarpRoutePicker.svelte';
@@ -16,6 +23,7 @@
 	import WarpAutopilotCard from './WarpAutopilotCard.svelte';
 	import ProtonCard from './ProtonCard.svelte';
 	import {
+		LIMITS,
 		isValidContentPadding,
 		isValidDomainListInput,
 		routeDisplayLabel,
@@ -45,7 +53,7 @@
 		profileMode: 'single',
 		autoRename: true,
 		profiles: [],
-		awg: { signatureProfile: 'quic_initial', jc: 4, jmin: 40, jmax: 70 },
+		awg: { signatureProfile: 'quic_initial', jc: LIMITS.jc.def, jmin: LIMITS.jmin.def, jmax: LIMITS.jmax.def },
 	});
 	let saving = $state(false);
 
@@ -57,19 +65,42 @@
 	let watchTimer: ReturnType<typeof setTimeout> | null = null;
 	// Поколение запроса состояния: ответ устаревшего запроса не применяется.
 	let loadSeq = 0;
+	// Последние снимки из событий: ответ, запрошенный до события, старше него.
+	let pushedScan: WarpScanStatus | null = null;
+	let pushedJunk: WarpFindJunkStatus | null = null;
 
 	async function loadState(): Promise<void> {
 		const my = ++loadSeq;
+		const scanBefore = pushedScan;
+		const junkBefore = pushedJunk;
 		try {
 			const next = await api.warpscoutState();
 			if (my !== loadSeq) return;
 			draft = syncDraft(draft, ws?.config ?? null, next.config);
 			ws = next;
+			if (pushedScan && pushedScan !== scanBefore) ws.scan = pushedScan;
+			if (pushedJunk && pushedJunk !== junkBefore) applyFindJunk(pushedJunk);
 			loadErrObj = null;
 		} catch (e) {
 			if (my !== loadSeq) return;
 			if (e instanceof DOMException && e.name === 'AbortError') return;
 			loadErrObj = e;
+		}
+	}
+
+	function applyFindJunk(fj: WarpFindJunkStatus): void {
+		if (!ws) return;
+		const prevAttempt = ws.findJunk?.applied
+			? ws.findJunk.appliedAttempt || ws.findJunk.best?.attempt || 0
+			: 0;
+		const nextAttempt = fj.applied ? fj.appliedAttempt || fj.best?.attempt || 0 : 0;
+		ws.findJunk = fj;
+		if (nextAttempt > 0 && nextAttempt !== prevAttempt) {
+			const pickedAwg = (fj.attempts ?? []).find((a) => a.attempt === nextAttempt)?.awg ?? fj.best?.awg;
+			if (pickedAwg) {
+				ws.config = { ...ws.config, awg: { ...pickedAwg } };
+				draft = withSection(draft, ws.config, 'awg');
+			}
 		}
 	}
 
@@ -112,22 +143,14 @@
 		unsubscribe = [
 			// Событие скана несёт полный снимок — применяем без запроса.
 			warpScanPush.subscribe((scan) => {
-				if (live && scan && ws) ws.scan = scan;
+				if (!live || !scan) return;
+				pushedScan = scan;
+				if (ws) ws.scan = scan;
 			}),
 			warpFindJunkPush.subscribe((fj) => {
-				if (!live || !fj || !ws) return;
-				const prevAttempt = ws.findJunk?.applied
-					? ws.findJunk.appliedAttempt || ws.findJunk.best?.attempt || 0
-					: 0;
-				const nextAttempt = fj.applied ? fj.appliedAttempt || fj.best?.attempt || 0 : 0;
-				ws.findJunk = fj;
-				if (nextAttempt > 0 && nextAttempt !== prevAttempt) {
-					const pickedAwg = (fj.attempts ?? []).find((a) => a.attempt === nextAttempt)?.awg ?? fj.best?.awg;
-					if (pickedAwg) {
-						ws.config = { ...ws.config, awg: { ...pickedAwg } };
-						draft = withSection(draft, ws.config, 'awg');
-					}
-				}
+				if (!live || !fj) return;
+				pushedJunk = fj;
+				applyFindJunk(fj);
 			}),
 			// Событие сторожа — статус одного профиля; статистика и журнал
 			// подмен в него не входят, поэтому перечитываем состояние.
@@ -394,6 +417,8 @@
 					<ProtonCard
 						account={ws.proton ?? null}
 						unreadable={ws.protonUnreadable ?? false}
+						renewError={ws.protonError ?? ''}
+						moveError={ws.protonMoveError ?? ''}
 						{targets}
 						{routeSummary}
 						onchanged={refreshNow}

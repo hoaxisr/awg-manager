@@ -3,6 +3,7 @@
 	import { api } from '$lib/api/client';
 	import { fircStatus, watchFircStatus } from '$lib/stores/firc';
 	import { fircMigrating } from '$lib/types/firc';
+	import { packageErrorText } from '$lib/utils/packageError';
 	import { m } from '$lib/i18n';
 	import { Button, ConfirmModal, StatusDot } from '$lib/components/ui';
 	import SettingsSectionLabel from './SettingsSectionLabel.svelte';
@@ -100,7 +101,7 @@
 			<div class="setting-row"><progress class="op-progress" max="1" value={st.op.progress} aria-label={stateLabel}></progress></div>
 		{/if}
 		{#if actionError || st?.op.error}
-			<div class="setting-row text-danger" role="alert">{actionError || st?.op.error}</div>
+			<div class="setting-row text-danger" role="alert">{actionError || (packageErrorText(st?.op.errorCode) ?? st?.op.error)}</div>
 		{/if}
 		{#if migrating}
 			<div class="setting-row text-secondary">{m.firc_pkg_legacy_settings_note()}</div>

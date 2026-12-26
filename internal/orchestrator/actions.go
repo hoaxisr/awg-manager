@@ -16,6 +16,7 @@ const (
 	ActionSuspendKernel
 	ActionResumeKernel
 	ActionReconcileNativeWG
+	ActionRepairNativeWG
 
 	// Monitoring
 	ActionStartMonitoring

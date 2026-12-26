@@ -8,8 +8,9 @@
   import { GROUPS_STORE_CONTEXT, type GroupsStore } from "../groups.svelte";
 
   import { TriangleAlert } from "../../../components/ui/icons";
-  import { RULE_TYPES, type ListRule } from "../../../types";
-  import { VALIDATOP_MAP } from "../../../utils/rule-validators";
+  import { answerMode } from "../../../data/iface-choices";
+  import { RULE_TYPES, ruleTakesPorts, type ListRule } from "../../../types";
+  import { isSinkAnswer, VALIDATOP_MAP } from "../../../utils/rule-validators";
 
   type Props = {
     rule: ListRule;
@@ -32,6 +33,16 @@
   }
 
   let overlap = $derived(store.ruleOverlap(rule.id));
+  let mode = $derived.by(() => {
+    const group = store.data.find((g) => g.id === group_id);
+    return group ? answerMode(group) : "none";
+  });
+  let hostsGroup = $derived(mode === "hosts");
+  let typeOptions = $derived(
+    hostsGroup
+      ? RULE_TYPES.filter((o) => !ruleTakesPorts(o.value) || o.value === rule.type)
+      : RULE_TYPES,
+  );
   let isHighlighted = $derived(store.isRuleHighlighted(rule.id));
 
   let baseline = $derived(store.lists.baselineOf(group_id, list_id, rule.id));
@@ -60,17 +71,22 @@
     <div class="list-rule-type">
       <div class="label">{t("Type")}</div>
       <Select
-        options={RULE_TYPES}
+        options={typeOptions}
         bind:selected={rule.type}
         onValueChange={handleTypeChange}
         disabled={Boolean(rule.proto || rule.ports)}
       />
     </div>
-    <div class="list-rule-pattern">
+    <div class="list-rule-pattern" class:with-answers={mode !== "none"}>
       <div class="label">{t("Pattern")}</div>
       <div class="list-rule-value pattern-value" class:unroutable={isPatternUnroutable()}>
         {rule.rule}
       </div>
+      {#if rule.answer && (hostsGroup || (mode === "routed" && !isSinkAnswer(rule.answer)))}
+        <span class="list-rule-spec list-rule-answer">→ {rule.answer}</span>
+      {:else if hostsGroup}
+        <span class="list-rule-spec list-rule-unanswered">{t("no answer")}</span>
+      {/if}
       {#if rule.proto || rule.ports}
         <span class="list-rule-spec">{[rule.proto, rule.ports].filter(Boolean).join(" ")}</span>
       {/if}
@@ -146,6 +162,21 @@
     flex: 1 1 auto;
   }
 
+  .list-rule-pattern.with-answers {
+    gap: 0.4rem;
+    justify-content: flex-start;
+  }
+
+  .list-rule-pattern.with-answers > .pattern-value {
+    flex: 0 1 19rem;
+  }
+
+  .list-rule-answer {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .duplicate-indicator[data-overlap="split"] {
     color: var(--grey-dark);
   }
@@ -166,6 +197,14 @@
     color: var(--text-2);
     font-size: 0.9rem;
     white-space: nowrap;
+  }
+
+  .list-rule-answer {
+    font-family: monospace;
+  }
+
+  .list-rule-unanswered {
+    color: var(--orange);
   }
 
   .changed-tag {
@@ -255,6 +294,10 @@
 
     .list-rule-type :global([data-select-trigger]) {
       justify-content: flex-start;
+    }
+
+    .list-rule-pattern > .list-rule-spec {
+      grid-column: 2;
     }
 
     .list-rule-actions {

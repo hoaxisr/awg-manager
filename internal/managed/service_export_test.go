@@ -2,9 +2,12 @@ package managed
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
+	"github.com/hoaxisr/awg-manager/internal/ndms"
+	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
@@ -52,8 +55,8 @@ func TestDrift_ReturnsEntriesMissingFromNDMS(t *testing.T) {
 	})
 
 	s := &Service{settings: store}
-	presence := func(ndms string) bool {
-		return ndms == "Wireguard0" // only first is present in NDMS
+	presence := func(ndms string) (bool, error) {
+		return ndms == "Wireguard0", nil // only first is present in NDMS
 	}
 	drift, err := s.driftWith(context.Background(), presence)
 	if err != nil {
@@ -67,5 +70,19 @@ func TestDrift_ReturnsEntriesMissingFromNDMS(t *testing.T) {
 	}
 	if drift[0].PrivateKey != "k1" {
 		t.Errorf("drift entry missing PrivateKey: got %q", drift[0].PrivateKey)
+	}
+}
+
+// Список интерфейсов не прочитался — ошибка: живой сервер не пропавший.
+func TestDrift_ReadFailureIsNotDrift(t *testing.T) {
+	f := query.NewFakeNDMS(ndms.Interface{ID: "Wireguard0", Type: "Wireguard"})
+	s := newServiceWithOracle(t, f, nil, internetOnlyServer())
+	f.FailList(errors.New("rci down"))
+	if drift, err := s.Drift(context.Background()); err == nil || len(drift) != 0 {
+		t.Fatalf("drift=%v err=%v, нужна ошибка", drift, err)
+	}
+	f.FailList(nil)
+	if drift, err := s.Drift(context.Background()); err != nil || len(drift) != 0 {
+		t.Fatalf("drift=%v err=%v", drift, err)
 	}
 }

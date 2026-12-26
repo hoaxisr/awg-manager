@@ -67,7 +67,8 @@
 	}
 
 	async function handleSave() {
-		if (!isValidEndpointHost(endpoint)) {
+		// Негодное значение прежних версий не мешает править остальное.
+		if (endpoint !== (server.endpoint ?? '') && !isValidEndpointHost(endpoint)) {
 			notifications.error(m.servers_edit_endpoint_invalid());
 			return;
 		}

@@ -123,6 +123,7 @@
 				compact={false}
 				onclose={handleTerminalClose}
 				onerror={handleTerminalError}
+				onbusy={() => (pageState = 'session-busy')}
 				onreconnect={handleTerminalReconnect}
 			/>
 		</div>
@@ -155,6 +156,9 @@
 	}
 	.terminal-loading {
 		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
+		text-align: center;
 		align-items: center;
 		justify-content: center;
 		height: 60vh;

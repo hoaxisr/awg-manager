@@ -16,7 +16,6 @@ type tunnelState struct {
 	Backend      string // "kernel" | "nativewg"
 	Enabled      bool
 	Running      bool // orchestrator's belief: tunnel is running
-	Monitoring   bool // monitor goroutine is active
 	ActiveWAN    string
 	NWGIndex     int
 	PingCheck    *storage.TunnelPingCheck

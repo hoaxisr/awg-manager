@@ -1,8 +1,16 @@
-import { BLOCK, DNS } from "../../data/iface-choices";
-import { configFrom, DEFAULT_RESOLVE, syncIdle, type Group, type Rule } from "../../types";
+import { answerMode, BLOCK, DNS, HOSTS, takesAnswers } from "../../data/iface-choices";
+import {
+  configFrom,
+  DEFAULT_RESOLVE,
+  ruleTakesPorts,
+  syncIdle,
+  type Group,
+  type Rule,
+} from "../../types";
 import { randomId } from "../../utils/random-id";
 import { cleanComment } from "../../utils/rule-comment";
 import { sortRules, type SortDirection } from "../../utils/rule-sorter";
+import { hasGroupResolver } from "./resolve-choice";
 
 export type YieldToMain = () => Promise<void>;
 
@@ -51,7 +59,7 @@ export function cloneGroupWithNewIds(group: Group): Group {
       id: randomId(),
       url: list.url,
       interval: list.interval,
-      ...(list.viaGroup ? { viaGroup: true } : {}),
+      fetchVia: list.fetchVia,
       lastUpdate: 0,
       rulesTotal: 0,
       sync: syncIdle(),
@@ -185,7 +193,7 @@ export function withoutStaleBlock<T extends { interface: string | string[]; bloc
 export function withoutStaleFallback<T extends { interface: string | string[]; resolve?: object }>(
   group: T,
 ): T {
-  if (group.interface === DNS || group.resolve === undefined) return group;
+  if (group.resolve === undefined || hasGroupResolver(group)) return group;
   const { fallback: _fallback, ...resolve } = group.resolve as { fallback?: unknown };
   return { ...group, resolve };
 }
@@ -194,20 +202,74 @@ function onlyIface(iface: string | string[], name: string) {
   return iface === name || (Array.isArray(iface) && iface.length === 1 && iface[0] === name);
 }
 
+export function fetchesNothingThroughItself(iface: string | string[]) {
+  return [BLOCK, DNS, HOSTS].some((name) => onlyIface(iface, name));
+}
+
+export function effectiveFetchVia(iface: string | string[], list: { fetchVia?: string }) {
+  const via = list.fetchVia ?? "wan";
+  return via === "group" && fetchesNothingThroughItself(iface) ? "wan" : via;
+}
+
 export function withoutStaleRouting<
   T extends {
     interface: string | string[];
     cloudflare?: boolean;
-    lists?: { viaGroup?: boolean }[];
+    lists?: { fetchVia?: string }[];
   },
 >(group: T): T {
-  if (!onlyIface(group.interface, BLOCK) && !onlyIface(group.interface, DNS)) return group;
+  if (!fetchesNothingThroughItself(group.interface)) return group;
   const { cloudflare: _cloudflare, lists, ...rest } = group;
   if (lists === undefined) return rest as T;
   return {
     ...rest,
-    lists: lists.map(({ viaGroup: _viaGroup, ...list }) => list),
+    lists: lists.map((list) => (list.fetchVia === "group" ? { ...list, fetchVia: "wan" } : list)),
   } as T;
+}
+
+export function refusedListRows<R extends { key: string; fetchVia: string }>(
+  error: string,
+  rows: R[],
+  missing: (row: R) => boolean,
+): string[] {
+  const named = /^group ".*" fetches a list through tunnel (\S+), which is not there$/s.exec(error);
+  const hit = named ? rows.filter((row) => row.fetchVia === named[1]) : [];
+  return (hit.length > 0 ? hit : rows.filter(missing)).map((row) => row.key);
+}
+
+export function withoutStaleAnswers<
+  T extends { interface: string | string[]; rules?: { answer?: string; type?: string }[] },
+>(group: T): T {
+  if (group.rules === undefined) return group;
+  const keeps = takesAnswers(group);
+  return {
+    ...group,
+    rules: group.rules.map((rule) => {
+      if (rule.answer === undefined || (keeps && !ruleTakesPorts(rule.type ?? ""))) return rule;
+      const { answer: _answer, ...rest } = rule;
+      return rest;
+    }),
+  };
+}
+
+export function withoutStaleStrategies<
+  T extends {
+    interface: string | string[];
+    rules?: { strategy?: object; strategyError?: string; type?: string }[];
+  },
+>(group: T): T {
+  if (group.rules === undefined) return group;
+  const keeps = answerMode(group) === "routed";
+  return {
+    ...group,
+    rules: group.rules.map((rule) => {
+      if (rule.strategy === undefined && rule.strategyError === undefined) return rule;
+      const { strategy, strategyError: _error, ...rest } = rule;
+      return strategy !== undefined && keeps && !ruleTakesPorts(rule.type ?? "")
+        ? { ...rest, strategy }
+        : rest;
+    }),
+  };
 }
 
 export function withoutStale<
@@ -216,10 +278,13 @@ export function withoutStale<
     block?: unknown;
     resolve?: object;
     cloudflare?: boolean;
-    lists?: { viaGroup?: boolean }[];
+    lists?: { fetchVia?: string }[];
+    rules?: { answer?: string; type?: string; strategy?: object; strategyError?: string }[];
   },
 >(group: T): T {
-  return withoutStaleRouting(withoutStaleFallback(withoutStaleBlock(group)));
+  return withoutStaleStrategies(
+    withoutStaleAnswers(withoutStaleRouting(withoutStaleFallback(withoutStaleBlock(group)))),
+  );
 }
 
 export function toConfigPayload(groups: Group[]) {

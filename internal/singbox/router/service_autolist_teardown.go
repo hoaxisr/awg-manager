@@ -97,7 +97,7 @@ func (s *ServiceImpl) TeardownAutolistObjects(ctx context.Context) (AutolistTear
 	// переиспользуются: каждое удаление перевычитывает актуальный список.
 	deleted := false
 	if owner >= 0 {
-		if err := s.DeleteRule(ctx, owner); err != nil {
+		if err := s.DeleteRule(ctx, owner, nil); err != nil {
 			return result, err
 		}
 		deleted = true

@@ -120,6 +120,46 @@ func TestMonitor_IgnoresNonRunningStateEvents(t *testing.T) {
 	})
 }
 
+// Рукопожатие состоялось — панель перечитывает список, а до него незачем:
+// статус ещё прежний. На пачку подсказка одна.
+func TestMonitor_InvalidatesListOnHandshake(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bus := events.NewBus()
+		hs := &mockHandshake{}
+		mon := NewMonitor(bus, &mockMatrix{}, hs, nil)
+		mon.Start()
+		defer mon.Stop()
+		synctest.Wait()
+		_, ch, unsub := bus.Subscribe()
+		defer unsub()
+		invalidated := func() (n int) {
+			synctest.Wait()
+			for {
+				select {
+				case ev := <-ch:
+					if e, ok := ev.Data.(events.ResourceInvalidatedEvent); ok && e.Resource == events.ResourceTunnels {
+						n++
+					}
+				default:
+					return n
+				}
+			}
+		}
+		for _, id := range []string{"awg0", "awg1"} {
+			bus.Publish("tunnel:state", events.TunnelStateEvent{ID: id, State: "running"})
+		}
+		time.Sleep(5 * time.Second)
+		if n := invalidated(); n != 0 {
+			t.Fatalf("подсказок до рукопожатия: %d", n)
+		}
+		hs.set("awg0", "awg1")
+		time.Sleep(5 * time.Second)
+		if n := invalidated(); n != 1 {
+			t.Fatalf("подсказок после рукопожатия: %d", n)
+		}
+	})
+}
+
 // Подъём пачки туннелей обязан дать РОВНО ОДИН прогон матрицы. Прежде на каждое
 // событие поднималась своя горутина и каждая звала полный прогон по всем
 // туннелям: пять штук давали пять проходов, то есть 25 зондов вместо пяти, и

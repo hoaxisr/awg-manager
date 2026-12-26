@@ -37,6 +37,7 @@ type sessionOptions struct {
 	limits                config.Limits
 	timeouts              config.Timeouts
 	budget                func(int, int, pendingClass) bool
+	budgetFreed           func() <-chan struct{}
 	onFinished            func(*Session)
 	acquireStream         func() bool
 	onBackendDialFinished func(bool)
@@ -107,7 +108,10 @@ type Session struct {
 	limits   config.Limits
 	timeouts config.Timeouts
 	budget   func(int, int, pendingClass) bool
-	carrier  config.CarrierMode
+	// budgetFreed отдаёт канал, который закроется, когда освободится место в
+	// общем для всех сеансов бюджете. nil — общего бюджета нет.
+	budgetFreed func() <-chan struct{}
+	carrier     config.CarrierMode
 
 	mu                    sync.Mutex
 	streams               map[uint32]*streamState
@@ -156,6 +160,7 @@ func newSession(options sessionOptions) *Session {
 		limits:                options.limits,
 		timeouts:              options.timeouts,
 		budget:                options.budget,
+		budgetFreed:           options.budgetFreed,
 		carrier:               carrier,
 		streams:               make(map[uint32]*streamState),
 		closedStreams:         make(map[uint32]struct{}),
@@ -1009,16 +1014,39 @@ func (s *Session) nextReadAllowance(id uint32, done <-chan struct{}) (int, bool)
 	}
 }
 
-func (s *Session) backendData(id uint32, data []byte) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	state := s.streams[id]
-	if s.closed || state == nil || len(data) == 0 || uint64(len(data)) > state.sendCredit {
-		return false
-	}
-	state.sendCredit -= uint64(len(data))
-	if !s.queueFrameLocked(frame.Data, id, data) {
-		return false
+// backendData ставит прочитанное у бэкенда в очередь к клиенту. Место под него
+// nextReadAllowance только посчитал, не занял: другие потоки могли успеть
+// раньше. Тогда ждём, пока оно освободится, — бэкенд тем временем притормозит
+// TCP. Отказ здесь означал бы потерю прочитанного и обрыв потока.
+func (s *Session) backendData(id uint32, data []byte, done <-chan struct{}) bool {
+	for len(data) != 0 {
+		var globalNotify <-chan struct{}
+		if s.budgetFreed != nil {
+			globalNotify = s.budgetFreed() // до попытки: иначе пропустим освобождение
+		}
+		s.mu.Lock()
+		state := s.streams[id]
+		if s.closed || state == nil || uint64(len(data)) > state.sendCredit {
+			s.mu.Unlock()
+			return false
+		}
+		count := s.dataFrameAllowanceLocked(len(data))
+		if count != 0 && s.queueFrameLocked(frame.Data, id, data[:count]) {
+			state.sendCredit -= uint64(count)
+			data = data[count:]
+			s.mu.Unlock()
+			continue
+		}
+		budgetNotify := s.budgetNotify
+		s.mu.Unlock()
+		select {
+		case <-budgetNotify:
+		case <-globalNotify:
+		case <-s.done:
+			return false
+		case <-done:
+			return false
+		}
 	}
 	return true
 }
@@ -1568,7 +1596,7 @@ func (s *backendStream) readLoop(connection net.Conn) {
 			return
 		}
 		read, err := connection.Read(buffer[:allowance])
-		if read > 0 && !s.session.backendData(s.id, buffer[:read]) {
+		if read > 0 && !s.session.backendData(s.id, buffer[:read], s.ctx.Done()) {
 			return
 		}
 		if err != nil {

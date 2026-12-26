@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -202,6 +204,22 @@ func TestWarpOps_SwapManagedSkipsRestartOfDisabledTunnel(t *testing.T) {
 	}
 	if svc.restartCalls != 0 {
 		t.Fatalf("остановленный пользователем туннель перезапущен: restarts=%d", svc.restartCalls)
+	}
+}
+
+// F1084: вкладку закрыли, пока шла правка, — она сохранена, и перезапуск
+// доходит до туннеля. Мутация: контекст запроса → красный.
+func TestWarpOps_SwapManagedRestartsAfterClientGone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ops, svc, store, _ := newWarpOpsHarness(t, map[string]tunnel.State{"awg12": tunnel.StateStarting})
+	seedWarpTunnel(t, store, "awg12", "kernel")
+	svc.updateFn = func(context.Context, *storage.AWGTunnel, *storage.AWGTunnel) error { cancel(); return nil }
+	if err := ops.SwapEndpoint(ctx, warpscout.TargetKernel, "awg12", "162.159.192.193:891", warpscout.SwapOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.restartCtxErrs) != 1 || svc.restartCtxErrs[0] != nil {
+		t.Fatalf("перезапуск на живом контексте не дошёл: %v", svc.restartCtxErrs)
 	}
 }
 
@@ -469,6 +487,55 @@ func TestWarpOps_CreateCascadeRollsBackWhenViaFails(t *testing.T) {
 	}
 	if svc.startCalls != 0 {
 		t.Fatalf("непривязанный туннель запущен: startCalls=%d", svc.startCalls)
+	}
+}
+
+// F1046: туннель создан, но роутер отказал в запуске — создание удалось, а
+// причина уходит в ответ. Мутация: без StartError — пусто, красный.
+func TestWarpOps_CreateReportsStartRefusal(t *testing.T) {
+	ops, svc, store, _ := newWarpOpsHarness(t, map[string]tunnel.State{"awg60": tunnel.StateStopped})
+	svc.importFn = func(_ context.Context, _, name, backend string) (*service.TunnelWithStatus, error) {
+		seedWarpTunnel(t, store, "awg60", backend)
+		return &service.TunnelWithStatus{ID: "awg60", Name: name}, nil
+	}
+	svc.startErr = &tunnel.AddressInUseError{Address: "172.16.0.2", Iface: "Wireguard2", Name: "WARP HEL"}
+
+	ref, err := ops.Create(context.Background(), warpscout.TargetNative, "WARP FRA", "[Interface]\n", warpscout.CreateOptions{})
+	if err != nil || ref == nil {
+		t.Fatalf("ref=%v err=%v: отказ старта не должен отменять создание", ref, err)
+	}
+	if ref.StartError != svc.startErr.Error() {
+		t.Fatalf("StartError = %q, ждали %q", ref.StartError, svc.startErr)
+	}
+}
+
+// refusingUpPoster — роутер без конфликтов во всём, кроме `up`.
+type refusingUpPoster struct{ *ndmsquery.FakeNDMS }
+
+func (p refusingUpPoster) Post(ctx context.Context, payload any) (json.RawMessage, error) {
+	if b, _ := json.Marshal(payload); strings.Contains(string(b), `"up":true`) {
+		return json.RawMessage(`{"interface":{"Wireguard0":{"up":{"status":[{"status":"error",
+			"message":"\"Wireguard0\": network 172.16.0.2/32 conflicts with interface \"Wireguard2\"."}]}}}}`), nil
+	}
+	return p.FakeNDMS.Post(ctx, payload)
+}
+
+// То же для системного туннеля: причина на русском и с именем держателя.
+func TestWarpOps_CreateSystemReportsStartRefusal(t *testing.T) {
+	f := ndmsquery.NewFakeNDMS(ndms.Interface{ID: "Wireguard2", Type: "Wireguard", Description: "WARP HEL"})
+	queries := ndmsquery.NewQueries(ndmsquery.Deps{Getter: f, Logger: ndmsquery.NopLogger(), IsOS5: func() bool { return true }})
+	poster := refusingUpPoster{f}
+	cmds := ndmscommand.NewCommands(ndmscommand.Deps{Poster: poster, Queries: queries, IsOS5: func() bool { return true },
+		Save: ndmscommand.NewSaveCoordinator(poster, nil, time.Hour, time.Hour, 0, nil)})
+	ops := &WarpTunnelOps{Commands: cmds, Queries: queries,
+		System: &stubSystemTunnelSvc{queries: queries, cmds: cmds, tunnel: &ndms.SystemWireguardTunnel{ID: "Wireguard0"}}}
+
+	ref, err := ops.Create(context.Background(), warpscout.TargetSystem, "WARP FRA", "[Interface]\n", warpscout.CreateOptions{})
+	if err != nil || ref == nil {
+		t.Fatalf("ref=%v err=%v: отказ up не должен отменять создание", ref, err)
+	}
+	if !strings.Contains(ref.StartError, "172.16.0.2/32 пересекается с включённым интерфейсом «WARP HEL» (Wireguard2)") {
+		t.Fatalf("StartError = %q", ref.StartError)
 	}
 }
 
@@ -783,6 +850,7 @@ func TestWarpOps_SwapManaged_UpdatesObfuscationAndRestartsActiveTunnel(t *testin
 	ops, svc, store, rotated := newWarpOpsHarness(t, map[string]tunnel.State{
 		"awg11": tunnel.StateRunning,
 		"awg50": tunnel.StateRunning,
+		"awg51": tunnel.StateDisabled,
 		"awg12": tunnel.StateStopped,
 	})
 	initObf := storage.AWGObfuscation{
@@ -845,7 +913,8 @@ func TestWarpOps_SwapManaged_UpdatesObfuscationAndRestartsActiveTunnel(t *testin
 		t.Fatalf("повторная подмена kernel с той же обфускацией должна только ротировать порт: restarts=%d rotated=%v", svc.restartCalls, *rotated)
 	}
 
-	// NativeWG: смена обфускации тоже перезапускает активный туннель, повтор без изменений — без рестарта.
+	// NativeWG: со сменой сервера правка сама отдаёт маскировку и ставит пира
+	// заново — рестарта нет. Маскировка при прежнем сервере — рестарт.
 	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg50", "162.159.192.201:1002", nextOpts); err != nil {
 		t.Fatalf("SwapEndpoint native obf change: %v", err)
 	}
@@ -853,14 +922,32 @@ func TestWarpOps_SwapManaged_UpdatesObfuscationAndRestartsActiveTunnel(t *testin
 	if got50.Interface.AWGObfuscation.Jc != 8 || got50.Interface.AWGObfuscation.I1 != "<b 0xaa>" {
 		t.Fatalf("обфускация awg50 не обновилась: %+v", got50.Interface.AWGObfuscation)
 	}
-	if svc.restartCalls != 2 {
-		t.Fatalf("при смене маскировки NativeWG должен перезапускаться: restarts=%d", svc.restartCalls)
+	if svc.restartCalls != 1 {
+		t.Fatalf("пир NativeWG поставлен заново, рестарт лишний: restarts=%d", svc.restartCalls)
 	}
-	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg50", "162.159.192.202:1002", nextOpts); err != nil {
+	sameServer := nextOpts
+	sameServer.AWG.Jc = 9
+	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg50", "162.159.192.201:1002", sameServer); err != nil {
+		t.Fatalf("SwapEndpoint native same server: %v", err)
+	}
+	if svc.restartCalls != 2 {
+		t.Fatalf("при смене одной маскировки NativeWG должен перезапускаться: restarts=%d", svc.restartCalls)
+	}
+	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg50", "162.159.192.202:1002", sameServer); err != nil {
 		t.Fatalf("SwapEndpoint native same obf: %v", err)
 	}
 	if svc.restartCalls != 2 {
 		t.Fatalf("повторная подмена NativeWG с той же обфускацией не должна перезапускать: restarts=%d", svc.restartCalls)
+	}
+
+	// NativeWG включён, но интерфейс не поднят: правка живого пира не ставила, и
+	// поднимает его перезапуск.
+	seedWarpTunnel(t, store, "awg51", "nativewg")
+	if err := ops.SwapEndpoint(ctx, warpscout.TargetNative, "awg51", "162.159.192.201:1002", nextOpts); err != nil {
+		t.Fatalf("SwapEndpoint native not running: %v", err)
+	}
+	if svc.restartCalls != 3 {
+		t.Fatalf("неподнятый NativeWG должен перезапускаться: restarts=%d", svc.restartCalls)
 	}
 
 	// Выключенный туннель: обновляет стор, но не запускается автоматически.
@@ -868,7 +955,7 @@ func TestWarpOps_SwapManaged_UpdatesObfuscationAndRestartsActiveTunnel(t *testin
 		t.Fatalf("SwapEndpoint stopped: %v", err)
 	}
 	got12, _ := store.Get("awg12")
-	if got12.Interface.AWGObfuscation.Jc != 8 || svc.restartCalls != 2 {
+	if got12.Interface.AWGObfuscation.Jc != 8 || svc.restartCalls != 3 {
 		t.Fatalf("остановленный туннель должен обновить стор без Restart: obf=%+v restarts=%d", got12.Interface.AWGObfuscation, svc.restartCalls)
 	}
 }
@@ -1111,6 +1198,42 @@ func TestWarpOps_SwapSystem_RecoversInterfaceUpWhenRequestCanceled(t *testing.T)
 			t.Fatalf("missing expected sequence (down=%v asc=%v ep=%v up=%v): %+v", sawDown, sawASC, sawEP, sawUpDeadline, posts)
 		}
 	})
+}
+
+// F1079: смена сервера системного туннеля ставит пира заново — у запущенного.
+// Лежащему сеанс рвать нечего: меняется только endpoint, wg не зовётся.
+func TestWarpOps_SwapSystem_RenewsPeer(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		ops, poster := newSystemSwapTestHarness(t)
+		sys := ops.System.(*stubSystemTunnelSvc)
+		fg := ndmsquery.NewFakeGetter()
+		fg.SetJSON("/show/interface/", `{"Wireguard5":{"id":"Wireguard5","interface-name":"nwg5","type":"Wireguard"}}`)
+		fg.SetRC("Wireguard5", `{"wireguard":{"peer":[{"key":"`+warpscout.WarpPeerPublicKey+`","endpoint":{"address":"162.159.192.1:2408"},`+
+			`"allow-ips":[{"address":"0.0.0.0","mask":"0.0.0.0"}]}]}}`)
+		ops.Queries = ndmsquery.NewQueries(ndmsquery.Deps{Getter: fg, Logger: ndmsquery.NopLogger()})
+		ops.Commands = ndmscommand.NewCommands(ndmscommand.Deps{Poster: poster, Queries: ops.Queries,
+			Save: ndmscommand.NewSaveCoordinator(poster, nil, time.Hour, time.Hour, 0, nil)})
+		if !running {
+			sys.tunnel.Status = "down"
+		}
+		// Маскировка прежняя: интерфейс не перезапускается ни с протоколом, ни без.
+		for _, opts := range []warpscout.SwapOptions{{}, {Protocol: warpscout.ProtocolAWG,
+			AWG: warpscout.AWGParams{Jc: 4, Jmin: 40, Jmax: 70}}} {
+			sys.curASC = json.RawMessage(`{"jc":4,"jmin":40,"jmax":70,"h1":"1","h2":"2","h3":"3","h4":"4"}`)
+			before := len(poster.snapshot())
+			if err := ops.SwapEndpoint(context.Background(), warpscout.TargetSystem, "Wireguard5", "162.159.192.99:2408", opts); err != nil {
+				t.Fatal(err)
+			}
+			// Адрес прочитать нечем (фейк путь не знает) — смена всё равно проходит.
+			posts, want := poster.snapshot()[before:], 1
+			if running {
+				want = 2 // пир, затем сети
+			}
+			if len(posts) != want || strings.Contains(posts[0].body, `"no":true`) != running {
+				t.Fatalf("running=%v: %+v", running, posts)
+			}
+		}
+	}
 }
 
 func TestWarpOps_SwapManaged_AWG3FirmwareGating(t *testing.T) {
@@ -2129,5 +2252,56 @@ func TestWarpTunnelOps_ProtectedExternalTunnelBlocksScanAndReissue(t *testing.T)
 	}
 	if err := svc.DeleteAccountLocal(ctx); !errors.Is(err, warpscout.ErrInvalidInput) {
 		t.Fatalf("expected DeleteAccountLocal blocked with ErrInvalidInput when external tunnel holds key, got %v", err)
+	}
+}
+
+// Адрес выключенного системного туннеля занят: WARP с ним столкнулся бы, как
+// только туннель включат. Рабочего адреса у выключенного роутер не отдаёт.
+func TestWarpOps_UsedIPv4_DisabledSystemTunnel(t *testing.T) {
+	fg := ndmsquery.NewFakeGetter()
+	fg.SetJSON("/show/interface/", `{"Wireguard3":{"id":"Wireguard3","type":"Wireguard","description":"VPN","state":"down","link":"down"}}`)
+	fg.SetRC("Wireguard3", `{"ip":{"address":{"address":"172.16.0.2","mask":"255.255.255.255"}}}`)
+	queries := ndmsquery.NewQueries(ndmsquery.Deps{Getter: fg, Logger: ndmsquery.NopLogger()})
+	ops := &WarpTunnelOps{System: systemtunnel.New(queries, nil, nil, nil)}
+	if used := ops.UsedIPv4(context.Background()); !slices.Contains(used, "172.16.0.2") {
+		t.Errorf("занятые: %v", used)
+	}
+	one, err := queries.WGServers.GetSystemTunnel(context.Background(), "Wireguard3")
+	if err != nil || one.Address != "172.16.0.2" || one.Mask != "255.255.255.255" {
+		t.Errorf("карточка: %+v, %v", one, err)
+	}
+}
+
+// Отличить удалённый туннель от непрочитанного: первый забирает с собой
+// профиль автопилота.
+func TestWarpOps_Get_TunnelGone(t *testing.T) {
+	ctx := context.Background()
+	fg := ndmsquery.NewFakeGetter()
+	fg.SetJSON("/show/interface/", `{"Wireguard3":{"id":"Wireguard3","type":"Wireguard","state":"down","link":"down"}}`)
+	fg.SetRC("Wireguard3", `{}`)
+	queries := ndmsquery.NewQueries(ndmsquery.Deps{Getter: fg, Logger: ndmsquery.NopLogger()})
+	dir := t.TempDir()
+	store := storage.NewAWGTunnelStore(dir)
+	ops := &WarpTunnelOps{Store: store, Queries: queries, System: systemtunnel.New(queries, nil, nil, nil)}
+
+	if _, err := ops.Get(ctx, warpscout.TargetSystem, "Wireguard3"); err != nil {
+		t.Errorf("существующий интерфейс без ключа: %v", err)
+	}
+	if _, err := ops.Get(ctx, warpscout.TargetSystem, "Wireguard4"); !errors.Is(err, warpscout.ErrTunnelGone) {
+		t.Errorf("удалённый интерфейс: %v", err)
+	}
+	fg.SetError("/show/interface/", errors.New("NDMS не отвечает"))
+	if _, err := ops.Get(ctx, warpscout.TargetSystem, "Wireguard4"); errors.Is(err, warpscout.ErrTunnelGone) {
+		t.Error("непрочитанный список принят за удаление")
+	}
+
+	if _, err := ops.Get(ctx, warpscout.TargetNative, "awg22"); !errors.Is(err, warpscout.ErrTunnelGone) {
+		t.Errorf("удалённый туннель: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "awg22.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ops.Get(ctx, warpscout.TargetNative, "awg22"); err == nil || errors.Is(err, warpscout.ErrTunnelGone) {
+		t.Errorf("нечитаемая запись: %v", err)
 	}
 }

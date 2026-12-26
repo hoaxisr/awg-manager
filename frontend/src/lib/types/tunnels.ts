@@ -124,6 +124,8 @@ export interface AWGTunnel {
 	pingCheck?: TunnelPingCheck;
 	connectivityCheck?: ConnectivityCheckConfig;
 	warnings?: string[];
+	/** Правка сохранена, но туннель после неё не запустился: причина. */
+	startError?: string;
 	backend?: 'nativewg' | 'kernel';
 	obfuscator?: TunnelObfuscator;
 	warpAutopilot?: WarpAutopilotInfo;

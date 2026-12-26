@@ -102,7 +102,7 @@ export async function ensureLanNamesRule(): Promise<'created' | 'noop'> {
   // берём из ФАКТИЧЕСКОГО списка после Add, а не из локального кэша.
   const after = await api.singboxRouterListDNSRules();
   const idx = after.findIndex(isLanNamesRule);
-  if (idx > 0) await api.singboxRouterMoveDNSRule(idx, 0);
+  if (idx > 0) await api.singboxRouterMoveDNSRule(idx, 0, after[idx]);
   return 'created';
 }
 
@@ -110,7 +110,7 @@ export async function ensureLanNamesRule(): Promise<'created' | 'noop'> {
 export async function removeLanNamesRule(): Promise<void> {
   const rules = await api.singboxRouterListDNSRules();
   for (let i = rules.length - 1; i >= 0; i--) {
-    if (isLanNamesRule(rules[i])) await api.singboxRouterDeleteDNSRule(i);
+    if (isLanNamesRule(rules[i])) await api.singboxRouterDeleteDNSRule(i, rules[i]);
   }
 }
 
@@ -203,14 +203,14 @@ export async function syncTunnelDnsRule(): Promise<void> {
 
   if (!hasTunnelServer) {
     for (let k = tunnelIdx.length - 1; k >= 0; k--) {
-      await api.singboxRouterDeleteDNSRule(tunnelIdx[k]);
+      await api.singboxRouterDeleteDNSRule(tunnelIdx[k], dnsRules[tunnelIdx[k]]);
     }
     return;
   }
 
   if (!hasAny) {
     for (let k = tunnelIdx.length - 1; k >= 0; k--) {
-      await api.singboxRouterDeleteDNSRule(tunnelIdx[k]);
+      await api.singboxRouterDeleteDNSRule(tunnelIdx[k], dnsRules[tunnelIdx[k]]);
     }
     return;
   }
@@ -222,9 +222,9 @@ export async function syncTunnelDnsRule(): Promise<void> {
   if (tunnelIdx.length === 0) {
     await api.singboxRouterAddDNSRule(desired);
   } else {
-    await api.singboxRouterUpdateDNSRule(tunnelIdx[0], desired);
+    await api.singboxRouterUpdateDNSRule(tunnelIdx[0], desired, dnsRules[tunnelIdx[0]]);
     for (let k = tunnelIdx.length - 1; k >= 1; k--) {
-      await api.singboxRouterDeleteDNSRule(tunnelIdx[k]);
+      await api.singboxRouterDeleteDNSRule(tunnelIdx[k], dnsRules[tunnelIdx[k]]);
     }
   }
 }

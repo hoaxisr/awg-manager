@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/hoaxisr/awg-manager/internal/logging"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
 
@@ -37,6 +38,8 @@ type tproxyRuntime interface {
 	Restart() error
 	Stop()
 	IsPrimaryRunning() bool
+	HasFailedDomains() bool
+	SetLogger(log *logging.ScopedLogger)
 	CheckPrimaryReady(ctx context.Context) error
 }
 

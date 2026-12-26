@@ -3,6 +3,8 @@ package query
 import (
 	"context"
 	"net/http"
+	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -199,68 +201,74 @@ func TestKeenDNSRelayEndpointsPreservePorts(t *testing.T) {
 	}
 }
 
+// Форма ответа /show/cloud — с роутера 5.02, адреса документационные.
 func TestKeenDNSStore_GetCloudTargets(t *testing.T) {
-	t.Run("hyphenated target-list comma string", func(t *testing.T) {
-		g := NewFakeGetter()
-		g.SetRaw("/show/cloud", []byte(`{
-			"transport": "udp",
-			"target-host": "31.135.14.238:4044",
-			"target-list": "31.135.14.238, 178.250.154.58, 95.213.212.50, 31.135.14.238"
-		}`))
-		s := NewKeenDNSStore(g, NopLogger())
-		ips, err := s.GetCloudTargets(context.Background())
-		if err != nil {
-			t.Fatalf("GetCloudTargets err: %v", err)
-		}
-		want := []string{"31.135.14.238", "178.250.154.58", "95.213.212.50"}
-		if len(ips) != len(want) {
-			t.Fatalf("got %v, want %v", ips, want)
-		}
-		for i := range want {
-			if ips[i] != want[i] {
-				t.Fatalf("ips[%d]=%q, want %q (all=%v)", i, ips[i], want[i], ips)
-			}
-		}
-	})
+	g := NewFakeGetter()
+	g.SetError("/show/cloud", &transport.HTTPError{Method: "GET", Path: "/show/cloud", Status: http.StatusNotFound})
+	s := NewKeenDNSStore(g, NopLogger())
+	if _, err := s.GetCloudTargets(context.Background()); err == nil {
+		t.Fatal("404 принят за пустой список")
+	}
 
-	t.Run("underscored target_list array", func(t *testing.T) {
-		g := NewFakeGetter()
-		g.SetRaw("/show/cloud", []byte(`{
-			"target_host": "31.135.14.238",
-			"target_list": ["185.162.93.96:4044", "5.35.2.42"]
-		}`))
-		s := NewKeenDNSStore(g, NopLogger())
-		ips, err := s.GetCloudTargets(context.Background())
-		if err != nil {
-			t.Fatalf("GetCloudTargets err: %v", err)
-		}
-		want := []string{"31.135.14.238", "185.162.93.96", "5.35.2.42"}
-		if len(ips) != len(want) {
-			t.Fatalf("got %v, want %v", ips, want)
-		}
-		for i := range want {
-			if ips[i] != want[i] {
-				t.Fatalf("ips[%d]=%q, want %q", i, ips[i], want[i])
-			}
-		}
-	})
+	// Сразу после 404 — свежее чтение, без паузы.
+	g.SetError("/show/cloud", nil)
+	g.SetRaw("/show/cloud", []byte(`{"agent":{"service":{"state":"ACTIVE","transport":"udp","target_list":"203.0.113.1, 203.0.113.2","target_host":"203.0.113.3","target_port":"4044"},"domain":"example.io"}}`))
+	got, err := s.GetCloudTargets(context.Background())
+	want := []netip.Addr{netip.MustParseAddr("203.0.113.1"), netip.MustParseAddr("203.0.113.2"), netip.MustParseAddr("203.0.113.3")}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("адреса %v, ошибка %v; ждали %v", got, err, want)
+	}
 
-	t.Run("404 backoff", func(t *testing.T) {
-		g := NewFakeGetter()
-		g.SetError("/show/cloud", &transport.HTTPError{Method: "GET", Path: "/show/cloud", Status: http.StatusNotFound})
-		s := NewKeenDNSStore(g, NopLogger())
-		ips, err := s.GetCloudTargets(context.Background())
-		if err != nil || ips != nil {
-			t.Fatalf("expected nil,nil on 404, got %v, %v", ips, err)
+	// Пустой target_list — адресов нет, это ответ.
+	g.SetRaw("/show/cloud", []byte(`{"agent":{"service":{"state":"DISABLED","target_list":""}}}`))
+	if got, err := s.GetCloudTargets(context.Background()); err != nil || len(got) != 0 {
+		t.Errorf("пустой список: %v, %v", got, err)
+	}
+	// Нечитаемый ответ — ошибка источника, а не «адресов нет».
+	for _, raw := range []string{`{"agent":`, `{}`, `{"agent":{"domain":"example.io"}}`, `{"agent":{"service":{"state":"ACTIVE"}}}`, `{"agent":{"service":{"target_list":["203.0.113.1"]}}}`} {
+		g.SetRaw("/show/cloud", []byte(raw))
+		if got, err := s.GetCloudTargets(context.Background()); err == nil {
+			t.Errorf("%s принят за ответ: %v", raw, got)
 		}
-		_, err = s.GetCloudTargets(context.Background())
-		if err != nil {
-			t.Fatalf("second call err: %v", err)
-		}
-		if n := g.Calls("/show/cloud"); n != 1 {
-			t.Fatalf("/show/cloud called %d times, want 1 during backoff", n)
-		}
-	})
+	}
+}
+
+func TestKeenDNSGetFresh_BadAnswerIsError(t *testing.T) {
+	g := NewFakeGetter()
+	s := NewKeenDNSStore(g, NopLogger())
+	g.SetRaw("/show/ndns", []byte(`{"booked":`))
+	if _, err := s.GetFresh(context.Background()); err == nil {
+		t.Error("битый ответ принят за «реле нет»")
+	}
+	g.SetRaw("/show/ndns", []byte(`{}`)) // имя не зарегистрировано
+	if info, err := s.GetFresh(context.Background()); err != nil || info != nil {
+		t.Errorf("без имени: %+v, %v", info, err)
+	}
+}
+
+// Свежее чтение не попадает под паузу после 404 и саму паузу не меняет.
+func TestKeenDNSGetFresh_IgnoresAbsentBackoff(t *testing.T) {
+	g := NewFakeGetter()
+	g.SetError("/show/ndns", &transport.HTTPError{Method: "GET", Path: "/show/ndns", Status: http.StatusNotFound})
+	s := NewKeenDNSStore(g, NopLogger())
+	ctx := context.Background()
+	if _, err := s.GetFresh(ctx); err == nil {
+		t.Fatal("404 принят за «реле нет»")
+	}
+	if s.absentNow() {
+		t.Error("свежее чтение поставило паузу остальным")
+	}
+	_, _ = s.Get(ctx) // ставит паузу
+
+	g.SetError("/show/ndns", nil)
+	g.SetRaw("/show/ndns", []byte(`{"booked":"example","domain":"example.io","ttp":{"tunnel":[{"target-remote":"203.0.113.4:443"}]}}`))
+	info, err := s.GetFresh(ctx)
+	if err != nil || info == nil || !slices.Equal(info.RelayIPs, []string{"203.0.113.4"}) {
+		t.Fatalf("info=%+v err=%v", info, err)
+	}
+	if cached, _ := s.Get(ctx); cached != nil {
+		t.Errorf("кэш остальных потребителей изменился: %+v", cached)
+	}
 }
 
 // Как #376, но для GetStatus (#1239 вернул запрос /show/rc/ndns): прошивка такого

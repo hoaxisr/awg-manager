@@ -2,6 +2,7 @@ import { m } from '$lib/i18n';
 import type { SingboxRouterSettings } from '$lib/types';
 import { api } from '$lib/api/client';
 import { singboxRouter } from '$lib/stores/singboxRouter';
+import { createMutationLock } from '$lib/utils/mutationLock';
 
 export interface BypassPresetMeta {
   id: string;
@@ -18,15 +19,20 @@ export const BYPASS_PRESETS: readonly BypassPresetMeta[] = [
   { id: 'keendns', label: 'KeenDNS / CrazeDNS', get desc() { return m.sb_router_bypass_keendns_desc(); } },
 ];
 
-export async function mergeAndSaveSettings(
-  patch: Partial<SingboxRouterSettings>,
-): Promise<void> {
-  // База для merge — СВЕЖИЙ GET с сервера, а не значение стора: настройки
-  // меняются и вне settings-форм (fakeipRealServer пишет бэкенд при правке
-  // адреса DNS-сервера «real» — #487), а PUT уносит полный объект, поэтому
-  // эхо устаревшего стора молча откатывало такие изменения.
-  const current = await api.singboxRouterGetSettings();
-  const merged: SingboxRouterSettings = { ...current, ...patch };
-  await api.singboxRouterPutSettings(merged);
-  await singboxRouter.loadAll();
+// Настройки пишутся целиком, поэтому сохранения идут по одному: начатое раньше,
+// чем записалось предыдущее, вернуло бы его поля к прежним значениям. Каждый,
+// кто читает настройки и пишет их обратно, делает это под этим замком.
+export const withSettingsLock = createMutationLock();
+
+export function mergeAndSaveSettings(patch: Partial<SingboxRouterSettings>): Promise<void> {
+  return withSettingsLock(async () => {
+    // База для merge — СВЕЖИЙ GET с сервера, а не значение стора: настройки
+    // меняются и вне settings-форм (fakeipRealServer пишет бэкенд при правке
+    // адреса DNS-сервера «real» — #487), а PUT уносит полный объект, поэтому
+    // эхо устаревшего стора молча откатывало такие изменения.
+    const current = await api.singboxRouterGetSettings();
+    const merged: SingboxRouterSettings = { ...current, ...patch };
+    await api.singboxRouterPutSettings(merged);
+    await singboxRouter.loadAll();
+  });
 }

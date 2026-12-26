@@ -33,10 +33,8 @@
 		persistActiveId,
 	} from '$lib/components/servers/serverRailItems';
 	import type { XrayStatus, TgWebProxyStatus, CDNDispatcherConfig } from '$lib/types';
-	import { createIngressMutationLock } from '$lib/utils/ingressMutation';
+	import { withSettingsLock } from '$lib/components/sb-router/settingsActions';
 	import { serversSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
-
-	const withIngressLock = createIngressMutationLock();
 
 	let unsub: (() => void) | undefined;
 	let unsubIngress: (() => void) | undefined;
@@ -126,7 +124,7 @@
 	}
 
 	async function handleToggleManagedIngress(interfaceName: string, enabled: boolean) {
-		await withIngressLock(async () => {
+		await withSettingsLock(async () => {
 			const s = await api.singboxRouterGetSettings();
 			const set = new Set(s.ingressInterfaces ?? []);
 			const ref = `managed:${interfaceName}`;
@@ -139,7 +137,7 @@
 	}
 
 	async function handleToggleSystemIngress(interfaceName: string, enabled: boolean) {
-		await withIngressLock(async () => {
+		await withSettingsLock(async () => {
 			const s = await api.singboxRouterGetSettings();
 			const set = new Set(s.ingressInterfaces ?? []);
 			const ref = `iface:${interfaceName}`;

@@ -841,7 +841,7 @@ definitions:
         example: 8.8.8.8
         type: string
       endpoint:
-        example: 203.0.113.42:51821
+        example: 203.0.113.42
         type: string
       generateAsc:
         example: true
@@ -2256,7 +2256,7 @@ definitions:
         example: 8.8.8.8
         type: string
       endpoint:
-        example: vpn.example.com:51821
+        example: vpn.example.com
         type: string
       i1:
         description: |-
@@ -2275,6 +2275,12 @@ definitions:
       interfaceName:
         example: Wireguard1
         type: string
+      lanSegments:
+        example:
+        - Bridge0
+        items:
+          type: string
+        type: array
       listenPort:
         example: 51821
         type: integer
@@ -2287,6 +2293,19 @@ definitions:
       natEnabled:
         example: true
         type: boolean
+      natMode:
+        description: |-
+          NATMode пуст в старых файлах: режим выводится из natEnabled.
+          NATStaticWANs — выходы internet-only исходного роутера; при импорте
+          правила ставятся на выходы, какие есть на этом.
+        example: internet-only
+        type: string
+      natStaticWans:
+        example:
+        - PPPoE0
+        items:
+          type: string
+        type: array
       peers:
         items:
           $ref: '#/definitions/api.ManagedPeerDTO'
@@ -2356,6 +2375,12 @@ definitions:
       policy:
         type: string
     type: object
+  api.ManagedServerDriftDTO:
+    properties:
+      interfaceName:
+        example: Wireguard1
+        type: string
+    type: object
   api.ManagedServerDriftEnvelope:
     properties:
       data:
@@ -2368,7 +2393,7 @@ definitions:
     properties:
       drift:
         items:
-          $ref: '#/definitions/api.ManagedServerBackupDTO'
+          $ref: '#/definitions/api.ManagedServerDriftDTO'
         type: array
     type: object
   api.ManagedServerExportEnvelope:
@@ -3128,6 +3153,9 @@ definitions:
         type: string
       newName:
         example: Wireguard2
+        type: string
+      warning:
+        description: Warning — сервер восстановлен, но не полностью; текст для пользователя.
         type: string
     type: object
   api.RouterDetails:
@@ -3988,12 +4016,24 @@ definitions:
     type: object
   api.SingboxDNSRewriteDeleteRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRewriteDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
     type: object
   api.SingboxDNSRewriteMoveRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRewriteDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       from:
         example: 3
         type: integer
@@ -4003,6 +4043,12 @@ definitions:
     type: object
   api.SingboxDNSRewriteUpdateRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRewriteDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
@@ -4097,12 +4143,24 @@ definitions:
     type: object
   api.SingboxDNSRuleDeleteRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
     type: object
   api.SingboxDNSRuleMoveRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       from:
         example: 3
         type: integer
@@ -4112,6 +4170,12 @@ definitions:
     type: object
   api.SingboxDNSRuleUpdateRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
@@ -4171,6 +4235,12 @@ definitions:
     type: object
   api.SingboxDNSServerMoveRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxDNSServerDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       from:
         example: 3
         type: integer
@@ -5174,6 +5244,14 @@ definitions:
     type: object
   api.SingboxRouterRuleBulkOutboundRequest:
     properties:
+      expected:
+        description: |-
+          Expected — правила, какими их видел клиент, в порядке indices.
+          Необязательно; если хоть одно не совпало с текущим, не меняется ни одно
+          и ответ — 409.
+        items:
+          $ref: '#/definitions/api.SingboxRouterRuleDTO'
+        type: array
       indices:
         example:
         - 0
@@ -5254,12 +5332,24 @@ definitions:
     type: object
   api.SingboxRouterRuleDeleteRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxRouterRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
     type: object
   api.SingboxRouterRuleMoveRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxRouterRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       from:
         example: 3
         type: integer
@@ -5375,6 +5465,12 @@ definitions:
     type: object
   api.SingboxRouterRuleUpdateRequest:
     properties:
+      expected:
+        allOf:
+        - $ref: '#/definitions/api.SingboxRouterRuleDTO'
+        description: |-
+          Expected — запись, какой её видел клиент. Необязательна; если прислана и
+          под этим номером уже стоит другая, правка не выполняется и ответ — 409.
       index:
         example: 0
         type: integer
@@ -7424,6 +7520,16 @@ definitions:
         example: updating
         type: string
     type: object
+  api.UpdateApplyRequest:
+    properties:
+      version:
+        description: |-
+          Version — версия, которую видел и подтвердил человек. Если последняя
+          проверка нашла уже другую, ответ — 409 UPDATE_VERSION_CHANGED. Без
+          поля ставится найденная последней.
+        example: 2.22.2
+        type: string
+    type: object
   api.UpdateApplyResponse:
     properties:
       data:
@@ -7538,7 +7644,7 @@ definitions:
         example: 8.8.8.8
         type: string
       endpoint:
-        example: 203.0.113.42:51821
+        example: 203.0.113.42
         type: string
       listenPort:
         example: 51821
@@ -7824,6 +7930,12 @@ definitions:
       interfaceName:
         example: Wireguard0
         type: string
+      keenDnsDirect:
+        description: |-
+          KeenDNSDirect — имя KeenDNS ведёт на сам роутер (прямой доступ): только
+          тогда оно подставляется в .conf клиента (managed.ClientEndpointHost).
+        example: true
+        type: boolean
       keenDnsDomain:
         example: home.keenetic.pro
         type: string
@@ -8261,6 +8373,11 @@ definitions:
       busyAction:
         type: string
       error:
+        type: string
+      errorCode:
+        description: ErrorCode — код отказа, у которого есть перевод; пусто — показать
+          Error.
+        example: UPDATE_NO_CHECKSUM
         type: string
       progress:
         type: number
@@ -9608,6 +9725,15 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/api.autolistStatusResponse'
+        "409":
+          description: AUTOLIST_NEED_API_KEY — auth is on but there is no API key;
+            UPDATE_NO_CHECKSUM — the repository index has no checksum for the package
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
       summary: Install Autolist satellite
@@ -13400,6 +13526,10 @@ paths:
           description: Method Not Allowed
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
       security:
       - CookieAuth: []
       summary: Change HTTP listen address (live, confirm-or-revert)
@@ -14268,6 +14398,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -15006,6 +15140,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -15063,6 +15201,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -15094,6 +15236,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -15222,6 +15368,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -15494,6 +15644,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -15525,6 +15679,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -15584,6 +15742,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -15615,6 +15777,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -16540,6 +16706,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -16596,6 +16766,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -16627,6 +16801,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -16694,6 +16872,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -16750,6 +16932,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -16781,6 +16967,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -16944,6 +17134,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -17736,6 +17930,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -17766,6 +17964,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -17824,6 +18026,10 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
           description: Internal Server Error
           schema:
@@ -17855,6 +18061,10 @@ paths:
             $ref: '#/definitions/api.OkResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/api.APIErrorEnvelope'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -21194,6 +21404,14 @@ paths:
       - expert
   /system/update/apply:
     post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Confirmed version
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/api.UpdateApplyRequest'
       produces:
       - application/json
       responses:
@@ -21207,7 +21425,10 @@ paths:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "409":
           description: UPGRADE_IN_PROGRESS — an update is being installed; RESTORE_IN_PROGRESS
-            — a restore is running
+            — a restore is running; UPDATE_VERSION_CHANGED — the latest check found
+            another version, re-read /system/update/check; UPDATE_CHECK_REQUIRED —
+            no version to install is known, run /system/update/check first; UPDATE_NO_CHECKSUM
+            — the repository index has no checksum for the package
           schema:
             $ref: '#/definitions/api.APIErrorEnvelope'
         "500":
@@ -21400,6 +21621,8 @@ paths:
       - terminal
   /terminal/ws:
     get:
+      description: 'Close code 4000: the shell has exited, do not reconnect. Any other
+        close is a lost connection.'
       produces:
       - text/plain
       responses:
@@ -21885,6 +22108,9 @@ paths:
     post:
       consumes:
       - application/json
+      description: |-
+        Поле startError в ответе: конфигурация заменена, но работавший туннель не запустился — причина.
+        Оно же в data при отказе: конфигурация прежняя, но и с ней туннель запустить не удалось.
       parameters:
       - description: Tunnel id
         in: query
@@ -21956,6 +22182,8 @@ paths:
     post:
       consumes:
       - application/json
+      description: 'Поле startError в ответе: правка сохранена, но перезапуск туннеля
+        ради неё не удался — причина.'
       parameters:
       - description: Tunnel id
         in: query

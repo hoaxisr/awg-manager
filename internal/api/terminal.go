@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -36,6 +37,13 @@ type TerminalStartResponse struct {
 const (
 	terminalPingInterval = 30 * time.Second
 	terminalPongTimeout  = 10 * time.Second
+	// terminalDialTimeout — потолок рукопожатия с ttyd: сеанс на это время уже занят.
+	terminalDialTimeout = 10 * time.Second
+	// terminalSessionEnded — код закрытия для фронта: оболочка завершилась
+	// (exit, отказ входа), переподключаться незачем. Любой другой код и
+	// закрытие без кода — обрыв. Парная константа — SESSION_ENDED_CODE в
+	// TerminalView.svelte.
+	terminalSessionEnded websocket.StatusCode = 4000
 )
 
 // TerminalHandler handles terminal API endpoints.
@@ -182,15 +190,20 @@ func (h *TerminalHandler) Stop(w http.ResponseWriter, r *http.Request) {
 //	@Tags			terminal
 //	@Produce		plain
 //	@Security		CookieAuth
+//	@Description	Close code 4000: the shell has exited, do not reconnect. Any other close is a lost connection.
 //	@Success		101	{string}	string	"Switching Protocols (WebSocket upgrade)"
 //	@Failure		400	{object}	APIErrorEnvelope
 //	@Failure		500	{object}	APIErrorEnvelope
 //	@Router			/terminal/ws [get]
 func (h *TerminalHandler) WebSocket(w http.ResponseWriter, r *http.Request) {
-	if h.manager.HasActiveSession() {
+	// Сеанс занимается до рукопожатия: двум одновременным подключениям не
+	// достанется по оболочке.
+	release, ok := h.manager.AcquireSession()
+	if !ok {
 		response.ErrorWithStatus(w, http.StatusConflict, "Terminal already open in another tab", "SESSION_ACTIVE")
 		return
 	}
+	defer release()
 	if !h.manager.IsRunning() {
 		response.Error(w, "Terminal is not running", "NOT_RUNNING")
 		return
@@ -208,8 +221,9 @@ func (h *TerminalHandler) WebSocket(w http.ResponseWriter, r *http.Request) {
 
 	// Connect to ttyd WebSocket with required "tty" subprotocol.
 	ttydURL := fmt.Sprintf("ws://127.0.0.1:%d/ws", h.manager.Port())
-	ctx := r.Context()
-	ttydConn, _, err := websocket.Dial(ctx, ttydURL, &websocket.DialOptions{
+	dialCtx, dialCancel := context.WithTimeout(r.Context(), terminalDialTimeout)
+	defer dialCancel()
+	ttydConn, _, err := websocket.Dial(dialCtx, ttydURL, &websocket.DialOptions{
 		Subprotocols:    []string{"tty"},
 		CompressionMode: websocket.CompressionDisabled,
 	})
@@ -219,9 +233,6 @@ func (h *TerminalHandler) WebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ttydConn.CloseNow()
 
-	h.manager.SetSessionActive(true)
-	defer h.manager.SetSessionActive(false)
-
 	// Detached context — HTTP request context may cancel prematurely.
 	proxyCtx, proxyCancel := context.WithCancel(context.Background())
 	defer proxyCancel()
@@ -230,22 +241,19 @@ func (h *TerminalHandler) WebSocket(w http.ResponseWriter, r *http.Request) {
 	clientConn.SetReadLimit(1024 * 1024)
 	ttydConn.SetReadLimit(1024 * 1024)
 
-	// Bidirectional proxy — transparent passthrough.
-	errc := make(chan error, 2)
-
 	// client -> ttyd
 	go func() {
-		errc <- wsCopy(proxyCtx, ttydConn, clientConn)
-	}()
-
-	// ttyd -> client
-	go func() {
-		errc <- wsCopy(proxyCtx, clientConn, ttydConn)
+		if err := wsCopy(proxyCtx, ttydConn, clientConn); err != nil {
+			proxyCancel() // клиент ушёл
+			return
+		}
+		// ttyd не принял данные. Чем кончился сеанс, скажет чтение из него.
+		ttydConn.CloseNow()
 	}()
 
 	// Keepalive: ping клиенту, чтобы idle-сессию не резали промежуточные
 	// прокси. Ping ждёт pong — ошибка означает мёртвое соединение, гасим
-	// сессию через proxyCancel (не пишем в errc: там ждут только wsCopy).
+	// сессию через proxyCancel.
 	go func() {
 		ticker := time.NewTicker(h.pingInterval)
 		defer ticker.Stop()
@@ -269,12 +277,32 @@ func (h *TerminalHandler) WebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// Wait for either direction to finish.
-	<-errc
-	proxyCancel()
+	// ttyd -> client. Конец любой стороны завершает и это чтение.
+	err = wsCopy(proxyCtx, clientConn, ttydConn)
+	// Раньше закрытия: новый сеанс можно начать, как только фронт узнал о конце.
+	release()
+	if shellEnded(err) {
+		clientConn.Close(terminalSessionEnded, "shell exited")
+	}
 }
 
-// wsCopy streams complete WebSocket messages from src to dst.
+// shellEnded — ttyd сам закрыл соединение, потому что оболочка завершилась.
+// Умерший или остановленный ttyd обрывает TCP без кадра закрытия.
+func shellEnded(err error) bool {
+	if err == nil {
+		return false
+	}
+	// При ненулевом коде выхода ttyd 1.7 шлёт 1006 — код, запрещённый в кадре;
+	// библиотека отвергает такой кадр ошибкой без типа.
+	if strings.Contains(err.Error(), "received invalid close payload") {
+		return true
+	}
+	code := websocket.CloseStatus(err)
+	return code != -1 && code != websocket.StatusGoingAway
+}
+
+// wsCopy streams complete WebSocket messages from src to dst. Возвращает
+// ошибку чтения src; nil — сообщение не принял dst.
 //
 // Uses the coder/websocket Reader/Writer stream API and io.CopyBuffer
 // with a reused 32 KiB scratch buffer. The previous implementation
@@ -290,14 +318,14 @@ func wsCopy(ctx context.Context, dst, src *websocket.Conn) error {
 		}
 		writer, err := dst.Writer(ctx, msgType)
 		if err != nil {
-			return err
+			return nil
 		}
 		if _, err := io.CopyBuffer(writer, reader, buf); err != nil {
 			_ = writer.Close()
-			return err
+			return nil
 		}
 		if err := writer.Close(); err != nil {
-			return err
+			return nil
 		}
 	}
 }

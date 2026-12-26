@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"strings"
@@ -19,6 +20,9 @@ var (
 
 	// DefaultTimeout for commands.
 	DefaultTimeout = 30 * time.Second
+
+	// pipeWait — сколько ждать потомков, унаследовавших трубы вывода.
+	pipeWait = 5 * time.Second
 )
 
 // Result holds command execution result.
@@ -34,6 +38,14 @@ type Options struct {
 	Env     []string
 	Dir     string
 	Stdin   io.Reader
+	// InterruptGrace > 0 — по сроку или отмене группа процессов сначала получает
+	// SIGINT и столько времени на то, чтобы дописать своё состояние, и только
+	// потом SIGKILL. 0 — SIGKILL сразу.
+	InterruptGrace time.Duration
+	// SurviveParent — вывод команды идёт в файлы без имени, а не в трубы: демон
+	// умер или остановлен — труба без читателя убила бы команду и её сценарии
+	// на первой же записи (SIGPIPE), а в файл они допишут и закончат работу.
+	SurviveParent bool
 }
 
 // Run executes command with default timeout.
@@ -59,7 +71,11 @@ func RunWithOptions(ctx context.Context, name string, args []string, opts Option
 	// Even after Cancel kills the group, a detached descendant (double-fork
 	// daemon) can keep the output pipes open. WaitDelay forces Wait to give
 	// up on the pipes instead of blocking Run forever.
-	cmd.WaitDelay = 5 * time.Second
+	cmd.WaitDelay = pipeWait
+
+	if opts.InterruptGrace > 0 {
+		interruptBeforeKill(cmd, opts.InterruptGrace)
+	}
 
 	if opts.Dir != "" {
 		cmd.Dir = opts.Dir
@@ -83,8 +99,24 @@ func RunWithOptions(ctx context.Context, name string, args []string, opts Option
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	readBack := func() {}
+	if opts.SurviveParent {
+		outFile, err := unnamedFile()
+		if err != nil {
+			return &Result{}, err
+		}
+		defer outFile.Close()
+		errFile, err := unnamedFile()
+		if err != nil {
+			return &Result{}, err
+		}
+		defer errFile.Close()
+		cmd.Stdout, cmd.Stderr = outFile, errFile
+		readBack = func() { readAll(&stdout, outFile); readAll(&stderr, errFile) }
+	}
 
 	err := cmd.Run()
+	readBack()
 
 	result := &Result{
 		Stdout: stdout.String(),
@@ -112,6 +144,28 @@ func RunWithOptions(ctx context.Context, name string, args []string, opts Option
 	}
 
 	return result, nil
+}
+
+// unnamedFile — файл вывода: имя снято сразу, место освобождает ядро, когда
+// файл закроет последний процесс, и убирать за умершим демоном нечего. /tmp —
+// tmpfs (RAM), накопитель не изнашивается. Размер не ограничен намеренно: на
+// отказ записи opkg выходит, не записав базу (opkg_message.c).
+func unnamedFile() (*os.File, error) {
+	f, err := os.CreateTemp("/tmp", "awgm-exec-*")
+	if err != nil {
+		return nil, fmt.Errorf("файл вывода команды: %w", err)
+	}
+	if err := os.Remove(f.Name()); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("файл вывода команды: %w", err)
+	}
+	return f, nil
+}
+
+// readAll читает вывод с начала, не сдвигая позицию: она общая с потомками
+// команды, которые могут ещё писать.
+func readAll(buf *bytes.Buffer, f *os.File) {
+	_, _ = buf.ReadFrom(io.NewSectionReader(f, 0, math.MaxInt64))
 }
 
 // FormatError enriches an error with stderr and exit code from the command result.

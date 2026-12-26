@@ -15,6 +15,7 @@
 	import { comparePeerFieldsDirected } from '$lib/utils/peerSort';
 	import { peerSort } from '$lib/stores/peerSort';
 	import { maskToPrefix, resolveNatMode } from '$lib/utils/network';
+	import { bracketIPv6Host } from '$lib/utils/endpoint';
 	import { countActiveSystemPeers } from '$lib/utils/serverPeerActivity';
 	import { systemPeerTunnelIP } from '$lib/utils/serverPeerOptions';
 	import { patchSystemServerEnabledInSnapshot, systemServerIsUp } from '$lib/utils/systemServerState';
@@ -296,7 +297,8 @@
 			]);
 			serverConfig = config;
 			ascParams = asc;
-			wanIP = ip;
+			// Заданный у сервера адрес старше WAN — как в .conf с бэкенда.
+			wanIP = bracketIPv6Host(server.endpoint?.trim() || ip);
 			confGeneratorOpen = true;
 		} catch {
 			notifications.error(m.servers_card_conf_load_failed());
@@ -442,8 +444,10 @@
 					<div class="setting-control setting-control-toggle">
 						<Toggle
 							checked={ingressEnabled}
+							controlled
 							onchange={handleToggleIngress}
 							disabled={togglingIngress}
+							loading={togglingIngress}
 							spinner="before"
 						/>
 					</div>
@@ -467,7 +471,7 @@
 				endpoint={server.endpoint}
 				listenPort={server.listenPort}
 				wanIP={builtinWanIP}
-				keenDnsDomain={server.keenDnsDomain}
+				keenDnsDomain={server.keenDnsDirect ? server.keenDnsDomain : ''}
 				loadingWanIP={loadingBuiltinWanIP}
 			/>
 		</ServerSettingsPanel>

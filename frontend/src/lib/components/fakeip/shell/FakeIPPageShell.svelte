@@ -36,6 +36,7 @@
 	import type { TunStack } from '$lib/types';
 	import { singboxRouter } from '$lib/stores/singboxRouter';
 	import { fakeipConfig } from '$lib/stores/fakeipConfig';
+	import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 	import { deviceProxyInstances } from '$lib/stores/deviceproxy';
 	import {
 		bindLiveConnectionsStore,
@@ -91,10 +92,12 @@
 
 	// Тот же WS, что у sb-router LiveConnectionsChip — для счётчика «Соединения».
 	// Возврат из onMount = отпуск на размонтировании.
+	onMount(() => bindLiveConnectionsStore());
+	// Правка FakeIP из другой вкладки или через MCP.
+	onMount(() => onResourceInvalidated('singbox.fakeip', () => void fakeipConfig.loadAll()));
 	onMount(() => {
 		// Чипы Обзор, Outbounds и Rule sets читают стор, но сами его не грузят (F763).
 		void fakeipConfig.loadAll();
-		return bindLiveConnectionsStore();
 	});
 
 	const status = singboxRouter.status;

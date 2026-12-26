@@ -1665,7 +1665,7 @@ func TestWizardAcceptance_DirectKeenDNSUsesWebSocketAndPacketUp(t *testing.T) {
 		DirectHost:       "connect.example.netcraze.club",
 		DirectPort:       8443,
 		TlsDomain:        "www.google.com",
-		CarrierMode:      "https-lanes", // even if caller sends stale default, direct KeenDNS must select websocket
+		CarrierMode:      "https-lanes", // even if caller sends stale default, direct KeenDNS must select websocket-lanes
 		UpstreamDevice:   "direct",
 		TgUpstreamDevice: "direct",
 	}
@@ -1677,8 +1677,8 @@ func TestWizardAcceptance_DirectKeenDNSUsesWebSocketAndPacketUp(t *testing.T) {
 	if planRec.Desired.Mode != "packet-up" || planRec.Desired.UplinkMethod != "POST" {
 		t.Fatalf("expected direct KeenDNS VLESS to select packet-up POST, got mode=%s method=%s", planRec.Desired.Mode, planRec.Desired.UplinkMethod)
 	}
-	if planRec.Desired.CarrierMode != "websocket" {
-		t.Fatalf("expected direct KeenDNS Telegram to select websocket carrier, got %s", planRec.Desired.CarrierMode)
+	if planRec.Desired.CarrierMode != "websocket-lanes" {
+		t.Fatalf("expected direct KeenDNS Telegram to select websocket-lanes carrier, got %s", planRec.Desired.CarrierMode)
 	}
 
 	jobID, err := svc.Apply(ctx, "session-keendns-direct", planRec.PlanID)
@@ -1690,10 +1690,10 @@ func TestWizardAcceptance_DirectKeenDNSUsesWebSocketAndPacketUp(t *testing.T) {
 	if xray.cfg.Mode != "packet-up" || xray.cfg.GetTuning().Preset != "balanced" {
 		t.Fatalf("expected committed Xray packet-up + balanced preset, got mode=%s tuning=%+v", xray.cfg.Mode, xray.cfg.GetTuning())
 	}
-	if tg.cfg.CarrierMode != "websocket" || tg.cfg.NetworkPreset != tgwebproxy.PresetKeenDNS {
-		t.Fatalf("expected committed Tg websocket + keendns preset, got carrier=%s preset=%s", tg.cfg.CarrierMode, tg.cfg.NetworkPreset)
+	if tg.cfg.CarrierMode != "websocket-lanes" || tg.cfg.NetworkPreset != tgwebproxy.PresetKeenDNS {
+		t.Fatalf("expected committed Tg websocket-lanes + keendns preset, got carrier=%s preset=%s", tg.cfg.CarrierMode, tg.cfg.NetworkPreset)
 	}
-	if len(tg.cfg.Endpoints) != 1 || tg.cfg.Endpoints[0].IsCDN || tg.cfg.Endpoints[0].CarrierMode != "websocket" {
-		t.Fatalf("expected committed Tg endpoint[0] non-CDN websocket, got %+v", tg.cfg.Endpoints)
+	if len(tg.cfg.Endpoints) != 1 || tg.cfg.Endpoints[0].IsCDN || tg.cfg.Endpoints[0].CarrierMode != "websocket-lanes" {
+		t.Fatalf("expected committed Tg endpoint[0] non-CDN websocket-lanes, got %+v", tg.cfg.Endpoints)
 	}
 }

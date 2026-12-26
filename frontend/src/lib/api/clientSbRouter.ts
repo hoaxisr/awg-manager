@@ -37,9 +37,24 @@ import type {
 	SingboxRouterWANInterface
 } from '$lib/types';
 import { sanitizeDnsServerForApi } from '$lib/utils/dnsServerDetour';
+import { ApiEntryChangedError, apiErrorCode, type IndexedList } from './clientCore';
 import { SingboxClient } from './clientSingbox';
 
 export class SbRouterClient extends SingboxClient {
+	/**
+	 * Правка строки по номеру. expected — запись, какой её видит панель: сервер
+	 * сверяет её с текущей под этим номером и при несовпадении не меняет ничего.
+	 */
+	private async editEntry<T>(endpoint: string, body: { expected: unknown; [field: string]: unknown }): Promise<T> {
+		try {
+			return await this.request<T>(endpoint, { method: 'POST', body: JSON.stringify(body) });
+		} catch (e) {
+			if (apiErrorCode(e) !== 'ENTRY_CHANGED') throw e;
+			this.onEntryChanged?.(endpoint.startsWith('/singbox/fakeip/') ? 'fakeip' : 'router');
+			throw new ApiEntryChangedError();
+		}
+	}
+
 	// ─────────────────────────────────────────────
 	// #region Sing-box Router (TProxy routing engine)
 	// ─────────────────────────────────────────────
@@ -84,32 +99,20 @@ export class SbRouterClient extends SingboxClient {
 		});
 	}
 
-	async singboxRouterUpdateRule(index: number, rule: SingboxRouterRule): Promise<void> {
-		await this.request('/singbox/router/rules/update', {
-			method: 'POST',
-			body: JSON.stringify({ index, rule }),
-		});
+	async singboxRouterUpdateRule(index: number, rule: SingboxRouterRule, expected: SingboxRouterRule): Promise<void> {
+		await this.editEntry('/singbox/router/rules/update', { index, rule, expected });
 	}
 
-	async singboxRouterDeleteRule(index: number): Promise<void> {
-		await this.request('/singbox/router/rules/delete', {
-			method: 'POST',
-			body: JSON.stringify({ index }),
-		});
+	async singboxRouterDeleteRule(index: number, expected: SingboxRouterRule): Promise<void> {
+		await this.editEntry('/singbox/router/rules/delete', { index, expected });
 	}
 
-	async singboxRouterMoveRule(from: number, to: number): Promise<void> {
-		await this.request('/singbox/router/rules/move', {
-			method: 'POST',
-			body: JSON.stringify({ from, to }),
-		});
+	async singboxRouterMoveRule(from: number, to: number, expected: SingboxRouterRule): Promise<void> {
+		await this.editEntry('/singbox/router/rules/move', { from, to, expected });
 	}
 
-	async singboxRouterBulkOutbound(indices: number[], outbound: string): Promise<{ updated: number }> {
-		return this.request('/singbox/router/rules/bulk-outbound', {
-			method: 'POST',
-			body: JSON.stringify({ indices, outbound }),
-		});
+	async singboxRouterBulkOutbound(indices: number[], outbound: string, expected: SingboxRouterRule[]): Promise<{ updated: number }> {
+		return this.editEntry('/singbox/router/rules/bulk-outbound', { indices, outbound, expected });
 	}
 
 	async singboxRouterBulkDetour(tags: string[], downloadDetour: string): Promise<{ updated: number }> {
@@ -351,32 +354,20 @@ export class SbRouterClient extends SingboxClient {
 		});
 	}
 
-	async singboxRouterUpdateDNSRule(index: number, rule: SingboxRouterDNSRule): Promise<void> {
-		await this.request('/singbox/router/dns/rules/update', {
-			method: 'POST',
-			body: JSON.stringify({ index, rule }),
-		});
+	async singboxRouterUpdateDNSRule(index: number, rule: SingboxRouterDNSRule, expected: SingboxRouterDNSRule): Promise<void> {
+		await this.editEntry('/singbox/router/dns/rules/update', { index, rule, expected });
 	}
 
-	async singboxRouterDeleteDNSRule(index: number): Promise<void> {
-		await this.request('/singbox/router/dns/rules/delete', {
-			method: 'POST',
-			body: JSON.stringify({ index }),
-		});
+	async singboxRouterDeleteDNSRule(index: number, expected: SingboxRouterDNSRule): Promise<void> {
+		await this.editEntry('/singbox/router/dns/rules/delete', { index, expected });
 	}
 
-	async singboxRouterMoveDNSRule(from: number, to: number): Promise<void> {
-		await this.request('/singbox/router/dns/rules/move', {
-			method: 'POST',
-			body: JSON.stringify({ from, to }),
-		});
+	async singboxRouterMoveDNSRule(from: number, to: number, expected: SingboxRouterDNSRule): Promise<void> {
+		await this.editEntry('/singbox/router/dns/rules/move', { from, to, expected });
 	}
 
-	async singboxRouterMoveDNSServer(from: number, to: number): Promise<void> {
-		await this.request('/singbox/router/dns/servers/move', {
-			method: 'POST',
-			body: JSON.stringify({ from, to }),
-		});
+	async singboxRouterMoveDNSServer(from: number, to: number, expected: SingboxRouterDNSServer): Promise<void> {
+		await this.editEntry('/singbox/router/dns/servers/move', { from, to, expected });
 	}
 
 	async singboxRouterListDNSRewrites(): Promise<SingboxRouterDNSRewrite[]> {
@@ -390,25 +381,16 @@ export class SbRouterClient extends SingboxClient {
 		});
 	}
 
-	async singboxRouterUpdateDNSRewrite(index: number, rewrite: SingboxRouterDNSRewrite): Promise<void> {
-		await this.request('/singbox/router/dns/rewrites/update', {
-			method: 'POST',
-			body: JSON.stringify({ index, rewrite }),
-		});
+	async singboxRouterUpdateDNSRewrite(index: number, rewrite: SingboxRouterDNSRewrite, expected: SingboxRouterDNSRewrite): Promise<void> {
+		await this.editEntry('/singbox/router/dns/rewrites/update', { index, rewrite, expected });
 	}
 
-	async singboxRouterDeleteDNSRewrite(index: number): Promise<void> {
-		await this.request('/singbox/router/dns/rewrites/delete', {
-			method: 'POST',
-			body: JSON.stringify({ index }),
-		});
+	async singboxRouterDeleteDNSRewrite(index: number, expected: SingboxRouterDNSRewrite): Promise<void> {
+		await this.editEntry('/singbox/router/dns/rewrites/delete', { index, expected });
 	}
 
-	async singboxRouterMoveDNSRewrite(from: number, to: number): Promise<void> {
-		await this.request('/singbox/router/dns/rewrites/move', {
-			method: 'POST',
-			body: JSON.stringify({ from, to }),
-		});
+	async singboxRouterMoveDNSRewrite(from: number, to: number, expected: SingboxRouterDNSRewrite): Promise<void> {
+		await this.editEntry('/singbox/router/dns/rewrites/move', { from, to, expected });
 	}
 
 	async singboxRouterGetDNSGlobals(): Promise<SingboxRouterDNSGlobals> {
@@ -572,11 +554,8 @@ export class SbRouterClient extends SingboxClient {
 		});
 	}
 
-	async singboxFakeIPMoveDNSServer(from: number, to: number): Promise<void> {
-		await this.request('/singbox/fakeip/config/dns/servers/move', {
-			method: 'POST',
-			body: JSON.stringify({ from, to }),
-		});
+	async singboxFakeIPMoveDNSServer(from: number, to: number, expected: SingboxRouterDNSServer): Promise<void> {
+		await this.editEntry('/singbox/fakeip/config/dns/servers/move', { from, to, expected });
 	}
 
 	async singboxFakeIPListDNSRules(): Promise<SingboxRouterDNSRule[]> {
@@ -590,25 +569,16 @@ export class SbRouterClient extends SingboxClient {
 		});
 	}
 
-	async singboxFakeIPUpdateDNSRule(index: number, rule: SingboxRouterDNSRule): Promise<void> {
-		await this.request('/singbox/fakeip/config/dns/rules/update', {
-			method: 'POST',
-			body: JSON.stringify({ index, rule }),
-		});
+	async singboxFakeIPUpdateDNSRule(index: number, rule: SingboxRouterDNSRule, expected: SingboxRouterDNSRule): Promise<void> {
+		await this.editEntry('/singbox/fakeip/config/dns/rules/update', { index, rule, expected });
 	}
 
-	async singboxFakeIPDeleteDNSRule(index: number): Promise<void> {
-		await this.request('/singbox/fakeip/config/dns/rules/delete', {
-			method: 'POST',
-			body: JSON.stringify({ index }),
-		});
+	async singboxFakeIPDeleteDNSRule(index: number, expected: SingboxRouterDNSRule): Promise<void> {
+		await this.editEntry('/singbox/fakeip/config/dns/rules/delete', { index, expected });
 	}
 
-	async singboxFakeIPMoveDNSRule(from: number, to: number): Promise<void> {
-		await this.request('/singbox/fakeip/config/dns/rules/move', {
-			method: 'POST',
-			body: JSON.stringify({ from, to }),
-		});
+	async singboxFakeIPMoveDNSRule(from: number, to: number, expected: SingboxRouterDNSRule): Promise<void> {
+		await this.editEntry('/singbox/fakeip/config/dns/rules/move', { from, to, expected });
 	}
 
 	async singboxFakeIPGetDNSGlobals(): Promise<SingboxRouterDNSGlobals> {
@@ -633,32 +603,20 @@ export class SbRouterClient extends SingboxClient {
 		});
 	}
 
-	async singboxFakeIPUpdateRule(index: number, rule: SingboxRouterRule): Promise<void> {
-		await this.request('/singbox/fakeip/config/rules/update', {
-			method: 'POST',
-			body: JSON.stringify({ index, rule }),
-		});
+	async singboxFakeIPUpdateRule(index: number, rule: SingboxRouterRule, expected: SingboxRouterRule): Promise<void> {
+		await this.editEntry('/singbox/fakeip/config/rules/update', { index, rule, expected });
 	}
 
-	async singboxFakeIPDeleteRule(index: number): Promise<void> {
-		await this.request('/singbox/fakeip/config/rules/delete', {
-			method: 'POST',
-			body: JSON.stringify({ index }),
-		});
+	async singboxFakeIPDeleteRule(index: number, expected: SingboxRouterRule): Promise<void> {
+		await this.editEntry('/singbox/fakeip/config/rules/delete', { index, expected });
 	}
 
-	async singboxFakeIPMoveRule(from: number, to: number): Promise<void> {
-		await this.request('/singbox/fakeip/config/rules/move', {
-			method: 'POST',
-			body: JSON.stringify({ from, to }),
-		});
+	async singboxFakeIPMoveRule(from: number, to: number, expected: SingboxRouterRule): Promise<void> {
+		await this.editEntry('/singbox/fakeip/config/rules/move', { from, to, expected });
 	}
 
-	async singboxFakeIPBulkOutbound(indices: number[], outbound: string): Promise<{ updated: number }> {
-		return this.request('/singbox/fakeip/config/rules/bulk-outbound', {
-			method: 'POST',
-			body: JSON.stringify({ indices, outbound }),
-		});
+	async singboxFakeIPBulkOutbound(indices: number[], outbound: string, expected: SingboxRouterRule[]): Promise<{ updated: number }> {
+		return this.editEntry('/singbox/fakeip/config/rules/bulk-outbound', { indices, outbound, expected });
 	}
 
 	async singboxFakeIPBulkDetour(tags: string[], downloadDetour: string): Promise<{ updated: number }> {

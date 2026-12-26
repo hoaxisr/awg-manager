@@ -21,6 +21,16 @@ describe('Toggle', () => {
 		expect(input.checked).toBe(false);
 	});
 
+	it('занятый переключатель с клавиатуры не перекидывается', async () => {
+		const onchange = vi.fn();
+		const { container } = render(Toggle, { props: { checked: true, loading: true, onchange } });
+		const input = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+		// Пробел в браузере — это click на поле: pointer-events его не гасит.
+		await fireEvent.click(input);
+		expect(input.checked).toBe(true);
+		expect(onchange).not.toHaveBeenCalled();
+	});
+
 	it('default (uncontrolled): click commits checked optimistically', async () => {
 		const onchange = vi.fn();
 		const { container } = render(Toggle, {

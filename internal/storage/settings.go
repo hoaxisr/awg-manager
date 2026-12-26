@@ -264,6 +264,14 @@ func (s *SettingsStore) Load() (*Settings, error) {
 		needsSave = true
 	}
 
+	// Self-heal уровня интерфейса: сборка 3.0, не знающая поля, сохраняет файл
+	// без него, оставляя схему текущей, — миграция его уже не поставит, а с
+	// пустым уровнем панель теряет меню и подписку на события.
+	if lvl := NormalizeUsageLevel(settings.UsageLevel); lvl != settings.UsageLevel {
+		settings.UsageLevel = lvl
+		needsSave = true
+	}
+
 	// Self-heal ingress-ref'ы, оставшиеся от удалённых managed-серверов
 	// (#670). Безусловно, как дедуп выше: миграцией не обойтись — ref мог
 	// осироветь и после апгрейда.

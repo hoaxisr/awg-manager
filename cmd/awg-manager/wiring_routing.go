@@ -75,6 +75,9 @@ func (a *app) setupOrchestrator() {
 		slog.Default().With("component", "managed"),
 		a.loggingService,
 	)
+	// ASC сервера, изменённый в веб-морде или CLI, — в запись сразу, а не на
+	// следующем старте демона.
+	a.ndmsSaveCoord.SetForeignSaved(func() { a.managedService.SyncServerASC(context.Background()) })
 
 	// Static route service — wired to NDMS RouteCommands.
 	a.staticRouteService = staticroute.New(a.staticRouteStore, a.ndmsCommands.Routes, a.ndmsQueries.Interfaces, a.ndmsQueries.StaticRoutes, a.catalog, a.loggingService)

@@ -1,12 +1,15 @@
 package command
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms"
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
@@ -351,6 +354,124 @@ func (c *WireguardCommands) SetPeerEndpoint(ctx context.Context, iface query.Con
 	}
 	return postMutationChecked(ctx, c.poster, c.save, payload, "set peer endpoint "+ifaceName,
 		func() { c.invalidateServer(ifaceName) })
+}
+
+// RenewPeerEndpoint — SetPeerEndpoint для запущенного интерфейса: пир снимается
+// и ставится заново с новым endpoint. У прежнего жив сеанс со старым сервером, и
+// новый молчал бы ~16 с (F1079). Остальные поля — из rc; прочитались не целиком
+// или пир отключён (rcPeer) — пир не трогаем, меняется только endpoint.
+//
+// Сети и keepalive — вторым запросом, когда NDMS отдаст ядру адрес сервера
+// (query.PeerStore.WaitEndpoint): с ними пир начинает рукопожатие. Не дождались
+// — warn, смена продолжается.
+func (c *WireguardCommands) RenewPeerEndpoint(ctx context.Context, iface query.Confirmed, pubKey, endpoint string, warn func(error)) error {
+	if c.queries == nil || c.queries.WGServers == nil || c.queries.Peers == nil {
+		return fmt.Errorf("wireguard server store not wired")
+	}
+	raw, err := c.queries.WGServers.PeerRCRaw(ctx, iface, pubKey)
+	if err != nil {
+		return fmt.Errorf("check peer on router: %w", err)
+	}
+	old, ok := parseRCPeer(raw)
+	// IPv6 NDMS в endpoint не принимает: снимать под него пира нельзя.
+	addr, addrErr := netip.ParseAddrPort(endpoint)
+	if !ok || addrErr != nil || !addr.Addr().Is4() || old.Endpoint.Address == endpoint {
+		return c.SetPeerEndpoint(ctx, iface, pubKey, endpoint)
+	}
+
+	ifaceName := iface.Name()
+	op := "renew peer " + ifaceName
+	post := func(ctx context.Context, peers ...any) error {
+		cmds := make([]any, len(peers))
+		for i, p := range peers {
+			cmds[i] = map[string]any{"interface": map[string]any{
+				ifaceName: map[string]any{"wireguard": map[string]any{"peer": []any{p}}},
+			}}
+		}
+		return postMutationChecked(ctx, c.poster, c.save, cmds, op, func() { c.invalidateServer(ifaceName) })
+	}
+	// Отмена запроса не должна оставить интерфейс между «пир снят» и «поставлен».
+	// Предел — на замену целиком, а не по таймауту на запрос; у возврата он свой:
+	// исчерпан чаще всего уже первый.
+	detached := context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(detached, renewPeerLimit)
+	defer cancel()
+	restore := func(err error) error {
+		ctx, cancel := context.WithTimeout(detached, renewPeerLimit)
+		defer cancel()
+		if rErr := post(ctx, old); rErr != nil {
+			return errors.Join(err, fmt.Errorf("прежний пир не возвращён: %w", rErr))
+		}
+		return err
+	}
+	// comment — в обоих: частичная правка пира без него стирает описание.
+	first := rcPeer{Key: pubKey, Comment: old.Comment, PresharedKey: old.PresharedKey,
+		Endpoint: &rcEndpoint{Address: endpoint}, Connect: old.Connect}
+	if err := post(ctx, map[string]any{"key": pubKey, "no": true}, first); err != nil {
+		return restore(err)
+	}
+	if err := c.queries.Peers.WaitEndpoint(ctx, iface, pubKey, endpoint); err != nil {
+		warn(err)
+	}
+	if err := post(ctx, rcPeer{Key: pubKey, Comment: old.Comment, AllowIPs: old.AllowIPs, Keepalive: old.Keepalive}); err != nil {
+		return restore(err)
+	}
+	return nil
+}
+
+// renewPeerLimit — предел RenewPeerEndpoint на зависшем RCI.
+const renewPeerLimit = 30 * time.Second
+
+// rcPeer — пир rc в форме команды. Состав закрытый: незнакомое поле — пир
+// прочитан не целиком, и пересоздание его потеряло бы.
+type rcPeer struct {
+	Key          string          `json:"key"`
+	Comment      string          `json:"comment,omitempty"`
+	PresharedKey string          `json:"preshared-key,omitempty"`
+	Endpoint     *rcEndpoint     `json:"endpoint,omitempty"`
+	AllowIPs     []rcAllowIP     `json:"allow-ips,omitempty"`
+	Keepalive    json.RawMessage `json:"keepalive-interval,omitempty"`
+	Connect      *rcConnect      `json:"connect,omitempty"`
+}
+
+type rcConnect struct {
+	Via string `json:"via"`
+	No  bool   `json:"no,omitempty"`
+}
+
+type rcEndpoint struct {
+	Address string `json:"address"`
+}
+
+type rcAllowIP struct {
+	Address string `json:"address"`
+	Mask    string `json:"mask"`
+}
+
+// parseRCPeer — false, если пира по записи rc целиком не поставить: незнакомое
+// поле, нет endpoint или сетей, PSK не читается (не ключ). Формы connect (KN-1810,
+// NDMS 5.2.2): поля нет — подключён без привязки, {"via":"PPPoE0"} — с ней,
+// {"no":true} — отключён пользователем: тоже false, поставленный заново пир
+// мог бы подключиться, а сеанса, который надо рвать, у отключённого нет.
+func parseRCPeer(raw json.RawMessage) (rcPeer, bool) {
+	var p rcPeer
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&p) != nil || p.Endpoint == nil || len(p.AllowIPs) == 0 {
+		return rcPeer{}, false
+	}
+	if p.PresharedKey != "" {
+		if key, err := base64.StdEncoding.DecodeString(p.PresharedKey); err != nil || len(key) != 32 {
+			return rcPeer{}, false
+		}
+	}
+	switch {
+	case p.Connect == nil:
+		p.Connect = &rcConnect{} // {"via":""} — подключить без привязки
+	case p.Connect.No || p.Connect.Via == "":
+		return rcPeer{}, false
+	}
+	return p, true
 }
 
 // SetPeerConnectVia задаёт маршрут подключения пира системного WireGuard-туннеля

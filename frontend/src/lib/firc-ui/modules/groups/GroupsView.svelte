@@ -26,6 +26,7 @@
   } from "./groups.svelte";
 
   import { GroupsCollapse, GroupsExpand } from "../../components/ui/icons";
+  import { answerMode } from "../../data/iface-choices";
   import { dnd_state, droppable } from "../../lib/dnd";
   import { type Group, type Rule } from "../../types";
   import { toast } from "../../utils/events";
@@ -148,7 +149,12 @@
 
   $effect(() => {
     const fe = store.groupFieldError;
-    if (!fe || groupDialog.open || !fe.field.startsWith("resolve")) return;
+    if (
+      !fe ||
+      groupDialog.open ||
+      !(fe.field.startsWith("resolve") || fe.field === "check" || fe.field === "lists.fetchVia")
+    )
+      return;
     const idx = store.data.findIndex((g) => g.id === fe.group);
     if (idx >= 0) openGroupSettings(idx);
   });
@@ -606,6 +612,18 @@
   store.groupFieldError.field.startsWith("resolve")
     ? store.groupFieldError.error
     : null}
+  checkError={store.groupFieldError &&
+  groupDialog.groupIndex !== null &&
+  store.data[groupDialog.groupIndex]?.id === store.groupFieldError.group &&
+  store.groupFieldError.field === "check"
+    ? store.groupFieldError.error
+    : null}
+  listsError={store.groupFieldError &&
+  groupDialog.groupIndex !== null &&
+  store.data[groupDialog.groupIndex]?.id === store.groupFieldError.group &&
+  store.groupFieldError.field === "lists.fetchVia"
+    ? store.groupFieldError.error
+    : null}
   live={groupDialog.mode === "edit" && groupDialog.groupIndex !== null
     ? store.liveOf(store.data[groupDialog.groupIndex]?.id ?? "")
     : undefined}
@@ -616,6 +634,9 @@
 <ImportRulesDialog
   open={importRulesModal.open}
   group_index={importRulesModal.groupIndex}
+  mode={importRulesModal.groupIndex !== null && store.data[importRulesModal.groupIndex]
+    ? answerMode(store.data[importRulesModal.groupIndex])
+    : "none"}
   on:close={closeImportRulesModal}
   on:import={handleImportRules}
 />

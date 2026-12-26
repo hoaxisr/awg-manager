@@ -54,7 +54,7 @@ type TunnelStatus struct {
 // Zero value (Status="") means "disabled" — callers should treat empty status as disabled.
 type TunnelPingInfo struct {
 	Status        string `json:"status"`        // "alive", "recovering", "disabled"
-	RestartCount  int    `json:"restartCount"`  // link toggle attempts
+	RestartCount  int    `json:"restartCount"`  // kernel: repair attempts in a row (no restart); nativewg: NDMS restarts
 	FailCount     int    `json:"failCount"`     // current consecutive failures
 	FailThreshold int    `json:"failThreshold"` // threshold for link toggle
 }

@@ -1,24 +1,21 @@
 <script lang="ts">
   import { m } from '$lib/i18n';
   import { parsePortsString, serializePorts, parseDraftEntries, portKey, portLabel, type PortEntry } from '$lib/utils/ports';
+  import { createChipEdits } from './chipEdits.svelte';
 
   interface Props {
     value: string;
-    onChange: (next: string) => void;
+    /** Сохраняет список; false — сервер отказал. */
+    onChange: (next: string) => Promise<boolean>;
     inputId?: string;
   }
   let { value, onChange, inputId }: Props = $props();
 
-  // Optimistic local state, not a pure $derived of `value`: onChange persists
-  // asynchronously (PUT + store reload), so `value` lags. Mutating chips
-  // synchronously on each add/remove lets back-to-back actions see prior
-  // changes — without this, two rapid adds both read a stale list and the
-  // second overwrites the first. The $effect re-syncs from `value` on external
-  // change (initial load, other editors, server reconcile).
-  let chips = $state<PortEntry[]>([]);
-  $effect(() => {
-    chips = parsePortsString(value);
-  });
+  const edits = createChipEdits(
+    () => parsePortsString(value),
+    (next) => onChange(serializePorts(next)),
+  );
+  const chips = $derived(edits.list);
 
   let draft = $state('');
   let error = $state('');
@@ -33,19 +30,14 @@
     }
     // Accept the whole draft or none; drop entries already present (existing
     // chips or duplicates within the same paste).
-    const seen = new Set(chips.map(portKey));
-    const additions: PortEntry[] = [];
-    for (const e of r.entries) {
-      const k = portKey(e);
-      if (seen.has(k)) continue;
-      seen.add(k);
-      additions.push(e);
-    }
+    const add = (list: PortEntry[]) => {
+      const seen = new Set(list.map(portKey));
+      return [...list, ...r.entries.filter((e) => !seen.has(portKey(e)) && seen.add(portKey(e)))];
+    };
     draft = '';
     error = '';
-    if (additions.length === 0) return;
-    chips = [...chips, ...additions];
-    onChange(serializePorts(chips));
+    if (add(chips).length === chips.length) return;
+    void edits.apply(add);
   }
 
   function onKeydown(e: KeyboardEvent) {
@@ -56,8 +48,7 @@
   }
 
   function remove(c: PortEntry) {
-    chips = chips.filter((x) => portKey(x) !== portKey(c));
-    onChange(serializePorts(chips));
+    void edits.apply((list) => list.filter((x) => portKey(x) !== portKey(c)));
   }
 </script>
 

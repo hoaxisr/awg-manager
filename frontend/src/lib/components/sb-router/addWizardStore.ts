@@ -3,6 +3,7 @@ import { goto } from '$app/navigation';
 import { closeTrace } from './traceStore';
 import { clearSelection } from './templatesStore';
 import type { WizardEditMode } from './ruleWizardPrefill';
+import type { SingboxRouterRule } from '$lib/types';
 
 export type OutboundCategory = 'tunnel' | 'direct' | 'block';
 export type WizardCompositeMode = 'urltest' | 'fallback' | 'selector';
@@ -20,7 +21,8 @@ const categoryW: Writable<OutboundCategory | null> = writable(null);
 const tunnelW: Writable<string[]> = writable([]);
 const compositeModeW: Writable<WizardCompositeMode> = writable('urltest');
 const customW: Writable<CustomMatcherFields> = writable(emptyCustom());
-const editRuleIndexW: Writable<number | null> = writable(null);
+/** rule — правило, каким оно было при открытии визарда: сервер сверяет его с текущим. */
+const editRuleW: Writable<{ index: number; rule: SingboxRouterRule } | null> = writable(null);
 const editModeW: Writable<WizardEditMode | null> = writable(null);
 const existingInlineRuleSetTagW: Writable<string | null> = writable(null);
 const wasInlineTextW: Writable<boolean> = writable(false);
@@ -30,7 +32,7 @@ export const wizardOutboundCategory: Readable<OutboundCategory | null> = { subsc
 export const wizardTunnelTags: Readable<string[]> = { subscribe: tunnelW.subscribe };
 export const wizardCompositeMode: Readable<WizardCompositeMode> = { subscribe: compositeModeW.subscribe };
 export const wizardCustom: Readable<CustomMatcherFields> = { subscribe: customW.subscribe };
-export const wizardEditRuleIndex: Readable<number | null> = { subscribe: editRuleIndexW.subscribe };
+export const wizardEditRule: Readable<{ index: number; rule: SingboxRouterRule } | null> = { subscribe: editRuleW.subscribe };
 export const wizardEditMode: Readable<WizardEditMode | null> = { subscribe: editModeW.subscribe };
 export const wizardExistingInlineRuleSetTag: Readable<string | null> = {
   subscribe: existingInlineRuleSetTagW.subscribe,
@@ -62,7 +64,7 @@ function replaceWizardUrlClosed(): void {
 }
 
 function clearEditState(): void {
-  editRuleIndexW.set(null);
+  editRuleW.set(null);
   editModeW.set(null);
   existingInlineRuleSetTagW.set(null);
   wasInlineTextW.set(false);
@@ -97,6 +99,7 @@ export function openAddWizard(): void {
 
 export function openEditWizard(
   ruleIndex: number,
+  rule: SingboxRouterRule,
   prefill: {
     editMode: WizardEditMode;
     rulesList: string;
@@ -108,7 +111,7 @@ export function openEditWizard(
   },
 ): void {
   closeTrace();
-  editRuleIndexW.set(ruleIndex);
+  editRuleW.set({ index: ruleIndex, rule });
   editModeW.set(prefill.editMode);
   existingInlineRuleSetTagW.set(prefill.existingInlineRuleSetTag ?? null);
   wasInlineTextW.set(prefill.wasInlineText ?? false);
@@ -118,6 +121,11 @@ export function openEditWizard(
   customW.set({ rulesList: prefill.rulesList });
   openW.set(true);
   pushWizardUrl();
+}
+
+/** Мастер записал правило, но правка ещё не закончена: повтор сверяется с записанным. */
+export function setWizardEditRule(rule: SingboxRouterRule): void {
+  editRuleW.update((edit) => edit && { ...edit, rule });
 }
 
 export function closeAddWizard(): void {

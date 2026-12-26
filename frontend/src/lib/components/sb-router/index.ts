@@ -95,7 +95,7 @@ export {
   wizardTunnelTags,
   wizardCompositeMode,
   wizardCustom,
-  wizardEditRuleIndex,
+  wizardEditRule,
   wizardEditMode,
   wizardExistingInlineRuleSetTag,
   wizardWasInlineText,

@@ -63,6 +63,17 @@ export const SECTIONS: Section[] = [
         ],
       ),
       row(
+        () => t("Strip HTTPS records"),
+        () => t("For names no group routes: browsers get no ECH and send the real name"),
+        [
+          {
+            key: "app.dnsProxy.dropHttps",
+            label: () => t("Strip HTTPS records"),
+            control: { kind: "switch" },
+          },
+        ],
+      ),
+      row(
         () => t("TTL of answers outside the rules"),
         () =>
           t(
@@ -97,6 +108,17 @@ export const SECTIONS: Section[] = [
           {
             key: "app.dnsProxy.timeout",
             label: () => t("Query timeout"),
+            control: { kind: "number", unit: () => t("ms") },
+          },
+        ],
+      ),
+      row(
+        () => t("Group DNS timeout"),
+        () => t("how long the group's resolver is waited for; without fallback, until SERVFAIL"),
+        [
+          {
+            key: "app.dnsProxy.groupTimeout",
+            label: () => t("Group DNS timeout"),
             control: { kind: "number", unit: () => t("ms") },
           },
         ],
@@ -454,6 +476,20 @@ export const SECTIONS: Section[] = [
           {
             key: "app.check.interval",
             label: () => t("Check interval"),
+            control: { kind: "number", unit: () => t("s") },
+          },
+        ],
+      ),
+      row(
+        () => t("Service check interval"),
+        () =>
+          t(
+            "Seconds between two checks of a group's check URL through one node, 300 to 86400 seconds",
+          ),
+        [
+          {
+            key: "app.check.serviceInterval",
+            label: () => t("Service check interval"),
             control: { kind: "number", unit: () => t("s") },
           },
         ],

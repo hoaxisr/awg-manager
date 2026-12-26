@@ -304,4 +304,6 @@ type TunnelRef struct {
 	ViaLabel      string     `json:"viaLabel,omitempty"`
 	ViaEndpoint   string     `json:"viaEndpoint,omitempty"`
 	ViaRunning    bool       `json:"viaRunning,omitempty"`
+	// StartError — туннель создан, но не запустился; заполняет только Create.
+	StartError string `json:"startError,omitempty"`
 }

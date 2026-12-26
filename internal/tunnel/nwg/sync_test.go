@@ -85,7 +85,7 @@ func TestSyncPeer_NoPreviousKey_OnlyAddsPeer(t *testing.T) {
 		},
 	}
 
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, ""); err != nil {
+	if _, err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 	if len(cs.bodies) != 1 {
@@ -110,7 +110,7 @@ func TestSyncPeer_HostnameGoesToNDMSResolved(t *testing.T) {
 			Endpoint:  "vpn.example.com:51820",
 		},
 	}
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, ""); err != nil {
+	if _, err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 
@@ -138,7 +138,7 @@ func TestSyncPeer_ResolveFailureLeavesEndpointUntouched(t *testing.T) {
 			Endpoint:  "vpn.example.com:51820",
 		},
 	}
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, ""); err != nil {
+	if _, err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 
@@ -166,7 +166,7 @@ func TestSyncPeer_ProxyFirmwareLeavesEndpointToKmod(t *testing.T) {
 			Endpoint:  "vpn.example.com:51820",
 		},
 	}
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, ""); err != nil {
+	if _, err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 
@@ -190,7 +190,7 @@ func TestSyncPeer_SameKey_DoesNotRemovePeer(t *testing.T) {
 		},
 	}
 
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, sameKey); err != nil {
+	if _, err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, stored.Peer, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
 	if len(cs.bodies) != 1 {
@@ -269,11 +269,12 @@ func TestSyncPeer_DifferentPreviousKey_RemovesOldPeer(t *testing.T) {
 		},
 	}
 
-	if err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, oldKey); err != nil {
+	if _, err := op.SyncPeer(context.Background(), ifaceOf(stored), stored, storage.AWGPeer{PublicKey: oldKey}, true); err != nil {
 		t.Fatalf("SyncPeer: %v", err)
 	}
-	if len(cs.bodies) != 1 {
-		t.Fatalf("want 1 POST batch, got %d (bodies=%v)", len(cs.bodies), cs.bodies)
+	// Второй батч — сети и keepalive нового пира (F1079).
+	if len(cs.bodies) != 2 {
+		t.Fatalf("want 2 POST batches, got %d (bodies=%v)", len(cs.bodies), cs.bodies)
 	}
 
 	body := cs.bodies[0]

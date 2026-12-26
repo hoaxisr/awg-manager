@@ -598,7 +598,7 @@ func (s *Service) UpdateConfig(cfg Config) error {
 			}
 		}
 	}
-	if len(cfg.Endpoints) > 0 {
+	if cfg.Endpoints != nil {
 		s.config.Endpoints = make([]EndpointConfig, len(cfg.Endpoints))
 		copy(s.config.Endpoints, cfg.Endpoints)
 		NormalizeEndpoints(&s.config)
@@ -887,9 +887,8 @@ func (s *Service) UpdatePublicDomain(domain string) error {
 		knownMap := make(map[string]bool)
 		originMap := make(map[string]bool)
 		for i := range s.config.Endpoints {
-			epDom := strings.ToLower(strings.TrimSpace(s.config.Endpoints[i].PublicDomain))
-			if epDom != "" {
-				knownMap[epDom] = true
+			for _, d := range strings.Split(s.config.Endpoints[i].PublicDomain, ",") {
+				knownMap[strings.ToLower(strings.TrimSpace(d))] = true
 			}
 			orig := strings.ToLower(strings.TrimSpace(s.config.Endpoints[i].OriginHost))
 			if orig != "" {

@@ -17,7 +17,7 @@ func TestCheckedEditsRefuseStaleEntry(t *testing.T) {
 			svc := NewService(store, orch)
 			revision := Revision(store.items)
 			changed := DNSRewrite{Pattern: original.Pattern, IPs: []string{"192.0.2.2"}}
-			if err := svc.Update(0, changed); err != nil {
+			if err := svc.Update(0, changed, nil); err != nil {
 				t.Fatal(err)
 			}
 			calls := orch.saveCalls
@@ -42,7 +42,7 @@ func TestCheckedEditsRefuseShiftOntoIdenticalDuplicate(t *testing.T) {
 			orch := newFakeOrch()
 			svc := NewService(store, orch)
 			revision := Revision(store.items)
-			if err := svc.Delete(0); err != nil {
+			if err := svc.Delete(0, nil); err != nil {
 				t.Fatal(err)
 			} // REST removes the originally selected entry.
 			calls := orch.saveCalls

@@ -1,6 +1,6 @@
 import type { DnsResolverSource } from "../../data/events.svelte";
 
-import { BLOCK, DNS, isSink } from "../../data/iface-choices";
+import { answersItself, BLOCK, DNS } from "../../data/iface-choices";
 import {
   DEFAULT_RESOLVE,
   type BlockAnswer,
@@ -10,7 +10,7 @@ import {
 } from "../../types";
 import type { ResolverListProblem } from "../../utils/resolver-validators";
 import { failureNote, resolverNote } from "../logs/journal";
-import { ifaceList } from "./iface-list";
+import { ifaceList, isHostsGroup } from "./iface-list";
 import { clockMinutes } from "./live-state";
 
 export type DnsMode = "auto" | "own" | "off";
@@ -32,10 +32,27 @@ export function resolveOf(mode: DnsMode, server: string): GroupResolve {
   return { tunnel: true, server: "" };
 }
 
+export function hasGroupResolver(group: {
+  interface: string | string[];
+  resolve?: object;
+}): boolean {
+  if (group.interface === DNS) return true;
+  return (
+    !ifaceList(group).some(answersItself) &&
+    (group.resolve as Partial<GroupResolve> | undefined)?.tunnel !== false
+  );
+}
+
+export function noFallback(
+  group: { interface: string | string[]; resolve?: GroupResolve } | undefined,
+): boolean {
+  return group !== undefined && hasGroupResolver(group) && group.resolve?.fallback === false;
+}
+
 export function sharedResolve(
   groups: readonly { interface: string | string[]; resolve: GroupResolve }[],
 ): GroupResolve | null {
-  const open = groups.filter((g) => !ifaceList(g).some(isSink));
+  const open = groups.filter((g) => !ifaceList(g).some(answersItself));
   if (open.length === 0) return null;
   const { tunnel, server } = open[0].resolve;
   const same = open.every((g) => g.resolve.tunnel === tunnel && g.resolve.server === server);
@@ -55,14 +72,14 @@ export function serverProblemText(
     return named(t("This address cannot be a DNS server (0.0.0.0, 127.x, ::, ::1)"));
   if (problem === "mapped") return named(t("Write the IPv4 address itself"));
   if (problem === "url")
-    return named(t("A link must look like https://host/path, without a query"));
+    return named(t("A link must look like https://host/path or tls://host[:port][#sni]"));
   if (problem === "duplicate") return t("{entry} is written twice").replace("{entry}", entry);
   if (problem === "too-many") return t("At most four servers");
   if (problem === "syntax" && entry.includes(" "))
     return named(t("Separate the servers with commas"));
   if (problem === "syntax" || problem === "empty")
     return t(
-      "One to four servers separated by commas: address, address:port, [IPv6]:port or https://host/path",
+      "One to four servers separated by commas: address, address:port, [IPv6]:port, https://host/path or tls://host[:port][#sni]",
     );
   return "";
 }
@@ -111,8 +128,9 @@ export function submittedResolve(
   fallbackOn = true,
 ): GroupResolve {
   if (iface === DNS) return { tunnel: true, server: server.trim(), fallback: fallbackOn };
-  if (isSink(iface)) return original ?? DEFAULT_RESOLVE();
-  return resolveOf(mode, server);
+  if (answersItself(iface)) return original ?? DEFAULT_RESOLVE();
+  const resolve = resolveOf(mode, server);
+  return resolve.tunnel ? { ...resolve, fallback: fallbackOn } : resolve;
 }
 
 const BLOCK_CODE: Record<BlockAnswer, string> = {
@@ -140,7 +158,8 @@ export function resolverTag(
   if (group?.interface === BLOCK) {
     return t("DNS: blocking · {code}").replace("{code}", blockCode(group.block));
   }
-  if (pending && group?.resolve && !ifaceList(group).some(isSink)) {
+  if (group && isHostsGroup(group)) return t("DNS: own answers");
+  if (pending && group?.resolve && !ifaceList(group).some(answersItself)) {
     const mode = modeOf(group.resolve);
     if (mode === "off") return t("DNS: not through the tunnel");
     if (mode === "auto") return `${t("DNS")}: ${t("Through the tunnel — automatic")}`;
@@ -156,7 +175,8 @@ export function resolverTag(
   }
   if (!r) return null;
   if (r.source === "off") return t("DNS: not through the tunnel");
-  if (r.servers.length === 0) return t("DNS: common upstream");
+  if (r.servers.length === 0)
+    return noFallback(group) ? t("DNS: no resolver — SERVFAIL") : t("DNS: common upstream");
   return `${t("DNS")} ${r.servers.join(", ")}`;
 }
 
@@ -171,13 +191,9 @@ export function healthTag(
   const h = r.health;
   const open = t("Click to open the group's journal.");
   if (h.resting) {
-    const since = withoutFallback
-      ? t(
-          "Since {time} the group's DNS is not answering, the group's names get SERVFAIL. firc checks it every 30 s.",
-        )
-      : t(
-          "Since {time} the group's DNS is not answering, the common upstream answers. firc checks it every 30 s.",
-        );
+    const since = t(
+      "Since {time} the group's DNS is not answering, the common upstream answers. firc checks it every 30 s.",
+    );
     return {
       kind: "red",
       text: t("The group's DNS is not answering"),
@@ -211,11 +227,16 @@ export function desyncHintText(mode: DnsMode, t: (s: string) => string): string 
 export function autoEffectiveLine(
   params: Parameters<typeof autoEffectiveServers>[0],
   t: (s: string) => string,
+  fallbackOn = true,
 ): string {
   const servers = autoEffectiveServers(params);
   if (servers.length > 0) return servers.join(", ");
   const idle =
     params.desync || (params.isEditingSavedAuto && params.resolver?.source === "desync-default");
+  if (!fallbackOn)
+    return idle
+      ? t("the DoH default is not in use right now — SERVFAIL")
+      : t("the firmware has no DNS for this interface — SERVFAIL");
   return idle
     ? t("the DoH default is not in use right now — common upstream")
     : t("the firmware has no DNS for this interface — common upstream");

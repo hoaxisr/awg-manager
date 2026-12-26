@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -702,9 +703,9 @@ func TestValidateServerPeerTunnelIP(t *testing.T) {
 			t.Errorf("%s: err = %v, want %q", ip, err, want)
 		}
 	}
-	// Подсеть неизвестна — проверять не с чем.
-	if err := h.validateServerPeerTunnelIP(&ndms.WireguardServer{}, "10.9.1.2/32"); err != nil {
-		t.Errorf("unknown subnet: %v", err)
+	// Подсеть неизвестна — проверить не с чем: отказ (F1037).
+	if err := h.validateServerPeerTunnelIP(&ndms.WireguardServer{}, "10.9.1.2/32"); err == nil {
+		t.Error("адрес принят при неизвестной подсети сервера")
 	}
 }
 
@@ -735,5 +736,63 @@ func TestServersHandler_UpdateServerPeer_LegacyMaskEditable(t *testing.T) {
 	putServerPeer(t, h, peerFixturePubKey, `{"description":"phone2","tunnelIP":"10.9.0.2/24"}`)
 	if sec, _ := store.GetServerPeerSecret(harnessServerID, peerFixturePubKey); sec.TunnelIP != "10.9.0.2/32" {
 		t.Fatalf("/24 доехал до записи мимо проверки: %q", sec.TunnelIP)
+	}
+}
+
+// Выключенный сервер: `show interface` отдаёт его без address и mask (стенд
+// 5.2) — подсеть берётся из конфигурации, пир добавляется. Нет её и там —
+// отказ: проверить адрес не с чем.
+func TestAddServerPeer_DisabledServer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rc   string
+		code int
+	}{
+		"адрес в конфигурации": {`{"ip":{"address":{"address":"172.16.6.1","mask":"255.255.255.0"}}}`, http.StatusOK},
+		"адреса нет нигде":     {`{"ip":{}}`, http.StatusBadRequest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stubPeerKeygen(t)
+			fg := query.NewFakeGetter()
+			fg.SetJSON("/show/interface/", `{"Wireguard0":{"id":"Wireguard0","type":"Wireguard","description":"Wireguard VPN Server","state":"down","link":"down"}}`)
+			fg.SetRC("Wireguard0", tc.rc)
+			fg.SetJSON("/show/running-config", `{"message":[]}`)
+			queries := query.NewQueries(query.Deps{Getter: fg, Logger: query.NopLogger()})
+			poster := &natPoster{}
+			store := storage.NewSettingsStore(t.TempDir())
+			if _, err := store.Load(); err != nil {
+				t.Fatal(err)
+			}
+			h := NewServersHandler(queries, store, nil, &appLogSpy{})
+			h.SetCommands(ndmscommand.NewCommands(ndmscommand.Deps{Poster: poster, Queries: queries,
+				Save: ndmscommand.NewSaveCoordinator(poster, nil, time.Hour, time.Hour, 0, nil)}))
+			rr := postServerPeer(t, h, `{"description":"Phone","tunnelIP":"172.16.6.2/32"}`)
+			if rr.Code != tc.code {
+				t.Fatalf("code=%d body=%s", rr.Code, rr.Body.String())
+			}
+			sec, ok := store.GetServerPeerSecret("Wireguard0", peerFixturePubKey)
+			if ok != (tc.code == http.StatusOK) || ok && sec.TunnelIP != "172.16.6.2/32" {
+				t.Errorf("секрет пира: %v %+v", ok, sec)
+			}
+			// Карточка пира читает сервер по имени — там адрес тот же.
+			if srv, err := queries.WGServers.Get(context.Background(), "Wireguard0"); err != nil || (srv.Address == "172.16.6.1") != (tc.code == http.StatusOK) {
+				t.Errorf("сервер по имени: %+v, %v", srv, err)
+			}
+		})
+	}
+}
+
+// Имя KeenDNS остаётся и при облачном доступе (ссылка на карточке), а годность
+// для .conf — отдельным признаком: тем же, по которому хост выбирает генератор.
+func TestEnrichServerDTO_KeenDNSDirect(t *testing.T) {
+	for access, direct := range map[string]bool{"direct": true, "cloud": false} {
+		h := newServerConfHarness(t, `{"jc":"0"}`, `{"booked":"router","domain":"keenetic.link","access":"`+access+`"}`)
+		dto := h.enrichServerDTO(context.Background(), ndms.WireguardServer{ID: harnessServerID})
+		if dto.KeenDNSDomain != "router.keenetic.link" || dto.KeenDNSDirect != direct {
+			t.Errorf("%s: domain=%q direct=%v", access, dto.KeenDNSDomain, dto.KeenDNSDirect)
+		}
+		raw, _ := json.Marshal(dto)
+		if strings.Contains(string(raw), `"keenDnsDirect":true`) != direct {
+			t.Errorf("%s: %s", access, raw)
+		}
 	}
 }

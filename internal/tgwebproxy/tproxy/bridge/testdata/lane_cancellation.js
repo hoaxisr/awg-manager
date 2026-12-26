@@ -62,6 +62,24 @@ vm.runInContext(`
  send(2,9002,payload);send(3,9002);send(4,9002,new Uint8Array(4));
  assert.equal(sockets.length,count,'late frames must not reopen a finished lane');
  healthy();
- TelegramWebProxy.onmessage({data:{t:'close'}});
+
+ // Прошивка роутера ограничивает число соединений с одного адреса: отказ
+ // очередному потоку закрывает только его, пока есть хотя бы один другой.
+ send(1,9003);const survivor=sockets.at(-1);survivor.open();
+ send(1,9004);messages.length=0;
+ sockets.at(-1).close();
+ healthy();
+ assert.equal(survivor.readyState,WebSocket.OPEN,'refused lane must not close the others');
+ assert(messages.some(value=>value instanceof ArrayBuffer&&new Uint8Array(value)[0]===3&&new DataView(value).getUint16(2)===9004),'refused lane must report CLOSE');
+ // Другой поток ещё подключается: отказ первому сеанс не рвёт.
+ survivor.close();
+ send(1,9005);const pending=sockets.at(-1);
+ send(1,9006);messages.length=0;sockets.at(-1).close();
+ healthy();pending.open();
+ assert.equal(pending.readyState,WebSocket.OPEN,'refused lane must not close a connecting one');
+ pending.close();
+ // Ни одного живого потока: отказ означает потерю сеанса.
+ send(1,9007);messages.length=0;sockets.at(-1).close();
+ assert(messages.some(value=>typeof value==='string'&&JSON.parse(value).state==='failed'),'refusal without live lanes must fail the session');
 })()
 `,context).catch(error=>{console.error(error);process.exitCode=1});

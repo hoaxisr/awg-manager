@@ -84,12 +84,7 @@ func (s *Server) buildWarpScout(h *routeHandlers) *api.WarpScoutHandler {
 		Tunnels:             h.tunnelsHandler,
 		SupportsASC3:        ndmsinfo.SupportsWireguardASC3,
 		SupportsKernelAWG31: supportsKernelAWG31,
-		ProtonKey: func() string {
-			if a := store.Proton(); a != nil {
-				return a.PublicKey
-			}
-			return ""
-		},
+		ProtonKeys:          store.ProtonKeys,
 	}
 	deps := warpscout.Deps{
 		Store:   store,
@@ -188,5 +183,12 @@ func (s *Server) buildWarpScout(h *routeHandlers) *api.WarpScoutHandler {
 		deps.Bus = s.bus
 	}
 	s.warpScout = warpscout.New(deps)
+	s.protonEvents = s.warpScout
+	if s.tunnels != nil {
+		s.tunnels.SetRemoveHook(s.warpScout.TunnelRemoved)
+	}
+	if s.orch != nil {
+		s.orch.SetTunnelFreed(func(id string) { s.protonEvents.ProtonTunnelFreed(id) })
+	}
 	return api.NewWarpScoutHandler(s.warpScout, s.loggingService)
 }

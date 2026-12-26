@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -81,10 +82,8 @@ type KeenDNSStore struct {
 	// Бэкофф решает обе задачи: заведомо провальный GET больше не уходит раз
 	// в минуту (и не пишет ERROR в журнал каждый раз), но прошивка с живой
 	// подсистемой сама себя вылечит через absentBackoff.
-	absentMu         sync.Mutex
-	absentUntil      time.Time
-	cloudAbsentMu    sync.Mutex
-	cloudAbsentUntil time.Time
+	absentMu    sync.Mutex
+	absentUntil time.Time
 }
 
 // absentBackoff — пауза после 404. Час: прошивка без KeenDNS не обретёт его
@@ -101,6 +100,17 @@ func NewKeenDNSStore(g Getter, log Logger) *KeenDNSStore {
 // Get returns the current KeenDNS registration. Missing/unconfigured → nil, nil.
 func (s *KeenDNSStore) Get(ctx context.Context) (*KeenDNSInfo, error) {
 	return s.KeyedStore.Get(ctx, "status")
+}
+
+// GetFresh читает /show/ndns мимо кэша и паузы после 404 — для редких чтений
+// реле облака. Любая ошибка, включая 404, отдаётся вызывающему: в окне старта
+// ndm 404 не значит, что реле нет.
+func (s *KeenDNSStore) GetFresh(ctx context.Context) (*KeenDNSInfo, error) {
+	raw, err := s.getter.GetRaw(ctx, "/show/ndns")
+	if err != nil {
+		return nil, err
+	}
+	return decodeKeenDNS(raw)
 }
 
 // GetStatus reads uncached KeenDNS status from `/show/ndns` (`/show/rc/ndns` прошивка не знает:
@@ -194,6 +204,13 @@ func (s *KeenDNSStore) markAbsent() {
 // Допущение: domain — это зона, а не уже готовый FQDN (verified на ребренд-OS,
 // для стоковой *.keenetic.pro не перепроверялось).
 func parseKeenDNS(raw []byte) *KeenDNSInfo {
+	info, _ := decodeKeenDNS(raw)
+	return info
+}
+
+// decodeKeenDNS — parseKeenDNS, отличающий неразборчивый ответ (ошибка) от
+// роутера без имени KeenDNS (nil).
+func decodeKeenDNS(raw []byte) (*KeenDNSInfo, error) {
 	var v struct {
 		Booked   string `json:"booked"`
 		Domain   string `json:"domain"`
@@ -208,12 +225,12 @@ func parseKeenDNS(raw []byte) *KeenDNSInfo {
 		} `json:"ttp"`
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
-		return nil
+		return nil, fmt.Errorf("decode show ndns: %w", err)
 	}
 	booked := strings.TrimSpace(v.Booked)
 	domain := strings.TrimSpace(v.Domain)
 	if booked == "" || domain == "" {
-		return nil
+		return nil, nil
 	}
 
 	var relayIPs []string
@@ -268,95 +285,47 @@ func parseKeenDNS(raw []byte) *KeenDNSInfo {
 		RelayIPs:       relayIPs,
 		RelayDomains:   relayDomains,
 		RelayEndpoints: relayEndpoints,
-	}
+	}, nil
 }
 
-func (s *KeenDNSStore) cloudAbsentNow() bool {
-	s.cloudAbsentMu.Lock()
-	defer s.cloudAbsentMu.Unlock()
-	return time.Now().Before(s.cloudAbsentUntil)
-}
-
-func (s *KeenDNSStore) markCloudAbsent() {
-	s.cloudAbsentMu.Lock()
-	s.cloudAbsentUntil = time.Now().Add(absentBackoff)
-	s.cloudAbsentMu.Unlock()
-}
-
-// GetCloudTargets reads active cloud relay IPv4 targets from `/show/cloud`
-// (uncached, with absent backoff on 404 for older firmwares).
-func (s *KeenDNSStore) GetCloudTargets(ctx context.Context) ([]string, error) {
-	if s == nil || s.getter == nil || s.cloudAbsentNow() {
-		return nil, nil
-	}
+// GetCloudTargets читает адреса серверов облака из /show/cloud — мимо кэша;
+// ошибка, включая 404, отдаётся вызывающему, как у GetFresh.
+func (s *KeenDNSStore) GetCloudTargets(ctx context.Context) ([]netip.Addr, error) {
 	raw, err := s.getter.GetRaw(ctx, "/show/cloud")
 	if err != nil {
-		var httpErr *transport.HTTPError
-		if errors.As(err, &httpErr) && httpErr.Status == http.StatusNotFound {
-			s.markCloudAbsent()
-			return nil, nil
-		}
 		return nil, err
 	}
-	return parseCloudTargetIPs(raw), nil
+	return parseCloudTargets(raw)
 }
 
-func parseCloudTargetIPs(raw []byte) []string {
+// parseCloudTargets — форма ответа снята с роутера (KeeneticOS 5.02):
+// {"agent":{"service":{"target_list":"A, B","target_host":"C",…}}}. Ответ без
+// адресных полей — ошибка: «адресов нет» роутер говорит пустым target_list.
+func parseCloudTargets(raw []byte) ([]netip.Addr, error) {
 	var v struct {
-		TargetHost  string          `json:"target-host"`
-		TargetHostU string          `json:"target_host"`
-		TargetList  json.RawMessage `json:"target-list"`
-		TargetListU json.RawMessage `json:"target_list"`
+		Agent struct {
+			Service struct {
+				TargetList *string `json:"target_list"`
+				TargetHost string  `json:"target_host"`
+			} `json:"service"`
+		} `json:"agent"`
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
-		return nil
+		return nil, fmt.Errorf("decode show cloud: %w", err)
 	}
-	seen := make(map[string]struct{})
-	var out []string
-	addToken := func(tok string) {
-		s := strings.TrimSpace(tok)
-		if s == "" {
-			return
-		}
-		if h, _, err := net.SplitHostPort(s); err == nil {
-			s = h
-		}
-		if ip := net.ParseIP(s); ip != nil && ip.To4() != nil {
-			ip4 := ip.To4().String()
-			if _, ok := seen[ip4]; !ok {
-				seen[ip4] = struct{}{}
-				out = append(out, ip4)
-			}
+	svc := v.Agent.Service
+	if svc.TargetList == nil && svc.TargetHost == "" {
+		return nil, errors.New("show cloud: no agent.service targets")
+	}
+	list := svc.TargetHost
+	if svc.TargetList != nil {
+		list = *svc.TargetList + "," + list
+	}
+	var out []netip.Addr
+	for _, s := range strings.Split(list, ",") {
+		if a, err := netip.ParseAddr(strings.TrimSpace(s)); err == nil {
+			out = append(out, a)
 		}
 	}
-	addTokensFromString := func(s string) {
-		fields := strings.FieldsFunc(s, func(r rune) bool {
-			return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\r' || r == '\n'
-		})
-		for _, f := range fields {
-			addToken(f)
-		}
-	}
-	ingestRawList := func(rm json.RawMessage) {
-		if len(rm) == 0 {
-			return
-		}
-		var str string
-		if err := json.Unmarshal(rm, &str); err == nil {
-			addTokensFromString(str)
-			return
-		}
-		var arr []string
-		if err := json.Unmarshal(rm, &arr); err == nil {
-			for _, item := range arr {
-				addTokensFromString(item)
-			}
-		}
-	}
-
-	addToken(v.TargetHost)
-	addToken(v.TargetHostU)
-	ingestRawList(v.TargetList)
-	ingestRawList(v.TargetListU)
-	return out
+	return out, nil
 }

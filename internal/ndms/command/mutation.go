@@ -84,7 +84,7 @@ func postChecked(
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", opDesc, err)
 	}
-	if msgs := ndmsStatusErrors(resp); len(msgs) > 0 && !allTolerated(msgs, tolerate) {
+	if msgs := StatusErrors(resp); len(msgs) > 0 && !allTolerated(msgs, tolerate) {
 		return nil, fmt.Errorf("%s: router reported error: %s", opDesc, strings.Join(msgs, "; "))
 	}
 	return resp, nil
@@ -104,20 +104,20 @@ func allTolerated(msgs []string, tolerate func(string) bool) bool {
 	return true
 }
 
-// ndmsStatusErrors recursively walks a decoded NDMS response and returns the
+// StatusErrors recursively walks a decoded NDMS response and returns the
 // messages of every object carrying status:"error" (case-insensitive),
 // regardless of where it sits — scalar `"status":"error"` or a nested
 // `"status":[{"status":"error",...}]` array. Returns nil on unparseable input
 // (the transport layer already validated the top-level envelope).
-func ndmsStatusErrors(resp []byte) []string {
+func StatusErrors(resp []byte) []string {
 	var root any
 	if err := json.Unmarshal(resp, &root); err != nil {
 		return nil
 	}
-	return walkNDMSStatusErrors(root)
+	return walkStatusErrors(root)
 }
 
-func walkNDMSStatusErrors(v any) []string {
+func walkStatusErrors(v any) []string {
 	switch t := v.(type) {
 	case map[string]any:
 		var msgs []string
@@ -129,13 +129,13 @@ func walkNDMSStatusErrors(v any) []string {
 			}
 		}
 		for _, val := range t {
-			msgs = append(msgs, walkNDMSStatusErrors(val)...)
+			msgs = append(msgs, walkStatusErrors(val)...)
 		}
 		return msgs
 	case []any:
 		var msgs []string
 		for _, val := range t {
-			msgs = append(msgs, walkNDMSStatusErrors(val)...)
+			msgs = append(msgs, walkStatusErrors(val)...)
 		}
 		return msgs
 	default:

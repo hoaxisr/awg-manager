@@ -96,7 +96,8 @@
 
 	let compatibleFirc = $derived<DestOption[]>(
 		// Подсети группе «только DNS» (интерфейс dns) не положены: выхода у неё нет.
-		fircGroups.filter((g) => activeTarget?.kind === 'domain' || g.interface !== 'dns').map((g) => ({
+		// Группа со своими ответами (hosts) не берёт правил без ответа, а его здесь не задать.
+		fircGroups.filter((g) => g.interface !== 'hosts' && (activeTarget?.kind === 'domain' || g.interface !== 'dns')).map((g) => ({
 			key: `firc:${g.id}`,
 			label: g.name || g.id,
 		})),

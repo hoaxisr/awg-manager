@@ -1,12 +1,19 @@
 package managed
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
+	"time"
 
 	"github.com/hoaxisr/awg-manager/internal/ndms/query"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 )
+
+// syncASCTimeout — срок одной сверки SyncServerASC, от получения блокировки.
+const syncASCTimeout = time.Minute
 
 // resolveFn is the interface-store-name-resolver indirection used by tests.
 type resolveFn func(ctx context.Context, ndmsName string) string
@@ -23,6 +30,90 @@ type resolveFn func(ctx context.Context, ndmsName string) string
 // arrive with the key already set and are no-ops here.
 func (s *Service) MigratePrivateKeys(ctx context.Context) {
 	s.migratePrivateKeysWith(ctx, s.resolveKernelName, s.wgRun)
+}
+
+// MigrateServerASC сверяет ASC в записях серверов с роутером — один проход на
+// старте демона: у серверов, созданных до появления поля, он пуст, а мимо
+// панели (CLI, веб-морда) его могли сменить, и «Восстановить» вернуло бы
+// прежний. Верен роутер. Не прочиталось — запись остаётся как есть.
+func (s *Service) MigrateServerASC(ctx context.Context) {
+	for _, sv := range s.settings.GetManagedServers() {
+		asc, err := s.readServerASC(ctx, sv)
+		if err != nil {
+			s.sysLog().Warn("migrate-server-asc: not read", "interface", sv.InterfaceName, "error", err)
+			continue
+		}
+		if sameASC(sv.ASC, asc) {
+			continue
+		}
+		if err := s.settings.UpdateManagedServer(sv.InterfaceName, func(target *storage.ManagedServer) error {
+			// Правку, прошедшую после чтения, прежним значением не затираем.
+			if bytes.Equal(target.ASC, sv.ASC) {
+				target.ASC = asc
+			}
+			return nil
+		}); err != nil {
+			s.sysLog().Warn("migrate-server-asc: save failed", "interface", sv.InterfaceName, "error", err)
+		}
+	}
+}
+
+// SyncServerASC — MigrateServerASC по событию: конфигурацию роутера сохранили
+// мимо панели, и ASC сервера мог смениться. Иначе сброс NDMS до перезапуска
+// демона вернул бы сервер с прежним ASC. Дерево rc перечитывается: хука о
+// смене ASC нет, и кэш её не видит.
+//
+// Блокировка пиров — от восстановления сервера: его интерфейс, ещё не
+// получивший ASC, сошёл бы за сервер без обфускации. Одна сверка идёт, не
+// больше одной ждёт.
+func (s *Service) SyncServerASC(ctx context.Context) {
+	if len(s.settings.GetManagedServers()) == 0 || !s.ascWaiting.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.LockPeerSubnets()()
+	s.ascWaiting.Store(false)
+	ctx, cancel := context.WithTimeout(ctx, syncASCTimeout)
+	defer cancel()
+	s.queries.WGServers.InvalidateAll()
+	s.MigrateServerASC(ctx)
+}
+
+// readServerASC — ASC сервера с роутера в форме записи. Интерфейс обязан быть
+// этим сервером (по публичному ключу): после сброса NDMS под тем же именем
+// может стоять чужой, и его параметры испортили бы восстановление.
+func (s *Service) readServerASC(ctx context.Context, sv storage.ManagedServer) (json.RawMessage, error) {
+	if _, same, err := s.liveInterfaceIdentity(ctx, sv); err != nil {
+		return nil, err
+	} else if !same {
+		return nil, fmt.Errorf("интерфейса нет или он не этого сервера")
+	}
+	raw, err := s.GetASCParams(ctx, sv.InterfaceName)
+	if err != nil {
+		return nil, err
+	}
+	// Непригодное к записи обратно не сохраняем: восстановление с ним отказало бы.
+	if err := validateASCParamsRequired(raw); err != nil {
+		return nil, err
+	}
+	if isASCDisabledRaw(raw) {
+		// Поля asc в rc нет и у сервера без обфускации, и у интерфейса, чью
+		// конфигурацию роутер на загрузке ещё не применил целиком. «Обфускации
+		// нет» — только если остальное из записи на месте.
+		cfg, err := s.queries.WGServers.GetConfig(ctx, sv.InterfaceName)
+		if err != nil {
+			return nil, err
+		}
+		onRouter := map[string]bool{}
+		for _, p := range cfg.Peers {
+			onRouter[p.PublicKey] = true
+		}
+		if cfg.Address != sv.Address || cfg.ListenPort != sv.ListenPort ||
+			slices.ContainsFunc(sv.Peers, func(p storage.ManagedPeer) bool { return !onRouter[p.PublicKey] }) {
+			return nil, fmt.Errorf("обфускации в конфигурации нет, но и остальное расходится с записью: возможно, она прочитана не целиком")
+		}
+		return ascDisabled, nil
+	}
+	return stripASCSignatures(raw)
 }
 
 // MigratePeerAllowIPs performs the one-time NDMS sweep that strips the legacy

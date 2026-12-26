@@ -40,6 +40,8 @@ type FakeNDMS struct {
 	// hideNext/hidden — сколько чтений списка ещё не показывают созданное (HideCreated).
 	hideNext int
 	hidden   map[string]int
+	peerRead func(n int) (json.RawMessage, error) // OnPeerRead
+	peerN    int
 
 	// D-N3 (dn3-round2-evidence.md §3, R60 в обе стороны: FULL2 6/8 против
 	// NOSAVE 0/8; save вне окна 0/12): проход сохранения, открытый при нашем
@@ -174,6 +176,14 @@ func (f *FakeNDMS) SetDetail(name string, extra json.RawMessage) {
 		f.detail = make(map[string]json.RawMessage)
 	}
 	f.detail[name] = extra
+}
+
+// OnPeerRead — ответ на n-е (с 1) чтение списка пиров подтверждённого
+// интерфейса, /show/interface/X/wireguard/peer.
+func (f *FakeNDMS) OnPeerRead(fn func(n int) (json.RawMessage, error)) {
+	f.mu.Lock()
+	f.peerRead, f.peerN = fn, 0
+	f.mu.Unlock()
 }
 
 // SetRC — объект rc интерфейса name (форма /show/rc/interface/<name>).
@@ -368,6 +378,13 @@ func (f *FakeNDMS) GetRaw(ctx context.Context, path string) ([]byte, error) {
 			}
 		}
 		return f.rcOf(name), nil
+	}
+	if suffix == "wireguard/peer" {
+		if f.peerRead == nil {
+			return nil, errors.New("FakeNDMS: чтение пиров не задано (OnPeerRead)")
+		}
+		f.peerN++
+		return f.peerRead(f.peerN)
 	}
 	return f.wire(iface)
 }
@@ -741,7 +758,7 @@ func sub(m map[string]any, keys ...string) (map[string]any, bool) {
 	return cur, cur != nil
 }
 
-// statusError — вложенный конверт отказа, который ловит command.ndmsStatusErrors.
+// statusError — вложенный конверт отказа, который ловит command.StatusErrors.
 func statusError(msgs ...string) json.RawMessage {
 	st := make([]map[string]string, len(msgs))
 	for i, m := range msgs {

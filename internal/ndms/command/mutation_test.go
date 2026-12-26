@@ -40,9 +40,9 @@ func TestNDMSStatusErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			msgs := ndmsStatusErrors([]byte(tt.resp))
+			msgs := StatusErrors([]byte(tt.resp))
 			if got := len(msgs) > 0; got != tt.wantErr {
-				t.Errorf("ndmsStatusErrors() error=%v (msgs=%v), want error=%v", got, msgs, tt.wantErr)
+				t.Errorf("StatusErrors() error=%v (msgs=%v), want error=%v", got, msgs, tt.wantErr)
 			}
 		})
 	}

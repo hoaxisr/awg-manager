@@ -169,7 +169,11 @@
     if (selected.size === 0 || bulkBusy) return;
     bulkBusy = true;
     try {
-      const { updated } = await api.singboxRouterBulkOutbound([...selected], value);
+      const { updated } = await api.singboxRouterBulkOutbound(
+        [...selected],
+        value,
+        [...selected].map((i) => $rules[i]),
+      );
       notifications.success(m.sb_router_rules_bulk_changed({ count: updated }));
       selectMode = false;
       selected = new Set();
@@ -197,9 +201,11 @@
   });
 
   let deleteIndex = $state<number | null>(null);
-  let deleteTarget = $state<{ index: number; card: RuleCardData } | null>(null);
+  // rule — запись, которую человек видел, нажимая «Удалить»: сервер сверяет её с
+  // текущей под этим номером.
+  let deleteTarget = $state.raw<{ index: number; card: RuleCardData; rule: SingboxRouterRule } | null>(null);
   let deleteBusy = $state(false);
-  let textMatchersEditIndex = $state<number | null>(null);
+  let textMatchersEdit = $state.raw<{ index: number; rule: SingboxRouterRule } | null>(null);
   let rsEditTag = $state<string | null>(null);
 
   const rsEditTarget = $derived<SingboxRouterRuleSet | undefined>(
@@ -236,7 +242,7 @@
       return;
     }
     deleteIndex = index;
-    deleteTarget = { index, card };
+    deleteTarget = { index, card, rule: $rules[index] };
   }
 
   function requestEdit(index: number) {
@@ -248,7 +254,7 @@
     const prefill = prefillWizardFromRule(rule, $presets, $ruleSets, $outbounds);
     if (!prefill.editMode) return;
     setTemplateSelection(prefill.templateIds);
-    openEditWizard(index, {
+    openEditWizard(index, rule, {
       editMode: prefill.editMode,
       rulesList: prefill.rulesList,
       outboundCategory: prefill.outboundCategory,
@@ -265,7 +271,7 @@
     const info = classifyRuleSimplicity(rule, $ruleSets);
     if (!info.simple || info.kind !== 'inline-text') return;
     cancelDrag();
-    textMatchersEditIndex = index;
+    textMatchersEdit = { index, rule };
   }
 
   function requestInlineListEdit(index: number) {
@@ -306,9 +312,7 @@
     const target = deleteTarget;
     deleteBusy = true;
     try {
-      await api.singboxRouterDeleteRule(target.index);
-      deleteIndex = null;
-      deleteTarget = null;
+      await api.singboxRouterDeleteRule(target.index, target.rule);
       try {
         await syncTunnelDnsRule();
       } catch (e) {
@@ -320,16 +324,18 @@
       notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
     } finally {
       deleteBusy = false;
+      deleteIndex = null;
+      deleteTarget = null;
     }
   }
 
   async function handleTextMatchersSave(rule: (typeof $rules)[number]) {
-    if (textMatchersEditIndex === null) return;
+    if (textMatchersEdit === null) return;
     try {
-      await api.singboxRouterUpdateRule(textMatchersEditIndex, rule);
+      await api.singboxRouterUpdateRule(textMatchersEdit.index, rule, textMatchersEdit.rule);
       await singboxRouterStore.loadAll();
       notifications.success(m.sb_router_rules_addresses_updated());
-      textMatchersEditIndex = null;
+      textMatchersEdit = null;
     } catch (e) {
       notifications.error(m.sb_router_common_error({ message: e instanceof Error ? e.message : String(e) }));
     }
@@ -584,7 +590,7 @@
     singboxRouterStore.applyRules(reorderRules(snapshot, fromIndex, to));
     cleanupDrag();
     try {
-      await api.singboxRouterMoveRule(fromIndex, to);
+      await api.singboxRouterMoveRule(fromIndex, to, snapshot[fromIndex]);
       await singboxRouterStore.loadAll();
     } catch (e) {
       singboxRouterStore.applyRules(snapshot);
@@ -773,7 +779,7 @@
     event.stopPropagation();
     if (moveInFlight || dropCommitPending) return;
     if (card.isSystem) return;
-    if (deleteBusy || textMatchersEditIndex !== null || rsEditTag !== null || deleteTarget) return;
+    if (deleteBusy || textMatchersEdit !== null || rsEditTag !== null || deleteTarget) return;
     if (event.button !== 0) return;
     const shell = rowElements.get(card.id);
     const handleEl = event.currentTarget as HTMLElement | null;
@@ -957,13 +963,13 @@
   onClose={() => { if (!deleteBusy) { deleteIndex = null; deleteTarget = null; } }}
 />
 
-{#if textMatchersEditIndex !== null && $rules[textMatchersEditIndex]}
+{#if textMatchersEdit !== null}
   <RuleEditModal
-    rule={$rules[textMatchersEditIndex]}
+    rule={textMatchersEdit.rule}
     outboundOptions={$options}
     availableRuleSets={$ruleSets}
     matchersOnly
-    onClose={() => (textMatchersEditIndex = null)}
+    onClose={() => (textMatchersEdit = null)}
     onSave={handleTextMatchersSave}
   />
 {/if}

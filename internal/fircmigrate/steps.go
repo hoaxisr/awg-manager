@@ -14,6 +14,7 @@ import (
 	"github.com/hoaxisr/awg-manager/internal/fircpkg"
 	"github.com/hoaxisr/awg-manager/internal/storage"
 	"github.com/hoaxisr/awg-manager/internal/sys/iproute2"
+	"github.com/hoaxisr/awg-manager/internal/sys/opkg"
 )
 
 // Пути переезда на роутере (спека п. 7.1); в шагах — под OSConfig.Root.
@@ -401,9 +402,9 @@ func (s osSteps) Install(ctx context.Context, pkgPath string) error {
 // при «установленном» ip-full, и лечит только переустановка пакета.
 func (s osSteps) EnsureIP(ctx context.Context) error {
 	return iproute2.Ensure(ctx, s.c.CheckIP, func(c context.Context) error {
-		out, err := s.c.Run(c, s.c.OpkgBin, "install", "--force-reinstall", "ip-full")
+		out, err := opkg.Install(c, s.c.OpkgBin, "--force-reinstall", "ip-full")
 		if err != nil {
-			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+			return fmt.Errorf("%w: %s", err, out)
 		}
 		return nil
 	})

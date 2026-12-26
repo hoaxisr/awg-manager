@@ -64,13 +64,24 @@ func (c *Client) available() error {
 	return nil
 }
 
-func (c *Client) run(args ...string) (stdout string, exitCode int, err error) {
+// clientTimeout — срок команды клиента. Всё это время занят его замок, поэтому
+// долгий — только у команд, меняющих пакеты: они ещё качают зависимости.
+func clientTimeout(cmd string) time.Duration {
+	switch cmd {
+	case "install", "remove", "upgrade":
+		return 5 * time.Minute
+	case "update":
+		return updateTimeout
+	default:
+		return exec.DefaultTimeout
+	}
+}
+
+func (c *Client) run(ctx context.Context, args ...string) (stdout string, exitCode int, err error) {
 	if err := c.available(); err != nil {
 		return "", 0, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	result, runErr := exec.Run(ctx, c.bin(), args...)
+	result, runErr := runOpkg(ctx, c.bin(), "", clientTimeout(args[0]), args)
 	stdout = strings.TrimSpace(result.Stdout)
 	if stdout == "" {
 		stdout = strings.TrimSpace(result.Stderr)
@@ -82,7 +93,7 @@ func (c *Client) run(args ...string) (stdout string, exitCode int, err error) {
 	if runErr != nil {
 		return stdout, exitCode, runErr
 	}
-	return stdout, exitCode, nil
+	return stdout, exitCode, keptOldVersion(args[0], result.Stdout+"\n"+result.Stderr)
 }
 
 // ErrLocked — база opkg занята другим процессом (ручной opkg по SSH,
@@ -120,7 +131,7 @@ func (c *Client) runLockedRead(args ...string) (string, error) {
 
 // runHeld выполняет opkg; вызывается с уже взятым мьютексом.
 func (c *Client) runHeld(args ...string) (string, error) {
-	out, code, err := c.run(args...)
+	out, code, err := c.run(context.Background(), args...)
 	if err != nil {
 		if lockedByOther(out) {
 			return "", ErrLocked
@@ -221,7 +232,7 @@ func (c *Client) allAvailable() ([]Package, error) {
 	if len(c.listCache) > 0 && time.Since(c.listCached) < listCacheTTL {
 		return append([]Package{}, c.listCache...), nil
 	}
-	text, _, err := c.run("list")
+	text, _, err := c.run(context.Background(), "list")
 	if err != nil && strings.TrimSpace(text) == "" {
 		return nil, err
 	}
@@ -254,7 +265,7 @@ func (c *Client) Update() (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.listCache = nil
-	out, _, err := c.run("update")
+	out, _, err := c.run(context.Background(), "update")
 	if err != nil {
 		if out != "" {
 			return out, fmt.Errorf("%w: %s", err, out)
@@ -264,14 +275,17 @@ func (c *Client) Update() (string, error) {
 	return out, nil
 }
 
+// dropListCache — и после отказа: часть пакетов opkg мог успеть поставить.
+func (c *Client) dropListCache() {
+	c.mu.Lock()
+	c.listCache = nil
+	c.mu.Unlock()
+}
+
 // Upgrade upgrades all upgradable packages.
 func (c *Client) Upgrade() (string, error) {
 	out, err := c.runLocked("upgrade")
-	if err == nil {
-		c.mu.Lock()
-		c.listCache = nil
-		c.mu.Unlock()
-	}
+	c.dropListCache()
 	return out, err
 }
 
@@ -285,11 +299,7 @@ func (c *Client) UpgradePackages(names []string) (string, error) {
 	}
 	args := append([]string{"upgrade"}, names...)
 	out, err := c.runLocked(args...)
-	if err == nil {
-		c.mu.Lock()
-		c.listCache = nil
-		c.mu.Unlock()
-	}
+	c.dropListCache()
 	return out, err
 }
 
@@ -303,11 +313,7 @@ func (c *Client) Install(names []string) (string, error) {
 	}
 	args := append([]string{"install"}, names...)
 	out, err := c.runLocked(args...)
-	if err == nil {
-		c.mu.Lock()
-		c.listCache = nil
-		c.mu.Unlock()
-	}
+	c.dropListCache()
 	return out, err
 }
 
@@ -321,11 +327,7 @@ func (c *Client) Remove(names []string) (string, error) {
 	}
 	args := append([]string{"remove"}, names...)
 	out, err := c.runLocked(args...)
-	if err == nil {
-		c.mu.Lock()
-		c.listCache = nil
-		c.mu.Unlock()
-	}
+	c.dropListCache()
 	return out, err
 }
 
