@@ -18,8 +18,18 @@ pub struct TmpDir(PathBuf);
 impl TmpDir {
     /// Уникальное имя: pid + счётчик процесса, `name` — для узнаваемости при разборе.
     pub fn new(name: &str) -> Self {
+        Self::under(&std::env::temp_dir(), name)
+    }
+
+    /// Каталог на tmpfs, как `/tmp` роутера, — где бы ни был `temp_dir()`. Нужен, когда важна сама файловая
+    /// система: у btrfs, например, устройство в `/proc/locks` не то, что в `stat`.
+    pub fn on_tmpfs(name: &str) -> Self {
+        Self::under(Path::new("/dev/shm"), name)
+    }
+
+    fn under(base: &Path, name: &str) -> Self {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
-        let d = std::env::temp_dir().join(format!(
+        let d = base.join(format!(
             "awgm-{}-{}-{name}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)

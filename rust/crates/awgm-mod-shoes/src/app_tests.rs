@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use awgm_devkit::rig::{Rig, Running, mtime};
 use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
-use awgm_devkit::{LIMIT, within};
+use awgm_devkit::{LIMIT, TmpDir, within};
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::manifest::{Capability, Manifest, stamp};
 use awgm_proto::testkit::{FakeCore, Recorded};
@@ -56,6 +56,8 @@ const PROXIES: &str = r#"{"proxies":{
 
 struct H {
     rig: Rig,
+    /// `/tmp` of the router, for the lock of FIRC ([`Firc::locked`]).
+    tmp: TmpDir,
     published: mpsc::UnboundedReceiver<String>,
     controller: std::sync::mpsc::Receiver<(String, String)>,
     /// The open change streams of the rule lists.
@@ -307,6 +309,7 @@ impl H {
         let controller = controller(d.join("run"), Arc::clone(&streams));
         H {
             rig,
+            tmp: TmpDir::on_tmpfs("app"),
             published,
             controller,
             streams,
@@ -314,6 +317,10 @@ impl H {
             words: std::cell::Cell::new(0),
             clock: Arc::new(Mutex::new(Box::new(right_time))),
         }
+    }
+
+    fn lock(&self) -> PathBuf {
+        self.tmp.join("fircd.lock")
     }
 
     /// The router was just started and no time server has answered yet.
@@ -428,7 +435,7 @@ impl H {
         Firc {
             program: self.path("fircd"),
             config: self.path("firc.conf"),
-            lock: self.path("fircd.lock"),
+            lock: self.lock(),
         }
     }
 
@@ -1793,7 +1800,7 @@ async fn b55_the_api_answers_while_fircd_runs() {
 /// [`SLOW_FIRCD`] with the lock of FIRC, as `fircd` takes it for `--release`.
 /// It ends as if a `fircd` ran.
 fn locking_fircd(h: &H) {
-    let lock = "exec 9>\"$(dirname \"$0\")/fircd.lock\"; flock -n 9 || exit 3";
+    let lock = format!("exec 9>'{}'; flock -n 9 || exit 3", h.lock().display());
     fircd(h, &format!("{lock}\n{SLOW_FIRCD}\nexit 1"));
 }
 
@@ -1805,7 +1812,7 @@ async fn b49_the_own_release_is_not_a_running_firc() {
     let h = H::new().await;
     locking_fircd(&h);
     let m = h.started().await;
-    let lock = std::fs::File::create(h.path("fircd.lock")).expect("made");
+    let lock = std::fs::File::create(h.lock()).expect("made");
     let right = async || h.get("state").await.1["right"].clone();
     let free = json!({"held": false, "holder": null, "lock": null, "error": null});
     let mut firc = free.clone();
@@ -2445,7 +2452,7 @@ async fn b59_an_old_stream_is_not_listened_to() {
         firc: Firc {
             program: h.path("fircd"),
             config: h.path("firc.conf"),
-            lock: h.path("fircd.lock"),
+            lock: h.lock(),
         },
         now: Box::new(right_time),
     };
@@ -3450,7 +3457,7 @@ async fn b49_a_running_firc_is_said_without_the_right() {
     let right = async || h.get("state").await.1["right"].clone();
     let free = json!({"held": false, "holder": null, "lock": null, "error": null});
     assert_eq!(right().await, free);
-    let lock = std::fs::File::create(h.path("fircd.lock")).expect("made");
+    let lock = std::fs::File::create(h.lock()).expect("made");
     assert_eq!(right().await, free);
     lock.lock().expect("a free lock");
     assert_eq!(
@@ -3470,8 +3477,8 @@ async fn b49_a_running_firc_is_said_without_the_right() {
     lock.unlock().expect("unlocked");
     assert_eq!(right().await, free);
     // What cannot be read is not a FIRC that does not run: a link to itself.
-    std::fs::remove_file(h.path("fircd.lock")).expect("removed");
-    std::os::unix::fs::symlink("fircd.lock", h.path("fircd.lock")).expect("made");
+    std::fs::remove_file(h.lock()).expect("removed");
+    std::os::unix::fs::symlink("fircd.lock", h.lock()).expect("made");
     let unread = right().await;
     assert_eq!((&unread["held"], &unread["lock"]), (&json!(false), &Value::Null));
     let why = unread["error"].as_str().expect("said");
