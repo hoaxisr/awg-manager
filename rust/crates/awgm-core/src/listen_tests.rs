@@ -3,7 +3,9 @@ use std::net::TcpListener;
 
 use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir, free_port};
 use awgm_proto::events::HookName;
+use awgm_proto::name::ModuleName;
 use awgm_proto::ports::Proto;
+use awgm_proto::publications::{Route, Target};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::time::advance;
@@ -12,6 +14,10 @@ use super::*;
 use crate::conn::Limits;
 use crate::conn::tests::{client, closed, reads, settle, streaming, until};
 use crate::data::CORE_SCHEMA;
+use crate::grant::granted;
+use crate::module::ports::{self, PortKey};
+use crate::module::publications;
+use crate::module::{Installed, Modules, Source};
 use crate::ndms::hooks::HookKind;
 use crate::ndms::ifaces::tests::hook;
 use crate::ndms::transport::{self, RciConfig};
@@ -19,7 +25,7 @@ use crate::testutil::{by_itself, lines, warns};
 
 const LIST: &str = "/rci/show/interface/";
 
-pub(super) fn lo(n: u8, port: u16) -> SocketAddrV4 {
+pub(crate) fn lo(n: u8, port: u16) -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, n), port)
 }
 
@@ -30,7 +36,7 @@ fn stored(d: &TmpDir, listen: Value) -> StoreHandle<CoreData> {
 }
 
 /// Панель на `Bridge0`; карта — от фейка RCI, где адрес `Bridge0` — `address`.
-pub(super) struct Panel {
+pub(crate) struct Panel {
     pub f: FakeNdms,
     pub listen: Listen,
     pub ifaces: Ifaces,
@@ -42,7 +48,7 @@ pub(super) struct Panel {
     pub d: TmpDir,
 }
 
-pub(super) async fn unattached(address: &str, fixed: Option<SocketAddrV4>, port: u16) -> Panel {
+pub(crate) async fn unattached(address: &str, fixed: Option<SocketAddrV4>, port: u16) -> Panel {
     let d = TmpDir::new("listen");
     let f = FakeNdms::start(KN1810).await;
     f.set_iface("Bridge0", json!({"address": address}));
@@ -57,7 +63,7 @@ pub(super) async fn unattached(address: &str, fixed: Option<SocketAddrV4>, port:
 }
 
 /// То же после первого списка, как в `serve_with`.
-pub(super) async fn panel_on(address: &str, port: u16) -> Panel {
+pub(crate) async fn panel_on(address: &str, port: u16) -> Panel {
     let p = unattached(address, None, port).await;
     p.ifaces.snapshot(Duration::ZERO).await.unwrap();
     p.listen.attach(p.ifaces.clone()).await;
@@ -65,7 +71,7 @@ pub(super) async fn panel_on(address: &str, port: u16) -> Panel {
     p
 }
 
-pub(super) async fn panel(address: &str) -> Panel {
+pub(crate) async fn panel(address: &str) -> Panel {
     panel_on(address, free_port()).await
 }
 
@@ -116,12 +122,12 @@ fn get(at: SocketAddrV4, path: &str) -> Option<TcpStream> {
     }
 }
 
-pub(super) async fn serves(at: SocketAddrV4) {
+pub(crate) async fn serves(at: SocketAddrV4) {
     let c = get(at, "/").unwrap_or_else(|| panic!("{at} не слушается"));
     assert!(reads(&c, "ok").await.starts_with("HTTP/1.1 200 "));
 }
 
-pub(super) fn refuses(at: SocketAddrV4) {
+pub(crate) fn refuses(at: SocketAddrV4) {
     by_itself(|| get(at, "/").is_none());
 }
 
@@ -321,4 +327,37 @@ async fn listen_fixed_serves_exactly_it() {
         p.address("Bridge0", "127.0.0.3");
         settle().await;
     }
+}
+
+// Обратная сторона `publication_target`: порт панели — действующий и ждущий подтверждения — модулю не отдаётся ни
+// публикацией, ни портом на WAN. Таблицы — настоящего `/proc`: свой сокет ядро сокетом модуля не считает.
+// Мутации: сокеты процесса ядра — как модуля; новый порт на время ожидания не открыт → красный.
+#[tokio::test]
+async fn listen_panel_port_is_foreign_to_modules() {
+    let p = panel("127.0.0.2").await;
+    let d = TmpDir::new("listen-modules");
+    let (mut w, ..) = crate::tunnel::world::test_world(&p.f, &d).await;
+    w.proc = "/proc".into();
+    let name: ModuleName = "hello".parse().unwrap();
+    let mut manifest = crate::grant::manifest(&["ports", "publications"]);
+    manifest.name = name.clone();
+    let installed = Installed { manifest: Arc::new(manifest), dir: Default::default(), source: Source::Disk, bare: false };
+    // Группа модуля — не группа ядра.
+    let modules = Modules::fixed(vec![(installed, Some(i32::MAX))]);
+    let (ports, publications) = (crate::testutil::ports_over(&w, modules.clone()), crate::testutil::publications_over(&w, modules));
+    let claim = async |port: u16| {
+        let port = port.try_into().unwrap();
+        let open = ports.claim(&granted(), &name, PortKey { proto: Proto::Tcp, port }).await;
+        let route = Route { path_prefix: "/".parse().unwrap(), target: Target::Port(port), long_uploads: false };
+        let publish = publications.claim(&granted(), &name, "cloud".parse().unwrap(), vec![route]).await;
+        (open.map(drop), publish.map(drop))
+    };
+    let new = free_port();
+    let got = p.listen.change(data::Listen { port: new.try_into().unwrap(), interfaces: vec!["Bridge0".into()] }, p.at(1).into()).await;
+    assert!(got.is_ok(), "{got:?}");
+    for port in [p.port, new] {
+        assert_eq!(claim(port).await, (Err(ports::Refusal::Listening), Err(publications::Refusal::Listening)), "{port}");
+    }
+    // Свободный порт берётся обоими: отказ выше — из-за слушателя.
+    assert_eq!(claim(free_port()).await, (Ok(()), Ok(())));
 }

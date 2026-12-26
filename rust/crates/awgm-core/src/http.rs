@@ -20,7 +20,7 @@ use axum::body::Bytes;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, FromRef, FromRequest, Path, Request, State};
 use axum::http::{Method, StatusCode, Uri};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderMap, RETRY_AFTER, SET_COOKIE};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
 use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete as del, get, post, put};
@@ -30,7 +30,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Semaphore, SetOnce};
 
+mod access;
+mod listen;
 mod modules;
+mod open_body;
 mod pingcheck;
 mod system;
 
@@ -40,9 +43,8 @@ pub use system::System;
 use system::OFFSET_TIMEOUT;
 
 use crate::auth::Auth;
-use crate::auth::access::{Access, AuthEdit, Credentials};
+use crate::auth::access::Access;
 use crate::auth::limit::Peer;
-use crate::auth::session::COOKIE;
 use crate::bus::{Bus, Event, Key, Resource, Sub, SubKind};
 use crate::coresock::{port_refused, publication_refused};
 use crate::guard::{self, Entry};
@@ -74,6 +76,7 @@ pub struct App {
     pub bus: Bus,
     pub installer: Installer,
     pub access: Access,
+    pub listen: crate::listen::Listen,
 }
 
 impl FromRef<App> for Tunnels {
@@ -130,14 +133,16 @@ pub fn router(app: App) -> Router {
         // `apply` — годное имя: его «Снять» не должно упереться в ручку «Применить».
         .route("/api/publications/apply", post(publications_apply).delete(|a: State<App>| publication_close(a, Path("apply".to_owned()))))
         .route("/api/publications/{name}", del(publication_close))
-        .route("/api/auth/status", get(auth_status))
-        .route("/api/auth/login", post(login))
-        .route("/api/auth/logout", post(logout))
-        .route("/api/auth/key", post(key_issue).delete(key_revoke))
-        .route("/api/auth/ticket", post(ticket))
-        .route("/api/settings", get(settings))
-        .route("/api/settings/auth", put(settings_auth))
+        .route("/api/auth/status", get(access::auth_status))
+        .route("/api/auth/login", post(access::login))
+        .route("/api/auth/logout", post(access::logout))
+        .route("/api/auth/key", post(access::key_issue).delete(access::key_revoke))
+        .route("/api/auth/ticket", post(access::ticket))
+        .route("/api/settings", get(access::settings))
+        .route("/api/settings/auth", put(access::settings_auth))
         .route("/api/events", get(events))
+        .route("/api/listen", get(listen::view).put(listen::put))
+        .route("/api/listen/confirm", post(listen::confirm))
         .route("/api/m/{name}", any(module_proxy))
         .route("/api/m/{name}/{*rest}", any(module_proxy))
         .fallback(|| async { ApiError::new(Code::NotFound, "нет такого пути") })
@@ -218,6 +223,7 @@ async fn pass(State(g): State<Gate>, ConnectInfo(peer): ConnectInfo<Peer>, mut r
     };
     let Some(full) = ready else { return if events { Ok(no_events()) } else { Err(starting()) } };
     guard::admit(&full.auth, &full.modules.public_paths(), &peer, &mut req)?;
+    open_body::read(&mut req).await?;
     match tower_service::Service::call(&mut full.router.clone(), req).await {
         Ok(r) => Ok(r),
         Err(e) => match e {},
@@ -816,68 +822,6 @@ async fn publication_close(State(a): State<App>, Path(name): Path<String>) -> Re
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Предел тела входа.
-const LOGIN_BODY_MAX: usize = 4 * 1024;
-
-/// Срок cookie — от входа, с запасом на самый долгий срок сессии: кончает сессию ядро, а не браузер.
-const COOKIE_MAX_AGE: u32 = 720 * 3600;
-
-/// Без `Secure`: панель открывают и по HTTP.
-fn session_cookie(token: &str, max_age: u32) -> [(axum::http::HeaderName, String); 1] {
-    [(SET_COOKIE, format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}"))]
-}
-
-/// Токены сессии, предъявленные запросом; лишние — от соседних сервисов на том же имени узла.
-fn presented(h: &HeaderMap) -> Vec<&str> {
-    guard::tokens(h).collect()
-}
-
-async fn auth_status(State(x): State<Access>, h: HeaderMap) -> Response {
-    Json(x.status(&presented(&h))).into_response()
-}
-
-async fn login(State(x): State<Access>, ConnectInfo(peer): ConnectInfo<Peer>, h: HeaderMap, b: Result<Raw<LOGIN_BODY_MAX>, ApiError>) -> Result<Response, ApiError> {
-    // Не прочитанное целиком — такое же негодное тело, как пустое: у входа один отказ на все.
-    let c = Credentials::parse(&b.map(|Raw(b)| b).unwrap_or_default())?;
-    let (who, token) = x.login(&peer, c, &presented(&h)).await?;
-    Ok((session_cookie(&token, COOKIE_MAX_AGE), Json(who)).into_response())
-}
-
-async fn logout(State(x): State<Access>, h: HeaderMap) -> Response {
-    x.logout(&presented(&h));
-    (StatusCode::NO_CONTENT, session_cookie("", 0)).into_response()
-}
-
-/// Ключ виден один раз — в этом ответе.
-async fn key_issue(State(x): State<Access>) -> Result<Response, ApiError> {
-    let key = x.issue_key().await?;
-    Ok((StatusCode::CREATED, [(CACHE_CONTROL, "no-store")], Json(serde_json::json!({ "key": key }))).into_response())
-}
-
-async fn key_revoke(State(x): State<Access>) -> Result<StatusCode, ApiError> {
-    x.revoke_key().await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// Билет на рукопожатие WebSocket. Вошедшему по ключу он не нужен: ключ идёт в самом рукопожатии.
-async fn ticket(State(x): State<Access>, entry: Option<Extension<Entry>>, h: HeaderMap) -> Result<Response, ApiError> {
-    if matches!(entry, Some(Extension(Entry::Key(_)))) {
-        return Err(ApiError::new(Code::InvalidBody, "билет выдаётся только сессии: по ключу подключайтесь с заголовком Authorization"));
-    }
-    let ticket = x.ticket(&presented(&h)).ok_or_else(|| ApiError::new(Code::SessionExpired, "сессия закончилась, войдите снова"))?;
-    Ok(Json(serde_json::json!({ "ticket": ticket })).into_response())
-}
-
-/// Все разделы без секретов.
-async fn settings(State(x): State<Access>) -> Response {
-    Json(serde_json::json!({ "auth": x.settings() })).into_response()
-}
-
-async fn settings_auth(State(x): State<Access>, Raw(b): Raw) -> Result<Response, ApiError> {
-    let e: AuthEdit = body(&b)?;
-    Ok(Json(x.set_ttl(e).await?).into_response())
-}
-
 /// Поток панели (В7): `retry`, `connected`, затем инвалидации и потоки модулей; из событий ядра —
 /// только туннели и модули, как инвалидация. Конец подписки или входа — конец потока.
 struct PanelEvents {
@@ -954,6 +898,7 @@ async fn module_proxy(State(a): State<App>, Extension(entry): Extension<Entry>, 
 #[cfg(test)]
 mod tests {
     mod held;
+    mod listen;
     mod modules;
 
     use super::*;
@@ -965,7 +910,7 @@ mod tests {
     use tokio::time::{Instant, sleep, timeout};
     use tower::ServiceExt;
 
-    use crate::auth::session::{Method, Who};
+    use crate::auth::session::{COOKIE, Method, Who};
     use crate::module::{Boot, Broken, Found, Installed, Paths, Registry, test_module};
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{self, FakeNdms, TmpDir, access, app as test_app, guarded};
@@ -1266,38 +1211,6 @@ mod tests {
         }
     }
 
-    // B31. Мутации: 503 до `open` (и `/api/auth/status`); пропуск без `admit`; правило `Host` — только после `open`; ждать и прочим
-    // ручкам или методам → красный.
-    #[tokio::test(start_paused = true)]
-    async fn gate_holds_events_until_open() {
-        let x = hx().await;
-        let (app, gate) = x.gate();
-        let ask = |method, host, path, cookie: &str| app.clone().oneshot(lan(method, host, path, cookie));
-        let at = "192.168.1.1";
-        let mut inside = std::pin::pin!(ask("GET", at, "/api/events", &x.login()));
-        let mut outside = std::pin::pin!(ask("GET", at, "/api/events", ""));
-        assert!(timeout(HOUR, &mut inside).await.is_err());
-        assert!(timeout(HOUR, &mut outside).await.is_err());
-        let mut status = std::pin::pin!(ask("GET", at, "/api/auth/status", ""));
-        assert!(timeout(HOUR, &mut status).await.is_err());
-        for (method, host, path, want) in [
-            ("GET", "evil.example", "/api/events", (403, "forbidden")),
-            ("POST", at, "/api/events", (503, "unavailable")),
-            ("GET", at, "/api/events/", (503, "unavailable")),
-            ("GET", "evil.example", "/api/auth/status", (403, "forbidden")),
-            ("POST", at, "/api/auth/status", (503, "unavailable")),
-        ] {
-            let r = timeout(HOUR, ask(method, host, path, "")).await.unwrap_or_else(|_| panic!("{method} {path} ждёт"));
-            assert_eq!(said(r.unwrap()).await, (want.0, want.1.to_owned()), "{method} {host} {path}");
-        }
-        gate.open(x.app.clone(), x.access.auth.clone(), Modules::fixed(Vec::new()));
-        assert_eq!(said(outside.await.unwrap()).await, (401, "auth_required".to_owned()));
-        assert_eq!(status.await.unwrap().status(), 200);
-        let (mut body, mut buf) = (inside.await.unwrap().into_body(), Vec::new());
-        frame(&mut body, &mut buf).await;
-        assert_eq!(frame(&mut body, &mut buf).await.0, "connected");
-    }
-
     // Мутации: без `retry`; `retry` после `connected`; без `version` → красный.
     #[tokio::test]
     async fn events_first_frames_retry_and_version() {
@@ -1336,7 +1249,7 @@ mod tests {
         let routes: Vec<&str> = src.split("pub fn router(").nth(1).unwrap().split(".with_state").next().unwrap()
             .split(".route(\"").skip(1).map(|r| r.split('"').next().unwrap()).collect();
         assert!(routes.len() > 30 && routes.contains(&"/api/m/{name}/{*rest}"), "{routes:?}");
-        let open = [("GET", "/api/health"), ("HEAD", "/api/health"), ("GET", "/api/auth/status"), ("POST", "/api/auth/login"), ("POST", "/api/auth/logout")];
+        let open = [("GET", "/api/health"), ("HEAD", "/api/health"), ("GET", "/api/auth/status"), ("POST", "/api/auth/login"), ("POST", "/api/auth/logout"), ("POST", "/api/listen/confirm")];
         for path in routes.into_iter().chain(["/api", "/api/", "/api/%74unnels", "/api//tunnels"]) {
             for method in ["GET", "HEAD", "POST", "PUT", "DELETE"] {
                 if !open.contains(&(method, path)) {

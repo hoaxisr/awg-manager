@@ -23,8 +23,7 @@ use crate::ndms::transport::RciError;
 use crate::store::StoreHandle;
 use crate::sys::accept::Acceptor;
 
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — ручки `/api/listen`"))]
-mod change;
+pub mod change;
 
 /// Первый адрес, уже занятый: без него ядро не стартует.
 pub struct First {
@@ -96,6 +95,12 @@ pub fn spawn(first: First, store: StoreHandle<CoreData>, conns: Conns, bus: Bus)
 }
 
 impl Listen {
+    /// Задачи нет, отвечать некому — для `App` тестов, которым адрес панели не нужен.
+    #[cfg(test)]
+    pub fn idle() -> Listen {
+        Listen { cmds: mpsc::unbounded_channel().0 }
+    }
+
     /// Открывает адреса интерфейсов по карте, какая есть, и дальше следует за ней.
     pub async fn attach(&self, ifaces: Ifaces) {
         self.ask(|r| Cmd::Attach(ifaces, r)).await;
@@ -337,4 +342,4 @@ async fn close(accept: JoinHandle<()>) {
 
 #[cfg(test)]
 #[path = "listen_tests.rs"]
-mod tests;
+pub(crate) mod tests;

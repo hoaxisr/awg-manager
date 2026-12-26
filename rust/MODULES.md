@@ -695,7 +695,7 @@ rust/target/debug/awgm-devkit up --module hello      # или --module terminal,
 
 | Команда | Что делает |
 |---|---|
-| `awgm-devkit up --module <имя> [--dir <каталог>] [--listen <addr>] [--auth ndw2\|ndw4]` | фейк RCI, фейк роутерного `/auth`, ядро и модуль из `rust/target/debug`. Каталог по умолчанию — `rust/target/dev/<имя>` (внутри `data`, `root`, `module`), адрес — `127.0.0.1:8090`. Печатает адреса, логин и пароль фейка, дальше — журнал ядра. Ctrl-C останавливает всё |
+| `awgm-devkit up --module <имя> [--dir <каталог>] [--listen <addr>] [--auth ndw2\|ndw4]` | фейк RCI, фейк роутерного `/auth`, ядро и модуль из `rust/target/debug`. Каталог по умолчанию — `rust/target/dev/<имя>` (внутри `data`, `root`, `module`), адрес — `127.0.0.1:8090` (он задан флагом: смена адреса панели отвечает 409). Печатает адреса, логин и пароль фейка, дальше — журнал ядра. Ctrl-C останавливает всё |
 | `awgm-devkit up --release <каталог архивов> [--dir …] [--listen …] [--auth …]` | то же, но модули ставит само ядро из архивов `pack-modules.sh` (запросами §4). Нужен собранный `awgm-fetch`. Каталог по умолчанию — `rust/target/dev/.release`; данные и установленное остаются в нём до следующего запуска |
 | `awgm-devkit hook --module <имя> <ifcreated\|ifdestroyed\|iflayerchanged\|ifipchanged> <id> [ключ=значение…]` | подать ядру хук NDMS. Ключи: `layer`, `level`, `address`, `system_name` |
 | `awgm-devkit hook --module <имя> time` | подать ядру сверку часов (`clock.set`) |

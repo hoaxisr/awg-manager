@@ -326,3 +326,13 @@ async fn listen_log_and_events_carry_no_token() {
         assert!(!format!("{all:?}{events:?}{debug}").contains(token.as_str()));
     }
 }
+
+// Не «занят»: иное дело — и иной отказ. Мутация: любой отказ привязки — `PortBusy` → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_change_bind_error_is_not_busy() {
+    let p = panel("127.0.0.2").await;
+    // Порт ниже 1024 без root не занять.
+    let got = p.listen.change(choice(1, &["Bridge0"]), p.at(1).into()).await;
+    assert!(matches!(&got, Err(Refusal::Bind(at, why)) if *at == lo(1, 1) && !why.is_empty()), "{got:?}");
+    assert_eq!(p.addresses().await, [p.at(1), p.at(2)]);
+}

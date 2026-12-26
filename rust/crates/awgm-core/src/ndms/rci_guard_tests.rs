@@ -30,6 +30,8 @@ fn rci_only_transport_connects_to_79() {
                 ("ingress.rs", "UnixStream::connect" | "hyper::client" | "TcpStream") => {}
                 // Проба туннеля — всегда из его интерфейса: до RCI на loopback ей не дойти.
                 ("tunnel/probe.rs", "hyper::client" | "awgm_net::" | "\"http://") => {}
+                // Ссылки для браузера на новый адрес панели: сами не подключаемся.
+                ("http/listen.rs", "\"http://") => {}
                 _ => found.push((rel.clone(), needle)),
             }
         }

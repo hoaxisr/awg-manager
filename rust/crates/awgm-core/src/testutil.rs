@@ -170,6 +170,7 @@ pub(crate) fn app(w: &World, dir: &Path, tunnels: Tunnels, modules: Modules, acc
         tunnels,
         modules,
         access,
+        listen: crate::listen::Listen::idle(),
     }
 }
 
@@ -186,6 +187,11 @@ pub(crate) fn streamed(tap: &mut UnboundedReceiver<Arc<Event>>, name: &str) -> V
 /// Порты модулей; WAN один — PPPoE0, `/proc` пуст.
 pub(crate) fn ports(w: &World, modules: Modules) -> crate::module::ports::Ports {
     crate::sys::listen::tests::empty(&w.proc);
+    ports_over(w, modules)
+}
+
+/// То же по `w.proc`, какой есть.
+pub(crate) fn ports_over(w: &World, modules: Modules) -> crate::module::ports::Ports {
     let ppp = "PPPoE0".to_owned();
     let wan = tokio::sync::watch::channel(crate::tunnel::wan::Wans { now: Some(ppp.clone()), all: [ppp].into() }).1;
     crate::module::ports::Ports::new(w.store.clone(), w.bus.clone(), w.ndms.clone(), modules, w.proc.clone(), wan)
@@ -194,10 +200,15 @@ pub(crate) fn ports(w: &World, modules: Modules) -> crate::module::ports::Ports 
 /// Публикации; `/proc` пуст. Порт входа — настоящий, а адрес loopback у каждого свой: занятый порт дал бы отказ
 /// параллельному тесту.
 pub(crate) fn publications(w: &World, modules: Modules) -> crate::module::publications::Publications {
+    crate::sys::listen::tests::empty(&w.proc);
+    publications_over(w, modules)
+}
+
+/// То же по `w.proc`, какой есть: в нём может быть настоящий `/proc`.
+pub(crate) fn publications_over(w: &World, modules: Modules) -> crate::module::publications::Publications {
     use std::sync::atomic::{AtomicU16, Ordering};
     // Тестов с публикациями больше 256: одного байта на адрес мало.
     static NEXT: AtomicU16 = AtomicU16::new(1);
-    crate::sys::listen::tests::empty(&w.proc);
     let [.., a, b] = std::process::id().to_be_bytes();
     let [hi, lo] = NEXT.fetch_add(1, Ordering::Relaxed).to_be_bytes();
     let addr = std::net::SocketAddr::from(([127, a | 1, b.wrapping_add(hi), lo], crate::ingress::ADDR.port()));

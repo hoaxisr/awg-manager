@@ -55,7 +55,7 @@ scripts/file-size-gate.mjs, .jscpd.json   file size and new duplicates (Hard rul
 
 `awgm-core serve` listens on `127.0.0.1` and on the addresses of the interfaces chosen in `core.json`
 (`listen`, by default `Bridge0` and port 2222). `--listen <IPv4:port>` replaces all of them with exactly that
-address; `0.0.0.0` is refused. Everything except `GET /api/health`, the
+address; `0.0.0.0` is refused, and changing the address (`PUT /api/listen`) then answers 409. Everything except `GET /api/health`, the
 panel files (`ui.rs`: not under `/api/`), the login endpoints and the `public` paths of modules needs a
 session or the API key (`awgm-core api --key-file`).
 A new endpoint is protected by itself; the open ones are listed in `guard::class`.

@@ -32,3 +32,35 @@ async fn gate_held_events_are_bounded_and_freed() {
     drop(clients);
     let _all = timeout(Duration::from_secs(60), held.acquire_many(HELD_MAX as u32)).await.expect("места не вернулись");
 }
+
+// B31. Мутации: 503 до `open` (и `/api/auth/status`); пропуск без `admit`; правило `Host` — только после `open`; ждать и прочим
+// ручкам или методам → красный.
+#[tokio::test(start_paused = true)]
+async fn gate_holds_events_until_open() {
+    let x = hx().await;
+    let (app, gate) = x.gate();
+    let ask = |method, host, path, cookie: &str| app.clone().oneshot(lan(method, host, path, cookie));
+    let at = "192.168.1.1";
+    let mut inside = std::pin::pin!(ask("GET", at, "/api/events", &x.login()));
+    let mut outside = std::pin::pin!(ask("GET", at, "/api/events", ""));
+    assert!(timeout(HOUR, &mut inside).await.is_err());
+    assert!(timeout(HOUR, &mut outside).await.is_err());
+    let mut status = std::pin::pin!(ask("GET", at, "/api/auth/status", ""));
+    assert!(timeout(HOUR, &mut status).await.is_err());
+    for (method, host, path, want) in [
+        ("GET", "evil.example", "/api/events", (403, "forbidden")),
+        ("POST", at, "/api/events", (503, "unavailable")),
+        ("GET", at, "/api/events/", (503, "unavailable")),
+        ("GET", "evil.example", "/api/auth/status", (403, "forbidden")),
+        ("POST", at, "/api/auth/status", (503, "unavailable")),
+    ] {
+        let r = timeout(HOUR, ask(method, host, path, "")).await.unwrap_or_else(|_| panic!("{method} {path} ждёт"));
+        assert_eq!(said(r.unwrap()).await, (want.0, want.1.to_owned()), "{method} {host} {path}");
+    }
+    gate.open(x.app.clone(), x.access.auth.clone(), Modules::fixed(Vec::new()));
+    assert_eq!(said(outside.await.unwrap()).await, (401, "auth_required".to_owned()));
+    assert_eq!(status.await.unwrap().status(), 200);
+    let (mut body, mut buf) = (inside.await.unwrap().into_body(), Vec::new());
+    frame(&mut body, &mut buf).await;
+    assert_eq!(frame(&mut body, &mut buf).await.0, "connected");
+}

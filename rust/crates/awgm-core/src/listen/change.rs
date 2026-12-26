@@ -4,10 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
+use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
 
 use awgm_proto::publications::Target;
+use serde::Serialize;
 use subtle::ConstantTimeEq;
 use tokio::time::Instant;
 
@@ -31,6 +33,8 @@ pub enum Refusal {
     External(String),
     NoAddress(String),
     PortBusy(SocketAddrV4),
+    /// Адрес не занят по другой причине: нет дескрипторов, нет права на порт.
+    Bind(SocketAddrV4, String),
     PublicationTarget,
     IngressPort,
     Store(String),
@@ -46,6 +50,7 @@ impl Refusal {
             Refusal::External(_) => "interface_external",
             Refusal::NoAddress(_) => "interface_no_address",
             Refusal::PortBusy(_) => "port_busy",
+            Refusal::Bind(..) => "bind",
             Refusal::PublicationTarget => "publication_target",
             Refusal::IngressPort => "ingress_port",
             Refusal::Store(_) => "store",
@@ -91,7 +96,7 @@ pub struct View {
 }
 
 /// Интерфейс, который можно выбрать.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Choice {
     pub id: String,
     pub label: String,
@@ -161,7 +166,8 @@ impl Owner {
                 Ok(at) => fresh.push((addr, at)),
                 Err(e) => {
                     log::warn(format_args!("адрес панели: {addr}: {e}"));
-                    return Err(Refusal::PortBusy(addr));
+                    let busy = e.kind() == ErrorKind::AddrInUse;
+                    return Err(if busy { Refusal::PortBusy(addr) } else { Refusal::Bind(addr, e.to_string()) });
                 }
             }
         }
