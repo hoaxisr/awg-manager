@@ -335,9 +335,13 @@ async fn listen_confirm_refuses_port_claimed_meanwhile() {
 
 /// Владелец без своей задачи: поводы — в том порядке, в каком их даёт тест.
 async fn owner() -> (Panel, Owner) {
-    let p = unattached("127.0.0.2", None, free_port()).await;
+    let mut p = unattached("127.0.0.2", None, free_port()).await;
     p.ifaces.snapshot(Duration::ZERO).await.unwrap();
     p.listen.clone().shutdown().await;
+    // Порт другой: копию закрытого слушателя может ещё держать процесс, который запускает соседний тест.
+    let port = free_port();
+    p.edit(move |c| c.listen.port = port.try_into().unwrap()).await;
+    p.port = port;
     let mut o = Owner::new(first(None, &p.store).unwrap(), p.store.clone(), p.conns.clone(), p.bus.clone());
     o.attach(p.ifaces.clone()).await;
     assert!(o.open.contains_key(&p.at(2)));
