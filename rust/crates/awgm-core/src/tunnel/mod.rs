@@ -10,6 +10,7 @@ pub mod native;
 pub mod observe;
 pub mod own;
 pub mod parse;
+mod peer;
 pub mod probe;
 pub mod reason;
 pub mod record;
