@@ -3,9 +3,10 @@
 	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { PageContainer, PageHeader, PageProblem } from '$lib/components/layout';
-	import { Button, LeaveGuard } from '$lib/components/ui';
+	import { Button, ConfirmModal, LeaveGuard } from '$lib/components/ui';
 	import { locale, m } from '$lib/i18n';
-	import { mountThirdParty, type Header, type Mounted, type Problem } from '$lib/shell/thirdParty';
+	import { mountThirdParty, type Header, type Mounted, type Problem, type Question } from '$lib/shell/thirdParty';
+	import '$lib/shell/elements/index.svelte';
 	import ThirdPartyFailed from '$lib/shell/ThirdPartyFailed.svelte';
 	import { modules } from '$lib/stores/modules';
 	import { UPDATES_HREF } from '$lib/utils/settingsLink';
@@ -18,11 +19,23 @@
 	/** То, что назвала страница автора; снята она — снято и это. */
 	let header = $state.raw<Header>({});
 	let unsaved = $state(false);
+	let question = $state.raw<Question & { answer: (yes: boolean) => void }>();
 	const heading = $derived(header.title || title);
 
 	/** В адресе бандла — версия: отказ прежней к новой не относится. */
 	let failed = $state.raw<Problem & { entry: string }>();
 	let mounted: Mounted | undefined;
+
+	function reply(yes: boolean) {
+		question?.answer(yes);
+		question = undefined;
+	}
+
+	/** Второй вопрос отвечает на первый отказом: окно одно. */
+	function ask(next: Question): Promise<boolean> {
+		reply(false);
+		return new Promise((answer) => (question = { ...next, answer }));
+	}
 
 	function show(entry: string) {
 		return (target: HTMLElement) => {
@@ -36,12 +49,14 @@
 				onfail: (problem) => (failed = { ...problem, entry }),
 				onheader: (next) => (header = next),
 				onunsaved: (flag) => (unsaved = flag),
+				onask: ask,
 			});
 			mounted = current;
 			return () => {
 				current.unmount();
 				header = {};
 				unsaved = false;
+				reply(false);
 			};
 		};
 	}
@@ -55,6 +70,17 @@
 <svelte:head>{#if row?.source !== 'catalog'}<title>{heading} - AWG Manager</title>{/if}</svelte:head>
 
 <LeaveGuard dirty={unsaved} text={m.third_page_unsaved()} ondiscard={() => (unsaved = false)} />
+{#if question}
+	<ConfirmModal
+		open
+		title={question.title}
+		message={question.text}
+		confirmLabel={question.confirmLabel}
+		variant={question.danger ? 'danger' : 'primary'}
+		onConfirm={() => reply(true)}
+		onClose={() => reply(false)}
+	/>
+{/if}
 
 {#if row?.source === 'catalog'}
 	<!-- Свой адрес у компонентов выпуска другой. -->

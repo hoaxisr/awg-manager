@@ -30,6 +30,15 @@ export interface Header {
 	}[];
 }
 
+/** Вопрос окном панели. */
+export interface Question {
+	title: string;
+	text: string;
+	/** Чем кончится согласие: «Удалить», «Перезапустить». */
+	confirmLabel: string;
+	danger?: boolean;
+}
+
 /** Что получает `mount(target, ctx)`: контракт с автором, описан в MODULES.md §6. */
 export interface ThirdPartyCtx {
 	api: ReturnType<typeof apiFor>;
@@ -44,6 +53,8 @@ export interface ThirdPartyCtx {
 	header(next: Header): void;
 	/** Есть ли несохранённое: пока есть, об уходе спрашивает панель. */
 	unsaved(flag: boolean): void;
+	/** `true` — согласились; закрыли окно или сняли страницу — `false`. */
+	confirm(question: Question): Promise<boolean>;
 }
 
 interface Deps {
@@ -56,6 +67,7 @@ interface Deps {
 	/** `back` — уже полный адрес. */
 	onheader: (header: Header) => void;
 	onunsaved: (flag: boolean) => void;
+	onask: (question: Question) => Promise<boolean>;
 }
 
 export interface Mounted {
@@ -71,7 +83,7 @@ function pathIn(name: string, pathname: string): string | undefined {
 	return pathname.startsWith(`${base}/`) ? pathname.slice(base.length) : undefined;
 }
 
-export function mountThirdParty(target: HTMLElement, { name, entry, locale, pathname, onfail, onheader, onunsaved }: Deps): Mounted {
+export function mountThirdParty(target: HTMLElement, { name, entry, locale, pathname, onfail, onheader, onunsaved, onask }: Deps): Mounted {
 	let path = pathIn(name, pathname) ?? '/';
 	let gone = false;
 	let stop: unknown;
@@ -149,6 +161,11 @@ export function mountThirdParty(target: HTMLElement, { name, entry, locale, path
 		},
 		unsaved(flag) {
 			if (!gone) onunsaved(Boolean(flag));
+		},
+		confirm({ title, text, confirmLabel, danger }) {
+			if ([title, text, confirmLabel].some((s) => typeof s !== 'string')) throw new TypeError('confirm: title, text and confirmLabel must be strings');
+			if (gone) return Promise.resolve(false);
+			return onask({ title, text, confirmLabel, danger: Boolean(danger) });
 		},
 	};
 

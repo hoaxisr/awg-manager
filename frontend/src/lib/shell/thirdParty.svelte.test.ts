@@ -364,6 +364,36 @@ describe('tp_unsaved_asks_before_leave', () => {
 	});
 });
 
+describe('tp_confirm', () => {
+	const question = { title: 'Стереть?', text: 'Список <b>пропадёт</b>.', confirmLabel: 'Стереть', danger: true };
+
+	it('согласие, отказ и второй вопрос поверх первого', async () => {
+		const { ctx } = await opened();
+		const yes = ctx.confirm(question);
+		expect(await screen.findByText(question.text)).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: 'Стереть' }));
+		expect(await yes).toBe(true);
+		await waitFor(() => expect(screen.queryByText(question.text)).toBeNull());
+
+		const first = ctx.confirm(question);
+		const second = ctx.confirm({ ...question, title: 'Второй' });
+		expect(await first).toBe(false);
+		await fireEvent.click(await screen.findByRole('button', { name: m.common_cancel() }));
+		expect(await second).toBe(false);
+	});
+
+	it('страницу сняли — ответ «нет», окна не осталось; после снятия вопроса нет вовсе', async () => {
+		const { ctx } = await opened();
+		const pending = ctx.confirm(question);
+		await screen.findByText(question.text);
+		await to(row({ entry: entry('2.0') }));
+		expect(await pending).toBe(false);
+		expect(await ctx.confirm(question)).toBe(false);
+		await waitFor(() => expect(screen.queryByText(question.text)).toBeNull());
+		expect(() => ctx.confirm({ title: 'a', text: 'b' } as never)).toThrow(TypeError);
+	});
+});
+
 describe('tp_failure_keeps_shell', () => {
 	it.each([
 		['файла нет', { entry: entry('missing') }, m.third_page_load, null],
