@@ -5,7 +5,7 @@
 	import { coreFetch } from '$lib/api/core';
 	import { onStream } from '$lib/api/events';
 	import { installModule, type CatalogView, type KeepSettings, type Progress } from '$lib/api/coreModules';
-	import { Badge, Button, Card, StatusDot } from '$lib/components/ui';
+	import { Badge, Button, StatusDot } from '$lib/components/ui';
 	// Из файлов, а не из barrel: иначе вся страница «Обновлений» уехала бы в кусок оболочки.
 	import ComponentActions, { runAction } from '$lib/components/updates/ComponentActions.svelte';
 	import ComponentReason from '$lib/components/updates/ComponentReason.svelte';
@@ -107,7 +107,7 @@
 {:else}
 	<PageContainer width="narrow">
 		<PageHeader {title} />
-		<Card padding="lg">
+		<section class="kv-section">
 			<div class="state">
 				{#if shown.tone === 'busy'}<LoadingSpinner size="sm" />{:else}<StatusDot variant={DOT[shown.tone]} />{/if}
 				<span role="status">{shown.status}</span>
@@ -151,7 +151,7 @@
 			{:else if row}
 				<ComponentActions {row} {title} busy={acts.busy} {operating} page onaction={(a, s) => void act(a, s)} />
 			{/if}
-		</Card>
+		</section>
 	</PageContainer>
 {/if}
 

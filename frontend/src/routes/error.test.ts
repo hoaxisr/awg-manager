@@ -20,13 +20,20 @@ it('error_page_404_inside_shell', () => {
 });
 
 it('не 404 — текст ошибки и перезагрузка', async () => {
-	Object.assign(page, { status: 500, error: { message: 'Internal Error' } });
+	Object.assign(page, { status: 500, error: { message: 'диск переполнен' } });
 	const reload = vi.fn();
 	vi.stubGlobal('location', { reload });
 	render(ErrorPage);
-	expect(screen.getByText('Internal Error')).toBeTruthy();
+	expect(screen.getByText('диск переполнен')).toBeTruthy();
 	expect(screen.queryByRole('link')).toBeNull();
 	await fireEvent.click(screen.getByRole('button', { name: m.page_reload() }));
 	expect(reload).toHaveBeenCalledOnce();
 	vi.unstubAllGlobals();
+});
+
+it('служебный текст kit не показывается', () => {
+	Object.assign(page, { status: 500, error: { message: 'Internal Error' } });
+	render(ErrorPage);
+	expect(screen.getByRole('heading', { name: m.page_broken() })).toBeTruthy();
+	expect(screen.queryByText('Internal Error')).toBeNull();
 });

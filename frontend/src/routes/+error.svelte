@@ -3,4 +3,5 @@
 	import { PageProblem } from '$lib/components/layout';
 </script>
 
-<PageProblem status={page.status} message={page.error?.message} />
+<!-- «Internal Error» kit ставит сам, когда причина ему неизвестна: человеку она ничего не говорит. -->
+<PageProblem status={page.status} message={page.error?.message === 'Internal Error' ? undefined : page.error?.message} />

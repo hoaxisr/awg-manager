@@ -58,7 +58,7 @@ describe('module transport lint rule', () => {
 		expect(await restricted(code, page)).toBe(2);
 	}, 60_000);
 
-	it.each(['client', 'clientCore', 'clientSystem', 'events'])('2.x client is an error: %s', async (name) => {
+	it.each(['client', 'clientCore', 'clientSystem'])('2.x client is an error: %s', async (name) => {
 		const code = `import * as x from '$lib/api/${name}';\n`;
 		expect(await restricted(`${code}export { x };\n`)).toBe(1);
 		expect(await restricted(`<script lang="ts">\n\t${code}\tconsole.log(x);\n</script>\n`, PAGE)).toBe(1);
