@@ -16,7 +16,7 @@ pub(super) async fn get(State(st): State<St>) -> Result<Json<Card>, Fail> {
     let n = running(&st.core).await.map_err(|e| Fail::common(Code::Unavailable, e.to_string()))?;
     let data = st.store.get();
     let shown: String = data.note.chars().take(NOTE_SHOWN).collect();
-    let note = if shown.trim().is_empty() { l10n("пусто", "empty").into() } else { shown.into() };
+    let note = if data.note.trim().is_empty() { l10n("пусто", "empty").into() } else { shown.into() };
     Ok(Json(Card {
         rows: vec![
             Row { label: l10n("Заметка", "Note").into(), value: note, tone: None, href: None },
@@ -44,7 +44,7 @@ mod tests {
         (d, fake, api::router(api::St { store, core }))
     }
 
-    // Мутации: не обрезать заметку; `пусто` не подставлять; лишнее поле туннеля в строку → красный.
+    // B13. Мутации: не обрезать заметку; `пусто` не подставлять; лишнее поле туннеля в строку → красный.
     #[tokio::test]
     async fn card_shape_and_no_secrets() {
         let (_d, fake, app) = hx().await;
@@ -64,11 +64,35 @@ mod tests {
         assert_card(&v, &secrets.map(|s| s.as_str().unwrap()));
     }
 
-    // Мутация: не публиковать `hello.card` → красный.
+    // B13. Мутация: пустоту проверять после обрезки → красный.
+    #[tokio::test]
+    async fn card_of_a_note_that_begins_with_spaces() {
+        let (_d, fake, app) = hx().await;
+        fake.rule("GET", "/tunnels", 200, json!([]));
+        ask(app.clone(), "PUT", NOTE_PATH, &json!({"note": format!("{}x", " ".repeat(70))}).to_string()).await;
+        let (_, v) = ask(app, "GET", CARD, "").await;
+        assert_eq!(v["rows"][0]["value"], json!(" ".repeat(64)));
+    }
+
+    // B13. Мутации: не публиковать `hello.card`; публиковать без перемен → счёт не тот.
     #[tokio::test]
     async fn card_invalidated_on_change() {
-        let (_d, fake, app) = hx().await;
-        ask(app, "PUT", NOTE_PATH, r#"{"note":"x"}"#).await;
-        assert!(fake.requests().iter().any(|r| r.path == "/events" && r.body["resource"] == RESOURCE), "{:?}", fake.requests());
+        let (d, fake, app) = hx().await;
+        let cards = || fake.requests().iter().filter(|r| r.path == "/events" && r.body["resource"] == RESOURCE).count();
+        for _ in 0..2 {
+            ask(app.clone(), "PUT", NOTE_PATH, r#"{"note":"x"}"#).await;
+            assert_eq!(cards(), 1, "заметка");
+        }
+        let core = Core::new(d.join("c.sock"), "hello".parse().unwrap());
+        let mut tunnel: Value = serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).unwrap();
+        tunnel["state"] = json!("running");
+        fake.rule("GET", "/tunnels", 200, json!([]));
+        let mut last = None;
+        crate::recount(&core, &mut last).await;
+        fake.rule("GET", "/tunnels", 200, json!([tunnel]));
+        for _ in 0..2 {
+            crate::recount(&core, &mut last).await;
+            assert_eq!(cards(), 2, "туннель заработал");
+        }
     }
 }
