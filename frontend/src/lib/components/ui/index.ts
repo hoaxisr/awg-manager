@@ -24,3 +24,5 @@ export { default as NdwIcon } from './NdwIcon.svelte';
 export { default as RowMenu } from './RowMenu.svelte';
 export { default as RowMenuItem } from './RowMenuItem.svelte';
 export { default as SaveBar } from './SaveBar.svelte';
+export { default as SparkBars } from './SparkBars.svelte';
+export { default as TrafficChart } from './TrafficChart.svelte';

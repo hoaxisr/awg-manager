@@ -3,6 +3,8 @@
 	import { LoadError } from '$lib/components/layout';
 	import { Badge, Button, Toggle, type StatusDotVariant } from '$lib/components/ui';
 	import { awgKind, stateDetail, trafficText } from '$lib/components/tunnels/sections/awgRows';
+	import { traffic } from '$lib/stores/traffic.svelte';
+	import CardEmpty from './CardEmpty.svelte';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { backendLabel } from '$lib/utils/backendAvailability';
 	import { glueUnits } from '$lib/utils/format';
@@ -27,16 +29,17 @@
 	{#if $tunnels.status === 'error'}
 		<LoadError title={m.tunnels_load_error_title()} error={$tunnels.error} onretry={() => tunnels.refetch()} />
 	{:else}
-		<p class="empty">{m.tunnels_loading()}</p>
+		<CardEmpty text={m.tunnels_loading()} />
 	{/if}
 {:else if list.length === 0}
-	<p class="empty">{m.overview_tunnels_empty()}</p>
+	<CardEmpty text={m.overview_tunnels_empty()} />
 {:else}
 	<ul class="rows">
 		{#each list as t (t.id)}
 			{@const st = tunnelStatus(t)}
 			{@const note = stateDetail(t)}
-			{@const traffic = trafficText(t)}
+			{@const counted = t.state === 'running' ? traffic.data?.tunnels[t.id] : undefined}
+			{@const volume = trafficText(counted ? { ...t, rx: counted.rxTotal, tx: counted.txTotal } : t)}
 			<li class="row">
 				<Toggle
 					checked={t.enabled}
@@ -56,8 +59,8 @@
 						{#if note}<span class="note">{note}</span>{/if}
 					</div>
 				</div>
-				{#if traffic}
-					<span class="rates">{glueUnits(traffic)}</span>
+				{#if volume}
+					<span class="rates">{glueUnits(volume)}</span>
 				{/if}
 			</li>
 		{/each}
@@ -115,13 +118,6 @@
 		color: var(--color-text-muted);
 		font-size: 0.8125rem;
 		text-align: right;
-	}
-	.empty {
-		padding: 1.5rem;
-		border-radius: var(--radius);
-		background: var(--color-bg-tertiary);
-		color: var(--color-text-muted);
-		text-align: center;
 	}
 	.actions {
 		display: flex;

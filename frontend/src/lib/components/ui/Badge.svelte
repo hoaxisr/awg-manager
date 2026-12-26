@@ -155,6 +155,7 @@
   .state-warn { --awgm-state-fg: var(--awgm-state-warn-fg); --awgm-state-bg: var(--awgm-state-warn-bg); --awgm-state-border: var(--awgm-state-warn-border); }
   .state-err { --awgm-state-fg: var(--awgm-state-err-fg); --awgm-state-bg: var(--awgm-state-err-bg); --awgm-state-border: var(--awgm-state-err-border); }
   .state-dot {
+    flex: none;
     width: 6px;
     height: 6px;
     border-radius: 50%;
