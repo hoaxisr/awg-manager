@@ -13,7 +13,7 @@
 <script lang="ts">
 	import type { ModuleRow } from '$lib/api/coreModules';
 	import { m } from '$lib/i18n';
-	import { Button, ConfirmModal, type ButtonVariant } from '$lib/components/ui';
+	import { Button, ConfirmModal } from '$lib/components/ui';
 	import { actionLabel } from './view';
 
 	interface Props {
@@ -42,10 +42,7 @@
 	);
 	const main = $derived(page ? ['start', 'install'].find((id) => row.actions.includes(id)) : undefined);
 
-	const variant = (id: string): ButtonVariant => {
-		if (id === main) return 'primary';
-		return !page && id === 'uninstall' ? 'outline-danger' : 'secondary';
-	};
+	const ordered = $derived(actions.toSorted((a, b) => Number(b.id === main) - Number(a.id === main)));
 
 	function act(id: string): void {
 		if (id === 'reset' || id === 'uninstall') {
@@ -62,9 +59,15 @@
 </script>
 
 {#if actions.length}
-	<div class="kv-actions">
-		{#each actions as { id, label } (id)}
-			<Button variant={variant(id)} size="md" disabled={busy || (operating && (id === 'install' || id === 'uninstall'))} onclick={() => act(id)}>{label}</Button>
+	<!-- На странице — как у других разделов: одна кнопка, прочее ссылками; в окне — кнопки. -->
+	<div class={page ? 'kv-links' : 'kv-actions'}>
+		{#each ordered as { id, label } (id)}
+			{@const off = busy || (operating && (id === 'install' || id === 'uninstall'))}
+			{#if page && id !== main}
+				<button type="button" class="kv-link" class:kv-link-danger={id === 'uninstall'} disabled={off} onclick={() => act(id)}>{label}</button>
+			{:else}
+				<Button variant={page ? 'primary' : id === 'uninstall' ? 'outline-danger' : 'secondary'} size="md" disabled={off} onclick={() => act(id)}>{label}</Button>
+			{/if}
 		{/each}
 	</div>
 {/if}
@@ -93,7 +96,8 @@
 
 <style>
 	/* Снизу вместе с отступом окна и карточки — как по бокам: футера у них нет. */
-	.kv-actions {
+	.kv-actions,
+	.kv-links {
 		margin-top: 16px;
 	}
 

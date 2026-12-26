@@ -99,7 +99,7 @@
 		user-select: all;
 		background: var(--bg-secondary, var(--color-bg-secondary));
 		border: 1px solid var(--border, var(--color-border));
-		border-radius: 6px;
+		border-radius: var(--radius-sm);
 		color: var(--text-primary, var(--color-text-primary));
 	}
 	.confirm-secondary {

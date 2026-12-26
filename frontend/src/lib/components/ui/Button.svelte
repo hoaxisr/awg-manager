@@ -124,7 +124,7 @@
     font-family: inherit;
     font-weight: 400; /* ndw: button/ndwu-button.mixins.scss — fontWeight-L */
     line-height: 1;
-    border-radius: 6px; /* ndw: button/ndwu-button.mixins.scss — radius-M (size L) */
+    border-radius: var(--radius-sm); /* как у роутера 5.2 (`.ndw-button` — 4px); в ките крупнее */
     border: 1px solid transparent;
     cursor: pointer;
     transition: background var(--t-fast) ease, color var(--t-fast) ease,

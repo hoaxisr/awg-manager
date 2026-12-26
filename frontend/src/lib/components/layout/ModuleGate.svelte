@@ -106,14 +106,13 @@
 	<PageProblem status={404} />
 {:else}
 	<PageContainer width="narrow">
-		<PageHeader {title} />
+		<PageHeader {title} {description} />
 		<section class="kv-section">
 			<div class="state">
 				{#if shown.tone === 'busy'}<LoadingSpinner size="sm" />{:else}<StatusDot variant={DOT[shown.tone]} />{/if}
 				<span role="status">{shown.status}</span>
 				{#if row?.source === 'thirdParty' || gate.external}<Badge>{m.components_third_party()}</Badge>{/if}
 			</div>
-			{#if description}<p class="desc">{description}</p>{/if}
 			{#if row && gate.view !== 'busy'}<ComponentReason {row} status={shown.status} fold />{/if}
 			{#if gate.view === 'outdated' && row?.actions.includes('install')}<p>{m.components_gate_outdated()}</p>{/if}
 			{#if gate.view === 'absent'}
@@ -181,11 +180,5 @@
 
 	.kv-actions {
 		margin-top: 16px;
-	}
-
-	@media (max-width: 640px) {
-		.kv-actions > :global(.btn) {
-			flex: 1 1 auto;
-		}
 	}
 </style>

@@ -80,7 +80,7 @@
 		justify-content: center;
 		width: 28px;
 		height: 28px;
-		border-radius: 6px;
+		border-radius: var(--radius-sm);
 		cursor: grab;
 		/* Иначе на телефоне палец прокручивает страницу и браузер шлёт pointercancel. */
 		touch-action: none;

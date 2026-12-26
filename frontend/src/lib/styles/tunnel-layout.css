@@ -17,7 +17,7 @@
 .awg-list-table {
 	--awg-list-min-width: var(--tunnel-list-min-width);
 	border: 1px solid var(--color-border);
-	border-radius: 12px;
+	border-radius: var(--radius);
 	background: var(--color-bg-secondary);
 	overflow-x: auto;
 	overflow-y: hidden;
