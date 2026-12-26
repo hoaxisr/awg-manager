@@ -126,6 +126,18 @@ pub(crate) fn ports(w: &World, modules: Modules) -> crate::module::ports::Ports 
     crate::module::ports::Ports::new(w.store.clone(), w.bus.clone(), w.ndms.clone(), modules, w.proc.clone(), wan)
 }
 
+/// Публикации; `/proc` пуст. Порт входа — настоящий, а адрес loopback у каждого свой: занятый порт дал бы отказ
+/// параллельному тесту.
+pub(crate) fn publications(w: &World, modules: Modules) -> crate::module::publications::Publications {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static NEXT: AtomicU8 = AtomicU8::new(1);
+    crate::sys::listen::tests::empty(&w.proc);
+    let [.., a, b] = std::process::id().to_be_bytes();
+    let addr = std::net::SocketAddr::from(([127, a | 1, b, NEXT.fetch_add(1, Ordering::Relaxed)], crate::ingress::ADDR.port()));
+    let ingress = crate::ingress::Ingress::new(addr, 8, modules.clone());
+    crate::module::publications::Publications::new(w.store.clone(), w.bus.clone(), w.ndms.clone(), modules, w.proc.clone(), ingress)
+}
+
 /// Вход в мире теста: файлы — в `dir`, баз Entware нет.
 pub(crate) fn access(w: &World, dir: &Path) -> Access {
     let files = ShadowFiles { shadow: dir.join("shadow"), passwd: dir.join("passwd") };

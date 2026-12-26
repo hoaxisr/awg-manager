@@ -103,7 +103,12 @@ pub struct PublicationPut {
 
 fn routes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Route>, D::Error> {
     let r = Vec::<Route>::deserialize(d)?;
-    if (1..=ROUTES_MAX).contains(&r.len()) { Ok(r) } else { Err(D::Error::custom(format!("путей {}, нужно 1–{ROUTES_MAX}", r.len()))) }
+    if !(1..=ROUTES_MAX).contains(&r.len()) {
+        return Err(D::Error::custom(format!("путей {}, нужно 1–{ROUTES_MAX}", r.len())));
+    }
+    // У пути одна цель: из двух пришлось бы выбирать молча.
+    let twice = r.iter().enumerate().find(|(i, x)| r[..*i].iter().any(|y| y.path_prefix == x.path_prefix));
+    if let Some((_, x)) = twice { Err(D::Error::custom(format!("путь {} назван дважды", x.path_prefix))) } else { Ok(r) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +206,20 @@ mod tests {
             json!({"routes": [{"pathPrefix": "/", "target": {"port": 1}, "longUpload": true}]}),
         ] {
             assert!(serde_json::from_value::<PublicationPut>(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    // Мутации: без проверки; сверять только соседние → красный.
+    #[test]
+    fn publication_put_refuses_repeated_path() {
+        let parse = |paths: &[&str]| {
+            let routes: Vec<_> = paths.iter().enumerate().map(|(i, p)| json!({"pathPrefix": p, "target": {"port": i + 1}})).collect();
+            serde_json::from_value::<PublicationPut>(json!({"routes": routes}))
+        };
+        assert!(parse(&["/a", "/a/b", "/"]).is_ok());
+        for twice in [&["/a", "/a"][..], &["/a", "/b", "/a"]] {
+            let e = parse(twice).unwrap_err().to_string();
+            assert!(e.contains("/a") && e.contains("дважды"), "{e}");
         }
     }
 }

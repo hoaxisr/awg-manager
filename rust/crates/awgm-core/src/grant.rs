@@ -10,8 +10,6 @@ pub struct NdmsWrite;
 pub struct TunnelsRead;
 pub struct TunnelsWrite;
 pub struct Ports;
-// Ручки публикаций, которые строят это право, — следующие задачи плана.
-#[cfg_attr(not(test), expect(dead_code))]
 pub struct Publications;
 
 pub trait Cap {
