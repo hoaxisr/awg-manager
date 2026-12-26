@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogView, ModuleRow } from '$lib/api/coreModules';
 import { ApiError } from '$lib/api/core';
-import { both, catalog, entry, pending, row, SHA, single } from './fixtures.test-helper';
+import { both, catalog, entry, external, pending, row, SHA, single } from './fixtures.test-helper';
 
 const api = vi.hoisted(() => ({
 	listModules: vi.fn(),
@@ -121,6 +121,48 @@ describe('ссылка', () => {
 	it('an old failure of a component is not taken for a failed check', async () => {
 		await show({ errors: { 'x-foo': { code: 'internal', message: 'x', kind: 'install' } } }, [row('x-foo', { source: 'thirdParty' })]);
 		expect(screen.queryByRole('alert')).toBeNull();
+	});
+});
+
+describe('список сторонних', () => {
+	const tg = external('x-tg', { title: both('Телеграм'), description: both('Прокси для Telegram'), author: 'Пётр', url: 'https://h/tg' });
+	const vl = external('x-vl', { title: both('Входы'), url: 'https://h/vl' });
+
+	it('lists what is not installed, with author', async () => {
+		await show({ external: [tg, vl, external('x-done', { title: both('Уже'), installed: true })] });
+		expect(screen.getByText('Телеграм')).toBeTruthy();
+		expect(screen.getByText('Прокси для Telegram')).toBeTruthy();
+		expect(screen.getByText('Автор: Пётр')).toBeTruthy();
+		expect(screen.getByText('Входы')).toBeTruthy();
+		expect(screen.queryByText('Уже')).toBeNull();
+	});
+
+	it('check of a row probes its url', async () => {
+		await show({ external: [tg, vl] });
+		await fireEvent.click(button('Проверить «Входы»'));
+		await settled();
+		expect(api.probeThirdParty).toHaveBeenCalledExactlyOnceWith('https://h/vl');
+		expect(api.getCatalog).toHaveBeenCalledTimes(2);
+	});
+
+	it('is locked while another operation runs', async () => {
+		await show({ external: [tg], operation: single('firc', 'install') });
+		expect(button('Проверить «Телеграм»').disabled).toBe(true);
+	});
+
+	it('is locked while the request is in flight', async () => {
+		await show({ external: [tg, vl] });
+		api.probeThirdParty.mockReturnValue(new Promise(() => {}));
+		await fireEvent.click(button('Проверить «Телеграм»'));
+		expect(button('Проверить «Входы»').disabled).toBe(true);
+	});
+
+	it.each([
+		['a running check', { operation: single('x-tg', 'probe') }],
+		['a downloaded archive', { pending: pending() }],
+	])('is hidden with the form during %s', async (_, over) => {
+		await show({ external: [tg], ...over });
+		expect(screen.queryByText('Телеграм')).toBeNull();
 	});
 });
 

@@ -105,8 +105,20 @@ export interface Pending {
 	same: boolean;
 }
 
+/** Сторонний из нашего списка: только с архивом под это ядро; ставится по `url`, как по ссылке. */
+export interface CatalogExternal {
+	name: string;
+	title: L10n;
+	description: L10n;
+	group: string;
+	author: string;
+	url: string;
+	installed: boolean;
+}
+
 export interface CatalogView {
 	modules: CatalogEntry[];
+	external: CatalogExternal[];
 	operation: Operation | null;
 	errors: Record<string, ModuleError>;
 	pending: Pending | null;
