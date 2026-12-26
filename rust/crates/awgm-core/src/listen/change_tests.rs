@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 
-use awgm_devkit::free_port;
+use awgm_devkit::{Reply, free_port};
+use awgm_proto::events::HookName;
 use serde_json::{Value, json};
 use tokio::time::advance;
 
@@ -8,6 +9,7 @@ use super::*;
 use crate::conn::tests::settle;
 use crate::listen::tests::{Panel, lo, panel, panel_on, refuses, serves, unattached};
 use crate::listen::{first, spawn};
+use crate::ndms::hooks::HookKind;
 
 fn choice(port: u16, interfaces: &[&str]) -> data::Listen {
     data::Listen { port: port.try_into().unwrap(), interfaces: interfaces.iter().map(|i| (*i).to_owned()).collect() }
@@ -49,6 +51,17 @@ impl Changing {
     }
 }
 
+/// Модуль `hello` назвал порт целью публикации.
+fn publish(c: &mut data::CoreData, port: u16) {
+    let claims = json!({"home": {"hello": [{"pathPrefix": "/", "target": {"port": port}}]}});
+    c.publications = serde_json::from_value(json!({"claims": claims})).unwrap();
+}
+
+/// Модуль `hello` открыл порт на WAN.
+fn open_port(c: &mut data::CoreData, proto: &str, port: u16) {
+    c.ports.insert(format!("{proto}/{port}").parse().unwrap(), serde_json::from_value(json!({"module": "hello"})).unwrap());
+}
+
 async fn pass(secs: u64) {
     advance(Duration::from_secs(secs)).await;
     settle().await;
@@ -87,7 +100,7 @@ async fn listen_change_opens_new_keeps_old() {
 async fn listen_change_says_if_address_stays() {
     for (n, want) in [(1, true), (2, false)] {
         let p = panel("127.0.0.2").await;
-        p.f.set_iface("Bridge1", json!({"address": "127.0.0.3"}));
+        p.f.set_iface("Bridge1", json!({"address": "127.0.0.3", "security-level": "private"}));
         p.ifaces.confirm_all().await.unwrap();
         let got = p.listen.change(choice(p.port, &["Bridge1"]), p.at(n).into()).await.unwrap();
         assert!(matches!(got, Changed::Pending { stays, .. } if stays == want), "{got:?}");
@@ -152,19 +165,17 @@ async fn listen_confirm_needs_token_and_new_address() {
 async fn listen_change_refusals_touch_nothing() {
     let d = panel("127.0.0.2").await;
     let taken = free_port();
-    let claims = json!({"home": {"hello": [{"pathPrefix": "/", "target": {"port": taken}}]}});
-    let publications = serde_json::from_value(json!({"claims": claims})).unwrap();
-    d.store
-        .update(|c| {
-            c.publications = publications;
-            Ok::<(), Infallible>(())
-        })
-        .await
-        .unwrap();
+    let opened = free_port();
+    d.edit(move |c| {
+        publish(c, taken);
+        open_port(c, "tcp", opened);
+    })
+    .await;
     for (id, iface) in [
-        ("Global0", json!({"address": "127.0.0.3", "global": true})),
+        ("Global0", json!({"address": "127.0.0.3", "security-level": "private", "global": true})),
         ("Public0", json!({"address": "127.0.0.3", "security-level": "public"})),
-        ("Bare0", json!({"address": ""})),
+        ("Bare0", json!({"address": "", "security-level": "private"})),
+        ("Unread0", json!({"address": "127.0.0.3"})),
     ] {
         d.f.set_iface(id, iface);
     }
@@ -179,8 +190,10 @@ async fn listen_change_refusals_touch_nothing() {
         (ids("Global0"), Refusal::External("Global0".into()), "interface_external"),
         (ids("Public0"), Refusal::External("Public0".into()), "interface_external"),
         (ids("Bare0"), Refusal::NoAddress("Bare0".into()), "interface_no_address"),
+        (ids("Unread0"), Refusal::Unknown("Unread0".into()), "interface_unknown"),
         (choice(free, &[]), Refusal::Empty, "interfaces_empty"),
         (choice(taken, &["Bridge0"]), Refusal::PublicationTarget, "publication_target"),
+        (choice(opened, &["Bridge0"]), Refusal::ModulePort, "module_port"),
         (choice(9009, &["Bridge0"]), Refusal::IngressPort, "ingress_port"),
     ] {
         assert_eq!(want.reason(), reason);
@@ -210,20 +223,167 @@ async fn listen_change_refusals_touch_nothing() {
     assert_eq!((view.addresses, view.fixed), (vec![lo(3, free)], true));
 }
 
-// Q1: выбирать можно то же, что примет смена. Мутация: все интерфейсы с адресом → красный.
+// Q1. Мутации: внешние — в список; без адреса — все; без адреса — никто; только мосты; только выбранные → красный.
 #[tokio::test(start_paused = true)]
-async fn listen_view_offers_what_change_accepts() {
+async fn listen_view_offers_inner_networks() {
     let p = panel("127.0.0.2").await;
-    p.f.set_iface("Bridge0", json!({"description": "Домашняя сеть"}));
-    p.f.set_iface("Bridge7", json!({"address": "127.0.0.3", "description": "", "security-level": "private"}));
-    p.f.set_iface("PPPoE0", json!({"address": "127.0.0.4", "global": true}));
-    let map = p.ifaces.confirm_all().await.unwrap();
-    let choices = p.view().await.choices;
-    let item = |id: &str, label: &str, n| Choice { id: id.into(), label: label.into(), address: Ipv4Addr::new(127, 0, 0, n) };
-    assert!(choices.contains(&item("Bridge0", "Домашняя сеть", 2)) && choices.contains(&item("Bridge7", "Bridge7", 3)), "{choices:?}");
-    let offered: BTreeSet<&str> = choices.iter().map(|c| c.id.as_str()).collect();
-    assert!(!offered.contains("PPPoE0"));
-    assert_eq!(offered, map.values().filter(|i| selectable(i).is_ok()).map(|i| i.id.as_str()).collect());
+    p.choose(&["Bridge0", "Wireguard0", "Wireguard1", "Wireguard2"]).await;
+    for (id, iface) in [
+        ("Bridge0", json!({"description": "Домашняя сеть"})),
+        ("Bridge5", json!({"type": "Bridge", "security-level": "protected", "description": "Гости"})),
+        ("Bridge6", json!({"type": "Bridge", "security-level": "public"})),
+        ("Bridge7", json!({"type": "Bridge", "address": "127.0.0.3", "description": "", "security-level": "private"})),
+        ("WifiMaster0/AccessPoint0", json!({"security-level": "private"})),
+        ("PPPoE0", json!({"address": "127.0.0.4", "security-level": "private", "global": true})),
+        ("Wireguard0", json!({"description": "Сервер", "security-level": "private"})),
+        ("Wireguard1", json!({"type": "Wireguard", "description": "", "address": "127.0.0.5"})),
+        ("Wireguard2", json!({"type": "Wireguard", "address": "127.0.0.6", "security-level": "public"})),
+        ("Wireguard3", json!({"type": "Wireguard", "security-level": "private"})),
+    ] {
+        p.f.set_iface(id, iface);
+    }
+    p.ifaces.confirm_all().await.unwrap();
+    let item = |id: &str, label: &str, n: Option<u8>| Choice { id: id.into(), label: label.into(), address: n.map(|n| Ipv4Addr::new(127, 0, 0, n)) };
+    assert_eq!(
+        p.view().await.choices,
+        [
+            item("Bridge0", "Домашняя сеть", Some(2)),
+            item("Bridge5", "Гости", None),
+            item("Bridge7", "Bridge7", Some(3)),
+            item("Wireguard0", "Сервер", None),
+            item("Wireguard1", "Wireguard1", None),
+        ]
+    );
+    // Без адреса выбрать нельзя.
+    let e = p.listen.change(choice(free_port(), &["Bridge0", "Bridge5"]), p.at(1).into()).await.unwrap_err();
+    assert_eq!(e, Refusal::NoAddress("Bridge5".into()));
+}
+
+// B3, B8. Мутации: `ip global` мешает и выбранному; не мешает никому → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_change_keeps_chosen_global_interface() {
+    let (p, port) = (panel("127.0.0.2").await, free_port());
+    p.f.set_iface("Bridge0", json!({"global": true}));
+    p.relisted("Bridge7", json!({"address": "127.0.0.3", "security-level": "private", "global": true})).await;
+    let offered: Vec<String> = p.view().await.choices.into_iter().map(|c| c.id).collect();
+    assert!(offered.iter().any(|id| id == "Bridge0") && offered.iter().all(|id| id != "Bridge7"), "{offered:?}");
+    assert_eq!(p.listen.change(choice(port, &["Bridge0", "Bridge7"]), p.at(1).into()).await.unwrap_err(), Refusal::External("Bridge7".into()));
+    assert!(matches!(p.listen.change(choice(port, &["Bridge0"]), p.at(1).into()).await, Ok(Changed::Pending { .. })));
+}
+
+// B8. Мутация: решать по карте, какая есть → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_change_reads_fresh_list() {
+    for patch in [json!({"global": true}), json!({"security-level": "public"})] {
+        let (p, port) = (panel("127.0.0.2").await, free_port());
+        p.relisted("Bridge1", json!({"address": "127.0.0.3", "security-level": "private"})).await;
+        assert!(p.view().await.choices.iter().any(|c| c.id == "Bridge1"));
+        p.f.set_iface("Bridge1", patch);
+        let e = p.listen.change(choice(port, &["Bridge0", "Bridge1"]), p.at(1).into()).await.unwrap_err();
+        assert_eq!(e, Refusal::External("Bridge1".into()));
+        refuses(lo(3, port));
+    }
+}
+
+// B8. Мутация: отказ роутера не замечать → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_change_refused_without_list() {
+    let (p, port) = (panel("127.0.0.2").await, free_port());
+    p.f.get_rule("/rci/show/interface/", Reply::Http { status: 500, detail: "" });
+    let e = p.listen.change(choice(port, &["Bridge0"]), p.at(1).into()).await.unwrap_err();
+    assert!(matches!(&e, Refusal::Router(_)) && e.reason() == "router", "{e:?}");
+    assert_eq!(p.view().await.pending, None);
+    refuses(lo(1, port));
+}
+
+// Мутация: список читает владелец → остановка ждёт роутер, красный.
+#[tokio::test(start_paused = true)]
+async fn listen_shutdown_does_not_wait_for_change() {
+    let (p, port) = (panel("127.0.0.2").await, free_port());
+    p.f.list_delay(Duration::from_secs(20));
+    let (listen, at) = (p.listen.clone(), p.at(1).into());
+    let change = tokio::spawn(async move { listen.change(choice(port, &["Bridge0"]), at).await });
+    p.f.wait_reqs(|r| !r.is_empty()).await;
+    let from = Instant::now();
+    p.listen.clone().shutdown().await;
+    assert_eq!(from.elapsed(), Duration::ZERO);
+    refuses(p.at(1));
+    assert!(matches!(change.await.unwrap(), Err(Refusal::Store(_))));
+}
+
+// B8. Мутации: не сверять заявки при записи; сверять и UDP → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_confirm_refuses_port_claimed_meanwhile() {
+    for (claim, want) in [(publish as fn(&mut data::CoreData, u16), Refusal::PublicationTarget), (|c, port| open_port(c, "tcp", port), Refusal::ModulePort)] {
+        let c = changing().await;
+        let port = c.port;
+        c.p.edit(move |c| claim(c, port)).await;
+        let file = c.p.file();
+        assert_eq!(c.p.listen.confirm(&c.token, c.at(2).into()).await, Err(want));
+        assert_eq!(c.p.file(), file);
+        c.both().await;
+        pass(61).await;
+        c.reverted().await;
+    }
+    let c = changing().await;
+    let port = c.port;
+    c.p.edit(move |c| open_port(c, "udp", port)).await;
+    assert!(c.confirm(&c.token, c.at(2)).await);
+}
+
+/// Владелец без своей задачи: поводы — в том порядке, в каком их даёт тест.
+async fn owner() -> (Panel, Owner) {
+    let p = unattached("127.0.0.2", None, free_port()).await;
+    p.ifaces.snapshot(Duration::ZERO).await.unwrap();
+    p.listen.clone().shutdown().await;
+    let mut o = Owner::new(first(None, &p.store).unwrap(), p.store.clone(), p.conns.clone(), p.bus.clone());
+    o.attach(p.ifaces.clone()).await;
+    assert!(o.open.contains_key(&p.at(2)));
+    (p, o)
+}
+
+// Адрес сменился в списке, а команда обогнала повод о нём: адрес откроет повод. Мутация: в плане — всё, что нужно, а
+// не то, что пробовали → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_address_from_list_survives_change_confirm_expire() {
+    for step in ["change", "confirm", "expire"] {
+        let ((p, mut o), port) = (owner().await, free_port());
+        let new = json!({"address": "127.0.0.3"});
+        let to = choice(port, &["Bridge0"]);
+        if step == "change" {
+            p.relisted("Bridge0", new.clone()).await;
+        }
+        let Ok(Changed::Pending { token, .. }) = o.change(to, p.at(1).into()).await else { panic!("смена не началась") };
+        if step != "change" {
+            p.relisted("Bridge0", new).await;
+        }
+        let want = match step {
+            "change" => vec![p.at(1), lo(1, port), p.at(3), lo(3, port)],
+            "confirm" => {
+                assert!(o.confirm(token.as_str(), lo(1, port).into()).await.unwrap());
+                vec![lo(1, port), lo(3, port)]
+            }
+            _ => {
+                o.expire().await;
+                vec![p.at(1), p.at(3)]
+            }
+        };
+        o.on_list().await;
+        assert_eq!(o.open.keys().copied().collect::<BTreeSet<_>>(), want.into_iter().collect(), "{step}");
+    }
+}
+
+// B11. Мутация: сравнивать после проверки интерфейсов или списка → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_same_choice_needs_no_interface_and_no_router() {
+    let p = panel("127.0.0.2").await;
+    p.f.drop_iface("Bridge0");
+    p.ifaces.confirm_all().await.unwrap();
+    p.listens(&[p.at(1)]).await;
+    p.f.get_rule("/rci/show/interface/", Reply::Http { status: 500, detail: "" });
+    p.f.clear();
+    assert!(matches!(p.listen.change(choice(p.port, &["Bridge0"]), p.at(1).into()).await, Ok(Changed::Same)));
+    assert_eq!(p.f.requests().len(), 0);
 }
 
 // B11. Мутации: сравнивать списки как есть; не сводить → красный.
@@ -288,12 +448,27 @@ async fn listen_pending_follows_address_change() {
 #[tokio::test(start_paused = true)]
 async fn listen_pending_interface_event_counts() {
     let (p, port) = (panel("127.0.0.2").await, free_port());
-    p.f.set_iface("Bridge1", json!({"address": "127.0.0.3"}));
+    p.f.set_iface("Bridge1", json!({"address": "127.0.0.3", "security-level": "private"}));
     p.ifaces.confirm_all().await.unwrap();
     p.listen.change(choice(port, &["Bridge1"]), p.at(1).into()).await.unwrap();
     p.listens(&[p.at(1), p.at(2), lo(1, port), lo(3, port)]).await;
     p.address("Bridge1", "127.0.0.4");
     p.listens(&[p.at(1), p.at(2), lo(1, port), lo(4, port)]).await;
+}
+
+// B3 в ожидании. Мутация: не закрывать → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_pending_interface_destroyed_closes_it() {
+    let (p, port) = (panel("127.0.0.2").await, free_port());
+    p.f.set_iface("Bridge1", json!({"address": "127.0.0.3", "security-level": "private"}));
+    p.listen.change(choice(port, &["Bridge1"]), p.at(1).into()).await.unwrap();
+    serves(lo(3, port)).await;
+    p.f.drop_iface("Bridge1");
+    p.hook(HookKind::IfDestroyed, HookName::IfDestroyed, "Bridge1", "");
+    p.listens(&[p.at(1), p.at(2), lo(1, port)]).await;
+    refuses(lo(3, port));
+    pass(61).await;
+    p.listens(&[p.at(1), p.at(2)]).await;
 }
 
 // B13. Мутация: токен в строке или в `Debug` → красный.

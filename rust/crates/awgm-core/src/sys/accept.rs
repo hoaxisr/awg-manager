@@ -16,11 +16,20 @@ const QUEUE: u32 = 128;
 pub struct Acceptor(AsyncFd<TcpListener>);
 
 impl Acceptor {
-    /// IPv4. Адреса у системы может ещё не быть: хук роутера приходит и раньше, чем адрес появится в ядре Linux.
+    /// IPv4.
     pub fn bind(addr: SocketAddr) -> io::Result<Acceptor> {
+        Acceptor::on(TcpSocket::new_v4()?, addr)
+    }
+
+    /// То же, но адреса у системы может ещё не быть: хук роутера приходит и раньше, чем адрес появится в ядре Linux.
+    pub fn bind_ahead(addr: SocketAddr) -> io::Result<Acceptor> {
         let s = TcpSocket::new_v4()?;
-        s.set_reuseaddr(true)?;
         sockopt::set(&s, libc::IPPROTO_IP, libc::IP_FREEBIND, 1)?;
+        Acceptor::on(s, addr)
+    }
+
+    fn on(s: TcpSocket, addr: SocketAddr) -> io::Result<Acceptor> {
+        s.set_reuseaddr(true)?;
         s.bind(addr)?;
         // Неблокирующий.
         let l = s.listen(QUEUE)?.into_std()?;
@@ -52,12 +61,12 @@ impl Acceptor {
 mod tests {
     use super::*;
 
-    // B3. Мутация: без `IP_FREEBIND` → красный.
+    // B3. Мутации: без `IP_FREEBIND`; с ним и в `bind` → красный.
     #[tokio::test]
-    async fn acceptor_binds_address_system_lacks() {
+    async fn acceptor_binds_ahead_of_address() {
         // TEST-NET-1: ни у одной машины его нет.
         let addr: SocketAddr = "192.0.2.7:0".parse().unwrap();
-        assert_eq!(TcpListener::bind(addr).unwrap_err().kind(), io::ErrorKind::AddrNotAvailable);
-        assert_eq!(Acceptor::bind(addr).unwrap().local_addr().unwrap().ip(), addr.ip());
+        assert_eq!(Acceptor::bind(addr).err().map(|e| e.kind()), Some(io::ErrorKind::AddrNotAvailable));
+        assert_eq!(Acceptor::bind_ahead(addr).unwrap().local_addr().unwrap().ip(), addr.ip());
     }
 }
