@@ -81,6 +81,8 @@
 			<p class="kv-plate kv-warn stale">
 				<b>{m.address_stale_title({ host })}</b>
 				{m.address_stale_text({ port: view.port })}
+				<!-- Открыли по этому же имени: после смены порта оно не откроется и для подтверждения. -->
+				{#if host.toLowerCase() === location.hostname}{m.address_stale_here()}{/if}
 			</p>
 		{/each}
 

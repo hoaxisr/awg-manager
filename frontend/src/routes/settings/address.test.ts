@@ -24,7 +24,12 @@ vi.mock('$lib/stores/coreAuth', () => ({
 
 import Page from './+page.svelte';
 
-vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+class ResizeObserverStub {
+	observe() {}
+	unobserve() {}
+	disconnect() {}
+}
+vi.stubGlobal('ResizeObserver', ResizeObserverStub);
 
 const VIEW = {
 	port: 2222,
@@ -78,7 +83,12 @@ beforeEach(() => {
 		],
 	});
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+	// unstubAllGlobals снимает и заглушку из начала файла.
+	vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+});
 
 describe('«Адрес панели»', () => {
 	it('сеть без адреса не отметить; выбранную без адреса и пропавшую — снять можно', async () => {
@@ -103,6 +113,17 @@ describe('«Адрес панели»', () => {
 		expect(screen.queryByText(/nas\.example/)).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
 		expect([port().value, box('Гостевая сеть').checked]).toEqual(['2222', false]);
+	});
+
+	it.each([
+		['panel.example.keenetic.pro', true],
+		['192.168.1.1', false],
+	])('панель открыта по %s — про подтверждение из сети: %s', async (hostname, told) => {
+		vi.stubGlobal('location', { hostname, host: hostname, origin: `http://${hostname}` });
+		await shown();
+		await type('8080');
+		expect(screen.getByText('panel.example.keenetic.pro перестанет открывать панель.')).toBeTruthy();
+		expect(screen.queryByText(/только из выбранной сети/) !== null).toBe(told);
 	});
 
 	it('порт вне 1–65535 не отправить', async () => {

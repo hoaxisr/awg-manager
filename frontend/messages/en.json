@@ -1579,5 +1579,6 @@
 	"listen_late_at": "The panel works at",
 	"listen_open": "Open the panel",
 	"listen_broken_title": "This link does not work",
-	"listen_broken_text": "It carries nothing to confirm. If the new address is not confirmed, the previous one returns in a minute."
+	"listen_broken_text": "It carries nothing to confirm. If the new address is not confirmed, the previous one returns in a minute.",
+	"address_stale_here": "You opened the panel by this name: the new address can only be confirmed from a selected network."
 }
