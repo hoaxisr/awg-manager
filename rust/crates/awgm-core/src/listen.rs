@@ -2,7 +2,7 @@
 //! слушателей ведёт одна задача: сводит его по событию выбранного интерфейса, таймеров и опроса у неё нет. На
 //! `0.0.0.0` не слушаем никогда. Закрывается только слушатель: принятые им соединения живут дальше.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -18,12 +18,15 @@ use crate::bus::{Bus, Event};
 use crate::conn::Conns;
 use crate::data::{self, CoreData};
 use crate::log;
-use crate::ndms::ifaces::{Iface, Ifaces, Map};
+use crate::ndms::ifaces::{Ifaces, Map};
 use crate::ndms::transport::RciError;
 use crate::store::StoreHandle;
 use crate::sys::accept::Acceptor;
 
 pub mod change;
+mod plan;
+
+use plan::{Plan, resolve};
 
 /// Первый адрес, уже занятый: без него ядро не стартует.
 pub struct First {
@@ -60,6 +63,7 @@ impl First {
 
 enum Cmd {
     Attach(Ifaces, oneshot::Sender<()>),
+    Begin(data::Listen, oneshot::Sender<Result<Option<Ifaces>, change::Refusal>>),
     Change(data::Listen, SocketAddr, oneshot::Sender<Result<change::Changed, change::Refusal>>),
     Confirm(String, SocketAddr, oneshot::Sender<Result<bool, change::Refusal>>),
     View(oneshot::Sender<change::View>),
@@ -74,23 +78,7 @@ pub struct Listen {
 /// Приём на `first` идёт сразу; адреса интерфейсов — с `attach`.
 pub fn spawn(first: First, store: StoreHandle<CoreData>, conns: Conns, bus: Bus) -> Listen {
     let (cmds, rx) = mpsc::unbounded_channel();
-    let First { at, addr, fixed } = first;
-    let open = BTreeMap::from([(addr, conns.accept(at))]);
-    let mut owner = Owner {
-        store,
-        conns,
-        bus,
-        urandom: File::open("/dev/urandom").expect("/dev/urandom есть всегда: его читает и старт ядра"),
-        fixed,
-        open,
-        said: Vec::new(),
-        plan: Plan::default(),
-        trial: None,
-        source: None,
-        reading: None,
-    };
-    owner.say();
-    tokio::spawn(owner.run(rx));
+    tokio::spawn(Owner::new(first, store, conns, bus).run(rx));
     Listen { cmds }
 }
 
@@ -119,26 +107,6 @@ impl Listen {
     }
 }
 
-/// Что слушать; второе — интерфейсы, у которых адреса нет.
-type Plan = (BTreeSet<SocketAddrV4>, BTreeSet<String>);
-
-fn resolve(choice: &data::Listen, map: &Map) -> Plan {
-    let at = |ip| SocketAddrV4::new(ip, choice.port.get());
-    let (mut want, mut bare) = (BTreeSet::from([at(Ipv4Addr::LOCALHOST)]), BTreeSet::new());
-    for id in &choice.interfaces {
-        match map.get(id).and_then(address) {
-            Some(ip) => drop(want.insert(at(ip))),
-            None => drop(bare.insert(id.clone())),
-        }
-    }
-    (want, bare)
-}
-
-/// Адрес, на котором можно слушать.
-fn address(i: &Iface) -> Option<Ipv4Addr> {
-    i.address.parse().ok().filter(|ip: &Ipv4Addr| !ip.is_unspecified() && *ip != Ipv4Addr::LOCALHOST)
-}
-
 /// Карта и поводы свести по ней слушатели.
 struct Source {
     ifaces: Ifaces,
@@ -163,7 +131,7 @@ struct Owner {
     open: BTreeMap<SocketAddrV4, JoinHandle<()>>,
     /// Адреса, названные в журнале последними.
     said: Vec<SocketAddrV4>,
-    /// По чему слушатели сведены: об интерфейсах без адреса уже сказано, незанятые адреса уже пробовали.
+    /// По чему слушатели сведены: об интерфейсах, где не слушаем, уже сказано, все адреса уже пробовали занять.
     plan: Plan,
     /// Пока смена ждёт подтверждения, слушаем оба набора.
     trial: Option<change::Trial>,
@@ -174,19 +142,35 @@ struct Owner {
 }
 
 impl Owner {
+    fn new(first: First, store: StoreHandle<CoreData>, conns: Conns, bus: Bus) -> Owner {
+        let First { at, addr, fixed } = first;
+        let open = BTreeMap::from([(addr, conns.accept(at))]);
+        let mut owner = Owner {
+            store,
+            conns,
+            bus,
+            urandom: File::open("/dev/urandom").expect("/dev/urandom есть всегда: его читает и старт ядра"),
+            fixed,
+            open,
+            said: Vec::new(),
+            plan: Plan::default(),
+            trial: None,
+            source: None,
+            reading: None,
+        };
+        owner.say();
+        owner
+    }
+
     async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
         let done = loop {
             tokio::select! {
                 cmd = cmds.recv() => match cmd {
                     Some(Cmd::Attach(ifaces, done)) => {
-                        if !self.fixed {
-                            // Подписка — до чтения карты: событие между ними не теряется.
-                            self.source = Some(Source { events: self.bus.tap(), lists: ifaces.lists(), ifaces });
-                            let map = self.map().await;
-                            self.settle(&map).await;
-                        }
+                        self.attach(ifaces).await;
                         let _ = done.send(());
                     }
+                    Some(Cmd::Begin(to, r)) => drop(r.send(self.begin(&to).await)),
                     Some(Cmd::Change(to, at, r)) => drop(r.send(self.change(to, at).await)),
                     Some(Cmd::Confirm(token, at, r)) => drop(r.send(self.confirm(&token, at).await)),
                     Some(Cmd::View(r)) => {
@@ -203,13 +187,9 @@ impl Owner {
                 () = change::expired(self.trial.as_ref()) => self.expire().await,
                 r = read(&mut self.reading) => {
                     self.reading = None;
-                    match r {
-                        Ok(map) => self.settle(&map).await,
-                        Err(e) => {
-                            log::warn(format_args!("адрес панели: список интерфейсов: {e}"));
-                            let map = self.map().await;
-                            self.settle(&map).await;
-                        }
+                    // Прочитанный список придёт поводом `List`.
+                    if let Err(e) = r {
+                        log::warn(format_args!("адрес панели: список интерфейсов: {e}"));
                     }
                 }
             }
@@ -222,7 +202,17 @@ impl Owner {
         }
     }
 
-    /// Хук к этому времени применён к карте: список нужен, только если выбранного интерфейса в ней нет.
+    async fn attach(&mut self, ifaces: Ifaces) {
+        if !self.fixed {
+            // Подписка — до чтения карты: событие между ними не теряется.
+            self.source = Some(Source { events: self.bus.tap(), lists: ifaces.lists(), ifaces });
+            let map = self.map().await;
+            self.settle(&map).await;
+        }
+    }
+
+    /// Хук к этому времени применён к карте. Список нужен, только если выбранного интерфейса в ней нет; известные
+    /// сводятся, не дожидаясь его.
     async fn on_event(&mut self, e: &Event) {
         let Event::Core(CoreEvent::IfaceChanged { id, .. }) = e else { return };
         let mut chosen = self.store.get().listen.interfaces.clone();
@@ -235,21 +225,16 @@ impl Owner {
         let Some(ifaces) = self.ifaces() else { return };
         // Владелец карты живёт, пока жив `ifaces`: отказа не бывает ни здесь, ни ниже.
         let Ok(map) = ifaces.current().await else { return };
-        if chosen.iter().all(|id| map.contains_key(id)) {
-            self.settle(&map).await;
-        } else {
+        self.settle(&map).await;
+        if !chosen.iter().all(|id| map.contains_key(id)) {
             self.reading = Some(Box::pin(async move { ifaces.snapshot(Duration::MAX).await }));
         }
     }
 
-    /// Список, который прочитал кто-то другой, — повод, только если меняет набор: по тому же набору занятый адрес
-    /// ждёт события. Своё чтение сводит само.
+    /// Прочитанный список — кем угодно — повод, только если меняет набор: по тому же набору занятый адрес ждёт события.
     async fn on_list(&mut self) {
-        if self.reading.is_none()
-            && let Some(ifaces) = self.ifaces()
-            && let Ok(map) = ifaces.current().await
-            && self.planned(&map) != self.plan
-        {
+        let map = self.map().await;
+        if self.planned(&map) != self.plan {
             self.settle(&map).await;
         }
     }
@@ -259,13 +244,13 @@ impl Owner {
     }
 
     fn planned(&self, map: &Map) -> Plan {
-        let (mut want, mut bare) = resolve(&self.store.get().listen, map);
+        let (mut want, mut shut) = resolve(&self.store.get().listen, map);
         if let Some(t) = &self.trial {
             let new = resolve(&t.to, map);
             want.extend(new.0);
-            bare.extend(new.1);
+            shut.extend(new.1);
         }
-        (want, bare)
+        (want, shut)
     }
 
     /// Карта, какая есть, без запроса к роутеру; ещё не дана — пустая.
@@ -281,17 +266,12 @@ impl Owner {
 
     /// Слушатели — по карте. Не занятый адрес ждёт следующего события.
     async fn settle(&mut self, map: &Map) {
-        let (want, bare) = self.planned(map);
-        if bare != self.plan.1 {
-            for id in &bare {
-                log::warn(format_args!("адрес панели: у интерфейса {id} нет адреса — на нём не слушаем"));
-            }
-        }
-        for addr in want {
+        for addr in self.planned(map).0 {
+            self.plan.0.insert(addr);
             if self.open.contains_key(&addr) {
                 continue;
             }
-            match Acceptor::bind(addr.into()) {
+            match Acceptor::bind_ahead(addr.into()) {
                 Ok(at) => drop(self.open.insert(addr, self.conns.accept(at))),
                 Err(e) => log::error(format_args!("адрес панели: {addr}: {e}")),
             }
@@ -299,15 +279,20 @@ impl Owner {
         self.trim(map).await;
     }
 
-    /// Лишнее закрыть; недостающего не открывать.
+    /// Лишнее закрыть; недостающего не открывать: его адреса в `plan` нет, и ближайший повод его займёт.
     async fn trim(&mut self, map: &Map) {
-        self.plan = self.planned(map);
-        let extra: Vec<SocketAddrV4> = self.open.keys().copied().filter(|a| !self.plan.0.contains(a)).collect();
+        let (mut want, shut) = self.planned(map);
+        for (id, why) in shut.iter().filter(|(id, why)| self.plan.1.get(*id) != Some(*why)) {
+            log::warn(format_args!("адрес панели: интерфейс {id}: {why} — на нём не слушаем"));
+        }
+        let extra: Vec<SocketAddrV4> = self.open.keys().copied().filter(|a| !want.contains(a)).collect();
         for addr in extra {
             if let Some(task) = self.open.remove(&addr) {
                 close(task).await;
             }
         }
+        want.retain(|a| self.open.contains_key(a) || self.plan.0.contains(a));
+        self.plan = (want, shut);
         self.say();
     }
 

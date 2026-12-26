@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::net::TcpListener;
 
@@ -10,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::time::advance;
 
+use super::plan::Shut;
 use super::*;
 use crate::conn::Limits;
 use crate::conn::tests::{client, closed, reads, settle, streaming, until};
@@ -18,7 +20,7 @@ use crate::grant::granted;
 use crate::module::ports::{self, PortKey};
 use crate::module::publications;
 use crate::module::{Installed, Modules, Source};
-use crate::ndms::hooks::HookKind;
+use crate::ndms::hooks::{Hook, HookKind};
 use crate::ndms::ifaces::tests::hook;
 use crate::ndms::transport::{self, RciConfig};
 use crate::testutil::{by_itself, lines, warns};
@@ -91,7 +93,7 @@ impl Panel {
     }
 
     /// Хук — в карту, затем событие, как в ядре.
-    fn hook(&self, kind: HookKind, name: HookName, id: &str, address: &str) {
+    pub fn hook(&self, kind: HookKind, name: HookName, id: &str, address: &str) {
         self.ifaces.apply(hook(kind, id, "", "", address));
         self.bus.publish(Event::Core(CoreEvent::IfaceChanged { id: id.into(), hook: name }));
     }
@@ -102,6 +104,26 @@ impl Panel {
 
     pub async fn addresses(&self) -> Vec<SocketAddrV4> {
         self.listen.view().await.unwrap().addresses
+    }
+
+    /// Выбор — сразу в файл, мимо смены.
+    pub async fn choose(&self, interfaces: &[&str]) {
+        let to: Vec<String> = interfaces.iter().map(|i| (*i).to_owned()).collect();
+        self.edit(|c| c.listen.interfaces = to).await;
+    }
+
+    pub async fn edit(&self, f: impl FnOnce(&mut CoreData) + Send + 'static) {
+        let done = self.store.update(|c| {
+            f(c);
+            Ok::<(), std::convert::Infallible>(())
+        });
+        done.await.unwrap();
+    }
+
+    /// Запись роутера изменилась, и список прочитал кто-то другой; события нет.
+    pub async fn relisted(&self, id: &str, patch: Value) {
+        self.f.set_iface(id, patch);
+        self.ifaces.confirm_all().await.unwrap();
     }
 
     pub async fn listens(&self, want: &[SocketAddrV4]) {
@@ -137,10 +159,10 @@ fn listen_default_bridge0_loopback_2222() {
     let d = CoreData::default();
     assert_eq!((d.listen.port.get(), &d.listen.interfaces[..]), (2222, &["Bridge0".to_owned()][..]));
     assert_eq!(serde_json::to_value(&d).unwrap().get("listen"), None);
-    let map: Map = Arc::new(crate::ndms::ifaces::map_from_fixture(r#"{"Bridge0": {"id": "Bridge0", "address": "192.168.1.1"}}"#));
-    let (want, bare) = resolve(&d.listen, &map);
+    let map: Map = Arc::new(crate::ndms::ifaces::map_from_fixture(r#"{"Bridge0": {"id": "Bridge0", "address": "192.168.1.1", "security-level": "private"}}"#));
+    let (want, shut) = resolve(&d.listen, &map);
     assert_eq!(want, ["127.0.0.1:2222", "192.168.1.1:2222"].map(|a| a.parse().unwrap()).into());
-    assert!(bare.is_empty());
+    assert!(shut.is_empty());
 }
 
 // B2. Мутации: `0.0.0.0` запасным адресом; брать адрес интерфейса как есть → красный.
@@ -152,8 +174,8 @@ async fn listen_never_wildcard() {
             p.f.drop_iface("Bridge0");
         }
         let map = p.ifaces.snapshot(Duration::ZERO).await.unwrap();
-        let (want, bare) = resolve(&p.store.get().listen, &map);
-        assert_eq!((want, bare), ([p.at(1)].into(), ["Bridge0".to_owned()].into()), "{address}");
+        let (want, shut) = resolve(&p.store.get().listen, &map);
+        assert_eq!((want, shut), ([p.at(1)].into(), [("Bridge0".to_owned(), Shut::NoAddress)].into()), "{address}");
         p.listen.attach(p.ifaces.clone()).await;
         assert_eq!(p.addresses().await, [p.at(1)]);
         refuses(p.at(2));
@@ -272,6 +294,64 @@ async fn listen_same_list_changes_nothing() {
     assert_eq!(log::take_lines(), [""; 0]);
     assert_eq!([p.port, port].map(sockets), before);
     serves(p.at(2)).await;
+}
+
+// B3. Мутация: по списку — только если адреса не было → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_follows_address_changed_in_list_read_by_other() {
+    let p = panel("127.0.0.2").await;
+    p.relisted("Bridge0", json!({"address": "127.0.0.3"})).await;
+    p.listens(&[p.at(1), p.at(3)]).await;
+    serves(p.at(3)).await;
+    refuses(p.at(2));
+}
+
+// B3. Мутации: не смотреть на уровень; закрывать и по `ip global`; причина — «нет адреса» → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_public_interface_closes_until_private() {
+    let p = panel("127.0.0.2").await;
+    p.relisted("Bridge0", json!({"global": true})).await;
+    settle().await;
+    assert_eq!(p.addresses().await, [p.at(1), p.at(2)]);
+    for level in ["private", "protected"] {
+        log::take_lines();
+        p.relisted("Bridge0", json!({"security-level": "public"})).await;
+        p.listens(&[p.at(1)]).await;
+        refuses(p.at(2));
+        let w = warns();
+        assert!(matches!(&w[..], [w] if w.contains("Bridge0") && w.contains("public")), "{w:?}");
+        p.relisted("Bridge0", json!({"security-level": level})).await;
+        p.listens(&[p.at(1), p.at(2)]).await;
+        serves(p.at(2)).await;
+    }
+}
+
+// Запись после импорта: адрес из хука уже есть, а уровня ещё нет. Мутация: слушать с неизвестным уровнем → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_unread_level_waits_for_list() {
+    let p = panel("127.0.0.2").await;
+    p.choose(&["Bridge0", "Wireguard7"]).await;
+    p.ifaces.apply_imported(Hook { system_name: "nwg7".into(), ..hook(HookKind::IfCreated, "Wireguard7", "", "", "") });
+    p.address("Wireguard7", "127.0.0.3");
+    settle().await;
+    assert_eq!(p.addresses().await, [p.at(1), p.at(2)]);
+    assert_eq!(p.f.requests().len(), 0);
+    p.relisted("Wireguard7", json!({"address": "127.0.0.3", "security-level": "private"})).await;
+    p.listens(&[p.at(1), p.at(2), p.at(3)]).await;
+}
+
+// Давно удалённый интерфейс чужого адреса не держит. Мутация: сводить после списка → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_known_address_does_not_wait_for_list() {
+    let p = panel("127.0.0.2").await;
+    p.choose(&["Bridge0", "Gone0"]).await;
+    p.f.list_delay(Duration::from_secs(20));
+    p.ifaces.mark_dirty();
+    let from = tokio::time::Instant::now();
+    p.address("Bridge0", "127.0.0.3");
+    p.f.wait_reqs(|r| r.iter().any(|r| r.path == LIST)).await;
+    assert_eq!(p.addresses().await, [p.at(1), p.at(3)]);
+    assert_eq!(from.elapsed(), Duration::ZERO);
 }
 
 // Остановка не ждёт списка, который роутер не отдаёт. Мутация: ждать чтение на месте → красный.

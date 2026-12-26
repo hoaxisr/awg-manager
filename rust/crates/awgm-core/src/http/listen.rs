@@ -92,6 +92,8 @@ fn refused(r: Refusal) -> ApiError {
         Refusal::PortBusy(at) => (Code::Conflict, format!("адрес {at} занят")),
         Refusal::PublicationTarget => (Code::Conflict, "порт назван целью публикации KeenDNS".to_owned()),
         Refusal::IngressPort => (Code::Conflict, "порт занят входом публикаций".to_owned()),
+        Refusal::ModulePort => (Code::Conflict, "порт открыт модулем".to_owned()),
+        Refusal::Router(why) => (Code::Unavailable, format!("роутер не отдал список интерфейсов: {why}")),
         Refusal::Bind(at, why) => (Code::Internal, format!("адрес {at}: {why}")),
         Refusal::Store(why) => (Code::Internal, why),
     };

@@ -386,6 +386,18 @@ fn serve_refuses_listen_other_than_ipv4() {
     assert!(!data.exists(), "каталог данных создан до отказа");
 }
 
+// B5. Адреса из `--listen` у системы нет — ядро не стартует. Мутация: `IP_FREEBIND` и на нём → красный.
+#[test]
+fn serve_refuses_listen_address_system_lacks() {
+    let (d, f) = (TmpDir::new("lacks"), Fake::start());
+    let root = sys_root(&d, None);
+    let err = refused(&[
+        "serve", "--listen", "192.0.2.7:0", "--rci", &f.addr.to_string(),
+        "--data-dir", d.join("data").to_str().unwrap(), "--sys-root", root.to_str().unwrap(),
+    ]);
+    assert!(err.contains("E listen 192.0.2.7:0: "), "{err}");
+}
+
 #[test]
 fn serve_refuses_firmware_below_5() {
     let (d, f) = (TmpDir::new("fw4"), Fake::start());

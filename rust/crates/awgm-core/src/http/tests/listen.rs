@@ -5,14 +5,14 @@ use std::net::SocketAddrV4;
 use std::os::unix::fs::PermissionsExt;
 
 use axum::http::HeaderMap;
-use awgm_devkit::free_port;
+use awgm_devkit::{Reply, free_port};
 use tokio::net::TcpStream;
 use tokio::time::advance;
 
 use super::*;
 use crate::conn::tests::{client, closed, reads, settle, until};
 use crate::conn::{Conns, Limits};
-use crate::module::publications::Published;
+use crate::listen::change::tests::{open_port, publish};
 use crate::listen::tests::{Panel, lo, unattached};
 use crate::sys::accept::Acceptor;
 
@@ -117,6 +117,9 @@ async fn http_listen_get_shape() {
     let choices = got["choices"].take();
     let home = json!({"id": "Bridge0", "label": "Домашняя сеть", "address": "127.0.0.2"});
     assert!(choices.as_array().unwrap().contains(&home), "{choices}");
+    // Сеть, у которой сейчас нет адреса, показана без него.
+    let bare = choices.as_array().unwrap().iter().find(|c| c["id"] == "Bridge2").unwrap();
+    assert_eq!(bare.get("address"), Some(&Value::Null));
     for c in choices.as_array().unwrap() {
         assert!(c["address"] != "127.0.0.1" && c["id"] != "Bridge1" && c["label"] != "", "{c}");
     }
@@ -136,13 +139,11 @@ async fn http_listen_put_statuses() {
     let port = a.p.port;
     let busy = std::net::TcpListener::bind("127.0.0.2:0").unwrap();
     let taken = busy.local_addr().unwrap().port();
-    let claimed = free_port();
-    let route = json!({"pathPrefix": "/", "target": {"port": claimed}});
-    let route: awgm_proto::publications::Route = serde_json::from_value(route).unwrap();
+    let (claimed, opened) = (free_port(), free_port());
     a.p.store
         .update(move |c| {
-            let by = [("hello".parse().unwrap(), vec![route])].into();
-            c.publications = Published { claims: [("cloud".parse().unwrap(), by)].into(), ..Default::default() };
+            publish(c, claimed);
+            open_port(c, "tcp", opened);
             Ok::<(), ()>(())
         })
         .await
@@ -163,6 +164,7 @@ async fn http_listen_put_statuses() {
         (port, &["Bridge2"][..], (400, "invalid_body", "interface_no_address")),
         (taken, home, (409, "conflict", "port_busy")),
         (claimed, home, (409, "conflict", "publication_target")),
+        (opened, home, (409, "conflict", "module_port")),
         (crate::ingress::ADDR.port(), home, (409, "conflict", "ingress_port")),
         // Порт ниже 1024 без root не занять: причина — не «занят».
         (1, home, (500, "internal", "bind")),
@@ -185,6 +187,11 @@ async fn http_listen_put_statuses() {
     let fixed = api_on(true).await;
     let (s, _, v) = fixed.put(free_port(), home).await;
     assert_eq!(why(s, &v), (409, "conflict", "fixed"));
+
+    let mute = api().await;
+    mute.p.f.get_rule("/rci/show/interface/", Reply::Http { status: 500, detail: "" });
+    let (s, _, v) = mute.put(free_port(), home).await;
+    assert_eq!(why(s, &v), (503, "unavailable", "router"));
 }
 
 // Адрес, с которого просят, есть в новом наборе. Мутация: `local` — не адрес соединения → красный.
@@ -193,7 +200,7 @@ async fn http_listen_put_stays_by_connection() {
     let a = api().await;
     let (s, _, v) = a.call("PUT", a.p.at(1), json!({"port": a.p.port, "interfaces": ["Bridge3"]})).await;
     assert_eq!(why(s, &v), (400, "invalid_body", "interface_unknown"));
-    a.p.f.set_iface("Bridge3", json!({"address": "127.0.0.3"}));
+    a.p.f.set_iface("Bridge3", json!({"address": "127.0.0.3", "security-level": "private"}));
     a.p.ifaces.snapshot(Duration::ZERO).await.unwrap();
     let (s, _, v) = a.call("PUT", a.p.at(1), json!({"port": a.p.port, "interfaces": ["Bridge0", "Bridge3"]})).await;
     assert_eq!((s, &v["stays"]), (202, &json!(true)), "{v}");
