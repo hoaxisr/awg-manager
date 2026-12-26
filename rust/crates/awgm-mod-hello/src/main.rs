@@ -317,7 +317,7 @@ mod tests {
         // То же значение: 204, файл не тронут, события нет.
         let before = mtime(&h.data());
         assert_eq!(h.put(r#"{"note":"привет"}"#).await, (204, Value::Null));
-        assert_eq!(h.count("POST", "/events"), 1);
+        assert_eq!(h.count("POST", "/events"), 2); // `hello.note` и `hello.card`
         assert_eq!(mtime(&h.data()), before);
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -348,7 +348,7 @@ mod tests {
         h.fake.drop_events();
         // Ждать событие от `connected` после переподключения: всё до обрыва уже разобрано.
         while published.recv().await.unwrap() < 2 {}
-        let got: Vec<(String, String, Value)> = h.fake.requests()[start..].iter().map(|r| (r.method.clone(), r.path.clone(), r.body.clone())).collect();
+        let got: Vec<(String, String, Value)> = h.fake.requests()[start..].iter().filter(|r| r.body["resource"] != api::card::RESOURCE).map(|r| (r.method.clone(), r.path.clone(), r.body.clone())).collect();
         let tunnels_ev = json!({"resource": "hello.note", "reason": "tunnels"});
         let want = [
             ("GET", "/tunnels", Value::Null),
@@ -477,7 +477,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 3, "main.rs, api.rs, data.rs");
+        assert_eq!(seen, 4, "main.rs, api.rs, data.rs, card.rs");
     }
 
     // Мутации: другой ключ в `RESOURCE` или в манифесте; лишнее право — красный.
@@ -487,7 +487,7 @@ mod tests {
         let m = Manifest::parse(&stamp(src, VERSION).unwrap()).unwrap();
         assert_eq!(m.name.as_str(), NAME);
         assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
-        assert_eq!(m.resources, [api::RESOURCE]);
+        assert_eq!(m.resources, [api::RESOURCE, api::card::RESOURCE]);
         assert_eq!(m.capabilities, [Capability::TunnelsRead]);
         assert_eq!(m.schema, data::HELLO_SCHEMA);
     }

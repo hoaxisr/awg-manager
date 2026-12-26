@@ -23,6 +23,9 @@ use serde_json::json;
 use crate::data::{Data, NOTE_MAX};
 use crate::log;
 
+#[path = "card.rs"]
+pub(crate) mod card;
+
 /// Ключ инвалидации заметки; тот же — в `resources` манифеста (держит тест манифеста).
 pub const RESOURCE: &str = "hello.note";
 pub const NOTE_PATH: &str = "/api/m/hello/note";
@@ -35,6 +38,7 @@ pub struct St {
 
 pub fn router(st: St) -> Router {
     Router::new()
+        .route("/api/m/hello/card", get(card::get))
         .route(NOTE_PATH, get(note_get).put(note_put))
         .fallback(|| async { Fail::common(Code::NotFound, "нет такого пути") })
         .method_not_allowed_fallback(|| async { Fail::common(Code::MethodNotAllowed, "метод не поддерживается") })
@@ -135,10 +139,12 @@ pub async fn running(core: &Core) -> Result<usize, CoreError> {
     Ok(core.tunnels().await?.iter().filter(|t| t.state == TunnelState::Running).count())
 }
 
-/// Инвалидация `hello.note`. Отказ — строка `W`: изменение уже случилось, ответ о нём не зависит.
+/// Инвалидация `hello.note` и карточки: обе показывают одно. Отказ — строка `W`: изменение уже случилось, ответ о нём не зависит.
 pub async fn publish(core: &Core, reason: &str) {
-    let p = Publish::Invalidate { resource: RESOURCE.into(), reason: reason.into() };
-    if let Err(e) = core.publish(&p).await {
-        log::warn(format_args!("событие {RESOURCE} ({reason}) не опубликовано: {e}"));
+    for resource in [RESOURCE, card::RESOURCE] {
+        let p = Publish::Invalidate { resource: resource.into(), reason: reason.into() };
+        if let Err(e) = core.publish(&p).await {
+            log::warn(format_args!("событие {resource} ({reason}) не опубликовано: {e}"));
+        }
     }
 }
