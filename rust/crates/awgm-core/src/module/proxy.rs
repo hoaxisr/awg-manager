@@ -8,6 +8,7 @@
 //! CSP `sandbox`) — интерфейс модуля идёт только через подписанный канал `ui/`.
 
 use std::io::{self, IoSlice};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -23,11 +24,13 @@ use axum::extract::Request;
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::{Method, StatusCode, Uri, Version};
 use axum::response::{IntoResponse, Response};
+use axum::serve::Listener;
 use hyper::body::{Frame, Incoming, SizeHint};
 use hyper_util::rt::TokioIo;
 use hyper_util::server::conn::auto::upgrade;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest, ReadBuf};
-use tokio::net::{TcpStream, UnixStream, tcp, unix};
+use tokio::net::{TcpListener, TcpStream, UnixStream, tcp, unix};
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::Modules;
@@ -122,9 +125,15 @@ pub(crate) fn set_upgrade(h: &mut HeaderMap, to: HeaderValue) {
 async fn send(sock: &Path, entry: Entry, mut req: Request, ws: bool) -> Option<Response> {
     let stream = UnixStream::connect(sock).await.ok()?;
     let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.ok()?;
-    // Соединение кончается само: ответ прочитан до конца, тело ответа брошено клиентом или
-    // брошено ожидание ответа — hyper закрывает сокет, задача выходит.
-    tokio::spawn(conn.with_upgrades());
+    // Соединение кончается само: ответ прочитан до конца либо его тело брошено клиентом. Но брошенное hyper сперва
+    // дописывает, а модуль может не читать: брошено ожидание ответа — соединение рвётся сразу.
+    let (waits, abandoned) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = conn.with_upgrades() => {}
+            Err(_) = abandoned => {}
+        }
+    });
     let client = hyper::upgrade::on(&mut req);
     let (mut parts, body) = req.into_parts();
     strip(&mut parts.headers, &["cookie", HEADER_CORE_VERSION, HEADER_MODULE]);
@@ -134,6 +143,7 @@ async fn send(sock: &Path, entry: Entry, mut req: Request, ws: bool) -> Option<R
     // `from_bytes` приводит имя к нижнему регистру; `&'static str` с заглавными — паника.
     let core_version = HeaderName::from_bytes(HEADER_CORE_VERSION.as_bytes()).expect("имя заголовка годно");
     parts.headers.insert(core_version, HeaderValue::from_static(crate::VERSION));
+    keep_body(&mut parts.headers, &body);
     if ws {
         set_upgrade(&mut parts.headers, HeaderValue::from_static("websocket"));
     }
@@ -141,6 +151,7 @@ async fn send(sock: &Path, entry: Entry, mut req: Request, ws: bool) -> Option<R
     parts.uri = parts.uri.path_and_query().cloned().map_or_else(|| Uri::from_static("/"), Uri::from);
     parts.version = Version::HTTP_11;
     let mut resp = tx.send_request(Request::from_parts(parts, body)).await.ok()?;
+    let _ = waits.send(());
     let module = hyper::upgrade::on(&mut resp);
     let (mut parts, body) = resp.into_parts();
     strip(&mut parts.headers, &["set-cookie"]);
@@ -157,8 +168,8 @@ async fn send(sock: &Path, entry: Entry, mut req: Request, ws: bool) -> Option<R
         // модулем закрывается.
         tokio::spawn(async move {
             let (Ok(c), Ok(m)) = (client.await, module.await) else { return };
-            match (upgrade::downcast::<TokioIo<TcpStream>>(c), m.downcast::<TokioIo<UnixStream>>()) {
-                (Ok(c), Ok(m)) => tunnel((c.io.into_inner(), c.read_buf), (m.io.into_inner(), m.read_buf), &entry).await,
+            match (upgrade::downcast::<TokioIo<Watched>>(c), m.downcast::<TokioIo<UnixStream>>()) {
+                (Ok(c), Ok(m)) => tunnel((c.io.into_inner().into_inner(), c.read_buf), (m.io.into_inner(), m.read_buf), &entry).await,
                 // Панель слушает TCP, модуль — unix-сокет: другого типа не бывает.
                 _ => log::error("туннель WebSocket: соединение не того типа"),
             }
@@ -214,6 +225,10 @@ impl Watched {
         Watched { r, w, gone: Some(gone) }
     }
 
+    pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.w.local_addr()
+    }
+
     /// Сокет без наблюдателя — туннелю.
     pub(crate) fn into_inner(self) -> TcpStream {
         drop(self.gone);
@@ -260,6 +275,23 @@ impl AsyncWrite for Watched {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.w).poll_shutdown(cx)
+    }
+}
+
+/// Слушатель панели: уход её клиентов виден так же.
+pub(crate) struct Clients(pub(crate) TcpListener);
+
+impl Listener for Clients {
+    type Io = Watched;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Watched, SocketAddr) {
+        let (s, from) = Listener::accept(&mut self.0).await;
+        (Watched::new(s), from)
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.local_addr()
     }
 }
 
@@ -783,7 +815,7 @@ pub(crate) mod tests {
         let addr = l.local_addr().unwrap();
         let (stop, rx) = oneshot::channel::<()>();
         let served = tokio::spawn(async move {
-            axum::serve(l, gated.into_make_service_with_connect_info::<Peer>())
+            axum::serve(Clients(l), gated.into_make_service_with_connect_info::<Peer>())
                 .with_graceful_shutdown(async move {
                     let _ = rx.await;
                 })
@@ -1019,6 +1051,34 @@ pub(crate) mod tests {
         let mut c = shake(&x, addr, "/api/m/hello/ws", "http://127.0.0.1:1", b"").await;
         assert_eq!(head(&mut c).await[0], "HTTP/1.1 403 Forbidden");
         assert!(x.seen.lock().unwrap().is_empty());
+        x.fin().await;
+    }
+
+    // Мутации: hyper — сам сокет; не рвать брошенное соединение с модулем → красный.
+    #[tokio::test]
+    async fn proxy_client_gone_with_unread_closes_upstream() {
+        let x = px().await;
+        let (addr, _stop, _served) = listen(&x).await;
+        let sock = x.m.sock("hello").unwrap();
+        std::fs::remove_file(&sock).unwrap();
+        let l = UnixListener::bind(&sock).unwrap();
+        abandoned(addr, &l, "/api/m/hello/x", &format!("Host: {addr}\r\nOrigin: http://{addr}\r\nCookie: {COOKIE}={}\r\n", x.token)).await;
+        x.fin().await;
+    }
+
+    // Мутация: не ставить `Transfer-Encoding` → тела у модуля нет, красный.
+    #[tokio::test]
+    async fn proxy_forwards_chunked_body_of_get() {
+        let x = px().await;
+        let (addr, _stop, _served) = listen(&x).await;
+        for method in ["GET", "HEAD"] {
+            let mut c = TcpStream::connect(addr).await.unwrap();
+            let req = format!("{method} /api/m/hello/x HTTP/1.1\r\nHost: {addr}\r\nCookie: {COOKIE}={}\r\nTransfer-Encoding: chunked\r\n\r\n3\r\none\r\n0\r\n\r\n", x.token);
+            c.write_all(req.as_bytes()).await.unwrap();
+            assert_eq!(head(&mut c).await[0], "HTTP/1.1 200 OK");
+            let (m, _, _, body) = x.seen.lock().unwrap().pop().unwrap();
+            assert_eq!((m.as_str(), &body[..]), (method, &b"one"[..]));
+        }
         x.fin().await;
     }
 

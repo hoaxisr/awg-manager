@@ -74,8 +74,8 @@ impl FromRef<App> for Access {
     }
 }
 
-impl Connected<IncomingStream<'_, tokio::net::TcpListener>> for Peer {
-    fn connect_info(s: IncomingStream<'_, tokio::net::TcpListener>) -> Peer {
+impl Connected<IncomingStream<'_, proxy::Clients>> for Peer {
+    fn connect_info(s: IncomingStream<'_, proxy::Clients>) -> Peer {
         // Свой адрес принятого соединения известен всегда; иначе — не «за прокси»: у прямых правила строже.
         let local = s.io().local_addr().unwrap_or(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)));
         Peer { remote: *s.remote_addr(), local }
