@@ -28,7 +28,7 @@ pub fn foreign_listener(proc: &Path, proto: Proto, port: NonZeroU16, group: Opti
 }
 
 /// Inode слушающих сокетов порта: у TCP — `LISTEN`, у UDP — без собеседника (`CLOSE`).
-fn listening(table: &str, proto: Proto, port: NonZeroU16) -> BTreeSet<u64> {
+pub(crate) fn listening(table: &str, proto: Proto, port: NonZeroU16) -> BTreeSet<u64> {
     let state = match proto {
         Proto::Tcp => "0A",
         Proto::Udp => "07",

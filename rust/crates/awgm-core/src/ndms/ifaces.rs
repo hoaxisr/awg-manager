@@ -2,26 +2,24 @@
 //! диск не пишется), ведётся хуками, читается только полным списком. Имена интерфейсов не
 //! разбираются (ADR-0010): имя ядра — только ответ резолвера NDMS.
 
-use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+mod fetch;
 mod parse;
 
-use parse::parse_list;
+use fetch::fetch;
+pub(crate) use fetch::valid_kernel_name;
 #[cfg(test)]
 pub(crate) use parse::map_from_fixture;
 
 use super::hooks::{Hook, HookKind};
 use super::transport::{Rci, RciError};
-
-/// Полный список. Чтения по имени нет (F546: `show/interface/X` стоит как весь список).
-const LIST: &str = "show/interface/";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Iface {
@@ -101,6 +99,7 @@ struct Listed {
 #[derive(Clone)]
 pub struct Ifaces {
     cmds: mpsc::UnboundedSender<Cmd>,
+    lists: watch::Receiver<()>,
     sysfs: Arc<PathBuf>,
 }
 
@@ -110,8 +109,9 @@ pub fn spawn(rci: Rci, sysfs: PathBuf) -> Ifaces {
     let (cmds, mut rx) = mpsc::unbounded_channel();
     // Полёты шлют итог по слабой ссылке: владелец живёт, пока жив хоть один `Ifaces`.
     let back = cmds.downgrade();
+    let mut st = State::default();
+    let lists = st.lists.subscribe();
     tokio::spawn(async move {
-        let mut st = State::default();
         while let Some(cmd) = rx.recv().await {
             match cmd {
                 Cmd::Hook(h) => st.hook(h),
@@ -137,7 +137,7 @@ pub fn spawn(rci: Rci, sysfs: PathBuf) -> Ifaces {
             }
         }
     });
-    Ifaces { cmds, sysfs: Arc::new(sysfs) }
+    Ifaces { cmds, lists, sysfs: Arc::new(sysfs) }
 }
 
 impl Ifaces {
@@ -168,6 +168,14 @@ impl Ifaces {
         let (tx, rx) = oneshot::channel();
         self.cmds.send(Cmd::Current(tx)).map_err(|_| RciError::Closed)?;
         rx.await.map_err(|_| RciError::Closed)
+    }
+
+    /// Меняется с каждым применённым списком, кто бы его ни запросил; к этому времени он уже в `current`. Прошлые
+    /// списки — не в счёт.
+    pub fn lists(&self) -> watch::Receiver<()> {
+        let mut rx = self.lists.clone();
+        rx.mark_unchanged();
+        rx
     }
 
     /// Всегда свежий полный список (rci B12): перед решением о записи.
@@ -239,6 +247,7 @@ struct State {
     next: u64,
     /// Номер последнего применённого списка (0 — ещё не было).
     applied: u64,
+    lists: watch::Sender<()>,
     /// Метка «грязно»: годится список с номером не меньше. Карта чистая, пока `applied >= need`.
     need: u64,
     flying: Option<u64>,
@@ -261,6 +270,7 @@ impl Default for State {
             names: HashMap::new(),
             next: 1,
             applied: 0,
+            lists: watch::Sender::new(()),
             need: 1,
             flying: None,
             gone: Gone::default(),
@@ -426,6 +436,7 @@ impl State {
             self.applied = seq;
             self.listed_at = Some(at);
             self.map = map;
+            self.lists.send_replace(());
             self.map.clone()
         });
         // Сбой: `applied` не сдвинут — карта остаётся «грязной»; ждущие этого полёта
@@ -477,68 +488,15 @@ fn dup(e: &RciError) -> RciError {
     }
 }
 
-/// Полный список и имена ядра для id, о которых резолвер ещё не спрашивали (B17). id,
-/// снятый хуком, пока шёл список, не спрашивается: записи уже нет, вопрос — E в журнале
-/// роутера. Хук, пришедший после POST резолвера, не ловится — окно сужено, не закрыто.
-async fn fetch(rci: &Rci, known: HashSet<String>, gone: &Mutex<HashSet<String>>) -> Result<Listed, RciError> {
-    let at = Instant::now();
-    let map = parse_list(&rci.get(LIST).await?, at)?;
-    let gone = gone.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let todo: Vec<&String> = map.keys().filter(|id| !known.contains(*id) && !gone.contains(*id)).collect();
-    let names = resolve(rci, &todo).await;
-    Ok(Listed { at, map, names })
-}
-
-/// Резолвер имён ядра (форма Go `query/interfaces.go:832-857`): один id — одиночная команда,
-/// больше — один POST массивом (по одному — 22 запроса, ~0,6 с на стенде). Имя в теле POST,
-/// не в URI: `/` в id NDMS принял бы за разделитель пути (B4). Сбой транспорта или ответ
-/// не той формы — `None`, не запоминается ничего.
-async fn resolve(rci: &Rci, todo: &[&String]) -> Option<Vec<(String, Option<String>)>> {
-    let cmd = |id: &str| json!({"show": {"interface": {"system-name": {"name": id}}}});
-    let post = |body: Value| async move {
-        rci.post(&body).await.map_err(|e| crate::log::warn(format_args!("резолвер имён ядра: {e} — спросит следующий список"))).ok()
-    };
-    let replies = match todo {
-        [] => return Some(Vec::new()),
-        [id] => vec![post(cmd(id)).await?],
-        _ => {
-            let body = Value::Array(todo.iter().map(|id| cmd(id)).collect());
-            match post(body).await? {
-                Value::Array(a) if a.len() == todo.len() => a,
-                _ => return None,
-            }
-        }
-    };
-    Some(todo.iter().zip(replies).map(|(id, r)| ((*id).clone(), candidate(id, &r))).collect())
-}
-
-/// Ответ резолвера: `.show.interface."system-name"` строкой или `{"result": ...}`.
-fn candidate(id: &str, reply: &Value) -> Option<String> {
-    let v = &reply["show"]["interface"]["system-name"];
-    let name = v.as_str().or_else(|| v.get("result").and_then(Value::as_str))?;
-    valid_kernel_name(id, name).map(str::to_owned)
-}
-
-/// Имя ядра годно, если непусто, не равно id, ≤ 15 символов (IFNAMSIZ-1) и из
-/// `[a-z0-9._-]` с буквой первой. Одна проверка для резолвера и для хука (B17).
-pub(crate) fn valid_kernel_name<'a>(id: &str, name: &'a str) -> Option<&'a str> {
-    let b = name.as_bytes();
-    let ok = name != id
-        && (1..=15).contains(&b.len())
-        && b[0].is_ascii_lowercase()
-        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(c));
-    ok.then_some(name)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::ndms::hooks::HookKind;
+    use crate::ndms::ifaces::parse::parse_list;
     use crate::testutil::prod_sources;
     use crate::ndms::transport::tests::{read_req, resp};
     use crate::ndms::transport::{self, RciConfig};
     use crate::testutil::TmpDir;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::path::Path;
     use std::sync::Mutex;
@@ -1141,7 +1099,7 @@ pub(crate) mod tests {
                 found.push((rel.clone(), "system-name"));
             }
         }
-        let own = |n| ("ndms/ifaces.rs".to_owned(), n);
+        let own = |n| ("ndms/ifaces/fetch.rs".to_owned(), n);
         found.sort();
         // `peer_remote` — единственное чтение по имени: пиров в карте нет.
         let peers = ("ndms/facade.rs".to_owned(), "show/interface");

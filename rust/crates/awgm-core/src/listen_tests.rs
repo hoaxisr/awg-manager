@@ -2,6 +2,7 @@ use std::net::TcpListener;
 
 use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir, free_port};
 use awgm_proto::events::HookName;
+use awgm_proto::ports::Proto;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::time::advance;
@@ -213,6 +214,46 @@ async fn listen_first_list_failed_reads_on_event() {
     p.f.clear_rules();
     p.address("Bridge0", "127.0.0.2");
     p.listens(&[p.at(1), p.at(2)]).await;
+    serves(p.at(2)).await;
+}
+
+// B4. Мутация: не слушать о списках → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_first_list_failed_opens_on_list_read_by_other() {
+    let p = unattached("127.0.0.2", None, free_port()).await;
+    p.f.get_rule(LIST, Reply::Http { status: 500, detail: "" });
+    assert!(p.ifaces.snapshot(Duration::ZERO).await.is_err());
+    p.listen.attach(p.ifaces.clone()).await;
+    assert_eq!(p.listen.addresses().await, [p.at(1)]);
+    p.f.clear_rules();
+    settle().await;
+    p.f.clear();
+    p.ifaces.snapshot(Duration::ZERO).await.unwrap();
+    p.listens(&[p.at(1), p.at(2)]).await;
+    serves(p.at(2)).await;
+    // Прочитал один раз тот, другой.
+    assert_eq!(p.f.requests().iter().filter(|r| r.path == LIST).count(), 1);
+}
+
+// Мутация: сводить по каждому списку → занятый адрес пробуется снова, красный.
+#[tokio::test(start_paused = true)]
+async fn listen_same_list_changes_nothing() {
+    let sockets = |port: u16| crate::sys::listen::listening(&std::fs::read_to_string("/proc/net/tcp").unwrap(), Proto::Tcp, port.try_into().unwrap());
+    let p = panel("127.0.0.2").await;
+    let port = free_port();
+    let _busy = TcpListener::bind(lo(2, port)).unwrap();
+    let q = unattached("127.0.0.2", None, port).await;
+    q.ifaces.snapshot(Duration::ZERO).await.unwrap();
+    q.listen.attach(q.ifaces.clone()).await;
+    let before = [p.port, port].map(sockets);
+    assert_eq!(before.each_ref().map(|s| s.len()), [2, 2]);
+    log::take_lines();
+    for p in [&p, &q] {
+        p.ifaces.confirm_all().await.unwrap();
+        settle().await;
+    }
+    assert_eq!(log::take_lines(), [""; 0]);
+    assert_eq!([p.port, port].map(sockets), before);
     serves(p.at(2)).await;
 }
 

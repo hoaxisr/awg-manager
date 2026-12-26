@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use awgm_proto::events::CoreEvent;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::bus::{Bus, Event};
@@ -73,7 +73,7 @@ pub fn spawn(first: First, store: StoreHandle<CoreData>, conns: Conns, bus: Bus)
     let (cmds, rx) = mpsc::unbounded_channel();
     let First { at, addr, fixed } = first;
     let open = BTreeMap::from([(addr, conns.accept(at))]);
-    let owner = Owner { store, conns, bus, fixed, open, bare: Vec::new(), source: None, reading: None };
+    let owner = Owner { store, conns, bus, fixed, open, plan: Plan::default(), source: None, reading: None };
     owner.say();
     tokio::spawn(owner.run(rx));
     Listen { cmds }
@@ -104,7 +104,9 @@ impl Listen {
 }
 
 /// Что слушать; второе — интерфейсы, у которых адреса нет.
-fn resolve(port: NonZeroU16, interfaces: &[String], map: &Map) -> (BTreeSet<SocketAddrV4>, Vec<String>) {
+type Plan = (BTreeSet<SocketAddrV4>, Vec<String>);
+
+fn resolve(port: NonZeroU16, interfaces: &[String], map: &Map) -> Plan {
     let at = |ip| SocketAddrV4::new(ip, port.get());
     let (mut want, mut bare) = (BTreeSet::from([at(Ipv4Addr::LOCALHOST)]), Vec::new());
     for id in interfaces {
@@ -117,6 +119,19 @@ fn resolve(port: NonZeroU16, interfaces: &[String], map: &Map) -> (BTreeSet<Sock
     (want, bare)
 }
 
+/// Карта и поводы свести по ней слушатели.
+struct Source {
+    ifaces: Ifaces,
+    events: mpsc::UnboundedReceiver<Arc<Event>>,
+    lists: watch::Receiver<()>,
+}
+
+enum Cause {
+    Event(Arc<Event>),
+    /// Карта прочитана заново — кем угодно.
+    List,
+}
+
 type Reading = Pin<Box<dyn Future<Output = Result<Map, RciError>> + Send>>;
 
 struct Owner {
@@ -125,10 +140,10 @@ struct Owner {
     bus: Bus,
     fixed: bool,
     open: BTreeMap<SocketAddrV4, JoinHandle<()>>,
-    /// Интерфейсы без адреса, о которых уже сказано.
-    bare: Vec<String>,
-    /// Карта и её события. Нет — карты ещё нет или адрес задан флагом.
-    source: Option<(Ifaces, mpsc::UnboundedReceiver<Arc<Event>>)>,
+    /// По чему слушатели сведены: об интерфейсах без адреса уже сказано, незанятые адреса уже пробовали.
+    plan: Plan,
+    /// Нет — карты ещё нет или адрес задан флагом.
+    source: Option<Source>,
     /// Список, в котором ждём выбранный интерфейс.
     reading: Option<Reading>,
 }
@@ -141,7 +156,7 @@ impl Owner {
                     Some(Cmd::Attach(ifaces, done)) => {
                         if !self.fixed {
                             // Подписка — до чтения карты: событие между ними не теряется.
-                            self.source = Some((ifaces, self.bus.tap()));
+                            self.source = Some(Source { events: self.bus.tap(), lists: ifaces.lists(), ifaces });
                             self.settle_now().await;
                         }
                         let _ = done.send(());
@@ -151,7 +166,10 @@ impl Owner {
                     Some(Cmd::Shutdown(done)) => break Some(done),
                     None => break None,
                 },
-                Some(e) = event(&mut self.source) => self.on_event(&e).await,
+                Some(cause) = cause(&mut self.source) => match cause {
+                    Cause::Event(e) => self.on_event(&e).await,
+                    Cause::List => self.on_list().await,
+                },
                 r = read(&mut self.reading) => {
                     self.reading = None;
                     match r {
@@ -191,8 +209,25 @@ impl Owner {
         }
     }
 
+    /// Список, который прочитал кто-то другой, — повод, только если меняет набор: по тому же набору занятый адрес
+    /// ждёт события. Своё чтение сводит само.
+    async fn on_list(&mut self) {
+        if self.reading.is_none()
+            && let Some(ifaces) = self.ifaces()
+            && let Ok(map) = ifaces.current().await
+            && self.planned(&map) != self.plan
+        {
+            self.settle(&map).await;
+        }
+    }
+
     fn ifaces(&self) -> Option<Ifaces> {
-        self.source.as_ref().map(|(i, _)| i.clone())
+        self.source.as_ref().map(|s| s.ifaces.clone())
+    }
+
+    fn planned(&self, map: &Map) -> Plan {
+        let listen = &self.store.get().listen;
+        resolve(listen.port, &listen.interfaces, map)
     }
 
     /// По карте, какая есть, без запроса к роутеру.
@@ -206,16 +241,15 @@ impl Owner {
 
     /// Слушатели — по карте. Не занятый адрес ждёт следующего события.
     async fn settle(&mut self, map: &Map) {
-        let listen = self.store.get().listen.clone();
-        let (want, bare) = resolve(listen.port, &listen.interfaces, map);
-        if bare != self.bare {
-            for id in &bare {
+        let plan = self.planned(map);
+        let (want, bare) = &plan;
+        if *bare != self.plan.1 {
+            for id in bare {
                 log::warn(format_args!("адрес панели: у интерфейса {id} нет адреса — на нём не слушаем"));
             }
-            self.bare = bare;
         }
         let before: Vec<SocketAddrV4> = self.open.keys().copied().collect();
-        for &addr in &want {
+        for &addr in want {
             if self.open.contains_key(&addr) {
                 continue;
             }
@@ -234,6 +268,7 @@ impl Owner {
         if !self.open.keys().eq(&before) {
             self.say();
         }
+        self.plan = plan;
     }
 
     fn say(&self) {
@@ -242,10 +277,11 @@ impl Owner {
     }
 }
 
-async fn event(source: &mut Option<(Ifaces, mpsc::UnboundedReceiver<Arc<Event>>)>) -> Option<Arc<Event>> {
-    match source {
-        Some((_, events)) => events.recv().await,
-        None => std::future::pending().await,
+async fn cause(source: &mut Option<Source>) -> Option<Cause> {
+    let Some(s) = source else { return std::future::pending().await };
+    tokio::select! {
+        e = s.events.recv() => e.map(Cause::Event),
+        r = s.lists.changed() => r.ok().map(|()| Cause::List),
     }
 }
 
