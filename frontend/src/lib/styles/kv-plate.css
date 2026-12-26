@@ -1,0 +1,24 @@
+/* Пустое состояние раздела: серая плашка с пояснением. */
+.kv-plate {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin-top: 16px;
+	padding: 16px;
+	border-radius: var(--radius);
+	background: var(--color-bg-tertiary);
+	/* Не muted: на этом фоне в тёмной теме он даёт 4:1 при норме 4,5:1. */
+	color: var(--color-text-secondary);
+	font-size: 14px;
+	overflow-wrap: anywhere;
+}
+.kv-plate b {
+	color: var(--color-text-primary);
+	font-weight: 500;
+}
+/* Жёлтое предупреждение: своя геометрия — у того, кто ставит. */
+.kv-warn {
+	border: 1px solid var(--ndwu-color-yellow-15);
+	background: var(--ndwu-color-yellow-10);
+	color: var(--color-text-primary);
+}
