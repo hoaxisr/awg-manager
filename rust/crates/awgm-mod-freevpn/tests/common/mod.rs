@@ -508,7 +508,7 @@ impl H {
     }
 
     /// Ждёт, пока `module::run` начнёт остановку (`ready == false` / `503` или закрыт `m.sock`).
-    /// Работает и при `tokio::time::pause()`.
+    /// При `tokio::time::pause()` не звать: ожидание сокета само двигает стоячие часы к ближайшему сроку.
     pub async fn wait_stopping(&self) {
         let deadline = std::time::Instant::now() + TEST_WAIT_TIMEOUT;
         while std::time::Instant::now() < deadline {
