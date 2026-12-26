@@ -2,6 +2,9 @@
   "name": "awg-manager-frontend",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "vite dev",
     "i18n:compile": "node scripts/paraglide.mjs",
