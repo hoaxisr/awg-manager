@@ -33,7 +33,7 @@ use awgm_proto::tunnel::{NDMS_SILENT, TunnelId};
 use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev, exit};
 use common::{
     CoreMode, FetchServer, FifoTap, H, Running, SilentCore, TEST_WAIT_TIMEOUT, recv_timeout,
-    wait_event_reason,
+    sample_free_proton, wait_event_reason,
 };
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -8807,6 +8807,110 @@ async fn register_preempts_auto() {
     let (s, v) = h.post("/api/m/freevpn/account/register", &json!({})).await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(disk_json(&h)["account"]["id"], "new-reg");
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+const PROTON_ID: &str = "t-prtnaa";
+
+/// Модуль с работающим туннелем WARP и учётной записью ProtonVPN; `own_proton` — и с её туннелем.
+async fn auto_module_with_proton(name: &str, own_proton: bool) -> H {
+    let acct = sample_free_proton(91, 4_000_000_000, 3_900_000_000, 1_700_000_000);
+    let mut tunnels = vec![own_warp_tunnel(OLD)];
+    if own_proton {
+        let server = &acct.servers[0];
+        let mut t = tunnel_json(PROTON_ID, "ProtonVPN", &server.endpoint, Some("freevpn"));
+        t["publicKey"] = json!(acct.public_key);
+        t["peer"]["publicKey"] = json!(server.public_key);
+        tunnels.push(t);
+    }
+    let mut h = gw_module(name, json!(tunnels)).await;
+    h.waits.connect = WAIT_SHORT;
+    edit_disk(&h, |d| d["proton"] = serde_json::to_value(&acct).unwrap());
+    h
+}
+
+// B67, B70, B78: лежащий туннель ProtonVPN автоподмена не ищет и не правит, выключателя у него нет.
+// Мутация: `own_warp` без `is_warp` → красный.
+#[tokio::test]
+async fn auto_leaves_proton_tunnel_alone() {
+    let h = auto_module_with_proton("fv-auto-proton", true).await;
+    let log = install_scout_lines(&h, &[scout_done(400)]);
+    let m = h.started().await;
+    let rows = autoswap_rows(&h).await;
+    assert_eq!(rows.iter().map(|r| &r["tunnelId"]).collect::<Vec<_>>(), [SWAP_ID]);
+    assert_eq!(switch(&h, PROTON_ID, false).await.0, 400);
+
+    let (mut events, mut reads) = (h.hits("POST", "/events"), h.hits("GET", "/tunnels"));
+    goes_down(&h, PROTON_ID);
+    settled(&h, &mut reads, 1).await;
+    assert_eq!((searches(&mut events), log.exists()), (0, false));
+
+    let (s, v) = h.post("/api/m/freevpn/config", &json!({"excludeColos": ["KJA"]})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(count(&h, "PUT", &format!("/tunnels/{SWAP_ID}")), 1);
+    assert_eq!(count(&h, "PUT", &format!("/tunnels/{PROTON_ID}")), 0);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B67, B78: создание туннеля ProtonVPN и смена его сервера отменяют автоподмену, а не получают её `409`;
+// проверку WARP модуль им не ставит. Мутация: не звать `yield_auto` / `exclude_colos` у ProtonVPN → красный.
+#[tokio::test]
+async fn proton_apply_preempts_auto() {
+    for (action, method) in [("create", "POST"), ("swap", "PUT")] {
+        let h = auto_module_with_proton(&format!("fv-auto-proton-{action}"), action == "swap").await;
+        h.install_fake_warpscout("#!/bin/sh\ncat >/dev/null\nexec sleep 30\n");
+        let m = h.started().await;
+        let (mut events, mut writes) = (h.hits("POST", "/events"), h.hits(method, "/tunnels"));
+        goes_down(&h, SWAP_ID);
+        wait_event_reason(&mut events, "get_warp_stage").await;
+        let (s, v) = h
+            .post(
+                "/api/m/freevpn/apply",
+                &json!({"provider": "proton", "action": action, "mode": "kernel",
+                    "targetId": PROTON_ID, "endpoint": "203.0.113.20:51820"}),
+            )
+            .await;
+        assert_eq!(s, 200, "{action}: {v}");
+        let write = recv_timeout(&mut writes, action).await;
+        assert_eq!(write.body["peer"]["endpoint"], "203.0.113.20:51820", "{action}");
+        assert_eq!(write.body.get("check"), None, "{action}");
+        assert_eq!(count(&h, "PUT", &format!("/tunnels/{SWAP_ID}")), 0, "{action}");
+        assert_eq!(auto_row(&h, SWAP_ID).await["phase"], "idle", "{action}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B77: фоновый перевод туннеля ProtonVPN на новый ключ ждёт конца автоподмены. Мутация: ждать только
+// операцию пользователя → `PUT` ProtonVPN раньше `PUT` автоподмены, красный.
+#[tokio::test]
+async fn proton_key_move_waits_for_auto() {
+    let mut h = auto_module_with_proton("fv-auto-proton-move", true).await;
+    let old_key = sample_acct("old", "tok-old", [92u8; 32]).public_key.clone();
+    edit_disk(&h, |d| d["proton"]["oldKeys"] = json!([old_key]));
+    core_set(&h, PROTON_ID, |t| t["publicKey"] = json!(old_key));
+    let (_log, gate) = install_gated_scout(&h, &scout_hit(THREE[0], 20, "FRA", "DE"));
+    *h.core_mode.lock().unwrap() = CoreMode::Refuses;
+    h.fake.rule("PUT", "/tunnels/", 409, json!({"code": "conflict", "message": "занят"}));
+    let m = h.started().await;
+    h.wait_worker_pass(1).await;
+    assert_eq!(count(&h, "PUT", &format!("/tunnels/{PROTON_ID}")), 1);
+
+    *h.core_mode.lock().unwrap() = CoreMode::Live;
+    h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
+    let mut events = h.hits("POST", "/events");
+    goes_down(&h, SWAP_ID);
+    wait_event_reason(&mut events, "get_warp_stage").await;
+    for state in ["stopped", "running"] {
+        core_set(&h, PROTON_ID, |t| t["state"] = json!(state));
+        changed(&h, PROTON_ID);
+        wait_event_reason(&mut events, "tunnel_changed").await;
+    }
+    drop(open_gate(&gate).await);
+    wait_event_reason(&mut events, "proton_tunnels_moved").await;
+    let puts: Vec<String> =
+        h.fake.requests().into_iter().filter(|r| r.method == "PUT").map(|r| r.path).collect();
+    let [warp, proton] = [SWAP_ID, PROTON_ID].map(|id| format!("/tunnels/{id}"));
+    assert_eq!(puts, [proton.clone(), warp, proton]);
     assert_eq!(m.stop().await, exit::OK);
 }
 

@@ -33,19 +33,14 @@ use awgm_proto::exit;
 use awgm_proto::tunnel::TunnelId;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
-use common::{FetchServer, Gate, H, SilentCore, recv_timeout, wait_event_reason};
+use common::{
+    FetchServer, Gate, H, SilentCore, b64_key, recv_timeout, sample_free_proton, wait_event_reason,
+};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-
-fn b64_key(seed_byte: u8) -> String {
-    let mut k = [0u8; 32];
-    k[0] = seed_byte;
-    k[31] = seed_byte.wrapping_add(17);
-    B64_STD.encode(k)
-}
 
 fn hex_to_bytes32(hex: &str) -> [u8; 32] {
     assert_eq!(hex.len(), 64);
@@ -211,43 +206,6 @@ fn other_running_tunnel_json(id: &str) -> Value {
         false,
         0,
     )
-}
-
-fn sample_free_proton(seed_byte: u8, exp: i64, refresh: i64, servers_at: i64) -> ProtonAccount {
-    let keys = generate_proton_keys([seed_byte; 32]);
-    ProtonAccount {
-        source: ProtonSource::Free,
-        public_key: keys.wg_public_key.clone(),
-        cert_expires_unix: exp,
-        cert_refresh_unix: refresh,
-        servers: vec![
-            ProtonServer {
-                name: "NL-FREE#1".to_owned(),
-                country: "NL".to_owned(),
-                city: "Amsterdam".to_owned(),
-                load: 20,
-                endpoint: "203.0.113.10:51820".to_owned(),
-                public_key: b64_key(1),
-            },
-            ProtonServer {
-                name: "JP-FREE#2".to_owned(),
-                country: "JP".to_owned(),
-                city: "Tokyo".to_owned(),
-                load: 35,
-                endpoint: "203.0.113.20:51820".to_owned(),
-                public_key: b64_key(2),
-            },
-        ],
-        servers_at_unix: servers_at,
-        old_keys: Vec::new(),
-        need_key: String::new(),
-        secrets: ProtonSecrets {
-            private_key: keys.wg_private_key.clone(),
-            uid: "uid-seed".to_owned(),
-            access_token: "at-seed".to_owned(),
-            refresh_token: "rt-seed".to_owned(),
-        },
-    }
 }
 
 // B71, B73, B79, п. 9: совместимость вывода Ed25519 SPKI PEM из закрытого ключа WireGuard
