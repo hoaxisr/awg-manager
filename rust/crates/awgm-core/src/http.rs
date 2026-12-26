@@ -397,25 +397,28 @@ fn tunnel_body<T: DeserializeOwned>(b: &Bytes, edit: bool) -> Result<T, ApiError
     }
     o.insert("interface".to_owned(), serde_json::json!(interface));
     o.insert("peer".to_owned(), serde_json::json!(peer));
-    serde_json::from_value(v).map_err(tunnel_error)
+    // Через текст: `from_value` — второй разбор всех типов туннеля, ~40 КиБ в бинаре под mipsel.
+    let b = serde_json::to_vec(&v).map_err(|e| tunnel_error(e, false))?;
+    serde_json::from_slice(&b).map_err(|e| tunnel_error(e, false))
 }
 
 /// [`body`] для тела туннеля.
 pub(crate) fn tunnel_json<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
-    serde_json::from_slice(b).map_err(tunnel_error)
+    serde_json::from_slice(b).map_err(|e| tunnel_error(e, true))
 }
 
 /// В теле туннеля бывают ключи, а serde повторяет значение: наружу — имя поля или место.
-fn tunnel_error(e: serde_json::Error) -> ApiError {
+/// `placed` — разбирался текст вызывающего, место ему понятно.
+fn tunnel_error(e: serde_json::Error, placed: bool) -> ApiError {
     let m = e.to_string();
     // Незнакомое имя поля — тоже ввод вызывающего: длинное не повторяется.
     let unknown = m.strip_prefix("unknown field `").and_then(|r| r.split_once('`')).is_some_and(|(n, _)| n.len() <= 40);
     let m = if unknown || m.starts_with("missing field `") {
         m
-    } else if e.line() == 0 {
-        "неверное значение в теле".to_owned()
-    } else {
+    } else if placed {
         format!("неверное значение в теле: строка {}, столбец {}", e.line(), e.column())
+    } else {
+        "неверное значение в теле".to_owned()
     };
     ApiError::new(Code::InvalidBody, m)
 }
@@ -2644,6 +2647,11 @@ mod tests {
                 assert_eq!(s, StatusCode::BAD_REQUEST, "{b}: {text}");
                 no_key(&text);
             }
+        }
+        // С `conf` разбирается уже не присланный текст: места в отказе нет.
+        for (b, placed) in [(with("backend", json!(1)), true), ({ let mut b = conf_body("c", json!(CONF)); b["backend"] = json!(1); b.to_string() }, false)] {
+            let (s, text) = x.raw("POST", "/api/tunnels", &b).await;
+            assert_eq!((s, text.contains("неверное значение в теле"), text.contains("столбец")), (StatusCode::BAD_REQUEST, true, placed), "{text}");
         }
         // Короткое незнакомое имя поля остаётся в тексте.
         let (_, text) = x.raw("POST", "/api/tunnels", &with("colour", json!(1))).await;
