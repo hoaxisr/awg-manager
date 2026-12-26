@@ -416,6 +416,7 @@
 	"components_right_ndms_read": "reads the router settings",
 	"components_right_ndms_write": "changes the router settings",
 	"components_right_ports": "opens ports to connections from the internet",
+	"components_right_publications": "publishes addresses via KeenDNS",
 	"components_third_cancel": "Cancel",
 	"settings_tab_access": "Access",
 	"settings_tab_logs": "Log and checks",

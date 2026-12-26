@@ -9,11 +9,12 @@ use serde_json::Value;
 use crate::check::CheckEvent;
 use crate::name::ModuleName;
 use crate::ports::{PortState, Proto};
+use crate::publications::{Label, PublicationState};
 use crate::tunnel::TunnelId;
 
 /// Имена всех вариантов `CoreEvent` (полноту держит `names_cover_all_variants`).
-pub const NAMES: [&str; 9] =
-    ["connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers", "tunnel.check", "clock.set", "port.changed"];
+pub const NAMES: [&str; 10] =
+    ["connected", "tunnel.changed", "tunnel.deleted", "iface.changed", "module.changed", "viewers", "tunnel.check", "clock.set", "port.changed", "publication.changed"];
 
 /// Событие ядра для модуля. Имя SSE — `name()`, тело — `data()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +43,9 @@ pub enum CoreEvent {
     /// Состояние порта модуля сменилось. Только владельцу заявки.
     #[serde(rename = "port.changed")]
     PortChanged { proto: Proto, port: NonZeroU16, state: PortState },
+    /// Состояние публикации сменилось. Только владельцам заявки.
+    #[serde(rename = "publication.changed")]
+    PublicationChanged { name: Label, state: PublicationState },
 }
 
 impl CoreEvent {
@@ -56,6 +60,7 @@ impl CoreEvent {
             CoreEvent::TunnelCheck { .. } => "tunnel.check",
             CoreEvent::ClockSet {} => "clock.set",
             CoreEvent::PortChanged { .. } => "port.changed",
+            CoreEvent::PublicationChanged { .. } => "publication.changed",
         }
     }
 
@@ -168,6 +173,11 @@ mod tests {
                 "port.changed",
                 json!({"proto":"tcp","port":2053,"state":"removed"}),
             ),
+            (
+                CoreEvent::PublicationChanged { name: "cloud".parse().unwrap(), state: PublicationState::NotApplied },
+                "publication.changed",
+                json!({"name":"cloud","state":"not_applied"}),
+            ),
         ];
         for (e, name, data) in all {
             assert_eq!((e.name(), e.data()), (name, data), "{e:?}");
@@ -217,6 +227,7 @@ mod tests {
             TunnelCheck => CoreEvent::TunnelCheck { id: "t-abcdef".parse().unwrap(), state: CheckEvent::Failed },
             ClockSet => CoreEvent::ClockSet {},
             PortChanged => CoreEvent::PortChanged { proto: Proto::Udp, port: NonZeroU16::MIN, state: PortState::Applied },
+            PublicationChanged => CoreEvent::PublicationChanged { name: "cloud".parse().unwrap(), state: PublicationState::Removed },
         };
         let mut names: Vec<&str> = all.iter().map(|e| e.name()).collect();
         names.sort();

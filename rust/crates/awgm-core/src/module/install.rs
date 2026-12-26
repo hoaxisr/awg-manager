@@ -25,10 +25,12 @@ use tokio::task::{JoinHandle, spawn_blocking};
 
 use super::exclusive::Exclusive;
 use super::ports::Ports;
+use super::publications::Publications;
+use crate::grant::{self, Granted};
 use super::sup::{self, STDERR_LINE_MAX};
 use super::{ActionError, Claim, HookError, ModuleInfo, Modules, Source, disk, lock};
 use crate::bus::{Bus, Event};
-use crate::coresock::guest_error;
+use crate::coresock::{guest_error, port_refused};
 use crate::http::{action_error, dependents, no_space};
 use crate::log;
 use crate::ndms::facade::{Ndms, Unremoved};
@@ -62,6 +64,7 @@ pub struct Ctx {
     pub modules: Modules,
     pub exclusive: Exclusive,
     pub ports: Ports,
+    pub publications: Publications,
     pub ndms: Ndms,
     pub bus: Bus,
 }
@@ -519,7 +522,28 @@ async fn settle(ctx: &Ctx, m: &Manifest, new: PathBuf, claim: &mut Option<Claim>
         ctx.exclusive.forget(name).await.map_err(|e| OpError::new(Code::Internal, e.text()))?;
     }
     let (modules, n, version) = (ctx.cfg.modules.clone(), name.clone(), m.version.clone());
-    files(move || disk::place(&modules, &n, &version, &new)).await
+    files(move || disk::place(&modules, &n, &version, &new)).await?;
+    // Заявки версии без права отзываются сразу, до её запуска.
+    // `forget`, не `purge`: тот снял бы и доступ с интерфейса — его право другое.
+    if Granted::<grant::Ports>::from_manifest(m).is_none()
+        && let Err(left) = ctx.ports.forget(name).await
+    {
+        log::warn(format_args!("модуль {name}: порты не закрыты: {}", escape(&OpError::from(port_refused(left)).message)));
+        // Порт модулю без права открыт не будет: заявки закрываются, строки снимет сверка.
+        if let Err(e) = ctx.ports.shut(name).await {
+            log::error(format_args!("модуль {name}: {}", escape(&e)));
+        }
+    }
+    if Granted::<grant::Publications>::from_manifest(m).is_none()
+        && let Err(left) = ctx.publications.purge(Some(name)).await
+    {
+        log::warn(format_args!("модуль {name}: записи публикаций не сняты: {}", escape(&unremoved(left).message)));
+        // Вход таким заявкам служить не должен: они стираются, записи снимет следующее сведение.
+        if let Err(e) = ctx.publications.shut(name).await {
+            log::error(format_args!("модуль {name}: {}", escape(&e)));
+        }
+    }
+    Ok(())
 }
 
 /// Установить или переустановить один модуль и запустить его (B12). Файл данных и право на группу
@@ -814,7 +838,7 @@ pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: boo
     Ok(())
 }
 
-/// Снять то, что узнаётся по метке модуля (Q3): интерфейсы NDMS, порты и файлы хуков NDM. С `force` отказ —
+/// Снять то, что узнаётся по метке модуля (Q3): интерфейсы NDMS, порты и файлы хуков NDM, — и его публикации. С `force` отказ —
 /// `W` (В6).
 async fn unmark(ctx: &Ctx, name: &ModuleName, force: bool) -> Result<(), OpError> {
     let unless_forced = |r: Result<(), OpError>| match r {
@@ -828,6 +852,10 @@ async fn unmark(ctx: &Ctx, name: &ModuleName, force: bool) -> Result<(), OpError
     unless_forced(ctx.ports.purge(Some(name)).await.map_err(unremoved))?;
     if force {
         unless_forced(ctx.ports.shut(name).await.map_err(|e| OpError::new(Code::Internal, e)))?;
+    }
+    unless_forced(ctx.publications.purge(Some(name)).await.map_err(unremoved))?;
+    if force {
+        unless_forced(ctx.publications.shut(name).await.map_err(|e| OpError::new(Code::Internal, e)))?;
     }
     let (ndm, n) = (ctx.cfg.ndm.clone(), name.clone());
     unless_forced(files(move || disk::remove_hook_files(&ndm, Some(&n)).map(drop)).await)
@@ -859,6 +887,9 @@ pub async fn unmark_all(ctx: &Ctx) -> Result<(), OpError> {
     }
     if let Err(left) = ctx.ports.purge(None).await {
         log::error(format_args!("порты модулей не закрыты: {}", escape(&unremoved(left).message)));
+    }
+    if let Err(left) = ctx.publications.purge(None).await {
+        log::error(format_args!("публикации не сняты: {}", escape(&unremoved(left).message)));
     }
     let ndm = ctx.cfg.ndm.clone();
     files(move || disk::remove_hook_files(&ndm, None).map(drop)).await
@@ -1578,9 +1609,10 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let m = crate::module::spawn(reg, p, w.bus.clone(), Some(t.clone()), Boot::Run);
         let cfg = Cfg { modules: d.join("mods"), ndm: d.join("ndm"), data: d.join("data"), catalog: Arc::new(catalog), fetch: d.join("awgm-fetch"), space };
         let ports = crate::testutil::ports(&w, m.clone());
+        let publications = crate::testutil::publications(&w, m.clone());
         let wan = watch::channel(0).0;
-        let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ports: ports.clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
-        let app = http::router(App { tunnels: t, modules: m.clone(), exclusive: ex.clone(), ports, bus: w.bus.clone(), installer: inst.clone(), access: crate::testutil::access(&w, &d) });
+        let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ports: ports.clone(), publications: publications.clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
+        let app = http::router(App { tunnels: t, modules: m.clone(), exclusive: ex.clone(), ports, publications, bus: w.bus.clone(), installer: inst.clone(), access: crate::testutil::access(&w, &d) });
         crate::log::take_lines();
         Ix { f, d, w, m, ex, inst, app, tap, wan, _fifos: fifos, _hooks: hooks }
     }
@@ -1798,7 +1830,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             Found::Ok(put(d, "bb", &with_hook("exit 0", NO_HOOK), needs("aa"))),
         ]).await;
         let cfg = Cfg { modules: x.d.join("mods"), ndm: x.d.join("ndm"), data: x.d.join("data"), catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space };
-        let ctx = Ctx { cfg, modules: x.m.clone(), exclusive: x.ex.clone(), ports: crate::testutil::ports(&x.w, x.m.clone()), ndms: x.w.ndms.clone(), bus: x.w.bus.clone() };
+        let ctx = Ctx { cfg, modules: x.m.clone(), exclusive: x.ex.clone(), ports: crate::testutil::ports(&x.w, x.m.clone()), publications: crate::testutil::publications(&x.w, x.m.clone()), ndms: x.w.ndms.clone(), bus: x.w.bus.clone() };
         let failed = remove_all(&ctx).await;
         assert_eq!(failed.iter().map(|(n, e)| (n.as_str(), e.code)).collect::<Vec<_>>(), [("aa", Code::HookFailed)]);
         assert!(x.m.pid("aa").is_none() && x.has("mods/aa/current") && !x.has("mods/bb"));
@@ -1884,6 +1916,112 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
             within(snap.wait_for(|c| c.ports.len() == 1)).await.unwrap();
             task.abort();
             assert_eq!(x.open(), (strs(["22", "2055"]), strs(["tcp/2055"])));
+            x.fin().await;
+        }
+    }
+
+    impl Ix {
+        /// Публикация `cloud` модуля `aa`: заявка и запись.
+        async fn publication(&self) {
+            let p = json!({"owned": ["cloud"], "claims": {"cloud": {"aa": [{"pathPrefix": "/", "target": {"port": 8080}}]}}});
+            let p: crate::module::publications::Published = serde_json::from_value(p).unwrap();
+            self.w.store.update(move |d| { d.publications = p; Ok::<(), ()>(()) }).await.unwrap();
+            self.f.proxies(|p| drop(p.insert("cloud".into(), json!({}))));
+        }
+
+        /// Имена записей роутера и раздел `core.json`.
+        fn published(&self) -> (Vec<String>, Value) {
+            let records = self.f.proxies(|p| p.keys().cloned().collect());
+            (records, serde_json::to_value(&self.w.store.get().publications).unwrap())
+        }
+    }
+
+    // B9, Review Focus 3: NDMS отказала или молчит. Без `force` модуль и заявка на месте; с ним модуля и заявок
+    // нет, запись снимет следующий старт. Мутации: отказ — лишь `W`; отказ останавливает и `force`; `force`
+    // стирает `owned`; `unmark` без `shut` → красный.
+    #[tokio::test]
+    async fn uninstall_publication_refusal_stops_unless_forced() {
+        for (reply, code) in [(Reply::Status("boom"), Code::NdmsRejected), (Reply::Transport, Code::NdmsTimeout)] {
+            let mut x = ix(|d| vec![Found::Ok(put(d, "aa", &with_hook(RUN, "exit 0"), |_| {}))]).await;
+            x.publication().await;
+            let was = x.published();
+            x.f.rule("proxy", reply);
+            x.running_holder("aa").await;
+            let e = x.uninstall("aa", Settings::Delete, false).await.unwrap();
+            assert_eq!((e.code, e.forcible), (code, true), "{e:?}");
+            assert!(e.message.contains("публикация cloud"), "{e:?}");
+            assert_eq!((x.published(), x.right().as_deref()), (was, Some("aa")));
+            x.intact("aa").await;
+            assert_eq!(x.uninstall("aa", Settings::Keep, true).await, None);
+            assert_eq!(x.published(), (strs(["cloud"]), json!({"owned": ["cloud"]})));
+            assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("удаление продолжено") && l.contains("публикация cloud")));
+            x.gone().await;
+            x.f.clear_rules();
+            crate::testutil::publications(&x.w, Modules::fixed(Vec::new())).start(true).await.unwrap();
+            assert_eq!(x.published(), (vec![], json!({})));
+            x.fin().await;
+        }
+    }
+
+    // Решение контроллера: версия без права `publications` — заявки отзываются сразу. Мутации: без отзыва; отзыв
+    // и у версии с правом; отказ роутера оставляет заявку → красный.
+    #[tokio::test]
+    async fn update_without_right_revokes_publications() {
+        for (keeps, refused) in [(true, false), (false, false), (false, true)] {
+            let mut x = ix(|d| {
+                tree(d, "aa", |m| if keeps { m.capabilities = vec![awgm_proto::manifest::Capability::Publications] });
+                own(d, "aa", RUN)
+            })
+            .await;
+            x.publication().await;
+            let was = x.published();
+            if refused {
+                x.f.rule("proxy", Reply::Status("boom"));
+            }
+            x.fetch(GOT);
+            assert_eq!(x.install("aa").await, None);
+            let want = match (keeps, refused) {
+                (true, _) => was,
+                (false, false) => (vec![], json!({})),
+                (false, true) => (strs(["cloud"]), json!({"owned": ["cloud"]})),
+            };
+            assert_eq!(x.published(), want, "{keeps} {refused}");
+            if refused {
+                assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("публикаций не сняты")));
+            }
+            x.fin().await;
+        }
+    }
+
+    // Версия без права `ports` закрывает порты сразу. Мутации: без отзыва; отзыв и у версии с правом; отказ
+    // роутера без `shut`; `purge` вместо `forget` — уходит и доступ с интерфейса → красный.
+    #[tokio::test]
+    async fn update_without_right_closes_ports() {
+        for (keeps, refused) in [(true, false), (false, false), (false, true)] {
+            let mut x = ix(|d| {
+                tree(d, "aa", |m| if keeps { m.capabilities = vec![awgm_proto::manifest::Capability::Ports] });
+                own(d, "aa", RUN)
+            })
+            .await;
+            x.ports().await;
+            // Строка `aa`, но не порта.
+            x.f.acl(|l, _| {
+                let mut access = port_line("aa", 2060);
+                access["description"] = "aa: доступ [awgm:aa/s1]".into();
+                l.push(access);
+            });
+            if refused {
+                x.f.rule("access-list", Reply::Status("boom"));
+            }
+            x.fetch(GOT);
+            assert_eq!(x.install("aa").await, None);
+            let all = (strs(["22", "2053", "2054", "2055", "2060"]), strs(["tcp/2053", "tcp/2055"]));
+            let want = if keeps || refused { all } else { (strs(["22", "2054", "2055", "2060"]), strs(["tcp/2055"])) };
+            assert_eq!(x.open(), want, "{keeps} {refused}");
+            assert_eq!(x.w.store.get().ports.values().map(|c| c.off).filter(|off| *off).count(), usize::from(refused), "{keeps} {refused}");
+            if refused {
+                assert!(crate::log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("порты не закрыты")));
+            }
             x.fin().await;
         }
     }

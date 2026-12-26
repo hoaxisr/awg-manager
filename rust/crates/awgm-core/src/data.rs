@@ -7,6 +7,7 @@ use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::module::ports::{PortClaim, PortKey};
+use crate::module::publications::Published;
 use crate::tunnel::record::Records;
 
 /// Версия схемы `core.json`. Смена формата без миграции = отказ загрузки (storage B6).
@@ -29,11 +30,14 @@ pub struct CoreData {
     /// Порт на WAN → заявка модуля (`module/ports.rs`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ports: BTreeMap<PortKey, PortClaim>,
+    /// Публикации KeenDNS: заявки модулей и свои записи (`module/publications.rs`).
+    #[serde(default, skip_serializing_if = "Published::is_empty")]
+    pub publications: Published,
 }
 
 impl Default for CoreData {
     fn default() -> Self {
-        Self { schema: CORE_SCHEMA, settings: Settings::default(), tunnels: Records::default(), exclusive: BTreeMap::new(), ports: BTreeMap::new() }
+        Self { schema: CORE_SCHEMA, settings: Settings::default(), tunnels: Records::default(), exclusive: BTreeMap::new(), ports: BTreeMap::new(), publications: Published::default() }
     }
 }
 
