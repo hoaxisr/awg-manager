@@ -3,8 +3,8 @@
 //! `0.0.0.0` не слушаем никогда. Закрывается только слушатель: принятые им соединения живут дальше.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::ErrorKind;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::io::{self, ErrorKind};
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::NonZeroU16;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -34,19 +34,20 @@ pub struct First {
 /// `fixed` (флаг `--listen`) либо `127.0.0.1` с портом из настроек.
 pub fn first(fixed: Option<SocketAddrV4>, store: &StoreHandle<CoreData>) -> Result<First, String> {
     let want = fixed.unwrap_or_else(|| SocketAddrV4::new(Ipv4Addr::LOCALHOST, store.get().listen.port.get()));
-    let fail = |e: std::io::Error| format!("listen {want}: {e}");
-    let at = Acceptor::bind(want.into()).map_err(fail)?;
-    let SocketAddr::V4(addr) = at.local_addr().map_err(fail)? else { unreachable!("занимали IPv4") };
-    Ok(First { at, addr, fixed: fixed.is_some() })
+    First::bind(want, fixed.is_some()).map_err(|e| format!("listen {want}: {e}"))
 }
 
 impl First {
+    fn bind(want: SocketAddrV4, fixed: bool) -> io::Result<First> {
+        let at = Acceptor::bind(want.into())?;
+        let addr = SocketAddrV4::new(*want.ip(), at.local_addr()?.port());
+        Ok(First { at, addr, fixed })
+    }
+
     /// Любой порт `127.0.0.1` — для тестов старта ядра.
     #[cfg(test)]
     pub fn any() -> First {
-        let at = Acceptor::bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
-        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, at.local_addr().unwrap().port());
-        First { at, addr, fixed: true }
+        First::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0), true).unwrap()
     }
 
     /// Порт — настоящий, даже если просили любой.

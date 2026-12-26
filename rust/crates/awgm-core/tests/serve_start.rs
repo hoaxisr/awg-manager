@@ -2,7 +2,7 @@
 //! ADR-0011; занятый порт — до канала NDMS), HTTP во время старта канала (R001), сокет
 //! `core.sock`; вход — от запроса без сессии до перезапуска ядра — и ключ `awgm-core api`.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use awgm_devkit::{TmpDir, exit_within, free_port, seed_key};
+use awgm_devkit::{TmpDir, exit_within, free_port, seed_key, spawn_lines};
 
 /// Каталог данных теста в target/ (не /tmp — там RAM), снимается и при панике.
 struct DataDir(PathBuf);
@@ -225,24 +225,15 @@ impl Core {
     }
 
     fn listen(t: &TmpDir, rci: &Rci, listen: Option<&str>) -> Core {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_awgm-core"))
-            .arg("serve")
-            .args(listen.map(|l| ["--listen", l]).into_iter().flatten())
-            .args(["--rci", &rci.addr, "--data-dir"])
-            .arg(t.join("data"))
-            .arg("--sys-root")
-            .arg(t.join("root"))
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (tx, lines) = mpsc::channel();
-        let err = child.stderr.take().unwrap();
-        thread::spawn(move || {
-            for l in BufReader::new(err).lines() {
-                let Ok(l) = l else { return };
-                let _ = tx.send(l);
-            }
-        });
+        let (child, lines) = spawn_lines(
+            Command::new(env!("CARGO_BIN_EXE_awgm-core"))
+                .arg("serve")
+                .args(listen.map(|l| ["--listen", l]).into_iter().flatten())
+                .args(["--rci", &rci.addr, "--data-dir"])
+                .arg(t.join("data"))
+                .arg("--sys-root")
+                .arg(t.join("root")),
+        );
         Core { child: Some(child), lines, seen: Vec::new() }
     }
 

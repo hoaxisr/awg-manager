@@ -464,6 +464,7 @@ pub(crate) mod tests {
     use crate::auth::Auth;
     use crate::auth::limit::Peer;
     use crate::auth::session::{self, COOKIE, Lookup, Who};
+    use crate::conn::tests::keepalive_of;
     use crate::conn::{Conns, Limits};
     use crate::http::router;
     use crate::module::{Boot, Paths, Registry, test_module};
@@ -516,7 +517,7 @@ pub(crate) mod tests {
 
     type SseSlot = Arc<Mutex<Option<(oneshot::Receiver<()>, oneshot::Sender<()>)>>>;
 
-    struct Px {
+    pub(crate) struct Px {
         _f: FakeNdms,
         _d: TmpDir,
         m: Modules,
@@ -529,9 +530,16 @@ pub(crate) mod tests {
         _hooks: mpsc::Sender<Hook>,
     }
 
+    /// Ядро с сессией на час.
+    async fn px_for_hour() -> Px {
+        let x = px().await;
+        x.auth.sessions.set_ttl(60 * MIN);
+        x
+    }
+
     /// Модули-скрипты: `hello` готов (`running`), `slow` не готов (`starting`), `bad` падает до
     /// готовности (`failed`); на сокете каждого — фейковый сервер модуля. У `hello` есть публичный путь.
-    async fn px() -> Px {
+    pub(crate) async fn px() -> Px {
         let f = FakeNdms::start(KN1810).await;
         let d = TmpDir::new("proxy");
         let (w, _rec, _dns, _wg) = test_world(&f, &d).await;
@@ -615,7 +623,7 @@ pub(crate) mod tests {
             (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
         }
 
-        async fn fin(self) {
+        pub(crate) async fn fin(self) {
             self.m.shutdown().await;
         }
     }
@@ -811,7 +819,7 @@ pub(crate) mod tests {
     }
 
     /// API на порту, как в ядре: с допуском; соединения и задача приёма.
-    async fn listen(x: &Px) -> (SocketAddr, Conns, JoinHandle<()>) {
+    pub(crate) async fn listen(x: &Px) -> (SocketAddr, Conns, JoinHandle<()>) {
         let gated = guarded(x.app.clone(), x.auth.clone(), x.m.clone());
         let l = Acceptor::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = l.local_addr().unwrap();
@@ -919,7 +927,7 @@ pub(crate) mod tests {
     }
 
     /// Открытый туннель `hello`: клиент, модуль и то, что каждый из них увидел в рукопожатии.
-    async fn opened(x: &Px, addr: SocketAddr, path: &str) -> (TcpStream, UnixStream, Vec<String>, Vec<String>) {
+    pub(crate) async fn opened(x: &Px, addr: SocketAddr, path: &str) -> (TcpStream, UnixStream, Vec<String>, Vec<String>) {
         let sock = x.m.sock("hello").unwrap();
         std::fs::remove_file(&sock).unwrap();
         let l = UnixListener::bind(&sock).unwrap();
@@ -1063,20 +1071,6 @@ pub(crate) mod tests {
         x.fin().await;
     }
 
-    /// Включены ли проверки, через сколько секунд молчания, как часто и сколько раз.
-    pub(crate) fn keepalive_of(s: &TcpStream) -> [libc::c_int; 4] {
-        [(libc::SOL_SOCKET, libc::SO_KEEPALIVE), (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE), (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL), (libc::IPPROTO_TCP, libc::TCP_KEEPCNT)].map(|(level, name)| option_of(s, level, name))
-    }
-
-    pub(crate) fn option_of(s: &TcpStream, level: libc::c_int, name: libc::c_int) -> libc::c_int {
-        let mut v: libc::c_int = 0;
-        let mut len = size_of_val(&v) as libc::socklen_t;
-        // SAFETY: дескриптор открыт; `v` и `len` живут весь вызов, `len` — размер `v`.
-        let rc = unsafe { libc::getsockopt(s.as_raw_fd(), level, name, (&raw mut v).cast(), &raw mut len) };
-        assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
-        v
-    }
-
     // Мутации: не ставить; любое из значений; панель — без `Watched` → красный.
     #[tokio::test]
     async fn proxy_clients_are_checked_by_keepalive() {
@@ -1134,30 +1128,6 @@ pub(crate) mod tests {
         x.fin().await;
     }
 
-    // B16. Мутация: место кончается вместе с обслуживанием HTTP (не уносить `Slot` в туннель) → красный.
-    #[tokio::test]
-    async fn conn_slot_held_by_tunnel() {
-        let x = px().await;
-        let (addr, conns, accept) = listen(&x).await;
-        let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws").await;
-        // Обслуживание HTTP у открытого туннеля уже кончилось.
-        accept.abort();
-        soon(conns.clone().drain()).await;
-        assert_eq!(conns.open(), 1);
-        c.write_all(b"in").await.unwrap();
-        reads(&mut m, "in").await;
-        assert_eq!(conns.open(), 1);
-        drop(c);
-        ends(&mut m).await;
-        soon(async {
-            while conns.open() > 0 {
-                yield_now().await;
-            }
-        })
-        .await;
-        x.fin().await;
-    }
-
     /// Часы — сразу на `d` вперёд. Обмен через сокеты — на идущих: стоящие прыгали бы, не дождавшись его.
     pub(crate) async fn pass(d: Duration) {
         tokio::time::pause();
@@ -1202,8 +1172,7 @@ pub(crate) mod tests {
     // Решение 6 плана входа. Мутации: продлевать и на выводе; и на pong; и на ack; не продлевать вовсе → красный.
     #[tokio::test]
     async fn proxy_client_input_slides_session() {
-        let x = px().await;
-        x.auth.sessions.set_ttl(60 * MIN);
+        let x = px_for_hour().await;
         let (addr, _conns, _accept) = listen(&x).await;
         let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws").await;
         for _ in 0..12 {
@@ -1231,8 +1200,7 @@ pub(crate) mod tests {
     // Мутация: продлевать на каждый кадр → красный.
     #[tokio::test]
     async fn proxy_client_input_slides_at_most_once_a_minute() {
-        let x = px().await;
-        x.auth.sessions.set_ttl(60 * MIN);
+        let x = px_for_hour().await;
         let (addr, _conns, _accept) = listen(&x).await;
         let (mut c, mut m, ..) = opened(&x, addr, "/api/m/hello/ws").await;
         pass(MIN / 2).await;

@@ -367,7 +367,7 @@ mod tests {
     use crate::bus::Bus;
     use crate::module::proxy::tests::{abandoned, checked, ends, has, head, pass, reads, soon, stuck};
     use crate::module::{Boot, Paths, Registry, test_module};
-    use crate::testutil::TmpDir;
+    use crate::testutil::{TmpDir, by_itself};
 
     const NAME: &str = "cloud.h.keenetic.pro";
 
@@ -875,12 +875,6 @@ mod tests {
         answer(&mut soon(l.accept()).await.unwrap().0, "").await;
         assert_eq!(head(&mut c).await[0], "HTTP/1.1 200 OK");
         i.fin().await;
-    }
-
-    /// Копию слушателя держит процесс, который параллельный тест сейчас запускает, — до своего `exec`. Ожидание
-    /// занимает поток: задачи входа за это время не идут. Попыток меньше, чем мест в очереди `listen`.
-    fn by_itself(mut ok: impl FnMut() -> bool) {
-        assert!((0..100).any(|_| ok() || { std::thread::sleep(Duration::from_millis(50)); false }));
     }
 
     // B11. Адрес — не 127.0.0.1: освобождённый порт не займёт параллельный тест. Мутации: слушать всегда;

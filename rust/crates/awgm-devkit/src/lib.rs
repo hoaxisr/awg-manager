@@ -3,6 +3,9 @@
 //! каталоги копятся, поэтому `TmpDir` удаляется вместе с содержимым и при панике (Drop на раскрутке).
 
 pub mod auth;
+mod host;
+
+pub use host::{exit_within, free_port, spawn_lines};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -74,35 +77,6 @@ pub fn seed_key(data: &Path) -> PathBuf {
     // Права шире `awgm-core api` не примет.
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     file
-}
-
-/// Выход процесса не дольше `bound`: `wait` в своём потоке, без опроса. Не вышел — SIGKILL и
-/// провал (процесс ещё не подобран, pid его). Для тестов, запускающих бинари.
-pub fn exit_within(mut child: std::process::Child, bound: Duration) -> std::process::ExitStatus {
-    let pid = child.id();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait());
-    });
-    match rx.recv_timeout(bound) {
-        Ok(s) => s.unwrap(),
-        Err(_) => {
-            let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
-            panic!("процесс {pid} не вышел за {bound:?}");
-        }
-    }
-}
-
-/// Порт, свободный на `127.0.0.1`–`127.0.0.3`. Ниже тех, что ядро Linux раздаёт само: между выбором и занятием его не
-/// возьмёт соседний тест.
-pub fn free_port() -> u16 {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    loop {
-        let p = 20_000 + ((std::process::id() as usize + NEXT.fetch_add(1, Ordering::Relaxed)) % 10_000) as u16;
-        if (1..=3).all(|n| std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, n], p))).is_ok()) {
-            return p;
-        }
-    }
 }
 
 /// Строка списка `acl`, открывающая tcp-порт `n` модулю, — как её отдаёт роутер.

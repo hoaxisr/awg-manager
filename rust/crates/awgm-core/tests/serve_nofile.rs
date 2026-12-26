@@ -1,13 +1,13 @@
 //! Дескрипторы ядра (B18): предел поднимается при старте, а нехватка приёма не останавливает и цикла не крутит.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use awgm_devkit::TmpDir;
+use awgm_devkit::{TmpDir, spawn_lines};
 
 /// Срок-предохранитель ожиданий: зависание — провал, а не вечный тест.
 const WAIT: Duration = Duration::from_secs(60);
@@ -25,18 +25,14 @@ impl Core {
         let t = TmpDir::new("nofile");
         std::fs::create_dir_all(t.join("root/sys/class/net")).unwrap();
         let rci = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut child = Command::new("sh")
-            .args(["-c", &format!("ulimit {ulimit}; exec \"$0\" \"$@\""), env!("CARGO_BIN_EXE_awgm-core")])
-            .args(["serve", "--listen", "127.0.0.1:0", "--rci", &rci.local_addr().unwrap().to_string(), "--data-dir"])
-            .arg(t.join("data"))
-            .arg("--sys-root")
-            .arg(t.join("root"))
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (tx, lines) = mpsc::channel();
-        let err = child.stderr.take().unwrap();
-        thread::spawn(move || BufReader::new(err).lines().map_while(Result::ok).for_each(|l| drop(tx.send(l))));
+        let (child, lines) = spawn_lines(
+            Command::new("sh")
+                .args(["-c", &format!("ulimit {ulimit}; exec \"$0\" \"$@\""), env!("CARGO_BIN_EXE_awgm-core")])
+                .args(["serve", "--listen", "127.0.0.1:0", "--rci", &rci.local_addr().unwrap().to_string(), "--data-dir"])
+                .arg(t.join("data"))
+                .arg("--sys-root")
+                .arg(t.join("root")),
+        );
         Core { child, lines, _rci: rci, _t: t }
     }
 

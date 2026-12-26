@@ -71,7 +71,7 @@ pub(crate) fn prod_sources() -> Vec<(String, String)> {
     let mut files = Vec::new();
     rust_files(&src, &mut files);
     // Весь файл — под `#[cfg(test)]`: харнесс и вынесенные тесты — не прод.
-    files.retain(|f| f != &src.join("testutil.rs") && !f.to_string_lossy().ends_with("_tests.rs"));
+    files.retain(|f| f != &src.join("testutil.rs") && !f.to_string_lossy().ends_with("_tests.rs") && !f.parent().is_some_and(|d| d.ends_with("tests")));
     let out: Vec<(String, String)> = files
         .iter()
         .map(|f| (f.strip_prefix(&src).unwrap().to_string_lossy().into_owned(), prod_code(&std::fs::read_to_string(f).unwrap())))
@@ -133,6 +133,12 @@ pub(crate) fn lines(level: &str) -> Vec<String> {
 /// Предупреждения с прошлого вызова.
 pub(crate) fn warns() -> Vec<String> {
     lines("W ")
+}
+
+/// Копию слушателя держит процесс, который параллельный тест сейчас запускает, — до своего `exec`. Ожидание
+/// занимает поток: задачи теста за это время не идут. Попыток меньше, чем мест в очереди `listen`.
+pub(crate) fn by_itself(mut ok: impl FnMut() -> bool) {
+    assert!((0..100).any(|_| ok() || { std::thread::sleep(Duration::from_millis(50)); false }));
 }
 
 /// Маршрутизатор за допуском ядра; файлов панели нет. Концы соединения — `ConnectInfo<Peer>`.

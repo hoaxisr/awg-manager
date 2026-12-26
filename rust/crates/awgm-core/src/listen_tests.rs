@@ -13,7 +13,7 @@ use crate::data::CORE_SCHEMA;
 use crate::ndms::hooks::HookKind;
 use crate::ndms::ifaces::tests::hook;
 use crate::ndms::transport::{self, RciConfig};
-use crate::testutil::{lines, warns};
+use crate::testutil::{by_itself, lines, warns};
 
 const LIST: &str = "/rci/show/interface/";
 
@@ -98,7 +98,7 @@ async fn serves(at: SocketAddrV4) {
 }
 
 fn refuses(at: SocketAddrV4) {
-    assert!(get(at, "/").is_none(), "{at} слушается");
+    by_itself(|| get(at, "/").is_none());
 }
 
 // B1. Мутации: пустой список по умолчанию; писать значение по умолчанию → красный.
@@ -227,7 +227,7 @@ async fn listen_shutdown_does_not_wait_for_list() {
     let from = tokio::time::Instant::now();
     p.listen.clone().shutdown().await;
     assert_eq!(from.elapsed(), Duration::ZERO);
-    TcpListener::bind(p.at(1)).expect("порт свободен");
+    by_itself(|| TcpListener::bind(p.at(1)).is_ok());
     // Второй раз — не зависает.
     p.listen.shutdown().await;
 }
