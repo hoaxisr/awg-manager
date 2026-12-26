@@ -229,7 +229,7 @@ impl Publications {
         let (mut st, by) = (self.0.st.lock().await, by.clone());
         self.0.write(move |p| drop_claims(p, Some(&by), |_| true)).await?;
         self.0.serve(&mut st);
-        self.0.patch_nginx().await;
+        self.0.patch_nginx(&st).await;
         Ok(())
     }
 
@@ -484,7 +484,7 @@ impl Inner {
         self.tell(st, &next, &told);
         *st = next;
         self.serve(st);
-        self.patch_nginx().await;
+        self.patch_nginx(st).await;
         seen.is_ok()
     }
 
@@ -534,7 +534,7 @@ impl Inner {
             Ok(()) => {
                 self.serve(st);
                 if changed {
-                    self.patch_nginx().await;
+                    self.patch_nginx(st).await;
                 }
             }
             Err(e) => left.push(Unremoved { id: None, why: GuestError::Internal(e) }),
@@ -606,8 +606,8 @@ impl Inner {
     }
 
     /// Правка nginx — по заявкам, а не по состояниям. Отказ состояний не меняет: он в причине имён с долгими
-    /// закачками и строкой `W` на смену.
-    async fn patch_nginx(&self) {
+    /// закачками, событием их владельцам и строкой `W` на смену.
+    async fn patch_nginx(&self, st: &States) {
         let d = self.store.get();
         let claims = d.publications.claims.values().flatten().filter(|(m, _)| !self.barred(m));
         let want = long(claims.flat_map(|(_, routes)| routes));
@@ -618,6 +618,9 @@ impl Inner {
                 log::warn(format_args!("долгие закачки не действуют: {}", escape(e)));
             }
             *was = failed;
+            for (name, claims) in d.publications.claims.iter().filter(|(n, _)| st.get(n).is_some_and(|now| now.why.is_none())) {
+                self.notify(name, claims.iter().filter(|(_, routes)| long(*routes)).map(|(m, _)| m), PublicationState::Applied);
+            }
             self.invalidate();
         }
     }
@@ -1713,7 +1716,7 @@ mod tests {
     }
 
     // B26. Мутации: отказ меняет состояние; причина и у путей без долгих закачек; `W` на каждом сведении; причина не
-    // снимается после удачи → красный.
+    // снимается после удачи; события нет; оно — всем владельцам имени → красный.
     #[tokio::test]
     async fn publications_long_uploads_error_is_reason() {
         let mut x = px().await;
@@ -1722,15 +1725,18 @@ mod tests {
         x.events();
         let (state, why) = x.put("hello", "cloud", vec![long_path("/u")]).await.unwrap();
         assert!(state == PublicationState::Applied && why.as_deref().is_some_and(|w| w.contains("boom")), "{why:?}");
-        assert!(x.events().1 > 0);
+        let changed = [("hello".to_owned(), "cloud".to_owned(), PublicationState::Applied)];
+        let (events, told) = x.events();
+        assert!(events == changed && told > 0, "{events:?}");
         assert_eq!(x.p.list(Some(&m("hello"))).await[0].1.reason, why);
         assert_eq!(x.p.list(Some(&m("other"))).await[0].1.reason, None);
         assert_eq!(x.p.apply().await.items[0].reason, why);
         assert_eq!(x.state("cloud").await, (state, why));
+        assert_eq!(x.events(), (vec![], 0));
         let w = warns();
         assert_eq!(w.iter().filter(|w| w.contains("долгие закачки")).count(), 1, "{w:?}");
         rec.unrule("-t");
         x.p.apply().await;
-        assert_eq!(x.state("cloud").await, APPLIED);
+        assert_eq!((x.state("cloud").await, x.events().0), (APPLIED, changed.to_vec()));
     }
 }
