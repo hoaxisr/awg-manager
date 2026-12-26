@@ -118,7 +118,7 @@ async fn modules_list_entry_only_with_index_js() {
         let (mut flag, ui) = at("x-dev", Some(1));
         std::fs::write(ui.join("index.js"), "").unwrap();
         if let Found::Ok(i) = &mut flag {
-            i.source = Source::Flag;
+            i.source = crate::module::Source::Flag;
         }
         all.push(flag);
     }
