@@ -70,8 +70,8 @@ pub(crate) fn prod_sources() -> Vec<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     rust_files(&src, &mut files);
-    // Весь файл — `#[cfg(test)] mod testutil;`: харнесс тестов — не прод.
-    files.retain(|f| f != &src.join("testutil.rs"));
+    // Весь файл — под `#[cfg(test)]`: харнесс и вынесенные тесты — не прод.
+    files.retain(|f| f != &src.join("testutil.rs") && !f.to_string_lossy().ends_with("_tests.rs"));
     let out: Vec<(String, String)> = files
         .iter()
         .map(|f| (f.strip_prefix(&src).unwrap().to_string_lossy().into_owned(), prod_code(&std::fs::read_to_string(f).unwrap())))
@@ -123,6 +123,16 @@ impl Spool {
     pub(crate) fn push_all(&self, hs: &[Hook]) {
         hs.iter().for_each(|h| self.push(h));
     }
+}
+
+/// Строки журнала с этим началом (`"W "`); прочие тоже забыты.
+pub(crate) fn lines(level: &str) -> Vec<String> {
+    crate::log::take_lines().into_iter().filter(|l| l.starts_with(level)).collect()
+}
+
+/// Предупреждения с прошлого вызова.
+pub(crate) fn warns() -> Vec<String> {
+    lines("W ")
 }
 
 /// Маршрутизатор за допуском ядра; файлов панели нет. Концы соединения — `ConnectInfo<Peer>`.

@@ -531,7 +531,7 @@ pub(crate) fn valid_kernel_name<'a>(id: &str, name: &'a str) -> Option<&'a str> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ndms::hooks::HookKind;
     use crate::testutil::prod_sources;
@@ -668,7 +668,7 @@ mod tests {
         v
     }
 
-    fn hook(kind: HookKind, id: &str, layer: &str, level: &str, address: &str) -> Hook {
+    pub(crate) fn hook(kind: HookKind, id: &str, layer: &str, level: &str, address: &str) -> Hook {
         Hook {
             kind,
             id: id.into(),

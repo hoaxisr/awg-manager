@@ -219,7 +219,7 @@ pub fn ensure_nofile(need: u64) -> Nofile {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::convert::Infallible;
     use std::io::{ErrorKind, Write};
     use std::pin::Pin;
@@ -257,12 +257,25 @@ mod tests {
         ups: mpsc::UnboundedReceiver<TcpStream>,
     }
 
-    fn panel(limits: Limits) -> Panel {
-        let ((chunks, rx), (up, ups)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel());
+    /// `/` и поток `/stream` с кусками из `rx`.
+    pub(crate) fn streaming(rx: mpsc::UnboundedReceiver<&'static str>) -> Router {
         let rx = Arc::new(Mutex::new(Some(rx)));
-        let app = Router::new()
+        Router::new()
             .route("/", get(|| async { "ok" }))
             .route("/stream", get(move || async move { Body::from_stream(Chunks(lock(&rx).take().unwrap())) }))
+    }
+
+    /// Соединение с отправленным `raw`. Без ожидания: стоящие часы прыгнули бы.
+    pub(crate) fn client(addr: SocketAddr, raw: &str) -> std::io::Result<TcpStream> {
+        let mut c = std::net::TcpStream::connect(addr)?;
+        c.write_all(raw.as_bytes())?;
+        c.set_nonblocking(true)?;
+        TcpStream::from_std(c)
+    }
+
+    fn panel(limits: Limits) -> Panel {
+        let ((chunks, rx), (up, ups)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel());
+        let app = streaming(rx)
             .route("/up", get(move |mut req: Request| async move {
                 let client = hyper::upgrade::on(&mut req);
                 tokio::spawn(async move {
@@ -279,12 +292,8 @@ mod tests {
     }
 
     impl Panel {
-        /// Соединение с отправленным `raw`. Без ожидания: стоящие часы прыгнули бы.
         fn client(&self, raw: &str) -> TcpStream {
-            let mut c = std::net::TcpStream::connect(self.addr).unwrap();
-            c.write_all(raw.as_bytes()).unwrap();
-            c.set_nonblocking(true).unwrap();
-            TcpStream::from_std(c).unwrap()
+            client(self.addr, raw).unwrap()
         }
 
         fn get(&self, path: &str) -> TcpStream {
@@ -294,7 +303,7 @@ mod tests {
 
     /// Обмен через сокеты — на стоящих часах tokio: пока тест уступает, а не ждёт, сами они не идут, и сроки не
     /// зависят от скорости машины. Граница — чтобы ошибка была провалом, а не вечным тестом.
-    async fn until<T>(mut f: impl FnMut() -> Option<T>) -> T {
+    pub(crate) async fn until<T>(mut f: impl FnMut() -> Option<T>) -> T {
         let from = std::time::Instant::now();
         loop {
             if let Some(v) = f() {
@@ -306,14 +315,14 @@ mod tests {
     }
 
     /// Дать серверу дойти до ожидания.
-    async fn settle() {
+    pub(crate) async fn settle() {
         for _ in 0..200 {
             yield_now().await;
         }
     }
 
     /// Читает до `end` включительно.
-    async fn reads(c: &TcpStream, end: &str) -> String {
+    pub(crate) async fn reads(c: &TcpStream, end: &str) -> String {
         let mut got = Vec::new();
         until(|| {
             match c.try_read_buf(&mut got) {
@@ -327,7 +336,7 @@ mod tests {
     }
 
     /// Соединение кончилось; пришедшие байты — провал.
-    fn closed(c: &TcpStream) -> bool {
+    pub(crate) fn closed(c: &TcpStream) -> bool {
         match c.try_read(&mut [0; 16]) {
             Ok(n) => {
                 assert_eq!(n, 0, "байты вместо конца");

@@ -93,6 +93,18 @@ pub fn exit_within(mut child: std::process::Child, bound: Duration) -> std::proc
     }
 }
 
+/// Порт, свободный на `127.0.0.1`–`127.0.0.3`. Ниже тех, что ядро Linux раздаёт само: между выбором и занятием его не
+/// возьмёт соседний тест.
+pub fn free_port() -> u16 {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let p = 20_000 + ((std::process::id() as usize + NEXT.fetch_add(1, Ordering::Relaxed)) % 10_000) as u16;
+        if (1..=3).all(|n| std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, n], p))).is_ok()) {
+            return p;
+        }
+    }
+}
+
 /// Строка списка `acl`, открывающая tcp-порт `n` модулю, — как её отдаёт роутер.
 pub fn port_line(acl: &str, module: &str, n: u16) -> Value {
     json!({"acl": acl, "action": "permit", "protocol": "tcp", "source": "0.0.0.0", "source-mask": "0.0.0.0", "destination": "0.0.0.0",

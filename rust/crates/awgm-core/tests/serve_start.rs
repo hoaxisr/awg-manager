@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use awgm_devkit::{TmpDir, exit_within, seed_key};
+use awgm_devkit::{TmpDir, exit_within, free_port, seed_key};
 
 /// Каталог данных теста в target/ (не /tmp — там RAM), снимается и при панике.
 struct DataDir(PathBuf);
@@ -108,7 +108,7 @@ fn serve_fails_on_busy_port() {
 // Текст usage — не строка журнала: без уровня.
 #[test]
 fn serve_bad_args_prints_bare_usage() {
-    let o = Command::new(env!("CARGO_BIN_EXE_awgm-core")).args(["serve"]).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_awgm-core")).args(["serve", "--nope"]).output().unwrap();
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).starts_with("usage: "), "{o:?}");
 }
@@ -130,7 +130,7 @@ fn serve_module_flag_unknown_without_dev() {
 #[cfg(feature = "dev")]
 #[test]
 fn serve_module_flag_known_with_dev() {
-    let o = Command::new(env!("CARGO_BIN_EXE_awgm-core")).args(["serve"]).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_awgm-core")).args(["serve", "--nope"]).output().unwrap();
     assert!(!o.status.success());
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.starts_with("usage: ") && err.contains("[--module <имя>=<каталог>]..."), "{err}");
@@ -221,12 +221,14 @@ struct Core {
 
 impl Core {
     fn start(t: &TmpDir, rci: &Rci) -> Core {
-        Core::listen(t, rci, "127.0.0.1:0")
+        Core::listen(t, rci, Some("127.0.0.1:0"))
     }
 
-    fn listen(t: &TmpDir, rci: &Rci, listen: &str) -> Core {
+    fn listen(t: &TmpDir, rci: &Rci, listen: Option<&str>) -> Core {
         let mut child = Command::new(env!("CARGO_BIN_EXE_awgm-core"))
-            .args(["serve", "--listen", listen, "--rci", &rci.addr, "--data-dir"])
+            .arg("serve")
+            .args(listen.map(|l| ["--listen", l]).into_iter().flatten())
+            .args(["--rci", &rci.addr, "--data-dir"])
             .arg(t.join("data"))
             .arg("--sys-root")
             .arg(t.join("root"))
@@ -648,17 +650,41 @@ fn serve_requires_login_end_to_end() {
     assert!(ok, "{lines:#?}");
 }
 
-// Мутация: вернуть отказ не-loopback → ядро не стартует, красный.
+// Мутация: вернуть отказ не-`127.0.0.1` → ядро не стартует, красный.
 #[test]
-fn serve_listens_on_non_loopback() {
+fn serve_listens_on_other_address() {
     let (t, rci) = (tmp("any"), Rci::start(false));
     let key = seed_key(&t.join("data"));
-    let mut core = Core::listen(&t, &rci, "0.0.0.0:0");
-    let addr = core.wait_line("I HTTP: ").replace("0.0.0.0", "127.0.0.1");
+    let mut core = Core::listen(&t, &rci, Some("127.0.0.2:0"));
+    let addr = core.wait_line("I HTTP: ");
+    assert!(addr.starts_with("127.0.0.2:"), "{addr}");
     core.wait_line("I ядро готово");
     assert_eq!(api(&addr, &key, "/api/tunnels").0, "200");
     let (ok, lines) = core.exit(true);
     assert!(ok, "{lines:#?}");
+}
+
+// B1, B4. Без `--listen` — порт из `core.json`, и до первого списка. Мутация: привязка после `facade::start` → строки
+// `HTTP:` нет, красный.
+#[test]
+fn serve_without_listen_takes_port_from_core_json() {
+    let (t, rci, port) = (tmp("own"), Rci::start(true), free_port());
+    let key = seed_key(&t.join("data"));
+    let f = t.join("data/core.json");
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+    v["listen"] = serde_json::json!({"port": port, "interfaces": ["Bridge0"]});
+    std::fs::write(&f, v.to_string()).unwrap();
+    let mut core = Core::listen(&t, &rci, None);
+    let addr = core.wait_line("I HTTP: ");
+    assert_eq!(addr, format!("127.0.0.1:{port}"));
+    let (s, v) = api(&addr, &key, "/api/health");
+    assert_eq!((s.as_str(), &v["ready"]), ("200", &serde_json::json!(false)), "{v}");
+    rci.release();
+    core.wait_line("I ядро готово");
+    let (ok, lines) = core.exit(true);
+    assert!(ok, "{lines:#?}");
+    // Список фейка пуст: у `Bridge0` адреса нет, и карту после старта канала прочитали.
+    assert!(lines.iter().any(|l| l.starts_with("W адрес панели: ") && l.contains("Bridge0")), "{lines:#?}");
 }
 
 // Соединение с самого роутера — его прокси: счёт отказов у них один, с какого бы адреса ни пришли.

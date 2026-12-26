@@ -1,0 +1,272 @@
+use std::net::TcpListener;
+
+use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir, free_port};
+use awgm_proto::events::HookName;
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio::time::advance;
+
+use super::*;
+use crate::conn::Limits;
+use crate::conn::tests::{client, closed, reads, settle, streaming, until};
+use crate::data::CORE_SCHEMA;
+use crate::ndms::hooks::HookKind;
+use crate::ndms::ifaces::tests::hook;
+use crate::ndms::transport::{self, RciConfig};
+use crate::testutil::{lines, warns};
+
+const LIST: &str = "/rci/show/interface/";
+
+fn lo(n: u8, port: u16) -> SocketAddrV4 {
+    SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, n), port)
+}
+
+/// `core.json` с разделом `listen` — в хранилище.
+fn stored(d: &TmpDir, listen: Value) -> StoreHandle<CoreData> {
+    std::fs::write(d.join("core.json"), json!({"schema": CORE_SCHEMA, "listen": listen}).to_string()).unwrap();
+    crate::test_env(d).store
+}
+
+/// Панель на `Bridge0`; карта — от фейка RCI, где адрес `Bridge0` — `address`.
+struct Panel {
+    f: FakeNdms,
+    listen: Listen,
+    ifaces: Ifaces,
+    bus: Bus,
+    port: u16,
+    chunks: mpsc::UnboundedSender<&'static str>,
+    _d: TmpDir,
+}
+
+async fn unattached(address: &str, fixed: Option<SocketAddrV4>, port: u16) -> Panel {
+    let d = TmpDir::new("listen");
+    let f = FakeNdms::start(KN1810).await;
+    f.set_iface("Bridge0", json!({"address": address}));
+    let ifaces = crate::ndms::ifaces::spawn(transport::spawn(RciConfig { addr: f.addr(), ..RciConfig::router() }), d.join("sysfs"));
+    let store = stored(&d, json!({"port": port, "interfaces": ["Bridge0"]}));
+    let (chunks, rx) = mpsc::unbounded_channel();
+    let bus = Bus::new("x".into());
+    log::take_lines();
+    let listen = spawn(first(fixed, &store).unwrap(), store, Conns::new(streaming(rx), Limits::PANEL), bus.clone());
+    Panel { f, listen, ifaces, bus, port, chunks, _d: d }
+}
+
+/// То же после первого списка, как в `serve_with`.
+async fn panel(address: &str) -> Panel {
+    let p = unattached(address, None, free_port()).await;
+    p.ifaces.snapshot(Duration::ZERO).await.unwrap();
+    p.listen.attach(p.ifaces.clone()).await;
+    p.f.clear();
+    p
+}
+
+impl Panel {
+    fn at(&self, n: u8) -> SocketAddrV4 {
+        lo(n, self.port)
+    }
+
+    /// Хук — в карту, затем событие, как в ядре.
+    fn hook(&self, kind: HookKind, name: HookName, id: &str, address: &str) {
+        self.ifaces.apply(hook(kind, id, "", "", address));
+        self.bus.publish(Event::Core(CoreEvent::IfaceChanged { id: id.into(), hook: name }));
+    }
+
+    fn address(&self, id: &str, address: &str) {
+        self.hook(HookKind::IfIpChanged, HookName::IfIpChanged, id, address);
+    }
+
+    async fn listens(&self, want: &[SocketAddrV4]) {
+        let bound = std::time::Instant::now();
+        while self.listen.addresses().await != want {
+            assert!(bound.elapsed() < Duration::from_secs(10), "не дождались {want:?}: {:?}", self.listen.addresses().await);
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+/// `None` — адрес не слушается.
+fn get(at: SocketAddrV4, path: &str) -> Option<TcpStream> {
+    match client(at.into(), &format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n")) {
+        Err(e) if e.kind() == ErrorKind::ConnectionRefused => None,
+        r => Some(r.unwrap()),
+    }
+}
+
+async fn serves(at: SocketAddrV4) {
+    let c = get(at, "/").unwrap_or_else(|| panic!("{at} не слушается"));
+    assert!(reads(&c, "ok").await.starts_with("HTTP/1.1 200 "));
+}
+
+fn refuses(at: SocketAddrV4) {
+    assert!(get(at, "/").is_none(), "{at} слушается");
+}
+
+// B1. Мутации: пустой список по умолчанию; писать значение по умолчанию → красный.
+#[test]
+fn listen_default_bridge0_loopback_2222() {
+    let d = CoreData::default();
+    assert_eq!((d.listen.port.get(), &d.listen.interfaces[..]), (2222, &["Bridge0".to_owned()][..]));
+    assert_eq!(serde_json::to_value(&d).unwrap().get("listen"), None);
+    let map: Map = Arc::new(crate::ndms::ifaces::map_from_fixture(r#"{"Bridge0": {"id": "Bridge0", "address": "192.168.1.1"}}"#));
+    let (want, bare) = resolve(d.listen.port, &d.listen.interfaces, &map);
+    assert_eq!(want, ["127.0.0.1:2222", "192.168.1.1:2222"].map(|a| a.parse().unwrap()).into());
+    assert!(bare.is_empty());
+}
+
+// B2. Мутации: `0.0.0.0` запасным адресом; брать адрес интерфейса как есть → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_never_wildcard() {
+    for address in ["", "0.0.0.0", "127.0.0.1", "fe80::1", "нет интерфейса"] {
+        let p = unattached(address, None, free_port()).await;
+        if address == "нет интерфейса" {
+            p.f.drop_iface("Bridge0");
+        }
+        let map = p.ifaces.snapshot(Duration::ZERO).await.unwrap();
+        let (want, bare) = resolve(p.port.try_into().unwrap(), &["Bridge0".to_owned()], &map);
+        assert_eq!((want, bare), ([p.at(1)].into(), vec!["Bridge0".to_owned()]), "{address}");
+        p.listen.attach(p.ifaces.clone()).await;
+        assert_eq!(p.listen.addresses().await, [p.at(1)]);
+        refuses(p.at(2));
+        serves(p.at(1)).await;
+        let w = warns();
+        assert!(matches!(&w[..], [w] if w.contains("Bridge0")), "{address}: {w:?}");
+    }
+}
+
+// B4. Мутация: отказ проглочен → красный.
+#[tokio::test]
+async fn listen_loopback_busy_fails_start() {
+    let (d, port) = (TmpDir::new("listen-busy"), free_port());
+    let store = stored(&d, json!({"port": port}));
+    let _busy = TcpListener::bind(lo(1, port)).unwrap();
+    let e = first(None, &store).err().expect("порт занят");
+    assert!(e.starts_with(&format!("listen 127.0.0.1:{port}: ")), "{e}");
+}
+
+// B4. Мутации: повтор по таймеру; не сводить по событию → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_interface_busy_core_works_retry_on_event() {
+    let port = free_port();
+    let busy = TcpListener::bind(lo(2, port)).unwrap();
+    let p = unattached("127.0.0.2", None, port).await;
+    p.ifaces.snapshot(Duration::ZERO).await.unwrap();
+    p.listen.attach(p.ifaces.clone()).await;
+    assert_eq!(p.listen.addresses().await, [p.at(1)]);
+    serves(p.at(1)).await;
+    let e = lines("E ");
+    assert!(matches!(&e[..], [e] if e.contains(&p.at(2).to_string())), "{e:?}");
+    drop(busy);
+    for _ in 0..12 {
+        advance(Duration::from_secs(10)).await;
+        settle().await;
+    }
+    refuses(p.at(2));
+    p.address("Bridge0", "127.0.0.2");
+    p.listens(&[p.at(1), p.at(2)]).await;
+    serves(p.at(2)).await;
+    assert_eq!(lines("I "), [format!("I HTTP: {}, {}", p.at(1), p.at(2))]);
+}
+
+// B3. Мутации: не закрывать прежний; обрывать его соединения → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_follows_address_change_keeps_connections() {
+    let p = panel("127.0.0.2").await;
+    let stream = get(p.at(2), "/stream").unwrap();
+    reads(&stream, "\r\n\r\n").await;
+    p.address("Bridge0", "127.0.0.3");
+    p.listens(&[p.at(1), p.at(3)]).await;
+    serves(p.at(3)).await;
+    refuses(p.at(2));
+    settle().await;
+    assert!(!closed(&stream), "поток оборван");
+    p.chunks.send("next").unwrap();
+    reads(&stream, "4\r\nnext\r\n").await;
+}
+
+// B3. Мутация: оставить слушатель → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_destroyed_interface_closes_listener() {
+    let p = panel("127.0.0.2").await;
+    serves(p.at(2)).await;
+    log::take_lines();
+    p.hook(HookKind::IfDestroyed, HookName::IfDestroyed, "Bridge0", "");
+    p.listens(&[p.at(1)]).await;
+    refuses(p.at(2));
+    serves(p.at(1)).await;
+    let w = warns();
+    assert!(matches!(&w[..], [w] if w.contains("Bridge0")), "{w:?}");
+}
+
+// Решение 3. Мутация: по событию — только `current()` → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_first_list_failed_reads_on_event() {
+    let p = unattached("127.0.0.2", None, free_port()).await;
+    p.f.get_rule(LIST, Reply::Http { status: 500, detail: "" });
+    assert!(p.ifaces.snapshot(Duration::ZERO).await.is_err());
+    p.listen.attach(p.ifaces.clone()).await;
+    assert_eq!(p.listen.addresses().await, [p.at(1)]);
+    // Список не прочитался и по событию: работаем с тем, что есть, до следующего.
+    log::take_lines();
+    p.address("Bridge0", "127.0.0.2");
+    until(|| log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("список интерфейсов")).then_some(())).await;
+    assert_eq!(p.listen.addresses().await, [p.at(1)]);
+    p.f.clear_rules();
+    p.address("Bridge0", "127.0.0.2");
+    p.listens(&[p.at(1), p.at(2)]).await;
+    serves(p.at(2)).await;
+}
+
+// Остановка не ждёт списка, который роутер не отдаёт. Мутация: ждать чтение на месте → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_shutdown_does_not_wait_for_list() {
+    let p = unattached("127.0.0.2", None, free_port()).await;
+    p.listen.attach(p.ifaces.clone()).await;
+    p.f.list_delay(Duration::from_secs(20));
+    p.address("Bridge0", "127.0.0.2");
+    p.f.wait_reqs(|r| r.iter().any(|r| r.path == LIST)).await;
+    let from = tokio::time::Instant::now();
+    p.listen.clone().shutdown().await;
+    assert_eq!(from.elapsed(), Duration::ZERO);
+    TcpListener::bind(p.at(1)).expect("порт свободен");
+    // Второй раз — не зависает.
+    p.listen.shutdown().await;
+}
+
+// Мутация: `confirm` на каждое событие → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_event_with_known_address_asks_no_rci() {
+    let p = panel("127.0.0.2").await;
+    p.address("Bridge0", "127.0.0.3");
+    p.listens(&[p.at(1), p.at(3)]).await;
+    settle().await;
+    assert_eq!(p.f.requests().len(), 0);
+}
+
+// Мутация: не смотреть на id → запрос списка, красный.
+#[tokio::test(start_paused = true)]
+async fn listen_foreign_event_does_nothing() {
+    let p = unattached("127.0.0.2", None, free_port()).await;
+    p.listen.attach(p.ifaces.clone()).await;
+    p.address("Wireguard9", "127.0.0.3");
+    settle().await;
+    assert_eq!(p.f.requests().len(), 0);
+    assert_eq!(p.listen.addresses().await, [p.at(1)]);
+}
+
+// B5. Мутации: добавлять loopback; читать выбор → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_fixed_serves_exactly_it() {
+    let port = free_port();
+    let p = unattached("127.0.0.3", Some(lo(2, port)), port).await;
+    assert_eq!(lines("I "), [format!("I HTTP: {}", p.at(2))]);
+    p.ifaces.snapshot(Duration::ZERO).await.unwrap();
+    p.listen.attach(p.ifaces.clone()).await;
+    for _ in 0..2 {
+        assert_eq!(p.listen.addresses().await, [p.at(2)]);
+        serves(p.at(2)).await;
+        refuses(p.at(1));
+        refuses(p.at(3));
+        p.address("Bridge0", "127.0.0.3");
+        settle().await;
+    }
+}

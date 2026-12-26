@@ -11,6 +11,7 @@ mod grant;
 mod guard;
 mod http;
 mod ingress;
+mod listen;
 mod log;
 mod module;
 mod ndms;
@@ -59,7 +60,6 @@ use ndms::token::{self, SysNdmc, TOKEN_DESCRIPTION};
 use ndms::transport::RciConfig;
 use ndms::write::escape;
 use store::StoreHandle;
-use sys::accept::Acceptor;
 use sys::clock::{boot_secs, unix_now};
 use sys::exec::{EXEC_TIMEOUT, SysRunner};
 use sys::nginx::Nginx;
@@ -88,7 +88,7 @@ const SHADOW: &str = "/opt/etc/shadow";
 const PASSWD: &str = "/opt/etc/passwd";
 
 struct ServeArgs<'a> {
-    listen: &'a str,
+    listen: Option<&'a str>,
     data_dir: PathBuf,
     rci: Option<&'a str>,
     sys_root: PathBuf,
@@ -97,8 +97,7 @@ struct ServeArgs<'a> {
     modules: Vec<&'a str>,
 }
 
-/// Флаги `serve` парами, каждый не больше раза (`--module` dev-сборки — сколько угодно);
-/// `--listen` обязателен.
+/// Флаги `serve` парами, каждый не больше раза (`--module` dev-сборки — сколько угодно).
 fn parse_serve<'a>(args: &[&'a str]) -> Option<ServeArgs<'a>> {
     let (mut listen, mut data_dir, mut rci, mut sys_root) = (None, None, None, None);
     #[cfg(feature = "dev")]
@@ -117,7 +116,7 @@ fn parse_serve<'a>(args: &[&'a str]) -> Option<ServeArgs<'a>> {
         }
     }
     Some(ServeArgs {
-        listen: listen?,
+        listen,
         data_dir: data_dir.unwrap_or_else(|| PathBuf::from(DATA_DIR)),
         rci,
         sys_root: sys_root.unwrap_or_else(|| PathBuf::from("/")),
@@ -372,7 +371,10 @@ fn fetch_bin() -> Result<PathBuf, String> {
 
 async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     // Отказ — до любых действий.
-    let listen: SocketAddrV4 = a.listen.parse().map_err(|_| format!("--listen {}: нужен IPv4-адрес с портом", a.listen))?;
+    let fixed = a
+        .listen
+        .map(|v| v.parse::<SocketAddrV4>().ok().filter(|a| !a.ip().is_unspecified()).ok_or_else(|| format!("--listen {v}: нужен IPv4-адрес с портом, не 0.0.0.0")))
+        .transpose()?;
     let rci_addr = a.rci.map(|v| v.parse::<SocketAddr>().map_err(|e| format!("--rci {v}: {e}"))).transpose()?;
     let root = &a.sys_root;
     let run = under(root, RUN_DIR);
@@ -429,7 +431,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let mut term = signal(SignalKind::terminate()).map_err(|e| format!("SIGTERM: {e}"))?;
     let mut int = signal(SignalKind::interrupt()).map_err(|e| format!("SIGINT: {e}"))?;
     // Порт — до канала: занятый порт не должен ставить скрипты хуков и трогать NDMS.
-    let l = Acceptor::bind(listen.into()).map_err(|e| format!("listen {listen}: {e}"))?;
+    let first = listen::first(fixed, &env.store)?;
     // После отказов старта: их строка — первая и единственная.
     if root != Path::new("/") {
         log::warn(format_args!("тестовый режим: системные пути под --sys-root {}", root.display()));
@@ -451,39 +453,37 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
             _ = int.recv() => {}
         }
     };
-    serve_with(l, cfg, env, stop).await
+    serve_with(first, cfg, env, stop).await
 }
 
 /// HTTP, канал NDMS, туннели, `core.sock` и модули до `stop` или до конца читателя хуков.
 /// Порядок: HTTP сразу (до готовности — только `/api/health`, R001) → старт канала (`stop` во
-/// время старта бросает его: Drop читателя снимает spool) → туннели → `core.sock` → модули →
+/// время старта бросает его: Drop читателя снимает spool) → HTTP на адресах интерфейсов → туннели → `core.sock` → модули →
 /// полный API. Остановка — `halt` → остановка туннелей (B23: идущие шаги дожидаются, команд
 /// нет) → сохранение несохранённого и снятие spool. Конец читателя — та же остановка, но
 /// код ≠ 0: без хуков карта молча устаревает (Р6).
 pub(crate) async fn serve_with(
-    l: Acceptor,
+    first: listen::First,
     cfg: NdmsConfig,
     env: TunnelEnv,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
     // Отпускается последним.
     let _lock = cfg.spool.clone();
-    let addr = l.local_addr().map_err(|e| format!("listen: {e}"))?;
-    let what = format!("HTTP {addr}");
+    let what = format!("HTTP {}", first.addr());
     let mut stop = Box::pin(stop);
     let (gated, gate) = http::gated(ui::Ui::new(&env.root));
     let closing = gate.clone();
+    let conns = Conns::new(gated, Limits::PANEL);
+    let listen = listen::spawn(first, env.store.clone(), conns.clone(), env.bus.clone());
+    let listeners = listen.clone();
     let http = Server::spawn(|rx| async move {
-        let conns = Conns::new(gated, Limits::PANEL);
-        let accept = conns.accept(l);
         let _ = rx.await;
         closing.close();
-        accept.abort();
-        let _ = accept.await;
+        listeners.shutdown().await;
         conns.drain().await;
         Ok(())
     });
-    log::info(format_args!("HTTP: {addr}"));
     let files = ShadowFiles { shadow: under(&env.root, SHADOW), passwd: under(&env.root, PASSWD) };
     // До старта канала (он ждёт NDMS до 75 с): служба вне AWGM стартует вместе с роутером и за
     // это время заняла бы замок.
@@ -504,6 +504,7 @@ pub(crate) async fn serve_with(
             return Err(e);
         }
     };
+    listen.attach(running.ndms.ifaces().clone()).await;
     // Каталог модулей не прочитан — модуль, которого не видно, может быть установлен: его право не
     // трогаем, мусор не убираем. Уборка — до запуска модулей.
     if env.modules_read {
@@ -867,8 +868,8 @@ mod tests {
         let root = t.join("root");
         std::fs::create_dir_all(root.join("sys/class/net")).unwrap();
         let cfg = ndms_config(&root, Some(f.addr()), None, Arc::new(SpoolLock::take(t.join("spool")).unwrap()));
-        let l = Acceptor::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let addr = l.local_addr().unwrap();
+        let l = listen::First::any();
+        let addr = l.addr();
         let (stop, stopped) = oneshot::channel::<()>();
         let env = test_env(t);
         let core = tokio::spawn(async move {
@@ -1101,8 +1102,8 @@ mod tests {
         // Соединения принимает ядро ОС, отвечать некому.
         let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let cfg = ndms_config(&root, Some(mute.local_addr().unwrap()), None, Arc::new(SpoolLock::take(t.join("spool")).unwrap()));
-        let l = Acceptor::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let addr = l.local_addr().unwrap();
+        let l = listen::First::any();
+        let addr = l.addr();
         let (stop, stopped) = oneshot::channel::<()>();
         let core = tokio::spawn(serve_with(l, cfg, test_env(&t), async move {
             let _ = stopped.await;
