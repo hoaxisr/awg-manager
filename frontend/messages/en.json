@@ -1391,6 +1391,7 @@
 	"page_to_overview": "Go to Overview",
 	"page_reload": "Reload the page",
 	"page_broken": "The page did not open",
+	"third_page_unsaved": "Unsaved changes on this page will be lost.",
 	"third_page_none": "This component has no page",
 	"third_page_load": "its file did not load or has an error in it",
 	"third_page_export": "its file ui/index.js has no mount function",
