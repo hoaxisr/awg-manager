@@ -5,10 +5,11 @@ import { ApiError } from '$lib/api/core';
 import { locale, m } from '$lib/i18n';
 import { apiErrorMessage, errorReason, errorText, moduleDown, warningText } from './errors';
 
+// Коды отказов — в `error.rs`, коды `protonErrorCode` и `protonMoveErrorCode` из `/state` — в `proton_http.rs`.
+const source = (file: string) => readFileSync(new URL(`../../../../../rust/crates/awgm-mod-freevpn/src/${file}`, import.meta.url), 'utf-8');
 const moduleCodes = [
-	...readFileSync(new URL('../../../../../rust/crates/awgm-mod-freevpn/src/error.rs', import.meta.url), 'utf-8').matchAll(
-		/=> "(freevpn\.[a-z_]+)"/g,
-	),
+	...source('error.rs').matchAll(/=> "(freevpn\.[a-z_]+)"/g),
+	...source('proton_http.rs').matchAll(/const PROTON_ERR_\w+: &str = "(freevpn\.[a-z_]+)"/g),
 ].map(([, code]) => code);
 
 afterEach(() => locale.set('ru'));

@@ -92,6 +92,7 @@ fn sample_tunnel(
         local_public_key: local_public_key.to_owned(),
         peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
         is_warp: true,
+        is_proton: false,
         owned: !protected,
         running,
         state: if running {

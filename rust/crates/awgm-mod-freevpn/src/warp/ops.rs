@@ -72,7 +72,7 @@ pub struct BeforeWrite {
 
 impl BeforeWrite {
     /// Туннеля ещё не было; создаётся он включённым.
-    const NEW: BeforeWrite = BeforeWrite {
+    pub const NEW: BeforeWrite = BeforeWrite {
         enabled: true,
         handshake: None,
         reason: None,
@@ -140,9 +140,14 @@ pub(crate) fn check_key_free(
 }
 
 /// Допустим ли узкий фолбэк сканирования ключом владельцев: ключ ничей или у ровно одного
-/// незащищённого собственного туннеля (чужие и защищённые туннели не прерываются).
+/// незащищённого собственного WARP-туннеля (чужие, защищённые и туннели ProtonVPN не прерываются).
 pub fn may_interrupt_owners(owners: &[TunnelRef]) -> bool {
-    owners.is_empty() || (owners.len() == 1 && owners[0].owned && !owners[0].protected)
+    owners.is_empty()
+        || (owners.len() == 1
+            && owners[0].owned
+            && !owners[0].protected
+            && owners[0].is_warp
+            && !owners[0].is_proton)
 }
 
 /// Выбирает свободный локальный IPv4 из `172.16.0.2..=254` / `172.16.1.2..=254` для отдельного
@@ -214,7 +219,7 @@ pub fn check_owned_warp_target_exact(
             ref_tun.id
         )));
     }
-    if !ref_tun.is_warp {
+    if ref_tun.is_proton || !ref_tun.is_warp {
         return Err(FreeVpnError::NotOwned(
             "выбранный туннель не относится к WARP".to_owned(),
         ));

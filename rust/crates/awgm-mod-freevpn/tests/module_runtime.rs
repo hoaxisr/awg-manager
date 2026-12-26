@@ -1,7 +1,8 @@
 //! Интеграционные тесты запускаемого модуля `freevpn` с реальным `FakeCore`,
 //! Unix-сокетом и фейковым `awgm-fetch` (MODULES.md §0–§5, все требования PR #1487).
 
-use std::collections::HashMap;
+mod common;
+
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -11,12 +12,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use awgm_devkit::TmpDir;
 use awgm_mod_freevpn::api::{RESOURCE_STATE, STREAM_FIND_JUNK, STREAM_GET_WARP, STREAM_SCAN};
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData, PendingCreate, Place};
 use awgm_mod_freevpn::fetch::FetchRoute;
-use awgm_mod_freevpn::get_warp::{WAITS, Waits};
-use awgm_mod_freevpn::module::{NAME, run, run_with};
+use awgm_mod_freevpn::get_warp::Waits;
+use awgm_mod_freevpn::module::{NAME, run};
 use awgm_mod_freevpn::runtime::iface_ipv4;
 use awgm_mod_freevpn::warp::{
     API_BASE_ALT, API_BASE_PRIMARY, TargetMode, TokenOrigin, TunnelAccount, WARP_PEER_PUBLIC_KEY,
@@ -28,448 +28,21 @@ use awgm_proto::events::CoreEvent;
 use awgm_proto::manifest::{
     Capability, Executor, L10n, Manifest, MenuItem, Section, ShellSection, stamp,
 };
-use awgm_proto::testkit::{FakeCore, Recorded};
+use awgm_proto::testkit::Recorded;
 use awgm_proto::tunnel::{NDMS_SILENT, TunnelId};
 use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev, exit};
+use common::{
+    CoreMode, FetchServer, FifoTap, H, Running, SilentCore, TEST_WAIT_TIMEOUT, recv_timeout,
+    sample_free_proton, wait_event_reason,
+};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Notify, mpsc, oneshot};
-use tokio::task::JoinHandle;
-
-struct H {
-    d: TmpDir,
-    fake: FakeCore,
-    env: HashMap<&'static str, String>,
-    /// Адреса интерфейсов роутера, какими их видит модуль.
-    iface_ipv4: Arc<Mutex<Vec<String>>>,
-    /// Сроки «Получить WARP» после записи туннеля.
-    waits: Waits,
-    /// Как `live_core` поступает с записью туннеля.
-    core_mode: Arc<Mutex<CoreMode>>,
-    /// Туннели `live_core`.
-    tunnels: Arc<Mutex<Value>>,
-}
-
-#[derive(Clone, Copy, Default, PartialEq)]
-enum CoreMode {
-    #[default]
-    Live,
-    /// Применяет молча: `tunnel.changed` не уходит.
-    NoEvents,
-    /// Запись принята, но не применена: в `peer` она есть, `endpoint`, `state` и рукопожатие
-    /// прежние, `tunnel.changed` не уходит.
-    Accepts,
-    /// Отвергает: туннели прежние.
-    Refuses,
-    /// Запись принята, а шаг туннеля отказал: `state: error` с причиной и `tunnel.changed`; `endpoint`
-    /// прежний. `applied` — устройство уже на новом сервере, не встал маршрут до него: `stale` снят.
-    /// Запись вернули к прежней — ждать нечего.
-    Fails { applied: bool },
-}
+use tokio::sync::mpsc;
 
 /// Причина отказа шага туннеля, как её отдаёт ядро.
 const CORE_REFUSAL: &str = "NDMS отказал: unable to find interface";
-
-struct Running {
-    task: JoinHandle<u8>,
-    stop: oneshot::Sender<()>,
-}
-
-const TEST_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
-
-async fn recv_timeout<T>(rx: &mut mpsc::UnboundedReceiver<T>, what: &str) -> T {
-    tokio::time::timeout(TEST_WAIT_TIMEOUT, rx.recv())
-        .await
-        .unwrap_or_else(|_| panic!("таймаут ожидания: {what}"))
-        .unwrap_or_else(|| panic!("канал закрыт при ожидании: {what}"))
-}
-
-impl Running {
-    async fn stop(self) -> u8 {
-        let _ = self.stop.send(());
-        tokio::time::timeout(TEST_WAIT_TIMEOUT, self.task)
-            .await
-            .expect("таймаут остановки модуля")
-            .unwrap()
-    }
-}
-
-/// Канал уведомлений от фейкового `awgm-fetch` через POSIX FIFO (без sleep/polling).
-struct FifoTap {
-    rx: mpsc::UnboundedReceiver<String>,
-    wake_eof: Option<std::fs::File>,
-    reader: Option<std::thread::JoinHandle<()>>,
-}
-
-impl FifoTap {
-    fn new(fifo_path: &Path) -> Self {
-        let status = Command::new("mkfifo")
-            .arg(fifo_path)
-            .status()
-            .expect("mkfifo");
-        assert!(status.success(), "mkfifo failed");
-        let rw = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(fifo_path)
-            .expect("open fifo O_RDWR");
-        let wake_eof = rw.try_clone().expect("clone fifo fd");
-        let (tx, rx) = mpsc::unbounded_channel();
-        let reader = std::thread::spawn(move || {
-            let br = BufReader::new(rw);
-            for line in br.lines() {
-                match line {
-                    Ok(l) if l == "__DONE__" => break,
-                    Ok(l) => {
-                        if tx.send(l).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-        Self {
-            rx,
-            wake_eof: Some(wake_eof),
-            reader: Some(reader),
-        }
-    }
-
-    async fn next_request(&mut self) -> Value {
-        let line = recv_timeout(&mut self.rx, "запрос к фейковому awgm-fetch").await;
-        serde_json::from_str(&line).expect("JSON-строка запроса awgm-fetch")
-    }
-}
-
-impl Drop for FifoTap {
-    fn drop(&mut self) {
-        if let Some(mut f) = self.wake_eof.take() {
-            let _ = f.write_all(b"__DONE__\n");
-            let _ = f.flush();
-        }
-        if let Some(handle) = self.reader.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-/// Управляемый фейковый `awgm-fetch` с двусторонним FIFO для HTTP-тестов (в т.ч. паузы и обрыва).
-struct FetchServer {
-    calls: Arc<Mutex<Vec<Value>>>,
-    wake_req: Option<std::fs::File>,
-    worker: Option<std::thread::JoinHandle<()>>,
-}
-
-impl FetchServer {
-    fn install<F>(h: &mut H, responder: F) -> Self
-    where
-        F: Fn(&Value) -> (u16, String) + Send + Sync + 'static,
-    {
-        static NEXT_FS_ID: AtomicUsize = AtomicUsize::new(1);
-        let id = NEXT_FS_ID.fetch_add(1, Ordering::Relaxed);
-        let base_dir = h.d.join(format!("fs-{id}"));
-        std::fs::create_dir(&base_dir).unwrap();
-        let req_fifo = base_dir.join("req.fifo");
-        let resp_fifo = base_dir.join("resp.fifo");
-        for fifo in [&req_fifo, &resp_fifo] {
-            let status = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
-            assert!(status.success(), "mkfifo failed");
-        }
-        let req_rw = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&req_fifo)
-            .expect("open req.fifo");
-        let wake_req = req_rw.try_clone().expect("clone req.fifo");
-        let mut resp_rw = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&resp_fifo)
-            .expect("open resp.fifo");
-
-        h.install_fake_fetch_named(
-            &format!("fake-fetch-{id}.sh"),
-            &format!(
-                "#!/bin/sh\n\
-                 IFS= read -r line\n\
-                 printf '%s\\n' \"$line\" > '{}'\n\
-                 IFS= read -r rfile < '{}'\n\
-                 cat \"$rfile\"\n",
-                req_fifo.display(),
-                resp_fifo.display()
-            ),
-        );
-
-        let reply_dir = base_dir.join("replies");
-        std::fs::create_dir(&reply_dir).unwrap();
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let calls_in = calls.clone();
-        let seq = AtomicUsize::new(1);
-
-        let worker = std::thread::spawn(move || {
-            let br = BufReader::new(req_rw);
-            for line in br.lines() {
-                let Ok(line) = line else { break };
-                if line == "__DONE__" {
-                    break;
-                }
-                let req: Value = serde_json::from_str(&line).expect("HttpRequest JSON");
-                calls_in.lock().unwrap().push(req.clone());
-                let (status, body) = responder(&req);
-                let n = seq.fetch_add(1, Ordering::Relaxed);
-                let rfile = reply_dir.join(format!("r{n}.out"));
-                let head = json!({"status": status, "headers": {}}).to_string();
-                std::fs::write(&rfile, format!("{head}\n{body}")).unwrap();
-                let _ = writeln!(resp_rw, "{}", rfile.display());
-                let _ = resp_rw.flush();
-            }
-        });
-
-        Self {
-            calls,
-            wake_req: Some(wake_req),
-            worker: Some(worker),
-        }
-    }
-
-    fn calls(&self) -> Vec<Value> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
-impl Drop for FetchServer {
-    fn drop(&mut self) {
-        if let Some(mut f) = self.wake_req.take() {
-            let _ = f.write_all(b"__DONE__\n");
-            let _ = f.flush();
-        }
-        if let Some(handle) = self.worker.take() {
-            let res = handle.join();
-            if !std::thread::panicking() {
-                res.expect("поток FetchServer завершился с паникой");
-            }
-        }
-    }
-}
-
-/// Прокси перед `FakeCore`: ядро, молчащее на запросы, чья первая строка начинается с `on`.
-struct SilentCore {
-    on: Arc<Mutex<&'static str>>,
-    held: mpsc::UnboundedReceiver<()>,
-    release: Arc<Notify>,
-}
-
-impl SilentCore {
-    fn install(h: &mut H) -> Self {
-        let back = h.env[ev::CORE_SOCK].clone();
-        let front = h.d.join("front.sock");
-        let l = tokio::net::UnixListener::bind(&front).unwrap();
-        h.env.insert(ev::CORE_SOCK, front.to_string_lossy().into_owned());
-        // До `hold` не совпадает ни с одним запросом.
-        let on = Arc::new(Mutex::new("-"));
-        let release = Arc::new(Notify::new());
-        let (tx, held) = mpsc::unbounded_channel();
-        let (on_in, release_in) = (on.clone(), release.clone());
-        tokio::spawn(async move {
-            while let Ok((mut c, _)) = l.accept().await {
-                let (on, release, tx) = (on_in.clone(), release_in.clone(), tx.clone());
-                let back = back.clone();
-                tokio::spawn(async move {
-                    let mut buf = vec![0u8; 64 * 1024];
-                    let n = c.read(&mut buf).await.unwrap();
-                    let prefix = on.lock().unwrap().as_bytes();
-                    if buf[..n].starts_with(prefix) {
-                        let _ = tx.send(());
-                        release.notified().await;
-                    }
-                    let mut b = tokio::net::UnixStream::connect(&back).await.unwrap();
-                    b.write_all(&buf[..n]).await.unwrap();
-                    let _ = tokio::io::copy_bidirectional(&mut c, &mut b).await;
-                });
-            }
-        });
-        Self { on, held, release }
-    }
-
-    fn hold(&self, prefix: &'static str) {
-        *self.on.lock().unwrap() = prefix;
-    }
-}
-
-impl H {
-    async fn new(name: &str) -> H {
-        let d = TmpDir::new(name);
-        std::fs::create_dir(d.join("data")).unwrap();
-        let fake = FakeCore::start(&d.join("c.sock")).await;
-        let p = |s: &str| d.join(s).to_string_lossy().into_owned();
-        let env = HashMap::from([
-            (ev::CORE_SOCK, p("c.sock")),
-            (ev::MODULE_SOCK, p("m.sock")),
-            (ev::MODULE_DIR, p("mod")),
-            (ev::DATA_FILE, p("data/freevpn.json")),
-            (ev::RUN_DIR, p("run")),
-            (ev::CORE_VERSION, VERSION.to_owned()),
-        ]);
-        H {
-            d,
-            fake,
-            env,
-            iface_ipv4: Arc::default(),
-            waits: WAITS,
-            core_mode: Arc::default(),
-            tunnels: Arc::default(),
-        }
-    }
-
-    fn data(&self) -> PathBuf {
-        self.d.join("data/freevpn.json")
-    }
-
-    fn sock(&self) -> PathBuf {
-        self.d.join("m.sock")
-    }
-
-    /// Исполняемый файл пишет `install`: дескриптор записи этого процесса попал бы в чужой `fork`
-    /// параллельного теста и дал бы ETXTBSY при запуске.
-    fn install_fake_fetch(&mut self, script_body: &str) -> PathBuf {
-        self.install_fake_fetch_named("fake-fetch.sh", script_body)
-    }
-
-    fn install_fake_fetch_named(&mut self, file_name: &str, script_body: &str) -> PathBuf {
-        let src = self.d.join(format!("{file_name}.src"));
-        let path = self.d.join(file_name);
-        std::fs::write(&src, script_body).unwrap();
-        let status = Command::new("install")
-            .arg("-m755")
-            .arg(&src)
-            .arg(&path)
-            .status()
-            .expect("install -m755");
-        assert!(status.success(), "install -m755 failed");
-        self.env
-            .insert(ev::FETCH, path.to_string_lossy().into_owned());
-        path
-    }
-
-    fn install_fake_warpscout(&self, script_body: &str) -> PathBuf {
-        let bin_dir = self.d.join("mod/bin");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        let src = self.d.join("awgm-warpscout.src");
-        let path = bin_dir.join("awgm-warpscout");
-        std::fs::write(&src, script_body).unwrap();
-        let status = Command::new("install")
-            .arg("-m755")
-            .arg(&src)
-            .arg(&path)
-            .status()
-            .expect("install -m755");
-        assert!(status.success(), "install -m755 failed");
-        path
-    }
-
-    fn spawn(&self) -> Running {
-        let env = self.env.clone();
-        let (stop, rx) = oneshot::channel::<()>();
-        let ips = self.iface_ipv4.clone();
-        let task = tokio::spawn(run_with(
-            move |k| env.get(k).cloned(),
-            async move {
-                let _ = rx.await;
-            },
-            Arc::new(move || Ok(ips.lock().unwrap().clone())),
-            self.waits,
-        ));
-        Running { task, stop }
-    }
-
-    async fn started(&self) -> Running {
-        let mut ready = self.hits("POST", "/ready");
-        let mut reads = self.hits("GET", "/tunnels");
-        let mut m = self.spawn();
-        tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
-            tokio::select! {
-                _ = ready.recv() => {}
-                c = &mut m.task => panic!("модуль вышел до ready: {c:?}"),
-            }
-        })
-        .await
-        .expect("таймаут запуска модуля до POST /ready");
-        // Готовый модуль ещё раз читает туннели: не лежит ли какой (B67).
-        while reads.try_recv().is_ok() {}
-        recv_timeout(&mut reads, "сверка автоподмены на старте").await;
-        m
-    }
-
-    fn hits(&self, method: &str, path: &str) -> mpsc::UnboundedReceiver<Recorded> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.fake.on(method, path, move |r| {
-            let _ = tx.send(r.clone());
-        });
-        rx
-    }
-
-    async fn call(&self, method: &str, path: &str, version: Option<&str>, body: &str) -> (u16, Value) {
-        let s = tokio::net::UnixStream::connect(self.sock()).await.unwrap();
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
-            .await
-            .unwrap();
-        tokio::spawn(conn);
-        let mut req = hyper::Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", "localhost")
-            .header("content-type", "application/json");
-        if let Some(v) = version {
-            req = req.header(HEADER_CORE_VERSION, v);
-        }
-        let resp = tx
-            .send_request(req.body(Full::new(Bytes::from(body.to_owned()))).unwrap())
-            .await
-            .unwrap();
-        let status = resp.status().as_u16();
-        let b = resp.into_body().collect().await.unwrap().to_bytes();
-        (
-            status,
-            if b.is_empty() {
-                Value::Null
-            } else {
-                serde_json::from_slice(&b).unwrap()
-            },
-        )
-    }
-
-    async fn get(&self, path: &str) -> (u16, Value) {
-        self.call("GET", path, Some(VERSION), "").await
-    }
-
-    async fn post(&self, path: &str, body: &Value) -> (u16, Value) {
-        self.call("POST", path, Some(VERSION), &body.to_string())
-            .await
-    }
-
-    /// Отправляет сырой HTTP/1.1 POST-запрос и возвращает сокет, чтобы тест мог оборвать его.
-    async fn send_and_hold(&self, path: &str, body: &Value) -> tokio::net::UnixStream {
-        let mut s = tokio::net::UnixStream::connect(self.sock()).await.unwrap();
-        let payload = body.to_string();
-        let raw = format!(
-            "POST {path} HTTP/1.1\r\n\
-             Host: localhost\r\n\
-             Content-Type: application/json\r\n\
-             {HEADER_CORE_VERSION}: {VERSION}\r\n\
-             Content-Length: {}\r\n\
-             \r\n\
-             {payload}",
-            payload.len()
-        );
-        s.write_all(raw.as_bytes()).await.unwrap();
-        s.flush().await.unwrap();
-        s
-    }
-}
 
 fn tunnel_json(id: &str, name: &str, endpoint: &str, created_by: Option<&str>) -> Value {
     let _ = id
@@ -571,19 +144,6 @@ fn has_error(lines: &[String], parts: &[&str]) -> bool {
     lines
         .iter()
         .any(|l| l.starts_with("E ") && parts.iter().all(|p| l.contains(p)))
-}
-
-async fn wait_event_reason(events_rx: &mut mpsc::UnboundedReceiver<Recorded>, reason: &str) {
-    tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
-        loop {
-            let ev = events_rx.recv().await.expect("событие POST /events");
-            if ev.body["reason"] == reason {
-                return;
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("таймаут ожидания события POST /events reason={reason}"));
 }
 
 // Старт (старый сокет снят, 0600, /events -> /tunnels -> /ready),
@@ -9247,6 +8807,110 @@ async fn register_preempts_auto() {
     let (s, v) = h.post("/api/m/freevpn/account/register", &json!({})).await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(disk_json(&h)["account"]["id"], "new-reg");
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+const PROTON_ID: &str = "t-prtnaa";
+
+/// Модуль с работающим туннелем WARP и учётной записью ProtonVPN; `own_proton` — и с её туннелем.
+async fn auto_module_with_proton(name: &str, own_proton: bool) -> H {
+    let acct = sample_free_proton(91, 4_000_000_000, 3_900_000_000, 1_700_000_000);
+    let mut tunnels = vec![own_warp_tunnel(OLD)];
+    if own_proton {
+        let server = &acct.servers[0];
+        let mut t = tunnel_json(PROTON_ID, "ProtonVPN", &server.endpoint, Some("freevpn"));
+        t["publicKey"] = json!(acct.public_key);
+        t["peer"]["publicKey"] = json!(server.public_key);
+        tunnels.push(t);
+    }
+    let mut h = gw_module(name, json!(tunnels)).await;
+    h.waits.connect = WAIT_SHORT;
+    edit_disk(&h, |d| d["proton"] = serde_json::to_value(&acct).unwrap());
+    h
+}
+
+// B67, B70, B78: лежащий туннель ProtonVPN автоподмена не ищет и не правит, выключателя у него нет.
+// Мутация: `own_warp` без `is_warp` → красный.
+#[tokio::test]
+async fn auto_leaves_proton_tunnel_alone() {
+    let h = auto_module_with_proton("fv-auto-proton", true).await;
+    let log = install_scout_lines(&h, &[scout_done(400)]);
+    let m = h.started().await;
+    let rows = autoswap_rows(&h).await;
+    assert_eq!(rows.iter().map(|r| &r["tunnelId"]).collect::<Vec<_>>(), [SWAP_ID]);
+    assert_eq!(switch(&h, PROTON_ID, false).await.0, 400);
+
+    let (mut events, mut reads) = (h.hits("POST", "/events"), h.hits("GET", "/tunnels"));
+    goes_down(&h, PROTON_ID);
+    settled(&h, &mut reads, 1).await;
+    assert_eq!((searches(&mut events), log.exists()), (0, false));
+
+    let (s, v) = h.post("/api/m/freevpn/config", &json!({"excludeColos": ["KJA"]})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(count(&h, "PUT", &format!("/tunnels/{SWAP_ID}")), 1);
+    assert_eq!(count(&h, "PUT", &format!("/tunnels/{PROTON_ID}")), 0);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+// B67, B78: создание туннеля ProtonVPN и смена его сервера отменяют автоподмену, а не получают её `409`;
+// проверку WARP модуль им не ставит. Мутация: не звать `yield_auto` / `exclude_colos` у ProtonVPN → красный.
+#[tokio::test]
+async fn proton_apply_preempts_auto() {
+    for (action, method) in [("create", "POST"), ("swap", "PUT")] {
+        let h = auto_module_with_proton(&format!("fv-auto-proton-{action}"), action == "swap").await;
+        h.install_fake_warpscout("#!/bin/sh\ncat >/dev/null\nexec sleep 30\n");
+        let m = h.started().await;
+        let (mut events, mut writes) = (h.hits("POST", "/events"), h.hits(method, "/tunnels"));
+        goes_down(&h, SWAP_ID);
+        wait_event_reason(&mut events, "get_warp_stage").await;
+        let (s, v) = h
+            .post(
+                "/api/m/freevpn/apply",
+                &json!({"provider": "proton", "action": action, "mode": "kernel",
+                    "targetId": PROTON_ID, "endpoint": "203.0.113.20:51820"}),
+            )
+            .await;
+        assert_eq!(s, 200, "{action}: {v}");
+        let write = recv_timeout(&mut writes, action).await;
+        assert_eq!(write.body["peer"]["endpoint"], "203.0.113.20:51820", "{action}");
+        assert_eq!(write.body.get("check"), None, "{action}");
+        assert_eq!(count(&h, "PUT", &format!("/tunnels/{SWAP_ID}")), 0, "{action}");
+        assert_eq!(auto_row(&h, SWAP_ID).await["phase"], "idle", "{action}");
+        assert_eq!(m.stop().await, exit::OK);
+    }
+}
+
+// B77: фоновый перевод туннеля ProtonVPN на новый ключ ждёт конца автоподмены. Мутация: ждать только
+// операцию пользователя → `PUT` ProtonVPN раньше `PUT` автоподмены, красный.
+#[tokio::test]
+async fn proton_key_move_waits_for_auto() {
+    let mut h = auto_module_with_proton("fv-auto-proton-move", true).await;
+    let old_key = sample_acct("old", "tok-old", [92u8; 32]).public_key.clone();
+    edit_disk(&h, |d| d["proton"]["oldKeys"] = json!([old_key]));
+    core_set(&h, PROTON_ID, |t| t["publicKey"] = json!(old_key));
+    let (_log, gate) = install_gated_scout(&h, &scout_hit(THREE[0], 20, "FRA", "DE"));
+    *h.core_mode.lock().unwrap() = CoreMode::Refuses;
+    h.fake.rule("PUT", "/tunnels/", 409, json!({"code": "conflict", "message": "занят"}));
+    let m = h.started().await;
+    h.wait_worker_pass(1).await;
+    assert_eq!(count(&h, "PUT", &format!("/tunnels/{PROTON_ID}")), 1);
+
+    *h.core_mode.lock().unwrap() = CoreMode::Live;
+    h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
+    let mut events = h.hits("POST", "/events");
+    goes_down(&h, SWAP_ID);
+    wait_event_reason(&mut events, "get_warp_stage").await;
+    for state in ["stopped", "running"] {
+        core_set(&h, PROTON_ID, |t| t["state"] = json!(state));
+        changed(&h, PROTON_ID);
+        wait_event_reason(&mut events, "tunnel_changed").await;
+    }
+    drop(open_gate(&gate).await);
+    wait_event_reason(&mut events, "proton_tunnels_moved").await;
+    let puts: Vec<String> =
+        h.fake.requests().into_iter().filter(|r| r.method == "PUT").map(|r| r.path).collect();
+    let [warp, proton] = [SWAP_ID, PROTON_ID].map(|id| format!("/tunnels/{id}"));
+    assert_eq!(puts, [proton.clone(), warp, proton]);
     assert_eq!(m.stop().await, exit::OK);
 }
 

@@ -607,6 +607,7 @@ impl Drop for InFlightRegGuard {
             InFlightRegKind::Primary => g.in_flight_primary_reg = None,
             InFlightRegKind::Scan => g.in_flight_scan_reg = None,
         }
+        g.notify_account_idle_if_free();
     }
 }
 
@@ -620,6 +621,7 @@ impl Drop for InFlightCreateGuard {
     fn drop(&mut self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.in_flight_creates = g.in_flight_creates.saturating_sub(1);
+        g.notify_account_idle_if_free();
     }
 }
 
@@ -674,6 +676,7 @@ struct ScannerInner {
     starting: Option<StartingRun>,
     next_start_seq: u64,
     closing: bool,
+    account_idle: Arc<tokio::sync::Notify>,
 }
 
 impl ScannerInner {
@@ -684,6 +687,20 @@ impl ScannerInner {
             || self.active_kind.is_some()
             || self.starting.is_some()
             || self.in_flight_creates > 0
+    }
+
+    fn is_operation_busy_for_account(&self) -> bool {
+        self.get_warp.is_running()
+            || matches!(self.active_kind, Some(ActiveKind::GetWarp(_)))
+            || self.in_flight_primary_reg.is_some()
+            || self.in_flight_scan_reg.is_some()
+            || self.in_flight_creates > 0
+    }
+
+    fn notify_account_idle_if_free(&self) {
+        if !self.is_operation_busy_for_account() {
+            self.account_idle.notify_waiters();
+        }
     }
 }
 
@@ -738,12 +755,21 @@ impl ScannerRuntime {
     /// Проверяет, запрещены ли сейчас мутации аккаунтов из-за активного «Получить WARP»,
     /// фоновой регистрации или незавершённого `POST /tunnels`.
     pub fn is_operation_busy_for_account(&self) -> bool {
-        let g = self.lock_inner();
-        g.get_warp.is_running()
-            || matches!(g.active_kind, Some(ActiveKind::GetWarp(_)))
-            || g.in_flight_primary_reg.is_some()
-            || g.in_flight_scan_reg.is_some()
-            || g.in_flight_creates > 0
+        self.lock_inner().is_operation_busy_for_account()
+    }
+
+    /// Ждёт освобождения операции «Получить WARP», фоновой регистрации и незавершённых `POST/PUT` WARP.
+    pub async fn wait_account_idle(&self) {
+        let notify = self.lock_inner().account_idle.clone();
+        loop {
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !self.is_operation_busy_for_account() {
+                return;
+            }
+            notified.await;
+        }
     }
 
     /// Проверяет, защищён ли ключ активным или подготавливаемым сканером/`find-junk`/«Получить WARP».
@@ -869,7 +895,9 @@ impl ScannerRuntime {
         F: FnOnce(&mut GetWarpCoordinator) -> T,
     {
         let mut g = self.lock_inner();
-        f(&mut g.get_warp)
+        let out = f(&mut g.get_warp);
+        g.notify_account_idle_if_free();
+        out
     }
 
     pub(crate) fn set_get_warp_active_key(&self, run_id: u64, key: Option<String>) {
@@ -886,6 +914,7 @@ impl ScannerRuntime {
             g.active_cancel = None;
             g.active_get_warp_key = None;
         }
+        g.notify_account_idle_if_free();
     }
 
     pub fn find_junk_coordinator_snapshot(&self) -> FindJunkCoordinator {
@@ -1055,6 +1084,7 @@ impl ScannerRuntime {
             g.active_kind = None;
             g.active_cancel = None;
         }
+        g.notify_account_idle_if_free();
     }
 
     /// Идемпотентно отменяет активную операцию «Получить WARP» без влияния на ручной `scan`/`find-junk`.
@@ -2314,6 +2344,14 @@ fn redact_data_secrets(raw: &str, data: &ModuleData) -> String {
             acct.private_key.as_str(),
             acct.token.as_str(),
             acct.license.as_str(),
+        ]);
+    }
+    if let Some(p) = &data.proton {
+        secrets.extend([
+            p.secrets.private_key.as_str(),
+            p.secrets.uid.as_str(),
+            p.secrets.access_token.as_str(),
+            p.secrets.refresh_token.as_str(),
         ]);
     }
     redact_secrets_list(raw, &secrets)

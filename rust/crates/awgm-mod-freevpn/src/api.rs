@@ -38,6 +38,13 @@ use crate::fetch::{self, FetchClient, FetchRoute};
 use crate::get_warp::{Before, GetWarpRequest, GetWarpStatus, WAITS, Waits};
 use crate::log;
 use crate::module;
+use crate::proton::{
+    ProtonApplyRequest, ProtonImportRequest, ProviderKind, PublicProtonAccount,
+};
+use crate::proton_http::{
+    self, PROTON_CLOCK_HINT, PROTON_ERR_CLOCK_SKEW, PROTON_ERR_NEED_KEY, ProtonRuntime,
+    apply_tokens_overlay,
+};
 use crate::runtime::{self, CoreWriteError, IfaceIpv4, SnapshotDir};
 use crate::scanner::{
     FindJunkApplyRequest, FindJunkRequest, FindJunkStatus, ScanRequest, ScanStatus,
@@ -67,7 +74,9 @@ pub struct St {
     pub(crate) ready: Arc<AtomicBool>,
     pub(crate) viewers: Arc<AtomicBool>,
     pub(crate) op_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) proton_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) fetch: FetchClient,
+    pub(crate) proton_rt: Arc<ProtonRuntime>,
     pub(crate) scanner: ScannerRuntime,
     iface_ipv4: IfaceIpv4,
     /// Отметка каждого `tunnel.changed` и `tunnel.deleted` (и переподключения к `/events`): её ждёт
@@ -118,13 +127,29 @@ impl St {
         viewers: Arc<AtomicBool>,
         scanner: ScannerRuntime,
     ) -> Self {
+        Self::with_runtime_and_hooks(store, core, ready, fetch, viewers, scanner, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_runtime_and_hooks(
+        store: StoreHandle<ModuleData>,
+        core: Core,
+        ready: Arc<AtomicBool>,
+        fetch: FetchClient,
+        viewers: Arc<AtomicBool>,
+        scanner: ScannerRuntime,
+        now_fn: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
+        worker_tx: Option<watch::Sender<(u64, bool)>>,
+    ) -> Self {
         Self {
             store,
             core,
             ready,
             viewers,
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            proton_lock: Arc::new(tokio::sync::Mutex::new(())),
             fetch,
+            proton_rt: Arc::new(ProtonRuntime::new(now_fn, worker_tx)),
             scanner,
             iface_ipv4: Arc::new(|| Ok(Vec::new())),
             tunnel_changes: Arc::new(watch::Sender::new(())),
@@ -182,16 +207,34 @@ impl St {
     }
 
     pub fn data(&self) -> ModuleData {
-        read_store(&self.store)
+        let mut data = read_store(&self.store);
+        self.proton_rt.apply_unsaved_tokens(&mut data);
+        data
     }
 
     /// Чистая мутация через `awgm-store::update`: при ошибке файл и состояние не меняются.
+    /// Несохранённые одноразовые токены ProtonVPN из памяти подмешиваются перед записью и
+    /// снимаются из памяти после успешного сохранения.
     pub async fn update<T, F>(&self, f: F) -> Result<T, FreeVpnError>
     where
         T: Send + 'static,
         F: FnOnce(&mut ModuleData) -> Result<T, FreeVpnError> + Send + 'static,
     {
-        update_store(&self.store, f).await
+        let unsaved = self.proton_rt.unsaved_tokens();
+        let unsaved_in = unsaved.clone();
+        let res = update_store(&self.store, move |d| {
+            if let Some(tokens) = &unsaved_in {
+                apply_tokens_overlay(d, tokens);
+            }
+            f(d)
+        })
+        .await;
+        if res.is_ok()
+            && let Some(tokens) = &unsaved
+        {
+            self.proton_rt.clear_unsaved_tokens_if_eq(tokens);
+        }
+        res
     }
 
     pub(crate) fn set_retire_tx(&self, tx: Option<mpsc::UnboundedSender<Route>>) {
@@ -364,6 +407,10 @@ pub fn router(st: St) -> Router {
         .route("/api/m/freevpn/apply", post(apply_post))
         .route("/api/m/freevpn/export", post(export_post))
         .route("/api/m/freevpn/config", post(config_post))
+        .route("/api/m/freevpn/proton/connect", post(proton_connect))
+        .route("/api/m/freevpn/proton/import", post(proton_import))
+        .route("/api/m/freevpn/proton/refresh", post(proton_refresh))
+        .route("/api/m/freevpn/proton/delete", post(proton_delete))
         .route("/api/m/freevpn/autoswap", post(autoswap_post))
         .route("/api/m/freevpn/scan/start", post(scan_start))
         .route("/api/m/freevpn/scan/stop", post(scan_stop))
@@ -488,7 +535,7 @@ pub(crate) fn salt_now() -> u64 {
     nanos.wrapping_mul(1_000_003).wrapping_add(next_seq())
 }
 
-fn ensure_not_getting_warp(st: &St) -> Result<(), FreeVpnError> {
+pub(crate) fn ensure_not_getting_warp(st: &St) -> Result<(), FreeVpnError> {
     if st.scanner.is_operation_busy_for_account() {
         return Err(FreeVpnError::ScannerBusy(
             "выполняется операция «Получить WARP» или завершается фоновая регистрация — дождитесь завершения или отмените её"
@@ -578,6 +625,61 @@ where
         async move {
             let result = op.await;
             st.wake_retire(route);
+            result
+        }
+    })
+    .await
+}
+
+/// [`spawn_op`] для операций ProtonVPN: при активной записи туннеля ProtonVPN в ядро сразу
+/// возвращает `409 freevpn.conflict` без ожидания ядра; иначе берёт `proton_lock` и по завершении
+/// (при любом исходе) будит фоновую задачу продления, чтобы срок сертификата всегда был взведён.
+async fn spawn_proton_op<T, F, Fut>(st: St, f: F) -> Result<T, Fail>
+where
+    T: Send + 'static,
+    F: FnOnce(St) -> Fut,
+    Fut: Future<Output = Result<T, FreeVpnError>> + Send + 'static,
+{
+    if st.proton_rt.is_core_write_in_flight() {
+        return Err(FreeVpnError::Conflict(proton_http::PROTON_CORE_WRITE_BUSY.to_owned()).into());
+    }
+    spawn_op(st, |st| {
+        let op = f(st.clone());
+        async move {
+            let mut cw_rx = st.proton_rt.core_write_rx();
+            if *cw_rx.borrow() {
+                return Err(FreeVpnError::Conflict(
+                    proton_http::PROTON_CORE_WRITE_BUSY.to_owned(),
+                ));
+            }
+            let guard = tokio::select! {
+                biased;
+                () = st.fetch.stopped() => {
+                    return Err(FreeVpnError::TunnelsUnavailable(
+                        "модуль останавливается".to_owned(),
+                    ));
+                }
+                is_busy = async { cw_rx.wait_for(|busy| *busy).await.is_ok() } => {
+                    if is_busy {
+                        return Err(FreeVpnError::Conflict(
+                            proton_http::PROTON_CORE_WRITE_BUSY.to_owned(),
+                        ));
+                    }
+                    tokio::select! {
+                        biased;
+                        () = st.fetch.stopped() => {
+                            return Err(FreeVpnError::TunnelsUnavailable(
+                                "модуль останавливается".to_owned(),
+                            ));
+                        }
+                        guard = st.proton_lock.lock() => guard,
+                    }
+                }
+                guard = st.proton_lock.lock() => guard,
+            };
+            let result = op.await;
+            drop(guard);
+            st.proton_rt.wake();
             result
         }
     })
@@ -677,6 +779,15 @@ struct StateOut {
     get_warp: GetWarpStatus,
     scanner_available: bool,
     ready: bool,
+    proton: Option<PublicProtonAccount>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_error: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_error_code: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_move_error: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_move_error_code: String,
     autoswap: Vec<AutoswapOut>,
 }
 
@@ -735,6 +846,33 @@ fn autoswap_out(data: &ModuleData, auto: &Auto, id: &str) -> Option<AutoswapOut>
 async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
     require_ready(&st)?;
     let data = st.data();
+    let now = st.proton_rt.now_unix();
+    let (
+        mut proton_error_code,
+        mut proton_error,
+        mut proton_move_error_code,
+        mut proton_move_error,
+    ) = st.proton_rt.errors();
+    if let Some(p) = &data.proton {
+        if !p.need_key.is_empty() {
+            proton_error = p.need_key.clone();
+            proton_error_code = PROTON_ERR_NEED_KEY.to_owned();
+        } else if (proton_error_code == PROTON_ERR_CLOCK_SKEW || proton_error == PROTON_CLOCK_HINT)
+            && !p.is_expired(now)
+        {
+            proton_error.clear();
+            proton_error_code.clear();
+        }
+        if p.old_keys.is_empty() {
+            proton_move_error.clear();
+            proton_move_error_code.clear();
+        }
+    } else {
+        proton_error.clear();
+        proton_error_code.clear();
+        proton_move_error.clear();
+        proton_move_error_code.clear();
+    }
     let autoswap = {
         let auto = st.auto();
         auto.own.keys().filter_map(|id| autoswap_out(&data, &auto, id)).collect()
@@ -759,6 +897,11 @@ async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
         get_warp: st.scanner.get_warp_status(),
         scanner_available: st.scanner.is_available(),
         ready: true,
+        proton: data.proton.as_ref().map(|p| p.to_public(now)),
+        proton_error,
+        proton_error_code,
+        proton_move_error,
+        proton_move_error_code,
         autoswap,
     };
     Ok(Json(out))
@@ -1041,6 +1184,7 @@ async fn config_post(
 ) -> Result<Json<FreeVpnConfig>, Fail> {
     require_ready(&st)?;
     let patch: ConfigPatch = parse_body(b)?;
+    let route_changed = patch.warp_api_route.is_some();
     let saved = spawn_op(st, move |st| async move {
         let saved = {
             let _lock = st.op_lock.lock().await;
@@ -1055,6 +1199,9 @@ async fn config_post(
             }
             saved
         };
+        if route_changed {
+            st.proton_rt.note_reason_and_wake();
+        }
         st.publish("config_saved").await;
         Ok(saved)
     })
@@ -1215,10 +1362,23 @@ struct ApplyApiRequest {
     ifname: String,
     #[serde(default)]
     dns: Vec<String>,
+    #[serde(default)]
+    provider: ProviderKind,
 }
 
 fn default_mode() -> TargetMode {
     TargetMode::Kernel
+}
+
+fn validate_apply_protocol(mode: TargetMode, raw_protocol: &str) -> Result<Protocol, Fail> {
+    let protocol = Protocol::parse(raw_protocol)?;
+    if mode == TargetMode::Native && protocol == Protocol::Wg {
+        return Err(FreeVpnError::IncompatibleProtocol(
+            "тип Native WG требует протокол AmneziaWG".to_owned(),
+        )
+        .into());
+    }
+    Ok(protocol)
 }
 
 async fn apply_post(
@@ -1228,6 +1388,48 @@ async fn apply_post(
     require_ready(&st)?;
     let body: ApplyApiRequest = parse_body(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
+    let action = body.action.as_str();
+    if !matches!(action, "create" | "swap") {
+        return Err(
+            FreeVpnError::InvalidInput("action должен быть create или swap".to_owned()).into(),
+        );
+    }
+    warp::valid_endpoint(body.endpoint.trim())?;
+    let protocol = if action == "create" || !body.protocol.trim().is_empty() {
+        validate_apply_protocol(body.mode, &body.protocol)?
+    } else {
+        Protocol::Awg
+    };
+
+    if body.provider == ProviderKind::Proton {
+        if action == "swap" && body.target_id.trim().is_empty() {
+            return Err(FreeVpnError::InvalidInput(
+                "не указан туннель для обновления ProtonVPN".to_owned(),
+            )
+            .into());
+        }
+        let preq = ProtonApplyRequest {
+            mode: body.mode,
+            target_id: body.target_id,
+            name: body.name,
+            endpoint: body.endpoint,
+            colo: body.colo,
+            protocol,
+            awg: body.awg,
+        };
+        let is_create = action == "create";
+        let result = spawn_proton_op(st, move |st| async move {
+            let _turn = st.scanner.yield_auto().await;
+            if is_create {
+                proton_http::proton_create(&st, preq).await
+            } else {
+                proton_http::proton_swap(&st, preq).await
+            }
+        })
+        .await?;
+        return Ok(Json(result));
+    }
+
     let req = ApplyRequest {
         action: body.action,
         endpoint: body.endpoint,
@@ -1241,38 +1443,20 @@ async fn apply_post(
         reuse_account: body.reuse_account,
     };
     let now = unix_now();
-    let result = match req.action.as_str() {
-        "create" => {
-            warp::valid_endpoint(&req.endpoint)?;
-            let protocol = Protocol::parse(&req.protocol)?;
-            if req.mode == TargetMode::Native && protocol == Protocol::Wg {
-                return Err(FreeVpnError::IncompatibleProtocol(
-                    "тип Native WG требует протокол AmneziaWG".to_owned(),
-                )
-                .into());
-            }
-            spawn_account_op(st, explicit_route.clone(), move |st| async move {
-                let _turn = st.scanner.yield_auto().await;
-                warp_create(&st, req, explicit_route, now).await
-            })
-            .await?
-        }
-        "swap" => {
-            warp::valid_endpoint(&req.endpoint)?;
-            spawn_account_op(st, explicit_route, move |st| async move {
-                let _turn = st.scanner.yield_auto().await;
-                warp_swap_unified(&st, req, SwapBy::User)
-                    .await?
-                    .ok_or_else(|| FreeVpnError::Upstream("смена сервера отменена".to_owned()))
-            })
-            .await?
-        }
-        _ => {
-            return Err(FreeVpnError::InvalidInput(
-                "action должен быть create или swap".to_owned(),
-            )
-            .into());
-        }
+    let result = if req.action == "create" {
+        spawn_account_op(st, explicit_route.clone(), move |st| async move {
+            let _turn = st.scanner.yield_auto().await;
+            warp_create(&st, req, explicit_route, now).await
+        })
+        .await?
+    } else {
+        spawn_account_op(st, explicit_route, move |st| async move {
+            let _turn = st.scanner.yield_auto().await;
+            warp_swap_unified(&st, req, SwapBy::User)
+                .await?
+                .ok_or_else(|| FreeVpnError::Upstream("смена сервера отменена".to_owned()))
+        })
+        .await?
     };
     Ok(Json(result))
 }
@@ -1434,7 +1618,9 @@ pub(crate) async fn warp_create_unified(
                     let data_now = st.data();
                     match st.snapshot(&data_now).await {
                         Ok(fresh) => {
-                            if let Some(found) = fresh.find_created_tunnel(&known_ids) {
+                            if let Some(found) = fresh
+                                .find_created_tunnel(&known_ids, &plan.tunnel_account().peer_public_key)
+                            {
                                 found
                             } else {
                                 abort_pending_create(st, &plan, create_route, move_to_retire).await;
@@ -1789,6 +1975,68 @@ async fn check_swap_applied(
         return Err(unknown("прежний и новый адрес совпадают"));
     }
     if applied { Ok(()) } else { Err(err) }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProtonRouteBody {
+    #[serde(default, alias = "interface")]
+    ifname: String,
+    #[serde(default)]
+    dns: Vec<String>,
+}
+
+async fn proton_connect(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<PublicProtonAccount>, Fail> {
+    require_ready(&st)?;
+    let body: ProtonRouteBody = parse_optional_body(b)?;
+    let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
+
+    let public = spawn_proton_op(st, move |st| async move {
+        proton_http::connect_or_rotate(&st, explicit_route, true).await
+    })
+    .await?;
+    Ok(Json(public))
+}
+
+async fn proton_import(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<PublicProtonAccount>, Fail> {
+    require_ready(&st)?;
+    let body: ProtonImportRequest = parse_body(b)?;
+
+    let public = spawn_proton_op(st, move |st| async move {
+        proton_http::import_proton(&st, body).await
+    })
+    .await?;
+    Ok(Json(public))
+}
+
+async fn proton_refresh(
+    State(st): State<St>,
+    b: Result<Bytes, BytesRejection>,
+) -> Result<Json<PublicProtonAccount>, Fail> {
+    require_ready(&st)?;
+    let body: ProtonRouteBody = parse_optional_body(b)?;
+    let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
+
+    let public = spawn_proton_op(st, move |st| async move {
+        proton_http::refresh_proton(&st, explicit_route, true).await
+    })
+    .await?;
+    Ok(Json(public))
+}
+
+async fn proton_delete(State(st): State<St>) -> Result<Json<Value>, Fail> {
+    require_ready(&st)?;
+    spawn_proton_op(st, move |st| async move {
+        proton_http::delete_proton(&st).await
+    })
+    .await?;
+    Ok(Json(json!({"deleted": true})))
 }
 
 #[derive(Default, Deserialize)]
