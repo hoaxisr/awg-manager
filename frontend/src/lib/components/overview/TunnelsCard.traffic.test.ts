@@ -5,7 +5,7 @@ import { render, screen } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({ getTraffic: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api: { getTraffic: h.getTraffic, checkConnectivity: () => new Promise(() => {}) } }));
-vi.mock('$lib/stores/tunnels', async () => {
+vi.mock('$lib/stores/legacyTunnels', async () => {
 	const { readable, writable } = await import('svelte/store');
 	const t = { id: 't1', name: 'WARP', type: 'awg', backend: 'nativewg', status: 'running', enabled: true, endpoint: '', address: '', pingCheck: { status: 'disabled', restartCount: 0, failCount: 0, failThreshold: 3 } };
 	return {

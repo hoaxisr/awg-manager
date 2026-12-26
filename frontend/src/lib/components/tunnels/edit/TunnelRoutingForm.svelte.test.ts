@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({
 	warning: vi.fn(),
 }));
 vi.mock('$lib/api/client', () => ({ api: h.api }));
-vi.mock('$lib/stores/tunnels', () => ({ tunnels: { invalidate: h.invalidate } }));
+vi.mock('$lib/stores/legacyTunnels', () => ({ tunnels: { invalidate: h.invalidate } }));
 vi.mock('$lib/stores/notifications', () => ({ notifications: { error: h.error, warning: h.warning } }));
 
 // jsdom не знает ResizeObserver, а он нужен раскрытому списку.

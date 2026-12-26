@@ -13,7 +13,7 @@ const h = await vi.hoisted(async () => {
 		checkConnectivity: vi.fn(),
 	};
 });
-vi.mock('$lib/stores/tunnels', async () => {
+vi.mock('$lib/stores/legacyTunnels', async () => {
 	const { writable } = await import('svelte/store');
 	return {
 		tunnels: {

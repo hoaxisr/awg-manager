@@ -1,7 +1,7 @@
 import { fromStore } from 'svelte/store';
-import { tunnels } from '$lib/stores/tunnels';
+import { tunnels } from '$lib/stores/legacyTunnels';
 import type { TunnelListItem } from '$lib/types';
-import { linkCheckEnabled } from '$lib/utils/tunnelState';
+import { linkCheckEnabled } from '$lib/utils/legacyTunnelState';
 import { checkTunnelLink } from '$lib/utils/tunnelActions';
 
 const STAGGER_MS = 180;

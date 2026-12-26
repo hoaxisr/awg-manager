@@ -4,13 +4,13 @@
 	import { Badge, Button, PingButton, Toggle } from '$lib/components/ui';
 	import { awgVersionLabel } from '$lib/components/tunnels/sections/awgRows';
 	import { watchLinkChecks } from '$lib/components/tunnels/linkChecks.svelte';
-	import { tunnels } from '$lib/stores/tunnels';
+	import { tunnels } from '$lib/stores/legacyTunnels';
 	import { getCurrentTrafficRate, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 	import { backendLabel } from '$lib/utils/backendAvailability';
 	import { formatBitRate, formatDuration } from '$lib/utils/format';
 	import { serverNow } from '$lib/utils/serverClock';
 	import { checkTunnelLink, toggleTunnel } from '$lib/utils/tunnelActions';
-	import { TONE_BADGE, toggleBlock, tunnelPing, tunnelState } from '$lib/utils/tunnelState';
+	import { TONE_BADGE, toggleBlock, tunnelPing, tunnelState } from '$lib/utils/legacyTunnelState';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import { m } from '$lib/i18n';
 	import type { TunnelListItem } from '$lib/types';

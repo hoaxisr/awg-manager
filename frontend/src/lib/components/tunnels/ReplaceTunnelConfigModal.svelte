@@ -5,7 +5,7 @@
     import { api } from '$lib/api/client';
     import { notifications } from '$lib/stores/notifications';
     import { notifyFailure } from '$lib/utils/failure';
-    import { TONE_BADGE, type TunnelState } from '$lib/utils/tunnelState';
+    import { TONE_BADGE, type TunnelState } from '$lib/utils/legacyTunnelState';
     import { isVpnLink } from '$lib/utils/vpnlink';
     import { tunnelNameError } from '$lib/utils/tunnelName';
     import { m } from '$lib/i18n';

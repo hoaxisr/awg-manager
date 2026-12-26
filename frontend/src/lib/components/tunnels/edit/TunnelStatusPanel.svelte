@@ -4,11 +4,11 @@
 	import { Badge, Button, ConfirmModal, PingButton, Toggle, TrafficChartModal } from '$lib/components/ui';
 	import TunnelReferencedModal from '../TunnelReferencedModal.svelte';
 	import { watchLinkChecks } from '../linkChecks.svelte';
-	import { tunnels } from '$lib/stores/tunnels';
+	import { tunnels } from '$lib/stores/legacyTunnels';
 	import { formatBytes, formatDuration, formatRelativeTime, secondsSince } from '$lib/utils/format';
 	import { serverNow } from '$lib/utils/serverClock';
 	import { checkTunnelLink, removeTunnel, toggleTunnel } from '$lib/utils/tunnelActions';
-	import { linkCheckEnabled, TONE_BADGE, toggleBlock, tunnelPing, tunnelState } from '$lib/utils/tunnelState';
+	import { linkCheckEnabled, TONE_BADGE, toggleBlock, tunnelPing, tunnelState } from '$lib/utils/legacyTunnelState';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import { m } from '$lib/i18n';
 	import type { TunnelListItem, TunnelReferencedError } from '$lib/types';

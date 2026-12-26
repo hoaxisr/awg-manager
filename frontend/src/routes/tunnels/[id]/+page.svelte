@@ -3,7 +3,7 @@
 	import { m } from '$lib/i18n';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { onMount, untrack } from 'svelte';
-	import { tunnels } from '$lib/stores/tunnels';
+	import { tunnels } from '$lib/stores/legacyTunnels';
 	import { notifications } from '$lib/stores/notifications';
 	import { api } from '$lib/api/client';
 	import type { AWGTunnel, SystemInfo, TunnelObfuscator } from '$lib/types';
@@ -20,7 +20,7 @@
 	import { awgProxyOutdated, backendLabel, supportsAwg3, supportsAwg31OnNativeWG } from '$lib/utils/backendAvailability';
 	import { notifyFailure } from '$lib/utils/failure';
 	import { errorTab, formFromTunnel, joinAddress, payloadFromForm, splitAddress, tunnelFormErrors } from '$lib/utils/tunnelForm';
-	import { tunnelState } from '$lib/utils/tunnelState';
+	import { tunnelState } from '$lib/utils/legacyTunnelState';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';
 	import { Shuffle } from 'lucide-svelte';
 

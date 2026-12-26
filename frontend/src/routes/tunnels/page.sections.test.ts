@@ -57,7 +57,7 @@ const h = await vi.hoisted(async () => {
 vi.mock('$app/stores', () => ({ page: h.page }));
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
 vi.mock('$lib/api/client', () => ({ api: h.api }));
-vi.mock('$lib/stores/tunnels', () => ({
+vi.mock('$lib/stores/legacyTunnels', () => ({
 	tunnels: {
 		...h.tunnels.store,
 		connectivityMap: { subscribe: h.connectivity.subscribe },

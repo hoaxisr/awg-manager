@@ -2,7 +2,7 @@
      под графиком — текущая скорость и счётчики байт. -->
 <script lang="ts">
 	import { TrafficChart } from '$lib/components/ui';
-	import { tunnels } from '$lib/stores/tunnels';
+	import { tunnels } from '$lib/stores/legacyTunnels';
 	import { getTotalCurrentRate, getTotalTrafficBytes, getTotalTrafficRates, getTotalTrafficSpanSec, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 	import { formatBytes, formatChartRate, formatTime } from '$lib/utils/format';
 	import { isTunnelOn } from '$lib/utils/tunnelStatus';

@@ -6,7 +6,7 @@
 	import { SettingsSectionLabel } from '$lib/components/settings';
 	import { Dropdown, Toggle, type DropdownOption } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
-	import { tunnels } from '$lib/stores/tunnels';
+	import { tunnels } from '$lib/stores/legacyTunnels';
 	import type { AWGTunnel, RouterInterface, TunnelListItem, WANInterface } from '$lib/types';
 	import { notifyFailure } from '$lib/utils/failure';
 	import { ispCause, ispLabelToSave, withCurrentIsp } from '$lib/utils/ispChoice';

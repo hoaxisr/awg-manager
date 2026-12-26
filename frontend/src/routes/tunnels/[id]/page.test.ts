@@ -25,7 +25,7 @@ vi.mock('$app/navigation', () => ({
 	goto: h.goto,
 	beforeNavigate: (cb: (nav: unknown) => void) => (h.before = cb),
 }));
-vi.mock('$lib/stores/tunnels', async () => {
+vi.mock('$lib/stores/legacyTunnels', async () => {
 	const { writable } = await import('svelte/store');
 	return {
 		tunnels: {

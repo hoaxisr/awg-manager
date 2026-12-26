@@ -1,0 +1,189 @@
+// Туннели ядра: запросы и типы на проводе — rust/crates/awgm-proto/src/{tunnel,check}.rs,
+// тела запросов — awgm-core/src/tunnel/record.rs. Пустое ядро не пишет, такие поля необязательны.
+import { coreFetch } from '$lib/api/core';
+
+export type Backend = 'kernel' | 'nativewg';
+/** `external` — выключен, но интерфейс поднят не ядром. */
+export type TunnelState = 'stopped' | 'starting' | 'running' | 'external' | 'error';
+export type WanRef = 'auto' | { iface: string } | { tunnel: string };
+export type CheckMethod = 'http' | 'warp';
+/** `paused` — туннель не поднят или у роутера нет интернета; `waiting` — удачи после старта или смены сервера ещё не было. */
+export type CheckState = 'off' | 'paused' | 'waiting' | 'ok' | 'failing' | 'down';
+/** `skipped_place` и `not_warp` — связь есть, но не та. */
+export type CheckCause = 'no_link' | 'skipped_place' | 'not_warp';
+
+export interface CheckSettings {
+	enabled: boolean;
+	method: CheckMethod;
+	/** Пусто — общий адрес. */
+	target: string;
+	intervalSec: number;
+	/** Неудач подряд до `down`. */
+	failThreshold: number;
+	excludeColos: string[];
+}
+
+export interface CheckProbe {
+	at: number;
+	ok: boolean;
+	latencyMs?: number;
+	colo?: string;
+	loc?: string;
+	cause?: CheckCause;
+	error?: string;
+}
+
+export interface TunnelCheck {
+	settings: CheckSettings;
+	state: CheckState;
+	fails: number;
+	/** Первая неудача серии, секунды Unix. */
+	failingSince?: number;
+	/** Адрес, по которому проверка идёт на деле. */
+	target: string;
+	last?: CheckProbe;
+}
+
+export interface AwgParams {
+	qlen: number;
+	jc: number;
+	jmin: number;
+	jmax: number;
+	s1: number;
+	s2: number;
+	s3: number;
+	s4: number;
+	h1: string;
+	h2: string;
+	h3: string;
+	h4: string;
+	i1?: string;
+	i2?: string;
+	i3?: string;
+	i4?: string;
+	i5?: string;
+	headerProtectionKey?: string;
+	contentPaddingAddition?: string;
+	rekeyAfterTime?: string;
+	rekeyTimeout?: string;
+	rejectAfterTime?: string;
+	keepaliveTimeout?: string;
+	maxHandshakeAttempts?: string;
+	randomTrailers?: boolean;
+	disableCookies?: boolean;
+}
+
+/** Без `privateKey`: из ядра он не выходит. */
+export interface TunnelInterface {
+	addresses: string[];
+	mtu: number;
+	dns: string[];
+	awg: AwgParams;
+}
+
+/** Без `presharedKey`. */
+export interface TunnelPeer {
+	publicKey: string;
+	endpoint: string;
+	allowedIps: string[];
+	persistentKeepalive?: string;
+}
+
+export interface Tunnel {
+	id: string;
+	name: string;
+	enabled: boolean;
+	backend: Backend;
+	defaultRoute: boolean;
+	wan: WanRef;
+	publicKey?: string;
+	interface: TunnelInterface;
+	peer: TunnelPeer;
+	link: { ndms: string; kernel: string } | null;
+	state: TunnelState;
+	/** Причина состояния `error`. */
+	reason?: string;
+	activeWan?: string;
+	endpoint?: string;
+	/** Секунды Unix. */
+	handshake?: number;
+	rx: number;
+	tx: number;
+	/** Правка записи ещё не применена. */
+	stale: boolean;
+	check: TunnelCheck;
+	/** Модуль-создатель. */
+	createdBy?: string;
+}
+
+interface Common {
+	name: string;
+	defaultRoute: boolean;
+	wan: WanRef;
+	check: Partial<CheckSettings>;
+}
+
+/** `conf` — текст `.conf` вместо `interface` и `peer`. */
+export type TunnelCreate = Omit<Common, 'check'> & { enabled?: boolean; backend: Backend; check?: Common['check'] } & (
+		| { interface: TunnelInterface & { privateKey: string }; peer: TunnelPeer & { presharedKey?: string }; conf?: never }
+		| { conf: string; interface?: never; peer?: never }
+	);
+
+/** Нет поля — прежнее значение; блоки `interface` и `peer` заменяются целиком. */
+export type TunnelEdit = Partial<Common> &
+	(
+		| {
+				/** Нет `privateKey` — прежний. */
+				interface?: TunnelInterface & { privateKey?: string };
+				/** Нет `presharedKey` — прежний, `''` — снять. */
+				peer?: TunnelPeer & { presharedKey?: string };
+				conf?: never;
+		  }
+		| { conf: string; interface?: never; peer?: never }
+	);
+
+export interface KmodStatus {
+	loaded: boolean;
+	/** Загружен или загрузится с первым туннелем kernel. */
+	available: boolean;
+	loadedVersion: string | null;
+	diskVersion: string | null;
+	restartNeeded: boolean;
+}
+
+export interface WanEntry {
+	id: string;
+	label: string;
+	up: boolean;
+}
+
+export interface SystemInfo {
+	version: string;
+	arch: string;
+	model: string | null;
+	firmware: string | null;
+	/** Секунды Unix по часам роутера. */
+	time: number;
+	/** Смещение пояса в секундах; `null` — NDMS не ответил. */
+	offset: number | null;
+	startedAt: number;
+	backends: { nativewg: boolean; kernel: KmodStatus };
+}
+
+const one = (id: string, sub = '') => `/api/tunnels/${encodeURIComponent(id)}${sub}`;
+
+export const list = () => coreFetch<Tunnel[]>('/api/tunnels');
+export const get = (id: string) => coreFetch<Tunnel>(one(id));
+export const create = (body: TunnelCreate) => coreFetch<{ id: string }>('/api/tunnels', { method: 'POST', body });
+export const edit = (id: string, body: TunnelEdit) => coreFetch<void>(one(id), { method: 'PUT', body });
+export const remove = (id: string) => coreFetch<void>(one(id), { method: 'DELETE' });
+export const start = (id: string) => coreFetch<void>(one(id, '/start'), { method: 'POST' });
+export const stop = (id: string) => coreFetch<void>(one(id, '/stop'), { method: 'POST' });
+export const testConnectivity = (id: string) =>
+	coreFetch<{ ok: boolean; latencyMs?: number; reason?: string }>(one(id, '/test/connectivity'), { method: 'POST' });
+export const checks = () => coreFetch<{ id: string; check: TunnelCheck }[]>('/api/pingcheck');
+/** Без id — все; итога не ждёт. */
+export const checkNow = (id?: string) => coreFetch<void>('/api/pingcheck/run', { method: 'POST', body: { id } });
+export const kmod = () => coreFetch<KmodStatus>('/api/kmod');
+export const wan = () => coreFetch<WanEntry[]>('/api/wan');
+export const system = () => coreFetch<SystemInfo>('/api/system');

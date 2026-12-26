@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({ start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined), refetch: vi.fn() }));
-vi.mock('$lib/stores/tunnels', async () => {
+vi.mock('$lib/stores/legacyTunnels', async () => {
 	const { writable } = await import('svelte/store');
 	const state = writable({ data: null as unknown, status: 'loading', error: null });
 	const connectivityMap = writable(new Map());
@@ -23,7 +23,7 @@ vi.mock('$lib/stores/traffic', () => ({
 	subscribeTraffic: () => () => {},
 }));
 
-import { tunnels } from '$lib/stores/tunnels';
+import { tunnels } from '$lib/stores/legacyTunnels';
 import TunnelsCard from './TunnelsCard.svelte';
 
 const item = (over: Record<string, unknown>) => ({ id: 't1', name: 'WARP', type: 'awg', backend: 'nativewg', status: 'running', enabled: true, endpoint: '', address: '', pingCheck: { status: 'disabled', restartCount: 0, failCount: 0, failThreshold: 3 }, ...over });

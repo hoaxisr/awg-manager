@@ -5,7 +5,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('$lib/api/client', () => ({ api: h.api }));
 
-import { tunnels } from './tunnels';
+import { tunnels } from './legacyTunnels';
 
 const EMPTY = { tunnels: [], external: [], system: [] };
 beforeEach(() => h.api.getTunnelsAll.mockReset());

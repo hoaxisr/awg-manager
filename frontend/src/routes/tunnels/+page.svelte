@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { tunnels } from '$lib/stores/tunnels';
+	import { tunnels } from '$lib/stores/legacyTunnels';
 	import { systemInfo as systemInfoStore } from '$lib/stores/system';
 	import { singboxDelayHistory, singboxStatus, singboxTraffic, singboxTunnels, triggerDelayCheck } from '$lib/stores/singbox';
 	import { subscriptionsStore } from '$lib/stores/subscriptions';

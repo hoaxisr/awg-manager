@@ -2,17 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
 import type { Writable } from 'svelte/store';
 import type { TunnelListItem } from '$lib/types';
-import type { Connectivity } from '$lib/utils/tunnelState';
+import type { Connectivity } from '$lib/utils/legacyTunnelState';
 
 // Без await: файл .svelte.ts проходит компилятор Svelte, и поднять такую строку vitest уже не может.
 const h = vi.hoisted(() => ({ check: vi.fn() }));
-vi.mock('$lib/stores/tunnels', async () => {
+vi.mock('$lib/stores/legacyTunnels', async () => {
 	const { writable } = await import('svelte/store');
 	return { tunnels: { connectivityMap: writable(new Map()), unsettled: writable(new Set()) } };
 });
 vi.mock('$lib/utils/tunnelActions', () => ({ checkTunnelLink: h.check }));
 
-import { tunnels } from '$lib/stores/tunnels';
+import { tunnels } from '$lib/stores/legacyTunnels';
 import { watchLinkChecks } from './linkChecks.svelte';
 
 const { connectivityMap: connectivity, unsettled } = tunnels as unknown as {

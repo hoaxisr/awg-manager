@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 
-vi.mock('$lib/stores/tunnels', async () => {
+vi.mock('$lib/stores/legacyTunnels', async () => {
 	const { writable } = await import('svelte/store');
 	const t = { id: 't1', name: 'A', status: 'running', enabled: true, rxBytes: 4096, txBytes: 3072 };
 	return { tunnels: writable({ data: { tunnels: [t], external: [], system: [] }, loading: false, error: null }) };

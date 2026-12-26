@@ -1,5 +1,5 @@
 import type { WarpAutopilotInfo } from '$lib/types';
-import type { PingView } from '$lib/utils/tunnelState';
+import type { PingView } from '$lib/utils/legacyTunnelState';
 
 export type RowTone = 'success' | 'warning' | 'danger' | 'muted';
 

@@ -2,7 +2,7 @@ import { m } from '$lib/i18n';
 import { formatBitRate, formatDuration, secondsSince } from '$lib/utils/format';
 import { serverNow } from '$lib/utils/serverClock';
 import { backendLabel } from '$lib/utils/backendAvailability';
-import { linkCheckEnabled, pingView, systemTunnelState, toggleBlock, tunnelPing, tunnelState, type Connectivity } from '$lib/utils/tunnelState';
+import { linkCheckEnabled, pingView, systemTunnelState, toggleBlock, tunnelPing, tunnelState, type Connectivity } from '$lib/utils/legacyTunnelState';
 import type { AwgTunnelSortKey } from '$lib/stores/tunnelTableSort';
 import type { TunnelListItem, SystemTunnel, ExternalTunnel } from '$lib/types';
 import { externalActive, externalStatusLabel, isManagedTunnelOn, managedRouteMeta } from '../tunnelPageSelectors';

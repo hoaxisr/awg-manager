@@ -8,7 +8,7 @@ vi.mock('$lib/api/client', () => ({
 	},
 }));
 
-import { tunnels } from './tunnels';
+import { tunnels } from './legacyTunnels';
 import { pingCheckStatus } from './pingcheck';
 import { invalidateResource } from './storeRegistry';
 import layoutSrc from '../../routes/+layout.svelte?raw';

@@ -11,7 +11,7 @@ describe('tunnels store', () => {
 		);
 		vi.stubGlobal('fetch', fetchMock);
 		try {
-			const { tunnels } = await import('./tunnels');
+			const { tunnels } = await import('./legacyTunnels');
 			const unsub = tunnels.subscribe(() => {});
 			await vi.advanceTimersByTimeAsync(120_000);
 			unsub();

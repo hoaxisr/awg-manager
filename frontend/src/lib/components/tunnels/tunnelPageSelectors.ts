@@ -18,7 +18,7 @@ import {
 	compareNullableNumber,
 	compareString,
 } from '$lib/utils/tunnelTableSort';
-import { stateRank, systemTunnelState, tunnelState, type Connectivity } from '$lib/utils/tunnelState';
+import { stateRank, systemTunnelState, tunnelState, type Connectivity } from '$lib/utils/legacyTunnelState';
 import { viaTunnelLabel } from '$lib/utils/ispChoice';
 import type { SubscriptionActiveCardVM } from '$lib/components/subscriptions/subscriptionVMs';
 

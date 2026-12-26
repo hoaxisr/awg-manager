@@ -7567,6 +7567,8 @@
 	"tunnel_state_connecting": "Connecting",
 	"tunnel_state_off": "Off",
 	"tunnel_state_error": "Error",
+	"tunnel_state_external": "Enabled outside the panel",
+	"tunnel_state_not_applied": "Changes not applied",
 	"tunnel_state_reason_attempt": "attempt #{count}",
 	"tunnel_state_reason_restart": "restart #{count}",
 	"tunnel_state_reason_lost": "connection lost",

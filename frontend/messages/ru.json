@@ -7853,6 +7853,8 @@
 	"tunnel_state_connecting": "Подключается",
 	"tunnel_state_off": "Выключен",
 	"tunnel_state_error": "Ошибка",
+	"tunnel_state_external": "Включён не панелью",
+	"tunnel_state_not_applied": "Изменения не применены",
 	"tunnel_state_reason_attempt": "попытка №{count}",
 	"tunnel_state_reason_restart": "перезапуск №{count}",
 	"tunnel_state_reason_lost": "связь пропала",

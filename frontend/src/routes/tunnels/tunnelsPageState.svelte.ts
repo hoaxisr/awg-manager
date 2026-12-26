@@ -6,7 +6,7 @@ import { goto } from '$app/navigation';
 import { api } from '$lib/api/client';
 import { m } from '$lib/i18n';
 import { isMockDevMode } from '$lib/env';
-import { tunnels } from '$lib/stores/tunnels';
+import { tunnels } from '$lib/stores/legacyTunnels';
 import { notifications } from '$lib/stores/notifications';
 import { getCurrentTrafficRate, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 import { awgTunnelTableSort, type AwgTunnelSortKey } from '$lib/stores/tunnelTableSort';
@@ -34,7 +34,7 @@ import { resolveSubscriptionMemberTag } from '$lib/utils/subscriptionMember';
 import { liveActiveIds, watchLiveActives } from '$lib/utils/subscriptionLiveActives';
 import { failure, notifyFailure } from '$lib/utils/failure';
 import { checkTunnelLink, importAndEnable, removeTunnel, toggleTunnel } from '$lib/utils/tunnelActions';
-import type { Connectivity } from '$lib/utils/tunnelState';
+import type { Connectivity } from '$lib/utils/legacyTunnelState';
 
 type WizardPreselect = 'choose' | 'single' | 'inline' | 'url';
 

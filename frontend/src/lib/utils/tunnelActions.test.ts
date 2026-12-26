@@ -5,7 +5,7 @@ const h = vi.hoisted(() => ({
 	notifications: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 	api: { checkConnectivity: vi.fn() },
 }));
-vi.mock('$lib/stores/tunnels', () => ({ tunnels: h.tunnels }));
+vi.mock('$lib/stores/legacyTunnels', () => ({ tunnels: h.tunnels }));
 vi.mock('$lib/stores/notifications', () => ({ notifications: h.notifications }));
 vi.mock('$lib/api/client', () => ({ api: h.api }));
 

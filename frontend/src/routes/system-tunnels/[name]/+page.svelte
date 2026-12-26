@@ -12,7 +12,7 @@
 	import { notifyFailure } from '$lib/utils/failure';
 	import { formatBytes } from '$lib/utils/format';
 	import { systemCheckOff } from '$lib/utils/tunnelActions';
-	import { systemTunnelState, TONE_BADGE, type Connectivity } from '$lib/utils/tunnelState';
+	import { systemTunnelState, TONE_BADGE, type Connectivity } from '$lib/utils/legacyTunnelState';
 	import { m } from '$lib/i18n';
 
 	const name = $page.params.name!;

@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({
 vi.mock('$lib/api/client', () => ({ api: h.api }));
 
 import { checkTunnelLink } from '$lib/utils/tunnelActions';
-import { tunnels } from './tunnels';
+import { tunnels } from './legacyTunnels';
 
 const NOW = Date.parse('2026-12-22T12:00:00Z');
 const link = (id: string) => get(tunnels.connectivityMap).get(id);
