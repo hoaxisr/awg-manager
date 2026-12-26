@@ -514,6 +514,8 @@
 	"overview_traffic_rx": "Приём",
 	"overview_traffic_tx": "Отдача",
 	"overview_tunnels_all": "Все туннели",
+	"overview_card_move": "Переместить карточку",
+	"overview_card_move_hint": "Перетащите или нажмите стрелки: ↑/↓ — в колонке, ←/→ — в соседнюю колонку",
 	"nav_item_overview": "Обзор",
 	"nav_item_tunnels": "Туннели",
 	"nav_item_engine": "Маршрутизация",

@@ -506,6 +506,8 @@
 	"overview_traffic_rx": "Download",
 	"overview_traffic_tx": "Upload",
 	"overview_tunnels_all": "All tunnels",
+	"overview_card_move": "Move card",
+	"overview_card_move_hint": "Drag or press arrow keys: ↑/↓ within the column, ←/→ to the other column",
 	"nav_item_overview": "Overview",
 	"nav_item_tunnels": "Tunnels",
 	"nav_item_engine": "Routing",
