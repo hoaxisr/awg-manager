@@ -1,21 +1,22 @@
-<!-- Галочка с подписью: нажимается вся строка. -->
+<!-- Галочка с подписью: нажимается вся строка. С `hideLabel` подпись слышит только диктор. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 
 	interface Props {
 		checked: boolean;
 		label: string;
+		hideLabel?: boolean;
 		disabled?: boolean;
 		/** Мелко под подписью; диктор читает его вместе с галочкой. */
 		note?: Snippet;
 		onchange: (checked: boolean) => void;
 	}
 
-	let { checked, label, disabled = false, note, onchange }: Props = $props();
+	let { checked, label, hideLabel = false, disabled = false, note, onchange }: Props = $props();
 	const id = $props.id();
 </script>
 
-<label class="check-row" class:is-disabled={disabled}>
+<label class="check-row" class:bare={hideLabel} class:is-disabled={disabled}>
 	<input
 		type="checkbox"
 		{checked}
@@ -24,7 +25,7 @@
 		aria-describedby={note ? `${id}-note` : undefined}
 		onchange={(e) => onchange(e.currentTarget.checked)}
 	/>
-	<span class="text">
+	<span class="text" class:sr-only={hideLabel}>
 		<span id="{id}-label">{label}</span>
 		{#if note}<small id="{id}-note">{@render note()}</small>{/if}
 	</span>
@@ -61,6 +62,14 @@
 		display: block;
 		font-size: 13px;
 		color: var(--color-text-muted);
+	}
+
+	.bare {
+		padding: 0;
+	}
+
+	.bare input {
+		margin: 0;
 	}
 
 	.is-disabled {

@@ -407,7 +407,7 @@ p a {
  * stretched checkboxes to fill the parent flex row and broke layouts
  * that mix a checkbox with text content (e.g. import preview rows). */
 /* :where — нулевой вес (F506): сброс прежде весил (0,2,1) и перебивал любой
- * класс поля (.field-input, scoped .input), а textarea/select — нет. Правило
+ * класс поля (scoped .input), а textarea/select — нет. Правило
  * фокуса ниже — с прежним весом: класс с рамкой без своего :focus иначе
  * терял подсветку, а outline: none отсюда оставался — фокус пропадал. */
 :where(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
@@ -474,7 +474,7 @@ label {
 	gap: 0.25rem;
 	padding: 0.125rem 0.5rem;
 	border: 1px solid transparent;
-	border-radius: 12px;
+	border-radius: var(--radius-pill);
 	font-size: 0.75rem;
 	font-weight: 400;
 	color: var(--ndwu-color-gray-80);
@@ -705,7 +705,7 @@ body:has(> .modal-backdrop) .toast-container {
 .skeleton {
 	display: block;
 	background: var(--color-border);
-	border-radius: 4px;
+	border-radius: var(--radius-sm);
 	animation: skeleton-pulse 1.1s ease-in-out infinite;
 }
 @keyframes skeleton-pulse {
@@ -727,47 +727,6 @@ body:has(> .modal-backdrop) .toast-container {
 
 /* Только прямые потомки трека: строки sing-box-таблиц — <tr> внутри
    <table>, сюда не попадают (F377). */
-
-/* ─── Bare form-control primitives (for inline grid contexts where the Input/Select
-       components' column-layout doesn't fit). Colours, border and radius match
-       ui/Input (вид полей роутера); высота и отступы свои — плотные строки
-       панели не должны расти до 40px. ─── */
-.field-textarea {
-	width: 100%;
-	background: var(--ndwu-color-gray-0);
-	border: 1px solid var(--ndwu-color-gray-20);
-	border-radius: 3px;
-	color: var(--ndwu-color-gray-80);
-	font: inherit;
-	font-size: 13px;
-	padding: 0.4375rem 0.625rem;
-	line-height: 1.4;
-	transition: border-color var(--t-fast) ease;
-}
-
-.field-textarea::placeholder {
-	color: var(--ndwu-color-gray-40);
-}
-
-.field-textarea:focus {
-	outline: none;
-	border-color: var(--ndwu-color-brand-50);
-}
-
-.field-textarea:disabled {
-	opacity: 0.5;
-	cursor: not-allowed;
-}
-
-.field-textarea.is-error {
-	border-color: var(--ndwu-color-red-40);
-}
-
-.field-textarea {
-	resize: vertical;
-	min-height: 4rem;
-	font-family: var(--font-mono);
-}
 
 /* Compact modifier — used in dense filter rows, inline toolbars, etc. */
 
@@ -918,7 +877,7 @@ body:has(> .modal-backdrop) .toast-container {
 	gap: 4px;
 	margin-top: 16px;
 	padding: 16px;
-	border-radius: 8px;
+	border-radius: var(--radius);
 	background: var(--color-bg-tertiary);
 	/* Не muted: на этом фоне в тёмной теме он даёт 4:1 при норме 4,5:1. */
 	color: var(--color-text-secondary);

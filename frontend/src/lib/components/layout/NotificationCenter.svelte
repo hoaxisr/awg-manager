@@ -233,7 +233,7 @@
 		width: 8px;
 		height: 8px;
 		box-sizing: border-box;
-		border-radius: 999px;
+		border-radius: var(--radius-pill);
 		background: var(--color-bg-secondary);
 		border: 1.5px solid currentColor;
 		pointer-events: none;
@@ -319,7 +319,7 @@
 		width: 8px;
 		height: 8px;
 		margin-top: 0.35rem;
-		border-radius: 999px;
+		border-radius: var(--radius-pill);
 		background: var(--color-accent);
 	}
 

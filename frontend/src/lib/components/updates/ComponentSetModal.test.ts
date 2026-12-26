@@ -39,7 +39,7 @@ function answer(list: ModuleRow[], over: Partial<CatalogView> = {}) {
 }
 const box = (name: string) => screen.getByRole<HTMLInputElement>('checkbox', { name });
 const tick = (name: string) => fireEvent.click(box(name));
-const mark = (name: string) => box(name).previousElementSibling?.textContent;
+const mark = (name: string) => box(name).closest('label')?.previousElementSibling?.textContent;
 const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
 const settled = () => new Promise((r) => setTimeout(r));
 

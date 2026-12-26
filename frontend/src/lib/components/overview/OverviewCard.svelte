@@ -26,7 +26,7 @@
 		display: flex;
 		flex-direction: column;
 		background: var(--color-bg-secondary);
-		border-radius: var(--radius-md, 8px);
+		border-radius: var(--radius-sm);
 		color: var(--color-text-primary);
 	}
 	.ov-head {

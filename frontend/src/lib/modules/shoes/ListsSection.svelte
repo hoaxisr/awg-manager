@@ -49,7 +49,7 @@
 		{@const status = listStatus(set, base, draft, s)}
 		<tr>
 			<td class="main">
-				<button type="button" class="kv-link" onclick={() => onopen(set.tag)}>{titleOf(set)}</button>
+				<Button variant="link" onclick={() => onopen(set.tag)}>{titleOf(set)}</Button>
 				<small>{through(set)}</small>
 				{#if error?.index === i}<small class="bad">{error.text}</small>{/if}
 			</td>

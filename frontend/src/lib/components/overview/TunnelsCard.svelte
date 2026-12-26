@@ -118,7 +118,7 @@
 	}
 	.empty {
 		padding: 1.5rem;
-		border-radius: 8px;
+		border-radius: var(--radius);
 		background: var(--color-bg-tertiary);
 		color: var(--color-text-muted);
 		text-align: center;

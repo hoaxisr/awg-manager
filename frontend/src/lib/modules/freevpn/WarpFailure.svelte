@@ -75,7 +75,7 @@
 		</Button>
 	{/if}
 	{#if hit}
-		<button type="button" class="kv-link" disabled={busy} onclick={onfallback}>{fallbackText}</button>
+		<Button variant="link" disabled={busy} onclick={onfallback}>{fallbackText}</Button>
 	{/if}
 	{#if dismissible}
 		<span class="close">

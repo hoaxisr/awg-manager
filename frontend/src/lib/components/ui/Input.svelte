@@ -123,6 +123,7 @@
           {disabled}
           {required}
           {readonly}
+          {autocomplete}
           aria-label={ariaLabel}
           aria-describedby={describedByIds}
           aria-invalid={error ? true : undefined}

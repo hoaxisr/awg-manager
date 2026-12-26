@@ -2,7 +2,7 @@
 <script lang="ts">
 	import type { ModuleRow } from '$lib/api/coreModules';
 	import { m } from '$lib/i18n';
-	import { isBroken } from './view';
+	import { isBroken, sentence } from './view';
 
 	interface Props {
 		row: ModuleRow;
@@ -13,13 +13,15 @@
 	}
 
 	let { row, status, fold = false }: Props = $props();
+
+	const reason = $derived(row.reason && sentence(row.reason));
 </script>
 
-{#if row.reason && isBroken(row)}
+{#if reason && isBroken(row)}
 	<!-- Ядро начинает причину теми же словами. -->
-	<details class="reason"><summary>{m.failure_details()}</summary>{row.reason}</details>
-{:else if row.reason && row.reason !== status}
-	<p class="reason">{row.reason}</p>
+	<details class="reason"><summary>{m.failure_details()}</summary>{reason}</details>
+{:else if reason && reason !== status}
+	<p class="reason">{reason}</p>
 {/if}
 {#if row.stderrTail?.length}
 	{#if fold}

@@ -78,6 +78,9 @@ function waitingText(dep: ModuleRow['waitingFor'], title: (name: string) => stri
 	return kind === 'iface' ? m.components_wait_iface({ name: id }) : id;
 }
 
+/** Причина приходит словами ядра со строчной буквы, а на странице это отдельная строка. */
+export const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
 export function stateStatus(row: ModuleRow, title: (name: string) => string, tunnel?: string): Status {
 	switch (row.state) {
 		case 'running':
@@ -93,7 +96,7 @@ export function stateStatus(row: ModuleRow, title: (name: string) => string, tun
 			return { tone: 'err', status: isBroken(row) ? m.components_state_broken() : m.components_state_failed(), more: 'reason' };
 		case 'outdated': {
 			// Причины нет только у того, что обновится из этого выпуска.
-			const status = row.actions.includes('install') || !row.reason ? m.components_state_outdated() : row.reason;
+			const status = row.actions.includes('install') || !row.reason ? m.components_state_outdated() : sentence(row.reason);
 			return { tone: 'warn', status, more: 'details' };
 		}
 	}

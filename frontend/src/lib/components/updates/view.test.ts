@@ -31,7 +31,7 @@ describe('tableRows', () => {
 			'details',
 		]);
 		const gone = row('a', { state: 'outdated', actions: ['reset', 'uninstall'], reason: 'в этом выпуске его нет' });
-		expect(shown(gone)).toEqual(['warn', 'в этом выпуске его нет', 'details']);
+		expect(shown(gone)).toEqual(['warn', 'В этом выпуске его нет', 'details']);
 	});
 
 	it('damaged files are told from a stopped component, whatever is offered', () => {

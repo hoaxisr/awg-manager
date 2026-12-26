@@ -219,7 +219,7 @@
         width: 44px;
         height: 24px;
         background: var(--ndwu-color-gray-30);
-        border-radius: 9999px;
+        border-radius: var(--radius-pill);
         transition: background 0.2s ease;
     }
 
@@ -308,7 +308,7 @@
         width: 10px;
         height: 2px;
         background: rgba(255, 255, 255, 0.15);
-        border-radius: 1px;
+        border-radius: 0;
     }
 
     /* ON state: lever at top */
@@ -362,7 +362,7 @@
         bottom: 3px;
         width: 12px;
         height: 12px;
-        border-radius: calc(var(--radius-sm) - 1px);
+        border-radius: 0;
     }
 
     /* ridge — вертикальная полоска для горизонтального рычага */
@@ -370,7 +370,7 @@
         width: 2px;
         height: 6px;
         background: rgba(255, 255, 255, 0.15);
-        border-radius: 1px;
+        border-radius: 0;
     }
 
     /* ON: рычаг едет вправо */

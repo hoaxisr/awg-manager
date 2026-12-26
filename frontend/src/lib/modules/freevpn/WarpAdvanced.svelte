@@ -1,5 +1,6 @@
 <!-- Дополнительные настройки подключения. -->
 <script lang="ts">
+	import { Button } from '$lib/components/ui';
 	import { formatLocale, m } from '$lib/i18n';
 	import type { WarpRow } from './view';
 
@@ -28,7 +29,7 @@
 		<span class="kv-label">{m.m_freevpn_skip()}</span>
 		<span class="kv-value">
 			{skip || m.m_freevpn_skip_none()}
-			<button type="button" class="kv-link" onclick={onskip}>{m.common_edit()}</button>
+			<Button variant="link" onclick={onskip}>{m.common_edit()}</Button>
 		</span>
 	</div>
 </div>
@@ -55,7 +56,7 @@
 	<div class="kv-sub">
 		<h3 class="kv-sub-title">{m.m_freevpn_group_another()}</h3>
 		<div class="kv-links">
-			<button type="button" class="kv-link" disabled={busy} onclick={onadd}>{m.m_freevpn_add_second()}</button>
+			<Button variant="link" disabled={busy} onclick={onadd}>{m.m_freevpn_add_second()}</Button>
 		</div>
 	</div>
 {/if}

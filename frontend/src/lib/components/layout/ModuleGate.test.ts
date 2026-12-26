@@ -91,7 +91,7 @@ describe('module_gate_rows', () => {
 		['waiting', { state: 'waiting', actions: ['stop', 'reset'], waitingFor: { kind: 'module', id: 'hello' } }, () => 'Ждёт: Заметка', ['Остановить', 'Сбросить настройки'], []],
 		['failed', { state: 'failed', actions: ['start', 'install'] }, m.components_state_failed, ['Запустить', 'Переустановить'], ['Запустить']],
 		['outdated, есть в выпуске', { state: 'outdated', actions: ['install', 'uninstall'] }, m.components_state_outdated, ['Обновить', 'Удалить'], ['Обновить']],
-		['outdated, нет в выпуске', { state: 'outdated', actions: ['uninstall'], reason: 'в этом выпуске компонента нет' }, () => 'в этом выпуске компонента нет', ['Удалить'], []],
+		['outdated, нет в выпуске', { state: 'outdated', actions: ['uninstall'], reason: 'в этом выпуске компонента нет' }, () => 'В этом выпуске компонента нет', ['Удалить'], []],
 	])('%s', async (_, over, said, labels, main) => {
 		await show([hello(over)]);
 		expect(screen.getByRole('heading', { name: 'Заметка' })).toBeTruthy();
@@ -101,7 +101,7 @@ describe('module_gate_rows', () => {
 		expect(primary()).toEqual(main);
 		expect(text().includes(m.components_gate_outdated())).toBe(over.actions![0] === 'install');
 		// Причина, ставшая строкой состояния, второй раз не пишется.
-		if (over.reason) expect(text().split(over.reason)).toHaveLength(2);
+		if (over.reason) expect(text().split(said())).toHaveLength(2);
 	});
 
 	it('absent: размер и «Установить»', async () => {
@@ -190,7 +190,7 @@ it('журнал под раскрытием, причина повреждён�
 	expect(status()).toBe(m.components_state_broken());
 	const folded = Array.from(document.querySelectorAll('details'), (d) => [d.open, d.textContent!.replace(/\s+/g, ' ').trim()]);
 	expect(folded).toEqual([
-		[false, 'Подробностифайлы повреждены: x'],
+		[false, 'ПодробностиФайлы повреждены: x'],
 		[false, 'Последние строки вывода раз два'],
 	]);
 });

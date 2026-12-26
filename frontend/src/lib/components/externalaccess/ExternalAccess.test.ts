@@ -13,7 +13,7 @@ const api = vi.hoisted(() => ({
 	removePublication: vi.fn(),
 }));
 vi.mock('$lib/api/externalAccess', () => api);
-const modules = vi.hoisted(() => ({ listModules: vi.fn() }));
+const modules = vi.hoisted(() => ({ listModules: vi.fn(), getCatalog: vi.fn() }));
 vi.mock('$lib/api/coreModules', () => modules);
 
 import ExternalAccess from './ExternalAccess.svelte';

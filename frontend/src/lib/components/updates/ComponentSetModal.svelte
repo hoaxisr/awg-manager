@@ -4,7 +4,7 @@
 	import { applySet, type ModuleRow } from '$lib/api/coreModules';
 	import { locale, m } from '$lib/i18n';
 	import { SaveError } from '$lib/components/layout';
-	import { Button, Modal } from '$lib/components/ui';
+	import { Button, Checkbox, Modal } from '$lib/components/ui';
 	import { formatBytes } from '$lib/utils/format';
 	import ComponentPickRow from './ComponentPickRow.svelte';
 	import type { ComponentsState } from './componentsState.svelte';
@@ -99,10 +99,7 @@
 
 	{#if summary?.uninstall.length}
 		{#if messy.length}<p class="field-callout-warn">{m.components_set_messy({ names: messy.join(', ') })}</p>{/if}
-		<label class="settings">
-			<input type="checkbox" bind:checked={withSettings} />
-			<span>{m.components_with_settings()}</span>
-		</label>
+		<div class="settings"><Checkbox label={m.components_with_settings()} checked={withSettings} onchange={(on) => (withSettings = on)} /></div>
 		<p class="free">{withSettings ? m.components_settings_deleted() : m.components_settings_kept()}</p>
 	{/if}
 
@@ -161,26 +158,14 @@
 		color: var(--color-error);
 	}
 
+	/* У галочки свои 7px сверху и снизу. */
 	.settings {
-		display: flex;
-		align-items: center;
-		gap: 8px;
 		width: fit-content;
-		margin: 14px 0 0;
-		font-size: 14px;
-		color: var(--color-text-primary);
-		cursor: pointer;
-	}
-
-	.settings input {
-		width: 18px;
-		height: 18px;
-		margin: 0;
-		accent-color: var(--color-accent);
+		margin-top: 7px;
 	}
 
 	.settings + .free {
-		margin: 4px 0 0 26px;
+		margin: 0 0 0 28px;
 	}
 
 	.error {

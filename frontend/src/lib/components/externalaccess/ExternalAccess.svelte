@@ -147,7 +147,7 @@
 						</td>
 						<td class="action">
 							{#if row.state === 'applied'}
-								<button type="button" class="kv-link" onclick={() => ask({ kind: 'port', row })}>{m.extaccess_close()}</button>
+								<Button variant="link" onclick={() => ask({ kind: 'port', row })}>{m.extaccess_close()}</Button>
 							{/if}
 						</td>
 					</tr>
@@ -192,8 +192,8 @@
 							)}
 						</td>
 						<td class="action">
-							<button type="button" class="kv-link" onclick={() => ask({ kind: 'name', name: item.name, address: host })}
-								>{m.extaccess_disconnect()}</button
+							<Button variant="link" onclick={() => ask({ kind: 'name', name: item.name, address: host })}
+								>{m.extaccess_disconnect()}</Button
 							>
 						</td>
 					</tr>

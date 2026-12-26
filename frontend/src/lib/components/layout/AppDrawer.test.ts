@@ -33,10 +33,16 @@ afterEach(() => {
 
 describe('AppDrawer', () => {
 	it('выбор «Тёмная» ставит data-theme=dark', async () => {
+		// Открытый список следит за своим размером; в jsdom ResizeObserver нет.
+		vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 		render(AppDrawer, { props });
-		await fireEvent.change(screen.getByRole('combobox', { name: 'Тема' }), { target: { value: 'dark' } });
+		const choose = async (name: string) => {
+			await fireEvent.click(screen.getByRole('button', { name: /^Тема/ }));
+			await fireEvent.click(screen.getByRole('option', { name }));
+		};
+		await choose('Тёмная');
 		expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-		await fireEvent.change(screen.getByRole('combobox', { name: 'Тема' }), { target: { value: 'light' } });
+		await choose('Светлая');
 		expect(document.documentElement.getAttribute('data-theme')).toBe('light');
 	});
 

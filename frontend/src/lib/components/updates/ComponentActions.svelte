@@ -13,7 +13,7 @@
 <script lang="ts">
 	import type { ModuleRow } from '$lib/api/coreModules';
 	import { m } from '$lib/i18n';
-	import { Button, ConfirmModal } from '$lib/components/ui';
+	import { Button, Checkbox, ConfirmModal } from '$lib/components/ui';
 	import { actionLabel } from './view';
 
 	interface Props {
@@ -64,7 +64,7 @@
 		{#each ordered as { id, label } (id)}
 			{@const off = busy || (operating && (id === 'install' || id === 'uninstall'))}
 			{#if page && id !== main}
-				<button type="button" class="kv-link" class:kv-link-danger={id === 'uninstall'} disabled={off} onclick={() => act(id)}>{label}</button>
+				<Button variant={id === 'uninstall' ? 'link-danger' : 'link'} disabled={off} onclick={() => act(id)}>{label}</Button>
 			{:else}
 				<Button variant={page ? 'primary' : id === 'uninstall' ? 'outline-danger' : 'secondary'} size="md" disabled={off} onclick={() => act(id)}>{label}</Button>
 			{/if}
@@ -87,10 +87,7 @@
 	onConfirm={confirmed}
 	onClose={() => (asking = null)}
 >
-	<label class="with-settings">
-		<input type="checkbox" bind:checked={withSettings} />
-		<span>{m.components_with_settings()}</span>
-	</label>
+	<Checkbox label={m.components_with_settings()} checked={withSettings} onchange={(on) => (withSettings = on)} />
 	<p class="kept">{withSettings ? m.components_own_settings_deleted() : m.components_own_settings_kept()}</p>
 </ConfirmModal>
 
@@ -101,15 +98,8 @@
 		margin-top: 16px;
 	}
 
-	.with-settings {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		margin: 0;
-	}
-
 	.kept {
-		margin: 6px 0 0;
+		margin: 0;
 		font-size: 13px;
 		color: var(--color-text-muted);
 	}

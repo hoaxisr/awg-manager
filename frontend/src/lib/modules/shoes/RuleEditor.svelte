@@ -139,8 +139,8 @@
 		<Checkbox label={titleOf(set)} checked={ruleSets.includes(set.tag)} onchange={(on) => toggleList(set.tag, on)} />
 	{/each}
 	<div class="kv-links">
-		<button type="button" class="kv-link" onclick={() => onaddlist('sets', addLists)}>{m.m_shoes_list_from_sets()}</button>
-		<button type="button" class="kv-link" onclick={() => onaddlist('list', addLists)}>{m.m_shoes_list_from_link()}</button>
+		<Button variant="link" onclick={() => onaddlist('sets', addLists)}>{m.m_shoes_list_from_sets()}</Button>
+		<Button variant="link" onclick={() => onaddlist('list', addLists)}>{m.m_shoes_list_from_link()}</Button>
 	</div>
 </section>
 

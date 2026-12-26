@@ -126,7 +126,7 @@
 	{#if thirdFailed}
 		<FailureNotice failure={thirdFailed}>
 			<div class="kv-links">
-				<button type="button" class="kv-link" disabled={hides.busy} onclick={hide}>{m.common_hide()}</button>
+				<Button variant="link" disabled={hides.busy} onclick={hide}>{m.common_hide()}</Button>
 			</div>
 			{#if hidden !== null}<SaveError title={m.failure_not_done()} error={hides.error} />{/if}
 		</FailureNotice>
@@ -139,7 +139,7 @@
 		<div class="kv-plate">
 			<b>{m.components_third_title()}</b>
 			<span>{waiting}</span>
-			<div class="kv-links"><button type="button" class="kv-link" onclick={onpick}>{m.components_third_open()}</button></div>
+			<div class="kv-links"><Button variant="link" onclick={onpick}>{m.components_third_open()}</Button></div>
 		</div>
 	{/if}
 
@@ -168,13 +168,12 @@
 									<span>{row.status}</span>
 								</span>
 								{#if row.more}
-									<button
-										type="button"
-										class="kv-link"
-										aria-label={row.more === 'reason'
+									<Button
+										variant="link"
+										ariaLabel={row.more === 'reason'
 											? m.components_reason_of({ name: row.title })
 											: m.components_details_of({ name: row.title })}
-										onclick={() => (openName = row.name)}>{row.more === 'reason' ? m.components_more_reason() : m.components_more_details()}</button
+										onclick={() => (openName = row.name)}>{row.more === 'reason' ? m.components_more_reason() : m.components_more_details()}</Button
 									>
 								{/if}
 							</span>

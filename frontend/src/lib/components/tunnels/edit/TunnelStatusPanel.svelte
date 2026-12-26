@@ -1,6 +1,6 @@
 <!-- Верх карточки туннеля: состояние словами, связь, трафик и действия над туннелем. -->
 <script lang="ts">
-	import { Badge, ConfirmModal, Toggle, type StatusDotVariant } from '$lib/components/ui';
+	import { Button, Badge, ConfirmModal, Toggle, type StatusDotVariant } from '$lib/components/ui';
 	import * as api from '$lib/api/tunnels';
 	import type { Tunnel } from '$lib/api/tunnels';
 	import { canCheck } from '$lib/components/tunnels/sections/awgRows';
@@ -99,9 +99,9 @@
 
 	<div class="kv-links">
 		{#if canCheck(t)}
-			<button type="button" class="kv-link" disabled={checking} onclick={() => void check()}>{m.tunnels_menu_check()}</button>
+			<Button variant="link" disabled={checking} onclick={() => void check()}>{m.tunnels_menu_check()}</Button>
 		{/if}
-		<button type="button" class="kv-link kv-link-danger" disabled={deleting} onclick={() => (askDelete = true)}>{m.common_delete()}</button>
+		<Button variant="link-danger" disabled={deleting} onclick={() => (askDelete = true)}>{m.common_delete()}</Button>
 	</div>
 </section>
 

@@ -2,7 +2,7 @@
      справка, поддержка проекта; внизу версия и выход. -->
 <script lang="ts">
 	import { afterNavigate, goto } from '$app/navigation';
-	import { SideDrawer, SegmentedControl, Button } from '$lib/components/ui';
+	import { Button, Dropdown, SegmentedControl, SideDrawer } from '$lib/components/ui';
 	import type { SegmentedOption } from '$lib/components/ui/segmentedControl';
 	import { m, locale, LOCALES, LOCALE_LABELS, type Locale } from '$lib/i18n';
 	import { logoutIntent } from '$lib/stores/logoutIntent';
@@ -51,21 +51,16 @@
 			/>
 		</div>
 
-		<label class="field">
-			<span class="field-label">{m.drawer_theme()}</span>
-			<select
-				value={$theme.preference}
-				onchange={(e) => theme.setMode(e.currentTarget.value as ThemeModePreference)}
-			>
-				{#each themeOptions as option (option.value)}
-					<option value={option.value}>{option.label}</option>
-				{/each}
-			</select>
-		</label>
+		<Dropdown
+			label={m.drawer_theme()}
+			value={$theme.preference}
+			options={themeOptions}
+			onchange={(mode) => theme.setMode(mode)}
+		/>
 
 		<nav class="links">
 			<a class="kv-link" href="/terms" onclick={onClose}>{m.drawer_terms()}</a>
-			<button type="button" class="kv-link" onclick={onOpenDonate}>{m.header_donate()}</button>
+			<Button variant="link" onclick={onOpenDonate}>{m.header_donate()}</Button>
 		</nav>
 
 		<div class="spacer"></div>

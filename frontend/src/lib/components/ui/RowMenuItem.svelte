@@ -38,7 +38,7 @@
 		width: 100%;
 		padding: 8px 12px;
 		border: 0;
-		border-radius: 4px;
+		border-radius: var(--radius-sm);
 		background: none;
 		font: inherit;
 		font-size: 14px;
@@ -63,6 +63,6 @@
 	.row-menu-item.divider {
 		margin-top: 4px;
 		border-top: 1px solid var(--color-border);
-		border-radius: 0 0 4px 4px;
+		border-radius: 0 0 var(--radius-sm) var(--radius-sm);
 	}
 </style>

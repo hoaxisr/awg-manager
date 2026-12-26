@@ -309,7 +309,7 @@
 	.expander:focus-visible {
 		outline: 2px solid var(--color-accent);
 		outline-offset: 1px;
-		border-radius: 4px;
+		border-radius: var(--radius-sm);
 	}
 
 	tr.row-open td {

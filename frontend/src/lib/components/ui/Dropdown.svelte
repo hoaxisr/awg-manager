@@ -593,7 +593,7 @@
     padding: 0.4375rem 0.5rem;
     background: transparent;
     border: none;
-    border-radius: calc(var(--radius-sm) - 2px);
+    border-radius: 0;
     color: var(--color-text-primary);
     font: inherit;
     font-size: 13px;

@@ -26,7 +26,7 @@
 		margin-top: 14px;
 		padding: 12px 14px;
 		border: 1px solid var(--ndwu-color-red-15);
-		border-radius: 4px;
+		border-radius: var(--radius-sm);
 		background: var(--ndwu-color-red-10);
 		font-size: 14px;
 		line-height: 1.5;

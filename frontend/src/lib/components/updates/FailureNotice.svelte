@@ -4,7 +4,7 @@
 	import { installModule, uninstallModule } from '$lib/api/coreModules';
 	import { m } from '$lib/i18n';
 	import { SaveError } from '$lib/components/layout';
-	import { ConfirmModal } from '$lib/components/ui';
+	import { Button, ConfirmModal } from '$lib/components/ui';
 	import { Request } from './request.svelte';
 	import { refusal, type Failure } from './view';
 
@@ -46,13 +46,13 @@
 	{#if failure.actions?.length}
 		<div class="kv-links">
 			{#if failure.actions.includes('retry')}
-				<button type="button" class="kv-link" disabled={retries.busy || operating} onclick={() => void again()}
-					>{m.common_retry()}</button
+				<Button variant="link" disabled={retries.busy || operating} onclick={() => void again()}
+					>{m.common_retry()}</Button
 				>
 			{/if}
 			{#if failure.actions.includes('force')}
-				<button type="button" class="kv-link" disabled={retries.busy || operating} onclick={() => (forcing = true)}
-					>{m.components_force()}</button
+				<Button variant="link" disabled={retries.busy || operating} onclick={() => (forcing = true)}
+					>{m.components_force()}</Button
 				>
 			{/if}
 		</div>

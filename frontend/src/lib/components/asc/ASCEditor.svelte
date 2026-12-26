@@ -11,7 +11,7 @@
 	import type { ASCParams, ASCParamsExtended } from '$lib/types';
 	import { isExtendedASCParams } from '$lib/utils/asc-validation';
 	import { awgParamHints } from '$lib/utils/awgParamHints';
-	import { Dropdown, Input, type DropdownOption } from '$lib/components/ui';
+	import { Button, Dropdown, Input, type DropdownOption } from '$lib/components/ui';
 
 	type ASCErrorFields = Partial<Record<keyof ASCParamsExtended, string[]>>;
 
@@ -219,7 +219,7 @@
 					/>
 				{/if}
 				<div class="kv-links">
-					<button type="submit" class="kv-link" disabled={generating}>{m.common_generate()}</button>
+					<Button variant="link" type="submit" disabled={generating}>{m.common_generate()}</Button>
 					<span class="kv-muted" role="status">{generated ? m.asc_signature_generated_domain(generated) : ''}</span>
 				</div>
 			</form>

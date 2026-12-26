@@ -120,7 +120,7 @@
 		font-size: 12px;
 		font-weight: 500;
 		padding: 2px 6px;
-		border-radius: var(--radius-sm, 4px);
+		border-radius: var(--radius-sm);
 		cursor: pointer;
 		display: inline-flex;
 		width: auto;
@@ -156,7 +156,7 @@
 		line-height: 1.25;
 		padding: 1px 5px;
 		gap: 3px;
-		border-radius: 3px;
+		border-radius: 0;
 	}
 
 	.ping-btn.sm {
@@ -164,7 +164,7 @@
 		line-height: 1.2;
 		padding: 1px 4px;
 		gap: 2px;
-		border-radius: 3px;
+		border-radius: 0;
 	}
 
 	.ping-btn.force-border {

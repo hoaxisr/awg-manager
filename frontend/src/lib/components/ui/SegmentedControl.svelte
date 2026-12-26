@@ -80,7 +80,7 @@
 		height: 26px;
 		padding: 0 12px;
 		border: none;
-		border-radius: calc(var(--radius-sm) - 2px);
+		border-radius: 0;
 		background: transparent;
 		color: var(--color-text-muted);
 		font-size: 12px;

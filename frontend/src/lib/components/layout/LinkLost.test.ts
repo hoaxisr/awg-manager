@@ -17,9 +17,9 @@ it('shows a bar for a lost link and for a version mismatch', async () => {
 	expect(bars()).toEqual([]);
 	link.set('down');
 	await tick();
-	expect(bars()).toEqual(['Нет связи с ядром']);
+	expect(bars()).toEqual(['Нет связи с AWG Manager']);
 	mismatch.set({ shell: '3.0.0', core: '3.0.1' });
 	link.set('up');
 	await tick();
-	expect(bars()).toEqual(['Панель версии 3.0.0 не подходит ядру 3.0.1: переустановите пакет']);
+	expect(bars()).toEqual(['Панель версии 3.0.0 не подходит к AWG Manager 3.0.1: переустановите пакет']);
 });

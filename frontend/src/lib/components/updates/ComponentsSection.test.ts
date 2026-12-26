@@ -79,7 +79,7 @@ describe('окно причины', () => {
 		await show([failed()]);
 		await click('Терминал: причина');
 		const modal = within(screen.getByRole('dialog'));
-		expect(modal.getByText('порт занят')).toBeTruthy();
+		expect(modal.getByText('Порт занят')).toBeTruthy();
 		expect(modal.getAllByRole('button').map((b) => b.textContent?.trim()).filter(Boolean)).toEqual(['Запустить', 'Сбросить настройки']);
 	});
 

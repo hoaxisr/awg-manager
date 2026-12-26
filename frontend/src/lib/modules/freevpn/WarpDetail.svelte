@@ -75,7 +75,7 @@
 </script>
 
 {#snippet autoOff()}
-	<button type="button" class="kv-link" disabled={stopping} onclick={onautooff}>{m.m_freevpn_auto_off()}</button>
+	<Button variant="link" disabled={stopping} onclick={onautooff}>{m.m_freevpn_auto_off()}</Button>
 {/snippet}
 
 {#snippet search()}
@@ -149,7 +149,7 @@
 				{:else}
 					{row.check.settings.enabled ? m.m_freevpn_if_down_switch() : m.m_freevpn_if_down_unchecked()}
 				{/if}
-				<button type="button" class="kv-link" onclick={ontune}>{m.common_edit()}</button>
+				<Button variant="link" onclick={ontune}>{m.common_edit()}</Button>
 			</span>
 		</div>
 		<div class="kv-row">
@@ -157,7 +157,7 @@
 			<span class="kv-value linked">
 				{swapsText(row.auto)}
 				{#if row.auto.swaps.length > 0 || emptySearch(row.auto)}
-					<button type="button" class="kv-link" onclick={onhistory}>{m.m_freevpn_swaps_open()}</button>
+					<Button variant="link" onclick={onhistory}>{m.m_freevpn_swaps_open()}</Button>
 				{/if}
 			</span>
 		</div>
@@ -178,10 +178,10 @@
 {/if}
 
 <div class="more">
-	<button type="button" class="kv-link editor-more" aria-expanded={more} onclick={() => (more = !more)}>
+	<Button variant="link" class="editor-more" ariaExpanded={more} onclick={() => (more = !more)}>
 		{more ? m.m_freevpn_less() : m.m_freevpn_more()}
 		{#if more}<ChevronUp size={16} aria-hidden="true" />{:else}<ChevronDown size={16} aria-hidden="true" />{/if}
-	</button>
+	</Button>
 	{#if more}{@render children()}{/if}
 </div>
 

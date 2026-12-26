@@ -1,6 +1,7 @@
 <!-- Строка окна набора: название раскрывает описание, справа — что будет с компонентом, и галочка. -->
 <script lang="ts">
 	import { ChevronDown } from 'lucide-svelte';
+	import { Checkbox } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { formatBytes } from '$lib/utils/format';
 	import type { PickItem } from './view';
@@ -29,7 +30,7 @@
 	</button>
 	<span class="fate fate-{item.mark}">{MARK[item.mark]()}</span>
 	<!-- `checked` ведёт окно: отметка может потянуть за собой другие строки. -->
-	<input type="checkbox" aria-label={item.title} checked={item.checked} onchange={(e) => ontoggle(e.currentTarget.checked)} />
+	<Checkbox label={item.title} hideLabel checked={item.checked} onchange={ontoggle} />
 	{#if open}
 		<p class="about">
 			<!-- Описания в манифестах — строка таблицы, без точки; здесь за ними идёт предложение. -->
@@ -95,14 +96,6 @@
 
 	.fate-willRemove {
 		color: var(--color-error);
-	}
-
-	input {
-		width: 18px;
-		height: 18px;
-		margin: 0;
-		accent-color: var(--color-accent);
-		cursor: pointer;
 	}
 
 	.about {
