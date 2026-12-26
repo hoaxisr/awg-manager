@@ -27,9 +27,7 @@ use crate::log;
 use crate::tunnel::supervisor::Tunnels;
 use sup::Cmd;
 #[cfg(test)]
-pub(crate) use awgm_devkit::fifo as mkfifo;
-#[cfg(test)]
-pub(crate) use sup::tests::{hold as hold_clock, module as test_module};
+pub(crate) use sup::tests::{hold as hold_clock, mkfifo, module as test_module};
 
 /// Откуда модуль.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
