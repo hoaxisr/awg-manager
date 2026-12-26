@@ -31,6 +31,7 @@ const CHUNK: u64 = 16 << 10;
 const NO_SHELL: &str = "файлы панели не найдены";
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
 pub struct Ui {
     shell: PathBuf,
     modules: PathBuf,
@@ -150,14 +151,16 @@ impl Ui {
     }
 }
 
-/// Сегменты пути (B4). Путь — сырой: `%2e%2e` — имя, а не «выше», файлов с `%` в сборке нет.
+/// Сегменты пути (B4). Путь — сырой: `%2e%2e` — имя, а не «выше», файлов с `%` в сборке нет. С чертой на конце —
+/// адрес страницы, не файла: сегментов нет, это `index.html`; под `/_app` и `/_x` страниц нет.
 fn resolve(path: &str) -> Option<Vec<&str>> {
-    let path = path.strip_prefix('/')?;
-    if path.is_empty() {
-        return Some(Vec::new());
+    let mut segs: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
+    let page = segs.ends_with(&[""]) && !matches!(segs[0], "_app" | "_x");
+    if page {
+        segs.pop();
     }
-    let segs: Vec<&str> = path.split('/').collect();
-    segs.iter().all(|s| !matches!(*s, "" | "." | "..") && !s.contains(['\0', '\\'])).then_some(segs)
+    let good = segs.iter().all(|s| !matches!(*s, "" | "." | "..") && !s.contains(['\0', '\\']));
+    good.then(|| if page { Vec::new() } else { segs })
 }
 
 /// Файл под корнем: `<путь>.gz`, затем `<путь>` (B6). Нет его, это не файл или он вне корня — `None`; прочий
@@ -359,8 +362,9 @@ mod tests {
         (404, "not_found".to_owned())
     }
 
-    // B2. Мутации: модуль раньше оболочки; `live` с конца; модули — все с диска, а не из `live`; нет под
-    // `/_app/` → `index.html`; сторонний — и под `/_app/` → красный.
+    // B2, B4. Мутации: `/tunnels/` — 404; `/favicon.svg/` — файл; черта снята и под `/_app`; модуль раньше
+    // оболочки; `live` с конца; модули — все с диска, а не из `live`; нет под `/_app/` → `index.html`; сторонний — и
+    // под `/_app/` → красный.
     // Мутации: каталог — тоже файл; файл посреди пути (`ENOTDIR`) — отказ → красный.
     #[tokio::test]
     async fn ui_order_of_lookup() {
@@ -388,6 +392,10 @@ mod tests {
             ("/", ok("INDEX")),
             ("/index.html", ok("INDEX")),
             ("/tunnels/awg1", ok("INDEX")),
+            ("/tunnels/", ok("INDEX")),
+            ("/favicon.svg/", ok("INDEX")),
+            ("/_app/a.js/", none()),
+            ("/_x/x-foo/1.0/_app/a.js/", none()),
             ("/favicon.svg/x", ok("INDEX")),
             // Каталог — не файл.
             ("/_app/immutable", none()),
@@ -410,10 +418,12 @@ mod tests {
     // и `ui`-ссылка; без `O_NOFOLLOW` — `link.js` → красный.
     #[tokio::test]
     async fn ui_refuses_escape() {
-        for p in ["/_app/../x", "/_app//x", "/a/./b", "/a\0b", "/a\\b", "//", "/a/", "x"] {
+        for p in ["/_app/../x", "/_app//x", "/a/./b", "/a\0b", "/a\\b", "//", "/a//", "/../", "/_app/", "/_x/", "/_app/a/", "x"] {
             assert_eq!(resolve(p), None, "{p:?}");
         }
-        assert_eq!(resolve("/"), Some(vec![]));
+        for p in ["/", "/tunnels/", "/tunnels/awg1/"] {
+            assert_eq!(resolve(p), Some(vec![]), "{p}");
+        }
         assert_eq!(resolve("/_app/%2e%2e/x"), Some(vec!["_app", "%2e%2e", "x"]));
 
         let r = Root::new();

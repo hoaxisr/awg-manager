@@ -111,9 +111,9 @@ impl Spool {
     }
 }
 
-/// Маршрутизатор за допуском ядра. Концы соединения — `ConnectInfo<Peer>`.
+/// Маршрутизатор за допуском ядра; файлов панели нет. Концы соединения — `ConnectInfo<Peer>`.
 pub(crate) fn guarded(full: Router, auth: Auth, modules: Modules) -> Router {
-    let (r, gate) = http::gated();
+    let (r, gate) = http::gated(Default::default());
     gate.open(full, auth, modules);
     r
 }

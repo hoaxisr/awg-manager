@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -24,8 +24,8 @@ use axum::body::Bytes;
 use axum::extract::connect_info::Connected;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, FromRef, FromRequest, Path, Request, State};
-use axum::http::{StatusCode, Uri};
-use axum::http::header::{CACHE_CONTROL, HeaderMap, RETRY_AFTER, SET_COOKIE};
+use axum::http::{Method, StatusCode, Uri};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderMap, RETRY_AFTER, SET_COOKIE};
 use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete as del, get, post, put};
@@ -33,6 +33,7 @@ use axum::serve::IncomingStream;
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tokio::sync::{Semaphore, SetOnce};
 
 use crate::auth::Auth;
 use crate::auth::access::{Access, AuthEdit, Credentials};
@@ -133,9 +134,20 @@ pub fn router(app: App) -> Router {
         .with_state(app)
 }
 
-/// Полный API после старта (R001): до `open` отвечает только `/api/health`.
+/// Полный API после старта (R001): до `open` отвечают `/api/health` и статика, `/api/events` ждёт.
 #[derive(Clone)]
-pub struct Gate(Arc<OnceLock<Full>>);
+pub struct Gate(Arc<Start>);
+
+struct Start {
+    /// `None` внутри — ядро остановили раньше, чем оно запустилось.
+    full: SetOnce<Option<Full>>,
+    /// Места ждущим `/api/events`: вошёл ли клиент, до `open` не проверить.
+    held: Semaphore,
+    ui: crate::ui::Ui,
+}
+
+/// Вкладке хватает одного места; сверх — 503, как прочим ручкам.
+const HELD_MAX: usize = 32;
 
 struct Full {
     router: Router,
@@ -146,27 +158,46 @@ struct Full {
 impl Gate {
     pub fn open(&self, router: Router, auth: Auth, modules: Modules) {
         // Открывается один раз — в `serve_with`.
-        let _ = self.0.set(Full { router, auth, modules });
+        let _ = self.0.full.set(Some(Full { router, auth, modules }));
+    }
+
+    /// Сервер останавливается: ждущих `open` отпустить. Открытому — ничего: его потоки кончает шина.
+    pub fn close(&self) {
+        let _ = self.0.full.set(None);
     }
 }
 
 /// HTTP с первой секунды: `GET /api/health` с `ready` — всем; остальное — через `pass`.
-pub fn gated() -> (Router, Gate) {
-    let gate = Gate(Arc::default());
+pub fn gated(ui: crate::ui::Ui) -> (Router, Gate) {
+    let gate = Gate(Arc::new(Start { full: SetOnce::new(), held: Semaphore::new(HELD_MAX), ui }));
     let r = Router::new()
-        .route("/api/health", get(|State(g): State<Gate>| async move { health(g.0.get().is_some()) }))
+        .route("/api/health", get(|State(g): State<Gate>| async move { health(matches!(g.0.full.get(), Some(Some(_)))) }))
         .fallback(pass)
         .method_not_allowed_fallback(pass)
         .with_state(gate.clone());
     (r, gate)
 }
 
-/// Правило `Host` → 503 «ядро запускается» до `open` → допуск → полный API.
+/// Не `/api` — статика: без входа, при любом `Host` и до `open` (panel B3, B9). Дальше: правило `Host` → 503
+/// «ядро запускается» до `open`, а `/api/events` его ждёт (B31) → допуск → полный API.
 async fn pass(State(g): State<Gate>, ConnectInfo(peer): ConnectInfo<Peer>, mut req: Request) -> Result<Response, ApiError> {
-    let Some(full) = g.0.get() else {
-        guard::host(&req, &peer)?;
-        return Err(ApiError::new(Code::Unavailable, "ядро запускается"));
+    let (start, path) = (&*g.0, req.uri().path());
+    if path != "/api" && !path.starts_with("/api/") {
+        // До `open` модулей ещё нет.
+        let live = start.full.get().and_then(Option::as_ref).map(|f| f.modules.live_ui()).unwrap_or_default();
+        return Ok(start.ui.serve(req.method(), path, req.headers(), &live).await);
+    }
+    let events = *req.method() == Method::GET && path == "/api/events";
+    let starting = || ApiError::new(Code::Unavailable, "ядро запускается");
+    let ready = match start.full.get() {
+        Some(ready) => ready,
+        None => {
+            guard::host(&req, &peer)?;
+            let _place = events.then(|| start.held.try_acquire().ok()).flatten().ok_or_else(starting)?;
+            start.full.wait().await
+        }
     };
+    let Some(full) = ready else { return if events { Ok(no_events()) } else { Err(starting()) } };
     guard::admit(&full.auth, &full.modules.public_paths(), &peer, &mut req)?;
     match tower_service::Service::call(&mut full.router.clone(), req).await {
         Ok(r) => Ok(r),
@@ -174,7 +205,7 @@ async fn pass(State(g): State<Gate>, ConnectInfo(peer): ConnectInfo<Peer>, mut r
     }
 }
 
-/// Шина закрыта: ядро останавливается, новых потоков событий нет.
+/// Шина закрыта: ядро останавливается, новых потоков событий нет. Панели — `no_events`.
 pub(crate) fn stopping() -> Response {
     ApiError::new(Code::Unavailable, "ядро останавливается").into_response()
 }
@@ -862,16 +893,25 @@ async fn settings_auth(State(x): State<Access>, Raw(b): Raw) -> Result<Response,
     Ok(Json(x.set_ttl(e).await?).into_response())
 }
 
-/// Поток панели (В7): `connected`, затем инвалидации и потоки модулей; из событий ядра —
+/// Поток панели (В7): `retry`, `connected`, затем инвалидации и потоки модулей; из событий ядра —
 /// только туннели и модули, как инвалидация. Конец подписки или входа — конец потока.
 struct PanelEvents {
-    head: Option<sse::Event>,
+    /// `retry` и `connected`.
+    head: std::array::IntoIter<sse::Event, 2>,
     sub: Sub,
     ended: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
 /// Комментарий после молчания: nginx KeenDNS рвёт молчащее соединение через 60 с.
 pub const SSE_PING: Duration = Duration::from_secs(25);
+
+/// Через сколько браузер сам открывает прерванный поток заново (panel Q2).
+const SSE_RETRY: Duration = Duration::from_secs(2);
+
+/// Ядро останавливается: пустой поток, а не отказ — после отказа браузер сам уже не вернётся (panel Q2).
+fn no_events() -> Response {
+    ([(CONTENT_TYPE, "text/event-stream"), (CACHE_CONTROL, "no-cache")], format!("retry: {}\n\n", SSE_RETRY.as_millis())).into_response()
+}
 
 fn invalidated(resource: &str, reason: impl Serialize) -> sse::Event {
     let data = serde_json::json!({ "resource": resource, "reason": reason });
@@ -899,7 +939,7 @@ impl futures_core::Stream for PanelEvents {
         if self.ended.as_mut().poll(cx).is_ready() {
             return Poll::Ready(None);
         }
-        if let Some(h) = self.head.take() {
+        if let Some(h) = self.head.next() {
             return Poll::Ready(Some(Ok(h)));
         }
         loop {
@@ -912,10 +952,10 @@ impl futures_core::Stream for PanelEvents {
 }
 
 async fn events(State(a): State<App>, Extension(entry): Extension<Entry>) -> Response {
-    let Some(sub) = a.bus.subscribe(SubKind::Panel) else { return stopping() };
-    let connected = serde_json::json!({ "instanceId": a.bus.instance_id() });
-    let head = Some(sse::Event::default().event("connected").data(connected.to_string()));
-    let events = PanelEvents { head, sub, ended: Box::pin(entry.ended()) };
+    let Some(sub) = a.bus.subscribe(SubKind::Panel) else { return no_events() };
+    let connected = serde_json::json!({ "instanceId": a.bus.instance_id(), "version": crate::VERSION });
+    let head = [sse::Event::default().retry(SSE_RETRY), sse::Event::default().event("connected").data(connected.to_string())];
+    let events = PanelEvents { head: head.into_iter(), sub, ended: Box::pin(entry.ended()) };
     Sse::new(events).keep_alive(KeepAlive::new().interval(SSE_PING)).into_response()
 }
 
@@ -1050,6 +1090,23 @@ mod tests {
             format!("{COOKIE}={}", self.access.auth.sessions.create(who, None))
         }
 
+        /// Ядро до `open` с файлами панели: `index.html`, значок и куски в `/_app` — оболочки и модуля `aa`.
+        fn gate(&self) -> (Router, Gate) {
+            let root = self.d.join("panel");
+            let aa = root.join("opt/lib/awg-manager/modules/aa");
+            for (p, data) in [
+                (root.join("opt/share/awg-manager/ui/index.html"), "INDEX"),
+                (root.join("opt/share/awg-manager/ui/favicon.svg"), "ICON"),
+                (root.join("opt/share/awg-manager/ui/_app/x"), "X"),
+                (aa.join("1.0/ui/_app/aa.js"), "AA"),
+            ] {
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, data).unwrap();
+            }
+            std::os::unix::fs::symlink("1.0", aa.join("current")).unwrap();
+            gated(crate::ui::Ui::new(&root))
+        }
+
         /// `GET /api/events`: тело потока, `connected` из него прочитан.
         async fn events_by(&self, who: (&str, &str)) -> Body {
             let mut body = self.events_from(who).await;
@@ -1060,12 +1117,30 @@ mod tests {
         async fn events_from(&self, who: (&str, &str)) -> Body {
             let r = self.admitted("GET", "/api/events", who).await;
             assert_eq!(r.status(), StatusCode::OK);
-            r.into_body()
+            let mut body = r.into_body();
+            assert_eq!(body.frame().await.unwrap().unwrap().into_data().unwrap(), "retry: 2000\n\n");
+            body
         }
 
         async fn events(&self) -> Body {
             self.events_from(("cookie", &self.login())).await
         }
+    }
+
+    /// Запрос из локальной сети к `host`, как от браузера.
+    fn lan(method: &str, host: &str, path: &str, cookie: &str) -> Request<Body> {
+        let peer = Peer { remote: "192.168.1.5:40000".parse().unwrap(), local: "192.168.1.1:80".parse().unwrap() };
+        let r = Request::builder().method(method).uri(path).header("host", host).extension(ConnectInfo(peer));
+        let r = if cookie.is_empty() { r } else { r.header("cookie", cookie) };
+        r.body(Body::empty()).unwrap()
+    }
+
+    /// Статус и тело; у отказа — его код.
+    async fn said(r: Response) -> (u16, String) {
+        let s = r.status().as_u16();
+        let text = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        let code = serde_json::from_str::<Value>(&text).ok().and_then(|v| Some(v["code"].as_str()?.to_owned()));
+        (s, code.unwrap_or(text))
     }
 
     /// Ждать состояние модуля по `module.changed`.
@@ -1123,7 +1198,7 @@ mod tests {
     #[tokio::test]
     async fn http_gate_health_during_start() {
         let x = hx().await;
-        let (gated, gate) = gated();
+        let (gated, gate) = gated(Default::default());
         let peer = Peer { remote: "192.168.1.5:40000".parse().unwrap(), local: "192.168.1.1:80".parse().unwrap() };
         let auth = access(&x.w, &x.d).auth;
         let who = Who { login: "admin".into(), method: Method::Router };
@@ -1155,6 +1230,144 @@ mod tests {
         for path in ["/api/tunnels", "/api/nope"] {
             let (s, v) = from("192.168.1.1", path, "").await;
             assert_eq!((s, v["code"].as_str()), (StatusCode::UNAUTHORIZED, Some("auth_required")), "{path}: {v}");
+        }
+    }
+
+    // B3, B9, В7. Мутации: статика — за шлюзом или под правилом `Host`; модули — не из реестра после `open` → красный.
+    #[tokio::test]
+    async fn gate_serves_ui_before_open() {
+        let x = hx().await;
+        let (app, gate) = x.gate();
+        let ask = async |host, path| said(app.clone().oneshot(lan("GET", host, path, "")).await.unwrap()).await;
+        let is = |s: u16, t: &str| (s, t.to_owned());
+        for host in ["192.168.1.1", "evil.example"] {
+            assert_eq!(ask(host, "/").await, is(200, "INDEX"), "{host}");
+            assert_eq!(ask(host, "/tunnels").await, is(200, "INDEX"), "{host}");
+        }
+        assert_eq!(ask("192.168.1.1", "/api/tunnels").await, is(503, "unavailable"));
+        assert_eq!(ask("192.168.1.1", "/_app/aa.js").await, is(404, "not_found"));
+        let aa = test_module(&x.d.join("mods"), "aa", "exit 0");
+        gate.open(x.app.clone(), x.access.auth.clone(), Modules::fixed(vec![(aa, None)]));
+        assert_eq!(ask("evil.example", "/").await, is(200, "INDEX"));
+        assert_eq!(ask("evil.example", "/api/tunnels").await, is(403, "forbidden"));
+        assert_eq!(ask("192.168.1.1", "/_app/aa.js").await, is(200, "AA"));
+    }
+
+    // B31. Мутации: 503 до `open`; пропуск без `admit`; правило `Host` — только после `open`; ждать и прочим
+    // ручкам или методам → красный.
+    #[tokio::test(start_paused = true)]
+    async fn gate_holds_events_until_open() {
+        let x = hx().await;
+        let (app, gate) = x.gate();
+        let ask = |method, host, path, cookie: &str| app.clone().oneshot(lan(method, host, path, cookie));
+        let at = "192.168.1.1";
+        let mut inside = std::pin::pin!(ask("GET", at, "/api/events", &x.login()));
+        let mut outside = std::pin::pin!(ask("GET", at, "/api/events", ""));
+        assert!(timeout(HOUR, &mut inside).await.is_err());
+        assert!(timeout(HOUR, &mut outside).await.is_err());
+        for (method, host, path, want) in [
+            ("GET", "evil.example", "/api/events", (403, "forbidden")),
+            ("POST", at, "/api/events", (503, "unavailable")),
+            ("GET", at, "/api/events/", (503, "unavailable")),
+        ] {
+            let r = timeout(HOUR, ask(method, host, path, "")).await.unwrap_or_else(|_| panic!("{method} {path} ждёт"));
+            assert_eq!(said(r.unwrap()).await, (want.0, want.1.to_owned()), "{method} {host} {path}");
+        }
+        gate.open(x.app.clone(), x.access.auth.clone(), Modules::fixed(Vec::new()));
+        assert_eq!(said(outside.await.unwrap()).await, (401, "auth_required".to_owned()));
+        let (mut body, mut buf) = (inside.await.unwrap().into_body(), Vec::new());
+        frame(&mut body, &mut buf).await;
+        assert_eq!(frame(&mut body, &mut buf).await.0, "connected");
+    }
+
+    // Мест ждущим — `HELD_MAX`; ушедший клиент своё отдаёт. Мутации: без предела; ожидание — в отдельной задаче,
+    // которую уход клиента не снимает → красный.
+    #[tokio::test]
+    async fn gate_held_events_are_bounded_and_freed() {
+        use tokio::io::AsyncWriteExt;
+        let x = hx().await;
+        let (app, gate) = x.gate();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(axum::serve(l, app.clone().into_make_service_with_connect_info::<Peer>()).into_future());
+        let held = &gate.0.held;
+        let mut clients = Vec::new();
+        for _ in 0..HELD_MAX {
+            let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+            c.write_all(format!("GET /api/events HTTP/1.1\r\nhost: {addr}\r\n\r\n").as_bytes()).await.unwrap();
+            clients.push(c);
+        }
+        let full = async {
+            while held.available_permits() > 0 {
+                tokio::task::yield_now().await;
+            }
+        };
+        timeout(Duration::from_secs(60), full).await.expect("места не заняты");
+        let more = timeout(Duration::from_secs(60), app.oneshot(lan("GET", "192.168.1.1", "/api/events", ""))).await.expect("ждёт сверх предела");
+        assert_eq!(said(more.unwrap()).await, (503, "unavailable".to_owned()));
+        drop(clients);
+        let _all = timeout(Duration::from_secs(60), held.acquire_many(HELD_MAX as u32)).await.expect("места не вернулись");
+    }
+
+    // Мутации: без `retry`; `retry` после `connected`; без `version` → красный.
+    #[tokio::test]
+    async fn events_first_frames_retry_and_version() {
+        let x = hx().await;
+        let mut body = x.admitted("GET", "/api/events", ("cookie", &x.login())).await.into_body();
+        let mut next = async || String::from_utf8(body.frame().await.unwrap().unwrap().into_data().unwrap().to_vec()).unwrap();
+        assert_eq!(next().await, "retry: 2000\n\n");
+        let connected = next().await;
+        let data = connected.strip_prefix("event: connected\ndata: ").unwrap_or_else(|| panic!("{connected}"));
+        assert_eq!(serde_json::from_str::<Value>(data).unwrap(), json!({"instanceId": x.w.bus.instance_id(), "version": crate::VERSION}));
+    }
+
+    // Q2: ядро останавливается — браузер переподключится сам. Мутация: 503 → красный.
+    #[tokio::test]
+    async fn events_after_bus_close_is_empty_200() {
+        let x = hx().await;
+        x.w.bus.close();
+        let r = x.admitted("GET", "/api/events", ("cookie", &x.login())).await;
+        assert_eq!(r.headers()["content-type"], "text/event-stream");
+        assert_eq!(said(r).await, (200, "retry: 2000\n\n".to_owned()));
+    }
+
+    // B3. Каждая ручка — из текста `router`. Мутации: `admit` не вызван; ручка мимо `/api/` (сравнение по
+    // `/api/m/`) → красный; у похожих путей — регистр или `%2f` приведены до сравнения → красный.
+    #[tokio::test]
+    async fn ui_open_api_closed() {
+        let x = hx().await;
+        let (app, gate) = x.gate();
+        gate.open(x.app.clone(), x.access.auth.clone(), Modules::fixed(Vec::new()));
+        let ask = async |method, path, cookie| said(app.clone().oneshot(lan(method, "192.168.1.1", path, cookie)).await.unwrap()).await;
+        let is = |s: u16, t: &str| (s, t.to_owned());
+        for (path, text) in [("/", "INDEX"), ("/_app/x", "X"), ("/favicon.svg", "ICON")] {
+            assert_eq!(ask("GET", path, "").await, is(200, text), "{path}");
+        }
+        let src = crate::testutil::prod_sources().into_iter().find(|(f, _)| f == "http.rs").unwrap().1;
+        let routes: Vec<&str> = src.split("pub fn router(").nth(1).unwrap().split(".with_state").next().unwrap()
+            .split(".route(\"").skip(1).map(|r| r.split('"').next().unwrap()).collect();
+        assert!(routes.len() > 30 && routes.contains(&"/api/m/{name}/{*rest}"), "{routes:?}");
+        let open = [("GET", "/api/health"), ("HEAD", "/api/health"), ("GET", "/api/auth/status"), ("POST", "/api/auth/login"), ("POST", "/api/auth/logout")];
+        for path in routes.into_iter().chain(["/api", "/api/", "/api/%74unnels", "/api//tunnels"]) {
+            for method in ["GET", "HEAD", "POST", "PUT", "DELETE"] {
+                if !open.contains(&(method, path)) {
+                    assert_eq!(ask(method, path, "").await.0, 401, "{method} {path}");
+                }
+            }
+        }
+        // Похожий путь — не ручка и для вошедшего.
+        let cookie = x.login();
+        assert_eq!(ask("GET", "/api/tunnels", &cookie).await, is(200, "[]"));
+        for (path, want) in [
+            ("/api%2ftunnels", is(200, "INDEX")),
+            ("/%61pi/tunnels", is(200, "INDEX")),
+            ("/API/tunnels", is(200, "INDEX")),
+            ("/apis/tunnels", is(200, "INDEX")),
+            ("//api/tunnels", is(404, "not_found")),
+            ("/./api/tunnels", is(404, "not_found")),
+        ] {
+            assert_eq!(ask("GET", path, &cookie).await, want, "{path}");
+            assert_eq!(ask("POST", path, &cookie).await, is(405, "method_not_allowed"), "{path}");
         }
     }
 
@@ -1288,6 +1501,8 @@ mod tests {
             assert_eq!((&r["state"], &r["reason"], &r["actions"]), (&json!("outdated"), &json!("в этом выпуске компонента нет"), &json!(["reset", "uninstall"])), "{r}");
         }
         assert_eq!((&pp["state"], pp.get("reason"), &pp["actions"]), (&json!("outdated"), None, &json!(["reset", "install", "uninstall"])), "{pp}");
+        // Файлы страниц — всех, кроме `outdated` (panel B2). Мутация: отдавать и их → красный.
+        assert_eq!(m.live_ui(), [("aa".parse().unwrap(), None), ("zz".parse().unwrap(), None)]);
         m.shutdown().await;
     }
 
@@ -1317,6 +1532,8 @@ mod tests {
             json!(["x-two", "thirdParty", "outdated", null, "нужна версия компонента для контракта 1"]),
         ];
         assert_eq!(rows, want);
+        // Мутации: версия не отдаётся; `x-bad` без версии — как модуль каталога → красный.
+        assert_eq!(m.live_ui(), [("x-foo".parse().unwrap(), Some("0.4.1".to_owned()))]);
         // Что не прочитано, не выдумано: название — имя, версии нет.
         let bare = json!({
             "name": "x-two", "source": "thirdParty", "title": {"ru": "x-two", "en": "x-two"}, "description": {"ru": "", "en": ""},
@@ -1412,7 +1629,7 @@ mod tests {
         let x = hx().await;
         let (mut body, mut buf) = (x.events().await, Vec::new());
         let (n, v) = frame(&mut body, &mut buf).await;
-        assert_eq!((n.as_str(), v), ("connected", json!({"instanceId": x.w.bus.instance_id()})));
+        assert_eq!((n.as_str(), v), ("connected", json!({"instanceId": x.w.bus.instance_id(), "version": crate::VERSION})));
         x.w.bus.publish(Event::Invalidated { resource: "hello.note".into(), reason: "saved".into() });
         assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "hello.note", "reason": "saved"})));
         let id: TunnelId = "t-abcdef".parse().unwrap();
@@ -1460,10 +1677,6 @@ mod tests {
         assert_eq!(viewers(&mut tap), [true]);
         drop(body);
         assert_eq!(viewers(&mut tap), [false]);
-        // Шина закрыта (остановка ядра) — новый поток не открывается.
-        x.w.bus.close();
-        let r = x.admitted("GET", "/api/events", ("cookie", &x.login())).await;
-        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     const HOUR: Duration = Duration::from_secs(3600);

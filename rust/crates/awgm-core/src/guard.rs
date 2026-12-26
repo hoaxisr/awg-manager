@@ -637,7 +637,7 @@ mod tests {
         let x = hx().await;
         let stack = guarded(full(), x.auth.clone(), Modules::fixed(Vec::new()));
         let (_, cookie) = x.login();
-        let all = [("GET", "/api/tunnels", 200), ("POST", "/api/modules", 200), ("GET", "/api/m/hello/state", 200), ("GET", "/api/nope", 404), ("GET", "/x", 404)];
+        let all = [("GET", "/api/tunnels", 200), ("POST", "/api/modules", 200), ("GET", "/api/m/hello/state", 200), ("GET", "/api/nope", 404)];
         for (m, p, there) in all {
             let (s, code, _) = answer(through(&stack, req(m, p, &[])).await).await;
             assert_eq!((s, code.as_str()), AUTH_REQUIRED, "{m} {p}");

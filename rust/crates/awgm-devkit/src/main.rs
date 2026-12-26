@@ -56,6 +56,8 @@ const UP_FILE: &str = ".up.json";
 const LOCK_FILE: &str = ".up.lock";
 /// Каталог выпуска, как его ищет ядро.
 const CATALOG_FILE: &str = "/opt/lib/awg-manager/catalog.json";
+/// Файлы панели, как их ищет ядро.
+const UI_DIR: &str = "/opt/share/awg-manager/ui";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -268,12 +270,16 @@ fn prepare_module(dir: &Path, src: &Sources) -> Result<(), String> {
     let stamped = manifest::stamp(&bytes, VERSION).map_err(|e| format!("{}: {e}", src.manifest.display()))?;
     let mf = m.join("manifest.json");
     std::fs::write(&mf, stamped).map_err(|e| io(&mf, e))?;
-    let link = m.join(src.module.file_name().expect("путь бинаря с именем"));
-    match std::fs::remove_file(&link) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&link, e)),
-        _ => {}
+    relink(&src.module, &m.join(src.module.file_name().expect("путь бинаря с именем")))
+}
+
+/// Ссылка `link` на `to`; прежняя (от прошлого `up`) заменяется.
+fn relink(to: &Path, link: &Path) -> Result<(), String> {
+    match std::fs::remove_file(link) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => std::os::unix::fs::symlink(to, link),
     }
-    std::os::unix::fs::symlink(&src.module, &link).map_err(|e| io(&link, e))
+    .map_err(|e| format!("{}: {e}", link.display()))
 }
 
 /// Имя устройства ядра по id записи NDMS: классы, которые создают модули (В3).
@@ -374,9 +380,13 @@ async fn up(repo: &Path, a: UpArgs) -> Result<(), String> {
     }
     // Каталог пакета ядра есть на роутере всегда: ядро ставит модули в него.
     let catalog_file = root.join(CATALOG_FILE.trim_start_matches('/'));
-    for d in [&data, &net, catalog_file.parent().expect("путь с каталогом")] {
+    let ui = root.join(UI_DIR.trim_start_matches('/'));
+    for d in [&data, &net, catalog_file.parent().expect("путь с каталогом"), ui.parent().expect("путь с каталогом")] {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
+    // Сборки может ещё не быть: ядро смотрит на каждый запрос. Страницы модуля из исходников есть только в
+    // неразрезанной (`npm run build`): каталог в `modules/` ядро сочло бы установленным модулем.
+    relink(&absolute(repo)?.join("frontend/build"), &ui)?;
     let (core, module) = match &input {
         Input::Module(src) => {
             prepare_module(&dir, src)?;
@@ -675,6 +685,20 @@ mod tests {
         stub_core(&repo, "printf '\\377\\nusage: x\\n' >&2\nexit 1");
         let e = up(&repo, up_args(&repo.join("dev"))).await.unwrap_err();
         assert!(e.contains("без feature dev"), "{e}");
+    }
+
+    // Мутации: без ссылки; ссылка прошлого запуска не снята → красный.
+    #[tokio::test]
+    async fn up_links_panel_build() {
+        let repo = fake_repo(true, true);
+        std::fs::create_dir_all(repo.join("frontend/build")).unwrap();
+        std::fs::write(repo.join("frontend/build/index.html"), "INDEX").unwrap();
+        stub_core(&repo, "exit 0");
+        let ui = repo.join("dev/root/opt/share/awg-manager/ui");
+        std::fs::create_dir_all(ui.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("old", &ui).unwrap();
+        up(&repo, up_args(&repo.join("dev"))).await.unwrap();
+        assert_eq!(std::fs::read_to_string(ui.join("index.html")).unwrap(), "INDEX");
     }
 
     // Мутация: не чистить `sys/class/net` → устройство прошлого запуска на месте, красный.

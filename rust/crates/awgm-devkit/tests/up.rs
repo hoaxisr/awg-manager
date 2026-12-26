@@ -296,6 +296,10 @@ fn events(Panel { addr, cookie }: &Panel) -> Receiver<(String, Value)> {
                     continue;
                 }
                 let field = |k: &str| frame.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default().trim().to_owned();
+                // `retry` и пинг — не события.
+                if field("event:").is_empty() {
+                    continue;
+                }
                 let data = serde_json::from_str(&field("data:")).unwrap_or(Value::Null);
                 if tx.send((field("event:"), data)).is_err() {
                     return;

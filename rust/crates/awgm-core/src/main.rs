@@ -14,7 +14,6 @@ mod sys;
 #[cfg(test)]
 mod testutil;
 mod tunnel;
-#[cfg_attr(not(test), expect(dead_code, reason = "потребитель — http.rs (раздача панели, задача 3)"))]
 mod ui;
 
 use auth::access::Access;
@@ -511,11 +510,13 @@ pub(crate) async fn serve_with(
     let addr = l.local_addr().map_err(|e| format!("listen: {e}"))?;
     let what = format!("HTTP {addr}");
     let mut stop = Box::pin(stop);
-    let (gated, gate) = http::gated();
+    let (gated, gate) = http::gated(ui::Ui::new(&env.root));
+    let closing = gate.clone();
     let http = Server::spawn(|rx| async move {
         axum::serve(l, gated.into_make_service_with_connect_info::<Peer>())
             .with_graceful_shutdown(async move {
                 let _ = rx.await;
+                closing.close();
             })
             .await
     });
@@ -767,7 +768,7 @@ mod tests {
         assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
         let mut found = dead_code_markers(&crate::testutil::prod_sources());
         found.sort();
-        let want = [("main.rs", "mod ui;"), ("ndms/save.rs", "pub fn status(")];
+        let want = [("ndms/save.rs", "pub fn status(")];
         assert_eq!(found.len(), want.len(), "{found:?}");
         assert!(found.iter().zip(want).all(|(f, w)| f.0 == w.0 && f.1.starts_with(w.1)), "{found:?}");
     }
@@ -1193,6 +1194,37 @@ mod tests {
         // Тела кончились штатно (конец потока), а не обрывом.
         r1.into_body().collect().await.unwrap();
         r2.into_body().collect().await.unwrap();
+    }
+
+    // Остановка, пока канал ждёт первый список: ждущий `/api/events` держит соединение, но не остановку, и
+    // получает поток, а не отказ. Мутации: без `close` в остановке сервера → `HTTP_DRAIN_BOUND` и обрыв; 503
+    // вместо пустого потока → красный.
+    #[tokio::test(start_paused = true)]
+    async fn serve_stop_releases_held_events() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let t = TmpDir::new("serve-held");
+        let root = t.join("root");
+        std::fs::create_dir_all(root.join("sys/class/net")).unwrap();
+        // Соединения принимает ядро ОС, отвечать некому.
+        let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = ndms_config(&root, Some(mute.local_addr().unwrap()), None, Arc::new(SpoolLock::take(t.join("spool")).unwrap()));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let core = tokio::spawn(serve_with(l, cfg, test_env(&t), async move {
+            let _ = stopped.await;
+        }));
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(format!("GET /api/events HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut out = String::new();
+        // Часы стоят, пока есть работа: за этот срок запрос дошёл бы и до ответа.
+        assert!(tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut out)).await.is_err(), "{out}");
+        let begun = Instant::now();
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(60), core).await.expect("остановка зависла").unwrap().unwrap();
+        assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
+        client.read_to_string(&mut out).await.unwrap();
+        assert!(out.starts_with("HTTP/1.1 200") && out.contains("retry: 2000\n\n"), "{out}");
     }
 
     // Границы `Server::stop`: зависший сервер снимается ровно по сроку; успевший — его итог.

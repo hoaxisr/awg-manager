@@ -1422,6 +1422,7 @@ pub(crate) mod tests {
         // До панели событие доходит.
         let mut stream = x.stream(LAN, "GET", "/api/events", &[("cookie", &c)], "").await.into_body();
         let mut frame = async || String::from_utf8(stream.frame().await.unwrap().unwrap().into_data().unwrap().to_vec()).unwrap();
+        assert_eq!(frame().await, "retry: 2000\n\n");
         assert!(frame().await.contains("connected"));
         x.with(&c, "POST", "/api/auth/key", "").await;
         assert_eq!(frame().await, "event: resource:invalidated\ndata: {\"reason\":\"changed\",\"resource\":\"settings\"}\n\n");
