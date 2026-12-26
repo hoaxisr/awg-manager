@@ -74,7 +74,7 @@ describe('AppSidebar', () => {
 		const first = render(AppSidebar, { props });
 		await fireEvent.click(screen.getByRole('button', { name: /Скрыть меню/ }));
 		expect(screen.queryByText('Туннели')).toBeNull();
-		expect(screen.getByRole('link', { name: 'Управление' }).getAttribute('href')).toBe('/updates');
+		expect(screen.getByRole('link', { name: 'Управление' }).getAttribute('href')).toBe('/settings');
 		expect(screen.queryByRole('link', { name: 'Серверы' })).toBeNull();
 		expect(localStorage.getItem('awg-manager-nav-collapsed')).toBe('1');
 		first.unmount();
