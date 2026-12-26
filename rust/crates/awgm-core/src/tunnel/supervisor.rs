@@ -1663,7 +1663,7 @@ mod tests {
         // Сохранение после остановки туннелей проходит (очередь RCI освобождает срок запроса).
         let saver = x.w.ndms.saver();
         saver.request();
-        saver.flush().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(600), saver.flush()).await.expect("сохранение не дождалось").unwrap();
         tokio::time::sleep(Duration::from_secs(600)).await;
         let reqs = x.f.requests();
         let save = json!({"system":{"configuration":{"save":{}}}});
