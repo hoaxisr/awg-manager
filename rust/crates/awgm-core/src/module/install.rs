@@ -29,7 +29,7 @@ use super::publications::Publications;
 use crate::grant::{self, Granted};
 use super::sup::{self, STDERR_LINE_MAX};
 use super::{ActionError, Claim, HookError, ModuleInfo, Modules, Source, disk, lock};
-use crate::bus::{Bus, Event};
+use crate::bus::{Bus, Event, Resource};
 use crate::coresock::{guest_error, port_refused};
 use crate::http::{action_error, dependents, no_space};
 use crate::log;
@@ -976,7 +976,7 @@ struct Hand {
 }
 
 fn changed(reason: &str) -> Event {
-    Event::Invalidated { resource: "modules".to_owned(), reason: reason.to_owned() }
+    Event::Invalidated { resource: Resource::Modules.into(), reason: reason.to_owned() }
 }
 
 /// Установщик. Старт ядра — первый повод обновить модули (B18); `wan_ups` — `Tunnels::wan_ups`.

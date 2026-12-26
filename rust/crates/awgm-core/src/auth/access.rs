@@ -20,7 +20,7 @@ use super::router::{self, RouterVerdict};
 use super::session::{Method, Sessions, Who};
 use super::shadow::{self, Checked, ShadowFiles};
 use super::{Auth, client_closed, key_hash, too_many};
-use crate::bus::{Bus, Event};
+use crate::bus::{Bus, Event, Resource};
 use crate::data::{self, AuthSettings, CoreData};
 use crate::http::ApiError;
 use crate::log;
@@ -345,7 +345,7 @@ impl Access {
                 }
             }
             apply(&auth);
-            bus.publish(Event::Invalidated { resource: "settings".to_owned(), reason: "changed".to_owned() });
+            bus.publish(Event::Invalidated { resource: Resource::Settings.into(), reason: "changed".to_owned() });
             Ok(())
         })
         .await
@@ -624,7 +624,7 @@ pub(crate) mod tests {
 
     fn event(rx: &mut mpsc::UnboundedReceiver<Arc<Event>>) -> Option<(String, String)> {
         match &*rx.try_recv().ok()? {
-            Event::Invalidated { resource, reason } => Some((resource.clone(), reason.clone())),
+            Event::Invalidated { resource, reason } => Some((resource.as_str().to_owned(), reason.clone())),
             e => panic!("{e:?}"),
         }
     }

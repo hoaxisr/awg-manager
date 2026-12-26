@@ -17,7 +17,7 @@ use awgm_proto::name::ModuleName;
 use tokio::sync::Mutex;
 
 use super::Registry;
-use crate::bus::{Bus, Event};
+use crate::bus::{Bus, Event, Resource};
 use crate::data::CoreData;
 use crate::log;
 use crate::store::StoreHandle;
@@ -190,7 +190,7 @@ impl Inner {
     }
 
     fn changed(&self) {
-        self.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "exclusive".to_owned() });
+        self.bus.publish(Event::Invalidated { resource: Resource::Modules.into(), reason: "exclusive".to_owned() });
     }
 
     /// Замки держателя — ровно те, что в `d`: взятые остаются, недостающие берутся, лишние
@@ -442,7 +442,7 @@ pub(crate) mod tests {
         let mut events = || {
             let mut n = 0;
             while let Ok(e) = tap.try_recv() {
-                n += usize::from(matches!(&*e, Event::Invalidated { resource, .. } if resource == "modules"));
+                n += usize::from(matches!(&*e, Event::Invalidated { resource, .. } if *resource == Resource::Modules.into()));
             }
             n
         };
@@ -592,11 +592,11 @@ pub(crate) mod tests {
                 }
             }
         };
-        assert_eq!(changed().await, "modules");
+        assert_eq!(changed().await, Resource::Modules.into());
         drop(s);
         assert_eq!(x.take(&shoes).await, Ok(()));
         assert_eq!(x.view(&shoes).await, Some(state(Some("shoes"), None)));
-        assert_eq!(changed().await, "modules");
+        assert_eq!(changed().await, Resource::Modules.into());
         assert!(service(&d).is_none());
     }
 

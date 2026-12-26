@@ -30,7 +30,7 @@ use axum::routing::{delete, get, post, put};
 use axum::serve::IncomingStream;
 use tokio::net::UnixListener;
 
-use crate::bus::{Bus, Event, Sub, SubKind};
+use crate::bus::{Bus, Event, Key, ModuleKey, Sub, SubKind};
 use crate::data::CoreData;
 use crate::grant::{self, Cap, Granted, NdmsRead, NdmsWrite, TunnelsRead, TunnelsWrite};
 use crate::http::{ApiError, Raw, body, id as tunnel_id, label, out, port_key, stopping};
@@ -293,9 +293,12 @@ async fn events_get(State(st): State<St>, c: Caller) -> Response {
 async fn events_post(State(st): State<St>, c: Caller, Raw(b): Raw<EVENT_BODY_MAX>) -> Result<StatusCode, ApiError> {
     let unknown = |k: &str| ApiError::new(Code::UnknownResource, format!("{k} нет в манифесте модуля {}", c.name));
     let e = match body::<Publish>(&b)? {
-        Publish::Invalidate { resource, reason } if c.manifest.resources.contains(&resource) => Event::Invalidated { resource, reason },
+        Publish::Invalidate { resource, reason } => {
+            let key = ModuleKey::declared(&c.manifest, &resource).ok_or_else(|| unknown(&resource))?;
+            Event::Invalidated { resource: Key::Module(key), reason }
+        }
         Publish::Stream { stream, data } if c.manifest.streams.contains(&stream) => Event::Stream { name: stream, data },
-        Publish::Invalidate { resource: k, .. } | Publish::Stream { stream: k, .. } => return Err(unknown(&k)),
+        Publish::Stream { stream, .. } => return Err(unknown(&stream)),
     };
     st.s.bus.publish(e);
     Ok(StatusCode::NO_CONTENT)
@@ -1002,7 +1005,7 @@ mod tests {
         assert_eq!(next(&mut ev).await, CoreEvent::Viewers { present: false });
         c.w.bus.publish(changed(1));
         assert_eq!(Event::Core(next(&mut ev).await), changed(1));
-        c.w.bus.publish(Event::Invalidated { resource: "hello.note".into(), reason: "r".into() });
+        c.w.bus.publish(Event::Invalidated { resource: Key::module("hello.note"), reason: "r".into() });
         c.w.bus.publish(Event::Core(CoreEvent::ModuleChanged { name: "hello".parse().unwrap(), state: ModuleState::Running }));
         let ro = CoreEvent::ModuleChanged { name: "ro".parse().unwrap(), state: ModuleState::Failed };
         c.w.bus.publish(Event::Core(ro.clone()));
@@ -1058,7 +1061,7 @@ mod tests {
         let mut tap = c.w.bus.tap();
         let hello = c.core("hello");
         hello.publish(&Publish::Invalidate { resource: "hello.note".into(), reason: "added".into() }).await.unwrap();
-        assert_eq!(*tap.recv().await.unwrap(), Event::Invalidated { resource: "hello.note".into(), reason: "added".into() });
+        assert_eq!(*tap.recv().await.unwrap(), Event::Invalidated { resource: Key::module("hello.note"), reason: "added".into() });
         let (s, v) = c.call("POST", "/events", "hello", json!({"stream": "hello.s", "data": {"step": 2}})).await;
         assert_eq!(s, 204, "{v}");
         assert_eq!(*tap.recv().await.unwrap(), Event::Stream { name: "hello.s".into(), data: json!({"step": 2}) });
@@ -1067,6 +1070,7 @@ mod tests {
             ("hello", json!({"resource": "hello.s", "reason": "r"})),
             ("hello", json!({"resource": "hello.other", "reason": "r"})),
             ("hello", json!({"resource": "ro.x", "reason": "r"})),
+            ("hello", json!({"resource": "tunnels", "reason": "r"})),
         ] {
             let (s, v) = c.call("POST", "/events", who, b.clone()).await;
             assert_eq!((s, err(&v)), (400, "unknown_resource"), "{b}: {v}");

@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 
 use super::Modules;
 use super::install::unremoved;
-use crate::bus::{Bus, Event};
+use crate::bus::{Bus, Event, Resource};
 use crate::data::CoreData;
 use crate::grant::{self, Granted};
 use crate::ingress::{Dest, Hop, Ingress, Table};
@@ -36,9 +36,6 @@ const DRIFTED: &str = "запись в роутере удалили или из
 const UNCHECKED: &str = "публикация ещё не проверена";
 const OWNERLESS: &str = "владельцев нет, запись ещё не снята";
 const NO_RIGHT: &str = "владелец не установлен или без права publications";
-
-/// Ключ инвалидации панели.
-pub const RESOURCE: &str = "publications";
 
 /// Раздел `core.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -660,7 +657,7 @@ impl Inner {
     }
 
     fn invalidate(&self) {
-        self.bus.publish(Event::Invalidated { resource: RESOURCE.to_owned(), reason: "changed".to_owned() });
+        self.bus.publish(Event::Invalidated { resource: Resource::Publications.into(), reason: "changed".to_owned() });
     }
 
     /// `true` — файл изменился.
@@ -856,7 +853,7 @@ mod tests {
                 match &*e {
                     Event::Module { to, event: CoreEvent::PublicationChanged { name, state } } => out.push((to.to_string(), name.to_string(), *state)),
                     Event::Core(CoreEvent::PublicationChanged { .. }) => panic!("событие всем модулям"),
-                    Event::Invalidated { resource, .. } if resource == "publications" => told += 1,
+                    Event::Invalidated { resource, .. } if *resource == Resource::Publications.into() => told += 1,
                     _ => {}
                 }
             }

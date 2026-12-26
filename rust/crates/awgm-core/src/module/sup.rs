@@ -1303,6 +1303,7 @@ impl Owner {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::bus::Resource;
     use crate::data::CoreData;
     use crate::module::{Broken, HookError, ModuleInfo, Modules, ReadyError, Source};
     use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};
@@ -1536,7 +1537,7 @@ pub(crate) mod tests {
         let mut x = mx(|_| Vec::new()).await;
         let i = module(&x.d, "aa", UP_SLEEP);
         x.adopt(i.clone()).unwrap();
-        let added = Event::Invalidated { resource: "modules".into(), reason: "added".into() };
+        let added = Event::Invalidated { resource: Resource::Modules.into(), reason: "added".into() };
         assert!(std::iter::from_fn(|| x.tap.try_recv().ok()).any(|e| *e == added));
         x.expect("aa", Starting).await;
         let pid = x.up("aa").await;
@@ -1838,7 +1839,7 @@ pub(crate) mod tests {
         let c = x.m.claim("aa").await.unwrap();
         x.expect("aa", Stopped).await;
         c.retire().await.unwrap();
-        let removed = Event::Invalidated { resource: "modules".into(), reason: "removed".into() };
+        let removed = Event::Invalidated { resource: Resource::Modules.into(), reason: "removed".into() };
         assert!(std::iter::from_fn(|| x.tap.try_recv().ok()).any(|e| *e == removed));
         assert!(!alive(pid) && x.m.list().is_empty() && x.reg.manifest("aa").is_none());
         assert_eq!(x.m.start("aa").await, Err(ActionError::NotFound));

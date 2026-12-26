@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 
 use super::Modules;
 use super::install::unremoved;
-use crate::bus::{Bus, Event};
+use crate::bus::{Bus, Event, Resource};
 use crate::data::CoreData;
 use crate::grant::{self, Granted};
 use crate::log;
@@ -36,9 +36,6 @@ const UNCHECKED: &str = "правило ещё не проверено";
 const LISTENING: &str = "порт слушает другой процесс";
 const GONE: &str = "правила больше нет в настройках роутера";
 const CLOSED: &str = "порт закрыли в панели";
-
-/// Ключ инвалидации панели.
-pub const RESOURCE: &str = "ports";
 
 /// Ключ заявки; в `core.json` — `"tcp/2053"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -669,7 +666,7 @@ impl Inner {
             Ok::<(), std::convert::Infallible>(())
         });
         if r.await.map_err(|e| format!("core.json: {e}"))? == Changed::Written {
-            self.bus.publish(Event::Invalidated { resource: RESOURCE.to_owned(), reason: "changed".to_owned() });
+            self.bus.publish(Event::Invalidated { resource: Resource::Ports.into(), reason: "changed".to_owned() });
         }
         Ok(())
     }
@@ -1739,7 +1736,7 @@ mod tests {
     async fn ports_claims_invalidate_panel() {
         let mut x = px().await;
         x.go(None, &[]);
-        let told = |x: &mut P| std::iter::from_fn(|| x.tap.try_recv().ok()).filter(|e| **e == Event::Invalidated { resource: "ports".into(), reason: "changed".into() }).count();
+        let told = |x: &mut P| std::iter::from_fn(|| x.tap.try_recv().ok()).filter(|e| **e == Event::Invalidated { resource: Resource::Ports.into(), reason: "changed".into() }).count();
         assert_eq!(x.put("hello", 2053).await.unwrap().0, PortState::NotApplied);
         assert_eq!(told(&mut x), 1);
         x.put("hello", 2053).await.unwrap();

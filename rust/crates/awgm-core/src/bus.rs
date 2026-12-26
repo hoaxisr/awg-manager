@@ -9,18 +9,71 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use awgm_proto::events::CoreEvent;
+use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
 use tokio::sync::mpsc;
 
 /// Буфер подписчика (как `HOOKS_CAP`, П4).
 pub const EVENTS_CAP: usize = 64;
 
+/// Ключ ядра в инвалидации панели. Набор закрытый: фронт знает его весь.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resource {
+    Modules,
+    Ports,
+    Publications,
+    Settings,
+    Tunnels,
+}
+
+/// Ключ модуля: только объявленный в его манифесте, а такой начинается с `<имя>.` (`Manifest::parse`) и с
+/// ключом ядра не совпадёт.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleKey(String);
+
+impl ModuleKey {
+    pub fn declared(m: &Manifest, key: &str) -> Option<ModuleKey> {
+        m.resources.iter().find(|r| *r == key).cloned().map(ModuleKey)
+    }
+}
+
+/// Произвольную строку не вмещает: ключ ядра — из `Resource`, модуля — из его манифеста.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Key {
+    Core(Resource),
+    Module(ModuleKey),
+}
+
+impl Key {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Key::Core(Resource::Modules) => "modules",
+            Key::Core(Resource::Ports) => "ports",
+            Key::Core(Resource::Publications) => "publications",
+            Key::Core(Resource::Settings) => "settings",
+            Key::Core(Resource::Tunnels) => "tunnels",
+            Key::Module(k) => &k.0,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn module(key: &str) -> Key {
+        Key::Module(ModuleKey(key.to_owned()))
+    }
+}
+
+impl From<Resource> for Key {
+    fn from(r: Resource) -> Key {
+        Key::Core(r)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Core(CoreEvent),
     /// Событие одному модулю: другим о нём знать незачем.
     Module { to: ModuleName, event: CoreEvent },
-    Invalidated { resource: String, reason: String },
+    Invalidated { resource: Key, reason: String },
     Stream { name: String, data: serde_json::Value },
 }
 
@@ -180,7 +233,7 @@ mod tests {
     use std::time::Duration;
 
     fn ev(n: u32) -> Event {
-        Event::Invalidated { resource: "r".into(), reason: n.to_string() }
+        Event::Invalidated { resource: Key::module("r"), reason: n.to_string() }
     }
 
     fn viewers(present: bool) -> Event {

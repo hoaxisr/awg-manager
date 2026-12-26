@@ -22,7 +22,7 @@ use awgm_proto::name::ModuleName;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::bus::{Bus, Event};
+use crate::bus::{Bus, Event, Resource};
 use crate::log;
 use crate::tunnel::supervisor::Tunnels;
 use sup::Cmd;
@@ -281,7 +281,7 @@ impl Slot {
 
 /// Модуль отпущен: состояние прежнее, а «Запустить» снова применимо.
 fn released() -> Event {
-    Event::Invalidated { resource: "modules".to_owned(), reason: "released".to_owned() }
+    Event::Invalidated { resource: Resource::Modules.into(), reason: "released".to_owned() }
 }
 
 /// Замок не держится через `await`; отравление — паника в коротком участке, данные годны.
@@ -394,7 +394,7 @@ impl Modules {
             r.slots.insert(slot.name().clone(), slot.clone());
         }
         slot.log_broken();
-        env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "added".to_owned() });
+        env.bus.publish(Event::Invalidated { resource: Resource::Modules.into(), reason: "added".to_owned() });
         Ok(())
     }
 
@@ -663,7 +663,7 @@ impl Claim {
             self.retired = true;
         }
         slot.log_broken();
-        env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "replaced".to_owned() });
+        env.bus.publish(Event::Invalidated { resource: Resource::Modules.into(), reason: "replaced".to_owned() });
         Ok(())
     }
 
@@ -686,7 +686,7 @@ impl Claim {
             lock(&x.hands).remove(self.slot.name())
         };
         if let Some(env) = &x.env {
-            env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "removed".to_owned() });
+            env.bus.publish(Event::Invalidated { resource: Resource::Modules.into(), reason: "removed".to_owned() });
         }
         if let Some(h) = hand {
             let _ = h.tx.send(Cmd::Shutdown);

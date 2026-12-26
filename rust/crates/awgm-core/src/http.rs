@@ -40,13 +40,13 @@ use crate::auth::Auth;
 use crate::auth::access::{Access, AuthEdit, Credentials};
 use crate::auth::limit::Peer;
 use crate::auth::session::COOKIE;
-use crate::bus::{Bus, Event, Sub, SubKind};
+use crate::bus::{Bus, Event, Key, Resource, Sub, SubKind};
 use crate::coresock::{port_refused, publication_refused};
 use crate::guard::{self, Entry};
 use crate::module::disk::{self, ARCH};
 use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer, OpError, Pending, Refused, Removal, Settings};
-use crate::module::ports::{self, PortKey, Ports};
+use crate::module::ports::{PortKey, Ports};
 use crate::module::publications::{Overview, Publications};
 use crate::module::{ActionError, ModuleInfo, Modules, Source, proxy};
 use crate::tunnel::observe::State as TunnelState;
@@ -980,8 +980,8 @@ fn no_events() -> Response {
     ([(CONTENT_TYPE, "text/event-stream"), (CACHE_CONTROL, "no-cache")], format!("retry: {}\n\n", SSE_RETRY.as_millis())).into_response()
 }
 
-fn invalidated(resource: &str, reason: impl Serialize) -> sse::Event {
-    let data = serde_json::json!({ "resource": resource, "reason": reason });
+fn invalidated(resource: &Key, reason: impl Serialize) -> sse::Event {
+    let data = serde_json::json!({ "resource": resource.as_str(), "reason": reason });
     sse::Event::default().event("resource:invalidated").data(data.to_string())
 }
 
@@ -991,10 +991,10 @@ fn panel_frame(e: &Event) -> Option<sse::Event> {
     Some(match e {
         Event::Invalidated { resource, reason } => invalidated(resource, reason),
         Event::Stream { name, data } => sse::Event::default().event(name).data(data.to_string()),
-        Event::Core(CoreEvent::TunnelChanged { .. }) => invalidated("tunnels", "changed"),
-        Event::Core(CoreEvent::TunnelDeleted { .. }) => invalidated("tunnels", "deleted"),
-        Event::Core(CoreEvent::ModuleChanged { state, .. }) => invalidated("modules", state),
-        Event::Module { event: CoreEvent::PortChanged { state, .. }, .. } => invalidated(ports::RESOURCE, state),
+        Event::Core(CoreEvent::TunnelChanged { .. }) => invalidated(&Resource::Tunnels.into(), "changed"),
+        Event::Core(CoreEvent::TunnelDeleted { .. }) => invalidated(&Resource::Tunnels.into(), "deleted"),
+        Event::Core(CoreEvent::ModuleChanged { state, .. }) => invalidated(&Resource::Modules.into(), state),
+        Event::Module { event: CoreEvent::PortChanged { state, .. }, .. } => invalidated(&Resource::Ports.into(), state),
         Event::Core(_) | Event::Module { .. } => return None,
     })
 }
@@ -1749,7 +1749,7 @@ mod tests {
         let (mut body, mut buf) = (x.events().await, Vec::new());
         let (n, v) = frame(&mut body, &mut buf).await;
         assert_eq!((n.as_str(), v), ("connected", json!({"instanceId": x.w.bus.instance_id(), "version": crate::VERSION})));
-        x.w.bus.publish(Event::Invalidated { resource: "hello.note".into(), reason: "saved".into() });
+        x.w.bus.publish(Event::Invalidated { resource: Key::module("hello.note"), reason: "saved".into() });
         assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "hello.note", "reason": "saved"})));
         let id: TunnelId = "t-abcdef".parse().unwrap();
         x.w.bus.publish(Event::Core(CoreEvent::IfaceChanged { id: "Wireguard2".into(), hook: awgm_proto::events::HookName::IfCreated }));
@@ -1766,6 +1766,8 @@ mod tests {
         assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "ports", "reason": "not_applied"})));
         x.w.bus.publish(Event::Core(CoreEvent::ModuleChanged { name: "hello".parse().unwrap(), state: ModuleState::Failed }));
         assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "modules", "reason": "failed"})));
+        x.w.bus.publish(Event::Invalidated { resource: Resource::Publications.into(), reason: "changed".into() });
+        assert_eq!(frame(&mut body, &mut buf).await, ("resource:invalidated".into(), json!({"resource": "publications", "reason": "changed"})));
     }
 
     // Мутация: потоки модулей как `resource:invalidated` → красный.
@@ -2215,7 +2217,7 @@ mod tests {
             x.logged(n).await;
         }
         x.t.sync().await;
-        x.w.bus.publish(Event::Invalidated { resource: "end".into(), reason: "r".into() });
+        x.w.bus.publish(Event::Invalidated { resource: Key::module("end"), reason: "r".into() });
         for want in ["pingcheck", "pingcheck", "pingcheck", "resource:invalidated"] {
             let (name, v) = frame(&mut body, &mut buf).await;
             assert_eq!(name, want, "{v}");
