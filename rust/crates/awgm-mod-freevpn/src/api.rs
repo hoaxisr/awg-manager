@@ -57,6 +57,9 @@ use crate::warp::{
 };
 use crate::warp_http::{self, CreateNewParams, RegisterParams};
 
+mod status;
+use status::status;
+
 pub const NAME: &str = "freevpn";
 pub const RESOURCE_STATE: &str = "freevpn.state";
 pub const STREAM_SCAN: &str = "freevpn.scan";
@@ -356,12 +359,12 @@ impl St {
         }
     }
 
-    /// Инвалидация `freevpn.state`; остановка модуля ответа ядра не ждёт.
+    /// Инвалидация состояния и карточки; остановка модуля ответа ядра не ждёт.
     pub async fn publish(&self, reason: &str) {
         tokio::select! {
             biased;
             () = self.fetch.stopped() => {}
-            () = runtime::publish_resource(&self.core, RESOURCE_STATE, reason) => {}
+            () = crate::card::publish_state(&self.core, reason) => {}
         }
     }
 
@@ -398,6 +401,7 @@ pub fn router(st: St) -> Router {
     Router::new()
         .route(STATUS_PATH, get(status))
         .route("/api/m/freevpn/state", get(state_get))
+        .route("/api/m/freevpn/card", get(crate::card::get))
         .route("/api/m/freevpn/targets", get(targets_get))
         .route("/api/m/freevpn/account/register", post(account_register))
         .route("/api/m/freevpn/account/import", post(account_import))
@@ -482,7 +486,7 @@ async fn same_version(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-fn require_ready(st: &St) -> Result<(), Fail> {
+pub(crate) fn require_ready(st: &St) -> Result<(), Fail> {
     if st.ready.load(Ordering::SeqCst) {
         return Ok(());
     }
@@ -740,20 +744,6 @@ async fn abort_pending_create(
     if queued {
         st.wake_retire(create_route);
     }
-}
-
-#[derive(Serialize)]
-struct StatusOut {
-    module: &'static str,
-    ready: bool,
-}
-
-async fn status(State(st): State<St>) -> Result<Json<StatusOut>, Fail> {
-    require_ready(&st)?;
-    Ok(Json(StatusOut {
-        module: NAME,
-        ready: true,
-    }))
 }
 
 #[derive(Serialize)]
@@ -2146,7 +2136,7 @@ async fn get_warp_stop(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs::OpenOptions;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
@@ -2172,7 +2162,7 @@ mod tests {
     use crate::scanner_exec::ScannerRuntime;
     use crate::warp::{self, TokenOrigin, WARP_PEER_PUBLIC_KEY, WarpAccount};
 
-    async fn test_state(name: &str) -> (TmpDir, FakeCore, St) {
+    pub(crate) async fn test_state(name: &str) -> (TmpDir, FakeCore, St) {
         test_state_with_fetch(name, FetchClient::new(None, None)).await
     }
 
@@ -2312,7 +2302,7 @@ mod tests {
         .to_string()
     }
 
-    fn sample_account(id: &str) -> WarpAccount {
+    pub(crate) fn sample_account(id: &str) -> WarpAccount {
         let (priv_k, pub_k) = warp::keypair_from_secret_bytes([51u8; 32]);
         WarpAccount {
             id: id.to_owned(),
@@ -2417,7 +2407,7 @@ mod tests {
         fake.rule("POST", "/tunnels", 201, json!({"id": "t-abrt22"}));
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<String>();
         fake.on("POST", "/events", move |rec| {
-            if let Some(reason) = rec.body["reason"].as_str() {
+            if let Some(reason) = rec.body["reason"].as_str().filter(|_| rec.body["resource"] == "freevpn.state") {
                 let _ = ev_tx.send(reason.to_owned());
             }
         });

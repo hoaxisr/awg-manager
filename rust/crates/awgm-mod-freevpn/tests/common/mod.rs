@@ -624,8 +624,11 @@ impl H {
 
     pub fn hits(&self, method: &str, path: &str) -> mpsc::UnboundedReceiver<Recorded> {
         let (tx, rx) = mpsc::unbounded_channel();
+        // Карточка идёт следом за каждым `freevpn.state`: тесты событий считают без неё (`tests/card.rs`).
         self.fake.on(method, path, move |r| {
-            let _ = tx.send(r.clone());
+            if r.body["resource"] != "freevpn.card" {
+                let _ = tx.send(r.clone());
+            }
         });
         rx
     }

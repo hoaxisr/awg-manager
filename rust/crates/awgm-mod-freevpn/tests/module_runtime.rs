@@ -3429,7 +3429,7 @@ fn freevpn_manifest_matches_code_and_logs_only_via_log() {
             path: "bin/awgm-warpscout".into(),
         }]
     );
-    assert_eq!(m.resources, [RESOURCE_STATE]);
+    assert_eq!(m.resources, [RESOURCE_STATE, "freevpn.card"]);
     assert_eq!(m.streams, [STREAM_SCAN, STREAM_FIND_JUNK, STREAM_GET_WARP]);
     assert_eq!(
         m.menu,
@@ -7939,7 +7939,7 @@ async fn failed_during_search_is_dropped() {
     let mut reads = h.hits("GET", "/tunnels");
     check_event(&h, "t-barrie", CheckEvent::Failed);
     settled(&h, &mut reads, 1).await;
-    let started = h.fake.requests().iter().filter(|r| r.body["reason"] == "get_warp_started").count();
+    let started = h.fake.requests().iter().filter(|r| r.body["reason"] == "get_warp_started" && r.body["resource"] != "freevpn.card").count();
     assert_eq!((started, put_bodies(&h).len()), (1, 0));
     assert_eq!(m.stop().await, exit::OK);
 }
