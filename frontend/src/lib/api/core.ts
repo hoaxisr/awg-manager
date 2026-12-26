@@ -1,6 +1,7 @@
 // Транспорт к ядру 3.0 (panel.md B16, B17): успех — голое тело, ошибка — плоское {code,message,details?}
 // (ADR-0008). Клиент 2.x (client.ts) со своим конвертом живёт отдельно.
 import { m } from '$lib/i18n';
+import { noteServerDate } from '$lib/utils/serverClock';
 
 export class ApiError extends Error {
 	constructor(
@@ -62,6 +63,8 @@ export async function coreFetch<T>(path: string, init: CoreInit = {}): Promise<T
 		keepalive,
 		...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
 	});
+	// «Сколько прошло» считается по часам роутера.
+	noteServerDate(res.headers.get('date'));
 	// Чтение и разбор порознь: отмена и обрыв на чтении — не «ответ не разобрался».
 	const text = await res.text();
 	if (!res.ok) {

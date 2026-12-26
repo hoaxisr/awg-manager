@@ -61,7 +61,7 @@ const menuItems = () => screen.queryAllByRole('menuitem').map((i) => i.textConte
 
 beforeEach(() => {
 	vi.resetAllMocks();
-	h.listModules.mockResolvedValue([{ name: 'freevpn', title: { ru: 'Бесплатные VPN', en: 'Free VPN' } }]);
+	h.listModules.mockResolvedValue([{ name: 'freevpn', title: { ru: 'Бесплатные VPN', en: 'Free VPN' }, menu: [] }]);
 });
 
 describe('список туннелей', () => {
@@ -83,7 +83,7 @@ describe('список туннелей', () => {
 		await waitFor(() => expect(row('Free').textContent).toContain('создан компонентом Бесплатные VPN'));
 		// Строки компонента в списке нет — само имя.
 		expect(row('Broken').textContent).toContain('создан компонентом nobody');
-		expect(row('Broken').textContent).toMatch(/Ошибка.*Изменения не применены · нет модуля ядра/);
+		expect(row('Broken').textContent).toMatch(/Ошибка.*Изменения не применены\s·\sнет модуля ядра/);
 	});
 
 	it('tunnels_list_no_dead_actions: в меню только «Изменить», «Проверить связь», «Удалить»', async () => {
@@ -129,6 +129,23 @@ describe('список туннелей', () => {
 		await openMenu('WARP');
 		await fireEvent.click(screen.getByRole('menuitem', { name: 'Проверить связь' }));
 		await waitFor(() => expect(h[kind]).toHaveBeenCalledWith(text));
+	});
+
+	it.each([
+		['список', Page],
+		['«Обзор»', TunnelsCard],
+	] as const)('%s: после удачи переключатель занят до перечитывания списка', async (_, C) => {
+		let done!: () => void;
+		h.stop.mockResolvedValue(undefined);
+		h.refetch.mockReturnValue(new Promise<void>((ok) => (done = ok)));
+		set([tunnel()]);
+		render(C);
+		const box = screen.getByRole<HTMLInputElement>('checkbox', { name: 'WARP' });
+		await fireEvent.click(box);
+		await waitFor(() => expect(h.refetch).toHaveBeenCalled());
+		expect(box.disabled).toBe(true);
+		done();
+		await waitFor(() => expect(box.disabled).toBe(false));
 	});
 
 	it('удаление — только после подтверждения', async () => {
@@ -187,7 +204,8 @@ describe('«Обзор» и список', () => {
 		set([tunnel(over)]);
 		const list = render(Page);
 		const cell = list.container.querySelector('td.col-state')!;
-		const state = [cell.querySelector('.state')!.textContent, cell.querySelector('.sub')?.textContent?.replace(' · ', '')];
+		cell.querySelector('.sub-dot')?.remove();
+		const state = [cell.querySelector('.state')!.textContent, cell.querySelector('.sub')?.textContent];
 		list.unmount();
 		const card = render(TunnelsCard);
 		expect([card.container.querySelector('.badge')!.textContent!.trim(), card.container.querySelector('.note')?.textContent]).toEqual(state);

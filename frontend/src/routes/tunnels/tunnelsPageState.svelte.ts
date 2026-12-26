@@ -2,7 +2,8 @@
 // (подсказка `tunnels` перечитывает список), своих переворотов здесь нет.
 import * as api from '$lib/api/tunnels';
 import type { Tunnel } from '$lib/api/tunnels';
-import { listModules, type ModuleRow } from '$lib/api/coreModules';
+import { fromStore } from 'svelte/store';
+import { modules } from '$lib/stores/modules';
 import type { RowBusy } from '$lib/components/tunnels/sections/awgRows';
 import { setTunnelEnabled } from '$lib/utils/setTunnelEnabled';
 import { locale, m } from '$lib/i18n';
@@ -13,17 +14,10 @@ export class TunnelsPageState {
 	busy = $state<Record<string, RowBusy>>({});
 	endpointVisible = $state<Record<string, boolean>>({});
 	deleteTarget = $state<Tunnel | null>(null);
-	#modules = $state<ModuleRow[]>([]);
+	#modules = fromStore(modules);
 
-	constructor() {
-		// Только названия для метки: не пришли — в метке имя модуля.
-		void listModules().then(
-			(rows) => (this.#modules = rows),
-			() => {},
-		);
-	}
-
-	moduleTitle = (name: string): string => this.#modules.find((r) => r.name === name)?.title[locale.current] ?? name;
+	// Только названия для метки: не пришли — в метке имя модуля.
+	moduleTitle = (name: string): string => this.#modules.current.data?.find((r) => r.name === name)?.title[locale.current] ?? name;
 
 	toggleEndpoint = (id: string): void => {
 		this.endpointVisible[id] = !this.endpointVisible[id];

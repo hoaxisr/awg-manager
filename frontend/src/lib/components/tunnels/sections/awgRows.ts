@@ -42,7 +42,8 @@ export function awgKind(t: Tunnel): string {
 
 /** Пометка «не применено» и причина ошибки — рядом с состоянием. */
 export function stateDetail(t: Tunnel): string | undefined {
-	return [tunnelStatus(t).note?.(), t.reason].filter(Boolean).join(' · ') || undefined;
+	// Пробел после точки неразрывный: при переносе она не повисает в конце строки.
+	return [tunnelStatus(t).note?.(), t.reason].filter(Boolean).join(' ·\u00a0') || undefined;
 }
 
 /** Ядро отвечает на проверку только поднятому включённому туннелю, прочим откажет всегда. */
@@ -80,7 +81,7 @@ export function awgRows(list: Tunnel[], h: AwgRowHandlers, view: AwgRowView): Tu
 			type: awgKind(t),
 			typeSub: [backendLabel(t.backend), t.createdBy && m.tunnels_created_by({ name: view.moduleTitle(t.createdBy) })]
 				.filter(Boolean)
-				.join(' · '),
+				.join(' ·\u00a0'),
 			notDefaultRoute: !t.defaultRoute,
 			server: t.peer.endpoint
 				? { ...splitEndpoint(t.peer.endpoint), hidden: !view.endpointVisible[t.id], ontoggle: () => h.toggleEndpoint(t.id) }
