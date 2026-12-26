@@ -1744,7 +1744,8 @@ mod tests {
     #[tokio::test]
     async fn modules_list_entry_only_with_index_js() {
         let mut x = hx().await;
-        let d = x.d.join("mods");
+        // Каталог модулей — тот, из которого раздаёт `gate`.
+        let d = x.d.join("panel/opt/lib/awg-manager/modules");
         let at = |name: &str, contract: Option<u32>| {
             let mut i = test_module(&d, name, "exec sleep 1000");
             let m = Arc::make_mut(&mut i.manifest);
@@ -1764,7 +1765,21 @@ mod tests {
         for p in [&own_ui, &old_ui] {
             std::fs::write(p.join("index.js"), "").unwrap();
         }
-        let m = x.registry(Registry::new(vec![own, old, foo]).unwrap());
+        #[allow(unused_mut, reason = "без `dev` добавлять нечего")]
+        let mut all = vec![own, old, foo];
+        // `serve --module` dev-ядра: каталога версии раздача не видит — адреса нет.
+        #[cfg(feature = "dev")]
+        {
+            let (mut flag, ui) = at("x-dev", Some(1));
+            std::fs::write(ui.join("index.js"), "").unwrap();
+            if let Found::Ok(i) = &mut flag {
+                i.source = Source::Flag;
+            }
+            all.push(flag);
+        }
+        let m = x.registry(Registry::new(all).unwrap());
+        let (panel, gate) = x.gate();
+        gate.open(x.app.clone(), x.access.auth.clone(), m.clone());
         let entries = async || {
             let (_, v) = x.call("GET", "/api/modules", None).await;
             v.as_array().unwrap().iter().filter_map(|r| Some(json!([r["name"], r.get("entry")?]))).collect::<Vec<_>>()
@@ -1774,6 +1789,11 @@ mod tests {
         for file in ["index.js", "index.js.gz"] {
             std::fs::write(ui.join(file), "").unwrap();
             assert_eq!(entries().await, want, "{file}");
+            // По названному адресу вход отдаётся.
+            let peer = Peer { remote: "192.168.1.5:40000".parse().unwrap(), local: "192.168.1.1:80".parse().unwrap() };
+            let mut r = Request::builder().uri("/_x/x-foo/0.4.1/index.js").header("accept-encoding", "gzip").extension(ConnectInfo(peer));
+            r = r.header("host", "192.168.1.1");
+            assert_eq!(panel.clone().oneshot(r.body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK, "{file}");
             std::fs::remove_file(ui.join(file)).unwrap();
             assert_eq!(entries().await, Vec::<Value>::new(), "без {file}");
         }

@@ -457,7 +457,8 @@ impl Modules {
                     pages: s
                         .found
                         .installed()
-                        .filter(|i| s.name().is_third_party() && i.manifest.compatible(crate::VERSION))
+                        // Вне каталога модулей (`serve --module`) раздача версию не найдёт.
+                        .filter(|i| s.name().is_third_party() && i.source == Source::Disk && i.manifest.compatible(crate::VERSION))
                         .map(|i| i.dir.with_file_name(&i.manifest.version)),
                 }
             })
