@@ -39,7 +39,7 @@ macro_rules! resources {
     };
 }
 
-resources!(Modules => "modules", Ports => "ports", Publications => "publications", Settings => "settings", Tunnels => "tunnels");
+resources!(Listen => "listen", Modules => "modules", Ports => "ports", Publications => "publications", Settings => "settings", Tunnels => "tunnels");
 
 /// Ключ модуля: только объявленный в его манифесте, а такой начинается с `<имя>.` (`Manifest::parse`) и с
 /// ключом ядра не совпадёт.

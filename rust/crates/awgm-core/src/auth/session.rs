@@ -293,11 +293,8 @@ impl State {
         self.live.values().map(|s| s.seen + ttl).min()
     }
 
-    /// 32 случайных байта, hex.
     fn secret(&self) -> String {
-        let mut b = [0; 32];
-        (&self.urandom).read_exact(&mut b).expect("чтение /dev/urandom не отказывает");
-        hex(&b)
+        secret(&self.urandom)
     }
 
     /// Файл — вход в сессию не держит: она уже в памяти.
@@ -373,6 +370,13 @@ async fn expire(state: Weak<Mutex<State>>, mut woken: watch::Receiver<()>) {
             _ = woken.changed() => {}
         }
     }
+}
+
+/// 32 случайных байта, hex.
+pub(crate) fn secret(mut urandom: &File) -> String {
+    let mut b = [0; 32];
+    urandom.read_exact(&mut b).expect("чтение /dev/urandom не отказывает");
+    hex(&b)
 }
 
 fn hash(secret: &str) -> String {

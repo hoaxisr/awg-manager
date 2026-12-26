@@ -19,7 +19,7 @@ use crate::testutil::{by_itself, lines, warns};
 
 const LIST: &str = "/rci/show/interface/";
 
-fn lo(n: u8, port: u16) -> SocketAddrV4 {
+pub(super) fn lo(n: u8, port: u16) -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, n), port)
 }
 
@@ -30,17 +30,19 @@ fn stored(d: &TmpDir, listen: Value) -> StoreHandle<CoreData> {
 }
 
 /// Панель на `Bridge0`; карта — от фейка RCI, где адрес `Bridge0` — `address`.
-struct Panel {
-    f: FakeNdms,
-    listen: Listen,
-    ifaces: Ifaces,
-    bus: Bus,
-    port: u16,
+pub(super) struct Panel {
+    pub f: FakeNdms,
+    pub listen: Listen,
+    pub ifaces: Ifaces,
+    pub bus: Bus,
+    pub store: StoreHandle<CoreData>,
+    pub conns: Conns,
+    pub port: u16,
     chunks: mpsc::UnboundedSender<&'static str>,
-    _d: TmpDir,
+    pub d: TmpDir,
 }
 
-async fn unattached(address: &str, fixed: Option<SocketAddrV4>, port: u16) -> Panel {
+pub(super) async fn unattached(address: &str, fixed: Option<SocketAddrV4>, port: u16) -> Panel {
     let d = TmpDir::new("listen");
     let f = FakeNdms::start(KN1810).await;
     f.set_iface("Bridge0", json!({"address": address}));
@@ -49,21 +51,36 @@ async fn unattached(address: &str, fixed: Option<SocketAddrV4>, port: u16) -> Pa
     let (chunks, rx) = mpsc::unbounded_channel();
     let bus = Bus::new("x".into());
     log::take_lines();
-    let listen = spawn(first(fixed, &store).unwrap(), store, Conns::new(streaming(rx), Limits::PANEL), bus.clone());
-    Panel { f, listen, ifaces, bus, port, chunks, _d: d }
+    let conns = Conns::new(streaming(rx), Limits::PANEL);
+    let listen = spawn(first(fixed, &store).unwrap(), store.clone(), conns.clone(), bus.clone());
+    Panel { f, listen, ifaces, bus, store, conns, port, chunks, d }
 }
 
 /// То же после первого списка, как в `serve_with`.
-async fn panel(address: &str) -> Panel {
-    let p = unattached(address, None, free_port()).await;
+pub(super) async fn panel_on(address: &str, port: u16) -> Panel {
+    let p = unattached(address, None, port).await;
     p.ifaces.snapshot(Duration::ZERO).await.unwrap();
     p.listen.attach(p.ifaces.clone()).await;
     p.f.clear();
     p
 }
 
+pub(super) async fn panel(address: &str) -> Panel {
+    panel_on(address, free_port()).await
+}
+
+/// Первый список роутер не отдал и дальше не отдаёт.
+async fn first_list_failed() -> Panel {
+    let p = unattached("127.0.0.2", None, free_port()).await;
+    p.f.get_rule(LIST, Reply::Http { status: 500, detail: "" });
+    assert!(p.ifaces.snapshot(Duration::ZERO).await.is_err());
+    p.listen.attach(p.ifaces.clone()).await;
+    assert_eq!(p.addresses().await, [p.at(1)]);
+    p
+}
+
 impl Panel {
-    fn at(&self, n: u8) -> SocketAddrV4 {
+    pub fn at(&self, n: u8) -> SocketAddrV4 {
         lo(n, self.port)
     }
 
@@ -73,14 +90,19 @@ impl Panel {
         self.bus.publish(Event::Core(CoreEvent::IfaceChanged { id: id.into(), hook: name }));
     }
 
-    fn address(&self, id: &str, address: &str) {
+    pub fn address(&self, id: &str, address: &str) {
         self.hook(HookKind::IfIpChanged, HookName::IfIpChanged, id, address);
     }
 
-    async fn listens(&self, want: &[SocketAddrV4]) {
+    pub async fn addresses(&self) -> Vec<SocketAddrV4> {
+        self.listen.view().await.unwrap().addresses
+    }
+
+    pub async fn listens(&self, want: &[SocketAddrV4]) {
+        let want = want.iter().copied().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         let bound = std::time::Instant::now();
-        while self.listen.addresses().await != want {
-            assert!(bound.elapsed() < Duration::from_secs(10), "не дождались {want:?}: {:?}", self.listen.addresses().await);
+        while self.addresses().await != want {
+            assert!(bound.elapsed() < Duration::from_secs(10), "не дождались {want:?}: {:?}", self.addresses().await);
             tokio::task::yield_now().await;
         }
     }
@@ -94,12 +116,12 @@ fn get(at: SocketAddrV4, path: &str) -> Option<TcpStream> {
     }
 }
 
-async fn serves(at: SocketAddrV4) {
+pub(super) async fn serves(at: SocketAddrV4) {
     let c = get(at, "/").unwrap_or_else(|| panic!("{at} не слушается"));
     assert!(reads(&c, "ok").await.starts_with("HTTP/1.1 200 "));
 }
 
-fn refuses(at: SocketAddrV4) {
+pub(super) fn refuses(at: SocketAddrV4) {
     by_itself(|| get(at, "/").is_none());
 }
 
@@ -110,7 +132,7 @@ fn listen_default_bridge0_loopback_2222() {
     assert_eq!((d.listen.port.get(), &d.listen.interfaces[..]), (2222, &["Bridge0".to_owned()][..]));
     assert_eq!(serde_json::to_value(&d).unwrap().get("listen"), None);
     let map: Map = Arc::new(crate::ndms::ifaces::map_from_fixture(r#"{"Bridge0": {"id": "Bridge0", "address": "192.168.1.1"}}"#));
-    let (want, bare) = resolve(d.listen.port, &d.listen.interfaces, &map);
+    let (want, bare) = resolve(&d.listen, &map);
     assert_eq!(want, ["127.0.0.1:2222", "192.168.1.1:2222"].map(|a| a.parse().unwrap()).into());
     assert!(bare.is_empty());
 }
@@ -124,10 +146,10 @@ async fn listen_never_wildcard() {
             p.f.drop_iface("Bridge0");
         }
         let map = p.ifaces.snapshot(Duration::ZERO).await.unwrap();
-        let (want, bare) = resolve(p.port.try_into().unwrap(), &["Bridge0".to_owned()], &map);
-        assert_eq!((want, bare), ([p.at(1)].into(), vec!["Bridge0".to_owned()]), "{address}");
+        let (want, bare) = resolve(&p.store.get().listen, &map);
+        assert_eq!((want, bare), ([p.at(1)].into(), ["Bridge0".to_owned()].into()), "{address}");
         p.listen.attach(p.ifaces.clone()).await;
-        assert_eq!(p.listen.addresses().await, [p.at(1)]);
+        assert_eq!(p.addresses().await, [p.at(1)]);
         refuses(p.at(2));
         serves(p.at(1)).await;
         let w = warns();
@@ -150,10 +172,8 @@ async fn listen_loopback_busy_fails_start() {
 async fn listen_interface_busy_core_works_retry_on_event() {
     let port = free_port();
     let busy = TcpListener::bind(lo(2, port)).unwrap();
-    let p = unattached("127.0.0.2", None, port).await;
-    p.ifaces.snapshot(Duration::ZERO).await.unwrap();
-    p.listen.attach(p.ifaces.clone()).await;
-    assert_eq!(p.listen.addresses().await, [p.at(1)]);
+    let p = panel_on("127.0.0.2", port).await;
+    assert_eq!(p.addresses().await, [p.at(1)]);
     serves(p.at(1)).await;
     let e = lines("E ");
     assert!(matches!(&e[..], [e] if e.contains(&p.at(2).to_string())), "{e:?}");
@@ -202,16 +222,12 @@ async fn listen_destroyed_interface_closes_listener() {
 // Решение 3. Мутация: по событию — только `current()` → красный.
 #[tokio::test(start_paused = true)]
 async fn listen_first_list_failed_reads_on_event() {
-    let p = unattached("127.0.0.2", None, free_port()).await;
-    p.f.get_rule(LIST, Reply::Http { status: 500, detail: "" });
-    assert!(p.ifaces.snapshot(Duration::ZERO).await.is_err());
-    p.listen.attach(p.ifaces.clone()).await;
-    assert_eq!(p.listen.addresses().await, [p.at(1)]);
+    let p = first_list_failed().await;
     // Список не прочитался и по событию: работаем с тем, что есть, до следующего.
     log::take_lines();
     p.address("Bridge0", "127.0.0.2");
     until(|| log::take_lines().iter().any(|l| l.starts_with("W ") && l.contains("список интерфейсов")).then_some(())).await;
-    assert_eq!(p.listen.addresses().await, [p.at(1)]);
+    assert_eq!(p.addresses().await, [p.at(1)]);
     p.f.clear_rules();
     p.address("Bridge0", "127.0.0.2");
     p.listens(&[p.at(1), p.at(2)]).await;
@@ -221,11 +237,7 @@ async fn listen_first_list_failed_reads_on_event() {
 // B4. Мутация: не слушать о списках → красный.
 #[tokio::test(start_paused = true)]
 async fn listen_first_list_failed_opens_on_list_read_by_other() {
-    let p = unattached("127.0.0.2", None, free_port()).await;
-    p.f.get_rule(LIST, Reply::Http { status: 500, detail: "" });
-    assert!(p.ifaces.snapshot(Duration::ZERO).await.is_err());
-    p.listen.attach(p.ifaces.clone()).await;
-    assert_eq!(p.listen.addresses().await, [p.at(1)]);
+    let p = first_list_failed().await;
     p.f.clear_rules();
     settle().await;
     p.f.clear();
@@ -243,9 +255,7 @@ async fn listen_same_list_changes_nothing() {
     let p = panel("127.0.0.2").await;
     let port = free_port();
     let _busy = TcpListener::bind(lo(2, port)).unwrap();
-    let q = unattached("127.0.0.2", None, port).await;
-    q.ifaces.snapshot(Duration::ZERO).await.unwrap();
-    q.listen.attach(q.ifaces.clone()).await;
+    let q = panel_on("127.0.0.2", port).await;
     let before = [p.port, port].map(sockets);
     assert_eq!(before.each_ref().map(|s| s.len()), [2, 2]);
     log::take_lines();
@@ -292,7 +302,7 @@ async fn listen_foreign_event_does_nothing() {
     p.address("Wireguard9", "127.0.0.3");
     settle().await;
     assert_eq!(p.f.requests().len(), 0);
-    assert_eq!(p.listen.addresses().await, [p.at(1)]);
+    assert_eq!(p.addresses().await, [p.at(1)]);
 }
 
 // B5. Мутации: добавлять loopback; читать выбор → красный.
@@ -304,7 +314,7 @@ async fn listen_fixed_serves_exactly_it() {
     p.ifaces.snapshot(Duration::ZERO).await.unwrap();
     p.listen.attach(p.ifaces.clone()).await;
     for _ in 0..2 {
-        assert_eq!(p.listen.addresses().await, [p.at(2)]);
+        assert_eq!(p.addresses().await, [p.at(2)]);
         serves(p.at(2)).await;
         refuses(p.at(1));
         refuses(p.at(3));
