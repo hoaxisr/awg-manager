@@ -15,6 +15,16 @@ pub const MAX_RESPONSE_LIMIT: u64 = 16 << 20;
 pub const DEFAULT_TIMEOUT_SEC: u64 = 30;
 pub const MAX_TIMEOUT_SEC: u64 = 300;
 pub const MAX_REDIRECTS: u8 = 5;
+/// Предел ссылки на сторонний архив.
+pub const URL_MAX: usize = 2048;
+
+/// Ссылка на сторонний архив (installer.md Q10): `https://`, без имени и пароля. Только видимые
+/// ASCII — её показывают перед подтверждением. `local` — разрешена ли `file:///` (П3).
+pub fn url_ok(url: &str, local: bool) -> bool {
+    let host = url.strip_prefix("https://").and_then(|r| r.split(['/', '?', '#']).next());
+    let local = local && url.starts_with("file:///");
+    url.len() <= URL_MAX && url.bytes().all(|b| b.is_ascii_graphic()) && (local || host.is_some_and(|h| !h.is_empty() && !h.contains('@')))
+}
 
 /// Запрос `awgm-fetch request`, одна JSON-строка в stdin (MODULES.md §8).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

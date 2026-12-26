@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use awgm_devkit::auth::{AuthSeed, FakeAuth, Scheme, random_bytes};
 use awgm_devkit::{FakeNdms, KN1810, Reply, SPOOL_FILE, push_hook_line};
-use awgm_proto::catalog::{Archive, Catalog, Entry, FILE_URL_DEV_ONLY};
+use awgm_proto::catalog::{Archive, Catalog, Entry, External, FILE_URL_DEV_ONLY};
 use awgm_proto::manifest::{self, Manifest};
 use awgm_proto::name::ModuleName;
 use awgm_proto::{RUN_DIR, SPOOL_DIR, VERSION, module_sock_file};
@@ -35,7 +35,7 @@ const USAGE: &str = "usage: awgm-devkit up (--module <имя> | --release <ка�
        awgm-devkit hook [--module <имя> | --dir <каталог>] time
        awgm-devkit ndms [--module <имя> | --dir <каталог>]
        awgm-devkit stamp <manifest.json> <версия>
-       awgm-devkit catalog --version <v> --base-url <url> <каталог архивов>
+       awgm-devkit catalog --version <v> --base-url <url> [--external <файл>] <каталог архивов>
        stamp и up: у стороннего модуля (x-…) версия своя, из исходного манифеста
        ключи hook: layer, level, address, system_name
        up без --dir: rust/target/dev/<имя>, с --release — rust/target/dev/.release; данные и
@@ -69,7 +69,8 @@ fn main() -> ExitCode {
         ["hook", rest @ ..] => hook(rest),
         ["ndms", rest @ ..] => rt.block_on(ndms(rest)),
         ["stamp", file, version] => stamp(Path::new(file), version).map(log::out),
-        ["catalog", "--version", v, "--base-url", url, dir] => catalog(v, url, Path::new(dir)).map(|c| log::out(to_json(&c))),
+        ["catalog", "--version", v, "--base-url", url, dir] => catalog(v, url, Path::new(dir), None).map(|c| log::out(to_json(&c))),
+        ["catalog", "--version", v, "--base-url", url, "--external", f, dir] => catalog(v, url, Path::new(dir), Some(Path::new(f))).map(|c| log::out(to_json(&c))),
         _ => Err(USAGE.to_owned()),
     };
     match r {
@@ -103,8 +104,9 @@ fn to_json(c: &Catalog) -> String {
 }
 
 /// Каталог выпуска из вывода `scripts/pack-modules.sh` (`<имя>-<arch>.tar.zst` и `.meta`,
-/// `<имя>.manifest.json`): адрес архива — `<base>/<файл>`. Модули — по имени.
-fn catalog(version: &str, base: &str, dir: &Path) -> Result<Catalog, String> {
+/// `<имя>.manifest.json`): адрес архива — `<base>/<файл>`. Модули — по имени. `external` — файл со
+/// сторонними (`rust/external.json`), без него их нет.
+fn catalog(version: &str, base: &str, dir: &Path, external: Option<&Path>) -> Result<Catalog, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     // Имя файла после `?` или `#` в путь не попало бы.
     if base.starts_with("https://") && base.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#')) {
@@ -144,8 +146,12 @@ fn catalog(version: &str, base: &str, dir: &Path) -> Result<Catalog, String> {
     if mods.is_empty() {
         return Err(format!("{}: архивов <имя>-<arch>.tar.zst нет", dir.display()));
     }
+    let external: Vec<External> = match external {
+        Some(f) => serde_json::from_slice(&std::fs::read(f).map_err(|e| io(f, e))?).map_err(|e| format!("{}: {e}", f.display()))?,
+        None => Vec::new(),
+    };
     // Правила каталога — те же, что у ядра.
-    Catalog::parse(to_json(&Catalog { version: version.to_owned(), modules: mods.into_values().collect() }).as_bytes())
+    Catalog::parse(to_json(&Catalog { version: version.to_owned(), modules: mods.into_values().collect(), external }).as_bytes())
 }
 
 /// Каталоги `up` по умолчанию: `rust/target/dev/<имя>`, у `--release` — `.release` (имя модуля с
@@ -353,7 +359,7 @@ async fn up(repo: &Path, a: UpArgs) -> Result<(), String> {
         }
         What::Release(archives) => {
             let archives = absolute(archives)?;
-            let catalog = catalog(VERSION, &format!("file://{}", archives.display()), &archives)?;
+            let catalog = catalog(VERSION, &format!("file://{}", archives.display()), &archives, None)?;
             catalog.modules.iter().try_for_each(|e| check_sock_len(&dir, &e.name))?;
             // `awgm-fetch` ядро ищет рядом с собой — здесь, как и на роутере.
             Input::Release { core: built(repo, &a.what.bin())?.0, catalog }
@@ -841,7 +847,7 @@ mod tests {
         put_archive(&d, "bb", "mipsel", &["aa"]);
         put_archive(&d, "aa", "mips", &[]);
         put_archive(&d, "aa", "x86_64", &[]);
-        let c = catalog(VERSION, "https://h/r/", &d).unwrap();
+        let c = catalog(VERSION, "https://h/r/", &d, None).unwrap();
         let ar = |f: &str| Archive { url: format!("https://h/r/{f}.tar.zst"), size: 2, unpacked_size: 70, sha256: "ab".repeat(32) };
         let l = |ru: &str, en: &str| manifest::L10n { ru: ru.into(), en: en.into() };
         let entry = |name: &str, group: ShellSection, requires: Vec<ModuleName>, archs: &[&str]| Entry {
@@ -853,7 +859,7 @@ mod tests {
             archives: archs.iter().map(|a| ((*a).to_owned(), ar(&format!("{name}-{a}")))).collect(),
         };
         let modules = vec![entry("aa", ShellSection::Home, vec![], &["mips", "x86_64"]), entry("bb", ShellSection::Rules, vec!["aa".parse().unwrap()], &["mipsel"])];
-        assert_eq!(c, Catalog { version: VERSION.to_owned(), modules });
+        assert_eq!(c, Catalog { version: VERSION.to_owned(), modules, external: vec![] });
     }
 
     // Мутация на правило: снять проверку → свой случай красный.
@@ -893,17 +899,37 @@ mod tests {
             let d = TmpDir::new("cat-bad");
             put_archive(&d, "aa", "mips", &[]);
             f(&d);
-            let e = catalog(version, "https://h/r", &d).expect_err(what);
+            let e = catalog(version, "https://h/r", &d, None).expect_err(what);
             assert!(e.contains(want), "{what}: {e}");
         }
         let d = TmpDir::new("cat-url");
         put_archive(&d, "aa", "mips", &[]);
-        assert!(catalog(VERSION, "http://h/r", &d).unwrap_err().contains("нужен https://"));
+        assert!(catalog(VERSION, "http://h/r", &d, None).unwrap_err().contains("нужен https://"));
         for bad in ["https://h/a b", "https://h/r?k=v", "https://h/r#x", "https://h/r\n"] {
-            assert!(catalog(VERSION, bad, &d).unwrap_err().starts_with("--base-url: "), "{bad:?}");
+            assert!(catalog(VERSION, bad, &d, None).unwrap_err().starts_with("--base-url: "), "{bad:?}");
         }
         // Путь файла — не адрес: в нём они обычные символы.
-        assert!(catalog(VERSION, "file:///a b#?", &d).is_ok());
+        assert!(catalog(VERSION, "file:///a b#?", &d, None).is_ok());
+    }
+
+    // B29. Мутации: файл не прочитан (пусто) → красный; правила каталога к нему не применены → красный.
+    #[test]
+    fn catalog_takes_external_file() {
+        let d = TmpDir::new("cat-ext");
+        put_archive(&d, "aa", "mips", &[]);
+        let f = d.join("external.json");
+        let entry = |name: &str| format!(r#"[{{"name":"{name}","title":{{"ru":"Т","en":"T"}},"description":{{"ru":"","en":""}},"group":"servers","author":"a","archives":{{"mips":"https://h/x"}}}}]"#);
+        std::fs::write(&f, entry("x-foo")).unwrap();
+        let c = catalog(VERSION, "https://h/r", &d, Some(&f)).unwrap();
+        assert_eq!((c.external.len(), c.external[0].name.as_str()), (1, "x-foo"));
+        std::fs::write(&f, entry("foo")).unwrap();
+        assert!(catalog(VERSION, "https://h/r", &d, Some(&f)).unwrap_err().contains("\"foo\""));
+        std::fs::write(&f, "{").unwrap();
+        assert!(catalog(VERSION, "https://h/r", &d, Some(&f)).unwrap_err().contains("external.json: "));
+        assert!(catalog(VERSION, "https://h/r", &d, Some(&d.join("нет"))).is_err());
+        // Файл репозитория проходит те же правила.
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../external.json");
+        catalog(VERSION, "https://h/r", &d, Some(&repo)).unwrap();
     }
 
     // Мутации: `--module` и `--release` вместе приняты; ни одного — принято → красный.

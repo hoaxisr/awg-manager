@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fetch::is_sha256;
+use crate::fetch::{is_sha256, url_ok};
 use crate::manifest::{L10n, ShellSection};
 use crate::name::ModuleName;
 
@@ -18,6 +18,21 @@ pub const FILE_URL_DEV_ONLY: &str = "ссылка file:/// только в dev-�
 pub struct Catalog {
     pub version: String,
     pub modules: Vec<Entry>,
+    /// Сторонние в нашем списке (B29): ядро только показывает, ставятся они по ссылке (`probe`).
+    #[serde(default)]
+    pub external: Vec<External>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct External {
+    pub name: ModuleName,
+    pub title: L10n,
+    pub description: L10n,
+    pub group: ShellSection,
+    pub author: String,
+    /// Архитектура → постоянная ссылка на последний выпуск автора.
+    pub archives: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +124,27 @@ impl Catalog {
                 }
             }
         }
+        let mut seen = BTreeSet::new();
+        for e in &self.external {
+            let at = format!("каталог: {}", e.name);
+            if !e.name.is_third_party() {
+                return Err(format!("каталог: external.name = {:?}: нужно имя стороннего модуля (x-…)", e.name.as_str()));
+            }
+            if !seen.insert(e.name.as_str()) {
+                return Err(format!("каталог: external.name = {:?}: имя повторено", e.name.as_str()));
+            }
+            if e.author.trim().is_empty() {
+                return Err(format!("{at}.author: пусто"));
+            }
+            if e.archives.is_empty() {
+                return Err(format!("{at}.archives: пусто"));
+            }
+            // `file:///` выпускное ядро отвергает при загрузке каталога, как у своих архивов.
+            if let Some((arch, _)) = e.archives.iter().find(|(_, url)| !url_ok(url, true)) {
+                // Ссылка в текст не идёт: в ней бывает строка запроса.
+                return Err(format!("{at}.archives.{arch}: нужна ссылка https:// или file:///"));
+            }
+        }
         // Цикл: обход в глубину по `requires`, `path` — текущая цепочка.
         fn walk<'a>(c: &'a Catalog, n: &'a ModuleName, path: &mut Vec<&'a str>, done: &mut BTreeSet<&'a str>) -> Result<(), String> {
             if done.contains(n.as_str()) {
@@ -177,6 +213,7 @@ mod tests {
         let ar = |u: &str| Archive { url: u.into(), size: 1000, unpacked_size: 4000, sha256: H.into() };
         let want = Catalog {
             version: "3.0.1".into(),
+            external: vec![],
             modules: vec![
                 Entry {
                     name: n("firc"),
@@ -261,4 +298,47 @@ mod tests {
         assert_eq!(c.order(&[n("aa"), n("cc")]), vec![n("cc"), n("bb"), n("aa")]);
         assert_eq!(c.order(&[n("cc"), n("aa")]), vec![n("cc"), n("bb"), n("aa")]);
     }
+
+    // B29: сторонние в нашем списке. Мутация на правило: снять проверку → свой случай красный.
+    #[test]
+    fn catalog_external_parses_and_rejects() {
+        let ext = |v: &mut Value| {
+            v["external"] = json!([{"name": "x-telegram", "title": {"ru": "Т", "en": "T"}, "description": {"ru": "р", "en": "d"},
+                "group": "servers", "author": "Автор", "archives": {"mipsel": "https://h/x-mipsel.tar.zst", "mips": "file:///x.tar.zst"}}]);
+        };
+        // Без поля — пусто.
+        assert_eq!(Catalog::parse(&with(|_| {})).unwrap().external, vec![]);
+        let got = Catalog::parse(&with(ext)).unwrap();
+        assert_eq!(got.external, vec![External {
+            name: n("x-telegram"),
+            title: L10n { ru: "Т".into(), en: "T".into() },
+            description: L10n { ru: "р".into(), en: "d".into() },
+            group: ShellSection::Servers,
+            author: "Автор".into(),
+            archives: BTreeMap::from([("mipsel".into(), "https://h/x-mipsel.tar.zst".into()), ("mips".into(), "file:///x.tar.zst".into())]),
+        }]);
+
+        type Case = (&'static str, fn(&mut Value), &'static str);
+        let cases: [Case; 6] = [
+            ("своё имя", |v| v["external"][0]["name"] = json!("telegram"), "\"telegram\": нужно имя стороннего"),
+            ("повтор", |v| {
+                let e = v["external"][0].clone();
+                v["external"].as_array_mut().unwrap().push(e);
+            }, "имя повторено"),
+            ("автор пуст", |v| v["external"][0]["author"] = json!("  "), "x-telegram.author"),
+            ("без архивов", |v| v["external"][0]["archives"] = json!({}), "x-telegram.archives: пусто"),
+            ("ссылка", |v| v["external"][0]["archives"]["mips"] = json!("https://u:secret@h/a"), "x-telegram.archives.mips: "),
+            ("лишнее поле", |v| v["external"][0]["sha256"] = json!(H), "unknown field `sha256`"),
+        ];
+        for (what, f, want) in cases {
+            let e = Catalog::parse(&with(|v| {
+                ext(v);
+                f(v);
+            }))
+            .unwrap_err();
+            assert!(e.contains(want), "{what}: {e}");
+            assert!(!e.contains("secret"), "{what}: ссылка в тексте: {e}");
+        }
+    }
 }
+
