@@ -75,6 +75,7 @@ export const NAV_SECTIONS: NavSection[] = [
 			{ id: 'singbox', label: m.nav_item_singbox, href: '/routing?tab=singbox', also: [{ href: '/routing?tab=fakeip' }] },
 			{ id: 'autolist', label: m.nav_item_autolist, href: '/routing?tab=autolist' },
 			{ id: 'geodata', label: m.nav_item_geodata, href: '/routing?tab=geodata' },
+			{ id: 'external-access', label: m.nav_item_external_access, href: '/external-access' },
 		],
 	},
 	{

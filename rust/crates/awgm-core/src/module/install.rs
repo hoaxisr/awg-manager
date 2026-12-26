@@ -43,9 +43,6 @@ pub const FETCH_BOUND: Duration = Duration::from_secs(20 * 60);
 pub const THIRD_ARCHIVE_MAX: u64 = 64 << 20;
 pub const THIRD_UNPACKED_MAX: u64 = 128 << 20;
 
-/// Длина ссылки на архив: она лежит в памяти и в `origin.json`.
-const URL_MAX: usize = 2048;
-
 /// Свободно байт и «это ubifs»; `None` — неизвестно (`disk::free_space`).
 type Space = fn(&Path) -> Option<(u64, bool)>;
 
@@ -213,12 +210,9 @@ pub fn shown(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or_default()
 }
 
-/// Ссылка на сторонний архив (Q10): `https://`, без имени и пароля. Только видимые ASCII — её
-/// показывают перед подтверждением. `file:///` — только dev-сборке (П3).
+/// Правило одно с каталогом выпуска; `file:///` — только dev-сборке.
 fn url_ok(url: &str) -> bool {
-    let host = url.strip_prefix("https://").and_then(|r| r.split(['/', '?', '#']).next());
-    let local = cfg!(feature = "dev") && url.starts_with("file:///");
-    url.len() <= URL_MAX && url.bytes().all(|b| b.is_ascii_graphic()) && (local || host.is_some_and(|h| !h.is_empty() && !h.contains('@')))
+    fetch::url_ok(url, cfg!(feature = "dev"))
 }
 
 /// Место на накопителе модулей (П8), байт.
@@ -2481,7 +2475,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let both = || json!({"aa": disk("aa/0.9"), "x-foo": disk("x-foo/0.4.1")});
         let before = both();
         assert_ne!(before["aa"], before["x-foo"]);
-        let want = |aa: bool, errors: Value, disk: Value| json!({"modules": modules(aa), "operation": null, "errors": errors, "pending": null, "probeError": null, "freeBytes": 5000, "reserveBytes": 4 << 20, "installed": disk});
+        let want = |aa: bool, errors: Value, disk: Value| json!({"modules": modules(aa), "external": [], "operation": null, "errors": errors, "pending": null, "probeError": null, "freeBytes": 5000, "reserveBytes": 4 << 20, "installed": disk});
         assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({}), before)));
         let e = x.uninstall("aa", Settings::Keep, false).await.unwrap();
         assert_eq!(x.call("GET", "/api/modules/catalog", "").await, (200, want(true, json!({"aa": {"kind": "uninstall", "force": true, "settings": "keep", "code": "hook_failed", "message": e.message}}), both())));
@@ -4529,7 +4523,7 @@ while :; do sleep 1000 & wait; done"#;
     #[tokio::test]
     async fn probe_url_rules() {
         let x = ix(|_| Vec::new()).await;
-        let long = format!("https://h/{}", "a".repeat(URL_MAX));
+        let long = format!("https://h/{}", "a".repeat(fetch::URL_MAX));
         for u in ["", "http://h/a", "ftp://h/a", "https://", "https:///a", "https://?a", "https://user:p@h/a", "https://u@h", "https://h\\@good/a", " https://h/a", "https://h/a\u{202e}", "https://h/a?key=ключ", "https://h/a b", "file://h/a", &long] {
             assert_eq!(x.inst.probe(u).await, Err(Refused::BadUrl), "{u}");
             let why = "ссылка на архив: нужен адрес https:// без имени и пароля, латиницей, до 2048 символов";

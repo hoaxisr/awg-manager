@@ -101,7 +101,7 @@ describe('startCoreEvents', () => {
 	it('bridge re-invalidates on reconnect only', async () => {
 		start();
 		await openPage();
-		const fns = (['tunnels', 'modules', ...MODULE_RESOURCE_KEYS] as const).map(listen);
+		const fns = (['tunnels', 'modules', 'ports', 'publications', ...MODULE_RESOURCE_KEYS] as const).map(listen);
 		sources[0].connected();
 		settle();
 		for (const fn of fns) expect(fn).not.toHaveBeenCalled();
