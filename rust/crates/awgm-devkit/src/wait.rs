@@ -1,6 +1,7 @@
 //! Ожидания со сроком по настоящим часам.
 
 use std::future::Future;
+use std::panic::Location;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::mpsc;
 use std::thread;
@@ -25,6 +26,13 @@ pub async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
         v = f => v,
         Ok(()) = late => panic!("{what} — дольше {LIMIT:?}"),
     }
+}
+
+/// [`within`], когда сказать о ждущем нечего: в провале — место вызова.
+#[track_caller]
+pub fn soon<F: Future>(f: F) -> impl Future<Output = F::Output> {
+    let at = Location::caller();
+    async move { within(&at.to_string(), f).await }
 }
 
 /// Выход процесса не дольше `bound`: `wait` в своём потоке, без опроса. Не вышел — SIGKILL и

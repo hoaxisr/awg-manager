@@ -1312,12 +1312,12 @@ pub(crate) mod tests {
     use crate::tunnel::record::{self, TunnelCreate};
     use crate::tunnel::supervisor;
     use crate::tunnel::world::{World, test_world};
+    use awgm_devkit::{executable, fifo};
     use awgm_proto::{CONTRACT, SUN_PATH_MAX};
     use awgm_proto::events::HookName;
     use awgm_proto::manifest::Foreign;
     use serde_json::{Value, json};
     use std::collections::{BTreeMap, VecDeque};
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use ModuleState::*;
 
@@ -1327,25 +1327,13 @@ pub(crate) mod tests {
     /// Скрипт сообщает свой pid (`up`) и живёт, пока его не убьют.
     const UP_SLEEP: &str = r#"echo $$ > "$AWGM_MODULE_DIR/up"; exec sleep 1000"#;
 
-    pub(crate) fn mkfifo(p: &Path) {
-        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
-        // SAFETY: строка с завершающим нулём живёт до конца вызова.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "{p:?}");
-    }
-
     /// Модуль-скрипт `<d>/<name>/run.sh`: первая строка — запись в счётчик запусков `count`;
     /// в каталоге FIFO `up` (скрипт → тест) и `cmd` (тест → скрипт).
     pub(crate) fn module(d: &Path, name: &str, body: &str) -> Installed {
         let dir = d.join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("run.src");
-        std::fs::write(&src, format!("#!/bin/sh\necho run >> \"$AWGM_MODULE_DIR/count\"\n{body}\n")).unwrap();
-        // Исполняемый файл пишет `install`, не этот процесс: копия нашего дескриптора записи в
-        // чужом `fork` параллельного теста дала бы ETXTBSY при запуске.
-        let ok = Command::new("install").arg("-m755").arg(&src).arg(dir.join("run.sh")).status().unwrap();
-        assert!(ok.success());
-        mkfifo(&dir.join("up"));
-        mkfifo(&dir.join("cmd"));
+        executable(&dir.join("run.sh"), &format!("#!/bin/sh\necho run >> \"$AWGM_MODULE_DIR/count\"\n{body}\n"));
+        fifo(&dir.join("up"));
+        fifo(&dir.join("cmd"));
         let mut m = crate::grant::manifest(&[]);
         m.name = name.parse().unwrap();
         m.bin = "run.sh".into();
@@ -2013,7 +2001,7 @@ sleep 1000 while 1'"#,
             drop(c);
             // Новый процесс получает свой срок: выходит сам, когда ему разрешат.
             std::fs::create_dir_all(x.d.join("hello")).unwrap();
-            mkfifo(&x.d.join("hello/cmd"));
+            fifo(&x.d.join("hello/cmd"));
             let (mut old, _) = stray(&x.d, r#"trap 'read x < "$AWGM_MODULE_DIR/cmd"; exit 7' TERM
 echo 0; while :; do sleep 1000 & wait; done"#);
             let m = x.m.clone();
@@ -2038,7 +2026,7 @@ echo 0; while :; do sleep 1000 & wait; done"#);
         x.m.adopt(broken_hello()).unwrap();
         x.m.sync().await;
         std::fs::create_dir_all(x.d.join("hello")).unwrap();
-        mkfifo(&x.d.join("hello/term"));
+        fifo(&x.d.join("hello/term"));
         let body = r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM
 echo 0; while :; do sleep 1000 & wait; done"#;
         let (mut old, _) = stray(&x.d, body);
@@ -2251,7 +2239,7 @@ echo $$ > "$AWGM_MODULE_DIR/up"
 while :; do sleep 1000 & wait; done"#;
         let mut x = mx(|d| {
             let m = module(d, "hello", body);
-            mkfifo(&d.join("hello/term"));
+            fifo(&d.join("hello/term"));
             vec![m]
         })
         .await;
@@ -2359,7 +2347,7 @@ echo $! > "$AWGM_MODULE_DIR/up"
 while :; do wait; done"#;
         let mut x = mx(|d| {
             let m = module(d, "aa", &with_hook("exit 0", hook));
-            mkfifo(&d.join("aa/term"));
+            fifo(&d.join("aa/term"));
             vec![m]
         })
         .await;
@@ -2676,7 +2664,7 @@ echo $! > "$AWGM_MODULE_DIR/up"
 while :; do wait; done"#;
         let mut x = mx(|d| {
             let m = module(d, "hello", body);
-            mkfifo(&d.join("hello/term"));
+            fifo(&d.join("hello/term"));
             vec![m]
         })
         .await;
@@ -2718,7 +2706,7 @@ put("up", $$);
 sigsuspend(POSIX::SigSet->new) while 1'"#;
         let mut x = mx(|d| {
             let m = module(d, "hello", body);
-            mkfifo(&d.join("hello/term"));
+            fifo(&d.join("hello/term"));
             vec![m]
         })
         .await;
@@ -2818,7 +2806,7 @@ exit 0"#;
             let body = r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM
 env -i sleep 1000 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- >/dev/null & echo $!
 while :; do wait; done"#;
-            mkfifo(&d.join("hello/term"));
+            fifo(&d.join("hello/term"));
             old = Some(stray(d, body));
             vec![m]
         })
@@ -2985,7 +2973,7 @@ echo $$ > "$AWGM_MODULE_DIR/up"
 while :; do sleep 1000 & wait; done"#;
         let mut x = mx(|d| {
             let m = module(d, "hello", body);
-            mkfifo(&d.join("hello/term"));
+            fifo(&d.join("hello/term"));
             vec![m]
         })
         .await;
@@ -3022,7 +3010,7 @@ echo $$ > "$AWGM_MODULE_DIR/up"
 while :; do sleep 1000 & wait; done"#;
         let mut x = mx(|d| {
             let m = module(d, "hello", body);
-            mkfifo(&d.join("hello/term"));
+            fifo(&d.join("hello/term"));
             vec![m]
         })
         .await;
@@ -3441,7 +3429,7 @@ echo 0; while :; do sleep 1000 & wait; done"#;
             let mut old = None;
             let mut x = mx(|d| {
                 let m = module(d, "hello", UP_SLEEP);
-                mkfifo(&d.join("hello/term"));
+                fifo(&d.join("hello/term"));
                 old = Some(stray(d, r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM; echo 0; while :; do sleep 1000 & wait; done"#));
                 vec![m]
             })
@@ -3480,7 +3468,7 @@ echo 0; while :; do sleep 1000 & wait; done"#;
         let mut old = None;
         let mut x = mx(|d| {
             let m = module(d, "hello", UP_SLEEP);
-            mkfifo(&d.join("hello/term"));
+            fifo(&d.join("hello/term"));
             std::fs::create_dir_all(d.join("run/mod-hello")).unwrap();
             std::fs::write(d.join("run/mod-hello/conf"), "secret").unwrap();
             old = Some(stray(d, r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM; echo 0; while :; do sleep 1000 & wait; done"#));

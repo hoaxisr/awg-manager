@@ -270,6 +270,7 @@ async fn read_events(
 pub(crate) mod tests {
     use super::*;
     use crate::testutil::TmpDir;
+    use awgm_devkit::soon as within;
     use std::path::Path;
     use tokio::io::AsyncWriteExt;
     use tokio::net::{UnixListener, UnixStream};
@@ -422,12 +423,6 @@ pub(crate) mod tests {
 
     async fn wait(bus: &Bus, s: BusState) {
         within(bus.state().wait_for(|v| *v == s)).await.unwrap();
-    }
-
-    /// Ожидание в тесте с границей: на паузе время доходит до неё, только когда ждать
-    /// больше нечего, — неверная реализация даёт красный, а не зависший тест.
-    async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
-        tokio::time::timeout(Duration::from_secs(30), f).await.expect("не дождались")
     }
 
     #[tokio::test(start_paused = true)]

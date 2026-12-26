@@ -1412,13 +1412,14 @@ mod tests {
     use crate::http::{self, App};
     use crate::module::sup::STOP_BOUND;
     use crate::module::exclusive::{Refusal, tests::service_at};
-    use crate::module::sup::tests::{alive, edit, hold, mkfifo, module, wait_dead, with_hook};
+    use crate::module::sup::tests::{alive, edit, hold, module, wait_dead, with_hook};
     use crate::module::{Boot, Found, Installed, Paths, Registry};
     use crate::ndms::forms;
     use crate::ndms::hooks::{HOOKS_CAP, Hook};
     use crate::testutil::{FakeNdms, Reply, TmpDir};
     use crate::tunnel::supervisor;
     use crate::tunnel::world::{World, test_world};
+    use awgm_devkit::{executable, fifo, soon as within};
     use awgm_proto::events::{CoreEvent, ModuleState};
     use awgm_proto::manifest::{Exclusive as Decl, Manifest};
     use axum::body::Body;
@@ -1453,11 +1454,6 @@ mod tests {
         /// FIFO открыты на чтение и запись до конца теста (см. `sup::tests::Mx`).
         _fifos: Vec<File>,
         _hooks: mpsc::Sender<Hook>,
-    }
-
-    /// Ожидание с потолком: след, которого не будет, — отказ теста, а не зависание.
-    async fn within<T>(f: impl Future<Output = T>) -> T {
-        tokio::time::timeout(Duration::from_secs(120), f).await.expect("не дождались")
     }
 
     fn name(s: &str) -> ModuleName {
@@ -1507,8 +1503,7 @@ mod tests {
     /// Фейк `awgm-fetch`: `<d>/argv`, `<d>/reqs` — чем и с каким запросом звали; дальше —
     /// `<d>/fetch.sh`, где `$dir` — куда распаковать, `$n` — имя модуля, `$V` — версия ядра.
     fn fake_fetch(d: &Path) {
-        let src = d.join("fetch.src");
-        std::fs::write(&src, format!(
+        executable(&d.join("awgm-fetch"), &format!(
             "#!/bin/sh\nD='{}'\nV='{}'\n{}",
             d.display(),
             crate::VERSION,
@@ -1521,8 +1516,7 @@ n=${dir%/.new}
 n=${n##*/}
 . "$D/fetch.sh"
 "#
-        )).unwrap();
-        assert!(std::process::Command::new("install").arg("-m755").arg(&src).arg(d.join("awgm-fetch")).status().unwrap().success());
+        ));
         std::fs::write(d.join("fetch.sh"), GOT).unwrap();
     }
 
@@ -1584,7 +1578,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let mut fifos = Vec::new();
         let mut open = |p: PathBuf| fifos.push(File::options().read(true).write(true).open(p).unwrap());
         for f in ["at", "gate"] {
-            mkfifo(&d.join(f));
+            fifo(&d.join(f));
             open(d.join(f));
         }
         for i in &mods {
@@ -4903,8 +4897,7 @@ while :; do sleep 1000 & wait; done"#;
         assert_eq!(x.m.state("x-foo"), Some(ModuleState::Waiting));
         // `/bin/true` из архива не работает, а выходит: `aa` заменён скриптом.
         let _ = x.m.stop("aa").await;
-        std::fs::write(x.d.join("run.src"), format!("#!/bin/sh\n{RUN}")).unwrap();
-        assert!(std::process::Command::new("install").arg("-m755").arg(x.d.join("run.src")).arg(x.d.join("mods/aa/current/awgm-mod")).status().unwrap().success());
+        executable(&x.d.join("mods/aa/current/awgm-mod"), &format!("#!/bin/sh\n{RUN}"));
         x.m.start("aa").await.unwrap();
         x.m.ready(&name("aa"), crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
         x.until("x-foo", ModuleState::Starting).await;
