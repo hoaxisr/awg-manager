@@ -2,7 +2,6 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import Modal from './Modal.svelte';
-import ChipMultiSelect from './ChipMultiSelect.svelte';
 import Dropdown from './Dropdown.svelte';
 import SideDrawer from './SideDrawer.svelte';
 import FieldHint from './FieldHint.svelte';
@@ -14,20 +13,6 @@ import { createRawSnippet } from 'svelte';
 describe('Esc в оверлее внутри модалки', () => {
 	afterEach(() => vi.unstubAllGlobals());
 
-	it('открытый ChipMultiSelect закрывается сам и не закрывает модалку', async () => {
-		const closeModal = vi.fn();
-		render(Modal, { props: { open: true, title: 'Правило', onclose: closeModal } });
-		const chip = render(ChipMultiSelect, {
-			props: { values: [], options: [{ value: 'a', label: 'a' }], onchange: () => {} },
-		});
-		await tick();
-		await fireEvent.click(chip.container.querySelector('button')!);
-		await tick();
-
-		await fireEvent.keyDown(document.body, { key: 'Escape' });
-
-		expect(closeModal).not.toHaveBeenCalled();
-	});
 
 	it('открытый Dropdown закрывается сам и не закрывает модалку', async () => {
 		// jsdom без ResizeObserver; Dropdown следит им за размером панели.
@@ -51,25 +36,7 @@ describe('Esc в оверлее внутри модалки', () => {
 		expect(document.querySelector('.dropdown-panel')).toBeNull();
 	});
 
-	// SideDrawer слушает Esc на document и зарегистрирован раньше списка —
-	// stopPropagation с того же document его не остановил бы.
-	it('открытый ChipMultiSelect не закрывает SideDrawer под собой', async () => {
-		const closeDrawer = vi.fn();
-		render(SideDrawer, {
-			props: { open: true, onClose: closeDrawer, children: createRawSnippet(() => ({ render: () => '<div></div>' })) },
-		});
-		const chip = render(ChipMultiSelect, {
-			props: { values: [], options: [{ value: 'a', label: 'a' }], onchange: () => {} },
-		});
-		await tick();
-		await fireEvent.click(chip.container.querySelector('button')!);
-		await tick();
-
-		await fireEvent.keyDown(document.body, { key: 'Escape' });
-
-		expect(closeDrawer).not.toHaveBeenCalled();
-	});
-
+	// SideDrawer слушает Esc на document: stopPropagation с того же document его не остановил бы.
 	it('открытый Dropdown не закрывает SideDrawer под собой', async () => {
 		vi.stubGlobal('ResizeObserver', class {
 			observe() {}

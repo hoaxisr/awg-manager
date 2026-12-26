@@ -56,8 +56,7 @@ jobs:
       - name: Check swagger.yaml is fresh
         # swagger.yaml генерируется swaggo из Go-аннотаций; правка аннотаций
         # без перегенерации рассинхронизирует спеку с кодом — из этого класса
-        # был #520 (schemas.gen.ts проверяется ниже, но он «свежий» лишь
-        # относительно swagger.yaml — первое звено цепочки защищаем здесь).
+        # был #520.
         run: |
           set -euo pipefail
           go generate ./cmd/awg-manager
@@ -330,18 +329,6 @@ jobs:
       - name: Install dependencies
         working-directory: frontend
         run: npm ci
-
-      - name: Check generated API schemas are fresh
-        # schemas.gen.ts генерируется из internal/openapi/swagger.yaml; правка
-        # спеки без перегенерации молча ослабляет runtime-валидацию.
-        working-directory: frontend
-        run: |
-          set -euo pipefail
-          npm run gen:api
-          git diff --exit-code -- src/lib/api/schemas.gen.ts || {
-            echo "::error::src/lib/api/schemas.gen.ts устарел — запустите 'npm run gen:api' и закоммитьте результат"
-            exit 1
-          }
 
       - name: svelte-check
         working-directory: frontend

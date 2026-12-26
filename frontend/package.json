@@ -4,8 +4,6 @@
   "private": true,
   "scripts": {
     "dev": "vite dev",
-    "sync:openapi": "cp ../internal/openapi/swagger.yaml ./static/openapi.yaml",
-    "gen:api": "node scripts/gen-api-schemas.mjs",
     "i18n:compile": "node scripts/paraglide.mjs",
     "build": "svelte-kit sync && vite build",
     "postbuild": "node scripts/precompress.mjs",
@@ -15,7 +13,6 @@
     "lint": "eslint . && for f in scripts/*.mjs; do node --check \"$f\" || exit 1; done",
     "lint:fix": "eslint . --fix",
     "test": "vitest run",
-    "gen:qure-icons": "node scripts/generate-qure-icons.mjs",
     "prepare": "npm run i18n:compile && (svelte-kit sync || echo '')"
   },
   "devDependencies": {
@@ -23,28 +20,21 @@
     "@fontsource/roboto": "^5.3.1",
     "@inlang/paraglide-js": "2.25.4",
     "@inlang/plugin-message-format": "4.4.4",
-    "@lucide/svelte": "1.25.0",
     "@skeletonlabs/skeleton": "^4.0.0-next.33",
     "@skeletonlabs/skeleton-svelte": "^4.0.0-next.33",
     "@sveltejs/adapter-static": "^3.0.10",
     "@sveltejs/kit": "^2.50.2",
     "@sveltejs/vite-plugin-svelte": "^6.2.4",
-    "@tabler/icons": "^3.41.1",
     "@tailwindcss/forms": "^0.5.11",
     "@tailwindcss/vite": "^4.1.18",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/svelte": "^5.3.1",
     "@types/eslint": "^9.6.1",
+    "@types/node": "^25.5.0",
     "@types/pako": "^2.0.4",
-    "@types/qrcode": "^1.5.6",
-    "autoprefixer": "^10.4.24",
-    "bits-ui": "2.16.3",
     "eslint": "^9.39.4",
     "eslint-plugin-svelte": "^3.20.0",
-    "js-yaml": "^4.3.0",
     "jsdom": "^29.1.1",
-    "postcss": "^8.5.6",
-    "simple-icons": "^16.17.0",
     "svelte": "^5.49.2",
     "svelte-check": "^4.3.6",
     "svelte-eslint-parser": "^1.8.0",
@@ -62,8 +52,6 @@
     "@xterm/addon-search": "^0.16.0",
     "@xterm/xterm": "^6.0.0",
     "lucide-svelte": "^1.0.1",
-    "pako": "^2.1.0",
-    "qrcode": "^1.5.4",
-    "valibot": "^1.4.2"
+    "pako": "^2.1.0"
   }
 }

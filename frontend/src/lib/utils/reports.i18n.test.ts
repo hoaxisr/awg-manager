@@ -2,7 +2,6 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { render } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import { locale, m } from '$lib/i18n';
-import { routerClientRows, awgmServicesRows, buildAwgmServicesSnapshot } from './about-device';
 import TermsPage from '../../routes/terms/+page.svelte';
 
 afterEach(() => {
@@ -10,36 +9,7 @@ afterEach(() => {
 	localStorage.clear();
 });
 
-const snapshot = () =>
-	buildAwgmServicesSnapshot({
-		theme: null,
-		settings: null,
-		authenticated: false,
-		singbox: null,
-		deviceProxy: null,
-		deviceProxyRuntime: null,
-		clientRoutesTotal: 2,
-		clientRoutesEnabled: 1,
-		clientRoutesLoaded: true,
-		awgRunning: 0,
-		awgTotal: 0,
-		subscriptionsEnabled: 0,
-		subscriptionsTotal: 0,
-	});
-
 describe('reports i18n', () => {
-	it('about-device: подписи и значения следуют за языком, id стабилен', () => {
-		const ru = awgmServicesRows(snapshot()).find((r) => r.id === 'clientRoutes');
-		expect(ru?.label).toBe('VPN для устройств');
-		expect(ru?.value).toBe('1 вкл / 2 всего');
-		expect(routerClientRows(null)[0]).toMatchObject({ id: 'status', label: 'Статус', value: 'Не загружено' });
-
-		locale.set('en');
-		const en = awgmServicesRows(snapshot()).find((r) => r.id === 'clientRoutes');
-		expect(en?.label).toBe('VPN for devices');
-		expect(en?.value).toBe('1 on / 2 total');
-		expect(routerClientRows(null)[0]).toMatchObject({ id: 'status', label: 'Status', value: 'Not loaded' });
-	});
 
 	it('шаблоны issue: заголовки Markdown на языке интерфейса', () => {
 		expect(m.diag_issue_heading_what()).toBe('## Что произошло');

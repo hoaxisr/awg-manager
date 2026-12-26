@@ -21,10 +21,6 @@ const foreignModule = (...own) => ({
 	group: ['$lib/modules/*', ...own],
 	message: 'импорт из чужого модуля запрещён (MODULES.md §6)',
 });
-const client2x = {
-	group: ['$lib/api/client*'],
-	message: 'клиент 2.x ядро не понимает: модулю — $lib/api/core (MODULES.md §6)',
-};
 
 export default tseslint.config(
 	{
@@ -41,13 +37,8 @@ export default tseslint.config(
 			// был красным независимо от правок (F328).
 			'.remember/',
 			'**/*.cjs',
-			// Генерированный вывод npm run gen:api — не линтится, как и любой codegen.
-			'src/lib/api/schemas.gen.ts',
 			// Вывод компилятора Paraglide (npm run i18n:compile) — тоже codegen.
 			'src/lib/paraglide/',
-			// Вендор-копия фронта mt-c: правится только в метках awgm:, остальное
-			// переносится диффом из mt-c — линтить чужой стиль значит копить расхождение.
-			'src/lib/firc-ui/',
 		],
 	},
 	{
@@ -88,10 +79,10 @@ export default tseslint.config(
 		},
 	},
 	{
-		// Свой запрос и клиент 2.x прошли бы мимо обработки 401 и билета на соединение (MODULES.md §6).
+		// Свой запрос прошёл бы мимо обработки 401 и билета на соединение (MODULES.md §6).
 		files: MODULE_FILES,
 		rules: {
-			'no-restricted-imports': ['error', { patterns: [client2x, foreignModule()] }],
+			'no-restricted-imports': ['error', { patterns: [foreignModule()] }],
 			'no-restricted-syntax': [
 				'error',
 				...['CallExpression[callee.name="fetch"]', 'CallExpression[callee.property.name="fetch"]'].map((selector) => ({
@@ -111,7 +102,7 @@ export default tseslint.config(
 	...moduleNames.map((x) => ({
 		files: [`src/lib/modules/${x}/**`, `src/routes/(m-${x})/**`],
 		rules: {
-			'no-restricted-imports': ['error', { patterns: [client2x, foreignModule(`!$lib/modules/${x}`, `!$lib/modules/${x}/**`)] }],
+			'no-restricted-imports': ['error', { patterns: [foreignModule(`!$lib/modules/${x}`, `!$lib/modules/${x}/**`)] }],
 		},
 	})),
 );

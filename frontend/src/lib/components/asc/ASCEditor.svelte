@@ -21,7 +21,6 @@
 		awg3 = false,
 		errors = {},
 		hints = undefined,
-		signature = true,
 		idPrefix = '',
 	}: {
 		params: ASCParams;
@@ -30,7 +29,6 @@
 		errors?: ASCErrorFields;
 		hints?: Record<string, string>;
 		/** Показать I1–I5: серверу они не нужны. */
-		signature?: boolean;
 		idPrefix?: string;
 	} = $props();
 
@@ -188,7 +186,7 @@
 		</div>
 	</section>
 
-	{#if showExtended && signature}
+	{#if showExtended}
 		<section class="kv-section">
 			<h2 class="kv-title">{m.asc_signature_title()}</h2>
 			<p class="kv-desc">{m.asc_signature_desc()}</p>

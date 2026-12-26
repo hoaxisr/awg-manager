@@ -90,71 +90,7 @@ export function startEvents({ source = (url: string) => new EventSource(url) } =
 
 // --- Типы событий панели 2.x: их ещё берут сторы 2.x ---
 
-
-export interface LogEntryEvent {
-	timestamp: string;
-	level: string;
-	group: string;
-	subgroup?: string;
-	action: string;
-	target: string;
-	message: string;
-	bucket: 'app' | 'singbox';
-	/** Повтор, свёрнутый в существующую запись: счётчик и время последнего. */
-	repeats?: number;
-	lastSeen?: string;
-}
-
-export interface SystemBootingEvent {
-	phase: 'waiting' | 'starting';
-	remainingSeconds?: number;
-}
-
 // --- Incremental payloads ---
-
-export interface TunnelTrafficEvent {
-	id: string;
-	rxBytes: number;
-	txBytes: number;
-	lastHandshake?: string;
-	startedAt?: string;
-}
-
-export interface TunnelConnectivityEvent {
-	id: string;
-	connected: boolean;
-	latency: number | null;
-}
-
-export interface PingCheckLogEvent {
-	timestamp: string;
-	tunnelId: string;
-	tunnelName: string;
-	success: boolean;
-	latency: number;
-	error: string;
-	failCount: number;
-	threshold: number;
-	stateChange: string;
-	backend?: string;
-}
-
-export interface GeoDownloadProgressEvent {
-	url: string;
-	fileType: 'geosite' | 'geoip';
-	downloaded: number;
-	total: number; // 0 when unknown
-	phase: 'download' | 'validate' | 'done' | 'error';
-	error?: string;
-}
-
-export interface SingboxInstallProgressEvent {
-	op: 'install' | 'update';
-	phase: 'download' | 'activate' | 'stop' | 'start' | 'done' | 'error';
-	downloaded: number;
-	total: number; // 0 when unknown
-	error?: string;
-}
 
 export interface ResourceInvalidatedEvent {
 	resource: string;

@@ -1,7 +1,6 @@
 // Отказ для показа человеку: причина по-русски и отдельно — технический текст.
 import { get } from 'svelte/store';
 import { locale, m } from '$lib/i18n';
-import { ApiNetworkError, ApiRawResponseError } from '$lib/api/clientCore';
 import { notificationCenter, type CenterEntry } from '$lib/stores/notificationCenter';
 import { notifications } from '$lib/stores/notifications';
 
@@ -14,11 +13,8 @@ export interface Failure {
 
 export function failure(e: unknown): Failure {
 	const text = (e instanceof Error ? e.message : String(e ?? '')).trim();
-	// Ответа не было вовсе: общий клиент бросает своё, голый fetch — TypeError.
-	if (e instanceof ApiNetworkError) return { reason: m.failure_no_answer() };
+	// Ответа не было вовсе: fetch бросает TypeError.
 	if (e instanceof TypeError) return { reason: m.failure_no_answer(), details: text || undefined };
-	// Ответ не от API — его тело человеку ни к чему.
-	if (e instanceof ApiRawResponseError) return { reason: e.reason, details: e.body || undefined };
 	// Причина уже словами; в `cause` — ответ сервера, из которого она взята.
 	if (e instanceof Error && e.cause instanceof Error) return { reason: text, details: e.cause.message.trim() || undefined };
 	// Сервер смешивает тексты для человека (по-русски) и внутренние (латиницей).
@@ -50,7 +46,7 @@ if (typeof window !== 'undefined') {
 
 /** Уведомление об отказе: «Не удалось …: причина», техническое — под раскрытием. */
 export function notifyFailure(message: (reason: string) => string, e: unknown): void {
-	if (e instanceof TypeError || e instanceof ApiNetworkError) {
+	if (e instanceof TypeError) {
 		if (hidden) return;
 		if (asked) before ??= get(notificationCenter);
 	}

@@ -1,6 +1,5 @@
 export { default as PageHeader } from './PageHeader.svelte';
 export { default as PageContainer } from './PageContainer.svelte';
-export type { PageWidth } from './PageContainer.svelte';
 export { default as LoadingSpinner } from './LoadingSpinner.svelte';
 export { default as EmptyState } from './EmptyState.svelte';
 export { default as LoadError } from './LoadError.svelte';
@@ -8,11 +7,6 @@ export { default as SaveError } from './SaveError.svelte';
 export { default as ModuleGate } from './ModuleGate.svelte';
 export { default as PageProblem } from './PageProblem.svelte';
 export { default as LinkLost } from './LinkLost.svelte';
-export { default as AppHeader } from './AppHeader.svelte';
-export { default as BrandLogoMark } from './BrandLogoMark.svelte';
-export { default as NotificationCenter } from './NotificationCenter.svelte';
 export { default as Login } from './Login.svelte';
 export { default as DonateModal } from './DonateModal.svelte';
-export { default as AppSidebar } from './AppSidebar.svelte';
 export { default as AppShell } from './AppShell.svelte';
-export { default as AppDrawer } from './AppDrawer.svelte';

@@ -1,13 +1,2 @@
-export { default as AmneziaConfEditor } from './AmneziaConfEditor.svelte';
-export { default as TunnelConfigImportPanel } from './TunnelConfigImportPanel.svelte';
-export { default as VpnLinkPasteImport } from './VpnLinkPasteImport.svelte';
-export { default as WarpAutopilotBadge } from './WarpAutopilotBadge.svelte';
-export { default as TunnelDelaySparkBars } from './TunnelDelaySparkBars.svelte';
-export { default as TunnelTestIcon } from './TunnelTestIcon.svelte';
 export { default as TunnelEditHeader } from './TunnelEditHeader.svelte';
 export { default as ReplaceTunnelConfigModal } from './ReplaceTunnelConfigModal.svelte';
-export { default as TunnelTable } from './table/TunnelTable.svelte';
-export { default as TunnelSection } from './table/TunnelSection.svelte';
-export type { RowTone, TunnelRowToggle, TunnelRowView, TunnelRowViewFull, TunnelColumn } from './table/types';
-export { default as AwgSection } from './sections/AwgSection.svelte';
-export type { AwgRowHandlers, AwgRowView } from './sections/awgRows';

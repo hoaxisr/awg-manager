@@ -71,7 +71,7 @@ describe('Dropdown', () => {
 		const tags = Object.entries(files).flatMap(([file, text]) =>
 			[...text.matchAll(/<Dropdown\b/g)].map((hit) => ({ file, tag: tagAt(text, hit.index) })),
 		);
-		expect(tags.length).toBeGreaterThan(50);
+		expect(tags.length).toBeGreaterThan(10);
 		expect(tags.filter(({ tag }) => tag.includes('bind:value') && tag.includes('onchange'))).toEqual([]);
 	});
 });

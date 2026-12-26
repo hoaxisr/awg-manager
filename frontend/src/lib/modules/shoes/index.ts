@@ -4,8 +4,6 @@ export * from './errors';
 export * from './model';
 export * from './view';
 export * from './words';
-export { SHOES_RESOURCES } from './resources';
-export type { ShoesResource } from './resources';
 export { ShoesPage } from './state.svelte';
 export { default as AdvancedSection } from './AdvancedSection.svelte';
 export { default as EditWindow, type Editing } from './EditWindow.svelte';

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
-import { ApiNetworkError } from '$lib/api/clientCore';
 import { ruleFor } from '$lib/test-utils/cssRules';
 import SaveError from './SaveError.svelte';
 import source from './SaveError.svelte?raw';
@@ -28,7 +27,7 @@ describe('SaveError', () => {
 	});
 
 	it('ответа не было — так и сказано; свой заголовок и дополнение', () => {
-		render(SaveError, { props: { error: new ApiNetworkError(), title: 'Сохранено не всё', note: 'Имя уже сменилось.' } });
+		render(SaveError, { props: { error: new TypeError(''), title: 'Сохранено не всё', note: 'Имя уже сменилось.' } });
 		expect(screen.getByRole('alert').textContent).toContain('Сохранено не всё: панель не отвечает');
 		expect(screen.getByText('Имя уже сменилось.')).toBeTruthy();
 		expect(screen.queryByText('Подробности')).toBeNull();

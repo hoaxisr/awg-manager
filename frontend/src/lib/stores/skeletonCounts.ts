@@ -20,4 +20,3 @@ function countStore(storageKey: string, defaultValue: number) {
 }
 
 export const tunnelsSkeletonCount = countStore('awg.skeleton.tunnels', 3);
-export const serversSkeletonCount = countStore('awg.skeleton.servers', 2);

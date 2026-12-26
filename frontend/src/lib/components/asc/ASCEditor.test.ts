@@ -82,10 +82,4 @@ describe('ASCEditor signature generator', () => {
 		expect(p.i2).toBe('');
 		expect(screen.getByRole('status').textContent).toBe('Сгенерирована сигнатура «DNS Query» (vk.com)');
 	});
-
-	it('is absent where I1–I5 are not used', () => {
-		render(ASCEditor, { props: { params: params(), extended: true, signature: false } });
-		expect(screen.queryByLabelText('I1')).toBeNull();
-		expect(screen.queryByText('Сгенерировать')).toBeNull();
-	});
 });

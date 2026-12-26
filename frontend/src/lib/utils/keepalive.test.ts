@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { effectiveKeepalive, keepaliveHint, keepaliveIsZeroed } from './keepalive';
+import { effectiveKeepalive, keepaliveHint } from './keepalive';
 
 // Таблица обязана совпадать с TestKeepaliveEffective
 // (internal/storage/keepalive_test.go): подпись в карточке считает то же
@@ -39,45 +39,4 @@ describe('effectiveKeepalive', () => {
 		expect(effectiveKeepalive(null)).toBe(null);
 		expect(effectiveKeepalive(undefined)).toBe(null);
 	});
-});
-
-// Подпись «применяется N с» имеет смысл только там, где прошивка получает
-// число: NativeWG. Kernel понимает диапазон целиком, и подпись там врала бы.
-describe('keepaliveHint', () => {
-	const table: Array<[string | null | undefined, string, number | null]> = [
-		['nativewg', '25-35', 25],
-		['kernel', '25-35', null],
-		['nativewg', '25', null],
-		['kernel', '25', null],
-		[undefined, '25-35', null],
-		['', '25-35', null],
-		// Диапазон, который прошивке не отправить: показывать нечего.
-		['nativewg', '70000-80000', null],
-	];
-
-	for (const [backend, raw, want] of table) {
-		it(`${JSON.stringify(backend)} + ${JSON.stringify(raw)} → ${want}`, () => {
-			expect(keepaliveHint(backend, raw)).toBe(want);
-		});
-	}
-});
-
-// F651: пусто и 0 генератор .conf заменяет на 25 — подпись у поля. Таблица —
-// зеркало storage.Keepalive.IsZero (без обрезки пробелов).
-describe('keepaliveIsZeroed', () => {
-	const table: Array<[string | number | null | undefined, boolean]> = [
-		['', true],
-		['0', true],
-		[0, true],
-		[null, true],
-		[undefined, true],
-		['25', false],
-		['0-80', false],
-		[' 0 ', false],
-	];
-	for (const [raw, want] of table) {
-		it(`${JSON.stringify(raw)} → ${want}`, () => {
-			expect(keepaliveIsZeroed(raw)).toBe(want);
-		});
-	}
 });

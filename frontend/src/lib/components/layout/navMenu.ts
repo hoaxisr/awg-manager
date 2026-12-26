@@ -94,24 +94,3 @@ export function activeNavItem(menu: NavSection[], url: URL): NavItem | null {
 export function navTitle(menu: NavSection[], url: URL): string {
 	return activeNavItem(menu, url)?.label() ?? '';
 }
-
-// До задачи 19: подписи вкладок страниц 2.x, пунктов меню у них больше нет.
-const LEGACY_TABS: Record<string, () => string> = {
-	connections: m.nav_item_connections,
-	pingcheck: m.nav_item_pingcheck,
-	report: m.nav_item_report,
-	logs: m.nav_item_logs,
-	dns: m.nav_item_dns,
-	system: m.nav_item_system,
-	autolist: m.nav_item_autolist,
-	firc: m.nav_item_firc,
-	singbox: m.nav_item_singbox,
-	clientvpn: m.nav_item_clientvpn,
-	policy: m.nav_item_policy,
-	geodata: m.nav_item_geodata,
-	backup: m.nav_item_backup,
-};
-
-export function navLabel(id: string): string {
-	return LEGACY_TABS[id]?.() ?? '';
-}

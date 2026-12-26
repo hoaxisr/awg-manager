@@ -36,7 +36,6 @@ frontend/build/
 frontend/build-modules/
 frontend/.macos-frontend-build.sha256
 frontend/.svelte-kit/
-frontend/static/openapi.yaml
 frontend/src/lib/paraglide/
 yarn.lock
 
