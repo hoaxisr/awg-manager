@@ -30,6 +30,7 @@ use crate::ndms::transport::RciError;
 use crate::ndms::write::{WriteError, escape};
 use crate::store::{Changed, StoreHandle};
 use crate::sys::listen;
+use crate::sys::nginx::Nginx;
 
 const NO_KEENDNS: &str = "KeenDNS не настроен";
 const FOREIGN: &str = "имя занято записью роутера";
@@ -110,6 +111,9 @@ struct Inner {
     /// `/proc`.
     proc: PathBuf,
     ingress: Ingress,
+    nginx: Nginx,
+    /// Почему не вышла правка nginx (B26); пишется под замком `st`.
+    unpatched: std::sync::Mutex<Option<String>>,
     /// Итог последнего сведения имён с заявками; под замком — чтение роутера, команды и запись `core.json`.
     st: Mutex<States>,
 }
@@ -161,8 +165,8 @@ impl Router {
 }
 
 impl Publications {
-    pub fn new(store: StoreHandle<CoreData>, bus: Bus, ndms: Ndms, modules: Modules, proc: PathBuf, ingress: Ingress) -> Publications {
-        Publications(Arc::new(Inner { store, bus, ndms, modules, proc, ingress, st: Mutex::default() }))
+    pub fn new(store: StoreHandle<CoreData>, bus: Bus, ndms: Ndms, modules: Modules, proc: PathBuf, ingress: Ingress, nginx: Nginx) -> Publications {
+        Publications(Arc::new(Inner { store, bus, ndms, modules, proc, ingress, nginx, unpatched: Default::default(), st: Mutex::default() }))
     }
 
     /// Сведение на старте. `read` — каталог модулей прочитан: заявки модулей, которых в нём нет или у которых
@@ -205,7 +209,16 @@ impl Publications {
     /// и все записи из `owned` (`cleanup`).
     pub async fn purge(&self, of: Option<&ModuleName>) -> Result<(), Vec<Unremoved>> {
         let (i, of) = (self.0.clone(), of.cloned());
-        let r = tokio::spawn(async move { i.withdraw(&mut *i.st.lock().await, of.as_ref(), |_| true).await }).await;
+        let r = tokio::spawn(async move {
+            let mut st = i.st.lock().await;
+            let mut left = i.withdraw(&mut st, of.as_ref(), |_| true).await;
+            // `cleanup`: правка nginx снимается и тогда, когда роутер не дал снять заявки.
+            if of.is_none() && let Err(e) = i.nginx.sync(false).await {
+                left.push(Unremoved { id: Some("правка nginx".into()), why: GuestError::Internal(e) });
+            }
+            left
+        })
+        .await;
         let left = r.unwrap_or_else(|e| vec![Unremoved { id: None, why: GuestError::Internal(e.to_string()) }]);
         if left.is_empty() { Ok(()) } else { Err(left) }
     }
@@ -216,6 +229,7 @@ impl Publications {
         let (mut st, by) = (self.0.st.lock().await, by.clone());
         self.0.write(move |p| drop_claims(p, Some(&by), |_| true)).await?;
         self.0.serve(&mut st);
+        self.0.patch_nginx().await;
         Ok(())
     }
 
@@ -237,7 +251,7 @@ impl Publications {
         let mut out = Vec::new();
         for (name, claims) in &d.publications.claims {
             let now = self.0.look(name, &st, &seen);
-            out.extend(claims.iter().filter(|(m, _)| own(m)).map(|(m, routes)| (m.clone(), view(name, &now, routes.clone()))));
+            out.extend(claims.iter().filter(|(m, _)| own(m)).map(|(m, routes)| (m.clone(), self.0.view(name, &now, routes.clone()))));
         }
         out
     }
@@ -249,7 +263,8 @@ impl Publications {
         let items = p.claims.keys().chain(&p.owned).collect::<BTreeSet<_>>().into_iter().map(|name| {
             let claims = p.claims.get(name).cloned().unwrap_or_default();
             let now = if claims.is_empty() { Now::new(None, OWNERLESS) } else { self.0.look(name, &st, &seen) };
-            Item { name: name.clone(), state: now.state(), fqdn: now.fqdn, reason: now.why, claims }
+            let (state, reason) = (now.state(), now.why.or_else(|| self.0.unpatched(claims.values().flatten())));
+            Item { name: name.clone(), state, fqdn: now.fqdn, reason, claims }
         });
         let items = items.collect();
         match seen {
@@ -290,6 +305,10 @@ fn upstream(r: &Record) -> String {
     format!("{}://{}:{}", s("proto"), s("upstream"), s("port"))
 }
 
+fn long<'a>(routes: impl IntoIterator<Item = &'a Route>) -> bool {
+    routes.into_iter().any(|r| r.long_uploads)
+}
+
 /// `a` — тот же путь, что `b`, или накрывает его: по границе сегмента, как у входа.
 fn covers(a: &PathPrefix, b: &PathPrefix) -> bool {
     a.as_str() == "/" || b.as_str().strip_prefix(a.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -326,7 +345,7 @@ impl Inner {
         let (n, set) = (name.clone(), routes.clone());
         self.write(move |p| drop(p.claims.entry(n).or_default().insert(by, set))).await.map_err(Refusal::Internal)?;
         self.settle(&mut st, Some(&name), seen).await;
-        Ok(view(&name, &st[&name], routes))
+        Ok(self.view(&name, &st[&name], routes))
     }
 
     /// Порт хоть одной цели слушает не этот модуль. Сам вход до первого пути не слушает, но станет: цель на него —
@@ -452,6 +471,7 @@ impl Inner {
         self.tell(st, &next, &told);
         *st = next;
         self.serve(st);
+        self.patch_nginx().await;
         seen.is_ok()
     }
 
@@ -491,13 +511,18 @@ impl Inner {
             }
             gone.insert(name.clone());
         }
-        let of = of.cloned();
+        let (of, changed) = (of.cloned(), !gone.is_empty());
         let wrote = self.write(move |p| {
             drop_claims(p, of.as_ref(), |n| gone.contains(n));
             p.owned.retain(|n| !gone.contains(n) || p.claims.contains_key(n));
         });
         match wrote.await {
-            Ok(()) => self.serve(st),
+            Ok(()) => {
+                self.serve(st);
+                if changed {
+                    self.patch_nginx().await;
+                }
+            }
             Err(e) => left.push(Unremoved { id: None, why: GuestError::Internal(e) }),
         }
         left
@@ -560,6 +585,34 @@ impl Inner {
         if let Err(e) = self.ingress.set(self.table(st)) {
             log::warn(format_args!("публикации: {e}"));
         }
+    }
+
+    /// Правка nginx — по заявкам, а не по состояниям. Отказ состояний не меняет: он в причине имён с долгими
+    /// закачками и строкой `W` на смену.
+    async fn patch_nginx(&self) {
+        let d = self.store.get();
+        let claims = d.publications.claims.values().flatten().filter(|(m, _)| !self.barred(m));
+        let want = long(claims.flat_map(|(_, routes)| routes));
+        let failed = self.nginx.sync(want).await.err();
+        let mut was = crate::module::lock(&self.unpatched);
+        if *was != failed {
+            if let Some(e) = &failed {
+                log::warn(format_args!("долгие закачки не действуют: {}", escape(e)));
+            }
+            *was = failed;
+            self.invalidate();
+        }
+    }
+
+    /// Причина у применённого имени с путями `routes`.
+    fn unpatched<'a>(&self, routes: impl IntoIterator<Item = &'a Route>) -> Option<String> {
+        if long(routes) { crate::module::lock(&self.unpatched).clone() } else { None }
+    }
+
+    fn view(&self, name: &Label, now: &Now, routes: Vec<Route>) -> PublicationView {
+        let mut v = view(name, now, routes);
+        v.reason = v.reason.or_else(|| self.unpatched(&v.routes));
+        v
     }
 
     /// Смены состояния — в журнал, владельцам и панели; `told` — отказ в журнале уже есть.
@@ -1445,5 +1498,80 @@ mod tests {
         x.f.get_rule(HTTP, Reply::Raw(r#"{"ssl":{"enable":true}}"#));
         assert!(x.p.overview().await.ssl);
         assert_eq!((x.posts(), x.events()), (vec![], (vec![], 0)));
+    }
+
+    /// Прошивка с nginx под публикациями.
+    fn nginx(x: &mut P, broken: &[&str]) -> Arc<crate::sys::exec::Recorder> {
+        let (n, rec) = crate::sys::nginx::tests::firmware(&x.d.join("root"), broken);
+        Arc::get_mut(&mut x.p.0).expect("публикации ещё никому не отданы").nginx = n;
+        rec
+    }
+
+    /// Путь `prefix` с долгими закачками.
+    fn long_path(prefix: &str) -> Route {
+        Route { long_uploads: true, ..paths(&[prefix]).remove(0) }
+    }
+
+    /// Команды с прошлого вызова: `m` — монтирование, `u` — снятие; прочие — nginx.
+    fn mounts(rec: &crate::sys::exec::Recorder, seen: &mut usize) -> String {
+        let lines = rec.lines();
+        let new = lines[*seen..].iter().filter_map(|l| l.strip_prefix("mount ").map(|_| 'm').or_else(|| l.strip_prefix("umount ").map(|_| 'u')));
+        let new = new.collect();
+        *seen = lines.len();
+        new
+    }
+
+    // B26. Мутации: считать по `applied`; не фильтровать модули без права; не звать после отзыва; не звать из
+    // `shut`; `purge(None)` без `sync(false)` → красный.
+    #[tokio::test]
+    async fn publications_long_uploads_follow_claims() {
+        let mut x = px().await;
+        let rec = nginx(&mut x, &[]);
+        let mut seen = 0;
+        x.seed(Published { owned: BTreeSet::new(), claims: [(l("g"), [(m("gone"), vec![long_path("/")])].into())].into() }).await;
+        x.cloud(&["/a"]).await;
+        assert_eq!(mounts(&rec, &mut seen), "");
+        // Имя ещё не действует — правка уже стоит.
+        x.f.ndns(None);
+        assert_eq!(x.put("hello", "cloud", vec![long_path("/u")]).await, Ok(not(NO_KEENDNS)));
+        assert_eq!(mounts(&rec, &mut seen), "m");
+        x.f.ndns(Some(("h", "keenetic.pro")));
+        assert_eq!(x.put("other", "x", vec![long_path("/")]).await, Ok(APPLIED));
+        x.delete("other", "x").await.unwrap();
+        assert_eq!(mounts(&rec, &mut seen), "");
+        x.cloud(&["/a"]).await;
+        assert_eq!(mounts(&rec, &mut seen), "u");
+        assert_eq!(x.put("hello", "cloud", vec![long_path("/u")]).await, Ok(APPLIED));
+        x.delete("hello", "cloud").await.unwrap();
+        assert_eq!(mounts(&rec, &mut seen), "mu");
+        assert_eq!(x.put("hello", "cloud", vec![long_path("/u")]).await, Ok(APPLIED));
+        x.p.shut(&m("hello")).await.unwrap();
+        assert_eq!(mounts(&rec, &mut seen), "mu");
+        assert_eq!(x.put("hello", "cloud", vec![long_path("/u")]).await, Ok(APPLIED));
+        x.f.rule("proxy", Reply::Status("boom"));
+        assert!(x.p.purge(None).await.is_err());
+        assert_eq!((mounts(&rec, &mut seen), x.owners("cloud").len()), ("mu".to_owned(), 1));
+    }
+
+    // B26. Мутации: отказ меняет состояние; причина и у путей без долгих закачек; `W` на каждом сведении; причина не
+    // снимается после удачи → красный.
+    #[tokio::test]
+    async fn publications_long_uploads_error_is_reason() {
+        let mut x = px().await;
+        let rec = nginx(&mut x, &["-t"]);
+        assert_eq!(x.put("other", "cloud", paths(&["/b"])).await, Ok(APPLIED));
+        x.events();
+        let (state, why) = x.put("hello", "cloud", vec![long_path("/u")]).await.unwrap();
+        assert!(state == PublicationState::Applied && why.as_deref().is_some_and(|w| w.contains("boom")), "{why:?}");
+        assert!(x.events().1 > 0);
+        assert_eq!(x.p.list(Some(&m("hello"))).await[0].1.reason, why);
+        assert_eq!(x.p.list(Some(&m("other"))).await[0].1.reason, None);
+        assert_eq!(x.p.apply().await.items[0].reason, why);
+        assert_eq!(x.state("cloud").await, (state, why));
+        let w = warns();
+        assert_eq!(w.iter().filter(|w| w.contains("долгие закачки")).count(), 1, "{w:?}");
+        rec.unrule("-t");
+        x.p.apply().await;
+        assert_eq!(x.state("cloud").await, APPLIED);
     }
 }
