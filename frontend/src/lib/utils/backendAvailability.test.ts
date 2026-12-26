@@ -5,10 +5,10 @@ import {
 	backendUnavailable,
 	supportsAwg3,
 } from './backendAvailability';
-import type { SystemInfo } from '$lib/types';
+import type { SystemInfo } from '$lib/api/tunnels';
 
-const sys = (nativewg: boolean, kernel: boolean, over: Partial<SystemInfo> = {}) =>
-	({ backendAvailability: { nativewg, kernel }, kernelModuleExists: false, ...over }) as SystemInfo;
+const sys = (nativewg: boolean, kernel: boolean) =>
+	({ backends: { nativewg, kernel: { available: kernel } } }) as SystemInfo;
 
 describe('вид туннеля', () => {
 	it('названия — одни на всю панель', () => {
@@ -27,11 +27,9 @@ describe('вид туннеля', () => {
 
 	it('причина недоступности — словами', () => {
 		expect(backendUnavailable('kernel', sys(true, true))).toBe('');
+		expect(backendUnavailable('nativewg', sys(true, false))).toBe('');
 		expect(backendUnavailable('kernel', null)).toBe('');
 		expect(backendUnavailable('kernel', sys(true, false))).toBe('Для вашей прошивки модуля ядра пока нет.');
-		expect(backendUnavailable('kernel', sys(true, false, { kernelModuleExists: true }))).toContain('не загрузился');
-		expect(backendUnavailable('nativewg', sys(false, true, { nativewgReason: 'no-component' }))).toContain('компонент WireGuard');
-		expect(backendUnavailable('nativewg', sys(false, true, { nativewgReason: 'no-obfuscation' }))).toContain('awg_proxy');
 		expect(backendUnavailable('nativewg', sys(false, true))).toBe('Прошивка этого не поддерживает.');
 	});
 });

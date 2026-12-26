@@ -1,7 +1,7 @@
 import { m } from '$lib/i18n';
-import type { SystemInfo } from '$lib/types';
+import type { Backend, SystemInfo } from '$lib/api/tunnels';
 
-export type TunnelBackend = 'nativewg' | 'kernel';
+export type TunnelBackend = Backend;
 
 /** Название вида туннеля; одно на всю панель. */
 export function backendLabel(backend: string | undefined): string {
@@ -17,24 +17,18 @@ export function backendLabel(backend: string | undefined): string {
 
 /**
  * Вид, который панель выбирает сама: средствами Keenetic, если прошивка умеет,
- * иначе через модуль ядра. Без данных о системе — средствами Keenetic: сервер
- * откажет с причиной, а не заведёт туннель молча другим видом.
+ * иначе через модуль ядра. Ядро вид само не выбирает, поэтому без сведений о
+ * системе — средствами Keenetic: оно откажет с причиной.
  */
 export function autoBackend(info: SystemInfo | null | undefined): TunnelBackend {
-	const avail = info?.backendAvailability;
-	return avail && !avail.nativewg && avail.kernel ? 'kernel' : 'nativewg';
+	return info && !info.backends.nativewg && info.backends.kernel.available ? 'kernel' : 'nativewg';
 }
 
 /** Почему вид недоступен — словами; пустая строка — доступен или данных ещё нет. */
 export function backendUnavailable(backend: TunnelBackend, info: SystemInfo | null | undefined): string {
-	const avail = info?.backendAvailability;
-	if (!info || !avail || avail[backend]) return '';
-	if (backend === 'nativewg') {
-		if (info.nativewgReason === 'no-component') return m.backend_no_wg_component();
-		if (info.nativewgReason === 'no-obfuscation') return m.backend_no_obfuscation();
-		return m.backend_nativewg_unavailable();
-	}
-	return info.kernelModuleExists ? m.backend_kernel_not_loaded() : m.backend_kernel_no_module();
+	if (!info) return '';
+	if (backend === 'nativewg') return info.backends.nativewg ? '' : m.backend_nativewg_unavailable();
+	return info.backends.kernel.available ? '' : m.backend_kernel_no_module();
 }
 
 // AWG 3.0 device params are only honoured by the 3.x AmneziaWG kernel module.

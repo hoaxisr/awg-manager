@@ -131,7 +131,7 @@
 		font-size: 13px;
 		background: var(--color-bg-secondary);
 		border: 1px solid var(--color-border);
-		border-radius: 8px;
+		border-radius: 3px;
 	}
 
 	.ace-modal {
@@ -141,7 +141,7 @@
 		color: var(--text-primary);
 		background: var(--bg-primary);
 		border: 1px solid var(--border);
-		border-radius: 8px;
+		border-radius: 3px;
 	}
 
 	.ace-preview {
@@ -151,7 +151,7 @@
 		font-size: 13px;
 		background: var(--color-bg-secondary, var(--bg-primary));
 		border: 1px solid var(--color-border, var(--border));
-		border-radius: 8px;
+		border-radius: 3px;
 		opacity: 0.92;
 	}
 
@@ -163,7 +163,7 @@
 		color: var(--text-primary);
 		background: var(--bg-primary);
 		border: 1px solid var(--border);
-		border-radius: 8px;
+		border-radius: 3px;
 		opacity: 0.85;
 	}
 

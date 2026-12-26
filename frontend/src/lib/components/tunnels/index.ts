@@ -1,7 +1,6 @@
 export { default as AmneziaConfEditor } from './AmneziaConfEditor.svelte';
 export { default as TunnelConfigImportPanel } from './TunnelConfigImportPanel.svelte';
 export { default as VpnLinkPasteImport } from './VpnLinkPasteImport.svelte';
-export { default as ObfuscatorImportForm } from './ObfuscatorImportForm.svelte';
 export { default as WarpAutopilotBadge } from './WarpAutopilotBadge.svelte';
 export { default as TunnelDelaySparkBars } from './TunnelDelaySparkBars.svelte';
 export { default as TunnelTestIcon } from './TunnelTestIcon.svelte';

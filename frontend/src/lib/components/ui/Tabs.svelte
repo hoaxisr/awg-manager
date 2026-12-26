@@ -357,6 +357,7 @@
     {#if menu}
         <div class="menu-tab-wrap">
             <button
+                type="button"
                 class="tab menu-tab"
                 class:active={interactive && isTabActive(tab)}
                 class:open
@@ -390,6 +391,7 @@
     {:else}
         {@const leaf = tab.children?.[0]}
         <button
+            type="button"
             class="tab"
             class:active={interactive && isTabActive(tab)}
             tabindex={interactive ? undefined : -1}
@@ -440,6 +442,7 @@
         {#if overflowTabs.length > 0}
             <div class="more-wrap">
                 <button
+                    type="button"
                     class="more-chip"
                     class:has-active={hasOverflowActive}
                     {disabled}

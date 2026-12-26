@@ -1,6 +1,6 @@
 <script lang="ts">
     import { TriangleAlert } from 'lucide-svelte';
-    import { Badge, Modal, Button, type StatusDotVariant } from '$lib/components/ui';
+    import { Badge, Modal, Button, Input, type StatusDotVariant } from '$lib/components/ui';
     import TunnelConfigImportPanel from './TunnelConfigImportPanel.svelte';
     import { edit, type Tunnel } from '$lib/api/tunnels';
     import { notifications } from '$lib/stores/notifications';
@@ -103,10 +103,14 @@
     />
 
     <div class="name-field">
-        <label class="field-label" for="replace-name">{m.tunnel_edit_replace_name()}</label>
-        <input type="text" id="replace-name" class="name-input" bind:value={newName} placeholder={tunnel.name}>
-        <div class="field-hint">{m.tunnel_edit_replace_name_hint()}</div>
-        <p class="error-text" class:visible={!!nameError}>{nameError}</p>
+        <Input
+            label={m.tunnel_edit_replace_name()}
+            placeholder={tunnel.name}
+            hint={m.tunnel_edit_replace_name_hint()}
+            error={nameError}
+            fullWidth
+            bind:value={newName}
+        />
     </div>
 
     {#snippet actions()}
@@ -143,7 +147,7 @@
         padding: 10px 14px;
         background: rgba(224, 175, 104, 0.08);
         border: 1px solid rgba(224, 175, 104, 0.25);
-        border-radius: 6px;
+        border-radius: var(--radius-sm);
         font-size: 0.75rem;
         color: var(--warning, #e0af68);
         margin-bottom: 12px;
@@ -151,34 +155,5 @@
 
     .name-field {
         margin-top: 16px;
-    }
-
-    .field-label {
-        display: block;
-        font-size: 0.75rem;
-        font-weight: 500;
-        color: var(--text-secondary);
-        margin-bottom: 4px;
-    }
-
-    .name-input {
-        width: 100%;
-        padding: 8px 12px;
-        font-size: 0.875rem;
-        background: var(--bg-primary);
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        color: var(--text-primary);
-    }
-
-    .name-input:focus {
-        outline: none;
-        border-color: var(--accent);
-    }
-
-    .field-hint {
-        font-size: 0.6875rem;
-        color: var(--text-muted);
-        margin-top: 2px;
     }
 </style>

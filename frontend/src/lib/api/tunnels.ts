@@ -170,6 +170,9 @@ export interface SystemInfo {
 	backends: { nativewg: boolean; kernel: KmodStatus };
 }
 
+/** Предел тела запроса у ядра (`BODY_MAX` в http.rs). */
+export const BODY_MAX = 2 * 1024 * 1024;
+
 const one = (id: string, sub = '') => `/api/tunnels/${encodeURIComponent(id)}${sub}`;
 
 export const list = () => coreFetch<Tunnel[]>('/api/tunnels');

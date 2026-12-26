@@ -6,7 +6,11 @@ import { m } from '$lib/i18n';
 import ReplaceTunnelConfigModal from './ReplaceTunnelConfigModal.svelte';
 
 const h = vi.hoisted(() => ({ edit: vi.fn(), success: vi.fn(), error: vi.fn() }));
-vi.mock('$lib/api/tunnels', () => ({ edit: h.edit }));
+vi.mock('$lib/api/tunnels', async (original) => ({
+	...(await original<typeof import('$lib/api/tunnels')>()),
+	edit: h.edit,
+}));
+vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success, error: h.error, warning: vi.fn() } }));
 
 const tunnel = (over: Partial<Tunnel> = {}) =>
