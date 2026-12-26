@@ -46,8 +46,8 @@ async fn tunnels_start_keeps_peer_when_running() {
 }
 
 // Сохранение уже в полёте — порядок тот же, старт и правка его не ждут; полёт мог записать пира без
-// сетей, поэтому следом уходит ещё одно, уже с сетями. Мутация: ожидание полёта / без удержания /
-// удержание не снято → красный.
+// сетей, поэтому следом уходит ещё одно, уже с сетями. Мутация: ожидание полёта / удержание не
+// снято → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_save_in_flight_is_followed_by_one_with_nets() {
     for start in [true, false] {
@@ -232,7 +232,7 @@ async fn tunnels_v6_wg_set_waits_for_placeholder() {
             }
             "wan" => {
                 let old = x.edit_with(|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into()))).await;
-                assert!(matches!(crate::tunnel::native::apply_edit(&x.w, &x.id, &old, Some(V6.parse().unwrap())).await.result, Ok(Some(_))));
+                assert!(matches!(crate::tunnel::native::apply_edit(&x.w, &x.id, &old, &x.t(), Some(V6.parse().unwrap())).await.result, Ok(Some(_))));
             }
             "start" => assert!(matches!(x.start(None).await.result, Ok(Started::Up(Some(_))))),
             _ => assert_eq!(retarget(&x.w, &x.id, V6.parse().unwrap(), None).await.result, Ok(())),

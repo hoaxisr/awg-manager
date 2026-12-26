@@ -232,6 +232,7 @@ pub(in crate::tunnel) fn spawn(
         restarting: false,
         routed: false,
         unseen: None,
+        applied: None,
     };
     let abort = tokio::spawn(task.run(rx)).abort_handle();
     TaskHandle { events, load, mem, abort }
@@ -278,9 +279,11 @@ struct Task {
     restarting: bool,
     /// Этот шаг маршрут уже переставлял, удачно или нет: попытка — одна на повод.
     routed: bool,
-    /// Старт ядра застал запись поднятой, а устройства ещё не было: пира смотрит хук (`bare`), пока
+    /// Старт ядра застал запись поднятой, а пира в устройстве не видно: его смотрит хук (`bare`), пока
     /// намерение — этой ревизии.
     unseen: Option<u64>,
+    /// nativewg: запись, применённая последней (правкой или целиком), — от неё считается следующая правка.
+    applied: Option<Tunnel>,
 }
 
 /// Поколение пробы и её итог.
@@ -1146,21 +1149,7 @@ impl Task {
             Backend::Kernel => self.kernel_edit(old, t).await,
             // Запись NDMS и есть конфигурация nativewg — правится и у выключенного.
             // `confirm` → `prove` — внутри `apply_edit`, до первой команды (ревью I4).
-            Backend::NativeWg => {
-                let r = native::apply_edit(&self.w, &self.id, old, self.known_endpoint(t).await).await;
-                self.stepped(r.sent, t);
-                match r.result {
-                    // Новый адрес — в память: прежний сравнивал бы перерезолв не с тем (minor).
-                    Ok(Some(ep)) => self.change_mem(|m| m.endpoint.replace(ep) != Some(ep)),
-                    // Новый пир мог встать: адрес прежнего сервера повтор поставил бы ему.
-                    Err(_) if t.peer().endpoint != old.peer().endpoint => self.change_mem(|m| m.endpoint.take().is_some()),
-                    _ => {}
-                }
-                if r.result.is_ok() && t.wan() != old.wan() && self.conf_up(t).await == Some(true) {
-                    self.rebound(t);
-                }
-                r.result.map(|_| false)
-            }
+            Backend::NativeWg => self.native_edit(old, t).await.map(|()| false),
         }
     }
 
@@ -1533,19 +1522,12 @@ impl Task {
             Ok(m) => m,
             Err(e) => return self.set_reason(Some(Reason::Ndms(e.to_string()))),
         };
-        let iface = t.link().and_then(|l| map.get(l.ndms()));
         // Карта (её ведут хуки) уже `disabled`: выключили после пробы — команд нет, решит
         // более новый хук (Р25), иначе приём послал бы `up:true` (ре-ревью).
-        if iface.is_some_and(|i| i.conf != "running") {
+        if t.link().and_then(|l| map.get(l.ndms())).is_some_and(|i| i.conf != "running") {
             return;
         }
-        // Старт поднятой только перенацелит: незавершённую постановку пира доводит полное применение.
-        if t.backend() == Backend::NativeWg && (t.stale() || self.bare(&Event::Enable, &t).await) && !self.reapplied(&t).await {
-            return;
-        }
-        let dev = self.dev(&t);
-        let up = admin_up(&t, iface, &dev);
-        self.start(&t, &map, dev, up, false, false).await;
+        self.adopt_external(t, &map).await;
     }
 
     /// Р25: выключен не нами — намерение «выключен», команд нет (у kernel устройство,
@@ -1619,6 +1601,7 @@ impl Task {
 #[cfg(test)]
 mod tests {
     mod bare_peer;
+    mod reapply;
 
     use super::*;
     use crate::data::CoreData;

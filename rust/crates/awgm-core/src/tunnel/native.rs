@@ -66,13 +66,14 @@ pub async fn remove(w: &World, id: &TunnelId) -> Report<()> {
     op.report(r)
 }
 
-/// Правка работающей записи (Р14): новая запись — из хранилища, `old` — какой была.
+/// Правка работающей записи (Р14): `old` — что стоит в NDMS, `t` — новая. Обе даёт задача: она помнит,
+/// какая запись применена (`Task::applied`).
 /// `Some` — новый адрес endpoint ушёл в NDMS: память задачи берёт его (финальное ревью).
 /// `known` — адрес, на котором пир стоит сейчас: на него смена WAN ставит нового пира, без DNS, а
 /// IPv6 возвращается после правки полей пира (`wg_endpoint`).
-pub async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel, known: Option<SocketAddr>) -> Report<Option<SocketAddr>> {
+pub async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel, t: &Tunnel, known: Option<SocketAddr>) -> Report<Option<SocketAddr>> {
     let mut op = Op::new(w, id);
-    let r = edit_steps(&mut op, old, known).await;
+    let r = edit_steps(&mut op, old, t, known).await;
     op.report(r)
 }
 
@@ -357,10 +358,8 @@ async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     op.save(|d, id| record::set_link(d, id, None)).await
 }
 
-async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, known: Option<SocketAddr>) -> Result<Option<SocketAddr>, Reason> {
+async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, t: &Tunnel, known: Option<SocketAddr>) -> Result<Option<SocketAddr>, Reason> {
     let w = op.w;
-    let snap = w.store.get();
-    let t = tunnel(&snap, op.id)?;
     let (i, oi) = (t.interface(), old.interface());
     let peer_changed = t.peer() != old.peer();
     if t.name() == old.name() && i == oi && !peer_changed && t.wan() == old.wan() {
@@ -443,23 +442,21 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, known: Option<SocketAddr>) ->
 }
 
 /// Полное применение записи (задача туннеля: правка не применилась, `stale`): все
-/// настройки из хранилища, без прежней записи — NDMS мог принять батч частично. Ключи пиров
+/// настройки записи `t`, без прежней — NDMS мог принять батч частично. Ключи пиров
 /// устройства, кроме ключа записи, снимаются: остаток неприменённой смены ключа; ключей
 /// нет в дампе — `peer no` не шлётся (отсутствующий не снимаем). Endpoint и `connect` —
 /// за стартом/перенацеливанием. Запись — правда: PSK в ней нет — снятие `{"no":true}`.
 /// Дамп `WgRead` PSK не отдаёт, поэтому снятие шлётся и пиру без PSK; ответ NDMS на снятие
 /// отсутствующего на стенде не снят (CARRY стенда) — отказ держал бы `stale`.
 /// `known` — как у `apply_edit`; нужен только IPv6.
-pub async fn reapply(w: &World, id: &TunnelId, known: Option<SocketAddr>) -> Report<()> {
+pub async fn reapply(w: &World, id: &TunnelId, t: &Tunnel, known: Option<SocketAddr>) -> Report<()> {
     let mut op = Op::new(w, id);
-    let r = reapply_steps(&mut op, known.filter(SocketAddr::is_ipv6)).await;
+    let r = reapply_steps(&mut op, t, known.filter(SocketAddr::is_ipv6)).await;
     op.report(r)
 }
 
-async fn reapply_steps(op: &mut Op<'_>, v6: Option<SocketAddr>) -> Result<(), Reason> {
+async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<SocketAddr>) -> Result<(), Reason> {
     let w = op.w;
-    let snap = w.store.get();
-    let t = tunnel(&snap, op.id)?;
     // Записи нет в `link` — запись соберёт импорт старта из хранилища.
     let Some(l) = t.link() else { return Ok(()) };
     let own = claim(op, l).await?.ok_or(Reason::RemovedExternally)?;
@@ -773,7 +770,7 @@ mod tests {
 
     /// Правка без известного IPv6-адреса пира.
     async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel) -> Report<Option<SocketAddr>> {
-        super::apply_edit(w, id, old, None).await
+        super::apply_edit(w, id, old, w.store.get().tunnels.get(id).unwrap(), None).await
     }
 
     fn keep(v: &Value) -> bool {
@@ -1480,7 +1477,7 @@ mod tests {
             for (wan, connect) in [(WanRef::Iface("PPPoE0".into()), json!({"via": "PPPoE0"})), (WanRef::Auto, json!(true))] {
                 x.f.clear();
                 let old = x.edit_with(move |e, _| e.wan = Some(wan)).await;
-                let r = super::apply_edit(&x.w, &x.id, &old, Some(ep)).await.result;
+                let r = super::apply_edit(&x.w, &x.id, &old, &x.t(), Some(ep)).await.result;
                 if conf == "disabled" {
                     assert_eq!((r, x.posts()), (Ok(None), vec![]));
                     continue;
@@ -1505,7 +1502,7 @@ mod tests {
                 p.endpoint = "192.0.2.7:2408".into();
             })
             .await;
-        let r = super::apply_edit(&x.w, &x.id, &old, Some("192.0.2.9:51820".parse().unwrap())).await.result;
+        let r = super::apply_edit(&x.w, &x.id, &old, &x.t(), Some("192.0.2.9:51820".parse().unwrap())).await.result;
         assert_eq!(r, Ok(Some("192.0.2.7:2408".parse().unwrap())));
         assert!(x.posts()[0].to_string().contains("192.0.2.7:2408"), "{:?}", x.posts());
     }
@@ -1614,7 +1611,7 @@ mod tests {
             x.rec.rule("endpoint", Run::Call(Box::new(move || seen.store(peer_reqs(&fake).len(), Ordering::SeqCst))));
             let old = x.edit_with(f).await;
             let v6 = "[2001:db8::7]:51820".parse().unwrap();
-            assert_eq!(super::apply_edit(&x.w, &x.id, &old, Some(v6)).await.result.is_ok(), ok, "{n}");
+            assert_eq!(super::apply_edit(&x.w, &x.id, &old, &x.t(), Some(v6)).await.result.is_ok(), ok, "{n}");
             let want: Vec<String> = set.then(|| format!("{WG} set {K} peer {KEY} endpoint {v6}")).into_iter().collect();
             assert_eq!(x.rec.lines(), want, "{n}");
             assert_eq!(sent.load(Ordering::SeqCst), usize::from(set), "{n}: после батча");
@@ -1644,7 +1641,7 @@ mod tests {
             let sent = Arc::new(AtomicUsize::new(0));
             let (seen, fake) = (sent.clone(), x.f.clone());
             x.rec.rule("endpoint", Run::Call(Box::new(move || seen.store(peer_reqs(&fake).len(), Ordering::SeqCst))));
-            assert_eq!(super::reapply(&x.w, &x.id, Some(at.parse().unwrap())).await.result.is_ok(), ok);
+            assert_eq!(super::reapply(&x.w, &x.id, &x.t(), Some(at.parse().unwrap())).await.result.is_ok(), ok);
             let want: Vec<String> = set.then(|| format!("{WG} set {K} peer {KEY} endpoint {at}")).into_iter().collect();
             assert_eq!(x.rec.lines(), want, "{ok} {live:?}");
             assert_eq!(sent.load(Ordering::SeqCst), usize::from(set), "после батча");

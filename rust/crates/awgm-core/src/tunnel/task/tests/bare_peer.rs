@@ -14,8 +14,9 @@ async fn tunnels_n6_boot_restores_nets_lost_between_edit_requests() {
         let ep = if wan { "192.0.2.1:51820" } else { "192.0.2.77:2408" };
         let e = if wan { to_pppoe() } else { peer_edit(&old, |p| p.endpoint = ep.into()) };
         x.owned(move |d, id| record::edit(d, id, e, None)).await;
+        let t = x.t();
         tokio::select! {
-            _ = native::apply_edit(&x.w, &x.id, &old, None) => panic!("ядро должно упасть во время ожидания"),
+            _ = native::apply_edit(&x.w, &x.id, &old, &t, None) => panic!("ядро должно упасть во время ожидания"),
             () = x.f.wait_reqs(|r| r.iter().any(|q| q.method == "GET" && q.path.ends_with("/wireguard/peer"))) => {}
         }
         assert!(x.batch_text().contains(ep) && !x.batch_text().contains("allow-ips"), "{}", x.batch_text());
@@ -141,7 +142,7 @@ async fn tunnels_enable_of_raised_record_completes_bare_peer() {
 }
 
 // Роутер ещё поднимал устройство, когда стартовало ядро: пира без сетей доводит хук своего интерфейса,
-// когда устройство появилось, — и в своём окне, один раз. «Выключить» и «Включить» между ними признак
+// когда пир в устройстве виден, — и в своём окне; дальше хуки его не смотрят. «Выключить» и «Включить» между ними признак
 // снимают. Мутация: без хука / хук ждёт конца окна / смотрит на каждый хук / ревизия не сверяется → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_bare_peer_completed_when_device_appears_after_boot() {
