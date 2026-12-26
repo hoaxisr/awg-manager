@@ -99,5 +99,5 @@ pub async fn pipe_line(pipe: File) -> String {
         let mut line = String::new();
         let _ = tx.send(BufReader::new(pipe).read_line(&mut line).map(|_| line.trim().to_owned()));
     });
-    crate::rig::within("строка из FIFO", line).await.unwrap().unwrap()
+    crate::within("строка из FIFO", line).await.unwrap().unwrap()
 }

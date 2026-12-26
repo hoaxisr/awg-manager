@@ -241,8 +241,7 @@ pub mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
-    use awgm_devkit::rig::{LIMIT, within};
-    use awgm_devkit::{TmpDir, fifo};
+    use awgm_devkit::{LIMIT, TmpDir, fifo, within};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::unix::pipe;
 

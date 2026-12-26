@@ -305,7 +305,7 @@ fn exit(e: Exit) -> Message {
 pub mod tests {
     use super::*;
 
-    use awgm_devkit::{TmpDir, rig::within};
+    use awgm_devkit::{TmpDir, within};
     use awgm_proto::{HEADER_CORE_VERSION, VERSION};
     use hyper_util::rt::TokioIo;
     use hyper_util::service::TowerToHyperService;

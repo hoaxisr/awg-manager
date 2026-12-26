@@ -520,7 +520,7 @@ pub mod tests {
     use super::*;
     use std::os::unix::net::UnixStream as StdStream;
 
-    use awgm_devkit::{TmpDir, rig::{LIMIT, within}};
+    use awgm_devkit::{LIMIT, TmpDir, within};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixStream;
     use tokio::time::sleep;

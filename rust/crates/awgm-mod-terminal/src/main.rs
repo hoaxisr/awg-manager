@@ -56,8 +56,9 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use awgm_devkit::rig::{Rig, Running, Stop, Vars, within};
+    use awgm_devkit::rig::{Rig, Running, Stop, Vars};
     use awgm_devkit::wired::{refuses_connections, wired};
+    use awgm_devkit::within;
     use awgm_proto::VERSION;
     use awgm_proto::manifest::{Manifest, MenuItem, Section, ShellSection, stamp};
     use std::time::Duration;

@@ -18,26 +18,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::{TmpDir, exit_within};
-
-/// Срок [`within`]: с запасом больше всего, что модуль делает в тестах.
-pub const LIMIT: Duration = Duration::from_secs(30);
-
-/// Сломанный модуль кончается провалом теста, а не зависшим прогоном. Срок — по настоящим часам:
-/// при `tokio::time::pause()` ожидание само сдвинуло бы стоячие.
-pub async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-    let (_done, waiting) = std::sync::mpsc::channel::<()>();
-    let (tx, late) = oneshot::channel();
-    std::thread::spawn(move || {
-        if waiting.recv_timeout(LIMIT) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-            let _ = tx.send(());
-        }
-    });
-    tokio::select! {
-        v = f => v,
-        Ok(()) = late => panic!("{what} — дольше {LIMIT:?}"),
-    }
-}
+use crate::{TmpDir, exit_within, within};
 
 /// Окружение и остановка, какими их берёт `run` модуля.
 pub type Vars = Box<dyn Fn(&str) -> Option<String> + Send>;

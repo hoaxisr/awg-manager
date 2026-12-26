@@ -20,5 +20,5 @@ rmcp = { version = "3.14", default-features = false, features = ["server"] }
 
 [dev-dependencies]
 awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
-awgm-devkit = { path = "../awgm-devkit" }
+awgm-devkit = { path = "../awgm-devkit", features = ["rig"] }
 tokio = { version = "1", features = ["macros", "test-util"] }

@@ -10,7 +10,8 @@ use awgm_proto::log::take_lines;
 use awgm_proto::{CONTRACT, HEADER_CORE_VERSION, VERSION, env as ev, exit};
 use serde_json::json;
 
-use crate::rig::{Rig, Stop, Vars, ended, exited, has_error, orphan, within};
+use crate::rig::{Rig, Stop, Vars, ended, exited, has_error, orphan};
+use crate::within;
 
 /// Старт, отказы, сверка версии, остановка и коды выхода (MODULES.md §0, §4). `rig` — фейк ядра, при
 /// котором модуль доходит до `ready`; `path` — его путь, у которого нет метода `PATCH`.

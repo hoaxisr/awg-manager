@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use awgm_devkit::rig::{LIMIT, Rig, Running, mtime, within};
+use awgm_devkit::rig::{Rig, Running, mtime};
 use awgm_devkit::wired::{refuses_bad_data, wired};
+use awgm_devkit::{LIMIT, within};
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::manifest::{Capability, Manifest, stamp};
 use awgm_proto::testkit::{FakeCore, Recorded};

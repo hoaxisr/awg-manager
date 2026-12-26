@@ -21,6 +21,6 @@ testkit = ["hyper/server"]
 [dev-dependencies]
 # Сам себе с features: тесты `take_lines`, `core` и `start` идут в обычном гейте.
 awgm-proto = { path = ".", features = ["testkit", "start"] }
-awgm-devkit = { path = "../awgm-devkit" }
+awgm-devkit = { path = "../awgm-devkit", features = ["rig"] }
 tokio = { version = "1", features = ["macros"] }
 tower = { version = "0.5", features = ["util"] }

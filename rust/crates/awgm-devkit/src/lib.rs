@@ -3,8 +3,11 @@
 //! каталоги копятся, поэтому `TmpDir` удаляется вместе с содержимым и при панике (Drop на раскрутке).
 
 pub mod auth;
+#[cfg(feature = "rig")]
 pub mod rig;
 mod tmp;
+mod wait;
+#[cfg(feature = "rig")]
 pub mod wired;
 
 use serde_json::{Value, json};
@@ -20,6 +23,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 pub use tmp::{TmpDir, executable, fifo, pipe, pipe_line};
+pub use wait::{LIMIT, exit_within, within};
 
 /// Список интерфейсов KN-1810 (`show/interface/`) — фикстура ядра.
 pub const KN1810: &str = include_str!("../../awgm-core/src/ndms/testdata/show_interface_kn1810.json");
@@ -43,23 +47,6 @@ pub fn seed_key(data: &Path) -> PathBuf {
     // Права шире `awgm-core api` не примет.
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     file
-}
-
-/// Выход процесса не дольше `bound`: `wait` в своём потоке, без опроса. Не вышел — SIGKILL и
-/// провал (процесс ещё не подобран, pid его). Для тестов, запускающих бинари.
-pub fn exit_within(mut child: std::process::Child, bound: Duration) -> std::process::ExitStatus {
-    let pid = child.id();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait());
-    });
-    match rx.recv_timeout(bound) {
-        Ok(s) => s.unwrap(),
-        Err(_) => {
-            let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
-            panic!("процесс {pid} не вышел за {bound:?}");
-        }
-    }
 }
 
 /// Строка списка `acl`, открывающая tcp-порт `n` модулю, — как её отдаёт роутер.
