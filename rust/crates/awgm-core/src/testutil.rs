@@ -70,8 +70,8 @@ pub(crate) fn prod_sources() -> Vec<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     rust_files(&src, &mut files);
-    // Весь файл — `#[cfg(test)] mod testutil;`: харнесс тестов — не прод.
-    files.retain(|f| f != &src.join("testutil.rs"));
+    // Весь файл — `#[cfg(test)] mod testutil;`: харнесс тестов — не прод. Как и вынесенные тесты (`tests/`).
+    files.retain(|f| f != &src.join("testutil.rs") && !f.strip_prefix(&src).unwrap().iter().any(|d| d == "tests"));
     let out: Vec<(String, String)> = files
         .iter()
         .map(|f| (f.strip_prefix(&src).unwrap().to_string_lossy().into_owned(), prod_code(&std::fs::read_to_string(f).unwrap())))

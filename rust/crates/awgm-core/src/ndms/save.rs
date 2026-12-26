@@ -2,6 +2,8 @@
 //! одно сохранение; сохранение в полёте одно; конец полёта — событие `ConfigurationSaved`
 //! шины ndm, а не ответ POST. Пока полёт открыт, снос записи ждёт (D-N3).
 
+mod edit_hold;
+
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,7 +70,10 @@ pub struct SaveError(pub String);
 enum Cmd {
     Request,
     Hold(oneshot::Sender<()>),
-    Release,
+    /// Ответ — нет ли полёта; удержание взято в любом случае.
+    TryHold(oneshot::Sender<bool>),
+    /// Пауза до следующего сохранения.
+    Release(Duration),
     Flush(oneshot::Sender<Result<(), SaveError>>),
 }
 
@@ -94,7 +99,7 @@ pub struct RemovalHold {
 impl Drop for RemovalHold {
     fn drop(&mut self) {
         // Задача-владелец живёт, пока жив хоть один отправитель, — включая этот.
-        let _ = self.cmds.send(Cmd::Release);
+        let _ = self.cmds.send(Cmd::Release(SAVE_AFTER_REMOVAL));
     }
 }
 
@@ -178,9 +183,14 @@ pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
                             let _ = reply.send(());
                         }
                     }
-                    Some(Cmd::Release) => {
+                    Some(Cmd::TryHold(reply)) => {
+                        holds += 1;
+                        let _ = reply.send(flight.is_none());
+                    }
+                    Some(Cmd::Release(pause)) => {
                         holds = holds.saturating_sub(1);
-                        quiet_until = Some(Instant::now() + SAVE_AFTER_REMOVAL);
+                        // Идущую паузу после сноса короткая не обрывает.
+                        quiet_until = quiet_until.max(Some(Instant::now() + pause));
                     }
                     Some(Cmd::Flush(reply)) => match batch.as_mut() {
                         Some(b) => {
@@ -370,7 +380,7 @@ mod tests {
     /// uptime перед POST в тестах: события считаются от него.
     const T0: f64 = 100.0;
 
-    fn up() -> Option<f64> {
+    pub(super) fn up() -> Option<f64> {
         Some(T0)
     }
 
@@ -379,7 +389,7 @@ mod tests {
     }
 
     #[derive(Clone, Copy)]
-    enum Reply {
+    pub(super) enum Reply {
         Ok,
         After(Duration),
         StatusError,
@@ -391,13 +401,13 @@ mod tests {
         r#"{"system":{"configuration":{"save":{"status":[{"status":"error","code":"1","message":"flash busy"}]}}}}"#;
 
     /// Фейк RCI: каждый POST сохранения — момент приёма в канал; ответ задаёт `reply`.
-    struct FakeRci {
-        rci: Rci,
-        posts: mpsc::UnboundedReceiver<Instant>,
+    pub(super) struct FakeRci {
+        pub(super) rci: Rci,
+        pub(super) posts: mpsc::UnboundedReceiver<Instant>,
         reply: Arc<Mutex<Reply>>,
     }
 
-    async fn fake_rci(reply: Reply) -> FakeRci {
+    pub(super) async fn fake_rci(reply: Reply) -> FakeRci {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         let (tx, posts) = mpsc::unbounded_channel();
@@ -450,7 +460,7 @@ mod tests {
     }
 
     /// Шина без сокета: стартовая попытка и `reconnect()` отказывают — `Down`.
-    async fn down_bus() -> Bus {
+    pub(super) async fn down_bus() -> Bus {
         let (_d, path) = sock_path();
         let _ = std::fs::remove_file(&path);
         bus::spawn(path)
@@ -458,7 +468,7 @@ mod tests {
 
     /// Ожидание с границей: на паузе время доходит до неё, только когда ждать больше
     /// нечего, — неверная реализация даёт красный, а не зависший тест.
-    async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
+    pub(super) async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
         tokio::time::timeout(Duration::from_secs(120), f).await.expect("не дождались")
     }
 

@@ -2195,7 +2195,7 @@ mod tests {
         x.go();
         x.sync().await;
         let ex = |kind, level: &str| Hook { kind, level: level.into(), ..layer("Wireguard2", "nwg2", if level.is_empty() { "" } else { "conf" }, "") };
-        let lists = |x: &Sx| x.f.gets("/rci/show/interface/");
+        let lists = |x: &Sx| x.f.requests().iter().filter(|r| r.method == "GET" && r.path == "/rci/show/interface/").count();
         let g = lists(&x);
         let mut c = sample("new");
         c.backend = Backend::NativeWg;

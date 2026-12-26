@@ -23,6 +23,7 @@ use super::link;
 use super::native;
 use super::observe::{Mem, admin_up};
 use super::own::{self, Claim};
+use super::peer::{self, via_of};
 use super::probe::{Outcome, ProbeSpec};
 use super::conf;
 use super::reason::Reason;
@@ -1142,7 +1143,7 @@ impl Task {
             return;
         }
         let op = kernel::Op::new(&self.w, &self.id);
-        if let Err(e) = native::wg_endpoint(&op, l.kernel(), &t.peer().public_key, want).await {
+        if let Err(e) = peer::wg_endpoint(&op, l.kernel(), &t.peer().public_key, want).await {
             crate::log::warn(format_args!("туннель {}: страж endpoint: {e}", self.id));
         }
     }
@@ -1644,17 +1645,10 @@ impl Task {
     }
 }
 
-/// `connect` пира: `Iface` — через него, `Auto` — через любой WAN (`Tunnel` у nativewg
-/// запись не принимает, Р26).
-fn via_of(t: &Tunnel) -> Option<&str> {
-    match t.wan() {
-        WanRef::Iface(v) => Some(v.as_str()),
-        WanRef::Auto | WanRef::Tunnel(_) => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    mod bare_peer;
+
     use super::*;
     use crate::data::CoreData;
     use crate::ndms::Firmware;
@@ -4638,39 +4632,6 @@ mod tests {
 
     fn to_pppoe() -> record::TunnelEdit {
         record::TunnelEdit { wan: Some(WanRef::Iface("PPPoE0".into())), ..record::TunnelEdit::default() }
-    }
-
-    // Ревью круга 7, N6: ядро упало между запросами смены сервера или WAN — пир стоит без сетей, `stale` не
-    // записан. Старт ядра видит это по устройству и применяет запись целиком; отказ оставляет повтор.
-    // Мутация: без признака / признак не сохранён → красный.
-    #[tokio::test]
-    async fn tunnels_n6_boot_restores_nets_lost_between_edit_requests() {
-        for (ok, wan) in [(true, false), (false, false), (true, true), (false, true)] {
-            let mut x = fx(Be::N, "running", None, |c| c.peer.persistent_keepalive = Some("25".into())).await;
-            x.f.peer_lag(u32::MAX);
-            let old = x.t();
-            let ep = if wan { "192.0.2.1:51820" } else { "192.0.2.77:2408" };
-            let e = if wan { to_pppoe() } else { peer_edit(&old, |p| p.endpoint = ep.into()) };
-            x.owned(move |d, id| record::edit(d, id, e, None)).await;
-            tokio::select! {
-                _ = native::apply_edit(&x.w, &x.id, &old, None) => panic!("ядро должно упасть во время ожидания"),
-                () = x.f.wait_reqs(|r| r.iter().any(|q| q.method == "GET" && q.path.ends_with("/wireguard/peer"))) => {}
-            }
-            assert!(x.batch_text().contains(ep) && !x.batch_text().contains("allow-ips"), "{}", x.batch_text());
-            assert!(!x.t().stale());
-            x.wg.set("nwg2", vec![live(ep, false)]);
-            x.f.clear();
-            if !ok {
-                x.f.rule("allow-ips", Reply::Status("nope"));
-            }
-            x.go();
-            x.ev(Event::Boot);
-            x.sync().await;
-            let text = x.batch_text();
-            assert!(text.contains("allow-ips") && text.contains(r#""keepalive-interval":{"interval":25}"#), "{text}");
-            assert!(!text.contains(r#"=","no":true}"#), "{text}");
-            assert_eq!((x.t().stale(), x.reason().is_some()), (!ok, !ok), "{:?}", x.reason());
-        }
     }
 
     // Адрес IPv6 после правки полей пира — из памяти, пустой (рестарт ядра) — из устройства; DNS нет.
