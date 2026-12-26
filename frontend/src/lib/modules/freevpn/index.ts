@@ -2,6 +2,7 @@ export { saveCheck, saveConfig, setAutoswap, setTunnelEnabled, startGetWarp, sto
 export type { CheckPatch, GetWarpStart } from './api';
 export { apiErrorMessage, errorReason } from './errors';
 export { skipLabel } from './places';
+export { scanViaLabel } from './scanVia';
 export { createFreeVpnState } from './state.svelte';
 export { blockedReason, connectedSince, failure, fallbackStart, pageView, pickMode, quietEnd, retryTarget, runKey, runNews, steps, targetGone, unchecked, warpRows } from './view';
 export type { Failure } from './view';
@@ -13,4 +14,4 @@ export { default as WarpAdvanced } from './WarpAdvanced.svelte';
 export { default as WarpTable } from './WarpTable.svelte';
 export { default as AutoswapEditor } from './AutoswapEditor.svelte';
 export { default as SwapHistory } from './SwapHistory.svelte';
-export { default as SkipServersEditor } from './SkipServersEditor.svelte';
+export { default as SearchSettings } from './SearchSettings.svelte';

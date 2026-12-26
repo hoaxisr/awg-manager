@@ -7,8 +7,8 @@ import { warpRows } from './view';
 import WarpAdvanced from './WarpAdvanced.svelte';
 
 function show(over = {}) {
-	const on = { onskip: vi.fn(), onadd: vi.fn() };
-	return { ...on, ...render(WarpAdvanced, { props: { row: row(), skip: 'Москва (DME)', busy: false, ...on, ...over } }) };
+	const on = { onskip: vi.fn(), onvia: vi.fn(), onadd: vi.fn() };
+	return { ...on, ...render(WarpAdvanced, { props: { row: row(), skip: 'Москва (DME)', via: 'Основное подключение', busy: false, ...on, ...over } }) };
 }
 const value = (label: string) => screen.getByText(label).nextElementSibling?.textContent?.replace(/\s+/g, ' ').trim();
 
@@ -18,10 +18,17 @@ describe('WarpAdvanced', () => {
 	it('names the skipped servers and lets change them', async () => {
 		const { onskip, rerender } = show();
 		expect(value('Пропускать серверы')).toBe('Москва (DME) Изменить');
-		await fireEvent.click(screen.getByRole('button', { name: 'Изменить' }));
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Изменить' })[0]);
 		expect(onskip).toHaveBeenCalledTimes(1);
 		await rerender({ skip: '' });
 		expect(value('Пропускать серверы')).toContain('Не пропускаем ни одного');
+	});
+
+	it('names the connection the search goes through and lets change it', async () => {
+		const { onvia } = show();
+		expect(value('Искать сервер через')).toBe('Основное подключение Изменить');
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Изменить' })[1]);
+		expect(onvia).toHaveBeenCalledTimes(1);
 	});
 
 	it('account rows of a connection with its own account show its data', () => {

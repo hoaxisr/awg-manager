@@ -7,7 +7,7 @@
 	import { ConfirmModal } from '$lib/components/ui';
 	import {
 		AutoswapEditor,
-		SkipServersEditor,
+		SearchSettings,
 		SwapHistory,
 		WarpAdvanced,
 		WarpDetail,
@@ -29,7 +29,7 @@
 		runKey,
 		runNews,
 		saveCheck,
-		saveConfig,
+		scanViaLabel,
 		setAutoswap,
 		setTunnelEnabled,
 		skipLabel,
@@ -79,7 +79,7 @@
 	const busy = $derived(starting || running);
 	let stopping = $state('');
 	let toggling = $state<string | null>(null);
-	let editing = $state(false);
+	let editing = $state<'skip' | 'via' | null>(null);
 	let saving = $state(false);
 	/** Подключение, у которого открыты «Если связь пропала» и «Смены сервера». */
 	let tuning = $state('');
@@ -139,19 +139,6 @@
 		}
 		await st.reloadTunnels();
 		toggling = null;
-	}
-
-	async function saveSkip(excludeColos: string[]): Promise<void> {
-		saving = true;
-		try {
-			const config = await saveConfig({ excludeColos });
-			editing = false;
-			void st.apply({ config });
-		} catch (e) {
-			failed(e);
-		} finally {
-			saving = false;
-		}
 	}
 
 	async function autoOff(id: string): Promise<void> {
@@ -267,7 +254,13 @@
 							row={detail}
 							{skip}
 							{busy}
-							onskip={() => (editing = true)}
+							via={scanViaLabel(st.data.config.scanInterface, st.routes)}
+							onskip={() => (editing = 'skip')}
+							onvia={() => {
+								editing = 'via';
+								// Подключение могло появиться или упасть без события для этой страницы.
+								void st.reloadTunnels();
+							}}
 							onadd={view === 'one' ? () => launch(newWarp()) : undefined}
 						/>
 					</WarpDetail>
@@ -298,13 +291,13 @@
 
 <!-- Вне выбора вида: перезапуск компонента не должен стереть несохранённую правку. -->
 {#if st.data}
-	<SkipServersEditor
-		open={editing}
-		codes={st.data.config.excludeColos}
+	<SearchSettings
+		bind:open={editing}
+		config={st.data.config}
+		routes={st.routes}
 		locale={locale.current}
-		{saving}
-		onsave={saveSkip}
-		onclose={() => (editing = false)}
+		onsaved={(config) => void st.apply({ config })}
+		onerror={failed}
 	/>
 {/if}
 
