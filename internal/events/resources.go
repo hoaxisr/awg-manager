@@ -3,11 +3,9 @@ package events
 // EventResourceInvalidated — тип SSE-события с подсказкой инвалидации.
 const EventResourceInvalidated = "resource:invalidated"
 
-// Resource — ключ подсказки инвалидации. Набор ЗАКРЫТ: каждое значение
-// обязано быть известно фронту (union `ResourceKey` в
-// `frontend/src/lib/stores/storeRegistry.ts`), иначе публикация уходит в
-// никуда — `invalidateResource` на неизвестном ключе молча ничего не делает.
-// Сверку держит TestResourceKeys_KnownToFrontend.
+// Resource — ключ подсказки инвалидации. Набор ЗАКРЫТ: каждое значение обязано
+// быть в AllResources. Панель 3.0 ключи 2.x не слушает, поэтому с фронтом они
+// больше не сверяются.
 //
 // Набор живёт здесь, а не в internal/api, потому что публикуют его и те
 // пакеты, которым api импортировать нельзя (цикл): deviceproxy,

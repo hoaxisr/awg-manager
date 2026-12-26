@@ -12,38 +12,6 @@ export type ResourceKey = (typeof CORE_RESOURCE_KEYS)[number] | ModuleResourceKe
 
 const KNOWN_KEYS: ReadonlySet<string> = new Set([...CORE_RESOURCE_KEYS, ...MODULE_RESOURCE_KEYS]);
 
-/** Ключи панели 2.x — до задачи 19. */
-export type LegacyResourceKey =
-	| 'servers'                     // ResourceServers
-	| 'singbox.status'              // ResourceSingboxStatus
-	| 'singbox.tunnels'             // ResourceSingboxTunnels
-	| 'singbox.subscriptions'       // ResourceSingboxSubscriptions — любая запись подписки
-	| 'singbox.proxies'             // ResourceSingboxProxies (no backend publisher yet — invalidate via store.refetch)
-	| 'sysInfo'                     // ResourceSysInfo
-	| 'pingcheck'                   // ResourcePingcheck
-	| 'saveStatus'                  // ResourceSaveStatus
-	| 'routing.accessPolicies'      // ResourceRoutingAccessPolicies
-	| 'routing.policyDevices'       // ResourceRoutingPolicyDevices
-	| 'routing.policyInterfaces'    // ResourceRoutingPolicyInterfaces
-	| 'routing.clientRoutes'        // ResourceRoutingClientRoutes
-	| 'routing.tunnels'             // ResourceRoutingTunnels
-	| 'routing.autolistStatus'      // публикатора НЕТ: сателлит — внешний процесс, стор живёт на опросе
-	| 'deviceproxy.config'           // ResourceDeviceProxyConfig   — also clears missing-target banner
-	| 'deviceproxy.outbounds'       // публикатора НЕТ: ключ живёт ради invalidateAll() при выходе из отказа
-	| 'deviceproxy.runtime'         // ResourceDeviceProxyRuntime
-	| 'singbox.router.staging'      // emitted by emitStagingEvent — triggers loadStaging()
-	| 'singbox.router.rules'        // emitted by emitRulesEvent — triggers singboxRouter.loadAll()
-	| 'singbox.fakeip'              // ResourceSingboxFakeIP — конфиг FakeIP; перечитывает FakeIPPageShell
-	| 'mcpKeys'                     // ResourceMcpKeys — ключи MCP-сервера
-	| 'updateSnapshots'             // ResourceUpdateSnapshots — снимки настроек перед обновлением
-	| 'bypass-set'                  // публикуется после наполнения AWGM-BYPASS (storeBypassSetOutcome)
-	| 'firc'                        // ResourceFirc — состояние/настройки FIRC, установка рантайма
-	| 'servers.ingress'             // ResourceServersIngress — VLESS, Telegram-прокси, CDN-диспетчер
-	| 'keendnsCloud'                // ResourceKeenDNSCloud — модуль KeenDNS Cloud
-	| 'singbox.router.desyncScan'   // ResourceSingboxDesyncScan — ход подбора desync
-	| 'obfuscator.binaries'         // ResourceObfuscatorBinaries — установка/удаление бинарей wg-obfuscator
-	| 'routesMigration';            // ResourceRoutesMigration — перенос правил NDMS в firc
-
 /**
  * Resource key → list of polling stores. Multiple stores can register under
  * the same resource key (e.g. legacy deviceProxyConfig and new
@@ -65,7 +33,7 @@ const registry = new Map<string, { store: PollingStore<unknown>; skipReason?: st
  * того, что стор показывает: `pingcheck` приходит на каждую проверку, а
  * снимку туннелей важна только смена состояния.
  */
-export function registerStore<T>(resource: ResourceKey | LegacyResourceKey, store: PollingStore<T>, skipReason?: string): void {
+export function registerStore<T>(resource: ResourceKey, store: PollingStore<T>, skipReason?: string): void {
 	const stores = registry.get(resource) ?? [];
 	stores.push({ store: store as PollingStore<unknown>, skipReason });
 	registry.set(resource, stores);
@@ -102,7 +70,7 @@ function notifyListeners(resource: string, reason?: string): void {
 	}, LISTENER_COALESCE_MS);
 }
 
-export function onResourceInvalidated(resource: ResourceKey | LegacyResourceKey, fn: (reason?: string) => void): () => void {
+export function onResourceInvalidated(resource: ResourceKey, fn: (reason?: string) => void): () => void {
 	const set = listeners.get(resource) ?? new Set();
 	set.add(fn);
 	listeners.set(resource, set);
