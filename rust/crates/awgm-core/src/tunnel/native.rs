@@ -253,13 +253,10 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>) -> Result<Started, Reas
         return Err(Reason::RemovedExternally);
     };
     // Пир ставится заново, как при смене сервера: иначе первое рукопожатие ушло бы на `0.0.0.0`
-    // (R062, `peer`). Прежним порядком — поднятая не нами (сеанс живой), IPv6 (сети и keepalive пишут
-    // ядру заглушку, и рукопожатие ушло бы на неё) и идущее сохранение (`Saver::try_hold`).
-    let quick = ep.is_ipv4() && own.iface().conf != "running";
-    let hold = if quick { w.ndms.saver().try_hold().await } else { None };
-    if quick && hold.is_none() {
-        crate::log::info(format_args!("туннель {}: идёт сохранение конфигурации — старт без замены пира", op.id));
-    }
+    // (R062, `peer`). Прежним порядком — поднятая не нами (сеанс живой) и IPv6 (сети и keepalive пишут
+    // ядру заглушку, и рукопожатие ушло бы на неё).
+    let bare = ep.is_ipv4() && own.iface().conf != "running";
+    let hold = if bare { Some(w.ndms.saver().hold_for_edit().await) } else { None };
     // Намерение — заново прямо перед батчем (ревью C2): «Стоп» во время старта.
     let Some(proof) = record::enabled_proof(&w.store.get(), op.id) else { return Ok(Started::Withdrawn) };
     let i = t.interface();
@@ -274,11 +271,12 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>) -> Result<Started, Reas
     let ns = cmds.len();
     cmds.extend(i.dns.iter().map(|a| own.name_server(*a, false)));
     // Ключ интерфейса старт не досылает (B13, F650): он в записи с импорта или правки.
-    let nets = hold.is_some().then(|| peer::nets(&own, t));
-    let bare = nets.is_some();
+    let nets = bare.then(|| peer::nets(&own, t));
+    let no = cmds.len();
     cmds.extend(if bare { peer::renew(&own, t, key, ep, via) } else { peer::aim(&own, key, ep, via) });
     cmds.push(own.up(&proof));
     let r = op.batch(&cmds, Some((cmds.len() - 1, true))).await;
+    let r = if bare { peer::tolerate_gone(op, r, no) } else { r };
     // Сервер имён, который мог встать, — в `owned` (ревью N10): снимет его «Стоп».
     let f = failed(&r);
     let mut set = t.dns_set().to_vec();
@@ -289,9 +287,9 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>) -> Result<Started, Reas
     }
     let saved = op.save(move |d, id| record::set_dns(d, id, set)).await;
     let put = peer::settle(op, &own, l.kernel(), t, ep, nets, r.is_ok()).await;
-    // Пир остался без сетей — следующий шаг применит запись целиком.
+    // Новый пир мог встать без сетей, PSK или адреса — следующий шаг применит запись целиком.
     if bare
-        && put.is_err()
+        && (r.is_err() || put.is_err())
         && let Err(e) = op.save(|d, id| record::set_stale(d, id, true)).await
     {
         crate::log::warn(format_args!("туннель {}: признак «не применено» не записан: {e}", op.id));
@@ -422,7 +420,7 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, known: Option<SocketAddr>) ->
         return Ok(None);
     }
     // До конца шага: пир без сетей не должен попасть во флеш.
-    let _hold = if nets.is_some() { w.ndms.saver().try_hold().await } else { None };
+    let _hold = if nets.is_some() { Some(w.ndms.saver().hold_for_edit().await) } else { None };
     let r = op.batch(&cmds, None).await;
     // И при отказе: батч мог примениться частью.
     let back = match known.filter(SocketAddr::is_ipv6) {
@@ -430,9 +428,11 @@ async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, known: Option<SocketAddr>) ->
         _ => Ok(()),
     };
     let saved = dns.save(op, t, &r).await;
-    // Отказ — как отказ батча: повтор ставит пира целиком.
+    // Ответа нет, а ключ новый: пира с ним может и не быть — сети завели бы его без адреса и PSK рядом с
+    // прежним. Как и отказ сетей, это оставит `stale`: повтор ставит пира целиком.
+    let lost = failed(&r).is_none() && p.public_key != old.peer().public_key;
     let put = match ep {
-        Some(ep) if nets.is_some() => peer::settle(op, &own, l.kernel(), t, ep, nets, r.is_ok()).await,
+        Some(ep) if nets.is_some() && !lost => peer::settle(op, &own, l.kernel(), t, ep, nets, r.is_ok()).await,
         _ => Ok(()),
     };
     saved?;
@@ -611,7 +611,7 @@ mod tests {
     use crate::ndms::Firmware;
     use crate::ndms::firmware::Release;
     use crate::ndms::hooks::SPOOL_FILE;
-    use crate::ndms::save::{SAVE_AFTER_REMOVAL, SAVE_MAX_WAIT, SAVE_WINDOW};
+    use crate::ndms::save::{SAVE_AFTER_REMOVAL, SAVE_FALLBACK, SAVE_MAX_WAIT, SAVE_WINDOW};
     use crate::sys::exec::{Recorder, Reply as Run, WG};
     use crate::sys::wgnl::{FakeWg, PeerStat};
     use crate::testutil::{FakeNdms, Reply, TmpDir};

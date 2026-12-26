@@ -33,27 +33,46 @@ async fn tunnels_bare_peer_never_saved_while_address_awaited() {
     }
 }
 
-// Прежний порядок — пир не трогается, второго запроса нет: запись уже поднята (сеанс живой) или идёт
-// сохранение. Мутация: новый пир в любом из двух → красный.
+// Прежний порядок — пир не трогается, второго запроса нет: запись уже поднята (сеанс живой). Мутация:
+// новый пир и у поднятой → красный.
+#[tokio::test]
+async fn tunnels_start_keeps_peer_when_running() {
+    let x = linked(tun_with(|_| {}), LABEL, "running").await;
+    assert!(matches!(x.start(None).await.result, Ok(Started::Up(Some(_)))));
+    let posts = x.posts();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let text = posts[0].to_string();
+    assert!(!text.contains(r#""no":true"#) && text.contains("192.0.2.1:51820"), "{text}");
+}
+
+// Сохранение уже в полёте — порядок тот же, старт и правка его не ждут; полёт мог записать пира без
+// сетей, поэтому следом уходит ещё одно, уже с сетями. Мутация: ожидание полёта / без удержания /
+// удержание не снято → красный.
 #[tokio::test(start_paused = true)]
-async fn tunnels_start_keeps_peer_when_running_or_mid_save() {
-    for running in [true, false] {
-        let x = linked(tun_with(|_| {}), LABEL, if running { "running" } else { "disabled" }).await;
-        if !running {
-            x.w.ndms.saver().request();
-            x.f.wait_reqs(|r| r.iter().any(|q| q.method == "POST")).await;
-            assert_eq!(saves(&x).len(), 1);
+async fn tunnels_save_in_flight_is_followed_by_one_with_nets() {
+    for start in [true, false] {
+        let x = linked(tun_with(|_| {}), LABEL, if start { "disabled" } else { "running" }).await;
+        x.f.peer_lag(u32::MAX);
+        let old = x.edit(|p| p.endpoint = "192.0.2.7:2408".into()).await;
+        x.w.ndms.saver().request();
+        x.f.wait_reqs(|r| r.iter().any(|q| q.method == "POST")).await;
+        let t0 = Instant::now();
+        if start {
+            assert!(matches!(x.start(None).await.result, Ok(Started::Up(Some(_)))));
+        } else {
+            assert!(apply_edit(&x.w, &x.id, &old).await.result.is_ok());
         }
-        assert!(matches!(x.start(None).await.result, Ok(Started::Up(Some(_)))));
-        let posts = x.posts();
-        assert_eq!(posts.len(), 1, "{running}: {posts:?}");
-        let text = posts[0].to_string();
-        assert!(!text.contains(r#""no":true"#) && text.contains("192.0.2.1:51820"), "{text}");
+        assert!(t0.elapsed() < SAVE_FALLBACK, "ждали полёта");
+        assert_eq!(peer_reqs(&x.f).first(), Some(&"write"));
+        assert_eq!(save_or_nets(&x.f), ["save", "nets"], "{start}");
+        tokio::time::sleep(SAVE_FALLBACK * 3).await;
+        assert_eq!(save_or_nets(&x.f), ["save", "nets", "save"], "{start}");
     }
 }
 
-// Батч отвергнут частью — сети пиру ставятся сразу, без ожидания; отвергнуты и они — запись помечена
-// «не применено». Мутация: выход до сетей / ожидание при отказе / без пометки → красный.
+// Батч отвергнут частью — сети пиру ставятся сразу, без ожидания, а запись помечена «не применено»:
+// отвергнуть могли и пира. Мутация: выход до сетей / ожидание при отказе / без пометки / пометка лишь
+// при отказе сетей → красный.
 #[tokio::test]
 async fn tunnels_start_failure_never_leaves_peer_without_nets() {
     for nets_ok in [true, false] {
@@ -65,7 +84,50 @@ async fn tunnels_start_failure_never_leaves_peer_without_nets() {
         assert!(matches!(x.start(None).await.result, Err(Reason::Rejected(_))));
         assert_eq!(peer_reqs(&x.f), ["write", "write"]);
         assert_eq!(save_or_nets(&x.f), ["nets"]);
-        assert_eq!(x.t().stale(), !nets_ok);
+        assert!(x.t().stale());
+    }
+}
+
+// Пира снесли в веб-морде: `peer no` отвергнут. Старту это не отказ — W, ожидание адреса, сети; отказ
+// чего-то ещё — в силе, и у правки (ключ или сервер) послабления нет. Мутация: любой отказ прощён / не
+// прощён никакой / послабление и у правки → красный.
+#[tokio::test]
+async fn tunnels_start_tolerates_only_missing_old_peer() {
+    const GONE: &str = r#"=","no":true}"#;
+    let w = || crate::log::take_lines().into_iter().filter(|l| l.contains("прежнего пира в записи не было")).count();
+    for other in [false, true] {
+        let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
+        x.f.peer_lag(1);
+        x.f.rule(GONE, Reply::Status("no such peer"));
+        if other {
+            x.f.rule("adjust-mss", Reply::Status("nope"));
+        }
+        w();
+        let r = x.start(None).await.result;
+        assert_eq!(matches!(r, Ok(Started::Up(Some(_)))), !other, "{r:?}");
+        assert_eq!((w(), x.t().stale()), (usize::from(!other), other));
+        let want: &[&str] = if other { &["write", "write"] } else { &["write", "read", "read", "write"] };
+        assert_eq!(peer_reqs(&x.f), want);
+    }
+    for key in [true, false] {
+        let x = linked(tun_with(|_| {}), LABEL, "running").await;
+        x.f.rule(GONE, Reply::Status("no such peer"));
+        let old = x.edit(move |p| if key { p.public_key = NEW_KEY.into() } else { p.endpoint = "192.0.2.7:2408".into() }).await;
+        assert!(matches!(apply_edit(&x.w, &x.id, &old).await.result, Err(Reason::Rejected(_))), "{key}");
+    }
+}
+
+// Правка без ответа на первый запрос: у нового ключа пира может не быть — сети завели бы его без адреса
+// и PSK; прежний ключ — пир есть, сети шлются. Мутация: сети всегда / никогда → красный.
+#[tokio::test]
+async fn tunnels_edit_lost_batch_sends_nets_only_to_known_key() {
+    for key in [true, false] {
+        let x = linked(tun_with(|_| {}), LABEL, "running").await;
+        x.f.rule(r#""connect""#, Reply::Transport);
+        let old = x.edit(move |p| if key { p.public_key = NEW_KEY.into() } else { p.endpoint = "192.0.2.7:2408".into() }).await;
+        assert!(apply_edit(&x.w, &x.id, &old).await.result.is_err());
+        let want: &[&str] = if key { &[] } else { &["nets"] };
+        assert_eq!(save_or_nets(&x.f), want, "{key}");
     }
 }
 

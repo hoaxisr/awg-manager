@@ -2,7 +2,7 @@
 //! одно сохранение; сохранение в полёте одно; конец полёта — событие `ConfigurationSaved`
 //! шины ndm, а не ответ POST. Пока полёт открыт, снос записи ждёт (D-N3).
 
-mod edit_hold;
+mod hold;
 
 use serde_json::json;
 use std::sync::Arc;
@@ -15,6 +15,7 @@ use tokio::time::{Instant, sleep_until};
 use super::bus::{Bus, BusState};
 use super::transport::Rci;
 use super::write::{post_checked, tolerate_none};
+pub use hold::RemovalHold;
 use crate::sys::procfs;
 
 /// Окно склейки: полёт — через 3 с после последнего заказа…
@@ -69,9 +70,8 @@ pub struct SaveError(pub String);
 
 enum Cmd {
     Request,
-    Hold(oneshot::Sender<()>),
-    /// Ответ — нет ли полёта; удержание взято в любом случае.
-    TryHold(oneshot::Sender<bool>),
+    /// Ответ — удержание взято; `idle` — и идущий полёт кончился.
+    Hold { reply: oneshot::Sender<()>, idle: bool },
     /// Пауза до следующего сохранения.
     Release(Duration),
     Flush(oneshot::Sender<Result<(), SaveError>>),
@@ -83,24 +83,6 @@ pub struct Saver {
     cmds: mpsc::UnboundedSender<Cmd>,
     status: watch::Receiver<SaveStatus>,
     closed: watch::Receiver<Option<SaveClose>>,
-}
-
-/// Удержание сохранения на время сноса записи: пока живо, полёт не стартует; после
-/// `drop` — пауза `SAVE_AFTER_REMOVAL` до следующего сохранения.
-///
-/// Контракт для P3: `drop` значит «снос состоялся» — пауза берётся на каждом `drop`,
-/// даже если `no interface` не ушёл (удержание этого не знает; ошибиться в эту сторону
-/// безопасно — D-N3). Держать удержание только на время сноса: пока оно живо, и
-/// `flush()` при остановке ждёт.
-pub struct RemovalHold {
-    cmds: mpsc::UnboundedSender<Cmd>,
-}
-
-impl Drop for RemovalHold {
-    fn drop(&mut self) {
-        // Задача-владелец живёт, пока жив хоть один отправитель, — включая этот.
-        let _ = self.cmds.send(Cmd::Release(SAVE_AFTER_REMOVAL));
-    }
 }
 
 /// uptime ядра из `/proc/uptime` (первое поле) — тот же домен часов, что `raise_time`
@@ -175,17 +157,13 @@ pub fn spawn(rci: Rci, bus: Bus, uptime: fn() -> Option<f64>) -> Saver {
                             status_tx.send_replace(SaveStatus::Pending);
                         }
                     }
-                    Some(Cmd::Hold(reply)) => {
+                    Some(Cmd::Hold { reply, idle }) => {
                         holds += 1;
-                        if flight.is_some() {
+                        if idle && flight.is_some() {
                             hold_waiters.push(reply);
                         } else {
                             let _ = reply.send(());
                         }
-                    }
-                    Some(Cmd::TryHold(reply)) => {
-                        holds += 1;
-                        let _ = reply.send(flight.is_none());
                     }
                     Some(Cmd::Release(pause)) => {
                         holds = holds.saturating_sub(1);
@@ -327,16 +305,6 @@ impl Saver {
     /// Заказ сохранения; не блокирует.
     pub fn request(&self) {
         let _ = self.cmds.send(Cmd::Request);
-    }
-
-    /// Ждёт конца текущего полёта; новый полёт не стартует, пока жив `RemovalHold`.
-    pub async fn hold_for_removal(&self) -> RemovalHold {
-        let (reply, done) = oneshot::channel();
-        let _ = self.cmds.send(Cmd::Hold(reply));
-        // Удержание создано до ожидания: отменённый вызов снимает его своим `drop`.
-        let hold = RemovalHold { cmds: self.cmds.clone() };
-        let _ = done.await;
-        hold
     }
 
     /// Для остановки. Новый полёт сразу (без окна, но после снятия удержаний и паузы

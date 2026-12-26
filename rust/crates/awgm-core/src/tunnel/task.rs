@@ -4,6 +4,8 @@
 //! его таймер — проба `Settle`, она команд не шлёт. Второй и последний — период проверки
 //! туннеля (pingcheck B5): пробу ведёт отдельная задача, счёт — здесь.
 
+mod reapply;
+
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::ops::ControlFlow;
@@ -229,6 +231,7 @@ pub(in crate::tunnel) fn spawn(
         refusal: None,
         restarting: false,
         routed: false,
+        unseen: None,
     };
     let abort = tokio::spawn(task.run(rx)).abort_handle();
     TaskHandle { events, load, mem, abort }
@@ -275,6 +278,9 @@ struct Task {
     restarting: bool,
     /// Этот шаг маршрут уже переставлял, удачно или нет: попытка — одна на повод.
     routed: bool,
+    /// Старт ядра застал запись поднятой, а устройства ещё не было: пира смотрит хук (`bare`), пока
+    /// намерение — этой ревизии.
+    unseen: Option<u64>,
 }
 
 /// Поколение пробы и её итог.
@@ -698,27 +704,13 @@ impl Task {
         let reason = self.mem.borrow().reason.clone();
         let retry = reason.as_ref().is_some_and(|r| r.retry_on(ev, self.busy()));
         let kernel = t.backend() == Backend::Kernel;
-        // Неприменённая правка (`stale`, переживает рестарт): полное применение из записи —
-        // по событию таблицы причин и по поводам шага (CARRY 11/12). Это попытка: её отказ
-        // шаг не держит — «Стоп» гасит, «Старт» стартует.
-        // Ядро упало между запросами смены сервера: пир стоит без сетей, а старт пира не досылает
-        // (B13). Признак — до применения: его отказ оставит повтор.
-        let bare = matches!(ev, Event::Boot) && !kernel && t.enabled() && !t.stale() && self.live_peer(t).await.is_some_and(|p| p.allowed_ips.is_empty());
-        if bare {
-            crate::log::warn(format_args!("туннель {}: пир без сетей — применяю запись заново", self.id));
-            self.set_stale(true).await;
-        }
+        // Неприменённая правка (`stale`, переживает рестарт) и пир без сетей (`bare`): полное применение из
+        // записи — по событию таблицы причин и по поводам шага (CARRY 11/12).
+        let bare = self.bare(ev, t).await;
         let reapplied = (t.stale() || bare)
-            && (retry || matches!(ev, Event::Enable | Event::Disable | Event::Boot | Event::Edited(_) | Event::KmodLoaded))
+            && (bare || retry || matches!(ev, Event::Enable | Event::Disable | Event::Boot | Event::Edited(_) | Event::KmodLoaded))
             && !self.external(t).await
-            && match self.reapply(t).await {
-                Ok(()) => true,
-                Err(r) => {
-                    crate::log::warn(format_args!("туннель {}: запись не применена заново: {r}", self.id));
-                    self.set_reason(Some(r));
-                    false
-                }
-            };
+            && self.reapplied(t).await;
         let mut done = false;
         // Правка (Р14) — по различиям с прежней записью, если NDMS её держит. После полного
         // применения у kernel различия ещё нужны: перезапуск (`interface`/`peer`), WAN.
@@ -1185,31 +1177,6 @@ impl Task {
         }
     }
 
-    /// Полное применение записи (`stale`): всё из хранилища, без прежней записи. Применено —
-    /// `stale` снят.
-    async fn reapply(&mut self, t: &Tunnel) -> Result<(), Reason> {
-        let r = match t.backend() {
-            // kernel: в NDMS только описание и маршрут по умолчанию; конфигурацию устройства
-            // у поднятого применит приём (`syncconf`) шага, у лежащего — старт.
-            Backend::Kernel => match t.link() {
-                None => Ok(()),
-                Some(l) => match self.kernel_own(t, l).await {
-                    Ok((own, up)) => self.kernel_record(t, &own, up, true, true).await,
-                    Err(e) => Err(e),
-                },
-            },
-            Backend::NativeWg => {
-                let r = native::reapply(&self.w, &self.id, self.known_endpoint(t).await).await;
-                self.stepped(r.sent, t);
-                r.result
-            }
-        };
-        if r.is_ok() {
-            self.set_stale(false).await;
-        }
-        r
-    }
-
     /// Р5: поднят не нами при намерении «выключен» — не трогаем, и полным применением тоже
     /// (`stale` остаётся). Карта не прочитана — тоже не трогаем.
     async fn external(&self, t: &Tunnel) -> bool {
@@ -1570,6 +1537,10 @@ impl Task {
         // Карта (её ведут хуки) уже `disabled`: выключили после пробы — команд нет, решит
         // более новый хук (Р25), иначе приём послал бы `up:true` (ре-ревью).
         if iface.is_some_and(|i| i.conf != "running") {
+            return;
+        }
+        // Старт поднятой только перенацелит: незавершённую постановку пира доводит полное применение.
+        if t.backend() == Backend::NativeWg && (t.stale() || self.bare(&Event::Enable, &t).await) && !self.reapplied(&t).await {
             return;
         }
         let dev = self.dev(&t);
@@ -2920,6 +2891,13 @@ mod tests {
             self.hooks(self.be.burst(20..=23, 114..=117), true).await;
         }
 
+        /// Подъём не нами: пачка хуков стенда, срок пробы вышел, она разобрана.
+        async fn raised_outside(&self) {
+            self.hooks(cap(11..=18, "Wireguard2", self.be), true).await;
+            tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
+            self.sync().await;
+        }
+
         /// Конец своего окна прошёл, `Settle` разобран.
         async fn after_window(&self) {
             tokio::time::sleep(OWN_WINDOW + Duration::from_secs(1)).await;
@@ -3067,9 +3045,7 @@ mod tests {
             x.sync().await;
             assert!(!x.t().enabled(), "via_stop={via_stop}");
             crate::log::take_lines();
-            x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
-            tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
-            x.sync().await;
+            x.raised_outside().await;
             assert!(x.t().enabled(), "via_stop={via_stop}");
             assert_eq!(logged("I ", NOT_US_ENABLE).len(), 1, "via_stop={via_stop}");
             assert!(logged("W ", NOT_US_UP).is_empty());
@@ -3362,9 +3338,7 @@ mod tests {
         crate::log::take_lines();
         tokio::time::sleep(Duration::from_secs(10)).await;
         x.conf("running");
-        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
-        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
-        x.sync().await;
+        x.raised_outside().await;
         assert!(x.t().enabled());
         assert_eq!(logged("I ", NOT_US_ENABLE).len(), 1);
         assert!(logged("W ", NOT_US_UP).is_empty());
@@ -3404,9 +3378,7 @@ mod tests {
         x.sync().await;
         x.disabled_burst().await;
         tokio::time::sleep(Duration::from_secs(10)).await;
-        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
-        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
-        x.sync().await;
+        x.raised_outside().await;
         assert!(x.t().enabled());
         assert!(!x.posts().is_empty());
         crate::log::take_lines();
@@ -3461,9 +3433,7 @@ mod tests {
         x.sync().await;
         assert!(!x.t().enabled());
         assert_eq!(logged("I ", NOT_US_DOWN).len(), 1);
-        x.hooks(cap(11..=18, "Wireguard2", Be::N), true).await;
-        tokio::time::sleep(CONF_SETTLE + Duration::from_secs(1)).await;
-        x.sync().await;
+        x.raised_outside().await;
         assert!(x.t().enabled());
         assert_eq!(logged("I ", NOT_US_ENABLE).len(), 1);
         assert_eq!(x.ups(), [true], "{:?}", x.posts());

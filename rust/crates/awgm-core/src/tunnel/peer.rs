@@ -1,6 +1,6 @@
 //! Пир nativewg в NDMS: постановка в два запроса — при старте и при смене сервера или WAN
 //! (B13, R062), — адрес сервера в ядре, формы сетей. Между запросами пир стоит без сетей: вызывающий
-//! держит `Saver::try_hold`, чтобы это не попало во флеш.
+//! держит `Saver::hold_for_edit`, чтобы новое сохранение этого не записало.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -14,6 +14,7 @@ use super::own::{self, OwnedIface, Psk};
 use super::reason::Reason;
 use super::record::{Tunnel, WanRef};
 use crate::ndms::transport::RciError;
+use crate::ndms::write::WriteError;
 use crate::sys::exec::{Cmd, Runner, WG};
 
 /// Пир заново: `peer no` старого (`old_key`) в том же батче (B13) и `connect` нового — у свежего пира
@@ -33,6 +34,18 @@ pub(super) fn renew(own: &OwnedIface, t: &Tunnel, old_key: &str, ep: SocketAddr,
 pub(super) fn nets(own: &OwnedIface, t: &Tunnel) -> Value {
     let p = t.peer();
     own.peer(own::peer_nets(&p.public_key, &allowed_ips(&p.allowed_ips), p.persistent_keepalive.as_deref()))
+}
+
+/// Старт: пира снесли в веб-морде — снимать нечего, и отвергнутый `peer no` (элемент `no` батча `renew`)
+/// старту не отказ: остальное встало. Любой другой отказ — в силе.
+pub(super) fn tolerate_gone(op: &Op<'_>, r: Result<Vec<Value>, WriteError>, no: usize) -> Result<Vec<Value>, WriteError> {
+    match r {
+        Err(WriteError::Batch { failures, results }) if failures.iter().all(|(n, _)| *n == no) => {
+            crate::log::warn(format_args!("туннель {}: прежнего пира в записи не было — поставлен заново", op.id));
+            Ok(results)
+        }
+        r => r,
+    }
 }
 
 /// Прежний пир: новый адрес сервера и путь к нему.

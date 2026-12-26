@@ -36,8 +36,7 @@ async fn tunnels_n6_boot_restores_nets_lost_between_edit_requests() {
 }
 
 // R062: ядро упало, пока старт ждал адрес, — поднятый пир без сетей доводит следующий старт ядра.
-// Отказ второго запроса гасит туннель и помечает запись: следующее «Включить» применяет её целиком.
-// Мутация: без признака на старте ядра / без пометки / пометка не гасит шаг → красный.
+// Мутация: без признака на старте ядра → красный.
 #[tokio::test]
 async fn tunnels_start_interrupted_before_nets_is_completed_later() {
     let mut x = fx(Be::N, "disabled", None, |_| {}).await;
@@ -54,20 +53,117 @@ async fn tunnels_start_interrupted_before_nets_is_completed_later() {
     x.sync().await;
     assert!(x.batch_text().contains("allow-ips"), "{}", x.batch_text());
     assert_eq!((x.t().stale(), x.reason(), x.ups()), (false, None, vec![]));
+}
 
-    let mut x = fx(Be::N, "disabled", None, |_| {}).await;
-    x.f.rule("allow-ips", Reply::Status("nope"));
+const PSK: &str = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA=";
+
+/// Полное применение записи: сети и описание — одним батчем.
+fn full(p: &Value) -> bool {
+    let s = p.to_string();
+    s.contains("allow-ips") && s.contains("description")
+}
+
+impl Fx {
+    /// Отказы фейка кончились: снова «Включить», счёт запросов — с нуля.
+    async fn enable_again(&self) {
+        self.f.clear_rules();
+        self.f.clear();
+        self.ev(Event::Enable);
+        self.sync().await;
+    }
+}
+
+// Отвергнуты сети или элемент нового пира (второй запрос прошёл, но пир мог встать без PSK): туннель
+// погашен, запись помечена, следующее «Включить» применяет её целиком. Мутация: пометка лишь при отказе
+// сетей / лишь при отказе батча → красный.
+#[tokio::test]
+async fn tunnels_start_rejected_in_part_is_reapplied_with_psk() {
+    for bad in ["allow-ips", "preshared-key"] {
+        let mut x = fx(Be::N, "disabled", None, |c| c.peer.preshared_key = Some(PSK.into())).await;
+        x.f.rule(bad, Reply::Status("nope"));
+        x.go();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert!(x.batch_text().contains("allow-ips"), "{}", x.batch_text());
+        assert_eq!((x.ups(), x.t().stale()), (vec![true, false], true), "{bad}: {:?}", x.reason());
+        assert!(matches!(x.reason(), Some(Reason::Rejected(_))));
+        x.enable_again().await;
+        let posts = x.posts();
+        assert!(posts.first().is_some_and(|p| full(p) && p.to_string().contains(PSK)), "{posts:?}");
+        assert!(posts.last().is_some_and(|p| p.to_string().contains("allow-ips")), "{posts:?}");
+        assert_eq!((x.ups(), x.t().stale(), x.reason()), (vec![true], false, None));
+    }
+}
+
+// Смена ключа без ответа на первый запрос: сетей нет, запись помечена, повтор ставит пира целиком.
+// Мутация: сети шлются / без пометки → красный.
+#[tokio::test]
+async fn tunnels_edit_key_lost_batch_keeps_stale_until_reapplied() {
+    let mut x = fx(Be::N, "running", None, |_| {}).await;
     x.go();
-    x.ev(Event::Enable);
+    let old = x.t();
+    let e = peer_edit(&old, |p| p.public_key = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=".into());
+    x.owned(move |d, id| record::edit(d, id, e, None)).await;
+    x.f.rule(r#""connect""#, Reply::Transport);
+    x.ev(Event::Edited(Box::new(old)));
     x.sync().await;
-    assert_eq!((x.ups(), x.t().stale()), (vec![true, false], true), "{:?}", x.reason());
-    assert!(matches!(x.reason(), Some(Reason::Rejected(_))));
-    x.f.clear_rules();
-    x.f.clear();
-    x.ev(Event::Enable);
-    x.sync().await;
-    let posts = x.posts();
-    assert!(posts.first().is_some_and(|p| p.to_string().contains("allow-ips")), "{posts:?}");
-    assert!(posts.last().is_some_and(|p| p.to_string().contains("allow-ips")), "{posts:?}");
-    assert_eq!((x.ups(), x.t().stale(), x.reason()), (vec![true], false, None));
+    assert!(!x.batch_text().contains("allow-ips"), "{}", x.batch_text());
+    assert_eq!((x.t().stale(), x.reason().is_some()), (true, true));
+    x.enable_again().await;
+    assert!(x.posts().first().is_some_and(full), "{:?}", x.posts());
+    assert_eq!((x.t().stale(), x.reason()), (false, None));
+}
+
+// Поднятую запись с пиром без сетей доводит и «Включить», и включение не нами: старт поднятой пира лишь
+// перенацеливает. Пир с сетями — полного применения нет. Мутация: признак только на старте ядра /
+// включение не нами без применения / применение и при сетях → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_enable_of_raised_record_completes_bare_peer() {
+    for bare in [true, false] {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.wg.set("nwg2", vec![live("192.0.2.1:51820", !bare)]);
+        x.go();
+        x.ev(Event::Enable);
+        x.sync().await;
+        assert_eq!(x.posts().iter().any(full), bare, "{:?}", x.posts());
+        assert_eq!((x.t().stale(), x.reason()), (false, None));
+    }
+    for bare in [true, false] {
+        let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+        x.intent(false).await;
+        x.go();
+        x.wg.set("nwg2", vec![live("192.0.2.1:51820", !bare)]);
+        x.raised_outside().await;
+        assert!(x.t().enabled());
+        assert_eq!(x.posts().iter().any(full), bare, "{:?}", x.posts());
+        assert_eq!((x.ups(), x.t().stale(), x.reason()), (vec![], false, None));
+    }
+}
+
+// Роутер ещё поднимал устройство, когда стартовало ядро: пира без сетей доводит хук своего интерфейса,
+// когда устройство появилось, — и в своём окне, один раз. «Выключить» и «Включить» между ними признак
+// снимают. Мутация: без хука / хук ждёт конца окна / смотрит на каждый хук / ревизия не сверяется → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_bare_peer_completed_when_device_appears_after_boot() {
+    for toggled in [false, true] {
+        let mut x = fx(Be::N, "running", None, |_| {}).await;
+        x.go();
+        x.ev(Event::Boot);
+        x.sync().await;
+        let link = || cap(15..=15, "Wireguard2", Be::N);
+        x.hooks(link(), true).await;
+        assert!(!x.posts().iter().any(full), "устройства ещё нет: {:?}", x.posts());
+        if toggled {
+            x.intent(false).await;
+            x.intent(true).await;
+        }
+        x.wg.set("nwg2", vec![live("192.0.2.1:51820", false)]);
+        x.f.clear();
+        x.hooks(link(), true).await;
+        assert_eq!(x.posts().iter().filter(|p| full(p)).count(), usize::from(!toggled), "{:?}", x.posts());
+        assert!(!x.t().stale());
+        x.f.clear();
+        x.hooks(link(), true).await;
+        assert!(x.posts().is_empty(), "{:?}", x.posts());
+    }
 }
