@@ -29,7 +29,7 @@ use crate::config::{GROUP_CHECK_URL, GROUP_PREFIX, Secret, render};
 use crate::controller::{Client, ControllerError, Delay, latency};
 use crate::data::{Data, GroupKindModel, LIST_ROUTE_LIMIT, Model};
 use crate::engine::{Engine, EngineInfo, Feature, missing_features};
-use crate::firc::{self, Firc};
+use crate::firc::Firc;
 use crate::log;
 use crate::manager::{self, Msg, Shared, Snapshot, lock};
 use crate::process::{CheckError, ConfigFile, LaunchSpec};
@@ -37,6 +37,10 @@ use crate::tun;
 
 /// The time one delay test may take, as the group checks of shoes have it.
 const DELAY_TIMEOUT: Duration = Duration::from_secs(5);
+
+mod right;
+
+pub(crate) use right::{RightOut, right};
 
 #[derive(Clone)]
 pub struct St {
@@ -61,6 +65,7 @@ pub struct St {
 pub fn router(st: St) -> Router {
     Router::new()
         .route("/api/m/shoes/state", get(state))
+        .route("/api/m/shoes/card", get(crate::card::get))
         .route("/api/m/shoes/enable", post(enable))
         .route("/api/m/shoes/disable", post(disable))
         .route("/api/m/shoes/model", get(model_get).put(model_put))
@@ -190,16 +195,6 @@ struct EngineOut {
     reason: Option<String>,
 }
 
-#[derive(Serialize, Default)]
-struct RightOut {
-    held: bool,
-    holder: Option<String>,
-    /// The service outside AWGM that has its lock: with the right shoes is not
-    /// started, without it an enable is refused.
-    lock: Option<String>,
-    error: Option<String>,
-}
-
 /// B49. The binary and the right are read now.
 async fn state(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
     let mut missing = Vec::new();
@@ -234,45 +229,7 @@ async fn state(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
             ..EngineOut::default()
         },
     };
-    let right = match st.core.exclusive().await {
-        // The core looks at the locks for a holder only.
-        Ok(state) if state.holder.is_none() => {
-            let firc = st.firc.clone();
-            let locked = blocking(move || firc.locked()).await?;
-            // Asked after the lock was read: it is the module's own command
-            // that holds it (B55). Its end is published.
-            if lock(&st.shared).releasing {
-                RightOut::default()
-            } else {
-                RightOut {
-                    lock: matches!(locked, Ok(true)).then(|| firc::TITLE.to_owned()),
-                    error: locked
-                        .err()
-                        .map(|e| format!("the lock of FIRC was not read: {e}")),
-                    ..RightOut::default()
-                }
-            }
-        }
-        Ok(state) => {
-            let holder = state.holder.map(|h| h.to_string());
-            RightOut {
-                held: holder.as_deref() == Some("shoes"),
-                holder,
-                ..RightOut::default()
-            }
-        }
-        // Only the holder is answered with an error about the locks.
-        Err(CoreError::Api { status, body }) => {
-            let lock = body.details.as_ref().and_then(|d| d["lock"].as_str());
-            RightOut {
-                held: true,
-                holder: Some("shoes".to_owned()),
-                lock: lock.map(str::to_owned),
-                error: (status != 409).then_some(body.message),
-            }
-        }
-        Err(e) => return Err(Fail::from_core(e)),
-    };
+    let right = right(&st).await?;
     let snapshot = lock(&st.shared).snapshot.clone();
     let data = st.store.get();
     Ok(Json(StateOut {
@@ -407,29 +364,29 @@ fn tunnel_of(name: &str) -> &str {
 }
 
 #[derive(Serialize)]
-struct NodesOut {
-    tunnels: Vec<TunnelNode>,
-    groups: Vec<GroupNode>,
+pub(crate) struct NodesOut {
+    pub(crate) tunnels: Vec<TunnelNode>,
+    pub(crate) groups: Vec<GroupNode>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TunnelNode {
-    id: TunnelId,
-    name: Option<String>,
-    delay_ms: Option<u16>,
+pub(crate) struct TunnelNode {
+    pub(crate) id: TunnelId,
+    pub(crate) name: Option<String>,
+    pub(crate) delay_ms: Option<u16>,
 }
 
 #[derive(Serialize)]
-struct GroupNode {
-    tag: String,
+pub(crate) struct GroupNode {
+    pub(crate) tag: String,
     kind: GroupKindModel,
-    now: Option<String>,
+    pub(crate) now: Option<String>,
     members: Vec<TunnelId>,
 }
 
 /// B53.
-async fn nodes(State(st): State<St>) -> Result<Json<NodesOut>, Fail> {
+pub(crate) async fn nodes(State(st): State<St>) -> Result<Json<NodesOut>, Fail> {
     let client = client(&st)?;
     let nodes = blocking(move || client.nodes())
         .await?

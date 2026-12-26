@@ -27,7 +27,7 @@ use crate::firc::Firc;
 use crate::lists::Lists;
 use crate::process::Host;
 use crate::testdir::TestDir;
-
+#[path = "card_tests.rs"] mod card_tests;
 /// Serves until SIGTERM, says so on a start and a SIGHUP, and notes both. On
 /// SIGUSR1 it says what the file `say` has. A file `fail` makes a start print it
 /// and exit, but not the tenth: a module that starts shoes on and on ends up with
@@ -302,7 +302,7 @@ impl H {
         ]);
         let (tx, published) = mpsc::unbounded_channel();
         fake.on("POST", "/events", move |r| {
-            let _ = tx.send(r.body["resource"].as_str().expect("a resource").to_owned());
+            let _ = r.body["resource"].as_str().filter(|r| *r != publish::CARD).map(|r| tx.send(r.to_owned()));
         });
         fake.rule("GET", "/exclusive", 200, json!({"group": "routing"}));
         fake.rule("POST", "/exclusive", 204, Value::Null);
@@ -717,7 +717,7 @@ fn b38_the_manifest_matches_the_code() {
         .expect("valid");
     assert_eq!(m.name.as_str(), NAME);
     assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
-    assert_eq!(m.resources, [manager::MODEL, manager::STATE]);
+    assert_eq!(m.resources, [manager::MODEL, manager::STATE, manager::CARD]);
     assert_eq!(
         m.capabilities,
         [

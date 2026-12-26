@@ -400,7 +400,7 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B38 - Manifest.** Source: `MODULES.md` §2, §3, Q3. Name `shoes`, executor
   `shoes` at `bin/shoes`, exclusion group `routing` with the lock
   `/tmp/firc/fircd.lock` titled `FIRC`, capabilities `tunnels.read`, `ndms.read`
-  and `ndms.write`, resources `shoes.model` and `shoes.state`, no streams, no
+  and `ndms.write`, resources `shoes.model`, `shoes.state` and `shoes.card` with a `card`, no streams, no
   public paths, schema 1. One menu item, `engine` in the section `rules`, and one
   page, `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
   module is the label of the item: the user looks for the component by the name of
@@ -1129,6 +1129,17 @@ tunnel interfaces that already exist, and never passes through the module itself
   firmware or a saved time, does not matter. Failure: a clock that was wrong by
   less than an hour gives no try.
 
+- **B70 - The card of the overview.** Source: `MODULES.md` §6. `GET card`: the
+  state of the page (off, working, starting, not working) with its tone and, with
+  the right, the number of rules and, while shoes serves, a row per group: the
+  server it uses and its delay, none for a tunnel without a connection. Without
+  the right it is the one row, and shoes is not asked. More groups than rows left
+  end in a row that counts them. `shoes.card` is published with a saved model, a
+  choice (B34), a command, a tunnel event and a change of what the card shows of
+  the state (running, starting, ready, the code of the last error, a reload, the
+  tunnels without a connection). A choice an url-test group makes by itself and
+  a new delay are shown at the next of these: nothing is polled.
+
 ## Start, stop, removal
 
 - Start: B39, B45. The run directory is tmpfs; the configuration is written anew
@@ -1173,13 +1184,14 @@ Under `/api/m/shoes`:
 | Request | Answer | Domain errors |
 |---|---|---|
 | `GET state` | B49 | |
+| `GET card` | B70 | |
 | `POST enable`, `POST disable` | 204 (B44) | 409 `shoes.not_ready`, 409 `conflict` with `details.holder` or `details.lock`, 502 `shoes.teardown_failed`, the codes of B55 |
 | `GET model`, `PUT model` | the model / 204 (B42) | 400 `invalid_body`, 400 `shoes.invalid_model` with `details.field` or `details.stage` (B42) |
 | `GET nodes` | B53 | 409 `shoes.not_running`, 502 `shoes.engine_error` |
 | `POST delay` `{"tunnel"\|"group", "url"?}` | `{"outcome","delayMs"?}` or `{"members":{…}}` | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404 |
 | `POST select` `{"group","tunnel"}` | 204, `shoes.state` is published | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 400 `shoes.not_selectable`, 500 `shoes.choice_not_kept` (B34) |
 
-Resources: `shoes.state`, `shoes.model`. Streams: none. `public`: none.
+Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70). Streams: none. `public`: none.
 
 ## What the core has to provide
 
