@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 
 /// Минимальная поддерживаемая версия пакета firc — одна на статус и запуск (B4, B35).
 ///
-/// Модулю нужны изменения PR firc #89 (`disabled`) и #90 (readiness-FD). В 0.9.2
-/// их нет, релиз 0.9.3 должен выйти с обоими; сборочные `0.9.3~git…` отклоняются:
-/// их наличия они не доказывают.
-pub const MINIMUM_VERSION: &str = "0.9.3";
+/// Модулю нужны изменения PR firc #89 (`disabled`), #90 (readiness-FD) и коммита
+/// `55a6ad7a` (`fircd --release`). Все три вошли в стабильный релиз `0.10.0`;
+/// сборочные `0.10.0~git…` отклоняются: их наличия они не доказывают.
+pub const MINIMUM_VERSION: &str = "0.10.0";
 
 const OPKG_INFO_DIR: &str = "opt/lib/opkg/info";
 const PACKAGE_CONTROL: &str = "opt/lib/opkg/info/firc.control";
@@ -172,6 +172,11 @@ pub fn compare_versions(left: &str, right: &str) -> Ordering {
     let (right_upstream, right_revision) = split_revision(right);
 
     verrevcmp(left_upstream, right_upstream).then_with(|| verrevcmp(left_revision, right_revision))
+}
+
+/// Путь к бинарю `fircd` пакета под указанным корнем (`/opt/bin/fircd`).
+pub fn binary_path(root: &Path) -> PathBuf {
+    rooted(root, BIN_FIRCD)
 }
 
 fn rooted(root: &Path, relative: &str) -> PathBuf {
@@ -380,16 +385,17 @@ mod tests {
         assert!(text.contains("0.9.0"), "{text}");
     }
 
-    // B4/B35: минимальная версия 0.9.3 и граница вокруг неё.
+    // B4/B35: минимальная версия 0.10.0 и граница вокруг неё.
     #[test]
     fn b4_minimum_version_is_pinned_to_launch_floor() {
-        assert_eq!(MINIMUM_VERSION, "0.9.3");
+        assert_eq!(MINIMUM_VERSION, "0.10.0");
         for (version, expected) in [
-            ("0.9.1-1", false),
             ("0.9.2-1", false),
-            ("0.9.3~git20261221120000.abcdef1-1", false),
-            ("0.9.3-1", true),
-            ("0.9.4-1", true),
+            ("0.9.3-1", false),
+            ("0.10.0~git20261224120000.abcdef1-1", false),
+            ("0.10.0", true),
+            ("0.10.0-1", true),
+            ("0.10.1-1", true),
         ] {
             assert_eq!(
                 is_supported(version, MINIMUM_VERSION),
@@ -397,6 +403,13 @@ mod tests {
                 "{version}"
             );
         }
+    }
+
+    // B5: путь к исполняемому файлу пакета строится относительно root.
+    #[test]
+    fn b5_binary_path_is_under_opt_bin() {
+        let root = TempRoot::new();
+        assert_eq!(binary_path(root.path()), root.path().join("opt/bin/fircd"));
     }
 
     // B3/B4: TestDetect_UnsupportedBinaryWithoutPackage для /opt/sbin/fircd.
@@ -487,13 +500,13 @@ mod tests {
         let root = TempRoot::new();
         root.write(
             "opt/lib/opkg/info/firc.control",
-            "Package: firc\nVersion: 0.9.3-1\n",
+            "Package: firc\nVersion: 0.10.0-1\n",
         );
 
         assert_eq!(
             detect(root.path(), MINIMUM_VERSION).expect("состояние читается"),
             PackageInfo::Ready {
-                version: "0.9.3-1".to_owned()
+                version: "0.10.0-1".to_owned()
             }
         );
     }
@@ -524,13 +537,13 @@ mod tests {
         let root = TempRoot::new();
         root.write(
             "opt/lib/opkg/info/firc.control",
-            "Package: firc\r\nVersion: 0.9.3-3\r\nVersion: 0.1.0\r\n",
+            "Package: firc\r\nVersion: 0.10.0-3\r\nVersion: 0.1.0\r\n",
         );
 
         assert_eq!(
             detect(root.path(), MINIMUM_VERSION).expect("состояние читается"),
             PackageInfo::Ready {
-                version: "0.9.3-3".to_owned()
+                version: "0.10.0-3".to_owned()
             }
         );
     }

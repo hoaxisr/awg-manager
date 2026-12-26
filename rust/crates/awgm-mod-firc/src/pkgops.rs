@@ -608,10 +608,10 @@ mod tests {
     use crate::command::OUTPUT_MAX;
     use crate::oplock::OpStatus;
 
-    const VERSION: &str = "0.9.3-1";
-    const FILENAME: &str = "firc_0.9.3-1_entware_mipsel-3.4_kn.ipk";
+    const VERSION: &str = "0.10.0-1";
+    const FILENAME: &str = "firc_0.10.0-1_entware_mipsel-3.4_kn.ipk";
     const SHA: &str = "504c14e2053fbc2d52e27511ea4b7cf0a12d184cd94039612f5383cd3a06224e";
-    const URL: &str = "https://repo.hoaxisr.ru/mipsel-k3.4/firc_0.9.3-1_entware_mipsel-3.4_kn.ipk";
+    const URL: &str = "https://repo.hoaxisr.ru/mipsel-k3.4/firc_0.10.0-1_entware_mipsel-3.4_kn.ipk";
     /// Так конфигурация opkg выглядит на роутере: установщик Entware и `scripts/install.sh`.
     const ENTWARE_CONF: &str = "src/gz entware http://bin.entware.net/mipselsf-k3.4\ndest root /\nlists_dir ext /opt/var/opkg-lists\narch all 100\narch mipsel-3.4 160\n";
     const OUR_CONF: &str = "src/gz hoaxisr http://repo.hoaxisr.ru/mipsel-k3.4\n";
@@ -822,7 +822,7 @@ mod tests {
         fx.list("fresh", &fresh);
         fx.write("fresh-info", format!("{}{fresh}", OTHER.repeat(60)));
         assert!(OTHER.len() * 60 > OUTPUT_MAX);
-        fx.publish(&entry("0.9.3-0", "firc_old.ipk", SHA, 5));
+        fx.publish(&entry("0.10.0-0", "firc_old.ipk", SHA, 5));
         fx.hook("update", "L=\"$D/root/opt/var/opkg-lists\"; mv \"$L/fresh\" \"$L/hoaxisr\"; mv \"$D/fresh-info\" \"$D/info\"");
         fx.install().unwrap();
         assert_eq!(fx.requests()[0].url, URL);
@@ -835,7 +835,7 @@ mod tests {
         let ours = entry(VERSION, FILENAME, SHA, 2244868);
         for (name, near) in [
             ("package", ours.replace("Package: firc\n", "Package: tunvless\n")),
-            ("version", ours.replace("Version: 0.9.3-1\n", "Version: 0.9.3-2\n")),
+            ("version", ours.replace("Version: 0.10.0-1\n", "Version: 0.10.0-2\n")),
             ("file", ours.replace(FILENAME, "firc_other.ipk")),
             ("sum", ours.replace(SHA, &"0".repeat(64))),
             // Поля двух соседних записей не складываются в одну.
@@ -867,7 +867,7 @@ mod tests {
         let fx = Fx::new("unlisted");
         fx.list("hoaxisr", OTHER);
         let e = refused(&fx);
-        assert!(e.contains("0.9.3-1 нет в списках") && !e.contains("не прочитан"), "{e}");
+        assert!(e.contains("0.10.0-1 нет в списках") && !e.contains("не прочитан"), "{e}");
 
         let fx = Fx::new("unread");
         fs::remove_file(fx.d.join("root/opt/var/opkg-lists/entware")).unwrap();
@@ -976,10 +976,10 @@ mod tests {
         assert!(e.contains("AWGM_FETCH") && fx.calls().is_empty(), "{e}");
 
         for (installed, offered, why) in [
-            (None, "0.9.2-1", "ниже минимальной 0.9.3"),
-            (Some("0.9.1-1"), "0.9.2-1", "ниже минимальной 0.9.3"),
+            (None, "0.9.3-1", "ниже минимальной 0.10.0"),
+            (Some("0.9.1-1"), "0.9.3-1", "ниже минимальной 0.10.0"),
             (Some(VERSION), VERSION, "не новее установленной"),
-            (Some("0.9.4-1"), VERSION, "не новее установленной"),
+            (Some("0.10.1-1"), VERSION, "не новее установленной"),
         ] {
             let fx = Fx::new("version");
             fx.publish(&entry(offered, FILENAME, SHA, 5));
@@ -1058,7 +1058,7 @@ mod tests {
     #[test]
     fn b31_version_inside_ipk_is_checked() {
         for (ipk, why) in [
-            (ipk_bytes("0.9.4-1"), "версия в ipk 0.9.4-1, ожидалась 0.9.3-1"),
+            (ipk_bytes("0.10.1-1"), "версия в ipk 0.10.1-1, ожидалась 0.10.0-1"),
             (b"not an ipk".to_vec(), "пакет не разобран"),
         ] {
             let fx = Fx::new("inside");
@@ -1078,7 +1078,7 @@ mod tests {
         for (body, why) in [
             (missing.to_owned(), "не установлен"),
             (format!("{}; {missing}", fx.installs("0.8.0")), "не поддерживается: версия firc 0.8.0"),
-            (format!("{}; {missing}", fx.installs("0.9.5-1")), "версия 0.9.5-1, ожидалась 0.9.3-1"),
+            (format!("{}; {missing}", fx.installs("0.10.2-1")), "версия 0.10.2-1, ожидалась 0.10.0-1"),
         ] {
             let fx = Fx::new("outcome");
             fx.hook("install", &body);
