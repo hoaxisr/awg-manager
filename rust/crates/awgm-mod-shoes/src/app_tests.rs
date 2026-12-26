@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use awgm_devkit::rig::{Rig, Running, mtime};
-use awgm_devkit::wired::{refuses_bad_data, wired};
+use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
 use awgm_devkit::{LIMIT, within};
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::manifest::{Capability, Manifest, stamp};
@@ -647,8 +647,7 @@ fn b38_the_manifest_matches_the_code() {
     assert_eq!(m.ui.routes, ["/engine/shoes"]);
 }
 
-// B39, B54: the frame is wired in. Mutation: `api::router` without
-// `routes::same_version`: red.
+// B39: the frame is wired in.
 #[tokio::test]
 async fn shoes_is_wired() {
     let nowhere = || Firc {
@@ -658,6 +657,21 @@ async fn shoes_is_wired() {
     };
     let run = |get, stop| run(get, nowhere(), right_time, stop);
     wired(async || H::new().await.rig, run, "/api/m/shoes/state").await;
+}
+
+// B54. Mutation: `api::router` without `routes::same_version`: red.
+#[tokio::test]
+async fn b54_another_version_is_refused() {
+    let rules = one_rule().to_string();
+    let writes = [
+        ("POST", "/api/m/shoes/enable", ""),
+        ("POST", "/api/m/shoes/disable", ""),
+        ("PUT", "/api/m/shoes/model", &*rules),
+        ("POST", "/api/m/shoes/delay", r#"{"tunnel":"t-aaaaaa"}"#),
+        ("POST", "/api/m/shoes/select", r#"{"group":"auto","tunnel":"t-aaaaaa"}"#),
+    ];
+    let h = H::new().await;
+    foreign_core(&h, h.started().await, "/api/m/shoes/state", &writes).await;
 }
 
 // B39, B43. Without the right nothing is started or made.

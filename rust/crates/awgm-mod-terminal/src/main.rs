@@ -57,7 +57,7 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
 mod tests {
     use super::*;
     use awgm_devkit::rig::{Rig, Running, Stop, Vars};
-    use awgm_devkit::wired::{refuses_connections, wired};
+    use awgm_devkit::wired::{foreign_core, refuses_connections, wired};
     use awgm_devkit::within;
     use awgm_proto::VERSION;
     use awgm_proto::manifest::{Manifest, MenuItem, Section, ShellSection, stamp};
@@ -102,10 +102,18 @@ mod tests {
         Win::new(UnixStream::connect(h.sock()).await.unwrap(), "client=client-A").await
     }
 
-    // B1, B3: каркас подключён. Мутация: `ws::router` без `routes::same_version` → красный.
+    // B1: каркас подключён.
     #[tokio::test]
     async fn terminal_is_wired() {
         wired(async || rig("wired").await, no_login, ws::CLOSE_PATH).await;
+    }
+
+    // Мутация: `ws::router` без `routes::same_version` → красный.
+    #[tokio::test]
+    async fn terminal_refuses_a_foreign_core() {
+        let close = ("POST", ws::CLOSE_PATH, r#"{"sid":"a","client":"client-A"}"#);
+        let h = rig("foreign").await;
+        foreign_core(&h, h.started(no_login).await, ws::CLOSE_PATH, &[close]).await;
     }
 
     // B2. Файл данных модулю не нужен: чужой не читается, каталог `AWGM_RUN_DIR` не создаётся.

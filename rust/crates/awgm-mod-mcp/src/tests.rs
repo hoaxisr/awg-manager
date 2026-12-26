@@ -2,7 +2,7 @@
 
 use super::*;
 use awgm_devkit::rig::{Rig, Running, mtime};
-use awgm_devkit::wired::{refuses_bad_data, wired};
+use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
 use awgm_proto::manifest::{Manifest, stamp};
 use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use serde_json::{Value, json};
@@ -60,10 +60,22 @@ fn names(list: &[Value]) -> Vec<&str> {
     list.iter().map(|k| k["name"].as_str().unwrap()).collect()
 }
 
-// B40, B41, B44–B46: каркас подключён. Мутация: `api::router` без `routes::same_version` → красный.
+// B41, B44–B46: каркас подключён.
 #[tokio::test]
 async fn mcp_is_wired() {
     wired(async || Rig::new("wired", NAME).await, |get, stop| run(get, stop, Arc::default()), SETTINGS_PATH).await;
+}
+
+// B40. Мутация: `api::router` без `routes::same_version` → красный.
+#[tokio::test]
+async fn b40_refuses_a_foreign_core() {
+    let writes = [
+        ("PUT", SETTINGS_PATH, r#"{"enabled":true}"#),
+        ("POST", KEYS_PATH, r#"{"name":"a"}"#),
+        ("DELETE", "/api/m/mcp/keys/a", ""),
+    ];
+    let h = H::new("b40").await;
+    foreign_core(&h, h.started().await, SETTINGS_PATH, &writes).await;
 }
 
 // Мутация: продолжать старт при отказе загрузки → красный.
@@ -96,11 +108,13 @@ async fn b47_mcp_address_is_not_served() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// Мутации: по умолчанию включён; не писать в файл; принимать незнакомое поле → красный.
+// Мутации: лишний запрос к ядру на старте; по умолчанию включён; не писать в файл; принимать незнакомое
+// поле → красный.
 #[tokio::test]
 async fn b1_settings_are_read_and_changed() {
     let h = H::new("b1s").await;
     let m = h.started().await;
+    assert_eq!(h.requests(), ["GET /events", "POST /ready"]);
     assert_eq!(h.call("GET", SETTINGS_PATH, "").await, (200, json!({"enabled": false})));
     for bad in [r#"{"enabled":true,"x":1}"#, "{}", r#"{"enabled":1}"#, ""] {
         let (s, v) = h.call("PUT", SETTINGS_PATH, bad).await;

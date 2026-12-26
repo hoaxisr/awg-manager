@@ -10,11 +10,11 @@ use awgm_proto::log::take_lines;
 use awgm_proto::{CONTRACT, HEADER_CORE_VERSION, VERSION, env as ev, exit};
 use serde_json::json;
 
-use crate::rig::{Rig, Stop, Vars, ended, exited, has_error, orphan};
+use crate::rig::{Rig, Running, Stop, Vars, ended, exited, has_error, orphan};
 use crate::within;
 
-/// Старт, отказы, сверка версии, остановка и коды выхода (MODULES.md §0, §4). `rig` — фейк ядра, при
-/// котором модуль доходит до `ready`; `path` — его путь, у которого нет метода `PATCH`.
+/// Старт, отказы, остановка и коды выхода (MODULES.md §0, §4) — любому модулю, и стороннему. `rig` — фейк
+/// ядра, при котором модуль доходит до `ready`; `path` — его путь, у которого нет метода `PATCH`.
 pub async fn wired<F>(rig: impl AsyncFn() -> Rig, run: impl Fn(Vars, Stop) -> F, path: &str)
 where
     F: Future<Output = u8> + Send + 'static,
@@ -85,21 +85,33 @@ where
     assert!(!h.data().exists(), "файл данных при старте не создаётся");
 
     let unknown = format!("{path}/no-such");
-    for (method, path, headers, want) in [
-        ("GET", path, &[][..], (409, "version_mismatch")),
-        ("GET", path, &[(HEADER_CORE_VERSION, "0.0.0")], (409, "version_mismatch")),
-        ("GET", &unknown, &[], (409, "version_mismatch")),
-        ("GET", &unknown, &[(HEADER_CORE_VERSION, VERSION)], (404, "not_found")),
-        ("PATCH", path, &[(HEADER_CORE_VERSION, VERSION)], (405, "method_not_allowed")),
-    ] {
-        let (status, v) = h.send(method, path, headers, "").await;
-        assert_eq!((status, v["code"].as_str().unwrap()), want, "{method} {path} {headers:?}: {v}");
+    for (method, path, want) in [("GET", &*unknown, (404, "not_found")), ("PATCH", path, (405, "method_not_allowed"))] {
+        let (status, v) = h.call(method, path, "").await;
+        assert_eq!((status, v["code"].as_str().unwrap()), want, "{method} {path}: {v}");
     }
 
     assert_eq!(m.stop().await, exit::OK);
     // Файл сокета снимает ядро.
     assert!(h.sock().exists());
     refuses_connections(h).await;
+}
+
+/// Модуль каталога отвечает только своему ядру (MODULES.md §4 «Работа»): чужому — отказ на чтение `path`, на
+/// незнакомый путь и на каждую пишущую ручку. `writes` — их метод, путь и тело, которое своё ядро прислать
+/// могло бы; `m` закончил всё, что делает при старте. Файл данных не тронут, у ядра ничего не спрошено.
+/// У стороннего модуля версия своя: не звать.
+pub async fn foreign_core(h: &Rig, m: Running, path: &str, writes: &[(&str, &str, &str)]) {
+    let seen = || (std::fs::read(h.data()).ok(), h.requests());
+    let before = seen();
+    let unknown = format!("{path}/no-such");
+    for (method, path, body) in [("GET", path, ""), ("GET", &unknown, "")].iter().chain(writes) {
+        for headers in [&[][..], &[(HEADER_CORE_VERSION, "0.0.0")]] {
+            let (status, v) = h.send(method, path, headers, body).await;
+            assert_eq!((status, v["code"].as_str()), (409, Some("version_mismatch")), "{method} {path} {headers:?}: {v}");
+        }
+    }
+    assert_eq!(m.stop().await, exit::OK);
+    assert_eq!(seen(), before);
 }
 
 /// Приём закрыт. Повтором: слушателя ненадолго держит и процесс, который соседний тест запустил между

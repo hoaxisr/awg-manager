@@ -39,7 +39,7 @@ async fn run_at(root: PathBuf, get: impl Fn(&str) -> Option<String>, stop: impl 
 mod tests {
     use super::*;
     use awgm_devkit::rig::{Rig, Running};
-    use awgm_devkit::wired::{refuses_bad_data, wired};
+    use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
     use awgm_mod_firc::MINIMUM_VERSION;
     use awgm_proto::VERSION;
     use awgm_proto::events::{CoreEvent, HookName};
@@ -71,19 +71,27 @@ mod tests {
         std::fs::write(info.join("firc.control"), format!("Package: firc\nVersion: {version}\n")).unwrap();
     }
 
-    // B6, B7, B9–B11, B39: каркас подключён. Мутация: `api::router` без `routes::same_version` → красный.
+    // B39: каркас подключён.
     #[tokio::test]
     async fn firc_is_wired() {
         wired(async || rig("wired").await, run, api::STATUS_PATH).await;
     }
 
+    // B39. Пишущих ручек у модуля нет. Мутация: `api::router` без `routes::same_version` → красный.
+    #[tokio::test]
+    async fn firc_b39_refuses_a_foreign_core() {
+        let h = rig("foreign").await;
+        foreign_core(&h, h.started(run).await, api::STATUS_PATH, &[]).await;
+    }
+
     // B39. Состояние пакета читается в момент запроса: готовый пакет, версия ниже той, что нужна
     // запуску (B35), и бинарь без пакета; модуль остаётся готовым и не меняет файл данных.
-    // Мутация: статус сверяет с "0.9.1" → красный.
+    // Мутации: статус сверяет с "0.9.1"; лишний запрос к ядру на старте → красный.
     #[tokio::test]
     async fn firc_b39_status_reports_package_states_without_stopping_module() {
         let h = rig("b39pkg").await;
         let m = started(&h).await;
+        assert_eq!(h.requests(), ["GET /events", "POST /ready"]);
         // Пакета нет — модуль всё равно готов.
         assert_eq!(status(&h).await, (200, json!({"state": "absent", "minVersion": MINIMUM_VERSION})));
         let root = package_root(&h);
