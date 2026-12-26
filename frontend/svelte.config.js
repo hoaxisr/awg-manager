@@ -27,7 +27,8 @@ const config = {
 				'default-src': ['self'],
 				'script-src': ['self'],
 				'style-src': ['self', 'unsafe-inline'],
-				'img-src': ['self', 'data:', 'blob:'],
+				// https: — значки групп и каталога по ссылке, в том числе заданной пользователем.
+				'img-src': ['self', 'data:', 'blob:', 'https:'],
 				'font-src': ['self'],
 				'connect-src': ['self'],
 				'object-src': ['none'],
