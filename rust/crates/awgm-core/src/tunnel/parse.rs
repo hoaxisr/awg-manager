@@ -28,7 +28,8 @@ pub fn conf(text: &str) -> Result<(AwgInterface, AwgPeer), String> {
         persistent_keepalive: Some(DEFAULT_KEEPALIVE.to_owned()),
     };
     let (mut section, mut peers) = (Section::None, 0);
-    for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+    // `#` — комментарий до конца строки, как у `awg setconf`; в значениях (и в тегах I1–I5) его нет.
+    for line in text.trim_start_matches('\u{feff}').lines().map(|l| l.split('#').next().unwrap_or_default().trim()) {
         if line.eq_ignore_ascii_case("[interface]") {
             section = Section::Interface;
             continue;
@@ -39,6 +40,11 @@ pub fn conf(text: &str) -> Result<(AwgInterface, AwgPeer), String> {
                 return Err("несколько секций [Peer]: поддерживается один пир".to_owned());
             }
             section = Section::Peer;
+            continue;
+        }
+        // Чужая секция (`[instance]` у wg-obfuscator) закрывает прежнюю.
+        if line.starts_with('[') {
+            section = Section::None;
             continue;
         }
         let Some((k, v)) = line.split_once('=') else { continue };
@@ -87,10 +93,9 @@ fn interface_field(i: &mut AwgInterface, k: &str, v: &str) -> Result<(), String>
     let flag = || ["on", "true", "yes"].iter().any(|y| v.eq_ignore_ascii_case(y)) || v.parse::<u32>().is_ok_and(|n| n != 0);
     match k {
         "privatekey" => i.private_key = key("PrivateKey", v)?,
-        "address" => i.addresses = prefixes("Address", v)?,
-        "dns" => {
-            i.dns = list(v).map(str::parse::<IpAddr>).collect::<Result<_, _>>().map_err(|_| "DNS: только IP-адреса".to_owned())?;
-        }
+        "address" => i.addresses.extend(prefixes("Address", v)?),
+        // Не-IP — поисковый домен wg-quick: записи его хранить негде.
+        "dns" => i.dns.extend(list(v).filter_map(|s| s.parse::<IpAddr>().ok())),
         "mtu" => number("MTU", v, &mut i.mtu)?,
         "jc" => number("Jc", v, &mut a.jc)?,
         "jmin" => number("Jmin", v, &mut a.jmin)?,
@@ -136,11 +141,13 @@ fn peer_field(p: &mut AwgPeer, k: &str, v: &str) -> Result<(), String> {
             match v.split_once('-') {
                 None => {
                     if let Some(n) = secs(v) {
-                        p.persistent_keepalive = (n != 0).then(|| n.to_string());
+                        // Ноль — 25, как в 2.x: за NAT туннель без keepalive замолкает.
+                        p.persistent_keepalive = Some(if n == 0 { DEFAULT_KEEPALIVE.to_owned() } else { n.to_string() });
                     }
                 }
                 Some((a, b)) => {
                     if let (Some(a), Some(b)) = (secs(a), secs(b))
+                        && 0 < a
                         && a <= b
                     {
                         p.persistent_keepalive = Some(format!("{a}-{b}"));
@@ -284,14 +291,53 @@ mod tests {
         assert!(awg("DisableCookies = on").disable_cookies);
     }
 
+    // Комментарий в конце строки отрезается, как у `awg setconf` и wg-quick.
+    #[test]
+    fn parse_trailing_comments() {
+        let text = format!(
+            "[Interface] # c\nPrivateKey = {PRIV} # мой\nAddress = 10.0.0.2/32 # дом\nMTU = 1420 # x\nI1 = <b 0x01> # c\n[Peer] # c\nPublicKey = {KEY}\nEndpoint = host:51820 # NL\n"
+        );
+        let (i, p) = ok(&text);
+        assert_eq!((i.addresses.as_slice(), i.mtu, i.awg.i1.as_str()), (&["10.0.0.2/32".to_owned()][..], 1420, "<b 0x01>"));
+        assert_eq!(p.endpoint, "host:51820");
+    }
+
+    #[test]
+    fn parse_address_and_dns_lines_add_up() {
+        let (i, _) = ok(&file("Address = fd00::2\nDNS = 1.1.1.1\nDNS = 1.0.0.1", ""));
+        assert_eq!(i.addresses, ["10.0.0.2/32", "fd00::2/128"]);
+        assert_eq!(i.dns.len(), 2);
+    }
+
+    // Не-IP в `DNS` у wg-quick — поисковый домен: записи его хранить негде.
+    #[test]
+    fn parse_skips_search_domains_in_dns() {
+        let (i, _) = ok(&file("DNS = 1.1.1.1, home.lan", ""));
+        assert_eq!(i.dns, ["1.1.1.1".parse::<std::net::IpAddr>().unwrap()]);
+    }
+
+    #[test]
+    fn parse_skips_bom() {
+        ok(&format!("\u{feff}{}", file("", "")));
+    }
+
+    // Секция `[instance]` (wg-obfuscator) — не поля пира.
+    #[test]
+    fn parse_foreign_section_closes_peer() {
+        let (_, p) = ok(&file("", "[instance]\nEndpoint = 192.0.2.99:1"));
+        assert_eq!(p.endpoint, "vpn.example.com:51820");
+    }
+
     #[test]
     fn parse_keepalive_forms() {
         let ka = |v: &str| ok(&file("", &format!("PersistentKeepalive = {v}"))).1.persistent_keepalive;
         assert_eq!(ka("22-30").as_deref(), Some("22-30"));
         assert_eq!(ka("22 - 30").as_deref(), Some("22-30"));
         assert_eq!(ka("015").as_deref(), Some("15"));
-        assert_eq!(ka("0"), None);
-        for bad in ["off", "30-20", "70000"] {
+        // Выключенного keepalive из `.conf` нет (как в 2.x): «0» — 25, и после прежней строки.
+        assert_eq!(ka("0").as_deref(), Some("25"));
+        assert_eq!(ka("30\nPersistentKeepalive = 0").as_deref(), Some("25"));
+        for bad in ["off", "30-20", "70000", "0-80"] {
             assert_eq!(ka(bad).as_deref(), Some("25"), "{bad}");
         }
     }
@@ -303,6 +349,7 @@ mod tests {
         assert_eq!(e("fd00::1:51820").unwrap(), "[fd00::1]:51820");
         assert_eq!(e("[fd00::1]:51820").unwrap(), "[fd00::1]:51820");
         assert_eq!(e("192.0.2.1:1").unwrap(), "192.0.2.1:1");
+        assert_eq!(e("my_host.example.com:51820").unwrap(), "my_host.example.com:51820");
         for bad in ["host", "host:0", "host:abc", "fd00::1"] {
             assert!(e(bad).unwrap_err().starts_with("Endpoint"), "{bad}");
         }
@@ -327,7 +374,6 @@ mod tests {
             ("Jc = -1", "Jc"),
             ("Jmin = 5000000000", "Jmin"),
             ("MTU = 70000", "MTU"),
-            ("DNS = 1.1.1.1, corp.local", "DNS"),
             ("Address = 10.0.0.2/40", "Address"),
         ] {
             let e = conf(&file(line, "")).unwrap_err();
@@ -347,7 +393,6 @@ mod tests {
             (PSK, short(PSK), "PresharedKey"),
             ("10.0.0.2/32", PRIV.to_owned(), "Address"),
             ("vpn.example.com:51820", PSK.to_owned(), "Endpoint"),
-            ("10.0.0.2/32", format!("10.0.0.2/32\nDNS = {PRIV}"), "DNS"),
             ("10.0.0.2/32", format!("10.0.0.2/32\nJc = -1\nI1 = {PRIV}"), "Jc"),
         ] {
             let e = conf(&good.replace(from, &to)).unwrap_err();

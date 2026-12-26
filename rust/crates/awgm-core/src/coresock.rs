@@ -33,7 +33,7 @@ use tokio::net::UnixListener;
 use crate::bus::{Bus, Event, Key, ModuleKey, Sub, SubKind};
 use crate::data::CoreData;
 use crate::grant::{self, Cap, Granted, NdmsRead, NdmsWrite, TunnelsRead, TunnelsWrite};
-use crate::http::{ApiError, Raw, body, id as tunnel_id, label, out, port_key, stopping};
+use crate::http::{ApiError, Raw, body, id as tunnel_id, label, out, port_key, stopping, tunnel_json};
 use crate::module::exclusive::{Exclusive, Refusal};
 use crate::module::ports::{self, Ports};
 use crate::module::publications::{self, Publications};
@@ -373,14 +373,14 @@ async fn tunnel_view(State(st): State<St>, g: Granted<TunnelsRead>, UrlPath(s): 
 /// Тело и проверки — как у `POST /api/tunnels`; создатель — опознанный модуль. Удаления и
 /// вкл/выкл у модуля нет — это действия пользователя.
 async fn tunnel_create(State(st): State<St>, c: Caller, g: Granted<TunnelsWrite>, Raw(b): Raw) -> Result<Response, ApiError> {
-    let tc: TunnelCreate = body(&b)?;
+    let tc: TunnelCreate = tunnel_json(&b)?;
     let id = tunnels(&st)?.create_by(&g, &c.name, tc).await?;
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response())
 }
 
 async fn tunnel_edit(State(st): State<St>, c: Caller, g: Granted<TunnelsWrite>, UrlPath(s): UrlPath<String>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let id = tunnel_id(&s)?;
-    let e: TunnelEdit = body(&b)?;
+    let e: TunnelEdit = tunnel_json(&b)?;
     tunnels(&st)?.edit_by(&g, &c.name, &id, e).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -630,6 +630,21 @@ mod tests {
 
     fn mode(p: &Path) -> u32 {
         std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
+    }
+
+    // Отказ на тело туннеля значения не повторяет: модуль пишет ответ в свой журнал.
+    #[tokio::test]
+    async fn coresock_tunnel_refusal_carries_no_value() {
+        let x = cx().await;
+        let (s, v) = x.call("POST", "/tunnels", "hello", create_body("t")).await;
+        assert_eq!(s, 201, "{v}");
+        let path = format!("/tunnels/{}", v["id"].as_str().unwrap());
+        let bad = json!({ "interface": format!("PrivateKey = {PRIV}") }).to_string();
+        for (m, p) in [("POST", "/tunnels"), ("PUT", path.as_str())] {
+            let (s, text) = x.raw(m, p, Some("hello"), &bad).await;
+            assert_eq!(s, 400, "{text}");
+            assert!(!text.contains(&PRIV[..20]), "{text}");
+        }
     }
 
     // `awgm-core cleanup`: туннелей нет, остальное работает; право — раньше. Мутация: 404 или 200 на

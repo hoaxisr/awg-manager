@@ -6,7 +6,6 @@
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
@@ -62,8 +61,6 @@ use crate::tunnel::supervisor::{TunnelError, TunnelView, Tunnels};
 #[derive(Default)]
 pub struct System {
     pub release: Option<Release>,
-    /// Корень системных путей (`--sys-root`): из него читается `/etc/TZ`.
-    pub root: PathBuf,
     /// Старт ядра, секунды Unix.
     pub started: u64,
 }
@@ -385,9 +382,9 @@ async fn view(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Respons
 /// Тело туннеля; вместо `interface` и `peer` может быть `conf` — текст `.conf` (panel В2). Ни
 /// текст, ни ключи из него в отказ не попадают.
 fn tunnel_body<T: DeserializeOwned>(b: &Bytes, edit: bool) -> Result<T, ApiError> {
-    let mut v: Value = body(b)?;
-    let Some(o) = v.as_object_mut() else { return body(b) };
-    let Some(conf) = o.remove("conf") else { return body(b) };
+    let mut v: Value = tunnel_json(b)?;
+    let Some(o) = v.as_object_mut() else { return tunnel_json(b) };
+    let Some(conf) = o.remove("conf") else { return tunnel_json(b) };
     let bad = |m: String| ApiError::new(Code::InvalidBody, m);
     if o.contains_key("interface") || o.contains_key("peer") {
         return Err(bad("conf — вместо interface и peer, а не вместе с ними".to_owned()));
@@ -400,7 +397,27 @@ fn tunnel_body<T: DeserializeOwned>(b: &Bytes, edit: bool) -> Result<T, ApiError
     }
     o.insert("interface".to_owned(), serde_json::json!(interface));
     o.insert("peer".to_owned(), serde_json::json!(peer));
-    serde_json::from_value(v).map_err(|e| bad(e.to_string()))
+    serde_json::from_value(v).map_err(tunnel_error)
+}
+
+/// [`body`] для тела туннеля.
+pub(crate) fn tunnel_json<T: DeserializeOwned>(b: &Bytes) -> Result<T, ApiError> {
+    serde_json::from_slice(b).map_err(tunnel_error)
+}
+
+/// В теле туннеля бывают ключи, а serde повторяет значение: наружу — имя поля или место.
+fn tunnel_error(e: serde_json::Error) -> ApiError {
+    let m = e.to_string();
+    // Незнакомое имя поля — тоже ввод вызывающего: длинное не повторяется.
+    let unknown = m.strip_prefix("unknown field `").and_then(|r| r.split_once('`')).is_some_and(|(n, _)| n.len() <= 40);
+    let m = if unknown || m.starts_with("missing field `") {
+        m
+    } else if e.line() == 0 {
+        "неверное значение в теле".to_owned()
+    } else {
+        format!("неверное значение в теле: строка {}, столбец {}", e.line(), e.column())
+    };
+    ApiError::new(Code::InvalidBody, m)
 }
 
 async fn create(State(t): State<Tunnels>, Raw(b): Raw) -> Result<Response, ApiError> {
@@ -434,6 +451,7 @@ async fn stop(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<StatusC
 
 /// system B15: что за роутер и сборка. Флагов «какая прошивка» нет — только возможности.
 async fn system(State(a): State<App>) -> Json<serde_json::Value> {
+    let offset = a.tunnels.utc_offset().await;
     let r = a.system.release.as_ref();
     Json(serde_json::json!({
         "version": crate::VERSION,
@@ -441,38 +459,10 @@ async fn system(State(a): State<App>) -> Json<serde_json::Value> {
         "model": r.map(|r| &r.model),
         "firmware": r.map(|r| format!("{}.{:02}.{}.{}", r.fw.major, r.fw.minor, r.stage, r.build)),
         "time": SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
-        "offset": tz_offset(&a.system.root),
+        "offset": offset,
         "startedAt": a.system.started,
         "backends": { "nativewg": r.is_some_and(Release::supports_nativewg), "kernel": a.tunnels.kmod() },
     }))
-}
-
-/// Смещение пояса роутера, секунды к востоку от UTC. Keenetic держит пояс строкой POSIX
-/// (`MSK-3`) в `/etc/TZ`, libc её оттуда не читает. Нет или не разобрано — 0.
-// ponytail: переход на летнее время (`EST5EDT,…`) не учитывается, как в Go.
-fn tz_offset(root: &std::path::Path) -> i32 {
-    let tz = ["etc/TZ", "var/TZ"].iter().find_map(|p| std::fs::read_to_string(root.join(p)).ok().filter(|s| !s.trim().is_empty()));
-    tz.as_deref().and_then(posix_offset).unwrap_or(0)
-}
-
-/// `ИМЯ[+-]чч[:мм]`; знак POSIX обратен смещению от UTC.
-fn posix_offset(tz: &str) -> Option<i32> {
-    let rest = tz.trim().trim_start_matches(|c: char| c.is_ascii_alphabetic());
-    if rest.len() == tz.trim().len() {
-        return None;
-    }
-    let (east, rest) = match rest.strip_prefix('-') {
-        Some(r) => (1, r),
-        None => (-1, rest.strip_prefix('+').unwrap_or(rest)),
-    };
-    let digits = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    let (h, rest) = rest.split_at(digits(rest));
-    let h: u8 = h.parse().ok()?;
-    let m: u8 = match rest.strip_prefix(':') {
-        Some(r) => r[..digits(r)].parse().ok().filter(|m| *m < 60)?,
-        None => 0,
-    };
-    Some(east * (i32::from(h) * 3600 + i32::from(m) * 60))
 }
 
 /// Проверки туннелей (pingcheck B18–B21).
@@ -1195,7 +1185,7 @@ mod tests {
         let access = access(&w, &d);
         let ports = crate::testutil::ports(&w, Modules::fixed(Vec::new()));
         let publications = crate::testutil::publications(&w, Modules::fixed(Vec::new()));
-        let system = Arc::new(System { release: None, root: d.join("root"), started: 1 });
+        let system = Arc::new(System { release: None, started: 1 });
         let app = router(App { system: system.clone(), tunnels: t.clone(), modules: Modules::fixed(Vec::new()), exclusive, ports, publications, bus: w.bus.clone(), installer: Installer::idle(crate::module::disk::empty_catalog()), access: access.clone() });
         Hx { _f: f, d, w, t, access, app, catalog: crate::module::disk::empty_catalog(), system, _hooks: hooks }
     }
@@ -2462,7 +2452,7 @@ mod tests {
         }
     }
 
-    // Мутация: поле `isOS5`/`supports*` в ответе; смещение без `/etc/TZ`.
+    // Мутация: поле `isOS5`/`supports*` в ответе.
     #[tokio::test]
     async fn system_has_no_firmware_flags() {
         let mut x = hx().await;
@@ -2471,28 +2461,33 @@ mod tests {
         let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
         assert_eq!(keys(&v), ["arch", "backends", "firmware", "model", "offset", "startedAt", "time", "version"]);
         assert_eq!(keys(&v["backends"]), ["kernel", "nativewg"]);
-        assert_eq!((&v["model"], &v["firmware"], &v["offset"], &v["backends"]["nativewg"]), (&Value::Null, &Value::Null, &json!(0), &json!(false)));
+        assert_eq!((&v["model"], &v["firmware"], &v["offset"], &v["backends"]["nativewg"]), (&Value::Null, &Value::Null, &Value::Null, &json!(false)));
         assert_eq!(v["backends"]["kernel"], x.call("GET", "/api/kmod", None).await.1);
         assert_eq!((&v["version"], &v["arch"], &v["startedAt"]), (&json!(crate::VERSION), &json!(ARCH), &json!(1)));
         assert!(v["time"].as_u64().unwrap() > 1_700_000_000, "{v}");
 
-        std::fs::create_dir_all(x.d.join("root/etc")).unwrap();
-        std::fs::write(x.d.join("root/etc/TZ"), "MSK-3\n").unwrap();
         let fw = crate::ndms::Firmware { major: 5, minor: 2 };
-        x.system = Arc::new(System { release: Some(Release { fw, stage: 'C', build: 2, model: "KN-1810".into() }), root: x.d.join("root"), started: 7 });
+        x.system = Arc::new(System { release: Some(Release { fw, stage: 'C', build: 2, model: "KN-1810".into() }), started: 7 });
         x.modules(Vec::new());
         let v = x.call("GET", "/api/system", None).await.1;
-        assert_eq!((&v["model"], &v["firmware"], &v["offset"], &v["backends"]["nativewg"]), (&json!("KN-1810"), &json!("5.02.C.2"), &json!(10800), &json!(true)), "{v}");
+        assert_eq!((&v["model"], &v["firmware"], &v["backends"]["nativewg"]), (&json!("KN-1810"), &json!("5.02.C.2"), &json!(true)), "{v}");
     }
 
-    // Мутация: знак POSIX не обращён / минуты отброшены.
-    #[test]
-    fn system_posix_tz_offset() {
-        for (tz, want) in [("MSK-3", Some(10800)), ("EST5EDT", Some(-18000)), ("IST-5:30", Some(19800)), ("UTC0", Some(0)), ("X+3", Some(-10800))] {
-            assert_eq!(posix_offset(tz), want, "{tz}");
-        }
-        for bad in ["", "MSK", "-3", "MSK-3:99"] {
-            assert_eq!(posix_offset(bad), None, "{bad}");
+    // Мутация: без `dstoffset` / он же при `inactive` / 0 вместо `null`.
+    #[tokio::test]
+    async fn system_offset_comes_from_router_clock() {
+        for (body, want) in [
+            (r#"{"dst":"inactive","tz":[{"locality":"Europe/Moscow","stdoffset":10800,"dstoffset":3600,"usesdst":false,"rule":"MSK-3"}]}"#, json!(10800)),
+            (r#"{"dst":"active","tz":[{"stdoffset":-18000,"dstoffset":3600}]}"#, json!(-14400)),
+            (r#"{"dst":"active","tz":[{"stdoffset":0}]}"#, Value::Null),
+            (r#"{"tz":[{"stdoffset":10800,"dstoffset":0}]}"#, Value::Null),
+            (r#"{"dst":"inactive","tz":[]}"#, Value::Null),
+            ("not json", Value::Null),
+        ] {
+            let x = hx().await;
+            x._f.get_rule("/rci/show/clock/date", crate::testutil::Reply::Raw(body));
+            let v = x.call("GET", "/api/system", None).await.1;
+            assert_eq!(v["offset"], want, "{body}: {v}");
         }
     }
 
@@ -2559,12 +2554,50 @@ mod tests {
     #[tokio::test]
     async fn http_conf_refusal_carries_no_key() {
         let x = hx().await;
-        let bad = [json!(CONF.replace("192.0.2.7:51820", PSK)), json!(CONF.replace(PRIV, &PRIV[..40])), json!([CONF]), json!({ CONF: 1 })];
-        for conf in bad {
+        let interface = |line: String| json!(CONF.replace("[Peer]", &format!("{line}\n[Peer]")));
+        let bad = [
+            (json!(CONF.replace("192.0.2.7:51820", PSK)), "conf"),
+            (json!(CONF.replace(PRIV, &PRIV[..40])), "conf"),
+            (json!([CONF]), "conf"),
+            (json!({ CONF: 1 }), "conf"),
+            (interface(format!("H1 = {PRIV}")), "H1"),
+            (interface(format!("RekeyAfterTime = {PSK}")), "RekeyAfterTime"),
+            (interface(format!("I1 = <r {PRIV}>")), "I1"),
+        ];
+        for (conf, word) in bad {
             let (s, text) = x.raw("POST", "/api/tunnels", &conf_body("c", conf).to_string()).await;
             assert_eq!(s, StatusCode::BAD_REQUEST, "{text}");
-            assert!(text.contains("conf"), "{text}");
+            assert!(text.contains(word), "{text}");
             no_key(&text);
         }
+    }
+
+    // Отказ на тело туннеля называет поле или место, но не значение; длинное имя поля тоже.
+    #[tokio::test]
+    async fn http_body_refusal_carries_no_value() {
+        let x = hx().await;
+        let id = x.create("t", json!("auto")).await;
+        let with = |k: &str, v: Value| {
+            let mut b = create_body("c", json!("auto"));
+            b[k] = v;
+            b.to_string()
+        };
+        let bad = [
+            with("interface", json!(CONF)),
+            with("wan", json!({ "tunnel": PRIV })),
+            with("backend", json!(PRIV)),
+            with(PRIV, json!(1)),
+            json!(CONF).to_string(),
+        ];
+        for b in &bad {
+            for (m, path) in [("POST", "/api/tunnels".to_owned()), ("PUT", format!("/api/tunnels/{id}"))] {
+                let (s, text) = x.raw(m, &path, b).await;
+                assert_eq!(s, StatusCode::BAD_REQUEST, "{b}: {text}");
+                no_key(&text);
+            }
+        }
+        // Короткое незнакомое имя поля остаётся в тексте.
+        let (_, text) = x.raw("POST", "/api/tunnels", &with("colour", json!(1))).await;
+        assert!(text.contains("colour"), "{text}");
     }
 }

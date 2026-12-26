@@ -542,75 +542,76 @@ fn record_mut<'a>(d: &'a mut CoreData, id: &TunnelId) -> Result<&'a mut Tunnel, 
 
 /// Проверки значений записи — общие для `create` и `edit`.
 fn check(t: &Tunnel) -> Result<(), RecordError> {
-    let bad = |what: &str, v: &str| Err(RecordError::Invalid(format!("{what}: {v:?}")));
+    // Только имя поля: по ошибке в нём бывает ключ, а отказ уходит вызывающему.
+    let bad = |what: &str| Err(RecordError::Invalid(what.to_owned()));
     if t.name.is_empty() || t.name.len() > NAME_MAX {
-        return bad("имя: не пустое и не длиннее 256 байт", &t.name);
+        return bad("имя: не пустое и не длиннее 256 байт");
     }
     if !MTU.contains(&t.interface.mtu) {
-        return bad("mtu 576…1500", &t.interface.mtu.to_string());
+        return bad("mtu 576…1500");
     }
     if !is_key(&t.interface.private_key) {
-        return bad("privateKey", "<скрыт>");
+        return bad("privateKey");
     }
     if !is_key(&t.peer.public_key) {
-        return bad("publicKey", &t.peer.public_key);
+        return bad("publicKey");
     }
     if t.peer.preshared_key.as_deref().is_some_and(|k| !is_key(k)) {
-        return bad("presharedKey", "<скрыт>");
+        return bad("presharedKey");
     }
     // Без адреса интерфейс не работает (Go 2.x требует Address).
     if t.interface.addresses.is_empty() {
-        return bad("адрес интерфейса", "");
+        return bad("адрес интерфейса");
     }
-    if let Some(a) = t.interface.addresses.iter().find(|a| !is_prefix(a)) {
-        return bad("адрес интерфейса", a);
+    if !t.interface.addresses.iter().all(|a| is_prefix(a)) {
+        return bad("адрес интерфейса");
     }
-    if let Some(a) = t.peer.allowed_ips.iter().find(|a| !is_prefix(a)) {
-        return bad("allowedIps", a);
+    if !t.peer.allowed_ips.iter().all(|a| is_prefix(a)) {
+        return bad("allowedIps");
     }
     if !is_endpoint(&t.peer.endpoint) {
-        return bad("endpoint host:port", &t.peer.endpoint);
+        return bad("endpoint host:port");
     }
     // Выключенный keepalive — только `None`: "0" и "" не значат «выкл.» неявно.
-    if let Some(k) = t.peer.persistent_keepalive.as_deref().filter(|k| !is_keepalive(k)) {
-        return bad("persistentKeepalive N | A-B, 1…65535", k);
+    if t.peer.persistent_keepalive.as_deref().is_some_and(|k| !is_keepalive(k)) {
+        return bad("persistentKeepalive N | A-B, 1…65535");
     }
     if let WanRef::Iface(i) = &t.wan
         && (i.is_empty() || i.trim() != i)
     {
-        return bad("wan: id интерфейса пустой или с пробелами", i);
+        return bad("wan: id интерфейса пустой или с пробелами");
     }
     // NativeWG через другой туннель не ходит (Р26).
     if t.backend == Backend::NativeWg && matches!(t.wan, WanRef::Tunnel(_)) {
-        return bad("nativewg через туннель", &t.name);
+        return bad("nativewg через туннель");
     }
     // Маршрут по умолчанию через nativewg бэкенд не ставит и не снимает (R4): флаг молча
     // ничего бы не делал.
     if t.backend == Backend::NativeWg && t.default_route {
-        return bad("маршрут по умолчанию у nativewg не поддерживается", &t.name);
+        return bad("маршрут по умолчанию у nativewg не поддерживается");
     }
     let c = &t.check;
     if !CHECK_INTERVAL.contains(&c.interval_sec) {
-        return bad("check.intervalSec 10…3600", &c.interval_sec.to_string());
+        return bad("check.intervalSec 10…3600");
     }
     if !CHECK_THRESHOLD.contains(&c.fail_threshold) {
-        return bad("check.failThreshold 1…10", &c.fail_threshold.to_string());
+        return bad("check.failThreshold 1…10");
     }
     if c.target.len() > CHECK_TARGET_MAX {
-        return bad("check.target: не длиннее 2048 байт", &c.target.len().to_string());
+        return bad("check.target: не длиннее 2048 байт");
     }
     // Адрес способа `warp` постоянный: заданный молча ничего бы не делал.
     if c.method == CheckMethod::Warp && !c.target.is_empty() {
-        return bad("check.target: у способа warp не задаётся", &c.target);
+        return bad("check.target: у способа warp не задаётся");
     }
     if !is_check_url(&effective_url(c)) {
-        return bad("check.target: адрес http://узел[:порт][/путь], только IPv4 или имя; https не проверяется", &c.target);
+        return bad("check.target: адрес http://узел[:порт][/путь], только IPv4 или имя; https не проверяется");
     }
     if c.exclude_colos.len() > COLOS_MAX {
-        return bad("check.excludeColos: не больше 64", &c.exclude_colos.len().to_string());
+        return bad("check.excludeColos: не больше 64");
     }
-    if let Some(k) = c.exclude_colos.iter().find(|k| !is_colo(k)) {
-        return bad("check.excludeColos: код города [A-Z0-9]{1,7}", k);
+    if !c.exclude_colos.iter().all(|k| is_colo(k)) {
+        return bad("check.excludeColos: код города [A-Z0-9]{1,7}");
     }
     Ok(())
 }
@@ -746,7 +747,8 @@ pub(in crate::tunnel) fn is_endpoint(s: &str) -> bool {
     let Some((host, port)) = s.rsplit_once(':') else { return false };
     let host_ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
         Some(v6) => v6.parse::<Ipv6Addr>().is_ok(),
-        None => host.parse::<Ipv4Addr>().is_ok() || is_hostname(host),
+        // `_` бывает в именах серверов и резолверу годится; NDMS имени не видит — только адрес.
+        None => host.parse::<Ipv4Addr>().is_ok() || is_hostname(&host.replace('_', "a")),
     };
     host_ok && number(port).is_some_and(|p| (1..=65535).contains(&p))
 }
@@ -1152,7 +1154,7 @@ mod tests {
             ("метка на -", |c| c.peer.endpoint = "a-.b:443".into()),
             ("метка 64", |c| c.peer.endpoint = format!("{}.b:443", "a".repeat(64))),
             ("имя > 253", |c| c.peer.endpoint = format!("{}:443", vec!["a".repeat(63); 4].join("."))),
-            ("символ вне LDH", |c| c.peer.endpoint = "a_b.c:443".into()),
+            ("символ вне LDH и `_`", |c| c.peer.endpoint = "a!b.c:443".into()),
             ("пробел", |c| c.peer.endpoint = "a b:443".into()),
             ("нет адресов", |c| c.interface.addresses = vec![]),
             ("префикс /032", |c| c.interface.addresses = vec!["10.0.0.2/032".into()]),
@@ -1455,6 +1457,46 @@ mod tests {
             r#"{"target":"","method":"warp"}"#,
         ] {
             set_check(&mut d, good).unwrap_or_else(|e| panic!("{good}: {e}"));
+        }
+    }
+
+    // `_` — только в имени сервера endpoint; адресу проверки он по-прежнему не годен.
+    #[test]
+    fn record_underscore_only_in_endpoint_host() {
+        assert!(is_endpoint("my_host.example.com:51820"));
+        assert!(!is_endpoint("my host:51820"));
+        assert!(!is_check_url("http://my_host/x"));
+    }
+
+    // Значения полей в тексте отказа нет: по ошибке там бывает ключ.
+    #[test]
+    fn record_refusals_carry_no_value() {
+        const S: &str = "SECRETsecretSECRETsecretSECRETsecretSECRET1=";
+        type Case = (&'static str, fn(&mut TunnelCreate));
+        let cases: &[Case] = &[
+            ("name", |c| c.name = S.repeat(7)),
+            ("privateKey", |c| c.interface.private_key = S[1..].into()),
+            ("publicKey", |c| c.peer.public_key = S[1..].into()),
+            ("psk", |c| c.peer.preshared_key = Some(S[1..].into())),
+            ("address", |c| c.interface.addresses = vec![S.into()]),
+            ("allowed", |c| c.peer.allowed_ips = vec![S.into()]),
+            ("endpoint", |c| c.peer.endpoint = S.into()),
+            ("keepalive", |c| c.peer.persistent_keepalive = Some(S.into())),
+            ("wan", |c| c.wan = WanRef::Iface(format!(" {S}"))),
+            ("nativewg-name", |c| {
+                c.name = S.into();
+                c.backend = Backend::NativeWg;
+                c.default_route = true;
+            }),
+            ("target", |c| c.check = Some(CheckEdit { target: Some(S.into()), ..Default::default() })),
+            ("colo", |c| c.check = Some(CheckEdit { exclude_colos: Some(vec![S.into()]), ..Default::default() })),
+        ];
+        for (what, f) in cases {
+            let mut c = sample("t");
+            f(&mut c);
+            let e = create(&mut CoreData::default(), "t-aaaaaa".parse().unwrap(), c, None, 1).unwrap_err();
+            assert!(matches!(e, RecordError::Invalid(_)), "{what}: {e}");
+            assert!(!e.to_string().contains("SECRET"), "{what}: {e}");
         }
     }
 }

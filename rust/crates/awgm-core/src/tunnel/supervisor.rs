@@ -416,6 +416,11 @@ impl Tunnels {
         self.x.wans.subscribe()
     }
 
+    /// Смещение пояса роутера — для «Обзора».
+    pub async fn utc_offset(&self) -> Option<i64> {
+        self.x.w.ndms.utc_offset().await
+    }
+
     /// Выходы в интернет, какими их видит модель WAN (B26), с названиями.
     pub async fn wan_list(&self) -> Vec<WanEntry> {
         let map = self.map().await;

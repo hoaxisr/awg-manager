@@ -554,7 +554,7 @@ pub(crate) async fn serve_with(
             log::error(format_args!("уборка каталога модулей: {e}"));
         }
     }
-    let system = Arc::new(http::System { release: env.release.clone(), root: env.root.clone(), started: unix_now() });
+    let system = Arc::new(http::System { release: env.release.clone(), started: unix_now() });
     let bus = env.bus.clone();
     let w = World {
         ndms: running.ndms.clone(),
