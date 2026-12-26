@@ -67,12 +67,12 @@ fn tests_at(lines: &[&str]) -> Option<usize> {
 }
 
 /// Вынесенные тесты: файл лежит в `X/tests/`, а модуль `tests` в `X.rs` (`X/mod.rs`) — под `#[cfg(test)]`.
-/// Или это `X_tests.rs`, подключённый из `X.rs` под `#[cfg(test)]`. Иначе файл — прод, и стражи его видят.
+/// Или это `X_tests.rs`, подключённый из `X.rs` или `mod.rs` рядом под `#[cfg(test)]`. Иначе файл — прод, и стражи его видят.
 fn moved_tests(file: &Path) -> bool {
     let name = file.file_name().unwrap().to_str().unwrap();
     if let Some(x) = name.strip_suffix("_tests.rs") {
-        let link = format!("#[cfg(test)]\n#[path = \"{name}\"]\n");
-        return std::fs::read_to_string(file.with_file_name(format!("{x}.rs"))).is_ok_and(|s| s.contains(&link));
+        let links = [(format!("{x}.rs"), format!("#[cfg(test)]\n#[path = \"{name}\"]\n")), ("mod.rs".into(), format!("#[cfg(test)]\nmod {x}_tests;\n"))];
+        return links.iter().any(|(owner, link)| std::fs::read_to_string(file.with_file_name(owner)).is_ok_and(|s| s.contains(link)));
     }
     file.ancestors().filter(|d| d.ends_with("tests")).filter_map(Path::parent).any(|x| {
         let owner = std::fs::read_to_string(x.with_extension("rs")).or_else(|_| std::fs::read_to_string(x.join("mod.rs")));
@@ -398,6 +398,8 @@ mod tests {
             put(&format!("{x}.rs"), &format!("{cfg}#[path = \"{x}_tests.rs\"]\nmod tests;\n"));
             assert_eq!(moved_tests(&put(&format!("{x}_tests.rs"), "")), want, "{x}");
         }
+        put("m/mod.rs", "#[cfg(test)]\nmod x_tests;\nmod y_tests;\n");
+        assert!(moved_tests(&put("m/x_tests.rs", "")) && !moved_tests(&put("m/y_tests.rs", "")));
     }
 
     // Мутация: сменить `SPOOL_FILE` в devkit → красный.
