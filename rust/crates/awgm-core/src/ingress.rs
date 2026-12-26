@@ -38,7 +38,7 @@ use tokio::task::JoinHandle;
 use crate::auth::session;
 use crate::log;
 use crate::module::Modules;
-use crate::module::proxy::{Socket, Watched, keep_body, pumps, set_upgrade, strip, upgrade_of};
+use crate::module::proxy::{Socket, Watched, keep_body, keepalive, pumps, set_upgrade, strip, upgrade_of};
 
 /// Адрес входа: на него указывают записи `ip http proxy` (B11).
 pub const ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 9009);
@@ -185,6 +185,7 @@ impl Ingress {
 fn listen(addr: SocketAddr) -> io::Result<AsyncFd<TcpListener>> {
     let l = TcpListener::bind(addr)?;
     l.set_nonblocking(true)?;
+    keepalive(&l)?;
     // SAFETY: слушатель отдан AsyncFd во владение и наружу — только по ссылке: дескриптор не закрывается и не
     // подменяется, пока жив AsyncFd, а `as_raw_fd` всегда возвращает его же.
     Ok(unsafe { AsyncFd::register_with_interest(l, Interest::READABLE) }?)
@@ -311,12 +312,7 @@ async fn send<S: Socket>(target: S, slot: Arc<Slot>, mut req: Request) -> Result
     let client = hyper::upgrade::on(&mut req);
     let (mut parts, body) = req.into_parts();
     let h = &mut parts.headers;
-    // `Connection: Host` не оставит цель без имени.
-    let host = h.get(HOST).cloned();
     strip(h, NOT_FOR_TARGET);
-    if let Some(host) = host {
-        h.insert(HOST, host);
-    }
     keep_body(h, &body);
     rewrite(h, COOKIE, without_session);
     rewrite(h, AUTHORIZATION, |v| (!panel_key(v)).then(|| v.clone()));
@@ -387,7 +383,7 @@ mod tests {
 
     use super::*;
     use crate::bus::Bus;
-    use crate::module::proxy::tests::{abandoned, ends, has, head, pass, reads, soon, stuck};
+    use crate::module::proxy::tests::{abandoned, ends, has, head, keepalive_of, pass, reads, soon, stuck};
     use crate::module::{Boot, Paths, Registry, test_module};
     use crate::testutil::TmpDir;
 
@@ -620,7 +616,7 @@ mod tests {
     }
 
     // Мутации: `Cookie` целиком — снять или отдать; снять любой `Authorization`; не снимать ключ; не снимать
-    // заголовки о клиенте; смотреть только первое значение; не вернуть `Host` → красный.
+    // заголовки о клиенте; смотреть только первое значение; снимать `Host`, названный в `Connection` → красный.
     #[tokio::test]
     async fn ingress_strips_panel_credentials_and_forwarded() {
         let (i, l) = single(MAX_CONNS).await;
@@ -876,6 +872,17 @@ mod tests {
         let mut next = i.write(format!("GET / HTTP/1.1\r\nHost: {NAME}\r\n\r\n")).await;
         answer(&mut soon(l.accept()).await.unwrap().0, "").await;
         assert_eq!(head(&mut next).await[0], "HTTP/1.1 200 OK");
+        i.fin().await;
+    }
+
+    // Мутация: не ставить → красный.
+    #[tokio::test]
+    async fn ingress_clients_are_checked_by_keepalive() {
+        let (i, _l) = single(MAX_CONNS).await;
+        let _c = std::net::TcpStream::connect(i.x.local_addr().unwrap()).unwrap();
+        // Приём ещё не шёл: поток у теста.
+        let s = poll_fn(|cx| i.x.x.poll_accept(cx)).await;
+        assert_eq!(keepalive_of(&s), [1, 60, 10, 3]);
         i.fin().await;
     }
 

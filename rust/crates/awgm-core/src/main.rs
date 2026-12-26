@@ -508,11 +508,12 @@ pub(crate) async fn serve_with(
     // Отпускается последним.
     let _lock = cfg.spool.clone();
     let addr = l.local_addr().map_err(|e| format!("listen: {e}"))?;
+    let l = module::proxy::Clients::new(l).map_err(|e| format!("listen: {e}"))?;
     let what = format!("HTTP {addr}");
     let mut stop = Box::pin(stop);
     let (gated, gate) = http::gated();
     let http = Server::spawn(|rx| async move {
-        axum::serve(module::proxy::Clients(l), gated.into_make_service_with_connect_info::<Peer>())
+        axum::serve(l, gated.into_make_service_with_connect_info::<Peer>())
             .with_graceful_shutdown(async move {
                 let _ = rx.await;
             })
