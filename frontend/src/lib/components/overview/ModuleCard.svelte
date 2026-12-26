@@ -9,8 +9,7 @@
 	import { LoadError, SaveError } from '$lib/components/layout';
 	import { Badge, Button } from '$lib/components/ui';
 	// Из файлов, а не из barrel: иначе вся страница «Обновлений» уехала бы в кусок «Обзора».
-	import ComponentReason from '$lib/components/updates/ComponentReason.svelte';
-	import { refusal, stateStatus } from '$lib/components/updates/view';
+	import { refusal, sentence, stateStatus } from '$lib/components/updates/view';
 	import { onResourceInvalidated, type ResourceKey } from '$lib/stores/storeRegistry';
 	import { modules } from '$lib/stores/modules';
 	import { tunnels } from '$lib/stores/tunnels';
@@ -38,6 +37,9 @@
 	const titleFor = (name: string) => $modules.data?.find((r) => r.name === name)?.title[locale.current] ?? name;
 	const shown = $derived(stateStatus(row, titleFor, $tunnels.data?.find((t) => t.id === row.waitingFor?.id)?.name));
 
+	// Вывод компонента — на его странице, сюда он не помещается.
+	const reason = $derived(row.reason && sentence(row.reason));
+
 	const start = new Request();
 	async function run(): Promise<void> {
 		await start.run(() => moduleAction(row.name, 'start'));
@@ -51,7 +53,12 @@
 		<!-- `busy` бывает только у идущей операции, а состояние строки его не даёт. -->
 		<span class="kv-value"><Badge state={shown.tone === 'busy' ? 'off' : shown.tone}>{shown.status}</Badge></span>
 	</div>
-	<ComponentReason {row} status={shown.status} fold />
+	{#if reason && reason !== shown.status}
+		<div class="kv-row">
+			<span class="kv-label">{m.components_more_reason()}</span>
+			<span class="kv-value">{reason}</span>
+		</div>
+	{/if}
 	{#if row.actions.includes('start')}
 		<Button variant="link" disabled={start.busy} onclick={() => void run()}>{m.common_start()}</Button>
 	{/if}

@@ -21,7 +21,7 @@ beforeEach(() => {
 	history.mockReset().mockResolvedValue({
 		step: 10,
 		start: 1000,
-		tunnels: { a: series([0, 1_250_000], 1024), b: series([0, 1_250_000], 2048), off: series([0, 9e9], 9e9) },
+		tunnels: { a: series([0, 1_250_000], 1024), b: series([0, 1_375_000], 2048), off: series([0, 9e9], 9e9) },
 	});
 });
 
@@ -34,8 +34,8 @@ describe('TrafficCard', () => {
 			{ id: 'off', enabled: false },
 		]);
 		const { container } = render(TrafficCard);
-		await vi.waitFor(() => expect(values(container)).toEqual(['2 Мбит/с', '0 бит/с', '3 КБ', '0 Б']));
-		expect(container.querySelector('.t-start')?.textContent).not.toBe('');
+		await vi.waitFor(() => expect(values(container)).toEqual(['2,1 Мбит/с', '0 бит/с', '3 КБ', '0 Б']));
+		expect(container.querySelector('.t-start')?.textContent).toMatch(/^\d\d:\d\d$/);
 	});
 
 	it('включённых туннелей нет — пустое состояние', () => {

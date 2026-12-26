@@ -1,5 +1,6 @@
 // Смены сервера подключения: строка подробного вида и таблица истории.
 import { formatLocale, m } from '$lib/i18n';
+import { formatHourMinute } from '$lib/utils/format';
 import type { StatusDotVariant } from '$lib/components/ui';
 import type { AutoswapRow, CheckCause, SwapRecord } from './api';
 import { cityName } from './places';
@@ -29,7 +30,7 @@ export function serverPlace(colo: string, endpoint: string, locale: string): Pla
 function when(at: number): { date: string; time: string } {
 	const d = new Date(at * 1000);
 	const now = new Date();
-	const time = d.toLocaleTimeString(formatLocale(), { hour: '2-digit', minute: '2-digit' });
+	const time = formatHourMinute(d);
 	if (d.toDateString() === now.toDateString()) return { date: '', time };
 	const year = d.getFullYear() === now.getFullYear() ? undefined : 'numeric';
 	return { date: d.toLocaleDateString(formatLocale(), { day: 'numeric', month: 'long', year }), time };

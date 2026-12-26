@@ -6,12 +6,12 @@
 	import { TrafficChart } from '$lib/components/ui';
 	import { counters, current, total, traffic, watchTraffic } from '$lib/stores/traffic.svelte';
 	import { tunnels } from '$lib/stores/tunnels';
-	import { formatBytes, formatChartRate, formatTime } from '$lib/utils/format';
+	import { formatBitRate, formatBytes, formatHourMinute } from '$lib/utils/format';
 	import CardEmpty from './CardEmpty.svelte';
 	import { m } from '$lib/i18n';
 
-	/** Точек на графике: по одной на минуту, пик минуты сохраняется. */
-	const POINTS = 60;
+	/** Точек на графике: по одной на полминуты, пик сохраняется. */
+	const POINTS = 120;
 
 	onMount(watchTraffic);
 
@@ -27,7 +27,7 @@
 		return Array.from({ length: POINTS }, (_, i) => Math.max(...values.slice(Math.floor(i * size), Math.floor((i + 1) * size))));
 	}
 
-	const time = (sec: number) => formatTime(new Date(sec * 1000).toISOString());
+	const time = (sec: number) => formatHourMinute(new Date(sec * 1000));
 </script>
 
 {#if $tunnels.data && ids.length === 0}
@@ -45,8 +45,8 @@
 		endLabel={data ? time(data.start + rates.rx.length * data.step) : ''}
 	/>
 	<dl class="stats">
-		<div><dt>{m.overview_traffic_rx()}</dt><dd>{formatChartRate(now.rx)}</dd></div>
-		<div><dt>{m.overview_traffic_tx()}</dt><dd>{formatChartRate(now.tx)}</dd></div>
+		<div><dt>{m.overview_traffic_rx()}</dt><dd>{formatBitRate(now.rx)}</dd></div>
+		<div><dt>{m.overview_traffic_tx()}</dt><dd>{formatBitRate(now.tx)}</dd></div>
 		<div><dt>{m.overview_traffic_rx_total()}</dt><dd>{formatBytes(bytes.rx, 1)}</dd></div>
 		<div><dt>{m.overview_traffic_tx_total()}</dt><dd>{formatBytes(bytes.tx, 1)}</dd></div>
 	</dl>

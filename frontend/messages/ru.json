@@ -1558,7 +1558,7 @@
 	"format_bitrate_kbit": "Кбит/с",
 	"format_bitrate_mbit": "Мбит/с",
 	"format_bitrate_gbit": "Гбит/с",
-	"format_uptime_days": "{d} д {hms}",
+	"format_uptime_days": "{d} дн. {hms}",
 	"ui_traffic_chart_legend_rx": "Приём: {rate}",
 	"ui_traffic_chart_legend_tx": "Отдача: {rate}",
 	"overview_system_section_state": "Состояние системы",

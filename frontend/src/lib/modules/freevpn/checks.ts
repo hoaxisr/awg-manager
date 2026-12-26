@@ -1,5 +1,6 @@
 // Лента проверок подключения: столбцы, доля удачных, тексты. Без Svelte и запросов.
-import { formatLocale, m } from '$lib/i18n';
+import { m } from '$lib/i18n';
+import { formatHourMinute } from '$lib/utils/format';
 import type { CheckCause, CheckEntry } from './api';
 import { cityName } from './places';
 
@@ -46,7 +47,7 @@ export const CAUSE: Record<CheckCause, () => string> = {
 const isSlow = (e: CheckEntry) => e.ok && (e.latencyMs ?? 0) > SLOW_MS;
 
 function barText(e: CheckEntry, slow: boolean, locale: string): string {
-	const time = new Date(e.at * 1000).toLocaleTimeString(formatLocale(), { hour: '2-digit', minute: '2-digit' });
+	const time = formatHourMinute(new Date(e.at * 1000));
 	const parts = [
 		e.ok ? (e.latencyMs === undefined ? m.m_freevpn_check_ok() : m.m_freevpn_ms({ ms: e.latencyMs })) : CAUSE[e.cause ?? 'no_link'](),
 		slow ? m.m_freevpn_check_slow() : '',

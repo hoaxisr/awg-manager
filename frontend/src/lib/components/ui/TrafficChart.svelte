@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { formatBitRate, formatChartRate } from '$lib/utils/format';
+	import { formatBitRate } from '$lib/utils/format';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -119,8 +119,8 @@
 	<div class="foot">
 		<span class="t-start">{hasData ? (startLabel ?? '') : ''}</span>
 		<span class="chart-legend">
-			<span class="rx"><i class="dot"></i>{m.ui_traffic_chart_legend_rx({ rate: formatChartRate(currentRx) })}</span>
-			<span class="tx"><i class="dot"></i>{m.ui_traffic_chart_legend_tx({ rate: formatChartRate(currentTx) })}</span>
+			<span class="rx"><i class="dot"></i>{m.ui_traffic_chart_legend_rx({ rate: formatBitRate(currentRx) })}</span>
+			<span class="tx"><i class="dot"></i>{m.ui_traffic_chart_legend_tx({ rate: formatBitRate(currentTx) })}</span>
 		</span>
 		<span class="t-end">{hasData ? (endLabel ?? '') : ''}</span>
 	</div>
