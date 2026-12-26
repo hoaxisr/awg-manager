@@ -14,6 +14,7 @@ use super::exec::{Cmd, MOUNT, NGINX, Runner, UMOUNT};
 const CONF: &str = "/etc/nginx/comp_off.conf";
 const COPY: &str = "nginx-comp-off.conf";
 const LINE: &[u8] = b"client_body_timeout 3600s;\n";
+const DIRECTIVE: &str = "client_body_timeout";
 
 pub struct Nginx {
     /// `/`.
@@ -47,6 +48,8 @@ impl Nginx {
         let ours = top.map(|r| r.trim_end_matches("//deleted").ends_with(&format!("/{COPY}")));
         match (want, ours) {
             (true, None) => self.mount(orig, &conf).await,
+            // `orig` прочитан сквозь чужое монтирование: срок в нём есть — закачки уже долгие.
+            (true, Some(false)) if !String::from_utf8_lossy(&orig).contains(DIRECTIVE) => Err(format!("{CONF} подменён другой программой")),
             (false, Some(true)) => {
                 self.umount(&conf).await?;
                 self.run(NGINX, &["-s", "reload"]).await
@@ -148,12 +151,16 @@ pub(crate) mod tests {
         }
     }
 
-    // Мутации: всякое монтирование — своё; поверх чужого монтируется своё.
+    // Мутации: всякое монтирование — своё; поверх чужого монтируется своё; о чужом без срока молчать; ошибка и при
+    // чужом сроке.
     #[tokio::test]
     async fn nginx_foreign_mount_untouched() {
         let d = TmpDir::new("nginx");
         let (n, rec) = firmware(&d, &[]);
         mounted(&d, "nginx-body-timeout.conf");
+        assert!(n.sync(true).await.unwrap_err().contains("другой программой"));
+        n.sync(false).await.unwrap();
+        std::fs::write(d.join(&CONF[1..]), [FIRMWARE.as_bytes(), LINE].concat()).unwrap();
         for want in [true, false] {
             n.sync(want).await.unwrap();
         }
