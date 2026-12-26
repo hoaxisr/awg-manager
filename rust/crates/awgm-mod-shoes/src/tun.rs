@@ -7,11 +7,11 @@ use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 
 use awgm_proto::core::{Core, CoreError};
+use awgm_proto::log;
 use awgm_proto::ndms::{CreateIface, IfaceClass, WriteReq, owner_of};
 use serde_json::{Value, json};
 
 use crate::data::Net;
-use crate::log;
 
 /// The module's id of the interface, part of the NDMS label.
 const OWN_ID: &str = "tun";

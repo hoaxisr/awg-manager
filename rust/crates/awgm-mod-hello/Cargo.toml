@@ -3,6 +3,9 @@ name = "awgm-mod-hello"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 # Модуль-образец (MODULES.md §7): в выпуск не входит, build-rust.sh его не собирает.
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }

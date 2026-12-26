@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use awgm_proto::log;
 use axum::body::Bytes;
 use tokio::process::Child;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
 
-use crate::log;
 use crate::modes::Modes;
 use crate::pty::{self, Exit, HUP_BOUND, Pty, Size};
 use crate::ring::{RING, Ring};

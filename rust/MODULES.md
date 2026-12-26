@@ -742,7 +742,6 @@ crates/awgm-mod-hello/
   manifest.json   capabilities: ["tunnels.read"], resources: ["hello.note"], один пункт меню
   BEHAVIOR.md     описание поведения по BEHAVIOR-TEMPLATE.md
   src/main.rs     старт по §4 через `awgm_proto::start`: данные → сокет → /events → /ready; SIGTERM → 0; `uninstall` → 0; тесты
-  src/log.rs      единственное место печати
   src/api.rs      GET/PUT /api/m/hello/note (PUT: update → POST /events hello.note)
   src/data.rs     #[serde(deny_unknown_fields)] struct Data { schema: u32, note: String }
   tests/          SIGTERM и `uninstall` настоящему бинарю

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use awgm_proto::check::CheckMethod;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::events::Publish;
+use awgm_proto::log;
 use awgm_proto::ndms::IfaceOut;
 use awgm_proto::tunnel::{
     AwgParams as ProtoAwgParams, Backend, Tunnel, TunnelId, TunnelState,
@@ -20,7 +21,6 @@ use sha2::{Digest, Sha256};
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 use crate::get_warp::GetWarpStatus;
-use crate::log;
 use crate::wan_ifaces::is_wan_ndms_iface;
 pub use crate::wan_ifaces::parse_default_route_iface;
 use crate::scanner::{FindJunkStatus, ScanStatus};

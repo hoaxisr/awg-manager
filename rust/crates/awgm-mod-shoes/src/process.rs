@@ -515,7 +515,7 @@ impl ShoesProcess {
                 let _ = exited.send(());
             });
         if waiter.is_err() || exit.recv_timeout(STOP_GRACE) == Err(RecvTimeoutError::Timeout) {
-            crate::log::warn("shoes did not leave on SIGTERM and is killed");
+            awgm_proto::log::warn("shoes did not leave on SIGTERM and is killed");
             self.signal(libc::SIGKILL).map_err(ShutdownError::Signal)?;
             // The waiter is done before the pid is given up.
             let _ = exit.recv();

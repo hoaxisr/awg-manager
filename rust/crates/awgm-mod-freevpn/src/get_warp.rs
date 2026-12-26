@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use awgm_proto::check::CheckCause;
+use awgm_proto::log;
 use awgm_proto::tunnel::{NDMS_SILENT, Tunnel, TunnelState};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
@@ -25,7 +26,6 @@ use crate::autoswap::{AutoEnd, AutoRun, Ended};
 use crate::data::Place;
 use crate::error::FreeVpnError;
 use crate::fetch;
-use crate::log;
 use crate::runtime::{self, SnapshotDir};
 use crate::scan_route;
 use crate::scanner::{

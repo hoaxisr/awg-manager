@@ -3,6 +3,9 @@ name = "awgm-mod-terminal"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 libc = "0.2"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }

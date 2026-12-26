@@ -4057,32 +4057,6 @@ async fn b54_another_version_is_refused() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// Only `log.rs` prints. Mutation: `eprintln!` elsewhere: red.
-#[test]
-fn prints_only_via_log() {
-    let prints = |code: &str| {
-        ["println", "eprintln", "print", "eprint", "dbg"]
-            .iter()
-            .any(|m| code.contains(&format!("{m}!(")))
-    };
-    assert!(prints(&format!("{}!(1)", "dbg")));
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for entry in std::fs::read_dir(src).expect("src") {
-        let path = entry.expect("an entry").path();
-        // Stand-in scripts of the tests are not the module.
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .expect("a name")
-            .to_owned();
-        if name.ends_with(".rs") && name != "log.rs" && name != "testdir.rs" {
-            let code = std::fs::read_to_string(&path).expect("text");
-            let code = code.split("#[cfg(test)]").next().expect("a first part");
-            assert!(!prints(code), "{name}");
-        }
-    }
-}
-
 /// Runs `bin uninstall` with the environment of the module.
 async fn uninstall(h: &H) -> u8 {
     crate::uninstall(|k| h.env.get(k).cloned()).await

@@ -2,7 +2,6 @@
 
 mod api;
 mod data;
-mod log;
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -12,6 +11,7 @@ use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
 use awgm_proto::exit;
 use awgm_proto::invalidate::invalidate;
+use awgm_proto::log;
 use awgm_proto::module::Module;
 use awgm_proto::start;
 
@@ -439,27 +439,6 @@ mod tests {
         let lines = awgm_proto::log::take_lines();
         assert!(has_error(&lines, &[ev::MODULE_SOCK]), "{lines:?}");
         assert_eq!(h.fake.requests(), vec![]);
-    }
-
-    /// Макросы печати мимо `log.rs`: имя с `!(` (в тексте теста имён с `!(` нет).
-    fn prints(code: &str) -> Vec<&'static str> {
-        ["println", "eprintln", "print", "eprint", "dbg"].into_iter().filter(|m| code.contains(&format!("{m}!("))).collect()
-    }
-
-    // Печать — только через `log.rs` (global constraints). Мутация: `eprintln!` в `api.rs` → красный.
-    #[test]
-    fn hello_prints_only_via_log() {
-        assert_eq!(prints(&format!("let x = 1; {}!(\"{{x}}\");", "dbg")), ["dbg"]);
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut seen = 0;
-        for e in std::fs::read_dir(&src).unwrap() {
-            let p = e.unwrap().path();
-            if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("log.rs") {
-                assert_eq!(prints(&std::fs::read_to_string(&p).unwrap()), Vec::<&str>::new(), "{}", p.display());
-                seen += 1;
-            }
-        }
-        assert_eq!(seen, 3, "main.rs, api.rs, data.rs");
     }
 
     // Мутации: другой ключ в `RESOURCE` или в манифесте; лишнее право — красный.

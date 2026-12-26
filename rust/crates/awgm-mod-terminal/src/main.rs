@@ -1,7 +1,6 @@
 //! Модуль `terminal` (BEHAVIOR.md): командная строка роутера на странице панели. Здесь — старт и
 //! остановка по MODULES.md §4.
 
-mod log;
 mod modes;
 mod pty;
 mod ring;

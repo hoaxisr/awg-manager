@@ -4,13 +4,13 @@
 
 mod api;
 mod data;
-mod log;
 
 use std::future::Future;
 use std::path::PathBuf;
 
 use awgm_proto::env::Env;
 use awgm_proto::exit;
+use awgm_proto::log;
 use awgm_proto::module::Module;
 use awgm_proto::start::{self, hold};
 
@@ -359,27 +359,6 @@ mod tests {
         let x = m.exclusive.unwrap();
         assert_eq!(x.group, "routing");
         assert!(x.locks.is_empty());
-    }
-
-    /// Макросы печати мимо `log.rs`: имя с `!(` (в тексте теста имён с `!(` нет).
-    fn prints(code: &str) -> Vec<&'static str> {
-        ["println", "eprintln", "print", "eprint", "dbg"].into_iter().filter(|m| code.contains(&format!("{m}!("))).collect()
-    }
-
-    // Печать — только через `log.rs` (global constraints). Мутация: `eprintln!` в `api.rs` → красный.
-    #[test]
-    fn firc_b39_prints_only_via_log() {
-        assert_eq!(prints(&format!("let x = 1; {}!(\"{{x}}\");", "dbg")), ["dbg"]);
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut seen = 0;
-        for e in std::fs::read_dir(&src).unwrap() {
-            let p = e.unwrap().path();
-            if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("log.rs") {
-                assert_eq!(prints(&std::fs::read_to_string(&p).unwrap()), Vec::<&str>::new(), "{}", p.display());
-                seen += 1;
-            }
-        }
-        assert!(seen > 0, "{}", src.display());
     }
 
     // B39: статус не мешает событиям ядра; неизвестные события игнорируются без чтения таблиц.

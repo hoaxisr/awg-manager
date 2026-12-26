@@ -474,27 +474,6 @@ async fn b20_last_use_is_listed_and_lives_in_memory() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-/// Макросы печати мимо `log.rs`.
-fn prints(code: &str) -> Vec<&'static str> {
-    ["println", "eprintln", "print", "eprint", "dbg"].into_iter().filter(|m| code.contains(&format!("{m}!("))).collect()
-}
-
-// Мутация: `eprintln!` в `api.rs` → красный.
-#[test]
-fn prints_only_via_log() {
-    assert_eq!(prints(&format!("{}!(\"x\");", "dbg")), ["dbg"]);
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut seen = 0;
-    for e in std::fs::read_dir(&src).unwrap() {
-        let p = e.unwrap().path();
-        if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("log.rs") && !p.ends_with("tests.rs") {
-            assert_eq!(prints(&std::fs::read_to_string(&p).unwrap()), Vec::<&str>::new(), "{}", p.display());
-            seen += 1;
-        }
-    }
-    assert_eq!(seen, 7);
-}
-
 // Мутации: другой ключ в коде или манифесте; лишнее право; путь в `public` без транспорта.
 #[test]
 fn manifest_is_valid_and_matches_code() {

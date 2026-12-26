@@ -156,9 +156,9 @@ Stop and ask when the request has several readings, or something is unclear. Sta
 - **Secrets never leave.** Not in logs, not in API responses, not in events, not in command-line
   arguments. Response types simply have no secret fields — the compiler holds this, not a filter.
 - **Prefer shapes the compiler enforces** over conventions a reviewer must remember.
-- **Log only through the crate's `log` module** (`log::error` / `warn` / `info`; a module re-exports
-  `awgm_proto::log`, see `awgm-mod-hello/src/log.rs`). No `println!`,
-  `eprintln!` or `dbg!` elsewhere. `E` = failure, `W` = degraded, `I` = information.
+- **Log only through `log::error` / `warn` / `info`**: the core's own `log` module, `awgm_proto::log`
+  in a module. No `println!`, `eprintln!` or `dbg!` elsewhere; in a module clippy refuses them
+  (`[lints] workspace = true` in its `Cargo.toml`). `E` = failure, `W` = degraded, `I` = information.
 - **No backward compatibility in runtime code.** No migrations from 2.x formats, no fallback
   parsers, no "legacy" branches. What Go kept for compatibility goes into the document's
   "dropped" section.

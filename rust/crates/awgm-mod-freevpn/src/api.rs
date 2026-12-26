@@ -15,6 +15,7 @@ use awgm_proto::core::Core;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::invalidate::invalidate;
+use awgm_proto::log;
 use awgm_proto::routes::{refusals, same_version};
 use awgm_proto::tunnel::{Backend, Tunnel};
 use awgm_store::StoreHandle;
@@ -37,7 +38,6 @@ use crate::data::{
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
 use crate::get_warp::{Before, GetWarpRequest, GetWarpStatus, WAITS, Waits};
-use crate::log;
 use crate::module;
 use crate::proton::{
     ProtonApplyRequest, ProtonImportRequest, ProviderKind, PublicProtonAccount,

@@ -17,6 +17,7 @@ use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::invalidate::invalidate;
+use awgm_proto::log;
 use awgm_proto::tunnel::TunnelId;
 use awgm_store::StoreHandle;
 use serde::Serialize;
@@ -33,7 +34,6 @@ use crate::data::{
 use crate::engine::{Engine, EngineInfo};
 use crate::firc::Firc;
 use crate::lists::{self, Lists};
-use crate::log;
 use crate::ntp;
 use crate::process::{ConfigFile, Host, LaunchSpec};
 use crate::rulelist;

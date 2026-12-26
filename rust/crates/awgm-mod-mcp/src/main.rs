@@ -2,7 +2,6 @@
 //! `api.rs`; транспорта MCP ещё нет.
 
 mod api;
-mod log;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -11,6 +10,7 @@ use awgm_mod_mcp::data::{self, Data};
 use awgm_mod_mcp::keys::LastUsed;
 use awgm_proto::env::Env;
 use awgm_proto::exit;
+use awgm_proto::log;
 use awgm_proto::module::Module;
 use awgm_proto::start::{self, hold};
 

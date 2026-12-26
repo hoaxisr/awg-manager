@@ -3415,9 +3415,9 @@ fn freevpn_uninstall_hook_exits_zero() {
     assert!(status.success(), "uninstall вернул {status}");
 }
 
-// Манифест валиден и совпадает с кодом, пункт меню ведёт на страницу модуля; прямых println!/eprintln!/dbg! нет.
+// Манифест валиден и совпадает с кодом, пункт меню ведёт на страницу модуля.
 #[test]
-fn freevpn_manifest_matches_code_and_logs_only_via_log() {
+fn freevpn_manifest_matches_code() {
     let raw = include_bytes!("../manifest.json");
     let m = Manifest::parse(&stamp(raw, VERSION).unwrap()).unwrap();
     assert_eq!(m.name.as_str(), NAME);
@@ -3455,30 +3455,6 @@ fn freevpn_manifest_matches_code_and_logs_only_via_log() {
         ]
     );
     assert_eq!(m.schema, DATA_SCHEMA_VERSION);
-
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let forbidden = ["println", "eprintln", "print", "eprint", "dbg"];
-    let mut files = 0usize;
-    let mut dirs = vec![src];
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let p = entry.unwrap().path();
-            if p.is_dir() {
-                dirs.push(p);
-            } else if p.extension().is_some_and(|e| e == "rs") {
-                let code = std::fs::read_to_string(&p).unwrap();
-                for mac in forbidden {
-                    assert!(
-                        !code.contains(&format!("{mac}!(")),
-                        "запрещённый макрос {mac}! в {}",
-                        p.display()
-                    );
-                }
-                files += 1;
-            }
-        }
-    }
-    assert!(files >= 14);
 }
 
 // Сквозной HTTP e2e сканера (B20–B30, B38, B40, B42):

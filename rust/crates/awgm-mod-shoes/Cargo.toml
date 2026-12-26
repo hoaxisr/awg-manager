@@ -3,6 +3,9 @@ name = "awgm-mod-shoes"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 awgm-proto = { path = "../awgm-proto", features = ["start"] }

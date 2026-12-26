@@ -13,6 +13,7 @@ use awgm_proto::core::Core;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::invalidate::invalidate;
+use awgm_proto::log;
 use awgm_proto::routes::{refusals, same_version};
 use awgm_store::{Changed, StoreHandle, UpdateError};
 use axum::Router;
@@ -24,7 +25,6 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{delete, get};
 use serde::{Deserialize, Serialize};
 
-use crate::log;
 
 /// Ключи инвалидации; те же — в `resources` манифеста (держит тест манифеста).
 pub const KEYS_RESOURCE: &str = "mcp.keys";

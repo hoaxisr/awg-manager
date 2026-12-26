@@ -12,6 +12,7 @@ use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::exit;
+use awgm_proto::log;
 use awgm_proto::module::{Module, until};
 use awgm_proto::start::{self, fail};
 use tokio::sync::{RwLock, oneshot};
@@ -21,7 +22,6 @@ use crate::config::Secret;
 use crate::data::SCHEMA;
 use crate::engine::Engine;
 use crate::firc::Firc;
-use crate::log;
 use crate::manager::{self, Msg, Setup, Shared};
 
 const NAME: &str = "shoes";
