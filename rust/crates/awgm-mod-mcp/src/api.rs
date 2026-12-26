@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use awgm_mod_mcp::data::{Data, KeyNotFound};
 use awgm_mod_mcp::keys::{self, KeyOut, LastUsed};
+use awgm_proto::body;
 use awgm_proto::core::Core;
 use awgm_proto::error::Code;
 use awgm_proto::events::Publish;
@@ -22,7 +23,6 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{delete, get};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::log;
@@ -66,15 +66,6 @@ async fn same_version(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-/// Тело запроса: отказ экстрактора axum — текстом, здесь — в форме контракта.
-fn body<T: DeserializeOwned>(b: Result<Bytes, BytesRejection>) -> Result<T, Fail> {
-    let b = b.map_err(|e| match e.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => Fail::common(Code::BodyTooLarge, "тело запроса длиннее 2 МиБ"),
-        _ => Fail::common(Code::InvalidBody, e.body_text()),
-    })?;
-    serde_json::from_slice(&b).map_err(|e| Fail::common(Code::InvalidBody, e.to_string()))
-}
-
 /// Правка файла данных. Не записалось — состояние прежнее, 500 и строка `E` (B16). `true` —
 /// файл изменился.
 async fn write<E: Send + 'static>(
@@ -111,7 +102,7 @@ async fn settings_get(State(st): State<St>) -> Json<Settings> {
 }
 
 async fn settings_put(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> Result<StatusCode, Fail> {
-    let Settings { enabled } = body(b)?;
+    let Settings { enabled } = body::json(b)?;
     let set = move |d: &mut Data| {
         d.enabled = enabled;
         Ok::<(), Infallible>(())
@@ -157,7 +148,7 @@ struct Created<'a> {
 }
 
 async fn key_create(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> Result<Response, Fail> {
-    let KeyIn { name, read_only } = body(b)?;
+    let KeyIn { name, read_only } = body::json(b)?;
     let name = keys::name(&name).map_err(invalid_name)?;
     // Часы до 1970 года — ноль, а не отказ.
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());

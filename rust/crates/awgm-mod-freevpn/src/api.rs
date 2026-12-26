@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use awgm_proto::body;
 use awgm_proto::check::CheckCause;
 use awgm_proto::core::Core;
 use awgm_proto::error::Code;
@@ -20,7 +21,6 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
@@ -463,27 +463,14 @@ fn require_ready(st: &St) -> Result<(), Fail> {
     )
 }
 
-fn raw(b: Result<Bytes, BytesRejection>) -> Result<Bytes, Fail> {
-    b.map_err(|e| match e.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => {
-            Fail::common(Code::BodyTooLarge, "тело запроса длиннее 2 МиБ")
-        }
-        _ => Fail::common(Code::InvalidBody, e.body_text()),
-    })
-}
-
-fn parse_body<T: DeserializeOwned>(b: Result<Bytes, BytesRejection>) -> Result<T, Fail> {
-    serde_json::from_slice(&raw(b)?).map_err(|e| Fail::common(Code::InvalidBody, e.to_string()))
-}
-
 fn parse_optional_body<T: DeserializeOwned + Default>(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<T, Fail> {
-    let bytes = raw(b)?;
+    let bytes = body::raw(b)?;
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(T::default());
     }
-    serde_json::from_slice(&bytes).map_err(|e| Fail::common(Code::InvalidBody, e.to_string()))
+    body::json(Ok(bytes))
 }
 
 fn unix_now() -> i64 {
@@ -974,7 +961,7 @@ async fn account_import(
         #[serde(default)]
         dns: Vec<String>,
     }
-    let body: Body = parse_body(b)?;
+    let body: Body = body::json(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
     let now = unix_now();
 
@@ -1054,7 +1041,7 @@ async fn account_license(
         #[serde(default)]
         dns: Vec<String>,
     }
-    let body: Body = parse_body(b)?;
+    let body: Body = body::json(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
 
     let public = spawn_op(st, move |st| async move {
@@ -1083,7 +1070,7 @@ async fn account_address(
     struct Body {
         address: String,
     }
-    let body: Body = parse_body(b)?;
+    let body: Body = body::json(b)?;
 
     let public = spawn_op(st, move |st| async move {
         let _turn = st.scanner.yield_auto().await;
@@ -1154,7 +1141,7 @@ async fn config_post(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<FreeVpnConfig>, Fail> {
     require_ready(&st)?;
-    let patch: ConfigPatch = parse_body(b)?;
+    let patch: ConfigPatch = body::json(b)?;
     let route_changed = patch.warp_api_route.is_some();
     let saved = spawn_op(st, move |st| async move {
         let saved = {
@@ -1196,7 +1183,7 @@ async fn autoswap_post(
         tunnel_id: String,
         enabled: bool,
     }
-    let Body { tunnel_id: id, enabled } = parse_body(b)?;
+    let Body { tunnel_id: id, enabled } = body::json(b)?;
     let out = spawn_op(st, move |st| async move {
         if !st.auto().own.contains_key(&id) {
             return Err(no_autoswap());
@@ -1286,7 +1273,7 @@ async fn export_post(
         #[serde(default)]
         mode: Option<TargetMode>,
     }
-    let body: Body = parse_body(b)?;
+    let body: Body = body::json(b)?;
     let req = ExportRequest {
         endpoint: body.endpoint,
         colo: body.colo,
@@ -1357,7 +1344,7 @@ async fn apply_post(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<ApplyResult>, Fail> {
     require_ready(&st)?;
-    let body: ApplyApiRequest = parse_body(b)?;
+    let body: ApplyApiRequest = body::json(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
     let action = body.action.as_str();
     if !matches!(action, "create" | "swap") {
@@ -1977,7 +1964,7 @@ async fn proton_import(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<PublicProtonAccount>, Fail> {
     require_ready(&st)?;
-    let body: ProtonImportRequest = parse_body(b)?;
+    let body: ProtonImportRequest = body::json(b)?;
 
     let public = spawn_proton_op(st, move |st| async move {
         proton_http::import_proton(&st, body).await
@@ -2070,7 +2057,7 @@ async fn find_junk_apply(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<AwgParams>, Fail> {
     require_ready(&st)?;
-    let req: FindJunkApplyRequest = parse_body(b)?;
+    let req: FindJunkApplyRequest = body::json(b)?;
     let applied = spawn_op(st, move |st| async move {
         let (applied, applied_status) = {
             let _lock = st.op_lock.lock().await;

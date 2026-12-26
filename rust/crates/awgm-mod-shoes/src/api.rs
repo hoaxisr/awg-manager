@@ -7,6 +7,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use awgm_proto::body;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
@@ -21,7 +22,6 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{RwLock, oneshot};
@@ -101,16 +101,6 @@ async fn same_version(req: Request, next: Next) -> Response {
         return Fail::common(Code::VersionMismatch, msg).into_response();
     }
     next.run(req).await
-}
-
-fn body<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Fail> {
-    let raw = body.map_err(|e| match e.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => {
-            Fail::common(Code::BodyTooLarge, "the body is longer than 2 MiB")
-        }
-        _ => Fail::common(Code::InvalidBody, e.body_text()),
-    })?;
-    serde_json::from_slice(&raw).map_err(|e| Fail::common(Code::InvalidBody, e.to_string()))
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Fail> {
@@ -287,7 +277,7 @@ async fn model_put(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<StatusCode, Fail> {
-    let model = body(raw)?;
+    let model = body::json(raw)?;
     whole(&st.clone(), set_model(st, model)).await
 }
 
@@ -452,7 +442,7 @@ async fn delay(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<Json<serde_json::Value>, Fail> {
-    let DelayIn { tunnel, group, url } = body(raw)?;
+    let DelayIn { tunnel, group, url } = body::json(raw)?;
     let url = url.unwrap_or_else(|| GROUP_CHECK_URL.to_owned());
     let model = st.store.get().model.clone();
     let unknown = || Fail::common(Code::NotFound, "the model has no such tunnel or group");
@@ -503,7 +493,7 @@ async fn select(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<StatusCode, Fail> {
-    let choice = body(raw)?;
+    let choice = body::json(raw)?;
     whole(&st.clone(), choose(st, choice)).await
 }
 

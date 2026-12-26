@@ -3,6 +3,7 @@
 
 use std::convert::Infallible;
 
+use awgm_proto::body;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::events::Publish;
@@ -72,17 +73,9 @@ async fn note_get(State(st): State<St>) -> Result<Json<NoteOut>, Fail> {
     Ok(Json(NoteOut { note: st.store.get().note.clone(), tunnels_running: n }))
 }
 
-/// Тело запроса: отказ экстрактора axum — текстом, здесь — в форме контракта.
-fn raw(b: Result<Bytes, BytesRejection>) -> Result<Bytes, Fail> {
-    b.map_err(|e| match e.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => Fail::common(Code::BodyTooLarge, "тело запроса длиннее 2 МиБ"),
-        _ => Fail::common(Code::InvalidBody, e.body_text()),
-    })
-}
-
 /// B3, B4: правка проверяется целиком до записи; событие — после записи и только если она была.
 async fn note_put(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> Result<StatusCode, Fail> {
-    let NoteIn { note } = serde_json::from_slice(&raw(b)?).map_err(|e| Fail::common(Code::InvalidBody, e.to_string()))?;
+    let NoteIn { note } = body::json(b)?;
     if note.len() > NOTE_MAX {
         let message = format!("заметка {} байт, предел {NOTE_MAX}", note.len());
         return Err(Fail::module(400, "hello.note_too_long", message).with_details(json!({ "max": NOTE_MAX })));

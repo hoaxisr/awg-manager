@@ -1,0 +1,58 @@
+//! Тело запроса к API модуля: отказ экстрактора axum — текстом, здесь — в форме контракта.
+
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::http::StatusCode;
+use serde::de::DeserializeOwned;
+
+use crate::error::Code;
+use crate::fail::Fail;
+
+pub fn raw(b: Result<Bytes, BytesRejection>) -> Result<Bytes, Fail> {
+    b.map_err(|e| match e.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => Fail::common(Code::BodyTooLarge, "тело запроса длиннее 2 МиБ"),
+        _ => Fail::common(Code::InvalidBody, e.body_text()),
+    })
+}
+
+pub fn json<T: DeserializeOwned>(b: Result<Bytes, BytesRejection>) -> Result<T, Fail> {
+    serde_json::from_slice(&raw(b)?).map_err(|e| Fail::common(Code::InvalidBody, e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::extract::{FromRequest, Request};
+    use hyper::body::Frame;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    /// Тело, оборвавшееся на чтении.
+    struct Broken;
+
+    impl hyper::body::Body for Broken {
+        type Data = Bytes;
+        type Error = std::io::Error;
+
+        fn poll_frame(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+            Poll::Ready(Some(Err(std::io::Error::other("обрыв"))))
+        }
+    }
+
+    async fn parse(body: Body) -> Result<u8, (u16, String)> {
+        let b = Bytes::from_request(Request::new(body), &()).await;
+        json::<u8>(b).map_err(|Fail(status, body)| (status.as_u16(), body.code))
+    }
+
+    // Мутации: 413 — как негодное тело; отказ разбора — другим кодом → красный.
+    #[tokio::test]
+    async fn body_refusals_in_contract_form() {
+        assert_eq!(parse(Body::from("7")).await, Ok(7));
+        assert_eq!(parse(Body::from("{")).await, Err((400, "invalid_body".into())));
+        // Предел axum по умолчанию; роутер модуля его не меняет.
+        let long = " ".repeat(2 * 1024 * 1024 + 1);
+        assert_eq!(parse(Body::from(long)).await, Err((413, "body_too_large".into())));
+        assert_eq!(parse(Body::new(Broken)).await, Err((400, "invalid_body".into())));
+    }
+}
