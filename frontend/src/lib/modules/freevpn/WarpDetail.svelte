@@ -4,8 +4,7 @@
 	import { ChevronDown, ChevronUp, Copy } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
 	import { Badge, Button, IconButton, Toggle } from '$lib/components/ui';
-	import { notifications } from '$lib/stores/notifications';
-	import { copyToClipboard } from '$lib/utils/clipboard';
+	import { copyNotify } from '$lib/utils/copyNotify';
 	import { formatBytes } from '$lib/utils/format';
 	import type { CheckEntry } from './api';
 	import ChecksStrip from './ChecksStrip.svelte';
@@ -67,11 +66,6 @@
 	});
 
 	let more = $state(false);
-
-	async function copyAddress(): Promise<void> {
-		if (await copyToClipboard(row.endpoint)) notifications.success(m.common_copied());
-		else notifications.error(m.tunnels_copy_failed());
-	}
 </script>
 
 {#snippet autoOff()}
@@ -119,7 +113,7 @@
 			{#if place}<span>{place}</span>{/if}
 			<span class="address">
 				<span class:kv-muted={place !== ''}>{row.endpoint}</span>
-				<IconButton ariaLabel={m.m_freevpn_copy_address()} title={m.common_copy()} onclick={copyAddress}>
+				<IconButton ariaLabel={m.m_freevpn_copy_address()} title={m.common_copy()} onclick={() => copyNotify(row.endpoint)}>
 					<Copy size={14} aria-hidden="true" />
 				</IconButton>
 			</span>

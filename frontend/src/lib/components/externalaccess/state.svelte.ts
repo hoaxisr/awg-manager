@@ -1,28 +1,7 @@
 // Состояние страницы «Доступ из интернета»: два списка грузятся и отказывают порознь.
 import { listPorts, listPublications, type PortRow, type Publications } from '$lib/api/externalAccess';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
-
-class Loaded<T> {
-	data = $state.raw<T | null>(null);
-	/** Отказ последнего чтения; прежние данные остаются. */
-	error = $state.raw<unknown>(null);
-	#sent = 0;
-
-	constructor(private readonly get: () => Promise<T>) {}
-
-	async reload(): Promise<void> {
-		const my = ++this.#sent;
-		try {
-			const data = await this.get();
-			// Обгоняющий запрос решит сам.
-			if (my !== this.#sent) return;
-			this.data = data;
-			this.error = null;
-		} catch (e) {
-			if (my === this.#sent) this.error = e;
-		}
-	}
-}
+import { Loaded } from '$lib/utils/loaded.svelte';
 
 export class AccessState {
 	ports = new Loaded<PortRow[]>(listPorts);

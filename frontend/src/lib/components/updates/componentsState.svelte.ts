@@ -2,6 +2,7 @@
 import { onStream } from '$lib/api/events';
 import { getCatalog, listModules, type CatalogView, type ModuleRow, type Progress } from '$lib/api/coreModules';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
+import { onTabVisible } from '$lib/utils/onTabVisible';
 
 export class ComponentsState {
 	list = $state.raw<ModuleRow[] | null>(null);
@@ -25,12 +26,11 @@ export class ComponentsState {
 				this.progress = data as Progress;
 				this.#beforeProgress = this.#sent;
 			}),
+			onTabVisible(() => void this.reload()),
 		];
-		document.addEventListener('visibilitychange', this.#onVisibility);
 		void this.reload();
 		return () => {
 			for (const fn of off) fn();
-			document.removeEventListener('visibilitychange', this.#onVisibility);
 		};
 	}
 
@@ -54,8 +54,4 @@ export class ComponentsState {
 			else this.loadError = e;
 		}
 	}
-
-	#onVisibility = (): void => {
-		if (document.visibilityState === 'visible') void this.reload();
-	};
 }

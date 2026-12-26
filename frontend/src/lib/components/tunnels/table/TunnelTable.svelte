@@ -3,8 +3,7 @@
 	import { ChevronDown, ChevronRight, Copy, Eye, EyeOff, Lock } from 'lucide-svelte';
 	import { m } from '$lib/i18n';
 	import { glueUnits } from '$lib/utils/format';
-	import { copyToClipboard } from '$lib/utils/clipboard';
-	import { notifications } from '$lib/stores/notifications';
+	import { copyNotify } from '$lib/utils/copyNotify';
 	import { Toggle, TableSortHeader, RowMenu, Badge, PingButton } from '$lib/components/ui';
 	import WarpAutopilotBadge from '../WarpAutopilotBadge.svelte';
 	import type { TunnelColumn, TunnelRowView } from './types';
@@ -27,11 +26,6 @@
 	}
 
 	const uid = $props.id();
-	async function copyValue(value: string): Promise<void> {
-		if (await copyToClipboard(value)) notifications.success(m.common_copied());
-		else notifications.error(m.tunnels_copy_failed());
-	}
-
 	let { columns, rows, sortBy, sortAsc = true, onsort, nameSortKey, nameLabel, menu: rowMenu, expansion, ariaLabel }: Props = $props();
 
 	const hasPing = $derived(columns.some((c) => c.id === 'ping'));
@@ -130,7 +124,7 @@
 							class="copy-btn hit-area"
 							aria-label="{m.common_copy()}: {row.name}"
 							title={m.common_copy()}
-							onclick={() => copyValue(value)}
+							onclick={() => copyNotify(value)}
 						>
 							<Copy size={12} aria-hidden="true" />
 						</button>
