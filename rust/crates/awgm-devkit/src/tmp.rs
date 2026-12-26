@@ -1,5 +1,6 @@
 //! Временный каталог теста и то, что в него кладут: файлы, исполняемые скрипты, FIFO.
 
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,13 @@ impl TmpDir {
         fifo(&path);
         path
     }
+
+    /// FIFO `name` и открытый файл: см. [`pipe`].
+    pub fn pipe(&self, name: &str) -> (PathBuf, File) {
+        let path = self.join(name);
+        let file = pipe(&path);
+        (path, file)
+    }
 }
 
 impl Deref for TmpDir {
@@ -73,4 +81,10 @@ pub fn executable(path: &Path, text: &str) {
 
 pub fn fifo(path: &Path) {
     assert!(Command::new("mkfifo").arg(path).status().unwrap().success(), "{}", path.display());
+}
+
+/// Новый FIFO, открытый на чтение и запись: `open` не ждёт другого конца, а конца файла читатель не увидит.
+pub fn pipe(path: &Path) -> File {
+    fifo(path);
+    OpenOptions::new().read(true).write(true).open(path).unwrap()
 }

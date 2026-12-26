@@ -941,8 +941,8 @@ async fn account_import(
         #[serde(default)]
         dns: Vec<String>,
     }
-    let body: Body = body::json(b)?;
-    let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
+    let Body { raw, ifname, dns } = body::json(b)?;
+    let explicit_route = parse_optional_route(&ifname, &dns)?;
     let now = unix_now();
 
     let account = spawn_op(st, move |st| async move {
@@ -955,7 +955,6 @@ async fn account_import(
             drafted = data.pending_create.is_some() || data.pending_register.is_some();
             let mut snapshot = st.snapshot(&data).await?;
             reconcile_pending_if_any(&st, &mut data, &mut snapshot).await?;
-            let raw = body.raw;
             let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
             let retiring_in = st.retiring_ids.clone();
             let st_chk = st.clone();
@@ -2085,15 +2084,12 @@ async fn get_warp_stop(
 
 #[cfg(test)]
 mod tests {
-    use std::fs::OpenOptions;
-    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use awgm_devkit::{TmpDir, executable, fifo};
+    use awgm_devkit::TmpDir;
     use awgm_proto::core::Core;
     use awgm_proto::testkit::FakeCore;
     use axum::body::Bytes;
@@ -2107,7 +2103,9 @@ mod tests {
     use crate::error::FreeVpnError;
     use crate::fetch::FetchClient;
     use crate::scanner_exec::ScannerRuntime;
-    use crate::warp::{self, TokenOrigin, WARP_PEER_PUBLIC_KEY, WarpAccount};
+    use crate::test_account::sample_acct;
+    use crate::test_fetch::{FakeReply, FetchServer};
+    use crate::warp::{WARP_PEER_PUBLIC_KEY, WarpAccount};
 
     async fn test_state(name: &str) -> (TmpDir, FakeCore, St) {
         test_state_with_fetch(name, FetchClient::new(None, None)).await
@@ -2127,99 +2125,26 @@ mod tests {
         (dir, fake, st)
     }
 
+    /// Клиент перед фейковым `awgm-fetch`.
     struct UnitFetch {
-        _dir: TmpDir,
         client: FetchClient,
-        calls: Arc<Mutex<Vec<Value>>>,
-        wake_req: Option<std::fs::File>,
-        worker: Option<std::thread::JoinHandle<()>>,
+        server: FetchServer,
+        _dir: TmpDir,
     }
 
     impl UnitFetch {
-        fn new<F>(name: &str, responder: F) -> Self
-        where
-            F: Fn(&Value) -> (u16, String) + Send + Sync + 'static,
-        {
+        fn new(name: &str, responder: impl Fn(&Value) -> (u16, String) + Send + 'static) -> Self {
             let dir = TmpDir::new(name);
-            let req_fifo = dir.join("req.fifo");
-            let resp_fifo = dir.join("resp.fifo");
-            fifo(&req_fifo);
-            fifo(&resp_fifo);
-            let req_rw = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&req_fifo)
-                .expect("open req.fifo");
-            let wake_req = req_rw.try_clone().expect("clone req.fifo");
-            let mut resp_rw = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&resp_fifo)
-                .expect("open resp.fifo");
-
-            let script: PathBuf = dir.join("fake-fetch.sh");
-            executable(
-                &script,
-                &format!(
-                    "#!/bin/sh\n\
-                     IFS= read -r line\n\
-                     printf '%s\\n' \"$line\" > '{}'\n\
-                     IFS= read -r rfile < '{}'\n\
-                     cat \"$rfile\"\n",
-                    req_fifo.display(),
-                    resp_fifo.display()
-                ),
-            );
-
-            let reply_dir = dir.join("replies");
-            std::fs::create_dir(&reply_dir).unwrap();
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let calls_in = calls.clone();
-            let seq = AtomicUsize::new(1);
-            let worker = std::thread::spawn(move || {
-                let br = BufReader::new(req_rw);
-                for line in br.lines() {
-                    let Ok(line) = line else { break };
-                    if line == "__DONE__" {
-                        break;
-                    }
-                    let req: Value = serde_json::from_str(&line).expect("HttpRequest JSON");
-                    calls_in.lock().unwrap().push(req.clone());
-                    let (status, body) = responder(&req);
-                    let n = seq.fetch_add(1, Ordering::Relaxed);
-                    let rfile = reply_dir.join(format!("r{n}.out"));
-                    let head = json!({"status": status, "headers": {}}).to_string();
-                    std::fs::write(&rfile, format!("{head}\n{body}")).unwrap();
-                    let _ = writeln!(resp_rw, "{}", rfile.display());
-                    let _ = resp_rw.flush();
-                }
+            let server = FetchServer::start(&dir, move |req| {
+                let (status, body) = responder(req);
+                FakeReply::ok(status, body)
             });
-            Self {
-                _dir: dir,
-                client: FetchClient::new(Some(script), None),
-                calls,
-                wake_req: Some(wake_req),
-                worker: Some(worker),
-            }
+            let client = FetchClient::new(Some(server.script.clone()), None);
+            Self { client, server, _dir: dir }
         }
 
         fn calls(&self) -> Vec<Value> {
-            self.calls.lock().unwrap().clone()
-        }
-    }
-
-    impl Drop for UnitFetch {
-        fn drop(&mut self) {
-            if let Some(mut f) = self.wake_req.take() {
-                let _ = f.write_all(b"__DONE__\n");
-                let _ = f.flush();
-            }
-            if let Some(handle) = self.worker.take() {
-                let res = handle.join();
-                if !std::thread::panicking() {
-                    res.expect("поток UnitFetch завершился с паникой");
-                }
-            }
+            self.server.calls()
         }
     }
 
@@ -2239,25 +2164,7 @@ mod tests {
     }
 
     fn sample_account(id: &str) -> WarpAccount {
-        let (priv_k, pub_k) = warp::keypair_from_secret_bytes([51u8; 32]);
-        WarpAccount {
-            id: id.to_owned(),
-            token: "tok-unit".to_owned(),
-            private_key: priv_k,
-            public_key: pub_k,
-            peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
-            address_v4: "172.16.0.2".to_owned(),
-            address_v6: String::new(),
-            client_id: "AQID".to_owned(),
-            account_type: "free".to_owned(),
-            warp_plus: false,
-            license_unverified: false,
-            has_token: true,
-            imported: false,
-            license: String::new(),
-            created_at_unix: 100,
-            token_origin: TokenOrigin::Official,
-        }
+        sample_acct(id, "tok-unit", [51; 32])
     }
 
     // Отмена вызывающей HTTP-задачи не прерывает `spawn_op`, а `op_guard` удерживает

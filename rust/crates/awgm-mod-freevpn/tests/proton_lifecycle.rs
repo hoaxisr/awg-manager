@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use awgm_devkit::fifo;
 use awgm_devkit::rig::call;
 use awgm_mod_freevpn::data::ModuleData;
 use awgm_mod_freevpn::fetch::FetchRoute;
@@ -5371,13 +5370,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-p3gwwa"}));
         mock_pppoe0_wan(&h);
 
-        let started_fifo = h.d.join("gw-started.fifo");
-        fifo(&started_fifo);
-        let _start_rw = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&started_fifo)
-            .unwrap();
+        let (started_fifo, _start_rw) = h.d.pipe("gw-started.fifo");
         h.install_fake_warpscout(&format!(
             "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nexec sleep 30\n",
             started_fifo.display(),
@@ -5475,13 +5468,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         apply_proton_puts(&h, json!([tun_old]));
         mock_pppoe0_wan(&h);
 
-        let started_fifo = h.d.join("gw2-started.fifo");
-        fifo(&started_fifo);
-        let _start_rw = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&started_fifo)
-            .unwrap();
+        let (started_fifo, _start_rw) = h.d.pipe("gw2-started.fifo");
         h.install_fake_warpscout(&format!(
             "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nexec sleep 30\n",
             started_fifo.display(),
@@ -5610,13 +5597,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         apply_proton_puts(&h, json!([tun_old]));
         mock_pppoe0_wan(&h);
 
-        let started_fifo = h.d.join("gw3-started.fifo");
-        fifo(&started_fifo);
-        let _start_rw = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&started_fifo)
-            .unwrap();
+        let (started_fifo, _start_rw) = h.d.pipe("gw3-started.fifo");
         h.install_fake_warpscout(&format!(
             "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nexec sleep 30\n",
             started_fifo.display(),

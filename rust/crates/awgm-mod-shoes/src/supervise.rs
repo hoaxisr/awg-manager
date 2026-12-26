@@ -464,8 +464,7 @@ fn sha256(text: &str) -> String {
 mod tests {
     use super::*;
     use awgm_devkit::TmpDir;
-    use crate::config::Secret;
-    use crate::config::tests::full;
+    use crate::config::{Secret, tests::full};
     use crate::engine::{EngineInfo, MINIMUM_VERSION};
     use crate::testdir::{DAEMON, Event, TestHost};
     use std::fs;

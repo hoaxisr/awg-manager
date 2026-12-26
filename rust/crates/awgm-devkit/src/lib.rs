@@ -19,7 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-pub use tmp::{TmpDir, executable, fifo};
+pub use tmp::{TmpDir, executable, fifo, pipe};
 
 /// Список интерфейсов KN-1810 (`show/interface/`) — фикстура ядра.
 pub const KN1810: &str = include_str!("../../awgm-core/src/ndms/testdata/show_interface_kn1810.json");

@@ -520,15 +520,14 @@ pub mod tests {
     use super::*;
     use std::os::unix::net::UnixStream as StdStream;
 
-    use awgm_devkit::TmpDir;
-    use awgm_devkit::rig::{LIMIT, within};
+    use awgm_devkit::{TmpDir, rig::{LIMIT, within}};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixStream;
     use tokio::time::sleep;
 
     use crate::pty::tests::{STAY, from_child, idle, line, to_child};
 
-    const SEC: Duration = Duration::from_secs(1);
+    pub const SEC: Duration = Duration::from_secs(1);
 
     fn kill(pid: i32, sig: i32) -> bool {
         // SAFETY: kill(2) без указателей.

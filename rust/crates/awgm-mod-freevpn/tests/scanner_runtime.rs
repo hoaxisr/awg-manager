@@ -3,15 +3,18 @@
 //! Без реальной сети и без внешних целей: исполнитель `awgm-warpscout` подменяется
 //! локальным скриптом в `TmpDir`.
 
-use std::fs::OpenOptions;
+#[path = "common/account.rs"]
+mod account;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use account::sample_acct;
 use awgm_devkit::rig::call;
-use awgm_devkit::{TmpDir, executable, fifo};
+use awgm_devkit::{TmpDir, executable};
 use awgm_mod_freevpn::api::St;
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData};
 use awgm_mod_freevpn::fetch::FetchClient;
@@ -36,7 +39,7 @@ use awgm_mod_freevpn::scanner::{
 use awgm_mod_freevpn::scanner_exec::{ProcessOutcome, ScannerRuntime, run_warpscout_process};
 use awgm_mod_freevpn::warp::{
     self, AwgParams, DEFAULT_EXCLUDE_COLOS, Filters, FreeVpnConfig, Protocol, TargetMode,
-    TokenOrigin, TunnelRef, WARP_PEER_PUBLIC_KEY, WarpAccount, current_unix_u32,
+    TunnelRef, WARP_PEER_PUBLIC_KEY, WarpAccount, current_unix_u32,
     normalize_awg_params, normalize_filters,
 };
 use awgm_proto::core::Core;
@@ -50,25 +53,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 fn sample_account(id: &str, seed: [u8; 32]) -> WarpAccount {
-    let (priv_k, pub_k) = warp::keypair_from_secret_bytes(seed);
-    WarpAccount {
-        id: id.to_owned(),
-        token: format!("tok-{id}"),
-        private_key: priv_k,
-        public_key: pub_k,
-        peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
-        address_v4: "172.16.0.2".to_owned(),
-        address_v6: String::new(),
-        client_id: "AQID".to_owned(),
-        account_type: "free".to_owned(),
-        warp_plus: false,
-        license_unverified: false,
-        has_token: true,
-        imported: false,
-        license: String::new(),
-        created_at_unix: 100,
-        token_origin: TokenOrigin::Official,
-    }
+    sample_acct(id, &format!("tok-{id}"), seed)
 }
 
 fn sample_tunnel(
@@ -1322,12 +1307,8 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
     own_tun["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
     fake.rule("GET", "/tunnels", 200, json!([own_tun]));
 
-    let entered_fifo = d.join("entered.fifo");
-    let release_fifo = d.join("release.fifo");
-    fifo(&entered_fifo);
-    fifo(&release_fifo);
-    let entered_rw = OpenOptions::new().read(true).write(true).open(&entered_fifo).unwrap();
-    let mut release_rw = OpenOptions::new().read(true).write(true).open(&release_fifo).unwrap();
+    let (entered_fifo, entered_rw) = d.pipe("entered.fifo");
+    let (release_fifo, mut release_rw) = d.pipe("release.fifo");
 
     let fake_fetch = d.join("fake-fetch.sh");
     executable(
@@ -1571,12 +1552,8 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
     fake.rule("GET", "/tunnels", 200, json!([]));
     fake.rule("POST", "/tunnels", 201, json!({"id": "t-never2"}));
 
-    let entered_fifo = d.join("gw-c-in.fifo");
-    let release_fifo = d.join("gw-c-go.fifo");
-    fifo(&entered_fifo);
-    fifo(&release_fifo);
-    let entered_rw = OpenOptions::new().read(true).write(true).open(&entered_fifo).unwrap();
-    let mut release_rw = OpenOptions::new().read(true).write(true).open(&release_fifo).unwrap();
+    let (entered_fifo, entered_rw) = d.pipe("gw-c-in.fifo");
+    let (release_fifo, mut release_rw) = d.pipe("gw-c-go.fifo");
 
     let fake_fetch = d.join("fake-fetch.sh");
     executable(
@@ -1659,9 +1636,7 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
     assert!(st.data().pending_register.is_none());
 
     // 2. Повторный запуск уже с аккаунтом доходит до сканера; отмена убивает процесс и не создаёт туннель.
-    let scout_in_fifo = d.join("gw-sc-in.fifo");
-    fifo(&scout_in_fifo);
-    let scout_in_rw = OpenOptions::new().read(true).write(true).open(&scout_in_fifo).unwrap();
+    let (scout_in_fifo, scout_in_rw) = d.pipe("gw-sc-in.fifo");
     executable(
         &mod_dir.join("bin/awgm-warpscout"),
         &format!(
@@ -1931,9 +1906,7 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     // 6. Взаимоисключительность и изоляция stop: пока идёт get-warp, scan/find-junk/второй get-warp
     //    отклоняются scanner_busy без обращений к /tunnels, а stop_scan/stop_find_junk его не трогают.
     fake.rule("GET", "/tunnels", 200, json!([]));
-    let busy_fifo = d.join("gw-busy.fifo");
-    fifo(&busy_fifo);
-    let busy_rw = OpenOptions::new().read(true).write(true).open(&busy_fifo).unwrap();
+    let (busy_fifo, busy_rw) = d.pipe("gw-busy.fifo");
     executable(
         &mod_dir.join("bin/awgm-warpscout"),
         &format!(
@@ -2179,12 +2152,8 @@ async fn get_warp_temp_reg_cancel_boundary_and_shutdown_drains_in_flight() {
     fake.rule("GET", "/tunnels", 200, json!([]));
     fake.rule("POST", "/tunnels", 201, json!({"id": "t-gwtmp2"}));
 
-    let entered_fifo = d.join("temp-in.fifo");
-    let release_fifo = d.join("temp-go.fifo");
-    fifo(&entered_fifo);
-    fifo(&release_fifo);
-    let entered_rw = OpenOptions::new().read(true).write(true).open(&entered_fifo).unwrap();
-    let mut release_rw = OpenOptions::new().read(true).write(true).open(&release_fifo).unwrap();
+    let (entered_fifo, entered_rw) = d.pipe("temp-in.fifo");
+    let (release_fifo, mut release_rw) = d.pipe("temp-go.fifo");
 
     let fetch_log = d.join("temp-fetch.jsonl");
     let fake_fetch = d.join("fake-fetch-temp.sh");
@@ -2286,12 +2255,8 @@ async fn get_warp_temp_reg_cancel_boundary_and_shutdown_drains_in_flight() {
     std::fs::create_dir(d2.join("data")).unwrap();
     let fake2 = FakeCore::start(&d2.join("c.sock")).await;
     fake2.rule("GET", "/tunnels", 200, json!([]));
-    let in2 = d2.join("p-in.fifo");
-    let go2 = d2.join("p-go.fifo");
-    fifo(&in2);
-    fifo(&go2);
-    let in2_rw = OpenOptions::new().read(true).write(true).open(&in2).unwrap();
-    let mut go2_rw = OpenOptions::new().read(true).write(true).open(&go2).unwrap();
+    let (in2, in2_rw) = d2.pipe("p-in.fifo");
+    let (go2, mut go2_rw) = d2.pipe("p-go.fifo");
     let fake_fetch2 = d2.join("fake-fetch-prim.sh");
     executable(
         &fake_fetch2,
@@ -2373,12 +2338,8 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
         fake_c.rule("GET", "/tunnels", 200, json!([own_c, connected_tunnel("t-gwcrd2", &r.body)]));
     });
 
-    let in_fifo = d.join("sc-in.fifo");
-    let go_fifo = d.join("sc-go.fifo");
-    fifo(&in_fifo);
-    fifo(&go_fifo);
-    let in_rw = OpenOptions::new().read(true).write(true).open(&in_fifo).unwrap();
-    let mut go_rw = OpenOptions::new().read(true).write(true).open(&go_fifo).unwrap();
+    let (in_fifo, in_rw) = d.pipe("sc-in.fifo");
+    let (go_fifo, mut go_rw) = d.pipe("sc-go.fifo");
 
     let reg_cnt = d.join("reg-cnt.txt");
     let fetch_log = d.join("coord-fetch.jsonl");
@@ -2513,12 +2474,8 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
     std::fs::create_dir(d2.join("data")).unwrap();
     let fake2 = FakeCore::start(&d2.join("c.sock")).await;
     fake2.rule("GET", "/tunnels", 200, json!([own_tun]));
-    let in2 = d2.join("sg-in.fifo");
-    let go2 = d2.join("sg-go.fifo");
-    fifo(&in2);
-    fifo(&go2);
-    let in2_rw = OpenOptions::new().read(true).write(true).open(&in2).unwrap();
-    let mut go2_rw = OpenOptions::new().read(true).write(true).open(&go2).unwrap();
+    let (in2, in2_rw) = d2.pipe("sg-in.fifo");
+    let (go2, mut go2_rw) = d2.pipe("sg-go.fifo");
     let log2 = d2.join("guard-fetch.jsonl");
     let fetch2 = d2.join("fake-fetch-guard.sh");
     executable(
@@ -2964,12 +2921,8 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
         core_srv.set_tunnels(json!([own_tun]));
         core_srv.set_post_tunnels(201, json!({"id": "t-raceab"}));
 
-        let in_fifo = d.join("in.fifo");
-        let go_fifo = d.join("go.fifo");
-        fifo(&in_fifo);
-        fifo(&go_fifo);
-        let in_rw = OpenOptions::new().read(true).write(true).open(&in_fifo).unwrap();
-        let mut go_rw = OpenOptions::new().read(true).write(true).open(&go_fifo).unwrap();
+        let (in_fifo, in_rw) = d.pipe("in.fifo");
+        let (go_fifo, mut go_rw) = d.pipe("go.fifo");
 
         let fetch_log = d.join("fetch.jsonl");
         let reg_cnt = d.join("cnt.txt");
@@ -3089,12 +3042,8 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
         core_srv.set_tunnels(json!([]));
         core_srv.set_post_tunnels(201, json!({"id": "t-racepa"}));
 
-        let in_fifo = d.join("in.fifo");
-        let go_fifo = d.join("go.fifo");
-        fifo(&in_fifo);
-        fifo(&go_fifo);
-        let in_rw = OpenOptions::new().read(true).write(true).open(&in_fifo).unwrap();
-        let mut go_rw = OpenOptions::new().read(true).write(true).open(&go_fifo).unwrap();
+        let (in_fifo, in_rw) = d.pipe("in.fifo");
+        let (go_fifo, mut go_rw) = d.pipe("go.fifo");
 
         let fetch_log = d.join("fetch.jsonl");
         let reg_cnt = d.join("cnt.txt");
@@ -3217,12 +3166,8 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
             json!({"code": "invalid_body", "message": "create rejected"}),
         );
 
-        let put_in = d.join("put-in.fifo");
-        let put_go = d.join("put-go.fifo");
-        fifo(&put_in);
-        fifo(&put_go);
-        let put_in_rw = OpenOptions::new().read(true).write(true).open(&put_in).unwrap();
-        let mut put_go_rw = OpenOptions::new().read(true).write(true).open(&put_go).unwrap();
+        let (put_in, put_in_rw) = d.pipe("put-in.fifo");
+        let (put_go, mut put_go_rw) = d.pipe("put-go.fifo");
 
         let fake_fetch = d.join("fetch.sh");
         executable(
@@ -3327,12 +3272,8 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
         own_tun["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
         fake.rule("GET", "/tunnels", 200, json!([own_tun]));
 
-        let patch_in = d.join("patch-in.fifo");
-        let patch_go = d.join("patch-go.fifo");
-        fifo(&patch_in);
-        fifo(&patch_go);
-        let patch_in_rw = OpenOptions::new().read(true).write(true).open(&patch_in).unwrap();
-        let mut patch_go_rw = OpenOptions::new().read(true).write(true).open(&patch_go).unwrap();
+        let (patch_in, patch_in_rw) = d.pipe("patch-in.fifo");
+        let (patch_go, mut patch_go_rw) = d.pipe("patch-go.fifo");
 
         let fake_fetch = d.join("fetch.sh");
         executable(
@@ -3585,12 +3526,8 @@ async fn get_warp_cancel_during_license_carry_failed_delete_queues_retire_and_pe
     occupied["defaultRoute"] = json!(false);
     fake.rule("GET", "/tunnels", 200, json!([occupied]));
 
-    let put_in = d.join("put-in.fifo");
-    let put_go = d.join("put-go.fifo");
-    fifo(&put_in);
-    fifo(&put_go);
-    let put_in_rw = OpenOptions::new().read(true).write(true).open(&put_in).unwrap();
-    let mut put_go_rw = OpenOptions::new().read(true).write(true).open(&put_go).unwrap();
+    let (put_in, put_in_rw) = d.pipe("put-in.fifo");
+    let (put_go, mut put_go_rw) = d.pipe("put-go.fifo");
 
     let fake_fetch = d.join("fetch.sh");
     executable(

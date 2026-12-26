@@ -3,7 +3,6 @@
 
 mod common;
 
-use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -33,6 +32,7 @@ use awgm_proto::manifest::{
 use awgm_proto::testkit::Recorded;
 use awgm_proto::tunnel::{NDMS_SILENT, TunnelId};
 use awgm_proto::{VERSION, env as ev, exit};
+use common::account::sample_acct;
 use common::{
     CoreMode, FetchServer, FifoTap, H, SilentCore, TEST_WAIT_TIMEOUT, recv_timeout,
     sample_free_proton, wait_event_reason,
@@ -115,28 +115,6 @@ fn reg_disabled_json(id: &str, token: &str) -> String {
         }
     })
     .to_string()
-}
-
-fn sample_acct(id: &str, token: &str, seed: [u8; 32]) -> WarpAccount {
-    let (priv_k, pub_k) = awgm_mod_freevpn::warp::keypair_from_secret_bytes(seed);
-    WarpAccount {
-        id: id.to_owned(),
-        token: token.to_owned(),
-        private_key: priv_k,
-        public_key: pub_k,
-        peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
-        address_v4: "172.16.0.2".to_owned(),
-        address_v6: String::new(),
-        client_id: "AQID".to_owned(),
-        account_type: "free".to_owned(),
-        warp_plus: false,
-        license_unverified: false,
-        has_token: true,
-        imported: false,
-        license: String::new(),
-        created_at_unix: 100,
-        token_origin: TokenOrigin::Official,
-    }
 }
 
 // Каркас подключён: старт, отказы, версия ядра, остановка и коды выхода. Мутация: `api::router` без
@@ -3545,20 +3523,8 @@ async fn freevpn_scanner_items_8_9_11_12_http_e2e() {
 async fn freevpn_get_warp_end_to_end_empty_to_tunnel_default_colos_and_disconnect() {
     let mut h = H::new("fv-gw-e2e").await;
     let stdin_log = h.d.join("gw-stdin.jsonl");
-    let entered_fifo = h.d.join("gw-entered.fifo");
-    let release_fifo = h.d.join("gw-release.fifo");
-    fifo(&entered_fifo);
-    fifo(&release_fifo);
-    let entered_rw = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&entered_fifo)
-        .unwrap();
-    let mut release_rw = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&release_fifo)
-        .unwrap();
+    let (entered_fifo, entered_rw) = h.d.pipe("gw-entered.fifo");
+    let (release_fifo, mut release_rw) = h.d.pipe("gw-release.fifo");
 
     let secret_tok = "tok-gw-prim-secret-1";
     h.install_fake_fetch(&format!(
@@ -3893,13 +3859,7 @@ async fn get_warp_redacts_normalized_relay_url_and_blocks_account_mutations_via_
 
     // 2. Во время активного get-warp все мутации account/* и apply(create) отклоняются 409 scanner_busy.
     let mut h2 = H::new("fv-gw-busy-http").await;
-    let busy_fifo = h2.d.join("gw-http-busy.fifo");
-    fifo(&busy_fifo);
-    let busy_rw = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&busy_fifo)
-        .unwrap();
+    let (busy_fifo, busy_rw) = h2.d.pipe("gw-http-busy.fifo");
 
     h2.install_fake_fetch("#!/bin/sh\nread -r _line\nexit 10\n");
     h2.install_fake_warpscout(&format!(
@@ -3972,13 +3932,7 @@ async fn get_warp_redacts_normalized_relay_url_and_blocks_account_mutations_via_
 #[tokio::test]
 async fn freevpn_stop_endpoints_respect_optional_run_id() {
     let mut h = H::new("fv-stop-runid").await;
-    let ready_fifo = h.d.join("stop-runid-ready.fifo");
-    fifo(&ready_fifo);
-    let ready_rw = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&ready_fifo)
-        .unwrap();
+    let (ready_fifo, ready_rw) = h.d.pipe("stop-runid-ready.fifo");
     let ready_reader = Arc::new(Mutex::new(BufReader::new(ready_rw)));
 
     h.install_fake_fetch("#!/bin/sh\nread -r _line\nexit 10\n");
@@ -4709,13 +4663,7 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
         }
     });
 
-    let started_fifo = h.d.join("scan-started.fifo");
-    fifo(&started_fifo);
-    let started_rw = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&started_fifo)
-        .unwrap();
+    let (started_fifo, started_rw) = h.d.pipe("scan-started.fifo");
     h.install_fake_warpscout(&format!(
         "#!/bin/sh\ncat >/dev/null\nprintf 'STARTED\\n' > '{}'\nexec sleep 30\n",
         started_fifo.display()

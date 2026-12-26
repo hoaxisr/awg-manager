@@ -392,8 +392,7 @@ fn strip_response_headers(headers: &mut HeaderMap) {
 mod tests {
     use super::*;
     use awgm_devkit::TmpDir;
-    use awgm_proto::events::Publish;
-    use awgm_proto::testkit::FakeCore;
+    use awgm_proto::{events::Publish, testkit::FakeCore};
     use axum::Router;
     use axum::extract::Request as AxumRequest;
     use axum::http::{HeaderMap, StatusCode};

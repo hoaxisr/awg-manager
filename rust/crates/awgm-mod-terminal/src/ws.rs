@@ -305,8 +305,7 @@ fn exit(e: Exit) -> Message {
 pub mod tests {
     use super::*;
 
-    use awgm_devkit::TmpDir;
-    use awgm_devkit::rig::within;
+    use awgm_devkit::{TmpDir, rig::within};
     use awgm_proto::{HEADER_CORE_VERSION, VERSION};
     use hyper_util::rt::TokioIo;
     use hyper_util::service::TowerToHyperService;
@@ -318,10 +317,9 @@ pub mod tests {
     use tokio_tungstenite::{WebSocketStream, client_async};
 
     use crate::pty::tests::{from_child, line, to_child};
-    use crate::session::tests::{EVAL, Pair, bytes, dead, sh};
+    use crate::session::tests::{EVAL, Pair, SEC, bytes, dead, sh};
     use crate::session::{Cfg, INPUT_MAX};
 
-    const SEC: Duration = Duration::from_secs(1);
     const HOUR: Duration = Duration::from_secs(3600);
     const NET: Net = Net { ping: PING_EVERY, pong: PONG_BOUND };
     const A: &str = "client=client-A";

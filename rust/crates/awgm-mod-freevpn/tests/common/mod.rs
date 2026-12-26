@@ -4,7 +4,9 @@
 //! `awgm-fetch` через POSIX FIFO, прокси `SilentCore`, управляемые часы и наблюдатель
 //! проходов `proton_worker`).
 
-use std::fs::OpenOptions;
+pub mod account;
+pub mod fetch;
+
 use std::io::{BufRead, BufReader, Write};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -13,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use awgm_devkit::rig::{Rig, Running, send};
-use awgm_devkit::{executable, fifo};
+use awgm_devkit::{executable, pipe};
 use awgm_mod_freevpn::get_warp::{WAITS, Waits};
 use awgm_mod_freevpn::module::{NAME, RunHooks, run_with};
 use awgm_mod_freevpn::proton::{
@@ -26,6 +28,9 @@ use base64::engine::general_purpose::STANDARD as B64_STD;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc, watch};
+
+use fetch::FakeReply;
+pub use fetch::FetchServer;
 
 pub const TEST_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -188,12 +193,7 @@ pub struct FifoTap {
 
 impl FifoTap {
     pub fn new(fifo_path: &Path) -> Self {
-        fifo(fifo_path);
-        let rw = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(fifo_path)
-            .expect("open fifo O_RDWR");
+        let rw = pipe(fifo_path);
         let wake_eof = rw.try_clone().expect("clone fifo fd");
         let (tx, rx) = mpsc::unbounded_channel();
         let reader = std::thread::spawn(move || {
@@ -235,104 +235,19 @@ impl Drop for FifoTap {
     }
 }
 
-/// Управляемый фейковый `awgm-fetch` с двусторонним FIFO для HTTP-тестов (в т.ч. паузы и обрыва).
-pub struct FetchServer {
-    calls: Arc<Mutex<Vec<Value>>>,
-    wake_req: Option<std::fs::File>,
-    worker: Option<std::thread::JoinHandle<()>>,
-}
-
 impl FetchServer {
-    pub fn install<F>(h: &mut H, responder: F) -> Self
-    where
-        F: Fn(&Value) -> (u16, String) + Send + Sync + 'static,
-    {
+    /// Фейк на месте `awgm-fetch` модуля.
+    pub fn install(h: &mut H, responder: impl Fn(&Value) -> (u16, String) + Send + 'static) -> Self {
         static NEXT_FS_ID: AtomicUsize = AtomicUsize::new(1);
-        let id = NEXT_FS_ID.fetch_add(1, Ordering::Relaxed);
-        let base_dir = h.d.join(format!("fs-{id}"));
-        std::fs::create_dir(&base_dir).unwrap();
-        let req_fifo = base_dir.join("req.fifo");
-        let resp_fifo = base_dir.join("resp.fifo");
-        fifo(&req_fifo);
-        fifo(&resp_fifo);
-        let req_rw = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&req_fifo)
-            .expect("open req.fifo");
-        let wake_req = req_rw.try_clone().expect("clone req.fifo");
-        let mut resp_rw = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&resp_fifo)
-            .expect("open resp.fifo");
-
-        h.install_fake_fetch_named(
-            &format!("fake-fetch-{id}.sh"),
-            &format!(
-                "#!/bin/sh\n\
-                 IFS= read -r line\n\
-                 printf '%s\\n' \"$line\" > '{}'\n\
-                 IFS= read -r rfile < '{}'\n\
-                 cat \"$rfile\"\n",
-                req_fifo.display(),
-                resp_fifo.display()
-            ),
-        );
-
-        let reply_dir = base_dir.join("replies");
-        std::fs::create_dir(&reply_dir).unwrap();
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let calls_in = calls.clone();
-        let seq = AtomicUsize::new(1);
-
-        let worker = std::thread::spawn(move || {
-            let br = BufReader::new(req_rw);
-            for line in br.lines() {
-                let Ok(line) = line else { break };
-                if line == "__DONE__" {
-                    break;
-                }
-                let req: Value = serde_json::from_str(&line).expect("HttpRequest JSON");
-                calls_in.lock().unwrap().push(req.clone());
-                let (status, body) = responder(&req);
-                let n = seq.fetch_add(1, Ordering::Relaxed);
-                let rfile = reply_dir.join(format!("r{n}.out"));
-                let head = json!({"status": status, "headers": {}}).to_string();
-                std::fs::write(&rfile, format!("{head}\n{body}")).unwrap();
-                let _ = writeln!(resp_rw, "{}", rfile.display());
-                let _ = resp_rw.flush();
-            }
+        let dir = h.d.join(format!("fs-{}", NEXT_FS_ID.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let fs = Self::start(&dir, move |req| {
+            let (status, body) = responder(req);
+            FakeReply::ok(status, body)
         });
-
-        Self {
-            calls,
-            wake_req: Some(wake_req),
-            worker: Some(worker),
-        }
-    }
-
-    pub fn calls(&self) -> Vec<Value> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
-impl Drop for FetchServer {
-    fn drop(&mut self) {
-        if let Some(mut f) = self.wake_req.take() {
-            let _ = f.write_all(b"__DONE__\n");
-            let _ = f.flush();
-        }
-        if let Some(handle) = self.worker.take() {
-            if std::thread::panicking() {
-                // При панике теста не блокируем весь прогон, если callback всё ещё заблокирован.
-                drop(handle);
-            } else {
-                handle
-                    .join()
-                    .expect("поток FetchServer завершился с паникой");
-            }
-        }
+        let script = fs.script.to_string_lossy().into_owned();
+        h.env.insert(ev::FETCH, script);
+        fs
     }
 }
 
@@ -488,11 +403,7 @@ impl H {
     }
 
     pub fn install_fake_fetch(&mut self, script_body: &str) -> PathBuf {
-        self.install_fake_fetch_named("fake-fetch.sh", script_body)
-    }
-
-    pub fn install_fake_fetch_named(&mut self, file_name: &str, script_body: &str) -> PathBuf {
-        let path = self.d.join(file_name);
+        let path = self.d.join("fake-fetch.sh");
         executable(&path, script_body);
         self.env
             .insert(ev::FETCH, path.to_string_lossy().into_owned());
