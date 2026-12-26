@@ -1,21 +1,15 @@
-import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { ruleFor } from '$lib/test-utils/cssRules';
 import Input from './Input.svelte';
 import Dropdown from './Dropdown.svelte';
-import ChipMultiSelect from './ChipMultiSelect.svelte';
 import inputSource from './Input.svelte?raw';
 import dropdownSource from './Dropdown.svelte?raw';
-import chipSource from './ChipMultiSelect.svelte?raw';
-
-// CSS-импорт vitest подменяет пустым модулем, поэтому app.css читается с диска.
-const appCss = readFileSync(`${process.cwd()}/src/app.css`, 'utf8');
 
 // Поле как у роутера: белое, рамка 1px токеном границы, радиус 3px, высота 40px.
-function expectRouterFrame(body: string, heightProp = 'height'): void {
-	expect(body).toMatch(new RegExp(`(^|[\\s;])${heightProp}:\\s*40px`));
-	expect(body).toMatch(/border-radius:\s*3px/);
+function expectRouterFrame(body: string): void {
+	expect(body).toMatch(new RegExp(`(^|[\\s;])height:\\s*40px`));
+	expect(body).toMatch(/border-radius:\s*var\(--radius-xs\)/);
 	expect(body).toMatch(/border:\s*1px solid var\(--ndwu-color-gray-20\)/);
 	expect(body).toMatch(/background:\s*var\(--ndwu-color-gray-0\)/);
 }
@@ -119,23 +113,4 @@ describe('router-style field frame', () => {
 		expect(container.querySelector('.field')?.matches('.field.labelled')).toBe(false);
 	});
 
-	it('ChipMultiSelect: chips sit in the same frame', () => {
-		const { container } = render(ChipMultiSelect, { values: [], options: [], onchange: () => {} });
-		expectRouterFrame(ruleFor(chipSource, '.chips', container.querySelector('.chips')), 'min-height');
-	});
-
-	it('global .field-input: router colours and radius, height and padding untouched', () => {
-		const el = document.body.appendChild(document.createElement('input'));
-		el.className = 'field-input';
-		const rule = ruleFor(appCss, '.field-input,\n.field-select,\n.field-textarea', el);
-		expect(rule).toMatch(/border-radius:\s*3px/);
-		expect(rule).toMatch(/border:\s*1px solid var\(--ndwu-color-gray-20\)/);
-		expect(rule).toMatch(/background:\s*var\(--ndwu-color-gray-0\)/);
-		expect(rule).toMatch(/padding:\s*0\.4375rem 0\.625rem/);
-		expect(rule).not.toMatch(/(^|[\s;])height:/);
-		el.focus();
-		const focus = ruleFor(appCss, '.field-input:focus,\n.field-select:focus,\n.field-textarea:focus', el);
-		expect(focus).toMatch(/var\(--ndwu-color-brand-50\)/);
-		el.remove();
-	});
 });

@@ -5,7 +5,8 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { ApiError } from '$lib/api/core';
-	import { LoadError, LoadingSpinner, ModuleDown, PageContainer, PageHeader } from '$lib/components/layout';
+	import { LoadError, LoadingSpinner, PageContainer, PageHeader } from '$lib/components/layout';
+	import { LeaveGuard } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import {
 		AdvancedSection,
@@ -13,7 +14,6 @@
 		errorText,
 		fieldPlace,
 		GroupsSection,
-		LeaveGuard,
 		ListsSection,
 		mode,
 		moveRule,
@@ -98,7 +98,6 @@
 		shoes.state && noted ? warnings(shoes.state, noted).unroutedByRow : new Map<number, never>(),
 	);
 	const live = $derived(shoes.state !== null && mode(shoes.state) === 'on');
-	const downState = $derived(shoes.stateError instanceof ApiError ? shoes.stateError.details?.state : undefined);
 
 	/** Убранный из черновика список движок ещё держит: название — из сохранённой модели. */
 	function listTitle(tag: string): string {
@@ -136,7 +135,6 @@
 	}
 </script>
 
-<!-- Правило открыто, даже если компонент пропал: иначе недописанное потерялось бы. Конец сессии его теряет (`kept`). -->
 {#snippet editor(d: Draft, i: number | 'new')}
 	{@const rule = i === 'new' ? null : d.model.rules[i]}
 	<RuleEditor
@@ -161,103 +159,94 @@
 	{:else}
 		<PageHeader description={m.m_shoes_desc()} />
 
-		{#if shoes.down}
-			<ModuleDown
-				kind={shoes.down}
-				title={m.nav_item_engine()}
-				state={typeof downState === 'string' ? downState : undefined}
-				onretry={shoes.loadState}
+		{#if shoes.stateError}
+			<LoadError title={m.m_shoes_load_state()} error={worded(shoes.stateError)} onretry={shoes.loadState} />
+		{/if}
+		{#if shoes.state}
+			<StatePanel
+				state={shoes.state}
+				draft={noted}
+				noRules={shoes.base?.rules.length === 0}
+				titleOf={listTitle}
+				tunnelName={nameOf}
+				busy={shoes.toggling}
+				error={shoes.toggleError}
+				ontoggle={(on) => shoes.setEnabled(on)}
+				onopenlist={failedListHere ? (tag, focus) => (editing = { kind: 'list', tag, focus }) : undefined}
 			/>
-		{:else}
-			{#if shoes.stateError}
-				<LoadError title={m.m_shoes_load_state()} error={worded(shoes.stateError)} onretry={shoes.loadState} />
-			{/if}
-			{#if shoes.state}
-				<StatePanel
-					state={shoes.state}
-					draft={noted}
-					noRules={shoes.base?.rules.length === 0}
-					titleOf={listTitle}
-					tunnelName={nameOf}
-					busy={shoes.toggling}
-					error={shoes.toggleError}
-					ontoggle={(on) => shoes.setEnabled(on)}
-					onopenlist={failedListHere ? (tag, focus) => (editing = { kind: 'list', tag, focus }) : undefined}
-				/>
-			{:else if !shoes.stateError}
-				<LoadingSpinner />
-			{/if}
+		{:else if !shoes.stateError}
+			<LoadingSpinner />
+		{/if}
 
-			<!-- Пока идёт сохранение, правки не принимаются. -->
-			<div class="sections" inert={shoes.saving}>
-				{#if shoes.modelError}
-					<LoadError title={m.m_shoes_load_model()} error={worded(shoes.modelError)} onretry={shoes.loadModel} />
-				{/if}
-				{#if shoes.tunnelsError}
-					<LoadError title={m.m_shoes_load_tunnels()} error={shoes.tunnelsError} onretry={shoes.loadTunnels} />
-				{/if}
-				{#if shoes.draft && model}
-					<section class="kv-section">
-						<h2 class="kv-title">{m.m_shoes_rules_title()}</h2>
-						<p class="kv-desc">{m.m_shoes_rules_desc()}</p>
-						<RulesTable
-							draft={shoes.draft}
-							{rows}
-							fallback={targetView(model.fallback, model, shoes.state, shoes.nodes, shoes.tunnels)}
-							state={shoes.state}
-							tunnels={shoes.tunnels}
-							{live}
-							{unrouted}
-							{listTitle}
-							error={ruleError}
-							focus={last}
-							onmove={(i, by) => shoes.draft && shoes.edit(moveRule(shoes.draft, i, by))}
-							onopen={(i) => goto(`?rule=${i}`)}
-							onfallback={(target) =>
-								shoes.draft && shoes.edit({ ...shoes.draft, model: { ...shoes.draft.model, fallback: target } })}
-						/>
-					</section>
-					<section class="kv-section">
-						<h2 class="kv-title">{m.m_shoes_groups_title()}</h2>
-						<p class="kv-desc">{m.m_shoes_groups_desc()}</p>
-						<GroupsSection
-							{model}
-							state={shoes.state}
-							nodes={shoes.nodes}
-							tunnels={shoes.tunnels}
-							choosing={shoes.choosing}
-							chooseError={shoes.chooseError}
-							error={errorIn('groups')}
-							onopen={(tag) => (editing = { kind: 'group', tag })}
-							onchoose={(group, tunnel) => shoes.choose(group, tunnel)}
-						/>
-					</section>
-					<section class="kv-section">
-						<h2 class="kv-title">{m.m_shoes_lists_title()}</h2>
-						<p class="kv-desc">{m.m_shoes_lists_desc()}</p>
-						<ListsSection
-							draft={shoes.draft}
-							base={shoes.base ?? model}
-							state={shoes.state}
-							tunnels={shoes.tunnels}
-							error={errorIn('lists')}
-							onopen={(tag) => (editing = { kind: 'list', tag })}
-							onsets={() => (editing = { kind: 'sets' })}
-						/>
-					</section>
-					<AdvancedSection
+		<!-- Пока идёт сохранение, правки не принимаются. -->
+		<div class="sections" inert={shoes.saving}>
+			{#if shoes.modelError}
+				<LoadError title={m.m_shoes_load_model()} error={worded(shoes.modelError)} onretry={shoes.loadModel} />
+			{/if}
+			{#if shoes.tunnelsError}
+				<LoadError title={m.m_shoes_load_tunnels()} error={shoes.tunnelsError} onretry={shoes.loadTunnels} />
+			{/if}
+			{#if shoes.draft && model}
+				<section class="kv-section">
+					<h2 class="kv-title">{m.m_shoes_rules_title()}</h2>
+					<p class="kv-desc">{m.m_shoes_rules_desc()}</p>
+					<RulesTable
+						draft={shoes.draft}
+						{rows}
+						fallback={targetView(model.fallback, model, shoes.state, shoes.nodes, shoes.tunnels)}
+						state={shoes.state}
+						tunnels={shoes.tunnels}
+						{live}
+						{unrouted}
+						{listTitle}
+						error={ruleError}
+						focus={last}
+						onmove={(i, by) => shoes.draft && shoes.edit(moveRule(shoes.draft, i, by))}
+						onopen={(i) => goto(`?rule=${i}`)}
+						onfallback={(target) =>
+							shoes.draft && shoes.edit({ ...shoes.draft, model: { ...shoes.draft.model, fallback: target } })}
+					/>
+				</section>
+				<section class="kv-section">
+					<h2 class="kv-title">{m.m_shoes_groups_title()}</h2>
+					<p class="kv-desc">{m.m_shoes_groups_desc()}</p>
+					<GroupsSection
+						{model}
+						state={shoes.state}
+						nodes={shoes.nodes}
+						tunnels={shoes.tunnels}
+						choosing={shoes.choosing}
+						chooseError={shoes.chooseError}
+						error={errorIn('groups')}
+						onopen={(tag) => (editing = { kind: 'group', tag })}
+						onchoose={(group, tunnel) => shoes.choose(group, tunnel)}
+					/>
+				</section>
+				<section class="kv-section">
+					<h2 class="kv-title">{m.m_shoes_lists_title()}</h2>
+					<p class="kv-desc">{m.m_shoes_lists_desc()}</p>
+					<ListsSection
 						draft={shoes.draft}
 						base={shoes.base ?? model}
 						state={shoes.state}
-						{listTitle}
-						error={refused?.section === 'advanced' ? { place: refused, text: errorText(shoes.saveError, 'save') } : null}
-						onedit={(d) => shoes.edit(d)}
-						onopen={(index) => (editing = { kind: 'rewrite', index })}
+						tunnels={shoes.tunnels}
+						error={errorIn('lists')}
+						onopen={(tag) => (editing = { kind: 'list', tag })}
+						onsets={() => (editing = { kind: 'sets' })}
 					/>
-				{/if}
-			</div>
-			<SavePanel page={shoes} {place} {problem} />
-		{/if}
+				</section>
+				<AdvancedSection
+					draft={shoes.draft}
+					base={shoes.base ?? model}
+					state={shoes.state}
+					{listTitle}
+					error={refused?.section === 'advanced' ? { place: refused, text: errorText(shoes.saveError, 'save') } : null}
+					onedit={(d) => shoes.edit(d)}
+					onopen={(index) => (editing = { kind: 'rewrite', index })}
+				/>
+			{/if}
+		</div>
+		<SavePanel page={shoes} {place} {problem} />
 	{/if}
 </PageContainer>
 
@@ -268,6 +257,8 @@
 <LeaveGuard
 	dirty={shoes.dirty || typed.rule || typed.window}
 	typed={typed.rule || typed.window}
+	text={m.m_shoes_leave_text()}
+	typedText={m.m_shoes_leave_typed()}
 	ondiscard={() => {
 		forget();
 		shoes.cancel();

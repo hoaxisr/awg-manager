@@ -14,8 +14,8 @@ const api = vi.hoisted(() => ({
 vi.mock('./api', () => api);
 /** Поток ядра: подписчики по имени события. */
 const stream = vi.hoisted(() => new Map<string, Set<(data: unknown) => void>>());
-vi.mock('$lib/api/coreBridge', () => ({
-	onCoreStream: (name: string, fn: (data: unknown) => void) => {
+vi.mock('$lib/api/events', () => ({
+	onStream: (name: string, fn: (data: unknown) => void) => {
 		stream.set(name, (stream.get(name) ?? new Set()).add(fn));
 		return () => stream.get(name)?.delete(fn);
 	},
@@ -93,7 +93,7 @@ describe('FreeVpnState', () => {
 		expect(reads()).toEqual({ state: 1, tunnels: 1 });
 		expect(s.data).toBe(done);
 		expect([s.targets, s.masking, s.coreTunnels]).toEqual([targets.targets, targets.obfuscationSources, []]);
-		expect([s.tunnelsLoaded, s.kmodAvailable, s.loadError, s.down]).toEqual([true, true, null, null]);
+		expect([s.tunnelsLoaded, s.kmodAvailable, s.loadError]).toEqual([true, true, null]);
 	});
 
 	it('store reloads on freevpn.state', async () => {
@@ -236,17 +236,17 @@ describe('FreeVpnState', () => {
 		expect(s.data).toBe(running);
 	});
 
-	it('store marks the module absent on 404 and reloads on modules', async () => {
+	it('a failed first read is retried on modules', async () => {
 		api.getState.mockRejectedValue(new ApiError('not_found', 'm', 404));
 		api.getTargets.mockRejectedValue(new ApiError('not_found', 'm', 404));
 		const s = await started();
-		expect(s.down).toBe('absent');
+		expect(s.loadError).toBeInstanceOf(ApiError);
 		reads();
 		api.getState.mockResolvedValue(done);
 		api.getTargets.mockResolvedValue(targets);
 		await event('modules');
 		expect(reads()).toEqual({ state: 1, tunnels: 1 });
-		expect([s.down, s.loadError, s.data]).toEqual([null, null, done]);
+		expect([s.loadError, s.data]).toEqual([null, done]);
 	});
 
 	it('a failed list is a load error and keeps the previous one', async () => {
@@ -254,7 +254,7 @@ describe('FreeVpnState', () => {
 		const err = new ApiError('freevpn.tunnels_unavailable', 'm', 502);
 		api.getTargets.mockRejectedValueOnce(err);
 		await event('tunnels');
-		expect([s.loadError, s.down]).toEqual([err, null]);
+		expect(s.loadError).toBe(err);
 		expect(s.targets).toBe(targets.targets);
 		await event('tunnels');
 		expect(s.loadError).toBeNull();

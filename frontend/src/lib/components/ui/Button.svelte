@@ -1,6 +1,6 @@
 <script lang="ts" module>
   import type { Snippet } from 'svelte';
-  export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'success' | 'outline-danger' | 'outline-primary';
+  export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'success' | 'outline-danger' | 'outline-primary' | 'link' | 'link-danger';
   export type ButtonSize = 'sm' | 'md';
 </script>
 
@@ -20,6 +20,10 @@
     onclick?: (e: MouseEvent) => void;
     title?: string;
     ariaLabel?: string;
+    /** Только у `link`: раскрытие и своя раскладка строки. */
+    class?: string;
+    ariaExpanded?: boolean;
+    ariaControls?: string;
     children: Snippet;
   }
 
@@ -38,13 +42,28 @@
     onclick,
     title,
     ariaLabel,
+    class: extra,
+    ariaExpanded,
+    ariaControls,
     children,
   }: Props = $props();
 
   const isDisabled = $derived(disabled || loading);
 </script>
 
-{#if href}
+{#if variant === 'link' || variant === 'link-danger'}
+  <!-- Действие-ссылка в тексте: ни высоты, ни рамки; вид — .kv-link в app.css. -->
+  <button
+    class={['kv-link', variant === 'link-danger' && 'kv-link-danger', extra]}
+    {type}
+    disabled={isDisabled}
+    {onclick}
+    {title}
+    aria-label={ariaLabel}
+    aria-expanded={ariaExpanded}
+    aria-controls={ariaControls}
+  >{@render children()}</button>
+{:else if href}
   <a
     class="btn"
     class:has-icon-before={!!iconBefore}
@@ -124,7 +143,7 @@
     font-family: inherit;
     font-weight: 400; /* ndw: button/ndwu-button.mixins.scss — fontWeight-L */
     line-height: 1;
-    border-radius: 6px; /* ndw: button/ndwu-button.mixins.scss — radius-M (size L) */
+    border-radius: var(--radius-sm); /* как у роутера 5.2 (`.ndw-button` — 4px); в ките крупнее */
     border: 1px solid transparent;
     cursor: pointer;
     transition: background var(--t-fast) ease, color var(--t-fast) ease,

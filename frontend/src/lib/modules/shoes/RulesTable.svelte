@@ -159,7 +159,7 @@
 			<tr>
 				<td class="n">{i + 1}</td>
 				<td class="what">
-					<button type="button" class="kv-link" onclick={() => onopen(i)}>{what(row)}</button>
+					<Button variant="link" onclick={() => onopen(i)}>{what(row)}</Button>
 					{#if small(row)}<small>{small(row)}</small>{/if}
 					{#if error?.row === i}<small class="bad">{error.text}</small>{/if}
 					{#if missed}
@@ -226,7 +226,7 @@
 	.empty {
 		margin-bottom: 14px;
 		border: 1px solid var(--color-border);
-		border-radius: 4px;
+		border-radius: var(--radius-sm);
 		align-items: center;
 		gap: 14px;
 		padding: 26px 20px;
@@ -246,7 +246,7 @@
 		width: 42%;
 	}
 
-	.what .kv-link {
+	.what :global(.kv-link) {
 		text-align: left;
 	}
 

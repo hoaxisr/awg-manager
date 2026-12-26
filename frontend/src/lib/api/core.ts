@@ -1,6 +1,7 @@
 // Транспорт к ядру 3.0 (panel.md B16, B17): успех — голое тело, ошибка — плоское {code,message,details?}
 // (ADR-0008). Клиент 2.x (client.ts) со своим конвертом живёт отдельно.
 import { m } from '$lib/i18n';
+import { noteServerDate } from '$lib/utils/serverClock';
 
 export class ApiError extends Error {
 	constructor(
@@ -35,6 +36,14 @@ export function authRenewed() {
 	generation++;
 }
 
+let inFlight = new AbortController();
+
+/** Вход кончился: ответы на отправленное уже никому не нужны (B17, B18). */
+export function abortInFlight() {
+	inFlight.abort();
+	inFlight = new AbortController();
+}
+
 export interface CoreInit {
 	method?: string;
 	body?: unknown;
@@ -45,18 +54,23 @@ export interface CoreInit {
 export async function coreFetch<T>(path: string, init: CoreInit = {}): Promise<T> {
 	const { method = 'GET', body, signal, keepalive } = init;
 	const sentIn = generation;
+	// Вопросы о самом входе его конец не отменяет: по ним форма узнаёт, что показать.
+	const life = path.startsWith('/api/auth/') ? undefined : inFlight.signal;
 	const res = await fetch(path, {
 		method,
 		credentials: 'same-origin',
-		signal,
+		signal: signal && life ? AbortSignal.any([signal, life]) : (signal ?? life),
 		keepalive,
 		...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
 	});
+	// «Сколько прошло» считается по часам роутера.
+	noteServerDate(res.headers.get('date'));
 	// Чтение и разбор порознь: отмена и обрыв на чтении — не «ответ не разобрался».
 	const text = await res.text();
 	if (!res.ok) {
 		const err = errorOf(res.status, text);
 		if (err.status === 401 && sentIn === generation && (err.code === 'auth_required' || err.code === 'session_expired')) {
+			abortInFlight();
 			for (const fn of authLossListeners) fn(err.code);
 		}
 		throw err;

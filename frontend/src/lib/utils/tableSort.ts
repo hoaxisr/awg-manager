@@ -1,4 +1,3 @@
-export const DEFAULT_SORT_VALUE = '__default__';
 
 export interface TableSortState<T extends string> {
 	sortBy: T | null;

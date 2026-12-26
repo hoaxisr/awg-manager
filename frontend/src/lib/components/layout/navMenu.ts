@@ -1,17 +1,17 @@
-// Модель бокового меню: шесть разделов по рубрикам веб-интерфейса роутера.
-// Адреса пунктов — страницы и вкладки панели. Название пункта — и заголовок его
-// страницы (PageHeader), и подпись её вкладки: второго списка названий нет.
-import { m } from '$lib/i18n';
-import type { NdwIconName } from '$lib/components/ui/NdwIcon.svelte';
+// Модель бокового меню: разделы и пункты ядра плюс пункты компонентов из их манифестов
+// (panel.md B19). Название пункта — и заголовок его страницы (PageHeader).
+import type { ModuleRow } from '$lib/api/coreModules';
+import { m, type Locale } from '$lib/i18n';
+import { isNdwIcon, type NdwIconName } from '$lib/components/ui/NdwIcon.svelte';
 
 export interface NavItem {
 	id: string;
 	label: () => string;
 	href: string;
-	// Другие адреса, на которых подсвечен этот пункт; заголовок — его же, если не задан свой.
-	also?: { href: string; title?: () => string }[];
-	// Пункт показывается, только пока доступны подписки (см. subscriptionsAvailable).
-	when?: 'subscriptions';
+	/** Место в разделе; у пунктов компонентов — из манифеста. */
+	order: number;
+	/** Пункт компонента: подсвечен и на вложенных адресах. */
+	nested?: boolean;
 }
 
 export interface NavSection {
@@ -21,122 +21,76 @@ export interface NavSection {
 	items: NavItem[];
 }
 
+/** id разделов — `ShellSection` манифеста (awgm-proto). */
 export const NAV_SECTIONS: NavSection[] = [
 	{
 		id: 'status',
 		label: m.nav_section_status,
 		icon: 'stat',
-		items: [
-			{ id: 'overview', label: m.nav_item_overview, href: '/' },
-			{ id: 'traffic', label: m.nav_item_traffic, href: '/traffic' },
-			{ id: 'connections', label: m.nav_item_connections, href: '/diagnostics?tab=connections' },
-			{ id: 'pingcheck', label: m.nav_item_pingcheck, href: '/diagnostics?tab=monitoring' },
-		],
+		items: [{ id: 'overview', label: m.nav_item_overview, href: '/', order: 100 }],
 	},
 	{
 		id: 'internet',
 		label: m.nav_section_internet,
 		icon: 'globe',
-		items: [
-			{ id: 'tunnels', label: m.nav_item_tunnels, href: '/tunnels' },
-			{ id: 'subscriptions', label: m.nav_item_subscriptions, href: '/subscriptions', when: 'subscriptions' },
-			{ id: 'freevpn', label: m.nav_item_freevpn, href: '/free-vpn' },
-		],
+		items: [{ id: 'tunnels', label: m.nav_item_tunnels, href: '/tunnels', order: 100 }],
 	},
-	{
-		id: 'servers',
-		label: m.nav_section_servers,
-		icon: 'router',
-		items: [
-			{ id: 'srv-wireguard', label: m.nav_item_srv_wireguard, href: '/servers/wireguard' },
-			{ id: 'srv-vless', label: m.nav_item_srv_vless, href: '/servers/vless' },
-			{ id: 'srv-telegram', label: m.nav_item_srv_telegram, href: '/servers/telegram' },
-			{ id: 'srv-external', label: m.nav_item_srv_external, href: '/servers/external' },
-		],
-	},
-	{
-		id: 'home',
-		label: m.nav_section_home,
-		icon: 'lan',
-		items: [
-			{ id: 'deviceproxy', label: m.nav_item_deviceproxy, href: '/routing?tab=fakeip&chip=inbounds' },
-			{ id: 'clientvpn', label: m.nav_item_clientvpn, href: '/routing?tab=clientvpn' },
-			{ id: 'policy', label: m.nav_item_policy, href: '/routing?tab=policy' },
-			{ id: 'dns', label: m.nav_item_dns, href: '/diagnostics?tab=dns' },
-		],
-	},
+	{ id: 'servers', label: m.nav_section_servers, icon: 'router', items: [] },
+	{ id: 'home', label: m.nav_section_home, icon: 'lan', items: [] },
 	{
 		id: 'rules',
 		label: m.nav_section_rules,
 		icon: 'shield',
-		items: [
-			{ id: 'engine', label: m.nav_item_engine, href: '/engine/shoes' },
-			{ id: 'firc', label: m.nav_item_firc, href: '/routing?tab=firc' },
-			{ id: 'singbox', label: m.nav_item_singbox, href: '/routing?tab=singbox', also: [{ href: '/routing?tab=fakeip' }] },
-			{ id: 'autolist', label: m.nav_item_autolist, href: '/routing?tab=autolist' },
-			{ id: 'geodata', label: m.nav_item_geodata, href: '/routing?tab=geodata' },
-			{ id: 'external-access', label: m.nav_item_external_access, href: '/external-access' },
-		],
+		items: [{ id: 'external-access', label: m.nav_item_external_access, href: '/external-access', order: 100 }],
 	},
 	{
-		id: 'manage',
-		label: m.nav_section_manage,
+		id: 'system',
+		label: m.nav_section_system,
 		icon: 'settings',
-		items: [
-			{ id: 'settings', label: m.nav_item_settings, href: '/settings' },
-			{ id: 'updates', label: m.nav_item_updates, href: '/updates' },
-			{ id: 'packages', label: m.nav_item_packages, href: '/diagnostics?tab=system&view=packages' },
-			{ id: 'system', label: m.nav_item_system, href: '/diagnostics?tab=system' },
-			{ id: 'terminal', label: m.nav_terminal, href: '/terminal' },
-			{ id: 'logs', label: m.nav_item_logs, href: '/diagnostics?tab=logs' },
-			{ id: 'report', label: m.nav_item_report, href: '/diagnostics?tab=checks' },
-			{ id: 'backup', label: m.nav_item_backup, href: '/settings?tab=system' },
-		],
+		items: [{ id: 'updates', label: m.nav_item_updates, href: '/updates', order: 100 }],
 	},
 ];
 
-// Вкладки по умолчанию: Tabs убирает такую вкладку из адреса, и голый путь значит её.
-// Сверять с defaultTab страниц.
-const DEFAULT_TABS: Record<string, string> = { '/routing': 'firc', '/diagnostics': 'logs' };
-
 /**
- * Пункт меню для текущего адреса: путь совпадает, и каждый параметр пункта есть в адресе
- * с тем же значением (лишние параметры адреса не мешают). Из совпавших — с наибольшим
- * числом параметров; при равенстве — первый по порядку меню.
+ * Меню: `core` и пункты компонентов, кроме `outdated`, по `order`; при равенстве — сначала
+ * пункт ядра, дальше по имени компонента. Новый раздел манифеста — после разделов ядра.
+ * Пустые разделы не возвращаются.
  */
-function activeNavItem(url: URL): { item: NavItem; title: () => string } | null {
-	const fallback = DEFAULT_TABS[url.pathname];
-	if (fallback && !url.searchParams.has('tab')) {
-		url = new URL(url);
-		url.searchParams.set('tab', fallback);
-	}
-	let best: { item: NavItem; title: () => string; params: number } | null = null;
-	for (const item of NAV_SECTIONS.flatMap((s) => s.items)) {
-		for (const { href, title = item.label } of [{ href: item.href, title: item.label }, ...(item.also ?? [])]) {
-			const target = new URL(href, url);
-			if (target.pathname !== url.pathname) continue;
-			const params = [...target.searchParams];
-			if (!params.every(([k, v]) => url.searchParams.get(k) === v)) continue;
-			if (!best || params.length > best.params) best = { item, title, params: params.length };
+export function buildMenu(core: NavSection[], rows: ModuleRow[], locale: Locale): NavSection[] {
+	const sections = core.map((s) => ({ ...s, items: [...s.items] }));
+	const added = rows
+		.filter((r) => r.state !== 'outdated')
+		.sort((a, b) => (a.name < b.name ? -1 : 1))
+		.flatMap((r) => r.menu)
+		.sort((a, b) => a.order - b.order);
+	for (const { section, id, href, label, order } of added) {
+		const sectionId = typeof section === 'string' ? section : section.id;
+		let target = sections.find((s) => s.id === sectionId);
+		if (!target) {
+			if (typeof section === 'string') continue;
+			const icon = isNdwIcon(section.icon) ? section.icon : 'menu_burger';
+			target = { id: section.id, label: () => section.label[locale], icon, items: [] };
+			sections.push(target);
 		}
+		target.items.push({ id, href, order, label: () => label[locale], nested: true });
+	}
+	for (const s of sections) s.items.sort((a, b) => a.order - b.order);
+	return sections.filter((s) => s.items.length > 0);
+}
+
+/** Пункт меню для текущего адреса; из совпавших — с самым длинным путём. */
+export function activeNavItem(menu: NavSection[], url: URL): NavItem | null {
+	let best: NavItem | null = null;
+	let length = 0;
+	for (const item of menu.flatMap((s) => s.items)) {
+		const path = new URL(item.href, url).pathname;
+		const hit = url.pathname === path || (item.nested && url.pathname.startsWith(`${path}/`));
+		if (hit && path.length > length) [best, length] = [item, path.length];
 	}
 	return best;
 }
 
-export function activeNavItemId(url: URL): string | null {
-	return activeNavItem(url)?.item.id ?? null;
-}
-
 /** Заголовок страницы — название её пункта меню; вне меню — пусто. */
-export function navTitle(url: URL): string {
-	return activeNavItem(url)?.title() ?? '';
-}
-
-/** Название пункта по id — для вкладок страницы. */
-export function navLabel(id: string): string {
-	return (
-		NAV_SECTIONS.flatMap((s) => s.items)
-			.find((i) => i.id === id)
-			?.label() ?? ''
-	);
+export function navTitle(menu: NavSection[], url: URL): string {
+	return activeNavItem(menu, url)?.label() ?? '';
 }

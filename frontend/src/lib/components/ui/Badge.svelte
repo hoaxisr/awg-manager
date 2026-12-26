@@ -71,7 +71,7 @@
     align-items: center;
     gap: 4px;
     padding: 0.125rem 0.5rem;
-    border-radius: 12px;
+    border-radius: var(--radius-pill);
     border: 1px solid transparent;
     color: var(--ndwu-color-gray-80);
     font-weight: 400;
@@ -141,7 +141,7 @@
   .is-state {
     gap: 6px;
     padding: 3px 10px;
-    border-radius: 3px;
+    border-radius: var(--radius-xs);
     font-size: 12px;
     line-height: 1.4;
     text-transform: uppercase;

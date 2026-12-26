@@ -118,34 +118,31 @@ describe('freevpn api', () => {
 	});
 
 	it('checks are read and set in the core', async () => {
-		vi.stubEnv('VITE_CORE_TARGET', 'http://127.0.0.1:8090');
 		answer('{"entries":[],"next":1700}');
 		expect((await getCheckLog('t-1', 1698)).next).toBe(1700);
-		expect(sent()).toMatchObject({ method: 'GET', url: '/_core/api/pingcheck/log?id=t-1&after=1698' });
+		expect(sent()).toMatchObject({ method: 'GET', url: '/api/pingcheck/log?id=t-1&after=1698' });
 		fetchMock.mockClear();
 		answer('{}');
 		await saveCheck('t-1', { intervalSec: 60 });
-		expect(sent()).toEqual({ method: 'PUT', url: '/_core/api/tunnels/t-1', body: { check: { intervalSec: 60 } } });
+		expect(sent()).toEqual({ method: 'PUT', url: '/api/tunnels/t-1', body: { check: { intervalSec: 60 } } });
 	});
 
 	it('setTunnelEnabled posts start or stop to the core path', async () => {
-		vi.stubEnv('VITE_CORE_TARGET', 'http://127.0.0.1:8090');
 		answer(null, 204);
 		await setTunnelEnabled('t-1', true);
-		expect(sent()).toEqual({ method: 'POST', url: '/_core/api/tunnels/t-1/start', body: undefined });
+		expect(sent()).toEqual({ method: 'POST', url: '/api/tunnels/t-1/start', body: undefined });
 		fetchMock.mockClear();
 		answer(null, 204);
 		await setTunnelEnabled('t-1', false);
-		expect(sent().url).toBe('/_core/api/tunnels/t-1/stop');
+		expect(sent().url).toBe('/api/tunnels/t-1/stop');
 	});
 
 	it('core reads go to the core path', async () => {
-		vi.stubEnv('VITE_CORE_TARGET', 'http://127.0.0.1:8090');
 		// Пример контракта ядра, его же сверяет awgm-proto.
 		const tunnel = readFileSync(new URL('../../../../../rust/crates/awgm-proto/testdata/tunnel.json', import.meta.url), 'utf-8');
 		answer(`[${tunnel}]`);
 		const [t] = await listCoreTunnels();
-		expect(sent().url).toBe('/_core/api/tunnels');
+		expect(sent().url).toBe('/api/tunnels');
 		expect(t).toMatchObject({ id: 't-7f3k2q', enabled: true, state: 'running', handshake: 1797800000, rx: 0, tx: 0, stale: false });
 		expect(t.check).toMatchObject({
 			settings: { enabled: true, intervalSec: 30, failThreshold: 3, excludeColos: ['DME'] },
@@ -158,6 +155,6 @@ describe('freevpn api', () => {
 		// Чистый роутер: ещё не загружен, но загрузится с первым туннелем.
 		answer('{"loaded":false,"available":true,"loadedVersion":null,"diskVersion":null,"restartNeeded":false}');
 		expect(await getKmodAvailable()).toBe(true);
-		expect(sent().url).toBe('/_core/api/kmod');
+		expect(sent().url).toBe('/api/kmod');
 	});
 });

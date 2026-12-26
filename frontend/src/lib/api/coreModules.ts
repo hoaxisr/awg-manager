@@ -1,6 +1,5 @@
 // Компоненты (модули ядра 3.0): список, каталог выпуска, установка — MODULES.md §4.
 import { coreFetch } from './core';
-import { corePath } from './coreBridge';
 
 export interface L10n {
 	ru: string;
@@ -8,6 +7,15 @@ export interface L10n {
 }
 
 export type ModuleState = 'stopped' | 'starting' | 'running' | 'waiting' | 'failed' | 'outdated';
+
+/** Пункт меню из манифеста; `section` объектом — новый раздел. */
+export interface MenuItem {
+	section: string | { id: string; label: L10n; icon: string };
+	id: string;
+	href: string;
+	label: L10n;
+	order: number;
+}
 
 export interface ModuleRow {
 	name: string;
@@ -27,7 +35,9 @@ export interface ModuleRow {
 	hookless?: boolean;
 	/** Пусто, пока над ним идёт операция. */
 	actions: string[];
-	menu: { href: string }[];
+	menu: MenuItem[];
+	/** Файл страницы: только у стороннего, у которого она есть; в адресе — версия. */
+	entry?: string;
 }
 
 export interface CatalogEntry {
@@ -144,14 +154,14 @@ export type KeepSettings = 'keep' | 'delete';
 const BASE = '/api/modules';
 
 function send<T = void>(path: string, body?: unknown, method = 'POST'): Promise<T> {
-	return coreFetch<T>(corePath(BASE + path), { method, body });
+	return coreFetch<T>(BASE + path, { method, body });
 }
 
 const one = (name: string) => `/${encodeURIComponent(name)}`;
 
-export const listModules = () => coreFetch<ModuleRow[]>(corePath(BASE));
+export const listModules = () => coreFetch<ModuleRow[]>(BASE);
 
-export const getCatalog = () => coreFetch<CatalogView>(corePath(`${BASE}/catalog`));
+export const getCatalog = () => coreFetch<CatalogView>(`${BASE}/catalog`);
 
 /** Набор одной операцией; `id` — её номер. */
 export const applySet = (install: string[], uninstall: { name: string; settings: KeepSettings }[]) =>

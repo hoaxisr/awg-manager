@@ -11,8 +11,8 @@ vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://router.local/') }) };
 });
-const nav = vi.hoisted(() => ({ after: [] as (() => void)[] }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn(), afterNavigate: (cb: () => void) => nav.after.push(cb) }));
+const nav = vi.hoisted(() => ({ after: [] as ((n: { to: null }) => void)[] }));
+vi.mock('$app/navigation', () => ({ goto: vi.fn(), afterNavigate: (cb: (n: { to: null }) => void) => nav.after.push(cb) }));
 
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import AppShell from './AppShell.svelte';
@@ -20,10 +20,8 @@ import AppShell from './AppShell.svelte';
 const children = createRawSnippet(() => ({ render: () => '<p>страница</p>' }));
 const props = {
 	authenticated: true,
-	authDisabled: false,
 	currentVersion: '3.0.0',
 	isPreRelease: false,
-	updateAvailable: false,
 	onOpenDonate: () => {},
 	children,
 };
@@ -52,7 +50,7 @@ describe('AppShell', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Панель настроек' }));
 		expect(screen.getByRole('navigation', { name: 'Главная навигация' }).classList).toContain('mobile-open');
 		expect(screen.getByRole('dialog')).toBeTruthy();
-		nav.after.forEach((cb) => cb());
+		nav.after.forEach((cb) => cb({ to: null }));
 		await Promise.resolve();
 		expect(screen.getByRole('navigation', { name: 'Главная навигация' }).classList).not.toContain('mobile-open');
 		expect(screen.queryByRole('dialog')).toBeNull();

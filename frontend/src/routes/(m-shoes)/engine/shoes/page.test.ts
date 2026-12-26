@@ -125,28 +125,20 @@ afterEach(() => {
 });
 
 describe('shoes page', () => {
-	it('module absent shows the plate and no sections', async () => {
-		h.getState.mockRejectedValue(new ApiError('not_found', 'm', 404));
-		h.getModel.mockRejectedValue(new ApiError('not_found', 'm', 404));
-		render(Page);
-		await flush();
-		expect(screen.getByRole('alert')).toHaveTextContent('Компонент «Маршрутизация» не установлен');
-		expect(screen.queryByRole('checkbox')).toBeNull();
-		expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
-
-		h.getState.mockResolvedValue(OFF);
-		h.getModel.mockResolvedValue(A);
-		await press(m.module_down_retry());
-		expect(screen.queryByRole('alert')).toBeNull();
-		expect(screen.getByText('a.example')).toBeInTheDocument();
-	});
-
-	it('a component that is starting says so', async () => {
+	it('a failed read is an ordinary load error', async () => {
 		h.getState.mockRejectedValue(new ApiError('module_unavailable', 'm', 503, { state: 'starting' }));
 		h.getModel.mockRejectedValue(new ApiError('module_unavailable', 'm', 503, { state: 'starting' }));
 		render(Page);
 		await flush();
-		expect(screen.getByRole('alert')).toHaveTextContent(m.module_down_starting({ title: 'Маршрутизация' }));
+		expect(screen.getAllByRole('button', { name: m.common_retry() })).not.toHaveLength(0);
+		expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
+
+		h.getState.mockResolvedValue(OFF);
+		h.getModel.mockResolvedValue(A);
+		for (const button of screen.getAllByRole('button', { name: m.common_retry() })) await fireEvent.click(button);
+		await flush();
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(screen.getByText('a.example')).toBeInTheDocument();
 	});
 
 	it('the switch works without the settings', async () => {

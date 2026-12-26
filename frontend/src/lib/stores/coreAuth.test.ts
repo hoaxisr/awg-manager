@@ -51,6 +51,18 @@ describe('coreAuth', () => {
 		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/status', '/api/auth/status']);
 	});
 
+	it('ответ check, отправленный до выхода, не возвращает вход', async () => {
+		await signedIn();
+		let reply!: (r: Response) => void;
+		fetchMock.mockReturnValueOnce(new Promise<Response>((done) => (reply = done)));
+		const late = coreAuth.check();
+		answer(204);
+		await coreAuth.logout();
+		reply(new Response(JSON.stringify(IN)));
+		expect(await late).toBe(false);
+		expect(get(coreAuth).authenticated).toBe(false);
+	});
+
 	it('has no dev bypass', async () => {
 		vi.stubEnv('DEV', true);
 		answer(200, OUT);
@@ -156,6 +168,18 @@ describe('coreAuth', () => {
 		fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
 		await failure(coreAuth.check());
 		expect(get(coreAuth)).toMatchObject({ authenticated: true, login: 'admin' });
+	});
+
+	// Мутация: выход запросы не отменяет → красный.
+	it('logout aborts requests in flight', async () => {
+		await signedIn();
+		answer(200, []);
+		await coreFetch('/api/tunnels');
+		const { signal } = fetchMock.mock.calls.at(-1)![1] as { signal: AbortSignal };
+		expect(signal.aborted).toBe(false);
+		answer(204);
+		await coreAuth.logout();
+		expect(signal.aborted).toBe(true);
 	});
 
 	it('logout: signed out only when the core has agreed', async () => {

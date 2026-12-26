@@ -79,7 +79,7 @@
     justify-content: center;
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 6px; /* ndw: radius-M */
+    border-radius: var(--radius-sm); /* как у Button */
     color: var(--ndwu-color-gray-40); /* ndw: button/icon-button/ndwu-icon-button.tokens.scss — flat */
     cursor: pointer;
     transition: background var(--t-fast) ease, color var(--t-fast) ease;

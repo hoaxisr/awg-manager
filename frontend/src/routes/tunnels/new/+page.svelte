@@ -1,279 +1,185 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
+	import { BODY_MAX, create, system, type SystemInfo, type TunnelCreate } from '$lib/api/tunnels';
+	import { ApiError } from '$lib/api/core';
+	import { tunnels } from '$lib/stores/tunnels';
 	import { notifications } from '$lib/stores/notifications';
-	import { notifyActionFailure } from '$lib/utils/failure';
-	import { PageContainer } from '$lib/components/layout';
-	import { BackLink, Button, RadioGroup } from '$lib/components/ui';
+	import { PageContainer, PageHeader } from '$lib/components/layout';
+	import { Button, Dropdown, Input } from '$lib/components/ui';
 	import TunnelConfigImportPanel, {
 		type TunnelImportTab
 	} from '$lib/components/tunnels/TunnelConfigImportPanel.svelte';
 	import { decodeVpnLink, isVpnLink, vpnLinkUnsupportedPortalReason } from '$lib/utils/vpnlink';
 	import { autoBackend, backendLabel, backendUnavailable, type TunnelBackend } from '$lib/utils/backendAvailability';
-	import { importAndEnable } from '$lib/utils/tunnelActions';
-	import { systemInfo as systemInfoStore } from '$lib/stores/system';
+	import { failureText, notifyFailure } from '$lib/utils/failure';
 	import { tunnelNameError } from '$lib/utils/tunnelName';
-	import { m } from '$lib/i18n';
+	import { m, uiText, type UiText } from '$lib/i18n';
 
-	function normalizeTunnelImportTab(raw: string | null): TunnelImportTab {
-		if (raw === 'file' || raw === 'paste' || raw === 'vpn') return raw;
-		if (raw === 'phobos') return raw;
-		if (raw === 'link') return 'vpn';
-		return 'file';
-	}
+	const tab = $page.url.searchParams.get('tab');
 
-	const initialTab = normalizeTunnelImportTab($page.url.searchParams.get('tab'));
-
-	let loading = $state(false);
-	let left = false;
-	onDestroy(() => (left = true));
+	let activeTab = $state<TunnelImportTab>(tab === 'paste' ? 'paste' : tab === 'vpn' || tab === 'link' ? 'vpn' : 'file');
 	let importContent = $state('');
-	let importName = $state('');
-	let activeTab = $state<TunnelImportTab>(initialTab);
+	let name = $state('');
 	let vpnPasteInput = $state('');
 	let linkPreview = $state('');
 	/** Вид, выбранный руками; null — решает панель. */
-	let pickedBackend = $state<TunnelBackend | null>(null);
-	let obfInstallUrl = $state('');
+	let picked = $state<TunnelBackend | null>(null);
+	let info = $state<SystemInfo | null>(null);
+	let busy = $state(false);
+	/** Почему не добавлен: отказ ядра или самой формы. */
+	let refused = $state<UiText>('');
+	let left = false;
+	onDestroy(() => (left = true));
 
-	let isObf = $derived(activeTab === 'phobos');
-	let nameError = $derived(tunnelNameError(importName));
-
-	const sysInfo = $derived($systemInfoStore.data);
-	const nativewgOff = $derived(backendUnavailable('nativewg', sysInfo));
-	const kernelOff = $derived(backendUnavailable('kernel', sysInfo));
-	// Phobos ведёт только прошивка: WireGuard ходит в локальный релей.
-	const backend = $derived<TunnelBackend>(isObf ? 'nativewg' : (pickedBackend ?? autoBackend(sysInfo)));
-	const canPick = $derived(!isObf && sysInfo !== null && !nativewgOff && !kernelOff);
-	const unavailable = $derived<TunnelBackend | null>(nativewgOff ? 'nativewg' : kernelOff ? 'kernel' : null);
-	const canImport = $derived(!nameError && (!!importContent.trim() || (isObf && !!obfInstallUrl.trim())));
-
-	// Sync activeTab → URL (?tab=). Mirrors what canonical Tabs urlParam
-	// does — kept inline because this page uses a custom div-based tab UI.
-	$effect(() => {
-		const t = activeTab;
-		const sp = new URLSearchParams($page.url.search);
-		if (t === 'file') {
-			sp.delete('tab');
-		} else {
-			sp.set('tab', t === 'vpn' ? 'vpn' : t);
-		}
-		const nextSearch = sp.toString();
-		if (nextSearch === $page.url.searchParams.toString()) return;
-		const target = $page.url.pathname + (nextSearch ? `?${nextSearch}` : '') + $page.url.hash;
-		void goto(target, { replaceState: true, keepFocus: true, noScroll: true });
+	// Ответ ждёт и «Добавить»: вид ядро само не выбирает.
+	let infoReady: Promise<unknown> = Promise.resolve();
+	onMount(() => {
+		infoReady = system().then((s) => (info = s)).catch(() => null);
 	});
 
-	function handleFileLoaded(file: File) {
-		if (!importName) {
-			importName = file.name.replace(/\.conf$/i, '');
-		}
-	}
+	const nameError = $derived(tunnelNameError(name.trim()));
+	const nativewgOff = $derived(backendUnavailable('nativewg', info));
+	const kernelOff = $derived(backendUnavailable('kernel', info));
+	const canPick = $derived(info !== null && !nativewgOff && !kernelOff);
+	const nothing = $derived(!!nativewgOff && !!kernelOff);
+	const off = $derived(
+		(['nativewg', 'kernel'] as const)
+			.map((backend) => ({ backend, reason: backend === 'nativewg' ? nativewgOff : kernelOff }))
+			.filter((x) => x.reason),
+	);
+	const backend = $derived<TunnelBackend>((canPick && picked) || autoBackend(info));
 
-	/** Импорт из сырого текста (.conf или vpn:// с клиентским конфигом). Обновляет importContent после успешного декода vpn:// */
-	async function executeImport(rawContent: string) {
-		let content = rawContent.trim();
-		if (nameError) return;
-		if (!content && !(activeTab === 'phobos' && obfInstallUrl.trim())) {
-			notifications.error(
-				isObf
-					? m.tunnel_edit_new_paste_obf()
-					: m.tunnel_edit_new_paste_any()
-			);
+	async function add(): Promise<void> {
+		if (busy || nameError || nothing) return;
+		let content = importContent.trim();
+		if (!content) {
+			refused = () => m.tunnel_edit_new_paste_any();
 			return;
 		}
-
-		// Вкладка Phobos: конфиг без [instance] — это обычный WireGuard, из него
-		// получился бы туннель без релея, падающий на старте с чужой ошибкой.
-		// Install-ссылку проверяет бэкенд — её содержимого мы здесь не видим.
-		if (activeTab === 'phobos' && content && !content.toLowerCase().startsWith('phobos://') && !/^\s*\[instance\]/im.test(content)) {
-			notifications.error(m.tunnel_edit_new_phobos_needs_instance());
-			return;
-		}
-
-		if (!isObf && isVpnLink(content)) {
+		let title = name.trim();
+		if (isVpnLink(content)) {
 			const unsupported = vpnLinkUnsupportedPortalReason(content);
 			if (unsupported) {
-				notifications.error(unsupported);
+				refused = unsupported;
 				return;
 			}
 			try {
-				const result = decodeVpnLink(content);
-				content = result.config;
-				if (result.name && !importName) {
-					importName = result.name;
-				}
+				const link = decodeVpnLink(content);
+				content = link.config;
+				title ||= link.name;
 			} catch (e) {
-				notifyActionFailure(m.tunnel_edit_new_vpn_decode_error(), e);
+				refused = () => failureText(m.tunnel_edit_new_vpn_decode_error(), e);
 				return;
 			}
 		}
+		title ||= m.tunnel_new_default_name();
 
-		importContent = content;
-
-		loading = true;
-		const tunnel = await importAndEnable({
-			content: content || undefined,
-			name: importName,
+		busy = true;
+		refused = '';
+		await infoReady;
+		const body: TunnelCreate = {
+			name: title,
+			enabled: true,
 			backend,
-			installUrl: isObf ? obfInstallUrl.trim() || undefined : undefined
-		});
-		loading = false;
-		// Импорт идёт секунды: ушли со страницы — обратно не тащим.
-		if (tunnel && !left) void goto(`/tunnels/${tunnel.id}`);
+			// У nativewg маршрут по умолчанию ядро запрещает.
+			defaultRoute: backend === 'kernel',
+			wan: 'auto',
+			conf: content,
+		};
+		if (new Blob([JSON.stringify(body)]).size > BODY_MAX) {
+			refused = () => m.tunnel_new_conf_too_large();
+			busy = false;
+			return;
+		}
+		try {
+			const { id } = await create(body);
+			notifications.success(m.tunnel_added_on({ name: title }));
+			await tunnels.refetch();
+			// Ушли со страницы, пока шёл запрос, — обратно не тащим.
+			if (!left) void goto(`/tunnels/${id}`);
+		} catch (e) {
+			busy = false;
+			// Отказ ядра — его словами; оборванный запрос мог туннель и добавить.
+			const known = e instanceof ApiError;
+			if (left) notifyFailure((reason) => (known ? m.tunnel_import_failed({ reason }) : m.tunnel_new_add_unknown()), e);
+			else refused = known ? e.message : () => m.tunnel_new_add_unknown();
+		}
 	}
-
-	async function handleImport() {
-		await executeImport(importContent);
-	}
-
 </script>
 
 <svelte:head>
 	<title>{m.tunnel_edit_new_page_title()}</title>
 </svelte:head>
 
-<PageContainer>
-<div class="page-header">
-	<BackLink href="/tunnels" />
-	<h2 class="page-title">{m.tunnel_edit_new_heading()}</h2>
-</div>
+<PageContainer width="narrow">
+	<PageHeader title={m.tunnel_edit_new_heading()} description={m.tunnel_edit_new_supported_hint()} backTo="/tunnels" />
 
-<form
-	class="import-container"
-	onsubmit={(e) => {
-		e.preventDefault();
-		void handleImport();
-	}}
->
-	<TunnelConfigImportPanel
-		variant="page"
-		bind:importContent
-		bind:activeTab
-		bind:vpnPasteInput
-		bind:linkPreview
-		obfuscatorTabs
-		bind:obfInstallUrl
-		onfileloaded={(file) => handleFileLoaded(file)}
-		onregularconfig={(meta) => {
-			if (meta.suggestedName && !importName) importName = meta.suggestedName;
+	<form
+		onsubmit={(e) => {
+			e.preventDefault();
+			void add();
 		}}
-	/>
+	>
+		<section class="kv-section">
+			<h2 class="kv-title">{m.tunnel_new_conf_title()}</h2>
+			<TunnelConfigImportPanel
+				bind:importContent
+				bind:activeTab
+				bind:vpnPasteInput
+				bind:linkPreview
+				urlParam="tab"
+				onfileloaded={(file) => (name ||= file.name.replace(/\.conf$/i, ''))}
+				onregularconfig={(meta) => (name ||= meta.suggestedName ?? '')}
+			/>
+		</section>
 
-	{#if !isObf}
-		<p class="form-hint">{m.tunnel_edit_new_supported_hint()}</p>
-	{/if}
-
-	<div class="name-field">
-		<label class="name-label" for="import-name">{m.tunnel_edit_name_label()}</label>
-		<input
-			type="text"
-			id="import-name"
-			class="field-input"
-			class:is-error={!!nameError}
-			bind:value={importName}
-			placeholder={m.tunnel_edit_name_placeholder()}
-		/>
-		<p class="error-text" class:visible={!!nameError}>{nameError}</p>
-	</div>
-
-	{#if canPick || unavailable}
-		<!-- Добавить нечем — причина видна сразу, а не под раскрытием. -->
-		<details class="kv-more" open={!!nativewgOff && (isObf || !!kernelOff)}>
-			<summary>{m.tunnel_edit_advanced()}</summary>
-			<div class="advanced-body">
+		<section class="kv-section">
+			<h2 class="kv-title">{m.tunnel_new_tunnel_title()}</h2>
+			<div class="kv-fields">
+				<Input
+					id="import-name"
+					label={m.tunnel_edit_name_label()}
+					placeholder={m.tunnel_edit_name_placeholder()}
+					error={nameError}
+					fullWidth
+					bind:value={name}
+				/>
 				{#if canPick}
-					<RadioGroup
+					<Dropdown
 						label={m.tunnel_edit_kind()}
-						name="tunnel-backend"
 						value={backend}
 						options={[
 							{ value: 'nativewg', label: backendLabel('nativewg') },
 							{ value: 'kernel', label: backendLabel('kernel') },
 						]}
-						onchange={(v) => (pickedBackend = v as TunnelBackend)}
+						hint={(backend === 'nativewg' ? m.tunnel_edit_backend_nativewg_desc() : m.tunnel_edit_backend_kernel_desc()) +
+							(picked ? '' : ` ${m.tunnel_edit_kind_auto()}.`)}
+						fullWidth
+						onchange={(v) => (picked = v as TunnelBackend)}
 					/>
-					<p class="kind-note">
-						{backend === 'nativewg' ? m.tunnel_edit_backend_nativewg_desc() : m.tunnel_edit_backend_kernel_desc()}
-						{#if !pickedBackend}{m.tunnel_edit_kind_auto()}.{/if}
-					</p>
-				{:else if unavailable}
-					<p class="kind-off">{m.tunnel_edit_kind_unavailable({ name: backendLabel(unavailable), reason: unavailable === 'nativewg' ? nativewgOff : kernelOff })}</p>
-					{#if unavailable === 'kernel' && sysInfo?.kernelModuleExists && sysInfo.kernelModuleLoadError}
-						<details class="kind-details">
-							<summary>{m.failure_details()}</summary>
-							{sysInfo.kernelModuleLoadError}
-						</details>
-					{/if}
 				{/if}
+				{#each off as x (x.backend)}
+					<p class="kv-desc">{m.tunnel_edit_kind_unavailable({ name: backendLabel(x.backend), reason: x.reason })}</p>
+				{/each}
 			</div>
-		</details>
-	{/if}
+		</section>
 
-	<div class="submit">
-		<Button variant="primary" size="md" type="submit" disabled={!canImport} {loading}>
+		{#if refused}
+			<p class="refused" role="alert">{uiText(refused)}</p>
+		{/if}
+		<Button variant="primary" size="md" type="submit" disabled={!!nameError || nothing || !importContent.trim()} loading={busy}>
 			{m.tunnel_edit_add_button()}
 		</Button>
-	</div>
-</form>
+	</form>
 </PageContainer>
 
 <style>
-	.page-header {
-		justify-content: flex-start;
-	}
-
-	.import-container {
-		max-width: 700px;
-		margin: 0 auto;
-	}
-
-	.form-hint {
-		margin: 12px 0 0;
-		font-size: 12px;
-		color: var(--color-text-muted);
-	}
-
-	.name-field {
-		margin-top: 20px;
-	}
-
-	.name-label {
-		display: block;
-		margin-bottom: 6px;
+	.refused {
+		margin: 0 0 12px;
 		font-size: 13px;
-		font-weight: 500;
-		color: var(--color-text-secondary);
-	}
-
-	.advanced-body {
-		padding: 12px 16px;
-		border-radius: 8px;
-		background: var(--color-bg-tertiary);
-	}
-
-	.kind-note,
-	.kind-off,
-	.kind-details {
-		margin: 8px 0 0;
-		font-size: 13px;
-		color: var(--color-text-muted);
-	}
-
-	.kind-off {
-		margin: 0;
-	}
-
-	.kind-details {
+		color: var(--color-error);
 		overflow-wrap: anywhere;
-	}
-
-	.kind-details summary {
-		cursor: pointer;
-	}
-
-	.submit {
-		margin-top: 20px;
 	}
 </style>

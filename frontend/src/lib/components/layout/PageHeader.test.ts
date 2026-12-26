@@ -1,13 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
 const nav = await vi.hoisted(async () => {
 	const { writable } = await import('svelte/store');
-	return { page: writable({ url: new URL('http://r/routing?tab=policy') }) };
+	return { page: writable({ url: new URL('http://r/updates') }) };
 });
 vi.mock('$app/stores', () => ({ page: nav.page }));
 
+vi.mock('$lib/api/coreModules', () => ({
+	listModules: () =>
+		Promise.resolve([
+			{ name: 'x-foo', state: 'running', menu: [{ section: 'system', id: 'foo', href: '/x/foo', label: { ru: 'Свой', en: 'Own' }, order: 1 }] },
+		]),
+}));
+
+import { locale } from '$lib/i18n';
 import PageHeader from './PageHeader.svelte';
 
 afterEach(() => cleanup());
@@ -17,12 +25,22 @@ const h1 = () => screen.getByRole('heading', { level: 1 }).textContent;
 describe('PageHeader', () => {
 	it('без title — название пункта меню, оно же в заголовке окна; следует за адресом', async () => {
 		render(PageHeader);
-		expect(h1()).toBe('Политики доступа');
-		expect(document.title).toBe('Политики доступа - AWG Manager');
-		nav.page.set({ url: new URL('http://r/routing?tab=geodata') });
+		expect(h1()).toBe('Обновления и компоненты');
+		expect(document.title).toBe('Обновления и компоненты - AWG Manager');
+		nav.page.set({ url: new URL('http://r/external-access') });
 		await tick();
-		expect(h1()).toBe('Гео-данные');
-		expect(document.title).toBe('Гео-данные - AWG Manager');
+		expect(h1()).toBe('Доступ из интернета');
+		expect(document.title).toBe('Доступ из интернета - AWG Manager');
+	});
+
+	it('страница компонента — подпись манифеста на текущем языке, и на вложенном адресе', async () => {
+		nav.page.set({ url: new URL('http://r/x/foo/bar') });
+		render(PageHeader);
+		await waitFor(() => expect(h1()).toBe('Свой'));
+		locale.set('en');
+		await tick();
+		expect(h1()).toBe('Own');
+		locale.set('ru');
 	});
 
 	it('своё название страницы вне меню важнее', () => {

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { locale, m } from '$lib/i18n';
-import { apiErrorMessage, errorReason, errorText, moduleDown, warningText } from './errors';
+import { apiErrorMessage, errorReason, errorText, warningText } from './errors';
 
 // Коды отказов — в `error.rs`, коды `protonErrorCode` и `protonMoveErrorCode` из `/state` — в `proton_http.rs`.
 const source = (file: string) => readFileSync(new URL(`../../../../../rust/crates/awgm-mod-freevpn/src/${file}`, import.meta.url), 'utf-8');
@@ -15,15 +15,7 @@ const moduleCodes = [
 afterEach(() => locale.set('ru'));
 
 describe('freevpn errors', () => {
-	it('moduleDown tells absent from stopped', () => {
-		expect(moduleDown(new ApiError('not_found', 'm', 404))).toBe('absent');
-		expect(moduleDown(new ApiError('module_unavailable', 'm', 503, { state: 'failed' }))).toBe('stopped');
-		// Ядро ещё запускается, модуль отказал, связи нет — обычная ошибка загрузки.
-		expect(moduleDown(new ApiError('unavailable', 'm', 503))).toBeNull();
-		expect(moduleDown(new ApiError('freevpn.scanner_unavailable', 'm', 503))).toBeNull();
-		expect(moduleDown(new TypeError('fetch failed'))).toBeNull();
-		expect(moduleDown(null)).toBeNull();
-	});
+
 
 	it('every module code has its own text without the code or the server message', () => {
 		expect(moduleCodes.length).toBeGreaterThan(15);

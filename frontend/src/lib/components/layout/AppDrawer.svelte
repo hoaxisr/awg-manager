@@ -2,23 +2,22 @@
      справка, поддержка проекта; внизу версия и выход. -->
 <script lang="ts">
 	import { afterNavigate, goto } from '$app/navigation';
-	import { SideDrawer, SegmentedControl, Button } from '$lib/components/ui';
+	import { Button, Dropdown, SegmentedControl, SideDrawer } from '$lib/components/ui';
 	import type { SegmentedOption } from '$lib/components/ui/segmentedControl';
 	import { m, locale, LOCALES, LOCALE_LABELS, type Locale } from '$lib/i18n';
+	import { logoutIntent } from '$lib/stores/logoutIntent';
 	import { theme, type ThemeModePreference } from '$lib/stores/theme';
 	import { handleVersionBadgeClick } from '$lib/utils/versionBadgeEasterEgg';
-	import { logoutRequest } from '$lib/stores/logoutRequest';
 
 	interface Props {
 		open: boolean;
 		onClose: () => void;
-		authDisabled: boolean;
 		currentVersion: string;
 		isPreRelease: boolean;
 		onOpenDonate: () => void;
 	}
 
-	let { open, onClose, authDisabled, currentVersion, isPreRelease, onOpenDonate }: Props = $props();
+	let { open, onClose, currentVersion, isPreRelease, onOpenDonate }: Props = $props();
 
 	const localeOptions: SegmentedOption<Locale>[] = LOCALES.map((value) => ({ value, label: LOCALE_LABELS[value] }));
 	const themeOptions = $derived<{ value: ThemeModePreference; label: string }[]>([
@@ -27,18 +26,17 @@
 		{ value: 'dark', label: m.drawer_theme_dark() },
 	]);
 
-	// Любой завершённый переход снимает просьбу: и сам выход (`/logout` её уже прочла),
-	// и обычный — после «Остаться» в вопросе страницы.
-	afterNavigate(() => {
-		logoutRequest.pending = false;
-	});
-
 	/** Выход — переход: страница, которую нельзя бросить молча, спросит, как при любом уходе. */
 	function logout() {
 		onClose();
-		logoutRequest.pending = true;
+		logoutIntent.asked = true;
 		void goto('/logout');
 	}
+
+	// Переход завершился не на выход («Остаться», потом другой раздел) — просьба забыта.
+	afterNavigate(({ to }) => {
+		if (to?.url.pathname !== '/logout') logoutIntent.asked = false;
+	});
 </script>
 
 <SideDrawer {open} {onClose} title={m.header_panel()} width={384}>
@@ -53,21 +51,16 @@
 			/>
 		</div>
 
-		<label class="field">
-			<span class="field-label">{m.drawer_theme()}</span>
-			<select
-				value={$theme.preference}
-				onchange={(e) => theme.setMode(e.currentTarget.value as ThemeModePreference)}
-			>
-				{#each themeOptions as option (option.value)}
-					<option value={option.value}>{option.label}</option>
-				{/each}
-			</select>
-		</label>
+		<Dropdown
+			label={m.drawer_theme()}
+			value={$theme.preference}
+			options={themeOptions}
+			onchange={(mode) => theme.setMode(mode)}
+		/>
 
 		<nav class="links">
 			<a class="kv-link" href="/terms" onclick={onClose}>{m.drawer_terms()}</a>
-			<button type="button" class="kv-link" onclick={onOpenDonate}>{m.header_donate()}</button>
+			<Button variant="link" onclick={onOpenDonate}>{m.header_donate()}</Button>
 		</nav>
 
 		<div class="spacer"></div>
@@ -82,9 +75,7 @@
 			>v{currentVersion}</button>
 		{/if}
 
-		{#if !authDisabled}
-			<Button variant="primary" fullWidth onclick={logout}>{m.header_logout()}</Button>
-		{/if}
+		<Button variant="primary" fullWidth onclick={logout}>{m.header_logout()}</Button>
 	</div>
 </SideDrawer>
 

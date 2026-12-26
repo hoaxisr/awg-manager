@@ -2,7 +2,7 @@
 	// Вставка руками: по HTTP браузер буфер обмена странице не отдаёт, а на телефоне нет и сочетания клавиш.
 	import { untrack } from 'svelte';
 	import { m } from '$lib/i18n';
-	import { Button, Modal } from '$lib/components/ui';
+	import { Button, Input, Modal } from '$lib/components/ui';
 
 	interface Props {
 		/** Уже прочитанный текст, если связь пропала до отправки. */
@@ -16,13 +16,12 @@
 	let { initial, ready, onsend, onclose }: Props = $props();
 
 	let text = $state(untrack(() => initial));
-	const id = $props.id();
 </script>
 
 <Modal open title={m.m_terminal_paste()} {onclose}>
-	<label for={id}>{m.m_terminal_paste_label()}</label>
-	<!-- svelte-ignore a11y_autofocus -->
-	<textarea {id} class="field-textarea" rows="6" bind:value={text} autocomplete="off" spellcheck="false" autofocus></textarea>
+	<div class="paste">
+		<Input label={m.m_terminal_paste_label()} rows={6} bind:value={text} autocomplete="off" spellcheck={false} autofocus />
+	</div>
 	{#if !ready}<p role="status">{m.m_terminal_wait_connection()}</p>{/if}
 	{#snippet actions()}
 		<Button size="md" onclick={onclose}>{m.common_cancel()}</Button>
@@ -33,9 +32,8 @@
 </Modal>
 
 <style>
-	textarea {
+	.paste :global(textarea) {
 		font-family: var(--font-mono);
-		resize: vertical;
 	}
 
 	p {

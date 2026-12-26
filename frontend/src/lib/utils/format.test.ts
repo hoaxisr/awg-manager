@@ -1,16 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-	formatBitRate,
-	formatByteRate,
-	formatBytes,
-	formatBytesStable,
-	formatMbps,
-	formatDate,
-	formatDuration,
-	formatRelativeTime,
-	formatUptimeClock,
-	glueUnits,
-} from './format';
+import { formatBytes, formatDate, formatRelativeTime, glueUnits } from './format';
 import { locale } from '$lib/i18n';
 
 afterEach(() => {
@@ -26,20 +15,6 @@ describe('formatDate', () => {
 
 	it('читаемая дата форматируется', () => {
 		expect(formatDate('2026-09-06T12:00:00Z')).not.toBe('—');
-	});
-});
-
-describe('formatBytesStable', () => {
-	it('всегда один знак после запятой — строка не прыгает по ширине', () => {
-		expect(formatBytesStable(1.5 * 1024 * 1024)).toBe('1,5 МБ');
-		expect(formatBytesStable(1.53 * 1024 * 1024)).toBe('1,5 МБ');
-		expect(formatBytesStable(12 * 1024 * 1024)).toBe('12,0 МБ');
-		expect(formatBytesStable(2 * 1024 ** 3)).toBe('2,0 ГБ');
-	});
-
-	it('ноль и отрицательное — «0,0 Б»', () => {
-		expect(formatBytesStable(0)).toBe('0,0 Б');
-		expect(formatBytesStable(-5)).toBe('0,0 Б');
 	});
 });
 
@@ -94,42 +69,6 @@ describe('formatRelativeTime', () => {
 	});
 });
 
-describe('formatDuration', () => {
-	it.each([
-		[45, '45 сек', '45 s'],
-		[125, '2 мин', '2 min'],
-		[3 * 3600 + 7 * 60, '3 ч 7 мин', '3 h 7 min'],
-		[2 * 86400 + 5 * 3600, '2 д 5 ч', '2 d 5 h'],
-	])('%i с → «%s» / «%s»', (sec, ru, en) => {
-		expect(formatDuration(sec)).toBe(ru);
-		locale.set('en');
-		expect(formatDuration(sec)).toBe(en);
-	});
-});
-
-describe('скорости', () => {
-	it('formatByteRate: единица в секунду на языке интерфейса', () => {
-		expect(formatByteRate(0)).toBe('0,0 Б/с');
-		expect(formatByteRate(1536)).toBe('1,5 КБ/с');
-		locale.set('en');
-		expect(formatByteRate(0)).toBe('0.0 B/s');
-		expect(formatByteRate(1536)).toBe('1.5 KB/s');
-	});
-
-	it('formatBitRate', () => {
-		expect(formatBitRate(0)).toBe('0 бит/с');
-		expect(formatBitRate(100)).toBe('800 бит/с');
-		expect(formatBitRate(125_000)).toBe('1 Мбит/с');
-		expect(formatBitRate(250_000_000)).toBe('2 Гбит/с');
-		// Разделитель — как у байтов: «1,5 Мбит/с» рядом с «1,5 МБ».
-		expect(formatBitRate(187_500)).toBe('1,5 Мбит/с');
-		locale.set('en');
-		expect(formatBitRate(0)).toBe('0 bit/s');
-		expect(formatBitRate(1_250)).toBe('10 kbit/s');
-		expect(formatBitRate(125_000)).toBe('1 Mbit/s');
-	});
-});
-
 describe('форматы даты и времени следуют языку интерфейса', () => {
 	it('ru-RU по умолчанию, en-GB в английском', () => {
 		const ts = '2026-09-06T08:05:09Z';
@@ -138,18 +77,6 @@ describe('форматы даты и времени следуют языку и
 		locale.set('en');
 		expect(formatDate(ts)).toContain('/');
 		expect(formatDate(ts)).not.toBe(ru);
-	});
-});
-
-describe('formatUptimeClock', () => {
-	it('до суток — часы:минуты:секунды', () => {
-		expect(formatUptimeClock(71168)).toBe('19:46:08');
-	});
-
-	it('от суток — с днями', () => {
-		expect(formatUptimeClock(3 * 86400 + 4 * 3600 + 12 * 60)).toBe('3 д 04:12:00');
-		locale.set('en');
-		expect(formatUptimeClock(3 * 86400 + 4 * 3600 + 12 * 60)).toBe('3 d 04:12:00');
 	});
 });
 
@@ -163,14 +90,6 @@ describe('formatBytes', () => {
 		locale.set('en');
 		expect(formatBytes(1.69 * 1024 ** 3)).toBe('1.69 GB');
 		expect(formatBytes(2048, 0)).toBe('2 KB');
-	});
-});
-
-describe('formatMbps', () => {
-	it('три значащие цифры и разделитель языка', () => {
-		expect([0, 5.234, 12.5, 940.6].map(formatMbps)).toEqual(['0,00', '5,23', '12,5', '941']);
-		locale.set('en');
-		expect(formatMbps(12.5)).toBe('12.5');
 	});
 });
 

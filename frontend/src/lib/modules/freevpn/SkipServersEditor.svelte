@@ -89,7 +89,7 @@
 		{#if quick.length > 0}
 			<div class="kv-links">
 				{#each quick as c (c)}
-					<button type="button" class="kv-link" disabled={saving} onclick={() => add(c)}>+ {skipLabel([c], locale)}</button>
+					<Button variant="link" disabled={saving} onclick={() => add(c)}>+ {skipLabel([c], locale)}</Button>
 				{/each}
 			</div>
 		{/if}

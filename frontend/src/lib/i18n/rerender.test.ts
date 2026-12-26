@@ -1,7 +1,8 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
-import { flushSync } from 'svelte';
-import LoginForm from '$lib/components/LoginForm.svelte';
+import { createRawSnippet, flushSync } from 'svelte';
+import Login from '$lib/components/layout/Login.svelte';
+import { coreAuth } from '$lib/stores/coreAuth';
 import ConfirmModal from '$lib/components/ui/ConfirmModal.svelte';
 import { locale } from './index';
 
@@ -11,8 +12,10 @@ afterEach(() => {
 });
 
 describe('переведённые компоненты перерисовываются при смене языка', () => {
-	it('LoginForm', () => {
-		render(LoginForm);
+	it('Login', async () => {
+		vi.stubGlobal('fetch', async () => new Response('{"authenticated":false,"methods":["router","entware"]}'));
+		await coreAuth.check();
+		render(Login, { children: createRawSnippet(() => ({ render: () => '<p></p>' })) });
 		expect(screen.getByRole('button', { name: 'Войти' })).toBeTruthy();
 		expect(screen.getByLabelText('Логин')).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Роутер' })).toBeTruthy();
@@ -23,7 +26,7 @@ describe('переведённые компоненты перерисовыва
 		expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy();
 		expect(screen.getByLabelText('Username')).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Router' })).toBeTruthy();
-		expect(screen.getByRole('link', { name: 'terms of use' })).toBeTruthy();
+		vi.unstubAllGlobals();
 	});
 
 	it('ConfirmModal: дефолтные подписи следуют языку, переданные — нет', () => {

@@ -26,7 +26,7 @@ describe('shoes errors: a refused request', () => {
 			'shoes.exited': 'Движок остановился и не запустился снова',
 			'shoes.controller': 'Состояние движка неизвестно',
 			'shoes.ndms': 'Роутер не принял часть настроек',
-			'shoes.core': 'Нет связи с ядром',
+			'shoes.core': 'Нет связи с AWG Manager',
 			'shoes.not_ready': 'Движок не установлен или не подходит',
 			'shoes.right_unavailable': 'Не удалось проверить, свободен ли FIRC. Повторите',
 			'shoes.firc_not_released': 'FIRC ещё не освободил маршруты. Включите ещё раз',

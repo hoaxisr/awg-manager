@@ -35,6 +35,9 @@ jobs:
       - name: Build frontend
         run: ./scripts/build-frontend.sh
 
+      - name: CSP и версия оболочки
+        run: node scripts/check-ui-build.mjs frontend
+
       - name: Upload frontend build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

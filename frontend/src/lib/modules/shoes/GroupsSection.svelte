@@ -51,7 +51,7 @@
 		{@const said = now ? note(now.id, live ? now.delayMs : null) : ''}
 		<tr>
 			<td class="main">
-				<button type="button" class="kv-link" onclick={() => onopen(g.tag)}>{titleOf(g)}</button>
+				<Button variant="link" onclick={() => onopen(g.tag)}>{titleOf(g)}</Button>
 				<small>{g.members.map((id) => tunnelName(id, tunnels)).join(', ')}</small>
 				{#if error?.index === i}<small class="bad">{error.text}</small>{/if}
 			</td>

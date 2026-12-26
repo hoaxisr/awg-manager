@@ -80,7 +80,7 @@
 		min-width: var(--dropdown-menu-min-width, 210px);
 		padding: 4px;
 		border: 1px solid var(--color-border);
-		border-radius: 8px;
+		border-radius: var(--radius);
 		background: var(--color-bg-secondary);
 		box-shadow: var(--dropdown-menu-shadow, 0 8px 24px rgba(0, 0, 0, 0.2));
 	}

@@ -1,35 +1,22 @@
-<!-- Боковое меню разделов (стиль веб-интерфейса роутера): шесть разделов, сворачивается до иконок;
+<!-- Боковое меню разделов (стиль веб-интерфейса роутера): разделы ядра и компонентов, сворачивается до иконок;
      на узком экране выезжает поверх страницы. -->
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { m } from '$lib/i18n';
+	import { locale, m } from '$lib/i18n';
 	import { NdwIcon } from '$lib/components/ui';
+	import { modules } from '$lib/stores/modules';
 	import { navCollapsed } from '$lib/stores/navCollapsed';
-	import { watchFircStatus } from '$lib/stores/firc';
-	import { subscriptionsAvailable } from '$lib/stores/subscriptionsAvailability';
-	import { NAV_SECTIONS, activeNavItemId } from './navMenu';
+	import { NAV_SECTIONS, activeNavItem, buildMenu } from './navMenu';
 
 	interface Props {
 		mobileOpen: boolean;
 		onCloseMobile: () => void;
-		updateAvailable: boolean;
 	}
 
-	let { mobileOpen, onCloseMobile, updateAvailable }: Props = $props();
+	let { mobileOpen, onCloseMobile }: Props = $props();
 
-	// Меню видно на любой странице: без этого статус firc знали бы только «Туннели» и «Маршрутизация».
-	$effect(() => watchFircStatus());
-
-	const sections = $derived(
-		NAV_SECTIONS.map((section) => ({
-			...section,
-			// Пока доступность грузится — пункт виден, чтобы меню не мигало.
-			items: section.items.filter(
-				(item) => item.when !== 'subscriptions' || $subscriptionsAvailable === 'available' || $subscriptionsAvailable === 'loading',
-			),
-		})).filter((section) => section.items.length > 0),
-	);
-	const activeId = $derived(activeNavItemId($page.url));
+	const sections = $derived(buildMenu(NAV_SECTIONS, $modules.data ?? [], locale.current));
+	const active = $derived(activeNavItem(sections, $page.url));
 	// На телефоне меню всегда полное: свёрнутый вид — только для широкого экрана.
 	const mini = $derived($navCollapsed && !mobileOpen);
 
@@ -56,17 +43,14 @@
 					<NdwIcon name={section.icon} />
 					<span>{section.label()}</span>
 				</div>
-				{#each section.items as item (item.id)}
+				{#each section.items as item}
 					<a
 						class="item"
 						href={item.href}
-						aria-current={item.id === activeId ? 'page' : undefined}
+						aria-current={item === active ? 'page' : undefined}
 						onclick={() => mobileOpen && onCloseMobile()}
 					>
 						{item.label()}
-						{#if item.id === 'updates' && updateAvailable}
-							<span class="update-dot" data-update-dot aria-hidden="true"></span>
-						{/if}
 					</a>
 				{/each}
 			{/if}
@@ -138,14 +122,6 @@
 	.item:hover,
 	.item[aria-current='page'] {
 		background: var(--color-bg-hover);
-	}
-
-	.update-dot {
-		width: 8px;
-		height: 8px;
-		margin-left: auto;
-		border-radius: 50%;
-		background: var(--color-accent);
 	}
 
 	.hide {

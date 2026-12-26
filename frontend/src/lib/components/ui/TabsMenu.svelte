@@ -15,6 +15,7 @@
 <div class="dropdown" class:align-left={align === 'left'} class:align-right={align === 'right'}>
     {#each items as item (item.id)}
         <button
+            type="button"
             class="dropdown-item"
             class:active={item.id === active}
             onclick={() => onselect(item.id)}

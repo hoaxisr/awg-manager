@@ -77,11 +77,3 @@ const WARNINGS: Record<LicenseWarning, () => string> = {
 export function warningText(code: LicenseWarning): string {
 	return (WARNINGS[code] ?? m.m_freevpn_warn_not_applied)();
 }
-
-/** Отказ `GET /state`: модуля нет или он не работает. Остальное — обычная ошибка загрузки. */
-export function moduleDown(e: unknown): 'absent' | 'stopped' | null {
-	if (!(e instanceof ApiError)) return null;
-	if (e.code === 'not_found') return 'absent';
-	if (e.code === 'module_unavailable') return 'stopped';
-	return null;
-}

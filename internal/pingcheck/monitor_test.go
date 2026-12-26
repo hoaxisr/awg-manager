@@ -4,10 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"testing"
 	"time"
 
@@ -445,20 +443,6 @@ func TestSensorTick_RoutineReasonOnlyForUnchangedSuccess(t *testing.T) {
 	tick(alwaysFailDoer{})
 	want("лечение на пороге", tick(alwaysFailDoer{}), "check", "state-change")
 	want("успех после лечения", tick(okDoer{}), "check")
-}
-
-// Причину рутинной проверки фильтрует стор туннелей фронта — строкой, мимо
-// компилятора. Разъедутся — главная снова тянет снимок на каждой пробе.
-func TestReasonRoutineCheck_KnownToFrontend(t *testing.T) {
-	path := filepath.Join("..", "..", "frontend", "src", "lib", "stores", "tunnels.ts")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("читаем %s: %v", path, err)
-	}
-	m := regexp.MustCompile(`registerStore\('pingcheck',\s*basePolling,\s*'([^']+)'\)`).FindSubmatch(data)
-	if m == nil || string(m[1]) != reasonRoutineCheck {
-		t.Fatalf("%s: стор туннелей обязан пропускать причину %q, нашли %q", path, reasonRoutineCheck, m)
-	}
 }
 
 // appLogRecorder — журнал приложения в памяти.

@@ -148,7 +148,7 @@
 					{#if col.id === 'type'}
 						<td class="col-type row-line2">
 							<span>{row.type ?? ''}</span>
-							{#if row.typeSub}<span class="sub" class:wide-only={row.typeSubWide}> · {row.typeSub}</span>{/if}
+							{#if row.typeSub}<span class="sub sub-line" class:wide-only={row.typeSubWide}><span class="sub-dot">{' '}·{'\u00a0'}</span>{row.typeSub}</span>{/if}
 						</td>
 					{:else if col.id === 'server'}
 						<td class="col-server" class:col-phone={col.phone} class:masked={row.server?.hidden}>
@@ -177,7 +177,7 @@
 						<td class="col-node sub" class:col-phone={col.phone}>{row.node ?? ''}</td>
 					{:else if col.id === 'state'}
 						<td class="col-state row-line1" title={row.state?.title ?? row.state?.label}>
-							{#if row.state}<span class="state tone-{row.state.tone}">{glueUnits(row.state.label)}</span>{#if row.state.sub}<span class="sub">{' · '}{glueUnits(row.state.sub)}</span>{/if}{/if}
+							{#if row.state}<span class="state tone-{row.state.tone}">{glueUnits(row.state.label)}</span>{#if row.state.sub}<span class="sub sub-line"><span class="sub-dot">{' '}·{'\u00a0'}</span>{glueUnits(row.state.sub)}</span>{/if}{/if}
 						</td>
 					{:else if col.id === 'ping'}
 						<td class="col-ping">
@@ -309,7 +309,7 @@
 	.expander:focus-visible {
 		outline: 2px solid var(--color-accent);
 		outline-offset: 1px;
-		border-radius: 4px;
+		border-radius: var(--radius-sm);
 	}
 
 	tr.row-open td {
@@ -326,6 +326,15 @@
 
 	.sub {
 		color: var(--color-text-muted);
+	}
+
+	/* В таблице второстепенная часть — своей строкой; точка нужна только в строку на телефоне. */
+	.sub-line {
+		display: block;
+	}
+
+	.sub-dot {
+		display: none;
 	}
 
 	.col-ping {
@@ -437,6 +446,15 @@
 		tbody tr.row-expansion td {
 			display: block;
 			width: 100%;
+		}
+
+		.sub-line,
+		.sub-dot {
+			display: inline;
+		}
+
+		.sub-line.wide-only {
+			display: none;
 		}
 
 		tbody tr .col-toggle {

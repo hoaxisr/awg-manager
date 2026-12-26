@@ -46,7 +46,7 @@
 		align-items: flex-start;
 		gap: 12px;
 		padding: 16px;
-		border-radius: 8px;
+		border-radius: var(--radius);
 		background: var(--color-bg-tertiary);
 		overflow-wrap: anywhere;
 	}

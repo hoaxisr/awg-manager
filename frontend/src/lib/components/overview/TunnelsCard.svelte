@@ -1,61 +1,25 @@
 <!-- «Обзор» → Туннели: строка на управляемый туннель (системные и внешние — на /tunnels). -->
 <script lang="ts">
 	import { LoadError } from '$lib/components/layout';
-	import { Badge, Button, PingButton, Toggle } from '$lib/components/ui';
-	import { awgVersionLabel } from '$lib/components/tunnels/sections/awgRows';
-	import { watchLinkChecks } from '$lib/components/tunnels/linkChecks.svelte';
+	import { Badge, Button, Toggle, type StatusDotVariant } from '$lib/components/ui';
+	import { awgKind, stateDetail, trafficText } from '$lib/components/tunnels/sections/awgRows';
 	import { tunnels } from '$lib/stores/tunnels';
-	import { getCurrentTrafficRate, loadHistory, subscribeTraffic } from '$lib/stores/traffic';
 	import { backendLabel } from '$lib/utils/backendAvailability';
-	import { formatBitRate, formatDuration } from '$lib/utils/format';
-	import { serverNow } from '$lib/utils/serverClock';
-	import { checkTunnelLink, toggleTunnel } from '$lib/utils/tunnelActions';
-	import { TONE_BADGE, toggleBlock, tunnelPing, tunnelState } from '$lib/utils/tunnelState';
-	import { isTunnelOn } from '$lib/utils/tunnelStatus';
+	import { glueUnits } from '$lib/utils/format';
+	import { setTunnelEnabled } from '$lib/utils/setTunnelEnabled';
+	import { tunnelStatus } from '$lib/utils/tunnelState';
 	import { m } from '$lib/i18n';
-	import type { TunnelListItem } from '$lib/types';
+	import type { Tunnel } from '$lib/api/tunnels';
 
-	const connectivity = tunnels.connectivityMap;
-	const list = $derived<TunnelListItem[]>($tunnels.data?.tunnels ?? []);
+	const BADGE: Partial<Record<StatusDotVariant, 'ok' | 'warn' | 'err'>> = { success: 'ok', warning: 'warn', error: 'err' };
+
+	const list = $derived($tunnels.data ?? []);
 	let busy = $state<Record<string, boolean>>({});
-	let checking = $state<Record<string, boolean>>({});
-	let tick = $state(0);
-	let now = $state(serverNow());
 
-	watchLinkChecks(() => list);
-
-	$effect(() => subscribeTraffic(() => tick++));
-	$effect(() => {
-		for (const t of list) if (isTunnelOn(t.status)) void loadHistory(t.id);
-	});
-	// Время работы идёт каждую секунду, пока карточка на экране.
-	$effect(() => {
-		const timer = setInterval(() => (now = serverNow()), 1000);
-		return () => clearInterval(timer);
-	});
-
-	/** Текущие приём/отдача (последняя сырая точка); у выключенного туннеля — нет. */
-	function rate(t: TunnelListItem): { rx: number; tx: number } | null {
-		void tick;
-		if (!isTunnelOn(t.status)) return null;
-		return getCurrentTrafficRate(t.id);
-	}
-
-	function uptime(t: TunnelListItem): string | undefined {
-		const started = Date.parse(t.startedAt ?? '');
-		return Number.isFinite(started) ? formatDuration(Math.max(0, Math.floor((now - started) / 1000))) : undefined;
-	}
-
-	async function toggle(t: TunnelListItem): Promise<void> {
+	async function toggle(t: Tunnel): Promise<void> {
 		busy[t.id] = true;
-		await toggleTunnel(t);
+		await setTunnelEnabled(t, !t.enabled);
 		busy[t.id] = false;
-	}
-
-	async function check(t: TunnelListItem): Promise<void> {
-		checking[t.id] = true;
-		await checkTunnelLink(t.id, t.name);
-		checking[t.id] = false;
 	}
 </script>
 
@@ -70,17 +34,15 @@
 {:else}
 	<ul class="rows">
 		{#each list as t (t.id)}
-			{@const conn = $connectivity.get(t.id)}
-			{@const st = tunnelState(t, conn, now)}
-			{@const ping = tunnelPing(t, conn)}
-			{@const r = rate(t)}
-			{@const note = st.kind === 'up' ? uptime(t) : st.reason}
+			{@const st = tunnelStatus(t)}
+			{@const note = stateDetail(t)}
+			{@const traffic = trafficText(t)}
 			<li class="row">
 				<Toggle
-					checked={isTunnelOn(t.status)}
+					checked={t.enabled}
 					onchange={() => toggle(t)}
 					loading={busy[t.id]}
-					disabled={toggleBlock(t) !== undefined}
+					disabled={busy[t.id]}
 					ariaLabel={t.name}
 					size="sm"
 					spinner="overlay"
@@ -88,26 +50,14 @@
 				/>
 				<div class="name">
 					<a href="/tunnels/{t.id}">{t.name}</a>
-					<span class="meta">{[awgVersionLabel(t.awgVersion), backendLabel(t.backend)].filter(Boolean).join(' · ')}</span>
+					<span class="meta">{[awgKind(t), backendLabel(t.backend)].filter(Boolean).join(' · ')}</span>
 					<div class="status">
-						<Badge state={TONE_BADGE[st.tone]}>{st.label}</Badge>
-						{#if ping}
-							<PingButton
-								label={ping.label}
-								state={ping.state}
-								title={ping.title}
-								checking={checking[t.id]}
-								ariaLabel={m.tunnel_ping_aria({ name: t.name, ping: ping.label })}
-								refreshIcon
-								onclick={() => void check(t)}
-							/>
-						{/if}
+						<Badge state={BADGE[st.tone] ?? 'off'}>{st.text()}</Badge>
 						{#if note}<span class="note">{note}</span>{/if}
-						{#if t.locked}<span class="note">{toggleBlock(t)}</span>{/if}
 					</div>
 				</div>
-				{#if r}
-					<span class="rates">↓ {formatBitRate(r.rx)}<br />↑ {formatBitRate(r.tx)}</span>
+				{#if traffic}
+					<span class="rates">{glueUnits(traffic)}</span>
 				{/if}
 			</li>
 		{/each}
@@ -165,11 +115,10 @@
 		color: var(--color-text-muted);
 		font-size: 0.8125rem;
 		text-align: right;
-		white-space: nowrap;
 	}
 	.empty {
 		padding: 1.5rem;
-		border-radius: 8px;
+		border-radius: var(--radius);
 		background: var(--color-bg-tertiary);
 		color: var(--color-text-muted);
 		text-align: center;

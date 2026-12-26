@@ -20,7 +20,7 @@ use super::router::{self, RouterVerdict};
 use super::session::{Method, Sessions, Who};
 use super::shadow::{self, Checked, ShadowFiles};
 use super::{Auth, client_closed, key_hash, too_many};
-use crate::bus::{Bus, Event};
+use crate::bus::{Bus, Event, Resource};
 use crate::data::{self, AuthSettings, CoreData};
 use crate::http::ApiError;
 use crate::log;
@@ -345,7 +345,7 @@ impl Access {
                 }
             }
             apply(&auth);
-            bus.publish(Event::Invalidated { resource: "settings".to_owned(), reason: "changed".to_owned() });
+            bus.publish(Event::Invalidated { resource: Resource::Settings.into(), reason: "changed".to_owned() });
             Ok(())
         })
         .await
@@ -487,7 +487,7 @@ pub(crate) mod tests {
         let bus = w.bus.clone();
         let app_of = Box::new(move |x: Access| {
             let modules = Modules::fixed(Vec::new());
-            let app = App { tunnels: tunnels.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), bus: bus.clone(), installer: Installer::idle(disk::empty_catalog()), access: x.clone() };
+            let app = App { system: Default::default(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), bus: bus.clone(), installer: Installer::idle(disk::empty_catalog()), access: x.clone() };
             guarded(api(app), x.auth, modules)
         });
         crate::log::take_lines();
@@ -624,7 +624,7 @@ pub(crate) mod tests {
 
     fn event(rx: &mut mpsc::UnboundedReceiver<Arc<Event>>) -> Option<(String, String)> {
         match &*rx.try_recv().ok()? {
-            Event::Invalidated { resource, reason } => Some((resource.clone(), reason.clone())),
+            Event::Invalidated { resource, reason } => Some((resource.as_str().to_owned(), reason.clone())),
             e => panic!("{e:?}"),
         }
     }
@@ -1423,6 +1423,7 @@ pub(crate) mod tests {
         // До панели событие доходит.
         let mut stream = x.stream(LAN, "GET", "/api/events", &[("cookie", &c)], "").await.into_body();
         let mut frame = async || String::from_utf8(stream.frame().await.unwrap().unwrap().into_data().unwrap().to_vec()).unwrap();
+        assert_eq!(frame().await, "retry: 2000\n\n");
         assert!(frame().await.contains("connected"));
         x.with(&c, "POST", "/api/auth/key", "").await;
         assert_eq!(frame().await, "event: resource:invalidated\ndata: {\"reason\":\"changed\",\"resource\":\"settings\"}\n\n");

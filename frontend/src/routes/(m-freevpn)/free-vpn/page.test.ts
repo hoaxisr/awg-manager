@@ -14,9 +14,8 @@ vi.mock('$app/stores', () => ({ page: nav.page }));
 vi.mock('$app/navigation', () => ({ goto: nav.goto }));
 /** Поток ядра: подписчики по имени события. */
 const stream = vi.hoisted(() => new Map<string, Set<(data: unknown) => void>>());
-vi.mock('$lib/api/coreBridge', () => ({
-	corePath: (path: string) => path,
-	onCoreStream: (name: string, fn: (data: unknown) => void) => {
+vi.mock('$lib/api/events', () => ({
+	onStream: (name: string, fn: (data: unknown) => void) => {
 		stream.set(name, (stream.get(name) ?? new Set()).add(fn));
 		return () => stream.get(name)?.delete(fn);
 	},
@@ -536,7 +535,7 @@ describe('/free-vpn', () => {
 		await press('Больше не пропускать: Москва (DME)');
 		answers.set('/state', () => json({ code: 'module_unavailable', message: '', details: { state: 'starting' } }, 503));
 		await event('modules');
-		expect(text()).toContain(m.module_down_starting({ title: 'Бесплатные VPN' }));
+		expect(screen.getAllByRole('button', { name: m.common_retry() })).not.toHaveLength(0);
 		expect(screen.getByRole('dialog')).not.toBeNull();
 		answers.clear();
 		await event('modules');
@@ -589,23 +588,6 @@ describe('/free-vpn', () => {
 		await press(GET);
 		expect(get(notifications).at(-1)?.message).toBe(m.m_freevpn_err_scanner_busy());
 		expect(button(GET)).toHaveProperty('disabled', false);
-	});
-
-	it('module absent replaces the content and offers no install', async () => {
-		const gone = () => json({ code: 'not_found', message: '' }, 404);
-		answers.set('/state', gone).set('/targets', gone);
-		await open();
-		expect(text()).toContain(m.module_down_absent({ title: 'Бесплатные VPN' }));
-		expect(text()).not.toContain('Cloudflare WARP');
-		expect(screen.getAllByRole('button').map((b) => b.textContent?.trim())).toEqual([m.module_down_retry()]);
-		cleanup();
-
-		answers.set('/state', () => json({ code: 'module_unavailable', message: '', details: { state: 'failed' } }, 503));
-		await open();
-		expect(text()).toContain(m.module_down_failed({ title: 'Бесплатные VPN' }));
-		answers.clear();
-		await event('modules');
-		expect(button(GET)).not.toBeNull();
 	});
 
 	it('a failed list is not "no connections"', async () => {

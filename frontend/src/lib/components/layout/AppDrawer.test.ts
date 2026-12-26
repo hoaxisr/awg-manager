@@ -15,12 +15,12 @@ vi.mock('$app/navigation', () => nav);
 
 import { render, screen, fireEvent } from '@testing-library/svelte';
 import { locale } from '$lib/i18n';
+import { logoutIntent } from '$lib/stores/logoutIntent';
 import AppDrawer from './AppDrawer.svelte';
 
 const props = {
 	open: true,
 	onClose: () => {},
-	authDisabled: false,
 	currentVersion: '3.0.0',
 	isPreRelease: false,
 	onOpenDonate: () => {},
@@ -33,19 +33,17 @@ afterEach(() => {
 
 describe('AppDrawer', () => {
 	it('выбор «Тёмная» ставит data-theme=dark', async () => {
+		// Открытый список следит за своим размером; в jsdom ResizeObserver нет.
+		vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 		render(AppDrawer, { props });
-		await fireEvent.change(screen.getByRole('combobox', { name: 'Тема' }), { target: { value: 'dark' } });
+		const choose = async (name: string) => {
+			await fireEvent.click(screen.getByRole('button', { name: /^Тема/ }));
+			await fireEvent.click(screen.getByRole('option', { name }));
+		};
+		await choose('Тёмная');
 		expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-		await fireEvent.change(screen.getByRole('combobox', { name: 'Тема' }), { target: { value: 'light' } });
+		await choose('Светлая');
 		expect(document.documentElement.getAttribute('data-theme')).toBe('light');
-	});
-
-	it('нет «Выйти» при authDisabled', () => {
-		const { unmount } = render(AppDrawer, { props });
-		expect(screen.getByRole('button', { name: 'Выйти' })).toBeTruthy();
-		unmount();
-		render(AppDrawer, { props: { ...props, authDisabled: true } });
-		expect(screen.queryByRole('button', { name: 'Выйти' })).toBeNull();
 	});
 
 	it('«Выйти» — переход: его видит beforeNavigate страницы', async () => {
@@ -53,6 +51,7 @@ describe('AppDrawer', () => {
 		render(AppDrawer, { props: { ...props, onClose } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Выйти' }));
 		expect(nav.goto).toHaveBeenCalledExactlyOnceWith('/logout');
+		expect(logoutIntent.asked).toBe(true);
 		expect(onClose).toHaveBeenCalledOnce();
 	});
 

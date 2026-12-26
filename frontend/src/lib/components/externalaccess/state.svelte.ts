@@ -1,5 +1,4 @@
 // Состояние страницы «Доступ из интернета»: два списка грузятся и отказывают порознь.
-import { listModules, type ModuleRow } from '$lib/api/coreModules';
 import { listPorts, listPublications, type PortRow, type Publications } from '$lib/api/externalAccess';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 
@@ -28,8 +27,6 @@ class Loaded<T> {
 export class AccessState {
 	ports = new Loaded<PortRow[]>(listPorts);
 	names = new Loaded<Publications>(listPublications);
-	/** Только названия и ссылки: отказ не показываем, остаются имена. */
-	modules = new Loaded<ModuleRow[]>(listModules);
 
 	/** Загрузка и подписки; возвращает остановку. */
 	start(): () => void {
@@ -37,26 +34,16 @@ export class AccessState {
 			onResourceInvalidated('ports', () => void this.ports.reload()),
 			onResourceInvalidated('publications', () => void this.names.reload()),
 			// «Компонент остановлен» ядро объявляет только этим ключом.
-			onResourceInvalidated('modules', () => {
-				void this.modules.reload();
-				void this.names.reload();
-			}),
+			onResourceInvalidated('modules', () => void this.names.reload()),
 		];
-		document.addEventListener('visibilitychange', this.#onVisibility);
 		this.#reloadAll();
 		return () => {
 			for (const fn of off) fn();
-			document.removeEventListener('visibilitychange', this.#onVisibility);
 		};
 	}
 
 	#reloadAll(): void {
 		void this.ports.reload();
 		void this.names.reload();
-		void this.modules.reload();
 	}
-
-	#onVisibility = (): void => {
-		if (document.visibilityState === 'visible') this.#reloadAll();
-	};
 }

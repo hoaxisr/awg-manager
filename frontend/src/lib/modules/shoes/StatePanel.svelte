@@ -170,7 +170,7 @@
 {#if view === 'on' || view === 'starting'}
 	<Notice text={m.m_shoes_dns_text()}>
 		{m.m_shoes_dns_title()} <b>{s.clientDns}</b>
-		<button type="button" class="kv-link" onclick={() => copy(s.clientDns)}>{m.m_shoes_dns_copy()}</button>
+		<Button variant="link" onclick={() => copy(s.clientDns)}>{m.m_shoes_dns_copy()}</Button>
 	</Notice>
 {:else if view !== 'busy' && !noRules}
 	<p class="line kv-muted">

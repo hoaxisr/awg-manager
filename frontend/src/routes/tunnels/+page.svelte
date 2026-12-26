@@ -1,144 +1,27 @@
 <script lang="ts">
-	import { page } from '$app/stores';
+	import { goto } from '$app/navigation';
 	import { tunnels } from '$lib/stores/tunnels';
-	import { systemInfo as systemInfoStore } from '$lib/stores/system';
-	import { singboxDelayHistory, singboxStatus, singboxTraffic, singboxTunnels, triggerDelayCheck } from '$lib/stores/singbox';
-	import { subscriptionsStore } from '$lib/stores/subscriptions';
-	import { fircOwnsRouting, fircStatus, watchFircStatus } from '$lib/stores/firc';
-	import { singboxRouter } from '$lib/stores/singboxRouter';
 	import { tunnelsSkeletonCount, clampSkeletonCount } from '$lib/stores/skeletonCounts';
-	import { awgTunnelTableSort, singboxTunnelTableSort } from '$lib/stores/tunnelTableSort';
+	import { awgTunnelTableSort } from '$lib/stores/tunnelTableSort';
 	import { PageContainer, PageHeader, EmptyState, LoadError } from '$lib/components/layout';
-	import { Input } from '$lib/components/ui';
-	import { AwgSection, SystemSection, ExternalSection } from '$lib/components/tunnels';
-	import SingboxSection from '$lib/components/tunnels/sections/SingboxSection.svelte';
-	import FircRouteSection from '$lib/components/tunnels/sections/FircRouteSection.svelte';
-	import { watchLinkChecks } from '$lib/components/tunnels/linkChecks.svelte';
-	import TunnelPageModals from '$lib/components/tunnels/TunnelPageModals.svelte';
-	import { SingboxInstallBanner } from '$lib/components/singbox';
-	import {
-		buildSingboxDelayMap,
-		sortFilterAwgList,
-		sortFilterExternalList,
-		sortFilterSingboxTunnels,
-		filterSubscriptionsActiveCards,
-		sortFilterSystemList,
-	} from '$lib/components/tunnels/tunnelPageSelectors';
-	import { tunnelEngineVisibility, shouldShowSingboxListTab } from '$lib/utils/tunnelTabVisibility';
-	import { TriangleAlert } from 'lucide-svelte';
+	import { Button, ConfirmModal, Input } from '$lib/components/ui';
+	import AwgSection from '$lib/components/tunnels/sections/AwgSection.svelte';
+	import { sortFilterTunnels } from '$lib/components/tunnels/sections/awgRows';
 	import { m } from '$lib/i18n';
 	import { TunnelsPageState } from './tunnelsPageState.svelte';
 
-	const STAGGER_MS = 180;
+	const s = new TunnelsPageState();
 
-	$effect(() => watchFircStatus());
-
-	const sysInfo = $derived($systemInfoStore.data);
-	const tunnelSnap = $derived($tunnels);
-	const awgList = $derived(tunnelSnap.data?.tunnels ?? []);
-	const externalList = $derived(tunnelSnap.data?.external ?? []);
-	const connectivityStore = tunnels.connectivityMap;
-	const singboxTunnelsList = $derived($singboxTunnels.data ?? []);
-	const subscriptionsList = $derived($subscriptionsStore.data ?? []);
-
-	const s = new TunnelsPageState({
-		awgList: () => awgList,
-		systemList: () => tunnelSnap.data?.system ?? [],
-		externalList: () => externalList,
-		singboxTunnelsList: () => singboxTunnelsList,
-		subscriptionsList: () => subscriptionsList,
-		connectivity: () => $connectivityStore,
-		sysInfo: () => sysInfo,
-	});
-
-	$effect(() => s.syncFromUrl($page.url));
-
-	// Ждём первый снимок туннелей — иначе мигает пустой список. Системная
-	// информация списку не нужна: не пришла — туннели показываем без неё.
-	const loading = $derived(!tunnelSnap.data && (tunnelSnap.status === 'idle' || tunnelSnap.status === 'loading'));
-	const showUnsupportedBlock = $derived(
-		sysInfo !== null && !sysInfo.kernelModuleExists && !sysInfo.kernelModuleLoaded && !sysInfo.backendAvailability?.nativewg,
-	);
+	const list = $derived($tunnels.data ?? []);
+	const loading = $derived(!$tunnels.data && ($tunnels.status === 'idle' || $tunnels.status === 'loading'));
 
 	// Память формы скелетона: число туннелей прошлого визита.
 	$effect(() => {
-		if (awgList.length > 0) tunnelsSkeletonCount.set(clampSkeletonCount(awgList.length, 3));
+		if (list.length > 0) tunnelsSkeletonCount.set(clampSkeletonCount(list.length, 3));
 	});
 
-	// --- видимость разделов ---
-	const sbRouterSettings = singboxRouter.settings;
-	const engines = $derived(
-		tunnelEngineVisibility({
-			fircSelected: fircOwnsRouting($fircStatus, $sbRouterSettings?.routingEngine),
-			singboxRunning: Boolean($singboxStatus.data?.running),
-		}),
-	);
-	const singboxInstalled = $derived($singboxStatus.data?.installed ?? false);
-	const singboxStatusLoading = $derived(
-		$singboxStatus.lastFetchedAt === 0 && ($singboxStatus.status === 'idle' || $singboxStatus.status === 'loading'),
-	);
-	const listLoading = (st: { data: unknown; status: string }) => st.data === null && (st.status === 'idle' || st.status === 'loading');
-	const showSingbox = (loadingList: boolean, savedCount: number) =>
-		shouldShowSingboxListTab({
-			showSingboxTabs: engines.singbox,
-			singboxInstalledOrLoading: engines.singbox && (singboxStatusLoading || singboxInstalled),
-			listLoading: loadingList,
-			savedCount,
-		});
-	const singboxVisible = $derived(showSingbox(listLoading($singboxTunnels), singboxTunnelsList.length));
-	const fircVisible = $derived(engines.firc && $fircStatus?.state === 'ready');
-
-	// --- поиск по всем разделам ---
 	let query = $state('');
-	let fircMatches = $state(0);
-	const searching = $derived(query.trim() !== '');
-	const awgRows = $derived(sortFilterAwgList(awgList, query, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc, $connectivityStore));
-	const systemRows = $derived(sortFilterSystemList(s.visibleSystemList, query, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc));
-	const externalRows = $derived(sortFilterExternalList(externalList, query, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc));
-	const singboxRows = $derived(
-		sortFilterSingboxTunnels(
-			singboxTunnelsList,
-			query,
-			$singboxTunnelTableSort.sortBy,
-			$singboxTunnelTableSort.sortAsc,
-			() => buildSingboxDelayMap(singboxTunnelsList, $singboxDelayHistory),
-			() => $singboxTraffic,
-		),
-	);
-	const activeCardRows = $derived(filterSubscriptionsActiveCards(s.subscriptionsActiveCards, query));
-	const showAwg = $derived(!searching || awgRows.length > 0);
-	const showSb = $derived(singboxVisible && (!searching || singboxRows.length + activeCardRows.length > 0));
-	const nothingFound = $derived(
-		searching && !showAwg && !showSb && systemRows.length + externalRows.length === 0 && (!fircVisible || fircMatches === 0),
-	);
-
-	// --- автопроверки: связь AWG при открытии списка (разбежка 180 мс), задержки
-	// sing-box — только после запуска всех AWG-проверок, чтобы не грузить роутер двумя волнами.
-	const onList = $derived($page.url.pathname === '/tunnels' && !loading);
-	const linkChecks = watchLinkChecks(() => (onList ? awgList : []));
-	// Защёлка: туннель перезапустили — его проверка волну sing-box не повторяет.
-	let awgLaunched = $state(false);
-	$effect(() => {
-		if (!onList) awgLaunched = false;
-		else if (linkChecks.waiting === 0) awgLaunched = true;
-	});
-	const delayTags = $derived(
-		[
-			...singboxTunnelsList.filter((t) => t.running === true).map((t) => t.tag),
-			...s.subscriptionsActiveCards.map((c) => c.activeMember.tag).filter(Boolean),
-		]
-			.sort()
-			.join(','),
-	);
-	// Волну задержек списка ведёт страница, а не раздел: раздел перемонтируется,
-	// когда поиск прячет и возвращает его, и видит только отфильтрованные выходы.
-	$effect(() => {
-		const tags = delayTags ? delayTags.split(',') : [];
-		// Раздел Sing-box скрыт (маршрутизацией владеет firc) — выходы не трогаем.
-		if (!singboxVisible || !awgLaunched) return;
-		const timers = tags.map((tag, i) => setTimeout(() => void triggerDelayCheck(tag), i * STAGGER_MS));
-		return () => timers.forEach(clearTimeout);
-	});
+	const rows = $derived(sortFilterTunnels(list, query, $awgTunnelTableSort.sortBy, $awgTunnelTableSort.sortAsc));
 </script>
 
 <PageContainer width="full">
@@ -153,157 +36,38 @@
 				</div>
 			{/each}
 		</div>
-	{:else if tunnelSnap.status === 'error' && !tunnelSnap.data}
-		<LoadError title={m.tunnels_load_error_title()} error={tunnelSnap.error} onretry={() => tunnels.refetch()} />
+	{:else if !$tunnels.data}
+		<LoadError title={m.tunnels_load_error_title()} error={$tunnels.error} onretry={() => tunnels.refetch()} />
+	{:else if list.length === 0}
+		<EmptyState title={m.tunnels_awg_empty()}>
+			{#snippet action()}
+				<Button variant="primary" size="md" onclick={() => goto('/tunnels/new')}>{m.tunnels_add_tunnel()}</Button>
+			{/snippet}
+		</EmptyState>
 	{:else}
 		<div class="tunnels-search">
 			<Input type="search" bind:value={query} placeholder={m.tunnels_search_label()} ariaLabel={m.tunnels_search_label()} />
 		</div>
-		{#if showAwg}
-			<AwgSection
-				list={awgRows}
-				handlers={s}
-				view={s.rowView}
-				externals={externalList}
-				dragOver={s.dragOver}
-				importing={s.importing}
-				exporting={s.exporting}
-			/>
-		{/if}
-		{#if singboxVisible && !searching}
-			<SingboxInstallBanner />
-		{/if}
-		{#if showSb}
-			<SingboxSection
-				tunnels={singboxRows}
-				activeCards={activeCardRows}
-				ondetail={s.openSingboxDetail}
-				openWizard={s.openWizard}
-				onsort={(key) => singboxTunnelTableSort.toggleSort(key)}
-			/>
-		{/if}
-		{#if fircVisible}
-			<FircRouteSection {query} bind:matches={fircMatches} />
-		{/if}
-		{#if s.visibleSystemList.length > 0}
-			<SystemSection list={systemRows} pollList={s.visibleSystemList} handlers={s} view={s.rowView} />
-		{/if}
-		{#if externalRows.length > 0}
-			<ExternalSection list={externalRows} handlers={s} view={s.rowView} />
-		{/if}
-		{#if nothingFound}
+		{#if rows.length > 0}
+			<AwgSection list={rows} handlers={s} view={s} />
+		{:else}
 			<EmptyState title={m.tunnels_search_nothing()} />
 		{/if}
 	{/if}
 </PageContainer>
 
-<TunnelPageModals ctx={s} />
-
-{#if showUnsupportedBlock}
-	<div class="unsupported-overlay">
-		<div class="unsupported-card">
-			<div class="unsupported-icon">
-				<TriangleAlert size={48} strokeWidth={1.5} aria-hidden="true" />
-			</div>
-			<h2 class="unsupported-title">{m.tunnels_unsupported_title()}</h2>
-			<p class="unsupported-text">
-				{m.tunnels_unsupported_model_lead()} <strong>{sysInfo?.kernelModuleModel || m.tunnels_unsupported_model_unknown()}</strong> {m.tunnels_unsupported_model_tail()}
-			</p>
-			<div class="unsupported-actions">
-				<a href="https://t.me/awgmanager" target="_blank" rel="noopener" class="unsupported-link unsupported-link-primary">
-					{m.tunnels_unsupported_contact()}
-				</a>
-				<a href="https://gitlab.com/AmneziaVPN/amneziawg/amneziawg-linux-kernel-module" target="_blank" rel="noopener" class="unsupported-link">
-					{m.tunnels_unsupported_manual()}
-				</a>
-			</div>
-		</div>
-	</div>
-{/if}
+<ConfirmModal
+	open={s.deleteTarget !== null}
+	title={m.tunnels_modals_delete_tunnel_title()}
+	message={`${m.tunnels_modals_delete_tunnel_lead()} «${s.deleteTarget?.name ?? ''}»?`}
+	onConfirm={s.confirmDelete}
+	onClose={() => (s.deleteTarget = null)}
+/>
 
 <style>
 	.tunnels-search {
 		max-width: 360px;
 		margin-bottom: 16px;
-	}
-
-	/* "Kernel module unavailable" full-screen overlay — page-specific */
-	.unsupported-overlay {
-		position: fixed;
-		inset: 0;
-		z-index: var(--z-full-overlay);
-		background: rgba(0, 0, 0, 0.85);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		padding: 1rem;
-	}
-
-	.unsupported-card {
-		background: var(--color-bg-primary);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius);
-		padding: 2rem;
-		max-width: 420px;
-		width: 100%;
-		text-align: center;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 1rem;
-	}
-
-	.unsupported-icon {
-		color: var(--color-warning);
-	}
-
-	.unsupported-title {
-		font-size: 1.25rem;
-		font-weight: 600;
-		margin: 0;
-	}
-
-	.unsupported-text {
-		font-size: 0.875rem;
-		color: var(--color-text-secondary);
-		line-height: 1.6;
-		margin: 0;
-	}
-
-	.unsupported-text strong {
-		color: var(--color-text-primary);
-	}
-
-	.unsupported-actions {
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-		width: 100%;
-		margin-top: 0.5rem;
-	}
-
-	.unsupported-link {
-		display: block;
-		padding: 0.625rem 1rem;
-		border-radius: var(--radius-sm);
-		font-size: 0.875rem;
-		font-weight: 500;
-		text-decoration: none;
-		text-align: center;
-		transition: opacity var(--t-fast) ease;
-		border: 1px solid var(--color-border);
-		color: var(--color-text-secondary);
-		background: var(--color-bg-secondary);
-	}
-
-	.unsupported-link:hover {
-		opacity: 0.85;
-	}
-
-	.unsupported-link-primary {
-		background: var(--color-accent);
-		color: #fff;
-		border-color: var(--color-accent);
 	}
 
 	.skel-table {

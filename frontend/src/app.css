@@ -1,13 +1,7 @@
 @import 'tailwindcss';
-/* Вендор-копия фронта mt-c: её имена классов (chip, label, checkbox…) — не
-   утилиты Tailwind/Skeleton; без исключения Tailwind генерирует под них CSS и он
-   ложится на элементы копии поверх её scoped-стилей. */
-@source not './lib/firc-ui';
 @import '@skeletonlabs/skeleton';
 @import './lib/styles/ndw-tokens.css';
-@import './lib/styles/route-actions.css';
 @import './lib/styles/tunnel-layout.css';
-@import './lib/components/sb-router/outboundTone.css';
 
 /* ─── Self-hosted Roboto (Latin + Cyrillic subsets); 600/700 — синтетический жирный от 500 ─── */
 @font-face {
@@ -117,9 +111,11 @@
   --font-sans: 'Twemoji Country Flags', Roboto, 'Helvetica Neue', sans-serif; /* ndw: $font-family-default */
   --font-mono: 'Twemoji Country Flags', 'IBM Plex Mono', 'SF Mono', SFMono-Regular, ui-monospace, monospace;
 
-  /* Radii — ndw-ui-kit radius-L / radius-S */
+  /* Radii — ndw-ui-kit radius-L / radius-S; xs — рамка поля и плашка роутера, drawer — его шторка (radius-XXL) */
   --radius: 8px;
   --radius-sm: 4px;
+  --radius-xs: 3px;
+  --radius-drawer: 16px;
   --radius-pill: 999px;
 
   /* Motion */
@@ -413,7 +409,7 @@ p a {
  * stretched checkboxes to fill the parent flex row and broke layouts
  * that mix a checkbox with text content (e.g. import preview rows). */
 /* :where — нулевой вес (F506): сброс прежде весил (0,2,1) и перебивал любой
- * класс поля (.field-input, scoped .input), а textarea/select — нет. Правило
+ * класс поля (scoped .input), а textarea/select — нет. Правило
  * фокуса ниже — с прежним весом: класс с рамкой без своего :focus иначе
  * терял подсветку, а outline: none отсюда оставался — фокус пропадал. */
 :where(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
@@ -436,25 +432,11 @@ input::placeholder {
 	color: var(--text-muted);
 }
 
-.setting-row input, .setting-row textarea, .setting-row select {
-	max-width: 276px;
-}
-
 label {
 	display: block;
 	margin-bottom: 0.25rem;
 	font-size: 0.875rem;
 	color: var(--text-secondary);
-}
-
-.form-group {
-	margin-bottom: 1rem;
-}
-
-.form-hint {
-	font-size: 0.75rem;
-	color: var(--text-muted);
-	margin-top: 0.25rem;
 }
 
 /* Cards */
@@ -494,25 +476,10 @@ label {
 	gap: 0.25rem;
 	padding: 0.125rem 0.5rem;
 	border: 1px solid transparent;
-	border-radius: 12px;
+	border-radius: var(--radius-pill);
 	font-size: 0.75rem;
 	font-weight: 400;
 	color: var(--ndwu-color-gray-80);
-}
-
-.badge-success {
-	background: var(--ndwu-color-green-10);
-	border-color: var(--ndwu-color-green-15);
-}
-
-.badge-error {
-	background: var(--ndwu-color-red-10);
-	border-color: var(--ndwu-color-red-15);
-}
-
-.badge-warning {
-	background: var(--ndwu-color-yellow-10);
-	border-color: var(--ndwu-color-yellow-15);
 }
 
 /* Layout utilities */
@@ -523,11 +490,6 @@ label {
 }
 
 /* Страницы редактирования (AWG / sing-box / подписка) — уже основной колонки. */
-.edit-wrapper {
-	max-width: 1200px;
-	margin: 0 auto;
-	width: 100%;
-}
 
 .tab-content {
 	padding: var(--settings-gap) 0;
@@ -550,23 +512,9 @@ label {
 .items-center {
 	align-items: center;
 }
-
-.justify-between {
-	justify-content: space-between;
-}
-
-.gap-1 { gap: 0.25rem; }
 .gap-2 { gap: 0.5rem; }
 .gap-3 { gap: 0.75rem; }
 .gap-4 { gap: 1rem; }
-
-.mt-1 { margin-top: 0.25rem; }
-.mt-2 { margin-top: 0.5rem; }
-.mt-3 { margin-top: 0.75rem; }
-.mt-4 { margin-top: 1rem; }
-
-.mb-2 { margin-bottom: 0.5rem; }
-.mb-4 { margin-bottom: 1rem; }
 
 /* Loading spinner */
 .spinner {
@@ -584,16 +532,8 @@ label {
 
 /* Вращающаяся иконка (lucide) на время операции: class="spin". Общий класс —
    scoped-правило в компоненте до svg дочернего компонента не дотягивается. */
-.spin {
-	animation: spin 1s linear infinite;
-}
 
 /* Loading-centered wrapper (used by tab-loading panels and full-page loaders) */
-.loading-centered {
-	min-height: 220px;
-	display: grid;
-	place-items: center;
-}
 
 /* Page layout */
 .page {
@@ -608,11 +548,6 @@ label {
 	margin-bottom: 1.5rem;
 }
 
-.page-title {
-	font-size: 1.5rem;
-	font-weight: 600;
-}
-
 .back-link {
 	display: inline-flex;
 	align-items: center;
@@ -620,7 +555,7 @@ label {
 	color: var(--text-secondary);
 	font-size: 13px;
 	padding: 6px 10px;
-	border-radius: 6px;
+	border-radius: var(--radius-sm);
 	transition: all 0.15s;
 }
 
@@ -734,22 +669,6 @@ body:has(> .modal-backdrop) .toast-container {
 	background: var(--bg-hover);
 }
 
-.toast-success {
-	border-left: 3px solid var(--success);
-}
-
-.toast-error {
-	border-left: 3px solid var(--error);
-}
-
-.toast-warning {
-	border-left: 3px solid var(--warning);
-}
-
-.toast-info {
-	border-left: 3px solid var(--info);
-}
-
 @keyframes slideIn {
 	from {
 		transform: translateX(100%);
@@ -761,569 +680,7 @@ body:has(> .modal-backdrop) .toast-container {
 	}
 }
 
-/* Form validation */
-.error-text {
-	font-size: 0.6875rem;
-	color: var(--error, #ef4444);
-	margin-top: 0;
-	opacity: 0;
-	transform: translateY(-4px);
-	transition: opacity 0.2s, transform 0.2s, margin-top 0.2s;
-}
-
-.error-text.visible {
-	opacity: 1;
-	transform: translateY(0);
-	margin-top: 0.375rem;
-}
-
-@keyframes shake {
-	0%, 100% { transform: translateX(0); }
-	10%, 50%, 90% { transform: translateX(-3px); }
-	30%, 70% { transform: translateX(3px); }
-}
-
-.shake {
-	animation: shake 0.4s ease-in-out;
-}
-
-/* Settings page */
-.section-label {
-	font-size: 0.6875rem;
-	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.05em;
-	color: var(--text-muted);
-	margin-bottom: 0.5rem;
-}
-
-.settings-block {
-	display: flex;
-	flex-direction: column;
-	min-width: 0;
-}
-
-.settings-block > .card {
-	background: var(--color-settings-surface-bg);
-}
-
-.settings-layout .card > .settings-section-label.header + .setting-row {
-	padding-top: 0;
-}
-
-/* Полоса хода операции: нативный <progress> в токенах темы (иначе зелёный/серый браузера). */
-.op-progress {
-	appearance: none;
-	-webkit-appearance: none;
-	width: 100%;
-	height: 6px;
-	border: none;
-	border-radius: 999px;
-	overflow: hidden;
-	background: var(--bg-secondary);
-	accent-color: var(--accent);
-}
-
-.op-progress::-webkit-progress-bar {
-	background: var(--bg-secondary);
-	border-radius: 999px;
-}
-
-.op-progress::-webkit-progress-value {
-	background: var(--accent);
-	border-radius: 999px;
-}
-
-.op-progress::-moz-progress-bar {
-	background: var(--accent);
-	border-radius: 999px;
-}
-
-.settings-layout {
-	display: flex;
-	flex-direction: column;
-	gap: var(--settings-gap);
-}
-
-/* Вкладка настроек: две колонки равной ширины; единственная занимает строку. */
-.settings-columns {
-	display: grid;
-	align-items: start;
-	gap: var(--settings-gap);
-}
-
-@media (min-width: 901px) {
-	.settings-columns:has(> .settings-column + .settings-column) {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
-}
-
-.settings-column {
-	display: flex;
-	flex-direction: column;
-	gap: var(--settings-gap);
-	min-width: 0;
-}
-
-/* Длинное поле на всю ширину карточки — под подписью. */
-.settings-layout .setting-row.settings-stacked-row {
-	flex-direction: column;
-	align-items: stretch;
-	gap: 0.5rem;
-}
-
-.settings-layout .settings-stacked-row > * {
-	flex: none;
-}
-
-.settings-layout .setting-description.warning {
-	color: var(--color-warning);
-}
-
-/* Строки, уточняющие настройку над ними (расписание под тумблером и т.п.). */
-.setting-sub {
-	margin: 0 0 0.875rem 0.125rem;
-	padding-left: 1rem;
-	border-left: 2px solid var(--color-settings-control-bg);
-}
-
-.setting-sub:last-child {
-	margin-bottom: 0;
-}
-
-.setting-sub + .setting-row {
-	border-top: 1px solid var(--border);
-}
-
-/* Список или поле справа от подписи; на телефоне — под ней на всю ширину. */
-.settings-select {
-	width: 180px;
-	flex-shrink: 0;
-}
-
-@media (max-width: 640px) {
-	.settings-select {
-		width: 100%;
-	}
-}
-
-/* Кнопки строки настроек. */
-.setting-actions {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	justify-content: flex-end;
-	gap: 0.375rem;
-}
-
-/* Поле с единицей измерения и «Сохранить», появляющейся после правки. */
-.settings-layout .inline-form {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	justify-content: flex-end;
-	gap: 0.5rem;
-	min-width: 0;
-}
-
-.settings-layout .input-with-suffix {
-	display: inline-flex;
-	align-items: center;
-	gap: 0.35rem;
-	min-width: 0;
-}
-
-.settings-layout .input-suffix {
-	font-size: 0.8125rem;
-	color: var(--text-secondary);
-}
-
-.settings-layout .inline-form input[type='number'] {
-	width: 4.75rem;
-}
-
-.settings-layout .inline-form input[type='time'] {
-	width: 8rem;
-}
-
-@media (min-width: 641px) {
-	/* Подпись не уже 12rem: не хватает места — контрол уходит под неё, а не
-	   сжимает её до слова в строке. */
-	.settings-columns .setting-row:not(.toggle-inline-row) > *:first-child {
-		min-width: min(100%, 12rem);
-	}
-}
-
-@media (max-width: 640px) {
-	/* Телефон: контрол под подписью на всю ширину. */
-	.setting-actions > *,
-	.settings-layout .inline-form > * {
-		flex: 1 1 auto;
-	}
-
-	.settings-layout .inline-form,
-	.setting-actions {
-		justify-content: flex-start;
-	}
-
-	.settings-layout .inline-form input {
-		flex: 1 1 auto;
-	}
-}
-
-/* Shared text field for API/MCP keys (settings page + MCP card): monospace,
- * full width, wraps a long token. `input.` beats `.setting-row input` above. */
-input.api-key-input {
-	width: 100%;
-	max-width: none;
-	font-family: var(--font-mono, ui-monospace, monospace);
-	font-size: 0.8125rem;
-	word-break: break-all;
-	background: var(--color-settings-control-bg, var(--bg-secondary));
-}
-
-/* Settings — controls on inset cards use highlight layer */
-.settings-layout .btn.variant-secondary {
-	background: var(--color-settings-control-bg);
-}
-
-.settings-layout .btn.variant-secondary:hover:not(:disabled):not(.is-disabled) {
-	background: var(--color-bg-hover);
-}
-
-.settings-layout .segmented-control {
-	background: var(--color-settings-control-bg);
-}
-
-.settings-layout .field .trigger {
-	background: var(--color-settings-control-bg);
-}
-
-.settings-layout .btn.variant-outline-primary {
-	background: var(--color-settings-control-bg);
-}
-
-/* Settings text/number fields — one surface for inputs, dropdowns, toggles */
-.settings-layout input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='hidden']),
-.settings-layout textarea,
-.settings-layout select {
-	box-sizing: border-box;
-	background: var(--color-settings-control-bg);
-	border: 1px solid var(--color-border);
-	border-radius: var(--radius-sm);
-	color: var(--color-text-primary);
-	font: inherit;
-	font-size: 13px;
-	line-height: 1.4;
-	transition: border-color var(--t-fast) ease;
-}
-
-.settings-layout input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='hidden'])::placeholder,
-.settings-layout textarea::placeholder {
-	color: var(--color-text-muted);
-}
-
-.settings-layout input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='hidden']):focus,
-.settings-layout textarea:focus,
-.settings-layout select:focus {
-	outline: none;
-	border-color: var(--color-accent);
-}
-
-.settings-layout input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='hidden']):disabled,
-.settings-layout textarea:disabled,
-.settings-layout select:disabled {
-	opacity: 0.5;
-	cursor: not-allowed;
-}
-
-.settings-layout input[type='number']::-webkit-outer-spin-button,
-.settings-layout input[type='number']::-webkit-inner-spin-button {
-	-webkit-appearance: none;
-	margin: 0;
-}
-
-.settings-layout input[type='number'] {
-	-moz-appearance: textfield;
-	appearance: textfield;
-}
-
-.settings-layout .ping-target-field input,
-.settings-layout .api-key-controls input,
-.settings-layout .num-input input,
-.settings-layout .inline-form input[type='number'],
-.settings-layout .inline-form input[type='time'] {
-	height: 32px;
-	min-height: 32px;
-	max-height: 32px;
-	padding: 0.375rem 0.5rem;
-	max-width: none;
-	color: var(--color-text-primary);
-}
-
-.settings-layout .ping-target-field input,
-.settings-layout .api-key-controls input {
-	font-family: var(--font-mono, ui-monospace, monospace);
-	font-size: 0.8rem;
-	font-weight: 400;
-}
-
-.settings-layout .api-key-controls input:read-only {
-	opacity: 0.85;
-	cursor: text;
-}
-
-.settings-layout .num-input input {
-	text-align: right;
-	font-variant-numeric: tabular-nums;
-}
-
-.settings-stack {
-	display: flex;
-	flex-direction: column;
-	gap: 1.5rem;
-}
-
-.setting-row {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 1rem;
-	padding: 0.875rem 0;
-	flex-wrap: wrap;
-}
-
-.setting-row > *:first-child {
-	min-width: 0;
-	flex: 1 1 0;
-}
-
-.setting-row .flex.flex-col {
-	min-width: 0;
-}
-
-/* Toggle/control справа — текст слева сжимается, переключатель не уезжает на новую строку */
-.setting-row.toggle-inline-row {
-	flex-wrap: nowrap;
-	align-items: center;
-	gap: 0.75rem;
-}
-
-.setting-row.toggle-inline-row > *:first-child {
-	flex: 1 1 auto;
-	min-width: 0;
-}
-
-.setting-row.toggle-inline-row > *:last-child {
-	flex-shrink: 0;
-}
-
-.setting-row:first-child {
-	padding-top: 0;
-}
-
-.setting-row:last-child {
-	padding-bottom: 0;
-}
-
-.setting-row + .setting-row {
-	border-top: 1px solid var(--border);
-}
-
-/* Expanded panel (e.g. DNS subscription refresh) breaks adjacent .setting-row chain */
-.setting-row + .settings-panel {
-	margin-top: 0.875rem;
-}
-
-.settings-panel + .setting-row {
-	margin-top: 0.875rem;
-	border-top: 1px solid var(--border);
-}
-
-/* Подсветка блока настроек при переходе по ссылке (страница и карточки). */
-.settings-highlight-target.highlighted {
-	animation: settings-target-glow 2.8s ease-out forwards;
-}
-
-@keyframes settings-target-glow {
-	0%   { box-shadow: none; }
-	12%  { box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 55%, transparent), 0 0 18px 2px color-mix(in srgb, var(--color-accent) 22%, transparent); }
-	30%  { box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-accent) 20%, transparent); }
-	48%  { box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 40%, transparent), 0 0 14px 2px color-mix(in srgb, var(--color-accent) 15%, transparent); }
-	65%  { box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-accent) 15%, transparent); }
-	82%  { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 22%, transparent), 0 0 8px 1px color-mix(in srgb, var(--color-accent) 10%, transparent); }
-	100% { box-shadow: none; }
-}
-
-
-.setting-description {
-	overflow-wrap: break-word;
-	font-size: 0.8125rem;
-	color: var(--text-muted);
-	text-wrap: pretty;
-}
-
-.settings-panel {
-	padding: 1rem;
-	background: var(--color-settings-surface-bg);
-	border-radius: 8px;
-}
-
-.collapse-trigger {
-	display: inline-flex;
-	align-items: center;
-	gap: 0.375rem;
-	background: none;
-	border: none;
-	color: var(--text-secondary);
-	cursor: pointer;
-	font-size: 0.875rem;
-	padding: 0.25rem 0;
-	text-align: left;
-}
-
-.collapse-trigger:hover {
-	color: var(--text-primary);
-}
-
-.collapse-trigger svg {
-	width: 14px;
-	height: 14px;
-	transition: transform 0.2s ease;
-	flex-shrink: 0;
-}
-
-.collapse-trigger.open svg {
-	transform: rotate(90deg);
-}
-
 /* ─── Import Modal shared styles ─── */
-
-.import-upload {
-	display: flex;
-	flex-direction: column;
-	gap: 0.875rem;
-}
-
-.import-description {
-	color: var(--text-secondary);
-	font-size: 0.8125rem;
-	margin: 0;
-	line-height: 1.45;
-}
-
-.import-accent {
-	font-weight: 500;
-	color: var(--accent);
-}
-
-.import-upload .drop-zone {
-	display: flex;
-	align-items: center;
-	gap: 1.375rem;
-	width: 100%;
-	min-height: 5.5rem;
-	padding: 1rem 1.125rem;
-	border: 1.5px dashed var(--border);
-	border-radius: 8px;
-	background: var(--bg-primary);
-	cursor: pointer;
-	text-align: left;
-	transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.import-upload .drop-zone:hover,
-.import-upload .drop-zone.dragging {
-	border-color: var(--accent);
-	background: var(--bg-hover, var(--bg-secondary));
-}
-
-.import-upload .drop-icon {
-	flex-shrink: 0;
-	width: 1.5rem;
-	height: 1.5rem;
-	color: var(--accent);
-}
-
-.import-upload .drop-title {
-	margin: 0;
-	font-size: 0.8125rem;
-	font-weight: 500;
-	color: var(--text-primary);
-	line-height: 1.35;
-}
-
-.import-upload .drop-title .drop-hint {
-	display: block;
-	margin-top: 0.1875rem;
-	font-size: 0.6875rem;
-	font-weight: 400;
-	color: var(--text-muted);
-}
-
-.hidden-input {
-	display: none;
-}
-
-.import-error {
-	margin: 0;
-	font-size: 0.8125rem;
-	color: var(--error);
-}
-
-.import-preview {
-	display: flex;
-	flex-direction: column;
-	gap: 0.75rem;
-}
-
-.import-hint {
-	color: var(--text-secondary);
-	font-size: 0.8125rem;
-	margin: 0;
-}
-
-.import-list {
-	display: flex;
-	flex-direction: column;
-	gap: 0.375rem;
-	max-height: min(400px, 50vh);
-	overflow-y: auto;
-}
-
-.import-item {
-	display: flex;
-	align-items: center;
-	gap: 0.5rem;
-	padding: 0.5rem 0.625rem;
-	background: var(--bg-primary);
-	border: 1px solid var(--border);
-	border-radius: 6px;
-	cursor: pointer;
-	font-size: 0.8125rem;
-}
-
-.import-item.duplicate {
-	opacity: 0.65;
-}
-
-.import-item.overridden {
-	border-color: var(--accent);
-}
-
-.import-item input[type='checkbox'] {
-	flex-shrink: 0;
-	margin: 0;
-	accent-color: var(--accent);
-}
-
-.import-item-info {
-	flex: 1;
-	display: flex;
-	flex-direction: column;
-	gap: 0.125rem;
-	min-width: 0;
-}
 
 .import-name {
 	font-weight: 500;
@@ -1333,380 +690,32 @@ input.api-key-input {
 	white-space: nowrap;
 }
 
-.import-meta {
-	color: var(--text-muted);
-	font-size: 0.75rem;
-}
-
-.import-dup {
-	flex-shrink: 0;
-	font-size: 0.6875rem;
-	color: var(--warning);
-}
-
-.tunnel-default-bar {
-	display: flex;
-	align-items: center;
-	gap: 0.75rem;
-	padding: 0.625rem 0.75rem;
-	background: var(--bg-secondary);
-	border: 1px solid var(--border);
-	border-radius: 6px;
-}
-
-.tunnel-default-label {
-	color: var(--text-muted);
-	font-size: 0.75rem;
-	white-space: nowrap;
-}
-
-.tunnel-select {
-	flex: 1;
-	min-width: 0;
-}
-
-.tunnel-select-inline {
-	flex-shrink: 0;
-	min-width: 8rem;
-	max-width: 10rem;
-}
-
-.tunnel-name-btn {
-	flex-shrink: 0;
-	max-width: 9rem;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	background: none;
-	border: none;
-	padding: 0.125rem 0.375rem;
-	color: var(--text-muted);
-	font-size: 0.6875rem;
-	font-family: inherit;
-	cursor: pointer;
-	border-radius: 4px;
-	white-space: nowrap;
-}
-
-.tunnel-name-btn:hover:not(:disabled) {
-	background: var(--bg-secondary);
-	color: var(--text-secondary);
-}
-
-.tunnel-name-btn.overridden {
-	color: var(--accent);
-}
-
-.tunnel-name-btn:disabled {
-	opacity: 0.55;
-	cursor: not-allowed;
-}
-
-@media (max-width: 640px) {
-	.import-upload .drop-zone {
-		flex-direction: column;
-		text-align: center;
-	}
-
-	.import-item {
-		flex-wrap: wrap;
-	}
-
-	.tunnel-name-btn,
-	.tunnel-select-inline {
-		margin-left: 1.5rem;
-		max-width: none;
-		width: calc(100% - 1.5rem);
-	}
-
-	.tunnel-default-bar {
-		flex-direction: column;
-		align-items: stretch;
-	}
-}
-
 /* ─── Bulk Action Bar ─── */
 
-.bulk-bar {
-	display: flex;
-	flex-direction: column;
-	gap: 0.5rem;
-}
-
-.bulk-bar-nav {
-	display: flex;
-	align-items: center;
-	gap: 0.5rem;
-}
-
-.bulk-bar-actions {
-	display: flex;
-	gap: 0.375rem;
-	flex-wrap: wrap;
-}
-
-.bulk-btn {
-	padding: 0.5rem 0.875rem;
-	border-radius: 6px;
-	font-size: 0.75rem;
-	font-weight: 500;
-	cursor: pointer;
-	border: 1px solid;
-	background: transparent;
-	transition: opacity 0.15s;
-}
-
-.bulk-btn:disabled {
-	opacity: 0.4;
-	cursor: not-allowed;
-}
-
-.bulk-btn-cancel {
-	border-color: var(--border);
-	color: var(--text-primary);
-}
-
-.bulk-btn-select-all {
-	border-color: var(--accent);
-	color: var(--accent);
-}
-
-.bulk-btn-enable {
-	border-color: var(--success, #22c55e);
-	color: var(--success, #22c55e);
-}
-
-.bulk-btn-disable {
-	border-color: var(--warning, #f59e0b);
-	color: var(--warning, #f59e0b);
-}
-
-.bulk-btn-delete {
-	border: none;
-	background: var(--error, #ef4444);
-	color: #fff;
-}
-
-.bulk-btn-tunnel {
-	border-color: #8b5cf6;
-	color: #8b5cf6;
-}
-
-.bulk-btn-export {
-	border-color: var(--accent);
-	color: var(--accent);
-}
-
-.bulk-count {
-	color: var(--text-primary);
-	font-size: 0.8125rem;
-	font-weight: 500;
-	flex: 1;
-}
-
-.bulk-tunnel-bar {
-	display: flex;
-	align-items: center;
-	gap: 0.375rem;
-	background: rgba(139, 92, 246, 0.06);
-	border: 1px solid rgba(139, 92, 246, 0.25);
-	border-radius: 8px;
-	padding: 0.375rem 0.5rem;
-}
-
-.bulk-tunnel-label {
-	color: #8b5cf6;
-	font-size: 0.75rem;
-	font-weight: 500;
-	white-space: nowrap;
-}
-
-.bulk-tunnel-select {
-	flex: 1;
-	border: 1px solid #8b5cf6;
-	color: var(--text-primary);
-	background: var(--bg-secondary);
-	padding: 0.4375rem 0.5rem;
-	border-radius: 5px;
-	font-size: 0.75rem;
-	min-width: 0;
-}
-
-.bulk-tunnel-apply {
-	background: #8b5cf6;
-	color: #fff;
-	padding: 0.4375rem 0.875rem;
-	border-radius: 5px;
-	font-size: 0.75rem;
-	font-weight: 600;
-	border: none;
-	cursor: pointer;
-	white-space: nowrap;
-}
-
-.bulk-tunnel-close {
-	background: none;
-	border: none;
-	color: var(--text-muted);
-	padding: 0.25rem 0.5rem;
-	font-size: 0.75rem;
-	cursor: pointer;
-}
-
 /* ─── Routing tab shared styles ─── */
-
-.section-header {
-	display: flex;
-	justify-content: space-between;
-	align-items: center;
-	margin-bottom: 0.75rem;
-}
-
-.section-summary {
-	color: var(--text-muted);
-	font-size: 0.8125rem;
-}
-
-.section-buttons {
-	display: flex;
-	gap: 0.5rem;
-	flex-wrap: wrap;
-}
-
-.route-grid {
-	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-	gap: 12px;
-}
-
-.empty-hint {
-	text-align: center;
-	color: var(--text-muted);
-	font-size: 0.875rem;
-	padding: 3rem 1rem;
-}
-
-.confirm-text {
-	font-size: 0.875rem;
-	color: var(--text-secondary);
-}
 
 /* Строка подтверждения, предупреждающая о потере: живой туннель под сносом,
    совпадение адреса. Здесь, а не в компоненте: .confirm-text общий, и
    scoped-класс рядом с ним Svelte молча выбросил бы. */
-.confirm-warn {
-	color: var(--color-warning, #e0af68);
-}
-
-.delete-hint {
-	font-size: 12px;
-	color: var(--text-muted);
-	margin-top: 4px;
-}
-
-@media (max-width: 1024px) {
-	.route-grid {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
-}
-
-@media (max-width: 768px) {
-	.route-grid {
-		grid-template-columns: minmax(0, 1fr);
-	}
-}
-
-@media (max-width: 640px) {
-	.section-header {
-		flex-direction: column;
-		align-items: stretch;
-		gap: 0.5rem;
-	}
-
-	.section-buttons {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.5rem;
-		width: 100%;
-	}
-
-	.section-buttons > :not([role='status']) {
-		flex: 1 1 calc(50% - 0.25rem);
-		min-width: calc(50% - 0.25rem);
-		max-width: 100%;
-	}
-
-	.section-buttons > [role='status'] {
-		flex: 1 1 100%;
-		min-width: 100%;
-	}
-
-	.section-buttons > .dropdown-wrapper {
-		width: 100%;
-	}
-
-	.section-buttons .btn {
-		width: 100%;
-		min-height: 28px;
-		justify-content: center;
-	}
-
-	.setting-row {
-		flex-direction: column;
-		align-items: stretch;
-		gap: 0.5rem;
-	}
-	.setting-row > *:first-child {
-		flex: initial;
-	}
-
-	.setting-row.toggle-inline-row {
-		flex-direction: row;
-		align-items: center;
-		flex-wrap: nowrap;
-		gap: 0.75rem;
-	}
-
-	.setting-row.toggle-inline-row > *:first-child {
-		flex: 1 1 auto;
-		min-width: 0;
-	}
-}
 
 /* Protocol badges (shared across connections components) */
-.proto-badge {
-	font-size: 0.625rem;
-	padding: 0.125rem 0.375rem;
-	border-radius: 3px;
-	font-weight: 600;
-	font-family: var(--font-mono, monospace);
-}
-
-.proto-tcp { background: rgba(122,162,247,0.15); color: var(--accent); }
-.proto-udp { background: rgba(34,197,94,0.15); color: var(--success, #22c55e); }
-.proto-icmp { background: rgba(245,158,11,0.15); color: var(--warning, #f59e0b); }
 
 /* Skeleton-загрузка (страницы Туннели/Серверы, ConnectionsTable).
    Библиотечный `placeholder` Skeleton UI не используется: его фон на
    light-dark()/color-scheme, а тема проекта живёт на data-theme и
    color-scheme не выставляет. Размеры задаются на месте использования. */
-.skeleton,
-.skeleton-circle {
+.skeleton {
 	display: block;
 	background: var(--color-border);
-	border-radius: 4px;
+	border-radius: var(--radius-sm);
 	animation: skeleton-pulse 1.1s ease-in-out infinite;
-}
-.skeleton-circle {
-	border-radius: 50%;
-	aspect-ratio: 1;
 }
 @keyframes skeleton-pulse {
 	0%, 100% { opacity: 0.38; }
 	50% { opacity: 0.72; }
 }
 @media (prefers-reduced-motion: reduce) {
-	.skeleton,
-	.skeleton-circle {
+	.skeleton {
 		animation: none;
 		opacity: 0.5;
 	}
@@ -1717,132 +726,13 @@ input.api-key-input {
  * Fixed --awg-list-min-width alone is not enough — column minmax() sums can exceed it,
  * which leaves header bg / row borders short while cells scroll underneath.
  */
-.awg-list-table-track {
-	display: inline-block;
-	min-width: 100%;
-	max-width: none;
-	vertical-align: top;
-	box-sizing: border-box;
-}
-
-.awg-list-table-track > :is(
-	.member-list-meta-row,
-	.member-list-line
-) {
-	min-width: max(100%, max-content);
-	box-sizing: border-box;
-}
 
 /* Только прямые потомки трека: строки sing-box-таблиц — <tr> внутри
    <table>, сюда не попадают (F377). */
-.awg-list-table-track > :is(
-	.sbx-member-list-row
-) {
-	min-width: max(100%, max-content);
-	box-sizing: border-box;
-}
-
-/* ─── Bare form-control primitives (for inline grid contexts where the Input/Select
-       components' column-layout doesn't fit). Colours, border and radius match
-       ui/Input (вид полей роутера); высота и отступы свои — плотные строки
-       панели не должны расти до 40px. ─── */
-.field-input,
-.field-select,
-.field-textarea {
-	width: 100%;
-	background: var(--ndwu-color-gray-0);
-	border: 1px solid var(--ndwu-color-gray-20);
-	border-radius: 3px;
-	color: var(--ndwu-color-gray-80);
-	font: inherit;
-	font-size: 13px;
-	padding: 0.4375rem 0.625rem;
-	line-height: 1.4;
-	transition: border-color var(--t-fast) ease;
-}
-
-.field-input::placeholder,
-.field-textarea::placeholder {
-	color: var(--ndwu-color-gray-40);
-}
-
-.field-input:focus,
-.field-select:focus,
-.field-textarea:focus {
-	outline: none;
-	border-color: var(--ndwu-color-brand-50);
-}
-
-.field-input:disabled,
-.field-select:disabled,
-.field-textarea:disabled {
-	opacity: 0.5;
-	cursor: not-allowed;
-}
-
-.field-input.is-error,
-.field-select.is-error,
-.field-textarea.is-error {
-	border-color: var(--ndwu-color-red-40);
-}
-
-.field-input[type="number"] {
-	-moz-appearance: textfield;
-	appearance: textfield;
-}
-.field-input[type="number"]::-webkit-outer-spin-button,
-.field-input[type="number"]::-webkit-inner-spin-button {
-	-webkit-appearance: none;
-	margin: 0;
-}
-
-.field-select {
-	padding-right: 2rem;
-	appearance: none;
-	-webkit-appearance: none;
-	cursor: pointer;
-	background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23737aa2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
-	background-repeat: no-repeat;
-	background-position: right 0.5rem center;
-	background-size: 16px;
-}
-
-.field-textarea {
-	resize: vertical;
-	min-height: 4rem;
-	font-family: var(--font-mono);
-}
 
 /* Compact modifier — used in dense filter rows, inline toolbars, etc. */
-.field-input.compact,
-.field-select.compact {
-	font-size: 0.75rem;
-	padding: 0.3rem 0.5rem;
-}
-.field-select.compact {
-	padding-right: 1.75rem;
-	background-position: right 0.375rem center;
-	background-size: 14px;
-}
-
-.field-hint {
-	font-size: 12px;
-	color: var(--color-text-muted);
-	line-height: 1.5;
-	margin-top: 4px;
-}
-
-.field-hint.is-error {
-	color: var(--color-error);
-}
 
 /* Мелкая подсказка в окнах «Бесплатных VPN» (обфускация, подбор). */
-.pop-hint {
-	margin: 0;
-	font-size: 0.72rem;
-	line-height: 1.38;
-	color: var(--color-text-muted);
-}
 
 .field-label {
 	font-size: 13px;
@@ -1851,14 +741,6 @@ input.api-key-input {
 }
 
 /* Подпись поля и значок «?» с пояснением (FieldHint) в одну строку. */
-.field-label-row {
-	display: flex;
-	align-items: center;
-}
-
-.field-label-row > label {
-	margin-bottom: 0;
-}
 
 .field-callout-warn {
 	margin: 0;
@@ -1925,6 +807,27 @@ input.api-key-input {
 	gap: 8px 18px;
 	margin-top: 10px;
 }
+/* Поля раздела столбиком; kv-fields-row — поле и узкое рядом. */
+.kv-fields {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin-top: 8px;
+}
+.kv-fields > .kv-desc {
+	margin: 0;
+}
+.kv-fields-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 120px;
+	align-items: start;
+	gap: 8px 12px;
+}
+@media (max-width: 600px) {
+	.kv-fields-row {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
 /* Ряд кнопок раздела (kv-links — только для ссылок-действий). */
 .kv-actions {
 	display: flex;
@@ -1958,18 +861,6 @@ input.api-key-input {
 .kv-sub {
 	margin-top: 22px;
 }
-.kv-sub-head {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 12px;
-	margin-bottom: 8px;
-}
-.kv-sub-tools {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-}
 .kv-sub-title {
 	margin: 0;
 	font-size: 16px;
@@ -1981,15 +872,6 @@ input.api-key-input {
 	font-weight: 400;
 }
 /* Телефон: заголовок сверху, инструменты под ним с переносом. */
-@media (max-width: 760px) {
-	.kv-sub-head {
-		flex-direction: column;
-		align-items: stretch;
-	}
-	.kv-sub-tools {
-		flex-wrap: wrap;
-	}
-}
 /* Пустое состояние раздела: серая плашка с пояснением. */
 .kv-plate {
 	display: flex;
@@ -1997,7 +879,7 @@ input.api-key-input {
 	gap: 4px;
 	margin-top: 16px;
 	padding: 16px;
-	border-radius: 8px;
+	border-radius: var(--radius);
 	background: var(--color-bg-tertiary);
 	/* Не muted: на этом фоне в тёмной теме он даёт 4:1 при норме 4,5:1. */
 	color: var(--color-text-secondary);
@@ -2025,22 +907,6 @@ input.api-key-input {
 }
 
 /* «Дополнительно»: настройки, без которых можно обойтись; закрыто. */
-.kv-more {
-	margin-top: 16px;
-}
-.kv-more > summary {
-	width: fit-content;
-	max-width: 100%;
-	font-size: 14px;
-	color: var(--color-accent);
-	cursor: pointer;
-}
-.kv-more > summary > .kv-muted {
-	margin-left: 10px;
-}
-.kv-more[open] > summary {
-	margin-bottom: 14px;
-}
 
 /* Таблица раздела — вид «Туннелей» (TunnelTable). На телефоне строка — сетка:
    раскладку (grid-template-*) и скрытые колонки задаёт таблица раздела. */
@@ -2100,7 +966,7 @@ input.api-key-input {
 	height: 28px;
 	padding: 0;
 	border: 1px solid transparent;
-	border-radius: 6px;
+	border-radius: var(--radius-sm);
 	background: transparent;
 	color: var(--ndwu-color-gray-40);
 	cursor: pointer;
@@ -2137,189 +1003,18 @@ input.api-key-input {
 		min-width: 40px;
 		min-height: 40px;
 	}
-	.kv-more > summary {
-		padding: 9px 0;
-	}
 }
 
 /* ─── Chip primitive (filter pills, action pills, level toggles) ─── */
-.chip {
-	display: inline-flex;
-	align-items: center;
-	background: transparent;
-	border: 1px solid var(--color-border);
-	border-radius: var(--radius-pill);
-	padding: 0.25rem 0.625rem;
-	font-family: var(--font-mono);
-	font-size: 11px;
-	font-weight: 600;
-	color: var(--color-text-muted);
-	cursor: pointer;
-	transition: background var(--t-fast) ease, color var(--t-fast) ease, border-color var(--t-fast) ease;
-	white-space: nowrap;
-}
 
 /* Состояния сильнее сброса классов вендор-копии mt-c (awgm-tokens.css) — её чипы
    исключены здесь; :where специфичности не добавляет. */
-.chip:hover:not(:disabled):not(:where(.firc-ui *)) {
-	color: var(--color-text-primary);
-	border-color: var(--color-border-hover);
-}
-
-.chip:disabled:not(:where(.firc-ui *)) {
-	opacity: 0.4;
-	cursor: not-allowed;
-}
 
 /* Base active state for any .chip without a -level-* / -group-* modifier.
    Specializations below match this rule's specificity (0,2,0); they win by
    source order — keep this rule above the .chip-level-* / .chip-group-* blocks. */
-.chip.chip-active {
-	background: var(--color-accent);
-	color: var(--color-accent-contrast, #ffffff);
-	border-color: var(--color-accent);
-}
-
-.chip-level-error.chip-active {
-	background: var(--color-error-tint);
-	color: var(--ndwu-color-red-60);
-	border-color: var(--color-error-border);
-}
-.chip-level-warn.chip-active {
-	background: var(--color-warning-tint);
-	color: var(--color-warning);
-	border-color: var(--color-warning-border);
-}
-.chip-level-info.chip-active {
-	background: var(--color-accent-tint);
-	color: var(--color-accent-hover);
-	border-color: var(--color-accent-border);
-}
-.chip-level-full.chip-active {
-	background: var(--color-info-tint);
-	color: var(--color-accent-hover);
-	border-color: var(--color-info-border);
-}
-.chip-level-debug.chip-active {
-	background: var(--color-muted-tint);
-	color: var(--color-text-secondary);
-	border-color: var(--color-muted-border);
-}
-
-.chip-group-pill.chip-active {
-	background: var(--color-bg-hover);
-	color: var(--color-text-primary);
-	border-color: var(--color-text-muted);
-}
-
-.chip-group-singbox.chip-active {
-	background: var(--color-info-tint, var(--color-bg-tertiary));
-	color: var(--color-accent-hover);
-	border-color: var(--color-info, var(--color-accent));
-}
-
-.chip-danger:hover:not(:disabled) {
-	color: var(--color-error);
-	border-color: var(--color-error-border);
-}
 
 /* Subgroup pill — colored badge keyed by family via [data-family]. */
-.subgroup-pill {
-	display: inline-block;
-	padding: 0.0625rem 0.375rem;
-	font-size: 10px;
-	font-weight: 600;
-	line-height: 1.4;
-	border-radius: var(--radius-pill);
-	font-variant-numeric: tabular-nums;
-	border: 1px solid transparent;
-	/* default for unknown family: muted */
-	color: var(--color-text-muted);
-	background: var(--color-bg-secondary);
-	white-space: nowrap;
-}
-.subgroup-pill[data-family="routing"]         { color: var(--family-routing-fg);         background: var(--family-routing-bg);         border-color: var(--family-routing-bd); }
-.subgroup-pill[data-family="lifecycle"]       { color: var(--family-lifecycle-fg);       background: var(--family-lifecycle-bg);       border-color: var(--family-lifecycle-bd); }
-.subgroup-pill[data-family="network"]         { color: var(--family-network-fg);         background: var(--family-network-bg);         border-color: var(--family-network-bd); }
-.subgroup-pill[data-family="policy"]          { color: var(--family-policy-fg);          background: var(--family-policy-bg);          border-color: var(--family-policy-bd); }
-.subgroup-pill[data-family="system"]          { color: var(--family-system-fg);          background: var(--family-system-bg);          border-color: var(--family-system-bd); }
-.subgroup-pill[data-family="feature"]         { color: var(--family-feature-fg);         background: var(--family-feature-bg);         border-color: var(--family-feature-bd); }
-.subgroup-pill[data-family="singbox-runtime"] { color: var(--family-singbox-runtime-fg); background: var(--family-singbox-runtime-bg); border-color: var(--family-singbox-runtime-bd); }
 
 /* awgm-dnd — перетаскивание lib/dnd (копия firc mt-c app.css, классы с префиксом awgm-).
    Цвета — токены ndw: тёмная тема приходит через них, отдельно только тень фишки. */
-html.awgm-dnd-dragging,
-html.awgm-dnd-dragging * {
-	user-select: none;
-	-webkit-user-select: none;
-	cursor: grabbing !important;
-}
-
-.awgm-dnd-origin {
-	opacity: 0.35;
-	outline: 1.5px dashed color-mix(in oklab, var(--color-accent) 70%, transparent);
-	outline-offset: -1.5px;
-}
-
-.awgm-dnd-slot {
-	box-sizing: border-box;
-	border: 1.5px dashed var(--color-accent);
-	background: color-mix(in oklab, var(--color-accent) 9%, transparent);
-	overflow: hidden;
-	pointer-events: none;
-	transition:
-		height 0.14s ease,
-		margin 0.14s ease;
-}
-
-.awgm-dnd-chip {
-	position: fixed;
-	top: 0;
-	left: 0;
-	z-index: 2147483647;
-	pointer-events: none;
-	display: flex;
-	align-items: center;
-	gap: 0.5rem;
-	max-width: min(22rem, calc(100vw - 2rem));
-	padding: 0.4rem 0.7rem;
-	border-radius: 0.6rem;
-	background: var(--color-bg-secondary);
-	border: 1px solid color-mix(in oklab, var(--color-accent) 45%, transparent);
-	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);
-	color: var(--color-text-primary);
-	font: 600 0.85rem/1.2 var(--font-sans);
-	white-space: nowrap;
-	will-change: transform;
-}
-
-[data-theme='dark'] .awgm-dnd-chip {
-	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
-}
-
-.awgm-dnd-chip-grip {
-	display: inline-flex;
-	color: var(--color-text-secondary);
-	letter-spacing: -0.2em;
-}
-
-.awgm-dnd-chip-grip svg {
-	width: 1rem;
-	height: 1rem;
-}
-
-.awgm-dnd-chip-muted {
-	color: var(--color-text-secondary);
-	font-weight: 400;
-}
-
-.awgm-dnd-chip-text {
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-
-@media (prefers-reduced-motion: reduce) {
-	.awgm-dnd-slot {
-		transition: none;
-	}
-}

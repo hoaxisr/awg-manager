@@ -146,18 +146,18 @@
 	.bars:focus-visible {
 		outline: 2px solid var(--color-accent);
 		outline-offset: 3px;
-		border-radius: 3px;
+		border-radius: var(--radius-xs);
 	}
 	i {
 		position: relative;
 		display: flex;
 		align-items: flex-end;
 		overflow: hidden;
-		border-radius: 3px;
+		border-radius: var(--radius-xs);
 		background: var(--color-bg-hover);
 	}
 	.compact i {
-		border-radius: 2px;
+		border-radius: var(--radius-xs);
 	}
 	i b {
 		width: 100%;
@@ -189,7 +189,7 @@
 		width: 8px;
 		height: 8px;
 		margin-right: 6px;
-		border-radius: 2px;
+		border-radius: var(--radius-xs);
 		background: var(--tone);
 	}
 </style>

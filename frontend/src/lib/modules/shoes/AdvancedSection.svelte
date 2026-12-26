@@ -61,14 +61,14 @@
 </script>
 
 <div class="advanced">
-	<button type="button" class="kv-link toggle" aria-expanded={open} aria-controls={id} onclick={() => (open = !open)}>
+	<Button variant="link" class="toggle" ariaExpanded={open} ariaControls={id} onclick={() => (open = !open)}>
 		{m.m_shoes_place_advanced()}
 		<span class="chevron" class:open aria-hidden="true"><ChevronDown size={16} /></span>
 		{#if warning && !open}
 			<StatusDot variant="warning" />
 			<span class="sr-only">{warning}</span>
 		{/if}
-	</button>
+	</Button>
 	<div {id} hidden={!open}>
 		<h3>{m.m_shoes_dns_section()}</h3>
 		<div class="field">
@@ -99,7 +99,7 @@
 			{#each model.rewrites as r, i (i)}
 				<tr>
 					<td class="main">
-						<button type="button" class="kv-link" onclick={() => onopen(i)}>{r.pattern}</button>
+						<Button variant="link" onclick={() => onopen(i)}>{r.pattern}</Button>
 						{#if error?.place.index === i}<small class="bad">{error.text}</small>{/if}
 					</td>
 					<td><span class="phone">{m.m_shoes_col_address()}:</span> {r.addresses.join(', ')}</td>
@@ -151,7 +151,7 @@
 		margin-top: 8px;
 	}
 
-	.toggle {
+	.advanced :global(.toggle) {
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;

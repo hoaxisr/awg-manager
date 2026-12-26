@@ -1,8 +1,7 @@
 <!-- Шапка (стиль веб-интерфейса роутера): слева гамбургер (узкий экран) и надпись,
-     справа индикатор несохранённой конфигурации, уведомления и шестерёнка панели. -->
+     справа уведомления и шестерёнка панели. -->
 <script lang="ts">
 	import { IconButton, NdwIcon } from '$lib/components/ui';
-	import SaveStatusLed from './SaveStatusLed.svelte';
 	import NotificationCenter from './NotificationCenter.svelte';
 	import { m } from '$lib/i18n';
 
@@ -34,7 +33,6 @@
 
 	{#if authenticated}
 		<div class="tools">
-			<SaveStatusLed />
 			<NotificationCenter {authenticated} />
 			<span class="gear" class:open={drawerOpen}>
 				<IconButton ariaLabel={m.header_panel()} onclick={onOpenDrawer}>
@@ -119,7 +117,7 @@
 		}
 	}
 
-	/* Телефон: значок несохранённого, счётчик уведомлений и шестерёнка по 40px
+	/* Телефон: счётчик уведомлений и шестерёнка по 40px
 	   вместе с надписью на 360px не помещались — шестерёнка уходила за край. */
 	@media (max-width: 480px) {
 		.app-header {

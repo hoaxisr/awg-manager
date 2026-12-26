@@ -32,26 +32,10 @@ const CYRILLIC = /[Ѐ-ӿ]/;
  */
 const ALLOWED: Record<string, { lines: number; reason: string }> = {
 	'/src/lib/i18n/locale.svelte.ts': { lines: 1, reason: 'самоназвание «Русский» в переключателе' },
-	'/src/lib/utils/resolve-icon-slug.ts': { lines: 14, reason: 'поисковые синонимы иконок для ввода пользователя' },
-	'/src/lib/utils/service-icons.ts': { lines: 5, reason: 'поисковые синонимы иконок для ввода пользователя' },
-	'/src/lib/utils/policy-icon.ts': { lines: 1, reason: 'ключевое слово для подбора иконки' },
 	'/src/lib/modules/freevpn/places.ts': { lines: 68, reason: 'города серверов на двух языках: данные' },
 	'/src/lib/modules/terminal/keys.ts': { lines: 1, reason: 'раскладка ЙЦУКЕН: Ctrl+с — это Ctrl+C' },
-	'/src/lib/utils/about-device.ts': { lines: 2, reason: 'регулярки по русскому тексту от бэкенда' },
-	'/src/lib/components/singbox-routing/RouteInspector.svelte': { lines: 3, reason: 'регулярки по русскому тексту от бэкенда' },
-	'/src/lib/components/settings/SettingsFooter.svelte': { lines: 8, reason: 'ники в благодарностях' },
-	'/src/lib/components/subscriptions/SubscriptionSettingsTab.svelte': { lines: 2, reason: 'пример регулярки по именам серверов' },
-	'/src/lib/components/subscriptions/SubscriptionGroupModal.svelte': { lines: 2, reason: 'пример регулярки по именам серверов' },
-	'/src/lib/components/routing/singboxRouter/InlineRuleListEditor.svelte': { lines: 1, reason: 'пример домена *.рф' },
-	'/src/lib/components/servers/PeerConfModal.svelte': { lines: 1, reason: 'регулярка очистки имени файла' },
-	'/src/lib/components/servers/vless/VlessEndpointEditor.svelte': { lines: 4, reason: 'имена точек входа по умолчанию — данные на роутере' },
-	'/src/lib/components/servers/telegram/TgUserNameEditor.svelte': { lines: 1, reason: 'имя пользователя по умолчанию — данные на роутере' },
-	'/src/lib/components/servers/telegram-proxy/tgProxyModel.ts': { lines: 1, reason: 'описание домена по умолчанию — данные на роутере' },
-	'/src/lib/utils/deviceProxyInstance.ts': { lines: 1, reason: 'имя прокси по умолчанию — данные на роутере' },
-	'/src/lib/components/sb-router/qosClasses.ts': { lines: 1, reason: 'имя класса по умолчанию — данные на роутере' },
 	'/src/lib/modules/shoes/catalog.data.ts': { lines: 10, reason: 'названия и пояснения готовых наборов парами {ru, en}, порождён скриптом' },
 	'/src/lib/components/externalaccess/reasons.ts': { lines: 3, reason: 'строки причин ядра, по которым берётся текст интерфейса' },
-	'/src/lib/utils/ispChoice.ts': { lines: 1, reason: 'регулярка по подписи «Через …» от бэкенда и из старых записей' },
 };
 
 /** \u0410-escape — та же кириллица, просто записанная кодами. */

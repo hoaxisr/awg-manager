@@ -21,35 +21,7 @@ func repoRoot(t *testing.T) string {
 	return root
 }
 
-// TestResourceKeys_KnownToFrontend — ключ, который бэкенд публикует, а фронт
-// не знает, уходит в никуда: invalidateResource на незнакомом ключе молча
-// ничего не делает. Сверяем набор с union ResourceKey.
-//
-// Направление одностороннее (Go ⊆ TS) нарочно: обратное — ключ, объявленный
-// на фронте без публикатора — бывает законным ('singbox.proxies' помечен там
-// как «no backend publisher yet»).
-func TestResourceKeys_KnownToFrontend(t *testing.T) {
-	path := filepath.Join(repoRoot(t), "frontend/src/lib/stores/storeRegistry.ts")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("читаем %s: %v", path, err)
-	}
-	known := map[string]bool{}
-	for _, m := range regexp.MustCompile(`\|\s*'([^']+)'`).FindAllStringSubmatch(string(data), -1) {
-		known[m[1]] = true
-	}
-	if len(known) == 0 {
-		t.Fatal("в storeRegistry.ts не разобрано ни одного ключа — сломан разбор union ResourceKey")
-	}
-	for _, res := range events.AllResources {
-		if !known[string(res)] {
-			t.Errorf("ключ %q публикуется бэкендом, но отсутствует в union ResourceKey (%s) — инвалидация уйдёт в никуда", res, path)
-		}
-	}
-}
-
-// TestResourceKeys_Inventory — новый ключ обязан попасть в AllResources,
-// иначе сверка с фронтом его не увидит и публикация уйдёт в никуда.
+// TestResourceKeys_Inventory — новый ключ обязан попасть в AllResources.
 //
 // Сверяются ЗНАЧЕНИЯ, а не имена констант, и берутся они с двух сторон
 // по-разному: слева — разбор исходника пакета, справа — сама переменная.

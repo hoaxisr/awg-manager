@@ -9,18 +9,82 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use awgm_proto::events::CoreEvent;
+use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
 use tokio::sync::mpsc;
 
 /// Буфер подписчика (как `HOOKS_CAP`, П4).
 pub const EVENTS_CAP: usize = 64;
 
+/// Вариант, его имя на проводе и место в `ALL` — одной строкой: в перечне для сверки с фронтом
+/// не бывает пропусков.
+macro_rules! resources {
+    ($($variant:ident => $name:literal),+) => {
+        /// Ключ ядра в инвалидации панели. Набор закрытый: фронт знает его весь.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Resource {
+            $($variant),+
+        }
+
+        impl Resource {
+            #[cfg(test)]
+            const ALL: &[Resource] = &[$(Resource::$variant),+];
+
+            fn as_str(self) -> &'static str {
+                match self {
+                    $(Resource::$variant => $name),+
+                }
+            }
+        }
+    };
+}
+
+resources!(Modules => "modules", Ports => "ports", Publications => "publications", Settings => "settings", Tunnels => "tunnels");
+
+/// Ключ модуля: только объявленный в его манифесте, а такой начинается с `<имя>.` (`Manifest::parse`) и с
+/// ключом ядра не совпадёт.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleKey(String);
+
+impl ModuleKey {
+    pub fn declared(m: &Manifest, key: &str) -> Option<ModuleKey> {
+        m.resources.iter().find(|r| *r == key).cloned().map(ModuleKey)
+    }
+}
+
+/// Произвольную строку не вмещает: ключ ядра — из `Resource`, модуля — из его манифеста.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Key {
+    Core(Resource),
+    Module(ModuleKey),
+}
+
+impl Key {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Key::Core(r) => r.as_str(),
+            Key::Module(k) => &k.0,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn module(key: &str) -> Key {
+        Key::Module(ModuleKey(key.to_owned()))
+    }
+}
+
+impl From<Resource> for Key {
+    fn from(r: Resource) -> Key {
+        Key::Core(r)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Core(CoreEvent),
     /// Событие одному модулю: другим о нём знать незачем.
     Module { to: ModuleName, event: CoreEvent },
-    Invalidated { resource: String, reason: String },
+    Invalidated { resource: Key, reason: String },
     Stream { name: String, data: serde_json::Value },
 }
 
@@ -179,8 +243,26 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// Ключи модулей сверяют их манифесты: frontend/src/lib/modules/*/resources.test.ts.
+    #[test]
+    fn resource_keys_match_frontend_union() {
+        let ts = include_str!("../../../../frontend/src/lib/stores/storeRegistry.ts");
+        // Тип собран из этого списка: ключ, дописанный мимо него, роняет тест.
+        assert!(ts.contains(
+            "export type ResourceKey = (typeof CORE_RESOURCE_KEYS)[number] | ModuleResourceKey;\n"
+        ));
+        let (_, list) = ts.split_once("export const CORE_RESOURCE_KEYS = [").unwrap();
+        let (list, _) = list.split_once("] as const;").unwrap();
+        let mut front: Vec<&str> =
+            list.split(',').map(|k| k.trim().trim_matches('\'')).filter(|k| !k.is_empty()).collect();
+        front.sort_unstable();
+        let mut core: Vec<&str> = Resource::ALL.iter().map(|r| r.as_str()).collect();
+        core.sort_unstable();
+        assert_eq!(front, core);
+    }
+
     fn ev(n: u32) -> Event {
-        Event::Invalidated { resource: "r".into(), reason: n.to_string() }
+        Event::Invalidated { resource: Key::module("r"), reason: n.to_string() }
     }
 
     fn viewers(present: bool) -> Event {

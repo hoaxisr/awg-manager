@@ -368,12 +368,12 @@ describe('shoes page: reading', () => {
 		h.getModel.mockRejectedValue(down('starting'));
 		stop = page.start();
 		await flush();
-		expect([page.down, page.state, page.draft]).toEqual(['stopped', null, null]);
+		expect([page.state, page.draft]).toEqual([null, null]);
 
 		h.getState.mockResolvedValue(OFF);
 		h.getModel.mockResolvedValue(A);
 		await event('modules');
-		expect([page.down, page.modelError, sites()]).toEqual([null, null, ['a.example', 'b.example']]);
+		expect([page.modelError, sites()]).toEqual([null, ['a.example', 'b.example']]);
 	});
 
 	it('nothing is read after the page is closed', async () => {

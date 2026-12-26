@@ -2152,18 +2152,19 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         recv_timeout(&mut entered_rx, "вход в зависший /auth/v4/refresh").await;
         drop(sock);
 
-        tokio::time::pause();
         let _ = m.stop.send(());
         h.wait_stopping().await;
-        // На 3-й секунде 4-секундный grace ещё не истёк — модуль ещё ждёт `/auth/v4/refresh`.
-        tokio::time::advance(Duration::from_secs(3)).await;
+        // Не раньше: пока тест ждёт сокет, стоячие часы tokio сами перескочили бы на срок 4 с.
+        tokio::time::pause();
+        // На 2-й секунде 4-секундный grace ещё не истёк — модуль ещё ждёт `/auth/v4/refresh`.
+        tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;
         assert!(
             !m.task.is_finished(),
             "остановка не должна обрывать /auth/v4/refresh раньше 4 с"
         );
         // Пересекаем 4-секундный порог — запрос должен оборваться и модуль выйти сразу.
-        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::time::advance(Duration::from_secs(3)).await;
         tokio::time::resume();
 
         let code = tokio::time::timeout(Duration::from_secs(2), m.task)

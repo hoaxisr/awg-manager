@@ -4,7 +4,6 @@ import { m } from '$lib/i18n';
 import Input from './Input.svelte';
 import Dropdown from './Dropdown.svelte';
 import Toggle from './Toggle.svelte';
-import RadioGroup from './RadioGroup.svelte';
 
 const HELP = 'Что делает это поле';
 
@@ -47,16 +46,4 @@ describe('field help («?» at the label)', () => {
 		expect(screen.getByLabelText<HTMLInputElement>('Автопилот').checked).toBe(false);
 	});
 
-	it('RadioGroup: help sits behind «?», the group keeps its caption as name', async () => {
-		render(RadioGroup, {
-			label: 'Режим',
-			name: 'mode',
-			value: 'a',
-			options: [{ value: 'a', label: 'A' }],
-			help: HELP,
-			onchange: vi.fn(),
-		});
-		expect(screen.getByRole('radiogroup', { name: 'Режим' })).toBeTruthy();
-		await expectHelpBehindButton('Режим');
-	});
 });

@@ -1,6 +1,5 @@
 // «Доступ из интернета»: порты на WAN и имена KeenDNS (docs/rust/behavior/firewall.md, publications.md).
 import { coreFetch } from './core';
-import { corePath } from './coreBridge';
 
 export interface PortRow {
 	proto: 'tcp' | 'udp';
@@ -29,12 +28,12 @@ export interface Publications {
 	error?: string;
 }
 
-export const listPorts = () => coreFetch<PortRow[]>(corePath('/api/ports'));
+export const listPorts = () => coreFetch<PortRow[]>('/api/ports');
 
 export const closePort = (proto: PortRow['proto'], port: number) =>
-	coreFetch<void>(corePath(`/api/ports/${proto}/${port}`), { method: 'DELETE' });
+	coreFetch<void>(`/api/ports/${proto}/${port}`, { method: 'DELETE' });
 
-export const listPublications = () => coreFetch<Publications>(corePath('/api/publications'));
+export const listPublications = () => coreFetch<Publications>('/api/publications');
 
 export const removePublication = (name: string) =>
-	coreFetch<void>(corePath(`/api/publications/${encodeURIComponent(name)}`), { method: 'DELETE' });
+	coreFetch<void>(`/api/publications/${encodeURIComponent(name)}`, { method: 'DELETE' });

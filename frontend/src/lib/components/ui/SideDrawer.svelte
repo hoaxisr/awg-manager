@@ -145,7 +145,7 @@
 		width: var(--drawer-width);
 		max-width: 100%;
 		background: var(--color-bg-secondary);
-		border-radius: 16px 0 0 16px; /* ndw: modal/drawer/ndwu-drawer-container.tokens.scss — radius-XXL */
+		border-radius: var(--radius-drawer) 0 0 var(--radius-drawer); /* ndw: modal/drawer/ndwu-drawer-container.tokens.scss — radius-XXL */
 		border-left: 1px solid var(--color-border);
 		box-shadow: -2px 0 16px rgba(0, 0, 0, 0.3);
 		z-index: var(--z-drawer);
@@ -220,7 +220,7 @@
 			max-width: none !important;
 			height: auto !important;
 			max-height: 85vh;
-			border-radius: 16px 16px 0 0;
+			border-radius: var(--radius-drawer) var(--radius-drawer) 0 0;
 			border-left: none;
 			border-right: none;
 			border-top: 1px solid var(--color-border);
@@ -249,7 +249,7 @@
 			width: 40px;
 			height: 4px;
 			margin: 0 auto;
-			border-radius: 2px;
+			border-radius: var(--radius-pill);
 			background: var(--color-text-muted, var(--text-muted));
 			opacity: 0.45;
 		}

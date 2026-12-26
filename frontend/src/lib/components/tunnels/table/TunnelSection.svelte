@@ -91,7 +91,7 @@
 
 	.section-empty {
 		padding: 16px;
-		border-radius: 8px;
+		border-radius: var(--radius);
 		background: var(--color-bg-tertiary);
 		color: var(--color-text-secondary);
 		font-size: 14px;

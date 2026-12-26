@@ -2,117 +2,30 @@ import { paraglideVitePlugin } from '@inlang/paraglide-js';
 import { sveltekit } from '@sveltejs/kit/vite';
 import tailwindcss from '@tailwindcss/vite';
 import { svelteTesting } from '@testing-library/svelte/vite';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath, URL } from 'node:url';
-import { defineConfig, loadEnv, type Plugin } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import { paraglideOptions } from './scripts/paraglide.mjs';
-import { fircUiScope } from './src/lib/firc-ui-scope';
-
-/**
- * In mock-dev (`VITE_API_STRIP_PREFIX=true`) the router-relative
- * /site.webmanifest references in SvelteKit pages produce child-URL
- * requests like /tunnels/site.webmanifest, /singbox/site.webmanifest,
- * /subscriptions/site.webmanifest, /servers/site.webmanifest instead of the real root path.
- * This Vite middleware intercepts those requests and serves the actual
- * manifest file from frontend/static/ so the PWA install prompt works
- * on nested routes during mock-dev on Windows.
- * Does NOT apply in production builds or real API mode.
- */
-const serveNestedManifestInMockDev = (enabled: boolean): Plugin => ({
-	name: 'serve-nested-site-webmanifest-in-mock-dev',
-	apply: 'serve',
-	enforce: 'pre',
-	configureServer(server) {
-		if (!enabled) return;
-
-		server.middlewares.use((req, res, next) => {
-			const pathname = (req.url ?? '').split('?')[0];
-
-			const nestedManifestPaths = new Set([
-				'/tunnels/site.webmanifest',
-				'/singbox/site.webmanifest',
-				'/subscriptions/site.webmanifest',
-				'/servers/site.webmanifest',
-			]);
-
-			const isNestedManifest = nestedManifestPaths.has(pathname);
-
-			if (!isNestedManifest) {
-				next();
-				return;
-			}
-
-			if (req.method !== 'GET' && req.method !== 'HEAD') {
-				next();
-				return;
-			}
-
-			const body = readFileSync(
-				fileURLToPath(new URL('./static/site.webmanifest', import.meta.url)),
-				'utf8',
-			);
-
-			res.statusCode = 200;
-			res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-			res.setHeader('Cache-Control', 'no-store, max-age=0');
-			res.end(req.method === 'HEAD' ? undefined : body);
-		});
-	},
-});
 
 export default defineConfig(({ mode }) => {
 	const env = loadEnv(mode, process.cwd(), '');
-	const envValue = (key: string) => env[key] ?? process.env[key] ?? '';
-	const isTruthy = (value: string) => ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase());
-	const apiTarget = envValue('VITE_API_TARGET') || 'http://127.0.0.1:8080';
-	const coreTarget = envValue('VITE_CORE_TARGET');
-	const useMockRewrite = isTruthy(envValue('VITE_API_STRIP_PREFIX'));
+	const coreTarget = env.VITE_CORE_TARGET;
 
 	return {
 		plugins: [
-			serveNestedManifestInMockDev(useMockRewrite),
 			paraglideVitePlugin(paraglideOptions),
 			tailwindcss(),
 			sveltekit(),
 			svelteTesting(),
 		],
-		css: {
-			postcss: { plugins: [fircUiScope()] },
-		},
 		test: {
 			environment: 'jsdom',
 			include: ['src/**/*.test.ts'],
 			setupFiles: ['src/vitest.setup.ts'],
 		},
-		resolve: {
-			alias: {
-				// Filesystem-absolute paths so esbuild's optimize-deps can
-				// resolve the shim during pre-bundle. The previous "/src/..."
-				// pseudo-root only works through Vite's own resolver and
-				// crashed esbuild with "Cannot read file: /src/...".
-				'node:dns/promises': fileURLToPath(new URL('./src/lib/shims/node-dns-promises.ts', import.meta.url)),
-				'dns/promises': fileURLToPath(new URL('./src/lib/shims/node-dns-promises.ts', import.meta.url))
-			}
-		},
 		server: {
-			proxy: {
-				// Модули ядра 3.0 и вход в него. Слэш обязателен: без него сюда попали бы /api/managed и /api/mcp.
-				// Без changeOrigin: ядро сверяет Host с Origin.
-				// '/_core/' — остальные ручки ядра: их пути заняты панелью 2.x (src/lib/api/coreBridge.ts, переходное).
-				...(coreTarget
-					? {
-							'/api/m/': { target: coreTarget, ws: true },
-							'/api/auth/': { target: coreTarget },
-							'/_core/': { target: coreTarget, rewrite: (p: string) => p.replace(/^\/_core/, '') },
-						}
-					: {}),
-				'/api': {
-					target: apiTarget,
-					changeOrigin: true,
-					ws: true,
-					rewrite: useMockRewrite ? (p) => p.replace(/^\/api/, '') : undefined
-				}
-			}
+			// Манифесты модулей для lib/modules/routes.ts лежат вне frontend/.
+			fs: { allow: ['../rust/crates'] },
+			// Всё API и файлы сторонних страниц — ядро 3.0. Без changeOrigin: ядро сверяет Host с Origin.
+			proxy: coreTarget ? { '/api': { target: coreTarget, ws: true }, '/_x/': coreTarget } : undefined
 		}
 	};
 });

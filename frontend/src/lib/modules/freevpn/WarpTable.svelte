@@ -58,7 +58,7 @@
 							ariaLabel={m.m_freevpn_enabled({ name: row.name })}
 							onchange={(on) => ontoggle(row.id, on)}
 						/>
-						<button type="button" class="kv-link" onclick={() => onopen(row.id)}>{row.name}</button>
+						<Button variant="link" onclick={() => onopen(row.id)}>{row.name}</Button>
 					</div>
 				</td>
 				<td>
@@ -101,7 +101,7 @@
 		font-size: 13px;
 		color: var(--color-text-secondary);
 	}
-	.kv-link {
+	td :global(.kv-link) {
 		min-width: 0;
 		text-align: left;
 		overflow-wrap: anywhere;

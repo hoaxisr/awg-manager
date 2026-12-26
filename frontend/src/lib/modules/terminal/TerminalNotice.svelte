@@ -98,7 +98,7 @@
 		padding: 16px 20px;
 		overflow-y: auto;
 		border: 1px solid var(--color-border);
-		border-radius: 8px;
+		border-radius: var(--radius);
 		background: var(--color-bg-secondary);
 		box-shadow: 0 8px 24px rgb(0 0 0 / 50%);
 		font-size: 13px;

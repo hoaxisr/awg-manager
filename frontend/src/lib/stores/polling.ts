@@ -28,35 +28,27 @@ export interface PollingStore<T> extends Readable<PollingState<T>> {
      *
      * `get(store)` из svelte/store для этого не годится: он подписывается и
      * тут же отписывается, а у нас на переходе subCount 0→1 висит `doFetch()`
-     * по истёкшему staleTime плюс запуск и остановка таймера. Заглядывание
-     * превращалось в полный запрос к бэкенду.
+     * по истёкшему staleTime. Заглядывание превращалось в полный запрос к
+     * бэкенду.
      */
     peek: () => PollingState<T>;
 }
 
 export interface PollingOptions {
     staleTime: number;
-    /**
-     * Период фонового опроса в мс. `0` — таймера нет: стор обновляется
-     * только по инвалидации (SSE `resource:invalidated`), по подписке с
-     * истёкшим staleTime и по возврату фокуса вкладки. Ставить 0 можно
-     * ТОЛЬКО стору, чей ресурс бэкенд реально публикует, иначе он замрёт.
-     */
-    pollInterval: number;
     // Error threshold before badge shows (default 3).
     errorThreshold?: number;
 }
 
 /**
- * Polling store with reference-counted subscribers, visibility-aware
- * polling, stale-while-revalidate, and mutation-response fast-path.
+ * Store with reference-counted subscribers, stale-while-revalidate, and
+ * mutation-response fast-path. Таймеров нет (panel.md B35).
  *
  * Semantics:
  *  - First subscribe: immediate fetch unless cache is within staleTime.
- *  - Poll interval: periodic refetch while subscribers > 0 and tab visible;
- *    `pollInterval: 0` отключает таймер — обновление только по инвалидации.
- *  - Last unsubscribe: stop polling (data preserved in memory).
- *  - Tab hidden: pause polling. On visible: immediate refetch.
+ *  - Дальше перечитывает только invalidate(): подсказка события ядра или
+ *    invalidateAll() на `connected`.
+ *  - Last unsubscribe: data preserved in memory.
  *  - invalidate(): immediate refetch if subscribed, else mark stale.
  *  - refetch(): resolves with the state requested AFTER the call; a fetch
  *    already in flight is followed by one more.
@@ -78,7 +70,6 @@ export function createPollingStore<T>(
     });
 
     let subCount = 0;
-    let pollTimer: ReturnType<typeof setInterval> | null = null;
     let inflight: Promise<void> | null = null;
     // invalidate во время идущего запроса: тот стартовал ДО записи, о которой
     // сообщает событие, и может принести прежнее состояние. Флаг даёт ровно
@@ -129,40 +120,6 @@ export function createPollingStore<T>(
         return inflight;
     }
 
-    function startPoll() {
-        if (opts.pollInterval <= 0) return;
-        if (pollTimer !== null) return;
-        pollTimer = setInterval(() => {
-            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-            void doFetch();
-        }, opts.pollInterval);
-    }
-
-    function stopPoll() {
-        if (pollTimer !== null) {
-            clearInterval(pollTimer);
-            pollTimer = null;
-        }
-    }
-
-    let visibilityHandler: (() => void) | null = null;
-
-    function attachVisibilityHandler() {
-        if (typeof document === 'undefined' || visibilityHandler !== null) return;
-        visibilityHandler = () => {
-            if (document.visibilityState === 'visible' && subCount > 0) {
-                void doFetch();
-            }
-        };
-        document.addEventListener('visibilitychange', visibilityHandler);
-    }
-
-    function detachVisibilityHandler() {
-        if (typeof document === 'undefined' || visibilityHandler === null) return;
-        document.removeEventListener('visibilitychange', visibilityHandler);
-        visibilityHandler = null;
-    }
-
     return {
         subscribe(run, invalidate) {
             subCount++;
@@ -172,17 +129,11 @@ export function createPollingStore<T>(
                 if (s.lastFetchedAt === 0 || age > opts.staleTime) {
                     void doFetch();
                 }
-                startPoll();
-                attachVisibilityHandler();
             }
             const unsub = state.subscribe(run, invalidate);
             return () => {
                 unsub();
                 subCount--;
-                if (subCount === 0) {
-                    stopPoll();
-                    detachVisibilityHandler();
-                }
             };
         },
         peek() {

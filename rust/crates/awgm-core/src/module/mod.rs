@@ -22,7 +22,7 @@ use awgm_proto::name::ModuleName;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::bus::{Bus, Event};
+use crate::bus::{Bus, Event, Resource};
 use crate::log;
 use crate::tunnel::supervisor::Tunnels;
 use sup::Cmd;
@@ -190,6 +190,8 @@ pub struct ModuleInfo {
     pub startable: bool,
     /// Хук удаления запустить нечем: удаление обойдётся без него.
     pub hookless: bool,
+    /// Каталог версии стороннего, годного ядру: в его `ui/` — вход страницы (panel B25).
+    pub pages: Option<PathBuf>,
 }
 
 impl ModuleInfo {
@@ -281,7 +283,7 @@ impl Slot {
 
 /// Модуль отпущен: состояние прежнее, а «Запустить» снова применимо.
 fn released() -> Event {
-    Event::Invalidated { resource: "modules".to_owned(), reason: "released".to_owned() }
+    Event::Invalidated { resource: Resource::Modules.into(), reason: "released".to_owned() }
 }
 
 /// Замок не держится через `await`; отравление — паника в коротком участке, данные годны.
@@ -394,7 +396,7 @@ impl Modules {
             r.slots.insert(slot.name().clone(), slot.clone());
         }
         slot.log_broken();
-        env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "added".to_owned() });
+        env.bus.publish(Event::Invalidated { resource: Resource::Modules.into(), reason: "added".to_owned() });
         Ok(())
     }
 
@@ -405,6 +407,21 @@ impl Modules {
     /// Пути, доступные без входа (ADR-0024 п.4), — из манифестов модулей с годными файлами.
     pub fn public_paths(&self) -> Vec<String> {
         self.x.reg.slots().iter().filter_map(|s| s.found.installed()).flat_map(|i| i.manifest.public.iter().cloned()).collect()
+    }
+
+    /// Чьи `ui/` отдавать (`Ui::serve`): годные этому ядру (B2), по алфавиту; у стороннего — версия, не прочитана
+    /// она — отдавать нечего. По манифесту, а не по состоянию: `outdated` владелец ставит позже.
+    pub fn live_ui(&self) -> Vec<(ModuleName, Option<String>)> {
+        let of = |s: &Arc<Slot>| match s.name().is_third_party() {
+            true => Some((s.name().clone(), Some(s.found.version()?.to_owned()))),
+            false => Some((s.name().clone(), None)),
+        };
+        let fits = |s: &&Arc<Slot>| match &s.found {
+            Found::Ok(i) => i.manifest.compatible(crate::VERSION),
+            Found::Broken(_) => true,
+            Found::Foreign(_) => false,
+        };
+        self.x.reg.slots().iter().filter(fits).filter_map(of).collect()
     }
 
     /// pid процесса модуля, запущенного ядром; `None` — не запущен. Владелец снимает pid под
@@ -437,6 +454,12 @@ impl Modules {
                     // Процесс при `startable` — только хук, брошенный вызвавшим.
                     startable: sh.startable && !sh.claimed && sh.pid.is_none(),
                     hookless: s.found.hookless(),
+                    pages: s
+                        .found
+                        .installed()
+                        // Вне каталога модулей (`serve --module`) раздача версию не найдёт.
+                        .filter(|i| s.name().is_third_party() && i.source == Source::Disk && i.manifest.compatible(crate::VERSION))
+                        .map(|i| i.dir.with_file_name(&i.manifest.version)),
                 }
             })
             .collect()
@@ -648,7 +671,7 @@ impl Claim {
             self.retired = true;
         }
         slot.log_broken();
-        env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "replaced".to_owned() });
+        env.bus.publish(Event::Invalidated { resource: Resource::Modules.into(), reason: "replaced".to_owned() });
         Ok(())
     }
 
@@ -671,7 +694,7 @@ impl Claim {
             lock(&x.hands).remove(self.slot.name())
         };
         if let Some(env) = &x.env {
-            env.bus.publish(Event::Invalidated { resource: "modules".to_owned(), reason: "removed".to_owned() });
+            env.bus.publish(Event::Invalidated { resource: Resource::Modules.into(), reason: "removed".to_owned() });
         }
         if let Some(h) = hand {
             let _ = h.tx.send(Cmd::Shutdown);

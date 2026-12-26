@@ -9,6 +9,7 @@ pub mod link;
 pub mod native;
 pub mod observe;
 pub mod own;
+pub mod parse;
 pub mod probe;
 pub mod reason;
 pub mod record;

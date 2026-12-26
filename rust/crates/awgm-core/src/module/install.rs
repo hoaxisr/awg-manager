@@ -29,7 +29,7 @@ use super::publications::Publications;
 use crate::grant::{self, Granted};
 use super::sup::{self, STDERR_LINE_MAX};
 use super::{ActionError, Claim, HookError, ModuleInfo, Modules, Source, disk, lock};
-use crate::bus::{Bus, Event};
+use crate::bus::{Bus, Event, Resource};
 use crate::coresock::{guest_error, port_refused};
 use crate::http::{action_error, dependents, no_space};
 use crate::log;
@@ -970,7 +970,7 @@ struct Hand {
 }
 
 fn changed(reason: &str) -> Event {
-    Event::Invalidated { resource: "modules".to_owned(), reason: reason.to_owned() }
+    Event::Invalidated { resource: Resource::Modules.into(), reason: reason.to_owned() }
 }
 
 /// Установщик. Старт ядра — первый повод обновить модули (B18); `wan_ups` — `Tunnels::wan_ups`.
@@ -1612,7 +1612,7 @@ echo "done 0000000000000000000000000000000000000000000000000000000000000000 7 9"
         let publications = crate::testutil::publications(&w, m.clone());
         let wan = watch::channel(0).0;
         let inst = start(Ctx { cfg, modules: m.clone(), exclusive: ex.clone(), ports: ports.clone(), publications: publications.clone(), ndms: w.ndms.clone(), bus: w.bus.clone() }, wan.subscribe());
-        let app = http::router(App { tunnels: t, modules: m.clone(), exclusive: ex.clone(), ports, publications, bus: w.bus.clone(), installer: inst.clone(), access: crate::testutil::access(&w, &d) });
+        let app = http::router(App { system: Default::default(), tunnels: t, modules: m.clone(), exclusive: ex.clone(), ports, publications, bus: w.bus.clone(), installer: inst.clone(), access: crate::testutil::access(&w, &d) });
         crate::log::take_lines();
         Ix { f, d, w, m, ex, inst, app, tap, wan, _fifos: fifos, _hooks: hooks }
     }

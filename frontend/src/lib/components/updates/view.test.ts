@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { CatalogEntry, CatalogView, KeepSettings, ModuleError, ModuleRow, OpError, Progress, ThirdError } from '$lib/api/coreModules';
+import type { CatalogEntry, CatalogView, KeepSettings, ModuleError, ModuleRow, OpError, Progress, ThirdError, MenuItem } from '$lib/api/coreModules';
 import { ApiError } from '$lib/api/core';
 import { locale } from '$lib/i18n';
 import { failure } from '$lib/utils/failure';
@@ -31,7 +31,7 @@ describe('tableRows', () => {
 			'details',
 		]);
 		const gone = row('a', { state: 'outdated', actions: ['reset', 'uninstall'], reason: 'в этом выпуске его нет' });
-		expect(shown(gone)).toEqual(['warn', 'в этом выпуске его нет', 'details']);
+		expect(shown(gone)).toEqual(['warn', 'В этом выпуске его нет', 'details']);
 	});
 
 	it('damaged files are told from a stopped component, whatever is offered', () => {
@@ -46,7 +46,7 @@ describe('tableRows', () => {
 	it('waiting names the component by title and anything else by id', () => {
 		const waits = (kind: string, id: string) => row('a', { state: 'waiting', waitingFor: { kind, id } });
 		expect(shown(waits('module', 'tg'), [row('tg', { title: both('Телеграм') })])[1]).toBe('Ждёт: Телеграм');
-		expect(shown(waits('iface', 'Wireguard0'))).toEqual(['warn', 'Ждёт: Wireguard0', 'details']);
+		expect(shown(waits('iface', 'Wireguard0'))).toEqual(['warn', 'Ждёт: интерфейс Wireguard0', 'details']);
 	});
 
 	describe('operation', () => {
@@ -129,7 +129,7 @@ describe('tableRows', () => {
 	});
 
 	it('tableRows links only components with a menu', () => {
-		const menu = [{ href: '/terminal' }];
+		const menu = [{ href: '/terminal' } as MenuItem];
 		const list = [row('firc'), row('terminal', { menu }), row('x-foo', { menu, source: 'thirdParty' })];
 		const cat = catalog({ installed: { firc: takes(900) } });
 		expect(tableRows(list, cat, null, 'ru').map((r) => [r.href, r.thirdParty, r.diskBytes])).toEqual([

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import type { ModuleRow } from '$lib/api/coreModules';
 import type { PortRow, PublicationRow, Publications } from '$lib/api/externalAccess';
+import { modules as store } from '$lib/stores/modules';
 import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 
 const api = vi.hoisted(() => ({
@@ -12,7 +13,7 @@ const api = vi.hoisted(() => ({
 	removePublication: vi.fn(),
 }));
 vi.mock('$lib/api/externalAccess', () => api);
-const modules = vi.hoisted(() => ({ listModules: vi.fn() }));
+const modules = vi.hoisted(() => ({ listModules: vi.fn(), getCatalog: vi.fn() }));
 vi.mock('$lib/api/coreModules', () => modules);
 
 import ExternalAccess from './ExternalAccess.svelte';
@@ -69,6 +70,8 @@ afterEach(() => {
 	stop();
 	Object.values(api).forEach((fn) => fn.mockReset());
 	modules.listModules.mockReset();
+	// Стор один на все тесты файла, а при отказе он держит прежние данные.
+	store.applyMutationResponse([]);
 });
 
 describe('порты', () => {

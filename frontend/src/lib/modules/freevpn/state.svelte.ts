@@ -1,6 +1,6 @@
 // Снимок страницы: состояние модуля, его туннели и туннели ядра. Перечитывается по событиям
 // и при возврате на вкладку; таймеров нет (MODULES.md §6). Проверки приходят потоком ядра.
-import { onCoreStream } from '$lib/api/coreBridge';
+import { onStream } from '$lib/api/events';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import {
 	getCheckLog,
@@ -18,7 +18,6 @@ import {
 	type TunnelTarget,
 } from './api';
 import { mergeChecks } from './checks';
-import { moduleDown } from './errors';
 import { FREEVPN_STATE } from './resources';
 
 export class FreeVpnState {
@@ -35,7 +34,6 @@ export class FreeVpnState {
 	#stateError = $state.raw<unknown>(null);
 	#tunnelsError = $state.raw<unknown>(null);
 	loadError = $derived(this.#stateError ?? this.#tunnelsError);
-	down = $derived(moduleDown(this.#stateError));
 
 	// Номер запроса состояния: ответ более раннего отбрасывается.
 	#stateSeq = 0;
@@ -172,9 +170,9 @@ export class FreeVpnState {
 			}),
 			onResourceInvalidated('tunnels', () => void this.reloadTunnels()),
 			onResourceInvalidated('modules', () => this.#reloadAll()),
-			onCoreStream('pingcheck', (data) => this.#onCheck(data as CheckStreamEvent)),
+			onStream('pingcheck', (data) => this.#onCheck(data as CheckStreamEvent)),
 			// Пока соединения не было, проверки шли мимо.
-			onCoreStream('connected', () => this.#readChecks()),
+			onStream('connected', () => this.#readChecks()),
 		];
 		document.addEventListener('visibilitychange', onVisible);
 		this.#reloadAll();

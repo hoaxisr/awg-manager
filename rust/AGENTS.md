@@ -52,17 +52,17 @@ scripts/rust-size-gate.sh, scripts/rust-dev-gate.sh   release gates: size, no `d
 scripts/split-ui.mjs     splits one frontend build into the shell and module parts
 ```
 
-`awgm-core serve --listen` takes any IPv4 `address:port`. Everything except `GET /api/health`, the login
-endpoints and the `public` paths of modules needs a session or the API key (`awgm-core api --key-file`).
+`awgm-core serve --listen` takes any IPv4 `address:port`. Everything except `GET /api/health`, the
+panel files (`ui.rs`: not under `/api/`), the login endpoints and the `public` paths of modules needs a
+session or the API key (`awgm-core api --key-file`).
 A new endpoint is protected by itself; the open ones are listed in `guard::class`.
 The exception is `ingress.rs` on `127.0.0.1:9009`: it serves published KeenDNS names without a session,
 outside `guard`; whatever it forwards is open to the internet and the module target checks its own clients.
 No build can turn login off: tests log in or seed a key with `awgm_devkit::seed_key`.
 
-Not in the tree yet (see the status table and §9 in `MODULES.md`): serving the panel from the core, the
-panel shell on the 3.0 API, the 3.0 core package. Do not invent stand-ins for them. Module packaging,
-installation, update and removal work, but only through the HTTP API. A module can be written and run
-against the core on your machine today — `MODULES.md` §7.
+Not in the tree yet (see the status table and §9 in `MODULES.md`): the 3.0 core package. Do not invent
+a stand-in for it. A module can be written and run against the core on your machine today —
+`MODULES.md` §7.
 
 ## Build and checks
 

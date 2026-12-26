@@ -12,20 +12,8 @@
 		<link rel="apple-touch-icon" sizes="180x180" href="%sveltekit.assets%/apple-touch-icon.png" />
 		<meta name="apple-mobile-web-app-title" content="AWGM" />
 		<link rel="manifest" href="%sveltekit.assets%/site.webmanifest" />
-		<script>
-			// Режим темы до первой отрисовки (без вспышки); полная логика — lib/stores/theme.ts.
-			(() => {
-				let mode = 'light';
-				try {
-					localStorage.removeItem('awg-manager-dynamic-favicon');
-					const p = localStorage.getItem('awg-manager-theme');
-					mode = p === 'light' || p === 'dark' ? p : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-				} catch {
-					/* режим по умолчанию */
-				}
-				document.documentElement.setAttribute('data-theme', mode);
-			})();
-		</script>
+		<!-- Файлом, а не строчным скриптом: CSP (kit.csp) строчный из app.html не хэширует. -->
+		<script src="%sveltekit.assets%/theme-init.js"></script>
 		<title>AWG Manager</title>
 		%sveltekit.head%
 	</head>

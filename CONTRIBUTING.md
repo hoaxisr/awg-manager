@@ -5,7 +5,7 @@
 ```
 awg-manager/
 ├── cmd/awg-manager/       # точка входа бекенда, docs.go (swag директивы)
-├── cmd/mcp-dev/           # dev-only MCP-сервер на фейковых данных (mock stack)
+├── cmd/mcp-dev/           # dev-only MCP-сервер на фейковых данных
 ├── internal/
 │   ├── api/               # HTTP-хендлеры — здесь живут OpenAPI аннотации
 │   ├── mcp/               # MCP-сервер: инструменты, localdeps, mcptest
@@ -13,8 +13,8 @@ awg-manager/
 │   └── ...                # остальная бизнес-логика
 ├── frontend/
 │   ├── src/               # SvelteKit-приложение
-│   ├── scripts/           # mock-сервер, прокси, генераторы иконок
-│   └── static/            # openapi.yaml сюда копируется при dev:mock (gitignored)
+│   ├── scripts/           # генераторы и шаги сборки
+│   └── static/            # статика, отдаётся как есть
 ├── scripts/               # сборочные shell-скрипты
 └── openapi.md             # подробный гайд по OpenAPI/Swagger
 ```
@@ -36,17 +36,10 @@ go run ./cmd/awg-manager
 ```bash
 cd frontend
 npm install
-npm run dev        # dev-сервер с проксированием на бекенд (порт 8080)
+VITE_CORE_TARGET=http://127.0.0.1:8090 npm run dev   # dev-сервер, /api уходит в ядро 3.0
 ```
 
-Если хочется работать с реальным устройством без локального бекенда, можно натравить dev-сервер прямо на роутер — достаточно указать его адрес через переменную окружения:
-
-```bash
-cd frontend
-VITE_API_TARGET=http://192.168.1.1 npm run dev
-```
-
-Все запросы `/api/*` будут проксироваться на роутер, а фронтенд — подхватывать изменения на лету.
+`VITE_CORE_TARGET` — адрес ядра: локального (как поднять без роутера — [`rust/MODULES.md`](rust/MODULES.md), §7) или на роутере. Можно записать в `frontend/.env` (образец — `.env.example`); без него прокси нет.
 
 ## Локализация интерфейса (i18n)
 
@@ -115,51 +108,12 @@ go generate ./cmd/awg-manager
 
 Команда перезаписывает `internal/openapi/swagger.yaml`. Коммить обновлённый файл вместе с изменениями хендлеров.
 
-3. Без аннотаций новый эндпоинт **не попадёт в мок-сервер** и фронтенд не сможет с ним работать в dev:mock режиме.
-
-## Mock-сервер
-
-Для разработки фронтенда без запущенного бекенда используется Prism, который поднимает мок-сервер на основе OpenAPI-спеки.
-
-```bash
-cd frontend
-npm run dev:mock   # синхронизирует swagger.yaml и запускает Vite + Prism
-```
-
-### Важный момент: мок работает только по спеке
-
-Prism отдаёт ответы строго по тому, что описано в `swagger.yaml`. Если эндпоинт не аннотирован или аннотации устарели — он либо не замокается вообще, либо вернёт неверную схему.
-
-**Пример из практики:** фича с параметрами кинетика не мокалась в настройках именно потому, что аннотации отсутствовали. Не повторяй эту ошибку — аннотируй всё, что добавляешь.
-
-### Stateful mock proxy
-
-Если нужен stateful-мок (например, сохранение состояния между запросами), используй `mock-proxy.mjs`:
-
-```bash
-# Терминал A — Prism
-cd frontend && npm run mock
-
-# Терминал B — stateful прокси
-node frontend/scripts/mock-proxy.mjs
-
-# Терминал C — Vite через прокси
-cd frontend && VITE_API_TARGET=http://127.0.0.1:8081 npm run dev:mock
-```
-
-Подробнее — в [`openapi.md`](./openapi.md#6-stateful-mock-proxy-state-aware-overrides).
-
-### MCP в mock-режиме
-
-`npm run dev:mock:proxy` дополнительно поднимает `go run ../cmd/mcp-dev` на `http://127.0.0.1:8090/mcp` (нужен Go; отключить — `MOCK_MCP=0`). Подключение: `claude mcp add --transport http awgm-dev http://127.0.0.1:8090/mcp`. Данные — фейковые (`internal/mcp/mcptest`), карточка ключей в UI работает через `mock-proxy.mjs` и с dev-сервером не связана.
-
 ## Процесс работы над фичей
 
 1. Реализуй хендлеры в `internal/api/`.
 2. Добавь swagger-аннотации ко всем новым и изменённым эндпоинтам, а так же типизируй DTO.
 3. Запусти `go generate ./cmd/awg-manager` — убедись, что спека обновилась без ошибок.
-4. Проверь фронт в dev:mock режиме — убедись, что мок работает корректно.
-5. Закоммить `internal/openapi/swagger.yaml` вместе с остальными изменениями.
+4. Закоммить `internal/openapi/swagger.yaml` вместе с остальными изменениями.
 
 ## Сборка
 

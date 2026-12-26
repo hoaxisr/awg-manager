@@ -17,7 +17,10 @@ export interface TableRow {
 	diskBytes: number | null;
 }
 
-type Status = Pick<TableRow, 'tone' | 'status' | 'more'>;
+export type Status = Pick<TableRow, 'tone' | 'status' | 'more'>;
+
+/** Точка состояния; у `busy` вместо неё колесо. */
+export const DOT = { ok: 'success', err: 'error', warn: 'warning', off: 'muted' } as const;
 
 const entryOf = (cat: CatalogView, name: string) => cat.modules.find((e) => e.name === name);
 
@@ -28,7 +31,7 @@ export function titleOf(name: string, list: ModuleRow[], cat: CatalogView, local
 }
 
 /** Шаги, которые идут или ещё начнутся. */
-function activeSteps({ operation: op }: CatalogView): Step[] {
+export function activeSteps({ operation: op }: CatalogView): Step[] {
 	if (!op) return [];
 	// Шаги есть только у набора: одиночная операция — сама себе шаг. Загрузка стороннего его не меняет.
 	if (op.steps.length === 0) {
@@ -57,7 +60,7 @@ export function progressText(p: Progress): string {
 	}
 }
 
-function stepStatus(step: Step, progress: Progress | null): Status {
+export function stepStatus(step: Step, progress: Progress | null): Status {
 	if (step.state === 'pending') return { tone: 'off', status: m.components_state_queued(), more: null };
 	if (step.kind === 'uninstall') return { tone: 'busy', status: m.components_state_removing(), more: null };
 	const status = progress?.name === step.name ? progressText(progress) : m.components_state_installing();
@@ -67,24 +70,33 @@ function stepStatus(step: Step, progress: Progress | null): Status {
 /** Файлы негодны, а не остановился сам. */
 export const isBroken = (row: ModuleRow) => row.state === 'failed' && Boolean(row.hookless);
 
-function stateStatus(row: ModuleRow, title: (name: string) => string): Status {
+/** Чего ждёт компонент; `tunnel` — имя туннеля, если его знают. */
+function waitingText(dep: ModuleRow['waitingFor'], title: (name: string) => string, tunnel?: string): string {
+	const { kind, id } = dep ?? { kind: '', id: '' };
+	if (kind === 'module') return title(id);
+	if (kind === 'tunnel') return m.components_wait_tunnel({ name: tunnel ?? id });
+	return kind === 'iface' ? m.components_wait_iface({ name: id }) : id;
+}
+
+/** Причина приходит словами ядра со строчной буквы, а на странице это отдельная строка. */
+export const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+export function stateStatus(row: ModuleRow, title: (name: string) => string, tunnel?: string): Status {
 	switch (row.state) {
 		case 'running':
 			// Своё обновляется с выпуском и снимается в наборе, а стороннее обновить больше негде.
 			return { tone: 'ok', status: m.components_state_running(), more: row.source === 'thirdParty' ? 'details' : null };
 		case 'starting':
 			return { tone: 'off', status: m.components_state_starting(), more: 'details' };
-		case 'waiting': {
-			const { kind, id } = row.waitingFor ?? { kind: '', id: '' };
-			return { tone: 'warn', status: m.components_state_waiting({ what: kind === 'module' ? title(id) : id }), more: 'details' };
-		}
+		case 'waiting':
+			return { tone: 'warn', status: m.components_state_waiting({ what: waitingText(row.waitingFor, title, tunnel) }), more: 'details' };
 		case 'stopped':
 			return { tone: 'off', status: m.components_state_stopped(), more: 'details' };
 		case 'failed':
 			return { tone: 'err', status: isBroken(row) ? m.components_state_broken() : m.components_state_failed(), more: 'reason' };
 		case 'outdated': {
 			// Причины нет только у того, что обновится из этого выпуска.
-			const status = row.actions.includes('install') || !row.reason ? m.components_state_outdated() : row.reason;
+			const status = row.actions.includes('install') || !row.reason ? m.components_state_outdated() : sentence(row.reason);
 			return { tone: 'warn', status, more: 'details' };
 		}
 	}
@@ -301,7 +313,7 @@ const GROUPS: { id: string; label: () => string }[] = [
 	{ id: 'servers', label: m.nav_section_servers },
 	{ id: 'home', label: m.nav_section_home },
 	{ id: 'rules', label: m.nav_section_rules },
-	{ id: LAST_GROUP, label: m.nav_section_manage },
+	{ id: LAST_GROUP, label: m.nav_section_system },
 ];
 
 export function initialChecked(list: ModuleRow[]): Set<string> {
