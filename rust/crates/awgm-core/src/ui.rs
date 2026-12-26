@@ -101,7 +101,7 @@ impl Ui {
             out.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("frame-ancestors 'none'"));
         } else if path.starts_with("/_app/immutable/") {
             out.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
-        } else if path != "/_app/version.json" {
+        } else if path != "/_app/version.json" && !path.starts_with("/_x/") {
             out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
             let tag = etag(&f);
             let same = matches(headers, &tag);
@@ -121,7 +121,7 @@ impl Ui {
         let shell = |segs: &[&str]| open(|| self.shell.canonicalize(), segs);
         // `current` переключает установщик: ссылка раскрывается один раз, и весь поиск идёт в одной
         // версии. Сам `ui` ссылкой быть не может — `open` её не примет.
-        let module = |n: &ModuleName, segs: &[&str]| open(|| Ok(self.modules.join(n.as_str()).join("current").canonicalize()?.join("ui")), segs);
+        let module = |n: &ModuleName, at: &str, segs: &[&str]| open(|| Ok(self.modules.join(n.as_str()).join(at).canonicalize()?.join("ui")), segs);
         let found = match segs {
             ["_app", ..] => {
                 let mut found = shell(segs)?;
@@ -129,12 +129,13 @@ impl Ui {
                     if found.is_some() {
                         break;
                     }
-                    found = module(n, segs)?;
+                    found = module(n, "current", segs)?;
                 }
                 found
             }
             ["_x", name, version, rest @ ..] => match live.iter().find(|(n, v)| n.as_str() == *name && v.as_deref() == Some(*version)) {
-                Some((n, _)) => module(n, rest)?,
+                // Не `current`: при обновлении ссылка уходит на новую версию раньше реестра.
+                Some((n, _)) => module(n, version, rest)?,
                 None => None,
             },
             ["_x", ..] => None,
@@ -160,7 +161,8 @@ fn resolve(path: &str) -> Option<Vec<&str>> {
 }
 
 /// Файл под корнем: `<путь>.gz`, затем `<путь>` (B6). Нет его, это не файл или он вне корня — `None`; прочий
-/// отказ — ошибка: нехватка дескрипторов не должна сойти за «нет файла». Блокирующее.
+/// отказ — ошибка: нехватка дескрипторов не должна сойти за «нет файла». `O_NONBLOCK` — чтобы не ждать
+/// писателя у FIFO. Блокирующее.
 fn open(root: impl FnOnce() -> io::Result<PathBuf>, segs: &[&str]) -> io::Result<Option<Found>> {
     let Some((name, dirs)) = segs.split_last() else { return Ok(None) };
     let dir = root().and_then(|r| Ok((r.join(dirs.iter().collect::<PathBuf>()).canonicalize()?, r)));
@@ -170,7 +172,7 @@ fn open(root: impl FnOnce() -> io::Result<PathBuf>, segs: &[&str]) -> io::Result
     }
     for gz in [true, false] {
         let p = dir.join(format!("{name}{}", if gz { ".gz" } else { "" }));
-        if let Some(file) = present(File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(p))? {
+        if let Some(file) = present(File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(p))? {
             let meta = file.metadata()?;
             if meta.is_file() {
                 return Ok(Some(Found { file, meta, gz }));
@@ -359,11 +361,13 @@ mod tests {
 
     // B2. Мутации: модуль раньше оболочки; `live` с конца; модули — все с диска, а не из `live`; нет под
     // `/_app/` → `index.html`; сторонний — и под `/_app/` → красный.
+    // Мутации: каталог — тоже файл; файл посреди пути (`ENOTDIR`) — отказ → красный.
     #[tokio::test]
     async fn ui_order_of_lookup() {
         let r = Root::new();
         r.shell("_app/a.js", "shell");
         r.shell("favicon.svg", "icon");
+        r.shell("_app/immutable/z.js", "z");
         for (m, body) in [("aa", "aa"), ("bb", "bb"), ("old", "old"), ("x-foo", "foo")] {
             r.module(m, "_app/a.js", body);
             r.module(m, &format!("_app/{m}.js"), body);
@@ -384,6 +388,7 @@ mod tests {
             ("/", ok("INDEX")),
             ("/index.html", ok("INDEX")),
             ("/tunnels/awg1", ok("INDEX")),
+            ("/favicon.svg/x", ok("INDEX")),
             // Каталог — не файл.
             ("/_app/immutable", none()),
         ] {
@@ -471,8 +476,22 @@ mod tests {
         }
     }
 
-    // B5, В4 (б). Мутации: год — по адресу запроса, и для 404 и 406; `version.json` или `index.html` с `no-cache` →
-    // красный.
+    // Обновление: `current` уже на новой версии, реестр ещё с прежней. Мутация: файлы — через `current` → под
+    // адресом 1.0 код 2.0, красный.
+    #[tokio::test]
+    async fn ui_third_party_address_keeps_its_version() {
+        let r = Root::new();
+        r.module("x-foo", "index.js", "1");
+        r.put(r.ui("x-foo", "2.0").join("index.js"), "2");
+        let live = [("x-foo", Some("1.0"))];
+        assert_eq!(r.get("/_x/x-foo/1.0/index.js", &live).await.is(), ok("1"));
+        assert_eq!(r.get("/_x/x-foo/2.0/index.js", &live).await.is(), none());
+        std::fs::remove_dir_all(r.0.join("opt/lib/awg-manager/modules/x-foo/1.0")).unwrap();
+        assert_eq!(r.get("/_x/x-foo/1.0/index.js", &live).await.is(), none());
+    }
+
+    // B5, B25, В4 (б). Мутации: `no-cache` и у стороннего; год — по адресу запроса, и для 404 и 406;
+    // `version.json` или `index.html` с `no-cache` → красный.
     #[tokio::test]
     async fn ui_cache_by_found_file() {
         let r = Root::new();
@@ -492,7 +511,7 @@ mod tests {
             ("/index.html", 200, "no-store"),
             ("/tunnels", 200, "no-store"),
             ("/fonts/f.woff2", 200, "no-cache"),
-            ("/_x/x-foo/1.0/_app/immutable/x.js", 200, "no-cache"),
+            ("/_x/x-foo/1.0/_app/immutable/x.js", 200, "no-store"),
         ] {
             let got = r.get(path, &[("aa", None), ("x-foo", Some("1.0"))]).await;
             assert_eq!((got.status, got.h(header::CACHE_CONTROL)), (status, cache), "{path}");
@@ -644,13 +663,32 @@ mod tests {
         assert_eq!(log::take_lines(), Vec::<String>::new());
     }
 
-    // Файл есть, а открыть его нельзя (`ENXIO` у сокета). Мутация: любой отказ — «нет файла» → 404, красный.
+    // Файл есть, а открыть его нельзя (`ENXIO` у сокета): причина — в ответе, журнал запросами без входа не
+    // наполнить. Мутации: любой отказ — «нет файла» → 404; без текста системы; строка в журнал → красный.
     #[tokio::test]
     async fn ui_open_failure_is_not_404() {
         let r = Root::new();
         let _s = UnixListener::bind(r.shell("_app/x", "").with_file_name("a.js")).unwrap();
-        assert_eq!(r.get("/_app/a.js", &[]).await.is(), (500, "internal".to_owned()));
+        let ui = Ui::new(&r.0);
+        log::take_lines();
+        let (p, b) = ui.serve(&Method::GET, "/_app/a.js", &HeaderMap::new(), &[]).await.into_parts();
+        let v: Value = serde_json::from_slice(&b.collect().await.unwrap().to_bytes()).unwrap();
+        let why = io::Error::from_raw_os_error(libc::ENXIO);
+        assert_eq!((p.status.as_u16(), v), (500, json!({"code": "internal", "message": format!("файл панели не читается: {why}")})));
+        assert_eq!(log::take_lines(), Vec::<String>::new());
         // Имя длиннее, чем бывает у файла, — адрес страницы.
         assert_eq!(r.get(&format!("/{}", "a".repeat(300)), &[]).await.is(), ok("INDEX"));
+    }
+
+    // Мутация: без `O_NONBLOCK` → `open` ждёт писателя, красный.
+    #[tokio::test]
+    async fn ui_fifo_is_not_waited() {
+        let r = Root::new();
+        let p = r.shell("_app/x", "").with_file_name("a.js");
+        crate::module::mkfifo(&p);
+        let got = tokio::time::timeout(Duration::from_secs(60), r.get("/_app/a.js", &[])).await;
+        // Повисший `open` отпустить: иначе и провал ждал бы его вечно.
+        let _ = File::options().write(true).custom_flags(libc::O_NONBLOCK).open(&p);
+        assert_eq!(got.expect("открытие ждёт писателя").is(), none());
     }
 }
