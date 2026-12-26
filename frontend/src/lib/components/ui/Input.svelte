@@ -247,7 +247,7 @@
     height: 40px;
     background: var(--ndwu-color-gray-0);
     border: 1px solid var(--ndwu-color-gray-20);
-    border-radius: 3px;
+    border-radius: var(--radius-xs);
     color: var(--ndwu-color-gray-80);
     font: inherit;
     font-size: 14px;

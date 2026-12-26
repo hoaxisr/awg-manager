@@ -156,7 +156,7 @@
 		line-height: 1.25;
 		padding: 1px 5px;
 		gap: 3px;
-		border-radius: 0;
+		border-radius: var(--radius-xs);
 	}
 
 	.ping-btn.sm {
@@ -164,7 +164,7 @@
 		line-height: 1.2;
 		padding: 1px 4px;
 		gap: 2px;
-		border-radius: 0;
+		border-radius: var(--radius-xs);
 	}
 
 	.ping-btn.force-border {

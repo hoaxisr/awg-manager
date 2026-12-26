@@ -111,9 +111,11 @@
   --font-sans: 'Twemoji Country Flags', Roboto, 'Helvetica Neue', sans-serif; /* ndw: $font-family-default */
   --font-mono: 'Twemoji Country Flags', 'IBM Plex Mono', 'SF Mono', SFMono-Regular, ui-monospace, monospace;
 
-  /* Radii — ndw-ui-kit radius-L / radius-S */
+  /* Radii — ndw-ui-kit radius-L / radius-S; xs — рамка поля и плашка роутера, drawer — его шторка (radius-XXL) */
   --radius: 8px;
   --radius-sm: 4px;
+  --radius-xs: 3px;
+  --radius-drawer: 16px;
   --radius-pill: 999px;
 
   /* Motion */

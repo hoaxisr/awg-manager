@@ -9,7 +9,7 @@ import dropdownSource from './Dropdown.svelte?raw';
 // Поле как у роутера: белое, рамка 1px токеном границы, радиус 3px, высота 40px.
 function expectRouterFrame(body: string): void {
 	expect(body).toMatch(new RegExp(`(^|[\\s;])height:\\s*40px`));
-	expect(body).toMatch(/border-radius:\s*3px/);
+	expect(body).toMatch(/border-radius:\s*var\(--radius-xs\)/);
 	expect(body).toMatch(/border:\s*1px solid var\(--ndwu-color-gray-20\)/);
 	expect(body).toMatch(/background:\s*var\(--ndwu-color-gray-0\)/);
 }

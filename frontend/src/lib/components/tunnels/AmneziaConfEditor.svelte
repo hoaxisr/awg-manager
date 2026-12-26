@@ -136,7 +136,7 @@
 		padding: 0;
 		background: var(--ndwu-color-gray-0);
 		border: 1px solid var(--ndwu-color-gray-20);
-		border-radius: 3px;
+		border-radius: var(--radius-xs);
 	}
 
 	.ace-frame:focus-within {

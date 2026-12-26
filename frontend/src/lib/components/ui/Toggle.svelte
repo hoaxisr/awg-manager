@@ -1,7 +1,5 @@
 <script lang="ts" module>
-    export type ToggleSpinnerPosition = 'before' | 'after' | 'overlay' | 'none';
-    /** Status tint for flip toggles (AWG tunnel cards / list). */
-    export type ToggleTint = 'recovering' | 'starting' | 'unreachable';
+    export type ToggleSpinnerPosition = 'before' | 'overlay' | 'none';
 </script>
 
 <script lang="ts">
@@ -20,10 +18,7 @@
         /** Accessible name for the checkbox input — for toggles without a visible label. */
         ariaLabel?: string;
         size?: 'sm' | 'md';
-        variant?: 'slider' | 'flip';
-        /** Flip ON-state colour override (AWG recovering / starting / unreachable). */
-        tint?: ToggleTint;
-        /** Spinner slot relative to the slider track; `overlay` — на ручке, без отступа; `none` — без слота (flip variant ignores this). */
+        /** Spinner slot relative to the slider track; `overlay` — на ручке, без отступа; `none` — без слота. */
         spinner?: ToggleSpinnerPosition;
         // controlled: parent owns the state. The toggle does NOT self-commit
         // the click — it reverts the DOM to `checked` and lets the parent
@@ -44,8 +39,6 @@
         help = '',
         ariaLabel = '',
         size = 'md',
-        variant = 'slider',
-        tint,
         spinner = 'before',
         controlled = false,
     }: Props = $props();
@@ -81,26 +74,9 @@
             class="toggle-container hit-area"
             class:loading
             class:sm={size === 'sm'}
-            class:flip={variant === 'flip'}
-            class:tint-recovering={tint === 'recovering'}
-            class:tint-starting={tint === 'starting'}
-            class:tint-unreachable={tint === 'unreachable'}
         >
             <input type="checkbox" id={fieldId} checked={checked} {disabled} aria-label={ariaLabel || undefined} oninput={handleInput} />
-            {#if variant === 'flip'}
-                <span class="flip-track">
-                    <span class="flip-lever">
-                        {#if loading}
-                            <span class="flip-spinner"></span>
-                        {/if}
-                    </span>
-                </span>
-            {:else if spinner === 'after'}
-                <span class="toggle-slider"></span>
-                <span class="toggle-spinner-slot" aria-hidden="true">
-                    {#if loading}<span class="toggle-spinner"></span>{/if}
-                </span>
-            {:else if spinner === 'overlay'}
+            {#if spinner === 'overlay'}
                 <span class="toggle-slider"></span>
                 {#if loading}<span class="toggle-spinner-slot overlay" aria-hidden="true"><span class="toggle-spinner"></span></span>{/if}
             {:else if spinner === 'none'}
@@ -127,26 +103,9 @@
         class="toggle-container hit-area"
         class:loading
         class:sm={size === 'sm'}
-        class:flip={variant === 'flip'}
-        class:tint-recovering={tint === 'recovering'}
-        class:tint-starting={tint === 'starting'}
-        class:tint-unreachable={tint === 'unreachable'}
     >
         <input type="checkbox" checked={checked} {disabled} aria-label={ariaLabel || undefined} oninput={handleInput} />
-        {#if variant === 'flip'}
-            <span class="flip-track">
-                <span class="flip-lever">
-                    {#if loading}
-                        <span class="flip-spinner"></span>
-                    {/if}
-                </span>
-            </span>
-        {:else if spinner === 'after'}
-            <span class="toggle-slider"></span>
-            <span class="toggle-spinner-slot" aria-hidden="true">
-                {#if loading}<span class="toggle-spinner"></span>{/if}
-            </span>
-        {:else if spinner === 'overlay'}
+        {#if spinner === 'overlay'}
             <span class="toggle-slider"></span>
             {#if loading}<span class="toggle-spinner-slot overlay" aria-hidden="true"><span class="toggle-spinner"></span></span>{/if}
         {:else if spinner === 'none'}
@@ -211,8 +170,6 @@
         height: 0;
     }
 
-    /* ===== Slider variant (default) ===== */
-
     /* ndw: toggle/ndwu-toggle.tokens.scss, ndwu-toggle.component.scss — L 44×24 (ручка 20), S 36×20 (ручка 16), отступ 2 */
     .toggle-slider {
         position: relative;
@@ -266,193 +223,6 @@
         transform: translateX(16px);
     }
 
-    /* ===== Flip switch variant ===== */
-
-    .flip-track {
-        position: relative;
-        width: 26px;
-        height: 42px;
-        background: var(--color-border);
-        border-radius: var(--radius-sm);
-        box-shadow:
-            inset 0 2px 4px rgba(0, 0, 0, 0.3),
-            inset 0 -1px 2px rgba(255, 255, 255, 0.05);
-        transition: background 0.4s ease, box-shadow 0.4s ease;
-        overflow: hidden;
-    }
-
-    .flip-lever {
-        position: absolute;
-        left: 3px;
-        bottom: 3px;
-        width: 20px;
-        height: 20px;
-        background: linear-gradient(
-            to bottom,
-            color-mix(in srgb, var(--color-text-muted) 80%, white),
-            var(--color-text-muted)
-        );
-        border-radius: var(--radius-sm);
-        box-shadow:
-            0 1px 3px rgba(0, 0, 0, 0.3),
-            inset 0 1px 0 rgba(255, 255, 255, 0.1);
-        transition: transform 0.2s ease, background 0.4s ease, box-shadow 0.4s ease;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-    }
-
-    /* Lever ridge (tactile line) */
-    .flip-lever::before {
-        content: '';
-        width: 10px;
-        height: 2px;
-        background: rgba(255, 255, 255, 0.15);
-        border-radius: 0;
-    }
-
-    /* ON state: lever at top */
-    .toggle-container.flip input:checked + .flip-track {
-        background: var(--color-success-tint);
-        box-shadow:
-            inset 0 2px 4px rgba(0, 0, 0, 0.2),
-            inset 0 -1px 2px var(--color-success-tint),
-            0 0 8px var(--color-success-tint);
-    }
-
-    .toggle-container.flip input:checked + .flip-track .flip-lever {
-        transform: translateY(-16px);
-        background: linear-gradient(
-            to bottom,
-            color-mix(in srgb, var(--color-success) 75%, white),
-            var(--color-success)
-        );
-        box-shadow:
-            0 1px 3px rgba(0, 0, 0, 0.3),
-            0 0 6px var(--color-success-border),
-            inset 0 1px 0 rgba(255, 255, 255, 0.2);
-    }
-
-    .toggle-container.flip input:checked + .flip-track .flip-lever::before {
-        background: rgba(255, 255, 255, 0.3);
-    }
-
-    .toggle-container.flip.loading .flip-lever::before {
-        display: none;
-    }
-
-    /* Hover */
-    .toggle-container.flip:hover .flip-lever {
-        filter: brightness(1.15);
-    }
-
-    /* ===== Horizontal flip (size="sm" + variant="flip") ===== */
-
-    .toggle-container.sm.flip .flip-track {
-        width: 32px;
-        height: 18px;
-        border-radius: var(--radius-sm);
-        box-shadow:
-            inset 2px 0 4px rgba(0, 0, 0, 0.28),
-            inset -1px 0 2px rgba(255, 255, 255, 0.04);
-    }
-
-    .toggle-container.sm.flip .flip-lever {
-        left: 3px;
-        bottom: 3px;
-        width: 12px;
-        height: 12px;
-        border-radius: 0;
-    }
-
-    /* ridge — вертикальная полоска для горизонтального рычага */
-    .toggle-container.sm.flip .flip-lever::before {
-        width: 2px;
-        height: 6px;
-        background: rgba(255, 255, 255, 0.15);
-        border-radius: 0;
-    }
-
-    /* ON: рычаг едет вправо */
-    .toggle-container.sm.flip input:checked + .flip-track .flip-lever {
-        transform: translateX(14px);
-    }
-
-    /* ON: трек зеленеет */
-    .toggle-container.sm.flip input:checked + .flip-track {
-        box-shadow:
-            inset 2px 0 4px rgba(0, 0, 0, 0.15),
-            inset -1px 0 2px var(--color-success-tint),
-            0 0 6px var(--color-success-tint);
-    }
-
-    /* AWG status tints — must beat default green ON styles above */
-    .toggle-container.tint-recovering.flip input:checked + .flip-track,
-    .toggle-container.tint-recovering.sm.flip input:checked + .flip-track {
-        background: color-mix(in srgb, var(--color-broken) 18%, var(--color-bg-tertiary));
-        box-shadow:
-            inset 2px 0 4px rgba(0, 0, 0, 0.18),
-            0 0 6px color-mix(in srgb, var(--color-broken) 35%, transparent);
-    }
-
-    .toggle-container.tint-recovering.flip input:checked + .flip-track .flip-lever,
-    .toggle-container.tint-recovering.sm.flip input:checked + .flip-track .flip-lever {
-        background: linear-gradient(
-            to bottom,
-            color-mix(in srgb, var(--color-broken) 75%, white),
-            var(--color-broken)
-        );
-        box-shadow:
-            0 1px 3px rgba(0, 0, 0, 0.3),
-            0 0 5px color-mix(in srgb, var(--color-broken) 45%, transparent);
-    }
-
-    .toggle-container.tint-starting.flip input:checked + .flip-track,
-    .toggle-container.tint-starting.sm.flip input:checked + .flip-track {
-        background: color-mix(in srgb, var(--color-warning) 18%, var(--color-bg-tertiary));
-        box-shadow:
-            inset 2px 0 4px rgba(0, 0, 0, 0.18),
-            0 0 6px color-mix(in srgb, var(--color-warning) 35%, transparent);
-    }
-
-    .toggle-container.tint-starting.flip input:checked + .flip-track .flip-lever,
-    .toggle-container.tint-starting.sm.flip input:checked + .flip-track .flip-lever {
-        background: linear-gradient(
-            to bottom,
-            color-mix(in srgb, var(--color-warning) 75%, white),
-            var(--color-warning)
-        );
-        box-shadow:
-            0 1px 3px rgba(0, 0, 0, 0.3),
-            0 0 5px color-mix(in srgb, var(--color-warning) 45%, transparent);
-    }
-
-    .toggle-container.tint-unreachable.flip input:checked + .flip-track,
-    .toggle-container.tint-unreachable.sm.flip input:checked + .flip-track {
-        background: color-mix(in srgb, var(--color-error) 18%, var(--color-bg-tertiary));
-        box-shadow:
-            inset 2px 0 4px rgba(0, 0, 0, 0.18),
-            0 0 6px color-mix(in srgb, var(--color-error) 35%, transparent);
-    }
-
-    .toggle-container.tint-unreachable.flip input:checked + .flip-track .flip-lever,
-    .toggle-container.tint-unreachable.sm.flip input:checked + .flip-track .flip-lever {
-        background: linear-gradient(
-            to bottom,
-            color-mix(in srgb, var(--color-error) 75%, white),
-            var(--color-error)
-        );
-        box-shadow:
-            0 1px 3px rgba(0, 0, 0, 0.3),
-            0 0 5px color-mix(in srgb, var(--color-error) 45%, transparent);
-    }
-
-    .toggle-container.sm.flip .flip-spinner {
-        width: 7px;
-        height: 7px;
-        border-width: 1.5px;
-    }
-
     /* ===== Loading state ===== */
 
     .toggle-container.loading {
@@ -469,19 +239,8 @@
         animation: spin 0.8s linear infinite;
     }
 
-    .flip-spinner {
-        width: 10px;
-        height: 10px;
-        box-sizing: border-box;
-        border: 2px solid rgba(255, 255, 255, 0.3);
-        border-top-color: rgba(255, 255, 255, 0.8);
-        border-radius: 50%;
-        animation: spin 0.8s linear infinite;
-    }
-
     /* Disabled */
-    .toggle-container input:disabled ~ .toggle-slider,
-    .toggle-container input:disabled + .flip-track {
+    .toggle-container input:disabled ~ .toggle-slider {
         opacity: 0.5;
         cursor: not-allowed;
     }

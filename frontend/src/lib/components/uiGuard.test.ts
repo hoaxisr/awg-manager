@@ -16,7 +16,7 @@ const tags = (name: string) =>
 const markup = (source: string) => source.replace(/<(script|style)\b[\s\S]*?<\/\1>|<!--[\s\S]*?-->/g, '');
 
 const RADIUS = /border(?:-[a-z]+)*-radius\s*:\s*([^;"'}\n]+)/g;
-const ALLOWED = /^(?:var\(--radius(?:-sm|-pill)?\)|50%|inherit|0)$/;
+const ALLOWED = /^(?:var\(--radius(?:-xs|-sm|-pill|-drawer)?\)|50%|inherit|0)$/;
 
 type Rule = 'input' | 'select' | 'textarea' | 'kv-link' | 'field-input' | 'radius';
 
@@ -41,13 +41,9 @@ function violations(file: string, source: string): { rule: Rule; text: string }[
 	return found;
 }
 
-const ROUTER_FRAME = 'рамка поля роутера — 3px (fieldFrame.test.ts), равного токена нет';
 const EXCEPTIONS: { file: string; rule: Rule; match: string; why: string }[] = [
 	{ file: 'lib/components/tunnels/TunnelConfigImportPanel.svelte', rule: 'input', match: 'type="file"', why: 'выбор файла' },
 	{ file: 'lib/components/tunnels/AmneziaConfEditor.svelte', rule: 'textarea', match: 'class="ace-ta"', why: 'редактор с подсветкой: текст прозрачен поверх слоя подсветки' },
-	{ file: 'lib/components/tunnels/AmneziaConfEditor.svelte', rule: 'radius', match: '3px', why: ROUTER_FRAME },
-	{ file: 'lib/components/ui/Input.svelte', rule: 'radius', match: '3px', why: ROUTER_FRAME },
-	{ file: 'lib/components/ui/Dropdown.svelte', rule: 'radius', match: '3px', why: ROUTER_FRAME },
 ];
 const excepts = (file: string, v: { rule: Rule; text: string }) => (e: (typeof EXCEPTIONS)[number]) =>
 	e.file === file && e.rule === v.rule && v.text.includes(e.match);

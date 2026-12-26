@@ -141,7 +141,7 @@
   .is-state {
     gap: 6px;
     padding: 3px 10px;
-    border-radius: 0;
+    border-radius: var(--radius-xs);
     font-size: 12px;
     line-height: 1.4;
     text-transform: uppercase;

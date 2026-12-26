@@ -468,7 +468,7 @@
     gap: 0.5rem;
     background: var(--ndwu-color-gray-0);
     border: 1px solid var(--ndwu-color-gray-20);
-    border-radius: 3px;
+    border-radius: var(--radius-xs);
     color: var(--ndwu-color-gray-80);
     font: inherit;
     font-size: 14px;
@@ -593,7 +593,7 @@
     padding: 0.4375rem 0.5rem;
     background: transparent;
     border: none;
-    border-radius: 0;
+    border-radius: var(--radius-xs);
     color: var(--color-text-primary);
     font: inherit;
     font-size: 13px;
