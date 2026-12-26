@@ -12,60 +12,41 @@ use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
 use awgm_proto::exit;
 use awgm_proto::invalidate::invalidate;
-use awgm_proto::start::{self, bind, fail, serve};
+use awgm_proto::module::Module;
+use awgm_proto::start;
 
 const NAME: &str = "hello";
 
 fn main() {
     // B12: вне своих каталогов модуль ничего не создаёт — снимать нечего.
-    if std::env::args().nth(1).as_deref() == Some("uninstall") {
-        return;
-    }
-    start::main(|stop| run(|k| std::env::var(k).ok(), stop))
+    start::main(async { exit::OK }, |stop| run(|k| std::env::var(k).ok(), stop))
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
 /// Сокет слушается с самого начала: до `ready` ядро к модулю запросов не проксирует (§4).
 pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
-    let env = match Env::read(get) {
-        Ok(env) => env,
-        Err(e) => return fail(exit::CONFIG, e),
+    let load = |env: &Env| awgm_store::load(env.data_file.clone(), data::HELLO_SCHEMA, |w| log::warn(w));
+    let (module, store) = match Module::open(NAME, get, load) {
+        Ok(opened) => opened,
+        Err(code) => return code,
     };
-    let store = match awgm_store::load(env.data_file.clone(), data::HELLO_SCHEMA, |w| log::warn(w)) {
-        Ok(s) => s,
-        Err(e) => return fail(exit::CONFIG, e),
-    };
-    let listener = match bind(&env.module_sock) {
-        Ok(l) => l,
-        Err(e) => return fail(exit::CONFIG, e),
-    };
-    let core = Core::from_env(&env, NAME.parse().expect("имя модуля годно"));
+    let core = module.core.clone();
     let app = api::router(api::St { store, core: core.clone() });
-    let server = serve(listener, app);
-    let code = tokio::select! {
-        () = stop => exit::OK,
-        c = lifecycle(&core) => c,
-    };
-    // B7: новых соединений нет, запросы в полёте дорабатывают. Файл сокета снимает ядро.
-    server.close().await;
-    code
+    // B7: по `stop` новых соединений нет, запросы в полёте дорабатывают.
+    module.run(app, stop, lifecycle(&core)).await
 }
 
-/// Шаги §4 после сокета (B1, B10) и разбор событий (B5, B6); возвращается только с кодом отказа.
-async fn lifecycle(core: &Core) -> u8 {
-    let run = async {
-        let mut events = start::connected(core).await?;
-        let mut last = None;
-        recount(core, &mut last).await;
-        start::ready(core).await?;
-        loop {
-            if let CoreEvent::Connected { .. } | CoreEvent::TunnelChanged { .. } | CoreEvent::TunnelDeleted { .. } = start::next(&mut events).await? {
-                recount(core, &mut last).await;
-            }
+/// Шаги §4 после сокета (B1, B10) и разбор событий (B5, B6); кончается только отказом, с кодом выхода.
+async fn lifecycle(core: &Core) -> Result<Infallible, u8> {
+    let mut events = start::connected(core).await?;
+    let mut last = None;
+    recount(core, &mut last).await;
+    start::ready(core).await?;
+    loop {
+        if let CoreEvent::Connected { .. } | CoreEvent::TunnelChanged { .. } | CoreEvent::TunnelDeleted { .. } = start::next(&mut events).await? {
+            recount(core, &mut last).await;
         }
-    };
-    let Err(code): Result<Infallible, u8> = run.await;
-    code
+    }
 }
 
 /// B5: число `running` перечитывается; отличается от прошлого прочитанного — инвалидация.

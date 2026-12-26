@@ -8,13 +8,13 @@ mod ring;
 mod session;
 mod ws;
 
+use std::convert::Infallible;
 use std::future::Future;
 use std::path::Path;
 
-use awgm_proto::core::Core;
-use awgm_proto::env::Env;
 use awgm_proto::exit;
-use awgm_proto::start::{self, bind, fail, hold, serve};
+use awgm_proto::module::{Module, until};
+use awgm_proto::start::{self, hold};
 use tokio::time::{Instant, timeout_at};
 
 use crate::pty::HUP_BOUND;
@@ -24,33 +24,23 @@ use crate::ws::Net;
 const NAME: &str = "terminal";
 
 fn main() {
-    // Хук удаления: вне своих каталогов модуль ничего не создаёт — снимать нечего.
-    if std::env::args().nth(1).as_deref() == Some("uninstall") {
-        return;
-    }
     let net = Net { ping: ws::PING_EVERY, pong: ws::PONG_BOUND };
-    start::main(|stop| run(|k| std::env::var(k).ok(), stop, Cfg::login(&pty::LOGIN.map(Path::new)), net))
+    // Хук удаления: вне своих каталогов модуль ничего не создаёт — снимать нечего.
+    start::main(async { exit::OK }, |stop| run(|k| std::env::var(k).ok(), stop, Cfg::login(&pty::LOGIN.map(Path::new)), net))
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4). Файла данных у
 /// модуля нет, `AWGM_DATA_FILE` и `AWGM_RUN_DIR` не открываются (B2).
 pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>, cfg: Cfg, net: Net) -> u8 {
-    let env = match Env::read(get) {
-        Ok(env) => env,
-        Err(e) => return fail(exit::CONFIG, e),
+    let module = match Module::open(NAME, get, |_| Ok::<_, Infallible>(())) {
+        Ok((module, ())) => module,
+        Err(code) => return code,
     };
-    let listener = match bind(&env.module_sock) {
-        Ok(l) => l,
-        Err(e) => return fail(exit::CONFIG, e),
-    };
-    let core = Core::from_env(&env, NAME.parse().expect("имя модуля годно"));
+    let core = module.core.clone();
     let hub = Hub::spawn(cfg);
     let (app, conns) = ws::router(hub.clone(), net);
-    let server = serve(listener, app);
-    let code = tokio::select! {
-        () = stop => exit::OK,
-        c = hold(&core) => c,
-    };
+    let server = module.serve(app);
+    let code = until(stop, hold(&core)).await;
     // B18: сеанс закрыт, окна получили 1001, запросы в полёте доработаны — всё одним сроком: через 5 с
     // ядро пришлёт SIGKILL. Файл сокета снимает ядро.
     let bound = Instant::now() + HUP_BOUND;

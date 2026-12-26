@@ -1,0 +1,147 @@
+//! Модуль от окружения до кода выхода (MODULES.md §4): открыть, отдавать запросы, жить, остановиться.
+//! Шаги самой жизни — в `start`.
+
+use std::convert::Infallible;
+use std::fmt::Display;
+use std::future::Future;
+
+use tokio::net::UnixListener;
+
+use crate::core::Core;
+use crate::env::Env;
+use crate::exit;
+use crate::start::{self, Server, fail};
+
+/// Открытый модуль: окружение прочитано, сокет слушается, ядро ещё не спрошено.
+pub struct Module {
+    pub env: Env,
+    pub core: Core,
+    listener: UnixListener,
+}
+
+impl Module {
+    /// Окружение → `data` → сокет: ядро ждёт сокет и увидит его, только когда данные годны. Отказ
+    /// любого шага — строка `E` и код 78. Модулю без файла данных `data` — `|_| Ok::<_, Infallible>(())`.
+    pub fn open<D, E: Display>(
+        name: &str,
+        get: impl Fn(&str) -> Option<String>,
+        data: impl FnOnce(&Env) -> Result<D, E>,
+    ) -> Result<(Module, D), u8> {
+        let env = Env::read(get).map_err(|e| fail(exit::CONFIG, e))?;
+        let data = data(&env).map_err(|e| fail(exit::CONFIG, e))?;
+        let listener = start::bind(&env.module_sock).map_err(|e| fail(exit::CONFIG, e))?;
+        let core = Core::from_env(&env, name.parse().expect("имя модуля годно"));
+        Ok((Module { env, core, listener }, data))
+    }
+
+    /// Запросы принимаются сразу: до `ready` ядро к модулю их не проксирует.
+    pub fn serve(self, app: axum::Router) -> Server {
+        start::serve(self.listener, app)
+    }
+
+    /// Запросы и `life` до `stop` или отказа `life`; запросы в полёте дорабатывают, новых соединений
+    /// нет. Модуль, которому при остановке есть что закончить, зовёт `serve` и [`until`] сам.
+    pub async fn run(
+        self,
+        app: axum::Router,
+        stop: impl Future<Output = ()>,
+        life: impl Future<Output = Result<Infallible, u8>>,
+    ) -> u8 {
+        let server = self.serve(app);
+        let code = until(stop, life).await;
+        server.close().await;
+        code
+    }
+}
+
+/// Код выхода: 0 по `stop`, иначе — отказ `life`; сама она иначе не кончается.
+pub async fn until(stop: impl Future<Output = ()>, life: impl Future<Output = Result<Infallible, u8>>) -> u8 {
+    tokio::select! {
+        () = stop => exit::OK,
+        Err(code) = life => code,
+    }
+}
+
+#[cfg(all(test, feature = "testkit"))]
+mod tests {
+    use super::*;
+    use crate::log;
+    use crate::testkit::FakeCore;
+    use awgm_devkit::TmpDir;
+    use std::cell::Cell;
+    use std::future::pending;
+    use std::path::Path;
+
+    use crate::env as ev;
+
+    fn vars(d: &TmpDir) -> impl Fn(&str) -> Option<String> {
+        let d = d.to_path_buf();
+        move |k| {
+            let name = match k {
+                ev::CORE_SOCK => "c.sock",
+                ev::MODULE_SOCK => "m.sock",
+                ev::FETCH => return None,
+                other => other,
+            };
+            Some(d.join(name).to_string_lossy().into_owned())
+        }
+    }
+
+    fn refused(opened: Result<(Module, ()), u8>, part: &str) {
+        assert_eq!(opened.err(), Some(exit::CONFIG));
+        let lines = log::take_lines();
+        assert!(lines.len() == 1 && lines[0].starts_with("E ") && lines[0].contains(part), "{lines:?}");
+    }
+
+    // Мутации: сокет до данных → файл сокета есть при негодных данных; `data` до окружения → зовётся
+    // без переменной; код не 78 или без строки `E` → красный.
+    #[tokio::test]
+    async fn open_refuses_with_78_and_no_socket_behind() {
+        let d = TmpDir::new("open");
+        let all = vars(&d);
+        let sock = d.join("m.sock");
+        let called = Cell::new(0);
+        log::take_lines();
+        let data = |_: &Env| {
+            called.set(called.get() + 1);
+            Err::<(), _>("данные негодны")
+        };
+        refused(Module::open("hello", |k| all(k).filter(|_| k != ev::RUN_DIR), data), ev::RUN_DIR);
+        assert_eq!(called.get(), 0);
+        refused(Module::open("hello", &all, data), "данные негодны");
+        assert!(called.get() == 1 && !sock.exists());
+
+        let nowhere = d.join("нет/m.sock").to_string_lossy().into_owned();
+        let moved = |k: &str| if k == ev::MODULE_SOCK { Some(nowhere.clone()) } else { all(k) };
+        refused(Module::open("hello", moved, |_| Ok::<_, Infallible>(())), &nowhere);
+    }
+
+    fn open(d: &TmpDir) -> Module {
+        Module::open("hello", vars(d), |_| Ok::<_, Infallible>(())).ok().unwrap().0
+    }
+
+    async fn accepts(sock: &Path) -> bool {
+        tokio::net::UnixStream::connect(sock).await.is_ok()
+    }
+
+    // Мутации: по `stop` не 0; код `life` потерян; не закрыть сокет; снять файл сокета → красный.
+    #[tokio::test]
+    async fn run_ends_by_stop_with_0_and_by_life_with_its_code() {
+        let d = TmpDir::new("run");
+        let sock = d.join("m.sock");
+        let stop = async { assert!(accepts(&sock).await) };
+        assert_eq!(open(&d).run(axum::Router::new(), stop, pending()).await, exit::OK);
+        assert!(sock.exists() && !accepts(&sock).await);
+        assert_eq!(open(&d).run(axum::Router::new(), pending(), async { Err(75) }).await, 75);
+        assert!(sock.exists() && !accepts(&sock).await);
+    }
+
+    // Имя модуля доходит до ядра. Мутация: другое имя → красный.
+    #[tokio::test]
+    async fn open_core_speaks_for_the_module() {
+        let d = TmpDir::new("who");
+        let fake = FakeCore::start(&d.join("c.sock")).await;
+        open(&d).core.ready().await.unwrap();
+        assert_eq!(fake.requests()[0].module.as_deref(), Some("hello"));
+    }
+}

@@ -18,6 +18,8 @@ pub mod fetch;
 pub mod invalidate;
 pub mod log;
 pub mod manifest;
+#[cfg(feature = "start")]
+pub mod module;
 pub mod name;
 pub mod ndms;
 pub mod ports;

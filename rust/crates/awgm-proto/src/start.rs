@@ -21,10 +21,15 @@ use crate::{exit, log};
 /// Готов, когда ядро просит остановиться.
 pub type Stop = Pin<Box<dyn Future<Output = ()>>>;
 
-/// Процесс модуля: однопоточный рантайм, SIGTERM → `Stop`, выход с кодом `run`.
-pub fn main<F: Future<Output = u8>>(run: impl FnOnce(Stop) -> F) -> ! {
+/// Процесс модуля: однопоточный рантайм, SIGTERM → `Stop`, выход с кодом `run`. С аргументом
+/// `uninstall` (хук удаления, MODULES.md §9) — вместо `run` работает `uninstall`, и SIGTERM его
+/// прерывает. Модулю, которому нечего снимать, — `async { exit::OK }`.
+pub fn main<F: Future<Output = u8>>(uninstall: impl Future<Output = u8>, run: impl FnOnce(Stop) -> F) -> ! {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("рантайм tokio");
     let code = rt.block_on(async {
+        if std::env::args().nth(1).as_deref() == Some("uninstall") {
+            return uninstall.await;
+        }
         // Обработчик — до старта: SIGTERM во время старта идёт в `stop`, а не убивает процесс.
         let mut term = signal(SignalKind::terminate()).expect("обработчик SIGTERM");
         run(Box::pin(async move {
@@ -113,16 +118,12 @@ pub async fn next(events: &mut Events) -> Result<CoreEvent, u8> {
 
 /// Шаги §4 после сокета для модуля, которому нечего приводить и не нужны события: поток открыт,
 /// чтобы узнать о конце ядра. Возвращается только с кодом отказа.
-pub async fn hold(core: &Core) -> u8 {
-    let run = async {
-        let mut events = connected(core).await?;
-        ready(core).await?;
-        loop {
-            next(&mut events).await?;
-        }
-    };
-    let Err(code): Result<Infallible, u8> = run.await;
-    code
+pub async fn hold(core: &Core) -> Result<Infallible, u8> {
+    let mut events = connected(core).await?;
+    ready(core).await?;
+    loop {
+        next(&mut events).await?;
+    }
 }
 
 #[cfg(all(test, feature = "testkit"))]
@@ -183,7 +184,7 @@ mod tests {
             }
         });
         log::take_lines();
-        assert_eq!(hold(&Core::new(sock.clone(), "hello".parse().unwrap())).await, exit::CORE_GONE);
+        assert_eq!(hold(&Core::new(sock.clone(), "hello".parse().unwrap())).await, Err(exit::CORE_GONE));
         let lines = log::take_lines();
         assert_eq!(lines[0], "I готов");
         assert_eq!(lines.len(), 2, "{lines:?}");

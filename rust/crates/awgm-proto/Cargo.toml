@@ -13,8 +13,8 @@ http-body-util = { version = "0.1", default-features = false }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
 
 [features]
-# Каркас модуля (`start`, `fail`, `body`, `routes`, `invalidate`): нужен модулям, ядру и `awgm-fetch` — нет.
-start = ["dep:axum", "tokio/signal"]
+# Каркас модуля (`module`, `start`, `fail`, `body`, `routes`, `invalidate`): нужен модулям, ядру и `awgm-fetch` — нет.
+start = ["dep:axum", "tokio/signal", "tokio/macros"]
 # Харнесс тестов модулей: `cfg(test)` чужого крейта не действует. `FakeCore` — сервер `core.sock`.
 testkit = ["hyper/server"]
 

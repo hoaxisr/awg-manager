@@ -9,10 +9,10 @@ mod log;
 use std::future::Future;
 use std::path::PathBuf;
 
-use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::exit;
-use awgm_proto::start::{self, bind, fail, hold, serve};
+use awgm_proto::module::Module;
+use awgm_proto::start::{self, hold};
 
 const NAME: &str = "firc";
 /// Корень системы на роутере; тесты подставляют временный каталог.
@@ -20,10 +20,7 @@ const PACKAGE_ROOT: &str = "/";
 
 fn main() {
     // B39: своего в системе модуль пока не создаёт — снимать нечего.
-    if std::env::args().nth(1).as_deref() == Some("uninstall") {
-        return;
-    }
-    start::main(|stop| run(|k| std::env::var(k).ok(), stop))
+    start::main(async { exit::OK }, |stop| run(|k| std::env::var(k).ok(), stop))
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
@@ -33,28 +30,15 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
 }
 
 async fn run_at(root: PathBuf, get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
-    let env = match Env::read(get) {
-        Ok(env) => env,
-        Err(e) => return fail(exit::CONFIG, e),
+    let load = |env: &Env| awgm_store::load::<data::Data>(env.data_file.clone(), data::FIRC_SCHEMA, |w| log::warn(w));
+    let (module, _store) = match Module::open(NAME, get, load) {
+        Ok(opened) => opened,
+        Err(code) => return code,
     };
-    let _store = match awgm_store::load::<data::Data>(env.data_file.clone(), data::FIRC_SCHEMA, |w| log::warn(w)) {
-        Ok(s) => s,
-        Err(e) => return fail(exit::CONFIG, e),
-    };
-    let listener = match bind(&env.module_sock) {
-        Ok(l) => l,
-        Err(e) => return fail(exit::CONFIG, e),
-    };
-    let core = Core::from_env(&env, NAME.parse().expect("имя модуля годно"));
+    let core = module.core.clone();
     let app = api::router(api::St { root });
-    let server = serve(listener, app);
-    let code = tokio::select! {
-        () = stop => exit::OK,
-        c = hold(&core) => c,
-    };
-    // B7: новых соединений нет, запросы в полёте дорабатывают. Файл сокета снимает ядро.
-    server.close().await;
-    code
+    // B7: по `stop` новых соединений нет, запросы в полёте дорабатывают.
+    module.run(app, stop, hold(&core)).await
 }
 
 #[cfg(test)]
