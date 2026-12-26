@@ -155,14 +155,14 @@ pub fn router(app: App) -> Router {
         .with_state(app)
 }
 
-/// Полный API после старта (R001): до `open` отвечают `/api/health` и статика, `/api/events` ждёт.
+/// Полный API после старта (R001): до `open` отвечают `/api/health` и статика, `/api/events` и `/api/auth/status` ждут.
 #[derive(Clone)]
 pub struct Gate(Arc<Start>);
 
 struct Start {
     /// `None` внутри — ядро остановили раньше, чем оно запустилось.
     full: SetOnce<Option<Full>>,
-    /// Места ждущим `/api/events`: вошёл ли клиент, до `open` не проверить.
+    /// Места ждущим `open`: вошёл ли клиент, до `open` не проверить.
     held: Semaphore,
     ui: crate::ui::Ui,
 }
@@ -200,7 +200,7 @@ pub fn gated(ui: crate::ui::Ui) -> (Router, Gate) {
 }
 
 /// `/mcp` и `/.well-known/*` — JSON 404 при любом методе (B2, api B13). Прочее не `/api` — статика: без входа, при любом `Host` и до `open` (panel B3, B9). Дальше: правило `Host` → 503
-/// «ядро запускается» до `open`, а `/api/events` его ждёт (B31) → допуск → полный API.
+/// «ядро запускается» до `open`, а `/api/events` (B31) и `/api/auth/status` (с него панель начинает) его ждут → допуск → полный API.
 async fn pass(State(g): State<Gate>, ConnectInfo(peer): ConnectInfo<Peer>, mut req: Request) -> Result<Response, ApiError> {
     let (start, path) = (&*g.0, req.uri().path());
     // Их ищут программы, а не человек: `index.html` с кодом 200 сбил бы клиента MCP.
@@ -213,12 +213,13 @@ async fn pass(State(g): State<Gate>, ConnectInfo(peer): ConnectInfo<Peer>, mut r
         return Ok(start.ui.serve(req.method(), path, req.headers(), &live).await);
     }
     let events = *req.method() == Method::GET && path == "/api/events";
+    let waits = events || *req.method() == Method::GET && path == "/api/auth/status";
     let starting = || ApiError::new(Code::Unavailable, "ядро запускается");
     let ready = match start.full.get() {
         Some(ready) => ready,
         None => {
             guard::host(&req, &peer)?;
-            let _place = events.then(|| start.held.try_acquire().ok()).flatten().ok_or_else(starting)?;
+            let _place = waits.then(|| start.held.try_acquire().ok()).flatten().ok_or_else(starting)?;
             start.full.wait().await
         }
     };
@@ -452,9 +453,12 @@ async fn stop(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<StatusC
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Пояс — справочное: занятый NDMS не должен держать весь ответ `/api/system`, его ждёт «Добавить туннель».
+const OFFSET_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// system B15: что за роутер и сборка. Флагов «какая прошивка» нет — только возможности.
 async fn system(State(a): State<App>) -> Json<serde_json::Value> {
-    let offset = a.tunnels.utc_offset().await;
+    let offset = tokio::time::timeout(OFFSET_TIMEOUT, a.tunnels.utc_offset()).await.ok().flatten();
     let r = a.system.release.as_ref();
     Json(serde_json::json!({
         "version": crate::VERSION,
@@ -564,13 +568,19 @@ struct ModuleOut<'a> {
     entry: Option<String>,
 }
 
-/// B25: вход есть, пока есть файл, — читается на каждый ответ.
+/// B25: вход есть, пока есть файл, — читается на каждый ответ. Тот же отказ модуля подряд — одной строкой журнала.
 async fn entry(i: &ModuleInfo) -> Option<String> {
     let dir = i.pages.clone()?;
     match tokio::task::spawn_blocking(move || crate::ui::has_entry(&dir)).await.unwrap_or_else(|e| Err(e.into())) {
         Ok(found) => found.then(|| Some(format!("/_x/{}/{}/index.js", i.name, i.version.as_deref()?)))?,
         Err(e) => {
-            crate::log::warn(format_args!("модуль {}: вход страницы не читается: {e}", i.name));
+            static SAID: std::sync::Mutex<std::collections::BTreeMap<ModuleName, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+            let e = e.to_string();
+            let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if said.get(&i.name) != Some(&e) {
+                crate::log::warn(format_args!("модуль {}: вход страницы не читается: {e}", i.name));
+                said.insert(i.name.clone(), e);
+            }
             None
         }
     }
@@ -1463,7 +1473,7 @@ mod tests {
         }
     }
 
-    // B31. Мутации: 503 до `open`; пропуск без `admit`; правило `Host` — только после `open`; ждать и прочим
+    // B31. Мутации: 503 до `open` (и `/api/auth/status`); пропуск без `admit`; правило `Host` — только после `open`; ждать и прочим
     // ручкам или методам → красный.
     #[tokio::test(start_paused = true)]
     async fn gate_holds_events_until_open() {
@@ -1475,16 +1485,21 @@ mod tests {
         let mut outside = std::pin::pin!(ask("GET", at, "/api/events", ""));
         assert!(timeout(HOUR, &mut inside).await.is_err());
         assert!(timeout(HOUR, &mut outside).await.is_err());
+        let mut status = std::pin::pin!(ask("GET", at, "/api/auth/status", ""));
+        assert!(timeout(HOUR, &mut status).await.is_err());
         for (method, host, path, want) in [
             ("GET", "evil.example", "/api/events", (403, "forbidden")),
             ("POST", at, "/api/events", (503, "unavailable")),
             ("GET", at, "/api/events/", (503, "unavailable")),
+            ("GET", "evil.example", "/api/auth/status", (403, "forbidden")),
+            ("POST", at, "/api/auth/status", (503, "unavailable")),
         ] {
             let r = timeout(HOUR, ask(method, host, path, "")).await.unwrap_or_else(|_| panic!("{method} {path} ждёт"));
             assert_eq!(said(r.unwrap()).await, (want.0, want.1.to_owned()), "{method} {host} {path}");
         }
         gate.open(x.app.clone(), x.access.auth.clone(), Modules::fixed(Vec::new()));
         assert_eq!(said(outside.await.unwrap()).await, (401, "auth_required".to_owned()));
+        assert_eq!(status.await.unwrap().status(), 200);
         let (mut body, mut buf) = (inside.await.unwrap().into_body(), Vec::new());
         frame(&mut body, &mut buf).await;
         assert_eq!(frame(&mut body, &mut buf).await.0, "connected");
@@ -2541,6 +2556,18 @@ mod tests {
             let v = x.call("GET", "/api/system", None).await.1;
             assert_eq!(v["offset"], want, "{body}: {v}");
         }
+    }
+
+    // Мутация: пояс без срока → красный.
+    #[tokio::test(start_paused = true)]
+    async fn system_does_not_wait_for_busy_router() {
+        use crate::testutil::Reply;
+        let x = hx().await;
+        x._f.get_rule("/rci/show/clock/date", Reply::Delay(HOUR, Box::new(Reply::Ok)));
+        let t = tokio::time::Instant::now();
+        let (s, v) = x.call("GET", "/api/system", None).await;
+        assert_eq!((s, &v["offset"]), (StatusCode::OK, &Value::Null), "{v}");
+        assert!(t.elapsed() < 2 * OFFSET_TIMEOUT, "{:?}", t.elapsed());
     }
 
     // Мутация: `label` из id при непустом описании / пустой список.
