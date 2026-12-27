@@ -94,11 +94,7 @@ async fn proton_f1_custom_to_free_logicals_fail_keeps_old_keys_until_free_list_l
 
     let mut ev_rx = h.hits("POST", "/events");
     let m = h.started().await;
-    let p0 = h.wait_worker_pass(1).await;
-
-    let (st, _) = h.post("/api/m/freevpn/proton/connect", &json!({})).await;
-    assert_eq!(st, 502);
-    let _ = h.wait_worker_pass(p0 + 1).await;
+    connect_502(&mut h).await;
     let _ = h.nudge_proton_worker().await;
 
     // Ни одного `PUT /tunnels/*` быть не должно: Free-ключ не попал на custom-сервер.

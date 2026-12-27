@@ -323,13 +323,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         assert_eq!(cert_calls.load(Ordering::SeqCst), 1);
         assert_eq!(log_calls.load(Ordering::SeqCst), 1);
         let (_, st_mid) = h.get("/api/m/freevpn/state").await;
-        assert!(
-            st_mid["protonError"]
-                .as_str()
-                .unwrap_or("")
-                .contains("Ключ продлён, список серверов обновить не удалось"),
-            "{st_mid}"
-        );
+        assert_servers_refresh_failed_text(&st_mid);
         assert_eq!(
             st_mid["protonErrorCode"],
             PROTON_ERR_SERVERS_REFRESH_FAILED,

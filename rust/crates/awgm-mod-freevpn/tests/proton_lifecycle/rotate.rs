@@ -61,9 +61,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let sent_priv = put_req.body["interface"]["privateKey"].as_str().unwrap();
         assert_eq!(public_key_of(sent_priv).unwrap(), new_pub);
 
-        let disk: ModuleData = h.disk();
-        assert_eq!(disk.proton.as_ref().unwrap().public_key, new_pub);
-        assert!(disk.proton.unwrap().old_keys.is_empty());
+        assert_key_moved(&h, &new_pub);
         assert_eq!(m.stop().await, exit::OK);
     }
 
@@ -99,10 +97,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
 
         let mut ev_rx = h.hits("POST", "/events");
         let m = h.started().await;
-        let p0 = h.wait_worker_pass(1).await;
-        let (st, _) = h.post("/api/m/freevpn/proton/connect", &json!({})).await;
-        assert_eq!(st, 502);
-        let _pass_mid = h.wait_worker_pass(p0 + 1).await;
+        connect_502(&mut h).await;
 
         let (_, st_mid) = h.get("/api/m/freevpn/state").await;
         assert_eq!(st_mid["proton"]["oldKeys"], json!([old_pub]));
@@ -190,9 +185,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
                 .all(|r| !(r.method == "PUT" && r.path.starts_with("/tunnels/"))),
             "для туннеля, у которого publicKey уже новый, PUT /tunnels не должен отправляться"
         );
-        let disk: ModuleData = h.disk();
-        assert_eq!(disk.proton.as_ref().unwrap().public_key, new_pub);
-        assert!(disk.proton.unwrap().old_keys.is_empty());
+        assert_key_moved(&h, &new_pub);
         assert_eq!(m.stop().await, exit::OK);
     }
 

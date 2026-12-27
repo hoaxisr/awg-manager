@@ -186,3 +186,61 @@ pub(super) fn seed_owned_proton(h: &H, id: &str, account: ProtonAccount) {
         ..ModuleData::default()
     });
 }
+
+/// Чужой туннель на ключе `pub_key`: держит ключ, модулю не принадлежит.
+pub(super) fn foreign_proton_tunnel(id: &str, name: &str, pub_key: &str) -> Value {
+    proton_tunnel_json(id, name, pub_key, &b64_key(1), "203.0.113.10:51820", false, 1000)
+}
+
+/// На диске новый ключ `new_pub`, прежних не осталось.
+pub(super) fn assert_key_moved(h: &H, new_pub: &str) {
+    let disk: ModuleData = h.disk();
+    assert_eq!(disk.proton.as_ref().unwrap().public_key, new_pub);
+    assert!(disk.proton.unwrap().old_keys.is_empty());
+}
+
+/// `connect` отказывает `502`, исполнитель проходит следом; отдаёт номер прохода до запроса.
+pub(super) async fn connect_502(h: &mut H) -> u64 {
+    let before = h.wait_worker_pass(1).await;
+    let (st, _) = h.post("/api/m/freevpn/proton/connect", &json!({})).await;
+    assert_eq!(st, 502);
+    let _ = h.wait_worker_pass(before + 1).await;
+    before
+}
+
+/// Время идёт (ловит цикл на нулевом сроке), затем исполнитель разбужен без новой причины:
+/// `delete` отвечает `409` и будит `proton_rt.wake()`.
+pub(super) async fn wake_without_reason(h: &mut H, pass: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    assert_eq!(h.wait_worker_idle().await, pass);
+
+    let (st_del, _) = h.post("/api/m/freevpn/proton/delete", &json!({})).await;
+    assert_eq!(st_del, 409);
+    h.wait_worker_pass(pass + 1).await;
+}
+
+/// Сертификат продлён, а список серверов нет — так и сказано в `/state`.
+pub(super) fn assert_servers_refresh_failed_text(state: &Value) {
+    assert!(
+        state["protonError"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Ключ продлён, список серверов обновить не удалось"),
+        "{state}"
+    );
+}
+
+/// Догрузка списка сняла ошибку: `/state` чист, серверы новые.
+pub(super) async fn assert_servers_recovered(h: &H) {
+    let (_, state) = h.get("/api/m/freevpn/state").await;
+    assert!(state.get("protonError").is_none(), "{state}");
+    assert!(state.get("protonErrorCode").is_none(), "{state}");
+    assert_eq!(state["proton"]["servers"][0]["endpoint"], "203.0.113.99:51820");
+}
+
+/// Сколько раз спрошены сертификат и список.
+pub(super) fn api_calls(certificate: &AtomicUsize, logicals: &AtomicUsize) -> (usize, usize) {
+    (certificate.load(Ordering::SeqCst), logicals.load(Ordering::SeqCst))
+}

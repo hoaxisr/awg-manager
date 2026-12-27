@@ -30,7 +30,7 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
         let (_, st0) = h.get("/api/m/freevpn/state").await;
         assert_eq!(st0["protonErrorCode"], PROTON_ERR_NEED_KEY, "{st0}");
         assert_eq!(st0["proton"]["needKey"], "ключ больше не действует — нажмите «Сменить ключ»");
-        assert_eq!((cert_calls.load(Ordering::SeqCst), log_calls.load(Ordering::SeqCst)), (0, 0));
+        assert_eq!(api_calls(&cert_calls, &log_calls), (0, 0));
 
         // Ручной refresh: сертификат обновляется, /logicals падает с 503.
         let (s_ref, v_ref) = h.post("/api/m/freevpn/proton/refresh", &json!({})).await;
@@ -39,7 +39,7 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
         let _ = h.wait_worker_pass(p1 + 1).await;
         let _ = h.nudge_proton_worker().await;
         assert_eq!(
-            (cert_calls.load(Ordering::SeqCst), log_calls.load(Ordering::SeqCst)),
+            api_calls(&cert_calls, &log_calls),
             (1, 1),
             "без новой внешней причины немедленного автоповтора /logicals быть не должно"
         );
@@ -53,27 +53,18 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
             PROTON_ERR_SERVERS_REFRESH_FAILED,
             "устаревший proton_need_key обязан смениться на proton_servers_refresh_failed: {st_mid}"
         );
-        assert!(
-            st_mid["protonError"]
-                .as_str()
-                .unwrap_or("")
-                .contains("Ключ продлён, список серверов обновить не удалось"),
-            "{st_mid}"
-        );
+        assert_servers_refresh_failed_text(&st_mid);
 
         // По следующей целевой причине WAN воркер догружает только /logicals и снимает ошибку.
         h.iface_changed("PPPoE0");
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
         let _ = h.wait_worker_idle().await;
         assert_eq!(
-            (cert_calls.load(Ordering::SeqCst), log_calls.load(Ordering::SeqCst)),
+            api_calls(&cert_calls, &log_calls),
             (1, 2),
             "автодогрузка обязана вызвать только /logicals без повторного /certificate"
         );
-        let (_, st_ok) = h.get("/api/m/freevpn/state").await;
-        assert!(st_ok.get("protonError").is_none(), "{st_ok}");
-        assert!(st_ok.get("protonErrorCode").is_none(), "{st_ok}");
-        assert_eq!(st_ok["proton"]["servers"][0]["endpoint"], "203.0.113.99:51820");
+        assert_servers_recovered(&h).await;
         assert_eq!(m.stop().await, exit::OK);
     }
 
@@ -99,7 +90,7 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
         let _ = h.wait_worker_pass(p1 + 1).await;
         let _ = h.nudge_proton_worker().await;
-        assert_eq!((cert_calls.load(Ordering::SeqCst), log_calls.load(Ordering::SeqCst)), (2, 1));
+        assert_eq!(api_calls(&cert_calls, &log_calls), (2, 1));
 
         let (_, st_mid) = h.get("/api/m/freevpn/state").await;
         assert_eq!(st_mid["proton"]["certExpiresUnix"], 1_701_200_000i64);
@@ -108,23 +99,14 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
             PROTON_ERR_SERVERS_REFRESH_FAILED,
             "{st_mid}"
         );
-        assert!(
-            st_mid["protonError"]
-                .as_str()
-                .unwrap_or("")
-                .contains("Ключ продлён, список серверов обновить не удалось"),
-            "{st_mid}"
-        );
+        assert_servers_refresh_failed_text(&st_mid);
 
         // Целевое событие WAN догружает только /logicals и очищает состояние ошибки.
         h.iface_changed("PPPoE0");
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
         let _ = h.wait_worker_idle().await;
-        assert_eq!((cert_calls.load(Ordering::SeqCst), log_calls.load(Ordering::SeqCst)), (2, 2));
-        let (_, st_ok) = h.get("/api/m/freevpn/state").await;
-        assert!(st_ok.get("protonError").is_none(), "{st_ok}");
-        assert!(st_ok.get("protonErrorCode").is_none(), "{st_ok}");
-        assert_eq!(st_ok["proton"]["servers"][0]["endpoint"], "203.0.113.99:51820");
+        assert_eq!(api_calls(&cert_calls, &log_calls), (2, 2));
+        assert_servers_recovered(&h).await;
         assert_eq!(m.stop().await, exit::OK);
     }
 }

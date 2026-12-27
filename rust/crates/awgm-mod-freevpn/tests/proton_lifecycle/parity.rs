@@ -176,15 +176,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         acct.old_keys = vec![old_pub.clone()];
         seed_owned_proton(&h, "t-p2own2", acct);
         let own_json = own_proton_tunnel("t-p2own2", "OwnFree", &old_pub);
-        let frn_json = proton_tunnel_json(
-            "t-p2frn2",
-            "ForeignHold",
-            &old_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            false,
-            1000,
-        );
+        let frn_json = foreign_proton_tunnel("t-p2frn2", "ForeignHold", &old_pub);
         h.fake.rule("GET", "/tunnels", 200, json!([own_json.clone(), frn_json]));
         h.fake.rule("PUT", "/tunnels/", 204, json!(null));
 
@@ -214,15 +206,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         seed_owned_proton(&h, "t-p2ded2", old_acct);
         mock_pppoe0_wan(&h);
         let own_json = own_proton_tunnel("t-p2ded2", "AutoOwn", &old_pub);
-        let frn_json = proton_tunnel_json(
-            "t-p2frn3",
-            "AutoForeign",
-            &old_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            false,
-            1000,
-        );
+        let frn_json = foreign_proton_tunnel("t-p2frn3", "AutoForeign", &old_pub);
         h.fake.rule("GET", "/tunnels", 200, json!([own_json.clone(), frn_json]));
         h.fake.rule("PUT", "/tunnels/", 204, json!(null));
 

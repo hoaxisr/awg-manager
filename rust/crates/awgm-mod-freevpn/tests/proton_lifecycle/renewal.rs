@@ -368,18 +368,7 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
         let p1 = h.wait_worker_pass(1).await;
 
-        // 1) Сдвигаем виртуальное время (ловит цикл на 0-дедлайне/таймере).
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(60)).await;
-        tokio::time::resume();
-        let p_after_adv = h.wait_worker_idle().await;
-        assert_eq!(p_after_adv, p1);
-
-        // 2) Будим воркер без новой причины (`delete` -> 409 будит `proton_rt.wake()`):
-        // если пост-состояние `why_after` сломано, второй проход пошлёт 2-й `/certificate`.
-        let (st_del, _) = h.post("/api/m/freevpn/proton/delete", &json!({})).await;
-        assert_eq!(st_del, 409);
-        h.wait_worker_pass(p1 + 1).await;
+        wake_without_reason(&mut h, p1).await;
 
         let (_, st) = h.get("/api/m/freevpn/state").await;
         assert_eq!(st["proton"]["expired"], false);
@@ -416,14 +405,7 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
         wait_event_reason(&mut ev_rx, "proton_clock_skew").await;
         let p1 = h.wait_worker_pass(1).await;
 
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(60)).await;
-        tokio::time::resume();
-        assert_eq!(h.wait_worker_idle().await, p1);
-
-        let (st_del, _) = h.post("/api/m/freevpn/proton/delete", &json!({})).await;
-        assert_eq!(st_del, 409);
-        h.wait_worker_pass(p1 + 1).await;
+        wake_without_reason(&mut h, p1).await;
 
         let (_, st) = h.get("/api/m/freevpn/state").await;
         assert_eq!(st["proton"]["expired"], true);
