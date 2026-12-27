@@ -3,6 +3,16 @@
 use super::*;
 
 /// `hello` и `other` с правом `ports`.
+/// Подписки двух модулей, уже получившие приветствие.
+async fn subscribed(a: &Core, b: &Core) -> (Events, Events) {
+    let (mut a, mut b) = (a.events().await.unwrap(), b.events().await.unwrap());
+    for ev in [&mut a, &mut b] {
+        assert!(matches!(next(ev).await, CoreEvent::Connected { .. }));
+        assert!(matches!(next(ev).await, CoreEvent::Viewers { .. }));
+    }
+    (a, b)
+}
+
 async fn cx_ports() -> Cx {
     let mods = ["hello", "other"].map(|n| (installed(n, &["ports"], &[], &[]), me()));
     cx_on(FakeNdms::start(KN1810).await, None, mods.into()).await
@@ -52,11 +62,7 @@ async fn coresock_ports() {
 #[tokio::test]
 async fn coresock_port_event_only_to_owner() {
     let c = cx_ports().await;
-    let (mut mine, mut theirs) = (c.core("hello").events().await.unwrap(), c.core("other").events().await.unwrap());
-    for ev in [&mut mine, &mut theirs] {
-        assert!(matches!(next(ev).await, CoreEvent::Connected { .. }));
-        assert!(matches!(next(ev).await, CoreEvent::Viewers { .. }));
-    }
+    let (mut mine, mut theirs) = subscribed(&c.core("hello"), &c.core("other")).await;
     c.core("hello").put_port(awgm_proto::ports::Proto::Tcp, 2053.try_into().unwrap()).await.unwrap();
     c.w.bus.publish(changed(1));
     let port = CoreEvent::PortChanged { proto: awgm_proto::ports::Proto::Tcp, port: 2053.try_into().unwrap(), state: PortState::Applied };
@@ -69,20 +75,16 @@ async fn coresock_port_event_only_to_owner() {
 #[tokio::test]
 async fn panel_ports_list_and_close() {
     let c = cx_ports().await;
-    let api = async |method: &str, path: &str| {
-        let (s, b) = c.api(method, path, Value::Null).await;
-        (s, if b.is_empty() { Value::Null } else { serde_json::from_str::<Value>(&b).unwrap() })
-    };
     let row = |state: &str| json!({"proto": "tcp", "port": 2053, "state": state, "module": "hello", "title": {"ru": "П", "en": "H"}});
-    assert_eq!(api("GET", "/api/ports").await, (200, json!([])));
+    assert_eq!(c.panel("GET", "/api/ports").await, (200, json!([])));
     let mut ev = c.core("hello").events().await.unwrap();
     assert_eq!(c.call("PUT", "/ports/tcp/2053", "hello", Value::Null).await.0, 200);
-    assert_eq!(api("GET", "/api/ports").await, (200, json!([row("applied")])));
-    assert_eq!(api("DELETE", "/api/ports/tcp/2053").await, (204, Value::Null));
+    assert_eq!(c.panel("GET", "/api/ports").await, (200, json!([row("applied")])));
+    assert_eq!(c.panel("DELETE", "/api/ports/tcp/2053").await, (204, Value::Null));
     assert_eq!(c.f.acl(|l, _| l.len()), 0);
     let mut closed = row("removed");
     closed["reason"] = "порт закрыли в панели".into();
-    assert_eq!(api("GET", "/api/ports").await, (200, json!([closed])));
+    assert_eq!(c.panel("GET", "/api/ports").await, (200, json!([closed])));
     let mut states = Vec::new();
     while states.len() < 2 {
         if let CoreEvent::PortChanged { state, .. } = next(&mut ev).await {
@@ -92,12 +94,12 @@ async fn panel_ports_list_and_close() {
     assert_eq!(states, [PortState::Applied, PortState::Removed]);
     assert_eq!(c.call("PUT", "/ports/tcp/2053", "hello", Value::Null).await, (200, json!({"state": "applied"})));
     for bad in ["tcp/0", "tcp/65536", "icmp/1"] {
-        let (s, v) = api("DELETE", &format!("/api/ports/{bad}")).await;
+        let (s, v) = c.panel("DELETE", &format!("/api/ports/{bad}")).await;
         assert_eq!((s, err(&v)), (400, "invalid_body"), "{bad}");
     }
-    assert_eq!(api("DELETE", "/api/ports/tcp/1").await.0, 204);
+    assert_eq!(c.panel("DELETE", "/api/ports/tcp/1").await.0, 204);
     c.f.rule("access-list", Reply::Status("boom"));
-    let (s, v) = api("DELETE", "/api/ports/tcp/2053").await;
+    let (s, v) = c.panel("DELETE", "/api/ports/tcp/2053").await;
     assert_eq!((s, err(&v)), (502, "ndms_rejected"), "{v}");
 }
 
@@ -123,11 +125,7 @@ async fn coresock_publications() {
         assert_eq!((s, err(&v), v["details"]["capability"].as_str()), (403, "capability_missing", Some("publications")), "{m} {p}: {v}");
     }
     let (hello, other) = (c.core("hello"), c.core("other"));
-    let (mut mine, mut theirs) = (hello.events().await.unwrap(), other.events().await.unwrap());
-    for ev in [&mut mine, &mut theirs] {
-        assert!(matches!(next(ev).await, CoreEvent::Connected { .. }));
-        assert!(matches!(next(ev).await, CoreEvent::Viewers { .. }));
-    }
+    let (mut mine, mut theirs) = subscribed(&hello, &other).await;
     let name: Label = "cloud".parse().unwrap();
     let routes: Vec<Route> = serde_json::from_value(route_body("/a")["routes"].clone()).unwrap();
     let v = hello.put_publication(&name, &routes).await.unwrap();
@@ -164,10 +162,6 @@ async fn panel_publications_list_apply_unpublish() {
     let c = cx_publications().await;
     let nas = json!({"upstream": {"proto": "http", "upstream": "192.168.0.1", "port": "2222"}});
     c.f.proxies(|p| drop(p.insert("nas".into(), nas.clone())));
-    let api = async |method: &str, path: &str| {
-        let (s, b) = c.api(method, path, Value::Null).await;
-        (s, if b.is_empty() { Value::Null } else { serde_json::from_str::<Value>(&b).unwrap() })
-    };
     assert_eq!(c.call("PUT", "/publications/cloud", "hello", route_body("/a")).await.0, 200);
     let route = json!({"pathPrefix": "/a", "module": "hello", "title": {"ru": "П", "en": "H"}, "running": false});
     let page = json!({
@@ -175,27 +169,27 @@ async fn panel_publications_list_apply_unpublish() {
         "items": [{"name": "cloud", "fqdn": "cloud.h.keenetic.pro", "state": "applied", "routes": [route]}],
         "foreign": [{"name": "nas", "upstream": "http://192.168.0.1:2222"}],
     });
-    assert_eq!(api("GET", "/api/publications").await, (200, page.clone()));
+    assert_eq!(c.panel("GET", "/api/publications").await, (200, page.clone()));
     c.f.proxies(|p| drop(p.remove("cloud")));
-    assert_eq!(api("GET", "/api/publications").await.1["items"][0]["state"], "not_applied");
-    assert_eq!(api("POST", "/api/publications/apply").await, (200, page));
+    assert_eq!(c.panel("GET", "/api/publications").await.1["items"][0]["state"], "not_applied");
+    assert_eq!(c.panel("POST", "/api/publications/apply").await, (200, page));
 
     let sent = cmds(&c.f).len();
-    let (s, v) = api("DELETE", "/api/publications/nas").await;
+    let (s, v) = c.panel("DELETE", "/api/publications/nas").await;
     assert_eq!((s, err(&v)), (404, "not_found"), "{v}");
-    let (s, v) = api("DELETE", "/api/publications/Admin").await;
+    let (s, v) = c.panel("DELETE", "/api/publications/Admin").await;
     assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
     assert_eq!((cmds(&c.f).len(), c.f.proxies(|p| p["nas"].clone())), (sent, nas));
     for (reply, status, code) in [(Reply::Status("boom"), 502, "ndms_rejected"), (Reply::Transport, 504, "ndms_timeout")] {
         c.f.rule("proxy", reply);
-        let (s, v) = api("DELETE", "/api/publications/cloud").await;
+        let (s, v) = c.panel("DELETE", "/api/publications/cloud").await;
         assert_eq!((s, err(&v)), (status, code), "{v}");
         assert_eq!(c.core("hello").publications().await.unwrap().len(), 1);
         c.f.clear_rules();
     }
-    assert_eq!(api("DELETE", "/api/publications/cloud").await, (204, Value::Null));
+    assert_eq!(c.panel("DELETE", "/api/publications/cloud").await, (204, Value::Null));
     assert_eq!(c.core("hello").publications().await.unwrap(), []);
     assert_eq!(c.call("PUT", "/publications/apply", "hello", route_body("/")).await.0, 200);
-    assert_eq!(api("DELETE", "/api/publications/apply").await, (204, Value::Null));
+    assert_eq!(c.panel("DELETE", "/api/publications/apply").await, (204, Value::Null));
     assert_eq!(c.f.proxies(|p| p.keys().cloned().collect::<Vec<_>>()), ["nas"]);
 }

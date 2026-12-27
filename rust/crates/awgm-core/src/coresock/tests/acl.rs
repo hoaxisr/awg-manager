@@ -22,6 +22,14 @@ fn put_acl(pairs: &[(&str, &str)]) -> Value {
     json!({"permit": pairs.iter().map(|(f, t)| json!({"from": f, "to": t})).collect::<Vec<_>>()})
 }
 
+/// `acl_cx`, где модуль уже разрешил эти пары.
+async fn permitted(pairs: &[(&str, &str)]) -> Cx {
+    let c = acl_cx().await;
+    let (s, _) = c.call("PUT", "/ndms/interfaces/Wireguard5/acl", "hello", put_acl(pairs)).await;
+    assert_eq!(s, 200);
+    c
+}
+
 /// Команды списков доступа по порядку: (снятие, источник, назначение, описание, `index` есть).
 fn acl_cmds(f: &FakeNdms) -> Vec<(bool, String, String, String, bool)> {
     let net = |o: &Value, a: &str, m: &str| format!("{}/{}", o[a].as_str().unwrap(), o[m].as_str().unwrap().parse::<std::net::Ipv4Addr>().unwrap().to_bits().count_ones());
@@ -112,10 +120,8 @@ async fn coresock_acl_human_edits_are_not_ours() {
 // интерфейса. Мутации: ветка `acl_edited` в `purge` убрана / `acl_intact` всегда истинно → красный.
 #[tokio::test]
 async fn coresock_acl_purge_and_removal_keep_edited() {
-    let c = acl_cx().await;
     let (a, b, home) = ("10.8.0.0/24", "10.9.0.0/16", "192.168.1.0/24");
-    let (s, _) = c.call("PUT", "/ndms/interfaces/Wireguard5/acl", "hello", put_acl(&[(a, home), (b, home)])).await;
-    assert_eq!(s, 200);
+    let c = permitted(&[(a, home), (b, home)]).await;
     let at = c.f.acl(|l, _| l.iter().position(|x| x["source"] == "10.8.0.0").unwrap());
     c.f.acl(|l, _| l[at]["source-mask"] = json!("255.255.255.255"));
     c.f.clear();
@@ -171,10 +177,9 @@ async fn coresock_acl_shared_list_with_foreign_iface() {
 // `if writes` → 403 на пустой набор, красный.
 #[tokio::test]
 async fn coresock_acl_revoke_in_shared_list() {
-    let c = acl_cx().await;
     let p = "/ndms/interfaces/Wireguard5/acl";
     let (a, home) = ("10.8.0.0/24", "192.168.1.0/24");
-    assert_eq!(c.call("PUT", p, "hello", put_acl(&[(a, home)])).await.0, 200);
+    let c = permitted(&[(a, home)]).await;
     c.f.set_iface("Wireguard7", json!({"description": "plain"}));
     c.f.acl(|_, b| b.push(("Wireguard7".into(), "USER".into())));
     c.f.clear();
@@ -223,10 +228,9 @@ async fn coresock_acl_shared_out_and_unparsed_foreign_binding() {
 // Мутация: поиск правки по всем спискам → пара пропущена, красный.
 #[tokio::test]
 async fn coresock_acl_edited_line_in_foreign_list_is_ignored() {
-    let c = acl_cx().await;
     let p = "/ndms/interfaces/Wireguard5/acl";
     let (a, home) = ("10.8.0.0/24", "192.168.1.0/24");
-    assert_eq!(c.call("PUT", p, "hello", put_acl(&[(a, home)])).await.0, 200);
+    let c = permitted(&[(a, home)]).await;
     let at = c.f.acl(|l, _| l.iter().position(|x| x["source"] == "10.8.0.0").unwrap());
     c.f.acl(|l, _| {
         l[at]["acl"] = json!("OTHER");
@@ -292,10 +296,9 @@ async fn coresock_acl_partial_failure_then_retry() {
 // Мутация: `acl_drop` сравнивает правило без имени списка → старая остаётся, красный.
 #[tokio::test]
 async fn coresock_acl_list_rebound_by_human() {
-    let c = acl_cx().await;
     let p = "/ndms/interfaces/Wireguard5/acl";
     let (a, home) = ("10.8.0.0/24", "192.168.1.0/24");
-    assert_eq!(c.call("PUT", p, "hello", put_acl(&[(a, home)])).await.0, 200);
+    let c = permitted(&[(a, home)]).await;
     c.f.acl(|_, b| b.insert(0, ("Wireguard5".into(), "MINE".into())));
     c.f.clear();
     assert_eq!(c.call("PUT", p, "hello", put_acl(&[(a, home)])).await.0, 200);
@@ -395,10 +398,8 @@ async fn coresock_acl_waits_creation_flight() {
 // снятие по `index` → правило SSH исчезло; без ветки `Absent` → остаток после повтора.
 #[tokio::test]
 async fn coresock_acl_leftovers_removed_with_iface() {
-    let c = acl_cx().await;
     let (a, b, home) = ("10.8.0.0/24", "10.9.0.0/16", "192.168.1.0/24");
-    let (s, _) = c.call("PUT", "/ndms/interfaces/Wireguard5/acl", "hello", put_acl(&[(a, home), (b, home)])).await;
-    assert_eq!(s, 200);
+    let c = permitted(&[(a, home), (b, home)]).await;
     c.f.clear();
     let (s, _) = c.call("DELETE", "/ndms/interfaces/Wireguard5", "hello", Value::Null).await;
     assert_eq!(s, 204);

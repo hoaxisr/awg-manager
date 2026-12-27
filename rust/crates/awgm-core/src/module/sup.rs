@@ -332,12 +332,11 @@ pub(crate) mod tests {
     use crate::bus::Resource;
     use crate::data::CoreData;
     use crate::module::{Broken, HookError, ModuleInfo, Modules, ReadyError, Source};
-    use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};
+    use crate::ndms::hooks::{Hook, HookKind};
     use crate::testutil::{FakeNdms, TmpDir};
     use crate::tunnel::observe::State;
     use crate::tunnel::record::{self, TunnelCreate};
-    use crate::tunnel::supervisor;
-    use crate::tunnel::world::{World, test_world};
+    use crate::tunnel::world::World;
     use awgm_devkit::{executable, fifo};
     use awgm_proto::{CONTRACT, SUN_PATH_MAX};
     use awgm_proto::events::HookName;
@@ -448,12 +447,7 @@ while :; do sleep 1000 & wait; done"#;
 
     /// Мир на `FakeNdms`, туннели и модули; `seed` — `core.json` до старта.
     async fn mx_on(f: FakeNdms, d: TmpDir, seed: Option<Value>, p: Paths, mods: Vec<Installed>) -> Mx {
-        if let Some(v) = seed {
-            std::fs::write(d.join("core.json"), v.to_string()).unwrap();
-        }
-        let (w, _rec, _dns, _wg) = test_world(&f, &d).await;
-        let (hooks, rx) = mpsc::channel(HOOKS_CAP);
-        let t = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
+        let (w, hooks, t) = crate::testutil::tunnels_on(&f, &d, seed).await;
         let tap = w.bus.tap();
         let fifos = mods.iter().flat_map(fifos).collect();
         let reg = Registry::of(mods);

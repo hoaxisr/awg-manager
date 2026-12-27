@@ -197,6 +197,7 @@ mod tests {
     mod modules;
 
     use super::*;
+    use crate::testutil::{status_text, tunnel_interface};
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
@@ -265,9 +266,7 @@ mod tests {
     fn create_body(name: &str, wan: Value) -> Value {
         json!({
             "name": name, "backend": "kernel", "defaultRoute": false, "wan": wan,
-            "interface": {"privateKey": PRIV, "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [],
-                "awg": {"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0,
-                        "h1": "", "h2": "", "h3": "", "h4": ""}},
+            "interface": tunnel_interface(PRIV),
             "peer": {"publicKey": KEY, "presharedKey": PSK, "endpoint": "192.0.2.1:51820", "allowedIps": ["0.0.0.0/0"]}
         })
     }
@@ -277,9 +276,7 @@ mod tests {
         async fn raw(&self, method: &str, path: &str, body: &str) -> (StatusCode, String) {
             let req = Request::builder().method(method).uri(path).extension(Entry::Public).body(Body::from(body.to_owned())).unwrap();
             let resp = self.app.clone().oneshot(req).await.unwrap();
-            let status = resp.status();
-            let b = resp.into_body().collect().await.unwrap().to_bytes();
-            (status, String::from_utf8(b.to_vec()).unwrap())
+            status_text(resp).await
         }
 
         async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {

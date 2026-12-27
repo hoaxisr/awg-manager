@@ -468,6 +468,7 @@ mod tests {
     mod tunnels;
     use events::*;
     use super::*;
+    use crate::testutil::{status_text, tunnel_interface, tunnels_on};
     use awgm_devkit::soon as within;
     use awgm_proto::SUN_PATH_MAX;
     use awgm_proto::core::{Core, CoreError, Events};
@@ -487,11 +488,10 @@ mod tests {
     use crate::bus::EVENTS_CAP;
     use crate::module::{Installed, Registry, Source};
     use crate::ndms::forms;
-    use crate::ndms::hooks::{HOOKS_CAP, Hook};
+    use crate::ndms::hooks::Hook;
     use crate::testutil::{FakeNdms, Reply, TmpDir};
     use crate::tunnel::record::{self, TunnelCreate};
-    use crate::tunnel::supervisor;
-    use crate::tunnel::world::{World, test_world};
+    use crate::tunnel::world::World;
 
     const KN1810: &str = include_str!("ndms/testdata/show_interface_kn1810.json");
     const PRIV: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
@@ -522,9 +522,7 @@ mod tests {
     fn create_body(name: &str) -> Value {
         json!({
             "name": name, "backend": "kernel", "defaultRoute": false, "wan": "auto",
-            "interface": {"privateKey": PRIV, "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [],
-                "awg": {"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0,
-                        "h1": "", "h2": "", "h3": "", "h4": ""}},
+            "interface": tunnel_interface(PRIV),
             "peer": {"publicKey": KEY, "endpoint": "192.0.2.1:51820", "allowedIps": ["0.0.0.0/0"]}
         })
     }
@@ -544,12 +542,7 @@ mod tests {
     /// Мир на `FakeNdms`, туннели и сервер `core.sock` в `TmpDir`; `seed` — `core.json` до старта.
     async fn cx_on(f: FakeNdms, seed: Option<Value>, mods: Vec<(Installed, Option<i32>)>) -> Cx {
         let d = TmpDir::new("csock");
-        if let Some(v) = seed {
-            std::fs::write(d.join("core.json"), v.to_string()).unwrap();
-        }
-        let (w, _rec, _dns, _wg) = test_world(&f, &d).await;
-        let (hooks, rx) = mpsc::channel(HOOKS_CAP);
-        let t = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
+        let (w, hooks, t) = tunnels_on(&f, &d, seed).await;
         let run = d.join("run");
         let l = bind(&run).unwrap();
         let reg = Registry::of(mods.iter().map(|(i, _)| i.clone()).collect());
@@ -583,9 +576,8 @@ mod tests {
                 req = req.header(HEADER_MODULE, m);
             }
             let resp = tx.send_request(req.body(Full::new(Bytes::from(body.to_owned()))).unwrap()).await.unwrap();
-            let status = resp.status().as_u16();
-            let b = resp.into_body().collect().await.unwrap().to_bytes();
-            (status, String::from_utf8(b.to_vec()).unwrap())
+            let (status, text) = status_text(resp).await;
+            (status.as_u16(), text)
         }
 
         async fn call(&self, method: &str, path: &str, module: &str, body: Value) -> (u16, Value) {
@@ -599,8 +591,14 @@ mod tests {
             let b = if body.is_null() { String::new() } else { body.to_string() };
             let req = axum::http::Request::builder().method(method).uri(path).body(axum::body::Body::from(b)).unwrap();
             let resp = crate::http::router(self.app.clone()).oneshot(req).await.unwrap();
-            let s = resp.status().as_u16();
-            (s, String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+            let (s, text) = status_text(resp).await;
+            (s.as_u16(), text)
+        }
+
+        /// Ручка панели: тело — разобранный JSON.
+        async fn panel(&self, method: &str, path: &str) -> (u16, Value) {
+            let (s, b) = self.api(method, path, Value::Null).await;
+            (s, if b.is_empty() { Value::Null } else { serde_json::from_str::<Value>(&b).unwrap() })
         }
 
         fn disk(&self) -> Vec<u8> {
