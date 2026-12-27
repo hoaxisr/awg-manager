@@ -2,22 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use awgm_proto::ndms::IfaceOut;
+use awgm_proto::ndms::{IfaceOut, vpn_by_kernel_name};
 use serde_json::Value;
 
 fn is_vpn_or_local_kernel(name: &str) -> bool {
-    name == "lo"
-        || name.starts_with("br")
-        || name.starts_with("opkgtun")
-        || name.starts_with("awg")
-        || name.starts_with("nwg")
-        || name.starts_with("wg")
-        || name.starts_with("wireguard")
-        || name.starts_with("ipsec")
-        || name.starts_with("sstp")
-        || name.starts_with("openvpn")
-        || name.starts_with("proxy")
-        || name.starts_with("t2s")
+    name == "lo" || name.starts_with("br") || vpn_by_kernel_name(name)
 }
 
 pub(crate) fn is_wan_ndms_iface(

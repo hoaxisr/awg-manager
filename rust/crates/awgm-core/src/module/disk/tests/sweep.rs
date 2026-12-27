@@ -105,11 +105,16 @@ fn sweep_leaves_unfit_current_alone() {
     for d in ["aa", "bb", "cc", "dd"] {
         std::fs::write(t.join(d).join("junk"), "x").unwrap();
     }
-    let before = tree(&t);
-    crate::log::take_lines();
-    sweep(&t);
-    assert_eq!(tree(&t), before);
     // Негодность этих модулей уже в журнале от `find` (B14): уборка молчит.
+    sweep_silently_keeps(&t);
+}
+
+/// Уборка ничего не тронула и ничего не сказала.
+fn sweep_silently_keeps(t: &TmpDir) {
+    let before = tree(t);
+    crate::log::take_lines();
+    sweep(t);
+    assert_eq!(tree(t), before);
     assert_eq!(crate::log::take_lines(), Vec::<String>::new());
 }
 
@@ -198,11 +203,7 @@ fn sweep_target_is_link_leaves_dir_alone() {
     symlink("1.0-real", t.join("aa/1.0")).unwrap();
     link(&t, "bb", "current");
     std::fs::create_dir_all(t.join("bb/1.0")).unwrap();
-    let before = tree(&t);
-    crate::log::take_lines();
-    sweep(&t);
-    assert_eq!(tree(&t), before);
-    assert_eq!(crate::log::take_lines(), Vec::<String>::new());
+    sweep_silently_keeps(&t);
 }
 
 // Иной отказ `lstat` цели (имя длиннее NAME_MAX) — `E` и каталог цел. Мутация: любой отказ

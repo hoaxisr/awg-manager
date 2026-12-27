@@ -194,6 +194,15 @@ pub(super) fn may_apply<T>(r: &Result<T, WriteError>) -> bool {
     matches!(r, Ok(_) | Err(WriteError::Transport(_) | WriteError::Shape { .. }))
 }
 
+/// Индексы отвергнутых элементов; `None` — ответа нет, любой мог примениться.
+pub(super) fn failed<T>(r: &Result<T, WriteError>) -> Option<Vec<usize>> {
+    match r {
+        Ok(_) => Some(Vec::new()),
+        Err(WriteError::Batch { failures, .. }) => Some(failures.iter().map(|(n, _)| *n).collect()),
+        Err(_) => None,
+    }
+}
+
 pub(super) fn kernel(e: ExecError) -> Reason {
     Reason::Kernel(e.to_string())
 }
@@ -235,7 +244,7 @@ mod tests {
     use harness::*;
     use super::*;
     use crate::ndms::hooks::SPOOL_FILE;
-    use crate::ndms::save::{SAVE_AFTER_REMOVAL, SAVE_MAX_WAIT, SAVE_WINDOW};
+    use crate::ndms::save::{SAVE_MAX_WAIT, SAVE_WINDOW};
     use crate::sys::exec::{Recorder, Reply as Run};
     use crate::sys::kmod::Kmod;
     use crate::testutil::{FakeNdms, Reply, TmpDir};

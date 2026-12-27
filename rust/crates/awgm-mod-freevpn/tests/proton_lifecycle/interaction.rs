@@ -451,9 +451,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
         assert_eq!(fs.calls().len(), 1, "второй awgm-fetch не должен стартовать параллельно");
 
         cert_gate.release();
-        let scan_status = tokio::time::timeout(common::TEST_WAIT_TIMEOUT, scan_call)
-            .await
-            .expect("таймаут POST /scan/start после освобождения очереди")
+        let scan_status = within("таймаут POST /scan/start после освобождения очереди", scan_call).await
             .unwrap();
         assert_eq!(scan_status, 200);
         wait_event_reason(&mut ev_rx, "scan_finished").await;
@@ -529,17 +527,13 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
 
         // Подаём остановку, НЕ отпуская gate первого запроса: второй обязан отмениться сразу.
         let _ = stop_tx.send(true);
-        let res2 = tokio::time::timeout(Duration::from_secs(1), t2)
-            .await
-            .expect("ожидающий в очереди запрос обязан отмениться сразу по stop")
+        let res2 = within("ожидающий в очереди запрос обязан отмениться сразу по stop", t2).await
             .unwrap();
         assert_eq!(res2.unwrap_err(), FetchError::Cancelled);
 
         // Отпускаем gate: первый запрос с stop_grace успешно завершается.
         gate.release();
-        let res1 = tokio::time::timeout(common::TEST_WAIT_TIMEOUT, t1)
-            .await
-            .expect("первый запрос с stop_grace обязан завершиться")
+        let res1 = within("первый запрос с stop_grace обязан завершиться", t1).await
             .unwrap();
         assert_eq!(res1.unwrap().0, 200);
     }

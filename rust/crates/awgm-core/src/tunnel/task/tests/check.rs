@@ -1,6 +1,7 @@
 //! Проверка туннеля (pingcheck B2–B6).
 
 use super::*;
+use super::stale::peer_edit;
 use super::observe::now_unix;
 use super::observe::peer;
 use super::threshold::RENEW;
@@ -44,15 +45,7 @@ impl Fx {
     }
 
     fn new_endpoint(&self) -> record::TunnelEdit {
-        let p = self.t().peer().clone();
-        let e = record::PeerEdit {
-            public_key: p.public_key,
-            preshared_key: None,
-            endpoint: "192.0.2.9:51820".into(),
-            allowed_ips: p.allowed_ips,
-            persistent_keepalive: p.persistent_keepalive,
-        };
-        record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }
+        peer_edit(&self.t(), |p| p.endpoint = "192.0.2.9:51820".into())
     }
 }
 

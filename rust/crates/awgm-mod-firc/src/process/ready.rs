@@ -217,9 +217,72 @@ pub(super) enum ReadyOutcome {
     Io(io::Error),
 }
 
-pub(crate) fn poll_timeout_ms(remaining: Duration) -> libc::c_int {
+fn poll_timeout_ms(remaining: Duration) -> libc::c_int {
     let millis = remaining.as_nanos().div_ceil(1_000_000);
     libc::c_int::try_from(millis).unwrap_or(libc::c_int::MAX)
+}
+
+#[derive(Debug)]
+pub(crate) enum PollEvent {
+    Done,
+    Timeout,
+    Cancelled,
+}
+
+pub(crate) fn poll_done_or_cancel(
+    done_fd: RawFd,
+    deadline: Instant,
+    cancel: Option<&ReadyCancel>,
+) -> io::Result<PollEvent> {
+    loop {
+        if cancel.is_some_and(ReadyCancel::is_cancelled) {
+            return Ok(PollEvent::Cancelled);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(PollEvent::Timeout);
+        }
+        let timeout_ms = poll_timeout_ms(deadline.saturating_duration_since(now));
+        let mut pollfds = [
+            libc::pollfd {
+                fd: done_fd,
+                events: libc::POLLIN | libc::POLLHUP,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: cancel.map_or(-1, ReadyCancel::raw_fd),
+                events: libc::POLLIN | libc::POLLHUP,
+                revents: 0,
+            },
+        ];
+        let nfds = if cancel.is_some() { 2 } else { 1 };
+        // SAFETY: валидный массив pollfds длины nfds, указатель не сохраняется.
+        let rc = unsafe { libc::poll(pollfds.as_mut_ptr(), nfds, timeout_ms) };
+        if rc < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if rc == 0 {
+            if Instant::now() >= deadline {
+                return Ok(PollEvent::Timeout);
+            }
+            continue;
+        }
+        if pollfds[0].revents & libc::POLLNVAL != 0
+            || (cancel.is_some() && pollfds[1].revents & libc::POLLNVAL != 0)
+        {
+            return Err(io::Error::from_raw_os_error(libc::EBADF));
+        }
+        if pollfds[0].revents != 0 {
+            return Ok(PollEvent::Done);
+        }
+        if cancel.is_some_and(|c| pollfds[1].revents != 0 || c.is_cancelled()) {
+            return Ok(PollEvent::Cancelled);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -253,50 +316,13 @@ pub(super) fn await_ready_inner(
 ) -> ReadyOutcome {
     let mut message = ReadyMessage::default();
     loop {
-        if cancel.is_some_and(ReadyCancel::is_cancelled) {
-            return ReadyOutcome::Cancelled;
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return ReadyOutcome::Timeout;
-        }
-        let timeout_ms = poll_timeout_ms(deadline.saturating_duration_since(now));
-        let mut pollfds = [
-            libc::pollfd {
-                fd,
-                events: libc::POLLIN | libc::POLLHUP,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: cancel.map_or(-1, ReadyCancel::raw_fd),
-                events: libc::POLLIN | libc::POLLHUP,
-                revents: 0,
-            },
-        ];
-        let nfds = if cancel.is_some() { 2 } else { 1 };
-        // SAFETY: poll получает указатель на валидный массив pollfds длины nfds и не сохраняет его.
-        let ready = unsafe { libc::poll(pollfds.as_mut_ptr(), nfds, timeout_ms) };
-        if ready < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return ReadyOutcome::Io(error);
-        }
-        if ready == 0 {
-            if Instant::now() >= deadline {
-                return ReadyOutcome::Timeout;
-            }
-            // poll мог вернуться по усечённому до c_int::MAX таймауту.
-            continue;
-        }
-        if pollfds[0].revents & libc::POLLNVAL != 0
-            || (cancel.is_some() && pollfds[1].revents & libc::POLLNVAL != 0)
-        {
-            return ReadyOutcome::Io(io::Error::from_raw_os_error(libc::EBADF));
-        }
-        if cancel.is_some_and(|c| pollfds[1].revents != 0 || c.is_cancelled()) {
-            return ReadyOutcome::Cancelled;
+        match poll_done_or_cancel(fd, deadline, cancel) {
+            Err(error) => return ReadyOutcome::Io(error),
+            Ok(PollEvent::Timeout) => return ReadyOutcome::Timeout,
+            Ok(PollEvent::Cancelled) => return ReadyOutcome::Cancelled,
+            // Отмена сильнее пришедших байтов.
+            Ok(PollEvent::Done) if cancel.is_some_and(ReadyCancel::is_cancelled) => return ReadyOutcome::Cancelled,
+            Ok(PollEvent::Done) => {}
         }
         let mut buffer = [0u8; 2];
         let read = loop {

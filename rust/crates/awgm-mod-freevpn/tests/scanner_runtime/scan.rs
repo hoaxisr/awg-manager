@@ -198,9 +198,7 @@ async fn scanner_b23_b25_item10_cancel_sigterm_sigkill_and_no_process_group() {
 
     // Остановка прерывает процесс (SIGTERM -> SIGKILL) в пределах kill_grace и сохраняет найденный узел.
     // При удалении SIGKILL скрипт `trap '' TERM; exec sleep 60` зависнет и тайм-аут 3с покраснеет.
-    let stopped = tokio::time::timeout(Duration::from_secs(3), st.scanner().stop_scan())
-        .await
-        .expect("stop_scan обязан добить игнорирующий SIGTERM процесс через SIGKILL");
+    let stopped = within("stop_scan обязан добить игнорирующий SIGTERM процесс через SIGKILL", st.scanner().stop_scan()).await;
     assert!(!stopped.running);
     assert_eq!(stopped.stage, ScanStage::Cancelled);
     assert!(stopped.aborted);

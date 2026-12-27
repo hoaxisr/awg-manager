@@ -105,6 +105,17 @@ pub(crate) fn stop_standalone_bounded(
     stop_standalone_command(root, tmp_dir, timeout, grace, cancel)
 }
 
+/// `S99firc <action>`; скрипта нет — отказ.
+fn init_command(root: &Path, action: &str) -> Result<Command, InitError> {
+    let script = root.join(INIT_SCRIPT);
+    if !script.try_exists().map_err(InitError::Io)? {
+        return Err(InitError::ScriptMissing(script));
+    }
+    let mut cmd = Command::new(&script);
+    cmd.arg(action);
+    Ok(cmd)
+}
+
 fn stop_standalone_command(
     root: &Path,
     tmp_dir: &Path,
@@ -112,12 +123,7 @@ fn stop_standalone_command(
     grace: Duration,
     cancel: &ReadyCancel,
 ) -> Result<StopOutcome, InitError> {
-    let script = root.join(INIT_SCRIPT);
-    if !script.try_exists().map_err(InitError::Io)? {
-        return Err(InitError::ScriptMissing(script));
-    }
-    let mut cmd = Command::new(&script);
-    cmd.arg("stop");
+    let cmd = init_command(root, "stop")?;
     let outcome = command::run_with(
         cmd,
         None,
@@ -191,12 +197,7 @@ fn standalone_start_action(
     cancel: &ReadyCancel,
     action: &str,
 ) -> Result<StartOutcome, InitError> {
-    let script = root.join(INIT_SCRIPT);
-    if !script.try_exists().map_err(InitError::Io)? {
-        return Err(InitError::ScriptMissing(script));
-    }
-    let mut cmd = Command::new(&script);
-    cmd.arg(action);
+    let cmd = init_command(root, action)?;
     let outcome = command::run_with(
         cmd,
         None,

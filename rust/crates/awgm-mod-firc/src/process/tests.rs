@@ -1,7 +1,8 @@
 use super::*;
 use crate::package::PackageInfo;
 use crate::test_script::{read_byte, script};
-use awgm_devkit::TmpDir;
+use awgm_devkit::{TmpDir, assert_reaped};
+use std::os::unix::process::ExitStatusExt;
 use awgm_proto::spawn::SpawnError;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,16 @@ for arg in \"$@\"; do
 done
 [ -n \"$ready_fd\" ]
 ";
+
+/// Процесс, оставшийся живым после отказа: снять и перехватить.
+fn kill_leftover(leftover: FircdProcess, pid: u32) {
+    let (ctrl, watcher) = leftover.into_tracked();
+    // SAFETY: kill с сигналом 0 проверяет существование процесса.
+    assert_eq!(0, unsafe { libc::kill(pid as libc::pid_t, 0) });
+    ctrl.kill().expect("SIGKILL");
+    assert_eq!(watcher.wait().expect("перехват").signal(), Some(libc::SIGKILL));
+    assert_reaped(pid);
+}
 
 fn ready_script(dir: &TmpDir, name: &str, body: &str) -> PathBuf {
     script(dir, name, &format!("{READY_FD_ARG}{body}"))

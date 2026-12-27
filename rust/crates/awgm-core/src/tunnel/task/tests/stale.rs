@@ -254,14 +254,8 @@ async fn tunnels_endpoint_edit_half_done_peer_restored_by_second_pass() {
         let p = x.t().peer().clone();
         let no = format!(r#"{{"key":"{}","no":true}}"#, p.public_key);
         x.f.rule(at, reply);
-        let e = record::PeerEdit {
-            public_key: p.public_key,
-            preshared_key: None,
-            endpoint: "192.0.2.77:2408".into(),
-            allowed_ips: p.allowed_ips,
-            persistent_keepalive: Some("25".into()),
-        };
-        x.edit(record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }).await;
+        let e = peer_edit(&x.t(), |p| (p.endpoint, p.persistent_keepalive) = ("192.0.2.77:2408".into(), Some("25".into())));
+        x.edit(e).await;
         assert!(x.batch_text().contains(&no), "{}", x.batch_text());
         assert!(x.t().stale());
         assert!(x.reason().is_some());

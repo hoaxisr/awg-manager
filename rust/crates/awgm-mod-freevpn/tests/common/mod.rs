@@ -368,41 +368,35 @@ impl H {
 
     /// Ждёт, пока `proton_worker` завершит не менее `min_pass` полных проходов и станет не занят.
     pub async fn wait_worker_pass(&mut self, min_pass: u64) -> u64 {
-        tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
+        within(&format!("таймаут ожидания прохода proton_worker >= {min_pass}"), async {
             self.worker_rx
                 .wait_for(|&(pass, busy)| pass >= min_pass && !busy)
                 .await
                 .expect("канал наблюдателя proton_worker закрыт")
                 .0
-        })
-        .await
-        .unwrap_or_else(|_| panic!("таймаут ожидания прохода proton_worker >= {min_pass}"))
+        }).await
     }
 
     /// Ждёт завершения текущего прохода `proton_worker`, если он сейчас выполняется.
     pub async fn wait_worker_idle(&mut self) -> u64 {
-        tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
+        within("таймаут ожидания простоя proton_worker", async {
             self.worker_rx
                 .wait_for(|&(_, busy)| !busy)
                 .await
                 .expect("канал наблюдателя proton_worker закрыт")
                 .0
-        })
-        .await
-        .expect("таймаут ожидания простоя proton_worker")
+        }).await
     }
 
     /// Ждёт входа `proton_worker` в активный проход (`busy == true`).
     pub async fn wait_worker_busy(&mut self) -> u64 {
-        tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
+        within("таймаут ожидания входа proton_worker в проход", async {
             self.worker_rx
                 .wait_for(|&(_, busy)| busy)
                 .await
                 .expect("канал наблюдателя proton_worker закрыт")
                 .0
-        })
-        .await
-        .expect("таймаут ожидания входа proton_worker в проход")
+        }).await
     }
 
     /// Прокручивает один полный проход `proton_worker` БЕЗ инкремента `reason_seq`

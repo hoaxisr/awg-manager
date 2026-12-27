@@ -1,0 +1,66 @@
+/* ─── Self-hosted Roboto (Latin + Cyrillic subsets); 600/700 — синтетический жирный от 500 ─── */
+@font-face {
+  font-family: 'Roboto'; font-weight: 400; font-style: normal; font-display: swap;
+  src: url('/fonts/roboto-latin-400-normal.woff2') format('woff2');
+  unicode-range: U+0000-007F, U+0080-00FF, U+0100-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
+}
+@font-face {
+  font-family: 'Roboto'; font-weight: 400; font-style: normal; font-display: swap;
+  src: url('/fonts/roboto-cyrillic-400-normal.woff2') format('woff2');
+  unicode-range: U+0400-04FF, U+0500-052F;
+}
+/* Начертаний жирнее 500 нет: диапазон отдаёт им 500, а не подделанный браузером жирный. */
+@font-face {
+  font-family: 'Roboto'; font-weight: 500 700; font-style: normal; font-display: swap;
+  src: url('/fonts/roboto-latin-500-normal.woff2') format('woff2');
+  unicode-range: U+0000-007F, U+0080-00FF, U+0100-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
+}
+@font-face {
+  font-family: 'Roboto'; font-weight: 500 700; font-style: normal; font-display: swap;
+  src: url('/fonts/roboto-cyrillic-500-normal.woff2') format('woff2');
+  unicode-range: U+0400-04FF, U+0500-052F;
+}
+/* ─── Self-hosted IBM Plex Mono (Latin + Cyrillic subsets) ─── */
+@font-face {
+  font-family: 'IBM Plex Mono'; font-weight: 400; font-style: normal; font-display: swap;
+  src: url('/fonts/ibm-plex-mono-latin-400-normal.woff2') format('woff2');
+  unicode-range: U+0000-007F, U+0080-00FF, U+0100-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
+}
+@font-face {
+  font-family: 'IBM Plex Mono'; font-weight: 400; font-style: normal; font-display: swap;
+  src: url('/fonts/ibm-plex-mono-cyrillic-400-normal.woff2') format('woff2');
+  unicode-range: U+0400-04FF, U+0500-052F;
+}
+@font-face {
+  font-family: 'IBM Plex Mono'; font-weight: 500; font-style: normal; font-display: swap;
+  src: url('/fonts/ibm-plex-mono-latin-500-normal.woff2') format('woff2');
+  unicode-range: U+0000-007F, U+0080-00FF, U+0100-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
+}
+@font-face {
+  font-family: 'IBM Plex Mono'; font-weight: 500; font-style: normal; font-display: swap;
+  src: url('/fonts/ibm-plex-mono-cyrillic-500-normal.woff2') format('woff2');
+  unicode-range: U+0400-04FF, U+0500-052F;
+}
+@font-face {
+  font-family: 'IBM Plex Mono'; font-weight: 600; font-style: normal; font-display: swap;
+  src: url('/fonts/ibm-plex-mono-latin-600-normal.woff2') format('woff2');
+  unicode-range: U+0000-007F, U+0080-00FF, U+0100-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
+}
+@font-face {
+  font-family: 'IBM Plex Mono'; font-weight: 600; font-style: normal; font-display: swap;
+  src: url('/fonts/ibm-plex-mono-cyrillic-600-normal.woff2') format('woff2');
+  unicode-range: U+0400-04FF, U+0500-052F;
+}
+
+/* ─── Флаги стран: Windows рисует их буквами («NL»). Подмножество Twemoji Mozilla
+   (country-flag-emoji-polyfill), CC-BY 4.0 © Twitter, Inc. and other contributors.
+   unicode-range: файл качается только при флаге на странице ─── */
+@font-face {
+  font-family: 'Twemoji Country Flags';
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/TwemojiCountryFlags.woff2') format('woff2');
+  unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067,
+    U+E006C, U+E006E, U+E0073-E0074, U+E0077, U+E007F;
+}

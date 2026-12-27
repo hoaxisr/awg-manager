@@ -203,9 +203,7 @@ async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
         });
         let m1 = h.spawn();
         assert_eq!(
-            tokio::time::timeout(TEST_WAIT_TIMEOUT, m1.task)
-                .await
-                .expect("таймаут выхода при ready 500")
+            within("таймаут выхода при ready 500", m1.task).await
                 .unwrap(),
             exit::CORE_GONE
         );
@@ -418,9 +416,7 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
         assert!(st_mid["account"].is_null());
 
         release_tx.send(()).unwrap();
-        let del_status = tokio::time::timeout(TEST_WAIT_TIMEOUT, del_task)
-            .await
-            .expect("таймаут account/delete")
+        let del_status = within("таймаут account/delete", del_task).await
             .unwrap();
         assert_eq!(del_status, 200);
         wait_event_reason(&mut events_rx, "account_retired").await;

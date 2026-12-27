@@ -311,6 +311,24 @@ fn bins() -> PathBuf {
     Path::new(env!("CARGO_BIN_EXE_awgm-devkit")).parent().unwrap().to_owned()
 }
 
+/// Архив модуля `name` из `pack-modules.sh` в `d/pack`.
+fn pack(d: &Path, name: &str) -> PathBuf {
+    let pack = d.join("pack");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let out = Command::new("bash")
+        .arg(repo.join("scripts/pack-modules.sh"))
+        .args(["--arch", std::env::consts::ARCH, "--no-ui", "--devkit", env!("CARGO_BIN_EXE_awgm-devkit"), "--bins"])
+        .arg(bins())
+        .arg("--out")
+        .arg(&pack)
+        .arg(name)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    pack
+}
+
 fn mtime(p: &Path) -> SystemTime {
     std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }

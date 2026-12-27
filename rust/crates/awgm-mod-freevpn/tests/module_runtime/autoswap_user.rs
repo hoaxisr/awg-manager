@@ -510,9 +510,7 @@ async fn user_start_during_put_gets_busy() {
     goes_down(&h, SWAP_ID);
     recv_timeout(&mut core.held, "PUT /tunnels").await;
     let start = json!({});
-    let (s, v) = tokio::time::timeout(TEST_WAIT_TIMEOUT, h.post("/api/m/freevpn/get-warp/start", &start))
-        .await
-        .expect("запуск ждёт ответа ядра");
+    let (s, v) = within("запуск ждёт ответа ядра", h.post("/api/m/freevpn/get-warp/start", &start)).await;
     assert_eq!((s, v["code"].as_str()), (409, Some("freevpn.scanner_busy")), "{v}");
     phase_is(&h, &mut events, SWAP_ID, "idle").await;
     core.release.notify_one();

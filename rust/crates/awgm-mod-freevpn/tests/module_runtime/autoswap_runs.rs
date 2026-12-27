@@ -345,16 +345,14 @@ async fn shutdown_during_auto_swap() {
     ));
     let m = h.started().await;
     goes_down(&h, SWAP_ID);
-    let pid = tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
+    let pid = within("помощник не запущен", async {
         loop {
             if let Ok(pid) = std::fs::read_to_string(&pid) {
                 break pid;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-    })
-    .await
-    .expect("помощник не запущен");
+    }).await;
     let code = tokio::time::timeout(Duration::from_secs(3 + 3), m.stop()).await.expect("остановка ждёт поиска");
     assert_eq!(code, exit::OK);
     assert!(!Path::new("/proc").join(pid.trim()).exists(), "процесс поиска жив");

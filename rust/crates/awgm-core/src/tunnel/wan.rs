@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use awgm_proto::ndms::vpn_by_kernel_name;
+
 use super::record::{TunnelId, WanRef};
 use crate::ndms::ifaces::Iface;
 
@@ -10,26 +12,6 @@ use crate::ndms::ifaces::Iface;
 /// WireGuard, наши OpkgTun, прокси sing-box. `type` классов OpenVPN/SSTP/IPsec на стенде
 /// снять не удалось (задача 2) — они отсеиваются `vpn_by_kernel_name`.
 pub const NON_WAN_KINDS: &[&str] = &["Wireguard", "OpkgTun", "Proxy"];
-
-/// Р17: единственный разбор имени интерфейса вне `tunnel/link.rs` (global-constraints) —
-/// запасной путь для VPN-классов, чей `type` неизвестен. Начала — список Go
-/// `query.IsNonISPInterface`; PPTP, L2TP, GRE, IPIP, EoIP не исключаются: ими ходят
-/// провайдеры. Цена: VPN-класс с именем ядра без известного начала считается WAN. Литералы
-/// `starts_with` — чтобы страж имён (`link.rs`) видел каждое; он пропускает ровно тело этой
-/// функции. Имя ядра проверено `valid_kernel_name` — оно в нижнем регистре, `to_lowercase`
-/// Go здесь не нужен.
-fn vpn_by_kernel_name(name: &str) -> bool {
-    name.starts_with("opkgtun")
-        || name.starts_with("awg")
-        || name.starts_with("nwg")
-        || name.starts_with("wg")
-        || name.starts_with("wireguard")
-        || name.starts_with("ipsec")
-        || name.starts_with("sstp")
-        || name.starts_with("openvpn")
-        || name.starts_with("proxy")
-        || name.starts_with("t2s")
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wan {

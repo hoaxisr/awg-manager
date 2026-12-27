@@ -129,7 +129,7 @@ pub(super) async fn open_gate(gate: &Path) -> std::fs::File {
     let gate = gate.to_owned();
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || tx.send(std::fs::File::options().write(true).open(&gate)));
-    tokio::time::timeout(TEST_WAIT_TIMEOUT, rx).await.expect("помощник не ждёт").unwrap().unwrap()
+    within("помощник не ждёт", rx).await.unwrap().unwrap()
 }
 
 /// Модуль запускается, туннель `SWAP_ID` ложится; отдаёт модуль и его события.

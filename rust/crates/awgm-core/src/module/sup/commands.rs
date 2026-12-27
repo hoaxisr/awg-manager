@@ -87,6 +87,15 @@ impl Owner {
         r.stop = Some(Stop { kill_at: Some(Instant::now() + STOP_BOUND), why, acks: Vec::new() });
     }
 
+    /// Остановить по просьбе. Идущая остановка берёт `reply` себе; `Some` — процесса нет, ответ за вызывающим.
+    pub(super) fn stop_for_user(&mut self, reply: oneshot::Sender<Result<(), ActionError>>) -> Option<oneshot::Sender<Result<(), ActionError>>> {
+        self.stop(Why::User);
+        let Some(s) = self.run.as_mut().and_then(|r| r.stop.as_mut()) else { return Some(reply) };
+        s.why = Why::User;
+        s.acks.push(reply);
+        None
+    }
+
     /// «Остановить»: ответ — когда процесса уже нет. Остановка по сроку готовности, если уже
     /// идёт, становится остановкой по просьбе. Без процесса — снять ожидание (или запуск,
     /// отложенный до конца прежнего процесса).
@@ -99,12 +108,7 @@ impl Owner {
             let _ = reply.send(Err(ActionError::Conflict(self.state())));
             return;
         }
-        self.stop(Why::User);
-        if let Some(s) = self.run.as_mut().and_then(|r| r.stop.as_mut()) {
-            s.why = Why::User;
-            s.acks.push(reply);
-            return;
-        }
+        let Some(reply) = self.stop_for_user(reply) else { return };
         let r = match self.state() {
             ModuleState::Waiting | ModuleState::Starting => {
                 self.wait = None;

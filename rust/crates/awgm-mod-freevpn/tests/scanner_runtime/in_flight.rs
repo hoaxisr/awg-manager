@@ -155,9 +155,7 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
         let _ = route_tx.send(());
     });
     start_get_warp(&st, "162.159.192.7:2408", None, 42, 9001).await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), route_rx.recv())
-        .await
-        .expect("второй запуск должен дойти до запроса маршрутов до отпускания FIFO");
+    let _ = within("второй запуск должен дойти до запроса маршрутов до отпускания FIFO", route_rx.recv()).await;
     // Даём второму запуску завершить разбор ответа и войти в `start_or_join_registration`
     // (ветка после освобождения слота отдельно и детерминированно проверяется в
     // `get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan`).

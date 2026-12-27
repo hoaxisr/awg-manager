@@ -95,19 +95,7 @@ fn up_firc_status_end_to_end() {
 fn up_mcp_keys_end_to_end() {
     check_bins();
     let d = TmpDir::new("up-mcp");
-    let pack = d.join("pack");
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let out = Command::new("bash")
-        .arg(repo.join("scripts/pack-modules.sh"))
-        .args(["--arch", std::env::consts::ARCH, "--no-ui", "--devkit", env!("CARGO_BIN_EXE_awgm-devkit"), "--bins"])
-        .arg(bins())
-        .arg("--out")
-        .arg(&pack)
-        .arg("mcp")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let pack = pack(&d, "mcp");
 
     let Dev { mut up, seen, addr, ev, rx: _rx } = start_up(&["--release", pack.to_str().unwrap()], &d);
     let ok = |method: &str, path: &str, body: Option<Value>, want: u16| {

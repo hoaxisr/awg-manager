@@ -198,7 +198,7 @@ async fn serve_stop_waits_for_router_answer() {
     assert!(tokio::time::timeout(Duration::from_secs(9), &mut core).await.is_err(), "ответа роутера не дождались");
     assert!(!t.join("spool").exists());
     reply.send(refused()).unwrap();
-    tokio::time::timeout(Duration::from_secs(60), core).await.expect("остановка зависла").unwrap().unwrap();
+    within("остановка зависла", core).await.unwrap().unwrap();
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(t.join("run").join(AUTH_FILE)).unwrap()).unwrap();
     assert_eq!(saved["routerFailures"][0]["proxy"], true, "{saved}");
     assert!(saved["routerFailures"][0]["at"].as_u64().is_some_and(|at| at.abs_diff(ndms::save::read_uptime().unwrap() as u64) < 60), "{saved}");

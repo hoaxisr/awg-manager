@@ -64,12 +64,7 @@ pub(super) async fn bring_up(
     op.mark();
     *global = true;
     let r = w.ndms.write_batch(&cmds, tolerate_none).await;
-    let failed: Option<Vec<usize>> = match &r {
-        Ok(_) => Some(Vec::new()),
-        Err(WriteError::Batch { failures, .. }) => Some(failures.iter().map(|(n, _)| *n).collect()),
-        // Ответа нет — любая команда могла примениться.
-        Err(_) => None,
-    };
+    let failed = failed(&r);
     // Сервер имён, который мог встать, — в `owned` (ревью N10): снимет его откат или «Стоп».
     let mut set = tunnel(&w.store.get(), op.id)?.dns_set().to_vec();
     for (n, a) in i.dns.iter().enumerate() {

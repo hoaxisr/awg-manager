@@ -54,19 +54,12 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
             ("/api/m/freevpn/proton/import", json!({"confs": []})),
             ("/api/m/freevpn/proton/delete", json!({})),
         ] {
-            let (s, v) = tokio::time::timeout(common::TEST_WAIT_TIMEOUT, h.post(path, &body))
-                .await
-                .unwrap_or_else(|_| panic!("{path} ждёт ответа ядра вместо 409"));
+            let (s, v) = within(&format!("{path} ждёт ответа ядра вместо 409"), h.post(path, &body)).await;
             assert_eq!((s, v["code"].as_str()), (409, Some("freevpn.conflict")), "{path}: {v}");
         }
 
         // `op_lock` отпущен: `POST /config` и `CoreEvent::TunnelDeleted` проходят сразу.
-        let (s_cfg, v_cfg) = tokio::time::timeout(
-            common::TEST_WAIT_TIMEOUT,
-            h.post("/api/m/freevpn/config", &json!({"scanInterface": "eth3"})),
-        )
-        .await
-        .expect("POST /config не должен ждать PUT Proton");
+        let (s_cfg, v_cfg) = within("POST /config не должен ждать PUT Proton", h.post("/api/m/freevpn/config", &json!({"scanInterface": "eth3"}))).await;
         assert_eq!((s_cfg, &v_cfg["scanInterface"]), (200, &json!("eth3")));
 
         h.tunnel_deleted("t-p2ffff");
@@ -99,9 +92,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         let m = h.started().await;
         recv_timeout(&mut core.held, "удержание PUT /tunnels/t-p2gggg в worker").await;
 
-        let (s_sw, v_sw) = tokio::time::timeout(
-            common::TEST_WAIT_TIMEOUT,
-            h.post(
+        let (s_sw, v_sw) = within("ручной swap не должен ждать PUT воркера", h.post(
                 "/api/m/freevpn/apply",
                 &json!({
                     "provider": "proton",
@@ -110,18 +101,10 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
                     "targetId": "t-p2gggg",
                     "endpoint": "203.0.113.20:51820"
                 }),
-            ),
-        )
-        .await
-        .expect("ручной swap не должен ждать PUT воркера");
+            )).await;
         assert_eq!((s_sw, v_sw["code"].as_str()), (409, Some("freevpn.conflict")), "{v_sw}");
 
-        let (s_cfg, _) = tokio::time::timeout(
-            common::TEST_WAIT_TIMEOUT,
-            h.post("/api/m/freevpn/config", &json!({"scanInterface": "eth3"})),
-        )
-        .await
-        .expect("POST /config не должен ждать PUT воркера");
+        let (s_cfg, _) = within("POST /config не должен ждать PUT воркера", h.post("/api/m/freevpn/config", &json!({"scanInterface": "eth3"}))).await;
         assert_eq!(s_cfg, 200);
 
         core.hold("-");
@@ -179,9 +162,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
             .await;
         recv_timeout(&mut core.held, "удержание POST /tunnels").await;
 
-        let (s_dup, v_dup) = tokio::time::timeout(
-            common::TEST_WAIT_TIMEOUT,
-            h.post(
+        let (s_dup, v_dup) = within("второй create не должен ждать POST /tunnels", h.post(
                 "/api/m/freevpn/apply",
                 &json!({
                     "provider": "proton",
@@ -190,18 +171,10 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
                     "endpoint": "203.0.113.20:51820",
                     "name": "BusyCreate2"
                 }),
-            ),
-        )
-        .await
-        .expect("второй create не должен ждать POST /tunnels");
+            )).await;
         assert_eq!((s_dup, v_dup["code"].as_str()), (409, Some("freevpn.conflict")), "{v_dup}");
 
-        let (s_cfg, _) = tokio::time::timeout(
-            common::TEST_WAIT_TIMEOUT,
-            h.post("/api/m/freevpn/config", &json!({"scanInterface": "eth3"})),
-        )
-        .await
-        .expect("POST /config не должен ждать POST /tunnels Proton");
+        let (s_cfg, _) = within("POST /config не должен ждать POST /tunnels Proton", h.post("/api/m/freevpn/config", &json!({"scanInterface": "eth3"}))).await;
         assert_eq!(s_cfg, 200);
 
         core.hold("-");

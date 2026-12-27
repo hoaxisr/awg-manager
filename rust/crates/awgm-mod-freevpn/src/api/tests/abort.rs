@@ -27,9 +27,7 @@ async fn spawn_op_survives_caller_abort_and_drains_op_guard() {
         .await;
     });
 
-    tokio::time::timeout(Duration::from_secs(5), entered_rx)
-        .await
-        .expect("таймаут входа в spawn_op")
+    within("таймаут входа в spawn_op", entered_rx).await
         .unwrap();
 
     // Детерминированно отменяем ожидающий HTTP-обработчик.
@@ -45,9 +43,7 @@ async fn spawn_op_survives_caller_abort_and_drains_op_guard() {
     );
 
     release_tx.send(()).unwrap();
-    let drained = tokio::time::timeout(Duration::from_secs(5), ops_rx.recv())
-        .await
-        .expect("таймаут дренажа spawn_op");
+    let drained = within("таймаут дренажа spawn_op", ops_rx.recv()).await;
     assert!(drained.is_none(), "после завершения задачи канал обязан закрыться");
     assert_eq!(
         st.data().config.scan_interface,
@@ -97,17 +93,13 @@ async fn real_handlers_survive_caller_abort_and_drain_op_guard() {
     let caller1 = tokio::spawn(async move {
         let _ = account_register(State(st1), Ok(Bytes::from("{}"))).await;
     });
-    let m1 = tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
-        .await
-        .expect("таймаут POST /reg")
+    let m1 = within("таймаут POST /reg", entered_rx.recv()).await
         .unwrap();
     assert_eq!(m1, "POST");
     caller1.abort();
     assert!(caller1.await.unwrap_err().is_cancelled());
     release_tx.send(()).unwrap();
-    let ev1 = tokio::time::timeout(Duration::from_secs(5), ev_rx.recv())
-        .await
-        .expect("таймаут события account_registered")
+    let ev1 = within("таймаут события account_registered", ev_rx.recv()).await
         .unwrap();
     assert_eq!(ev1, "account_registered");
     let after1 = st.data().account.expect("аккаунт обязан сохраниться");
@@ -119,9 +111,7 @@ async fn real_handlers_survive_caller_abort_and_drain_op_guard() {
     let caller2 = tokio::spawn(async move {
         let _ = account_register(State(st2), Ok(Bytes::from(r#"{"force":true}"#))).await;
     });
-    let m2 = tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
-        .await
-        .expect("таймаут PATCH /reg/abort-1")
+    let m2 = within("таймаут PATCH /reg/abort-1", entered_rx.recv()).await
         .unwrap();
     assert_eq!(m2, "PATCH");
     let mid2 = st.data();
@@ -137,9 +127,7 @@ async fn real_handlers_survive_caller_abort_and_drain_op_guard() {
     caller2.abort();
     assert!(caller2.await.unwrap_err().is_cancelled());
     release_tx.send(()).unwrap();
-    let ev2 = tokio::time::timeout(Duration::from_secs(5), ev_rx.recv())
-        .await
-        .expect("таймаут события ротации")
+    let ev2 = within("таймаут события ротации", ev_rx.recv()).await
         .unwrap();
     assert_eq!(ev2, "account_registered");
     let after2 = st.data();
@@ -160,9 +148,7 @@ async fn real_handlers_survive_caller_abort_and_drain_op_guard() {
     let caller3 = tokio::spawn(async move {
         let _ = apply_post(State(st3), Ok(Bytes::from(body3))).await;
     });
-    let m3 = tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
-        .await
-        .expect("таймаут POST /reg в apply create")
+    let m3 = within("таймаут POST /reg в apply create", entered_rx.recv()).await
         .unwrap();
     assert_eq!(m3, "POST");
     caller3.abort();
@@ -173,9 +159,7 @@ async fn real_handlers_survive_caller_abort_and_drain_op_guard() {
         "op_guard обязан удерживать канал дренажа до завершения отцепленного apply_post"
     );
     release_tx.send(()).unwrap();
-    let drained = tokio::time::timeout(Duration::from_secs(5), ops_rx.recv())
-        .await
-        .expect("таймаут дренажа apply_post");
+    let drained = within("таймаут дренажа apply_post", ops_rx.recv()).await;
     assert!(drained.is_none(), "после завершения apply_post канал обязан закрыться");
     let after3 = st.data();
     assert_eq!(after3.owned, ["t-abrt22"]);
