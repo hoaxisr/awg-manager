@@ -1,6 +1,7 @@
 <script lang="ts" module>
   import type { Snippet } from 'svelte';
-  export type BadgeVariant = 'default' | 'accent' | 'purple' | 'success' | 'error' | 'warning' | 'info' | 'muted' | 'dotted';
+  import type { StateTone } from './tones';
+  export type BadgeVariant = 'default' | 'accent' | 'purple' | 'dotted' | StateTone;
   export type BadgeSize = 'xs' | 'sm' | 'md';
 </script>
 
@@ -35,19 +36,7 @@
 </script>
 
 <span
-  class="badge"
-  class:variant-default={variant === 'default'}
-  class:variant-accent={variant === 'accent'}
-  class:variant-purple={variant === 'purple'}
-  class:variant-success={variant === 'success'}
-  class:variant-error={variant === 'error'}
-  class:variant-warning={variant === 'warning'}
-  class:variant-info={variant === 'info'}
-  class:variant-muted={variant === 'muted'}
-  class:variant-dotted={variant === 'dotted'}
-  class:size-xs={size === 'xs'}
-  class:size-sm={size === 'sm'}
-  class:size-md={size === 'md'}
+  class="badge variant-{variant} size-{size}"
   class:is-uppercase={uppercase}
   class:is-mono={mono}
   class:is-pill={pill}

@@ -1,0 +1,14 @@
+/* Плашка отказа под строкой или разделом; .warn — предупреждение. Содержимое — у вызывающего. */
+.ui-plate {
+	margin-top: 14px;
+	padding: 12px 14px;
+	border: 1px solid var(--ndwu-color-red-15);
+	border-radius: var(--radius-sm);
+	background: var(--ndwu-color-red-10);
+	font-size: 14px;
+	overflow-wrap: anywhere;
+}
+.ui-plate.warn {
+	border-color: var(--ndwu-color-yellow-15);
+	background: var(--ndwu-color-yellow-10);
+}

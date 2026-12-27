@@ -7,6 +7,7 @@
 	import { Button, ConfirmModal } from '$lib/components/ui';
 	import { Request } from '$lib/utils/request.svelte';
 	import { refusal, type Failure } from './view';
+	import '$lib/components/ui/plate.css';
 
 	interface Props {
 		/** Без `actions` — только слова (отказ стороннего): действия тогда в `children`. */
@@ -37,7 +38,7 @@
 	}
 </script>
 
-<div class="failure" role="alert">
+<div class="failure ui-plate" role="alert">
 	<p>{failure.title}: {failure.text}.</p>
 	{#if failure.hint}<p class="hint">{failure.hint}</p>{/if}
 	{#if failure.technical !== failure.text}
@@ -74,16 +75,6 @@
 />
 
 <style>
-	.failure {
-		margin-top: 14px;
-		padding: 12px 14px;
-		border: 1px solid var(--ndwu-color-red-15);
-		border-radius: var(--radius-sm);
-		background: var(--ndwu-color-red-10);
-		font-size: 14px;
-		overflow-wrap: anywhere;
-	}
-
 	p {
 		margin: 0;
 	}
