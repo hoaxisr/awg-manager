@@ -1,0 +1,445 @@
+//! Модуль под поддельным ядром: стенд `H` и действия над ним.
+
+use super::*;
+
+/// Serves until SIGTERM, says so on a start and a SIGHUP, and notes both. On
+/// SIGUSR1 it says what the file `say` has. A file `fail` makes a start print it
+/// and exit, but not the tenth: a module that starts shoes on and on ends up with
+/// one that serves, which no such test wants. `refuse` makes `check` fail and
+/// `pause` stops the next one until `paused`, its new name, is removed.
+pub(super) const SHOES: &str = include_str!("../../app_tests_shoes.sh");
+
+pub(super) struct H {
+    pub(super) rig: Rig,
+    /// `/tmp` of the router, for the lock of FIRC ([`Firc::locked`]).
+    tmp: TmpDir,
+    pub(super) published: mpsc::UnboundedReceiver<String>,
+    pub(super) controller: std::sync::mpsc::Receiver<(String, String)>,
+    /// The open change streams of the rule lists.
+    pub(super) streams: Streams,
+    revision: std::cell::Cell<u64>,
+    words: std::cell::Cell<u64>,
+    /// What the module takes for the time.
+    clock: Arc<Mutex<Now>>,
+}
+
+impl Deref for H {
+    type Target = Rig;
+
+    fn deref(&self) -> &Rig {
+        &self.rig
+    }
+}
+
+type Now = Box<dyn Fn() -> (SystemTime, Instant) + Send>;
+
+impl H {
+    /// The right is nobody's; no tunnel is known but `t-aaaaaa`.
+    pub(super) async fn new() -> H {
+        let rig = Rig::new("app", NAME).await;
+        let (d, fake) = (&rig.d, &rig.fake);
+        std::fs::create_dir(d.join("run")).expect("a directory");
+        d.script("mod/bin/shoes", SHOES);
+        let (tx, published) = mpsc::unbounded_channel();
+        fake.on("POST", "/events", move |r| {
+            let _ = r.body["resource"].as_str().filter(|r| *r != manager::CARD).map(|r| tx.send(r.to_owned()));
+        });
+        fake.rule("GET", "/exclusive", 200, json!({"group": "routing"}));
+        fake.rule("POST", "/exclusive", 204, Value::Null);
+        fake.rule("DELETE", "/exclusive", 204, Value::Null);
+        fake.rule(
+            "GET",
+            "/tunnels",
+            200,
+            tunnels(&[("t-aaaaaa", Some("nwg0"))]),
+        );
+        fake.rule("GET", "/ndms/interfaces", 200, json!([]));
+        fake.rule("GET", "/ndms/rci/ip/route", 200, json!([]));
+        fake.rule("GET", "/ndms/rci/ipv6/route", 200, json!([]));
+        // The addresses of B68 are there already: an enable has none to add.
+        fake.rule("GET", "/ndms/rci/ntp", 200, json!({"server": NTP[..2]}));
+        fake.rule(
+            "POST",
+            "/ndms/interfaces",
+            201,
+            json!({"id": "OpkgTun0", "kernel": "opkgtun0"}),
+        );
+        fake.rule("DELETE", "/ndms/interfaces", 204, Value::Null);
+        fake.rule("POST", "/ndms/write", 200, json!({"replies": []}));
+        let f = fake.clone();
+        fake.on("POST", "/ndms/interfaces", move |_| {
+            f.rule(
+                "GET",
+                "/ndms/interfaces",
+                200,
+                json!([iface("AWG Manager shoes [awgm:shoes/tun]")]),
+            );
+        });
+        let streams = Streams::default();
+        let controller = controller(d.join("run"), Arc::clone(&streams));
+        H {
+            rig,
+            tmp: TmpDir::on_tmpfs("app"),
+            published,
+            controller,
+            streams,
+            revision: std::cell::Cell::new(0),
+            words: std::cell::Cell::new(0),
+            clock: Arc::new(Mutex::new(Box::new(right_time))),
+        }
+    }
+
+    pub(super) fn lock(&self) -> PathBuf {
+        self.tmp.join("fircd.lock")
+    }
+
+    /// The router was just started and no time server has answered yet.
+    pub(super) fn clock_unset(&self) {
+        self.clock_at(|| (UNIX_EPOCH + Duration::from_secs(50), Instant::now()));
+    }
+
+    pub(super) fn clock_at(&self, now: impl Fn() -> (SystemTime, Instant) + Send + 'static) {
+        *self.clock.lock().expect("no panic") = Box::new(now);
+    }
+
+    /// Waits until shoes was started `count` times.
+    pub(super) async fn started_in_all(&mut self, count: usize) {
+        while self.starts().len() < count {
+            self.changed().await;
+        }
+    }
+
+    /// Sends the event of a set clock and one of a tunnel, and waits until both
+    /// are dealt with.
+    pub(super) async fn clock_set(&self) {
+        self.fake.emit(CoreEvent::ClockSet {});
+        self.events(1).await;
+    }
+
+    pub(super) async fn holder() -> H {
+        let h = H::new().await;
+        h.hold();
+        h
+    }
+
+    pub(super) fn hold(&self) {
+        self.fake.rule(
+            "GET",
+            "/exclusive",
+            200,
+            json!({"group": "routing", "holder": "shoes"}),
+        );
+    }
+
+    /// The card follows the state: the tests of the state count without it
+    /// (`card_tests.rs` takes every event from the rig).
+    pub(super) fn hits(&self, method: &str, path: &str) -> mpsc::UnboundedReceiver<Recorded> {
+        self.rig.hits_where(method, path, |r| r.body["resource"] != manager::CARD)
+    }
+
+    pub(super) fn path(&self, name: &str) -> PathBuf {
+        self.d.join(name)
+    }
+
+    pub(super) fn store(&self, model: &Value) {
+        let data = json!({"schema": 1, "model": model, "owned": {"tun": null, "routes": []}});
+        std::fs::write(self.path("data/shoes.json"), data.to_string()).expect("written");
+    }
+
+    pub(super) fn data(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.path("data/shoes.json")).expect("a file"))
+            .expect("json")
+    }
+
+    pub(super) fn yaml(&self) -> String {
+        std::fs::read_to_string(self.path("run/shoes.yaml")).expect("a configuration")
+    }
+
+    /// What shoes reports of its lists from now on: `(name, ipv4, omitted)`.
+    /// The open streams are told.
+    pub(super) fn lists(&self, lists: &[(&str, &[String], u64)]) {
+        let sets: Vec<Value> = lists
+            .iter()
+            .map(|(name, ipv4, omitted)| {
+                json!({"name": name, "revision": "x", "omitted": omitted, "ipv4": ipv4, "ipv6": []})
+            })
+            .collect();
+        self.revise(sets.into());
+    }
+
+    fn revise(&self, sets: Value) {
+        let revision = self.revision.get() + 1;
+        self.revision.set(revision);
+        let answer = json!({"revision": revision.to_string(), "ruleSets": sets});
+        // Whole at once: the module can be reading them.
+        std::fs::write(self.path("sets.new"), answer.to_string()).expect("written");
+        std::fs::rename(self.path("sets.new"), self.path("sets")).expect("moved");
+        for stream in self.streams.lock().expect("no panic").iter() {
+            notice(stream, revision);
+        }
+    }
+
+    /// The route commands since the `from`-th command: `+` adds, `-` removes.
+    pub(super) fn route_changes(&self, from: usize) -> Vec<String> {
+        self.commands()[from..]
+            .iter()
+            .filter_map(|c| {
+                let route = &c["ip"]["route"];
+                let sign = if route["no"] == true { '-' } else { '+' };
+                let network = route["network"].as_str()?;
+                Some(format!("{sign}{network}/{}", route["mask"].as_str()?))
+            })
+            .collect()
+    }
+
+    /// Waits until `wanted` holds of the state and nothing is left to write.
+    pub(super) async fn written(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        self.state_where(|s| wanted(s) && s["pendingRoutes"] == 0)
+            .await
+    }
+
+    pub(super) fn starts(&self) -> Vec<String> {
+        let starts = std::fs::read_to_string(self.path("starts")).unwrap_or_default();
+        starts.lines().map(str::to_owned).collect()
+    }
+
+    pub(super) fn hups(&self) -> usize {
+        std::fs::read_to_string(self.path("hups")).map_or(0, |s| s.lines().count())
+    }
+
+    pub(super) fn firc(&self) -> Firc {
+        Firc {
+            program: self.path("fircd"),
+            config: self.path("firc.conf"),
+            lock: self.lock(),
+        }
+    }
+
+    /// The module after its `POST /ready`.
+    pub(super) async fn started(&self) -> Running {
+        let (firc, clock) = (self.firc(), Arc::clone(&self.clock));
+        let now = move || clock.lock().expect("no panic")();
+        self.rig.started(|get, stop| run(get, firc, now, stop)).await
+    }
+
+    /// Every command of every `POST /ndms/write` so far.
+    pub(super) fn commands(&self) -> Vec<Value> {
+        self.fake
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/ndms/write")
+            .flat_map(|r| r.body["cmds"].as_array().expect("commands").clone())
+            .collect()
+    }
+
+    /// Sends a request whose answer is not waited for.
+    pub(super) fn ask(&self, method: &str, path: &str, body: &Value) -> UnixStream {
+        let mut client = UnixStream::connect(self.path("m.sock")).expect("the module listens");
+        let body = body.to_string();
+        write!(
+            client,
+            "{method} /api/m/shoes/{path} HTTP/1.1\r\nhost: localhost\r\n\
+             {HEADER_CORE_VERSION}: {VERSION}\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("sent");
+        client
+    }
+
+    /// The client goes away, and the module has seen it: the answer to a later
+    /// request takes several turns of its loop.
+    pub(super) async fn hang_up(&self, client: UnixStream) {
+        drop(client);
+        for _ in 0..3 {
+            assert_eq!(self.get("state").await.0, 200);
+        }
+    }
+
+    pub(super) async fn get(&self, path: &str) -> (u16, Value) {
+        self.call("GET", &format!("/api/m/shoes/{path}"), "").await
+    }
+
+    pub(super) async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        self.call("POST", &format!("/api/m/shoes/{path}"), &body.to_string())
+            .await
+    }
+
+    pub(super) async fn put_model(&self, model: &Value) -> (u16, Value) {
+        self.call("PUT", "/api/m/shoes/model", &model.to_string())
+            .await
+    }
+
+    /// The state once `wanted` holds. A start of shoes ends with its readiness or
+    /// its exit, and the publication of either is waited for. Otherwise the
+    /// module has only what it was told before: when it is through with that and
+    /// the state is still another one, the test fails. A test that expects
+    /// something from outside waits for that first ([`H::settled`],
+    /// [`H::listed`]).
+    pub(super) async fn state_where(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        let mut before = Value::Null;
+        loop {
+            let (status, state) = self.get("state").await;
+            assert_eq!(status, 200, "{state}");
+            if wanted(&state) {
+                return state;
+            }
+            if state["running"] == true && state["ready"] == false {
+                self.changed().await;
+                continue;
+            }
+            let mut seen = state.clone();
+            seen["ruleCacheError"].take();
+            assert_ne!(seen, before, "nothing is left to change the state");
+            before = seen;
+            if state["running"] == true {
+                self.heard().await;
+            } else {
+                self.events(1).await;
+            }
+        }
+    }
+
+    /// The next publication of the state.
+    pub(super) async fn changed(&mut self) {
+        within("a publication of the state", async {
+            while self.published.recv().await.expect("a publication") != "shoes.state" {}
+        })
+        .await;
+    }
+
+    /// Waits until the module has dealt with all it was told, by one more line of
+    /// a shoes that serves. Unlike an event it gives no reason to converge.
+    pub(super) async fn heard(&mut self) {
+        let word = format!("word-{}", self.words.replace(self.words.get() + 1));
+        let line = format!(
+            "Remote rule cache not saved for {word}: x; validated rules remain available in memory\n"
+        );
+        std::fs::write(self.path("say"), line).expect("written");
+        let pid = self.starts().pop().expect("a shoes");
+        // SAFETY: the shoes of this test, which has said that it is ready.
+        unsafe { libc::kill(pid.parse().expect("a pid"), libc::SIGUSR1) };
+        while self.get("state").await.1["ruleCacheError"]["list"] != word {
+            self.changed().await;
+        }
+    }
+
+    pub(super) async fn serving(&mut self) -> Value {
+        self.state_where(|s| s["ready"] == true).await
+    }
+
+    /// Sends `count` tunnel events and waits until the module has dealt with
+    /// them: one more shows that the one before it is done.
+    pub(super) async fn events(&self, count: usize) {
+        let mut seen = self.hits("GET", "/exclusive");
+        for _ in 0..=count {
+            self.fake.emit(CoreEvent::TunnelChanged {
+                id: "t-aaaaaa".parse().expect("an id"),
+            });
+        }
+        for _ in 0..=count {
+            within("a convergence", seen.recv())
+                .await
+                .expect("a convergence");
+        }
+    }
+
+    /// Waits until the module has read the status of shoes `reads` more times
+    /// and has dealt with the last answer: a start takes one, a reload two.
+    pub(super) async fn settled(&self, reads: usize) {
+        for _ in 0..reads {
+            self.asked("GET /configs").await;
+        }
+        self.events(1).await;
+    }
+
+    /// Waits until the module has asked the controller for this.
+    pub(super) async fn asked(&self, wanted: &str) {
+        within(wanted, async {
+            while !self.controller.try_iter().any(|(r, _)| r == wanted) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
+    /// Waits until the ranges of the lists as they are now are with the module: it
+    /// reads them again when that is done, for a new revision of the same.
+    pub(super) async fn listed(&mut self) {
+        self.serving().await;
+        let followed = !self.streams.lock().expect("no panic").is_empty();
+        assert!(followed, "the lists are not followed");
+        self.listed_now().await;
+        let sets = std::fs::read(self.path("sets")).expect("the lists");
+        let sets: Value = serde_json::from_slice(&sets).expect("json");
+        self.revise(sets["ruleSets"].clone());
+        self.listed_now().await;
+    }
+
+    /// Waits until the module was answered with the lists as they are now. A read
+    /// of what was there before does not count.
+    pub(super) async fn listed_now(&self) {
+        let now = self.revision.get();
+        within("a read of the lists", async {
+            while !(self.controller.try_iter())
+                .any(|(r, said)| r == "GET /shoes/rule-sets" && said.parse() == Ok(now))
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+}
+
+/// `POST /exclusive` makes shoes the holder.
+pub(super) fn give_the_right(h: &H) {
+    let f = h.fake.clone();
+    h.fake.on("POST", "/exclusive", move |_| {
+        let holder = json!({"group": "routing", "holder": "shoes"});
+        f.rule("GET", "/exclusive", 200, holder);
+    });
+}
+
+/// Runs `bin uninstall` with the environment of the module.
+pub(super) async fn uninstall(h: &H) -> u8 {
+    crate::uninstall(|k| h.env.get(k).cloned()).await
+}
+
+/// A model with one list, the file of that list, and what the module made.
+pub(super) fn installed(h: &H, cache: Value) -> String {
+    let list = json!({"tag": "ads", "url": "https://lists.example/a.srs", "format": "srs",
+                      "updateInterval": null, "via": null});
+    let set = serde_json::from_value(list.clone()).expect("a list");
+    let data = json!({"schema": 1,
+                      "model": model(json!({"ruleSets": [list], "ruleCacheDir": cache})),
+                      "owned": {"tun": "OpkgTun0", "routes": ["203.0.113.0/24"]}});
+    std::fs::write(h.path("data/shoes.json"), data.to_string()).expect("written");
+    h.fake.rule(
+        "GET",
+        "/ndms/interfaces",
+        200,
+        json!([iface("AWG Manager shoes [awgm:shoes/tun]")]),
+    );
+    format!("{}.rules", crate::rulelist::identity(&set))
+}
+
+/// A stand-in `fircd`: notes its arguments, then does `body`.
+pub(super) fn fircd(h: &H, body: &str) {
+    let script =
+        h.d.script("fircd.sh", &format!("echo \"$*\" >> \"$0.runs\"\n{body}"));
+    std::fs::rename(script, h.path("fircd")).expect("moved");
+}
+
+pub(super) fn fircd_runs(h: &H) -> Vec<String> {
+    let runs = std::fs::read_to_string(h.path("fircd.runs")).unwrap_or_default();
+    runs.lines().map(str::to_owned).collect()
+}
+
+/// Selectors of two tunnels, `t-bbbbbb` chosen.
+pub(super) fn chosen(h: &H) {
+    let data = json!({"schema": 1, "owned": {"tun": null, "routes": []},
+        "choices": {"auto": "t-bbbbbb"},
+        "model": model(json!({
+            "groups": [{"tag": "auto", "kind": "selector", "members": ["t-aaaaaa", "t-bbbbbb"]}]
+        }))});
+    std::fs::write(h.path("data/shoes.json"), data.to_string()).expect("written");
+}
