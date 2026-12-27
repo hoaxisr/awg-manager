@@ -124,6 +124,14 @@ async fn order(f: &mut FakeRci, saver: &Saver) -> Instant {
     within(f.posts.recv()).await.unwrap()
 }
 
+/// Удержание снято — отложенный POST уходит ровно через паузу сноса.
+async fn saves_after_release(f: &mut FakeRci, hold: RemovalHold) {
+    let released = Instant::now();
+    drop(hold);
+    let at = within(f.posts.recv()).await.unwrap();
+    assert_eq!(at - released, SAVE_AFTER_REMOVAL);
+}
+
 /// Заказ в полёте, и во время него заказано удержание под снос.
 async fn hold_mid_flight(f: &mut FakeRci, saver: &Saver) -> tokio::task::JoinHandle<RemovalHold> {
     order(f, saver).await;
@@ -382,10 +390,7 @@ async fn rci_b9_no_save_during_removal_hold_then_5s_pause() {
     saver.request();
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert!(f.posts.try_recv().is_err(), "POST при живом удержании");
-    let released = Instant::now();
-    drop(hold);
-    let at = within(f.posts.recv()).await.unwrap();
-    assert_eq!(at - released, SAVE_AFTER_REMOVAL);
+    saves_after_release(&mut f, hold).await;
 }
 
 // Go TestSave_NestedHolds: отпускание внутреннего удержания при живом внешнем полёт не
@@ -455,10 +460,7 @@ async fn rci_b9_flush_with_live_hold_waits_and_saves() {
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert!(!flush.is_finished(), "flush вернулся при живом удержании");
     assert!(f.posts.try_recv().is_err(), "POST при живом удержании");
-    let released = Instant::now();
-    drop(hold);
-    let at = within(f.posts.recv()).await.unwrap();
-    assert_eq!(at - released, SAVE_AFTER_REMOVAL);
+    saves_after_release(&mut f, hold).await;
     within(flush).await.unwrap().unwrap();
 }
 
@@ -476,10 +478,7 @@ async fn rci_b9_flush_waits_hold_requested_mid_flight() {
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert!(!flush.is_finished(), "flush вернулся при живом удержании");
     assert!(f.posts.try_recv().is_err(), "POST при живом удержании");
-    let released = Instant::now();
-    drop(hold);
-    let at = within(f.posts.recv()).await.unwrap();
-    assert_eq!(at - released, SAVE_AFTER_REMOVAL);
+    saves_after_release(&mut f, hold).await;
     assert!(!flush.is_finished(), "flush вернулся до конца полёта");
     send_saved(&mut b.conn, "200").await;
     within(flush).await.unwrap().unwrap();
@@ -496,10 +495,7 @@ async fn rci_b9_flush_with_order_waits_for_hold_and_pause() {
     let flush = tokio::spawn(async move { s.flush().await });
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert!(f.posts.try_recv().is_err(), "flush обошёл удержание");
-    let released = Instant::now();
-    drop(hold);
-    let at = within(f.posts.recv()).await.unwrap();
-    assert_eq!(at - released, SAVE_AFTER_REMOVAL);
+    saves_after_release(&mut f, hold).await;
     within(flush).await.unwrap().unwrap();
 }
 
