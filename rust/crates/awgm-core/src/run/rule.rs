@@ -36,15 +36,17 @@ pub enum Action {
     Done,
 }
 
-/// `stopping` — надзор сам остановил ядро по просьбе `stop`.
-pub fn next(phase: Phase, exit: Exit, stopping: bool) -> Action {
+/// `stopping` — надзор сам остановил ядро по просьбе `stop`. `failed` — после отказа с кодом ядро уже
+/// поднимали: такой перезапуск — один на весь надзор, новый `Ready` его не возвращает.
+pub fn next(phase: Phase, exit: Exit, stopping: bool, failed: bool) -> Action {
     match (exit, phase) {
         _ if stopping => Action::Done,
         (Exit::Code(0), _) => Action::Done,
         (Exit::Code(EXIT_RESTART), _) => Action::Restart,
         (Exit::Signal(_), Phase::Ready) => Action::Restart,
-        // Ненулевой код после готовности — отказ, о котором ядро сказало само: перезапуск его не лечит.
-        (Exit::Signal(_), Phase::Starting) | (Exit::Code(_), _) => Action::Stay,
+        // Ненулевой код после готовности — ядро остановилось само (читатель событий роутера кончился).
+        (Exit::Code(_), Phase::Ready) if !failed => Action::Restart,
+        (_, _) => Action::Stay,
     }
 }
 
@@ -53,22 +55,24 @@ mod tests {
     use super::*;
 
     // Мутации: перезапуск после сигнала до готовности; `Stay` на сигнал после неё; перезапуск при `stopping`;
-    // `EXIT_RESTART` как прочие коды; код после готовности → перезапуск — красный.
+    // `EXIT_RESTART` как прочие коды; код после готовности → `Stay`; `failed` не учтён; `failed` у сигнала — красный.
     #[test]
     fn rule_table() {
         use Action::*;
         let table = [
             (Exit::Code(0), Done, Done),
-            (Exit::Code(1), Stay, Stay),
+            (Exit::Code(1), Stay, Restart),
             (Exit::Code(EXIT_RESTART), Restart, Restart),
             (Exit::Signal(libc::SIGABRT), Stay, Restart),
             (Exit::Signal(libc::SIGKILL), Stay, Restart),
         ];
         for (exit, starting, ready) in table {
-            assert_eq!(next(Phase::Starting, exit, false), starting, "{exit:?} до готовности");
-            assert_eq!(next(Phase::Ready, exit, false), ready, "{exit:?} после готовности");
+            assert_eq!(next(Phase::Starting, exit, false, false), starting, "{exit:?} до готовности");
+            assert_eq!(next(Phase::Ready, exit, false, false), ready, "{exit:?} после готовности");
+            let again = if exit == Exit::Code(1) { Stay } else { ready };
+            assert_eq!(next(Phase::Ready, exit, false, true), again, "{exit:?} после прежнего отказа");
             for phase in [Phase::Starting, Phase::Ready] {
-                assert_eq!(next(phase, exit, true), Done, "{exit:?} при остановке");
+                assert_eq!(next(phase, exit, true, false), Done, "{exit:?} при остановке");
             }
         }
     }
