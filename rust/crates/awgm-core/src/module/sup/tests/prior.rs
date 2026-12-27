@@ -81,9 +81,7 @@ async fn module_orphan_group_killed_after_leader() {
 // удаляется. Мутации: без `holder` в `spawn_proc` → причина другая; в `reset` → файла нет.
 #[tokio::test]
 async fn module_held_lock_refuses_start_and_reset() {
-    let mut x = mx(|d| vec![module(d, "hello", "exit 0")]).await;
-    x.expect("hello", Starting).await;
-    x.expect("hello", Stopped).await;
+    let mut x = mx_stopped("hello", "exit 0").await;
     let (mut old, _) = stray(&x.d, "echo 0; exec sleep 1000");
     std::fs::write(x.d.join("data/hello.json"), "{}").unwrap();
     x.m.start("hello").await.unwrap();

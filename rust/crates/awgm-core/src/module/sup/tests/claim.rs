@@ -17,10 +17,7 @@ pub(super) async fn drop_after_poll<T>(f: impl Future<Output = T>) {
 #[tokio::test]
 async fn claim_refuses_start_until_released() {
     let mut x = mx(|d| vec![module(d, "aa", UP_SLEEP)]).await;
-    x.expect("aa", Starting).await;
-    let pid = x.up("aa").await;
-    x.ready("aa").await;
-    x.expect("aa", Running).await;
+    let pid = running(&mut x, "aa").await;
     std::fs::write(x.d.join("data/aa.json"), "{}").unwrap();
     let c = x.m.claim("aa").await.unwrap();
     assert!(!alive(pid));
@@ -163,9 +160,7 @@ async fn claim_broken_entry_hook_skipped_retire_removes() {
 #[tokio::test(start_paused = true)]
 async fn claim_replace_starts_after_old_owner() {
     let h = hold();
-    let mut x = mx(|d| vec![module(d, "aa", "exit 0")]).await;
-    x.expect("aa", Starting).await;
-    x.expect("aa", Stopped).await;
+    let mut x = mx_stopped("aa", "exit 0").await;
     let i = edit(module(&x.d, "bb", "exit 0"), |m| m.name = "aa".parse().unwrap());
     let c = x.m.claim("aa").await.unwrap();
     let held = x.m.hold("aa");
@@ -208,9 +203,7 @@ async fn claim_keeps_failed_and_outdated() {
 // проверки держателя → `Ok`, красный.
 #[tokio::test]
 async fn claim_refused_while_old_process_holds_lock() {
-    let mut x = mx(|d| vec![module(d, "hello", "exit 0")]).await;
-    x.expect("hello", Starting).await;
-    x.expect("hello", Stopped).await;
+    let x = mx_stopped("hello", "exit 0").await;
     let (mut old, _) = stray(&x.d, "echo 0; exec sleep 1000");
     assert_eq!(x.m.claim("hello").await.err(), Some(ActionError::Prior(Stopped, survived(old.id() as i32))));
     old.kill().unwrap();
@@ -284,9 +277,7 @@ async fn claim_cancelled_before_owner_changes_nothing() {
 #[tokio::test]
 async fn claim_and_retire_see_shutdown_after_wait() {
     for retire in [false, true] {
-        let mut x = mx(|d| vec![module(d, "aa", "exit 0")]).await;
-        x.expect("aa", Starting).await;
-        x.expect("aa", Stopped).await;
+        let x = mx_stopped("aa", "exit 0").await;
         let m = x.m.clone();
         let mut f: std::pin::Pin<Box<dyn Future<Output = Result<(), ActionError>>>> = if retire {
             Box::pin(m.claim("aa").await.unwrap().retire())
@@ -310,9 +301,7 @@ async fn claim_retire_keeps_name_until_hook_gone() {
     let hook = r#"trap 'read c < "$AWGM_MODULE_DIR/cmd"; exit "$c"' TERM
 echo $$ > "$AWGM_MODULE_DIR/up"
 while :; do sleep 1000 & wait; done"#;
-    let mut x = mx(|d| vec![module(d, "aa", &with_hook("exit 0", hook))]).await;
-    x.expect("aa", Starting).await;
-    x.expect("aa", Stopped).await;
+    let x = mx_stopped("aa", &with_hook("exit 0", hook)).await;
     let c = x.m.claim("aa").await.unwrap();
     let pid = tokio::select! {
         r = c.hook() => panic!("{r:?}"),
@@ -337,10 +326,7 @@ while :; do sleep 1000 & wait; done"#;
 async fn claim_cancelled_midway_stops_and_frees() {
     let h = hold();
     let mut x = mx_term(DEAF).await;
-    x.expect("hello", Starting).await;
-    let pid = x.up("hello").await;
-    x.ready("hello").await;
-    x.expect("hello", Running).await;
+    let pid = running(&mut x, "hello").await;
     let term = read_fifo(x.d.join("hello/term"));
     let m = x.m.clone();
     let t = tokio::spawn(async move { m.claim("hello").await.map(drop) });
@@ -363,9 +349,7 @@ async fn claim_cancelled_midway_stops_and_frees() {
 // `Drop` не отпускает после отменённого `retire` → `Conflict`, красный.
 #[tokio::test]
 async fn claim_retire_cancelled_keeps_entry() {
-    let mut x = mx(|d| vec![module(d, "aa", "exit 0")]).await;
-    x.expect("aa", Starting).await;
-    x.expect("aa", Stopped).await;
+    let mut x = mx_stopped("aa", "exit 0").await;
     let c = x.m.claim("aa").await.unwrap();
     drop_after_poll(c.retire()).await;
     assert_eq!(x.m.state("aa"), Some(Stopped));

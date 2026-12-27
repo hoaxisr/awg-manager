@@ -76,9 +76,7 @@ async fn shutdown_before_first_poll_starts_nothing() {
 // Мутация: `start` смотрит только на `closing` → `Ok` и `Starting`, красный.
 #[tokio::test]
 async fn start_queued_before_shutdown_starts_nothing() {
-    let mut x = mx(|d| vec![module(d, "hello", "exit 0")]).await;
-    x.expect("hello", Starting).await;
-    x.expect("hello", Stopped).await;
+    let mut x = mx_stopped("hello", "exit 0").await;
     let (tx, rx) = oneshot::channel();
     x.m.tx("hello").unwrap().send(Cmd::Start(tx)).ok().unwrap();
     x.m.clone().shutdown().await;

@@ -68,11 +68,7 @@ fn module_pid_cleared_with_reap() {
     let mut child = Command::new("sh").args(["-c", "exit 3"]).spawn().unwrap();
     let pid = child.id() as i32;
     let sh = Mutex::new(Shared::new(Some(pid)));
-    // SAFETY: `siginfo_t` — POD; waitid с WNOWAIT ждёт выхода, не подбирая.
-    unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        assert_eq!(libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT), 0);
-    }
+    await_exit(pid);
     assert!(exited(pid));
     assert!(alive(pid), "зомби держит номер");
     assert_eq!(lock(&sh).pid, Some(pid));
@@ -130,10 +126,7 @@ exit "$c""#;
 #[tokio::test]
 async fn module_crash_after_ready_restarts_once() {
     let mut x = mx(|d| vec![module(d, "hello", UP_SLEEP)]).await;
-    x.expect("hello", Starting).await;
-    let p1 = x.up("hello").await;
-    x.ready("hello").await;
-    x.expect("hello", Running).await;
+    let p1 = running(&mut x, "hello").await;
     kill(p1, libc::SIGKILL);
     x.expect("hello", Starting).await;
     let p2 = x.up("hello").await;
@@ -144,10 +137,7 @@ async fn module_crash_after_ready_restarts_once() {
     assert_eq!(x.count("hello"), 2);
     // `ready` нового запуска возвращает кредит.
     x.m.start("hello").await.unwrap();
-    x.expect("hello", Starting).await;
-    let p3 = x.up("hello").await;
-    x.ready("hello").await;
-    x.expect("hello", Running).await;
+    let p3 = running(&mut x, "hello").await;
     kill(p3, libc::SIGKILL);
     x.expect("hello", Starting).await;
     x.up("hello").await;
@@ -292,10 +282,7 @@ exit 0"#;
     // Упавший после `ready` модуль — то же.
     std::fs::write(x.d.join("hello/stay"), "").unwrap();
     x.m.start("hello").await.unwrap();
-    x.expect("hello", Starting).await;
-    let kid = x.up("hello").await;
-    x.ready("hello").await;
-    x.expect("hello", Running).await;
+    let kid = running(&mut x, "hello").await;
     kill(x.m.pid("hello").unwrap(), libc::SIGKILL);
     x.expect("hello", Starting).await;
     x.up("hello").await;
@@ -312,10 +299,7 @@ async fn module_stop_running_no_restart() {
 echo $$ > "$AWGM_MODULE_DIR/up"
 while :; do sleep 1000 & wait; done"#;
     let mut x = mx(|d| vec![module(d, "hello", body)]).await;
-    x.expect("hello", Starting).await;
-    let pid = x.up("hello").await;
-    x.ready("hello").await;
-    x.expect("hello", Running).await;
+    let pid = running(&mut x, "hello").await;
     assert_eq!(x.m.stop("hello").await, Ok(()));
     assert!(!alive(pid));
     assert_eq!(x.m.state("hello"), Some(Stopped));
@@ -429,7 +413,7 @@ async fn module_stop_while_orphan_dies() {
         let mut x = mx(|d| {
             let m = module(d, "hello", UP_SLEEP);
             fifo(&d.join("hello/term"));
-            old = Some(stray(d, r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM; echo 0; while :; do sleep 1000 & wait; done"#));
+            old = Some(stray(d, DEAF_STRAY));
             vec![m]
         })
         .await;

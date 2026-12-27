@@ -357,6 +357,51 @@ while :; do sleep 1000 & wait; done"#;
     /// Скрипт сообщает свой pid (`up`) и живёт, пока его не убьют.
     const UP_SLEEP: &str = r#"echo $$ > "$AWGM_MODULE_DIR/up"; exec sleep 1000"#;
 
+    /// Оставшийся от прошлого запуска процесс, глухой к SIGTERM.
+    const DEAF_STRAY: &str = r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM; echo 0; while :; do sleep 1000 & wait; done"#;
+
+    /// Стенд с модулем, который уже отработал: `starting` → `stopped`.
+    async fn mx_stopped(name: &str, body: &str) -> Mx {
+        let mut x = mx(|d| vec![module(d, name, body)]).await;
+        x.expect(name, ModuleState::Starting).await;
+        x.expect(name, ModuleState::Stopped).await;
+        x
+    }
+
+    /// Запущенный модуль доводится до `running`; вернуть его pid.
+    async fn running(x: &mut Mx, name: &str) -> i32 {
+        x.expect(name, ModuleState::Starting).await;
+        let pid = x.up(name).await;
+        x.ready(name).await;
+        x.expect(name, ModuleState::Running).await;
+        pid
+    }
+
+    /// `hello` снова ждёт зависимость после `count`-го запуска.
+    async fn waiting_after(x: &mut Mx, count: usize) {
+        x.expect("hello", ModuleState::Waiting).await;
+        x.m.sync().await;
+        assert_eq!((x.m.state("hello"), x.count("hello")), (Some(ModuleState::Waiting), count));
+    }
+
+    /// Дождаться выхода процесса, не подбирая его (подберёт владелец).
+    fn await_exit(pid: i32) {
+        // SAFETY: `siginfo_t` — POD; waitid с WNOWAIT ждёт выхода, не подбирая.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            assert_eq!(libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT), 0);
+        }
+    }
+
+    /// Владелец `hello` без своей задачи: тест двигает его шаги сам. Второе — отправитель команд, держать живым.
+    fn bare_owner(x: &Mx) -> (Owner, mpsc::UnboundedSender<Cmd>) {
+        let me = module(&x.d, "hello", "exit 0");
+        let slot = Arc::new(Slot::new(Found::Ok(me.clone())));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let env = Env { paths: Arc::new(paths(&x.d)), bus: x.w.bus.clone(), tunnels: Some(x.t.clone()), boot: Boot::Run };
+        (Owner::new(me, slot, x.reg.clone(), &env, rx), tx)
+    }
+
     /// Модуль-скрипт `<d>/<name>/run.sh`: первая строка — запись в счётчик запусков `count`;
     /// в каталоге FIFO `up` (скрипт → тест) и `cmd` (тест → скрипт).
     pub(crate) fn module(d: &Path, name: &str, body: &str) -> Installed {

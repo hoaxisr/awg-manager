@@ -168,7 +168,7 @@ async fn module_shutdown_while_orphan_dies() {
         fifo(&d.join("hello/term"));
         std::fs::create_dir_all(d.join("run/mod-hello")).unwrap();
         std::fs::write(d.join("run/mod-hello/conf"), "secret").unwrap();
-        old = Some(stray(d, r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM; echo 0; while :; do sleep 1000 & wait; done"#));
+        old = Some(stray(d, DEAF_STRAY));
         vec![m]
     })
     .await;

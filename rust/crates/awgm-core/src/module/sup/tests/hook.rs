@@ -7,9 +7,7 @@ use super::*;
 #[tokio::test]
 async fn hook_runs_bin_with_uninstall_and_env() {
     let hook = r#"echo "$# $1 $AWGM_DATA_FILE" > "$AWGM_MODULE_DIR/args""#;
-    let mut x = mx(|d| vec![module(d, "aa", &with_hook("exit 0", hook))]).await;
-    x.expect("aa", Starting).await;
-    x.expect("aa", Stopped).await;
+    let mut x = mx_stopped("aa", &with_hook("exit 0", hook)).await;
     let c = x.m.claim("aa").await.unwrap();
     assert_eq!(c.hook().await, Ok(()));
     let want = format!("1 uninstall {}\n", x.d.join("data/aa.json").display());
@@ -28,9 +26,7 @@ async fn hook_runs_bin_with_uninstall_and_env() {
 #[tokio::test]
 async fn hook_pid_passes_core_sock_identity() {
     let hook = format!(r#"echo $$ > "$AWGM_MODULE_DIR/up"; {WAIT_CMD}"#);
-    let mut x = mx(|d| vec![module(d, "aa", &with_hook("exit 0", &hook))]).await;
-    x.expect("aa", Starting).await;
-    x.expect("aa", Stopped).await;
+    let mut x = mx_stopped("aa", &with_hook("exit 0", &hook)).await;
     let c = x.m.claim("aa").await.unwrap();
     let (r, ()) = tokio::join!(c.hook(), async {
         let pid = x.up("aa").await;
@@ -116,9 +112,7 @@ while :; do wait; done"#;
 #[tokio::test]
 async fn hook_stderr_flood_is_bounded() {
     let hook = r"head -c 1048576 /dev/zero | tr '\0' a >&2";
-    let mut x = mx(|d| vec![module(d, "aa", &with_hook("echo 'I запуск' >&2", hook))]).await;
-    x.expect("aa", Starting).await;
-    x.expect("aa", Stopped).await;
+    let x = mx_stopped("aa", &with_hook("echo 'I запуск' >&2", hook)).await;
     let c = x.m.claim("aa").await.unwrap();
     assert_eq!(c.hook().await, Ok(()));
     assert_eq!(x.info("aa").stderr_tail, ["I запуск".to_owned(), "--- хук удаления ---".to_owned(), "a".repeat(STDERR_LINE_MAX)]);
@@ -129,9 +123,7 @@ async fn hook_stderr_flood_is_bounded() {
 // Мутации: `Shutdown` не останавливает хук → `shutdown` висит; итог по коду выхода → `Failed`.
 #[tokio::test]
 async fn hook_shutdown_returns_closed() {
-    let mut x = mx(|d| vec![module(d, "aa", &with_hook("exit 0", UP_SLEEP))]).await;
-    x.expect("aa", Starting).await;
-    x.expect("aa", Stopped).await;
+    let x = mx_stopped("aa", &with_hook("exit 0", UP_SLEEP)).await;
     let c = x.m.claim("aa").await.unwrap();
     let (r, pid) = tokio::join!(c.hook(), async {
         let pid = x.up("aa").await;
@@ -151,9 +143,7 @@ async fn hook_shutdown_returns_closed() {
 #[tokio::test]
 async fn hook_cancelled_stays_supervised() {
     let hook = format!(r#"echo $$ > "$AWGM_MODULE_DIR/up"; {WAIT_CMD}"#);
-    let mut x = mx(|d| vec![module(d, "aa", &with_hook("exit 0", &hook))]).await;
-    x.expect("aa", Starting).await;
-    x.expect("aa", Stopped).await;
+    let mut x = mx_stopped("aa", &with_hook("exit 0", &hook)).await;
     // Брошен до владельца: не запускался.
     let c = x.m.claim("aa").await.unwrap();
     drop_after_poll(c.hook()).await;

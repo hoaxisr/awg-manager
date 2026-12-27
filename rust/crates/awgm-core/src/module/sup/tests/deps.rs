@@ -128,16 +128,12 @@ async fn module_blocked_on_met_tunnel_starts_once_then_by_event() {
     blocked_exit(&x, DepKind::Tunnel, A).await;
     x.expect("hello", Starting).await;
     blocked_exit(&x, DepKind::Tunnel, A).await;
-    x.expect("hello", Waiting).await;
-    x.m.sync().await;
-    assert_eq!((x.m.state("hello"), x.count("hello")), (Some(Waiting), 2));
+    waiting_after(&mut x, 2).await;
     // Событие — ещё один запуск; права на запуск по состоянию оно не возвращает.
     x.publish(changed());
     x.expect("hello", Starting).await;
     blocked_exit(&x, DepKind::Tunnel, A).await;
-    x.expect("hello", Waiting).await;
-    x.m.sync().await;
-    assert_eq!((x.m.state("hello"), x.count("hello")), (Some(Waiting), 3));
+    waiting_after(&mut x, 3).await;
     // Событие после `/blocked`, до выхода.
     x.publish(changed());
     x.expect("hello", Starting).await;
@@ -228,11 +224,7 @@ async fn module_event_during_state_check_starts() {
     let x = mx_tunnel(&[]).await;
     let id: TunnelId = A.parse().unwrap();
     x.w.store.update(move |d| record::set_enabled(d, &id, true)).await.unwrap();
-    let me = module(&x.d, "hello", "exit 0");
-    let slot = Arc::new(Slot::new(Found::Ok(me.clone())));
-    let (_tx, rx) = mpsc::unbounded_channel();
-    let env = Env { paths: Arc::new(paths(&x.d)), bus: x.w.bus.clone(), tunnels: Some(x.t.clone()), boot: Boot::Run };
-    let mut o = Owner::new(me, slot, x.reg.clone(), &env, rx);
+    let (mut o, _tx) = bare_owner(&x);
     let dep = Dep { kind: DepKind::Tunnel, id: A.into() };
     o.spent.push(dep.clone());
     o.wait = Some(Wait::Blocked(dep.clone()));
@@ -255,11 +247,7 @@ async fn module_event_during_state_check_starts() {
 #[tokio::test]
 async fn module_tunnel_checks_do_not_pile_up() {
     let x = mx(|_| Vec::new()).await;
-    let me = module(&x.d, "hello", "exit 0");
-    let slot = Arc::new(Slot::new(Found::Ok(me.clone())));
-    let (_tx, rx) = mpsc::unbounded_channel();
-    let env = Env { paths: Arc::new(paths(&x.d)), bus: x.w.bus.clone(), tunnels: Some(x.t.clone()), boot: Boot::Run };
-    let mut o = Owner::new(me, slot, x.reg.clone(), &env, rx);
+    let (mut o, _tx) = bare_owner(&x);
     // Такого туннеля нет: ответ — «не поднят».
     o.wait = Some(Wait::Blocked(Dep { kind: DepKind::Tunnel, id: A.into() }));
     let e = Event::Core(CoreEvent::TunnelChanged { id: A.parse().unwrap() });

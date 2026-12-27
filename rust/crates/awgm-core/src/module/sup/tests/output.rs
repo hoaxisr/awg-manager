@@ -41,9 +41,7 @@ async fn module_socket_file_removed_after_crash() {
 // Мутация: отказ отправки владельцу как успех → красный.
 #[tokio::test]
 async fn module_actions_after_shutdown_closed() {
-    let mut x = mx(|d| vec![module(d, "hello", "exit 0")]).await;
-    x.expect("hello", Starting).await;
-    x.expect("hello", Stopped).await;
+    let x = mx_stopped("hello", "exit 0").await;
     let f = x.d.join("data/hello.json");
     std::fs::write(&f, "{}").unwrap();
     let m = x.m.clone();
@@ -137,11 +135,7 @@ async fn module_blocked_acked_before_exit() {
         tokio::task::yield_now().await;
         let exit69 = || {
             std::fs::write(x.d.join("hello/cmd"), "69\n").unwrap();
-            // SAFETY: `siginfo_t` — POD; WNOWAIT ждёт выхода, не подбирая (подберёт владелец).
-            unsafe {
-                let mut info: libc::siginfo_t = std::mem::zeroed();
-                assert_eq!(libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT), 0);
-            }
+            await_exit(pid);
         };
         let early = b.is_finished();
         if early {
@@ -167,10 +161,7 @@ async fn module_blocked_acked_before_exit() {
 async fn module_failed_restart_keeps_previous_tail() {
     let body = format!(r#"echo "E запуск $(cat "$AWGM_MODULE_DIR/count" | wc -l)" >&2; {UP_SLEEP}"#);
     let mut x = mx(|d| vec![module(d, "hello", &body)]).await;
-    x.expect("hello", Starting).await;
-    let p1 = x.up("hello").await;
-    x.ready("hello").await;
-    x.expect("hello", Running).await;
+    let p1 = running(&mut x, "hello").await;
     kill(p1, libc::SIGKILL);
     x.expect("hello", Starting).await;
     let p2 = x.up("hello").await;

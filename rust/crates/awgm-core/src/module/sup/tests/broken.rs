@@ -177,9 +177,7 @@ async fn broken_shutdown_before_first_poll_ousts_nothing() {
 // Мутация: уборка только на отказе `cmd.spawn` → рабочий каталог на месте, красный.
 #[tokio::test]
 async fn spawn_failure_leaves_no_run_dir() {
-    let mut x = mx(|d| vec![module(d, "aa", "exit 0")]).await;
-    x.expect("aa", Starting).await;
-    x.expect("aa", Stopped).await;
+    let mut x = mx_stopped("aa", "exit 0").await;
     std::fs::create_dir(x.d.join("run/mod-aa.lock")).unwrap();
     let run_dir = x.d.join("run/mod-aa");
     x.m.start("aa").await.unwrap();
