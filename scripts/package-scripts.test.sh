@@ -3,17 +3,13 @@
 # каталоге, с заглушками ядра, df и logger. Порядок вызова их самим opkg — не здесь.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/lib/assert.sh"
 . "$ROOT/scripts/lib/pkg-sandbox.sh"
 mkdir -p "$HOME/.cache"
 T="$(mktemp -d "$HOME/.cache/awgm-pkg-scripts.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
-R="$T/r" CALLS="$T/calls" SH=-
+R="$T/r" CALLS="$T/calls"
 export R CALLS
-
-BAD=0
-fail() { echo "FAIL: [$SH] $*" >&2; BAD=1; }
-eq() { [[ "$2" == "$3" ]] || fail "$1: '$2', нужно '$3'"; }
-has() { grep -qF -- "$2" <<<"$1" || fail "$3: нет '$2' в: $1"; }
 
 # Статика: порта, ожиданий, снятия правил и следов 2.x в скриптах нет.
 E="$ROOT/entware"
@@ -24,25 +20,12 @@ for f in "${ALL[@]}"; do
 done
 ! grep -n '/opt/bin/awg-manager' "${ALL[@]:1}" || fail "бинарь 2.x вне preinst"
 
-# Заглушка ядра: FAIL — подкоманды с отказом; HUP — stop шлёт скрипту HUP (закрылся терминал).
-core_stub() {
-    cat >"$R/opt/bin/awgm-core" <<'STUB'
-#!/bin/sh
-case " $FAIL " in *" $1 "*) exit 3 ;; esac
-[ "$1" = --version ] && exit 0
-echo "core $*" >>"$CALLS"
-[ "$1" = start ] && echo "TZ=$TZ" >>"$CALLS"
-[ "$1$HUP" = stop1 ] && kill -HUP $PPID
-echo "вывод $1"
-STUB
-    chmod 755 "$R/opt/bin/awgm-core"
-}
 fresh() { # чистый корень с установленными скриптами и ядром-заглушкой
     rm -rf "$R" "$CALLS"
     pkg_sandbox "$R"
     sed -i 's/^SIZE=@SIZE@$/SIZE=10485761/' "$R/ctl/preinst"
     mkdir -p "$R/opt/bin" "$R/opt/etc/awg-manager" "$R/opt/lib/opkg/info" "$R/var" "$R/etc"
-    core_stub
+    cp "$ROOT/scripts/testdata/pkg/awgm-core" "$R/opt/bin/"
     printf '#!/bin/sh\necho "logger $*" >>"$CALLS"\n' >"$R/stubs/logger"
     cat >"$R/stubs/df" <<'STUB'
 #!/bin/sh
@@ -149,6 +132,7 @@ preinst_cases() {
 
 pkg_shells
 for SH in "${SHELLS[@]}"; do
+    CASE="$SH"
     s99_cases
     postinst_cases
     prerm_cases
