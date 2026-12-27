@@ -67,6 +67,27 @@ async fn b40_startup_deadline_caps_pending_service_restart() {
     assert!(start < fx.timings.start_standalone, "{start:?}");
 }
 
+// B40: смену владельца на старте видно в журнале, обычный старт о ней молчит. Мутация: убрать строку;
+// писать её и без маркера → красный.
+#[tokio::test]
+async fn b40_recovery_on_start_is_logged() {
+    for (pending, want) in [
+        (Some(Pending::Adopt), Some("прерванная передача FIRC отменена")),
+        (Some(Pending::Return), Some("прерванный возврат FIRC пользователю доведён до конца")),
+        (None, None),
+    ] {
+        let fx = Fx::build_custom("start-recovery-log", None, |_| {}).await;
+        if let Some(pending) = pending.clone() {
+            fx.prepare_pending(Owner::User, pending, false).await;
+        }
+        let (result, lines) = fx.block_capture(|m| m.converge_on_start()).await;
+        result.unwrap();
+        let said: Vec<_> = lines.iter().filter(|l| l.contains("прерванн")).collect();
+        assert_eq!(said.len(), usize::from(want.is_some()), "{pending:?}: {lines:?}");
+        assert!(want.is_none_or(|w| said[0].starts_with("I ") && said[0].contains(w)), "{lines:?}");
+    }
+}
+
 // B40: S99firc stop дольше срока старта (настоящий ждёт зависший fircd 60 с):
 // старт отказывает, сохраняет маркер и право и отсылает в панель, а действие из
 // панели доводит смену владельца до конца.

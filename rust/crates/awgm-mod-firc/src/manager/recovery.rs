@@ -17,7 +17,15 @@ impl Manager {
         &self,
         deadline: Option<Instant>,
     ) -> Result<(), RecoveryFailure> {
-        self.recover_pending(deadline)
+        let pending = self.pending();
+        self.recover_pending(deadline)?;
+        // Владелец сменился без человека: журнал — единственное место, где это видно.
+        match pending {
+            Some(Pending::Return) => log::info("прерванный возврат FIRC пользователю доведён до конца"),
+            Some(_) => log::info("прерванная передача FIRC отменена: им снова управляет пользователь"),
+            None => {}
+        }
+        Ok(())
     }
 
     fn recover_pending(&self, deadline: Option<Instant>) -> Result<(), RecoveryFailure> {
