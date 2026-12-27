@@ -9261,18 +9261,18 @@ async fn first_success_in_down_keeps_server() {
     }
 }
 
-// B67: автоподмена записала сервер, а kernel его не применил — не успел за срок либо отказал с причиной,
+// B67: автоподмена записала сервер, а ядро его не применило — не успело за срок либо отказало с причиной,
 // новой или прежней: модуль возвращает прежний сервер, запись истории о смене снята, следующая серия
-// провалов ищет снова. У nativewg проверка на паузу не встаёт, а с вставшим сервером, к которому нет
-// маршрута, она уже о новом: там сервер остаётся. Мутации: возвращать только по сроку → один `PUT`
-// (`refused`, `same`); не смотреть на `backend` / на `stale` → лишний `PUT` (`nativewg` / `route`); красный.
+// провалов ищет снова. С вставшим сервером, к которому нет маршрута, проверка уже о новом: он остаётся.
+// Мутации: возвращать только по сроку → один `PUT` (`refused`, `same`); только у kernel → один `PUT`
+// (`nativewg`); не смотреть на `stale` → лишний `PUT` (`route`); красный.
 #[tokio::test]
 async fn auto_returns_server_the_core_did_not_apply() {
     for (name, mode, backend, wait, returned) in [
         ("silent", CoreMode::Accepts, "kernel", WAIT_SHORT, true),
         ("refused", CoreMode::Fails { applied: false }, "kernel", WAIT_FOREVER, true),
         ("same", CoreMode::Fails { applied: false }, "kernel", WAIT_SHORT, true),
-        ("nativewg", CoreMode::Fails { applied: false }, "nativewg", WAIT_FOREVER, false),
+        ("nativewg", CoreMode::Fails { applied: false }, "nativewg", WAIT_FOREVER, true),
         ("route", CoreMode::Fails { applied: true }, "kernel", WAIT_FOREVER, false),
     ] {
         let mut h = auto_module(&format!("fv-auto-not-applied-{name}"), |_| true).await;
