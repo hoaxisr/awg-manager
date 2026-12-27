@@ -5,6 +5,7 @@ import Input from './Input.svelte';
 import Dropdown from './Dropdown.svelte';
 import inputSource from './Input.svelte?raw';
 import dropdownSource from './Dropdown.svelte?raw';
+import frameSource from './FieldFrame.svelte?raw';
 
 // Поле как у роутера: белое, рамка 1px токеном границы, радиус 3px, высота 40px.
 function expectRouterFrame(body: string): void {
@@ -19,21 +20,21 @@ function expectRouterFrame(body: string): void {
  * длинная подпись — одной строкой с многоточием, «?» не сжимается, плашка
  * над рамкой прозрачна (видна любая поверхность), при disabled — приглушена.
  */
-function expectLabelOnBorder(source: string, root: HTMLElement): void {
+function expectLabelOnBorder(root: HTMLElement): void {
 	const field = root.querySelector('.field');
-	expect(ruleFor(source, '.field.labelled', field)).toMatch(/padding-top:\s*9px/);
-	const plate = ruleFor(source, '.field-label', root.querySelector('.field-label'));
+	expect(ruleFor(frameSource, '.field.labelled', field)).toMatch(/padding-top:\s*9px/);
+	const plate = ruleFor(frameSource, '.field-label', root.querySelector('.field-label'));
 	expect(plate).toMatch(/position:\s*absolute/);
 	expect(plate).toMatch(/max-width:\s*calc\(100% - 20px\)/);
 	expect(plate).toMatch(/background:\s*linear-gradient\(transparent 50%, var\(--ndwu-color-gray-0\) 50%\)/);
-	const caption = ruleFor(source, '.field-caption', root.querySelector('.field-caption'));
+	const caption = ruleFor(frameSource, '.field-caption', root.querySelector('.field-caption'));
 	expect(caption).toMatch(/white-space:\s*nowrap/);
 	expect(caption).toMatch(/text-overflow:\s*ellipsis/);
 	expect(caption).toMatch(/min-width:\s*0/);
-	expect(ruleFor(source, '.field-label :global(.param-help)', root.querySelector('.param-help'))).toMatch(/flex-shrink:\s*0/);
+	expect(ruleFor(frameSource, '.field-label :global(.param-help)', root.querySelector('.param-help'))).toMatch(/flex-shrink:\s*0/);
 	// Зона нажатия «?» под палец не заходит на поле: касание поля достаётся полю.
-	expect(ruleFor(source, '.field-label :global(.hit-area::after)', root.querySelector('.param-help-trigger'))).toMatch(/bottom:\s*0/);
-	expect(ruleFor(source, '.is-disabled .field-label', root.querySelector('.field-label'))).toMatch(/opacity:\s*0\.5/);
+	expect(ruleFor(frameSource, '.field-label :global(.hit-area::after)', root.querySelector('.param-help-trigger'))).toMatch(/bottom:\s*0/);
+	expect(ruleFor(frameSource, '.is-disabled .field-label', root.querySelector('.field-label'))).toMatch(/opacity:\s*0\.5/);
 }
 
 describe('router-style field frame', () => {
@@ -43,7 +44,7 @@ describe('router-style field frame', () => {
 		const { container } = render(Input, { label: 'Адрес', id: 'a', help: 'пояснение', disabled: true });
 		expectRouterFrame(ruleFor(inputSource, '.input-control', screen.getByLabelText('Адрес')));
 		expect(screen.getByText('Адрес').closest('.control')).toBe(container.querySelector('.control'));
-		expectLabelOnBorder(inputSource, container);
+		expectLabelOnBorder(container);
 	});
 
 	it('Input with several lines: the frame is around the text, which scrolls below the label', () => {
@@ -77,7 +78,7 @@ describe('router-style field frame', () => {
 		expect(trigger.tagName).toBe('BUTTON');
 		const triggerRule = ruleFor(dropdownSource, '.trigger', trigger);
 		expectRouterFrame(triggerRule);
-		expect(ruleFor(dropdownSource, '.has-error .trigger', trigger)).toMatch(/var\(--ndwu-color-red-40\)/);
+		expect(ruleFor(dropdownSource, ':global(.has-error) .trigger', trigger)).toMatch(/var\(--ndwu-color-red-40\)/);
 		// Фон и рамка — те же токены, что у Input, и фон не анимируется: при смене
 		// темы поле не проходит через светлый фон.
 		const input = ruleFor(inputSource, '.input-control', render(Input, { ariaLabel: 'x' }).container.querySelector('input'));
@@ -86,7 +87,7 @@ describe('router-style field frame', () => {
 			expect(pick(triggerRule)).toBe(pick(input));
 		}
 		expect(/transition:([^;]+);/.exec(triggerRule)?.[1]).not.toMatch(/background/);
-		expectLabelOnBorder(dropdownSource, container);
+		expectLabelOnBorder(container);
 	});
 
 	it('Dropdown: open trigger takes the brand border', async () => {
