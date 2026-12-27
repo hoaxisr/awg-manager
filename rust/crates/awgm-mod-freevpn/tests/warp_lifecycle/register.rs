@@ -345,3 +345,31 @@ async fn warp_retired_draft_is_not_queued_again() {
     assert_eq!(disk2.pending_create.unwrap().account.id, "alt-ok");
     assert_eq!(disk2.pending_retire, []);
 }
+
+// Ответ `POST /reg` без пригодных id и token — отказ: дальше ничего не спрашивают и не записывают.
+#[tokio::test]
+async fn warp_register_without_identity_is_refused_and_nothing_saved() {
+    for (name, id, token, why) in [
+        ("fv-ident-noid", "", "tok", "в ответе нет id/token"),
+        ("fv-ident-notok", "dev-1", "", "в ответе нет id/token"),
+        ("fv-ident-badid", "a/b", "tok", "некорректный id регистрации"),
+        ("fv-ident-badtok", "dev-1", "a\u{1}", "некорректный token регистрации"),
+    ] {
+        let dir = TmpDir::new(name);
+        let (_path, store) = open_store(&dir, None);
+        let fetch = FakeFetch::new(&format!("{name}-f"), move |_| {
+            FakeReply::ok(200, reg_ok_json(id, token, false, "free", ""))
+        });
+        let err = warp_http::register_account(
+            fetch.client(),
+            &store,
+            register_params(&RegisterRequest::default(), [3u8; 32], 1000),
+        )
+        .await
+        .expect_err(name);
+        assert!(err.to_string().contains(why), "{name}: {err}");
+        assert!(fetch.calls().iter().all(|c| c.method == "POST"), "{name}: {:?}", fetch.calls());
+        let saved = read_store(&store);
+        assert!(saved.account.is_none() && saved.pending_register.is_none(), "{name}");
+    }
+}
