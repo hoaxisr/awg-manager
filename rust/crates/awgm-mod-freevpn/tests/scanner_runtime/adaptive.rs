@@ -73,15 +73,18 @@ async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
         .unwrap();
 
     let mut saw_masking_stage = false;
-    loop {
-        let ev = ev_rx.recv().await.unwrap();
-        if ev.get("stream").is_some() && ev["data"]["stage"] == "masking" {
-            saw_masking_stage = true;
+    soon(async {
+        loop {
+            let ev = ev_rx.recv().await.unwrap();
+            if ev.get("stream").is_some() && ev["data"]["stage"] == "masking" {
+                saw_masking_stage = true;
+            }
+            if ev.get("resource").is_some() && ev["reason"] == "scan_finished" {
+                break;
+            }
         }
-        if ev.get("resource").is_some() && ev["reason"] == "scan_finished" {
-            break;
-        }
-    }
+    })
+    .await;
     assert!(saw_masking_stage, "ожидался переход в стадию masking");
     let st_final = st.scanner().scan_status();
     assert!(!st_final.running);
@@ -172,7 +175,10 @@ async fn find_junk_does_not_repeat_a_tried_candidate() {
         )
         .await
         .unwrap();
-    while ev_rx.recv().await.unwrap()["reason"] != "find_junk_finished" {}
+    soon(async {
+        while ev_rx.recv().await.unwrap()["reason"] != "find_junk_finished" {}
+    })
+    .await;
     let tried: Vec<Value> = std::fs::read_to_string(d.join("mod/bin/stdin.log"))
         .unwrap()
         .lines()
@@ -441,17 +447,20 @@ async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
     assert!(fj_started.running);
 
     let mut reasons = Vec::new();
-    loop {
-        let ev = ev_rx.recv().await.unwrap();
-        if ev.get("resource").is_some()
-            && let Some(r) = ev["reason"].as_str()
-        {
-            reasons.push(r.to_owned());
-            if r == "find_junk_finished" {
-                break;
+    soon(async {
+        loop {
+            let ev = ev_rx.recv().await.unwrap();
+            if ev.get("resource").is_some()
+                && let Some(r) = ev["reason"].as_str()
+            {
+                reasons.push(r.to_owned());
+                if r == "find_junk_finished" {
+                    break;
+                }
             }
         }
-    }
+    })
+    .await;
     assert!(reasons.contains(&"find_junk_started".to_owned()), "{reasons:?}");
     assert!(reasons.contains(&"find_junk_applied".to_owned()), "{reasons:?}");
     assert!(reasons.contains(&"find_junk_finished".to_owned()), "{reasons:?}");

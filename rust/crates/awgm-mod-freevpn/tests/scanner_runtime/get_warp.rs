@@ -318,12 +318,15 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
     // Отпускаем ответ Cloudflare: фоновая задача обязана дописать регистрацию на диск.
     release_rw.write_all(b"GO\n").unwrap();
     release_rw.flush().unwrap();
-    loop {
-        let ev = ev_rx.recv().await.expect("событие сохранения аккаунта");
-        if ev["reason"] == "account_registered" {
-            break;
+    soon(async {
+        loop {
+            let ev = ev_rx.recv().await.expect("событие сохранения аккаунта");
+            if ev["reason"] == "account_registered" {
+                break;
+            }
         }
-    }
+    })
+    .await;
     assert_eq!(
         st.data().account.as_ref().map(|a| a.id.as_str()),
         Some("gw-persisted-1"),
@@ -377,12 +380,15 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
 // B47–B50: отказы на всех этапах («аккаунт», «поиск» с утечкой секрета, «маскировка» без находок,
 // «создание» с откатом временного аккаунта и неопределённый отказ с усыновлением), взаимоисключительность и shutdown.
 pub(super) async fn wait_get_warp_finished(rx: &mut mpsc::UnboundedReceiver<Value>) {
-    loop {
-        let ev = rx.recv().await.expect("событие get_warp_finished");
-        if ev["reason"] == "get_warp_finished" && ev["resource"] == "freevpn.state" {
-            break;
+    soon(async {
+        loop {
+            let ev = rx.recv().await.expect("событие get_warp_finished");
+            if ev["reason"] == "get_warp_finished" && ev["resource"] == "freevpn.state" {
+                break;
+            }
         }
-    }
+    })
+    .await;
 }
 
 #[tokio::test]

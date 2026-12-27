@@ -144,12 +144,12 @@ pub async fn recv_timeout<T>(rx: &mut mpsc::UnboundedReceiver<T>, what: &str) ->
 }
 
 pub async fn wait_event_reason(rx: &mut mpsc::UnboundedReceiver<Recorded>, wanted: &str) {
-    loop {
-        let rec = recv_timeout(rx, &format!("событие {wanted}")).await;
-        if rec.body["reason"].as_str() == Some(wanted) {
-            return;
-        }
-    }
+    // Общий срок: поток посторонних событий не должен держать тест бесконечно.
+    let what = format!("событие {wanted}");
+    within(&what, async {
+        while recv_timeout(rx, &what).await.body["reason"].as_str() != Some(wanted) {}
+    })
+    .await;
 }
 
 /// Одноразовый шлюз для паузы внутри потока `FetchServer`: `GateGuard` автоматически

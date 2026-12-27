@@ -17,7 +17,7 @@ use std::time::Duration;
 use account::sample_acct;
 use disk::{read_data, write_data};
 use awgm_devkit::rig::call;
-use awgm_devkit::{TmpDir, executable, pipe_line};
+use awgm_devkit::{TmpDir, executable, pipe_line, soon};
 use awgm_mod_freevpn::api::St;
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData};
 use awgm_mod_freevpn::fetch::FetchClient;

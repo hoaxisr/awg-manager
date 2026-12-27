@@ -176,14 +176,17 @@ async fn scanner_b23_b25_item10_cancel_sigterm_sigkill_and_no_process_group() {
     assert!(started.running);
 
     // Ждём появления hit через поток без sleep/polling.
-    loop {
-        let ev = ev_rx.recv().await.unwrap();
-        if ev.get("stream").is_some()
-            && ev["data"]["hits"].as_array().is_some_and(|a| !a.is_empty())
-        {
-            break;
+    soon(async {
+        loop {
+            let ev = ev_rx.recv().await.unwrap();
+            if ev.get("stream").is_some()
+                && ev["data"]["hits"].as_array().is_some_and(|a| !a.is_empty())
+            {
+                break;
+            }
         }
-    }
+    })
+    .await;
 
     // Конкурентный запуск отклонён 409 scanner_busy.
     let busy_err = st

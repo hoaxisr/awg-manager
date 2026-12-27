@@ -210,20 +210,23 @@ async fn scanner_error_code_invalidation_budget_and_human_messages() {
 
     let mut invalidations = Vec::new();
     let mut stream_count = 0usize;
-    loop {
-        let ev = ev_rx.recv().await.unwrap();
-        if ev.get("stream").is_some() {
-            stream_count += 1;
-        }
-        if ev["resource"] == "freevpn.state" {
-            let reason = ev["reason"].as_str().unwrap().to_owned();
-            let done = reason == "scan_finished";
-            invalidations.push(reason);
-            if done {
-                break;
+    soon(async {
+        loop {
+            let ev = ev_rx.recv().await.unwrap();
+            if ev.get("stream").is_some() {
+                stream_count += 1;
+            }
+            if ev["resource"] == "freevpn.state" {
+                let reason = ev["reason"].as_str().unwrap().to_owned();
+                let done = reason == "scan_finished";
+                invalidations.push(reason);
+                if done {
+                    break;
+                }
             }
         }
-    }
+    })
+    .await;
     assert_eq!(
         invalidations,
         vec!["scan_started", "scan_stage", "scan_finished"],
@@ -262,12 +265,15 @@ async fn scanner_error_code_invalidation_budget_and_human_messages() {
         )
         .await
         .unwrap();
-    loop {
-        let ev = ev_rx2.recv().await.unwrap();
-        if ev.get("resource").is_some() && ev["reason"] == "scan_finished" {
-            break;
+    soon(async {
+        loop {
+            let ev = ev_rx2.recv().await.unwrap();
+            if ev.get("resource").is_some() && ev["reason"] == "scan_finished" {
+                break;
+            }
         }
-    }
+    })
+    .await;
     let st_err = st2.scanner().scan_status();
     assert_eq!(st_err.stage, ScanStage::Failed);
     assert_eq!(st_err.error_code, "freevpn.upstream_error");

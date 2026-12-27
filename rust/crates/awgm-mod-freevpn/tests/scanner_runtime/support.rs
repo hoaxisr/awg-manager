@@ -100,13 +100,16 @@ pub(super) async fn start_get_warp(st: &St, endpoint: &str, reuse_account: Optio
 
 /// Конец второго запуска; `get_warp_finished` первого, отменённого, пропускается.
 pub(super) async fn second_run_finished(st: &St, ev_rx: &mut mpsc::UnboundedReceiver<Value>) {
-    loop {
-        wait_get_warp_finished(ev_rx).await;
-        let now = st.scanner().get_warp_status();
-        if now.run_id == 2 && !now.running {
-            break;
+    soon(async {
+        loop {
+            wait_get_warp_finished(ev_rx).await;
+            let now = st.scanner().get_warp_status();
+            if now.run_id == 2 && !now.running {
+                break;
+            }
         }
-    }
+    })
+    .await;
 }
 
 /// `awgm-fetch`, у которого первая регистрация ждёт `go`. К именам ответа приписан номер регистрации.

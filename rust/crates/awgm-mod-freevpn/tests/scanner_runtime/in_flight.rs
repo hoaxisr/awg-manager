@@ -345,22 +345,28 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
 }
 
 async fn wait_apply_create(events: &mut mpsc::UnboundedReceiver<Value>) {
-    while events.recv().await.unwrap()["reason"] != "apply_create" {}
+    soon(async {
+        while events.recv().await.unwrap()["reason"] != "apply_create" {}
+    })
+    .await;
 }
 
 /// Ждёт, пока созданный после отмены туннель не переведёт итог в `done`.
 async fn wait_late_done(st: &St, tunnel_id: &str, why: &str) {
-    loop {
-        let st_gw = st.scanner().get_warp_status();
-        if st_gw.result.as_ref().map(|r| r.tunnel_id.as_str()) == Some(tunnel_id)
-            && !st.scanner().is_operation_busy_for_account()
-        {
-            assert_eq!(st_gw.stage, GetWarpStage::Done, "{why}");
-            assert!(!st_gw.aborted);
-            assert!(!st_gw.running);
-            assert_eq!(st_gw.step, 4);
-            break;
+    soon(async {
+        loop {
+            let st_gw = st.scanner().get_warp_status();
+            if st_gw.result.as_ref().map(|r| r.tunnel_id.as_str()) == Some(tunnel_id)
+                && !st.scanner().is_operation_busy_for_account()
+            {
+                assert_eq!(st_gw.stage, GetWarpStage::Done, "{why}");
+                assert!(!st_gw.aborted);
+                assert!(!st_gw.running);
+                assert_eq!(st_gw.step, 4);
+                break;
+            }
+            tokio::task::yield_now().await;
         }
-        tokio::task::yield_now().await;
-    }
+    })
+    .await;
 }

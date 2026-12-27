@@ -175,9 +175,12 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
 
         // Пока второй запуск ждёт на `GET /tunnels`, первый завершает запись `scan_account` и освобождает слот!
         reg.go();
-        while st.data().scan_account.is_none() || st.scanner().is_reg_in_flight() {
-            tokio::task::yield_now().await;
-        }
+        soon(async {
+            while st.data().scan_account.is_none() || st.scanner().is_reg_in_flight() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
         assert_eq!(
             st.data().scan_account.as_ref().map(|a| a.id.as_str()),
             Some("scan-race-1")
@@ -221,9 +224,12 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
         get_in.await.unwrap();
 
         reg.go();
-        while st.data().account.is_none() || st.scanner().is_reg_in_flight() {
-            tokio::task::yield_now().await;
-        }
+        soon(async {
+            while st.data().account.is_none() || st.scanner().is_reg_in_flight() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
         assert_eq!(
             st.data().account.as_ref().map(|a| a.id.as_str()),
             Some("prim-race-1")
