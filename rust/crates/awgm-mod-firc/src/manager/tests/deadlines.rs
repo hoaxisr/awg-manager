@@ -11,23 +11,18 @@ use std::time::Duration;
 #[tokio::test]
 async fn b40_startup_deadline_covers_readiness_and_nonready_cleanup() {
     let fx = Fx::build_custom("start-deadline", Some(Owner::Awgm), |t| {
-        t.start_budget = Duration::from_millis(220);
-        t.start_cleanup_reserve = Duration::from_millis(70);
+        // Срок старта идёт с самого вызова: до конца готовности (3 с) скрипт обязан
+        // успеть записать свой pid, остатка (5 с) — хватить на SIGKILL и перехват.
+        t.start_budget = Duration::from_secs(8);
+        t.start_cleanup_reserve = Duration::from_secs(5);
         t.stop_start_grace = Duration::from_millis(40);
-        t.kill_grace = Duration::from_millis(30);
-        t.stop_operation = Duration::from_secs(5);
-        t.release = Duration::from_secs(5);
+        t.kill_grace = Duration::from_secs(4);
     })
     .await;
     fx.set_holder(Some("firc"));
     fx.custom_fircd("trap '' TERM\nwhile :; do sleep 0.02; done");
     fx.manager.clear_observed_budgets();
-    let result = tokio::time::timeout(
-        Duration::from_secs(2),
-        fx.block(|m| m.converge_on_start()),
-    )
-    .await
-    .expect("старт обязан уложиться в единый дедлайн");
+    let result = awgm_devkit::soon(fx.block(|m| m.converge_on_start())).await;
     let error = result.expect_err("неготовый fircd");
     assert!(error.message.contains("fircd не готов"), "{error:?}");
     let pid = fx.last_pid();
@@ -52,11 +47,10 @@ async fn b40_startup_deadline_covers_readiness_and_nonready_cleanup() {
 #[tokio::test]
 async fn b40_startup_deadline_caps_pending_release() {
     let fx = Fx::build_custom("start-release-deadline", None, |t| {
-        t.start_budget = Duration::from_millis(200);
-        t.start_cleanup_reserve = Duration::from_millis(60);
-        t.release = Duration::from_secs(5);
-        t.stop_standalone = Duration::from_millis(800);
-        t.kill_grace = Duration::from_millis(30);
+        // Срок старта идёт с самого вызова: за него `--release` обязан успеть
+        // запуститься и написать «started». Свой срок `--release` — 60 с.
+        t.start_budget = Duration::from_secs(4);
+        t.start_cleanup_reserve = Duration::from_secs(1);
     })
     .await;
     fx.prepare_pending(Owner::User, Pending::AdoptStarted, false).await;
@@ -78,15 +72,9 @@ async fn b40_startup_deadline_caps_pending_release() {
         ),
     );
     fx.manager.clear_observed_budgets();
-    let result = tokio::time::timeout(
-        Duration::from_secs(2),
-        fx.block(|m| m.converge_on_start()),
-    )
-    .await;
+    let result = awgm_devkit::soon(fx.block(|m| m.converge_on_start())).await;
     drop(writer);
-    let error = result
-        .expect("recovery обязан уложиться в стартовый дедлайн")
-        .expect_err("release не успел");
+    let error = result.expect_err("release не успел");
     assert!(error.message.contains("fircd --release"), "{error:?}");
     assert_eq!(fw_line(started_file).await, "started");
     assert_eq!(fx.pending(), Some(Pending::AdoptStarted));
@@ -114,14 +102,13 @@ async fn fw_line(file: std::fs::File) -> String {
 
 // B40/B36: единый стартовый дедлайн ограничивает и восстановление
 // standalone-службы; попытка сделана — маркер снят при таймауте. Мутация:
-// не передавать deadline в recover_standalone_attempt → тест ждёт до 5 с и падает.
+// не передавать deadline в recover_standalone_attempt → `soon` падает по сроку.
 #[tokio::test]
 async fn b40_startup_deadline_caps_pending_service_restart() {
     let fx = Fx::build_custom("start-restart-deadline", None, |t| {
-        t.start_budget = Duration::from_millis(200);
-        t.start_cleanup_reserve = Duration::from_millis(60);
-        t.start_standalone = Duration::from_secs(5);
-        t.stop_standalone = Duration::from_millis(800);
+        // За срок старта `restart` обязан успеть записать свой pid.
+        t.start_budget = Duration::from_secs(4);
+        t.start_cleanup_reserve = Duration::from_secs(1);
     })
     .await;
     fx.prepare_pending(Owner::User, Pending::Return, false).await;
@@ -129,17 +116,12 @@ async fn b40_startup_deadline_caps_pending_service_restart() {
     fx.script(
         "opt/etc/init.d/S99firc",
         &format!(
-            "printf '%s' $$ > '{}'\ncase \"$1\" in restart) exec /bin/sleep 30 ;; esac\nexit 0",
+            "printf '%s' $$ > '{}'\ncase \"$1\" in restart) exec /bin/sleep 90 ;; esac\nexit 0",
             pid_file.display()
         ),
     );
     fx.manager.clear_observed_budgets();
-    let result = tokio::time::timeout(
-        Duration::from_secs(2),
-        fx.block(|m| m.converge_on_start()),
-    )
-    .await
-    .expect("восстановление службы обязано уложиться в стартовый дедлайн");
+    let result = awgm_devkit::soon(fx.block(|m| m.converge_on_start())).await;
     let error = result.expect_err("restart не успел");
     assert!(
         error.message.contains("S99firc restart не завершился до срока"),
@@ -183,25 +165,25 @@ async fn b40_slow_standalone_stop_fails_start_and_completes_from_panel() {
         ("slow-stop-adopt", Owner::User, Pending::AdoptStarted),
     ] {
         let fx = Fx::build_custom(name, None, |t| {
-            t.start_budget = Duration::from_millis(300);
-            t.ready_operation = Duration::from_secs(10);
-            t.release = Duration::from_secs(10);
-            t.stop_standalone = Duration::from_secs(10);
-            t.start_standalone = Duration::from_secs(10);
+            t.start_budget = Duration::from_secs(3);
+            t.start_cleanup_reserve = Duration::from_secs(1);
         })
         .await;
         fx.prepare_pending(owner, pending, false).await;
         fx.set_holder(Some("firc"));
+        // `stop` висит, пока нет файла `fast`: на старте его снимает срок старта.
+        let fast = fx.d.join("fast");
         fx.script(
             "opt/etc/init.d/S99firc",
-            "case \"$1\" in stop) exec /bin/sleep 1 ;; esac\nexit 0",
+            &format!("case \"$1\" in stop) [ -e '{}' ] || exec /bin/sleep 90 ;; esac\nexit 0", fast.display()),
         );
-        let error = fx.block(|m| m.converge_on_start()).await.unwrap_err();
+        let error = awgm_devkit::soon(fx.block(|m| m.converge_on_start())).await.unwrap_err();
         assert!(error.message.contains("повторите действие с FIRC из панели"), "{name}: {error:?}");
         assert_eq!(fx.pending(), Some(pending), "{name}");
         assert_eq!(fx.holder.lock().unwrap().as_deref(), Some("firc"), "{name}");
         assert!(!fx.released(), "{name}: {:?}", fx.args());
 
+        fs::write(&fast, "").unwrap();
         if owner == Owner::Awgm {
             fx.return_to_user().await.unwrap_or_else(|e| panic!("{name}: {e}"));
             fx.assert_user_marker_cleared(name);
@@ -216,18 +198,18 @@ async fn b40_slow_standalone_stop_fails_start_and_completes_from_panel() {
 
 // B40: бюджеты передаются в каждый путь, а не только хранятся в константах.
 fn tune_budgets(t: &mut Timings) {
-    t.ready_operation = Duration::from_millis(611);
-    t.start_budget = Duration::from_millis(511);
-    t.start_cleanup_reserve = Duration::from_millis(111);
-    t.stop_start_grace = Duration::from_millis(71);
-    t.stop_operation = Duration::from_millis(411);
-    t.stop_shutdown = Duration::from_millis(311);
-    t.shutdown_release_reserve = Duration::from_millis(101);
-    t.shutdown_stop_grace = Duration::from_millis(61);
-    t.release = Duration::from_millis(211);
-    t.stop_standalone = Duration::from_millis(711);
-    t.start_standalone = Duration::from_millis(811);
-    t.kill_grace = Duration::from_millis(111);
+    t.ready_operation = Duration::from_secs(611);
+    t.start_budget = Duration::from_secs(511);
+    t.start_cleanup_reserve = Duration::from_secs(111);
+    t.stop_start_grace = Duration::from_secs(71);
+    t.stop_operation = Duration::from_secs(411);
+    t.stop_shutdown = Duration::from_secs(311);
+    t.shutdown_release_reserve = Duration::from_secs(101);
+    t.shutdown_stop_grace = Duration::from_secs(61);
+    t.release = Duration::from_secs(211);
+    t.stop_standalone = Duration::from_secs(711);
+    t.start_standalone = Duration::from_secs(811);
+    t.kill_grace = Duration::from_secs(111);
 }
 
 #[tokio::test]

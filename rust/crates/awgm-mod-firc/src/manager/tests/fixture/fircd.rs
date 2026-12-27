@@ -78,9 +78,9 @@ impl Fx {
 
     pub(in crate::manager::tests) fn default_fircd(&self) {
         let start = format!(
-            "printf '1' >&3\n\
+            "trap 'printf \"%s\\n\" \"term $$\" >> \"{}\"; exit 0' TERM\n\
+             printf '1' >&3\n\
              exec 3>&-\n\
-             trap 'printf \"%s\\n\" \"term $$\" >> \"{}\"; exit 0' TERM\n\
              while :; do sleep 0.05; done",
             self.proc_log.display()
         );

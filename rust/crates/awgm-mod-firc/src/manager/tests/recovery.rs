@@ -10,8 +10,8 @@ use std::fs;
 #[tokio::test]
 async fn b40_restart_after_interrupted_stop_handles_already_running() {
     let fx = Fx::build_custom("restart-after-stop", None, |t| {
-        t.stop_standalone = Duration::from_millis(100);
-        t.start_standalone = Duration::from_secs(2);
+        // За срок `stop` обязан успеть создать `standalone_running`.
+        t.stop_standalone = Duration::from_secs(3);
     })
     .await;
     let actions = fx.d.join("s99_actions");

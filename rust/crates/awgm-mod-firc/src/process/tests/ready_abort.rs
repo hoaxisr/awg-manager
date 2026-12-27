@@ -182,7 +182,7 @@ fn b35_wait_ready_cancel_wakes_poll_via_pipe_only() {
 // B35: невалидный fd в await_ready_inner даёт Io(EBADF), а не Timeout/Cancelled.
 #[test]
 fn b35_await_ready_reports_pollnval_as_io_error() {
-    match await_ready_inner(999_999, Instant::now() + Duration::from_secs(5), None) {
+    match await_ready_inner(999_999, Instant::now() + Duration::from_secs(60), None) {
         ReadyOutcome::Io(err) => assert_eq!(err.raw_os_error(), Some(libc::EBADF)),
         _ => panic!("ожидалась ReadyOutcome::Io(EBADF)"),
     }

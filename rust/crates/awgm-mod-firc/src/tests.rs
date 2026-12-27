@@ -100,9 +100,9 @@ fn install_default_scripts(h: &H) -> (PathBuf, PathBuf, PathBuf) {
            *\" --release \"*) printf '%s\\n' \"release $$\" >> '{}'; exit 0 ;;\n\
          esac\n\
          printf '%s\\n' \"start $$\" >> '{}'\n\
+         trap 'printf \"%s\\n\" \"term $$\" >> \"{}\"; exit 0' TERM\n\
          printf '1' >&3\n\
          exec 3>&-\n\
-         trap 'printf \"%s\\n\" \"term $$\" >> \"{}\"; exit 0' TERM\n\
          while :; do sleep 0.05; done",
         args.display(),
         proc.display(),

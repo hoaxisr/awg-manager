@@ -72,19 +72,21 @@ impl Fx {
         exclusive_rules(&fake, Arc::clone(&holder), Some(Arc::clone(&delete_fail)));
         let core = Core::new(d.join("c.sock"), "firc".parse().unwrap());
         let store = awgm_store::load::<Data>(data_file.clone(), crate::FIRC_SCHEMA, |w| log::warn(w)).unwrap();
+        // Сроки, которые выйти не должны: на успешном пути запас ничего не стоит.
+        // Тест, которому нужен выход срока, задаёт его сам.
         let mut timings = Timings {
-            ready_operation: Duration::from_millis(800),
-            start_budget: Duration::from_millis(900),
-            start_cleanup_reserve: Duration::from_millis(250),
-            stop_start_grace: Duration::from_millis(100),
-            stop_operation: Duration::from_millis(200),
-            stop_shutdown: Duration::from_millis(400),
-            shutdown_release_reserve: Duration::from_millis(100),
-            shutdown_stop_grace: Duration::from_millis(100),
-            release: Duration::from_millis(800),
-            stop_standalone: Duration::from_millis(800),
-            start_standalone: Duration::from_millis(800),
-            kill_grace: Duration::from_millis(100),
+            ready_operation: Duration::from_secs(60),
+            start_budget: Duration::from_secs(90),
+            start_cleanup_reserve: Duration::from_secs(30),
+            stop_start_grace: Duration::from_secs(30),
+            stop_operation: Duration::from_secs(60),
+            stop_shutdown: Duration::from_secs(90),
+            shutdown_release_reserve: Duration::from_secs(30),
+            shutdown_stop_grace: Duration::from_secs(30),
+            release: Duration::from_secs(60),
+            stop_standalone: Duration::from_secs(60),
+            start_standalone: Duration::from_secs(60),
+            kill_grace: Duration::from_secs(10),
         };
         tune(&mut timings);
         let (manager, crash) = Manager::with_timings(

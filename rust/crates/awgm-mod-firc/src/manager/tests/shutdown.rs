@@ -10,12 +10,8 @@ use std::fs;
 /// Файл `hang` — SIGTERM не действует, `noready` — готовность не сообщается.
 async fn with_rules(name: &str, owner: Option<Owner>) -> Fx {
     let fx = Fx::build_custom(name, owner, |t| {
-        t.ready_operation = Duration::from_secs(5);
+        // Выходит только у зависшего (`hang`): он глух к SIGTERM с самого запуска.
         t.stop_operation = Duration::from_millis(200);
-        t.stop_shutdown = Duration::from_secs(5);
-        t.shutdown_release_reserve = Duration::from_secs(2);
-        t.kill_grace = Duration::from_secs(1);
-        t.release = Duration::from_secs(5);
     })
     .await;
     let d = fx.d.display();
@@ -69,7 +65,9 @@ async fn b11_b25_shutdown_keeps_rules_after_clean_stop_and_crash() {
 // остановке модуля, и если снят он раньше: не готов на старте или без потока перехвата.
 #[tokio::test]
 async fn b25_shutdown_releases_after_sigkill() {
-    let fx = with_rules("stop-killed", None).await;
+    let mut fx = with_rules("stop-killed", None).await;
+    fx.timings.shutdown_stop_grace = Duration::from_millis(200);
+    fx.restart_manager().await;
     fx.mark("hang");
     fx.adopt().await.unwrap();
     fx.shutdown().await;
@@ -77,9 +75,14 @@ async fn b25_shutdown_releases_after_sigkill() {
     assert!(!fx.rules(), "{:?}", fx.args());
 
     for (name, noready) in [("stop-killed-noready", true), ("stop-killed-noreaper", false)] {
-        let fx = with_rules(name, Some(Owner::Awgm)).await;
+        let mut fx = with_rules(name, Some(Owner::Awgm)).await;
         fx.set_holder(Some("firc"));
         if noready {
+            // Готовности не будет; за 3 с скрипт обязан успеть записать `rules`.
+            fx.timings.start_budget = Duration::from_secs(8);
+            fx.timings.start_cleanup_reserve = Duration::from_secs(5);
+            fx.timings.stop_start_grace = Duration::from_millis(100);
+            fx.restart_manager().await;
             fx.mark("hang");
             fx.mark("noready");
         } else {
@@ -138,12 +141,9 @@ async fn b7_b32_shutdown_leaves_foreign_firc_alone() {
 #[tokio::test]
 async fn b40_shutdown_waits_active_reaps_hung_fircd_then_releases_within_budget() {
     let fx = Fx::build_custom("shutdown-hung", None, |t| {
-        t.stop_shutdown = Duration::from_millis(600);
-        t.shutdown_release_reserve = Duration::from_millis(200);
-        t.shutdown_stop_grace = Duration::from_millis(100);
-        t.kill_grace = Duration::from_millis(100);
-        t.stop_operation = Duration::from_secs(5);
-        t.ready_operation = Duration::from_millis(500);
+        // За эту паузу обработчик SIGTERM обязан успеть отметиться.
+        t.shutdown_stop_grace = Duration::from_secs(3);
+        t.stop_operation = Duration::from_secs(120);
     })
     .await;
     let pid_file = fx.d.join("hung.pid");
@@ -179,18 +179,12 @@ async fn b40_shutdown_waits_active_reaps_hung_fircd_then_releases_within_budget(
     fx.manager.clear_observed_budgets();
     let active = fx.manager.enter().unwrap();
     let (shutdown, rx) = fx.start_shutdown_waiting();
-    tokio::time::timeout(Duration::from_secs(2), rx)
-        .await
-        .expect("shutdown дошёл до ожидания активной операции")
-        .unwrap();
+    awgm_devkit::soon(rx).await.unwrap();
     assert!(!shutdown.is_finished(), "shutdown не должен обгонять активную операцию");
     drop(active);
     let term = awgm_devkit::pipe_line(term_file).await;
     assert_eq!(term, "x", "SIGTERM доставлен принадлежащему fircd");
-    tokio::time::timeout(Duration::from_secs(2), shutdown)
-        .await
-        .expect("shutdown обязан уложиться в STOP_BOUND")
-        .unwrap();
+    awgm_devkit::soon(shutdown).await.unwrap();
     assert_reaped(pid);
     assert!(fs::read_to_string(&signals).unwrap_or_default().contains("term"));
     assert_eq!(fs::read_to_string(&release_result).unwrap().trim(), "after-reap");
@@ -225,19 +219,13 @@ async fn b40_shutdown_active_wait_is_bounded_by_stop_budget() {
         t.shutdown_release_reserve = Duration::from_millis(100);
         t.shutdown_stop_grace = Duration::from_millis(50);
         t.kill_grace = Duration::from_millis(50);
-        t.stop_operation = Duration::from_secs(5);
+        t.stop_operation = Duration::from_secs(120);
     })
     .await;
     let active = fx.manager.enter().unwrap();
     let (shutdown, rx) = fx.start_shutdown_waiting();
-    tokio::time::timeout(Duration::from_secs(2), rx)
-        .await
-        .expect("shutdown дошёл до ожидания")
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), shutdown)
-        .await
-        .expect("ожидание активной операции ограничено STOP_BOUND")
-        .unwrap();
+    awgm_devkit::soon(rx).await.unwrap();
+    awgm_devkit::soon(shutdown).await.unwrap();
     drop(active);
 }
 
@@ -252,10 +240,7 @@ async fn b40_shutdown_waits_for_active_operation() {
     manager.set_shutdown_waiting_hook(tx);
     let m = manager.clone();
     let shutdown = tokio::task::spawn_blocking(move || m.shutdown());
-    tokio::time::timeout(Duration::from_secs(2), rx)
-        .await
-        .expect("shutdown дошёл до ожидания активной операции")
-        .expect("сигнал ожидания");
+    awgm_devkit::soon(rx).await.expect("сигнал ожидания");
     assert!(!shutdown.is_finished(), "shutdown не должен обгонять активную операцию");
     drop(active);
     shutdown.await.unwrap();

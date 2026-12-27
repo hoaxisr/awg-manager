@@ -9,7 +9,7 @@ use super::fixture::*;
 async fn b11_crash_nonzero_exit_notifies_core() {
     let mut fx = Fx::new("crash-code").await;
     fx.custom_fircd(
-        "printf '1' >&3\nexec 3>&-\ntrap 'exit 7' TERM\nwhile :; do sleep 0.05; done",
+        "trap 'exit 7' TERM\nprintf '1' >&3\nexec 3>&-\nwhile :; do sleep 0.05; done",
     );
     fx.adopt().await.unwrap();
     signal(fx.last_pid(), libc::SIGTERM);
@@ -49,7 +49,7 @@ async fn b33_b35_shutdown_cancels_readiness_wait_and_reaps_child() {
         assert_eq!(0, unsafe { libc::mkfifo(raw.as_ptr(), 0o600) });
     }
     let start = format!(
-        "printf x > '{}'\ntrap 'exit 0' TERM\nwhile :; do sleep 0.05; done",
+        "trap 'exit 0' TERM\nprintf x > '{}'\nwhile :; do sleep 0.05; done",
         armed.display()
     );
     fx.custom_fircd(&start);

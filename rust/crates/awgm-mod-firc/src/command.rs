@@ -444,7 +444,7 @@ mod tests {
 
     #[test]
     fn poll_done_or_cancel_reports_pollnval_as_ebadf() {
-        let err = poll_done_or_cancel(999_999, Instant::now() + Duration::from_secs(5), None)
+        let err = poll_done_or_cancel(999_999, Instant::now() + Duration::from_secs(60), None)
             .expect_err("невалидный fd должен вернуть ошибку, а не timeout/cancel");
         assert_eq!(err.raw_os_error(), Some(libc::EBADF));
     }
@@ -470,7 +470,7 @@ mod tests {
         let killed = run_with(
             make(),
             None,
-            Duration::from_secs(5),
+            Duration::from_secs(60),
             Session::Inherit,
             OnAbort::Kill {
                 signal: Some((libc::SIGTERM, Duration::from_secs(1))),
@@ -485,7 +485,7 @@ mod tests {
         let started = run_with(
             make(),
             None,
-            Duration::from_secs(5),
+            Duration::from_secs(60),
             Session::Detached,
             OnAbort::LeaveRunning,
             Some(&cancel),

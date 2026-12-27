@@ -10,7 +10,7 @@ use awgm_mod_firc::{ReadyCancel, StartOutcome, start_standalone};
 fn start(root: &awgm_devkit::TmpDir, cancel: &ReadyCancel) -> StartOutcome {
     let tmp = root.join("root/run");
     fs::create_dir_all(&tmp).unwrap();
-    start_standalone(&root.join("root"), &tmp, Duration::from_secs(5), cancel).expect("S99firc")
+    start_standalone(&root.join("root"), &tmp, Duration::from_secs(60), cancel).expect("S99firc")
 }
 
 fn assert_deferred(outcome: StartOutcome) {

@@ -13,9 +13,9 @@ async fn b36_return_rollback_failed_process_still_clears_marker_and_enable_works
     let start = format!(
         "n=0; [ -f '{}' ] && n=$(cat '{}'); n=$((n+1)); echo \"$n\" > '{}'\n\
          [ \"$n\" -eq 2 ] && exit 7\n\
+         trap 'exit 0' TERM\n\
          printf '1' >&3\n\
          exec 3>&-\n\
-         trap 'exit 0' TERM\n\
          while :; do sleep 0.05; done",
         count.display(),
         count.display(),

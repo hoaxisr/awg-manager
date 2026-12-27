@@ -4,17 +4,17 @@ use awgm_devkit::assert_reaped;
 use super::super::*;
 use super::fixture::*;
 use crate::Action;
+use std::time::Duration;
 
 // B40/B25: принудительное снятие зависшего fircd пишется как W, а не E.
 #[tokio::test]
 async fn b40_forced_kill_is_warn_and_successful_disable_has_no_error_log() {
     let fx = Fx::build_custom("forced-kill-warn", Some(Owner::Awgm), |t| {
         t.stop_operation = Duration::from_millis(100);
-        t.kill_grace = Duration::from_millis(50);
     })
     .await;
     fx.custom_fircd(
-        "printf '1' >&3\nexec 3>&-\ntrap '' TERM\nwhile :; do sleep 0.02; done",
+        "trap '' TERM\nprintf '1' >&3\nexec 3>&-\nwhile :; do sleep 0.02; done",
     );
     fx.enable().await.unwrap();
     let pid = fx.last_pid();
@@ -30,12 +30,11 @@ async fn b40_forced_kill_is_warn_and_successful_disable_has_no_error_log() {
 
     let fx = Fx::build_custom("forced-kill-return-warn", Some(Owner::Awgm), |t| {
         t.stop_operation = Duration::from_millis(100);
-        t.kill_grace = Duration::from_millis(50);
     })
     .await;
     crate::system::set_disabled(&fx.root).unwrap();
     fx.custom_fircd(
-        "printf '1' >&3\nexec 3>&-\ntrap '' TERM\nwhile :; do sleep 0.02; done",
+        "trap '' TERM\nprintf '1' >&3\nexec 3>&-\nwhile :; do sleep 0.02; done",
     );
     fx.enable().await.unwrap();
     let pid = fx.last_pid();
