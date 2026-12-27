@@ -599,7 +599,7 @@ pub(in crate::ndms) mod tests {
     /// Сервер читает запросы и не отвечает, соединения держит. Счётчик принятых запросов.
     async fn mute_server() -> (SocketAddr, Arc<AtomicUsize>) {
         let (l, addr, seen) = counting_listener().await;
-        let n = seen.clone();
+        let n = Arc::clone(&seen);
         tokio::spawn(async move {
             loop {
                 let (mut s, _) = l.accept().await.unwrap();
