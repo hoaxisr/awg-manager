@@ -1,0 +1,13 @@
+#!/bin/sh
+# Заглушка бинаря 2.x: пишет вызовы в $CALLS. --cleanup стирает записи туннелей, как настоящий
+# (internal/cleanup); демон живёт до SIGTERM.
+echo "2.x $*" >>"$CALLS"
+if [ "$1" = --cleanup ]; then
+    rm -f /opt/etc/awg-manager/tunnels/*
+    exit 0
+fi
+trap 'echo "2.x остановлен" >>"$CALLS"; exit 0' TERM
+f="/tmp/2x.$$"
+mkfifo "$f"
+exec 3<>"$f"
+read -r _ <&3

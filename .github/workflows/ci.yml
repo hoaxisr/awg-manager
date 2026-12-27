@@ -131,6 +131,20 @@ jobs:
         # После предыдущего шага: busybox ставится там.
         run: bash scripts/package-scripts.test.sh
 
+      - name: package under real opkg test
+        # Пакеты Entware (2,2 МБ) — по суммам из репозитория. AppArmor в Ubuntu не даёт bwrap
+        # пространство имён без root; раннер одноразовый, запрет снимается на нём целиком.
+        # qemu-mipsel ядру раннера называет systemd-binfmt — по файлу из пакета qemu-user-static.
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap qemu-user-static
+          sudo systemctl restart systemd-binfmt
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bash scripts/package-opkg.test.sh
+
       - name: cargo test (dev, e2e)
         run: cargo +1.96.0 test --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e
 
