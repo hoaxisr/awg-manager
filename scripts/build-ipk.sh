@@ -4,10 +4,11 @@
 #                --catalog <catalog.json> --out <каталог>
 # Ничего не собирает: --bins — build-rust.sh, --ui — build-frontend.sh, --catalog — `awgm-devkit catalog`.
 # Версия — scripts/version.sh, она же должна быть у бинарей и каталога. Все стражи — до упаковки.
-# Нужны GNU tar, jq, readelf; qemu-<арх>-static, если есть, проверяет `awgm-core --version`.
+# Нужны GNU tar, jq, readelf; qemu-<арх>[-static], если есть, проверяет `awgm-core --version`.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/scripts/lib/elf.sh"
+. "$ROOT/scripts/lib/ipk-tree.sh"
 
 usage() {
     echo "usage: $0 --arch <mipsel-3.4|mips-3.4|aarch64-3.10> --bins <dir> --ui <dir> --catalog <file> --out <dir>" >&2
@@ -41,8 +42,9 @@ done
 got="$(jq -r .version "$catalog")"
 [[ "$got" == "$version" ]] || die "$catalog: version $got, build is $version"
 [[ -f "$ui/index.html" || -f "$ui/index.html.gz" ]] || die "$ui: no index.html(.gz)"
-if command -v "qemu-$cpu-static" >/dev/null; then
-    got="$("qemu-$cpu-static" "$bins/awgm-core" --version)" || die "$bins/awgm-core --version failed under qemu"
+# В Ubuntu 26.04 и новее имя — без -static.
+if qemu="$(command -v "qemu-$cpu-static" || command -v "qemu-$cpu")"; then
+    got="$("$qemu" "$bins/awgm-core" --version)" || die "$bins/awgm-core --version failed under qemu"
     [[ "$got" == "$version" ]] || die "$bins/awgm-core is version $got, build is $version"
 fi
 # Модули ядра своей архитектуры — по ELF, а не по списку имён (группы — kmod_table.rs).
@@ -60,38 +62,9 @@ done
 mkdir -p "$HOME/.cache"
 work="$(mktemp -d "$HOME/.cache/awgm-ipk-tree.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-data="$work/data" control="$work/control" lib="$work/data/opt/lib/awg-manager"
-# Пути — константы ядра (module/disk.rs) и таблица B2.
-install -D -m755 "$bins/awgm-core" "$data/opt/bin/awgm-core"
-install -m755 "$bins/awgm-fetch" "$data/opt/bin/awgm-fetch"
-install -D -m755 "$awg" "$data/opt/sbin/awg"
-install -D -m755 "$ROOT/entware/files/etc/init.d/S99awg-manager" "$data/opt/etc/init.d/S99awg-manager"
-install -D -m644 "$catalog" "$lib/catalog.json"
-install -m755 "$ROOT/entware/files/lib/awg-manager/panel-terminal.sh" "$lib/panel-terminal.sh"
-mkdir -p "$lib/kmod" "$data/opt/share/awg-manager/ui" "$control"
-cp -- "${kmods[@]}" "$lib/kmod/"
-cp -rL --preserve=timestamps -- "$ui/." "$data/opt/share/awg-manager/ui/"
-
-# Installed-Size — в байтах: так его читает opkg.
-size=0
-for n in $(find "$data" -type f -printf '%s\n'); do size=$((size + n)); done
-cat >"$control/control" <<CONTROL
-Package: awg-manager
-Version: $version
-Depends: ip-full, wireguard-tools
-Section: net
-Architecture: $arch
-Installed-Size: $size
-Maintainer: hoaxisr
-Description: AmneziaWG tunnel manager with web interface
- AmneziaWG VPN tunnels and add-on components for Keenetic routers.
-CONTROL
-: >"$control/conffiles"
-sed "s/@SIZE@/$size/g" "$ROOT/entware/control/preinst" >"$control/preinst"
-cp "$ROOT/entware/control/postinst" "$ROOT/entware/control/prerm" "$control/"
-chmod 755 "$control/preinst" "$control/postinst" "$control/prerm"
+ipk_tree "$work/data" "$work/control" "$arch" "$version" "$bins" "$awg" "$ui" "$catalog" "${kmods[@]}"
 
 # `~` в имени вложения GitHub переименовывает; в control версия остаётся как есть.
 ipk="$out/awg-manager_${version//\~/-}_${arch}-kn.ipk"
-"$ROOT/scripts/ipk-pack.sh" "$data" "$control" "$ipk"
-echo "$ipk: $(stat -c %s "$ipk") bytes, installed $size"
+"$ROOT/scripts/ipk-pack.sh" "$work/data" "$work/control" "$ipk"
+echo "$ipk: $(stat -c %s "$ipk") bytes, installed $IPK_SIZE"

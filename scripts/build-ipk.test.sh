@@ -2,6 +2,7 @@
 # Проверка build-ipk.sh на репозитории-заготовке с подставными ELF. Нужны GNU tar, jq, readelf.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/lib/assert.sh"
 . "$ROOT/scripts/lib/fake-elf.sh"
 mkdir -p "$HOME/.cache"
 T="$(mktemp -d "$HOME/.cache/awgm-ipk-test.XXXXXX")"
@@ -10,11 +11,10 @@ export HOME="$T/home" LC_ALL=C AWGM_VERSION='3.0.0~beta1+r5'
 R="$T/repo" LOG="$T/log"
 
 fail() { echo "FAIL: $*" >&2; [[ ! -s "$LOG" ]] || cat "$LOG" >&2; exit 1; }
-eq() { [[ "$2" == "$3" ]] || fail "$1: '$2', нужно '$3'"; }
 
 mkdir -p "$R/scripts/lib" "$R/prebuilt/bin" "$R/prebuilt/kmod" "$T/qemu"
 cp "$ROOT/scripts/"{build-ipk.sh,ipk-pack.sh,version.sh,rust-dev-gate.sh,rust-size-gate.sh} "$R/scripts/"
-cp "$ROOT/scripts/lib/elf.sh" "$R/scripts/lib/"
+cp "$ROOT/scripts/lib/"{elf.sh,ipk-tree.sh} "$R/scripts/lib/"
 cp -r "$ROOT/entware" "$R/"
 # qemu — заглушка: «версия бинаря» берётся из QEMU_SAYS. Настоящий qemu на подставном ELF не работает.
 for a in mipsel mips aarch64; do
@@ -91,6 +91,7 @@ eq "Architecture" "$(field Architecture)" aarch64-3.10
 eq "Installed-Size" "$(field Installed-Size)" "$(tar -tvzf "$T/x/data.tar.gz" | awk '/^-/{s += $3} END {print s}')"
 eq "conffiles" "$(stat -c %s "$T/x/control/conffiles")" 0
 grep -qx "SIZE=$(field Installed-Size)" "$T/x/control/preinst" || fail "preinst: @SIZE@ не подставлен"
+grep -q "^VERSION=3.0.0~beta1+r5 " "$T/x/control/postinst" || fail "postinst: @VERSION@ не подставлен"
 eq "права control" "$(tar -tvzf "$T/x/control.tar.gz" | awk '{print $1, $2, $6}' | sort -k3 | tr '\n' ' ')" \
     "-rw-r--r-- 0/0 conffiles -rw-r--r-- 0/0 control -rwxr-xr-x 0/0 postinst -rwxr-xr-x 0/0 preinst -rwxr-xr-x 0/0 prerm "
 

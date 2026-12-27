@@ -3,17 +3,13 @@
 # каталоге, с заглушками ядра, df и logger. Порядок вызова их самим opkg — не здесь.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/lib/assert.sh"
 . "$ROOT/scripts/lib/pkg-sandbox.sh"
 mkdir -p "$HOME/.cache"
 T="$(mktemp -d "$HOME/.cache/awgm-pkg-scripts.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
-R="$T/r" CALLS="$T/calls" SH=-
+R="$T/r" CALLS="$T/calls"
 export R CALLS
-
-BAD=0
-fail() { echo "FAIL: [$SH] $*" >&2; BAD=1; }
-eq() { [[ "$2" == "$3" ]] || fail "$1: '$2', нужно '$3'"; }
-has() { grep -qF -- "$2" <<<"$1" || fail "$3: нет '$2' в: $1"; }
 
 # Статика: порта, ожиданий, снятия правил и следов 2.x в скриптах нет.
 E="$ROOT/entware"
@@ -24,25 +20,13 @@ for f in "${ALL[@]}"; do
 done
 ! grep -n '/opt/bin/awg-manager' "${ALL[@]:1}" || fail "бинарь 2.x вне preinst"
 
-# Заглушка ядра: FAIL — подкоманды с отказом; HUP — stop шлёт скрипту HUP (закрылся терминал).
-core_stub() {
-    cat >"$R/opt/bin/awgm-core" <<'STUB'
-#!/bin/sh
-case " $FAIL " in *" $1 "*) exit 3 ;; esac
-[ "$1" = --version ] && exit 0
-echo "core $*" >>"$CALLS"
-[ "$1" = start ] && echo "TZ=$TZ" >>"$CALLS"
-[ "$1$HUP" = stop1 ] && kill -HUP $PPID
-echo "вывод $1"
-STUB
-    chmod 755 "$R/opt/bin/awgm-core"
-}
 fresh() { # чистый корень с установленными скриптами и ядром-заглушкой
     rm -rf "$R" "$CALLS"
     pkg_sandbox "$R"
     sed -i 's/^SIZE=@SIZE@$/SIZE=10485761/' "$R/ctl/preinst"
     mkdir -p "$R/opt/bin" "$R/opt/etc/awg-manager" "$R/opt/lib/opkg/info" "$R/var" "$R/etc"
-    core_stub
+    cp "$ROOT/scripts/testdata/pkg/awgm-core" "$R/opt/bin/"
+    sed -i 's/@VERSION@/3.0.0~beta1/' "$R/ctl/postinst" "$R/opt/bin/awgm-core"
     printf '#!/bin/sh\necho "logger $*" >>"$CALLS"\n' >"$R/stubs/logger"
     cat >"$R/stubs/df" <<'STUB'
 #!/bin/sh
@@ -90,6 +74,7 @@ s99_cases() {
         run $S99 start
         eq "бинарь $a: код" "$RC" 1
         has "$(calls)" "logger -t awgm-core" "бинарь $a: syslog"
+        has "$OUT" "opkg install --force-reinstall awg-manager" "бинарь $a: совет"
         ! grep -q '^core' "$CALLS" || fail "бинарь $a: ядро запущено"
     done
 
@@ -108,6 +93,15 @@ postinst_cases() {
     has "$OUT" "$R/$S99 start" "postinst: команда повтора"
     fresh; FAIL=status; run ctl/postinst configure
     eq "postinst: отказ status" "$RC" 0
+    fresh; rm "$R/$S99"; run ctl/postinst configure
+    eq "postinst: нет S99" "$RC $(calls)" "0 logger -t awgm-core -p daemon.err install incomplete: no $R/$S99;"
+    has "$OUT" "opkg install --force-reinstall awg-manager" "postinst: нет S99"
+    fresh; sed -i 's/3.0.0~beta1/2.9.9/' "$R/opt/bin/awgm-core"; run ctl/postinst configure
+    eq "postinst: ядро другой версии" "$RC $(calls)" \
+        "0 logger -t awgm-core -p daemon.err install incomplete: $R/opt/bin/awgm-core --version is '2.9.9', package is 3.0.0~beta1;"
+    has "$OUT" "opkg install --force-reinstall awg-manager" "postinst: ядро другой версии"
+    fresh; FAIL=--version; run ctl/postinst configure
+    has "$(calls)" "--version is '', package is" "postinst: ядро не запускается"
 }
 
 prerm_cases() {
@@ -139,6 +133,16 @@ preinst_cases() {
     # ubifs сжимает: половина размера, 4 МиБ запаса — целиком.
     fresh; DEV=/dev/ubi0_0 DF=9216; run ctl/preinst; passed "ubifs впритык"
     fresh; DEV=/dev/ubi0_0 DF=9215; run ctl/preinst; refused "ubifs мало" "нужно 9216 КиБ"
+    # Обновление: прежний пакет вычитается (10485761 - 8388608 Б вверх — 2049 КиБ), запас целиком;
+    # больше нового — ноль; числа нет или это не обновление — весь размер.
+    was() { fresh; echo "Installed-Size: $1" >"$R/$info/awg-manager.control"; }
+    was 8388608; DF=6145; run ctl/preinst upgrade 3.0.0; passed "обновление впритык"
+    was 8388608; DF=6144; run ctl/preinst upgrade 3.0.0; refused "обновление, мало места" "нужно 6145 КиБ"
+    was 8388608; DEV=/dev/ubi0_0 DF=5119; run ctl/preinst upgrade 3.0.0; refused "обновление на ubifs" "нужно 5120 КиБ"
+    was 99999999; DF=4095; run ctl/preinst upgrade 3.0.0; refused "прежний больше" "нужно 4096 КиБ"
+    was много; DF=1; run ctl/preinst upgrade 3.0.0; refused "прежний без числа" "нужно $need КиБ"
+    was 8388608; DF=1; run ctl/preinst install; refused "не обновление" "нужно $need КиБ"
+    fresh; DF=1; run ctl/preinst upgrade 2.22.2; refused "прежний без control" "нужно $need КиБ"
     fresh; DF=-; run ctl/preinst; passed "df непонятен"
     fresh; DF=fail; run ctl/preinst; passed "df отказал"
     fresh; DF=1; : >"$R/$info/awgmautolist.list"; run ctl/preinst
@@ -149,6 +153,7 @@ preinst_cases() {
 
 pkg_shells
 for SH in "${SHELLS[@]}"; do
+    CASE="$SH"
     s99_cases
     postinst_cases
     prerm_cases

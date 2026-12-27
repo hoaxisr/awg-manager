@@ -1,0 +1,10 @@
+Package: awg-manager
+Version: 2.22.2
+Depends: iptables, ip-full, wireguard-tools, conntrack, ipset
+Section: net
+Architecture: mipsel-3.4
+Maintainer: hoaxisr
+Description: AmneziaWG tunnel manager with web interface
+ Simple web interface for managing AmneziaWG VPN tunnels on Keenetic routers.
+ Supports creating, configuring, and testing tunnels.
+ Includes bundled kernel modules.

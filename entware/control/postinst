@@ -2,7 +2,24 @@
 
 # Код всегда 0: пакет остаётся установленным и при отказе старта.
 S99=/opt/etc/init.d/S99awg-manager
-if "$S99" start; then
+BIN=/opt/bin/awgm-core
+VERSION=@VERSION@ # подставляет сборка пакета
+
+# Кончилось место, битый архив: opkg и тогда выходит с 0, считая новую версию установленной,
+# а на диске — обрывок или прежнее ядро. Обычный `opkg install` ничего бы не сделал.
+if [ ! -x "$S99" ]; then
+    BROKEN="no $S99"
+else
+    GOT=$("$BIN" --version 2>/dev/null)
+    [ "$GOT" = "$VERSION" ] && BROKEN="" || BROKEN="$BIN --version is '$GOT', package is $VERSION"
+fi
+
+if [ -n "$BROKEN" ]; then
+    echo ""
+    echo "awg-manager распакован не полностью. Проверьте место на /opt и поставьте заново:"
+    echo "  opkg install --force-reinstall awg-manager"
+    logger -t awgm-core -p daemon.err "install incomplete: $BROKEN"
+elif "$S99" start; then
     "$S99" status
 else
     echo ""
