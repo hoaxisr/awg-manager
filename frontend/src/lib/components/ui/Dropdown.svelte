@@ -16,7 +16,7 @@
   import { ChevronDown } from 'lucide-svelte';
   import FieldFrame from './FieldFrame.svelte';
   import DropdownPanel from './DropdownPanel.svelte';
-  import { Listbox } from './dropdown.svelte';
+  import { Listbox } from './listbox.svelte';
 
   interface Props {
     value?: T;

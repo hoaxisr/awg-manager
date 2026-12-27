@@ -2,7 +2,7 @@
   import { m } from '$lib/i18n';
   import { Check } from 'lucide-svelte';
   import { portal } from './portal';
-  import type { Listbox } from './dropdown.svelte';
+  import type { Listbox } from './listbox.svelte';
   import type { DropdownOption } from './Dropdown.svelte';
 
   interface Props {
