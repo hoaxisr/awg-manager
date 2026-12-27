@@ -67,6 +67,7 @@ enum Cmd {
     Settle(oneshot::Sender<()>),
     Change(data::Listen, SocketAddr, oneshot::Sender<Result<change::Changed, change::Refusal>>),
     Confirm(String, SocketAddr, oneshot::Sender<Result<bool, change::Refusal>>),
+    Ifaces(oneshot::Sender<Option<Ifaces>>),
     View(oneshot::Sender<change::View>),
     Shutdown(oneshot::Sender<()>),
 }
@@ -169,6 +170,12 @@ impl Owner {
     async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
         let done = loop {
             tokio::select! {
+                // Поводы карты — раньше просьб: показ после прочитанного списка уже видит его слушателей.
+                biased;
+                Some(cause) = cause(&mut self.source) => match cause {
+                    Cause::Event(e) => self.on_event(&e).await,
+                    Cause::List => self.on_list().await,
+                },
                 cmd = cmds.recv() => match cmd {
                     Some(Cmd::Attach(ifaces, done)) => {
                         self.attach(ifaces).await;
@@ -182,16 +189,13 @@ impl Owner {
                     }
                     Some(Cmd::Change(to, at, r)) => drop(r.send(self.change(to, at).await)),
                     Some(Cmd::Confirm(token, at, r)) => drop(r.send(self.confirm(&token, at).await)),
+                    Some(Cmd::Ifaces(r)) => drop(r.send(self.ifaces())),
                     Some(Cmd::View(r)) => {
                         let map = self.map().await;
                         let _ = r.send(self.view(&map));
                     }
                     Some(Cmd::Shutdown(done)) => break Some(done),
                     None => break None,
-                },
-                Some(cause) = cause(&mut self.source) => match cause {
-                    Cause::Event(e) => self.on_event(&e).await,
-                    Cause::List => self.on_list().await,
                 },
                 () = change::expired(self.trial.as_ref()) => self.expire().await,
                 r = read(&mut self.reading) => {

@@ -133,6 +133,31 @@ async fn http_listen_get_shape() {
     assert_eq!((&got["port"], &got["addresses"]), (&json!(port), &json!(both)));
 }
 
+// Сеть включили после прошлого списка: выбрать её можно, не дожидаясь следующего. Мутации: показ по карте, какая есть;
+// отказ вместо известного, когда роутер не ответил → красный.
+#[tokio::test]
+async fn http_listen_get_reads_fresh_list() {
+    let a = api().await;
+    let address = |v: &Value| v["choices"].as_array().unwrap().iter().find(|c| c["id"] == "Bridge2").unwrap()["address"].clone();
+    a.p.f.set_iface("Bridge2", json!({"address": "127.0.0.7", "security-level": "private"}));
+    assert_eq!(address(&a.get().await), "127.0.0.7");
+    // Выбранная сеть сменила адрес молча: ответ — по одной карте и об адресах.
+    a.p.f.set_iface("Bridge0", json!({"address": "127.0.0.3"}));
+    assert_eq!(a.get().await["addresses"], json!([a.p.at(1), a.p.at(3)]));
+    a.p.f.get_rule("/rci/show/interface/", Reply::Http { status: 500, detail: "" });
+    assert_eq!(address(&a.get().await), "127.0.0.7");
+}
+
+// Мутация: ждать роутер без срока → красный.
+#[tokio::test(start_paused = true)]
+async fn http_listen_get_bounded_with_silent_router() {
+    let a = api().await;
+    a.p.f.get_rule("/rci/show/interface/", Reply::Delay(Duration::from_secs(20), Box::new(Reply::Ok)));
+    let t = tokio::time::Instant::now();
+    assert_eq!(a.get().await["port"], a.p.port);
+    assert_eq!(t.elapsed(), Duration::from_secs(5));
+}
+
 // Мутации: все отказы одним кодом; причина не своя; `urls` с `127.0.0.1`; без `no-store`; 202 на тот же набор → красный.
 #[tokio::test]
 async fn http_listen_put_statuses() {

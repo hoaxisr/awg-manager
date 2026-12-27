@@ -335,6 +335,10 @@ impl State {
             HookKind::IfLayerChanged | HookKind::IfIpChanged => {
                 if self.map.contains_key(&h.id) {
                     fields(&mut self.map, &h);
+                    // Адрес снят или сменён у выключенного (KN-1810, 5.2.2: приходит новый) — какой он, знает список.
+                    if h.kind == HookKind::IfIpChanged && self.map[&h.id].ipv4 == "disabled" {
+                        self.mark_dirty();
+                    }
                 }
             }
             HookKind::Time => {}

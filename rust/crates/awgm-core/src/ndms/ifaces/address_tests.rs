@@ -61,6 +61,8 @@ async fn ifaces_removed_address_is_cleared() {
         st.hook(h);
     }
     assert_eq!(address(&st), "");
+    // Тот же вид у нового адреса выключенной сети. Мутация: карта остаётся чистой → красный.
+    assert!(st.dirty());
     // Поставили снова: сначала слой, затем адрес.
     for h in [layer(ID, "ipv4", "pending"), ip("10.99.97.1")] {
         st.hook(h);
@@ -69,7 +71,6 @@ async fn ifaces_removed_address_is_cleared() {
     // Сменили: слоя нет.
     st.hook(ip("10.99.96.1"));
     assert_eq!(address(&st), "10.99.96.1");
-    assert!(!st.dirty());
 }
 
 // Список снят до хуков или после — итог один. Мутации те же → красный.

@@ -51,6 +51,7 @@ async fn shown(listen: &Listen) -> Result<Json<Value>, ApiError> {
 }
 
 pub(super) async fn view(State(a): State<App>) -> Result<Json<Value>, ApiError> {
+    a.listen.refresh().await;
     shown(&a.listen).await
 }
 

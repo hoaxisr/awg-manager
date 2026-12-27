@@ -27,6 +27,8 @@ use crate::sys::accept::Acceptor;
 use crate::{data, ingress, log};
 
 pub const CONFIRM_WAIT: Duration = Duration::from_secs(60);
+/// Раздел панели открывается и при молчащем роутере.
+pub const SHOW_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -149,6 +151,17 @@ impl Listen {
     /// вышла или порт за это время занял модуль.
     pub async fn confirm(&self, token: &str, at: SocketAddr) -> Result<bool, Refusal> {
         self.ask(|r| Cmd::Confirm(token.to_owned(), at, r)).await.unwrap_or_else(|| Err(stopped()))
+    }
+
+    /// Свежий список — перед показом выбора: адрес сети, включённой после прошлого списка, хуки не несут, а без адреса
+    /// её не выбрать. Роутер не ответил за [`SHOW_WAIT`] — показ по известному.
+    pub async fn refresh(&self) {
+        let Some(ifaces) = self.ask(Cmd::Ifaces).await.flatten() else { return };
+        match tokio::time::timeout(SHOW_WAIT, ifaces.confirm_all()).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => log::warn(format_args!("адрес панели: список интерфейсов: {e}")),
+            Err(_) => log::warn(format_args!("адрес панели: роутер не отдал список интерфейсов за {SHOW_WAIT:?}")),
+        }
     }
 
     /// `None` — ядро останавливается.
