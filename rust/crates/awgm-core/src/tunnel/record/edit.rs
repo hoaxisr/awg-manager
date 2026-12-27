@@ -212,7 +212,7 @@ pub(in crate::tunnel) fn set_stale(d: &mut CoreData, id: &TunnelId, stale: bool)
     Ok(())
 }
 
-/// Устройство kernel настроено с `w` (`None` — устройства нет). Запись могли сменить за время
+/// Туннель работает с `w` (`None` — у kernel нет устройства). Запись могли сменить за время
 /// старта — тогда правка ждёт.
 pub(in crate::tunnel) fn set_working(d: &mut CoreData, id: &TunnelId, w: Option<Working>) -> Result<(), RecordError> {
     let t = record_mut(d, id)?;

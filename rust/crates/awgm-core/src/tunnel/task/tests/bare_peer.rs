@@ -101,8 +101,8 @@ async fn tunnels_start_rejected_in_part_is_reapplied_with_psk() {
     }
 }
 
-// Смена ключа без ответа на первый запрос: сетей нет, запись помечена, повтор ставит пира целиком.
-// Мутация: сети шлются / без пометки → красный.
+// Смена ключа без ответа на первый запрос, и у возврата тоже: пира с ключом может не быть — сетей нет,
+// запись помечена, повтор ставит пира и применяет её целиком. Мутация: сети шлются / без пометки → красный.
 #[tokio::test]
 async fn tunnels_edit_key_lost_batch_keeps_stale_until_reapplied() {
     let mut x = fx(Be::N, "running", None, |_| {}).await;
@@ -116,7 +116,7 @@ async fn tunnels_edit_key_lost_batch_keeps_stale_until_reapplied() {
     assert!(!x.batch_text().contains("allow-ips"), "{}", x.batch_text());
     assert_eq!((x.t().stale(), x.reason().is_some()), (true, true));
     x.enable_again().await;
-    assert!(x.posts().first().is_some_and(full), "{:?}", x.posts());
+    assert!(x.posts().iter().any(full), "{:?}", x.posts());
     assert_eq!((x.t().stale(), x.reason()), (false, None));
 }
 

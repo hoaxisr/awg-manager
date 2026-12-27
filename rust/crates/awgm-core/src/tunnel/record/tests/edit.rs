@@ -220,3 +220,44 @@ fn storage_r21_edit_without_keys_keeps_them() {
     edit(&mut d, &i, e, None).unwrap();
     assert_eq!(d.tunnels.get(&i).unwrap().peer().preshared_key, None);
 }
+
+// R092: отвергнутая правка nativewg — прежняя конфигурация с привязкой переживает запись в файл, прочее в
+// записи нынешнее; правка, вернувшая всё, снимает ожидание, вернувшая не всё — нет. У kernel привязки в
+// ней нет: она меняется без перезапуска. Мутация: WAN не помнится / пишется и у kernel → красный.
+#[test]
+fn tunnels_r092_old_config_with_wan_survives_restart() {
+    let i = id("t-aaaaaa");
+    for backend in [Backend::NativeWg, Backend::Kernel] {
+        let native = backend == Backend::NativeWg;
+        let mut d = CoreData::default();
+        create(&mut d, i.clone(), TunnelCreate { backend, ..new("x") }, None, 7).unwrap();
+        let old = d.tunnels.get(&i).unwrap().clone();
+        let wan = |w: WanRef| TunnelEdit { wan: Some(w), ..TunnelEdit::default() };
+        edit(&mut d, &i, TunnelEdit { default_route: None, ..full_edit() }, None).unwrap();
+        set_working(&mut d, &i, Some(old.config())).unwrap();
+        let text = serde_json::to_string(&d).unwrap();
+        assert_eq!(text.contains(r#""wan":"auto""#), native, "{text}");
+        let mut d: CoreData = serde_json::from_str(&text).unwrap();
+        let t = d.tunnels.get(&i).unwrap().on_router();
+        let want = Tunnel { name: "renamed".into(), check: d.tunnels.get(&i).unwrap().check.clone(), ..old.clone() };
+        assert_eq!(t, native.then_some(want));
+
+        let p = old.peer().clone();
+        let i0 = old.interface().clone();
+        let back = TunnelEdit {
+            interface: Some(InterfaceEdit { private_key: Some(i0.private_key), addresses: i0.addresses, mtu: i0.mtu, dns: i0.dns, awg: i0.awg }),
+            peer: Some(PeerEdit {
+                public_key: p.public_key,
+                preshared_key: p.preshared_key,
+                endpoint: p.endpoint,
+                allowed_ips: p.allowed_ips,
+                persistent_keepalive: p.persistent_keepalive,
+            }),
+            ..TunnelEdit::default()
+        };
+        edit(&mut d, &i, back, None).unwrap();
+        assert_eq!(d.tunnels.get(&i).unwrap().working_peer().is_some(), native);
+        edit(&mut d, &i, wan(WanRef::Auto), None).unwrap();
+        assert_eq!(d.tunnels.get(&i).unwrap().working_peer(), None);
+    }
+}

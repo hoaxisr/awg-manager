@@ -18,9 +18,7 @@ async fn tunnels_task_ends_when_record_gone() {
 async fn tunnels_delete_replies_and_ends() {
     let mut x = fx(Be::N, "running", None, |_| {}).await;
     x.go();
-    let (tx, rx) = oneshot::channel();
-    x.ev(Event::Delete(tx));
-    assert_eq!(rx.await.unwrap(), Ok(()));
+    assert_eq!(x.delete().await, Ok(()));
     until(|| x.closed()).await;
     assert!(x.posts().iter().any(|p| p == &json!({"interface": {"Wireguard2": {"no": true}}})), "{:?}", x.posts());
     // Кончившейся задаче событие не доходит — и `tunnel.changed` о «начале работы» нет.
@@ -143,9 +141,7 @@ async fn tunnels_i2_link_none_stop_and_delete_release_own() {
             x.ev(Event::Disable);
             x.sync().await;
         } else {
-            let (tx, rx) = oneshot::channel();
-            x.ev(Event::Delete(tx));
-            assert_eq!(rx.await.unwrap(), Ok(()));
+            assert_eq!(x.delete().await, Ok(()));
         }
         assert_eq!(x.lines(), [del.as_str()], "disable={disable}");
         assert_eq!(x.posts(), Vec::<Value>::new());

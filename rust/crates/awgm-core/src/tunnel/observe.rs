@@ -143,7 +143,7 @@ pub(super) async fn counters(w: &World, t: &Tunnel) -> (Option<u64>, Option<(u64
 fn active_wan(t: &Tunnel, mem: &Mem) -> Option<String> {
     mem.active_wan.clone().or_else(|| match t.backend() {
         Backend::Kernel => t.endpoint_route().and_then(|r| r.wan.clone()),
-        Backend::NativeWg => match t.wan() {
+        Backend::NativeWg => match t.on_router().as_ref().unwrap_or(t).wan() {
             WanRef::Iface(i) => Some(i.clone()),
             WanRef::Auto | WanRef::Tunnel(_) => None,
         },

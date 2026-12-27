@@ -49,6 +49,15 @@ pub(super) fn live(ep: &str, nets: bool) -> PeerStat {
     PeerStat { public_key: PEER_KEY, endpoint: Some(ep.parse().unwrap()), last_handshake: None, rx: 0, tx: 0, allowed_ips }
 }
 
+/// Поднятый nativewg, чей сервер задан именем, а имя — IPv6; событий ещё не было.
+pub(super) async fn on_v6() -> (Fx, Arc<SwapDns>) {
+    let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+    let dns = x.swap_dns();
+    dns.set(Ok("2001:db8::1"));
+    x.wg.set("nwg2", vec![live(V6_EP, true)]);
+    (x, dns)
+}
+
 impl Fx {
     /// Поднятый не нами при включённом намерении принят задачей (`Boot`): память шага —
     /// WAN `PPPoE0`, endpoint. Счёт запросов и команд — с нуля после.

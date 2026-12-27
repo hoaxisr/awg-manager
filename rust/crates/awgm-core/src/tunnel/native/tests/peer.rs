@@ -119,15 +119,18 @@ async fn tunnels_start_tolerates_only_missing_old_peer() {
     }
 }
 
-// Правка без ответа на первый запрос: у нового ключа пира может не быть — сети завели бы его без адреса
-// и PSK; прежний ключ — пир есть, сети шлются. Мутация: сети всегда / никогда → красный.
+// Правка без ответа на первый запрос сетей не шлёт: следом возврат. За ним ничего нет, и он шлёт сети сам —
+// кроме другого ключа: пира с ним может не быть, сети завели бы его без адреса и PSK. Мутация: сети и у
+// правки / у возврата всегда / никогда → красный.
 #[tokio::test]
-async fn tunnels_edit_lost_batch_sends_nets_only_to_known_key() {
+async fn tunnels_lost_batch_sends_nets_only_on_return_to_known_key() {
     for key in [true, false] {
         let x = linked(tun_with(|_| {}), LABEL, "running").await;
         x.f.rule(r#""connect""#, Reply::Transport);
         let old = x.edit(move |p| if key { p.public_key = NEW_KEY.into() } else { p.endpoint = "192.0.2.7:2408".into() }).await;
         assert!(apply_edit(&x.w, &x.id, &old).await.result.is_err());
+        assert_eq!(save_or_nets(&x.f), Vec::<&str>::new(), "{key}");
+        assert!(restore(&x.w, &x.id, &x.t(), &old, None).await.result.is_err());
         let want: &[&str] = if key { &[] } else { &["nets"] };
         assert_eq!(save_or_nets(&x.f), want, "{key}");
     }

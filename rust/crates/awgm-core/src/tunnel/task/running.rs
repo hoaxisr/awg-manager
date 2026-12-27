@@ -6,6 +6,13 @@ impl Task {
     /// Поднятый включённый (задача 14): условие — `enabled && admin_up`, рукопожатие не
     /// нужно (ревью I1).
     pub(super) async fn running(&mut self, ev: &Event, t: &Tunnel, map: &BTreeMap<String, Iface>) {
+        // Правка nativewg отвергнута: на роутере прежний сервер, события — о нём. Возврат не удался — что
+        // там, неизвестно: перенацеливание завело бы пира без сетей.
+        let was = t.on_router();
+        if was.is_some() && t.stale() {
+            return;
+        }
+        let t = was.as_ref().unwrap_or(t);
         let kernel = t.backend() == Backend::Kernel;
         match ev {
             // B6, B23: приём работающего — `syncconf`, адреса, сверка маршрута; POST нет.
@@ -210,7 +217,9 @@ impl Task {
                     Some(Reason::Kernel(_) | Reason::WanDown | Reason::ParentDown | Reason::Dns(_))
                 );
                 if path {
-                    self.set_reason(self.refusal.clone().filter(|_| t.restart_pending()));
+                    // По хранилищу: `t` может быть прежней записью (`running`).
+                    let waits = self.w.store.get().tunnels.get(&self.id).is_some_and(Tunnel::restart_pending);
+                    self.set_reason(self.refusal.clone().filter(|_| waits));
                 }
                 self.change_mem(|m| {
                     let changed = m.endpoint != Some(ep) || m.active_wan != wan_id;

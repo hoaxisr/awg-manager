@@ -127,6 +127,13 @@ impl Fx {
         self.iface(self.be.ndms(), LABEL, conf);
     }
 
+    /// «Удалить» и ответ на него.
+    pub(super) async fn delete(&self) -> Result<(), Reason> {
+        let (tx, rx) = oneshot::channel();
+        self.ev(Event::Delete(tx));
+        rx.await.unwrap()
+    }
+
     pub(super) async fn intent(&self, on: bool) {
         self.owned(move |d, id| record::set_enabled(d, id, on)).await;
     }

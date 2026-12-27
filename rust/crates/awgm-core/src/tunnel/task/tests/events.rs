@@ -199,9 +199,7 @@ async fn tunnels_list_error_stop_and_delete_keep_device() {
         x.ev(Event::Disable);
         x.sync().await;
         assert!(matches!(x.reason(), Some(Reason::Ndms(_))), "{be:?}: {:?}", x.reason());
-        let (tx, rx) = oneshot::channel();
-        x.ev(Event::Delete(tx));
-        assert!(matches!(rx.await.unwrap(), Err(Reason::Ndms(_))), "{be:?}");
+        assert!(matches!(x.delete().await, Err(Reason::Ndms(_))), "{be:?}");
         x.sync().await;
         assert_eq!(x.sent(), (0, 0), "{be:?}: {:?} {:?}", x.posts(), x.lines());
         assert!(x.t().link().is_some(), "{be:?}");

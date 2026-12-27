@@ -202,9 +202,7 @@ async fn tunnels_t5_failed_delete_is_not_external_down() {
     x.f.rule(r#"{"interface":{"Wireguard2":{"no":true}}}"#, Reply::Transport);
     x.go();
     crate::log::take_lines();
-    let (tx, rx) = oneshot::channel();
-    x.ev(Event::Delete(tx));
-    assert!(rx.await.unwrap().is_err());
+    assert!(x.delete().await.is_err());
     assert_eq!(x.ups(), [false]);
     x.disabled_burst().await;
     x.after_window().await;

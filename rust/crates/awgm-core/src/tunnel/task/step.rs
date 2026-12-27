@@ -20,17 +20,27 @@ impl Task {
         let reason = self.mem.borrow().reason.clone();
         let retry = reason.as_ref().is_some_and(|r| r.retry_on(ev, self.busy()));
         let kernel = t.backend() == Backend::Kernel;
+        // nativewg: смена сервера — раньше полного применения, иначе отказ оставил бы без прежнего (R092).
+        let swapped = match self.swap(ev, t, retry || self.again(ev)).await {
+            Some(false) => return,
+            done => done.is_some(),
+        };
+        let now = if swapped { self.w.store.get().tunnels.get(&self.id).cloned() } else { None };
+        let t = now.as_ref().unwrap_or(t);
+        let reason = if swapped { self.mem.borrow().reason.clone() } else { reason };
         // Неприменённая правка (`stale`, переживает рестарт) и пир без сетей (`bare`): полное применение из
         // записи — по событию таблицы причин и по поводам шага (CARRY 11/12).
         let bare = self.bare(ev, t).await;
         let reapplied = (t.stale() || bare)
-            && (bare || retry || matches!(ev, Event::Enable | Event::Disable | Event::Boot | Event::Edited(_) | Event::KmodLoaded))
+            && t.on_router().is_none()
+            && (bare || swapped || retry || matches!(ev, Event::Enable | Event::Disable | Event::Boot | Event::Edited(_) | Event::KmodLoaded))
             && !self.external(t).await
             && self.reapplied(t).await;
         let mut done = false;
         // Правка (Р14) — по различиям с прежней записью, если NDMS её держит. После полного
         // применения у kernel различия ещё нужны: перезапуск (`interface`/`peer`), WAN.
         if let Event::Edited(old) = ev
+            && !swapped
             && (!t.stale() || (reapplied && kernel))
         {
             match self.edit(old, t).await {
@@ -41,15 +51,7 @@ impl Task {
                 Ok(d) => done = d,
             }
         }
-        // Правка `interface`/`peer` ждёт. Повод — её собственный отказ, а не показанная причина: ту
-        // могла поставить неудача пути.
-        let again = self.refusal.as_ref().map_or_else(|| dns_retry(ev, self.busy()), |r| r.retry_on(ev, self.busy()));
-        if t.restart_pending()
-            && (retry
-                || again
-                || matches!(ev, Event::Boot | Event::KmodLoaded))
-            && self.catch_up(ev, t).await
-        {
+        if kernel && t.restart_pending() && (retry || self.again(ev)) && self.catch_up(ev, t).await {
             return;
         }
         if done {
@@ -71,7 +73,7 @@ impl Task {
                     // Отказ — причина; намерение не меняется (F1020).
                     res => {
                         // Устройства больше нет: следующий старт и так холодный.
-                        if res.is_ok() && t.working_peer().is_some() {
+                        if kernel && res.is_ok() && t.working_peer().is_some() {
                             self.save("ожидание правки не снято", |d, id| record::set_working(d, id, None)).await;
                         }
                         self.step_failed(res.err(), r.sent)
@@ -83,6 +85,7 @@ impl Task {
             return;
         }
         let trigger = reapplied
+            || swapped
             || match &reason {
                 Some(_) => retry,
                 None => matches!(ev, Event::Enable | Event::Boot | Event::Edited(_) | Event::KmodLoaded),
@@ -145,6 +148,13 @@ impl Task {
         }
         let cold = matches!(ev, Event::Enable | Event::Edited(_) | Event::KmodLoaded) || reapplied;
         self.start(t, &map, dev, up, cold, matches!(ev, Event::ParentUp)).await;
+    }
+
+    /// Повод повторить ждущую правку — её собственный отказ, а не показанная причина: ту могла поставить
+    /// неудача пути.
+    fn again(&self, ev: &Event) -> bool {
+        self.refusal.as_ref().map_or_else(|| dns_retry(ev, self.busy()), |r| r.retry_on(ev, self.busy()))
+            || matches!(ev, Event::Boot | Event::KmodLoaded)
     }
 
     /// Р5 на старте ядра: выключен по намерению, а интерфейс поднят — одна W, команд нет.

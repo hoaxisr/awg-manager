@@ -23,7 +23,7 @@ use crate::sys::wgnl::Family;
 
 mod edit;
 
-pub use edit::reapply;
+pub use edit::{reapply, renews};
 use edit::edit_steps;
 use edit::retarget_steps;
 
@@ -83,7 +83,15 @@ pub async fn remove(w: &World, id: &TunnelId) -> Report<()> {
 /// IPv6 возвращается после правки полей пира (`wg_endpoint`).
 pub async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel, t: &Tunnel, known: Option<SocketAddr>) -> Report<Option<SocketAddr>> {
     let mut op = Op::new(w, id);
-    let r = edit_steps(&mut op, old, t, known).await;
+    let r = edit_steps(&mut op, old, t, known, false).await;
+    op.report(r)
+}
+
+/// Возврат записи `t` после отвергнутой `new` (R092): что из `new` встало, неизвестно, её пира в записи
+/// может и не быть. `known` — адрес прежнего сервера: на него пир встаёт без DNS.
+pub async fn restore(w: &World, id: &TunnelId, new: &Tunnel, t: &Tunnel, known: Option<SocketAddr>) -> Report<Option<SocketAddr>> {
+    let mut op = Op::new(w, id);
+    let r = edit_steps(&mut op, new, t, known, true).await;
     op.report(r)
 }
 
