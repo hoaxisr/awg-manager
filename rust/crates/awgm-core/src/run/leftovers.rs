@@ -9,6 +9,7 @@ use crate::args::under;
 use crate::log;
 use crate::module::disk::{CATALOG_FILE, KMOD_DIR, UI_DIR, at, try_remove};
 use crate::sys::flock;
+use crate::sys::process::files_in_args;
 
 const OPKG_INFO: &str = "/opt/lib/opkg/info";
 const CORE_BIN: &str = "/opt/bin/awgm-core";
@@ -27,7 +28,7 @@ pub fn remove(root: &Path) -> Vec<String> {
         let p = under(root, abs);
         try_remove(&p).map_err(|e| at(&p, e))
     };
-    match downloads(&under(root, "/opt/tmp")) {
+    match downloads(&under(root, "/opt/tmp"), &under(root, "/proc")) {
         Ok(found) => found.iter().for_each(|p| note(try_remove(p).map_err(|e| at(p, e)))),
         Err(e) => note(Err(e)),
     }
@@ -35,14 +36,6 @@ pub fn remove(root: &Path) -> Vec<String> {
         Ok(false) => {}
         Ok(true) => PACKAGE_FILES.iter().chain(PACKAGE_DIRS).for_each(|p| note(gone(p))),
         Err(e) => note(Err(e)),
-    }
-    // Каталоги opkg за собой не убирает. Вложенные — раньше внешних.
-    for d in PACKAGE_DIRS.iter().chain(&["/opt/lib/awg-manager", "/opt/share/awg-manager"]) {
-        let p = under(root, d);
-        match std::fs::remove_dir(&p) {
-            Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty) => note(Err(at(&p, e))),
-            _ => {}
-        }
     }
     // Последним: в нём замок самого `cleanup`.
     note(remove_run(&under(root, RUN_DIR)));
@@ -61,9 +54,17 @@ fn opkg_list_broken(info: &Path) -> io::Result<bool> {
     }
 }
 
-fn downloads(tmp: &Path) -> io::Result<Vec<PathBuf>> {
+/// IPK панели, кроме тех, что сейчас ставят: `opkg install --force-reinstall <файл>` зовёт `prerm remove`
+/// раньше распаковки, и без файла человек остался бы без пакета.
+fn downloads(tmp: &Path, proc: &Path) -> io::Result<Vec<PathBuf>> {
     let ours = |n: &str| n.split_once('_').is_some_and(|(p, rest)| p == "awg-manager" && rest.ends_with(".ipk"));
-    Ok(entries(tmp)?.into_iter().filter(|p| name(p).is_some_and(ours)).collect())
+    let mut found = entries(tmp)?;
+    found.retain(|p| name(p).is_some_and(ours));
+    if !found.is_empty() {
+        let used = files_in_args(proc).map_err(|e| at(proc, e))?;
+        found.retain(|p| !used.iter().any(|u| p.file_name() == Some(u)));
+    }
+    Ok(found)
 }
 
 /// Каталог с замком живого процесса остаётся: новое ядро завело бы новый файл и не увидело бы его.

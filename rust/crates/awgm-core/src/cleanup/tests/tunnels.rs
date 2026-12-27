@@ -158,8 +158,8 @@ async fn cleanup_unloads_kmod_only_when_idle() {
 }
 
 // Мутации: удалять всегда → файлы при полном списке; никогда → остались при сломанном; смотреть только
-// `awgm-core` → остались без init-скрипта; не снимать пустые каталоги; IPK по одному `.ipk` → снесён
-// чужой; `/var/run/awgm-core` не снимать — красный.
+// `awgm-core` → остались без init-скрипта; IPK по одному `.ipk` → снесён чужой; IPK удалять
+// всегда → нет устанавливаемого; `/var/run/awgm-core` не снимать — красный.
 #[tokio::test(start_paused = true)]
 async fn cleanup_removes_package_files_only_on_broken_list() {
     let (core, init) = ("/opt/bin/awgm-core\t0100755\n", "/opt/etc/init.d/S99awg-manager\n");
@@ -171,12 +171,13 @@ async fn cleanup_removes_package_files_only_on_broken_list() {
         let in_dirs = leftovers::PACKAGE_DIRS.iter().map(|d| format!("{d}/x"));
         let files: Vec<PathBuf> = leftovers::PACKAGE_FILES.iter().map(|f| f.to_string()).chain(in_dirs).map(|f| put(under(&root, f), "x")).collect();
         list.map(|l| put(under(&root, "/opt/lib/opkg/info/awg-manager.list"), l));
-        let ipk = ["awg-manager_3.0.0_mipsel-3.4-kn.ipk", "nano_1.ipk"].map(|n| put(under(&root, "/opt/tmp").join(n), "x"));
+        let ipk = ["awg-manager_3.0.0_mipsel-3.4-kn.ipk", "awg-manager_3.0.1.ipk", "nano_1.ipk"].map(|n| put(under(&root, "/opt/tmp").join(n), "x"));
+        // Путь у процесса относительный.
+        put(under(&root, "/proc/77/cmdline"), "opkg\0install\0./awg-manager_3.0.1.ipk\0");
         put(under(&root, RUN_DIR).join("crash.json"), "{}");
         x.run().await.unwrap();
         assert!(files.iter().all(|p| p.exists() == kept), "{list:?}");
-        assert_eq!((x.has("root/opt/lib/awg-manager"), x.has("root/opt/share/awg-manager")), (kept, kept), "{list:?}");
-        assert_eq!(ipk.map(|p| p.exists()), [false, true]);
+        assert_eq!(ipk.map(|p| p.exists()), [false, true, true]);
         assert!(!x.has("root/var/run/awgm-core"));
         assert_eq!(x.core()["tunnels"].as_object().unwrap().len(), 2);
     }

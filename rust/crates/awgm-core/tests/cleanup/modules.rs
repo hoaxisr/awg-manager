@@ -168,8 +168,6 @@ async fn cleanup_unlinks_without_following() {
     assert!(log.lines().any(|l| l.starts_with("E модуль cc: удаление: ")), "{log}");
     assert_eq!((x.mods().symlink_metadata().is_ok(), x.has(&file), x.removals("Wireguard8"), keep.exists()), (false, false, 1, true), "{log}");
 
-    // Пустой `/opt/lib/awg-manager` ушёл вместе с каталогом модулей.
-    std::fs::create_dir_all(x.mods().parent().unwrap()).unwrap();
     symlink(x.t.join("out"), x.mods()).unwrap();
     let (code, log) = x.cleanup().await;
     assert_eq!((code, x.mods().symlink_metadata().is_ok(), keep.exists()), (Some(0), false, true), "{log}");
