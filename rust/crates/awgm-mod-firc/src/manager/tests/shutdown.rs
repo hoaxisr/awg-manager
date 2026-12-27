@@ -57,7 +57,6 @@ async fn b11_b25_shutdown_keeps_rules_after_clean_stop_and_crash() {
 
     let mut fx = with_rules("stop-crash", None).await;
     fx.adopt().await.unwrap();
-    fx.manager.mark_ready();
     signal(fx.last_pid(), libc::SIGKILL);
     fx.crash.recv().await.expect("сигнал аварии");
     fx.shutdown().await;

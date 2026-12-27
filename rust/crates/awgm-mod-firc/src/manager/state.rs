@@ -109,7 +109,6 @@ pub(super) struct Inner {
     pub(super) state: Mutex<State>,
     pub(super) active: Mutex<Active>,
     pub(super) active_cv: Condvar,
-    pub(super) armed: AtomicBool,
     /// Абсолютный срок остановки модуля для активных операций и shutdown-очистки.
     pub(super) shutdown_deadline: Mutex<Option<Instant>>,
     #[cfg(test)]

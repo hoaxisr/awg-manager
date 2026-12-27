@@ -21,14 +21,6 @@ impl Manager {
         self.lock_state().snapshot.running()
     }
 
-    /// После успешного `POST /ready` падение owned-процесса становится аварией
-    /// B11 и будит ядро через [`Manager`] канал (один немедленный перезапуск).
-    pub fn mark_ready(&self) {
-        self.inner
-            .armed
-            .store(true, AtomicOrdering::Release);
-    }
-
     /// Опубликовать инвалидацию `firc.status` (её же публикуют операции).
     /// Во время изменяющей операции событие уходит после освобождения `OpLock`.
     pub fn publish_status(&self, reason: &str) {

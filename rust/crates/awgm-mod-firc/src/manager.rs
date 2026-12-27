@@ -16,6 +16,7 @@
 use std::convert::Infallible;
 use std::io;
 use std::path::PathBuf;
+#[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -199,7 +200,6 @@ impl Manager {
                 stopping: false,
             }),
             active_cv: Condvar::new(),
-            armed: AtomicBool::new(false),
             shutdown_deadline: Mutex::new(None),
             #[cfg(test)]
             fail_reaper_spawn: AtomicBool::new(false),

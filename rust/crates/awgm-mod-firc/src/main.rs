@@ -89,7 +89,6 @@ async fn lifecycle(
         Err(error) => log::error(format_args!("приведение FIRC: {error}")),
     }
     start::ready(core).await?;
-    manager.mark_ready();
     loop {
         tokio::select! {
             biased;

@@ -230,7 +230,6 @@ async fn b10_restart_launch_failure_keeps_right_and_reports_error() {
 async fn b37_external_normal_exit_stops_without_restart_or_crash() {
     let mut fx = Fx::new("external-normal").await;
     fx.adopt().await.unwrap();
-    fx.manager.mark_ready();
     let pid = fx.last_pid();
     let (tx, mut rx) = mpsc::unbounded_channel();
     fx.fake.on("POST", "/events", move |r| {
@@ -254,7 +253,6 @@ async fn b37_external_normal_exit_stops_without_restart_or_crash() {
 async fn b11_crash_signal_notifies_core_and_does_not_restart() {
     let mut fx = Fx::new("crash-signal").await;
     fx.adopt().await.unwrap();
-    fx.manager.mark_ready();
     let pid = fx.last_pid();
     signal(pid, libc::SIGKILL);
     let info = fx.crash.recv().await.expect("сигнал аварии");

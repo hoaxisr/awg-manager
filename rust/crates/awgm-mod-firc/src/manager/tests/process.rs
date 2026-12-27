@@ -4,6 +4,7 @@ use super::super::*;
 use super::fixture::*;
 
 // B11: ненулевой код внешнего завершения — тоже падение, а не штатный стоп.
+// Модуль о своём `ready` менеджеру не сообщает: падение до него ждёт в канале (CI 27.12.2026 терял).
 #[tokio::test]
 async fn b11_crash_nonzero_exit_notifies_core() {
     let mut fx = Fx::new("crash-code").await;
@@ -11,7 +12,6 @@ async fn b11_crash_nonzero_exit_notifies_core() {
         "printf '1' >&3\nexec 3>&-\ntrap 'exit 7' TERM\nwhile :; do sleep 0.05; done",
     );
     fx.adopt().await.unwrap();
-    fx.manager.mark_ready();
     signal(fx.last_pid(), libc::SIGTERM);
     let info = fx.crash.recv().await.expect("сигнал аварии");
     assert_eq!(info.code, Some(7));
@@ -31,7 +31,6 @@ async fn b11_expected_stop_with_nonzero_code_is_not_crash() {
     );
     fx.custom_fircd(&start);
     fx.adopt().await.unwrap();
-    fx.manager.mark_ready();
     fx.disable().await.expect("disable");
     assert!(fx.crash.try_recv().is_err());
     assert_eq!(fx.manager.snapshot().phase, Phase::Stopped);

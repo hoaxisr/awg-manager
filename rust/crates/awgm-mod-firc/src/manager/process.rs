@@ -327,23 +327,20 @@ impl Manager {
         match action {
             Some(ExitAction::Crash(text)) => {
                 log::error(format_args!("fircd: {text}"));
-                if self.inner.armed.load(AtomicOrdering::Acquire) {
-                    self.publish_status("crash");
-                    let info = match result {
-                        ExitResult::Exited(info) => info,
-                        ExitResult::WaitFailed(_) => ExitInfo {
-                            code: None,
-                            signal: None,
-                        },
-                    };
-                    let _ = self.crash_tx.send(info);
-                }
+                self.publish_status("crash");
+                let info = match result {
+                    ExitResult::Exited(info) => info,
+                    ExitResult::WaitFailed(_) => ExitInfo {
+                        code: None,
+                        signal: None,
+                    },
+                };
+                // Упал до `ready` модуля — ждёт в канале: модуль прочтёт его сразу после `ready`.
+                let _ = self.crash_tx.send(info);
             }
             Some(ExitAction::NormalExit) => {
                 log::info("fircd штатно остановлен извне (B37)");
-                if self.inner.armed.load(AtomicOrdering::Acquire) {
-                    self.publish_status("exit");
-                }
+                self.publish_status("exit");
             }
             None => {}
         }
