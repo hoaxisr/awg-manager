@@ -29,11 +29,7 @@ impl Fx {
         let root = d.join("root");
         let run = d.join("run");
         crate::testutil::layout(&d);
-        fs::write(
-            root.join("opt/lib/opkg/info/firc.control"),
-            "Package: firc\nVersion: 0.10.0-1\n",
-        )
-        .unwrap();
+        crate::testutil::write_control(&root, "0.10.0-1");
         fs::write(root.join("opt/etc/firc/firc.conf"), "config").unwrap();
         fs::write(root.join("opt/etc/firc/groups.yaml"), "groups").unwrap();
         fs::write(root.join("opt/etc/firc/tunnels.yaml"), "tunnels").unwrap();
@@ -288,11 +284,12 @@ async fn b36_uninstall_budget_is_under_hook_bound_and_timeout_warns_zero() {
     crate::system::set_disabled(&fx.root).unwrap();
     let pid_file = fx.d.join("s99.pid");
     fx.s99_script(&format!(
-        "printf '%s' $$ > '{}'\nexec /bin/sleep 30",
+        "printf '%s' $$ > '{}'\nexec /bin/sleep 90",
         pid_file.display()
     ));
     awgm_proto::log::take_lines();
-    let code = uninstall_at_with_budget(&fx.root, fx.get(), Duration::from_millis(50)).await;
+    // Срок идёт с самого вызова: за него проходит `--release` и `S99firc start` пишет свой pid.
+    let code = awgm_devkit::soon(uninstall_at_with_budget(&fx.root, fx.get(), Duration::from_secs(5))).await;
     let pid: libc::pid_t = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
     // SAFETY: pid — процесс S99firc этой сессии, тест его снимает.
     assert_eq!(0, unsafe { libc::kill(pid, libc::SIGKILL) });
@@ -359,7 +356,7 @@ async fn b40_uninstall_absent_package_frees_right_without_release_or_start() {
 }
 
 // B40/B41: общий дедлайн хука ограничивает и --release; снять ограничение —
-// тест зависнет на открытом FIFO и упадёт по timeout.
+// тест зависнет на открытом FIFO и упадёт в `soon`.
 #[tokio::test]
 async fn b40_uninstall_release_timeout_respects_hook_budget() {
     let fx = Fx::new("un-release-deadline", Owner::Awgm, None).await;
@@ -378,13 +375,9 @@ async fn b40_uninstall_release_timeout_respects_hook_budget() {
         ),
     );
     awgm_proto::log::take_lines();
-    let result = tokio::time::timeout(
-        Duration::from_secs(2),
-        uninstall_at_with_budget(&fx.root, fx.get(), Duration::from_millis(100)),
-    )
-    .await;
+    // Срок идёт с самого вызова: за него `--release` обязан успеть написать «started».
+    let code = awgm_devkit::soon(uninstall_at_with_budget(&fx.root, fx.get(), Duration::from_secs(4))).await;
     drop(writer);
-    let code = result.expect("хук обязан ограничить --release дедлайном 50 с/бюджетом");
     assert_eq!(code, 1);
     assert_eq!(fx.raw(), json!({"schema": 1, "owner": "awgm", "pending": "return"}));
     assert_eq!(*fx.holder.lock().unwrap(), Some("firc".to_owned()));

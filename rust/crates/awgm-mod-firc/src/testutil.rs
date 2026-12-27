@@ -1,6 +1,7 @@
 //! Фейковые ответы `GET/POST/DELETE /exclusive` для тестов FIRC.
 
 use std::fs;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use awgm_devkit::TmpDir;
@@ -21,6 +22,13 @@ pub(crate) fn layout(d: &TmpDir) {
     ] {
         fs::create_dir_all(d.join(rel)).unwrap();
     }
+}
+
+/// Метаданные установленного пакета `firc` под корнем.
+pub(crate) fn write_control(root: &Path, version: &str) {
+    let info = root.join("opt/lib/opkg/info");
+    fs::create_dir_all(&info).unwrap();
+    fs::write(info.join("firc.control"), format!("Package: firc\nVersion: {version}\n")).unwrap();
 }
 
 /// Тело ответа `GET /exclusive` с указанным держателем группы.
