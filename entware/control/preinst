@@ -38,22 +38,23 @@ fi
     "Удалите его: opkg remove awgmautolist" \
     "Затем повторите установку этой версии."
 
-# Переносить настройки 2.x пока нечем: поверх них не ставимся. core.json — данные 3.x.
-# После opkg remove 2.x файл настроек остаётся, поэтому его надо убрать и руками.
-SETTINGS=/opt/etc/awg-manager/settings.json
-[ -f "$SETTINGS" ] && [ ! -f /opt/etc/awg-manager/core.json ] && refuse \
-    "awg-manager: найдены настройки 2.x, переносить их эта версия пока не умеет." \
-    "Поставить её можно только начисто; opkg remove снимет туннели 2.x и удалит их записи:" \
-    "  cp -a /opt/etc/awg-manager /opt/etc/awg-manager.2x   # копия настроек и туннелей" \
+# Переносить туннели и правила 2.x пока нечем: поверх неё не ставимся. Признак — её бинарь:
+# settings.json остаётся и после opkg remove, 3.x его не читает.
+[ -e /opt/bin/awg-manager ] && refuse \
+    "awg-manager: стоит версия 2.x, обновиться с неё эта версия пока не умеет." \
+    "Поставить можно только начисто. opkg remove снимет туннели 2.x и удалит их записи, сначала копия:" \
+    "  cp -a /opt/etc/awg-manager /opt/etc/awg-manager.2x" \
     "  opkg remove awg-manager" \
-    "  rm $SETTINGS" \
     "Затем повторите установку этой версии."
 
 # Место: недораспакованный пакет opkg считает установленным. SIZE (байты после
-# распаковки) подставляет build-ipk.sh. df ответил непонятно — не отказываем.
+# распаковки) подставляет build-ipk.sh; встроенная память (ubifs) сжимает файлы, там —
+# половина, как в установщике модулей. df ответил непонятно — не отказываем.
 SIZE=@SIZE@
+DF=$(df -kP /opt 2>/dev/null | sed -n 2p)
+case "$DF" in /dev/ubi*) SIZE=$((SIZE / 2)) ;; esac
 NEED=$(((SIZE + 1023) / 1024 + 4096))
-FREE=$(df -kP /opt 2>/dev/null | awk 'NR == 2 { print $4 }')
+FREE=$(echo "$DF" | awk '{ print $4 }')
 case "$FREE" in
     '' | *[!0-9]*) ;;
     *) [ "$FREE" -lt "$NEED" ] && refuse \

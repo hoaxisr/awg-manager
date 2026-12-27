@@ -20,10 +20,9 @@ E="$ROOT/entware"
 ALL=("$E/control/preinst" "$E/control/postinst" "$E/control/prerm" "$E/files/etc/init.d/S99awg-manager")
 for f in "${ALL[@]}"; do
     sh -n "$f" || fail "${f##*/}: sh -n"
-    ! grep -nE 'sh -c|2222|sleep|iptables|pidof|/opt/bin/awg-manager' "$f" || fail "${f##*/}: запрещённое выше"
+    ! grep -vE '^ *#' "$f" | grep -nE 'sh -c|2222|sleep|iptables|pidof|settings\.json' || fail "${f##*/}: запрещённое выше"
 done
-! grep -n 'settings\.json' "${ALL[@]:1}" || fail "путь настроек вне preinst"
-eq "preinst: путь настроек один" "$(grep -c 'settings\.json' "${ALL[0]}")" 1
+! grep -n '/opt/bin/awg-manager' "${ALL[@]:1}" || fail "бинарь 2.x вне preinst"
 
 # Заглушка ядра: FAIL — подкоманды с отказом; HUP — stop шлёт скрипту HUP (закрылся терминал).
 core_stub() {
@@ -49,11 +48,11 @@ fresh() { # чистый корень с установленными скрип
 #!/bin/sh
 [ "$DF" = fail ] && exit 1
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
-echo "/dev/sda1 999999 1 ${DF:-999999} 1% /opt"
+echo "${DEV:-/dev/sda1} 999999 1 ${DF:-999999} 1% /opt"
 STUB
     chmod 755 "$R/stubs"/*
     : >"$CALLS"
-    export FAIL='' HUP='' DF=''
+    export FAIL='' HUP='' DF='' DEV=''
 }
 run() { # $1 = скрипт от корня $R, дальше аргументы; вывод — OUT, код — RC
     RC=0
@@ -133,11 +132,13 @@ preinst_cases() {
     fresh; run ctl/preinst; passed "чистая установка"
     fresh; : >"$R/$info/awgm-route.list"; run ctl/preinst; refused "AWGM Route" "AWGM Route"
     fresh; : >"$R/$info/awgmautolist.list"; run ctl/preinst; refused "awgmautolist" "opkg remove awgmautolist"
-    fresh; echo '{"schemaVersion":42}' >"$R/$data/settings.json"; run ctl/preinst
-    refused "поверх 2.x" "rm $R/$data/settings.json"
-    fresh; : >"$R/$data/settings.json"; : >"$R/$data/core.json"; run ctl/preinst; passed "данные 3.x"
+    fresh; : >"$R/opt/bin/awg-manager"; run ctl/preinst; refused "поверх 2.x" "opkg remove awg-manager"
+    fresh; echo '{"schemaVersion":42}' >"$R/$data/settings.json"; run ctl/preinst; passed "после удаления 2.x"
     fresh; DF=$((need - 1)); run ctl/preinst; refused "мало места" "свободно $((need - 1)) КиБ, нужно $need КиБ"
     fresh; DF=$need; run ctl/preinst; passed "места впритык"
+    # ubifs сжимает: половина размера, 4 МиБ запаса — целиком.
+    fresh; DEV=/dev/ubi0_0 DF=9216; run ctl/preinst; passed "ubifs впритык"
+    fresh; DEV=/dev/ubi0_0 DF=9215; run ctl/preinst; refused "ubifs мало" "нужно 9216 КиБ"
     fresh; DF=-; run ctl/preinst; passed "df непонятен"
     fresh; DF=fail; run ctl/preinst; passed "df отказал"
     fresh; DF=1; : >"$R/$info/awgmautolist.list"; run ctl/preinst
