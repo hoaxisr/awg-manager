@@ -34,6 +34,14 @@ pub fn hold_core(run: &Path) -> Result<(File, File), String> {
     Ok((hold(&run.join(CORE_LOCK))?, starting))
 }
 
+/// Жив надзор, поднимающий это ядро: `SUPERVISED` остаётся и у пережившего его. Именно родитель: `start`,
+/// заставший ядро без надзора, на миг берёт тот же замок.
+pub fn supervised(run: &Path) -> Result<bool, String> {
+    let path = run.join(SUPERVISOR_LOCK);
+    let pid = flock::holder(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(pid.is_some_and(|p| p as u32 == std::os::unix::process::parent_id()))
+}
+
 fn hold(path: &Path) -> Result<File, String> {
     match flock::take(path) {
         Ok(Some(f)) => Ok(f),

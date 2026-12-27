@@ -103,6 +103,8 @@ pub struct App {
     pub access: Access,
     pub listen: crate::listen::Listen,
     pub restart: Restart,
+    /// `RUN_DIR`.
+    pub run: Arc<std::path::Path>,
 }
 
 impl FromRef<App> for Tunnels {
