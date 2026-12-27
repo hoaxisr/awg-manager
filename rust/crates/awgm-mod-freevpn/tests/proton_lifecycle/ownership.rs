@@ -150,14 +150,9 @@ async fn proton_item1_custom_to_free_and_foreign_server_not_added() {
 
         let k1 = b64_key(1);
         let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") {
+            nl_api(req, 10, &k1, || {
                 cert_ok(1_700_700_000i64, 1_700_600_000i64)
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(10, &k1)
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
+            })
         });
 
         let m = h.started().await;

@@ -1,8 +1,6 @@
 //! Общие туннели, списки серверов и проверки запросов.
 
 use super::*;
-use awgm_devkit::rig::Running;
-use awgm_proto::testkit::Recorded;
 
 pub(super) fn hex_to_bytes32(hex: &str) -> [u8; 32] {
     assert_eq!(hex.len(), 64);
@@ -175,28 +173,6 @@ pub(super) fn seed_proton(h: &H, account: ProtonAccount) {
     h.seed(&ModuleData { proton: Some(account), ..ModuleData::default() });
 }
 
-/// Ответ `/vpn/v1/certificate` со сроками сертификата.
-pub(super) fn cert_ok(expires: i64, refresh: i64) -> (u16, String) {
-    (200, json!({"Code": 1000, "ExpirationTime": expires, "RefreshTime": refresh}).to_string())
-}
-
-/// Отказ API ProtonVPN.
-pub(super) fn api_fail(status: u16, code: u32, error: &str) -> (u16, String) {
-    (status, json!({"Code": code, "Error": error}).to_string())
-}
-
-/// Список из одного сервера `NL-FREE#1` на ключе `key`.
-pub(super) fn nl_logicals(load: u32, key: &str) -> (u16, String) {
-    let row = ("NL-FREE#1", "NL", "Amsterdam", load, 0, 1, "203.0.113.10", key, 1);
-    (200, sample_logicals_json(&[row]))
-}
-
-/// Новый список: один сервер `CH-FREE#9`.
-pub(super) fn ch_logicals(key: &str) -> (u16, String) {
-    let row = ("CH-FREE#9", "CH", "Zurich", 5, 0, 1, "203.0.113.99", key, 1);
-    (200, sample_logicals_json(&[row]))
-}
-
 /// Свой туннель ProtonVPN `id` на ключе `pub_key`, на первом сервере списка.
 pub(super) fn own_proton_tunnel(id: &str, name: &str, pub_key: &str) -> Value {
     proton_tunnel_json(id, name, pub_key, &b64_key(1), "203.0.113.10:51820", true, 1000)
@@ -209,34 +185,4 @@ pub(super) fn seed_owned_proton(h: &H, id: &str, account: ProtonAccount) {
         proton: Some(account),
         ..ModuleData::default()
     });
-}
-
-/// Старт при недоступном API ProtonVPN, пока не взведён `online`: автопродление отказало, проход
-/// исполнителя закончен.
-pub(super) async fn start_with_api_down(
-    h: &mut H,
-    error: &'static str,
-    load: u32,
-) -> (Arc<AtomicUsize>, FetchServer, mpsc::UnboundedReceiver<Recorded>, Running, u64) {
-    let online = Arc::new(AtomicUsize::new(0));
-    let online_in = online.clone();
-    let k1 = b64_key(1);
-    let fs = FetchServer::install(h, move |req| {
-        let url = req["url"].as_str().unwrap_or("");
-        if online_in.load(Ordering::SeqCst) == 0 {
-            return api_fail(503, 503, error);
-        }
-        if url.ends_with("/vpn/v1/certificate") {
-            cert_ok(1_701_200_000i64, 1_701_100_000i64)
-        } else if url.contains("/vpn/v1/logicals") {
-            nl_logicals(load, &k1)
-        } else {
-            panic!("неожиданный запрос: {req}");
-        }
-    });
-    let mut events = h.hits("POST", "/events");
-    let m = h.started().await;
-    wait_event_reason(&mut events, "proton_renew_failed").await;
-    let pass = h.wait_worker_pass(1).await;
-    (online, fs, events, m, pass)
 }

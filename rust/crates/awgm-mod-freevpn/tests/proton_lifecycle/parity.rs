@@ -275,8 +275,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let attempt_in = attempt.clone();
         let k1 = b64_key(1);
         let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") {
+            nl_api(req, 10, &k1, || {
                 let n = attempt_in.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
                     let _ = entered_tx.send(());
@@ -285,11 +284,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
                 } else {
                     cert_ok(1_701_200_000i64, 1_701_100_000i64)
                 }
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(10, &k1)
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
+            })
         });
         let _gate_guard = gate.guard();
 

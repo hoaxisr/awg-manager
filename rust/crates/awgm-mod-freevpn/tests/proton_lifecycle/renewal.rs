@@ -276,19 +276,14 @@ async fn proton_item15_one_shot_deadline_fires_once_and_no_24h_server_ttl() {
     let cert_calls_in = cert_calls.clone();
     let k1 = b64_key(1);
     let fs = FetchServer::install(&mut h, move |req| {
-        let url = req["url"].as_str().unwrap_or("");
-        if url.ends_with("/vpn/v1/certificate") {
+        nl_api(req, 12, &k1, || {
             cert_calls_in.fetch_add(1, Ordering::SeqCst);
             let body: Value = serde_json::from_str(req["body"].as_str().unwrap()).unwrap();
             assert_eq!(body["Mode"], "persistent");
             assert_eq!(body["Duration"], PROTON_CERT_DURATION);
             assert_eq!(body["Renew"], true);
             cert_ok(expires_at + 7 * 86_400, expires_at + 6 * 86_400)
-        } else if url.contains("/vpn/v1/logicals") {
-            nl_logicals(12, &k1)
-        } else {
-            panic!("неожиданный запрос: {req}");
-        }
+        })
     });
 
     let mut ev_rx = h.hits("POST", "/events");
@@ -366,20 +361,7 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
             json!([own_proton_tunnel("t-noloop", "NoLoopA", &pub_key)]),
         );
 
-        let cert_calls = Arc::new(AtomicUsize::new(0));
-        let cert_calls_in = cert_calls.clone();
-        let k1 = b64_key(1);
-        let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") {
-                cert_calls_in.fetch_add(1, Ordering::SeqCst);
-                cert_ok(now + 3_600, now - 10)
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(10, &k1)
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
-        });
+        let (cert_calls, _fs) = counted_cert_api(&mut h, now + 3_600, now - 10);
 
         let mut ev_rx = h.hits("POST", "/events");
         let m = h.started().await;
@@ -427,20 +409,7 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
             json!([own_proton_tunnel("t-noloop", "NoLoopB", &pub_key)]),
         );
 
-        let cert_calls = Arc::new(AtomicUsize::new(0));
-        let cert_calls_in = cert_calls.clone();
-        let k1 = b64_key(1);
-        let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") {
-                cert_calls_in.fetch_add(1, Ordering::SeqCst);
-                cert_ok(now - 500, now - 1500)
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(10, &k1)
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
-        });
+        let (cert_calls, _fs) = counted_cert_api(&mut h, now - 500, now - 1500);
 
         let mut ev_rx = h.hits("POST", "/events");
         let m = h.started().await;

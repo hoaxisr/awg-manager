@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use awgm_devkit::pipe_line;
-use awgm_devkit::rig::call;
+use awgm_devkit::rig::{Running, call};
+use awgm_proto::testkit::Recorded;
 use awgm_mod_freevpn::data::ModuleData;
 use awgm_mod_freevpn::fetch::FetchRoute;
 use awgm_mod_freevpn::module::NAME;
@@ -44,6 +45,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 mod support;
+mod fake_api;
 mod guest;
 mod ownership;
 mod renewal;
@@ -59,6 +61,8 @@ mod clock;
 mod partial_refresh;
 use interaction::{dead_session, endless_scan, get_warp_beside, get_warp_running, sample_warp_account};
 use parity::{apply_proton_puts, proton_target_of, req_count};
-use support::{api_fail, cert_ok, ch_logicals, nl_logicals, seed_proton};
-use support::{own_proton_tunnel, seed_owned_proton, start_with_api_down};
+use common::GateGuard;
+use fake_api::{api_fail, cert_ok, counted_cert_api, expired_token_api, flaky_renew_api};
+use fake_api::{guest_nl_api, nl_api, nl_logicals, start_held_refresh, start_with_api_down};
+use support::{own_proton_tunnel, seed_owned_proton, seed_proton};
 use support::{bytes_to_hex, hex_to_bytes32, mock_pppoe0_wan, other_running_tunnel_json, proton_tunnel_json, sample_logicals_json};

@@ -79,31 +79,8 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         seed_proton(&h, acct);
         mock_pppoe0_wan(&h);
 
-        let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
-        let gate = Gate::new();
-        let gate_in = gate.clone();
-        let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") {
-                api_fail(401, 401, "expired")
-            } else if url.ends_with("/auth/v4/refresh") {
-                let _ = entered_tx.send(());
-                gate_in.wait();
-                (
-                    200,
-                    json!({"Code": 1000, "AccessToken": "at-grace-5s", "RefreshToken": "rt-grace-5s"})
-                        .to_string(),
-                )
-            } else {
-                panic!("после остановки повтор /certificate уходить не должен: {req}");
-            }
-        });
-        let _gate_guard = gate.guard();
-
-        let m = h.started().await;
-        let sock = h.send_and_hold("/api/m/freevpn/proton/refresh", &json!({})).await;
-        recv_timeout(&mut entered_rx, "вход в /auth/v4/refresh").await;
-        drop(sock);
+        let (_fs, gate, _gate_guard, m) =
+            start_held_refresh(&mut h, (200, json!({"Code": 1000, "AccessToken": "at-grace-5s", "RefreshToken": "rt-grace-5s"}) .to_string())).await;
 
         // Останавливаем модуль ПОСРЕДИ `/auth/v4/refresh`, ждём начала остановки и отдаём ответ Proton.
         let _ = m.stop.send(());
@@ -129,27 +106,8 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         seed_proton(&h, acct);
         mock_pppoe0_wan(&h);
 
-        let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
-        let gate = Gate::new();
-        let gate_in = gate.clone();
-        let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") {
-                api_fail(401, 401, "expired")
-            } else if url.ends_with("/auth/v4/refresh") {
-                let _ = entered_tx.send(());
-                gate_in.wait();
-                (200, json!({"Code": 1000, "AccessToken": "late", "RefreshToken": "late"}).to_string())
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
-        });
-        let _gate_guard = gate.guard();
-
-        let m = h.started().await;
-        let sock = h.send_and_hold("/api/m/freevpn/proton/refresh", &json!({})).await;
-        recv_timeout(&mut entered_rx, "вход в зависший /auth/v4/refresh").await;
-        drop(sock);
+        let (_fs, gate, _gate_guard, m) =
+            start_held_refresh(&mut h, (200, json!({"Code": 1000, "AccessToken": "late", "RefreshToken": "late"}).to_string())).await;
 
         let _ = m.stop.send(());
         h.wait_stopping().await;
@@ -183,18 +141,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         seed_proton(&h, acct);
 
         let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") {
-                api_fail(401, 401, "expired")
-            } else if url.ends_with("/auth/v4/refresh") {
-                (
-                    200,
-                    json!({"Code": 1000, "AccessToken": "at-mem-ok", "RefreshToken": "rt-mem-ok"})
-                        .to_string(),
-                )
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
+            expired_token_api(req, || (200, json!({"Code": 1000, "AccessToken": "at-mem-ok", "RefreshToken": "rt-mem-ok"}) .to_string()))
         });
 
         let m = h.started().await;
@@ -244,8 +191,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         let cert_n_in = cert_n.clone();
         let k1 = b64_key(1);
         let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") {
+            nl_api(req, 10, &k1, || {
                 let n = cert_n_in.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
                     let _ = entered_tx.send(());
@@ -255,11 +201,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
                 } else {
                     cert_ok(1_701_200_000i64, 1_701_100_000i64)
                 }
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(10, &k1)
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
+            })
         });
         let _gate_guard = gate.guard();
 
@@ -303,18 +245,11 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         let gate_in = gate.clone();
         let k1 = b64_key(1);
         let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
-                (200, json!({"Code": 1000, "UID": "u-disc", "AccessToken": "a-disc", "RefreshToken": "r-disc"}).to_string())
-            } else if url.ends_with("/vpn/v1/certificate") {
+            guest_nl_api(req, ("u-disc", "a-disc", "r-disc"), 10, &k1, || {
                 let _ = cert_tx.send(());
                 gate_in.wait();
                 cert_ok(1_700_777_000i64, 1_700_700_000i64)
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(10, &k1)
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
+            })
         });
         let _gate_guard = gate.guard();
 

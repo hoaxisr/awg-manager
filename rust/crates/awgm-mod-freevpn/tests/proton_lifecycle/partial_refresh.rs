@@ -22,27 +22,7 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
         seed_proton(&h, acct);
         mock_pppoe0_wan(&h);
 
-        let cert_calls = Arc::new(AtomicUsize::new(0));
-        let log_calls = Arc::new(AtomicUsize::new(0));
-        let cert_in = cert_calls.clone();
-        let log_in = log_calls.clone();
-        let k9 = b64_key(9);
-        let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") {
-                cert_in.fetch_add(1, Ordering::SeqCst);
-                cert_ok(1_701_200_000i64, 1_701_100_000i64)
-            } else if url.contains("/vpn/v1/logicals") {
-                let n = log_in.fetch_add(1, Ordering::SeqCst);
-                if n == 0 {
-                    api_fail(503, 503, "logicals down")
-                } else {
-                    ch_logicals(&k9)
-                }
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
-        });
+        let (cert_calls, log_calls, _fs) = flaky_renew_api(&mut h, None, "logicals down");
 
         let mut ev_rx = h.hits("POST", "/events");
         let m = h.started().await;
@@ -104,31 +84,7 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
         seed_proton(&h, acct);
         mock_pppoe0_wan(&h);
 
-        let cert_calls = Arc::new(AtomicUsize::new(0));
-        let log_calls = Arc::new(AtomicUsize::new(0));
-        let cert_in = cert_calls.clone();
-        let log_in = log_calls.clone();
-        let k9 = b64_key(9);
-        let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") {
-                let n = cert_in.fetch_add(1, Ordering::SeqCst);
-                if n == 0 {
-                    api_fail(503, 503, "cert offline")
-                } else {
-                    cert_ok(1_701_200_000i64, 1_701_100_000i64)
-                }
-            } else if url.contains("/vpn/v1/logicals") {
-                let n = log_in.fetch_add(1, Ordering::SeqCst);
-                if n == 0 {
-                    api_fail(503, 503, "logicals offline")
-                } else {
-                    ch_logicals(&k9)
-                }
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
-        });
+        let (cert_calls, log_calls, _fs) = flaky_renew_api(&mut h, Some("cert offline"), "logicals offline");
 
         let mut ev_rx = h.hits("POST", "/events");
         let m = h.started().await;

@@ -92,16 +92,9 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
 
         let k1 = b64_key(1);
         let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
-                (200, json!({"Code": 1000, "UID": "u3", "AccessToken": "a3", "RefreshToken": "r3"}).to_string())
-            } else if url.ends_with("/vpn/v1/certificate") {
+            guest_nl_api(req, ("u3", "a3", "r3"), 10, &k1, || {
                 cert_ok(1_700_700_000i64, 1_700_610_000i64)
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(10, &k1)
-            } else {
-                panic!("неожиданный вызов: {req}");
-            }
+            })
         });
 
         let mut ev_rx = h.hits("POST", "/events");

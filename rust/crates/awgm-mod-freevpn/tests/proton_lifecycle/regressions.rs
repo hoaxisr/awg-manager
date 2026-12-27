@@ -282,16 +282,9 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
         let k1 = b64_key(1);
         let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
-                (200, json!({"Code": 1000, "UID": "u-man", "AccessToken": "a-man", "RefreshToken": "r-man"}).to_string())
-            } else if url.ends_with("/vpn/v1/certificate") {
+            guest_nl_api(req, ("u-man", "a-man", "r-man"), 10, &k1, || {
                 cert_ok(1_700_700_000i64, 1_700_600_000i64)
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(10, &k1)
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
+            })
         });
 
         let m = h.started().await;
@@ -321,27 +314,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         seed_proton(&h, acct);
         mock_pppoe0_wan(&h);
 
-        let cert_calls = Arc::new(AtomicUsize::new(0));
-        let log_calls = Arc::new(AtomicUsize::new(0));
-        let cert_in = cert_calls.clone();
-        let log_in = log_calls.clone();
-        let k9 = b64_key(9);
-        let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") {
-                cert_in.fetch_add(1, Ordering::SeqCst);
-                cert_ok(1_701_200_000i64, 1_701_100_000i64)
-            } else if url.contains("/vpn/v1/logicals") {
-                let n = log_in.fetch_add(1, Ordering::SeqCst);
-                if n == 0 {
-                    api_fail(503, 503, "logicals down")
-                } else {
-                    ch_logicals(&k9)
-                }
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
-        });
+        let (cert_calls, log_calls, _fs) = flaky_renew_api(&mut h, None, "logicals down");
 
         let mut ev_rx = h.hits("POST", "/events");
         let m = h.started().await;
@@ -472,18 +445,11 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let gate_in = gate.clone();
         let k1 = b64_key(1);
         let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
-                (200, json!({"Code": 1000, "UID": "u-sel", "AccessToken": "a-sel", "RefreshToken": "r-sel"}).to_string())
-            } else if url.ends_with("/vpn/v1/certificate") {
+            guest_nl_api(req, ("u-sel", "a-sel", "r-sel"), 10, &k1, || {
                 let _ = cert_tx.send(());
                 gate_in.wait();
                 cert_ok(1_700_700_000i64, 1_700_600_000i64)
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(10, &k1)
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
+            })
         });
         let _gate_guard = gate.guard();
 
