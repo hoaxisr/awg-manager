@@ -591,13 +591,12 @@ pub(in crate::ndms) mod tests {
         assert_eq!(accepts.load(SeqCst), 2);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn rci_queue_wait_bounded_and_unsent() {
+    /// Сервер читает запросы и не отвечает, соединения держит. Счётчик принятых запросов.
+    async fn mute_server() -> (SocketAddr, Arc<AtomicUsize>) {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         let seen = Arc::new(AtomicUsize::new(0));
         let n = seen.clone();
-        // Ни на что не отвечает; соединения держит до конца теста.
         tokio::spawn(async move {
             loop {
                 let (mut s, _) = l.accept().await.unwrap();
@@ -609,16 +608,26 @@ pub(in crate::ndms) mod tests {
                 });
             }
         });
-        let c = RciConfig { timeout: Duration::from_secs(30), queue_timeout: Duration::from_secs(5), ..cfg(addr) };
-        let (timeout, queue_timeout) = (c.timeout, c.queue_timeout);
-        let rci = spawn(c);
-        let first = tokio::spawn({
-            let rci = rci.clone();
-            async move { rci.get("show/running-config/").await }
-        });
+        (addr, seen)
+    }
+
+    /// Первый запрос ушёл на немой сервер и висит: очередь занята им.
+    async fn occupy(rci: &Rci, seen: &AtomicUsize) -> tokio::task::JoinHandle<Result<serde_json::Value, RciError>> {
+        let rci = rci.clone();
+        let first = tokio::spawn(async move { rci.get("show/running-config/").await });
         while seen.load(SeqCst) == 0 {
             tokio::task::yield_now().await;
         }
+        first
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rci_queue_wait_bounded_and_unsent() {
+        let (addr, seen) = mute_server().await;
+        let c = RciConfig { timeout: Duration::from_secs(30), queue_timeout: Duration::from_secs(5), ..cfg(addr) };
+        let (timeout, queue_timeout) = (c.timeout, c.queue_timeout);
+        let rci = spawn(c);
+        let first = occupy(&rci, &seen).await;
         let t0 = Instant::now();
         let e = rci.get("show/version/").await.unwrap_err();
         assert!(matches!(e, RciError::Timeout { stage: Stage::Queue, .. }), "{e:?}");
@@ -633,30 +642,10 @@ pub(in crate::ndms) mod tests {
     // владелец его не шлёт. Мутация: без проверки `start` → второй запрос уходит, красный.
     #[tokio::test(start_paused = true)]
     async fn rci_dropped_queued_request_not_sent() {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap();
-        let seen = Arc::new(AtomicUsize::new(0));
-        let n = seen.clone();
-        tokio::spawn(async move {
-            loop {
-                let (mut s, _) = l.accept().await.unwrap();
-                let n = n.clone();
-                tokio::spawn(async move {
-                    while read_req(&mut s).await.is_some() {
-                        n.fetch_add(1, SeqCst);
-                    }
-                });
-            }
-        });
+        let (addr, seen) = mute_server().await;
         let c = RciConfig { timeout: Duration::from_secs(30), queue_timeout: Duration::from_secs(45), ..cfg(addr) };
         let rci = spawn(c);
-        let first = tokio::spawn({
-            let rci = rci.clone();
-            async move { rci.get("show/running-config/").await }
-        });
-        while seen.load(SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
+        let first = occupy(&rci, &seen).await;
         let queued = tokio::spawn({
             let rci = rci.clone();
             async move { rci.get("show/version/").await }
