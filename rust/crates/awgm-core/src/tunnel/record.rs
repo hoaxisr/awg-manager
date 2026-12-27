@@ -22,7 +22,7 @@ mod edit;
 mod validate;
 
 pub use edit::{EnabledProof, create, disable_external, edit, enable_external, enabled_proof, remove, set_enabled};
-pub(in crate::tunnel) use edit::{set_creating, set_dns, set_endpoint_route, set_link, set_stale, set_working};
+pub(in crate::tunnel) use edit::{release, set_creating, set_dns, set_endpoint_route, set_link, set_stale, set_working};
 pub use validate::public_key;
 pub(in crate::tunnel) use validate::{is_endpoint, is_keepalive, is_key, is_prefix};
 

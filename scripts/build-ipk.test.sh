@@ -56,9 +56,19 @@ unpack() { # IPK из $T/out → $T/x/{data.tar.gz,control/}
 field() { sed -n "s/^$1: //p" "$T/x/control/control"; }
 
 # Пути ядра — из его констант: разъехались с пакетом — красный.
-const() { sed -n "s/.*const $1: &str = \"\/\(.*\)\";/\1/p" "$ROOT/rust/crates/awgm-core/src/module/disk.rs"; }
+SRC="$ROOT/rust/crates/awgm-core/src"
+const() { sed -n "s/.*const $1: &str = \"\/\(.*\)\";/\1/p" "$SRC/module/disk.rs" "$SRC/run/leftovers.rs"; }
+# Список путей: элемент — строка или имя константы.
+consts() {
+    local i
+    for i in $(sed -n "s/^pub const $1: .* = &\[\(.*\)\];/\1/p" "$SRC/run/leftovers.rs" | tr -d ' "' | tr ',' ' '); do
+        if [[ "$i" == /* ]]; then echo "${i#/}"; else const "$i"; fi
+    done | sort
+}
 KMOD="$(const KMOD_DIR)" UI="$(const UI_DIR)" CATALOG="$(const CATALOG_FILE)"
 [[ -n "$KMOD" && -n "$UI" && -n "$CATALOG" ]] || fail "нет констант путей в disk.rs"
+PACKAGE_FILES="$(consts PACKAGE_FILES)" PACKAGE_DIRS="$(consts PACKAGE_DIRS)"
+[[ -n "$PACKAGE_FILES" && -n "$PACKAGE_DIRS" ]] || fail "нет списков пакета в leftovers.rs"
 
 # layout_matches_b2: ровно эти файлы — ни Go-бинаря, ни хуков NDMS, ни модулей чужой архитектуры.
 # Мутации: лишний install в build-ipk.sh; выбор .ko без сверки архитектуры → красный.
@@ -69,7 +79,8 @@ for arch in mipsel-3.4 mips-3.4 aarch64-3.10; do
     # Имя файла без `~`: GitHub переименовал бы вложение. Мутация: убрать замену → красный.
     eq "имя IPK" "$(ls "$T/out")" "awg-manager_3.0.0-beta1+r5_${arch}-kn.ipk"
     unpack
-    eq "$arch: файлы" "$(tar -tzf "$T/x/data.tar.gz" | grep -v '/$' | sed 's|^\./||' | sort)" "$(sort <<LIST
+    got="$(tar -tzf "$T/x/data.tar.gz" | grep -v '/$' | sed 's|^\./||' | sort)"
+    eq "$arch: файлы" "$got" "$(sort <<LIST
 opt/bin/awgm-core
 opt/bin/awgm-fetch
 opt/etc/init.d/S99awg-manager
@@ -81,6 +92,14 @@ $UI/index.html.gz
 $UI/_app/a.js
 LIST
 )"
+    # При сломанном списке opkg файлы пакета удаляет `cleanup` — по своим спискам. Мутации: убрать файл
+    # или каталог из leftovers.rs; лишний файл там же → красный.
+    rest="$got"
+    for d in $PACKAGE_DIRS; do
+        grep -q "^$d/" <<<"$got" || fail "$arch: в пакете нет каталога $d из PACKAGE_DIRS"
+        rest="$(grep -v "^$d/" <<<"$rest")"
+    done
+    eq "$arch: PACKAGE_FILES" "$PACKAGE_FILES" "$rest"
 done
 eq "версия ipk" "$(cat "$T/x/debian-binary")" 2.0
 
@@ -93,7 +112,7 @@ eq "conffiles" "$(stat -c %s "$T/x/control/conffiles")" 0
 grep -qx "SIZE=$(field Installed-Size)" "$T/x/control/preinst" || fail "preinst: @SIZE@ не подставлен"
 grep -q "^VERSION=3.0.0~beta1+r5 " "$T/x/control/postinst" || fail "postinst: @VERSION@ не подставлен"
 eq "права control" "$(tar -tvzf "$T/x/control.tar.gz" | awk '{print $1, $2, $6}' | sort -k3 | tr '\n' ' ')" \
-    "-rw-r--r-- 0/0 conffiles -rw-r--r-- 0/0 control -rwxr-xr-x 0/0 postinst -rwxr-xr-x 0/0 preinst -rwxr-xr-x 0/0 prerm "
+    "-rw-r--r-- 0/0 conffiles -rw-r--r-- 0/0 control -rwxr-xr-x 0/0 postinst -rwxr-xr-x 0/0 postrm -rwxr-xr-x 0/0 preinst -rwxr-xr-x 0/0 prerm "
 
 # ui_mtime_kept. Мутации: `--mtime=@0` в ipk-pack.sh; cp без --preserve=timestamps → красный.
 eq "время файла ui" "$(tar -tvzf "$T/x/data.tar.gz" --full-time --utc | awk -v f="./$UI/_app/a.js" '$6 == f {print $4, $5}')" \

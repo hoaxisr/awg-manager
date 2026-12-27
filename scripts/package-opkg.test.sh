@@ -33,6 +33,10 @@ echo "{}" >/opt/etc/awg-manager/core.json
 : >"$CALLS"'
 KEPT='opt/etc/awg-manager/core.json
 opt/lib/awg-manager/modules/firc/awgm-mod-firc'
+# Что при удалении снимает настоящий cleanup: модули, а при сломанном списке opkg — и файлы пакета.
+CLEAN='rm -r /opt/lib/awg-manager/modules'
+CLEAN_ALL="$CLEAN /opt/lib/awg-manager/kmod /opt/share/awg-manager/ui
+rm $(files "$T/beta/data" opt | grep -v '/kmod/\|/ui/' | sed 's|^|/|' | tr '\n' ' ')"
 UP2='step opkg update
 step opkg install /repo/2x.ipk
 mkdir -p /opt/etc/awg-manager/tunnels
@@ -79,6 +83,7 @@ calls_are <<LIST
 $BETA prerm upgrade $NEW (диск: $BETA, список: 9)
 core stop
 $NEW preinst upgrade $BETA (диск: $BETA, список: 9)
+$BETA postrm upgrade $NEW (диск: $BETA, список: 9)
 $(started "$NEW")
 LIST
 left_is new "$KEPT"
@@ -87,6 +92,7 @@ eq "opkg" "$(opkg_has)" "$NEW install user installed список: 9"
 begin remove beta "${DEPS[@]}"
 box <<S
 $UP
+echo '$CLEAN' >/cleanup
 step opkg remove awg-manager
 S
 calls_are <<LIST
@@ -94,11 +100,45 @@ calls_are <<LIST
 $BETA prerm remove (диск: $BETA, список: 9)
 core stop
 core cleanup
+$BETA postrm remove (диск: -, список: нет)
   код 0
 LIST
-eq "остались данные (модули снимает cleanup, здесь он — заглушка)" "$(ours)" "$KEPT"
+eq "остались данные" "$(ours)" "${KEPT%%$'\n'*}"
 eq "opkg" "$(opkg_has)" "список: нет"
-note "каталоги: $(dirs)"
+eq "каталоги" "$(dirs)" "opt/etc/awg-manager "
+
+# prerm remove идёт раньше распаковки: удали cleanup устанавливаемый файл — пакета не останется. Его имя в
+# эту минуту — в аргументах opkg, по ним cleanup его и оставляет.
+IPK=/opt/tmp/awg-manager_$NEW.ipk
+reinstall_from_file() { # $1 = сценарий, $2 = что ещё делает cleanup
+    begin "$1" beta new "${DEPS[@]}"
+    box <<S
+$UP
+cp /repo/new.ipk $IPK
+cat >/cleanup <<'C'
+$CLEAN
+for p in /proc/[0-9]*; do tr '\0' '\n' <\$p/cmdline | grep -qx $IPK && echo "файл назван процессом" >>"\$CALLS" && break; done
+$2
+C
+step opkg install --force-reinstall $IPK
+S
+}
+reinstall_from_file reinstall_from_file ''
+calls_are <<LIST
+\$ opkg install --force-reinstall $IPK
+$BETA prerm remove (диск: $BETA, список: 9)
+core stop
+core cleanup
+файл назван процессом
+$BETA postrm remove (диск: -, список: нет)
+$NEW preinst install (диск: -, список: нет)
+$(started "$NEW")
+LIST
+left_is new "${KEPT%%$'\n'*}
+${IPK#/}"
+reinstall_from_file reinstall_file_erased "rm $IPK"
+eq "без файла пакета нет" "$(ours)" "${KEPT%%$'\n'*}"
+note "opkg: $(opkg_has); код:$(tail -1 <<<"$GOT")"
 
 # Поверх 2.x: отказ до распаковки, 2.x снова работает, файлы и данные прежние.
 refused_over_2x() { # $1 = сценарий, $2 = образец отказа, $3 = пакет — причина отказа (есть не всегда)
@@ -163,6 +203,7 @@ calls_are <<LIST
 $BETA prerm upgrade $NEW (диск: $BETA, список: 9)
 core stop
 $NEW preinst upgrade $BETA (диск: $BETA, список: 9)
+$BETA postrm upgrade $NEW (диск: $BETA, список: 9)
 $(started "$NEW")
 LIST
 left_is big2 "$KEPT"
@@ -227,7 +268,8 @@ eq "список opkg" "$(cat "$R/opt/lib/opkg/info/awg-manager.list")" /opt/sha
 note "opkg: $(opkg_has)"
 cp -a "$R" "$T/refused"
 CASE=prerm_upgrade_fails:remove
-box <<'S'
+box <<S
+echo '$CLEAN_ALL' >/cleanup
 step opkg remove awg-manager
 S
 calls_are <<LIST
@@ -235,9 +277,11 @@ calls_are <<LIST
 $BETA prerm remove (диск: $BETA, список: 1)
 core stop
 core cleanup
+$BETA postrm remove (диск: -, список: нет)
   код 0
 LIST
-note "opkg: $(opkg_has); осталось:" $(ours)
+eq "остались данные" "$(ours) $(dirs)" "${KEPT%%$'\n'*} opt/etc/awg-manager "
+note "opkg: $(opkg_has)"
 rm -rf "$R"
 mv "$T/refused" "$R"
 CASE=prerm_upgrade_fails:upgrade

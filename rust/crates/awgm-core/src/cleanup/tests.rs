@@ -1,9 +1,12 @@
 //! Тесты `awgm-core cleanup`.
 
 use super::*;
+use crate::sys::exec::Recorder;
 use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir};
 use serde_json::json;
 use std::sync::Mutex;
+
+mod tunnels;
 
 pub(super) fn put(p: PathBuf, text: &str) -> PathBuf {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -61,12 +64,29 @@ async fn cleanup_env() -> (TmpDir, Arc<FakeNdms>, Arc<Tokens>, NdmsConfig) {
         f: f.clone(),
         spool: spool.clone(),
     });
-    let lock = Arc::new(SpoolLock::take(spool).unwrap());
-    let mut cfg = ndms_config(&t.join("root"), Some(f.addr()), Some(Firmware { major: 5, minor: 2 }), lock);
+    let cfg = config(&t, &tokens);
+    (t, f, tokens, cfg)
+}
+
+/// Канал одного запуска: замок в нём свой.
+fn config(t: &TmpDir, tokens: &Arc<Tokens>) -> NdmsConfig {
+    let lock = Arc::new(SpoolLock::take(tokens.spool.clone()).unwrap());
+    let mut cfg = ndms_config(&t.join("root"), Some(tokens.f.addr()), Some(Firmware { major: 5, minor: 2 }), lock);
     cfg.rci.ndmc = Some(tokens.clone());
     cfg.rci.timeout = Duration::from_secs(1 << 20);
     cfg.rci.queue_timeout = cfg.rci.timeout;
-    (t, f, tokens, cfg)
+    cfg
+}
+
+/// Запись туннеля в `core.json`; `owned` — что числится за ним в системе.
+fn tunnel_record(name: &str, backend: &str, owned: serde_json::Value) -> serde_json::Value {
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    json!({
+        "name": name, "enabled": true, "backend": backend, "defaultRoute": false, "wan": "auto",
+        "interface": {"privateKey": key, "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [],
+            "awg": {"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0, "h1": "", "h2": "", "h3": "", "h4": ""}},
+        "peer": {"publicKey": key, "endpoint": "192.0.2.1:51820", "allowedIps": ["0.0.0.0/0"]}, "createdAt": 1, "owned": owned
+    })
 }
 
 // NDMS отвечает медленно, а на сохранение молчит: у сохранения своя граница, а не остаток общей.
@@ -82,7 +102,7 @@ async fn cleanup_final_save_own_bound() {
     f.list_delay(Duration::from_secs(40));
     f.rule("configuration", Reply::Delay(Duration::from_secs(1 << 19), Box::new(Reply::Ok)));
     let begun = Instant::now();
-    let r = tokio::time::timeout(Duration::from_secs(1 << 18), cleanup_with(&t.join("data"), &t.join("root"), cfg)).await;
+    let r = tokio::time::timeout(Duration::from_secs(1 << 18), cleanup_with(&t.join("data"), &t.join("root"), cfg, Arc::new(Recorder::default()))).await;
     let e = r.expect("cleanup завис").unwrap_err();
     assert!(e.contains("могла не попасть во флеш"), "{e}");
     let s = saves(&f);
@@ -109,7 +129,7 @@ async fn cleanup_reports_files_removed_after_refusal() {
     std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
     let denied = std::fs::File::create(ro.join("y")).is_err();
     log::take_lines();
-    let r = cleanup_with(&t.join("data"), &t.join("root"), cfg).await;
+    let r = cleanup_with(&t.join("data"), &t.join("root"), cfg, Arc::new(Recorder::default())).await;
     let lines = log::take_lines();
     if denied {
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -129,7 +149,7 @@ async fn cleanup_reports_files_removed_after_refusal() {
 #[tokio::test(start_paused = true)]
 async fn cleanup_revokes_own_tokens_after_save_under_lock() {
     let (t, _f, tokens, cfg) = cleanup_env().await;
-    cleanup_with(&t.join("data"), &t.join("root"), cfg).await.unwrap();
+    cleanup_with(&t.join("data"), &t.join("root"), cfg, Arc::new(Recorder::default())).await.unwrap();
     assert_eq!(*tokens.list.lock().unwrap(), [(2, "xkeen"), (4, "awg-manager")]);
     let cmds = tokens.cmds.lock().unwrap();
     let last = |id: u32| cmds.iter().find(|(c, ..)| *c == format!("authentication token delete {id}")).unwrap().1;
@@ -144,7 +164,7 @@ async fn cleanup_revokes_own_tokens_after_save_under_lock() {
 async fn cleanup_token_refusal_is_failure() {
     let (t, _f, tokens, cfg) = cleanup_env().await;
     *tokens.stuck.lock().unwrap() = Some(3);
-    let e = cleanup_with(&t.join("data"), &t.join("root"), cfg).await.unwrap_err();
+    let e = cleanup_with(&t.join("data"), &t.join("root"), cfg, Arc::new(Recorder::default())).await.unwrap_err();
     assert!(e.starts_with("токен awgm-core-cli 3: ") && !e.contains("AAAA"), "{e}");
     assert_eq!(*tokens.list.lock().unwrap(), [(2, "xkeen"), (3, "awgm-core-cli"), (4, "awg-manager")]);
 }
@@ -154,7 +174,7 @@ async fn cleanup_token_refusal_is_failure() {
 async fn cleanup_old_firmware_runs_no_ndmc() {
     let (t, _f, tokens, mut cfg) = cleanup_env().await;
     cfg.rci.firmware = Some(Firmware { major: 5, minor: 1 });
-    cleanup_with(&t.join("data"), &t.join("root"), cfg).await.unwrap();
+    cleanup_with(&t.join("data"), &t.join("root"), cfg, Arc::new(Recorder::default())).await.unwrap();
     assert!(tokens.cmds.lock().unwrap().is_empty());
 }
 
@@ -172,13 +192,7 @@ async fn cleanup_does_not_start_modules_or_tunnels() {
     // Поднятый WAN: без него супервизор туннель не запускает.
     f.rule(r#""name":"PPPoE0""#, Reply::Raw(r#"{"show":{"interface":{"system-name":"ppp0"}}}"#));
     std::fs::create_dir_all(t.join("root/sys/class/net/ppp0")).unwrap();
-    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    put(t.join("data/core.json"), &json!({"schema": 1, "tunnels": {"t-aaaaaa": {
-        "name": "tun", "enabled": true, "backend": "nativewg", "defaultRoute": false, "wan": "auto",
-        "interface": {"privateKey": key, "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [],
-            "awg": {"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0, "h1": "", "h2": "", "h3": "", "h4": ""}},
-        "peer": {"publicKey": key, "endpoint": "192.0.2.1:51820", "allowedIps": ["0.0.0.0/0"]}, "createdAt": 1
-    }}}).to_string());
+    put(t.join("data/core.json"), &json!({"schema": 1, "tunnels": {"t-aaaaaa": tunnel_record("tun", "nativewg", json!({}))}}).to_string());
     let wait = "echo > \"$D/at\"; read x < \"$D/gate\"; [ ! -e \"$D/root/var/run/awgm-core/mod-bb.lock\" ] || echo bb >> \"$D/runs\"";
     for (name, hook, iface) in [("aa", wait, "Wireguard8"), ("bb", "exit 0", "Wireguard9")] {
         let home = t.join("root/opt/lib/awg-manager/modules").join(name);
@@ -211,7 +225,7 @@ async fn cleanup_does_not_start_modules_or_tunnels() {
         drop(clock);
     };
     let (data, root) = (t.join("data"), t.join("root"));
-    let mut clean = std::pin::pin!(cleanup_with(&data, &root, cfg));
+    let mut clean = std::pin::pin!(cleanup_with(&data, &root, cfg, Arc::new(Recorder::default())));
     tokio::select! {
         biased;
         () = hook => clean.await.unwrap(),

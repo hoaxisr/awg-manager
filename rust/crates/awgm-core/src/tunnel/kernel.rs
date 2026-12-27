@@ -6,6 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use awgm_proto::ndms::IfaceClass;
 use serde_json::Value;
 
 use super::conf;
@@ -19,6 +20,7 @@ use crate::data::CoreData;
 use crate::ndms::facade::{CreateError, Created, Flight};
 use crate::ndms::forms::tolerate_file_exists;
 use crate::ndms::ifaces::Iface;
+use crate::ndms::save::RemovalHold;
 use crate::ndms::write::{Tolerate, WriteError, tolerate_none};
 use crate::sys::exec::{AWG, Cmd, ExecError, IP, Output, Runner};
 use crate::store::UpdateError;
@@ -30,7 +32,7 @@ mod teardown;
 
 pub(super) use bring_up::drop_dns;
 pub use teardown::forget_link;
-pub(super) use teardown::{has_v6, v4};
+pub(super) use teardown::{drop_iface, has_v6, leave, remove_labelled, remove_stray, v4};
 use create::start_steps;
 use teardown::remove_steps;
 use teardown::renew_port_steps;

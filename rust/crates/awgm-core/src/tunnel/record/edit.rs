@@ -202,6 +202,12 @@ pub(in crate::tunnel) fn set_link(d: &mut CoreData, id: &TunnelId, l: Option<Lin
     Ok(())
 }
 
+/// Туннель снят с роутера (`uninstall`): намерение и настройки остаются — следующее ядро поднимет его заново.
+pub(in crate::tunnel) fn release(d: &mut CoreData, id: &TunnelId) -> Result<(), RecordError> {
+    record_mut(d, id)?.owned = Owned::default();
+    Ok(())
+}
+
 pub(in crate::tunnel) fn set_creating(d: &mut CoreData, id: &TunnelId, name: Option<String>) -> Result<(), RecordError> {
     record_mut(d, id)?.owned.creating = name;
     Ok(())

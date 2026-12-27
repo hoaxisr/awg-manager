@@ -7,7 +7,7 @@ use std::net::{IpAddr, SocketAddr};
 use serde_json::Value;
 
 use super::conf;
-use super::kernel::{self, Op, Started, confirm, drop_dns, may_apply, tunnel};
+use super::kernel::{self, Op, Started, confirm, drop_dns, drop_iface, may_apply, remove_labelled, tunnel};
 use super::link::{self, Link};
 use super::own::{self, Claim, OwnedIface, Psk};
 use super::peer::{self, allowed_ips, ndms_net, via_of, wg_endpoint};
@@ -383,7 +383,10 @@ async fn teardown(op: &mut Op<'_>, own: &OwnedIface, last: bool) -> Result<(), R
 async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     let w = op.w;
     let snap = w.store.get();
-    let Some(l) = tunnel(&snap, op.id)?.link() else { return drop_dns(op, None).await };
+    let Some(l) = tunnel(&snap, op.id)?.link() else {
+        drop_dns(op, None).await?;
+        return remove_labelled(op).await;
+    };
     // Записи нет — `no interface` не шлём: по отсутствующей он даёт E в журнале роутера.
     let Some(own) = claim(op, l).await? else {
         drop_dns(op, None).await?;
@@ -392,13 +395,7 @@ async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     // После последней проверки, способной отказать без команд (B10).
     let hold = w.ndms.saver().hold_for_removal().await;
     teardown(op, &own, false).await?;
-    // Порядок B9: `ip global` (ставим при создании) — до `no interface`. Без него снос
-    // поднятой давал E «L3Base: unable to find WireguardN» (стенд 21.12); снятие
-    // отсутствующего тихое (стенд 5.02.C.2, задача 2).
-    op.write(&own.no_ip_global(), tolerate_none).await?;
-    op.mark();
-    w.ndms.remove(own.id(), &hold).await?;
-    drop(hold);
+    drop_iface(op, &own, hold).await?;
     op.save(|d, id| record::set_link(d, id, None)).await
 }
 

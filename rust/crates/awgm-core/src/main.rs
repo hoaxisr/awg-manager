@@ -67,19 +67,15 @@ use ndms::hooks::{self, NDM_DIR, SpoolLock};
 use ndms::token::{self, SysNdmc, TOKEN_DESCRIPTION};
 use ndms::transport::RciConfig;
 use ndms::write::escape;
-use run::{crash, notify::{self, Notice}};
+use run::{crash, leftovers, notify::{self, Notice}};
 use server::Server;
 use store::StoreHandle;
 use sys::clock::{boot_secs, unix_now};
-use sys::exec::{EXEC_TIMEOUT, SysRunner};
+use sys::exec::{EXEC_TIMEOUT, Runner, SysRunner};
 use sys::nginx::Nginx;
 use sys::kmod::Kmod;
-use sys::wgnl::Netlink;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
-use tunnel::checks::Checks;
-use tunnel::probe::NetProbe;
-use tunnel::route::SysResolve;
 use tunnel::supervisor;
 use tunnel::world::World;
 
@@ -377,20 +373,7 @@ pub(crate) async fn serve_with(
     }
     let system = Arc::new(http::System { release: env.release.clone(), started: unix_now(), crash: crash::read(&env.paths.run) });
     let bus = env.bus.clone();
-    let w = World {
-        ndms: running.ndms.clone(),
-        store: env.store,
-        run: Arc::new(SysRunner { timeout: EXEC_TIMEOUT }),
-        dns: Arc::new(SysResolve),
-        probe: Arc::new(NetProbe::new(Arc::new(SysResolve))),
-        checks: Checks::default(),
-        wg: Arc::new(Netlink),
-        kmod: Arc::new(env.kmod),
-        sysfs,
-        proc: env.proc,
-        release: env.release,
-        bus: env.bus,
-    };
+    let w = World::system(running.ndms.clone(), env.store, env.kmod, (sysfs, env.proc), env.release, env.bus);
     // Задача кончается вместе с хранилищем: держит только приёмник снимков.
     tunnel::events::spawn(w.store.subscribe(), w.bus.clone());
     let (ndms, store, proc) = (w.ndms.clone(), w.store.clone(), w.proc.clone());

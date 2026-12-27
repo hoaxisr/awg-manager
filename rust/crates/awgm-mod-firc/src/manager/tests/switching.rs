@@ -4,6 +4,7 @@ use super::super::*;
 use super::fixture::*;
 use serde_json::json;
 use std::fs;
+use std::time::Duration;
 
 // B7/B9/B10/B32: enable требует владельца AWGM и готовый пакет, берёт право
 // через /exclusive, ставит метку и запускает fircd; повтор не запускает второй.
@@ -152,9 +153,12 @@ async fn b32_disable_refuses_user_owner_without_changes() {
 // пределах срока, перехватывает процесс и завершает disable.
 #[tokio::test]
 async fn b6_disable_kills_hung_managed_process_after_bounded_grace() {
-    let fx = Fx::new("disable-hung").await;
+    let fx = Fx::build_custom("disable-hung", None, |t| {
+        t.stop_operation = Duration::from_millis(200);
+    })
+    .await;
     fx.custom_fircd(
-        "printf '1' >&3\nexec 3>&-\ntrap '' TERM\nwhile :; do sleep 0.05; done",
+        "trap '' TERM\nprintf '1' >&3\nexec 3>&-\nwhile :; do sleep 0.05; done",
     );
     fx.adopt().await.unwrap();
     let pid = fx.last_pid();
@@ -205,8 +209,8 @@ async fn b10_restart_launch_failure_keeps_right_and_reports_error() {
     let start = format!(
         "n=0\n[ -f '{}' ] && n=$(cat '{}')\nn=$((n+1))\necho \"$n\" > '{}'\n\
          if [ \"$n\" -gt 1 ]; then exit 7; fi\n\
-         printf '1' >&3\nexec 3>&-\n\
-         trap 'exit 0' TERM\nwhile :; do sleep 0.05; done",
+         trap 'exit 0' TERM\n\
+         printf '1' >&3\nexec 3>&-\nwhile :; do sleep 0.05; done",
         counter.display(),
         counter.display(),
         counter.display()

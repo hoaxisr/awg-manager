@@ -5,17 +5,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::checks::Checks;
-use super::probe::Probe;
+use super::probe::{NetProbe, Probe};
 use super::reason::Reason;
-use super::route::Resolve;
+use super::route::{Resolve, SysResolve};
 use crate::bus::Bus;
 use crate::data::CoreData;
 use crate::ndms::facade::Ndms;
 use crate::ndms::firmware::Release;
 use crate::store::StoreHandle;
-use crate::sys::exec::Runner;
+use crate::sys::exec::{EXEC_TIMEOUT, Runner, SysRunner};
 use crate::sys::kmod::Kmod;
-use crate::sys::wgnl::WgRead;
+use crate::sys::wgnl::{Netlink, WgRead};
 
 /// Что ушло в систему за шаг.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -56,6 +56,26 @@ pub struct World {
     pub bus: Bus,
     pub probe: Arc<dyn Probe>,
     pub checks: Checks,
+}
+
+impl World {
+    /// Настоящая система; `sys` — sysfs и proc.
+    pub fn system(ndms: Ndms, store: StoreHandle<CoreData>, kmod: Kmod, sys: (PathBuf, PathBuf), release: Option<Release>, bus: Bus) -> World {
+        World {
+            ndms,
+            store,
+            run: Arc::new(SysRunner { timeout: EXEC_TIMEOUT }),
+            dns: Arc::new(SysResolve),
+            wg: Arc::new(Netlink),
+            kmod: Arc::new(kmod),
+            sysfs: sys.0,
+            proc: sys.1,
+            release,
+            bus,
+            probe: Arc::new(NetProbe::new(Arc::new(SysResolve))),
+            checks: Checks::default(),
+        }
+    }
 }
 
 /// Мир на `FakeNdms`: канал с читателем spool в `<dir>/spool`, `core.json`, sysfs и proc —

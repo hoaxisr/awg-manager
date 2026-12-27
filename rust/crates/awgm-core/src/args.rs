@@ -77,7 +77,7 @@ pub(crate) fn parse_common(args: &[&str]) -> Option<CommonArgs> {
 pub(super) const DEV_MARKER: &str = "AWGM-DEV-UNSIGNED-MODULES";
 
 /// Системный путь под `--sys-root` (на роутере — `/`, путь не меняется).
-pub(super) fn under(root: &Path, abs: impl AsRef<Path>) -> PathBuf {
+pub(crate) fn under(root: &Path, abs: impl AsRef<Path>) -> PathBuf {
     let abs = abs.as_ref();
     root.join(abs.strip_prefix("/").unwrap_or(abs))
 }
