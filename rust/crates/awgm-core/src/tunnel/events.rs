@@ -51,7 +51,7 @@ mod tests {
 
     /// Следующее событие; срок на приостановленных часах — только против зависания теста.
     async fn next(tap: &mut mpsc::UnboundedReceiver<Arc<Event>>) -> Event {
-        let e = tokio::time::timeout(std::time::Duration::from_secs(60), tap.recv()).await.expect("события нет");
+        let e = awgm_devkit::within("события нет", tap.recv()).await;
         Event::clone(&e.unwrap())
     }
 

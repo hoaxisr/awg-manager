@@ -2,6 +2,7 @@ mod apiclient;
 mod auth;
 mod bus;
 mod cli;
+mod conn;
 mod coresock;
 mod data;
 #[cfg(feature = "dev")]
@@ -10,9 +11,11 @@ mod grant;
 mod guard;
 mod http;
 mod ingress;
+mod listen;
 mod log;
 mod module;
 mod ndms;
+mod server;
 mod sys;
 #[cfg(test)]
 mod testutil;
@@ -20,7 +23,6 @@ mod tunnel;
 mod ui;
 
 use auth::access::Access;
-use auth::limit::Peer;
 use auth::shadow::ShadowFiles;
 use awgm_store as store;
 use std::collections::BTreeSet;
@@ -35,6 +37,7 @@ use std::time::Duration;
 use awgm_proto::catalog::Catalog;
 use awgm_proto::{CORE_SOCK_FILE, RUN_DIR, SPOOL_DIR};
 use cli::{CLI_TOKEN_DESCRIPTION, USAGE};
+use conn::{Conns, Limits, NOFILE_NEED, Nofile};
 use coresock::CoreSock;
 use data::{CORE_SCHEMA, CoreData};
 #[cfg(feature = "dev")]
@@ -57,6 +60,7 @@ use ndms::hooks::{self, NDM_DIR, SpoolLock};
 use ndms::token::{self, SysNdmc, TOKEN_DESCRIPTION};
 use ndms::transport::RciConfig;
 use ndms::write::escape;
+use server::Server;
 use store::StoreHandle;
 use sys::clock::{boot_secs, unix_now};
 use sys::exec::{EXEC_TIMEOUT, SysRunner};
@@ -64,8 +68,6 @@ use sys::nginx::Nginx;
 use sys::kmod::Kmod;
 use sys::wgnl::Netlink;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tunnel::checks::Checks;
 use tunnel::probe::NetProbe;
@@ -86,7 +88,7 @@ const SHADOW: &str = "/opt/etc/shadow";
 const PASSWD: &str = "/opt/etc/passwd";
 
 struct ServeArgs<'a> {
-    listen: &'a str,
+    listen: Option<&'a str>,
     data_dir: PathBuf,
     rci: Option<&'a str>,
     sys_root: PathBuf,
@@ -95,8 +97,7 @@ struct ServeArgs<'a> {
     modules: Vec<&'a str>,
 }
 
-/// Флаги `serve` парами, каждый не больше раза (`--module` dev-сборки — сколько угодно);
-/// `--listen` обязателен.
+/// Флаги `serve` парами, каждый не больше раза (`--module` dev-сборки — сколько угодно).
 fn parse_serve<'a>(args: &[&'a str]) -> Option<ServeArgs<'a>> {
     let (mut listen, mut data_dir, mut rci, mut sys_root) = (None, None, None, None);
     #[cfg(feature = "dev")]
@@ -115,7 +116,7 @@ fn parse_serve<'a>(args: &[&'a str]) -> Option<ServeArgs<'a>> {
         }
     }
     Some(ServeArgs {
-        listen: listen?,
+        listen,
         data_dir: data_dir.unwrap_or_else(|| PathBuf::from(DATA_DIR)),
         rci,
         sys_root: sys_root.unwrap_or_else(|| PathBuf::from("/")),
@@ -216,49 +217,6 @@ const HTTP_DRAIN_BOUND: Duration = Duration::from_secs(10);
 /// Срок модулей от сигнала: остаток окна `HTTP_DRAIN_BOUND` — серверу `core.sock`, чтобы он
 /// успел закрыть простаивающие соединения и предупреждал только о незакрытых.
 const MODULES_DOWN_BOUND: Duration = Duration::from_secs(9);
-
-/// Сервер в своей задаче: HTTP отвечает и во время старта канала (R001), `core.sock` — пока
-/// останавливаются модули.
-struct Server {
-    task: JoinHandle<std::io::Result<()>>,
-    stop: oneshot::Sender<()>,
-}
-
-impl Server {
-    fn spawn<F>(run: impl FnOnce(oneshot::Receiver<()>) -> F) -> Server
-    where
-        F: Future<Output = std::io::Result<()>> + Send + 'static,
-    {
-        let (stop, rx) = oneshot::channel();
-        Server { task: tokio::spawn(run(rx)), stop }
-    }
-
-    /// Плавная остановка: новых соединений нет, простаивающие закрываются, идущие
-    /// дожидаются — до `deadline`; не успели — задача снимается вместе с ними. `None` —
-    /// граница вышла.
-    async fn stop(self, deadline: Instant) -> Option<std::io::Result<()>> {
-        let _ = self.stop.send(());
-        let abort = self.task.abort_handle();
-        match tokio::time::timeout_at(deadline, self.task).await {
-            Ok(r) => Some(r.unwrap_or_else(|e| Err(std::io::Error::other(e)))),
-            Err(_) => {
-                abort.abort();
-                None
-            }
-        }
-    }
-
-    /// `stop` с итогом для кода выхода: граница вышла — предупреждение, не отказ.
-    async fn stop_logged(self, deadline: Instant, what: &str) -> Result<(), String> {
-        match self.stop(deadline).await {
-            Some(r) => r.map_err(|e| format!("{what}: {e}")),
-            None => {
-                log::warn(format_args!("остановка: соединения {what} не закрылись за {HTTP_DRAIN_BOUND:?} — их не ждём"));
-                Ok(())
-            }
-        }
-    }
-}
 
 /// Остановка серверов, установщика и модулей по причине (сигнал, конец читателя spool).
 /// Установщику и модулям — команда сразу обоим и общее окно: идущий хук удаления снимает
@@ -370,7 +328,10 @@ fn fetch_bin() -> Result<PathBuf, String> {
 
 async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     // Отказ — до любых действий.
-    let listen: SocketAddrV4 = a.listen.parse().map_err(|_| format!("--listen {}: нужен IPv4-адрес с портом", a.listen))?;
+    let fixed = a
+        .listen
+        .map(|v| v.parse::<SocketAddrV4>().ok().filter(|a| !a.ip().is_unspecified()).ok_or_else(|| format!("--listen {v}: нужен IPv4-адрес с портом, не 0.0.0.0")))
+        .transpose()?;
     let rci_addr = a.rci.map(|v| v.parse::<SocketAddr>().map_err(|e| format!("--rci {v}: {e}"))).transpose()?;
     let root = &a.sys_root;
     let run = under(root, RUN_DIR);
@@ -427,7 +388,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let mut term = signal(SignalKind::terminate()).map_err(|e| format!("SIGTERM: {e}"))?;
     let mut int = signal(SignalKind::interrupt()).map_err(|e| format!("SIGINT: {e}"))?;
     // Порт — до канала: занятый порт не должен ставить скрипты хуков и трогать NDMS.
-    let l = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("listen {listen}: {e}"))?;
+    let first = listen::first(fixed, &env.store)?;
     // После отказов старта: их строка — первая и единственная.
     if root != Path::new("/") {
         log::warn(format_args!("тестовый режим: системные пути под --sys-root {}", root.display()));
@@ -436,6 +397,9 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     log::warn(format_args!("сборка dev ({DEV_MARKER}): неподписанные модули разрешены"));
     if unknown_release {
         log::warn(format_args!("версия прошивки не прочитана ({}): nativewg и модуль ядра недоступны", components.display()));
+    }
+    if let Nofile::Short { have } = conn::ensure_nofile(NOFILE_NEED) {
+        log::warn(format_args!("дескрипторов процессу доступно {have}, нужно {NOFILE_NEED}: часть соединений может ждать"));
     }
     if let Some(e) = unread {
         log::error(format_args!("каталог модулей {}: {e}; ядро работает без его модулей", modules_dir.display()));
@@ -446,37 +410,37 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
             _ = int.recv() => {}
         }
     };
-    serve_with(l, cfg, env, stop).await
+    serve_with(first, cfg, env, stop).await
 }
 
 /// HTTP, канал NDMS, туннели, `core.sock` и модули до `stop` или до конца читателя хуков.
 /// Порядок: HTTP сразу (до готовности — только `/api/health`, R001) → старт канала (`stop` во
-/// время старта бросает его: Drop читателя снимает spool) → туннели → `core.sock` → модули →
+/// время старта бросает его: Drop читателя снимает spool) → HTTP на адресах интерфейсов → туннели → `core.sock` → модули →
 /// полный API. Остановка — `halt` → остановка туннелей (B23: идущие шаги дожидаются, команд
 /// нет) → сохранение несохранённого и снятие spool. Конец читателя — та же остановка, но
 /// код ≠ 0: без хуков карта молча устаревает (Р6).
 pub(crate) async fn serve_with(
-    l: tokio::net::TcpListener,
+    first: listen::First,
     cfg: NdmsConfig,
     env: TunnelEnv,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
     // Отпускается последним.
     let _lock = cfg.spool.clone();
-    let addr = l.local_addr().map_err(|e| format!("listen: {e}"))?;
-    let what = format!("HTTP {addr}");
+    let what = format!("HTTP {}", first.addr());
     let mut stop = Box::pin(stop);
     let (gated, gate) = http::gated(ui::Ui::new(&env.root));
     let closing = gate.clone();
+    let conns = Conns::new(gated, Limits::PANEL);
+    let listen = listen::spawn(first, env.store.clone(), conns.clone(), env.bus.clone());
+    let listeners = listen.clone();
     let http = Server::spawn(|rx| async move {
-        axum::serve(module::proxy::Clients(l), gated.into_make_service_with_connect_info::<Peer>())
-            .with_graceful_shutdown(async move {
-                let _ = rx.await;
-                closing.close();
-            })
-            .await
+        let _ = rx.await;
+        closing.close();
+        listeners.shutdown().await;
+        conns.drain().await;
+        Ok(())
     });
-    log::info(format_args!("HTTP: {addr}"));
     let files = ShadowFiles { shadow: under(&env.root, SHADOW), passwd: under(&env.root, PASSWD) };
     // До старта канала (он ждёт NDMS до 75 с): служба вне AWGM стартует вместе с роутером и за
     // это время заняла бы замок.
@@ -497,6 +461,7 @@ pub(crate) async fn serve_with(
             return Err(e);
         }
     };
+    listen.attach(running.ndms.ifaces().clone()).await;
     // Каталог модулей не прочитан — модуль, которого не видно, может быть установлен: его право не
     // трогаем, мусор не убираем. Уборка — до запуска модулей.
     if env.modules_read {
@@ -557,7 +522,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone() };
+            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone() };
             gate.open(http::router(app), access.auth.clone(), modules.clone());
             log::info("ядро готово");
             tokio::select! {
@@ -716,6 +681,8 @@ mod tests {
     use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir};
     use serde_json::json;
     use std::sync::Mutex;
+    use tokio::sync::oneshot;
+    use tokio::task::JoinHandle;
     use tokio::time::Instant;
 
     /// Метки `dead_code` (`expect`/`allow`) в коде: файл и строка за меткой.
@@ -860,8 +827,8 @@ mod tests {
         let root = t.join("root");
         std::fs::create_dir_all(root.join("sys/class/net")).unwrap();
         let cfg = ndms_config(&root, Some(f.addr()), None, Arc::new(SpoolLock::take(t.join("spool")).unwrap()));
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap();
+        let l = listen::First::any();
+        let addr = l.addr();
         let (stop, stopped) = oneshot::channel::<()>();
         let env = test_env(t);
         let core = tokio::spawn(async move {
@@ -1094,8 +1061,8 @@ mod tests {
         // Соединения принимает ядро ОС, отвечать некому.
         let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let cfg = ndms_config(&root, Some(mute.local_addr().unwrap()), None, Arc::new(SpoolLock::take(t.join("spool")).unwrap()));
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap();
+        let l = listen::First::any();
+        let addr = l.addr();
         let (stop, stopped) = oneshot::channel::<()>();
         let core = tokio::spawn(serve_with(l, cfg, test_env(&t), async move {
             let _ = stopped.await;
@@ -1111,24 +1078,6 @@ mod tests {
         assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
         client.read_to_string(&mut out).await.unwrap();
         assert!(out.starts_with("HTTP/1.1 200") && out.contains("retry: 2000\n\n"), "{out}");
-    }
-
-    // Границы `Server::stop`: зависший сервер снимается ровно по сроку; успевший — его итог.
-    #[tokio::test(start_paused = true)]
-    async fn server_stop_bounded_or_result() {
-        let hung = Server::spawn(|_rx| std::future::pending());
-        let t0 = Instant::now();
-        assert!(hung.stop(t0 + HTTP_DRAIN_BOUND).await.is_none());
-        assert_eq!(t0.elapsed(), HTTP_DRAIN_BOUND);
-        let quick = Server::spawn(|rx| async move {
-            let _ = rx.await;
-            tokio::time::sleep(HTTP_DRAIN_BOUND / 2).await;
-            Err(std::io::Error::other("x"))
-        });
-        let t0 = Instant::now();
-        let r = quick.stop(t0 + HTTP_DRAIN_BOUND).await.unwrap();
-        assert_eq!(r.unwrap_err().to_string(), "x");
-        assert_eq!(t0.elapsed(), HTTP_DRAIN_BOUND / 2);
     }
 
     fn put(p: PathBuf, text: &str) -> PathBuf {
@@ -1289,7 +1238,8 @@ mod tests {
     // `Boot::Run` → `runs` не пуст; супервизор туннелей в `cleanup` → импорт у фейка — красный.
     #[tokio::test(start_paused = true)]
     async fn cleanup_does_not_start_modules_or_tunnels() {
-        use module::{hold_clock, mkfifo};
+        use awgm_devkit::{executable, fifo};
+        use module::hold_clock;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::unix::pipe;
         let (t, f, _tokens, cfg) = cleanup_env().await;
@@ -1312,14 +1262,12 @@ mod tests {
                 "bin": "run.sh", "executors": [], "requires": {"modules": [], "kmod": false},
                 "capabilities": [], "resources": [], "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1
             }).to_string());
-            let src = put(home.join("1/run.src"), &format!("#!/bin/sh\nD='{}'\nif [ \"$1\" = uninstall ]; then\n{hook}\nexit 0\nfi\necho {name} >> \"$D/runs\"\nexec sleep 1000\n", t.display()));
-            // Не этот процесс: копия дескриптора записи в чужом `fork` дала бы ETXTBSY.
-            assert!(std::process::Command::new("install").arg("-m755").arg(&src).arg(home.join("1/run.sh")).status().unwrap().success());
+            executable(&home.join("1/run.sh"), &format!("#!/bin/sh\nD='{}'\nif [ \"$1\" = uninstall ]; then\n{hook}\nexit 0\nfi\necho {name} >> \"$D/runs\"\nexec sleep 1000\n", t.display()));
             std::os::unix::fs::symlink("1", home.join("current")).unwrap();
             f.set_iface(iface, json!({"description": format!("[awgm:{name}/s1]")}));
         }
-        mkfifo(&t.join("at"));
-        mkfifo(&t.join("gate"));
+        fifo(&t.join("at"));
+        fifo(&t.join("gate"));
         // Оба конца открыты здесь: `open` FIFO не ждёт другой стороны, и упавший тест не повиснет на нём.
         let mut both = pipe::OpenOptions::new();
         both.read_write(true);

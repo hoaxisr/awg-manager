@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::num::NonZeroU16;
 use std::ops::RangeInclusive;
 
 use awgm_proto::name::ModuleName;
@@ -22,6 +23,9 @@ pub struct CoreData {
     /// Настройки по умолчанию не пишутся: файл без них остаётся прежним.
     #[serde(default, skip_serializing_if = "Settings::is_default")]
     pub settings: Settings,
+    /// Где слушает панель. По умолчанию не пишется.
+    #[serde(default, skip_serializing_if = "Listen::is_default")]
+    pub listen: Listen,
     #[serde(default)]
     pub tunnels: Records,
     /// Группа взаимоисключения → модуль с правом (`module/exclusive.rs`).
@@ -37,7 +41,7 @@ pub struct CoreData {
 
 impl Default for CoreData {
     fn default() -> Self {
-        Self { schema: CORE_SCHEMA, settings: Settings::default(), tunnels: Records::default(), exclusive: BTreeMap::new(), ports: BTreeMap::new(), publications: Published::default() }
+        Self { schema: CORE_SCHEMA, settings: Settings::default(), listen: Listen::default(), tunnels: Records::default(), exclusive: BTreeMap::new(), ports: BTreeMap::new(), publications: Published::default() }
     }
 }
 
@@ -85,6 +89,38 @@ pub(crate) fn ttl_hours<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error
     let at = |e: &dyn fmt::Display| D::Error::custom(format_args!("settings.auth.sessionTtlHours: {e}"));
     let v = u16::deserialize(d).map_err(|e| at(&e))?;
     if SESSION_TTL_HOURS.contains(&v) { Ok(v) } else { Err(at(&format_args!("{v} вне {}…{}", SESSION_TTL_HOURS.start(), SESSION_TTL_HOURS.end()))) }
+}
+
+/// Порт панели и интерфейсы — по id NDMS; `127.0.0.1` слушается и без них.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "camelCase")]
+pub struct Listen {
+    #[serde(deserialize_with = "listen_port")]
+    pub port: NonZeroU16,
+    #[serde(deserialize_with = "listen_interfaces")]
+    pub interfaces: Vec<String>,
+}
+
+impl Default for Listen {
+    fn default() -> Self {
+        Self { port: const { NonZeroU16::new(2222).unwrap() }, interfaces: vec!["Bridge0".to_owned()] }
+    }
+}
+
+impl Listen {
+    fn is_default(&self) -> bool {
+        *self == Listen::default()
+    }
+}
+
+fn listen_port<'de, D: Deserializer<'de>>(d: D) -> Result<NonZeroU16, D::Error> {
+    NonZeroU16::deserialize(d).map_err(|e| D::Error::custom(format_args!("listen.port: {e}")))
+}
+
+fn listen_interfaces<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let at = |e: &dyn fmt::Display| D::Error::custom(format_args!("listen.interfaces: {e}"));
+    let v = Vec::deserialize(d).map_err(|e| at(&e))?;
+    if v.is_empty() { Err(at(&"список пуст")) } else { Ok(v) }
 }
 
 #[cfg(test)]
@@ -137,6 +173,24 @@ mod tests {
             let r = load(Some(settings)).await;
             assert!(matches!(&r, Err(StoreError::Parse { msg, .. }) if msg.contains(want)), "{:?}", r.err());
         }
+    }
+
+    // Мутация: принять → красный.
+    #[test]
+    fn listen_file_rejects_empty_interfaces() {
+        for (listen, want) in [
+            (json!({"port": 2222, "interfaces": []}), "listen.interfaces: "),
+            (json!({"interfaces": "Bridge0"}), "listen.interfaces: "),
+            (json!({"port": 0}), "listen.port: "),
+            (json!({"port": 65536}), "listen.port: "),
+            (json!({"address": "x"}), "address"),
+        ] {
+            let e = serde_json::from_value::<CoreData>(json!({"schema": CORE_SCHEMA, "listen": listen})).unwrap_err().to_string();
+            assert!(e.contains(want), "{e}");
+        }
+        let v = json!({"port": 2223, "interfaces": ["Bridge0", "Bridge1"]});
+        let d: CoreData = serde_json::from_value(json!({"schema": CORE_SCHEMA, "listen": v})).unwrap();
+        assert_eq!(serde_json::to_value(&d).unwrap()["listen"], v);
     }
 
     // Мутация: производный `Debug` → хэш в выводе, красный.

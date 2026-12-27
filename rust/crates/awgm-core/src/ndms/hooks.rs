@@ -616,7 +616,7 @@ mod tests {
         f.write_all(s.as_bytes()).unwrap();
     }
     async fn recv(rx: &mut mpsc::Receiver<Hook>) -> Hook {
-        tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.expect("нет Hook за 2 с").expect("канал закрыт")
+        awgm_devkit::within("нет Hook", rx.recv()).await.expect("канал закрыт")
     }
     /// Ничего не пришло за 200 мс реального времени (inotify — настоящий, время не подменяем).
     async fn silent(rx: &mut mpsc::Receiver<Hook>) {

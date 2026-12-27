@@ -3,6 +3,7 @@
 //! каталоги копятся, поэтому `TmpDir` удаляется вместе с содержимым и при панике (Drop на раскрутке).
 
 pub mod auth;
+mod host;
 #[cfg(feature = "rig")]
 pub mod rig;
 mod tmp;
@@ -11,9 +12,7 @@ mod wait;
 pub mod wired;
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,6 +21,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+pub use auth::seed_key;
+pub use host::{free_port, spawn_lines};
 pub use tmp::{TmpDir, executable, fifo, pipe, pipe_line};
 pub use wait::{LIMIT, assert_reaped, exit_within, soon, within};
 
@@ -31,23 +32,6 @@ pub const KN1810: &str = include_str!("../../awgm-core/src/ndms/testdata/show_in
 /// Имя файла spool в каталоге хуков; совпадение с ядром держит тест ядра
 /// `testutil_spool_file_name_matches_core`.
 pub const SPOOL_FILE: &str = "ndm-hooks";
-
-/// Выпущенный ключ API: sha256 — в `core.json` каталога `data` (прочее в нём цело), сам ключ — в файле рядом,
-/// путь которого и возвращается. Звать до старта ядра.
-pub fn seed_key(data: &Path) -> PathBuf {
-    const KEY: &str = "awgk_devkit";
-    std::fs::create_dir_all(data).unwrap();
-    let core = data.join("core.json");
-    let mut v = std::fs::read(&core).map_or_else(|_| json!({"schema": 1}), |b| serde_json::from_slice(&b).unwrap());
-    let hash: String = Sha256::digest(KEY).iter().map(|b| format!("{b:02x}")).collect();
-    v["settings"]["auth"]["apiKeyHash"] = hash.into();
-    std::fs::write(&core, v.to_string()).unwrap();
-    let file = data.join("api.key");
-    std::fs::write(&file, format!("{KEY}\n")).unwrap();
-    // Права шире `awgm-core api` не примет.
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    file
-}
 
 /// Строка списка `acl`, открывающая tcp-порт `n` модулю, — как её отдаёт роутер.
 pub fn port_line(acl: &str, module: &str, n: u16) -> Value {

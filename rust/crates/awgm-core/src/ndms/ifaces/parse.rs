@@ -4,7 +4,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use tokio::time::Instant;
 
-use super::{Iface, LIST};
+use super::Iface;
+use super::fetch::LIST;
 use crate::ndms::transport::RciError;
 
 /// Ключ записи — `id` тела, не ключ ответа: порты приходят под `"0".."4"` (F473). Запись

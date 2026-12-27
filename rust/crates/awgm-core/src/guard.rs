@@ -28,7 +28,7 @@ pub enum Class {
 /// `public` — префиксы манифестов: путь равен префиксу или продолжает его через `/`. Путь не `plain_path` не
 /// публичный: модуль получит его как есть, а как разберёт — ядру неизвестно.
 pub fn class(method: &Method, path: &str, public: &[String]) -> Class {
-    if matches!((method.as_str(), path), ("GET", "/api/auth/status") | ("POST", "/api/auth/login" | "/api/auth/logout")) {
+    if matches!((method.as_str(), path), ("GET", "/api/auth/status") | ("POST", "/api/auth/login" | "/api/auth/logout" | "/api/listen/confirm")) {
         return Class::Open;
     }
     let covers = |p: &String| path.strip_prefix(p.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
@@ -549,7 +549,7 @@ mod tests {
     #[test]
     fn guard_open_list_is_exact() {
         let class = |m: &str, p: &str| class(&m.parse().unwrap(), p, &[]);
-        for (m, p) in [("GET", "/api/auth/status"), ("POST", "/api/auth/login"), ("POST", "/api/auth/logout")] {
+        for (m, p) in [("GET", "/api/auth/status"), ("POST", "/api/auth/login"), ("POST", "/api/auth/logout"), ("POST", "/api/listen/confirm")] {
             assert_eq!(class(m, p), Class::Open, "{m} {p}");
         }
         for (m, p) in [
@@ -563,7 +563,7 @@ mod tests {
             ("GET", "/api/auth/status/"),
             ("GET", "/api/auth//status"),
             ("GET", "/api/auth/%73tatus"),
-            ("GET", "/"),
+            ("GET", "/"), ("GET", "/api/listen/confirm"), ("POST", "/api/listen"), ("POST", "/api/listen/confirm/x"),
         ] {
             assert_eq!(class(m, p), Class::Guarded, "{m} {p}");
         }

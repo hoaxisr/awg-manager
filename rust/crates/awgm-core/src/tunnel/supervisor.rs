@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
@@ -32,6 +32,7 @@ use crate::ndms::hooks::{Hook, HookKind};
 use crate::ndms::ifaces::Iface;
 use crate::store::UpdateError;
 use crate::sys::netdev;
+use crate::sys::sync::lock;
 
 /// Старт ядра: столько WAN должен простоять поднятым без переходов, прежде чем лежащие
 /// туннели получат `Boot` (B22). Одиночное ожидание, не повтор.
@@ -159,12 +160,6 @@ pub fn spawn(w: World, hooks: mpsc::Receiver<Hook>, rand: Box<dyn Read + Send>, 
     let main = tokio::spawn(run(x.clone(), rx, notices));
     *lock(&x.jobs) = Some((reader, main));
     Tunnels { x }
-}
-
-/// Мьютексы супервизора не держатся через `await`; отравление — паника в коротком участке
-/// без инвариантов между полями, данные годны.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Tunnels {

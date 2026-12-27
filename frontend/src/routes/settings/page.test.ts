@@ -4,6 +4,12 @@ import { dateFormat, locale } from '$lib/i18n';
 
 const api = vi.hoisted(() => ({ getSettings: vi.fn(), putAuth: vi.fn(), issueKey: vi.fn(), revokeKey: vi.fn() }));
 vi.mock('$lib/api/coreSettings', () => api);
+const listen = vi.hoisted(() => ({ getListen: vi.fn(), putListen: vi.fn() }));
+vi.mock('$lib/api/listen', () => listen);
+const access = vi.hoisted(() => ({ listPublications: vi.fn() }));
+vi.mock('$lib/api/externalAccess', () => access);
+const left = vi.hoisted(() => vi.fn());
+vi.mock('$lib/utils/leave', () => ({ leave: left }));
 const nav = vi.hoisted(() => ({ url: new URL('http://router:2222/settings'), goto: vi.fn(), method: 'router' }));
 vi.mock('$app/state', () => ({
 	page: {
@@ -30,6 +36,18 @@ import Page from './+page.svelte';
 
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 
+const VIEW = {
+	port: 2222,
+	interfaces: ['Bridge0'],
+	addresses: ['127.0.0.1:2222', '192.168.1.1:2222'],
+	pending: null,
+	choices: [
+		{ id: 'Bridge0', label: 'Домашняя сеть', address: '192.168.1.1' },
+		{ id: 'Bridge1', label: 'Гостевая сеть', address: '10.1.30.1' },
+		{ id: 'Bridge2', label: 'Умный дом', address: null },
+	],
+	fixed: false,
+};
 const KEY = 'awgk_0123456789abcdef';
 const server = { sessionTtlHours: 24, apiKey: false };
 
@@ -50,6 +68,8 @@ beforeEach(() => {
 	nav.url = new URL('http://router:2222/settings');
 	nav.method = 'router';
 	Object.assign(server, { sessionTtlHours: 24, apiKey: false });
+	listen.getListen.mockImplementation(async () => structuredClone(VIEW));
+	access.listPublications.mockResolvedValue({ keendns: { configured: true, name: 'example.keenetic.pro' }, items: [], foreign: [] });
 	api.getSettings.mockImplementation(async () => ({ auth: { ...server } }));
 	api.putAuth.mockImplementation(async (v: { sessionTtlHours: number }) => ({ ...Object.assign(server, v) }));
 	api.issueKey.mockImplementation(async () => {
@@ -64,9 +84,14 @@ afterEach(() => {
 });
 
 describe('страница «Настройки панели»', () => {
-	it('три раздела и никаких других', async () => {
+	it('четыре раздела и никаких других', async () => {
 		await shown();
-		expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Язык', 'Вход в панель', 'Ключ API']);
+		expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
+			'Язык',
+			'Вход в панель',
+			'Адрес панели',
+			'Ключ API',
+		]);
 	});
 
 	it('подсказка о логине — по способу входа', async () => {

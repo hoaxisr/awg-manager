@@ -368,22 +368,34 @@ fn serve_log_survives_closed_stderr() {
     assert_eq!(exit_within(child, Duration::from_secs(10)).code(), Some(1));
 }
 
-// Слушаем только адрес IPv4: имени и IPv6 — отказ до любых действий. Мутация: `SocketAddr` вместо
-// `SocketAddrV4` → на `[::]` serve стартует, красный.
+// Слушаем только адрес IPv4, и не все сразу: имени, IPv6 и `0.0.0.0` — отказ до любых действий. Мутации:
+// `SocketAddr` вместо `SocketAddrV4` → на `[::]` serve стартует; без `is_unspecified` → на `0.0.0.0` — красный.
 #[test]
 fn serve_refuses_listen_other_than_ipv4() {
     let (d, f) = (TmpDir::new("listen"), Fake::start());
     let root = sys_root(&d, None);
     let data = d.join("data");
-    for listen in ["localhost:0", "[::]:0", "0.0.0.0"] {
+    for listen in ["localhost:0", "[::]:0", "0.0.0.0", "0.0.0.0:0"] {
         let err = refused(&[
             "serve", "--listen", listen, "--rci", &f.addr.to_string(),
             "--data-dir", data.to_str().unwrap(), "--sys-root", root.to_str().unwrap(),
         ]);
-        assert_eq!(err, format!("E --listen {listen}: нужен IPv4-адрес с портом\n"));
+        assert_eq!(err, format!("E --listen {listen}: нужен IPv4-адрес с портом, не 0.0.0.0\n"));
     }
     assert_eq!(f.requests(), 0);
     assert!(!data.exists(), "каталог данных создан до отказа");
+}
+
+// B5. Адреса из `--listen` у системы нет — ядро не стартует. Мутация: `IP_FREEBIND` и на нём → красный.
+#[test]
+fn serve_refuses_listen_address_system_lacks() {
+    let (d, f) = (TmpDir::new("lacks"), Fake::start());
+    let root = sys_root(&d, None);
+    let err = refused(&[
+        "serve", "--listen", "192.0.2.7:0", "--rci", &f.addr.to_string(),
+        "--data-dir", d.join("data").to_str().unwrap(), "--sys-root", root.to_str().unwrap(),
+    ]);
+    assert!(err.contains("E listen 192.0.2.7:0: "), "{err}");
 }
 
 #[test]

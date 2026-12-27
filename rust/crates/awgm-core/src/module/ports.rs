@@ -688,7 +688,7 @@ mod tests {
     use crate::data::CORE_SCHEMA;
     use crate::grant::granted;
     use crate::sys::listen::tests::{empty, process, socket};
-    use crate::testutil::{FakeNdms, Reply, TmpDir};
+    use crate::testutil::{FakeNdms, Reply, TmpDir, warns};
     use crate::tunnel::world::{World, test_world};
     use awgm_devkit::KN1810;
     use serde_json::{Value, json};
@@ -840,7 +840,7 @@ mod tests {
 
         /// Роутер принял то, чего ждём.
         async fn until(&self, cond: impl Fn(&[crate::testutil::Req]) -> bool) {
-            tokio::time::timeout(std::time::Duration::from_secs(10), self.f.wait_reqs(cond)).await.expect("запроса не было");
+            awgm_devkit::within("запроса не было", self.f.wait_reqs(cond)).await;
         }
 
         /// Состояние и pid модуля `hello`.
@@ -871,11 +871,6 @@ mod tests {
     /// Списки прочитаны не меньше `n` раз.
     fn reads(n: usize) -> impl Fn(&[crate::testutil::Req]) -> bool {
         move |r| r.iter().filter(|q| q.path == "/rci/show/rc/access-list").count() >= n
-    }
-
-    /// Предупреждения с прошлого вызова.
-    fn warns() -> Vec<String> {
-        crate::log::take_lines().into_iter().filter(|l| l.starts_with("W ")).collect()
     }
 
     // Мутации: ключ без сверки с записью; `default` у полей заявки снят; без `deny_unknown_fields`
@@ -1773,12 +1768,12 @@ mod tests {
         std::fs::write(d.join("core.json"), json!({"schema": 1, "ports": {"tcp/2053": {"module": "hello"}, "tcp/2054": {"module": "gone"}}}).to_string()).unwrap();
         let cfg = crate::ndms_config(&root, Some(f.addr()), None, Arc::new(SpoolLock::take(d.join("spool")).unwrap()));
         f.acl(|l, _| l.push(open("_WEBADMIN_PPPoE0", "gone", 2054)));
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l = crate::listen::First::any();
         let hello = crate::module::Found::Broken(crate::module::Broken { name: m("hello"), version: None, reason: "r".into() });
         let env = crate::TunnelEnv { modules: crate::module::Registry::new(vec![hello]).unwrap(), ..crate::test_env(&d) };
         let core = tokio::spawn(crate::serve_with(l, cfg, env, std::future::pending()));
         let bind = json!({"parse": "interface PPPoE0 ip access-group _WEBADMIN_PPPoE0 in"});
-        tokio::time::timeout(std::time::Duration::from_secs(20), f.wait_post(&bind)).await.expect("порт не открыт");
+        awgm_devkit::within("порт не открыт", f.wait_post(&bind)).await;
         assert_eq!(f.acl(|l, _| l.clone()), [open("_WEBADMIN_PPPoE0", "hello", 2053)]);
         // Обычная остановка ждала бы 10 с конца сохранения: шины ndm у фейка нет.
         core.abort();

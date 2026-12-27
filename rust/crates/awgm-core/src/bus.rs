@@ -5,13 +5,15 @@
 //! закрывает шину (`close`): потоки подписчиков кончаются, новых подписок нет.
 
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use awgm_proto::events::CoreEvent;
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
 use tokio::sync::mpsc;
+
+use crate::sys::sync::lock;
 
 /// Буфер подписчика (как `HOOKS_CAP`, П4).
 pub const EVENTS_CAP: usize = 64;
@@ -39,7 +41,7 @@ macro_rules! resources {
     };
 }
 
-resources!(Modules => "modules", Ports => "ports", Publications => "publications", Settings => "settings", Tunnels => "tunnels");
+resources!(Listen => "listen", Modules => "modules", Ports => "ports", Publications => "publications", Settings => "settings", Tunnels => "tunnels");
 
 /// Ключ модуля: только объявленный в его манифесте, а такой начинается с `<имя>.` (`Manifest::parse`) и с
 /// ключом ядра не совпадёт.
@@ -130,12 +132,6 @@ impl Subs {
             }
         }
     }
-}
-
-/// Мьютекс шины не держится через `await`; отравление — паника в коротком участке, список
-/// годен.
-fn lock(m: &Mutex<Subs>) -> MutexGuard<'_, Subs> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Bus {

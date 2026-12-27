@@ -13,7 +13,7 @@ mod sup;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use awgm_proto::CONTRACT;
 use awgm_proto::events::{Dep, ModuleState};
@@ -24,10 +24,11 @@ use tokio::task::JoinHandle;
 
 use crate::bus::{Bus, Event, Resource};
 use crate::log;
+use crate::sys::sync::lock;
 use crate::tunnel::supervisor::Tunnels;
 use sup::Cmd;
 #[cfg(test)]
-pub(crate) use sup::tests::{hold as hold_clock, mkfifo, module as test_module};
+pub(crate) use sup::tests::{hold as hold_clock, module as test_module};
 
 /// Откуда модуль.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,11 +285,6 @@ impl Slot {
 /// Модуль отпущен: состояние прежнее, а «Запустить» снова применимо.
 fn released() -> Event {
     Event::Invalidated { resource: Resource::Modules.into(), reason: "released".to_owned() }
-}
-
-/// Замок не держится через `await`; отравление — паника в коротком участке, данные годны.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Clone)]

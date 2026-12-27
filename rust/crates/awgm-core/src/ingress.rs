@@ -7,13 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
-use std::future::poll_fn;
-use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll, ready};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use awgm_proto::events::ModuleState;
@@ -27,8 +26,6 @@ use axum::http::{Method, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use tokio::io::Interest;
-use tokio::io::unix::AsyncFd;
 use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
@@ -37,6 +34,8 @@ use crate::auth::session;
 use crate::log;
 use crate::module::Modules;
 use crate::module::proxy::{Socket, Watched, keep_body, pumps, set_upgrade, strip, upgrade_of};
+use crate::sys::accept::{self, Acceptor};
+use crate::sys::sync::lock;
 
 /// Адрес входа: на него указывают записи `ip http proxy` (B11).
 pub const ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 9009);
@@ -131,13 +130,8 @@ impl Drop for Slot {
 
 /// Слушатель — здесь, а не у задачи: закрыть его и занять порт снова можно сразу, не дожидаясь её конца.
 struct Live {
-    listener: AsyncFd<TcpListener>,
+    listener: Acceptor,
     accept: JoinHandle<()>,
-}
-
-/// Замок не держится через `await`; отравление — паника в коротком участке, данные годны.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Ingress {
@@ -154,7 +148,7 @@ impl Ingress {
     /// `None` — вход не слушает.
     #[cfg(test)]
     pub fn local_addr(&self) -> Option<SocketAddr> {
-        lock(&self.x.live).as_ref()?.listener.get_ref().local_addr().ok()
+        lock(&self.x.live).as_ref()?.listener.local_addr().ok()
     }
 
     /// Новая таблица. С первым путём адрес занимается, без путей — освобождается; принятые соединения доживают
@@ -166,7 +160,7 @@ impl Ingress {
                 l.accept.abort();
             }
         } else if live.is_none() {
-            let listener = listen(self.x.addr).map_err(|e| format!("порт входа занят: {}: {e}", self.x.addr))?;
+            let listener = Acceptor::bind(self.x.addr).map_err(|e| format!("порт входа занят: {}: {e}", self.x.addr))?;
             *live = Some(Live { listener, accept: tokio::spawn(accept(self.x.clone())) });
         }
         lock(&self.x.down).retain(|d| table.hops().any(|h| h.dest == *d));
@@ -181,28 +175,15 @@ impl Ingress {
     }
 }
 
-fn listen(addr: SocketAddr) -> io::Result<AsyncFd<TcpListener>> {
-    let l = TcpListener::bind(addr)?;
-    l.set_nonblocking(true)?;
-    // SAFETY: слушатель отдан AsyncFd во владение и наружу — только по ссылке: дескриптор не закрывается и не
-    // подменяется, пока жив AsyncFd, а `as_raw_fd` всегда возвращает его же.
-    Ok(unsafe { AsyncFd::register_with_interest(l, Interest::READABLE) }?)
-}
-
 async fn accept(x: Arc<Inner>) {
     let mut http = hyper::server::conn::http1::Builder::new();
     http.timer(TokioTimer::new()).header_read_timeout(HEADERS_WAIT).max_buf_size(CLIENT_BUF);
     loop {
-        let s = tokio::select! {
-            s = poll_fn(|cx| x.poll_accept(cx)) => s,
-            // Соединение кончилось — и дескриптор свободен.
-            () = x.freed.notified() => continue,
-        };
+        let (s, _) = accept::next(&x.freed, |cx| x.poll_accept(cx)).await;
         let Ok(permit) = x.slots.clone().try_acquire_owned() else {
             refuse(s);
             continue;
         };
-        let Ok(s) = s.set_nonblocking(true).and_then(|()| TcpStream::from_std(s)) else { continue };
         let slot = Arc::new(Slot { x: x.clone(), over: Arc::default(), _permit: permit });
         let serve = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
             let answer = handle(slot.clone(), req.map(Body::new));
@@ -213,29 +194,20 @@ async fn accept(x: Arc<Inner>) {
 }
 
 /// Сверх предела: 503 сразу, ничего не ожидая. Буфер нового сокета пуст — запись не встанет.
-fn refuse(mut s: std::net::TcpStream) {
-    let _ = s.set_nonblocking(true);
+fn refuse(s: TcpStream) {
+    // Неблокирующий и дальше.
+    let Ok(mut s) = s.into_std() else { return };
     let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
     // Закрытие с непрочитанным запросом — сброс: ответ мог бы не дойти.
     let _ = s.read(&mut [0; 4096]);
 }
 
 impl Inner {
-    fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<std::net::TcpStream> {
+    fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<(std::net::TcpStream, SocketAddr)> {
         let live = lock(&self.live);
         // Слушатель закрыт — задача уже отменена.
         let Some(l) = &*live else { return Poll::Pending };
-        loop {
-            // Проба — на каждое пробуждение: ждать может и соединение, на которое не хватило дескрипторов или
-            // памяти. Повтор ему — со следующим соединением или с концом принятого, а не сразу по кругу; остаток —
-            // освободилось не у входа: об этом не узнать.
-            if let Ok((s, _)) = l.listener.get_ref().accept() {
-                return Poll::Ready(s);
-            }
-            // Отказ — только без рантайма.
-            let Ok(mut on) = ready!(l.listener.poll_read_ready(cx)) else { return Poll::Pending };
-            on.clear_ready();
-        }
+        l.listener.poll_accept(cx)
     }
 
     /// Строка — на смену «отвечает → не отвечает», без пути и заголовков клиента (B14). Причина бывает и не у цели:
@@ -375,6 +347,9 @@ fn panel_key(v: &HeaderValue) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::net::TcpListener;
+
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
     use tokio::net::UnixListener;
     use tokio::task::yield_now;
@@ -383,7 +358,7 @@ mod tests {
     use crate::bus::Bus;
     use crate::module::proxy::tests::{abandoned, checked, ends, has, head, pass, reads, soon, stuck};
     use crate::module::{Boot, Paths, Registry, test_module};
-    use crate::testutil::TmpDir;
+    use crate::testutil::{TmpDir, by_itself};
 
     const NAME: &str = "cloud.h.keenetic.pro";
 
@@ -891,12 +866,6 @@ mod tests {
         answer(&mut soon(l.accept()).await.unwrap().0, "").await;
         assert_eq!(head(&mut c).await[0], "HTTP/1.1 200 OK");
         i.fin().await;
-    }
-
-    /// Копию слушателя держит процесс, который параллельный тест сейчас запускает, — до своего `exec`. Ожидание
-    /// занимает поток: задачи входа за это время не идут. Попыток меньше, чем мест в очереди `listen`.
-    fn by_itself(mut ok: impl FnMut() -> bool) {
-        assert!((0..100).any(|_| ok() || { std::thread::sleep(Duration::from_millis(50)); false }));
     }
 
     // B11. Адрес — не 127.0.0.1: освобождённый порт не займёт параллельный тест. Мутации: слушать всегда;

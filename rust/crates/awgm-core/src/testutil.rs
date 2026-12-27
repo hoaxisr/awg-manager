@@ -67,8 +67,13 @@ fn tests_at(lines: &[&str]) -> Option<usize> {
 }
 
 /// Вынесенные тесты: файл лежит в `X/tests/`, а модуль `tests` в `X.rs` (`X/mod.rs`) — под `#[cfg(test)]`.
-/// Без этого `tests/` — прод, и стражи его видят.
+/// Или это `X_tests.rs`, подключённый из `X.rs` или `mod.rs` рядом под `#[cfg(test)]`. Иначе файл — прод, и стражи его видят.
 fn moved_tests(file: &Path) -> bool {
+    let name = file.file_name().unwrap().to_str().unwrap();
+    if let Some(x) = name.strip_suffix("_tests.rs") {
+        let links = [(format!("{x}.rs"), format!("#[cfg(test)]\n#[path = \"{name}\"]\n")), ("mod.rs".into(), format!("#[cfg(test)]\nmod {x}_tests;\n"))];
+        return links.iter().any(|(owner, link)| std::fs::read_to_string(file.with_file_name(owner)).is_ok_and(|s| s.contains(link)));
+    }
     file.ancestors().filter(|d| d.ends_with("tests")).filter_map(Path::parent).any(|x| {
         let owner = std::fs::read_to_string(x.with_extension("rs")).or_else(|_| std::fs::read_to_string(x.join("mod.rs")));
         owner.is_ok_and(|s| tests_at(&s.lines().collect::<Vec<_>>()).is_some())
@@ -136,6 +141,22 @@ impl Spool {
     }
 }
 
+/// Строки журнала с этим началом (`"W "`); прочие тоже забыты.
+pub(crate) fn lines(level: &str) -> Vec<String> {
+    crate::log::take_lines().into_iter().filter(|l| l.starts_with(level)).collect()
+}
+
+/// Предупреждения с прошлого вызова.
+pub(crate) fn warns() -> Vec<String> {
+    lines("W ")
+}
+
+/// Копию слушателя держит процесс, который параллельный тест сейчас запускает, — до своего `exec`. Ожидание
+/// занимает поток: задачи теста за это время не идут. Попыток меньше, чем мест в очереди `listen`.
+pub(crate) fn by_itself(mut ok: impl FnMut() -> bool) {
+    assert!((0..100).any(|_| ok() || { std::thread::sleep(Duration::from_millis(50)); false }));
+}
+
 /// Маршрутизатор за допуском ядра; файлов панели нет. Концы соединения — `ConnectInfo<Peer>`.
 pub(crate) fn guarded(full: Router, auth: Auth, modules: Modules) -> Router {
     let (r, gate) = http::gated(Default::default());
@@ -165,6 +186,7 @@ pub(crate) fn app(w: &World, dir: &Path, tunnels: Tunnels, modules: Modules, acc
         tunnels,
         modules,
         access,
+        listen: crate::listen::Listen::idle(),
     }
 }
 
@@ -181,6 +203,11 @@ pub(crate) fn streamed(tap: &mut UnboundedReceiver<Arc<Event>>, name: &str) -> V
 /// Порты модулей; WAN один — PPPoE0, `/proc` пуст.
 pub(crate) fn ports(w: &World, modules: Modules) -> crate::module::ports::Ports {
     crate::sys::listen::tests::empty(&w.proc);
+    ports_over(w, modules)
+}
+
+/// То же по `w.proc`, какой есть.
+pub(crate) fn ports_over(w: &World, modules: Modules) -> crate::module::ports::Ports {
     let ppp = "PPPoE0".to_owned();
     let wan = tokio::sync::watch::channel(crate::tunnel::wan::Wans { now: Some(ppp.clone()), all: [ppp].into() }).1;
     crate::module::ports::Ports::new(w.store.clone(), w.bus.clone(), w.ndms.clone(), modules, w.proc.clone(), wan)
@@ -189,10 +216,15 @@ pub(crate) fn ports(w: &World, modules: Modules) -> crate::module::ports::Ports 
 /// Публикации; `/proc` пуст. Порт входа — настоящий, а адрес loopback у каждого свой: занятый порт дал бы отказ
 /// параллельному тесту.
 pub(crate) fn publications(w: &World, modules: Modules) -> crate::module::publications::Publications {
+    crate::sys::listen::tests::empty(&w.proc);
+    publications_over(w, modules)
+}
+
+/// То же по `w.proc`, какой есть: в нём может быть настоящий `/proc`.
+pub(crate) fn publications_over(w: &World, modules: Modules) -> crate::module::publications::Publications {
     use std::sync::atomic::{AtomicU16, Ordering};
     // Тестов с публикациями больше 256: одного байта на адрес мало.
     static NEXT: AtomicU16 = AtomicU16::new(1);
-    crate::sys::listen::tests::empty(&w.proc);
     let [.., a, b] = std::process::id().to_be_bytes();
     let [hi, lo] = NEXT.fetch_add(1, Ordering::Relaxed).to_be_bytes();
     let addr = std::net::SocketAddr::from(([127, a | 1, b.wrapping_add(hi), lo], crate::ingress::ADDR.port()));
@@ -339,7 +371,7 @@ mod tests {
     }
 
     // Каталог `tests/` — тесты, лишь когда модуль `tests` хозяина под `#[cfg(test)]`: иначе прод ушёл бы
-    // от стражей. Мутация: любой `tests/` — тесты / хозяин `mod.rs` не найден → красный.
+    // от стражей. Так же `X_tests.rs`. Мутация: любой `tests/` или `_tests.rs` — тесты / хозяин `mod.rs` не найден → красный.
     #[test]
     fn testutil_moved_tests_need_cfg_test_owner() {
         let d = TmpDir::new("moved");
@@ -362,6 +394,12 @@ mod tests {
             assert_eq!(moved_tests(&put(&format!("{dir}/tests/x.rs"), "")), want, "{owner}");
         }
         assert!(!moved_tests(&put("a/x.rs", "")));
+        for (x, cfg, want) in [("h", "#[cfg(test)]\n", true), ("i", "", false)] {
+            put(&format!("{x}.rs"), &format!("{cfg}#[path = \"{x}_tests.rs\"]\nmod tests;\n"));
+            assert_eq!(moved_tests(&put(&format!("{x}_tests.rs"), "")), want, "{x}");
+        }
+        put("m/mod.rs", "#[cfg(test)]\nmod x_tests;\nmod y_tests;\n");
+        assert!(moved_tests(&put("m/x_tests.rs", "")) && !moved_tests(&put("m/y_tests.rs", "")));
     }
 
     // Мутация: сменить `SPOOL_FILE` в devkit → красный.

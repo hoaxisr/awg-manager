@@ -701,7 +701,7 @@ mod tests {
     use crate::module::proxy::tests::{head, soon};
     use crate::module::{Installed, Source};
     use crate::sys::listen::tests::{process, socket};
-    use crate::testutil::{FakeNdms, Reply, TmpDir};
+    use crate::testutil::{FakeNdms, Reply, TmpDir, warns};
     use crate::tunnel::world::{World, test_world};
 
     /// Группа процесса модуля `hello`; у прочих процесса нет.
@@ -894,10 +894,6 @@ mod tests {
             }
         });
         Target::Port(port)
-    }
-
-    fn warns() -> Vec<String> {
-        crate::log::take_lines().into_iter().filter(|l| l.starts_with("W ")).collect()
     }
 
     const CLOUD: &str = "cloud.h.keenetic.pro";

@@ -13,6 +13,8 @@ pub mod guest;
 pub mod hooks;
 pub mod httpproxy;
 pub mod ifaces;
+#[cfg(test)]
+mod rci_guard_tests;
 pub mod save;
 mod scgi;
 pub mod token;

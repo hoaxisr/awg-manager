@@ -25,7 +25,7 @@ macro_rules! usage {
     ($serve:literal) => {
         concat!(
             "usage: awgm-core --version
-       awgm-core serve --listen <addr> [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]",
+       awgm-core serve [--listen <addr>] [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]",
             $serve,
             "
        awgm-core cleanup [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]

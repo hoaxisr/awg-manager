@@ -999,7 +999,7 @@ mod tests {
     }
 
     async fn next(ev: &mut Events) -> CoreEvent {
-        tokio::time::timeout(Duration::from_secs(10), ev.next()).await.expect("событие не пришло").expect("поток оборвался")
+        awgm_devkit::within("событие не пришло", ev.next()).await.expect("поток оборвался")
     }
 
     fn changed(n: u32) -> Event {
