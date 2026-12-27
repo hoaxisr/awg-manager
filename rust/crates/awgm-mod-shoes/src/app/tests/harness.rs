@@ -142,7 +142,7 @@ impl H {
     }
 
     /// The card follows the state: the tests of the state count without it
-    /// (`card_tests.rs` takes every event from the rig).
+    /// (`tests/card.rs` takes every event from the rig).
     pub(super) fn hits(&self, method: &str, path: &str) -> mpsc::UnboundedReceiver<Recorded> {
         self.rig.hits_where(method, path, |r| r.body["resource"] != manager::CARD)
     }

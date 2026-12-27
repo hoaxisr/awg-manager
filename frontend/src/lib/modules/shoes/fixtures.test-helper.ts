@@ -2,7 +2,7 @@
 import type { Model, Rule, ShoesState } from './api';
 
 /**
- * Тела `GET state` байт в байт из тестов модуля (rust/crates/awgm-mod-shoes/src/app_tests.rs):
+ * Тела `GET state` байт в байт из тестов модуля (rust/crates/awgm-mod-shoes/src/app/tests/):
  * `b62_a_list_that_outgrows_the_limit_loses_its_routes`, последний ответ.
  */
 export const STATE_OVER_LIMIT =
