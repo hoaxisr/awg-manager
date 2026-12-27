@@ -79,13 +79,19 @@ async fn rci_b6_unconfirmed_removal_rejected_reports_not_removed() {
     }
 }
 
-#[tokio::test]
-async fn rci_b6_import_takes_name_from_reply() {
-    let c = chan().await;
+/// Импорт `Wireguard2` в полёте: POST ушёл, ответ ждёт `ifcreated`.
+async fn importing(c: &Chan) -> tokio::task::JoinHandle<Result<Created, CreateError>> {
     c.f.rule("import", Reply::Imported { created: "Wireguard2", intersects: "" });
     let n = c.r.ndms.clone();
     let task = tokio::spawn(async move { n.import_wireguard(b"[Interface]\n", "a.conf", wg, &n.creation_flight().await).await });
     first_post(&c.f).await;
+    task
+}
+
+#[tokio::test]
+async fn rci_b6_import_takes_name_from_reply() {
+    let c = chan().await;
+    let task = importing(&c).await;
     c.sp.push(&hk(HookKind::IfCreated, "Wireguard2", "nwg2"));
     let created = within(task).await.unwrap().unwrap();
     assert_eq!((created.id(), created.kernel()), ("Wireguard2", "nwg2"));
@@ -110,10 +116,7 @@ pub(super) fn wg(id: &str) -> bool {
 #[tokio::test]
 async fn rci_import_credit_only_wireguard() {
     let c = chan().await;
-    c.f.rule("import", Reply::Imported { created: "Wireguard2", intersects: "" });
-    let n = c.r.ndms.clone();
-    let task = tokio::spawn(async move { n.import_wireguard(b"[Interface]\n", "a.conf", wg, &n.creation_flight().await).await });
-    first_post(&c.f).await;
+    let task = importing(&c).await;
     c.sp.push(&hk(HookKind::IfCreated, "UsbLte0", "usb0"));
     c.sp.push(&hk(HookKind::IfCreated, "Wireguard2", "nwg2"));
     within(task).await.unwrap().unwrap();

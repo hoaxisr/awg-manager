@@ -75,6 +75,14 @@ async fn guest_write_refusals_send_nothing() {
     assert_eq!(cmds(&c.f), sent);
 }
 
+/// Ни одна из команд не принята, и ни одна не дошла до NDMS.
+async fn all_invalid(c: &Chan, cmds: impl IntoIterator<Item = Value>) {
+    for cmd in cmds {
+        assert!(matches!(gw(c, std::slice::from_ref(&cmd), &[]).await, Err(GuestError::Invalid(_))), "{cmd}");
+    }
+    assert!(c.f.posts().is_empty(), "{:?}", c.f.posts());
+}
+
 // Ревью I1: метку владельца пишет только ядро. Мутация: без отказа на `[awgm:` → POST
 // описания с чужой меткой уходит, красный.
 #[tokio::test]
@@ -82,13 +90,11 @@ async fn guest_forged_label_refused() {
     let f = FakeNdms::start(KN1810).await;
     f.set_iface("OpkgTun0", json!({"description":"tun [awgm:t-aaaaaa]"}));
     let c = chan_on(f).await;
-    for cmd in [
+    all_invalid(&c, [
         json!({"interface":{"OpkgTun0":{"description":"x [awgm:hello/a]"}}}),
         json!({"parse":"interface OpkgTun0 description x [awgm:hello/a]"}),
-    ] {
-        assert!(matches!(gw(&c, std::slice::from_ref(&cmd), &[]).await, Err(GuestError::Invalid(_))), "{cmd}");
-    }
-    assert!(c.f.posts().is_empty(), "{:?}", c.f.posts());
+    ])
+    .await;
     // Интерфейс туннеля ядра модулю не снять.
     assert_eq!(c.r.ndms.remove_guest(&granted(), &hello(), "OpkgTun0").await, Err(GuestError::NotOwned));
     assert!(cmds(&c.f).is_empty());
@@ -99,7 +105,7 @@ async fn guest_forged_label_refused() {
 #[tokio::test]
 async fn guest_write_v4_bypass_refused() {
     let c = chan_wg2().await;
-    for cmd in [
+    all_invalid(&c, [
         json!({"show":{"interface":{}}}),
         json!({"show":{"interface":{"Wireguard2":{}}}}),
         json!({"parse":"show interface"}),
@@ -108,10 +114,8 @@ async fn guest_write_v4_bypass_refused() {
         json!({"int":{"Wireguard2":{"no":true}}}),
         json!({"Interface":{"Wireguard2":{"No":true}}}),
         json!({"parse":"interface \"Wireguard2\" up"}),
-    ] {
-        assert!(matches!(gw(&c, std::slice::from_ref(&cmd), &[]).await, Err(GuestError::Invalid(_))), "{cmd}");
-    }
-    assert!(c.f.posts().is_empty(), "{:?}", c.f.posts());
+    ])
+    .await;
     for p in ["sho/interface", "show/rc/interface", "SH/rc/int/"] {
         assert!(matches!(c.r.ndms.read_guest(&granted(), &hello(), p).await, Err(GuestError::Invalid(_))), "{p}");
     }
@@ -248,13 +252,19 @@ async fn guest_create_unconfirmed_removes_created() {
     assert_eq!(posts, vec![forms::create("Wireguard1"), forms::remove("Wireguard1")], "{posts:?}");
 }
 
-// П8. Мутация: без сноса при отказе метки → `no` нет, красный.
-#[tokio::test]
-async fn guest_create_label_write_failed_removes_created() {
+/// `Wireguard2` создаётся, а запись метки NDMS отклоняет.
+async fn label_refused() -> FakeNdms {
     let f = FakeNdms::start(KN1810).await;
     f.set_iface("Wireguard1", json!({}));
     f.rule(&forms::create("Wireguard2").to_string(), Reply::Created("Wireguard2"));
     f.rule("description", Reply::Status("boom"));
+    f
+}
+
+// П8. Мутация: без сноса при отказе метки → `no` нет, красный.
+#[tokio::test]
+async fn guest_create_label_write_failed_removes_created() {
+    let f = label_refused().await;
     let c = chan_on(f).await;
     assert_eq!(create_hooked(&c, "Wireguard2", "nwg2", "srv").await.unwrap_err(), GuestError::Rejected(vec![(0, "boom".into())]));
     assert!(cmds(&c.f).contains(&json!({"interface":{"Wireguard2":{"no":true}}})), "{:?}", cmds(&c.f));
@@ -264,10 +274,7 @@ async fn guest_create_label_write_failed_removes_created() {
 // `escape` в `discard_guest` → перевод строки в журнале, красный.
 #[tokio::test]
 async fn guest_discard_log_escaped() {
-    let f = FakeNdms::start(KN1810).await;
-    f.set_iface("Wireguard1", json!({}));
-    f.rule(&forms::create("Wireguard2").to_string(), Reply::Created("Wireguard2"));
-    f.rule("description", Reply::Status("boom"));
+    let f = label_refused().await;
     f.rule(r#""no":true"#, Reply::Status("gone\nW [core] fake"));
     let c = chan_on(f).await;
     crate::log::take_lines();
