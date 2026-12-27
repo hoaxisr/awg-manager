@@ -118,7 +118,7 @@ fn main() -> ExitCode {
             Some(a) => return core(serve(a)),
             None => Err(USAGE.to_owned()),
         },
-        ["cleanup", rest @ ..] => match parse_cleanup(rest) {
+        ["cleanup", rest @ ..] => match parse_common(rest) {
             Some(a) => return core(cleanup(a)),
             None => Err(USAGE.to_owned()),
         },

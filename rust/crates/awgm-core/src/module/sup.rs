@@ -18,13 +18,13 @@ mod hooks;
 
 use run::*;
 pub(super) use prior::{broken, run_path};
-pub(super) use run::{ended, kill, text};
+pub(super) use crate::sys::{lines::text, process::{ended, kill}};
 use prior::*;
 use hooks::*;
 
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::{Child, ExitStatus, Stdio};
@@ -35,7 +35,6 @@ use awgm_proto::events::{CoreEvent, Dep, DepKind, ModuleState};
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
 use awgm_proto::{CORE_SOCK_FILE, check_sock_len, env, exit, module_run_dir};
-use tokio::net::unix::pipe;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
@@ -43,7 +42,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use super::{ActionError, Boot, Env, Found, HookError, Installed, NO_KMOD, Paths, Registry, Shared, Slot, lock, orphan, released, sock_path, wrong_contract};
 use crate::bus::{Bus, Event};
-use crate::{log, sys::flock};
+use crate::{log, sys::{flock, lines::Lines}};
 use crate::tunnel::record::TunnelId;
 use crate::tunnel::supervisor::Tunnels;
 
@@ -55,8 +54,7 @@ pub const HOOK_BOUND: Duration = Duration::from_secs(60);
 pub const STOP_BOUND: Duration = Duration::from_secs(5);
 /// Строк stderr в памяти (П9).
 pub const STDERR_TAIL: usize = 50;
-/// Строка stderr длиннее режется, остаток до `\n` отбрасывается.
-pub const STDERR_LINE_MAX: usize = 4096;
+pub use crate::sys::lines::LINE_MAX as STDERR_LINE_MAX;
 
 pub(crate) enum Cmd {
     Ready(oneshot::Sender<()>),
@@ -344,6 +342,7 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
     use std::collections::{BTreeMap, VecDeque};
     use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::ExitStatusExt;
     use ModuleState::*;
 
     const KN1810: &str = include_str!("../ndms/testdata/show_interface_kn1810.json");
@@ -384,7 +383,7 @@ while :; do sleep 1000 & wait; done"#;
     }
 
     /// Дождаться выхода процесса, не подбирая его (подберёт владелец).
-    fn await_exit(pid: i32) {
+    pub(crate) fn await_exit(pid: i32) {
         // SAFETY: `siginfo_t` — POD; waitid с WNOWAIT ждёт выхода, не подбирая.
         unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();

@@ -48,19 +48,7 @@ impl Owner {
         let Some(r) = self.run.as_mut() else { return };
         match ev {
             RunEv::Stderr => {
-                let mut buf = [0u8; STDERR_LINE_MAX];
-                let lines = match r.err.try_read(&mut buf) {
-                    Ok(0) => {
-                        r.err_open = false;
-                        Vec::new()
-                    }
-                    Ok(n) => r.feed(&buf[..n]),
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Vec::new(),
-                    Err(_) => {
-                        r.err_open = false;
-                        Vec::new()
-                    }
-                };
+                let lines = r.err.read();
                 lines.into_iter().for_each(|l| self.line(l));
             }
             RunEv::Deadline => {
@@ -103,7 +91,7 @@ impl Owner {
         let Some(mut r) = self.run.take() else { return };
         // П5: исполнитель не переживает модуль — после любого конца, не только по границе.
         kill(-r.pid, libc::SIGKILL);
-        r.drain().into_iter().for_each(|l| self.line(l));
+        r.err.drain().into_iter().for_each(|l| self.line(l));
         let status = reap(&mut r.child, &self.slot.sh);
         self.tidy();
         if let Some(acks) = r.hook {
