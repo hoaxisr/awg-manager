@@ -33,6 +33,14 @@
   const classes = $derived(['icon-btn', `variant-${variant}`, `size-${size}`]);
 </script>
 
+{#snippet content()}
+  {#if loading}
+    <span class="loader" aria-hidden="true"></span>
+  {:else}
+    {@render children()}
+  {/if}
+{/snippet}
+
 {#if href}
   <a
     class={[classes, { 'is-disabled': unavailable }]}
@@ -42,7 +50,7 @@
     aria-disabled={unavailable}
     tabindex={unavailable ? -1 : 0}
   >
-    {@render children()}
+    {@render content()}
   </a>
 {:else}
   <button
@@ -54,11 +62,7 @@
     {onclick}
     {title}
   >
-    {#if loading}
-      <span class="loader" aria-hidden="true"></span>
-    {:else}
-      {@render children()}
-    {/if}
+    {@render content()}
   </button>
 {/if}
 
