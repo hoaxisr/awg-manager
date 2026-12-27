@@ -24,13 +24,14 @@ struct Api {
     stack: Router,
 }
 
-/// `Bridge0` = `127.0.0.2` с названием; `Bridge1` — выход в интернет, `Bridge2` — без адреса.
+/// `Bridge0` = `127.0.0.2` с названием; `Bridge1` — выход в интернет, `Bridge2` — без адреса, `Wireguard7` — без уровня.
 async fn api_on(fixed: bool) -> Api {
     let port = free_port();
     let p = unattached("127.0.0.2", fixed.then(|| lo(OLD, port)), port).await;
     p.f.set_iface("Bridge0", json!({"description": "Домашняя сеть"}));
     p.f.set_iface("Bridge1", json!({"address": "127.0.0.5", "global": true}));
     p.f.set_iface("Bridge2", json!({"address": ""}));
+    p.f.set_iface("Wireguard7", json!({"address": "127.0.0.6"}));
     p.ifaces.snapshot(Duration::ZERO).await.unwrap();
     p.listen.attach(p.ifaces.clone()).await;
     let mut x = hx().await;
@@ -162,6 +163,7 @@ async fn http_listen_put_statuses() {
         (port, &["Nope0"][..], (400, "invalid_body", "interface_unknown")),
         (port, &["Bridge1"][..], (400, "invalid_body", "interface_external")),
         (port, &["Bridge2"][..], (400, "invalid_body", "interface_no_address")),
+        (port, &["Wireguard7"][..], (409, "conflict", "interface_unread")),
         (taken, home, (409, "conflict", "port_busy")),
         (claimed, home, (409, "conflict", "publication_target")),
         (opened, home, (409, "conflict", "module_port")),

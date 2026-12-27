@@ -21,6 +21,7 @@ use crate::bus::{Event, Resource};
 use crate::data::CoreData;
 use crate::module::ports::PortKey;
 use crate::ndms::ifaces::{Iface, Ifaces, Map};
+use crate::ndms::transport::RciError;
 use crate::store::UpdateError;
 use crate::sys::accept::Acceptor;
 use crate::{data, ingress, log};
@@ -37,6 +38,8 @@ pub enum Refusal {
     /// Выход в интернет или внешняя сеть: пароль роутера шёл бы там открытым текстом.
     External(String),
     NoAddress(String),
+    /// Запись есть, но внешняя ли сеть, ещё неизвестно: её не видел ни один список.
+    Unread(String),
     PortBusy(SocketAddrV4),
     /// Адрес не занят по другой причине: нет дескрипторов, нет права на порт.
     Bind(SocketAddrV4, String),
@@ -58,6 +61,7 @@ impl Refusal {
             Refusal::Unknown(_) => "interface_unknown",
             Refusal::External(_) => "interface_external",
             Refusal::NoAddress(_) => "interface_no_address",
+            Refusal::Unread(_) => "interface_unread",
             Refusal::PortBusy(_) => "port_busy",
             Refusal::Bind(..) => "bind",
             Refusal::PublicationTarget => "publication_target",
@@ -127,9 +131,17 @@ impl Listen {
     pub async fn change(&self, mut to: data::Listen, at: SocketAddr) -> Result<Changed, Refusal> {
         let mut seen = BTreeSet::new();
         to.interfaces.retain(|id| seen.insert(id.clone()));
-        let Some(ifaces) = self.ask(|r| Cmd::Begin(to.clone(), r)).await.unwrap_or_else(|| Err(stopped()))? else { return Ok(Changed::Same) };
-        // `ip global` и уровень хуки не несут. Ждёт роутер вызывающий, а не владелец: тот нужен остановке.
-        ifaces.confirm_all().await.map_err(|e| Refusal::Router(e.to_string()))?;
+        let router = |e: RciError| Refusal::Router(e.to_string());
+        // Ждёт роутер вызывающий, а не владелец: тот нужен остановке.
+        let (ifaces, same) = self.ask(|r| Cmd::Begin(to.clone(), r)).await.unwrap_or_else(|| Err(stopped()))?;
+        if same {
+            // Недостающие адреса пробуются ещё раз — и по карте, которую до сих пор не прочитали.
+            let read = ifaces.snapshot(Duration::MAX).await;
+            self.ask(Cmd::Settle).await.ok_or_else(stopped)?;
+            return read.map(|_| Changed::Same).map_err(router);
+        }
+        // `ip global` и уровень хуки не несут.
+        ifaces.confirm_all().await.map_err(router)?;
         self.ask(|r| Cmd::Change(to, at, r)).await.unwrap_or_else(|| Err(stopped()))
     }
 
@@ -150,8 +162,8 @@ fn stopped() -> Refusal {
 }
 
 impl Owner {
-    /// Проверки, которым список не нужен. `None` — выбор прежний: недостающие адреса пробуются ещё раз.
-    pub(super) async fn begin(&mut self, to: &data::Listen) -> Result<Option<Ifaces>, Refusal> {
+    /// Проверки, которым список не нужен; второе — прежний ли это выбор.
+    pub(super) fn begin(&self, to: &data::Listen) -> Result<(Ifaces, bool), Refusal> {
         if self.fixed {
             return Err(Refusal::Fixed);
         }
@@ -163,22 +175,23 @@ impl Owner {
         }
         let now = self.store.get();
         let set = |l: &data::Listen| l.interfaces.iter().cloned().collect::<BTreeSet<_>>();
-        if to.port == now.listen.port && set(to) == set(&now.listen) {
-            let map = self.map().await;
-            self.settle(&map).await;
-            return Ok(None);
+        let same = to.port == now.listen.port && set(to) == set(&now.listen);
+        if !same {
+            claims(&now, to.port)?;
         }
-        claims(&now, to.port)?;
-        self.ifaces().map(Some).ok_or_else(|| Refusal::Router("карты интерфейсов ещё нет".to_owned()))
+        let ifaces = self.ifaces().ok_or_else(|| Refusal::Router("карты интерфейсов ещё нет".to_owned()))?;
+        Ok((ifaces, same))
     }
 
     /// Список к этому времени свежий.
     pub(super) async fn change(&mut self, to: data::Listen, at: SocketAddr) -> Result<Changed, Refusal> {
         // Ещё раз: пока читался список, владелец отвечал другим.
-        if self.begin(&to).await?.is_none() {
+        let (_, same) = self.begin(&to)?;
+        let map = self.map().await;
+        if same {
+            self.settle(&map).await;
             return Ok(Changed::Same);
         }
-        let map = self.map().await;
         let now = self.store.get();
         for id in &to.interfaces {
             selectable(map.get(id).ok_or_else(|| Refusal::Unknown(id.clone()))?, &now.listen)?;
@@ -211,7 +224,8 @@ impl Owner {
         let map = self.map().await;
         let Some(trial) = &self.trial else { return Ok(false) };
         let (want, _) = resolve(&trial.to, &map);
-        if !trial.token.is(token) || !on(at, &want) {
+        // Срок мог выйти, а `expire` — ещё не сработать.
+        if Instant::now() >= trial.until || !trial.token.is(token) || !on(at, &want) {
             return Ok(false);
         }
         let to = trial.to.clone();
@@ -251,7 +265,7 @@ impl Owner {
             let address = match selectable(i, &now.listen) {
                 Ok(ip) => Some(ip),
                 Err(Refusal::NoAddress(_)) if chosen || i.kind == "Bridge" => None,
-                Err(Refusal::Unknown(_)) if chosen => None,
+                Err(Refusal::Unread(_)) if chosen => None,
                 Err(_) => return None,
             };
             let label = if i.description.is_empty() { &i.id } else { &i.description };
@@ -301,7 +315,7 @@ fn selectable(i: &Iface, now: &data::Listen) -> Result<Ipv4Addr, Refusal> {
     address(i).map_err(|why| match why {
         Shut::NoAddress => Refusal::NoAddress(i.id.clone()),
         Shut::External => Refusal::External(i.id.clone()),
-        Shut::Unread => Refusal::Unknown(i.id.clone()),
+        Shut::Unread => Refusal::Unread(i.id.clone()),
     })
 }
 

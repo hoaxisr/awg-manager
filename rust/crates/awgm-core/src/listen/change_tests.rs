@@ -7,7 +7,7 @@ use tokio::time::advance;
 
 use super::*;
 use crate::conn::tests::settle;
-use crate::listen::tests::{Panel, lo, panel, panel_on, refuses, serves, unattached};
+use crate::listen::tests::{Panel, first_list_failed, lo, panel, panel_on, refuses, serves, unattached};
 use crate::listen::{first, spawn};
 use crate::ndms::hooks::HookKind;
 
@@ -190,7 +190,7 @@ async fn listen_change_refusals_touch_nothing() {
         (ids("Global0"), Refusal::External("Global0".into()), "interface_external"),
         (ids("Public0"), Refusal::External("Public0".into()), "interface_external"),
         (ids("Bare0"), Refusal::NoAddress("Bare0".into()), "interface_no_address"),
-        (ids("Unread0"), Refusal::Unknown("Unread0".into()), "interface_unknown"),
+        (ids("Unread0"), Refusal::Unread("Unread0".into()), "interface_unread"),
         (choice(free, &[]), Refusal::Empty, "interfaces_empty"),
         (choice(taken, &["Bridge0"]), Refusal::PublicationTarget, "publication_target"),
         (choice(opened, &["Bridge0"]), Refusal::ModulePort, "module_port"),
@@ -407,6 +407,29 @@ async fn listen_change_same_set_is_noop() {
     assert_eq!((view.addresses, view.pending), (vec![p.at(1), p.at(2)], None));
     serves(p.at(2)).await;
     assert_eq!(p.file(), file);
+}
+
+// B11. Первый список не прочитался — повтор из настроек читает его сам. Мутации: сводить по карте, какая есть;
+// отказ роутера не замечать → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_same_choice_reads_unread_map() {
+    let p = first_list_failed().await;
+    let same = || p.listen.change(choice(p.port, &["Bridge0"]), p.at(1).into());
+    assert!(matches!(same().await, Err(Refusal::Router(_))));
+    p.f.clear_rules();
+    assert!(matches!(same().await, Ok(Changed::Same)));
+    assert_eq!(p.view().await.addresses, [p.at(1), p.at(2)]);
+}
+
+// B7. Срок вышел, а владелец этого ещё не заметил. Мутация: не смотреть на срок → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_confirm_after_deadline_is_refused() {
+    for (wait, want) in [(59, true), (60, false)] {
+        let ((p, mut o), port) = (owner().await, free_port());
+        let Ok(Changed::Pending { token, .. }) = o.change(choice(port, &["Bridge0"]), p.at(1).into()).await else { panic!("смена не началась") };
+        advance(Duration::from_secs(wait)).await;
+        assert_eq!(o.confirm(token.as_str(), lo(1, port).into()).await, Ok(want), "{wait}");
+    }
 }
 
 // B12. Мутация: писать при смене → красный.

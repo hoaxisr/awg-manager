@@ -63,7 +63,8 @@ impl First {
 
 enum Cmd {
     Attach(Ifaces, oneshot::Sender<()>),
-    Begin(data::Listen, oneshot::Sender<Result<Option<Ifaces>, change::Refusal>>),
+    Begin(data::Listen, oneshot::Sender<Result<(Ifaces, bool), change::Refusal>>),
+    Settle(oneshot::Sender<()>),
     Change(data::Listen, SocketAddr, oneshot::Sender<Result<change::Changed, change::Refusal>>),
     Confirm(String, SocketAddr, oneshot::Sender<Result<bool, change::Refusal>>),
     View(oneshot::Sender<change::View>),
@@ -170,7 +171,12 @@ impl Owner {
                         self.attach(ifaces).await;
                         let _ = done.send(());
                     }
-                    Some(Cmd::Begin(to, r)) => drop(r.send(self.begin(&to).await)),
+                    Some(Cmd::Begin(to, r)) => drop(r.send(self.begin(&to))),
+                    Some(Cmd::Settle(done)) => {
+                        let map = self.map().await;
+                        self.settle(&map).await;
+                        let _ = done.send(());
+                    }
                     Some(Cmd::Change(to, at, r)) => drop(r.send(self.change(to, at).await)),
                     Some(Cmd::Confirm(token, at, r)) => drop(r.send(self.confirm(&token, at).await)),
                     Some(Cmd::View(r)) => {
