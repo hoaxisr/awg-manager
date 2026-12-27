@@ -305,7 +305,7 @@ async fn listen_shutdown_does_not_wait_for_change() {
     p.f.list_delay(Duration::from_secs(20));
     let (listen, at) = (p.listen.clone(), p.at(1).into());
     let change = tokio::spawn(async move { listen.change(choice(port, &["Bridge0"]), at).await });
-    p.f.wait_reqs(|r| !r.is_empty()).await;
+    p.list_asked().await;
     let from = Instant::now();
     p.listen.clone().shutdown().await;
     assert_eq!(from.elapsed(), Duration::ZERO);

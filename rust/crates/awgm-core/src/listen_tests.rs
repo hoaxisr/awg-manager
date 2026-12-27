@@ -111,6 +111,11 @@ impl Panel {
         self.f.requests().iter().filter(|r| r.path == LIST).count()
     }
 
+    /// Роутер принял запрос списка.
+    pub async fn list_asked(&self) {
+        until(|| (self.lists() > 0).then_some(())).await;
+    }
+
     pub fn address(&self, id: &str, address: &str) {
         self.hook(HookKind::IfIpChanged, HookName::IfIpChanged, id, address);
     }
@@ -291,7 +296,7 @@ async fn listen_hook_during_list_reads_one_more() {
     p.f.list_delay(Duration::from_secs(1));
     p.f.set_iface("Bridge0", json!({"summary": {"layer": {"ipv4": "pending"}}}));
     p.layer("Bridge0", "ipv4", "pending");
-    p.f.wait_reqs(|r| !r.is_empty()).await;
+    p.list_asked().await;
     p.f.set_iface("Bridge0", json!({"address": "127.0.0.2"}));
     p.layer("Bridge0", "link", "running");
     p.layer("Bridge0", "ctrl", "running");
@@ -447,7 +452,7 @@ async fn listen_unread_level_waits_for_list() {
     p.f.set_iface("Wireguard7", json!({"address": "127.0.0.3", "security-level": "private"}));
     p.f.list_delay(Duration::from_secs(1));
     p.address("Wireguard7", "127.0.0.3");
-    p.f.wait_reqs(|r| !r.is_empty()).await;
+    p.list_asked().await;
     assert_eq!(p.addresses().await, [p.at(1), p.at(2)]);
     advance(Duration::from_secs(1)).await;
     p.listens(&[p.at(1), p.at(2), p.at(3)]).await;
@@ -463,7 +468,7 @@ async fn listen_known_address_does_not_wait_for_list() {
     p.ifaces.mark_dirty();
     let from = tokio::time::Instant::now();
     p.address("Bridge0", "127.0.0.3");
-    p.f.wait_reqs(|r| r.iter().any(|r| r.path == LIST)).await;
+    p.list_asked().await;
     assert_eq!(p.addresses().await, [p.at(1), p.at(3)]);
     assert_eq!(from.elapsed(), Duration::ZERO);
 }
@@ -475,7 +480,7 @@ async fn listen_shutdown_does_not_wait_for_list() {
     p.listen.attach(p.ifaces.clone()).await;
     p.f.list_delay(Duration::from_secs(20));
     p.address("Bridge0", "127.0.0.2");
-    p.f.wait_reqs(|r| r.iter().any(|r| r.path == LIST)).await;
+    p.list_asked().await;
     let from = tokio::time::Instant::now();
     p.listen.clone().shutdown().await;
     assert_eq!(from.elapsed(), Duration::ZERO);
