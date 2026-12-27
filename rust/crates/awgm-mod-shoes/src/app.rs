@@ -127,5 +127,61 @@ fn secret() -> std::io::Result<Secret> {
 }
 
 #[cfg(test)]
-#[path = "app_tests.rs"]
-mod tests;
+mod tests {
+    //! The module against a fake core, a stand-in shoes and its fake controller.
+
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::ops::Deref;
+    use std::os::unix::net::{UnixListener as StdListener, UnixStream};
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant, UNIX_EPOCH};
+
+    use awgm_devkit::rig::{Rig, Running, mtime};
+    use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
+    use awgm_devkit::{LIMIT, TmpDir, within};
+    use awgm_proto::events::{CoreEvent, HookName};
+    use awgm_proto::manifest::{Capability, Manifest, stamp};
+    use awgm_proto::testkit::{FakeCore, Recorded};
+    use awgm_proto::{HEADER_CORE_VERSION, VERSION};
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::controller::ControllerError;
+    use crate::data::{ListRanges, Net};
+    use crate::firc::Firc;
+    use crate::lists::Lists;
+    use crate::process::Host;
+
+    mod controller;
+    mod harness;
+    mod fixtures;
+    mod lifecycle;
+    mod right;
+    mod reload;
+    mod firc;
+    mod cache;
+    mod errors;
+    mod follow;
+    mod route_router;
+    mod routes;
+    mod ordering;
+    mod model;
+    mod iface;
+    mod choices;
+    mod changes;
+    mod uninstall;
+    mod ntp_router;
+    mod ntp;
+    mod ntp_failures;
+    mod clock;
+    mod card;
+
+    use controller::*;
+    use fixtures::*;
+    use harness::*;
+    use ntp_router::*;
+    use route_router::*;
+}
