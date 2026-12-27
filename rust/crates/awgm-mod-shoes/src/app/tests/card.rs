@@ -65,7 +65,7 @@ async fn card_engine_off_is_one_row() {
 #[tokio::test]
 async fn card_carries_no_secrets() {
     let (h, m) = working().await;
-    let tunnel: Value = serde_json::from_str(include_str!("../../awgm-proto/testdata/tunnel.json")).expect("json");
+    let tunnel: Value = serde_json::from_str(include_str!("../../../../awgm-proto/testdata/tunnel.json")).expect("json");
     let text = |v: &Value| v.as_str().expect("text").to_owned();
     let yaml = h.yaml();
     let secret = yaml.split("secret: ").nth(1).and_then(|s| s.lines().next()).expect("a secret");
@@ -94,7 +94,7 @@ fn cards(told: &[Value]) -> usize {
     told.iter().filter(|r| *r == "shoes.card").count()
 }
 
-fn changed(id: &str) -> awgm_proto::events::CoreEvent {
+pub(super) fn changed(id: &str) -> awgm_proto::events::CoreEvent {
     awgm_proto::events::CoreEvent::TunnelChanged { id: id.parse().expect("an id") }
 }
 

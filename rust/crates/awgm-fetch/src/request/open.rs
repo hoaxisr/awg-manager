@@ -1,0 +1,193 @@
+//! Соединение с узлом (свой DNS и интерфейс), TLS и перенаправления — до заголовков ответа.
+
+use std::sync::Arc;
+
+use awgm_net::NetError;
+use http_body_util::Full;
+use hyper::body::Bytes;
+use hyper::header::{HOST, LOCATION, RANGE, USER_AGENT};
+use hyper_util::rt::TokioIo;
+use tokio::time::{Instant, timeout_at};
+
+use super::parse::{bare_host, valid_authority};
+use super::{BoundNet, RequestError, RunConfig, ValidatedRequest};
+use crate::fetch::{self, FetchError};
+
+fn origin_key(uri: &hyper::Uri) -> (String, u16) {
+    let host = bare_host(uri.host().unwrap_or_default()).to_ascii_lowercase();
+    let port = uri.port_u16().unwrap_or(443);
+    (host, port)
+}
+
+pub(super) fn resolve_redirect(base: &hyper::Uri, loc: &str) -> Result<hyper::Uri, RequestError> {
+    if loc.is_empty() || loc.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return Err(RequestError::Network("неверный адрес перенаправления".into()));
+    }
+    let next = fetch::resolve(base, loc).map_err(|e| match e {
+        FetchError::Scheme => RequestError::Network("перенаправление не на https".into()),
+        _ => RequestError::Network("неверный адрес перенаправления".into()),
+    })?;
+    if !valid_authority(&next) {
+        return Err(RequestError::Network("неверный адрес перенаправления".into()));
+    }
+    Ok(next)
+}
+
+pub(crate) fn classify_tls_error(err: std::io::Error) -> RequestError {
+    if let Some(rustls_err) = err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+        match rustls_err {
+            rustls::Error::InvalidCertificate(cert_err) => {
+                return RequestError::Cert(safe_cert_reason(cert_err).into());
+            }
+            rustls::Error::NoCertificatesPresented => {
+                return RequestError::Cert("сертификат не предъявлен".into());
+            }
+            _ => {}
+        }
+    }
+    RequestError::Network("сбой tls-соединения".into())
+}
+
+fn safe_cert_reason(err: &rustls::CertificateError) -> &'static str {
+    use rustls::CertificateError;
+    match err {
+        CertificateError::Expired | CertificateError::ExpiredContext { .. } => "сертификат истёк",
+        CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => "сертификат ещё не действует",
+        CertificateError::UnknownIssuer => "неизвестный издатель сертификата",
+        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+            "сертификат не подходит к узлу"
+        }
+        CertificateError::Revoked => "сертификат отозван",
+        _ => "сертификат не прошёл проверку",
+    }
+}
+
+fn map_net_err(e: NetError) -> RequestError {
+    RequestError::Network(e.to_string())
+}
+
+async fn connect_tls(
+    host_bare: &str,
+    port: u16,
+    cfg: &RunConfig,
+    bound: Option<&BoundNet>,
+    deadline: Instant,
+) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, RequestError> {
+    let tls_cfg = fetch::build_tls_config(&cfg.roots)
+        .map_err(|_| RequestError::Network("ошибка конфигурации tls".into()))?;
+    let server_name = rustls::pki_types::ServerName::try_from(host_bare.to_owned())
+        .map_err(|_| RequestError::Network("неверное имя узла".into()))?;
+
+    #[cfg(test)]
+    let test_override = cfg.test_dns_override.as_ref();
+    #[cfg(not(test))]
+    let test_override: Option<&(Option<String>, Vec<std::net::SocketAddr>)> = None;
+
+    let tcp = if let Some((iface_opt, servers)) = test_override {
+        let addrs = awgm_net::resolve_via_dns(host_bare, port, iface_opt.as_deref(), servers, deadline)
+            .await
+            .map_err(map_net_err)?;
+        awgm_net::connect_tcp_addrs(&addrs, iface_opt.as_deref(), deadline)
+            .await
+            .map_err(map_net_err)?
+    } else if let Some(b) = bound {
+        let addrs = awgm_net::resolve_via_dns(host_bare, port, Some(&b.interface), &b.dns, deadline)
+            .await
+            .map_err(map_net_err)?;
+        awgm_net::connect_tcp_addrs(&addrs, Some(&b.interface), deadline)
+            .await
+            .map_err(map_net_err)?
+    } else {
+        timeout_at(deadline, tokio::net::TcpStream::connect((host_bare, port)))
+            .await
+            .map_err(|_| RequestError::Network("таймаут".into()))?
+            .map_err(|e| RequestError::Network(format!("сеть: {}", e.kind())))?
+    };
+
+    timeout_at(deadline, tokio_rustls::TlsConnector::from(Arc::new(tls_cfg)).connect(server_name, tcp))
+        .await
+        .map_err(|_| RequestError::Network("таймаут".into()))?
+        .map_err(classify_tls_error)
+}
+
+/// Запрос с перенаправлениями до заголовков ответа. `range` — с какого байта продолжать: наш, а не
+/// вызвавшего, поэтому идёт и на другой узел. `deadline` — срок узла, спрашивается на каждом. В
+/// `host` — узел, с которым говорили последним.
+pub(crate) async fn open(
+    req: &ValidatedRequest,
+    range: Option<u64>,
+    cfg: &RunConfig,
+    deadline: impl Fn() -> Instant,
+    host: &mut String,
+) -> Result<hyper::Response<hyper::body::Incoming>, RequestError> {
+    let orig_origin = origin_key(&req.uri);
+    let mut uri = req.uri.clone();
+    let mut hops = 0u8;
+    let mut strip_headers = false;
+
+    loop {
+        let deadline = deadline();
+        let host_raw = uri.host().ok_or_else(|| RequestError::Network("неверный адрес".into()))?;
+        host.clear();
+        host.push_str(host_raw);
+        let host_bare = bare_host(host_raw);
+        let port = uri.port_u16().unwrap_or(443);
+        let path = uri.path_and_query().map_or("/", |p| p.as_str());
+        let host_hdr = if port == 443 { host_raw.to_owned() } else { format!("{host_raw}:{port}") };
+
+        let tls = connect_tls(host_bare, port, cfg, req.bound.as_ref(), deadline).await?;
+        let (mut sender, conn) = timeout_at(deadline, hyper::client::conn::http1::handshake(TokioIo::new(tls)))
+            .await
+            .map_err(|_| RequestError::Network("таймаут".into()))?
+            .map_err(|_| RequestError::Network("сбой http-соединения".into()))?;
+        tokio::spawn(conn);
+
+        let mut builder = hyper::Request::builder()
+            .method(req.method.clone())
+            .uri(path)
+            .header(HOST, host_hdr);
+        let mut has_user_agent = false;
+        if !strip_headers {
+            for (name, value) in &req.headers {
+                if name == USER_AGENT {
+                    has_user_agent = true;
+                }
+                builder = builder.header(name.clone(), value.clone());
+            }
+        }
+        if !has_user_agent {
+            builder = builder.header(USER_AGENT, "awgm-fetch");
+        }
+        if let Some(from) = range {
+            builder = builder.header(RANGE, format!("bytes={from}-"));
+        }
+        let body_bytes = if hops == 0 { req.body.clone() } else { Vec::new() };
+        let http_req = builder
+            .body(Full::new(Bytes::from(body_bytes)))
+            .map_err(|_| RequestError::Usage("неверный http-запрос".into()))?;
+
+        let resp = timeout_at(deadline, sender.send_request(http_req))
+            .await
+            .map_err(|_| RequestError::Network("таймаут".into()))?
+            .map_err(|_| RequestError::Network("сбой http-запроса".into()))?;
+
+        let code = resp.status().as_u16();
+        let is_redir = matches!(code, 301 | 302 | 303 | 307 | 308);
+        if req.redirects > 0 && is_redir && let Some(loc_val) = resp.headers().get(LOCATION) {
+            if hops == req.redirects {
+                return Err(RequestError::Network("слишком много перенаправлений".into()));
+            }
+            let loc = loc_val
+                .to_str()
+                .map_err(|_| RequestError::Network("неверный адрес перенаправления".into()))?;
+            let next_uri = resolve_redirect(&uri, loc)?;
+            if origin_key(&next_uri) != orig_origin {
+                strip_headers = true;
+            }
+            uri = next_uri;
+            hops += 1;
+            continue;
+        }
+        return Ok(resp);
+    }
+}

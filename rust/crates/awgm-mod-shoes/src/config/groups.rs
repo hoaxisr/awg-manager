@@ -1,0 +1,79 @@
+//! The client groups: one around each tunnel and those the user made.
+
+use std::fmt::Write as _;
+
+use super::*;
+
+const GROUP_CHECK_INTERVAL_SECS: u32 = 60;
+const URL_TEST_TOLERANCE_MS: u16 = 50;
+
+/// Names the controller keeps for itself.
+const RESERVED_TAGS: [&str; 3] = ["DIRECT", "REJECT", "GLOBAL"];
+
+pub(super) fn group_name(tag: &str) -> String {
+    format!("{GROUP_PREFIX}{tag}")
+}
+
+/// A tag of a tunnel or a group that none of `taken` has yet.
+pub(super) fn new_tag(tag: &str, taken: &[&str]) -> Result<(), ConfigError> {
+    let valid = (1..=32).contains(&tag.len())
+        && tag
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        && !RESERVED_TAGS.contains(&tag);
+    if !valid {
+        return Err(ConfigError::InvalidTunnelTag {
+            tag: tag.to_owned(),
+        });
+    }
+    if taken.contains(&tag) {
+        return Err(ConfigError::DuplicateTunnelTag {
+            tag: tag.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// The shoes group of a user's group: the `via.<tag>` groups of its members.
+pub(super) fn client_group(group: &Group, tunnels: &[&str]) -> Result<String, ConfigError> {
+    let tag = || group.tag.clone();
+    let check = format!(
+        "  url: {}\n  interval: {GROUP_CHECK_INTERVAL_SECS}\n",
+        quoted(GROUP_CHECK_URL)
+    );
+    // A lazy group stops checking when it is quiet and would learn that an
+    // earlier member is back only with the next connection.
+    let kind = match group.kind {
+        GroupKind::Selector => "selector\n".to_owned(),
+        GroupKind::UrlTest => {
+            format!("url-test\n{check}  tolerance: {URL_TEST_TOLERANCE_MS}\n  lazy: false\n")
+        }
+        // Q11: the connections of a member that failed close; returning to a
+        // recovered one closes nothing.
+        GroupKind::Fallback => {
+            format!("fallback\n{check}  lazy: false\n  close_on_failure: true\n")
+        }
+    };
+    if group.members.is_empty() {
+        return Err(ConfigError::EmptyGroup { tag: tag() });
+    }
+    let mut members = String::new();
+    for (index, member) in group.members.iter().enumerate() {
+        if !tunnels.contains(&member.as_str()) {
+            return Err(ConfigError::UnknownTunnel {
+                tag: member.clone(),
+            });
+        }
+        if group.members[..index].contains(member) {
+            return Err(ConfigError::DuplicateGroupMember {
+                group: tag(),
+                tag: member.clone(),
+            });
+        }
+        writeln!(members, "    - chain: {}", quoted(&group_name(member))).expect("String");
+    }
+    Ok(format!(
+        "- client_group: {}\n  type: {kind}  client_chains:\n{members}\n",
+        quoted(&group.tag)
+    ))
+}
