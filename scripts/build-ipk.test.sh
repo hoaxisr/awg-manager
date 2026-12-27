@@ -79,6 +79,8 @@ for arch in mipsel-3.4 mips-3.4 aarch64-3.10; do
     # Имя файла без `~`: GitHub переименовал бы вложение. Мутация: убрать замену → красный.
     eq "имя IPK" "$(ls "$T/out")" "awg-manager_3.0.0-beta1+r5_${arch}-kn.ipk"
     unpack
+    # Мутация: убрать перенос ядра в конец в ipk-pack.sh → красный.
+    eq "$arch: последним в data" "$(tar -tzf "$T/x/data.tar.gz" | tail -1)" ./opt/bin/awgm-core
     got="$(tar -tzf "$T/x/data.tar.gz" | grep -v '/$' | sed 's|^\./||' | sort)"
     eq "$arch: файлы" "$got" "$(sort <<LIST
 opt/bin/awgm-core

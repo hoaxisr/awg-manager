@@ -18,12 +18,14 @@ if [ -n "$BROKEN" ]; then
     echo ""
     echo "awg-manager распакован не полностью. Проверьте место на /opt и поставьте заново:"
     echo "  opkg install --force-reinstall awg-manager"
+    echo "Компоненты придётся установить заново, настройки сохранятся."
     logger -t awgm-core -p daemon.err "install incomplete: $BROKEN"
-elif "$S99" start; then
+# restart, не start: живое прежнее ядро ответило бы на start «уже работает».
+elif "$S99" restart; then
     "$S99" status
 else
     echo ""
     echo "awg-manager установлен, но не запустился (причина выше). Повторить:"
-    echo "  $S99 start"
+    echo "  $S99 restart"
 fi
 exit 0

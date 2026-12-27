@@ -47,13 +47,13 @@ KEPT2='opt/etc/awg-manager/settings.json
 opt/etc/awg-manager/tunnels/t.conf'
 # Терминал панели: проверка из panel-terminal.sh подменяется на «да».
 TERM_ON='mkdir /term
-echo "awgm_from_panel_terminal() { return 0; }" >/term/panel-terminal.sh
+echo ". /opt/lib/awg-manager/panel-terminal.sh; awgm_from_panel_terminal() { return 0; }" >/term/panel-terminal.sh
 export AWGM_LIB=/term'
 # Файлы под /opt — ровно пакет $1 и перечисленное дальше.
 left_is() { eq "файлы" "$(ours)" "$({ files "$T/$1/data" opt; [[ -z "${2:-}" ]] || echo "$2"; } | sort)"; }
 started() { # $1 = версия: конец удачной установки
     echo "$1 postinst configure (диск: $1, список: 9)"
-    printf '%s\n' 'core start' 'core status' '  код 0'
+    printf '%s\n' 'core stop' 'core start' 'core status' '  код 0'
 }
 
 has "$(opkg_box "$T" steps 2>&1 || true)" 'не корень opkg-root.sh' "запуск в чужом каталоге"
@@ -307,6 +307,7 @@ left_is beta "$KEPT"
 note "opkg: $(opkg_has)"
 
 . "$ROOT/scripts/lib/opkg-broken.sh"
+. "$ROOT/scripts/lib/opkg-install.sh"
 
 begin missing_dependency beta ip-full
 box <<'S'
