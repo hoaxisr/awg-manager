@@ -358,6 +358,7 @@ pub(crate) async fn serve_with(
     let (running, hooks) = match started {
         Ok(r) => r,
         Err(e) => {
+            notify::send(Notice::Stopping { code: 1 });
             let _ = http.stop_logged(Instant::now() + HTTP_DRAIN_BOUND, &what).await;
             return Err(e);
         }
@@ -387,6 +388,7 @@ pub(crate) async fn serve_with(
     // на нём, не тронув сокет работающего.
     let (served, settled) = match coresock::bind(&env.paths.run) {
         Err(e) => {
+            notify::send(Notice::Stopping { code: 1 });
             let _ = http.stop_logged(Instant::now() + HTTP_DRAIN_BOUND, &what).await;
             (Err(e), access.settle())
         }

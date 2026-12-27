@@ -122,6 +122,20 @@ fn core_says_stopping_with_its_code() {
     }
 }
 
+// То же, когда старт отказал уже после замков: скрипт хука и `core.sock` не поставить (на их месте каталоги).
+// Мутации: не сказано при отказе канала NDMS; при отказе сокета → красный.
+#[test]
+fn core_says_stopping_when_start_fails() {
+    for (name, taken) in [("st-noscript", "opt/etc/ndm/ifcreated.d/50-awgm-core.sh/x"), ("st-nosock", "var/run/awgm-core/core.sock/x")] {
+        let r = Rig::new(name, false);
+        r.t.file(&format!("root/{taken}"), "x");
+        let mut core = talking(&r);
+        core.wait_line(r#"{"locked":"#);
+        assert_eq!(core.wait_line(r#"{"stopping":"#), r#"{"code":1}}"#, "{name}");
+        assert_eq!(exit_within(core.child.take().unwrap(), WAIT).code(), Some(1), "{name}");
+    }
+}
+
 // Мутации: ручка в открытых `guard::class`; проверка `Origin` обойдена → красный.
 #[test]
 fn http_restart_needs_login() {
