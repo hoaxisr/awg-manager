@@ -131,11 +131,7 @@ async fn proton_item1_custom_to_free_and_foreign_server_not_added() {
             proton_used_servers(snap_check.tunnels(), Some(&acct), &[], &BTreeSet::new()).is_empty(),
             "сервер туннеля на старом ключе не должен переноситься в список Free"
         );
-        h.seed(&ModuleData {
-                owned: vec!["t-oldkaa".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-oldkaa", acct);
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -314,15 +310,7 @@ async fn proton_item13_tunnel_ownership_server_retention_second_tunnel_and_is_pr
             "GET",
             "/tunnels",
             200,
-            json!([proton_tunnel_json(
-                "t-prtnaa",
-                "My Proton",
-                &pub_key,
-                &b64_key(1),
-                "203.0.113.10:51820",
-                true,
-                1000
-            )]),
+            json!([own_proton_tunnel("t-prtnaa", "My Proton", &pub_key)]),
         );
 
         // П. 3: второй туннель на том же ключе ProtonVPN запрещён (`409 freevpn.key_in_use`).

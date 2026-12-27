@@ -10,11 +10,7 @@ async fn proton_item16_down_server_fallback_and_delete_clears_bindings() {
     let mut h = H::with_clock("fv-p-downfb", 1_700_000_000).await;
     let acct = sample_free_proton(77, 1_700_600_000, 1_700_500_000, 1_700_000_000);
     let old_pub = acct.public_key.clone();
-    h.seed(&ModuleData {
-            owned: vec!["t-downaa".to_owned()],
-            proton: Some(acct),
-            ..ModuleData::default()
-        });
+    seed_owned_proton(&h, "t-downaa", acct);
     h.fake.rule(
         "GET",
         "/tunnels",
@@ -174,15 +170,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
                 ..ModuleData::default()
             });
 
-        let mut own_proton = proton_tunnel_json(
-            "t-prtgta",
-            "OwnProtonDefault",
-            &p_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
+        let mut own_proton = own_proton_tunnel("t-prtgta", "OwnProtonDefault", &p_pub);
         own_proton["defaultRoute"] = json!(true);
         own_proton["link"] = json!({"ndms": "Wireguard0", "kernel": "awg-proton0"});
 

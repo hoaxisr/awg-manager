@@ -194,27 +194,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
             json!([other_running_tunnel_json("t-other7")]),
         );
 
-        let online = Arc::new(AtomicUsize::new(0));
-        let online_in = online.clone();
-        let k1 = b64_key(1);
-        let fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if online_in.load(Ordering::SeqCst) == 0 {
-                return api_fail(503, 503, "offline");
-            }
-            if url.ends_with("/vpn/v1/certificate") {
-                cert_ok(1_701_200_000i64, 1_701_100_000i64)
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(10, &k1)
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
-        });
-
-        let mut ev_rx = h.hits("POST", "/events");
-        let m = h.started().await;
-        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
-        let _ = h.wait_worker_pass(1).await;
+        let (online, fs, mut ev_rx, m, _) = start_with_api_down(&mut h, "offline", 10).await;
         assert_eq!(fs.calls().len(), 1);
 
         // LAN-VLAN `GigabitEthernet0/Vlan1` (kernel `eth2`) не совпадает с `eth3`.
@@ -249,27 +229,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
             json!([other_running_tunnel_json("t-other7")]),
         );
 
-        let online = Arc::new(AtomicUsize::new(0));
-        let online_in = online.clone();
-        let k1 = b64_key(1);
-        let fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if online_in.load(Ordering::SeqCst) == 0 {
-                return api_fail(503, 503, "offline");
-            }
-            if url.ends_with("/vpn/v1/certificate") {
-                cert_ok(1_701_200_000i64, 1_701_100_000i64)
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(10, &k1)
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
-        });
-
-        let mut ev_rx = h.hits("POST", "/events");
-        let m = h.started().await;
-        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
-        let _ = h.wait_worker_pass(1).await;
+        let (online, fs, mut ev_rx, m, _) = start_with_api_down(&mut h, "offline", 10).await;
 
         online.store(1, Ordering::SeqCst);
         h.iface_changed("GigabitEthernet0/Vlan1");
@@ -395,24 +355,12 @@ async fn proton_f6_f7_f8_broken_disk_no_auto_swap_save_failure_and_scan_key_conf
         let (_, old_pub) = keypair_from_secret_bytes([97u8; 32]);
         acct.old_keys = vec![old_pub.clone()];
         let new_pub = acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-f6swpa".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-f6swpa", acct);
         h.fake.rule(
             "GET",
             "/tunnels",
             200,
-            json!([proton_tunnel_json(
-                "t-f6swpa",
-                "SwapSave",
-                &new_pub,
-                &b64_key(1),
-                "203.0.113.10:51820",
-                true,
-                1000
-            )]),
+            json!([own_proton_tunnel("t-f6swpa", "SwapSave", &new_pub)]),
         );
         h.fake.rule("PUT", "/tunnels/", 204, json!(null));
         let part_dir = h.d.join("data/freevpn.json.part");

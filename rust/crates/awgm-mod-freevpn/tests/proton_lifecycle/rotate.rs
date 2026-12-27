@@ -11,11 +11,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let mut h = H::with_clock("fv-p-item16a", 1_700_000_000).await;
         let acct = sample_free_proton(41, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-moveaa".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-moveaa", acct);
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -77,25 +73,13 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let mut h = H::with_clock("fv-p-item16b", 1_700_000_000).await;
         let acct = sample_free_proton(42, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-partaa".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-partaa", acct);
         h.fake.rule(
             "GET",
             "/tunnels",
             200,
             json!([
-                proton_tunnel_json(
-                    "t-partaa",
-                    "ProtonPart",
-                    &old_pub,
-                    &b64_key(1),
-                    "203.0.113.10:51820",
-                    true,
-                    1000
-                ),
+                own_proton_tunnel("t-partaa", "ProtonPart", &old_pub),
                 other_running_tunnel_json("t-other2"),
             ]),
         );
@@ -155,15 +139,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             "посторонний туннель не должен будить перевод"
         );
 
-        let mut part_stopped = proton_tunnel_json(
-            "t-partaa",
-            "ProtonPart",
-            &old_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
+        let mut part_stopped = own_proton_tunnel("t-partaa", "ProtonPart", &old_pub);
         part_stopped["state"] = json!("stopped");
         h.fake.rule("GET", "/tunnels", 200, json!([part_stopped]));
         h.tunnel_changed("t-partaa");
@@ -181,15 +157,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             "GET",
             "/tunnels",
             200,
-            json!([proton_tunnel_json(
-                "t-partaa",
-                "ProtonPart",
-                &old_pub,
-                &b64_key(1),
-                "203.0.113.10:51820",
-                true,
-                1000
-            )]),
+            json!([own_proton_tunnel("t-partaa", "ProtonPart", &old_pub)]),
         );
         h.tunnel_changed("t-partaa");
         wait_event_reason(&mut ev_rx, "proton_tunnels_moved").await;
@@ -208,25 +176,13 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let new_pub = acct.public_key.clone();
         let (_, old_pub) = keypair_from_secret_bytes([45u8; 32]);
         acct.old_keys = vec![old_pub.clone()];
-        h.seed(&ModuleData {
-                owned: vec!["t-alrdaa".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-alrdaa", acct);
         // В ядре уже стоит `new_pub`!
         h.fake.rule(
             "GET",
             "/tunnels",
             200,
-            json!([proton_tunnel_json(
-                "t-alrdaa",
-                "AlreadyMoved",
-                &new_pub,
-                &b64_key(1),
-                "203.0.113.10:51820",
-                true,
-                1000
-            )]),
+            json!([own_proton_tunnel("t-alrdaa", "AlreadyMoved", &new_pub)]),
         );
         h.fake.rule("PUT", "/tunnels/", 204, json!(null));
 
@@ -254,25 +210,13 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let mut acct = sample_free_proton(46, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let (_, old_pub) = keypair_from_secret_bytes([47u8; 32]);
         acct.old_keys = vec![old_pub.clone()];
-        h.seed(&ModuleData {
-                owned: vec!["t-ownaaa".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-ownaaa", acct);
         h.fake.rule(
             "GET",
             "/tunnels",
             200,
             json!([
-                proton_tunnel_json(
-                    "t-ownaaa",
-                    "OwnProton",
-                    &old_pub,
-                    &b64_key(1),
-                    "203.0.113.10:51820",
-                    true,
-                    1000
-                ),
+                own_proton_tunnel("t-ownaaa", "OwnProton", &old_pub),
                 proton_tunnel_json(
                     "t-frnaaa",
                     "ForeignProton",
@@ -326,15 +270,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             "/tunnels",
             200,
             json!([
-                proton_tunnel_json(
-                    "t-mvaaaa",
-                    "Move1",
-                    &old_pub,
-                    &b64_key(1),
-                    "203.0.113.10:51820",
-                    true,
-                    1000
-                ),
+                own_proton_tunnel("t-mvaaaa", "Move1", &old_pub),
                 proton_tunnel_json(
                     "t-mv2222",
                     "Move2",

@@ -12,51 +12,19 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         let mut h = H::with_clock("fv-p-item15a", 1_700_600_100).await;
         let expired_acct = sample_free_proton(31, 1_700_600_000, 1_700_513_600, 1_700_000_000);
         let pub_key = expired_acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-expeaa".to_owned()],
-                proton: Some(expired_acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-expeaa", expired_acct);
         mock_pppoe0_wan(&h);
         h.fake.rule(
             "GET",
             "/tunnels",
             200,
             json!([
-                proton_tunnel_json(
-                    "t-expeaa",
-                    "ProtonExp",
-                    &pub_key,
-                    &b64_key(1),
-                    "203.0.113.10:51820",
-                    true,
-                    1000
-                ),
+                own_proton_tunnel("t-expeaa", "ProtonExp", &pub_key),
                 other_running_tunnel_json("t-other7"),
             ]),
         );
 
-        let online = Arc::new(AtomicUsize::new(0));
-        let online_in = online.clone();
-        let k1 = b64_key(1);
-        let fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if online_in.load(Ordering::SeqCst) == 0 {
-                return api_fail(503, 503, "offline");
-            }
-            if url.ends_with("/vpn/v1/certificate") {
-                cert_ok(1_701_200_000i64, 1_701_100_000i64)
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(20, &k1)
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
-        });
-
-        let mut ev_rx = h.hits("POST", "/events");
-        let m = h.started().await;
-        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
-        let pass_after_fail = h.wait_worker_pass(1).await;
+        let (online, fs, mut ev_rx, m, pass_after_fail) = start_with_api_down(&mut h, "offline", 20).await;
         assert_eq!(fs.calls().len(), 1, "ровно одна попытка автопродления при старте");
 
         // Истёкший ключ блокирует create и swap без обращений к POST/PUT /tunnels.
@@ -182,27 +150,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
             json!([warp_tun, other_running_tunnel_json("t-other7")]),
         );
 
-        let online = Arc::new(AtomicUsize::new(0));
-        let online_in = online.clone();
-        let k1 = b64_key(1);
-        let fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if online_in.load(Ordering::SeqCst) == 0 {
-                return api_fail(503, 503, "route down");
-            }
-            if url.ends_with("/vpn/v1/certificate") {
-                cert_ok(1_701_200_000i64, 1_701_100_000i64)
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(20, &k1)
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
-        });
-
-        let mut ev_rx = h.hits("POST", "/events");
-        let m = h.started().await;
-        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
-        let _ = h.wait_worker_pass(1).await;
+        let (online, fs, mut ev_rx, m, _) = start_with_api_down(&mut h, "route down", 20).await;
         assert_eq!(fs.calls().len(), 1);
 
         // При заданном `warpApiRoute = opkgtun0` события WAN `PPPoE0` и чужого `OpkgTun7` игнорируются.
@@ -271,24 +219,12 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         let mut h = H::with_clock("fv-p-item15c", 1_700_000_000).await;
         let acct = sample_free_proton(33, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-confaa".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-confaa", acct);
         h.fake.rule(
             "GET",
             "/tunnels",
             200,
-            json!([proton_tunnel_json(
-                "t-confaa",
-                "ProtonConf",
-                &old_pub,
-                &b64_key(1),
-                "203.0.113.10:51820",
-                true,
-                1000
-            )]),
+            json!([own_proton_tunnel("t-confaa", "ProtonConf", &old_pub)]),
         );
         h.fake.rule("PUT", "/tunnels/", 204, json!(null));
 
@@ -422,24 +358,12 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
         let mut h = H::with_clock("fv-p-noloop-a", now).await;
         let acct = sample_free_proton(73, now + 10_000, now - 100, now);
         let pub_key = acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-noloop".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-noloop", acct);
         h.fake.rule(
             "GET",
             "/tunnels",
             200,
-            json!([proton_tunnel_json(
-                "t-noloop",
-                "NoLoopA",
-                &pub_key,
-                &b64_key(1),
-                "203.0.113.10:51820",
-                true,
-                1000
-            )]),
+            json!([own_proton_tunnel("t-noloop", "NoLoopA", &pub_key)]),
         );
 
         let cert_calls = Arc::new(AtomicUsize::new(0));
@@ -495,24 +419,12 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
         let mut h = H::with_clock("fv-p-noloop-b", now).await;
         let acct = sample_free_proton(74, now - 1000, now - 2000, now);
         let pub_key = acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-noloop".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-noloop", acct);
         h.fake.rule(
             "GET",
             "/tunnels",
             200,
-            json!([proton_tunnel_json(
-                "t-noloop",
-                "NoLoopB",
-                &pub_key,
-                &b64_key(1),
-                "203.0.113.10:51820",
-                true,
-                1000
-            )]),
+            json!([own_proton_tunnel("t-noloop", "NoLoopB", &pub_key)]),
         );
 
         let cert_calls = Arc::new(AtomicUsize::new(0));

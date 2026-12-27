@@ -65,15 +65,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
         )
         .await;
     assert_eq!(s_cr, 200, "{v_cr}");
-    let tun_ams = proton_tunnel_json(
-        "t-p2aaaa",
-        "ProtonPlace",
-        &init_pub,
-        &b64_key(1),
-        "203.0.113.10:51820",
-        true,
-        1000,
-    );
+    let tun_ams = own_proton_tunnel("t-p2aaaa", "ProtonPlace", &init_pub);
     h.fake.rule("GET", "/tunnels", 200, json!([tun_ams.clone()]));
     apply_proton_puts(&h, json!([tun_ams]));
     let t = proton_target_of(&h, "t-p2aaaa").await;
@@ -224,15 +216,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
                     0,
                 );
                 warp_tun["interface"]["addresses"] = json!(["172.16.0.2/32"]);
-                let proton_tun = proton_tunnel_json(
-                    "t-p2cccc",
-                    "ProtonNew",
-                    &pub_in,
-                    &b64_key(1),
-                    "203.0.113.10:51820",
-                    true,
-                    1000,
-                );
+                let proton_tun = own_proton_tunnel("t-p2cccc", "ProtonNew", &pub_in);
                 fake.rule("GET", "/tunnels", 200, json!([warp_tun, proton_tun]));
             }
             "refused" | "definite" => fake.rule("GET", "/tunnels", 200, json!([])),
@@ -319,20 +303,8 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
         let h = H::with_clock(&format!("fv-p-sw5xx-{case_name}"), 1_700_000_000).await;
         let acct = sample_free_proton(114, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let pub_k = acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-p2dddd".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
-        let initial_tun = proton_tunnel_json(
-            "t-p2dddd",
-            "ProtonSwap",
-            &pub_k,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
+        seed_owned_proton(&h, "t-p2dddd", acct);
+        let initial_tun = own_proton_tunnel("t-p2dddd", "ProtonSwap", &pub_k);
         h.fake.rule("GET", "/tunnels", 200, json!([initial_tun]));
         h.fake.rule(
             "PUT",
@@ -418,20 +390,8 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
         let mut h = H::with_clock(&format!("fv-p-mv5xx-{case_name}"), 1_700_000_000).await;
         let old_acct = sample_free_proton(115, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = old_acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-p2eeee".to_owned()],
-                proton: Some(old_acct),
-                ..ModuleData::default()
-            });
-        let tun_old = proton_tunnel_json(
-            "t-p2eeee",
-            "MoveUnknown",
-            &old_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
+        seed_owned_proton(&h, "t-p2eeee", old_acct);
+        let tun_old = own_proton_tunnel("t-p2eeee", "MoveUnknown", &old_pub);
         h.fake.rule("GET", "/tunnels", 200, json!([tun_old.clone()]));
         h.fake.rule(
             "PUT",

@@ -27,15 +27,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
                 proton: Some(clean_acct),
                 ..ModuleData::default()
             });
-        let tun_cur = proton_tunnel_json(
-            "t-p3gwma",
-            "ProtonWaitGw",
-            &p_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
+        let tun_cur = own_proton_tunnel("t-p3gwma", "ProtonWaitGw", &p_pub);
         h.fake.rule("GET", "/tunnels", 200, json!([tun_cur]));
         h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
         h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-p3gwwa"}));
@@ -234,15 +226,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             }),
             ..ModuleData::default()
         };
-        let proton_tun = proton_tunnel_json(
-            "t-p3hija",
-            "ProtonConcurrent",
-            &p_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
+        let proton_tun = own_proton_tunnel("t-p3hija", "ProtonConcurrent", &p_pub);
         let snap = SnapshotDir::from_core(
             serde_json::from_value(json!([proton_tun.clone()])).unwrap(),
             &data,
@@ -279,11 +263,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
     {
         let mut h = H::with_clock("fv-p-manual-edit", 1_700_000_000).await;
         let acct = sample_free_proton(127, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        h.seed(&ModuleData {
-                owned: vec!["t-p3mana".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-p3mana", acct);
         let (_, user_custom_pub) = keypair_from_secret_bytes([128u8; 32]);
         h.fake.rule(
             "GET",
@@ -479,20 +459,8 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let mut h = H::with_clock("fv-p-sel-409", 1_700_000_000).await;
         let old_acct = sample_free_proton(133, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = old_acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-p3sela".to_owned()],
-                proton: Some(old_acct),
-                ..ModuleData::default()
-            });
-        let tun_old = proton_tunnel_json(
-            "t-p3sela",
-            "SelectWait",
-            &old_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
+        seed_owned_proton(&h, "t-p3sela", old_acct);
+        let tun_old = own_proton_tunnel("t-p3sela", "SelectWait", &old_pub);
         h.fake.rule("GET", "/tunnels", 200, json!([tun_old.clone()]));
         h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
         apply_proton_puts(&h, json!([tun_old]));
@@ -574,15 +542,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             true,
             0,
         );
-        let proton_tun = proton_tunnel_json(
-            "t-p3prta",
-            "OwnedProton",
-            &p_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
+        let proton_tun = own_proton_tunnel("t-p3prta", "OwnedProton", &p_pub);
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -594,27 +554,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             ]),
         );
 
-        let online = Arc::new(AtomicUsize::new(0));
-        let online_in = online.clone();
-        let k1 = b64_key(1);
-        let fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            if online_in.load(Ordering::SeqCst) == 0 {
-                return api_fail(503, 503, "offline");
-            }
-            if url.ends_with("/vpn/v1/certificate") {
-                cert_ok(1_701_200_000i64, 1_701_100_000i64)
-            } else if url.contains("/vpn/v1/logicals") {
-                nl_logicals(10, &k1)
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
-        });
-
-        let mut ev_rx = h.hits("POST", "/events");
-        let m = h.started().await;
-        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
-        let _ = h.wait_worker_pass(1).await;
+        let (online, fs, mut ev_rx, m, _) = start_with_api_down(&mut h, "offline", 10).await;
         assert_eq!(fs.calls().len(), 1);
 
         // Включаем API, но удаляем сначала чужой туннель, затем свой WARP — 0 лишних повторов!

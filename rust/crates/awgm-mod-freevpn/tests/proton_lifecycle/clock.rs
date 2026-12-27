@@ -192,15 +192,7 @@ async fn proton_review_8066167843_mask_clock_ahead_fdinfo_and_error_codes() {
         let fake = h.fake.clone();
         let pub_in = pub_k.clone();
         h.fake.on("POST", "/tunnels", move |rec| {
-            let mut tun = proton_tunnel_json(
-                tunnel_id,
-                "ProtonMask",
-                &pub_in,
-                &b64_key(1),
-                "203.0.113.10:51820",
-                true,
-                1000,
-            );
+            let mut tun = own_proton_tunnel(tunnel_id, "ProtonMask", &pub_in);
             tun["interface"]["awg"] = rec.body["interface"]["awg"].clone();
             fake.rule("GET", "/tunnels", 200, json!([tun]));
         });

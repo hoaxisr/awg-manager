@@ -13,20 +13,8 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         let mut h = H::with_clock("fv-p-busy-swap", 1_700_000_000).await;
         let acct = sample_free_proton(116, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let pub_k = acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-p2ffff".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
-        let tun = proton_tunnel_json(
-            "t-p2ffff",
-            "BusySwap",
-            &pub_k,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
+        seed_owned_proton(&h, "t-p2ffff", acct);
+        let tun = own_proton_tunnel("t-p2ffff", "BusySwap", &pub_k);
         h.fake.rule("GET", "/tunnels", 200, json!([tun]));
         h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
         let mut core = SilentCore::install(&mut h);
@@ -101,20 +89,8 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         let mut acct = sample_free_proton(117, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let (_, old_pub) = keypair_from_secret_bytes([118u8; 32]);
         acct.old_keys = vec![old_pub.clone()];
-        h.seed(&ModuleData {
-                owned: vec!["t-p2gggg".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
-        let tun = proton_tunnel_json(
-            "t-p2gggg",
-            "BusyMove",
-            &old_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
+        seed_owned_proton(&h, "t-p2gggg", acct);
+        let tun = own_proton_tunnel("t-p2gggg", "BusyMove", &old_pub);
         h.fake.rule("GET", "/tunnels", 200, json!([tun.clone()]));
         h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
         apply_proton_puts(&h, json!([tun]));

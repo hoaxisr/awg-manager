@@ -46,24 +46,12 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let mut h = H::with_clock("fv-p-f11-switch-fin", 1_700_000_000).await;
         let old_acct = sample_free_proton(102, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = old_acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-p2swpa".to_owned()],
-                proton: Some(old_acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-p2swpa", old_acct);
         h.fake.rule(
             "GET",
             "/tunnels",
             200,
-            json!([proton_tunnel_json(
-                "t-p2swpa",
-                "SwFinish",
-                &old_pub,
-                &b64_key(1),
-                "203.0.113.10:51820",
-                true,
-                1000
-            )]),
+            json!([own_proton_tunnel("t-p2swpa", "SwFinish", &old_pub)]),
         );
         h.fake.rule("PUT", "/tunnels/", 503, json!({"code": "unavailable", "message": "busy"}));
         let k1 = b64_key(1);
@@ -145,24 +133,12 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let h = H::with_clock("fv-p-f11-imp-move", 1_700_000_000).await;
         let old_acct = sample_free_proton(103, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = old_acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-p2impa".to_owned()],
-                proton: Some(old_acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-p2impa", old_acct);
         h.fake.rule(
             "GET",
             "/tunnels",
             200,
-            json!([proton_tunnel_json(
-                "t-p2impa",
-                "ImpMove",
-                &old_pub,
-                &b64_key(1),
-                "203.0.113.10:51820",
-                true,
-                1000
-            )]),
+            json!([own_proton_tunnel("t-p2impa", "ImpMove", &old_pub)]),
         );
         h.fake.rule("PUT", "/tunnels/", 204, json!(null));
 
@@ -198,20 +174,8 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let mut acct = sample_free_proton(105, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let (_, old_pub) = keypair_from_secret_bytes([106u8; 32]);
         acct.old_keys = vec![old_pub.clone()];
-        h.seed(&ModuleData {
-                owned: vec!["t-p2own2".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
-        let own_json = proton_tunnel_json(
-            "t-p2own2",
-            "OwnFree",
-            &old_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
+        seed_owned_proton(&h, "t-p2own2", acct);
+        let own_json = own_proton_tunnel("t-p2own2", "OwnFree", &old_pub);
         let frn_json = proton_tunnel_json(
             "t-p2frn2",
             "ForeignHold",
@@ -247,21 +211,9 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let mut h = H::with_clock("fv-p-f11-dead-auto", 1_700_600_100).await;
         let old_acct = sample_free_proton(107, 1_700_600_000, 1_700_513_600, 1_700_000_000);
         let old_pub = old_acct.public_key.clone();
-        h.seed(&ModuleData {
-                owned: vec!["t-p2ded2".to_owned()],
-                proton: Some(old_acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-p2ded2", old_acct);
         mock_pppoe0_wan(&h);
-        let own_json = proton_tunnel_json(
-            "t-p2ded2",
-            "AutoOwn",
-            &old_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
+        let own_json = own_proton_tunnel("t-p2ded2", "AutoOwn", &old_pub);
         let frn_json = proton_tunnel_json(
             "t-p2frn3",
             "AutoForeign",
@@ -367,25 +319,13 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let mut acct = sample_free_proton(109, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let (_, old_pub) = keypair_from_secret_bytes([110u8; 32]);
         acct.old_keys = vec![old_pub.clone()];
-        h.seed(&ModuleData {
-                owned: vec!["t-p2mvd2".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_owned_proton(&h, "t-p2mvd2", acct);
         mock_pppoe0_wan(&h);
         h.fake.rule(
             "GET",
             "/tunnels",
             200,
-            json!([proton_tunnel_json(
-                "t-p2mvd2",
-                "MoveDuring",
-                &old_pub,
-                &b64_key(1),
-                "203.0.113.10:51820",
-                true,
-                1000
-            )]),
+            json!([own_proton_tunnel("t-p2mvd2", "MoveDuring", &old_pub)]),
         );
         h.fake.rule("PUT", "/tunnels/", 503, json!({"code": "unavailable", "message": "busy"}));
         let mut core = SilentCore::install(&mut h);

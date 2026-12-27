@@ -60,4 +60,5 @@ mod partial_refresh;
 use interaction::{dead_session, endless_scan, get_warp_beside, get_warp_running, sample_warp_account};
 use parity::{apply_proton_puts, proton_target_of, req_count};
 use support::{api_fail, cert_ok, ch_logicals, nl_logicals, seed_proton};
+use support::{own_proton_tunnel, seed_owned_proton, start_with_api_down};
 use support::{bytes_to_hex, hex_to_bytes32, mock_pppoe0_wan, other_running_tunnel_json, proton_tunnel_json, sample_logicals_json};
