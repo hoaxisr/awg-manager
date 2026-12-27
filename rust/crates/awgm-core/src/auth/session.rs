@@ -3,8 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -16,7 +15,7 @@ use tokio::time::Instant;
 
 use super::limit::Stamp;
 use crate::log;
-use crate::sys::sync::lock;
+use crate::sys::{sync::lock, tmpfs};
 
 pub const COOKIE: &str = "awgm_session";
 
@@ -311,36 +310,8 @@ impl State {
             seen: uptime.saturating_sub((now - s.seen).as_secs()),
         });
         let bytes = serde_json::to_vec(&Saved { sessions: sessions.collect(), router_failures: self.router_fails.clone() })?;
-        if let Some(dir) = self.path.parent() {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-        }
-        let part = part(&self.path);
-        // След оборванной записи: `create_new` на нём отказал бы.
-        let _ = std::fs::remove_file(&part);
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
-        let r = f.write_all(&bytes).and_then(|()| std::fs::rename(&part, &self.path));
-        if r.is_err() {
-            let _ = std::fs::remove_file(&part);
-        }
-        r
+        tmpfs::write(&self.path, &bytes)
     }
-}
-
-fn part(path: &Path) -> PathBuf {
-    let mut p = path.as_os_str().to_owned();
-    p.push(".part");
-    p.into()
-}
-
-/// Снимает файл состояния и след оборванной записи; их нет — не отказ.
-pub fn remove(path: &Path) -> io::Result<()> {
-    for p in [path, &part(path)] {
-        match std::fs::remove_file(p) {
-            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-    }
-    Ok(())
 }
 
 /// Файла нет — пустое состояние. Текст отказа — без значений из файла: в нём хэши.

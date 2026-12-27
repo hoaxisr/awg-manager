@@ -5,7 +5,7 @@ use super::*;
 /// Удаление пакета (B26, Q4): модули — их хуками, метками и файлами, затем каталог модулей, скрипты
 /// хуков ядра, его токены и файл входа. Настройки остаются. Туннели и модули не запускаются. Прерванное
 /// доделывает повторный запуск.
-pub(super) async fn cleanup(a: CleanupArgs) -> Result<(), String> {
+pub(super) async fn cleanup(a: CommonArgs) -> Result<(), String> {
     let lock = lock_core(&a.sys_root)?;
     let components = under(&a.sys_root, COMPONENTS_XML);
     let fw = firmware::read(&components);
@@ -41,7 +41,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     let run = paths.run.clone();
     let (cs_path, data) = (paths.run.join(CORE_SOCK_FILE), paths.data.clone());
     let auth_file = paths.run.join(AUTH_FILE);
-    failed.extend(auth::session::remove(&auth_file).err().map(|e| format!("{}: {e}", auth_file.display())));
+    failed.extend(sys::tmpfs::remove(&auth_file).err().map(|e| format!("{}: {e}", auth_file.display())));
     let listener = coresock::bind(&paths.run);
     let modules = module::spawn(reg, paths, bus.clone(), None, Boot::Held);
     // Закрыть порт можно и без WAN, а открывать здесь некому.

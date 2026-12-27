@@ -1,4 +1,4 @@
-//! Разбор аргументов `serve` и `cleanup`.
+//! Разбор аргументов `serve`, `start` и `cleanup`.
 
 use super::*;
 
@@ -40,14 +40,14 @@ pub(super) fn parse_serve<'a>(args: &[&'a str]) -> Option<ServeArgs<'a>> {
     })
 }
 
-pub(super) struct CleanupArgs {
-    pub(super) data_dir: PathBuf,
-    pub(super) rci: Option<SocketAddr>,
-    pub(super) sys_root: PathBuf,
+pub(crate) struct CommonArgs {
+    pub(crate) data_dir: PathBuf,
+    pub(crate) rci: Option<SocketAddr>,
+    pub(crate) sys_root: PathBuf,
 }
 
-/// Флаги `cleanup` — те же, что у `serve`, кроме `--listen` и `--module`.
-pub(super) fn parse_cleanup(args: &[&str]) -> Option<CleanupArgs> {
+/// Флаги `start` и `cleanup` — те же, что у `serve`, кроме `--listen` и `--module`.
+pub(crate) fn parse_common(args: &[&str]) -> Option<CommonArgs> {
     let (mut data_dir, mut rci, mut sys_root) = (None, None, None);
     let mut it = args.iter();
     while let Some(&flag) = it.next() {
@@ -59,7 +59,7 @@ pub(super) fn parse_cleanup(args: &[&str]) -> Option<CleanupArgs> {
             _ => return None,
         }
     }
-    Some(CleanupArgs { data_dir: data_dir.unwrap_or(DATA_DIR).into(), rci, sys_root: sys_root.unwrap_or("/").into() })
+    Some(CommonArgs { data_dir: data_dir.unwrap_or(DATA_DIR).into(), rci, sys_root: sys_root.unwrap_or("/").into() })
 }
 
 /// Метка dev-сборки: её строку `scripts/rust-dev-gate.sh` ищет в бинаре и не пускает такой

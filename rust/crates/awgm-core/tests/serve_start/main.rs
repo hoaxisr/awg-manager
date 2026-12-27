@@ -7,6 +7,7 @@ mod core_sock;
 mod modules;
 mod login;
 mod api_cli;
+mod start;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

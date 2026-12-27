@@ -1,9 +1,6 @@
 //! Запись в syslog роутера (B16): датаграмма `<приоритет>awgm-core[pid]: текст`, facility
 //! daemon. Флеш не пишется.
 
-// Подключает надзор за ядром (B15–B17); с первым вызовом `expect` перестанет собираться.
-#![cfg_attr(not(test), expect(dead_code))]
-
 use std::io;
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
@@ -34,11 +31,11 @@ impl Syslog {
         Ok(Syslog { sock, path: path.to_owned() })
     }
 
-    /// Строка текста — сообщение; управляющие знаки заменяются пробелом (NUL оборвал бы строку
+    /// `pid` — чьи это слова: строки ядра шлёт надзор. Строка текста — сообщение; управляющие знаки заменяются пробелом (NUL оборвал бы строку
     /// у syslogd). Отправка по пути, а не по соединению: перезапущенный syslogd получает дальше.
-    pub fn send(&self, level: Level, text: &str) -> io::Result<()> {
+    pub fn send(&self, pid: u32, level: Level, text: &str) -> io::Result<()> {
         for line in text.lines().filter(|l| !l.is_empty()) {
-            let mut msg = format!("<{}>awgm-core[{}]: ", DAEMON + level as u8, std::process::id());
+            let mut msg = format!("<{}>awgm-core[{pid}]: ", DAEMON + level as u8);
             msg.extend(line.chars().map(|c| if c.is_control() { ' ' } else { c }));
             msg.truncate(msg.floor_char_boundary(MAX));
             self.sock.send_to(msg.as_bytes(), &self.path)?;
@@ -48,24 +45,26 @@ impl Syslog {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testutil::TmpDir;
 
-    fn sink(path: &Path) -> UnixDatagram {
+    const PID: u32 = 4321;
+
+    pub(crate) fn sink(path: &Path) -> UnixDatagram {
         let s = UnixDatagram::bind(path).unwrap();
         s.set_nonblocking(true).unwrap();
         s
     }
 
     /// Всё, что уже пришло (датаграммы unix доставляются внутри `send`).
-    fn got(s: &UnixDatagram) -> Vec<Vec<u8>> {
+    pub(crate) fn got(s: &UnixDatagram) -> Vec<Vec<u8>> {
         let mut buf = [0u8; 8192];
         std::iter::from_fn(|| s.recv(&mut buf).ok().map(|n| buf[..n].to_vec())).collect()
     }
 
     fn msg(pri: u8, text: &str) -> Vec<u8> {
-        format!("<{pri}>awgm-core[{}]: {text}", std::process::id()).into_bytes()
+        format!("<{pri}>awgm-core[{PID}]: {text}").into_bytes()
     }
 
     // Мутации: другая facility; без деления по строкам; без замены управляющих → красный.
@@ -74,9 +73,9 @@ mod tests {
         let d = TmpDir::new("syslog");
         let rx = sink(&d.join("log"));
         let log = Syslog::open(&d.join("log")).unwrap();
-        log.send(Level::Error, "отказ").unwrap();
+        log.send(PID, Level::Error, "отказ").unwrap();
         assert_eq!(got(&rx), [msg(27, "отказ")]);
-        log.send(Level::Warn, "a\tb\0c\x1b\r\n\nвторая\n").unwrap();
+        log.send(PID, Level::Warn, "a\tb\0c\x1b\r\n\nвторая\n").unwrap();
         assert_eq!(got(&rx), [msg(28, "a b c "), msg(28, "вторая")]);
     }
 
@@ -89,7 +88,7 @@ mod tests {
         let log = Syslog::open(&d.join("log")).unwrap();
         for pad in ["", "a", "ab"] {
             let text = format!("{pad}{}", "€".repeat(5000));
-            log.send(Level::Error, &text).unwrap();
+            log.send(PID, Level::Error, &text).unwrap();
             let all = got(&rx);
             assert_eq!(all.len(), 1);
             let line = std::str::from_utf8(&all[0]).expect("UTF-8");
@@ -107,7 +106,7 @@ mod tests {
         let log = Syslog::open(&d.join("log")).unwrap();
         drop(rx);
         std::fs::remove_file(d.join("log")).unwrap();
-        assert!(log.send(Level::Error, "x").is_err());
+        assert!(log.send(PID, Level::Error, "x").is_err());
     }
 
     // Мутация: `send` по соединению → после перезапуска приёмника отказ, красный.
@@ -119,7 +118,7 @@ mod tests {
         drop(first);
         std::fs::remove_file(d.join("log")).unwrap();
         let second = sink(&d.join("log"));
-        log.send(Level::Warn, "x").unwrap();
+        log.send(PID, Level::Warn, "x").unwrap();
         assert_eq!(got(&second), [msg(28, "x")]);
     }
 
@@ -130,7 +129,7 @@ mod tests {
         let _rx = sink(&d.join("log"));
         let log = Syslog::open(&d.join("log")).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(std::iter::repeat_with(|| log.send(Level::Warn, "x")).find_map(Result::err)));
+        std::thread::spawn(move || tx.send(std::iter::repeat_with(|| log.send(PID, Level::Warn, "x")).find_map(Result::err)));
         let err = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("send ждёт").unwrap();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
     }

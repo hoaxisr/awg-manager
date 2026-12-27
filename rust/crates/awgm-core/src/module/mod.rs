@@ -42,7 +42,7 @@ pub use registry::{Registry, Paths, sock_path, ModuleInfo};
 pub use errors::{ReadyError, ActionError};
 
 #[cfg(test)]
-pub(crate) use sup::tests::{hold as hold_clock, module as test_module};
+pub(crate) use sup::tests::{alive, await_exit, hold as hold_clock, module as test_module};
 
 /// То, что видят читатели реестра; пишет только задача-владелец модуля, `claimed` — `Claim`.
 pub(crate) struct Shared {
