@@ -4,8 +4,6 @@
 //! своего маршрута до endpoint у записи, оставленной пользователю (Р24).
 
 use std::collections::{BTreeMap, BTreeSet};
-use boot::run;
-use boot::read_hooks;
 use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,10 +11,6 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
-
-mod commands;
-mod dispatch;
-mod boot;
 
 use super::checks::{LogEntry, shown};
 use super::conf;
@@ -39,6 +33,13 @@ use crate::ndms::ifaces::Iface;
 use crate::store::UpdateError;
 use crate::sys::netdev;
 use crate::sys::sync::lock;
+
+mod commands;
+mod dispatch;
+mod boot;
+
+use boot::run;
+use boot::read_hooks;
 
 /// Старт ядра: столько WAN должен простоять поднятым без переходов, прежде чем лежащие
 /// туннели получат `Boot` (B22). Одиночное ожидание, не повтор.

@@ -4,17 +4,6 @@
 //! его таймер — проба `Settle`, она команд не шлёт. Второй и последний — период проверки
 //! туннеля (pingcheck B5): пробу ведёт отдельная задача, счёт — здесь.
 
-mod run;
-mod health;
-mod mem;
-mod step;
-mod start;
-mod running;
-mod apply;
-mod external;
-mod retry;
-mod reapply;
-
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::ops::ControlFlow;
@@ -52,6 +41,17 @@ use crate::ndms::ifaces::Iface;
 use crate::ndms::write::tolerate_none;
 use crate::sys::netdev::{self, DevKind};
 use crate::sys::wgnl::{Family, PeerStat};
+
+mod run;
+mod health;
+mod mem;
+mod step;
+mod start;
+mod running;
+mod apply;
+mod external;
+mod retry;
+mod reapply;
 
 /// Своё окно: после шага, пославшего хоть одну команду, хуки и `World` повтором не служат —
 /// собственные команды не запускают повтор самих себя (Review Focus 10).

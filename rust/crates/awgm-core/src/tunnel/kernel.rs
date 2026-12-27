@@ -6,20 +6,6 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-mod create;
-mod bring_up;
-mod teardown;
-
-pub(super) use bring_up::drop_dns;
-pub use teardown::forget_link;
-pub(super) use teardown::{has_v6, v4};
-
-use create::start_steps;
-use teardown::remove_steps;
-use teardown::renew_port_steps;
-use teardown::retarget_steps;
-use teardown::stop_steps;
-
 use serde_json::Value;
 
 use super::conf;
@@ -37,6 +23,19 @@ use crate::ndms::write::{Tolerate, WriteError, tolerate_none};
 use crate::sys::exec::{AWG, Cmd, ExecError, IP, Output, Runner};
 use crate::store::UpdateError;
 use crate::sys::netdev::{self, DevKind};
+
+mod create;
+mod bring_up;
+mod teardown;
+
+pub(super) use bring_up::drop_dns;
+pub use teardown::forget_link;
+pub(super) use teardown::{has_v6, v4};
+use create::start_steps;
+use teardown::remove_steps;
+use teardown::renew_port_steps;
+use teardown::retarget_steps;
+use teardown::stop_steps;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartMode {

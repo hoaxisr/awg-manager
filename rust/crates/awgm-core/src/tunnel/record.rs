@@ -7,14 +7,6 @@ use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-mod edit;
-mod validate;
-
-pub use edit::{EnabledProof, create, disable_external, edit, enable_external, enabled_proof, remove, set_enabled};
-pub(in crate::tunnel) use edit::{set_creating, set_dns, set_endpoint_route, set_link, set_stale, set_working};
-pub use validate::public_key;
-pub(in crate::tunnel) use validate::{is_endpoint, is_keepalive, is_key, is_prefix};
-
 use awgm_proto::check::{CheckEdit, CheckMethod, CheckSettings};
 use awgm_proto::name::ModuleName;
 pub use awgm_proto::tunnel::{AwgParams, Backend, TunnelId, WanRef};
@@ -25,6 +17,14 @@ use super::link::Link;
 use super::probe::effective_url;
 use crate::data::CoreData;
 use crate::ndms::forms;
+
+mod edit;
+mod validate;
+
+pub use edit::{EnabledProof, create, disable_external, edit, enable_external, enabled_proof, remove, set_enabled};
+pub(in crate::tunnel) use edit::{set_creating, set_dns, set_endpoint_route, set_link, set_stale, set_working};
+pub use validate::public_key;
+pub(in crate::tunnel) use validate::{is_endpoint, is_keepalive, is_key, is_prefix};
 
 /// Длиннее NDMS не примет описание (tunnels B2).
 const NAME_MAX: usize = 256;

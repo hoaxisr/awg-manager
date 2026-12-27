@@ -4,13 +4,6 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-mod edit;
-
-pub use edit::reapply;
-
-use edit::edit_steps;
-use edit::retarget_steps;
-
 use serde_json::Value;
 
 use super::conf;
@@ -27,6 +20,12 @@ use crate::ndms::forms;
 use crate::ndms::ifaces::Iface;
 use crate::ndms::write::{WriteError, tolerate_none};
 use crate::sys::wgnl::Family;
+
+mod edit;
+
+pub use edit::reapply;
+use edit::edit_steps;
+use edit::retarget_steps;
 
 /// Запись в NDMS, если её нет (B11): импорт `.conf`, затем настройки по подтверждённому
 /// имени. Не отменять (не класть в `select!`): брошенный после POST импорта шаг оставит
