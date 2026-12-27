@@ -139,14 +139,17 @@ async fn start_bound_ends_with_locks() {
 async fn supervise_restarts_once_after_ready() {
     let mut x = supervised(
         r#"case $n in
-1) locked; ready; hang;;
+1) locked; ready; echo > said; hang;;
 2) cat run/crash.json > seen; locked; ready; kill -KILL $$;;
 *) locked; hang;;
 esac"#,
         true,
     );
+    let (_, said) = x.d.pipe("said");
     let first = x.up().await;
     assert_eq!(x.reply().await, Ok(Up::New { port: 7 }));
+    // Ответ — на `locked`; `ready` заглушка пишет следом.
+    awgm_devkit::pipe_line(said).await;
     kill(first, libc::SIGABRT);
     let second = x.up().await;
     assert_ne!(first, second);

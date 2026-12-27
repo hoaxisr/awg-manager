@@ -411,9 +411,10 @@ pub(crate) async fn serve_with(
                 })
             });
             let app = App { system, stats: stats.clone(), traffic: traffic.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone() };
+            // Раньше ответа панели: кому она ответила, тот вправе считать ядро готовым.
+            notify::send(Notice::Ready);
             gate.open(http::router(app), access.auth.clone(), modules.clone());
             log::info("ядро готово");
-            notify::send(Notice::Ready);
             tokio::select! {
                 () = &mut stop => {}
                 () = reader_end => {
