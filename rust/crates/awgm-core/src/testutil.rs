@@ -6,14 +6,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(crate) use awgm_devkit::{FakeNdms, Reply, Req, TmpDir, read_req, resp};
+pub(crate) use awgm_devkit::{FakeNdms, Reply, Req, TmpDir, read_req, resp, tunnel_interface};
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
 use axum::response::Response;
 use http_body_util::BodyExt;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tower::ServiceExt;
@@ -251,13 +251,6 @@ pub(crate) async fn tunnels_on(f: &FakeNdms, d: &TmpDir, seed: Option<Value>) ->
     let (hooks, rx) = mpsc::channel(HOOKS_CAP);
     let t = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
     (w, hooks, t)
-}
-
-/// `interface` тела создания туннеля.
-pub(crate) fn tunnel_interface(private_key: &str) -> Value {
-    json!({"privateKey": private_key, "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [],
-        "awg": {"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0,
-                "h1": "", "h2": "", "h3": "", "h4": ""}})
 }
 
 /// Статус и тело ответа текстом.

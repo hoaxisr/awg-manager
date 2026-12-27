@@ -41,6 +41,13 @@ pub const KN1810: &str = include_str!("../../awgm-core/src/ndms/testdata/show_in
 /// `testutil_spool_file_name_matches_core`.
 pub const SPOOL_FILE: &str = "ndm-hooks";
 
+/// `interface` тела создания туннеля.
+pub fn tunnel_interface(private_key: &str) -> Value {
+    json!({"privateKey": private_key, "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [],
+        "awg": {"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0,
+                "h1": "", "h2": "", "h3": "", "h4": ""}})
+}
+
 /// Строка списка `acl`, открывающая tcp-порт `n` модулю, — как её отдаёт роутер.
 pub fn port_line(acl: &str, module: &str, n: u16) -> Value {
     json!({"acl": acl, "action": "permit", "protocol": "tcp", "source": "0.0.0.0", "source-mask": "0.0.0.0", "destination": "0.0.0.0",

@@ -324,9 +324,7 @@ fn wait_for(s: &Serve, what: &str, cond: impl FnMut() -> bool) {
 fn create_body(backend: &str) -> String {
     json!({
         "name": "tun", "backend": backend, "defaultRoute": false, "wan": "auto",
-        "interface": {"privateKey": PRIV, "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [],
-            "awg": {"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0,
-                    "h1": "", "h2": "", "h3": "", "h4": ""}},
+        "interface": awgm_devkit::tunnel_interface(PRIV),
         "peer": {"publicKey": KEY, "endpoint": "192.0.2.1:51820", "allowedIps": ["0.0.0.0/0"]}
     })
     .to_string()
