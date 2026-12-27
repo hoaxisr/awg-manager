@@ -81,7 +81,7 @@ async fn owner() -> (Panel, Owner) {
     let port = free_port();
     p.edit(move |c| c.listen.port = port.try_into().unwrap()).await;
     p.port = port;
-    let mut o = Owner::new(first(None, &p.store).unwrap(), p.store.clone(), p.conns.clone(), p.bus.clone());
+    let mut o = Owner::new(first(None, &p.store).unwrap(), p.store.clone(), p.conns.clone(), p.bus.clone(), p.d.join("listen.json"));
     o.attach(p.ifaces.clone()).await;
     assert!(o.open.contains_key(&p.at(2)));
     (p, o)
@@ -135,7 +135,7 @@ async fn listen_restart_during_pending_returns_old() {
     let c = changing().await;
     c.p.listen.clone().shutdown().await;
     let store = crate::test_env(&c.p.d).store;
-    let listen = spawn(first(None, &store).unwrap(), store, c.p.conns.clone(), c.p.bus.clone());
+    let listen = spawn(first(None, &store).unwrap(), store, c.p.conns.clone(), c.p.bus.clone(), c.p.d.join("listen.json"));
     listen.attach(c.p.ifaces.clone()).await;
     assert_eq!(listen.view().await.unwrap().addresses, [c.p.at(1), c.p.at(2)]);
     serves(c.p.at(2)).await;

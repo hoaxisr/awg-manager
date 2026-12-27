@@ -9,10 +9,10 @@ use super::login::page;
 use super::*;
 
 /// Каталог теста, его роутер и всё, что под ним запустил `start`: `Drop` не оставляет ни надзора, ни ядра.
-struct Rig {
-    t: TmpDir,
-    rci: Rci,
-    port: u16,
+pub(super) struct Rig {
+    pub(super) t: TmpDir,
+    pub(super) rci: Rci,
+    pub(super) port: u16,
 }
 
 impl Drop for Rig {
@@ -26,14 +26,14 @@ impl Drop for Rig {
     }
 }
 
-fn kill(pid: i32, sig: i32) -> bool {
+pub(super) fn kill(pid: i32, sig: i32) -> bool {
     // SAFETY: kill(2) без указателей.
     unsafe { libc::kill(pid, sig) == 0 }
 }
 
 impl Rig {
     /// Порт панели — в `core.json`; `held` — роутер молчит до `rci.release`.
-    fn new(name: &str, held: bool) -> Rig {
+    pub(super) fn new(name: &str, held: bool) -> Rig {
         let r = Rig { t: tmp(name), rci: Rci::start(held), port: free_port() };
         r.t.file("data/core.json", serde_json::json!({"schema": 1, "listen": {"port": r.port}}).to_string());
         r
@@ -43,12 +43,12 @@ impl Rig {
         self.t.join("data/core.json")
     }
 
-    fn addr(&self) -> String {
+    pub(super) fn addr(&self) -> String {
         format!("127.0.0.1:{}", self.port)
     }
 
     /// `prog` — сам `awgm-core start …` или обёртка, которой он достаётся аргументами.
-    fn cmd(&self, prog: &[&str]) -> Command {
+    pub(super) fn cmd(&self, prog: &[&str]) -> Command {
         let mut argv = prog.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
         argv.extend([env!("CARGO_BIN_EXE_awgm-core"), "start", "--rci", &self.rci.addr].map(Into::into));
         argv.extend(["--data-dir".into(), self.t.join("data").into(), "--sys-root".into(), self.t.join("root").into()]);
@@ -58,12 +58,12 @@ impl Rig {
     }
 
     /// Код и вывод; ждёт и конца труб.
-    fn start(&self) -> (Option<i32>, String, String) {
+    pub(super) fn start(&self) -> (Option<i32>, String, String) {
         finish(&mut self.cmd(&[]))
     }
 
     /// Живые процессы этого каталога с командой `role`.
-    fn pids(&self, role: &str) -> Vec<i32> {
+    pub(super) fn pids(&self, role: &str) -> Vec<i32> {
         let root = self.t.join("root");
         let ours = |pid: &i32| {
             let args = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
@@ -74,14 +74,14 @@ impl Rig {
     }
 
     /// Надзор и ядро: по одному, и каждый держит свой замок.
-    fn running(&self) -> (i32, i32) {
+    pub(super) fn running(&self) -> (i32, i32) {
         let (sup, core) = (self.pids("supervise"), self.pids("serve"));
         assert_eq!((sup.len(), core.len()), (1, 1), "{sup:?} {core:?}");
         assert_eq!((self.holder("supervisor.lock"), self.holder("core.lock")), (Some(sup[0]), Some(core[0])));
         (sup[0], core[0])
     }
 
-    fn holder(&self, lock: &str) -> Option<i32> {
+    pub(super) fn holder(&self, lock: &str) -> Option<i32> {
         let ino = std::fs::metadata(self.t.join("root").join(awgm_proto::RUN_DIR.trim_start_matches('/')).join(lock)).ok()?.ino();
         let locks = std::fs::read_to_string("/proc/locks").unwrap();
         // «1: POSIX  ADVISORY  WRITE <pid> <устройство>:<inode> 0 EOF»
@@ -90,7 +90,7 @@ impl Rig {
     }
 
     /// Ждёт готовности ядра: ручка молчит до неё.
-    fn ready(&self) {
+    pub(super) fn ready(&self) {
         assert_eq!(page(&self.addr(), "GET", "/api/auth/status", "", "").0, 200);
     }
 }
@@ -102,14 +102,14 @@ fn in_time<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     rx.recv_timeout(WAIT).expect("start не вернулся или держит трубы")
 }
 
-fn finish(c: &mut Command) -> (Option<i32>, String, String) {
+pub(super) fn finish(c: &mut Command) -> (Option<i32>, String, String) {
     let child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let o = in_time(move || child.wait_with_output().unwrap());
     let text = |b| String::from_utf8(b).unwrap();
     (o.status.code(), text(o.stdout), text(o.stderr))
 }
 
-fn started(port: u16) -> (Option<i32>, String, String) {
+pub(super) fn started(port: u16) -> (Option<i32>, String, String) {
     let out = format!("AWG Manager запущен: http://127.0.0.1:{port}\nАдреса в домашней сети покажет awgm-core status\n");
     (Some(0), out, String::new())
 }
@@ -140,7 +140,7 @@ fn start_returns_after_locks_not_after_ndms() {
 }
 
 /// Всё под `dir`: путь и метка файла.
-fn files(dir: &Path) -> Vec<(PathBuf, (u64, i64, i64))> {
+pub(super) fn files(dir: &Path) -> Vec<(PathBuf, (u64, i64, i64))> {
     let mut all: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()).collect();
     all.sort_by_key(|e| e.path());
     let below = |e: std::fs::DirEntry| {

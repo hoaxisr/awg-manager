@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +23,7 @@ use crate::ndms::ifaces::{Ifaces, Map};
 use crate::ndms::transport::RciError;
 use crate::store::StoreHandle;
 use crate::sys::accept::Acceptor;
+use crate::sys::tmpfs;
 
 pub mod change;
 mod plan;
@@ -77,10 +79,10 @@ pub struct Listen {
     cmds: mpsc::UnboundedSender<Cmd>,
 }
 
-/// Приём на `first` идёт сразу; адреса интерфейсов — с `attach`.
-pub fn spawn(first: First, store: StoreHandle<CoreData>, conns: Conns, bus: Bus) -> Listen {
+/// Приём на `first` идёт сразу; адреса интерфейсов — с `attach`. Набор адресов — ещё и в `file`.
+pub fn spawn(first: First, store: StoreHandle<CoreData>, conns: Conns, bus: Bus, file: PathBuf) -> Listen {
     let (cmds, rx) = mpsc::unbounded_channel();
-    tokio::spawn(Owner::new(first, store, conns, bus).run(rx));
+    tokio::spawn(Owner::new(first, store, conns, bus, file).run(rx));
     Listen { cmds }
 }
 
@@ -133,6 +135,8 @@ struct Owner {
     open: BTreeMap<SocketAddrV4, JoinHandle<()>>,
     /// Адреса, названные в журнале последними.
     said: Vec<SocketAddrV4>,
+    /// Они же — для `awgm-core status`: строку `I` надзор никуда не пишет.
+    file: PathBuf,
     /// По чему слушатели сведены: об интерфейсах, где не слушаем, уже сказано, все адреса уже пробовали занять.
     plan: Plan,
     /// Пока смена ждёт подтверждения, слушаем оба набора.
@@ -146,7 +150,7 @@ struct Owner {
 }
 
 impl Owner {
-    fn new(first: First, store: StoreHandle<CoreData>, conns: Conns, bus: Bus) -> Owner {
+    fn new(first: First, store: StoreHandle<CoreData>, conns: Conns, bus: Bus, file: PathBuf) -> Owner {
         let First { at, addr, fixed } = first;
         let open = BTreeMap::from([(addr, conns.accept(at))]);
         let mut owner = Owner {
@@ -157,6 +161,7 @@ impl Owner {
             fixed,
             open,
             said: Vec::new(),
+            file,
             plan: Plan::default(),
             trial: None,
             source: None,
@@ -327,6 +332,10 @@ impl Owner {
         if !self.open.keys().eq(&self.said) {
             self.said = self.open.keys().copied().collect();
             log::info(format_args!("HTTP: {}", change::list(&self.said)));
+            let written = serde_json::to_vec(&self.said).map_err(io::Error::from).and_then(|b| tmpfs::write(&self.file, &b));
+            if let Err(e) = written {
+                log::warn(format_args!("{}: {e}", self.file.display()));
+            }
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Разбор аргументов `serve`, `start` и `cleanup`.
+//! Разбор аргументов `serve`, `start`, `stop`, `status` и `cleanup`.
 
 use super::*;
 
@@ -38,6 +38,15 @@ pub(super) fn parse_serve<'a>(args: &[&'a str]) -> Option<ServeArgs<'a>> {
         #[cfg(feature = "dev")]
         modules,
     })
+}
+
+/// Единственный флаг `stop` и `status`.
+pub(crate) fn parse_root(args: &[&str]) -> Option<PathBuf> {
+    match args {
+        [] => Some("/".into()),
+        ["--sys-root", dir] => Some(dir.into()),
+        _ => None,
+    }
 }
 
 pub(crate) struct CommonArgs {
