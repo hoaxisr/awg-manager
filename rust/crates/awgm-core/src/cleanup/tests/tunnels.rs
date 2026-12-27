@@ -232,19 +232,24 @@ async fn cleanup_removes_children_before_parents() {
     assert_eq!(x.removed(), ["Wireguard2", "OpkgTun3"]);
 }
 
-// Интерфейсы с меткой туннеля: записи нет вовсе и запись держит другой. Прокси с такой меткой ядро не
+// Интерфейсы с меткой туннеля: записи нет вовсе, запись держит другой или никакого. Прокси с такой меткой ядро не
 // создаёт. Мутации: сирот не искать → остались; без `down` → его нет; не смотреть на вид → снесён прокси;
-// не удалять остаток устройства → `opkgtun5` цел — красный.
+// не удалять остаток устройства → `opkgtun5` цел; искать и у записи без `link` → Wireguard9 снят дважды —
+// красный.
 #[tokio::test(start_paused = true)]
 async fn cleanup_removes_labelled_strays() {
     let mut x = Env::two().await;
+    let mut core = x.core();
+    core["tunnels"]["t-dddddd"] = tunnel_record("третий", "nativewg", json!({}));
+    x.records(core["tunnels"].take());
+    x.iface("Wireguard9", "третий [awgm:t-dddddd]");
     x.iface("OpkgTun5", "старый [awgm:t-cccccc]");
     x.iface("Wireguard6", "второй [awgm:t-bbbbbb]");
     x.iface("Proxy7", "x [awgm:t-cccccc]");
     x.f.rule(r#""name":"OpkgTun5""#, Reply::Raw(r#"{"show":{"interface":{"system-name":"opkgtun5"}}}"#));
     x.awg_dev("opkgtun5");
     x.run().await.unwrap();
-    assert_eq!(x.removed(), ["OpkgTun3", "Wireguard2", "OpkgTun5", "Wireguard6"]);
+    assert_eq!(x.removed(), ["OpkgTun3", "Wireguard2", "Wireguard9", "OpkgTun5", "Wireguard6"]);
     let posts = x.f.posts();
     let at = |v: Value| posts.iter().position(|p| *p == v).unwrap_or_else(|| panic!("{v}: {posts:?}"));
     assert!(at(json!({"interface": {"OpkgTun5": {"up": false}}})) < at(no("OpkgTun5")));

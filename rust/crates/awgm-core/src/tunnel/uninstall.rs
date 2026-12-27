@@ -3,8 +3,6 @@
 
 use std::cmp::Reverse;
 
-use awgm_proto::ndms::IfaceClass;
-
 use super::link;
 use super::reason::Reason;
 use super::record::{self, Backend, Records, TunnelId, WanRef};
@@ -36,7 +34,7 @@ pub async fn all(w: &World) -> Vec<String> {
     }
     for (id, iface) in listed.values().filter_map(|i| stray(&snap.tunnels, i)) {
         let ndms = iface.id.clone();
-        if let Err(e) = kernel::remove_stray(w, &id, iface).await {
+        if let Err(e) = kernel::remove_stray(&mut kernel::Op::new(w, &id), iface).await {
             failed.push(format!("{}, интерфейс {ndms}: {e}", named(&id)));
         }
     }
@@ -73,11 +71,10 @@ fn children_first(r: &Records) -> Vec<TunnelId> {
     ids
 }
 
-/// Интерфейс с меткой туннеля, о котором его запись не знает (или записи нет): остаток прерванного
-/// создания или потерянного `core.json`.
+/// Интерфейс с меткой туннеля, записи которого нет или она держит другой: остаток потерянного
+/// `core.json`. У записи без `link` его ищет само удаление.
 fn stray(r: &Records, i: &Iface) -> Option<(TunnelId, Iface)> {
-    let id = link::owner(&i.description)?;
-    let class = [IfaceClass::OpkgTun, IfaceClass::Wireguard].iter().any(|c| c.as_str() == i.kind);
-    let known = r.get(&id).is_some_and(|t| t.link().is_some_and(|l| l.ndms() == i.id) || t.creating() == Some(&i.id));
-    (class && !known).then(|| (id, i.clone()))
+    let id = link::tunnel_of(i)?;
+    let known = r.get(&id).is_some_and(|t| t.link().is_none_or(|l| l.ndms() == i.id));
+    (!known).then(|| (id, i.clone()))
 }

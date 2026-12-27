@@ -83,10 +83,10 @@ pub(super) async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
     let t = tunnel(&snap, op.id)?;
     let Some(l) = t.link() else {
         release(op, None).await?;
-        return match t.creating() {
-            Some(n) => remove_creating(op, n).await,
-            None => Ok(()),
-        };
+        if let Some(n) = t.creating() {
+            remove_creating(op, n).await?;
+        }
+        return remove_labelled(op).await;
     };
     let Some(iface) = confirm(w, l.ndms()).await? else {
         teardown(op, l.kernel(), None).await?;
@@ -118,20 +118,29 @@ pub(in crate::tunnel) async fn drop_iface(op: &Op<'_>, own: &OwnedIface, hold: R
     Ok(())
 }
 
-/// Интерфейс с меткой туннеля `id`, которого его запись не держит (или записи нет).
-pub(in crate::tunnel) async fn remove_stray(w: &World, id: &TunnelId, iface: Iface) -> Result<(), Reason> {
-    let mut op = Op::new(w, id);
+/// Туннель без `link`: ядро упало между меткой и `link` (Р22) — интерфейс узнаётся только по метке.
+pub(in crate::tunnel) async fn remove_labelled(op: &mut Op<'_>) -> Result<(), Reason> {
+    let map = op.w.ndms.ifaces().confirm_all().await.map_err(|e| Reason::Ndms(e.to_string()))?;
+    for i in map.values().filter(|i| link::tunnel_of(i).as_ref() == Some(op.id)).cloned().collect::<Vec<_>>() {
+        remove_stray(op, i).await?;
+    }
+    Ok(())
+}
+
+/// Интерфейс с меткой туннеля `op.id`, которого его запись не держит (или записи нет).
+pub(in crate::tunnel) async fn remove_stray(op: &mut Op<'_>, iface: Iface) -> Result<(), Reason> {
+    let w = op.w;
     let dev = w.ndms.ifaces().kernel_name(&iface);
     let (name, opkgtun) = (iface.id.clone(), iface.kind == IfaceClass::OpkgTun.as_str());
-    let own = own::prove(iface, id, Claim::Creating { name: &name, held: false })?;
+    let own = own::prove(iface, op.id, Claim::Creating { name: &name, held: false })?;
     let hold = w.ndms.saver().hold_for_removal().await;
     if let Some(k) = &dev {
-        take_down(&mut op, k, Some(&own)).await?;
+        take_down(op, k, Some(&own)).await?;
     }
-    drop_iface(&op, &own, hold).await?;
+    drop_iface(op, &own, hold).await?;
     match dev {
         // `nwg` прошивка ведёт сама.
-        Some(k) if opkgtun => del_leftover(&op, &k).await,
+        Some(k) if opkgtun => del_leftover(op, &k).await,
         _ => Ok(()),
     }
 }

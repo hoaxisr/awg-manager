@@ -32,7 +32,7 @@ mod teardown;
 
 pub(super) use bring_up::drop_dns;
 pub use teardown::forget_link;
-pub(super) use teardown::{drop_iface, has_v6, leave, remove_stray, v4};
+pub(super) use teardown::{drop_iface, has_v6, leave, remove_labelled, remove_stray, v4};
 use create::start_steps;
 use teardown::remove_steps;
 use teardown::renew_port_steps;
