@@ -1,0 +1,69 @@
+//! Что видят модули и панель о публикациях, и отказы.
+
+use super::*;
+
+pub(super) const NO_KEENDNS: &str = "KeenDNS не настроен";
+pub(super) const FOREIGN: &str = "имя занято записью роутера";
+pub(super) const DRIFTED: &str = "запись в роутере удалили или изменили";
+pub(super) const UNCHECKED: &str = "публикация ещё не проверена";
+pub(super) const OWNERLESS: &str = "владельцев нет, запись ещё не снята";
+pub(super) const NO_RIGHT: &str = "владелец не установлен или без права publications";
+
+/// Раздел `core.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Published {
+    /// Имена, чьи записи `ip http proxy` ведёт ядро: имя здесь раньше, чем запись в роутере.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub owned: BTreeSet<Label>,
+    /// Пустого набора владельцев нет: с последней заявкой уходит и имя.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub claims: BTreeMap<Label, BTreeMap<ModuleName, Vec<Route>>>,
+}
+
+impl Published {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Published::default()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Путь, вложенный в него или накрывающий его — у другого модуля.
+    Held(ModuleName),
+    /// Имя занято записью роутера, заведённой не ядром.
+    Foreign,
+    /// Порт цели слушает процесс не этого модуля.
+    Listening,
+    /// Роутер не ответил или отказал: запись могла остаться, заявка на месте.
+    Ndms(GuestError),
+    Internal(String),
+}
+
+/// Данные страницы «Публикации» (B24).
+#[derive(Debug, PartialEq)]
+pub struct Overview {
+    pub keendns: Option<KeenDns>,
+    pub ssl: bool,
+    pub items: Vec<Item>,
+    pub foreign: Vec<Foreign>,
+    /// Роутер не прочитан: `keendns`, `ssl` и `foreign` пусты поэтому, состояния — прежние.
+    pub error: Option<String>,
+}
+
+/// Имя с заявками; без них — имя, чью запись роутер не дал снять.
+#[derive(Debug, PartialEq)]
+pub struct Item {
+    pub name: Label,
+    pub fqdn: Option<String>,
+    pub state: PublicationState,
+    pub reason: Option<String>,
+    pub claims: BTreeMap<ModuleName, Vec<Route>>,
+}
+
+/// Чужая запись — только показать.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Foreign {
+    pub name: String,
+    pub upstream: String,
+}
