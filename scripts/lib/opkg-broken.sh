@@ -68,11 +68,13 @@ logger -t awgm-core -p daemon.err
 has "$GOT" "logger -t awgm-core -p daemon.err install incomplete: /opt/bin/awgm-core --version is '', package is $NEW" "syslog postinst"
 note "ядро: $(stat -c %s "$R/cut") байт из $(stat -c %s "$ROOT/prebuilt/bin/awg-mipsle"); opkg: $(opkg_has)"
 
-# До ядра распаковка не дошла: у opkg новая версия, на диске — прежнее ядро. Его не запускаем.
-head -c 1000000 /dev/urandom >"$T/new/data/opt/bin/aaa"
-repack new early
-begin interrupted:enospc-old-core beta early "${DEPS[@]}"
-box 12582912 <<S
+# Не поместился файл панели: до ядра, последнего в архиве, распаковка не дошла. У opkg новая версия,
+# на диске — прежнее ядро, его не запускаем.
+pack3 "$NEW" panel big.js 5000000
+leaves "$T/panel/control/preinst" "$(($(wc -l <"$T/panel/control/preinst") - 1))" 128
+repack panel
+begin interrupted:enospc-panel beta panel "${DEPS[@]}"
+box 33554432 <<S
 $UP
 step opkg upgrade awg-manager
 rm /opt/fill
@@ -83,7 +85,7 @@ $BETA prerm upgrade $NEW (диск: $BETA, список: 9)
 core stop
 $NEW preinst upgrade $BETA (диск: $BETA, список: 9)
 $BETA postrm upgrade $NEW (диск: $BETA, список: 9)
-$NEW postinst configure (диск: $BETA, список: 0)
+$NEW postinst configure (диск: $NEW, список: 0)
 logger -t awgm-core -p daemon.err install incomplete: /opt/bin/awgm-core --version is '$BETA', package is $NEW
   код 0
 LIST

@@ -44,9 +44,14 @@ run() { # $1 = скрипт от корня $R, дальше аргументы;
 }
 calls() { grep -v '^TZ=' "$CALLS" | tr '\n' ';' || true; }
 S99=opt/etc/init.d/S99awg-manager
+advised() { # $1 = где: совет переустановить и чем он обернётся
+    has "$OUT" "opkg install --force-reinstall awg-manager" "$1: совет"
+    has "$OUT" "Компоненты придётся установить заново, настройки сохранятся." "$1: последствия"
+}
 
+has_alive() { grep -qF "Запущенное ядро, если оно есть, продолжает работать." <<<"$OUT"; }
 s99_cases() {
-    local a
+    local a b
     for a in start stop status; do
         fresh; run $S99 $a
         eq "S99 $a" "$RC $(calls)" "0 core $a;"
@@ -74,8 +79,14 @@ s99_cases() {
         run $S99 start
         eq "бинарь $a: код" "$RC" 1
         has "$(calls)" "logger -t awgm-core" "бинарь $a: syslog"
-        has "$OUT" "opkg install --force-reinstall awg-manager" "бинарь $a: совет"
+        advised "бинарь $a"
         ! grep -q '^core' "$CALLS" || fail "бинарь $a: ядро запущено"
+        ! has_alive || fail "бинарь $a: start говорит о запущенном ядре"
+        for b in stop restart; do
+            run $S99 $b
+            eq "бинарь $a: $b" "$RC" 1
+            has_alive || fail "бинарь $a: $b молчит о запущенном ядре: $OUT"
+        done
     done
 
     fresh; echo MSK-3 >"$R/var/TZ"; echo UTC0 >"$R/etc/TZ"; run $S99 start
@@ -86,20 +97,24 @@ s99_cases() {
 
 postinst_cases() {
     fresh; run ctl/postinst configure
-    eq "postinst" "$RC $(calls)" "0 core start;core status;"
+    eq "postinst" "$RC $(calls)" "0 core stop;core start;core status;"
     has "$OUT" "вывод status" "postinst: вывод status"
     fresh; FAIL=start; run ctl/postinst configure
-    eq "postinst: отказ start" "$RC $(calls)" "0 "
-    has "$OUT" "$R/$S99 start" "postinst: команда повтора"
+    eq "postinst: отказ start" "$RC $(calls)" "0 core stop;"
+    has "$OUT" "$R/$S99 restart" "postinst: команда повтора"
+    # Прежнее ядро не остановилось — start не зовут: он ответил бы «уже работает».
+    fresh; FAIL=stop; run ctl/postinst configure
+    eq "postinst: отказ stop" "$RC $(calls)" "0 "
+    has "$OUT" "не запустился" "postinst: отказ stop"
     fresh; FAIL=status; run ctl/postinst configure
     eq "postinst: отказ status" "$RC" 0
     fresh; rm "$R/$S99"; run ctl/postinst configure
     eq "postinst: нет S99" "$RC $(calls)" "0 logger -t awgm-core -p daemon.err install incomplete: no $R/$S99;"
-    has "$OUT" "opkg install --force-reinstall awg-manager" "postinst: нет S99"
+    advised "postinst: нет S99"
     fresh; sed -i 's/3.0.0~beta1/2.9.9/' "$R/opt/bin/awgm-core"; run ctl/postinst configure
     eq "postinst: ядро другой версии" "$RC $(calls)" \
         "0 logger -t awgm-core -p daemon.err install incomplete: $R/opt/bin/awgm-core --version is '2.9.9', package is 3.0.0~beta1;"
-    has "$OUT" "opkg install --force-reinstall awg-manager" "postinst: ядро другой версии"
+    advised "postinst: ядро другой версии"
     fresh; FAIL=--version; run ctl/postinst configure
     has "$(calls)" "--version is '', package is" "postinst: ядро не запускается"
 }
