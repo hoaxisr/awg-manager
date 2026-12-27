@@ -72,6 +72,15 @@ fn bounded_stream_event<T: Serialize + Clone>(
     try_stream_event(stream, &trimmed)
 }
 
+/// Запасное усечение: сначала длинный текст ошибки. `false` — резать в нём нечего.
+fn shrink_error(error: &mut String) -> bool {
+    if error.len() <= 256 {
+        return false;
+    }
+    truncate_utf8_bytes(error, 256);
+    true
+}
+
 /// Собирает событие потока `freevpn.scan` с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
 pub fn bounded_scan_stream_event(status: &ScanStatus) -> Option<Publish> {
     bounded_stream_event(
@@ -86,12 +95,7 @@ pub fn bounded_scan_stream_event(status: &ScanStatus) -> Option<Publish> {
         },
         |s| {
             s.truncated = true;
-            if s.error.len() > 256 {
-                truncate_utf8_bytes(&mut s.error, 256);
-                true
-            } else {
-                s.awg.take().is_some()
-            }
+            shrink_error(&mut s.error) || s.awg.take().is_some()
         },
     )
 }
@@ -111,12 +115,7 @@ pub fn bounded_find_junk_stream_event(status: &FindJunkStatus) -> Option<Publish
         },
         |s| {
             s.truncated = true;
-            if s.error.len() > 256 {
-                truncate_utf8_bytes(&mut s.error, 256);
-                true
-            } else {
-                false
-            }
+            shrink_error(&mut s.error)
         },
     )
 }
@@ -135,12 +134,7 @@ pub fn bounded_get_warp_stream_event(status: &GetWarpStatus) -> Option<Publish> 
         },
         |s| {
             s.truncated = true;
-            if s.error.len() > 256 {
-                truncate_utf8_bytes(&mut s.error, 256);
-                true
-            } else {
-                s.selected_awg.take().is_some()
-            }
+            shrink_error(&mut s.error) || s.selected_awg.take().is_some()
         },
     )
 }
