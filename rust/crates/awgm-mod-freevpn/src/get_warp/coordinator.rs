@@ -151,6 +151,11 @@ impl GetWarpCoordinator {
         if !self.status.running || self.status.run_id != run_id {
             return false;
         }
+        self.mark_done(result, now_unix);
+        true
+    }
+
+    fn mark_done(&mut self, result: ApplyResult, now_unix: i64) {
         self.status.running = false;
         self.status.stage = GetWarpStage::Done;
         self.status.step = GET_WARP_TOTAL_STEPS;
@@ -159,7 +164,6 @@ impl GetWarpCoordinator {
         self.status.aborted = false;
         self.status.error_code.clear();
         self.status.error.clear();
-        true
     }
 
     pub fn finish_cancelled(&mut self, run_id: u64, now_unix: i64) -> bool {
@@ -249,14 +253,7 @@ impl GetWarpCoordinator {
             written.endpoint = result.endpoint;
             return true;
         }
-        self.status.running = false;
-        self.status.stage = GetWarpStage::Done;
-        self.status.step = GET_WARP_TOTAL_STEPS;
-        self.status.finished_at_unix = now_unix;
-        self.status.result = Some(result);
-        self.status.aborted = false;
-        self.status.error_code.clear();
-        self.status.error.clear();
+        self.mark_done(result, now_unix);
         true
     }
 }
