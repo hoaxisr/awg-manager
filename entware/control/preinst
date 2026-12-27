@@ -32,16 +32,32 @@ fi
     "Перенесите настройки на пакет firc в 2.22.0: «Маршрутизация · AWGM Route» → «Перенести настройки»." \
     "${FIRC_HINT}Затем повторите установку этой версии."
 
-# 3.x не мигрирует настройки старше 2.22.0 (схема 42). Чистая установка
-# (settings.json нет) проходит.
-SETTINGS=/opt/etc/awg-manager/settings.json
-[ -f "$SETTINGS" ] || exit 0
-
-SCHEMA=$(sed -n 's/.*"schemaVersion"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$SETTINGS" | head -n 1)
-[ "${SCHEMA:-0}" -ge 42 ] && exit 0
-
-refuse \
-    "awg-manager: настройки старше 2.22.0 (схема ${SCHEMA:-нет}, нужна 42)." \
-    "Сначала обновитесь до 2.22.0 и запустите её хотя бы раз:" \
-    "  opkg install https://github.com/hoaxisr/awg-manager/releases/download/v2.22.0/awg-manager_2.22.0_@ARCH@-kn.ipk" \
+# С awgmautolist эта версия не работает: API 2.x у ядра нет.
+[ -f "$INFO/awgmautolist.list" ] && refuse \
+    "awg-manager: стоит пакет awgmautolist, с этой версией он не работает." \
+    "Удалите его: opkg remove awgmautolist" \
     "Затем повторите установку этой версии."
+
+# Переносить настройки 2.x пока нечем: поверх них не ставимся. core.json — данные 3.x.
+# После opkg remove 2.x файл настроек остаётся, поэтому его надо убрать и руками.
+SETTINGS=/opt/etc/awg-manager/settings.json
+[ -f "$SETTINGS" ] && [ ! -f /opt/etc/awg-manager/core.json ] && refuse \
+    "awg-manager: найдены настройки 2.x, переносить их эта версия пока не умеет." \
+    "Поставить её можно только начисто; opkg remove снимет туннели 2.x и удалит их записи:" \
+    "  cp -a /opt/etc/awg-manager /opt/etc/awg-manager.2x   # копия настроек и туннелей" \
+    "  opkg remove awg-manager" \
+    "  rm $SETTINGS" \
+    "Затем повторите установку этой версии."
+
+# Место: недораспакованный пакет opkg считает установленным. SIZE (байты после
+# распаковки) подставляет build-ipk.sh. df ответил непонятно — не отказываем.
+SIZE=@SIZE@
+NEED=$(((SIZE + 1023) / 1024 + 4096))
+FREE=$(df -kP /opt 2>/dev/null | awk 'NR == 2 { print $4 }')
+case "$FREE" in
+    '' | *[!0-9]*) ;;
+    *) [ "$FREE" -lt "$NEED" ] && refuse \
+        "awg-manager: на /opt мало места: свободно $FREE КиБ, нужно $NEED КиБ." \
+        "Освободите место и повторите установку этой версии." ;;
+esac
+exit 0

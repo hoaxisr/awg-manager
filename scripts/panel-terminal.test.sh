@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
 # Отказ операций пакета из терминала панели: функция — на подменном дереве /proc,
-# prerm и S99 — с заглушкой вместо неё. `prerm remove` здесь не запускается (в нём
-# настоящие rm -rf по /opt): его прогон в изоляции — scripts/dev/prerm-loop.sh.
+# prerm и S99 — с заглушкой вместо неё. Скрипты пакета — копии с путями во временном
+# каталоге; остальное их поведение — scripts/package-scripts.test.sh.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIB="$ROOT/entware/files/lib/awg-manager/panel-terminal.sh"
-PRERM="$ROOT/entware/control/prerm"
-S99="$ROOT/entware/files/etc/init.d/S99awg-manager"
+. "$ROOT/scripts/lib/pkg-sandbox.sh"
 REFUSAL='Команда запущена из терминала панели и оборвёт сама себя. Выполните по SSH.'
 MOD=/opt/lib/awg-manager/modules/terminal/3.0.0/awgm-mod-terminal
 
-# prerm и S99 зовут /opt по полному пути: рядом с настоящей панелью тест остановил бы её.
-for f in /opt/bin/awg-manager /opt/etc/init.d/S99awg-manager; do
-    [[ ! -e "$f" ]] || { echo "есть $f: тест не для роутера" >&2; exit 1; }
-done
 mkdir -p "$HOME/.cache"
 T="$(mktemp -d "$HOME/.cache/awgm-panel-terminal.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 P="$T/proc"
+pkg_sandbox "$T/pkg"
+PRERM="$T/pkg/ctl/prerm"
+S99="$T/pkg/opt/etc/init.d/S99awg-manager"
 
 BAD=0
 fail() { echo "FAIL: [$SH] $*" >&2; BAD=1; }
@@ -103,7 +101,7 @@ caller_cases() {
     call "$T/yes" "$PRERM" upgrade
     [[ "$RC" == 1 ]] || fail "prerm upgrade из терминала: код $RC"
     has "$OUT" "$REFUSAL" || fail "prerm upgrade из терминала: нет текста: $OUT"
-    ! has "$OUT" Upgrading || fail "prerm upgrade из терминала: дошёл до работы"
+    ! has "$OUT" Обновление || fail "prerm upgrade из терминала: дошёл до работы"
     [[ "$(cat "$T/called" 2>/dev/null)" =~ ^/proc\ [0-9]+$ ]] || fail "prerm: аргументы проверки"
     for a in stop restart; do
         call "$T/yes" "$S99" $a
@@ -118,28 +116,20 @@ caller_cases() {
 
     call "$T/no" "$PRERM" upgrade
     [[ "$RC" == 0 && -e "$T/called" ]] || fail "prerm upgrade не из терминала: код $RC"
-    has "$OUT" Upgrading || fail "prerm upgrade не из терминала: $OUT"
+    has "$OUT" Обновление || fail "prerm upgrade не из терминала: $OUT"
     call "$T/no" "$S99" stop
     [[ "$RC" == 0 && -e "$T/called" && -z "$OUT" ]] || fail "S99 stop не из терминала: код $RC: $OUT"
 
     call "$T/empty" "$PRERM" upgrade
     [[ "$RC" == 0 ]] || fail "prerm upgrade без файла проверки: код $RC: $OUT"
-    has "$OUT" Upgrading || fail "prerm upgrade без файла проверки: $OUT"
+    has "$OUT" Обновление || fail "prerm upgrade без файла проверки: $OUT"
     for a in stop restart; do
         call "$T/empty" "$S99" $a
         [[ "$RC" == 0 && -z "$OUT" ]] || fail "S99 $a без файла проверки: код $RC: $OUT"
     done
 }
 
-SH=-
-SHELLS=(sh)
-for s in dash "busybox sh"; do
-    if command -v "${s%% *}" >/dev/null; then
-        SHELLS+=("$s")
-    elif [[ -n "${CI:-}" ]]; then
-        fail "в CI нет ${s%% *}"
-    fi
-done
+pkg_shells
 for SH in "${SHELLS[@]}"; do
     function_cases
     real_proc

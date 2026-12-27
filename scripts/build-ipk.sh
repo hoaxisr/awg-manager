@@ -87,7 +87,7 @@ Description: AmneziaWG tunnel manager with web interface
  AmneziaWG VPN tunnels and add-on components for Keenetic routers.
 CONTROL
 : >"$control/conffiles"
-sed "s/@ARCH@/$arch/g" "$ROOT/entware/control/preinst" >"$control/preinst"
+sed "s/@SIZE@/$size/g" "$ROOT/entware/control/preinst" >"$control/preinst"
 cp "$ROOT/entware/control/postinst" "$ROOT/entware/control/prerm" "$control/"
 chmod 755 "$control/preinst" "$control/postinst" "$control/prerm"
 

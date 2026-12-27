@@ -127,6 +127,10 @@ jobs:
           command -v busybox >/dev/null || { sudo apt-get update; sudo apt-get install -y --no-install-recommends busybox-static; }
           bash scripts/panel-terminal.test.sh
 
+      - name: package scripts test
+        # После предыдущего шага: busybox ставится там.
+        run: bash scripts/package-scripts.test.sh
+
       - name: cargo test (dev, e2e)
         run: cargo +1.96.0 test --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e
 
