@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::data::CoreData;
 use crate::ndms::Firmware;
 use crate::ndms::firmware::Release;
+use crate::ndms::save::SAVE_AFTER_REMOVAL;
 use crate::sys::exec::{Recorder, Reply as Run};
 use crate::sys::wgnl::FakeWg;
 use crate::testutil::{FakeNdms, Reply, TmpDir};
@@ -216,3 +217,18 @@ macro_rules! recorded_methods {
 }
 
 pub(in crate::tunnel) use {dev_method, posts_method, recorded_methods, stored};
+
+/// Когда ушли сохранения конфигурации.
+pub(in crate::tunnel) fn saves(f: &FakeNdms) -> Vec<tokio::time::Instant> {
+    let save = json!({"system":{"configuration":{"save":{}}}});
+    f.requests().into_iter().filter(|r| r.body == save).map(|r| r.at).collect()
+}
+
+/// Снос под удержанием (B9): сохранения есть, и все — не раньше ответа на `removal` и паузы сноса.
+pub(in crate::tunnel) async fn assert_saved_after_removal(f: &FakeNdms, removal: &Value, delay: Duration) {
+    let sent = f.requests().into_iter().find(|r| r.body == *removal).unwrap().at;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let s = saves(f);
+    assert!(!s.is_empty());
+    assert!(s.iter().all(|at| *at >= sent + delay + SAVE_AFTER_REMOVAL), "{s:?} {sent:?}");
+}
