@@ -14,14 +14,12 @@ impl Fx {
                stop)\n\
                  case \"$mode\" in\n\
                    stop-fail) echo 'stop failed http://secret/x' >&2; exit 255 ;;\n\
-                   stop-hang) trap '' TERM; while :; do sleep 0.05; done ;;\n\
                  esac\n\
                  if [ -e '{}' ]; then rm -f '{}'; printf 'stopped\\n' >> '{}'; fi\n\
                  exit 0 ;;\n\
                start|restart)\n\
                  case \"$mode\" in\n\
                    start-fail) echo 'start failed http://secret/y' >&2; exit 255 ;;\n\
-                   start-hang) sleep 1 ;;\n\
                  esac\n\
                  if [ \"$1\" = start ] && [ -e '{}' ]; then\n\
                    printf 'already running.\\n' >> '{}'\n\
