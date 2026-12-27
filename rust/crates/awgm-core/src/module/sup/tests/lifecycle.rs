@@ -417,9 +417,7 @@ async fn module_stop_while_orphan_dies() {
             vec![m]
         })
         .await;
-        let term = read_fifo(x.d.join("hello/term"));
-        x.expect("hello", Starting).await;
-        assert_eq!(term.await, "t\n");
+        heard_term(&mut x).await;
         let m = x.m.clone();
         let asked = tokio::spawn(async move {
             let stopped = async { tokio::join!(m.stop("hello"), m.stop("hello")) };

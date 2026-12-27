@@ -172,9 +172,7 @@ async fn module_shutdown_while_orphan_dies() {
         vec![m]
     })
     .await;
-    let term = read_fifo(x.d.join("hello/term"));
-    x.expect("hello", Starting).await;
-    assert_eq!(term.await, "t\n");
+    heard_term(&mut x).await;
     let m = x.m.clone();
     let asked = tokio::spawn(async move { tokio::join!(m.stop("hello"), m.start("hello")) });
     tokio::task::yield_now().await;

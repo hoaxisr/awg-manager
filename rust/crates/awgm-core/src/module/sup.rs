@@ -461,6 +461,13 @@ while :; do sleep 1000 & wait; done"#;
         Mx { f, d, w, t, m, reg, tap, seen: VecDeque::new(), fifos, _hooks: hooks }
     }
 
+    /// Запуск `hello` ждёт прежний процесс, а тот уже получил SIGTERM.
+    async fn heard_term(x: &mut Mx) {
+        let term = read_fifo(x.d.join("hello/term"));
+        x.expect("hello", Starting).await;
+        assert_eq!(term.await, "t\n");
+    }
+
     async fn mx(mods: impl FnOnce(&Path) -> Vec<Installed>) -> Mx {
         let d = TmpDir::new("mod");
         let mods = mods(&d);
