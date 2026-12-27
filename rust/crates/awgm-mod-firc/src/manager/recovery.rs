@@ -53,7 +53,9 @@ impl Manager {
     ) -> Result<(), RecoveryFailure> {
         let pending = self.pending();
         let requires_release = matches!(pending, Some(Pending::AdoptStarted));
-        let initial_disabled = self.pending_disabled();
+        // Метку, стоявшую до передачи, модуль не снимает: нет её — снял человек, и
+        // обратно она не ставится.
+        let initial_disabled = self.pending_disabled() && self.disabled_flag();
         if self.has_process() {
             self.stop_owned_until(Self::budget(self.timings.stop_operation, deadline), deadline)
                 .map_err(RecoveryFailure::incomplete)?;
@@ -73,9 +75,7 @@ impl Manager {
             self.free_right().map_err(RecoveryFailure::incomplete)?;
             self.crash_if("recover-adopt:free");
         }
-        if initial_disabled {
-            self.ensure_flag().map_err(RecoveryFailure::incomplete)?;
-        } else {
+        if !initial_disabled {
             system::remove_disabled(&self.root).map_err(|error| {
                 RecoveryFailure::incomplete(Failure::internal(format!(
                     "снять метку {}: {error}",

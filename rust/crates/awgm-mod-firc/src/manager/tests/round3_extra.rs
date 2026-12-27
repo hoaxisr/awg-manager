@@ -107,3 +107,19 @@ async fn b40_slow_standalone_stop_fails_start_and_completes_from_panel() {
         assert!(fx.released(), "{name}: {:?}", fx.args());
     }
 }
+
+// B40: метка disabled стояла до передачи, а после обрыва её нет — её снял человек:
+// восстановление метку не возвращает и оставляет службу запущенной.
+#[tokio::test]
+async fn b40_disabled_removed_by_user_after_crash_is_not_restored() {
+    for point in ["adopt:pending", "adopt:stop", "adopt:start"] {
+        let mut fx = Fx::new("flag-removed-by-user").await;
+        crate::system::set_disabled(&fx.root).unwrap();
+        fx.crash_after(point, |m| m.adopt()).await;
+        assert_eq!(fx.pending_disabled(), Some(true), "{point}");
+        fx.restart_manager().await;
+        crate::system::remove_disabled(&fx.root).unwrap();
+        fx.converge_ok(point).await;
+        fx.assert_user_recovered(point);
+    }
+}
