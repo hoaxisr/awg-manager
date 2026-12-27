@@ -84,7 +84,7 @@ async fn all_invalid(c: &Chan, cmds: impl IntoIterator<Item = Value>) {
 }
 
 // Ревью I1: метку владельца пишет только ядро. Мутация: без отказа на `[awgm:` → POST
-// описания с чужой меткой уходит, красный.
+// имени хоста с меткой уходит, красный (описание интерфейса держит ещё и своё правило).
 #[tokio::test]
 async fn guest_forged_label_refused() {
     let f = FakeNdms::start(KN1810).await;
@@ -93,6 +93,8 @@ async fn guest_forged_label_refused() {
     all_invalid(&c, [
         json!({"interface":{"OpkgTun0":{"description":"x [awgm:hello/a]"}}}),
         json!({"parse":"interface OpkgTun0 description x [awgm:hello/a]"}),
+        // Не описание интерфейса: этот случай держит только проверка метки.
+        json!({"ip":{"host":{"domain":"[awgm:hello/a]","address":"10.0.0.2"}}}),
     ])
     .await;
     // Интерфейс туннеля ядра модулю не снять.
