@@ -840,7 +840,7 @@ mod tests {
 
         /// Роутер принял то, чего ждём.
         async fn until(&self, cond: impl Fn(&[crate::testutil::Req]) -> bool) {
-            tokio::time::timeout(std::time::Duration::from_secs(10), self.f.wait_reqs(cond)).await.expect("запроса не было");
+            awgm_devkit::within("запроса не было", self.f.wait_reqs(cond)).await;
         }
 
         /// Состояние и pid модуля `hello`.
@@ -1773,7 +1773,7 @@ mod tests {
         let env = crate::TunnelEnv { modules: crate::module::Registry::new(vec![hello]).unwrap(), ..crate::test_env(&d) };
         let core = tokio::spawn(crate::serve_with(l, cfg, env, std::future::pending()));
         let bind = json!({"parse": "interface PPPoE0 ip access-group _WEBADMIN_PPPoE0 in"});
-        tokio::time::timeout(std::time::Duration::from_secs(20), f.wait_post(&bind)).await.expect("порт не открыт");
+        awgm_devkit::within("порт не открыт", f.wait_post(&bind)).await;
         assert_eq!(f.acl(|l, _| l.clone()), [open("_WEBADMIN_PPPoE0", "hello", 2053)]);
         // Обычная остановка ждала бы 10 с конца сохранения: шины ndm у фейка нет.
         core.abort();

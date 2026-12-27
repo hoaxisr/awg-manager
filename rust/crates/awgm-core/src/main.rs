@@ -1238,7 +1238,8 @@ mod tests {
     // `Boot::Run` → `runs` не пуст; супервизор туннелей в `cleanup` → импорт у фейка — красный.
     #[tokio::test(start_paused = true)]
     async fn cleanup_does_not_start_modules_or_tunnels() {
-        use module::{hold_clock, mkfifo};
+        use awgm_devkit::{executable, fifo};
+        use module::hold_clock;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::unix::pipe;
         let (t, f, _tokens, cfg) = cleanup_env().await;
@@ -1261,14 +1262,12 @@ mod tests {
                 "bin": "run.sh", "executors": [], "requires": {"modules": [], "kmod": false},
                 "capabilities": [], "resources": [], "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1
             }).to_string());
-            let src = put(home.join("1/run.src"), &format!("#!/bin/sh\nD='{}'\nif [ \"$1\" = uninstall ]; then\n{hook}\nexit 0\nfi\necho {name} >> \"$D/runs\"\nexec sleep 1000\n", t.display()));
-            // Не этот процесс: копия дескриптора записи в чужом `fork` дала бы ETXTBSY.
-            assert!(std::process::Command::new("install").arg("-m755").arg(&src).arg(home.join("1/run.sh")).status().unwrap().success());
+            executable(&home.join("1/run.sh"), &format!("#!/bin/sh\nD='{}'\nif [ \"$1\" = uninstall ]; then\n{hook}\nexit 0\nfi\necho {name} >> \"$D/runs\"\nexec sleep 1000\n", t.display()));
             std::os::unix::fs::symlink("1", home.join("current")).unwrap();
             f.set_iface(iface, json!({"description": format!("[awgm:{name}/s1]")}));
         }
-        mkfifo(&t.join("at"));
-        mkfifo(&t.join("gate"));
+        fifo(&t.join("at"));
+        fifo(&t.join("gate"));
         // Оба конца открыты здесь: `open` FIFO не ждёт другой стороны, и упавший тест не повиснет на нём.
         let mut both = pipe::OpenOptions::new();
         both.read_write(true);

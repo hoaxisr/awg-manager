@@ -761,7 +761,7 @@ pub(crate) mod tests {
             async move { ifs.snapshot(Duration::MAX).await }
         });
         let mut gets = f.gets.clone();
-        tokio::time::timeout(Duration::from_secs(10), gets.wait_for(|n| *n == 1)).await.expect("список не начат").unwrap();
+        awgm_devkit::within("список не начат", gets.wait_for(|n| *n == 1)).await.unwrap();
         for i in 0..20 {
             ifs.apply(created(&format!("New{i}")));
         }
@@ -841,7 +841,7 @@ pub(crate) mod tests {
             async move { ifs.snapshot(Duration::MAX).await }
         });
         let mut gets = f.gets.clone();
-        tokio::time::timeout(Duration::from_secs(10), gets.wait_for(|n| *n == 1)).await.expect("список не начат").unwrap();
+        awgm_devkit::within("список не начат", gets.wait_for(|n| *n == 1)).await.unwrap();
         ifs.apply(layer("Wireguard3", "link", "running"));
         ifs.apply(hook(HookKind::IfIpChanged, "Wireguard3", "", "", "10.9.9.9"));
         f.hold.send_replace(false);
@@ -871,7 +871,7 @@ pub(crate) mod tests {
         };
         let first = snap(&ifs);
         let mut gets = f.gets.clone();
-        tokio::time::timeout(Duration::from_secs(10), gets.wait_for(|n| *n == 1)).await.expect("список не начат").unwrap();
+        awgm_devkit::within("список не начат", gets.wait_for(|n| *n == 1)).await.unwrap();
         let rest: Vec<_> = (0..5).map(|_| snap(&ifs)).collect();
         tokio::time::sleep(Duration::from_millis(50)).await;
         first.abort();
@@ -900,7 +900,7 @@ pub(crate) mod tests {
             async move { ifs.snapshot(Duration::MAX).await }
         });
         let mut gets = f.gets.clone();
-        tokio::time::timeout(Duration::from_secs(10), gets.wait_for(|n| *n == 1)).await.expect("список не начат").unwrap();
+        awgm_devkit::within("список не начат", gets.wait_for(|n| *n == 1)).await.unwrap();
         ifs.apply(hook(HookKind::IfDestroyed, "UsbQmi1", "", "", ""));
         tokio::time::sleep(Duration::from_millis(50)).await;
         f.hold.send_replace(false);

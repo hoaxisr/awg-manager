@@ -358,10 +358,7 @@ fn put_module(modules: &Path, name: &str) {
         "capabilities": [], "resources": [], "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1
     });
     std::fs::write(v.join("manifest.json"), m.to_string()).unwrap();
-    std::fs::write(v.join("run.src"), "#!/bin/sh\nexec sleep 1000\n").unwrap();
-    // Исполняемый файл пишет `install`: дескриптор записи этого процесса попал бы в чужой
-    // `fork` параллельного теста и дал бы ETXTBSY при запуске.
-    assert!(Command::new("install").arg("-m755").arg(v.join("run.src")).arg(v.join("run.sh")).status().unwrap().success());
+    awgm_devkit::executable(&v.join("run.sh"), "#!/bin/sh\nexec sleep 1000\n");
     std::os::unix::fs::symlink("1", modules.join(name).join("current")).unwrap();
 }
 

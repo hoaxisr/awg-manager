@@ -26,11 +26,11 @@ async fn gate_held_events_are_bounded_and_freed() {
             tokio::task::yield_now().await;
         }
     };
-    timeout(Duration::from_secs(60), full).await.expect("места не заняты");
-    let more = timeout(Duration::from_secs(60), app.oneshot(lan("GET", "192.168.1.1", "/api/events", ""))).await.expect("ждёт сверх предела");
+    awgm_devkit::within("места не заняты", full).await;
+    let more = awgm_devkit::within("ждёт сверх предела", app.oneshot(lan("GET", "192.168.1.1", "/api/events", ""))).await;
     assert_eq!(said(more.unwrap()).await, (503, "unavailable".to_owned()));
     drop(clients);
-    let _all = timeout(Duration::from_secs(60), held.acquire_many(HELD_MAX as u32)).await.expect("места не вернулись");
+    let _all = awgm_devkit::within("места не вернулись", held.acquire_many(HELD_MAX as u32)).await;
 }
 
 // B31. Мутации: 503 до `open` (и `/api/auth/status`); пропуск без `admit`; правило `Host` — только после `open`; ждать и прочим

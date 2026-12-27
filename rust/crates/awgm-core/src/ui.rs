@@ -700,7 +700,7 @@ mod tests {
     async fn ui_fifo_is_not_waited() {
         let r = Root::new();
         let p = r.shell("_app/x", "").with_file_name("a.js");
-        crate::module::mkfifo(&p);
+        awgm_devkit::fifo(&p);
         let got = tokio::time::timeout(Duration::from_secs(60), r.get("/_app/a.js", &[])).await;
         // Повисший `open` отпустить: иначе и провал ждал бы его вечно.
         let _ = File::options().write(true).custom_flags(libc::O_NONBLOCK).open(&p);

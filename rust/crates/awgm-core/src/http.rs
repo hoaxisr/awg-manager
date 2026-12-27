@@ -1835,7 +1835,7 @@ mod tests {
                     tokio::task::yield_now().await;
                 }
             };
-            let v = tokio::time::timeout(Duration::from_secs(60), all).await.expect("записи нет");
+            let v = awgm_devkit::within("записи нет", all).await;
             assert_eq!(v["entries"].as_array().unwrap().len(), n, "{v}");
             v
         }
@@ -1907,7 +1907,7 @@ mod tests {
         assert_eq!((c["state"].as_str(), c["fails"].as_u64(), p.count()), (Some("down"), Some(3), 3), "{c}");
         let failed = CoreEvent::TunnelCheck { id: UP.parse().unwrap(), state: awgm_proto::check::CheckEvent::Failed };
         let seen = async { while *tap.recv().await.unwrap() != Event::Core(failed.clone()) {} };
-        tokio::time::timeout(Duration::from_secs(60), seen).await.expect("события нет");
+        awgm_devkit::within("события нет", seen).await;
     }
 
     // Мутация: `check_now` без поиска записи → 202, красный.
