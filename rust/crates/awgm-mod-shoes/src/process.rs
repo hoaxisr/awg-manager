@@ -13,6 +13,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use awgm_proto::spawn::SpawnError;
+
 use crate::config::Secret;
 use crate::engine::EngineInfo;
 use crate::lines::for_each_line;
@@ -239,25 +241,6 @@ fn redacted(line: &str, secret: &Secret) -> String {
         line.to_owned()
     } else {
         line.replace(secret.expose(), "***")
-    }
-}
-
-/// shoes could not be started.
-#[derive(Debug)]
-pub struct SpawnError {
-    executable: PathBuf,
-    source: io::Error,
-}
-
-impl fmt::Display for SpawnError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.executable.display(), self.source)
-    }
-}
-
-impl Error for SpawnError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.source)
     }
 }
 
@@ -515,7 +498,7 @@ impl ShoesProcess {
                 let _ = exited.send(());
             });
         if waiter.is_err() || exit.recv_timeout(STOP_GRACE) == Err(RecvTimeoutError::Timeout) {
-            crate::log::warn("shoes did not leave on SIGTERM and is killed");
+            awgm_proto::log::warn("shoes did not leave on SIGTERM and is killed");
             self.signal(libc::SIGKILL).map_err(ShutdownError::Signal)?;
             // The waiter is done before the pid is given up.
             let _ = exit.recv();
@@ -572,8 +555,8 @@ impl Drop for ShoesProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use awgm_devkit::{TmpDir, assert_reaped};
     use crate::engine::{MINIMUM_VERSION, UnsupportedReason};
-    use crate::testdir::TestDir;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::ExitStatusExt;
     use std::sync::mpsc::Receiver;
@@ -589,8 +572,8 @@ mod tests {
         }
     }
 
-    fn spec(dir: &TestDir, script: &Path) -> LaunchSpec {
-        LaunchSpec::authorize(script, ConfigFile::in_dir(dir.path()), &ready())
+    fn spec(dir: &TmpDir, script: &Path) -> LaunchSpec {
+        LaunchSpec::authorize(script, ConfigFile::in_dir(dir), &ready())
             .expect("a ready engine is authorized")
     }
 
@@ -609,22 +592,16 @@ mod tests {
         Event::Line("W shoes ended without saying that it was ready".to_owned())
     }
 
-    fn assert_reaped(pid: u32) {
-        // SAFETY: signal 0 only asks whether the process exists.
-        assert_eq!(-1, unsafe { libc::kill(pid as libc::pid_t, 0) });
-        assert_eq!(Some(libc::ESRCH), io::Error::last_os_error().raw_os_error());
-    }
-
     // B5: only a ready engine may be started.
     #[test]
     fn b5_authorize_requires_a_ready_engine() {
-        let dir = TestDir::new("process");
+        let dir = TmpDir::new("process");
         for engine in [
             EngineInfo::Absent,
             EngineInfo::Unsupported(UnsupportedReason::UnrecognizedVersion),
         ] {
             let refused =
-                LaunchSpec::authorize("/x/shoes", ConfigFile::in_dir(dir.path()), &engine)
+                LaunchSpec::authorize("/x/shoes", ConfigFile::in_dir(&dir), &engine)
                     .expect_err("not ready");
             assert_eq!(refused, LaunchRefused(engine));
         }
@@ -634,8 +611,8 @@ mod tests {
     // commit replaces the live file with it.
     #[test]
     fn b6_stage_then_commit_replaces_the_live_file() {
-        let dir = TestDir::new("process");
-        let file = ConfigFile::in_dir(dir.path());
+        let dir = TmpDir::new("process");
+        let file = ConfigFile::in_dir(&dir);
         fs::write(file.path(), "live").expect("the live file is written");
         // A leftover candidate with a wide mode must not keep that mode.
         fs::write(file.candidate(), "stale").expect("a leftover is written");
@@ -663,7 +640,7 @@ mod tests {
     // B7: the check runs `shoes check <candidate>` and passes on status 0.
     #[test]
     fn b7_check_passes_the_candidate_to_shoes() {
-        let dir = TestDir::new("process");
+        let dir = TmpDir::new("process");
         let script = dir.script(
             "shoes",
             "[ \"$1\" = check ] && [ \"$2\" = \"$EXPECTED\" ] && [ -f \"$2\" ]",
@@ -686,7 +663,7 @@ mod tests {
     // bounded to the last lines.
     #[test]
     fn b7_check_reports_the_diagnostic_without_the_secret() {
-        let dir = TestDir::new("process");
+        let dir = TmpDir::new("process");
         let script = dir.script(
             "shoes",
             &format!(
@@ -711,8 +688,8 @@ mod tests {
     // B7: a binary that cannot run is an I/O error, not a rejection.
     #[test]
     fn b7_check_reports_a_missing_binary_as_io() {
-        let dir = TestDir::new("process");
-        let spec = spec(&dir, &dir.path().join("missing"));
+        let dir = TmpDir::new("process");
+        let spec = spec(&dir, &dir.join("missing"));
         assert!(matches!(
             spec.check(&Secret::new(SECRET)),
             Err(CheckError::Io(_))
@@ -728,7 +705,7 @@ mod tests {
             ("printf 0 >\"/dev/fd/$3\"", not_ready()),
             (":", not_ready()),
         ] {
-            let dir = TestDir::new("process");
+            let dir = TmpDir::new("process");
             let script = dir.script("shoes", run);
             let (process, events) = start(&spec(&dir, &script));
             process.wait().expect("wait works");
@@ -744,7 +721,7 @@ mod tests {
     // does not have it.
     #[test]
     fn b58_only_shoes_gets_the_descriptor() {
-        let dir = TestDir::new("process");
+        let dir = TmpDir::new("process");
         let script = dir.script("shoes", &format!("readlink \"/proc/$$/fd/$3\"\n{DAEMON}"));
         let (process, events) = start(&spec(&dir, &script));
         let Ok(Event::Line(pipe)) = events.recv() else {
@@ -766,7 +743,7 @@ mod tests {
     // once, after the last line, and before wait returns the status.
     #[test]
     fn b8_b9_spawn_arguments_and_output() {
-        let dir = TestDir::new("process");
+        let dir = TmpDir::new("process");
         let script = dir.script(
             "shoes",
             &format!(
@@ -798,7 +775,7 @@ mod tests {
     // is not over.
     #[test]
     fn b37_b58_the_line_that_ends_a_reload_is_told() {
-        let dir = TestDir::new("process");
+        let dir = TmpDir::new("process");
         let script = dir.script(
             "shoes",
             "echo 'Servers ready'\necho 'Reload deferred until network recovery: x'\n\
@@ -826,8 +803,8 @@ mod tests {
     // B8: a missing binary is a spawn error naming the path.
     #[test]
     fn b8_spawn_reports_a_missing_binary() {
-        let dir = TestDir::new("process");
-        let missing = dir.path().join("missing");
+        let dir = TmpDir::new("process");
+        let missing = dir.join("missing");
         let spec = spec(&dir, &missing);
         let error = ShoesProcess::spawn(&spec, Secret::new(SECRET), 7, TestHost::new().0)
             .expect_err("nothing to run");
@@ -838,7 +815,7 @@ mod tests {
     // shutdown delivers SIGTERM, waits and reaps.
     #[test]
     fn b10_b11_reload_then_shutdown() {
-        let dir = TestDir::new("process");
+        let dir = TmpDir::new("process");
         let script = dir.script("shoes", DAEMON);
         let (mut process, events) = start(&spec(&dir, &script));
         let pid = process.id();
@@ -855,7 +832,7 @@ mod tests {
     // stand-in lives and ends with status 0: red.
     #[test]
     fn b11_a_shoes_that_stays_is_killed() {
-        let dir = TestDir::new("process");
+        let dir = TmpDir::new("process");
         let script = dir.script("shoes", "trap '' TERM; sleep 30 & echo ready; wait; exit 0");
         let (process, events) = start(&spec(&dir, &script));
         let pid = process.id();
@@ -872,7 +849,7 @@ mod tests {
     // B12: an exit nobody asked for is visible to wait with its cause.
     #[test]
     fn b12_wait_reports_a_crash() {
-        let dir = TestDir::new("process");
+        let dir = TmpDir::new("process");
         let script = dir.script("shoes", "kill -KILL $$");
         let (process, _events) = start(&spec(&dir, &script));
         let status = process.wait().expect("wait works");
@@ -882,7 +859,7 @@ mod tests {
     // B11: dropping the owner without wait stops the process.
     #[test]
     fn b11_drop_terminates_the_process() {
-        let dir = TestDir::new("process");
+        let dir = TmpDir::new("process");
         let script = dir.script("shoes", DAEMON);
         let (process, events) = start(&spec(&dir, &script));
         assert_eq!(events.recv().expect("first line"), line("ready"));

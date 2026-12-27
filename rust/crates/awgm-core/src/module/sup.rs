@@ -1312,12 +1312,13 @@ pub(crate) mod tests {
     use crate::tunnel::record::{self, TunnelCreate};
     use crate::tunnel::supervisor;
     use crate::tunnel::world::{World, test_world};
+    use awgm_devkit::executable;
+    pub(crate) use awgm_devkit::fifo as mkfifo;
     use awgm_proto::{CONTRACT, SUN_PATH_MAX};
     use awgm_proto::events::HookName;
     use awgm_proto::manifest::Foreign;
     use serde_json::{Value, json};
     use std::collections::{BTreeMap, VecDeque};
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use ModuleState::*;
 
@@ -1327,23 +1328,11 @@ pub(crate) mod tests {
     /// Скрипт сообщает свой pid (`up`) и живёт, пока его не убьют.
     const UP_SLEEP: &str = r#"echo $$ > "$AWGM_MODULE_DIR/up"; exec sleep 1000"#;
 
-    pub(crate) fn mkfifo(p: &Path) {
-        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
-        // SAFETY: строка с завершающим нулём живёт до конца вызова.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "{p:?}");
-    }
-
     /// Модуль-скрипт `<d>/<name>/run.sh`: первая строка — запись в счётчик запусков `count`;
     /// в каталоге FIFO `up` (скрипт → тест) и `cmd` (тест → скрипт).
     pub(crate) fn module(d: &Path, name: &str, body: &str) -> Installed {
         let dir = d.join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("run.src");
-        std::fs::write(&src, format!("#!/bin/sh\necho run >> \"$AWGM_MODULE_DIR/count\"\n{body}\n")).unwrap();
-        // Исполняемый файл пишет `install`, не этот процесс: копия нашего дескриптора записи в
-        // чужом `fork` параллельного теста дала бы ETXTBSY при запуске.
-        let ok = Command::new("install").arg("-m755").arg(&src).arg(dir.join("run.sh")).status().unwrap();
-        assert!(ok.success());
+        executable(&dir.join("run.sh"), &format!("#!/bin/sh\necho run >> \"$AWGM_MODULE_DIR/count\"\n{body}\n"));
         mkfifo(&dir.join("up"));
         mkfifo(&dir.join("cmd"));
         let mut m = crate::grant::manifest(&[]);

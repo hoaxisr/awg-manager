@@ -9,6 +9,7 @@ use std::sync::Arc;
 use awgm_proto::check::CheckMethod;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::events::Publish;
+use awgm_proto::log;
 use awgm_proto::ndms::IfaceOut;
 use awgm_proto::tunnel::{
     AwgParams as ProtoAwgParams, Backend, Tunnel, TunnelId, TunnelState,
@@ -20,7 +21,6 @@ use sha2::{Digest, Sha256};
 use crate::data::ModuleData;
 use crate::error::FreeVpnError;
 use crate::get_warp::GetWarpStatus;
-use crate::log;
 use crate::wan_ifaces::is_wan_ndms_iface;
 pub use crate::wan_ifaces::parse_default_route_iface;
 use crate::scanner::{FindJunkStatus, ScanStatus};
@@ -924,18 +924,6 @@ pub fn created_tunnel_ref(mode: TargetMode, id: &str, name: &str) -> TunnelRef {
 pub fn tunnel_id(id: &str) -> Result<TunnelId, FreeVpnError> {
     id.parse::<TunnelId>()
         .map_err(|_| FreeVpnError::InvalidInput(format!("некорректный id туннеля {id:?}")))
-}
-
-pub async fn publish_resource(core: &Core, resource: &str, reason: &str) {
-    let p = Publish::Invalidate {
-        resource: resource.to_owned(),
-        reason: reason.to_owned(),
-    };
-    if let Err(e) = core.publish(&p).await {
-        log::warn(format_args!(
-            "событие {resource} ({reason}) не опубликовано: {e}"
-        ));
-    }
 }
 
 /// Потолок тела события `POST /events` в ядре (`MODULES.md` §2).

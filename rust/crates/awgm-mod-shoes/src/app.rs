@@ -12,7 +12,9 @@ use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::exit;
-use awgm_proto::start::{self, bind, fail, serve};
+use awgm_proto::log;
+use awgm_proto::module::{Module, until};
+use awgm_proto::start::{self, fail};
 use tokio::sync::{RwLock, oneshot};
 
 use crate::api;
@@ -20,7 +22,6 @@ use crate::config::Secret;
 use crate::data::SCHEMA;
 use crate::engine::Engine;
 use crate::firc::Firc;
-use crate::log;
 use crate::manager::{self, Msg, Setup, Shared};
 
 const NAME: &str = "shoes";
@@ -33,23 +34,17 @@ pub async fn run(
     now: impl Fn() -> (SystemTime, Instant) + Send + 'static,
     stop: impl Future<Output = ()>,
 ) -> u8 {
-    let env = match Env::read(get) {
-        Ok(env) => env,
-        Err(e) => return fail(exit::CONFIG, e),
+    let load = |env: &Env| -> Result<_, String> {
+        let store = awgm_store::load(env.data_file.clone(), SCHEMA, |w| log::warn(w))
+            .map_err(|e| e.to_string())?;
+        let secret = secret().map_err(|e| format!("no random secret: {e}"))?;
+        Ok((store, secret))
     };
-    let store = match awgm_store::load(env.data_file.clone(), SCHEMA, |w| log::warn(w)) {
-        Ok(store) => store,
-        Err(e) => return fail(exit::CONFIG, e),
+    let (module, (store, secret)) = match Module::open(NAME, get, load) {
+        Ok(opened) => opened,
+        Err(code) => return code,
     };
-    let secret = match secret() {
-        Ok(secret) => secret,
-        Err(e) => return fail(exit::CONFIG, format_args!("no random secret: {e}")),
-    };
-    let listener = match bind(&env.module_sock) {
-        Ok(listener) => listener,
-        Err(e) => return fail(exit::CONFIG, e),
-    };
-    let core = Core::from_env(&env, NAME.parse().expect("a valid module name"));
+    let (env, core) = (module.env.clone(), module.core.clone());
     let shared = Arc::new(Mutex::new(Shared::default()));
     let engine = Arc::new(Engine::new(env.module_dir.join("bin/shoes")));
     let data_dir = env
@@ -85,11 +80,8 @@ pub async fn run(
         firc,
         changes: Arc::clone(&changes),
     });
-    let server = serve(listener, app);
-    let code = tokio::select! {
-        () = stop => exit::OK,
-        code = lifecycle(&core, &tx) => code,
-    };
+    let server = module.serve(app);
+    let code = until(stop, lifecycle(&core, &tx)).await;
     // shoes is stopped before the module ends; the interface stays (B39).
     let (done, stopped) = oneshot::channel();
     let _ = tx.send(Msg::Shutdown(done));
@@ -102,33 +94,29 @@ pub async fn run(
 }
 
 /// The steps of `MODULES.md` §4 after the socket, then the events of the core;
-/// the result is the exit code of what ended it.
-async fn lifecycle(core: &Core, tx: &Sender<Msg>) -> u8 {
+/// only a failure ends it, with the exit code.
+async fn lifecycle(core: &Core, tx: &Sender<Msg>) -> Result<Infallible, u8> {
     let stopped = || fail(exit::CONFIG, "the manager stopped");
-    let run = async {
-        let mut events = start::connected(core).await?;
-        let (done, converged) = oneshot::channel();
-        if tx.send(Msg::Initial(done)).is_err() || converged.await.is_err() {
-            return Err(stopped());
-        }
-        start::ready(core).await?;
-        loop {
-            let msg = match start::next(&mut events).await? {
-                CoreEvent::Connected { .. }
-                | CoreEvent::TunnelChanged { .. }
-                | CoreEvent::TunnelDeleted { .. } => Msg::Converge,
-                CoreEvent::ClockSet {} => Msg::ClockSet,
-                CoreEvent::IfaceChanged {
-                    id,
-                    hook: HookName::IfDestroyed,
-                } => Msg::IfaceDestroyed(id),
-                _ => continue,
-            };
-            tx.send(msg).map_err(|_| stopped())?;
-        }
-    };
-    let Err(code): Result<Infallible, u8> = run.await;
-    code
+    let mut events = start::connected(core).await?;
+    let (done, converged) = oneshot::channel();
+    if tx.send(Msg::Initial(done)).is_err() || converged.await.is_err() {
+        return Err(stopped());
+    }
+    start::ready(core).await?;
+    loop {
+        let msg = match start::next(&mut events).await? {
+            CoreEvent::Connected { .. }
+            | CoreEvent::TunnelChanged { .. }
+            | CoreEvent::TunnelDeleted { .. } => Msg::Converge,
+            CoreEvent::ClockSet {} => Msg::ClockSet,
+            CoreEvent::IfaceChanged {
+                id,
+                hook: HookName::IfDestroyed,
+            } => Msg::IfaceDestroyed(id),
+            _ => continue,
+        };
+        tx.send(msg).map_err(|_| stopped())?;
+    }
 }
 
 fn secret() -> std::io::Result<Secret> {

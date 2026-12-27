@@ -15,7 +15,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
-use awgm_proto::events::Publish;
+use awgm_proto::fail::Fail;
+use awgm_proto::invalidate::invalidate;
+use awgm_proto::log;
 use awgm_proto::tunnel::TunnelId;
 use awgm_store::StoreHandle;
 use serde::Serialize;
@@ -23,7 +25,7 @@ use serde_json::json;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
-use crate::api::Fail;
+use crate::api::from_core;
 use crate::config::{EngineConfig, GROUP_PREFIX, Secret};
 use crate::controller::{Client, ControllerError, StreamCloser};
 use crate::data::{
@@ -32,7 +34,6 @@ use crate::data::{
 use crate::engine::{Engine, EngineInfo};
 use crate::firc::Firc;
 use crate::lists::{self, Lists};
-use crate::log;
 use crate::ntp;
 use crate::process::{ConfigFile, Host, LaunchSpec};
 use crate::rulelist;
@@ -42,6 +43,8 @@ use crate::uninstall::{known_routes, remove_routes};
 
 pub const MODEL: &str = "shoes.model";
 pub const STATE: &str = "shoes.state";
+/// The reason in every invalidation of the module.
+pub const CHANGED: &str = "changed";
 
 pub enum Msg {
     /// An event of the core or a change of the model.
@@ -518,7 +521,7 @@ impl Manager {
             changed
         };
         if changed || command {
-            publish(&self.rt, &self.core, STATE);
+            self.rt.block_on(invalidate(&self.core, STATE, CHANGED));
         }
     }
 
@@ -1182,7 +1185,7 @@ impl Manager {
             }
             // Only the holder is answered with an error about the locks.
             Ok(_) | Err(CoreError::Api { .. }) => {}
-            Err(e) => return answer(vec![done], Err(Fail::from_core(e))),
+            Err(e) => return answer(vec![done], Err(from_core(e))),
         }
         let result = self.take_right();
         answer(vec![done], result)
@@ -1248,7 +1251,7 @@ impl Manager {
             shared.snapshot.last_error = None;
         }
         self.block(self.core.exclusive_take())
-            .map_err(Fail::from_core)?;
+            .map_err(from_core)?;
         self.failed = None;
         self.disable_incomplete = false;
         self.last_error = None;
@@ -1274,7 +1277,7 @@ impl Manager {
         self.last_error = None;
         if let Err(e) = self.block(self.core.exclusive_free()) {
             self.problem("shoes.right_not_freed", &e);
-            return Err(Fail::from_core(e));
+            return Err(from_core(e));
         }
         self.disable_incomplete = false;
         self.remove_time_servers();
@@ -1508,21 +1511,6 @@ fn write_choices(path: &Path, choices: &BTreeMap<String, TunnelId>) -> io::Resul
             .to_string()
             .as_bytes(),
     )
-}
-
-/// An invalidation for the panel. A failure is a warning: the change happened.
-pub fn publish(rt: &Handle, core: &Core, resource: &str) {
-    rt.block_on(publish_async(core, resource));
-}
-
-pub async fn publish_async(core: &Core, resource: &str) {
-    let publish = Publish::Invalidate {
-        resource: resource.to_owned(),
-        reason: "changed".to_owned(),
-    };
-    if let Err(e) = core.publish(&publish).await {
-        log::warn(format_args!("{resource} was not published: {e}"));
-    }
 }
 
 /// The answer of a manager that is gone.

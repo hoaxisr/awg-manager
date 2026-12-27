@@ -1,5 +1,5 @@
 //! `bin uninstall`: what the module changed outside its own directories is
-//! undone before the core removes it (B57, `MODULES.md` §9). The module is
+//! undone before the core removes it (B57, `MODULES.md` §4). The module is
 //! stopped then, and so is shoes. The right of the group is not given back
 //! here: the removal of the module erases it (`MODULES.md` §2).
 
@@ -9,10 +9,11 @@ use std::path::Path;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::env::Env;
 use awgm_proto::exit;
+use awgm_proto::log;
 use awgm_store::StoreHandle;
 
 use crate::data::{Data, Model, Owned, RULE_CACHE_DIR, SCHEMA};
-use crate::{log, ntp, rulelist, tun};
+use crate::{ntp, rulelist, tun};
 
 /// Exit code of a cleanup that left something behind.
 const LEFT: u8 = 1;

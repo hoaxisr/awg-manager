@@ -2,19 +2,13 @@
 //! a shoes that ignores it is killed.
 
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::Command;
 
-use awgm_devkit::{TmpDir, exit_within};
-use awgm_proto::VERSION;
-use awgm_proto::env as ev;
-use awgm_proto::testkit::FakeCore;
+use awgm_devkit::rig::{Rig, exited, orphan};
 use serde_json::json;
 
 /// Ignores SIGTERM, and says on the FIFO `up` that it does.
-const SHOES: &str = r#"#!/bin/sh
-D=$(dirname "$0")/../..
+const SHOES: &str = r#"D=$(dirname "$0")/../..
 case "$1" in
 -V) echo 'shoes 0.3.8-awgm.4+gtest' ;;
 check) ;;
@@ -28,43 +22,20 @@ esac"#;
 // still there afterwards.
 #[tokio::test]
 async fn shoes_sigterm_real_binary() {
-    let d = TmpDir::new("shoes-term");
-    std::fs::create_dir_all(d.join("mod/bin")).unwrap();
-    std::fs::create_dir_all(d.join("run")).unwrap();
-    std::fs::write(d.join("mod/bin/shoes"), SHOES).unwrap();
-    std::fs::set_permissions(d.join("mod/bin/shoes"), PermissionsExt::from_mode(0o755)).unwrap();
-    assert!(
-        Command::new("mkfifo")
-            .arg(d.join("up"))
-            .status()
-            .unwrap()
-            .success()
-    );
-    let fake = FakeCore::start(&d.join("c.sock")).await;
+    let h = Rig::new("shoes-term", "shoes").await;
+    let (d, fake) = (&h.d, &h.fake);
+    std::fs::create_dir(d.join("run")).unwrap();
+    d.script("mod/bin/shoes", SHOES);
+    let up = d.fifo("up");
     let held = json!({"group": "routing", "holder": "shoes"});
     fake.rule("GET", "/exclusive", 200, held);
     fake.rule("GET", "/ndms/interfaces", 200, json!([]));
     let made = json!({"id": "OpkgTun0", "kernel": "opkgtun0"});
     fake.rule("POST", "/ndms/interfaces", 201, made);
     fake.rule("POST", "/ndms/write", 200, json!({"replies": []}));
-    // No reader of stderr, as after the core has died.
-    let (r, stderr) = std::io::pipe().unwrap();
-    drop(r);
-    let child = Command::new(env!("CARGO_BIN_EXE_awgm-mod-shoes"))
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env(ev::CORE_SOCK, d.join("c.sock"))
-        .env(ev::MODULE_SOCK, d.join("m.sock"))
-        .env(ev::MODULE_DIR, d.join("mod"))
-        .env(ev::DATA_FILE, d.join("shoes.json"))
-        .env(ev::RUN_DIR, d.join("run"))
-        .env(ev::CORE_VERSION, VERSION)
-        .stdout(Stdio::null())
-        .stderr(stderr)
-        .spawn()
-        .unwrap();
+    let mut command = h.command(env!("CARGO_BIN_EXE_awgm-mod-shoes"));
+    let child = orphan(command.env("PATH", "/usr/bin:/bin"));
     let pid = child.id().to_string();
-    let up = d.join("up");
     let shoes = tokio::task::spawn_blocking(move || {
         let mut text = String::new();
         std::fs::File::open(up)
@@ -77,10 +48,7 @@ async fn shoes_sigterm_real_binary() {
     .unwrap();
     let term = |args: &[&str]| Command::new("kill").args(args).status().unwrap();
     assert!(term(&["-TERM", &pid]).success());
-    // The bound of the whole run: the core gives a module 5 s.
-    let status = tokio::task::spawn_blocking(move || exit_within(child, Duration::from_secs(60)))
-        .await
-        .unwrap();
+    let status = exited(child).await;
     assert_eq!(status.code(), Some(0), "{status:?}");
     assert!(!term(&["-0", &shoes]).success(), "shoes still runs");
 }

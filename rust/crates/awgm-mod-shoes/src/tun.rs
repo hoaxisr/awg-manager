@@ -7,11 +7,11 @@ use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 
 use awgm_proto::core::{Core, CoreError};
+use awgm_proto::log;
 use awgm_proto::ndms::{CreateIface, IfaceClass, WriteReq, owner_of};
 use serde_json::{Value, json};
 
 use crate::data::Net;
-use crate::log;
 
 /// The module's id of the interface, part of the NDMS label.
 const OWN_ID: &str = "tun";
@@ -298,16 +298,23 @@ pub fn refused(error: &CoreError) -> Option<BTreeSet<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testdir::TestDir;
+    use awgm_devkit::TmpDir;
     use awgm_proto::testkit::FakeCore;
+
+    async fn core() -> (TmpDir, FakeCore, Core) {
+        let dir = TmpDir::new("tun");
+        let socket = dir.join("c.sock");
+        let fake = FakeCore::start(&socket).await;
+        fake.rule("POST", "/ndms/write", 200, json!({"replies": []}));
+        let core = Core::new(socket, "shoes".parse().expect("a name"));
+        (dir, fake, core)
+    }
 
     // B51: the routes of the configuration, in the forms of 2.x
     // (`StaticRouteEntry`): only those to the interface with the comment.
     #[tokio::test]
     async fn b51_the_routes_of_the_router_are_read_by_their_comment() {
-        let dir = TestDir::new("tun");
-        let socket = dir.path().join("c.sock");
-        let fake = FakeCore::start(&socket).await;
+        let (_dir, fake, core) = core().await;
         let entry = |more: Value| {
             let mut e = json!({"interface": "OpkgTun0", "comment": "awgm shoes", "auto": true});
             e.as_object_mut()
@@ -333,7 +340,6 @@ mod tests {
             200,
             entry(json!({"prefix": "2001:db8::/32"})),
         );
-        let core = Core::new(socket.clone(), "shoes".parse().expect("a name"));
         assert_eq!(
             routes_of(&core, "OpkgTun0").await.expect("read"),
             ["203.0.113.0/24", "192.0.2.7/32", "2001:db8::/32"]
@@ -344,11 +350,7 @@ mod tests {
     // and a list that is bound already gets no rule again.
     #[tokio::test]
     async fn b50_the_access_lists_of_the_two_families() {
-        let dir = TestDir::new("tun");
-        let socket = dir.path().join("c.sock");
-        let fake = FakeCore::start(&socket).await;
-        fake.rule("POST", "/ndms/write", 200, json!({"replies": []}));
-        let core = Core::new(socket.clone(), "shoes".parse().expect("a name"));
+        let (_dir, fake, core) = core().await;
         let writes = || {
             fake.requests()
                 .into_iter()
@@ -398,11 +400,7 @@ mod tests {
     // `file exists` for an addition, or not for a removal: red.
     #[tokio::test]
     async fn b61_only_a_removal_tolerates_file_exists() {
-        let dir = TestDir::new("tun");
-        let socket = dir.path().join("c.sock");
-        let fake = FakeCore::start(&socket).await;
-        fake.rule("POST", "/ndms/write", 200, json!({"replies": []}));
-        let core = Core::new(socket.clone(), "shoes".parse().expect("a name"));
+        let (_dir, fake, core) = core().await;
         let one = ["203.0.113.0/24".to_owned()];
         route(&core, "OpkgTun0", &one, &one).await.expect("written");
         let tolerated: Vec<Value> = fake

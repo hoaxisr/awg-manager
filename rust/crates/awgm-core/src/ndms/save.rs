@@ -338,6 +338,7 @@ mod tests {
     use crate::ndms::bus::{self, BusState};
     use crate::ndms::transport::tests::{read_req, resp};
     use crate::ndms::transport::{self, RciConfig, Stage};
+    use awgm_devkit::soon as within;
     use serde_json::Value;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -432,12 +433,6 @@ mod tests {
         let (_d, path) = sock_path();
         let _ = std::fs::remove_file(&path);
         bus::spawn(path)
-    }
-
-    /// Ожидание с границей: на паузе время доходит до неё, только когда ждать больше
-    /// нечего, — неверная реализация даёт красный, а не зависший тест.
-    pub(super) async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
-        tokio::time::timeout(Duration::from_secs(120), f).await.expect("не дождались")
     }
 
     async fn status(s: &mut watch::Receiver<SaveStatus>, f: impl FnMut(&SaveStatus) -> bool) -> Instant {

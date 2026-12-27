@@ -13,8 +13,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use awgm_proto::core::Core;
-use awgm_proto::error::ErrorBody;
-use awgm_proto::events::Publish;
+use awgm_proto::fail::Fail;
+use awgm_proto::invalidate::invalidate;
 use awgm_proto::{HEADER_CORE_VERSION, HEADER_MODULE};
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
@@ -22,14 +22,12 @@ use axum::http::header::{
     self, HeaderMap, HeaderName, HeaderValue,
 };
 use axum::http::{StatusCode, Uri, Version};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use futures_core::Stream;
 use http_body_util::BodyExt;
 use hyper_util::rt::TokioIo;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
-
-use awgm_proto::log;
 
 /// Сокет существующего демона FIRC (B10, B15).
 pub const DEFAULT_SOCKET: &str = "/tmp/firc/firc.sock";
@@ -268,7 +266,7 @@ impl Proxy {
             // после ответа демона. Исход неизвестен — событие тоже нужно (B18).
             tokio::spawn(async move {
                 let sent = sender.send_request(request).await;
-                publish_data(&core).await;
+                invalidate(&core, RESOURCE_DATA, INVALIDATE_REASON).await;
                 sent
             })
             .await
@@ -332,17 +330,7 @@ fn upstream_uri(path: &str, query: Option<&str>) -> Option<Uri> {
 }
 
 fn failure(status: StatusCode, code: &str, message: &str) -> Response {
-    let body = ErrorBody {
-        code: code.to_owned(),
-        message: message.to_owned(),
-        details: None,
-    };
-    let bytes = serde_json::to_vec(&body).expect("тело ошибки сериализуется");
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(bytes))
-        .expect("ответ ошибки собирается")
+    Fail::module(status.as_u16(), code, message).into_response()
 }
 
 fn route_failure(error: RouteError) -> Response {
@@ -400,21 +388,11 @@ fn strip_response_headers(headers: &mut HeaderMap) {
     headers.remove(header::SET_COOKIE);
 }
 
-async fn publish_data(core: &Core) {
-    let event = Publish::Invalidate {
-        resource: RESOURCE_DATA.to_owned(),
-        reason: INVALIDATE_REASON.to_owned(),
-    };
-    if core.publish(&event).await.is_err() {
-        log::warn("событие firc.data не опубликовано");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use awgm_devkit::TmpDir;
-    use awgm_proto::testkit::FakeCore;
+    use awgm_proto::{events::Publish, testkit::FakeCore};
     use axum::Router;
     use axum::extract::Request as AxumRequest;
     use axum::http::{HeaderMap, StatusCode};

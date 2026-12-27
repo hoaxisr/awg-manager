@@ -270,51 +270,7 @@ fn verrevcmp(left: &str, right: &str) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TempRoot {
-        path: PathBuf,
-    }
-
-    impl TempRoot {
-        fn new() -> Self {
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let nonce = NEXT.fetch_add(1, AtomicOrdering::Relaxed);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("время не должно идти назад")
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "awgm-mod-firc-{}-{nanos}-{nonce}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).expect("временный корень создаётся");
-            Self { path }
-        }
-
-        fn path(&self) -> &Path {
-            &self.path
-        }
-
-        fn write(&self, relative: &str, body: &str) {
-            let path = self.path.join(relative);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).expect("родительский каталог создаётся");
-            }
-            fs::write(path, body).expect("файл записывается");
-        }
-
-        fn mkdir(&self, relative: &str) {
-            fs::create_dir_all(self.path.join(relative)).expect("каталог создаётся");
-        }
-    }
-
-    impl Drop for TempRoot {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
+    use awgm_devkit::TmpDir;
 
     fn supported_cases() -> Vec<(&'static str, &'static str, bool)> {
         vec![
@@ -332,11 +288,11 @@ mod tests {
     // B4: TestDetect_Absent.
     #[test]
     fn b4_absent_without_control_and_binaries() {
-        let root = TempRoot::new();
-        root.write("opt/lib/opkg/info/curl.list", "/opt/bin/curl\n");
+        let root = TmpDir::new("firc");
+        root.file("opt/lib/opkg/info/curl.list", "/opt/bin/curl\n");
 
         assert_eq!(
-            detect(root.path(), MINIMUM_VERSION).expect("состояние читается"),
+            detect(&root, MINIMUM_VERSION).expect("состояние читается"),
             PackageInfo::Absent
         );
     }
@@ -344,15 +300,15 @@ mod tests {
     // B4: TestDetect_Ready.
     #[test]
     fn b4_ready_with_supported_control_version() {
-        let root = TempRoot::new();
-        root.write(
+        let root = TmpDir::new("firc");
+        root.file(
             "opt/lib/opkg/info/firc.control",
             "Package: firc\nVersion: 0.9.0-1\nArchitecture: mipsel-3.4\n",
         );
-        root.write("opt/sbin/fircd", "bin");
+        root.file("opt/sbin/fircd", "bin");
 
         assert_eq!(
-            detect(root.path(), "0.9.0").expect("состояние читается"),
+            detect(&root, "0.9.0").expect("состояние читается"),
             PackageInfo::Ready {
                 version: "0.9.0-1".to_owned()
             }
@@ -362,14 +318,14 @@ mod tests {
     // B4: TestDetect_UnsupportedOlder и TestMinVersion_Pinned.
     #[test]
     fn b4_unsupported_older_names_both_versions() {
-        let root = TempRoot::new();
-        root.write(
+        let root = TmpDir::new("firc");
+        root.file(
             "opt/lib/opkg/info/firc.control",
             "Package: firc\nVersion: 0.8.5-1\n",
         );
-        root.write("opt/sbin/fircd", "bin");
+        root.file("opt/sbin/fircd", "bin");
 
-        let info = detect(root.path(), "0.9.0").expect("состояние читается");
+        let info = detect(&root, "0.9.0").expect("состояние читается");
         assert_eq!(
             info,
             PackageInfo::Unsupported(UnsupportedReason::VersionBelowMinimum {
@@ -408,17 +364,17 @@ mod tests {
     // B5: путь к исполняемому файлу пакета строится относительно root.
     #[test]
     fn b5_binary_path_is_under_opt_bin() {
-        let root = TempRoot::new();
-        assert_eq!(binary_path(root.path()), root.path().join("opt/bin/fircd"));
+        let root = TmpDir::new("firc");
+        assert_eq!(binary_path(&root), root.join("opt/bin/fircd"));
     }
 
     // B3/B4: TestDetect_UnsupportedBinaryWithoutPackage для /opt/sbin/fircd.
     #[test]
     fn b3_b4_unsupported_binary_without_package() {
-        let root = TempRoot::new();
-        root.write("opt/bin/fircd", "bin");
+        let root = TmpDir::new("firc");
+        root.file("opt/bin/fircd", "bin");
 
-        match detect(root.path(), MINIMUM_VERSION).expect("состояние читается") {
+        match detect(&root, MINIMUM_VERSION).expect("состояние читается") {
             PackageInfo::Unsupported(UnsupportedReason::BinaryWithoutPackage { path }) => {
                 assert!(path.ends_with("opt/bin/fircd"), "{}", path.display());
             }
@@ -429,10 +385,10 @@ mod tests {
     // B3/B4: второй путь бинаря проверяется так же, как первый.
     #[test]
     fn b3_b4_unsupported_sbin_binary_without_package() {
-        let root = TempRoot::new();
-        root.write("opt/sbin/fircd", "bin");
+        let root = TmpDir::new("firc");
+        root.file("opt/sbin/fircd", "bin");
 
-        match detect(root.path(), MINIMUM_VERSION).expect("состояние читается") {
+        match detect(&root, MINIMUM_VERSION).expect("состояние читается") {
             PackageInfo::Unsupported(UnsupportedReason::BinaryWithoutPackage { path }) => {
                 assert!(path.ends_with("opt/sbin/fircd"), "{}", path.display());
             }
@@ -443,32 +399,32 @@ mod tests {
     // B4: TestDetect_UnreadableInfoDirIsError — файл на месте каталога.
     #[test]
     fn b4_unreadable_info_dir_is_io_error_even_under_root() {
-        let root = TempRoot::new();
-        root.write("opt/lib/opkg/info", "not a directory");
+        let root = TmpDir::new("firc");
+        root.file("opt/lib/opkg/info", "not a directory");
 
-        let error = detect(root.path(), MINIMUM_VERSION).expect_err("нужна ошибка I/O");
-        assert_eq!(error.path(), root.path().join(OPKG_INFO_DIR));
+        let error = detect(&root, MINIMUM_VERSION).expect_err("нужна ошибка I/O");
+        assert_eq!(error.path(), root.join(OPKG_INFO_DIR));
     }
 
     // B4: ошибка чтения control-файла не превращается в absent.
     #[test]
     fn b4_unreadable_control_is_io_error() {
-        let root = TempRoot::new();
-        root.mkdir("opt/lib/opkg/info/firc.control");
+        let root = TmpDir::new("firc");
+        fs::create_dir_all(root.join("opt/lib/opkg/info/firc.control")).expect("каталог создаётся");
 
-        let error = detect(root.path(), MINIMUM_VERSION).expect_err("нужна ошибка I/O");
-        assert_eq!(error.path(), root.path().join(PACKAGE_CONTROL));
+        let error = detect(&root, MINIMUM_VERSION).expect_err("нужна ошибка I/O");
+        assert_eq!(error.path(), root.join(PACKAGE_CONTROL));
     }
 
     // B4: ошибка Lstat бинаря, отличная от «нет файла», — ошибка I/O.
     #[test]
     fn b4_binary_metadata_error_is_io_error() {
-        let root = TempRoot::new();
-        root.mkdir("opt/lib/opkg/info");
-        root.write("opt/sbin", "not a directory");
+        let root = TmpDir::new("firc");
+        fs::create_dir_all(root.join("opt/lib/opkg/info")).expect("каталог создаётся");
+        root.file("opt/sbin", "not a directory");
 
-        let error = detect(root.path(), MINIMUM_VERSION).expect_err("нужна ошибка I/O");
-        assert_eq!(error.path(), root.path().join(SBIN_FIRCD));
+        let error = detect(&root, MINIMUM_VERSION).expect_err("нужна ошибка I/O");
+        assert_eq!(error.path(), root.join(SBIN_FIRCD));
     }
 
     // B4: пустая или отсутствующая Version — unsupported, а не ошибка I/O.
@@ -479,10 +435,10 @@ mod tests {
             "Package: firc\nVersion:\n",
             "Version:   \r\n",
         ] {
-            let root = TempRoot::new();
-            root.write("opt/lib/opkg/info/firc.control", control);
+            let root = TmpDir::new("firc");
+            root.file("opt/lib/opkg/info/firc.control", control);
 
-            let info = detect(root.path(), MINIMUM_VERSION).expect("состояние читается");
+            let info = detect(&root, MINIMUM_VERSION).expect("состояние читается");
             let PackageInfo::Unsupported(reason) = info else {
                 panic!("control {control:?}: {info:?}");
             };
@@ -497,14 +453,14 @@ mod tests {
     // B4: готовый пакет не требует наличия бинаря — семантика Go сохранена.
     #[test]
     fn b4_ready_package_does_not_require_binary() {
-        let root = TempRoot::new();
-        root.write(
+        let root = TmpDir::new("firc");
+        root.file(
             "opt/lib/opkg/info/firc.control",
             "Package: firc\nVersion: 0.10.0-1\n",
         );
 
         assert_eq!(
-            detect(root.path(), MINIMUM_VERSION).expect("состояние читается"),
+            detect(&root, MINIMUM_VERSION).expect("состояние читается"),
             PackageInfo::Ready {
                 version: "0.10.0-1".to_owned()
             }
@@ -517,16 +473,16 @@ mod tests {
     fn b3_broken_symlink_binary_counts_as_present() {
         use std::os::unix::fs::symlink;
 
-        let root = TempRoot::new();
-        root.mkdir("opt/sbin");
+        let root = TmpDir::new("firc");
+        fs::create_dir_all(root.join("opt/sbin")).expect("каталог создаётся");
         symlink(
-            root.path().join("missing-target"),
-            root.path().join("opt/sbin/fircd"),
+            root.join("missing-target"),
+            root.join("opt/sbin/fircd"),
         )
         .expect("ссылка создаётся");
 
         assert!(matches!(
-            detect(root.path(), MINIMUM_VERSION).expect("состояние читается"),
+            detect(&root, MINIMUM_VERSION).expect("состояние читается"),
             PackageInfo::Unsupported(UnsupportedReason::BinaryWithoutPackage { .. })
         ));
     }
@@ -534,14 +490,14 @@ mod tests {
     // B4: файл Version может быть после других полей и с CRLF.
     #[test]
     fn b4_control_version_is_read_from_first_version_line() {
-        let root = TempRoot::new();
-        root.write(
+        let root = TmpDir::new("firc");
+        root.file(
             "opt/lib/opkg/info/firc.control",
             "Package: firc\r\nVersion: 0.10.0-3\r\nVersion: 0.1.0\r\n",
         );
 
         assert_eq!(
-            detect(root.path(), MINIMUM_VERSION).expect("состояние читается"),
+            detect(&root, MINIMUM_VERSION).expect("состояние читается"),
             PackageInfo::Ready {
                 version: "0.10.0-3".to_owned()
             }

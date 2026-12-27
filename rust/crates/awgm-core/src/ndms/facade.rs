@@ -835,6 +835,7 @@ mod tests {
     use crate::ndms::transport::RciError;
     use crate::ndms::write::tolerate_none;
     use crate::testutil::TmpDir;
+    use awgm_devkit::soon as within;
     use serde_json::json;
     use std::io::Write;
     use std::net::SocketAddr;
@@ -1014,10 +1015,6 @@ mod tests {
 
     fn scripts(ndm: &Path) -> usize {
         HOOK_DIRS.iter().filter(|d| ndm.join(d).join(SCRIPT_NAME).exists()).count()
-    }
-
-    async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
-        tokio::time::timeout(Duration::from_secs(10), f).await.expect("не дождались")
     }
 
     /// Заказ сохранения дошёл до координатора: статус `Pending`.

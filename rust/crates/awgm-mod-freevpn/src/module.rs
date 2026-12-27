@@ -13,7 +13,9 @@ use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::exit;
-use awgm_proto::start::{self, bind, fail, serve};
+use awgm_proto::log;
+use awgm_proto::module::{Module, until};
+use awgm_proto::start::{self, fail};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -23,7 +25,6 @@ use crate::data::{DATA_SCHEMA_VERSION, ModuleData, Place};
 use crate::error::FreeVpnError;
 use crate::fetch::FetchClient;
 use crate::get_warp::{WAITS, Waits};
-use crate::log;
 use crate::runtime::{self, IfaceIpv4, SnapshotDir};
 use crate::scanner_exec::ScannerRuntime;
 use crate::warp::{self, TunnelAccount};
@@ -128,26 +129,19 @@ pub async fn run_with(
     stop: impl Future<Output = ()>,
     hooks: RunHooks,
 ) -> u8 {
-    let env = match Env::read(get) {
-        Ok(env) => env,
-        Err(e) => return fail(exit::CONFIG, e),
+    let load = |env: &Env| {
+        awgm_store::load::<ModuleData>(env.data_file.clone(), DATA_SCHEMA_VERSION, |w| log::warn(w))
     };
-    let store = match awgm_store::load::<ModuleData>(env.data_file.clone(), DATA_SCHEMA_VERSION, |w| {
-        log::warn(w)
-    }) {
-        Ok(s) => s,
-        Err(e) => return fail(exit::CONFIG, e),
+    let (module, store) = match Module::open(NAME, get, load) {
+        Ok(opened) => opened,
+        Err(code) => return code,
     };
-    let listener = match bind(&env.module_sock) {
-        Ok(l) => l,
-        Err(e) => return fail(exit::CONFIG, e),
-    };
-    let core = Core::from_env(&env, NAME.parse().expect("имя модуля годно"));
+    let core = module.core.clone();
     let ready = Arc::new(AtomicBool::new(false));
     let viewers = Arc::new(AtomicBool::new(false));
     let (stop_tx, stop_rx) = watch::channel(false);
-    let fetch = FetchClient::new(env.fetch.clone(), Some(stop_rx));
-    let scanner = ScannerRuntime::new(env.module_dir.clone());
+    let fetch = FetchClient::new(module.env.fetch.clone(), Some(stop_rx));
+    let scanner = ScannerRuntime::new(module.env.module_dir.clone());
     let st = St::with_runtime_and_hooks(
         store,
         core.clone(),
@@ -163,26 +157,21 @@ pub async fn run_with(
     let (ops_tx, mut ops_rx) = mpsc::channel::<()>(1);
     st.set_op_tx(Some(ops_tx));
 
-    let server = serve(listener, api::router(st.clone()));
+    let server = module.serve(api::router(st.clone()));
 
     let mut retire_worker: Option<JoinHandle<()>> = None;
     let mut proton_worker: Option<JoinHandle<()>> = None;
     let mut event_worker: Option<JoinHandle<()>> = None;
     let mut auto_worker: Option<JoinHandle<()>> = None;
-    let code = tokio::select! {
-        () = stop => exit::OK,
-        r = lifecycle(
-            &core,
-            &st,
-            &mut retire_worker,
-            &mut proton_worker,
-            &mut event_worker,
-            &mut auto_worker,
-        ) => {
-            let Err(code) = r;
-            code
-        }
-    };
+    let life = lifecycle(
+        &core,
+        &st,
+        &mut retire_worker,
+        &mut proton_worker,
+        &mut event_worker,
+        &mut auto_worker,
+    );
+    let code = until(stop, life).await;
     ready.store(false, Ordering::SeqCst);
     st.scanner.begin_shutdown();
     let _ = stop_tx.send(true);

@@ -3,6 +3,9 @@ name = "awgm-mod-hello"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 # Модуль-образец (MODULES.md §7): в выпуск не входит, build-rust.sh его не собирает.
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
@@ -14,8 +17,5 @@ awgm-store = { path = "../awgm-store" }
 
 [dev-dependencies]
 awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
-awgm-devkit = { path = "../awgm-devkit" }
+awgm-devkit = { path = "../awgm-devkit", features = ["rig"] }
 tokio = { version = "1", features = ["macros", "test-util"] }
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http-body-util = "0.1"

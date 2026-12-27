@@ -16,7 +16,6 @@ mod firc;
 mod http;
 mod lines;
 mod lists;
-mod log;
 mod manager;
 mod ntp;
 mod process;
