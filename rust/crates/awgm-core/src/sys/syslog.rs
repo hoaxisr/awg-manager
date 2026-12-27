@@ -25,10 +25,12 @@ pub struct Syslog {
 }
 
 impl Syslog {
-    /// Нет приёмника — отказ сразу, а не на первой строке.
+    /// Нет приёмника — отказ сразу, а не на первой строке. Отправка не ждёт: у зависшего syslogd
+    /// строка теряется с отказом, а читатель журнала ядра не встаёт.
     pub fn open(path: &Path) -> io::Result<Syslog> {
         let sock = UnixDatagram::unbound()?;
         sock.connect(path)?;
+        sock.set_nonblocking(true)?;
         Ok(Syslog { sock, path: path.to_owned() })
     }
 
@@ -119,5 +121,17 @@ mod tests {
         let second = sink(&d.join("log"));
         log.send(Level::Warn, "x").unwrap();
         assert_eq!(got(&second), [msg(28, "x")]);
+    }
+
+    // Мутация: без `set_nonblocking` → `send` встаёт на полной очереди, ответа нет, красный.
+    #[test]
+    fn syslog_stuck_receiver_does_not_block() {
+        let d = TmpDir::new("syslog");
+        let _rx = sink(&d.join("log"));
+        let log = Syslog::open(&d.join("log")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(std::iter::repeat_with(|| log.send(Level::Warn, "x")).find_map(Result::err)));
+        let err = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("send ждёт").unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
     }
 }
