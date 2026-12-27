@@ -146,16 +146,36 @@ async fn http_module_actions_status_codes() {
     m.shutdown().await;
 }
 
-// Мутации: сброс не снимает порты; снимает и у работающего; отказ роутера не останавливает → красный.
-#[tokio::test]
-async fn http_module_reset_closes_ports() {
-    use crate::module::ports::{PortClaim, PortKey};
-    let mut x = hx().await;
+/// Модуль `aa` запущен и доложил о готовности.
+async fn running_aa(x: &mut Hx) -> (Modules, ModuleName) {
     let mut tap = x.w.bus.tap();
     let m = x.modules(vec![test_module(&x.d.join("mods"), "aa", "exec sleep 1000")]);
     let aa: ModuleName = "aa".parse().unwrap();
     m.ready(&aa, crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
     until(&mut tap, &m, "aa", ModuleState::Running).await;
+    (m, aa)
+}
+
+/// Сброс `aa`: у работающего — отказ; при отказе роутера (`rule`) — ничего не снято; потом проходит.
+/// `left` — записи роутера, заявки, есть ли файл данных.
+async fn reset_stages(x: &Hx, m: &Modules, rule: &str, left: impl Fn(&Hx) -> (usize, usize, bool)) {
+    let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+    assert_eq!((s, v["details"]["state"].as_str(), left(x)), (StatusCode::CONFLICT, Some("running"), (1, 1, true)), "{v}");
+    m.stop("aa").await.unwrap();
+    x._f.rule(rule, crate::testutil::Reply::Status("boom"));
+    let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+    assert_eq!((s, v["code"].as_str(), left(x)), (StatusCode::BAD_GATEWAY, Some("ndms_rejected"), (1, 1, true)), "{v}");
+    x._f.clear_rules();
+    let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
+    assert_eq!((s, left(x)), (StatusCode::NO_CONTENT, (0, 0, false)), "{v}");
+}
+
+// Мутации: сброс не снимает порты; снимает и у работающего; отказ роутера не останавливает → красный.
+#[tokio::test]
+async fn http_module_reset_closes_ports() {
+    use crate::module::ports::{PortClaim, PortKey};
+    let mut x = hx().await;
+    let (m, aa) = running_aa(&mut x).await;
     let key: PortKey = "tcp/2053".parse().unwrap();
     let claim = PortClaim { module: aa.clone(), on: ["PPPoE0".to_owned()].into(), closed: Default::default(), off: false };
     x.w.store.update(move |c| { c.ports.insert(key, claim); Ok::<(), ()>(()) }).await.unwrap();
@@ -163,15 +183,7 @@ async fn http_module_reset_closes_ports() {
     let data = x.d.join("data/aa.json");
     std::fs::write(&data, "{}").unwrap();
     let left = |x: &Hx| (x._f.acl(|l, _| l.len()), x.w.store.get().ports.len(), data.exists());
-    let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
-    assert_eq!((s, v["details"]["state"].as_str(), left(&x)), (StatusCode::CONFLICT, Some("running"), (1, 1, true)), "{v}");
-    m.stop("aa").await.unwrap();
-    x._f.rule("access-list", crate::testutil::Reply::Status("boom"));
-    let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
-    assert_eq!((s, v["code"].as_str(), left(&x)), (StatusCode::BAD_GATEWAY, Some("ndms_rejected"), (1, 1, true)), "{v}");
-    x._f.clear_rules();
-    let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
-    assert_eq!((s, left(&x)), (StatusCode::NO_CONTENT, (0, 0, false)), "{v}");
+    reset_stages(&x, &m, "access-list", left).await;
     m.shutdown().await;
 }
 
@@ -179,11 +191,7 @@ async fn http_module_reset_closes_ports() {
 #[tokio::test]
 async fn http_module_reset_removes_publications() {
     let mut x = hx().await;
-    let mut tap = x.w.bus.tap();
-    let m = x.modules(vec![test_module(&x.d.join("mods"), "aa", "exec sleep 1000")]);
-    let aa: ModuleName = "aa".parse().unwrap();
-    m.ready(&aa, crate::VERSION, awgm_proto::CONTRACT).await.unwrap();
-    until(&mut tap, &m, "aa", ModuleState::Running).await;
+    let (m, _) = running_aa(&mut x).await;
     let p = json!({"owned": ["cloud"], "claims": {"cloud": {"aa": [{"pathPrefix": "/", "target": {"port": 8080}}]}}});
     let p: crate::module::publications::Published = serde_json::from_value(p).unwrap();
     x.w.store.update(move |c| { c.publications = p; Ok::<(), ()>(()) }).await.unwrap();
@@ -191,15 +199,7 @@ async fn http_module_reset_removes_publications() {
     let data = x.d.join("data/aa.json");
     std::fs::write(&data, "{}").unwrap();
     let left = |x: &Hx| (x._f.proxies(|p| p.len()), x.w.store.get().publications.claims.len(), data.exists());
-    let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
-    assert_eq!((s, v["details"]["state"].as_str(), left(&x)), (StatusCode::CONFLICT, Some("running"), (1, 1, true)), "{v}");
-    m.stop("aa").await.unwrap();
-    x._f.rule("proxy", crate::testutil::Reply::Status("boom"));
-    let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
-    assert_eq!((s, v["code"].as_str(), left(&x)), (StatusCode::BAD_GATEWAY, Some("ndms_rejected"), (1, 1, true)), "{v}");
-    x._f.clear_rules();
-    let (s, v) = x.call("POST", "/api/modules/aa/reset", None).await;
-    assert_eq!((s, left(&x)), (StatusCode::NO_CONTENT, (0, 0, false)), "{v}");
+    reset_stages(&x, &m, "proxy", left).await;
     m.shutdown().await;
 }
 
