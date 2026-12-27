@@ -29,19 +29,7 @@ fn cleanup(d: &Path) -> (Option<i32>, String) {
 fn up_release_install_end_to_end() {
     check_bins();
     let d = TmpDir::new("rel");
-    let pack = d.join("pack");
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let out = Command::new("bash")
-        .arg(repo.join("scripts/pack-modules.sh"))
-        .args(["--arch", std::env::consts::ARCH, "--no-ui", "--devkit", env!("CARGO_BIN_EXE_awgm-devkit"), "--bins"])
-        .arg(bins())
-        .arg("--out")
-        .arg(&pack)
-        .arg("hello")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let pack = pack(&d, "hello");
 
     let Dev { mut up, mut seen, addr, ev, rx } = start_up(&["--release", pack.to_str().unwrap()], &d);
     let catalog = || {
