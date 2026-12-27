@@ -62,12 +62,6 @@ impl Inner {
         }
     }
 
-    /// Модуля нет или он без права `publications`. Манифест не прочитан — право могло быть.
-    pub(super) fn barred(&self, m: &ModuleName) -> bool {
-        let man = self.modules.manifest(m.as_str());
-        !self.modules.has(m) || man.is_some_and(|x| Granted::<grant::Publications>::from_manifest(&x).is_none())
-    }
-
     pub(super) async fn see(&self) -> Seen {
         let read = async {
             let (records, ssl) = self.ndms.proxy_records().await?;
