@@ -75,7 +75,7 @@ mod tests {
     // дублировал. Мутация: вернуть префикс → красный.
     #[test]
     fn tunnels_reason_no_module_text_not_doubled() {
-        let e = crate::sys::kmod::KmodError::NoFile("/d/modules/amneziawg.ko".into());
-        assert_eq!(Reason::NoModule(e.to_string()).to_string(), "нет модуля ядра /d/modules/amneziawg.ko");
+        let e = crate::sys::kmod::KmodError::NoFile("/d/kmod/amneziawg-KN-1810.ko".into());
+        assert_eq!(Reason::NoModule(e.to_string()).to_string(), "нет модуля ядра /d/kmod/amneziawg-KN-1810.ko");
     }
 }
