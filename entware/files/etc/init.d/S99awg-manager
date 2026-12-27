@@ -10,8 +10,7 @@ case "$1" in
     start|status) ;;
     stop|restart)
         L="${AWGM_LIB:-/opt/lib/awg-manager}/panel-terminal.sh"
-        if [ -r "$L" ] && . "$L" && awgm_from_panel_terminal /proc $$; then
-            echo "Команда запущена из терминала панели и оборвёт сама себя. Выполните по SSH." >&2
+        if [ -r "$L" ] && . "$L" && awgm_refuses_panel_terminal; then
             exit 1
         fi
         ;;

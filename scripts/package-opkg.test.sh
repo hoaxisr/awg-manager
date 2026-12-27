@@ -47,7 +47,7 @@ KEPT2='opt/etc/awg-manager/settings.json
 opt/etc/awg-manager/tunnels/t.conf'
 # Терминал панели: проверка из panel-terminal.sh подменяется на «да».
 TERM_ON='mkdir /term
-echo "awgm_from_panel_terminal() { return 0; }" >/term/panel-terminal.sh
+echo ". /opt/lib/awg-manager/panel-terminal.sh; awgm_from_panel_terminal() { return 0; }" >/term/panel-terminal.sh
 export AWGM_LIB=/term'
 # Файлы под /opt — ровно пакет $1 и перечисленное дальше.
 left_is() { eq "файлы" "$(ours)" "$({ files "$T/$1/data" opt; [[ -z "${2:-}" ]] || echo "$2"; } | sort)"; }

@@ -42,7 +42,8 @@ call() { # $1 = каталог AWGM_LIB, дальше — скрипт с арг
 for v in yes no; do
     mkdir -p "$T/$v"
     [[ $v == yes ]] && rc=0 || rc=1
-    echo "awgm_from_panel_terminal() { echo \"\$1 \$2\" >'$T/called'; return $rc; }" >"$T/$v/panel-terminal.sh"
+    # Настоящий отказ поверх подменной проверки.
+    echo ". '$LIB'; awgm_from_panel_terminal() { echo \"\$1 \$2\" >'$T/called'; return $rc; }" >"$T/$v/panel-terminal.sh"
 done
 mkdir -p "$T/empty"
 
@@ -138,7 +139,7 @@ done
 
 # Первая команда prerm — проверка: она одна на обе ветки, до неё только присваивания.
 SH=-
-awk '/^[[:space:]]*(#|$)/ || /^[A-Z]+=[^ ]*$/ { next } { exit !/awgm_from_panel_terminal \/proc \$\$/ }' "$PRERM" ||
+awk '/^[[:space:]]*(#|$)/ || /^[A-Z]+=[^ ]*$/ { next } { exit !/awgm_refuses_panel_terminal/ }' "$PRERM" ||
     fail "prerm: проверка стоит не первой командой"
 
 [[ "$BAD" == 0 ]] || exit 1
