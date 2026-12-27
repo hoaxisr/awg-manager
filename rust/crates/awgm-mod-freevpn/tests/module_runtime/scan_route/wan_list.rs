@@ -33,7 +33,7 @@ async fn chosen_vlan_without_address_stays_listed_as_down() {
     );
     let account = Some(sample_acct("vlan-prim", "tok-vlan", [66u8; 32]));
     let initial = ModuleData { schema: DATA_SCHEMA_VERSION, account, ..ModuleData::default() };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&initial).unwrap()).unwrap();
+    h.seed(&initial);
     let m = h.started().await;
 
     let (_, tgt) = h.get("/api/m/freevpn/targets").await;

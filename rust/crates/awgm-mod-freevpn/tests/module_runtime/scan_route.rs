@@ -1,6 +1,5 @@
 use super::*;
 
-#[path = "wan_list.rs"]
 mod wan_list;
 
 // B40: выбранного для поиска подключения нет или оно не работает — отказ с причиной; движок не
@@ -18,7 +17,7 @@ async fn saved_scan_interface_unavailable_refuses_search() {
         account: Some(sample_acct("route-prim", "tok-route", [65u8; 32])),
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&initial).unwrap()).unwrap();
+    h.seed(&initial);
     let mut stopped = tunnel_json("t-own666", "WARP Off", "162.159.192.1:2408", Some("freevpn"));
     stopped["link"] = json!({"ndms": "OpkgTun3", "kernel": "opkgtun3"});
     stopped["state"] = json!("stopped");
@@ -97,7 +96,7 @@ async fn freevpn_targets_ndms_default_wan_routes_and_protected_excluded() {
         owned: vec!["t-own223".into()],
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&initial).unwrap()).unwrap();
+    h.seed(&initial);
 
     let mut own_tun = tunnel_json("t-own223", "WARP Own", "162.159.192.1:2408", Some("freevpn"));
     own_tun["link"] = json!({"ndms": "OpkgTun3", "kernel": "opkgtun3"});

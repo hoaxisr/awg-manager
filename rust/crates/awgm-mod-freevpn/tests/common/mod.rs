@@ -5,6 +5,7 @@
 //! проходов `proton_worker`).
 
 pub mod account;
+pub mod disk;
 pub mod fetch;
 
 use std::io::{BufRead, BufReader, Write};
@@ -21,14 +22,18 @@ use awgm_mod_freevpn::module::{NAME, RunHooks, run_with};
 use awgm_mod_freevpn::proton::{
     ProtonAccount, ProtonSecrets, ProtonServer, ProtonSource, generate_proton_keys,
 };
+use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::testkit::Recorded;
 use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc, watch};
 
+use disk::{read_data, write_data};
 use fetch::FakeReply;
 pub use fetch::FetchServer;
 
@@ -123,17 +128,28 @@ impl DerefMut for H {
     }
 }
 
+/// Метод и адрес запроса к `awgm-fetch`.
+pub fn method_url(req: &Value) -> (&str, &str) {
+    (req["method"].as_str().unwrap_or(""), req["url"].as_str().unwrap_or(""))
+}
+
+/// Канал, чтением которого подставной API держит свой ответ.
+pub fn held_channel() -> (std::sync::mpsc::Sender<()>, Arc<Mutex<std::sync::mpsc::Receiver<()>>>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    (tx, Arc::new(Mutex::new(rx)))
+}
+
 pub async fn recv_timeout<T>(rx: &mut mpsc::UnboundedReceiver<T>, what: &str) -> T {
     within(what, rx.recv()).await.unwrap_or_else(|| panic!("канал закрыт при ожидании: {what}"))
 }
 
 pub async fn wait_event_reason(rx: &mut mpsc::UnboundedReceiver<Recorded>, wanted: &str) {
-    loop {
-        let rec = recv_timeout(rx, &format!("событие {wanted}")).await;
-        if rec.body["reason"].as_str() == Some(wanted) {
-            return;
-        }
-    }
+    // Общий срок: поток посторонних событий не должен держать тест бесконечно.
+    let what = format!("событие {wanted}");
+    within(&what, async {
+        while recv_timeout(rx, &what).await.body["reason"].as_str() != Some(wanted) {}
+    })
+    .await;
 }
 
 /// Одноразовый шлюз для паузы внутри потока `FetchServer`: `GateGuard` автоматически
@@ -318,6 +334,25 @@ impl H {
         h
     }
 
+    /// Данные модуля на диске до старта (или между действиями).
+    pub fn seed(&self, data: &impl Serialize) {
+        write_data(&self.data(), data);
+    }
+
+    /// Что сейчас записано в файле данных.
+    pub fn disk<T: DeserializeOwned>(&self) -> T {
+        read_data(&self.data())
+    }
+
+    /// Событие ядра: у интерфейса `id` сменился адрес.
+    pub fn iface_changed(&self, id: &str) {
+        self.fake.emit(CoreEvent::IfaceChanged { id: id.to_owned(), hook: HookName::IfIpChanged });
+    }
+
+    pub fn tunnel_changed(&self, id: &str) {
+        self.fake.emit(CoreEvent::TunnelChanged { id: id.parse().unwrap() });
+    }
+
     pub fn set_clock(&self, now_unix: i64) {
         *self
             .clock
@@ -430,6 +465,30 @@ impl H {
     pub fn spawn(&self) -> Running {
         let hooks = self.hooks();
         self.rig.spawn(|get, stop| run_with(get, stop, hooks))
+    }
+
+    /// Туннель `id` из `GET /targets`.
+    pub async fn target_of(&self, id: &str) -> Value {
+        let (s, v) = self.get("/api/m/freevpn/targets").await;
+        assert_eq!(s, 200, "{v}");
+        v["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .unwrap_or_else(|| panic!("нет туннеля {id}: {v}"))
+            .clone()
+    }
+
+    /// Событие об удалённом туннеле.
+    pub fn tunnel_deleted(&self, id: &str) {
+        self.fake.emit(CoreEvent::TunnelDeleted { id: id.parse().unwrap() });
+    }
+
+    /// Мест без туннелей в файле данных нет.
+    pub fn assert_no_places(&self) {
+        let disk = self.disk::<Value>();
+        assert!(disk.get("places").is_none(), "{disk}");
     }
 
     pub async fn started(&self) -> Running {

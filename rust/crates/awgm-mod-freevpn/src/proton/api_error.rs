@@ -1,0 +1,122 @@
+//! Отказ API ProtonVPN.
+
+use super::*;
+
+/// Ошибка обращения к API ProtonVPN (HTTP, транспорт `awgm-fetch` или разбор ответа).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtonApiError {
+    pub status: u16,
+    pub code: i32,
+    pub message: String,
+    pub session_dead: bool,
+    pub cancelled: bool,
+}
+
+impl ProtonApiError {
+    pub fn api(status: u16, code: i32, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+            session_dead: false,
+            cancelled: false,
+        }
+    }
+
+    pub fn parse_or_http(status: u16, error: &serde_json::Error) -> Self {
+        if status != 200 {
+            return Self::api(status, 0, format!("HTTP {status}"));
+        }
+        Self::api(
+            status,
+            0,
+            format!(
+                "API Proton: разбор ответа: строка {}, колонка {}",
+                error.line(),
+                error.column()
+            ),
+        )
+    }
+
+    pub fn transport(message: String, cancelled: bool) -> Self {
+        Self {
+            status: 0,
+            code: 0,
+            message,
+            session_dead: false,
+            cancelled,
+        }
+    }
+
+    pub fn session_dead(status: u16, code: i32, message: String) -> Self {
+        Self {
+            status,
+            code,
+            message,
+            session_dead: true,
+            cancelled: false,
+        }
+    }
+
+    pub fn is_unauthorized(&self) -> bool {
+        self.status == 401
+    }
+
+    /// Прежним ключом продлиться нельзя: сессия мертва или ключ занят чужой учётной записью.
+    pub fn needs_new_key(&self) -> bool {
+        self.session_dead || self.is_unauthorized() || self.code == PROTON_CODE_KEY_CONFLICT
+    }
+
+    pub fn to_domain_error(&self) -> FreeVpnError {
+        if self.status == 429 {
+            return FreeVpnError::RateLimited(
+                "API Proton: превышен лимит запросов (HTTP 429) — повторите позже".to_owned(),
+            );
+        }
+        if self.status == 0 {
+            return FreeVpnError::Upstream(sanitize_api_message(&self.message));
+        }
+        let mut msg = format!(
+            "API Proton: HTTP {}, код {}: {}",
+            self.status,
+            self.code,
+            sanitize_api_message(&self.message)
+        );
+        if self.session_dead || self.is_unauthorized() {
+            msg.push_str(" — сессия больше не действует, нажмите «Сменить ключ»");
+        } else if self.code == PROTON_CODE_KEY_CONFLICT {
+            msg.push_str(" — ключ занят другой учётной записью, нажмите «Сменить ключ»");
+        } else if self.code == PROTON_CODE_OLD_APP || self.code == PROTON_CODE_OLD_API {
+            msg.push_str(" — Proton не принимает эту версию клиента, обновите AWG Manager");
+        }
+        FreeVpnError::Upstream(msg)
+    }
+}
+
+/// Очищает текст ответа API Proton перед возвратом наружу: без управляющих и невидимых символов.
+pub fn sanitize_api_message(raw: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{AD}'
+                    | '\u{61C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2064}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    };
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if hidden(c) { ' ' } else { c })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let bounded: String = collapsed.chars().take(240).collect();
+    if bounded.is_empty() {
+        "ошибка API без описания".to_owned()
+    } else {
+        bounded
+    }
+}
