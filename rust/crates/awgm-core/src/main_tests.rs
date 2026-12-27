@@ -1,7 +1,7 @@
 //! Тесты запуска и остановки ядра и стражи исходников.
 
 use super::*;
-use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir};
+use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir, soon, within};
 use serde_json::json;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -170,6 +170,14 @@ async fn serve_login(t: &TmpDir, router: u16) -> (JoinHandle<Result<(), String>>
     (core, stop, client)
 }
 
+/// Сигнал остановки: ядро вышло быстрее секунды (часы виртуальные).
+async fn stop_at_once(stop: oneshot::Sender<()>, core: JoinHandle<Result<(), String>>) {
+    let begun = Instant::now();
+    stop.send(()).unwrap();
+    within("остановка зависла", core).await.unwrap().unwrap();
+    assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
+}
+
 // Вход в настоящем сервере: адрес клиента до ручки доходит, а остановка дожидается ответа роутера на уже
 // отправленный пароль и записывает отказ. Мутации: сервер без `ConnectInfo`; без `settle` → красный.
 #[tokio::test(start_paused = true)]
@@ -206,10 +214,7 @@ async fn serve_stop_drops_login_before_proof() {
     let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (core, stop, mut client) = serve_login(&t, mute.local_addr().unwrap().port()).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let begun = Instant::now();
-    stop.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(60), core).await.expect("остановка зависла").unwrap().unwrap();
-    assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
+    stop_at_once(stop, core).await;
     let mut out = String::new();
     client.read_to_string(&mut out).await.unwrap();
     assert!(out.starts_with("HTTP/1.1 503") && out.contains(r#""code":"unavailable""#), "{out}");
@@ -269,7 +274,7 @@ async fn serve_core_sock_stop_bounded() {
     let http = http_server(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), axum::Router::new());
     let (bus, modules) = (bus::Bus::new("x".into()), Modules::fixed(Vec::new()));
     let t0 = Instant::now();
-    let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halt(&bus, (http, "HTTP"), Installer::idle(disk::empty_catalog()), modules, cs, &path)).await.expect("остановка без границы");
+    let r = within("остановка без границы", halt(&bus, (http, "HTTP"), Installer::idle(disk::empty_catalog()), modules, cs, &path)).await;
     assert_eq!(r, Ok(()));
     assert_eq!(t0.elapsed(), HTTP_DRAIN_BOUND);
     assert!(!path.exists(), "core.sock остался");
@@ -293,7 +298,7 @@ async fn serve_halt_does_not_wait_stuck_module() {
     let t0 = Instant::now();
     let b = bus::Bus::new("x".into());
     let halted = halt(&b, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::stuck(), cs, &path);
-    assert!(tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halted).await.expect("остановка ждёт модуль").is_ok());
+    assert!(within("остановка ждёт модуль", halted).await.is_ok());
     assert_eq!(t0.elapsed(), MODULES_DOWN_BOUND);
     let warns: Vec<String> = log::take_lines().into_iter().filter(|l| l.starts_with("W ")).collect();
     assert!(matches!(&warns[..], [w] if w.contains("модули не вышли")), "{warns:?}");
@@ -363,7 +368,7 @@ async fn serve_halt_closes_event_streams() {
     let r2 = tx2.send_request(req()).await.unwrap();
     assert_eq!((r1.status().as_u16(), r2.status().as_u16()), (200, 200));
     let t0 = Instant::now();
-    let r = tokio::time::timeout(HTTP_DRAIN_BOUND * 2, halt(&bus, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::fixed(Vec::new()), cs, &path)).await.unwrap();
+    let r = soon(halt(&bus, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::fixed(Vec::new()), cs, &path)).await;
     assert_eq!(r, Ok(()));
     assert!(t0.elapsed() < HTTP_DRAIN_BOUND, "{:?}", t0.elapsed());
     // Тела кончились штатно (конец потока), а не обрывом.
@@ -394,10 +399,7 @@ async fn serve_stop_releases_held_events() {
     let mut out = String::new();
     // Часы стоят, пока есть работа: за этот срок запрос дошёл бы и до ответа.
     assert!(tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut out)).await.is_err(), "{out}");
-    let begun = Instant::now();
-    stop.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(60), core).await.expect("остановка зависла").unwrap().unwrap();
-    assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
+    stop_at_once(stop, core).await;
     client.read_to_string(&mut out).await.unwrap();
     assert!(out.starts_with("HTTP/1.1 200") && out.contains("retry: 2000\n\n"), "{out}");
 }
