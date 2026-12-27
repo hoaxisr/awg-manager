@@ -18,6 +18,7 @@ mod listen;
 mod log;
 mod module;
 mod ndms;
+mod run;
 mod server;
 mod sys;
 #[cfg(test)]
@@ -66,6 +67,7 @@ use ndms::hooks::{self, NDM_DIR, SpoolLock};
 use ndms::token::{self, SysNdmc, TOKEN_DESCRIPTION};
 use ndms::transport::RciConfig;
 use ndms::write::escape;
+use run::{crash, notify::{self, Notice}};
 use server::Server;
 use store::StoreHandle;
 use sys::clock::{boot_secs, unix_now};
@@ -122,6 +124,8 @@ fn main() -> ExitCode {
             Some(a) => return core(cleanup(a)),
             None => Err(USAGE.to_owned()),
         },
+        ["start", rest @ ..] => run::start::run(rest),
+        ["supervise", rest @ ..] => run::supervise::run(rest),
         ["ndms", rest @ ..] => cli::run(rest),
         ["api", rest @ ..] => apiclient::run(rest),
         _ => Err(USAGE.to_owned()),
@@ -216,6 +220,8 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let root = &a.sys_root;
     let run = under(root, RUN_DIR);
     let lock = lock_core(root)?;
+    // До конца процесса: по нему ядро находят `start` и остановка.
+    let _held = run::hold_core(&run)?;
     #[cfg(feature = "dev")]
     let flags = dev_modules(&a.modules, &run)?;
     let components = under(root, COMPONENTS_XML);
@@ -308,6 +314,7 @@ pub(crate) async fn serve_with(
     // Отпускается последним.
     let _lock = cfg.spool.clone();
     let what = format!("HTTP {}", first.addr());
+    let port = first.addr().port();
     let mut stop = Box::pin(stop);
     let (gated, gate) = http::gated(ui::Ui::new(&env.root));
     let closing = gate.clone();
@@ -326,6 +333,7 @@ pub(crate) async fn serve_with(
     // это время заняла бы замок.
     let exclusive = Exclusive::new(env.store.clone(), env.bus.clone(), env.root.clone(), env.modules.clone());
     exclusive.start().await;
+    notify::send(Notice::Locked { port });
     let (sysfs, ndm) = (cfg.sysfs.clone(), cfg.ndm_dir.clone());
     let started = tokio::select! {
         r = facade::start(cfg) => r.map_err(|e| e.to_string()),
@@ -351,7 +359,7 @@ pub(crate) async fn serve_with(
             log::error(format_args!("уборка каталога модулей: {e}"));
         }
     }
-    let system = Arc::new(http::System { release: env.release.clone(), started: unix_now() });
+    let system = Arc::new(http::System { release: env.release.clone(), started: unix_now(), crash: crash::read(&env.paths.run) });
     let bus = env.bus.clone();
     let w = World {
         ndms: running.ndms.clone(),
@@ -405,6 +413,7 @@ pub(crate) async fn serve_with(
             let app = App { system, stats: stats.clone(), traffic: traffic.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone() };
             gate.open(http::router(app), access.auth.clone(), modules.clone());
             log::info("ядро готово");
+            notify::send(Notice::Ready);
             tokio::select! {
                 () = &mut stop => {}
                 () = reader_end => {

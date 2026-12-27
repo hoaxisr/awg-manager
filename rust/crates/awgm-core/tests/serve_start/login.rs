@@ -12,7 +12,7 @@ fn send(mut c: TcpStream, method: &str, path: &str, cookie: &str, body: &str) ->
     (head[9..12].parse().unwrap(), head.to_owned(), serde_json::from_str(body).unwrap_or_default())
 }
 
-fn page(addr: &str, method: &str, path: &str, cookie: &str, body: &str) -> (u16, String, serde_json::Value) {
+pub(super) fn page(addr: &str, method: &str, path: &str, cookie: &str, body: &str) -> (u16, String, serde_json::Value) {
     send(TcpStream::connect(addr).unwrap(), method, path, cookie, body)
 }
 

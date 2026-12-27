@@ -521,6 +521,9 @@ fn rci_b5_ndmc_only_from_token() {
             at("ndms/token.rs", "/bin/ndmc"),
             at("ndms/token.rs", "process::Command"),
             at("ndms/token.rs", "tokio::process"),
+            at("run/start.rs", "process::Command"),
+            at("run/supervise.rs", "process::Command"),
+            at("run/supervise.rs", "tokio::process"),
             at("sys/exec.rs", "process::Command"),
             at("sys/exec.rs", "tokio::process"),
         ]
