@@ -338,8 +338,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
     let reg_seq = Arc::new(AtomicUsize::new(0));
     let reg_seq_in = reg_seq.clone();
     let fs = FetchServer::install(&mut h, move |req| {
-        let m = req["method"].as_str().unwrap_or("");
-        let url = req["url"].as_str().unwrap_or("");
+        let (m, url) = method_url(req);
         match m {
             "POST" if url.ends_with("/reg") => {
                 let n = reg_seq_in.fetch_add(1, Ordering::Relaxed) + 1;

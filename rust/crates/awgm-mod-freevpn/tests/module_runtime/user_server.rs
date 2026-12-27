@@ -191,7 +191,7 @@ async fn deleted_tunnel_drops_swaps_and_switch() {
         let m = h.started().await;
         if by_event {
             assert_eq!(h.disk::<Value>()["swaps"][SWAP_ID], log);
-            h.fake.emit(CoreEvent::TunnelDeleted { id: SWAP_ID.parse().unwrap() });
+            h.tunnel_deleted(SWAP_ID);
             wait_event_reason(&mut events, "tunnel_deleted").await;
         }
         let disk = h.disk::<Value>();

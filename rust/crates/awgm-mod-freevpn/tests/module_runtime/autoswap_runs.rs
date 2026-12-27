@@ -108,9 +108,7 @@ async fn auto_never_registers() {
             core_set(&h, SWAP_ID, |_| ());
         }
         let log = install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
-        let m = h.started().await;
-        let mut events = h.hits("POST", "/events");
-        goes_down(&h, SWAP_ID);
+        let (m, mut events) = started_down(&h).await;
         let row = auto_end(&h, &mut events).await;
         if shared {
             assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.key_in_use", "{row}");
@@ -272,9 +270,7 @@ async fn two_down_tunnels_in_turn() {
         let list = json!([own_warp_tunnel(OLD), second]);
         let h = gw_module(&format!("fv-auto-two-{now}"), list).await;
         let (log, gate) = install_gated_scout(&h, &scout_hit(THREE[0], 20, "FRA", "DE"));
-        let m = h.started().await;
-        let mut events = h.hits("POST", "/events");
-        goes_down(&h, SWAP_ID);
+        let (m, mut events) = started_down(&h).await;
         wait_event_reason(&mut events, "get_warp_stage").await;
         let mut reads = h.hits("GET", "/tunnels");
         goes_down(&h, "t-swpbbb");
@@ -332,9 +328,7 @@ async fn restart_with_down_tunnel_swaps_once() {
 async fn reconnect_does_not_double() {
     let h = auto_module("fv-auto-reconnect", |_| true).await;
     let log = install_scout_lines(&h, &[scout_done(400)]);
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     auto_end(&h, &mut events).await;
     let ran = scout_runs(&log).len();
     let mut reads = h.hits("GET", "/tunnels");

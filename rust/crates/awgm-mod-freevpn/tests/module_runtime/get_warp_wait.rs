@@ -149,9 +149,7 @@ async fn get_warp_does_not_trust_the_old_session() {
 async fn get_warp_connection_is_seen_by_event() {
     let mut h = gw_module_with("fv-gw-event", json!([]), |_| false).await;
     h.waits.connect = WAIT_FOREVER;
-    install_scout_lines(&h, &three_hits());
-    let m = h.started().await;
-    let mut events = start_and_wait_written(&h, json!({})).await;
+    let (m, mut events) = started_written(&h, json!({})).await;
     let reads = count(&h, "GET", "/tunnels");
     tokio::time::sleep(WAIT_SHORT).await;
     assert_eq!(count(&h, "GET", "/tunnels"), reads, "опрос");
@@ -166,6 +164,14 @@ async fn get_warp_connection_is_seen_by_event() {
     assert_eq!(gw["stage"], "done", "{gw}");
     assert_eq!(written_endpoints(&h), pairs("POST", &THREE[..1]));
     assert_eq!(m.stop().await, exit::OK);
+}
+
+/// Три находки помощника; модуль запущен, операция начата и записала первую.
+async fn started_written(h: &H, body: Value) -> (Running, mpsc::UnboundedReceiver<Recorded>) {
+    install_scout_lines(h, &three_hits());
+    let m = h.started().await;
+    let events = start_and_wait_written(h, body).await;
+    (m, events)
 }
 
 /// Запускает операцию и ждёт, пока она запишет туннель и один раз его прочитает: дальше решают
@@ -270,10 +276,8 @@ async fn get_warp_connection_wait_starts_when_the_core_applied_the_write() {
         let mut h = gw_module(&format!("fv-gw-applied-{swap}"), tunnels).await;
         h.waits = Waits { apply: WAIT_FOREVER, connect: WAIT_SHORT };
         *h.core_mode.lock().unwrap() = CoreMode::Accepts;
-        install_scout_lines(&h, &three_hits());
-        let m = h.started().await;
-        let body = if swap { json!({"targetId": SWAP_ID}) } else { json!({}) };
-        let mut events = start_and_wait_written(&h, body).await;
+                let body = if swap { json!({"targetId": SWAP_ID}) } else { json!({}) };
+let (m, mut events) = started_written(&h, body).await;
         tokio::time::sleep(WAIT_SHORT * 3).await;
         let gw = get_warp_state(&h).await;
         assert_eq!((&gw["running"], &gw["step"]), (&json!(true), &json!(4)), "{gw}");
@@ -297,9 +301,7 @@ async fn get_warp_silent_server_is_judged_by_the_connection_wait() {
     let mut h = gw_module_with("fv-gw-applied-silent", json!([]), |ep| ep == THREE[1]).await;
     h.waits = Waits { apply: WAIT_FOREVER, connect: WAIT_SHORT };
     *h.core_mode.lock().unwrap() = CoreMode::Accepts;
-    install_scout_lines(&h, &three_hits());
-    let m = h.started().await;
-    let mut events = start_and_wait_written(&h, json!({})).await;
+    let (m, mut events) = started_written(&h, json!({})).await;
     *h.core_mode.lock().unwrap() = CoreMode::Live;
     core_changes(&h, |t| t["endpoint"] = json!(THREE[0])).await;
     wait_event_reason(&mut events, "get_warp_finished").await;
@@ -346,10 +348,8 @@ async fn get_warp_leaves_the_tunnel_to_the_user_who_edits_it() {
             let tunnels = if swap { json!([own_warp_tunnel("162.159.192.1:2408")]) } else { json!([]) };
             let mut h = gw_module_with(&format!("fv-gw-taken-{swap}-{stop}"), tunnels, |_| false).await;
             h.waits.connect = WAIT_FOREVER;
-            install_scout_lines(&h, &three_hits());
-            let m = h.started().await;
-            let body = if swap { json!({"targetId": SWAP_ID}) } else { json!({}) };
-            let mut events = start_and_wait_written(&h, body).await;
+                        let body = if swap { json!({"targetId": SWAP_ID}) } else { json!({}) };
+let (m, mut events) = started_written(&h, body).await;
             core_changes(&h, |t| {
                 if stop {
                     t["enabled"] = json!(false);
@@ -420,15 +420,13 @@ async fn get_warp_stop_between_servers_is_not_success() {
 async fn get_warp_module_restart_keeps_the_tunnel() {
     let mut h = gw_module_with("fv-gw-restart", json!([]), |_| false).await;
     h.waits.connect = WAIT_FOREVER;
-    install_scout_lines(&h, &three_hits());
-    let m = h.started().await;
-    let _events = start_and_wait_written(&h, json!({})).await;
+    let (m, _events) = started_written(&h, json!({})).await;
     assert_eq!(m.stop().await, exit::OK);
 
     let m = h.started().await;
     let gw = get_warp_state(&h).await;
     assert_eq!((&gw["stage"], &gw["running"]), (&json!("idle"), &json!(false)), "{gw}");
-    let t = target_of(&h, "t-gwnew2").await;
+    let t = h.target_of("t-gwnew2").await;
     assert_eq!(t["endpoint"], THREE[0], "{t}");
     assert_eq!(h.disk::<Value>()["owned"], json!(["t-gwnew2"]));
     assert_eq!(written_endpoints(&h), pairs("POST", &THREE[..1]));
@@ -526,9 +524,7 @@ async fn get_warp_core_error_stops_at_once() {
     let mut h = gw_module("fv-gw-err-gone", json!([old])).await;
     h.waits = Waits { apply: WAIT_FOREVER, connect: WAIT_FOREVER };
     *h.core_mode.lock().unwrap() = CoreMode::Accepts;
-    install_scout_lines(&h, &three_hits());
-    let m = h.started().await;
-    let mut events = start_and_wait_written(&h, json!({"targetId": SWAP_ID})).await;
+    let (m, mut events) = started_written(&h, json!({"targetId": SWAP_ID})).await;
     let mut t = own_warp_tunnel(THREE[0]);
     t["handshake"] = json!(1_797_900_000u64);
     h.fake.rule("GET", "/tunnels", 200, json!([t]));
@@ -546,9 +542,7 @@ async fn get_warp_cancel_while_waiting_keeps_the_tunnel() {
     for shutdown in [false, true] {
         let mut h = gw_module_with(&format!("fv-gw-wait-cancel-{shutdown}"), json!([]), |_| false).await;
         h.waits.connect = WAIT_FOREVER;
-        install_scout_lines(&h, &three_hits());
-        let m = h.started().await;
-        let _events = start_and_wait_written(&h, json!({})).await;
+        let (m, _events) = started_written(&h, json!({})).await;
         if !shutdown {
             let stop = json!({});
             let (s, v) = tokio::time::timeout(TEST_WAIT_TIMEOUT, h.post("/api/m/freevpn/get-warp/stop", &stop))
@@ -617,11 +611,9 @@ async fn get_warp_swap_of_disabled_tunnel_does_not_wait() {
 async fn get_warp_tunnel_deleted_while_waiting() {
     let mut h = gw_module_with("fv-gw-wait-gone", json!([]), |_| false).await;
     h.waits.connect = WAIT_FOREVER;
-    install_scout_lines(&h, &three_hits());
-    let m = h.started().await;
-    let mut events = start_and_wait_written(&h, json!({})).await;
+    let (m, mut events) = started_written(&h, json!({})).await;
     h.fake.rule("GET", "/tunnels", 200, json!([]));
-    h.fake.emit(CoreEvent::TunnelDeleted { id: "t-gwnew2".parse().unwrap() });
+    h.tunnel_deleted("t-gwnew2");
     wait_event_reason(&mut events, "get_warp_finished").await;
     let gw = get_warp_state(&h).await;
     assert_eq!(gw["errorCode"], "freevpn.tunnel_gone", "{gw}");

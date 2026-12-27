@@ -35,7 +35,7 @@ use awgm_proto::tunnel::{NDMS_SILENT, TunnelId};
 use awgm_proto::{VERSION, env as ev, exit};
 use common::account::sample_acct;
 use common::{
-    CoreMode, FetchServer, FifoTap, H, SilentCore, TEST_WAIT_TIMEOUT, recv_timeout,
+    CoreMode, FetchServer, FifoTap, H, SilentCore, TEST_WAIT_TIMEOUT, method_url, recv_timeout,
     sample_free_proton, wait_event_reason,
 };
 use serde_json::{Value, json};
@@ -63,10 +63,9 @@ mod autoswap_state;
 use autoswap_runs::logged;
 use autoswap_state::{autoswap_rows, edit_disk, switch};
 use autoswap_verdict::{scout_runs_or_none, user_server};
-use auto_support::{OLD, assert_swapped, auto_end, auto_module, auto_row, changed, check_event, core_set, down_tunnel, first_hit_placed, goes_down, install_gated_scout, open_gate, phase_is, searches, settled, swap_items, verdict_is};
+use auto_support::{OLD, assert_swapped, auto_end, auto_module, auto_row, changed, check_event, core_set, down_tunnel, first_hit_placed, goes_down, install_gated_scout, next_search_starts_over, open_gate, phase_is, searches, settled, started_down, swap_items, verdict_is};
 use get_warp_choice::created_body;
 use get_warp_wait::{THREE, WAIT_FOREVER, WAIT_SHORT, pairs, put_bodies, swap_to, three_hits, written_endpoints};
-use targets::target_of;
 use live_core::{CREATE_UNKNOWN, SWAP_ID, SWAP_UNKNOWN, count, get_warp_state, gw_module, gw_module_with, install_scout_lines, install_scout_runs, live_core, own_warp_tunnel, put_answers_5xx, run_get_warp, scout_done, scout_hit, scout_reject, scout_runs, start_stuck_search, unknown_place};
 use support::{edit_check, reg_disabled_json, reg_ok_json, set_check, tunnel_json};
 

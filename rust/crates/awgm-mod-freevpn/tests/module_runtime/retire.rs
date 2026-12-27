@@ -574,7 +574,7 @@ async fn freevpn_burst_of_deleted_does_not_multiply_deletes() {
 
     h.fake.rule("GET", "/tunnels", 200, json!([]));
     for (t, _) in own {
-        h.fake.emit(CoreEvent::TunnelDeleted { id: t.parse().unwrap() });
+        h.tunnel_deleted(t);
     }
     for _ in own {
         wait_event_reason(&mut events_rx, "tunnel_deleted").await;
@@ -667,7 +667,7 @@ async fn freevpn_foreign_tunnel_holds_retire_until_deleted() {
     }
 
     h.fake.rule("GET", "/tunnels", 200, json!([office, spare]));
-    h.fake.emit(CoreEvent::TunnelDeleted { id: "t-manua2".parse().unwrap() });
+    h.tunnel_deleted("t-manua2");
     wait_event_reason(&mut events_rx, "account_retired").await;
     assert_eq!(deleted(), ["free", "by-manual"]);
     for _ in 0..3 {
@@ -837,14 +837,14 @@ async fn freevpn_core_failure_skips_retire_and_keeps_records() {
         json!({"code": "internal", "message": "core busy"}),
     );
     awgm_proto::log::take_lines();
-    h.fake.emit(CoreEvent::TunnelDeleted { id: "t-first2".parse().unwrap() });
+    h.tunnel_deleted("t-first2");
     recv_timeout(&mut reads, "GET /tunnels перед снятием").await;
 
     // Ядро отвечает снова: ключ `first` теперь у чужого туннеля, снимается только `second`.
     let mut manual = tunnel_json("t-manua2", "Manual", "198.51.100.1:51820", None);
     manual["publicKey"] = json!(first.public_key);
     h.fake.rule("GET", "/tunnels", 200, json!([manual]));
-    h.fake.emit(CoreEvent::TunnelDeleted { id: "t-second".parse().unwrap() });
+    h.tunnel_deleted("t-second");
     wait_event_reason(&mut events_rx, "account_retired").await;
     let urls: Vec<Value> = fs.calls().iter().map(|c| c["url"].clone()).collect();
     assert_eq!(urls.len(), 1, "{urls:?}");

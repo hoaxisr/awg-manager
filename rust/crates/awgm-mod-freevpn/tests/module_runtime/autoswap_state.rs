@@ -82,7 +82,7 @@ async fn foreign_warp_absent() {
         assert_eq!((s, &v["code"]), (400, &json!("freevpn.invalid_input")), "{id}: {v}");
     }
     assert_eq!(h.disk::<Value>().get("autoswapOff"), None);
-    h.fake.emit(CoreEvent::TunnelDeleted { id: SWAP_ID.parse().unwrap() });
+    h.tunnel_deleted(SWAP_ID);
     wait_event_reason(&mut events, "tunnel_deleted").await;
     assert_eq!(autoswap_rows(&h).await, Vec::<Value>::new());
     assert_eq!(m.stop().await, exit::OK);
@@ -164,9 +164,7 @@ async fn enable_on_down_tunnel_starts_search() {
 async fn switch_off_cancels_swap() {
     let h = auto_module("fv-switch-off", |_| true).await;
     let (_, _gate) = install_gated_scout(&h, &scout_hit(THREE[0], 20, "FRA", "DE"));
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     wait_event_reason(&mut events, "get_warp_stage").await;
     let (s, v) = switch(&h, SWAP_ID, false).await;
     assert_eq!((s, &v["enabled"]), (200, &json!(false)), "{v}");
@@ -181,9 +179,7 @@ async fn switch_off_cancels_swap() {
 async fn switched_off_still_gets_verdict() {
     let h = auto_module("fv-switch-verdict", |_| true).await;
     let log = install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     auto_end(&h, &mut events).await;
     let (s, _) = switch(&h, SWAP_ID, false).await;
     assert_eq!(s, 200);
@@ -206,9 +202,7 @@ async fn state_follows_search() {
     let mut h = gw_module("fv-rows-phase", json!([own_warp_tunnel(OLD), second])).await;
     h.waits.connect = WAIT_SHORT;
     let (_, gate) = install_gated_scout(&h, &scout_done(400));
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     wait_event_reason(&mut events, "get_warp_stage").await;
     goes_down(&h, "t-swpbbb");
     phase_is(&h, &mut events, "t-swpbbb", "queued").await;
@@ -250,9 +244,7 @@ async fn state_follows_search() {
 async fn state_has_no_secrets() {
     let h = auto_module("fv-rows-secrets", |_| true).await;
     install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     auto_end(&h, &mut events).await;
     let (_, v) = h.get("/api/m/freevpn/state").await;
     assert_eq!(v["autoswap"][0]["total"], 1, "{v}");
@@ -305,9 +297,7 @@ async fn first_success_in_down_keeps_server() {
     for by_event in [false, true] {
         let h = auto_module(&format!("fv-auto-first-ok-{by_event}"), |_| true).await;
         let (_, gate) = install_gated_scout(&h, &scout_hit(THREE[0], 20, "FRA", "DE"));
-        let m = h.started().await;
-        let mut events = h.hits("POST", "/events");
-        goes_down(&h, SWAP_ID);
+        let (m, mut events) = started_down(&h).await;
         wait_event_reason(&mut events, "get_warp_stage").await;
         core_set(&h, SWAP_ID, |t| set_check(t, "down", None));
         if by_event {
@@ -351,9 +341,7 @@ async fn auto_returns_server_the_core_did_not_apply() {
             &h,
             &[vec![scout_hit(THREE[0], 20, "FRA", "DE")], vec![scout_hit(THREE[1], 20, "FRA", "DE")]],
         );
-        let m = h.started().await;
-        let mut events = h.hits("POST", "/events");
-        goes_down(&h, SWAP_ID);
+        let (m, mut events) = started_down(&h).await;
         let row = auto_end(&h, &mut events).await;
         assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.tunnel_error", "{name}: {row}");
         if !returned {
@@ -466,9 +454,7 @@ async fn disabled_tunnel_closes_the_record_and_off_forgets_the_outage() {
         // Своих `tunnel.changed` ядро не шлёт: все они — из теста.
         *h.core_mode.lock().unwrap() = CoreMode::NoEvents;
         install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
-        let m = h.started().await;
-        let mut events = h.hits("POST", "/events");
-        goes_down(&h, SWAP_ID);
+        let (m, mut events) = started_down(&h).await;
         auto_end(&h, &mut events).await;
         assert_eq!(swap_items(&h)[0].get("closed"), None, "{off}");
         core_set(&h, SWAP_ID, |t| match off {
@@ -498,9 +484,7 @@ async fn disabled_tunnel_closes_the_record_and_off_forgets_the_outage() {
 
     let h = auto_module("fv-auto-check-off", |_| true).await;
     install_scout_lines(&h, &[scout_done(400)]);
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     let row = auto_end(&h, &mut events).await;
     assert_eq!(row["nextIn"], 1, "{row}");
     core_set(&h, SWAP_ID, |t| set_check(t, "off", None));

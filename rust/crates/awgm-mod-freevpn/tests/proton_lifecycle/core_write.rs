@@ -69,9 +69,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         .expect("POST /config не должен ждать PUT Proton");
         assert_eq!((s_cfg, &v_cfg["scanInterface"]), (200, &json!("eth3")));
 
-        h.fake.emit(CoreEvent::TunnelDeleted {
-            id: "t-p2ffff".parse().unwrap(),
-        });
+        h.tunnel_deleted("t-p2ffff");
         wait_event_reason(&mut ev_rx, "tunnel_deleted").await;
 
         // Отпускаем PUT: для удалённого туннеля не остаётся `places`.

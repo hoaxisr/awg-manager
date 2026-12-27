@@ -128,6 +128,11 @@ impl DerefMut for H {
     }
 }
 
+/// Метод и адрес запроса к `awgm-fetch`.
+pub fn method_url(req: &Value) -> (&str, &str) {
+    (req["method"].as_str().unwrap_or(""), req["url"].as_str().unwrap_or(""))
+}
+
 pub async fn recv_timeout<T>(rx: &mut mpsc::UnboundedReceiver<T>, what: &str) -> T {
     within(what, rx.recv()).await.unwrap_or_else(|| panic!("канал закрыт при ожидании: {what}"))
 }
@@ -454,6 +459,30 @@ impl H {
     pub fn spawn(&self) -> Running {
         let hooks = self.hooks();
         self.rig.spawn(|get, stop| run_with(get, stop, hooks))
+    }
+
+    /// Туннель `id` из `GET /targets`.
+    pub async fn target_of(&self, id: &str) -> Value {
+        let (s, v) = self.get("/api/m/freevpn/targets").await;
+        assert_eq!(s, 200, "{v}");
+        v["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .unwrap_or_else(|| panic!("нет туннеля {id}: {v}"))
+            .clone()
+    }
+
+    /// Событие об удалённом туннеле.
+    pub fn tunnel_deleted(&self, id: &str) {
+        self.fake.emit(CoreEvent::TunnelDeleted { id: id.parse().unwrap() });
+    }
+
+    /// Мест без туннелей в файле данных нет.
+    pub fn assert_no_places(&self) {
+        let disk = self.disk::<Value>();
+        assert!(disk.get("places").is_none(), "{disk}");
     }
 
     pub async fn started(&self) -> Running {

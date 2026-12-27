@@ -341,18 +341,6 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
     }
 }
 
-pub(super) async fn proton_target_of(h: &H, id: &str) -> Value {
-    let (s, v) = h.get("/api/m/freevpn/targets").await;
-    assert_eq!(s, 200, "{v}");
-    v["targets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["id"] == id)
-        .unwrap_or_else(|| panic!("нет туннеля {id}: {v}"))
-        .clone()
-}
-
 pub(super) fn apply_proton_puts(h: &H, tunnels: Value) {
     let fake = h.fake.clone();
     let list = Mutex::new(tunnels);

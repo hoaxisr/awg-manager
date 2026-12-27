@@ -656,7 +656,7 @@ async fn freevpn_generated_masking_is_told_from_own() {
 
     let mut events = h.hits("POST", "/events");
     h.fake.rule("GET", "/tunnels", 200, json!([]));
-    h.fake.emit(CoreEvent::TunnelDeleted { id: "t-gwnew2".parse().unwrap() });
+    h.tunnel_deleted("t-gwnew2");
     wait_event_reason(&mut events, "tunnel_deleted").await;
     assert!(h.disk::<Value>().get("masks").is_none());
     assert_eq!(m.stop().await, exit::OK);

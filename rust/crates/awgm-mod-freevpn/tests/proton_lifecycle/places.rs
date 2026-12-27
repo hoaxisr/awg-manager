@@ -68,7 +68,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     let tun_ams = own_proton_tunnel("t-p2aaaa", "ProtonPlace", &init_pub);
     h.fake.rule("GET", "/tunnels", 200, json!([tun_ams.clone()]));
     apply_proton_puts(&h, json!([tun_ams]));
-    let t = proton_target_of(&h, "t-p2aaaa").await;
+    let t = h.target_of("t-p2aaaa").await;
     assert_eq!(t["colo"], "Amsterdam");
     assert!(t.get("loc").is_none(), "{t}");
     assert_eq!(
@@ -90,7 +90,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
         )
         .await;
     assert_eq!(s_sw, 200, "{v_sw}");
-    let t = proton_target_of(&h, "t-p2aaaa").await;
+    let t = h.target_of("t-p2aaaa").await;
     assert_eq!(t["colo"], "Tokyo");
     assert!(t.get("loc").is_none(), "{t}");
     assert_eq!(
@@ -101,7 +101,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     // Переживает перезапуск модуля.
     assert_eq!(m.stop().await, exit::OK);
     let m = h.started().await;
-    let t = proton_target_of(&h, "t-p2aaaa").await;
+    let t = h.target_of("t-p2aaaa").await;
     assert_eq!(t["colo"], "Tokyo");
     assert!(t.get("loc").is_none(), "{t}");
 
@@ -111,7 +111,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     assert_eq!(s_rot, 200, "{v_rot}");
     assert_eq!(v_rot["servers"].as_array().unwrap().len(), 1);
     assert_eq!(v_rot["servers"][0]["city"], "New York");
-    let t = proton_target_of(&h, "t-p2aaaa").await;
+    let t = h.target_of("t-p2aaaa").await;
     assert_eq!(t["colo"], "New York");
     assert!(t.get("loc").is_none(), "{t}");
     assert_eq!(
@@ -132,7 +132,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
         .post("/api/m/freevpn/proton/import", &json!({"confs": [conf]}))
         .await;
     assert_eq!(s_imp, 200, "{v_imp}");
-    let t = proton_target_of(&h, "t-p2aaaa").await;
+    let t = h.target_of("t-p2aaaa").await;
     assert!(t.get("colo").is_none(), "прежний город не должен остаться: {t}");
     assert!(t.get("loc").is_none(), "{t}");
     assert_eq!(
@@ -155,21 +155,15 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
             1000
         )]),
     );
-    let t = proton_target_of(&h, "t-p2aaaa").await;
+    let t = h.target_of("t-p2aaaa").await;
     assert!(t.get("colo").is_none() && t.get("loc").is_none(), "{t}");
 
     // 7. Удаление туннеля убирает запись из `places`.
     let mut ev_rx = h.hits("POST", "/events");
     h.fake.rule("GET", "/tunnels", 200, json!([]));
-    h.fake.emit(CoreEvent::TunnelDeleted {
-        id: "t-p2aaaa".parse().unwrap(),
-    });
+    h.tunnel_deleted("t-p2aaaa");
     wait_event_reason(&mut ev_rx, "tunnel_deleted").await;
-    assert!(
-        h.disk::<Value>().get("places").is_none(),
-        "{}",
-        h.disk::<Value>()
-    );
+    h.assert_no_places();
     assert_eq!(m.stop().await, exit::OK);
 }
 

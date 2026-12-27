@@ -66,9 +66,7 @@ async fn verdict_works_on_recovered() {
     for by_event in [true, false] {
         let h = auto_module(&format!("fv-auto-works-{by_event}"), |_| true).await;
         install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
-        let m = h.started().await;
-        let mut events = h.hits("POST", "/events");
-        goes_down(&h, SWAP_ID);
+        let (m, mut events) = started_down(&h).await;
         auto_end(&h, &mut events).await;
         assert_eq!(swap_items(&h)[0].get("verdict"), None);
         if by_event {
@@ -153,9 +151,7 @@ pub(super) fn scout_runs_or_none(log: &Path) -> usize {
 async fn failed_during_search_is_dropped() {
     let h = auto_module("fv-auto-drop", |_| true).await;
     let (_, gate) = install_gated_scout(&h, &scout_reject(THREE[0], "tg", 20, "DME"));
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     wait_event_reason(&mut events, "get_warp_stage").await;
     let mut reads = h.hits("GET", "/tunnels");
     check_event(&h, SWAP_ID, CheckEvent::Failed);
@@ -184,9 +180,7 @@ async fn cancelled_by(name: &str, act: impl FnOnce(&H)) {
         "#!/bin/sh\ncat >/dev/null\necho $$ > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 30\n",
         pid.display()
     ));
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     wait_event_reason(&mut events, "get_warp_stage").await;
     act(&h);
     wait_event_reason(&mut events, "get_warp_finished").await;
@@ -226,7 +220,7 @@ async fn delete_mid_swap() {
     cancelled_by("fv-auto-deleted", |h| {
         h.tunnels.lock().unwrap().as_array_mut().unwrap().clear();
         h.fake.rule("GET", "/tunnels", 200, json!([]));
-        h.fake.emit(CoreEvent::TunnelDeleted { id: SWAP_ID.parse().unwrap() });
+        h.tunnel_deleted(SWAP_ID);
     })
     .await;
 }
@@ -262,9 +256,7 @@ async fn user_server_cancels_search() {
 async fn user_server_is_not_overwritten() {
     let h = auto_module("fv-auto-user-put", |_| true).await;
     let (log, gate) = install_gated_scout(&h, &scout_hit(THREE[0], 20, "FRA", "DE"));
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     wait_event_reason(&mut events, "get_warp_stage").await;
     user_server(&h, "down");
     drop(open_gate(&gate).await);
@@ -292,9 +284,7 @@ async fn user_server_is_not_overwritten() {
 async fn user_server_closes_episode() {
     let h = auto_module("fv-auto-user-close", |_| true).await;
     let log = install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     assert_swapped(&auto_end(&h, &mut events).await);
     user_server(&h, "waiting");
     changed(&h, SWAP_ID);
@@ -400,9 +390,7 @@ async fn unknown_second_put_keeps_the_first() {
                 fake.rule("GET", "/tunnels", 500, err);
             }
         });
-        let m = h.started().await;
-        let mut events = h.hits("POST", "/events");
-        goes_down(&h, SWAP_ID);
+        let (m, mut events) = started_down(&h).await;
         auto_end(&h, &mut events).await;
         assert_eq!(swap_items(&h).len(), 2);
         let stays = THREE[usize::from(applied)];
@@ -457,9 +445,7 @@ async fn stale_read_keeps_the_episode() {
     *h.core_mode.lock().unwrap() = CoreMode::NoEvents;
     let log = install_scout_lines(&h, &[scout_done(400)]);
     let mut core = SilentCore::install(&mut h);
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     auto_end(&h, &mut events).await;
     install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
     let old = h.tunnels.lock().unwrap().clone();

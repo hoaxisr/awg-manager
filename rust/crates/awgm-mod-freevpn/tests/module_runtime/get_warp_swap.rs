@@ -96,7 +96,7 @@ async fn get_warp_swap_end_to_end() {
     assert_eq!(gw["result"]["tunnelId"], SWAP_ID);
     assert_eq!(gw["result"]["name"], "WARP HEL", "смена сервера имени не меняет");
     assert_eq!(gw["result"]["endpoint"], "162.159.193.7:2408");
-    let t = target_of(&h, SWAP_ID).await;
+    let t = h.target_of(SWAP_ID).await;
     assert_eq!(t["colo"], "FRA");
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -179,14 +179,7 @@ async fn get_warp_swap_cancel_during_put_ends_done() {
     let mut h = gw_module("fv-gw-swap-late", json!([tun])).await;
     install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);
     let mut core = SilentCore::install(&mut h);
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    core.hold("PUT /tunnels");
-    let (s, v) = h
-        .post("/api/m/freevpn/get-warp/start", &json!({"targetId": SWAP_ID}))
-        .await;
-    assert_eq!(s, 200, "{v}");
-    recv_timeout(&mut core.held, "PUT /tunnels").await;
+    let (m, mut events) = start_held(&h, &mut core, "PUT /tunnels", json!({"targetId": SWAP_ID})).await;
     let (s, _) = h.post("/api/m/freevpn/get-warp/stop", &json!({})).await;
     assert_eq!(s, 200);
     assert_eq!(get_warp_state(&h).await["stage"], "cancelled");
@@ -210,7 +203,7 @@ async fn get_warp_swap_cancel_during_put_ends_done() {
     let gw = get_warp_state(&h).await;
     assert_eq!((&gw["stage"], &gw["aborted"]), (&json!("done"), &json!(false)));
     assert_eq!(gw["result"]["tunnelId"], SWAP_ID);
-    assert_eq!(target_of(&h, SWAP_ID).await["colo"], "FRA");
+    assert_eq!(h.target_of(SWAP_ID).await["colo"], "FRA");
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -234,21 +227,8 @@ async fn get_warp_swap_unknown_put_outcome_is_reported_as_fact() {
         put_answers_5xx(&h, outcome);
         install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);
         let mut core = SilentCore::install(&mut h);
-        let m = h.started().await;
-        let mut events = h.hits("POST", "/events");
-        core.hold("PUT /tunnels");
-        let (s, v) = h
-            .post("/api/m/freevpn/get-warp/start", &json!({"targetId": SWAP_ID}))
-            .await;
-        assert_eq!(s, 200, "{v}");
-        recv_timeout(&mut core.held, "PUT /tunnels").await;
-        if cancel {
-            let (s, _) = h.post("/api/m/freevpn/get-warp/stop", &json!({})).await;
-            assert_eq!(s, 200);
-            wait_event_reason(&mut events, "get_warp_finished").await;
-        }
-        core.release.notify_one();
-        wait_event_reason(&mut events, "get_warp_finished").await;
+        let (m, mut events) = start_held(&h, &mut core, "PUT /tunnels", json!({"targetId": SWAP_ID})).await;
+        release_held(&h, &core, &mut events, cancel).await;
 
         let gw = get_warp_state(&h).await;
         assert_eq!((&gw["stage"], &gw["running"]), (&json!(want), &json!(false)), "{name}: {gw}");
@@ -307,19 +287,8 @@ async fn get_warp_create_unknown_outcome_is_not_a_refusal() {
         post_outcome_unknown(&h);
         install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);
         let mut core = SilentCore::install(&mut h);
-        let m = h.started().await;
-        let mut events = h.hits("POST", "/events");
-        core.hold("POST /tunnels");
-        let (s, v) = h.post("/api/m/freevpn/get-warp/start", &json!({})).await;
-        assert_eq!(s, 200, "{v}");
-        recv_timeout(&mut core.held, "POST /tunnels").await;
-        if cancel {
-            let (s, _) = h.post("/api/m/freevpn/get-warp/stop", &json!({})).await;
-            assert_eq!(s, 200);
-            wait_event_reason(&mut events, "get_warp_finished").await;
-        }
-        core.release.notify_one();
-        wait_event_reason(&mut events, "get_warp_finished").await;
+        let (m, mut events) = start_held(&h, &mut core, "POST /tunnels", json!({})).await;
+        release_held(&h, &core, &mut events, cancel).await;
 
         let gw = get_warp_state(&h).await;
         assert_eq!(
@@ -340,21 +309,12 @@ async fn get_warp_swap_tunnel_deleted_during_put_leaves_no_place() {
     let mut h = gw_module("fv-gw-swap-del", json!([own_warp_tunnel("162.159.192.1:2408")])).await;
     install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);
     let mut core = SilentCore::install(&mut h);
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    core.hold("PUT /tunnels");
-    let (s, v) = h
-        .post("/api/m/freevpn/get-warp/start", &json!({"targetId": SWAP_ID}))
-        .await;
-    assert_eq!(s, 200, "{v}");
-    recv_timeout(&mut core.held, "PUT /tunnels").await;
-    h.fake.emit(CoreEvent::TunnelDeleted {
-        id: SWAP_ID.parse().unwrap(),
-    });
+    let (m, mut events) = start_held(&h, &mut core, "PUT /tunnels", json!({"targetId": SWAP_ID})).await;
+    h.tunnel_deleted(SWAP_ID);
     wait_event_reason(&mut events, "tunnel_deleted").await;
     core.release.notify_one();
     wait_event_reason(&mut events, "get_warp_finished").await;
-    assert!(h.disk::<Value>().get("places").is_none(), "{}", h.disk::<Value>());
+    h.assert_no_places();
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -514,4 +474,31 @@ async fn freevpn_apply_swap_wrong_mode_is_not_a_missing_tunnel() {
     let (s, v) = h.post("/api/m/freevpn/apply", &body).await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(m.stop().await, exit::OK);
+}
+
+/// Операция начата и стоит на запросе `hold`, который ядро придержало.
+async fn start_held(
+    h: &H,
+    core: &mut SilentCore,
+    hold: &'static str,
+    body: Value,
+) -> (Running, mpsc::UnboundedReceiver<Recorded>) {
+    let m = h.started().await;
+    let events = h.hits("POST", "/events");
+    core.hold(hold);
+    let (s, v) = h.post("/api/m/freevpn/get-warp/start", &body).await;
+    assert_eq!(s, 200, "{v}");
+    recv_timeout(&mut core.held, hold).await;
+    (m, events)
+}
+
+/// Отпускает придержанный запрос и ждёт конца операции; с `cancel` её до этого отменяют.
+async fn release_held(h: &H, core: &SilentCore, events: &mut mpsc::UnboundedReceiver<Recorded>, cancel: bool) {
+    if cancel {
+        let (s, _) = h.post("/api/m/freevpn/get-warp/stop", &json!({})).await;
+        assert_eq!(s, 200);
+        wait_event_reason(events, "get_warp_finished").await;
+    }
+    core.release.notify_one();
+    wait_event_reason(events, "get_warp_finished").await;
 }

@@ -252,7 +252,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             "несозданный временный WARP-аккаунт должен уйти в pendingRetire: {:?}",
             disk.pending_retire
         );
-        let t = proton_target_of(&h, "t-p3hija").await;
+        let t = h.target_of("t-p3hija").await;
         assert_eq!((&t["isProton"], &t["isWarp"]), (&json!(true), &json!(false)));
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -288,7 +288,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         });
 
         let m = h.started().await;
-        let t = proton_target_of(&h, "t-p3mana").await;
+        let t = h.target_of("t-p3mana").await;
         assert_eq!(t["isProton"], false, "туннель с чужим ключом не должен быть isProton: {t}");
 
         let (s_rot, v_rot) = h.post("/api/m/freevpn/proton/connect", &json!({})).await;

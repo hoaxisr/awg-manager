@@ -250,9 +250,7 @@ async fn user_takes_moved_tunnel() {
 async fn recovered_by_core_cancels_before_put() {
     let h = auto_module("fv-auto-late-ok", |_| true).await;
     let (_, gate) = install_gated_scout(&h, &scout_hit(THREE[0], 20, "FRA", "DE"));
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     wait_event_reason(&mut events, "get_warp_stage").await;
     core_set(&h, SWAP_ID, |t| set_check(t, "ok", None));
     drop(open_gate(&gate).await);
@@ -297,9 +295,7 @@ async fn silent_servers_are_one_swap() {
 async fn user_start_preempts_auto() {
     let h = auto_module("fv-auto-yield", |_| true).await;
     let log = install_scout_lines(&h, &[scout_done(400)]);
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     auto_end(&h, &mut events).await;
 
     for (path, body) in [
@@ -324,11 +320,7 @@ async fn user_start_preempts_auto() {
 
     // Пустой поиск был один, но сервер с тех пор сменил пользователь: счёт с начала.
     std::fs::remove_file(&log).unwrap();
-    install_scout_lines(&h, &[scout_done(400)]);
-    goes_down(&h, SWAP_ID);
-    auto_end(&h, &mut events).await;
-    assert_eq!(scout_runs(&log)[0]["max_candidates"], 400);
-    assert_eq!(m.stop().await, exit::OK);
+    next_search_starts_over(&h, m, &mut events, &scout_done(400)).await;
 }
 
 // B67: основной аккаунт удалён, а туннель живёт со своим ключом: регистрация нового тоже идёт раньше
@@ -343,9 +335,7 @@ async fn register_preempts_auto() {
         d["tunnelAccounts"] = json!([{"tunnelMode": "kernel", "tunnelId": SWAP_ID, "account": account}]);
     });
     h.install_fake_warpscout("#!/bin/sh\ncat >/dev/null\nexec sleep 30\n");
-    let m = h.started().await;
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
+    let (m, mut events) = started_down(&h).await;
     wait_event_reason(&mut events, "get_warp_stage").await;
     let (s, v) = h.post("/api/m/freevpn/account/register", &json!({})).await;
     assert_eq!(s, 200, "{v}");
@@ -503,11 +493,7 @@ async fn user_run_blocks_auto() {
     assert_eq!(h.post("/api/m/freevpn/get-warp/stop", &json!({})).await.0, 200);
     wait_event_reason(&mut events, "get_warp_finished").await;
 
-    let log = install_scout_lines(&h, &[scout_hit(THREE[0], 20, "FRA", "DE")]);
-    goes_down(&h, SWAP_ID);
-    auto_end(&h, &mut events).await;
-    assert_eq!(scout_runs(&log)[0]["max_candidates"], 400);
-    assert_eq!(m.stop().await, exit::OK);
+    next_search_starts_over(&h, m, &mut events, &scout_hit(THREE[0], 20, "FRA", "DE")).await;
 }
 
 // B48, B67, B69: запись уже у ядра — её не ждут и не отзывают: пользователю `409`. Ядро её приняло — в

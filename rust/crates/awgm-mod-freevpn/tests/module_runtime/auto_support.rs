@@ -131,3 +131,25 @@ pub(super) async fn open_gate(gate: &Path) -> std::fs::File {
     std::thread::spawn(move || tx.send(std::fs::File::options().write(true).open(&gate)));
     tokio::time::timeout(TEST_WAIT_TIMEOUT, rx).await.expect("помощник не ждёт").unwrap().unwrap()
 }
+
+/// Модуль запускается, туннель `SWAP_ID` ложится; отдаёт модуль и его события.
+pub(super) async fn started_down(h: &H) -> (Running, mpsc::UnboundedReceiver<Recorded>) {
+    let m = h.started().await;
+    let events = h.hits("POST", "/events");
+    goes_down(h, SWAP_ID);
+    (m, events)
+}
+
+/// Лежит и новый сервер: поиск начинается со счёта с начала, модуль после него останавливается.
+pub(super) async fn next_search_starts_over(
+    h: &H,
+    m: Running,
+    events: &mut mpsc::UnboundedReceiver<Recorded>,
+    line: &Value,
+) {
+    let log = install_scout_lines(h, std::slice::from_ref(line));
+    goes_down(h, SWAP_ID);
+    auto_end(h, events).await;
+    assert_eq!(scout_runs(&log)[0]["max_candidates"], 400);
+    assert_eq!(m.stop().await, exit::OK);
+}

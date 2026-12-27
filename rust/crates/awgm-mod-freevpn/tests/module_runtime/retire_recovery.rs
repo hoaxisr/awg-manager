@@ -21,8 +21,7 @@ async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
         let allow_delete_in = allow_delete.clone();
         let (del_ok_tx, mut del_ok_rx) = mpsc::unbounded_channel::<Value>();
         let _fs = FetchServer::install(&mut h, move |req| {
-            let m = req["method"].as_str().unwrap_or("");
-            let url = req["url"].as_str().unwrap_or("");
+            let (m, url) = method_url(req);
             match m {
                 "POST" if url.ends_with("/reg") => {
                     (200, reg_ok_json("faildel-1", "tok-faildel-1"))
@@ -100,8 +99,7 @@ async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
         let reg_n = AtomicUsize::new(0);
         let (abn_del_tx, mut abn_del_rx) = mpsc::unbounded_channel::<Value>();
         let _fs = FetchServer::install(&mut h, move |req| {
-            let m = req["method"].as_str().unwrap_or("");
-            let url = req["url"].as_str().unwrap_or("");
+            let (m, url) = method_url(req);
             match (m, url) {
                 ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
                     let n = reg_n.fetch_add(1, Ordering::Relaxed) + 1;
@@ -547,8 +545,7 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
         let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
         let release_rx = Arc::new(Mutex::new(release_rx));
         let fs1 = FetchServer::install(&mut h, move |req| {
-            let m = req["method"].as_str().unwrap_or("");
-            let url = req["url"].as_str().unwrap_or("");
+            let (m, url) = method_url(req);
             match m {
                 "POST" if url.ends_with("/reg") => (200, reg_ok_json("b5-tun", "tok-b5-tun")),
                 "PUT" if url.ends_with("/reg/b5-tun/account") => {
@@ -659,8 +656,7 @@ async fn freevpn_c1_b5_paid_register_with_stale_tunnel_skips_old_delete() {
 
     let (ded_del_tx, mut ded_del_rx) = mpsc::unbounded_channel::<()>();
     let fs = FetchServer::install(&mut h, move |req| {
-        let method = req["method"].as_str().unwrap_or("");
-        let url = req["url"].as_str().unwrap_or("");
+        let (method, url) = method_url(req);
         match method {
             "POST" if url == "https://relay.example/v0a4005/reg" => {
                 (200, reg_ok_json("fresh-c1", "tok-fresh-c1"))

@@ -431,8 +431,7 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
         let release_rx = Arc::new(Mutex::new(release_rx));
 
         let fs = FetchServer::install(&mut h, move |req| {
-            let m = req["method"].as_str().unwrap_or("");
-            let url = req["url"].as_str().unwrap_or("");
+            let (m, url) = method_url(req);
             match (m, url) {
                 ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
                     (200, reg_disabled_json("half-prim", "tok-half-prim"))

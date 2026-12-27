@@ -299,8 +299,7 @@ async fn freevpn_scan_account_abandoned_attempt_wakes_retire_worker() {
     let del_c = del_count.clone();
 
     let fetch = FetchServer::install(&mut h, move |req| {
-        let method = req["method"].as_str().unwrap_or("");
-        let url = req["url"].as_str().unwrap_or("");
+        let (method, url) = method_url(req);
         if method == "POST" && url.ends_with("/reg") {
             let n = post_c.fetch_add(1, Ordering::SeqCst) + 1;
             if n == 1 {
@@ -394,8 +393,7 @@ async fn freevpn_vlan_default_wan_ignores_default_route_warp_apply_ipv4_and_clea
         stdin_log.display(),
     ));
     let fs = FetchServer::install(&mut h, move |req| {
-        let method = req["method"].as_str().unwrap_or("");
-        let url = req["url"].as_str().unwrap_or("");
+        let (method, url) = method_url(req);
         if method == "POST" && url.ends_with("/reg") {
             (200, reg_ok_json("apply-ip2", "tok-apply-ip2"))
         } else if method == "DELETE" {
@@ -573,8 +571,7 @@ async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
     let del_c = del_count.clone();
 
     let fs = FetchServer::install(&mut h, move |req| {
-        let method = req["method"].as_str().unwrap_or("");
-        let url = req["url"].as_str().unwrap_or("");
+        let (method, url) = method_url(req);
         if method == "POST" && url.ends_with("/reg") {
             (200, reg_ok_json("gw-inflight-1", "tok-inflight-1"))
         } else if method == "PUT" && url.ends_with("/reg/gw-inflight-1/account") {
@@ -703,8 +700,7 @@ async fn freevpn_converge_preserves_in_flight_scan_account_pending_register() {
     let del_c = del_count.clone();
 
     let fs = FetchServer::install(&mut h, move |req| {
-        let method = req["method"].as_str().unwrap_or("");
-        let url = req["url"].as_str().unwrap_or("");
+        let (method, url) = method_url(req);
         if method == "POST" && url.ends_with("/reg") {
             (200, reg_disabled_json("sc-inflight-1", "tok-sc-inflight-1"))
         } else if method == "PATCH" && url.ends_with("/reg/sc-inflight-1") {
@@ -901,9 +897,7 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
     // Будим `retire_worker` событием `TunnelDeleted`, пока скан активен на ключе `prot-retire-1`.
     // Снятие следующей записи `prot-sentinel-2` детерминированно доказывает, что `retire_worker`
     // прошёл мимо `prot-retire-1`, не отправив для него `DELETE`.
-    h.fake.emit(CoreEvent::TunnelDeleted {
-        id: "t-anybbb".parse().unwrap(),
-    });
+    h.tunnel_deleted("t-anybbb");
     wait_event_reason(&mut events_rx, "account_retired").await;
     {
         let urls = deleted_urls.lock().unwrap();
@@ -927,9 +921,7 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
     assert_eq!(s_stop, 200);
     wait_event_reason(&mut events_rx, "scan_finished").await;
 
-    h.fake.emit(CoreEvent::TunnelDeleted {
-        id: "t-anybbc".parse().unwrap(),
-    });
+    h.tunnel_deleted("t-anybbc");
     wait_event_reason(&mut events_rx, "account_retired").await;
     assert!(
         deleted_urls

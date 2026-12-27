@@ -2,19 +2,6 @@
 
 use super::*;
 
-/// Туннель `id` из `GET /targets`.
-pub(super) async fn target_of(h: &H, id: &str) -> Value {
-    let (s, v) = h.get("/api/m/freevpn/targets").await;
-    assert_eq!(s, 200, "{v}");
-    v["targets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["id"] == id)
-        .unwrap_or_else(|| panic!("нет туннеля {id}: {v}"))
-        .clone()
-}
-
 // B41, B43: место сервера (`colo`) пишется при создании и смене, отдаётся в `/targets` и
 // переживает перезапуск; смена на сервер с неизвестным местом прежнее не оставляет.
 #[tokio::test]
@@ -51,9 +38,9 @@ async fn freevpn_targets_report_place_of_owned_tunnel() {
             tunnel_json("t-forgn2", "Чужой", "162.159.192.9:2408", None),
         ]),
     );
-    let t = target_of(&h, "t-plcaaa").await;
+    let t = h.target_of("t-plcaaa").await;
     assert_eq!(t["colo"], "HEL");
-    let foreign = target_of(&h, "t-forgn2").await;
+    let foreign = h.target_of("t-forgn2").await;
     assert!(foreign.get("colo").is_none(), "{foreign}");
 
     live_core(
@@ -74,12 +61,12 @@ async fn freevpn_targets_report_place_of_owned_tunnel() {
         )
         .await;
     assert_eq!(s, 200, "{v}");
-    let t = target_of(&h, "t-plcaaa").await;
+    let t = h.target_of("t-plcaaa").await;
     assert_eq!(t["colo"], "FRA");
     assert_eq!(m.stop().await, exit::OK);
 
     let m = h.started().await;
-    let t = target_of(&h, "t-plcaaa").await;
+    let t = h.target_of("t-plcaaa").await;
     assert_eq!(t["colo"], "FRA", "место обязано читаться с диска");
 
     // Тот же сервер (правка одной маскировки): место прежнее и верное.
@@ -87,13 +74,13 @@ async fn freevpn_targets_report_place_of_owned_tunnel() {
         .post("/api/m/freevpn/apply", &swap("162.159.192.2:2408", json!({})))
         .await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(target_of(&h, "t-plcaaa").await["colo"], "FRA");
+    assert_eq!(h.target_of("t-plcaaa").await["colo"], "FRA");
 
     let (s, v) = h
         .post("/api/m/freevpn/apply", &swap("162.159.192.3:2408", json!({})))
         .await;
     assert_eq!(s, 200, "{v}");
-    let t = target_of(&h, "t-plcaaa").await;
+    let t = h.target_of("t-plcaaa").await;
     assert!(
         t.get("colo").is_none(),
         "у нового сервера осталось место прежнего: {t}"
@@ -123,10 +110,10 @@ async fn freevpn_place_hidden_when_server_changed_elsewhere() {
     };
     h.fake.rule("GET", "/tunnels", 200, list("162.159.192.1:2408"));
     let m = h.started().await;
-    assert_eq!(target_of(&h, "t-plcbbb").await["colo"], "HEL");
+    assert_eq!(h.target_of("t-plcbbb").await["colo"], "HEL");
 
     h.fake.rule("GET", "/tunnels", 200, list("162.159.192.7:2408"));
-    let t = target_of(&h, "t-plcbbb").await;
+    let t = h.target_of("t-plcbbb").await;
     assert!(t.get("colo").is_none(), "{t}");
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -205,9 +192,7 @@ async fn freevpn_place_removed_with_tunnel() {
 
     let mut events = h.hits("POST", "/events");
     h.fake.rule("GET", "/tunnels", 200, json!([kept]));
-    h.fake.emit(CoreEvent::TunnelDeleted {
-        id: "t-plcbbb".parse().unwrap(),
-    });
+    h.tunnel_deleted("t-plcbbb");
     wait_event_reason(&mut events, "tunnel_deleted").await;
     assert_eq!(
         h.disk::<Value>()["places"],
@@ -218,7 +203,7 @@ async fn freevpn_place_removed_with_tunnel() {
     // Второй туннель удалён, пока модуль стоял.
     h.fake.rule("GET", "/tunnels", 200, json!([]));
     let m = h.started().await;
-    assert!(h.disk::<Value>().get("places").is_none(), "{}", h.disk::<Value>());
+    h.assert_no_places();
     assert_eq!(m.stop().await, exit::OK);
 }
 

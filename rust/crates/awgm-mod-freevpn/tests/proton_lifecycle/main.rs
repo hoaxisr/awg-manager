@@ -60,7 +60,7 @@ mod regressions;
 mod clock;
 mod partial_refresh;
 use interaction::{dead_session, endless_scan, get_warp_beside, get_warp_running, sample_warp_account};
-use parity::{apply_proton_puts, proton_target_of, req_count};
+use parity::{apply_proton_puts, req_count};
 use common::GateGuard;
 use fake_api::{api_fail, cert_ok, counted_cert_api, expired_token_api, flaky_renew_api};
 use fake_api::{guest_nl_api, nl_api, nl_logicals, start_held_refresh, start_with_api_down};
