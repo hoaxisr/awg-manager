@@ -14,7 +14,7 @@ fail() { echo "FAIL: $*" >&2; [[ ! -s "$LOG" ]] || cat "$LOG" >&2; exit 1; }
 
 mkdir -p "$R/scripts/lib" "$R/prebuilt/bin" "$R/prebuilt/kmod" "$T/qemu"
 cp "$ROOT/scripts/"{build-ipk.sh,ipk-pack.sh,version.sh,rust-dev-gate.sh,rust-size-gate.sh} "$R/scripts/"
-cp "$ROOT/scripts/lib/"{elf.sh,ipk-tree.sh} "$R/scripts/lib/"
+cp "$ROOT/scripts/lib/"{elf.sh,ipk-tree.sh,release-names.sh} "$R/scripts/lib/"
 cp -r "$ROOT/entware" "$R/"
 # qemu — заглушка: «версия бинаря» берётся из QEMU_SAYS. Настоящий qemu на подставном ELF не работает.
 for a in mipsel mips aarch64; do
@@ -123,6 +123,16 @@ gate "gate_catalog_version" 'catalog.json: version 3.0.0, build is' $M \
     bash -c 'echo "{\"version\": \"3.0.0\"}" >"$1"' _ "$T/in/catalog.json"
 gate "gate_binary_version" 'is version 9.9.9, build is' $M export QEMU_SAYS=9.9.9
 unset QEMU_SAYS
+# Без qemu в CI — отказ; настоящий qemu машины прячется подменой `command`, переданной дочернему bash.
+no_qemu() {
+    command() { if [[ "$*" == "-v qemu-"* ]]; then return 1; fi; builtin command "$@"; }
+    export -f command
+    export CI=1
+}
+gate "gate_no_qemu_ci" 'no qemu-mipsel' $M no_qemu
+unset CI
+build $M || fail "без qemu вне CI — сборка проходит"
+unset -f command
 gate "gate_no_ui" 'no index.html' $M rm "$T/in/ui/index.html.gz"
 gate "gate_no_kmod" 'no kernel modules for mipsel' $M rm "$R/prebuilt/kmod/amneziawg-mipsel.ko"
 # Не ET_REL (обычный бинарь под именем модуля) и не ELF.

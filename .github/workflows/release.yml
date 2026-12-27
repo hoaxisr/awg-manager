@@ -1,5 +1,7 @@
 name: Release
 
+# Выпуск 3.0: тег vX.Y.Z[-betaN] → вложения выпуска GitHub. На repo.hoaxisr.ru их забирает сервер:
+# сверяет sha256 с catalog.json, выкладывает архивы и только потом индекс (package.md B37).
 on:
   push:
     tags:
@@ -10,178 +12,55 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   version:
     name: Resolve version
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.v.outputs.version }}
-    steps:
-      - id: v
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag="${GITHUB_REF##refs/tags/}"
-          version="${tag#v}"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  build:
-    name: Build
-    runs-on: ubuntu-latest
-    needs: [version]
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        arch: [mipsel-3.4, mips-3.4, aarch64-3.10]
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
 
-      - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install Entware SDK extraction dependency
-        run: |
-          if ! command -v zstd >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends zstd
-          fi
-
-      - name: Cross-build Entware C sidecars
-        shell: bash
-        run: bash ./scripts/build-c-sidecars.sh "${{ matrix.arch }}"
-
-      - name: Setup go
-        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
-        with:
-          go-version: 1.26.4
-
-
-      - name: Install frontend deps + build
-        working-directory: frontend
-        run: |
-          npm ci
-          npm run build
-
-      - name: Build .ipk
-        env:
-          IPK_VERSION: ${{ needs.version.outputs.version }}
-        shell: bash
+      # До сборки: тег против VERSION и раздел CHANGELOG.md.
+      - name: Version and release notes
+        id: v
         run: |
           set -euo pipefail
-          mkdir -p dist
-          echo "$IPK_VERSION" > dist/VERSION
-          SKIP_FRONTEND_BUILD=1 ./scripts/build-ipk.sh "$IPK_VERSION" "${{ matrix.arch }}"
-          VERSION="$IPK_VERSION" ./awgmautolist/build-ipk.sh "${{ matrix.arch }}"
+          version="$(bash scripts/version.sh --tag "$GITHUB_REF_NAME")"
+          bash scripts/changelog-section.sh "$version" >/dev/null
+          echo "version=$version" >>"$GITHUB_OUTPUT"
 
-      - name: Upload artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: ipk-${{ matrix.arch }}
-          path: |
-            dist/awg-manager_*_${{ matrix.arch }}-kn.ipk
-            dist/awgmautolist_*_${{ matrix.arch }}-kn.ipk
-          if-no-files-found: error
-
-  test:
-    name: Test
-    runs-on: ubuntu-latest
-    needs: [build]
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
-        with:
-          go-version: 1.26.4
-      - run: go test ./...
-      - working-directory: frontend
-        run: |
-          npm ci
-          npx vitest run
-
-  catalog-drift:
-    name: Preset catalog drift-check
-    runs-on: ubuntu-latest
-    needs: [version]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-      - name: Setup go
-        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
-        with:
-          go-version: 1.26.4
-      - name: Host sing-box (upstream base of the pin)
-        shell: bash
-        run: |
-          set -euo pipefail
-          # У SagerNet нет релизов форка; для rule-set decompile хватает апстрим-базы пина.
-          ver="$(sed -n 's/^const UpstreamVersion = "\(.*\)"/\1/p' internal/singbox/installer/embedded.go)"
-          curl -fsSL -o /tmp/sb.tgz "https://github.com/SagerNet/sing-box/releases/download/v${ver}/sing-box-${ver}-linux-amd64.tar.gz"
-          tar -xzf /tmp/sb.tgz -C /tmp
-          echo "SB=$(find /tmp -type f -name sing-box -path "*${ver}-linux-amd64*" | head -1)" >> "$GITHUB_ENV"
-      - name: Regenerate + assert no drift
-        shell: bash
-        run: |
-          set -euo pipefail
-          go run ./tools/genpresets -singbox "$SB"
-          git diff --exit-code internal/presets/defaults.json \
-            || { echo "::error::defaults.json is stale vs the pinned .srs — run 'go run ./tools/genpresets -singbox <sb>' and commit"; exit 1; }
+  package:
+    name: Package
+    needs: version
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
 
   publish:
-    name: Publish stable release
+    name: Publish release
+    needs: package
     runs-on: ubuntu-latest
-    needs: [version, build, test, catalog-drift]
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          fetch-depth: 0
-      - name: Download all .ipk
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Download release assets
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          pattern: ipk-*
+          name: release-assets
           path: dist
-          merge-multiple: true
-      - name: Extract changelog section
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          awk -v hdr="## [$VERSION] - " '
-            index($0, hdr) == 1     { capture=1; next }
-            capture && index($0, "## [") == 1 { exit }
-            capture                  { print }
-          ' CHANGELOG.md | sed -E '1{/^$/d;}' | sed -E '${/^$/d;}' > /tmp/notes.md
-          if [[ ! -s /tmp/notes.md ]]; then
-            echo "No CHANGELOG section for $VERSION" >&2
-            exit 1
-          fi
-      - name: Create GitHub release
+
+      - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Auto-detect prerelease by suffix (rc/alpha/beta/dev).
-          extra=()
-          if [[ "$TAG" =~ -(rc|beta|alpha|dev) ]]; then
-            extra+=(--prerelease)
-          fi
-          gh release create "$TAG" \
-            ./dist/awg-manager_*.ipk \
-            ./dist/awgmautolist_*.ipk \
-            CHANGELOG.md VERSION \
-            --title "$TAG" \
-            --notes-file /tmp/notes.md \
-            "${extra[@]}"
+        run: bash scripts/publish-release.sh "$GITHUB_REF_NAME" dist

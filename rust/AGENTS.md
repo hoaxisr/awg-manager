@@ -112,7 +112,7 @@ features of modules and devkit into the core. Do the same when you measure the s
 Module executors go to `build/rust/<arch>/bin/`, their licence texts to `licenses/<module>/`:
 `awgm-warpscout` from `c-core/warpscout/out` (`make -C c-core/warpscout cross`, needs zig), `shoes`
 downloaded by `scripts/fetch-shoes.sh` and checked against `scripts/shoes.SHA256SUMS`.
-- `aarch64` builds on stable with `rust-lld`.
+- `aarch64` builds on 1.96.0, the toolchain of the checks, with `rust-lld`.
 - `mipsel` / `mips` are tier 3: a pinned nightly (`nightly-2026-12-10`, `-Z build-std`) with the
   `rust-src` component, plus a musl soft-float cross GCC at
   `~/toolchains/<arch>-linux-muslsf-cross/`. If you lack them, say so in the PR; the maintainer

@@ -4,11 +4,13 @@
 #                --catalog <catalog.json> --out <каталог>
 # Ничего не собирает: --bins — build-rust.sh, --ui — build-frontend.sh, --catalog — `awgm-devkit catalog`.
 # Версия — scripts/version.sh, она же должна быть у бинарей и каталога. Все стражи — до упаковки.
-# Нужны GNU tar, jq, readelf; qemu-<арх>[-static], если есть, проверяет `awgm-core --version`.
+# Нужны GNU tar, jq, readelf; qemu-<арх>[-static] проверяет `awgm-core --version`: без него отказ в CI
+# (задана `CI`), вне CI проверка пропускается.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/scripts/lib/elf.sh"
 . "$ROOT/scripts/lib/ipk-tree.sh"
+. "$ROOT/scripts/lib/release-names.sh"
 
 usage() {
     echo "usage: $0 --arch <mipsel-3.4|mips-3.4|aarch64-3.10> --bins <dir> --ui <dir> --catalog <file> --out <dir>" >&2
@@ -46,6 +48,8 @@ got="$(jq -r .version "$catalog")"
 if qemu="$(command -v "qemu-$cpu-static" || command -v "qemu-$cpu")"; then
     got="$("$qemu" "$bins/awgm-core" --version)" || die "$bins/awgm-core --version failed under qemu"
     [[ "$got" == "$version" ]] || die "$bins/awgm-core is version $got, build is $version"
+elif [[ -n "${CI:-}" ]]; then
+    die "no qemu-$cpu: in CI the version of awgm-core must be checked"
 fi
 # Модули ядра своей архитектуры — по ELF, а не по списку имён (группы — kmod_table.rs).
 kmods=()
@@ -64,7 +68,6 @@ work="$(mktemp -d "$HOME/.cache/awgm-ipk-tree.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 ipk_tree "$work/data" "$work/control" "$arch" "$version" "$bins" "$awg" "$ui" "$catalog" "${kmods[@]}"
 
-# `~` в имени вложения GitHub переименовывает; в control версия остаётся как есть.
-ipk="$out/awg-manager_${version//\~/-}_${arch}-kn.ipk"
+ipk="$out/$(ipk_name "$version" "$arch")"
 "$ROOT/scripts/ipk-pack.sh" "$work/data" "$work/control" "$ipk"
 echo "$ipk: $(stat -c %s "$ipk") bytes, installed $IPK_SIZE"

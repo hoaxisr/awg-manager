@@ -2,9 +2,9 @@
 
 These are the native `amneziawg` kernel modules loaded by the **kernel** backend
 (`ip link add dev X type amneziawg` + `awg setconf`). One `.ko` per Keenetic
-model; `internal/sys/kmod/loader.go` picks the right file, `scripts/build-ipk.sh`
-bundles the arch-matching subset, and the bundled version marker comes from
-`ExpectedKmodVersion` in `internal/sys/kmod/download.go`.
+model; the core picks the right file by `rust/crates/awgm-core/src/sys/kmod_table.rs`,
+`scripts/build-ipk.sh` bundles the arch-matching subset (by the ELF header), and the
+version on disk is `KMOD_VERSION` there (a test checks it against every file).
 
 All current modules target Linux **4.9-ndm** (verify with
 `strings amneziawg-KN-XXXX.ko | grep vermagic`). Arch split: MIPS32 LE
@@ -16,7 +16,7 @@ The sweep builds a module for every model, but the results collapse: 28 models
 produce 10 files here — and those 10 hold only **9 distinct binaries**, because
 `KN-1212` and `KN-1710` are byte-identical in `.text`, `.data` and `.rodata`
 (true of the 3.0 batch as well as 3.1). They are kept as two names rather than
-aliased, so that `modelAlias` does not have to change on a version bump; the cost
+aliased, so that the model table does not have to change on a version bump; the cost
 is one duplicate file. A rebuild therefore needs nine builds, not ten: copy the
 KN-1212 module to the KN-1710 name instead of building it. Within a group `.text`, `.data`, `.rodata`, `.modinfo` and
 vermagic are identical, `__versions` is empty (no CONFIG_MODVERSIONS, so no
@@ -24,8 +24,7 @@ per-kernel symbol CRCs), and the undefined-symbol sets match. What separates the
 groups is kernel configuration the hwnat patch keys off, which is why KN-1011
 stands apart from its mt7621 neighbours.
 
-So this directory holds one file per group and `modelAlias` in
-`internal/sys/kmod/loader.go` points the rest at it. The mipsel IPK carries
+So this directory holds one file per group and `kmod_table.rs` points the rest at it. The mipsel IPK carries
 0.7 MB of modules instead of 5 MB.
 
 **NC-1013 (Netcraze Giga, MT7987)** has no target in the Keenetic SDK (5.01.C.8

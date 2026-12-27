@@ -117,14 +117,21 @@ go generate ./cmd/awg-manager
 
 ## Сборка
 
-IPK-пакет для Entware (Keenetic):
+IPK-пакет 3.0 для Entware (Keenetic) собирается из готовых частей; весь выпуск целиком — `.github/workflows/package.yml` (его зовут `release.yml` по тегу `v*` и `build.yml` вручную). Локально, для одной архитектуры:
 
 ```bash
-./scripts/build-ipk.sh [VERSION] [ARCH]
-# Поддерживаемые архитектуры: mipsel-3.4, mips-3.4, aarch64-3.10
+./scripts/build-frontend.sh
+./scripts/build-rust.sh mipsel            # или mips, aarch64
+cargo build --locked --manifest-path rust/Cargo.toml -p awgm-devkit
+./scripts/pack-modules.sh --arch mipsel --bins build/rust/mipsel --out build/modules firc freevpn shoes terminal
+rust/target/debug/awgm-devkit catalog --version "$(./scripts/version.sh)" \
+    --base-url "https://repo.hoaxisr.ru/modules/$(./scripts/version.sh)/mipsel" \
+    --external rust/external.json build/modules > build/catalog.json
+./scripts/build-ipk.sh --arch mipsel-3.4 --bins build/rust/mipsel --ui frontend/build \
+    --catalog build/catalog.json --out dist
 ```
 
-Только бекенд (кросс-компиляция):
+Только бекенд Go 2.x (кросс-компиляция):
 
 ```bash
 ./scripts/build-backend.sh

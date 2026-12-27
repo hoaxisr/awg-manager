@@ -1,0 +1,118 @@
+name: Package
+
+# Вложения выпуска 3.0 (package.md B37): интерфейс → три архитектуры Rust → архивы модулей,
+# catalog.json и IPK с их сверкой. Ничего не публикует: артефакт release-assets забирает вызвавший.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Версия сборки, одна на всё (package.md B1)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  AWGM_VERSION: ${{ inputs.version }}
+
+jobs:
+  checks:
+    name: Checks
+    uses: ./.github/workflows/ci.yml
+    with:
+      # Go-код в пакет 3.0 не входит.
+      go: false
+
+  ui:
+    name: Build frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        run: |
+          ./scripts/build-frontend.sh
+          node scripts/check-ui-build.mjs frontend
+          # tar: артефакт не хранит время файлов, а из него складывается ETag (B4).
+          tar -cf ui.tar -C frontend build build-modules
+
+      - name: Upload frontend build
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ui
+          path: ui.tar
+          if-no-files-found: error
+
+  rust:
+    name: Rust (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        arch: [mipsel, mips, aarch64]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Build
+        run: bash scripts/ci-build-rust.sh ${{ matrix.arch }} dist
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rust-${{ matrix.arch }}
+          path: dist/rust-${{ matrix.arch }}.tar
+          if-no-files-found: error
+
+  assets:
+    name: Modules, catalog, IPK
+    needs: [ui, rust]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Download parts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: '{ui,rust-*}'
+          path: parts
+          merge-multiple: true
+
+      - name: Unpack parts
+        run: |
+          mkdir -p frontend build/rust
+          tar -xf parts/ui.tar -C frontend
+          for a in mipsel mips aarch64; do tar -xf "parts/rust-$a.tar" -C build/rust; done
+
+      - name: Tools
+        # qemu — сверка версии awgm-core в build-ipk.sh; в CI без него отказ.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-binfmt
+          rustup toolchain install 1.96.0 --profile minimal
+          cargo +1.96.0 build --locked --manifest-path rust/Cargo.toml -p awgm-devkit
+
+      - name: Package and verify
+        run: bash scripts/package-release.sh --rust build/rust --out dist
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-assets
+          path: dist
+          if-no-files-found: error
