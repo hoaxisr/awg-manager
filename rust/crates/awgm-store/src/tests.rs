@@ -334,3 +334,13 @@ fn storage_get_works_after_owner_task_ended() {
     drop(rt);
     assert_eq!(h.get().n, 1);
 }
+
+// Состояние без файла правится, но на диске не появляется ничего: пути у него нет. Мутация: правка без снимка →
+// красный.
+#[tokio::test]
+async fn store_in_memory_keeps_edits() {
+    let h = in_memory(Counter::default());
+    assert!(matches!(h.update(inc).await, Ok(Changed::Written)));
+    assert!(matches!(h.update(inc).await, Ok(Changed::Written)));
+    assert_eq!(h.get().n, 2);
+}

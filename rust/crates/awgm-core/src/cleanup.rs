@@ -5,6 +5,7 @@ use super::*;
 /// Удаление пакета (installer.md B26, Q4; package.md B21, Q3): модули — их хуками, метками и файлами,
 /// туннели и модуль ядра Linux, скрипты хуков ядра, его токены, остатки пакета. Настройки и записи
 /// туннелей остаются. Туннели и модули не запускаются. Прерванное доделывает повторный запуск.
+/// `core.json` не прочитан — снимается всё, что узнаётся без него, а файл остаётся как был.
 pub(super) async fn cleanup(a: CommonArgs) -> Result<(), String> {
     let lock = lock_core(&a.sys_root)?;
     let components = under(&a.sys_root, COMPONENTS_XML);
@@ -21,9 +22,16 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     // До конца, а не до остановки канала: ядро, стартовавшее раньше, осталось бы без скриптов хуков
     // и токена.
     let _lock = cfg.spool.clone();
-    let store = load_core(data_dir)?;
-    let dir = under(root, MODULES_DIR);
     let mut failed = Vec::new();
+    let (store, known) = match load_core(data_dir) {
+        Ok(s) => (s, true),
+        Err(e) => {
+            failed.push(e);
+            // Без пути: записать поверх нечитаемого файла нечем.
+            (store::in_memory(CoreData::default()), false)
+        }
+    };
+    let dir = under(root, MODULES_DIR);
     let (found, read) = match disk::find(&dir) {
         Ok(f) => (f, true),
         Err(e) => {
@@ -112,7 +120,14 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     }
     let at = root.to_owned();
     failed.extend(tokio::task::spawn_blocking(move || leftovers::remove(&at)).await.unwrap_or_else(|e| vec![e.to_string()]));
-    log::info(format_args!("остались настройки: {}, записей туннелей: {}", data_dir.display(), store.get().tunnels.len()));
+    if known {
+        log::info(format_args!("остались настройки: {}, записей туннелей: {}", data_dir.display(), store.get().tunnels.len()));
+    } else {
+        log::warn(format_args!(
+            "{} не прочитан и остался как был. Без него не найти, проверьте сами: записи KeenDNS (ip http proxy) на 127.0.0.1:{}; интерфейсы туннелей, с описания которых снята метка [awgm:…]. Маршруты до серверов туннелей уйдут с перезагрузкой роутера",
+            data_dir.join(CORE_FILE).display(), ingress::ADDR.port()
+        ));
+    }
     if failed.is_empty() { Ok(()) } else { Err(escape(&failed.join("; "))) }
 }
 
