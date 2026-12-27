@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use awgm_devkit::pipe_line;
+use awgm_devkit::{pipe_line, within};
 use awgm_devkit::rig::{Running, call};
 use awgm_proto::testkit::Recorded;
 use awgm_mod_freevpn::data::ModuleData;

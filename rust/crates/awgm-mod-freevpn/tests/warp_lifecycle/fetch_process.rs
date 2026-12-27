@@ -146,9 +146,7 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
     });
     assert_eq!(pipe_line(started_rw).await, "started");
     stop_tx.send(true).unwrap();
-    let res = tokio::time::timeout(std::time::Duration::from_secs(10), task)
-        .await
-        .expect("таймаут отмены awgm-fetch")
+    let res = within("таймаут отмены awgm-fetch", task).await
         .unwrap();
     assert_eq!(res, Err(FetchError::Cancelled));
 }

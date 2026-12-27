@@ -600,12 +600,7 @@ async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
     assert_eq!(s_start, 200);
 
     // Ждём входа в `PUT /account` — `pendingCreate` уже на диске, а `in_flight_creates > 0`.
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || put_in_rx.recv().unwrap()),
-    )
-    .await
-    .expect("таймаут ожидания PUT /account")
+    within("таймаут ожидания PUT /account", tokio::task::spawn_blocking(move || put_in_rx.recv().unwrap())).await
     .unwrap();
 
     let mid_disk: ModuleData =
@@ -707,12 +702,7 @@ async fn freevpn_converge_preserves_in_flight_scan_account_pending_register() {
         )
         .await;
 
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || patch_in_rx.recv().unwrap()),
-    )
-    .await
-    .expect("таймаут ожидания PATCH scanAccount")
+    within("таймаут ожидания PATCH scanAccount", tokio::task::spawn_blocking(move || patch_in_rx.recv().unwrap())).await
     .unwrap();
 
     let mid: ModuleData = h.disk();
@@ -741,12 +731,7 @@ async fn freevpn_converge_preserves_in_flight_scan_account_pending_register() {
 
     patch_go_tx.send(()).unwrap();
     let mut resp_buf = [0u8; 64];
-    let n = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::io::AsyncReadExt::read(&mut scan_conn, &mut resp_buf),
-    )
-    .await
-    .expect("таймаут ответа POST /scan/start")
+    let n = within("таймаут ответа POST /scan/start", tokio::io::AsyncReadExt::read(&mut scan_conn, &mut resp_buf)).await
     .unwrap();
     assert!(
         std::str::from_utf8(&resp_buf[..n])
@@ -830,12 +815,7 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
     let m = h.started().await;
     let mut events_rx = h.hits("POST", "/events");
     // Дожидаемся завершения всего стартового прохода retire_worker (обе записи получили 503).
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || boot_del_rx.recv().unwrap()),
-    )
-    .await
-    .expect("таймаут стартового прохода retire_worker")
+    within("таймаут стартового прохода retire_worker", tokio::task::spawn_blocking(move || boot_del_rx.recv().unwrap())).await
     .unwrap();
     allow_retire.store(true, Ordering::SeqCst);
 
@@ -866,12 +846,7 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
     }
 
     // Остановка скана (`exec sleep 30`) завершается быстро, после чего следующее пробуждение снимает запись.
-    let (s_stop, _) = tokio::time::timeout(
-        Duration::from_secs(5),
-        h.post("/api/m/freevpn/scan/stop", &json!({})),
-    )
-    .await
-    .expect("POST /scan/stop обязан завершиться быстро без зависания на sleep");
+    let (s_stop, _) = within("POST /scan/stop обязан завершиться быстро без зависания на sleep", h.post("/api/m/freevpn/scan/stop", &json!({}))).await;
     assert_eq!(s_stop, 200);
     wait_event_reason(&mut events_rx, "scan_finished").await;
 

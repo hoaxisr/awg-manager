@@ -192,9 +192,7 @@ async fn get_warp_swap_cancel_during_put_ends_done() {
         ("account/address", json!({"address": "172.16.0.9"})),
     ] {
         let path = format!("/api/m/freevpn/{path}");
-        let (s, v) = tokio::time::timeout(TEST_WAIT_TIMEOUT, h.post(&path, &body))
-            .await
-            .unwrap_or_else(|_| panic!("{path} ждёт ответа ядра"));
+        let (s, v) = within(&format!("{path} ждёт ответа ядра"), h.post(&path, &body)).await;
         assert_eq!((s, v["code"].as_str()), (409, Some("freevpn.scanner_busy")), "{path}: {v}");
     }
 

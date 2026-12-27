@@ -86,9 +86,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         h.wait_stopping().await;
         gate.release();
 
-        let code = tokio::time::timeout(common::TEST_WAIT_TIMEOUT, m.task)
-            .await
-            .expect("таймаут остановки после /auth/v4/refresh")
+        let code = within("таймаут остановки после /auth/v4/refresh", m.task).await
             .unwrap();
         assert_eq!(code, exit::OK);
 

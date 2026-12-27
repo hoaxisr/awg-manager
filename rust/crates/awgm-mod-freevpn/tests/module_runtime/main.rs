@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use awgm_devkit::{fifo, pipe_line};
+use awgm_devkit::{fifo, pipe_line, within};
 use awgm_devkit::rig::{Running, call};
 use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
 use awgm_mod_freevpn::api::{RESOURCE_STATE, STREAM_FIND_JUNK, STREAM_GET_WARP, STREAM_SCAN};

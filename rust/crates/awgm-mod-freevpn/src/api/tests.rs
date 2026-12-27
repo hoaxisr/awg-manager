@@ -1,11 +1,9 @@
 //! Обвязка тестов `api` и проверки смены сервера, поиска и снятия регистраций.
 
-use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use awgm_devkit::TmpDir;
+use awgm_devkit::{TmpDir, executable, within};
 use awgm_proto::core::Core;
 use awgm_proto::testkit::FakeCore;
 use axum::body::Bytes;
@@ -125,10 +123,8 @@ async fn swap_and_place_in_one_write() {
 async fn auto_waits_while_the_user_takes_the_search() {
     let (dir, _fake, mut st) = test_state("fv-user-turn").await;
     let bin = dir.join("bin/awgm-warpscout");
-    std::fs::create_dir(dir.join("bin")).unwrap();
     // Аккаунтов нет — до запуска дело не дойдёт.
-    std::fs::write(&bin, "").unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&bin, "");
     st.scanner = ScannerRuntime::new(dir.join("."));
     let start = || {
         let run =

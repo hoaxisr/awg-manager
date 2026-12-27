@@ -42,12 +42,7 @@ async fn b11_expected_stop_with_nonzero_code_is_not_crash() {
 async fn b33_b35_shutdown_cancels_readiness_wait_and_reaps_child() {
     let fx = Fx::new("cancel-ready").await;
     let armed = fx.d.join("armed");
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let raw = std::ffi::CString::new(armed.as_os_str().as_bytes()).unwrap();
-        // SAFETY: валидный C-путь, память не сохраняется.
-        assert_eq!(0, unsafe { libc::mkfifo(raw.as_ptr(), 0o600) });
-    }
+    awgm_devkit::fifo(&armed);
     let start = format!(
         "trap 'exit 0' TERM\nprintf x > '{}'\nwhile :; do sleep 0.05; done",
         armed.display()

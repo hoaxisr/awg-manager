@@ -487,29 +487,21 @@ async fn scanner_cancel_and_disconnect_during_preparing_stage() {
             )
             .await
     });
-    tokio::time::timeout(Duration::from_secs(5), get_in_1)
-        .await
-        .expect("таймаут входа в GET /tunnels")
+    within("таймаут входа в GET /tunnels", get_in_1).await
         .unwrap();
     assert_eq!(st.scanner().scan_status().stage, ScanStage::Preparing);
 
-    let stopped = tokio::time::timeout(Duration::from_secs(3), st.scanner().stop_scan())
-        .await
-        .expect("stop_scan обязан немедленно прервать snapshot_with_routes на стадии preparing");
+    let stopped = within("stop_scan обязан немедленно прервать snapshot_with_routes на стадии preparing", st.scanner().stop_scan()).await;
     assert!(!stopped.running);
     assert_eq!(stopped.stage, ScanStage::Cancelled);
     assert!(stopped.aborted);
-    let res1 = tokio::time::timeout(Duration::from_secs(3), start_h1)
-        .await
-        .expect("start_scan обязан завершиться после отмены")
+    let res1 = within("start_scan обязан завершиться после отмены", start_h1).await
         .unwrap()
         .unwrap();
     assert!(!res1.running);
     assert_eq!(res1.stage, ScanStage::Cancelled);
     loop {
-        let ev = tokio::time::timeout(Duration::from_secs(3), ev_rx.recv())
-            .await
-            .expect("ожидалась публикация scan_finished после отмены preparing")
+        let ev = within("ожидалась публикация scan_finished после отмены preparing", ev_rx.recv()).await
             .unwrap();
         if ev.get("resource").is_some() && ev["reason"] == "scan_finished" {
             break;
@@ -534,18 +526,14 @@ async fn scanner_cancel_and_disconnect_during_preparing_stage() {
             )
             .await;
     });
-    tokio::time::timeout(Duration::from_secs(5), get_in_2)
-        .await
-        .expect("таймаут входа во второй GET /tunnels")
+    within("таймаут входа во второй GET /tunnels", get_in_2).await
         .unwrap();
     assert_eq!(st.scanner().scan_status().stage, ScanStage::Preparing);
     start_h2.abort();
     let _ = start_h2.await;
 
     loop {
-        let ev = tokio::time::timeout(Duration::from_secs(3), ev_rx.recv())
-            .await
-            .expect("StartingGuard::drop обязан опубликовать scan_finished при обрыве клиента")
+        let ev = within("StartingGuard::drop обязан опубликовать scan_finished при обрыве клиента", ev_rx.recv()).await
             .unwrap();
         if ev.get("resource").is_some() && ev["reason"] == "scan_finished" {
             break;
