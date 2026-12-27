@@ -135,24 +135,24 @@
     });
 </script>
 
+<!-- Копии чипов для замера ширины. -->
+{#snippet measured(list: Tab[])}
+    {#each list as tab, i (tab.id)}
+        {#if tab.separatorBefore && i > 0}
+            <span class="tab-separator"></span>
+        {/if}
+        <TabChip {tab} interactive={false} {active} current={currentChild(tab)} {disabled} onselect={selectTab} />
+    {/each}
+{/snippet}
+
 <div class="overflow-tabs" class:has-dropdown={anyDropdownOpen} bind:this={fit.containerEl}>
     <!-- Hidden measurement row -->
     <div class="measure-row" bind:this={fit.measureEl} aria-hidden="true">
-        {#each tabs as tab, i (tab.id)}
-            {#if tab.separatorBefore && i > 0}
-                <span class="tab-separator"></span>
-            {/if}
-            <TabChip {tab} interactive={false} {active} current={currentChild(tab)} {disabled} onselect={selectTab} />
-        {/each}
+        {@render measured(tabs)}
     </div>
     {#if hasMenus}
         <div class="measure-row" bind:this={fit.flatMeasureEl} aria-hidden="true">
-            {#each flatTabs as tab, i (tab.id)}
-                {#if tab.separatorBefore && i > 0}
-                    <span class="tab-separator"></span>
-                {/if}
-                <TabChip {tab} interactive={false} {active} current={currentChild(tab)} {disabled} onselect={selectTab} />
-            {/each}
+            {@render measured(flatTabs)}
         </div>
     {/if}
 
