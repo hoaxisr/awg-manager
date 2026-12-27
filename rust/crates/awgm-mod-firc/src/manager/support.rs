@@ -326,17 +326,9 @@ impl Manager {
         self.release_result(system::run_release_bounded(&self.root, &self.run_dir, budget, None))
     }
 
-    pub(super) fn stop_standalone_outcome(&self, timeout: Duration) -> Result<StopOutcome, Failure> {
-        self.note_budget("stop_standalone", timeout);
-        system::stop_standalone(&self.root, &self.run_dir, timeout, &self.cancel).map_err(init_failure)
-    }
-
-    /// Перед обязательным `--release` в recovery: остановить standalone-службу,
+    /// `S99firc stop`: при передаче и перед обязательным `--release` в recovery,
     /// если собственного перехваченного процесса уже нет (B25/B40).
-    pub(super) fn stop_standalone_before_release(
-        &self,
-        deadline: Option<Instant>,
-    ) -> Result<(), Failure> {
+    pub(super) fn stop_standalone(&self, deadline: Option<Instant>) -> Result<(), Failure> {
         let total = match deadline {
             Some(at) => self
                 .timings

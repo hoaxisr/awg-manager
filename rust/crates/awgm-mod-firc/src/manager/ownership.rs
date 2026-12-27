@@ -56,50 +56,26 @@ impl Manager {
         }
         self.crash_if("adopt:flag");
 
-        let stop_restore = match self.stop_standalone_outcome(self.timings.stop_standalone) {
-            Ok(StopOutcome::Ok) => {
-                self.crash_if("adopt:stop");
-                true
-            }
-            Ok(StopOutcome::Timeout { reason }) => {
-                let failure = Failure::new(
-                    502,
-                    "firc.standalone_failed",
-                    format!("S99firc stop: {reason}"),
-                );
-                return self.adopt_rollback(failure, true);
-            }
-            Ok(StopOutcome::Cancelled) => {
-                return self.adopt_rollback(
-                    Failure::unavailable("S99firc stop отменён остановкой модуля"),
-                    true,
-                );
-            }
-            Ok(StopOutcome::Failed { exit, reason }) => {
-                let failure = Failure::new(
-                    502,
-                    "firc.standalone_failed",
-                    with_reason(&format!("S99firc stop завершился ({exit})"), &reason),
-                );
-                return self.adopt_rollback(failure, false);
-            }
-            Err(error) => return self.adopt_rollback(error, false),
-        };
+        // Сорванный `stop` мог уже послать fircd SIGTERM: откат поднимает службу.
+        if let Err(error) = self.stop_standalone(None) {
+            return self.adopt_rollback(error, true);
+        }
+        self.crash_if("adopt:stop");
 
         // С этого момента принадлежащий fircd может изменить маршрутизацию:
         // откат обязан подтвердить `--release` перед освобождением права.
         if let Err(error) = self.set_pending_adopt_started(initial_disabled) {
-            return self.adopt_rollback(error, stop_restore);
+            return self.adopt_rollback(error, true);
         }
         self.crash_if("adopt:launch-marker");
 
         if let Err(error) = self.start_process(launch, self.timings.ready_operation) {
-            return self.adopt_rollback(error, stop_restore);
+            return self.adopt_rollback(error, true);
         }
         self.crash_if("adopt:start");
 
         if let Err(error) = self.commit_adopt_owner() {
-            return self.adopt_rollback(error, stop_restore);
+            return self.adopt_rollback(error, true);
         }
         self.crash_if("adopt:owner");
         Ok(())

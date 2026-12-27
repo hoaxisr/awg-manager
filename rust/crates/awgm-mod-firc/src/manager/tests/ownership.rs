@@ -64,8 +64,9 @@ async fn b32_adopt_refuses_bad_package_or_foreign_right_without_changes() {
     fx.assert_clean_user();
 }
 
-// B32: не остановился внешний экземпляр — владелец и метка прежние, право
-// группы возвращено, fircd не запущен (B7).
+// B32/B40: S99firc stop вернул ошибку — владелец и метка прежние, право группы
+// возвращено, managed fircd не запущен (B7), служба поднята снова: SIGTERM ей
+// уже послан, и сама она не вернулась бы.
 #[tokio::test]
 async fn b32_adopt_stop_failure_rolls_back_flag_and_right() {
     let fx = Fx::new("adopt-stop-fail").await;
@@ -76,9 +77,8 @@ async fn b32_adopt_stop_failure_rolls_back_flag_and_right() {
     fx.assert_user_stopped(None);
     assert!(fx.args().is_empty());
     let s99 = fx.s99();
-    assert_eq!(s99.len(), 1, "{s99:?}");
-    assert!(s99[0].ends_with(" stop"));
-    assert!(!s99.iter().any(|l| l.ends_with(" start")));
+    assert_eq!(s99.len(), 2, "{s99:?}");
+    fx.assert_s99_stop_restart("adopt-stop-fail");
     assert_eq!(fx.manager.snapshot().last_error.as_deref(), Some(error.message.as_str()));
     assert!(fx.wait_for_publish("adopt").await);
 }

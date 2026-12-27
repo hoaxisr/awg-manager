@@ -63,7 +63,7 @@ impl Manager {
         if holder_is_firc(&exclusive) {
             if requires_release && !self.package_confirmed_absent() {
                 if !self.has_process() {
-                    self.stop_standalone_before_release(deadline)
+                    self.stop_standalone(deadline)
                         .map_err(RecoveryFailure::incomplete)?;
                 }
                 self.run_release_until(deadline)
@@ -140,7 +140,7 @@ impl Manager {
             }
             if (was_running || right_held) && !self.package_confirmed_absent() {
                 if !self.has_process()
-                    && let Err(error) = self.stop_standalone_before_release(deadline)
+                    && let Err(error) = self.stop_standalone(deadline)
                 {
                     return Err(self.precommit_error(
                         error,
