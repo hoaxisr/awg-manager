@@ -112,7 +112,7 @@ eq "conffiles" "$(stat -c %s "$T/x/control/conffiles")" 0
 grep -qx "SIZE=$(field Installed-Size)" "$T/x/control/preinst" || fail "preinst: @SIZE@ не подставлен"
 grep -q "^VERSION=3.0.0~beta1+r5 " "$T/x/control/postinst" || fail "postinst: @VERSION@ не подставлен"
 eq "права control" "$(tar -tvzf "$T/x/control.tar.gz" | awk '{print $1, $2, $6}' | sort -k3 | tr '\n' ' ')" \
-    "-rw-r--r-- 0/0 conffiles -rw-r--r-- 0/0 control -rwxr-xr-x 0/0 postinst -rwxr-xr-x 0/0 preinst -rwxr-xr-x 0/0 prerm "
+    "-rw-r--r-- 0/0 conffiles -rw-r--r-- 0/0 control -rwxr-xr-x 0/0 postinst -rwxr-xr-x 0/0 postrm -rwxr-xr-x 0/0 preinst -rwxr-xr-x 0/0 prerm "
 
 # ui_mtime_kept. Мутации: `--mtime=@0` в ipk-pack.sh; cp без --preserve=timestamps → красный.
 eq "время файла ui" "$(tar -tvzf "$T/x/data.tar.gz" --full-time --utc | awk -v f="./$UI/_app/a.js" '$6 == f {print $4, $5}')" \

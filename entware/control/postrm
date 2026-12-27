@@ -1,0 +1,6 @@
+#!/bin/sh
+
+# opkg удаляет файлы пакета после prerm, а их каталоги оставляет. Непустой rmdir не берёт.
+[ "$1" = remove ] || exit 0
+find /opt/lib/awg-manager /opt/share/awg-manager -depth -type d -exec rmdir {} \; 2>/dev/null
+exit 0

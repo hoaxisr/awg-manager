@@ -35,6 +35,6 @@ CONTROL
     : >"$control/conffiles"
     sed "s/@SIZE@/$IPK_SIZE/g" "$src/control/preinst" >"$control/preinst"
     sed "s/@VERSION@/$version/g" "$src/control/postinst" >"$control/postinst"
-    cp "$src/control/prerm" "$control/"
-    chmod 755 "$control/preinst" "$control/postinst" "$control/prerm"
+    cp "$src/control/"{prerm,postrm} "$control/"
+    chmod 755 "$control/"{preinst,postinst,prerm,postrm}
 }
