@@ -421,17 +421,31 @@ pub(crate) mod tests {
         c.write_all(&d).await.unwrap();
     }
 
+    type Connected = (TmpDir, PathBuf, mpsc::UnboundedReceiver<UnixStream>, JoinHandle<()>, Bus, broadcast::Receiver<SavedEvent>, UnixStream);
+
+    /// Фейк слушает, шина подписана, её первое соединение принято.
+    async fn connected() -> Connected {
+        let (d, path) = sock_path();
+        let (mut acc, l) = listen(&path);
+        let bus = spawn(path.clone());
+        let sub = bus.subscribe();
+        let c = within(acc.recv()).await.unwrap();
+        (d, path, acc, l, bus, sub, c)
+    }
+
+    /// Соединение дало документ, подписчик его получил.
+    async fn delivered(c: &mut UnixStream, sub: &mut broadcast::Receiver<SavedEvent>) {
+        send_saved(c, "1").await;
+        within(sub.recv()).await.unwrap();
+    }
+
     async fn wait(bus: &Bus, s: BusState) {
         within(bus.state().wait_for(|v| *v == s)).await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
     async fn rci_bus_other_classes_not_published() {
-        let (_d, path) = sock_path();
-        let (mut acc, l) = listen(&path);
-        let bus = spawn(path.clone());
-        let mut sub = bus.subscribe();
-        let mut c = within(acc.recv()).await.unwrap();
+        let (_d, path, _acc, l, _bus, mut sub, mut c) = connected().await;
         let mut d = Vec::new();
         neighbour_doc(&mut d);
         saved_doc(&mut d, "7.25");
@@ -445,11 +459,7 @@ pub(crate) mod tests {
     // `reconnect()` при `Up` между половинами голову не теряет (отмена чтения в select!).
     #[tokio::test(start_paused = true)]
     async fn rci_bus_document_split_across_reads() {
-        let (_d, path) = sock_path();
-        let (mut acc, l) = listen(&path);
-        let bus = spawn(path.clone());
-        let mut sub = bus.subscribe();
-        let mut c = within(acc.recv()).await.unwrap();
+        let (_d, path, _acc, l, bus, mut sub, mut c) = connected().await;
         let mut d = Vec::new();
         saved_doc(&mut d, "1.5");
         let (head, tail) = d.split_at(d.len() / 2);
@@ -465,11 +475,7 @@ pub(crate) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_bus_one_immediate_reconnect_on_break() {
-        let (_d, path) = sock_path();
-        let (mut acc, l) = listen(&path);
-        let bus = spawn(path.clone());
-        let mut sub = bus.subscribe();
-        let mut c1 = within(acc.recv()).await.unwrap();
+        let (_d, path, mut acc, l, bus, mut sub, mut c1) = connected().await;
         wait(&bus, BusState::Up).await;
         // Соединение дало документ — немедленная попытка положена.
         send_saved(&mut c1, "1").await;
@@ -489,14 +495,9 @@ pub(crate) mod tests {
     // [мутация] Повтор по таймеру после неудачной попытки → accept через 10 мин, красный.
     #[tokio::test(start_paused = true)]
     async fn rci_bus_failed_reconnect_goes_down_no_retry() {
-        let (_d, path) = sock_path();
-        let (mut acc, l) = listen(&path);
-        let bus = spawn(path.clone());
-        let mut sub = bus.subscribe();
-        let mut c1 = within(acc.recv()).await.unwrap();
+        let (_d, path, _acc, l, bus, mut sub, mut c1) = connected().await;
         wait(&bus, BusState::Up).await;
-        send_saved(&mut c1, "1").await;
-        within(sub.recv()).await.unwrap();
+        delivered(&mut c1, &mut sub).await;
         unlisten(&path, l).await;
         hang_up(c1).await;
         wait(&bus, BusState::Down).await;
@@ -555,13 +556,8 @@ pub(crate) mod tests {
     // ndm, принимающий и сразу закрывающий, иначе дал бы цикл без пауз. Ровно 2 accept'а.
     #[tokio::test(start_paused = true)]
     async fn rci_bus_reconnect_without_progress_goes_down() {
-        let (_d, path) = sock_path();
-        let (mut acc, l) = listen(&path);
-        let bus = spawn(path.clone());
-        let mut sub = bus.subscribe();
-        let mut c1 = within(acc.recv()).await.unwrap();
-        send_saved(&mut c1, "1").await;
-        within(sub.recv()).await.unwrap();
+        let (_d, path, mut acc, l, bus, mut sub, mut c1) = connected().await;
+        delivered(&mut c1, &mut sub).await;
         hang_up(c1).await;
         hang_up(within(acc.recv()).await.unwrap()).await;
         wait(&bus, BusState::Down).await;
@@ -575,13 +571,8 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn rci_bus_unparsable_frames_go_down() {
         const GARBAGE: &[u8] = &[0x00, 0x80, 0x00, 0x00, 0x00];
-        let (_d, path) = sock_path();
-        let (mut acc, l) = listen(&path);
-        let bus = spawn(path.clone());
-        let mut sub = bus.subscribe();
-        let mut c1 = within(acc.recv()).await.unwrap();
-        send_saved(&mut c1, "1").await;
-        within(sub.recv()).await.unwrap();
+        let (_d, path, mut acc, l, bus, mut sub, mut c1) = connected().await;
+        delivered(&mut c1, &mut sub).await;
         c1.write_all(GARBAGE).await.unwrap();
         let mut c2 = within(acc.recv()).await.unwrap();
         c2.write_all(GARBAGE).await.unwrap();
