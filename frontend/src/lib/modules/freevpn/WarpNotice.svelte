@@ -1,7 +1,7 @@
 <!-- Плашка под состоянием подключения: главное — первой строкой, пояснение и действие — ниже. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import '$lib/components/ui/plate.css';
+	import Plate from '$lib/components/ui/Plate.svelte';
 
 	interface Props {
 		tone: 'warn' | 'error';
@@ -16,14 +16,16 @@
 	let { tone, text = '', alert = false, children, action }: Props = $props();
 </script>
 
-<div class="notice ui-plate" class:warn={tone === 'warn'} role={alert ? 'alert' : undefined}>
-	<div>{@render children()}</div>
-	{#if text}<p>{text}</p>{/if}
-	{#if action}<div class="kv-actions">{@render action()}</div>{/if}
-</div>
+<Plate {tone} role={alert ? 'alert' : undefined} class="notice">
+	<div class="body">
+		<div>{@render children()}</div>
+		{#if text}<p>{text}</p>{/if}
+		{#if action}<div class="kv-actions">{@render action()}</div>{/if}
+	</div>
+</Plate>
 
 <style>
-	.notice {
+	.body {
 		line-height: 1.5;
 	}
 	p {
