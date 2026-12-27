@@ -8,7 +8,7 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 VERSION="${VERSION:-$(cat "$PROJECT_ROOT/VERSION" 2>/dev/null || echo "dev")}"
 
 # ENTWARE_ARCH carries the awg-manager arch key (e.g. "mipsel-3.4").
-# Set by build-ipk.sh; defaults to empty for direct invocations.
+# Set by the caller; defaults to empty for direct invocations.
 ENTWARE_ARCH="${ENTWARE_ARCH:-}"
 
 # Architecture (default: mipsle for MT7621)
