@@ -7,7 +7,7 @@ use std::net::{IpAddr, SocketAddr};
 use serde_json::Value;
 
 use super::conf;
-use super::kernel::{self, Op, Started, confirm, drop_dns, drop_iface, may_apply, remove_labelled, tunnel};
+use super::kernel::{self, Op, Started, confirm, drop_dns, drop_iface, failed, may_apply, remove_labelled, tunnel};
 use super::link::{self, Link};
 use super::own::{self, Claim, OwnedIface, Psk};
 use super::peer::{self, allowed_ips, ndms_net, via_of, wg_endpoint};
@@ -131,15 +131,6 @@ fn may_apply_at<T>(r: &Result<T, WriteError>, i: usize) -> bool {
     match r {
         Err(WriteError::Batch { failures, .. }) => !failures.iter().any(|(n, _)| *n == i),
         r => may_apply(r),
-    }
-}
-
-/// Индексы отвергнутых элементов; `None` — ответа нет, любой мог примениться.
-fn failed<T>(r: &Result<T, WriteError>) -> Option<Vec<usize>> {
-    match r {
-        Ok(_) => Some(Vec::new()),
-        Err(WriteError::Batch { failures, .. }) => Some(failures.iter().map(|(n, _)| *n).collect()),
-        Err(_) => None,
     }
 }
 
@@ -416,7 +407,7 @@ mod tests {
     use crate::ndms::Firmware;
     use crate::ndms::firmware::Release;
     use crate::ndms::hooks::SPOOL_FILE;
-    use crate::ndms::save::{SAVE_AFTER_REMOVAL, SAVE_FALLBACK, SAVE_MAX_WAIT, SAVE_WINDOW};
+    use crate::ndms::save::{SAVE_FALLBACK, SAVE_MAX_WAIT, SAVE_WINDOW};
     use crate::sys::exec::{Recorder, Reply as Run, WG};
     use crate::sys::wgnl::{FakeWg, PeerStat};
     use crate::testutil::{FakeNdms, Reply, TmpDir};
