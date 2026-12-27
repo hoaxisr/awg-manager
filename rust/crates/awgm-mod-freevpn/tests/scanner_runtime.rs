@@ -1765,7 +1765,7 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
 async fn wait_get_warp_finished(rx: &mut mpsc::UnboundedReceiver<Value>) {
     loop {
         let ev = rx.recv().await.expect("событие get_warp_finished");
-        if ev["reason"] == "get_warp_finished" {
+        if ev["reason"] == "get_warp_finished" && ev["resource"] == "freevpn.state" {
             break;
         }
     }
@@ -2941,7 +2941,7 @@ async fn scanner_error_code_invalidation_budget_and_human_messages() {
         if ev.get("stream").is_some() {
             stream_count += 1;
         }
-        if ev.get("resource").is_some() {
+        if ev["resource"] == "freevpn.state" {
             let reason = ev["reason"].as_str().unwrap().to_owned();
             let done = reason == "scan_finished";
             invalidations.push(reason);

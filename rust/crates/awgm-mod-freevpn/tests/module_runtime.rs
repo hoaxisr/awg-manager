@@ -149,7 +149,7 @@ async fn freevpn_refuses_a_foreign_core() {
         ("get-warp/stop", ""),
     ]
     .map(|(path, body)| (format!("/api/m/freevpn/{path}"), body));
-    let writes: Vec<_> = writes.iter().map(|(path, body)| ("POST", &**path, *body)).collect();
+    let writes: Vec<_> = writes.iter().map(|(path, body)| ("POST", &**path, *body)).chain([("GET", "/api/m/freevpn/card", "")]).collect();
     let h = H::new("fv-foreign").await;
     foreign_core(&h.rig, h.started().await, "/api/m/freevpn/state", &writes).await;
 }
@@ -3300,7 +3300,7 @@ fn freevpn_manifest_matches_code() {
             path: "bin/awgm-warpscout".into(),
         }]
     );
-    assert_eq!(m.resources, [RESOURCE_STATE]);
+    assert_eq!(m.resources, [RESOURCE_STATE, "freevpn.card"]);
     assert_eq!(m.streams, [STREAM_SCAN, STREAM_FIND_JUNK, STREAM_GET_WARP]);
     assert_eq!(
         m.menu,
@@ -7711,7 +7711,7 @@ async fn failed_during_search_is_dropped() {
     let mut reads = h.hits("GET", "/tunnels");
     check_event(&h, "t-barrie", CheckEvent::Failed);
     settled(&h, &mut reads, 1).await;
-    let started = h.fake.requests().iter().filter(|r| r.body["reason"] == "get_warp_started").count();
+    let started = h.fake.requests().iter().filter(|r| r.body["reason"] == "get_warp_started" && r.body["resource"] != "freevpn.card").count();
     assert_eq!((started, put_bodies(&h).len()), (1, 0));
     assert_eq!(m.stop().await, exit::OK);
 }

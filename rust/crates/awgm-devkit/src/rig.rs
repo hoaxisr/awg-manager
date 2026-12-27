@@ -104,9 +104,16 @@ impl Rig {
 
     /// Каждый принятый фейком запрос с `method` и префиксом `path` — в канал, при приёме.
     pub fn hits(&self, method: &str, path: &str) -> mpsc::UnboundedReceiver<Recorded> {
+        self.hits_where(method, path, |_| true)
+    }
+
+    /// [`Rig::hits`] без запросов, которые отклонил `keep`.
+    pub fn hits_where(&self, method: &str, path: &str, keep: fn(&Recorded) -> bool) -> mpsc::UnboundedReceiver<Recorded> {
         let (tx, rx) = mpsc::unbounded_channel();
         self.fake.on(method, path, move |r| {
-            let _ = tx.send(r.clone());
+            if keep(r) {
+                let _ = tx.send(r.clone());
+            }
         });
         rx
     }
@@ -174,6 +181,15 @@ pub async fn send(
 /// Как прокси ядра: с версией ядра. Без `Rig` — запросу в своей задаче.
 pub async fn call(sock: impl AsRef<Path>, method: &str, path: &str, body: &str) -> (u16, Value) {
     send(sock, method, path, &[(HEADER_CORE_VERSION, VERSION)], body).await.unwrap()
+}
+
+/// [`call`] роутеру модуля без самого модуля: на время запроса он слушает свой сокет.
+pub async fn ask(app: axum::Router, method: &str, path: &str, body: &str) -> (u16, Value) {
+    let d = TmpDir::new("ask");
+    let server = awgm_proto::start::serve(awgm_proto::start::bind(&d.join("m.sock")).unwrap(), app);
+    let answer = call(d.join("m.sock"), method, path, body).await;
+    drop(server.close());
+    answer
 }
 
 /// Запуск без читателя stderr, как после смерти ядра: строка журнала не роняет модуль.

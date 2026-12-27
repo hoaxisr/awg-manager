@@ -105,9 +105,8 @@ async fn lifecycle(core: &Core, tx: &Sender<Msg>) -> Result<Infallible, u8> {
     start::ready(core).await?;
     loop {
         let msg = match start::next(&mut events).await? {
-            CoreEvent::Connected { .. }
-            | CoreEvent::TunnelChanged { .. }
-            | CoreEvent::TunnelDeleted { .. } => Msg::Converge,
+            CoreEvent::Connected { .. } => Msg::Converge,
+            CoreEvent::TunnelChanged { id } | CoreEvent::TunnelDeleted { id } => Msg::Tunnel(id),
             CoreEvent::ClockSet {} => Msg::ClockSet,
             CoreEvent::IfaceChanged {
                 id,

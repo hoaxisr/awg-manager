@@ -7,7 +7,8 @@
   "requires": {"modules": [], "kmod": false},
   "group": "internet",
   "capabilities": ["tunnels.read", "tunnels.write", "ndms.read"],
-  "resources": ["freevpn.state"],
+  "resources": ["freevpn.state", "freevpn.card"],
+  "card": {},
   "streams": ["freevpn.scan", "freevpn.find_junk", "freevpn.get_warp"],
   "public": [],
   "menu": [
