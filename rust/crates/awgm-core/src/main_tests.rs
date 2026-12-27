@@ -318,7 +318,9 @@ async fn serve_halt_hung_http_does_not_blame_core_sock() {
     let http = Server::spawn(|_| std::future::pending());
     log::take_lines();
     let b = bus::Bus::new("x".into());
-    assert_eq!(halt(&b, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::fixed(Vec::new()), cs, &run.join(CORE_SOCK_FILE)).await, Ok(()));
+    let core_sock = run.join(CORE_SOCK_FILE);
+    let halted = halt(&b, (http, "HTTP"), Installer::idle(disk::empty_catalog()), Modules::fixed(Vec::new()), cs, &core_sock);
+    assert_eq!(within("остановка ждёт HTTP", halted).await, Ok(()));
     let warns: Vec<String> = log::take_lines().into_iter().filter(|l| l.starts_with("W ")).collect();
     assert!(matches!(&warns[..], [w] if w.contains("соединения HTTP")), "{warns:?}");
 }
