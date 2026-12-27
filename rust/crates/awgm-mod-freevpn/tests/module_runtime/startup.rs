@@ -68,7 +68,7 @@ async fn freevpn_b10_failed_converge_exit_codes() {
     ] {
         let h = H::new(name).await;
         h.fake.rule("GET", "/tunnels", status, json!([]));
-        std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        h.seed(&init);
         let dir = h.d.join("data");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
         let got = tokio::time::timeout(TEST_WAIT_TIMEOUT, h.spawn().task).await;

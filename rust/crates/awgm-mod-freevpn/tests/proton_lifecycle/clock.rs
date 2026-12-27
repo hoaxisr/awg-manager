@@ -83,15 +83,10 @@ async fn proton_review_8032794573_real_clock_timerfd_and_parser_edges() {
         let new_exp = now_real + 604_800;
         *new_exp_box.lock().unwrap() = new_exp;
         let acct = sample_free_proton(134, now_real + 3600, now_real + 2, now_real);
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
 
         let mut ev_rx = h.hits("POST", "/events");
         let m = h.started().await;
@@ -124,15 +119,10 @@ async fn proton_review_8032794573_real_clock_timerfd_and_parser_edges() {
     {
         let mut h = H::with_clock("fv-p-code401-200", 1_700_000_000).await;
         let acct = sample_free_proton(135, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         let fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/vpn/v1/certificate") {
@@ -208,15 +198,10 @@ async fn proton_review_8066167843_mask_clock_ahead_fdinfo_and_error_codes() {
         let h = H::with_clock(&format!("fv-p-mask-{case_name}"), 1_700_000_000).await;
         let acct = sample_free_proton(142, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let pub_k = acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule("GET", "/tunnels", 200, json!([]));
         h.fake.rule("POST", "/tunnels", 201, json!({"id": tunnel_id}));
 
@@ -263,7 +248,7 @@ async fn proton_review_8066167843_mask_clock_ahead_fdinfo_and_error_codes() {
             json!(want_generated),
             "{case_name}: {src}"
         );
-        let disk = proton_disk_json(&h);
+        let disk = h.disk::<Value>();
         if want_generated {
             assert!(
                 !disk["masks"][tunnel_id].as_str().unwrap_or("").is_empty(),
@@ -283,15 +268,10 @@ async fn proton_review_8066167843_mask_clock_ahead_fdinfo_and_error_codes() {
     {
         let mut h = H::with_clock("fv-p-clock-ahead-reset", 1_700_550_000).await;
         let acct = sample_free_proton(143, 1_700_586_400, 1_700_500_000, 1_700_000_000);
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
 
         let cert_calls = Arc::new(AtomicUsize::new(0));
         let cert_in = cert_calls.clone();

@@ -3,6 +3,8 @@
 
 #[path = "../common/account.rs"]
 mod account;
+#[path = "../common/disk.rs"]
+mod disk;
 #[path = "../common/fetch.rs"]
 mod fetch;
 
@@ -21,6 +23,7 @@ use awgm_mod_freevpn::warp::{
 use awgm_mod_freevpn::warp_http::{self, CreateNewParams, RegisterParams, WARP_API_TIMEOUT_SEC};
 use awgm_proto::tunnel::TunnelState;
 use account::sample_acct;
+use disk::{read_data};
 use awgm_store::StoreHandle;
 use fetch::{FakeReply, FetchServer};
 use serde_json::{Value, json};

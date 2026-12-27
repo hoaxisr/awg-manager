@@ -5,6 +5,8 @@
 
 #[path = "../common/account.rs"]
 mod account;
+#[path = "../common/disk.rs"]
+mod disk;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,6 +15,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use account::sample_acct;
+use disk::{read_data, write_data};
 use awgm_devkit::rig::call;
 use awgm_devkit::{TmpDir, executable, pipe_line};
 use awgm_mod_freevpn::api::St;

@@ -21,17 +21,12 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let mut h = H::with_clock("fv-p-gw-iso", 1_700_000_000).await;
         let clean_acct = sample_free_proton(121, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let p_pub = clean_acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 account: Some(sample_warp_account(120)),
                 owned: vec!["t-p3gwma".to_owned()],
                 proton: Some(clean_acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         let tun_cur = proton_tunnel_json(
             "t-p3gwma",
             "ProtonWaitGw",
@@ -264,10 +259,10 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
                 .is_none(),
             "WARP find_created_tunnel не имеет права захватывать туннель ProtonVPN"
         );
-        std::fs::write(h.data(), serde_json::to_vec_pretty(&data).unwrap()).unwrap();
+        h.seed(&data);
         h.fake.rule("GET", "/tunnels", 200, json!([proton_tun]));
         let m = h.started().await;
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert!(disk.pending_create.is_none(), "pendingCreate должен быть сведён при старте");
         assert!(
             disk.tunnel_accounts.is_empty(),
@@ -290,16 +285,11 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
     {
         let mut h = H::with_clock("fv-p-manual-edit", 1_700_000_000).await;
         let acct = sample_free_proton(127, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-p3mana".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         let (_, user_custom_pub) = keypair_from_secret_bytes([128u8; 32]);
         h.fake.rule(
             "GET",
@@ -354,15 +344,10 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let mut h = H::with_clock("fv-p-part-log", 1_700_600_100).await;
         let acct = sample_free_proton(130, 1_700_600_000, 1_700_513_600, 1_700_000_000);
         assert!(!acct.servers.is_empty());
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         mock_pppoe0_wan(&h);
 
         let cert_calls = Arc::new(AtomicUsize::new(0));
@@ -454,15 +439,10 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let mut h = H::with_clock("fv-p-needkey-rst", 1_700_600_100).await;
         let mut acct = sample_free_proton(131, 1_700_600_000, 1_700_513_600, 1_700_000_000);
         acct.need_key = "ключ больше не действует — нажмите «Сменить ключ»".to_owned();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         mock_pppoe0_wan(&h);
         let fs = FetchServer::install(&mut h, move |req| {
             panic!("при needKey на диске после перезапуска запросов быть не должно: {req}");
@@ -494,9 +474,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
     // пропускается без угадывания имени WAN по префиксу.
     {
         let mut h = H::with_clock("fv-p-no-wan-guess", 1_700_600_100).await;
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(sample_free_proton(
                     132,
                     1_700_600_000,
@@ -504,10 +482,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
                     1_700_000_000,
                 )),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         let online = Arc::new(AtomicUsize::new(0));
         let online_in = online.clone();
         let fs = FetchServer::install(&mut h, move |_req| {
@@ -549,16 +524,11 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let mut h = H::with_clock("fv-p-sel-409", 1_700_000_000).await;
         let old_acct = sample_free_proton(133, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = old_acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-p3sela".to_owned()],
                 proton: Some(old_acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         let tun_old = proton_tunnel_json(
             "t-p3sela",
             "SelectWait",
@@ -634,17 +604,12 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let p_pub = p_acct.public_key.clone();
         let warp_acct = sample_warp_account(141);
         let warp_pub = warp_acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 account: Some(warp_acct),
                 owned: vec!["t-p3wrpa".to_owned(), "t-p3prta".to_owned()],
                 proton: Some(p_acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         let warp_tun = proton_tunnel_json(
             "t-p3wrpa",
             "OwnedWarp",

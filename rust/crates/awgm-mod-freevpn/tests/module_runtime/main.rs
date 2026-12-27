@@ -66,7 +66,7 @@ use autoswap_verdict::{scout_runs_or_none, user_server};
 use auto_support::{OLD, assert_swapped, auto_end, auto_module, auto_row, changed, check_event, core_set, down_tunnel, first_hit_placed, goes_down, install_gated_scout, open_gate, phase_is, searches, settled, swap_items, verdict_is};
 use get_warp_choice::created_body;
 use get_warp_wait::{THREE, WAIT_FOREVER, WAIT_SHORT, pairs, put_bodies, swap_to, three_hits, written_endpoints};
-use targets::{disk_json, target_of};
+use targets::target_of;
 use live_core::{CREATE_UNKNOWN, SWAP_ID, SWAP_UNKNOWN, count, get_warp_state, gw_module, gw_module_with, install_scout_lines, install_scout_runs, live_core, own_warp_tunnel, put_answers_5xx, run_get_warp, scout_done, scout_hit, scout_reject, scout_runs, start_stuck_search, unknown_place};
 use support::{edit_check, reg_disabled_json, reg_ok_json, set_check, tunnel_json};
 
@@ -77,7 +77,7 @@ const CORE_REFUSAL: &str = "NDMS отказал: unable to find interface";
 #[tokio::test]
 async fn get_warp_bad_saved_masking_is_invalid_input() {
     let h = gw_module("fv-gw-bad-mask", json!([])).await;
-    let mut data = disk_json(&h);
+    let mut data = h.disk::<Value>();
     data["config"]["awg"]["signatureProfile"] = json!("stun");
     std::fs::write(h.data(), data.to_string()).unwrap();
     install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);

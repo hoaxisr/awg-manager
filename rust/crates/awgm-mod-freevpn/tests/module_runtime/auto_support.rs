@@ -108,7 +108,7 @@ pub(super) async fn settled(h: &H, reads: &mut mpsc::UnboundedReceiver<Recorded>
 }
 
 pub(super) fn swap_items(h: &H) -> Vec<Value> {
-    disk_json(h)["swaps"][SWAP_ID]["items"].as_array().cloned().unwrap_or_default()
+    h.disk::<Value>()["swaps"][SWAP_ID]["items"].as_array().cloned().unwrap_or_default()
 }
 
 /// Подменный помощник, который отвечает `line`, когда откроют FIFO; отдаёт журнал и FIFO.

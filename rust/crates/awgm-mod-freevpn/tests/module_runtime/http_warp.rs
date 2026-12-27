@@ -320,7 +320,7 @@ async fn freevpn_http_api_end_to_end_warp() {
         "после сброса warpApiRoute запрос DELETE не должен привязываться к старому маршруту: {del_call}"
     );
     let disk_after_del: ModuleData =
-        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        h.disk();
     assert!(
         disk_after_del.pending_retire.is_empty(),
         "после успешного DELETE удалённый аккаунт убирается из pendingRetire"
@@ -363,7 +363,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         account: Some(primary.clone()),
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
 
     // 1. Успешный reuseAccount=false через HTTP (с переносом лицензии и сборкой CreateBody напрямую).
     let mut post_hits = h.hits("POST", "/tunnels");
@@ -430,7 +430,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         "при определённом отказе ядра временная регистрация должна быть снята"
     );
     let disk_after_400: ModuleData =
-        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        h.disk();
     assert!(
         disk_after_400.pending_create.is_none(),
         "при определённом отказе ядра pendingCreate должен быть снят с диска"
@@ -518,15 +518,10 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         }
         _ => (200, "{}".to_owned()),
     });
-    std::fs::write(
-        h2.data(),
-        serde_json::to_vec_pretty(&ModuleData {
+    h2.seed(&ModuleData {
             account: Some(sample_acct("p2", "tp2", [62u8; 32])),
             ..ModuleData::default()
-        })
-        .unwrap(),
-    )
-    .unwrap();
+        });
     let foreign_tunnels = json!([
         tunnel_json("t-forgn6", "User Created", "198.51.100.1:51820", None),
         tunnel_json("t-other6", "Other Mod", "198.51.100.2:51820", Some("hello")),
@@ -579,7 +574,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         "туннель не появился при перечитывании — временная регистрация должна откатиться"
     );
     let disk_after_amb1: ModuleData =
-        serde_json::from_slice(&std::fs::read(h2.data()).unwrap()).unwrap();
+        h2.disk();
     assert!(
         disk_after_amb1.owned.is_empty() && disk_after_amb1.tunnel_accounts.is_empty(),
         "чужие туннели без createdBy=freevpn не должны захватываться при поиске создания"
@@ -599,7 +594,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         .await;
     assert_eq!(s5, 502);
     let disk_mid: ModuleData =
-        serde_json::from_slice(&std::fs::read(h2.data()).unwrap()).unwrap();
+        h2.disk();
     assert_eq!(
         disk_mid.pending_create.as_ref().map(|p| p.account.id.as_str()),
         Some("amb-2")
@@ -641,9 +636,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         fifo_c.display()
     ));
     let crashed_acct = sample_acct("crash-ok", "tok-crash-ok", [63u8; 32]);
-    std::fs::write(
-        h3.data(),
-        serde_json::to_vec_pretty(&ModuleData {
+    h3.seed(&ModuleData {
             account: Some(sample_acct("prim-c", "tok-pc", [64u8; 32])),
             owned: vec!["t-oldaaa".into()],
             pending_create: Some(PendingCreate {
@@ -652,10 +645,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
             }),
             places: [("t-oldaaa".to_owned(), unknown_place("162.159.192.1:2408"))].into(),
             ..ModuleData::default()
-        })
-        .unwrap(),
-    )
-    .unwrap();
+        });
     let mut renamed =
         tunnel_json("t-renamd", "User Renamed It", "198.51.100.9:51820", Some("freevpn"));
     renamed["enabled"] = json!(false);
@@ -676,7 +666,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
     assert!(st3["owned"].as_array().unwrap().contains(&json!("t-renamd")));
     assert!(!st3["owned"].as_array().unwrap().contains(&json!("t-forgn5")));
     assert_eq!(st3["tunnelAccounts"][0]["tunnelId"], "t-renamd");
-    assert_eq!(disk_json(&h3)["places"]["t-renamd"]["colo"], "DME");
+    assert_eq!(h3.disk::<Value>()["places"]["t-renamd"]["colo"], "DME");
     assert_eq!(st3["tunnelAccounts"][0]["account"]["id"], "crash-ok");
     assert_eq!(m3.stop().await, exit::OK);
     assert!(
@@ -700,18 +690,13 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
         "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" > '{}'\nprintf '{{\"status\":204,\"headers\":{{}}}}\\n'\n",
         fifo_a.display()
     ));
-    std::fs::write(
-        h4.data(),
-        serde_json::to_vec_pretty(&ModuleData {
+    h4.seed(&ModuleData {
             pending_create: Some(PendingCreate {
                 account: sample_acct("crash-lost", "tok-lost", [65u8; 32]),
                 temp_created: true,
             }),
             ..ModuleData::default()
-        })
-        .unwrap(),
-    )
-    .unwrap();
+        });
     h4.fake.rule(
         "GET",
         "/tunnels",
@@ -781,7 +766,7 @@ async fn freevpn_client_disconnect_completes_mutations() {
     let (s_st, st) = h.get("/api/m/freevpn/state").await;
     assert_eq!(s_st, 200);
     assert_eq!(st["account"]["id"], "surv-1");
-    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let disk: ModuleData = h.disk();
     let old_acct = disk.account.unwrap();
     assert_eq!(old_acct.token, "tok-s1");
     let old_pub = old_acct.public_key.clone();
@@ -794,7 +779,7 @@ async fn freevpn_client_disconnect_completes_mutations() {
     assert_eq!(m_rot, "PATCH");
     assert!(u_rot.ends_with("/reg/surv-1"));
     let disk_pre_patch: ModuleData =
-        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        h.disk();
     assert_eq!(
         disk_pre_patch.account.unwrap().public_key,
         old_pub,
@@ -818,7 +803,7 @@ async fn freevpn_client_disconnect_completes_mutations() {
     let patch_body: Value = serde_json::from_str(patch_call["body"].as_str().unwrap()).unwrap();
     let expected_rot_pub = patch_body["key"].as_str().unwrap().to_owned();
     let disk_after_rot: ModuleData =
-        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        h.disk();
     let rot_acct = disk_after_rot.account.unwrap();
     assert_eq!(rot_acct.id, "surv-1");
     assert_eq!(rot_acct.public_key, expected_rot_pub);

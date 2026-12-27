@@ -9,11 +9,11 @@ pub(super) fn sample_account(id: &str, seed: [u8; 32]) -> WarpAccount {
 pub(super) const KILL_GRACE: Duration = Duration::from_millis(150);
 
 pub(super) fn save(d: &TmpDir, data: &ModuleData) {
-    std::fs::write(d.join("data/freevpn.json"), serde_json::to_vec_pretty(data).unwrap()).unwrap();
+    write_data(&d.join("data/freevpn.json"), data);
 }
 
 pub(super) fn saved(d: &TmpDir) -> ModuleData {
-    serde_json::from_slice(&std::fs::read(d.join("data/freevpn.json")).unwrap()).unwrap()
+    read_data(&d.join("data/freevpn.json"))
 }
 
 /// Скрипт вместо `awgm-warpscout`.

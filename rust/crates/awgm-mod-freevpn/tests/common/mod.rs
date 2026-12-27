@@ -5,6 +5,7 @@
 //! проходов `proton_worker`).
 
 pub mod account;
+pub mod disk;
 pub mod fetch;
 
 use std::io::{BufRead, BufReader, Write};
@@ -25,10 +26,13 @@ use awgm_proto::testkit::Recorded;
 use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc, watch};
 
+use disk::{read_data, write_data};
 use fetch::FakeReply;
 pub use fetch::FetchServer;
 
@@ -316,6 +320,16 @@ impl H {
         h.fake.rule("GET", "/tunnels", 200, json!([]));
         h.clock = Some(Arc::new(Mutex::new(now_unix)));
         h
+    }
+
+    /// Данные модуля на диске до старта (или между действиями).
+    pub fn seed(&self, data: &impl Serialize) {
+        write_data(&self.data(), data);
+    }
+
+    /// Что сейчас записано в файле данных.
+    pub fn disk<T: DeserializeOwned>(&self) -> T {
+        read_data(&self.data())
     }
 
     pub fn set_clock(&self, now_unix: i64) {

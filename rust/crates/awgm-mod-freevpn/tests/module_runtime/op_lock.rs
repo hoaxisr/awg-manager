@@ -55,9 +55,7 @@ async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
     let tun_newaaa = tunnel_json("t-newaaa", "WARP 1", "162.159.192.1:2408", Some("freevpn"));
     let tun_newaab = tunnel_json("t-newaab", "WARP 2", "162.159.192.2:2408", Some("freevpn"));
 
-    std::fs::write(
-        h.data(),
-        serde_json::to_vec_pretty(&ModuleData {
+    h.seed(&ModuleData {
             account: Some(sample_acct("prim-op", "tok-op", [71u8; 32])),
             owned: vec!["t-olddel".into()],
             tunnel_accounts: vec![TunnelAccount {
@@ -66,10 +64,7 @@ async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
                 account: sample_acct("old-del-acc", "tok-old-del", [72u8; 32]),
             }],
             ..ModuleData::default()
-        })
-        .unwrap(),
-    )
-    .unwrap();
+        });
     h.fake.rule("GET", "/tunnels", 200, json!([tun_olddel.clone()]));
 
     let post_step = Arc::new(AtomicUsize::new(0));
@@ -120,7 +115,7 @@ async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
     let create_task_1 = spawn_apply_create(h.sock(), "162.159.192.1:2408");
     assert_eq!(recv_timeout(&mut entered_rx, "PATCH фаза 1").await, "PATCH");
 
-    let disk_mid1: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let disk_mid1: ModuleData = h.disk();
     assert_eq!(
         disk_mid1.pending_create.as_ref().map(|p| p.account.id.as_str()),
         Some("in-flight-1"),
@@ -175,7 +170,7 @@ async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
         "converge не должен вызывать GET /tunnels, пока op_lock занят"
     );
     let disk_still1: ModuleData =
-        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        h.disk();
     assert_eq!(
         disk_still1.pending_create.as_ref().map(|p| p.account.id.as_str()),
         Some("in-flight-1"),
@@ -217,7 +212,7 @@ async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
         "tunnel.deleted не должен публиковать событие, пока op_lock занят"
     );
     let disk_still2: ModuleData =
-        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        h.disk();
     assert!(
         disk_still2.owned.iter().any(|id| id == "t-olddel"),
         "tunnel.deleted не должен менять данные, пока op_lock занят"
@@ -272,15 +267,10 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
             _ => (200, "{}".to_owned()),
         });
         let primary = sample_acct("prim-bl1", "tok-bl1", seed);
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 account: Some(primary),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule("GET", "/tunnels", 200, json!([]));
         h.fake.rule(
             "POST",
@@ -315,7 +305,7 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
             .await;
         assert_eq!(s_fail, 502);
         let disk_mid: ModuleData =
-            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+            h.disk();
         assert!(disk_mid.pending_create.is_some());
         assert!(disk_mid.owned.is_empty());
         assert!(disk_mid.tunnel_accounts.is_empty());
@@ -345,7 +335,7 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
             "регистрация живого туннеля не должна удаляться: {:?}",
             fs.calls()
         );
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert!(disk.pending_create.is_none());
         assert_eq!(disk.owned, vec!["t-liveaa"]);
         assert_eq!(disk.tunnel_accounts.len(), 1);
@@ -366,7 +356,7 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
             "ключ живого туннеля не должен перевыпускаться: {:?}",
             fs.calls()
         );
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert!(disk.pending_create.is_none());
         assert_eq!(disk.owned, vec!["t-liveaa"]);
         assert_eq!(m.stop().await, exit::OK);
@@ -392,7 +382,7 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
             "прежняя регистрация занята живым t-liveaa и не должна сниматься: {:?}",
             fs.calls()
         );
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert!(disk.pending_create.is_none());
         assert_eq!(disk.account.unwrap().id, "imp-bl1-new");
         assert_eq!(disk.tunnel_accounts.len(), 1);
@@ -417,7 +407,7 @@ async fn freevpn_pending_create_reconciled_before_account_ops_and_swap() {
             .await;
         assert_eq!(s, 200, "swap не должен давать ложный 403 not_owned: {v}");
         assert_eq!(v["endpoint"], "162.159.192.9:2408");
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert!(disk.pending_create.is_none());
         assert_eq!(disk.owned, vec!["t-liveaa"]);
         assert_eq!(m.stop().await, exit::OK);
@@ -469,15 +459,10 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
         old.has_token = false;
         old.imported = true;
         old.token_origin = TokenOrigin::Unknown;
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 account: Some(old),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule("GET", "/tunnels", 200, json!([]));
 
         let m = h.started().await;
@@ -490,7 +475,7 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
         );
 
         let disk_mid: ModuleData =
-            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+            h.disk();
         assert_eq!(
             disk_mid.pending_register.as_ref().map(|a| a.id.as_str()),
             Some("half-prim"),
@@ -504,7 +489,7 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
         // К моменту возврата `run()` отцепленный `spawn_op` обязан довести `cleanup_failed_new_registration`
         // и очистить уже подтверждённо удалённый черновик `pending_register`.
         let disk_after: ModuleData =
-            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+            h.disk();
         assert_eq!(
             disk_after.account.as_ref().map(|a| a.id.as_str()),
             Some("old-keep"),
@@ -544,15 +529,10 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
     old.imported = true;
     old.token_origin = TokenOrigin::Unknown;
     let old_pub = old.public_key.clone();
-    std::fs::write(
-        h.data(),
-        serde_json::to_vec_pretty(&ModuleData {
+    h.seed(&ModuleData {
             account: Some(old),
             ..ModuleData::default()
-        })
-        .unwrap(),
-    )
-    .unwrap();
+        });
     h.fake.rule("GET", "/tunnels", 200, json!([]));
 
     let m = h.started().await;
@@ -564,7 +544,7 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
         "PATCH"
     );
 
-    let disk_mid: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let disk_mid: ModuleData = h.disk();
     assert_eq!(
         disk_mid.account.as_ref().map(|a| a.id.as_str()),
         Some("old-keep"),
@@ -581,7 +561,7 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
     assert_eq!(m.stop().await, exit::OK);
 
     let disk_after: ModuleData =
-        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        h.disk();
     let kept = disk_after
         .account
         .expect("прежний рабочий аккаунт обязан сохраниться на диске");
@@ -614,7 +594,7 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
     assert_eq!(m2.stop().await, exit::OK);
 
     let disk_final: ModuleData =
-        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        h.disk();
     assert_eq!(disk_final.account.unwrap().id, "old-keep");
     assert!(disk_final.pending_register.is_none());
     assert!(disk_final.pending_retire.is_empty());

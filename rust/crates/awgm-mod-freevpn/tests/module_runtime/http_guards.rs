@@ -70,7 +70,7 @@ async fn get_warp_redacts_normalized_relay_url_and_blocks_account_mutations_via_
         account: Some(primary.clone()),
         ..ModuleData::default()
     };
-    std::fs::write(h2.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h2.seed(&init);
     h2.fake.rule("GET", "/tunnels", 200, json!([]));
 
     let m2 = h2.started().await;
@@ -138,7 +138,7 @@ async fn freevpn_stop_endpoints_respect_optional_run_id() {
         account: Some(primary),
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
     h.fake.rule("GET", "/tunnels", 200, json!([]));
 
     let m = h.started().await;
@@ -334,7 +334,7 @@ async fn freevpn_scan_account_abandoned_attempt_wakes_retire_worker() {
         account: Some(primary.clone()),
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
 
     // Два чужих туннеля с ключом primary -> фолбэк запрещён, сканер обязан заводить scanAccount.
     let mut t1 = tunnel_json("t-wakeaa", "ForeignA", "162.159.192.1:2408", None);
@@ -368,7 +368,7 @@ async fn freevpn_scan_account_abandoned_attempt_wakes_retire_worker() {
         "retire_worker должен был выполнить повторный DELETE для abandoned-scan-1"
     );
     let saved: ModuleData =
-        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        h.disk();
     assert!(
         saved.pending_retire.is_empty(),
         "после пробуждения retire_worker очередь pendingRetire должна опустеть: {:?}",
@@ -419,7 +419,7 @@ async fn freevpn_vlan_default_wan_ignores_default_route_warp_apply_ipv4_and_clea
         owned: vec!["t-vlnaaa".into()],
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
 
     // Работающий WARP-туннель с defaultRoute=true и адресом 172.16.0.2/32.
     let mut warp_def = tunnel_json("t-vlnaaa", "WARP Def", "162.159.192.1:2408", Some("freevpn"));
@@ -614,7 +614,7 @@ async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
         account: Some(primary),
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
 
     live_core(&h, "t-cnvaaa", json!([]), |_| true);
 
@@ -639,7 +639,7 @@ async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
     .unwrap();
 
     let mid_disk: ModuleData =
-        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        h.disk();
     assert_eq!(
         mid_disk.pending_create.as_ref().map(|p| p.account.id.as_str()),
         Some("gw-inflight-1")
@@ -654,7 +654,7 @@ async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
     // Если `skip_pending_create = false`, `converge` снёс бы `pendingCreate` в `pendingRetire`
     // и разбудил `retire_worker` на `DELETE /reg/gw-inflight-1`.
     let after_conv: ModuleData =
-        serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        h.disk();
     assert_eq!(
         after_conv
             .pending_create
@@ -740,7 +740,7 @@ async fn freevpn_converge_preserves_in_flight_scan_account_pending_register() {
         owned: vec!["t-cpraaa".into()],
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
 
     let mut own_tun = tunnel_json("t-cpraaa", "WARP Busy", "162.159.192.1:2408", Some("freevpn"));
     own_tun["publicKey"] = json!(primary_pub);
@@ -765,7 +765,7 @@ async fn freevpn_converge_preserves_in_flight_scan_account_pending_register() {
     .expect("таймаут ожидания PATCH scanAccount")
     .unwrap();
 
-    let mid: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let mid: ModuleData = h.disk();
     assert_eq!(
         mid.pending_register.as_ref().map(|p| p.id.as_str()),
         Some("sc-inflight-1")
@@ -776,7 +776,7 @@ async fn freevpn_converge_preserves_in_flight_scan_account_pending_register() {
     });
     wait_event_reason(&mut events_rx, "tunnel_changed").await;
 
-    let after_conv: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let after_conv: ModuleData = h.disk();
     assert_eq!(
         after_conv.pending_register.as_ref().map(|p| p.id.as_str()),
         Some("sc-inflight-1"),
@@ -807,7 +807,7 @@ async fn freevpn_converge_preserves_in_flight_scan_account_pending_register() {
     drop(scan_conn);
     wait_event_reason(&mut events_rx, "scan_finished").await;
 
-    let end: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let end: ModuleData = h.disk();
     assert_eq!(
         end.scan_account.as_ref().map(|a| a.id.as_str()),
         Some("sc-inflight-1")
@@ -874,7 +874,7 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
         pending_retire: vec![pending_same_key, sentinel],
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
     h.fake.rule("GET", "/tunnels", 200, json!([]));
 
     let m = h.started().await;

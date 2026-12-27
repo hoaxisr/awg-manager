@@ -253,7 +253,7 @@ async fn get_warp_swap_unknown_put_outcome_is_reported_as_fact() {
         let gw = get_warp_state(&h).await;
         assert_eq!((&gw["stage"], &gw["running"]), (&json!(want), &json!(false)), "{name}: {gw}");
         assert_eq!(gw["aborted"], false, "{name}");
-        let colo = disk_json(&h)["places"][SWAP_ID]["colo"].clone();
+        let colo = h.disk::<Value>()["places"][SWAP_ID]["colo"].clone();
         match want {
             "done" => {
                 assert_eq!(gw["result"]["endpoint"], "162.159.193.7:2408", "{name}");
@@ -295,7 +295,7 @@ async fn freevpn_apply_create_unknown_outcome_is_not_a_refusal() {
     assert_eq!((s, v["code"].as_str()), (502, Some("freevpn.outcome_unknown")), "{v}");
     assert_eq!(v["message"], CREATE_UNKNOWN);
     assert_eq!(count(&h, "POST", "/tunnels"), 1);
-    assert!(disk_json(&h)["pendingCreate"].is_object());
+    assert!(h.disk::<Value>()["pendingCreate"].is_object());
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -329,7 +329,7 @@ async fn get_warp_create_unknown_outcome_is_not_a_refusal() {
         );
         assert_eq!(gw["error"], CREATE_UNKNOWN);
         assert_eq!((&gw["running"], &gw["aborted"]), (&json!(false), &json!(false)));
-        assert!(disk_json(&h)["pendingCreate"].is_object());
+        assert!(h.disk::<Value>()["pendingCreate"].is_object());
         assert_eq!(m.stop().await, exit::OK);
     }
 }
@@ -354,7 +354,7 @@ async fn get_warp_swap_tunnel_deleted_during_put_leaves_no_place() {
     wait_event_reason(&mut events, "tunnel_deleted").await;
     core.release.notify_one();
     wait_event_reason(&mut events, "get_warp_finished").await;
-    assert!(disk_json(&h).get("places").is_none(), "{}", disk_json(&h));
+    assert!(h.disk::<Value>().get("places").is_none(), "{}", h.disk::<Value>());
     assert_eq!(m.stop().await, exit::OK);
 }
 

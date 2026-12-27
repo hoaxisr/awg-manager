@@ -148,16 +148,11 @@ async fn proton_item1_custom_to_free_and_foreign_server_not_added() {
             proton_used_servers(snap_check.tunnels(), Some(&acct), &[], &BTreeSet::new()).is_empty(),
             "сервер туннеля на старом ключе не должен переноситься в список Free"
         );
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-oldkaa".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -223,15 +218,10 @@ async fn proton_item13_tunnel_ownership_server_retention_second_tunnel_and_is_pr
         let (_, old_pub) = keypair_from_secret_bytes([22u8; 32]);
         let cur_pub = acct.public_key.clone();
         acct.old_keys = vec![old_pub.clone()];
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -278,15 +268,10 @@ async fn proton_item13_tunnel_ownership_server_retention_second_tunnel_and_is_pr
         let mut h = H::with_clock("fv-p-item13", 1_700_000_000).await;
         let initial = sample_free_proton(21, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let pub_key = initial.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(initial),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
 
         let refresh_round = Arc::new(AtomicUsize::new(0));
         let round_in = refresh_round.clone();
@@ -471,7 +456,7 @@ async fn proton_failed_checks_are_not_a_reason() {
     );
     h.fake.rule("GET", "/tunnels", 200, json!([tunnel]));
     let data = ModuleData { owned: vec![id.to_owned()], proton: Some(acct), ..ModuleData::default() };
-    std::fs::write(h.data(), serde_json::to_vec(&data).unwrap()).unwrap();
+    h.seed(&data);
     let fs = FetchServer::install(&mut h, |_| (503, json!({"Code": 503, "Error": "offline"}).to_string()));
     let mut ev_rx = h.hits("POST", "/events");
     let m = h.started().await;

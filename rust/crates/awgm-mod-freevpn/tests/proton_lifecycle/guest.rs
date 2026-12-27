@@ -418,7 +418,7 @@ async fn proton_b53_b54_item14_official_guest_flow_persistent_cert_and_renew_fla
         assert_eq!(cbs[1]["Renew"], true);
     }
 
-    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let disk: ModuleData = h.disk();
     let p = disk.proton.unwrap();
     assert_eq!(p.secrets.access_token, "guest-at-2");
     assert_eq!(p.secrets.refresh_token, "guest-rt-2");

@@ -143,7 +143,7 @@ async fn get_warp_working_mask_with_only_excluded_colos_stops_search() {
 /// Модуль, у которого в настройках маскировка прежних сборок: без сигнатуры, четыре пакета.
 async fn gw_module_with_old_masking(name: &str) -> H {
     let h = gw_module(name, json!([])).await;
-    let mut disk = disk_json(&h);
+    let mut disk = h.disk::<Value>();
     disk["config"]["awg"] =
         json!({"signatureProfile": "none", "jc": 4, "jmin": 40, "jmax": 70});
     std::fs::write(h.data(), disk.to_string()).unwrap();
@@ -652,12 +652,12 @@ async fn freevpn_generated_masking_is_told_from_own() {
     let own = json!({"signatureProfile": "custom", "jc": 4, "jmin": 40, "jmax": 70, "i1": "<b 0x01>"});
     assert_eq!(swap(json!({"awg": own})).await, false, "маскировка пользователя");
     assert_eq!(swap(json!({"protocol": "wg"})).await, true, "без маскировки");
-    assert_eq!(disk_json(&h)["masks"].as_object().unwrap().len(), 1);
+    assert_eq!(h.disk::<Value>()["masks"].as_object().unwrap().len(), 1);
 
     let mut events = h.hits("POST", "/events");
     h.fake.rule("GET", "/tunnels", 200, json!([]));
     h.fake.emit(CoreEvent::TunnelDeleted { id: "t-gwnew2".parse().unwrap() });
     wait_event_reason(&mut events, "tunnel_deleted").await;
-    assert!(disk_json(&h).get("masks").is_none());
+    assert!(h.disk::<Value>().get("masks").is_none());
     assert_eq!(m.stop().await, exit::OK);
 }

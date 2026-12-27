@@ -11,16 +11,11 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let mut h = H::with_clock("fv-p-item16a", 1_700_000_000).await;
         let acct = sample_free_proton(41, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-moveaa".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -70,7 +65,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let sent_priv = put_req.body["interface"]["privateKey"].as_str().unwrap();
         assert_eq!(public_key_of(sent_priv).unwrap(), new_pub);
 
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert_eq!(disk.proton.as_ref().unwrap().public_key, new_pub);
         assert!(disk.proton.unwrap().old_keys.is_empty());
         assert_eq!(m.stop().await, exit::OK);
@@ -82,16 +77,11 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let mut h = H::with_clock("fv-p-item16b", 1_700_000_000).await;
         let acct = sample_free_proton(42, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-partaa".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -226,16 +216,11 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let new_pub = acct.public_key.clone();
         let (_, old_pub) = keypair_from_secret_bytes([45u8; 32]);
         acct.old_keys = vec![old_pub.clone()];
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-alrdaa".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         // В ядре уже стоит `new_pub`!
         h.fake.rule(
             "GET",
@@ -264,7 +249,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
                 .all(|r| !(r.method == "PUT" && r.path.starts_with("/tunnels/"))),
             "для туннеля, у которого publicKey уже новый, PUT /tunnels не должен отправляться"
         );
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert_eq!(disk.proton.as_ref().unwrap().public_key, new_pub);
         assert!(disk.proton.unwrap().old_keys.is_empty());
         assert_eq!(m.stop().await, exit::OK);
@@ -277,16 +262,11 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let mut acct = sample_free_proton(46, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let (_, old_pub) = keypair_from_secret_bytes([47u8; 32]);
         acct.old_keys = vec![old_pub.clone()];
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-ownaaa".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -344,16 +324,11 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let mut acct = sample_free_proton(48, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let (_, old_pub) = keypair_from_secret_bytes([49u8; 32]);
         acct.old_keys = vec![old_pub.clone()];
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-mvaaaa".to_owned(), "t-mv2222".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -408,7 +383,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             vec!["/tunnels/t-mvaaaa".to_owned()],
             "после остановки второй туннель не должен переводиться"
         );
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert_eq!(disk.proton.unwrap().old_keys, vec![old_pub]);
     }
 
@@ -417,15 +392,10 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let mut h = H::with_clock("fv-p-item16c", 1_700_000_000).await;
         let acct = sample_free_proton(43, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule(
             "GET",
             "/tunnels",

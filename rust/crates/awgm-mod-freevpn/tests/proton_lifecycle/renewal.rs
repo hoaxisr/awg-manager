@@ -12,16 +12,11 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         let mut h = H::with_clock("fv-p-item15a", 1_700_600_100).await;
         let expired_acct = sample_free_proton(31, 1_700_600_000, 1_700_513_600, 1_700_000_000);
         let pub_key = expired_acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-expeaa".to_owned()],
                 proton: Some(expired_acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         mock_pppoe0_wan(&h);
         h.fake.rule(
             "GET",
@@ -182,7 +177,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
             ifname: "opkgtun0".to_owned(),
             dns: vec!["1.1.1.1".to_owned()],
         });
-        std::fs::write(h.data(), serde_json::to_vec_pretty(&data).unwrap()).unwrap();
+        h.seed(&data);
         let (_, warp_pub) = keypair_from_secret_bytes([35u8; 32]);
         let mut warp_tun = proton_tunnel_json(
             "t-warpaa",
@@ -263,15 +258,10 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
     {
         let mut h = H::with_clock("fv-p-item15b", 1_700_600_100).await;
         let dead_acct = sample_free_proton(32, 1_700_600_000, 1_700_513_600, 1_700_000_000);
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(dead_acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
 
         let fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
@@ -293,7 +283,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         let calls_after_stop = fs.calls().len();
         assert_eq!(calls_after_stop, 3, "cert(401) -> refresh(400) -> sessions(503)");
 
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert!(!disk.proton.unwrap().need_key.is_empty());
 
         // Даём `IfaceChanged` и `CoreEvent::Connected` и ЖДЁМ полного окончания прохода `proton_worker`.
@@ -320,16 +310,11 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         let mut h = H::with_clock("fv-p-item15c", 1_700_000_000).await;
         let acct = sample_free_proton(33, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-confaa".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -392,15 +377,10 @@ async fn proton_item15_one_shot_deadline_fires_once_and_no_24h_server_ttl() {
     let expires_at = now + 86_400;
     let mut h = H::with_clock("fv-p-deadline", now).await;
     let acct = sample_free_proton(71, expires_at, refresh_at, now - 48 * 3600);
-    std::fs::write(
-        h.data(),
-        serde_json::to_vec_pretty(&ModuleData {
+    h.seed(&ModuleData {
             proton: Some(acct),
             ..ModuleData::default()
-        })
-        .unwrap(),
-    )
-    .unwrap();
+        });
 
     let cert_calls = Arc::new(AtomicUsize::new(0));
     let cert_calls_in = cert_calls.clone();
@@ -502,16 +482,11 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
         let mut h = H::with_clock("fv-p-noloop-a", now).await;
         let acct = sample_free_proton(73, now + 10_000, now - 100, now);
         let pub_key = acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-noloop".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -588,16 +563,11 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
         let mut h = H::with_clock("fv-p-noloop-b", now).await;
         let acct = sample_free_proton(74, now - 1000, now - 2000, now);
         let pub_key = acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-noloop".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -684,15 +654,10 @@ async fn proton_b56_refresh_status_classification_and_strict_code_1000() {
         let mut h = H::with_clock(&format!("fv-p-cls-{refresh_status}"), 1_700_000_000).await;
         let acct = sample_free_proton(75, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let orig_pub = acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
 
         let fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
@@ -714,7 +679,7 @@ async fn proton_b56_refresh_status_classification_and_strict_code_1000() {
         assert_eq!(st_r, want_http);
         assert_eq!(fs.calls().len(), 2);
 
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert_eq!(disk.proton.unwrap().public_key, orig_pub);
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -723,15 +688,10 @@ async fn proton_b56_refresh_status_classification_and_strict_code_1000() {
     let mut h = H::with_clock("fv-p-code1000", 1_700_000_000).await;
     let mut acct = sample_free_proton(76, 1_700_600_000, 1_700_500_000, 1_700_000_000);
     acct.need_key = "требуется смена ключа".to_owned();
-    std::fs::write(
-        h.data(),
-        serde_json::to_vec_pretty(&ModuleData {
+    h.seed(&ModuleData {
             proton: Some(acct),
             ..ModuleData::default()
-        })
-        .unwrap(),
-    )
-    .unwrap();
+        });
     let _fs = FetchServer::install(&mut h, |req| {
         let url = req["url"].as_str().unwrap_or("");
         if url.ends_with("/vpn/v1/certificate") {

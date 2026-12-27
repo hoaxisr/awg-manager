@@ -13,16 +13,11 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         let mut h = H::with_clock("fv-p-busy-swap", 1_700_000_000).await;
         let acct = sample_free_proton(116, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let pub_k = acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-p2ffff".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         let tun = proton_tunnel_json(
             "t-p2ffff",
             "BusySwap",
@@ -95,7 +90,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         core.hold("-");
         core.release.notify_waiters();
         wait_event_reason(&mut ev_rx, "apply_swap").await;
-        let disk = proton_disk_json(&h);
+        let disk = h.disk::<Value>();
         assert!(disk.get("places").is_none(), "осиротевший places: {disk}");
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -106,16 +101,11 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         let mut acct = sample_free_proton(117, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let (_, old_pub) = keypair_from_secret_bytes([118u8; 32]);
         acct.old_keys = vec![old_pub.clone()];
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-p2gggg".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         let tun = proton_tunnel_json(
             "t-p2gggg",
             "BusyMove",
@@ -164,7 +154,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         core.release.notify_waiters();
         wait_event_reason(&mut ev_rx, "proton_tunnels_moved").await;
         assert_eq!(
-            proton_disk_json(&h)["places"]["t-p2gggg"],
+            h.disk::<Value>()["places"]["t-p2gggg"],
             json!({"colo": "Amsterdam", "endpoint": "203.0.113.10:51820", "since": 1_700_000_000})
         );
 
@@ -183,7 +173,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
             .await;
         assert_eq!(s_ok, 200, "{v_ok}");
         assert_eq!(
-            proton_disk_json(&h)["places"]["t-p2gggg"],
+            h.disk::<Value>()["places"]["t-p2gggg"],
             json!({"colo": "Tokyo", "endpoint": "203.0.113.20:51820", "since": 1_700_000_000})
         );
         assert_eq!(m.stop().await, exit::OK);
@@ -193,15 +183,10 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
     {
         let mut h = H::with_clock("fv-p-busy-create", 1_700_000_000).await;
         let acct = sample_free_proton(119, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule("GET", "/tunnels", 200, json!([]));
         h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-p2hhhh"}));
         let mut core = SilentCore::install(&mut h);
@@ -252,7 +237,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
         core.release.notify_waiters();
         wait_event_reason(&mut ev_rx, "apply_create").await;
         assert_eq!(
-            proton_disk_json(&h)["places"]["t-p2hhhh"],
+            h.disk::<Value>()["places"]["t-p2hhhh"],
             json!({"colo": "Amsterdam", "endpoint": "203.0.113.10:51820", "since": 1_700_000_000})
         );
         assert_eq!(m.stop().await, exit::OK);

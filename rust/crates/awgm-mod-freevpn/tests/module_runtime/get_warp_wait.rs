@@ -57,7 +57,7 @@ async fn get_warp_moves_to_next_hit_when_server_is_silent() {
             pairs(if swap { "PUT" } else { "POST" }, &THREE[..2])
         );
         let id = if swap { SWAP_ID } else { "t-gwnew2" };
-        let disk = disk_json(&h);
+        let disk = h.disk::<Value>();
         assert_eq!(disk["places"][id]["colo"], "ARN");
         // B69: в истории одна смена, а у созданного туннеля — ни одной.
         let log = &disk["swaps"][id];
@@ -96,7 +96,7 @@ async fn get_warp_gives_up_after_three_silent_servers() {
         assert_eq!(gw["result"]["tunnelId"], "t-gwnew2");
         assert_eq!(gw["result"]["endpoint"], *tried.last().unwrap());
         assert!(gw.get("fallbackHit").is_none(), "{gw}");
-        assert_eq!(disk_json(&h)["owned"], json!(["t-gwnew2"]), "туннель остаётся");
+        assert_eq!(h.disk::<Value>()["owned"], json!(["t-gwnew2"]), "туннель остаётся");
         assert_eq!(m.stop().await, exit::OK);
     }
 }
@@ -430,7 +430,7 @@ async fn get_warp_module_restart_keeps_the_tunnel() {
     assert_eq!((&gw["stage"], &gw["running"]), (&json!("idle"), &json!(false)), "{gw}");
     let t = target_of(&h, "t-gwnew2").await;
     assert_eq!(t["endpoint"], THREE[0], "{t}");
-    assert_eq!(disk_json(&h)["owned"], json!(["t-gwnew2"]));
+    assert_eq!(h.disk::<Value>()["owned"], json!(["t-gwnew2"]));
     assert_eq!(written_endpoints(&h), pairs("POST", &THREE[..1]));
     assert_eq!(count(&h, "DELETE", "/tunnels"), 0);
     assert_eq!(m.stop().await, exit::OK);
@@ -561,7 +561,7 @@ async fn get_warp_cancel_while_waiting_keeps_the_tunnel() {
         }
         assert_eq!(m.stop().await, exit::OK);
         assert_eq!(written_endpoints(&h), pairs("POST", &THREE[..1]));
-        assert_eq!(disk_json(&h)["owned"], json!(["t-gwnew2"]));
+        assert_eq!(h.disk::<Value>()["owned"], json!(["t-gwnew2"]));
     }
 }
 

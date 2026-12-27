@@ -17,15 +17,10 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let mut h = H::with_clock("fv-p-f11-savefail", 1_700_000_000).await;
         let orig = sample_free_proton(101, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let orig_pub = orig.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(orig),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         let _fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
@@ -42,7 +37,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
 
         let (st, _) = h.post("/api/m/freevpn/proton/connect", &json!({})).await;
         assert_eq!(st, 500);
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert_eq!(disk.proton.unwrap().public_key, orig_pub);
         std::fs::remove_dir_all(&part_dir).unwrap();
         assert_eq!(m.stop().await, exit::OK);
@@ -54,16 +49,11 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let mut h = H::with_clock("fv-p-f11-switch-fin", 1_700_000_000).await;
         let old_acct = sample_free_proton(102, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = old_acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-p2swpa".to_owned()],
                 proton: Some(old_acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -146,7 +136,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
             st_done["proton"].get("oldKeys").is_none(),
             "swap обязан очистить oldKeys после перевода последнего туннеля"
         );
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert!(disk.proton.as_ref().unwrap().old_keys.is_empty());
         assert_eq!(disk.proton.unwrap().public_key, new_pub);
         assert_eq!(m.stop().await, exit::OK);
@@ -158,16 +148,11 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let h = H::with_clock("fv-p-f11-imp-move", 1_700_000_000).await;
         let old_acct = sample_free_proton(103, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = old_acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-p2impa".to_owned()],
                 proton: Some(old_acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -216,16 +201,11 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let mut acct = sample_free_proton(105, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let (_, old_pub) = keypair_from_secret_bytes([106u8; 32]);
         acct.old_keys = vec![old_pub.clone()];
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-p2own2".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         let own_json = proton_tunnel_json(
             "t-p2own2",
             "OwnFree",
@@ -270,16 +250,11 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let mut h = H::with_clock("fv-p-f11-dead-auto", 1_700_600_100).await;
         let old_acct = sample_free_proton(107, 1_700_600_000, 1_700_513_600, 1_700_000_000);
         let old_pub = old_acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-p2ded2".to_owned()],
                 proton: Some(old_acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         mock_pppoe0_wan(&h);
         let own_json = proton_tunnel_json(
             "t-p2ded2",
@@ -340,9 +315,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
     //    не теряется и запускает повтор сразу после завершения текущей попытки.
     {
         let mut h = H::with_clock("fv-p-f11-during", 1_700_600_100).await;
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(sample_free_proton(
                     108,
                     1_700_600_000,
@@ -350,10 +323,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
                     1_700_000_000,
                 )),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         mock_pppoe0_wan(&h);
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
@@ -410,16 +380,11 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let mut acct = sample_free_proton(109, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let (_, old_pub) = keypair_from_secret_bytes([110u8; 32]);
         acct.old_keys = vec![old_pub.clone()];
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-p2mvd2".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         mock_pppoe0_wan(&h);
         h.fake.rule(
             "GET",
@@ -474,10 +439,6 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         );
         assert_eq!(m.stop().await, exit::OK);
     }
-}
-
-pub(super) fn proton_disk_json(h: &H) -> Value {
-    serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap()
 }
 
 pub(super) async fn proton_target_of(h: &H, id: &str) -> Value {

@@ -10,16 +10,11 @@ async fn proton_item16_down_server_fallback_and_delete_clears_bindings() {
     let mut h = H::with_clock("fv-p-downfb", 1_700_000_000).await;
     let acct = sample_free_proton(77, 1_700_600_000, 1_700_500_000, 1_700_000_000);
     let old_pub = acct.public_key.clone();
-    std::fs::write(
-        h.data(),
-        serde_json::to_vec_pretty(&ModuleData {
+    h.seed(&ModuleData {
             owned: vec!["t-downaa".to_owned()],
             proton: Some(acct),
             ..ModuleData::default()
-        })
-        .unwrap(),
-    )
-    .unwrap();
+        });
     h.fake.rule(
         "GET",
         "/tunnels",
@@ -83,7 +78,7 @@ async fn proton_item16_down_server_fallback_and_delete_clears_bindings() {
     h.fake.rule("GET", "/tunnels", 200, json!([]));
     let (st_del, _) = h.post("/api/m/freevpn/proton/delete", &json!({})).await;
     assert_eq!(st_del, 200);
-    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let disk: ModuleData = h.disk();
     assert!(disk.proton.is_none());
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -124,7 +119,7 @@ pub(super) fn get_warp_beside(h: &H, proton: ProtonAccount, warp_seed: u8, old_p
         proton: Some(proton),
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&data).unwrap()).unwrap();
+    h.seed(&data);
     let tun = proton_tunnel_json(id, name, old_pub, &b64_key(1), "203.0.113.10:51820", true, 1000);
     h.fake.rule("GET", "/tunnels", 200, json!([tun.clone()]));
     h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
@@ -172,17 +167,12 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
         let p_acct = sample_free_proton(81, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let p_pub = p_acct.public_key.clone();
         let w_acct = sample_warp_account(82);
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 account: Some(w_acct),
                 owned: vec!["t-prtgta".to_owned()],
                 proton: Some(p_acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
 
         let mut own_proton = proton_tunnel_json(
             "t-prtgta",
@@ -383,17 +373,12 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
         let p_acct = sample_free_proton(83, now + 3600, now - 60, now - 100);
         let w_acct = sample_warp_account(84);
         let w_pub = w_acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 account: Some(w_acct),
                 owned: vec!["t-warp74".to_owned()],
                 proton: Some(p_acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
 
         let mut warp_tun = proton_tunnel_json(
             "t-warp74",
@@ -516,7 +501,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
         assert!(urls.iter().any(|u| u.ends_with("/vpn/v1/certificate")));
         assert!(urls.iter().any(|u| u.ends_with("/reg")));
 
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert_eq!(disk.scan_account.unwrap().id, "scan-slot-84");
         assert_eq!(disk.proton.unwrap().cert_expires_unix, now + 86_400);
         assert_eq!(m.stop().await, exit::OK);

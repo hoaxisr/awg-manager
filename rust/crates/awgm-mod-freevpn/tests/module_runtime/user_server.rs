@@ -135,24 +135,24 @@ async fn converge_keeps_user_interval() {
 async fn swap_history_is_written() {
     let h = gw_module("fv-history", json!([own_warp_tunnel("162.159.192.1:2408")])).await;
     install_scout_lines(&h, &[scout_hit("162.159.193.7:2408", 20, "FRA", "DE")]);
-    let mut disk = disk_json(&h);
+    let mut disk = h.disk::<Value>();
     disk["owned"] = json!([SWAP_ID]);
     disk["places"] = json!({SWAP_ID: {"colo": "HEL", "endpoint": "162.159.192.1:2408"}});
     std::fs::write(h.data(), disk.to_string()).unwrap();
     let m = h.started().await;
     let gw = run_get_warp(&h, json!({"targetId": SWAP_ID})).await;
     assert_eq!(gw["stage"], "done", "{gw}");
-    let log = disk_json(&h)["swaps"][SWAP_ID].clone();
+    let log = h.disk::<Value>()["swaps"][SWAP_ID].clone();
     let at = log["items"][0]["at"].as_u64().unwrap();
     assert!(at > 1_700_000_000, "{log}");
     let first = json!({"at": at, "auto": false, "oldEndpoint": "162.159.192.1:2408",
         "newEndpoint": "162.159.193.7:2408", "oldColo": "HEL", "colo": "FRA", "pingMs": 20});
     assert_eq!(log, json!({"total": 1, "items": [first]}));
-    assert_eq!(disk_json(&h)["places"][SWAP_ID]["since"], at);
+    assert_eq!(h.disk::<Value>()["places"][SWAP_ID]["since"], at);
 
     // Перепишем время, чтобы увидеть, что вторая запись его не трогает.
     assert_eq!(m.stop().await, exit::OK);
-    let mut disk = disk_json(&h);
+    let mut disk = h.disk::<Value>();
     disk["places"][SWAP_ID]["since"] = json!(5);
     std::fs::write(h.data(), disk.to_string()).unwrap();
     let m = h.started().await;
@@ -160,12 +160,12 @@ async fn swap_history_is_written() {
     same["awg"] = json!({"jc": 5});
     let (s, v) = h.post("/api/m/freevpn/apply", &same).await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(disk_json(&h)["swaps"][SWAP_ID]["total"], 1);
-    assert_eq!(disk_json(&h)["places"][SWAP_ID]["since"], 5);
+    assert_eq!(h.disk::<Value>()["swaps"][SWAP_ID]["total"], 1);
+    assert_eq!(h.disk::<Value>()["places"][SWAP_ID]["since"], 5);
 
     let (s, v) = h.post("/api/m/freevpn/apply", &swap_to("162.159.192.9:2408", "ARN")).await;
     assert_eq!(s, 200, "{v}");
-    let log = disk_json(&h)["swaps"][SWAP_ID].clone();
+    let log = h.disk::<Value>()["swaps"][SWAP_ID].clone();
     assert_eq!((&log["total"], &log["items"][0]), (&json!(2), &first));
     assert_eq!((&log["items"][1]["oldColo"], &log["items"][1]["colo"]), (&json!("FRA"), &json!("ARN")));
     assert_eq!(log["items"][1].get("pingMs"), None);
@@ -182,7 +182,7 @@ async fn deleted_tunnel_drops_swaps_and_switch() {
         let h = gw_module(&format!("fv-drop-swaps-{by_event}"), list).await;
         let log = json!({"total": 7, "items": [{"at": 5, "auto": true, "cause": "no_link",
             "oldEndpoint": "a", "newEndpoint": "b", "verdict": "not_working"}]});
-        let mut disk = disk_json(&h);
+        let mut disk = h.disk::<Value>();
         disk["owned"] = json!([SWAP_ID, "t-keepaa"]);
         disk["swaps"] = json!({SWAP_ID: log.clone(), "t-keepaa": log.clone()});
         disk["autoswapOff"] = json!([SWAP_ID, "t-keepaa"]);
@@ -190,11 +190,11 @@ async fn deleted_tunnel_drops_swaps_and_switch() {
         let mut events = h.hits("POST", "/events");
         let m = h.started().await;
         if by_event {
-            assert_eq!(disk_json(&h)["swaps"][SWAP_ID], log);
+            assert_eq!(h.disk::<Value>()["swaps"][SWAP_ID], log);
             h.fake.emit(CoreEvent::TunnelDeleted { id: SWAP_ID.parse().unwrap() });
             wait_event_reason(&mut events, "tunnel_deleted").await;
         }
-        let disk = disk_json(&h);
+        let disk = h.disk::<Value>();
         assert_eq!(disk["swaps"], json!({"t-keepaa": log}), "{by_event}");
         assert_eq!(disk["autoswapOff"], json!(["t-keepaa"]), "{by_event}");
         assert_eq!(m.stop().await, exit::OK);

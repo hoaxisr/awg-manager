@@ -19,15 +19,10 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
         let mut h = H::with_clock("fv-p-man-part-needkey", 1_700_600_100).await;
         let mut acct = sample_free_proton(144, 1_700_600_000, 1_700_513_600, 1_700_000_000);
         acct.need_key = "ключ больше не действует — нажмите «Сменить ключ»".to_owned();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         mock_pppoe0_wan(&h);
 
         let cert_calls = Arc::new(AtomicUsize::new(0));
@@ -133,15 +128,10 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
     {
         let mut h = H::with_clock("fv-p-man-part-renfail", 1_700_600_100).await;
         let acct = sample_free_proton(145, 1_700_600_000, 1_700_513_600, 1_700_000_000);
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         mock_pppoe0_wan(&h);
 
         let cert_calls = Arc::new(AtomicUsize::new(0));

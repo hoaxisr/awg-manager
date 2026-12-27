@@ -16,7 +16,7 @@ pub(super) async fn switch(h: &H, id: &str, enabled: bool) -> (u16, Value) {
 
 /// Правит файл данных до старта модуля.
 pub(super) fn edit_disk(h: &H, edit: impl FnOnce(&mut Value)) {
-    let mut disk = disk_json(h);
+    let mut disk = h.disk::<Value>();
     edit(&mut disk);
     std::fs::write(h.data(), disk.to_string()).unwrap();
 }
@@ -81,7 +81,7 @@ async fn foreign_warp_absent() {
         let (s, v) = switch(&h, id, false).await;
         assert_eq!((s, &v["code"]), (400, &json!("freevpn.invalid_input")), "{id}: {v}");
     }
-    assert_eq!(disk_json(&h).get("autoswapOff"), None);
+    assert_eq!(h.disk::<Value>().get("autoswapOff"), None);
     h.fake.emit(CoreEvent::TunnelDeleted { id: SWAP_ID.parse().unwrap() });
     wait_event_reason(&mut events, "tunnel_deleted").await;
     assert_eq!(autoswap_rows(&h).await, Vec::<Value>::new());
@@ -105,7 +105,7 @@ async fn switch_persists_and_publishes() {
     assert_eq!(autoswap_rows(&h).await[0]["enabled"], false);
     let (s, v) = switch(&h, SWAP_ID, true).await;
     assert_eq!((s, &v["enabled"]), (200, &json!(true)), "{v}");
-    assert_eq!(disk_json(&h).get("autoswapOff"), None);
+    assert_eq!(h.disk::<Value>().get("autoswapOff"), None);
     assert_eq!(m.stop().await, exit::OK);
 }
 

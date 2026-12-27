@@ -15,9 +15,7 @@ async fn proton_f1_custom_to_free_logicals_fail_keeps_old_keys_until_free_list_l
     let cust_ep = "198.51.100.77:51820";
     let free_ep = "203.0.113.88:51820";
 
-    std::fs::write(
-        h.data(),
-        serde_json::to_vec_pretty(&ModuleData {
+    h.seed(&ModuleData {
             owned: vec!["t-f2cust".to_owned()],
             proton: Some(ProtonAccount {
                 source: ProtonSource::Custom,
@@ -43,10 +41,7 @@ async fn proton_f1_custom_to_free_logicals_fail_keeps_old_keys_until_free_list_l
                 },
             }),
             ..ModuleData::default()
-        })
-        .unwrap(),
-    )
-    .unwrap();
+        });
     mock_pppoe0_wan(&h);
     h.fake.rule(
         "GET",
@@ -187,7 +182,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
             ifname: "eth3".to_owned(),
             dns: vec!["1.1.1.1".to_owned()],
         });
-        std::fs::write(h.data(), serde_json::to_vec_pretty(&data).unwrap()).unwrap();
+        h.seed(&data);
         h.fake.rule("GET", "/ndms/interfaces", 200, ndms_json.clone());
         h.fake.rule(
             "GET",
@@ -251,9 +246,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
     // после успешного продления (в спокойном состоянии) `IfaceChanged` не вызывает `GET /tunnels`.
     {
         let mut h = H::with_clock("fv-p-f4-vlan-idle", 1_700_600_100).await;
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(sample_free_proton(
                     94,
                     1_700_600_000,
@@ -261,10 +254,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
                     1_700_000_000,
                 )),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule("GET", "/ndms/interfaces", 200, ndms_json);
         h.fake.rule("GET", "/ndms/rci/show/ip/route", 200, json!([]));
         h.fake.rule(
@@ -356,9 +346,7 @@ async fn proton_f6_f7_f8_broken_disk_no_auto_swap_save_failure_and_scan_key_conf
     // 1 (F6, `TestProtonMaintain_FailedRegistrationWithBrokenDisk` + `TestProtonRefresh_ClearsNeedKey`).
     {
         let mut h = H::with_clock("fv-p-f6-disk", 1_700_600_100).await;
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(sample_free_proton(
                     95,
                     1_700_600_000,
@@ -366,10 +354,7 @@ async fn proton_f6_f7_f8_broken_disk_no_auto_swap_save_failure_and_scan_key_conf
                     1_700_000_000,
                 )),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
 
         let recover = Arc::new(AtomicUsize::new(0));
         let recover_in = recover.clone();
@@ -407,7 +392,7 @@ async fn proton_f6_f7_f8_broken_disk_no_auto_swap_save_failure_and_scan_key_conf
         assert_eq!(calls_after, 3);
 
         // Даже при пустом `need_key` на диске in-memory `no_auto` блокирует автоповторы.
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         assert!(disk.proton.unwrap().need_key.is_empty());
         h.fake.emit(CoreEvent::Connected {
             core_version: awgm_proto::VERSION.to_owned(),
@@ -440,16 +425,11 @@ async fn proton_f6_f7_f8_broken_disk_no_auto_swap_save_failure_and_scan_key_conf
         let (_, old_pub) = keypair_from_secret_bytes([97u8; 32]);
         acct.old_keys = vec![old_pub.clone()];
         let new_pub = acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-f6swpa".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule(
             "GET",
             "/tunnels",

@@ -10,15 +10,10 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     let mut h = H::with_clock("fv-p-places", 1_700_000_000).await;
     let init_acct = sample_free_proton(111, 1_700_600_000, 1_700_500_000, 1_700_000_000);
     let init_pub = init_acct.public_key.clone();
-    std::fs::write(
-        h.data(),
-        serde_json::to_vec_pretty(&ModuleData {
+    h.seed(&ModuleData {
             proton: Some(init_acct),
             ..ModuleData::default()
-        })
-        .unwrap(),
-    )
-    .unwrap();
+        });
     h.fake.rule("GET", "/tunnels", 200, json!([]));
     h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-p2aaaa"}));
     h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
@@ -92,7 +87,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     assert_eq!(t["colo"], "Amsterdam");
     assert!(t.get("loc").is_none(), "{t}");
     assert_eq!(
-        proton_disk_json(&h)["places"]["t-p2aaaa"],
+        h.disk::<Value>()["places"]["t-p2aaaa"],
         json!({"colo": "Amsterdam", "endpoint": "203.0.113.10:51820", "since": 1_700_000_000})
     );
 
@@ -114,7 +109,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     assert_eq!(t["colo"], "Tokyo");
     assert!(t.get("loc").is_none(), "{t}");
     assert_eq!(
-        proton_disk_json(&h)["places"]["t-p2aaaa"],
+        h.disk::<Value>()["places"]["t-p2aaaa"],
         json!({"colo": "Tokyo", "endpoint": "203.0.113.20:51820", "since": 1_700_000_000})
     );
 
@@ -135,7 +130,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     assert_eq!(t["colo"], "New York");
     assert!(t.get("loc").is_none(), "{t}");
     assert_eq!(
-        proton_disk_json(&h)["places"]["t-p2aaaa"],
+        h.disk::<Value>()["places"]["t-p2aaaa"],
         json!({"colo": "New York", "endpoint": "203.0.113.30:51820", "since": 1_700_000_000})
     );
 
@@ -156,7 +151,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     assert!(t.get("colo").is_none(), "прежний город не должен остаться: {t}");
     assert!(t.get("loc").is_none(), "{t}");
     assert_eq!(
-        proton_disk_json(&h)["places"]["t-p2aaaa"],
+        h.disk::<Value>()["places"]["t-p2aaaa"],
         json!({"colo": "New York", "endpoint": "203.0.113.30:51820", "since": 1_700_000_000})
     );
 
@@ -186,9 +181,9 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     });
     wait_event_reason(&mut ev_rx, "tunnel_deleted").await;
     assert!(
-        proton_disk_json(&h).get("places").is_none(),
+        h.disk::<Value>().get("places").is_none(),
         "{}",
-        proton_disk_json(&h)
+        h.disk::<Value>()
     );
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -213,15 +208,10 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
         let h = H::with_clock(&format!("fv-p-cr5xx-{case_name}"), 1_700_000_000).await;
         let acct = sample_free_proton(113, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let pub_k = acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         h.fake.rule("GET", "/tunnels", 200, json!([]));
         h.fake.rule(
             "POST",
@@ -289,7 +279,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
             "applied" => {
                 assert_eq!(v["tunnelId"], "t-p2cccc");
                 assert_eq!(
-                    proton_disk_json(&h)["places"]["t-p2cccc"],
+                    h.disk::<Value>()["places"]["t-p2cccc"],
                     json!({"colo": "Amsterdam", "endpoint": "203.0.113.10:51820", "since": 1_700_000_000})
                 );
             }
@@ -297,7 +287,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
                 assert_eq!(v["message"], CREATE_UNKNOWN);
                 assert!(!v["message"].as_str().unwrap().contains("raw core"));
             }
-            _ => assert!(proton_disk_json(&h).get("places").is_none()),
+            _ => assert!(h.disk::<Value>().get("places").is_none()),
         }
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -339,16 +329,11 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
         let h = H::with_clock(&format!("fv-p-sw5xx-{case_name}"), 1_700_000_000).await;
         let acct = sample_free_proton(114, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let pub_k = acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-p2dddd".to_owned()],
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         let initial_tun = proton_tunnel_json(
             "t-p2dddd",
             "ProtonSwap",
@@ -418,7 +403,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
             assert_eq!(v["message"], SWAP_UNKNOWN, "{case_name}");
             assert!(!v["message"].as_str().unwrap().contains("raw core"));
         }
-        let place_colo = proton_disk_json(&h)["places"]["t-p2dddd"]["colo"].clone();
+        let place_colo = h.disk::<Value>()["places"]["t-p2dddd"]["colo"].clone();
         assert_eq!(
             place_colo,
             if case_name == "applied" { json!("Tokyo") } else { Value::Null },
@@ -443,16 +428,11 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
         let mut h = H::with_clock(&format!("fv-p-mv5xx-{case_name}"), 1_700_000_000).await;
         let old_acct = sample_free_proton(115, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = old_acct.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 owned: vec!["t-p2eeee".to_owned()],
                 proton: Some(old_acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         let tun_old = proton_tunnel_json(
             "t-p2eeee",
             "MoveUnknown",
@@ -544,7 +524,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
                 assert_eq!(s, 200, "{v}");
                 assert!(v.get("oldKeys").is_none(), "{v}");
                 assert_eq!(
-                    proton_disk_json(&h)["places"]["t-p2eeee"],
+                    h.disk::<Value>()["places"]["t-p2eeee"],
                     json!({"colo": "Tokyo", "endpoint": "203.0.113.20:51820", "since": 1_700_000_000})
                 );
             }

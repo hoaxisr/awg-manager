@@ -2,10 +2,6 @@
 
 use super::*;
 
-pub(super) fn disk_json(h: &H) -> Value {
-    serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap()
-}
-
 /// Туннель `id` из `GET /targets`.
 pub(super) async fn target_of(h: &H, id: &str) -> Value {
     let (s, v) = h.get("/api/m/freevpn/targets").await;
@@ -28,7 +24,7 @@ async fn freevpn_targets_report_place_of_owned_tunnel() {
         account: Some(sample_acct("place-prim", "tok-place", [91u8; 32])),
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec(&init).unwrap()).unwrap();
+    h.seed(&init);
     h.fake.rule("GET", "/tunnels", 200, json!([]));
     h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-plcaaa"}));
     h.fake.rule("PUT", "/tunnels/t-plcaaa", 204, Value::Null);
@@ -170,7 +166,7 @@ async fn freevpn_apply_swap_unknown_put_outcome_is_checked_once() {
         }
         assert_eq!(count(&h, "PUT", "/tunnels"), 1, "{name}");
         assert_eq!(count(&h, "GET", "/tunnels") - reads, 2, "{name}: снимок до и после PUT");
-        let place = disk_json(&h)["places"][SWAP_ID]["colo"].clone();
+        let place = h.disk::<Value>()["places"][SWAP_ID]["colo"].clone();
         assert_eq!(place, if name == "applied" { "FRA" } else { "" }, "{name}");
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -205,7 +201,7 @@ async fn freevpn_place_removed_with_tunnel() {
         ]),
     );
     let m = h.started().await;
-    assert_eq!(disk_json(&h)["places"].as_object().unwrap().len(), 2);
+    assert_eq!(h.disk::<Value>()["places"].as_object().unwrap().len(), 2);
 
     let mut events = h.hits("POST", "/events");
     h.fake.rule("GET", "/tunnels", 200, json!([kept]));
@@ -214,7 +210,7 @@ async fn freevpn_place_removed_with_tunnel() {
     });
     wait_event_reason(&mut events, "tunnel_deleted").await;
     assert_eq!(
-        disk_json(&h)["places"],
+        h.disk::<Value>()["places"],
         json!({"t-plcccc": {"colo": "FRA", "endpoint": "162.159.192.2:2408", "since": 0}})
     );
     assert_eq!(m.stop().await, exit::OK);
@@ -222,7 +218,7 @@ async fn freevpn_place_removed_with_tunnel() {
     // Второй туннель удалён, пока модуль стоял.
     h.fake.rule("GET", "/tunnels", 200, json!([]));
     let m = h.started().await;
-    assert!(disk_json(&h).get("places").is_none(), "{}", disk_json(&h));
+    assert!(h.disk::<Value>().get("places").is_none(), "{}", h.disk::<Value>());
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -279,7 +275,7 @@ async fn freevpn_config_exclude_colos_default_patch_and_empty() {
         .post("/api/m/freevpn/config", &json!({"awg": {"jc": 8}}))
         .await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(disk_json(&h)["config"].get("autoRename"), None);
+    assert_eq!(h.disk::<Value>()["config"].get("autoRename"), None);
     assert_eq!(m.stop().await, exit::OK);
 }
 

@@ -50,7 +50,7 @@ async fn freevpn_items_1_2_retire_after_ready_and_on_tunnel_deleted() {
     };
     initial.config.warp_api_route =
         Some(FetchRoute::new("opkgtun3", &["1.1.1.1".to_owned()]).unwrap());
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&initial).unwrap()).unwrap();
+    h.seed(&initial);
 
     h.fake.rule(
         "GET",
@@ -125,7 +125,7 @@ async fn freevpn_items_1_2_retire_after_ready_and_on_tunnel_deleted() {
     assert_eq!(state["account"]["id"], "primary-keep");
     assert_eq!(state["owned"], json!([]));
     assert_eq!(state["tunnelAccounts"], json!([]));
-    let disk_done: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let disk_done: ModuleData = h.disk();
     assert!(
         disk_done.pending_retire.is_empty(),
         "после подтверждённого DELETE очередь pendingRetire на диске должна быть пуста"
@@ -151,7 +151,7 @@ async fn freevpn_b18_key_used_by_foreign_tunnels() {
         account: Some(acct.clone()),
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
     let foreign = |id, name, by| {
         let mut t = tunnel_json(id, name, "198.51.100.1:51820", by);
         t["publicKey"] = json!(acct.public_key);
@@ -222,7 +222,7 @@ async fn freevpn_tunnel_changed_does_not_repeat_failed_delete() {
         }],
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
     h.fake.rule(
         "GET",
         "/tunnels",
@@ -251,7 +251,7 @@ async fn freevpn_tunnel_changed_does_not_repeat_failed_delete() {
     // Старт модуля и удалённый туннель — по запросу на основной и запасной хосты.
     assert_eq!(stuck, 4);
     assert_eq!(m.stop().await, exit::OK);
-    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let disk: ModuleData = h.disk();
     assert_eq!(disk.pending_retire.len(), 1);
     assert_eq!(disk.pending_retire[0].id, "stuck");
 }
@@ -283,7 +283,7 @@ async fn freevpn_import_and_create_retire_stale_registrations() {
             }],
             ..ModuleData::default()
         };
-        std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        h.seed(&init);
         let live = tunnel_json("t-stale2", "WARP", "162.159.192.1:2408", Some("freevpn"));
         h.fake.rule("GET", "/tunnels", 200, json!([live]));
         h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-newaa2"}));
@@ -340,7 +340,7 @@ async fn freevpn_deleted_right_after_changed_is_not_lost() {
         pending_retire: vec![held.clone()],
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
     let mut manual = tunnel_json("t-manua2", "Manual", "198.51.100.1:51820", None);
     manual["publicKey"] = json!(held.public_key);
     h.fake.rule("GET", "/tunnels", 200, json!([manual]));
@@ -387,7 +387,7 @@ async fn apply_retires_via_request_route(action: &str) {
         owned: vec!["t-ownaa2".into()],
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
     let own = tunnel_json("t-ownaa2", "WARP", "162.159.192.9:2408", Some("freevpn"));
     h.fake.rule("GET", "/tunnels", 200, json!([own]));
     h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-newaa2"}));
@@ -417,7 +417,7 @@ async fn freevpn_request_route_survives_ready_window() {
         account: Some(sample_acct("prim", "tok-prim", [84u8; 32])),
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
     let mut events_rx = h.hits("POST", "/events");
     let m = h.spawn();
     recv_timeout(&mut core.held, "POST /ready").await;
@@ -465,7 +465,7 @@ async fn freevpn_leftover_registration_retired_via_request_route() {
         let (status, _) = h.post("/api/m/freevpn/account/register", &json!({})).await;
         assert_ne!(status, 200);
         let disk: ModuleData =
-            serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+            h.disk();
         assert_eq!(disk.pending_register.as_ref().unwrap().id, "left");
 
         broken.store(false, Ordering::SeqCst);
@@ -508,7 +508,7 @@ async fn freevpn_stop_does_not_wait_for_silent_core() {
             }],
             ..ModuleData::default()
         };
-        std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        h.seed(&init);
         let live = tunnel_json("t-silent", "WARP", "162.159.192.1:2408", Some("freevpn"));
         h.fake.rule("GET", "/tunnels", 200, json!([live]));
         let mut events_rx = h.hits("POST", "/events");
@@ -566,7 +566,7 @@ async fn freevpn_burst_of_deleted_does_not_multiply_deletes() {
             .collect(),
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
     let live = own.map(|(t, _)| tunnel_json(t, t, "162.159.192.1:2408", Some("freevpn")));
     h.fake.rule("GET", "/tunnels", 200, json!(live));
     let mut events_rx = h.hits("POST", "/events");
@@ -612,7 +612,7 @@ async fn freevpn_foreign_tunnel_holds_retire_until_deleted() {
             .collect()
     };
     let pending = |h: &H| -> Vec<String> {
-        let d: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let d: ModuleData = h.disk();
         d.pending_retire.iter().map(|a| a.id.clone()).collect()
     };
     let by_office = sample_acct("by-office", "tok-b", [71u8; 32]);
@@ -634,7 +634,7 @@ async fn freevpn_foreign_tunnel_holds_retire_until_deleted() {
         ],
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
     let foreign = |id, name, by, key: &str| {
         let mut t = tunnel_json(id, name, "198.51.100.1:51820", by);
         t["publicKey"] = json!(key);
@@ -712,7 +712,7 @@ async fn freevpn_conf_import_revives_registration_waiting_for_retire() {
         pending_retire: vec![waiting.clone(), sample_acct("last", "tok-l", [96u8; 32])],
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
     let mut events_rx = h.hits("POST", "/events");
     let m = h.started().await;
     recv_timeout(&mut entered, "DELETE /reg/waiting").await;
@@ -731,7 +731,7 @@ async fn freevpn_conf_import_revives_registration_waiting_for_retire() {
     let (status, v) = h.post("/api/m/freevpn/account/import", &body).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(m.stop().await, exit::OK);
-    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let disk: ModuleData = h.disk();
     let got = disk.account.as_ref().unwrap();
     assert_eq!((got.id.as_str(), got.token.as_str()), ("waiting", "tok-w"));
     assert_eq!((got.license.as_str(), got.account_type.as_str()), ("LIC-W", "unlimited"));
@@ -774,7 +774,7 @@ async fn freevpn_key_is_checked_before_each_delete() {
         ],
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
     awgm_proto::log::take_lines();
     let mut events_rx = h.hits("POST", "/events");
     let m = h.started().await;
@@ -789,7 +789,7 @@ async fn freevpn_key_is_checked_before_each_delete() {
         .map(|c| c["url"].as_str().unwrap().rsplit('/').next().unwrap())
         .collect();
     assert_eq!(deleted, ["first", "last"]);
-    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let disk: ModuleData = h.disk();
     let left: Vec<&str> = disk.pending_retire.iter().map(|a| a.id.as_str()).collect();
     assert_eq!(left, ["by-office", "second"]);
     let lines = awgm_proto::log::take_lines();
@@ -823,7 +823,7 @@ async fn freevpn_core_failure_skips_retire_and_keeps_records() {
         ],
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    h.seed(&init);
     let live = |id| tunnel_json(id, "WARP", "162.159.192.1:2408", Some("freevpn"));
     h.fake.rule("GET", "/tunnels", 200, json!([live("t-first2"), live("t-second")]));
     let mut events_rx = h.hits("POST", "/events");
@@ -855,7 +855,7 @@ async fn freevpn_core_failure_skips_retire_and_keeps_records() {
         "{lines:?}"
     );
     assert_eq!(m.stop().await, exit::OK);
-    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let disk: ModuleData = h.disk();
     assert_eq!(disk.pending_retire.len(), 1);
     assert_eq!(disk.pending_retire[0].id, "first");
 }

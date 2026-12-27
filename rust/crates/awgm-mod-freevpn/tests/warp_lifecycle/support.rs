@@ -73,8 +73,7 @@ pub(super) fn open_store(dir: &TmpDir, initial: Option<&ModuleData>) -> (PathBuf
 }
 
 pub(super) fn read_disk_data(path: &Path) -> ModuleData {
-    let raw = std::fs::read(path).expect("файл данных должен существовать на диске");
-    serde_json::from_slice(&raw).expect("валидный JSON файла данных")
+    read_data(path)
 }
 
 pub(super) fn reg_ok_json(id: &str, token: &str, warp_enabled: bool, account_type: &str, license: &str) -> String {

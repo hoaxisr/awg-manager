@@ -348,7 +348,7 @@ async fn unknown_put_is_remembered() {
         });
         let m = h.started().await;
         let mut events = h.hits("POST", "/events");
-        let known = |h: &H| [disk_json(h)["places"].clone(), disk_json(h)["masks"].clone()];
+        let known = |h: &H| [h.disk::<Value>()["places"].clone(), h.disk::<Value>()["masks"].clone()];
         let before = known(&h);
         goes_down(&h, SWAP_ID);
         wait_event_reason(&mut events, "get_warp_finished").await;
@@ -376,7 +376,7 @@ async fn unknown_put_is_remembered() {
             assert_eq!(last["exclude_endpoints"], json!([THREE[0]]));
         } else {
             assert_eq!((&item["oldEndpoint"], &item["newEndpoint"]), (&json!(OLD), &json!(THREE[1])));
-            assert_eq!((swap_items(&h).len(), &disk_json(&h)["swaps"][SWAP_ID]["total"]), (1, &json!(1)));
+            assert_eq!((swap_items(&h).len(), &h.disk::<Value>()["swaps"][SWAP_ID]["total"]), (1, &json!(1)));
             assert_eq!(last["exclude_endpoints"], json!([THREE[0], OLD]));
         }
         assert_eq!(m.stop().await, exit::OK);
@@ -421,7 +421,7 @@ async fn unknown_second_put_keeps_the_first() {
             "{item}"
         );
         assert_eq!((item.get("unsure"), item.get("closed")), (None, None), "{item}");
-        assert_eq!(disk_json(&h)["swaps"][SWAP_ID]["total"], 1);
+        assert_eq!(h.disk::<Value>()["swaps"][SWAP_ID]["total"], 1);
         assert_eq!(m.stop().await, exit::OK);
     }
 }
@@ -442,7 +442,7 @@ async fn refused_put_leaves_no_trace() {
             let row = auto_end(&h, &mut events).await;
             assert_eq!((&row["lastAttempt"]["result"], &row["total"]), (&json!("failed"), &json!(0)), "{row}");
         }
-        assert_eq!(disk_json(&h).get("swaps"), None);
+        assert_eq!(h.disk::<Value>().get("swaps"), None);
         assert_eq!(scout_runs(&log)[1]["exclude_endpoints"], json!([OLD]));
         assert_eq!(m.stop().await, exit::OK);
     }

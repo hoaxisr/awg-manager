@@ -47,7 +47,7 @@ async fn moved_module(name: &str) -> (H, PathBuf) {
 
 /// Туннель и всё, что модуль о нём помнит, — как до операции.
 fn assert_moved_back(h: &H, disk: &Value) {
-    assert_eq!(disk_json(h), *disk);
+    assert_eq!(h.disk::<Value>(), *disk);
     let t = h.tunnels.lock().unwrap()[0].clone();
     assert_eq!((&t["peer"]["endpoint"], &t["interface"]["awg"]["jc"]), (&json!(OLD), &json!(3)));
     assert_eq!(t["check"]["settings"]["excludeColos"], json!(["DME", "LED"]));
@@ -60,7 +60,7 @@ fn assert_moved_back(h: &H, disk: &Value) {
 async fn moved_server_returns_if_none_answers() {
     let (h, log) = moved_module("fv-auto-moved").await;
     let m = h.started().await;
-    let disk = disk_json(&h);
+    let disk = h.disk::<Value>();
     let mut events = h.hits("POST", "/events");
     moves_to_skipped_city(&h);
     let row = auto_end(&h, &mut events).await;
@@ -97,7 +97,7 @@ async fn lost_answer_to_the_return() {
             }
         });
         let m = h.started().await;
-        let disk = disk_json(&h);
+        let disk = h.disk::<Value>();
         let mut events = h.hits("POST", "/events");
         moves_to_skipped_city(&h);
         auto_end(&h, &mut events).await;
@@ -105,7 +105,7 @@ async fn lost_answer_to_the_return() {
         if applied {
             assert_moved_back(&h, &disk);
         } else {
-            let now = disk_json(&h);
+            let now = h.disk::<Value>();
             assert_eq!(now["places"][SWAP_ID]["endpoint"], THREE[2]);
             assert_eq!((&now["swaps"][SWAP_ID]["total"], swap_items(&h).len()), (&json!(10), 1));
         }
@@ -120,7 +120,7 @@ async fn switch_off_returns_moved_server() {
     let (mut h, _) = moved_module("fv-auto-moved-off").await;
     h.waits.connect = WAIT_FOREVER;
     let m = h.started().await;
-    let mut disk = disk_json(&h);
+    let mut disk = h.disk::<Value>();
     disk["autoswapOff"] = json!([SWAP_ID]);
     let mut events = h.hits("POST", "/events");
     let mut puts = h.hits("PUT", "/tunnels");
@@ -129,7 +129,7 @@ async fn switch_off_returns_moved_server() {
     first_hit_placed(&h, &mut events).await;
     assert_eq!(switch(&h, SWAP_ID, false).await.0, 200);
     recv_timeout(&mut puts, "возврат").await;
-    while disk_json(&h) != disk {
+    while h.disk::<Value>() != disk {
         recv_timeout(&mut events, "возврат записан").await;
     }
     assert_moved_back(&h, &disk);
@@ -226,7 +226,7 @@ async fn user_masking_survives_the_operation() {
             assert_eq!(body["interface"].is_object(), n <= at, "поправил на {edited}: {n}");
         }
         assert_eq!(h.tunnels.lock().unwrap()[0]["interface"]["awg"]["jc"], 77);
-        assert_eq!(disk_json(&h).get("masks"), None, "маскировка больше не от модуля");
+        assert_eq!(h.disk::<Value>().get("masks"), None, "маскировка больше не от модуля");
         assert_eq!(m.stop().await, exit::OK);
     }
 }
@@ -349,7 +349,7 @@ async fn register_preempts_auto() {
     wait_event_reason(&mut events, "get_warp_stage").await;
     let (s, v) = h.post("/api/m/freevpn/account/register", &json!({})).await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(disk_json(&h)["account"]["id"], "new-reg");
+    assert_eq!(h.disk::<Value>()["account"]["id"], "new-reg");
     assert_eq!(m.stop().await, exit::OK);
 }
 

@@ -104,7 +104,7 @@ pub(super) async fn gw_module_with(
         places,
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec(&init).unwrap()).unwrap();
+    h.seed(&init);
     live_core(&h, "t-gwnew2", tunnels, answers);
     h
 }

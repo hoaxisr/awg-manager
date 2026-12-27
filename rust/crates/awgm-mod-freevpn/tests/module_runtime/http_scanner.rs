@@ -41,7 +41,7 @@ async fn freevpn_scanner_items_8_9_11_12_http_e2e() {
         owned: vec!["t-own223".into()],
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&initial).unwrap()).unwrap();
+    h.seed(&initial);
 
     let mut own_tun = tunnel_json("t-own223", "WARP", "162.159.192.1:2408", Some("freevpn"));
     own_tun["link"] = json!({"ndms": "OpkgTun3", "kernel": "opkgtun3"});
@@ -435,7 +435,7 @@ async fn freevpn_get_warp_adaptive_masking_and_occupied_key_second_tunnel() {
         owned: vec!["t-own224".into()],
         ..ModuleData::default()
     };
-    std::fs::write(h.data(), serde_json::to_vec_pretty(&initial).unwrap()).unwrap();
+    h.seed(&initial);
 
     let mut own_tun = tunnel_json("t-own224", "WARP FRA", "162.159.192.1:2408", Some("freevpn"));
     own_tun["publicKey"] = json!(primary_pub);

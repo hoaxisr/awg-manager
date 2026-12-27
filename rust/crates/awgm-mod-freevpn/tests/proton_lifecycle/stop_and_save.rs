@@ -53,7 +53,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         h.wait_worker_pass(p0 + 1).await;
         assert_eq!(fs.calls().len(), 4, "sessions + credentialless + cert + 1 failed logicals");
 
-        let disk_mid: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk_mid: ModuleData = h.disk();
         let p_mid = disk_mid.proton.expect("аккаунт обязан сохраниться до /logicals");
         assert_eq!(p_mid.secrets.uid, "u17a");
         assert_eq!(p_mid.cert_expires_unix, expires_at);
@@ -65,7 +65,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         tokio::time::resume();
 
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
-        let disk_done: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk_done: ModuleData = h.disk();
         assert_eq!(disk_done.proton.unwrap().servers.len(), 1);
         assert_eq!(sessions.load(Ordering::SeqCst), 1);
         assert_eq!(m.stop().await, exit::OK);
@@ -76,15 +76,10 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     {
         let mut h = H::with_clock("fv-p-stop-refresh", 1_700_000_000).await;
         let acct = sample_free_proton(52, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         mock_pppoe0_wan(&h);
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
@@ -124,7 +119,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
             .unwrap();
         assert_eq!(code, exit::OK);
 
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         let p = disk.proton.unwrap();
         assert_eq!(p.secrets.access_token, "at-grace-5s");
         assert_eq!(p.secrets.refresh_token, "rt-grace-5s");
@@ -134,15 +129,10 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     {
         let mut h = H::with_clock("fv-p-stop-bounded", 1_700_000_000).await;
         let acct = sample_free_proton(53, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         mock_pppoe0_wan(&h);
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
@@ -196,15 +186,10 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     {
         let mut h = H::with_clock("fv-p-tok-mem", 1_700_000_000).await;
         let acct = sample_free_proton(55, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
 
         let _fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
@@ -240,7 +225,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
             .await;
         assert_eq!(st_cfg, 200);
 
-        let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk: ModuleData = h.disk();
         let p = disk.proton.unwrap();
         assert_eq!(
             p.secrets.access_token, "at-mem-ok",
@@ -258,15 +243,10 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     {
         let mut h = H::with_clock("fv-p-lock-wait", 1_700_000_000).await;
         let acct = sample_free_proton(56, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(acct),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
         mock_pppoe0_wan(&h);
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
@@ -369,7 +349,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
 
         gate.release();
         wait_event_reason(&mut ev_rx, "proton_connected").await;
-        let disk_done: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+        let disk_done: ModuleData = h.disk();
         assert_eq!(disk_done.proton.as_ref().unwrap().secrets.uid, "u-disc");
         assert_eq!(disk_done.proton.as_ref().unwrap().cert_expires_unix, 1_700_777_000i64);
         assert_eq!(m.stop().await, exit::OK);
@@ -379,15 +359,10 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         let mut h = H::with_clock("fv-p-item8-stop", 1_700_000_000).await;
         let working = sample_free_proton(54, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let working_pub = working.public_key.clone();
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
+        h.seed(&ModuleData {
                 proton: Some(working),
                 ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
+            });
 
         let (cert_tx, mut cert_rx) = mpsc::unbounded_channel::<()>();
         let gate = Gate::new();
@@ -431,15 +406,10 @@ async fn proton_b55_b59_import_custom_no_session_delete_and_warp_isolation() {
     let h = H::with_clock("fv-p-iso", 1_700_000_000).await;
     let warp_acct = sample_acct("warp-iso", "tok-iso", [61; 32]);
     let warp_priv = warp_acct.private_key.clone();
-    std::fs::write(
-        h.data(),
-        serde_json::to_vec_pretty(&ModuleData {
+    h.seed(&ModuleData {
             account: Some(warp_acct),
             ..ModuleData::default()
-        })
-        .unwrap(),
-    )
-    .unwrap();
+        });
     let m = h.started().await;
 
     // Конфликт ключа с WARP при импорте Proton -> 409 freevpn.key_in_use.
@@ -526,7 +496,7 @@ async fn proton_b55_b59_import_custom_no_session_delete_and_warp_isolation() {
     assert_eq!(st_del, 200, "delete failed: {v_del}");
     assert_eq!(v_del["deleted"], true);
 
-    let disk: ModuleData = serde_json::from_slice(&std::fs::read(h.data()).unwrap()).unwrap();
+    let disk: ModuleData = h.disk();
     assert!(disk.proton.is_none());
     assert_eq!(m.stop().await, exit::OK);
 }
