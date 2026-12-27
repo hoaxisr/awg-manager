@@ -9,6 +9,7 @@ const TEXTS: Record<string, () => string> = {
 	pending: m.address_err_pending,
 	interfaces_empty: m.address_err_interfaces_empty,
 	interface_unknown: m.address_err_interface_unknown,
+	interface_unread: m.address_err_interface_unread,
 	interface_external: m.address_err_interface_external,
 	interface_no_address: m.address_err_interface_no_address,
 	port_busy: m.address_err_port_busy,
