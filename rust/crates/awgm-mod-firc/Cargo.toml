@@ -3,6 +3,9 @@ name = "awgm-mod-firc"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
@@ -20,5 +23,5 @@ futures-core = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 awgm-proto = { path = "../awgm-proto", features = ["testkit"] }
-awgm-devkit = { path = "../awgm-devkit" }
+awgm-devkit = { path = "../awgm-devkit", features = ["rig"] }
 tokio = { version = "1", features = ["macros", "test-util"] }

@@ -216,6 +216,7 @@ mod tests {
     use super::*;
     use crate::ndms::bus::tests::{listen, send_saved, sock_path};
     use crate::testutil::TmpDir;
+    use awgm_devkit::soon as within;
     use std::time::Duration;
     use tokio::sync::{mpsc, oneshot};
 
@@ -238,10 +239,6 @@ mod tests {
         assert!(parse(&["--nope"]).is_none());
         assert!(parse(&["--rci"]).is_none());
         assert!(parse(&["--rci", "не-адрес"]).is_none());
-    }
-
-    async fn within<T>(f: impl Future<Output = T>) -> T {
-        tokio::time::timeout(Duration::from_secs(10), f).await.expect("не дождались")
     }
 
     // I-1: `ndms watch` рядом с работающим `serve` — отказ на старте; скрипты не ставятся,

@@ -61,9 +61,10 @@ impl Saver {
 
 #[cfg(test)]
 mod tests {
+    use awgm_devkit::soon as within;
     use tokio::time::Instant;
 
-    use super::super::tests::{Reply, down_bus, fake_rci, up, within};
+    use super::super::tests::{Reply, down_bus, fake_rci, up};
     use super::super::{SAVE_FALLBACK, spawn};
     use super::*;
 

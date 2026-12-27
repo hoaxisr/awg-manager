@@ -448,6 +448,7 @@ pub(crate) mod tests {
     use std::task::{Context, Poll};
     use std::time::Duration;
 
+    pub(crate) use awgm_devkit::soon;
     use axum::Router;
     use axum::response::sse::{self, Sse};
     use axum::routing::{any, get};
@@ -809,11 +810,6 @@ pub(crate) mod tests {
         assert_eq!((s, v["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("module_unavailable")), "{v}");
         assert_eq!(v["details"]["state"], "running", "{v}");
         x.fin().await;
-    }
-
-    /// Граница ожидания: без неё зависший туннель — вечный тест, а не красный.
-    pub(crate) async fn soon<F: Future>(f: F) -> F::Output {
-        tokio::time::timeout(Duration::from_secs(10), f).await.expect("не дождались")
     }
 
     /// API на порту, как в ядре: с допуском; соединения и задача приёма.

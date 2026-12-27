@@ -1,25 +1,28 @@
 //! Тесты рабочего асинхронного пути Cloudflare WARP (`warp_http` + `warp` + `fetch` + `data`)
 //! через настоящий `FetchClient` (без мок-трейтов `WarpTransport` и `TunnelDirectory`).
 
+#[path = "common/account.rs"]
+mod account;
+#[path = "common/fetch.rs"]
+mod fetch;
+
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use awgm_devkit::TmpDir;
+use awgm_devkit::{TmpDir, executable, pipe_line};
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData, PendingCreate, read_store};
 use awgm_mod_freevpn::fetch::{FetchClient, FetchError, FetchRequest, FetchRoute};
 use awgm_mod_freevpn::warp::{
     self, API_BASE_ALT, API_BASE_PRIMARY, ApplyRequest, AwgParams, AwgParamsPatch, ConfOptions,
     ConfigPatch, ExportRequest, LicenseWarning, Protocol, PublicTokenOrigin, RegisterRequest,
-    TargetMode, TokenOrigin, TunnelAccount, TunnelRef, WARP_PEER_PUBLIC_KEY, WarpAccount,
+    TargetMode, TokenOrigin, TunnelAccount, TunnelRef, WARP_PEER_PUBLIC_KEY,
 };
 use awgm_mod_freevpn::warp_http::{self, CreateNewParams, RegisterParams, WARP_API_TIMEOUT_SEC};
 use awgm_proto::tunnel::TunnelState;
+use account::sample_acct;
 use awgm_store::StoreHandle;
+use fetch::{FakeReply, FetchServer};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -32,150 +35,47 @@ struct RecordedCall {
     timeout_sec: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
-enum FakeReply {
-    Http { status: u16, body: String },
-    Exit { code: u8, stderr: String },
+/// Отказ самого `awgm-fetch`.
+fn exit(code: u8, stderr: &str) -> FakeReply {
+    FakeReply { code, stdout: String::new(), stderr: format!("{stderr}\n") }
 }
 
-impl FakeReply {
-    fn ok(status: u16, body: impl Into<String>) -> Self {
-        Self::Http {
-            status,
-            body: body.into(),
-        }
-    }
-
-    fn exit(code: u8, stderr: impl Into<String>) -> Self {
-        Self::Exit {
-            code,
-            stderr: stderr.into(),
+impl From<&Value> for RecordedCall {
+    fn from(val: &Value) -> Self {
+        let headers = val["headers"].as_object().into_iter().flatten();
+        RecordedCall {
+            method: val["method"].as_str().unwrap_or_default().to_owned(),
+            url: val["url"].as_str().unwrap_or_default().to_owned(),
+            headers: headers
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.to_ascii_lowercase(), s.to_owned())))
+                .collect(),
+            body: val["body"].as_str().unwrap_or_default().to_owned(),
+            timeout_sec: val["timeoutSec"].as_u64(),
         }
     }
 }
 
-type ResponderFn = dyn Fn(&RecordedCall) -> FakeReply + Send + Sync;
-
-/// Настоящий `FetchClient`, работающий с фейковым скриптом `awgm-fetch` через пару POSIX FIFO.
+/// Настоящий `FetchClient` перед фейковым `awgm-fetch`.
 struct FakeFetch {
-    _dir: TmpDir,
     client: FetchClient,
-    calls: Arc<Mutex<Vec<RecordedCall>>>,
-    wake_req: Option<std::fs::File>,
-    worker: Option<std::thread::JoinHandle<()>>,
+    server: FetchServer,
+    _dir: TmpDir,
 }
 
 impl FakeFetch {
-    fn new<F>(name: &str, responder: F) -> Self
-    where
-        F: Fn(&RecordedCall) -> FakeReply + Send + Sync + 'static,
-    {
+    fn new(name: &str, responder: impl Fn(&RecordedCall) -> FakeReply + Send + 'static) -> Self {
         Self::with_stop(name, None, responder)
     }
 
-    fn with_stop<F>(name: &str, stop: Option<watch::Receiver<bool>>, responder: F) -> Self
-    where
-        F: Fn(&RecordedCall) -> FakeReply + Send + Sync + 'static,
-    {
+    fn with_stop(
+        name: &str,
+        stop: Option<watch::Receiver<bool>>,
+        responder: impl Fn(&RecordedCall) -> FakeReply + Send + 'static,
+    ) -> Self {
         let dir = TmpDir::new(name);
-        let req_fifo = dir.join("req.fifo");
-        let resp_fifo = dir.join("resp.fifo");
-        for fifo in [&req_fifo, &resp_fifo] {
-            let status = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
-            assert!(status.success(), "mkfifo failed");
-        }
-
-        let req_rw = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&req_fifo)
-            .expect("open req.fifo");
-        let wake_req = req_rw.try_clone().expect("clone req.fifo");
-        let mut resp_rw = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&resp_fifo)
-            .expect("open resp.fifo");
-
-        let script = write_script(
-            &dir,
-            "fake-fetch.sh",
-            &format!(
-                "#!/bin/sh\n\
-                 IFS= read -r line\n\
-                 printf '%s\\n' \"$line\" > '{}'\n\
-                 IFS= read -r rdir < '{}'\n\
-                 if [ -s \"$rdir/stderr\" ]; then cat \"$rdir/stderr\" >&2; fi\n\
-                 if [ -s \"$rdir/stdout\" ]; then cat \"$rdir/stdout\"; fi\n\
-                 IFS= read -r code < \"$rdir/code\"\n\
-                 exit \"$code\"\n",
-                req_fifo.display(),
-                resp_fifo.display()
-            ),
-        );
-
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let calls_in = calls.clone();
-        let reply_root = dir.join("replies");
-        std::fs::create_dir(&reply_root).unwrap();
-        let responder: Box<ResponderFn> = Box::new(responder);
-        let seq = AtomicUsize::new(1);
-
-        let worker = std::thread::spawn(move || {
-            let br = BufReader::new(req_rw);
-            for line in br.lines() {
-                let Ok(line) = line else { break };
-                if line == "__DONE__" {
-                    break;
-                }
-                let val: Value = serde_json::from_str(&line).expect("HttpRequest JSON");
-                let headers = val["headers"]
-                    .as_object()
-                    .map(|obj| {
-                        obj.iter()
-                            .filter_map(|(k, v)| {
-                                v.as_str().map(|s| (k.to_ascii_lowercase(), s.to_owned()))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let call = RecordedCall {
-                    method: val["method"].as_str().unwrap_or_default().to_owned(),
-                    url: val["url"].as_str().unwrap_or_default().to_owned(),
-                    headers,
-                    body: val["body"].as_str().unwrap_or_default().to_owned(),
-                    timeout_sec: val["timeoutSec"].as_u64(),
-                };
-                calls_in.lock().unwrap().push(call.clone());
-                let reply = responder(&call);
-
-                let n = seq.fetch_add(1, Ordering::Relaxed);
-                let rdir = reply_root.join(format!("r{n}"));
-                std::fs::create_dir(&rdir).unwrap();
-                match reply {
-                    FakeReply::Http { status, body } => {
-                        let head = json!({"status": status, "headers": {}}).to_string();
-                        std::fs::write(rdir.join("stdout"), format!("{head}\n{body}")).unwrap();
-                        std::fs::write(rdir.join("code"), "0\n").unwrap();
-                    }
-                    FakeReply::Exit { code, stderr } => {
-                        std::fs::write(rdir.join("stderr"), format!("{stderr}\n")).unwrap();
-                        std::fs::write(rdir.join("code"), format!("{code}\n")).unwrap();
-                    }
-                }
-                let _ = writeln!(resp_rw, "{}", rdir.display());
-                let _ = resp_rw.flush();
-            }
-        });
-
-        let client = FetchClient::new(Some(script), stop);
-        Self {
-            _dir: dir,
-            client,
-            calls,
-            wake_req: Some(wake_req),
-            worker: Some(worker),
-        }
+        let server = FetchServer::start(&dir, move |req| responder(&req.into()));
+        let client = FetchClient::new(Some(server.script.clone()), stop);
+        Self { client, server, _dir: dir }
     }
 
     fn client(&self) -> &FetchClient {
@@ -183,22 +83,7 @@ impl FakeFetch {
     }
 
     fn calls(&self) -> Vec<RecordedCall> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
-impl Drop for FakeFetch {
-    fn drop(&mut self) {
-        if let Some(mut f) = self.wake_req.take() {
-            let _ = f.write_all(b"__DONE__\n");
-            let _ = f.flush();
-        }
-        if let Some(handle) = self.worker.take() {
-            let res = handle.join();
-            if !std::thread::panicking() {
-                res.expect("поток FakeFetch завершился с паникой");
-            }
-        }
+        self.server.calls().iter().map(RecordedCall::from).collect()
     }
 }
 
@@ -235,41 +120,9 @@ fn reg_ok_json(id: &str, token: &str, warp_enabled: bool, account_type: &str, li
     .to_string()
 }
 
-fn sample_official_account(id: &str, token: &str, seed: [u8; 32]) -> WarpAccount {
-    let (priv_k, pub_k) = warp::keypair_from_secret_bytes(seed);
-    WarpAccount {
-        id: id.to_owned(),
-        token: token.to_owned(),
-        private_key: priv_k,
-        public_key: pub_k,
-        peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
-        address_v4: "172.16.0.2".to_owned(),
-        address_v6: String::new(),
-        client_id: "AQID".to_owned(),
-        account_type: "free".to_owned(),
-        warp_plus: false,
-        license_unverified: false,
-        has_token: true,
-        imported: false,
-        license: String::new(),
-        created_at_unix: 100,
-        token_origin: TokenOrigin::Official,
-    }
-}
-
-/// Исполняемый файл пишет `install`: дескриптор записи этого процесса попал бы в чужой `fork`
-/// параллельного теста и дал бы ETXTBSY при запуске.
 fn write_script(dir: &TmpDir, name: &str, body: &str) -> PathBuf {
-    let src = dir.join(format!("{name}.src"));
     let path = dir.join(name);
-    std::fs::write(&src, body).unwrap();
-    let status = Command::new("install")
-        .arg("-m755")
-        .arg(&src)
-        .arg(&path)
-        .status()
-        .expect("install -m755");
-    assert!(status.success(), "install -m755 failed");
+    executable(&path, body);
     path
 }
 
@@ -394,8 +247,8 @@ async fn warp_b1_b2_b4_register_flow_and_malformed_rollback() {
 #[tokio::test]
 async fn warp_item5_new_registration_and_create_fallback_to_alt_host() {
     for (label, primary_reply) in [
-        ("network", FakeReply::exit(10, "connection reset by peer")),
-        ("tls", FakeReply::exit(14, "certificate verify failed")),
+        ("network", exit(10, "connection reset by peer")),
+        ("tls", exit(14, "certificate verify failed")),
         ("403", FakeReply::ok(403, "blocked")),
         ("429", FakeReply::ok(429, "rate")),
         ("503", FakeReply::ok(503, "unavailable")),
@@ -438,13 +291,13 @@ async fn warp_item5_new_registration_and_create_fallback_to_alt_host() {
     // То же при создании отдельного аккаунта для нового туннеля (`apply create`, reuseAccount=false).
     let cdir = TmpDir::new("fv-alt-create-s");
     let init = ModuleData {
-        account: Some(sample_official_account("main-1", "tok-main", [4u8; 32])),
+        account: Some(sample_acct("main-1", "tok-main", [4u8; 32])),
         ..ModuleData::default()
     };
     let (cpath, cstore) = open_store(&cdir, Some(&init));
     let cfetch = FakeFetch::new("fv-alt-create-f", |call| {
         if call.url == format!("{API_BASE_PRIMARY}/reg") {
-            FakeReply::exit(10, "dial tcp: timeout")
+            exit(10, "dial tcp: timeout")
         } else if call.url == format!("{API_BASE_ALT}/reg") {
             FakeReply::ok(
                 200,
@@ -617,7 +470,7 @@ async fn warp_retired_draft_is_not_queued_again() {
 
     let d2 = TmpDir::new("fv-dr-create-s");
     let init = ModuleData {
-        account: Some(sample_official_account("prim", "tok-prim", [72u8; 32])),
+        account: Some(sample_acct("prim", "tok-prim", [72u8; 32])),
         ..ModuleData::default()
     };
     let (p2, st2) = open_store(&d2, Some(&init));
@@ -665,7 +518,7 @@ async fn warp_retired_draft_is_not_queued_again() {
 //   у Cloudflare не снимается.
 #[tokio::test]
 async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
-    let mut old = sample_official_account("old-1", "tok-old", [8u8; 32]);
+    let mut old = sample_acct("old-1", "tok-old", [8u8; 32]);
     old.warp_plus = true;
     old.account_type = "unlimited".to_owned();
     old.license = "PAID-LIC-123".to_owned();
@@ -864,7 +717,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     );
     let f_tls = FakeFetch::new("fv-rot-tls-f", |call| {
         assert_eq!(call.method, "PATCH");
-        FakeReply::exit(14, "certificate verify failed")
+        exit(14, "certificate verify failed")
     });
     let err_tls = warp_http::register_account(
         f_tls.client(),
@@ -910,7 +763,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     );
     let f_net = FakeFetch::new("fv-rot-net-f", |call| {
         assert_eq!(call.method, "PATCH");
-        FakeReply::exit(10, "connection reset by peer")
+        exit(10, "connection reset by peer")
     });
     let err_net = warp_http::register_account(
         f_net.client(),
@@ -968,7 +821,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     for (n, reply, code) in [
         (0u8, FakeReply::ok(403, "rejected"), "freevpn.upstream_error"),
         (1, FakeReply::ok(429, "rate limited"), "freevpn.rate_limited"),
-        (2, FakeReply::exit(14, "tls handshake failed"), "freevpn.upstream_error"),
+        (2, exit(14, "tls handshake failed"), "freevpn.upstream_error"),
     ] {
         let dir = TmpDir::new(&format!("fv-rot-rep-{n}-s"));
         let (path, store) = open_store(&dir, Some(&mid3c));
@@ -1242,7 +1095,7 @@ async fn warp_b6_b7_relay_guard_and_no_token_leak() {
         "https://relay.example/v0a4005"
     );
 
-    let mut existing = sample_official_account("orig-1", "SECRET-OFFICIAL-TOK", [11u8; 32]);
+    let mut existing = sample_acct("orig-1", "SECRET-OFFICIAL-TOK", [11u8; 32]);
     existing.warp_plus = true;
     existing.account_type = "unlimited".to_owned();
     existing.license = "PAID-DO-NOT-LEAK".to_owned();
@@ -1385,7 +1238,7 @@ async fn warp_b8_b9_b10_item7_import_with_token_allows_license_and_delete() {
 // (запись после PUT до GET, повтор GET на запасном хосте, unverified при сбое) и LicenseWarning.
 #[tokio::test]
 async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
-    let mut initial_acct = sample_official_account("lic-dev", "lic-tok", [15u8; 32]);
+    let mut initial_acct = sample_acct("lic-dev", "lic-tok", [15u8; 32]);
     initial_acct.license = "EXISTING-KEY".to_owned();
     initial_acct.warp_plus = true;
     initial_acct.account_type = "unlimited".to_owned();
@@ -1543,7 +1396,7 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
 #[tokio::test]
 async fn warp_b13_b14_set_address_validation_and_conflict() {
     let mut data = ModuleData {
-        account: Some(sample_official_account("a1", "t1", [17u8; 32])),
+        account: Some(sample_acct("a1", "t1", [17u8; 32])),
         ..ModuleData::default()
     };
     let used = vec!["172.16.0.5".to_owned()];
@@ -1750,7 +1603,7 @@ fn warp_config_profile_change_drops_old_signature() {
 // B27, B39, B45: сборка .conf, derive_warp_tunnel_name и отсутствие секретов в Debug.
 #[test]
 fn warp_b27_b39_b45_conf_export_and_secret_redaction() {
-    let acct = sample_official_account("exp-1", "SECRET-TOK-99", [18u8; 32]);
+    let acct = sample_acct("exp-1", "SECRET-TOK-99", [18u8; 32]);
     let dbg_acct = format!("{acct:?}");
     assert!(!dbg_acct.contains("SECRET-TOK-99"));
     assert!(!dbg_acct.contains(&acct.private_key));
@@ -1921,17 +1774,7 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
     assert_eq!(echoed["interface"], "wg0");
     assert_eq!(echoed["dns"], json!(["1.1.1.1"]));
 
-    let started_fifo = dir.join("slow-started.fifo");
-    let mk_st = Command::new("mkfifo")
-        .arg(&started_fifo)
-        .status()
-        .expect("mkfifo");
-    assert!(mk_st.success(), "mkfifo failed");
-    let started_rw = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&started_fifo)
-        .expect("open started.fifo");
+    let (started_fifo, started_rw) = dir.pipe("slow-started.fifo");
     let slow_script = write_script(
         &dir,
         "fetch-slow.sh",
@@ -1955,19 +1798,7 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
             })
             .await
     });
-    let started_line = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        tokio::task::spawn_blocking(move || {
-            let mut line = String::new();
-            let mut br = BufReader::new(started_rw);
-            br.read_line(&mut line).unwrap();
-            line
-        }),
-    )
-    .await
-    .expect("таймаут запуска fetch-slow.sh")
-    .unwrap();
-    assert_eq!(started_line.trim(), "started");
+    assert_eq!(pipe_line(started_rw).await, "started");
     stop_tx.send(true).unwrap();
     let res = tokio::time::timeout(std::time::Duration::from_secs(10), task)
         .await
@@ -1980,7 +1811,7 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
 // заменяет аккаунт, а файл со своим токеном берётся целиком.
 #[test]
 fn warp_b10_conf_import_keeps_registration_of_same_key() {
-    let mut live = sample_official_account("live-1", "tok-live", [93u8; 32]);
+    let mut live = sample_acct("live-1", "tok-live", [93u8; 32]);
     live.license = "LIC-PAID".into();
     live.license_unverified = true;
     live.account_type = "unlimited".into();
@@ -2027,9 +1858,9 @@ fn warp_b10_conf_import_keeps_registration_of_same_key() {
 // удалённых туннелей, но НЕ аккаунт основного слота (reuseAccount=true).
 #[test]
 fn data_item2_retire_deleted_tunnel_accounts_keeps_primary() {
-    let primary = sample_official_account("primary-1", "tok-p", [20u8; 32]);
-    let ded1 = sample_official_account("ded-1", "tok-d1", [21u8; 32]);
-    let ded2 = sample_official_account("ded-2", "tok-d2", [22u8; 32]);
+    let primary = sample_acct("primary-1", "tok-p", [20u8; 32]);
+    let ded1 = sample_acct("ded-1", "tok-d1", [21u8; 32]);
+    let ded2 = sample_acct("ded-2", "tok-d2", [22u8; 32]);
     let mut data = ModuleData {
         account: Some(primary.clone()),
         owned: vec!["t-aaaaaa".into(), "t-aaaaab".into(), "t-aaaaac".into()],
@@ -2075,7 +1906,7 @@ fn data_item2_retire_deleted_tunnel_accounts_keeps_primary() {
 
     // Схема PendingCreate не содержит лишнего поля tunnelMode.
     let pc = PendingCreate {
-        account: sample_official_account("pc-1", "tok-pc1", [28u8; 32]),
+        account: sample_acct("pc-1", "tok-pc1", [28u8; 32]),
         temp_created: true,
     };
     let pc_json = serde_json::to_value(&pc).unwrap();
@@ -2087,7 +1918,7 @@ fn data_item2_retire_deleted_tunnel_accounts_keeps_primary() {
 // `PUT /account` (с `licenseUnverified=true`), ДО подтверждающего `GET /account`.
 #[tokio::test]
 async fn warp_bl3_two_phase_license_carry_persists_before_get() {
-    let mut old = sample_official_account("old-bl3", "tok-old-bl3", [23u8; 32]);
+    let mut old = sample_acct("old-bl3", "tok-old-bl3", [23u8; 32]);
     old.warp_plus = true;
     old.account_type = "unlimited".to_owned();
     old.license = "PAID-CARRY-BL3".to_owned();
@@ -2359,7 +2190,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
 // оставляет токен на диске; остановка во время переноса лицензии сохраняет рабочий слот и черновик.
 #[tokio::test]
 async fn warp_force_draft_registration_preserves_old_account_and_failed_delete_keeps_token() {
-    let mut old_paid = sample_official_account("old-paid", "tok-old-paid", [29u8; 32]);
+    let mut old_paid = sample_acct("old-paid", "tok-old-paid", [29u8; 32]);
     old_paid.warp_plus = true;
     old_paid.account_type = "unlimited".to_owned();
     old_paid.license = "PAID-DO-NOT-LOSE".to_owned();
@@ -2672,8 +2503,8 @@ async fn warp_b1_distinct_keys_on_failover_and_id_based_pending_retire() {
 
     // 3. Даже при одинаковом public_key две реальные регистрации с разными id не смешиваются,
     //    а импортированный .conf без токена по-прежнему защищается по public_key.
-    let reg_a = sample_official_account("reg-a", "tok-ra", [43u8; 32]);
-    let reg_b = sample_official_account("reg-b", "tok-rb", [43u8; 32]);
+    let reg_a = sample_acct("reg-a", "tok-ra", [43u8; 32]);
+    let reg_b = sample_acct("reg-b", "tok-rb", [43u8; 32]);
     assert_eq!(reg_a.public_key, reg_b.public_key);
 
     let mut md_both = ModuleData::default();
@@ -2698,7 +2529,7 @@ async fn warp_b1_distinct_keys_on_failover_and_id_based_pending_retire() {
     assert!(md.has_pending_retire(&reg_a));
     assert_eq!(md.pending_retire.len(), 1);
 
-    let mut conf_acct = sample_official_account("imported-deadbeef", "", [43u8; 32]);
+    let mut conf_acct = sample_acct("imported-deadbeef", "", [43u8; 32]);
     conf_acct.has_token = false;
     conf_acct.imported = true;
     conf_acct.token_origin = TokenOrigin::Unknown;
@@ -2784,7 +2615,7 @@ async fn warp_b3_storage_error_with_failed_delete_keeps_pending_token() {
     {
         let dir = TmpDir::new("fv-b3-create-s");
         let init = ModuleData {
-            account: Some(sample_official_account("prim-b3", "tok-pb3", [45u8; 32])),
+            account: Some(sample_acct("prim-b3", "tok-pb3", [45u8; 32])),
             ..ModuleData::default()
         };
         let (path, store) = open_store(&dir, Some(&init));
@@ -2893,9 +2724,9 @@ async fn warp_unwritten_draft_with_failed_delete_is_saved() {
 // и не дублирует аккаунт двух исчезнувших туннелей.
 #[test]
 fn warp_b4_stale_tunnels_keep_live_shared_account_and_dedup() {
-    let primary = sample_official_account("prim-b4", "tok-pb4", [47u8; 32]);
-    let shared_live = sample_official_account("shared-live", "tok-sl", [48u8; 32]);
-    let dup_dead = sample_official_account("dup-dead", "tok-dd", [49u8; 32]);
+    let primary = sample_acct("prim-b4", "tok-pb4", [47u8; 32]);
+    let shared_live = sample_acct("shared-live", "tok-sl", [48u8; 32]);
+    let dup_dead = sample_acct("dup-dead", "tok-dd", [49u8; 32]);
 
     let mut data = ModuleData {
         account: Some(primary),
@@ -2940,7 +2771,7 @@ fn warp_b4_stale_tunnels_keep_live_shared_account_and_dedup() {
 // и сохраняет `pendingCreate` с токеном на диске.
 #[tokio::test]
 async fn warp_b5_cancel_during_create_license_carry_aborts_before_plan() {
-    let mut paid = sample_official_account("paid-b5", "tok-paid-b5", [50u8; 32]);
+    let mut paid = sample_acct("paid-b5", "tok-paid-b5", [50u8; 32]);
     paid.warp_plus = true;
     paid.account_type = "unlimited".to_owned();
     paid.license = "PAID-B5-KEY".to_owned();
@@ -3070,11 +2901,11 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
     // 1. B5 через relayUrl: платный `old-paid` (устаревший `t-dead22`) остаётся без DELETE,
     //    а сторонний устаревший выделенный `ded-stale` (`t-ded222`) попадает в `pending_retire`.
     {
-        let mut old_paid = sample_official_account("old-paid", "tok-old-paid", [53u8; 32]);
+        let mut old_paid = sample_acct("old-paid", "tok-old-paid", [53u8; 32]);
         old_paid.warp_plus = true;
         old_paid.account_type = "unlimited".to_owned();
         old_paid.license = "LIC-KEY-C1".to_owned();
-        let ded_stale = sample_official_account("ded-stale", "tok-ded-stale", [54u8; 32]);
+        let ded_stale = sample_acct("ded-stale", "tok-ded-stale", [54u8; 32]);
 
         let dir = TmpDir::new("fv-c1-b5-relay-s");
         let (path, store) = open_store(
@@ -3139,7 +2970,7 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
     // 2. B5 после PATCH 404 + PUT /account 403 (DeviceLimit) с устаревшим `t-dead22`:
     //    `old-404` не попадает в `pending_retire`.
     {
-        let mut old_404 = sample_official_account("old-404", "tok-old-404", [56u8; 32]);
+        let mut old_404 = sample_acct("old-404", "tok-old-404", [56u8; 32]);
         old_404.warp_plus = true;
         old_404.account_type = "unlimited".to_owned();
         old_404.license = "LIC-404".to_owned();
@@ -3204,7 +3035,7 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
     // 3. Контрольная ветка (бесплатный аккаунт `keep_old == false` + устаревший `t-dead22`):
     //    `t-dead22` очищается, а прежний `old-free` штатно попадает в `pending_retire`.
     {
-        let old_free = sample_official_account("old-free", "tok-old-free", [58u8; 32]);
+        let old_free = sample_acct("old-free", "tok-old-free", [58u8; 32]);
         let dir = TmpDir::new("fv-c1-free-s");
         let (path, store) = open_store(
             &dir,
@@ -3279,8 +3110,8 @@ fn warp_item4_config_patch_preserves_scan_interface() {
 // туннели по `publicKey`) и переносит и основной слот, и `scan_account` в `pending_retire`.
 #[test]
 fn warp_delete_accounts_retires_primary_and_scan_slot() {
-    let primary = sample_official_account("prim-del", "tok-p", [23u8; 32]);
-    let scan_slot = sample_official_account("scan-del", "tok-s", [24u8; 32]);
+    let primary = sample_acct("prim-del", "tok-p", [23u8; 32]);
+    let scan_slot = sample_acct("scan-del", "tok-s", [24u8; 32]);
     let mut data = ModuleData {
         account: Some(primary),
         scan_account: Some(scan_slot.clone()),

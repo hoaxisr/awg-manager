@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use awgm_proto::log;
 use axum::body::Bytes;
 use tokio::process::Child;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
 
-use crate::log;
 use crate::modes::Modes;
 use crate::pty::{self, Exit, HUP_BOUND, Pty, Size};
 use crate::ring::{RING, Ring};
@@ -520,14 +520,14 @@ pub mod tests {
     use super::*;
     use std::os::unix::net::UnixStream as StdStream;
 
-    use awgm_devkit::TmpDir;
+    use awgm_devkit::{LIMIT, TmpDir, within};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixStream;
     use tokio::time::sleep;
 
-    use crate::pty::tests::{BOUND, STAY, from_child, idle, line, to_child, within};
+    use crate::pty::tests::{STAY, from_child, idle, line, to_child};
 
-    const SEC: Duration = Duration::from_secs(1);
+    pub const SEC: Duration = Duration::from_secs(1);
 
     fn kill(pid: i32, sig: i32) -> bool {
         // SAFETY: kill(2) без указателей.
@@ -587,7 +587,7 @@ pub mod tests {
             Ok((pty, child))
         };
         // Срок трубки — запасной: оболочка выходит по SIGHUP.
-        (Cfg { open: Box::new(open), idle: IDLE_BOUND, hup: BOUND / 2 }, pids)
+        (Cfg { open: Box::new(open), idle: IDLE_BOUND, hup: LIMIT / 2 }, pids)
     }
 
     pub fn sh(script: &str) -> (Hub, Pids, Killed) {

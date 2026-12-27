@@ -5,7 +5,6 @@ use std::net::SocketAddr;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
 
 use tokio::net::TcpSocket;
 
@@ -17,23 +16,6 @@ pub fn spawn_lines(cmd: &mut Command) -> (Child, mpsc::Receiver<String>) {
     // Читать до конца и без получателя: иначе процесс встанет на полной трубе.
     std::thread::spawn(move || BufReader::new(err).lines().map_while(Result::ok).for_each(|l| drop(tx.send(l))));
     (child, lines)
-}
-
-/// Выход процесса не дольше `bound`: `wait` в своём потоке, без опроса. Не вышел — SIGKILL и
-/// провал (процесс ещё не подобран, pid его). Для тестов, запускающих бинари.
-pub fn exit_within(mut child: Child, bound: Duration) -> std::process::ExitStatus {
-    let pid = child.id();
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait());
-    });
-    match rx.recv_timeout(bound) {
-        Ok(s) => s.unwrap(),
-        Err(_) => {
-            let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
-            panic!("процесс {pid} не вышел за {bound:?}");
-        }
-    }
 }
 
 /// Порт, свободный на `127.0.0.1`–`127.0.0.3`. Ниже тех, что ядро Linux раздаёт само: между выбором и занятием его не

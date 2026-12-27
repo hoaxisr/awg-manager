@@ -16,6 +16,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use awgm_proto::log;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
@@ -31,7 +32,6 @@ use crate::get_warp::{
     AutoTask, GetWarpCoordinator, GetWarpRequest, GetWarpStatus, GetWarpTaskArgs, execute_get_warp_task,
     validate_get_warp_request,
 };
-use crate::log;
 use crate::runtime::SnapshotDir;
 use crate::scan_route;
 use crate::scanner::{

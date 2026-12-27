@@ -1,24 +1,22 @@
 //! The module against a fake core, a stand-in shoes and its fake controller.
 
-use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::ops::Deref;
 use std::os::unix::net::{UnixListener as StdListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use awgm_devkit::rig::{Rig, Running, mtime};
+use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
+use awgm_devkit::{LIMIT, TmpDir, within};
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::manifest::{Capability, Manifest, stamp};
 use awgm_proto::testkit::{FakeCore, Recorded};
-use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev};
-use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
-use hyper_util::rt::TokioIo;
+use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::sync::mpsc;
 
 use super::*;
 use crate::controller::ControllerError;
@@ -26,7 +24,6 @@ use crate::data::{ListRanges, Net};
 use crate::firc::Firc;
 use crate::lists::Lists;
 use crate::process::Host;
-use crate::testdir::TestDir;
 
 /// Serves until SIGTERM, says so on a start and a SIGHUP, and notes both. On
 /// SIGUSR1 it says what the file `say` has. A file `fail` makes a start print it
@@ -58,9 +55,9 @@ const PROXIES: &str = r#"{"proxies":{
   "auto":{"type":"Selector","name":"auto","now":"via.t-aaaaaa","all":["via.t-aaaaaa","via.t-bbbbbb"],"history":[]}}}"#;
 
 struct H {
-    d: TestDir,
-    fake: FakeCore,
-    env: HashMap<&'static str, String>,
+    rig: Rig,
+    /// `/tmp` of the router, for the lock of FIRC ([`Firc::locked`]).
+    tmp: TmpDir,
     published: mpsc::UnboundedReceiver<String>,
     controller: std::sync::mpsc::Receiver<(String, String)>,
     /// The open change streams of the rule lists.
@@ -69,6 +66,14 @@ struct H {
     words: std::cell::Cell<u64>,
     /// What the module takes for the time.
     clock: Arc<Mutex<Now>>,
+}
+
+impl Deref for H {
+    type Target = Rig;
+
+    fn deref(&self) -> &Rig {
+        &self.rig
+    }
 }
 
 type Now = Box<dyn Fn() -> (SystemTime, Instant) + Send>;
@@ -80,29 +85,6 @@ fn notice(mut stream: &UnixStream, revision: u64) {
     let text = json!({"revision": revision.to_string(), "ruleSets": []}).to_string();
     let _ = stream.write_all(&[0x81, text.len() as u8]);
     let _ = stream.write_all(text.as_bytes());
-}
-
-/// What a broken module never does ends the test, not the run of all of them.
-/// Far more than any of it takes.
-const LIMIT: Duration = Duration::from_secs(30);
-
-async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
-    match tokio::time::timeout(LIMIT, wait).await {
-        Ok(done) => done,
-        Err(_) => panic!("{what} did not come in {LIMIT:?}"),
-    }
-}
-
-struct Running {
-    task: JoinHandle<u8>,
-    stop: oneshot::Sender<()>,
-}
-
-impl Running {
-    async fn stop(self) -> u8 {
-        self.stop.send(()).expect("runs");
-        self.task.await.expect("no panic")
-    }
 }
 
 /// Answers like the controller of shoes: the accepted file is the live one.
@@ -284,22 +266,10 @@ fn right_time() -> (SystemTime, Instant) {
 impl H {
     /// The right is nobody's; no tunnel is known but `t-aaaaaa`.
     async fn new() -> H {
-        let d = TestDir::new("app");
-        for dir in ["data", "run", "mod/bin"] {
-            std::fs::create_dir_all(d.path().join(dir)).expect("a directory");
-        }
-        let script = d.script("shoes", SHOES);
-        std::fs::rename(script, d.path().join("mod/bin/shoes")).expect("moved");
-        let fake = FakeCore::start(&d.path().join("c.sock")).await;
-        let p = |s: &str| d.path().join(s).to_string_lossy().into_owned();
-        let env = HashMap::from([
-            (ev::CORE_SOCK, p("c.sock")),
-            (ev::MODULE_SOCK, p("m.sock")),
-            (ev::MODULE_DIR, p("mod")),
-            (ev::DATA_FILE, p("data/shoes.json")),
-            (ev::RUN_DIR, p("run")),
-            (ev::CORE_VERSION, VERSION.to_owned()),
-        ]);
+        let rig = Rig::new("app", NAME).await;
+        let (d, fake) = (&rig.d, &rig.fake);
+        std::fs::create_dir(d.join("run")).expect("a directory");
+        d.script("mod/bin/shoes", SHOES);
         let (tx, published) = mpsc::unbounded_channel();
         fake.on("POST", "/events", move |r| {
             let _ = tx.send(r.body["resource"].as_str().expect("a resource").to_owned());
@@ -336,11 +306,10 @@ impl H {
             );
         });
         let streams = Streams::default();
-        let controller = controller(d.path().join("run"), Arc::clone(&streams));
+        let controller = controller(d.join("run"), Arc::clone(&streams));
         H {
-            d,
-            fake,
-            env,
+            rig,
+            tmp: TmpDir::on_tmpfs("app"),
             published,
             controller,
             streams,
@@ -348,6 +317,10 @@ impl H {
             words: std::cell::Cell::new(0),
             clock: Arc::new(Mutex::new(Box::new(right_time))),
         }
+    }
+
+    fn lock(&self) -> PathBuf {
+        self.tmp.join("fircd.lock")
     }
 
     /// The router was just started and no time server has answered yet.
@@ -389,7 +362,7 @@ impl H {
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.d.path().join(name)
+        self.d.join(name)
     }
 
     fn store(&self, model: &Value) {
@@ -458,51 +431,19 @@ impl H {
         std::fs::read_to_string(self.path("hups")).map_or(0, |s| s.lines().count())
     }
 
-    fn spawn(&self) -> Running {
-        let env = self.env.clone();
-        let (stop, rx) = oneshot::channel::<()>();
-        let firc = Firc {
+    fn firc(&self) -> Firc {
+        Firc {
             program: self.path("fircd"),
             config: self.path("firc.conf"),
-            lock: self.path("fircd.lock"),
-        };
-        let clock = Arc::clone(&self.clock);
-        let now = move || clock.lock().expect("no panic")();
-        let task = tokio::spawn(run(move |k| env.get(k).cloned(), firc, now, async move {
-            let _ = rx.await;
-        }));
-        Running { task, stop }
+            lock: self.lock(),
+        }
     }
 
     /// The module after its `POST /ready`.
     async fn started(&self) -> Running {
-        let mut ready = self.hits("POST", "/ready");
-        let mut m = self.spawn();
-        tokio::select! {
-            _ = ready.recv() => {}
-            c = &mut m.task => panic!("the module ended before ready: {c:?}"),
-        }
-        m
-    }
-
-    fn hits(&self, method: &str, path: &str) -> mpsc::UnboundedReceiver<Recorded> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.fake.on(method, path, move |r| {
-            let _ = tx.send(r.clone());
-        });
-        rx
-    }
-
-    fn requests(&self) -> Vec<String> {
-        self.fake
-            .requests()
-            .iter()
-            .map(|r| format!("{} {}", r.method, r.path))
-            .collect()
-    }
-
-    fn count(&self, request: &str) -> usize {
-        self.requests().iter().filter(|r| *r == request).count()
+        let (firc, clock) = (self.firc(), Arc::clone(&self.clock));
+        let now = move || clock.lock().expect("no panic")();
+        self.rig.started(|get, stop| run(get, firc, now, stop)).await
     }
 
     /// Every command of every `POST /ndms/write` so far.
@@ -513,42 +454,6 @@ impl H {
             .filter(|r| r.path == "/ndms/write")
             .flat_map(|r| r.body["cmds"].as_array().expect("commands").clone())
             .collect()
-    }
-
-    async fn call(
-        &self,
-        method: &str,
-        path: &str,
-        version: Option<&str>,
-        body: &str,
-    ) -> (u16, Value) {
-        let s = tokio::net::UnixStream::connect(self.path("m.sock"))
-            .await
-            .expect("the module listens");
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
-            .await
-            .expect("http");
-        tokio::spawn(conn);
-        let uri = format!("/api/m/shoes/{path}");
-        let mut req = hyper::Request::builder()
-            .method(method)
-            .uri(uri)
-            .header("host", "localhost");
-        if let Some(v) = version {
-            req = req.header(HEADER_CORE_VERSION, v);
-        }
-        let req = req
-            .body(Full::new(Bytes::from(body.to_owned())))
-            .expect("a request");
-        let resp = tx.send_request(req).await.expect("an answer");
-        let status = resp.status().as_u16();
-        let b = resp.into_body().collect().await.expect("a body").to_bytes();
-        let body = if b.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&b).expect("json")
-        };
-        (status, body)
     }
 
     /// Sends a request whose answer is not waited for.
@@ -575,16 +480,16 @@ impl H {
     }
 
     async fn get(&self, path: &str) -> (u16, Value) {
-        self.call("GET", path, Some(VERSION), "").await
+        self.call("GET", &format!("/api/m/shoes/{path}"), "").await
     }
 
     async fn post(&self, path: &str, body: Value) -> (u16, Value) {
-        self.call("POST", path, Some(VERSION), &body.to_string())
+        self.call("POST", &format!("/api/m/shoes/{path}"), &body.to_string())
             .await
     }
 
     async fn put_model(&self, model: &Value) -> (u16, Value) {
-        self.call("PUT", "model", Some(VERSION), &model.to_string())
+        self.call("PUT", "/api/m/shoes/model", &model.to_string())
             .await
     }
 
@@ -749,22 +654,38 @@ fn b38_the_manifest_matches_the_code() {
     assert_eq!(m.ui.routes, ["/engine/shoes"]);
 }
 
-// B39, B43. Without the right nothing is started or made; the socket is 0600
-// before `ready`.
+// B39: the frame is wired in.
+#[tokio::test]
+async fn shoes_is_wired() {
+    let nowhere = || Firc {
+        program: "/nonexistent/fircd".into(),
+        config: "/nonexistent/firc.conf".into(),
+        lock: "/nonexistent/fircd.lock".into(),
+    };
+    let run = |get, stop| run(get, nowhere(), right_time, stop);
+    wired(async || H::new().await.rig, run, "/api/m/shoes/state").await;
+}
+
+// B54. Mutation: `api::router` without `routes::same_version`: red.
+#[tokio::test]
+async fn b54_another_version_is_refused() {
+    let rules = one_rule().to_string();
+    let writes = [
+        ("POST", "/api/m/shoes/enable", ""),
+        ("POST", "/api/m/shoes/disable", ""),
+        ("PUT", "/api/m/shoes/model", &*rules),
+        ("POST", "/api/m/shoes/delay", r#"{"tunnel":"t-aaaaaa"}"#),
+        ("POST", "/api/m/shoes/select", r#"{"group":"auto","tunnel":"t-aaaaaa"}"#),
+    ];
+    let h = H::new().await;
+    foreign_core(&h, h.started().await, "/api/m/shoes/state", &writes).await;
+}
+
+// B39, B43. Without the right nothing is started or made.
 #[tokio::test]
 async fn b39_start_order_without_the_right() {
     let h = H::new().await;
-    let sock = h.path("m.sock");
-    std::fs::write(&sock, b"old").expect("written");
-    let (tx, mut seen) = mpsc::unbounded_channel();
-    h.fake.on("POST", "/ready", move |_| {
-        let m = std::fs::metadata(&sock)
-            .ok()
-            .map(|m| (m.file_type().is_socket(), m.permissions().mode() & 0o777));
-        let _ = tx.send(m);
-    });
     let m = h.started().await;
-    assert_eq!(seen.try_recv().expect("ready"), Some((true, 0o600)));
     assert_eq!(
         h.requests(),
         [
@@ -776,7 +697,6 @@ async fn b39_start_order_without_the_right() {
     );
     assert_eq!(m.stop().await, exit::OK);
     assert!(h.starts().is_empty());
-    assert!(!h.path("data/shoes.json").exists());
 }
 
 // B49, B52: the DNS address for clients is there before the first enable and
@@ -841,53 +761,17 @@ async fn b39_a_request_in_flight_does_not_delay_the_exit() {
     drop(client);
 }
 
-// B39. Exit codes.
+// B39. Mutation: the module starts with the defaults: red.
 #[tokio::test]
-async fn b39_exit_codes() {
+async fn b39_a_bad_data_file_ends_the_start() {
     let h = H::new().await;
-    let get = |k: &str| {
-        if k == ev::MODULE_SOCK {
-            None
-        } else {
-            h.env.get(k).cloned()
-        }
-    };
-    assert_eq!(
-        run(get, Firc::default(), right_time, std::future::pending()).await,
-        exit::CONFIG
-    );
-    for bytes in [
-        &br#"{"schema":1,"model":"#[..],
-        br#"{"schema":2}"#,
-        br#"{"schema":1,"enabled":true}"#,
-    ] {
-        std::fs::write(h.path("data/shoes.json"), bytes).expect("written");
-        let get = |k: &str| h.env.get(k).cloned();
-        assert_eq!(
-            run(get, Firc::default(), right_time, std::future::pending()).await,
-            exit::CONFIG
-        );
-        assert_eq!(
-            std::fs::read(h.path("data/shoes.json")).expect("a file"),
-            bytes
-        );
-    }
-    assert!(h.requests().is_empty());
-    std::fs::remove_file(h.path("data/shoes.json")).expect("removed");
-    for (status, code) in [(409, exit::CONFIG), (500, exit::CORE_GONE)] {
-        h.fake.rule(
-            "POST",
-            "/ready",
-            status,
-            json!({"code": "x", "message": "m"}),
-        );
-        assert_eq!(h.spawn().task.await.expect("no panic"), code, "{status}");
-    }
-    h.fake.rule("POST", "/ready", 204, Value::Null);
-    let m = h.started().await;
-    h.fake.refuse_events(true);
-    h.fake.drop_events();
-    assert_eq!(m.task.await.expect("no panic"), exit::CORE_GONE);
+    let cases = [
+        (r#"{"schema":1,"model":"#, "строка 1"),
+        (r#"{"schema":2}"#, "schema 2"),
+        (r#"{"schema":1,"enabled":true}"#, "enabled"),
+    ];
+    let run = |get, stop| run(get, h.firc(), right_time, stop);
+    refuses_bad_data(&h, run, &cases).await;
 }
 
 // B40: a line of shoes keeps its own prefix.
@@ -1916,7 +1800,7 @@ async fn b55_the_api_answers_while_fircd_runs() {
 /// [`SLOW_FIRCD`] with the lock of FIRC, as `fircd` takes it for `--release`.
 /// It ends as if a `fircd` ran.
 fn locking_fircd(h: &H) {
-    let lock = "exec 9>\"$(dirname \"$0\")/fircd.lock\"; flock -n 9 || exit 3";
+    let lock = format!("exec 9>'{}'; flock -n 9 || exit 3", h.lock().display());
     fircd(h, &format!("{lock}\n{SLOW_FIRCD}\nexit 1"));
 }
 
@@ -1928,7 +1812,7 @@ async fn b49_the_own_release_is_not_a_running_firc() {
     let h = H::new().await;
     locking_fircd(&h);
     let m = h.started().await;
-    let lock = std::fs::File::create(h.path("fircd.lock")).expect("made");
+    let lock = std::fs::File::create(h.lock()).expect("made");
     let right = async || h.get("state").await.1["right"].clone();
     let free = json!({"held": false, "holder": null, "lock": null, "error": null});
     let mut firc = free.clone();
@@ -2568,7 +2452,7 @@ async fn b59_an_old_stream_is_not_listened_to() {
         firc: Firc {
             program: h.path("fircd"),
             config: h.path("firc.conf"),
-            lock: h.path("fircd.lock"),
+            lock: h.lock(),
         },
         now: Box::new(right_time),
     };
@@ -3573,7 +3457,7 @@ async fn b49_a_running_firc_is_said_without_the_right() {
     let right = async || h.get("state").await.1["right"].clone();
     let free = json!({"held": false, "holder": null, "lock": null, "error": null});
     assert_eq!(right().await, free);
-    let lock = std::fs::File::create(h.path("fircd.lock")).expect("made");
+    let lock = std::fs::File::create(h.lock()).expect("made");
     assert_eq!(right().await, free);
     lock.lock().expect("a free lock");
     assert_eq!(
@@ -3593,8 +3477,8 @@ async fn b49_a_running_firc_is_said_without_the_right() {
     lock.unlock().expect("unlocked");
     assert_eq!(right().await, free);
     // What cannot be read is not a FIRC that does not run: a link to itself.
-    std::fs::remove_file(h.path("fircd.lock")).expect("removed");
-    std::os::unix::fs::symlink("fircd.lock", h.path("fircd.lock")).expect("made");
+    std::fs::remove_file(h.lock()).expect("removed");
+    std::os::unix::fs::symlink("fircd.lock", h.lock()).expect("made");
     let unread = right().await;
     assert_eq!((&unread["held"], &unread["lock"]), (&json!(false), &Value::Null));
     let why = unread["error"].as_str().expect("said");
@@ -4044,45 +3928,6 @@ async fn b53_delay_comes_from_group_checks() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B54.
-#[tokio::test]
-async fn b54_another_version_is_refused() {
-    let h = H::new().await;
-    let m = h.started().await;
-    for version in [Some("0.0.0"), None] {
-        let (status, body) = h.call("POST", "enable", version, "").await;
-        assert_eq!((status, &body["code"]), (409, &json!("version_mismatch")));
-    }
-    assert_eq!(h.count("POST /exclusive"), 0);
-    assert_eq!(m.stop().await, exit::OK);
-}
-
-// Only `log.rs` prints. Mutation: `eprintln!` elsewhere: red.
-#[test]
-fn prints_only_via_log() {
-    let prints = |code: &str| {
-        ["println", "eprintln", "print", "eprint", "dbg"]
-            .iter()
-            .any(|m| code.contains(&format!("{m}!(")))
-    };
-    assert!(prints(&format!("{}!(1)", "dbg")));
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for entry in std::fs::read_dir(src).expect("src") {
-        let path = entry.expect("an entry").path();
-        // Stand-in scripts of the tests are not the module.
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .expect("a name")
-            .to_owned();
-        if name.ends_with(".rs") && name != "log.rs" && name != "testdir.rs" {
-            let code = std::fs::read_to_string(&path).expect("text");
-            let code = code.split("#[cfg(test)]").next().expect("a first part");
-            assert!(!prints(code), "{name}");
-        }
-    }
-}
-
 /// Runs `bin uninstall` with the environment of the module.
 async fn uninstall(h: &H) -> u8 {
     crate::uninstall(|k| h.env.get(k).cloned()).await
@@ -4419,8 +4264,7 @@ fn owned_ntp(h: &H) -> Value {
 
 /// Which write of the data file it has: each is a new file under its name.
 fn data_file(h: &H) -> (u64, i64, i64) {
-    let file = std::fs::metadata(h.path("data/shoes.json")).expect("a file");
-    (file.ino(), file.mtime(), file.mtime_nsec())
+    mtime(&h.path("data/shoes.json"))
 }
 
 // B68: with no servers of the user's the names of the router come after the two

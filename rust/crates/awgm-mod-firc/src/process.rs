@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use awgm_proto::spawn::SpawnError;
+
 use crate::package::{MINIMUM_VERSION, PackageInfo, is_supported};
 
 /// Проверенный запуск существующего `fircd`.
@@ -75,31 +77,6 @@ impl LaunchSpec {
 
     pub fn config(&self) -> &Path {
         &self.config
-    }
-}
-
-/// Ошибка запуска дочернего процесса.
-#[derive(Debug)]
-pub struct SpawnError {
-    executable: PathBuf,
-    source: io::Error,
-}
-
-impl SpawnError {
-    pub fn executable(&self) -> &Path {
-        &self.executable
-    }
-}
-
-impl fmt::Display for SpawnError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.executable.display(), self.source)
-    }
-}
-
-impl Error for SpawnError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.source)
     }
 }
 
@@ -870,12 +847,13 @@ fn await_ready_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_script::script;
+    use awgm_devkit::{TmpDir, assert_reaped};
     use std::fs::{self, File};
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::ExitStatusExt;
-    use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
 
     const READY_VERSION: &str = "0.10.0";
     const READY_FD_ARG: &str = "ready_fd=
@@ -887,49 +865,8 @@ done
 [ -n \"$ready_fd\" ]
 ";
 
-    struct TempDir {
-        path: PathBuf,
-    }
-
-    impl TempDir {
-        fn new() -> Self {
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let nonce = NEXT.fetch_add(1, AtomicOrdering::Relaxed);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("время не должно идти назад")
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "awgm-mod-firc-process-{}-{nanos}-{nonce}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).expect("временный каталог создаётся");
-            Self { path }
-        }
-
-        fn script(&self, name: &str, body: &str) -> PathBuf {
-            let path = self.path.join(name);
-            let src = self.path.join(format!("{name}.src"));
-            fs::write(&src, format!("#!/bin/sh\nset -eu\n{body}\n")).expect("скрипт записывается");
-            // Исполняемый файл пишет `install`, не этот процесс: копия нашего дескриптора записи
-            // в чужом `fork` параллельного теста дала бы ETXTBSY при запуске.
-            let status = Command::new("install").arg("-m755").arg(&src).arg(&path).status();
-            assert!(status.expect("install запускается").success());
-            path
-        }
-
-        fn fifo(&self, name: &str) -> PathBuf {
-            use std::os::unix::ffi::OsStrExt;
-            let path = self.path.join(name);
-            let raw = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("в пути нет NUL");
-            // SAFETY: mkfifo не разыменовывает память и получает валидный C-путь.
-            assert_eq!(0, unsafe { libc::mkfifo(raw.as_ptr(), 0o600) });
-            path
-        }
-
-        fn ready_script(&self, name: &str, body: &str) -> PathBuf {
-            self.script(name, &format!("{READY_FD_ARG}{body}"))
-        }
+    fn ready_script(dir: &TmpDir, name: &str, body: &str) -> PathBuf {
+        script(dir, name, &format!("{READY_FD_ARG}{body}"))
     }
 
     struct KillGuard {
@@ -952,16 +889,10 @@ done
         }
     }
 
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
-
-    fn spec(dir: &TempDir, script: &Path) -> LaunchSpec {
+    fn spec(dir: &TmpDir, script: &Path) -> LaunchSpec {
         LaunchSpec::authorize(
             script,
-            dir.path.join("firc.conf"),
+            dir.join("firc.conf"),
             &PackageInfo::Ready {
                 version: READY_VERSION.to_owned(),
             },
@@ -969,7 +900,7 @@ done
         .expect("версия разрешена")
     }
 
-    fn spawn_process(dir: &TempDir, script: &Path) -> Result<FircdProcess, SpawnError> {
+    fn spawn_process(dir: &TmpDir, script: &Path) -> Result<FircdProcess, SpawnError> {
         FircdProcess::spawn(spec(dir, script))
     }
 
@@ -980,13 +911,6 @@ done
             .read_exact(&mut byte)
             .expect("байт синхронизации читается");
         byte[0]
-    }
-
-    fn assert_reaped(pid: u32) {
-        // SAFETY: kill с сигналом 0 проверяет существование процесса и не
-        // разыменовывает память; pid принадлежал запущенному нами процессу.
-        assert_eq!(-1, unsafe { libc::kill(pid as libc::pid_t, 0) });
-        assert_eq!(Some(libc::ESRCH), io::Error::last_os_error().raw_os_error());
     }
 
     fn wait_until_exited_unreaped(pid: u32) {
@@ -1015,7 +939,7 @@ done
     // B35: production-запуск разрешён только с релиза 0.10.0 (#89, #90, --release).
     #[test]
     fn b35_authorize_requires_version_with_external_lifecycle() {
-        let dir = TempDir::new();
+        let dir = TmpDir::new("firc");
         for (version, allowed) in [
             ("0.9.2-1", false),
             ("0.9.3-1", false),
@@ -1046,7 +970,7 @@ done
             }),
         ] {
             assert!(matches!(
-                LaunchSpec::authorize("/opt/bin/fircd", dir.path.join("firc.conf"), &info),
+                LaunchSpec::authorize("/opt/bin/fircd", dir.join("firc.conf"), &info),
                 Err(LaunchRefused::NotReady(_))
             ));
         }
@@ -1055,8 +979,8 @@ done
     // B35: нормальный exit status сохраняется, процесс перехватывается.
     #[test]
     fn b35_wait_returns_exit_code_and_reaps() {
-        let dir = TempDir::new();
-        let script = dir.script("exit42.sh", "exit 42");
+        let dir = TmpDir::new("firc");
+        let script = script(&dir, "exit42.sh", "exit 42");
         let process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
         let (_ctrl, watcher) = process.into_tracked();
@@ -1068,8 +992,9 @@ done
     // B35: большой поток stdout/stderr не блокирует процесс и не копится в памяти.
     #[test]
     fn b35_output_is_discarded_without_blocking() {
-        let dir = TempDir::new();
-        let script = dir.script(
+        let dir = TmpDir::new("firc");
+        let script = script(
+            &dir,
             "noisy.sh",
             "dd if=/dev/zero bs=1024 count=256 2>/dev/null\n\
              dd if=/dev/zero bs=1024 count=256 of=/dev/stderr 2>/dev/null\n\
@@ -1086,8 +1011,8 @@ done
     // B35: аварийный сигнал виден в exit status, процесс перехватывается.
     #[test]
     fn b35_wait_reports_signal_exit() {
-        let dir = TempDir::new();
-        let script = dir.script("signal.sh", "kill -KILL $$");
+        let dir = TmpDir::new("firc");
+        let script = script(&dir, "signal.sh", "kill -KILL $$");
         let process = spawn_process(&dir, &script).expect("запуск");
         let pid = process.id();
         let (_ctrl, watcher) = process.into_tracked();
@@ -1100,9 +1025,10 @@ done
     // B35: SIGTERM завершает процесс, ExitWatcher ждёт и перехватывает.
     #[test]
     fn b35_shutdown_sends_sigterm_and_reaps() {
-        let dir = TempDir::new();
+        let dir = TmpDir::new("firc");
         let ready = dir.fifo("ready");
-        let script = dir.script(
+        let script = script(
+            &dir,
             "sleep.sh",
             &format!("printf x > '{}'\nexec /bin/sleep 30", ready.display()),
         );
@@ -1119,9 +1045,10 @@ done
     // B35: terminate отделён от wait; обработчик SIGTERM может вернуть свой код.
     #[test]
     fn b35_terminate_is_separate_from_wait() {
-        let dir = TempDir::new();
+        let dir = TmpDir::new("firc");
         let ready = dir.fifo("ready");
-        let script = dir.script(
+        let script = script(
+            &dir,
             "trap.sh",
             &format!(
                 "trap 'exit 7' TERM\nprintf x > '{}'\nwhile :; do :; done",
@@ -1141,13 +1068,13 @@ done
     // B35: ошибка запуска отделена от exit status.
     #[test]
     fn b35_spawn_error_reports_executable() {
-        let dir = TempDir::new();
-        let missing = dir.path.join("missing-fircd");
+        let dir = TmpDir::new("firc");
+        let missing = dir.join("missing-fircd");
         let process = spawn_process(&dir, &missing);
         let error = process.expect_err("запуск должен упасть");
-        assert_eq!(error.executable(), missing);
+        assert_eq!(error.executable, missing);
 
-        let not_executable = dir.path.join("not-executable");
+        let not_executable = dir.join("not-executable");
         fs::write(&not_executable, "#!/bin/sh\nexit 0\n").expect("файл записывается");
         let mut permissions = fs::metadata(&not_executable)
             .expect("метаданные")
@@ -1156,16 +1083,17 @@ done
         fs::set_permissions(&not_executable, permissions).expect("права файла");
         let process = spawn_process(&dir, &not_executable);
         let error = process.expect_err("запуск без execute должен упасть");
-        assert_eq!(error.executable(), not_executable);
+        assert_eq!(error.executable, not_executable);
     }
 
     // B35: потомки остаются в группе процессов модуля, новая сессия не создаётся.
     #[test]
     fn b35_child_and_descendant_inherit_module_process_group() {
-        let dir = TempDir::new();
-        let pids = dir.path.join("pids");
+        let dir = TmpDir::new("firc");
+        let pids = dir.join("pids");
         let ready = dir.fifo("ready");
-        let script = dir.script(
+        let script = script(
+            &dir,
             "group.sh",
             &format!(
                 "echo \"$$\" > '{}'\n/bin/sh -c 'echo $$ >> \"{}\"; printf x > \"{}\"; exec /bin/sleep 30' &\nwait $!",
@@ -1207,9 +1135,10 @@ done
     // B35: фоновый сборщик аварийного Drop ждёт и перехватывает процесс.
     #[test]
     fn b35_drop_reaper_waits_and_reaps() {
-        let dir = TempDir::new();
+        let dir = TmpDir::new("firc");
         let ready = dir.fifo("ready");
-        let script = dir.script(
+        let script = script(
+            &dir,
             "reap.sh",
             &format!("printf x > '{}'\nexec /bin/sleep 30", ready.display()),
         );
@@ -1231,10 +1160,11 @@ done
     // B35: Drop не блокируется на ребёнке и best-effort посылает SIGTERM.
     #[test]
     fn b35_drop_does_not_wait_and_signals_running_child() {
-        let dir = TempDir::new();
+        let dir = TmpDir::new("firc");
         let ready = dir.fifo("ready");
         let terminated = dir.fifo("terminated");
-        let script = dir.script(
+        let script = script(
+            &dir,
             "drop.sh",
             &format!(
                 "trap 'printf x > \"{}\"; exit 0' TERM\nprintf x > '{}'\nwhile :; do :; done",
@@ -1253,8 +1183,9 @@ done
     // B35: один байт '1' и закрытие FD дают готовность; read-end закрывается.
     #[test]
     fn b35_wait_ready_accepts_single_byte_then_shutdown_reaps() {
-        let dir = TempDir::new();
-        let script = dir.ready_script(
+        let dir = TmpDir::new("firc");
+        let script = ready_script(
+            &dir,
             "ready.sh",
             "eval \"printf '1' >&$ready_fd\"\neval \"exec $ready_fd>&-\"\nexec /bin/sleep 30",
         );
@@ -1274,9 +1205,10 @@ done
     // B35: после '1' wait_ready ждёт EOF до исходного deadline и возвращает живой процесс.
     #[test]
     fn b35_wait_ready_requires_eof_after_ready_byte_until_deadline() {
-        let dir = TempDir::new();
+        let dir = TmpDir::new("firc");
         let armed = dir.fifo("armed");
-        let script = dir.ready_script(
+        let script = ready_script(
+            &dir,
             "ready-open.sh",
             &format!(
                 "trap '' TERM\neval \"printf '1' >&$ready_fd\"\nprintf x > '{}'\nexec /bin/sleep 30",
@@ -1341,8 +1273,9 @@ done
     // B35: повторный wait_ready после готовности не паникует.
     #[test]
     fn b35_wait_ready_repeat_after_ready_is_safe() {
-        let dir = TempDir::new();
-        let script = dir.ready_script(
+        let dir = TmpDir::new("firc");
+        let script = ready_script(
+            &dir,
             "ready-repeat.sh",
             "eval \"printf '1' >&$ready_fd\"\neval \"exec $ready_fd>&-\"\nexec /bin/sleep 30",
         );
@@ -1367,11 +1300,12 @@ done
     // B35: при неуспехе wait_ready наблюдаемо доставляет SIGTERM только fircd.
     #[test]
     fn b35_wait_ready_failure_delivers_sigterm() {
-        let dir = TempDir::new();
+        let dir = TmpDir::new("firc");
         let got_term = dir.fifo("got_term");
         let go = dir.fifo("go");
         // Без SIGTERM скрипт дождётся `go` и ответит `N`: тест краснеет, а не висит.
-        let script = dir.ready_script(
+        let script = ready_script(
+            &dir,
             "term-on-fail.sh",
             &format!(
                 "trap 'printf T > \"{got}\"; exit 0' TERM\neval \"printf '2' >&$ready_fd\"\neval \"exec $ready_fd>&-\"\nread -r _ < '{go}' || :\nprintf N > '{got}'",
@@ -1404,8 +1338,9 @@ done
     #[test]
     fn b35_wait_ready_rejects_wrong_and_extra_bytes_without_blocking() {
         for (name, bytes) in [("wrong.sh", "2"), ("extra.sh", "11")] {
-            let dir = TempDir::new();
-            let script = dir.ready_script(
+            let dir = TmpDir::new("firc");
+            let script = ready_script(
+                &dir,
                 name,
                 &format!(
                     "trap '' TERM\neval \"printf '{bytes}' >&$ready_fd\"\neval \"exec $ready_fd>&-\"\nexec /bin/sleep 30"
@@ -1436,9 +1371,10 @@ done
     // B35: EOF без байта при живом процессе — Closed, остановка неблокирующая.
     #[test]
     fn b35_wait_ready_closed_fd_reports_closed_without_blocking() {
-        let dir = TempDir::new();
+        let dir = TmpDir::new("firc");
         let armed = dir.fifo("armed");
-        let script = dir.ready_script(
+        let script = ready_script(
+            &dir,
             "close.sh",
             &format!(
                 "trap '' TERM\nprintf x > '{}'\neval \"exec $ready_fd>&-\"\nexec /bin/sleep 30",
@@ -1469,9 +1405,10 @@ done
     // B35: истёкший deadline — Timeout без poll и без блокирующего teardown.
     #[test]
     fn b35_wait_ready_timeout_is_nonblocking() {
-        let dir = TempDir::new();
+        let dir = TmpDir::new("firc");
         let armed = dir.fifo("armed");
-        let script = dir.ready_script(
+        let script = ready_script(
+            &dir,
             "timeout.sh",
             &format!(
                 "trap '' TERM\nprintf x > '{}'\nexec /bin/sleep 30",
@@ -1512,8 +1449,8 @@ done
                 Some(libc::SIGKILL),
             ),
         ] {
-            let dir = TempDir::new();
-            let script = dir.script(name, body);
+            let dir = TmpDir::new("firc");
+            let script = script(&dir, name, body);
             let cancel = ReadyCancel::new().expect("cancel");
             let process = spawn_process(&dir, &script).expect("запуск");
             let pid = process.id();
@@ -1538,9 +1475,10 @@ done
     // B35: уже отменённый ReadyCancel сразу возвращает Cancelled без ожидания срока.
     #[test]
     fn b35_wait_ready_pre_cancelled_fails_immediately() {
-        let dir = TempDir::new();
+        let dir = TmpDir::new("firc");
         let armed = dir.fifo("armed");
-        let script = dir.ready_script(
+        let script = ready_script(
+            &dir,
             "precancel.sh",
             &format!(
                 "trap '' TERM\nprintf x > '{}'\nexec /bin/sleep 30",
@@ -1568,9 +1506,10 @@ done
     // B35: закрытие write-end без флага будит poll(2) и сохраняет живой процесс.
     #[test]
     fn b35_wait_ready_cancel_wakes_poll_via_pipe_only() {
-        let dir = TempDir::new();
+        let dir = TmpDir::new("firc");
         let armed = dir.fifo("armed");
-        let script = dir.ready_script(
+        let script = ready_script(
+            &dir,
             "cancel.sh",
             &format!(
                 "trap '' TERM\nprintf x > '{}'\nexec /bin/sleep 30",
@@ -1607,9 +1546,10 @@ done
     // B35: send_with держит мьютекс child на всём вызове сигнала; kill() добивает trap '' TERM.
     #[test]
     fn b35_process_control_holds_child_mutex_during_signal_send() {
-        let dir = TempDir::new();
+        let dir = TmpDir::new("firc");
         let armed = dir.fifo("armed");
-        let script = dir.script(
+        let script = script(
+            &dir,
             "ignore-term.sh",
             &format!(
                 "trap '' TERM\nprintf x > '{}'\nexec /bin/sleep 30",
@@ -1658,9 +1598,9 @@ done
     // B35: конкурентные terminate() и wait() через into_tracked не допускают гонки PID и зомби.
     #[test]
     fn b35_tracked_terminate_and_wait_are_race_free() {
-        let dir = TempDir::new();
-        let fast = dir.script("fast.sh", "exit 0");
-        let trapped = dir.script("trapped.sh", "trap 'exit 9' TERM\nwhile :; do :; done");
+        let dir = TmpDir::new("firc");
+        let fast = script(&dir, "fast.sh", "exit 0");
+        let trapped = script(&dir, "trapped.sh", "trap 'exit 9' TERM\nwhile :; do :; done");
         for i in 0..40 {
             let script = if i % 2 == 0 { &fast } else { &trapped };
             let process = spawn_process(&dir, script).expect("запуск");

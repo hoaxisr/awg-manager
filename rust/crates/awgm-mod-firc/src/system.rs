@@ -328,72 +328,13 @@ pub fn start_standalone(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_script::script;
+    use awgm_devkit::TmpDir;
     use std::io::{Read, Write};
-    use std::os::unix::ffi::OsStrExt;
-    use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
     use std::thread;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     /// Срок, который не должен выйти: проверяется событие, а не время.
     const NEVER: Duration = Duration::from_secs(3600);
-
-    struct TempRoot {
-        path: PathBuf,
-    }
-
-    impl TempRoot {
-        fn new() -> Self {
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let nonce = NEXT.fetch_add(1, AtomicOrdering::Relaxed);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("время не должно идти назад")
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "awgm-mod-firc-sys-{}-{nanos}-{nonce}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).expect("временный корень");
-            Self { path }
-        }
-
-        fn path(&self) -> &Path {
-            &self.path
-        }
-
-        fn script(&self, relative: &str, body: &str) -> PathBuf {
-            let path = self.path.join(relative);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).expect("каталог скрипта");
-            }
-            let src = path.with_extension("src");
-            fs::write(&src, format!("#!/bin/sh\nset -eu\n{body}\n")).expect("исходник скрипта");
-            // `install` закрывает запись вне этого процесса — защита от ETXTBSY на Linux.
-            let status = Command::new("install")
-                .arg("-m755")
-                .arg(&src)
-                .arg(&path)
-                .status()
-                .expect("install");
-            assert!(status.success());
-            let _ = fs::remove_file(&src);
-            path
-        }
-
-        fn fifo(&self, name: &str) -> PathBuf {
-            let path = self.path.join(name);
-            let raw = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("путь без NUL");
-            // SAFETY: валидный C-путь, память не сохраняется.
-            assert_eq!(0, unsafe { libc::mkfifo(raw.as_ptr(), 0o600) });
-            path
-        }
-    }
-
-    impl Drop for TempRoot {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
 
     fn read_byte(path: &Path) {
         let mut buf = [0u8; 1];
@@ -413,7 +354,7 @@ mod tests {
 
     impl Descendant {
         /// Строка для скрипта, запускающая потомка в фоне.
-        fn script(root: &TempRoot, name: &str) -> String {
+        fn script(root: &TmpDir, name: &str) -> String {
             let (ask, reply) = (root.fifo(&format!("{name}.ask")), root.fifo(&format!("{name}.reply")));
             format!(
                 "/bin/sh -c 'exec 3>\"{}\" 4<\"{}\"; echo $$ >&3; read -r _ <&4; echo y >&3; exec /bin/sleep 30' &",
@@ -423,11 +364,11 @@ mod tests {
         }
 
         /// Дождаться запуска потомка.
-        fn attach(root: &TempRoot, name: &str) -> Self {
-            let mut reply = File::open(root.path().join(format!("{name}.reply"))).expect("reply");
+        fn attach(root: &TmpDir, name: &str) -> Self {
+            let mut reply = File::open(root.join(format!("{name}.reply"))).expect("reply");
             let ask = OpenOptions::new()
                 .write(true)
-                .open(root.path().join(format!("{name}.ask")))
+                .open(root.join(format!("{name}.ask")))
                 .expect("ask");
             let mut line = Vec::new();
             let mut byte = [0u8; 1];
@@ -458,39 +399,39 @@ mod tests {
     // set/remove идемпотентны и создают пустую метку.
     #[test]
     fn b14_disabled_flag_create_remove_and_error_semantics() {
-        let root = TempRoot::new();
-        assert!(!disabled_present(root.path()));
+        let root = TmpDir::new("firc");
+        assert!(!disabled_present(&root));
 
-        remove_disabled(root.path()).expect("удаление отсутствующей метки — успех");
-        assert!(!disabled_present(root.path()));
+        remove_disabled(&root).expect("удаление отсутствующей метки — успех");
+        assert!(!disabled_present(&root));
 
-        set_disabled(root.path()).expect("создание метки");
-        assert!(disabled_present(root.path()));
+        set_disabled(&root).expect("создание метки");
+        assert!(disabled_present(&root));
         assert_eq!(
-            fs::metadata(root.path().join(DISABLED_PATH))
+            fs::metadata(root.join(DISABLED_PATH))
                 .expect("метаданные метки")
                 .len(),
             0
         );
-        set_disabled(root.path()).expect("повторное создание идемпотентно");
-        assert!(disabled_present(root.path()));
+        set_disabled(&root).expect("повторное создание идемпотентно");
+        assert!(disabled_present(&root));
 
-        remove_disabled(root.path()).expect("снятие метки");
-        assert!(!disabled_present(root.path()));
+        remove_disabled(&root).expect("снятие метки");
+        assert!(!disabled_present(&root));
 
         // Файл на месте каталога даёт ENOTDIR != ENOENT → метка считается установленной.
-        let blocker = TempRoot::new();
-        fs::create_dir_all(blocker.path().join("opt/etc")).expect("opt/etc");
-        fs::write(blocker.path().join("opt/etc/firc"), "not a dir").expect("blocker");
-        assert!(disabled_present(blocker.path()));
+        let blocker = TmpDir::new("firc");
+        fs::create_dir_all(blocker.join("opt/etc")).expect("opt/etc");
+        fs::write(blocker.join("opt/etc/firc"), "not a dir").expect("blocker");
+        assert!(disabled_present(&blocker));
     }
 
     // B25: отсутствие /opt/bin/fircd не подтверждает очистку (fail-closed BinaryMissing).
     #[test]
     fn b25_run_release_fails_closed_without_binary() {
-        let root = TempRoot::new();
+        let root = TmpDir::new("firc");
         let cancel = ReadyCancel::new().expect("cancel");
-        let err = run_release(root.path(), root.path(), NEVER, &cancel)
+        let err = run_release(&root, &root, NEVER, &cancel)
             .expect_err("нет бинаря — отказ");
         assert!(matches!(err, ReleaseError::BinaryMissing(_)), "{err}");
     }
@@ -499,16 +440,17 @@ mod tests {
     // модуля, различает коды 0/1/2/сигнал и возвращает очищенный хвост вывода.
     #[test]
     fn b25_run_release_checks_exact_argv_maps_codes_and_captures_reason() {
-        let root = TempRoot::new();
-        let args_file = root.path().join("argv");
-        let pgid_file = root.path().join("pgid");
+        let root = TmpDir::new("firc");
+        let args_file = root.join("argv");
+        let pgid_file = root.join("pgid");
         let cancel = ReadyCancel::new().expect("cancel");
-        let want_conf = root.path().join(CONF_PATH).to_string_lossy().into_owned();
+        let want_conf = root.join(CONF_PATH).to_string_lossy().into_owned();
         // SAFETY: getpgid(0) возвращает группу текущего процесса.
         let own_pgid = unsafe { libc::getpgid(0) };
 
         // Код 0 + точный argv + pgid.
-        root.script(
+        script(
+            &root,
             "opt/bin/fircd",
             &format!(
                 "printf '%s\\n' \"$@\" > '{}'\nsed 's/.*) //' /proc/$$/stat | cut -d' ' -f3 > '{}'\nexit 0",
@@ -517,7 +459,7 @@ mod tests {
             ),
         );
         assert_eq!(
-            run_release(root.path(), root.path(), NEVER, &cancel).expect("exit 0"),
+            run_release(&root, &root, NEVER, &cancel).expect("exit 0"),
             ReleaseOutcome::Released
         );
         assert_eq!(
@@ -532,33 +474,35 @@ mod tests {
         assert_eq!(child_pgid, own_pgid);
 
         // Код 1: stderr важнее stdout, URL заменён на [url].
-        root.script(
+        script(
+            &root,
             "opt/bin/fircd",
             "echo 'stdout info'\necho 'stderr fail http://user:pass@example.com/sub' >&2\nexit 1",
         );
         assert_eq!(
-            run_release(root.path(), root.path(), NEVER, &cancel).expect("exit 1"),
+            run_release(&root, &root, NEVER, &cancel).expect("exit 1"),
             ReleaseOutcome::NotReleased {
                 reason: "stderr fail [url]".to_owned(),
             }
         );
 
         // Код 2: при пустом stderr берётся stdout с очисткой URL.
-        root.script(
+        script(
+            &root,
             "opt/bin/fircd",
             "echo 'old binary https://example.com/docs'\nexit 2",
         );
         assert_eq!(
-            run_release(root.path(), root.path(), NEVER, &cancel).expect("exit 2"),
+            run_release(&root, &root, NEVER, &cancel).expect("exit 2"),
             ReleaseOutcome::Unsupported {
                 reason: "old binary [url]".to_owned(),
             }
         );
 
         // Код 1 без вывода → причина из статуса.
-        root.script("opt/bin/fircd", "exit 1");
+        script(&root, "opt/bin/fircd", "exit 1");
         assert_eq!(
-            run_release(root.path(), root.path(), NEVER, &cancel)
+            run_release(&root, &root, NEVER, &cancel)
                 .expect("exit 1 empty"),
             ReleaseOutcome::NotReleased {
                 reason: "код 1".to_owned(),
@@ -566,9 +510,9 @@ mod tests {
         );
 
         // Сигнал.
-        root.script("opt/bin/fircd", "kill -KILL $$");
+        script(&root, "opt/bin/fircd", "kill -KILL $$");
         assert_eq!(
-            run_release(root.path(), root.path(), NEVER, &cancel).expect("signal"),
+            run_release(&root, &root, NEVER, &cancel).expect("signal"),
             ReleaseOutcome::Failed {
                 exit: ExitInfo {
                     code: None,
@@ -582,15 +526,16 @@ mod tests {
     // B25: закрытие write-end без флага будит poll(2) и отменяет run_release.
     #[test]
     fn b25_run_release_cancel_wakes_poll_via_pipe_only() {
-        let root = TempRoot::new();
+        let root = TmpDir::new("firc");
         let armed = root.fifo("armed");
-        root.script(
+        script(
+            &root,
             "opt/bin/fircd",
             &format!("printf x > '{}'\nexec /bin/sleep 30", armed.display()),
         );
         let cancel = ReadyCancel::new().expect("cancel");
         let trigger = cancel.clone();
-        let root_path = root.path().to_path_buf();
+        let root_path = root.to_path_buf();
         let runner = thread::spawn(move || {
             run_release(&root_path, &root_path, NEVER, &cancel)
         });
@@ -605,18 +550,19 @@ mod tests {
     // очисткой URL, отменяется через трубу и завершается по таймауту.
     #[test]
     fn b32_stop_standalone_missing_ok_fail_reason_and_cancel() {
-        let root = TempRoot::new();
+        let root = TmpDir::new("firc");
         let cancel = ReadyCancel::new().expect("cancel");
         assert!(matches!(
-            stop_standalone(root.path(), root.path(), NEVER, &cancel),
+            stop_standalone(&root, &root, NEVER, &cancel),
             Err(InitError::ScriptMissing(_))
         ));
 
-        let args_file = root.path().join("argv");
-        let pgid_file = root.path().join("pgid");
+        let args_file = root.join("argv");
+        let pgid_file = root.join("pgid");
         // SAFETY: getpgid(0) без указателей.
         let own_pgid = unsafe { libc::getpgid(0) };
-        root.script(
+        script(
+            &root,
             "opt/etc/init.d/S99firc",
             &format!(
                 "printf '%s\\n' \"$@\" > '{}'\nsed 's/.*) //' /proc/$$/stat | cut -d' ' -f3 > '{}'\nexit 0",
@@ -625,7 +571,7 @@ mod tests {
             ),
         );
         assert_eq!(
-            stop_standalone(root.path(), root.path(), NEVER, &cancel)
+            stop_standalone(&root, &root, NEVER, &cancel)
                 .expect("stop ok"),
             StopOutcome::Ok
         );
@@ -638,12 +584,13 @@ mod tests {
         assert_eq!(child_pgid, own_pgid);
 
         // Ошибка с причиной и очисткой URL.
-        root.script(
+        script(
+            &root,
             "opt/etc/init.d/S99firc",
             "echo 'stop failed http://secret.example/x' >&2\nexit 255",
         );
         assert_eq!(
-            stop_standalone(root.path(), root.path(), NEVER, &cancel)
+            stop_standalone(&root, &root, NEVER, &cancel)
                 .expect("stop fail"),
             StopOutcome::Failed {
                 exit: ExitInfo {
@@ -656,13 +603,14 @@ mod tests {
 
         // Отмена только через закрытие трубы (без флага).
         let armed_cancel = root.fifo("armed_cancel");
-        root.script(
+        script(
+            &root,
             "opt/etc/init.d/S99firc",
             &format!("printf x > '{}'\nexec /bin/sleep 30", armed_cancel.display()),
         );
         let cancel_run = ReadyCancel::new().expect("cancel");
         let trigger = cancel_run.clone();
-        let root_path = root.path().to_path_buf();
+        let root_path = root.to_path_buf();
         let runner = thread::spawn(move || {
             stop_standalone(&root_path, &root_path, NEVER, &cancel_run)
         });
@@ -673,10 +621,10 @@ mod tests {
         assert_eq!(res, StopOutcome::Cancelled);
 
         // Таймаут.
-        root.script("opt/etc/init.d/S99firc", "exec /bin/sleep 30");
+        script(&root, "opt/etc/init.d/S99firc", "exec /bin/sleep 30");
         let res = stop_standalone(
-            root.path(),
-            root.path(),
+            &root,
+            &root,
             Duration::from_millis(200),
             &ReadyCancel::new().expect("cancel"),
         )
@@ -688,7 +636,7 @@ mod tests {
     // таймаут, отмена через трубу). Подбор без зомби — `b36_reaper_leaves_no_zombie`.
     #[test]
     fn b36_start_standalone_never_kills_session() {
-        let root = TempRoot::new();
+        let root = TmpDir::new("firc");
         // SAFETY: getsid(0) без указателей.
         let own_sid = unsafe { libc::getsid(0) };
 
@@ -709,11 +657,12 @@ mod tests {
         ] {
             let finish = root.fifo(&format!("{name}.finish"));
             let spawn = Descendant::script(&root, name);
-            root.script(
+            script(
+                &root,
                 "opt/etc/init.d/S99firc",
                 &format!("[ \"$1\" = start ]\n{spawn}\nread -r _ < '{}'\n{end}", finish.display()),
             );
-            let root_path = root.path().to_path_buf();
+            let root_path = root.to_path_buf();
             let cancel = ReadyCancel::new().expect("cancel");
             let runner = thread::spawn(move || {
                 start_standalone(&root_path, &root_path, NEVER, &cancel)
@@ -736,7 +685,8 @@ mod tests {
             let finish = root.fifo(&format!("{name}.finish"));
             let done = root.fifo(&format!("{name}.done"));
             let spawn = Descendant::script(&root, name);
-            root.script(
+            script(
+                &root,
                 "opt/etc/init.d/S99firc",
                 &format!(
                     "{spawn}\nexec 5>'{}'\nread -r _ < '{}'\necho >&5\nexit 0",
@@ -744,7 +694,7 @@ mod tests {
                     finish.display()
                 ),
             );
-            let root_path = root.path().to_path_buf();
+            let root_path = root.to_path_buf();
             let cancel = ReadyCancel::new().expect("cancel");
             let trigger = cancel.clone();
             let runner =

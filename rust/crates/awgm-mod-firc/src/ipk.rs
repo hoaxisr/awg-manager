@@ -385,42 +385,23 @@ fn read_member<R: Read>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use awgm_devkit::TmpDir;
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use std::fs;
     use std::io::Write;
-    use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
-    use std::time::{SystemTime, UNIX_EPOCH};
     use tar::{Builder, Header};
 
     struct TempFile {
+        _dir: TmpDir,
         path: PathBuf,
     }
 
     impl TempFile {
         fn with_bytes(name: &str, bytes: &[u8]) -> Self {
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let nonce = NEXT.fetch_add(1, AtomicOrdering::Relaxed);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("время не должно идти назад")
-                .as_nanos();
-            let dir = std::env::temp_dir().join(format!(
-                "awgm-mod-firc-ipk-{}-{nanos}-{nonce}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&dir).expect("временный каталог создаётся");
-            let path = dir.join(name);
-            fs::write(&path, bytes).expect("временный ipk записывается");
-            Self { path }
-        }
-    }
-
-    impl Drop for TempFile {
-        fn drop(&mut self) {
-            if let Some(dir) = self.path.parent() {
-                let _ = fs::remove_dir_all(dir);
-            }
+            let dir = TmpDir::new("ipk");
+            let path = dir.file(name, bytes);
+            Self { _dir: dir, path }
         }
     }
 
@@ -564,8 +545,8 @@ mod tests {
     // B34: ошибка открытия файла отделена от ошибки формата.
     #[test]
     fn b34_reports_io_error_for_missing_file() {
-        let path =
-            std::env::temp_dir().join(format!("awgm-mod-firc-missing-{}.ipk", std::process::id()));
+        let dir = TmpDir::new("ipk");
+        let path = dir.join("missing.ipk");
         assert!(matches!(
             version_from_ipk(&path).expect_err("нужна ошибка"),
             IpkError::Io { .. }

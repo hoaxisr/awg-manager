@@ -4,32 +4,33 @@
 //! `awgm-fetch` через POSIX FIFO, прокси `SilentCore`, управляемые часы и наблюдатель
 //! проходов `proton_worker`).
 
-use std::collections::HashMap;
-use std::fs::OpenOptions;
+pub mod account;
+pub mod fetch;
+
 use std::io::{BufRead, BufReader, Write};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use awgm_devkit::TmpDir;
+use awgm_devkit::rig::{Rig, Running, send};
+use awgm_devkit::{executable, pipe, within};
 use awgm_mod_freevpn::get_warp::{WAITS, Waits};
-use awgm_mod_freevpn::module::{RunHooks, run_with};
+use awgm_mod_freevpn::module::{NAME, RunHooks, run_with};
 use awgm_mod_freevpn::proton::{
     ProtonAccount, ProtonSecrets, ProtonServer, ProtonSource, generate_proton_keys,
 };
-use awgm_proto::testkit::{FakeCore, Recorded};
+use awgm_proto::testkit::Recorded;
 use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
-use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
-use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Notify, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::sync::{Notify, mpsc, watch};
+
+use fetch::FakeReply;
+pub use fetch::FetchServer;
 
 pub const TEST_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -78,9 +79,7 @@ pub fn sample_free_proton(seed_byte: u8, exp: i64, refresh: i64, servers_at: i64
 }
 
 pub struct H {
-    pub d: TmpDir,
-    pub fake: FakeCore,
-    pub env: HashMap<&'static str, String>,
+    pub rig: Rig,
     /// Адреса интерфейсов роутера, какими их видит модуль.
     pub iface_ipv4: Arc<Mutex<Vec<String>>>,
     /// Сроки «Получить WARP» после записи туннеля.
@@ -111,26 +110,21 @@ pub enum CoreMode {
     Fails { applied: bool },
 }
 
-pub struct Running {
-    pub task: JoinHandle<u8>,
-    pub stop: oneshot::Sender<()>,
+impl Deref for H {
+    type Target = Rig;
+    fn deref(&self) -> &Rig {
+        &self.rig
+    }
 }
 
-impl Running {
-    pub async fn stop(self) -> u8 {
-        let _ = self.stop.send(());
-        tokio::time::timeout(TEST_WAIT_TIMEOUT, self.task)
-            .await
-            .expect("таймаут остановки модуля")
-            .unwrap()
+impl DerefMut for H {
+    fn deref_mut(&mut self) -> &mut Rig {
+        &mut self.rig
     }
 }
 
 pub async fn recv_timeout<T>(rx: &mut mpsc::UnboundedReceiver<T>, what: &str) -> T {
-    tokio::time::timeout(TEST_WAIT_TIMEOUT, rx.recv())
-        .await
-        .unwrap_or_else(|_| panic!("таймаут ожидания: {what}"))
-        .unwrap_or_else(|| panic!("канал закрыт при ожидании: {what}"))
+    within(what, rx.recv()).await.unwrap_or_else(|| panic!("канал закрыт при ожидании: {what}"))
 }
 
 pub async fn wait_event_reason(rx: &mut mpsc::UnboundedReceiver<Recorded>, wanted: &str) {
@@ -196,16 +190,7 @@ pub struct FifoTap {
 
 impl FifoTap {
     pub fn new(fifo_path: &Path) -> Self {
-        let status = Command::new("mkfifo")
-            .arg(fifo_path)
-            .status()
-            .expect("mkfifo");
-        assert!(status.success(), "mkfifo failed");
-        let rw = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(fifo_path)
-            .expect("open fifo O_RDWR");
+        let rw = pipe(fifo_path);
         let wake_eof = rw.try_clone().expect("clone fifo fd");
         let (tx, rx) = mpsc::unbounded_channel();
         let reader = std::thread::spawn(move || {
@@ -247,106 +232,19 @@ impl Drop for FifoTap {
     }
 }
 
-/// Управляемый фейковый `awgm-fetch` с двусторонним FIFO для HTTP-тестов (в т.ч. паузы и обрыва).
-pub struct FetchServer {
-    calls: Arc<Mutex<Vec<Value>>>,
-    wake_req: Option<std::fs::File>,
-    worker: Option<std::thread::JoinHandle<()>>,
-}
-
 impl FetchServer {
-    pub fn install<F>(h: &mut H, responder: F) -> Self
-    where
-        F: Fn(&Value) -> (u16, String) + Send + Sync + 'static,
-    {
+    /// Фейк на месте `awgm-fetch` модуля.
+    pub fn install(h: &mut H, responder: impl Fn(&Value) -> (u16, String) + Send + 'static) -> Self {
         static NEXT_FS_ID: AtomicUsize = AtomicUsize::new(1);
-        let id = NEXT_FS_ID.fetch_add(1, Ordering::Relaxed);
-        let base_dir = h.d.join(format!("fs-{id}"));
-        std::fs::create_dir(&base_dir).unwrap();
-        let req_fifo = base_dir.join("req.fifo");
-        let resp_fifo = base_dir.join("resp.fifo");
-        for fifo in [&req_fifo, &resp_fifo] {
-            let status = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
-            assert!(status.success(), "mkfifo failed");
-        }
-        let req_rw = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&req_fifo)
-            .expect("open req.fifo");
-        let wake_req = req_rw.try_clone().expect("clone req.fifo");
-        let mut resp_rw = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&resp_fifo)
-            .expect("open resp.fifo");
-
-        h.install_fake_fetch_named(
-            &format!("fake-fetch-{id}.sh"),
-            &format!(
-                "#!/bin/sh\n\
-                 IFS= read -r line\n\
-                 printf '%s\\n' \"$line\" > '{}'\n\
-                 IFS= read -r rfile < '{}'\n\
-                 cat \"$rfile\"\n",
-                req_fifo.display(),
-                resp_fifo.display()
-            ),
-        );
-
-        let reply_dir = base_dir.join("replies");
-        std::fs::create_dir(&reply_dir).unwrap();
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let calls_in = calls.clone();
-        let seq = AtomicUsize::new(1);
-
-        let worker = std::thread::spawn(move || {
-            let br = BufReader::new(req_rw);
-            for line in br.lines() {
-                let Ok(line) = line else { break };
-                if line == "__DONE__" {
-                    break;
-                }
-                let req: Value = serde_json::from_str(&line).expect("HttpRequest JSON");
-                calls_in.lock().unwrap().push(req.clone());
-                let (status, body) = responder(&req);
-                let n = seq.fetch_add(1, Ordering::Relaxed);
-                let rfile = reply_dir.join(format!("r{n}.out"));
-                let head = json!({"status": status, "headers": {}}).to_string();
-                std::fs::write(&rfile, format!("{head}\n{body}")).unwrap();
-                let _ = writeln!(resp_rw, "{}", rfile.display());
-                let _ = resp_rw.flush();
-            }
+        let dir = h.d.join(format!("fs-{}", NEXT_FS_ID.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let fs = Self::start(&dir, move |req| {
+            let (status, body) = responder(req);
+            FakeReply::ok(status, body)
         });
-
-        Self {
-            calls,
-            wake_req: Some(wake_req),
-            worker: Some(worker),
-        }
-    }
-
-    pub fn calls(&self) -> Vec<Value> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
-impl Drop for FetchServer {
-    fn drop(&mut self) {
-        if let Some(mut f) = self.wake_req.take() {
-            let _ = f.write_all(b"__DONE__\n");
-            let _ = f.flush();
-        }
-        if let Some(handle) = self.worker.take() {
-            if std::thread::panicking() {
-                // При панике теста не блокируем весь прогон, если callback всё ещё заблокирован.
-                drop(handle);
-            } else {
-                handle
-                    .join()
-                    .expect("поток FetchServer завершился с паникой");
-            }
-        }
+        let script = fs.script.to_string_lossy().into_owned();
+        h.env.insert(ev::FETCH, script);
+        fs
     }
 }
 
@@ -400,23 +298,9 @@ impl SilentCore {
 
 impl H {
     pub async fn new(name: &str) -> H {
-        let d = TmpDir::new(name);
-        std::fs::create_dir(d.join("data")).unwrap();
-        let fake = FakeCore::start(&d.join("c.sock")).await;
-        let p = |s: &str| d.join(s).to_string_lossy().into_owned();
-        let env = HashMap::from([
-            (ev::CORE_SOCK, p("c.sock")),
-            (ev::MODULE_SOCK, p("m.sock")),
-            (ev::MODULE_DIR, p("mod")),
-            (ev::DATA_FILE, p("data/freevpn.json")),
-            (ev::RUN_DIR, p("run")),
-            (ev::CORE_VERSION, VERSION.to_owned()),
-        ]);
         let (worker_tx, worker_rx) = watch::channel((0u64, false));
         H {
-            d,
-            fake,
-            env,
+            rig: Rig::new(name, NAME).await,
             iface_ipv4: Arc::default(),
             waits: WAITS,
             core_mode: Arc::default(),
@@ -432,14 +316,6 @@ impl H {
         h.fake.rule("GET", "/tunnels", 200, json!([]));
         h.clock = Some(Arc::new(Mutex::new(now_unix)));
         h
-    }
-
-    pub fn data(&self) -> PathBuf {
-        self.d.join("data/freevpn.json")
-    }
-
-    pub fn sock(&self) -> PathBuf {
-        self.d.join("m.sock")
     }
 
     pub fn set_clock(&self, now_unix: i64) {
@@ -512,28 +388,10 @@ impl H {
     pub async fn wait_stopping(&self) {
         let deadline = std::time::Instant::now() + TEST_WAIT_TIMEOUT;
         while std::time::Instant::now() < deadline {
-            match tokio::net::UnixStream::connect(self.sock()).await {
-                Err(_) => return,
-                Ok(s) => {
-                    let Ok((mut tx, conn)) =
-                        hyper::client::conn::http1::handshake(TokioIo::new(s)).await
-                    else {
-                        return;
-                    };
-                    tokio::spawn(conn);
-                    let req = hyper::Request::builder()
-                        .method("GET")
-                        .uri("/api/m/freevpn/state")
-                        .header("host", "localhost")
-                        .header(HEADER_CORE_VERSION, VERSION)
-                        .body(Full::new(Bytes::new()))
-                        .unwrap();
-                    match tx.send_request(req).await {
-                        Err(_) => return,
-                        Ok(resp) if resp.status().as_u16() == 503 => return,
-                        Ok(_) => {}
-                    }
-                }
+            let headers = [(HEADER_CORE_VERSION, VERSION)];
+            match send(self.sock(), "GET", "/api/m/freevpn/state", &headers, "").await {
+                Err(_) | Ok((503, _)) => return,
+                Ok(_) => {}
             }
             tokio::task::yield_now().await;
             std::thread::sleep(Duration::from_millis(2));
@@ -541,132 +399,55 @@ impl H {
         panic!("таймаут ожидания начала остановки модуля");
     }
 
-    /// Исполняемый файл пишет `install`: дескриптор записи этого процесса попал бы в чужой `fork`
-    /// параллельного теста и дал бы ETXTBSY при запуске.
     pub fn install_fake_fetch(&mut self, script_body: &str) -> PathBuf {
-        self.install_fake_fetch_named("fake-fetch.sh", script_body)
-    }
-
-    pub fn install_fake_fetch_named(&mut self, file_name: &str, script_body: &str) -> PathBuf {
-        let src = self.d.join(format!("{file_name}.src"));
-        let path = self.d.join(file_name);
-        std::fs::write(&src, script_body).unwrap();
-        let status = Command::new("install")
-            .arg("-m755")
-            .arg(&src)
-            .arg(&path)
-            .status()
-            .expect("install -m755");
-        assert!(status.success(), "install -m755 failed");
+        let path = self.d.join("fake-fetch.sh");
+        executable(&path, script_body);
         self.env
             .insert(ev::FETCH, path.to_string_lossy().into_owned());
         path
     }
 
     pub fn install_fake_warpscout(&self, script_body: &str) -> PathBuf {
-        let bin_dir = self.d.join("mod/bin");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        let src = self.d.join("awgm-warpscout.src");
-        let path = bin_dir.join("awgm-warpscout");
-        std::fs::write(&src, script_body).unwrap();
-        let status = Command::new("install")
-            .arg("-m755")
-            .arg(&src)
-            .arg(&path)
-            .status()
-            .expect("install -m755");
-        assert!(status.success(), "install -m755 failed");
+        let path = self.d.join("mod/bin/awgm-warpscout");
+        executable(&path, script_body);
         path
     }
 
-    pub fn spawn(&self) -> Running {
-        let env = self.env.clone();
-        let (stop, rx) = oneshot::channel::<()>();
+    fn hooks(&self) -> RunHooks {
         let ips = self.iface_ipv4.clone();
-        let worker_tx = self.worker_tx.clone();
-        let now_fn = self.clock.as_ref().map(|clock| {
-            let clock = clock.clone();
-            Arc::new(move || *clock.lock().unwrap_or_else(|e| e.into_inner()))
-                as Arc<dyn Fn() -> i64 + Send + Sync>
-        });
-        let task = tokio::spawn(run_with(
-            move |k| env.get(k).cloned(),
-            async move {
-                let _ = rx.await;
-            },
-            RunHooks {
-                iface_ipv4: Arc::new(move || Ok(ips.lock().unwrap().clone())),
-                waits: self.waits,
-                now_fn,
-                worker_tx: Some(worker_tx),
-            },
-        ));
-        Running { task, stop }
+        RunHooks {
+            iface_ipv4: Arc::new(move || Ok(ips.lock().unwrap().clone())),
+            waits: self.waits,
+            now_fn: self.clock.as_ref().map(|clock| {
+                let clock = clock.clone();
+                Arc::new(move || *clock.lock().unwrap_or_else(|e| e.into_inner()))
+                    as Arc<dyn Fn() -> i64 + Send + Sync>
+            }),
+            worker_tx: Some(self.worker_tx.clone()),
+        }
+    }
+
+    pub fn spawn(&self) -> Running {
+        let hooks = self.hooks();
+        self.rig.spawn(|get, stop| run_with(get, stop, hooks))
     }
 
     pub async fn started(&self) -> Running {
-        let mut ready = self.hits("POST", "/ready");
         let mut reads = self.hits("GET", "/tunnels");
-        let mut m = self.spawn();
-        tokio::time::timeout(TEST_WAIT_TIMEOUT, async {
-            tokio::select! {
-                _ = ready.recv() => {}
-                c = &mut m.task => panic!("модуль вышел до ready: {c:?}"),
-            }
-        })
-        .await
-        .expect("таймаут запуска модуля до POST /ready");
+        let hooks = self.hooks();
+        let m = self.rig.started(|get, stop| run_with(get, stop, hooks)).await;
         // Готовый модуль ещё раз читает туннели: не лежит ли какой (B67).
         while reads.try_recv().is_ok() {}
         recv_timeout(&mut reads, "сверка автоподмены на старте").await;
         m
     }
 
-    pub fn hits(&self, method: &str, path: &str) -> mpsc::UnboundedReceiver<Recorded> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.fake.on(method, path, move |r| {
-            let _ = tx.send(r.clone());
-        });
-        rx
-    }
-
-    pub async fn call(&self, method: &str, path: &str, version: Option<&str>, body: &str) -> (u16, Value) {
-        let s = tokio::net::UnixStream::connect(self.sock()).await.unwrap();
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
-            .await
-            .unwrap();
-        tokio::spawn(conn);
-        let mut req = hyper::Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", "localhost")
-            .header("content-type", "application/json");
-        if let Some(v) = version {
-            req = req.header(HEADER_CORE_VERSION, v);
-        }
-        let resp = tx
-            .send_request(req.body(Full::new(Bytes::from(body.to_owned()))).unwrap())
-            .await
-            .unwrap();
-        let status = resp.status().as_u16();
-        let b = resp.into_body().collect().await.unwrap().to_bytes();
-        (
-            status,
-            if b.is_empty() {
-                Value::Null
-            } else {
-                serde_json::from_slice(&b).unwrap()
-            },
-        )
-    }
-
     pub async fn get(&self, path: &str) -> (u16, Value) {
-        self.call("GET", path, Some(VERSION), "").await
+        self.call("GET", path, "").await
     }
 
     pub async fn post(&self, path: &str, body: &Value) -> (u16, Value) {
-        self.call("POST", path, Some(VERSION), &body.to_string())
-            .await
+        self.call("POST", path, &body.to_string()).await
     }
 
     /// Отправляет сырой HTTP/1.1 POST-запрос и возвращает сокет, чтобы тест мог оборвать его.

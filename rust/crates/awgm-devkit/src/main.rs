@@ -601,7 +601,7 @@ async fn ndms(args: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use awgm_devkit::TmpDir;
+    use awgm_devkit::{TmpDir, executable};
     use awgm_proto::manifest::ShellSection;
 
     fn hello() -> ModuleName {
@@ -671,13 +671,9 @@ mod tests {
         r
     }
 
-    /// Заглушка `awgm-core` в `fake_repo`. Исполняемый файл пишет `install`, не этот процесс:
-    /// копия нашего дескриптора записи в чужом `fork` параллельного теста дала бы ETXTBSY.
+    /// Заглушка `awgm-core` в `fake_repo`.
     fn stub_core(repo: &Path, body: &str) {
-        let src = repo.join("core.src");
-        std::fs::write(&src, format!("#!/bin/sh\n{body}\n")).unwrap();
-        let ok = std::process::Command::new("install").arg("-m755").arg(&src).arg(repo.join("rust/target/debug/awgm-core")).status().unwrap();
-        assert!(ok.success());
+        executable(&repo.join("rust/target/debug/awgm-core"), &format!("#!/bin/sh\n{body}\n"));
     }
 
     // Мутация: не смотреть на `usage:` → «ядро вышло» без команды сборки, красный.

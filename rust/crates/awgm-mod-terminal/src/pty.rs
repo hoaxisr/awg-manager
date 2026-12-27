@@ -241,18 +241,12 @@ pub mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
-    use awgm_devkit::TmpDir;
+    use awgm_devkit::{LIMIT, TmpDir, fifo, within};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::unix::pipe;
 
-    /// Граница ожидания события: только чтобы сломанный код дал провал, а не зависание.
-    pub const BOUND: Duration = Duration::from_secs(30);
     /// Процесс жив и держит терминал, пока жив `sleep`; `wait` прерывается ловушками сигналов.
     pub const STAY: &str = "sleep 1000 & while kill -0 $! 2>/dev/null; do wait; done";
-
-    pub async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-        tokio::time::timeout(BOUND, f).await.unwrap_or_else(|_| panic!("не дождались: {what}"))
-    }
 
     /// Прямо сейчас не готово.
     pub async fn idle(f: impl Future<Output = ()>) -> bool {
@@ -329,21 +323,15 @@ pub mod tests {
         }
     }
 
-    fn mkfifo(p: &Path) {
-        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
-        // SAFETY: строка с завершающим нулём живёт до конца вызова.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "{p:?}");
-    }
-
     /// FIFO, который пишет скрипт. Открыт и на запись: между записями нет конца файла.
     pub fn from_child(p: &Path) -> BufReader<pipe::Receiver> {
-        mkfifo(p);
+        fifo(p);
         BufReader::new(pipe::OpenOptions::new().read_write(true).open_receiver(p).unwrap())
     }
 
     /// FIFO, который скрипт читает.
     pub fn to_child(p: &Path) -> pipe::Sender {
-        mkfifo(p);
+        fifo(p);
         pipe::OpenOptions::new().read_write(true).open_sender(p).unwrap()
     }
 
@@ -597,7 +585,7 @@ pub mod tests {
         let mut said = from_child(&f);
         let mut r = Run::sh(&format!("trap 'echo hup >{}; exit 0' HUP; echo R; {STAY}", f.display()));
         r.until("R").await;
-        assert_eq!(r.hangup(BOUND / 2).await, Exit::Code(0));
+        assert_eq!(r.hangup(LIMIT / 2).await, Exit::Code(0));
         assert_eq!(line(&mut said).await, "hup");
     }
 
@@ -608,7 +596,7 @@ pub mod tests {
     async fn hangup_kills_stubborn_leader_b14_b15() {
         let d = TmpDir::new("stubborn");
         let (f, a, b) = (d.join("f"), d.join("a"), d.join("b"));
-        mkfifo(&f);
+        fifo(&f);
         let mut held = pipe::OpenOptions::new().open_receiver(&f).unwrap();
         let (mut said, mut say) = (from_child(&a), to_child(&b));
         let job = format!("echo up >{0}; read x <{1}; echo alive >{0}", a.display(), b.display());
@@ -634,7 +622,7 @@ pub mod tests {
         let job = format!("echo up >{0}; read x <{1}; echo alive >{0}", a.display(), b.display());
         let mut r = Run::sh(&format!("nohup sh -c '{job}' </dev/null >/dev/null 2>&1 & read x"));
         assert_eq!(line(&mut said).await, "up");
-        r.hangup(BOUND / 2).await;
+        r.hangup(LIMIT / 2).await;
         say.write_all(b"\n").await.unwrap();
         assert_eq!(line(&mut said).await, "alive");
     }
