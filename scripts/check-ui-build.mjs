@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { version as want } from './version.mjs';
 
 const dir = process.argv[2] ?? 'frontend';
 const read = (name) => {
@@ -28,7 +29,6 @@ for (const [, attrs, body] of html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>
 	if (!scriptSrc.includes(hash)) fail(`строчный скрипт без хэша в script-src: ${body.trim().slice(0, 60)}`);
 }
 
-const want = readFileSync(join(dir, '..', 'VERSION'), 'utf8').trim();
 const got = JSON.parse(read('_app/version.json')).version;
-if (got !== want) fail(`_app/version.json: ${got}, а VERSION — ${want}`);
+if (got !== want) fail(`_app/version.json: ${got}, а сборка — ${want}`);
 console.log(`check-ui-build: CSP и версия ${want} на месте`);

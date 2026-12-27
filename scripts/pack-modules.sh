@@ -38,7 +38,7 @@ case "$arch" in
     *) usage ;;
 esac
 [[ -x "$devkit" ]] || die "no $devkit: cargo build --locked --manifest-path rust/Cargo.toml -p awgm-devkit"
-version="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+version="$(bash "$ROOT/scripts/version.sh")"
 
 check_elf() { # $1 = файл
     local head

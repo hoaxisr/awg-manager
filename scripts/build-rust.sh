@@ -30,8 +30,7 @@ MIPS_BUILD_STD=(-Z build-std=std,panic_abort -Z build-std-features=)
 REMAP_RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src=crates --remap-path-prefix=$HOME/.rustup/toolchains=rust --remap-path-prefix=$ROOT=awgm"
 MIPS_SIZE_RUSTFLAGS="-C force-unwind-tables=no --cfg sha2_backend_soft=\"compact\""
 
-AWGM_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
-[[ -n "$AWGM_VERSION" ]] || { echo "ERROR: VERSION is empty" >&2; exit 1; }
+AWGM_VERSION="$(bash "$ROOT/scripts/version.sh")"
 export AWGM_VERSION
 
 need_toolchain() { # $1 = toolchain, $2 = target or "rust-src"

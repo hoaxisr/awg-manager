@@ -187,7 +187,7 @@ impl Manifest {
     fn check(&self) -> Result<(), ManifestError> {
         let bad = |field: String, v: &str, why: &str| Err(ManifestError::Invalid(format!("{field} = {v:?}: {why}")));
         if !version_ok(&self.version) {
-            return bad("version".to_owned(), &self.version, "один компонент пути [0-9A-Za-z][0-9A-Za-z.+_-]{0,31}, не current");
+            return bad("version".to_owned(), &self.version, "один компонент пути [0-9A-Za-z][0-9A-Za-z.+_~-]{0,31}, не current");
         }
         for (field, set) in [("contract", self.contract.is_some()), ("author", self.author.is_some())] {
             if set != self.name.is_third_party() {
@@ -348,7 +348,7 @@ fn version_ok(version: &str) -> bool {
     let v = version.as_bytes();
     (1..=32).contains(&v.len())
         && v[0].is_ascii_alphanumeric()
-        && v.iter().all(|b| b.is_ascii_alphanumeric() || b".+_-".contains(b))
+        && v.iter().all(|b| b.is_ascii_alphanumeric() || b".+_~-".contains(b))
         && version != "current"
 }
 

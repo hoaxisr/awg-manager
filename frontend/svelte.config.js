@@ -1,6 +1,6 @@
 import adapter from '@sveltejs/adapter-static';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
-import { readFileSync } from 'node:fs';
+import { version } from '../scripts/version.mjs';
 
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
@@ -18,7 +18,7 @@ const config = {
 		},
 		// Версия оболочки — та же, что у ядра (panel.md B12), а не время сборки.
 		version: {
-			name: readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim()
+			name: version
 		},
 		// panel.md B7; frame-ancestors мета-тег не умеет — его ставит ядро заголовком.
 		csp: {
