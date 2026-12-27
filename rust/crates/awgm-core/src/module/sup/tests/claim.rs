@@ -54,7 +54,7 @@ async fn held_ousts_but_never_starts() {
     let reg = Registry::of(vec![hello, edit(module(&x.d, "aa", "exit 0"), dep)]);
     let m = crate::module::spawn(reg, paths(&x.d), x.w.bus.clone(), None, Boot::Held);
     m.sync().await;
-    assert_eq!(orphan::holder(&x.d.join("run/mod-hello.lock")).unwrap(), None, "процесс не снят");
+    assert_eq!(flock::holder(&x.d.join("run/mod-hello.lock")).unwrap(), None, "процесс не снят");
     old.wait().unwrap();
     for n in ["hello", "aa"] {
         assert_eq!(m.state(n), Some(Stopped));
@@ -127,7 +127,7 @@ async fn claim_retire_removes_entry_and_owner() {
     x.expect("aa", Starting).await;
     let pid = x.up("bb").await;
     assert_eq!(x.m.pid("aa"), Some(pid));
-    assert_eq!(orphan::holder(&x.d.join("run/mod-aa.lock")).unwrap(), Some(pid));
+    assert_eq!(flock::holder(&x.d.join("run/mod-aa.lock")).unwrap(), Some(pid));
     // Остановка ядра: занять и убрать запись нельзя.
     let c = x.m.claim("aa").await.unwrap();
     let down = x.m.clone().shutdown();

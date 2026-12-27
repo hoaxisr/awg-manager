@@ -113,7 +113,7 @@ impl Owner {
         if let Some(p) = std::env::var_os("PATH") {
             cmd.env("PATH", p);
         }
-        let hold = orphan::hold(&lock_file).map_err(|e| io(&lock_file, e))?;
+        let hold = flock::hold(&lock_file).map_err(|e| io(&lock_file, e))?;
         // SAFETY: замыкание пригодно между `fork` и `exec` (см. `hold`).
         unsafe { cmd.pre_exec(hold) };
         let child = cmd.spawn().map_err(|e| io(&bin, e))?;

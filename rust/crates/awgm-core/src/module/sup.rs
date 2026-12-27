@@ -43,7 +43,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use super::{ActionError, Boot, Env, Found, HookError, Installed, NO_KMOD, Paths, Registry, Shared, Slot, lock, orphan, released, sock_path, wrong_contract};
 use crate::bus::{Bus, Event};
-use crate::log;
+use crate::{log, sys::flock};
 use crate::tunnel::record::TunnelId;
 use crate::tunnel::supervisor::Tunnels;
 
