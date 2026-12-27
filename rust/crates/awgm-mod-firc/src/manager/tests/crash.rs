@@ -186,3 +186,83 @@ async fn b40_return_recovery_failure_keeps_marker_and_retries() {
     assert_eq!(raw, serde_json::json!({"schema": 1, "owner": "awgm", "pending": "return"}));
     fx.assert_failed_recovery_and_retry(Owner::Awgm, Pending::Return).await;
 }
+
+// B40: если disabled стоял до adopt, crash recovery восстанавливает метку и не
+// запускает standalone; исходное состояние хранится в durable-маркере.
+#[tokio::test]
+async fn b40_adopt_crash_restores_initial_disabled_without_restart() {
+    let points = [
+        ("adopt:pending", Some(Pending::Adopt)),
+        ("adopt:right", Some(Pending::Adopt)),
+        ("adopt:flag", Some(Pending::Adopt)),
+        ("adopt:stop", Some(Pending::Adopt)),
+        ("adopt:launch-marker", Some(Pending::AdoptStarted)),
+        ("adopt:start", Some(Pending::AdoptStarted)),
+        ("adopt:owner", None),
+    ];
+    for (i, (point, pending)) in points.into_iter().enumerate() {
+        let mut fx = Fx::new(&format!("adopt-disabled-crash-{i}")).await;
+        crate::system::set_disabled(&fx.root).unwrap();
+        fx.crash_after(point, |m| m.adopt()).await;
+        let managed = fx.start_pids().last().copied();
+        if point == "adopt:owner" {
+            assert_eq!(fx.manager.owner(), Owner::Awgm, "{point}");
+            assert_eq!(fx.pending(), None, "{point}");
+            assert_eq!(fx.pending_disabled(), None, "{point}");
+            assert!(fx.flag(), "{point}");
+            fx.restart_manager().await;
+            assert_reaped(managed.expect("managed fircd запускался"));
+            fx.block(|m| m.converge_on_start()).await.unwrap();
+            assert_eq!(fx.manager.owner(), Owner::Awgm, "{point}");
+            assert!(fx.flag(), "{point}");
+            assert_eq!(*fx.holder.lock().unwrap(), Some("firc".to_owned()), "{point}");
+            assert!(fx.manager.snapshot().running(), "{point}");
+            assert!(!fx.released(), "{point}: {:?}", fx.args());
+            continue;
+        }
+        assert_eq!(fx.pending(), pending, "{point}");
+        assert_eq!(fx.pending_disabled(), Some(true), "{point}");
+        fx.restart_manager().await;
+        if let Some(pid) = managed {
+            assert_reaped(pid);
+        }
+        fx.converge_ok(point).await;
+        fx.assert_user_disabled_restored(point);
+        assert!(!fx.manager.snapshot().running(), "{point}");
+        fx.assert_adopt_crash_result(point);
+        fx.assert_no_s99_start(point);
+    }
+}
+
+// B40: повторные падения внутри recovery с исходно установленной disabled
+// сохраняют маркер до успешного повторного восстановления и не запускают службу.
+#[tokio::test]
+async fn b40_adopt_recovery_crash_with_initial_disabled_keeps_flag_and_marker() {
+    for (i, point) in [
+        "recover-adopt:release",
+        "recover-adopt:free",
+        "recover-adopt:flag",
+        "recover-adopt:clear",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut fx = Fx::new(&format!("recover-disabled-crash-{i}")).await;
+        crate::system::set_disabled(&fx.root).unwrap();
+        fx.crash_after("adopt:start", |m| m.adopt()).await;
+        let pid = fx.last_pid();
+        assert_eq!(fx.pending(), Some(Pending::AdoptStarted));
+        assert_eq!(fx.pending_disabled(), Some(true));
+        fx.restart_manager().await;
+        assert_reaped(pid);
+        fx.crash_converge(point).await;
+        if point != "recover-adopt:clear" {
+            assert_eq!(fx.pending(), Some(Pending::AdoptStarted), "{point}");
+        }
+        fx.restart_manager().await;
+        fx.converge_ok(point).await;
+        fx.assert_user_disabled_restored(point);
+        assert!(fx.released(), "{point}: {:?}", fx.args());
+        fx.assert_no_s99_start(point);
+    }
+}
