@@ -54,7 +54,8 @@ for m in "$@"; do
     jq -r '.bin, .executors[].path' "$tree/manifest.json" > "$work/$m.files"
     while IFS= read -r f; do
         elf_check "$bins/$f" "$arch" || exit 1
-        elf_static "$bins/$f" || exit 1
+        # x86_64 — машина разработчика (`awgm-devkit up`), там бинари динамические.
+        [[ "$arch" == x86_64 ]] || elf_static "$bins/$f" || exit 1
     done < "$work/$m.files"
 
     [[ -z "$no_ui" ]] || continue
