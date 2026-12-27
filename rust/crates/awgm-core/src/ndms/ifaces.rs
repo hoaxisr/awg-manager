@@ -10,6 +10,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+#[cfg(test)]
+mod address_tests;
 mod fetch;
 mod parse;
 
@@ -466,7 +468,9 @@ fn fields(map: &mut Map, h: &Hook) {
             "ipv4" => i.ipv4 = h.level.clone(),
             _ => {}
         },
-        // Хук приходит и об адресе IPv6; в списке же `address` — всегда IPv4.
+        // Адрес снят: сначала `ipv4=disabled`, затем этот хук — со старым адресом (KN-1810, 5.2.2).
+        HookKind::IfIpChanged if i.ipv4 == "disabled" => i.address.clear(),
+        // Не IPv4 — не наш: в списке `address` — всегда IPv4.
         HookKind::IfIpChanged if h.address.parse::<std::net::Ipv4Addr>().is_ok() => i.address = h.address.clone(),
         HookKind::IfIpChanged | HookKind::IfCreated | HookKind::IfDestroyed | HookKind::Time => {}
     }
@@ -642,7 +646,7 @@ pub(crate) mod tests {
         hook(HookKind::IfCreated, id, "", "", "")
     }
 
-    fn layer(id: &str, layer_: &str, level: &str) -> Hook {
+    pub(super) fn layer(id: &str, layer_: &str, level: &str) -> Hook {
         hook(HookKind::IfLayerChanged, id, layer_, level, "")
     }
 
@@ -658,7 +662,7 @@ pub(crate) mod tests {
     // --- Состояние без транспорта: то, что нельзя увидеть снаружи без запроса. ---
 
     /// Состояние после применённого списка `v`.
-    fn listed_state(v: &Value) -> State {
+    pub(super) fn listed_state(v: &Value) -> State {
         let mut st = State::default();
         let (tx, _rx) = oneshot::channel();
         st.snapshot(Duration::MAX, tx);
