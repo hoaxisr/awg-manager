@@ -342,5 +342,4 @@ pub(super) fn list<'a>(set: impl IntoIterator<Item = &'a SocketAddrV4>) -> Strin
 }
 
 #[cfg(test)]
-#[path = "change_tests.rs"]
 pub(crate) mod tests;
