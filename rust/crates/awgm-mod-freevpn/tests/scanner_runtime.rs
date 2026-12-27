@@ -398,13 +398,19 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
 }
 
 // B23, B25: отмена шлёт SIGTERM -> kill_grace -> SIGKILL, stop_scan идемпотентен
-// и сохраняет найденные узлы; в scanner_exec.rs нет process_group(0) и учёта осиротевших.
+// и сохраняет найденные узлы; в scanner_exec нет process_group(0) и учёта осиротевших.
 #[tokio::test]
 async fn scanner_b23_b25_item10_cancel_sigterm_sigkill_and_no_process_group() {
-    let src = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/scanner_exec.rs"),
-    )
-    .unwrap();
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("scanner_exec"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.push(dir.join("scanner_exec.rs"));
+    let src: String = files
+        .iter()
+        .map(|f| std::fs::read_to_string(f).unwrap() + "\n")
+        .collect();
     let code_only: String = src
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
