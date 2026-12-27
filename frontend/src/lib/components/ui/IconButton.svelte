@@ -30,17 +30,12 @@
   }: Props = $props();
 
   let unavailable = $derived(disabled || loading);
+  const classes = $derived(['icon-btn', `variant-${variant}`, `size-${size}`]);
 </script>
 
 {#if href}
   <a
-    class="icon-btn"
-    class:variant-default={variant === 'default'}
-    class:variant-danger={variant === 'danger'}
-    class:variant-warm={variant === 'warm'}
-    class:size-sm={size === 'sm'}
-    class:size-md={size === 'md'}
-    class:is-disabled={unavailable}
+    class={[classes, { 'is-disabled': unavailable }]}
     href={unavailable ? undefined : href}
     {title}
     aria-label={ariaLabel}
@@ -52,12 +47,7 @@
 {:else}
   <button
     type="button"
-    class="icon-btn"
-    class:variant-default={variant === 'default'}
-    class:variant-danger={variant === 'danger'}
-    class:variant-warm={variant === 'warm'}
-    class:size-sm={size === 'sm'}
-    class:size-md={size === 'md'}
+    class={classes}
     disabled={unavailable}
     aria-label={ariaLabel}
     aria-busy={loading ? 'true' : undefined}
