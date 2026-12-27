@@ -18,6 +18,7 @@ if [ -n "$BROKEN" ]; then
     echo ""
     echo "awg-manager распакован не полностью. Проверьте место на /opt и поставьте заново:"
     echo "  opkg install --force-reinstall awg-manager"
+    echo "Компоненты придётся установить заново, настройки сохранятся."
     logger -t awgm-core -p daemon.err "install incomplete: $BROKEN"
 elif "$S99" start; then
     "$S99" status

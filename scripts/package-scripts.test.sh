@@ -44,6 +44,10 @@ run() { # $1 = скрипт от корня $R, дальше аргументы;
 }
 calls() { grep -v '^TZ=' "$CALLS" | tr '\n' ';' || true; }
 S99=opt/etc/init.d/S99awg-manager
+advised() { # $1 = где: совет переустановить и чем он обернётся
+    has "$OUT" "opkg install --force-reinstall awg-manager" "$1: совет"
+    has "$OUT" "Компоненты придётся установить заново, настройки сохранятся." "$1: последствия"
+}
 
 s99_cases() {
     local a
@@ -74,7 +78,7 @@ s99_cases() {
         run $S99 start
         eq "бинарь $a: код" "$RC" 1
         has "$(calls)" "logger -t awgm-core" "бинарь $a: syslog"
-        has "$OUT" "opkg install --force-reinstall awg-manager" "бинарь $a: совет"
+        advised "бинарь $a"
         ! grep -q '^core' "$CALLS" || fail "бинарь $a: ядро запущено"
     done
 
@@ -95,11 +99,11 @@ postinst_cases() {
     eq "postinst: отказ status" "$RC" 0
     fresh; rm "$R/$S99"; run ctl/postinst configure
     eq "postinst: нет S99" "$RC $(calls)" "0 logger -t awgm-core -p daemon.err install incomplete: no $R/$S99;"
-    has "$OUT" "opkg install --force-reinstall awg-manager" "postinst: нет S99"
+    advised "postinst: нет S99"
     fresh; sed -i 's/3.0.0~beta1/2.9.9/' "$R/opt/bin/awgm-core"; run ctl/postinst configure
     eq "postinst: ядро другой версии" "$RC $(calls)" \
         "0 logger -t awgm-core -p daemon.err install incomplete: $R/opt/bin/awgm-core --version is '2.9.9', package is 3.0.0~beta1;"
-    has "$OUT" "opkg install --force-reinstall awg-manager" "postinst: ядро другой версии"
+    advised "postinst: ядро другой версии"
     fresh; FAIL=--version; run ctl/postinst configure
     has "$(calls)" "--version is '', package is" "postinst: ядро не запускается"
 }
