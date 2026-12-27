@@ -26,7 +26,7 @@ use super::{
 
 mod owners;
 mod create;
-pub(crate) use owners::{check_key_free, key_owners_in_list};
+pub(crate) use owners::{check_key_free, check_target_is_ours, key_owners_in_list, owners_of_keys};
 pub use owners::{check_address_available, check_owned_warp_target_exact, list_targets, may_interrupt_owners, pick_non_colliding_ipv4};
 pub use create::{ExecutedWarpCreate, PreparedWarpSwap, WarpCreatePlan, prepare_create_reuse_account};
 pub(crate) use create::{resolve_create_address_v4, resolve_create_name};

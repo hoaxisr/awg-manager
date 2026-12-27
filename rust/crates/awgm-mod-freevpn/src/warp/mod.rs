@@ -34,7 +34,7 @@ pub use ops::{
     prepare_create_reuse_account, set_address,
 };
 pub(crate) use ops::{
-    check_key_free, key_owners_in_list, resolve_awg_for_conf, resolve_create_address_v4,
+    check_key_free, check_target_is_ours, key_owners_in_list, owners_of_keys, resolve_awg_for_conf, resolve_create_address_v4,
     resolve_create_name, validate_account_for_conf, validate_exclude_colos,
 };
 pub(crate) use validate::{

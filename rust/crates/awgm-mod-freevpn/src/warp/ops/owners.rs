@@ -9,8 +9,21 @@ pub(crate) fn key_owners_in_list(
     tunnel_accounts: &[TunnelAccount],
     pub_key: &str,
 ) -> Vec<TunnelRef> {
-    let pub_key = pub_key.trim();
-    if pub_key.is_empty() {
+    owners_of_keys(tunnels, tunnel_accounts, [pub_key])
+}
+
+/// То же по любому из ключей `keys`; пустые ключи не в счёт.
+pub(crate) fn owners_of_keys<'a>(
+    tunnels: &[TunnelRef],
+    tunnel_accounts: &[TunnelAccount],
+    keys: impl IntoIterator<Item = &'a str>,
+) -> Vec<TunnelRef> {
+    let key_set: BTreeSet<&str> = keys
+        .into_iter()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .collect();
+    if key_set.is_empty() {
         return Vec::new();
     }
     let mut owners = Vec::new();
@@ -22,14 +35,14 @@ pub(crate) fn key_owners_in_list(
         if entry.name.trim().is_empty() {
             entry.name = entry.id.clone();
         }
-        if entry.local_public_key.trim() == pub_key && seen.insert(k.clone()) {
+        if key_set.contains(entry.local_public_key.trim()) && seen.insert(k.clone()) {
             owners.push(entry.clone());
         }
         by_key.insert(k, entry);
     }
     for ta in tunnel_accounts {
         let k = (ta.tunnel_mode, ta.tunnel_id.clone());
-        if ta.account.public_key.trim() != pub_key || seen.contains(&k) {
+        if !key_set.contains(ta.account.public_key.trim()) || seen.contains(&k) {
             continue;
         }
         if let Some(alive) = by_key.get(&k) {
@@ -120,11 +133,12 @@ pub fn check_address_available(candidate: &str, used_ipv4: &[String]) -> Result<
     Ok(())
 }
 
-pub fn check_owned_warp_target_exact(
+/// Общая часть проверок цели: тот самый туннель, не защищён и создан модулем.
+pub(crate) fn check_target_is_ours(
     ref_tun: &TunnelRef,
     expected_mode: TargetMode,
     expected_id: &str,
-    owned: &[String],
+    owned: bool,
 ) -> Result<(), FreeVpnError> {
     if ref_tun.mode != expected_mode || ref_tun.id != expected_id {
         return Err(FreeVpnError::NotOwned(
@@ -136,12 +150,23 @@ pub fn check_owned_warp_target_exact(
             "туннель защищён от изменений".to_owned(),
         ));
     }
-    if !owned.iter().any(|id| id == &ref_tun.id) {
+    if !owned {
         return Err(FreeVpnError::NotOwned(format!(
             "туннель {:?} не создан модулем freevpn",
             ref_tun.id
         )));
     }
+    Ok(())
+}
+
+pub fn check_owned_warp_target_exact(
+    ref_tun: &TunnelRef,
+    expected_mode: TargetMode,
+    expected_id: &str,
+    owned: &[String],
+) -> Result<(), FreeVpnError> {
+    let is_ours = owned.iter().any(|id| id == &ref_tun.id);
+    check_target_is_ours(ref_tun, expected_mode, expected_id, is_ours)?;
     if ref_tun.is_proton || !ref_tun.is_warp {
         return Err(FreeVpnError::NotOwned(
             "выбранный туннель не относится к WARP".to_owned(),

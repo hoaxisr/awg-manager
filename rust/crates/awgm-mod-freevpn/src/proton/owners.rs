@@ -11,39 +11,7 @@ pub fn proton_key_owners(
     data: &ModuleData,
     keys: &[String],
 ) -> Vec<TunnelRef> {
-    let key_set: BTreeSet<&str> = keys
-        .iter()
-        .map(|k| k.trim())
-        .filter(|k| !k.is_empty())
-        .collect();
-    if key_set.is_empty() {
-        return Vec::new();
-    }
-    let mut owners = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut by_key = BTreeMap::new();
-    for t in tunnels {
-        let k = (t.mode, t.id.clone());
-        let mut entry = t.clone();
-        if entry.name.trim().is_empty() {
-            entry.name = entry.id.clone();
-        }
-        if key_set.contains(entry.local_public_key.trim()) && seen.insert(k.clone()) {
-            owners.push(entry.clone());
-        }
-        by_key.insert(k, entry);
-    }
-    for ta in &data.tunnel_accounts {
-        let k = (ta.tunnel_mode, ta.tunnel_id.clone());
-        if !key_set.contains(ta.account.public_key.trim()) || seen.contains(&k) {
-            continue;
-        }
-        if let Some(alive) = by_key.get(&k) {
-            seen.insert(k);
-            owners.push(alive.clone());
-        }
-    }
-    owners
+    crate::warp::owners_of_keys(tunnels, &data.tunnel_accounts, keys.iter().map(String::as_str))
 }
 
 /// Проверяет, что новый ключ не занят WARP/чужим туннелем, а все туннели на прежних ключах
@@ -135,22 +103,8 @@ pub fn check_owned_proton_target(
     expected_id: &str,
     data: &ModuleData,
 ) -> Result<(), FreeVpnError> {
-    if ref_tun.mode != expected_mode || ref_tun.id != expected_id {
-        return Err(FreeVpnError::NotOwned(
-            "целевой туннель не совпадает с запрошенным".to_owned(),
-        ));
-    }
-    if ref_tun.protected {
-        return Err(FreeVpnError::NotOwned(
-            "туннель защищён от изменений".to_owned(),
-        ));
-    }
-    if !data.is_owned(&ref_tun.id) {
-        return Err(FreeVpnError::NotOwned(format!(
-            "туннель {:?} не создан модулем freevpn",
-            ref_tun.id
-        )));
-    }
+    let is_ours = data.is_owned(&ref_tun.id);
+    crate::warp::check_target_is_ours(ref_tun, expected_mode, expected_id, is_ours)?;
     if !ref_tun.is_proton {
         return Err(FreeVpnError::InvalidInput(
             "туннель не является туннелем ProtonVPN".to_owned(),

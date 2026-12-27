@@ -3,7 +3,7 @@
 //! ключа WireGuard через audited `curve25519-dalek`, разбор `.conf`, потоковый разбор
 //! `/vpn/v1/logicals` без полного DOM, сохранение серверов собственных туннелей и проверки владения.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 
