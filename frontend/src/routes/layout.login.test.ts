@@ -266,3 +266,16 @@ describe('без входа', () => {
 		expect(screen.queryByText('страница')).toBeNull();
 	});
 });
+
+describe('подтверждение адреса панели', () => {
+	it('открывается без входа, а с сессией — всё равно без меню', async () => {
+		h.url = 'http://router/listen/confirm';
+		open();
+		expect(screen.getByText('страница')).toBeInTheDocument();
+		await coreAuth.login('admin', 'pw', 'router');
+		expect(screen.getByText('страница')).toBeInTheDocument();
+		expect(password()).toBeNull();
+		expect(menu()).toBeNull();
+		expect(headerButtons()).toHaveLength(0);
+	});
+});

@@ -70,9 +70,10 @@ export class SettingsDraft {
 		};
 	}
 
-	async save(): Promise<void> {
+	/** `true` — записано. */
+	async save(): Promise<boolean> {
 		const next = this.draft;
-		await this.writing.run(async () => {
+		return this.writing.run(async () => {
 			if (next.sessionTtlHours !== this.saved.sessionTtlHours) {
 				this.server.set({ auth: await putAuth({ sessionTtlHours: next.sessionTtlHours }) });
 			}

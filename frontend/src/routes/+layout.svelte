@@ -15,6 +15,9 @@
 
 	let { children }: { children: Snippet } = $props();
 
+	/** Подтверждение адреса панели: открыто без входа и без меню. */
+	const bare = $derived(page.url.pathname === '/listen/confirm');
+
 	let version = $state('');
 	const isPreRelease = $derived(/-(rc|beta|alpha|dev)/.test(version));
 
@@ -36,9 +39,9 @@
 	});
 </script>
 
-<AppShell authenticated={$coreAuth.authenticated} currentVersion={version} {isPreRelease} onOpenDonate={openDonateModal}>
+<AppShell authenticated={!bare && $coreAuth.authenticated} currentVersion={version} {isPreRelease} onOpenDonate={openDonateModal}>
 	<!-- Соглашение читают до входа: на него ведёт форма. -->
-	<Login open={page.url.pathname === '/terms'}>
+	<Login open={bare || page.url.pathname === '/terms'}>
 		<LinkLost />
 		<main class="main">
 			<PageGate>{@render children()}</PageGate>
