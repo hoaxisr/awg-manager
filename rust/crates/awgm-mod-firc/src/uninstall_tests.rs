@@ -29,11 +29,7 @@ impl Fx {
         let root = d.join("root");
         let run = d.join("run");
         crate::testutil::layout(&d);
-        fs::write(
-            root.join("opt/lib/opkg/info/firc.control"),
-            "Package: firc\nVersion: 0.10.0-1\n",
-        )
-        .unwrap();
+        crate::testutil::write_control(&root, "0.10.0-1");
         fs::write(root.join("opt/etc/firc/firc.conf"), "config").unwrap();
         fs::write(root.join("opt/etc/firc/groups.yaml"), "groups").unwrap();
         fs::write(root.join("opt/etc/firc/tunnels.yaml"), "tunnels").unwrap();

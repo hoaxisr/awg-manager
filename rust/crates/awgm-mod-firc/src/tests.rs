@@ -1,7 +1,7 @@
 //! Тесты бинаря модуля FIRC: запуск, статус интеграции, операции жизненного цикла и отказы.
 
 use super::*;
-use crate::testutil::exclusive_rules;
+use crate::testutil::{exclusive_rules, write_control};
 use awgm_devkit::rig::{Rig, Running};
 use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
 use awgm_mod_firc::{FIRC_SCHEMA, MINIMUM_VERSION, RESOURCE_STATUS};
@@ -77,12 +77,6 @@ impl H {
     }
 }
 
-
-fn write_control(root: &Path, version: &str) {
-    let info = root.join("opt/lib/opkg/info");
-    fs::create_dir_all(&info).unwrap();
-    fs::write(info.join("firc.control"), format!("Package: firc\nVersion: {version}\n")).unwrap();
-}
 
 fn ready_root(root: &Path) {
     write_control(root, "0.10.0-1");
