@@ -2,6 +2,8 @@ mod fetch;
 mod file;
 mod module;
 mod request;
+#[cfg(test)]
+mod testkit;
 mod unpack;
 
 use std::io::Write;

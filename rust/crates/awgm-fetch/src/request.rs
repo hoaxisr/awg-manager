@@ -234,12 +234,7 @@ fn parse_https_uri(url: &str) -> Result<hyper::Uri, FetchError> {
     if url.is_empty() || url.bytes().any(|b| b <= b' ' || b == 0x7f || b == b'#') {
         return Err(FetchError::InvalidUrl);
     }
-    let uri: hyper::Uri = url.parse().map_err(|_| FetchError::InvalidUrl)?;
-    match uri.scheme_str() {
-        Some("https") => {}
-        Some(_) => return Err(FetchError::Scheme),
-        None => return Err(FetchError::InvalidUrl),
-    }
+    let uri = fetch::https_uri(url)?;
     if valid_authority(&uri) { Ok(uri) } else { Err(FetchError::InvalidUrl) }
 }
 
@@ -631,9 +626,8 @@ pub(crate) async fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fetch::tests::{Act, Validity, ok, pki, serve_once, serve_seq};
+    use crate::testkit::{Act, Validity, ok, pki, pki_named, serve_once, serve_seq};
     use awgm_net::build_dns_reply;
-    use rcgen::{CertificateParams, KeyPair};
     use std::net::Ipv4Addr;
     use tokio::net::UdpSocket;
 
@@ -641,28 +635,6 @@ mod tests {
         let nl = raw.iter().position(|&b| b == b'\n').expect("newline after head");
         let head: HttpResponseHead = serde_json::from_slice(&raw[..nl]).expect("valid head JSON");
         (head, &raw[nl + 1..])
-    }
-
-    fn pki_for(host: &str) -> crate::fetch::tests::Pki {
-        let ca_key = KeyPair::generate().unwrap();
-        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let ca = ca_params.self_signed(&ca_key).unwrap();
-        let leaf_key = KeyPair::generate().unwrap();
-        let leaf_params = CertificateParams::new(vec![host.into()]).unwrap();
-        let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key).unwrap();
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(ca.der().clone()).unwrap();
-        let server = rustls::ServerConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![leaf.der().clone()],
-                rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into()),
-            )
-            .unwrap();
-        crate::fetch::tests::Pki { roots, server }
     }
 
     #[test]
@@ -970,7 +942,7 @@ mod tests {
             ("self-signed", pki(Validity::Ok), true),
             ("expired", pki(Validity::Expired), false),
             ("not-yet-valid", pki(Validity::NotYet), false),
-            ("wrong-host", pki_for("other.example"), false),
+            ("wrong-host", pki_named("other.example", Validity::Ok), false),
         ] {
             let (port, _) = serve_once(p.server, ok("hi")).await;
             let roots = if use_empty_roots { rustls::RootCertStore::empty() } else { p.roots };
@@ -1022,7 +994,7 @@ mod tests {
 
     #[tokio::test]
     async fn dedicated_dns_resolves_custom_host_and_fails_closed_on_dns_error() {
-        let p = pki_for("custom.vpn.test");
+        let p = pki_named("custom.vpn.test", Validity::Ok);
         let (port, _) = serve_once(p.server, ok("via-custom-dns")).await;
         let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let dns_addr = udp.local_addr().unwrap();

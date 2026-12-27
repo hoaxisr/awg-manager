@@ -191,7 +191,7 @@ fn mkdirs(dir: &Path, rel: &Path, made: &mut Vec<PathBuf>) -> Result<(), Fail> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::fetch::tests::Tmp;
+    use crate::testkit::Tmp;
     use std::os::unix::fs::MetadataExt;
 
     /// Запись для тестового tar: заголовок собирается байтами, `Builder` `..` и `/abs` не запишет.

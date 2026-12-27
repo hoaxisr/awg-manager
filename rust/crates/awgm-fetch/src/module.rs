@@ -227,7 +227,7 @@ pub(crate) fn verify(sha256: Option<&str>, size: Option<u64>, got: &Got, pace: &
 mod tests {
     use super::*;
     use crate::fetch::part_path;
-    use crate::fetch::tests::{Act, Tmp, Validity, ok, pki, serve_once};
+    use crate::testkit::{Act, Tmp, Validity, ok, pki, serve_once};
     use crate::unpack::tests::{archive, file, rnd};
     use awgm_proto::fetch::{Progress, Source};
     use sha2::{Digest, Sha256};

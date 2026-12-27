@@ -319,7 +319,7 @@ async fn download(job: &Job, cfg: &RunConfig, out: &mut dyn Write, pace: &mut Pa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fetch::tests::{Act, Pki, Tmp, Validity, ok, pki, serve_once, serve_seq};
+    use crate::testkit::{Act, Pki, Tmp, Validity, ok, pki, serve_once, serve_seq};
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
     use tokio::sync::oneshot;
