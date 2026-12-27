@@ -2,6 +2,7 @@
 # Проверка build-ipk.sh на репозитории-заготовке с подставными ELF. Нужны GNU tar, jq, readelf.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/lib/assert.sh"
 . "$ROOT/scripts/lib/fake-elf.sh"
 mkdir -p "$HOME/.cache"
 T="$(mktemp -d "$HOME/.cache/awgm-ipk-test.XXXXXX")"
@@ -10,11 +11,10 @@ export HOME="$T/home" LC_ALL=C AWGM_VERSION='3.0.0~beta1+r5'
 R="$T/repo" LOG="$T/log"
 
 fail() { echo "FAIL: $*" >&2; [[ ! -s "$LOG" ]] || cat "$LOG" >&2; exit 1; }
-eq() { [[ "$2" == "$3" ]] || fail "$1: '$2', нужно '$3'"; }
 
 mkdir -p "$R/scripts/lib" "$R/prebuilt/bin" "$R/prebuilt/kmod" "$T/qemu"
 cp "$ROOT/scripts/"{build-ipk.sh,ipk-pack.sh,version.sh,rust-dev-gate.sh,rust-size-gate.sh} "$R/scripts/"
-cp "$ROOT/scripts/lib/elf.sh" "$R/scripts/lib/"
+cp "$ROOT/scripts/lib/"{elf.sh,ipk-tree.sh} "$R/scripts/lib/"
 cp -r "$ROOT/entware" "$R/"
 # qemu — заглушка: «версия бинаря» берётся из QEMU_SAYS. Настоящий qemu на подставном ELF не работает.
 for a in mipsel mips aarch64; do
