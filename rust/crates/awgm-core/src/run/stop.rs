@@ -37,6 +37,7 @@ async fn stop(root: &Path, wait: Duration, mut kill: impl FnMut(i32, libc::c_int
     let run = under(root, RUN_DIR);
     let mut sig = libc::SIGTERM;
     let mut deadline = Instant::now() + wait;
+    let mut last = (0, Vec::new());
     loop {
         // Замки читаются заново после каждого конца: надзор мог кончиться, не остановив ядро.
         // Ядро первым: после SIGKILL надзор, не получивший SIGTERM, запустил бы его снова.
@@ -55,6 +56,11 @@ async fn stop(root: &Path, wait: Duration, mut kill: impl FnMut(i32, libc::c_int
         if sig == libc::SIGTERM && held.len() > 1 {
             held.remove(0);
         }
+        // Ожидание кончилось, а держатель и сигнал те же: ОС отказала в ожидании (`released`), и круг был бы вечным.
+        if last == (sig, held.clone()) {
+            return Err(format!("{}: дождаться конца процесса {} не удалось", held[0].0.display(), held[0].1));
+        }
+        last = (sig, held.clone());
         // Ожидание — до сигнала: после него замок по этому пути мог бы держать уже другой.
         let mut gone = Vec::new();
         for (path, _) in &held {
