@@ -16,7 +16,26 @@ use tokio::sync::mpsc;
 
 use crate::HEADER_MODULE;
 use crate::error::{Code, ErrorBody};
+use crate::card::{BODY_MAX, ROWS_MAX, TEXT_MAX};
 use crate::events::CoreEvent;
+
+/// Ответ `GET …/card`: форма и пределы `awgm_proto::card`, ни одной из строк `secrets`.
+pub fn assert_card(card: &Value, secrets: &[&str]) {
+    let whole = card.to_string();
+    assert!(whole.len() <= BODY_MAX, "карточка {} байт", whole.len());
+    let rows = card["rows"].as_array().unwrap_or_else(|| panic!("нет rows: {card}"));
+    assert!(rows.len() <= ROWS_MAX, "{} строк: {card}", rows.len());
+    for text in rows.iter().flat_map(|r| [&r["label"], &r["value"]]) {
+        let languages = text.as_str().map_or_else(|| vec![text["ru"].as_str(), text["en"].as_str()], |s| vec![Some(s)]);
+        for s in languages {
+            let s = s.unwrap_or_else(|| panic!("не текст: {text}"));
+            assert!(s.chars().count() <= TEXT_MAX, "длинный текст: {s}");
+        }
+    }
+    for secret in secrets {
+        assert!(!secret.is_empty() && !whole.contains(secret), "в карточке {secret:?}: {card}");
+    }
+}
 
 /// Принятый запрос.
 #[derive(Debug, Clone, PartialEq)]

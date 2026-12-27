@@ -7,7 +7,6 @@ use awgm_proto::body;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
-use awgm_proto::invalidate::invalidate;
 use awgm_proto::routes::{refusals, same_version};
 use awgm_proto::tunnel::TunnelState;
 use awgm_store::{Changed, StoreHandle, UpdateError};
@@ -23,6 +22,9 @@ use serde_json::json;
 
 use crate::data::{Data, NOTE_MAX};
 
+#[path = "card.rs"]
+pub(crate) mod card;
+
 /// Ключ инвалидации заметки; тот же — в `resources` манифеста (держит тест манифеста).
 pub const RESOURCE: &str = "hello.note";
 pub const NOTE_PATH: &str = "/api/m/hello/note";
@@ -34,7 +36,9 @@ pub struct St {
 }
 
 pub fn router(st: St) -> Router {
-    let app = Router::new().route(NOTE_PATH, get(note_get).put(note_put));
+    let app = Router::new()
+        .route("/api/m/hello/card", get(card::get))
+        .route(NOTE_PATH, get(note_get).put(note_put));
     same_version(refusals(app)).with_state(st)
 }
 
@@ -69,7 +73,7 @@ async fn note_put(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> Res
         Ok::<(), Infallible>(())
     };
     match st.store.update(set).await {
-        Ok(Changed::Written) => invalidate(&st.core, RESOURCE, "saved").await,
+        Ok(Changed::Written) => card::publish(&st.core, "saved").await,
         Ok(Changed::Unchanged) => {}
         Err(UpdateError::Rejected(never)) => match never {},
         Err(UpdateError::Io(e)) => return Err(Fail::common(Code::Internal, e.to_string())),

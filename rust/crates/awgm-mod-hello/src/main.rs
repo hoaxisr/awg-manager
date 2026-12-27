@@ -10,7 +10,6 @@ use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
 use awgm_proto::exit;
-use awgm_proto::invalidate::invalidate;
 use awgm_proto::log;
 use awgm_proto::module;
 use awgm_proto::start;
@@ -49,7 +48,7 @@ async fn recount(core: &Core, last: &mut Option<usize>) {
     match api::running(core).await {
         Ok(n) => {
             if last.is_some_and(|prev| prev != n) {
-                invalidate(core, api::RESOURCE, "tunnels").await;
+                api::card::publish(core, "tunnels").await;
             }
             *last = Some(n);
         }
@@ -107,7 +106,7 @@ mod tests {
     #[tokio::test]
     async fn hello_b9_refuses_a_foreign_core() {
         let h = rig("b9").await;
-        foreign_core(&h, h.started(run).await, api::NOTE_PATH, &[("PUT", api::NOTE_PATH, r#"{"note":"x"}"#)]).await;
+        foreign_core(&h, h.started(run).await, api::NOTE_PATH, &[("GET", "/api/m/hello/card", ""), ("PUT", api::NOTE_PATH, r#"{"note":"x"}"#)]).await;
     }
 
     // B1. Мутация: `ready` до чтения туннелей → красный.
@@ -185,7 +184,7 @@ mod tests {
         // То же значение: 204, файл не тронут, события нет.
         let before = mtime(&h.data());
         assert_eq!(put(&h, r#"{"note":"привет"}"#).await, (204, Value::Null));
-        assert_eq!(h.count("POST /events"), 1);
+        assert_eq!(h.count("POST /events"), 2); // `hello.note` и `hello.card`
         assert_eq!(mtime(&h.data()), before);
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -216,7 +215,7 @@ mod tests {
         h.fake.drop_events();
         // Ждать событие от `connected` после переподключения: всё до обрыва уже разобрано.
         while published.recv().await.unwrap() < 2 {}
-        let got: Vec<(String, String, Value)> = h.fake.requests()[start..].iter().map(|r| (r.method.clone(), r.path.clone(), r.body.clone())).collect();
+        let got: Vec<(String, String, Value)> = h.fake.requests()[start..].iter().filter(|r| r.body["resource"] != api::card::RESOURCE).map(|r| (r.method.clone(), r.path.clone(), r.body.clone())).collect();
         let tunnels_ev = json!({"resource": "hello.note", "reason": "tunnels"});
         let want = [
             ("GET", "/tunnels", Value::Null),
@@ -245,7 +244,7 @@ mod tests {
         let m = Manifest::parse(&stamp(src, VERSION).unwrap()).unwrap();
         assert_eq!(m.name.as_str(), NAME);
         assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
-        assert_eq!(m.resources, [api::RESOURCE]);
+        assert_eq!(m.resources, [api::RESOURCE, api::card::RESOURCE]);
         assert_eq!(m.capabilities, [Capability::TunnelsRead]);
         assert_eq!(m.schema, data::HELLO_SCHEMA);
     }

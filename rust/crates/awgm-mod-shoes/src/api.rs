@@ -11,7 +11,6 @@ use awgm_proto::body;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
-use awgm_proto::invalidate::invalidate;
 use awgm_proto::log;
 use awgm_proto::routes::{refusals, same_version};
 use awgm_proto::tunnel::TunnelId;
@@ -28,16 +27,20 @@ use serde_json::json;
 use tokio::sync::{RwLock, oneshot};
 
 use crate::config::{GROUP_CHECK_URL, GROUP_PREFIX, Secret, render};
-use crate::controller::{Client, ControllerError, Delay, latency};
+use crate::controller::{Client, ControllerError, Delay, PATIENCE, latency};
 use crate::data::{Data, GroupKindModel, LIST_ROUTE_LIMIT, Model};
 use crate::engine::{Engine, EngineInfo, Feature, missing_features};
-use crate::firc::{self, Firc};
+use crate::firc::Firc;
 use crate::manager::{self, Msg, Shared, Snapshot, lock};
 use crate::process::{CheckError, ConfigFile, LaunchSpec};
 use crate::tun;
 
 /// The time one delay test may take, as the group checks of shoes have it.
 const DELAY_TIMEOUT: Duration = Duration::from_secs(5);
+
+mod right;
+
+pub(crate) use right::{RightOut, right};
 
 #[derive(Clone)]
 pub struct St {
@@ -62,6 +65,7 @@ pub struct St {
 pub fn router(st: St) -> Router {
     let app = Router::new()
         .route("/api/m/shoes/state", get(state))
+        .route("/api/m/shoes/card", get(crate::card::get))
         .route("/api/m/shoes/enable", post(enable))
         .route("/api/m/shoes/disable", post(disable))
         .route("/api/m/shoes/model", get(model_get).put(model_put))
@@ -133,16 +137,6 @@ struct EngineOut {
     reason: Option<String>,
 }
 
-#[derive(Serialize, Default)]
-struct RightOut {
-    held: bool,
-    holder: Option<String>,
-    /// The service outside AWGM that has its lock: with the right shoes is not
-    /// started, without it an enable is refused.
-    lock: Option<String>,
-    error: Option<String>,
-}
-
 /// B49. The binary and the right are read now.
 async fn state(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
     let mut missing = Vec::new();
@@ -177,45 +171,7 @@ async fn state(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
             ..EngineOut::default()
         },
     };
-    let right = match st.core.exclusive().await {
-        // The core looks at the locks for a holder only.
-        Ok(state) if state.holder.is_none() => {
-            let firc = st.firc.clone();
-            let locked = blocking(move || firc.locked()).await?;
-            // Asked after the lock was read: it is the module's own command
-            // that holds it (B55). Its end is published.
-            if lock(&st.shared).releasing {
-                RightOut::default()
-            } else {
-                RightOut {
-                    lock: matches!(locked, Ok(true)).then(|| firc::TITLE.to_owned()),
-                    error: locked
-                        .err()
-                        .map(|e| format!("the lock of FIRC was not read: {e}")),
-                    ..RightOut::default()
-                }
-            }
-        }
-        Ok(state) => {
-            let holder = state.holder.map(|h| h.to_string());
-            RightOut {
-                held: holder.as_deref() == Some("shoes"),
-                holder,
-                ..RightOut::default()
-            }
-        }
-        // Only the holder is answered with an error about the locks.
-        Err(CoreError::Api { status, body }) => {
-            let lock = body.details.as_ref().and_then(|d| d["lock"].as_str());
-            RightOut {
-                held: true,
-                holder: Some("shoes".to_owned()),
-                lock: lock.map(str::to_owned),
-                error: (status != 409).then_some(body.message),
-            }
-        }
-        Err(e) => return Err(from_core(e)),
-    };
+    let right = right(&st).await?;
     let snapshot = lock(&st.shared).snapshot.clone();
     let data = st.store.get();
     Ok(Json(StateOut {
@@ -268,7 +224,7 @@ async fn set_model(st: St, model: Model) -> Result<StatusCode, Fail> {
     };
     match st.store.update(set).await {
         Ok(Changed::Written) => {
-            invalidate(&st.core, manager::MODEL, manager::CHANGED).await;
+            manager::publish_change(&st.core, manager::MODEL).await;
             // Without a manager the module is stopping: the next start converges.
             let _ = st.tx.send(Msg::Converge);
         }
@@ -350,31 +306,36 @@ fn tunnel_of(name: &str) -> &str {
 }
 
 #[derive(Serialize)]
-struct NodesOut {
-    tunnels: Vec<TunnelNode>,
-    groups: Vec<GroupNode>,
+pub(crate) struct NodesOut {
+    pub(crate) tunnels: Vec<TunnelNode>,
+    pub(crate) groups: Vec<GroupNode>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TunnelNode {
-    id: TunnelId,
-    name: Option<String>,
-    delay_ms: Option<u16>,
+pub(crate) struct TunnelNode {
+    pub(crate) id: TunnelId,
+    pub(crate) name: Option<String>,
+    pub(crate) delay_ms: Option<u16>,
 }
 
 #[derive(Serialize)]
-struct GroupNode {
-    tag: String,
-    kind: GroupKindModel,
-    now: Option<String>,
-    members: Vec<TunnelId>,
+pub(crate) struct GroupNode {
+    pub(crate) tag: String,
+    pub(crate) kind: GroupKindModel,
+    pub(crate) now: Option<String>,
+    pub(crate) members: Vec<TunnelId>,
 }
 
 /// B53.
-async fn nodes(State(st): State<St>) -> Result<Json<NodesOut>, Fail> {
+pub(crate) async fn nodes(State(st): State<St>) -> Result<Json<NodesOut>, Fail> {
+    read_nodes(st, PATIENCE).await.map(Json)
+}
+
+/// What [`nodes`] answers; shoes is waited for `patience` a read.
+pub(crate) async fn read_nodes(st: St, patience: Duration) -> Result<NodesOut, Fail> {
     let client = client(&st)?;
-    let nodes = blocking(move || client.nodes())
+    let nodes = blocking(move || client.nodes_within(patience))
         .await?
         .map_err(engine_error)?;
     let known = st.core.tunnels().await.map_err(from_core)?;
@@ -406,7 +367,7 @@ async fn nodes(State(st): State<St>) -> Result<Json<NodesOut>, Fail> {
             members: group.members,
         })
         .collect();
-    Ok(Json(NodesOut { tunnels, groups }))
+    Ok(NodesOut { tunnels, groups })
 }
 
 #[derive(Deserialize)]
@@ -507,7 +468,7 @@ async fn choose(st: St, SelectIn { group, tunnel }: SelectIn) -> Result<StatusCo
     });
     let error = match kept.await {
         Ok(_) => {
-            invalidate(&st.core, manager::STATE, manager::CHANGED).await;
+            manager::publish_change(&st.core, manager::STATE).await;
             return Ok(StatusCode::NO_CONTENT);
         }
         Err(UpdateError::Rejected(never)) => match never {},

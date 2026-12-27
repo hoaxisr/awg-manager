@@ -8,6 +8,7 @@
 
 mod api;
 mod app;
+mod card;
 mod config;
 mod controller;
 mod data;
@@ -20,6 +21,7 @@ mod manager;
 mod ntp;
 mod process;
 mod rulelist;
+mod snapshot;
 mod supervise;
 #[cfg(test)]
 mod testdir;

@@ -112,6 +112,7 @@ version = "3.0.0"
 dependencies = [
  "argon2",
  "awgm-proto",
+ "axum",
  "base64ct",
  "hmac",
  "http-body-util",

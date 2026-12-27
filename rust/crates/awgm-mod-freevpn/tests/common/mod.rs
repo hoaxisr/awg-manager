@@ -442,6 +442,11 @@ impl H {
         m
     }
 
+    /// Карточка идёт следом за каждым `freevpn.state`: тесты событий считают без неё (`tests/card.rs`).
+    pub fn hits(&self, method: &str, path: &str) -> mpsc::UnboundedReceiver<Recorded> {
+        self.rig.hits_where(method, path, |r| r.body["resource"] != "freevpn.card")
+    }
+
     pub async fn get(&self, path: &str) -> (u16, Value) {
         self.call("GET", path, "").await
     }

@@ -759,10 +759,11 @@ api -X POST -d '{"sha256":"<sha256 из pending>"}' $A/api/modules/confirm
 
 ```
 crates/awgm-mod-hello/
-  manifest.json   capabilities: ["tunnels.read"], resources: ["hello.note"], один пункт меню
+  manifest.json   capabilities: ["tunnels.read"], resources: ["hello.note", "hello.card"], card: {}, один пункт меню
   BEHAVIOR.md     описание поведения по BEHAVIOR-TEMPLATE.md
   src/main.rs     `start::main` и `module::run` из `awgm_proto` (§4); своё — чтение туннелей до `ready` и по событиям; тесты
   src/api.rs      GET/PUT /api/m/hello/note (PUT: update → POST /events hello.note)
+  src/card.rs     GET /api/m/hello/card: карточка «Обзора» из `awgm_proto::card` (§6); тест — `testkit::assert_card`
   src/data.rs     #[serde(deny_unknown_fields)] struct Data { schema: u32, note: String }
   tests/binary.rs SIGTERM и `uninstall` настоящему бинарю
 frontend/src/routes/(m-hello)/hello/+page.svelte
