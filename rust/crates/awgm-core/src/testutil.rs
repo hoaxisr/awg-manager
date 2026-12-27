@@ -6,14 +6,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(crate) use awgm_devkit::{FakeNdms, Reply, Req, TmpDir, read_req, resp};
+pub(crate) use awgm_devkit::{FakeNdms, Reply, Req, TmpDir, read_req, resp, tunnel_interface};
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
 use axum::response::Response;
 use http_body_util::BodyExt;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tower::ServiceExt;
@@ -34,7 +34,7 @@ use crate::tunnel::supervisor::{self, Tunnels};
 use crate::tunnel::world::{World, test_world};
 
 /// Прод-часть файла без комментариев: до тестового модуля (`#[cfg(test)]`, за которым
-/// строка `… mod tests {`), а не до первого `#[cfg(test)]` — в main.rs он стоит у
+/// строка `… mod tests {` или `… mod tests;`), а не до первого `#[cfg(test)]` — в main.rs он стоит у
 /// `mod testutil;` в начале файла. `//` вне строкового литерала — до конца строки.
 /// `'"'` — символ, а не начало строки.
 pub(crate) fn prod_code(src: &str) -> String {
@@ -65,10 +65,10 @@ pub(crate) fn prod_code(src: &str) -> String {
 
 /// Строка `#[cfg(test)]` тестового модуля файла.
 fn tests_at(lines: &[&str]) -> Option<usize> {
-    lines.windows(2).position(|w| w[0].trim() == "#[cfg(test)]" && w[1].trim_end().ends_with("mod tests {"))
+    lines.windows(2).position(|w| w[0].trim() == "#[cfg(test)]" && (w[1].trim_end().ends_with("mod tests {") || w[1].trim_end().ends_with("mod tests;")))
 }
 
-/// Вынесенные тесты: файл лежит в `X/tests/`, а модуль `tests` в `X.rs` (`X/mod.rs`) — под `#[cfg(test)]`.
+/// Вынесенные тесты: файл — `X/tests.rs` или лежит в `X/tests/`, а модуль `tests` в `X.rs` (`X/mod.rs`) — под `#[cfg(test)]`.
 /// Или это `X_tests.rs`, подключённый из `X.rs` или `mod.rs` рядом под `#[cfg(test)]`. Иначе файл — прод, и стражи его видят.
 fn moved_tests(file: &Path) -> bool {
     let name = file.file_name().unwrap().to_str().unwrap();
@@ -76,7 +76,7 @@ fn moved_tests(file: &Path) -> bool {
         let links = [(format!("{x}.rs"), format!("#[cfg(test)]\n#[path = \"{name}\"]\n")), ("mod.rs".into(), format!("#[cfg(test)]\nmod {x}_tests;\n"))];
         return links.iter().any(|(owner, link)| std::fs::read_to_string(file.with_file_name(owner)).is_ok_and(|s| s.contains(link)));
     }
-    file.ancestors().filter(|d| d.ends_with("tests")).filter_map(Path::parent).any(|x| {
+    file.with_extension("").ancestors().filter(|d| d.ends_with("tests")).filter_map(Path::parent).any(|x| {
         let owner = std::fs::read_to_string(x.with_extension("rs")).or_else(|_| std::fs::read_to_string(x.join("mod.rs")));
         owner.is_ok_and(|s| tests_at(&s.lines().collect::<Vec<_>>()).is_some())
     })
@@ -98,6 +98,11 @@ pub(crate) fn prod_sources() -> Vec<(String, String)> {
     let main = out.iter().find(|(rel, _)| rel == "main.rs").expect("main.rs не найден");
     assert!(main.1.contains("async fn serve("), "сканер не видит прод-код main.rs");
     out
+}
+
+/// Инод файла: переписан он или остался тем же.
+pub(crate) fn ino(p: &Path) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap())
 }
 
 pub(crate) fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -246,13 +251,6 @@ pub(crate) async fn tunnels_on(f: &FakeNdms, d: &TmpDir, seed: Option<Value>) ->
     let (hooks, rx) = mpsc::channel(HOOKS_CAP);
     let t = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
     (w, hooks, t)
-}
-
-/// `interface` тела создания туннеля.
-pub(crate) fn tunnel_interface(private_key: &str) -> Value {
-    json!({"privateKey": private_key, "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [],
-        "awg": {"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0,
-                "h1": "", "h2": "", "h3": "", "h4": ""}})
 }
 
 /// Статус и тело ответа текстом.
@@ -414,6 +412,7 @@ mod tests {
             ("b/mod.rs", cfg, true),
             ("c.rs", "mod tests {\n    mod x;\n}\n", false),
             ("e/mod.rs", "mod tests;\n", false),
+            ("j.rs", "#[cfg(test)]\nmod tests;\n", true),
             ("g/other.rs", cfg, false),
         ] {
             put(owner, text);
@@ -421,6 +420,8 @@ mod tests {
             assert_eq!(moved_tests(&put(&format!("{dir}/tests/x.rs"), "")), want, "{owner}");
         }
         assert!(!moved_tests(&put("a/x.rs", "")));
+        // Одна тема — файл `X/tests.rs`. Мутация: без `with_extension` → красный.
+        assert!(moved_tests(&put("a/tests.rs", "")) && !moved_tests(&put("c/tests.rs", "")));
         for (x, cfg, want) in [("h", "#[cfg(test)]\n", true), ("i", "", false)] {
             put(&format!("{x}.rs"), &format!("{cfg}#[path = \"{x}_tests.rs\"]\nmod tests;\n"));
             assert_eq!(moved_tests(&put(&format!("{x}_tests.rs"), "")), want, "{x}");

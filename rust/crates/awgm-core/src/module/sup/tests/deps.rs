@@ -5,9 +5,7 @@ use super::*;
 fn create_body(name: &str) -> Value {
     json!({
         "name": name, "backend": "nativewg", "defaultRoute": false, "wan": "auto",
-        "interface": {"privateKey": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=", "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [],
-            "awg": {"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0,
-                    "h1": "", "h2": "", "h3": "", "h4": ""}},
+        "interface": crate::testutil::tunnel_interface("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA="),
         "peer": {"publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "endpoint": "192.0.2.1:51820", "allowedIps": ["0.0.0.0/0"]}
     })
 }

@@ -1,6 +1,7 @@
 //! Тесты потока событий панели.
 
 use super::*;
+use awgm_devkit::within;
 
 // Мутации: без `retry`; `retry` после `connected`; без `version` → красный.
 #[tokio::test]
@@ -87,7 +88,7 @@ pub(super) const HOUR: Duration = Duration::from_secs(3600);
 /// Как сервер: читает тело до конца и бросает его. Сколько это длилось и что пришло.
 async fn drained(body: Body) -> (Duration, Bytes) {
     let t = Instant::now();
-    let b = timeout(24 * HOUR, body.collect()).await.expect("поток не кончился").unwrap().to_bytes();
+    let b = within("поток не кончился", body.collect()).await.unwrap().to_bytes();
     (t.elapsed(), b)
 }
 
@@ -143,7 +144,7 @@ async fn events_ping_every_25s_of_silence() {
     let mut body = x.events_by(("cookie", &x.login())).await;
     let t = Instant::now();
     let ping = async |body: &mut Body| {
-        let f = timeout(HOUR, body.frame()).await.expect("пинга нет");
+        let f = within("пинга нет", body.frame()).await;
         assert_eq!(f.unwrap().unwrap().into_data().unwrap(), ":\n\n");
         t.elapsed().as_secs()
     };
