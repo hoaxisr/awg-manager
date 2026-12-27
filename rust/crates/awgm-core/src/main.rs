@@ -117,7 +117,12 @@ fn main() -> ExitCode {
             Ok(())
         }
         ["serve", rest @ ..] => match parse_serve(rest) {
-            Some(a) => return core(serve(a)),
+            Some(a) => {
+                let restart = http::Restart::default();
+                let code = core(serve(a, restart.clone()));
+                // Просьба перезапустить — не авария, даже если остановка не всё досохранила: причина уже в журнале.
+                return if restart.initialized() { ExitCode::from(run::rule::EXIT_RESTART) } else { code };
+            }
             None => Err(USAGE.to_owned()),
         },
         ["cleanup", rest @ ..] => match parse_common(rest) {
@@ -181,6 +186,7 @@ pub(crate) struct TunnelEnv {
     pub root: PathBuf,
     /// `starting.lock`: отпускается, когда ядро готово.
     pub starting: Option<std::fs::File>,
+    pub restart: http::Restart,
 }
 
 /// Канал NDMS под `--sys-root`. Токен — только ядру и только на ≥ 5.02 (Р1, решает `Token` по
@@ -217,7 +223,7 @@ fn fetch_bin() -> Result<PathBuf, String> {
     Ok(std::env::current_exe().map_err(|e| format!("путь бинаря ядра: {e}"))?.with_file_name("awgm-fetch"))
 }
 
-async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
+async fn serve(a: ServeArgs<'_>, restart: http::Restart) -> Result<(), String> {
     // Отказ — до любых действий.
     let fixed = a
         .listen
@@ -276,6 +282,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
         paths: Paths { run, data: a.data_dir.join("modules"), fetch },
         root: root.clone(),
         starting: Some(starting),
+        restart: restart.clone(),
     };
     let cfg = ndms_config(root, rci_addr, fw, lock);
     // Обработчики — до старта канала: сигнал во время старта не убивает процесс мимо shutdown.
@@ -302,6 +309,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
         tokio::select! {
             _ = term.recv() => {}
             _ = int.recv() => {}
+            _ = restart.wait() => {}
         }
     };
     serve_with(first, cfg, env, stop).await
@@ -418,7 +426,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone() };
+            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart };
             // Раньше ответа панели: кому она ответила, тот вправе считать ядро готовым и не ждать в `status`.
             drop(env.starting);
             notify::send(Notice::Ready);
@@ -475,6 +483,7 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
         paths: Paths { run: dir.join("run"), data: dir.join("modules"), fetch: dir.join("awgm-fetch") },
         root: dir.join("root"),
         starting: None,
+        restart: Default::default(),
     }
 }
 

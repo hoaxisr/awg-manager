@@ -32,5 +32,7 @@ export interface TrafficOut {
 }
 
 /** `null` — замера ещё не было. */
+/** Ответ приходит до остановки; конец перезапуска — новое открытие потока событий. */
+export const restartPanel = () => coreFetch<void>('/api/system/restart', { method: 'POST' });
 export const getSystemStats = () => coreFetch<SystemStats | null>('/api/system/stats');
 export const getTraffic = (period: '3m' | '1h' | '3h' | '24h') => coreFetch<TrafficOut>(`/api/traffic?period=${period}`);

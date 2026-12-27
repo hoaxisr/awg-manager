@@ -1,10 +1,11 @@
 use super::*;
 
-/// Запрос со страницы панели по соединению `c`: статус, заголовки и тело.
-fn send(mut c: TcpStream, method: &str, path: &str, cookie: &str, body: &str) -> (u16, String, serde_json::Value) {
+/// Запрос по соединению `c` со страницы `origin` (`None` — сама панель): статус, заголовки и тело.
+fn send(mut c: TcpStream, origin: Option<&str>, method: &str, path: &str, cookie: &str, body: &str) -> (u16, String, serde_json::Value) {
     let addr = c.peer_addr().unwrap();
+    let origin = origin.map_or_else(|| format!("http://{addr}"), str::to_owned);
     c.set_read_timeout(Some(WAIT)).unwrap();
-    let head = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nCookie: {cookie}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
+    let head = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nCookie: {cookie}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
     c.write_all((head + body).as_bytes()).unwrap();
     let mut out = String::new();
     c.read_to_string(&mut out).unwrap();
@@ -13,7 +14,11 @@ fn send(mut c: TcpStream, method: &str, path: &str, cookie: &str, body: &str) ->
 }
 
 pub(super) fn page(addr: &str, method: &str, path: &str, cookie: &str, body: &str) -> (u16, String, serde_json::Value) {
-    send(TcpStream::connect(addr).unwrap(), method, path, cookie, body)
+    send(TcpStream::connect(addr).unwrap(), None, method, path, cookie, body)
+}
+
+pub(super) fn page_from(addr: &str, origin: &str, method: &str, path: &str, cookie: &str) -> (u16, String, serde_json::Value) {
+    send(TcpStream::connect(addr).unwrap(), Some(origin), method, path, cookie, "")
 }
 
 fn credentials(password: &str) -> String {
@@ -21,7 +26,7 @@ fn credentials(password: &str) -> String {
 }
 
 /// `Cookie` вошедшего.
-fn login(addr: &str) -> String {
+pub(super) fn login(addr: &str) -> String {
     let (s, head, v) = page(addr, "POST", "/api/auth/login", "", &credentials("Hello world!"));
     assert_eq!(s, 200, "{v}");
     let set = head.lines().find_map(|l| l.strip_prefix("set-cookie: ")).unwrap();
@@ -98,7 +103,7 @@ fn serve_peer_address_reaches_limiter() {
         s.connect(addr.parse().unwrap()).await.unwrap().into_std().unwrap()
     });
     other.set_nonblocking(false).unwrap();
-    let (s, _, v) = send(other, "POST", "/api/auth/login", "", &credentials("Hello world!"));
+    let (s, _, v) = send(other, None, "POST", "/api/auth/login", "", &credentials("Hello world!"));
     assert_eq!((s, v["code"].as_str()), (429, Some("too_many_attempts")), "{v}");
     let (ok, lines) = core.exit(true);
     assert!(ok, "{lines:#?}");

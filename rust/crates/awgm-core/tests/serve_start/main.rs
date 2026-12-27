@@ -10,6 +10,7 @@ mod api_cli;
 mod start;
 mod status;
 mod stop;
+mod restart;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

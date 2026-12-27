@@ -27,9 +27,14 @@ pub enum Up {
     Already,
 }
 
+/// Есть кому поднять ядро снова и кому читать его сообщения.
+pub fn supervised() -> bool {
+    std::env::var_os(SUPERVISED).is_some()
+}
+
 /// Сообщение ядра; без надзора — ничего.
 pub fn send(n: Notice) {
-    if std::env::var_os(SUPERVISED).is_some() {
+    if supervised() {
         tell(&n);
     }
 }
