@@ -84,11 +84,21 @@ async fn status_says_no_home_addresses() {
 #[test]
 fn status_names_last_crash() {
     let c = |signal, code, restarted| Crash { at: 1000, signal, code, restarted };
-    let say = |c: Crash, ago: u64| last_crash(&c, 1000 + ago);
+    let say = |c: Crash, ago: u64| last_crash(&c, 1000 + ago, 7200);
     let tail = "; подробности — в журнале роутера";
     assert_eq!(say(c(Some(6), None, false), 59), format!("Последняя авария только что: паника ядра (сигнал 6), ядро автоматически не перезапускалось{tail}"));
     assert_eq!(say(c(Some(9), None, true), 60), format!("Последняя авария 1 мин назад: ядро убито сигналом 9, ядро перезапускалось автоматически{tail}"));
     assert_eq!(say(c(None, Some(1), false), 7200), format!("Последняя авария 2 ч назад: ядро вышло с кодом 1, ядро автоматически не перезапускалось{tail}"));
+}
+
+// Авария до сверки часов и часы, переведённые назад: возраста не узнать. Мутации: без сравнения с загрузкой →
+// «495833 ч назад»; вычитание с насыщением → «только что» — красный.
+#[test]
+fn status_hides_meaningless_crash_age() {
+    let c = Crash { at: 40, signal: Some(9), code: None, restarted: true };
+    let want = "Последняя авария: ядро убито сигналом 9, ядро перезапускалось автоматически; подробности — в журнале роутера";
+    assert_eq!(last_crash(&c, 1_785_000_000, 7200), want);
+    assert_eq!(last_crash(&c, 39, 7200), want);
 }
 
 // Мутация: запись об аварии не читается → красный.
