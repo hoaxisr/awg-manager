@@ -1,6 +1,8 @@
 //! События потоков в пределах 16 КиБ.
 
 use super::*;
+use crate::scanner::Hit;
+use crate::warp::AwgParams;
 
 /// Потолок тела события `POST /events` в ядре (`MODULES.md` §2).
 pub const MAX_EVENT_BODY_BYTES: usize = 16 * 1024;
@@ -81,23 +83,45 @@ fn shrink_error(error: &mut String) -> bool {
     true
 }
 
-/// Собирает событие потока `freevpn.scan` с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
-pub fn bounded_scan_stream_event(status: &ScanStatus) -> Option<Publish> {
+/// Части статуса с находками, которые режет усечение: находки, отметка, текст ошибки, маскировка.
+type HitParts<'a> = (
+    &'a mut Vec<Hit>,
+    &'a mut bool,
+    &'a mut String,
+    &'a mut Option<AwgParams>,
+);
+
+/// Событие статуса с находками: сначала режутся они, затем текст ошибки и маскировка.
+fn bounded_hits_event<T: Serialize + Clone>(
+    stream: &str,
+    status: &T,
+    hits: usize,
+    parts: fn(&mut T) -> HitParts<'_>,
+) -> Option<Publish> {
     bounded_stream_event(
-        crate::api::STREAM_SCAN,
+        stream,
         status,
-        status.hits.len(),
+        hits,
         |base, keep| {
             let mut s = base.clone();
-            s.hits.truncate(keep);
-            s.truncated = true;
+            let (hits, truncated, ..) = parts(&mut s);
+            hits.truncate(keep);
+            *truncated = true;
             s
         },
         |s| {
-            s.truncated = true;
-            shrink_error(&mut s.error) || s.awg.take().is_some()
+            let (_, truncated, error, awg) = parts(s);
+            *truncated = true;
+            shrink_error(error) || awg.take().is_some()
         },
     )
+}
+
+/// Собирает событие потока `freevpn.scan` с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
+pub fn bounded_scan_stream_event(status: &ScanStatus) -> Option<Publish> {
+    bounded_hits_event(crate::api::STREAM_SCAN, status, status.hits.len(), |s| {
+        (&mut s.hits, &mut s.truncated, &mut s.error, &mut s.awg)
+    })
 }
 
 /// Собирает событие потока `freevpn.find_junk` с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
@@ -122,21 +146,9 @@ pub fn bounded_find_junk_stream_event(status: &FindJunkStatus) -> Option<Publish
 
 /// Собирает событие потока `freevpn.get_warp` с гарантированным укладыванием в 16 КиБ (`MODULES.md` §2).
 pub fn bounded_get_warp_stream_event(status: &GetWarpStatus) -> Option<Publish> {
-    bounded_stream_event(
-        crate::api::STREAM_GET_WARP,
-        status,
-        status.hits.len(),
-        |base, keep| {
-            let mut s = base.clone();
-            s.hits.truncate(keep);
-            s.truncated = true;
-            s
-        },
-        |s| {
-            s.truncated = true;
-            shrink_error(&mut s.error) || s.selected_awg.take().is_some()
-        },
-    )
+    bounded_hits_event(crate::api::STREAM_GET_WARP, status, status.hits.len(), |s| {
+        (&mut s.hits, &mut s.truncated, &mut s.error, &mut s.selected_awg)
+    })
 }
 
 async fn publish_stream_event(core: &Core, stream: &str, event: Option<Publish>) {
