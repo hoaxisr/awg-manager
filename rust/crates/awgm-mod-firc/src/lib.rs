@@ -17,6 +17,8 @@ mod process;
 pub mod proxy;
 mod system;
 #[cfg(test)]
+mod test_ipk;
+#[cfg(test)]
 mod test_script;
 #[cfg(test)]
 mod testutil;
