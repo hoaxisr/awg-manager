@@ -18,6 +18,7 @@ use serde_json::json;
 
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchRoute};
+use crate::scanner_exec::unix_now;
 use crate::warp::FreeVpnConfig;
 
 mod account;
@@ -115,13 +116,6 @@ fn parse_optional_body<T: DeserializeOwned + Default>(
         return Ok(T::default());
     }
     body::json(Ok(bytes))
-}
-
-fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 fn next_seq() -> u64 {
