@@ -63,12 +63,7 @@ fn b35_wait_ready_closed_fd_reports_closed_without_blocking() {
         "ожидался Closed без статуса: {err}"
     );
     let leftover = err.process.expect("живой процесс не должен теряться");
-    let (ctrl, watcher) = leftover.into_tracked();
-    // SAFETY: kill с сигналом 0 проверяет существование процесса.
-    assert_eq!(0, unsafe { libc::kill(pid as libc::pid_t, 0) });
-    ctrl.kill().expect("SIGKILL");
-    assert_eq!(watcher.wait().expect("перехват").signal(), Some(libc::SIGKILL));
-    assert_reaped(pid);
+    kill_leftover(leftover, pid);
 }
 
 // B35: истёкший deadline — Timeout без poll и без блокирующего teardown.
@@ -87,12 +82,7 @@ fn b35_wait_ready_timeout_is_nonblocking() {
         "ожидался Timeout без статуса: {err}"
     );
     let leftover = err.process.expect("живой процесс не должен теряться");
-    let (ctrl, watcher) = leftover.into_tracked();
-    // SAFETY: kill с сигналом 0 проверяет существование процесса.
-    assert_eq!(0, unsafe { libc::kill(pid as libc::pid_t, 0) });
-    ctrl.kill().expect("SIGKILL");
-    assert_eq!(watcher.wait().expect("перехват").signal(), Some(libc::SIGKILL));
-    assert_reaped(pid);
+    kill_leftover(leftover, pid);
 }
 
 // B35: ранний выход до готовности различает код и сигнал и перехватывается.

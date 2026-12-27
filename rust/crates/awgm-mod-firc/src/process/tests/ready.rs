@@ -56,12 +56,7 @@ fn b35_wait_ready_requires_eof_after_ready_byte_until_deadline() {
         "ожидался Timeout без статуса: {err}"
     );
     let leftover = err.process.expect("живой процесс не должен теряться");
-    let (ctrl, watcher) = leftover.into_tracked();
-    // SAFETY: kill с сигналом 0 проверяет существование процесса.
-    assert_eq!(0, unsafe { libc::kill(pid as libc::pid_t, 0) });
-    ctrl.kill().expect("SIGKILL");
-    assert_eq!(watcher.wait().expect("перехват").signal(), Some(libc::SIGKILL));
-    assert_reaped(pid);
+    kill_leftover(leftover, pid);
 }
 
 // B35: протокол читается до EOF; лишний байт отдельным чтением после '1' — ошибка.
@@ -186,12 +181,7 @@ fn b35_wait_ready_rejects_wrong_and_extra_bytes_without_blocking() {
             "{name}: {err}"
         );
         let leftover = err.process.expect("живой процесс не должен теряться");
-        let (ctrl, watcher) = leftover.into_tracked();
         // Ребёнок игнорирует SIGTERM и ещё жив: wait_ready не заблокировался.
-        // SAFETY: kill с сигналом 0 проверяет существование процесса.
-        assert_eq!(0, unsafe { libc::kill(pid as libc::pid_t, 0) });
-        ctrl.kill().expect("SIGKILL");
-        assert_eq!(watcher.wait().expect("перехват").signal(), Some(libc::SIGKILL));
-        assert_reaped(pid);
+    kill_leftover(leftover, pid);
     }
 }
