@@ -87,10 +87,7 @@ async fn uninstall_broken_skips_hook() {
         disk::find(&d.join("mods")).unwrap()
     })
     .await;
-    x.w.store.update(|c| {
-        c.exclusive.insert("routing".into(), name("aa"));
-        Ok::<(), ()>(())
-    }).await.unwrap();
+    x.claim_right("aa").await;
     assert_eq!(x.row("aa").await.unwrap()["actions"], json!(["install", "uninstall"]));
     assert_eq!(x.uninstall("aa", Settings::Keep, false).await, None);
     assert_eq!((x.right(), x.removals(), x.has(HOOK_FILE), x.has("data/aa.json")), (None, 1, false, true));
@@ -198,13 +195,7 @@ async fn uninstall_symlinked_home_untouched() {
 // Мутация: без `check_layout` → процесс снят, право стёрто, красный.
 #[tokio::test]
 async fn uninstall_real_directory_current_untouched() {
-    let mut x = ix(|d| {
-        let i = put(d, "aa", &with_hook(RUN, NO_HOOK), |_| {});
-        std::fs::remove_file(d.join("mods/aa/current")).unwrap();
-        std::fs::rename(d.join("mods/aa/1.0"), d.join("mods/aa/current")).unwrap();
-        vec![Found::Ok(i)]
-    })
-    .await;
+    let mut x = ix(|d| real_current(d, &with_hook(RUN, NO_HOOK))).await;
     let pid = x.running_holder("aa").await;
     let e = x.uninstall("aa", Settings::Delete, true).await.unwrap();
     assert!(e.code == Code::Internal && e.message.contains("mods/aa/current — каталог, а не ссылка"), "{e:?}");

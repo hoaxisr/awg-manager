@@ -134,10 +134,7 @@ async fn install_repairs_broken() {
             disk::find(&d.join("mods")).unwrap()
         })
         .await;
-        x.w.store.update(|c| {
-            c.exclusive.insert("routing".into(), name("aa"));
-            Ok::<(), ()>(())
-        }).await.unwrap();
+        x.claim_right("aa").await;
         assert_eq!(x.m.state("aa"), Some(ModuleState::Failed));
         assert_eq!(x.install("aa").await, None);
         x.fresh("aa");
@@ -152,10 +149,7 @@ async fn install_repairs_broken() {
 async fn install_real_directory_current_untouched() {
     let mut x = ix(|d| {
         tree(d, "aa", |_| {});
-        let i = put(d, "aa", RUN, |_| {});
-        std::fs::remove_file(d.join("mods/aa/current")).unwrap();
-        std::fs::rename(d.join("mods/aa/1.0"), d.join("mods/aa/current")).unwrap();
-        vec![Found::Ok(i)]
+        real_current(d, RUN)
     })
     .await;
     let pid = x.running_holder("aa").await;

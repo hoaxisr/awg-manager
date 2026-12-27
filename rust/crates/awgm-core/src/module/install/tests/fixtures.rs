@@ -56,6 +56,14 @@ pub(super) fn own(d: &Path, n: &str, body: &str) -> Vec<Found> {
 
 /// Содержимое архива `n`, которое распакует помощник: `<d>/tree/<n>/`, `bin` — копия
 /// `/bin/true` без права на запуск, группа — `routing`.
+/// Модуль `aa`, у которого `current` — настоящий каталог, а не ссылка.
+pub(super) fn real_current(d: &Path, body: &str) -> Vec<Found> {
+    let i = put(d, "aa", body, |_| {});
+    std::fs::remove_file(d.join("mods/aa/current")).unwrap();
+    std::fs::rename(d.join("mods/aa/1.0"), d.join("mods/aa/current")).unwrap();
+    vec![Found::Ok(i)]
+}
+
 pub(super) fn tree(d: &Path, n: &str, f: impl FnOnce(&mut Manifest)) {
     let t = d.join("tree").join(n);
     std::fs::create_dir_all(&t).unwrap();
@@ -218,6 +226,15 @@ impl Ix {
         self.until(n, ModuleState::Running).await;
         self.ex.take(&name(n)).await.unwrap();
         self.m.pid(n).unwrap()
+    }
+
+    /// Право на маршрутизацию записано за модулем `n`.
+    pub(super) async fn claim_right(&self, n: &str) {
+        let holder = name(n);
+        self.w.store.update(move |c| {
+            c.exclusive.insert("routing".into(), holder);
+            Ok::<(), ()>(())
+        }).await.unwrap();
     }
 
     pub(super) fn right(&self) -> Option<String> {

@@ -204,18 +204,24 @@ async fn confirm_failure_restarts_old() {
     x.fin().await;
 }
 
+// Прежняя версия с телом `body` работает, новая подтверждена, прежнему процессу ушёл SIGTERM.
+async fn upgrading(body: &'static str) -> Ix {
+    let mut x = ix(move |d| vec![third_own(d, "0.4.1", body, 'a')]).await;
+    x.line("mods/x-foo/current/up").await;
+    x.fetch(&third_archive(&x.d, "x-foo", "0.5", 'b'));
+    assert_eq!(x.probe(URL).await, None);
+    x.inst.confirm(&sha('b')).await.unwrap();
+    assert_eq!(x.line("at").await, "TERM");
+    x
+}
+
 // Ядро остановилось, пока прежний процесс не вышел: не отказ, прежняя версия на месте. Мутация:
 // прерванная установка — отказ → красный.
 #[tokio::test(start_paused = true)]
 async fn confirm_cut_by_shutdown_is_not_failure() {
     let h = hold();
     let deaf = "trap 'echo TERM > \"$D/at\"' TERM; echo $$ > \"$AWGM_MODULE_DIR/up\"; while :; do sleep 1000 & wait; done";
-    let mut x = ix(|d| vec![third_own(d, "0.4.1", deaf, 'a')]).await;
-    x.line("mods/x-foo/current/up").await;
-    x.fetch(&third_archive(&x.d, "x-foo", "0.5", 'b'));
-    assert_eq!(x.probe(URL).await, None);
-    x.inst.confirm(&sha('b')).await.unwrap();
-    assert_eq!(x.line("at").await, "TERM");
+    let x = upgrading(deaf).await;
     let (i, m) = (x.inst.clone().shutdown(), x.m.clone().shutdown());
     tokio::join!(i, m, tokio::time::advance(STOP_BOUND));
     let v = x.inst.view();
@@ -230,12 +236,7 @@ async fn confirm_cut_by_shutdown_is_not_failure() {
 #[tokio::test]
 async fn confirm_operation_is_titled() {
     let slow = "trap 'echo TERM > \"$D/at\"; read x < \"$D/gate\"; kill $!; exit 0' TERM; echo up > \"$AWGM_MODULE_DIR/up\"; while :; do sleep 1000 & wait; done";
-    let mut x = ix(|d| vec![third_own(d, "0.4.1", slow, 'a')]).await;
-    x.line("mods/x-foo/current/up").await;
-    x.fetch(&third_archive(&x.d, "x-foo", "0.5", 'b'));
-    assert_eq!(x.probe(URL).await, None);
-    x.inst.confirm(&sha('b')).await.unwrap();
-    assert_eq!(x.line("at").await, "TERM");
+    let mut x = upgrading(slow).await;
     let op = x.catalog().await["operation"].clone();
     assert_eq!((&op["name"], &op["kind"], &op["title"]), (&json!("x-foo"), &json!("install"), &json!({"ru": "П", "en": "H"})));
     x.gate();
