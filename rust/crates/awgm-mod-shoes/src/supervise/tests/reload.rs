@@ -138,6 +138,29 @@ fn b37_an_older_file_taken_meanwhile_is_the_one_restored() {
     assert_eq!(fixture.live_file(), render(&second).ok());
 }
 
+// B37: shoes took the newer of two waiting files, and that one is the one to
+// go back to. Mutation: `next` for `next_back` in `on_settled` restores the older.
+#[test]
+fn b37_the_newest_file_taken_is_the_one_restored() {
+    let (mut fixture, accepted, first) = serving();
+    let (second, _, _) = changed(&accepted);
+    let (third, third_hash, _) = changed(&second);
+
+    reload_twice(&mut fixture, &second, &third, &first);
+    let applied = format!(r#"{{"applied":true,"configSha256":["{third_hash}"],"error":null}}"#);
+    assert_eq!(
+        fixture.on_settled(&status(&third_hash, 1, &applied)),
+        Some(Reload::Applied)
+    );
+
+    reload(&mut fixture, &accepted, status(&third_hash, 1, &applied));
+    assert!(matches!(
+        fixture.on_settled(&status(&third_hash, 2, &refused(&format!(r#"["{first}"]"#)))),
+        Some(Reload::Refused(_))
+    ));
+    assert_eq!(fixture.live_file(), render(&third).ok());
+}
+
 // B37: a file that cannot be written back is an error that keeps the
 // refusal, and the next apply writes the file whatever it asks for.
 #[test]
