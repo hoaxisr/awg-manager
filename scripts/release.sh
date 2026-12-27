@@ -15,6 +15,7 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
 DRY_RUN=0             # 1 = replace destructive steps with logs
 CHANGELOG_SECTION=""  # populated by load_changelog_section
+PKG_VERSION=""        # populated by resolve_version
 
 # Colors
 RED='\033[0;31m'
@@ -46,7 +47,7 @@ Explicit version:
 Flags:
   --dry-run   replace destructive steps with logs
 
-Before running, ADD the '## [VERSION] - YYYY-MM-DD' block to CHANGELOG.md —
+Before running, ADD the '## [VERSION] - YYYY-MM-DD' block to CHANGELOG.md (2.1.0-rc.1 is written there as 2.1.0~rc.1) —
 the script reads it from there for the release preview.
 
 Examples:
@@ -88,9 +89,9 @@ validate_prerequisites() {
 }
 
 # --- Version handling ---
-# Strip pre-release suffix: 2.0.9-rc.1 → 2.0.9
+# Strip pre-release suffix: 2.0.9-rc.1 or 2.0.9~rc.1 → 2.0.9
 strip_prerelease() {
-    echo "$1" | sed 's/-.*//'
+    echo "$1" | sed 's/[-~].*//'
 }
 
 bump_version() {
@@ -137,6 +138,9 @@ resolve_version() {
 
     log "New version: ${BOLD}$NEW_VERSION${NC}"
 
+    # Тег — v<NEW_VERSION>; в VERSION и CHANGELOG.md идёт форма opkg (`~` вместо `-`).
+    PKG_VERSION="$(bash "$SCRIPT_DIR/version.sh" --from-tag "v${NEW_VERSION}")"
+
     # Check if tag already exists
     if git -C "$PROJECT_ROOT" tag -l "v${NEW_VERSION}" | grep -q .; then
         error "Tag v${NEW_VERSION} already exists"
@@ -178,40 +182,23 @@ print_summary() {
 }
 
 # --- Changelog loader ---
-# CHANGELOG.md is the single source of truth. This extracts the body
-# of the "## [NEW_VERSION] - DATE" block (everything up to but excluding
-# the next "## [" heading) for use in the release preview.
-# If the block is missing, abort.
+# CHANGELOG.md is the single source of truth; the same section becomes the release notes in CI.
 load_changelog_section() {
     step "Loading changelog section from CHANGELOG.md"
-
-    local changelog="$PROJECT_ROOT/CHANGELOG.md"
-    if [[ ! -f "$changelog" ]]; then
-        error "CHANGELOG.md not found at $changelog"
-    fi
-
-    local header="## [${NEW_VERSION}] - "
-    CHANGELOG_SECTION=$(awk -v hdr="$header" '
-        index($0, hdr) == 1     { capture=1; next }
-        capture && index($0, "## [") == 1 { exit }
-        capture                  { print }
-    ' "$changelog" | sed -E '1{/^$/d;}' | sed -E '${/^$/d;}')
-
-    if [[ -z "$CHANGELOG_SECTION" ]]; then
-        error "No '## [$NEW_VERSION] - YYYY-MM-DD' block in CHANGELOG.md. Add it before releasing."
-    fi
+    CHANGELOG_SECTION=$(bash "$SCRIPT_DIR/changelog-section.sh" "$PKG_VERSION" "$PROJECT_ROOT/CHANGELOG.md") ||
+        error "Add the '## [$PKG_VERSION] - YYYY-MM-DD' block before releasing."
 }
 
 # --- Pre-flight preview ---
 confirm_release() {
     echo
     echo "============= PREVIEW ============="
-    echo "## [$NEW_VERSION] - $(date +%Y-%m-%d)"
+    echo "## [$PKG_VERSION] - $(date +%Y-%m-%d)"
     echo
     printf '%s\n' "$CHANGELOG_SECTION"
     echo "==================================="
     echo "Actions:"
-    echo "  - write VERSION → $NEW_VERSION"
+    echo "  - write VERSION → $PKG_VERSION"
     echo "  - git commit + tag v$NEW_VERSION"
     echo "  - git push origin <branch> v$NEW_VERSION"
     if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -227,10 +214,10 @@ confirm_release() {
 write_version_file() {
     step "Writing VERSION file"
     if [[ "$DRY_RUN" -eq 1 ]]; then
-        log "[dry-run] would write '$NEW_VERSION' to VERSION"
+        log "[dry-run] would write '$PKG_VERSION' to VERSION"
         return 0
     fi
-    echo "$NEW_VERSION" > "$PROJECT_ROOT/VERSION"
+    echo "$PKG_VERSION" > "$PROJECT_ROOT/VERSION"
 }
 
 # --- Commit VERSION + CHANGELOG ---
