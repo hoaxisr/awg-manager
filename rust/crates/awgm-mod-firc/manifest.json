@@ -11,7 +11,7 @@
   "group": "rules",
   "exclusive": {"group": "routing"},
   "capabilities": [],
-  "resources": [],
+  "resources": ["firc.status"],
   "streams": [],
   "public": [],
   "menu": [],

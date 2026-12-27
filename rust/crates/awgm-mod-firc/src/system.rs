@@ -32,8 +32,15 @@ const INIT_SCRIPT: &str = "opt/etc/init.d/S99firc";
 /// Пауза между `SIGTERM` и `SIGKILL` при таймауте или отмене `fircd --release` и `S99firc stop`.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// Минимальный рекомендуемый срок для [`stop_standalone`]: сам `S99firc stop`
-/// ждёт до 60 с, прежде чем добить `fircd`.
+/// ждёт до 60 с, прежде чем добить `fircd`, и ещё до 5 с добивает цикл/хвост.
 pub const MIN_STOP_STANDALONE_TIMEOUT: Duration = Duration::from_secs(75);
+/// Минимальный рекомендуемый срок для [`start_standalone`] в обычной операции:
+/// `S99firc start` ждёт готовности до 60 с и вычитывает хвост до 65 с; отдельный
+/// от срока [`stop_standalone`], чтобы не смешивать бюджеты команд.
+pub const MIN_START_STANDALONE_TIMEOUT: Duration = Duration::from_secs(70);
+/// Окно загрузки роутера в S99firc (`UPTIME_MAX_BORDER=300`): код 255 в нём
+/// означает, что цикл скрипта продолжает запуск `fircd` сам, до 5 минут.
+const BOOT_WINDOW_SECS: f64 = 300.0;
 
 /// Проверяет наличие метки `/opt/etc/firc/disabled` (семантика `disabled_flag.c`:
 /// любая ошибка `stat`, кроме `ENOENT`, считается наличием метки).
@@ -141,6 +148,9 @@ pub enum StopOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartOutcome {
     Ok,
+    /// Код 255 в окне загрузки роутера: `S99firc` уже оставил свой цикл
+    /// автоповтора, который сам поднимает `fircd` до 5 минут; это не отказ.
+    Deferred { reason: String },
     Failed { exit: ExitInfo, reason: String },
     /// Срок ожидания вышел; сессия `S99firc` не прерывалась и продолжает запуск.
     StillStarting,
@@ -182,6 +192,29 @@ pub fn run_release(
     timeout: Duration,
     cancel: &ReadyCancel,
 ) -> Result<ReleaseOutcome, ReleaseError> {
+    release_command(root, tmp_dir, timeout, STOP_GRACE, Some(cancel))
+}
+
+/// То же в жёстком бюджете `budget`: пауза SIGTERM после снятия по сроку входит
+/// в бюджет (не больше четверти, но не больше штатных 2 с).
+pub(crate) fn run_release_bounded(
+    root: &Path,
+    tmp_dir: &Path,
+    budget: Duration,
+    cancel: Option<&ReadyCancel>,
+) -> Result<ReleaseOutcome, ReleaseError> {
+    let grace = STOP_GRACE.min(budget / 4);
+    let timeout = budget.saturating_sub(grace);
+    release_command(root, tmp_dir, timeout, grace, cancel)
+}
+
+fn release_command(
+    root: &Path,
+    tmp_dir: &Path,
+    timeout: Duration,
+    grace: Duration,
+    cancel: Option<&ReadyCancel>,
+) -> Result<ReleaseOutcome, ReleaseError> {
     let bin = package::binary_path(root);
     if !bin.try_exists().map_err(ReleaseError::Io)? {
         return Err(ReleaseError::BinaryMissing(bin));
@@ -195,9 +228,9 @@ pub fn run_release(
         timeout,
         Session::Inherit,
         OnAbort::Kill {
-            signal: Some((libc::SIGTERM, STOP_GRACE)),
+            signal: Some((libc::SIGTERM, grace)),
         },
-        Some(cancel),
+        cancel,
         tmp_dir,
     )
     .map_err(ReleaseError::Io)?;
@@ -221,7 +254,7 @@ pub fn run_release(
                 &out.tail(),
             ),
         },
-        RunOutcome::Cancelled(_) => ReleaseOutcome::Cancelled,
+        RunOutcome::Cancelled(_) | RunOutcome::CancelledBeforeSpawn => ReleaseOutcome::Cancelled,
         RunOutcome::StillRunning | RunOutcome::CancelledDetached => {
             unreachable!("OnAbort::Kill не возвращает detached-исходы")
         }
@@ -239,6 +272,28 @@ pub fn stop_standalone(
     timeout: Duration,
     cancel: &ReadyCancel,
 ) -> Result<StopOutcome, InitError> {
+    stop_standalone_command(root, tmp_dir, timeout, STOP_GRACE, cancel)
+}
+
+/// `S99firc stop` в жёстком бюджете `budget` вместе с паузой SIGTERM.
+pub(crate) fn stop_standalone_bounded(
+    root: &Path,
+    tmp_dir: &Path,
+    budget: Duration,
+    cancel: &ReadyCancel,
+) -> Result<StopOutcome, InitError> {
+    let grace = STOP_GRACE.min(budget / 4);
+    let timeout = budget.saturating_sub(grace);
+    stop_standalone_command(root, tmp_dir, timeout, grace, cancel)
+}
+
+fn stop_standalone_command(
+    root: &Path,
+    tmp_dir: &Path,
+    timeout: Duration,
+    grace: Duration,
+    cancel: &ReadyCancel,
+) -> Result<StopOutcome, InitError> {
     let script = root.join(INIT_SCRIPT);
     if !script.try_exists().map_err(InitError::Io)? {
         return Err(InitError::ScriptMissing(script));
@@ -251,7 +306,7 @@ pub fn stop_standalone(
         timeout,
         Session::Inherit,
         OnAbort::Kill {
-            signal: Some((libc::SIGTERM, STOP_GRACE)),
+            signal: Some((libc::SIGTERM, grace)),
         },
         Some(cancel),
         tmp_dir,
@@ -269,7 +324,7 @@ pub fn stop_standalone(
                 &out.tail(),
             ),
         },
-        RunOutcome::Cancelled(_) => StopOutcome::Cancelled,
+        RunOutcome::Cancelled(_) | RunOutcome::CancelledBeforeSpawn => StopOutcome::Cancelled,
         RunOutcome::StillRunning | RunOutcome::CancelledDetached => {
             unreachable!("OnAbort::Kill не возвращает detached-исходы")
         }
@@ -295,12 +350,35 @@ pub fn start_standalone(
     timeout: Duration,
     cancel: &ReadyCancel,
 ) -> Result<StartOutcome, InitError> {
+    standalone_start_action(root, tmp_dir, timeout, cancel, "start")
+}
+
+/// Запускает `/opt/etc/init.d/S99firc restart` с теми же гарантиями D1, что и
+/// [`start_standalone`]: отдельная сессия, никаких сигналов сессии, фоновый reap.
+/// Нужен при восстановлении после прерванного `stop`, когда прежний `fircd`
+/// ещё держит сокет: `start` увидел бы «already running» и вышел с кодом 0.
+pub fn restart_standalone(
+    root: &Path,
+    tmp_dir: &Path,
+    timeout: Duration,
+    cancel: &ReadyCancel,
+) -> Result<StartOutcome, InitError> {
+    standalone_start_action(root, tmp_dir, timeout, cancel, "restart")
+}
+
+fn standalone_start_action(
+    root: &Path,
+    tmp_dir: &Path,
+    timeout: Duration,
+    cancel: &ReadyCancel,
+    action: &str,
+) -> Result<StartOutcome, InitError> {
     let script = root.join(INIT_SCRIPT);
     if !script.try_exists().map_err(InitError::Io)? {
         return Err(InitError::ScriptMissing(script));
     }
     let mut cmd = Command::new(&script);
-    cmd.arg("start");
+    cmd.arg(action);
     let outcome = command::run_with(
         cmd,
         None,
@@ -313,16 +391,42 @@ pub fn start_standalone(
     .map_err(InitError::Io)?;
     Ok(match outcome {
         RunOutcome::Exited(out) if out.status.code() == Some(0) => StartOutcome::Ok,
+        RunOutcome::Exited(out) if out.status.code() == Some(255) && boot_window(root) => {
+            StartOutcome::Deferred { reason: out.reason() }
+        }
         RunOutcome::Exited(out) => StartOutcome::Failed {
             exit: out.exit(),
             reason: out.reason(),
         },
         RunOutcome::StillRunning => StartOutcome::StillStarting,
-        RunOutcome::CancelledDetached => StartOutcome::Cancelled,
+        RunOutcome::CancelledDetached | RunOutcome::CancelledBeforeSpawn => StartOutcome::Cancelled,
         RunOutcome::Timeout(_) | RunOutcome::Cancelled(_) => {
             unreachable!("OnAbort::LeaveRunning не возвращает kill-исходы")
         }
     })
+}
+
+/// Окно загрузки S99firc: uptime <= 300 с или его первый запуск (`FIRSTRUN`)
+/// был не раньше чем 300 с назад. `/proc/uptime` и `/tmp/firc-init` берутся под
+/// `root`, поэтому тесты воспроизводят окно герметично; без uptime — не окно.
+fn boot_window(root: &Path) -> bool {
+    let Some(now) = read_uptime(&root.join("proc/uptime")) else {
+        return false;
+    };
+    if now <= BOOT_WINDOW_SECS {
+        return true;
+    }
+    read_uptime(&root.join("tmp/firc-init/.first-run"))
+        .is_some_and(|first| now >= first && now - first <= BOOT_WINDOW_SECS)
+}
+
+fn read_uptime(path: &Path) -> Option<f64> {
+    fs::read_to_string(path)
+        .ok()?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 #[cfg(test)]

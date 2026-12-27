@@ -1,0 +1,95 @@
+//! Фейковые ответы `GET/POST/DELETE /exclusive` для тестов FIRC.
+
+use std::fs;
+use std::sync::{Arc, Mutex};
+
+use awgm_devkit::TmpDir;
+
+use awgm_proto::testkit::FakeCore;
+use serde_json::{Value, json};
+
+/// Типовой каталог тестового корня FIRC и run-dir (общий для lib- и bin-тестов).
+#[allow(dead_code)]
+pub(crate) fn layout(d: &TmpDir) {
+    for rel in [
+        "root/opt/lib/opkg/info",
+        "root/opt/bin",
+        "root/opt/etc/firc",
+        "root/opt/etc/init.d",
+        "run",
+        "data",
+    ] {
+        fs::create_dir_all(d.join(rel)).unwrap();
+    }
+}
+
+/// Тело ответа `GET /exclusive` с указанным держателем группы.
+pub(crate) fn exclusive_body(holder: &Option<String>) -> Value {
+    match holder {
+        Some(name) => json!({"group": "routing", "holder": name}),
+        None => json!({"group": "routing"}),
+    }
+}
+
+/// Фейковые `GET/POST/DELETE /exclusive` с общим держателем группы. `delete_fail`
+/// заставляет `DELETE` вернуть указанный HTTP-код, не освобождая право.
+pub(crate) fn exclusive_rules(
+    fake: &FakeCore,
+    holder: Arc<Mutex<Option<String>>>,
+    delete_fail: Option<Arc<Mutex<Option<u16>>>>,
+) {
+    fake.rule("GET", "/exclusive", 200, exclusive_body(&holder.lock().unwrap()));
+    let f = fake.clone();
+    let h = Arc::clone(&holder);
+    fake.on("POST", "/exclusive", move |_| {
+        let mut guard = h.lock().unwrap();
+        let (status, body) = match guard.as_deref() {
+            None => {
+                *guard = Some("firc".to_owned());
+                (204, json!(null))
+            }
+            Some("firc") => (204, json!(null)),
+            Some(name) => {
+                let mut body = json!({"code": "conflict", "message": format!("включён модуль {name}")});
+                if name == "shoes" {
+                    body["details"] = json!({"holder": name});
+                }
+                (409, body)
+            }
+        };
+        f.rule("GET", "/exclusive", 200, exclusive_body(&guard));
+        f.rule("POST", "/exclusive", status, body);
+    });
+    let f = fake.clone();
+    let h = Arc::clone(&holder);
+    fake.on("DELETE", "/exclusive", move |_| {
+        if let Some(fail) = &delete_fail
+            && let Some(status) = *fail.lock().unwrap()
+        {
+            f.rule(
+                "DELETE",
+                "/exclusive",
+                status,
+                json!({"code": "internal", "message": "delete failed"}),
+            );
+            return;
+        }
+        *h.lock().unwrap() = None;
+        f.rule("GET", "/exclusive", 200, exclusive_body(&None));
+        f.rule("DELETE", "/exclusive", 204, json!(null));
+    });
+    fake.rule("DELETE", "/exclusive", 204, json!(null));
+}
+
+/// Ждёт события без таймерного опроса: проверка вызывается в цикле с коротким yield.
+pub(crate) async fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
+    awgm_devkit::within("ожидание события", async {
+        loop {
+            if ready() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await
+}

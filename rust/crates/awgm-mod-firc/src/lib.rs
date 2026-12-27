@@ -1,12 +1,14 @@
 //! FIRC-модуль AWG Manager 3.0.
 //!
 //! Библиотечная часть: определение установленного opkg-пакета, версии, разбор
-//! метаданных, пакетные операции, владение дочерним процессом
-//! `fircd` и прокси его API (`proxy`). Операции и прокси пока не подключены.
-//! Сокет модуля и статус — в бинаре (`main.rs`).
+//! метаданных, пакетные операции, владение дочерним процессом `fircd`,
+//! жизненный цикл владельца FIRC (B32/B36/B37) и прокси его API (`proxy`).
+//! Сокет модуля и API — в бинаре (`main.rs`).
 
 mod command;
+mod data;
 mod ipk;
+mod manager;
 mod opkg;
 mod oplock;
 mod package;
@@ -16,8 +18,14 @@ pub mod proxy;
 mod system;
 #[cfg(test)]
 mod test_script;
+#[cfg(test)]
+mod testutil;
+mod uninstall;
 
+pub use awgm_proto::spawn::SpawnError;
+pub use data::{Data, FIRC_SCHEMA, Owner, Pending};
 pub use ipk::{IpkError, version_from_ipk};
+pub use manager::{Failure, Manager, Phase, RESOURCE_STATUS, Snapshot};
 pub use opkg::{MetadataError, PackageRecord, newest_record};
 pub use oplock::{Action, OpGuard, OpLock, OpStatus, OwnedOpGuard};
 pub use package::{
@@ -30,7 +38,8 @@ pub use process::{
     ReadyError, TerminateError, TrackedReadyError, WaitError,
 };
 pub use system::{
-    InitError, MIN_STOP_STANDALONE_TIMEOUT, ReleaseError, ReleaseOutcome, StartOutcome,
-    StopOutcome, disabled_present, remove_disabled, run_release, set_disabled, start_standalone,
-    stop_standalone,
+    InitError, MIN_START_STANDALONE_TIMEOUT, MIN_STOP_STANDALONE_TIMEOUT, ReleaseError,
+    ReleaseOutcome, StartOutcome, StopOutcome, disabled_present, remove_disabled, restart_standalone,
+    run_release, set_disabled, start_standalone, stop_standalone,
 };
+pub use uninstall::{uninstall, uninstall_at};
