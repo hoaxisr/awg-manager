@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
-use std::process::{ExitStatus, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::process::Command;
@@ -14,6 +14,7 @@ use tokio::time::{Instant, sleep_until};
 use super::crash::{self, Crash};
 use super::notify::{self, Notice, Started, Up};
 use super::rule::{self, Action, Exit, Phase};
+use super::stop::STOP_WAIT;
 use super::{CORE_LOCK, SUPERVISOR_LOCK};
 use crate::args::{parse_common, under};
 use crate::cli::USAGE;
@@ -100,6 +101,8 @@ struct Core {
     err: Lines,
     notices: Lines,
     phase: Phase,
+    /// Ядро останавливается и собиралось выйти с этим кодом.
+    stopping: Option<u8>,
     /// Последняя строка `E `: с ней ядро выходит с кодом.
     last_e: Option<String>,
 }
@@ -107,7 +110,7 @@ struct Core {
 impl<R: FnOnce(Started)> Supervisor<R> {
     /// Прогон ядра от запуска до решения о следующем: `true` — запустить снова.
     async fn life(&mut self, stop: std::pin::Pin<&mut impl Future<Output = ()>>) -> bool {
-        let (status, phase, last_e) = match self.watch(stop).await {
+        let (exit, how, phase, last_e) = match self.watch(stop).await {
             Ok(end) => end,
             Err(e) => {
                 let why = format!("ядро не запустилось: {e}");
@@ -119,10 +122,7 @@ impl<R: FnOnce(Started)> Supervisor<R> {
                 return false;
             }
         };
-        // Не дождались и после SIGKILL — тот же сигнал.
-        let exit = status.map_or(Exit::Signal(libc::SIGKILL), Exit::from);
         let action = rule::next(phase, exit, self.stopping, self.failed);
-        let how = ended(status);
         let me = std::process::id();
         match (action, exit) {
             (_, Exit::Code(0 | rule::EXIT_RESTART)) => {}
@@ -163,13 +163,13 @@ impl<R: FnOnce(Started)> Supervisor<R> {
         }
     }
 
-    /// Статус `None` — процесс не кончился и после SIGKILL.
-    async fn watch(&mut self, mut stop: std::pin::Pin<&mut impl Future<Output = ()>>) -> std::io::Result<(Option<ExitStatus>, Phase, Option<String>)> {
+    /// Чем кончилось ядро — для правила и для человека, докуда дошло и его последняя строка `E `.
+    async fn watch(&mut self, mut stop: std::pin::Pin<&mut impl Future<Output = ()>>) -> std::io::Result<(Exit, String, Phase, Option<String>)> {
         let mut cmd = Command::new(&self.cfg.exe);
         cmd.args(&self.cfg.args).env(notify::SUPERVISED, "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn()?;
         let (Some(pid), Some(out), Some(err)) = (child.id(), child.stdout.take(), child.stderr.take()) else { unreachable!("трубы заданы, процесс не подобран") };
-        let mut core = Core { pid, err: Lines::new(err.into_owned_fd()?)?, notices: Lines::new(out.into_owned_fd()?)?, phase: Phase::Starting, last_e: None };
+        let mut core = Core { pid, err: Lines::new(err.into_owned_fd()?)?, notices: Lines::new(out.into_owned_fd()?)?, phase: Phase::Starting, stopping: None, last_e: None };
         let mut deadline = Some(Instant::now() + START_BOUND);
         let mut killed = false;
         let status = loop {
@@ -184,9 +184,13 @@ impl<R: FnOnce(Started)> Supervisor<R> {
                 s = child.wait() => break s.ok(),
                 () = core.notices.readable() => {
                     for l in core.notices.read() {
-                        if let Some(port) = core.notice(&l) {
-                            deadline = None;
-                            self.answer(Ok(Up::New { port }));
+                        match core.notice(&l) {
+                            Some(Notice::Locked { port }) => {
+                                deadline = None;
+                                self.answer(Ok(Up::New { port }));
+                            }
+                            Some(Notice::Stopping { .. }) => deadline = Some(Instant::now() + STOP_WAIT),
+                            Some(Notice::Ready) | None => {}
                         }
                     }
                 }
@@ -195,8 +199,14 @@ impl<R: FnOnce(Started)> Supervisor<R> {
                         break None;
                     }
                     killed = true;
-                    deadline = Some(Instant::now() + KILL_BOUND);
-                    let why = format!("ядро не взяло замки за {} с, снято", START_BOUND.as_secs());
+                    let why = if core.stopping.is_some() {
+                        // Конца ждём сколько нужно: `start` уже отвечен, а новому ядру нужны замки этого.
+                        deadline = None;
+                        format!("ядро не остановилось за {} с, снято", STOP_WAIT.as_secs())
+                    } else {
+                        deadline = Some(Instant::now() + KILL_BOUND);
+                        format!("ядро не взяло замки за {} с, снято", START_BOUND.as_secs())
+                    };
                     self.say(std::process::id(), Level::Error, &why);
                     let _ = child.start_kill();
                 }
@@ -212,7 +222,11 @@ impl<R: FnOnce(Started)> Supervisor<R> {
         for l in core.notices.drain() {
             core.notice(&l);
         }
-        Ok((status, core.phase, core.last_e))
+        // Снятое по сроку остановки кончилось тем, чем собиралось: просьба пользователя аварией не стала. Не
+        // дождались конца и после SIGKILL — тот же сигнал.
+        let meant = core.stopping.filter(|_| killed).map(Exit::Code);
+        let exit = meant.unwrap_or_else(|| status.map_or(Exit::Signal(libc::SIGKILL), Exit::from));
+        Ok((exit, ended(status), core.phase, core.last_e))
     }
 
     /// Строки ядра — от его pid. Без уровня — паника.
@@ -251,15 +265,14 @@ impl<R: FnOnce(Started)> Supervisor<R> {
 }
 
 impl Core {
-    /// Порт — ядро взяло замки.
-    fn notice(&mut self, line: &str) -> Option<u16> {
-        match serde_json::from_str(line).ok()? {
-            Notice::Locked { port } => Some(port),
-            Notice::Ready => {
-                self.phase = Phase::Ready;
-                None
-            }
+    fn notice(&mut self, line: &str) -> Option<Notice> {
+        let n = serde_json::from_str(line).ok()?;
+        match n {
+            Notice::Locked { .. } => {}
+            Notice::Ready => self.phase = Phase::Ready,
+            Notice::Stopping { code } => self.stopping = Some(code),
         }
+        Some(n)
     }
 }
 

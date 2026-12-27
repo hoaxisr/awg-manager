@@ -302,11 +302,12 @@ async fn serve(a: ServeArgs<'_>, restart: http::Restart) -> Result<(), String> {
         log::error(format_args!("каталог модулей {}: {e}; ядро работает без его модулей", modules_dir.display()));
     }
     let stop = async move {
-        tokio::select! {
-            _ = term.recv() => {}
-            _ = int.recv() => {}
-            _ = restart.wait() => {}
-        }
+        let code = tokio::select! {
+            _ = term.recv() => 0,
+            _ = int.recv() => 0,
+            _ = restart.wait() => run::rule::EXIT_RESTART,
+        };
+        notify::send(Notice::Stopping { code });
     };
     serve_with(first, cfg, env, stop).await
 }
@@ -419,6 +420,7 @@ pub(crate) async fn serve_with(
                 () = &mut stop => {}
                 () = reader_end => {
                     log::error("хуки ndm: читатель spool остановился — остановка ядра");
+                    notify::send(Notice::Stopping { code: 1 });
                     died = true;
                 }
             }

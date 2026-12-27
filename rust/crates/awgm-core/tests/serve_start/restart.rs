@@ -5,7 +5,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 
 use super::login::{login, page, page_from};
-use super::start::{Rig, kill, supervised};
+use super::start::{Rig, kill, supervised, talking};
 use super::stop::exited;
 use super::*;
 
@@ -95,6 +95,31 @@ fn http_restart_unsupervised_409() {
     assert_eq!(page(&addr, "GET", "/api/tunnels", &cookie, "").0, 200);
     let (ok, lines) = core.exit(true);
     assert!(ok, "{lines:#?}");
+}
+
+// О начале остановки надзор узнаёт сразу и вместе с кодом: им и сочтётся конец, если ядро зависнет. Мутации: не
+// сказано по просьбе или при отказе; код не тот → красный.
+#[test]
+fn core_says_stopping_with_its_code() {
+    for (name, code) in [("st-term", 0), ("st-asked", 100), ("st-hooks", 1)] {
+        let r = Rig::new(name, false);
+        r.t.file("root/opt/etc/shadow", SHADOW);
+        let mut core = talking(&r);
+        core.wait_line("I ядро готово");
+        let pid = core.child.as_ref().unwrap().id() as i32;
+        match code {
+            0 => assert!(kill(pid, libc::SIGTERM)),
+            // Родитель ядра здесь — тест: он и надзор.
+            100 => {
+                let mut supervisor = guard(&r.t.join("root"));
+                supervisor().unwrap();
+                assert_eq!(page(&r.addr(), "POST", RESTART, &login(&r.addr()), "").0, 202);
+            }
+            _ => std::fs::remove_dir_all(r.t.join(format!("root{}", awgm_proto::SPOOL_DIR))).unwrap(),
+        }
+        assert_eq!(core.wait_line(r#"{"stopping":"#), format!(r#"{{"code":{code}}}}}"#));
+        assert_eq!(exit_within(core.child.take().unwrap(), WAIT).code(), Some(code));
+    }
 }
 
 // Мутации: ручка в открытых `guard::class`; проверка `Origin` обойдена → красный.
