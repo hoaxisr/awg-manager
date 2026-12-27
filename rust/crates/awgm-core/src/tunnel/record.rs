@@ -107,9 +107,10 @@ struct Owned {
     stale: bool,
     /// Конфигурация, с которой туннель работает, пока запись от неё отличается; снимает её правка,
     /// вернувшая запись к ней. kernel: нужен холодный старт (приём, `syncconf`, всего не ставит);
-    /// ставит мутатор правки, снимает удавшийся старт или «Стоп» пользователя. nativewg: роутер
-    /// отверг новый сервер, ключ или WAN (R092) — ставит отказ, снимает применённая правка; «Стоп» не
-    /// снимает: пир прежнего сервера остаётся в NDMS, и убрать его можно только по этой записи.
+    /// ставит мутатор правки, снимает удавшийся старт или «Стоп» пользователя. nativewg: сменили
+    /// сервер, ключ или WAN (R092) — ставит мутатор, снимает применённая правка: роутер мог её отвергнуть,
+    /// а ядро — упасть до её разбора. «Стоп» не снимает: пир прежнего сервера остаётся в NDMS, и убрать
+    /// его можно только по этой записи.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     working: Option<Box<Working>>,
 }
@@ -123,6 +124,13 @@ pub(in crate::tunnel) struct Working {
     /// Только nativewg: у kernel привязка меняется без перезапуска.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wan: Option<WanRef>,
+}
+
+impl Working {
+    /// Другой сервер, ключ или WAN: nativewg ставит пира заново, и отказ оставил бы туннель без сервера.
+    fn renews(&self, now: &Working) -> bool {
+        self.peer.public_key != now.peer.public_key || self.peer.endpoint != now.peer.endpoint || self.wan != now.wan
+    }
 }
 
 impl Owned {
@@ -225,8 +233,8 @@ impl Tunnel {
     pub fn stale(&self) -> bool {
         self.owned.stale
     }
-    /// Включённый туннель работает не с конфигурацией записи: правка ждёт холодного старта (kernel) или
-    /// повтора после отказа роутера (nativewg).
+    /// Включённый туннель работает не с конфигурацией записи: правка ждёт холодного старта (kernel) либо
+    /// разбора или повтора после отказа роутера (nativewg).
     pub fn restart_pending(&self) -> bool {
         self.enabled && self.owned.working.is_some()
     }
@@ -238,7 +246,8 @@ impl Tunnel {
         let wan = (self.backend == Backend::NativeWg).then(|| self.wan.clone());
         Working { interface: self.interface.clone(), peer: self.peer.clone(), wan }
     }
-    /// nativewg, чья правка отвергнута: запись, какой её держит роутер. Есть и у выключенного.
+    /// nativewg, чья правка ещё не применена или отвергнута: запись, какой её держит роутер. Есть и у
+    /// выключенного.
     pub(in crate::tunnel) fn on_router(&self) -> Option<Tunnel> {
         self.owned.working.as_deref().filter(|_| self.backend == Backend::NativeWg).map(|w| self.with(w))
     }

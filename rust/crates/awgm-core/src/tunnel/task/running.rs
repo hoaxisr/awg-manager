@@ -6,8 +6,8 @@ impl Task {
     /// Поднятый включённый (задача 14): условие — `enabled && admin_up`, рукопожатие не
     /// нужно (ревью I1).
     pub(super) async fn running(&mut self, ev: &Event, t: &Tunnel, map: &BTreeMap<String, Iface>) {
-        // Правка nativewg отвергнута: на роутере прежний сервер, события — о нём. Возврат не удался — что
-        // там, неизвестно: перенацеливание завело бы пира без сетей.
+        // Правка nativewg не применена: на роутере прежний сервер, события — о нём. Что там, неизвестно
+        // (возврат не удался) — перенацеливание завело бы пира без сетей.
         let was = t.on_router();
         if was.is_some() && t.stale() {
             return;
@@ -153,11 +153,15 @@ impl Task {
     /// неприменённой смене сервера в памяти ещё прежний. Память пуста (рестарт ядра) — адрес из
     /// устройства.
     pub(super) async fn known_endpoint(&self, t: &Tunnel) -> Option<SocketAddr> {
-        let known = t.peer().endpoint.parse().ok().or(self.mem.borrow().endpoint);
-        match known {
+        match self.remembered_endpoint(t) {
             Some(ep) => Some(ep),
             None => self.live_endpoint(t).await,
         }
+    }
+
+    /// То же без устройства.
+    pub(super) fn remembered_endpoint(&self, t: &Tunnel) -> Option<SocketAddr> {
+        t.peer().endpoint.parse().ok().or(self.mem.borrow().endpoint)
     }
 
     /// Адрес, на котором работает поднятый kernel: память шага, пуста (рестарт ядра) — пир

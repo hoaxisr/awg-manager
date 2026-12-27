@@ -79,8 +79,8 @@ fn storage_b12_edit_touches_only_editable() {
 }
 
 // Р14: правка kernel помнит, с чем устройство работает: первую из двух подряд; вернулась к ней —
-// забыто. nativewg и туннелю без записи помнить нечего; имя и WAN перезапуска не просят.
-// Мутация: помнится последняя / у nativewg тоже / у выключенного нет → красный.
+// забыто. Туннелю без записи помнить нечего; имя и WAN перезапуска kernel не просят, а nativewg MTU ставит на
+// ходу. Мутация: помнится последняя / у nativewg любая правка / у выключенного нет → красный.
 #[test]
 fn tunnels_r14_edit_remembers_working_config() {
     let i = id("t-aaaaaa");
@@ -96,7 +96,8 @@ fn tunnels_r14_edit_remembers_working_config() {
             set_link(&mut d, &i, Some(link())).unwrap();
         }
         let was = d.tunnels.get(&i).unwrap().config();
-        let rest = TunnelEdit { name: Some("renamed".into()), wan: Some(WanRef::Iface("PPPoE0".into())), ..TunnelEdit::default() };
+        let wan = (backend == Backend::Kernel).then(|| WanRef::Iface("PPPoE0".into()));
+        let rest = TunnelEdit { name: Some("renamed".into()), wan, ..TunnelEdit::default() };
         edit(&mut d, &i, rest, None).unwrap();
         assert_eq!(d.tunnels.get(&i).unwrap().owned.working, None);
         for m in [1300, 1290] {
@@ -111,6 +112,48 @@ fn tunnels_r14_edit_remembers_working_config() {
         let e = mtu(&d, 1420);
         edit(&mut d, &i, e, None).unwrap();
         assert_eq!(d.tunnels.get(&i).unwrap().owned.working, None);
+    }
+}
+
+// R092: nativewg помнит прежнюю запись вместе с самой правкой, если сменились сервер, ключ пира или WAN; две
+// подряд — первую; вернули — забыто, а следующая смена не сервера памяти не заводит. Записи NDMS нет —
+// забыто. Мутация: не пишется / помнится последняя / без WAN или без ключа / снос записи не забывает → красный.
+#[test]
+fn tunnels_r092_edit_remembers_old_server() {
+    let i = id("t-aaaaaa");
+    let peer = |f: fn(&mut PeerEdit)| {
+        let mut p = PeerEdit {
+            public_key: KEY_A.into(),
+            preshared_key: None,
+            endpoint: "192.0.2.1:51820".into(),
+            allowed_ips: vec!["0.0.0.0/0".into()],
+            persistent_keepalive: None,
+        };
+        f(&mut p);
+        TunnelEdit { peer: Some(p), ..TunnelEdit::default() }
+    };
+    let wan = |w| TunnelEdit { wan: Some(w), ..TunnelEdit::default() };
+    let changes = [peer(|p| p.endpoint = "192.0.2.7:1".into()), peer(|p| p.public_key = KEY_C.into()), wan(WanRef::Iface("PPPoE0".into()))];
+    for e in changes {
+        let mut d = CoreData::default();
+        create(&mut d, i.clone(), TunnelCreate { backend: Backend::NativeWg, ..new("x") }, None, 7).unwrap();
+        let run = |d: &mut CoreData, e| edit(d, &i, e, None).unwrap();
+        let working = |d: &CoreData| d.tunnels.get(&i).unwrap().owned.working.clone();
+        run(&mut d, peer(|_| {}));
+        run(&mut d, wan(WanRef::Auto));
+        set_link(&mut d, &i, Some(link())).unwrap();
+        let was = Some(Box::new(d.tunnels.get(&i).unwrap().config()));
+        run(&mut d, e.clone());
+        assert_eq!(working(&d), was, "{e:?}");
+        run(&mut d, peer(|p| (p.endpoint, p.public_key) = ("192.0.2.8:1".into(), KEY_C.into())));
+        assert_eq!(working(&d), was, "{e:?}");
+        run(&mut d, peer(|_| {}));
+        run(&mut d, wan(WanRef::Auto));
+        run(&mut d, peer(|p| p.persistent_keepalive = Some("9".into())));
+        assert_eq!(working(&d), None, "{e:?}");
+        run(&mut d, e.clone());
+        set_link(&mut d, &i, None).unwrap();
+        assert_eq!(working(&d), None, "{e:?}");
     }
 }
 

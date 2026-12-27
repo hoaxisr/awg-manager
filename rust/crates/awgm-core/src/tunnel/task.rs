@@ -299,6 +299,7 @@ mod tests {
     mod bare_peer;
     mod reapply;
     mod swap;
+    mod swap_restart;
 
     mod harness;
     mod events;

@@ -36,16 +36,32 @@ pub(super) fn nets(own: &OwnedIface, t: &Tunnel) -> Value {
     own.peer(own::peer_nets(&p.public_key, &allowed_ips(&p.allowed_ips), p.persistent_keepalive.as_deref()))
 }
 
-/// Старт: пира снесли в веб-морде — снимать нечего, и отвергнутый `peer no` (элемент `no` батча `renew`)
-/// старту не отказ: остальное встало. Любой другой отказ — в силе.
-pub(super) fn tolerate_gone(op: &Op<'_>, r: Result<Vec<Value>, WriteError>, no: usize) -> Result<Vec<Value>, WriteError> {
+/// Начало ответа NDMS на снятие пира, которого нет: `7471107`, `Command::Root`, в скобках дальше — кто и
+/// откуда (стенд KN-1810, NDMS 5.2.2). Фраза общая: так же отвергнут негодный ключ, но ключи проверены записью.
+const NO_PEER: &str = "no input";
+
+/// Снимаемого пира в записи нет: снесли в веб-морде либо снял прошлый, прерванный шаг. Это не отказ:
+/// остальное в батче `cmds` NDMS применил. Любой другой отказ — в силе.
+pub(super) fn tolerate_gone(op: &Op<'_>, r: Result<Vec<Value>, WriteError>, cmds: &[Value]) -> Result<Vec<Value>, WriteError> {
+    let removal = |c: &Value| c["interface"].as_object().into_iter().flatten().any(|(_, v)| v["wireguard"]["peer"][0]["no"] == true);
     match r {
-        Err(WriteError::Batch { failures, results }) if failures.iter().all(|(n, _)| *n == no) => {
-            crate::log::warn(format_args!("туннель {}: прежнего пира в записи не было — поставлен заново", op.id));
-            Ok(results)
+        Err(WriteError::Batch { mut failures, results }) => {
+            let all = failures.len();
+            failures.retain(|(n, m)| !(m.starts_with(NO_PEER) && cmds.get(*n).is_some_and(removal)));
+            if failures.len() < all {
+                crate::log::warn(format_args!("туннель {}: снимаемого пира в записи уже нет", op.id));
+            }
+            if failures.is_empty() { Ok(results) } else { Err(WriteError::Batch { failures, results }) }
         }
         r => r,
     }
+}
+
+/// `peer no` пирам записи, кроме `keep`: остаток прерванной или невозвращённой смены ключа. Спрашивается
+/// конфигурация NDMS, а не устройство: у лежащей записи его нет.
+pub(super) async fn strays(op: &Op<'_>, own: &OwnedIface, keep: &[&str]) -> Result<Vec<Value>, Reason> {
+    let keys = op.w.ndms.peer_keys(&own.iface().id).await.map_err(|e| Reason::Ndms(e.to_string()))?;
+    Ok(keys.iter().filter(|k| !keep.contains(&k.as_str())).map(|k| own.peer(own::peer_no(k))).collect())
 }
 
 /// Прежний пир: новый адрес сервера и путь к нему.

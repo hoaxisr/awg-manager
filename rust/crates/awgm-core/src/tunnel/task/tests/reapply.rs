@@ -93,8 +93,8 @@ async fn tunnels_edit_during_reapply_is_adopted_and_applied() {
 }
 
 // Правка ключа уже в хранилище, `Edited` ещё в очереди, а запись применена целиком («Включить» или
-// включение не нами) либо соседним `Edited`: второй раз она не идёт — прежнего ключа в NDMS нет, `peer no`
-// дал бы отказ и `stale`. Следующая правка применяется, от применённого ключа. Мутация: различия с прежней
+// включение не нами) либо соседним `Edited`: второй раз она не идёт — сеанс нового сервера уже есть, а
+// прежнего ключа в NDMS нет. Следующая правка применяется, от применённого ключа. Мутация: различия с прежней
 // записью из события / применённое не запомнено после полного / после правки / правка после — мимо →
 // красный.
 #[tokio::test(start_paused = true)]
@@ -120,7 +120,6 @@ async fn tunnels_reapplied_edit_is_not_applied_twice() {
         let key = x.t().peer().public_key.clone();
         assert!(x.batch_text().contains(&key), "{by}: {}", x.batch_text());
         x.f.clear();
-        x.f.rule(r#"=","no":true}"#, Reply::Status("no such peer"));
         x.ev(Event::Edited(Box::new(old)));
         x.sync().await;
         assert!(!x.batch_text().contains(r#""no":true}"#), "{by}: {}", x.batch_text());
@@ -147,7 +146,7 @@ async fn done(x: &Fx) {
 }
 
 // Запись снесли, ключ сменили, и импорт (старта или создания) собрал её уже с новым ключом, а `Edited` ещё
-// в очереди: прежнего пира в новой записи нет, снимать его нельзя — отказ и `stale`. Правка после импорта
+// в очереди: прежнего пира в новой записи нет, снимать нечего. Правка после импорта
 // применяется от его ключа. Мутация: импорт не запомнен → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_imported_edit_is_not_applied_twice() {
@@ -164,7 +163,6 @@ async fn tunnels_imported_edit_is_not_applied_twice() {
         assert!(x.t().link().is_some(), "{:?}", x.reason());
         x.f.clear();
         let was = old.peer().public_key.clone();
-        x.f.rule(&format!(r#""key":"{was}","no":true"#), Reply::Status("no such peer"));
         x.ev(Event::Edited(Box::new(old)));
         done(&x).await;
         assert_eq!((gone(&x, &was), x.t().stale(), x.reason()), (0, false, None), "{}", x.batch_text());
@@ -176,23 +174,25 @@ async fn tunnels_imported_edit_is_not_applied_twice() {
     }
 }
 
-// Лежащая запись, ключ сменили, `Edited` в очереди: старт снимает не прежний ключ, а новый (его ещё нет —
-// отказ прощён), прежний пир остаётся в записи. Снимает его `Edited`, один раз и без отказа. Мутация: старт
-// запомнил запись применённой → прежний пир остался бы навсегда, красный.
+// Лежащая запись, ключ сменили, `Edited` в очереди: «Включить» ставит новый сервер само — прежний пир снят
+// до подъёма, а не оставлен рядом с новым; `Edited` после него роутеру не шлёт ничего. Мутация: прежняя
+// запись не записана вместе с правкой → два пира, красный.
 #[tokio::test(start_paused = true)]
-async fn tunnels_start_before_queued_key_edit_leaves_old_peer_to_it() {
+async fn tunnels_start_before_queued_key_edit_replaces_old_peer() {
     let mut x = fx(Be::N, "disabled", None, |_| {}).await;
     x.go();
     x.edit(x.new_mtu()).await;
     x.f.clear();
     let old = x.stored(|p| p.public_key = KEYS[0].into()).await;
-    let was = old.peer().public_key.clone();
-    x.f.rule(&format!(r#""key":"{}","no":true"#, KEYS[0]), Reply::Status("no such peer"));
     x.conf("disabled");
     x.ev(Event::Enable);
     done(&x).await;
-    assert_eq!((x.ups(), gone(&x, KEYS[0]), gone(&x, &was)), (vec![true], 1, 0), "{}", x.batch_text());
+    assert_eq!((x.ups(), gone(&x, KEY)), (vec![true], 1), "{}", x.batch_text());
+    let keys = || x.f.peers(Be::N.ndms()).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+    assert_eq!(keys(), [KEYS[0]]);
+    x.f.clear();
     x.ev(Event::Edited(Box::new(old)));
     done(&x).await;
-    assert_eq!((gone(&x, &was), x.t().stale(), x.reason()), (1, false, None), "{}", x.batch_text());
+    assert_eq!((x.posts(), keys()), (vec![], vec![KEYS[0].to_owned()]));
+    assert_eq!((x.t().stale(), x.t().restart_pending(), x.reason()), (false, false, None));
 }

@@ -23,7 +23,8 @@ use crate::sys::wgnl::Family;
 
 mod edit;
 
-pub use edit::{reapply, renews};
+pub use edit::reapply;
+use edit::Pass;
 use edit::edit_steps;
 use edit::retarget_steps;
 
@@ -78,12 +79,20 @@ pub async fn remove(w: &World, id: &TunnelId) -> Report<()> {
 
 /// Правка работающей записи (Р14): `old` — что стоит в NDMS, `t` — новая. Обе даёт задача: она помнит,
 /// какая запись применена (`Task::applied`).
+/// `again` — эта правка роутеру уже уходила или могла уйти.
 /// `Some` — новый адрес endpoint ушёл в NDMS: память задачи берёт его (финальное ревью).
 /// `known` — адрес, на котором пир стоит сейчас: на него смена WAN ставит нового пира, без DNS, а
 /// IPv6 возвращается после правки полей пира (`wg_endpoint`).
-pub async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel, t: &Tunnel, known: Option<SocketAddr>) -> Report<Option<SocketAddr>> {
+pub async fn apply_edit(
+    w: &World,
+    id: &TunnelId,
+    old: &Tunnel,
+    t: &Tunnel,
+    known: Option<SocketAddr>,
+    again: bool,
+) -> Report<Option<SocketAddr>> {
     let mut op = Op::new(w, id);
-    let r = edit_steps(&mut op, old, t, known, false).await;
+    let r = edit_steps(&mut op, old, t, known, if again { Pass::Again } else { Pass::First }).await;
     op.report(r)
 }
 
@@ -91,7 +100,7 @@ pub async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel, t: &Tunnel, know
 /// может и не быть. `known` — адрес прежнего сервера: на него пир встаёт без DNS.
 pub async fn restore(w: &World, id: &TunnelId, new: &Tunnel, t: &Tunnel, known: Option<SocketAddr>) -> Report<Option<SocketAddr>> {
     let mut op = Op::new(w, id);
-    let r = edit_steps(&mut op, new, t, known, true).await;
+    let r = edit_steps(&mut op, new, t, known, Pass::Back).await;
     op.report(r)
 }
 
@@ -198,7 +207,13 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
         return Err(e);
     }
     let l = Link::from_system(Backend::NativeWg, name.clone(), created.kernel().to_owned());
-    if let Err(e) = op.save(move |d, id| record::set_link(d, id, Some(l))).await {
+    // Запись сменили, пока шёл импорт: на роутере — импортированная.
+    let config = t.config();
+    let linked = move |d: &mut _, id: &_| {
+        record::set_link(d, id, Some(l))?;
+        record::set_working(d, id, Some(config))
+    };
+    if let Err(e) = op.save(linked).await {
         discard(op, &name).await;
         return Err(e);
     }
@@ -292,11 +307,10 @@ async fn start_steps(op: &mut Op<'_>, via: Option<&str>, applied: &mut Option<Tu
     cmds.extend(i.dns.iter().map(|a| own.name_server(*a, false)));
     // Ключ интерфейса старт не досылает (B13, F650): он в записи с импорта или правки.
     let nets = bare.then(|| peer::nets(&own, t));
-    let no = cmds.len();
     cmds.extend(if bare { peer::renew(&own, t, key, ep, via) } else { peer::aim(&own, key, ep, via) });
     cmds.push(own.up(&proof));
     let r = op.batch(&cmds, Some((cmds.len() - 1, true))).await;
-    let r = if bare { peer::tolerate_gone(op, r, no) } else { r };
+    let r = peer::tolerate_gone(op, r, &cmds);
     // Сервер имён, который мог встать, — в `owned` (ревью N10): снимет его «Стоп».
     let f = failed(&r);
     let mut set = t.dns_set().to_vec();

@@ -45,8 +45,8 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
 /// Запись с применённой правкой, без сохранения. Разбор без `..`: новое поле не
 /// компилируется, пока его не отнесли к правимым или защищённым (storage B12).
 /// Защищены: `enabled`, `backend`, `created_at`, `created_by`, `intent_rev`, `owned` (кроме
-/// `working`: правка kernel запоминает, с чем настроено его устройство, — и у выключенного:
-/// выключенный из веб-морды оставляет устройство живым, Р25).
+/// `working`: правка запоминает, с чем настроен туннель, — и у выключенного: выключенный из веб-морды
+/// оставляет устройство живым, Р25; у nativewg — только смена сервера, ключа или WAN, R092).
 pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
     let Tunnel { name, enabled, backend, default_route, wan, interface, peer, check: settings, created_at, created_by, intent_rev, owned } =
         t.clone();
@@ -83,7 +83,7 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
         },
     };
     let working = t.owned.working.as_deref().cloned();
-    let working = working.or_else(|| (backend == Backend::Kernel && t.link().is_some()).then(|| t.config()));
+    let was = t.link().is_some().then(|| t.config());
     let mut t = Tunnel {
         name: e_name.as_deref().map_or(name, |n| n.trim().to_owned()),
         enabled,
@@ -100,7 +100,8 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
     };
     check(&t)?;
     let now = t.config();
-    t.owned.working = working.filter(|w| *w != now).map(Box::new);
+    let was = was.filter(|w| backend == Backend::Kernel || w.renews(&now));
+    t.owned.working = working.or(was).filter(|w| *w != now).map(Box::new);
     Ok(t)
 }
 
@@ -185,9 +186,15 @@ pub fn remove(d: &mut CoreData, id: &TunnelId) -> Result<(), RecordError> {
     Ok(())
 }
 
-/// Ссылка на систему появилась — создание закончено, `creating` больше не нужен.
+/// Ссылка на систему появилась — создание закончено, `creating` больше не нужен. Записи nativewg нет — и
+/// прежнего сервера нет: новую соберёт импорт, целиком.
 pub(in crate::tunnel) fn set_link(d: &mut CoreData, id: &TunnelId, l: Option<Link>) -> Result<(), RecordError> {
-    let o = &mut record_mut(d, id)?.owned;
+    let t = record_mut(d, id)?;
+    let gone = l.is_none() && t.backend == Backend::NativeWg;
+    let o = &mut t.owned;
+    if gone {
+        o.working = None;
+    }
     o.link = l;
     o.creating = None;
     Ok(())

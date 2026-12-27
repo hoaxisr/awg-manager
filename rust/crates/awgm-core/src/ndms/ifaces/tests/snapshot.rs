@@ -282,9 +282,10 @@ fn rci_b12_no_by_name_interface_reads() {
     found.sort();
     // `peer_remote` — единственное чтение по имени: пиров в карте нет.
     let peers = ("ndms/facade.rs".to_owned(), "show/interface");
-    // Привязки списков доступа — только в настройках; читаются всем деревом, не по имени.
+    // Привязки списков доступа и ключи пиров — только в настройках; читаются всем деревом, не по имени.
     let acl = ("ndms/acl.rs".to_owned(), "rc tree");
-    assert_eq!(found, vec![acl, peers, own("list literal"), own("system-name")]);
+    let keys = ("ndms/facade.rs".to_owned(), "rc tree");
+    assert_eq!(found, vec![acl, keys, peers, own("list literal"), own("system-name")]);
 }
 
 #[test]

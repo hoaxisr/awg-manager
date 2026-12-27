@@ -4,6 +4,11 @@ use super::*;
 
 impl Task {
     pub(super) async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Event>) {
+        // Правку застало новое ядро: что из неё роутер успел принять, неизвестно (R092). Повтор кончится
+        // полным применением — нового сервера или возвращённого.
+        if self.w.store.get().tunnels.get(&self.id).is_some_and(|t| t.on_router().is_some()) {
+            self.set_stale(true).await;
+        }
         let mut next = None;
         loop {
             // Наступившая проба — раньше очереди: поток событий не отодвигает её (ревью M5).

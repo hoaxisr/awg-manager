@@ -69,6 +69,8 @@ async fn guest_write_refusals_send_nothing() {
         json!({"ip":{"policy":{"P":{"permit":[{"interface":"ISP","global":true}]}}}}),
         json!({"interface":{"Wireguard2":{"ip":{"access-group":[{"acl":"x","in":true}]}}}}),
     ];
+    // Снятие отсутствующего пира роутер отверг бы.
+    c.f.set_peer("Wireguard2", "K", "192.0.2.1");
     for cmd in &sent {
         gw(&c, std::slice::from_ref(cmd), &[]).await.unwrap_or_else(|e| panic!("{cmd}: {e:?}"));
     }

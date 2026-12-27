@@ -3,7 +3,7 @@
 use super::*;
 use super::check::{NO_LINK, secs};
 use super::reroute::{V6_EP, live, on_v6};
-use super::stale::{peer_edit, to_pppoe};
+use super::stale::peer_edit;
 use awgm_proto::check::CheckState;
 
 pub(super) const KEY2: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=";
@@ -16,8 +16,8 @@ pub(super) const OLD: &str = "192.0.2.1:51820";
 /// батча не применяется, остальные — применяются.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Router {
-    fields: BTreeMap<String, Value>,
-    peers: BTreeMap<String, BTreeMap<String, Value>>,
+    pub(super) fields: BTreeMap<String, Value>,
+    pub(super) peers: BTreeMap<String, BTreeMap<String, Value>>,
 }
 
 impl Router {
@@ -109,7 +109,7 @@ pub(super) fn server(t: &Tunnel) -> record::TunnelEdit {
 }
 
 /// Другой сервер целиком: и ключ, и ключ интерфейса с MTU.
-fn whole(t: &Tunnel) -> record::TunnelEdit {
+pub(super) fn whole(t: &Tunnel) -> record::TunnelEdit {
     let mut e = server(t);
     e.peer.as_mut().unwrap().public_key = KEY2.into();
     e.interface = Some(iface(t, KEY2, 1280));
@@ -207,8 +207,6 @@ async fn tunnels_r092_lost_answer_returns_old_peer() {
     for (key, reply) in [(true, Reply::Lost), (true, Reply::Transport), (false, Reply::Lost), (false, Reply::Transport)] {
         let (x, old) = native("running", |_| {}).await;
         x.f.rule(NEW, reply);
-        // Нового пира в записи может и не быть.
-        x.f.rule(&format!(r#""key":"{KEY2}","no":true"#), Reply::Status("no such peer"));
         let e = if key { whole(&x.t()) } else { server(&x.t()) };
         x.edit(record::TunnelEdit { name: Some("renamed".into()), ..e }).await;
         assert!(matches!(x.refused().await, Reason::Ndms(_)));
@@ -281,6 +279,8 @@ async fn tunnels_r092_repeat_refused_and_core_restart_keep_old_server() {
         }
         assert!(!x.posts().is_empty(), "{restart}: повтора нет");
         now.take(&x, NEW);
+        // Полное применение ставит и то, чего правка не меняла.
+        now.fields.remove("ip.address");
         assert_eq!(now, old, "{restart}");
         assert!(matches!(x.refused().await, Reason::Rejected(_)));
         assert_eq!(x.mem().endpoint, Some(OLD.parse().unwrap()));
@@ -405,7 +405,7 @@ async fn tunnels_r092_failed_return_is_finished_by_next_event() {
             assert_eq!(x.posts(), Vec::<Value>::new());
         }
         x.f.clear_rules();
-        x.f.rule(&format!(r#""key":"{KEY}","no":true"#), Reply::Status("no such peer"));
+        x.f.drop_peers(Be::N.ndms());
         x.wg.set("nwg2", vec![]);
         tokio::time::sleep(OWN_WINDOW * 2).await;
         if matches!(again, Event::Boot) {
@@ -602,23 +602,20 @@ async fn tunnels_r092_peer_without_nets_is_never_saved() {
     assert_eq!(seen, ["новые сети", "прежние сети", "save"]);
 }
 
-// Правка только WAN, ядро до неё перезапустили: адрес прежнего сервера берётся у роутера, привязка
-// возвращается. Прежнего пира снесли в веб-морде — отвергнутый `peer no` возвращает его, и повтор проходит.
-// Мутация: послабление у первой правки → красный.
+// Снятие прежнего пира отвергнуто не потому, что его нет: это отказ правки. Прежний цел, новый снят, повтор
+// ставит новый. Мутация: любой отказ снятия прощён → два пира, красный.
 #[tokio::test(start_paused = true)]
-async fn tunnels_r092_missing_old_peer_is_put_back() {
-    for wan in [true, false] {
-        let (x, old) = native("running", |_| {}).await;
-        let e = if wan { to_pppoe() } else { whole(&x.t()) };
-        x.f.rule(&format!(r#""key":"{KEY}","no":true"#), Reply::Status("no such peer"));
-        x.edit(e).await;
-        let mut now = Router { peers: BTreeMap::new(), ..old.clone() };
-        now.take(&x, "");
-        assert_eq!(now, old, "{wan}");
-        assert!(matches!(x.refused().await, Reason::Rejected(_)));
-        x.f.clear_rules();
-        x.on(Event::Enable).await;
-        now.take(&x, "");
-        assert_eq!((now.peers.len(), x.reason()), (1, None));
-    }
+async fn tunnels_r092_refused_removal_is_refusal() {
+    let (x, old) = native("running", |_| {}).await;
+    x.f.rule(&format!(r#""key":"{KEY}","no":true"#), Reply::Status("nope"));
+    x.edit(whole(&x.t())).await;
+    let mut now = old.clone();
+    now.take(&x, &format!(r#""key":"{KEY}","no":true"#));
+    assert_eq!(now, old);
+    assert_eq!(x.f.peers(Be::N.ndms()).into_iter().map(|p| p.0).collect::<Vec<_>>(), [KEY]);
+    assert!(matches!(x.refused().await, Reason::Rejected(_)));
+    x.f.clear_rules();
+    x.on(Event::Enable).await;
+    now.take(&x, "");
+    assert_eq!((now.server(), x.reason()), ((KEY2.into(), NEW.into()), None));
 }

@@ -288,3 +288,24 @@ async fn fake_http_and_body_replies() {
     assert!(st.contains("200"), "{st}");
     assert_eq!(b, "[не json");
 }
+
+// Пиры — как у роутера (стенд KN-1810, NDMS 5.2.2): снятие отсутствующего — отказ своего элемента, остальные
+// применены; отвергнутое поле всё равно заводит пира; ключи — в `show/rc/interface/`, снос записи
+// уносит и их. Мутация: снятие отсутствующего тихое / отказ пира не заводит / снос оставляет пиров → красный.
+#[tokio::test]
+async fn fake_peers_follow_router() {
+    let f = FakeNdms::start(KN1810).await;
+    f.set_iface("Wireguard5", json!({}));
+    let peer = |p: Value| json!({"interface": {"Wireguard5": {"wireguard": {"peer": [p]}}}});
+    let r = post(&f, json!([peer(json!({"key": "A", "no": true})), peer(json!({"key": "B", "endpoint": {"address": "192.0.2.7:1"}}))])).await;
+    let why = &r[0]["interface"]["Wireguard5"]["wireguard"]["peer"]["status"][0];
+    assert_eq!((&why["status"], &why["code"], &why["ident"]), (&json!("error"), &json!("7471107"), &json!("Command::Root")), "{r}");
+    assert!(why["message"].as_str().unwrap().starts_with("no input"), "{r}");
+    f.rule("Nope7", Reply::Status("no such IP interface: Nope7."));
+    post(&f, json!([peer(json!({"key": "C", "connect": {"via": "Nope7"}}))])).await;
+    assert_eq!(f.peers("Wireguard5"), [("B".into(), "192.0.2.7".into()), ("C".into(), "0.0.0.0".into())]);
+    let keys = async || serde_json::from_str::<Value>(&call(f.addr(), "GET", "/rci/show/rc/interface/", "").await.1).unwrap();
+    assert_eq!(keys().await["Wireguard5"]["wireguard"]["peer"], json!([{"key": "B"}, {"key": "C"}]));
+    f.drop_iface("Wireguard5");
+    assert_eq!((keys().await["Wireguard5"].clone(), f.peers("Wireguard5").len()), (Value::Null, 0));
+}

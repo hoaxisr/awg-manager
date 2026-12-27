@@ -216,6 +216,19 @@ impl Ndms {
         let peer = peers.as_array().into_iter().flatten().find(|p| p["public-key"] == key);
         Ok(peer.and_then(|p| p["remote-endpoint-address"].as_str()?.parse().ok()))
     }
+
+    /// Ключи пиров записи `id` в настройках NDMS — и у лежащей. Настройки — всем деревом, как `acl_lists`.
+    /// Незнакомая форма — ошибка: «пиров нет» скрыло бы лишнего.
+    pub async fn peer_keys(&self, id: &str) -> Result<Vec<String>, RciError> {
+        let rc = self.rci.get("show/rc/interface/").await?;
+        let body = |msg: &str| RciError::Body { op: format!("пиры {id}"), msg: msg.into() };
+        let peers = &rc.get(id).ok_or_else(|| body("записи нет в настройках роутера"))?["wireguard"]["peer"];
+        if peers.is_null() {
+            return Ok(Vec::new());
+        }
+        let keys = peers.as_array().and_then(|a| a.iter().map(|p| Some(p["key"].as_str()?.to_owned())).collect());
+        keys.ok_or_else(|| body("форма списка пиров незнакома"))
+    }
 }
 
 /// Интерфейс, который не снят; `id` нет — не прочитан сам список.

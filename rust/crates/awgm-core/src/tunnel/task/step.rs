@@ -20,7 +20,8 @@ impl Task {
         let reason = self.mem.borrow().reason.clone();
         let retry = reason.as_ref().is_some_and(|r| r.retry_on(ev, self.busy()));
         let kernel = t.backend() == Backend::Kernel;
-        // nativewg: смена сервера — раньше полного применения, иначе отказ оставил бы без прежнего (R092).
+        // nativewg: смена сервера — раньше полного применения, иначе отказ оставил бы без прежнего (R092). Она
+        // стоит в записи раньше своего `Edited`, и повод повтора применяет её, не дожидаясь его.
         let swapped = match self.swap(ev, t, retry || self.again(ev)).await {
             Some(false) => return,
             done => done.is_some(),
