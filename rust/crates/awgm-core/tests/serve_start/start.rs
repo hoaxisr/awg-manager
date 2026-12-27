@@ -1,6 +1,7 @@
 //! `awgm-core start` настоящим бинарём: ответ, отказы, трубы и окружение вызвавшего, перезапуск после аварии.
 
 use std::io::{BufRead, BufReader};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::ExitStatus;
@@ -81,18 +82,27 @@ impl Rig {
         (sup[0], core[0])
     }
 
+    /// Не по `/proc/locks`: список читается кусками, и строка пропадает, когда рядом снимают чужие замки.
     pub(super) fn holder(&self, lock: &str) -> Option<i32> {
-        let ino = std::fs::metadata(self.t.join("root").join(awgm_proto::RUN_DIR.trim_start_matches('/')).join(lock)).ok()?.ino();
-        let locks = std::fs::read_to_string("/proc/locks").unwrap();
-        // «1: POSIX  ADVISORY  WRITE <pid> <устройство>:<inode> 0 EOF»
-        let mut lines = locks.lines().map(|l| l.split_whitespace().collect::<Vec<_>>());
-        lines.find(|f| f[1] == "POSIX" && f[5].ends_with(&format!(":{ino}"))).map(|f| f[4].parse().unwrap())
+        let f = std::fs::File::open(self.t.join("root").join(awgm_proto::RUN_DIR.trim_start_matches('/')).join(lock)).ok()?;
+        let mut l = whole(libc::F_RDLCK);
+        // SAFETY: указатель на живую `l`; дескриптор открыт.
+        assert_eq!(unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETLK, &mut l) }, 0, "{}", std::io::Error::last_os_error());
+        (l.l_type != libc::F_UNLCK as libc::c_short).then_some(l.l_pid)
     }
 
     /// Ждёт готовности ядра: ручка молчит до неё.
     pub(super) fn ready(&self) {
         assert_eq!(page(&self.addr(), "GET", "/api/auth/status", "", "").0, 200);
     }
+}
+
+/// Замок `kind` на весь файл.
+pub(super) fn whole(kind: libc::c_int) -> libc::flock {
+    // SAFETY: `flock` — POD, нули — «весь файл от начала».
+    let mut l: libc::flock = unsafe { std::mem::zeroed() };
+    l.l_type = kind as _;
+    l
 }
 
 /// `start` не вернулся или держит трубы — провал, а не вечный тест.

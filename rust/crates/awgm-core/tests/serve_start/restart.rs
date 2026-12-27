@@ -5,7 +5,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 
 use super::login::{login, page, page_from};
-use super::start::{Rig, kill, supervised, talking};
+use super::start::{Rig, kill, supervised, talking, whole};
 use super::stop::exited;
 use super::*;
 
@@ -35,12 +35,9 @@ fn http_restart_exits_with_restart_code() {
 fn guard(root: &Path) -> impl FnMut() -> std::io::Result<()> + Send + Sync + 'static {
     let f = std::fs::File::options().write(true).create(true).truncate(false).open(root.join("var/run/awgm-core/supervisor.lock")).unwrap();
     move || {
-        // SAFETY: `flock` — POD, нули — «весь файл от начала»; дескриптор открыт.
-        let r = unsafe {
-            let mut l: libc::flock = std::mem::zeroed();
-            l.l_type = libc::F_WRLCK as _;
-            libc::fcntl(f.as_raw_fd(), libc::F_SETLK, &l) | libc::fcntl(f.as_raw_fd(), libc::F_SETFD, 0)
-        };
+        let l = whole(libc::F_WRLCK);
+        // SAFETY: указатель на живую `l`; дескриптор открыт.
+        let r = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETLK, &l) | libc::fcntl(f.as_raw_fd(), libc::F_SETFD, 0) };
         if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
     }
 }
