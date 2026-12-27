@@ -55,6 +55,8 @@ pub(crate) enum RunOutcome {
     Cancelled(Output),
     StillRunning,
     CancelledDetached,
+    /// Отмена уже стояла до запуска: команда не запускалась.
+    CancelledBeforeSpawn,
 }
 
 /// Законченная команда. Вывод хранится целиком: разбор `opkg info` не зависит от усечения.
@@ -129,7 +131,7 @@ pub(crate) fn run(command: Command, request: Option<&[u8]>, limits: Limits, dir:
             out.cut = Some("снята по отмене".to_owned());
             Ok(out)
         }
-        RunOutcome::StillRunning | RunOutcome::CancelledDetached => {
+        RunOutcome::StillRunning | RunOutcome::CancelledDetached | RunOutcome::CancelledBeforeSpawn => {
             unreachable!("OnAbort::Kill не возвращает detached-исходы")
         }
     }
@@ -146,6 +148,12 @@ pub(crate) fn run_with(
     cancel: Option<&ReadyCancel>,
     dir: &Path,
 ) -> io::Result<RunOutcome> {
+    if cancel.is_some_and(ReadyCancel::is_cancelled) && matches!(on_abort, OnAbort::Kill { .. }) {
+        // Предварительная отмена запрещает запуск команд с Kill-политикой; для
+        // `LeaveRunning` (S99firc start) отмена лишь прекращает ожидание, а
+        // пользовательская служба всё равно должна запуститься.
+        return Ok(RunOutcome::CancelledBeforeSpawn);
+    }
     let unnamed = || File::options().read(true).write(true).custom_flags(libc::O_TMPFILE).open(dir);
     let (mut stdout, mut stderr) = (unnamed()?, unnamed()?);
     let stdin = match request {
@@ -439,5 +447,53 @@ mod tests {
         let err = poll_done_or_cancel(999_999, Instant::now() + Duration::from_secs(5), None)
             .expect_err("невалидный fd должен вернуть ошибку, а не timeout/cancel");
         assert_eq!(err.raw_os_error(), Some(libc::EBADF));
+    }
+
+    // B40: предварительная отмена не запускает Kill-команды, но LeaveRunning
+    // всё равно запускает службу и только не ждёт её.
+    #[tokio::test]
+    async fn b40_pre_cancel_kills_nothing_and_leave_running_starts() {
+        let dir = awgm_devkit::TmpDir::new("cmd-cancel");
+        let cancel = ReadyCancel::new().expect("cancel");
+        cancel.cancel();
+        let marker = dir.join("ran");
+        let (handshake, reader) = dir.pipe("done");
+        let make = || {
+            let mut c = Command::new("/bin/sh");
+            c.arg("-c").arg(format!(
+                "printf x > '{}'; printf 'ok\\n' > '{}'",
+                marker.display(),
+                handshake.display()
+            ));
+            c
+        };
+        let killed = run_with(
+            make(),
+            None,
+            Duration::from_secs(5),
+            Session::Inherit,
+            OnAbort::Kill {
+                signal: Some((libc::SIGTERM, Duration::from_secs(1))),
+            },
+            Some(&cancel),
+            &dir,
+        )
+        .expect("отменённый запуск");
+        assert!(matches!(killed, RunOutcome::CancelledBeforeSpawn), "{killed:?}");
+        assert!(!marker.exists());
+
+        let started = run_with(
+            make(),
+            None,
+            Duration::from_secs(5),
+            Session::Detached,
+            OnAbort::LeaveRunning,
+            Some(&cancel),
+            &dir,
+        )
+        .expect("S99firc start после отмены");
+        assert!(matches!(started, RunOutcome::CancelledDetached), "{started:?}");
+        assert_eq!(awgm_devkit::pipe_line(reader).await, "ok");
+        assert!(marker.exists(), "LeaveRunning обязан запустить команду даже после отмены");
     }
 }

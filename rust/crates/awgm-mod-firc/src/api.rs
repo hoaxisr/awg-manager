@@ -1,16 +1,21 @@
-//! API модуля FIRC за прокси ядра (B15, B16, B39). На этом этапе — только статус
-//! интеграции: состояние установленного пакета FIRC читается в момент запроса.
+//! API модуля FIRC за прокси ядра (B15, B16, B39). Здесь — статус интеграции
+//! и операции жизненного цикла владельца (B32, B36, B7, B25); прокси `/v1/*`
+//! подключается отдельно и в D2 не зовётся.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use awgm_mod_firc::{MINIMUM_VERSION, PackageInfo, UnsupportedReason, detect};
-use awgm_proto::error::Code;
+use awgm_mod_firc::{
+    Action, Failure, MINIMUM_VERSION, Manager, OpLock, PackageInfo, UnsupportedReason, detect,
+};
+use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::fail::Fail;
 use awgm_proto::routes::{refusals, same_version};
 use axum::Router;
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::Json;
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde::Serialize;
 
 pub const STATUS_PATH: &str = "/api/m/firc/status";
@@ -20,11 +25,24 @@ pub struct St {
     /// Корень системы, под которым читается установка `/opt/lib/opkg` и
     /// `/opt/{bin,sbin}/fircd`; на роутере — `/`.
     pub root: PathBuf,
+    pub manager: Manager,
+    pub lock: Arc<OpLock>,
 }
 
 pub fn router(st: St) -> Router {
-    let app = Router::new().route(STATUS_PATH, get(status));
+    let app = Router::new()
+        .route(STATUS_PATH, get(status))
+        .route("/api/m/firc/adopt", post(adopt))
+        .route("/api/m/firc/return", post(return_to_user))
+        .route("/api/m/firc/enable", post(enable))
+        .route("/api/m/firc/disable", post(disable))
+        .route("/api/m/firc/restart", post(restart));
     same_version(refusals(app)).with_state(st)
+}
+
+fn to_fail(Failure { status, code, message, details }: Failure) -> Fail {
+    let http = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    Fail(http, ErrorBody { code, message, details })
 }
 
 #[derive(Debug, Serialize)]
@@ -35,8 +53,18 @@ struct StatusOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
     min_version: &'static str,
+    /// Причина неподдержки пакета (B4/B39).
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    /// Владелец FIRC (B32): `user` или `awgm`.
+    owner: awgm_mod_firc::Owner,
+    /// Принадлежащий модулю `fircd` запущен и готов.
+    running: bool,
+    /// Последняя ошибка интеграции (процесс/жизненный цикл).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_error: Option<String>,
+    /// Состояние изменяющей операции (B33).
+    op: awgm_mod_firc::OpStatus,
 }
 
 /// B39: состояние пакета читается при каждом запросе, без кэша (B12).
@@ -53,5 +81,60 @@ async fn status(State(st): State<St>) -> Result<Json<StatusOut>, Fail> {
             ("unsupported", version, Some(reason.to_string()))
         }
     };
-    Ok(Json(StatusOut { state, version, min_version: MINIMUM_VERSION, reason }))
+    let snapshot = st.manager.snapshot();
+    Ok(Json(StatusOut {
+        state,
+        version,
+        min_version: MINIMUM_VERSION,
+        reason,
+        owner: snapshot.owner,
+        running: snapshot.running(),
+        last_error: snapshot.last_error,
+        op: st.lock.status(),
+    }))
+}
+
+async fn operation(
+    st: St,
+    action: Action,
+    run: fn(&Manager) -> Result<(), Failure>,
+) -> Result<StatusCode, Fail> {
+    let guard = st
+        .lock
+        .begin_owned(action)
+        .ok_or_else(|| to_fail(Failure::busy()))?;
+    let manager = st.manager.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut guard = guard;
+        let result = run(&manager);
+        if let Err(error) = &result {
+            guard.fail(error.to_string());
+        }
+        // Инвалидации, отложенные менеджером, уходят здесь, уже с busy=false.
+        drop(guard);
+        result
+    })
+    .await
+    .map_err(|error| to_fail(Failure::internal(format!("операция {action:?}: {error}"))))?;
+    result.map(|()| StatusCode::NO_CONTENT).map_err(to_fail)
+}
+
+async fn adopt(State(st): State<St>) -> Result<StatusCode, Fail> {
+    operation(st, Action::Adopt, Manager::adopt).await
+}
+
+async fn return_to_user(State(st): State<St>) -> Result<StatusCode, Fail> {
+    operation(st, Action::Return, Manager::return_to_user).await
+}
+
+async fn enable(State(st): State<St>) -> Result<StatusCode, Fail> {
+    operation(st, Action::Enable, Manager::enable).await
+}
+
+async fn disable(State(st): State<St>) -> Result<StatusCode, Fail> {
+    operation(st, Action::Disable, Manager::disable).await
+}
+
+async fn restart(State(st): State<St>) -> Result<StatusCode, Fail> {
+    operation(st, Action::Restart, Manager::restart).await
 }
