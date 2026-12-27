@@ -1,0 +1,97 @@
+//! Отказы до команд.
+
+use super::*;
+
+// --- Отказы до команд ---
+
+#[tokio::test(start_paused = true)]
+async fn tunnels_b24_address_on_up_iface_refused_on_down_warned() {
+    let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+    x.f.set_iface("Other0", json!({"state": "up", "address": "10.0.0.2"}));
+    x.go();
+    x.ev(Event::Enable);
+    x.sync().await;
+    assert_eq!(x.reason(), Some(Reason::AddressConflict("Other0".into())));
+    assert_eq!(x.sent(), (0, 0));
+
+    let mut x = fx(Be::N, "disabled", None, |_| {}).await;
+    x.f.set_iface("Other0", json!({"state": "down", "address": "10.0.0.2"}));
+    crate::log::take_lines();
+    x.go();
+    x.ev(Event::Enable);
+    x.sync().await;
+    let w: Vec<String> = crate::log::take_lines().into_iter().filter(|l| l.starts_with("W ") && l.contains("10.0.0.2")).collect();
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(x.reason(), None);
+    assert_eq!(x.ups(), [true]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn tunnels_b27_bound_wan_down_waits() {
+    let mut map = map_from_fixture(KN1810);
+    map.get_mut("PPPoE0").unwrap().ipv4 = "pending".into();
+    let mut x = fx(Be::N, "disabled", None, |c| c.wan = WanRef::Iface("PPPoE0".into())).await;
+    x.wan.lock().unwrap().update(&map, &BTreeSet::new(), &|_| Some("eth3".into()));
+    x.go();
+    x.ev(Event::Enable);
+    x.sync().await;
+    assert_eq!((x.reason(), x.sent()), (Some(Reason::WanDown), (0, 0)));
+    map.get_mut("PPPoE0").unwrap().ipv4 = "running".into();
+    let changes = x.wan.lock().unwrap().update(&map, &BTreeSet::new(), &|_| Some("eth3".into()));
+    assert_eq!(changes, [WanChange::Up("PPPoE0".into())]);
+    x.ev(Event::Wan(WanChange::Up("PPPoE0".into())));
+    x.sync().await;
+    assert_eq!(x.reason(), None);
+    assert_eq!(x.ups(), [true]);
+    assert!(x.posts().iter().any(|p| p.to_string().contains(r#""connect":{"via":"PPPoE0"}"#)), "{:?}", x.posts());
+}
+
+// Мутация: условие «родитель `Running`» (нужно рукопожатие) → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_b18_child_starts_after_parent_up_without_handshake() {
+    let parent: TunnelId = PARENT.parse().unwrap();
+    // Родитель лежал — `ParentDown`; `ParentUp` сам доказывает подъём (список не смотрится).
+    let x = child(&parent, "disabled").await;
+    x.ev(Event::Enable);
+    x.sync().await;
+    assert_eq!((x.reason(), x.sent()), (Some(Reason::ParentDown), (0, 0)));
+    x.ev(Event::ParentUp);
+    x.sync().await;
+    assert_child_started(&x);
+    // Родитель поднят (`admin_up`), рукопожатия нет, повод — `Enable`.
+    let x = child(&parent, "running").await;
+    x.ev(Event::Enable);
+    x.sync().await;
+    assert_child_started(&x);
+}
+
+/// Ребёнок `t-aaaaaa` через поднятое устройство родителя `OpkgTun4` с `conf`.
+async fn child(parent: &TunnelId, parent_conf: &str) -> Fx {
+    child_with(parent, parent_conf, "disabled", None).await
+}
+
+/// Ребёнок со своим `conf` и устройством.
+pub(super) async fn child_with(parent: &TunnelId, parent_conf: &str, conf: &str, dev: Option<&str>) -> Fx {
+    let mut x = fx(Be::K, conf, dev, |_| {}).await;
+    x.iface("OpkgTun4", "par [awgm:t-bbbbbb]", parent_conf);
+    x.dev("opkgtun4", "amneziawg");
+    let p = parent.clone();
+    // Запись ребёнка уже есть — `wan` правкой (родитель создаётся первым).
+    x.owned(move |d, id| {
+        record::create(d, p.clone(), sample("par"), None, 1)?;
+        record::set_enabled(d, &p, true)?;
+        record::set_link(d, &p, Some(Link::from_system(Backend::Kernel, "OpkgTun4".into(), "opkgtun4".into())))?;
+        let e = record::TunnelEdit { wan: Some(WanRef::Tunnel(p.clone())), ..record::TunnelEdit::default() };
+        record::edit(d, id, e, None)
+    })
+    .await;
+    x.go();
+    x
+}
+
+fn assert_child_started(x: &Fx) {
+    assert_eq!(x.reason(), None, "{:?}", x.lines());
+    assert_eq!(x.ups(), [true]);
+    assert!(has(&x.lines(), "route replace 192.0.2.1/32 dev opkgtun4"), "{:?}", x.lines());
+    assert_eq!(x.mem().active_wan, None);
+}
