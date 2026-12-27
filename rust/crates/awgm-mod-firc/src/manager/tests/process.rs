@@ -103,7 +103,7 @@ fn b35_b40_default_budgets_are_separate_and_match_contract() {
     assert_eq!(timings.stop_operation, Duration::from_secs(60));
     assert_eq!(timings.stop_shutdown, Duration::from_secs(5));
     assert_eq!(timings.shutdown_release_reserve, Duration::from_secs(2));
-    assert_eq!(timings.shutdown_stop_grace, Duration::from_secs(1));
+    assert_eq!(timings.shutdown_stop_grace, Duration::from_secs(2));
     assert_eq!(timings.release, Duration::from_secs(60));
     assert_eq!(timings.stop_standalone, MIN_STOP_STANDALONE_TIMEOUT);
     assert_eq!(timings.start_standalone, MIN_START_STANDALONE_TIMEOUT);

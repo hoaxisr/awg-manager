@@ -66,12 +66,16 @@ const STOP_OPERATION_GRACE: Duration = Duration::from_secs(60);
 const STOP_SHUTDOWN_BUDGET: Duration = Duration::from_secs(5);
 /// Часть `STOP_BOUND`, зарезервированная для `fircd --release` после остановки процесса.
 const SHUTDOWN_RELEASE_RESERVE: Duration = Duration::from_secs(2);
-/// Короткое ожидание SIGTERM принадлежащего `fircd` при остановке модуля.
-const SHUTDOWN_STOP_GRACE: Duration = Duration::from_secs(1);
 /// Срок `fircd --release` до принудительного снятия (B25).
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Сколько ждать после SIGKILL, прежде чем вернуть ошибку, сохранив владение.
 const KILL_GRACE: Duration = Duration::from_secs(1);
+/// Сколько ждать `fircd` после SIGTERM при остановке модуля: здоровый до 5 с ждёт
+/// свои туннели и только потом сохраняет `pool.state`, поэтому ему отдано всё, что
+/// остаётся от `STOP_BOUND`: 5 с − 2 с на `--release` − 1 с на SIGKILL и reap = 2 с.
+const SHUTDOWN_STOP_GRACE: Duration = STOP_SHUTDOWN_BUDGET
+    .saturating_sub(SHUTDOWN_RELEASE_RESERVE)
+    .saturating_sub(KILL_GRACE);
 /// Срок `S99firc stop`: скрипт ждёт до 60 с и добивает хвост.
 const STOP_STANDALONE_TIMEOUT: Duration = MIN_STOP_STANDALONE_TIMEOUT;
 /// Срок `S99firc start`/`restart` в обычных операциях (отдельный от `stop` бюджета).
