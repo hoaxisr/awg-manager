@@ -81,15 +81,16 @@ pub(crate) fn exclusive_rules(
     fake.rule("DELETE", "/exclusive", 204, json!(null));
 }
 
-/// Ждёт события без таймерного опроса: проверка вызывается в цикле с коротким yield.
-pub(crate) async fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
+/// Ждёт `ready` без опроса: проверяет сразу и после каждого `POST /events` ядру.
+pub(crate) async fn wait_until(fake: &FakeCore, ready: impl Fn() -> bool) -> bool {
+    let event = Arc::new(tokio::sync::Notify::new());
+    let hook = Arc::clone(&event);
+    fake.on("POST", "/events", move |_| hook.notify_one());
     awgm_devkit::within("ожидание события", async {
-        loop {
-            if ready() {
-                return true;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        while !ready() {
+            event.notified().await;
         }
     })
-    .await
+    .await;
+    true
 }

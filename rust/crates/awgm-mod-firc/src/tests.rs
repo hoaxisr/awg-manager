@@ -73,7 +73,7 @@ impl H {
     }
 
     async fn wait_for_publish(&self, reason: &str) -> bool {
-        crate::testutil::wait_until(|| self.publish_reasons().iter().any(|r| r == reason)).await
+        crate::testutil::wait_until(&self.rig.fake, || self.publish_reasons().iter().any(|r| r == reason)).await
     }
 }
 

@@ -299,7 +299,7 @@ impl Fx {
     }
 
     pub(super) async fn wait_for_publish(&self, reason: &str) -> bool {
-        crate::testutil::wait_until(|| self.publish_reasons().iter().any(|r| r == reason)).await
+        crate::testutil::wait_until(&self.fake, || self.publish_reasons().iter().any(|r| r == reason)).await
     }
 
     pub(super) async fn block<T: Send + 'static>(&self, f: impl FnOnce(&Manager) -> T + Send + 'static) -> T {
