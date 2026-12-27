@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import tableSource from './TunnelTable.svelte?raw';
+import rowSource from './TunnelRow.svelte?raw';
+import nameSource from './TunnelName.svelte?raw';
+import cellsSource from './TunnelCells.svelte?raw';
 import { phoneBlock, phoneGrid, ruleFor } from '$lib/test-utils/cssRules';
 import { copyToClipboard } from '$lib/utils/clipboard';
 import { notifications } from '$lib/stores/notifications';
@@ -17,6 +19,9 @@ const columns: TunnelColumn[] = [
 	{ id: 'state', label: 'Состояние', sortKey: 'state' },
 	{ id: 'traffic', label: 'Трафик' },
 ];
+
+// Телефонная сетка: строка задаёт области, ячейки колонок встают в них.
+const gridSource = `@container (max-width: 760px) {${phoneBlock(rowSource)}${phoneBlock(cellsSource)}}`;
 
 function row(over: Partial<TunnelRowView> = {}): TunnelRowView {
 	return {
@@ -112,7 +117,7 @@ describe('TunnelTable', () => {
 
 	it('телефон: состояние — своей строкой во всю ширину', () => {
 		mount([row()]);
-		const { areas } = phoneGrid(tableSource, document.querySelector('tbody tr')!);
+		const { areas } = phoneGrid(gridSource, document.querySelector('tbody tr')!);
 		expect(areas).toMatch(/'toggle state state menu'/);
 	});
 
@@ -169,7 +174,7 @@ describe('TunnelTable', () => {
 		mount([row({ traffic: '↓ 0 бит/с ↑ 0 бит/с' })]);
 		const parts = [...document.querySelectorAll('td.col-traffic .rate-part')];
 		expect(parts.map((p) => p.textContent)).toEqual(['↓\u00a00\u00a0бит/с', '↑\u00a00\u00a0бит/с']);
-		expect(ruleFor(tableSource, '.rate-part', parts[0])).toMatch(/white-space:\s*nowrap/);
+		expect(ruleFor(cellsSource, '.rate-part', parts[0])).toMatch(/white-space:\s*nowrap/);
 		expect(document.querySelector('td.col-traffic')!.textContent).toBe('↓\u00a00\u00a0бит/с ↑\u00a00\u00a0бит/с');
 	});
 
@@ -325,12 +330,13 @@ describe('TunnelTable', () => {
 
 		it('телефон: длинное имя сжимается, точка и кнопка копирования не сжимаются', () => {
 			mount([row({ activity: 'online', copy: 'x', name: 'очень-длинное-имя-сервера.example.com', onopen: undefined })]);
-			const phone = phoneBlock(tableSource);
+			const phone = phoneBlock(rowSource);
+			const namePhone = phoneBlock(nameSource);
 			const nameTd = document.querySelector('td.col-name')!;
-			expect(ruleFor(phone, 'tbody tr .col-name', nameTd)).toMatch(/display:\s*flex/);
-			expect(ruleFor(phone, '.name-text', document.querySelector('.name-text'))).toMatch(/min-width:\s*0/);
-			expect(ruleFor(phone, '.activity', document.querySelector('.activity'))).toMatch(/flex:\s*none/);
-			expect(ruleFor(phone, '.copy-btn', document.querySelector('.copy-btn'))).toMatch(/flex:\s*none/);
+			expect(ruleFor(phone, ':global(tbody) tr .col-name', nameTd)).toMatch(/display:\s*flex/);
+			expect(ruleFor(namePhone, '.name-text', document.querySelector('.name-text'))).toMatch(/min-width:\s*0/);
+			expect(ruleFor(namePhone, '.activity', document.querySelector('.activity'))).toMatch(/flex:\s*none/);
+			expect(ruleFor(namePhone, '.copy-btn', document.querySelector('.copy-btn'))).toMatch(/flex:\s*none/);
 		});
 
 		it('без copy кнопки копирования нет', () => {
@@ -360,10 +366,10 @@ describe('TunnelTable', () => {
 			});
 			const tr = document.querySelector('tbody tr')!;
 			const [ipTd, otherTd] = Array.from(tr.querySelectorAll('td.col-text'));
-			const grid = phoneGrid(tableSource, tr);
+			const grid = phoneGrid(gridSource, tr);
 			expect(grid.hidden).toContain(otherTd);
 			expect(grid.hidden).not.toContain(ipTd);
-			const rule = ruleFor(phoneBlock(tableSource), '.col-phone', ipTd);
+			const rule = ruleFor(phoneBlock(cellsSource), '.col-phone', ipTd);
 			expect(rule).toMatch(/grid-column:\s*2\s*\/\s*4/);
 			expect(rule).toMatch(/white-space:\s*nowrap/);
 			expect(rule).toMatch(/text-overflow:\s*ellipsis/);
@@ -379,8 +385,8 @@ describe('TunnelTable', () => {
 			});
 			const tr = document.querySelector('tbody tr')!;
 			const td = tr.querySelector('td.col-server')!;
-			expect(phoneGrid(tableSource, tr).hidden).not.toContain(td);
-			expect(ruleFor(phoneBlock(tableSource), '.col-phone', td)).toMatch(/grid-column/);
+			expect(phoneGrid(gridSource, tr).hidden).not.toContain(td);
+			expect(ruleFor(phoneBlock(cellsSource), '.col-phone', td)).toMatch(/grid-column/);
 		});
 
 		it('phone:true у колонки node: узел виден на телефоне', () => {
@@ -393,14 +399,14 @@ describe('TunnelTable', () => {
 			});
 			const tr = document.querySelector('tbody tr')!;
 			const td = tr.querySelector('td.col-node')!;
-			expect(phoneGrid(tableSource, tr).hidden).not.toContain(td);
-			expect(ruleFor(phoneBlock(tableSource), '.col-phone', td)).toMatch(/grid-column/);
+			expect(phoneGrid(gridSource, tr).hidden).not.toContain(td);
+			expect(ruleFor(phoneBlock(cellsSource), '.col-phone', td)).toMatch(/grid-column/);
 		});
 
 		it('без phone колонка скрыта, как раньше', () => {
 			mount([row({ cells: { servers: '24' } })], { columns: [...columns, { id: 'text', key: 'servers', label: 'С' }] });
 			const tr = document.querySelector('tbody tr')!;
-			expect(phoneGrid(tableSource, tr).hidden).toContain(tr.querySelector('td.col-text'));
+			expect(phoneGrid(gridSource, tr).hidden).toContain(tr.querySelector('td.col-text'));
 		});
 	});
 });

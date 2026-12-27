@@ -1,15 +1,7 @@
+import '$lib/test-utils/dom';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 
-vi.hoisted(() => {
-	Object.defineProperty(window, 'matchMedia', {
-		configurable: true,
-		value: (query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} }),
-	});
-});
-vi.mock('$app/stores', async () => {
-	const { readable } = await import('svelte/store');
-	return { page: readable({ url: new URL('http://router.local/') }) };
-});
+vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://router.local/'));
 const nav = vi.hoisted(() => ({ goto: vi.fn(), afterNavigate: vi.fn() }));
 vi.mock('$app/navigation', () => nav);
 

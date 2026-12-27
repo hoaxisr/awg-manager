@@ -1,16 +1,10 @@
 // Настоящие корневой layout, гард, страница и сторы; подменены fetch, EventSource, kit и сам бандл автора.
+import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
-const h = vi.hoisted(() => {
-	// В jsdom нет matchMedia, а тема читает его при запуске.
-	Object.defineProperty(window, 'matchMedia', {
-		configurable: true,
-		value: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
-	});
-	return { core: vi.fn<(url: string) => Promise<Response>>(), goto: vi.fn(), reload: vi.fn(), leaving: vi.fn<(nav: unknown) => void>() };
-});
+const h = vi.hoisted(() => ({ core: vi.fn<(url: string) => Promise<Response>>(), goto: vi.fn(), reload: vi.fn(), leaving: vi.fn<(nav: unknown) => void>() }));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://router/x/x-foo') }) };
@@ -27,7 +21,6 @@ vi.mock('$app/state', () => ({
 	},
 }));
 vi.mock('$app/navigation', () => ({ goto: h.goto, afterNavigate: vi.fn(), beforeNavigate: (fn: (nav: unknown) => void) => h.leaving.mockImplementation(fn) }));
-vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 vi.stubGlobal('fetch', h.core);
 
 /** Слушатели потока ядра: по ним видно и доставку, и отписку. */

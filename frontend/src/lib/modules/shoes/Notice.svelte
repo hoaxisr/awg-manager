@@ -2,6 +2,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
+	import Plate from '$lib/components/ui/Plate.svelte';
 
 	interface Props {
 		tone?: 'info' | 'warn' | 'error';
@@ -15,39 +16,24 @@
 	let { tone = 'info', text = '', details = null, children, actions }: Props = $props();
 </script>
 
-<div class="notice" class:warn={tone === 'warn'} class:error={tone === 'error'} role={tone === 'error' ? 'alert' : undefined}>
-	<div>{@render children()}</div>
-	{#if text}<p>{text}</p>{/if}
-	{#if details}
-		<details>
-			<summary>{m.failure_details()}</summary>
-			<code>{details}</code>
-		</details>
-	{/if}
-	{#if actions}<div class="kv-actions">{@render actions()}</div>{/if}
-</div>
+<Plate {tone} role={tone === 'error' ? 'alert' : undefined} class="notice">
+	<div class="body">
+		<div>{@render children()}</div>
+		{#if text}<p>{text}</p>{/if}
+		{#if details}
+			<details>
+				<summary>{m.failure_details()}</summary>
+				<code>{details}</code>
+			</details>
+		{/if}
+		{#if actions}<div class="kv-actions">{@render actions()}</div>{/if}
+	</div>
+</Plate>
 
 <style>
-	.notice {
-		margin-top: 14px;
-		padding: 12px 14px;
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-sm);
-		background: var(--color-bg-tertiary);
-		font-size: 14px;
+	.body {
 		line-height: 1.5;
 		color: var(--color-text-primary);
-		overflow-wrap: anywhere;
-	}
-
-	.warn {
-		border-color: var(--ndwu-color-yellow-15);
-		background: var(--ndwu-color-yellow-10);
-	}
-
-	.error {
-		border-color: var(--ndwu-color-red-15);
-		background: var(--ndwu-color-red-10);
 	}
 
 	p {

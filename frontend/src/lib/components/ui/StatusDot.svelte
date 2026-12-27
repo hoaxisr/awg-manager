@@ -1,5 +1,6 @@
 <script lang="ts" module>
-  export type StatusDotVariant = 'success' | 'error' | 'warning' | 'info' | 'muted' | 'broken';
+  import type { StateTone } from './tones';
+  export type StatusDotVariant = StateTone | 'broken';
   export type StatusDotSize = 'sm' | 'md';
 </script>
 
@@ -20,15 +21,7 @@
 </script>
 
 <span
-  class="dot"
-  class:variant-success={variant === 'success'}
-  class:variant-error={variant === 'error'}
-  class:variant-warning={variant === 'warning'}
-  class:variant-info={variant === 'info'}
-  class:variant-muted={variant === 'muted'}
-  class:variant-broken={variant === 'broken'}
-  class:size-sm={size === 'sm'}
-  class:size-md={size === 'md'}
+  class="dot variant-{variant} size-{size}"
   class:is-pulse={pulse}
   role={ariaLabel ? 'img' : undefined}
   aria-label={ariaLabel}

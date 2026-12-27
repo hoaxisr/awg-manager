@@ -7,6 +7,23 @@ import SideDrawer from './SideDrawer.svelte';
 import FieldHint from './FieldHint.svelte';
 import { createRawSnippet } from 'svelte';
 
+/** Рисует Dropdown, открывает его и отдаёт панель списка. */
+async function openDropdownPanel(): Promise<Element> {
+	// jsdom без ResizeObserver; Dropdown следит им за размером панели.
+	vi.stubGlobal('ResizeObserver', class {
+		observe() {}
+		unobserve() {}
+		disconnect() {}
+	});
+	const dd = render(Dropdown, { props: { options: [{ value: 'a', label: 'a' }], label: 'Выбор' } });
+	await tick();
+	await fireEvent.click(dd.container.querySelector('button')!);
+	await tick();
+	const panel = document.querySelector('.dropdown-panel');
+	expect(panel).not.toBeNull();
+	return panel!;
+}
+
 // F432: оверлей поверх модалки забирает Esc себе. Modal слушает Esc на
 // window во всплытии, и без остановки одно нажатие закрывало и оверлей, и
 // модалку под ним.
@@ -15,22 +32,11 @@ describe('Esc в оверлее внутри модалки', () => {
 
 
 	it('открытый Dropdown закрывается сам и не закрывает модалку', async () => {
-		// jsdom без ResizeObserver; Dropdown следит им за размером панели.
-		vi.stubGlobal('ResizeObserver', class {
-			observe() {}
-			unobserve() {}
-			disconnect() {}
-		});
 		const closeModal = vi.fn();
 		render(Modal, { props: { open: true, title: 'Туннель', onclose: closeModal } });
-		const dd = render(Dropdown, { props: { options: [{ value: 'a', label: 'a' }], label: 'Выбор' } });
-		await tick();
-		await fireEvent.click(dd.container.querySelector('button')!);
-		await tick();
-		const panel = document.querySelector('.dropdown-panel');
-		expect(panel).not.toBeNull();
+		const panel = await openDropdownPanel();
 
-		await fireEvent.keyDown(panel!, { key: 'Escape' });
+		await fireEvent.keyDown(panel, { key: 'Escape' });
 
 		expect(closeModal).not.toHaveBeenCalled();
 		expect(document.querySelector('.dropdown-panel')).toBeNull();
@@ -38,23 +44,13 @@ describe('Esc в оверлее внутри модалки', () => {
 
 	// SideDrawer слушает Esc на document: stopPropagation с того же document его не остановил бы.
 	it('открытый Dropdown не закрывает SideDrawer под собой', async () => {
-		vi.stubGlobal('ResizeObserver', class {
-			observe() {}
-			unobserve() {}
-			disconnect() {}
-		});
 		const closeDrawer = vi.fn();
 		render(SideDrawer, {
 			props: { open: true, onClose: closeDrawer, children: createRawSnippet(() => ({ render: () => '<div></div>' })) },
 		});
-		const dd = render(Dropdown, { props: { options: [{ value: 'a', label: 'a' }], label: 'Выбор' } });
-		await tick();
-		await fireEvent.click(dd.container.querySelector('button')!);
-		await tick();
-		const panel = document.querySelector('.dropdown-panel');
-		expect(panel).not.toBeNull();
+		const panel = await openDropdownPanel();
 
-		await fireEvent.keyDown(panel!, { key: 'Escape' });
+		await fireEvent.keyDown(panel, { key: 'Escape' });
 
 		expect(closeDrawer).not.toHaveBeenCalled();
 		expect(document.querySelector('.dropdown-panel')).toBeNull();
