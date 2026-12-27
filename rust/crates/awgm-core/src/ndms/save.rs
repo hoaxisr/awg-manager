@@ -435,6 +435,29 @@ mod tests {
         bus::spawn(path)
     }
 
+    /// Фейк RCI с ответом `reply` и координатор на живой шине.
+    async fn on_bus(reply: Reply, uptime: fn() -> Option<f64>) -> (FakeRci, UpBus, Saver, watch::Receiver<SaveStatus>) {
+        let f = fake_rci(reply).await;
+        let b = up_bus().await;
+        let saver = spawn(f.rci.clone(), b.bus.clone(), uptime);
+        let st = saver.status();
+        (f, b, saver, st)
+    }
+
+    /// То же без шины.
+    async fn off_bus(reply: Reply) -> (FakeRci, Saver, watch::Receiver<SaveStatus>) {
+        let f = fake_rci(reply).await;
+        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let st = saver.status();
+        (f, saver, st)
+    }
+
+    /// Заказ сохранения; вернуть момент, когда фейк принял его POST.
+    async fn order(f: &mut FakeRci, saver: &Saver) -> Instant {
+        saver.request();
+        within(f.posts.recv()).await.unwrap()
+    }
+
     async fn status(s: &mut watch::Receiver<SaveStatus>, f: impl FnMut(&SaveStatus) -> bool) -> Instant {
         within(s.wait_for(f)).await.unwrap();
         Instant::now()
@@ -450,8 +473,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b11_coalesces_within_3s() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let (mut f, saver, _) = off_bus(Reply::Ok).await;
         let start = Instant::now();
         for i in 0..5 {
             if i > 0 {
@@ -467,8 +489,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b11_max_wait_10s() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let (mut f, saver, _) = off_bus(Reply::Ok).await;
         let start = Instant::now();
         let s = saver.clone();
         let ticker = tokio::spawn(async move {
@@ -484,11 +505,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b11_one_in_flight() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let mut b = up_bus().await;
-        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
-        saver.request();
-        let first = within(f.posts.recv()).await.unwrap();
+        let (mut f, mut b, saver, _) = on_bus(Reply::Ok, up).await;
+        let first = order(&mut f, &saver).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         saver.request();
         // Окно второго заказа кончается на 4-й секунде полёта; полёт открыт до 5-й.
@@ -503,12 +521,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b11_ends_on_saved_event_not_post_reply() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let mut b = up_bus().await;
-        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
-        let mut st = saver.status();
-        saver.request();
-        let post = within(f.posts.recv()).await.unwrap();
+        let (mut f, mut b, saver, mut st) = on_bus(Reply::Ok, up).await;
+        let post = order(&mut f, &saver).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(*st.borrow(), SaveStatus::Saving);
         send_saved(&mut b.conn, "104.5").await;
@@ -521,12 +535,8 @@ mod tests {
     // [мутация] Событие с raise в тике t0 — чужое сохранение, законченное до POST.
     #[tokio::test(start_paused = true)]
     async fn rci_b11_stale_event_does_not_close_flight() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let mut b = up_bus().await;
-        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
-        let mut st = saver.status();
-        saver.request();
-        let post = within(f.posts.recv()).await.unwrap();
+        let (mut f, mut b, saver, mut st) = on_bus(Reply::Ok, up).await;
+        let post = order(&mut f, &saver).await;
         send_saved(&mut b.conn, "100.005").await;
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert_eq!(*st.borrow(), SaveStatus::Saving, "полёт закрыт чужим событием");
@@ -538,12 +548,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b11_cap_30s_without_event() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let b = up_bus().await;
-        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
-        let mut st = saver.status();
-        saver.request();
-        let post = within(f.posts.recv()).await.unwrap();
+        let (mut f, b, saver, mut st) = on_bus(Reply::Ok, up).await;
+        let post = order(&mut f, &saver).await;
         let end = status(&mut st, idle).await;
         assert_eq!(end - post, SAVE_EVENT_CAP);
         assert_eq!(saver.last_close(), Some(SaveClose::Cap));
@@ -553,11 +559,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b11_no_bus_ends_10s_after_open() {
-        let mut f = fake_rci(Reply::After(Duration::from_secs(4))).await;
-        let saver = spawn(f.rci.clone(), down_bus().await, up);
-        let mut st = saver.status();
-        saver.request();
-        let post = within(f.posts.recv()).await.unwrap();
+        let (mut f, saver, mut st) = off_bus(Reply::After(Duration::from_secs(4))).await;
+        let post = order(&mut f, &saver).await;
         let end = status(&mut st, idle).await;
         assert_eq!(end - post, SAVE_FALLBACK);
         assert_eq!(saver.last_close(), Some(SaveClose::Fallback));
@@ -566,12 +569,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b11_no_uptime_ends_10s_after_open() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let mut b = up_bus().await;
-        let saver = spawn(f.rci.clone(), b.bus.clone(), no_up);
-        let mut st = saver.status();
-        saver.request();
-        let post = within(f.posts.recv()).await.unwrap();
+        let (mut f, mut b, saver, mut st) = on_bus(Reply::Ok, no_up).await;
+        let post = order(&mut f, &saver).await;
         // Без t0 событие не отличить от чужого — полёт им не закрывается.
         tokio::time::sleep(Duration::from_secs(1)).await;
         send_saved(&mut b.conn, "5000").await;
@@ -582,12 +581,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b11_bus_down_mid_flight_falls_back() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let b = up_bus().await;
-        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
-        let mut st = saver.status();
-        saver.request();
-        let post = within(f.posts.recv()).await.unwrap();
+        let (mut f, b, saver, mut st) = on_bus(Reply::Ok, up).await;
+        let post = order(&mut f, &saver).await;
         tokio::time::sleep(Duration::from_secs(3)).await;
         unlisten(&b.path, b.listener).await;
         hang_up(b.conn).await;
@@ -614,8 +609,7 @@ mod tests {
         let (mut acc, l) = listen(&path);
         let saver = spawn(f.rci.clone(), bus.clone(), up);
         let mut st = saver.status();
-        saver.request();
-        let post = within(f.posts.recv()).await.unwrap();
+        let post = order(&mut f, &saver).await;
         let mut c = within(acc.recv()).await.unwrap();
         assert_eq!(*bus.state().borrow(), BusState::Up);
         send_saved(&mut c, "103").await;
@@ -667,11 +661,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b11_post_transport_failure_no_retry_next_request_tries() {
-        let mut f = fake_rci(Reply::Silent).await;
-        let saver = spawn(f.rci.clone(), down_bus().await, up);
-        let mut st = saver.status();
-        saver.request();
-        within(f.posts.recv()).await.unwrap();
+        let (mut f, saver, mut st) = off_bus(Reply::Silent).await;
+        order(&mut f, &saver).await;
         status(&mut st, failed).await;
         match &*st.borrow() {
             // Срок ответа RCI (Timeout { stage: Reply }) — его текст и попадает в статус.
@@ -682,20 +673,15 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(300)).await;
         assert!(f.posts.try_recv().is_err(), "повтор без заказа");
         assert!(failed(&st.borrow()));
-        saver.request();
-        within(f.posts.recv()).await.unwrap();
+        order(&mut f, &saver).await;
         status(&mut st, idle).await;
     }
 
     // [мутация] Отказ во вложенном status — конец полёта сразу, а не ожидание события.
     #[tokio::test(start_paused = true)]
     async fn rci_b11_save_status_error_is_failed() {
-        let mut f = fake_rci(Reply::StatusError).await;
-        let b = up_bus().await;
-        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
-        let mut st = saver.status();
-        saver.request();
-        let post = within(f.posts.recv()).await.unwrap();
+        let (mut f, b, saver, mut st) = on_bus(Reply::StatusError, up).await;
+        let post = order(&mut f, &saver).await;
         let end = status(&mut st, failed).await;
         assert_eq!(end - post, Duration::ZERO);
         match &*st.borrow() {
@@ -707,8 +693,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b9_no_save_during_removal_hold_then_5s_pause() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let (mut f, saver, _) = off_bus(Reply::Ok).await;
         let hold = within(saver.hold_for_removal()).await;
         saver.request();
         tokio::time::sleep(Duration::from_secs(60)).await;
@@ -723,8 +708,7 @@ mod tests {
     // запускает. Мутация: Release обнуляет счётчик → POST через 5 с после внутреннего, красный.
     #[tokio::test(start_paused = true)]
     async fn rci_b9_nested_holds_inner_release_no_save() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let (mut f, saver, _) = off_bus(Reply::Ok).await;
         let outer = within(saver.hold_for_removal()).await;
         let inner = within(saver.hold_for_removal()).await;
         saver.request();
@@ -760,11 +744,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b9_hold_waits_for_flight_end() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let mut b = up_bus().await;
-        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
-        saver.request();
-        within(f.posts.recv()).await.unwrap();
+        let (mut f, mut b, saver, _) = on_bus(Reply::Ok, up).await;
+        order(&mut f, &saver).await;
         let s = saver.clone();
         let hold = tokio::spawn(async move {
             let h = s.hold_for_removal().await;
@@ -783,8 +764,7 @@ mod tests {
     // сохранение, остановка ждёт удержание и паузу и сохраняет (Go FlushPending).
     #[tokio::test(start_paused = true)]
     async fn rci_b9_flush_with_live_hold_waits_and_saves() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let (mut f, saver, _) = off_bus(Reply::Ok).await;
         let hold = within(saver.hold_for_removal()).await;
         let s = saver.clone();
         let flush = tokio::spawn(async move { s.flush().await });
@@ -802,11 +782,8 @@ mod tests {
     // не конец сноса (Go Flush ждёт holds == 0 и паузу).
     #[tokio::test(start_paused = true)]
     async fn rci_b9_flush_waits_hold_requested_mid_flight() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let mut b = up_bus().await;
-        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
-        saver.request();
-        within(f.posts.recv()).await.unwrap();
+        let (mut f, mut b, saver, _) = on_bus(Reply::Ok, up).await;
+        order(&mut f, &saver).await;
         let s = saver.clone();
         let hold = tokio::spawn(async move { s.hold_for_removal().await });
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -831,8 +808,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b9_flush_with_order_waits_for_hold_and_pause() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let (mut f, saver, _) = off_bus(Reply::Ok).await;
         let hold = within(saver.hold_for_removal()).await;
         saver.request();
         let s = saver.clone();
@@ -848,8 +824,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b9_flush_with_order_waits_for_running_pause() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let (mut f, saver, _) = off_bus(Reply::Ok).await;
         let released = Instant::now();
         drop(within(saver.hold_for_removal()).await);
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -862,26 +837,21 @@ mod tests {
     // [мутация] Отменённое ожидание удержания снимает его: иначе сохранения встали бы навсегда.
     #[tokio::test(start_paused = true)]
     async fn rci_b9_cancelled_hold_releases() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let mut b = up_bus().await;
-        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
-        saver.request();
-        within(f.posts.recv()).await.unwrap();
+        let (mut f, mut b, saver, _) = on_bus(Reply::Ok, up).await;
+        order(&mut f, &saver).await;
         let s = saver.clone();
         let hold = tokio::spawn(async move { s.hold_for_removal().await });
         tokio::time::sleep(Duration::from_secs(1)).await;
         hold.abort();
         let _ = hold.await;
         send_saved(&mut b.conn, "102").await;
-        saver.request();
-        within(f.posts.recv()).await.unwrap();
+        order(&mut f, &saver).await;
         unlisten(&b.path, b.listener).await;
     }
 
     #[tokio::test(start_paused = true)]
     async fn rci_b11_flush_without_changes_is_noop() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let (mut f, saver, _) = off_bus(Reply::Ok).await;
         let start = Instant::now();
         saver.flush().await.unwrap();
         assert_eq!(start.elapsed(), Duration::ZERO);
@@ -891,9 +861,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b11_flush_starts_pending_and_waits_for_end() {
-        let mut f = fake_rci(Reply::Ok).await;
-        let mut b = up_bus().await;
-        let saver = spawn(f.rci.clone(), b.bus.clone(), up);
+        let (mut f, mut b, saver, _) = on_bus(Reply::Ok, up).await;
         let start = Instant::now();
         saver.request();
         let s = saver.clone();
@@ -911,11 +879,8 @@ mod tests {
     // сохранение снова и без нового заказа (rci B2).
     #[tokio::test(start_paused = true)]
     async fn rci_b11_flush_after_failed_flight_posts_again() {
-        let mut f = fake_rci(Reply::StatusError).await;
-        let saver = spawn(f.rci.clone(), down_bus().await, up);
-        let mut st = saver.status();
-        saver.request();
-        within(f.posts.recv()).await.unwrap();
+        let (mut f, saver, mut st) = off_bus(Reply::StatusError).await;
+        order(&mut f, &saver).await;
         status(&mut st, failed).await;
         *f.reply.lock().unwrap() = Reply::Ok;
         within(saver.flush()).await.unwrap();
@@ -932,15 +897,11 @@ mod tests {
     // а не заказывает ещё один после его успеха.
     #[tokio::test(start_paused = true)]
     async fn rci_b11_flush_during_flight_after_failure_no_extra_post() {
-        let mut f = fake_rci(Reply::StatusError).await;
-        let saver = spawn(f.rci.clone(), down_bus().await, up);
-        let mut st = saver.status();
-        saver.request();
-        within(f.posts.recv()).await.unwrap();
+        let (mut f, saver, mut st) = off_bus(Reply::StatusError).await;
+        order(&mut f, &saver).await;
         status(&mut st, failed).await;
         *f.reply.lock().unwrap() = Reply::Ok;
-        saver.request();
-        within(f.posts.recv()).await.unwrap();
+        order(&mut f, &saver).await;
         within(saver.flush()).await.unwrap();
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert!(f.posts.try_recv().is_err(), "лишний POST");
@@ -949,8 +910,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rci_b11_flush_reports_failure() {
-        let f = fake_rci(Reply::StatusError).await;
-        let saver = spawn(f.rci.clone(), down_bus().await, up);
+        let (_f, saver, _) = off_bus(Reply::StatusError).await;
         saver.request();
         let e = within(saver.flush()).await.unwrap_err();
         assert!(e.to_string().contains("flash busy"), "{e}");
