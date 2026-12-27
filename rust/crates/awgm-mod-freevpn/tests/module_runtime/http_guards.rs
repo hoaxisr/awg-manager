@@ -563,33 +563,13 @@ async fn freevpn_vlan_default_wan_ignores_default_route_warp_apply_ipv4_and_clea
 #[tokio::test]
 async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
     let mut h = H::new("fv-conv-in-flight-pc").await;
-    let (put_in_rx, put_go_tx, put_pause) = paused_step();
-    let (del_count, del_c) = counter();
-
-    let fs = FetchServer::install(&mut h, move |req| {
-        let (method, url) = method_url(req);
-        if method == "POST" && url.ends_with("/reg") {
-            (200, reg_ok_json("gw-inflight-1", "tok-inflight-1"))
-        } else if method == "PUT" && url.ends_with("/reg/gw-inflight-1/account") {
-            put_pause();
-            (
-                200,
-                json!({"account_type": "unlimited", "warp_plus": true}).to_string(),
-            )
-        } else if method == "GET" && url.ends_with("/reg/gw-inflight-1/account") {
-            (
-                200,
-                json!({"account_type": "unlimited", "warp_plus": true}).to_string(),
-            )
-        } else if method == "DELETE" {
-            del_c.fetch_add(1, Ordering::SeqCst);
-            (204, String::new())
-        } else {
-            (500, String::new())
-        }
-    });
-    // При панике `put_go_tx` обязан сброситься ДО `fs`, чтобы `FetchServer::drop` не завис на `recv()`.
-    let put_go_tx = put_go_tx;
+    let (fs, put_in_rx, put_go_tx, del_count) = api_paused_at(
+        &mut h,
+        reg_ok_json("gw-inflight-1", "tok-inflight-1"),
+        ("PUT", "/reg/gw-inflight-1/account"),
+        json!({"account_type": "unlimited", "warp_plus": true}).to_string(),
+        true,
+    );
 
     h.install_fake_warpscout(
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
@@ -685,25 +665,13 @@ async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
 #[tokio::test]
 async fn freevpn_converge_preserves_in_flight_scan_account_pending_register() {
     let mut h = H::new("fv-conv-in-flight-pr").await;
-    let (patch_in_rx, patch_go_tx, patch_pause) = paused_step();
-    let (del_count, del_c) = counter();
-
-    let fs = FetchServer::install(&mut h, move |req| {
-        let (method, url) = method_url(req);
-        if method == "POST" && url.ends_with("/reg") {
-            (200, reg_disabled_json("sc-inflight-1", "tok-sc-inflight-1"))
-        } else if method == "PATCH" && url.ends_with("/reg/sc-inflight-1") {
-            patch_pause();
-            (200, reg_ok_json("sc-inflight-1", "tok-sc-inflight-1"))
-        } else if method == "DELETE" {
-            del_c.fetch_add(1, Ordering::SeqCst);
-            (204, String::new())
-        } else {
-            (500, String::new())
-        }
-    });
-    // При панике `patch_go_tx` обязан сброситься ДО `fs`, чтобы `FetchServer::drop` не завис на `recv()`.
-    let patch_go_tx = patch_go_tx;
+    let (fs, patch_in_rx, patch_go_tx, del_count) = api_paused_at(
+        &mut h,
+        reg_disabled_json("sc-inflight-1", "tok-sc-inflight-1"),
+        ("PATCH", "/reg/sc-inflight-1"),
+        reg_ok_json("sc-inflight-1", "tok-sc-inflight-1"),
+        false,
+    );
 
     h.install_fake_warpscout(
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
@@ -922,22 +890,40 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
     drop(fs);
 }
 
-/// Шаг подставного API, на котором тот стоит: сигнал о входе, отпускающий канал и сам вызов.
-fn paused_step() -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, impl Fn() + Send + Sync) {
+/// API, который регистрирует ответом `reg`, а на запросе `at` (метод и конец адреса) стоит до отпускания
+/// и отвечает `reply` — им же и на `GET` того же адреса, если `get_too`; считает `DELETE`.
+///
+/// Отпускающий канал в кортеже после сервера: закрывается раньше, иначе `drop` сервера при панике завис бы.
+fn api_paused_at(
+    h: &mut H,
+    reg: String,
+    at: (&'static str, &'static str),
+    reply: String,
+    get_too: bool,
+) -> (FetchServer, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, Arc<AtomicUsize>) {
     let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
     let (go_tx, go_rx) = held_channel();
     let entered_tx = Mutex::new(Some(entered_tx));
-    let pause = move || {
-        if let Some(tx) = entered_tx.lock().unwrap().take() {
-            let _ = tx.send(());
+    let deletes = Arc::new(AtomicUsize::new(0));
+    let deleted = deletes.clone();
+    let fs = FetchServer::install(h, move |req| {
+        let (method, url) = method_url(req);
+        if method == "POST" && url.ends_with("/reg") {
+            (200, reg.clone())
+        } else if method == at.0 && url.ends_with(at.1) {
+            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = go_rx.lock().unwrap().recv();
+            (200, reply.clone())
+        } else if get_too && method == "GET" && url.ends_with(at.1) {
+            (200, reply.clone())
+        } else if method == "DELETE" {
+            deleted.fetch_add(1, Ordering::SeqCst);
+            (204, String::new())
+        } else {
+            (500, String::new())
         }
-        let _ = go_rx.lock().unwrap().recv();
-    };
-    (entered_rx, go_tx, pause)
-}
-
-/// Счётчик: один конец читает тест, другой отдан подставному API.
-fn counter() -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
-    let n = Arc::new(AtomicUsize::new(0));
-    (n.clone(), n)
+    });
+    (fs, entered_rx, go_tx, deletes)
 }

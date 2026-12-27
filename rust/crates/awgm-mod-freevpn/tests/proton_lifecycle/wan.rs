@@ -183,15 +183,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
             200,
             json!([{"destination": "0.0.0.0/0", "interface": "GigabitEthernet0/Vlan2"}]),
         );
-        h.fake.rule(
-            "GET",
-            "/tunnels",
-            200,
-            json!([other_running_tunnel_json("t-other7")]),
-        );
-
-        let (online, fs, mut ev_rx, m, _) = start_with_api_down(&mut h, "offline", 10).await;
-        assert_eq!(fs.calls().len(), 1);
+        let (online, fs, mut ev_rx, m) = start_down_with_tunnels(&mut h, json!([other_running_tunnel_json("t-other7")])).await;
 
         // LAN-VLAN `GigabitEthernet0/Vlan1` (kernel `eth2`) не совпадает с `eth3`.
         online.store(1, Ordering::SeqCst);

@@ -202,3 +202,14 @@ pub(super) async fn started_renew_failed(h: &mut H) -> (Running, mpsc::Unbounded
     let pass = h.wait_worker_pass(1).await;
     (m, events, pass)
 }
+
+/// [`start_with_api_down`] при туннелях `tunnels` в ядре: старт сделал один запрос к API.
+pub(super) async fn start_down_with_tunnels(
+    h: &mut H,
+    tunnels: Value,
+) -> (Arc<AtomicUsize>, FetchServer, mpsc::UnboundedReceiver<Recorded>, Running) {
+    h.fake.rule("GET", "/tunnels", 200, tunnels);
+    let (online, fs, events, m, _) = start_with_api_down(h, "offline", 10).await;
+    assert_eq!(fs.calls().len(), 1);
+    (online, fs, events, m)
+}

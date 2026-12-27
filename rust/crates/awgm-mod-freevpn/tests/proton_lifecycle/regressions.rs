@@ -482,19 +482,11 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             0,
         );
         let proton_tun = own_proton_tunnel("t-p3prta", "OwnedProton", &p_pub);
-        h.fake.rule(
-            "GET",
-            "/tunnels",
-            200,
-            json!([
+        let (online, fs, mut ev_rx, m) = start_down_with_tunnels(&mut h, json!([
                 warp_tun,
                 proton_tun,
                 other_running_tunnel_json("t-p3frna"),
-            ]),
-        );
-
-        let (online, fs, mut ev_rx, m, _) = start_with_api_down(&mut h, "offline", 10).await;
-        assert_eq!(fs.calls().len(), 1);
+            ])).await;
 
         // Включаем API, но удаляем сначала чужой туннель, затем свой WARP — 0 лишних повторов!
         online.store(1, Ordering::SeqCst);
