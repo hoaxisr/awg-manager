@@ -81,6 +81,9 @@ pub(super) async fn fx(be: Be, conf: &str, dev: Option<&str>, edit: impl FnOnce(
     c.backend = be.backend();
     c.interface.private_key = PRIV.into();
     edit(&mut c);
+    if be == Be::N {
+        x.f.set_peer(be.ndms(), &c.peer.public_key, "192.0.2.1");
+    }
     let l = Link::from_system(be.backend(), be.ndms().into(), be.kernel().into());
     x.owned(move |d, id| enrol(d, id, c, Some(l))).await;
     if let Some(k) = dev {
@@ -125,6 +128,13 @@ impl Fx {
 
     pub(super) fn conf(&self, conf: &str) {
         self.iface(self.be.ndms(), LABEL, conf);
+    }
+
+    /// «Удалить» и ответ на него.
+    pub(super) async fn delete(&self) -> Result<(), Reason> {
+        let (tx, rx) = oneshot::channel();
+        self.ev(Event::Delete(tx));
+        rx.await.unwrap()
     }
 
     pub(super) async fn intent(&self, on: bool) {

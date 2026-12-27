@@ -36,6 +36,19 @@ pub enum Reason {
     Unsupported(String),
 }
 
+impl Reason {
+    /// Та же причина с продолжением текста; у причин без своего текста его нет.
+    pub(super) fn and(self, tail: &str) -> Reason {
+        match self {
+            Reason::Dns(s) => Reason::Dns(s + tail),
+            Reason::Ndms(s) => Reason::Ndms(s + tail),
+            Reason::Rejected(s) => Reason::Rejected(s + tail),
+            Reason::Kernel(s) => Reason::Kernel(s + tail),
+            r => r,
+        }
+    }
+}
+
 impl From<WriteError> for Reason {
     fn from(e: WriteError) -> Reason {
         match e {

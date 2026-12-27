@@ -122,8 +122,9 @@ impl FakeState {
         merge(e, patch);
     }
 
-    /// `up`, `no`, `description`, пир с endpoint и его снятие — всё, что фейк применяет к списку. Только для принятых команд.
-    pub(super) fn apply(&mut self, cmd: &Value, reply: &Reply) {
+    /// `up`, `no`, `description` и пиры — всё, что фейк применяет к списку. Только для принятых команд;
+    /// отвергнутая заводит лишь пира (`peer_cmd`). `Some` — ответ NDMS вместо обычного.
+    pub(super) fn apply(&mut self, cmd: &Value, reply: &Reply) -> Option<Value> {
         let mut reply = reply;
         while let Reply::Delay(_, r) = reply {
             reply = r;
@@ -132,15 +133,16 @@ impl FakeState {
             Reply::Created(id) => self.set_iface(id, &json!({})),
             Reply::Imported { created, .. } => self.set_iface(created, &json!({})),
             Reply::Ok | Reply::Lost => {}
-            _ => return,
+            Reply::Status(_) => {
+                self.peer_cmd(cmd, false);
+                return None;
+            }
+            _ => return None,
         }
         self.proxy_cmd(cmd);
-        let Some(Value::Object(ifs)) = cmd.get("interface") else { return };
-        for (id, v) in ifs {
+        for (id, v) in cmd.get("interface")?.as_object()? {
             if v["no"] == true {
-                if let Some(k) = self.key_of(id) {
-                    self.list.remove(&k);
-                }
+                self.drop_iface(id);
                 continue;
             }
             if let Some(up) = v["up"].as_bool() {
@@ -150,17 +152,47 @@ impl FakeState {
             if let Some(d) = v["description"].as_str() {
                 self.set_iface(id, &json!({"description": d}));
             }
+        }
+        self.peer_cmd(cmd, true)
+    }
+
+    fn drop_iface(&mut self, id: &str) {
+        if let Some(k) = self.key_of(id) {
+            self.list.remove(&k);
+        }
+        self.peers.retain(|p| p.iface != id);
+    }
+
+    /// Пиры команды, как у роутера (стенд KN-1810, NDMS 5.2.2, 27.12): снятие отсутствующего — отказ; любое
+    /// другое поле заводит пира с этим ключом, и отвергнутое (`ok: false`) тоже — но без адреса.
+    fn peer_cmd(&mut self, cmd: &Value, ok: bool) -> Option<Value> {
+        let mut said = None;
+        for (id, v) in cmd.get("interface")?.as_object()? {
             for p in v["wireguard"]["peer"].as_array().into_iter().flatten() {
                 let key = p["key"].as_str().unwrap_or_default();
-                let address = p["endpoint"]["address"].as_str().and_then(|a| a.rsplit_once(':')).map(|(ip, _)| ip);
-                if p["no"] == true || address.is_some() {
-                    self.peers.retain(|q| q.iface != *id || q.key != key);
+                let at = self.peers.iter().position(|q| q.iface == *id && q.key == key);
+                if p["no"] == true {
+                    match at {
+                        Some(n) if ok => drop(self.peers.remove(n)),
+                        None if ok => {
+                            let why = json!({"status": "error", "code": "7471107", "ident": "Command::Root", "message": "no input [http/rci 127.0.0.1]."});
+                            said = Some(json!({"interface": {id.as_str(): {"wireguard": {"peer": {"status": [why]}}}}}));
+                        }
+                        _ => {}
+                    }
+                    continue;
                 }
-                if let Some(a) = address {
-                    self.peers.push(FakePeer { iface: id.clone(), key: key.into(), address: a.into(), lag: self.peer_lag });
+                let n = at.unwrap_or(self.peers.len());
+                if at.is_none() {
+                    self.peers.push(FakePeer { iface: id.clone(), key: key.into(), address: "0.0.0.0".into(), lag: 0 });
+                }
+                let address = p["endpoint"]["address"].as_str().and_then(|a| a.rsplit_once(':'));
+                if let Some((ip, _)) = address.filter(|_| ok) {
+                    (self.peers[n].address, self.peers[n].lag) = (ip.into(), self.peer_lag);
                 }
             }
         }
+        said
     }
 
     /// Команда `ip http proxy`; `None` — команда не о них. Как у роутера (стенд KN-1810, 22.12 и 26.12): поля
@@ -213,12 +245,17 @@ impl FakeState {
         Some(Value::Array(out))
     }
 
-    /// `show/rc/interface/`: интерфейсы списка и привязки к ним.
+    /// `show/rc/interface/`: интерфейсы списка, привязки к ним и ключи пиров.
     pub(super) fn rc_ifaces(&self) -> Value {
         let mut out = serde_json::Map::new();
         for id in self.list.values().filter_map(|e| e["id"].as_str()) {
             let groups: Vec<Value> = self.acl_in.iter().filter(|(i, _)| i == id).map(|(_, a)| json!({"acl": a, "direction": "in"})).collect();
-            out.insert(id.to_owned(), if groups.is_empty() { json!({}) } else { json!({"ip": {"access-group": groups}}) });
+            let peers: Vec<Value> = self.peers.iter().filter(|p| p.iface == id).map(|p| json!({"key": p.key})).collect();
+            let mut rc = if groups.is_empty() { json!({}) } else { json!({"ip": {"access-group": groups}}) };
+            if !peers.is_empty() {
+                rc["wireguard"] = json!({"peer": peers});
+            }
+            out.insert(id.to_owned(), rc);
         }
         Value::Object(out)
     }
@@ -417,6 +454,16 @@ impl FakeNdms {
         self.st.lock().unwrap().on_created = Some(Arc::new(f));
     }
 
+    /// Пиры записи по порядку: ключ и адрес сервера.
+    pub fn peers(&self, iface: &str) -> Vec<(String, String)> {
+        self.st.lock().unwrap().peers.iter().filter(|p| p.iface == iface).map(|p| (p.key.clone(), p.address.clone())).collect()
+    }
+
+    /// Пиров записи сняли в веб-морде.
+    pub fn drop_peers(&self, iface: &str) {
+        self.st.lock().unwrap().peers.retain(|p| p.iface != iface);
+    }
+
     /// Пир записи, уже с адресом в ядре.
     pub fn set_peer(&self, iface: &str, key: &str, address: &str) {
         self.st.lock().unwrap().peers.push(FakePeer { iface: iface.into(), key: key.into(), address: address.into(), lag: 0 });
@@ -429,9 +476,6 @@ impl FakeNdms {
     }
 
     pub fn drop_iface(&self, id: &str) {
-        let mut st = self.st.lock().unwrap();
-        if let Some(k) = st.key_of(id) {
-            st.list.remove(&k);
-        }
+        self.st.lock().unwrap().drop_iface(id);
     }
 }

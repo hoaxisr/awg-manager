@@ -105,19 +105,24 @@ struct Owned {
     /// только полное применение из записи (задача туннеля); переживает рестарт ядра.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     stale: bool,
-    /// kernel: конфигурация, с которой устройство работает, пока запись от неё отличается, —
-    /// нужен холодный старт (приём, `syncconf`, всего не ставит). Ставит мутатор правки;
-    /// снимает удавшийся холодный старт, «Стоп» пользователя или правка, вернувшая запись к ней.
+    /// Конфигурация, с которой туннель работает, пока запись от неё отличается; снимает её правка,
+    /// вернувшая запись к ней. Ставит мутатор правки. kernel: нужен холодный старт (приём, `syncconf`,
+    /// всего не ставит); снимает удавшийся старт или «Стоп» пользователя. nativewg (R092): роутер мог
+    /// правку отвергнуть, а ядро — упасть до её разбора; снимает применённая. «Стоп» не снимает: пир
+    /// прежнего сервера остаётся в NDMS, и убрать его можно только по этой записи.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     working: Option<Box<Working>>,
 }
 
-/// Часть записи, которую kernel применяет только холодным стартом (Р14).
+/// Часть записи, которую kernel применяет только холодным стартом (Р14), а nativewg — целиком или никак.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::tunnel) struct Working {
     interface: AwgInterface,
     peer: AwgPeer,
+    /// Только nativewg: у kernel привязка меняется без перезапуска.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wan: Option<WanRef>,
 }
 
 impl Owned {
@@ -220,7 +225,8 @@ impl Tunnel {
     pub fn stale(&self) -> bool {
         self.owned.stale
     }
-    /// Включённый kernel работает не с конфигурацией записи: правка ждёт холодного старта.
+    /// Включённый туннель работает не с конфигурацией записи: правка ждёт холодного старта (kernel) либо
+    /// разбора или повтора после отказа роутера (nativewg).
     pub fn restart_pending(&self) -> bool {
         self.enabled && self.owned.working.is_some()
     }
@@ -229,7 +235,21 @@ impl Tunnel {
         self.owned.working.as_ref().map(|w| &w.peer)
     }
     pub(in crate::tunnel) fn config(&self) -> Working {
-        Working { interface: self.interface.clone(), peer: self.peer.clone() }
+        let wan = (self.backend == Backend::NativeWg).then(|| self.wan.clone());
+        Working { interface: self.interface.clone(), peer: self.peer.clone(), wan }
+    }
+    /// nativewg, чья правка ещё не применена или отвергнута: запись, какой её держит роутер. Есть и у
+    /// выключенного.
+    pub(in crate::tunnel) fn on_router(&self) -> Option<Tunnel> {
+        self.owned.working.as_deref().filter(|_| self.backend == Backend::NativeWg).map(|w| self.with(w))
+    }
+    /// Эта запись с конфигурацией `w`.
+    pub(in crate::tunnel) fn with(&self, w: &Working) -> Tunnel {
+        let mut t = self.clone();
+        let Working { interface, peer, wan } = w.clone();
+        (t.interface, t.peer, t.owned.working) = (interface, peer, None);
+        t.wan = wan.unwrap_or(t.wan);
+        t
     }
 }
 

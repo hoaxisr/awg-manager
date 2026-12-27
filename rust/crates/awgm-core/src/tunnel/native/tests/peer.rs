@@ -90,44 +90,54 @@ async fn tunnels_start_failure_never_leaves_peer_without_nets() {
     }
 }
 
-// Пира снесли в веб-морде: `peer no` отвергнут. Старту это не отказ — W, ожидание адреса, сети; отказ
-// чего-то ещё — в силе, и у правки (ключ или сервер) послабления нет. Мутация: любой отказ прощён / не
-// прощён никакой / послабление и у правки → красный.
+// Пира снесли в веб-морде или снял прерванный шаг: `peer no` отвергнут ответом «такого нет». Ни старту, ни
+// правке (ключ или сервер) это не отказ — W, ожидание адреса, сети. Другой отказ — и на само снятие — в
+// силе. Мутация: любой отказ прощён / прощён любой отказ снятия / любое «no input» / не прощён никакой / у правки не прощён →
+// красный.
 #[tokio::test]
-async fn tunnels_start_tolerates_only_missing_old_peer() {
+async fn tunnels_only_missing_old_peer_is_tolerated() {
     const GONE: &str = r#"=","no":true}"#;
-    let w = || crate::log::take_lines().into_iter().filter(|l| l.contains("прежнего пира в записи не было")).count();
-    for other in [false, true] {
+    let w = || crate::log::take_lines().into_iter().filter(|l| l.contains("снимаемого пира в записи уже нет")).count();
+    for at in [None, Some("adjust-mss"), Some(GONE)] {
         let x = linked(tun_with(|_| {}), LABEL, "disabled").await;
         x.f.peer_lag(1);
-        x.f.rule(GONE, Reply::Status("no such peer"));
-        if other {
-            x.f.rule("adjust-mss", Reply::Status("nope"));
+        x.f.drop_peers(N);
+        if let Some(at) = at {
+            // Те же слова у другой команды — отказ.
+            x.f.rule(at, Reply::Status(if at == GONE { "nope" } else { "no input [http/rci 127.0.0.1]." }));
         }
         w();
         let r = x.start(None).await.result;
-        assert_eq!(matches!(r, Ok(Started::Up(Some(_)))), !other, "{r:?}");
-        assert_eq!((w(), x.t().stale()), (usize::from(!other), other));
-        let want: &[&str] = if other { &["write", "write"] } else { &["write", "read", "read", "write"] };
+        assert_eq!(matches!(r, Ok(Started::Up(Some(_)))), at.is_none(), "{r:?}");
+        assert_eq!((w(), x.t().stale()), (usize::from(at != Some(GONE)), at.is_some()));
+        let want: &[&str] = if at.is_some() { &["write", "write"] } else { &["write", "read", "read", "write"] };
         assert_eq!(peer_reqs(&x.f), want);
     }
-    for key in [true, false] {
+    for (key, ok) in [(true, true), (false, true), (true, false), (false, false)] {
         let x = linked(tun_with(|_| {}), LABEL, "running").await;
-        x.f.rule(GONE, Reply::Status("no such peer"));
+        x.f.drop_peers(N);
+        if !ok {
+            x.f.rule(GONE, Reply::Status("nope"));
+        }
         let old = x.edit(move |p| if key { p.public_key = NEW_KEY.into() } else { p.endpoint = "192.0.2.7:2408".into() }).await;
-        assert!(matches!(apply_edit(&x.w, &x.id, &old).await.result, Err(Reason::Rejected(_))), "{key}");
+        let r = apply_edit(&x.w, &x.id, &old).await.result;
+        assert_eq!((r.is_ok(), save_or_nets(&x.f).contains(&"nets")), (ok, ok), "{key}: {r:?}");
+        assert!(ok || matches!(r, Err(Reason::Rejected(_))));
     }
 }
 
-// Правка без ответа на первый запрос: у нового ключа пира может не быть — сети завели бы его без адреса
-// и PSK; прежний ключ — пир есть, сети шлются. Мутация: сети всегда / никогда → красный.
+// Правка без ответа на первый запрос сетей не шлёт: следом возврат. За ним ничего нет, и он шлёт сети сам —
+// кроме другого ключа: пира с ним может не быть, сети завели бы его без адреса и PSK. Мутация: сети и у
+// правки / у возврата всегда / никогда → красный.
 #[tokio::test]
-async fn tunnels_edit_lost_batch_sends_nets_only_to_known_key() {
+async fn tunnels_lost_batch_sends_nets_only_on_return_to_known_key() {
     for key in [true, false] {
         let x = linked(tun_with(|_| {}), LABEL, "running").await;
         x.f.rule(r#""connect""#, Reply::Transport);
         let old = x.edit(move |p| if key { p.public_key = NEW_KEY.into() } else { p.endpoint = "192.0.2.7:2408".into() }).await;
         assert!(apply_edit(&x.w, &x.id, &old).await.result.is_err());
+        assert_eq!(save_or_nets(&x.f), Vec::<&str>::new(), "{key}");
+        assert!(restore(&x.w, &x.id, &x.t(), &old, None).await.result.is_err());
         let want: &[&str] = if key { &[] } else { &["nets"] };
         assert_eq!(save_or_nets(&x.f), want, "{key}");
     }
@@ -234,7 +244,7 @@ async fn tunnels_v6_wg_set_waits_for_placeholder() {
             }
             "wan" => {
                 let old = x.edit_with(|e, _| e.wan = Some(WanRef::Iface("PPPoE0".into()))).await;
-                assert!(matches!(crate::tunnel::native::apply_edit(&x.w, &x.id, &old, &x.t(), Some(V6.parse().unwrap())).await.result, Ok(Some(_))));
+                assert!(matches!(crate::tunnel::native::apply_edit(&x.w, &x.id, &old, &x.t(), Some(V6.parse().unwrap()), false).await.result, Ok(Some(_))));
             }
             "start" => assert!(matches!(x.start(None).await.result, Ok(Started::Up(Some(_))))),
             _ => assert_eq!(retarget(&x.w, &x.id, V6.parse().unwrap(), None).await.result, Ok(())),

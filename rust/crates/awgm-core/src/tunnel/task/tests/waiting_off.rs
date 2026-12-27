@@ -374,3 +374,25 @@ async fn tunnels_r14_cut_restart_then_panel() {
         assert_eq!((x.reason(), x.t().restart_pending()), (None, false), "{how}");
     }
 }
+
+// Правка выключенного kernel. Устройство живо (выключили в веб-морде) — показана не применённой. Остановлен
+// нами, устройства нет — применять не к чему: старт и так холодный, пометки нет; так же после рестарта ядра.
+// Мутация: наблюдение смотрит на намерение / ожидание без устройства не снято → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_off_kernel_edit_shown_only_with_live_device() {
+    for (dev, reboot) in [(Some("amneziawg"), false), (None, false), (None, true)] {
+        let mut x = fx(Be::K, "disabled", dev, |_| {}).await;
+        x.intent(false).await;
+        x.go();
+        let e = x.new_mtu();
+        if reboot {
+            x.owned(move |d, id| record::edit(d, id, e, None)).await;
+            assert!(x.t().working_peer().is_some());
+            x.rebooted().await;
+        } else {
+            x.edit(e).await;
+        }
+        let o = observe(&x.w, &x.t(), &x.mem()).await;
+        assert_eq!((o.stale, x.posts()), (dev.is_some(), vec![]), "{dev:?} {reboot}");
+    }
+}

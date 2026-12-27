@@ -6,6 +6,13 @@ impl Task {
     /// Поднятый включённый (задача 14): условие — `enabled && admin_up`, рукопожатие не
     /// нужно (ревью I1).
     pub(super) async fn running(&mut self, ev: &Event, t: &Tunnel, map: &BTreeMap<String, Iface>) {
+        // Правка nativewg не применена: на роутере прежний сервер, события — о нём. Что там, неизвестно
+        // (возврат не удался) — перенацеливание завело бы пира без сетей.
+        let was = t.on_router();
+        if was.is_some() && t.stale() {
+            return;
+        }
+        let t = was.as_ref().unwrap_or(t);
         let kernel = t.backend() == Backend::Kernel;
         match ev {
             // B6, B23: приём работающего — `syncconf`, адреса, сверка маршрута; POST нет.
@@ -146,11 +153,15 @@ impl Task {
     /// неприменённой смене сервера в памяти ещё прежний. Память пуста (рестарт ядра) — адрес из
     /// устройства.
     pub(super) async fn known_endpoint(&self, t: &Tunnel) -> Option<SocketAddr> {
-        let known = t.peer().endpoint.parse().ok().or(self.mem.borrow().endpoint);
-        match known {
+        match self.remembered_endpoint(t) {
             Some(ep) => Some(ep),
             None => self.live_endpoint(t).await,
         }
+    }
+
+    /// То же без устройства.
+    pub(super) fn remembered_endpoint(&self, t: &Tunnel) -> Option<SocketAddr> {
+        t.peer().endpoint.parse().ok().or(self.mem.borrow().endpoint)
     }
 
     /// Адрес, на котором работает поднятый kernel: память шага, пуста (рестарт ядра) — пир
@@ -210,7 +221,9 @@ impl Task {
                     Some(Reason::Kernel(_) | Reason::WanDown | Reason::ParentDown | Reason::Dns(_))
                 );
                 if path {
-                    self.set_reason(self.refusal.clone().filter(|_| t.restart_pending()));
+                    // По хранилищу: `t` может быть прежней записью (`running`).
+                    let waits = self.w.store.get().tunnels.get(&self.id).is_some_and(Tunnel::restart_pending);
+                    self.set_reason(self.refusal.clone().filter(|_| waits));
                 }
                 self.change_mem(|m| {
                     let changed = m.endpoint != Some(ep) || m.active_wan != wan_id;

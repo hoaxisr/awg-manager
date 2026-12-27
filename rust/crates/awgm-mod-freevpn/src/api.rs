@@ -16,7 +16,7 @@ use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
 use awgm_proto::routes::{refusals, same_version};
-use awgm_proto::tunnel::{Backend, Tunnel};
+use awgm_proto::tunnel::Tunnel;
 use awgm_store::StoreHandle;
 use axum::Router;
 use axum::body::Bytes;
@@ -1824,7 +1824,7 @@ pub(crate) async fn warp_swap_unified(
 /// Возвращает туннелю сервер, маскировку и место, с которыми его застала автоподмена (B67). Не трогает
 /// его, если сервер `from`, который она поставила, сменил человек либо туннель выключен или удалён.
 /// Маскировка возвращается, только если нынешняя (отпечаток `mask`) — от операции, а не от человека.
-/// `moved` — прежний сервер работал; иначе он нужен, только пока правка у kernel так и не применена.
+/// `moved` — прежний сервер работал; иначе он нужен, только пока правка так и не применена.
 /// `endpoint` этого не говорит: сервер уже новый, но маршрут к нему не встал — а в `endpoint` ещё прежний.
 pub(crate) async fn return_server(
     st: &St,
@@ -1835,7 +1835,7 @@ pub(crate) async fn return_server(
 ) -> Result<(), FreeVpnError> {
     let snapshot = st.snapshot(&st.data()).await?;
     let now = snapshot.own_warp().find(|t| t.id == before.tunnel.id);
-    let needed = |t: &Tunnel| moved || (t.backend == Backend::Kernel && t.stale);
+    let needed = |t: &Tunnel| moved || t.stale;
     let Some(now) = now.filter(|t| t.enabled && t.peer.endpoint == from && needed(t)) else {
         return Ok(());
     };

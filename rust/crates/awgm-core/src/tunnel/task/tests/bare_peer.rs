@@ -6,9 +6,9 @@ use super::reroute::live;
 use super::stale::peer_edit;
 use super::stale::to_pppoe;
 
-// Ревью круга 7, N6: ядро упало между запросами смены сервера или WAN — пир стоит без сетей, `stale` не
-// записан. Старт ядра видит это по устройству и применяет запись целиком; отказ оставляет повтор.
-// Мутация: без признака / признак не сохранён → красный.
+// Ревью круга 7, N6: ядро упало между запросами смены сервера или WAN — пир стоит без сетей. Старт ядра
+// видит неразобранную правку по записи, ставит пира заново и применяет запись целиком; отказ оставляет
+// повтор. Мутация: `working` не записан вместе с правкой / старт ядра повтором не считается → красный.
 #[tokio::test]
 async fn tunnels_n6_boot_restores_nets_lost_between_edit_requests() {
     for (ok, wan) in [(true, false), (false, false), (true, true), (false, true)] {
@@ -20,7 +20,7 @@ async fn tunnels_n6_boot_restores_nets_lost_between_edit_requests() {
         x.owned(move |d, id| record::edit(d, id, e, None)).await;
         let t = x.t();
         tokio::select! {
-            _ = native::apply_edit(&x.w, &x.id, &old, &t, None) => panic!("ядро должно упасть во время ожидания"),
+            _ = native::apply_edit(&x.w, &x.id, &old, &t, None, false) => panic!("ядро должно упасть во время ожидания"),
             () = x.f.wait_reqs(|r| r.iter().any(|q| q.method == "GET" && q.path.ends_with("/wireguard/peer"))) => {}
         }
         assert!(x.batch_text().contains(ep) && !x.batch_text().contains("allow-ips"), "{}", x.batch_text());
@@ -35,8 +35,8 @@ async fn tunnels_n6_boot_restores_nets_lost_between_edit_requests() {
         x.sync().await;
         let text = x.batch_text();
         assert!(text.contains("allow-ips") && text.contains(r#""keepalive-interval":{"interval":25}"#), "{text}");
-        assert!(!text.contains(r#"=","no":true}"#), "{text}");
-        assert_eq!((x.t().stale(), x.reason().is_some()), (!ok, !ok), "{:?}", x.reason());
+        assert_eq!((x.t().restart_pending(), x.t().stale(), x.reason().is_some()), (!ok, !ok, !ok), "{:?}", x.reason());
+        assert_eq!(x.f.peers("Wireguard2").len(), 1);
     }
 }
 
@@ -101,8 +101,8 @@ async fn tunnels_start_rejected_in_part_is_reapplied_with_psk() {
     }
 }
 
-// Смена ключа без ответа на первый запрос: сетей нет, запись помечена, повтор ставит пира целиком.
-// Мутация: сети шлются / без пометки → красный.
+// Смена ключа без ответа на первый запрос, и у возврата тоже: пира с ключом может не быть — сетей нет,
+// запись помечена, повтор ставит пира и применяет её целиком. Мутация: сети шлются / без пометки → красный.
 #[tokio::test]
 async fn tunnels_edit_key_lost_batch_keeps_stale_until_reapplied() {
     let mut x = fx(Be::N, "running", None, |_| {}).await;
@@ -116,7 +116,7 @@ async fn tunnels_edit_key_lost_batch_keeps_stale_until_reapplied() {
     assert!(!x.batch_text().contains("allow-ips"), "{}", x.batch_text());
     assert_eq!((x.t().stale(), x.reason().is_some()), (true, true));
     x.enable_again().await;
-    assert!(x.posts().first().is_some_and(full), "{:?}", x.posts());
+    assert!(x.posts().iter().any(full), "{:?}", x.posts());
     assert_eq!((x.t().stale(), x.reason()), (false, None));
 }
 

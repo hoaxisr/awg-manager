@@ -2,7 +2,24 @@
 
 use super::*;
 
-pub(super) async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, t: &Tunnel, known: Option<SocketAddr>) -> Result<Option<SocketAddr>, Reason> {
+/// Которая это отправка правки.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Pass {
+    /// Роутер держит прежнюю запись.
+    First,
+    /// Правка роутеру уже уходила или могла уйти: имя и серверы имён прежней записи неизвестны.
+    Again,
+    /// Возврат прежней записи (`restore`), следующей попытки за ним нет.
+    Back,
+}
+
+pub(super) async fn edit_steps(
+    op: &mut Op<'_>,
+    old: &Tunnel,
+    t: &Tunnel,
+    known: Option<SocketAddr>,
+    pass: Pass,
+) -> Result<Option<SocketAddr>, Reason> {
     let w = op.w;
     let (i, oi) = (t.interface(), old.interface());
     let peer_changed = t.peer() != old.peer();
@@ -21,11 +38,13 @@ pub(super) async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, t: &Tunnel, known:
     let renewed = moved || (running && t.wan() != old.wan());
     let ep = match known {
         _ if !renewed => None,
-        Some(ep) if !moved => Some(ep),
+        Some(ep) if !moved || pass == Pass::Back => Some(ep),
         _ => Some(route::resolve_endpoint(&*w.dns, &t.peer().endpoint).await.map_err(Reason::Dns)?),
     };
+    // Что на роутере, неизвестно — там мог остаться пир и третьего ключа.
+    let strays = if t.stale() { peer::strays(op, &own, &[&t.peer().public_key, &old.peer().public_key]).await? } else { Vec::new() };
     let mut cmds = Vec::new();
-    if t.name() != old.name() {
+    if t.name() != old.name() || pass == Pass::Again {
         cmds.push(own.set_description(&link::description(t.name(), op.id)));
     }
     if i.addresses != oi.addresses {
@@ -47,7 +66,8 @@ pub(super) async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, t: &Tunnel, known:
             None => own.no_asc(),
         });
     }
-    let dns = Dns::plan(&own, t, &mut cmds, i.dns != oi.dns);
+    let dns = Dns::plan(&own, t, &mut cmds, i.dns != oi.dns, (pass != Pass::First).then_some(&oi.dns));
+    cmds.extend(strays);
     if peer_changed || renewed {
         cmds.extend(peer_cmds(&own, t, old, ep));
     }
@@ -65,30 +85,31 @@ pub(super) async fn edit_steps(op: &mut Op<'_>, old: &Tunnel, t: &Tunnel, known:
     // До конца шага: пир без сетей не должен попасть во флеш.
     let _hold = if nets.is_some() { Some(w.ndms.saver().hold_for_edit().await) } else { None };
     let r = op.batch(&cmds, None).await;
+    let r = peer::tolerate_gone(op, r, &cmds);
     // И при отказе: батч мог примениться частью.
-    let back = match known.filter(SocketAddr::is_ipv6) {
+    let v6 = match known.filter(SocketAddr::is_ipv6) {
         Some(v6) if peer_changed && !renewed && running => wg_endpoint(op, l.kernel(), &p.public_key, v6).await,
         _ => Ok(()),
     };
     let saved = dns.save(op, t, &r).await;
-    // Ответа нет, а ключ новый: пира с ним может и не быть — сети завели бы его без адреса и PSK рядом с
-    // прежним. Как и отказ сетей, это оставит `stale`: повтор ставит пира целиком.
+    // Отвергнутую правку сменит возврат прежней — сети её пиру не нужны. За возвратом ничего нет: сети — и
+    // при отказе части. Но не без ответа с другим ключом: пира с ним может и не быть, сети завели бы его
+    // без адреса и PSK.
     let lost = failed(&r).is_none() && p.public_key != old.peer().public_key;
     let put = match ep {
-        Some(ep) if nets.is_some() && !lost => peer::settle(op, &own, l.kernel(), t, ep, nets, r.is_ok()).await,
+        Some(ep) if nets.is_some() && (r.is_ok() || (pass == Pass::Back && !lost)) => peer::settle(op, &own, l.kernel(), t, ep, nets, r.is_ok()).await,
         _ => Ok(()),
     };
     saved?;
     r?;
-    back?;
+    v6?;
     put?;
     Ok(ep)
 }
 
 /// Полное применение записи (задача туннеля: правка не применилась, `stale`): все
-/// настройки записи `t`, без прежней — NDMS мог принять батч частично. Ключи пиров
-/// устройства, кроме ключа записи, снимаются: остаток неприменённой смены ключа; ключей
-/// нет в дампе — `peer no` не шлётся (отсутствующий не снимаем). Endpoint и `connect` —
+/// настройки записи `t`, без прежней — NDMS мог принять батч частично. Пиры записи NDMS с
+/// другим ключом снимаются: остаток неприменённой смены ключа. Endpoint и `connect` —
 /// за стартом/перенацеливанием. Запись — правда: PSK в ней нет — снятие `{"no":true}`.
 /// Дамп `WgRead` PSK не отдаёт, поэтому снятие шлётся и пиру без PSK; ответ NDMS на снятие
 /// отсутствующего на стенде не снят (CARRY стенда) — отказ держал бы `stale`.
@@ -99,30 +120,22 @@ pub async fn reapply(w: &World, id: &TunnelId, t: &Tunnel, known: Option<SocketA
     op.report(r)
 }
 
-async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<SocketAddr>) -> Result<(), Reason> {
+pub(super) async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<SocketAddr>) -> Result<(), Reason> {
     let w = op.w;
     // Записи нет в `link` — запись соберёт импорт старта из хранилища.
     let Some(l) = t.link() else { return Ok(()) };
     let own = claim(op, l).await?.ok_or(Reason::RemovedExternally)?;
     let (i, p) = (t.interface(), t.peer());
     let (wg, dev) = (w.wg.clone(), l.kernel().to_owned());
-    // Устройства нет (запись выключена) — дампа нет, снимать по нему нечего.
+    let mut cmds = peer::strays(op, &own, &[&p.public_key]).await?;
+    // Устройства нет (запись выключена) — дампа нет, снимать сети по нему нечего.
     let live = tokio::task::spawn_blocking(move || wg.peers(Family::Wireguard, &dev)).await.ok().and_then(Result::ok);
     let allowed = allowed_ips(&p.allowed_ips);
-    let (mut cmds, mut gone, mut ours) = (Vec::new(), Vec::new(), false);
-    for s in live.iter().flatten() {
-        let k = forms::base64(&s.public_key);
-        if k != p.public_key {
-            cmds.push(own.peer(own::peer_no(&k)));
-            continue;
-        }
-        ours = true;
-        // `allow-ips` инкрементальное: сети пира в устройстве (их ставит NDMS), которых нет
-        // в записи, — снять (приёмка задачи 17), после полного пира (как в правке). Дампа
-        // нет — снимать по нему нечего.
-        let nets = s.allowed_ips.iter().filter_map(|(a, n)| ndms_net(&format!("{a}/{n}"))).filter(|a| !allowed.contains(a));
-        gone.extend(nets.map(|a| own.peer(own::peer_allow_no(&k, &a))));
-    }
+    let ours = live.iter().flatten().find(|s| forms::base64(&s.public_key) == p.public_key);
+    // `allow-ips` инкрементальное: сети пира в устройстве (их ставит NDMS), которых нет в записи, — снять
+    // (приёмка задачи 17), после полного пира (как в правке).
+    let nets = ours.iter().flat_map(|s| &s.allowed_ips).filter_map(|(a, n)| ndms_net(&format!("{a}/{n}")));
+    let gone: Vec<Value> = nets.filter(|a| !allowed.contains(a)).map(|a| own.peer(own::peer_allow_no(&p.public_key, &a))).collect();
     cmds.push(own.set_description(&link::description(t.name(), op.id)));
     cmds.extend(addresses(&own, t));
     cmds.push(own.mtu_mss(i.mtu));
@@ -131,14 +144,14 @@ async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<SocketAddr>) -> R
         Some(a) => own.asc(a),
         None => own.no_asc(),
     });
-    let dns = Dns::plan(&own, t, &mut cmds, true);
+    let dns = Dns::plan(&own, t, &mut cmds, true, Some(&Vec::new()));
     let psk = p.preshared_key.as_deref().map_or(Psk::Remove, Psk::Set);
     cmds.push(own.peer(own::peer_full(&p.public_key, psk, None, &allowed, p.persistent_keepalive.as_deref())));
     cmds.extend(gone);
     let r = op.batch(&cmds, None).await;
     // И при отказе, как в правке. Пира в устройстве не было — `wg set` завёл бы его мимо NDMS.
     let back = match v6 {
-        Some(v6) if ours => wg_endpoint(op, l.kernel(), &p.public_key, v6).await,
+        Some(v6) if ours.is_some() => wg_endpoint(op, l.kernel(), &p.public_key, v6).await,
         _ => Ok(()),
     };
     dns.save(op, t, &r).await?;
@@ -157,15 +170,18 @@ struct Dns {
 }
 
 impl Dns {
-    /// Команды — в конец `cmds`; `changed` — серверы записи могли смениться.
-    fn plan(own: &OwnedIface, t: &Tunnel, cmds: &mut Vec<Value>, changed: bool) -> Dns {
+    /// Команды — в конец `cmds`; `changed` — серверы записи могли смениться. `unsure` — `dns_set` роутеру
+    /// может не соответствовать: шлются все серверы записи (повторный — не ошибка, стенд KN-1810), а эти,
+    /// лишние для неё, снимаются (снятие отсутствующего тихое).
+    fn plan(own: &OwnedIface, t: &Tunnel, cmds: &mut Vec<Value>, changed: bool, unsure: Option<&Vec<IpAddr>>) -> Dns {
         let (set, want) = (t.dns_set(), &t.interface().dns);
         let live = changed && (!set.is_empty() || own.iface().conf == "running");
-        let (gone, new): (Vec<IpAddr>, Vec<IpAddr>) = if live {
-            (set.iter().filter(|a| !want.contains(a)).copied().collect(), want.iter().filter(|a| !set.contains(a)).copied().collect())
-        } else {
-            (Vec::new(), Vec::new())
-        };
+        let (mut gone, mut new) = (Vec::new(), Vec::new());
+        if live {
+            gone.extend(set.iter().filter(|a| !want.contains(a)));
+            gone.extend(unsure.into_iter().flatten().filter(|a| !want.contains(a) && !set.contains(a)));
+            new.extend(want.iter().filter(|a| unsure.is_some() || !set.contains(a)));
+        }
         let ns = cmds.len();
         cmds.extend(gone.iter().map(|a| own.name_server(*a, true)));
         cmds.extend(new.iter().map(|a| own.name_server(*a, false)));
@@ -183,7 +199,11 @@ impl Dns {
         let maybe = |n: usize| f.as_ref().is_none_or(|f| !f.contains(&n));
         let mut next: Vec<IpAddr> =
             t.dns_set().iter().filter(|a| gone.iter().position(|g| g == *a).is_none_or(|p| !ok(ns + p))).copied().collect();
-        next.extend(new.iter().enumerate().filter(|(n, _)| maybe(ns + gone.len() + n)).map(|(_, a)| *a));
+        for (n, a) in new.iter().enumerate() {
+            if maybe(ns + gone.len() + n) && !next.contains(a) {
+                next.push(*a);
+            }
+        }
         op.save(move |d, id| record::set_dns(d, id, next)).await
     }
 }
@@ -231,6 +251,9 @@ fn is_v6(prefix: &str) -> bool {
 pub(super) async fn retarget_steps(op: &mut Op<'_>, ep: SocketAddr, via: Option<&str>) -> Result<(), Reason> {
     let snap = op.w.store.get();
     let t = tunnel(&snap, op.id)?;
+    // Правка не применена — в NDMS пир прежнего сервера.
+    let was = t.on_router();
+    let t = was.as_ref().unwrap_or(t);
     // Записи нет — адрес возьмёт следующий старт.
     let Some(l) = t.link() else { return Ok(()) };
     let own = claim(op, l).await?.ok_or(Reason::RemovedExternally)?;

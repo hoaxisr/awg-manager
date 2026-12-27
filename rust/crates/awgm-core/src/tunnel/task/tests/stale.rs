@@ -4,6 +4,7 @@ use super::*;
 use super::reroute::PEER_KEY;
 use super::reroute::V6_EP;
 use super::reroute::live;
+use super::reroute::on_v6;
 
 // --- Неприменённая правка (`stale`), ревью задачи 14 ---
 
@@ -40,10 +41,7 @@ pub(super) fn to_pppoe() -> record::TunnelEdit {
 #[tokio::test(start_paused = true)]
 async fn tunnels_v6_endpoint_after_edit_from_memory_or_device() {
     for mem in [true, false] {
-        let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
-        let dns = x.swap_dns();
-        dns.set(Ok("2001:db8::1"));
-        x.wg.set("nwg2", vec![live(V6_EP, true)]);
+        let (mut x, dns) = on_v6().await;
         if mem {
             x.adopted().await;
             x.wg.set("nwg2", vec![live(conf::NDMS_ENDPOINT_PLACEHOLDER, true)]);
@@ -155,8 +153,8 @@ async fn tunnels_v6_endpoint_survives_reapply_without_dns() {
     assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
 }
 
-// Смена IPv6-сервера не применилась: в памяти ещё прежний, повтор ставит новый — из записи.
-// Мутация: память раньше записи → `wg set` прежнего, красный.
+// Смена IPv6-сервера не применилась, прежний не возвращён: в памяти ещё он, повтор ставит новый — из
+// записи. Мутация: память раньше записи → `wg set` прежнего, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_v6_endpoint_after_failed_server_change_is_the_new_one() {
     let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = V6_EP.into()).await;
@@ -173,18 +171,15 @@ async fn tunnels_v6_endpoint_after_failed_server_change_is_the_new_one() {
     assert!(!lines.is_empty() && lines.iter().all(|l| l.ends_with("endpoint [2001:db8::2]:51820")), "{lines:?}");
 }
 
-// Ревью круга 8, N10: сервер задан именем, новый пир встал, а сети отвергнуты — прежний
-// IPv6-адрес новому пиру повтор не ставит. Отказ правки без смены сервера, и смены WAN, адрес не
+// Ревью круга 8, N10: сервер задан именем, новый пир встал, а сети отвергнуты и у него, и у возврата —
+// прежний IPv6-адрес новому пиру повтор не ставит. Отказ правки без смены сервера, и смены WAN, адрес не
 // забывает.
-// Мутация: память не забыта / забыта при любом отказе → красный.
+// Мутация: известный адрес — и при смене сервера / забыт при отказе → красный.
 #[tokio::test(start_paused = true)]
-async fn tunnels_v6_endpoint_of_old_server_forgotten_after_failed_change() {
+async fn tunnels_v6_endpoint_of_old_server_not_given_to_new_one() {
     for case in ["сервер", "сети", "WAN"] {
         let moved = case == "сервер";
-        let mut x = fx(Be::N, "running", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
-        let dns = x.swap_dns();
-        dns.set(Ok("2001:db8::1"));
-        x.wg.set("nwg2", vec![live(V6_EP, true)]);
+        let (mut x, dns) = on_v6().await;
         x.adopted().await;
         x.f.rule("allow-ips", Reply::Status("nope"));
         if moved {
@@ -207,8 +202,8 @@ async fn tunnels_v6_endpoint_of_old_server_forgotten_after_failed_change() {
         let lines = x.lines();
         assert_eq!(lines.is_empty(), moved, "{case}: {lines:?}");
         if !moved {
-            // Первым — ещё до перенацеливания: повтор с адресом из памяти.
-            assert_eq!(lines.len(), 2, "{lines:?}");
+            // Повтор правки, полное применение и перенацеливание — с адресом из памяти.
+            assert_eq!(lines.len(), 3, "{case}: {lines:?}");
         }
         assert_eq!(x.mem().endpoint, Some(if moved { "192.0.2.77:51820" } else { V6_EP }.parse().unwrap()));
     }
@@ -241,11 +236,11 @@ async fn tunnels_failed_edit_reapplied_by_event() {
     }
 }
 
-// Смена сервера снимает пира. Снятие прошло, постановка — нет: запись не применена, и
-// второй проход ставит пира целиком, с новым сервером и `connect`. Повод — тот же, что у
-// смены ключа: отказ NDMS повторяют действия пользователя, обрыв — и события таблицы.
-// Так же — отказ второго запроса, с сетями и keepalive: повтор возвращает и их. Мутация:
-// полное применение без пира / без старта после него / отказ второго не в счёт → красный.
+// Смена сервера снимает пира. Снятие прошло, постановка — нет, ни нового, ни прежнего (возврат, R092):
+// второй проход ставит пира целиком, с новым сервером и `connect`. Повод — тот же, что у смены ключа:
+// отказ NDMS повторяют действия пользователя, обрыв — и события таблицы. Так же — отказ второго запроса,
+// с сетями и keepalive: повтор возвращает и их. Мутация: повтор без пира / отказ второго не в счёт →
+// красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_endpoint_edit_half_done_peer_restored_by_second_pass() {
     for (at, reply, again) in [
@@ -283,7 +278,6 @@ async fn tunnels_endpoint_edit_half_done_peer_restored_by_second_pass() {
         for want in ["allow-ips", "keepalive-interval", ep, r#""connect":"#] {
             assert!(second.contains(want), "{want}: {second}");
         }
-        assert!(!second.contains(&no), "{second}");
         assert!(!x.t().stale());
         assert_eq!(x.reason(), None);
     }

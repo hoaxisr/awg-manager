@@ -36,6 +36,7 @@ pub(super) async fn fresh(c: TunnelCreate) -> Fx {
 pub(super) async fn linked(c: TunnelCreate, desc: &str, conf: &str) -> Fx {
     let x = fx().await;
     x.f.set_iface(N, iface_of(desc, conf));
+    x.f.set_peer(N, &c.peer.public_key, "192.0.2.1");
     x.seed(c, true).await;
     x
 }
@@ -124,7 +125,7 @@ impl Fx {
 
 /// Правка без известного IPv6-адреса пира.
 pub(super) async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel) -> Report<Option<SocketAddr>> {
-    super::super::apply_edit(w, id, old, w.store.get().tunnels.get(id).unwrap(), None).await
+    super::super::apply_edit(w, id, old, w.store.get().tunnels.get(id).unwrap(), None, false).await
 }
 
 pub(super) fn is_import(v: &Value) -> bool {

@@ -113,7 +113,9 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
             }
         }
     };
-    Observed { state, active_wan: active_wan(t, mem), endpoint: mem.endpoint, handshake, rx, tx, stale: t.stale() || t.restart_pending() }
+    // Ждущая правка видна и у выключенного: следующее включение начнётся с неё.
+    let stale = t.stale() || t.working_peer().is_some();
+    Observed { state, active_wan: active_wan(t, mem), endpoint: mem.endpoint, handshake, rx, tx, stale }
 }
 
 fn fresh(hs: u64) -> bool {
@@ -143,7 +145,7 @@ pub(super) async fn counters(w: &World, t: &Tunnel) -> (Option<u64>, Option<(u64
 fn active_wan(t: &Tunnel, mem: &Mem) -> Option<String> {
     mem.active_wan.clone().or_else(|| match t.backend() {
         Backend::Kernel => t.endpoint_route().and_then(|r| r.wan.clone()),
-        Backend::NativeWg => match t.wan() {
+        Backend::NativeWg => match t.on_router().as_ref().unwrap_or(t).wan() {
             WanRef::Iface(i) => Some(i.clone()),
             WanRef::Auto | WanRef::Tunnel(_) => None,
         },

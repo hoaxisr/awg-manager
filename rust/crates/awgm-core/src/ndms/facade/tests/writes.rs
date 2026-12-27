@@ -198,3 +198,21 @@ async fn rci_write_logs_paths_bools_no_secrets() {
         assert!(!l.contains("SECRET") && !l.contains(&b64) && !l.contains("s.conf"), "{l}");
     }
 }
+
+// R092: пиры записи — из настроек роутера. Незнакомая форма или нет самой записи — ошибка, а не «пиров нет»:
+// лишний пир остался бы навсегда. Мутация: незнакомое — пустой список → красный.
+#[tokio::test]
+async fn peer_keys_refuse_unknown_form() {
+    for (rc, want) in [
+        (r#"{"Wireguard2":{"wireguard":{"peer":[{"key":"A"},{"key":"B"}]}}}"#, Some(vec!["A", "B"])),
+        (r#"{"Wireguard2":{}}"#, Some(vec![])),
+        (r#"{"Wireguard2":{"wireguard":{"peer":{"A":{}}}}}"#, None),
+        (r#"{"Wireguard2":{"wireguard":{"peer":[{"public-key":"A"}]}}}"#, None),
+        (r#"{"Wireguard3":{}}"#, None),
+    ] {
+        let c = chan_wg2().await;
+        c.f.get_rule("/rci/show/rc/interface/", Reply::Raw(rc));
+        let got = c.r.ndms.peer_keys("Wireguard2").await.ok();
+        assert_eq!(got, want.map(|k| k.into_iter().map(str::to_owned).collect::<Vec<_>>()), "{rc}");
+    }
+}

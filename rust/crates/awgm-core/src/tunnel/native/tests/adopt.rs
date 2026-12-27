@@ -57,8 +57,8 @@ async fn tunnels_r22_native_labelled_leftover_adopted_without_import() {
     x.f.rule("\"name\":\"Wireguard5\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"nwg5"}}}"#));
     std::fs::create_dir_all(x.w.sysfs.join("nwg5")).unwrap();
     let r = x.ensure_resume().await;
-    assert_eq!(r.result, Ok(()));
-    assert!(x.posts().is_empty(), "{:?}", x.posts());
+    assert_eq!((r.result, x.t().stale()), (Ok(()), false));
+    assert!(!x.posts().iter().any(is_import), "{:?}", x.posts());
     assert_eq!(x.t().link().map(|l| (l.ndms(), l.kernel())), Some(("Wireguard5", "nwg5")));
     // Чужая метка — не своя: импорт.
     let x = fresh(tun_with(|_| {})).await;
@@ -66,6 +66,30 @@ async fn tunnels_r22_native_labelled_leftover_adopted_without_import() {
     assert_eq!(x.ensure_resume().await.result, Ok(()));
     assert!(x.posts().iter().any(is_import));
     assert_eq!(x.t().link().map(|l| l.ndms().to_owned()), Some(N.into()));
+}
+
+// R092: ядро упало между меткой импорта и `link`, и до старта сменили сервер и ключи: принятая запись
+// применяется целиком, пир импорта снят. Отвергнуто — старта нет, запись помечена. Мутация: приём без
+// полного применения → два пира и прежний ключ интерфейса, красный.
+#[tokio::test]
+async fn tunnels_r092_leftover_of_import_gets_new_server() {
+    for ok in [true, false] {
+        let x = fresh(tun_with(|_| {})).await;
+        x.f.set_iface(N, iface_of(LABEL, "disabled"));
+        x.f.rule(&format!(r#""name":"{N}""#), Reply::Raw(r#"{"show":{"interface":{"system-name":"nwg2"}}}"#));
+        std::fs::create_dir_all(x.w.sysfs.join(K)).unwrap();
+        x.f.set_peer(N, KEY, "192.0.2.1");
+        if !ok {
+            x.f.rule("private-key", Reply::Status("nope"));
+        }
+        x.edit(|p| (p.public_key, p.endpoint) = (NEW_KEY.into(), "192.0.2.7:2408".into())).await;
+        let r = x.start(None).await.result;
+        assert_eq!((r.is_ok(), x.t().stale(), x.t().link().is_some()), (ok, !ok, true), "{r:?}");
+        if ok {
+            assert_eq!(x.f.peers(N), [(NEW_KEY.into(), "192.0.2.7".into())]);
+            assert!(x.posts().iter().any(|p| p.to_string().contains("private-key")));
+        }
+    }
 }
 
 // Мутация: резолв и endpoint при прежнем ключе → `Dns`, красный.
@@ -134,7 +158,7 @@ async fn tunnels_m4_native_wan_change_updates_connect() {
         for (wan, connect) in [(WanRef::Iface("PPPoE0".into()), json!({"via": "PPPoE0"})), (WanRef::Auto, json!(true))] {
             x.f.clear();
             let old = x.edit_with(move |e, _| e.wan = Some(wan)).await;
-            let r = super::super::apply_edit(&x.w, &x.id, &old, &x.t(), Some(ep)).await.result;
+            let r = super::super::apply_edit(&x.w, &x.id, &old, &x.t(), Some(ep), false).await.result;
             if conf == "disabled" {
                 assert_eq!((r, x.posts()), (Ok(None), vec![]));
                 continue;

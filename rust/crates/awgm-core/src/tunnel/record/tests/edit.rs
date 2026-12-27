@@ -78,9 +78,10 @@ fn storage_b12_edit_touches_only_editable() {
     assert_eq!(t.check(), &CheckSettings { interval_sec: 60, ..CheckSettings::default() });
 }
 
-// Р14: правка kernel помнит, с чем устройство работает: первую из двух подряд; вернулась к ней —
-// забыто. nativewg и туннелю без записи помнить нечего; имя и WAN перезапуска не просят.
-// Мутация: помнится последняя / у nativewg тоже / у выключенного нет → красный.
+// Р14, R092: правка интерфейса или пира помнит, с чем туннель работает: первую из двух подряд; вернулась к
+// ней — забыто, а у nativewg запись помечена: её могли как раз ставить. Туннелю без записи помнить нечего;
+// имя, проверка, маршрут по умолчанию и правка без изменений — не повод. Мутация: помнится последняя / у
+// nativewg только смена сервера / у выключенного нет / пометки нет, она и у kernel или у любой второй правки → красный.
 #[test]
 fn tunnels_r14_edit_remembers_working_config() {
     let i = id("t-aaaaaa");
@@ -89,28 +90,71 @@ fn tunnels_r14_edit_remembers_working_config() {
         let e = InterfaceEdit { private_key: None, addresses: i.addresses, mtu, dns: i.dns, awg: i.awg };
         TunnelEdit { interface: Some(e), ..TunnelEdit::default() }
     };
-    for (backend, linked) in [(Backend::Kernel, true), (Backend::Kernel, false), (Backend::NativeWg, true)] {
+    for (backend, linked) in [(Backend::Kernel, true), (Backend::Kernel, false), (Backend::NativeWg, true), (Backend::NativeWg, false)] {
+        let kernel = backend == Backend::Kernel;
         let mut d = CoreData::default();
         create(&mut d, i.clone(), TunnelCreate { backend, ..new("x") }, None, 7).unwrap();
         if linked {
             set_link(&mut d, &i, Some(link())).unwrap();
         }
         let was = d.tunnels.get(&i).unwrap().config();
-        let rest = TunnelEdit { name: Some("renamed".into()), wan: Some(WanRef::Iface("PPPoE0".into())), ..TunnelEdit::default() };
+        let rest = TunnelEdit {
+            name: Some("renamed".into()),
+            default_route: kernel.then_some(true),
+            wan: kernel.then(|| WanRef::Iface("PPPoE0".into())),
+            check: Some(CheckEdit { interval_sec: Some(33), ..CheckEdit::default() }),
+            ..mtu(&d, 1420)
+        };
         edit(&mut d, &i, rest, None).unwrap();
-        assert_eq!(d.tunnels.get(&i).unwrap().owned.working, None);
+        let t = d.tunnels.get(&i).unwrap();
+        assert_eq!((&t.owned.working, t.stale()), (&None, false));
         for m in [1300, 1290] {
             let e = mtu(&d, m);
             edit(&mut d, &i, e, None).unwrap();
         }
-        let want = (backend == Backend::Kernel && linked).then(|| Box::new(was));
+        let want = linked.then(|| Box::new(was));
         let t = d.tunnels.get(&i).unwrap();
-        assert_eq!((&t.owned.working, t.restart_pending()), (&want, false));
+        assert_eq!((&t.owned.working, t.restart_pending(), t.stale()), (&want, false, false));
         set_enabled(&mut d, &i, true).unwrap();
-        assert_eq!(d.tunnels.get(&i).unwrap().restart_pending(), want.is_some());
+        assert_eq!(d.tunnels.get(&i).unwrap().restart_pending(), linked);
         let e = mtu(&d, 1420);
         edit(&mut d, &i, e, None).unwrap();
-        assert_eq!(d.tunnels.get(&i).unwrap().owned.working, None);
+        let t = d.tunnels.get(&i).unwrap();
+        assert_eq!((&t.owned.working, t.stale()), (&None, linked && !kernel));
+    }
+}
+
+// R092: nativewg помнит прежнюю запись при любой правке пира и при смене WAN; записи NDMS нет — забыто.
+// Мутация: не пишется / без WAN / снос записи не забывает → красный.
+#[test]
+fn tunnels_r092_edit_remembers_old_server() {
+    let i = id("t-aaaaaa");
+    let peer = |f: fn(&mut PeerEdit)| {
+        let mut p = PeerEdit {
+            public_key: KEY_A.into(),
+            preshared_key: None,
+            endpoint: "192.0.2.1:51820".into(),
+            allowed_ips: vec!["0.0.0.0/0".into()],
+            persistent_keepalive: None,
+        };
+        f(&mut p);
+        TunnelEdit { peer: Some(p), ..TunnelEdit::default() }
+    };
+    for e in [
+        peer(|p| p.endpoint = "192.0.2.7:1".into()),
+        peer(|p| p.public_key = KEY_C.into()),
+        peer(|p| p.persistent_keepalive = Some("9".into())),
+        TunnelEdit { wan: Some(WanRef::Iface("PPPoE0".into())), ..TunnelEdit::default() },
+    ] {
+        let mut d = CoreData::default();
+        create(&mut d, i.clone(), TunnelCreate { backend: Backend::NativeWg, ..new("x") }, None, 7).unwrap();
+        edit(&mut d, &i, peer(|_| {}), None).unwrap();
+        set_link(&mut d, &i, Some(link())).unwrap();
+        let was = Some(Box::new(d.tunnels.get(&i).unwrap().config()));
+        edit(&mut d, &i, e.clone(), None).unwrap();
+        assert_eq!(d.tunnels.get(&i).unwrap().owned.working, was, "{e:?}");
+        set_link(&mut d, &i, None).unwrap();
+        assert_eq!(d.tunnels.get(&i).unwrap().owned.working, None, "{e:?}");
     }
 }
 
@@ -219,4 +263,45 @@ fn storage_r21_edit_without_keys_keeps_them() {
     e.peer.as_mut().unwrap().preshared_key = Some(String::new());
     edit(&mut d, &i, e, None).unwrap();
     assert_eq!(d.tunnels.get(&i).unwrap().peer().preshared_key, None);
+}
+
+// R092: отвергнутая правка nativewg — прежняя конфигурация с привязкой переживает запись в файл, прочее в
+// записи нынешнее; правка, вернувшая всё, снимает ожидание, вернувшая не всё — нет. У kernel привязки в
+// ней нет: она меняется без перезапуска. Мутация: WAN не помнится / пишется и у kernel → красный.
+#[test]
+fn tunnels_r092_old_config_with_wan_survives_restart() {
+    let i = id("t-aaaaaa");
+    for backend in [Backend::NativeWg, Backend::Kernel] {
+        let native = backend == Backend::NativeWg;
+        let mut d = CoreData::default();
+        create(&mut d, i.clone(), TunnelCreate { backend, ..new("x") }, None, 7).unwrap();
+        let old = d.tunnels.get(&i).unwrap().clone();
+        let wan = |w: WanRef| TunnelEdit { wan: Some(w), ..TunnelEdit::default() };
+        edit(&mut d, &i, TunnelEdit { default_route: None, ..full_edit() }, None).unwrap();
+        set_working(&mut d, &i, Some(old.config())).unwrap();
+        let text = serde_json::to_string(&d).unwrap();
+        assert_eq!(text.contains(r#""wan":"auto""#), native, "{text}");
+        let mut d: CoreData = serde_json::from_str(&text).unwrap();
+        let t = d.tunnels.get(&i).unwrap().on_router();
+        let want = Tunnel { name: "renamed".into(), check: d.tunnels.get(&i).unwrap().check.clone(), ..old.clone() };
+        assert_eq!(t, native.then_some(want));
+
+        let p = old.peer().clone();
+        let i0 = old.interface().clone();
+        let back = TunnelEdit {
+            interface: Some(InterfaceEdit { private_key: Some(i0.private_key), addresses: i0.addresses, mtu: i0.mtu, dns: i0.dns, awg: i0.awg }),
+            peer: Some(PeerEdit {
+                public_key: p.public_key,
+                preshared_key: p.preshared_key,
+                endpoint: p.endpoint,
+                allowed_ips: p.allowed_ips,
+                persistent_keepalive: p.persistent_keepalive,
+            }),
+            ..TunnelEdit::default()
+        };
+        edit(&mut d, &i, back, None).unwrap();
+        assert_eq!(d.tunnels.get(&i).unwrap().working_peer().is_some(), native);
+        edit(&mut d, &i, wan(WanRef::Auto), None).unwrap();
+        assert_eq!(d.tunnels.get(&i).unwrap().working_peer(), None);
+    }
 }

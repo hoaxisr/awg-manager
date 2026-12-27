@@ -130,11 +130,11 @@ pub(super) async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen
                         continue;
                     }
                     wait = wait.max(delay_of(&r));
+                    let said = g.apply(c, &r);
                     match reply_json(&r) {
-                        Some(j) => out.push(j),
+                        Some(j) => out.push(said.unwrap_or(j)),
                         None => whole = whole.or(Some(http_of(&r))),
                     }
-                    g.apply(c, &r);
                 }
                 let text = match whole {
                     Some(t) => t,
