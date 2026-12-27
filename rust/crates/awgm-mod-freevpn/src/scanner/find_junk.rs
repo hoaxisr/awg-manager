@@ -297,15 +297,7 @@ impl FindJunkCoordinator {
         if !self.status.running || self.status.run_id != run_id {
             return false;
         }
-        self.status.running = false;
-        self.status.finished_at_unix = now_unix;
-        if aborted {
-            self.status.aborted = true;
-            self.status.stage = ScanStage::Cancelled;
-        } else if let Some(msg) = err {
-            (self.status.error_code, self.status.error) = run_failure(err_code, &msg);
-            self.status.stage = ScanStage::Failed;
-        } else {
+        if close_run(run_fields!(self.status), err_code, err, aborted, now_unix) {
             self.status.stage = ScanStage::Done;
         }
         true

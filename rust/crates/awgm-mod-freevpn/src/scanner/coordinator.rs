@@ -137,29 +137,23 @@ impl ScanCoordinator {
         if self.status.run_id != run_id || !self.status.running {
             return false;
         }
-        self.status.running = false;
-        self.status.finished_at_unix = now_unix;
-        if aborted {
-            self.status.aborted = true;
-            self.status.stage = ScanStage::Cancelled;
-        } else if let Some(msg) = err {
-            (self.status.error_code, self.status.error) = run_failure(err_code, &msg);
-            self.status.stage = ScanStage::Failed;
-        } else if !self.status.error.is_empty() {
-            self.status.stage = ScanStage::Failed;
-        } else if self.status.hits.is_empty()
-            && let Some(fallback) = self.masks.winner().fallback.clone()
-        {
-            let err = FreeVpnError::NoWorkingAttempt(
-                "отвечают только серверы пропускаемых площадок".to_owned(),
-            );
-            self.status.error_code = err.code().to_owned();
-            self.status.error = err.to_string();
-            self.status.fallback_hit = Some(fallback);
-            self.status.awg = self.masks.winner().awg.clone();
-            self.status.stage = ScanStage::Failed;
-        } else {
-            self.status.stage = ScanStage::Done;
+        if close_run(run_fields!(self.status), err_code, err, aborted, now_unix) {
+            if !self.status.error.is_empty() {
+                self.status.stage = ScanStage::Failed;
+            } else if self.status.hits.is_empty()
+                && let Some(fallback) = self.masks.winner().fallback.clone()
+            {
+                let err = FreeVpnError::NoWorkingAttempt(
+                    "отвечают только серверы пропускаемых площадок".to_owned(),
+                );
+                self.status.error_code = err.code().to_owned();
+                self.status.error = err.to_string();
+                self.status.fallback_hit = Some(fallback);
+                self.status.awg = self.masks.winner().awg.clone();
+                self.status.stage = ScanStage::Failed;
+            } else {
+                self.status.stage = ScanStage::Done;
+            }
         }
         self.active_scan_key = None;
         true

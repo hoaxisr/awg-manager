@@ -26,6 +26,15 @@ use crate::warp::{
     valid_ipv4_endpoint, validate_awg_params, validate_scan_iface_name,
 };
 
+// Макрос — выше модулей: они видят только объявленное до них.
+/// [`RunFields`] из статуса скана или `find-junk`.
+macro_rules! run_fields {
+    ($status:expr) => {{
+        let s = &mut $status;
+        (&mut s.running, &mut s.finished_at_unix, &mut s.aborted, &mut s.stage, &mut s.error_code, &mut s.error)
+    }};
+}
+
 mod mask;
 mod request;
 mod coordinator;
@@ -140,10 +149,35 @@ pub fn bound_scan_error(raw: &str) -> String {
     trimmed[..end].to_owned()
 }
 
-/// Код и текст отказавшего прогона; без кода движка — `upstream`.
-fn run_failure(err_code: Option<&str>, msg: &str) -> (String, String) {
-    let code = err_code.unwrap_or_else(|| FreeVpnError::Upstream(String::new()).code());
-    (code.to_owned(), bound_scan_error(msg))
+/// Поля статуса прогона, которыми он закрывается: идёт ли, когда кончился, отменён ли, стадия, код и
+/// текст отказа.
+type RunFields<'a> = (
+    &'a mut bool,
+    &'a mut i64,
+    &'a mut bool,
+    &'a mut ScanStage,
+    &'a mut String,
+    &'a mut String,
+);
+
+/// Прогон кончился: отмена и отказ движка (без его кода — `upstream`) решают стадию сразу. `true` — не
+/// было ни того ни другого, итог определяет вызывающий.
+fn close_run(run: RunFields<'_>, err_code: Option<&str>, err: Option<String>, aborted: bool, now_unix: i64) -> bool {
+    let (running, finished_at_unix, was_aborted, stage, error_code, error) = run;
+    *running = false;
+    *finished_at_unix = now_unix;
+    if aborted {
+        *was_aborted = true;
+        *stage = ScanStage::Cancelled;
+    } else if let Some(msg) = err {
+        let code = err_code.unwrap_or_else(|| FreeVpnError::Upstream(String::new()).code());
+        *error_code = code.to_owned();
+        *error = bound_scan_error(&msg);
+        *stage = ScanStage::Failed;
+    } else {
+        return true;
+    }
+    false
 }
 
 /// Блок параметров обфускации во входе `stdin` сканера `awgm-warpscout`.
