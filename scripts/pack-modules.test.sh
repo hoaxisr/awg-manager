@@ -4,6 +4,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEVKIT="$ROOT/rust/target/debug/awgm-devkit"
+. "$ROOT/scripts/lib/fake-elf.sh"
 [[ -x "$DEVKIT" ]] || { echo "нет $DEVKIT: cargo build --manifest-path rust/Cargo.toml -p awgm-devkit" >&2; exit 1; }
 mkdir -p "$HOME/.cache"
 T="$(mktemp -d "$HOME/.cache/awgm-pack-test.XXXXXX")"
@@ -50,12 +51,15 @@ elf() { # $1 = arch или порча mipsel, $2 = файл, $3 = байт по�
         big-endian) h='\x01\x02\x01\0\0\0\0\0\0\0\0\0\x02\0\x08\0' ;;
         no-magic) magic='\x7fELG' h='\x01\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\x08\0' ;;
     esac
-    { printf "$magic$h" && head -c "$3" "$DEVKIT"; } >"$2"
+    # Нули до конца заголовка: без таблицы сегментов, чтобы readelf его разобрал.
+    { printf "$magic$h" && head -c 44 /dev/zero && head -c "$3" "$DEVKIT"; } >"$2"
 }
 
 # foo — с исполнителем и страницами (в них ссылки: архив их нести не может), bar — один бинарь.
 mkdir -p "$R/scripts" "$BINS/bin"
 cp "$ROOT/scripts/pack-modules.sh" "$ROOT/scripts/version.sh" "$R/scripts/"
+mkdir "$R/scripts/lib"
+cp "$ROOT/scripts/lib/elf.sh" "$R/scripts/lib/"
 echo 9.8.7 >"$R/VERSION"
 manifest foo '[{"name": "exec", "path": "bin/foo-exec"}]' '["/foo"]'
 manifest bar '[]' '[]'
@@ -160,6 +164,13 @@ for bad in mips aarch64 x86_64 class64 big-endian no-magic empty short missing; 
         refused "$bad: $f" "$want" "$T/out3" bar foo
         cp "$T/good" "$BINS/$f"
     done
+done
+# Динамический бинарь — отказ. Мутация: не звать elf_static в pack-modules.sh → принят, красный.
+for f in awgm-mod-foo bin/foo-exec; do
+    cp "$BINS/$f" "$T/good"
+    fake_elf mipsel "$BINS/$f" dynamic
+    refused "динамический $f" "$f: dynamic binary" "$T/out3" bar foo
+    cp "$T/good" "$BINS/$f"
 done
 for a in mips aarch64 x86_64; do
     mkdir "$T/bins-$a"
