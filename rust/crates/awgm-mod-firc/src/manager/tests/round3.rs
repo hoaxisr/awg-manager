@@ -439,10 +439,11 @@ async fn b40_adopt_recovery_crash_with_initial_disabled_keeps_flag_and_marker() 
     }
 }
 
-// B55/B25: подтверждённое отсутствие пакета позволяет disable/return
-// освободить право без --release.
+// B25/B36/B40: пакета нет — вместе с ним нет ни fircd, ни S99firc: disable и
+// return освобождают право без --release, return не зовёт службу и не
+// оставляет ошибки.
 #[tokio::test]
-async fn b55_absent_package_frees_right_without_release_on_disable_and_return() {
+async fn b40_absent_package_frees_right_without_release_on_disable_and_return() {
     let fx = Fx::owner_awgm("disable-absent").await;
     fx.set_holder(Some("firc"));
     fx.remove_package();
@@ -458,14 +459,14 @@ async fn b55_absent_package_frees_right_without_release_on_disable_and_return() 
     fx.return_to_user().await.expect("return без пакета");
     fx.assert_user_marker_cleared("return-absent");
     assert!(!fx.args_log.exists(), "подтверждённо отсутствующий пакет — без --release");
-    assert_eq!(fx.s99_service().last().map(String::as_str), Some("started"));
+    assert_eq!(fx.manager.snapshot().last_error, None);
 }
 
-// B55/B25: unsupported-версия, ошибка чтения состояния пакета и отсутствие
+// B40/B25: unsupported-версия, ошибка чтения состояния пакета и отсутствие
 // бинаря при установленном пакете не считаются подтверждённым отсутствием:
 // --release обязателен, при отказе право остаётся FIRC.
 #[tokio::test]
-async fn b55_unconfirmed_absence_never_skips_release() {
+async fn b40_unconfirmed_absence_never_skips_release() {
     // Неподдерживаемая версия.
     let fx = Fx::owner_awgm("unsupported-release").await;
     fx.control("0.9.2-1");

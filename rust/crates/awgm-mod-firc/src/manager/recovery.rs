@@ -24,28 +24,22 @@ impl Manager {
         match self.pending() {
             None => Ok(()),
             Some(Pending::Adopt | Pending::AdoptStarted) => {
-                self.recover_adopt_impl(deadline, true, false)
+                self.recover_adopt_impl(deadline, true)
             }
-            Some(Pending::Return) => self.recover_return_impl(deadline, false),
+            Some(Pending::Return) => self.recover_return_impl(deadline),
         }
     }
 
     /// Хук удаления: вернуть FIRC пользователю и восстановить незавершённую передачу.
     pub(crate) fn uninstall_owner(&self, deadline: Instant) -> Result<(), RecoveryFailure> {
-        match self.pending() {
-            Some(Pending::Adopt | Pending::AdoptStarted) => {
-                self.recover_adopt_impl(Some(deadline), true, true)
-            }
-            Some(Pending::Return) => self.recover_return_impl(Some(deadline), true),
-            None if self.store.get().owner != Owner::Awgm => Ok(()),
-            None => {
-                let exclusive = self.exclusive().map_err(RecoveryFailure::incomplete)?;
-                let right_held = holder_is_firc(&exclusive);
-                self.set_pending_return()
-                    .map_err(RecoveryFailure::incomplete)?;
-                self.run_return_from(Some(deadline), right_held, false, true)
-            }
+        if self.pending().is_some() || self.store.get().owner != Owner::Awgm {
+            return self.recover_pending(Some(deadline));
         }
+        let exclusive = self.exclusive().map_err(RecoveryFailure::incomplete)?;
+        let right_held = holder_is_firc(&exclusive);
+        self.set_pending_return()
+            .map_err(RecoveryFailure::incomplete)?;
+        self.run_return_from(Some(deadline), right_held, false)
     }
 
     fn budget(base: Duration, deadline: Option<Instant>) -> Duration {
@@ -56,7 +50,6 @@ impl Manager {
         &self,
         deadline: Option<Instant>,
         start_service: bool,
-        skip_absent: bool,
     ) -> Result<(), RecoveryFailure> {
         let pending = self.pending();
         let requires_release = matches!(pending, Some(Pending::AdoptStarted));
@@ -96,12 +89,7 @@ impl Manager {
                 .map_err(RecoveryFailure::incomplete)?;
         }
         let attempt = if start_service && !initial_disabled {
-            self.recover_standalone_attempt(
-                deadline,
-                skip_absent,
-                true,
-                Some("recover-adopt:start"),
-            )
+            self.recover_standalone_attempt(deadline, true, Some("recover-adopt:start"))
         } else {
             Ok(())
         };
@@ -111,7 +99,6 @@ impl Manager {
     pub(super) fn recover_return_impl(
         &self,
         deadline: Option<Instant>,
-        skip_absent: bool,
     ) -> Result<(), RecoveryFailure> {
         let right_held = if self.store.get().owner == Owner::Awgm {
             let exclusive = self.exclusive().map_err(RecoveryFailure::incomplete)?;
@@ -119,7 +106,7 @@ impl Manager {
         } else {
             false
         };
-        self.run_return_from(deadline, right_held, false, skip_absent)
+        self.run_return_from(deadline, right_held, false)
     }
 
     /// Общие шаги возврата: от остановки процесса до `S99firc restart` и снятия маркера.
@@ -129,7 +116,6 @@ impl Manager {
         deadline: Option<Instant>,
         right_held: bool,
         rollback_precommit: bool,
-        skip_absent: bool,
     ) -> Result<(), RecoveryFailure> {
         let flag_before = self.disabled_flag();
         if self.store.get().owner == Owner::Awgm {
@@ -212,12 +198,7 @@ impl Manager {
         }
 
         // Владелец уже пользователь: обратно в AWGM не откатываем (B36/B40).
-        let attempt = self.recover_standalone_attempt(
-            deadline,
-            skip_absent,
-            false,
-            Some("return:start"),
-        );
+        let attempt = self.recover_standalone_attempt(deadline, false, Some("return:start"));
         self.finish_after_service_attempt(attempt, "return:clear")
     }
 
@@ -263,11 +244,11 @@ impl Manager {
     fn recover_standalone_attempt(
         &self,
         deadline: Option<Instant>,
-        skip_absent: bool,
         still_starting_ok: bool,
         crash_point: Option<&'static str>,
     ) -> Result<(), RecoveryFailure> {
-        if skip_absent && self.package_confirmed_absent() {
+        // Вместе с пакетом удалён и S99firc: запускать нечего.
+        if self.package_confirmed_absent() {
             return Ok(());
         }
         let timeout = Self::budget(self.timings.start_standalone, deadline);

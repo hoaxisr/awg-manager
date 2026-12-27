@@ -219,7 +219,7 @@ impl Manager {
         let was_running = self.stop_owned_inner(self.timings.stop_operation)?;
         if was_running || right_held {
             *touched = true;
-            // B55: подтверждённое отсутствие пакета — освобождать нечего,
+            // B40: подтверждённое отсутствие пакета — освобождать нечего,
             // `--release` пропускается. Ошибка чтения/Unsupported/нет бинаря
             // пакета отсутствием не считаются.
             if !self.package_confirmed_absent()

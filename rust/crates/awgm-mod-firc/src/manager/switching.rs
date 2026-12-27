@@ -79,7 +79,7 @@ impl Manager {
 
     /// Выключить FIRC: остановить дочерний процесс, подтвердить `--release`
     /// и освободить право группы (B8, B25). Подтверждённое отсутствие пакета
-    /// позволяет освободить право без `--release` (B55).
+    /// позволяет освободить право без `--release` (B40).
     pub fn disable(&self) -> Result<(), Failure> {
         let _active = self.enter()?;
         let mut touched = false;

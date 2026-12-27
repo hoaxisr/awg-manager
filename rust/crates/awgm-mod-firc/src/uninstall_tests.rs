@@ -344,10 +344,10 @@ async fn b40_uninstall_pending_adopt_restores_initial_disabled_without_start() {
     }
 }
 
-// B55/B41: подтверждённо отсутствующий пакет пропускает --release и запуск
+// B40/B41: подтверждённо отсутствующий пакет пропускает --release и запуск
 // службы, но освобождает право при удалении модуля.
 #[tokio::test]
-async fn b55_uninstall_absent_package_frees_right_without_release_or_start() {
+async fn b40_uninstall_absent_package_frees_right_without_release_or_start() {
     let fx = Fx::new("un-absent-right", Owner::Awgm, None).await;
     crate::system::set_disabled(&fx.root).unwrap();
     fx.set_holder(Some("firc"));

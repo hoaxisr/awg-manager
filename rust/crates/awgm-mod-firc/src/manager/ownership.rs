@@ -107,7 +107,7 @@ impl Manager {
 
     fn adopt_rollback(&self, failure: Failure, restore_service: bool) -> Result<(), Failure> {
         let mut message = failure.message.clone();
-        if let Err(rollback) = self.recover_adopt_impl(None, restore_service, false) {
+        if let Err(rollback) = self.recover_adopt_impl(None, restore_service) {
             message = format!("{message}; откат: {}", rollback.failure.message);
         }
         Err(with_message(failure, message))
@@ -131,7 +131,7 @@ impl Manager {
         if matches!(self.pending(), Some(Pending::Return)) {
             *touched = true;
             return self
-                .recover_return_impl(None, false)
+                .recover_return_impl(None)
                 .map_err(|error| error.failure);
         }
         if self.owner() != Owner::Awgm {
@@ -146,7 +146,7 @@ impl Manager {
         self.set_pending_return()?;
         *touched = true;
         self.crash_if("return:pending");
-        self.run_return_from(None, right_held, true, false)
+        self.run_return_from(None, right_held, true)
             .map_err(|error| error.failure)
     }
 }

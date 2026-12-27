@@ -235,7 +235,9 @@ impl Fx {
 
     pub(super) fn remove_package(&self) {
         fs::remove_dir_all(self.root.join("opt/lib/opkg/info")).unwrap();
-        let _ = fs::remove_file(self.root.join("opt/bin/fircd"));
+        for file in ["opt/bin/fircd", "opt/etc/init.d/S99firc"] {
+            fs::remove_file(self.root.join(file)).unwrap();
+        }
     }
 
     pub(super) fn s99_mode(&self, mode: &str) {
