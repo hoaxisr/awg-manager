@@ -98,11 +98,10 @@
  },
  "Bridge0": {
   "id": "Bridge0",
+  "index": 0,
   "interface-name": "Home",
   "type": "Bridge",
   "description": "Home network",
-  "security-level": "private",
-  "global": false,
   "traits": [
    "Mac",
    "Ethernet",
@@ -112,11 +111,52 @@
    "EthernetIp",
    "Bridge"
   ],
+  "link": "up",
+  "connected": "yes",
   "state": "up",
+  "mtu": 1500,
+  "tx-queue-length": 0,
+  "admin-only": false,
+  "address": "192.168.0.1",
+  "mask": "255.255.255.0",
+  "uptime": 91661,
+  "global": false,
+  "security-level": "private",
+  "ipv6": {
+   "addresses": [
+    {
+     "address": "fe80::1",
+     "prefix-length": 64,
+     "proto": "KERNEL",
+     "valid-lifetime": "infinite"
+    }
+   ]
+  },
+  "mac": "02:00:00:00:00:01",
+  "auth-type": "none",
+  "bridge": {
+   "interface": [
+    {
+     "link": true,
+     "interface": "GigabitEthernet0/Vlan1"
+    },
+    {
+     "link": true,
+     "interface": "WifiMaster0/AccessPoint1"
+    },
+    {
+     "link": true,
+     "interface": "WifiMaster1/AccessPoint1"
+    }
+   ]
+  },
   "summary": {
    "layer": {
+    "conf": "running",
+    "link": "running",
     "ipv4": "running",
-    "conf": "running"
+    "ipv6": "disabled",
+    "ctrl": "running"
    }
   }
  },

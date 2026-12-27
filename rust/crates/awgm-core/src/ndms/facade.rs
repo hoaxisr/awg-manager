@@ -2491,7 +2491,8 @@ mod tests {
     async fn lan_address_is_bridge0() {
         let c = chan().await;
         let addr = async || c.r.ndms.lan_address().await;
-        assert_eq!(addr().await.unwrap(), None, "адреса в фикстуре нет");
+        c.f.set_iface("Bridge0", json!({"address": ""}));
+        assert_eq!(addr().await.unwrap(), None, "адреса у записи нет");
         c.f.rule("", Reply::FailList);
         assert!(addr().await.is_err());
         c.f.clear_rules();

@@ -466,7 +466,8 @@ fn fields(map: &mut Map, h: &Hook) {
             "ipv4" => i.ipv4 = h.level.clone(),
             _ => {}
         },
-        HookKind::IfIpChanged if !h.address.is_empty() => i.address = h.address.clone(),
+        // Хук приходит и об адресе IPv6; в списке же `address` — всегда IPv4.
+        HookKind::IfIpChanged if h.address.parse::<std::net::Ipv4Addr>().is_ok() => i.address = h.address.clone(),
         HookKind::IfIpChanged | HookKind::IfCreated | HookKind::IfDestroyed | HookKind::Time => {}
     }
 }

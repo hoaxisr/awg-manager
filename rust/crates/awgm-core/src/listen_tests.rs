@@ -78,7 +78,7 @@ pub(crate) async fn panel(address: &str) -> Panel {
 }
 
 /// Первый список роутер не отдал и дальше не отдаёт.
-async fn first_list_failed() -> Panel {
+pub(super) async fn first_list_failed() -> Panel {
     let p = unattached("127.0.0.2", None, free_port()).await;
     p.f.get_rule(LIST, Reply::Http { status: 500, detail: "" });
     assert!(p.ifaces.snapshot(Duration::ZERO).await.is_err());
@@ -159,9 +159,10 @@ fn listen_default_bridge0_loopback_2222() {
     let d = CoreData::default();
     assert_eq!((d.listen.port.get(), &d.listen.interfaces[..]), (2222, &["Bridge0".to_owned()][..]));
     assert_eq!(serde_json::to_value(&d).unwrap().get("listen"), None);
-    let map: Map = Arc::new(crate::ndms::ifaces::map_from_fixture(r#"{"Bridge0": {"id": "Bridge0", "address": "192.168.1.1", "security-level": "private"}}"#));
+    // Список роутера как есть.
+    let map: Map = Arc::new(crate::ndms::ifaces::map_from_fixture(KN1810));
     let (want, shut) = resolve(&d.listen, &map);
-    assert_eq!(want, ["127.0.0.1:2222", "192.168.1.1:2222"].map(|a| a.parse().unwrap()).into());
+    assert_eq!(want, ["127.0.0.1:2222", "192.168.0.1:2222"].map(|a| a.parse().unwrap()).into());
     assert!(shut.is_empty());
 }
 
@@ -231,6 +232,16 @@ async fn listen_follows_address_change_keeps_connections() {
     assert!(!closed(&stream), "поток оборван");
     p.chunks.send("next").unwrap();
     reads(&stream, "4\r\nnext\r\n").await;
+}
+
+// B3. Мутация: брать из хука и адрес IPv6 → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_ipv6_hook_keeps_listener() {
+    let p = panel("127.0.0.2").await;
+    p.address("Bridge0", "fe80::1");
+    settle().await;
+    assert_eq!(p.addresses().await, [p.at(1), p.at(2)]);
+    serves(p.at(2)).await;
 }
 
 // B3. Мутация: оставить слушатель → красный.
