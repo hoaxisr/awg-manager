@@ -1,0 +1,104 @@
+//! Команда `awgm-core cleanup`: снятие всего своего с роутера.
+
+use super::*;
+
+/// Удаление пакета (B26, Q4): модули — их хуками, метками и файлами, затем каталог модулей, скрипты
+/// хуков ядра, его токены и файл входа. Настройки остаются. Туннели и модули не запускаются. Прерванное
+/// доделывает повторный запуск.
+pub(super) async fn cleanup(a: CleanupArgs) -> Result<(), String> {
+    let lock = lock_core(&a.sys_root)?;
+    let components = under(&a.sys_root, COMPONENTS_XML);
+    let fw = firmware::read(&components);
+    if fw.is_none() {
+        log::warn(format_args!("версия прошивки не прочитана ({}): токены ядра в роутере не сняты", components.display()));
+    }
+    cleanup_with(&a.data_dir, &a.sys_root, ndms_config(&a.sys_root, a.rci, fw, lock)).await
+}
+
+/// Отказ одного шага остальные не держит: другого случая снять остаток может не быть. `Err` — шаг
+/// не вышел; отказы модулей и NDMS — только в журнале (П14).
+async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(), String> {
+    // До конца, а не до остановки канала: ядро, стартовавшее раньше, осталось бы без скриптов хуков
+    // и токена.
+    let _lock = cfg.spool.clone();
+    let store = load_core(data_dir)?;
+    let dir = under(root, MODULES_DIR);
+    let mut failed = Vec::new();
+    let (found, read) = match disk::find(&dir) {
+        Ok(f) => (f, true),
+        Err(e) => {
+            failed.push(format!("каталог модулей {}: {e}", dir.display()));
+            (Vec::new(), false)
+        }
+    };
+    let reg = Registry::new(found)?;
+    let bus = bus::Bus::new("cleanup".to_owned());
+    let exclusive = Exclusive::new(store.clone(), bus.clone(), root.to_owned(), reg.clone());
+    let (ndm, ndmc, fw) = (cfg.ndm_dir.clone(), cfg.rci.ndmc.clone(), cfg.rci.firmware);
+    // Без хуков: события здесь никто не ждёт, а отказ spool или скриптов отменил бы удаление.
+    let ndms = facade::connect(cfg);
+    let paths = Paths { run: under(root, RUN_DIR), data: data_dir.join("modules"), fetch: fetch_bin()? };
+    let run = paths.run.clone();
+    let (cs_path, data) = (paths.run.join(CORE_SOCK_FILE), paths.data.clone());
+    let auth_file = paths.run.join(AUTH_FILE);
+    failed.extend(auth::session::remove(&auth_file).err().map(|e| format!("{}: {e}", auth_file.display())));
+    let listener = coresock::bind(&paths.run);
+    let modules = module::spawn(reg, paths, bus.clone(), None, Boot::Held);
+    // Закрыть порт можно и без WAN, а открывать здесь некому.
+    let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), under(root, "/proc"), tokio::sync::watch::channel(tunnel::wan::Wans::default()).1);
+    // Без `start`: здесь только снимают, вход не занимается.
+    let ingress = Ingress::new(ingress::ADDR, ingress::MAX_CONNS, modules.clone());
+    let nginx = Nginx::new(root.to_owned(), run, Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
+    let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), under(root, "/proc"), ingress, nginx);
+    let cs = match listener {
+        Ok(cl) => {
+            let r = coresock::router(CoreSock { tunnels: None, ndms: ndms.clone(), store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
+            Some(Server::spawn(|rx| coresock::serve(cl, r, async move {
+                let _ = rx.await;
+            })))
+        }
+        // Хук, которому ядро нужно, откажет сам.
+        Err(e) => {
+            failed.push(e);
+            None
+        }
+    };
+    // Каталог выпуска и помощник — для установки: её здесь нет.
+    let icfg = install::Cfg { modules: dir.clone(), ndm: ndm.clone(), data, catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space: disk::free_space };
+    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ports, publications, ndms: ndms.clone(), bus };
+    let refused: BTreeSet<_> = install::remove_all(&ctx).await.into_iter().map(|(n, _)| n).collect();
+    if let Some(cs) = cs {
+        failed.extend(stop_core_sock(cs, &cs_path, Instant::now() + HTTP_DRAIN_BOUND).await.err());
+    }
+    // Под маску файлов попадают и скрипты панели 2.x (`51-awgm-tunnel-fw.sh`): рядом с 3.0 они лишние.
+    failed.extend(install::unmark_all(&ctx).await.err().map(|e| format!("хуки модулей: {}", e.message)));
+    if read {
+        let left = tokio::task::spawn_blocking(move || disk::remove_modules(&dir)).await.unwrap_or_else(|e| vec![e.into()]);
+        if left.is_empty() {
+            // Модулей больше нет — права тоже. После каталога: на полном `/opt` место для записи
+            // `core.json` освобождает он.
+            failed.extend(exclusive.forget_all().await.into_iter().map(|(n, e)| format!("право модуля {n}: {}", e.text())));
+        }
+        failed.extend(left.into_iter().map(|e| format!("каталог модулей {e}")));
+        for n in refused.iter().filter(|n| ctx.cfg.modules.join(n.as_str()).symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound)) {
+            log::info(format_args!("модуль {n}: файлы удалены, несмотря на отказ"));
+        }
+    }
+    // Снятое прежним `cleanup`, который прервали до сохранения, иначе вернулось бы с перезагрузкой.
+    ndms.saver().request();
+    if ndms.close().await.is_err() {
+        failed.push("конфигурация NDMS могла не попасть во флеш (причина — выше)".to_owned());
+    }
+    failed.extend(blocking(move || hooks::remove(&ndm)).await.err().map(|e| format!("скрипты хуков ndm: {e}")));
+    // Последними: с токеном идёт и сохранение.
+    if let Some(ndmc) = ndmc.filter(|_| fw.is_some_and(|f| f.supports_token())) {
+        for desc in [TOKEN_DESCRIPTION, CLI_TOKEN_DESCRIPTION] {
+            failed.extend(token::revoke_all(&*ndmc, desc).await);
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(escape(&failed.join("; "))) }
+}
+
+#[cfg(test)]
+#[path = "cleanup_tests.rs"]
+mod tests;

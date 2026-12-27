@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MenuItem, ModuleRow, ModuleState } from '$lib/api/coreModules';
 import { locale } from '$lib/i18n';
+import { rustSource } from '$lib/test-utils/rustSource';
 import { NAV_SECTIONS, activeNavItem, buildMenu, navTitle } from './navMenu';
 
 const both = (ru: string, en = ru) => ({ ru, en });
@@ -32,7 +32,7 @@ afterEach(() => locale.set('ru'));
 
 describe('navMenu', () => {
 	it('menu_sections_match_manifest_enum', () => {
-		const rust = readFileSync('../rust/crates/awgm-proto/src/manifest.rs', 'utf8');
+		const rust = rustSource('awgm-proto/src/manifest.rs');
 		const body = /pub enum ShellSection \{([^}]*)\}/.exec(rust)![1];
 		const ids = body.split(',').map((v) => v.trim().toLowerCase()).filter(Boolean);
 		expect(NAV_SECTIONS.map((s) => s.id)).toEqual(ids);

@@ -12,7 +12,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
 use axum::response::Response;
-use serde_json::Value;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tower::ServiceExt;
 
@@ -26,10 +28,10 @@ use crate::module::disk::empty_catalog;
 use crate::module::exclusive::Exclusive;
 use crate::module::install::Installer;
 use crate::module::{Modules, Registry};
-use crate::ndms::hooks::{Hook, HookKind};
+use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};
 use crate::sys::sampler::Sampler;
-use crate::tunnel::supervisor::Tunnels;
-use crate::tunnel::world::World;
+use crate::tunnel::supervisor::{self, Tunnels};
+use crate::tunnel::world::{World, test_world};
 
 /// Прод-часть файла без комментариев: до тестового модуля (`#[cfg(test)]`, за которым
 /// строка `… mod tests {`), а не до первого `#[cfg(test)]` — в main.rs он стоит у
@@ -233,6 +235,31 @@ pub(crate) fn publications_over(w: &World, modules: Modules) -> crate::module::p
     let root = w.proc.join("no-nginx");
     let nginx = crate::sys::nginx::Nginx::new(root.clone(), root, std::sync::Arc::new(crate::sys::exec::Recorder::default()));
     crate::module::publications::Publications::new(w.store.clone(), w.bus.clone(), w.ndms.clone(), modules, w.proc.clone(), ingress, nginx)
+}
+
+/// `core.json` из `seed`, мир на `FakeNdms` и туннели с каналом хуков.
+pub(crate) async fn tunnels_on(f: &FakeNdms, d: &TmpDir, seed: Option<Value>) -> (World, mpsc::Sender<Hook>, Tunnels) {
+    if let Some(v) = seed {
+        std::fs::write(d.join("core.json"), v.to_string()).unwrap();
+    }
+    let (w, _rec, _dns, _wg) = test_world(f, d).await;
+    let (hooks, rx) = mpsc::channel(HOOKS_CAP);
+    let t = supervisor::spawn(w.clone(), rx, Box::new(std::fs::File::open("/dev/urandom").unwrap()), || 1);
+    (w, hooks, t)
+}
+
+/// `interface` тела создания туннеля.
+pub(crate) fn tunnel_interface(private_key: &str) -> Value {
+    json!({"privateKey": private_key, "addresses": ["10.0.0.2/32"], "mtu": 1420, "dns": [],
+        "awg": {"qlen": 0, "jc": 0, "jmin": 0, "jmax": 0, "s1": 0, "s2": 0, "s3": 0, "s4": 0,
+                "h1": "", "h2": "", "h3": "", "h4": ""}})
+}
+
+/// Статус и тело ответа текстом.
+pub(crate) async fn status_text<B: hyper::body::Body<Error: std::fmt::Debug>>(resp: hyper::Response<B>) -> (hyper::StatusCode, String) {
+    let status = resp.status();
+    let b = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(b.to_vec()).unwrap())
 }
 
 /// Вход в мире теста: файлы — в `dir`, баз Entware нет.
