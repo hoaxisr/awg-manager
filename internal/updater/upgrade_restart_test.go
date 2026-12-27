@@ -45,7 +45,7 @@ func newUpgradeBench(t *testing.T) *upgradeBench {
 	b.write(b.ipk, "ipk")
 	b.write(b.bin, versionScript(oldVersion))
 
-	src, err := os.ReadFile("testdata/S99awg-manager-2x") // пакет 3.0 несёт свой S99, этот — от 2.x
+	src, err := os.ReadFile("../../scripts/testdata/pkg/2.x/S99awg-manager") // пакет 3.0 несёт свой S99, этот — от 2.22.2
 	if err != nil {
 		t.Fatal(err)
 	}
