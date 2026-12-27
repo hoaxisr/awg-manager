@@ -1,0 +1,166 @@
+//! `GET /state` и `GET /targets`.
+
+use awgm_proto::fail::Fail;
+use axum::extract::State;
+use axum::response::Json;
+use serde::Serialize;
+
+use crate::autoswap::{Auto, LastAttempt};
+use crate::data::{HISTORY_MAX, ModuleData, SwapRecord};
+use crate::get_warp::GetWarpStatus;
+use crate::proton::PublicProtonAccount;
+use crate::proton_http::{PROTON_CLOCK_HINT, PROTON_ERR_CLOCK_SKEW, PROTON_ERR_NEED_KEY};
+use crate::scanner::{FindJunkStatus, ScanStatus};
+use crate::warp::{FreeVpnConfig, PublicWarpAccount, TargetMode, TargetsSnapshot, WarpAccount};
+use super::require_ready;
+use super::st::St;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicTunnelAccount {
+    tunnel_mode: TargetMode,
+    tunnel_id: String,
+    account: PublicWarpAccount,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct StateOut {
+    account: Option<PublicWarpAccount>,
+    /// Cloudflare не подтвердил смену ключа: на его стороне может стоять уже новый.
+    pub(super) key_change_unconfirmed: bool,
+    tunnel_accounts: Vec<PublicTunnelAccount>,
+    config: FreeVpnConfig,
+    owned: Vec<String>,
+    fetch_available: bool,
+    scanner: ScanStatus,
+    find_junk: FindJunkStatus,
+    get_warp: GetWarpStatus,
+    scanner_available: bool,
+    ready: bool,
+    proton: Option<PublicProtonAccount>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_error: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_error_code: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_move_error: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    proton_move_error_code: String,
+    autoswap: Vec<AutoswapOut>,
+}
+
+/// Автоподмена одного своего туннеля WARP.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AutoswapOut {
+    tunnel_id: String,
+    enabled: bool,
+    phase: &'static str,
+    /// Через сколько серий провалов следующий поиск; нет — туннель не лежит, поиск уже идёт либо искать
+    /// нечем.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_in: Option<u32>,
+    /// Когда поставлен нынешний сервер, секунды Unix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<u64>,
+    /// Смен за всё время.
+    total: u32,
+    /// Последние смены, новые — первыми.
+    swaps: Vec<SwapRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_attempt: Option<LastAttempt>,
+}
+
+/// `None` — у туннеля автоподмены нет: он чужой либо не WARP.
+pub(super) fn autoswap_out(data: &ModuleData, auto: &Auto, id: &str) -> Option<AutoswapOut> {
+    let server = auto.own.get(id)?;
+    let log = data.swaps.get(id);
+    Some(AutoswapOut {
+        tunnel_id: id.to_owned(),
+        enabled: !data.autoswap_off.contains(id),
+        phase: auto.book.phase(id),
+        next_in: auto.book.next_in(id),
+        since: data.server_since(id, server),
+        total: log.map_or(0, |l| l.total),
+        // `unsure` — внутреннее: следующее чтение туннеля решит, есть ли запись.
+        swaps: log
+            .map(|l| {
+                let last = l.items.iter().rev().take(HISTORY_MAX);
+                last.map(|r| SwapRecord { unsure: false, ..r.clone() }).collect()
+            })
+            .unwrap_or_default(),
+        last_attempt: auto.last.get(id).cloned(),
+    })
+}
+
+pub(super) async fn state_get(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
+    require_ready(&st)?;
+    let data = st.data();
+    let now = st.proton_rt.now_unix();
+    let (
+        mut proton_error_code,
+        mut proton_error,
+        mut proton_move_error_code,
+        mut proton_move_error,
+    ) = st.proton_rt.errors();
+    if let Some(p) = &data.proton {
+        if !p.need_key.is_empty() {
+            proton_error = p.need_key.clone();
+            proton_error_code = PROTON_ERR_NEED_KEY.to_owned();
+        } else if (proton_error_code == PROTON_ERR_CLOCK_SKEW || proton_error == PROTON_CLOCK_HINT)
+            && !p.is_expired(now)
+        {
+            proton_error.clear();
+            proton_error_code.clear();
+        }
+        if p.old_keys.is_empty() {
+            proton_move_error.clear();
+            proton_move_error_code.clear();
+        }
+    } else {
+        proton_error.clear();
+        proton_error_code.clear();
+        proton_move_error.clear();
+        proton_move_error_code.clear();
+    }
+    let autoswap = {
+        let auto = st.auto();
+        auto.own.keys().filter_map(|id| autoswap_out(&data, &auto, id)).collect()
+    };
+    let out = StateOut {
+        account: data.account.as_ref().map(WarpAccount::to_public),
+        key_change_unconfirmed: data.pending_key.is_some(),
+        tunnel_accounts: data
+            .tunnel_accounts
+            .iter()
+            .map(|ta| PublicTunnelAccount {
+                tunnel_mode: ta.tunnel_mode,
+                tunnel_id: ta.tunnel_id.clone(),
+                account: ta.account.to_public(),
+            })
+            .collect(),
+        config: data.config,
+        owned: data.owned,
+        fetch_available: st.fetch.is_available(),
+        scanner: st.scanner.scan_status(),
+        find_junk: st.scanner.find_junk_status(),
+        get_warp: st.scanner.get_warp_status(),
+        scanner_available: st.scanner.is_available(),
+        ready: true,
+        proton: data.proton.as_ref().map(|p| p.to_public(now)),
+        proton_error,
+        proton_error_code,
+        proton_move_error,
+        proton_move_error_code,
+        autoswap,
+    };
+    Ok(Json(out))
+}
+
+pub(super) async fn targets_get(State(st): State<St>) -> Result<Json<TargetsSnapshot>, Fail> {
+    require_ready(&st)?;
+    let data = st.data();
+    let snapshot = st.snapshot_with_routes(&data).await?;
+    Ok(Json(snapshot.into_targets_snapshot()))
+}
