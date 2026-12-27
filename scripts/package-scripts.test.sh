@@ -91,6 +91,9 @@ postinst_cases() {
     has "$OUT" "$R/$S99 start" "postinst: команда повтора"
     fresh; FAIL=status; run ctl/postinst configure
     eq "postinst: отказ status" "$RC" 0
+    fresh; rm "$R/$S99"; run ctl/postinst configure
+    eq "postinst: нет S99" "$RC $(calls)" "0 logger -t awgm-core -p daemon.err install incomplete: no $R/$S99;"
+    has "$OUT" "opkg install --force-reinstall awg-manager" "postinst: нет S99"
 }
 
 prerm_cases() {

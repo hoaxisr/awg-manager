@@ -2,7 +2,14 @@
 
 # Код всегда 0: пакет остаётся установленным и при отказе старта.
 S99=/opt/etc/init.d/S99awg-manager
-if "$S99" start; then
+if [ ! -x "$S99" ]; then
+    # Кончилось место, битый архив: opkg и тогда выходит с 0, считая пакет установленным,
+    # поэтому обычный `opkg install` ничего бы не сделал.
+    echo ""
+    echo "awg-manager распакован не полностью. Проверьте место на /opt и поставьте заново:"
+    echo "  opkg install --force-reinstall awg-manager"
+    logger -t awgm-core -p daemon.err "install incomplete: no $S99"
+elif "$S99" start; then
     "$S99" status
 else
     echo ""
