@@ -55,7 +55,7 @@ elf() { # $1 = arch или порча mipsel, $2 = файл, $3 = байт по�
 
 # foo — с исполнителем и страницами (в них ссылки: архив их нести не может), bar — один бинарь.
 mkdir -p "$R/scripts" "$BINS/bin"
-cp "$ROOT/scripts/pack-modules.sh" "$R/scripts/"
+cp "$ROOT/scripts/pack-modules.sh" "$ROOT/scripts/version.sh" "$R/scripts/"
 echo 9.8.7 >"$R/VERSION"
 manifest foo '[{"name": "exec", "path": "bin/foo-exec"}]' '["/foo"]'
 manifest bar '[]' '[]'
@@ -201,6 +201,18 @@ echo x >"$long"
 mkdir "$T/out4"
 refused "упавший tar" 'file name is too long' "$T/out4" bar foo
 rm "$long"
+
+# version_from_env (package.md B1): версия из окружения, а не из файла; в имени файла её нет (GitHub
+# переименовывает вложения с `~`), адрес в каталоге указывает на лежащий архив.
+# Мутации: версия мимо version.sh → 9.8.7; версия в имени архива → другой состав каталога.
+(export AWGM_VERSION='3.0.0~beta1+r5' && pack --out "$T/env" bar) || fail "версия из окружения"
+eq "версия из окружения: состав" "$(ls -A "$T/env" | tr '\n' ' ')" "bar-mipsel.meta bar-mipsel.tar.zst bar.manifest.json "
+tar --zstd -xOf "$T/env/bar-mipsel.tar.zst" ./manifest.json >"$T/x.json"
+eq "версия из окружения: манифест" "$(jq -r .version "$T/x.json")" '3.0.0~beta1+r5'
+cat_json="$("$DEVKIT" catalog --version '3.0.0~beta1+r5' --base-url "file://$T/env" "$T/env" 2>"$LOG")" || fail "каталог беты"
+eq "каталог беты: версия" "$(jq -r .version <<<"$cat_json")" '3.0.0~beta1+r5'
+url="$(jq -r '.modules[0].archives.mipsel.url' <<<"$cat_json")"
+[[ -f "${url#file://}" ]] || fail "адрес каталога не указывает на архив: $url"
 
 # Devkit по умолчанию: нет — отказ с командой сборки, есть — берётся он.
 if run --arch mipsel --bins "$BINS" --out "$T/out5" bar; then fail "упаковано без awgm-devkit"; fi
