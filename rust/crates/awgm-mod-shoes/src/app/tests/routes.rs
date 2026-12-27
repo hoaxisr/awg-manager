@@ -43,16 +43,7 @@ async fn b61_what_a_failed_write_may_have_added_is_removed() {
 // them failed.
 #[tokio::test]
 async fn b61_a_failed_addition_does_not_repeat_the_removals() {
-    let mut h = H::holder().await;
-    h.store(&one_list());
-    h.lists(&[("ads", &ranges(&["45.0.0.0/24"]), 0)]);
-    let router = Router::serve(&h);
-    router
-        .strange
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let m = h.started().await;
-    h.listed().await;
-    h.written(|s| s["ruleLists"][0]["ranges"] == 1).await;
+    let (mut h, router, m) = strange_router_with_list().await;
 
     router.broken.store(usize::MAX, std::sync::atomic::Ordering::SeqCst);
     h.lists(&[("ads", &ranges(&["45.0.2.0/24"]), 0)]);
@@ -69,16 +60,7 @@ async fn b61_a_failed_addition_does_not_repeat_the_removals() {
 // route stays recorded.
 #[tokio::test]
 async fn b61_a_refused_removal_does_not_hold_back_the_additions() {
-    let mut h = H::holder().await;
-    h.store(&one_list());
-    h.lists(&[("ads", &ranges(&["45.0.0.0/24"]), 0)]);
-    let router = Router::serve(&h);
-    router
-        .strange
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let m = h.started().await;
-    h.listed().await;
-    h.written(|s| s["ruleLists"][0]["ranges"] == 1).await;
+    let (mut h, router, m) = strange_router_with_list().await;
 
     // Somebody else removed it.
     router
@@ -289,4 +271,20 @@ async fn b61_routes_are_written_in_batches_between_commands() {
     let state = h.get("state").await.1;
     assert_eq!((&state["interface"], &state["pendingRoutes"]), (&Value::Null, &json!(0)));
     assert_eq!(m.stop().await, exit::OK);
+}
+
+/// Список `ads` из одного диапазона в таблице роутера, который на снятие
+/// отсутствующего маршрута отвечает ошибкой.
+async fn strange_router_with_list() -> (H, Router, Running) {
+    let mut h = H::holder().await;
+    h.store(&one_list());
+    h.lists(&[("ads", &ranges(&["45.0.0.0/24"]), 0)]);
+    let router = Router::serve(&h);
+    router
+        .strange
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let m = h.started().await;
+    h.listed().await;
+    h.written(|s| s["ruleLists"][0]["ranges"] == 1).await;
+    (h, router, m)
 }

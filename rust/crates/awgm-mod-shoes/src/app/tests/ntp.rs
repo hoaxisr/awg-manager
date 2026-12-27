@@ -8,10 +8,7 @@ use super::*;
 // convergence: red.
 #[tokio::test]
 async fn b68_enable_adds_the_time_servers() {
-    let mut h = H::new().await;
-    let clock = Clock::new(&h, &[]);
-    let m = h.started().await;
-    give_the_right(&h);
+    let (mut h, clock, m) = ready_to_enable(&[]).await;
     let (tx, mut at_write) = mpsc::unbounded_channel();
     let (data, fake) = (h.path("data/shoes.json"), h.fake.clone());
     h.fake.on("POST", "/ndms/write", move |r| {
@@ -50,15 +47,11 @@ async fn b68_the_users_time_servers_stay() {
         (vec![NTP[0]], &NTP[1..2]),
         (vec![NTP[1], NTP[0]], &[]),
     ] {
-        let h = H::new().await;
-        let clock = Clock::new(&h, &own);
-        let m = h.started().await;
-        give_the_right(&h);
+        let (h, clock, m) = ready_to_enable(&own).await;
         assert_eq!(h.post("enable", json!({})).await.0, 204);
         assert_eq!(clock.there(), [&own[..], added].concat());
         assert_eq!(owned_ntp(&h), json!(added));
-        assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
-        assert_eq!(clock.there(), own);
+        disable_leaves(&h, &clock, &own).await;
         assert_eq!(owned_ntp(&h), json!([]));
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -69,10 +62,7 @@ async fn b68_the_users_time_servers_stay() {
 // it under another key, a removal of all that is recorded: red.
 #[tokio::test]
 async fn b68_a_disable_removes_only_what_is_recorded_and_there() {
-    let h = H::new().await;
-    let clock = Clock::new(&h, &[]);
-    let m = h.started().await;
-    give_the_right(&h);
+    let (h, clock, m) = ready_to_enable(&[]).await;
     assert_eq!(h.post("enable", json!({})).await.0, 204);
     clock.set(&["ntp.example", NTP[1], NTP[2], "pool.example"]);
     assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
@@ -90,10 +80,7 @@ async fn b68_a_disable_removes_only_what_is_recorded_and_there() {
 // Mutation: the step in the convergence: red.
 #[tokio::test]
 async fn b68_only_an_enable_adds_time_servers() {
-    let mut h = H::new().await;
-    let clock = Clock::new(&h, &[]);
-    let m = h.started().await;
-    give_the_right(&h);
+    let (mut h, clock, m) = ready_to_enable(&[]).await;
     assert_eq!(h.post("enable", json!({})).await.0, 204);
     clock.set(&NTP[1..]);
     h.serving().await;
@@ -131,10 +118,7 @@ async fn b68_an_adding_that_failed_is_done_again() {
     let unanswered: fn(&H, &Clock) = |_, clock| clock.next_write(|_| silent());
     for fails in [unread, unanswered] {
         for (own, added) in [(vec![], &NTP[..]), (vec![NTP[0]], &NTP[1..2])] {
-            let mut h = H::new().await;
-            let clock = Clock::new(&h, &[]);
-            let m = h.started().await;
-            give_the_right(&h);
+            let (mut h, clock, m) = ready_to_enable(&[]).await;
             fails(&h, &clock);
             assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
             let state = h.serving().await;
@@ -148,11 +132,8 @@ async fn b68_an_adding_that_failed_is_done_again() {
             assert_eq!(clock.there(), [&own[..], added].concat());
             assert_eq!(owned_ntp(&h), json!(added));
             assert_eq!(h.get("state").await.1["lastError"], Value::Null);
-            let asked = h.count("GET /ndms/rci/ntp");
-            h.events(1).await;
-            assert_eq!(h.count("GET /ndms/rci/ntp"), asked);
-            assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
-            assert_eq!(clock.there(), own);
+            assert_not_asked_again(&h).await;
+            disable_leaves(&h, &clock, &own).await;
             assert_eq!(m.stop().await, exit::OK);
         }
     }

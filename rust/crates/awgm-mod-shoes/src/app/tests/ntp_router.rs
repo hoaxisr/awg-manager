@@ -145,3 +145,31 @@ impl Clock {
         });
     }
 }
+
+/// Модуль с роутером, у которого серверы времени `own`: право свободно.
+pub(super) async fn ready_to_enable(own: &[&str]) -> (H, Clock, Running) {
+    let h = H::new().await;
+    let clock = Clock::new(&h, own);
+    let m = h.started().await;
+    give_the_right(&h);
+    (h, clock, m)
+}
+
+/// Очередное событие не спрашивает роутер о серверах времени.
+pub(super) async fn assert_not_asked_again(h: &H) {
+    let asked = h.count("GET /ndms/rci/ntp");
+    h.events(1).await;
+    assert_eq!(h.count("GET /ndms/rci/ntp"), asked);
+}
+
+/// `disable` снимает все серверы времени и запись о них.
+pub(super) async fn disable_removes_all(h: &H, clock: &Clock) {
+    disable_leaves(h, clock, &[]).await;
+    assert_eq!(owned_ntp(h), json!([]));
+}
+
+/// `disable` оставляет на роутере только `left`.
+pub(super) async fn disable_leaves(h: &H, clock: &Clock, left: &[&str]) {
+    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
+    assert_eq!(clock.there(), left);
+}

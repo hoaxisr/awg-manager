@@ -86,8 +86,7 @@ async fn b63_routes_stay_when_shoes_dies_for_good() {
     let all = json!(["198.18.0.0/15", "203.0.113.0/24", "fc00::/18"]);
     assert_eq!(state["blocked"], all);
     assert!(router.table().contains(&routed(&["203.0.113.0"])[0]));
-    assert!(!h.route_changes(0).iter().any(|c| c.starts_with('-')));
-    assert_eq!(m.stop().await, exit::OK);
+    stop_with_nothing_removed(&h, m).await;
 }
 
 // B63: a list that was not read in this run keeps what an earlier one routed,
@@ -111,8 +110,7 @@ async fn b63_a_list_not_read_keeps_its_routes() {
     assert_eq!(state["lastError"]["ruleList"]["tag"], "ads");
     assert_eq!(state["blocked"], json!(["203.0.113.0/24", "45.0.0.0/24"]));
     assert_eq!(router.table(), routed(&["203.0.113.0", "45.0.0.0"]));
-    assert!(!h.route_changes(0).iter().any(|c| c.starts_with('-')));
-    assert_eq!(m.stop().await, exit::OK);
+    stop_with_nothing_removed(&h, m).await;
 }
 
 // B64: a disable removes the routes, then the interface.
@@ -231,5 +229,11 @@ async fn b65_the_state_names_what_is_not_routed() {
     assert_eq!(state["unrouted"][0]["rule"], 0);
     assert_eq!(state["unrouted"][0]["ranges"], json!(["1.0.0.0/8"]));
     assert_eq!(state["unrouted"][0]["code"], "dnsServer");
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+/// Ни один маршрут не снят; модуль останавливается.
+async fn stop_with_nothing_removed(h: &H, m: Running) {
+    assert!(!h.route_changes(0).iter().any(|c| c.starts_with('-')));
     assert_eq!(m.stop().await, exit::OK);
 }

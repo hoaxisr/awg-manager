@@ -63,11 +63,7 @@ async fn b59_b60_routes_follow_the_lists() {
 // routes away first.
 #[tokio::test]
 async fn b59_a_restart_keeps_the_routes_of_the_lists() {
-    let mut h = H::holder().await;
-    h.store(&one_list());
-    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
-    let m = h.started().await;
-    h.listed().await;
+    let (mut h, m) = H::with_list().await;
     h.written(|s| !s["ruleLists"][0].is_null()).await;
     assert_eq!(m.stop().await, exit::OK);
     let before = h.commands().len();
@@ -187,11 +183,7 @@ async fn b59_lists_that_stay_unread_are_asked_for_twice() {
 // Mutation: the stream left to its end: red.
 #[tokio::test]
 async fn b59_a_restart_by_the_module_lets_go_of_the_lists() {
-    let mut h = H::holder().await;
-    h.store(&one_list());
-    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
-    let m = h.started().await;
-    h.listed().await;
+    let (mut h, m) = H::with_list().await;
     std::fs::write(h.path("slow"), "").expect("written");
     let mut other = one_list();
     other["fakeIp"]["enabled"] = json!(true);

@@ -30,11 +30,7 @@ async fn b66_a_model_does_not_need_its_client() {
     let mut h = H::new().await;
     let m = h.started().await;
     while h.published.try_recv().is_ok() {}
-    std::fs::write(h.path("pause"), "").expect("written");
-    let client = h.ask("PUT", "model", &one_rule());
-    while !h.path("paused").exists() {
-        tokio::task::yield_now().await;
-    }
+    let client = model_at_check(&h).await;
     h.hang_up(client).await;
     std::fs::remove_file(h.path("paused")).expect("removed");
     assert_eq!(m.stop().await, exit::OK);
@@ -96,11 +92,7 @@ async fn b66_a_stop_does_not_leave_shoes_until_the_change_is_done() {
 async fn b66_a_stop_waits_for_a_change_that_has_begun() {
     let h = H::new().await;
     let m = h.started().await;
-    std::fs::write(h.path("pause"), "").expect("written");
-    let client = h.ask("PUT", "model", &one_rule());
-    while !h.path("paused").exists() {
-        tokio::task::yield_now().await;
-    }
+    let client = model_at_check(&h).await;
     m.stop.send(()).expect("runs");
     for _ in 0..3 {
         assert_eq!(h.get("state").await.0, 200);
@@ -122,4 +114,14 @@ async fn b66_a_stop_waits_for_a_change_that_has_begun() {
     });
     let line = answer.await.expect("no panic").expect("an answer");
     assert_eq!(line, "HTTP/1.1 204 No Content\r\n");
+}
+
+/// Отдаёт модель и ждёт, пока shoes не остановится на её проверке.
+async fn model_at_check(h: &H) -> UnixStream {
+    std::fs::write(h.path("pause"), "").expect("written");
+    let client = h.ask("PUT", "model", &one_rule());
+    while !h.path("paused").exists() {
+        tokio::task::yield_now().await;
+    }
+    client
 }

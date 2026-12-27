@@ -22,10 +22,7 @@ async fn b68_a_refused_adding_is_not_repeated_by_events() {
     let odd: fn(&Clock) -> Option<(u16, Value)> =
         |_| Some((500, json!({"code": "internal", "message": "no"})));
     for (refusal, left) in [(in_part, 1), (whole, 0), (odd, 0)] {
-        let mut h = H::new().await;
-        let clock = Clock::new(&h, &[]);
-        let m = h.started().await;
-        give_the_right(&h);
+        let (mut h, clock, m) = ready_to_enable(&[]).await;
         clock.refuse(refusal);
         assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
         h.written(|s| s["ready"] == true).await;
@@ -56,10 +53,7 @@ async fn b68_a_refused_adding_is_not_repeated_by_events() {
 // left as it is. Mutation: the mark taken off before each try: red.
 #[tokio::test]
 async fn b68_a_router_that_is_silent_costs_no_writes() {
-    let mut h = H::new().await;
-    let clock = Clock::new(&h, &[]);
-    let m = h.started().await;
-    give_the_right(&h);
+    let (mut h, clock, m) = ready_to_enable(&[]).await;
     let (status, no) = silent().expect("an answer");
     h.fake.rule("GET", "/ndms/rci/ntp", status, no);
     assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
@@ -91,23 +85,17 @@ async fn b68_what_a_failed_adding_left_is_recorded() {
         None
     });
     for (instead, own) in [(applied, vec![]), (another, vec![NTP[1]])] {
-        let mut h = H::new().await;
-        let clock = Clock::new(&h, &[]);
-        let m = h.started().await;
-        give_the_right(&h);
+        let (mut h, clock, m) = ready_to_enable(&[]).await;
         clock.next_write(instead);
         assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
         let ours: Vec<&str> = NTP.into_iter().filter(|s| !own.contains(s)).collect();
         assert_eq!(owned_ntp(&h), json!(ours));
         assert_eq!(h.data()["owned"]["ntpUnfinished"], Value::Null);
         assert_eq!(h.serving().await["lastError"], Value::Null);
-        let asked = h.count("GET /ndms/rci/ntp");
-        h.events(1).await;
-        assert_eq!(h.count("GET /ndms/rci/ntp"), asked);
+        assert_not_asked_again(&h).await;
         assert_eq!(owned_ntp(&h), json!(ours));
         assert_eq!(ntp_commands(&h).0.len(), 4);
-        assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
-        assert_eq!(clock.there(), own);
+        disable_leaves(&h, &clock, &own).await;
         assert_eq!(m.stop().await, exit::OK);
     }
 }
@@ -118,10 +106,7 @@ async fn b68_what_a_failed_adding_left_is_recorded() {
 // only: red.
 #[tokio::test]
 async fn b68_an_unfinished_adding_outlives_the_module() {
-    let h = H::new().await;
-    let clock = Clock::new(&h, &[]);
-    let m = h.started().await;
-    give_the_right(&h);
+    let (h, clock, m) = ready_to_enable(&[]).await;
     clock.next_write(|clock| {
         let (status, no) = silent().expect("an answer");
         clock.fake.rule("GET", "/ndms/rci/ntp", status, no);
@@ -144,10 +129,7 @@ async fn b68_an_unfinished_adding_outlives_the_module() {
 // and nothing is left to do. Mutation: the disable leaves it on: red.
 #[tokio::test]
 async fn b68_a_disable_ends_an_unfinished_adding() {
-    let h = H::new().await;
-    let clock = Clock::new(&h, &[]);
-    let m = h.started().await;
-    give_the_right(&h);
+    let (h, clock, m) = ready_to_enable(&[]).await;
     clock.next_write(|_| silent());
     assert_eq!(h.post("enable", json!({})).await.0, 204);
     assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
@@ -185,9 +167,7 @@ async fn b68_other_settings_are_no_time_servers() {
 
     assert_eq!(h.post("enable", json!({})).await.0, 204);
     assert_eq!(clock.there(), NTP);
-    assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
-    assert_eq!(clock.there(), Vec::<String>::new());
-    assert_eq!(owned_ntp(&h), json!([]));
+    disable_removes_all(&h, &clock).await;
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -212,10 +192,7 @@ async fn b68_an_unknown_form_changes_nothing() {
             "an object with status",
         ),
     ] {
-        let mut h = H::new().await;
-        let clock = Clock::new(&h, &[]);
-        let m = h.started().await;
-        give_the_right(&h);
+        let (mut h, clock, m) = ready_to_enable(&[]).await;
         h.fake.rule("GET", "/ndms/rci/ntp", 200, odd.clone());
         assert_eq!(h.post("enable", json!({})).await, (204, Value::Null));
         let state = h.serving().await;
@@ -242,10 +219,7 @@ async fn b68_an_unknown_form_changes_nothing() {
 // the answer, no removal without the right: red.
 #[tokio::test]
 async fn b68_what_a_disable_left_is_removed_later() {
-    let h = H::new().await;
-    let clock = Clock::new(&h, &[]);
-    let m = h.started().await;
-    give_the_right(&h);
+    let (h, clock, m) = ready_to_enable(&[]).await;
     let f = h.fake.clone();
     h.fake.on("DELETE", "/exclusive", move |_| {
         f.rule("GET", "/exclusive", 200, json!({"group": "routing"}));
@@ -261,9 +235,7 @@ async fn b68_what_a_disable_left_is_removed_later() {
     h.events(1).await;
     assert_eq!(clock.there(), Vec::<String>::new());
     assert_eq!(owned_ntp(&h), json!([]));
-    let asked = h.count("GET /ndms/rci/ntp");
-    h.events(1).await;
-    assert_eq!(h.count("GET /ndms/rci/ntp"), asked);
+    assert_not_asked_again(&h).await;
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -281,14 +253,10 @@ async fn b68_a_refused_removal_leaves_what_is_there_recorded() {
         (in_part, &NTP[..0]),
         (Box::new(|_: &Clock| refused_whole()), &NTP[..]),
     ] {
-        let h = H::new().await;
-        let clock = Clock::new(&h, &[]);
-        let m = h.started().await;
-        give_the_right(&h);
+        let (h, clock, m) = ready_to_enable(&[]).await;
         assert_eq!(h.post("enable", json!({})).await.0, 204);
         clock.next_write(instead);
-        assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
-        assert_eq!(clock.there(), left);
+        disable_leaves(&h, &clock, left).await;
         assert_eq!(owned_ntp(&h), json!(left));
 
         if left.is_empty() {
@@ -310,10 +278,7 @@ async fn b68_a_refused_removal_leaves_what_is_there_recorded() {
 #[tokio::test]
 async fn b68_a_disable_that_failed_keeps_the_time_servers() {
     for path in ["/ndms/interfaces", "/exclusive"] {
-        let h = H::new().await;
-        let clock = Clock::new(&h, &[]);
-        let m = h.started().await;
-        give_the_right(&h);
+        let (h, clock, m) = ready_to_enable(&[]).await;
         assert_eq!(h.post("enable", json!({})).await.0, 204);
         let no = json!({"code": "ndms_rejected", "message": "no"});
         h.fake.rule("DELETE", path, 502, no);
@@ -322,9 +287,7 @@ async fn b68_a_disable_that_failed_keeps_the_time_servers() {
         assert_eq!(owned_ntp(&h), json!(NTP));
 
         h.fake.rule("DELETE", path, 204, Value::Null);
-        assert_eq!(h.post("disable", json!({})).await, (204, Value::Null));
-        assert_eq!(clock.there(), Vec::<String>::new());
-        assert_eq!(owned_ntp(&h), json!([]));
+        disable_removes_all(&h, &clock).await;
         assert_eq!(m.stop().await, exit::OK);
     }
 }

@@ -77,10 +77,7 @@ impl H {
 // the one shoes runs. The next event reads it: here a refusal.
 #[tokio::test]
 async fn b45_an_unread_refusal_is_read_on_the_next_event() {
-    let mut h = H::holder().await;
-    h.store(&one_rule());
-    let m = h.started().await;
-    let (served, before) = h.served().await;
+    let (mut h, m, served, before) = one_rule_served().await;
     std::fs::write(h.path("reject"), REJECTED).expect("written");
     // The read before the signal gets its answer.
     std::fs::write(h.path("run/unread"), "1").expect("written");
@@ -103,20 +100,13 @@ async fn b45_an_unread_refusal_is_read_on_the_next_event() {
 // that the delay history is gone.
 #[tokio::test]
 async fn b45_an_unread_reload_is_read_on_the_next_event() {
-    let mut h = H::holder().await;
-    h.store(&one_rule());
-    let m = h.started().await;
-    let (served, before) = h.served().await;
+    let (mut h, m, served, before) = one_rule_served().await;
     std::fs::write(h.path("run/unread"), "1").expect("written");
     let state = h.reloaded(&other_rule()).await;
     assert_eq!(state["lastError"]["code"], "shoes.controller");
     assert_eq!(h.route_changes(before), Vec::<String>::new());
     h.events(1).await;
-    let state = h.written(|_| true).await;
-    assert_eq!(state["lastError"], Value::Null);
-    assert_ne!(state["applied"], served["applied"]);
-    let routes = [format!("-203.0.113.0/{C}"), format!("+198.51.100.0/{C}")];
-    assert_eq!(h.route_changes(before), routes);
+    assert_taken(&mut h, &served, before).await;
     assert_eq!((h.starts().len(), h.hups()), (1, 1));
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -126,10 +116,7 @@ async fn b45_an_unread_reload_is_read_on_the_next_event() {
 // why the attempt failed stays in the state.
 #[tokio::test]
 async fn b45_a_model_shoes_has_not_read_is_not_taken() {
-    let mut h = H::holder().await;
-    h.store(&one_rule());
-    let m = h.started().await;
-    let (served, before) = h.served().await;
+    let (mut h, m, served, before) = one_rule_served().await;
     std::fs::write(h.path("waits"), "").expect("written");
     let line = REJECTED.replace(": x", ": rule bootstrap ads: HTTP 404");
     std::fs::write(h.path("reject"), line).expect("written");
@@ -146,11 +133,7 @@ async fn b45_a_model_shoes_has_not_read_is_not_taken() {
     // The line that ends the attempt for the new file.
     h.signal(libc::SIGHUP);
     h.settled(1).await;
-    let state = h.written(|_| true).await;
-    assert_eq!(state["lastError"], Value::Null);
-    assert_ne!(state["applied"], served["applied"]);
-    let routes = [format!("-203.0.113.0/{C}"), format!("+198.51.100.0/{C}")];
-    assert_eq!(h.route_changes(before), routes);
+    assert_taken(&mut h, &served, before).await;
     assert_eq!(m.stop().await, exit::OK);
 }
 
@@ -158,17 +141,9 @@ async fn b45_a_model_shoes_has_not_read_is_not_taken() {
 // shoes runs.
 #[tokio::test]
 async fn b45_the_lists_are_followed_for_the_model_shoes_runs() {
-    let mut h = H::holder().await;
-    h.store(&one_list());
-    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
-    let m = h.started().await;
-    h.listed().await;
+    let (mut h, m) = H::with_list().await;
     h.written(|s| !s["ruleLists"][0].is_null()).await;
-    std::fs::write(h.path("reject"), REJECTED).expect("written");
-    while h.controller.try_recv().is_ok() {}
-    let before = h.commands().len();
-    let state = h.reloaded(&no_list()).await;
-    assert_eq!(state["lastError"]["code"], "shoes.refused");
+    let before = refuse_no_list(&mut h).await;
     h.lists(&[("ads", &ranges(&["192.0.2.0/24", "100.0.0.0/24"]), 0)]);
     h.listed().await;
     let state = h.written(|s| s["ruleLists"][0]["ranges"] == 2).await;
@@ -182,16 +157,9 @@ async fn b45_the_lists_are_followed_for_the_model_shoes_runs() {
 // that failed is tried again. The refusal stays what the state tells.
 #[tokio::test]
 async fn b59_the_lists_of_the_model_shoes_runs_are_followed_again() {
-    let mut h = H::holder().await;
-    h.store(&one_list());
-    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
-    let m = h.started().await;
-    h.listed().await;
+    let (mut h, m) = H::with_list().await;
     h.written(|s| !s["ruleLists"][0].is_null()).await;
-    std::fs::write(h.path("reject"), REJECTED).expect("written");
-    while h.controller.try_recv().is_ok() {}
-    let state = h.reloaded(&no_list()).await;
-    assert_eq!(state["lastError"]["code"], "shoes.refused");
+    refuse_no_list(&mut h).await;
     std::fs::remove_file(h.path("reject")).expect("removed");
 
     for (event, range) in [(true, "100.0.0.0"), (false, "101.0.0.0")] {
@@ -240,10 +208,7 @@ async fn b59_the_lists_of_the_model_shoes_runs_are_followed_again() {
 // again. When shoes stays stopped, that is what the state tells.
 #[tokio::test]
 async fn b45_a_refusal_outlives_a_crash_of_shoes() {
-    let mut h = H::holder().await;
-    h.store(&one_rule());
-    let m = h.started().await;
-    let (served, _) = h.served().await;
+    let (mut h, m, served, _) = one_rule_served().await;
     std::fs::write(h.path("reject"), REJECTED).expect("written");
     let refused = h.reloaded(&other_rule()).await;
     assert_eq!(refused["lastError"]["code"], "shoes.refused");
@@ -294,10 +259,7 @@ async fn b48_a_list_is_named_although_the_outcome_was_not_read() {
 // did not pass the check: its error stays, and it is not checked again.
 #[tokio::test]
 async fn b46_an_older_refusal_does_not_replace_a_failed_check() {
-    let mut h = H::holder().await;
-    h.store(&one_rule());
-    let m = h.started().await;
-    h.served().await;
+    let (mut h, m, ..) = one_rule_served().await;
     std::fs::write(h.path("waits"), "").expect("written");
     h.reloaded(&other_rule()).await;
     std::fs::write(h.path("refuse"), "shoes: no\n").expect("written");
@@ -379,10 +341,7 @@ async fn b45_a_refusal_is_not_said_of_a_later_model() {
 #[tokio::test]
 async fn b45_an_older_outcome_does_not_hide_why_a_model_was_not_sent() {
     for refused in [false, true] {
-        let mut h = H::holder().await;
-        h.store(&one_rule());
-        let m = h.started().await;
-        h.served().await;
+        let (mut h, m, ..) = one_rule_served().await;
         std::fs::write(h.path("waits"), "").expect("written");
         h.reloaded(&other_rule()).await;
         tunnels_down(&h);
@@ -408,11 +367,7 @@ async fn b45_an_older_outcome_does_not_hide_why_a_model_was_not_sent() {
 // again for the one that runs.
 #[tokio::test]
 async fn b46_a_given_up_reload_is_not_taken_after_the_restart() {
-    let mut h = H::holder().await;
-    h.store(&one_list());
-    h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
-    let m = h.started().await;
-    h.listed().await;
+    let (mut h, m) = H::with_list().await;
     let served = h.written(|s| !s["ruleLists"][0].is_null()).await;
     while h.controller.try_recv().is_ok() {}
     let before = h.commands().len();
@@ -440,10 +395,7 @@ async fn b46_a_given_up_reload_is_not_taken_after_the_restart() {
 // the model refused before, read at once or on the next event.
 #[tokio::test]
 async fn b46_a_refusal_outlives_a_reload_of_shoes_itself() {
-    let mut h = H::holder().await;
-    h.store(&one_rule());
-    let m = h.started().await;
-    let (served, _) = h.served().await;
+    let (mut h, m, served, _) = one_rule_served().await;
     std::fs::write(h.path("reject"), REJECTED).expect("written");
     let mut last = h.reloaded(&other_rule()).await;
     assert_eq!(last["applied"], served["applied"]);
@@ -461,4 +413,39 @@ async fn b46_a_refusal_outlives_a_reload_of_shoes_itself() {
         last = state;
     }
     assert_eq!(m.stop().await, exit::OK);
+}
+
+/// Держатель права с одним правилом, которое shoes уже ведёт: модуль, ответ
+/// о состоянии и число команд роутеру к этому мигу.
+async fn one_rule_served() -> (H, Running, Value, usize) {
+    let mut h = H::holder().await;
+    h.store(&one_rule());
+    let m = h.started().await;
+    let (served, before) = h.served().await;
+    (h, m, served, before)
+}
+
+/// Маршрут первого правила снят, маршрут [`other_rule`] добавлен.
+fn assert_moved_to_other_rule(h: &H, before: usize) {
+    let routes = [format!("-203.0.113.0/{C}"), format!("+198.51.100.0/{C}")];
+    assert_eq!(h.route_changes(before), routes);
+}
+
+/// Модель прочитана и принята: ошибки нет, номер новый, маршруты — другого
+/// правила.
+async fn assert_taken(h: &mut H, served: &Value, before: usize) {
+    let state = h.written(|_| true).await;
+    assert_eq!(state["lastError"], Value::Null);
+    assert_ne!(state["applied"], served["applied"]);
+    assert_moved_to_other_rule(h, before);
+}
+
+/// shoes отвергает модель без списков; число команд роутеру до неё.
+async fn refuse_no_list(h: &mut H) -> usize {
+    std::fs::write(h.path("reject"), REJECTED).expect("written");
+    while h.controller.try_recv().is_ok() {}
+    let before = h.commands().len();
+    let state = h.reloaded(&no_list()).await;
+    assert_eq!(state["lastError"]["code"], "shoes.refused");
+    before
 }

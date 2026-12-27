@@ -122,6 +122,16 @@ impl H {
         h
     }
 
+    /// Держатель права с одним списком `ads`, диапазоны которого уже у модуля.
+    pub(super) async fn with_list() -> (H, Running) {
+        let mut h = H::holder().await;
+        h.store(&one_list());
+        h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
+        let m = h.started().await;
+        h.listed().await;
+        (h, m)
+    }
+
     pub(super) fn hold(&self) {
         self.fake.rule(
             "GET",
