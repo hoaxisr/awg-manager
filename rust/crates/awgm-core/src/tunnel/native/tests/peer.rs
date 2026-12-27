@@ -1,6 +1,8 @@
 //! Постановка пира в два запроса (`tunnel::peer`): старт, смена сервера, перенацеливание.
 
 use super::*;
+use super::endpoint::PEERS;
+use super::endpoint::peer_reqs;
 use crate::tunnel::peer::{PEER_ADDRESS_PAUSE, PEER_ADDRESS_WAIT};
 
 fn save_or_nets(f: &FakeNdms) -> Vec<&'static str> {
