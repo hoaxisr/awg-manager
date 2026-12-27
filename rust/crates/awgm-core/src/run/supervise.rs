@@ -78,7 +78,7 @@ async fn supervise(cfg: Cfg, stop: impl Future<Output = ()>, reply: impl FnOnce(
         Err(e) => return reply(Err(at(CORE_LOCK, e))),
     }
     let mut stop = std::pin::pin!(stop);
-    let mut s = Supervisor { cfg, syslog: None, reply: Some(reply), stopping: false, crash: None };
+    let mut s = Supervisor { cfg, syslog: None, reply: Some(reply), stopping: false, failed: false, crash: None };
     while s.life(stop.as_mut()).await {}
 }
 
@@ -88,6 +88,8 @@ struct Supervisor<R> {
     /// `None` — `start` уже ответили.
     reply: Option<R>,
     stopping: bool,
+    /// Ядро уже поднимали после отказа с кодом.
+    failed: bool,
     /// Авария, после которой ядро запускается снова.
     crash: Option<Crash>,
 }
@@ -119,13 +121,16 @@ impl<R: FnOnce(Started)> Supervisor<R> {
         };
         // Не дождались и после SIGKILL — тот же сигнал.
         let exit = status.map_or(Exit::Signal(libc::SIGKILL), Exit::from);
-        let action = rule::next(phase, exit, self.stopping);
+        let action = rule::next(phase, exit, self.stopping, self.failed);
         let how = ended(status);
         let me = std::process::id();
         match (action, exit) {
             (_, Exit::Code(0 | rule::EXIT_RESTART)) => {}
             (Action::Done, _) => self.say(me, Level::Warn, &format!("ядро остановлено: {how}")),
-            (Action::Restart, _) => self.say(me, Level::Error, &format!("ядро упало: {how}; перезапуск")),
+            (Action::Restart, _) => {
+                self.failed |= matches!(exit, Exit::Code(_));
+                self.say(me, Level::Error, &format!("ядро упало: {how}; перезапуск"));
+            }
             (Action::Stay, _) => {
                 let when = if phase == Phase::Ready { "после готовности" } else { "до готовности" };
                 self.say(me, Level::Error, &format!("ядро завершилось {when}: {how}; больше не запускается"));

@@ -123,14 +123,14 @@ async fn start_bound_kills_both() {
 #[tokio::test(start_paused = true)]
 async fn start_bound_ends_with_locks() {
     let clock = crate::module::hold_clock();
-    let mut x = supervised("locked; read c < go; ready; exit 1", true);
+    let mut x = supervised("locked; read c < go; ready; exit 0", true);
     let (_, mut go) = x.d.pipe("go");
     x.up().await;
     assert_eq!(x.reply().await, Ok(Up::New { port: 7 }));
     tokio::time::advance(START_BOUND * 4).await;
     writeln!(go).unwrap();
     x.end().await;
-    assert_eq!(x.log(), [(27, me(), "ядро завершилось после готовности: код 1; больше не запускается".to_owned())]);
+    assert_eq!((x.runs(), x.crash(), x.log()), (1, None, vec![]));
     drop(clock);
 }
 
@@ -180,15 +180,23 @@ async fn supervise_reads_last_words_of_dead_core() {
     assert_eq!(x.runs(), 2);
 }
 
-// Мутации: `EXIT_RESTART` пишет аварию; код после готовности перезапускает → красный.
+// Отказ с кодом после готовности: ядро поднимают один раз, и новый `Ready` второго раза не даёт. Мутации:
+// `EXIT_RESTART` пишет аварию или тратит этот раз; `failed` не запомнен → красный.
 #[tokio::test]
 async fn supervise_exit_codes() {
-    let mut x = supervised("locked; ready; [ $n = 1 ] && exit 100; [ -e run/crash.json ] && exit 0; echo 'E читатель spool' >&2; exit 1", true);
+    let mut x = supervised("[ $n -gt 3 ] && exit 0; locked; ready; [ $n = 1 ] && exit 100; [ $n = 2 ] && [ -e run/crash.json ] && exit 0; echo 'E читатель spool' >&2; exit 1", true);
     x.up().await;
-    let second = x.up().await;
+    let (second, third) = (x.up().await, x.up().await);
     x.end().await;
-    assert_eq!((x.runs(), x.crash()), (2, Some((None, Some(1), false))));
-    assert_eq!(x.log(), [(27, second, "читатель spool".to_owned()), (27, me(), "ядро завершилось после готовности: код 1; больше не запускается".to_owned())]);
+    assert_eq!((x.runs(), x.crash()), (3, Some((None, Some(1), false))));
+    let said = |pid, s: &str| (27, pid, s.to_owned());
+    let want = [
+        said(second, "читатель spool"),
+        said(me(), "ядро упало: код 1; перезапуск"),
+        said(third, "читатель spool"),
+        said(me(), "ядро завершилось после готовности: код 1; больше не запускается"),
+    ];
+    assert_eq!(x.log(), want);
 
     let mut x = supervised("exit 0", true);
     assert_eq!(x.reply().await, Err("ядро остановлено раньше, чем запустилось".to_owned()));
@@ -243,7 +251,7 @@ exit 1"#;
 // открывается один раз → красный.
 #[tokio::test]
 async fn supervise_without_syslog() {
-    let mut x = supervised("echo 'E в никуда' >&2; locked; read c < go; echo 'E слышно' >&2; ready; exit 1", false);
+    let mut x = supervised("echo 'E в никуда' >&2; locked; read c < go; echo 'E слышно' >&2; exit 1", false);
     let (_, mut go) = x.d.pipe("go");
     x.up().await;
     assert_eq!(x.reply().await, Ok(Up::New { port: 7 }));
