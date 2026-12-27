@@ -857,6 +857,11 @@ mod tests {
     /// M-7: каталог снесли и тут же создали заново (до пробуждения читателя): watch остался на
     /// старом иноде, событий больше не будет — читатель обязан кончиться по событию сноса,
     /// а не по `exists()` (новый каталог есть).
+    async fn closed(r: SpoolReader, mut rx: mpsc::Receiver<Hook>) {
+        assert_eq!(tokio::time::timeout(Duration::from_secs(2), rx.recv()).await, Ok(None), "канал не закрылся");
+        r.stop().await;
+    }
+
     // Мутация: проверка `exists()` вместо маски события → канал не закрывается, красный.
     #[tokio::test]
     async fn rci_b13_spool_dir_recreated_ends_reader() {
@@ -867,9 +872,7 @@ mod tests {
         // Без await между шагами: читатель просыпается уже при новом каталоге.
         std::fs::remove_dir_all(&d).unwrap();
         std::fs::create_dir(&d).unwrap();
-        let end = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
-        assert!(matches!(end, Ok(None)), "канал не закрылся: {end:?}");
-        r.stop().await;
+        closed(r, rx).await;
     }
 
     /// Go TestSpool_OrderPreserved: порядок строк файла = порядок Hook, много строк подряд
@@ -1013,9 +1016,7 @@ mod tests {
         let (r, mut rx) = spawn_reader(d.clone()).unwrap();
         silent(&mut rx).await;
         std::fs::remove_dir_all(&d).unwrap();
-        let end = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
-        assert!(matches!(end, Ok(None)), "канал не закрылся: {end:?}");
-        r.stop().await;
+        closed(r, rx).await;
     }
 
     /// Файл удалён, каталог остался, скрипт тут же дописал строку в новый файл: удаление,
@@ -1052,9 +1053,7 @@ mod tests {
         std::fs::remove_file(d.join(format!("{SPOOL_FILE}.1"))).unwrap();
         silent(&mut rx).await;
         std::fs::remove_dir(&d).unwrap();
-        let end = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
-        assert!(matches!(end, Ok(None)), "канал не закрылся: {end:?}");
-        r.stop().await;
+        closed(r, rx).await;
     }
 
     #[test]
