@@ -1,6 +1,9 @@
 //! Свои и чужие туннели и серверы.
 
 use super::*;
+use awgm_mod_freevpn::proton::check_owned_proton_target;
+use awgm_mod_freevpn::warp::TunnelRef;
+use awgm_proto::tunnel::TunnelState;
 
 // П. 1 (`TestProtonConnect_CustomServerNotAdded` и `TestProtonRefresh_ForeignServerNotAdded`):
 // переход со своих конфигов (`custom`) на Free не переносит сервер конфига в список Free и
@@ -423,4 +426,65 @@ async fn proton_failed_checks_are_not_a_reason() {
         assert_eq!(fs.calls().len(), calls, "{state} {fails}");
     }
     assert_eq!(m.stop().await, exit::OK);
+}
+
+// Смена сервера правит только свой незащищённый туннель, тот самый, что назван: иначе `403`, а
+// туннель в ядре не тронут.
+#[tokio::test]
+async fn proton_swap_refuses_target_that_is_not_ours() {
+    let acct = sample_free_proton(61, 1_700_600_000, 1_700_500_000, 1_700_000_000);
+    let foreign = foreign_proton_tunnel("t-frnaaa", "Foreign", &acct.public_key);
+    let data = ModuleData { owned: vec!["t-ownaaa".into(), "t-prtaaa".into()], ..ModuleData::default() };
+    let own = TunnelRef {
+        mode: TargetMode::Kernel,
+        id: "t-ownaaa".into(),
+        name: "Own".into(),
+        iface: String::new(),
+        endpoint: String::new(),
+        colo: String::new(),
+        address_v4: String::new(),
+        local_public_key: String::new(),
+        peer_public_key: String::new(),
+        is_warp: false,
+        is_proton: true,
+        owned: true,
+        running: true,
+        state: TunnelState::Stopped,
+        reason: None,
+        stale: false,
+        default_route: false,
+        protected: false,
+        protect_reason: String::new(),
+    };
+    assert!(check_owned_proton_target(&own, TargetMode::Kernel, "t-ownaaa", &data).is_ok());
+    for (name, tun, mode, id) in [
+        ("чужой", TunnelRef { id: "t-frnaaa".into(), ..own.clone() }, TargetMode::Kernel, "t-frnaaa"),
+        ("защищённый", TunnelRef { id: "t-prtaaa".into(), protected: true, ..own.clone() }, TargetMode::Kernel, "t-prtaaa"),
+        ("другой id", own.clone(), TargetMode::Kernel, "t-prtaaa"),
+        ("другой режим", own.clone(), TargetMode::Native, "t-ownaaa"),
+    ] {
+        let err = check_owned_proton_target(&tun, mode, id, &data).expect_err(name);
+        assert_eq!(err.code(), "freevpn.not_owned", "{name}");
+    }
+
+    // То же по API: чужой туннель ядра.
+    let h = H::with_clock("fv-p-swap-foreign", 1_700_000_000).await;
+    seed_proton(&h, acct);
+    h.fake.rule("GET", "/tunnels", 200, json!([foreign]));
+    let m = h.started().await;
+    let (s, v) = h
+        .post(
+            "/api/m/freevpn/apply",
+            &json!({"provider": "proton", "action": "swap", "mode": "kernel",
+                    "targetId": "t-frnaaa", "endpoint": "203.0.113.20:51820"}),
+        )
+        .await;
+    assert_eq!((s, v["code"].as_str()), (403, Some("freevpn.not_owned")), "{v}");
+    assert_eq!(count_writes(&h), 0);
+    assert_eq!(m.stop().await, exit::OK);
+}
+
+/// Сколько раз модуль правил туннели ядра.
+fn count_writes(h: &H) -> usize {
+    h.fake.requests().iter().filter(|r| r.method != "GET" && r.path.starts_with("/tunnels")).count()
 }
