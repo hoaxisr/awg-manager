@@ -31,24 +31,30 @@ fn wait_until_exited_unreaped(pid: u32) {
     }
 }
 
+/// `fircd`, глухой к SIGTERM: возврат после его знака, что он выполнил `tail`.
+fn spawn_armed(dir: &TmpDir, name: &str, tail: &str) -> (FircdProcess, KillGuard) {
+    let armed = dir.fifo("armed");
+    let script = ready_script(
+        dir,
+        name,
+        &format!(
+            "trap '' TERM\nprintf x > '{}'\n{tail}exec /bin/sleep 30",
+            armed.display()
+        ),
+    );
+    let process = spawn_process(dir, &script).expect("запуск");
+    let guard = KillGuard::new(process.id());
+    read_byte(&armed);
+    (process, guard)
+}
+
 // B35: EOF без байта при живом процессе — Closed, остановка неблокирующая.
 #[test]
 fn b35_wait_ready_closed_fd_reports_closed_without_blocking() {
     let dir = TmpDir::new("firc");
-    let armed = dir.fifo("armed");
-    let script = ready_script(
-        &dir,
-        "close.sh",
-        &format!(
-            "trap '' TERM\nprintf x > '{}'\neval \"exec $ready_fd>&-\"\nexec /bin/sleep 30",
-            armed.display()
-        ),
-    );
     let cancel = ReadyCancel::new().expect("cancel");
-    let process = spawn_process(&dir, &script).expect("запуск");
+    let (process, _guard) = spawn_armed(&dir, "close.sh", "eval \"exec $ready_fd>&-\"\n");
     let pid = process.id();
-    let _guard = KillGuard::new(pid);
-    read_byte(&armed);
     let err = process
         .wait_ready(Instant::now() + Duration::from_secs(30), &cancel)
         .expect_err("готовность не сообщена");
@@ -69,20 +75,9 @@ fn b35_wait_ready_closed_fd_reports_closed_without_blocking() {
 #[test]
 fn b35_wait_ready_timeout_is_nonblocking() {
     let dir = TmpDir::new("firc");
-    let armed = dir.fifo("armed");
-    let script = ready_script(
-        &dir,
-        "timeout.sh",
-        &format!(
-            "trap '' TERM\nprintf x > '{}'\nexec /bin/sleep 30",
-            armed.display()
-        ),
-    );
     let cancel = ReadyCancel::new().expect("cancel");
-    let process = spawn_process(&dir, &script).expect("запуск");
+    let (process, _guard) = spawn_armed(&dir, "timeout.sh", "");
     let pid = process.id();
-    let _guard = KillGuard::new(pid);
-    read_byte(&armed);
     let past = Instant::now()
         .checked_sub(Duration::from_secs(1))
         .unwrap_or_else(Instant::now);
@@ -139,21 +134,10 @@ fn b35_wait_ready_reports_early_exit_code_and_signal() {
 #[test]
 fn b35_wait_ready_pre_cancelled_fails_immediately() {
     let dir = TmpDir::new("firc");
-    let armed = dir.fifo("armed");
-    let script = ready_script(
-        &dir,
-        "precancel.sh",
-        &format!(
-            "trap '' TERM\nprintf x > '{}'\nexec /bin/sleep 30",
-            armed.display()
-        ),
-    );
     let cancel = ReadyCancel::new().expect("cancel pipe");
     cancel.cancel();
-    let process = spawn_process(&dir, &script).expect("запуск");
+    let (process, _guard) = spawn_armed(&dir, "precancel.sh", "");
     let pid = process.id();
-    let _guard = KillGuard::new(pid);
-    read_byte(&armed);
     let err = process
         .wait_ready(Instant::now() + Duration::from_secs(30), &cancel)
         .expect_err("отмена должна сработать сразу");
@@ -170,20 +154,9 @@ fn b35_wait_ready_pre_cancelled_fails_immediately() {
 #[test]
 fn b35_wait_ready_cancel_wakes_poll_via_pipe_only() {
     let dir = TmpDir::new("firc");
-    let armed = dir.fifo("armed");
-    let script = ready_script(
-        &dir,
-        "cancel.sh",
-        &format!(
-            "trap '' TERM\nprintf x > '{}'\nexec /bin/sleep 30",
-            armed.display()
-        ),
-    );
     let cancel = ReadyCancel::new().expect("cancel pipe");
-    let process = spawn_process(&dir, &script).expect("запуск");
+    let (process, _guard) = spawn_armed(&dir, "cancel.sh", "");
     let pid = process.id();
-    let _guard = KillGuard::new(pid);
-    read_byte(&armed);
     let trigger = cancel.clone();
     let trigger_thread = thread::spawn(move || {
         trigger.close_write_without_flag();
