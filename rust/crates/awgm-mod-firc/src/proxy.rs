@@ -18,13 +18,12 @@ use std::task::{Context, Poll};
 
 use awgm_proto::core::Core;
 use awgm_proto::fail::Fail;
+use awgm_proto::hop::strip;
 use awgm_proto::invalidate::invalidate;
 use awgm_proto::{HEADER_CORE_VERSION, HEADER_MODULE};
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
-use axum::http::header::{
-    self, HeaderMap, HeaderName, HeaderValue,
-};
+use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::{StatusCode, Uri, Version};
 use axum::response::{IntoResponse, Response};
 use futures_core::Stream;
@@ -193,45 +192,11 @@ fn upstream_failure() -> Response {
     failure(StatusCode::BAD_GATEWAY, "firc.upstream_unavailable", "демон FIRC недоступен")
 }
 
-const HOP_BY_HOP: [HeaderName; 8] = [
-    header::CONNECTION,
-    HeaderName::from_static("keep-alive"),
-    header::PROXY_AUTHENTICATE,
-    HeaderName::from_static("proxy-authorization"),
-    header::TE,
-    header::TRAILER,
-    header::TRANSFER_ENCODING,
-    header::UPGRADE,
-];
-
-fn strip_hop_by_hop(headers: &mut HeaderMap) {
-    let named: Vec<HeaderName> = headers
-        .get_all(header::CONNECTION)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .filter_map(|name| HeaderName::from_bytes(name.trim().as_bytes()).ok())
-        .collect();
-    for name in HOP_BY_HOP.iter().chain(named.iter()) {
-        headers.remove(name);
-    }
-}
-
 fn strip_request_headers(headers: &mut HeaderMap) {
-    strip_hop_by_hop(headers);
-    for name in [
-        header::COOKIE,
-        header::AUTHORIZATION,
-        header::HOST,
-    ] {
-        headers.remove(name);
-    }
-    headers.remove(HEADER_CORE_VERSION);
-    headers.remove(HEADER_MODULE);
+    strip(headers, &["cookie", "authorization", HEADER_CORE_VERSION, HEADER_MODULE]);
     headers.insert(header::HOST, HeaderValue::from_static("unix"));
 }
 
 fn strip_response_headers(headers: &mut HeaderMap) {
-    strip_hop_by_hop(headers);
-    headers.remove(header::SET_COOKIE);
+    strip(headers, &["set-cookie"]);
 }

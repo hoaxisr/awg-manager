@@ -16,6 +16,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use awgm_proto::events::ModuleState;
+use awgm_proto::hop::strip;
 use awgm_proto::name::ModuleName;
 use awgm_proto::{HEADER_CORE_VERSION, HEADER_MODULE};
 use axum::BoxError;
@@ -33,7 +34,7 @@ use tokio::task::JoinHandle;
 use crate::auth::session;
 use crate::log;
 use crate::module::Modules;
-use crate::module::proxy::{Socket, Watched, keep_body, pumps, set_upgrade, strip, upgrade_of};
+use crate::module::proxy::{Socket, Watched, keep_body, pumps, set_upgrade, upgrade_of};
 use crate::sys::accept::{self, Acceptor};
 use crate::sys::sync::lock;
 

@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use awgm_proto::error::Code;
 use awgm_proto::events::ModuleState;
+use awgm_proto::hop::{named, strip};
 use awgm_proto::{HEADER_CORE_VERSION, HEADER_MODULE};
 use axum::BoxError;
 use axum::body::{Body, Bytes, HttpBody};
@@ -39,35 +40,6 @@ use crate::sys::sockopt;
 
 /// Не чаще: продление — под общим замком сессий, а ввод идёт по байту.
 const TOUCH_EVERY: Duration = Duration::from_secs(60);
-
-/// Заголовки одного соединения (RFC 9110 §7.6.1): не пересылаются ни в одну сторону.
-const HOP_BY_HOP: [HeaderName; 8] = [
-    header::CONNECTION,
-    HeaderName::from_static("keep-alive"),
-    header::PROXY_AUTHENTICATE,
-    header::PROXY_AUTHORIZATION,
-    header::TE,
-    header::TRAILER,
-    header::TRANSFER_ENCODING,
-    header::UPGRADE,
-];
-
-/// Названное в `Connection`: списки через запятую во всех его строках.
-fn named(h: &HeaderMap) -> impl Iterator<Item = &str> {
-    h.get_all(header::CONNECTION).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(str::trim)
-}
-
-/// Снимает заголовки соединения, названные в `Connection` (имена собираются до его снятия),
-/// и `extra`. `Host` остаётся и названный: без него запрос негоден.
-pub(crate) fn strip(h: &mut HeaderMap, extra: &[&str]) {
-    let named: Vec<HeaderName> = named(h).filter_map(|t| HeaderName::from_bytes(t.as_bytes()).ok()).filter(|n| n != header::HOST).collect();
-    for n in HOP_BY_HOP.iter().chain(&named) {
-        h.remove(n);
-    }
-    for n in extra {
-        h.remove(*n);
-    }
-}
 
 /// Тело, о длине которого заголовки больше не говорят (`strip` снял), — кусками: у `GET` и `HEAD` hyper без
 /// этого молча его бросает.
