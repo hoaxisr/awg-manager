@@ -77,7 +77,7 @@ async fn b40_recovery_on_start_is_logged() {
         (None, None),
     ] {
         let fx = Fx::build_custom("start-recovery-log", None, |_| {}).await;
-        if let Some(pending) = pending.clone() {
+        if let Some(pending) = pending {
             fx.prepare_pending(Owner::User, pending, false).await;
         }
         let (result, lines) = fx.block_capture(|m| m.converge_on_start()).await;
