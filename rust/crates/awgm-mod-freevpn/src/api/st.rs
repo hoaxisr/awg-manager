@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use awgm_proto::core::Core;
 use awgm_proto::log;
+use awgm_proto::tunnel::Tunnel;
 use awgm_store::StoreHandle;
 use tokio::sync::{mpsc, watch};
 
@@ -19,7 +20,7 @@ use crate::proton_http::{ProtonRuntime, apply_tokens_overlay};
 use crate::runtime::{self, IfaceIpv4, SnapshotDir};
 use crate::scanner::{FindJunkStatus, ScanStatus};
 use crate::scanner_exec::ScannerRuntime;
-use crate::warp::WarpAccount;
+use crate::warp::{TargetMode, WarpAccount};
 use crate::warp_http;
 use super::{Route, effective_warp_route};
 
@@ -289,6 +290,20 @@ impl St {
             )),
             res = runtime::snapshot(&self.core, data) => res.map(|s| self.with_router_ipv4(s)),
         }
+    }
+
+    /// Туннель после записи с неизвестным исходом, перечитанный один раз. Ядро не ответило — `unknown` с причиной.
+    pub(crate) async fn reread_tunnel(
+        &self,
+        mode: TargetMode,
+        id: &str,
+        unknown: &(impl Fn(&str) -> FreeVpnError + Sync),
+    ) -> Result<Tunnel, FreeVpnError> {
+        let fresh = match self.snapshot(&self.data()).await {
+            Ok(fresh) => fresh,
+            Err(e) => return Err(unknown(&e.to_string())),
+        };
+        fresh.raw_tunnel(mode, id).ok_or_else(|| FreeVpnError::TunnelGone(format!("туннель {id} не найден")))
     }
 
     fn with_router_ipv4(&self, mut snapshot: SnapshotDir) -> SnapshotDir {
