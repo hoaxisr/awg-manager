@@ -1,6 +1,7 @@
 #!/bin/sh
 # AWG Manager 3.0 (бета) — установщик для роутеров Keenetic с Entware.
 #
+# Запуск: wget -qO- http://repo.hoaxisr.ru/beta/install.sh | sh
 # Добавляет репозиторий бет http://repo.hoaxisr.ru/beta и делает
 # `opkg update && opkg install awg-manager`. Повторный запуск — обновление.
 # Ядро запускает и адрес панели печатает postinst пакета.
