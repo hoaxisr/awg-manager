@@ -100,6 +100,11 @@ pub(crate) fn prod_sources() -> Vec<(String, String)> {
     out
 }
 
+/// Инод файла: переписан он или остался тем же.
+pub(crate) fn ino(p: &Path) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap())
+}
+
 pub(crate) fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
