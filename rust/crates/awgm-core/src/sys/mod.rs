@@ -4,6 +4,7 @@
 pub mod accept;
 pub mod clock;
 pub mod exec;
+pub mod flock;
 pub mod kmod;
 pub mod kmod_table;
 pub mod listen;
@@ -14,5 +15,6 @@ pub mod sampler;
 pub mod sockopt;
 pub mod stats;
 pub mod sync;
+pub mod syslog;
 pub mod vermagic;
 pub mod wgnl;

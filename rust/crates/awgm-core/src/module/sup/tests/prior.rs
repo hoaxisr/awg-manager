@@ -7,7 +7,7 @@ pub(super) fn stray(d: &Path, body: &str) -> (Child, i32) {
     std::fs::create_dir_all(d.join("run")).unwrap();
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(body).env("AWGM_MODULE_DIR", d.join("hello")).process_group(0).stdout(Stdio::piped());
-    let hold = orphan::hold(&d.join("run/mod-hello.lock")).unwrap();
+    let hold = flock::hold(&d.join("run/mod-hello.lock")).unwrap();
     // SAFETY: замыкание пригодно между `fork` и `exec` (см. `hold`).
     unsafe { cmd.pre_exec(hold) };
     let mut c = cmd.spawn().unwrap();
@@ -45,7 +45,7 @@ while :; do wait; done"#;
     assert_eq!(old.wait().unwrap().signal(), Some(libc::SIGKILL));
     wait_dead(kid).await;
     let pid = x.up("hello").await;
-    assert_eq!(orphan::holder(&x.d.join("run/mod-hello.lock")).unwrap(), Some(pid));
+    assert_eq!(flock::holder(&x.d.join("run/mod-hello.lock")).unwrap(), Some(pid));
     let f = x.d.join("run/mod-hello.lock");
     x.m.clone().shutdown().await;
     assert!(!f.exists(), "каталог ядра не опустеет");
@@ -240,7 +240,7 @@ async fn module_after_unkillable_exits_on_its_own() {
             drop(after);
             let pid = x.up("hello").await;
             x.m.sync().await;
-            assert_eq!((orphan::holder(&f).unwrap(), changes(&mut x, "hello")), (Some(pid), vec![]));
+            assert_eq!((flock::holder(&f).unwrap(), changes(&mut x, "hello")), (Some(pid), vec![]));
             drop((h, prev));
             x.fin().await;
             continue;
