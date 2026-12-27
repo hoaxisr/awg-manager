@@ -60,12 +60,7 @@ impl Owner {
             let _ = reply.send(Err(ActionError::Closed));
             return;
         }
-        self.stop(Why::User);
-        if let Some(s) = self.run.as_mut().and_then(|r| r.stop.as_mut()) {
-            s.why = Why::User;
-            s.acks.push(reply);
-            return;
-        }
+        let Some(reply) = self.stop_for_user(reply) else { return };
         // Прежний процесс, не снятый на старте, мог выйти сам: его файлы больше никто не уберёт.
         if let Err(l) = self.prior() {
             self.stay(&l);
