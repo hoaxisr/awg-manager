@@ -4,13 +4,14 @@ use awgm_proto::card::{Card, ROWS_MAX, Row, TEXT_MAX, Tone, cut, fit, l10n};
 use awgm_proto::check::{CheckCause, CheckState};
 use awgm_proto::error::Code;
 use awgm_proto::events::CoreEvent;
+use awgm_proto::fail::Fail;
+use awgm_proto::invalidate::invalidate;
 use awgm_proto::tunnel::{Tunnel, TunnelState};
 use axum::extract::State;
 use axum::response::Json;
 
-use crate::api::{Fail, St, require_ready};
+use crate::api::{St, require_ready};
 use crate::data::{HISTORY_MAX, HISTORY_SPARE, ModuleData};
-use crate::runtime;
 use crate::scanner_exec::unix_now;
 
 pub(crate) const RESOURCE: &str = "freevpn.card";
@@ -58,7 +59,7 @@ fn swaps_a_day(data: &ModuleData, warp: &[&String], now: u64) -> Option<String> 
 
 /// Инвалидация состояния; карточка — следом, только если изменилось показанное в ней.
 pub(crate) async fn publish_state(st: &St, reason: &str) {
-    runtime::publish_resource(&st.core, crate::api::RESOURCE_STATE, reason).await;
+    invalidate(&st.core, crate::api::RESOURCE_STATE, reason).await;
     publish_if_changed(st, reason).await;
 }
 
@@ -71,7 +72,7 @@ async fn publish_if_changed(st: &St, reason: &str) {
         changed
     };
     if changed {
-        runtime::publish_resource(&st.core, RESOURCE, reason).await;
+        invalidate(&st.core, RESOURCE, reason).await;
     }
 }
 
@@ -80,7 +81,7 @@ async fn publish_if_changed(st: &St, reason: &str) {
 pub(crate) async fn on_event(st: &St, event: &CoreEvent) {
     match event {
         CoreEvent::TunnelChanged { id } if st.data().is_owned(&id.to_string()) => {
-            runtime::publish_resource(&st.core, RESOURCE, "tunnel").await;
+            invalidate(&st.core, RESOURCE, "tunnel").await;
         }
         CoreEvent::ClockSet {} => publish_if_changed(st, "clock").await,
         _ => {}

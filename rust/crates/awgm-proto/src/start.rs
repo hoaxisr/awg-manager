@@ -18,19 +18,26 @@ use crate::core::{Core, CoreError, Events};
 use crate::events::CoreEvent;
 use crate::{exit, log};
 
+/// Переменная окружения процесса по имени.
+pub type Get = fn(&str) -> Option<String>;
 /// Готов, когда ядро просит остановиться.
 pub type Stop = Pin<Box<dyn Future<Output = ()>>>;
 
-/// Процесс модуля: однопоточный рантайм, SIGTERM → `Stop`, выход с кодом `run`.
-pub fn main<F: Future<Output = u8>>(run: impl FnOnce(Stop) -> F) -> ! {
+/// Процесс модуля: однопоточный рантайм, SIGTERM → `Stop`, выход с кодом `run`. С аргументом
+/// `uninstall` (хук удаления, MODULES.md §4) — вместо `run` работает `uninstall`, и SIGTERM его
+/// прерывает. Модулю, которому нечего снимать, — `async { exit::OK }`.
+pub fn main<F: Future<Output = u8>>(uninstall: impl Future<Output = u8>, run: impl FnOnce(Get, Stop) -> F) -> ! {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("рантайм tokio");
     let code = rt.block_on(async {
+        if std::env::args().nth(1).as_deref() == Some("uninstall") {
+            return uninstall.await;
+        }
         // Обработчик — до старта: SIGTERM во время старта идёт в `stop`, а не убивает процесс.
         let mut term = signal(SignalKind::terminate()).expect("обработчик SIGTERM");
-        run(Box::pin(async move {
+        let stop = async move {
             term.recv().await;
-        }))
-        .await
+        };
+        run(|k| std::env::var(k).ok(), Box::pin(stop)).await
     });
     std::process::exit(code.into())
 }
@@ -113,24 +120,20 @@ pub async fn next(events: &mut Events) -> Result<CoreEvent, u8> {
 
 /// Шаги §4 после сокета для модуля, которому нечего приводить и не нужны события: поток открыт,
 /// чтобы узнать о конце ядра. Возвращается только с кодом отказа.
-pub async fn hold(core: &Core) -> u8 {
-    let run = async {
-        let mut events = connected(core).await?;
-        ready(core).await?;
-        loop {
-            next(&mut events).await?;
-        }
-    };
-    let Err(code): Result<Infallible, u8> = run.await;
-    code
+pub async fn hold(core: Core) -> Result<Infallible, u8> {
+    let mut events = connected(&core).await?;
+    ready(&core).await?;
+    loop {
+        next(&mut events).await?;
+    }
 }
 
 #[cfg(all(test, feature = "testkit"))]
 mod tests {
     use super::*;
     use crate::testkit::FakeCore;
+    use awgm_devkit::TmpDir;
     use std::future::poll_fn;
-    use std::path::PathBuf;
     use std::pin::pin;
     use std::sync::Arc;
     use std::task::Poll;
@@ -138,26 +141,12 @@ mod tests {
     use tokio::net::UnixStream;
     use tokio::sync::Notify;
 
-    /// Путь сокета в `temp_dir()`; файл снимается при выходе из теста.
-    struct Sock(PathBuf);
-
-    impl Sock {
-        fn new(name: &str) -> Sock {
-            Sock(std::env::temp_dir().join(format!("awgmp-start-{name}-{}.sock", std::process::id())))
-        }
-    }
-
-    impl Drop for Sock {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-
     // Мутации: `drop(self.task)` вместо ожидания → остановка не ждёт ответа, красный; не слать
     // `down` → сервер не закрывается, тест висит.
     #[tokio::test]
     async fn close_waits_for_request_in_flight() {
-        let s = Sock::new("close");
+        let d = TmpDir::new("close");
+        let sock = d.join("mod.sock");
         let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         let (e, r) = (entered.clone(), release.clone());
         let app = axum::Router::new().fallback(move || async move {
@@ -165,8 +154,8 @@ mod tests {
             r.notified().await;
             "дошло"
         });
-        let server = serve(bind(&s.0).unwrap(), app);
-        let mut c = UnixStream::connect(&s.0).await.unwrap();
+        let server = serve(bind(&sock).unwrap(), app);
+        let mut c = UnixStream::connect(&sock).await.unwrap();
         c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").await.unwrap();
         entered.notified().await;
         let mut closed = pin!(server.close());
@@ -180,14 +169,15 @@ mod tests {
         let mut got = String::new();
         c.read_to_string(&mut got).await.unwrap();
         assert!(got.ends_with("дошло"), "{got}");
-        assert!(UnixStream::connect(&s.0).await.is_err());
+        assert!(UnixStream::connect(&sock).await.is_err());
     }
 
     // Мутация: не писать «готов» → красный.
     #[tokio::test]
     async fn hold_reports_ready_then_core_gone() {
-        let s = Sock::new("hold");
-        let fake = FakeCore::start(&s.0).await;
+        let d = TmpDir::new("hold");
+        let sock = d.join("core.sock");
+        let fake = FakeCore::start(&sock).await;
         fake.on("POST", "/ready", {
             let f = fake.clone();
             move |_| {
@@ -196,7 +186,7 @@ mod tests {
             }
         });
         log::take_lines();
-        assert_eq!(hold(&Core::new(s.0.clone(), "hello".parse().unwrap())).await, exit::CORE_GONE);
+        assert_eq!(hold(Core::new(sock.clone(), "hello".parse().unwrap())).await, Err(exit::CORE_GONE));
         let lines = log::take_lines();
         assert_eq!(lines[0], "I готов");
         assert_eq!(lines.len(), 2, "{lines:?}");

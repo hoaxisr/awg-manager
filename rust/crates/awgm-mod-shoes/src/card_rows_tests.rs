@@ -17,12 +17,9 @@ fn failed(code: &'static str) -> Snapshot {
 
 /// A model of the groups, each with the tag as its title.
 fn model(tags: &[&str]) -> Model {
-    let mut model = Model::default();
-    model.groups = serde_json::from_value(Value::Array(
-        tags.iter().map(|tag| json!({"tag": tag, "title": tag, "kind": "selector", "members": []})).collect(),
-    ))
-    .expect("groups");
-    model
+    let group = |tag: &&str| json!({"tag": tag, "title": tag, "kind": "selector", "members": []});
+    let groups = Value::Array(tags.iter().map(group).collect());
+    Model { groups: serde_json::from_value(groups).expect("groups"), ..Model::default() }
 }
 
 fn found(tags: &[&str], now: Option<&str>, name: &str) -> NodesOut {

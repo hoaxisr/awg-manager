@@ -1,9 +1,10 @@
 //! Who holds the right of the routing engine (B49).
 
 use awgm_proto::core::CoreError;
+use awgm_proto::fail::Fail;
 use serde::Serialize;
 
-use super::{Fail, St, blocking};
+use super::{St, blocking, from_core};
 use crate::firc;
 use crate::manager::lock;
 
@@ -56,6 +57,6 @@ pub(crate) async fn right(st: &St) -> Result<RightOut, Fail> {
                 error: (status != 409).then_some(body.message),
             }
         }
-        Err(e) => return Err(Fail::from_core(e)),
+        Err(e) => return Err(from_core(e)),
     })
 }

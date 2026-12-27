@@ -4,13 +4,24 @@
 use std::time::Duration;
 
 use awgm_proto::card::{Card, ROWS_MAX, Row, TEXT_MAX, Text, Tone, cut, fit, l10n};
+use awgm_proto::core::Core;
+use awgm_proto::fail::Fail;
+use awgm_proto::invalidate::invalidate;
+use awgm_proto::log;
 use axum::extract::State;
 use axum::response::Json;
 
-use crate::api::{Fail, NodesOut, St, read_nodes, right};
+use crate::api::{NodesOut, St, read_nodes, right};
 use crate::data::Model;
-use crate::log;
-use crate::manager::{Snapshot, lock};
+use crate::manager::{CHANGED, Snapshot, lock};
+
+pub const CARD: &str = "shoes.card";
+
+/// A change the user made through the API: the card shows it too.
+pub async fn publish_change(core: &Core, resource: &str) {
+    invalidate(core, resource, CHANGED).await;
+    invalidate(core, CARD, CHANGED).await;
+}
 
 /// What of the state the card shows: the card is published when this changes.
 pub(crate) fn key(s: &Snapshot) -> impl PartialEq + '_ {

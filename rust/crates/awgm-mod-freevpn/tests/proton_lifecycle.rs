@@ -5,11 +5,13 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::process::Command;
+use std::fs::File;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use awgm_devkit::pipe_line;
+use awgm_devkit::rig::call;
 use awgm_mod_freevpn::data::ModuleData;
 use awgm_mod_freevpn::fetch::FetchRoute;
 use awgm_mod_freevpn::module::NAME;
@@ -33,12 +35,10 @@ use awgm_proto::exit;
 use awgm_proto::tunnel::TunnelId;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
+use common::account::sample_acct;
 use common::{
     FetchServer, Gate, H, SilentCore, b64_key, recv_timeout, sample_free_proton, wait_event_reason,
 };
-use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
-use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -2414,25 +2414,8 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
 #[tokio::test]
 async fn proton_b55_b59_import_custom_no_session_delete_and_warp_isolation() {
     let h = H::with_clock("fv-p-iso", 1_700_000_000).await;
-    let (warp_priv, warp_pub) = keypair_from_secret_bytes([61u8; 32]);
-    let warp_acct = WarpAccount {
-        id: "warp-iso".to_owned(),
-        token: "tok-iso".to_owned(),
-        private_key: warp_priv.clone(),
-        public_key: warp_pub.clone(),
-        peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
-        address_v4: "172.16.0.2".to_owned(),
-        address_v6: String::new(),
-        client_id: "AQID".to_owned(),
-        account_type: "free".to_owned(),
-        warp_plus: false,
-        license_unverified: false,
-        has_token: true,
-        imported: false,
-        license: String::new(),
-        created_at_unix: 100,
-        token_origin: TokenOrigin::Official,
-    };
+    let warp_acct = sample_acct("warp-iso", "tok-iso", [61; 32]);
+    let warp_priv = warp_acct.private_key.clone();
     std::fs::write(
         h.data(),
         serde_json::to_vec_pretty(&ModuleData {
@@ -2988,25 +2971,67 @@ async fn proton_item16_down_server_fallback_and_delete_clears_bindings() {
 }
 
 fn sample_warp_account(seed: u8) -> WarpAccount {
-    let (warp_priv, warp_pub) = keypair_from_secret_bytes([seed; 32]);
-    WarpAccount {
-        id: format!("warp-{seed}"),
-        token: format!("tok-{seed}"),
-        private_key: warp_priv,
-        public_key: warp_pub,
-        peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
-        address_v4: "172.16.0.2".to_owned(),
-        address_v6: String::new(),
-        client_id: "AQID".to_owned(),
-        account_type: "free".to_owned(),
-        warp_plus: false,
-        license_unverified: false,
-        has_token: true,
-        imported: false,
-        license: String::new(),
-        created_at_unix: 100,
-        token_origin: TokenOrigin::Official,
+    sample_acct(&format!("warp-{seed}"), &format!("tok-{seed}"), [seed; 32])
+}
+
+/// Proton отвергает прежнюю сессию (`uid-seed`) и её продление, новую (`uid-{new}`) принимает.
+fn dead_session(new: &'static str) -> impl Fn(&Value) -> (u16, String) {
+    let k1 = b64_key(1);
+    move |req| {
+        let url = req["url"].as_str().unwrap_or("");
+        let uid = req["headers"]["x-pm-uid"].as_str().unwrap_or("");
+        let (status, body) = if url.ends_with("/vpn/v1/certificate") && uid == "uid-seed" {
+            (401, json!({"Code": 401, "Error": "dead"}))
+        } else if url.ends_with("/auth/v4/refresh") {
+            (400, json!({"Code": 10013, "Error": "dead"}))
+        } else if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
+            let (uid, access, refresh) = (format!("uid-{new}"), format!("at-{new}"), format!("rt-{new}"));
+            (200, json!({"Code": 1000, "UID": uid, "AccessToken": access, "RefreshToken": refresh}))
+        } else if url.ends_with("/vpn/v1/certificate") && uid.strip_prefix("uid-") == Some(new) {
+            (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}))
+        } else if url.contains("/vpn/v1/logicals") {
+            return (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]));
+        } else {
+            panic!("неожиданный запрос: {req}");
+        };
+        (status, body.to_string())
     }
+}
+
+/// Диск и ядро к «Получить WARP» при одном туннеле ProtonVPN с ключом `old_pub`; скан — `endless_scan`.
+fn get_warp_beside(h: &H, proton: ProtonAccount, warp_seed: u8, old_pub: &str, id: &str, name: &str) -> File {
+    let data = ModuleData {
+        account: Some(sample_warp_account(warp_seed)),
+        owned: vec![id.to_owned()],
+        proton: Some(proton),
+        ..ModuleData::default()
+    };
+    std::fs::write(h.data(), serde_json::to_vec_pretty(&data).unwrap()).unwrap();
+    let tun = proton_tunnel_json(id, name, old_pub, &b64_key(1), "203.0.113.10:51820", true, 1000);
+    h.fake.rule("GET", "/tunnels", 200, json!([tun.clone()]));
+    h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
+    apply_proton_puts(h, json!([tun]));
+    mock_pppoe0_wan(h);
+
+    endless_scan(h)
+}
+
+/// Скан, который не кончается; о начале пишет в FIFO.
+fn endless_scan(h: &H) -> File {
+    let (fifo, started) = h.d.pipe("gw-started.fifo");
+    h.install_fake_warpscout(&format!(
+        "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nexec sleep 30\n",
+        fifo.display(),
+    ));
+    started
+}
+
+/// «Получить WARP» дошла до скана `endless_scan`.
+async fn get_warp_running(h: &H, started: File) {
+    let body = json!({"endpoints": ["162.159.192.1:2408"], "reuseAccount": true});
+    let (status, answer) = h.post("/api/m/freevpn/get-warp/start", &body).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(pipe_line(started).await, "GO");
 }
 
 // Взаимодействие #1491 и #1492:
@@ -3346,22 +3371,7 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
         // для `scanAccount`): он переходит в `preparing` и ждёт очередь без дедлока.
         let sock = h.sock();
         let scan_call = tokio::spawn(async move {
-            let s = tokio::net::UnixStream::connect(&sock).await.unwrap();
-            let (mut tx, conn) =
-                hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(s))
-                    .await
-                    .unwrap();
-            tokio::spawn(conn);
-            let req = hyper::Request::builder()
-                .method("POST")
-                .uri("/api/m/freevpn/scan/start")
-                .header("host", "localhost")
-                .header("content-type", "application/json")
-                .header(awgm_proto::HEADER_CORE_VERSION, awgm_proto::VERSION)
-                .body(http_body_util::Full::new(hyper::body::Bytes::from("{}")))
-                .unwrap();
-            let resp = tx.send_request(req).await.unwrap();
-            resp.status().as_u16()
+            call(sock, "POST", "/api/m/freevpn/scan/start", "{}").await.0
         });
 
         wait_event_reason(&mut ev_rx, "scan_started").await;
@@ -4274,24 +4284,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         h.fake.rule("GET", "/tunnels", 200, json!([own_json.clone(), frn_json]));
         h.fake.rule("PUT", "/tunnels/", 204, json!(null));
 
-        let k1 = b64_key(1);
-        let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            let uid = req["headers"]["x-pm-uid"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") && uid == "uid-seed" {
-                (401, json!({"Code": 401, "Error": "expired"}).to_string())
-            } else if url.ends_with("/auth/v4/refresh") {
-                (400, json!({"Code": 10013, "Error": "dead session"}).to_string())
-            } else if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
-                (200, json!({"Code": 1000, "UID": "uid-auto-new", "AccessToken": "at-auto-new", "RefreshToken": "rt-auto-new"}).to_string())
-            } else if url.ends_with("/vpn/v1/certificate") && uid == "uid-auto-new" {
-                (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}).to_string())
-            } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
-        });
+        let _fs = FetchServer::install(&mut h, dead_session("auto-new"));
 
         let mut ev_rx = h.hits("POST", "/events");
         let m = h.started().await;
@@ -5388,38 +5381,13 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-p3gwwa"}));
         mock_pppoe0_wan(&h);
 
-        let started_fifo = h.d.join("gw-started.fifo");
-        assert!(Command::new("mkfifo").arg(&started_fifo).status().unwrap().success());
-        let _start_rw = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&started_fifo)
-            .unwrap();
-        h.install_fake_warpscout(&format!(
-            "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nexec sleep 30\n",
-            started_fifo.display(),
-        ));
+        let started = endless_scan(&h);
 
         let mut ev_rx = h.hits("POST", "/events");
         let m = h.started().await;
         let _ = h.wait_worker_pass(1).await;
 
-        let (s_gw, v_gw) = h
-            .post(
-                "/api/m/freevpn/get-warp/start",
-                &json!({"endpoints": ["162.159.192.1:2408"], "reuseAccount": true}),
-            )
-            .await;
-        assert_eq!(s_gw, 200, "{v_gw}");
-        let sf = started_fifo.clone();
-        tokio::task::spawn_blocking(move || {
-            use std::io::BufRead;
-            let mut r = std::io::BufReader::new(std::fs::File::open(sf).unwrap());
-            let mut line = String::new();
-            r.read_line(&mut line).unwrap();
-        })
-        .await
-        .unwrap();
+        get_warp_running(&h, started).await;
 
         // Пока идёт `get-warp`, ручные `proton_create` и `proton_swap` получают `409 scanner_busy`.
         let (s_pc, v_pc) = h
@@ -5467,82 +5435,15 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let old_pub = acct.public_key.clone();
         acct.cert_expires_unix = 1_700_600_000;
         acct.cert_refresh_unix = 1_700_500_000;
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
-                account: Some(sample_warp_account(124)),
-                owned: vec!["t-p3bgwa".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        let tun_old = proton_tunnel_json(
-            "t-p3bgwa",
-            "ProtonBgWait",
-            &old_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
-        h.fake.rule("GET", "/tunnels", 200, json!([tun_old.clone()]));
-        h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
-        apply_proton_puts(&h, json!([tun_old]));
-        mock_pppoe0_wan(&h);
+        let started = get_warp_beside(&h, acct, 124, &old_pub, "t-p3bgwa", "ProtonBgWait");
 
-        let started_fifo = h.d.join("gw2-started.fifo");
-        assert!(Command::new("mkfifo").arg(&started_fifo).status().unwrap().success());
-        let _start_rw = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&started_fifo)
-            .unwrap();
-        h.install_fake_warpscout(&format!(
-            "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nexec sleep 30\n",
-            started_fifo.display(),
-        ));
-
-        let k1 = b64_key(1);
-        let _fs = FetchServer::install(&mut h, move |req| {
-            let url = req["url"].as_str().unwrap_or("");
-            let uid = req["headers"]["x-pm-uid"].as_str().unwrap_or("");
-            if url.ends_with("/vpn/v1/certificate") && uid == "uid-seed" {
-                (401, json!({"Code": 401, "Error": "dead"}).to_string())
-            } else if url.ends_with("/auth/v4/refresh") {
-                (400, json!({"Code": 10013, "Error": "dead"}).to_string())
-            } else if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
-                (200, json!({"Code": 1000, "UID": "uid-bgw", "AccessToken": "at-bgw", "RefreshToken": "rt-bgw"}).to_string())
-            } else if url.ends_with("/vpn/v1/certificate") && uid == "uid-bgw" {
-                (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}).to_string())
-            } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
-            } else {
-                panic!("неожиданный запрос: {req}");
-            }
-        });
+        let _fs = FetchServer::install(&mut h, dead_session("bgw"));
 
         let mut ev_rx = h.hits("POST", "/events");
         let m = h.started().await;
         let _ = h.wait_worker_pass(1).await;
 
-        let (s_gw, v_gw) = h
-            .post(
-                "/api/m/freevpn/get-warp/start",
-                &json!({"endpoints": ["162.159.192.1:2408"], "reuseAccount": true}),
-            )
-            .await;
-        assert_eq!(s_gw, 200, "{v_gw}");
-        let sf = started_fifo.clone();
-        tokio::task::spawn_blocking(move || {
-            use std::io::BufRead;
-            let mut r = std::io::BufReader::new(std::fs::File::open(sf).unwrap());
-            let mut line = String::new();
-            r.read_line(&mut line).unwrap();
-        })
-        .await
-        .unwrap();
+        get_warp_running(&h, started).await;
 
         // Пока идёт `get-warp`, сдвигаем часы и будим воркер: шаг 2 регистрирует новый ключ,
         // публикует `proton_connected` и ОТПУСКАЕТ `proton_lock` до ожидания `get-warp`.
@@ -5602,42 +5503,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let (_, old_pub) = keypair_from_secret_bytes([138u8; 32]);
         acct.servers.clear();
         acct.old_keys = vec![old_pub.clone()];
-        std::fs::write(
-            h.data(),
-            serde_json::to_vec_pretty(&ModuleData {
-                account: Some(sample_warp_account(139)),
-                owned: vec!["t-p3rfwa".to_owned()],
-                proton: Some(acct),
-                ..ModuleData::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        let tun_old = proton_tunnel_json(
-            "t-p3rfwa",
-            "ProtonRefWait",
-            &old_pub,
-            &b64_key(1),
-            "203.0.113.10:51820",
-            true,
-            1000,
-        );
-        h.fake.rule("GET", "/tunnels", 200, json!([tun_old.clone()]));
-        h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
-        apply_proton_puts(&h, json!([tun_old]));
-        mock_pppoe0_wan(&h);
-
-        let started_fifo = h.d.join("gw3-started.fifo");
-        assert!(Command::new("mkfifo").arg(&started_fifo).status().unwrap().success());
-        let _start_rw = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&started_fifo)
-            .unwrap();
-        h.install_fake_warpscout(&format!(
-            "#!/bin/sh\ncat >/dev/null\nprintf 'GO\\n' > '{}'\nexec sleep 30\n",
-            started_fifo.display(),
-        ));
+        let started = get_warp_beside(&h, acct, 139, &old_pub, "t-p3rfwa", "ProtonRefWait");
 
         let online = Arc::new(AtomicUsize::new(0));
         let online_in = online.clone();
@@ -5659,22 +5525,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
         let _ = h.wait_worker_pass(1).await;
 
-        let (s_gw, v_gw) = h
-            .post(
-                "/api/m/freevpn/get-warp/start",
-                &json!({"endpoints": ["162.159.192.1:2408"], "reuseAccount": true}),
-            )
-            .await;
-        assert_eq!(s_gw, 200, "{v_gw}");
-        let sf = started_fifo.clone();
-        tokio::task::spawn_blocking(move || {
-            use std::io::BufRead;
-            let mut r = std::io::BufReader::new(std::fs::File::open(sf).unwrap());
-            let mut line = String::new();
-            r.read_line(&mut line).unwrap();
-        })
-        .await
-        .unwrap();
+        get_warp_running(&h, started).await;
 
         // Пока идёт `get-warp`, приходит WAN: `refresh_proton` загружает `/logicals` и публикует
         // `proton_refreshed`, НО не трогает ядро (`PUT == 0`) и отпускает `proton_lock`.
@@ -6086,24 +5937,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         // Второй запрос встаёт в очередь `spawn_proton_op` (`tokio::select!`) ДО `begin_core_write()`.
         let sock2 = h.sock();
         let queued_task = tokio::spawn(async move {
-            let s = tokio::net::UnixStream::connect(sock2).await.unwrap();
-            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
-                .await
-                .unwrap();
-            tokio::spawn(conn);
-            let req = hyper::Request::builder()
-                .method("POST")
-                .uri("/api/m/freevpn/proton/delete")
-                .header("host", "localhost")
-                .header("content-type", "application/json")
-                .header(awgm_proto::HEADER_CORE_VERSION, awgm_proto::VERSION)
-                .body(Full::new(Bytes::from_static(b"{}")))
-                .unwrap();
-            let resp = tx.send_request(req).await.unwrap();
-            let st = resp.status().as_u16();
-            let b = resp.into_body().collect().await.unwrap().to_bytes();
-            let v: Value = serde_json::from_slice(&b).unwrap();
-            (st, v)
+            call(sock2, "POST", "/api/m/freevpn/proton/delete", "{}").await
         });
         for _ in 0..8 {
             tokio::task::yield_now().await;

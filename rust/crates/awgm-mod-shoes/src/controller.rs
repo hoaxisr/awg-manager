@@ -399,7 +399,7 @@ fn encoded(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testdir::TestDir;
+    use awgm_devkit::TmpDir;
     use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;
     use std::sync::Barrier;
@@ -466,10 +466,10 @@ mod tests {
         text
     }
 
-    fn client(dir: &TestDir) -> (Client, UnixListener) {
+    fn client(dir: &TmpDir) -> (Client, UnixListener) {
         let controller = Controller {
-            socket: dir.path().join("clash.sock"),
-            selection_file: dir.path().join("selections.json"),
+            socket: dir.join("clash.sock"),
+            selection_file: dir.join("selections.json"),
             secret: Secret::new("s3cret"),
         };
         let listener = UnixListener::bind(&controller.socket).expect("the socket is free");
@@ -479,7 +479,7 @@ mod tests {
     /// Runs `call` against a controller that gives `answer` and hangs up.
     /// Returns the request it got as well.
     fn served<T>(answer: Vec<u8>, call: impl FnOnce(&Client) -> T) -> (T, String) {
-        let dir = TestDir::new("controller");
+        let dir = TmpDir::new("controller");
         let (client, listener) = client(&dir);
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("a connection");
@@ -519,7 +519,7 @@ mod tests {
     // B20, B21: the secret does not show in Debug output.
     #[test]
     fn b20_client_debug_hides_the_secret() {
-        let dir = TestDir::new("controller");
+        let dir = TmpDir::new("controller");
         assert!(!format!("{:?}", client(&dir).0).contains("s3cret"));
     }
 
@@ -536,10 +536,10 @@ mod tests {
     // B21: no socket, a refusal and a broken answer are told apart.
     #[test]
     fn b21_errors_are_told_apart() {
-        let dir = TestDir::new("controller");
+        let dir = TmpDir::new("controller");
         let absent = Client::new(&Controller {
-            socket: dir.path().join("clash.sock"),
-            selection_file: dir.path().join("selections.json"),
+            socket: dir.join("clash.sock"),
+            selection_file: dir.join("selections.json"),
             secret: Secret::new("s3cret"),
         });
         assert!(matches!(
@@ -578,7 +578,7 @@ mod tests {
     // B21: a shoes that accepts and says nothing does not hold the caller.
     #[test]
     fn b21_a_silent_controller_is_given_up() {
-        let dir = TestDir::new("controller");
+        let dir = TmpDir::new("controller");
         let (client, _listener) = client(&dir);
         let request = Request {
             method: "GET",
@@ -642,7 +642,7 @@ mod tests {
     // follow as places get free. Each group of 16 is answered together.
     #[test]
     fn b24_tests_over_the_limit_wait_here() {
-        let dir = TestDir::new("controller");
+        let dir = TmpDir::new("controller");
         let (client, listener) = client(&dir);
         let (active, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let together = Barrier::new(PARALLEL_TESTS);
@@ -764,7 +764,7 @@ mod tests {
     // B30: the closer ends a read that waits.
     #[test]
     fn b30_a_stream_can_be_ended() {
-        let dir = TestDir::new("controller");
+        let dir = TmpDir::new("controller");
         let (client, listener) = client(&dir);
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("a connection");

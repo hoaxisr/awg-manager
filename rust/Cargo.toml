@@ -6,6 +6,12 @@ members = ["crates/awgm-core", "crates/awgm-fetch", "crates/awgm-mod-firc", "cra
 version = "3.0.0"
 edition = "2024"
 
+# Модуль пишет только строки журнала `awgm_proto::log` (MODULES.md §1).
+[workspace.lints.clippy]
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+
 # Бюджет размера ядра (mipsel ≤ 5 МиБ) держится этим профилем.
 [profile.release]
 opt-level = "z"

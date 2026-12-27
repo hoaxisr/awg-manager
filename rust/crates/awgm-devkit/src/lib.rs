@@ -1,16 +1,20 @@
-//! Инструменты разработки модулей и тестов: временный каталог, фейк RCI роутера, spool хуков.
+//! Инструменты разработки модулей и тестов: временный каталог, модуль под фейком ядра, фейк RCI роутера, spool хуков.
 //! Крейт — только для тестов и devkit; в выпуск ядра не входит. /tmp здесь — RAM: брошенные
 //! каталоги копятся, поэтому `TmpDir` удаляется вместе с содержимым и при панике (Drop на раскрутке).
 
 pub mod auth;
+#[cfg(feature = "rig")]
+pub mod rig;
+mod tmp;
+mod wait;
+#[cfg(feature = "rig")]
+pub mod wired;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
-use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,46 +22,15 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+pub use tmp::{TmpDir, executable, fifo, pipe, pipe_line};
+pub use wait::{LIMIT, assert_reaped, exit_within, soon, within};
+
 /// Список интерфейсов KN-1810 (`show/interface/`) — фикстура ядра.
 pub const KN1810: &str = include_str!("../../awgm-core/src/ndms/testdata/show_interface_kn1810.json");
 
 /// Имя файла spool в каталоге хуков; совпадение с ядром держит тест ядра
 /// `testutil_spool_file_name_matches_core`.
 pub const SPOOL_FILE: &str = "ndm-hooks";
-
-/// Каталог в `std::env::temp_dir()`, а не в `target/`: под ним как под `--sys-root` лежат
-/// сокеты (`var/run/awgm-core/core.sock`, `mod-<имя>.sock`, шина ndm), а путь сокета короче
-/// 108 байт `sun_path` (SUN_LEN). Имя `awgm-<pid>-<n>-<name>` в `/tmp` даёт 65 байт до
-/// `core.sock` и 81 до `mod-<16 букв>.sock`; в `rust/target/tmp` того же — 137, за пределом.
-pub struct TmpDir(PathBuf);
-
-impl TmpDir {
-    /// Уникальное имя: pid + счётчик процесса, `name` — для узнаваемости при разборе.
-    pub fn new(name: &str) -> Self {
-        static SEQ: AtomicUsize = AtomicUsize::new(0);
-        let d = std::env::temp_dir().join(format!(
-            "awgm-{}-{}-{name}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        TmpDir(d)
-    }
-}
-
-impl Deref for TmpDir {
-    type Target = Path;
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TmpDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Выпущенный ключ API: sha256 — в `core.json` каталога `data` (прочее в нём цело), сам ключ — в файле рядом,
 /// путь которого и возвращается. Звать до старта ядра.
@@ -74,23 +47,6 @@ pub fn seed_key(data: &Path) -> PathBuf {
     // Права шире `awgm-core api` не примет.
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     file
-}
-
-/// Выход процесса не дольше `bound`: `wait` в своём потоке, без опроса. Не вышел — SIGKILL и
-/// провал (процесс ещё не подобран, pid его). Для тестов, запускающих бинари.
-pub fn exit_within(mut child: std::process::Child, bound: Duration) -> std::process::ExitStatus {
-    let pid = child.id();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait());
-    });
-    match rx.recv_timeout(bound) {
-        Ok(s) => s.unwrap(),
-        Err(_) => {
-            let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
-            panic!("процесс {pid} не вышел за {bound:?}");
-        }
-    }
 }
 
 /// Строка списка `acl`, открывающая tcp-порт `n` модулю, — как её отдаёт роутер.

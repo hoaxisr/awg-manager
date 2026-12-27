@@ -3,15 +3,16 @@
 
 mod common;
 
-use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use awgm_devkit::{fifo, pipe_line};
+use awgm_devkit::rig::{Running, call};
+use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
 use awgm_mod_freevpn::api::{RESOURCE_STATE, STREAM_FIND_JUNK, STREAM_GET_WARP, STREAM_SCAN};
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData, PendingCreate, Place};
 use awgm_mod_freevpn::fetch::FetchRoute;
@@ -30,14 +31,12 @@ use awgm_proto::manifest::{
 };
 use awgm_proto::testkit::Recorded;
 use awgm_proto::tunnel::{NDMS_SILENT, TunnelId};
-use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev, exit};
+use awgm_proto::{VERSION, env as ev, exit};
+use common::account::sample_acct;
 use common::{
-    CoreMode, FetchServer, FifoTap, H, Running, SilentCore, TEST_WAIT_TIMEOUT, recv_timeout,
+    CoreMode, FetchServer, FifoTap, H, SilentCore, TEST_WAIT_TIMEOUT, recv_timeout,
     sample_free_proton, wait_event_reason,
 };
-use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
-use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -118,151 +117,63 @@ fn reg_disabled_json(id: &str, token: &str) -> String {
     .to_string()
 }
 
-fn sample_acct(id: &str, token: &str, seed: [u8; 32]) -> WarpAccount {
-    let (priv_k, pub_k) = awgm_mod_freevpn::warp::keypair_from_secret_bytes(seed);
-    WarpAccount {
-        id: id.to_owned(),
-        token: token.to_owned(),
-        private_key: priv_k,
-        public_key: pub_k,
-        peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
-        address_v4: "172.16.0.2".to_owned(),
-        address_v6: String::new(),
-        client_id: "AQID".to_owned(),
-        account_type: "free".to_owned(),
-        warp_plus: false,
-        license_unverified: false,
-        has_token: true,
-        imported: false,
-        license: String::new(),
-        created_at_unix: 100,
-        token_origin: TokenOrigin::Official,
-    }
-}
-
-fn has_error(lines: &[String], parts: &[&str]) -> bool {
-    lines
-        .iter()
-        .any(|l| l.starts_with("E ") && parts.iter().all(|p| l.contains(p)))
-}
-
-// Старт (старый сокет снят, 0600, /events -> /tunnels -> /ready),
-// файл данных не создаётся до первой записи, SIGTERM выходит с 0 и оставляет сокет.
+// Каркас подключён: старт, отказы, остановка и коды выхода.
 #[tokio::test]
-async fn freevpn_b1_b7_start_order_and_sigterm() {
+async fn freevpn_is_wired() {
+    wired(async || H::new("fv-wired").await.rig, run, "/api/m/freevpn/state").await;
+}
+
+// Мутация: `api::router` без `routes::same_version` → красный.
+#[tokio::test]
+async fn freevpn_refuses_a_foreign_core() {
+    let writes = [
+        ("account/register", ""),
+        ("account/import", r#"{"raw":"x"}"#),
+        ("account/license", r#"{"license":"x"}"#),
+        ("account/address", r#"{"address":"172.16.0.9"}"#),
+        ("account/delete", ""),
+        ("apply", r#"{"action":"create","mode":"kernel","endpoint":"162.159.192.1:2408","protocol":"awg"}"#),
+        ("export", "{}"),
+        ("config", r#"{"excludeColos":["WAW"]}"#),
+        ("autoswap", r#"{"tunnelId":"t-aaaaaa","enabled":false}"#),
+        ("proton/connect", ""),
+        ("proton/import", r#"{"confs":["x"]}"#),
+        ("proton/refresh", ""),
+        ("proton/delete", ""),
+        ("scan/start", "{}"),
+        ("scan/stop", ""),
+        ("find-junk/start", "{}"),
+        ("find-junk/stop", ""),
+        ("find-junk/apply", "{}"),
+        ("get-warp/start", "{}"),
+        ("get-warp/stop", ""),
+    ]
+    .map(|(path, body)| (format!("/api/m/freevpn/{path}"), body));
+    let mut writes: Vec<_> = writes.iter().map(|(path, body)| ("POST", &**path, *body)).collect();
+    writes.push(("GET", "/api/m/freevpn/card", ""));
+    let h = H::new("fv-foreign").await;
+    foreign_core(&h.rig, h.started().await, "/api/m/freevpn/state", &writes).await;
+}
+
+// Туннели читаются до `ready`. Мутация: `ready` до сведения → красный.
+#[tokio::test]
+async fn freevpn_b1_reads_tunnels_before_ready() {
     let h = H::new("fv-b1").await;
-    std::fs::write(h.sock(), b"old").unwrap();
-    let (tx, mut seen) = mpsc::unbounded_channel();
-    let sock = h.sock();
-    h.fake.on("POST", "/ready", move |_| {
-        let m = std::fs::metadata(&sock)
-            .ok()
-            .map(|m| (m.file_type().is_socket(), m.permissions().mode() & 0o777));
-        let _ = tx.send(m);
-    });
     let m = h.started().await;
-    assert_eq!(
-        recv_timeout(&mut seen, "POST /ready metadata").await,
-        Some((true, 0o600))
-    );
-    let got: Vec<(String, String)> = h
-        .fake
-        .requests()
-        .into_iter()
-        .take(3)
-        .map(|r| (r.method, r.path))
-        .collect();
-    assert_eq!(
-        got,
-        vec![
-            ("GET".into(), "/events".into()),
-            ("GET".into(), "/tunnels".into()),
-            ("POST".into(), "/ready".into()),
-        ]
-    );
-    assert!(!h.data().exists());
+    assert_eq!(h.requests()[..3], ["GET /events", "GET /tunnels", "POST /ready"]);
     assert_eq!(m.stop().await, exit::OK);
-    assert!(h.sock().exists());
 }
 
 // Битый или более новый файл данных -> выход 78, файл не тронут, к ядру не подключается.
 #[tokio::test]
 async fn freevpn_b8_corrupt_or_newer_data_exits_78_untouched() {
-    let h = H::new("fv-b8").await;
-    let path = h.data().to_string_lossy().into_owned();
-    for (bytes, parts) in [
-        (&br#"{"schema":1,"owned":"#[..], vec![path.as_str(), "строка 1"]),
-        (br#"{"schema":2}"#, vec![path.as_str(), "schema 2"]),
-    ] {
-        std::fs::write(h.data(), bytes).unwrap();
-        awgm_proto::log::take_lines();
-        let get = |k: &str| h.env.get(k).cloned();
-        assert_eq!(
-            tokio::time::timeout(TEST_WAIT_TIMEOUT, run(get, std::future::pending()))
-                .await
-                .expect("таймаут выхода exit::CONFIG"),
-            exit::CONFIG
-        );
-        let lines = awgm_proto::log::take_lines();
-        assert!(has_error(&lines, &parts), "{lines:?}");
-        assert_eq!(std::fs::read(h.data()).unwrap(), bytes);
-        assert!(!h.sock().exists());
-    }
-    assert!(h.fake.requests().is_empty());
+    let cases = [(r#"{"schema":1,"owned":"#, "строка 1"), (r#"{"schema":2}"#, "schema 2")];
+    refuses_bad_data(&H::new("fv-b8").await.rig, run, &cases).await;
 }
 
-// Неверная версия ядра -> 409; ready 409 -> 78; ready 500 -> 75; CoreGone -> 75; отказ сведения.
+// Сведение на старте: ядро не отдало туннели -> 75; данные не записались -> 78.
 #[tokio::test]
-async fn freevpn_b6_b9_b10_version_ready_and_core_gone() {
-    let h = H::new("fv-b9").await;
-    let m = h.started().await;
-    let (s, v) = h.call("GET", "/api/m/freevpn/status", Some("0.0.0"), "").await;
-    assert_eq!((s, v["code"].as_str()), (409, Some("version_mismatch")));
-    let (s2, v2) = h.call("GET", "/api/m/freevpn/status", None, "").await;
-    assert_eq!((s2, v2["code"].as_str()), (409, Some("version_mismatch")));
-    h.fake.refuse_events(true);
-    h.fake.drop_events();
-    assert_eq!(
-        tokio::time::timeout(TEST_WAIT_TIMEOUT, m.task)
-            .await
-            .expect("таймаут выхода после drop_events")
-            .unwrap(),
-        exit::CORE_GONE
-    );
-
-    let h409 = H::new("fv-b10a").await;
-    h409.fake.rule(
-        "POST",
-        "/ready",
-        409,
-        json!({"code":"version_mismatch","message":"версия"}),
-    );
-    let m409 = h409.spawn();
-    assert_eq!(
-        tokio::time::timeout(TEST_WAIT_TIMEOUT, m409.task)
-            .await
-            .expect("таймаут выхода на ready 409")
-            .unwrap(),
-        exit::CONFIG
-    );
-
-    let h500 = H::new("fv-b10b").await;
-    h500.fake.rule(
-        "POST",
-        "/ready",
-        500,
-        json!({"code":"internal","message":"сбой"}),
-    );
-    let m500 = h500.spawn();
-    assert_eq!(
-        tokio::time::timeout(TEST_WAIT_TIMEOUT, m500.task)
-            .await
-            .expect("таймаут выхода на ready 500")
-            .unwrap(),
-        exit::CORE_GONE
-    );
-
-    // Сведение на старте: ядро не отдало туннели -> 75; данные не записались -> 78.
+async fn freevpn_b10_failed_converge_exit_codes() {
     let init = ModuleData {
         owned: vec!["t-gone22".into()],
         ..ModuleData::default()
@@ -2117,11 +2028,6 @@ async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
 
     let spawn_apply_create = |sock_path: PathBuf, endpoint: &'static str| {
         tokio::spawn(async move {
-            let s = tokio::net::UnixStream::connect(sock_path).await.unwrap();
-            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
-                .await
-                .unwrap();
-            tokio::spawn(conn);
             let body = json!({
                 "action": "create",
                 "endpoint": endpoint,
@@ -2129,18 +2035,7 @@ async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
                 "reuseAccount": false
             })
             .to_string();
-            let req = hyper::Request::builder()
-                .method("POST")
-                .uri("/api/m/freevpn/apply")
-                .header("host", "localhost")
-                .header("content-type", "application/json")
-                .header(HEADER_CORE_VERSION, VERSION)
-                .body(Full::new(Bytes::from(body)))
-                .unwrap();
-            let resp = tx.send_request(req).await.unwrap();
-            let status = resp.status().as_u16();
-            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+            call(sock_path, "POST", "/api/m/freevpn/apply", &body).await
         })
     };
 
@@ -3077,21 +2972,8 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
         let m = h.started().await;
         let sock_path = h.sock();
         let del_task = tokio::spawn(async move {
-            let s = tokio::net::UnixStream::connect(sock_path).await.unwrap();
-            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s))
-                .await
-                .unwrap();
-            tokio::spawn(conn);
-            let req = hyper::Request::builder()
-                .method("POST")
-                .uri("/api/m/freevpn/account/delete")
-                .header("host", "localhost")
-                .header("content-type", "application/json")
-                .header(HEADER_CORE_VERSION, VERSION)
-                .body(Full::new(Bytes::from(r#"{"ifname":"wg7","dns":["9.9.9.9"]}"#)))
-                .unwrap();
-            let resp = tx.send_request(req).await.unwrap();
-            resp.status().as_u16()
+            let body = r#"{"ifname":"wg7","dns":["9.9.9.9"]}"#;
+            call(sock_path, "POST", "/api/m/freevpn/account/delete", body).await.0
         });
 
         recv_timeout(&mut del_entered_rx, "вход DELETE /reg/race-1").await;
@@ -3405,19 +3287,9 @@ async fn freevpn_c1_b5_paid_register_with_stale_tunnel_skips_old_delete() {
     assert!(disk_done.pending_retire.is_empty());
 }
 
-// Хук удаления `awgm-mod-freevpn uninstall` завершается с кодом 0 (MODULES.md §4).
+// Манифест валиден и совпадает с кодом, пункт меню ведёт на страницу модуля.
 #[test]
-fn freevpn_uninstall_hook_exits_zero() {
-    let status = Command::new(env!("CARGO_BIN_EXE_awgm-mod-freevpn"))
-        .arg("uninstall")
-        .status()
-        .expect("запуск awgm-mod-freevpn uninstall");
-    assert!(status.success(), "uninstall вернул {status}");
-}
-
-// Манифест валиден и совпадает с кодом, пункт меню ведёт на страницу модуля; прямых println!/eprintln!/dbg! нет.
-#[test]
-fn freevpn_manifest_matches_code_and_logs_only_via_log() {
+fn freevpn_manifest_matches_code() {
     let raw = include_bytes!("../manifest.json");
     let m = Manifest::parse(&stamp(raw, VERSION).unwrap()).unwrap();
     assert_eq!(m.name.as_str(), NAME);
@@ -3455,30 +3327,6 @@ fn freevpn_manifest_matches_code_and_logs_only_via_log() {
         ]
     );
     assert_eq!(m.schema, DATA_SCHEMA_VERSION);
-
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let forbidden = ["println", "eprintln", "print", "eprint", "dbg"];
-    let mut files = 0usize;
-    let mut dirs = vec![src];
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let p = entry.unwrap().path();
-            if p.is_dir() {
-                dirs.push(p);
-            } else if p.extension().is_some_and(|e| e == "rs") {
-                let code = std::fs::read_to_string(&p).unwrap();
-                for mac in forbidden {
-                    assert!(
-                        !code.contains(&format!("{mac}!(")),
-                        "запрещённый макрос {mac}! в {}",
-                        p.display()
-                    );
-                }
-                files += 1;
-            }
-        }
-    }
-    assert!(files >= 14);
 }
 
 // Сквозной HTTP e2e сканера (B20–B30, B38, B40, B42):
@@ -3706,22 +3554,8 @@ async fn freevpn_scanner_items_8_9_11_12_http_e2e() {
 async fn freevpn_get_warp_end_to_end_empty_to_tunnel_default_colos_and_disconnect() {
     let mut h = H::new("fv-gw-e2e").await;
     let stdin_log = h.d.join("gw-stdin.jsonl");
-    let entered_fifo = h.d.join("gw-entered.fifo");
-    let release_fifo = h.d.join("gw-release.fifo");
-    for fifo in [&entered_fifo, &release_fifo] {
-        let st = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
-        assert!(st.success());
-    }
-    let entered_rw = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&entered_fifo)
-        .unwrap();
-    let mut release_rw = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&release_fifo)
-        .unwrap();
+    let (entered_fifo, entered_rw) = h.d.pipe("gw-entered.fifo");
+    let (release_fifo, mut release_rw) = h.d.pipe("gw-release.fifo");
 
     let secret_tok = "tok-gw-prim-secret-1";
     h.install_fake_fetch(&format!(
@@ -3791,13 +3625,7 @@ async fn freevpn_get_warp_end_to_end_empty_to_tunnel_default_colos_and_disconnec
     assert_eq!(started["runId"], 1);
 
     // Клиентское HTTP-соединение уже закрыто (h.call завершён), а фоновая задача доходит до awgm-fetch.
-    let wait_entered = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        let mut br = BufReader::new(entered_rw);
-        let _ = br.read_line(&mut line);
-        line
-    });
-    assert_eq!(wait_entered.await.unwrap().trim(), "IN");
+    assert_eq!(pipe_line(entered_rw).await, "IN");
 
     // Отпускаем регистрацию Cloudflare — задача завершает все 4 стадии сама.
     release_rw.write_all(b"GO\n").unwrap();
@@ -4056,19 +3884,7 @@ async fn get_warp_redacts_normalized_relay_url_and_blocks_account_mutations_via_
 
     // 2. Во время активного get-warp все мутации account/* и apply(create) отклоняются 409 scanner_busy.
     let mut h2 = H::new("fv-gw-busy-http").await;
-    let busy_fifo = h2.d.join("gw-http-busy.fifo");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&busy_fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let busy_rw = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&busy_fifo)
-        .unwrap();
+    let (busy_fifo, busy_rw) = h2.d.pipe("gw-http-busy.fifo");
 
     h2.install_fake_fetch("#!/bin/sh\nread -r _line\nexit 10\n");
     h2.install_fake_warpscout(&format!(
@@ -4092,13 +3908,7 @@ async fn get_warp_redacts_normalized_relay_url_and_blocks_account_mutations_via_
         )
         .await;
     assert_eq!(s_go, 200);
-    let wait_busy = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        let mut br = BufReader::new(busy_rw);
-        let _ = br.read_line(&mut line);
-        line
-    });
-    assert_eq!(wait_busy.await.unwrap().trim(), "BUSY_HTTP");
+    assert_eq!(pipe_line(busy_rw).await, "BUSY_HTTP");
 
     for (path, body) in [
         ("/api/m/freevpn/account/register", json!({"force": true})),
@@ -4141,19 +3951,7 @@ async fn get_warp_redacts_normalized_relay_url_and_blocks_account_mutations_via_
 #[tokio::test]
 async fn freevpn_stop_endpoints_respect_optional_run_id() {
     let mut h = H::new("fv-stop-runid").await;
-    let ready_fifo = h.d.join("stop-runid-ready.fifo");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&ready_fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let ready_rw = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&ready_fifo)
-        .unwrap();
+    let (ready_fifo, ready_rw) = h.d.pipe("stop-runid-ready.fifo");
     let ready_reader = Arc::new(Mutex::new(BufReader::new(ready_rw)));
 
     h.install_fake_fetch("#!/bin/sh\nread -r _line\nexit 10\n");
@@ -4884,19 +4682,7 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
         }
     });
 
-    let started_fifo = h.d.join("scan-started.fifo");
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(&started_fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let started_rw = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&started_fifo)
-        .unwrap();
+    let (started_fifo, started_rw) = h.d.pipe("scan-started.fifo");
     h.install_fake_warpscout(&format!(
         "#!/bin/sh\ncat >/dev/null\nprintf 'STARTED\\n' > '{}'\nexec sleep 30\n",
         started_fifo.display()
@@ -4937,20 +4723,7 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
         )
         .await;
     assert_eq!(s_sc, 200);
-    let wait_started = tokio::task::spawn_blocking(move || {
-        use std::io::BufRead;
-        let mut line = String::new();
-        let _ = std::io::BufReader::new(started_rw).read_line(&mut line);
-        line
-    });
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(5), wait_started)
-            .await
-            .expect("таймаут старта сканера")
-            .unwrap()
-            .trim(),
-        "STARTED"
-    );
+    assert_eq!(pipe_line(started_rw).await, "STARTED");
 
     // Будим `retire_worker` событием `TunnelDeleted`, пока скан активен на ключе `prot-retire-1`.
     // Снятие следующей записи `prot-sentinel-2` детерминированно доказывает, что `retire_worker`
@@ -5936,7 +5709,7 @@ async fn get_warp_swap_cancel_before_put_leaves_tunnel_untouched() {
     let mut h = gw_module("fv-gw-swap-early", json!([tun])).await;
     let mut core = SilentCore::install(&mut h);
     let gate = h.d.join("scout-go");
-    assert!(Command::new("mkfifo").arg(&gate).status().unwrap().success());
+    fifo(&gate);
     h.install_fake_warpscout(&format!(
         "#!/bin/sh\ncat >/dev/null\nread -r _ < '{}'\nprintf '%s\\n' '{}'\n",
         gate.display(),
@@ -7753,7 +7526,7 @@ fn swap_items(h: &H) -> Vec<Value> {
 /// Подменный помощник, который отвечает `line`, когда откроют FIFO; отдаёт журнал и FIFO.
 fn install_gated_scout(h: &H, line: &Value) -> (PathBuf, PathBuf) {
     let (log, gate) = (h.d.join("scout-stdin.jsonl"), h.d.join("scout-go"));
-    assert!(Command::new("mkfifo").arg(&gate).status().unwrap().success());
+    fifo(&gate);
     h.install_fake_warpscout(&format!(
         "#!/bin/sh\nbody=$(cat)\nprintf '%s\\n' \"$body\" >> '{}'\nread -r _ < '{}'\nprintf '%s\\n' '{line}'\n",
         log.display(),
@@ -9679,3 +9452,6 @@ async fn disabled_tunnel_closes_the_record_and_off_forgets_the_outage() {
 
 #[path = "module_runtime_parts/scan_route.rs"]
 mod scan_route;
+
+#[path = "module_runtime_parts/secret_body.rs"]
+mod secret_body;

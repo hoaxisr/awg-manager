@@ -7,20 +7,21 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use awgm_proto::body;
 use awgm_proto::core::{Core, CoreError};
-use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::error::Code;
+use awgm_proto::fail::Fail;
+use awgm_proto::log;
+use awgm_proto::routes::{refusals, same_version};
 use awgm_proto::tunnel::TunnelId;
-use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use awgm_store::{Changed, StoreHandle, UpdateError};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{Request, State};
+use axum::extract::State;
 use axum::http::StatusCode;
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Json, Response};
+use axum::response::Json;
 use axum::routing::{get, post};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{RwLock, oneshot};
@@ -30,7 +31,6 @@ use crate::controller::{Client, ControllerError, Delay, PATIENCE, latency};
 use crate::data::{Data, GroupKindModel, LIST_ROUTE_LIMIT, Model};
 use crate::engine::{Engine, EngineInfo, Feature, missing_features};
 use crate::firc::Firc;
-use crate::log;
 use crate::manager::{self, Msg, Shared, Snapshot, lock};
 use crate::process::{CheckError, ConfigFile, LaunchSpec};
 use crate::tun;
@@ -63,7 +63,7 @@ pub struct St {
 }
 
 pub fn router(st: St) -> Router {
-    Router::new()
+    let app = Router::new()
         .route("/api/m/shoes/state", get(state))
         .route("/api/m/shoes/card", get(crate::card::get))
         .route("/api/m/shoes/enable", post(enable))
@@ -71,77 +71,19 @@ pub fn router(st: St) -> Router {
         .route("/api/m/shoes/model", get(model_get).put(model_put))
         .route("/api/m/shoes/nodes", get(nodes))
         .route("/api/m/shoes/delay", post(delay))
-        .route("/api/m/shoes/select", post(select))
-        .fallback(|| async { Fail::common(Code::NotFound, "no such path") })
-        .method_not_allowed_fallback(|| async {
-            Fail::common(Code::MethodNotAllowed, "the method is not supported")
-        })
-        .layer(middleware::from_fn(same_version))
-        .with_state(st)
+        .route("/api/m/shoes/select", post(select));
+    same_version(refusals(app)).with_state(st)
 }
 
-/// An error body of the contract (`MODULES.md` §0) with its status.
-#[derive(Debug, Clone)]
-pub struct Fail(StatusCode, ErrorBody);
-
-impl Fail {
-    pub fn common(code: Code, message: impl Into<String>) -> Fail {
-        let status = StatusCode::from_u16(code.status()).expect("a status of Code");
-        Fail(status, ErrorBody::new(code, message))
+/// What the core answered is passed on with its details.
+pub fn from_core(error: CoreError) -> Fail {
+    match error {
+        CoreError::Api { status, body } => Fail(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+            body,
+        ),
+        other => Fail::common(Code::Unavailable, other.to_string()),
     }
-
-    /// A code of this module, `shoes.…`.
-    pub fn module(status: u16, code: &str, message: impl Into<String>) -> Fail {
-        let body = ErrorBody {
-            code: code.to_owned(),
-            message: message.into(),
-            details: None,
-        };
-        Fail(StatusCode::from_u16(status).expect("a valid status"), body)
-    }
-
-    /// What the core answered is passed on with its details.
-    pub fn from_core(error: CoreError) -> Fail {
-        match error {
-            CoreError::Api { status, body } => Fail(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-                body,
-            ),
-            other => Fail::common(Code::Unavailable, other.to_string()),
-        }
-    }
-}
-
-impl IntoResponse for Fail {
-    fn into_response(self) -> Response {
-        (self.0, Json(self.1)).into_response()
-    }
-}
-
-/// B54: only a request of the module's own core version.
-async fn same_version(req: Request, next: Next) -> Response {
-    let got = req
-        .headers()
-        .get(HEADER_CORE_VERSION)
-        .and_then(|v| v.to_str().ok());
-    if got != Some(VERSION) {
-        let msg = format!(
-            "the core has version {}, the module {VERSION}",
-            got.unwrap_or("none")
-        );
-        return Fail::common(Code::VersionMismatch, msg).into_response();
-    }
-    next.run(req).await
-}
-
-fn body<T: DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Fail> {
-    let raw = body.map_err(|e| match e.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => {
-            Fail::common(Code::BodyTooLarge, "the body is longer than 2 MiB")
-        }
-        _ => Fail::common(Code::InvalidBody, e.body_text()),
-    })?;
-    serde_json::from_slice(&raw).map_err(|e| Fail::common(Code::InvalidBody, e.to_string()))
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Fail> {
@@ -270,7 +212,7 @@ async fn model_put(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<StatusCode, Fail> {
-    let model = body(raw)?;
+    let model = body::json(raw)?;
     whole(&st.clone(), set_model(st, model)).await
 }
 
@@ -301,7 +243,7 @@ fn invalid(message: String, details: Option<serde_json::Value>) -> Fail {
 }
 
 async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
-    let known = st.core.tunnels().await.map_err(Fail::from_core)?;
+    let known = st.core.tunnels().await.map_err(from_core)?;
     let stored = st.store.get().model.tunnels();
     for (field, id) in model.named_tunnels() {
         if !stored.contains(id) && !known.iter().any(|t| t.id == *id) {
@@ -396,7 +338,7 @@ pub(crate) async fn read_nodes(st: St, patience: Duration) -> Result<NodesOut, F
     let nodes = blocking(move || client.nodes_within(patience))
         .await?
         .map_err(engine_error)?;
-    let known = st.core.tunnels().await.map_err(Fail::from_core)?;
+    let known = st.core.tunnels().await.map_err(from_core)?;
     let model = st.store.get().model.clone();
     let tunnels = model
         .tunnels()
@@ -440,7 +382,7 @@ async fn delay(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<Json<serde_json::Value>, Fail> {
-    let DelayIn { tunnel, group, url } = body(raw)?;
+    let DelayIn { tunnel, group, url } = body::json(raw)?;
     let url = url.unwrap_or_else(|| GROUP_CHECK_URL.to_owned());
     let model = st.store.get().model.clone();
     let unknown = || Fail::common(Code::NotFound, "the model has no such tunnel or group");
@@ -491,7 +433,7 @@ async fn select(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<StatusCode, Fail> {
-    let choice = body(raw)?;
+    let choice = body::json(raw)?;
     whole(&st.clone(), choose(st, choice)).await
 }
 

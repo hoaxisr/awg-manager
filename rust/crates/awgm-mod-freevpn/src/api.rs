@@ -9,19 +9,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use awgm_proto::body;
 use awgm_proto::check::CheckCause;
 use awgm_proto::core::Core;
-use awgm_proto::error::{Code, ErrorBody};
+use awgm_proto::error::Code;
+use awgm_proto::fail::Fail;
+use awgm_proto::log;
+use awgm_proto::routes::{refusals, same_version};
 use awgm_proto::tunnel::{Backend, Tunnel};
-use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use awgm_store::StoreHandle;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{Request, State};
-use axum::http::StatusCode;
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Json, Response};
+use axum::extract::State;
+use axum::response::Json;
 use axum::routing::{get, post};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -36,7 +37,6 @@ use crate::data::{
 use crate::error::FreeVpnError;
 use crate::fetch::{self, FetchClient, FetchRoute};
 use crate::get_warp::{Before, GetWarpRequest, GetWarpStatus, WAITS, Waits};
-use crate::log;
 use crate::module;
 use crate::proton::{
     ProtonApplyRequest, ProtonImportRequest, ProviderKind, PublicProtonAccount,
@@ -50,6 +50,7 @@ use crate::scanner::{
     FindJunkApplyRequest, FindJunkRequest, FindJunkStatus, ScanRequest, ScanStatus,
 };
 use crate::scanner_exec::ScannerRuntime;
+use crate::secret_body::secret_body;
 use crate::warp::{
     self, ApplyRequest, ApplyResult, AwgParams, BeforeWrite, ConfigPatch, ExportRequest, ExportResult,
     FreeVpnConfig, PreparedWarpSwap, Protocol, PublicWarpAccount, RegisterRequest, TargetMode,
@@ -401,7 +402,7 @@ impl St {
 }
 
 pub fn router(st: St) -> Router {
-    Router::new()
+    let app = Router::new()
         .route(STATUS_PATH, get(status))
         .route("/api/m/freevpn/state", get(state_get))
         .route("/api/m/freevpn/card", get(crate::card::get))
@@ -425,68 +426,18 @@ pub fn router(st: St) -> Router {
         .route("/api/m/freevpn/find-junk/stop", post(find_junk_stop))
         .route("/api/m/freevpn/find-junk/apply", post(find_junk_apply))
         .route("/api/m/freevpn/get-warp/start", post(get_warp_start))
-        .route("/api/m/freevpn/get-warp/stop", post(get_warp_stop))
-        .fallback(|| async { Fail::common(Code::NotFound, "нет такого пути") })
-        .method_not_allowed_fallback(|| async {
-            Fail::common(Code::MethodNotAllowed, "метод не поддерживается")
-        })
-        .layer(middleware::from_fn(same_version))
-        .with_state(st)
-}
-
-pub struct Fail(StatusCode, ErrorBody);
-
-impl Fail {
-    pub fn common(code: Code, message: impl Into<String>) -> Fail {
-        Fail(
-            StatusCode::from_u16(code.status()).expect("статус Code годен"),
-            ErrorBody::new(code, message),
-        )
-    }
-
-    fn with_details(mut self, details: Value) -> Fail {
-        self.1.details = Some(details);
-        self
-    }
+        .route("/api/m/freevpn/get-warp/stop", post(get_warp_stop));
+    same_version(refusals(app)).with_state(st)
 }
 
 impl From<FreeVpnError> for Fail {
     fn from(e: FreeVpnError) -> Self {
-        let status =
-            StatusCode::from_u16(e.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        Fail(
-            status,
-            ErrorBody {
-                code: e.code().to_owned(),
-                message: e.to_string(),
-                details: match e {
-                    FreeVpnError::KeyInUse { tunnels, .. } => Some(json!({"tunnels": tunnels})),
-                    _ => None,
-                },
-            },
-        )
+        let fail = Fail::module(e.http_status(), e.code(), e.to_string());
+        match e {
+            FreeVpnError::KeyInUse { tunnels, .. } => fail.with_details(json!({"tunnels": tunnels})),
+            _ => fail,
+        }
     }
-}
-
-impl IntoResponse for Fail {
-    fn into_response(self) -> Response {
-        (self.0, Json(self.1)).into_response()
-    }
-}
-
-async fn same_version(req: Request, next: Next) -> Response {
-    let got = req
-        .headers()
-        .get(HEADER_CORE_VERSION)
-        .and_then(|v| v.to_str().ok());
-    if got != Some(VERSION) {
-        let msg = format!(
-            "версия ядра {}, модуля {VERSION}",
-            got.unwrap_or("не указана")
-        );
-        return Fail::common(Code::VersionMismatch, msg).into_response();
-    }
-    next.run(req).await
 }
 
 pub(crate) fn require_ready(st: &St) -> Result<(), Fail> {
@@ -499,27 +450,14 @@ pub(crate) fn require_ready(st: &St) -> Result<(), Fail> {
     )
 }
 
-fn raw(b: Result<Bytes, BytesRejection>) -> Result<Bytes, Fail> {
-    b.map_err(|e| match e.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => {
-            Fail::common(Code::BodyTooLarge, "тело запроса длиннее 2 МиБ")
-        }
-        _ => Fail::common(Code::InvalidBody, e.body_text()),
-    })
-}
-
-fn parse_body<T: DeserializeOwned>(b: Result<Bytes, BytesRejection>) -> Result<T, Fail> {
-    serde_json::from_slice(&raw(b)?).map_err(|e| Fail::common(Code::InvalidBody, e.to_string()))
-}
-
 fn parse_optional_body<T: DeserializeOwned + Default>(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<T, Fail> {
-    let bytes = raw(b)?;
+    let bytes = body::raw(b)?;
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(T::default());
     }
-    serde_json::from_slice(&bytes).map_err(|e| Fail::common(Code::InvalidBody, e.to_string()))
+    body::json(Ok(bytes))
 }
 
 fn unix_now() -> i64 {
@@ -917,7 +855,7 @@ async fn account_register(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<PublicWarpAccount>, Fail> {
     require_ready(&st)?;
-    let body: RegisterBody = parse_optional_body(b)?;
+    let body: RegisterBody = secret_body(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
     warp::normalize_relay_base_url(&body.relay_url)?;
 
@@ -988,8 +926,8 @@ async fn account_import(
         #[serde(default)]
         dns: Vec<String>,
     }
-    let body: Body = parse_body(b)?;
-    let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
+    let Body { raw, ifname, dns } = secret_body(b)?;
+    let explicit_route = parse_optional_route(&ifname, &dns)?;
     let now = unix_now();
 
     let account = spawn_op(st, move |st| async move {
@@ -1002,7 +940,6 @@ async fn account_import(
             drafted = data.pending_create.is_some() || data.pending_register.is_some();
             let mut snapshot = st.snapshot(&data).await?;
             reconcile_pending_if_any(&st, &mut data, &mut snapshot).await?;
-            let raw = body.raw;
             let alive: BTreeSet<String> = snapshot.tunnels().iter().map(|t| t.id.clone()).collect();
             let retiring_in = st.retiring_ids.clone();
             let st_chk = st.clone();
@@ -1068,7 +1005,7 @@ async fn account_license(
         #[serde(default)]
         dns: Vec<String>,
     }
-    let body: Body = parse_body(b)?;
+    let body: Body = secret_body(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
 
     let public = spawn_op(st, move |st| async move {
@@ -1097,7 +1034,7 @@ async fn account_address(
     struct Body {
         address: String,
     }
-    let body: Body = parse_body(b)?;
+    let body: Body = body::json(b)?;
 
     let public = spawn_op(st, move |st| async move {
         let _turn = st.scanner.yield_auto().await;
@@ -1168,7 +1105,7 @@ async fn config_post(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<FreeVpnConfig>, Fail> {
     require_ready(&st)?;
-    let patch: ConfigPatch = parse_body(b)?;
+    let patch: ConfigPatch = body::json(b)?;
     let route_changed = patch.warp_api_route.is_some();
     let saved = spawn_op(st, move |st| async move {
         let saved = {
@@ -1210,7 +1147,7 @@ async fn autoswap_post(
         tunnel_id: String,
         enabled: bool,
     }
-    let Body { tunnel_id: id, enabled } = parse_body(b)?;
+    let Body { tunnel_id: id, enabled } = body::json(b)?;
     let out = spawn_op(st, move |st| async move {
         if !st.auto().own.contains_key(&id) {
             return Err(no_autoswap());
@@ -1300,7 +1237,7 @@ async fn export_post(
         #[serde(default)]
         mode: Option<TargetMode>,
     }
-    let body: Body = parse_body(b)?;
+    let body: Body = body::json(b)?;
     let req = ExportRequest {
         endpoint: body.endpoint,
         colo: body.colo,
@@ -1371,7 +1308,7 @@ async fn apply_post(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<ApplyResult>, Fail> {
     require_ready(&st)?;
-    let body: ApplyApiRequest = parse_body(b)?;
+    let body: ApplyApiRequest = body::json(b)?;
     let explicit_route = parse_optional_route(&body.ifname, &body.dns)?;
     let action = body.action.as_str();
     if !matches!(action, "create" | "swap") {
@@ -1991,7 +1928,7 @@ async fn proton_import(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<PublicProtonAccount>, Fail> {
     require_ready(&st)?;
-    let body: ProtonImportRequest = parse_body(b)?;
+    let body: ProtonImportRequest = secret_body(b)?;
 
     let public = spawn_proton_op(st, move |st| async move {
         proton_http::import_proton(&st, body).await
@@ -2084,7 +2021,7 @@ async fn find_junk_apply(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<AwgParams>, Fail> {
     require_ready(&st)?;
-    let req: FindJunkApplyRequest = parse_body(b)?;
+    let req: FindJunkApplyRequest = body::json(b)?;
     let applied = spawn_op(st, move |st| async move {
         let (applied, applied_status) = {
             let _lock = st.op_lock.lock().await;
@@ -2111,7 +2048,7 @@ async fn get_warp_start(
     b: Result<Bytes, BytesRejection>,
 ) -> Result<Json<GetWarpStatus>, Fail> {
     require_ready(&st)?;
-    let req: GetWarpRequest = parse_optional_body(b)?;
+    let req: GetWarpRequest = secret_body(b)?;
     let _turn = st.scanner.yield_auto().await;
     let status = st
         .scanner
@@ -2132,11 +2069,7 @@ async fn get_warp_stop(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::fs::OpenOptions;
-    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
-    use std::process::Command;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -2155,7 +2088,9 @@ pub(crate) mod tests {
     use crate::error::FreeVpnError;
     use crate::fetch::FetchClient;
     use crate::scanner_exec::ScannerRuntime;
-    use crate::warp::{self, TokenOrigin, WARP_PEER_PUBLIC_KEY, WarpAccount};
+    use crate::test_account::sample_acct;
+    use crate::test_fetch::{FakeReply, FetchServer};
+    use crate::warp::{WARP_PEER_PUBLIC_KEY, WarpAccount};
 
     pub(crate) async fn test_state(name: &str) -> (TmpDir, FakeCore, St) {
         test_state_with_fetch(name, FetchClient::new(None, None)).await
@@ -2175,110 +2110,26 @@ pub(crate) mod tests {
         (dir, fake, st)
     }
 
+    /// Клиент перед фейковым `awgm-fetch`.
     struct UnitFetch {
-        _dir: TmpDir,
         client: FetchClient,
-        calls: Arc<Mutex<Vec<Value>>>,
-        wake_req: Option<std::fs::File>,
-        worker: Option<std::thread::JoinHandle<()>>,
+        server: FetchServer,
+        _dir: TmpDir,
     }
 
     impl UnitFetch {
-        fn new<F>(name: &str, responder: F) -> Self
-        where
-            F: Fn(&Value) -> (u16, String) + Send + Sync + 'static,
-        {
+        fn new(name: &str, responder: impl Fn(&Value) -> (u16, String) + Send + 'static) -> Self {
             let dir = TmpDir::new(name);
-            let req_fifo = dir.join("req.fifo");
-            let resp_fifo = dir.join("resp.fifo");
-            for fifo in [&req_fifo, &resp_fifo] {
-                let st = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
-                assert!(st.success(), "mkfifo failed");
-            }
-            let req_rw = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&req_fifo)
-                .expect("open req.fifo");
-            let wake_req = req_rw.try_clone().expect("clone req.fifo");
-            let mut resp_rw = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&resp_fifo)
-                .expect("open resp.fifo");
-
-            let src = dir.join("fake-fetch.sh.src");
-            let script: PathBuf = dir.join("fake-fetch.sh");
-            std::fs::write(
-                &src,
-                format!(
-                    "#!/bin/sh\n\
-                     IFS= read -r line\n\
-                     printf '%s\\n' \"$line\" > '{}'\n\
-                     IFS= read -r rfile < '{}'\n\
-                     cat \"$rfile\"\n",
-                    req_fifo.display(),
-                    resp_fifo.display()
-                ),
-            )
-            .unwrap();
-            let st = Command::new("install")
-                .arg("-m755")
-                .arg(&src)
-                .arg(&script)
-                .status()
-                .expect("install -m755");
-            assert!(st.success(), "install -m755 failed");
-
-            let reply_dir = dir.join("replies");
-            std::fs::create_dir(&reply_dir).unwrap();
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let calls_in = calls.clone();
-            let seq = AtomicUsize::new(1);
-            let worker = std::thread::spawn(move || {
-                let br = BufReader::new(req_rw);
-                for line in br.lines() {
-                    let Ok(line) = line else { break };
-                    if line == "__DONE__" {
-                        break;
-                    }
-                    let req: Value = serde_json::from_str(&line).expect("HttpRequest JSON");
-                    calls_in.lock().unwrap().push(req.clone());
-                    let (status, body) = responder(&req);
-                    let n = seq.fetch_add(1, Ordering::Relaxed);
-                    let rfile = reply_dir.join(format!("r{n}.out"));
-                    let head = json!({"status": status, "headers": {}}).to_string();
-                    std::fs::write(&rfile, format!("{head}\n{body}")).unwrap();
-                    let _ = writeln!(resp_rw, "{}", rfile.display());
-                    let _ = resp_rw.flush();
-                }
+            let server = FetchServer::start(&dir, move |req| {
+                let (status, body) = responder(req);
+                FakeReply::ok(status, body)
             });
-            Self {
-                _dir: dir,
-                client: FetchClient::new(Some(script), None),
-                calls,
-                wake_req: Some(wake_req),
-                worker: Some(worker),
-            }
+            let client = FetchClient::new(Some(server.script.clone()), None);
+            Self { client, server, _dir: dir }
         }
 
         fn calls(&self) -> Vec<Value> {
-            self.calls.lock().unwrap().clone()
-        }
-    }
-
-    impl Drop for UnitFetch {
-        fn drop(&mut self) {
-            if let Some(mut f) = self.wake_req.take() {
-                let _ = f.write_all(b"__DONE__\n");
-                let _ = f.flush();
-            }
-            if let Some(handle) = self.worker.take() {
-                let res = handle.join();
-                if !std::thread::panicking() {
-                    res.expect("поток UnitFetch завершился с паникой");
-                }
-            }
+            self.server.calls()
         }
     }
 
@@ -2298,25 +2149,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn sample_account(id: &str) -> WarpAccount {
-        let (priv_k, pub_k) = warp::keypair_from_secret_bytes([51u8; 32]);
-        WarpAccount {
-            id: id.to_owned(),
-            token: "tok-unit".to_owned(),
-            private_key: priv_k,
-            public_key: pub_k,
-            peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
-            address_v4: "172.16.0.2".to_owned(),
-            address_v6: String::new(),
-            client_id: "AQID".to_owned(),
-            account_type: "free".to_owned(),
-            warp_plus: false,
-            license_unverified: false,
-            has_token: true,
-            imported: false,
-            license: String::new(),
-            created_at_unix: 100,
-            token_origin: TokenOrigin::Official,
-        }
+        sample_acct(id, "tok-unit", [51; 32])
     }
 
     // Отмена вызывающей HTTP-задачи не прерывает `spawn_op`, а `op_guard` удерживает

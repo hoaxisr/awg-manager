@@ -4,15 +4,15 @@
 
 mod api;
 mod data;
-mod log;
 
 use std::future::Future;
 use std::path::PathBuf;
 
-use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::exit;
-use awgm_proto::start::{self, bind, fail, hold, serve};
+use awgm_proto::log;
+use awgm_proto::module;
+use awgm_proto::start::{self, hold};
 
 const NAME: &str = "firc";
 /// Корень системы на роутере; тесты подставляют временный каталог.
@@ -20,10 +20,7 @@ const PACKAGE_ROOT: &str = "/";
 
 fn main() {
     // B39: своего в системе модуль пока не создаёт — снимать нечего.
-    if std::env::args().nth(1).as_deref() == Some("uninstall") {
-        return;
-    }
-    start::main(|stop| run(|k| std::env::var(k).ok(), stop))
+    start::main(async { exit::OK }, run)
 }
 
 /// Модуль от чтения окружения до выхода; результат — код выхода (MODULES.md §4).
@@ -33,157 +30,39 @@ pub async fn run(get: impl Fn(&str) -> Option<String>, stop: impl Future<Output 
 }
 
 async fn run_at(root: PathBuf, get: impl Fn(&str) -> Option<String>, stop: impl Future<Output = ()>) -> u8 {
-    let env = match Env::read(get) {
-        Ok(env) => env,
-        Err(e) => return fail(exit::CONFIG, e),
-    };
-    let _store = match awgm_store::load::<data::Data>(env.data_file.clone(), data::FIRC_SCHEMA, |w| log::warn(w)) {
-        Ok(s) => s,
-        Err(e) => return fail(exit::CONFIG, e),
-    };
-    let listener = match bind(&env.module_sock) {
-        Ok(l) => l,
-        Err(e) => return fail(exit::CONFIG, e),
-    };
-    let core = Core::from_env(&env, NAME.parse().expect("имя модуля годно"));
-    let app = api::router(api::St { root });
-    let server = serve(listener, app);
-    let code = tokio::select! {
-        () = stop => exit::OK,
-        c = hold(&core) => c,
-    };
-    // B7: новых соединений нет, запросы в полёте дорабатывают. Файл сокета снимает ядро.
-    server.close().await;
-    code
+    let load = |env: &Env| awgm_store::load::<data::Data>(env.data_file.clone(), data::FIRC_SCHEMA, |w| log::warn(w));
+    // B7: по `stop` новых соединений нет, запросы в полёте дорабатывают.
+    module::run(NAME, get, stop, load, |core, _store| (api::router(api::St { root }), hold(core))).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use awgm_devkit::TmpDir;
+    use awgm_devkit::rig::{Rig, Running};
+    use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
     use awgm_mod_firc::MINIMUM_VERSION;
+    use awgm_proto::VERSION;
     use awgm_proto::events::{CoreEvent, HookName};
     use awgm_proto::manifest::{Capability, Manifest, stamp};
-    use awgm_proto::testkit::{FakeCore, Recorded};
-    use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev};
-    use http_body_util::{BodyExt, Full};
-    use hyper::body::Bytes;
-    use hyper_util::rt::TokioIo;
     use serde_json::{Value, json};
-    use std::collections::HashMap;
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-    use std::path::{Path, PathBuf};
-    use tokio::sync::{mpsc, oneshot};
-    use tokio::task::JoinHandle;
+    use std::path::Path;
 
-    /// Фейк ядра на сокете в `TmpDir`, окружение §0 и запуск `run_at` в задаче теста.
-    struct H {
-        d: TmpDir,
-        fake: FakeCore,
-        env: HashMap<&'static str, String>,
-        root: PathBuf,
+    async fn rig(name: &str) -> Rig {
+        Rig::new(name, NAME).await
     }
 
-    struct Running {
-        task: JoinHandle<u8>,
-        stop: oneshot::Sender<()>,
+    /// Корень системы, под которым модуль ищет пакет.
+    fn package_root(h: &Rig) -> PathBuf {
+        h.d.join("root")
     }
 
-    impl Running {
-        async fn stop(self) -> u8 {
-            self.stop.send(()).unwrap();
-            self.task.await.unwrap()
-        }
+    async fn started(h: &Rig) -> Running {
+        let root = package_root(h);
+        h.started(|get, stop| run_at(root, get, stop)).await
     }
 
-    impl H {
-        async fn new(name: &str) -> H {
-            let d = TmpDir::new(name);
-            std::fs::create_dir_all(d.join("data")).unwrap();
-            let fake = FakeCore::start(&d.join("c.sock")).await;
-            let p = |s: &str| d.join(s).to_string_lossy().into_owned();
-            let env = HashMap::from([
-                (ev::CORE_SOCK, p("c.sock")),
-                (ev::MODULE_SOCK, p("m.sock")),
-                (ev::MODULE_DIR, p("mod")),
-                (ev::DATA_FILE, p("data/firc.json")),
-                (ev::RUN_DIR, p("run")),
-                (ev::CORE_VERSION, VERSION.to_owned()),
-            ]);
-            H { root: d.join("root"), d, fake, env }
-        }
-
-        fn data(&self) -> PathBuf {
-            self.d.join("data/firc.json")
-        }
-
-        fn sock(&self) -> PathBuf {
-            self.d.join("m.sock")
-        }
-
-        fn package_root(&self) -> PathBuf {
-            self.root.clone()
-        }
-
-        fn spawn(&self) -> Running {
-            let env = self.env.clone();
-            let root = self.package_root();
-            let (stop, rx) = oneshot::channel::<()>();
-            let task = tokio::spawn(run_at(root, move |k| env.get(k).cloned(), async move {
-                let _ = rx.await;
-            }));
-            Running { task, stop }
-        }
-
-        /// `run_at` до приёма фейком `POST /ready`; модуль вышел раньше — провал с его кодом.
-        async fn started(&self) -> Running {
-            let mut ready = self.hits("POST", "/ready");
-            let mut m = self.spawn();
-            tokio::select! {
-                _ = ready.recv() => {}
-                c = &mut m.task => panic!("модуль вышел до ready: {c:?}"),
-            }
-            m
-        }
-
-        fn hits(&self, method: &str, path: &str) -> mpsc::UnboundedReceiver<Recorded> {
-            let (tx, rx) = mpsc::unbounded_channel();
-            self.fake.on(method, path, move |r| {
-                let _ = tx.send(r.clone());
-            });
-            rx
-        }
-
-        fn count(&self, method: &str, path: &str) -> usize {
-            self.fake.requests().iter().filter(|r| r.method == method && r.path == path).count()
-        }
-
-        /// Запрос к сокету модуля, как его шлёт прокси ядра.
-        async fn call_at(&self, method: &str, path: &str, version: Option<&str>, body: &str) -> (u16, Value) {
-            let s = tokio::net::UnixStream::connect(self.sock()).await.unwrap();
-            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(s)).await.unwrap();
-            tokio::spawn(conn);
-            let mut req = hyper::Request::builder().method(method).uri(path).header("host", "localhost");
-            if let Some(v) = version {
-                req = req.header(HEADER_CORE_VERSION, v);
-            }
-            let resp = tx.send_request(req.body(Full::new(Bytes::from(body.to_owned()))).unwrap()).await.unwrap();
-            let status = resp.status().as_u16();
-            let b = resp.into_body().collect().await.unwrap().to_bytes();
-            (status, if b.is_empty() { Value::Null } else { serde_json::from_slice(&b).unwrap() })
-        }
-
-        async fn call(&self, method: &str, version: Option<&str>, body: &str) -> (u16, Value) {
-            self.call_at(method, api::STATUS_PATH, version, body).await
-        }
-
-        async fn status(&self) -> (u16, Value) {
-            self.call("GET", Some(VERSION), "").await
-        }
-    }
-
-    fn has_error(lines: &[String], parts: &[&str]) -> bool {
-        lines.iter().any(|l| l.starts_with("E ") && parts.iter().all(|p| l.contains(p)))
+    async fn status(h: &Rig) -> (u16, Value) {
+        h.call("GET", api::STATUS_PATH, "").await
     }
 
     fn write_control(root: &Path, version: &str) {
@@ -192,47 +71,36 @@ mod tests {
         std::fs::write(info.join("firc.control"), format!("Package: firc\nVersion: {version}\n")).unwrap();
     }
 
-    // B39. Старый файл сокета снимается; сокет 0600; порядок `connected` → `ready`;
-    // готовность модуля не ждёт пакета FIRC.
+    // B39: каркас подключён.
     #[tokio::test]
-    async fn firc_b39_start_order_socket_and_absent_status() {
-        let h = H::new("b39start").await;
-        std::fs::write(h.sock(), b"old").unwrap();
-        let (tx, mut seen) = mpsc::unbounded_channel();
-        let sock = h.sock();
-        h.fake.on("POST", "/ready", move |_| {
-            let m = std::fs::metadata(&sock).ok().map(|m| (m.file_type().is_socket(), m.permissions().mode() & 0o777));
-            let _ = tx.send(m);
-        });
-        let m = h.started().await;
-        assert_eq!(seen.recv().await.unwrap(), Some((true, 0o600)));
-        let got: Vec<(String, String)> = h.fake.requests().into_iter().map(|r| (r.method, r.path)).collect();
-        let want = [("GET", "/events"), ("POST", "/ready")];
-        assert_eq!(got, want.map(|(m, p)| (m.to_owned(), p.to_owned())));
-        assert_eq!(h.fake.requests()[1].body, json!({ "version": VERSION, "contract": awgm_proto::CONTRACT }));
-        assert!(!h.data().exists(), "файл данных не создаётся при старте");
-        let (st, v) = h.status().await;
-        assert_eq!(st, 200, "{v}");
-        assert_eq!(v, json!({"state": "absent", "minVersion": MINIMUM_VERSION}));
-        assert_eq!(m.stop().await, exit::OK);
-        assert!(h.sock().exists(), "файл сокета снимает ядро");
-        assert!(tokio::net::UnixStream::connect(h.sock()).await.is_err());
+    async fn firc_is_wired() {
+        wired(async || rig("wired").await, run, api::STATUS_PATH).await;
+    }
+
+    // B39. Пишущих ручек у модуля нет. Мутация: `api::router` без `routes::same_version` → красный.
+    #[tokio::test]
+    async fn firc_b39_refuses_a_foreign_core() {
+        let h = rig("foreign").await;
+        foreign_core(&h, h.started(run).await, api::STATUS_PATH, &[]).await;
     }
 
     // B39. Состояние пакета читается в момент запроса: готовый пакет, версия ниже той, что нужна
     // запуску (B35), и бинарь без пакета; модуль остаётся готовым и не меняет файл данных.
-    // Мутация: статус сверяет с "0.9.1" → красный.
+    // Мутации: статус сверяет с "0.9.1"; лишний запрос к ядру на старте → красный.
     #[tokio::test]
     async fn firc_b39_status_reports_package_states_without_stopping_module() {
-        let h = H::new("b39pkg").await;
-        let m = h.started().await;
-        let root = h.package_root();
+        let h = rig("b39pkg").await;
+        let m = started(&h).await;
+        assert_eq!(h.requests(), ["GET /events", "POST /ready"]);
+        // Пакета нет — модуль всё равно готов.
+        assert_eq!(status(&h).await, (200, json!({"state": "absent", "minVersion": MINIMUM_VERSION})));
+        let root = package_root(&h);
         write_control(&root, "0.10.0-1");
-        let (st, v) = h.status().await;
+        let (st, v) = status(&h).await;
         assert_eq!(st, 200, "{v}");
         assert_eq!(v, json!({"state": "ready", "version": "0.10.0-1", "minVersion": MINIMUM_VERSION}));
         write_control(&root, "0.9.2-1");
-        let (st, v) = h.status().await;
+        let (st, v) = status(&h).await;
         assert_eq!(st, 200, "{v}");
         assert_eq!(v["state"], "unsupported");
         assert_eq!(v["version"], "0.9.2-1");
@@ -240,7 +108,7 @@ mod tests {
         std::fs::remove_dir_all(root.join("opt/lib/opkg/info")).unwrap();
         std::fs::create_dir_all(root.join("opt/sbin")).unwrap();
         std::fs::write(root.join("opt/sbin/fircd"), b"x").unwrap();
-        let (st, v) = h.status().await;
+        let (st, v) = status(&h).await;
         assert_eq!(st, 200, "{v}");
         assert_eq!(v["state"], "unsupported");
         assert!(v.get("version").is_none(), "{v}");
@@ -253,12 +121,12 @@ mod tests {
     // B39. Ошибка чтения установки — 500 `internal` в формате контракта; модуль жив.
     #[tokio::test]
     async fn firc_b39_status_read_error_is_internal_and_module_stays_ready() {
-        let h = H::new("b39err").await;
-        let root = h.package_root();
+        let h = rig("b39err").await;
+        let root = package_root(&h);
         std::fs::create_dir_all(root.join("opt/lib/opkg")).unwrap();
         std::fs::write(root.join("opt/lib/opkg/info"), b"not a directory").unwrap();
-        let m = h.started().await;
-        let (st, v) = h.status().await;
+        let m = started(&h).await;
+        let (st, v) = status(&h).await;
         assert_eq!(st, 500, "{v}");
         assert_eq!(v["code"], "internal");
         assert!(v["message"].as_str().unwrap().contains("opt/lib/opkg/info"), "{v}");
@@ -266,95 +134,16 @@ mod tests {
         assert_eq!(m.stop().await, exit::OK);
     }
 
-    // B9/B39. Несовпадение версии ядра — 409; неизвестный путь и метод — в форме контракта.
-    #[tokio::test]
-    async fn firc_b39_version_header_and_fallbacks() {
-        let h = H::new("b39http").await;
-        let m = h.started().await;
-        for version in [Some("0.0.0"), None] {
-            let (st, v) = h.call("GET", version, "").await;
-            assert_eq!((st, v["code"].as_str()), (409, Some("version_mismatch")), "{version:?}: {v}");
-        }
-        let (st, v) = h.call_at("POST", api::STATUS_PATH, Some(VERSION), "").await;
-        assert_eq!((st, v["code"].as_str()), (405, Some("method_not_allowed")), "{v}");
-        let (st, v) = h.call_at("GET", "/api/m/firc/nope", Some(VERSION), "").await;
-        assert_eq!((st, v["code"].as_str()), (404, Some("not_found")), "{v}");
-        assert_eq!(m.stop().await, exit::OK);
-    }
-
-    // B10 (Q1), B39. 409 на `ready` — 78; иной отказ `ready` — 75; оба с текстом `E`.
-    #[tokio::test]
-    async fn firc_b39_ready_refusals_codes() {
-        for (status, want, part) in [(409, exit::CONFIG, "version_mismatch"), (500, exit::CORE_GONE, "internal")] {
-            let h = H::new("b39ready").await;
-            h.fake.rule("POST", "/ready", status, json!({"code": part, "message": "отказ"}));
-            awgm_proto::log::take_lines();
-            let m = h.spawn();
-            assert_eq!(m.task.await.unwrap(), want, "status {status}");
-            let lines = awgm_proto::log::take_lines();
-            assert!(has_error(&lines, &[part]), "{lines:?}");
-        }
-    }
-
-    // B6/B39. Поток событий не восстановился — 75 с текстом `E`; обрыв до `ready` тоже 75.
-    #[tokio::test]
-    async fn firc_b39_core_gone_exits_75() {
-        let h = H::new("b39gone").await;
-        let m = h.started().await;
-        awgm_proto::log::take_lines();
-        h.fake.refuse_events(true);
-        h.fake.drop_events();
-        assert_eq!(m.task.await.unwrap(), exit::CORE_GONE);
-        let lines = awgm_proto::log::take_lines();
-        assert!(has_error(&lines, &["поток событий ядра оборвался и не восстановился"]), "{lines:?}");
-        assert_eq!(h.count("GET", "/events"), 2);
-
-        let h = H::new("b39gone-start").await;
-        h.fake.refuse_events(true);
-        awgm_proto::log::take_lines();
-        let m = h.spawn();
-        assert_eq!(m.task.await.unwrap(), exit::CORE_GONE);
-        assert!(has_error(&awgm_proto::log::take_lines(), &["поток событий ядра оборвался и не восстановился"]));
-        assert_eq!(h.count("POST", "/ready"), 0);
-    }
-
-    // B8/B39. Битый или более новый файл данных — 78, файл не тронут, копий нет, сокета нет.
+    // B8/B39. Мутация: продолжать старт при отказе загрузки → красный.
     #[tokio::test]
     async fn firc_b39_corrupt_or_newer_data_exits_78_untouched() {
-        let h = H::new("b39data").await;
-        let path = h.data().to_string_lossy().into_owned();
-        for (bytes, parts) in [
-            (&br#"{"schema":1"#[..], vec![path.as_str(), "строка 1"]),
-            (&br#"{"schema":1,"note":"x"}"#[..], vec![path.as_str(), "note"]),
-            (&br#"{"schema":2}"#[..], vec![path.as_str(), "schema 2"]),
-            (&br#"{}"#[..], vec![path.as_str(), "нет поля schema"]),
-        ] {
-            std::fs::write(h.data(), bytes).unwrap();
-            awgm_proto::log::take_lines();
-            let get = |k: &str| h.env.get(k).cloned();
-            assert_eq!(run_at(h.package_root(), get, std::future::pending()).await, exit::CONFIG);
-            let lines = awgm_proto::log::take_lines();
-            assert!(has_error(&lines, &parts), "{lines:?}");
-            assert_eq!(std::fs::read(h.data()).unwrap(), bytes);
-            let names: Vec<_> = std::fs::read_dir(h.d.join("data")).unwrap().map(|e| e.unwrap().file_name()).collect();
-            assert_eq!(names, ["firc.json"]);
-            assert!(!h.sock().exists());
-        }
-        assert_eq!(h.fake.requests(), vec![]);
-    }
-
-    // B11/B39. Нет переменной окружения — 78 с её именем.
-    #[tokio::test]
-    async fn firc_b39_missing_env_exits_78() {
-        let h = H::new("b39env").await;
-        awgm_proto::log::take_lines();
-        let get = |k: &str| if k == ev::MODULE_SOCK { None } else { h.env.get(k).cloned() };
-        assert_eq!(run_at(h.package_root(), get, std::future::pending()).await, exit::CONFIG);
-        let lines = awgm_proto::log::take_lines();
-        assert!(has_error(&lines, &[ev::MODULE_SOCK]), "{lines:?}");
-        assert_eq!(h.fake.requests(), vec![]);
-        // Файл данных при отсутствии переменной ещё не создаётся.
-        assert!(!h.data().exists());
+        let cases = [
+            (r#"{"schema":1"#, "строка 1"),
+            (r#"{"schema":1,"note":"x"}"#, "note"),
+            (r#"{"schema":2}"#, "schema 2"),
+            ("{}", "нет поля schema"),
+        ];
+        refuses_bad_data(&rig("b39data").await, run, &cases).await;
     }
 
     // B39. Манифест: имя, бинарь, схема, группа, пустые права/ресурсы/меню/потоки.
@@ -377,37 +166,16 @@ mod tests {
         assert!(x.locks.is_empty());
     }
 
-    /// Макросы печати мимо `log.rs`: имя с `!(` (в тексте теста имён с `!(` нет).
-    fn prints(code: &str) -> Vec<&'static str> {
-        ["println", "eprintln", "print", "eprint", "dbg"].into_iter().filter(|m| code.contains(&format!("{m}!("))).collect()
-    }
-
-    // Печать — только через `log.rs` (global constraints). Мутация: `eprintln!` в `api.rs` → красный.
-    #[test]
-    fn firc_b39_prints_only_via_log() {
-        assert_eq!(prints(&format!("let x = 1; {}!(\"{{x}}\");", "dbg")), ["dbg"]);
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut seen = 0;
-        for e in std::fs::read_dir(&src).unwrap() {
-            let p = e.unwrap().path();
-            if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("log.rs") {
-                assert_eq!(prints(&std::fs::read_to_string(&p).unwrap()), Vec::<&str>::new(), "{}", p.display());
-                seen += 1;
-            }
-        }
-        assert!(seen > 0, "{}", src.display());
-    }
-
     // B39: статус не мешает событиям ядра; неизвестные события игнорируются без чтения таблиц.
     #[tokio::test]
     async fn firc_b39_ignores_unrelated_events() {
-        let h = H::new("b39ev").await;
-        let m = h.started().await;
+        let h = rig("b39ev").await;
+        let m = started(&h).await;
         let start = h.fake.requests().len();
         h.fake.emit(CoreEvent::IfaceChanged { id: "Wireguard2".into(), hook: HookName::IfCreated });
         h.fake.emit(CoreEvent::Viewers { present: true });
         // События дойдут до модуля; после них он по-прежнему отвечает на статус.
-        assert_eq!(h.status().await.0, 200);
+        assert_eq!(status(&h).await.0, 200);
         assert_eq!(h.fake.requests().len(), start, "события и статус не ходят в ядро");
         assert_eq!(m.stop().await, exit::OK);
     }

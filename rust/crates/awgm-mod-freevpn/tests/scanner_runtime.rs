@@ -3,15 +3,18 @@
 //! Без реальной сети и без внешних целей: исполнитель `awgm-warpscout` подменяется
 //! локальным скриптом в `TmpDir`.
 
-use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
+#[path = "common/account.rs"]
+mod account;
+
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use awgm_devkit::TmpDir;
+use account::sample_acct;
+use awgm_devkit::rig::call;
+use awgm_devkit::{TmpDir, executable, pipe_line};
 use awgm_mod_freevpn::api::St;
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData};
 use awgm_mod_freevpn::fetch::FetchClient;
@@ -36,13 +39,12 @@ use awgm_mod_freevpn::scanner::{
 use awgm_mod_freevpn::scanner_exec::{ProcessOutcome, ScannerRuntime, run_warpscout_process};
 use awgm_mod_freevpn::warp::{
     self, AwgParams, DEFAULT_EXCLUDE_COLOS, Filters, FreeVpnConfig, Protocol, TargetMode,
-    TokenOrigin, TunnelRef, WARP_PEER_PUBLIC_KEY, WarpAccount, current_unix_u32,
+    TunnelRef, WARP_PEER_PUBLIC_KEY, WarpAccount, current_unix_u32,
     normalize_awg_params, normalize_filters,
 };
 use awgm_proto::core::Core;
 use awgm_proto::testkit::FakeCore;
 use awgm_proto::tunnel::TunnelState;
-use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
@@ -51,24 +53,177 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 fn sample_account(id: &str, seed: [u8; 32]) -> WarpAccount {
-    let (priv_k, pub_k) = warp::keypair_from_secret_bytes(seed);
-    WarpAccount {
-        id: id.to_owned(),
-        token: format!("tok-{id}"),
-        private_key: priv_k,
-        public_key: pub_k,
-        peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
-        address_v4: "172.16.0.2".to_owned(),
-        address_v6: String::new(),
-        client_id: "AQID".to_owned(),
-        account_type: "free".to_owned(),
-        warp_plus: false,
-        license_unverified: false,
-        has_token: true,
-        imported: false,
-        license: String::new(),
-        created_at_unix: 100,
-        token_origin: TokenOrigin::Official,
+    sample_acct(id, &format!("tok-{id}"), seed)
+}
+
+const KILL_GRACE: Duration = Duration::from_millis(150);
+
+fn save(d: &TmpDir, data: &ModuleData) {
+    std::fs::write(d.join("data/freevpn.json"), serde_json::to_vec_pretty(data).unwrap()).unwrap();
+}
+
+fn saved(d: &TmpDir) -> ModuleData {
+    serde_json::from_slice(&std::fs::read(d.join("data/freevpn.json")).unwrap()).unwrap()
+}
+
+/// Скрипт вместо `awgm-warpscout`.
+fn engine(d: &TmpDir, script: &str) {
+    executable(&d.join("mod/bin/awgm-warpscout"), script);
+}
+
+/// Скан, который сразу находит один адрес.
+fn one_hit(endpoint: &str, handshake: u32, ping: u32) -> String {
+    let hit = json!({
+        "type": "hit", "endpoint": endpoint, "handshake_ms": handshake, "ping_ms": ping,
+        "colo": "HEL", "loc": "FI", "warp": "on", "tg_ok": true,
+    });
+    format!(
+        r#"#!/bin/sh
+cat >/dev/null
+echo '{{"type":"start","total":1}}'
+echo '{hit}'
+echo '{{"type":"done","scanned":1,"hits":1,"elapsed_ms":10}}'
+"#
+    )
+}
+
+/// Состояние модуля над каталогом: данные — `data/freevpn.json`, ядро — `c.sock`, движок — `mod`.
+fn state_in(d: &TmpDir, fetch: Option<PathBuf>, kill_grace: Duration) -> St {
+    St::with_runtime(
+        awgm_store::load::<ModuleData>(d.join("data/freevpn.json"), DATA_SCHEMA_VERSION, |_| {}).unwrap(),
+        Core::new(d.join("c.sock"), NAME.parse().unwrap()),
+        Arc::new(AtomicBool::new(true)),
+        FetchClient::new(fetch, None),
+        Arc::new(AtomicBool::new(false)),
+        ScannerRuntime::with_kill_grace(d.join("mod"), kill_grace),
+    )
+}
+
+/// Данные с одним своим туннелем на основном аккаунте.
+fn with_tunnel(id: &str, primary: WarpAccount) -> ModuleData {
+    ModuleData {
+        schema: DATA_SCHEMA_VERSION,
+        account: Some(primary.clone()),
+        tunnel_accounts: vec![awgm_mod_freevpn::warp::TunnelAccount {
+            tunnel_mode: TargetMode::Kernel,
+            tunnel_id: id.into(),
+            account: primary,
+        }],
+        owned: vec![id.into()],
+        ..ModuleData::default()
+    }
+}
+
+/// Данные с основным аккаунтом WARP+.
+fn licensed(id: &str, seed: u8, license: &str) -> ModuleData {
+    let mut primary = sample_account(id, [seed; 32]);
+    primary.warp_plus = true;
+    primary.account_type = "unlimited".to_owned();
+    primary.license = license.to_owned();
+    ModuleData { schema: DATA_SCHEMA_VERSION, account: Some(primary), ..ModuleData::default() }
+}
+
+/// Тела событий модуля ядру.
+fn events(fake: &FakeCore) -> mpsc::UnboundedReceiver<Value> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    fake.on("POST", "/events", move |r| {
+        let _ = tx.send(r.body.clone());
+    });
+    rx
+}
+
+/// Свой туннель в ответе ядра.
+fn own_tunnel(id: &str, key: &str) -> Value {
+    let mut t = core_tunnel();
+    t["id"] = json!(id);
+    t["defaultRoute"] = json!(false);
+    t["createdBy"] = json!("freevpn");
+    t["publicKey"] = json!(key);
+    t["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
+    t
+}
+
+async fn start_get_warp(st: &St, endpoint: &str, reuse_account: Option<bool>, salt: u64, now: i64) {
+    let req = GetWarpRequest { endpoints: vec![endpoint.into()], reuse_account, ..GetWarpRequest::default() };
+    st.scanner().start_get_warp(st.clone(), req, salt, now).await.unwrap();
+}
+
+/// Конец второго запуска; `get_warp_finished` первого, отменённого, пропускается.
+async fn second_run_finished(st: &St, ev_rx: &mut mpsc::UnboundedReceiver<Value>) {
+    loop {
+        wait_get_warp_finished(ev_rx).await;
+        let now = st.scanner().get_warp_status();
+        if now.run_id == 2 && !now.running {
+            break;
+        }
+    }
+}
+
+/// `awgm-fetch`, у которого первая регистрация ждёт `go`. К именам ответа приписан номер регистрации.
+struct GatedReg {
+    script: PathBuf,
+    log: PathBuf,
+    regs: PathBuf,
+    entered: std::fs::File,
+    go: std::fs::File,
+}
+
+impl GatedReg {
+    /// `first`, `next` — начала `id` и `token` в ответе на первую и на следующие регистрации.
+    fn new(d: &TmpDir, first: (&str, &str), next: (&str, &str)) -> Self {
+        let (in_fifo, entered) = d.pipe("reg-in.fifo");
+        let (go_fifo, go) = d.pipe("reg-go.fifo");
+        let (script, log, regs) = (d.join("reg-fetch.sh"), d.join("reg-fetch.jsonl"), d.join("reg-count.txt"));
+        executable(
+            &script,
+            &format!(
+                r#"#!/bin/sh
+read -r line
+printf '%s\n' "$line" >> '{log}'
+case "$line" in
+  *'"method":"POST"'*)
+    c=$(cat '{regs}' 2>/dev/null || echo 0)
+    c=$((c+1))
+    echo "$c" > '{regs}'
+    id='{next_id}' token='{next_token}'
+    if [ "$c" -eq 1 ]; then
+      printf 'IN\n' > '{in_fifo}'
+      read -r _go < '{go_fifo}'
+      id='{first_id}' token='{first_token}'
+    fi
+    printf '{{"status":200,"headers":{{}}}}\n{{"id":"%s","token":"%s","warp_enabled":true,"account":{{"account_type":"free","warp_plus":false}},"config":{{"client_id":"AQID","peers":[{{"public_key":"{WARP_PEER_PUBLIC_KEY}"}}],"interface":{{"addresses":{{"v4":"172.16.0.2","v6":"2606:4700:110::2"}}}}}}}}\n' "$id-$c" "$token-$c"
+    ;;
+  *'"method":"DELETE"'*)
+    printf '{{"status":204,"headers":{{}}}}\n'
+    ;;
+esac
+"#,
+                log = log.display(),
+                regs = regs.display(),
+                in_fifo = in_fifo.display(),
+                go_fifo = go_fifo.display(),
+                first_id = first.0,
+                first_token = first.1,
+                next_id = next.0,
+                next_token = next.1,
+            ),
+        );
+        Self { script, log, regs, entered, go }
+    }
+
+    /// Первая регистрация началась.
+    async fn entered(&self) {
+        let pipe = self.entered.try_clone().unwrap();
+        assert_eq!(pipe_line(pipe).await, "IN");
+    }
+
+    fn go(&self) {
+        (&self.go).write_all(b"GO\n").unwrap();
+    }
+
+    /// Сколько было регистраций.
+    fn count(&self) -> u32 {
+        std::fs::read_to_string(&self.regs).unwrap().trim().parse().unwrap()
     }
 }
 
@@ -112,24 +267,6 @@ fn sample_tunnel(
     }
 }
 
-/// Исполняемый файл ставится через `install -m755`, чтобы не держать дескриптор записи
-/// в процессе Rust и исключить ETXTBSY при параллельном запуске тестов.
-fn write_exec(path: &Path, body: &str) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
-    let src = path.with_extension("src");
-    std::fs::write(&src, body).unwrap();
-    let status = Command::new("install")
-        .arg("-m755")
-        .arg(&src)
-        .arg(path)
-        .status()
-        .expect("install -m755");
-    assert!(status.success(), "install -m755 failed");
-    let _ = std::fs::remove_file(&src);
-}
-
 async fn make_runtime_state(
     name: &str,
     data: ModuleData,
@@ -138,32 +275,13 @@ async fn make_runtime_state(
 ) -> (TmpDir, FakeCore, St) {
     let d = TmpDir::new(name);
     std::fs::create_dir(d.join("data")).unwrap();
-    std::fs::write(
-        d.join("data/freevpn.json"),
-        serde_json::to_vec_pretty(&data).unwrap(),
-    )
-    .unwrap();
+    save(&d, &data);
     let fake = FakeCore::start(&d.join("c.sock")).await;
-    let core = Core::new(d.join("c.sock"), NAME.parse().unwrap());
-    let store = awgm_store::load::<ModuleData>(
-        d.join("data/freevpn.json"),
-        DATA_SCHEMA_VERSION,
-        |_| {},
-    )
-    .unwrap();
-    let mod_dir = d.join("mod");
+    fake.rule("GET", "/tunnels", 200, json!([]));
     if let Some(script) = warpscout_script {
-        write_exec(&mod_dir.join("bin/awgm-warpscout"), script);
+        engine(&d, script);
     }
-    let scanner = ScannerRuntime::with_kill_grace(mod_dir, kill_grace);
-    let st = St::with_runtime(
-        store,
-        core,
-        Arc::new(AtomicBool::new(true)),
-        FetchClient::new(None, None),
-        Arc::new(AtomicBool::new(false)),
-        scanner,
-    );
+    let st = state_in(&d, None, kill_grace);
     (d, fake, st)
 }
 
@@ -201,7 +319,7 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
     // 1. Проверяем пустой argv, чистое окружение и валидный JSON в stdin.
     let check_bin = dir.join("check-env.sh");
     let captured = dir.join("captured.txt");
-    write_exec(
+    executable(
         &check_bin,
         &format!(
             "#!/bin/sh\nprintf 'ARGC=%s\\n' \"$#\" > '{}'\nprintf 'ENV_HOME=%s\\n' \"$HOME\" >> '{}'\ncat >> '{}'\nprintf '{{\"type\":\"start\",\"total\":3}}\\n'\nprintf '{{\"type\":\"hit\",\"endpoint\":\"162.159.192.1:2408\",\"handshake_ms\":20,\"ping_ms\":0,\"colo\":\"FRA\",\"loc\":\"DE\",\"warp\":\"on\",\"tg_ok\":true}}\\n'\nprintf '{{\"type\":\"hit\",\"endpoint\":\"162.159.192.2:2408\",\"handshake_ms\":15,\"ping_ms\":45,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}}\\n'\nprintf '{{\"type\":\"hit\",\"endpoint\":\"162.159.192.2:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}}\\n'\nprintf '{{\"type\":\"hit\",\"endpoint\":\"162.159.192.3:2408\",\"handshake_ms\":18,\"ping_ms\":30,\"colo\":\"ARN\",\"loc\":\"SE\",\"warp\":\"on\",\"tg_ok\":true}}\\n'\nprintf '{{\"type\":\"done\",\"scanned\":3,\"hits\":3,\"elapsed_ms\":55}}\\n'\n",
@@ -256,7 +374,7 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
 
     // 3. Ошибка процесса вычищает private_key и ограничивает stderr.
     let fail_bin = dir.join("fail-secret.sh");
-    write_exec(
+    executable(
         &fail_bin,
         &format!(
             "#!/bin/sh\ncat >/dev/null\nprintf 'secret leak %s and %s ' '{}' 'SUPER-SECRET-PSK' >&2\nexit 2\n",
@@ -317,12 +435,8 @@ async fn scanner_b23_b25_item10_cancel_sigterm_sigkill_and_no_process_group() {
         Duration::from_millis(150),
     )
     .await;
-    fake.rule("GET", "/tunnels", 200, json!([]));
 
-    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
-    fake.on("POST", "/events", move |r| {
-        let _ = ev_tx.send(r.body.clone());
-    });
+    let mut ev_rx = events(&fake);
     st.set_viewers(true);
 
     let started = st
@@ -690,13 +804,9 @@ async fn scanner_b28_b30_adaptive_mask_and_b26_enforcement() {
         Duration::from_millis(150),
     )
     .await;
-    fake.rule("GET", "/tunnels", 200, json!([]));
     st.set_viewers(true);
 
-    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
-    fake.on("POST", "/events", move |r| {
-        let _ = ev_tx.send(r.body.clone());
-    });
+    let mut ev_rx = events(&fake);
 
     st.scanner()
         .start_scan(
@@ -798,11 +908,7 @@ async fn find_junk_does_not_repeat_a_tried_candidate() {
         Duration::from_millis(150),
     )
     .await;
-    fake.rule("GET", "/tunnels", 200, json!([]));
-    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
-    fake.on("POST", "/events", move |r| {
-        let _ = ev_tx.send(r.body.clone());
-    });
+    let mut ev_rx = events(&fake);
     st.scanner()
         .start_find_junk(
             st.clone(),
@@ -1062,12 +1168,8 @@ async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
         Duration::from_millis(150),
     )
     .await;
-    fake.rule("GET", "/tunnels", 200, json!([]));
 
-    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
-    fake.on("POST", "/events", move |r| {
-        let _ = ev_tx.send(r.body.clone());
-    });
+    let mut ev_rx = events(&fake);
 
     let fj_started = st
         .scanner()
@@ -1247,7 +1349,7 @@ async fn scanner_engine_error_event_redacts_secrets() {
     params.preshared_key = "TOP-SECRET-PSK-VAL".to_owned();
 
     let bin = dir.join("err-ev.sh");
-    write_exec(
+    executable(
         &bin,
         &format!(
             "#!/bin/sh\ncat >/dev/null\nprintf '{{\"type\":\"error\",\"message\":\"leak %s and %s\"}}\\n' '{}' 'TOP-SECRET-PSK-VAL'\nexit 1\n",
@@ -1327,31 +1429,16 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
         owned: vec!["t-ownaaa".into()],
         ..ModuleData::default()
     };
-    std::fs::write(
-        d.join("data/freevpn.json"),
-        serde_json::to_vec_pretty(&init_data).unwrap(),
-    )
-    .unwrap();
+    save(&d, &init_data);
     let fake = FakeCore::start(&d.join("c.sock")).await;
-    let mut own_tun: Value = core_tunnel();
-    own_tun["id"] = json!("t-ownaaa");
-    own_tun["defaultRoute"] = json!(false);
-    own_tun["createdBy"] = json!("freevpn");
-    own_tun["publicKey"] = json!(primary_pub);
-    own_tun["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
+    let own_tun = own_tunnel("t-ownaaa", &primary_pub);
     fake.rule("GET", "/tunnels", 200, json!([own_tun]));
 
-    let entered_fifo = d.join("entered.fifo");
-    let release_fifo = d.join("release.fifo");
-    for fifo in [&entered_fifo, &release_fifo] {
-        let st = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
-        assert!(st.success());
-    }
-    let entered_rw = OpenOptions::new().read(true).write(true).open(&entered_fifo).unwrap();
-    let mut release_rw = OpenOptions::new().read(true).write(true).open(&release_fifo).unwrap();
+    let (entered_fifo, entered_rw) = d.pipe("entered.fifo");
+    let (release_fifo, mut release_rw) = d.pipe("release.fifo");
 
     let fake_fetch = d.join("fake-fetch.sh");
-    write_exec(
+    executable(
         &fake_fetch,
         &format!(
             "#!/bin/sh\nread -r _line\nprintf 'IN\\n' > '{}'\nread -r _go < '{}'\nprintf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-reg-1\",\"token\":\"tok-reg-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n",
@@ -1361,30 +1448,15 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
         ),
     );
     let spawned_marker = d.join("warpscout-spawned");
-    let mod_dir = d.join("mod");
-    write_exec(
-        &mod_dir.join("bin/awgm-warpscout"),
+    engine(
+        &d,
         &format!(
             "#!/bin/sh\ncat >/dev/null\ntouch '{}'\nprintf '{{\"type\":\"done\",\"scanned\":0,\"hits\":0}}\\n'\n",
             spawned_marker.display(),
         ),
     );
 
-    let core = Core::new(d.join("c.sock"), NAME.parse().unwrap());
-    let store = awgm_store::load::<ModuleData>(
-        d.join("data/freevpn.json"),
-        DATA_SCHEMA_VERSION,
-        |_| {},
-    )
-    .unwrap();
-    let st = St::with_runtime(
-        store,
-        core,
-        Arc::new(AtomicBool::new(true)),
-        FetchClient::new(Some(fake_fetch), None),
-        Arc::new(AtomicBool::new(false)),
-        ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
-    );
+    let st = state_in(&d, Some(fake_fetch), KILL_GRACE);
 
     let st_start = st.clone();
     let start_task = tokio::spawn(async move {
@@ -1403,13 +1475,7 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
     });
 
     // Ждём входа в фейковый awgm-fetch без sleep.
-    let wait_entered = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        let mut br = BufReader::new(entered_rw);
-        let _ = br.read_line(&mut line);
-        line
-    });
-    assert_eq!(wait_entered.await.unwrap().trim(), "IN");
+    assert_eq!(pipe_line(entered_rw).await, "IN");
 
     // Останавливаем скан пока идёт регистрация scan_account.
     let _ = st.scanner().stop_scan().await;
@@ -1433,7 +1499,7 @@ async fn scanner_stop_run_id_isolation_registration_abort_and_busy_no_net() {
     // 3. Активный find-junk: stop_scan не снимает ключ, а конкурентные start_scan/start_find_junk
     //    отклоняются scanner_busy БЕЗ дополнительных обращений к GET /tunnels.
     let busy_bin = d.join("mod/bin/awgm-warpscout");
-    write_exec(
+    executable(
         &busy_bin,
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":15}\\n'\nexec sleep 30\n",
     );
@@ -1592,17 +1658,11 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
     fake.rule("GET", "/tunnels", 200, json!([]));
     fake.rule("POST", "/tunnels", 201, json!({"id": "t-never2"}));
 
-    let entered_fifo = d.join("gw-c-in.fifo");
-    let release_fifo = d.join("gw-c-go.fifo");
-    for fifo in [&entered_fifo, &release_fifo] {
-        let st = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
-        assert!(st.success());
-    }
-    let entered_rw = OpenOptions::new().read(true).write(true).open(&entered_fifo).unwrap();
-    let mut release_rw = OpenOptions::new().read(true).write(true).open(&release_fifo).unwrap();
+    let (entered_fifo, entered_rw) = d.pipe("gw-c-in.fifo");
+    let (release_fifo, mut release_rw) = d.pipe("gw-c-go.fifo");
 
     let fake_fetch = d.join("fake-fetch.sh");
-    write_exec(
+    executable(
         &fake_fetch,
         &format!(
             "#!/bin/sh\nread -r _line\nprintf 'IN\\n' > '{}'\nread -r _go < '{}'\nprintf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-persisted-1\",\"token\":\"tok-persisted-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n",
@@ -1612,35 +1672,17 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
         ),
     );
     let spawned_marker = d.join("warpscout-spawned");
-    let mod_dir = d.join("mod");
-    write_exec(
-        &mod_dir.join("bin/awgm-warpscout"),
+    engine(
+        &d,
         &format!(
             "#!/bin/sh\ncat >/dev/null\ntouch '{}'\nprintf '{{\"type\":\"start\",\"total\":5}}\\n'\nexec sleep 30\n",
             spawned_marker.display(),
         ),
     );
 
-    let core = Core::new(d.join("c.sock"), NAME.parse().unwrap());
-    let store = awgm_store::load::<ModuleData>(
-        d.join("data/freevpn.json"),
-        DATA_SCHEMA_VERSION,
-        |_| {},
-    )
-    .unwrap();
-    let st = St::with_runtime(
-        store,
-        core,
-        Arc::new(AtomicBool::new(true)),
-        FetchClient::new(Some(fake_fetch), None),
-        Arc::new(AtomicBool::new(false)),
-        ScannerRuntime::with_kill_grace(mod_dir.clone(), Duration::from_millis(150)),
-    );
+    let st = state_in(&d, Some(fake_fetch), KILL_GRACE);
 
-    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
-    fake.on("POST", "/events", move |r| {
-        let _ = ev_tx.send(r.body.clone());
-    });
+    let mut ev_rx = events(&fake);
 
     // 1. Запускаем «Получить WARP» без аккаунта, ждём входа в awgm-fetch, отменяем операцию.
     let started = st
@@ -1651,13 +1693,7 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
     assert!(started.running);
     assert_eq!(started.stage, GetWarpStage::Account);
 
-    let wait_in = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        let mut br = BufReader::new(entered_rw);
-        let _ = br.read_line(&mut line);
-        line
-    });
-    assert_eq!(wait_in.await.unwrap().trim(), "IN");
+    assert_eq!(pipe_line(entered_rw).await, "IN");
 
     let cancelled = st.scanner().stop_get_warp().await;
     assert!(!cancelled.running);
@@ -1682,12 +1718,9 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
     assert!(st.data().pending_register.is_none());
 
     // 2. Повторный запуск уже с аккаунтом доходит до сканера; отмена убивает процесс и не создаёт туннель.
-    let scout_in_fifo = d.join("gw-sc-in.fifo");
-    let st_mk = Command::new("mkfifo").arg(&scout_in_fifo).status().expect("mkfifo");
-    assert!(st_mk.success());
-    let scout_in_rw = OpenOptions::new().read(true).write(true).open(&scout_in_fifo).unwrap();
-    write_exec(
-        &mod_dir.join("bin/awgm-warpscout"),
+    let (scout_in_fifo, scout_in_rw) = d.pipe("gw-sc-in.fifo");
+    engine(
+        &d,
         &format!(
             "#!/bin/sh\ncat >/dev/null\ntrap '' TERM\nprintf 'SCOUT\\n' > '{}'\nprintf '{{\"type\":\"start\",\"total\":10}}\\n'\nexec sleep 30\n",
             scout_in_fifo.display(),
@@ -1709,13 +1742,7 @@ async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_
         .unwrap();
     assert!(started2.running);
 
-    let wait_scout = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        let mut br = BufReader::new(scout_in_rw);
-        let _ = br.read_line(&mut line);
-        line
-    });
-    assert_eq!(wait_scout.await.unwrap().trim(), "SCOUT");
+    assert_eq!(pipe_line(scout_in_rw).await, "SCOUT");
 
     let cancelled2 = st.scanner().stop_get_warp().await;
     assert!(!cancelled2.running);
@@ -1754,36 +1781,18 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     let fetch_log = d.join("fetch.jsonl");
     let fake_fetch = d.join("fake-fetch.sh");
     // 1. Отказ на этапе account (HTTP 500 от Cloudflare).
-    write_exec(
+    executable(
         &fake_fetch,
         "#!/bin/sh\nread -r _line\nprintf '{\"status\":500,\"headers\":{}}\\n{\"errors\":[{\"message\":\"cf down\"}]}\\n'\n",
     );
-    let mod_dir = d.join("mod");
-    write_exec(
-        &mod_dir.join("bin/awgm-warpscout"),
+    engine(
+        &d,
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":0}\\n'\n",
     );
 
-    let core = Core::new(d.join("c.sock"), NAME.parse().unwrap());
-    let store = awgm_store::load::<ModuleData>(
-        d.join("data/freevpn.json"),
-        DATA_SCHEMA_VERSION,
-        |_| {},
-    )
-    .unwrap();
-    let st = St::with_runtime(
-        store,
-        core,
-        Arc::new(AtomicBool::new(true)),
-        FetchClient::new(Some(fake_fetch.clone()), None),
-        Arc::new(AtomicBool::new(false)),
-        ScannerRuntime::with_kill_grace(mod_dir.clone(), Duration::from_millis(150)),
-    );
+    let st = state_in(&d, Some(fake_fetch.clone()), KILL_GRACE);
 
-    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
-    fake.on("POST", "/events", move |r| {
-        let _ = ev_tx.send(r.body.clone());
-    });
+    let mut ev_rx = events(&fake);
 
     st.scanner()
         .start_get_warp(st.clone(), GetWarpRequest::default(), 21, 7000)
@@ -1808,18 +1817,7 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     .await
     .unwrap();
 
-    st.scanner()
-        .start_get_warp(
-            st.clone(),
-            GetWarpRequest {
-                endpoints: vec!["162.159.192.5:2408".into()],
-                ..GetWarpRequest::default()
-            },
-            22,
-            7100,
-        )
-        .await
-        .unwrap();
+    start_get_warp(&st, "162.159.192.5:2408", None, 22, 7100).await;
     wait_get_warp_finished(&mut ev_rx).await;
     let s2 = st.scanner().get_warp_status();
     assert_eq!(s2.stage, GetWarpStage::Failed);
@@ -1828,24 +1826,13 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     assert!(st.data().account.is_some());
 
     // 3. Приватность: ошибка движка, содержащая private_key, вычищается до записи в GetWarpStatus.
-    write_exec(
-        &mod_dir.join("bin/awgm-warpscout"),
+    engine(
+        &d,
         &format!(
             "#!/bin/sh\ncat >/dev/null\nprintf '{{\"type\":\"error\",\"message\":\"leak {primary_priv} {primary_tok}\"}}\\n'\nexit 1\n",
         ),
     );
-    st.scanner()
-        .start_get_warp(
-            st.clone(),
-            GetWarpRequest {
-                endpoints: vec!["162.159.192.5:2408".into()],
-                ..GetWarpRequest::default()
-            },
-            23,
-            7200,
-        )
-        .await
-        .unwrap();
+    start_get_warp(&st, "162.159.192.5:2408", None, 23, 7200).await;
     wait_get_warp_finished(&mut ev_rx).await;
     let s3 = st.scanner().get_warp_status();
     assert_eq!(s3.stage, GetWarpStage::Failed);
@@ -1856,17 +1843,14 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
 
     // 4. Отказ POST /tunnels (400) при reuse_account=false: временный аккаунт отзывается (DELETE),
     //    pending_create и pending_retire очищаются.
-    write_exec(
+    executable(
         &fake_fetch,
         &format!(
             "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-temp-drop\",\"token\":\"tok-temp-drop\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
             fetch_log.display(),
         ),
     );
-    write_exec(
-        &mod_dir.join("bin/awgm-warpscout"),
-        "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
-    );
+    engine(&d, &one_hit("162.159.192.6:2408", 12, 20));
     fake.rule(
         "POST",
         "/tunnels",
@@ -1874,19 +1858,7 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
         json!({"code": "invalid_body", "message": "bad tunnel"}),
     );
 
-    st.scanner()
-        .start_get_warp(
-            st.clone(),
-            GetWarpRequest {
-                endpoints: vec!["162.159.192.6:2408".into()],
-                reuse_account: Some(false),
-                ..GetWarpRequest::default()
-            },
-            24,
-            7300,
-        )
-        .await
-        .unwrap();
+    start_get_warp(&st, "162.159.192.6:2408", Some(false), 24, 7300).await;
     wait_get_warp_finished(&mut ev_rx).await;
     let s4 = st.scanner().get_warp_status();
     assert_eq!(s4.stage, GetWarpStage::Failed);
@@ -1929,19 +1901,7 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
         json!({"code": "unavailable", "message": "timeout"}),
     );
 
-    st.scanner()
-        .start_get_warp(
-            st.clone(),
-            GetWarpRequest {
-                endpoints: vec!["162.159.192.6:2408".into()],
-                reuse_account: Some(true),
-                ..GetWarpRequest::default()
-            },
-            25,
-            7400,
-        )
-        .await
-        .unwrap();
+    start_get_warp(&st, "162.159.192.6:2408", Some(true), 25, 7400).await;
     wait_get_warp_finished(&mut ev_rx).await;
     let s5 = st.scanner().get_warp_status();
     assert_eq!(s5.stage, GetWarpStage::Done);
@@ -1955,36 +1915,16 @@ async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
     // 6. Взаимоисключительность и изоляция stop: пока идёт get-warp, scan/find-junk/второй get-warp
     //    отклоняются scanner_busy без обращений к /tunnels, а stop_scan/stop_find_junk его не трогают.
     fake.rule("GET", "/tunnels", 200, json!([]));
-    let busy_fifo = d.join("gw-busy.fifo");
-    let st_mk = Command::new("mkfifo").arg(&busy_fifo).status().expect("mkfifo");
-    assert!(st_mk.success());
-    let busy_rw = OpenOptions::new().read(true).write(true).open(&busy_fifo).unwrap();
-    write_exec(
-        &mod_dir.join("bin/awgm-warpscout"),
+    let (busy_fifo, busy_rw) = d.pipe("gw-busy.fifo");
+    engine(
+        &d,
         &format!(
             "#!/bin/sh\ncat >/dev/null\nprintf 'BUSY\\n' > '{}'\nprintf '{{\"type\":\"start\",\"total\":5}}\\n'\nexec sleep 30\n",
             busy_fifo.display(),
         ),
     );
-    st.scanner()
-        .start_get_warp(
-            st.clone(),
-            GetWarpRequest {
-                endpoints: vec!["162.159.192.6:2408".into()],
-                ..GetWarpRequest::default()
-            },
-            26,
-            7500,
-        )
-        .await
-        .unwrap();
-    let wait_busy = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        let mut br = BufReader::new(busy_rw);
-        let _ = br.read_line(&mut line);
-        line
-    });
-    assert_eq!(wait_busy.await.unwrap().trim(), "BUSY");
+    start_get_warp(&st, "162.159.192.6:2408", None, 26, 7500).await;
+    assert_eq!(pipe_line(busy_rw).await, "BUSY");
 
     let count_core = || {
         fake.requests()
@@ -2193,31 +2133,6 @@ fn connected_tunnel(id: &str, body: &Value) -> Value {
     t
 }
 
-async fn call_mod_http(sock: &Path, method: &str, path: &str, body: &Value) -> (u16, Value) {
-    let stream = tokio::net::UnixStream::connect(sock).await.unwrap();
-    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-        .await
-        .unwrap();
-    tokio::spawn(conn);
-    let req = hyper::Request::builder()
-        .method(method)
-        .uri(path)
-        .header("host", "localhost")
-        .header("content-type", "application/json")
-        .header(HEADER_CORE_VERSION, VERSION)
-        .body(Full::new(Bytes::from(body.to_string())))
-        .unwrap();
-    let resp = tx.send_request(req).await.unwrap();
-    let status = resp.status().as_u16();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    let json = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap()
-    };
-    (status, json)
-}
-
 // B48: отмена временной регистрации туннеля на границе переноса лицензии гарантированно
 // отзывает аккаунт в Cloudflare (`DELETE /reg/{id}`), а `shutdown()` дожидается
 // незавершённой фоновой первичной регистрации до устойчивой записи на диск.
@@ -2229,17 +2144,12 @@ async fn get_warp_temp_reg_cancel_boundary_and_shutdown_drains_in_flight() {
     fake.rule("GET", "/tunnels", 200, json!([]));
     fake.rule("POST", "/tunnels", 201, json!({"id": "t-gwtmp2"}));
 
-    let entered_fifo = d.join("temp-in.fifo");
-    let release_fifo = d.join("temp-go.fifo");
-    for fifo in [&entered_fifo, &release_fifo] {
-        assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-    }
-    let entered_rw = OpenOptions::new().read(true).write(true).open(&entered_fifo).unwrap();
-    let mut release_rw = OpenOptions::new().read(true).write(true).open(&release_fifo).unwrap();
+    let (entered_fifo, entered_rw) = d.pipe("temp-in.fifo");
+    let (release_fifo, mut release_rw) = d.pipe("temp-go.fifo");
 
     let fetch_log = d.join("temp-fetch.jsonl");
     let fake_fetch = d.join("fake-fetch-temp.sh");
-    write_exec(
+    executable(
         &fake_fetch,
         &format!(
             "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-temp-b1\",\"token\":\"tok-temp-b1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"PUT\"'*)\n    printf 'IN_PUT\\n' > '{}'\n    read -r _go < '{}'\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"account_type\":\"unlimited\",\"warp_plus\":true}}\\n'\n    ;;\n  *'\"method\":\"GET\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"account_type\":\"unlimited\",\"warp_plus\":true}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
@@ -2248,65 +2158,16 @@ async fn get_warp_temp_reg_cancel_boundary_and_shutdown_drains_in_flight() {
             release_fifo.display(),
         ),
     );
-    let mod_dir = d.join("mod");
-    write_exec(
-        &mod_dir.join("bin/awgm-warpscout"),
-        "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
-    );
+    engine(&d, &one_hit("162.159.192.6:2408", 12, 20));
 
-    let mut primary = sample_account("gw-temp-prim", [92u8; 32]);
-    primary.warp_plus = true;
-    primary.account_type = "unlimited".to_owned();
-    primary.license = "LIC-TEMP-BOUNDARY-1".to_owned();
-    let init = ModuleData {
-        schema: DATA_SCHEMA_VERSION,
-        account: Some(primary),
-        ..ModuleData::default()
-    };
-    std::fs::write(
-        d.join("data/freevpn.json"),
-        serde_json::to_vec_pretty(&init).unwrap(),
-    )
-    .unwrap();
+    save(&d, &licensed("gw-temp-prim", 92, "LIC-TEMP-BOUNDARY-1"));
 
-    let core = Core::new(d.join("c.sock"), NAME.parse().unwrap());
-    let store = awgm_store::load::<ModuleData>(
-        d.join("data/freevpn.json"),
-        DATA_SCHEMA_VERSION,
-        |_| {},
-    )
-    .unwrap();
-    let st = St::with_runtime(
-        store,
-        core,
-        Arc::new(AtomicBool::new(true)),
-        FetchClient::new(Some(fake_fetch), None),
-        Arc::new(AtomicBool::new(false)),
-        ScannerRuntime::with_kill_grace(mod_dir.clone(), Duration::from_millis(150)),
-    );
+    let st = state_in(&d, Some(fake_fetch), KILL_GRACE);
 
     // 1. Запускаем get-warp с reuse_account=false: POST /reg проходит, PUT /account ждёт FIFO.
-    st.scanner()
-        .start_get_warp(
-            st.clone(),
-            GetWarpRequest {
-                endpoints: vec!["162.159.192.6:2408".into()],
-                reuse_account: Some(false),
-                ..GetWarpRequest::default()
-            },
-            31,
-            8000,
-        )
-        .await
-        .unwrap();
+    start_get_warp(&st, "162.159.192.6:2408", Some(false), 31, 8000).await;
 
-    let wait_put = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        let mut br = BufReader::new(entered_rw);
-        let _ = br.read_line(&mut line);
-        line
-    });
-    assert_eq!(wait_put.await.unwrap().trim(), "IN_PUT");
+    assert_eq!(pipe_line(entered_rw).await, "IN_PUT");
 
     // Отменяем на границе переноса лицензии: stop возвращается сразу, затем отпускаем PUT.
     let stopped = st.scanner().stop_get_warp().await;
@@ -2337,15 +2198,10 @@ async fn get_warp_temp_reg_cancel_boundary_and_shutdown_drains_in_flight() {
     std::fs::create_dir(d2.join("data")).unwrap();
     let fake2 = FakeCore::start(&d2.join("c.sock")).await;
     fake2.rule("GET", "/tunnels", 200, json!([]));
-    let in2 = d2.join("p-in.fifo");
-    let go2 = d2.join("p-go.fifo");
-    for fifo in [&in2, &go2] {
-        assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-    }
-    let in2_rw = OpenOptions::new().read(true).write(true).open(&in2).unwrap();
-    let mut go2_rw = OpenOptions::new().read(true).write(true).open(&go2).unwrap();
+    let (in2, in2_rw) = d2.pipe("p-in.fifo");
+    let (go2, mut go2_rw) = d2.pipe("p-go.fifo");
     let fake_fetch2 = d2.join("fake-fetch-prim.sh");
-    write_exec(
+    executable(
         &fake_fetch2,
         &format!(
             "#!/bin/sh\nread -r _line\nprintf 'IN_PRIM\\n' > '{}'\nread -r _go < '{}'\nprintf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-shut-prim\",\"token\":\"tok-shut-prim\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n",
@@ -2353,32 +2209,17 @@ async fn get_warp_temp_reg_cancel_boundary_and_shutdown_drains_in_flight() {
             go2.display(),
         ),
     );
-    let mod_dir2 = d2.join("mod");
-    write_exec(
-        &mod_dir2.join("bin/awgm-warpscout"),
+    engine(
+        &d2,
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
     );
-    let st2 = St::with_runtime(
-        awgm_store::load::<ModuleData>(d2.join("data/freevpn.json"), DATA_SCHEMA_VERSION, |_| {})
-            .unwrap(),
-        Core::new(d2.join("c.sock"), NAME.parse().unwrap()),
-        Arc::new(AtomicBool::new(true)),
-        FetchClient::new(Some(fake_fetch2), None),
-        Arc::new(AtomicBool::new(false)),
-        ScannerRuntime::with_kill_grace(mod_dir2, Duration::from_millis(150)),
-    );
+    let st2 = state_in(&d2, Some(fake_fetch2), KILL_GRACE);
 
     st2.scanner()
         .start_get_warp(st2.clone(), GetWarpRequest::default(), 32, 8100)
         .await
         .unwrap();
-    let wait_prim = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        let mut br = BufReader::new(in2_rw);
-        let _ = br.read_line(&mut line);
-        line
-    });
-    assert_eq!(wait_prim.await.unwrap().trim(), "IN_PRIM");
+    assert_eq!(pipe_line(in2_rw).await, "IN_PRIM");
 
     let rt_shut = st2.scanner().clone();
     let shut_task = tokio::spawn(async move {
@@ -2412,12 +2253,7 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
     let fake = FakeCore::start(&d.join("c.sock")).await;
     let primary = sample_account("coord-prim", [93u8; 32]);
     let primary_pub = primary.public_key.clone();
-    let mut own_tun: Value = core_tunnel();
-    own_tun["id"] = json!("t-own333");
-    own_tun["defaultRoute"] = json!(false);
-    own_tun["createdBy"] = json!("freevpn");
-    own_tun["publicKey"] = json!(primary_pub);
-    own_tun["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
+    let own_tun = own_tunnel("t-own333", &primary_pub);
     fake.rule("GET", "/tunnels", 200, json!([own_tun]));
     fake.rule("POST", "/tunnels", 201, json!({"id": "t-gwcrd2"}));
     let (fake_c, own_c) = (fake.clone(), own_tun.clone());
@@ -2425,85 +2261,18 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
         fake_c.rule("GET", "/tunnels", 200, json!([own_c, connected_tunnel("t-gwcrd2", &r.body)]));
     });
 
-    let in_fifo = d.join("sc-in.fifo");
-    let go_fifo = d.join("sc-go.fifo");
-    for fifo in [&in_fifo, &go_fifo] {
-        assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-    }
-    let in_rw = OpenOptions::new().read(true).write(true).open(&in_fifo).unwrap();
-    let mut go_rw = OpenOptions::new().read(true).write(true).open(&go_fifo).unwrap();
+    let reg = GatedReg::new(&d, ("scan-coord", "tok-coord"), ("tun-coord", "tok-tun"));
+    engine(&d, &one_hit("162.159.192.7:2408", 10, 18));
 
-    let reg_cnt = d.join("reg-cnt.txt");
-    let fetch_log = d.join("coord-fetch.jsonl");
-    let fake_fetch = d.join("fake-fetch-coord.sh");
-    write_exec(
-        &fake_fetch,
-        &format!(
-            "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    c=$(cat '{}' 2>/dev/null || echo 0)\n    c=$((c+1))\n    echo \"$c\" > '{}'\n    if [ \"$c\" -eq 1 ]; then\n      printf 'IN_SCAN\\n' > '{}'\n      read -r _go < '{}'\n      printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-coord-1\",\"token\":\"tok-coord-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    else\n      printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"tun-coord-'\"$c\"'\",\"token\":\"tok-tun-'\"$c\"'\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    fi\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
-            fetch_log.display(),
-            reg_cnt.display(),
-            reg_cnt.display(),
-            in_fifo.display(),
-            go_fifo.display(),
-        ),
-    );
-    let mod_dir = d.join("mod");
-    write_exec(
-        &mod_dir.join("bin/awgm-warpscout"),
-        "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.7:2408\",\"handshake_ms\":10,\"ping_ms\":18,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
-    );
+    let init = with_tunnel("t-own333", primary);
+    save(&d, &init);
 
-    let init = ModuleData {
-        schema: DATA_SCHEMA_VERSION,
-        account: Some(primary.clone()),
-        tunnel_accounts: vec![awgm_mod_freevpn::warp::TunnelAccount {
-            tunnel_mode: TargetMode::Kernel,
-            tunnel_id: "t-own333".into(),
-            account: primary,
-        }],
-        owned: vec!["t-own333".into()],
-        ..ModuleData::default()
-    };
-    std::fs::write(
-        d.join("data/freevpn.json"),
-        serde_json::to_vec_pretty(&init).unwrap(),
-    )
-    .unwrap();
-
-    let st = St::with_runtime(
-        awgm_store::load::<ModuleData>(d.join("data/freevpn.json"), DATA_SCHEMA_VERSION, |_| {})
-            .unwrap(),
-        Core::new(d.join("c.sock"), NAME.parse().unwrap()),
-        Arc::new(AtomicBool::new(true)),
-        FetchClient::new(Some(fake_fetch), None),
-        Arc::new(AtomicBool::new(false)),
-        ScannerRuntime::with_kill_grace(mod_dir.clone(), Duration::from_millis(150)),
-    );
-    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
-    fake.on("POST", "/events", move |r| {
-        let _ = ev_tx.send(r.body.clone());
-    });
+    let st = state_in(&d, Some(reg.script.clone()), KILL_GRACE);
+    let mut ev_rx = events(&fake);
 
     // 1. Первый запуск доходит до регистрации scan_account, отменяется; сразу стартует второй запуск.
-    st.scanner()
-        .start_get_warp(
-            st.clone(),
-            GetWarpRequest {
-                endpoints: vec!["162.159.192.7:2408".into()],
-                ..GetWarpRequest::default()
-            },
-            41,
-            9000,
-        )
-        .await
-        .unwrap();
-    let wait_in = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        let mut br = BufReader::new(in_rw);
-        let _ = br.read_line(&mut line);
-        line
-    });
-    assert_eq!(wait_in.await.unwrap().trim(), "IN_SCAN");
+    start_get_warp(&st, "162.159.192.7:2408", None, 41, 9000).await;
+    reg.entered().await;
 
     let c1 = st.scanner().stop_get_warp().await;
     assert_eq!(c1.stage, GetWarpStage::Cancelled);
@@ -2519,18 +2288,7 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
     fake.on("GET", "/ndms/rci/show/ip/route", move |_| {
         let _ = route_tx.send(());
     });
-    st.scanner()
-        .start_get_warp(
-            st.clone(),
-            GetWarpRequest {
-                endpoints: vec!["162.159.192.7:2408".into()],
-                ..GetWarpRequest::default()
-            },
-            42,
-            9001,
-        )
-        .await
-        .unwrap();
+    start_get_warp(&st, "162.159.192.7:2408", None, 42, 9001).await;
     let _ = tokio::time::timeout(Duration::from_secs(5), route_rx.recv())
         .await
         .expect("второй запуск должен дойти до запроса маршрутов до отпускания FIFO");
@@ -2539,15 +2297,9 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
     // `get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan`).
     tokio::time::sleep(Duration::from_millis(30)).await;
 
-    go_rw.write_all(b"GO\n").unwrap();
-    go_rw.flush().unwrap();
+    reg.go();
     // Ждём завершения второго запуска (пропуская get_warp_finished от первого отменённого запуска).
-    loop {
-        wait_get_warp_finished(&mut ev_rx).await;
-        if st.scanner().get_warp_status().run_id == 2 && !st.scanner().get_warp_status().running {
-            break;
-        }
-    }
+    second_run_finished(&st, &mut ev_rx).await;
     let s2 = st.scanner().get_warp_status();
     assert_eq!(s2.stage, GetWarpStage::Done);
     assert_eq!(
@@ -2555,9 +2307,8 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
         Some("scan-coord-1")
     );
     // Всего ровно 2 POST /reg: 1 для scan_account (общий на оба запуска) + 1 для temp-аккаунта туннеля.
-    let cnt: u32 = std::fs::read_to_string(&reg_cnt).unwrap().trim().parse().unwrap();
     assert_eq!(
-        cnt, 2,
+        reg.count(), 2,
         "ожидалась ровно одна регистрация scan_account + одна регистрация туннеля, без дубля"
     );
 
@@ -2566,16 +2317,11 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
     std::fs::create_dir(d2.join("data")).unwrap();
     let fake2 = FakeCore::start(&d2.join("c.sock")).await;
     fake2.rule("GET", "/tunnels", 200, json!([own_tun]));
-    let in2 = d2.join("sg-in.fifo");
-    let go2 = d2.join("sg-go.fifo");
-    for fifo in [&in2, &go2] {
-        assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-    }
-    let in2_rw = OpenOptions::new().read(true).write(true).open(&in2).unwrap();
-    let mut go2_rw = OpenOptions::new().read(true).write(true).open(&go2).unwrap();
+    let (in2, in2_rw) = d2.pipe("sg-in.fifo");
+    let (go2, mut go2_rw) = d2.pipe("sg-go.fifo");
     let log2 = d2.join("guard-fetch.jsonl");
     let fetch2 = d2.join("fake-fetch-guard.sh");
-    write_exec(
+    executable(
         &fetch2,
         &format!(
             "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf 'IN_GUARD\\n' > '{}'\n    read -r _go < '{}'\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-loser\",\"token\":\"tok-loser\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
@@ -2584,36 +2330,17 @@ async fn get_warp_scan_slot_in_flight_coordination_no_duplicate_or_overwrite() {
             go2.display(),
         ),
     );
-    let mod2 = d2.join("mod");
-    write_exec(
-        &mod2.join("bin/awgm-warpscout"),
+    engine(
+        &d2,
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
     );
-    std::fs::write(
-        d2.join("data/freevpn.json"),
-        serde_json::to_vec_pretty(&init).unwrap(),
-    )
-    .unwrap();
-    let st2 = St::with_runtime(
-        awgm_store::load::<ModuleData>(d2.join("data/freevpn.json"), DATA_SCHEMA_VERSION, |_| {})
-            .unwrap(),
-        Core::new(d2.join("c.sock"), NAME.parse().unwrap()),
-        Arc::new(AtomicBool::new(true)),
-        FetchClient::new(Some(fetch2), None),
-        Arc::new(AtomicBool::new(false)),
-        ScannerRuntime::with_kill_grace(mod2, Duration::from_millis(150)),
-    );
+    save(&d2, &init);
+    let st2 = state_in(&d2, Some(fetch2), KILL_GRACE);
     st2.scanner()
         .start_get_warp(st2.clone(), GetWarpRequest::default(), 43, 9100)
         .await
         .unwrap();
-    let wait_g = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        let mut br = BufReader::new(in2_rw);
-        let _ = br.read_line(&mut line);
-        line
-    });
-    assert_eq!(wait_g.await.unwrap().trim(), "IN_GUARD");
+    assert_eq!(pipe_line(in2_rw).await, "IN_GUARD");
     let _ = st2.scanner().stop_get_warp().await;
 
     // Заполняем слот scan_account до завершения фоновой задачи.
@@ -2653,18 +2380,14 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
 
     let fetch_log = d.join("create-cancel-fetch.jsonl");
     let fake_fetch = d.join("fake-fetch-cc.sh");
-    write_exec(
+    executable(
         &fake_fetch,
         &format!(
             "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-cc-temp\",\"token\":\"tok-cc-temp\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
             fetch_log.display(),
         ),
     );
-    let mod_dir = d.join("mod");
-    write_exec(
-        &mod_dir.join("bin/awgm-warpscout"),
-        "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
-    );
+    engine(&d, &one_hit("162.159.192.6:2408", 12, 20));
 
     let primary = sample_account("cc-prim", [95u8; 32]);
     let init = ModuleData {
@@ -2672,38 +2395,14 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
         account: Some(primary),
         ..ModuleData::default()
     };
-    std::fs::write(
-        d.join("data/freevpn.json"),
-        serde_json::to_vec_pretty(&init).unwrap(),
-    )
-    .unwrap();
+    save(&d, &init);
 
-    let st = St::with_runtime(
-        awgm_store::load::<ModuleData>(d.join("data/freevpn.json"), DATA_SCHEMA_VERSION, |_| {})
-            .unwrap(),
-        Core::new(d.join("c.sock"), NAME.parse().unwrap()),
-        Arc::new(AtomicBool::new(true)),
-        FetchClient::new(Some(fake_fetch), None),
-        Arc::new(AtomicBool::new(false)),
-        ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
-    );
+    let st = state_in(&d, Some(fake_fetch), KILL_GRACE);
 
     // 1. Отмена во время зависшего POST /tunnels -> stop возвращается сразу; затем ядро даёт 201.
     core_srv.set_post_tunnels(201, json!({"id": "t-gwlate"}));
     let (post_in_1, post_go_1) = core_srv.pause_next_post_tunnels();
-    st.scanner()
-        .start_get_warp(
-            st.clone(),
-            GetWarpRequest {
-                endpoints: vec!["162.159.192.6:2408".into()],
-                reuse_account: Some(true),
-                ..GetWarpRequest::default()
-            },
-            51,
-            9500,
-        )
-        .await
-        .unwrap();
+    start_get_warp(&st, "162.159.192.6:2408", Some(true), 51, 9500).await;
     post_in_1.await.unwrap();
     assert_eq!(core_srv.last_post_body().unwrap()["enabled"], true);
 
@@ -2764,19 +2463,7 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
     core_srv.set_tunnels(json!([]));
     core_srv.set_post_tunnels(502, json!({"code": "unavailable", "message": "timeout"}));
     let (post_in_2, post_go_2) = core_srv.pause_next_post_tunnels();
-    st.scanner()
-        .start_get_warp(
-            st.clone(),
-            GetWarpRequest {
-                endpoints: vec!["162.159.192.6:2408".into()],
-                reuse_account: Some(false),
-                ..GetWarpRequest::default()
-            },
-            53,
-            9600,
-        )
-        .await
-        .unwrap();
+    start_get_warp(&st, "162.159.192.6:2408", Some(false), 53, 9600).await;
     post_in_2.await.unwrap();
     let stopped2 = st.scanner().stop_get_warp().await;
     assert_eq!(stopped2.stage, GetWarpStage::Cancelled);
@@ -2813,19 +2500,7 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
     core_srv.set_tunnels(json!([]));
     core_srv.set_post_tunnels(400, json!({"code": "invalid_body", "message": "bad"}));
     let (post_in_3, post_go_3) = core_srv.pause_next_post_tunnels();
-    st.scanner()
-        .start_get_warp(
-            st.clone(),
-            GetWarpRequest {
-                endpoints: vec!["162.159.192.6:2408".into()],
-                reuse_account: Some(false),
-                ..GetWarpRequest::default()
-            },
-            54,
-            9700,
-        )
-        .await
-        .unwrap();
+    start_get_warp(&st, "162.159.192.6:2408", Some(false), 54, 9700).await;
     post_in_3.await.unwrap();
     let stopped3 = st.scanner().stop_get_warp().await;
     assert_eq!(stopped3.stage, GetWarpStage::Cancelled);
@@ -2854,9 +2529,8 @@ async fn scanner_start_preparation_protects_keys_without_holding_op_lock() {
     std::fs::create_dir(d.join("data")).unwrap();
     let (core_srv, _ev_rx) = PausedCore::start(&d.join("c.sock")).await;
 
-    let mod_dir = d.join("mod");
-    write_exec(
-        &mod_dir.join("bin/awgm-warpscout"),
+    engine(
+        &d,
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":0,\"elapsed_ms\":5}\\n'\n",
     );
     let primary = sample_account("prep-prim", [96u8; 32]);
@@ -2865,21 +2539,9 @@ async fn scanner_start_preparation_protects_keys_without_holding_op_lock() {
         account: Some(primary.clone()),
         ..ModuleData::default()
     };
-    std::fs::write(
-        d.join("data/freevpn.json"),
-        serde_json::to_vec_pretty(&init).unwrap(),
-    )
-    .unwrap();
+    save(&d, &init);
 
-    let st = St::with_runtime(
-        awgm_store::load::<ModuleData>(d.join("data/freevpn.json"), DATA_SCHEMA_VERSION, |_| {})
-            .unwrap(),
-        Core::new(d.join("c.sock"), NAME.parse().unwrap()),
-        Arc::new(AtomicBool::new(true)),
-        FetchClient::new(None, None),
-        Arc::new(AtomicBool::new(false)),
-        ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
-    );
+    let st = state_in(&d, None, KILL_GRACE);
 
     let mod_sock = d.join("m.sock");
     let listener = tokio::net::UnixListener::bind(&mod_sock).unwrap();
@@ -2907,25 +2569,25 @@ async fn scanner_start_preparation_protects_keys_without_holding_op_lock() {
     get_in_1.await.unwrap();
 
     // Во время подготовки `/state` уже показывает `running: true, stage: "preparing"`.
-    let (s_st1, st_body1) = call_mod_http(&mod_sock, "GET", "/api/m/freevpn/state", &json!({})).await;
+    let (s_st1, st_body1) = call(&mod_sock, "GET", "/api/m/freevpn/state", "").await;
     assert_eq!(s_st1, 200);
     assert_eq!(st_body1["scanner"]["running"], true);
     assert_eq!(st_body1["scanner"]["stage"], "preparing");
 
     // `op_lock` НЕ удерживается поверх сети: `POST /config` (берущий op_lock) и `/export` отвечают сразу 200.
-    let (s_cfg, _) = call_mod_http(
+    let (s_cfg, _) = call(
         &mod_sock,
         "POST",
         "/api/m/freevpn/config",
-        &json!({"scanInterface": ""}),
+        r#"{"scanInterface": ""}"#,
     )
     .await;
     assert_eq!(s_cfg, 200, "op_lock не должен удерживаться во время сетевой подготовки скана");
-    let (s_exp, _) = call_mod_http(
+    let (s_exp, _) = call(
         &mod_sock,
         "POST",
         "/api/m/freevpn/export",
-        &json!({"endpoint": "162.159.192.5:2408", "protocol": "awg"}),
+        r#"{"endpoint": "162.159.192.5:2408", "protocol": "awg"}"#,
     )
     .await;
     assert_eq!(s_exp, 200);
@@ -2945,7 +2607,7 @@ async fn scanner_start_preparation_protects_keys_without_holding_op_lock() {
             json!({"action": "create", "mode": "kernel", "endpoint": "162.159.192.5:2408", "protocol": "awg", "reuseAccount": true}),
         ),
     ] {
-        let (code, resp) = call_mod_http(&mod_sock, "POST", path, &body).await;
+        let (code, resp) = call(&mod_sock, "POST", path, &body.to_string()).await;
         assert_eq!(
             code, 409,
             "ожидался 409 на {path} во время подготовки скана, получено {code}: {resp}"
@@ -2977,13 +2639,13 @@ async fn scanner_start_preparation_protects_keys_without_holding_op_lock() {
             .await
     });
     get_in_2.await.unwrap();
-    let (s_st2, st_body2) = call_mod_http(&mod_sock, "GET", "/api/m/freevpn/state", &json!({})).await;
+    let (s_st2, st_body2) = call(&mod_sock, "GET", "/api/m/freevpn/state", "").await;
     assert_eq!(s_st2, 200);
     assert_eq!(st_body2["findJunk"]["running"], true);
     assert_eq!(st_body2["findJunk"]["stage"], "preparing");
 
     let (s_del, del_body) =
-        call_mod_http(&mod_sock, "POST", "/api/m/freevpn/account/delete", &json!({})).await;
+        call(&mod_sock, "POST", "/api/m/freevpn/account/delete", "{}").await;
     assert_eq!(s_del, 409);
     assert_eq!(del_body["code"], "freevpn.key_in_use");
 
@@ -3009,104 +2671,28 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
         let (core_srv, mut ev_rx) = PausedCore::start(&d.join("c.sock")).await;
         let primary = sample_account("race-p1", [97u8; 32]);
         let primary_pub = primary.public_key.clone();
-        let mut own_tun: Value = core_tunnel();
-        own_tun["id"] = json!("t-raceaa");
-        own_tun["defaultRoute"] = json!(false);
-        own_tun["createdBy"] = json!("freevpn");
-        own_tun["publicKey"] = json!(primary_pub);
-        own_tun["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
+        let own_tun = own_tunnel("t-raceaa", &primary_pub);
         core_srv.set_tunnels(json!([own_tun]));
         core_srv.set_post_tunnels(201, json!({"id": "t-raceab"}));
 
-        let in_fifo = d.join("in.fifo");
-        let go_fifo = d.join("go.fifo");
-        for fifo in [&in_fifo, &go_fifo] {
-            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-        }
-        let in_rw = OpenOptions::new().read(true).write(true).open(&in_fifo).unwrap();
-        let mut go_rw = OpenOptions::new().read(true).write(true).open(&go_fifo).unwrap();
+        let reg = GatedReg::new(&d, ("scan-race", "tok-sr"), ("tun-race", "tok-tr"));
+        engine(&d, &one_hit("162.159.192.7:2408", 10, 18));
 
-        let fetch_log = d.join("fetch.jsonl");
-        let reg_cnt = d.join("cnt.txt");
-        let fake_fetch = d.join("fetch.sh");
-        write_exec(
-            &fake_fetch,
-            &format!(
-                "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    c=$(cat '{}' 2>/dev/null || echo 0)\n    c=$((c+1))\n    echo \"$c\" > '{}'\n    if [ \"$c\" -eq 1 ]; then\n      printf 'IN\\n' > '{}'\n      read -r _go < '{}'\n      printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-race-1\",\"token\":\"tok-sr-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    else\n      printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"tun-race-'\"$c\"'\",\"token\":\"tok-tr-'\"$c\"'\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    fi\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
-                fetch_log.display(),
-                reg_cnt.display(),
-                reg_cnt.display(),
-                in_fifo.display(),
-                go_fifo.display(),
-            ),
-        );
-        let mod_dir = d.join("mod");
-        write_exec(
-            &mod_dir.join("bin/awgm-warpscout"),
-            "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.7:2408\",\"handshake_ms\":10,\"ping_ms\":18,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
-        );
+        let init = with_tunnel("t-raceaa", primary);
+        save(&d, &init);
+        let st = state_in(&d, Some(reg.script.clone()), KILL_GRACE);
 
-        let init = ModuleData {
-            schema: DATA_SCHEMA_VERSION,
-            account: Some(primary.clone()),
-            tunnel_accounts: vec![awgm_mod_freevpn::warp::TunnelAccount {
-                tunnel_mode: TargetMode::Kernel,
-                tunnel_id: "t-raceaa".into(),
-                account: primary,
-            }],
-            owned: vec!["t-raceaa".into()],
-            ..ModuleData::default()
-        };
-        std::fs::write(d.join("data/freevpn.json"), serde_json::to_vec_pretty(&init).unwrap()).unwrap();
-        let st = St::with_runtime(
-            awgm_store::load::<ModuleData>(d.join("data/freevpn.json"), DATA_SCHEMA_VERSION, |_| {})
-                .unwrap(),
-            Core::new(d.join("c.sock"), NAME.parse().unwrap()),
-            Arc::new(AtomicBool::new(true)),
-            FetchClient::new(Some(fake_fetch), None),
-            Arc::new(AtomicBool::new(false)),
-            ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
-        );
-
-        st.scanner()
-            .start_get_warp(
-                st.clone(),
-                GetWarpRequest {
-                    endpoints: vec!["162.159.192.7:2408".into()],
-                    ..GetWarpRequest::default()
-                },
-                1,
-                11_000,
-            )
-            .await
-            .unwrap();
-        let wait_in = tokio::task::spawn_blocking(move || {
-            let mut line = String::new();
-            let _ = BufReader::new(in_rw).read_line(&mut line);
-            line
-        });
-        assert_eq!(wait_in.await.unwrap().trim(), "IN");
+        start_get_warp(&st, "162.159.192.7:2408", None, 1, 11_000).await;
+        reg.entered().await;
         let _ = st.scanner().stop_get_warp().await;
 
         // Второй запуск читает `data.scan_account == None` и останавливается на `GET /tunnels`.
         let (get_in, get_go) = core_srv.pause_next_get_tunnels();
-        st.scanner()
-            .start_get_warp(
-                st.clone(),
-                GetWarpRequest {
-                    endpoints: vec!["162.159.192.7:2408".into()],
-                    ..GetWarpRequest::default()
-                },
-                2,
-                11_001,
-            )
-            .await
-            .unwrap();
+        start_get_warp(&st, "162.159.192.7:2408", None, 2, 11_001).await;
         get_in.await.unwrap();
 
         // Пока второй запуск ждёт на `GET /tunnels`, первый завершает запись `scan_account` и освобождает слот!
-        go_rw.write_all(b"GO\n").unwrap();
-        go_rw.flush().unwrap();
+        reg.go();
         while st.data().scan_account.is_none() || st.scanner().is_reg_in_flight() {
             tokio::task::yield_now().await;
         }
@@ -3118,17 +2704,10 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
         // Отпускаем второй запуск: он приходит в `start_or_join_registration` с устаревшим `data`
         // и свободным слотом, но под замком перечитывает диск -> ровно 2 POST /reg, 0 DELETE.
         get_go.send(()).unwrap();
-        loop {
-            wait_get_warp_finished(&mut ev_rx).await;
-            if st.scanner().get_warp_status().run_id == 2 && !st.scanner().get_warp_status().running
-            {
-                break;
-            }
-        }
+        second_run_finished(&st, &mut ev_rx).await;
         assert_eq!(st.scanner().get_warp_status().stage, GetWarpStage::Done);
-        let cnt: u32 = std::fs::read_to_string(&reg_cnt).unwrap().trim().parse().unwrap();
-        assert_eq!(cnt, 2, "ожидался 1 POST /reg для scanAccount + 1 для туннеля");
-        let log_txt = std::fs::read_to_string(&fetch_log).unwrap();
+        assert_eq!(reg.count(), 2, "ожидался 1 POST /reg для scanAccount + 1 для туннеля");
+        let log_txt = std::fs::read_to_string(&reg.log).unwrap();
         assert!(
             !log_txt.contains("\"method\":\"DELETE\""),
             "лишних DELETE быть не должно: {log_txt}"
@@ -3144,87 +2723,22 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
         core_srv.set_tunnels(json!([]));
         core_srv.set_post_tunnels(201, json!({"id": "t-racepa"}));
 
-        let in_fifo = d.join("in.fifo");
-        let go_fifo = d.join("go.fifo");
-        for fifo in [&in_fifo, &go_fifo] {
-            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-        }
-        let in_rw = OpenOptions::new().read(true).write(true).open(&in_fifo).unwrap();
-        let mut go_rw = OpenOptions::new().read(true).write(true).open(&go_fifo).unwrap();
+        let reg = GatedReg::new(&d, ("prim-race", "tok-pr"), ("prim-race", "tok-pr"));
+        engine(&d, &one_hit("162.159.192.7:2408", 10, 18));
 
-        let fetch_log = d.join("fetch.jsonl");
-        let reg_cnt = d.join("cnt.txt");
-        let fake_fetch = d.join("fetch.sh");
-        write_exec(
-            &fake_fetch,
-            &format!(
-                "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{}'\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    c=$(cat '{}' 2>/dev/null || echo 0)\n    c=$((c+1))\n    echo \"$c\" > '{}'\n    if [ \"$c\" -eq 1 ]; then\n      printf 'IN\\n' > '{}'\n      read -r _go < '{}'\n    fi\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"prim-race-'\"$c\"'\",\"token\":\"tok-pr-'\"$c\"'\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":204,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
-                fetch_log.display(),
-                reg_cnt.display(),
-                reg_cnt.display(),
-                in_fifo.display(),
-                go_fifo.display(),
-            ),
-        );
-        let mod_dir = d.join("mod");
-        write_exec(
-            &mod_dir.join("bin/awgm-warpscout"),
-            "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.7:2408\",\"handshake_ms\":10,\"ping_ms\":18,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
-        );
+        save(&d, &ModuleData::default());
+        let st = state_in(&d, Some(reg.script.clone()), KILL_GRACE);
 
-        std::fs::write(
-            d.join("data/freevpn.json"),
-            serde_json::to_vec_pretty(&ModuleData::default()).unwrap(),
-        )
-        .unwrap();
-        let st = St::with_runtime(
-            awgm_store::load::<ModuleData>(d.join("data/freevpn.json"), DATA_SCHEMA_VERSION, |_| {})
-                .unwrap(),
-            Core::new(d.join("c.sock"), NAME.parse().unwrap()),
-            Arc::new(AtomicBool::new(true)),
-            FetchClient::new(Some(fake_fetch), None),
-            Arc::new(AtomicBool::new(false)),
-            ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
-        );
-
-        st.scanner()
-            .start_get_warp(
-                st.clone(),
-                GetWarpRequest {
-                    endpoints: vec!["162.159.192.7:2408".into()],
-                    ..GetWarpRequest::default()
-                },
-                3,
-                11_100,
-            )
-            .await
-            .unwrap();
-        let wait_in = tokio::task::spawn_blocking(move || {
-            let mut line = String::new();
-            let _ = BufReader::new(in_rw).read_line(&mut line);
-            line
-        });
-        assert_eq!(wait_in.await.unwrap().trim(), "IN");
+        start_get_warp(&st, "162.159.192.7:2408", None, 3, 11_100).await;
+        reg.entered().await;
         let _ = st.scanner().stop_get_warp().await;
 
         // Второй запуск читает `data.account == None` и останавливается на `GET /tunnels`.
         let (get_in, get_go) = core_srv.pause_next_get_tunnels();
-        st.scanner()
-            .start_get_warp(
-                st.clone(),
-                GetWarpRequest {
-                    endpoints: vec!["162.159.192.7:2408".into()],
-                    ..GetWarpRequest::default()
-                },
-                4,
-                11_101,
-            )
-            .await
-            .unwrap();
+        start_get_warp(&st, "162.159.192.7:2408", None, 4, 11_101).await;
         get_in.await.unwrap();
 
-        go_rw.write_all(b"GO\n").unwrap();
-        go_rw.flush().unwrap();
+        reg.go();
         while st.data().account.is_none() || st.scanner().is_reg_in_flight() {
             tokio::task::yield_now().await;
         }
@@ -3234,17 +2748,10 @@ async fn get_warp_near_simultaneous_rechecks_disk_under_lock_primary_and_scan() 
         );
 
         get_go.send(()).unwrap();
-        loop {
-            wait_get_warp_finished(&mut ev_rx).await;
-            if st.scanner().get_warp_status().run_id == 2 && !st.scanner().get_warp_status().running
-            {
-                break;
-            }
-        }
+        second_run_finished(&st, &mut ev_rx).await;
         assert_eq!(st.scanner().get_warp_status().stage, GetWarpStage::Done);
-        let cnt: u32 = std::fs::read_to_string(&reg_cnt).unwrap().trim().parse().unwrap();
-        assert_eq!(cnt, 1, "ожидался ровно 1 POST /reg для основного аккаунта (и reuse для туннеля)");
-        let log_txt = std::fs::read_to_string(&fetch_log).unwrap();
+        assert_eq!(reg.count(), 1, "ожидался ровно 1 POST /reg для основного аккаунта (и reuse для туннеля)");
+        let log_txt = std::fs::read_to_string(&reg.log).unwrap();
         assert!(
             !log_txt.contains("\"method\":\"DELETE\""),
             "лишних DELETE для основного аккаунта быть не должно: {log_txt}"
@@ -3273,16 +2780,11 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
             json!({"code": "invalid_body", "message": "create rejected"}),
         );
 
-        let put_in = d.join("put-in.fifo");
-        let put_go = d.join("put-go.fifo");
-        for fifo in [&put_in, &put_go] {
-            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-        }
-        let put_in_rw = OpenOptions::new().read(true).write(true).open(&put_in).unwrap();
-        let mut put_go_rw = OpenOptions::new().read(true).write(true).open(&put_go).unwrap();
+        let (put_in, put_in_rw) = d.pipe("put-in.fifo");
+        let (put_go, mut put_go_rw) = d.pipe("put-go.fifo");
 
         let fake_fetch = d.join("fetch.sh");
-        write_exec(
+        executable(
             &fake_fetch,
             &format!(
                 "#!/bin/sh\nread -r line\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-disk-1\",\"token\":\"tok-disk-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"PUT\"'*)\n    printf 'IN_PUT\\n' > '{}'\n    read -r _go < '{}'\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"account_type\":\"unlimited\",\"warp_plus\":true}}\\n'\n    ;;\n  *'\"method\":\"GET\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"account_type\":\"unlimited\",\"warp_plus\":true}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":503,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
@@ -3290,61 +2792,19 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
                 put_go.display(),
             ),
         );
-        let mod_dir = d.join("mod");
-        write_exec(
-            &mod_dir.join("bin/awgm-warpscout"),
-            "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
-        );
+        engine(&d, &one_hit("162.159.192.6:2408", 12, 20));
 
-        let mut primary = sample_account("disk-prim", [98u8; 32]);
-        primary.warp_plus = true;
-        primary.account_type = "unlimited".to_owned();
-        primary.license = "LIC-DISK-CHECK".to_owned();
-        let init = ModuleData {
-            schema: DATA_SCHEMA_VERSION,
-            account: Some(primary),
-            ..ModuleData::default()
-        };
-        let data_path = d.join("data/freevpn.json");
-        std::fs::write(&data_path, serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        save(&d, &licensed("disk-prim", 98, "LIC-DISK-CHECK"));
 
-        let st = St::with_runtime(
-            awgm_store::load::<ModuleData>(data_path.clone(), DATA_SCHEMA_VERSION, |_| {}).unwrap(),
-            Core::new(d.join("c.sock"), NAME.parse().unwrap()),
-            Arc::new(AtomicBool::new(true)),
-            FetchClient::new(Some(fake_fetch), None),
-            Arc::new(AtomicBool::new(false)),
-            ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
-        );
-        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
-        fake.on("POST", "/events", move |r| {
-            let _ = ev_tx.send(r.body.clone());
-        });
+        let st = state_in(&d, Some(fake_fetch), KILL_GRACE);
+        let mut ev_rx = events(&fake);
 
-        st.scanner()
-            .start_get_warp(
-                st.clone(),
-                GetWarpRequest {
-                    endpoints: vec!["162.159.192.6:2408".into()],
-                    reuse_account: Some(false),
-                    ..GetWarpRequest::default()
-                },
-                5,
-                12_000,
-            )
-            .await
-            .unwrap();
+        start_get_warp(&st, "162.159.192.6:2408", Some(false), 5, 12_000).await;
 
-        let wait_put = tokio::task::spawn_blocking(move || {
-            let mut line = String::new();
-            let _ = BufReader::new(put_in_rw).read_line(&mut line);
-            line
-        });
-        assert_eq!(wait_put.await.unwrap().trim(), "IN_PUT");
+        assert_eq!(pipe_line(put_in_rw).await, "IN_PUT");
 
         // На момент `PUT /account` регистрация УЖЕ записана на диск в `pendingCreate`.
-        let on_disk_mid: ModuleData =
-            serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+        let on_disk_mid = saved(&d);
         let pc = on_disk_mid
             .pending_create
             .expect("pendingCreate обязан быть на диске сразу после POST /reg, до переноса лицензии");
@@ -3357,8 +2817,7 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
         st.scanner().shutdown().await;
 
         // После 400 от `POST /tunnels` и 503 от `DELETE` токен обязан оказаться в `pendingRetire`.
-        let on_disk_end: ModuleData =
-            serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+        let on_disk_end = saved(&d);
         assert!(on_disk_end.pending_create.is_none());
         assert!(
             on_disk_end
@@ -3376,24 +2835,14 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
         std::fs::create_dir(d.join("data")).unwrap();
         let fake = FakeCore::start(&d.join("c.sock")).await;
         let primary = sample_account("sc-disk-p", [99u8; 32]);
-        let mut own_tun: Value = core_tunnel();
-        own_tun["id"] = json!("t-scdisk");
-        own_tun["defaultRoute"] = json!(false);
-        own_tun["createdBy"] = json!("freevpn");
-        own_tun["publicKey"] = json!(primary.public_key);
-        own_tun["peer"]["publicKey"] = json!(WARP_PEER_PUBLIC_KEY);
+        let own_tun = own_tunnel("t-scdisk", &primary.public_key);
         fake.rule("GET", "/tunnels", 200, json!([own_tun]));
 
-        let patch_in = d.join("patch-in.fifo");
-        let patch_go = d.join("patch-go.fifo");
-        for fifo in [&patch_in, &patch_go] {
-            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-        }
-        let patch_in_rw = OpenOptions::new().read(true).write(true).open(&patch_in).unwrap();
-        let mut patch_go_rw = OpenOptions::new().read(true).write(true).open(&patch_go).unwrap();
+        let (patch_in, patch_in_rw) = d.pipe("patch-in.fifo");
+        let (patch_go, mut patch_go_rw) = d.pipe("patch-go.fifo");
 
         let fake_fetch = d.join("fetch.sh");
-        write_exec(
+        executable(
             &fake_fetch,
             &format!(
                 "#!/bin/sh\nread -r line\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-disk-1\",\"token\":\"tok-sd-1\",\"warp_enabled\":false,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"PATCH\"'*)\n    printf 'IN_PATCH\\n' > '{}'\n    read -r _go < '{}'\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"scan-disk-1\",\"token\":\"tok-sd-1\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\nesac\n",
@@ -3401,34 +2850,15 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
                 patch_go.display(),
             ),
         );
-        let mod_dir = d.join("mod");
-        write_exec(
-            &mod_dir.join("bin/awgm-warpscout"),
+        engine(
+            &d,
             "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
         );
 
-        let init = ModuleData {
-            schema: DATA_SCHEMA_VERSION,
-            account: Some(primary.clone()),
-            tunnel_accounts: vec![awgm_mod_freevpn::warp::TunnelAccount {
-                tunnel_mode: TargetMode::Kernel,
-                tunnel_id: "t-scdisk".into(),
-                account: primary,
-            }],
-            owned: vec!["t-scdisk".into()],
-            ..ModuleData::default()
-        };
-        let data_path = d.join("data/freevpn.json");
-        std::fs::write(&data_path, serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+        let init = with_tunnel("t-scdisk", primary);
+        save(&d, &init);
 
-        let st = St::with_runtime(
-            awgm_store::load::<ModuleData>(data_path.clone(), DATA_SCHEMA_VERSION, |_| {}).unwrap(),
-            Core::new(d.join("c.sock"), NAME.parse().unwrap()),
-            Arc::new(AtomicBool::new(true)),
-            FetchClient::new(Some(fake_fetch), None),
-            Arc::new(AtomicBool::new(false)),
-            ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
-        );
+        let st = state_in(&d, Some(fake_fetch), KILL_GRACE);
 
         let st_run = st.clone();
         let scan_task = tokio::spawn(async move {
@@ -3445,15 +2875,9 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
                 )
                 .await
         });
-        let wait_patch = tokio::task::spawn_blocking(move || {
-            let mut line = String::new();
-            let _ = BufReader::new(patch_in_rw).read_line(&mut line);
-            line
-        });
-        assert_eq!(wait_patch.await.unwrap().trim(), "IN_PATCH");
+        assert_eq!(pipe_line(patch_in_rw).await, "IN_PATCH");
 
-        let on_disk_mid: ModuleData =
-            serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+        let on_disk_mid = saved(&d);
         let pr = on_disk_mid
             .pending_register
             .expect("pendingRegister обязан быть на диске сразу после POST /reg, до PATCH");
@@ -3493,13 +2917,9 @@ async fn scanner_error_code_invalidation_budget_and_human_messages() {
         Duration::from_millis(150),
     )
     .await;
-    fake.rule("GET", "/tunnels", 200, json!([]));
     st.set_viewers(true);
 
-    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
-    fake.on("POST", "/events", move |r| {
-        let _ = ev_tx.send(r.body.clone());
-    });
+    let mut ev_rx = events(&fake);
 
     st.scanner()
         .start_scan(
@@ -3555,11 +2975,7 @@ async fn scanner_error_code_invalidation_budget_and_human_messages() {
         Duration::from_millis(150),
     )
     .await;
-    fake2.rule("GET", "/tunnels", 200, json!([]));
-    let (ev_tx2, mut ev_rx2) = mpsc::unbounded_channel();
-    fake2.on("POST", "/events", move |r| {
-        let _ = ev_tx2.send(r.body.clone());
-    });
+    let mut ev_rx2 = events(&fake2);
     st2.scanner()
         .start_scan(
             st2.clone(),
@@ -3643,16 +3059,11 @@ async fn get_warp_cancel_during_license_carry_failed_delete_queues_retire_and_pe
     occupied["defaultRoute"] = json!(false);
     fake.rule("GET", "/tunnels", 200, json!([occupied]));
 
-    let put_in = d.join("put-in.fifo");
-    let put_go = d.join("put-go.fifo");
-    for fifo in [&put_in, &put_go] {
-        assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
-    }
-    let put_in_rw = OpenOptions::new().read(true).write(true).open(&put_in).unwrap();
-    let mut put_go_rw = OpenOptions::new().read(true).write(true).open(&put_go).unwrap();
+    let (put_in, put_in_rw) = d.pipe("put-in.fifo");
+    let (put_go, mut put_go_rw) = d.pipe("put-go.fifo");
 
     let fake_fetch = d.join("fetch.sh");
-    write_exec(
+    executable(
         &fake_fetch,
         &format!(
             "#!/bin/sh\nread -r line\ncase \"$line\" in\n  *'\"method\":\"POST\"'*)\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"id\":\"gw-put-503\",\"token\":\"tok-put-503\",\"warp_enabled\":true,\"account\":{{\"account_type\":\"free\",\"warp_plus\":false}},\"config\":{{\"client_id\":\"AQID\",\"peers\":[{{\"public_key\":\"{WARP_PEER_PUBLIC_KEY}\"}}],\"interface\":{{\"addresses\":{{\"v4\":\"172.16.0.2\",\"v6\":\"2606:4700:110::2\"}}}}}}}}\\n'\n    ;;\n  *'\"method\":\"PUT\"'*)\n    printf 'IN_PUT\\n' > '{}'\n    read -r _go < '{}'\n    printf '{{\"status\":200,\"headers\":{{}}}}\\n{{\"account_type\":\"unlimited\",\"warp_plus\":true}}\\n'\n    ;;\n  *'\"method\":\"DELETE\"'*)\n    printf '{{\"status\":503,\"headers\":{{}}}}\\n'\n    ;;\nesac\n",
@@ -3660,63 +3071,18 @@ async fn get_warp_cancel_during_license_carry_failed_delete_queues_retire_and_pe
             put_go.display(),
         ),
     );
-    let mod_dir = d.join("mod");
-    write_exec(
-        &mod_dir.join("bin/awgm-warpscout"),
-        "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"start\",\"total\":1}\\n'\nprintf '{\"type\":\"hit\",\"endpoint\":\"162.159.192.6:2408\",\"handshake_ms\":12,\"ping_ms\":20,\"colo\":\"HEL\",\"loc\":\"FI\",\"warp\":\"on\",\"tg_ok\":true}\\n'\nprintf '{\"type\":\"done\",\"scanned\":1,\"hits\":1,\"elapsed_ms\":10}\\n'\n",
-    );
+    engine(&d, &one_hit("162.159.192.6:2408", 12, 20));
 
-    let mut primary = sample_account("rb-prim", [102u8; 32]);
-    primary.warp_plus = true;
-    primary.account_type = "unlimited".to_owned();
-    primary.license = "LIC-ROLLBACK-503".to_owned();
-    let init = ModuleData {
-        schema: DATA_SCHEMA_VERSION,
-        account: Some(primary),
-        ..ModuleData::default()
-    };
-    let data_path = d.join("data/freevpn.json");
-    std::fs::write(&data_path, serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    save(&d, &licensed("rb-prim", 102, "LIC-ROLLBACK-503"));
 
-    let st = St::with_runtime(
-        awgm_store::load::<ModuleData>(data_path.clone(), DATA_SCHEMA_VERSION, |_| {}).unwrap(),
-        Core::new(d.join("c.sock"), NAME.parse().unwrap()),
-        Arc::new(AtomicBool::new(true)),
-        FetchClient::new(Some(fake_fetch), None),
-        Arc::new(AtomicBool::new(false)),
-        ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
-    );
+    let st = state_in(&d, Some(fake_fetch), KILL_GRACE);
 
-    st.scanner()
-        .start_get_warp(
-            st.clone(),
-            GetWarpRequest {
-                endpoints: vec!["162.159.192.6:2408".into()],
-                reuse_account: Some(false),
-                ..GetWarpRequest::default()
-            },
-            11,
-            14_000,
-        )
-        .await
-        .unwrap();
+    start_get_warp(&st, "162.159.192.6:2408", Some(false), 11, 14_000).await;
 
-    let wait_put = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        let _ = BufReader::new(put_in_rw).read_line(&mut line);
-        line
-    });
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(5), wait_put)
-            .await
-            .expect("таймаут ожидания PUT /account")
-            .unwrap()
-            .trim(),
-        "IN_PUT"
-    );
+    assert_eq!(pipe_line(put_in_rw).await, "IN_PUT");
 
     // F3B: pendingCreate на диске уже содержит подобранный свободный addressV4 = 172.16.0.3.
-    let mid: ModuleData = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+    let mid = saved(&d);
     let pc = mid.pending_create.expect("pendingCreate обязан быть на диске");
     assert_eq!(pc.account.id, "gw-put-503");
     assert_eq!(
@@ -3731,7 +3097,7 @@ async fn get_warp_cancel_during_license_carry_failed_delete_queues_retire_and_pe
     put_go_rw.flush().unwrap();
     st.scanner().shutdown().await;
 
-    let end: ModuleData = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+    let end = saved(&d);
     assert!(end.pending_create.is_none());
     assert!(
         end.pending_retire
@@ -3753,9 +3119,8 @@ async fn scanner_cancel_and_disconnect_during_preparing_stage() {
     let (core_srv, mut ev_rx) = PausedCore::start(&d.join("c.sock")).await;
     core_srv.set_tunnels(json!([]));
 
-    let mod_dir = d.join("mod");
-    write_exec(
-        &mod_dir.join("bin/awgm-warpscout"),
+    engine(
+        &d,
         "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"done\",\"scanned\":0,\"hits\":0}\\n'\n",
     );
     let init = ModuleData {
@@ -3763,17 +3128,9 @@ async fn scanner_cancel_and_disconnect_during_preparing_stage() {
         account: Some(sample_account("prep-p1", [103u8; 32])),
         ..ModuleData::default()
     };
-    let data_path = d.join("data/freevpn.json");
-    std::fs::write(&data_path, serde_json::to_vec_pretty(&init).unwrap()).unwrap();
+    save(&d, &init);
 
-    let st = St::with_runtime(
-        awgm_store::load::<ModuleData>(data_path, DATA_SCHEMA_VERSION, |_| {}).unwrap(),
-        Core::new(d.join("c.sock"), NAME.parse().unwrap()),
-        Arc::new(AtomicBool::new(true)),
-        FetchClient::new(None, None),
-        Arc::new(AtomicBool::new(false)),
-        ScannerRuntime::with_kill_grace(mod_dir, Duration::from_millis(150)),
-    );
+    let st = state_in(&d, None, KILL_GRACE);
 
     // 1. Отмена через `stop_scan` прямо на паузе `GET /tunnels` (без отпускания `get_go`).
     let (get_in_1, _get_go_1) = core_srv.pause_next_get_tunnels();

@@ -5,17 +5,17 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use awgm_proto::error::{Code, ErrorBody};
-use awgm_proto::{HEADER_CORE_VERSION, VERSION};
+use awgm_proto::error::Code;
+use awgm_proto::fail::Fail;
+use awgm_proto::routes::{refusals, same_version};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{RawQuery, Request, State};
+use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Json, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -76,28 +76,9 @@ pub fn router(hub: Hub, net: Net) -> (Router, Conns) {
     let conns = Conns(Arc::default());
     let app = Router::new()
         .route(WS_PATH, get(open))
-        .route(CLOSE_PATH, post(close))
-        .fallback(|| async { fail(Code::NotFound, "нет такого пути") })
-        .method_not_allowed_fallback(|| async { fail(Code::MethodNotAllowed, "метод не поддерживается") })
-        .layer(middleware::from_fn(same_version))
-        .with_state(St { hub, net, conns: conns.clone() });
+        .route(CLOSE_PATH, post(close));
+    let app = same_version(refusals(app)).with_state(St { hub, net, conns: conns.clone() });
     (app, conns)
-}
-
-/// Ответ-отказ в форме контракта (MODULES.md §0). Присланного в `message` нет (B33).
-fn fail(code: Code, message: impl Into<String>) -> Response {
-    // Статусы `Code::status` — из стандартного диапазона.
-    let status = StatusCode::from_u16(code.status()).expect("статус Code годен");
-    (status, Json(ErrorBody::new(code, message))).into_response()
-}
-
-/// B31: версия ядра в заголовке прокси — только своя; нет заголовка — тоже несовпадение.
-async fn same_version(req: Request, next: Next) -> Response {
-    let got = req.headers().get(HEADER_CORE_VERSION).and_then(|v| v.to_str().ok());
-    if got != Some(VERSION) {
-        return fail(Code::VersionMismatch, format!("версия ядра {}, модуля {VERSION}", got.unwrap_or("не указана")));
-    }
-    next.run(req).await
 }
 
 #[derive(Deserialize)]
@@ -107,13 +88,13 @@ struct CloseIn {
     client: String,
 }
 
-/// B17. `Content-Type` — любой: `sendBeacon` шлёт строку как `text/plain`.
-async fn close(State(st): State<St>, body: Result<Bytes, BytesRejection>) -> Response {
+/// B17. `Content-Type` — любой: `sendBeacon` шлёт строку как `text/plain`. Присланного в `message` нет (B33).
+async fn close(State(st): State<St>, body: Result<Bytes, BytesRejection>) -> Result<StatusCode, Fail> {
     let Some(CloseIn { sid, client }) = body.ok().and_then(|b| serde_json::from_slice(&b).ok()) else {
-        return fail(Code::InvalidBody, r#"тело — {"sid":"…","client":"…"}"#);
+        return Err(Fail::common(Code::InvalidBody, r#"тело — {"sid":"…","client":"…"}"#));
     };
     st.hub.close(&sid, &client).await;
-    StatusCode::NO_CONTENT.into_response()
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Параметры соединения. `None` — негодный `client`; прочее негодное — как отсутствующее. Все годные
@@ -134,24 +115,23 @@ fn attach(query: &str) -> Option<Attach> {
     })
 }
 
-async fn open(State(st): State<St>, RawQuery(query): RawQuery, up: Result<WebSocketUpgrade, WebSocketUpgradeRejection>) -> Response {
+async fn open(State(st): State<St>, RawQuery(query): RawQuery, up: Result<WebSocketUpgrade, WebSocketUpgradeRejection>) -> Result<Response, Fail> {
     let Some(attach) = attach(query.as_deref().unwrap_or_default()) else {
-        return fail(Code::InvalidBody, "client — 8…64 символа A-Z, a-z, 0-9, _ и -");
+        return Err(Fail::common(Code::InvalidBody, "client — 8…64 символа A-Z, a-z, 0-9, _ и -"));
     };
-    let up = match up {
-        Ok(up) => up,
-        Err(e) => return fail(Code::InvalidBody, e.body_text()),
-    };
+    let up = up.map_err(|e| Fail::common(Code::InvalidBody, e.body_text()))?;
     // Со счёта соединение снимается вместе с задачей — и когда рукопожатие не кончилось.
     let live = st.conns.0.subscribe();
-    up.max_frame_size(FRAME_MAX)
+    let answer = up
+        .max_frame_size(FRAME_MAX)
         .max_message_size(FRAME_MAX)
         // По умолчанию 128 КиБ, и столько же обнуляется на каждое чтение.
         .read_buffer_size(4096)
         .on_upgrade(move |socket| async move {
             serve(st.hub, st.net, attach, socket).await;
             drop(live);
-        })
+        });
+    Ok(answer)
 }
 
 type Tx = SplitSink<WebSocket, Message>;
@@ -325,7 +305,8 @@ fn exit(e: Exit) -> Message {
 pub mod tests {
     use super::*;
 
-    use awgm_devkit::TmpDir;
+    use awgm_devkit::{TmpDir, within};
+    use awgm_proto::{HEADER_CORE_VERSION, VERSION};
     use hyper_util::rt::TokioIo;
     use hyper_util::service::TowerToHyperService;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, duplex};
@@ -335,11 +316,10 @@ pub mod tests {
     use tokio_tungstenite::tungstenite::protocol::CloseFrame as Bye;
     use tokio_tungstenite::{WebSocketStream, client_async};
 
-    use crate::pty::tests::{from_child, line, to_child, within};
-    use crate::session::tests::{EVAL, Pair, bytes, dead, sh};
+    use crate::pty::tests::{from_child, line, to_child};
+    use crate::session::tests::{EVAL, Pair, SEC, bytes, dead, sh};
     use crate::session::{Cfg, INPUT_MAX};
 
-    const SEC: Duration = Duration::from_secs(1);
     const HOUR: Duration = Duration::from_secs(3600);
     const NET: Net = Net { ping: PING_EVERY, pong: PONG_BOUND };
     const A: &str = "client=client-A";

@@ -2,10 +2,10 @@
 
 use std::collections::BTreeSet;
 
+use awgm_proto::log;
 use tokio::sync::mpsc;
 
 use crate::api::{Route, St};
-use crate::log;
 use crate::warp;
 
 /// Снятие регистраций у Cloudflare: по сигналу проходит весь `pending_retire` с диска. Работает

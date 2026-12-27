@@ -1,16 +1,26 @@
 //! Карточка «Обзора» (MODULES.md §6): заметка и число работающих туннелей.
 
 use awgm_proto::card::{Card, Row, l10n};
+use awgm_proto::core::Core;
 use awgm_proto::error::Code;
+use awgm_proto::fail::Fail;
+use awgm_proto::invalidate::invalidate;
 use axum::extract::State;
 use axum::response::Json;
 
-use super::{Fail, St, running};
+use super::{St, running};
 
 pub const RESOURCE: &str = "hello.card";
 
 /// Столько символов заметки видно в карточке.
 const NOTE_SHOWN: usize = 64;
+
+/// Заметка и число туннелей: карточка показывает то же.
+pub(crate) async fn publish(core: &Core, reason: &str) {
+    for resource in [super::RESOURCE, RESOURCE] {
+        invalidate(core, resource, reason).await;
+    }
+}
 
 pub(super) async fn get(State(st): State<St>) -> Result<Json<Card>, Fail> {
     let n = running(&st.core).await.map_err(|e| Fail::common(Code::Unavailable, e.to_string()))?;
@@ -30,8 +40,8 @@ mod tests {
     use super::*;
     use crate::api::{self, NOTE_PATH};
     use awgm_devkit::TmpDir;
-    use awgm_proto::core::Core;
-    use awgm_proto::testkit::{FakeCore, ask, assert_card};
+    use awgm_devkit::rig::ask;
+    use awgm_proto::testkit::{FakeCore, assert_card};
     use serde_json::{Value, json};
 
     const CARD: &str = "/api/m/hello/card";

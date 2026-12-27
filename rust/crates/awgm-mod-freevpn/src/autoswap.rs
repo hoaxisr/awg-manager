@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use awgm_proto::check::{CheckCause, CheckState};
+use awgm_proto::log;
 use awgm_proto::tunnel::Tunnel;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
@@ -10,7 +11,6 @@ use tokio::sync::{mpsc, oneshot};
 use crate::api::St;
 use crate::data::{ModuleData, Verdict};
 use crate::error::FreeVpnError;
-use crate::log;
 use crate::runtime::SnapshotDir;
 use crate::scanner_exec::unix_now;
 

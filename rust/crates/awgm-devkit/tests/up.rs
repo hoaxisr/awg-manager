@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use awgm_devkit::{FakeNdms, KN1810, TmpDir, exit_within, ndm_bus};
+use awgm_devkit::{FakeNdms, KN1810, TmpDir, executable, exit_within, ndm_bus};
 use awgm_proto::VERSION;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{Message, WebSocket, client};
@@ -180,14 +180,6 @@ fn until_line<T>(rx: &Receiver<String>, seen: &mut Vec<String>, f: impl Fn(&str)
     }
 }
 
-/// Исполняемый скрипт: пишет `install`, не этот процесс — копия нашего дескриптора записи в
-/// чужом `fork` параллельного теста дала бы ETXTBSY при запуске.
-fn script(path: &Path, body: &str) {
-    let src = path.with_extension("src");
-    std::fs::write(&src, format!("#!/bin/sh\n{body}\n")).unwrap();
-    assert!(Command::new("install").arg("-m755").arg(&src).arg(path).status().unwrap().success());
-}
-
 /// `up` в репозитории-заготовке `repo` со скриптом `core` вместо `awgm-core`; `<repo>/bin`
 /// впереди в PATH. Возврат — после строки `I HTTP:` ядра.
 fn up_with_core(repo: &Path, core: &str) -> (Up, Receiver<String>, Vec<String>) {
@@ -197,7 +189,7 @@ fn up_with_core(repo: &Path, core: &str) -> (Up, Receiver<String>, Vec<String>) 
     for (f, text) in [("rust/Cargo.toml", ""), ("rust/crates/awgm-mod-hello/manifest.json", "{}"), ("rust/target/debug/awgm-mod-hello", "")] {
         std::fs::write(repo.join(f), text).unwrap();
     }
-    script(&repo.join("rust/target/debug/awgm-core"), core);
+    executable(&repo.join("rust/target/debug/awgm-core"), &format!("#!/bin/sh\n{core}\n"));
     let mut c = Command::new(env!("CARGO_BIN_EXE_awgm-devkit"))
         .args(["up", "--module", "hello", "--dir", "dev"])
         .current_dir(repo)
@@ -235,7 +227,7 @@ fn up_reports_unclean_core_exit_after_signal() {
 fn up_retries_term_after_failed_kill() {
     let repo = TmpDir::new("retry");
     let (mut up, rx, mut seen) = up_with_core(&repo, IDLE_CORE);
-    script(&repo.join("bin/kill"), "if [ -e \"$0.failed\" ]; then kill \"$@\"; else : >\"$0.failed\"; exit 1; fi");
+    executable(&repo.join("bin/kill"), "#!/bin/sh\nif [ -e \"$0.failed\" ]; then kill \"$@\"; else : >\"$0.failed\"; exit 1; fi\n");
     kill("-TERM", up.pid);
     until_line(&rx, &mut seen, |l| l.starts_with("kill -TERM ").then_some(()));
     kill("-TERM", up.pid);

@@ -112,8 +112,10 @@ version = "3.0.0"
 dependencies = [
  "argon2",
  "awgm-proto",
+ "axum",
  "base64ct",
  "hmac",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "md-5",
@@ -201,9 +203,6 @@ dependencies = [
  "awgm-proto",
  "awgm-store",
  "axum",
- "http-body-util",
- "hyper",
- "hyper-util",
  "serde",
  "serde_json",
  "tokio",
@@ -217,9 +216,6 @@ dependencies = [
  "awgm-proto",
  "awgm-store",
  "axum",
- "http-body-util",
- "hyper",
- "hyper-util",
  "rmcp",
  "serde",
  "serde_json",
@@ -237,9 +233,6 @@ dependencies = [
  "awgm-store",
  "axum",
  "blake3",
- "http-body-util",
- "hyper",
- "hyper-util",
  "libc",
  "serde",
  "serde_json",
@@ -279,6 +272,7 @@ dependencies = [
 name = "awgm-proto"
 version = "3.0.0"
 dependencies = [
+ "awgm-devkit",
  "awgm-proto",
  "axum",
  "http-body-util",
@@ -287,6 +281,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tower",
 ]
 
 [[package]]

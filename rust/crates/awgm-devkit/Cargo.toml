@@ -7,6 +7,10 @@ edition.workspace = true
 serde_json = { version = "1", default-features = false, features = ["std"] }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util", "sync", "process", "signal", "macros"] }
 awgm-proto = { path = "../awgm-proto" }
+axum = { version = "0.8", default-features = false, optional = true }
+hyper = { version = "1", default-features = false, features = ["client", "http1"], optional = true }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
+http-body-util = { version = "0.1", default-features = false, optional = true }
 md-5 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
@@ -15,11 +19,14 @@ hmac = { version = "0.13", default-features = false }
 base64ct = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 tokio = { version = "1", features = ["macros", "test-util"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 
 [features]
+# Харнесс модулей (`rig`, `wired`). Включать только в `[dev-dependencies]`: с ним `awgm-proto` собирается
+# с `testkit`, а сборка одним вызовом cargo отдала бы его и настоящим бинарям модулей.
+rig = ["awgm-proto/testkit", "awgm-proto/start", "dep:axum", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
 # Сквозной тест `tests/up.rs`: нужны заранее собранные `awgm-core` (dev) и модули.
 e2e = []

@@ -54,7 +54,7 @@ async fn card_engine_off_is_one_row() {
     assert!(h.controller.try_recv().is_err(), "shoes was asked");
 
     // Nor does a tunnel of the model change what is shown.
-    let mut posted = h.hits("POST", "/events");
+    let mut posted = h.rig.hits("POST", "/events");
     quiet(&mut posted).await;
     h.fake.emit(changed("t-aaaaaa"));
     assert_eq!(cards(&quiet(&mut posted).await), 0);
@@ -103,7 +103,7 @@ fn changed(id: &str) -> awgm_proto::events::CoreEvent {
 #[tokio::test]
 async fn card_invalidated_on_change() {
     let (h, m) = working().await;
-    let mut posted = h.hits("POST", "/events");
+    let mut posted = h.rig.hits("POST", "/events");
     // The start still tells of itself.
     quiet(&mut posted).await;
 
@@ -119,7 +119,7 @@ async fn card_invalidated_on_change() {
     assert_eq!(cards(&quiet(&mut posted).await), 0, "a tunnel of no model");
     h.fake.emit(changed("t-aaaaaa"));
     assert_eq!(cards(&quiet(&mut posted).await), 1, "a tunnel of the model");
-    assert_eq!(h.call("POST", "disable", Some(awgm_proto::VERSION), "").await.0, 204);
+    assert_eq!(h.call("POST", "/api/m/shoes/disable", "").await.0, 204);
     assert_eq!(cards(&quiet(&mut posted).await), 1, "a command");
     assert_eq!(m.stop().await, awgm_proto::exit::OK);
 }

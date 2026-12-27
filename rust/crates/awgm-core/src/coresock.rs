@@ -461,6 +461,7 @@ async fn iface_acl(State(st): State<St>, c: Caller, g: Granted<NdmsWrite>, UrlPa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use awgm_devkit::soon as within;
     use awgm_proto::SUN_PATH_MAX;
     use awgm_proto::core::{Core, CoreError, Events};
     use awgm_proto::events::ModuleState;
@@ -611,11 +612,6 @@ mod tests {
     /// POST записи без сохранения и резолвера.
     fn cmds(f: &FakeNdms) -> Vec<Value> {
         f.posts().into_iter().filter(|p| !p.to_string().contains("system-name") && !p.to_string().contains("configuration")).collect()
-    }
-
-    /// Ожидание с потолком (часы тестов создания приостановлены — потолок не настенный).
-    async fn within<T>(f: impl Future<Output = T>) -> T {
-        tokio::time::timeout(Duration::from_secs(120), f).await.expect("не дождались")
     }
 
     /// Списков интерфейсов принято больше `n`.

@@ -5,12 +5,12 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir, exit_within, is_save, ndm_bus, port_line};
+use awgm_devkit::{FakeNdms, KN1810, Reply, TmpDir, executable, exit_within, is_save, ndm_bus, port_line};
 use serde_json::{Value, json};
 use tokio::task::spawn_blocking;
 
@@ -24,12 +24,6 @@ fn write(p: PathBuf, text: &str) -> PathBuf {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(&p, text).unwrap();
     p
-}
-
-/// Исполняемый файл пишет `install`: дескриптор записи этого процесса попал бы в чужой `fork`
-/// параллельного теста и дал бы ETXTBSY при запуске.
-fn install(from: &Path, to: &Path) {
-    assert!(Command::new("install").arg("-m755").arg(from).arg(to).status().unwrap().success());
 }
 
 struct Cx {
@@ -72,11 +66,10 @@ impl Cx {
         });
         edit(&mut m);
         write(v.join("manifest.json"), &m.to_string());
-        let src = write(v.join("run.src"), &format!(
+        executable(&v.join("run.sh"), &format!(
             "#!/bin/sh\nD='{}'\nif [ \"$1\" = uninstall ]; then\n{hook}\nexit\nfi\necho {name} >> \"$D/runs\"\necho $$ > \"$D/pid\"\necho up >&2\nexec sleep 1000\n",
             self.t.display()
         ));
-        install(&src, &v.join("run.sh"));
         symlink(ver, self.mods().join(name).join("current")).unwrap();
     }
 
@@ -178,10 +171,10 @@ async fn cleanup_removes_modules_keeps_settings_b26() {
     let mut x = Cx::new("clean").await;
     // Помощник ищется рядом с бинарём ядра.
     let bin = x.t.join("awgm-core");
-    install(&x.bin, &bin);
+    // Копирует `cp`, не этот процесс: см. `awgm_devkit::executable`.
+    assert!(Command::new("cp").arg(&x.bin).arg(&bin).status().unwrap().success());
     x.bin = bin;
-    let src = write(x.t.join("fetch.src"), &format!("#!/bin/sh\necho x >> '{}/fetched'\nexit 10\n", x.t.display()));
-    install(&src, &x.t.join("awgm-fetch"));
+    x.t.script("awgm-fetch", &format!("echo x >> '{}/fetched'\nexit 10", x.t.display()));
 
     x.put("aa", "0.9", "echo aa >> \"$D/hooks\"; echo 'E не снялось' >&2; exit 1", |m| m["exclusive"] = json!({"group": "routing", "locks": []}));
     x.put("bb", awgm_proto::VERSION, "echo bb >> \"$D/hooks\"; echo \"$AWGM_FETCH\" > \"$D/hook-fetch\"", |m| {

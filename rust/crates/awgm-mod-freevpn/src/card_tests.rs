@@ -1,7 +1,8 @@
 use super::*;
 use crate::api::{self, tests::sample_account, tests::test_state};
 use crate::data::{HISTORY_MAX, HISTORY_SPARE, ModuleData, SwapLog};
-use awgm_proto::testkit::{FakeCore, ask, assert_card};
+use awgm_devkit::rig::ask;
+use awgm_proto::testkit::{FakeCore, assert_card};
 use serde_json::{Value, json};
 
 const CARD: &str = "/api/m/freevpn/card";

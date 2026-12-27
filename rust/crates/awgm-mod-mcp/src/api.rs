@@ -8,23 +8,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use awgm_mod_mcp::data::{Data, KeyNotFound};
 use awgm_mod_mcp::keys::{self, KeyOut, LastUsed};
+use awgm_proto::body;
 use awgm_proto::core::Core;
-use awgm_proto::error::{Code, ErrorBody};
-use awgm_proto::events::Publish;
-use awgm_proto::{HEADER_CORE_VERSION, VERSION};
+use awgm_proto::error::Code;
+use awgm_proto::fail::Fail;
+use awgm_proto::invalidate::invalidate;
+use awgm_proto::log;
+use awgm_proto::routes::{refusals, same_version};
 use awgm_store::{Changed, StoreHandle, UpdateError};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection};
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{delete, get};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-
-use crate::log;
 
 /// Ключи инвалидации; те же — в `resources` манифеста (держит тест манифеста).
 pub const KEYS_RESOURCE: &str = "mcp.keys";
@@ -40,54 +39,16 @@ pub struct St {
 }
 
 pub fn router(st: St) -> Router {
-    Router::new()
+    let app = Router::new()
         .route(SETTINGS_PATH, get(settings_get).put(settings_put))
         .route(KEYS_PATH, get(keys_list).post(key_create))
-        .route(&format!("{KEYS_PATH}/{{id}}"), delete(key_revoke))
-        .fallback(|| async { Fail::common(Code::NotFound, "нет такого пути") })
-        .method_not_allowed_fallback(|| async { Fail::common(Code::MethodNotAllowed, "метод не поддерживается") })
-        .layer(middleware::from_fn(same_version))
-        .with_state(st)
+        .route(&format!("{KEYS_PATH}/{{id}}"), delete(key_revoke));
+    same_version(refusals(app)).with_state(st)
 }
 
-/// Тело ошибки контракта (MODULES.md §0) со статусом.
-struct Fail(StatusCode, ErrorBody);
-
-impl Fail {
-    fn common(code: Code, message: impl Into<String>) -> Fail {
-        // Статусы `Code::status` — из стандартного диапазона.
-        Fail(StatusCode::from_u16(code.status()).expect("статус Code годен"), ErrorBody::new(code, message))
-    }
-
-    /// Доменный код `mcp.invalid_name` (B12).
-    fn invalid_name(e: keys::NameError) -> Fail {
-        Fail(StatusCode::BAD_REQUEST, ErrorBody { code: "mcp.invalid_name".into(), message: e.to_string(), details: None })
-    }
-}
-
-impl IntoResponse for Fail {
-    fn into_response(self) -> Response {
-        (self.0, Json(self.1)).into_response()
-    }
-}
-
-/// B40: версия ядра в заголовке прокси — только своя; нет заголовка — тоже несовпадение.
-async fn same_version(req: Request, next: Next) -> Response {
-    let got = req.headers().get(HEADER_CORE_VERSION).and_then(|v| v.to_str().ok());
-    if got != Some(VERSION) {
-        let msg = format!("версия ядра {}, модуля {VERSION}", got.unwrap_or("не указана"));
-        return Fail::common(Code::VersionMismatch, msg).into_response();
-    }
-    next.run(req).await
-}
-
-/// Тело запроса: отказ экстрактора axum — текстом, здесь — в форме контракта.
-fn body<T: DeserializeOwned>(b: Result<Bytes, BytesRejection>) -> Result<T, Fail> {
-    let b = b.map_err(|e| match e.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => Fail::common(Code::BodyTooLarge, "тело запроса длиннее 2 МиБ"),
-        _ => Fail::common(Code::InvalidBody, e.body_text()),
-    })?;
-    serde_json::from_slice(&b).map_err(|e| Fail::common(Code::InvalidBody, e.to_string()))
+/// Доменный код `mcp.invalid_name` (B12).
+fn invalid_name(e: keys::NameError) -> Fail {
+    Fail::module(400, "mcp.invalid_name", e.to_string())
 }
 
 /// Правка файла данных. Не записалось — состояние прежнее, 500 и строка `E` (B16). `true` —
@@ -107,14 +68,6 @@ async fn write<E: Send + 'static>(
     }
 }
 
-/// Инвалидация (B19). Отказ — строка `W`: изменение уже случилось, ответ о нём не зависит.
-async fn publish(st: &St, resource: &str, reason: &str) {
-    let p = Publish::Invalidate { resource: resource.into(), reason: reason.into() };
-    if let Err(e) = st.core.publish(&p).await {
-        log::warn(format_args!("событие {resource} ({reason}) не опубликовано: {e}"));
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
@@ -126,13 +79,13 @@ async fn settings_get(State(st): State<St>) -> Json<Settings> {
 }
 
 async fn settings_put(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> Result<StatusCode, Fail> {
-    let Settings { enabled } = body(b)?;
+    let Settings { enabled } = body::json(b)?;
     let set = move |d: &mut Data| {
         d.enabled = enabled;
         Ok::<(), Infallible>(())
     };
     match write(&st, set).await? {
-        Ok(true) => publish(&st, SETTINGS_RESOURCE, "saved").await,
+        Ok(true) => invalidate(&st.core, SETTINGS_RESOURCE, "saved").await,
         Ok(false) => {}
         Err(never) => match never {},
     }
@@ -172,8 +125,8 @@ struct Created<'a> {
 }
 
 async fn key_create(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> Result<Response, Fail> {
-    let KeyIn { name, read_only } = body(b)?;
-    let name = keys::name(&name).map_err(Fail::invalid_name)?;
+    let KeyIn { name, read_only } = body::json(b)?;
+    let name = keys::name(&name).map_err(invalid_name)?;
     // Часы до 1970 года — ноль, а не отказ.
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let (key, token) =
@@ -189,7 +142,7 @@ async fn key_create(State(st): State<St>, b: Result<Bytes, BytesRejection>) -> R
     if let Err(never) = write(&st, push).await? {
         match never {}
     }
-    publish(&st, KEYS_RESOURCE, "created").await;
+    invalidate(&st.core, KEYS_RESOURCE, "created").await;
     Ok((StatusCode::CREATED, Json(Created { record: (&key).into(), key: token })).into_response())
 }
 
@@ -199,6 +152,6 @@ async fn key_revoke(State(st): State<St>, id: Result<Path<String>, PathRejection
     write(&st, move |d: &mut Data| d.revoke(&id))
         .await?
         .map_err(|e: KeyNotFound| Fail::common(Code::NotFound, e.to_string()))?;
-    publish(&st, KEYS_RESOURCE, "revoked").await;
+    invalidate(&st.core, KEYS_RESOURCE, "revoked").await;
     Ok(StatusCode::NO_CONTENT)
 }
