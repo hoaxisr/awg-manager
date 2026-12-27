@@ -143,10 +143,7 @@ impl ScanCoordinator {
             self.status.aborted = true;
             self.status.stage = ScanStage::Cancelled;
         } else if let Some(msg) = err {
-            self.status.error_code = err_code
-                .unwrap_or_else(|| FreeVpnError::Upstream(String::new()).code())
-                .to_owned();
-            self.status.error = bound_scan_error(&msg);
+            (self.status.error_code, self.status.error) = run_failure(err_code, &msg);
             self.status.stage = ScanStage::Failed;
         } else if !self.status.error.is_empty() {
             self.status.stage = ScanStage::Failed;

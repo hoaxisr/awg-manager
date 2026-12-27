@@ -140,6 +140,12 @@ pub fn bound_scan_error(raw: &str) -> String {
     trimmed[..end].to_owned()
 }
 
+/// Код и текст отказавшего прогона; без кода движка — `upstream`.
+fn run_failure(err_code: Option<&str>, msg: &str) -> (String, String) {
+    let code = err_code.unwrap_or_else(|| FreeVpnError::Upstream(String::new()).code());
+    (code.to_owned(), bound_scan_error(msg))
+}
+
 /// Блок параметров обфускации во входе `stdin` сканера `awgm-warpscout`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineAwg {
