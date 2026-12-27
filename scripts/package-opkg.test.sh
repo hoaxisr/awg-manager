@@ -53,7 +53,7 @@ export AWGM_LIB=/term'
 left_is() { eq "файлы" "$(ours)" "$({ files "$T/$1/data" opt; [[ -z "${2:-}" ]] || echo "$2"; } | sort)"; }
 started() { # $1 = версия: конец удачной установки
     echo "$1 postinst configure (диск: $1, список: 9)"
-    printf '%s\n' 'core start' 'core status' '  код 0'
+    printf '%s\n' 'core stop' 'core start' 'core status' '  код 0'
 }
 
 has "$(opkg_box "$T" steps 2>&1 || true)" 'не корень opkg-root.sh' "запуск в чужом каталоге"

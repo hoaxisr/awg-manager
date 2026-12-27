@@ -49,8 +49,9 @@ advised() { # $1 = где: совет переустановить и чем о�
     has "$OUT" "Компоненты придётся установить заново, настройки сохранятся." "$1: последствия"
 }
 
+has_alive() { grep -qF "Запущенное ядро, если оно есть, продолжает работать." <<<"$OUT"; }
 s99_cases() {
-    local a
+    local a b
     for a in start stop status; do
         fresh; run $S99 $a
         eq "S99 $a" "$RC $(calls)" "0 core $a;"
@@ -80,6 +81,12 @@ s99_cases() {
         has "$(calls)" "logger -t awgm-core" "бинарь $a: syslog"
         advised "бинарь $a"
         ! grep -q '^core' "$CALLS" || fail "бинарь $a: ядро запущено"
+        ! has_alive || fail "бинарь $a: start говорит о запущенном ядре"
+        for b in stop restart; do
+            run $S99 $b
+            eq "бинарь $a: $b" "$RC" 1
+            has_alive || fail "бинарь $a: $b молчит о запущенном ядре: $OUT"
+        done
     done
 
     fresh; echo MSK-3 >"$R/var/TZ"; echo UTC0 >"$R/etc/TZ"; run $S99 start
@@ -90,11 +97,15 @@ s99_cases() {
 
 postinst_cases() {
     fresh; run ctl/postinst configure
-    eq "postinst" "$RC $(calls)" "0 core start;core status;"
+    eq "postinst" "$RC $(calls)" "0 core stop;core start;core status;"
     has "$OUT" "вывод status" "postinst: вывод status"
     fresh; FAIL=start; run ctl/postinst configure
-    eq "postinst: отказ start" "$RC $(calls)" "0 "
-    has "$OUT" "$R/$S99 start" "postinst: команда повтора"
+    eq "postinst: отказ start" "$RC $(calls)" "0 core stop;"
+    has "$OUT" "$R/$S99 restart" "postinst: команда повтора"
+    # Прежнее ядро не остановилось — start не зовут: он ответил бы «уже работает».
+    fresh; FAIL=stop; run ctl/postinst configure
+    eq "postinst: отказ stop" "$RC $(calls)" "0 "
+    has "$OUT" "не запустился" "postinst: отказ stop"
     fresh; FAIL=status; run ctl/postinst configure
     eq "postinst: отказ status" "$RC" 0
     fresh; rm "$R/$S99"; run ctl/postinst configure
