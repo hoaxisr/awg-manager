@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use awgm_devkit::{TmpDir, executable, pipe_line};
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData, PendingCreate, read_store};
 use awgm_mod_freevpn::fetch::{FetchClient, FetchError, FetchRequest, FetchRoute};
+use awgm_mod_freevpn::warp::WarpAccount;
 use awgm_mod_freevpn::warp::{
     self, API_BASE_ALT, API_BASE_PRIMARY, ApplyRequest, AwgParams, AwgParamsPatch, ConfOptions,
     ConfigPatch, ExportRequest, LicenseWarning, Protocol, PublicTokenOrigin, RegisterRequest,
@@ -36,4 +37,6 @@ mod license;
 mod config;
 mod fetch_process;
 mod retire;
+use support::{assert_primary_replaced, stop_and_hold, store_with_account};
+use support::{create_request, forced, new_params, new_tunnel, register_params};
 use support::{FakeFetch, RecordedCall, exit, open_store, read_disk_data, reg_ok_json, write_script};

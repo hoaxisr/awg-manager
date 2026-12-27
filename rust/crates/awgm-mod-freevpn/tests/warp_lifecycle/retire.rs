@@ -122,13 +122,7 @@ async fn warp_force_draft_registration_preserves_old_account_and_failed_delete_k
     // 1. force=true (PATCH 404 -> POST /reg warp_enabled=false -> PATCH 503 -> DELETE 503):
     //    рабочий аккаунт с токеном и лицензией не затёрт, а черновик остаётся в pendingRegister.
     let d1 = TmpDir::new("fv-draft-fail-s");
-    let (p1, st1) = open_store(
-        &d1,
-        Some(&ModuleData {
-            account: Some(old_paid.clone()),
-            ..ModuleData::default()
-        }),
-    );
+    let (p1, st1) = store_with_account(&d1, old_paid.clone());
     let p1_check = p1.clone();
     let f1 = FakeFetch::new("fv-draft-fail-f", move |call| {
         match (call.method.as_str(), call.url.as_str()) {
@@ -162,16 +156,7 @@ async fn warp_force_draft_registration_preserves_old_account_and_failed_delete_k
     let err1 = warp_http::register_account(
         f1.client(),
         &st1,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [30u8; 32],
-            now_unix: 2200,
-            route: None,
-        },
+        register_params(&forced(String::new()), [30u8; 32], 2200),
     )
     .await
     .err()
@@ -191,13 +176,7 @@ async fn warp_force_draft_registration_preserves_old_account_and_failed_delete_k
     // 2. prepare_create_new_account: POST /reg (warp_enabled=false) -> PATCH 503 -> DELETE 503:
     //    pendingCreate НЕ стирается до подтверждённого DELETE.
     let d2 = TmpDir::new("fv-pcreate-faildel-s");
-    let (p2, st2) = open_store(
-        &d2,
-        Some(&ModuleData {
-            account: Some(old_paid.clone()),
-            ..ModuleData::default()
-        }),
-    );
+    let (p2, st2) = store_with_account(&d2, old_paid.clone());
     let f2 = FakeFetch::new("fv-pcreate-faildel-f", |call| {
         match (call.method.as_str(), call.url.as_str()) {
             ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => FakeReply::ok(
@@ -212,29 +191,11 @@ async fn warp_force_draft_registration_preserves_old_account_and_failed_delete_k
             other => panic!("неожиданный вызов: {other:?}"),
         }
     });
-    let req = ApplyRequest {
-        action: "create".to_owned(),
-        endpoint: "162.159.192.1:2408".to_owned(),
-        colo: String::new(),
-        mode: TargetMode::Kernel,
-        target_id: String::new(),
-        name: "WARP".to_owned(),
-        address_v4: String::new(),
-        protocol: "awg".to_owned(),
-        awg: None,
-        reuse_account: false,
-    };
+    let req = create_request();
     let err2 = warp_http::prepare_create_new_account(
         f2.client(),
         &st2,
-        CreateNewParams {
-            tunnels: &[],
-            used_ipv4: &[],
-            req: &req,
-            secret: [31u8; 32],
-            now_unix: 2210,
-            route: None,
-        },
+        new_params(&req, [31u8; 32], 2210),
     )
     .await
     .err()
@@ -251,17 +212,9 @@ async fn warp_force_draft_registration_preserves_old_account_and_failed_delete_k
     //    POST /reg завершается штатно, в обработчике PUT /account проверяем диск и подаём stop_tx
     //    при заблокированном ответе PUT -> рабочий слот и лицензия не потеряны, черновик на диске.
     let d3 = TmpDir::new("fv-draft-cancel-lic-s");
-    let (p3, st3) = open_store(
-        &d3,
-        Some(&ModuleData {
-            account: Some(old_paid),
-            ..ModuleData::default()
-        }),
-    );
+    let (p3, st3) = store_with_account(&d3, old_paid);
     let p3_check = p3.clone();
-    let (stop_tx, stop_rx) = watch::channel(false);
-    let (hold_tx_init, hold_rx) = std::sync::mpsc::channel::<()>();
-    let hold_rx = Arc::new(Mutex::new(hold_rx));
+    let (stop_tx, stop_rx, hold_tx_init, hold_rx) = stop_and_hold();
     let f3 = FakeFetch::with_stop("fv-draft-cancel-lic-f", Some(stop_rx), move |call| {
         match (call.method.as_str(), call.url.as_str()) {
             ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-paid") => {
@@ -289,16 +242,7 @@ async fn warp_force_draft_registration_preserves_old_account_and_failed_delete_k
     let err3 = warp_http::register_account(
         f3.client(),
         &st3,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [32u8; 32],
-            now_unix: 2220,
-            route: None,
-        },
+        register_params(&forced(String::new()), [32u8; 32], 2220),
     )
     .await
     .err()
@@ -566,29 +510,11 @@ async fn warp_b3_storage_error_with_failed_delete_keeps_pending_token() {
                 other => panic!("неожиданный вызов: {other:?}"),
             }
         });
-        let req = ApplyRequest {
-            action: "create".to_owned(),
-            endpoint: "162.159.192.1:2408".to_owned(),
-            colo: String::new(),
-            mode: TargetMode::Kernel,
-            target_id: String::new(),
-            name: "WARP".to_owned(),
-            address_v4: String::new(),
-            protocol: "awg".to_owned(),
-            awg: None,
-            reuse_account: false,
-        };
+        let req = create_request();
         let err = warp_http::prepare_create_new_account(
             fetch.client(),
             &store,
-            CreateNewParams {
-                tunnels: &[],
-                used_ipv4: &[],
-                req: &req,
-                secret: [46u8; 32],
-                now_unix: 2410,
-                route: None,
-            },
+            new_params(&req, [46u8; 32], 2410),
         )
         .await
         .err()

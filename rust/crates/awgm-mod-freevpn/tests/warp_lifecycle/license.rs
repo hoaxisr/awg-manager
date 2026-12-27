@@ -107,54 +107,16 @@ async fn warp_b11_b12_two_phase_license_recovery_and_warnings() {
         ),
         _ => panic!("неожиданный вызов: {call:?}"),
     });
-    let req = ApplyRequest {
-        action: "create".to_owned(),
-        endpoint: "162.159.192.1:2408".to_owned(),
-        colo: String::new(),
-        mode: TargetMode::Kernel,
-        target_id: String::new(),
-        name: "WARP".to_owned(),
-        address_v4: String::new(),
-        protocol: "awg".to_owned(),
-        awg: None,
-        reuse_account: false,
-    };
+    let req = create_request();
     let plan = warp_http::prepare_create_new_account(
         warn_fetch.client(),
         &st3,
-        CreateNewParams {
-            tunnels: &[],
-            used_ipv4: &[],
-            req: &req,
-            secret: [16u8; 32],
-            now_unix: 1000,
-            route: None,
-        },
+        new_params(&req, [16u8; 32], 1000),
     )
     .await
     .unwrap();
     let res = plan
-        .finish(TunnelRef {
-            mode: TargetMode::Kernel,
-            id: "t-aaaaaa".to_owned(),
-            name: "WARP".to_owned(),
-            iface: String::new(),
-            endpoint: "162.159.192.1:2408".to_owned(),
-            colo: String::new(),
-            address_v4: "172.16.0.2".to_owned(),
-            local_public_key: String::new(),
-            peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
-            is_warp: true,
-            is_proton: false,
-            owned: true,
-            running: false,
-            state: TunnelState::Stopped,
-            reason: None,
-            stale: false,
-            default_route: false,
-            protected: false,
-            protect_reason: String::new(),
-        })
+        .finish(new_tunnel("t-aaaaaa"))
         .commit_to_data(&mut warn_data);
     assert_eq!(res.warnings, vec![LicenseWarning::InvalidKey]);
 }
@@ -171,13 +133,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
 
     // 1. register_account: PUT 200 -> запись ключа на диск -> GET primary 503 -> GET alt 200.
     let d1 = TmpDir::new("fv-bl3-reg-ok-s");
-    let (p1, st1) = open_store(
-        &d1,
-        Some(&ModuleData {
-            account: Some(old.clone()),
-            ..ModuleData::default()
-        }),
-    );
+    let (p1, st1) = store_with_account(&d1, old.clone());
     let p1_check = p1.clone();
     let f1 = FakeFetch::new("fv-bl3-reg-ok-f", move |call| {
         match (call.method.as_str(), call.url.as_str()) {
@@ -225,16 +181,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
     let out1 = warp_http::register_account(
         f1.client(),
         &st1,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [24u8; 32],
-            now_unix: 2100,
-            route: None,
-        },
+        register_params(&forced(String::new()), [24u8; 32], 2100),
     )
     .await
     .unwrap();
@@ -248,13 +195,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
 
     // 2. register_account: GET падает на всех хостах -> ключ уже на диске с licenseUnverified=true.
     let d2 = TmpDir::new("fv-bl3-reg-unv-s");
-    let (p2, st2) = open_store(
-        &d2,
-        Some(&ModuleData {
-            account: Some(old.clone()),
-            ..ModuleData::default()
-        }),
-    );
+    let (p2, st2) = store_with_account(&d2, old.clone());
     let p2_check = p2.clone();
     let f2 = FakeFetch::new("fv-bl3-reg-unv-f", move |call| {
         match (call.method.as_str(), call.url.as_str()) {
@@ -279,16 +220,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
     let out2 = warp_http::register_account(
         f2.client(),
         &st2,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [25u8; 32],
-            now_unix: 2100,
-            route: None,
-        },
+        register_params(&forced(String::new()), [25u8; 32], 2100),
     )
     .await
     .unwrap();
@@ -301,13 +233,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
 
     // 3. prepare_create_new_account: PUT 200 -> ключ сразу в pendingCreate до GET /account.
     let d3 = TmpDir::new("fv-bl3-create-ok-s");
-    let (p3, st3) = open_store(
-        &d3,
-        Some(&ModuleData {
-            account: Some(old.clone()),
-            ..ModuleData::default()
-        }),
-    );
+    let (p3, st3) = store_with_account(&d3, old.clone());
     let p3_check = p3.clone();
     let f3 = FakeFetch::new("fv-bl3-create-ok-f", move |call| {
         match (call.method.as_str(), call.url.as_str()) {
@@ -333,29 +259,11 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
             other => panic!("неожиданный вызов: {other:?}"),
         }
     });
-    let req = ApplyRequest {
-        action: "create".to_owned(),
-        endpoint: "162.159.192.1:2408".to_owned(),
-        colo: String::new(),
-        mode: TargetMode::Kernel,
-        target_id: String::new(),
-        name: "WARP".to_owned(),
-        address_v4: String::new(),
-        protocol: "awg".to_owned(),
-        awg: None,
-        reuse_account: false,
-    };
+    let req = create_request();
     let plan3 = warp_http::prepare_create_new_account(
         f3.client(),
         &st3,
-        CreateNewParams {
-            tunnels: &[],
-            used_ipv4: &[],
-            req: &req,
-            secret: [26u8; 32],
-            now_unix: 2100,
-            route: None,
-        },
+        new_params(&req, [26u8; 32], 2100),
     )
     .await
     .unwrap();
@@ -391,14 +299,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
     let plan4 = warp_http::prepare_create_new_account(
         f4.client(),
         &st4,
-        CreateNewParams {
-            tunnels: &[],
-            used_ipv4: &[],
-            req: &req,
-            secret: [27u8; 32],
-            now_unix: 2100,
-            route: None,
-        },
+        new_params(&req, [27u8; 32], 2100),
     )
     .await
     .unwrap();
@@ -406,27 +307,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
     assert_eq!(pending4.account.license, "PAID-CARRY-BL3");
     assert!(pending4.account.license_unverified);
     let res4 = plan4
-        .finish(TunnelRef {
-            mode: TargetMode::Kernel,
-            id: "t-bl3aaa".to_owned(),
-            name: "WARP".to_owned(),
-            iface: String::new(),
-            endpoint: "162.159.192.1:2408".to_owned(),
-            colo: String::new(),
-            address_v4: "172.16.0.2".to_owned(),
-            local_public_key: String::new(),
-            peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
-            is_warp: true,
-            is_proton: false,
-            owned: true,
-            running: false,
-            state: TunnelState::Stopped,
-            reason: None,
-            stale: false,
-            default_route: false,
-            protected: false,
-            protect_reason: String::new(),
-        })
+        .finish(new_tunnel("t-bl3aaa"))
         .commit_to_data(&mut data4);
     assert_eq!(res4.warnings, vec![LicenseWarning::Unverified]);
 }
@@ -440,32 +321,13 @@ async fn warp_b5_cancel_during_create_license_carry_aborts_before_plan() {
     paid.warp_plus = true;
     paid.account_type = "unlimited".to_owned();
     paid.license = "PAID-B5-KEY".to_owned();
-    let req = ApplyRequest {
-        action: "create".to_owned(),
-        endpoint: "162.159.192.1:2408".to_owned(),
-        colo: String::new(),
-        mode: TargetMode::Kernel,
-        target_id: String::new(),
-        name: "WARP".to_owned(),
-        address_v4: String::new(),
-        protocol: "awg".to_owned(),
-        awg: None,
-        reuse_account: false,
-    };
+    let req = create_request();
 
     // 1. Остановка во время PUT /account.
     {
         let dir = TmpDir::new("fv-b5-put-s");
-        let (path, store) = open_store(
-            &dir,
-            Some(&ModuleData {
-                account: Some(paid.clone()),
-                ..ModuleData::default()
-            }),
-        );
-        let (stop_tx, stop_rx) = watch::channel(false);
-        let (hold_tx_init, hold_rx) = std::sync::mpsc::channel::<()>();
-        let hold_rx = Arc::new(Mutex::new(hold_rx));
+        let (path, store) = store_with_account(&dir, paid.clone());
+        let (stop_tx, stop_rx, hold_tx_init, hold_rx) = stop_and_hold();
         let fetch = FakeFetch::with_stop("fv-b5-put-f", Some(stop_rx), move |call| {
             match (call.method.as_str(), call.url.as_str()) {
                 ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
@@ -483,14 +345,7 @@ async fn warp_b5_cancel_during_create_license_carry_aborts_before_plan() {
         let err = warp_http::prepare_create_new_account(
             fetch.client(),
             &store,
-            CreateNewParams {
-                tunnels: &[],
-                used_ipv4: &[],
-                req: &req,
-                secret: [51u8; 32],
-                now_unix: 2500,
-                route: None,
-            },
+            new_params(&req, [51u8; 32], 2500),
         )
         .await
         .expect_err("остановка на PUT /account обязана прервать создание туннеля");
@@ -506,16 +361,8 @@ async fn warp_b5_cancel_during_create_license_carry_aborts_before_plan() {
     // 2. Остановка во время GET /account (после успешного PUT).
     {
         let dir = TmpDir::new("fv-b5-get-s");
-        let (path, store) = open_store(
-            &dir,
-            Some(&ModuleData {
-                account: Some(paid),
-                ..ModuleData::default()
-            }),
-        );
-        let (stop_tx, stop_rx) = watch::channel(false);
-        let (hold_tx_init, hold_rx) = std::sync::mpsc::channel::<()>();
-        let hold_rx = Arc::new(Mutex::new(hold_rx));
+        let (path, store) = store_with_account(&dir, paid);
+        let (stop_tx, stop_rx, hold_tx_init, hold_rx) = stop_and_hold();
         let fetch = FakeFetch::with_stop("fv-b5-get-f", Some(stop_rx), move |call| {
             match (call.method.as_str(), call.url.as_str()) {
                 ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
@@ -536,14 +383,7 @@ async fn warp_b5_cancel_during_create_license_carry_aborts_before_plan() {
         let err = warp_http::prepare_create_new_account(
             fetch.client(),
             &store,
-            CreateNewParams {
-                tunnels: &[],
-                used_ipv4: &[],
-                req: &req,
-                secret: [52u8; 32],
-                now_unix: 2510,
-                route: None,
-            },
+            new_params(&req, [52u8; 32], 2510),
         )
         .await
         .expect_err("остановка на GET /account обязана прервать создание туннеля");
@@ -605,26 +445,14 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
         let out = warp_http::register_account(
             fetch.client(),
             &store,
-            RegisterParams {
-                tunnels: &[],
-                req: &RegisterRequest {
-                    force: true,
-                    relay_url: "https://relay.example".to_owned(),
-                },
-                secret: [55u8; 32],
-                now_unix: 2600,
-                route: None,
-            },
+            register_params(&forced("https://relay.example".to_owned()), [55u8; 32], 2600),
         )
         .await
         .unwrap();
 
         assert_eq!(out.id, "fresh-1");
         let disk = read_disk_data(&path);
-        assert_eq!(disk.account.unwrap().id, "fresh-1");
-        assert!(disk.owned.is_empty());
-        assert!(disk.tunnel_accounts.is_empty());
-        let pending_ids: Vec<&str> = disk.pending_retire.iter().map(|a| a.id.as_str()).collect();
+        let pending_ids = assert_primary_replaced(&disk, "fresh-1");
         assert_eq!(
             pending_ids,
             ["ded-stale"],
@@ -675,16 +503,7 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
         let out = warp_http::register_account(
             fetch.client(),
             &store,
-            RegisterParams {
-                tunnels: &[],
-                req: &RegisterRequest {
-                    force: true,
-                    relay_url: String::new(),
-                },
-                secret: [57u8; 32],
-                now_unix: 2610,
-                route: None,
-            },
+            register_params(&forced(String::new()), [57u8; 32], 2610),
         )
         .await
         .unwrap();
@@ -727,26 +546,14 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
         let out = warp_http::register_account(
             fetch.client(),
             &store,
-            RegisterParams {
-                tunnels: &[],
-                req: &RegisterRequest {
-                    force: true,
-                    relay_url: "https://relay.example".to_owned(),
-                },
-                secret: [59u8; 32],
-                now_unix: 2620,
-                route: None,
-            },
+            register_params(&forced("https://relay.example".to_owned()), [59u8; 32], 2620),
         )
         .await
         .unwrap();
 
         assert_eq!(out.id, "fresh-3");
         let disk = read_disk_data(&path);
-        assert_eq!(disk.account.unwrap().id, "fresh-3");
-        assert!(disk.owned.is_empty());
-        assert!(disk.tunnel_accounts.is_empty());
-        let pending_ids: Vec<&str> = disk.pending_retire.iter().map(|a| a.id.as_str()).collect();
+        let pending_ids = assert_primary_replaced(&disk, "fresh-3");
         assert_eq!(pending_ids, ["old-free"]);
     }
 }

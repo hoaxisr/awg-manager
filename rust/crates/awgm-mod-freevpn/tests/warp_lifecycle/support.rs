@@ -100,3 +100,84 @@ pub(super) fn write_script(dir: &TmpDir, name: &str, body: &str) -> PathBuf {
     executable(&path, body);
     path
 }
+
+/// Запрос «создать туннель WARP» с новой учётной записью.
+pub(super) fn create_request() -> ApplyRequest {
+    ApplyRequest {
+        action: "create".to_owned(),
+        endpoint: "162.159.192.1:2408".to_owned(),
+        colo: String::new(),
+        mode: TargetMode::Kernel,
+        target_id: String::new(),
+        name: "WARP".to_owned(),
+        address_v4: String::new(),
+        protocol: "awg".to_owned(),
+        awg: None,
+        reuse_account: false,
+    }
+}
+
+/// Параметры новой учётной записи для туннеля: туннелей и занятых адресов на роутере нет.
+pub(super) fn new_params(req: &ApplyRequest, secret: [u8; 32], now_unix: i64) -> CreateNewParams<'_> {
+    CreateNewParams { tunnels: &[], used_ipv4: &[], req, secret, now_unix, route: None }
+}
+
+/// Принудительная перерегистрация; пустой `relay_url` — без реле.
+pub(super) fn forced(relay_url: impl Into<String>) -> RegisterRequest {
+    RegisterRequest { force: true, relay_url: relay_url.into() }
+}
+
+pub(super) fn register_params(req: &RegisterRequest, secret: [u8; 32], now_unix: i64) -> RegisterParams<'_> {
+    RegisterParams { tunnels: &[], req, secret, now_unix, route: None }
+}
+
+/// Только что созданный туннель `id`, каким его отдаёт ядро.
+pub(super) fn new_tunnel(id: &str) -> TunnelRef {
+    TunnelRef {
+        mode: TargetMode::Kernel,
+        id: id.to_owned(),
+        name: "WARP".to_owned(),
+        iface: String::new(),
+        endpoint: "162.159.192.1:2408".to_owned(),
+        colo: String::new(),
+        address_v4: "172.16.0.2".to_owned(),
+        local_public_key: String::new(),
+        peer_public_key: WARP_PEER_PUBLIC_KEY.to_owned(),
+        is_warp: true,
+        is_proton: false,
+        owned: true,
+        running: false,
+        state: TunnelState::Stopped,
+        reason: None,
+        stale: false,
+        default_route: false,
+        protected: false,
+        protect_reason: String::new(),
+    }
+}
+
+/// Хранилище, в котором записана только основная учётная запись.
+pub(super) fn store_with_account(dir: &TmpDir, account: WarpAccount) -> (PathBuf, StoreHandle<ModuleData>) {
+    open_store(dir, Some(&ModuleData { account: Some(account), ..ModuleData::default() }))
+}
+
+/// Каналы остановки посреди запроса: `stop` взводит сам обработчик и ждёт на `hold`, пока тест
+/// держит отправителя.
+pub(super) fn stop_and_hold() -> (
+    watch::Sender<bool>,
+    watch::Receiver<bool>,
+    std::sync::mpsc::Sender<()>,
+    Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+) {
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+    (stop_tx, stop_rx, hold_tx, Arc::new(Mutex::new(hold_rx)))
+}
+
+/// Основной стала запись `id`, своих туннелей нет; отдаёт очередь на снятие.
+pub(super) fn assert_primary_replaced<'a>(disk: &'a ModuleData, id: &str) -> Vec<&'a str> {
+    assert_eq!(disk.account.as_ref().unwrap().id, id);
+    assert!(disk.owned.is_empty());
+    assert!(disk.tunnel_accounts.is_empty());
+    disk.pending_retire.iter().map(|a| a.id.as_str()).collect()
+}

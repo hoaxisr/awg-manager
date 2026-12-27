@@ -25,13 +25,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     //    при нетронутом основном слоте.
     let (expected_new_priv, expected_new_pub) = warp::keypair_from_secret_bytes([90u8; 32]);
     let s1 = TmpDir::new("fv-rot-empty-s");
-    let (p1, st1) = open_store(
-        &s1,
-        Some(&ModuleData {
-            account: Some(old.clone()),
-            ..ModuleData::default()
-        }),
-    );
+    let (p1, st1) = store_with_account(&s1, old.clone());
     let p1_check = p1.clone();
     let old_pub_in = old_pub.clone();
     let expected_pub_in = expected_new_pub.clone();
@@ -60,16 +54,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     let rot_out = warp_http::register_account(
         f_empty.client(),
         &st1,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [90u8; 32],
-            now_unix: 1500,
-            route: None,
-        },
+        register_params(&forced(String::new()), [90u8; 32], 1500),
     )
     .await
     .unwrap();
@@ -83,13 +68,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
 
     // 2. Определённый отказ PATCH (403 на обоих хостах) -> pendingKey убран, рабочий слот не затронут.
     let s2 = TmpDir::new("fv-rot-def-s");
-    let (p2, st2) = open_store(
-        &s2,
-        Some(&ModuleData {
-            account: Some(old.clone()),
-            ..ModuleData::default()
-        }),
-    );
+    let (p2, st2) = store_with_account(&s2, old.clone());
     let f_def = FakeFetch::new("fv-rot-def-f", |call| {
         assert_eq!(call.method, "PATCH");
         FakeReply::ok(403, "forbidden")
@@ -97,16 +76,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     let err_def = warp_http::register_account(
         f_def.client(),
         &st2,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [91u8; 32],
-            now_unix: 1600,
-            route: None,
-        },
+        register_params(&forced(String::new()), [91u8; 32], 1600),
     )
     .await
     .err()
@@ -128,13 +98,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     //    новый ключ лежит в pendingKey, а следующий перевыпуск отправляет тот же ключ.
     let (_, ambig_pub) = warp::keypair_from_secret_bytes([92u8; 32]);
     let s3 = TmpDir::new("fv-rot-amb-s");
-    let (p3, st3) = open_store(
-        &s3,
-        Some(&ModuleData {
-            account: Some(old.clone()),
-            ..ModuleData::default()
-        }),
-    );
+    let (p3, st3) = store_with_account(&s3, old.clone());
     let f_amb = FakeFetch::new("fv-rot-amb-f", |call| {
         assert_eq!(call.method, "PATCH");
         FakeReply::ok(503, "gateway timeout")
@@ -142,16 +106,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     let err_amb = warp_http::register_account(
         f_amb.client(),
         &st3,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [92u8; 32],
-            now_unix: 1700,
-            route: None,
-        },
+        register_params(&forced(String::new()), [92u8; 32], 1700),
     )
     .await
     .err()
@@ -183,16 +138,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     let retry_out = warp_http::register_account(
         f_amb_retry.client(),
         &st3,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [99u8; 32],
-            now_unix: 1710,
-            route: None,
-        },
+        register_params(&forced(String::new()), [99u8; 32], 1710),
     )
     .await
     .unwrap();
@@ -204,13 +150,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     // 3b. Определённый транспортный отказ PATCH (TLS exit 14 на обоих хостах) ->
     //     pendingKey очищается, рабочий слот остаётся прежним.
     let s3b = TmpDir::new("fv-rot-tls-s");
-    let (p3b, st3b) = open_store(
-        &s3b,
-        Some(&ModuleData {
-            account: Some(old.clone()),
-            ..ModuleData::default()
-        }),
-    );
+    let (p3b, st3b) = store_with_account(&s3b, old.clone());
     let f_tls = FakeFetch::new("fv-rot-tls-f", |call| {
         assert_eq!(call.method, "PATCH");
         exit(14, "certificate verify failed")
@@ -218,16 +158,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     let err_tls = warp_http::register_account(
         f_tls.client(),
         &st3b,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [93u8; 32],
-            now_unix: 1750,
-            route: None,
-        },
+        register_params(&forced(String::new()), [93u8; 32], 1750),
     )
     .await
     .err()
@@ -250,13 +181,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     //     pendingKey остаётся на диске до ответа на повтор.
     let (_, net_pub) = warp::keypair_from_secret_bytes([94u8; 32]);
     let s3c = TmpDir::new("fv-rot-net-s");
-    let (p3c, st3c) = open_store(
-        &s3c,
-        Some(&ModuleData {
-            account: Some(old.clone()),
-            ..ModuleData::default()
-        }),
-    );
+    let (p3c, st3c) = store_with_account(&s3c, old.clone());
     let f_net = FakeFetch::new("fv-rot-net-f", |call| {
         assert_eq!(call.method, "PATCH");
         exit(10, "connection reset by peer")
@@ -264,16 +189,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     let err_net = warp_http::register_account(
         f_net.client(),
         &st3c,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [94u8; 32],
-            now_unix: 1760,
-            route: None,
-        },
+        register_params(&forced(String::new()), [94u8; 32], 1760),
     )
     .await
     .err()
@@ -296,18 +212,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
         &mid3c,
         &[],
         &[],
-        &ApplyRequest {
-            action: "create".to_owned(),
-            endpoint: "162.159.192.1:2408".to_owned(),
-            colo: String::new(),
-            mode: TargetMode::Kernel,
-            target_id: String::new(),
-            name: "WARP".to_owned(),
-            address_v4: String::new(),
-            protocol: "awg".to_owned(),
-            awg: None,
-            reuse_account: true,
-        },
+        &ApplyRequest { reuse_account: true, ..create_request() },
     )
     .unwrap();
     assert_eq!(reuse_plan.tunnel_account().public_key, old_pub);
@@ -370,28 +275,13 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     //     и выполняется новая регистрация POST /reg.
     let (_, d3_pub) = warp::keypair_from_secret_bytes([99u8; 32]);
     let s3d = TmpDir::new("fv-rot-amb-404-s");
-    let (p3d, st3d) = open_store(
-        &s3d,
-        Some(&ModuleData {
-            account: Some(old.clone()),
-            ..ModuleData::default()
-        }),
-    );
+    let (p3d, st3d) = store_with_account(&s3d, old.clone());
     let f_3d_amb = FakeFetch::new("fv-rot-amb-404-a", |_| FakeReply::ok(503, "down"));
     assert!(
         warp_http::register_account(
             f_3d_amb.client(),
             &st3d,
-            RegisterParams {
-                tunnels: &[],
-                req: &RegisterRequest {
-                    force: true,
-                    relay_url: String::new(),
-                },
-                secret: [99u8; 32],
-                now_unix: 1790,
-                route: None,
-            },
+            register_params(&forced(String::new()), [99u8; 32], 1790),
         )
         .await
         .is_err()
@@ -428,16 +318,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     let out_3d = warp_http::register_account(
         f_3d_404.client(),
         &st3d,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [100u8; 32],
-            now_unix: 1795,
-            route: None,
-        },
+        register_params(&forced(String::new()), [100u8; 32], 1795),
     )
     .await
     .unwrap();
@@ -449,13 +330,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     // 4. B5: PATCH 404 -> POST /reg -> PUT /account 403 (1014 device limit):
     // новый аккаунт сохраняется, DELETE не вызывается ни для нового, ни для старого.
     let s4 = TmpDir::new("fv-b5-keep-s");
-    let (p4, st4) = open_store(
-        &s4,
-        Some(&ModuleData {
-            account: Some(old.clone()),
-            ..ModuleData::default()
-        }),
-    );
+    let (p4, st4) = store_with_account(&s4, old.clone());
     let fail_carry = FakeFetch::new("fv-b5-keep-f", |call| {
         match (call.method.as_str(), call.url.as_str()) {
             ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-1") => {
@@ -474,16 +349,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     let kept = warp_http::register_account(
         fail_carry.client(),
         &st4,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [9u8; 32],
-            now_unix: 2000,
-            route: None,
-        },
+        register_params(&forced(String::new()), [9u8; 32], 2000),
     )
     .await
     .unwrap();
@@ -502,13 +368,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
 
     // 5. Успешный перенос лицензии и сохранение custom_ipv4.
     let s5 = TmpDir::new("fv-b5-ok-s");
-    let (p5, st5) = open_store(
-        &s5,
-        Some(&ModuleData {
-            account: Some(old),
-            ..ModuleData::default()
-        }),
-    );
+    let (p5, st5) = store_with_account(&s5, old);
     let ok_carry = FakeFetch::new("fv-b5-ok-f", |call| {
         match (call.method.as_str(), call.url.as_str()) {
             ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-1") => {
@@ -530,16 +390,7 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     let out_ok = warp_http::register_account(
         ok_carry.client(),
         &st5,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: String::new(),
-            },
-            secret: [10u8; 32],
-            now_unix: 2000,
-            route: None,
-        },
+        register_params(&forced(String::new()), [10u8; 32], 2000),
     )
     .await
     .unwrap();
@@ -596,13 +447,7 @@ async fn warp_b6_b7_relay_guard_and_no_token_leak() {
     existing.account_type = "unlimited".to_owned();
     existing.license = "PAID-DO-NOT-LEAK".to_owned();
     let dir = TmpDir::new("fv-b7-s");
-    let (_p, store) = open_store(
-        &dir,
-        Some(&ModuleData {
-            account: Some(existing),
-            ..ModuleData::default()
-        }),
-    );
+    let (_p, store) = store_with_account(&dir, existing);
     let fetch = FakeFetch::new("fv-b7-f", |call| {
         assert_eq!(call.url, "https://relay.example/v0a4005/reg");
         assert!(!call.headers.contains_key("authorization"));
@@ -614,16 +459,7 @@ async fn warp_b6_b7_relay_guard_and_no_token_leak() {
     let out = warp_http::register_account(
         fetch.client(),
         &store,
-        RegisterParams {
-            tunnels: &[],
-            req: &RegisterRequest {
-                force: true,
-                relay_url: "https://relay.example".to_owned(),
-            },
-            secret: [12u8; 32],
-            now_unix: 2000,
-            route: None,
-        },
+        register_params(&forced("https://relay.example".to_owned()), [12u8; 32], 2000),
     )
     .await
     .unwrap();

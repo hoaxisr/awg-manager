@@ -183,29 +183,11 @@ async fn warp_item5_new_registration_and_create_fallback_to_alt_host() {
             panic!("неожиданный URL: {}", call.url);
         }
     });
-    let req = ApplyRequest {
-        action: "create".to_owned(),
-        endpoint: "162.159.192.1:2408".to_owned(),
-        colo: "HEL".to_owned(),
-        mode: TargetMode::Kernel,
-        target_id: String::new(),
-        name: "WARP".to_owned(),
-        address_v4: String::new(),
-        protocol: "awg".to_owned(),
-        awg: None,
-        reuse_account: false,
-    };
+    let req = ApplyRequest { colo: "HEL".to_owned(), ..create_request() };
     let plan = warp_http::prepare_create_new_account(
         cfetch.client(),
         &cstore,
-        CreateNewParams {
-            tunnels: &[],
-            used_ipv4: &[],
-            req: &req,
-            secret: [5u8; 32],
-            now_unix: 1000,
-            route: None,
-        },
+        new_params(&req, [5u8; 32], 1000),
     )
     .await
     .unwrap();
@@ -351,29 +333,11 @@ async fn warp_retired_draft_is_not_queued_again() {
     };
     let (p2, st2) = open_store(&d2, Some(&init));
     let f2 = FakeFetch::new("fv-dr-create-f", responder);
-    let req = ApplyRequest {
-        action: "create".to_owned(),
-        endpoint: "162.159.192.1:2408".to_owned(),
-        colo: String::new(),
-        mode: TargetMode::Kernel,
-        target_id: String::new(),
-        name: "WARP".to_owned(),
-        address_v4: String::new(),
-        protocol: "awg".to_owned(),
-        awg: None,
-        reuse_account: false,
-    };
+    let req = create_request();
     warp_http::prepare_create_new_account(
         f2.client(),
         &st2,
-        CreateNewParams {
-            tunnels: &[],
-            used_ipv4: &[],
-            req: &req,
-            secret: [73u8; 32],
-            now_unix: 1000,
-            route: None,
-        },
+        new_params(&req, [73u8; 32], 1000),
     )
     .await
     .unwrap();
