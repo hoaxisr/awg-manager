@@ -21,6 +21,8 @@ PKGS=("${BINS[@]/#/--package=}")
 MOD_PKGS=("${MODS[@]/#/--package=}")
 # -Z build-std ломается между nightly: дата закреплена.
 NIGHTLY="${NIGHTLY:-nightly-2026-12-10}"
+# aarch64 — тем же выпуском, что проверки в ci.yml: собранное и проверенное не расходятся.
+STABLE="${STABLE:-1.96.0}"
 # Флаги размера для mips/mipsel (build-std). `panic = "abort"` в профиле: таблицы
 # раскрутки (force-unwind-tables) и backtrace в std нужны лишь символизированному стеку
 # при панике; сообщение паники и место (file:line) остаются. SHA-2 — компактный: развёрнутый
@@ -84,9 +86,9 @@ build_mips_family() { # $1 = mipsel|mips
 
 build_aarch64() {
     local triple=aarch64-unknown-linux-musl bin
-    need_toolchain stable "$triple"
+    need_toolchain "$STABLE" "$triple"
     local build=(env CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker=rust-lld -C linker-flavor=ld.lld -C target-feature=+crt-static $REMAP_RUSTFLAGS"
-        cargo +stable build -q --locked --manifest-path "$MANIFEST" --release --target "$triple")
+        cargo "+$STABLE" build -q --locked --manifest-path "$MANIFEST" --release --target "$triple")
     "${build[@]}" "${PKGS[@]}"
     "${build[@]}" "${MOD_PKGS[@]}"
     for bin in "${BINS[@]}" "${MODS[@]}"; do

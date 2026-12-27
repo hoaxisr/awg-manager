@@ -17,12 +17,19 @@ case "$arch" in
     *) die "unknown arch $arch" ;;
 esac
 
+# Версии Rust закреплены в build-rust.sh, здесь они читаются оттуда.
+pin() { # $1 = переменная, $2 = вид значения (sed)
+    local v
+    v="$(sed -n "s/^$1=\"\${$1:-\($2\)}\"\$/\1/p" "$ROOT/scripts/build-rust.sh")"
+    [[ -n "$v" ]] || die "no $1 pin in build-rust.sh"
+    echo "$v"
+}
+
 if [[ -z "$image" ]]; then
-    rustup toolchain install stable --profile minimal --target aarch64-unknown-linux-musl
+    stable="$(pin STABLE '[0-9][0-9.]*')"
+    rustup toolchain install "$stable" --profile minimal --target aarch64-unknown-linux-musl
 else
-    # Дата nightly закреплена в build-rust.sh, здесь она читается оттуда.
-    nightly="$(sed -n 's/^NIGHTLY="${NIGHTLY:-\(nightly-[0-9-]*\)}"$/\1/p' "$ROOT/scripts/build-rust.sh")"
-    [[ -n "$nightly" ]] || die "no NIGHTLY pin in build-rust.sh"
+    nightly="$(pin NIGHTLY 'nightly-[0-9-]*')"
     rustup toolchain install "$nightly" --profile minimal --component rust-src
     cross="$HOME/toolchains/$arch-linux-muslsf-cross"
     mkdir -p "$cross"

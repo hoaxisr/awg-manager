@@ -359,6 +359,8 @@ jobs:
 
   code:
     name: Code size and duplication
+    # Сравнивать есть с чем только у PR; у тега первый родитель — случайная точка истории.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
