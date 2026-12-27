@@ -526,6 +526,16 @@ pub fn build_dns_reply(query: &[u8], rcode: u16, tc: bool, ips: &[IpAddr]) -> Ve
     out
 }
 
+/// Два вопроса по UDP (A и AAAA), на каждый — `reply`. Только для тестов.
+#[cfg(any(test, feature = "testkit"))]
+pub async fn serve_dns(udp: UdpSocket, reply: impl Fn(&[u8]) -> Vec<u8>) {
+    let mut buf = [0u8; 512];
+    for _ in 0..2 {
+        let (n, peer) = udp.recv_from(&mut buf).await.unwrap();
+        let _ = udp.send_to(&reply(&buf[..n]), peer).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,14 +670,7 @@ mod tests {
         // Первый DNS отвечает SERVFAIL, второй отдаёт TC=1 по UDP и полный ответ по TCP.
         let bad_udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let bad_addr = bad_udp.local_addr().unwrap();
-        tokio::spawn(async move {
-            let mut buf = [0u8; 512];
-            for _ in 0..2 {
-                let (n, peer) = bad_udp.recv_from(&mut buf).await.unwrap();
-                let r = build_dns_reply(&buf[..n], 2, false, &[]); // SERVFAIL
-                let _ = bad_udp.send_to(&r, peer).await;
-            }
-        });
+        tokio::spawn(serve_dns(bad_udp, move |q| build_dns_reply(q, 2, false, &[]))); // SERVFAIL
 
         let tcp_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let good_addr = tcp_l.local_addr().unwrap();
@@ -676,14 +679,7 @@ mod tests {
             IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
             IpAddr::V6(Ipv6Addr::LOCALHOST),
         ];
-        tokio::spawn(async move {
-            let mut buf = [0u8; 512];
-            for _ in 0..2 {
-                let (n, peer) = good_udp.recv_from(&mut buf).await.unwrap();
-                let r = build_dns_reply(&buf[..n], 0, true, &[]); // TC=1
-                let _ = good_udp.send_to(&r, peer).await;
-            }
-        });
+        tokio::spawn(serve_dns(good_udp, move |q| build_dns_reply(q, 0, true, &[]))); // TC=1
         let ips_tcp = ips.clone();
         tokio::spawn(async move {
             for _ in 0..2 {
@@ -724,14 +720,7 @@ mod tests {
         // Даже для "localhost" при отказе выделенного DNS отката на системный резолвер нет.
         let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = udp.local_addr().unwrap();
-        tokio::spawn(async move {
-            let mut buf = [0u8; 512];
-            for _ in 0..2 {
-                let (n, peer) = udp.recv_from(&mut buf).await.unwrap();
-                let r = build_dns_reply(&buf[..n], 2, false, &[]); // SERVFAIL
-                let _ = udp.send_to(&r, peer).await;
-            }
-        });
+        tokio::spawn(serve_dns(udp, move |q| build_dns_reply(q, 2, false, &[]))); // SERVFAIL
         let err = resolve_via_dns("localhost", 443, None, &[addr], Instant::now() + Duration::from_secs(5))
             .await
             .unwrap_err();
@@ -749,14 +738,7 @@ mod tests {
         let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let next = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let servers = [udp.local_addr().unwrap(), next.local_addr().unwrap()];
-        tokio::spawn(async move {
-            let mut buf = [0u8; 512];
-            for _ in 0..2 {
-                let (n, peer) = udp.recv_from(&mut buf).await.unwrap();
-                let r = build_dns_reply(&buf[..n], rcode, false, &[]);
-                udp.send_to(&r, peer).await.unwrap();
-            }
-        });
+        tokio::spawn(serve_dns(udp, move |q| build_dns_reply(q, rcode, false, &[])));
         let err = resolve_via_dns("no.example.test", 443, None, &servers, Instant::now() + Duration::from_secs(5))
             .await
             .unwrap_err();
@@ -769,15 +751,10 @@ mod tests {
         let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = udp.local_addr().unwrap();
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        tokio::spawn(async move {
-            let mut buf = [0u8; 512];
-            for _ in 0..2 {
-                let (n, peer) = udp.recv_from(&mut buf).await.unwrap();
-                let rcode = if u16::from(buf[n - 3]) == QTYPE_A { 0 } else { 3 };
-                let r = build_dns_reply(&buf[..n], rcode, false, &[ip]);
-                udp.send_to(&r, peer).await.unwrap();
-            }
-        });
+        tokio::spawn(serve_dns(udp, move |q| {
+            let rcode = if u16::from(q[q.len() - 3]) == QTYPE_A { 0 } else { 3 };
+            build_dns_reply(q, rcode, false, &[ip])
+        }));
         let got = resolve_via_dns("v4.example.test", 443, None, &[addr], Instant::now() + Duration::from_secs(5))
             .await
             .unwrap();
