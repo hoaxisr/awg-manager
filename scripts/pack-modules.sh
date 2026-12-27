@@ -8,9 +8,10 @@
 # есть. ui/ — из frontend/build-modules/<имя>/ui (`npm run build:split`); --no-ui — упаковать без страниц:
 # разработка и тесты, не выпуск.
 # Опубликованный архив не исправить (ADR-0021): всё, что можно, проверяется до первой записи в --out.
-# Нужны GNU tar, zstd, jq. Один вход одной версией zstd даёт один и тот же архив.
+# Нужны GNU tar, zstd, jq, readelf. Один вход одной версией zstd даёт один и тот же архив.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/lib/elf.sh"
 
 usage() {
     echo "usage: $0 --arch <mipsel|mips|aarch64|x86_64> --bins <dir> --out <dir> [--no-ui] [--devkit <file>] <module>..." >&2
@@ -28,24 +29,9 @@ while (( $# )); do
     esac
 done
 [[ -n "$bins" && -n "$out" ]] && (( $# )) || usage
-# Начало ELF (магия, разрядность, порядок байт) и e_machine — правила установщика (`is_elf`,
-# awgm-core/src/module/disk.rs).
-case "$arch" in
-    mipsel) ident=7f454c460101 machine=0800 ;;
-    mips) ident=7f454c460102 machine=0008 ;;
-    aarch64) ident=7f454c460201 machine=b700 ;;
-    x86_64) ident=7f454c460201 machine=3e00 ;;
-    *) usage ;;
-esac
+case "$arch" in mipsel|mips|aarch64|x86_64) ;; *) usage ;; esac
 [[ -x "$devkit" ]] || die "no $devkit: cargo build --locked --manifest-path rust/Cargo.toml -p awgm-devkit"
 version="$(bash "$ROOT/scripts/version.sh")"
-
-check_elf() { # $1 = файл
-    local head
-    [[ -f "$1" ]] || die "no $1"
-    head="$(od -An -v -tx1 -N20 -- "$1" | tr -d ' \n')"
-    [[ "$head" == "$ident"* && "${head:36}" == "$machine" ]] || die "$1: not an ELF for $arch"
-}
 
 mkdir -p "$HOME/.cache"
 work="$(mktemp -d "$HOME/.cache/awgm-pack.XXXXXX")" stage=''
@@ -66,7 +52,10 @@ for m in "$@"; do
             die "$out/$m-$a.tar.zst: $m.manifest.json is missing or differs, the archive is from another build"
     done
     jq -r '.bin, .executors[].path' "$tree/manifest.json" > "$work/$m.files"
-    while IFS= read -r f; do check_elf "$bins/$f"; done < "$work/$m.files"
+    while IFS= read -r f; do
+        elf_check "$bins/$f" "$arch" || exit 1
+        elf_static "$bins/$f" || exit 1
+    done < "$work/$m.files"
 
     [[ -z "$no_ui" ]] || continue
     ui="$ROOT/frontend/build-modules/$m/ui"

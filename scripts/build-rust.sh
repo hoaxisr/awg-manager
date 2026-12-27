@@ -6,6 +6,7 @@
 # без готового std (tier 3) — nightly -Z build-std, unwind из libgcc_eh.a.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/lib/elf.sh"
 MANIFEST="$ROOT/rust/Cargo.toml"
 TARGET_DIR="$ROOT/rust/target"
 OUT="$ROOT/build/rust"
@@ -20,7 +21,6 @@ PKGS=("${BINS[@]/#/--package=}")
 MOD_PKGS=("${MODS[@]/#/--package=}")
 # -Z build-std ломается между nightly: дата закреплена.
 NIGHTLY="${NIGHTLY:-nightly-2026-12-10}"
-CORE_BUDGET=5242880 # бюджет ядра mipsel, байт (5 МиБ, владелец 2026-12-24)
 # Флаги размера для mips/mipsel (build-std). `panic = "abort"` в профиле: таблицы
 # раскрутки (force-unwind-tables) и backtrace в std нужны лишь символизированному стеку
 # при панике; сообщение паники и место (file:line) остаются. SHA-2 — компактный: развёрнутый
@@ -39,23 +39,21 @@ need_toolchain() { # $1 = toolchain, $2 = target or "rust-src"
         { echo "ERROR: toolchain $1 lacks $2 (rustup toolchain install $1 --component rust-src / rustup target add)" >&2; exit 1; }
 }
 
-# 5-й байт ELF: 01 — little-endian, 02 — big-endian. uname на Keenetic врёт.
 # Проверяем ДО копирования, чтобы негодный файл не попал в build/rust; там же гейт dev.
-install_bin() { # $1 = built file, $2 = dest, $3 = want byte
-    local got
-    got="$(od -An -tx1 -j5 -N1 "$1" | tr -d ' ')"
-    [[ "$got" == "$3" ]] || { echo "ERROR: $1: ELF byte 5 = $got, want $3" >&2; exit 1; }
+install_bin() { # $1 = built file, $2 = dest, $3 = arch
+    elf_check "$1" "$3"
+    elf_static "$1"
     "$ROOT/scripts/rust-dev-gate.sh" "$1"
     ! grep -aqF "$HOME/" "$1" || { echo "ERROR: $1: build host path ($HOME) inside" >&2; exit 1; }
     install -D -m755 "$1" "$2"
 }
 
 # Исполнители не собираются здесь: warpscout — `make -C c-core/warpscout cross`, shoes — из его выпуска.
-install_executors() { # $1 = arch, $2 = arch in warpscout file names, $3 = want byte
+install_executors() { # $1 = arch, $2 = arch in warpscout file names
     local warpscout="$ROOT/c-core/warpscout"
     local built="$warpscout/out/awgm-warpscout-$2"
     [[ -f "$built" ]] || { echo "ERROR: no $built: make -C c-core/warpscout cross" >&2; exit 1; }
-    install_bin "$built" "$OUT/$1/bin/awgm-warpscout" "$3"
+    install_bin "$built" "$OUT/$1/bin/awgm-warpscout" "$1"
     install -D -m644 "$warpscout/vendor/MONOCYPHER-LICENCE.md" "$OUT/$1/licenses/freevpn/MONOCYPHER-LICENCE.md"
     # Из неё перенесён signature.rs модуля.
     install -m644 "$ROOT/rust/crates/awgm-mod-freevpn/PAYLOADGEN-LICENSE" "$OUT/$1/licenses/freevpn/PAYLOADGEN-LICENSE"
@@ -63,8 +61,8 @@ install_executors() { # $1 = arch, $2 = arch in warpscout file names, $3 = want 
 }
 
 build_mips_family() { # $1 = mipsel|mips
-    local arch="$1" triple="$1-unknown-linux-musl" var want=01 c_arch=mipsle bin
-    [[ "$arch" == mips ]] && want=02 c_arch=mips
+    local arch="$1" triple="$1-unknown-linux-musl" var c_arch=mipsle bin
+    [[ "$arch" == mips ]] && c_arch=mips
     local cc="${HOME}/toolchains/${arch}-linux-muslsf-cross/bin/${arch}-linux-muslsf-gcc"
     [[ -x "$cc" ]] || { echo "ERROR: no compiler $cc" >&2; exit 1; }
     need_toolchain "$NIGHTLY" rust-src
@@ -79,9 +77,9 @@ build_mips_family() { # $1 = mipsel|mips
     "${build[@]}" "${PKGS[@]}"
     "${build[@]}" "${MOD_PKGS[@]}"
     for bin in "${BINS[@]}" "${MODS[@]}"; do
-        install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/$arch/$bin" "$want"
+        install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/$arch/$bin" "$arch"
     done
-    install_executors "$arch" "$c_arch" "$want"
+    install_executors "$arch" "$c_arch"
 }
 
 build_aarch64() {
@@ -92,9 +90,9 @@ build_aarch64() {
     "${build[@]}" "${PKGS[@]}"
     "${build[@]}" "${MOD_PKGS[@]}"
     for bin in "${BINS[@]}" "${MODS[@]}"; do
-        install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/aarch64/$bin" 01
+        install_bin "$TARGET_DIR/$triple/release/$bin" "$OUT/aarch64/$bin" aarch64
     done
-    install_executors aarch64 arm64 01
+    install_executors aarch64 arm64
 }
 
 case "${1:-all}" in
@@ -105,5 +103,5 @@ case "${1:-all}" in
 esac
 ls -l "$OUT"/*/
 if [[ -f "$OUT/mipsel/awgm-core" ]]; then
-    "$ROOT/scripts/rust-size-gate.sh" "$OUT/mipsel/awgm-core" "$CORE_BUDGET"
+    "$ROOT/scripts/rust-size-gate.sh" "$OUT/mipsel/awgm-core"
 fi
