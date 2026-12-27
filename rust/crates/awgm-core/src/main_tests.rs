@@ -22,8 +22,7 @@ fn dead_code_markers(files: &[(String, String)]) -> Vec<(String, String)> {
 }
 
 // Всё P3, надзор модулей и установщик подключены к `serve`: метки — у `Saver::status`
-// (потребитель — статус сохранения в UI, P4), у `grant::Ports` и части `module::ports` (ручки портов),
-// у `sys/syslog` (потребитель — надзор за ядром, B16).
+// (потребитель — статус сохранения в UI, P4), у `grant::Ports` и части `module::ports` (ручки портов).
 // Мутация: вернуть метку на `coresock::bind` → красный.
 #[test]
 fn p3_no_dead_code_markers_left() {
@@ -31,7 +30,7 @@ fn p3_no_dead_code_markers_left() {
     assert_eq!(dead_code_markers(&planted), [("x.rs".to_owned(), "fn f() {}".to_owned()), ("x.rs".to_owned(), String::new())]);
     let mut found = dead_code_markers(&crate::testutil::prod_sources());
     found.sort();
-    let want = [("ndms/save.rs", "pub fn status("), ("sys/syslog.rs", "")];
+    let want = [("ndms/save.rs", "pub fn status(")];
     assert_eq!(found.len(), want.len(), "{found:?}");
     assert!(found.iter().zip(want).all(|(f, w)| f.0 == w.0 && f.1.starts_with(w.1)), "{found:?}");
 }

@@ -258,7 +258,7 @@ mod tests {
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
         let access = access(&w, &d);
-        let system = Arc::new(System { release: None, started: 1 });
+        let system = Arc::new(System { release: None, started: 1, crash: None });
         let app = router(App { system: system.clone(), ..test_app(&w, &d, t.clone(), Modules::fixed(Vec::new()), access.clone()) });
         Hx { _f: f, d, w, t, access, app, catalog: crate::module::disk::empty_catalog(), system, _hooks: hooks }
     }

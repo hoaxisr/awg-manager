@@ -28,6 +28,7 @@ macro_rules! usage {
        awgm-core serve [--listen <addr>] [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]",
             $serve,
             "
+       awgm-core start [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]
        awgm-core cleanup [--data-dir <dir>] [--rci <addr>] [--sys-root <dir>]
        awgm-core api --listen <addr> [--key-file <file>] <METHOD> <path> [json]
        awgm-core ndms get <path> [--rci <addr>] [--token]

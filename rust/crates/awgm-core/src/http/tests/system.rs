@@ -17,7 +17,7 @@ async fn system_has_no_firmware_flags() {
     assert!(v["time"].as_u64().unwrap() > 1_700_000_000, "{v}");
 
     let fw = crate::ndms::Firmware { major: 5, minor: 2 };
-    x.system = Arc::new(System { release: Some(Release { fw, stage: 'C', build: 2, model: "KN-1810".into() }), started: 7 });
+    x.system = Arc::new(System { release: Some(Release { fw, stage: 'C', build: 2, model: "KN-1810".into() }), started: 7, crash: None });
     x.modules(Vec::new());
     let v = x.call("GET", "/api/system", None).await.1;
     assert_eq!((&v["model"], &v["firmware"], &v["backends"]["nativewg"]), (&json!("KN-1810"), &json!("5.02.C.2"), &json!(true)), "{v}");
@@ -51,4 +51,33 @@ async fn system_does_not_wait_for_busy_router() {
     let (s, v) = x.call("GET", "/api/system", None).await;
     assert_eq!((s, &v["offset"]), (StatusCode::OK, &Value::Null), "{v}");
     assert!(t.elapsed() < 2 * OFFSET_TIMEOUT, "{:?}", t.elapsed());
+}
+
+// B17: точный вид ответа — страница «Обзор» читает его. Мутации: ключ `crash` и без аварии; `code: null` рядом
+// с сигналом → красный.
+#[tokio::test]
+async fn http_system_crash_shape() {
+    use crate::run::crash::Crash;
+    let mut x = hx().await;
+    let base = json!({
+        "version": crate::VERSION, "arch": ARCH, "model": null, "firmware": null, "offset": null, "startedAt": 7,
+        "backends": {"nativewg": false, "kernel": x.call("GET", "/api/kmod", None).await.1},
+    });
+    let crash = |signal, code, restarted| Some(Crash { at: 1_700_000_000, signal, code, restarted });
+    for (crash, want) in [
+        (None, None),
+        (crash(Some(6), None, true), Some(json!({"at": 1_700_000_000, "signal": 6, "restarted": true}))),
+        (crash(None, Some(1), false), Some(json!({"at": 1_700_000_000, "code": 1, "restarted": false}))),
+    ] {
+        x.system = Arc::new(System { release: None, started: 7, crash });
+        x.modules(Vec::new());
+        let mut v = x.call("GET", "/api/system", None).await.1;
+        assert!(v["time"].take().is_u64());
+        let mut base = base.clone();
+        base["time"] = Value::Null;
+        if let Some(c) = want {
+            base["crash"] = c;
+        }
+        assert_eq!(v, base);
+    }
 }

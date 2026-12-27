@@ -94,7 +94,7 @@ impl Owner {
         // До запуска: SIGCHLD этого процесса не пройдёт мимо.
         let chld = signal(SignalKind::child()).map_err(|e| format!("SIGCHLD: {e}"))?;
         let (r, w) = std::io::pipe().map_err(|e| format!("труба stderr: {e}"))?;
-        let err = pipe::Receiver::from_owned_fd(OwnedFd::from(r)).map_err(|e| format!("труба stderr: {e}"))?;
+        let err = Lines::new(OwnedFd::from(r)).map_err(|e| format!("труба stderr: {e}"))?;
         let bin = dir.join(&m.bin);
         let mut cmd = Command::new(&bin);
         cmd.args(args)
@@ -121,6 +121,6 @@ impl Owner {
         drop(cmd);
         let pid = child.id() as i32;
         let deadline = Some(Instant::now() + bound);
-        Ok(Run { child, pid, chld, err, err_open: true, line: Vec::new(), skip: false, ready: false, deadline, stop: None, blocked: None, hook: None })
+        Ok(Run { child, pid, chld, err, ready: false, deadline, stop: None, blocked: None, hook: None })
     }
 }
