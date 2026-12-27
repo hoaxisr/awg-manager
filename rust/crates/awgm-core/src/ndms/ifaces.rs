@@ -606,6 +606,15 @@ pub(crate) mod tests {
         fn ifaces(&self, sysfs: &Path) -> Ifaces {
             spawn(self.rci.clone(), sysfs.to_owned())
         }
+        /// Первый список: начат и стоит, пока держит `hold`.
+        async fn held_list(&self, ifs: &Ifaces) -> tokio::task::JoinHandle<Result<Map, RciError>> {
+            self.hold.send_replace(true);
+            let ifs = ifs.clone();
+            let first = tokio::spawn(async move { ifs.snapshot(Duration::MAX).await });
+            let mut gets = self.gets.clone();
+            awgm_devkit::within("список не начат", gets.wait_for(|n| *n == 1)).await.unwrap();
+            first
+        }
         fn gets(&self) -> usize {
             *self.gets.borrow()
         }
@@ -755,13 +764,7 @@ pub(crate) mod tests {
         let f = fake(kn1810()).await;
         let d = TmpDir::new("ifaces");
         let ifs = f.ifaces(&d);
-        f.hold.send_replace(true);
-        let first = tokio::spawn({
-            let ifs = ifs.clone();
-            async move { ifs.snapshot(Duration::MAX).await }
-        });
-        let mut gets = f.gets.clone();
-        awgm_devkit::within("список не начат", gets.wait_for(|n| *n == 1)).await.unwrap();
+        let first = f.held_list(&ifs).await;
         for i in 0..20 {
             ifs.apply(created(&format!("New{i}")));
         }
@@ -835,13 +838,7 @@ pub(crate) mod tests {
         let f = fake(one_iface()).await;
         let d = TmpDir::new("ifaces");
         let ifs = f.ifaces(&d);
-        f.hold.send_replace(true);
-        let first = tokio::spawn({
-            let ifs = ifs.clone();
-            async move { ifs.snapshot(Duration::MAX).await }
-        });
-        let mut gets = f.gets.clone();
-        awgm_devkit::within("список не начат", gets.wait_for(|n| *n == 1)).await.unwrap();
+        let first = f.held_list(&ifs).await;
         ifs.apply(layer("Wireguard3", "link", "running"));
         ifs.apply(hook(HookKind::IfIpChanged, "Wireguard3", "", "", "10.9.9.9"));
         f.hold.send_replace(false);
@@ -864,14 +861,11 @@ pub(crate) mod tests {
         let f = fake(kn1810()).await;
         let d = TmpDir::new("ifaces");
         let ifs = f.ifaces(&d);
-        f.hold.send_replace(true);
+        let first = f.held_list(&ifs).await;
         let snap = |ifs: &Ifaces| {
             let ifs = ifs.clone();
             tokio::spawn(async move { ifs.snapshot(Duration::MAX).await })
         };
-        let first = snap(&ifs);
-        let mut gets = f.gets.clone();
-        awgm_devkit::within("список не начат", gets.wait_for(|n| *n == 1)).await.unwrap();
         let rest: Vec<_> = (0..5).map(|_| snap(&ifs)).collect();
         tokio::time::sleep(Duration::from_millis(50)).await;
         first.abort();
@@ -894,13 +888,7 @@ pub(crate) mod tests {
         let f = fake(with(kn1810(), "Gone", json!({"id": "UsbQmi1"}))).await;
         let d = TmpDir::new("ifaces");
         let ifs = f.ifaces(&d);
-        f.hold.send_replace(true);
-        let first = tokio::spawn({
-            let ifs = ifs.clone();
-            async move { ifs.snapshot(Duration::MAX).await }
-        });
-        let mut gets = f.gets.clone();
-        awgm_devkit::within("список не начат", gets.wait_for(|n| *n == 1)).await.unwrap();
+        let first = f.held_list(&ifs).await;
         ifs.apply(hook(HookKind::IfDestroyed, "UsbQmi1", "", "", ""));
         tokio::time::sleep(Duration::from_millis(50)).await;
         f.hold.send_replace(false);

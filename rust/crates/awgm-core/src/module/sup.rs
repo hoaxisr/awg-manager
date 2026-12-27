@@ -1324,6 +1324,10 @@ pub(crate) mod tests {
     const KN1810: &str = include_str!("../ndms/testdata/show_interface_kn1810.json");
     /// Скрипт ждёт код выхода от теста (`say`).
     const WAIT_CMD: &str = r#"read c < "$AWGM_MODULE_DIR/cmd"; exit "$c""#;
+    /// Скрипт сообщает свой pid (`up`), о SIGTERM — в `term`, и живёт дальше.
+    const DEAF: &str = r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM
+echo $$ > "$AWGM_MODULE_DIR/up"
+while :; do sleep 1000 & wait; done"#;
     /// Скрипт сообщает свой pid (`up`) и живёт, пока его не убьют.
     const UP_SLEEP: &str = r#"echo $$ > "$AWGM_MODULE_DIR/up"; exec sleep 1000"#;
 
@@ -1391,6 +1395,16 @@ pub(crate) mod tests {
         let mods = mods(&d);
         let p = paths(&d);
         mx_on(FakeNdms::start(KN1810).await, d, None, p, mods).await
+    }
+
+    /// Модуль `hello` из `body` и FIFO `term`: в него тело пишет о SIGTERM.
+    async fn mx_term(body: &str) -> Mx {
+        mx(|d| {
+            let m = module(d, "hello", body);
+            fifo(&d.join("hello/term"));
+            vec![m]
+        })
+        .await
     }
 
     impl Mx {
@@ -2234,15 +2248,7 @@ while :; do sleep 1000 & wait; done"#;
     #[tokio::test(start_paused = true)]
     async fn claim_cancelled_midway_stops_and_frees() {
         let h = hold();
-        let body = r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM
-echo $$ > "$AWGM_MODULE_DIR/up"
-while :; do sleep 1000 & wait; done"#;
-        let mut x = mx(|d| {
-            let m = module(d, "hello", body);
-            fifo(&d.join("hello/term"));
-            vec![m]
-        })
-        .await;
+        let mut x = mx_term(DEAF).await;
         x.expect("hello", Starting).await;
         let pid = x.up("hello").await;
         x.ready("hello").await;
@@ -2662,12 +2668,7 @@ exit "$c""#;
 sleep 1000 &
 echo $! > "$AWGM_MODULE_DIR/up"
 while :; do wait; done"#;
-        let mut x = mx(|d| {
-            let m = module(d, "hello", body);
-            fifo(&d.join("hello/term"));
-            vec![m]
-        })
-        .await;
+        let mut x = mx_term(body).await;
         x.expect("hello", Starting).await;
         // Сразу: иначе `READY_BOUND` истечёт на автопереводе часов.
         x.ready("hello").await;
@@ -2704,12 +2705,7 @@ setpgrp($k, $k) and setpgrp(0, $k) or die "setpgrp: $!";
 kill 9, $k; waitpid $k, 0;
 put("up", $$);
 sigsuspend(POSIX::SigSet->new) while 1'"#;
-        let mut x = mx(|d| {
-            let m = module(d, "hello", body);
-            fifo(&d.join("hello/term"));
-            vec![m]
-        })
-        .await;
+        let mut x = mx_term(body).await;
         x.expect("hello", Starting).await;
         x.ready("hello").await;
         x.expect("hello", Running).await;
@@ -2968,15 +2964,7 @@ while :; do sleep 1000 & wait; done"#;
     #[tokio::test(start_paused = true)]
     async fn module_stop_joins_running_stop() {
         let h = hold();
-        let body = r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM
-echo $$ > "$AWGM_MODULE_DIR/up"
-while :; do sleep 1000 & wait; done"#;
-        let mut x = mx(|d| {
-            let m = module(d, "hello", body);
-            fifo(&d.join("hello/term"));
-            vec![m]
-        })
-        .await;
+        let mut x = mx_term(DEAF).await;
         x.expect("hello", Starting).await;
         x.up("hello").await;
         let term = read_fifo(x.d.join("hello/term"));
@@ -3005,15 +2993,7 @@ while :; do sleep 1000 & wait; done"#;
     #[tokio::test(start_paused = true)]
     async fn module_stop_starting_bound_5s() {
         let h = hold();
-        let body = r#"trap 'echo t > "$AWGM_MODULE_DIR/term"' TERM
-echo $$ > "$AWGM_MODULE_DIR/up"
-while :; do sleep 1000 & wait; done"#;
-        let mut x = mx(|d| {
-            let m = module(d, "hello", body);
-            fifo(&d.join("hello/term"));
-            vec![m]
-        })
-        .await;
+        let mut x = mx_term(DEAF).await;
         x.expect("hello", Starting).await;
         let pid = x.up("hello").await;
         tokio::time::advance(READY_BOUND - Duration::from_millis(1)).await;
