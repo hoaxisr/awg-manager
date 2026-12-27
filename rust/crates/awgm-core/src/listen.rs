@@ -353,5 +353,4 @@ async fn close(accept: JoinHandle<()>) {
 }
 
 #[cfg(test)]
-#[path = "listen_tests.rs"]
 pub(crate) mod tests;

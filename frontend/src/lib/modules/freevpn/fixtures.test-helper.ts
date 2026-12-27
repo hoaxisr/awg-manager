@@ -1,4 +1,4 @@
-// Тела ответов, записанные тестами модуля (rust/crates/awgm-mod-freevpn/tests/module_runtime.rs):
+// Тела ответов, записанные тестами модуля (rust/crates/awgm-mod-freevpn/tests/module_runtime/):
 // байт в байт, имя теста — у каждого. Правка тела руками лишает тесты смысла.
 import type { FreevpnState, FreevpnTargets } from './api';
 
