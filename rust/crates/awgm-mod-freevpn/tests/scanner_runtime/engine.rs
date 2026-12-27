@@ -145,9 +145,7 @@ async fn scanner_engine_error_event_redacts_secrets() {
         ),
     );
     let (_tx, mut rx) = watch::channel(false);
-    let mut coord = ScanCoordinator::new();
-    let run_id = coord.begin_preparing(100);
-    assert!(coord.activate_prepared(run_id, acct.public_key.clone()));
+    let (mut coord, run_id) = running_scan(&acct.public_key);
     let mut seen_messages = Vec::new();
     let err = run_warpscout_process(
         &bin,

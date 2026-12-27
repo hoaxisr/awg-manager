@@ -255,10 +255,7 @@ async fn proton_review_8066167843_mask_clock_ahead_fdinfo_and_error_codes() {
             })
         });
 
-        let mut ev_rx = h.hits("POST", "/events");
-        let m = h.started().await;
-        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
-        let _ = h.wait_worker_pass(1).await;
+        let (m, mut ev_rx, _) = started_renew_failed(&mut h).await;
         assert_eq!(cert_calls.load(Ordering::SeqCst), 1);
 
         let (_, st_fail) = h.get("/api/m/freevpn/state").await;

@@ -722,8 +722,7 @@ async fn freevpn_apply_create_dedicated_rollback_ambiguous_and_crash_recovery() 
 async fn freevpn_client_disconnect_completes_mutations() {
     let mut h = H::new("fv-disconn").await;
     let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<(String, String)>();
-    let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
-    let release_rx = Arc::new(Mutex::new(release_rx));
+    let (release_tx_init, release_rx) = held_channel();
     let reg_n = Arc::new(AtomicUsize::new(0));
     let reg_n_in = reg_n.clone();
 

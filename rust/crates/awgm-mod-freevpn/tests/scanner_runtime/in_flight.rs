@@ -7,10 +7,7 @@ use super::*;
 // незавершённой фоновой первичной регистрации до устойчивой записи на диск.
 #[tokio::test]
 async fn get_warp_temp_reg_cancel_boundary_and_shutdown_drains_in_flight() {
-    let d = TmpDir::new("fv-gw-temp-shut");
-    std::fs::create_dir(d.join("data")).unwrap();
-    let fake = FakeCore::start(&d.join("c.sock")).await;
-    fake.rule("GET", "/tunnels", 200, json!([]));
+    let (d, fake) = empty_core("fv-gw-temp-shut").await;
     fake.rule("POST", "/tunnels", 201, json!({"id": "t-gwtmp2"}));
 
     let (entered_fifo, entered_rw) = d.pipe("temp-in.fifo");
@@ -292,30 +289,9 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
     );
 
     post_go_1.send(()).unwrap();
-    loop {
-        let ev = ev_rx.recv().await.unwrap();
-        if ev["reason"] == "apply_create" {
-            break;
-        }
-    }
+    wait_apply_create(&mut ev_rx).await;
     // Ждём завершения late_result обновления: созданный туннель переводит итог в `done` без `aborted`.
-    loop {
-        let st_gw = st.scanner().get_warp_status();
-        if st_gw.result.as_ref().map(|r| r.tunnel_id.as_str()) == Some("t-gwlate")
-            && !st.scanner().is_operation_busy_for_account()
-        {
-            assert_eq!(
-                st_gw.stage,
-                GetWarpStage::Done,
-                "если POST /tunnels успел создать туннель, итог обязан стать done"
-            );
-            assert!(!st_gw.aborted);
-            assert!(!st_gw.running);
-            assert_eq!(st_gw.step, 4);
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    wait_late_done(&st, "t-gwlate", "если POST /tunnels успел создать туннель, итог обязан стать done").await;
     assert!(st.data().owned.contains(&"t-gwlate".to_owned()));
     assert!(st.data().pending_create.is_none());
 
@@ -339,29 +315,8 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
 
     core_srv.set_tunnels(json!([amb_tun]));
     post_go_2.send(()).unwrap();
-    loop {
-        let ev = ev_rx.recv().await.unwrap();
-        if ev["reason"] == "apply_create" {
-            break;
-        }
-    }
-    loop {
-        let st_gw = st.scanner().get_warp_status();
-        if st_gw.result.as_ref().map(|r| r.tunnel_id.as_str()) == Some("t-gwamb2")
-            && !st.scanner().is_operation_busy_for_account()
-        {
-            assert_eq!(
-                st_gw.stage,
-                GetWarpStage::Done,
-                "усыновлённый после 502 туннель обязан перевести итог в done"
-            );
-            assert!(!st_gw.aborted);
-            assert!(!st_gw.running);
-            assert_eq!(st_gw.step, 4);
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    wait_apply_create(&mut ev_rx).await;
+    wait_late_done(&st, "t-gwamb2", "усыновлённый после 502 туннель обязан перевести итог в done").await;
     assert!(st.data().owned.contains(&"t-gwamb2".to_owned()));
     assert!(st.data().pending_create.is_none());
 
@@ -387,4 +342,25 @@ async fn get_warp_cancel_during_in_flight_core_create_preserves_object_and_recon
         calls.contains("\"method\":\"DELETE\"") && calls.contains("/reg/gw-cc-temp"),
         "при отказе POST /tunnels после отмены временная регистрация должна отзываться: {calls}"
     );
+}
+
+async fn wait_apply_create(events: &mut mpsc::UnboundedReceiver<Value>) {
+    while events.recv().await.unwrap()["reason"] != "apply_create" {}
+}
+
+/// Ждёт, пока созданный после отмены туннель не переведёт итог в `done`.
+async fn wait_late_done(st: &St, tunnel_id: &str, why: &str) {
+    loop {
+        let st_gw = st.scanner().get_warp_status();
+        if st_gw.result.as_ref().map(|r| r.tunnel_id.as_str()) == Some(tunnel_id)
+            && !st.scanner().is_operation_busy_for_account()
+        {
+            assert_eq!(st_gw.stage, GetWarpStage::Done, "{why}");
+            assert!(!st_gw.aborted);
+            assert!(!st_gw.running);
+            assert_eq!(st_gw.step, 4);
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
 }

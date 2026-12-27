@@ -563,22 +563,15 @@ async fn freevpn_vlan_default_wan_ignores_default_route_warp_apply_ipv4_and_clea
 #[tokio::test]
 async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
     let mut h = H::new("fv-conv-in-flight-pc").await;
-    let (put_in_tx, put_in_rx) = std::sync::mpsc::channel::<()>();
-    let (put_go_tx, put_go_rx) = std::sync::mpsc::channel::<()>();
-    let put_in_tx = Arc::new(std::sync::Mutex::new(Some(put_in_tx)));
-    let put_go_rx = Arc::new(std::sync::Mutex::new(put_go_rx));
-    let del_count = Arc::new(AtomicUsize::new(0));
-    let del_c = del_count.clone();
+    let (put_in_rx, put_go_tx, put_pause) = paused_step();
+    let (del_count, del_c) = counter();
 
     let fs = FetchServer::install(&mut h, move |req| {
         let (method, url) = method_url(req);
         if method == "POST" && url.ends_with("/reg") {
             (200, reg_ok_json("gw-inflight-1", "tok-inflight-1"))
         } else if method == "PUT" && url.ends_with("/reg/gw-inflight-1/account") {
-            if let Some(tx) = put_in_tx.lock().unwrap().take() {
-                let _ = tx.send(());
-            }
-            let _ = put_go_rx.lock().unwrap().recv();
+            put_pause();
             (
                 200,
                 json!({"account_type": "unlimited", "warp_plus": true}).to_string(),
@@ -692,22 +685,15 @@ async fn freevpn_converge_preserves_in_flight_get_warp_pending_create() {
 #[tokio::test]
 async fn freevpn_converge_preserves_in_flight_scan_account_pending_register() {
     let mut h = H::new("fv-conv-in-flight-pr").await;
-    let (patch_in_tx, patch_in_rx) = std::sync::mpsc::channel::<()>();
-    let (patch_go_tx, patch_go_rx) = std::sync::mpsc::channel::<()>();
-    let patch_in_tx = Arc::new(std::sync::Mutex::new(Some(patch_in_tx)));
-    let patch_go_rx = Arc::new(std::sync::Mutex::new(patch_go_rx));
-    let del_count = Arc::new(AtomicUsize::new(0));
-    let del_c = del_count.clone();
+    let (patch_in_rx, patch_go_tx, patch_pause) = paused_step();
+    let (del_count, del_c) = counter();
 
     let fs = FetchServer::install(&mut h, move |req| {
         let (method, url) = method_url(req);
         if method == "POST" && url.ends_with("/reg") {
             (200, reg_disabled_json("sc-inflight-1", "tok-sc-inflight-1"))
         } else if method == "PATCH" && url.ends_with("/reg/sc-inflight-1") {
-            if let Some(tx) = patch_in_tx.lock().unwrap().take() {
-                let _ = tx.send(());
-            }
-            let _ = patch_go_rx.lock().unwrap().recv();
+            patch_pause();
             (200, reg_ok_json("sc-inflight-1", "tok-sc-inflight-1"))
         } else if method == "DELETE" {
             del_c.fetch_add(1, Ordering::SeqCst);
@@ -934,4 +920,24 @@ async fn freevpn_retire_worker_skips_protected_scan_key_until_scan_stops() {
 
     assert_eq!(m.stop().await, exit::OK);
     drop(fs);
+}
+
+/// Шаг подставного API, на котором тот стоит: сигнал о входе, отпускающий канал и сам вызов.
+fn paused_step() -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, impl Fn() + Send + Sync) {
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = held_channel();
+    let entered_tx = Mutex::new(Some(entered_tx));
+    let pause = move || {
+        if let Some(tx) = entered_tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        let _ = go_rx.lock().unwrap().recv();
+    };
+    (entered_rx, go_tx, pause)
+}
+
+/// Счётчик: один конец читает тест, другой отдан подставному API.
+fn counter() -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let n = Arc::new(AtomicUsize::new(0));
+    (n.clone(), n)
 }

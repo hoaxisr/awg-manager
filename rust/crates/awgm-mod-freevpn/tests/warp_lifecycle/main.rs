@@ -7,6 +7,8 @@ mod account;
 mod disk;
 #[path = "../common/fetch.rs"]
 mod fetch;
+#[path = "../common/tunnel_accounts.rs"]
+mod tunnel_accounts;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +27,7 @@ use awgm_mod_freevpn::warp_http::{self, CreateNewParams, RegisterParams, WARP_AP
 use awgm_proto::tunnel::TunnelState;
 use account::sample_acct;
 use disk::{read_data};
+use tunnel_accounts::dead_and_dedicated;
 use awgm_store::StoreHandle;
 use fetch::{FakeReply, FetchServer};
 use serde_json::{Value, json};
@@ -39,4 +42,4 @@ mod fetch_process;
 mod retire;
 use support::{assert_primary_replaced, stop_and_hold, store_with_account};
 use support::{create_request, forced, new_params, new_tunnel, register_params};
-use support::{FakeFetch, RecordedCall, exit, open_store, read_disk_data, reg_ok_json, write_script};
+use support::{FakeFetch, RecordedCall, exit, old_unknown, open_store, read_disk_data, reg_ok_json, write_script};

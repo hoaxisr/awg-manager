@@ -19,8 +19,7 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
         let mut h = H::with_clock("fv-p-man-part-needkey", 1_700_600_100).await;
         let mut acct = sample_free_proton(144, 1_700_600_000, 1_700_513_600, 1_700_000_000);
         acct.need_key = "ключ больше не действует — нажмите «Сменить ключ»".to_owned();
-        seed_proton(&h, acct);
-        mock_pppoe0_wan(&h);
+        seed_on_wan(&h, acct);
 
         let (cert_calls, log_calls, _fs) = flaky_renew_api(&mut h, None, "logicals down");
 
@@ -33,11 +32,7 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
         assert_eq!(api_calls(&cert_calls, &log_calls), (0, 0));
 
         // Ручной refresh: сертификат обновляется, /logicals падает с 503.
-        let (s_ref, v_ref) = h.post("/api/m/freevpn/proton/refresh", &json!({})).await;
-        assert_eq!(s_ref, 502, "{v_ref}");
-        wait_event_reason(&mut ev_rx, "proton_refreshed").await;
-        let _ = h.wait_worker_pass(p1 + 1).await;
-        let _ = h.nudge_proton_worker().await;
+        refresh_servers_down(&mut h, &mut ev_rx, p1).await;
         assert_eq!(
             api_calls(&cert_calls, &log_calls),
             (1, 1),
@@ -72,24 +67,16 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
     {
         let mut h = H::with_clock("fv-p-man-part-renfail", 1_700_600_100).await;
         let acct = sample_free_proton(145, 1_700_600_000, 1_700_513_600, 1_700_000_000);
-        seed_proton(&h, acct);
-        mock_pppoe0_wan(&h);
+        seed_on_wan(&h, acct);
 
         let (cert_calls, log_calls, _fs) = flaky_renew_api(&mut h, Some("cert offline"), "logicals offline");
 
-        let mut ev_rx = h.hits("POST", "/events");
-        let m = h.started().await;
-        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
-        let p1 = h.wait_worker_pass(1).await;
+        let (m, mut ev_rx, p1) = started_renew_failed(&mut h).await;
         let (_, st_fail) = h.get("/api/m/freevpn/state").await;
         assert_eq!(st_fail["protonErrorCode"], PROTON_ERR_RENEW_FAILED, "{st_fail}");
 
         // Ручной refresh: сертификат продлён, /logicals падает -> ошибка и код обновляются + инвалидация.
-        let (s_ref, v_ref) = h.post("/api/m/freevpn/proton/refresh", &json!({})).await;
-        assert_eq!(s_ref, 502, "{v_ref}");
-        wait_event_reason(&mut ev_rx, "proton_refreshed").await;
-        let _ = h.wait_worker_pass(p1 + 1).await;
-        let _ = h.nudge_proton_worker().await;
+        refresh_servers_down(&mut h, &mut ev_rx, p1).await;
         assert_eq!(api_calls(&cert_calls, &log_calls), (2, 1));
 
         let (_, st_mid) = h.get("/api/m/freevpn/state").await;

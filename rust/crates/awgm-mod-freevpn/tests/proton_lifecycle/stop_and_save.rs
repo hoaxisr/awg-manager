@@ -76,8 +76,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     {
         let mut h = H::with_clock("fv-p-stop-refresh", 1_700_000_000).await;
         let acct = sample_free_proton(52, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        seed_proton(&h, acct);
-        mock_pppoe0_wan(&h);
+        seed_on_wan(&h, acct);
 
         let (_fs, gate, _gate_guard, m) =
             start_held_refresh(&mut h, (200, json!({"Code": 1000, "AccessToken": "at-grace-5s", "RefreshToken": "rt-grace-5s"}) .to_string())).await;
@@ -103,8 +102,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     {
         let mut h = H::with_clock("fv-p-stop-bounded", 1_700_000_000).await;
         let acct = sample_free_proton(53, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        seed_proton(&h, acct);
-        mock_pppoe0_wan(&h);
+        seed_on_wan(&h, acct);
 
         let (_fs, gate, _gate_guard, m) =
             start_held_refresh(&mut h, (200, json!({"Code": 1000, "AccessToken": "late", "RefreshToken": "late"}).to_string())).await;
@@ -181,8 +179,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     {
         let mut h = H::with_clock("fv-p-lock-wait", 1_700_000_000).await;
         let acct = sample_free_proton(56, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        seed_proton(&h, acct);
-        mock_pppoe0_wan(&h);
+        seed_on_wan(&h, acct);
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
         let gate = Gate::new();
@@ -240,17 +237,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     // - `SIGTERM` во время `/certificate` оставляет прежний рабочий аккаунт нетронутым без `pendingProton`.
     {
         let mut h = H::with_clock("fv-p-item8-disc", 1_700_000_000).await;
-        let (cert_tx, mut cert_rx) = mpsc::unbounded_channel::<()>();
-        let gate = Gate::new();
-        let gate_in = gate.clone();
-        let k1 = b64_key(1);
-        let _fs = FetchServer::install(&mut h, move |req| {
-            guest_nl_api(req, ("u-disc", "a-disc", "r-disc"), 10, &k1, || {
-                let _ = cert_tx.send(());
-                gate_in.wait();
-                cert_ok(1_700_777_000i64, 1_700_700_000i64)
-            })
-        });
+        let (_fs, gate, mut cert_rx) = guest_api_holding_cert(&mut h, ("u-disc", "a-disc", "r-disc"), 1_700_777_000i64, 1_700_700_000i64);
         let _gate_guard = gate.guard();
 
         let mut ev_rx = h.hits("POST", "/events");

@@ -195,11 +195,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
 
         // LAN-VLAN `GigabitEthernet0/Vlan1` (kernel `eth2`) не совпадает с `eth3`.
         online.store(1, Ordering::SeqCst);
-        h.iface_changed("GigabitEthernet0/Vlan1");
-        h.tunnel_changed("t-other7");
-        wait_event_reason(&mut ev_rx, "tunnel_changed").await;
-        let _ = h.nudge_proton_worker().await;
-        assert_eq!(fs.calls().len(), 1, "LAN VLAN не должен будить маршрут eth3");
+        lan_vlan_stays_asleep(&mut h, &fs, &mut ev_rx, "LAN VLAN не должен будить маршрут eth3").await;
 
         // NDMS WAN VLAN `GigabitEthernet0/Vlan2` -> kernel `eth3` будит и продлевает сертификат.
         h.iface_changed("GigabitEthernet0/Vlan2");
@@ -228,11 +224,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
         let (online, fs, mut ev_rx, m, _) = start_with_api_down(&mut h, "offline", 10).await;
 
         online.store(1, Ordering::SeqCst);
-        h.iface_changed("GigabitEthernet0/Vlan1");
-        h.tunnel_changed("t-other7");
-        wait_event_reason(&mut ev_rx, "tunnel_changed").await;
-        let _ = h.nudge_proton_worker().await;
-        assert_eq!(fs.calls().len(), 1, "LAN VLAN без IP не должен считаться WAN");
+        lan_vlan_stays_asleep(&mut h, &fs, &mut ev_rx, "LAN VLAN без IP не должен считаться WAN").await;
 
         h.iface_changed("GigabitEthernet0/Vlan2");
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
@@ -403,4 +395,13 @@ async fn proton_f6_f7_f8_broken_disk_no_auto_swap_save_failure_and_scan_key_conf
             .unwrap_err();
         assert_eq!(err.code(), "freevpn.key_in_use");
     }
+}
+
+/// Событие о LAN-VLAN и чужом туннеле маршрут WAN не будит: второго запроса к API нет.
+async fn lan_vlan_stays_asleep(h: &mut H, fs: &FetchServer, events: &mut mpsc::UnboundedReceiver<Recorded>, why: &str) {
+    h.iface_changed("GigabitEthernet0/Vlan1");
+    h.tunnel_changed("t-other7");
+    wait_event_reason(events, "tunnel_changed").await;
+    let _ = h.nudge_proton_worker().await;
+    assert_eq!(fs.calls().len(), 1, "{why}");
 }

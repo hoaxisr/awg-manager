@@ -251,10 +251,7 @@ async fn get_warp_and_scan_account_persist_immediately_and_failed_delete_queues_
     // 1. `get-warp`: проверяем `pendingCreate` на диске во время паузы на `PUT /account`,
     //    затем `POST /tunnels` 400 + `DELETE` 503 -> токен переносится в `pendingRetire` на диске.
     {
-        let d = TmpDir::new("fv-persist-gw");
-        std::fs::create_dir(d.join("data")).unwrap();
-        let fake = FakeCore::start(&d.join("c.sock")).await;
-        fake.rule("GET", "/tunnels", 200, json!([]));
+        let (d, fake) = empty_core("fv-persist-gw").await;
         fake.rule(
             "POST",
             "/tunnels",

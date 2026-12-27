@@ -181,3 +181,12 @@ pub(super) fn assert_primary_replaced<'a>(disk: &'a ModuleData, id: &str) -> Vec
     assert!(disk.tunnel_accounts.is_empty());
     disk.pending_retire.iter().map(|a| a.id.as_str()).collect()
 }
+
+/// Прежнюю регистрацию `old` API не знает; новая получает ответ `reg`.
+pub(super) fn old_unknown(call: &RecordedCall, old: &str, reg: &str) -> Option<FakeReply> {
+    match call.method.as_str() {
+        "PATCH" if call.url == format!("{API_BASE_PRIMARY}/reg/{old}") => Some(FakeReply::ok(404, "not found")),
+        "POST" if call.url == format!("{API_BASE_PRIMARY}/reg") => Some(FakeReply::ok(200, reg)),
+        _ => None,
+    }
+}

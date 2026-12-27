@@ -63,6 +63,6 @@ mod get_warp;
 mod paused_core;
 mod in_flight;
 mod accounts;
-use support::{GatedReg, KILL_GRACE, engine, events, licensed, make_runtime_state, one_hit, own_tunnel, sample_account, sample_tunnel, save, saved, second_run_finished, start_get_warp, state_in, with_tunnel};
+use support::{GatedReg, KILL_GRACE, empty_core, engine, events, licensed, make_runtime_state, one_hit, own_tunnel, running_scan, sample_account, sample_tunnel, save, saved, second_run_finished, start_get_warp, state_in, with_tunnel};
 use get_warp::wait_get_warp_finished;
 use paused_core::{PausedCore, connected_tunnel, core_tunnel};

@@ -172,3 +172,33 @@ pub(super) fn counted_cert_api(
     });
     (cert_calls, fs)
 }
+
+/// Гостевой API, где `/certificate` ждёт `Gate`; о входе в него сообщает канал.
+pub(super) fn guest_api_holding_cert(
+    h: &mut H,
+    session: (&'static str, &'static str, &'static str),
+    expires: i64,
+    refresh: i64,
+) -> (FetchServer, Gate, mpsc::UnboundedReceiver<()>) {
+    let (cert_tx, cert_rx) = mpsc::unbounded_channel::<()>();
+    let gate = Gate::new();
+    let gate_in = gate.clone();
+    let k1 = b64_key(1);
+    let fs = FetchServer::install(h, move |req| {
+        guest_nl_api(req, session, 10, &k1, || {
+            let _ = cert_tx.send(());
+            gate_in.wait();
+            cert_ok(expires, refresh)
+        })
+    });
+    (fs, gate, cert_rx)
+}
+
+/// Модуль поднят, автопродление не удалось, проход воркера окончен.
+pub(super) async fn started_renew_failed(h: &mut H) -> (Running, mpsc::UnboundedReceiver<Recorded>, u64) {
+    let mut events = h.hits("POST", "/events");
+    let m = h.started().await;
+    wait_event_reason(&mut events, "proton_renew_failed").await;
+    let pass = h.wait_worker_pass(1).await;
+    (m, events, pass)
+}

@@ -234,3 +234,20 @@ pub(super) async fn make_runtime_state(
     let st = state_in(&d, None, kill_grace);
     (d, fake, st)
 }
+
+/// Каталог с `data/` и подставное ядро без туннелей на `c.sock`.
+pub(super) async fn empty_core(name: &str) -> (TmpDir, FakeCore) {
+    let d = TmpDir::new(name);
+    std::fs::create_dir(d.join("data")).unwrap();
+    let fake = FakeCore::start(&d.join("c.sock")).await;
+    fake.rule("GET", "/tunnels", 200, json!([]));
+    (d, fake)
+}
+
+/// Скан в стадии работы движка.
+pub(super) fn running_scan(public_key: &str) -> (ScanCoordinator, u64) {
+    let mut coord = ScanCoordinator::new();
+    let run_id = coord.begin_preparing(100);
+    assert!(coord.activate_prepared(run_id, public_key.to_owned()));
+    (coord, run_id)
+}

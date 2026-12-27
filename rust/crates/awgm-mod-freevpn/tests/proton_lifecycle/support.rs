@@ -244,3 +244,18 @@ pub(super) async fn assert_servers_recovered(h: &H) {
 pub(super) fn api_calls(certificate: &AtomicUsize, logicals: &AtomicUsize) -> (usize, usize) {
     (certificate.load(Ordering::SeqCst), logicals.load(Ordering::SeqCst))
 }
+
+/// Сохранённый аккаунт на роутере с WAN `PPPoE0`.
+pub(super) fn seed_on_wan(h: &H, account: ProtonAccount) {
+    seed_proton(h, account);
+    mock_pppoe0_wan(h);
+}
+
+/// Ручной `refresh`, где `/logicals` падает: ждёт событие, проход воркера после `pass` и толкает его ещё.
+pub(super) async fn refresh_servers_down(h: &mut H, events: &mut mpsc::UnboundedReceiver<Recorded>, pass: u64) {
+    let (s, v) = h.post("/api/m/freevpn/proton/refresh", &json!({})).await;
+    assert_eq!(s, 502, "{v}");
+    wait_event_reason(events, "proton_refreshed").await;
+    let _ = h.wait_worker_pass(pass + 1).await;
+    let _ = h.nudge_proton_worker().await;
+}

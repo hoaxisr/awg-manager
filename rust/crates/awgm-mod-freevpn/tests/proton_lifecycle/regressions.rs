@@ -169,10 +169,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             }
         });
 
-        let mut ev_rx = h.hits("POST", "/events");
-        let m = h.started().await;
-        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
-        let _ = h.wait_worker_pass(1).await;
+        let (m, mut ev_rx, _) = started_renew_failed(&mut h).await;
 
         get_warp_running(&h, started).await;
 
@@ -311,15 +308,11 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let mut h = H::with_clock("fv-p-part-log", 1_700_600_100).await;
         let acct = sample_free_proton(130, 1_700_600_000, 1_700_513_600, 1_700_000_000);
         assert!(!acct.servers.is_empty());
-        seed_proton(&h, acct);
-        mock_pppoe0_wan(&h);
+        seed_on_wan(&h, acct);
 
         let (cert_calls, log_calls, _fs) = flaky_renew_api(&mut h, None, "logicals down");
 
-        let mut ev_rx = h.hits("POST", "/events");
-        let m = h.started().await;
-        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
-        let _ = h.wait_worker_pass(1).await;
+        let (m, mut ev_rx, _) = started_renew_failed(&mut h).await;
         assert_eq!(cert_calls.load(Ordering::SeqCst), 1);
         assert_eq!(log_calls.load(Ordering::SeqCst), 1);
         let (_, st_mid) = h.get("/api/m/freevpn/state").await;
@@ -357,8 +350,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let mut h = H::with_clock("fv-p-needkey-rst", 1_700_600_100).await;
         let mut acct = sample_free_proton(131, 1_700_600_000, 1_700_513_600, 1_700_000_000);
         acct.need_key = "ключ больше не действует — нажмите «Сменить ключ»".to_owned();
-        seed_proton(&h, acct);
-        mock_pppoe0_wan(&h);
+        seed_on_wan(&h, acct);
         let fs = FetchServer::install(&mut h, move |req| {
             panic!("при needKey на диске после перезапуска запросов быть не должно: {req}");
         });
@@ -401,10 +393,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             }
         });
 
-        let mut ev_rx = h.hits("POST", "/events");
-        let m = h.started().await;
-        wait_event_reason(&mut ev_rx, "proton_renew_failed").await;
-        let _ = h.wait_worker_pass(1).await;
+        let (m, _events, _) = started_renew_failed(&mut h).await;
         assert_eq!(fs.calls().len(), 1);
 
         // Ядро отказывает в `/tunnels` — `IfaceChanged PPPoE0` должен быть пропущен.
@@ -434,17 +423,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let mut core = SilentCore::install(&mut h);
         core.hold("PUT /tunnels/t-p3sela");
 
-        let (cert_tx, mut cert_rx) = mpsc::unbounded_channel::<()>();
-        let gate = Gate::new();
-        let gate_in = gate.clone();
-        let k1 = b64_key(1);
-        let _fs = FetchServer::install(&mut h, move |req| {
-            guest_nl_api(req, ("u-sel", "a-sel", "r-sel"), 10, &k1, || {
-                let _ = cert_tx.send(());
-                gate_in.wait();
-                cert_ok(1_700_700_000i64, 1_700_600_000i64)
-            })
-        });
+        let (_fs, gate, mut cert_rx) = guest_api_holding_cert(&mut h, ("u-sel", "a-sel", "r-sel"), 1_700_700_000i64, 1_700_600_000i64);
         let _gate_guard = gate.guard();
 
         let mut ev_rx = h.hits("POST", "/events");

@@ -15,8 +15,7 @@ use super::*;
 async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
     let mut h = H::new("fv-real-oplock").await;
     let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<String>();
-    let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
-    let release_rx = Arc::new(Mutex::new(release_rx));
+    let (release_tx_init, release_rx) = held_channel();
     let reg_seq = Arc::new(AtomicUsize::new(0));
     let reg_seq_in = reg_seq.clone();
     let (del_old_tx, mut del_old_rx) = mpsc::unbounded_channel::<()>();
@@ -427,8 +426,7 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
     {
         let mut h = H::new("fv-sigterm-drain").await;
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<String>();
-        let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
-        let release_rx = Arc::new(Mutex::new(release_rx));
+        let (release_tx_init, release_rx) = held_channel();
 
         let fs = FetchServer::install(&mut h, move |req| {
             let (m, url) = method_url(req);
@@ -452,15 +450,7 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
         });
         let release_tx = release_tx_init;
 
-        let mut old = sample_acct("old-keep", "", [80u8; 32]);
-        old.has_token = false;
-        old.imported = true;
-        old.token_origin = TokenOrigin::Unknown;
-        h.seed(&ModuleData {
-                account: Some(old),
-                ..ModuleData::default()
-            });
-        h.fake.rule("GET", "/tunnels", 200, json!([]));
+        seed_imported_old(&h, [80u8; 32]);
 
         let m = h.started().await;
         let mut sock = h
@@ -504,8 +494,7 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
     //    остаётся на диске с токеном, а после перезапуска снимается через run_retire_worker.
     let mut h = H::new("fv-sigterm-unretired").await;
     let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<String>();
-    let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
-    let release_rx = Arc::new(Mutex::new(release_rx));
+    let (release_tx_init, release_rx) = held_channel();
 
     let fs = FetchServer::install(&mut h, move |req| {
         match req["method"].as_str().unwrap_or("") {
@@ -521,16 +510,7 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
     // `release_tx` объявлен после `fs`, чтобы при выходе/панике закрывался раньше `FetchServer::drop`.
     let release_tx = release_tx_init;
 
-    let mut old = sample_acct("old-keep", "", [81u8; 32]);
-    old.has_token = false;
-    old.imported = true;
-    old.token_origin = TokenOrigin::Unknown;
-    let old_pub = old.public_key.clone();
-    h.seed(&ModuleData {
-            account: Some(old),
-            ..ModuleData::default()
-        });
-    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    let old_pub = seed_imported_old(&h, [81u8; 32]);
 
     let m = h.started().await;
     let mut sock = h
@@ -574,15 +554,7 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
 
     // После перезапуска модуль переносит черновик `half-new` в `pendingRetire`, снимает его
     // через `DELETE /reg/half-new` после `/ready` и очищает диск, не трогая `old-keep`.
-    let (del_tx, mut del_rx) = mpsc::unbounded_channel::<String>();
-    let fs2 = FetchServer::install(&mut h, move |req| {
-        if req["method"] == "DELETE" {
-            let _ = del_tx.send(req["url"].as_str().unwrap_or("").to_owned());
-            (204, String::new())
-        } else {
-            panic!("неожиданный запрос после перезапуска: {req}");
-        }
-    });
+    let (fs2, mut del_rx) = delete_recorder(&mut h);
     let mut events_rx2 = h.hits("POST", "/events");
     let m2 = h.started().await;
     let del_url = recv_timeout(&mut del_rx, "DELETE /reg/half-new после перезапуска").await;
@@ -596,4 +568,16 @@ async fn freevpn_sigterm_drains_detached_spawn_op_before_exit() {
     assert!(disk_final.pending_register.is_none());
     assert!(disk_final.pending_retire.is_empty());
     assert_eq!(fs2.calls().len(), 1);
+}
+
+/// Рабочий слот — импортированный аккаунт без токена, туннелей в ядре нет. Отдаёт его открытый ключ.
+fn seed_imported_old(h: &H, seed: [u8; 32]) -> String {
+    let mut old = sample_acct("old-keep", "", seed);
+    old.has_token = false;
+    old.imported = true;
+    old.token_origin = TokenOrigin::Unknown;
+    let public = old.public_key.clone();
+    h.seed(&ModuleData { account: Some(old), ..ModuleData::default() });
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
+    public
 }

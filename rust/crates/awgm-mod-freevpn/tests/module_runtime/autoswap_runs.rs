@@ -167,10 +167,8 @@ fn assert_mask_of_run(put: &Value, run: &Value) {
 async fn auto_adaptive_masking_goes_to_tunnel_only() {
     let h = auto_module("fv-auto-new-mask", |_| true).await;
     let log = install_scout_runs(&h, &[vec![scout_done(400)], vec![scout_hit(THREE[0], 20, "FRA", "DE")]]);
-    let m = h.started().await;
+    let (m, mut events) = started_down(&h).await;
     let config = h.disk::<Value>()["config"].clone();
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
     assert_swapped(&auto_end(&h, &mut events).await);
     assert_mask_of_run(&put_bodies(&h)[0], &scout_runs(&log)[1]);
     assert_eq!(h.disk::<Value>()["config"], config);
@@ -194,10 +192,8 @@ async fn unfit_masking_is_replaced() {
         } else {
             install_scout_runs(&h, &[hit])
         };
-        let m = h.started().await;
+        let (m, mut events) = started_down(&h).await;
         let config = h.disk::<Value>()["config"].clone();
-        let mut events = h.hits("POST", "/events");
-        goes_down(&h, SWAP_ID);
         assert_swapped(&auto_end(&h, &mut events).await);
         let run = scout_runs(&log).pop().unwrap();
         assert_ne!(run["awg"]["i"][0], "");
@@ -247,10 +243,8 @@ async fn auto_has_no_fallback() {
         &h,
         &[vec![scout_done(400)], vec![scout_reject(THREE[0], "colo_excluded", 20, "DME"), scout_done(1)]],
     );
-    let m = h.started().await;
+    let (m, mut events) = started_down(&h).await;
     let config = h.disk::<Value>()["config"].clone();
-    let mut events = h.hits("POST", "/events");
-    goes_down(&h, SWAP_ID);
     let row = auto_end(&h, &mut events).await;
     assert_eq!(row["lastAttempt"]["errorCode"], "freevpn.no_working_attempt", "{row}");
     assert_eq!(h.disk::<Value>()["config"], config);

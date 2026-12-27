@@ -99,9 +99,7 @@ async fn lost_answer_to_the_return() {
         let m = h.started().await;
         let disk = h.disk::<Value>();
         let mut events = h.hits("POST", "/events");
-        moves_to_skipped_city(&h);
-        auto_end(&h, &mut events).await;
-        assert_eq!(written_endpoints(&h), pairs("PUT", &[THREE[0], THREE[1], THREE[2], OLD]));
+        walk_cities_and_return(&h, &mut events).await;
         if applied {
             assert_moved_back(&h, &disk);
         } else {
@@ -219,9 +217,7 @@ async fn user_masking_survives_the_operation() {
         });
         let m = h.started().await;
         let mut events = h.hits("POST", "/events");
-        moves_to_skipped_city(&h);
-        auto_end(&h, &mut events).await;
-        assert_eq!(written_endpoints(&h), pairs("PUT", &[THREE[0], THREE[1], THREE[2], OLD]));
+        walk_cities_and_return(&h, &mut events).await;
         for (n, body) in put_bodies(&h).iter().enumerate() {
             assert_eq!(body["interface"].is_object(), n <= at, "поправил на {edited}: {n}");
         }
@@ -522,4 +518,11 @@ async fn user_start_during_put_gets_busy() {
     check_event(&h, SWAP_ID, CheckEvent::Recovered);
     verdict_is(&h, &mut events, "works").await;
     assert_eq!(m.stop().await, exit::OK);
+}
+
+/// Все три сервера пропускаемого города пройдены, туннель возвращён на прежний.
+async fn walk_cities_and_return(h: &H, events: &mut mpsc::UnboundedReceiver<Recorded>) {
+    moves_to_skipped_city(h);
+    auto_end(h, events).await;
+    assert_eq!(written_endpoints(h), pairs("PUT", &[THREE[0], THREE[1], THREE[2], OLD]));
 }

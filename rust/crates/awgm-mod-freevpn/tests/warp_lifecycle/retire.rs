@@ -125,13 +125,10 @@ async fn warp_force_draft_registration_preserves_old_account_and_failed_delete_k
     let (p1, st1) = store_with_account(&d1, old_paid.clone());
     let p1_check = p1.clone();
     let f1 = FakeFetch::new("fv-draft-fail-f", move |call| {
+        if let Some(reply) = old_unknown(&call, "old-paid", &reg_ok_json("draft-1", "tok-draft-1", false, "free", "")) {
+            return reply;
+        }
         match (call.method.as_str(), call.url.as_str()) {
-            ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-paid") => {
-                FakeReply::ok(404, "not found")
-            }
-            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
-                FakeReply::ok(200, reg_ok_json("draft-1", "tok-draft-1", false, "free", ""))
-            }
             ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/draft-1") => {
                 let disk = read_disk_data(&p1_check);
                 let live = disk
@@ -216,13 +213,10 @@ async fn warp_force_draft_registration_preserves_old_account_and_failed_delete_k
     let p3_check = p3.clone();
     let (stop_tx, stop_rx, hold_tx_init, hold_rx) = stop_and_hold();
     let f3 = FakeFetch::with_stop("fv-draft-cancel-lic-f", Some(stop_rx), move |call| {
+        if let Some(reply) = old_unknown(&call, "old-paid", &reg_ok_json("draft-lic", "tok-draft-lic", true, "free", "")) {
+            return reply;
+        }
         match (call.method.as_str(), call.url.as_str()) {
-            ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-paid") => {
-                FakeReply::ok(404, "not found")
-            }
-            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
-                FakeReply::ok(200, reg_ok_json("draft-lic", "tok-draft-lic", true, "free", ""))
-            }
             ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/draft-lic/account") => {
                 let disk = read_disk_data(&p3_check);
                 assert_eq!(disk.account.as_ref().map(|a| a.id.as_str()), Some("old-paid"));

@@ -63,8 +63,8 @@ use interaction::{dead_session, endless_scan, get_warp_beside, get_warp_running,
 use parity::{apply_proton_puts, req_count};
 use common::GateGuard;
 use fake_api::{api_fail, cert_ok, counted_cert_api, expired_token_api, flaky_renew_api};
-use fake_api::{guest_nl_api, nl_api, nl_logicals, start_held_refresh, start_with_api_down};
-use support::{own_proton_tunnel, seed_owned_proton, seed_proton};
+use fake_api::{guest_api_holding_cert, guest_nl_api, nl_api, nl_logicals, start_held_refresh, start_with_api_down, started_renew_failed};
+use support::{own_proton_tunnel, refresh_servers_down, seed_on_wan, seed_owned_proton, seed_proton};
 use support::{api_calls, assert_key_moved, assert_servers_recovered, assert_servers_refresh_failed_text};
 use support::{connect_502, foreign_proton_tunnel, wake_without_reason};
 use support::{bytes_to_hex, hex_to_bytes32, mock_pppoe0_wan, other_running_tunnel_json, proton_tunnel_json, sample_logicals_json};

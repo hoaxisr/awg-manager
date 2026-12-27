@@ -269,10 +269,7 @@ fn get_warp_coordinator_filters_validation_and_stream_bounds() {
 // без запуска awgm-warpscout; отмена на стадии скана гарантированно останавливает движок.
 #[tokio::test]
 async fn get_warp_cancel_during_registration_persists_account_and_cancel_during_scan_kills_engine() {
-    let d = TmpDir::new("fv-gw-cancel");
-    std::fs::create_dir(d.join("data")).unwrap();
-    let fake = FakeCore::start(&d.join("c.sock")).await;
-    fake.rule("GET", "/tunnels", 200, json!([]));
+    let (d, fake) = empty_core("fv-gw-cancel").await;
     fake.rule("POST", "/tunnels", 201, json!({"id": "t-never2"}));
 
     let (entered_fifo, entered_rw) = d.pipe("gw-c-in.fifo");
@@ -390,10 +387,7 @@ pub(super) async fn wait_get_warp_finished(rx: &mut mpsc::UnboundedReceiver<Valu
 
 #[tokio::test]
 async fn get_warp_failed_stages_cleanup_exclusivity_and_privacy() {
-    let d = TmpDir::new("fv-gw-fail");
-    std::fs::create_dir(d.join("data")).unwrap();
-    let fake = FakeCore::start(&d.join("c.sock")).await;
-    fake.rule("GET", "/tunnels", 200, json!([]));
+    let (d, fake) = empty_core("fv-gw-fail").await;
 
     let fetch_log = d.join("fetch.jsonl");
     let fake_fetch = d.join("fake-fetch.sh");

@@ -332,13 +332,10 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     let s4 = TmpDir::new("fv-b5-keep-s");
     let (p4, st4) = store_with_account(&s4, old.clone());
     let fail_carry = FakeFetch::new("fv-b5-keep-f", |call| {
+        if let Some(reply) = old_unknown(&call, "old-1", &reg_ok_json("new-1", "tok-new-1", true, "free", "")) {
+            return reply;
+        }
         match (call.method.as_str(), call.url.as_str()) {
-            ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-1") => {
-                FakeReply::ok(404, "not found")
-            }
-            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
-                FakeReply::ok(200, reg_ok_json("new-1", "tok-new-1", true, "free", ""))
-            }
             ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/new-1/account") => FakeReply::ok(
                 403,
                 json!({"errors":[{"code":1014,"message":"Too many devices"}]}).to_string(),
@@ -370,13 +367,10 @@ async fn warp_b3_b4_b5_rotation_and_paid_license_carry() {
     let s5 = TmpDir::new("fv-b5-ok-s");
     let (p5, st5) = store_with_account(&s5, old);
     let ok_carry = FakeFetch::new("fv-b5-ok-f", |call| {
+        if let Some(reply) = old_unknown(&call, "old-1", &reg_ok_json("new-2", "tok-new-2", true, "free", "")) {
+            return reply;
+        }
         match (call.method.as_str(), call.url.as_str()) {
-            ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-1") => {
-                FakeReply::ok(404, "not found")
-            }
-            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
-                FakeReply::ok(200, reg_ok_json("new-2", "tok-new-2", true, "free", ""))
-            }
             ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/new-2/account") => {
                 FakeReply::ok(200, "{}")
             }

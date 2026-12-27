@@ -133,6 +133,12 @@ pub fn method_url(req: &Value) -> (&str, &str) {
     (req["method"].as_str().unwrap_or(""), req["url"].as_str().unwrap_or(""))
 }
 
+/// Канал, чтением которого подставной API держит свой ответ.
+pub fn held_channel() -> (std::sync::mpsc::Sender<()>, Arc<Mutex<std::sync::mpsc::Receiver<()>>>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    (tx, Arc::new(Mutex::new(rx)))
+}
+
 pub async fn recv_timeout<T>(rx: &mut mpsc::UnboundedReceiver<T>, what: &str) -> T {
     within(what, rx.recv()).await.unwrap_or_else(|| panic!("канал закрыт при ожидании: {what}"))
 }

@@ -3,6 +3,8 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../common/tunnel_accounts.rs"]
+mod tunnel_accounts;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -34,8 +36,9 @@ use awgm_proto::testkit::Recorded;
 use awgm_proto::tunnel::{NDMS_SILENT, TunnelId};
 use awgm_proto::{VERSION, env as ev, exit};
 use common::account::sample_acct;
+use tunnel_accounts::dead_and_dedicated;
 use common::{
-    CoreMode, FetchServer, FifoTap, H, SilentCore, TEST_WAIT_TIMEOUT, method_url, recv_timeout,
+    CoreMode, FetchServer, FifoTap, H, SilentCore, TEST_WAIT_TIMEOUT, held_channel, method_url, recv_timeout,
     sample_free_proton, wait_event_reason,
 };
 use serde_json::{Value, json};
@@ -61,6 +64,7 @@ mod autoswap_user;
 mod autoswap_runs;
 mod autoswap_state;
 use autoswap_runs::logged;
+use retire_recovery::delete_recorder;
 use autoswap_state::{autoswap_rows, edit_disk, switch};
 use autoswap_verdict::{scout_runs_or_none, user_server};
 use auto_support::{OLD, assert_swapped, auto_end, auto_module, auto_row, changed, check_event, core_set, down_tunnel, first_hit_placed, goes_down, install_gated_scout, next_search_starts_over, open_gate, phase_is, searches, settled, started_down, swap_items, verdict_is};

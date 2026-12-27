@@ -37,14 +37,10 @@ async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
                 _ => (200, "{}".to_owned()),
             }
         });
-        let mut init = ModuleData {
+        seed_with_api_route(&h, ModuleData {
             account: Some(sample_acct("prim-fd", "tok-pfd", [82u8; 32])),
             ..ModuleData::default()
-        };
-        init.config.warp_api_route =
-            Some(FetchRoute::new("opkgtun3", &["1.1.1.1".to_owned()]).unwrap());
-        h.seed(&init);
-        h.fake.rule("GET", "/tunnels", 200, json!([]));
+        });
         h.fake.rule(
             "POST",
             "/tunnels",
@@ -128,11 +124,7 @@ async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
                 _ => panic!("неожиданный вызов: {req}"),
             }
         });
-        let mut init = ModuleData::default();
-        init.config.warp_api_route =
-            Some(FetchRoute::new("opkgtun3", &["1.1.1.1".to_owned()]).unwrap());
-        h.seed(&init);
-        h.fake.rule("GET", "/tunnels", 200, json!([]));
+        seed_with_api_route(&h, ModuleData::default());
         h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-abnaaa"}));
 
         let mut events_rx = h.hits("POST", "/events");
@@ -294,8 +286,7 @@ async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
         h.fake.rule("GET", "/tunnels", 200, json!([]));
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<String>();
-        let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
-        let release_rx = Arc::new(Mutex::new(release_rx));
+        let (release_tx_init, release_rx) = held_channel();
         let fs1 = FetchServer::install(&mut h, move |req| {
             assert_eq!(req["method"], "PATCH");
             let body: Value = serde_json::from_str(req["body"].as_str().unwrap()).unwrap();
@@ -394,8 +385,7 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
         h.fake.rule("GET", "/tunnels", 200, json!([]));
 
         let (del_entered_tx, mut del_entered_rx) = mpsc::unbounded_channel::<()>();
-        let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
-        let release_rx = Arc::new(Mutex::new(release_rx));
+        let (release_tx_init, release_rx) = held_channel();
         let _fs = FetchServer::install(&mut h, move |req| {
             assert_eq!(req["method"], "DELETE");
             assert!(req["url"].as_str().unwrap().ends_with("/reg/race-1"));
@@ -480,8 +470,7 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
 
         let (blk_entered_tx, mut blk_entered_rx) = mpsc::unbounded_channel::<()>();
         let (tail_del_tx, mut tail_del_rx) = mpsc::unbounded_channel::<()>();
-        let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
-        let release_rx = Arc::new(Mutex::new(release_rx));
+        let (release_tx_init, release_rx) = held_channel();
         let fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if req["method"] == "DELETE" && url.ends_with("/reg/blk-1") {
@@ -542,8 +531,7 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
         h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-bfiv22"}));
 
         let (put_entered_tx, mut put_entered_rx) = mpsc::unbounded_channel::<()>();
-        let (release_tx_init, release_rx) = std::sync::mpsc::channel::<()>();
-        let release_rx = Arc::new(Mutex::new(release_rx));
+        let (release_tx_init, release_rx) = held_channel();
         let fs1 = FetchServer::install(&mut h, move |req| {
             let (m, url) = method_url(req);
             match m {
@@ -595,15 +583,7 @@ async fn freevpn_b4_b5_retire_reimport_race_and_cancel_no_unlicensed_tunnel() {
         assert_eq!(kept.account.token, "tok-b5-tun");
 
         // После перезапуска неиспользованная регистрация b5-tun снимается через run_retire_worker.
-        let (del_tx, mut del_rx) = mpsc::unbounded_channel::<String>();
-        let _fs2 = FetchServer::install(&mut h, move |req| {
-            if req["method"] == "DELETE" {
-                let _ = del_tx.send(req["url"].as_str().unwrap_or("").to_owned());
-                (204, String::new())
-            } else {
-                panic!("неожиданный вызов после перезапуска: {req}");
-            }
-        });
+        let (_fs2, mut del_rx) = delete_recorder(&mut h);
         let mut events_rx2 = h.hits("POST", "/events");
         let m2 = h.started().await;
         let del_url = recv_timeout(&mut del_rx, "DELETE /reg/b5-tun после перезапуска").await;
@@ -631,23 +611,7 @@ async fn freevpn_c1_b5_paid_register_with_stale_tunnel_skips_old_delete() {
     old_paid.license = "LIC-C1-HTTP".to_owned();
     let ded_stale = sample_acct("ded-stale", "tok-ded-stale", [92u8; 32]);
 
-    h.seed(&ModuleData {
-            account: Some(old_paid.clone()),
-            owned: vec!["t-dead22".into(), "t-ded222".into()],
-            tunnel_accounts: vec![
-                TunnelAccount {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-dead22".into(),
-                    account: old_paid,
-                },
-                TunnelAccount {
-                    tunnel_mode: TargetMode::Kernel,
-                    tunnel_id: "t-ded222".into(),
-                    account: ded_stale,
-                },
-            ],
-            ..ModuleData::default()
-        });
+    h.seed(&dead_and_dedicated(old_paid, ded_stale));
 
     // На старте оба туннеля ещё живы, поэтому `converge` сохраняет обе записи в `tunnel_accounts`.
     let t_reuse = tunnel_json("t-dead22", "WARP Reuse", "162.159.192.1:2408", Some("freevpn"));
@@ -707,4 +671,23 @@ async fn freevpn_c1_b5_paid_register_with_stale_tunnel_skips_old_delete() {
     assert!(disk_done.owned.is_empty());
     assert!(disk_done.tunnel_accounts.is_empty());
     assert!(disk_done.pending_retire.is_empty());
+}
+
+/// API, у которого после перезапуска только снимают регистрации: отдаёт их адреса.
+pub(super) fn delete_recorder(h: &mut H) -> (FetchServer, mpsc::UnboundedReceiver<String>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let fs = FetchServer::install(h, move |req| {
+        let (method, url) = method_url(req);
+        assert_eq!(method, "DELETE", "неожиданный запрос после перезапуска: {req}");
+        let _ = tx.send(url.to_owned());
+        (204, String::new())
+    });
+    (fs, rx)
+}
+
+/// Данные с маршрутом до API WARP, туннелей в ядре нет.
+fn seed_with_api_route(h: &H, mut init: ModuleData) {
+    init.config.warp_api_route = Some(FetchRoute::new("opkgtun3", &["1.1.1.1".to_owned()]).unwrap());
+    h.seed(&init);
+    h.fake.rule("GET", "/tunnels", 200, json!([]));
 }

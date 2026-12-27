@@ -136,13 +136,10 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
     let (p1, st1) = store_with_account(&d1, old.clone());
     let p1_check = p1.clone();
     let f1 = FakeFetch::new("fv-bl3-reg-ok-f", move |call| {
+        if let Some(reply) = old_unknown(&call, "old-bl3", &reg_ok_json("new-bl3-1", "tok-nb1", true, "free", "")) {
+            return reply;
+        }
         match (call.method.as_str(), call.url.as_str()) {
-            ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-bl3") => {
-                FakeReply::ok(404, "not found")
-            }
-            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
-                FakeReply::ok(200, reg_ok_json("new-bl3-1", "tok-nb1", true, "free", ""))
-            }
             ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/new-bl3-1/account") => {
                 let disk = read_disk_data(&p1_check);
                 assert_eq!(
@@ -198,13 +195,10 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
     let (p2, st2) = store_with_account(&d2, old.clone());
     let p2_check = p2.clone();
     let f2 = FakeFetch::new("fv-bl3-reg-unv-f", move |call| {
+        if let Some(reply) = old_unknown(&call, "old-bl3", &reg_ok_json("new-bl3-2", "tok-nb2", true, "free", "")) {
+            return reply;
+        }
         match (call.method.as_str(), call.url.as_str()) {
-            ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-bl3") => {
-                FakeReply::ok(404, "not found")
-            }
-            ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
-                FakeReply::ok(200, reg_ok_json("new-bl3-2", "tok-nb2", true, "free", ""))
-            }
             ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/new-bl3-2/account") => {
                 FakeReply::ok(200, "{}")
             }
@@ -324,77 +318,14 @@ async fn warp_b5_cancel_during_create_license_carry_aborts_before_plan() {
     let req = create_request();
 
     // 1. Остановка во время PUT /account.
-    {
-        let dir = TmpDir::new("fv-b5-put-s");
-        let (path, store) = store_with_account(&dir, paid.clone());
-        let (stop_tx, stop_rx, hold_tx_init, hold_rx) = stop_and_hold();
-        let fetch = FakeFetch::with_stop("fv-b5-put-f", Some(stop_rx), move |call| {
-            match (call.method.as_str(), call.url.as_str()) {
-                ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
-                    FakeReply::ok(200, reg_ok_json("b5-put", "tok-b5-put", true, "free", ""))
-                }
-                ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/b5-put/account") => {
-                    let _ = stop_tx.send(true);
-                    let _ = hold_rx.lock().unwrap().recv();
-                    FakeReply::ok(200, "{}")
-                }
-                other => panic!("неожиданный вызов: {other:?}"),
-            }
-        });
-        let _hold_tx = hold_tx_init;
-        let err = warp_http::prepare_create_new_account(
-            fetch.client(),
-            &store,
-            new_params(&req, [51u8; 32], 2500),
-        )
-        .await
-        .expect_err("остановка на PUT /account обязана прервать создание туннеля");
-        assert_eq!(err.code(), "freevpn.upstream_error");
-        let disk = read_disk_data(&path);
-        let kept = disk
-            .pending_create
-            .expect("pendingCreate обязан остаться на диске при остановке на PUT /account");
-        assert_eq!(kept.account.id, "b5-put");
-        assert_eq!(kept.account.token, "tok-b5-put");
-    }
+    let kept = create_stopped_on("PUT", "b5-put", [51u8; 32], 2500, paid.clone(), &req).await;
+    assert_eq!(kept.account.id, "b5-put");
+    assert_eq!(kept.account.token, "tok-b5-put");
 
     // 2. Остановка во время GET /account (после успешного PUT).
-    {
-        let dir = TmpDir::new("fv-b5-get-s");
-        let (path, store) = store_with_account(&dir, paid);
-        let (stop_tx, stop_rx, hold_tx_init, hold_rx) = stop_and_hold();
-        let fetch = FakeFetch::with_stop("fv-b5-get-f", Some(stop_rx), move |call| {
-            match (call.method.as_str(), call.url.as_str()) {
-                ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
-                    FakeReply::ok(200, reg_ok_json("b5-get", "tok-b5-get", true, "free", ""))
-                }
-                ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/b5-get/account") => {
-                    FakeReply::ok(200, "{}")
-                }
-                ("GET", u) if u == format!("{API_BASE_PRIMARY}/reg/b5-get/account") => {
-                    let _ = stop_tx.send(true);
-                    let _ = hold_rx.lock().unwrap().recv();
-                    FakeReply::ok(200, "{}")
-                }
-                other => panic!("неожиданный вызов: {other:?}"),
-            }
-        });
-        let _hold_tx = hold_tx_init;
-        let err = warp_http::prepare_create_new_account(
-            fetch.client(),
-            &store,
-            new_params(&req, [52u8; 32], 2510),
-        )
-        .await
-        .expect_err("остановка на GET /account обязана прервать создание туннеля");
-        assert_eq!(err.code(), "freevpn.upstream_error");
-        let disk = read_disk_data(&path);
-        let kept = disk
-            .pending_create
-            .expect("pendingCreate обязан остаться на диске при остановке на GET /account");
-        assert_eq!(kept.account.id, "b5-get");
-        assert_eq!(kept.account.license, "PAID-B5-KEY");
-    }
+    let kept = create_stopped_on("GET", "b5-get", [52u8; 32], 2510, paid, &req).await;
+    assert_eq!(kept.account.id, "b5-get");
+    assert_eq!(kept.account.license, "PAID-B5-KEY");
 }
 
 // Регрессия C1 / B5: при `force: true` и наличии устаревшего туннеля с `reuseAccount = true`
@@ -415,23 +346,7 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
         let dir = TmpDir::new("fv-c1-b5-relay-s");
         let (path, store) = open_store(
             &dir,
-            Some(&ModuleData {
-                account: Some(old_paid.clone()),
-                owned: vec!["t-dead22".into(), "t-ded222".into()],
-                tunnel_accounts: vec![
-                    TunnelAccount {
-                        tunnel_mode: TargetMode::Kernel,
-                        tunnel_id: "t-dead22".into(),
-                        account: old_paid,
-                    },
-                    TunnelAccount {
-                        tunnel_mode: TargetMode::Kernel,
-                        tunnel_id: "t-ded222".into(),
-                        account: ded_stale,
-                    },
-                ],
-                ..ModuleData::default()
-            }),
+            Some(&dead_and_dedicated(old_paid, ded_stale)),
         );
         let fetch = FakeFetch::new("fv-c1-b5-relay-f", |call| {
             match (call.method.as_str(), call.url.as_str()) {
@@ -483,13 +398,10 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
             }),
         );
         let fetch = FakeFetch::new("fv-c1-b5-404-f", |call| {
+            if let Some(reply) = old_unknown(&call, "old-404", &reg_ok_json("fresh-2", "tok-fresh-2", true, "free", "")) {
+                return reply;
+            }
             match (call.method.as_str(), call.url.as_str()) {
-                ("PATCH", u) if u == format!("{API_BASE_PRIMARY}/reg/old-404") => {
-                    FakeReply::ok(404, "not found")
-                }
-                ("POST", u) if u == format!("{API_BASE_PRIMARY}/reg") => {
-                    FakeReply::ok(200, reg_ok_json("fresh-2", "tok-fresh-2", true, "free", ""))
-                }
                 ("PUT", u) if u == format!("{API_BASE_PRIMARY}/reg/fresh-2/account") => {
                     FakeReply::ok(
                         403,
@@ -556,4 +468,42 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
         let pending_ids = assert_primary_replaced(&disk, "fresh-3");
         assert_eq!(pending_ids, ["old-free"]);
     }
+}
+
+/// Создание туннеля с лицензией `paid`, остановленное на `method /reg/<id>/account`; отдаёт `pendingCreate`,
+/// оставшийся на диске.
+async fn create_stopped_on(
+    method: &'static str,
+    id: &'static str,
+    secret: [u8; 32],
+    now_unix: i64,
+    paid: WarpAccount,
+    req: &ApplyRequest,
+) -> PendingCreate {
+    let dir = TmpDir::new(&format!("fv-{id}-s"));
+    let (path, store) = store_with_account(&dir, paid);
+    let (stop_tx, stop_rx, hold_tx_init, hold_rx) = stop_and_hold();
+    let fetch = FakeFetch::with_stop(&format!("fv-{id}-f"), Some(stop_rx), move |call| {
+        let account = format!("{API_BASE_PRIMARY}/reg/{id}/account");
+        if call.method == "POST" && call.url == format!("{API_BASE_PRIMARY}/reg") {
+            FakeReply::ok(200, reg_ok_json(id, &format!("tok-{id}"), true, "free", ""))
+        } else if call.method == method && call.url == account {
+            let _ = stop_tx.send(true);
+            let _ = hold_rx.lock().unwrap().recv();
+            FakeReply::ok(200, "{}")
+        } else if call.method == "PUT" && call.url == account {
+            FakeReply::ok(200, "{}")
+        } else {
+            panic!("неожиданный вызов: {call:?}")
+        }
+    });
+    // Объявлен после `fetch`: закрывается раньше и отпускает подставной API, иначе его `drop` зависнет.
+    let _hold_tx = hold_tx_init;
+    let err = warp_http::prepare_create_new_account(fetch.client(), &store, new_params(req, secret, now_unix))
+        .await
+        .expect_err("остановка обязана прервать создание туннеля");
+    assert_eq!(err.code(), "freevpn.upstream_error", "остановка на {method} /account");
+    read_disk_data(&path)
+        .pending_create
+        .unwrap_or_else(|| panic!("pendingCreate обязан остаться на диске при остановке на {method} /account"))
 }

@@ -46,9 +46,7 @@ async fn scanner_b20_b22_b24_params_stdin_json_dedup_sort_and_bounds() {
         ),
     );
     let (_tx, mut rx) = watch::channel(false);
-    let mut coord = ScanCoordinator::new();
-    let run_id = coord.begin_preparing(100);
-    assert!(coord.activate_prepared(run_id, acct.public_key.clone()));
+    let (mut coord, run_id) = running_scan(&acct.public_key);
     let outcome = run_warpscout_process(
         &check_bin,
         &params,
