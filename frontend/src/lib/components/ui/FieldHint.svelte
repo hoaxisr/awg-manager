@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { portal } from './portal';
 
 	interface Props {
 		text: string;
@@ -18,17 +19,6 @@
 
 	const VIEWPORT_PADDING = 12;
 	const POPUP_GAP = 6;
-
-	function portal(node: HTMLElement, target: HTMLElement = document.body) {
-		target.appendChild(node);
-		return {
-			destroy() {
-				if (node.parentNode === target) {
-					target.removeChild(node);
-				}
-			},
-		};
-	}
 
 	function toggle() {
 		open = !open;
