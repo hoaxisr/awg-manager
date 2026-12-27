@@ -1,52 +1,9 @@
 <script lang="ts">
     import { m } from '$lib/i18n';
-    import type { Snippet } from 'svelte';
     import ConfirmModal from './ConfirmModal.svelte';
-    import { holdFocus, openWindow, takesEscape } from './windows';
-
-    interface Props {
-        open: boolean;
-        title: string;
-        /** Абзац под заголовком, как в диалогах роутера. */
-        description?: string;
-        /**
-         * `editor` — окно-редактор в стиле роутера: крупный заголовок (24px, 700),
-         * кнопки слева внизу, на телефоне (≤760px) — на весь экран.
-         */
-        variant?: 'default' | 'editor';
-        size?: 'sm' | 'md' | 'lg' | 'xl' | 'wide';
-        width?: string;
-        allowMaximize?: boolean;
-        resizable?: boolean;
-        /** When `fill`, body does not scroll — children manage their own scroll regions. */
-        bodyLayout?: 'default' | 'fill';
-        onclose: () => void;
-        /** Omitted = no body: the section is skipped so it can't leave an empty padded strip. */
-        children?: Snippet;
-        actions?: Snippet;
-        /**
-         * Close the modal when the user clicks the dimmed backdrop.
-         * Disable for forms with unsaved input where an accidental
-         * outside click would lose state — pair with an explicit
-         * cancel button + Esc handling (Esc stays enabled regardless).
-         */
-        closeOnBackdrop?: boolean;
-        /**
-         * Returns true if the embedded form has unsaved user input. When provided
-         * and returns true, the backdrop click, Esc keypress, and the close-X button
-         * show a ConfirmModal before invoking onclose. The explicit footer Cancel
-         * button is sacred — it bypasses this and calls onclose directly, treating
-         * the click as the user's deliberate discard gesture.
-         */
-        hasUnsavedChanges?: () => boolean;
-        /**
-         * Explicit body min-height (CSS length). The default body is
-         * `flex:1; min-height:0`, which lets it collapse to ~padding height when
-         * its content streams in AFTER open (e.g. the switch-progress step list).
-         * Set this to pin a minimum so such content can't be clipped to a strip.
-         */
-        bodyMinHeight?: string;
-    }
+    import { portal } from './portal';
+    import { ModalDismiss } from './modal-dismiss.svelte';
+    import { sizeClasses, type ModalProps } from './modal';
 
     let {
         open = $bindable(false),
@@ -62,113 +19,27 @@
         closeOnBackdrop = true,
         hasUnsavedChanges,
         bodyMinHeight,
-    }: Props = $props();
+    }: ModalProps = $props();
 
-    const sizeClasses = {
-        sm: 'max-w-sm',
-        md: 'max-w-md',
-        lg: 'max-w-lg',
-        xl: 'max-w-xl',
-        wide: 'max-w-wide',
-    };
-
-    function attemptClose() {
-        let dirty = false;
-        try {
-            dirty = hasUnsavedChanges?.() === true;
-        } catch {
-            // Treat thrown check as clean — better to let the user out than trap
-            // them in a modal whose dirty detector is broken.
-            dirty = false;
-        }
-        if (dirty) {
-            confirmOpen = true;
-        } else {
-            onclose();
-        }
-    }
-
-    function handleKeydown(e: KeyboardEvent) {
-        if (confirmOpen) return; // ConfirmModal owns Esc while open
-        if (takesEscape(instanceId, e)) attemptClose();
-    }
-
-    // Tracks whether the current pointer gesture started on the backdrop.
-    // Without this, a drag that begins inside .modal-card (text selection,
-    // slider, etc.) and releases on the dimmed area would close the modal
-    // — a classic accidental-dismiss bug. We require BOTH pointerdown and
-    // click to land on the backdrop element itself.
-    let backdropEl: HTMLElement | null = $state(null);
-    let pointerDownOnBackdrop = false;
-    let confirmOpen = $state(false);
-
-    $effect(() => {
-        if (!open) confirmOpen = false;
-    });
-
-    // Снятие со стека — в teardown эффекта, поэтому размонтирование открытой
-    // модалки (её вырезали из разметки) учитывается наравне с закрытием.
-    const instanceId = Symbol('modal');
     // Свой id заголовка у каждого окна: с общим id окно поверх другого
     // получало бы имя нижнего (aria-labelledby берёт первый в документе).
     const titleId = `modal-title-${Math.random().toString(36).slice(2, 8)}`;
-    $effect(() => {
-        if (open) return openWindow(instanceId);
+
+    const dismiss = new ModalDismiss({
+        open: () => open,
+        closeOnBackdrop: () => closeOnBackdrop,
+        hasUnsavedChanges: () => hasUnsavedChanges,
+        onclose: () => onclose,
     });
-
-    // Кто был в фокусе до открытия. Запоминается до отрисовки окна: поле внутри
-    // может забрать фокус сразу.
-    let opener: Element | null = null;
-    $effect.pre(() => {
-        if (open) opener = document.activeElement;
-    });
-
-    // На карточку, а не на подложку: та по Enter и пробелу закрывает окно.
-    const windowFocus = (card: HTMLElement) => holdFocus(card, instanceId, opener);
-
-    function handleBackdropPointerDown(e: PointerEvent) {
-        pointerDownOnBackdrop = e.target === backdropEl;
-    }
-
-    function handleBackdropClick(e: MouseEvent) {
-        if (!closeOnBackdrop) return;
-        if (confirmOpen) return; // ConfirmModal owns dismissal while open
-        if (e.target !== backdropEl) return;
-        if (!pointerDownOnBackdrop) return;
-        pointerDownOnBackdrop = false;
-        attemptClose();
-    }
-
-    function handleBackdropKeydown(e: KeyboardEvent) {
-        if (!closeOnBackdrop) return;
-        if (confirmOpen) return;
-        if (e.target !== backdropEl) return;
-        if (e.key !== 'Enter' && e.key !== ' ') return;
-        e.preventDefault();
-        attemptClose();
-    }
-
-    // Portal action: moves the backdrop to <body> so it escapes any
-    // ancestor stacking context (e.g. position: sticky, transform, filter).
-    // Without this, an ancestor with z-index: auto becomes the cap of our
-    // z-index: 200 backdrop, letting later siblings paint on top of it.
-    function portal(node: HTMLElement) {
-        document.body.appendChild(node);
-        return {
-            destroy() {
-                if (node.parentNode) node.parentNode.removeChild(node);
-            },
-        };
-    }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydown={dismiss.keydown} />
 
 {#if open}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div
-        bind:this={backdropEl}
+        bind:this={dismiss.backdropEl}
         use:portal
         class="modal-backdrop"
         class:modal-editor-backdrop={variant === 'editor'}
@@ -176,9 +47,9 @@
         aria-modal="true"
         aria-labelledby={titleId}
         tabindex="-1"
-        onpointerdown={handleBackdropPointerDown}
-        onclick={handleBackdropClick}
-        onkeydown={handleBackdropKeydown}
+        onpointerdown={dismiss.backdropPointerDown}
+        onclick={dismiss.backdropClick}
+        onkeydown={dismiss.backdropKeydown}
     >
         <div
             class="modal-card {sizeClasses[size]}"
@@ -186,7 +57,7 @@
             style:max-width={width ? `min(${width}, calc(100vw - 2rem))` : undefined}
             role="document"
             tabindex="-1"
-            use:windowFocus
+            use:dismiss.windowFocus
         >
             <header class="modal-header">
                 <div class="modal-heading">
@@ -195,7 +66,7 @@
                 </div>
                 <button
                     class="modal-close"
-                    onclick={attemptClose}
+                    onclick={dismiss.attemptClose}
                     aria-label={m.common_close()}
                 >
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
@@ -227,14 +98,14 @@
      удаляет всё от первого до последнего — и вместе с подложкой то, что стоит в body после неё. -->
 {#if hasUnsavedChanges}
     <ConfirmModal
-        open={confirmOpen}
+        open={dismiss.confirmOpen}
         title={m.ui_modal_discard_title()}
         message={m.ui_modal_discard_message()}
         confirmLabel={m.common_close()}
         cancelLabel={m.routing_page_stay()}
         variant="danger"
-        onConfirm={() => { confirmOpen = false; onclose(); }}
-        onClose={() => { confirmOpen = false; }}
+        onConfirm={() => { dismiss.confirmOpen = false; onclose(); }}
+        onClose={() => { dismiss.confirmOpen = false; }}
     />
 {/if}
 
