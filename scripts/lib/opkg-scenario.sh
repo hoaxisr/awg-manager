@@ -13,22 +13,25 @@ traced() { # $1 = каталог control, $2 = версия
         [[ ! -e "$s" ]] || sed -i "1a echo \"$2 ${s##*/} \$* ($now)\" >>\"\$CALLS\"" "$s"
     done
 }
-pack3() { # $1 = версия, $2 = имя, $3 = файл ui, свой у версии; каталог дерева остаётся в $T/$2
+pack3() { # $1 = версия, $2 = имя, $3 = файл ui, $4 = его размер; каталог дерева остаётся в $T/$2
     local in="$T/in" t="$T/$2"
     rm -rf "$in"
     mkdir -p "$in/ui"
-    cp "$PKG/awgm-core" "$in/"
+    sed "s/@VERSION@/$1/" "$PKG/awgm-core" >"$in/awgm-core"
     echo fetch >"$in/awgm-fetch"
     echo awg >"$in/awg"
     echo ko >"$in/amneziawg-KN-1810.ko"
     echo page >"$in/ui/index.html.gz"
-    echo js >"$in/ui/$3"
+    head -c "${4:-3}" /dev/urandom >"$in/ui/$3"
     printf %s "$1" >"$in/catalog.json"
     ipk_tree "$t/data" "$t/control" mipsel-3.4 "$1" "$in" "$in/awg" "$in/ui" "$in/catalog.json" "$in/amneziawg-KN-1810.ko"
     traced "$t/control" "$1"
     repack "$2"
 }
 repack() { bash "$ROOT/scripts/ipk-pack.sh" "$T/$1/data" "$T/$1/control" "$P/${2:-$1}.ipk"; } # $2 = имя, если другое
+leaves() { # $1 = preinst, $2 = после какой строки, $3 — сколько КиБ оставить на /opt; /freed отключает
+    sed -i "$2a [ -e /freed ] || dd if=/dev/zero of=/opt/fill bs=1024 count=\$((\$(df -kP /opt | awk 'NR == 2 { print \$4 }') - $3)) 2>/dev/null" "$1"
+}
 pack2() {
     local t="$T/2x" mode f
     mkdir -p "$t/control"

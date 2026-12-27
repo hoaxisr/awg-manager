@@ -50,7 +50,14 @@ fi
 # Место: недораспакованный пакет opkg считает установленным. SIZE (байты после
 # распаковки) подставляет build-ipk.sh; встроенная память (ubifs) сжимает файлы, там —
 # половина, как в установщике модулей. df ответил непонятно — не отказываем.
+# При обновлении прежние файлы opkg удаляет раньше, чем пишет новые, а awg-manager.control ещё
+# от старой версии: нужна только разница. Запас 4 МиБ — всегда целиком.
 SIZE=@SIZE@
+if [ "$1" = upgrade ]; then
+    WAS=$(sed -n 's/^Installed-Size: *\([0-9][0-9]*\)$/\1/p' "$INFO/awg-manager.control" 2>/dev/null)
+    SIZE=$((SIZE - ${WAS:-0}))
+    [ "$SIZE" -ge 0 ] || SIZE=0
+fi
 DF=$(df -kP /opt 2>/dev/null | sed -n 2p)
 case "$DF" in /dev/ubi*) SIZE=$((SIZE / 2)) ;; esac
 NEED=$(((SIZE + 1023) / 1024 + 4096))

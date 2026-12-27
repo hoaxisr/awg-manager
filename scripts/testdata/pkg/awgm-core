@@ -1,8 +1,8 @@
 #!/bin/sh
 # Заглушка ядра: пишет вызовы в $CALLS. FAIL — подкоманды с отказом; HUP — stop шлёт скрипту
-# HUP (закрылся терминал).
+# HUP (закрылся терминал). Версию подставляет тест.
 case " $FAIL " in *" $1 "*) exit 3 ;; esac
-[ "$1" = --version ] && exit 0
+[ "$1" = --version ] && { echo "@VERSION@"; exit 0; }
 echo "core $*" >>"$CALLS"
 [ "$1" = start ] && echo "TZ=$TZ" >>"$CALLS"
 [ "$1$HUP" = stop1 ] && kill -HUP $PPID

@@ -15,6 +15,11 @@ opkg_box_ready
 bash "$ROOT/scripts/opkg-root.sh" "$T/base"
 pack3 "$BETA" beta old.js
 pack3 "$NEW" new new.js
+# Большие: из 5 МБ — 5 МБ. Перед проверкой места в новом остаётся 4500 КиБ — меньше самого файла.
+pack3 "$BETA" big1 big.js 5000000
+pack3 "$NEW" big2 big.js 5000000
+leaves "$T/big2/control/preinst" 2 4500
+repack big2
 pack2
 for d in "${DEPS[@]}"; do stub_ipk "$P" "$d"; done
 stub_ipk "$P" awgmautolist 'awg-manager (>= 2.20.2)' opt/bin/awgmautolist
@@ -125,14 +130,14 @@ refused_over_2x upgrade_2x_to_3 'cp -a /opt/etc/awg-manager /opt/etc/awg-manager
 refused_over_2x preinst_refuses:awgm-route 'стоит встроенный рантайм AWGM Route' awgm-route
 refused_over_2x preinst_refuses:awgmautolist 'opkg remove awgmautolist' awgmautolist
 
-# Место: /opt — tmpfs на 12 МиБ, после установки занятая чужим файлом.
-begin preinst_refuses:space beta new "${DEPS[@]}"
-box 12582912 <<S
+# Места нет и за вычетом прежнего пакета: он маленький, новый — 5 МБ.
+begin preinst_refuses:space beta big2 "${DEPS[@]}"
+box 33554432 <<S
 $UP
-dd if=/dev/zero of=/opt/etc/чужое bs=1024 count=4000
 snap before
 step opkg upgrade awg-manager
 snap after
+rm /opt/fill
 S
 calls_are <<LIST
 \$ opkg upgrade awg-manager
@@ -142,9 +147,26 @@ $NEW preinst upgrade $BETA (диск: $BETA, список: 9)
 core start
   код 255
 LIST
-has "$OUT" 'мало места: свободно' "причина отказа"
+has "$OUT" 'мало места: свободно 4500 КиБ, нужно 89' "причина отказа"
 eq "файлы 3.0" "$(cat "$R/after")" "$(cat "$R/before")"
 note "opkg: $(opkg_has)"
+
+# Те же 4500 КиБ, но прежний пакет такой же большой: opkg заменяет файлы по одному, места хватает.
+begin upgrade_tight_space big1 big2 "${DEPS[@]}"
+box 33554432 <<S
+${UP/beta.ipk/big1.ipk}
+step opkg upgrade awg-manager
+rm /opt/fill
+S
+calls_are <<LIST
+\$ opkg upgrade awg-manager
+$BETA prerm upgrade $NEW (диск: $BETA, список: 9)
+core stop
+$NEW preinst upgrade $BETA (диск: $BETA, список: 9)
+$(started "$NEW")
+LIST
+left_is big2 "$KEPT"
+eq "содержимое" "$(cd "$T/big2/data" && find . -type f ! -exec cmp -s {} "$R/{}" \; -print)" ""
 
 # Совет из отказа: удалить 2.x и поставить 3.0. settings.json после удаления остаётся и не мешает.
 begin remove_2x_then_3 2x beta "${DEPS[@]}"

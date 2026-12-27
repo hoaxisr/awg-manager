@@ -32,10 +32,7 @@ unpacked_partly
 note "opkg: $(opkg_has); на диске:" $(ours)
 
 # Место кончилось уже после проверки в preinst: на распаковку осталось 128 КиБ.
-sed -i '$d' "$T/new/control/preinst"
-cat >>"$T/new/control/preinst" <<'S'
-[ -e /freed ] || dd if=/dev/zero of=/opt/etc/чужое bs=1024 count=$(($(df -kP /opt | awk 'NR == 2 { print $4 }') - 128)) 2>/dev/null
-S
+leaves "$T/new/control/preinst" "$(($(wc -l <"$T/new/control/preinst") - 1))" 128
 repack new full
 
 begin interrupted:enospc-clean full "${DEPS[@]}"
@@ -45,7 +42,7 @@ opkg install ip-full wireguard-tools
 opkg list-installed >/before
 step opkg install awg-manager
 : >/freed
-rm /opt/etc/чужое
+rm /opt/fill
 opkg list-installed >/installed
 step opkg install --force-reinstall awg-manager
 S
@@ -59,7 +56,7 @@ box 12582912 <<S
 $UP
 step opkg upgrade awg-manager
 : >/freed
-rm /opt/etc/чужое
+rm /opt/fill
 cp /opt/bin/awgm-core /cut
 : >"\$CALLS.start"
 CALLS="\$CALLS.start" step /opt/etc/init.d/S99awg-manager start
@@ -68,4 +65,26 @@ S
 eq "S99 на обрезанном ядре" "$(cut -d' ' -f1-5 "$R/calls.start")" "\$ /opt/etc/init.d/S99awg-manager start
 logger -t awgm-core -p daemon.err
   код 1"
+has "$GOT" "logger -t awgm-core -p daemon.err install incomplete: /opt/bin/awgm-core --version is '', package is $NEW" "syslog postinst"
 note "ядро: $(stat -c %s "$R/cut") байт из $(stat -c %s "$ROOT/prebuilt/bin/awg-mipsle"); opkg: $(opkg_has)"
+
+# До ядра распаковка не дошла: у opkg новая версия, на диске — прежнее ядро. Его не запускаем.
+head -c 1000000 /dev/urandom >"$T/new/data/opt/bin/aaa"
+repack new early
+begin interrupted:enospc-old-core beta early "${DEPS[@]}"
+box 12582912 <<S
+$UP
+step opkg upgrade awg-manager
+rm /opt/fill
+S
+calls_are <<LIST
+\$ opkg upgrade awg-manager
+$BETA prerm upgrade $NEW (диск: $BETA, список: 9)
+core stop
+$NEW preinst upgrade $BETA (диск: $BETA, список: 9)
+$NEW postinst configure (диск: $BETA, список: 0)
+logger -t awgm-core -p daemon.err install incomplete: /opt/bin/awgm-core --version is '$BETA', package is $NEW
+  код 0
+LIST
+unpacked_partly
+note "opkg: $(opkg_has)"

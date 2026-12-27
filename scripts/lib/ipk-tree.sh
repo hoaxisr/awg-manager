@@ -34,6 +34,7 @@ Description: AmneziaWG tunnel manager with web interface
 CONTROL
     : >"$control/conffiles"
     sed "s/@SIZE@/$IPK_SIZE/g" "$src/control/preinst" >"$control/preinst"
-    cp "$src/control/postinst" "$src/control/prerm" "$control/"
+    sed "s/@VERSION@/$version/g" "$src/control/postinst" >"$control/postinst"
+    cp "$src/control/prerm" "$control/"
     chmod 755 "$control/preinst" "$control/postinst" "$control/prerm"
 }
