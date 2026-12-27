@@ -5,14 +5,12 @@ use super::*;
 // --- Модуль ядра (Q11) ---
 
 impl Sx {
-    /// Модуль на диске (маркер — сырой `model`), выгрузка и загрузка правят фейковый
+    /// Файл модуля на диске (версия — `KMOD_VERSION`), выгрузка и загрузка правят фейковый
     /// `/sys/module`.
-    fn kmod_files(&self, disk: &str, loaded: &str) {
+    fn kmod_files(&self, loaded: &str) {
         let k = &self.w.kmod;
         std::fs::create_dir_all(&k.dir).unwrap();
-        std::fs::write(k.dir.join("amneziawg.ko"), b"\x7fELF").unwrap();
-        std::fs::write(k.dir.join("model"), "KN-1810\n").unwrap();
-        std::fs::write(k.dir.join("version"), format!("{disk}\n")).unwrap();
+        std::fs::write(k.dir.join("amneziawg-KN-1810.ko"), b"\x7fELF").unwrap();
         let sys = k.sys_module.join(crate::sys::kmod::MODULE);
         std::fs::write(sys.join("version"), format!("{loaded}\n")).unwrap();
         let (gone, back) = (sys.clone(), sys.clone());
@@ -57,7 +55,7 @@ async fn tunnels_q11_reload_suspends_kernel_only_then_restarts() {
     let mut x = sx().await;
     x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |_| {}).await;
     x.add(B, Backend::NativeWg, 2, "running", None, |_| {}).await;
-    x.kmod_files("1.0.2", "1.0.1");
+    x.kmod_files("1.0.1");
     let (open, gate) = oneshot::channel();
     let reached = Arc::new(tokio::sync::Notify::new());
     x.w.run = Arc::new(Gated { rec: x.rec.clone(), gate: Mutex::new(Some(gate)), reached: reached.clone() });
@@ -102,7 +100,7 @@ async fn tunnels_q11_reload_survives_gone_task() {
     let mut x = sx().await;
     x.add(A, Backend::Kernel, 3, "running", Some("amneziawg"), |_| {}).await;
     x.add(B, Backend::Kernel, 4, "running", Some("amneziawg"), |_| {}).await;
-    x.kmod_files("1.0.2", "1.0.1");
+    x.kmod_files("1.0.1");
     x.go();
     x.sync().await;
     // Запись B снята — задача кончается на следующем событии; запись вернули, ручка в
@@ -130,7 +128,7 @@ async fn tunnels_q11_reload_survives_gone_task() {
 #[tokio::test(start_paused = true)]
 async fn tunnels_q11_status_reports_mismatch() {
     let mut x = sx().await;
-    x.kmod_files("1.0.2", "1.0.1");
+    x.kmod_files("1.0.1");
     x.go();
     let s = x.t().kmod();
     assert_eq!(
@@ -139,7 +137,7 @@ async fn tunnels_q11_status_reports_mismatch() {
             loaded: true,
             available: true,
             loaded_version: Some("1.0.1".into()),
-            disk_version: Some("1.0.2".into()),
+            disk_version: Some(crate::sys::kmod_table::KMOD_VERSION.into()),
             restart_needed: true,
         }
     );

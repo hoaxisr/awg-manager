@@ -49,7 +49,7 @@ use data::{CORE_SCHEMA, CoreData};
 #[cfg(feature = "dev")]
 use devmods::dev_modules;
 use http::App;
-use module::disk::{self, CATALOG_FILE, MODULES_DIR};
+use module::disk::{self, CATALOG_FILE, KMOD_DIR, MODULES_DIR};
 use module::exclusive::Exclusive;
 use module::install::{self, Installer};
 use ingress::Ingress;
@@ -252,7 +252,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let env = TunnelEnv {
         store,
         proc: under(root, "/proc"),
-        kmod: Kmod::new(a.data_dir.join("modules"), under(root, "/sys/module"), release.as_ref().map(|r| r.model.clone())),
+        kmod: Kmod::new(under(root, KMOD_DIR), under(root, "/sys/module"), under(root, "/proc"), release.as_ref().map(|r| r.model.clone())),
         release,
         rand: Box::new(rand),
         bus: bus::Bus::new(instance_id),
@@ -445,7 +445,7 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
     TunnelEnv {
         store: store::load::<CoreData>(dir.join(CORE_FILE), CORE_SCHEMA, |m| log::warn(m)).unwrap(),
         proc: dir.join("proc"),
-        kmod: Kmod::new(dir.join("modules"), dir.join("sys_module"), None),
+        kmod: Kmod::new(dir.join("kmod"), dir.join("sys_module"), dir.join("proc"), None),
         release: None,
         rand: Box::new(std::fs::File::open("/dev/urandom").unwrap()),
         bus: bus::Bus::new("test".into()),

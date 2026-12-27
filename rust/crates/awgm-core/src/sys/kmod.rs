@@ -1,21 +1,25 @@
-//! Модуль ядра amneziawg (Р8, Q11). Файл кладёт установщик в `<data-dir>/modules` рядом
-//! с маркером `model` — моделью, под которую он собран. Грузим, только если маркер равен
-//! модели из `/etc/components.xml`: чужой `.ko` (другой SoC той же арки) vermagic не
-//! ловит и роняет ядро (заметка `reference_keenetic_kernel_config_per_soc`).
+//! Модуль ядра amneziawg (Р8, Q11). Файлы всех групп архитектуры ставит пакет; нужный
+//! выбирается по модели при каждой загрузке (`kmod_table`), копий и маркеров нет (Q1(а)).
+//! Чужой `.ko` той же арки (другой SoC) vermagic не ловит и роняет ядро, поэтому выбор —
+//! только по таблице (заметка `reference_keenetic_kernel_config_per_soc`).
 
 use super::exec::{Cmd, ExecError, INSMOD, RMMOD, Runner};
+use super::kmod_table::{self, KMOD_VERSION};
+use super::vermagic;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const MODULE: &str = "amneziawg";
-/// `model` и `version` — одна строка; больше не читаем.
+/// `version` и `osrelease` — одна строка; больше не читаем.
 const SMALL_MAX: u64 = 256;
 
 pub struct Kmod {
-    /// `<data-dir>/modules`: `amneziawg.ko`, `version`, `model`.
+    /// `KMOD_DIR`: `amneziawg-<группа>.ko` из пакета.
     pub dir: PathBuf,
     /// В проде — `/sys/module`.
     pub sys_module: PathBuf,
+    /// В проде — `/proc`.
+    pub proc: PathBuf,
     /// Модель из `/etc/components.xml`; `None` — не прочиталась.
     pub model: Option<String>,
     /// `ensure` и `reload` по одному (финальное ревью I1): две задачи kernel после
@@ -28,17 +32,17 @@ pub struct Kmod {
 pub enum KmodError {
     #[error("нет модуля ядра {0}")]
     NoFile(PathBuf),
-    #[error("модуль ядра собран для {marker:?}, а роутер — {model}")]
-    ForeignModel { marker: String, model: String },
-    #[error("модель роутера неизвестна: модуль ядра не загружен")]
+    #[error("модуль ядра собран для ядра {module}, а на роутере {kernel}")]
+    ForeignKernel { module: String, kernel: String },
+    #[error("модель роутера неизвестна или без модуля ядра: модуль не загружен")]
     UnknownModel,
     #[error("модуль ядра: {0}")]
     Exec(#[from] ExecError),
 }
 
 impl Kmod {
-    pub fn new(dir: PathBuf, sys_module: PathBuf, model: Option<String>) -> Kmod {
-        Kmod { dir, sys_module, model, gate: tokio::sync::Mutex::new(()) }
+    pub fn new(dir: PathBuf, sys_module: PathBuf, proc: PathBuf, model: Option<String>) -> Kmod {
+        Kmod { dir, sys_module, proc, model, gate: tokio::sync::Mutex::new(()) }
     }
 
     /// `/sys/module/<имя>` появляется ещё в состоянии COMING (init модуля не закончен).
@@ -52,8 +56,10 @@ impl Kmod {
         read_line(&self.sys_module.join(MODULE).join("version"))
     }
 
+    /// Версия файла, который загрузил бы `ensure`; грузить нечего — `None`, и перезапуск
+    /// (выгрузка) не предлагается.
     pub fn disk_version(&self) -> Option<String> {
-        read_line(&self.dir.join("version"))
+        self.fitting().ok().map(|_| KMOD_VERSION.to_owned())
     }
 
     /// Q11: на диске другой модуль, чем загружен, — нужен перезапуск kernel-туннелей.
@@ -68,17 +74,20 @@ impl Kmod {
         self.loaded() || self.fitting().is_ok()
     }
 
-    /// Файл модуля, если он есть и собран под эту модель.
+    /// Файл группы этой модели, если он есть и собран под это ядро (B6, B7).
     fn fitting(&self) -> Result<PathBuf, KmodError> {
-        let ko = self.dir.join(format!("{MODULE}.ko"));
+        let group = self.model.as_deref().and_then(kmod_table::group).ok_or(KmodError::UnknownModel)?;
+        let ko = self.dir.join(format!("{MODULE}-{group}.ko"));
         if !ko.is_file() {
             return Err(KmodError::NoFile(ko));
         }
-        let model = self.model.as_deref().ok_or(KmodError::UnknownModel)?;
-        // Нет маркера — модель файла не доказана: тот же отказ, что и чужая.
-        let marker = read_line(&self.dir.join("model")).unwrap_or_default();
-        if marker != model {
-            return Err(KmodError::ForeignModel { marker, model: model.to_owned() });
+        // Ядро или `vermagic` не прочитались — сверять нечем, решает `insmod`.
+        if let Some(kernel) = read_line(&self.proc.join("sys/kernel/osrelease"))
+            && let Ok(bytes) = std::fs::read(&ko)
+            && let Some(module) = vermagic::kernel_of(&bytes)
+            && module != kernel
+        {
+            return Err(KmodError::ForeignKernel { module: module.to_owned(), kernel });
         }
         Ok(ko)
     }
@@ -105,6 +114,8 @@ impl Kmod {
     /// старт, поднявший модуль между `rmmod` и `insmod`, сорвал бы перезагрузку.
     pub async fn reload(&self, run: &dyn Runner) -> Result<(), KmodError> {
         let _g = self.gate.lock().await;
+        // Нечего грузить взамен — рабочий модуль не выгружаем.
+        self.fitting()?;
         run.run(&Cmd { program: RMMOD, args: vec![MODULE.to_owned()], stdin: None }).await?;
         self.ensure_gated(run).await
     }
@@ -128,16 +139,19 @@ mod tests {
         k: Kmod,
     }
 
-    fn fx(model: Option<&str>, marker: Option<&str>) -> Fx {
+    /// В каталоге — файл группы KN-1810, собранный под `4.9-ndm-5`; `osrelease` пуст.
+    fn fx(model: Option<&str>) -> Fx {
         let d = TmpDir::new("kmod");
-        let k = Kmod::new(d.join("modules"), d.join("sys_module"), model.map(str::to_owned));
-        std::fs::create_dir_all(&k.dir).unwrap();
-        std::fs::create_dir_all(&k.sys_module).unwrap();
-        std::fs::write(k.dir.join("amneziawg.ko"), b"\x7fELF").unwrap();
-        if let Some(m) = marker {
-            std::fs::write(k.dir.join("model"), format!("{m}\n")).unwrap();
+        let k = Kmod::new(d.join("kmod"), d.join("sys_module"), d.join("proc"), model.map(str::to_owned));
+        for dir in [&k.dir, &k.sys_module, &k.proc.join("sys/kernel")] {
+            std::fs::create_dir_all(dir).unwrap();
         }
+        std::fs::write(ko(&k), b"\x7fELF\0vermagic=4.9-ndm-5 SMP mod_unload\0").unwrap();
         Fx { _d: d, k }
+    }
+
+    fn ko(k: &Kmod) -> PathBuf {
+        k.dir.join("amneziawg-KN-1810.ko")
     }
 
     fn load(k: &Kmod, version: Option<&str>) {
@@ -150,97 +164,114 @@ mod tests {
 
     #[tokio::test]
     async fn tunnels_q3_kmod_ensure_loaded_runs_nothing() {
-        // Загружен — ни файла, ни маркера не смотрим: модуль уже в ядре.
-        let f = fx(None, None);
+        // Загружен — ни модели, ни файла не смотрим: модуль уже в ядре.
+        let f = fx(None);
         load(&f.k, None);
         let rec = Recorder::default();
         f.k.ensure(&rec).await.unwrap();
         assert!(rec.lines().is_empty(), "{:?}", rec.lines());
     }
 
-    // Мутации: `available` = `loaded` → красный первый случай; без маркера → красный чужой.
+    // Мутации: `available` = `loaded` → красный первый случай; без таблицы → красный чужой.
     #[test]
     fn kmod_available_before_first_load() {
-        let f = fx(Some("KN-1810"), Some("KN-1810"));
+        let f = fx(Some("KN-1810"));
         assert!(f.k.available() && !f.k.loaded());
-        std::fs::remove_file(f.k.dir.join("amneziawg.ko")).unwrap();
+        std::fs::remove_file(ko(&f.k)).unwrap();
         assert!(!f.k.available());
         load(&f.k, None);
         assert!(f.k.available());
 
-        assert!(!fx(Some("KN-1810"), Some("KN-1010")).k.available());
-        assert!(!fx(None, Some("KN-1010")).k.available());
+        assert!(!fx(Some("KN-1012")).k.available(), "файла своей группы нет");
+        assert!(!fx(None).k.available());
     }
 
     #[tokio::test]
-    async fn tunnels_q3_kmod_ensure_insmods_when_marker_matches() {
-        let f = fx(Some("KN-1810"), Some("KN-1810"));
+    async fn tunnels_q3_kmod_ensure_insmods_group_file() {
+        let f = fx(Some("KN-1810"));
         let rec = Recorder::default();
         f.k.ensure(&rec).await.unwrap();
-        assert_eq!(rec.lines(), vec![format!("insmod {}", f.k.dir.join("amneziawg.ko").display())]);
+        assert_eq!(rec.lines(), vec![format!("insmod {}", ko(&f.k).display())]);
 
         let rec = Recorder::default();
-        rec.rule("amneziawg.ko", Reply::Fail);
+        rec.rule("amneziawg", Reply::Fail);
         assert!(matches!(f.k.ensure(&rec).await, Err(KmodError::Exec(ExecError::Failed { .. }))));
 
-        std::fs::remove_file(f.k.dir.join("amneziawg.ko")).unwrap();
+        std::fs::remove_file(ko(&f.k)).unwrap();
         let rec = Recorder::default();
-        assert!(matches!(f.k.ensure(&rec).await, Err(KmodError::NoFile(p)) if p == f.k.dir.join("amneziawg.ko")));
+        assert!(matches!(f.k.ensure(&rec).await, Err(KmodError::NoFile(p)) if p == ko(&f.k)));
         assert!(rec.lines().is_empty());
     }
 
+    // Мутации: точное равенство модели и имени файла; файл по умолчанию для чужой → красный.
     #[tokio::test]
-    async fn tunnels_r8_kmod_refuses_foreign_or_missing_marker() {
-        let rec = Recorder::default();
-        let f = fx(Some("KN-1810"), Some("KN-1010"));
-        let e = f.k.ensure(&rec).await.unwrap_err();
-        assert!(matches!(&e, KmodError::ForeignModel { marker, model } if marker == "KN-1010" && model == "KN-1810"), "{e:?}");
-
-        let f = fx(Some("KN-1810"), None);
-        let e = f.k.ensure(&rec).await.unwrap_err();
-        assert!(matches!(&e, KmodError::ForeignModel { marker, .. } if marker.is_empty()), "{e:?}");
-
-        // Маркер — модель целиком, не её начало.
-        let f = fx(Some("KN-1810"), Some("KN-18"));
-        assert!(matches!(f.k.ensure(&rec).await, Err(KmodError::ForeignModel { .. })));
-
-        let f = fx(None, Some("KN-1810"));
-        assert!(matches!(f.k.ensure(&rec).await, Err(KmodError::UnknownModel)));
-        assert!(rec.lines().is_empty(), "{:?}", rec.lines());
+    async fn kmod_b6_group_by_model() {
+        // NC — международное имя того же железа.
+        for model in ["KN-1010", "NC-1010", "ku_rd"] {
+            let f = fx(Some(model));
+            let rec = Recorder::default();
+            f.k.ensure(&rec).await.unwrap();
+            assert_eq!(rec.lines(), vec![format!("insmod {}", ko(&f.k).display())], "{model}");
+        }
+        for model in [Some("KN-9999"), Some("KN-181"), None] {
+            let f = fx(model);
+            std::fs::write(f.k.dir.join("amneziawg.ko"), b"\x7fELF").unwrap();
+            let rec = Recorder::default();
+            let e = f.k.ensure(&rec).await.unwrap_err();
+            assert!(matches!(e, KmodError::UnknownModel), "{model:?}: {e:?}");
+            assert!(rec.lines().is_empty(), "{:?}", rec.lines());
+        }
     }
 
+    // Мутации: без сверки → `insmod` чужого ядра; сверять всю строку `vermagic` → свой отвергнут.
+    #[tokio::test]
+    async fn kmod_b7_refuses_foreign_kernel() {
+        let f = fx(Some("KN-1810"));
+        let release = f.k.proc.join("sys/kernel/osrelease");
+        std::fs::write(&release, "4.9-ndm-6\n").unwrap();
+        let rec = Recorder::default();
+        let e = f.k.ensure(&rec).await.unwrap_err();
+        assert_eq!(e.to_string(), "модуль ядра собран для ядра 4.9-ndm-5, а на роутере 4.9-ndm-6");
+        assert!(rec.lines().is_empty() && !f.k.available(), "{:?}", rec.lines());
+
+        std::fs::write(&release, "4.9-ndm-5\n").unwrap();
+        f.k.ensure(&rec).await.unwrap();
+        // Ядро не прочиталось — решает `insmod`.
+        std::fs::remove_file(&release).unwrap();
+        f.k.ensure(&rec).await.unwrap();
+        assert_eq!(rec.lines().len(), 2, "{:?}", rec.lines());
+    }
+
+    // Мутации: версия на диске без проверки файла → перезапуск без файла, красный;
+    // сравнение не с константой → красный.
     #[test]
-    fn tunnels_q11_restart_needed_only_when_both_known_and_differ() {
-        let f = fx(Some("KN-1810"), Some("KN-1810"));
+    fn kmod_q11_restart_needed_against_const() {
+        let f = fx(Some("KN-1810"));
         let k = &f.k;
         assert!(!k.loaded());
-        assert_eq!((k.loaded_version(), k.disk_version()), (None, None));
-        assert!(!k.restart_needed(), "ничего не известно");
-
-        std::fs::write(k.dir.join("version"), "1.0.20251104\n").unwrap();
-        assert_eq!(k.disk_version().as_deref(), Some("1.0.20251104"));
+        assert_eq!(k.loaded_version(), None);
+        assert_eq!(k.disk_version().as_deref(), Some(KMOD_VERSION));
         assert!(!k.restart_needed(), "не загружен");
 
         load(k, None);
         assert!(k.loaded());
         assert!(!k.restart_needed(), "версия загруженного неизвестна");
 
-        load(k, Some("1.0.20251104"));
-        assert_eq!(k.loaded_version().as_deref(), Some("1.0.20251104"));
+        load(k, Some(KMOD_VERSION));
         assert!(!k.restart_needed(), "те же");
 
-        load(k, Some("1.0.20250901"));
+        load(k, Some("3.1.20250901"));
+        assert_eq!(k.loaded_version().as_deref(), Some("3.1.20250901"));
         assert!(k.restart_needed());
 
-        std::fs::remove_file(k.dir.join("version")).unwrap();
-        assert!(!k.restart_needed(), "версия на диске неизвестна");
-        std::fs::write(k.dir.join("version"), "\n").unwrap();
-        assert!(!k.restart_needed(), "пустой файл — не версия");
+        std::fs::remove_file(ko(k)).unwrap();
+        assert_eq!(k.disk_version(), None);
+        assert!(!k.restart_needed(), "грузить нечего — выгружать незачем");
     }
 
     #[tokio::test]
     async fn tunnels_q11_reload_is_rmmod_then_insmod() {
-        let f = fx(Some("KN-1810"), Some("KN-1810"));
+        let f = fx(Some("KN-1810"));
         load(&f.k, Some("1"));
         let rec = Recorder::default();
         let m = f.k.sys_module.join(MODULE);
@@ -250,13 +281,19 @@ mod tests {
             let _ = std::fs::remove_dir_all(&m);
         })));
         f.k.reload(&rec).await.unwrap();
-        assert_eq!(rec.lines(), vec!["rmmod amneziawg".to_owned(), format!("insmod {}", f.k.dir.join("amneziawg.ko").display())]);
+        assert_eq!(rec.lines(), vec!["rmmod amneziawg".to_owned(), format!("insmod {}", ko(&f.k).display())]);
 
         load(&f.k, Some("1"));
         let rec = Recorder::default();
         rec.rule("amneziawg", Reply::Fail);
         assert!(matches!(f.k.reload(&rec).await, Err(KmodError::Exec(_))));
         assert_eq!(rec.lines(), vec!["rmmod amneziawg".to_owned()]);
+
+        // Мутация: `rmmod` без проверки файла → модуль выгружен, а грузить нечего, красный.
+        std::fs::remove_file(ko(&f.k)).unwrap();
+        let rec = Recorder::default();
+        assert!(matches!(f.k.reload(&rec).await, Err(KmodError::NoFile(_))));
+        assert!(rec.lines().is_empty(), "{:?}", rec.lines());
     }
 
     /// `insmod` как в ядре: модуль уже в `/sys/module` — EEXIST, иначе он появляется.
@@ -292,13 +329,13 @@ mod tests {
     // повторной проверки после отказа → `foreign` красный.
     #[tokio::test]
     async fn tunnels_i1_kmod_concurrent_ensure_one_insmod() {
-        let f = fx(Some("KN-1810"), Some("KN-1810"));
+        let f = fx(Some("KN-1810"));
         let run = Insmod { sys_module: f.k.sys_module.clone(), calls: Default::default(), foreign: false };
         let (a, b) = tokio::join!(f.k.ensure(&run), f.k.ensure(&run));
         assert!(a.is_ok() && b.is_ok(), "{a:?} {b:?}");
         assert_eq!(run.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
-        let f = fx(Some("KN-1810"), Some("KN-1810"));
+        let f = fx(Some("KN-1810"));
         let run = Insmod { sys_module: f.k.sys_module.clone(), calls: Default::default(), foreign: true };
         assert!(f.k.ensure(&run).await.is_ok());
     }
