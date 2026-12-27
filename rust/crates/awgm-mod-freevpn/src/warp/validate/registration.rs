@@ -46,12 +46,19 @@ struct RegResp {
     config: RegConfig,
 }
 
-fn finalize_registration_response(
-    r: RegResp,
-    priv_b64: &str,
-    pub_b64: &str,
-    now_unix: i64,
-) -> Result<WarpAccount, FreeVpnError> {
+/// Разбор тела ответа; `what` — чей это ответ, в тексте отказа.
+fn parse_reg(body: &[u8], what: &str) -> Result<RegResp, FreeVpnError> {
+    serde_json::from_slice(body).map_err(|e| {
+        FreeVpnError::Upstream(format!(
+            "Cloudflare API: разбор ответа{what}: строка {}, колонка {}",
+            e.line(),
+            e.column()
+        ))
+    })
+}
+
+/// Учётные данные регистрации из ответа пригодны.
+fn check_identity(r: &RegResp) -> Result<(), FreeVpnError> {
     if r.id.is_empty() || r.token.is_empty() {
         return Err(FreeVpnError::Upstream(
             "Cloudflare API: в ответе нет id/token".to_owned(),
@@ -67,6 +74,16 @@ fn finalize_registration_response(
             "Cloudflare API: некорректный token регистрации".to_owned(),
         ));
     }
+    Ok(())
+}
+
+fn finalize_registration_response(
+    r: RegResp,
+    priv_b64: &str,
+    pub_b64: &str,
+    now_unix: i64,
+) -> Result<WarpAccount, FreeVpnError> {
+    check_identity(&r)?;
     if has_control_bytes(&r.account.account_type) {
         return Err(FreeVpnError::Upstream(
             "Cloudflare API: некорректный тип аккаунта".to_owned(),
@@ -151,28 +168,8 @@ fn finalize_registration_response(
 }
 
 pub(crate) fn registration_status(body: &[u8]) -> Result<(String, String, bool), FreeVpnError> {
-    let r: RegResp = serde_json::from_slice(body).map_err(|e| {
-        FreeVpnError::Upstream(format!(
-            "Cloudflare API: разбор ответа: строка {}, колонка {}",
-            e.line(),
-            e.column()
-        ))
-    })?;
-    if r.id.is_empty() || r.token.is_empty() {
-        return Err(FreeVpnError::Upstream(
-            "Cloudflare API: в ответе нет id/token".to_owned(),
-        ));
-    }
-    if !is_valid_registration_id(&r.id) {
-        return Err(FreeVpnError::Upstream(
-            "Cloudflare API: некорректный id регистрации".to_owned(),
-        ));
-    }
-    if has_control_bytes(&r.token) {
-        return Err(FreeVpnError::Upstream(
-            "Cloudflare API: некорректный token регистрации".to_owned(),
-        ));
-    }
+    let r = parse_reg(body, "")?;
+    check_identity(&r)?;
     Ok((r.id, r.token, r.warp_enabled))
 }
 
@@ -212,40 +209,14 @@ pub(crate) fn parse_registration_response_with_patch(
     pub_b64: &str,
     now_unix: i64,
 ) -> Result<(WarpAccount, bool), FreeVpnError> {
-    let mut r: RegResp = serde_json::from_slice(reg_body).map_err(|e| {
-        FreeVpnError::Upstream(format!(
-            "Cloudflare API: разбор ответа: строка {}, колонка {}",
-            e.line(),
-            e.column()
-        ))
-    })?;
-    if r.id.is_empty() || r.token.is_empty() {
-        return Err(FreeVpnError::Upstream(
-            "Cloudflare API: в ответе нет id/token".to_owned(),
-        ));
-    }
-    if !is_valid_registration_id(&r.id) {
-        return Err(FreeVpnError::Upstream(
-            "Cloudflare API: некорректный id регистрации".to_owned(),
-        ));
-    }
-    if has_control_bytes(&r.token) {
-        return Err(FreeVpnError::Upstream(
-            "Cloudflare API: некорректный token регистрации".to_owned(),
-        ));
-    }
+    let mut r = parse_reg(reg_body, "")?;
+    check_identity(&r)?;
     let needs_warp_enable = !r.warp_enabled;
     if needs_warp_enable
         && let Some(pb) = patch_body
         && !pb.iter().all(u8::is_ascii_whitespace)
     {
-        let mut patched: RegResp = serde_json::from_slice(pb).map_err(|e| {
-            FreeVpnError::Upstream(format!(
-                "Cloudflare API: разбор ответа PATCH: строка {}, колонка {}",
-                e.line(),
-                e.column()
-            ))
-        })?;
+        let mut patched = parse_reg(pb, " PATCH")?;
         if !patched.config.peers.is_empty() {
             patched.id = r.id;
             patched.token = r.token;
@@ -268,13 +239,7 @@ pub(crate) fn parse_rotation_account_response(
     let r: RegResp = if body.iter().all(u8::is_ascii_whitespace) {
         RegResp::default()
     } else {
-        serde_json::from_slice(body).map_err(|e| {
-            FreeVpnError::Upstream(format!(
-                "Cloudflare API: разбор ответа: строка {}, колонка {}",
-                e.line(),
-                e.column()
-            ))
-        })?
+        parse_reg(body, "")?
     };
     let raw_type_empty = r.account.account_type.trim().is_empty();
     let raw_no_quota = r.account.quota == 0 && r.account.premium_data == 0;
