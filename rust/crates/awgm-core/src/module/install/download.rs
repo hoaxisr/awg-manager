@@ -1,0 +1,170 @@
+//! Загрузка архива и его раскладка на носителе.
+
+use super::*;
+
+/// Ход установки (B17) — только зрителям; у шага без меры `done` и `total` — 0. `name` — `None` до
+/// разбора стороннего архива.
+pub(super) fn progress(bus: &Bus, name: Option<&ModuleName>, step: &str, done: u64, total: u64) {
+    if bus.viewers() {
+        let data = serde_json::json!({ "name": name, "step": step, "done": done, "total": total });
+        bus.publish(Event::Stream { name: "modules:progress".to_owned(), data });
+    }
+}
+
+/// Скачать, сверить и распаковать (B7). Ядро закрывает stdin после запроса: помощник читает его
+/// до конца. Звать из задачи рантайма, а не из `spawn_blocking`: сигнал смерти родителя привязан к
+/// потоку, запустившему процесс. `stop` закрыт — ядро останавливается. Возврат — строка `done`.
+pub(super) async fn download(ctx: &Ctx, name: Option<&ModuleName>, req: &fetch::Request, stop: &mut watch::Receiver<()>) -> Result<Option<Progress>, OpError> {
+    let bin = &ctx.cfg.fetch;
+    let internal = |e: io::Error| OpError::new(Code::Internal, format!("{}: {e}", bin.display()));
+    let body = serde_json::to_vec(req).map_err(|e| internal(e.into()))?;
+    let mut cmd = Command::new(bin);
+    cmd.arg("module").process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let core = std::process::id() as libc::pid_t;
+    let orphaned = move || {
+        // SAFETY: между `fork` и `exec` — только системные вызовы без указателей.
+        unsafe {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // Ядро умерло раньше `prctl`: сигнала уже не будет.
+            if libc::getppid() != core {
+                libc::_exit(1);
+            }
+        }
+        Ok(())
+    };
+    // SAFETY: замыкание пригодно между `fork` и `exec` (см. выше).
+    unsafe { cmd.pre_exec(orphaned) };
+    let mut child = cmd.spawn().map_err(internal)?;
+    let pipes = (child.id(), child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (Some(pid), Some(mut stdin), Some(stdout), Some(mut stderr)) = pipes else { unreachable!("трубы заданы, процесс не подобран") };
+    let feed = async move {
+        // Не дочитал запрос — скажет кодом выхода.
+        let _ = stdin.write_all(&body).await;
+    };
+    let steps = async {
+        let (mut lines, mut end) = (BufReader::new(stdout).lines(), None);
+        while let Ok(Some(l)) = lines.next_line().await {
+            match l.parse() {
+                Ok(Progress::Download { done, total }) => progress(&ctx.bus, name, "download", done, total),
+                Ok(Progress::Verify) => progress(&ctx.bus, name, "verify", 0, 0),
+                Ok(Progress::Unpack { done, total }) => progress(&ctx.bus, name, "unpack", done, total),
+                Ok(d @ Progress::Done { .. }) => end = Some(d),
+                Ok(Progress::Saved { .. }) | Err(_) => {}
+            }
+        }
+        end
+    };
+    let why = async {
+        let mut buf = Vec::new();
+        let _ = (&mut stderr).take(STDERR_LINE_MAX as u64).read_to_end(&mut buf).await;
+        // Остальное — мимо, но до конца: полная труба остановила бы процесс.
+        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        buf
+    };
+    // Трубы читаются вместе: помощник пишет в обе.
+    let work = async {
+        let ((), end, why) = tokio::join!(feed, steps, why);
+        (child.wait().await, end, why)
+    };
+    let cut = tokio::select! {
+        biased;
+        _ = stop.changed() => action_error("", ActionError::Closed).into(),
+        r = tokio::time::timeout(FETCH_BOUND, work) => match r {
+            Ok((status, end, why)) => return exit(status.map_err(internal)?, why).map(|()| end),
+            Err(_) => OpError::new(Code::DownloadFailed, format!("загрузка не закончилась за {} мин", FETCH_BOUND.as_secs() / 60)),
+        },
+    };
+    // Процесс ещё не подобран — номер его.
+    sup::kill(-(pid as i32), libc::SIGKILL);
+    let _ = child.wait().await;
+    Err(cut)
+}
+
+/// Код выхода помощника (B17); причина — его stderr.
+fn exit(status: std::process::ExitStatus, why: Vec<u8>) -> Result<(), OpError> {
+    if status.success() {
+        return Ok(());
+    }
+    let code = match status.code().and_then(|c| u8::try_from(c).ok()) {
+        Some(fetch::exit::DOWNLOAD | fetch::exit::TLS) => Code::DownloadFailed,
+        Some(fetch::exit::HASH) => Code::HashMismatch,
+        Some(fetch::exit::ARCHIVE) => Code::BadArchive,
+        Some(fetch::exit::NO_SPACE) => Code::NoSpace,
+        _ => Code::Internal,
+    };
+    let why = sup::text(why);
+    let why = match why.trim_end() {
+        "" => format!("awgm-fetch: {}", sup::ended(Some(status))),
+        w => w.to_owned(),
+    };
+    Err(OpError::new(code, why))
+}
+
+/// Занять модуль; его нет — занимать нечего.
+pub(super) async fn hold(ctx: &Ctx, name: &ModuleName) -> Result<Option<Claim>, OpError> {
+    match ctx.modules.claim(name.as_str()).await {
+        Ok(c) => Ok(Some(c)),
+        Err(ActionError::NotFound) => Ok(None),
+        Err(e) => Err(action_error(name.as_str(), e).into()),
+    }
+}
+
+/// Откуда качать. Со ссылкой `file:///` сюда доходит только dev-сборка (П3).
+pub(super) fn source(url: &str) -> fetch::Source {
+    match url.strip_prefix("file://") {
+        Some(p) if cfg!(feature = "dev") => fetch::Source::File(p.into()),
+        _ => fetch::Source::Url(url.to_owned()),
+    }
+}
+
+/// Скачать, проверить и поставить модуль каталога (B6, В7). `claim` — занятый модуль: процесса нет
+/// с этой минуты, и при отказе. До неё модуль работает на прежних файлах. Места мало —
+/// неподтверждённое стороннее удаляется раньше, чем срезается работающая версия (В2).
+pub(super) async fn lay(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, stop: &mut watch::Receiver<()>, claim: &mut Option<Claim>) -> Result<(), OpError> {
+    let cfg = &ctx.cfg;
+    let a = archive(&cfg.catalog, name).ok_or_else(|| action_error(name.as_str(), ActionError::NotFound))?;
+    let home = cfg.modules.join(name.as_str());
+    let (space, modules, n, ar, h) = (cfg.space, cfg.modules.clone(), name.clone(), a.clone(), home.clone());
+    let fits = files(move || {
+        // Раньше среза и остановки: `rename` ссылки на настоящий каталог откажет слишком поздно.
+        disk::check_layout(&h)?;
+        // Остаток, который `sweep` не удалил: помощник на него наткнётся.
+        disk::discard(&h);
+        let (staging, mut fits) = (modules.join(disk::STAGING), fit(space, &modules, &n, &ar));
+        let short = fits != Ok(false) && std::fs::symlink_metadata(&staging).is_ok();
+        if short {
+            disk::remove(&staging);
+            fits = fit(space, &modules, &n, &ar);
+        }
+        Ok((fits, short))
+    });
+    let (fits, dropped) = fits.await?;
+    if dropped {
+        lock(view).pending = None;
+    }
+    if fits.map_err(|(need, have)| no_space(need, have))? {
+        *claim = hold(ctx, name).await?;
+        let h = home.clone();
+        files(move || disk::current_dir(&h).map_or(Ok(()), |d| disk::strip(&d))).await?;
+    }
+    let (modules, h) = (cfg.modules.clone(), home.clone());
+    files(move || disk::make_home(&modules, &h)).await?;
+    let req = fetch::Request {
+        source: source(&a.url),
+        archive: home.join(disk::ARCHIVE),
+        dir: home.join(disk::NEW),
+        sha256: Some(a.sha256.clone()),
+        size: Some(a.size),
+        max_archive: a.size,
+        max_unpacked: a.unpacked_size,
+    };
+    download(ctx, Some(name), &req, stop).await?;
+    let (n, dir) = (name.clone(), req.dir.clone());
+    let m = files(move || Ok(disk::accept(&dir, Some(&n), disk::ARCH))).await?.map_err(|u| OpError::new(u.code, u.why))?;
+    if m.version != crate::VERSION {
+        return Err(OpError::new(Code::BadArchive, format!("манифест: версия {}, ядро {}", m.version, crate::VERSION)));
+    }
+    settle(ctx, &m, req.dir, claim).await
+}

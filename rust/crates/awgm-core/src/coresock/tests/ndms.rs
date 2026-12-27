@@ -1,0 +1,173 @@
+//! Тесты ручек интерфейсов и чтения NDMS.
+
+use super::*;
+
+// Мутация: `Rejected` → 500 / без `details.errors` → красный.
+#[tokio::test]
+async fn coresock_ndms_error_codes() {
+    let c = cx().await;
+    c.f.set_iface("Wireguard5", json!({"description": "srv [awgm:hello/srv-1]"}));
+    c.f.set_iface("Wireguard6", json!({"description": "[awgm:hello/x]"}));
+    c.f.rule("Wireguard5", Reply::Status("Boom"));
+    c.f.rule("Wireguard6", Reply::Transport);
+    let w = |id: &str| json!({"cmds": [{"interface": {id: {"up": true}}}]});
+    let (s, v) = c.call("POST", "/ndms/write", "hello", w("Wireguard5")).await;
+    assert_eq!((s, err(&v)), (502, "ndms_rejected"), "{v}");
+    assert_eq!((v["details"]["errors"][0]["index"].as_u64(), v["details"]["errors"][0]["message"].as_str()), (Some(0), Some("Boom")), "{v}");
+    let (s, v) = c.call("POST", "/ndms/write", "hello", w("Wireguard6")).await;
+    assert_eq!((s, err(&v)), (504, "ndms_timeout"), "{v}");
+    c.f.clear();
+    let (s, v) = c.call("POST", "/ndms/write", "hello", json!({"cmds": [{"interface": {"Wireguard6": {"no": true}}}]})).await;
+    assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
+    let (s, v) = c.call("DELETE", "/ndms/interfaces/OpkgTun10", "hello", Value::Null).await;
+    assert_eq!((s, err(&v)), (403, "not_owned"), "{v}");
+    assert_eq!(cmds(&c.f), Vec::<Value>::new());
+    let (s, v) = c.call("DELETE", "/ndms/interfaces/Wireguard9", "hello", Value::Null).await;
+    assert_eq!(s, 204, "{v}");
+    // Свой — снимается; ответ ndms_write — `replies`.
+    c.f.clear_rules();
+    let replies = c.core("hello").ndms_write(&WriteReq { cmds: vec![json!({"interface": {"Wireguard5": {"up": true}}})], tolerate: vec![] }).await.unwrap();
+    assert_eq!(replies.replies.len(), 1);
+    c.core("hello").ndms_delete_iface("Wireguard6").await.unwrap();
+    assert!(cmds(&c.f).contains(&forms::remove("Wireguard6")), "{:?}", cmds(&c.f));
+}
+
+// В3. Мутация: `taken` всегда `false` → POST создания OpkgTun0, красный.
+#[tokio::test]
+async fn coresock_create_skips_tunnel_reserved_id() {
+    let mut d = CoreData::default();
+    let id: TunnelId = "t-aaaaaa".parse().unwrap();
+    record::create(&mut d, id.clone(), serde_json::from_value::<TunnelCreate>(create_body("tun")).unwrap(), None, 1).unwrap();
+    let mut seed = serde_json::to_value(&d).unwrap();
+    seed["tunnels"]["t-aaaaaa"]["owned"] = json!({"creating": "OpkgTun0"});
+    let c = cx_on(FakeNdms::start(KN1810).await, Some(seed), mods()).await;
+    assert_eq!(c.w.store.get().tunnels.get(&id).unwrap().creating(), Some("OpkgTun0"));
+    c.f.rule(&forms::create("OpkgTun1").to_string(), Reply::Status("boom"));
+    let (s, v) = c.call("POST", "/ndms/interfaces", "hello", json!({"class": "OpkgTun", "ownId": "srv-1", "description": ""})).await;
+    assert_eq!((s, err(&v)), (502, "ndms_rejected"), "{v}");
+    assert_eq!(cmds(&c.f), vec![forms::create("OpkgTun1")]);
+}
+
+// C2, Review Focus 5. Мутация: звать `create_guest`/`remove_guest`/`write_guest` прямо в
+// обработчике → обрыв бросает операцию (нет метки, сноса, записи), красный.
+#[tokio::test(start_paused = true)]
+async fn coresock_create_survives_client_drop() {
+    let c = cx().await;
+    c.f.rule(&forms::create("Wireguard1").to_string(), Reply::Delay(Duration::from_secs(1), Box::new(Reply::Created("Wireguard1"))));
+    c.f.rule(r#""name":"Wireguard1""#, Reply::Raw(r#"{"show":{"interface":{"system-name":"nwg1"}}}"#));
+    c.sysfs("nwg1");
+    let body = json!({"class": "Wireguard", "ownId": "srv-1", "description": "srv"}).to_string();
+    let mut s = tokio::net::UnixStream::connect(&c.sock).await.unwrap();
+    let req = format!("POST /ndms/interfaces HTTP/1.1\r\nhost: x\r\nawgm-module: hello\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    s.write_all(req.as_bytes()).await.unwrap();
+    let f = &c.f;
+    within(f.wait_post(&forms::create("Wireguard1"))).await;
+    drop(s);
+    let label = forms::describe("Wireguard1", "srv [awgm:hello/srv-1]");
+    within(f.wait_post(&label)).await;
+    // Снятие: обрыв во время свежего списка, до удержания и POST `no`.
+    f.list_delay(Duration::from_secs(1));
+    let gets = f.gets("/rci/show/interface");
+    let mut s = tokio::net::UnixStream::connect(&c.sock).await.unwrap();
+    s.write_all(b"DELETE /ndms/interfaces/Wireguard1 HTTP/1.1\r\nhost: x\r\nawgm-module: hello\r\n\r\n").await.unwrap();
+    lists_over(f, gets).await;
+    drop(s);
+    within(f.wait_post(&forms::remove("Wireguard1"))).await;
+    // Запись: обрыв во время свежего списка (метки нет в карте — own-only идёт в список).
+    f.set_iface("Wireguard7", json!({"description": "[awgm:hello/w]"}));
+    let up = json!({"interface": {"Wireguard7": {"up": true}}});
+    let body = json!({"cmds": [up]}).to_string();
+    let gets = f.gets("/rci/show/interface");
+    let mut s = tokio::net::UnixStream::connect(&c.sock).await.unwrap();
+    let req = format!("POST /ndms/write HTTP/1.1\r\nhost: x\r\nawgm-module: hello\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    s.write_all(req.as_bytes()).await.unwrap();
+    lists_over(f, gets).await;
+    drop(s);
+    within(f.wait_post(&up)).await;
+}
+
+// Одно создание на модуль: второе параллельное — 409, без POST; после конца первого —
+// снова можно. Мутация: без отметки «создание в полёте» → второй POST создания, красный.
+#[tokio::test(start_paused = true)]
+async fn coresock_create_one_per_module() {
+    let c = cx().await;
+    c.f.rule(&forms::create("Wireguard1").to_string(), Reply::Delay(Duration::from_secs(1), Box::new(Reply::Status("boom"))));
+    let core = c.core("hello");
+    let req = CreateIface { class: IfaceClass::Wireguard, own_id: "srv-1".parse().unwrap(), description: String::new() };
+    let first = tokio::spawn({
+        let (core, req) = (core.clone(), req.clone());
+        async move { core.ndms_create_iface(&req).await }
+    });
+    let f = &c.f;
+    within(f.wait_post(&forms::create("Wireguard1"))).await;
+    match core.ndms_create_iface(&req).await {
+        Err(CoreError::Api { status: 409, body }) => assert_eq!(body.code, "conflict"),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(first.await.unwrap(), Err(CoreError::Api { status: 502, .. })));
+    assert_eq!(cmds(f), vec![forms::create("Wireguard1")]);
+    c.f.clear_rules();
+    c.f.rule(&forms::create("Wireguard1").to_string(), Reply::Status("boom"));
+    assert!(matches!(core.ndms_create_iface(&req).await, Err(CoreError::Api { status: 502, .. })));
+}
+
+// Повтор создания после обрыва: интерфейс с меткой модуля и тем же `ownId` уже есть —
+// 409 с его id, POST нет; тот же `ownId` у другого модуля не мешает. Мутация: без
+// проверки метки в свежем списке → POST создания, красный.
+#[tokio::test]
+async fn coresock_create_retry_same_own_id_conflict() {
+    let c = cx().await;
+    c.f.set_iface("Wireguard3", json!({"description": "srv [awgm:hello/srv-1]"}));
+    c.f.set_iface("Wireguard4", json!({"description": "[awgm:other/srv-2]"}));
+    let (s, v) = c.call("POST", "/ndms/interfaces", "hello", json!({"class": "Wireguard", "ownId": "srv-1", "description": "srv"})).await;
+    assert_eq!((s, err(&v), v["details"]["id"].as_str()), (409, "conflict", Some("Wireguard3")), "{v}");
+    assert_eq!(cmds(&c.f), Vec::<Value>::new());
+    c.f.rule(&forms::create("Wireguard1").to_string(), Reply::Status("boom"));
+    let (s, v) = c.call("POST", "/ndms/interfaces", "hello", json!({"class": "Wireguard", "ownId": "srv-2", "description": ""})).await;
+    assert_eq!((s, err(&v)), (502, "ndms_rejected"), "{v}");
+    assert_eq!(cmds(&c.f), vec![forms::create("Wireguard1")]);
+}
+
+// Мутация: `Created` без метки / 200 вместо 201 → красный.
+#[tokio::test(start_paused = true)]
+async fn coresock_create_iface_201() {
+    let c = cx().await;
+    c.f.rule(&forms::create("Wireguard1").to_string(), Reply::Created("Wireguard1"));
+    c.f.rule(r#""name":"Wireguard1""#, Reply::Raw(r#"{"show":{"interface":{"system-name":"nwg1"}}}"#));
+    c.sysfs("nwg1");
+    let (s, v) = c.call("POST", "/ndms/interfaces", "hello", json!({"class": "Wireguard", "ownId": "srv-1", "description": "srv"})).await;
+    assert_eq!((s, v), (201, json!({"id": "Wireguard1", "kernel": "nwg1"})));
+    assert!(cmds(&c.f).contains(&forms::describe("Wireguard1", "srv [awgm:hello/srv-1]")));
+    c.f.clear();
+    for b in [json!({"class": "Bridge", "ownId": "srv-1", "description": ""}), json!({"class": "Wireguard", "ownId": "SRV", "description": ""})] {
+        let (s, v) = c.call("POST", "/ndms/interfaces", "hello", b.clone()).await;
+        assert_eq!((s, err(&v)), (400, "invalid_body"), "{b}: {v}");
+    }
+    assert_eq!(cmds(&c.f), Vec::<Value>::new());
+    c.f.rule(&forms::create("Wireguard2").to_string(), Reply::Status("Network::Interface::Repository: index 2 is too large."));
+    let (s, v) = c.call("POST", "/ndms/interfaces", "hello", json!({"class": "Wireguard", "ownId": "srv-2", "description": ""})).await;
+    assert_eq!((s, err(&v)), (503, "unavailable"), "{v}");
+    assert!(v["message"].as_str().unwrap().contains("нет свободного номера"), "{v}");
+}
+
+// Мутация: `Internal` → 502 → красный.
+#[tokio::test]
+async fn coresock_ndms_internal_500() {
+    let c = cx().await;
+    c.f.set_iface("Wireguard5", json!({"description": "[awgm:hello/x]"}));
+    c.f.rule("Wireguard5", Reply::Body("not json"));
+    let (s, v) = c.call("POST", "/ndms/write", "hello", json!({"cmds": [{"interface": {"Wireguard5": {"up": true}}}]})).await;
+    assert_eq!((s, err(&v)), (500, "internal"), "{v}");
+}
+
+#[tokio::test]
+async fn coresock_ndms_reads() {
+    let c = cx().await;
+    let list = c.core("hello").ndms_interfaces().await.unwrap();
+    let wg = list.iter().find(|i| i.id == "Wireguard0").expect("Wireguard0 в карте");
+    assert_eq!(wg.r#type, "Wireguard");
+    c.f.get_rule("/rci/show/version", Reply::Raw(r#"{"release":"5.02"}"#));
+    assert_eq!(c.core("hello").ndms_rci("show/version").await.unwrap(), json!({"release": "5.02"}));
+    let (s, v) = c.call("GET", "/ndms/rci/show/interface", "hello", Value::Null).await;
+    assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
+}

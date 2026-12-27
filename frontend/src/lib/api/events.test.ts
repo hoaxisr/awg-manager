@@ -9,7 +9,7 @@ import { LISTENER_COALESCE_MS, onResourceInvalidated, type ResourceKey } from '$
 import { coreFetch } from './core';
 import { onStream, startEvents } from './events';
 
-/** Кадры ядра: `events` в rust/crates/awgm-core/src/http.rs. */
+/** Кадры ядра: `events` в rust/crates/awgm-core/src/http/events.rs. */
 class FakeSource extends EventTarget {
 	readonly CLOSED = 2;
 	readyState = 1;

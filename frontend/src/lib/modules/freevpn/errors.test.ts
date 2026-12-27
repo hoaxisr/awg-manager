@@ -1,15 +1,14 @@
 // @vitest-environment node
-import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { locale, m } from '$lib/i18n';
+import { rustSource } from '$lib/test-utils/rustSource';
 import { apiErrorMessage, errorReason, errorText, warningText } from './errors';
 
-// Коды отказов — в `error.rs`, коды `protonErrorCode` и `protonMoveErrorCode` из `/state` — в `proton_http.rs`.
-const source = (file: string) => readFileSync(new URL(`../../../../../rust/crates/awgm-mod-freevpn/src/${file}`, import.meta.url), 'utf-8');
+// Коды отказов — в `error.rs`, коды `protonErrorCode` и `protonMoveErrorCode` из `/state` — константы `PROTON_ERR_*`.
 const moduleCodes = [
-	...source('error.rs').matchAll(/=> "(freevpn\.[a-z_]+)"/g),
-	...source('proton_http.rs').matchAll(/const PROTON_ERR_\w+: &str = "(freevpn\.[a-z_]+)"/g),
+	...rustSource('awgm-mod-freevpn/src/error.rs').matchAll(/=> "(freevpn\.[a-z_]+)"/g),
+	...rustSource('awgm-mod-freevpn/src').matchAll(/const PROTON_ERR_\w+: &str = "(freevpn\.[a-z_]+)"/g),
 ].map(([, code]) => code);
 
 afterEach(() => locale.set('ru'));
