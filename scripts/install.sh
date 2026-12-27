@@ -1,24 +1,26 @@
 #!/bin/sh
-# AWG Manager — установщик для роутеров Keenetic
+# AWG Manager 3.0 (бета) — установщик для роутеров Keenetic с Entware.
 #
-# Установка / обновление. curl не требуется: busybox wget есть на любом
-# Keenetic, а зеркало отдаёт скрипт по plain-HTTP (busybox wget прошивки
-# может не уметь HTTPS — для GitHub-варианта нужен curl или полноценный wget):
-#   wget -qO- http://repo.hoaxisr.ru/install.sh | sh
-#   curl -sL https://raw.githubusercontent.com/hoaxisr/awg-manager/develop/scripts/install.sh | sh
-#
-# Скрипт добавляет репозиторий http://repo.hoaxisr.ru и делает
-# `opkg update && opkg install awg-manager`. Повторный запуск —
-# обновление до последней опубликованной версии.
+# Добавляет репозиторий бет http://repo.hoaxisr.ru/beta и делает
+# `opkg update && opkg install awg-manager`. Повторный запуск — обновление.
+# Ядро запускает и адрес панели печатает postinst пакета.
 
 set -e
 
-ENTWARE_REPO="http://repo.hoaxisr.ru"
+ENTWARE_REPO="http://repo.hoaxisr.ru/beta"
 OPKG_CONF="/opt/etc/opkg/awg_manager.conf"
 
 info()  { printf "\033[1;32m[+]\033[0m %s\n" "$1"; }
 warn()  { printf "\033[1;33m[!]\033[0m %s\n" "$1"; }
 error() { printf "\033[1;31m[-]\033[0m %s\n" "$1"; exit 1; }
+
+# Поверх 2.x пакет не ставится (preinst). Отказ — до любых изменений: иначе репозиторий
+# работающей 2.x остался бы заменён на бету.
+refuse_2x() {
+    [ ! -e /opt/bin/awg-manager ] || error "Стоит awg-manager 2.x, обновиться с него бета 3.0 не умеет. Ничего не изменено.
+    Поставить можно только начисто: скопируйте /opt/etc/awg-manager, выполните
+    opkg remove awg-manager (туннели 2.x и их записи удалятся) и запустите установщик снова."
+}
 
 # --- Определение архитектуры (нужно только для имени arch-директории репо) ---
 detect_arch() {
@@ -46,6 +48,8 @@ add_repo() {
 
     mkdir -p /opt/etc/opkg
     echo "$REPO_LINE" > "$OPKG_CONF"
+    # Индекс прежнего репозитория: не скачайся новый, opkg поставил бы версию из него.
+    rm -f /opt/var/opkg-lists/hoaxisr
     info "Репозиторий добавлен: ${ENTWARE_REPO}/${REPO_ARCH}"
 }
 
@@ -62,7 +66,11 @@ install_awg_manager() {
     opkg install awg-manager || error "Не удалось установить пакет. См. вывод opkg выше."
 
     AFTER=$(opkg list-installed 2>/dev/null | awk '/^awg-manager /{print $3}')
-    [ -z "$AFTER" ] && error "awg-manager не установлен после opkg install"
+    # opkg выходит с 0 и на оборванной распаковке. Ядро в пакете последнее: его версия
+    # сходится, только когда на диске всё.
+    { [ -n "$AFTER" ] && [ "$(/opt/bin/awgm-core --version 2>/dev/null)" = "$AFTER" ]; } || error "awg-manager установлен не полностью. Проверьте место на /opt и поставьте заново:
+    opkg install --force-reinstall awg-manager
+    Компоненты придётся установить заново, настройки сохранятся."
 
     if [ -z "$BEFORE" ]; then
         info "Установлено: $AFTER"
@@ -73,64 +81,8 @@ install_awg_manager() {
     fi
 }
 
-# --- Запуск сервиса (belt-and-braces: post-install обычно уже запустил) ---
-start_service() {
-    info "Проверяю что сервис запущен..."
-    /opt/etc/init.d/S99awg-manager restart 2>/dev/null \
-        || /opt/bin/awg-manager --service start 2>/dev/null \
-        || warn "Не удалось запустить автоматически. Запустите вручную: /opt/etc/init.d/S99awg-manager start"
-}
-
-# --- Проверка работоспособности ---
-# Только busybox wget: он есть на любом Keenetic/Entware, а проба — plain-HTTP
-# на localhost, где curl не даёт ничего сверх wget. curl намеренно не
-# используется, чтобы установка не поощряла лишнюю зависимость (#482) —
-# awg-manager не требует curl/libcurl ни на одном этапе.
-probe_health() {
-    wget -q -O /dev/null "$1" 2>/dev/null
-}
-
-health_check() {
-    PORT=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
-        /opt/etc/awg-manager/settings.json 2>/dev/null | head -n 1)
-    [ -z "$PORT" ] && PORT=2222
-
-    info "Проверяю работоспособность (порт $PORT)..."
-
-    attempts=0
-    max_attempts=3
-    while [ "$attempts" -lt "$max_attempts" ]; do
-        attempts=$((attempts + 1))
-        if probe_health "http://127.0.0.1:${PORT}/api/health"; then
-            info "Сервис работает!"
-            return 0
-        fi
-        [ "$attempts" -lt "$max_attempts" ] && sleep 2
-    done
-
-    warn "Сервис не отвечает на порту $PORT (может потребоваться больше времени для запуска)"
-}
-
-# --- Показать URL доступа ---
-show_access_url() {
-    PORT=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
-        /opt/etc/awg-manager/settings.json 2>/dev/null)
-    [ -z "$PORT" ] && PORT=2222
-
-    IP=$(ip -4 addr show br0 2>/dev/null | awk '/inet /{sub(/\/.*/, "", $2); print $2; exit}')
-    [ -z "$IP" ] && IP="192.168.1.1"
-
-    echo ""
-    info "========================================"
-    info "  AWG Manager: http://${IP}:${PORT}"
-    info "========================================"
-    echo ""
-}
-
 # --- Main ---
+refuse_2x
 detect_arch
 add_repo
 install_awg_manager
-start_service
-health_check
-show_access_url

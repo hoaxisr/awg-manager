@@ -307,6 +307,7 @@ left_is beta "$KEPT"
 note "opkg: $(opkg_has)"
 
 . "$ROOT/scripts/lib/opkg-broken.sh"
+. "$ROOT/scripts/lib/opkg-install.sh"
 
 begin missing_dependency beta ip-full
 box <<'S'
