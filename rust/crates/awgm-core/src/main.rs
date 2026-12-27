@@ -126,6 +126,11 @@ fn main() -> ExitCode {
         },
         ["start", rest @ ..] => run::start::run(rest),
         ["supervise", rest @ ..] => run::supervise::run(rest),
+        ["stop", rest @ ..] => run::stop::run(rest),
+        ["status", rest @ ..] => match run::status::run(rest) {
+            Ok(code) => return code,
+            Err(e) => Err(e),
+        },
         ["ndms", rest @ ..] => cli::run(rest),
         ["api", rest @ ..] => apiclient::run(rest),
         _ => Err(USAGE.to_owned()),
@@ -174,6 +179,8 @@ pub(crate) struct TunnelEnv {
     pub paths: Paths,
     /// `--sys-root`: под ним чужие замки групп взаимоисключения.
     pub root: PathBuf,
+    /// `starting.lock`: отпускается, когда ядро готово.
+    pub starting: Option<std::fs::File>,
 }
 
 /// Канал NDMS под `--sys-root`. Токен — только ядру и только на ≥ 5.02 (Р1, решает `Token` по
@@ -221,7 +228,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
     let run = under(root, RUN_DIR);
     let lock = lock_core(root)?;
     // До конца процесса: по нему ядро находят `start` и остановка.
-    let _held = run::hold_core(&run)?;
+    let (_held, starting) = run::hold_core(&run)?;
     #[cfg(feature = "dev")]
     let flags = dev_modules(&a.modules, &run)?;
     let components = under(root, COMPONENTS_XML);
@@ -268,6 +275,7 @@ async fn serve(a: ServeArgs<'_>) -> Result<(), String> {
         catalog,
         paths: Paths { run, data: a.data_dir.join("modules"), fetch },
         root: root.clone(),
+        starting: Some(starting),
     };
     let cfg = ndms_config(root, rci_addr, fw, lock);
     // Обработчики — до старта канала: сигнал во время старта не убивает процесс мимо shutdown.
@@ -319,7 +327,7 @@ pub(crate) async fn serve_with(
     let (gated, gate) = http::gated(ui::Ui::new(&env.root));
     let closing = gate.clone();
     let conns = Conns::new(gated, Limits::PANEL);
-    let listen = listen::spawn(first, env.store.clone(), conns.clone(), env.bus.clone());
+    let listen = listen::spawn(first, env.store.clone(), conns.clone(), env.bus.clone(), env.paths.run.join(run::LISTEN_FILE));
     let listeners = listen.clone();
     let http = Server::spawn(|rx| async move {
         let _ = rx.await;
@@ -411,7 +419,8 @@ pub(crate) async fn serve_with(
                 })
             });
             let app = App { system, stats: stats.clone(), traffic: traffic.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone() };
-            // Раньше ответа панели: кому она ответила, тот вправе считать ядро готовым.
+            // Раньше ответа панели: кому она ответила, тот вправе считать ядро готовым и не ждать в `status`.
+            drop(env.starting);
             notify::send(Notice::Ready);
             gate.open(http::router(app), access.auth.clone(), modules.clone());
             log::info("ядро готово");
@@ -465,6 +474,7 @@ pub(crate) fn test_env(dir: &Path) -> TunnelEnv {
         catalog: disk::empty_catalog(),
         paths: Paths { run: dir.join("run"), data: dir.join("modules"), fetch: dir.join("awgm-fetch") },
         root: dir.join("root"),
+        starting: None,
     }
 }
 

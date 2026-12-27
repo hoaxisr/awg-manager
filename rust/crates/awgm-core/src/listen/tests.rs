@@ -63,7 +63,7 @@ pub(crate) async fn unattached(address: &str, fixed: Option<SocketAddrV4>, port:
     let bus = Bus::new("x".into());
     log::take_lines();
     let conns = Conns::new(streaming(rx), Limits::PANEL);
-    let listen = spawn(first(fixed, &store).unwrap(), store.clone(), conns.clone(), bus.clone());
+    let listen = spawn(first(fixed, &store).unwrap(), store.clone(), conns.clone(), bus.clone(), d.join("listen.json"));
     Panel { f, listen, ifaces, bus, store, conns, port, chunks, d }
 }
 
@@ -172,4 +172,15 @@ pub(crate) async fn serves(at: SocketAddrV4) {
 
 pub(crate) fn refuses(at: SocketAddrV4) {
     by_itself(|| get(at, "/").is_none());
+}
+
+// B6: набор адресов — и в файле, для `awgm-core status`. Мутация: файл пишется только на старте → красный.
+#[tokio::test]
+async fn listen_b6_addresses_in_file() {
+    let p = panel("127.0.0.2").await;
+    let file = || serde_json::from_slice::<Vec<SocketAddrV4>>(&std::fs::read(p.d.join("listen.json")).unwrap()).unwrap();
+    assert_eq!(file(), [p.at(1), p.at(2)]);
+    p.address("Bridge0", "127.0.0.3");
+    p.listens(&[p.at(1), p.at(3)]).await;
+    assert_eq!(file(), [p.at(1), p.at(3)]);
 }
