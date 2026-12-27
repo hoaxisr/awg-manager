@@ -1,11 +1,13 @@
 // Стор экрана маршрутизации: события — настоящим `invalidateResource`, запросы — подменой.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
-import { invalidateResource, LISTENER_COALESCE_MS, type ResourceKey } from '$lib/stores/storeRegistry';
+import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 import type { CoreTunnel, Model, Nodes, ShoesState } from './api';
 import { model, rule, shoesState } from './fixtures.test-helper';
 import { moveRule, putRule } from './model';
 import { ShoesPage } from './state.svelte';
+import { deferred, type Deferred } from '$lib/test-utils/deferred';
+import { event } from '$lib/test-utils/coreStream';
 
 const h = vi.hoisted(() => ({
 	getState: vi.fn(),
@@ -20,21 +22,6 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('./api', async (orig) => ({ ...(await orig<typeof import('./api')>()), ...h }));
 
-interface Deferred<T> {
-	promise: Promise<T>;
-	resolve: (v: T) => void;
-	reject: (e: unknown) => void;
-}
-function deferred<T>(): Deferred<T> {
-	let resolve!: (v: T) => void;
-	let reject!: (e: unknown) => void;
-	const promise = new Promise<T>((res, rej) => {
-		resolve = res;
-		reject = rej;
-	});
-	return { promise, resolve, reject };
-}
-
 const OFF = shoesState({ running: false, ready: false, right: { held: false, holder: null, lock: null, error: null } });
 const ON = shoesState();
 const NODES: Nodes = { tunnels: [], groups: [] };
@@ -48,11 +35,6 @@ let page: ShoesPage;
 let stop: () => void;
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
-/** Событие ядра; подписчики узнают о нём через паузу склейки. */
-async function event(key: ResourceKey) {
-	invalidateResource(key);
-	await vi.advanceTimersByTimeAsync(LISTENER_COALESCE_MS);
-}
 async function open(state: ShoesState = OFF, saved: Model = A) {
 	h.getState.mockResolvedValue(state);
 	h.getModel.mockResolvedValue(saved);

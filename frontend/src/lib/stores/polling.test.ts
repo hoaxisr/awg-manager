@@ -2,6 +2,17 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { get } from 'svelte/store';
 import { createPollingStore } from './polling';
 
+/** Стор, первый запрос которого висит до resolveFirst; следующие отвечают `{ v: 2 }`. */
+function slowFirst() {
+    let answer!: (v: { v: number }) => void;
+    const fetcher = vi
+        .fn()
+        .mockImplementationOnce(() => new Promise((r) => (answer = r)))
+        .mockResolvedValue({ v: 2 });
+    const s = createPollingStore<{ v: number }>(fetcher, { staleTime: 10_000 });
+    return { s, fetcher, resolveFirst: (v: { v: number }) => answer(v) };
+}
+
 describe('createPollingStore', () => {
     beforeEach(() => vi.useFakeTimers());
     afterEach(() => vi.useRealTimers());
@@ -73,12 +84,7 @@ describe('createPollingStore', () => {
     // идущий стартовал до записи и несёт прежнее состояние. Несколько
     // событий за полёт дают ровно один повтор.
     it('invalidate() during an in-flight fetch refetches once after it', async () => {
-        let resolveFirst!: (v: { v: number }) => void;
-        const fetcher = vi
-            .fn()
-            .mockImplementationOnce(() => new Promise((r) => (resolveFirst = r)))
-            .mockResolvedValue({ v: 2 });
-        const s = createPollingStore<{ v: number }>(fetcher, { staleTime: 10_000 });
+        const { s, fetcher, resolveFirst } = slowFirst();
 
         const u = s.subscribe(() => {});
         await vi.advanceTimersByTimeAsync(0);
@@ -129,12 +135,7 @@ describe('createPollingStore', () => {
     });
 
     it('invalidate() after the last unsubscribe during a fetch still refetches', async () => {
-        let resolveFirst!: (v: { v: number }) => void;
-        const fetcher = vi
-            .fn()
-            .mockImplementationOnce(() => new Promise((r) => (resolveFirst = r)))
-            .mockResolvedValue({ v: 2 });
-        const s = createPollingStore<{ v: number }>(fetcher, { staleTime: 10_000 });
+        const { s, fetcher, resolveFirst } = slowFirst();
 
         const u = s.subscribe(() => {});
         await vi.advanceTimersByTimeAsync(0);
