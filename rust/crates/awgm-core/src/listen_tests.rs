@@ -78,7 +78,7 @@ pub(crate) async fn panel(address: &str) -> Panel {
 }
 
 /// Первый список роутер не отдал и дальше не отдаёт.
-async fn first_list_failed() -> Panel {
+pub(super) async fn first_list_failed() -> Panel {
     let p = unattached("127.0.0.2", None, free_port()).await;
     p.f.get_rule(LIST, Reply::Http { status: 500, detail: "" });
     assert!(p.ifaces.snapshot(Duration::ZERO).await.is_err());
@@ -95,7 +95,20 @@ impl Panel {
     /// Хук — в карту, затем событие, как в ядре.
     pub fn hook(&self, kind: HookKind, name: HookName, id: &str, address: &str) {
         self.ifaces.apply(hook(kind, id, "", "", address));
+        self.changed(id, name);
+    }
+
+    fn changed(&self, id: &str, name: HookName) {
         self.bus.publish(Event::Core(CoreEvent::IfaceChanged { id: id.into(), hook: name }));
+    }
+
+    fn layer(&self, id: &str, layer: &str, level: &str) {
+        self.ifaces.apply(hook(HookKind::IfLayerChanged, id, layer, level, ""));
+        self.changed(id, HookName::IfLayerChanged);
+    }
+
+    fn lists(&self) -> usize {
+        self.f.requests().iter().filter(|r| r.path == LIST).count()
     }
 
     pub fn address(&self, id: &str, address: &str) {
@@ -159,9 +172,10 @@ fn listen_default_bridge0_loopback_2222() {
     let d = CoreData::default();
     assert_eq!((d.listen.port.get(), &d.listen.interfaces[..]), (2222, &["Bridge0".to_owned()][..]));
     assert_eq!(serde_json::to_value(&d).unwrap().get("listen"), None);
-    let map: Map = Arc::new(crate::ndms::ifaces::map_from_fixture(r#"{"Bridge0": {"id": "Bridge0", "address": "192.168.1.1", "security-level": "private"}}"#));
+    // Список роутера как есть.
+    let map: Map = Arc::new(crate::ndms::ifaces::map_from_fixture(KN1810));
     let (want, shut) = resolve(&d.listen, &map);
-    assert_eq!(want, ["127.0.0.1:2222", "192.168.1.1:2222"].map(|a| a.parse().unwrap()).into());
+    assert_eq!(want, ["127.0.0.1:2222", "192.168.0.1:2222"].map(|a| a.parse().unwrap()).into());
     assert!(shut.is_empty());
 }
 
@@ -233,6 +247,103 @@ async fn listen_follows_address_change_keeps_connections() {
     reads(&stream, "4\r\nnext\r\n").await;
 }
 
+/// `Bridge0`, выключенная к первому списку: адреса в нём нет.
+async fn panel_down() -> Panel {
+    let p = panel("").await;
+    p.relisted("Bridge0", json!({"summary": {"layer": {"conf": "disabled", "link": "disabled", "ipv4": "disabled", "ctrl": "disabled"}}})).await;
+    settle().await;
+    p.f.clear();
+    p
+}
+
+const RAISED: [(&str, &str); 4] = [("conf", "running"), ("link", "pending"), ("ipv4", "pending"), ("ctrl", "pending")];
+
+// B3. `up` с прежним адресом: `ifipchanged` нет. Мутации: списка не читать; отдать карту, какая есть; читать на каждый
+// хук → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_raised_interface_reads_one_list() {
+    for batch in [false, true] {
+        let p = panel_down().await;
+        p.f.set_iface("Bridge0", json!({"address": "127.0.0.2", "summary": {"layer": {"ipv4": "pending"}}}));
+        for (layer, level) in RAISED {
+            if batch {
+                p.ifaces.apply(hook(HookKind::IfLayerChanged, "Bridge0", layer, level, ""));
+            } else {
+                p.layer("Bridge0", layer, level);
+            }
+        }
+        if batch {
+            for _ in RAISED {
+                p.changed("Bridge0", HookName::IfLayerChanged);
+            }
+        }
+        p.listens(&[p.at(1), p.at(2)]).await;
+        serves(p.at(2)).await;
+        settle().await;
+        assert_eq!(p.lists(), 1, "{batch}");
+    }
+}
+
+// Хук во время чтения: список мог быть снят раньше. Мутация: хук во время чтения не замечать → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_hook_during_list_reads_one_more() {
+    let p = panel_down().await;
+    p.f.list_delay(Duration::from_secs(1));
+    p.f.set_iface("Bridge0", json!({"summary": {"layer": {"ipv4": "pending"}}}));
+    p.layer("Bridge0", "ipv4", "pending");
+    p.f.wait_reqs(|r| !r.is_empty()).await;
+    p.f.set_iface("Bridge0", json!({"address": "127.0.0.2"}));
+    p.layer("Bridge0", "link", "running");
+    p.layer("Bridge0", "ctrl", "running");
+    settle().await;
+    p.f.list_delay(Duration::ZERO);
+    advance(Duration::from_secs(1)).await;
+    p.listens(&[p.at(1), p.at(2)]).await;
+    settle().await;
+    assert_eq!(p.lists(), 2);
+}
+
+// Выключенная и пустая сеть списков не просит. Мутация: не смотреть на слой → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_disabled_interface_reads_no_list() {
+    let p = panel_down().await;
+    for layer in ["ctrl", "ipv4", "link", "conf"] {
+        p.layer("Bridge0", layer, "disabled");
+    }
+    settle().await;
+    assert_eq!((p.addresses().await, p.lists()), (vec![p.at(1)], 0));
+}
+
+// B3. `no ip address`: после `disabled` приходит старый адрес. Мутация: взять его → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_removed_address_closes_listener() {
+    let p = panel("127.0.0.2").await;
+    p.f.set_iface("Bridge0", json!({"address": ""}));
+    p.layer("Bridge0", "ipv4", "disabled");
+    p.address("Bridge0", "127.0.0.2");
+    p.listens(&[p.at(1)]).await;
+    settle().await;
+    refuses(p.at(2));
+    assert_eq!(p.lists(), 0);
+    // Адрес на пустом интерфейсе: сначала слой, затем адрес.
+    p.f.set_iface("Bridge0", json!({"address": "127.0.0.3"}));
+    p.layer("Bridge0", "ipv4", "pending");
+    p.address("Bridge0", "127.0.0.3");
+    p.listens(&[p.at(1), p.at(3)]).await;
+    serves(p.at(3)).await;
+}
+
+// B3. IPv6 добавлен: хук слоя; адрес IPv6, если и придёт, — не наш. Мутация: брать из хука адрес IPv6 → красный.
+#[tokio::test(start_paused = true)]
+async fn listen_ipv6_hook_keeps_listener() {
+    let p = panel("127.0.0.2").await;
+    p.layer("Bridge0", "ipv6", "running");
+    p.address("Bridge0", "fe80::1");
+    settle().await;
+    assert_eq!((p.addresses().await, p.lists()), (vec![p.at(1), p.at(2)], 0));
+    serves(p.at(2)).await;
+}
+
 // B3. Мутация: оставить слушатель → красный.
 #[tokio::test(start_paused = true)]
 async fn listen_destroyed_interface_closes_listener() {
@@ -273,7 +384,7 @@ async fn listen_first_list_failed_opens_on_list_read_by_other() {
     p.listens(&[p.at(1), p.at(2)]).await;
     serves(p.at(2)).await;
     // Прочитал один раз тот, другой.
-    assert_eq!(p.f.requests().iter().filter(|r| r.path == LIST).count(), 1);
+    assert_eq!(p.lists(), 1);
 }
 
 // Мутация: сводить по каждому списку → занятый адрес пробуется снова, красный.
@@ -326,18 +437,21 @@ async fn listen_public_interface_closes_until_private() {
     }
 }
 
-// Запись после импорта: адрес из хука уже есть, а уровня ещё нет. Мутация: слушать с неизвестным уровнем → красный.
+// Запись после импорта: адрес из хука уже есть, а уровня ещё нет. Мутации: слушать с неизвестным уровнем; не читать
+// список → красный.
 #[tokio::test(start_paused = true)]
 async fn listen_unread_level_waits_for_list() {
     let p = panel("127.0.0.2").await;
     p.choose(&["Bridge0", "Wireguard7"]).await;
     p.ifaces.apply_imported(Hook { system_name: "nwg7".into(), ..hook(HookKind::IfCreated, "Wireguard7", "", "", "") });
+    p.f.set_iface("Wireguard7", json!({"address": "127.0.0.3", "security-level": "private"}));
+    p.f.list_delay(Duration::from_secs(1));
     p.address("Wireguard7", "127.0.0.3");
-    settle().await;
+    p.f.wait_reqs(|r| !r.is_empty()).await;
     assert_eq!(p.addresses().await, [p.at(1), p.at(2)]);
-    assert_eq!(p.f.requests().len(), 0);
-    p.relisted("Wireguard7", json!({"address": "127.0.0.3", "security-level": "private"})).await;
+    advance(Duration::from_secs(1)).await;
     p.listens(&[p.at(1), p.at(2), p.at(3)]).await;
+    assert_eq!(p.lists(), 1);
 }
 
 // Давно удалённый интерфейс чужого адреса не держит. Мутация: сводить после списка → красный.

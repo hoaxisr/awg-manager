@@ -87,6 +87,7 @@ fn refused(r: Refusal) -> ApiError {
         Refusal::Unknown(id) => (Code::InvalidBody, format!("интерфейса {id} нет")),
         Refusal::External(id) => (Code::InvalidBody, format!("интерфейс {id} выходит в интернет: пароль шёл бы открытым текстом")),
         Refusal::NoAddress(id) => (Code::InvalidBody, format!("у интерфейса {id} нет адреса")),
+        Refusal::Unread(id) => (Code::Conflict, format!("уровень доступа интерфейса {id} ещё не прочитан")),
         Refusal::Fixed => (Code::Conflict, "адрес задан флагом --listen".to_owned()),
         Refusal::Pending => (Code::Conflict, "смена уже ждёт подтверждения".to_owned()),
         Refusal::PortBusy(at) => (Code::Conflict, format!("адрес {at} занят")),

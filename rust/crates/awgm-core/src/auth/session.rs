@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ use tokio::time::Instant;
 
 use super::limit::Stamp;
 use crate::log;
+use crate::sys::sync::lock;
 
 pub const COOKIE: &str = "awgm_session";
 
@@ -258,12 +259,8 @@ impl Sessions {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        guard(&self.0)
+        lock(&self.0)
     }
-}
-
-fn guard(st: &Mutex<State>) -> MutexGuard<'_, State> {
-    st.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Session {
@@ -357,7 +354,7 @@ fn read(path: &Path) -> Result<Saved, String> {
 
 /// Истечение (П10): спит до ближайшего срока. Продление не будит — после сна срок считается заново.
 async fn expire(state: Weak<Mutex<State>>, mut woken: watch::Receiver<()>) {
-    while let Some(next) = state.upgrade().map(|s| guard(&s).sweep()) {
+    while let Some(next) = state.upgrade().map(|s| lock(&s).sweep()) {
         let due = async {
             match next {
                 Some(at) => tokio::time::sleep_until(at).await,

@@ -41,6 +41,11 @@ pub(super) fn resolve(choice: &data::Listen, map: &Map) -> Plan {
     (want, shut)
 }
 
+/// Адрес у записи может быть, а карта его не знает: сеть включили с прежним адресом — `ifipchanged` нет. Есть в списке.
+pub(super) fn unread(i: &Iface) -> bool {
+    i.ipv4 != "disabled" && matches!(address(i), Err(Shut::NoAddress | Shut::Unread))
+}
+
 /// Адрес, на котором можно слушать. `ip global` не мешает: домашняя сеть точки доступа сама ведёт в интернет.
 pub(super) fn address(i: &Iface) -> Result<Ipv4Addr, Shut> {
     if i.security_level == "public" {

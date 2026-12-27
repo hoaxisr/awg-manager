@@ -3,10 +3,9 @@
 //! соединение ждёт в очереди ядра Linux. Поток, ответ и туннель под срок не попадают.
 
 use std::collections::HashMap;
-use std::future::poll_fn;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -22,8 +21,9 @@ use tower_service::Service;
 use crate::auth::limit::{ClientKey, Peer};
 use crate::ingress;
 use crate::module::proxy::Watched;
-use crate::sys::accept::Acceptor;
+use crate::sys::accept::{self, Acceptor};
 use crate::sys::sockopt;
+use crate::sys::sync::lock;
 
 /// Мест соединениям из сети и с самого роутера (KeenDNS, команды ядра): сеть не займёт места роутера. Числа — до
 /// замера на KN-1810.
@@ -90,11 +90,6 @@ impl Drop for Slot {
     }
 }
 
-/// Замок не держится через `await`; отравление — паника в коротком участке, данные годны.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Conns {
     pub fn new(app: Router, limits: Limits) -> Conns {
         let [lan, local] = [limits.lan, limits.local].map(|n| Arc::new(Semaphore::new(n)));
@@ -124,14 +119,7 @@ impl Conns {
         http.timer(TokioTimer::new()).header_read_timeout(HEADERS_WAIT).max_buf_size(BUF);
         // Запас не закрывается.
         while let Ok(held) = pool.clone().acquire_owned().await {
-            let (s, remote) = loop {
-                tokio::select! {
-                    got = poll_fn(|cx| at.poll_accept(cx)) => break got,
-                    // Приёму могло не хватить дескриптора — теперь он есть.
-                    () = self.x.freed.notified() => {}
-                }
-            };
-            let Ok(s) = s.set_nonblocking(true).and_then(|()| TcpStream::from_std(s)) else { continue };
+            let (s, remote) = accept::next(&self.x.freed, |cx| at.poll_accept(cx)).await;
             // Свой адрес принятого соединения известен всегда; иначе — не «за прокси»: у прямых правила строже.
             let local = s.local_addr().unwrap_or(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)));
             let peer = Peer { remote, local };

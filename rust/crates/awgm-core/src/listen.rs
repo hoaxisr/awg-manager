@@ -2,7 +2,7 @@
 //! слушателей ведёт одна задача: сводит его по событию выбранного интерфейса, таймеров и опроса у неё нет. На
 //! `0.0.0.0` не слушаем никогда. Закрывается только слушатель: принятые им соединения живут дальше.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -26,7 +26,7 @@ use crate::sys::accept::Acceptor;
 pub mod change;
 mod plan;
 
-use plan::{Plan, resolve};
+use plan::{Plan, resolve, unread};
 
 /// Первый адрес, уже занятый: без него ядро не стартует.
 pub struct First {
@@ -63,7 +63,8 @@ impl First {
 
 enum Cmd {
     Attach(Ifaces, oneshot::Sender<()>),
-    Begin(data::Listen, oneshot::Sender<Result<Option<Ifaces>, change::Refusal>>),
+    Begin(data::Listen, oneshot::Sender<Result<(Ifaces, bool), change::Refusal>>),
+    Settle(oneshot::Sender<()>),
     Change(data::Listen, SocketAddr, oneshot::Sender<Result<change::Changed, change::Refusal>>),
     Confirm(String, SocketAddr, oneshot::Sender<Result<bool, change::Refusal>>),
     View(oneshot::Sender<change::View>),
@@ -137,8 +138,10 @@ struct Owner {
     trial: Option<change::Trial>,
     /// Нет — карты ещё нет или адрес задан флагом.
     source: Option<Source>,
-    /// Список, в котором ждём выбранный интерфейс.
+    /// Список, в котором ждём выбранный интерфейс или его адрес.
     reading: Option<Reading>,
+    /// Интерфейсы, о которых событие пришло во время чтения: оно могло начаться раньше их правки.
+    late: BTreeSet<String>,
 }
 
 impl Owner {
@@ -157,6 +160,7 @@ impl Owner {
             trial: None,
             source: None,
             reading: None,
+            late: BTreeSet::new(),
         };
         owner.say();
         owner
@@ -170,7 +174,12 @@ impl Owner {
                         self.attach(ifaces).await;
                         let _ = done.send(());
                     }
-                    Some(Cmd::Begin(to, r)) => drop(r.send(self.begin(&to).await)),
+                    Some(Cmd::Begin(to, r)) => drop(r.send(self.begin(&to))),
+                    Some(Cmd::Settle(done)) => {
+                        let map = self.map().await;
+                        self.settle(&map).await;
+                        let _ = done.send(());
+                    }
                     Some(Cmd::Change(to, at, r)) => drop(r.send(self.change(to, at).await)),
                     Some(Cmd::Confirm(token, at, r)) => drop(r.send(self.confirm(&token, at).await)),
                     Some(Cmd::View(r)) => {
@@ -191,6 +200,8 @@ impl Owner {
                     if let Err(e) = r {
                         log::warn(format_args!("адрес панели: список интерфейсов: {e}"));
                     }
+                    let (late, map) = (std::mem::take(&mut self.late), self.map().await);
+                    self.reread(&map, &late);
                 }
             }
         };
@@ -211,22 +222,34 @@ impl Owner {
         }
     }
 
-    /// Хук к этому времени применён к карте. Список нужен, только если выбранного интерфейса в ней нет; известные
-    /// сводятся, не дожидаясь его.
+    /// Хук к этому времени применён к карте. Известные адреса сводятся, не дожидаясь списка.
     async fn on_event(&mut self, e: &Event) {
         let Event::Core(CoreEvent::IfaceChanged { id, .. }) = e else { return };
-        let mut chosen = self.store.get().listen.interfaces.clone();
-        chosen.extend(self.trial.iter().flat_map(|t| t.to.interfaces.iter().cloned()));
-        if !chosen.contains(id) {
+        if !self.chosen().contains(id) {
             return;
         }
-        // Прежнее чтение начато до события: его итог уже не годится.
-        self.reading = None;
-        let Some(ifaces) = self.ifaces() else { return };
-        // Владелец карты живёт, пока жив `ifaces`: отказа не бывает ни здесь, ни ниже.
-        let Ok(map) = ifaces.current().await else { return };
+        let map = self.map().await;
         self.settle(&map).await;
-        if !chosen.iter().all(|id| map.contains_key(id)) {
+        if self.reading.is_some() {
+            self.late.insert(id.clone());
+        } else {
+            self.reread(&map, &BTreeSet::from([id.clone()]));
+        }
+    }
+
+    fn chosen(&self) -> BTreeSet<String> {
+        let now = self.store.get();
+        now.listen.interfaces.iter().chain(self.trial.iter().flat_map(|t| &t.to.interfaces)).cloned().collect()
+    }
+
+    /// Список — после события о `ids`: выбранного интерфейса в карте нет или у этих она не знает адреса. Один на пачку
+    /// хуков.
+    fn reread(&mut self, map: &Map, ids: &BTreeSet<String>) {
+        let Some(ifaces) = self.ifaces().filter(|_| !ids.is_empty()) else { return };
+        if ids.iter().filter_map(|id| map.get(id)).any(unread) {
+            // Карта при этом чистая: `snapshot` вернул бы её же.
+            self.reading = Some(Box::pin(async move { ifaces.confirm_all().await }));
+        } else if !self.chosen().iter().all(|id| map.contains_key(id)) {
             self.reading = Some(Box::pin(async move { ifaces.snapshot(Duration::MAX).await }));
         }
     }
