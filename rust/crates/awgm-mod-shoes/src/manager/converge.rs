@@ -1,0 +1,262 @@
+//! Brings the system to what the right, the tunnels and the model give.
+
+use super::*;
+
+impl Manager {
+    /// Brings the system to what the right, the tunnels and the model give (B45).
+    pub(super) fn converge(&mut self) {
+        match self.block(self.core.exclusive()) {
+            Ok(state)
+                if state
+                    .holder
+                    .as_ref()
+                    .is_some_and(|h| h.to_string() == "shoes") =>
+            {
+                if !self.disable_incomplete {
+                    self.engage();
+                }
+            }
+            Ok(_) => {
+                self.disable_incomplete = false;
+                self.release();
+            }
+            Err(CoreError::Api { status, body }) => {
+                self.stop_engine();
+                let code = if status == 409 {
+                    "shoes.lock_held"
+                } else {
+                    "shoes.right_unavailable"
+                };
+                self.problem(code, body.message);
+            }
+            Err(e) => log::warn(format_args!("the exclusion right was not read: {e}")),
+        }
+    }
+
+    /// Whether the clock was set since the last try of a shoes that does not run.
+    /// A new try ends that (B69).
+    fn clock_was_why(&self) -> bool {
+        let running = self.supervisor.as_ref().is_some_and(|s| s.id().is_some());
+        let set = |at| ntp::clock_was_set(at, (self.now)());
+        !running && self.tried_at.is_some_and(set)
+    }
+
+    pub(super) fn clock_set(&mut self) {
+        if self.failed.is_some() && self.clock_was_why() {
+            self.converge();
+        }
+    }
+
+    /// The time servers, the interface, shoes and the routes, as the holder of
+    /// the right.
+    fn engage(&mut self) {
+        // What the user removes is not added again before the next enable (B68).
+        if self.ntp_due {
+            self.add_time_servers();
+        }
+        let iface = self.interface();
+        self.run_engine(iface);
+        // Without a shoes that answers, the routes follow the model at once:
+        // they reject (Q17). With one, when it has taken the configuration. A
+        // message of its own: no answer waits for the writes.
+        if !self.answered {
+            let _ = self.host.0.send(Msg::Unserved);
+        }
+    }
+
+    /// shoes and its configuration.
+    fn run_engine(&mut self, iface: Result<Iface, CoreError>) {
+        let engine = match self.engine.detect() {
+            Ok(engine @ EngineInfo::Ready { .. }) => engine,
+            Ok(other) => {
+                self.stop_engine();
+                return self.problem("shoes.not_ready", format_args!("{other:?}"));
+            }
+            Err(e) => {
+                self.stop_engine();
+                return self.problem("shoes.not_ready", e);
+            }
+        };
+        let tunnels = match self.block(self.core.tunnels()) {
+            Ok(tunnels) => tunnels,
+            Err(e) => return self.problem("shoes.core", e),
+        };
+        let links: BTreeMap<TunnelId, String> = tunnels
+            .into_iter()
+            .filter_map(|t| Some((t.id, t.link?.kernel)))
+            .collect();
+        let iface = match iface {
+            Ok(iface) => iface,
+            Err(e) => return self.problem("shoes.ndms", e),
+        };
+        let model = self.store.get().model.clone();
+        self.unavailable = model
+            .tunnels()
+            .into_iter()
+            .filter(|id| !links.contains_key(id))
+            .collect();
+        let config = match model.engine_config(
+            &links,
+            &iface.kernel,
+            &self.run_dir,
+            &self.data_dir,
+            &self.secret,
+        ) {
+            Ok(config) => config,
+            Err(e) => return self.problem("shoes.config", e),
+        };
+        let config = self.fit_cache(config);
+        let mut failed = false;
+        let again = self.clock_was_why();
+        if let Some(f) = self.failed.as_mut()
+            && f.config == config
+            && !again
+        {
+            // Another model can give the same configuration.
+            f.model = model.clone();
+            failed = true;
+        }
+        if self.starting {
+            self.dirty |= !failed;
+            return;
+        }
+        if failed {
+            if self.unread {
+                self.read_again();
+            } else {
+                self.last_error = None;
+                // The model that runs is served as ever.
+                if self.answered {
+                    self.follow_lists();
+                    self.sync_routes();
+                }
+            }
+            return;
+        }
+        if self.supervisor.is_none() {
+            let file = ConfigFile::in_dir(&self.run_dir);
+            match LaunchSpec::authorize(self.engine.executable(), file, &engine) {
+                Ok(spec) => self.supervisor = Some(Supervisor::new(spec, Arc::clone(&self.host))),
+                Err(e) => return self.problem("shoes.not_ready", e),
+            }
+        }
+        let supervisor = self.supervisor.as_mut().expect("made above");
+        // A running shoes has its own copy, which a restart of it reads again.
+        if supervisor.id().is_none()
+            && let Err(e) = write_choices(
+                &ConfigFile::in_dir(&self.run_dir).selections(),
+                &self.store.get().choices,
+            )
+        {
+            return self.problem("shoes.config", e);
+        }
+        self.tried_at = Some((self.now)());
+        match supervisor.apply(config.clone()) {
+            Ok(applied) => {
+                let waits = supervisor.waits();
+                // The same configuration can be made of another model.
+                self.sent.retain(|(sent, _)| *sent != config);
+                self.sent.push((config.clone(), model.clone()));
+                // What was said about another configuration is past.
+                self.wanted = Some((config, model));
+                self.failed = None;
+                if applied != Applied::Unchanged {
+                    self.not_kept = None;
+                }
+                match applied {
+                    Applied::Started => {
+                        // The stream ends with the shoes before.
+                        self.unfollow_lists();
+                        self.starting = true;
+                        self.answered = false;
+                        self.last_error = None;
+                    }
+                    Applied::Reloaded => self.last_error = None,
+                    // Running and settled, but its status was not read: read it
+                    // once more, on the reason that brought us here.
+                    Applied::Unchanged if !self.answered || self.unread => self.read_again(),
+                    // The line that ends the attempt is still to come.
+                    Applied::Unchanged if waits => {}
+                    Applied::Unchanged => {
+                        self.last_error = None;
+                        self.follow_lists();
+                        self.sync_routes();
+                    }
+                }
+            }
+            Err(e) => {
+                // A signal that was not delivered is sent again by the next try.
+                let again = matches!(e, ApplyError::Signal(_));
+                self.problem("shoes.config", e);
+                let why = self.last_error.clone();
+                self.failed = (!again).then_some(Failed { config, model, why });
+            }
+        }
+    }
+
+    /// `config` without its cache of the lists when the disk has no room for
+    /// one (B56). The space is looked at when the configuration is otherwise
+    /// another one, not on every event: the cache takes a restart to change.
+    fn fit_cache(&mut self, mut config: EngineConfig) -> EngineConfig {
+        let Some(dir) = config.rule_cache_dir.clone() else {
+            self.cache_space = None;
+            return config;
+        };
+        if self
+            .cache_space
+            .as_ref()
+            .is_none_or(|(seen, _)| *seen != config)
+        {
+            let short = rulelist::shortage(&dir);
+            if let Some(why) = &short {
+                log::warn(why);
+            }
+            self.cache_space = Some((config.clone(), short));
+        }
+        if self.cache_space.as_ref().is_some_and(|(_, s)| s.is_some()) {
+            config.rule_cache_dir = None;
+        }
+        config
+    }
+
+    /// The model that routes and lists follow: with a shoes that serves, the one
+    /// of the configuration it runs. The wanted one is that only when shoes is
+    /// known to have taken it (B45).
+    pub(super) fn model(&self) -> Model {
+        let runs = self.supervisor.as_ref().and_then(Supervisor::accepted);
+        let runs = runs.filter(|_| self.answered);
+        match runs.and_then(|runs| self.sent.iter().find(|(sent, _)| sent == runs)) {
+            Some((_, model)) => model.clone(),
+            None => self.store.get().model.clone(),
+        }
+    }
+
+    /// Routing goes on whatever comes of it; what had no answer is done on the next
+    /// reason to converge, what was refused by the next enable or start of the
+    /// module.
+    fn add_time_servers(&mut self) {
+        let added = self.block(ntp::add(&self.core, &self.store));
+        self.ntp_due = added.as_ref().is_err_and(ntp::unanswered);
+        let error = added.err().map(|e| LastError {
+            code: "shoes.ndms",
+            message: format!("the time servers were not added: {e}"),
+            rule_list: None,
+        });
+        if let Some(e) = &error
+            && self.ntp_error != error
+        {
+            log::warn(&e.message);
+        }
+        self.ntp_error = error;
+    }
+
+    /// Without the right (B68). Routing is off whatever comes of it: what stays
+    /// is recorded and removed on the next reason to converge.
+    pub(super) fn remove_time_servers(&mut self) {
+        self.ntp_due = false;
+        self.ntp_error = None;
+        if let Err(e) = self.block(ntp::remove(&self.core, &self.store)) {
+            log::warn(format_args!("the time servers were not removed: {e}"));
+        }
+    }
+}
