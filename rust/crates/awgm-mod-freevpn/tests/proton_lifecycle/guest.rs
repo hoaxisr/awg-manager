@@ -284,29 +284,15 @@ async fn proton_b53_b54_item14_official_guest_flow_persistent_cert_and_renew_fla
         } else if url.ends_with("/vpn/v1/certificate") {
             let mode = cert_mode_in.swap(0, Ordering::SeqCst);
             if mode == 1 {
-                return (
-                    401,
-                    json!({"Code": 401, "Error": "Invalid access token"}).to_string(),
-                );
+                return api_fail(401, 401, "Invalid access token");
             }
             if mode == 2 {
                 // П. 11: HTTP 400 с Code 10013 — НЕ 401: не должен вызывать /auth/v4/refresh и менять ключ.
-                return (
-                    400,
-                    json!({"Code": 10013, "Error": "bad request"}).to_string(),
-                );
+                return api_fail(400, 10013, "bad request");
             }
             let body: Value = serde_json::from_str(req["body"].as_str().unwrap()).unwrap();
             cert_bodies_in.lock().unwrap().push(body);
-            (
-                200,
-                json!({
-                    "Code": 1000,
-                    "ExpirationTime": 1_700_604_800i64,
-                    "RefreshTime": 1_700_518_400i64
-                })
-                .to_string(),
-            )
+            cert_ok(1_700_604_800i64, 1_700_518_400i64)
         } else if url.contains("/vpn/v1/logicals") {
             // Только v1 отдаёт `Status` и `Load` логического сервера; без `Tier=0` ответ впятеро больше.
             assert!(url.ends_with("/vpn/v1/logicals?Tier=0&WithEntriesForProtocols=WireGuardUDP"), "{url}");

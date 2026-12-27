@@ -183,10 +183,7 @@ async fn proton_core_write_releases_op_lock_and_busy_guard_returns_immediate_409
     {
         let mut h = H::with_clock("fv-p-busy-create", 1_700_000_000).await;
         let acct = sample_free_proton(119, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
         h.fake.rule("GET", "/tunnels", 200, json!([]));
         h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-p2hhhh"}));
         let mut core = SilentCore::install(&mut h);

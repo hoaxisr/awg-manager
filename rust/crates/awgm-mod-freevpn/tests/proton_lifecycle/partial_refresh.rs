@@ -19,10 +19,7 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
         let mut h = H::with_clock("fv-p-man-part-needkey", 1_700_600_100).await;
         let mut acct = sample_free_proton(144, 1_700_600_000, 1_700_513_600, 1_700_000_000);
         acct.need_key = "ключ больше не действует — нажмите «Сменить ключ»".to_owned();
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
         mock_pppoe0_wan(&h);
 
         let cert_calls = Arc::new(AtomicUsize::new(0));
@@ -34,34 +31,13 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/vpn/v1/certificate") {
                 cert_in.fetch_add(1, Ordering::SeqCst);
-                (
-                    200,
-                    json!({
-                        "Code": 1000,
-                        "ExpirationTime": 1_701_200_000i64,
-                        "RefreshTime": 1_701_100_000i64
-                    })
-                    .to_string(),
-                )
+                cert_ok(1_701_200_000i64, 1_701_100_000i64)
             } else if url.contains("/vpn/v1/logicals") {
                 let n = log_in.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
-                    (503, json!({"Code": 503, "Error": "logicals down"}).to_string())
+                    api_fail(503, 503, "logicals down")
                 } else {
-                    (
-                        200,
-                        sample_logicals_json(&[(
-                            "CH-FREE#9",
-                            "CH",
-                            "Zurich",
-                            5,
-                            0,
-                            1,
-                            "203.0.113.99",
-                            &k9,
-                            1,
-                        )]),
-                    )
+                    ch_logicals(&k9)
                 }
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -106,10 +82,7 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
         );
 
         // По следующей целевой причине WAN воркер догружает только /logicals и снимает ошибку.
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("PPPoE0");
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
         let _ = h.wait_worker_idle().await;
         assert_eq!(
@@ -128,10 +101,7 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
     {
         let mut h = H::with_clock("fv-p-man-part-renfail", 1_700_600_100).await;
         let acct = sample_free_proton(145, 1_700_600_000, 1_700_513_600, 1_700_000_000);
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
         mock_pppoe0_wan(&h);
 
         let cert_calls = Arc::new(AtomicUsize::new(0));
@@ -144,37 +114,16 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
             if url.ends_with("/vpn/v1/certificate") {
                 let n = cert_in.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
-                    (503, json!({"Code": 503, "Error": "cert offline"}).to_string())
+                    api_fail(503, 503, "cert offline")
                 } else {
-                    (
-                        200,
-                        json!({
-                            "Code": 1000,
-                            "ExpirationTime": 1_701_200_000i64,
-                            "RefreshTime": 1_701_100_000i64
-                        })
-                        .to_string(),
-                    )
+                    cert_ok(1_701_200_000i64, 1_701_100_000i64)
                 }
             } else if url.contains("/vpn/v1/logicals") {
                 let n = log_in.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
-                    (503, json!({"Code": 503, "Error": "logicals offline"}).to_string())
+                    api_fail(503, 503, "logicals offline")
                 } else {
-                    (
-                        200,
-                        sample_logicals_json(&[(
-                            "CH-FREE#9",
-                            "CH",
-                            "Zurich",
-                            5,
-                            0,
-                            1,
-                            "203.0.113.99",
-                            &k9,
-                            1,
-                        )]),
-                    )
+                    ch_logicals(&k9)
                 }
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -212,10 +161,7 @@ async fn proton_manual_partial_refresh_updates_state_code_invalidation_and_auto_
         );
 
         // Целевое событие WAN догружает только /logicals и очищает состояние ошибки.
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("PPPoE0");
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
         let _ = h.wait_worker_idle().await;
         assert_eq!((cert_calls.load(Ordering::SeqCst), log_calls.load(Ordering::SeqCst)), (2, 2));

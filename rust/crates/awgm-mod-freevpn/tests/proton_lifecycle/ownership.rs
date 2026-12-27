@@ -28,26 +28,9 @@ async fn proton_item1_custom_to_free_and_foreign_server_not_added() {
                         .to_string(),
                 )
             } else if url.ends_with("/vpn/v1/certificate") {
-                (
-                    200,
-                    json!({"Code": 1000, "ExpirationTime": 1_700_600_000i64, "RefreshTime": 1_700_510_000i64})
-                        .to_string(),
-                )
+                cert_ok(1_700_600_000i64, 1_700_510_000i64)
             } else if url.contains("/vpn/v1/logicals") {
-                (
-                    200,
-                    sample_logicals_json(&[(
-                        "NL-FREE#1",
-                        "NL",
-                        "Amsterdam",
-                        15,
-                        0,
-                        1,
-                        "203.0.113.10",
-                        &k_free_in,
-                        1,
-                    )]),
-                )
+                nl_logicals(15, &k_free_in)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -173,16 +156,9 @@ async fn proton_item1_custom_to_free_and_foreign_server_not_added() {
         let _fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/vpn/v1/certificate") {
-                (
-                    200,
-                    json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64})
-                        .to_string(),
-                )
+                cert_ok(1_700_700_000i64, 1_700_600_000i64)
             } else if url.contains("/vpn/v1/logicals") {
-                (
-                    200,
-                    sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]),
-                )
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -218,10 +194,7 @@ async fn proton_item13_tunnel_ownership_server_retention_second_tunnel_and_is_pr
         let (_, old_pub) = keypair_from_secret_bytes([22u8; 32]);
         let cur_pub = acct.public_key.clone();
         acct.old_keys = vec![old_pub.clone()];
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
         h.fake.rule(
             "GET",
             "/tunnels",
@@ -268,10 +241,7 @@ async fn proton_item13_tunnel_ownership_server_retention_second_tunnel_and_is_pr
         let mut h = H::with_clock("fv-p-item13", 1_700_000_000).await;
         let initial = sample_free_proton(21, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let pub_key = initial.public_key.clone();
-        h.seed(&ModuleData {
-                proton: Some(initial),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, initial);
 
         let refresh_round = Arc::new(AtomicUsize::new(0));
         let round_in = refresh_round.clone();
@@ -280,11 +250,7 @@ async fn proton_item13_tunnel_ownership_server_retention_second_tunnel_and_is_pr
         let _fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/vpn/v1/certificate") {
-                (
-                    200,
-                    json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64})
-                        .to_string(),
-                )
+                cert_ok(1_700_700_000i64, 1_700_600_000i64)
             } else if url.contains("/vpn/v1/logicals") {
                 let n = round_in.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
@@ -457,7 +423,7 @@ async fn proton_failed_checks_are_not_a_reason() {
     h.fake.rule("GET", "/tunnels", 200, json!([tunnel]));
     let data = ModuleData { owned: vec![id.to_owned()], proton: Some(acct), ..ModuleData::default() };
     h.seed(&data);
-    let fs = FetchServer::install(&mut h, |_| (503, json!({"Code": 503, "Error": "offline"}).to_string()));
+    let fs = FetchServer::install(&mut h, |_| api_fail(503, 503, "offline"));
     let mut ev_rx = h.hits("POST", "/events");
     let m = h.started().await;
     h.wait_worker_pass(1).await;

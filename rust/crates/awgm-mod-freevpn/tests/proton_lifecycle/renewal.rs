@@ -42,19 +42,12 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         let fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if online_in.load(Ordering::SeqCst) == 0 {
-                return (503, json!({"Code": 503, "Error": "offline"}).to_string());
+                return api_fail(503, 503, "offline");
             }
             if url.ends_with("/vpn/v1/certificate") {
-                (
-                    200,
-                    json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64})
-                        .to_string(),
-                )
+                cert_ok(1_701_200_000i64, 1_701_100_000i64)
             } else if url.contains("/vpn/v1/logicals") {
-                (
-                    200,
-                    sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 20, 0, 1, "203.0.113.10", &k1, 1)]),
-                )
+                nl_logicals(20, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -122,10 +115,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
 
         // П. 4: посторонние интерфейсы и чужой туннель НЕ являются причиной повтора.
         online.store(1, Ordering::SeqCst);
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "Bridge0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("Bridge0");
         h.fake.emit(CoreEvent::IfaceChanged {
             id: "Wireguard7".to_owned(),
             hook: HookName::IfLayerChanged,
@@ -134,9 +124,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
             id: "WifiMaster0/AccessPoint0".to_owned(),
             hook: HookName::IfCreated,
         });
-        h.fake.emit(CoreEvent::TunnelChanged {
-            id: "t-other7".parse::<TunnelId>().unwrap(),
-        });
+        h.tunnel_changed("t-other7");
         wait_event_reason(&mut ev_rx, "tunnel_changed").await;
         // Принудительно прокручиваем проход воркера без новой причины: если фильтр сломан
         // и успел увеличить `reason_seq`, лишний запрос к API гарантированно уйдёт здесь.
@@ -148,10 +136,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         );
 
         // Реальный WAN (`PPPoE0`): автопродление повторяется ровно один раз и проходит.
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("PPPoE0");
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
         let (_, st2) = h.get("/api/m/freevpn/state").await;
         assert_eq!(st2["proton"]["expired"], false);
@@ -203,19 +188,12 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         let fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if online_in.load(Ordering::SeqCst) == 0 {
-                return (503, json!({"Code": 503, "Error": "route down"}).to_string());
+                return api_fail(503, 503, "route down");
             }
             if url.ends_with("/vpn/v1/certificate") {
-                (
-                    200,
-                    json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64})
-                        .to_string(),
-                )
+                cert_ok(1_701_200_000i64, 1_701_100_000i64)
             } else if url.contains("/vpn/v1/logicals") {
-                (
-                    200,
-                    sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 20, 0, 1, "203.0.113.10", &k1, 1)]),
-                )
+                nl_logicals(20, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -229,26 +207,15 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
 
         // При заданном `warpApiRoute = opkgtun0` события WAN `PPPoE0` и чужого `OpkgTun7` игнорируются.
         online.store(1, Ordering::SeqCst);
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "OpkgTun7".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
-        h.fake.emit(CoreEvent::TunnelChanged {
-            id: "t-other7".parse::<TunnelId>().unwrap(),
-        });
+        h.iface_changed("PPPoE0");
+        h.iface_changed("OpkgTun7");
+        h.tunnel_changed("t-other7");
         wait_event_reason(&mut ev_rx, "tunnel_changed").await;
         let _ = h.nudge_proton_worker().await;
         assert_eq!(fs.calls().len(), 1);
 
         // Подъём NDMS-интерфейса выбранного маршрута (`OpkgTun0` -> `opkgtun0`) запускает повтор.
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "OpkgTun0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("OpkgTun0");
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -258,19 +225,16 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
     {
         let mut h = H::with_clock("fv-p-item15b", 1_700_600_100).await;
         let dead_acct = sample_free_proton(32, 1_700_600_000, 1_700_513_600, 1_700_000_000);
-        h.seed(&ModuleData {
-                proton: Some(dead_acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, dead_acct);
 
         let fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/vpn/v1/certificate") {
-                (401, json!({"Code": 401, "Error": "expired session"}).to_string())
+                api_fail(401, 401, "expired session")
             } else if url.ends_with("/auth/v4/refresh") {
-                (400, json!({"Code": 10013, "Error": "invalid refresh token"}).to_string())
+                api_fail(400, 10013, "invalid refresh token")
             } else if url.ends_with("/auth/v4/sessions") {
-                (503, json!({"Code": 503, "Error": "guest service down"}).to_string())
+                api_fail(503, 503, "guest service down")
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -287,10 +251,7 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
         assert!(!disk.proton.unwrap().need_key.is_empty());
 
         // Даём `IfaceChanged` и `CoreEvent::Connected` и ЖДЁМ полного окончания прохода `proton_worker`.
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("PPPoE0");
         h.fake.emit(CoreEvent::Connected {
             core_version: awgm_proto::VERSION.to_owned(),
             instance_id: "fake".to_owned(),
@@ -344,16 +305,12 @@ async fn proton_item15_expired_key_retry_filters_no_timer_retry_and_need_key_sto
                             .to_string(),
                     )
                 } else {
-                    (
-                        200,
-                        json!({"Code": 1000, "ExpirationTime": 1_700_900_000i64, "RefreshTime": 1_700_810_000i64})
-                            .to_string(),
-                    )
+                    cert_ok(1_700_900_000i64, 1_700_810_000i64)
                 }
             } else if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
                 (200, json!({"Code": 1000, "UID": "u-c2500", "AccessToken": "a-c2500", "RefreshToken": "r-c2500"}).to_string())
             } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -377,10 +334,7 @@ async fn proton_item15_one_shot_deadline_fires_once_and_no_24h_server_ttl() {
     let expires_at = now + 86_400;
     let mut h = H::with_clock("fv-p-deadline", now).await;
     let acct = sample_free_proton(71, expires_at, refresh_at, now - 48 * 3600);
-    h.seed(&ModuleData {
-            proton: Some(acct),
-            ..ModuleData::default()
-        });
+    seed_proton(&h, acct);
 
     let cert_calls = Arc::new(AtomicUsize::new(0));
     let cert_calls_in = cert_calls.clone();
@@ -393,20 +347,9 @@ async fn proton_item15_one_shot_deadline_fires_once_and_no_24h_server_ttl() {
             assert_eq!(body["Mode"], "persistent");
             assert_eq!(body["Duration"], PROTON_CERT_DURATION);
             assert_eq!(body["Renew"], true);
-            (
-                200,
-                json!({
-                    "Code": 1000,
-                    "ExpirationTime": expires_at + 7 * 86_400,
-                    "RefreshTime": expires_at + 6 * 86_400
-                })
-                .to_string(),
-            )
+            cert_ok(expires_at + 7 * 86_400, expires_at + 6 * 86_400)
         } else if url.contains("/vpn/v1/logicals") {
-            (
-                200,
-                sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 12, 0, 1, "203.0.113.10", &k1, 1)]),
-            )
+            nl_logicals(12, &k1)
         } else {
             panic!("неожиданный запрос: {req}");
         }
@@ -418,10 +361,7 @@ async fn proton_item15_one_shot_deadline_fires_once_and_no_24h_server_ttl() {
     let p1 = h.wait_worker_pass(1).await;
 
     // Даже при `IfaceChanged` и `Connected` до `certRefreshUnix` 48-часовой список серверов не запускает обновление.
-    h.fake.emit(CoreEvent::IfaceChanged {
-        id: "PPPoE0".to_owned(),
-        hook: HookName::IfIpChanged,
-    });
+    h.iface_changed("PPPoE0");
     h.fake.emit(CoreEvent::Connected {
         core_version: awgm_proto::VERSION.to_owned(),
         instance_id: "fake".to_owned(),
@@ -509,17 +449,9 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/vpn/v1/certificate") {
                 cert_calls_in.fetch_add(1, Ordering::SeqCst);
-                (
-                    200,
-                    json!({
-                        "Code": 1000,
-                        "ExpirationTime": now + 3_600,
-                        "RefreshTime": now - 10
-                    })
-                    .to_string(),
-                )
+                cert_ok(now + 3_600, now - 10)
             } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -590,17 +522,9 @@ async fn proton_b58_no_repeat_loop_when_refresh_time_not_in_future_and_clock_ahe
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/vpn/v1/certificate") {
                 cert_calls_in.fetch_add(1, Ordering::SeqCst);
-                (
-                    200,
-                    json!({
-                        "Code": 1000,
-                        "ExpirationTime": now - 500,
-                        "RefreshTime": now - 1500
-                    })
-                    .to_string(),
-                )
+                cert_ok(now - 500, now - 1500)
             } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -654,15 +578,12 @@ async fn proton_b56_refresh_status_classification_and_strict_code_1000() {
         let mut h = H::with_clock(&format!("fv-p-cls-{refresh_status}"), 1_700_000_000).await;
         let acct = sample_free_proton(75, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let orig_pub = acct.public_key.clone();
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
 
         let fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/vpn/v1/certificate") {
-                (401, json!({"Code": 401, "Error": "expired token"}).to_string())
+                api_fail(401, 401, "expired token")
             } else if url.ends_with("/auth/v4/refresh") {
                 (
                     refresh_status,
@@ -688,14 +609,11 @@ async fn proton_b56_refresh_status_classification_and_strict_code_1000() {
     let mut h = H::with_clock("fv-p-code1000", 1_700_000_000).await;
     let mut acct = sample_free_proton(76, 1_700_600_000, 1_700_500_000, 1_700_000_000);
     acct.need_key = "требуется смена ключа".to_owned();
-    h.seed(&ModuleData {
-            proton: Some(acct),
-            ..ModuleData::default()
-        });
+    seed_proton(&h, acct);
     let _fs = FetchServer::install(&mut h, |req| {
         let url = req["url"].as_str().unwrap_or("");
         if url.ends_with("/vpn/v1/certificate") {
-            (200, json!({"Code": 1001, "Error": "multi"}).to_string())
+            api_fail(200, 1001, "multi")
         } else {
             panic!("неожиданный запрос: {req}");
         }

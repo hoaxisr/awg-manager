@@ -17,16 +17,13 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         let mut h = H::with_clock("fv-p-f11-savefail", 1_700_000_000).await;
         let orig = sample_free_proton(101, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let orig_pub = orig.public_key.clone();
-        h.seed(&ModuleData {
-                proton: Some(orig),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, orig);
         let _fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
                 (200, json!({"Code": 1000, "UID": "u-sf", "AccessToken": "at-sf", "RefreshToken": "rt-sf"}).to_string())
             } else if url.ends_with("/vpn/v1/certificate") {
-                (200, json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_610_000i64}).to_string())
+                cert_ok(1_700_700_000i64, 1_700_610_000i64)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -76,7 +73,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
             if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
                 (200, json!({"Code": 1000, "UID": "u-sw", "AccessToken": "at-sw", "RefreshToken": "rt-sw"}).to_string())
             } else if url.ends_with("/vpn/v1/certificate") {
-                (200, json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_610_000i64}).to_string())
+                cert_ok(1_700_700_000i64, 1_700_610_000i64)
             } else if url.contains("/vpn/v1/logicals") {
                 (
                     200,
@@ -292,10 +289,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
 
         // Удаляем чужой туннель и подаём WAN: воркер сам регистрирует новый ключ и переводит `t-p2ded2`.
         h.fake.rule("GET", "/tunnels", 200, json!([own_json]));
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("PPPoE0");
         wait_event_reason(&mut ev_rx, "proton_connected").await;
         let (_, st_done) = h.get("/api/m/freevpn/state").await;
         assert_ne!(st_done["proton"]["publicKey"], old_pub);
@@ -315,15 +309,11 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
     //    не теряется и запускает повтор сразу после завершения текущей попытки.
     {
         let mut h = H::with_clock("fv-p-f11-during", 1_700_600_100).await;
-        h.seed(&ModuleData {
-                proton: Some(sample_free_proton(
+        seed_proton(&h, sample_free_proton(
                     108,
                     1_700_600_000,
                     1_700_513_600,
-                    1_700_000_000,
-                )),
-                ..ModuleData::default()
-            });
+                    1_700_000_000,));
         mock_pppoe0_wan(&h);
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
@@ -339,12 +329,12 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
                 if n == 0 {
                     let _ = entered_tx.send(());
                     gate_in.wait();
-                    (503, json!({"Code": 503, "Error": "transient"}).to_string())
+                    api_fail(503, 503, "transient")
                 } else {
-                    (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}).to_string())
+                    cert_ok(1_701_200_000i64, 1_701_100_000i64)
                 }
             } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -356,10 +346,7 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         recv_timeout(&mut entered_rx, "вход в первую попытку продления").await;
 
         // Во время идущей попытки приходит WAN: `reason_seq` увеличивается до возврата 503.
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("PPPoE0");
         // Убеждаемся, что `event_worker` обработал `IfaceChanged` (FIFO за ним `TunnelDeleted`).
         h.fake.emit(CoreEvent::TunnelDeleted {
             id: "t-p2rta2".parse::<TunnelId>().unwrap(),
@@ -411,14 +398,8 @@ async fn proton_f11_2x_parity_connect_save_fail_switch_finish_import_move_freed_
         // (`IfaceChanged` не берёт `op_lock`; два `IfaceChanged` подряд гарантируют, что к моменту
         // второго `GET /ndms/interfaces` первый уже завершил `note_reason_and_wake()`.)
         let mut ndms_hit = h.hits("GET", "/ndms/interfaces");
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("PPPoE0");
+        h.iface_changed("PPPoE0");
         recv_timeout(&mut ndms_hit, "первый IfaceChanged во время PUT").await;
         recv_timeout(&mut ndms_hit, "второй IfaceChanged (первый уже вызвал wake)").await;
 

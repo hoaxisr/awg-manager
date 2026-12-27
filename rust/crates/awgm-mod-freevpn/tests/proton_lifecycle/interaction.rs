@@ -39,7 +39,7 @@ async fn proton_item16_down_server_fallback_and_delete_clears_bindings() {
         if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
             (200, json!({"Code": 1000, "UID": "u-df", "AccessToken": "a-df", "RefreshToken": "r-df"}).to_string())
         } else if url.ends_with("/vpn/v1/certificate") {
-            (200, json!({"Code": 1000, "ExpirationTime": 1_700_800_000i64, "RefreshTime": 1_700_710_000i64}).to_string())
+            cert_ok(1_700_800_000i64, 1_700_710_000i64)
         } else if url.contains("/vpn/v1/logicals") {
             (
                 200,
@@ -103,7 +103,7 @@ pub(super) fn dead_session(new: &'static str) -> impl Fn(&Value) -> (u16, String
         } else if url.ends_with("/vpn/v1/certificate") && uid.strip_prefix("uid-") == Some(new) {
             (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}))
         } else if url.contains("/vpn/v1/logicals") {
-            return (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]));
+            return nl_logicals(10, &k1);
         } else {
             panic!("неожиданный запрос: {req}");
         };
@@ -418,30 +418,9 @@ async fn proton_scanner_interaction_target_isolation_and_shared_fetch_queue() {
             let res = if url.ends_with("/vpn/v1/certificate") {
                 let _ = cert_tx.send(());
                 cert_gate_in.wait();
-                (
-                    200,
-                    json!({
-                        "Code": 1000,
-                        "ExpirationTime": now + 86_400,
-                        "RefreshTime": now + 43_200
-                    })
-                    .to_string(),
-                )
+                cert_ok(now + 86_400, now + 43_200)
             } else if url.contains("/vpn/v1/logicals") {
-                (
-                    200,
-                    sample_logicals_json(&[(
-                        "NL-FREE#1",
-                        "NL",
-                        "Amsterdam",
-                        10,
-                        0,
-                        1,
-                        "203.0.113.10",
-                        &k1,
-                        1,
-                    )]),
-                )
+                nl_logicals(10, &k1)
             } else if url.ends_with("/reg") {
                 (
                     200,

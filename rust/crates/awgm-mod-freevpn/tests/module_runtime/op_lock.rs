@@ -141,9 +141,7 @@ async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
 
     // Шлём TunnelChanged и рвём поток событий: цикл /events обязан переподключиться
     // новым GET /events пока op_lock всё ещё захвачен, а converge обязан ждать op_lock.
-    h.fake.emit(CoreEvent::TunnelChanged {
-        id: "t-newaaa".parse::<TunnelId>().unwrap(),
-    });
+    h.tunnel_changed("t-newaaa");
     h.fake.drop_events();
     recv_timeout(
         &mut get_events_hits,

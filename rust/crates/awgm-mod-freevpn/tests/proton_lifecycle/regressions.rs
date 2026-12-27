@@ -108,10 +108,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         // Пока идёт `get-warp`, сдвигаем часы и будим воркер: шаг 2 регистрирует новый ключ,
         // публикует `proton_connected` и ОТПУСКАЕТ `proton_lock` до ожидания `get-warp`.
         h.set_clock(1_700_550_000);
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("PPPoE0");
         wait_event_reason(&mut ev_rx, "proton_connected").await;
         assert_eq!(
             req_count(&h, "PUT", "/tunnels"),
@@ -171,10 +168,10 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let _fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if online_in.load(Ordering::SeqCst) == 0 {
-                return (503, json!({"Code": 503, "Error": "offline"}).to_string());
+                return api_fail(503, 503, "offline");
             }
             if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -190,10 +187,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         // Пока идёт `get-warp`, приходит WAN: `refresh_proton` загружает `/logicals` и публикует
         // `proton_refreshed`, НО не трогает ядро (`PUT == 0`) и отпускает `proton_lock`.
         online.store(1, Ordering::SeqCst);
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("PPPoE0");
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
         assert_eq!(req_count(&h, "PUT", "/tunnels"), 0);
         let (s_fast, v_fast) = tokio::time::timeout(
@@ -312,9 +306,9 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
                 (200, json!({"Code": 1000, "UID": "u-man", "AccessToken": "a-man", "RefreshToken": "r-man"}).to_string())
             } else if url.ends_with("/vpn/v1/certificate") {
-                (200, json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64}).to_string())
+                cert_ok(1_700_700_000i64, 1_700_600_000i64)
             } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -344,10 +338,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let mut h = H::with_clock("fv-p-part-log", 1_700_600_100).await;
         let acct = sample_free_proton(130, 1_700_600_000, 1_700_513_600, 1_700_000_000);
         assert!(!acct.servers.is_empty());
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
         mock_pppoe0_wan(&h);
 
         let cert_calls = Arc::new(AtomicUsize::new(0));
@@ -359,30 +350,13 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/vpn/v1/certificate") {
                 cert_in.fetch_add(1, Ordering::SeqCst);
-                (
-                    200,
-                    json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64})
-                        .to_string(),
-                )
+                cert_ok(1_701_200_000i64, 1_701_100_000i64)
             } else if url.contains("/vpn/v1/logicals") {
                 let n = log_in.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
-                    (503, json!({"Code": 503, "Error": "logicals down"}).to_string())
+                    api_fail(503, 503, "logicals down")
                 } else {
-                    (
-                        200,
-                        sample_logicals_json(&[(
-                            "CH-FREE#9",
-                            "CH",
-                            "Zurich",
-                            5,
-                            0,
-                            1,
-                            "203.0.113.99",
-                            &k9,
-                            1,
-                        )]),
-                    )
+                    ch_logicals(&k9)
                 }
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -411,10 +385,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         assert_eq!(st_mid["proton"]["certExpiresUnix"], 1_701_200_000i64);
 
         // По следующей причине WAN воркер догружает только `/logicals` и снимает `protonError`.
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("PPPoE0");
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
         let _ = h.wait_worker_idle().await;
         assert_eq!(
@@ -439,10 +410,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let mut h = H::with_clock("fv-p-needkey-rst", 1_700_600_100).await;
         let mut acct = sample_free_proton(131, 1_700_600_000, 1_700_513_600, 1_700_000_000);
         acct.need_key = "ключ больше не действует — нажмите «Сменить ключ»".to_owned();
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
         mock_pppoe0_wan(&h);
         let fs = FetchServer::install(&mut h, move |req| {
             panic!("при needKey на диске после перезапуска запросов быть не должно: {req}");
@@ -456,10 +424,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             "ключ больше не действует — нажмите «Сменить ключ»"
         );
         assert_eq!(st["protonErrorCode"], PROTON_ERR_NEED_KEY);
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("PPPoE0");
         h.fake.emit(CoreEvent::Connected {
             core_version: awgm_proto::VERSION.to_owned(),
             instance_id: "fake".to_owned(),
@@ -474,20 +439,16 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
     // пропускается без угадывания имени WAN по префиксу.
     {
         let mut h = H::with_clock("fv-p-no-wan-guess", 1_700_600_100).await;
-        h.seed(&ModuleData {
-                proton: Some(sample_free_proton(
+        seed_proton(&h, sample_free_proton(
                     132,
                     1_700_600_000,
                     1_700_513_600,
-                    1_700_000_000,
-                )),
-                ..ModuleData::default()
-            });
+                    1_700_000_000,));
         let online = Arc::new(AtomicUsize::new(0));
         let online_in = online.clone();
         let fs = FetchServer::install(&mut h, move |_req| {
             if online_in.load(Ordering::SeqCst) == 0 {
-                (503, json!({"Code": 503, "Error": "offline"}).to_string())
+                api_fail(503, 503, "offline")
             } else {
                 panic!("при недоступном ядре IfaceChanged PPPoE0 не должен будить повтор");
             }
@@ -503,14 +464,8 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         online.store(1, Ordering::SeqCst);
         h.fake.rule("GET", "/tunnels", 500, json!({"code": "internal", "message": "down"}));
         let mut tun_hits = h.hits("GET", "/tunnels");
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("PPPoE0");
+        h.iface_changed("PPPoE0");
         recv_timeout(&mut tun_hits, "первый IfaceChanged при 500 /tunnels").await;
         recv_timeout(&mut tun_hits, "второй IfaceChanged (первый уже обработан)").await;
         let _ = h.nudge_proton_worker().await;
@@ -555,9 +510,9 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             } else if url.ends_with("/vpn/v1/certificate") {
                 let _ = cert_tx.send(());
                 gate_in.wait();
-                (200, json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64}).to_string())
+                cert_ok(1_700_700_000i64, 1_700_600_000i64)
             } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -645,16 +600,12 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         let fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if online_in.load(Ordering::SeqCst) == 0 {
-                return (503, json!({"Code": 503, "Error": "offline"}).to_string());
+                return api_fail(503, 503, "offline");
             }
             if url.ends_with("/vpn/v1/certificate") {
-                (
-                    200,
-                    json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64})
-                        .to_string(),
-                )
+                cert_ok(1_701_200_000i64, 1_701_100_000i64)
             } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }

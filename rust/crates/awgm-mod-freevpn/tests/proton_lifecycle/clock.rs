@@ -62,16 +62,9 @@ async fn proton_review_8032794573_real_clock_timerfd_and_parser_edges() {
             if url.ends_with("/vpn/v1/certificate") {
                 cert_in.fetch_add(1, Ordering::SeqCst);
                 let exp = *new_exp_in.lock().unwrap();
-                (
-                    200,
-                    json!({"Code": 1000, "ExpirationTime": exp, "RefreshTime": exp - 86_400})
-                        .to_string(),
-                )
+                cert_ok(exp, exp - 86_400)
             } else if url.contains("/vpn/v1/logicals") {
-                (
-                    200,
-                    sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]),
-                )
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -83,10 +76,7 @@ async fn proton_review_8032794573_real_clock_timerfd_and_parser_edges() {
         let new_exp = now_real + 604_800;
         *new_exp_box.lock().unwrap() = new_exp;
         let acct = sample_free_proton(134, now_real + 3600, now_real + 2, now_real);
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
 
         let mut ev_rx = h.hits("POST", "/events");
         let m = h.started().await;
@@ -119,14 +109,11 @@ async fn proton_review_8032794573_real_clock_timerfd_and_parser_edges() {
     {
         let mut h = H::with_clock("fv-p-code401-200", 1_700_000_000).await;
         let acct = sample_free_proton(135, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
         let fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/vpn/v1/certificate") {
-                (200, json!({"Code": 401, "Error": "code 401 with http 200"}).to_string())
+                api_fail(200, 401, "code 401 with http 200")
             } else {
                 panic!("при HTTP 200 + Code 401 не должен вызываться {url}");
             }
@@ -198,10 +185,7 @@ async fn proton_review_8066167843_mask_clock_ahead_fdinfo_and_error_codes() {
         let h = H::with_clock(&format!("fv-p-mask-{case_name}"), 1_700_000_000).await;
         let acct = sample_free_proton(142, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let pub_k = acct.public_key.clone();
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
         h.fake.rule("GET", "/tunnels", 200, json!([]));
         h.fake.rule("POST", "/tunnels", 201, json!({"id": tunnel_id}));
 
@@ -268,10 +252,7 @@ async fn proton_review_8066167843_mask_clock_ahead_fdinfo_and_error_codes() {
     {
         let mut h = H::with_clock("fv-p-clock-ahead-reset", 1_700_550_000).await;
         let acct = sample_free_proton(143, 1_700_586_400, 1_700_500_000, 1_700_000_000);
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
 
         let cert_calls = Arc::new(AtomicUsize::new(0));
         let cert_in = cert_calls.clone();
@@ -281,33 +262,12 @@ async fn proton_review_8066167843_mask_clock_ahead_fdinfo_and_error_codes() {
             if url.ends_with("/vpn/v1/certificate") {
                 let n = cert_in.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
-                    (503, json!({"Code": 503, "Error": "temporarily offline"}).to_string())
+                    api_fail(503, 503, "temporarily offline")
                 } else {
-                    (
-                        200,
-                        json!({
-                            "Code": 1000,
-                            "ExpirationTime": 1_701_200_000i64,
-                            "RefreshTime": 1_701_100_000i64
-                        })
-                        .to_string(),
-                    )
+                    cert_ok(1_701_200_000i64, 1_701_100_000i64)
                 }
             } else if url.contains("/vpn/v1/logicals") {
-                (
-                    200,
-                    sample_logicals_json(&[(
-                        "NL-FREE#1",
-                        "NL",
-                        "Amsterdam",
-                        10,
-                        0,
-                        1,
-                        "203.0.113.10",
-                        &k1,
-                        1,
-                    )]),
-                )
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }

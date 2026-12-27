@@ -10,10 +10,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
     let mut h = H::with_clock("fv-p-places", 1_700_000_000).await;
     let init_acct = sample_free_proton(111, 1_700_600_000, 1_700_500_000, 1_700_000_000);
     let init_pub = init_acct.public_key.clone();
-    h.seed(&ModuleData {
-            proton: Some(init_acct),
-            ..ModuleData::default()
-        });
+    seed_proton(&h, init_acct);
     h.fake.rule("GET", "/tunnels", 200, json!([]));
     h.fake.rule("POST", "/tunnels", 201, json!({"id": "t-p2aaaa"}));
     h.fake.rule("PUT", "/tunnels/", 204, Value::Null);
@@ -28,11 +25,7 @@ async fn proton_places_written_on_create_swap_rotate_import_and_hidden_on_extern
                     .to_string(),
             )
         } else if url.ends_with("/vpn/v1/certificate") {
-            (
-                200,
-                json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64})
-                    .to_string(),
-            )
+            cert_ok(1_700_700_000i64, 1_700_600_000i64)
         } else if url.contains("/vpn/v1/logicals") {
             // Прежний Tokyo отмечен `down`, остаётся New York (длинный город с пробелом).
             (
@@ -208,10 +201,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
         let h = H::with_clock(&format!("fv-p-cr5xx-{case_name}"), 1_700_000_000).await;
         let acct = sample_free_proton(113, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let pub_k = acct.public_key.clone();
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
         h.fake.rule("GET", "/tunnels", 200, json!([]));
         h.fake.rule(
             "POST",
@@ -490,11 +480,7 @@ async fn proton_outcome_unknown_readback_on_create_swap_and_key_move() {
                         .to_string(),
                 )
             } else if url.ends_with("/vpn/v1/certificate") {
-                (
-                    200,
-                    json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_600_000i64})
-                        .to_string(),
-                )
+                cert_ok(1_700_700_000i64, 1_700_600_000i64)
             } else if url.contains("/vpn/v1/logicals") {
                 (
                     200,

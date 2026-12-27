@@ -167,3 +167,30 @@ pub(super) fn other_running_tunnel_json(id: &str) -> Value {
         0,
     )
 }
+
+/// Затравка: в файле данных только учётная запись ProtonVPN.
+pub(super) fn seed_proton(h: &H, account: ProtonAccount) {
+    h.seed(&ModuleData { proton: Some(account), ..ModuleData::default() });
+}
+
+/// Ответ `/vpn/v1/certificate` со сроками сертификата.
+pub(super) fn cert_ok(expires: i64, refresh: i64) -> (u16, String) {
+    (200, json!({"Code": 1000, "ExpirationTime": expires, "RefreshTime": refresh}).to_string())
+}
+
+/// Отказ API ProtonVPN.
+pub(super) fn api_fail(status: u16, code: u32, error: &str) -> (u16, String) {
+    (status, json!({"Code": code, "Error": error}).to_string())
+}
+
+/// Список из одного сервера `NL-FREE#1` на ключе `key`.
+pub(super) fn nl_logicals(load: u32, key: &str) -> (u16, String) {
+    let row = ("NL-FREE#1", "NL", "Amsterdam", load, 0, 1, "203.0.113.10", key, 1);
+    (200, sample_logicals_json(&[row]))
+}
+
+/// Новый список: один сервер `CH-FREE#9`.
+pub(super) fn ch_logicals(key: &str) -> (u16, String) {
+    let row = ("CH-FREE#9", "CH", "Zurich", 5, 0, 1, "203.0.113.99", key, 1);
+    (200, sample_logicals_json(&[row]))
+}

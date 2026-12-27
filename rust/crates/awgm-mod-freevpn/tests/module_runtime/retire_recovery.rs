@@ -80,9 +80,7 @@ async fn freevpn_failed_delete_abandoned_retire_route_and_stop_recovery() {
 
         // Сеть восстановилась: событие TunnelChanged запускает converge -> reconcile_pending_create -> run_retire_worker.
         allow_delete.store(true, Ordering::SeqCst);
-        h.fake.emit(CoreEvent::TunnelChanged {
-            id: "t-aaaaaa".parse::<TunnelId>().unwrap(),
-        });
+        h.tunnel_changed("t-aaaaaa");
         let del_req = recv_timeout(&mut del_ok_rx, "повторный DELETE /reg/faildel-1").await;
         assert_eq!(del_req["interface"], "opkgtun3");
         assert_eq!(del_req["dns"], json!(["1.1.1.1"]));

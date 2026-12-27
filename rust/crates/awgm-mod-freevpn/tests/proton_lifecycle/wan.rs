@@ -67,10 +67,10 @@ async fn proton_f1_custom_to_free_logicals_fail_keeps_old_keys_until_free_list_l
         if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
             (200, json!({"Code": 1000, "UID": "u-f1", "AccessToken": "at-f1", "RefreshToken": "rt-f1"}).to_string())
         } else if url.ends_with("/vpn/v1/certificate") {
-            (200, json!({"Code": 1000, "ExpirationTime": 1_700_600_000i64, "RefreshTime": 1_700_500_000i64}).to_string())
+            cert_ok(1_700_600_000i64, 1_700_500_000i64)
         } else if url.contains("/vpn/v1/logicals") {
             if logicals_ok_in.load(Ordering::SeqCst) == 0 {
-                (502, json!({"Code": 502, "Error": "logicals unavailable"}).to_string())
+                api_fail(502, 502, "logicals unavailable")
             } else {
                 (
                     200,
@@ -117,10 +117,7 @@ async fn proton_f1_custom_to_free_logicals_fail_keeps_old_keys_until_free_list_l
     // Восстанавливаем `/logicals` и подаём WAN: воркер загружает список Free и переводит
     // туннель именно на сервер Free (`203.0.113.88:51820`), а не на custom-сервер.
     logicals_ok.store(1, Ordering::SeqCst);
-    h.fake.emit(CoreEvent::IfaceChanged {
-        id: "PPPoE0".to_owned(),
-        hook: HookName::IfIpChanged,
-    });
+    h.iface_changed("PPPoE0");
     wait_event_reason(&mut ev_rx, "proton_refreshed").await;
 
     let puts: Vec<Value> = h
@@ -203,12 +200,12 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
         let fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if online_in.load(Ordering::SeqCst) == 0 {
-                return (503, json!({"Code": 503, "Error": "offline"}).to_string());
+                return api_fail(503, 503, "offline");
             }
             if url.ends_with("/vpn/v1/certificate") {
-                (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}).to_string())
+                cert_ok(1_701_200_000i64, 1_701_100_000i64)
             } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -222,22 +219,14 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
 
         // LAN-VLAN `GigabitEthernet0/Vlan1` (kernel `eth2`) не совпадает с `eth3`.
         online.store(1, Ordering::SeqCst);
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "GigabitEthernet0/Vlan1".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
-        h.fake.emit(CoreEvent::TunnelChanged {
-            id: "t-other7".parse::<TunnelId>().unwrap(),
-        });
+        h.iface_changed("GigabitEthernet0/Vlan1");
+        h.tunnel_changed("t-other7");
         wait_event_reason(&mut ev_rx, "tunnel_changed").await;
         let _ = h.nudge_proton_worker().await;
         assert_eq!(fs.calls().len(), 1, "LAN VLAN не должен будить маршрут eth3");
 
         // NDMS WAN VLAN `GigabitEthernet0/Vlan2` -> kernel `eth3` будит и продлевает сертификат.
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "GigabitEthernet0/Vlan2".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("GigabitEthernet0/Vlan2");
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
         assert_eq!(m.stop().await, exit::OK);
     }
@@ -246,15 +235,11 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
     // после успешного продления (в спокойном состоянии) `IfaceChanged` не вызывает `GET /tunnels`.
     {
         let mut h = H::with_clock("fv-p-f4-vlan-idle", 1_700_600_100).await;
-        h.seed(&ModuleData {
-                proton: Some(sample_free_proton(
+        seed_proton(&h, sample_free_proton(
                     94,
                     1_700_600_000,
                     1_700_513_600,
-                    1_700_000_000,
-                )),
-                ..ModuleData::default()
-            });
+                    1_700_000_000,));
         h.fake.rule("GET", "/ndms/interfaces", 200, ndms_json);
         h.fake.rule("GET", "/ndms/rci/show/ip/route", 200, json!([]));
         h.fake.rule(
@@ -270,12 +255,12 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
         let fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if online_in.load(Ordering::SeqCst) == 0 {
-                return (503, json!({"Code": 503, "Error": "offline"}).to_string());
+                return api_fail(503, 503, "offline");
             }
             if url.ends_with("/vpn/v1/certificate") {
-                (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}).to_string())
+                cert_ok(1_701_200_000i64, 1_701_100_000i64)
             } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -287,21 +272,13 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
         let _ = h.wait_worker_pass(1).await;
 
         online.store(1, Ordering::SeqCst);
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "GigabitEthernet0/Vlan1".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
-        h.fake.emit(CoreEvent::TunnelChanged {
-            id: "t-other7".parse::<TunnelId>().unwrap(),
-        });
+        h.iface_changed("GigabitEthernet0/Vlan1");
+        h.tunnel_changed("t-other7");
         wait_event_reason(&mut ev_rx, "tunnel_changed").await;
         let _ = h.nudge_proton_worker().await;
         assert_eq!(fs.calls().len(), 1, "LAN VLAN без IP не должен считаться WAN");
 
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "GigabitEthernet0/Vlan2".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("GigabitEthernet0/Vlan2");
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
         let _ = h.wait_worker_idle().await;
 
@@ -312,10 +289,7 @@ async fn proton_f3_f4_f5_explicit_wan_route_vlan_filter_and_idle_short_circuit()
             .iter()
             .filter(|r| r.method == "GET" && r.path == "/tunnels")
             .count();
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "GigabitEthernet0/Vlan2".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("GigabitEthernet0/Vlan2");
         // Синхронизируемся по `TunnelDeleted` (очередь event_worker строго FIFO, `TunnelDeleted`
         // не вызывает `GET /tunnels`).
         h.fake.emit(CoreEvent::TunnelDeleted {
@@ -346,15 +320,11 @@ async fn proton_f6_f7_f8_broken_disk_no_auto_swap_save_failure_and_scan_key_conf
     // 1 (F6, `TestProtonMaintain_FailedRegistrationWithBrokenDisk` + `TestProtonRefresh_ClearsNeedKey`).
     {
         let mut h = H::with_clock("fv-p-f6-disk", 1_700_600_100).await;
-        h.seed(&ModuleData {
-                proton: Some(sample_free_proton(
+        seed_proton(&h, sample_free_proton(
                     95,
                     1_700_600_000,
                     1_700_513_600,
-                    1_700_000_000,
-                )),
-                ..ModuleData::default()
-            });
+                    1_700_000_000,));
 
         let recover = Arc::new(AtomicUsize::new(0));
         let recover_in = recover.clone();
@@ -363,18 +333,18 @@ async fn proton_f6_f7_f8_broken_disk_no_auto_swap_save_failure_and_scan_key_conf
             let url = req["url"].as_str().unwrap_or("");
             if recover_in.load(Ordering::SeqCst) == 0 {
                 if url.ends_with("/vpn/v1/certificate") {
-                    (401, json!({"Code": 401, "Error": "expired"}).to_string())
+                    api_fail(401, 401, "expired")
                 } else if url.ends_with("/auth/v4/refresh") {
-                    (400, json!({"Code": 10013, "Error": "dead session"}).to_string())
+                    api_fail(400, 10013, "dead session")
                 } else if url.ends_with("/auth/v4/sessions") {
-                    (503, json!({"Code": 503, "Error": "guest down"}).to_string())
+                    api_fail(503, 503, "guest down")
                 } else {
                     panic!("неожиданный запрос: {req}");
                 }
             } else if url.ends_with("/vpn/v1/certificate") {
-                (200, json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64}).to_string())
+                cert_ok(1_701_200_000i64, 1_701_100_000i64)
             } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }

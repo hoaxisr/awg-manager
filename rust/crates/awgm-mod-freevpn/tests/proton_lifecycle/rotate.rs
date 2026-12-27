@@ -38,7 +38,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
                 (200, json!({"Code": 1000, "UID": "u2", "AccessToken": "a2", "RefreshToken": "r2"}).to_string())
             } else if url.ends_with("/vpn/v1/certificate") {
-                (200, json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_610_000i64}).to_string())
+                cert_ok(1_700_700_000i64, 1_700_610_000i64)
             } else if url.contains("/vpn/v1/logicals") {
                 (200, sample_logicals_json(&[("CH-FREE#9", "CH", "Zurich", 10, 0, 1, "203.0.113.90", &k9, 1)]))
             } else {
@@ -112,9 +112,9 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             if url.ends_with("/auth/v4/sessions") || url.ends_with("/auth/v4/credentialless") {
                 (200, json!({"Code": 1000, "UID": "u3", "AccessToken": "a3", "RefreshToken": "r3"}).to_string())
             } else if url.ends_with("/vpn/v1/certificate") {
-                (200, json!({"Code": 1000, "ExpirationTime": 1_700_700_000i64, "RefreshTime": 1_700_610_000i64}).to_string())
+                cert_ok(1_700_700_000i64, 1_700_610_000i64)
             } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный вызов: {req}");
             }
@@ -135,9 +135,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         // подавляется (F5); 2) чужой туннель `t-other2` игнорируется (п. 4); 3) остановка
         // `t-partaa` (`state=stopped`) не является причиной (`TestProtonMaintain_StoppedTunnelIsNotAReason`).
         h.fake.rule("PUT", "/tunnels/", 204, json!(null));
-        h.fake.emit(CoreEvent::TunnelChanged {
-            id: "t-partaa".parse::<TunnelId>().unwrap(),
-        });
+        h.tunnel_changed("t-partaa");
         wait_event_reason(&mut ev_rx, "tunnel_changed").await;
         let _ = h.nudge_proton_worker().await;
         let (_, st_echo) = h.get("/api/m/freevpn/state").await;
@@ -147,9 +145,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
             "эхо неудавшегося PUT для работающего туннеля должно подавляться"
         );
 
-        h.fake.emit(CoreEvent::TunnelChanged {
-            id: "t-other2".parse::<TunnelId>().unwrap(),
-        });
+        h.tunnel_changed("t-other2");
         wait_event_reason(&mut ev_rx, "tunnel_changed").await;
         let _ = h.nudge_proton_worker().await;
         let (_, st_other) = h.get("/api/m/freevpn/state").await;
@@ -170,9 +166,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         );
         part_stopped["state"] = json!("stopped");
         h.fake.rule("GET", "/tunnels", 200, json!([part_stopped]));
-        h.fake.emit(CoreEvent::TunnelChanged {
-            id: "t-partaa".parse::<TunnelId>().unwrap(),
-        });
+        h.tunnel_changed("t-partaa");
         wait_event_reason(&mut ev_rx, "tunnel_changed").await;
         let _ = h.nudge_proton_worker().await;
         let (_, st_stopped) = h.get("/api/m/freevpn/state").await;
@@ -197,9 +191,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
                 1000
             )]),
         );
-        h.fake.emit(CoreEvent::TunnelChanged {
-            id: "t-partaa".parse::<TunnelId>().unwrap(),
-        });
+        h.tunnel_changed("t-partaa");
         wait_event_reason(&mut ev_rx, "proton_tunnels_moved").await;
 
         let (_, st_done) = h.get("/api/m/freevpn/state").await;
@@ -392,10 +384,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let mut h = H::with_clock("fv-p-item16c", 1_700_000_000).await;
         let acct = sample_free_proton(43, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let old_pub = acct.public_key.clone();
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
         h.fake.rule(
             "GET",
             "/tunnels",

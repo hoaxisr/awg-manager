@@ -31,13 +31,13 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
             } else if url.ends_with("/auth/v4/credentialless") {
                 (200, json!({"Code": 1000, "UID": "u17a", "AccessToken": "a17a", "RefreshToken": "r17a"}).to_string())
             } else if url.ends_with("/vpn/v1/certificate") {
-                (200, json!({"Code": 1000, "ExpirationTime": expires_at, "RefreshTime": refresh_at}).to_string())
+                cert_ok(expires_at, refresh_at)
             } else if url.contains("/vpn/v1/logicals") {
                 if fail_in.load(Ordering::SeqCst) > 0 {
                     fail_in.fetch_sub(1, Ordering::SeqCst);
-                    (502, json!({"Code": 502, "Error": "upstream down"}).to_string())
+                    api_fail(502, 502, "upstream down")
                 } else {
-                    (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                    nl_logicals(10, &k1)
                 }
             } else {
                 panic!("неожиданный запрос: {req}");
@@ -76,10 +76,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     {
         let mut h = H::with_clock("fv-p-stop-refresh", 1_700_000_000).await;
         let acct = sample_free_proton(52, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
         mock_pppoe0_wan(&h);
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
@@ -88,7 +85,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         let _fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/vpn/v1/certificate") {
-                (401, json!({"Code": 401, "Error": "expired"}).to_string())
+                api_fail(401, 401, "expired")
             } else if url.ends_with("/auth/v4/refresh") {
                 let _ = entered_tx.send(());
                 gate_in.wait();
@@ -129,10 +126,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     {
         let mut h = H::with_clock("fv-p-stop-bounded", 1_700_000_000).await;
         let acct = sample_free_proton(53, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
         mock_pppoe0_wan(&h);
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
@@ -141,7 +135,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         let _fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/vpn/v1/certificate") {
-                (401, json!({"Code": 401, "Error": "expired"}).to_string())
+                api_fail(401, 401, "expired")
             } else if url.ends_with("/auth/v4/refresh") {
                 let _ = entered_tx.send(());
                 gate_in.wait();
@@ -186,15 +180,12 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     {
         let mut h = H::with_clock("fv-p-tok-mem", 1_700_000_000).await;
         let acct = sample_free_proton(55, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
 
         let _fs = FetchServer::install(&mut h, move |req| {
             let url = req["url"].as_str().unwrap_or("");
             if url.ends_with("/vpn/v1/certificate") {
-                (401, json!({"Code": 401, "Error": "expired"}).to_string())
+                api_fail(401, 401, "expired")
             } else if url.ends_with("/auth/v4/refresh") {
                 (
                     200,
@@ -243,10 +234,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
     {
         let mut h = H::with_clock("fv-p-lock-wait", 1_700_000_000).await;
         let acct = sample_free_proton(56, 1_700_600_000, 1_700_500_000, 1_700_000_000);
-        h.seed(&ModuleData {
-                proton: Some(acct),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, acct);
         mock_pppoe0_wan(&h);
 
         let (entered_tx, mut entered_rx) = mpsc::unbounded_channel::<()>();
@@ -263,20 +251,12 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
                     let _ = entered_tx.send(());
                     gate_in.wait();
                     // Первый ручной refresh отдаёт просроченный RefreshTime (в прошлом после сдвига часов).
-                    (
-                        200,
-                        json!({"Code": 1000, "ExpirationTime": 1_700_600_000i64, "RefreshTime": 1_700_500_000i64})
-                            .to_string(),
-                    )
+                    cert_ok(1_700_600_000i64, 1_700_500_000i64)
                 } else {
-                    (
-                        200,
-                        json!({"Code": 1000, "ExpirationTime": 1_701_200_000i64, "RefreshTime": 1_701_100_000i64})
-                            .to_string(),
-                    )
+                    cert_ok(1_701_200_000i64, 1_701_100_000i64)
                 }
             } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -294,10 +274,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         // Пока замок занят, сдвигаем часы за `cert_refresh_unix` и даём событие WAN.
         // Воркер входит в проход и ЖДЁТ замок (не пропускает проход через `try_lock`).
         h.set_clock(1_700_550_000);
-        h.fake.emit(CoreEvent::IfaceChanged {
-            id: "PPPoE0".to_owned(),
-            hook: HookName::IfIpChanged,
-        });
+        h.iface_changed("PPPoE0");
         let pass_while_locked = h.wait_worker_busy().await;
         assert_eq!(
             pass_while_locked, p0,
@@ -332,9 +309,9 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
             } else if url.ends_with("/vpn/v1/certificate") {
                 let _ = cert_tx.send(());
                 gate_in.wait();
-                (200, json!({"Code": 1000, "ExpirationTime": 1_700_777_000i64, "RefreshTime": 1_700_700_000i64}).to_string())
+                cert_ok(1_700_777_000i64, 1_700_700_000i64)
             } else if url.contains("/vpn/v1/logicals") {
-                (200, sample_logicals_json(&[("NL-FREE#1", "NL", "Amsterdam", 10, 0, 1, "203.0.113.10", &k1, 1)]))
+                nl_logicals(10, &k1)
             } else {
                 panic!("неожиданный запрос: {req}");
             }
@@ -359,10 +336,7 @@ async fn proton_item6_item7_item8_stop_grace_token_save_failure_wake_and_lock_wa
         let mut h = H::with_clock("fv-p-item8-stop", 1_700_000_000).await;
         let working = sample_free_proton(54, 1_700_600_000, 1_700_500_000, 1_700_000_000);
         let working_pub = working.public_key.clone();
-        h.seed(&ModuleData {
-                proton: Some(working),
-                ..ModuleData::default()
-            });
+        seed_proton(&h, working);
 
         let (cert_tx, mut cert_rx) = mpsc::unbounded_channel::<()>();
         let gate = Gate::new();

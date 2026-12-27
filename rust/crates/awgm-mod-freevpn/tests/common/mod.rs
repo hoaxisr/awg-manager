@@ -22,6 +22,7 @@ use awgm_mod_freevpn::module::{NAME, RunHooks, run_with};
 use awgm_mod_freevpn::proton::{
     ProtonAccount, ProtonSecrets, ProtonServer, ProtonSource, generate_proton_keys,
 };
+use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::testkit::Recorded;
 use awgm_proto::{HEADER_CORE_VERSION, VERSION, env as ev};
 use base64::Engine;
@@ -330,6 +331,15 @@ impl H {
     /// Что сейчас записано в файле данных.
     pub fn disk<T: DeserializeOwned>(&self) -> T {
         read_data(&self.data())
+    }
+
+    /// Событие ядра: у интерфейса `id` сменился адрес.
+    pub fn iface_changed(&self, id: &str) {
+        self.fake.emit(CoreEvent::IfaceChanged { id: id.to_owned(), hook: HookName::IfIpChanged });
+    }
+
+    pub fn tunnel_changed(&self, id: &str) {
+        self.fake.emit(CoreEvent::TunnelChanged { id: id.parse().unwrap() });
     }
 
     pub fn set_clock(&self, now_unix: i64) {
