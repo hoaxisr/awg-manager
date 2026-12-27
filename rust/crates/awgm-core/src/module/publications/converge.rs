@@ -43,12 +43,6 @@ impl Inner {
         Ok(false)
     }
 
-    /// Модуля нет или он без права `publications`. Манифест не прочитан — право могло быть.
-    pub(super) fn barred(&self, m: &ModuleName) -> bool {
-        let man = self.modules.manifest(m.as_str());
-        !self.modules.has(m) || man.is_some_and(|x| Granted::<grant::Publications>::from_manifest(&x).is_none())
-    }
-
     /// Заявки модулей, которых уже нет или у которых нет права. Не вышло — `W`: повторит следующий старт, а
     /// панель такую заявку показывает и снимает.
     pub(super) async fn forget_barred(&self, st: &mut States) {
@@ -66,6 +60,12 @@ impl Inner {
                 }
             }
         }
+    }
+
+    /// Модуля нет или он без права `publications`. Манифест не прочитан — право могло быть.
+    pub(super) fn barred(&self, m: &ModuleName) -> bool {
+        let man = self.modules.manifest(m.as_str());
+        !self.modules.has(m) || man.is_some_and(|x| Granted::<grant::Publications>::from_manifest(&x).is_none())
     }
 
     pub(super) async fn see(&self) -> Seen {
