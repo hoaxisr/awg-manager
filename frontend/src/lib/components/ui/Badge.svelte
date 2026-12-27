@@ -126,7 +126,7 @@
     cursor: pointer;
   }
 
-  /* Плашка состояния роутера: цвета из --awgm-state-* (app.css), светлая и тёмная тема */
+  /* Плашка состояния роутера: цвета из --awgm-state-* (styles/tokens.css), светлая и тёмная тема */
   .is-state {
     gap: 6px;
     padding: 3px 10px;

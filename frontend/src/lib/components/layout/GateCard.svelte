@@ -43,7 +43,7 @@
 		width: 100%;
 	}
 
-	/* Отступ — здесь: сброс margin из app.css сильнее утилит Tailwind. */
+	/* Отступ — здесь: сброс margin из styles/base.css сильнее утилит Tailwind. */
 	.header {
 		display: flex;
 		flex-direction: column;
