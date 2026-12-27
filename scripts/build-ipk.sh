@@ -1,417 +1,97 @@
-#!/bin/bash
-set -e
-export COPYFILE_DISABLE=1
+#!/usr/bin/env bash
+# IPK ядра 3.0 (package.md B2–B5, B39) из готовых частей:
+#   build-ipk.sh --arch <mipsel-3.4|mips-3.4|aarch64-3.10> --bins <build/rust/арх> --ui <frontend/build>
+#                --catalog <catalog.json> --out <каталог>
+# Ничего не собирает: --bins — build-rust.sh, --ui — build-frontend.sh, --catalog — `awgm-devkit catalog`.
+# Версия — scripts/version.sh, она же должна быть у бинарей и каталога. Все стражи — до упаковки.
+# Нужны GNU tar, jq, readelf; qemu-<арх>-static, если есть, проверяет `awgm-core --version`.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/lib/elf.sh"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
-
-ALL_ARCHES=(mipsel-3.4 mips-3.4 aarch64-3.10)
-
-# Read version from VERSION file
-VERSION=$(cat "$PROJECT_ROOT/VERSION" 2>/dev/null || echo "0.1.0")
-
-# Usage:
-#   ./scripts/build-ipk.sh                         → all arches, VERSION from file
-#   ./scripts/build-ipk.sh <arch>                  → one arch
-#   ./scripts/build-ipk.sh <version>               → all arches
-#   ./scripts/build-ipk.sh <version> <arch|all>    → one arch or all
-#   ./scripts/build-ipk.sh all                     → all arches
-BUILD_ALL=0
-ENTWARE_ARCH=""
-
-if [[ $# -eq 0 ]]; then
-    BUILD_ALL=1
-elif [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-    VERSION="$1"
-    if [[ -z "${2:-}" || "$2" == "all" ]]; then
-        BUILD_ALL=1
-    else
-        ENTWARE_ARCH="$2"
-    fi
-elif [[ "$1" == "all" ]]; then
-    BUILD_ALL=1
-else
-    ENTWARE_ARCH="$1"
-fi
-
-# bundle_kmods NAME OUTDIR DEST — модули ядра NAME в IPK: arch-default как
-# NAME.ko + SoC-файлы NAME-<soc>.ko той же разрядности/порядка байт.
-# Общая раскладка awg_proxy и awgm_relay.
-bundle_kmods() {
-    local name="$1" outdir="$2" dest="$3"
-    local count=0 default
-
-    case "$ENTWARE_ARCH" in
-        mipsel-3.4) default="$outdir/${name}-mt7621.ko" ;;
-        mips-3.4)   default="$outdir/${name}-mips.ko" ;;
-        aarch64-3.10) default="$outdir/${name}-arm64.ko" ;;
-    esac
-    if [[ -f "$default" ]]; then
-        mkdir -p "$dest"
-        cp "$default" "$dest/${name}.ko"
-        count=$((count + 1))
-        echo "Bundled ${name}.ko default ($(basename "$default"))"
-    else
-        echo "WARNING: $default not found, IPK will have no ${name} module"
-    fi
-
-    local ko filetype match koname
-    for ko in "$outdir/${name}"-*.ko; do
-        [[ -f "$ko" ]] || continue
-        case "$(basename "$ko")" in
-            "${name}-mips.ko"|"${name}-arm64.ko") continue ;;
-        esac
-        filetype=$(file -b "$ko")
-        match=false
-        case "$ENTWARE_ARCH" in
-            mipsel-3.4)   [[ "$filetype" == *"LSB"*"MIPS"* ]] && match=true ;;
-            mips-3.4)     [[ "$filetype" == *"MSB"*"MIPS"* ]] && match=true ;;
-            aarch64-3.10) [[ "$filetype" == *"aarch64"* ]]     && match=true ;;
-        esac
-        if $match; then
-            koname=$(basename "$ko" .ko | sed "s/${name}-//")
-            mkdir -p "$dest"
-            cp "$ko" "$dest/${name}-${koname}.ko"
-            count=$((count + 1))
-            echo "Bundled ${name} override: ${koname}"
-        fi
-    done
-
-    echo "Total ${name} modules bundled: $count"
+usage() {
+    echo "usage: $0 --arch <mipsel-3.4|mips-3.4|aarch64-3.10> --bins <dir> --ui <dir> --catalog <file> --out <dir>" >&2
+    exit 2
 }
+die() { echo "ERROR: $*" >&2; exit 1; }
 
-build_ipk_one() {
-    local ENTWARE_ARCH="$1"
-
-    echo ""
-    echo "========================================"
-    echo "Building awg-manager IPK package"
-    echo "Version: $VERSION"
-    echo "Architecture: $ENTWARE_ARCH"
-    echo "========================================"
-
-    local GO_ARCH PKG_ARCH AWG_ARCH KMOD_ARCH
-    case "$ENTWARE_ARCH" in
-        mipsel-*)
-            GO_ARCH="mipsle"
-            PKG_ARCH="$ENTWARE_ARCH"
-            AWG_ARCH="mipsle"
-            KMOD_ARCH="mipsel"
-            ;;
-        mips-*)
-            GO_ARCH="mips"
-            PKG_ARCH="$ENTWARE_ARCH"
-            AWG_ARCH="mips"
-            KMOD_ARCH="mips"
-            ;;
-        aarch64-*)
-            GO_ARCH="arm64"
-            PKG_ARCH="$ENTWARE_ARCH"
-            AWG_ARCH="arm64"
-            KMOD_ARCH="arm64"
-            ;;
-        *)
-            echo "Unknown architecture: $ENTWARE_ARCH"
-            exit 1
-            ;;
+arch='' bins='' ui='' catalog='' out=''
+while (( $# )); do
+    case "$1" in
+        --arch|--bins|--ui|--catalog|--out) (( $# >= 2 )) || usage; declare "${1#--}=$2"; shift 2 ;;
+        *) usage ;;
     esac
+done
+[[ -n "$bins" && -n "$ui" && -n "$catalog" && -n "$out" ]] || usage
+case "$arch" in
+    mipsel-3.4) cpu=mipsel awg="$ROOT/prebuilt/bin/awg-mipsle" ;;
+    mips-3.4) cpu=mips awg="$ROOT/prebuilt/bin/awg-mips" ;;
+    aarch64-3.10) cpu=aarch64 awg="$ROOT/prebuilt/bin/awg-arm64" ;;
+    *) usage ;;
+esac
+version="$(bash "$ROOT/scripts/version.sh")"
 
-    cd "$PROJECT_ROOT"
-
-    local AWG_CLI_BIN="prebuilt/bin/awg-${AWG_ARCH}"
-    if [[ ! -f "$AWG_CLI_BIN" ]]; then
-        echo "ERROR: Missing $AWG_CLI_BIN"
-        echo "Please place awg CLI binary for ${AWG_ARCH} architecture in prebuilt/bin/"
-        exit 1
-    fi
-
-    local WARPSCOUT_BIN="c-core/warpscout/out/awgm-warpscout-${AWG_ARCH}"
-    if [[ ! -f "$WARPSCOUT_BIN" ]]; then
-        echo "ERROR: Missing $WARPSCOUT_BIN"
-        echo "Run 'make -C c-core/warpscout cross' before building IPK."
-        exit 1
-    fi
-
-    # Kernel modules are bundled per-model from prebuilt/kmod/.
-    # At runtime, the daemon selects the correct .ko for the detected router model.
-
-    rm -rf build/ipk build/bin
-    mkdir -p build/ipk build/bin dist
-
-    if [[ "${SKIP_FRONTEND_BUILD:-0}" == "1" ]]; then
-        if [[ ! -f "$PROJECT_ROOT/frontend/build/index.html.gz" && ! -f "$PROJECT_ROOT/frontend/build/index.html" ]]; then
-            echo "ERROR: SKIP_FRONTEND_BUILD=1 but frontend/build/index.html(.gz) is missing"
-            exit 1
-        fi
-        echo "Using existing frontend build: frontend/build/"
-    else
-        echo "Building frontend..."
-        "$SCRIPT_DIR/build-frontend.sh"
-    fi
-
-    echo ""
-    if [[ -n "${AWG_MANAGER_BIN_OVERRIDE:-}" ]]; then
-        echo "Using prebuilt backend override: $AWG_MANAGER_BIN_OVERRIDE"
-        cp "$AWG_MANAGER_BIN_OVERRIDE" build/bin/awg-manager
-        chmod 755 build/bin/awg-manager
-    else
-        echo "Building backend..."
-        VERSION="$VERSION" ENTWARE_ARCH="$ENTWARE_ARCH" "$SCRIPT_DIR/build-backend.sh" "$GO_ARCH"
-    fi
-
-    local IPK_ROOT="build/ipk"
-    mkdir -p "$IPK_ROOT/CONTROL"
-    mkdir -p "$IPK_ROOT/opt/bin"
-    mkdir -p "$IPK_ROOT/opt/sbin"
-    mkdir -p "$IPK_ROOT/opt/etc/init.d"
-    mkdir -p "$IPK_ROOT/opt/etc/awg-manager"
-    for hook in iflayerchanged ifcreated ifdestroyed ifipchanged; do
-        mkdir -p "$IPK_ROOT/opt/etc/ndm/${hook}.d"
+for f in "$bins/awgm-core" "$bins/awgm-fetch" "$awg"; do
+    elf_check "$f" "$cpu" || exit 1
+    elf_static "$f" || exit 1
+done
+"$ROOT/scripts/rust-dev-gate.sh" "$bins/awgm-core"
+"$ROOT/scripts/rust-dev-gate.sh" "$bins/awgm-fetch"
+[[ "$cpu" != mipsel ]] || "$ROOT/scripts/rust-size-gate.sh" "$bins/awgm-core"
+got="$(jq -r .version "$catalog")"
+[[ "$got" == "$version" ]] || die "$catalog: version $got, build is $version"
+[[ -f "$ui/index.html" || -f "$ui/index.html.gz" ]] || die "$ui: no index.html(.gz)"
+if command -v "qemu-$cpu-static" >/dev/null; then
+    got="$("qemu-$cpu-static" "$bins/awgm-core" --version)" || die "$bins/awgm-core --version failed under qemu"
+    [[ "$got" == "$version" ]] || die "$bins/awgm-core is version $got, build is $version"
+fi
+# Модули ядра своей архитектуры — по ELF, а не по списку имён (группы — kmod_table.rs).
+kmods=()
+for ko in "$ROOT"/prebuilt/kmod/*.ko; do
+    own=''
+    for a in mipsel mips aarch64; do
+        if elf_ko_check "$ko" "$a" 2>/dev/null; then own="$a"; fi
     done
+    [[ -n "$own" ]] || die "$ko: not a kernel module of any package arch"
+    [[ "$own" != "$cpu" ]] || kmods+=("$ko")
+done
+(( ${#kmods[@]} )) || die "no kernel modules for $cpu in prebuilt/kmod"
 
-    cp build/bin/awg-manager "$IPK_ROOT/opt/bin/"
-    cp "$AWG_CLI_BIN" "$IPK_ROOT/opt/sbin/awg"
-    chmod +x "$IPK_ROOT/opt/sbin/awg"
-    cp "$WARPSCOUT_BIN" "$IPK_ROOT/opt/sbin/awgm-warpscout"
-    chmod 755 "$IPK_ROOT/opt/sbin/awgm-warpscout"
+mkdir -p "$HOME/.cache"
+work="$(mktemp -d "$HOME/.cache/awgm-ipk-tree.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+data="$work/data" control="$work/control" lib="$work/data/opt/lib/awg-manager"
+# Пути — константы ядра (module/disk.rs) и таблица B2.
+install -D -m755 "$bins/awgm-core" "$data/opt/bin/awgm-core"
+install -m755 "$bins/awgm-fetch" "$data/opt/bin/awgm-fetch"
+install -D -m755 "$awg" "$data/opt/sbin/awg"
+install -D -m755 "$ROOT/entware/files/etc/init.d/S99awg-manager" "$data/opt/etc/init.d/S99awg-manager"
+install -D -m644 "$catalog" "$lib/catalog.json"
+install -m755 "$ROOT/entware/files/lib/awg-manager/panel-terminal.sh" "$lib/panel-terminal.sh"
+mkdir -p "$lib/kmod" "$data/opt/share/awg-manager/ui" "$control"
+cp -- "${kmods[@]}" "$lib/kmod/"
+cp -rL --preserve=timestamps -- "$ui/." "$data/opt/share/awg-manager/ui/"
 
-    local KMOD_VERSION
-    KMOD_VERSION=$(sed -n 's/.*ExpectedKmodVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' internal/sys/kmod/download.go | head -n 1)
-    if [[ -z "$KMOD_VERSION" ]]; then
-        echo "ERROR: ExpectedKmodVersion not found in internal/sys/kmod/download.go"
-        exit 1
-    fi
-    local BUNDLED_DIR="$IPK_ROOT/opt/etc/awg-manager/modules/bundled"
-    local KMOD_COUNT=0
-
-    if ls "$PROJECT_ROOT/prebuilt/kmod"/amneziawg-*.ko &>/dev/null; then
-        mkdir -p "$BUNDLED_DIR"
-        for ko in "$PROJECT_ROOT/prebuilt/kmod"/amneziawg-*.ko; do
-            local filetype
-            filetype=$(file -b "$ko")
-            local match=false
-            case "$ENTWARE_ARCH" in
-                mipsel-3.4)   [[ "$filetype" == *"LSB"*"MIPS"* ]] && match=true ;;
-                mips-3.4)     [[ "$filetype" == *"MSB"*"MIPS"* ]] && match=true ;;
-                aarch64-3.10) [[ "$filetype" == *"aarch64"* ]]     && match=true ;;
-            esac
-            if $match; then
-                cp "$ko" "$BUNDLED_DIR/"
-                KMOD_COUNT=$((KMOD_COUNT + 1))
-            fi
-        done
-        if [[ $KMOD_COUNT -gt 0 ]]; then
-            echo "$KMOD_VERSION" > "$BUNDLED_DIR/version"
-            echo "Bundled $KMOD_COUNT kernel modules (kmod $KMOD_VERSION) for $ENTWARE_ARCH"
-        else
-            echo "WARNING: No kernel modules matched architecture $ENTWARE_ARCH"
-            rmdir "$BUNDLED_DIR" 2>/dev/null || true
-        fi
-    else
-        echo "WARNING: No prebuilt/kmod/*.ko files found, IPK will have no bundled modules"
-    fi
-
-    local MODULES_DIR="$IPK_ROOT/opt/etc/awg-manager/modules"
-    bundle_kmods awg_proxy kmod/awg-proxy/out "$MODULES_DIR"
-    bundle_kmods awgm_relay kmod/awgm-relay/out "$MODULES_DIR"
-
-    # Новый файл пакета — и в перечень entware/control/prerm (удаление без списка opkg).
-    cp entware/files/etc/init.d/* "$IPK_ROOT/opt/etc/init.d/"
-    mkdir -p "$IPK_ROOT/opt/lib/awg-manager"
-    cp entware/files/lib/awg-manager/panel-terminal.sh "$IPK_ROOT/opt/lib/awg-manager/"
-
-    # The firc package is installed and removed by opkg on its own.
-    verify_elf_arch() {
-        local bin_path="$1"
-        local target_arch="$2"
-        local magic class endian machine_hex
-        magic="$(od -An -tx1 -N4 "$bin_path" | tr -d ' \n')"
-        if [[ "$magic" != "7f454c46" ]]; then
-            echo "Error: $bin_path is not a valid ELF binary (magic=$magic)" >&2
-            return 1
-        fi
-        class="$(od -An -tu1 -j4 -N1 "$bin_path" | tr -d ' \n')"
-        endian="$(od -An -tu1 -j5 -N1 "$bin_path" | tr -d ' \n')"
-        machine_hex="$(od -An -tx1 -j18 -N2 "$bin_path" | tr -d ' \n')"
-        case "$target_arch" in
-            arm64|aarch64|aarch64-*)
-                # ELF64 (class=2), LSB (endian=1), EM_AARCH64=183 (0xb7 0x00 in LSB)
-                if [[ "$class" != "2" || "$endian" != "1" || "$machine_hex" != "b700" ]]; then
-                    echo "Error: $bin_path ELF architecture mismatch for $target_arch (class=$class endian=$endian machine_hex=$machine_hex)" >&2
-                    return 1
-                fi
-                ;;
-            mipsle|mipsel|mipsel-*)
-                # ELF32 (class=1), LSB (endian=1), EM_MIPS=8 (0x08 0x00 in LSB)
-                if [[ "$class" != "1" || "$endian" != "1" || "$machine_hex" != "0800" ]]; then
-                    echo "Error: $bin_path ELF architecture mismatch for $target_arch (class=$class endian=$endian machine_hex=$machine_hex)" >&2
-                    return 1
-                fi
-                ;;
-            mips|mips-*)
-                # ELF32 (class=1), MSB (endian=2), EM_MIPS=8 (0x00 0x08 in MSB)
-                if [[ "$class" != "1" || "$endian" != "2" || "$machine_hex" != "0008" ]]; then
-                    echo "Error: $bin_path ELF architecture mismatch for $target_arch (class=$class endian=$endian machine_hex=$machine_hex)" >&2
-                    return 1
-                fi
-                ;;
-            *)
-                echo "Error: unsupported target architecture $target_arch for ELF verification" >&2
-                return 1
-                ;;
-        esac
-        return 0
-    }
-    verify_entware_interp() {
-        local bin_path="$1"
-        local target_arch="$2"
-        local want_interp="/opt/lib/ld.so.1"
-        case "$target_arch" in
-            aarch64|aarch64-*|arm64)
-                want_interp="/opt/lib/ld-linux-aarch64.so.1"
-                ;;
-        esac
-        if command -v readelf >/dev/null 2>&1; then
-            local interp
-            interp=$(readelf -l "$bin_path" 2>/dev/null | sed -n 's/.*Requesting program interpreter: \(.*\)\].*/\1/p' | head -n 1 | tr -d '[:space:]')
-            if [[ -n "$interp" && "$interp" != "$want_interp" ]]; then
-                echo "Error: $bin_path has non-Entware PT_INTERP '$interp' (expected '$want_interp')" >&2
-                return 1
-            fi
-        fi
-        return 0
-    }
-    verify_elf_arch "$IPK_ROOT/opt/bin/awg-manager" "$AWG_ARCH" || exit 1
-    verify_entware_interp "$IPK_ROOT/opt/bin/awg-manager" "$AWG_ARCH" || exit 1
-
-    # F984: собранный ранее сайдкар старше исходников — не класть молча в IPK.
-    verify_sidecar_fresh() {
-        local bin_path="$1" src_dir="$2"
-        [[ -f "$bin_path" ]] || return 0
-        local newer
-        newer=$(find "$src_dir" -newer "$bin_path" \( -name '*.c' -o -name '*.h' -o -name Makefile \) -print -quit)
-        if [[ -n "$newer" ]]; then
-            echo "Error: $bin_path older than $newer; rebuild: scripts/build-c-sidecars.sh $AWG_ARCH" >&2
-            return 1
-        fi
-    }
-
-    local XHTTPD_BIN="${XHTTPD_BIN_OVERRIDE:-}"
-    if [[ -z "$XHTTPD_BIN" ]]; then
-        if [[ -f "build/cross/awgm-xhttpd-${GO_ARCH}" ]]; then
-            XHTTPD_BIN="build/cross/awgm-xhttpd-${GO_ARCH}"
-        else
-            XHTTPD_BIN="c-core/xhttpd/awgm-xhttpd"
-        fi
-        verify_sidecar_fresh "$XHTTPD_BIN" c-core/xhttpd || exit 1
-    fi
-    if [[ -f "$XHTTPD_BIN" ]] && verify_elf_arch "$XHTTPD_BIN" "$AWG_ARCH" 2>/dev/null && verify_entware_interp "$XHTTPD_BIN" "$AWG_ARCH"; then
-        cp "$XHTTPD_BIN" "$IPK_ROOT/opt/bin/awgm-xhttpd"
-        chmod 755 "$IPK_ROOT/opt/bin/awgm-xhttpd"
-        ln -sf ../bin/awgm-xhttpd "$IPK_ROOT/opt/sbin/awgm-xhttpd"
-        echo "Bundled target-verified awgm-xhttpd (${AWG_ARCH}) from $XHTTPD_BIN"
-    else
-        echo "WARNING: awgm-xhttpd NOT included in IPK (binary not found at $XHTTPD_BIN or ELF/PT_INTERP mismatch)" >&2
-        if [[ "${AWGM_SIDECARS_REQUIRED:-1}" == "1" ]]; then
-            echo "Error: AWGM_SIDECARS_REQUIRED=1 but awgm-xhttpd is missing or has wrong architecture/loader" >&2
-            exit 1
-        fi
-    fi
-
-    local FPC_BIN="${FPC_BIN_OVERRIDE:-}"
-    if [[ -z "$FPC_BIN" ]]; then
-        if [[ -f "build/cross/awgm-fpc-${GO_ARCH}" ]]; then
-            FPC_BIN="build/cross/awgm-fpc-${GO_ARCH}"
-        else
-            FPC_BIN="c-core/fpc/awgm-fpc"
-        fi
-        verify_sidecar_fresh "$FPC_BIN" c-core/fpc || exit 1
-    fi
-    if [[ -f "$FPC_BIN" ]] && verify_elf_arch "$FPC_BIN" "$AWG_ARCH" 2>/dev/null && verify_entware_interp "$FPC_BIN" "$AWG_ARCH"; then
-        cp "$FPC_BIN" "$IPK_ROOT/opt/bin/awgm-fpc"
-        chmod 755 "$IPK_ROOT/opt/bin/awgm-fpc"
-        ln -sf ../bin/awgm-fpc "$IPK_ROOT/opt/sbin/awgm-fpc"
-        echo "Bundled target-verified awgm-fpc (${AWG_ARCH}) from $FPC_BIN"
-    else
-        echo "WARNING: awgm-fpc NOT included in IPK (binary not found at $FPC_BIN or ELF/PT_INTERP mismatch)" >&2
-        if [[ "${AWGM_SIDECARS_REQUIRED:-1}" == "1" ]]; then
-            echo "Error: AWGM_SIDECARS_REQUIRED=1 but awgm-fpc is missing or has wrong architecture/loader" >&2
-            exit 1
-        fi
-    fi
-
-    for hook in iflayerchanged ifcreated ifdestroyed ifipchanged; do
-        cp internal/ndms/events/hook-script.sh \
-            "$IPK_ROOT/opt/etc/ndm/${hook}.d/50-awg-manager.sh"
-    done
-
-    cat > "$IPK_ROOT/CONTROL/control" << EOF
+# Installed-Size — в байтах: так его читает opkg.
+size=0
+for n in $(find "$data" -type f -printf '%s\n'); do size=$((size + n)); done
+cat >"$control/control" <<CONTROL
 Package: awg-manager
-Version: ${VERSION}
-Depends: iptables, ip-full, wireguard-tools, conntrack, ipset
+Version: $version
+Depends: ip-full, wireguard-tools
 Section: net
-Architecture: ${PKG_ARCH}
+Architecture: $arch
+Installed-Size: $size
 Maintainer: hoaxisr
 Description: AmneziaWG tunnel manager with web interface
- Simple web interface for managing AmneziaWG VPN tunnels on Keenetic routers.
- Supports creating, configuring, and testing tunnels.
- Includes bundled kernel modules.
-EOF
+ AmneziaWG VPN tunnels and add-on components for Keenetic routers.
+CONTROL
+: >"$control/conffiles"
+sed "s/@ARCH@/$arch/g" "$ROOT/entware/control/preinst" >"$control/preinst"
+cp "$ROOT/entware/control/postinst" "$ROOT/entware/control/prerm" "$control/"
+chmod 755 "$control/preinst" "$control/postinst" "$control/prerm"
 
-    # firc configuration belongs exclusively to the firc package.
-    : > "$IPK_ROOT/CONTROL/conffiles"
-
-    sed "s/@ARCH@/${PKG_ARCH}/g" entware/control/preinst > "$IPK_ROOT/CONTROL/preinst"
-    cp entware/control/postinst "$IPK_ROOT/CONTROL/"
-    cp entware/control/prerm "$IPK_ROOT/CONTROL/"
-    chmod 755 "$IPK_ROOT/CONTROL/preinst"
-    chmod 755 "$IPK_ROOT/CONTROL/postinst"
-    chmod 755 "$IPK_ROOT/CONTROL/prerm"
-
-    echo ""
-    echo "Creating IPK package..."
-
-    local IPK_DIR="$PROJECT_ROOT/build/ipk"
-
-    echo "2.0" > "$IPK_DIR/debian-binary"
-
-    cd "$IPK_DIR/CONTROL"
-    local CONTROL_FILES="control conffiles preinst postinst prerm"
-    tar --format=ustar --numeric-owner --owner=0 --group=0 -czf "$IPK_DIR/control.tar.gz" \
-        $CONTROL_FILES
-
-    cd "$IPK_DIR"
-    tar --format=ustar --numeric-owner --owner=0 --group=0 -czf "$IPK_DIR/data.tar.gz" \
-        ./opt
-
-    cd "$IPK_DIR"
-    rm -f "$PROJECT_ROOT/dist/awg-manager_${VERSION}_${PKG_ARCH}-kn.ipk"
-    tar --format=ustar --numeric-owner --owner=0 --group=0 -czf "$PROJECT_ROOT/dist/awg-manager_${VERSION}_${PKG_ARCH}-kn.ipk" \
-        ./debian-binary ./data.tar.gz ./control.tar.gz
-
-    rm -f "$IPK_DIR/debian-binary" "$IPK_DIR/control.tar.gz" "$IPK_DIR/data.tar.gz"
-
-    echo ""
-    echo "IPK package created: dist/awg-manager_${VERSION}_${PKG_ARCH}-kn.ipk"
-}
-
-if [[ "$BUILD_ALL" -eq 1 ]]; then
-    echo "Building awg-manager IPK for all architectures"
-    echo "Version: $VERSION"
-    echo "Architectures: ${ALL_ARCHES[*]}"
-    first=1
-    for arch in "${ALL_ARCHES[@]}"; do
-        if [[ $first -eq 1 ]]; then
-            first=0
-            build_ipk_one "$arch"
-        else
-            SKIP_FRONTEND_BUILD=1 build_ipk_one "$arch"
-        fi
-    done
-    echo ""
-    echo "All IPK packages:"
-    ls -la "$PROJECT_ROOT/dist/"*.ipk
-else
-    build_ipk_one "$ENTWARE_ARCH"
-    ls -la "$PROJECT_ROOT/dist/"*.ipk
-fi
+# `~` в имени вложения GitHub переименовывает; в control версия остаётся как есть.
+ipk="$out/awg-manager_${version//\~/-}_${arch}-kn.ipk"
+"$ROOT/scripts/ipk-pack.sh" "$data" "$control" "$ipk"
+echo "$ipk: $(stat -c %s "$ipk") bytes, installed $size"

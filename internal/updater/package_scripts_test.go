@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -83,44 +82,22 @@ func TestPrerm_UpgradeLog(t *testing.T) {
 	}
 }
 
-// ipkFiles — файлы, которые кладёт в пакет scripts/build-ipk.sh, по его же
-// командам копирования. Имена модулей ядра — по одному каждого вида.
+// ipkFiles — файлы пакета 2.x, которые знает его prerm. Пакет на ветке 3.0 больше не
+// собирается (scripts/build-ipk.sh — ядро на Rust), поэтому список заморожен здесь.
+// Имена модулей ядра — по одному каждого вида.
 func ipkFiles(t *testing.T) []string {
 	t.Helper()
-	raw, err := os.ReadFile("../../scripts/build-ipk.sh")
-	if err != nil {
-		t.Fatal(err)
+	files := []string{
+		"opt/bin/awg-manager", "opt/bin/awgm-xhttpd", "opt/bin/awgm-fpc",
+		"opt/sbin/awg", "opt/sbin/awgm-warpscout", "opt/sbin/awgm-xhttpd", "opt/sbin/awgm-fpc",
+		"opt/etc/init.d/S99awg-manager", "opt/lib/awg-manager/panel-terminal.sh",
+		"opt/etc/awg-manager/modules/bundled/amneziawg-KN-1810.ko",
+		"opt/etc/awg-manager/modules/bundled/version",
+		"opt/etc/awg-manager/modules/awg_proxy.ko", "opt/etc/awg-manager/modules/awg_proxy-mt7628.ko",
+		"opt/etc/awg-manager/modules/awgm_relay.ko", "opt/etc/awg-manager/modules/awgm_relay-mt7628.ko",
 	}
-	src := strings.ReplaceAll(string(raw), "\\\n", " ")
-	src = strings.NewReplacer("$BUNDLED_DIR", "$IPK_ROOT/opt/etc/awg-manager/modules/bundled",
-		"$dest", "$IPK_ROOT/opt/etc/awg-manager/modules").Replace(src)
-	var files []string
-	for _, m := range regexp.MustCompile(`(?m)^\s*(?:cp|ln -sf|echo) (.*?) (?:> )?"\$IPK_ROOT/(opt/[^"]+)"$`).FindAllStringSubmatch(src, -1) {
-		from, to := strings.Trim(m[1], `"`), m[2]
-		switch {
-		case strings.HasSuffix(to, "init.d/"):
-			to += "S99awg-manager"
-		case from == "$ko" && strings.HasSuffix(to, "/"):
-			to += "amneziawg-KN-1810.ko"
-		case strings.HasSuffix(to, "/"):
-			to += filepath.Base(from)
-		}
-		for _, hook := range []string{"iflayerchanged", "ifcreated", "ifdestroyed", "ifipchanged"} {
-			for _, name := range []string{"awg_proxy", "awgm_relay"} {
-				f := strings.NewReplacer("${hook}", hook, "${name}", name, "${koname}", "mt7628").Replace(to)
-				if strings.Contains(f, "$") {
-					t.Fatalf("неизвестная подстановка в %q — дополните разбор", f)
-				}
-				if !slices.Contains(files, f) {
-					files = append(files, f)
-				}
-			}
-		}
-	}
-	// 7 бинарей и ссылок, init, проверка терминала, 4 хука, amneziawg + version,
-	// 2×2 модуля.
-	if len(files) != 19 {
-		t.Fatalf("из build-ipk.sh разобрано %d файлов, want 19: %q", len(files), files)
+	for _, hook := range []string{"iflayerchanged", "ifcreated", "ifdestroyed", "ifipchanged"} {
+		files = append(files, "opt/etc/ndm/"+hook+".d/50-awg-manager.sh")
 	}
 	return files
 }
