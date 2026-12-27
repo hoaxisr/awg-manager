@@ -93,6 +93,19 @@ const AUTH_FILE: &str = "auth.json";
 const SHADOW: &str = "/opt/etc/shadow";
 const PASSWD: &str = "/opt/etc/passwd";
 
+/// `serve` или `cleanup` до конца. Отказ — строка журнала ядра с уровнем; usage и вывод CLI — без
+/// него.
+fn core(run: impl Future<Output = Result<(), String>>) -> ExitCode {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+    match rt.block_on(run) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            log::error(e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -118,19 +131,6 @@ fn main() -> ExitCode {
         Err(e) => {
             // Текст usage и отказы CLI стенда — как есть, без уровня журнала.
             eprintln!("{e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// `serve` или `cleanup` до конца. Отказ — строка журнала ядра с уровнем; usage и вывод CLI — без
-/// него.
-fn core(run: impl Future<Output = Result<(), String>>) -> ExitCode {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
-    match rt.block_on(run) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            log::error(e);
             ExitCode::FAILURE
         }
     }
