@@ -1,0 +1,235 @@
+//! Операции над записями в core.json: создание, правка, включение, удаление.
+
+use super::*;
+use super::validate::check_parent_owner;
+use super::validate::check_parent;
+use super::validate::check;
+use super::validate::networks;
+
+/// Доказательство «туннель включён» на момент проверки (Р5).
+#[derive(Debug)]
+pub struct EnabledProof(());
+
+pub fn enabled_proof(d: &CoreData, id: &TunnelId) -> Option<EnabledProof> {
+    d.tunnels.get(id).filter(|t| t.enabled).map(|_| EnabledProof(()))
+}
+
+/// `by` — модуль-создатель (`None` — пользователь).
+pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<ModuleName>, now: u64) -> Result<(), RecordError> {
+    if d.tunnels.0.contains_key(&id) {
+        return Err(RecordError::Exists(id));
+    }
+    let TunnelCreate { name, enabled, backend, default_route, wan, interface, mut peer, check: e_check } = c;
+    peer.allowed_ips = networks(&peer.allowed_ips);
+    let t = Tunnel {
+        name: name.trim().to_owned(),
+        enabled,
+        backend,
+        default_route,
+        wan,
+        interface,
+        peer,
+        check: checked(CheckSettings::default(), e_check.as_ref()),
+        created_at: now,
+        created_by: by,
+        intent_rev: 0,
+        owned: Owned::default(),
+    };
+    check(&t)?;
+    check_parent(&d.tunnels, &id, &t.wan)?;
+    check_parent_owner(&d.tunnels, &t.wan, t.created_by.as_ref())?;
+    d.tunnels.0.insert(id, t);
+    Ok(())
+}
+
+/// Запись с применённой правкой, без сохранения. Разбор без `..`: новое поле не
+/// компилируется, пока его не отнесли к правимым или защищённым (storage B12).
+/// Защищены: `enabled`, `backend`, `created_at`, `created_by`, `intent_rev`, `owned` (кроме
+/// `working`: правка kernel запоминает, с чем настроено его устройство, — и у выключенного:
+/// выключенный из веб-морды оставляет устройство живым, Р25).
+pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
+    let Tunnel { name, enabled, backend, default_route, wan, interface, peer, check: settings, created_at, created_by, intent_rev, owned } =
+        t.clone();
+    let TunnelEdit {
+        name: e_name,
+        default_route: e_default_route,
+        wan: e_wan,
+        interface: e_interface,
+        peer: e_peer,
+        check: e_check,
+    } = e;
+    let interface = match e_interface {
+        None => interface,
+        Some(InterfaceEdit { private_key, addresses, mtu, dns, awg }) => AwgInterface {
+            private_key: private_key.clone().unwrap_or(interface.private_key),
+            addresses: addresses.clone(),
+            mtu: *mtu,
+            dns: dns.clone(),
+            awg: awg.clone(),
+        },
+    };
+    let peer = match e_peer {
+        None => peer,
+        Some(PeerEdit { public_key, preshared_key, endpoint, allowed_ips, persistent_keepalive }) => AwgPeer {
+            public_key: public_key.clone(),
+            preshared_key: match preshared_key.as_deref() {
+                None => peer.preshared_key,
+                Some("") => None,
+                Some(k) => Some(k.to_owned()),
+            },
+            endpoint: endpoint.clone(),
+            allowed_ips: networks(allowed_ips),
+            persistent_keepalive: persistent_keepalive.clone(),
+        },
+    };
+    let working = t.owned.working.as_deref().cloned();
+    let working = working.or_else(|| (backend == Backend::Kernel && t.link().is_some()).then(|| t.config()));
+    let mut t = Tunnel {
+        name: e_name.as_deref().map_or(name, |n| n.trim().to_owned()),
+        enabled,
+        backend,
+        default_route: e_default_route.unwrap_or(default_route),
+        wan: e_wan.clone().unwrap_or(wan),
+        interface,
+        peer,
+        check: checked(settings, e_check.as_ref()),
+        created_at,
+        created_by,
+        intent_rev,
+        owned,
+    };
+    check(&t)?;
+    let now = t.config();
+    t.owned.working = working.filter(|w| *w != now).map(Box::new);
+    Ok(t)
+}
+
+/// Настройки проверки с правкой: нет поля — прежнее значение.
+fn checked(s: CheckSettings, e: Option<&CheckEdit>) -> CheckSettings {
+    let Some(e) = e else { return s };
+    let CheckSettings { enabled, method, target, interval_sec, fail_threshold, exclude_colos } = s;
+    let CheckEdit {
+        enabled: e_enabled,
+        method: e_method,
+        target: e_target,
+        interval_sec: e_interval_sec,
+        fail_threshold: e_fail_threshold,
+        exclude_colos: e_exclude_colos,
+    } = e;
+    CheckSettings {
+        enabled: e_enabled.unwrap_or(enabled),
+        method: e_method.unwrap_or(method),
+        target: e_target.as_deref().map_or(target, |t| t.trim().to_owned()),
+        interval_sec: e_interval_sec.unwrap_or(interval_sec),
+        fail_threshold: e_fail_threshold.unwrap_or(fail_threshold),
+        exclude_colos: e_exclude_colos.clone().unwrap_or(exclude_colos),
+    }
+}
+
+/// `by` — правящий модуль: правит только созданное им (`NotOwned`, запись не меняется);
+/// `None` — пользователь, правит любой. Владение сверяется с записью, которую меняет правка:
+/// функция зовётся в мутаторе хранилища — снимок до него не участвует.
+pub fn edit(d: &mut CoreData, id: &TunnelId, e: TunnelEdit, by: Option<&ModuleName>) -> Result<(), RecordError> {
+    let cur = record(&d.tunnels, id)?;
+    if by.is_some_and(|m| cur.created_by.as_ref() != Some(m)) {
+        return Err(RecordError::NotOwned(id.clone()));
+    }
+    let next = edited(cur, &e)?;
+    check_parent(&d.tunnels, id, &next.wan)?;
+    // Только выставляемый правкой родитель: прежний, поставленный пользователем, правке
+    // модуля не мешает.
+    if let Some(w) = &e.wan {
+        check_parent_owner(&d.tunnels, w, by)?;
+    }
+    *record_mut(d, id)? = next;
+    Ok(())
+}
+
+pub fn set_enabled(d: &mut CoreData, id: &TunnelId, on: bool) -> Result<(), RecordError> {
+    let t = record_mut(d, id)?;
+    t.enabled = on;
+    t.intent_rev = t.intent_rev.wrapping_add(1);
+    Ok(())
+}
+
+/// Выключение не нами (Р25): намерение снимается, только если оно включено и не менялось
+/// с `rev` — иначе правки нет (`Changed::Unchanged`): «Включить» между фактом и записью
+/// не затирается (ревью I3).
+pub fn disable_external(d: &mut CoreData, id: &TunnelId, rev: u64) -> Result<(), RecordError> {
+    let t = record(&d.tunnels, id)?;
+    if !t.enabled || t.intent_rev != rev {
+        return Ok(());
+    }
+    set_enabled(d, id, false)
+}
+
+/// Включение не нами (решение владельца 21.12, симметрично `disable_external`): намерение
+/// ставится, только если оно выключено и не менялось с `rev`.
+pub fn enable_external(d: &mut CoreData, id: &TunnelId, rev: u64) -> Result<(), RecordError> {
+    let t = record(&d.tunnels, id)?;
+    if t.enabled || t.intent_rev != rev {
+        return Ok(());
+    }
+    set_enabled(d, id, true)
+}
+
+/// Единственный отказ удаления — дети (ADR-0010).
+pub fn remove(d: &mut CoreData, id: &TunnelId) -> Result<(), RecordError> {
+    record(&d.tunnels, id)?;
+    let children: Vec<TunnelId> =
+        d.tunnels.iter().filter(|(_, t)| t.wan == WanRef::Tunnel(id.clone())).map(|(c, _)| c.clone()).collect();
+    if !children.is_empty() {
+        return Err(RecordError::HasChildren { id: id.clone(), children });
+    }
+    d.tunnels.0.remove(id);
+    Ok(())
+}
+
+/// Ссылка на систему появилась — создание закончено, `creating` больше не нужен.
+pub(in crate::tunnel) fn set_link(d: &mut CoreData, id: &TunnelId, l: Option<Link>) -> Result<(), RecordError> {
+    let o = &mut record_mut(d, id)?.owned;
+    o.link = l;
+    o.creating = None;
+    Ok(())
+}
+
+pub(in crate::tunnel) fn set_creating(d: &mut CoreData, id: &TunnelId, name: Option<String>) -> Result<(), RecordError> {
+    record_mut(d, id)?.owned.creating = name;
+    Ok(())
+}
+
+pub(in crate::tunnel) fn set_endpoint_route(
+    d: &mut CoreData,
+    id: &TunnelId,
+    r: Option<EndpointRoute>,
+) -> Result<(), RecordError> {
+    record_mut(d, id)?.owned.endpoint_route = r;
+    Ok(())
+}
+
+pub(in crate::tunnel) fn set_stale(d: &mut CoreData, id: &TunnelId, stale: bool) -> Result<(), RecordError> {
+    record_mut(d, id)?.owned.stale = stale;
+    Ok(())
+}
+
+/// Устройство kernel настроено с `w` (`None` — устройства нет). Запись могли сменить за время
+/// старта — тогда правка ждёт.
+pub(in crate::tunnel) fn set_working(d: &mut CoreData, id: &TunnelId, w: Option<Working>) -> Result<(), RecordError> {
+    let t = record_mut(d, id)?;
+    let now = t.config();
+    t.owned.working = w.filter(|w| *w != now).map(Box::new);
+    Ok(())
+}
+
+pub(in crate::tunnel) fn set_dns(d: &mut CoreData, id: &TunnelId, set: Vec<IpAddr>) -> Result<(), RecordError> {
+    record_mut(d, id)?.owned.dns = set;
+    Ok(())
+}
+
+pub(super) fn record<'a>(r: &'a Records, id: &TunnelId) -> Result<&'a Tunnel, RecordError> {
+    r.0.get(id).ok_or_else(|| RecordError::NotFound(id.clone()))
+}
+
+fn record_mut<'a>(d: &'a mut CoreData, id: &TunnelId) -> Result<&'a mut Tunnel, RecordError> {
+    d.tunnels.0.get_mut(id).ok_or_else(|| RecordError::NotFound(id.clone()))
+}

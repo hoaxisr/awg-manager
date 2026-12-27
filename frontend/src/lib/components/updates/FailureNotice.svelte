@@ -7,6 +7,7 @@
 	import { Button, ConfirmModal } from '$lib/components/ui';
 	import { Request } from '$lib/utils/request.svelte';
 	import { refusal, type Failure } from './view';
+	import Plate from '$lib/components/ui/Plate.svelte';
 
 	interface Props {
 		/** Без `actions` — только слова (отказ стороннего): действия тогда в `children`. */
@@ -37,7 +38,7 @@
 	}
 </script>
 
-<div class="failure" role="alert">
+<Plate tone="error" role="alert" class="failure">
 	<p>{failure.title}: {failure.text}.</p>
 	{#if failure.hint}<p class="hint">{failure.hint}</p>{/if}
 	{#if failure.technical !== failure.text}
@@ -61,7 +62,7 @@
 		<SaveError title={m.failure_not_done()} {...refusal(retries.error, title)} />
 	{/if}
 	{@render children?.()}
-</div>
+</Plate>
 
 <ConfirmModal
 	open={forcing}
@@ -74,16 +75,6 @@
 />
 
 <style>
-	.failure {
-		margin-top: 14px;
-		padding: 12px 14px;
-		border: 1px solid var(--ndwu-color-red-15);
-		border-radius: var(--radius-sm);
-		background: var(--ndwu-color-red-10);
-		font-size: 14px;
-		overflow-wrap: anywhere;
-	}
-
 	p {
 		margin: 0;
 	}
@@ -104,7 +95,7 @@
 		cursor: pointer;
 	}
 
-	.failure :global(.save-error) {
+	:global(.failure .save-error) {
 		margin-top: 10px;
 	}
 </style>

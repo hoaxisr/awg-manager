@@ -1,11 +1,13 @@
 // Стор экрана маршрутизации: события — настоящим `invalidateResource`, запросы — подменой.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
-import { invalidateResource, LISTENER_COALESCE_MS, type ResourceKey } from '$lib/stores/storeRegistry';
+import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 import type { CoreTunnel, Model, Nodes, ShoesState } from './api';
 import { model, rule, shoesState } from './fixtures.test-helper';
 import { moveRule, putRule } from './model';
 import { ShoesPage } from './state.svelte';
+import { deferred, type Deferred } from '$lib/test-utils/deferred';
+import { event } from '$lib/test-utils/coreStream';
 
 const h = vi.hoisted(() => ({
 	getState: vi.fn(),
@@ -20,21 +22,6 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('./api', async (orig) => ({ ...(await orig<typeof import('./api')>()), ...h }));
 
-interface Deferred<T> {
-	promise: Promise<T>;
-	resolve: (v: T) => void;
-	reject: (e: unknown) => void;
-}
-function deferred<T>(): Deferred<T> {
-	let resolve!: (v: T) => void;
-	let reject!: (e: unknown) => void;
-	const promise = new Promise<T>((res, rej) => {
-		resolve = res;
-		reject = rej;
-	});
-	return { promise, resolve, reject };
-}
-
 const OFF = shoesState({ running: false, ready: false, right: { held: false, holder: null, lock: null, error: null } });
 const ON = shoesState();
 const NODES: Nodes = { tunnels: [], groups: [] };
@@ -48,11 +35,6 @@ let page: ShoesPage;
 let stop: () => void;
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
-/** Событие ядра; подписчики узнают о нём через паузу склейки. */
-async function event(key: ResourceKey) {
-	invalidateResource(key);
-	await vi.advanceTimersByTimeAsync(LISTENER_COALESCE_MS);
-}
 async function open(state: ShoesState = OFF, saved: Model = A) {
 	h.getState.mockResolvedValue(state);
 	h.getModel.mockResolvedValue(saved);
@@ -391,13 +373,31 @@ describe('shoes page: delays', () => {
 	const ids = Array.from({ length: 20 }, (_, i) => `t-${i}`);
 	const many = model({ rules: ids.map((tunnel) => rule({ domainSuffixes: ['x.example'], target: { tunnel } })) });
 
-	it('delays are tested once per ready, at most 16 at a time, then nodes are read once', async () => {
+	/** Проверки задержки не отвечают, пока тест не ответит за них. */
+	function holdDelays(): Deferred<unknown>[] {
 		const answers: Deferred<unknown>[] = [];
 		h.testDelay.mockImplementation(() => {
 			const d = deferred<unknown>();
 			answers.push(d);
 			return d.promise;
 		});
+		return answers;
+	}
+
+	/** Туннель поднялся, а проверка, начатая при подключении, ещё идёт. */
+	async function cameUp() {
+		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], state }]);
+		const early = deferred<unknown>();
+		h.testDelay.mockReturnValueOnce(early.promise);
+		as('starting');
+		await open(ON, model({ fallback: { tunnel: 't-1' } }));
+		as('running');
+		await event('tunnels');
+		return { as, early };
+	}
+
+	it('delays are tested once per ready, at most 16 at a time, then nodes are read once', async () => {
+		const answers = holdDelays();
 		await open(ON, many);
 		expect(h.testDelay).toHaveBeenCalledTimes(16);
 		await event('shoes.state');
@@ -487,12 +487,7 @@ describe('shoes page: delays', () => {
 		await open(ON, model({ fallback: { tunnel: 't-1' } }));
 		expect(page.tunnels![0].state).toBe('running');
 
-		const answers: Deferred<unknown>[] = [];
-		h.testDelay.mockImplementation(() => {
-			const d = deferred<unknown>();
-			answers.push(d);
-			return d.promise;
-		});
+		const answers = holdDelays();
 		as('starting');
 		await event('tunnels');
 		expect([answers.length, page.tunnels![0].state]).toEqual([1, 'starting']);
@@ -562,13 +557,7 @@ describe('shoes page: delays', () => {
 	});
 
 	it('a tunnel that came up and was stopped again is not tested', async () => {
-		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], state }]);
-		const early = deferred<unknown>();
-		h.testDelay.mockReturnValueOnce(early.promise);
-		as('starting');
-		await open(ON, model({ fallback: { tunnel: 't-1' } }));
-		as('running');
-		await event('tunnels');
+		const { as, early } = await cameUp();
 		as('stopped');
 		await event('tunnels');
 		early.resolve({});
@@ -577,13 +566,7 @@ describe('shoes page: delays', () => {
 	});
 
 	it('a tunnel that came up is not tested twice when the engine is configured anew', async () => {
-		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], state }]);
-		const early = deferred<unknown>();
-		h.testDelay.mockReturnValueOnce(early.promise);
-		as('starting');
-		await open(ON, model({ fallback: { tunnel: 't-1' } }));
-		as('running');
-		await event('tunnels');
+		const { as, early } = await cameUp();
 		h.getState.mockResolvedValue({ ...ON, applied: ON.applied + 1 });
 		await event('shoes.state');
 		expect(h.testDelay).toHaveBeenCalledTimes(2);
@@ -630,12 +613,7 @@ describe('shoes page: delays', () => {
 	});
 
 	it('closing the page stops the tests', async () => {
-		const answers: Deferred<unknown>[] = [];
-		h.testDelay.mockImplementation(() => {
-			const d = deferred<unknown>();
-			answers.push(d);
-			return d.promise;
-		});
+		const answers = holdDelays();
 		await open(ON, many);
 		stop();
 		h.getNodes.mockClear();

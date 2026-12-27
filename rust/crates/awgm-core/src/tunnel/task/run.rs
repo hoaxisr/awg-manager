@@ -1,0 +1,155 @@
+//! Цикл событий задачи: очередь, сроки проб, разбор события по виду.
+
+use super::*;
+
+impl Task {
+    pub(super) async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Event>) {
+        let mut next = None;
+        loop {
+            // Наступившая проба — раньше очереди: поток событий не отодвигает её (ревью M5).
+            let due = self.settle_at.filter(|(at, _)| *at <= Instant::now());
+            let ev = match (due, next.take()) {
+                (Some((_, g)), next_ev) => {
+                    self.settle_at = None;
+                    next = next_ev;
+                    // Проба — тоже шаг: на её время задача не простаивает.
+                    if self.load.enter() {
+                        self.load.changed();
+                    }
+                    Event::Settle(g)
+                }
+                (None, Some(ev)) => ev,
+                (None, None) => {
+                    let settle = self.settle_at;
+                    let due = async {
+                        match settle {
+                            Some((at, g)) => {
+                                tokio::time::sleep_until(at).await;
+                                g
+                            }
+                            None => std::future::pending().await,
+                        }
+                    };
+                    let next_probe = self.prober.as_ref().filter(|p| p.flying.is_none()).map(|p| p.next);
+                    let probe = async {
+                        match next_probe {
+                            Some(at) => tokio::time::sleep_until(at).await,
+                            None => std::future::pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        biased;
+                        ev = rx.recv() => match ev {
+                            Some(ev) => ev,
+                            None => return,
+                        },
+                        g = due => {
+                            self.settle_at = None;
+                            if self.load.enter() {
+                                self.load.changed();
+                            }
+                            Event::Settle(g)
+                        }
+                        // Очередь пуста: итог пробы разбирается после всего, что случилось до него.
+                        Some((g, o)) = self.probed.1.recv() => {
+                            self.probe_done(g, o).await;
+                            continue;
+                        }
+                        () = probe => {
+                            self.probe();
+                            continue;
+                        }
+                    }
+                }
+            };
+            // Приём закрыт (`shutdown` бросил все отправители, B23): стоящее в очереди не
+            // разбирается — `is_closed` верен и при непустом буфере (tokio: tx_count == 0).
+            if rx.is_closed() {
+                return;
+            }
+            // Р23: подряд стоящие в очереди `World` — одно.
+            if matches!(ev, Event::World) {
+                while let Ok(more) = rx.try_recv() {
+                    if !matches!(more, Event::World) {
+                        next = Some(more);
+                        break;
+                    }
+                    // Слитое `World` разобрано вместе с этим (разбираемое ещё в счёте).
+                    self.load.leave();
+                }
+            }
+            let Some(t) = self.w.store.get().tunnels.get(&self.id).cloned() else { return };
+            let counted = counted(&ev);
+            let flow = self.handle(ev, &t).await;
+            let drained = counted && self.load.leave();
+            if flow.is_break() {
+                return;
+            }
+            self.sync_check().await;
+            // П2: очередь опустела — `busy` снят, состояние могло смениться. Кончившаяся
+            // задача (снос) не шлёт: о ней скажет `tunnel.deleted`.
+            if drained {
+                self.load.changed();
+            }
+        }
+    }
+
+    async fn handle(&mut self, ev: Event, t: &Tunnel) -> ControlFlow<()> {
+        let check_only = if let Event::Edited(old) = &ev { self.check_edited(old, t) } else { false };
+        match ev {
+            // Выключена сама проверка — `recovered`, с которым ушла бы причина лечения, не будет.
+            Event::Edited(_) if check_only => {
+                if !t.check().enabled {
+                    self.undo_repair_reason();
+                }
+            }
+            Event::CheckNow => match &self.prober {
+                Some(p) if p.flying.is_none() => self.probe(),
+                None if t.check().enabled => self.note(Some(self.checker.skipped(crate::unix_now()))),
+                _ => {}
+            },
+            #[cfg(test)]
+            Event::Probe(reply) => {
+                let _ = reply.send(());
+            }
+            Event::Delete(reply) => {
+                let r = match t.backend() {
+                    Backend::Kernel => kernel::remove(&self.w, &self.id).await,
+                    Backend::NativeWg => native::remove(&self.w, &self.id).await,
+                };
+                // Отказ — отчёт в окно, как у любого шага (ревью T5).
+                self.stepped(r.sent, t);
+                let done = r.result.is_ok();
+                let _ = reply.send(r.result);
+                if done {
+                    return ControlFlow::Break(());
+                }
+            }
+            Event::Suspend(reply) => {
+                // Ревью I2: повтор — только `KmodLoaded`/`Enable` (таблица); хуки собственной
+                // остановки шага не дают.
+                let r = self.stop(t).await.result;
+                self.set_reason(Some(r.clone().err().unwrap_or_else(|| Reason::NoModule("модуль ядра перезагружается".into()))));
+                let _ = reply.send(r);
+            }
+            // Р13: запись nativewg — сразу при создании туннеля; kernel — при первом запуске.
+            Event::Created if t.backend() == Backend::NativeWg => {
+                let r = native::ensure_record(&self.w, &self.id, &mut self.applied).await;
+                self.stepped(r.sent, t);
+                self.set_reason(r.result.err());
+            }
+            Event::Created => {}
+            Event::Settle(g) => self.settle(g, t).await,
+            Event::Hook(h) if h.kind == HookKind::IfDestroyed && t.link().is_some_and(|l| l.ndms() == h.id) => {
+                self.destroyed(t, &h.id).await;
+            }
+            ev => {
+                if let Event::Hook(h) = &ev {
+                    self.conf_hook(h, t);
+                }
+                self.step(&ev, t).await;
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}

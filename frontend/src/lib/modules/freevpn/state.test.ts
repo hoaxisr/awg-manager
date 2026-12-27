@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
-import { LISTENER_COALESCE_MS, invalidateResource, type ResourceKey } from '$lib/stores/storeRegistry';
+import { invalidateResource } from '$lib/stores/storeRegistry';
 import type { CheckEntry, CheckStreamEvent, CoreTunnel, FreevpnState } from './api';
 import { STATE_DONE, STATE_UNKNOWN_SWAP, TARGETS, parseState, parseTargets } from './fixtures.test-helper';
 
@@ -12,18 +12,12 @@ const api = vi.hoisted(() => ({
 	getCheckLog: vi.fn(),
 }));
 vi.mock('./api', () => api);
-/** Поток ядра: подписчики по имени события. */
-const stream = vi.hoisted(() => new Map<string, Set<(data: unknown) => void>>());
-vi.mock('$lib/api/events', () => ({
-	onStream: (name: string, fn: (data: unknown) => void) => {
-		stream.set(name, (stream.get(name) ?? new Set()).add(fn));
-		return () => stream.get(name)?.delete(fn);
-	},
-}));
+vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
 
 import { auto, check, down, entry } from './rows.test-helper';
 import { createFreeVpnState } from './state.svelte';
 import { pageView, warpRows } from './view';
+import { event, stream } from '$lib/test-utils/coreStream';
 
 const done = parseState(STATE_DONE);
 const running: FreevpnState = { ...done, getWarp: { ...done.getWarp, running: true, stage: 'create' } };
@@ -34,11 +28,6 @@ let stop = () => {};
 /** Ответы дошли; время не идёт. */
 const settle = () => vi.advanceTimersByTimeAsync(0);
 
-/** Событие ядра: подписчиков будит склейка storeRegistry. */
-async function event(key: ResourceKey) {
-	invalidateResource(key);
-	await vi.advanceTimersByTimeAsync(LISTENER_COALESCE_MS);
-}
 
 async function started() {
 	const s = createFreeVpnState();

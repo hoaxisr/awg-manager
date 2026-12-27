@@ -1,21 +1,15 @@
 // Настоящие корневой layout, оболочка, форма входа, сторы и поток; подменены fetch и EventSource.
+import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
-const h = vi.hoisted(() => {
-	// В jsdom нет matchMedia, а тема читает его при запуске.
-	Object.defineProperty(window, 'matchMedia', {
-		configurable: true,
-		value: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
-	});
-	return {
-		core: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
-		goto: vi.fn(),
-		url: 'http://router/tunnels',
-		after: [] as ((nav: { to: { url: URL } }) => void)[],
-	};
-});
+const h = vi.hoisted(() => ({
+	core: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
+	goto: vi.fn(),
+	url: 'http://router/tunnels',
+	after: [] as ((nav: { to: { url: URL } }) => void)[],
+}));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://router/tunnels') }) };
@@ -25,7 +19,6 @@ vi.mock('$app/navigation', () => ({
 	goto: h.goto,
 	afterNavigate: (fn: (nav: { to: { url: URL } }) => void) => h.after.push(fn),
 }));
-vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 vi.stubGlobal('fetch', h.core);
 
 /** Поток ядра: то, что от него нужно оболочке. */

@@ -49,7 +49,27 @@
   }: Props = $props();
 
   const isDisabled = $derived(disabled || loading);
+
+  // Общие классы <a> и <button>; у ссылки к ним добавляется is-disabled.
+  const classes = $derived([
+    'btn',
+    `variant-${variant}`,
+    `size-${size}`,
+    { 'has-icon-before': !!iconBefore, 'has-icon-after': !!iconAfter, 'full-width': fullWidth },
+  ]);
 </script>
+
+{#snippet content()}
+  {#if loading}
+    <span class="spinner" aria-hidden="true"></span>
+  {:else if iconBefore}
+    <span class="icon icon-before" aria-hidden="true">{@render iconBefore()}</span>
+  {/if}
+  <span class="btn-label">{@render children()}</span>
+  {#if iconAfter && !loading}
+    <span class="icon icon-after" aria-hidden="true">{@render iconAfter()}</span>
+  {/if}
+{/snippet}
 
 {#if variant === 'link' || variant === 'link-danger'}
   <!-- Действие-ссылка в тексте: ни высоты, ни рамки; вид — .kv-link в app.css. -->
@@ -65,20 +85,7 @@
   >{@render children()}</button>
 {:else if href}
   <a
-    class="btn"
-    class:has-icon-before={!!iconBefore}
-    class:has-icon-after={!!iconAfter}
-    class:variant-primary={variant === 'primary'}
-    class:variant-secondary={variant === 'secondary'}
-    class:variant-ghost={variant === 'ghost'}
-    class:variant-danger={variant === 'danger'}
-    class:variant-success={variant === 'success'}
-    class:variant-outline-danger={variant === 'outline-danger'}
-    class:variant-outline-primary={variant === 'outline-primary'}
-    class:size-sm={size === 'sm'}
-    class:size-md={size === 'md'}
-    class:full-width={fullWidth}
-    class:is-disabled={isDisabled}
+    class={[classes, { 'is-disabled': isDisabled }]}
     {href}
     {target}
     {rel}
@@ -89,31 +96,11 @@
     role="button"
     tabindex={isDisabled ? -1 : 0}
   >
-    {#if loading}
-      <span class="spinner" aria-hidden="true"></span>
-    {:else if iconBefore}
-      <span class="icon icon-before" aria-hidden="true">{@render iconBefore()}</span>
-    {/if}
-    <span class="btn-label">{@render children()}</span>
-    {#if iconAfter && !loading}
-      <span class="icon icon-after" aria-hidden="true">{@render iconAfter()}</span>
-    {/if}
+    {@render content()}
   </a>
 {:else}
   <button
-    class="btn"
-    class:has-icon-before={!!iconBefore}
-    class:has-icon-after={!!iconAfter}
-    class:variant-primary={variant === 'primary'}
-    class:variant-secondary={variant === 'secondary'}
-    class:variant-ghost={variant === 'ghost'}
-    class:variant-danger={variant === 'danger'}
-    class:variant-success={variant === 'success'}
-    class:variant-outline-danger={variant === 'outline-danger'}
-    class:variant-outline-primary={variant === 'outline-primary'}
-    class:size-sm={size === 'sm'}
-    class:size-md={size === 'md'}
-    class:full-width={fullWidth}
+    class={classes}
     {type}
     disabled={isDisabled}
     aria-busy={loading}
@@ -121,15 +108,7 @@
     {title}
     aria-label={ariaLabel}
   >
-    {#if loading}
-      <span class="spinner" aria-hidden="true"></span>
-    {:else if iconBefore}
-      <span class="icon icon-before" aria-hidden="true">{@render iconBefore()}</span>
-    {/if}
-    <span class="btn-label">{@render children()}</span>
-    {#if iconAfter && !loading}
-      <span class="icon icon-after" aria-hidden="true">{@render iconAfter()}</span>
-    {/if}
+    {@render content()}
   </button>
 {/if}
 

@@ -1,27 +1,14 @@
 // Страница модуля hello: черновик не затирается инвалидацией, до загрузки форма
 // заблокирована, поздний ответ раннего load() не побеждает, ошибка сохранения
 // гаснет при правке. Промисы управляются вручную, таймеров нет.
+import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { m } from '$lib/i18n';
+import { deferred } from '$lib/test-utils/deferred';
 import Page from './+page.svelte';
-
-interface Deferred<T> {
-	promise: Promise<T>;
-	resolve: (v: T) => void;
-	reject: (e: unknown) => void;
-}
-function deferred<T>(): Deferred<T> {
-	let resolve!: (v: T) => void;
-	let reject!: (e: unknown) => void;
-	const promise = new Promise<T>((res, rej) => {
-		resolve = res;
-		reject = rej;
-	});
-	return { promise, resolve, reject };
-}
 
 const h = vi.hoisted(() => ({
 	getNote: vi.fn(),
@@ -47,16 +34,6 @@ vi.mock('$lib/stores/notifications', async (orig) => {
 	const real = await orig<typeof import('$lib/stores/notifications')>();
 	return { ...real, notifications: { ...real.notifications, success: h.success } };
 });
-// Окружение, которого требует barrel layout (как в соседних page.test.ts).
-vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-vi.stubGlobal(
-	'ResizeObserver',
-	class {
-		observe() {}
-		unobserve() {}
-		disconnect() {}
-	},
-);
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');

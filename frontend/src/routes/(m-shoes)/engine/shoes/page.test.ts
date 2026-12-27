@@ -1,4 +1,5 @@
 // Страница целиком: запросы — подменой, стор и компоненты — настоящие.
+import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
@@ -44,15 +45,6 @@ vi.mock('$app/stores', async () => {
 	const { writable } = await import('svelte/store');
 	return { page: writable({ url: new URL('http://localhost/engine/shoes') }) };
 });
-vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-vi.stubGlobal(
-	'ResizeObserver',
-	class {
-		observe() {}
-		unobserve() {}
-		disconnect() {}
-	},
-);
 
 import Page from './+page.svelte';
 import { page as location$ } from '$app/stores';

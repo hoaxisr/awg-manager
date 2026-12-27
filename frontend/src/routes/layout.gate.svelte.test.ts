@@ -1,16 +1,10 @@
 // Настоящие корневой layout, меню, сторы и поток; подменены fetch, EventSource и `page` из kit.
+import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
-const h = vi.hoisted(() => {
-	// В jsdom нет matchMedia, а тема читает его при запуске.
-	Object.defineProperty(window, 'matchMedia', {
-		configurable: true,
-		value: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
-	});
-	return { core: vi.fn<(url: string) => Promise<Response>>(), reload: vi.fn() };
-});
+const h = vi.hoisted(() => ({ core: vi.fn<(url: string) => Promise<Response>>(), reload: vi.fn() }));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://router/hello') }) };
@@ -23,7 +17,6 @@ vi.mock('$app/state', () => ({
 	},
 }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), afterNavigate: vi.fn() }));
-vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 vi.stubGlobal('fetch', h.core);
 
 let hint = (_resource: string) => {};

@@ -12,14 +12,7 @@ const nav = await vi.hoisted(async () => {
 });
 vi.mock('$app/stores', () => ({ page: nav.page }));
 vi.mock('$app/navigation', () => ({ goto: nav.goto }));
-/** Поток ядра: подписчики по имени события. */
-const stream = vi.hoisted(() => new Map<string, Set<(data: unknown) => void>>());
-vi.mock('$lib/api/events', () => ({
-	onStream: (name: string, fn: (data: unknown) => void) => {
-		stream.set(name, (stream.get(name) ?? new Set()).add(fn));
-		return () => stream.get(name)?.delete(fn);
-	},
-}));
+vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
 
 import en from '../../../../messages/en.json';
 import ru from '../../../../messages/ru.json';
@@ -35,8 +28,8 @@ import {
 } from '$lib/modules/freevpn/fixtures.test-helper';
 import { NOW, auto, check, down, entry } from '$lib/modules/freevpn/rows.test-helper';
 import { notifications } from '$lib/stores/notifications';
-import { LISTENER_COALESCE_MS, invalidateResource, type ResourceKey } from '$lib/stores/storeRegistry';
 import Page from './+page.svelte';
+import { event, stream } from '$lib/test-utils/coreStream';
 
 const done = parseState(STATE_DONE);
 const failed = parseState(STATE_FAILED);
@@ -104,10 +97,6 @@ async function fetchMock(url: string, init: RequestInit = {}): Promise<Response>
 }
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
-async function event(key: ResourceKey) {
-	invalidateResource(key);
-	await vi.advanceTimersByTimeAsync(LISTENER_COALESCE_MS);
-}
 /** Модуль перешёл в новое состояние и сообщил об этом. */
 async function becomes(getWarp: Partial<GetWarpStatus>, over: Partial<FreevpnState> = {}) {
 	server.state = { ...server.state, getWarp: { ...server.state.getWarp, ...getWarp }, ...over };

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createLocalStorageMock } from '$lib/test-utils/localStorage';
 
 type MediaQueryEntry = {
 	mql: MediaQueryList;
@@ -7,26 +8,6 @@ type MediaQueryEntry = {
 
 let prefersLight = false;
 let mediaQueries: MediaQueryEntry[] = [];
-
-function createLocalStorageMock(): Storage {
-	const data = new Map<string, string>();
-	return {
-		get length() {
-			return data.size;
-		},
-		clear: () => {
-			data.clear();
-		},
-		getItem: (key: string) => data.get(key) ?? null,
-		key: (index: number) => Array.from(data.keys())[index] ?? null,
-		removeItem: (key: string) => {
-			data.delete(key);
-		},
-		setItem: (key: string, value: string) => {
-			data.set(key, value);
-		},
-	};
-}
 
 function installMatchMediaMock(initialPrefersLight: boolean): void {
 	prefersLight = initialPrefersLight;

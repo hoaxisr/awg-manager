@@ -68,43 +68,14 @@
     }
 </script>
 
-{#if label}
-    <div class="toggle-group">
-        <label
-            class="toggle-container hit-area"
-            class:loading
-            class:sm={size === 'sm'}
-        >
-            <input type="checkbox" id={fieldId} checked={checked} {disabled} aria-label={ariaLabel || undefined} oninput={handleInput} />
-            {#if spinner === 'overlay'}
-                <span class="toggle-slider"></span>
-                {#if loading}<span class="toggle-spinner-slot overlay" aria-hidden="true"><span class="toggle-spinner"></span></span>{/if}
-            {:else if spinner === 'none'}
-                <span class="toggle-slider"></span>
-            {:else}
-                <span class="toggle-spinner-slot" aria-hidden="true">
-                    {#if loading}<span class="toggle-spinner"></span>{/if}
-                </span>
-                <span class="toggle-slider"></span>
-            {/if}
-        </label>
-        <div class="toggle-text">
-            <span class="toggle-label-row">
-                <label class="toggle-label" for={fieldId}>{label}</label>
-                {#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label })} />{/if}
-            </span>
-            {#if hint}
-                <span class="toggle-hint">{hint}</span>
-            {/if}
-        </div>
-    </div>
-{:else}
+<!-- Дорожка с чекбоксом; id связывает её с видимой подписью. -->
+{#snippet control(id?: string)}
     <label
         class="toggle-container hit-area"
         class:loading
         class:sm={size === 'sm'}
     >
-        <input type="checkbox" checked={checked} {disabled} aria-label={ariaLabel || undefined} oninput={handleInput} />
+        <input type="checkbox" {id} checked={checked} {disabled} aria-label={ariaLabel || undefined} oninput={handleInput} />
         {#if spinner === 'overlay'}
             <span class="toggle-slider"></span>
             {#if loading}<span class="toggle-spinner-slot overlay" aria-hidden="true"><span class="toggle-spinner"></span></span>{/if}
@@ -117,6 +88,23 @@
             <span class="toggle-slider"></span>
         {/if}
     </label>
+{/snippet}
+
+{#if label}
+    <div class="toggle-group">
+        {@render control(fieldId)}
+        <div class="toggle-text">
+            <span class="toggle-label-row">
+                <label class="toggle-label" for={fieldId}>{label}</label>
+                {#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label })} />{/if}
+            </span>
+            {#if hint}
+                <span class="toggle-hint">{hint}</span>
+            {/if}
+        </div>
+    </div>
+{:else}
+    {@render control()}
     <!-- Без видимой подписи «?» стоит сразу за переключателем и называет его по ariaLabel. -->
     {#if help}<FieldHint text={help} ariaLabel={m.ui_field_help_aria({ label: ariaLabel })} />{/if}
 {/if}

@@ -1,6 +1,7 @@
 //! Полное применение записи: включение не нами и правки, стоявшие в это время в очереди.
 
 use super::*;
+use super::stale::peer_edit;
 
 const KEYS: [&str; 2] = ["CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=", "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA="];
 

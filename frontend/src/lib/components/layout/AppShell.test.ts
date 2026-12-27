@@ -1,16 +1,8 @@
+import '$lib/test-utils/dom';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createRawSnippet } from 'svelte';
 
-vi.hoisted(() => {
-	Object.defineProperty(window, 'matchMedia', {
-		configurable: true,
-		value: (query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} }),
-	});
-});
-vi.mock('$app/stores', async () => {
-	const { readable } = await import('svelte/store');
-	return { page: readable({ url: new URL('http://router.local/') }) };
-});
+vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://router.local/'));
 const nav = vi.hoisted(() => ({ after: [] as ((n: { to: null }) => void)[] }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), afterNavigate: (cb: (n: { to: null }) => void) => nav.after.push(cb) }));
 
