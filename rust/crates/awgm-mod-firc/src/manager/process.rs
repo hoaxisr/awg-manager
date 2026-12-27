@@ -13,8 +13,10 @@ impl Manager {
 
     /// Остановка модуля: уложиться в `STOP_BOUND` (B6, B40). В единый бюджет
     /// входят отмена и завершение активной операции, SIGTERM/SIGKILL и reap
-    /// принадлежащего процесса и обязательный `--release` (его отмена модуля не
-    /// подавляет, право группы не освобождается).
+    /// принадлежащего процесса. `--release` — только если его пришлось снять
+    /// SIGKILL: после чистой остановки и после падения `fircd` барьер FIRC
+    /// остаётся, иначе трафик молча пошёл бы напрямую (B11). Отмена модуля
+    /// `--release` не подавляет, право группы не освобождается.
     pub fn shutdown(&self) {
         self.shutdown_inner(true);
     }
@@ -40,7 +42,6 @@ impl Manager {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(active_deadline);
 
-        let had_process_before = self.has_process();
         {
             let mut active = self.inner.active.lock().unwrap_or_else(PoisonError::into_inner);
             active.stopping = true;
@@ -91,32 +92,21 @@ impl Manager {
             Some(work_deadline),
             false,
         ) {
-            log::error(format_args!("остановка fircd: {}", error.message));
+            log::error(format_args!(
+                "остановка fircd: {}; fircd --release пропущен",
+                error.message
+            ));
+            return;
         }
 
-        let owner = self.owner();
-        let pending = self.pending();
-        let release_needed = cleanup_release
-            && (had_process_before
-                || self.has_process()
-                || owner == Owner::Awgm
-                || matches!(pending, Some(Pending::AdoptStarted | Pending::Return)));
-        if release_needed {
-            if self.has_process() {
-                log::error(
-                    "fircd --release при остановке пропущен: принадлежащий процесс не подтверждён перехваченным",
-                );
-                return;
-            }
-            if self.package_confirmed_absent() {
-                return;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                log::error("fircd --release при остановке: срок остановки модуля истёк");
-            } else if let Err(error) = self.run_release_shutdown(remaining) {
-                log::error(format_args!("fircd --release при остановке: {}", error.message));
-            }
+        if !cleanup_release || !self.lock_state().killed || self.package_confirmed_absent() {
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            log::error("fircd --release при остановке: срок остановки модуля истёк");
+        } else if let Err(error) = self.run_release_shutdown(remaining) {
+            log::error(format_args!("fircd --release при остановке: {}", error.message));
         }
     }
 
@@ -233,6 +223,8 @@ impl Manager {
                 stop_requested,
             });
             state.snapshot.phase = phase;
+            // Готовый fircd сам отвечает за правила, оставшиеся от снятого.
+            state.killed &= phase != Phase::Running;
             run
         };
         let manager = self.clone();
@@ -284,6 +276,7 @@ impl Manager {
             if state.process.as_ref().is_some_and(|p| p.run == run) {
                 state.process.take();
             }
+            state.killed |= sigkilled(&result);
             state.snapshot.phase = Phase::Failed;
         }
         let mut message = format!("поток перехвата fircd ({pid}): {error}");
@@ -309,6 +302,7 @@ impl Manager {
             if state.process.as_ref().is_some_and(|p| p.run == run) {
                 let process = state.process.take().expect("проверено выше");
                 if process.stop_requested {
+                    state.killed |= sigkilled(&result);
                     state.snapshot.phase = Phase::Stopped;
                 } else {
                     let normal = matches!(
@@ -438,6 +432,10 @@ impl Manager {
 enum ExitAction {
     Crash(String),
     NormalExit,
+}
+
+fn sigkilled(result: &ExitResult) -> bool {
+    matches!(result, ExitResult::Exited(info) if info.signal == Some(libc::SIGKILL))
 }
 
 fn exit_text(result: &ExitResult) -> String {

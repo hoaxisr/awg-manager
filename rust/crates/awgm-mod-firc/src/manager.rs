@@ -188,6 +188,7 @@ impl Manager {
                 snapshot,
                 process: None,
                 next_run: 0,
+                killed: false,
             }),
             active: Mutex::new(Active {
                 count: 0,

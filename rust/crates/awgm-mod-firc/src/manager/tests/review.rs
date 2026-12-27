@@ -135,17 +135,6 @@ async fn b40_budget_paths_pass_selected_values() {
     fx.block(|m| m.shutdown()).await;
     check("stop", fx.timings.shutdown_stop_grace);
     assert!(!fx.manager.observed_budgets().iter().any(|(_, d)| *d == fx.timings.stop_operation));
-    let release_budgets: Vec<Duration> = fx
-        .manager
-        .observed_budgets()
-        .into_iter()
-        .filter_map(|(kind, d)| (kind == "release").then_some(d))
-        .collect();
-    assert_eq!(release_budgets.len(), 1, "{release_budgets:?}");
-    assert!(
-        release_budgets[0] > Duration::ZERO && release_budgets[0] <= fx.timings.stop_shutdown,
-        "{release_budgets:?}"
-    );
 
     let startup = Fx::build_custom("budgets-startup", Some(Owner::Awgm), tune_budgets).await;
     startup.set_holder(Some("firc"));

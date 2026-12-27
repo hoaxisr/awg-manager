@@ -32,6 +32,9 @@ pub(super) struct State {
     pub(super) snapshot: Snapshot,
     pub(super) process: Option<ManagedProcess>,
     pub(super) next_run: u64,
+    /// Модуль снял свой `fircd` SIGKILL: его правила могли остаться, пока не
+    /// подтверждён `--release` или не готов новый `fircd` (B25, B28).
+    pub(super) killed: bool,
 }
 
 pub(super) struct ManagedProcess {

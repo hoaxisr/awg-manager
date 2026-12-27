@@ -323,6 +323,25 @@ async fn firc_d2_start_converges_before_ready_and_stops_child_on_sigterm() {
     assert!(fs::read_to_string(proc).unwrap().contains("start"));
 }
 
+// B11/B25: падение fircd — выход кодом 1 на один перезапуск ядром; правила FIRC
+// при этом не снимаются, иначе трафик до перезапуска пошёл бы напрямую.
+#[tokio::test]
+async fn firc_b11_crash_exits_1_without_release() {
+    let h = H::new("d2-crash").await;
+    ready_root(&h.root);
+    write_owner(&h.rig.data(), "awgm");
+    let (args, _s99, _proc) = install_default_scripts(&h);
+    let holder = Arc::new(std::sync::Mutex::new(Some("firc".to_owned())));
+    exclusive_rules(&h.rig.fake, holder, None);
+    let m = h.started().await;
+    let pid = first_pid(&args);
+    // SAFETY: pid — fircd этого теста, модуль его ещё не подобрал.
+    assert_eq!(0, unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) });
+    assert_eq!(awgm_devkit::within("выход модуля", m.task).await.unwrap(), CRASH);
+    let args = fs::read_to_string(&args).unwrap();
+    assert_eq!(args.lines().count(), 1, "только запуск, без --release: {args}");
+}
+
 // B9/B39/B40: сбой запуска fircd на старте не мешает готовности Rust-модуля:
 // ready уходит, статус показывает ошибку и running=false; отказ пишется в
 // журнал один раз.

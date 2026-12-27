@@ -279,8 +279,18 @@ impl Manager {
 
     pub(super) fn run_release_timeout(&self, timeout: Duration) -> Result<(), Failure> {
         self.note_budget("release", timeout);
-        match system::run_release(&self.root, &self.run_dir, timeout, &self.cancel) {
-            Ok(ReleaseOutcome::Released) => Ok(()),
+        self.release_result(system::run_release(&self.root, &self.run_dir, timeout, &self.cancel))
+    }
+
+    fn release_result(
+        &self,
+        result: Result<ReleaseOutcome, ReleaseError>,
+    ) -> Result<(), Failure> {
+        match result {
+            Ok(ReleaseOutcome::Released) => {
+                self.lock_state().killed = false;
+                Ok(())
+            }
             Ok(outcome) => Err(release_failure(outcome)),
             Err(error) => Err(release_error_failure(error)),
         }
@@ -302,21 +312,18 @@ impl Manager {
                 reason: "срок --release по дедлайну истёк".to_owned(),
             }));
         }
-        match system::run_release_bounded(&self.root, &self.run_dir, total, Some(&self.cancel)) {
-            Ok(ReleaseOutcome::Released) => Ok(()),
-            Ok(outcome) => Err(release_failure(outcome)),
-            Err(error) => Err(release_error_failure(error)),
-        }
+        self.release_result(system::run_release_bounded(
+            &self.root,
+            &self.run_dir,
+            total,
+            Some(&self.cancel),
+        ))
     }
 
     /// `--release` при остановке модуля: уже взведённая отмена cleanup не подавляет.
     pub(super) fn run_release_shutdown(&self, budget: Duration) -> Result<(), Failure> {
         self.note_budget("release", budget);
-        match system::run_release_bounded(&self.root, &self.run_dir, budget, None) {
-            Ok(ReleaseOutcome::Released) => Ok(()),
-            Ok(outcome) => Err(release_failure(outcome)),
-            Err(error) => Err(release_error_failure(error)),
-        }
+        self.release_result(system::run_release_bounded(&self.root, &self.run_dir, budget, None))
     }
 
     pub(super) fn stop_standalone_outcome(&self, timeout: Duration) -> Result<StopOutcome, Failure> {
