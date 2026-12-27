@@ -1,4 +1,4 @@
-//! Аккаунт WARP для тестов — и интеграционных, и `src/api.rs`.
+//! Аккаунт WARP для тестов — и интеграционных, и `src/api/tests.rs`.
 
 use awgm_mod_freevpn::warp::{TokenOrigin, WARP_PEER_PUBLIC_KEY, WarpAccount, keypair_from_secret_bytes};
 

@@ -115,7 +115,7 @@ fn select_active_proton_server(
 }
 
 /// Создание собственного туннеля ProtonVPN (`POST /api/m/freevpn/apply`, `provider="proton"`,
-/// `action="create"`). Ввод уже проверен в `api.rs`. Выполняется под `st.proton_lock`;
+/// `action="create"`). Ввод уже проверен в `api/apply.rs`. Выполняется под `st.proton_lock`;
 /// `op_lock` отпускается на время `POST /tunnels` и сверки, занятость держит `ProtonCoreWriteGuard`.
 pub(crate) async fn proton_create(
     st: &St,
@@ -229,7 +229,7 @@ pub(crate) async fn proton_create(
 }
 
 /// Смена сервера собственного туннеля ProtonVPN (`POST /api/m/freevpn/apply`, `provider="proton"`,
-/// `action="swap"`). Ввод уже проверен в `api.rs`. Выполняется под `st.proton_lock`;
+/// `action="swap"`). Ввод уже проверен в `api/apply.rs`. Выполняется под `st.proton_lock`;
 /// `op_lock` отпускается на время `PUT /tunnels/{id}` и сверки, занятость держит `ProtonCoreWriteGuard`.
 pub(crate) async fn proton_swap(
     st: &St,

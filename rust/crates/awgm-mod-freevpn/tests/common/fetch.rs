@@ -1,5 +1,5 @@
 //! Фейковый `awgm-fetch`: скрипт, которому через пару FIFO отвечает поток теста (в т.ч. с паузой и
-//! обрывом). Один на интеграционные тесты и `src/api.rs`.
+//! обрывом). Один на интеграционные тесты и `src/api/tests.rs`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
