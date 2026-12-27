@@ -337,11 +337,17 @@ impl Manager {
             None => self.timings.stop_standalone,
         };
         self.note_budget("stop_standalone", total);
+        // Зависшему fircd S99firc даёт 60 с до SIGKILL: старту модуля и хуку этого
+        // не дождаться, операции из панели — хватает.
+        let hint = match deadline {
+            Some(_) => "; повторите действие с FIRC из панели — там срок больше",
+            None => "",
+        };
         if deadline.is_some() && total.is_zero() {
             return Err(Failure::new(
                 502,
                 "firc.standalone_failed",
-                "S99firc stop: срок восстановления истёк",
+                format!("S99firc stop: срок восстановления истёк{hint}"),
             ));
         }
         let outcome = if deadline.is_some() {
@@ -360,7 +366,7 @@ impl Manager {
             StopOutcome::Timeout { reason } => Err(Failure::new(
                 502,
                 "firc.standalone_failed",
-                format!("S99firc stop: {reason}"),
+                format!("S99firc stop: {reason}{hint}"),
             )),
             StopOutcome::Cancelled => Err(Failure::unavailable(
                 "S99firc stop отменён остановкой модуля",

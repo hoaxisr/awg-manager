@@ -1,4 +1,4 @@
-//! Регрессии второго ревью D2: дедлайн старта на восстановление службы.
+//! Восстановление незавершённой смены владельца на старте: сроки службы и метка.
 
 use super::super::*;
 use super::fixture::*;
@@ -65,4 +65,45 @@ async fn b40_startup_deadline_caps_pending_service_restart() {
         fx.timings.start_budget
     );
     assert!(start < fx.timings.start_standalone, "{start:?}");
+}
+
+// B40: S99firc stop дольше срока старта (настоящий ждёт зависший fircd 60 с):
+// старт отказывает, сохраняет маркер и право и отсылает в панель, а действие из
+// панели доводит смену владельца до конца.
+#[tokio::test]
+async fn b40_slow_standalone_stop_fails_start_and_completes_from_panel() {
+    for (name, owner, pending) in [
+        ("slow-stop-return", Owner::Awgm, Pending::Return),
+        ("slow-stop-adopt", Owner::User, Pending::AdoptStarted),
+    ] {
+        let fx = Fx::build_custom(name, None, |t| {
+            t.start_budget = Duration::from_millis(300);
+            t.ready_operation = Duration::from_secs(10);
+            t.release = Duration::from_secs(10);
+            t.stop_standalone = Duration::from_secs(10);
+            t.start_standalone = Duration::from_secs(10);
+        })
+        .await;
+        fx.prepare_pending(owner, pending, false).await;
+        fx.set_holder(Some("firc"));
+        fx.script(
+            "opt/etc/init.d/S99firc",
+            "case \"$1\" in stop) exec /bin/sleep 1 ;; esac\nexit 0",
+        );
+        let error = fx.block(|m| m.converge_on_start()).await.unwrap_err();
+        assert!(error.message.contains("повторите действие с FIRC из панели"), "{name}: {error:?}");
+        assert_eq!(fx.pending(), Some(pending), "{name}");
+        assert_eq!(fx.holder.lock().unwrap().as_deref(), Some("firc"), "{name}");
+        assert!(!fx.released(), "{name}: {:?}", fx.args());
+
+        if owner == Owner::Awgm {
+            fx.return_to_user().await.unwrap_or_else(|e| panic!("{name}: {e}"));
+            fx.assert_user_marker_cleared(name);
+        } else {
+            fx.adopt().await.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(fx.manager.owner(), Owner::Awgm, "{name}");
+            assert_eq!(fx.pending(), None, "{name}");
+        }
+        assert!(fx.released(), "{name}: {:?}", fx.args());
+    }
 }
