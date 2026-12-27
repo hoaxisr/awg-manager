@@ -12,4 +12,5 @@ pub mod procfs;
 pub mod sampler;
 pub mod sockopt;
 pub mod stats;
+pub mod sync;
 pub mod wgnl;

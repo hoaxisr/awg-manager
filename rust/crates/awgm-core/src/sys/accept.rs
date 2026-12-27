@@ -1,5 +1,6 @@
 //! Слушающий сокет TCP, которому нехватка дескрипторов приёма не останавливает и не крутит.
 
+use std::future::poll_fn;
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::task::{Context, Poll, ready};
@@ -7,6 +8,7 @@ use std::task::{Context, Poll, ready};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::net::TcpSocket;
+use tokio::sync::Notify;
 
 use super::sockopt;
 
@@ -53,6 +55,21 @@ impl Acceptor {
             // Отказ — только без рантайма.
             let Ok(mut on) = ready!(self.0.poll_read_ready(cx)) else { return Poll::Pending };
             on.clear_ready();
+        }
+    }
+}
+
+/// Следующее соединение от `accept`. `freed` — кончилось какое-то из принятых: приёму могло не хватить дескриптора,
+/// теперь он есть.
+pub async fn next(freed: &Notify, mut accept: impl FnMut(&mut Context<'_>) -> Poll<(TcpStream, SocketAddr)>) -> (tokio::net::TcpStream, SocketAddr) {
+    loop {
+        tokio::select! {
+            (s, from) = poll_fn(&mut accept) => {
+                if let Ok(s) = s.set_nonblocking(true).and_then(|()| tokio::net::TcpStream::from_std(s)) {
+                    return (s, from);
+                }
+            }
+            () = freed.notified() => {}
         }
     }
 }

@@ -7,12 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
-use std::future::poll_fn;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -35,7 +34,8 @@ use crate::auth::session;
 use crate::log;
 use crate::module::Modules;
 use crate::module::proxy::{Socket, Watched, keep_body, pumps, set_upgrade, strip, upgrade_of};
-use crate::sys::accept::Acceptor;
+use crate::sys::accept::{self, Acceptor};
+use crate::sys::sync::lock;
 
 /// Адрес входа: на него указывают записи `ip http proxy` (B11).
 pub const ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 9009);
@@ -134,11 +134,6 @@ struct Live {
     accept: JoinHandle<()>,
 }
 
-/// Замок не держится через `await`; отравление — паника в коротком участке, данные годны.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Ingress {
     /// Адрес не занимается до первого пути.
     pub fn new(addr: SocketAddr, max_conns: usize, modules: Modules) -> Ingress {
@@ -184,16 +179,11 @@ async fn accept(x: Arc<Inner>) {
     let mut http = hyper::server::conn::http1::Builder::new();
     http.timer(TokioTimer::new()).header_read_timeout(HEADERS_WAIT).max_buf_size(CLIENT_BUF);
     loop {
-        let s = tokio::select! {
-            s = poll_fn(|cx| x.poll_accept(cx)) => s,
-            // Соединение кончилось — и дескриптор свободен.
-            () = x.freed.notified() => continue,
-        };
+        let (s, _) = accept::next(&x.freed, |cx| x.poll_accept(cx)).await;
         let Ok(permit) = x.slots.clone().try_acquire_owned() else {
             refuse(s);
             continue;
         };
-        let Ok(s) = s.set_nonblocking(true).and_then(|()| TcpStream::from_std(s)) else { continue };
         let slot = Arc::new(Slot { x: x.clone(), over: Arc::default(), _permit: permit });
         let serve = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
             let answer = handle(slot.clone(), req.map(Body::new));
@@ -204,19 +194,20 @@ async fn accept(x: Arc<Inner>) {
 }
 
 /// Сверх предела: 503 сразу, ничего не ожидая. Буфер нового сокета пуст — запись не встанет.
-fn refuse(mut s: std::net::TcpStream) {
-    let _ = s.set_nonblocking(true);
+fn refuse(s: TcpStream) {
+    // Неблокирующий и дальше.
+    let Ok(mut s) = s.into_std() else { return };
     let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
     // Закрытие с непрочитанным запросом — сброс: ответ мог бы не дойти.
     let _ = s.read(&mut [0; 4096]);
 }
 
 impl Inner {
-    fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<std::net::TcpStream> {
+    fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<(std::net::TcpStream, SocketAddr)> {
         let live = lock(&self.live);
         // Слушатель закрыт — задача уже отменена.
         let Some(l) = &*live else { return Poll::Pending };
-        l.listener.poll_accept(cx).map(|(s, _)| s)
+        l.listener.poll_accept(cx)
     }
 
     /// Строка — на смену «отвечает → не отвечает», без пути и заголовков клиента (B14). Причина бывает и не у цели:
