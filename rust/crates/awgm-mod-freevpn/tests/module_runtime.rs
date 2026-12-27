@@ -149,8 +149,7 @@ async fn freevpn_refuses_a_foreign_core() {
         ("get-warp/stop", ""),
     ]
     .map(|(path, body)| (format!("/api/m/freevpn/{path}"), body));
-    let mut writes: Vec<_> = writes.iter().map(|(path, body)| ("POST", &**path, *body)).collect();
-    writes.push(("GET", "/api/m/freevpn/card", ""));
+    let writes: Vec<_> = writes.iter().map(|(path, body)| ("POST", &**path, *body)).chain([("GET", "/api/m/freevpn/card", "")]).collect();
     let h = H::new("fv-foreign").await;
     foreign_core(&h.rig, h.started().await, "/api/m/freevpn/state", &writes).await;
 }

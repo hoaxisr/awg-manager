@@ -21,6 +21,7 @@ mod manager;
 mod ntp;
 mod process;
 mod rulelist;
+mod snapshot;
 mod supervise;
 #[cfg(test)]
 mod testdir;
