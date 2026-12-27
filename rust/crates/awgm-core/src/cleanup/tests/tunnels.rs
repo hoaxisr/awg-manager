@@ -268,6 +268,19 @@ async fn cleanup_unread_list_is_one_failure() {
     assert_eq!((x.removed(), x.core()["tunnels"][A]["owned"]["link"]["ndms"].as_str()), (vec![], Some("OpkgTun3")));
 }
 
+// Записей нет или они неизвестны: сказано, что не проверено, а не «туннели не сняты ()». Мутация: одна строка на
+// оба случая → красный.
+#[tokio::test(start_paused = true)]
+async fn cleanup_unread_list_without_records_is_honest() {
+    for core in [None, Some("{")] {
+        let mut x = Env::new().await;
+        core.map(|t| put(x.t.join("data/core.json"), t));
+        x.f.rule("", Reply::FailList);
+        let e = x.run().await.unwrap_err();
+        assert!(e.contains("не проверено, остались ли интерфейсы туннелей: список интерфейсов NDMS не прочитан: ") && !e.contains("не сняты"), "{e}");
+    }
+}
+
 // Нечитаемый `core.json` (новее, испорчен, не файл) остаётся как был, а снято всё, что узнаётся без него:
 // интерфейсы по меткам, порты, `amneziawg`, скрипты, токены, остатки. Мутации: `load_core(…)?` → не снято ничего;
 // отказ не в итоге → `Ok`; прежняя последняя строка → «записей туннелей: 0» — красный.

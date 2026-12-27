@@ -22,7 +22,8 @@ pub async fn all(w: &World) -> Vec<String> {
         Ok(m) => m,
         Err(e) => {
             let names: Vec<String> = snap.tunnels.iter().map(|(id, _)| named(id)).collect();
-            return vec![format!("туннели не сняты ({}): список интерфейсов NDMS не прочитан: {e}", names.join(", "))];
+            let what = if names.is_empty() { "не проверено, остались ли интерфейсы туннелей".to_owned() } else { format!("туннели не сняты ({})", names.join(", ")) };
+            return vec![format!("{what}: список интерфейсов NDMS не прочитан: {e}")];
         }
     };
     let (mut failed, mut done) = (Vec::new(), Vec::new());
