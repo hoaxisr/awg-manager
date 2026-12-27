@@ -5,7 +5,7 @@ opkg_box_ready() {
     local fmt=/proc/sys/fs/binfmt_misc/qemu-mipsel
     command -v bwrap >/dev/null || { echo "ERROR: нет bwrap (пакет bubblewrap)" >&2; return 1; }
     # F: интерпретатор открыт при регистрации, внутри корня его нет.
-    grep -qs '^flags:.*F' "$fmt" || { echo "ERROR: нет $fmt с флагом F (пакет qemu-user-static)" >&2; return 1; }
+    grep -qs '^flags:.*F' "$fmt" || { echo "ERROR: нет $fmt с флагом F (пакет qemu-user-static или qemu-user-binfmt)" >&2; return 1; }
     bwrap --unshare-all --ro-bind / / true ||
         { echo "ERROR: bwrap не создал пространство имён; Ubuntu: sysctl kernel.apparmor_restrict_unprivileged_userns=0" >&2; return 1; }
 }

@@ -4,7 +4,7 @@
 #                --catalog <catalog.json> --out <каталог>
 # Ничего не собирает: --bins — build-rust.sh, --ui — build-frontend.sh, --catalog — `awgm-devkit catalog`.
 # Версия — scripts/version.sh, она же должна быть у бинарей и каталога. Все стражи — до упаковки.
-# Нужны GNU tar, jq, readelf; qemu-<арх>-static, если есть, проверяет `awgm-core --version`.
+# Нужны GNU tar, jq, readelf; qemu-<арх>[-static], если есть, проверяет `awgm-core --version`.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/scripts/lib/elf.sh"
@@ -42,8 +42,9 @@ done
 got="$(jq -r .version "$catalog")"
 [[ "$got" == "$version" ]] || die "$catalog: version $got, build is $version"
 [[ -f "$ui/index.html" || -f "$ui/index.html.gz" ]] || die "$ui: no index.html(.gz)"
-if command -v "qemu-$cpu-static" >/dev/null; then
-    got="$("qemu-$cpu-static" "$bins/awgm-core" --version)" || die "$bins/awgm-core --version failed under qemu"
+# В Ubuntu 26.04 и новее имя — без -static.
+if qemu="$(command -v "qemu-$cpu-static" || command -v "qemu-$cpu")"; then
+    got="$("$qemu" "$bins/awgm-core" --version)" || die "$bins/awgm-core --version failed under qemu"
     [[ "$got" == "$version" ]] || die "$bins/awgm-core is version $got, build is $version"
 fi
 # Модули ядра своей архитектуры — по ELF, а не по списку имён (группы — kmod_table.rs).
