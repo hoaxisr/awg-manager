@@ -16,7 +16,7 @@ const WAIT: Duration = Duration::from_secs(60);
 struct Core {
     child: Child,
     lines: mpsc::Receiver<String>,
-    _rci: TcpListener,
+    rci: TcpListener,
     _t: TmpDir,
 }
 
@@ -33,7 +33,18 @@ impl Core {
                 .arg("--sys-root")
                 .arg(t.join("root")),
         );
-        Core { child, lines, _rci: rci, _t: t }
+        Core { child, lines, rci, _t: t }
+    }
+
+    /// Соединение за первым списком интерфейсов: дальше старт стоит, свои дескрипторы он уже взял.
+    fn list_asked(&self) -> TcpStream {
+        self.rci.set_nonblocking(true).unwrap();
+        let mut got = None;
+        until("ядро не спросило список", || {
+            got = self.rci.accept().ok();
+            got.is_some()
+        });
+        got.unwrap().0
     }
 
     /// Адрес из строки `HTTP:` и строки журнала до неё.
@@ -71,6 +82,14 @@ impl Drop for Core {
     }
 }
 
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let from = Instant::now();
+    while !done() {
+        assert!(from.elapsed() < WAIT, "{what}");
+        thread::yield_now();
+    }
+}
+
 fn ask(addr: &str, path: &str) -> TcpStream {
     let mut c = TcpStream::connect(addr).unwrap();
     c.set_read_timeout(Some(WAIT)).unwrap();
@@ -87,13 +106,11 @@ fn serve_survives_descriptor_shortage() {
     let core = Core::start(&format!("-n {LIMIT}"));
     let (addr, said) = core.addr();
     assert!(said.iter().any(|l| l.starts_with("W ") && l.contains(&format!(" {LIMIT},")) && l.contains(" 960")), "{said:#?}");
+    // Нехватка посреди старта кончает его отказом (скрипты хуков не встали) — здесь она после него.
+    let _list = core.list_asked();
     let mut held: Vec<TcpStream> = (0..30).map(|_| ask(&addr, "/api/events")).collect();
     let mut waiting: Vec<TcpStream> = (0..50).map(|_| ask(&addr, "/api/health")).collect();
-    let from = Instant::now();
-    while core.descriptors() < LIMIT {
-        assert!(from.elapsed() < WAIT, "дескрипторы не кончились: {}", core.descriptors());
-        thread::yield_now();
-    }
+    until("дескрипторы не кончились", || core.descriptors() >= LIMIT);
     let before = core.cpu();
     thread::sleep(Duration::from_secs(2));
     let spent = core.cpu() - before;
