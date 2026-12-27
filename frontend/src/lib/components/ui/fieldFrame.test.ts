@@ -7,6 +7,10 @@ import inputSource from './Input.svelte?raw';
 import dropdownSource from './Dropdown.svelte?raw';
 import frameSource from './FieldFrame.svelte?raw';
 
+/** Правила вида поля в FieldFrame. */
+const BOX = ':global(.field-box.field-box)';
+const FOCUS = ':global(input.field-box:focus), :global(button.field-box:focus-visible), :global(.field-box.lines:focus-within), :global(.field-box.field-box.open)';
+
 // Поле как у роутера: белое, рамка 1px токеном границы, радиус 3px, высота 40px.
 function expectRouterFrame(body: string): void {
 	expect(body).toMatch(new RegExp(`(^|[\\s;])height:\\s*40px`));
@@ -42,7 +46,7 @@ describe('router-style field frame', () => {
 
 	it('Input: 40px frame, label on the top border', () => {
 		const { container } = render(Input, { label: 'Адрес', id: 'a', help: 'пояснение', disabled: true });
-		expectRouterFrame(ruleFor(inputSource, '.input-control', screen.getByLabelText('Адрес')));
+		expectRouterFrame(ruleFor(frameSource, BOX, screen.getByLabelText('Адрес')));
 		expect(screen.getByText('Адрес').closest('.control')).toBe(container.querySelector('.control'));
 		expectLabelOnBorder(container);
 	});
@@ -58,7 +62,7 @@ describe('router-style field frame', () => {
 		expect(text).toMatch(/border-width:\s*10px 0 0/);
 		expect(text).toMatch(/padding:\s*0 12px 10px/);
 		lines.focus();
-		expect(ruleFor(inputSource, '.input-control:focus-within', frame)).toMatch(/var\(--ndwu-color-brand-50\)/);
+		expect(ruleFor(frameSource, FOCUS, frame)).toMatch(/var\(--ndwu-color-brand-50\)/);
 	});
 
 	it('Input without a label reserves no space above the frame', () => {
@@ -76,17 +80,14 @@ describe('router-style field frame', () => {
 		});
 		const trigger = screen.getByLabelText<HTMLButtonElement>('Маршрут');
 		expect(trigger.tagName).toBe('BUTTON');
-		const triggerRule = ruleFor(dropdownSource, '.trigger', trigger);
-		expectRouterFrame(triggerRule);
-		expect(ruleFor(dropdownSource, ':global(.has-error) .trigger', trigger)).toMatch(/var\(--ndwu-color-red-40\)/);
-		// Фон и рамка — те же токены, что у Input, и фон не анимируется: при смене
-		// темы поле не проходит через светлый фон.
-		const input = ruleFor(inputSource, '.input-control', render(Input, { ariaLabel: 'x' }).container.querySelector('input'));
-		for (const prop of ['background', 'border', 'color']) {
-			const pick = (b: string) => new RegExp(`(^|[\\s;])${prop}:\\s*([^;]+);`).exec(b)?.[2];
-			expect(pick(triggerRule)).toBe(pick(input));
+		const rule = ruleFor(frameSource, BOX, trigger);
+		expectRouterFrame(rule);
+		expect(ruleFor(frameSource, ':global(.field.has-error .field-box)', trigger)).toMatch(/var\(--ndwu-color-red-40\)/);
+		expect(/transition:([^;]+);/.exec(rule)?.[1]).not.toMatch(/background/);
+		// Вид поля — из одного места: вызывающие его не переопределяют.
+		for (const [source, own] of [[inputSource, '.input-control'], [dropdownSource, '.trigger']]) {
+			expect(ruleFor(source, own, document.createRange().createContextualFragment(`<i class="${own.slice(1)}"></i>`).firstElementChild)).not.toMatch(/(^|[\s;])(background|border|height|border-radius|color|font-size):/);
 		}
-		expect(/transition:([^;]+);/.exec(triggerRule)?.[1]).not.toMatch(/background/);
 		expectLabelOnBorder(container);
 	});
 
@@ -96,7 +97,7 @@ describe('router-style field frame', () => {
 		render(Dropdown, { label: 'Маршрут', options: [{ value: 'a', label: 'A' }] });
 		const trigger = screen.getByLabelText<HTMLButtonElement>('Маршрут');
 		await fireEvent.click(trigger);
-		expect(ruleFor(dropdownSource, '.trigger.open', trigger)).toMatch(/var\(--ndwu-color-brand-50\)/);
+		expect(ruleFor(frameSource, FOCUS, trigger)).toMatch(/var\(--ndwu-color-brand-50\)/);
 		vi.unstubAllGlobals();
 	});
 

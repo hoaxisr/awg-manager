@@ -90,7 +90,7 @@
       bind:this={list.triggerEl}
       id={fieldId}
       type="button"
-      class="trigger"
+      class="field-box trigger"
       class:open={list.open}
       class:plain
       aria-label={ariaLabel ? `${ariaLabel}: ${selectedOption?.label ?? placeholderText}` : undefined}
@@ -130,28 +130,15 @@
 </FieldFrame>
 
 <style>
-  /* Поле как в интерфейсе роутера: белое, рамка 1px, радиус 3px, высота 40px. */
+  /* Вид и состояния поля — в FieldFrame (.field-box). */
   .trigger {
-    width: 100%;
-    box-sizing: border-box;
-    height: 40px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    background: var(--ndwu-color-gray-0);
-    border: 1px solid var(--ndwu-color-gray-20);
-    border-radius: var(--radius-xs);
-    color: var(--ndwu-color-gray-80);
-    font: inherit;
-    font-size: 14px;
     padding: 0 10px 0 12px;
-    line-height: 20px;
     cursor: pointer;
     text-align: left;
-    /* Как у Input: анимируется только рамка. Фон не анимируется — иначе при
-       смене темы поле на мгновение остаётся светлым. */
-    transition: border-color var(--t-fast) ease;
   }
 
   .trigger.plain {
@@ -168,25 +155,6 @@
   /* Палец: мельче 40 px промахивается. */
   @media (pointer: coarse) {
     .trigger.plain { height: 40px; }
-  }
-
-  .trigger:hover:not(:disabled):not(.open):not(.plain) {
-    border-color: var(--ndwu-color-brand-30);
-  }
-
-  .trigger:focus-visible,
-  .trigger.open {
-    outline: none;
-    border-color: var(--ndwu-color-brand-50);
-  }
-
-  .trigger:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  :global(.has-error) .trigger {
-    border-color: var(--ndwu-color-red-40);
   }
 
   .trigger-content {

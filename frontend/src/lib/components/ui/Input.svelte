@@ -63,7 +63,7 @@
 <FieldFrame {fieldId} {label} {hint} {help} {error} {disabled} {required} {fullWidth}>
     {#if rows}
       <!-- Рамка — на обёртке: прокрученный текст не доходит до подписи на ней. -->
-      <div class="input-control lines">
+      <div class="field-box input-control lines">
         <!-- svelte-ignore a11y_autofocus -->
         <textarea
           id={fieldId}
@@ -112,7 +112,7 @@
         oninput={handleInput}
         onchange={handleChange}
         {onblur}
-        class="input-control"
+        class="field-box input-control"
         class:has-prefix={!!prefix}
         class:has-suffix={!!suffix}
       />
@@ -121,21 +121,9 @@
 </FieldFrame>
 
 <style>
-  /* Поле как в интерфейсе роутера (диалоги «Connection Settings»): белое,
-     рамка 1px, радиус 3px, высота 40px, подпись на верхней рамке. */
+  /* Вид и состояния поля — в FieldFrame (.field-box). */
   .input-control {
-    width: 100%;
-    box-sizing: border-box;
-    height: 40px;
-    background: var(--ndwu-color-gray-0);
-    border: 1px solid var(--ndwu-color-gray-20);
-    border-radius: var(--radius-xs);
-    color: var(--ndwu-color-gray-80);
-    font: inherit;
-    font-size: 14px;
     padding: 0 12px;
-    line-height: 20px;
-    transition: border-color var(--t-fast) ease;
   }
 
   .input-control.lines {
@@ -162,24 +150,6 @@
 
   .input-control::placeholder, .lines textarea::placeholder {
     color: var(--ndwu-color-gray-40);
-  }
-
-  :global(.field:not(.is-disabled)) .input-control:hover:not(:focus-within) {
-    border-color: var(--ndwu-color-brand-30);
-  }
-
-  .input-control:focus-within {
-    outline: none;
-    border-color: var(--ndwu-color-brand-50);
-  }
-
-  :global(.is-disabled) .input-control {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  :global(.has-error) .input-control {
-    border-color: var(--ndwu-color-red-40);
   }
 
   .input-control.has-prefix { padding-left: 2rem; border-top-left-radius: 0; border-bottom-left-radius: 0; }

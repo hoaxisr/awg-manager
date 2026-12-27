@@ -12,7 +12,7 @@
     disabled: boolean;
     required: boolean;
     fullWidth: boolean;
-    /** Само поле; его стили — у вызывающего, состояния рамки видны ему через :global(.has-error) и т. п. */
+    /** Само поле. Класс field-box даёт ему вид и состояния; раскладка внутри — у вызывающего. */
     children: Snippet;
   }
 
@@ -97,6 +97,39 @@
     position: relative;
     display: flex;
     align-items: stretch;
+  }
+
+  /* Вид поля как в интерфейсе роутера (диалоги «Connection Settings»): белое,
+     рамка 1px, радиус 3px, высота 40px. Правила глобальные — поле рисует
+     вызывающий; вес и порядок важны: фокус input из app.css перебивает ошибку,
+     наведение перебивает всё. Фон не анимируется: при смене темы поле на
+     мгновение осталось бы светлым. */
+  :global(.field-box.field-box) {
+    width: 100%;
+    box-sizing: border-box;
+    height: 40px;
+    background: var(--ndwu-color-gray-0);
+    border: 1px solid var(--ndwu-color-gray-20);
+    border-radius: var(--radius-xs);
+    color: var(--ndwu-color-gray-80);
+    font: inherit;
+    font-size: 14px;
+    line-height: 20px;
+    transition: border-color var(--t-fast) ease;
+  }
+  :global(.field:not(.is-disabled) .field-box:hover:not(input:focus, .lines:focus-within, .open, button:disabled)) {
+    border-color: var(--ndwu-color-brand-30);
+  }
+  :global(input.field-box:focus), :global(button.field-box:focus-visible), :global(.field-box.lines:focus-within), :global(.field-box.field-box.open) {
+    outline: none;
+    border-color: var(--ndwu-color-brand-50);
+  }
+  :global(.field.is-disabled .field-box), :global(button.field-box:disabled) {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  :global(.field.has-error .field-box) {
+    border-color: var(--ndwu-color-red-40);
   }
 
   .hint {
