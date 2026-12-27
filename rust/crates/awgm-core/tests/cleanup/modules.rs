@@ -104,7 +104,7 @@ async fn cleanup_without_modules_dir_is_ok() {
 // Процесс модуля не снять (замок OFD: номер держателя -1, сигнала нет): модуль не занять, но его
 // следы, право и файлы уходят. Мутации: без `unmark_all`; без `forget_all` после удаления каталога;
 // отказ не печатается; без `claim` после отказа (`cc` отказан раньше занятия: `current` — каталог) →
-// о живом процессе `cc` ни слова — красный.
+// о живом процессе `cc` ни слова; каталог с замками снесён — красный.
 #[tokio::test]
 async fn cleanup_stuck_process_still_clears_module() {
     let x = Cx::new("stuck").await;
@@ -112,24 +112,43 @@ async fn cleanup_stuck_process_still_clears_module() {
     x.core_json(json!({"schema": 1, "exclusive": {"routing": "aa"}}));
     let file = x.traces("aa", "Wireguard8");
     write(x.mods().join("cc/current/file"), "x");
-    let held = ["aa", "cc"].map(|n| {
-        let lock = write(x.t.join(format!("root/var/run/awgm-core/mod-{n}.lock")), "");
-        let held = File::options().write(true).open(&lock).unwrap();
-        // SAFETY: `flock` — POD; указатель на живую переменную, дескриптор открыт.
-        let rc = unsafe {
-            let mut l: libc::flock = std::mem::zeroed();
-            l.l_type = libc::F_WRLCK as _;
-            libc::fcntl(held.as_raw_fd(), libc::F_OFD_SETLK, &mut l)
-        };
-        assert_eq!(rc, 0);
-        held
-    });
+    let held = ["aa", "cc"].map(|n| hold(x.t.join(format!("root/var/run/awgm-core/mod-{n}.lock"))));
     let (code, log) = x.cleanup().await;
     assert_eq!(code, Some(0), "{log}");
+    // Каталог с их замками остался, о нём сказано: новое ядро должно видеть живые процессы.
+    assert!(x.has("root/var/run/awgm-core/mod-aa.lock") && log.contains("awgm-core/mod-"), "{log}");
     drop(held);
     let told = |n: &str| log.lines().filter(|l| l.starts_with(&format!("E модуль {n}: удаление: ")) && l.contains("pid -1")).count();
     assert_eq!((told("aa"), told("cc")), (1, 1), "{log}");
     assert_eq!((x.mods().exists(), x.has(&file), x.removals("Wireguard8"), x.rights()), (false, false, 1, Value::Null), "{log}");
+}
+
+/// Файл, замок на котором держит другой процесс.
+fn hold(path: PathBuf) -> File {
+    let held = File::options().write(true).open(write(path, "")).unwrap();
+    // SAFETY: `flock` — POD; указатель на живую переменную, дескриптор открыт.
+    let rc = unsafe {
+        let mut l: libc::flock = std::mem::zeroed();
+        l.l_type = libc::F_WRLCK as _;
+        libc::fcntl(held.as_raw_fd(), libc::F_OFD_SETLK, &mut l)
+    };
+    assert_eq!(rc, 0);
+    held
+}
+
+// Живой надзор поднял бы ядро снова: каталог с его замком остаётся, код 1; без замка каталога нет, хотя
+// в нём были файлы. Мутации: не смотреть на замок → каталог снесён; отказ не в итоге → код 0 — красный.
+#[tokio::test]
+async fn cleanup_keeps_run_dir_under_live_lock() {
+    let x = Cx::new("lock").await;
+    let lock = "root/var/run/awgm-core/supervisor.lock";
+    let held = hold(x.t.join(lock));
+    let (code, log) = x.cleanup().await;
+    assert_eq!((code, x.has(lock)), (Some(1), true), "{log}");
+    assert!(log.lines().last().is_some_and(|l| l.starts_with("E ") && l.contains("supervisor.lock: оставлен")), "{log}");
+    drop(held);
+    let (code, log) = x.cleanup().await;
+    assert_eq!((code, x.has("root/var/run/awgm-core")), (Some(0), false), "{log}");
 }
 
 // Ссылка `<имя>/` и ссылка на месте каталога модулей снимаются, за ними ничего не удаляется;
@@ -149,6 +168,8 @@ async fn cleanup_unlinks_without_following() {
     assert!(log.lines().any(|l| l.starts_with("E модуль cc: удаление: ")), "{log}");
     assert_eq!((x.mods().symlink_metadata().is_ok(), x.has(&file), x.removals("Wireguard8"), keep.exists()), (false, false, 1, true), "{log}");
 
+    // Пустой `/opt/lib/awg-manager` ушёл вместе с каталогом модулей.
+    std::fs::create_dir_all(x.mods().parent().unwrap()).unwrap();
     symlink(x.t.join("out"), x.mods()).unwrap();
     let (code, log) = x.cleanup().await;
     assert_eq!((code, x.mods().symlink_metadata().is_ok(), keep.exists()), (Some(0), false, true), "{log}");

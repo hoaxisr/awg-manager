@@ -125,26 +125,11 @@ impl Tunnels {
             // туннель остался бы без неё до рестарта ядра.
             Ok(()) => self.forget(id).await.inspect_err(|_| drop(self.x.add_task(id))),
             Err(Reason::Foreign(n)) => {
-                let dns: Vec<String> =
-                    self.x.w.store.get().tunnels.get(id).map(|t| t.dns_set().iter().map(ToString::to_string).collect()).unwrap_or_default();
-                self.unset_route(id).await?;
-                self.forget(id).await?;
-                // Серверы имён на чужой записи не снимаем (F517) — пользователю их список.
-                let dns = if dns.is_empty() { String::new() } else { format!("; серверы имён остались: {}", dns.join(", ")) };
-                crate::log::warn(format_args!("туннель {id}: запись {n} оставлена пользователю{dns}"));
-                Ok(())
+                kernel::leave(&self.x.w, id, &n).await.map_err(TunnelError::Failed)?;
+                self.forget(id).await
             }
             Err(r) => Err(TunnelError::Failed(r)),
         }
-    }
-
-    /// Свой маршрут до endpoint (`owned`) — чужая запись NDMS его не держит.
-    async fn unset_route(&self, id: &TunnelId) -> Result<(), TunnelError> {
-        let snap = self.x.w.store.get();
-        let Some(r) = snap.tunnels.get(id).and_then(Tunnel::endpoint_route) else { return Ok(()) };
-        let others: Vec<&EndpointRoute> =
-            snap.tunnels.iter().filter(|(i, _)| *i != id).filter_map(|(_, t)| t.endpoint_route()).collect();
-        route::unset(&*self.x.w.run, r, &others).await.map_err(|e| TunnelError::Failed(Reason::Kernel(e.to_string())))
     }
 
     async fn forget(&self, id: &TunnelId) -> Result<(), TunnelError> {

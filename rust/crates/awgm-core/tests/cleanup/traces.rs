@@ -1,8 +1,8 @@
 use super::*;
 
 // Следы модуля, файлов которого нет: интерфейс, отказанный прежним запуском, файл хука и
-// право снимаются; туннель ядра (в его метке нет `/`) и чужое целы. Мутации: без `unmark_all` →
-// Wireguard9 остался; снимать всё с `[awgm:` → снесён туннель; право только у модулей на диске →
+// право снимаются, снимается и туннель, записи которого нет; чужое цело. Мутации: без `unmark_all` →
+// Wireguard9 остался; не искать туннели без записи → остался Wireguard7; право только у модулей на диске →
 // осталось — красный.
 #[tokio::test]
 async fn cleanup_clears_traces_without_module() {
@@ -16,7 +16,7 @@ async fn cleanup_clears_traces_without_module() {
     let (code, log) = x.cleanup().await;
     assert_eq!((code, x.mods().exists(), x.rights()), (Some(0), false, Value::Null), "{log}");
     assert!(log.lines().any(|l| l.starts_with("E интерфейсы модулей не сняты: ") && l.contains("Wireguard9: ")), "{log}");
-    assert_eq!((x.removals("Wireguard7"), x.removals("Wireguard8")), (0, 0), "{log}");
+    assert_eq!((x.removals("Wireguard7"), x.removals("Wireguard8")), (1, 0), "{log}");
 
     x.f.clear_rules();
     x.f.clear();

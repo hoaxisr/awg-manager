@@ -8,6 +8,11 @@ use super::bring_up::swap;
 
 /// Шаги `stop` после проверки записи: снимается только поставленное.
 async fn teardown(op: &mut Op<'_>, k: &str, own: Option<&OwnedIface>) -> Result<(), Reason> {
+    take_down(op, k, own).await?;
+    release(op, own).await
+}
+
+async fn take_down(op: &mut Op<'_>, k: &str, own: Option<&OwnedIface>) -> Result<(), Reason> {
     // Не только свой подъём: так «Стоп» гасит и поднятую не нами (ревью N6).
     if let Some(o) = own
         && o.iface().conf == "running"
@@ -15,21 +20,34 @@ async fn teardown(op: &mut Op<'_>, k: &str, own: Option<&OwnedIface>) -> Result<
         op.updown(&o.down(), false).await?;
     }
     // Записи нет — tun ей не нужен: живой занял бы номер (B3).
-    swap(op, k, own.is_some()).await?;
-    release(op, own).await
+    swap(op, k, own.is_some()).await
 }
 
 /// Своё вне записи NDMS: маршрут до endpoint и серверы имён (`owned`). Остаток держал бы
 /// адрес endpoint чужим туннелям (`Conflict`) и после потери `link`.
 async fn release(op: &Op<'_>, own: Option<&OwnedIface>) -> Result<(), Reason> {
-    let snap = op.w.store.get();
-    if let Some(r) = tunnel(&snap, op.id)?.endpoint_route() {
-        let others: Vec<&EndpointRoute> =
-            snap.tunnels.iter().filter(|(i, _)| *i != op.id).filter_map(|(_, t)| t.endpoint_route()).collect();
-        route::unset(op, r, &others).await.map_err(|e| Reason::Kernel(e.to_string()))?;
-        op.save(|d, id| record::set_endpoint_route(d, id, None)).await?;
-    }
+    release_route(op).await?;
     drop_dns(op, own).await
+}
+
+async fn release_route(op: &Op<'_>) -> Result<(), Reason> {
+    let snap = op.w.store.get();
+    let Some(r) = tunnel(&snap, op.id)?.endpoint_route() else { return Ok(()) };
+    let others: Vec<&EndpointRoute> =
+        snap.tunnels.iter().filter(|(i, _)| *i != op.id).filter_map(|(_, t)| t.endpoint_route()).collect();
+    route::unset(op, r, &others).await.map_err(|e| Reason::Kernel(e.to_string()))?;
+    op.save(|d, id| record::set_endpoint_route(d, id, None)).await
+}
+
+/// Р24: запись NDMS `ndms` — уже не наша и остаётся пользователю; своё вне её — маршрут до endpoint —
+/// снимается. Серверы имён на чужой записи не трогаем (F517) — пользователю их список.
+pub(in crate::tunnel) async fn leave(w: &World, id: &TunnelId, ndms: &str) -> Result<(), Reason> {
+    let op = Op::new(w, id);
+    let dns: Vec<String> = tunnel(&w.store.get(), id)?.dns_set().iter().map(ToString::to_string).collect();
+    release_route(&op).await?;
+    let dns = if dns.is_empty() { String::new() } else { format!("; серверы имён остались: {}", dns.join(", ")) };
+    crate::log::warn(format_args!("туннель {id}: запись {ndms} оставлена пользователю{dns}"));
+    Ok(())
 }
 
 /// Запись NDMS снесена не нами (B21): своё в ядре и `owned` убирается, затем `link`
@@ -84,14 +102,38 @@ pub(super) async fn remove_steps(op: &mut Op<'_>) -> Result<(), Reason> {
             op.write(&own.default_route6(true), tolerate_file_exists).await?;
         }
     }
-    // Снятие отсутствующего `ip global` тихое (стенд 5.02.C.2, задача 2) — без признака.
-    op.write(&own.no_ip_global(), tolerate_none).await?;
-    op.mark();
-    w.ndms.remove(own.id(), &hold).await?;
-    drop(hold);
+    drop_iface(op, &own, hold).await?;
     // `no interface` сносит устройство сам (стенд 20.12).
     del_leftover(op, l.kernel()).await?;
     op.save(|d, id| record::set_link(d, id, None)).await
+}
+
+/// Порядок B9: `ip global` (ставим при создании) — до `no interface`. Без него снос поднятой
+/// давал E «L3Base: unable to find WireguardN» (стенд 21.12); снятие отсутствующего тихое (стенд
+/// 5.02.C.2, задача 2) — без признака.
+pub(in crate::tunnel) async fn drop_iface(op: &Op<'_>, own: &OwnedIface, hold: RemovalHold) -> Result<(), Reason> {
+    op.write(&own.no_ip_global(), tolerate_none).await?;
+    op.mark();
+    op.w.ndms.remove(own.id(), &hold).await?;
+    Ok(())
+}
+
+/// Интерфейс с меткой туннеля `id`, которого его запись не держит (или записи нет).
+pub(in crate::tunnel) async fn remove_stray(w: &World, id: &TunnelId, iface: Iface) -> Result<(), Reason> {
+    let mut op = Op::new(w, id);
+    let dev = w.ndms.ifaces().kernel_name(&iface);
+    let (name, opkgtun) = (iface.id.clone(), iface.kind == IfaceClass::OpkgTun.as_str());
+    let own = own::prove(iface, id, Claim::Creating { name: &name, held: false })?;
+    let hold = w.ndms.saver().hold_for_removal().await;
+    if let Some(k) = &dev {
+        take_down(&mut op, k, Some(&own)).await?;
+    }
+    drop_iface(&op, &own, hold).await?;
+    match dev {
+        // `nwg` прошивка ведёт сама.
+        Some(k) if opkgtun => del_leftover(&op, &k).await,
+        _ => Ok(()),
+    }
 }
 
 /// Снос записи прерванного создания (Р22): своя (пустое описание или своя метка) —

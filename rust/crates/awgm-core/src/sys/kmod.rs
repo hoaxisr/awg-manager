@@ -5,6 +5,7 @@
 
 use super::exec::{Cmd, ExecError, INSMOD, RMMOD, Runner};
 use super::kmod_table::{self, KMOD_VERSION};
+use super::netdev::{self, DevKind};
 use super::vermagic;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -116,8 +117,25 @@ impl Kmod {
         let _g = self.gate.lock().await;
         // Нечего грузить взамен — рабочий модуль не выгружаем.
         self.fitting()?;
-        run.run(&Cmd { program: RMMOD, args: vec![MODULE.to_owned()], stdin: None }).await?;
+        self.unload(run).await?;
         self.ensure_gated(run).await
+    }
+
+    /// Выгрузка при удалении пакета: `false` — модуля нет или он занят. Устройства под `sysfs`
+    /// (`/sys/class/net`) в `refcnt` не видны — их ядро ОС не считает, и `rmmod` снёс бы их молча.
+    pub async fn unload_idle(&self, sysfs: &Path, run: &dyn Runner) -> Result<bool, KmodError> {
+        let _g = self.gate.lock().await;
+        let devices = || netdev::names(sysfs).map_or(true, |n| n.iter().any(|d| netdev::kind(sysfs, d) == DevKind::Amneziawg));
+        let refs = || read_line(&self.sys_module.join(MODULE).join("refcnt"));
+        // Счётчик не прочитан — решает `rmmod`.
+        if !self.loaded() || devices() || refs().is_some_and(|n| n != "0") {
+            return Ok(false);
+        }
+        self.unload(run).await.map(|()| true)
+    }
+
+    async fn unload(&self, run: &dyn Runner) -> Result<(), KmodError> {
+        run.run(&Cmd { program: RMMOD, args: vec![MODULE.to_owned()], stdin: None }).await.map(drop).map_err(KmodError::from)
     }
 }
 

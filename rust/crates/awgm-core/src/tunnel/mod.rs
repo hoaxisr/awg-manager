@@ -18,6 +18,7 @@ pub mod route;
 pub mod supervisor;
 mod task;
 pub mod traffic;
+pub mod uninstall;
 pub mod wan;
 mod window;
 pub mod world;
