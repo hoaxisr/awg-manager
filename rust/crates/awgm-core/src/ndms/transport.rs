@@ -501,12 +501,17 @@ pub(in crate::ndms) mod tests {
         assert_eq!(accepts.load(SeqCst), 2);
     }
 
+    /// Слушатель фейка и пустой счётчик запросов.
+    async fn counting_listener() -> (TcpListener, SocketAddr, Arc<AtomicUsize>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        (l, addr, Arc::new(AtomicUsize::new(0)))
+    }
+
     /// Сервер дочитывает каждый запрос и рвёт соединение без ответа; `answer_from` —
     /// с какого по счёту запроса (с 1) отвечать. Возвращает счётчик запросов.
     async fn drop_server(answer_from: usize) -> (SocketAddr, Arc<AtomicUsize>) {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap();
-        let seen = Arc::new(AtomicUsize::new(0));
+        let (l, addr, seen) = counting_listener().await;
         let n = seen.clone();
         tokio::spawn(async move {
             loop {
@@ -593,9 +598,7 @@ pub(in crate::ndms) mod tests {
 
     /// Сервер читает запросы и не отвечает, соединения держит. Счётчик принятых запросов.
     async fn mute_server() -> (SocketAddr, Arc<AtomicUsize>) {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap();
-        let seen = Arc::new(AtomicUsize::new(0));
+        let (l, addr, seen) = counting_listener().await;
         let n = seen.clone();
         tokio::spawn(async move {
             loop {
