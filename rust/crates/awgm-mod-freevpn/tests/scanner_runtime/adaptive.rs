@@ -472,3 +472,31 @@ async fn find_junk_b31_b36_ranking_incomplete_run_id_and_apply() {
     assert_eq!(fj_final.attempts.len(), 1);
     assert_eq!(st.data().config.awg.jc, fj_final.best.as_ref().unwrap().awg.jc);
 }
+
+// Длинный текст ошибки режется по границе знака, и событие влезает в потолок; у скана маскировка при
+// этом остаётся: ошибка режется раньше неё.
+#[test]
+fn scanner_stream_events_cut_long_error_on_char_boundary() {
+    // Байт 256 приходится на середину двухбайтового знака.
+    let long = format!("x{}", "я".repeat(20_000));
+    let cut = format!("x{}", "я".repeat(127));
+    let awg = AwgParams { signature_profile: "custom".to_owned(), ..AwgParams::default() };
+    let events = [
+        (
+            "scan",
+            bounded_scan_stream_event(&ScanStatus { error: long.clone(), awg: Some(awg), ..ScanStatus::default() }),
+        ),
+        (
+            "find_junk",
+            bounded_find_junk_stream_event(&FindJunkStatus { error: long, ..FindJunkStatus::default() }),
+        ),
+    ];
+    for (name, event) in events {
+        let event = event.unwrap_or_else(|| panic!("{name}: событие должно уложиться в 16 КиБ"));
+        assert!(serde_json::to_vec(&event).unwrap().len() <= MAX_EVENT_BODY_BYTES, "{name}");
+        let data = &serde_json::to_value(&event).unwrap()["data"];
+        assert_eq!(data["error"], cut.as_str(), "{name}");
+        assert_eq!(data["truncated"], true, "{name}");
+        assert_eq!(data.get("awg").is_some(), name == "scan", "{name}");
+    }
+}

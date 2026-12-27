@@ -5,7 +5,6 @@ package updater
 import (
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,7 +19,7 @@ func versionScript(version string) string {
 	return "#!/bin/sh\n[ \"$1\" = --version ] && echo 'awg-manager version " + version + "'\nexit 0\n"
 }
 
-// upgradeBench — настоящий скрипт установки и настоящий S99awg-manager (с
+// upgradeBench — настоящий скрипт установки и S99awg-manager 2.x (с
 // подставленными путями), вокруг них — подставные opkg, logger, pidof,
 // start-stop-daemon и «демон».
 type upgradeBench struct {
@@ -46,7 +45,7 @@ func newUpgradeBench(t *testing.T) *upgradeBench {
 	b.write(b.ipk, "ipk")
 	b.write(b.bin, versionScript(oldVersion))
 
-	src, err := os.ReadFile("../../entware/files/etc/init.d/S99awg-manager")
+	src, err := os.ReadFile("../../scripts/testdata/pkg/2.x/S99awg-manager") // пакет 3.0 несёт свой S99, этот — от 2.22.2
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,50 +189,5 @@ func TestUpgradeScript_FailureBeforePrermKeepsDaemon(t *testing.T) {
 	}
 	if b.pid() != old || !b.alive(old) || b.starts() != 1 {
 		t.Fatalf("pid %d → %d, запусков %d: живой демон задвоен или потерян", old, b.pid(), b.starts())
-	}
-}
-
-// `S99awg-manager restart` из терминала панели: вместе с панелью закрывается и
-// терминал, скрипт получает HUP (и PIPE, если его вывод читали) посреди
-// остановки. Панель обязана подняться, и без унаследованного игнорирования.
-func TestInitRestart_SurvivesLosingTerminal(t *testing.T) {
-	// Запуск тестов под nohup: игнорируемый HUP скрипт вернуть уже не смог бы.
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGHUP, syscall.SIGPIPE)
-	defer signal.Stop(sigs)
-
-	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGPIPE} {
-		t.Run(sig.String(), func(t *testing.T) {
-			b := newUpgradeBench(t)
-			old := b.startDaemon()
-			realSleep, err := exec.LookPath("sleep")
-			if err != nil {
-				t.Fatal(err)
-			}
-			// Первая пауза скрипта — ожидание остановки демона.
-			b.stub("sleep", `if [ ! -e `+b.dir+`/sent ]; then : > `+b.dir+`/sent; kill -`+strconv.Itoa(int(sig))+` $PPID; fi
-exec `+realSleep+` "$@"`)
-			cmd := exec.Command("sh", b.init, "restart")
-			cmd.Env = b.env()
-			err = cmd.Run()
-			if b.starts() != 2 || err != nil {
-				t.Fatalf("restart: %v, запусков %d, want 2", err, b.starts())
-			}
-			pid := b.pid()
-			if pid == old || !b.alive(pid) {
-				t.Fatalf("панель не поднята: pid %d (был %d)", pid, old)
-			}
-			_, ignored, _ := strings.Cut(b.read("/proc/"+strconv.Itoa(pid)+"/status"), "SigIgn:\t")
-			ignored, _, _ = strings.Cut(ignored, "\n")
-			mask, err := strconv.ParseUint(ignored, 16, 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, s := range []syscall.Signal{syscall.SIGHUP, syscall.SIGPIPE} {
-				if mask&(1<<(uint(s)-1)) != 0 {
-					t.Errorf("демон унаследовал игнорирование %v (SigIgn %s)", s, ignored)
-				}
-			}
-		})
 	}
 }

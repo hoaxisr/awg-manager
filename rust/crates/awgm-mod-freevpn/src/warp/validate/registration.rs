@@ -303,3 +303,6 @@ pub(crate) fn parse_rotation_account_response(
         token_origin: existing.token_origin.clone(),
     })
 }
+
+#[cfg(test)]
+mod tests;

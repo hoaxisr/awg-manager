@@ -27,8 +27,9 @@ refused() { # $1 = что, $2 = адрес, $3 = образец текста о�
     [[ ! -e "$OUT/bin/shoes" && ! -e "$OUT/licenses/shoes" ]] || fail "$1: исполнитель остался"
 }
 
-mkdir -p "$R/scripts" "$T/src/licenses" "$T/good" "$T/bad"
+mkdir -p "$R/scripts/lib" "$T/src/licenses" "$T/good" "$T/bad"
 cp "$ROOT/scripts/fetch-shoes.sh" "$R/scripts/"
+cp "$ROOT/scripts/lib/fetch-pinned.sh" "$R/scripts/lib/"
 echo binary >"$T/src/shoes"
 chmod 755 "$T/src/shoes"
 echo MIT >"$T/src/LICENSE"

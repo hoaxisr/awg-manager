@@ -36,7 +36,7 @@ impl Left {
 
 /// Замок никто не держит.
 pub(super) fn vacant(lock_file: &Path) -> Result<(), Left> {
-    match orphan::holder(lock_file) {
+    match flock::holder(lock_file) {
         Ok(None) => Ok(()),
         Ok(Some(pid)) => Err(Left::Pid(pid)),
         Err(e) => Err(Left::unknown(lock_file, e)),
@@ -67,7 +67,7 @@ pub(super) fn waiting<'a>(gone: &'a mut Option<oneshot::Receiver<()>>, lock_file
     }
     Ok(match gone {
         Some(g) => g,
-        None => gone.insert(orphan::released(lock_file)?),
+        None => gone.insert(flock::released(lock_file)?),
     })
 }
 

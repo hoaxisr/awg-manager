@@ -2,9 +2,17 @@ name: "CI"
 on:
   workflow_dispatch:
   pull_request:
+  # Проверки перед сборкой пакета (package.yml).
+  workflow_call:
+    inputs:
+      go:
+        description: Гонять проверки Go-кода
+        type: boolean
+        default: true
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Своя приставка: вызванному `github.workflow` — имя вызвавшего, без неё группы совпали бы.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -29,6 +37,9 @@ jobs:
       - name: Diff against base
         id: diff
         # На PR выписан коммит слияния, его первый родитель — база. Ручной запуск проверяет всё.
+        env:
+          # Пусто, кроме вызова из package.yml.
+          WANT_GO: ${{ inputs.go }}
         run: |
           set -euo pipefail
           go=true
@@ -37,6 +48,7 @@ jobs:
             echo "$files"
             grep -qvE '^(rust|frontend)/|\.md$' <<<"$files" || go=false
           fi
+          [ "$WANT_GO" != false ] || go=false
           echo "go=$go" | tee -a "$GITHUB_OUTPUT"
 
   swagger:
@@ -114,6 +126,18 @@ jobs:
         # zstd и jq есть в образе раннера.
         run: bash scripts/pack-modules.test.sh
 
+      - name: build ipk test
+        # jq и readelf есть в образе раннера.
+        run: bash scripts/build-ipk.test.sh
+
+      - name: release scripts test
+        # package-release — после сборки awgm-devkit выше.
+        run: |
+          set -euo pipefail
+          bash scripts/release.test.sh
+          bash scripts/ci-build-rust.test.sh
+          bash scripts/package-release.test.sh
+
       - name: fetch shoes test
         # Без сети: выпуск shoes качает только сборка под роутеры (build-rust.sh).
         run: bash scripts/fetch-shoes.test.sh
@@ -122,6 +146,24 @@ jobs:
         run: |
           command -v busybox >/dev/null || { sudo apt-get update; sudo apt-get install -y --no-install-recommends busybox-static; }
           bash scripts/panel-terminal.test.sh
+
+      - name: package scripts test
+        # После предыдущего шага: busybox ставится там.
+        run: bash scripts/package-scripts.test.sh
+
+      - name: package under real opkg test
+        # Пакеты Entware (2,2 МБ) — по суммам из репозитория. AppArmor в Ubuntu не даёт bwrap
+        # пространство имён без root; раннер одноразовый, запрет снимается на нём целиком.
+        # qemu-mipsel ядру раннера называет systemd-binfmt — по файлу из пакета qemu-user-binfmt.
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap qemu-user-binfmt
+          sudo systemctl restart systemd-binfmt
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bash scripts/package-opkg.test.sh
 
       - name: cargo test (dev, e2e)
         run: cargo +1.96.0 test --locked --manifest-path rust/Cargo.toml --features awgm-core/dev,awgm-devkit/e2e
@@ -317,6 +359,8 @@ jobs:
 
   code:
     name: Code size and duplication
+    # Сравнивать есть с чем только у PR; у тега первый родитель — случайная точка истории.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
 

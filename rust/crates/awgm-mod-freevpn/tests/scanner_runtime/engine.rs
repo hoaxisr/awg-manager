@@ -331,3 +331,25 @@ fn scanner_default_prefixes_skip_the_leaky_subnet() {
     assert!(!DEFAULT_PREFIXES.contains(&"162.159.193.0/24"));
     assert!(build_sample_endpoints(1, false, 7).iter().all(|ep| !ep.starts_with("162.159.193.")));
 }
+
+// Отказ прогона: код движка, а без него — `upstream`; текст — без пробелов по краям.
+#[test]
+fn scanner_failed_run_reports_code_and_text() {
+    let junk = normalize_find_junk_request(FindJunkRequest::default()).unwrap();
+    for (code, want) in [(Some("freevpn.scanner_timeout"), "freevpn.scanner_timeout"), (None, "freevpn.upstream_error")] {
+        let (mut scan, scan_id) = running_scan("key");
+        assert!(scan.finish(scan_id, code, Some("  движок упал\n".to_owned()), false, 7));
+        let mut fj = FindJunkCoordinator::new();
+        let fj_id = fj.begin_preparing(&junk, 1);
+        assert!(fj.activate_prepared(fj_id, String::new()));
+        assert!(fj.finish(fj_id, code, Some("  движок упал\n".to_owned()), false, 7));
+
+        for (name, stage, error_code, error) in [
+            ("scan", scan.status().stage, &scan.status().error_code, &scan.status().error),
+            ("find_junk", fj.status().stage, &fj.status().error_code, &fj.status().error),
+        ] {
+            assert_eq!(stage, ScanStage::Failed, "{name}");
+            assert_eq!((error_code.as_str(), error.as_str()), (want, "движок упал"), "{name}");
+        }
+    }
+}
