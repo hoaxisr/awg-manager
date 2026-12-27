@@ -1,14 +1,14 @@
 # Копии скриптов пакета для прогона на машине разработчика и в CI: настоящие /opt и пояс
 # машины им недоступны — все пути уведены под корень.
 
-# pkg_sandbox <корень> — preinst, postinst, prerm → <корень>/ctl, S99 и проверка терминала →
+# pkg_sandbox <корень> — preinst, postinst, prerm, postrm → <корень>/ctl, S99 и проверка терминала →
 # на свои места под <корень>/opt. df и logger зовутся из <корень>/stubs по полному пути:
 # busybox sh мимо PATH запускает свои апплеты.
 pkg_sandbox() {
     local r="$1" src f dst
     src="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../entware" && pwd)"
     mkdir -p "$r/ctl" "$r/stubs" "$r/opt/etc/init.d" "$r/opt/lib/awg-manager"
-    for f in control/preinst control/postinst control/prerm files/etc/init.d/S99awg-manager \
+    for f in control/preinst control/postinst control/prerm control/postrm files/etc/init.d/S99awg-manager \
         files/lib/awg-manager/panel-terminal.sh; do
         case "$f" in
             control/*) dst="$r/ctl/${f##*/}" ;;

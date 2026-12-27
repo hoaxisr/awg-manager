@@ -9,7 +9,7 @@ mkdir -p "$P"
 # строк в списке файлов opkg.
 traced() { # $1 = каталог control, $2 = версия
     local s now='диск: $(cat /opt/lib/awg-manager/catalog.json 2>/dev/null || echo -), список: $(wc -l 2>/dev/null </opt/lib/opkg/info/awg-manager.list || echo нет)'
-    for s in "$1"/{preinst,postinst,prerm}; do
+    for s in "$1"/{preinst,postinst,prerm,postrm}; do
         [[ ! -e "$s" ]] || sed -i "1a echo \"$2 ${s##*/} \$* ($now)\" >>\"\$CALLS\"" "$s"
     done
 }

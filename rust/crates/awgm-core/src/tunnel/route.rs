@@ -161,10 +161,10 @@ pub async fn unset(run: &dyn Runner, r: &EndpointRoute, others: &[&EndpointRoute
     Ok(())
 }
 
-/// Строки уже нет (снята извне, перезагрузка) — снимать нечего, не ошибка.
+/// Строки уже нет (снята извне, перезагрузка, ушла вместе с устройством) — снимать нечего, не ошибка.
 async fn del(run: &dyn Runner, ip: IpAddr, a: Vec<String>) -> Result<(), RouteError> {
     match run.run(&ip_cmd(ip, a)).await {
-        Err(ExecError::Failed { stderr, .. }) if stderr.contains("No such process") => Ok(()),
+        Err(ExecError::Failed { stderr, .. }) if ["No such process", "Cannot find device"].iter().any(|s| stderr.contains(s)) => Ok(()),
         r => r.map(drop).map_err(RouteError::from),
     }
 }
@@ -327,7 +327,9 @@ mod tests {
         unset(&rec, &wan_route("203.0.113.5"), &[]).await.unwrap();
         assert_eq!(rec.lines(), ["/opt/sbin/ip route del 203.0.113.5/32 dev ppp0 proto boot"]);
         // Строки уже нет — не ошибка; иной отказ — ошибка.
-        unset(&FailWith("RTNETLINK answers: No such process"), &wan_route("203.0.113.5"), &[]).await.unwrap();
+        for gone in ["RTNETLINK answers: No such process", "Cannot find device \"ppp0\""] {
+            unset(&FailWith(gone), &wan_route("203.0.113.5"), &[]).await.unwrap();
+        }
         let e = unset(&FailWith("RTNETLINK answers: Operation not permitted"), &wan_route("203.0.113.5"), &[]).await;
         assert!(matches!(e, Err(RouteError::Exec(_))), "{e:?}");
     }

@@ -60,6 +60,12 @@ pub fn owner(description: &str) -> Option<TunnelId> {
     description.strip_suffix(']')?.rsplit_once(LABEL_OPEN)?.1.parse().ok()
 }
 
+/// `owner` интерфейса вида, который заводит туннель.
+pub fn tunnel_of(i: &Iface) -> Option<TunnelId> {
+    let class = [IfaceClass::OpkgTun, IfaceClass::Wireguard].iter().any(|c| c.as_str() == i.kind);
+    owner(&i.description).filter(|_| class)
+}
+
 /// Младший свободный номер класса (В3): `<Класс><N>` нет в свежем списке `listed`, не
 /// `taken` (`link`/`creating` туннелей ядра) и у `OpkgTun` нет устройства `opkgtun<N>` —
 /// живое устройство без записи создание не переживёт (rci B7). Таблиц пределов нет: предел

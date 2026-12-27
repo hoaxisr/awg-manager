@@ -2,9 +2,9 @@
 
 use super::*;
 
-/// Удаление пакета (B26, Q4): модули — их хуками, метками и файлами, затем каталог модулей, скрипты
-/// хуков ядра, его токены и файл входа. Настройки остаются. Туннели и модули не запускаются. Прерванное
-/// доделывает повторный запуск.
+/// Удаление пакета (installer.md B26, Q4; package.md B21, Q3): модули — их хуками, метками и файлами,
+/// туннели и модуль ядра Linux, скрипты хуков ядра, его токены, остатки пакета. Настройки и записи
+/// туннелей остаются. Туннели и модули не запускаются. Прерванное доделывает повторный запуск.
 pub(super) async fn cleanup(a: CommonArgs) -> Result<(), String> {
     let lock = lock_core(&a.sys_root)?;
     let components = under(&a.sys_root, COMPONENTS_XML);
@@ -12,12 +12,12 @@ pub(super) async fn cleanup(a: CommonArgs) -> Result<(), String> {
     if fw.is_none() {
         log::warn(format_args!("версия прошивки не прочитана ({}): токены ядра в роутере не сняты", components.display()));
     }
-    cleanup_with(&a.data_dir, &a.sys_root, ndms_config(&a.sys_root, a.rci, fw, lock)).await
+    cleanup_with(&a.data_dir, &a.sys_root, ndms_config(&a.sys_root, a.rci, fw, lock), Arc::new(SysRunner { timeout: EXEC_TIMEOUT })).await
 }
 
 /// Отказ одного шага остальные не держит: другого случая снять остаток может не быть. `Err` — шаг
 /// не вышел; отказы модулей и NDMS — только в журнале (П14).
-async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(), String> {
+async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc<dyn Runner>) -> Result<(), String> {
     // До конца, а не до остановки канала: ядро, стартовавшее раньше, осталось бы без скриптов хуков
     // и токена.
     let _lock = cfg.spool.clone();
@@ -37,6 +37,8 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     let (ndm, ndmc, fw) = (cfg.ndm_dir.clone(), cfg.rci.ndmc.clone(), cfg.rci.firmware);
     // Без хуков: события здесь никто не ждёт, а отказ spool или скриптов отменил бы удаление.
     let ndms = facade::connect(cfg);
+    // Снятие длится минутами; отложенное до конца сохранение — одно, и только снятого.
+    let hold = ndms.saver().hold_for_edit().await;
     let paths = Paths { run: under(root, RUN_DIR), data: data_dir.join("modules"), fetch: fetch_bin()? };
     let run = paths.run.clone();
     let (cs_path, data) = (paths.run.join(CORE_SOCK_FILE), paths.data.clone());
@@ -48,11 +50,11 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     let ports = Ports::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), under(root, "/proc"), tokio::sync::watch::channel(tunnel::wan::Wans::default()).1);
     // Без `start`: здесь только снимают, вход не занимается.
     let ingress = Ingress::new(ingress::ADDR, ingress::MAX_CONNS, modules.clone());
-    let nginx = Nginx::new(root.to_owned(), run, Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
+    let nginx = Nginx::new(root.to_owned(), run, runner.clone());
     let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), under(root, "/proc"), ingress, nginx);
     let cs = match listener {
         Ok(cl) => {
-            let r = coresock::router(CoreSock { tunnels: None, ndms: ndms.clone(), store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
+            let r = coresock::router(CoreSock { tunnels: None, ndms: ndms.clone(), store: store.clone(), bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
             Some(Server::spawn(|rx| coresock::serve(cl, r, async move {
                 let _ = rx.await;
             })))
@@ -65,7 +67,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
     };
     // Каталог выпуска и помощник — для установки: её здесь нет.
     let icfg = install::Cfg { modules: dir.clone(), ndm: ndm.clone(), data, catalog: Arc::new(disk::empty_catalog()), fetch: PathBuf::new(), space: disk::free_space };
-    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ports, publications, ndms: ndms.clone(), bus };
+    let ctx = install::Ctx { cfg: icfg, modules, exclusive: exclusive.clone(), ports, publications, ndms: ndms.clone(), bus: bus.clone() };
     let refused: BTreeSet<_> = install::remove_all(&ctx).await.into_iter().map(|(n, _)| n).collect();
     if let Some(cs) = cs {
         failed.extend(stop_core_sock(cs, &cs_path, Instant::now() + HTTP_DRAIN_BOUND).await.err());
@@ -84,6 +86,18 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
             log::info(format_args!("модуль {n}: файлы удалены, несмотря на отказ"));
         }
     }
+    // После модулей: их правила и маршруты стоят на интерфейсах туннелей (B25). Модель и версия
+    // прошивки нужны только запуску.
+    let kmod = Kmod::new(under(root, KMOD_DIR), under(root, "/sys/module"), under(root, "/proc"), None);
+    let sys = (under(root, "/sys/class/net"), under(root, "/proc"));
+    let w = World { run: runner, ..World::system(ndms.clone(), store.clone(), kmod, sys, None, bus) };
+    failed.extend(tunnel::uninstall::all(&w).await);
+    match w.kmod.unload_idle(&w.sysfs, &*w.run).await {
+        Ok(false) if w.kmod.loaded() => log::info("модуль ядра amneziawg занят и остался до перезагрузки"),
+        Ok(_) => {}
+        Err(e) => failed.push(e.to_string()),
+    }
+    drop(hold);
     // Снятое прежним `cleanup`, который прервали до сохранения, иначе вернулось бы с перезагрузкой.
     ndms.saver().request();
     if ndms.close().await.is_err() {
@@ -96,9 +110,11 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig) -> Result<(
             failed.extend(token::revoke_all(&*ndmc, desc).await);
         }
     }
+    let at = root.to_owned();
+    failed.extend(tokio::task::spawn_blocking(move || leftovers::remove(&at)).await.unwrap_or_else(|e| vec![e.to_string()]));
+    log::info(format_args!("остались настройки: {}, записей туннелей: {}", data_dir.display(), store.get().tunnels.len()));
     if failed.is_empty() { Ok(()) } else { Err(escape(&failed.join("; "))) }
 }
 
 #[cfg(test)]
-#[path = "cleanup_tests.rs"]
 mod tests;

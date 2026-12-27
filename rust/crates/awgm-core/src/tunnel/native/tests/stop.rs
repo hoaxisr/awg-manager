@@ -126,3 +126,22 @@ async fn tunnels_b1_native_foreign_record_gets_no_command() {
         assert!(x.t().link().is_some());
     }
 }
+
+// Падение между меткой и `link` (Р22). Мутации: без `remove_labelled` → запись осталась в NDMS; снимать
+// любой меченый → снесён чужой туннель; только первый найденный → остался Wireguard5 — красный.
+#[tokio::test]
+async fn tunnels_r22_remove_without_link_finds_labelled() {
+    for backend in [Backend::NativeWg, Backend::Kernel] {
+        let x = fresh(tun_with(|c| c.backend = backend)).await;
+        for (id, desc) in [(N, LABEL), ("Wireguard5", LABEL), ("OpkgTun4", LABEL), ("Wireguard6", "tun [awgm:t-bbbbbb]"), ("OpkgTun7", "tun")] {
+            x.f.set_iface(id, iface_of(desc, "running"));
+        }
+        let r = match backend {
+            Backend::Kernel => crate::tunnel::kernel::remove(&x.w, &x.id).await,
+            Backend::NativeWg => remove(&x.w, &x.id).await,
+        };
+        assert_eq!((r.result, r.sent.any), (Ok(()), true));
+        let gone: Vec<Value> = x.posts().into_iter().filter(|p| p.to_string().contains(r#""no":true"#)).collect();
+        assert_eq!(gone, ["OpkgTun4", N, "Wireguard5"].map(|n| json!({"interface": {n: {"no": true}}})), "{backend:?}");
+    }
+}

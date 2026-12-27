@@ -82,6 +82,7 @@ calls_are <<LIST
 $BETA prerm upgrade $NEW (диск: $BETA, список: 9)
 core stop
 $NEW preinst upgrade $BETA (диск: $BETA, список: 9)
+$BETA postrm upgrade $NEW (диск: $BETA, список: 9)
 $NEW postinst configure (диск: $BETA, список: 0)
 logger -t awgm-core -p daemon.err install incomplete: /opt/bin/awgm-core --version is '$BETA', package is $NEW
   код 0

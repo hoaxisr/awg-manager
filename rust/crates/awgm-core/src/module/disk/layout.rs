@@ -116,7 +116,7 @@ pub(in crate::module) fn discard(home: &Path) {
     entries(home).filter(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))).for_each(|p| remove(&p));
 }
 
-pub(super) fn at(p: &Path, e: io::Error) -> io::Error {
+pub(crate) fn at(p: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", p.display()))
 }
 

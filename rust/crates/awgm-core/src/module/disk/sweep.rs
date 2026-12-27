@@ -93,7 +93,7 @@ pub(in crate::module) fn remove(path: &Path) {
 }
 
 /// `remove` с отказом вместо строки журнала; пути нет — успех.
-pub(in crate::module) fn try_remove(path: &Path) -> io::Result<()> {
+pub fn try_remove(path: &Path) -> io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),

@@ -13,7 +13,7 @@ use space::*;
 use accept::*;
 use layout::*;
 
-pub(super) use sweep::{remove, try_remove, remove_current, remove_data};
+pub(super) use sweep::{remove, remove_current, remove_data};
 pub(super) use layout::{make_home, current_dir, strip, place, discard, check_layout};
 pub(super) use find::inspect;
 
@@ -34,7 +34,8 @@ use super::{Broken, Found, Installed, NO_KMOD, Source, wrong_contract};
 use crate::log;
 
 pub use catalog::{empty_catalog, load_catalog};
-pub use sweep::{sweep, remove_modules, remove_hook_files};
+pub use sweep::{sweep, remove_modules, remove_hook_files, try_remove};
+pub(crate) use layout::at;
 pub use space::{need, packed, freed, occupied, free_space};
 pub use accept::accept;
 pub use find::find;

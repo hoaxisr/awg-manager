@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Скрипты пакета (preinst, postinst, prerm, S99): статика и прогон копий с путями во временном
+# Скрипты пакета (preinst, postinst, prerm, postrm, S99): статика и прогон копий с путями во временном
 # каталоге, с заглушками ядра, df и logger. Порядок вызова их самим opkg — не здесь.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,7 +13,7 @@ export R CALLS
 
 # Статика: порта, ожиданий, снятия правил и следов 2.x в скриптах нет.
 E="$ROOT/entware"
-ALL=("$E/control/preinst" "$E/control/postinst" "$E/control/prerm" "$E/files/etc/init.d/S99awg-manager")
+ALL=("$E/control/preinst" "$E/control/postinst" "$E/control/prerm" "$E/control/postrm" "$E/files/etc/init.d/S99awg-manager")
 for f in "${ALL[@]}"; do
     sh -n "$f" || fail "${f##*/}: sh -n"
     ! grep -vE '^ *#' "$f" | grep -nE 'sh -c|2222|sleep|iptables|pidof|settings\.json' || fail "${f##*/}: запрещённое выше"
@@ -115,6 +115,20 @@ prerm_cases() {
     has "$OUT" "Снято не всё" "prerm remove: отказ cleanup"
 }
 
+# Мутации: снимать и при обновлении; `rm -rf` вместо rmdir; без -depth → красный.
+postrm_cases() {
+    local lib="opt/lib/awg-manager" ui="opt/share/awg-manager"
+    fresh; rm -r "$R/$lib"; mkdir -p "$R/$lib/kmod" "$R/$ui/ui/_app/x" "$R/opt/etc/awg-manager/x"
+    run ctl/postrm upgrade 3.0.0
+    eq "postrm upgrade" "$RC $(cd "$R" && echo $lib/* $ui/ui/_app/*)" "0 $lib/kmod $ui/ui/_app/x"
+    mkdir "$R/$lib/modules"; echo x >"$R/$lib/modules/f"
+    run ctl/postrm remove
+    eq "postrm remove" "$RC $(cd "$R" && find opt/lib/awg-manager opt/share opt/etc/awg-manager | sort | tr '\n' ' ')$OUT" \
+        "0 opt/etc/awg-manager opt/etc/awg-manager/x $lib $lib/modules $lib/modules/f opt/share "
+    run ctl/postrm remove
+    eq "postrm: снимать нечего" "$RC$OUT" 0
+}
+
 refused() { # $1 = что, $2 = образец отказа; прежняя версия поднята
     eq "$1: код" "$RC" 1
     has "$OUT" "$2" "$1"
@@ -157,6 +171,7 @@ for SH in "${SHELLS[@]}"; do
     s99_cases
     postinst_cases
     prerm_cases
+    postrm_cases
     preinst_cases
 done
 
