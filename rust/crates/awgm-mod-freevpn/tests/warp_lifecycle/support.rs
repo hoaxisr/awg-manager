@@ -161,14 +161,17 @@ pub(super) fn store_with_account(dir: &TmpDir, account: WarpAccount) -> (PathBuf
     open_store(dir, Some(&ModuleData { account: Some(account), ..ModuleData::default() }))
 }
 
-/// Каналы остановки посреди запроса: `stop` взводит сам обработчик и ждёт на `hold`, пока тест
-/// держит отправителя.
-pub(super) fn stop_and_hold() -> (
+/// Стороны остановки и удержания ответа [`stop_and_hold`].
+type StopAndHold = (
     watch::Sender<bool>,
     watch::Receiver<bool>,
     std::sync::mpsc::Sender<()>,
     Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
-) {
+);
+
+/// Каналы остановки посреди запроса: `stop` взводит сам обработчик и ждёт на `hold`, пока тест
+/// держит отправителя.
+pub(super) fn stop_and_hold() -> StopAndHold {
     let (stop_tx, stop_rx) = watch::channel(false);
     let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
     (stop_tx, stop_rx, hold_tx, Arc::new(Mutex::new(hold_rx)))

@@ -136,7 +136,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
     let (p1, st1) = store_with_account(&d1, old.clone());
     let p1_check = p1.clone();
     let f1 = FakeFetch::new("fv-bl3-reg-ok-f", move |call| {
-        if let Some(reply) = old_unknown(&call, "old-bl3", &reg_ok_json("new-bl3-1", "tok-nb1", true, "free", "")) {
+        if let Some(reply) = old_unknown(call, "old-bl3", &reg_ok_json("new-bl3-1", "tok-nb1", true, "free", "")) {
             return reply;
         }
         match (call.method.as_str(), call.url.as_str()) {
@@ -195,7 +195,7 @@ async fn warp_bl3_two_phase_license_carry_persists_before_get() {
     let (p2, st2) = store_with_account(&d2, old.clone());
     let p2_check = p2.clone();
     let f2 = FakeFetch::new("fv-bl3-reg-unv-f", move |call| {
-        if let Some(reply) = old_unknown(&call, "old-bl3", &reg_ok_json("new-bl3-2", "tok-nb2", true, "free", "")) {
+        if let Some(reply) = old_unknown(call, "old-bl3", &reg_ok_json("new-bl3-2", "tok-nb2", true, "free", "")) {
             return reply;
         }
         match (call.method.as_str(), call.url.as_str()) {
@@ -398,7 +398,7 @@ async fn warp_c1_b5_stale_tunnel_keeps_paid_account_out_of_pending_retire() {
             }),
         );
         let fetch = FakeFetch::new("fv-c1-b5-404-f", |call| {
-            if let Some(reply) = old_unknown(&call, "old-404", &reg_ok_json("fresh-2", "tok-fresh-2", true, "free", "")) {
+            if let Some(reply) = old_unknown(call, "old-404", &reg_ok_json("fresh-2", "tok-fresh-2", true, "free", "")) {
                 return reply;
             }
             match (call.method.as_str(), call.url.as_str()) {
