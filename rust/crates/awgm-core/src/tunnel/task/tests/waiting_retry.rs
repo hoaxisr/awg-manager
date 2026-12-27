@@ -2,7 +2,6 @@
 
 use super::*;
 use super::stale::peer_edit;
-use super::window::logged;
 use super::refusals::child_with;
 use super::waiting::waiting;
 

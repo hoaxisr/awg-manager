@@ -4,7 +4,6 @@ use super::*;
 use crate::tunnel::checks::Transition;
 use crate::tunnel::probe::FakeProbe;
 use awgm_proto::check::{CheckEdit, CheckState};
-use super::window::logged;
 use super::check::check_edit;
 use super::observe::now_unix;
 use super::observe::peer;

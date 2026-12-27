@@ -36,11 +36,7 @@ async fn tunnels_delete_replies_and_ends() {
 #[tokio::test(start_paused = true)]
 async fn tunnels_b14_prechecks_read_map_not_list() {
     for be in [Be::K, Be::N] {
-        let mut x = fx(be, "disabled", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
-        x.dns(&[]);
-        x.go();
-        x.ev(Event::Enable);
-        x.sync().await;
+        let x = unresolved(be).await;
         assert!(matches!(x.reason(), Some(Reason::Dns(_))));
         let gets = x.f.gets("/rci/show/interface");
         for (n, (_, h)) in be.burst(12..=18, 111..=113).into_iter().enumerate() {

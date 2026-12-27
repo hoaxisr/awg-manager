@@ -1,7 +1,6 @@
 //! Поднятый включённый: WAN, перенацеливание, переразрешение имени.
 
 use super::*;
-use super::window::logged;
 use super::observe::now_unix;
 use super::observe::peer;
 

@@ -2,9 +2,7 @@
 
 use super::*;
 
-pub(super) const KN1810: &str = include_str!("../../../ndms/testdata/show_interface_kn1810.json");
-pub(super) const PRIV: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
-pub(super) const HOST: &str = "vpn.example";
+pub(super) use crate::tunnel::tests::kit::*;
 pub(super) const A: &str = "t-aaaaaa";
 pub(super) const B: &str = "t-bbbbbb";
 
@@ -46,12 +44,8 @@ pub(super) async fn sx_of(listed: bool) -> Sx {
     if !listed {
         f.rule("", Reply::FailList);
     }
-    f.rule("\"name\":\"PPPoE0\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"ppp0"}}}"#));
     let d = TmpDir::new("sup");
-    let (mut w, rec, _dns, wg) = test_world(&f, &d).await;
-    w.release = Some(Release { fw: Firmware { major: 5, minor: 2 }, stage: 'C', build: 2, model: "KN-1810".into() });
-    std::fs::create_dir_all(w.sysfs.join("ppp0")).unwrap();
-    rec.rule("route get", Run::Ok("192.0.2.1 via 10.1.1.1 dev ppp0 src 10.1.1.2"));
+    let (w, rec, wg) = ppp0_world(&f, &d).await;
     // Имя ядра WAN — из хука (B17): первый список фейка снят до правила резолвера.
     w.ndms.ifaces().apply(layer("PPPoE0", "ppp0", "ipv4", "running"));
     let (hooks, rx) = mpsc::channel(HOOKS_CAP);
@@ -87,12 +81,7 @@ impl Sx {
         c.interface.private_key = PRIV.into();
         edit(&mut c);
         let l = Link::from_system(be, ndms, kernel.clone());
-        self.owned(id, move |d, id| {
-            record::create(d, id.clone(), c, None, 1)?;
-            record::set_enabled(d, id, true)?;
-            record::set_link(d, id, Some(l))
-        })
-        .await;
+        self.owned(id, move |d, id| enrol(d, id, c, Some(l))).await;
         if let Some(k) = dev {
             self.dev(&kernel, k);
         }
@@ -100,36 +89,12 @@ impl Sx {
     }
 
     pub(super) fn iface(&self, id: &str, desc: &str, conf: &str) {
-        let state = if conf == "running" { "up" } else { "down" };
-        let v = json!({"description": desc, "state": state, "summary": {"layer": {"conf": conf}}, "conf-layer": conf});
-        self.f.set_iface(id, v);
-    }
-
-    pub(super) fn dev(&self, name: &str, kind: &str) {
-        let d = self.w.sysfs.join(name);
-        std::fs::create_dir_all(&d).unwrap();
-        match kind {
-            "amneziawg" => std::fs::write(d.join("uevent"), "DEVTYPE=amneziawg\n").unwrap(),
-            "tun" => std::fs::write(d.join("tun_flags"), "0x1001\n").unwrap(),
-            _ => panic!("{kind}"),
-        }
+        set_iface(&self.f, id, desc, conf);
     }
 
     pub(super) async fn owned(&self, id: &str, f: impl FnOnce(&mut CoreData, &TunnelId) -> Result<(), RecordError> + Send + 'static) {
         let id: TunnelId = id.parse().unwrap();
         self.w.store.update(move |d| f(d, &id)).await.unwrap();
-    }
-
-    /// Резолвер с ответами — до `go`.
-    pub(super) fn dns(&mut self, answers: &[(&str, Result<Vec<IpAddr>, String>)]) {
-        let answers = answers.iter().map(|(h, r)| ((*h).to_owned(), r.clone())).collect();
-        let r = Arc::new(FakeResolve { answers, calls: AtomicUsize::new(0) });
-        self.w.dns = r.clone();
-        self.resolver = Some(r);
-    }
-
-    pub(super) fn dns_calls(&self) -> usize {
-        self.resolver.as_ref().unwrap().calls()
     }
 
     pub(super) fn go(&mut self) {
@@ -161,33 +126,10 @@ impl Sx {
         self.t().sync().await;
     }
 
-    pub(super) fn posts(&self) -> Vec<Value> {
-        self.f.posts().into_iter().filter(keep).collect()
-    }
-
-    pub(super) fn lines(&self) -> Vec<String> {
-        self.rec.lines().split_off(self.lines_from)
-    }
-
-    pub(super) fn sent(&self) -> (usize, usize) {
-        (self.posts().len(), self.lines().len())
-    }
-
     /// Счёт запросов и команд — с нуля.
     pub(super) fn reset(&mut self) {
         self.f.clear();
         self.lines_from = self.rec.lines().len();
-    }
-
-    pub(super) fn ups(&self) -> Vec<bool> {
-        self.posts()
-            .iter()
-            .flat_map(|p| match p {
-                Value::Array(a) => a.clone(),
-                v => vec![v.clone()],
-            })
-            .filter_map(|c| c["interface"].as_object()?.values().next()?["up"].as_bool())
-            .collect()
     }
 
     pub(super) fn rec_of(&self, id: &str) -> Option<Tunnel> {
@@ -199,28 +141,20 @@ impl Sx {
     }
 }
 
-pub(super) fn keep(v: &Value) -> bool {
-    *v != json!({"system":{"configuration":{"save":{}}}}) && !v.to_string().contains("system-name")
-}
-
-pub(super) fn has(lines: &[String], s: &str) -> bool {
-    lines.iter().any(|l| l.contains(s))
-}
-
-pub(super) fn logged(level: &str, pat: &str) -> Vec<String> {
-    crate::log::take_lines().into_iter().filter(|l| l.starts_with(level) && l.contains(pat)).collect()
-}
-
-pub(super) async fn until(mut cond: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(60), async {
-        while !cond() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("условие не наступило");
-}
-
 pub(super) fn id(s: &str) -> TunnelId {
     s.parse().unwrap()
 }
+
+/// Выключенный nativewg `A` со сведённым супервизором.
+pub(super) async fn sx_idle() -> Sx {
+    let mut x = sx().await;
+    x.add(A, Backend::NativeWg, 2, "disabled", None, |_| {}).await;
+    x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
+    x.go();
+    x.sync().await;
+    x
+}
+
+posts_method!(Sx);
+dev_method!(Sx);
+recorded_methods!(Sx);

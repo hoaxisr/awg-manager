@@ -305,11 +305,7 @@ async fn tunnels_b1_record_with_foreign_description_after_crash_untouched() {
 // проверки `is_closed` в задаче → `up:true`, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_m1_shutdown_drops_queued_events() {
-    let mut x = sx().await;
-    x.add(A, Backend::NativeWg, 2, "disabled", None, |_| {}).await;
-    x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
-    x.go();
-    x.sync().await;
+    let mut x = sx_idle().await;
     x.reset();
     // Событие в очереди задачи без уступки до `shutdown`: `set_enabled` теперь ждёт свою
     // задачу (`detached`), за это время задача успела бы его разобрать.

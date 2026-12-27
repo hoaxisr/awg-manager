@@ -2,10 +2,7 @@
 
 use super::*;
 
-pub(super) const KN1810: &str = include_str!("../../../ndms/testdata/show_interface_kn1810.json");
-pub(super) const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-pub(super) const PRIV: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
-pub(super) const LABEL: &str = "tun [awgm:t-aaaaaa]";
+pub(super) use crate::tunnel::tests::kit::*;
 pub(super) const WAN: WanDev<'static> = WanDev { id: "GigabitEthernet1", dev: "eth3", src: None };
 
 /// Команды с моментом — для общей ленты с POST фейка (время настоящее).
@@ -42,8 +39,7 @@ pub(super) async fn fx(f: FakeNdms) -> Fx {
 /// устройства `opkgtun3` (`None` — нет).
 pub(super) async fn linked(c: TunnelCreate, desc: &str, conf: &str, dev: Option<&str>) -> Fx {
     let f = FakeNdms::start(KN1810).await;
-    let state = if conf == "running" { "up" } else { "down" };
-    f.set_iface("OpkgTun3", json!({"description": desc, "state": state, "summary": {"layer": {"conf": conf}}}));
+    f.set_iface("OpkgTun3", iface_of(desc, conf));
     let x = fx(f).await;
     x.seed(c, Some(("OpkgTun3", "opkgtun3"))).await;
     if let Some(k) = dev {
@@ -52,34 +48,12 @@ pub(super) async fn linked(c: TunnelCreate, desc: &str, conf: &str, dev: Option<
     x
 }
 
+stored!(Fx);
+
 impl Fx {
     pub(super) async fn seed(&self, c: TunnelCreate, link: Option<(&str, &str)>) {
         let l = link.map(|(n, k)| Link::from_system(Backend::Kernel, n.into(), k.into()));
-        self.owned(move |d, id| {
-            record::create(d, id.clone(), c, None, 1)?;
-            record::set_enabled(d, id, true)?;
-            record::set_link(d, id, l)
-        })
-        .await;
-    }
-
-    pub(super) async fn owned(&self, f: impl FnOnce(&mut CoreData, &TunnelId) -> Result<(), RecordError> + Send + 'static) {
-        let id = self.id.clone();
-        self.w.store.update(move |d| f(d, &id)).await.unwrap();
-    }
-
-    pub(super) fn t(&self) -> Tunnel {
-        self.w.store.get().tunnels.get(&self.id).unwrap().clone()
-    }
-
-    pub(super) fn dev(&self, name: &str, kind: &str) {
-        let d = self.w.sysfs.join(name);
-        std::fs::create_dir_all(&d).unwrap();
-        match kind {
-            "amneziawg" => std::fs::write(d.join("uevent"), "DEVTYPE=amneziawg\n").unwrap(),
-            "tun" => std::fs::write(d.join("tun_flags"), "0x1001\n").unwrap(),
-            _ => panic!("{kind}"),
-        }
+        self.owned(move |d, id| enrol(d, id, c, l)).await;
     }
 
     pub(super) fn kind(&self, name: &str) -> DevKind {
@@ -88,11 +62,6 @@ impl Fx {
 
     pub(super) fn gw(&self) {
         self.rec.rule("route get", Run::Ok("192.0.2.1 via 10.1.1.1 dev eth3 src 10.1.1.2"));
-    }
-
-    /// POST записи — без сохранения и резолвера имён.
-    pub(super) fn posts(&self) -> Vec<Value> {
-        self.f.posts().into_iter().filter(keep).collect()
     }
 
     pub(super) fn lines(&self) -> Vec<String> {
@@ -128,20 +97,6 @@ impl Fx {
     }
 }
 
-pub(super) fn keep(v: &Value) -> bool {
-    *v != json!({"system":{"configuration":{"save":{}}}}) && !v.to_string().contains("system-name")
-}
-
-pub(super) async fn until(mut cond: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !cond() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("условие не наступило");
-}
-
 pub(super) fn ip(s: &str) -> String {
     format!("{IP} {s}")
 }
@@ -156,25 +111,12 @@ pub(super) fn create_b(n: &str) -> Value {
 pub(super) fn describe_b(n: &str) -> Value {
     json!({"interface": {n: {"description": LABEL, "security-level": {"public": true}}}})
 }
-pub(super) fn up_b(n: &str, on: bool) -> Value {
-    json!({"interface": {n: {"up": on}}})
-}
-pub(super) fn ns_b(n: &str, a: &str, no: bool) -> Value {
-    let mut v = json!({"address": a, "interface": n});
-    if no {
-        v["no"] = json!(true);
-    }
-    json!({"ip": {"name-server": v}})
-}
 pub(super) fn droute_b(n: &str, no: bool) -> Value {
     let mut v = json!({"default": true, "interface": n});
     if no {
         v["no"] = json!(true);
     }
     json!({"ip": {"route": v}})
-}
-pub(super) fn remove_b(n: &str) -> Value {
-    json!({"interface": {n: {"no": true}}})
 }
 pub(super) fn batch_b(n: &str, dns: &[&str]) -> Value {
     let mut b = vec![
@@ -210,3 +152,6 @@ pub(super) async fn cold(c: TunnelCreate) -> (Fx, Report<Started>) {
     let (r, ()) = tokio::join!(x.start(StartMode::Cold), x.ndms_creates("OpkgTun0", "opkgtun0"));
     (x, r)
 }
+
+posts_method!(Fx);
+dev_method!(Fx);

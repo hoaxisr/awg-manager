@@ -4,7 +4,6 @@ use super::*;
 use super::window::NOT_US_DOWN;
 use super::window::NOT_US_UP;
 use super::window::NOT_US_ENABLE;
-use super::window::logged;
 use super::window::cap;
 
 /// F1023: после нашей остановки — подъём не нами из записи стенда (`lines` записи

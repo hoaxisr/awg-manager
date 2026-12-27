@@ -2,12 +2,9 @@
 
 use super::*;
 
-pub(super) const KN1810: &str = include_str!("../../../ndms/testdata/show_interface_kn1810.json");
-pub(super) const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-pub(super) const PRIV: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
+pub(super) use crate::tunnel::tests::kit::*;
 pub(super) const NEW_KEY: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=";
 pub(super) const PSK: &str = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA=";
-pub(super) const LABEL: &str = "tun [awgm:t-aaaaaa]";
 pub(super) const N: &str = "Wireguard2";
 pub(super) const K: &str = "nwg2";
 
@@ -23,7 +20,7 @@ pub(super) async fn fx() -> Fx {
     let f = FakeNdms::start(KN1810).await;
     let d = TmpDir::new("native");
     let (mut w, rec, _dns, _wg) = test_world(&f, &d).await;
-    w.release = Some(Release { fw: Firmware { major: 5, minor: 2 }, stage: 'C', build: 2, model: "KN-1810".into() });
+    w.release = Some(release());
     Fx { f, d, w, rec, id: "t-aaaaaa".parse().unwrap() }
 }
 
@@ -38,40 +35,21 @@ pub(super) async fn fresh(c: TunnelCreate) -> Fx {
 /// Запись `Wireguard2` в NDMS (описание, `conf`) и туннель с `link` на неё.
 pub(super) async fn linked(c: TunnelCreate, desc: &str, conf: &str) -> Fx {
     let x = fx().await;
-    let state = if conf == "running" { "up" } else { "down" };
-    x.f.set_iface(N, json!({"description": desc, "state": state, "summary": {"layer": {"conf": conf}}}));
+    x.f.set_iface(N, iface_of(desc, conf));
     x.seed(c, true).await;
     x
 }
 
+stored!(Fx);
+
 impl Fx {
     pub(super) async fn seed(&self, c: TunnelCreate, link: bool) {
         let l = link.then(|| Link::from_system(Backend::NativeWg, N.into(), K.into()));
-        self.owned(move |d, id| {
-            record::create(d, id.clone(), c, None, 1)?;
-            record::set_enabled(d, id, true)?;
-            record::set_link(d, id, l)
-        })
-        .await;
-    }
-
-    pub(super) async fn owned(&self, f: impl FnOnce(&mut CoreData, &TunnelId) -> Result<(), RecordError> + Send + 'static) {
-        let id = self.id.clone();
-        self.w.store.update(move |d| f(d, &id)).await.unwrap();
-    }
-
-    pub(super) fn t(&self) -> Tunnel {
-        self.w.store.get().tunnels.get(&self.id).unwrap().clone()
-    }
-
-    /// POST записи — без сохранения и резолвера имён.
-    pub(super) fn posts(&self) -> Vec<Value> {
-        self.f.posts().into_iter().filter(keep).collect()
+        self.owned(move |d, id| enrol(d, id, c, l)).await;
     }
 
     pub(super) fn dns(&mut self, answers: &[(&str, Result<Vec<IpAddr>, String>)]) {
-        let answers = answers.iter().map(|(h, r)| ((*h).to_owned(), r.clone())).collect();
-        self.w.dns = Arc::new(FakeResolve { answers, calls: AtomicUsize::new(0) });
+        fake_dns(&mut self.w, answers);
     }
 
     pub(super) async fn start(&self, via: Option<&str>) -> Report<Started> {
@@ -149,10 +127,6 @@ pub(super) async fn apply_edit(w: &World, id: &TunnelId, old: &Tunnel) -> Report
     super::super::apply_edit(w, id, old, w.store.get().tunnels.get(id).unwrap(), None).await
 }
 
-pub(super) fn keep(v: &Value) -> bool {
-    *v != json!({"system":{"configuration":{"save":{}}}}) && !v.to_string().contains("system-name")
-}
-
 pub(super) fn is_import(v: &Value) -> bool {
     v["interface"]["wireguard"]["import"].is_string()
 }
@@ -190,24 +164,20 @@ pub(super) fn iface_b(v: Value) -> Value {
     json!({"interface": {N: v}})
 }
 pub(super) fn up_b(on: bool) -> Value {
-    iface_b(json!({"up": on}))
+    crate::tunnel::tests::kit::up_b(N, on)
 }
 pub(super) fn peer_b(p: Value) -> Value {
     iface_b(json!({"wireguard": {"peer": [p]}}))
 }
 pub(super) fn ns_b(a: &str, no: bool) -> Value {
-    let mut v = json!({"address": a, "interface": N});
-    if no {
-        v["no"] = json!(true);
-    }
-    json!({"ip": {"name-server": v}})
+    crate::tunnel::tests::kit::ns_b(N, a, no)
 }
 pub(super) fn no_global_b() -> Value {
     json!({"parse": format!("interface {N} no ip global")})
 }
 
 pub(super) fn remove_b() -> Value {
-    iface_b(json!({"no": true}))
+    crate::tunnel::tests::kit::remove_b(N)
 }
 pub(super) fn settings_b() -> Value {
     json!([
@@ -236,3 +206,5 @@ pub(super) fn start_batch(x: &Fx) -> Vec<Value> {
     let up = up_b(true);
     x.posts().into_iter().rev().find_map(|p| p.as_array().filter(|b| b.contains(&up)).cloned()).expect("батча нет")
 }
+
+posts_method!(Fx);

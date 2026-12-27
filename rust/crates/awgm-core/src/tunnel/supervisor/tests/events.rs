@@ -25,16 +25,22 @@ pub(super) fn drained(tap: &mut Tap) -> Vec<BusEvent> {
     std::iter::from_fn(|| tap.try_recv().ok().map(|e| BusEvent::clone(&e))).collect()
 }
 
+/// Супервизор запущен и сведён; события записей идут на шину.
+async fn go_published(x: &mut Sx) -> Tap {
+    x.go();
+    x.sync().await;
+    let tap = x.w.bus.tap();
+    super::super::super::events::spawn(x.w.store.subscribe(), x.w.bus.clone());
+    tap
+}
+
 // R002, П3: `tunnel.deleted` — когда записи на диске уже нет. Мутация: публиковать из
 // `delete_body` до `forget` → запись ещё есть, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnel_events_deleted_after_record_gone() {
     let mut x = sx().await;
     x.add(A, Backend::NativeWg, 2, "running", None, |_| {}).await;
-    x.go();
-    x.sync().await;
-    let mut tap = x.w.bus.tap();
-    super::super::super::events::spawn(x.w.store.subscribe(), x.w.bus.clone());
+    let mut tap = go_published(&mut x).await;
     let t = x.t().clone();
     let job = tokio::spawn(async move { t.delete(&id(A)).await });
     loop {
@@ -55,10 +61,7 @@ async fn tunnel_events_no_deleted_on_failed_delete() {
     let mut x = sx().await;
     x.add(B, Backend::Kernel, 4, "disabled", None, |_| {}).await;
     x.add(A, Backend::Kernel, 3, "disabled", None, |c| c.wan = WanRef::Tunnel(id(B))).await;
-    x.go();
-    x.sync().await;
-    let mut tap = x.w.bus.tap();
-    super::super::super::events::spawn(x.w.store.subscribe(), x.w.bus.clone());
+    let mut tap = go_published(&mut x).await;
     let r = x.t().delete(&id(B)).await;
     assert!(matches!(r, Err(TunnelError::Record(RecordError::HasChildren { .. }))), "{r:?}");
     x.t().delete(&id(A)).await.unwrap();
@@ -79,11 +82,7 @@ async fn tunnel_events_no_deleted_on_failed_delete() {
 // `link.ndms == h.id` → `tunnel.changed` на чужой хук, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnel_changed_on_own_hook_and_iface_changed_always() {
-    let mut x = sx().await;
-    x.add(A, Backend::NativeWg, 2, "disabled", None, |_| {}).await;
-    x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
-    x.go();
-    x.sync().await;
+    let x = sx_idle().await;
     let mut tap = x.w.bus.tap();
     x.hook(layer("PPPoE0", "ppp0", "link", "running")).await;
     x.hook(layer("Wireguard2", "nwg2", "ipv4", "running")).await;
@@ -116,11 +115,7 @@ async fn clock_set_on_every_time_hook() {
 // опустении → одно, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnel_changed_when_queue_drains_published() {
-    let mut x = sx().await;
-    x.add(A, Backend::NativeWg, 2, "disabled", None, |_| {}).await;
-    x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
-    x.go();
-    x.sync().await;
+    let x = sx_idle().await;
     let mut tap = x.w.bus.tap();
     x.t().x.send(&id(A), Event::World).unwrap();
     x.sync().await;

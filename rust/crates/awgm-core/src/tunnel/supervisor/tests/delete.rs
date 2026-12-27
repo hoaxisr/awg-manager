@@ -77,11 +77,7 @@ async fn tunnels_storage_b11_delete_parent_refused_before_commands() {
 // Мутация: без учёта сноса → `link` признаёт её своей, списка нет, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_p5_recreated_id_after_own_destroy_is_foreign() {
-    let mut x = sx().await;
-    x.add(A, Backend::NativeWg, 2, "disabled", None, |_| {}).await;
-    x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
-    x.go();
-    x.sync().await;
+    let x = sx_idle().await;
     let gets = x.f.gets("/rci/show/interface");
     let h = |kind| Hook { kind, ..layer("Wireguard2", "nwg2", "", "") };
     x.hook(h(HookKind::IfDestroyed)).await;

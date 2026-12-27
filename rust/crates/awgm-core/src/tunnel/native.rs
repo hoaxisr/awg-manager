@@ -384,7 +384,6 @@ mod tests {
     use harness::*;
     use harness::apply_edit;
     use super::*;
-    use crate::data::CoreData;
     use crate::ndms::Firmware;
     use crate::ndms::firmware::Release;
     use crate::ndms::hooks::SPOOL_FILE;
@@ -393,8 +392,8 @@ mod tests {
     use crate::sys::wgnl::{FakeWg, PeerStat};
     use crate::testutil::{FakeNdms, Reply, TmpDir};
     use crate::tunnel::link::Link;
-    use crate::tunnel::record::{self, Backend, PeerEdit, RecordError, TunnelCreate, TunnelEdit, WanRef, sample};
-    use crate::tunnel::route::{FakeResolve, Resolve};
+    use crate::tunnel::record::{self, Backend, PeerEdit, TunnelCreate, TunnelEdit, WanRef, sample};
+    use crate::tunnel::route::Resolve;
     use crate::tunnel::world::{Sent, test_world};
     use serde_json::{Value, json};
     use std::future::Future;

@@ -9,11 +9,6 @@ pub(super) fn cap(lines: std::ops::RangeInclusive<usize>, from: &str, be: Be) ->
     hookcap(lines, Some((from, be.ndms(), be.kernel())))
 }
 
-/// Строки журнала уровня `level` с подстрокой.
-pub(super) fn logged(level: &str, pat: &str) -> Vec<String> {
-    crate::log::take_lines().into_iter().filter(|l| l.starts_with(level) && l.contains(pat)).collect()
-}
-
 pub(super) const NOT_US_UP: &str = "поднят не нами";
 pub(super) const NOT_US_DOWN: &str = "выключен не нами";
 pub(super) const NOT_US_ENABLE: &str = "включён не нами";

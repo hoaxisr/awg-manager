@@ -59,11 +59,7 @@ async fn tunnels_intent_written_before_any_command() {
 // Мутация: сбой записи не останавливает событие → `up:true`, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_store_failure_sends_nothing() {
-    let mut x = sx().await;
-    x.add(A, Backend::NativeWg, 2, "disabled", None, |_| {}).await;
-    x.owned(A, |d, id| record::set_enabled(d, id, false)).await;
-    x.go();
-    x.sync().await;
+    let mut x = sx_idle().await;
     x.reset();
     let before = x.w.store.get();
     std::fs::create_dir(x.d.join("core.json.part")).unwrap();

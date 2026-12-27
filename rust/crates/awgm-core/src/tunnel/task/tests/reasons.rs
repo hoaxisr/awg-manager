@@ -150,11 +150,7 @@ fn tunnels_q3_retry_table() {
 #[tokio::test(start_paused = true)]
 async fn tunnels_q3_no_timer_retry() {
     for be in [Be::K, Be::N] {
-        let mut x = fx(be, "disabled", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
-        x.dns(&[]);
-        x.go();
-        x.ev(Event::Enable);
-        x.sync().await;
+        let x = unresolved(be).await;
         assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
         let (reqs, lines, calls) = (x.f.requests().len(), x.lines().len(), x.dns_calls());
         tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
@@ -166,11 +162,7 @@ async fn tunnels_q3_no_timer_retry() {
 // Мутация: `World` не схлопываются → пять резолвов, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_r27_dns_retried_on_world_outside_own_window() {
-    let mut x = fx(Be::N, "disabled", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
-    x.dns(&[]);
-    x.go();
-    x.ev(Event::Enable);
-    x.sync().await;
+    let x = unresolved(Be::N).await;
     assert!(matches!(x.reason(), Some(Reason::Dns(_))));
     assert_eq!((x.dns_calls(), x.sent()), (1, (0, 0)));
     x.ev(Event::World);

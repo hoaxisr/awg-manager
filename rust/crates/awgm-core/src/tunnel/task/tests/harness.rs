@@ -2,12 +2,8 @@
 
 use super::*;
 
-pub(super) const KN1810: &str = include_str!("../../../ndms/testdata/show_interface_kn1810.json");
-pub(super) const PRIV: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
-pub(super) const LABEL: &str = "tun [awgm:t-aaaaaa]";
+pub(super) use crate::tunnel::tests::kit::*;
 pub(super) const PARENT: &str = "t-bbbbbb";
-pub(super) const HOST: &str = "vpn.example";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Be {
     K,
@@ -62,12 +58,8 @@ pub(super) struct Fx {
 /// свою запись NDMS (`conf`; `dev` — вид устройства kernel). Задача не запущена (`go`).
 pub(super) async fn fx(be: Be, conf: &str, dev: Option<&str>, edit: impl FnOnce(&mut TunnelCreate)) -> Fx {
     let f = FakeNdms::start(KN1810).await;
-    f.rule("\"name\":\"PPPoE0\"", Reply::Raw(r#"{"show":{"interface":{"system-name":"ppp0"}}}"#));
     let d = TmpDir::new("task");
-    let (mut w, rec, _dns, wg) = test_world(&f, &d).await;
-    w.release = Some(Release { fw: Firmware { major: 5, minor: 2 }, stage: 'C', build: 2, model: "KN-1810".into() });
-    std::fs::create_dir_all(w.sysfs.join("ppp0")).unwrap();
-    rec.rule("route get", Run::Ok("192.0.2.1 via 10.1.1.1 dev ppp0 src 10.1.1.2"));
+    let (w, rec, wg) = ppp0_world(&f, &d).await;
     let mut wan = WanModel::default();
     wan.update(&map_from_fixture(KN1810), &BTreeSet::new(), &|_| Some("eth3".into()));
     let x = Fx {
@@ -90,12 +82,7 @@ pub(super) async fn fx(be: Be, conf: &str, dev: Option<&str>, edit: impl FnOnce(
     c.interface.private_key = PRIV.into();
     edit(&mut c);
     let l = Link::from_system(be.backend(), be.ndms().into(), be.kernel().into());
-    x.owned(move |d, id| {
-        record::create(d, id.clone(), c, None, 1)?;
-        record::set_enabled(d, id, true)?;
-        record::set_link(d, id, Some(l))
-    })
-    .await;
+    x.owned(move |d, id| enrol(d, id, c, Some(l))).await;
     if let Some(k) = dev {
         x.dev(be.kernel(), k);
     }
@@ -103,6 +90,8 @@ pub(super) async fn fx(be: Be, conf: &str, dev: Option<&str>, edit: impl FnOnce(
     x.w.ndms.ifaces().mark_dirty();
     x
 }
+
+stored!(Fx);
 
 impl Fx {
     pub(super) fn go(&mut self) {
@@ -131,75 +120,15 @@ impl Fx {
     }
 
     pub(super) fn iface(&self, id: &str, desc: &str, conf: &str) {
-        let state = if conf == "running" { "up" } else { "down" };
-        // `conf-layer` — тоже: фейк ставит его на `up`, и разбор списка берёт его первым.
-        let v = json!({"description": desc, "state": state, "summary": {"layer": {"conf": conf}}, "conf-layer": conf});
-        self.f.set_iface(id, v);
+        set_iface(&self.f, id, desc, conf);
     }
 
     pub(super) fn conf(&self, conf: &str) {
         self.iface(self.be.ndms(), LABEL, conf);
     }
 
-    pub(super) async fn owned(&self, f: impl FnOnce(&mut CoreData, &TunnelId) -> Result<(), RecordError> + Send + 'static) {
-        let id = self.id.clone();
-        self.w.store.update(move |d| f(d, &id)).await.unwrap();
-    }
-
     pub(super) async fn intent(&self, on: bool) {
         self.owned(move |d, id| record::set_enabled(d, id, on)).await;
-    }
-
-    pub(super) fn t(&self) -> Tunnel {
-        self.w.store.get().tunnels.get(&self.id).unwrap().clone()
-    }
-
-    pub(super) fn dev(&self, name: &str, kind: &str) {
-        let d = self.w.sysfs.join(name);
-        std::fs::create_dir_all(&d).unwrap();
-        match kind {
-            "amneziawg" => std::fs::write(d.join("uevent"), "DEVTYPE=amneziawg\n").unwrap(),
-            "tun" => std::fs::write(d.join("tun_flags"), "0x1001\n").unwrap(),
-            _ => panic!("{kind}"),
-        }
-    }
-
-    /// Резолвер с ответами — до `go`: задача берёт копию мира.
-    pub(super) fn dns(&mut self, answers: &[(&str, Result<Vec<IpAddr>, String>)]) {
-        let answers = answers.iter().map(|(h, r)| ((*h).to_owned(), r.clone())).collect();
-        let r = Arc::new(FakeResolve { answers, calls: AtomicUsize::new(0) });
-        self.w.dns = r.clone();
-        self.resolver = Some(r);
-    }
-
-    pub(super) fn dns_calls(&self) -> usize {
-        self.resolver.as_ref().unwrap().calls()
-    }
-
-    /// POST записи — без сохранения и резолвера имён.
-    pub(super) fn posts(&self) -> Vec<Value> {
-        self.f.posts().into_iter().filter(keep).collect()
-    }
-
-    pub(super) fn lines(&self) -> Vec<String> {
-        self.rec.lines().split_off(self.lines_from)
-    }
-
-    /// `up` всех POST по порядку (батч — по элементам).
-    pub(super) fn ups(&self) -> Vec<bool> {
-        self.posts()
-            .iter()
-            .flat_map(|p| match p {
-                Value::Array(a) => a.clone(),
-                v => vec![v.clone()],
-            })
-            .filter_map(|c| c["interface"].as_object()?.values().next()?["up"].as_bool())
-            .collect()
-    }
-
-    /// Сколько ушло к этому моменту: POST и команд.
-    pub(super) fn sent(&self) -> (usize, usize) {
-        (self.posts().len(), self.lines().len())
     }
 
     /// Хуки с их задержками. `mirror` — `conf` хука виден и в списке фейка (NDMS отразил
@@ -268,20 +197,16 @@ impl Fx {
     }
 }
 
-pub(super) fn keep(v: &Value) -> bool {
-    *v != json!({"system":{"configuration":{"save":{}}}}) && !v.to_string().contains("system-name")
+/// Включённый туннель с именем сервера, которое не разрешается.
+pub(super) async fn unresolved(be: Be) -> Fx {
+    let mut x = fx(be, "disabled", None, |c| c.peer.endpoint = format!("{HOST}:51820")).await;
+    x.dns(&[]);
+    x.go();
+    x.ev(Event::Enable);
+    x.sync().await;
+    x
 }
 
-pub(super) async fn until(mut cond: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(60), async {
-        while !cond() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("условие не наступило");
-}
-
-pub(super) fn has(lines: &[String], s: &str) -> bool {
-    lines.iter().any(|l| l.contains(s))
-}
+posts_method!(Fx);
+dev_method!(Fx);
+recorded_methods!(Fx);

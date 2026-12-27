@@ -182,8 +182,6 @@ mod tests {
 
     use harness::*;
     use super::*;
-    use crate::ndms::Firmware;
-    use crate::ndms::firmware::Release;
     use crate::ndms::hooks::HOOKS_CAP;
     use crate::sys::exec::{AWG, Cmd, ExecError, INSMOD, Output, RMMOD, Recorder, Reply as Run, Runner, WG};
     use std::future::Future;
@@ -195,8 +193,6 @@ mod tests {
     use crate::tunnel::record::{InterfaceEdit, sample};
     use crate::tunnel::route::FakeResolve;
     use crate::tunnel::task::OWN_WINDOW;
-    use crate::tunnel::world::test_world;
     use serde_json::{Value, json};
     use std::net::IpAddr;
-    use std::sync::atomic::AtomicUsize;
 }

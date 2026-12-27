@@ -4,7 +4,6 @@ use super::*;
 use super::reroute::V6_EP;
 use super::reroute::PEER_KEY;
 use super::window::NOT_US_UP;
-use super::window::logged;
 use super::reroute::live;
 use super::refusals::child_with;
 
