@@ -63,8 +63,10 @@ impl Core {
         format!("/proc/{}/{file}", self.child.id())
     }
 
-    fn descriptors(&self) -> usize {
-        std::fs::read_dir(self.proc("fd")).unwrap().count()
+    /// Занятые номера ниже предела: он — о номерах, а унаследованные от запустившего тесты бывают и выше.
+    fn descriptors(&self, limit: usize) -> usize {
+        let fds = std::fs::read_dir(self.proc("fd")).unwrap();
+        fds.filter(|e| e.as_ref().unwrap().file_name().to_str().unwrap().parse::<usize>().unwrap() < limit).count()
     }
 
     /// `utime + stime`, в сотых секунды.
@@ -110,12 +112,12 @@ fn serve_survives_descriptor_shortage() {
     let _list = core.list_asked();
     let mut held: Vec<TcpStream> = (0..30).map(|_| ask(&addr, "/api/events")).collect();
     let mut waiting: Vec<TcpStream> = (0..50).map(|_| ask(&addr, "/api/health")).collect();
-    until("дескрипторы не кончились", || core.descriptors() >= LIMIT);
+    until("дескрипторы не кончились", || core.descriptors(LIMIT) == LIMIT);
     let before = core.cpu();
     thread::sleep(Duration::from_secs(2));
     let spent = core.cpu() - before;
     assert!(spent < 20, "цикл крутится: {spent}");
-    assert_eq!(core.descriptors(), LIMIT);
+    assert_eq!(core.descriptors(LIMIT), LIMIT);
     held.drain(..20);
     let mut got = [0; 12];
     waiting[0].read_exact(&mut got).unwrap();
