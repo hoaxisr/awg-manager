@@ -458,6 +458,24 @@ mod tests {
         within(f.posts.recv()).await.unwrap()
     }
 
+    /// Заказ в полёте, и во время него заказано удержание под снос.
+    async fn hold_mid_flight(f: &mut FakeRci, saver: &Saver) -> tokio::task::JoinHandle<RemovalHold> {
+        order(f, saver).await;
+        let s = saver.clone();
+        let hold = tokio::spawn(async move { s.hold_for_removal().await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        hold
+    }
+
+    /// Без шины: полёт упал, следующие POST проходят.
+    async fn failed_flight() -> (FakeRci, Saver, watch::Receiver<SaveStatus>) {
+        let (mut f, saver, mut st) = off_bus(Reply::StatusError).await;
+        order(&mut f, &saver).await;
+        status(&mut st, failed).await;
+        *f.reply.lock().unwrap() = Reply::Ok;
+        (f, saver, st)
+    }
+
     async fn status(s: &mut watch::Receiver<SaveStatus>, f: impl FnMut(&SaveStatus) -> bool) -> Instant {
         within(s.wait_for(f)).await.unwrap();
         Instant::now()
@@ -783,10 +801,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn rci_b9_flush_waits_hold_requested_mid_flight() {
         let (mut f, mut b, saver, _) = on_bus(Reply::Ok, up).await;
-        order(&mut f, &saver).await;
-        let s = saver.clone();
-        let hold = tokio::spawn(async move { s.hold_for_removal().await });
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        let hold = hold_mid_flight(&mut f, &saver).await;
         let s = saver.clone();
         let flush = tokio::spawn(async move { s.flush().await });
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -838,10 +853,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn rci_b9_cancelled_hold_releases() {
         let (mut f, mut b, saver, _) = on_bus(Reply::Ok, up).await;
-        order(&mut f, &saver).await;
-        let s = saver.clone();
-        let hold = tokio::spawn(async move { s.hold_for_removal().await });
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        let hold = hold_mid_flight(&mut f, &saver).await;
         hold.abort();
         let _ = hold.await;
         send_saved(&mut b.conn, "102").await;
@@ -879,10 +891,7 @@ mod tests {
     // сохранение снова и без нового заказа (rci B2).
     #[tokio::test(start_paused = true)]
     async fn rci_b11_flush_after_failed_flight_posts_again() {
-        let (mut f, saver, mut st) = off_bus(Reply::StatusError).await;
-        order(&mut f, &saver).await;
-        status(&mut st, failed).await;
-        *f.reply.lock().unwrap() = Reply::Ok;
+        let (mut f, saver, st) = failed_flight().await;
         within(saver.flush()).await.unwrap();
         within(f.posts.recv()).await.unwrap();
         assert!(f.posts.try_recv().is_err(), "лишний POST");
@@ -897,10 +906,7 @@ mod tests {
     // а не заказывает ещё один после его успеха.
     #[tokio::test(start_paused = true)]
     async fn rci_b11_flush_during_flight_after_failure_no_extra_post() {
-        let (mut f, saver, mut st) = off_bus(Reply::StatusError).await;
-        order(&mut f, &saver).await;
-        status(&mut st, failed).await;
-        *f.reply.lock().unwrap() = Reply::Ok;
+        let (mut f, saver, st) = failed_flight().await;
         order(&mut f, &saver).await;
         within(saver.flush()).await.unwrap();
         tokio::time::sleep(Duration::from_secs(60)).await;
