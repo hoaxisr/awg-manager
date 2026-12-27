@@ -47,7 +47,7 @@ started() { # $1 = версия: конец удачной установки
     printf '%s\n' 'core start' 'core status' '  код 0'
 }
 
-if opkg_box "$T" steps 2>/dev/null; then fail "запуск вне корня opkg-root.sh"; fi
+has "$(opkg_box "$T" steps 2>&1 || true)" 'не корень opkg-root.sh' "запуск в чужом каталоге"
 
 begin clean_install beta "${DEPS[@]}"
 box <<'S'
