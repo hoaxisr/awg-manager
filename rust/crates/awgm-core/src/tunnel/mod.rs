@@ -24,6 +24,8 @@ pub mod world;
 
 #[cfg(test)]
 mod tests {
+    pub(super) mod kit;
+
     use crate::testutil::prod_sources;
 
     fn iptables_in(code: &str) -> bool {
