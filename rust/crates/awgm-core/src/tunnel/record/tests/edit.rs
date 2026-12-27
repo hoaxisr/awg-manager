@@ -78,9 +78,10 @@ fn storage_b12_edit_touches_only_editable() {
     assert_eq!(t.check(), &CheckSettings { interval_sec: 60, ..CheckSettings::default() });
 }
 
-// Р14: правка kernel помнит, с чем устройство работает: первую из двух подряд; вернулась к ней —
-// забыто. Туннелю без записи помнить нечего; имя и WAN перезапуска kernel не просят, а nativewg MTU ставит на
-// ходу. Мутация: помнится последняя / у nativewg любая правка / у выключенного нет → красный.
+// Р14, R092: правка интерфейса или пира помнит, с чем туннель работает: первую из двух подряд; вернулась к
+// ней — забыто, а у nativewg запись помечена: её могли как раз ставить. Туннелю без записи помнить нечего;
+// имя, проверка, маршрут по умолчанию и правка без изменений — не повод. Мутация: помнится последняя / у
+// nativewg только смена сервера / у выключенного нет / пометки нет, она и у kernel или у любой второй правки → красный.
 #[test]
 fn tunnels_r14_edit_remembers_working_config() {
     let i = id("t-aaaaaa");
@@ -89,35 +90,42 @@ fn tunnels_r14_edit_remembers_working_config() {
         let e = InterfaceEdit { private_key: None, addresses: i.addresses, mtu, dns: i.dns, awg: i.awg };
         TunnelEdit { interface: Some(e), ..TunnelEdit::default() }
     };
-    for (backend, linked) in [(Backend::Kernel, true), (Backend::Kernel, false), (Backend::NativeWg, true)] {
+    for (backend, linked) in [(Backend::Kernel, true), (Backend::Kernel, false), (Backend::NativeWg, true), (Backend::NativeWg, false)] {
+        let kernel = backend == Backend::Kernel;
         let mut d = CoreData::default();
         create(&mut d, i.clone(), TunnelCreate { backend, ..new("x") }, None, 7).unwrap();
         if linked {
             set_link(&mut d, &i, Some(link())).unwrap();
         }
         let was = d.tunnels.get(&i).unwrap().config();
-        let wan = (backend == Backend::Kernel).then(|| WanRef::Iface("PPPoE0".into()));
-        let rest = TunnelEdit { name: Some("renamed".into()), wan, ..TunnelEdit::default() };
+        let rest = TunnelEdit {
+            name: Some("renamed".into()),
+            default_route: kernel.then_some(true),
+            wan: kernel.then(|| WanRef::Iface("PPPoE0".into())),
+            check: Some(CheckEdit { interval_sec: Some(33), ..CheckEdit::default() }),
+            ..mtu(&d, 1420)
+        };
         edit(&mut d, &i, rest, None).unwrap();
-        assert_eq!(d.tunnels.get(&i).unwrap().owned.working, None);
+        let t = d.tunnels.get(&i).unwrap();
+        assert_eq!((&t.owned.working, t.stale()), (&None, false));
         for m in [1300, 1290] {
             let e = mtu(&d, m);
             edit(&mut d, &i, e, None).unwrap();
         }
-        let want = (backend == Backend::Kernel && linked).then(|| Box::new(was));
+        let want = linked.then(|| Box::new(was));
         let t = d.tunnels.get(&i).unwrap();
-        assert_eq!((&t.owned.working, t.restart_pending()), (&want, false));
+        assert_eq!((&t.owned.working, t.restart_pending(), t.stale()), (&want, false, false));
         set_enabled(&mut d, &i, true).unwrap();
-        assert_eq!(d.tunnels.get(&i).unwrap().restart_pending(), want.is_some());
+        assert_eq!(d.tunnels.get(&i).unwrap().restart_pending(), linked);
         let e = mtu(&d, 1420);
         edit(&mut d, &i, e, None).unwrap();
-        assert_eq!(d.tunnels.get(&i).unwrap().owned.working, None);
+        let t = d.tunnels.get(&i).unwrap();
+        assert_eq!((&t.owned.working, t.stale()), (&None, linked && !kernel));
     }
 }
 
-// R092: nativewg помнит прежнюю запись вместе с самой правкой, если сменились сервер, ключ пира или WAN; две
-// подряд — первую; вернули — забыто, а следующая смена не сервера памяти не заводит. Записи NDMS нет —
-// забыто. Мутация: не пишется / помнится последняя / без WAN или без ключа / снос записи не забывает → красный.
+// R092: nativewg помнит прежнюю запись при любой правке пира и при смене WAN; записи NDMS нет — забыто.
+// Мутация: не пишется / без WAN / снос записи не забывает → красный.
 #[test]
 fn tunnels_r092_edit_remembers_old_server() {
     let i = id("t-aaaaaa");
@@ -132,28 +140,21 @@ fn tunnels_r092_edit_remembers_old_server() {
         f(&mut p);
         TunnelEdit { peer: Some(p), ..TunnelEdit::default() }
     };
-    let wan = |w| TunnelEdit { wan: Some(w), ..TunnelEdit::default() };
-    let changes = [peer(|p| p.endpoint = "192.0.2.7:1".into()), peer(|p| p.public_key = KEY_C.into()), wan(WanRef::Iface("PPPoE0".into()))];
-    for e in changes {
+    for e in [
+        peer(|p| p.endpoint = "192.0.2.7:1".into()),
+        peer(|p| p.public_key = KEY_C.into()),
+        peer(|p| p.persistent_keepalive = Some("9".into())),
+        TunnelEdit { wan: Some(WanRef::Iface("PPPoE0".into())), ..TunnelEdit::default() },
+    ] {
         let mut d = CoreData::default();
         create(&mut d, i.clone(), TunnelCreate { backend: Backend::NativeWg, ..new("x") }, None, 7).unwrap();
-        let run = |d: &mut CoreData, e| edit(d, &i, e, None).unwrap();
-        let working = |d: &CoreData| d.tunnels.get(&i).unwrap().owned.working.clone();
-        run(&mut d, peer(|_| {}));
-        run(&mut d, wan(WanRef::Auto));
+        edit(&mut d, &i, peer(|_| {}), None).unwrap();
         set_link(&mut d, &i, Some(link())).unwrap();
         let was = Some(Box::new(d.tunnels.get(&i).unwrap().config()));
-        run(&mut d, e.clone());
-        assert_eq!(working(&d), was, "{e:?}");
-        run(&mut d, peer(|p| (p.endpoint, p.public_key) = ("192.0.2.8:1".into(), KEY_C.into())));
-        assert_eq!(working(&d), was, "{e:?}");
-        run(&mut d, peer(|_| {}));
-        run(&mut d, wan(WanRef::Auto));
-        run(&mut d, peer(|p| p.persistent_keepalive = Some("9".into())));
-        assert_eq!(working(&d), None, "{e:?}");
-        run(&mut d, e.clone());
+        edit(&mut d, &i, e.clone(), None).unwrap();
+        assert_eq!(d.tunnels.get(&i).unwrap().owned.working, was, "{e:?}");
         set_link(&mut d, &i, None).unwrap();
-        assert_eq!(working(&d), None, "{e:?}");
+        assert_eq!(d.tunnels.get(&i).unwrap().owned.working, None, "{e:?}");
     }
 }
 

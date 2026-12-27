@@ -202,8 +202,8 @@ async fn tunnels_v6_endpoint_of_old_server_not_given_to_new_one() {
         let lines = x.lines();
         assert_eq!(lines.is_empty(), moved, "{case}: {lines:?}");
         if !moved {
-            // Первым — ещё до перенацеливания: повтор с адресом из памяти. WAN — сперва сама смена.
-            assert_eq!(lines.len(), if case == "WAN" { 3 } else { 2 }, "{lines:?}");
+            // Повтор правки, полное применение и перенацеливание — с адресом из памяти.
+            assert_eq!(lines.len(), 3, "{case}: {lines:?}");
         }
         assert_eq!(x.mem().endpoint, Some(if moved { "192.0.2.77:51820" } else { V6_EP }.parse().unwrap()));
     }

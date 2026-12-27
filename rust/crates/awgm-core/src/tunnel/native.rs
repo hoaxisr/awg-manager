@@ -172,7 +172,18 @@ async fn ensure_steps(op: &mut Op<'_>, ep: Option<SocketAddr>, resume: bool, app
     if let Some(i) = map.values().find(|i| i.kind == "Wireguard" && link::owner(&i.description).as_ref() == Some(op.id)) {
         let k = w.ndms.ifaces().kernel_name(i).ok_or_else(|| Reason::Ndms(format!("{}: нет имени ядра", i.id)))?;
         let l = Link::from_system(Backend::NativeWg, i.id.clone(), k);
-        return op.save(move |d, id| record::set_link(d, id, Some(l))).await;
+        // Запись могли сменить после падения: в NDMS — импортированное, с прежним пиром и ключом.
+        let linked = move |d: &mut _, id: &_| {
+            record::set_link(d, id, Some(l))?;
+            record::set_stale(d, id, true)
+        };
+        op.save(linked).await?;
+        let snap = w.store.get();
+        let t = tunnel(&snap, op.id)?;
+        edit::reapply_steps(op, t, None).await?;
+        op.save(|d, id| record::set_stale(d, id, false)).await?;
+        *applied = Some(t.clone());
+        return Ok(());
     }
     if !w.release.as_ref().is_some_and(|r| r.supports_nativewg()) {
         // Версия не прочитана — тоже отказ: импорт на прошивке без ASC 3.x поднял бы

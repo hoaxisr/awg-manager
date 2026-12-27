@@ -46,7 +46,7 @@ pub fn create(d: &mut CoreData, id: TunnelId, c: TunnelCreate, by: Option<Module
 /// компилируется, пока его не отнесли к правимым или защищённым (storage B12).
 /// Защищены: `enabled`, `backend`, `created_at`, `created_by`, `intent_rev`, `owned` (кроме
 /// `working`: правка запоминает, с чем настроен туннель, — и у выключенного: выключенный из веб-морды
-/// оставляет устройство живым, Р25; у nativewg — только смена сервера, ключа или WAN, R092).
+/// оставляет устройство живым, Р25, — и `stale` у nativewg).
 pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
     let Tunnel { name, enabled, backend, default_route, wan, interface, peer, check: settings, created_at, created_by, intent_rev, owned } =
         t.clone();
@@ -83,7 +83,8 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
         },
     };
     let working = t.owned.working.as_deref().cloned();
-    let was = t.link().is_some().then(|| t.config());
+    let waited = backend == Backend::NativeWg && working.is_some();
+    let working = working.or_else(|| t.link().is_some().then(|| t.config()));
     let mut t = Tunnel {
         name: e_name.as_deref().map_or(name, |n| n.trim().to_owned()),
         enabled,
@@ -100,8 +101,9 @@ pub fn edited(t: &Tunnel, e: &TunnelEdit) -> Result<Tunnel, RecordError> {
     };
     check(&t)?;
     let now = t.config();
-    let was = was.filter(|w| backend == Backend::Kernel || w.renews(&now));
-    t.owned.working = working.or(was).filter(|w| *w != now).map(Box::new);
+    t.owned.working = working.filter(|w| *w != now).map(Box::new);
+    // Запись вернули к прежней, а что из ждавшей правки роутер принял, неизвестно: её могли как раз ставить.
+    t.owned.stale |= waited && t.owned.working.is_none();
     Ok(t)
 }
 

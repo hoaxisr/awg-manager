@@ -161,13 +161,17 @@ async fn return_leaves_user_choice() {
     assert_eq!(puts, pairs("PUT", &THREE[..1]));
 }
 
-// B67: туннель выключили, пока он стоял на находке: возвращать связь некому. Мутация: не смотреть
-// `enabled` → красный.
+// B67: туннель выключили, пока он стоял на находке: возвращать связь некому, хоть правка и показана не
+// применённой (R092). Мутация: на `enabled` не смотрят ни ожидание связи, ни возврат → красный.
 #[tokio::test]
 async fn return_leaves_disabled_tunnel() {
     let puts = moved_then("fv-auto-moved-disabled", async |h| {
-        core_set(h, SWAP_ID, |t| t["enabled"] = json!(false));
+        core_set(h, SWAP_ID, |t| (t["enabled"], t["stale"]) = (json!(false), json!(true)));
         assert_eq!(switch(h, SWAP_ID, false).await.0, 200);
+        // Время на лишнюю запись: возврат идёт отдельно от операции.
+        for _ in 0..20 {
+            autoswap_rows(h).await;
+        }
     })
     .await;
     assert_eq!(puts, pairs("PUT", &THREE[..1]));

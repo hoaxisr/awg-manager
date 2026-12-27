@@ -120,7 +120,7 @@ pub async fn reapply(w: &World, id: &TunnelId, t: &Tunnel, known: Option<SocketA
     op.report(r)
 }
 
-async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<SocketAddr>) -> Result<(), Reason> {
+pub(super) async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<SocketAddr>) -> Result<(), Reason> {
     let w = op.w;
     // Записи нет в `link` — запись соберёт импорт старта из хранилища.
     let Some(l) = t.link() else { return Ok(()) };

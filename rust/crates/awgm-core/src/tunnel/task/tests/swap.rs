@@ -295,14 +295,20 @@ async fn tunnels_r092_repeat_refused_and_core_restart_keep_old_server() {
 }
 
 // Ждущую правку сменили ещё раз — от прежнего сервера, а не от отвергнутого; вернули прежний сервер —
-// ожидание снято без команд. Мутация: различия — с записью из события → красный.
+// ожидание снято, запись применена целиком: что принял роутер, неизвестно, а имя отвергнутой правки в
+// описании осталось бы. Пир при этом не переставляется. Мутация: различия — с записью из события / без
+// пометки → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_r092_next_edit_starts_from_old_server() {
     let (x, old) = native("running", |_| {}).await;
     let was = x.t();
-    let mut now = x.edit_refused(&old, whole(&was), NEW).await;
-    x.edit(back(&was)).await;
-    assert_eq!((x.posts().len(), x.t().restart_pending(), x.reason()), (0, false, None));
+    let renamed = record::TunnelEdit { name: Some("renamed".into()), ..whole(&was) };
+    let mut now = x.edit_refused(&old, renamed, NEW).await;
+    x.edit(record::TunnelEdit { name: Some("tun".into()), ..back(&was) }).await;
+    assert_eq!((x.t().restart_pending(), x.t().stale(), x.reason()), (false, false, None));
+    assert!(!x.batch_text().contains(&format!(r#""key":"{KEY}","no":true"#)), "{}", x.batch_text());
+    now.take(&x, "");
+    assert_eq!((&now.fields["description"], now.server()), (&json!(LABEL), old.server()));
 
     now = x.edit_refused(&now, whole(&was), NEW).await;
     x.edit(peer_edit(&x.t(), |p| p.endpoint = "192.0.2.78:2408".into())).await;
@@ -314,7 +320,7 @@ async fn tunnels_r092_next_edit_starts_from_old_server() {
 // «Стоп», выключение в веб-морде и удаление ждущую правку не применяют: сверх своих команд — ничего,
 // причины нет. Следующее «Включить» снимает прежнего пира и ставит нового; отвергнуто — туннель не
 // поднимается. Мутация: полное применение на «Стоп» / прежний сервер забыт → остался бы второй пир /
-// отказ поднимает → красный.
+// отказ поднимает / выключенный показан применённым → красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_r092_stop_and_external_off_drop_waiting() {
     for outside in [false, true] {
@@ -336,7 +342,8 @@ async fn tunnels_r092_stop_and_external_off_drop_waiting() {
             x.f.clear();
             x.conf("disabled");
             x.w.ndms.ifaces().mark_dirty();
-            assert_eq!((x.t().enabled(), x.reason(), x.observed().await), (false, None, State::Stopped));
+            let o = observe(&x.w, &x.t(), &x.mem()).await;
+            assert_eq!((x.t().enabled(), x.reason(), o.state, o.stale), (false, None, State::Stopped, true));
             if ok {
                 x.f.clear_rules();
             }

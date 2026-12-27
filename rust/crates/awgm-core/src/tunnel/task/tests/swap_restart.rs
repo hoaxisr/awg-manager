@@ -108,6 +108,76 @@ async fn tunnels_r092_core_stop_keeps_new_or_old_server() {
     }
 }
 
+/// Другие ключ интерфейса, MTU и сети; сервер прежний.
+fn rest(t: &Tunnel) -> record::TunnelEdit {
+    let nets = peer_edit(t, |p| p.allowed_ips = vec!["10.2.0.0/16".into()]).peer;
+    record::TunnelEdit { peer: nets, ..whole(t) }
+}
+
+// Правка без смены сервера: ключ интерфейса, MTU и сети. Живому туннелю пира не переставляет, отвергнутая
+// возвращает прежнее целиком; ядро остановили до разбора — её доводит новое. Мутация: `working` — только при
+// смене сервера / пир ставится заново и без неё → красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_r092_other_edit_is_kept_and_returned() {
+    const NETS: &str = r#"[{"address":"10.2.0.0","mask":"255.255.0.0"}]"#;
+    for restart in [false, true] {
+        for ok in [true, false] {
+            let (mut x, old) = native("running", |_| {}).await;
+            let e = rest(&x.t());
+            if restart {
+                x.cut_at(e.clone(), Cut::Queued).await;
+            }
+            if !ok {
+                x.f.rule(NETS, Reply::Status("nope"));
+            }
+            if restart {
+                x.rebooted().await;
+            } else {
+                x.edit(e).await;
+            }
+            let text = x.batch_text();
+            assert!(!text.contains(&format!(r#""key":"{KEY}","no":true"#)), "{text}");
+            assert!(restart || !text.contains("endpoint"), "{text}");
+            let mut now = old.clone();
+            now.take(&x, if ok { "" } else { NETS });
+            now.fields.remove("ip.address");
+            let t = x.t();
+            assert_eq!((t.restart_pending(), t.stale(), x.reason().is_some()), (!ok, false, !ok), "{restart} {ok}: {:?}", x.reason());
+            assert_eq!(now.server(), old.server());
+            if ok {
+                assert_eq!((&now.fields["wireguard.private-key"], &now.fields["ip.mtu"]), (&json!(KEY2), &json!(1280)));
+                assert!(json!(now.peers).to_string().contains("10.2.0.0"));
+            } else {
+                assert_eq!(now, old, "{restart}");
+            }
+        }
+    }
+}
+
+// Запись вернули к прежней, пока правку ставили, и ядро упало: на роутере новый сервер (или прежний с новой
+// привязкой), а ждать записи уже нечего. Новое ядро применяет её целиком. Мутация: без пометки → второй ключ
+// или привязка остались, красный.
+#[tokio::test(start_paused = true)]
+async fn tunnels_r092_edit_back_during_change_survives_core_stop() {
+    let wan: Edit = |_| record::TunnelEdit { wan: Some(WanRef::Iface("Wireguard0".into())), ..record::TunnelEdit::default() };
+    for (edit, at) in [(whole as Edit, NEW), (wan, r#"{"via":"Wireguard0"}"#)] {
+        let (mut x, old) = native("running", |_| {}).await;
+        let was = x.t();
+        x.cut_at(edit(&was), Cut::Between).await;
+        assert!(x.batch_text().contains(at), "{}", x.batch_text());
+        let mut now = old.clone();
+        now.take(&x, "");
+        x.queued(back(&was)).await;
+        assert!(x.t().on_router().is_none());
+        x.rebooted().await;
+        now.take(&x, "");
+        now.fields.remove("ip.address");
+        assert_eq!((x.peers(), x.t().stale(), x.reason()), (peer(KEY, OLD), false, None));
+        assert_eq!(now.peers[KEY]["connect"], old.peers[KEY]["connect"]);
+        assert_eq!((now.fields, now.peers.len()), (old.fields, 1));
+    }
+}
+
 // Сервер задан именем, `Wan` стоит в очереди раньше `Edited`: имя новой записи не переписывает адрес
 // прежнего — отвергнутая правка возвращает прежний ключ с его адресом, а не с адресом нового. Мутация:
 // `working` не записан вместе с правкой → 192.0.2.77 у прежнего ключа, красный.
