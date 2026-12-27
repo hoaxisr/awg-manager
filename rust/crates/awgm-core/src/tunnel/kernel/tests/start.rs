@@ -63,7 +63,7 @@ async fn tunnels_b4_device_before_ndms_settings() {
 async fn tunnels_q3_no_module_sends_nothing_to_ndms() {
     let mut x = fx(FakeNdms::start(KN1810).await).await;
     x.seed(tun_with(|_| {}), None).await;
-    x.w.kmod = Arc::new(Kmod::new(x.d.join("none"), x.d.join("none-sys"), Some("KN-1810".into())));
+    x.w.kmod = Arc::new(Kmod::new(x.d.join("none"), x.d.join("none-sys"), x.d.join("proc"), Some("KN-1810".into())));
     let r = x.start(StartMode::Cold).await;
     assert!(matches!(r.result, Err(Reason::NoModule(_))), "{:?}", r.result);
     assert_eq!(r.sent, Sent::default());
@@ -129,7 +129,7 @@ async fn tunnels_n2_report_says_what_was_sent() {
     assert_eq!(r.sent.updown, Some(false));
     // Модуля нет.
     let mut x = linked(tun_with(|_| {}), LABEL, "disabled", None).await;
-    x.w.kmod = Arc::new(Kmod::new(x.d.join("none"), x.d.join("none-sys"), None));
+    x.w.kmod = Arc::new(Kmod::new(x.d.join("none"), x.d.join("none-sys"), x.d.join("proc"), None));
     assert_eq!(x.start(StartMode::Cold).await.sent, Sent::default());
     // `up:true` оборван — мог примениться.
     let x = linked(tun_with(|_| {}), LABEL, "disabled", None).await;

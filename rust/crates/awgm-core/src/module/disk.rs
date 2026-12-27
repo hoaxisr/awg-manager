@@ -42,6 +42,9 @@ pub use find::find;
 /// Каталог модулей на роутере.
 pub const MODULES_DIR: &str = "/opt/lib/awg-manager/modules";
 
+/// Модули ядра Linux из пакета ядра (`sys/kmod.rs`).
+pub const KMOD_DIR: &str = "/opt/lib/awg-manager/kmod";
+
 /// Файлы панели из пакета ядра: ядро их только читает.
 pub const UI_DIR: &str = "/opt/share/awg-manager/ui";
 

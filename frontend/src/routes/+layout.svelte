@@ -19,7 +19,7 @@
 	const bare = $derived(page.url.pathname === '/listen/confirm');
 
 	let version = $state('');
-	const isPreRelease = $derived(/-(rc|beta|alpha|dev)/.test(version));
+	const isPreRelease = $derived(/[-~](rc|beta|alpha|dev)/.test(version));
 
 	// <html lang> следует за языком интерфейса: от него зависят переносы,
 	// озвучка скринридером и выбор шрифта/перевода в браузере.

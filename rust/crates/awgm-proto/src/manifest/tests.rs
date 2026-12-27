@@ -123,14 +123,14 @@ fn manifest_unknown_field_named() {
 #[test]
 fn manifest_version_is_one_component() {
     let long = "1".repeat(33);
-    for bad in ["../../x", "a/b", "current", ".new", ".staging", "", long.as_str()] {
+    for bad in ["../../x", "../x", "a/b", "~beta1", "current", ".new", ".staging", "", long.as_str()] {
         let src = with(|v| v["version"] = json!(bad));
         match Manifest::parse(&src) {
             Err(ManifestError::Invalid(e)) => assert!(e.starts_with("version"), "{bad:?}: {e}"),
             r => panic!("{bad:?}: {r:?}"),
         }
     }
-    for ok in ["3.0.0", "dev-1+g0a", "origin.json", &"1".repeat(32)] {
+    for ok in ["3.0.0", "3.0.0~beta1", "3.0.0~beta1+r5", "dev-1+g0a", "origin.json", &"1".repeat(32)] {
         let m = Manifest::parse(&with(|v| v["version"] = json!(ok))).unwrap();
         assert_eq!(m.version, ok);
     }
