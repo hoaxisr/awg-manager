@@ -37,6 +37,9 @@ export const closePort = (proto: PortRow['proto'], port: number) =>
 
 export const listPublications = () => coreFetch<Publications>('/api/publications');
 
+/** Проверить все имена заново и поправить записи роутера. */
+export const applyPublications = () => coreFetch<Publications>('/api/publications/apply', { method: 'POST' });
+
 /** Открыть по имени саму панель. */
 export const openPanel = (name: string) =>
 	coreFetch<void>(`/api/publications/${encodeURIComponent(name)}`, { method: 'PUT' });

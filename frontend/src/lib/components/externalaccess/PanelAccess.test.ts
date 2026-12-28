@@ -3,9 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import type { Publications } from '$lib/api/externalAccess';
 
-const api = vi.hoisted(() => ({ openPanel: vi.fn(), removePublication: vi.fn() }));
+const api = vi.hoisted(() => ({ openPanel: vi.fn(), removePublication: vi.fn(), listPublications: vi.fn(), applyPublications: vi.fn() }));
 vi.mock('$lib/api/externalAccess', () => api);
 
+import { Loaded } from '$lib/utils/loaded.svelte';
+import { NameRetry } from './nameRetry.svelte';
 import PanelAccess from './PanelAccess.svelte';
 
 const reload = vi.fn(async () => {});
@@ -18,7 +20,7 @@ const names = (over: Partial<Publications> = {}): Publications => ({
 const own = (over: Partial<NonNullable<Publications['panel']>> = {}) =>
 	names({ panel: { name: 'awgm', fqdn: 'awgm.example.keenetic.pro', state: 'applied', ...over } });
 const show = (n: Publications) =>
-	render(PanelAccess, { props: { names: n, addresses: ['192.168.1.1:2222'], component: (c: string) => `«${c}»`, reload } });
+	render(PanelAccess, { props: { names: n, addresses: ['192.168.1.1:2222'], component: (c: string) => `«${c}»`, retry: new NameRetry(new Loaded(api.listPublications)), reload } });
 
 const settled = () => new Promise((r) => setTimeout(r));
 const dialog = () => within(screen.getByRole('dialog'));
@@ -168,7 +170,7 @@ describe('состояние', () => {
 		expect(screen.queryByRole('link')).toBeNull();
 		unmount();
 		show({ ...own({ fqdn: undefined, state: 'not_applied', reason: 'KeenDNS не настроен' }), keendns: none });
-		expect(cells()).toEqual(['awgm', 'Не работает', 'Отключить']);
+		expect(cells()).toEqual(['awgm', 'Не работает', 'Повторить Отключить']);
 		expect(screen.queryByRole('link')).toBeNull();
 	});
 

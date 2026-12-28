@@ -9,18 +9,22 @@
 	import AccessStatus from './AccessStatus.svelte';
 	import AccessTable from './AccessTable.svelte';
 	import DisconnectModal from './DisconnectModal.svelte';
+	import NameCells from './NameCells.svelte';
+	import type { NameRetry } from './nameRetry.svelte';
 	import OpenPanelModal from './OpenPanelModal.svelte';
 	import { panelReason } from './reasons';
+	import RetryRefusal from './RetryRefusal.svelte';
 
 	interface Props {
 		names: Publications;
 		/** Адреса, на которых панель слушает. */
 		addresses: string[];
 		component: (name: string) => string;
+		retry: NameRetry;
 		reload: () => Promise<void>;
 	}
 
-	let { names, addresses, component, reload }: Props = $props();
+	let { names, addresses, component, retry, reload }: Props = $props();
 
 	const panel = $derived(names.panel);
 	const host = $derived(panel?.fqdn ?? panel?.name ?? '');
@@ -53,22 +57,19 @@
 			<p class="kv-desc">{manual.length ? m.extaccess_panel_manual() : m.extaccess_panel_desc()}</p>
 		{/if}
 		{#if panel}
-			{@const works = panel.state === 'applied'}
 			<AccessTable {columns}>
 				<tr>
 					<td>{#if panel.fqdn}{@render link(panel.fqdn)}{:else}{host}{/if}</td>
-					<td>
-						<AccessStatus
-							dot={works ? 'success' : 'error'}
-							text={works ? m.extaccess_works() : m.extaccess_broken()}
-							reason={noDns || !panel.reason ? undefined : panelReason(panel.name, panel.reason)}
-						/>
-					</td>
-					<td class="action">
-						<Button variant="link" onclick={() => (ask = 'disconnect')}>{m.extaccess_disconnect()}</Button>
-					</td>
+					<NameCells
+						state={panel.state}
+						reason={noDns || !panel.reason ? undefined : panelReason(panel.name, panel.reason)}
+						{retry}
+						section="panel"
+						onDisconnect={() => (ask = 'disconnect')}
+					/>
 				</tr>
 			</AccessTable>
+			<RetryRefusal {retry} section="panel" broken={panel.state !== 'applied'} />
 		{:else if manual.length}
 			<AccessTable columns={columns.slice(0, 2)}>
 				{#each manual as row (row.name)}

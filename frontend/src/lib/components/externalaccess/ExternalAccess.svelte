@@ -11,8 +11,10 @@
 	import AccessStatus from './AccessStatus.svelte';
 	import AccessTable from './AccessTable.svelte';
 	import DisconnectModal from './DisconnectModal.svelte';
+	import NameCells from './NameCells.svelte';
 	import PanelAccess from './PanelAccess.svelte';
 	import { portReason, publicationReason } from './reasons';
+	import RetryRefusal from './RetryRefusal.svelte';
 	import type { AccessState } from './state.svelte';
 
 	interface Props {
@@ -59,7 +61,6 @@
 				key: `${item.name} ${route?.pathPrefix ?? ''}`,
 				host: item.fqdn ?? item.name,
 				path: route && route.pathPrefix !== '/' ? route.pathPrefix : '',
-				works: item.state === 'applied' && route?.running !== false,
 			})),
 		),
 	);
@@ -95,7 +96,7 @@
 {/if}
 
 {#if names && listenSettled}
-	<PanelAccess {names} {addresses} component={(name) => component(name).title} reload={() => access.names.reload()} />
+	<PanelAccess {names} {addresses} component={(name) => component(name).title} retry={access.retry} reload={() => access.names.reload()} />
 {/if}
 
 {#if empty}
@@ -138,27 +139,24 @@
 			<p class="kv-desc">{m.extaccess_names_desc()}</p>
 		{/if}
 		<AccessTable columns={[m.extaccess_col_address(), m.extaccess_col_component(), m.extaccess_col_state(), '']}>
-			{#each rows as { item, route, key, host, path, works } (key)}
+			{#each rows as { item, route, key, host, path } (key)}
 				<tr>
 					<td><AccessAddress text={host + path} /></td>
 					<td>
 						{#if route}{@render who(route.module)}{:else}—{/if}
 					</td>
-					<td>
-						<AccessStatus
-							dot={works ? 'success' : 'error'}
-							text={works ? m.extaccess_works() : m.extaccess_broken()}
-							reason={why(item, route)}
-						/>
-					</td>
-					<td class="action">
-						<Button variant="link" onclick={() => (target = { kind: 'name', name: item.name, address: host })}
-							>{m.extaccess_disconnect()}</Button
-						>
-					</td>
+					<NameCells
+						state={item.state}
+						stopped={route?.running === false}
+						reason={why(item, route)}
+						retry={access.retry}
+						section="names"
+						onDisconnect={() => (target = { kind: 'name', name: item.name, address: host })}
+					/>
 				</tr>
 			{/each}
 		</AccessTable>
+		<RetryRefusal retry={access.retry} section="names" broken={items.some((i) => i.state !== 'applied')} />
 	</section>
 {/if}
 
