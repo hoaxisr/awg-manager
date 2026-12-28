@@ -160,6 +160,7 @@ describe('failures', () => {
 			hint: 'Нужно 9 МБ, свободно 6 МБ. Удалите ненужный компонент или перенесите Entware на USB-диск.',
 			technical: 'не хватает места',
 			settings: null,
+			swap: null,
 			actions: ['retry'],
 			forceWarning: expect.any(String),
 		});
