@@ -14,9 +14,22 @@ describe('errorView', () => {
 		['firc.busy', m.m_firc_error_busy()],
 		['firc.daemon', m.m_firc_error_daemon()],
 		['firc.upstream_unavailable', m.m_firc_error_upstream()],
+		['firc.package_failed', m.m_firc_error_package()],
+		['firc.launch_failed', m.m_firc_error_launch()],
+		['firc.stop_failed', m.m_firc_error_stop()],
 		['internal', m.m_firc_error_other()],
 	])('%s', (code, text) => {
-		expect(of(code)).toEqual({ text, details: 'said' });
+		expect(of(code)).toEqual({ text, details: 'said', tone: 'error' });
+	});
+
+	// Мутация: тон отказа → красный.
+	it('the latest version is an answer, not a failure', () => {
+		expect(of('firc.up_to_date')).toEqual({ text: m.m_firc_up_to_date(), details: 'said', tone: 'info' });
+	});
+
+	// Мутация: убрать любую из двух причин → красный.
+	it.each([new TypeError('Failed to fetch'), new ApiError('bad_response', 'said', 504)])('no answer: %s', (e) => {
+		expect(errorView(e)?.text).toBe(m.m_firc_error_lost());
 	});
 
 	// Мутация: не называть держателя → красный.
