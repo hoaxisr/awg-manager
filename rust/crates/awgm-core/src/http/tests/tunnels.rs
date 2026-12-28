@@ -305,3 +305,35 @@ async fn http_body_refusal_carries_no_value() {
     let (_, text) = x.raw("POST", "/api/tunnels", &with("colour", json!(1))).await;
     assert!(text.contains("colour"), "{text}");
 }
+
+// Мутации: `GET` вместо `POST`; без `no-store`; 200 на чужой id → красный.
+#[tokio::test]
+async fn http_tunnel_conf_only_by_post() {
+    let x = hx().await;
+    let id = x.create("tun", json!("auto")).await;
+    let path = format!("/api/tunnels/{id}/conf");
+    let req = Request::builder().method("POST").uri(&path).extension(Entry::Public).body(Body::empty()).unwrap();
+    let r = x.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    let (s, text) = status_text(r).await;
+    assert_eq!(s, StatusCode::OK);
+    let text = serde_json::from_str::<Value>(&text).unwrap()["conf"].as_str().unwrap().to_owned();
+    assert!(text.contains(&format!("PrivateKey = {PRIV}")) && text.contains(&format!("PresharedKey = {PSK}")), "{text}");
+    assert_eq!(x.raw("GET", &path, "").await.0, StatusCode::METHOD_NOT_ALLOWED);
+    let (s, v) = x.call("POST", "/api/tunnels/t-zzzzzz/conf", None).await;
+    assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")));
+}
+
+// Мутация: без проверки намерения → 204 у выключенного, красный.
+#[tokio::test]
+async fn http_tunnel_restart_needs_enabled() {
+    let x = hx().await;
+    let path = format!("/api/tunnels/{}/restart", x.create("tun", json!("auto")).await);
+    let (s, v) = x.call("POST", &path, None).await;
+    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("tunnel_not_running")), "{v}");
+    let on = path.replace("/restart", "/start");
+    assert_eq!(x.call("POST", &on, None).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(x.call("POST", &path, None).await.0, StatusCode::NO_CONTENT);
+    let (s, _) = x.call("POST", "/api/tunnels/t-zzzzzz/restart", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}

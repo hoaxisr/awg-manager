@@ -39,9 +39,10 @@ pub(super) async fn check_log(State(t): State<Tunnels>, uri: Uri) -> Result<Resp
     Ok(Json(Out { entries, next }).into_response())
 }
 
-pub(super) async fn check_log_clear(State(t): State<Tunnels>) -> StatusCode {
-    t.clear_check_log();
-    StatusCode::NO_CONTENT
+/// `?id=` — одного туннеля; негодный — отказ, а не очистка всего.
+pub(super) async fn check_log_clear(State(t): State<Tunnels>, uri: Uri) -> Result<StatusCode, ApiError> {
+    t.clear_check_log(param(&uri, "id").map(id).transpose()?.as_ref());
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(super) async fn check_run(State(t): State<Tunnels>, Raw(b): Raw) -> Result<StatusCode, ApiError> {

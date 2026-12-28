@@ -4,14 +4,11 @@
 	import { onMount } from 'svelte';
 	import { LoadError } from '$lib/components/layout';
 	import { TrafficChart } from '$lib/components/ui';
-	import { counters, current, total, traffic } from '$lib/stores/traffic.svelte';
+	import { counters, current, endOf, peaks, total, traffic } from '$lib/stores/traffic.svelte';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { formatBitRate, formatBytes, formatHourMinute } from '$lib/utils/format';
 	import CardEmpty from './CardEmpty.svelte';
 	import { m } from '$lib/i18n';
-
-	/** Точек на графике: по одной на полминуты, пик сохраняется. */
-	const POINTS = 120;
 
 	onMount(() => traffic.watch());
 
@@ -20,12 +17,6 @@
 	const rates = $derived(total(data, ids));
 	const now = $derived(current(data, ids));
 	const bytes = $derived(counters(data, ids));
-
-	function peaks(values: number[]): number[] {
-		if (values.length <= POINTS) return values;
-		const size = values.length / POINTS;
-		return Array.from({ length: POINTS }, (_, i) => Math.max(...values.slice(Math.floor(i * size), Math.floor((i + 1) * size))));
-	}
 
 	const time = (sec: number) => formatHourMinute(new Date(sec * 1000));
 </script>
@@ -42,7 +33,7 @@
 		currentTx={now.tx}
 		height={160}
 		startLabel={data ? time(data.start) : ''}
-		endLabel={data ? time(data.start + rates.rx.length * data.step) : ''}
+		endLabel={data ? time(endOf(data)) : ''}
 	/>
 	<dl class="stats">
 		<div><dt>{m.overview_traffic_rx()}</dt><dd>{formatBitRate(now.rx)}</dd></div>

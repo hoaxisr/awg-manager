@@ -44,7 +44,7 @@ impl Task {
         let snap = self.w.store.get();
         let (Some(p), Some(t)) = (&mut self.prober, snap.tunnels.get(&self.id)) else { return };
         p.next = Instant::now() + Duration::from_secs(t.check().interval_sec.into());
-        let Some(spec) = ProbeSpec::of(t, t.check()) else { return };
+        let Some(spec) = ProbeSpec::of(t, t.check(), &snap.settings.checks.url) else { return };
         let (probe, tx, generation) = (self.w.probe.clone(), self.probed.0.clone(), p.generation);
         let run = async move {
             let o = probe.run(spec).await;
@@ -152,7 +152,8 @@ impl Task {
         let snap = self.w.store.get();
         let Some(t) = snap.tunnels.get(&self.id) else { return };
         // Проверка стоит, а запись с её начала правили: последняя проба — о прежнем сервере.
-        let check = shown(&self.id, t, self.checked.as_ref().map(|c| (c, self.checker.view(t.check(), crate::unix_now()))));
+        let common = &snap.settings.checks.url;
+        let check = shown(&self.id, t, common, self.checked.as_ref().map(|c| (c, self.checker.view(t.check(), common, crate::unix_now()))));
         self.w.checks.set(&self.id, t.probe(), check.clone());
         let Some(e) = e else { return };
         let entry = self.w.checks.push(e);

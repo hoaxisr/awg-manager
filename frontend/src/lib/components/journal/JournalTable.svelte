@@ -3,7 +3,7 @@
 	import type { LogLevel } from '$lib/api/logs';
 	import { Badge } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
-	import { formatDate, formatTime } from '$lib/utils/format';
+	import { formatLogTime } from '$lib/utils/format';
 	import type { JournalRow } from './journal';
 
 	let { rows }: { rows: JournalRow[] } = $props();
@@ -13,12 +13,6 @@
 		W: { state: 'warn', label: m.logs_warn },
 		E: { state: 'err', label: m.logs_error },
 	};
-
-	/** Не сегодняшняя запись — с датой. */
-	function when(sec: number): string {
-		const at = new Date(sec * 1000);
-		return (at.toDateString() === new Date().toDateString() ? formatTime : formatDate)(at.toISOString());
-	}
 </script>
 
 <table class="kv-table journal">
@@ -33,13 +27,13 @@
 	<tbody>
 		{#each rows as { entry, sourceLabel, text } (entry.id)}
 			<tr>
-				<td class="time">{when(entry.at)}</td>
+				<td class="time">{formatLogTime(entry.at)}</td>
 				<td><Badge state={LEVELS[entry.level].state}>{LEVELS[entry.level].label()}</Badge></td>
 				<td class="source">{sourceLabel}</td>
 				<td class="text">
 					{text}
 					{#if entry.count > 1}
-						<span class="kv-muted">·&nbsp;{m.logs_repeated({ count: entry.count - 1, time: when(entry.lastAt) })}</span>
+						<span class="kv-muted">·&nbsp;{m.logs_repeated({ count: entry.count - 1, time: formatLogTime(entry.lastAt) })}</span>
 					{/if}
 				</td>
 			</tr>

@@ -29,6 +29,7 @@ vi.mock('$lib/utils/vpnlink', () => ({
 	decodeVpnLink: () => ({ config: '[Interface]\nfrom = link', name: 'Нидерланды' }),
 }));
 
+import { handOver } from '$lib/utils/confFile';
 import Page from './+page.svelte';
 
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -227,5 +228,17 @@ describe('новый туннель', () => {
 		const { container } = open('?tab=phobos');
 		expect(container.querySelector('input[type=file]')).not.toBeNull();
 		expect(screen.queryByText('Phobos')).toBeNull();
+	});
+
+	it('файл, брошенный на список, уже на месте; второй раз страница пустая', async () => {
+		handOver({ name: 'home', content: CONF });
+		const { container, unmount } = open('');
+		expect(screen.getByLabelText<HTMLInputElement>('Название туннеля').value).toBe('home');
+		await submit(container);
+		await waitFor(() => expect(h.create).toHaveBeenCalled());
+		expect(sent()).toMatchObject({ name: 'home', conf: CONF });
+		unmount();
+		open('');
+		expect(screen.getByLabelText<HTMLInputElement>('Название туннеля').value).toBe('');
 	});
 });

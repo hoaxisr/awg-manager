@@ -44,10 +44,21 @@ export interface TunnelCheck {
 	last?: CheckProbe;
 }
 
+/** Запись журнала проверок: проба или пауза. */
+export interface CheckEntry extends CheckProbe {
+	/** Номер один на весь журнал; начало — своё у каждого запуска ядра. */
+	n: number;
+	id: string;
+	/** 0 — пробы не было: туннель опустили. */
+	threshold: number;
+	transition?: 'failed' | 'recovered' | 'paused' | 'resumed';
+	/** Первая проба нового сервера. */
+	serverChanged?: boolean;
+}
+
 /** Событие потока `pingcheck`. */
 export interface CheckEvent {
-	/** `threshold` 0 — пробы не было: туннель опустили. */
-	entry: { id: string; threshold: number };
+	entry: CheckEntry;
 	check: TunnelCheck;
 }
 
@@ -191,11 +202,18 @@ export const edit = (id: string, body: TunnelEdit) => coreFetch<void>(one(id), {
 export const remove = (id: string) => coreFetch<void>(one(id), { method: 'DELETE' });
 export const start = (id: string) => coreFetch<void>(one(id, '/start'), { method: 'POST' });
 export const stop = (id: string) => coreFetch<void>(one(id, '/stop'), { method: 'POST' });
+export const restart = (id: string) => coreFetch<void>(one(id, '/restart'), { method: 'POST' });
+/** Файл `.conf` — с закрытыми ключами. */
+export const exportConf = (id: string) => coreFetch<{ conf: string }>(one(id, '/conf'), { method: 'POST' });
 export const testConnectivity = (id: string) =>
 	coreFetch<{ ok: boolean; latencyMs?: number; reason?: string }>(one(id, '/test/connectivity'), { method: 'POST' });
 export const checks = () => coreFetch<{ id: string; check: TunnelCheck }[]>('/api/pingcheck');
 /** Без id — все; итога не ждёт. */
 export const checkNow = (id?: string) => coreFetch<void>('/api/pingcheck/run', { method: 'POST', body: { id } });
+export const getCheckLog = (id: string, after = 0) =>
+	coreFetch<{ entries: CheckEntry[]; next: number }>(`/api/pingcheck/log?id=${encodeURIComponent(id)}&after=${after}`);
+export const clearCheckLog = (id: string) =>
+	coreFetch<void>(`/api/pingcheck/log?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
 export const kmod = () => coreFetch<KmodStatus>('/api/kmod');
 export const wan = () => coreFetch<WanEntry[]>('/api/wan');
 export const system = () => coreFetch<SystemInfo>('/api/system');

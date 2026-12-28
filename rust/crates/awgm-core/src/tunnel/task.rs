@@ -80,6 +80,8 @@ pub(in crate::tunnel) enum Event {
     Settle(u64),
     /// Внеочередная проба туннеля (pingcheck B20).
     CheckNow,
+    /// Стоп и старт включённого; намерение прежнее.
+    Restart,
     Delete(oneshot::Sender<Result<(), Reason>>),
     /// Тестовая точка синхронизации: ответ — все события до неё разобраны.
     #[cfg(test)]
@@ -320,6 +322,7 @@ mod tests {
     mod reapply_record;
     mod changed;
     mod check;
+    mod restart;
     mod threshold;
 
     use harness::*;

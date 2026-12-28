@@ -176,14 +176,14 @@ impl Checker {
         self.state
     }
 
-    /// Блок `check` ответа туннеля; `now` — секунды Unix.
-    pub fn view(&self, s: &CheckSettings, now: u64) -> TunnelCheck {
+    /// Блок `check` ответа туннеля; `common` — общий адрес проверки, `now` — секунды Unix.
+    pub fn view(&self, s: &CheckSettings, common: &str, now: u64) -> TunnelCheck {
         TunnelCheck {
             settings: s.clone(),
             state: if s.enabled { self.state } else { CheckState::Off },
             fails: self.fails,
             failing_since: self.failing_since.map(|t| now.saturating_sub(t.elapsed().as_secs())),
-            target: effective_url(s),
+            target: effective_url(s, common),
             last: self.last.clone(),
         }
     }
@@ -193,6 +193,7 @@ impl Checker {
 mod tests {
     use super::*;
     use awgm_proto::check::CheckMethod;
+    use crate::tunnel::probe::DEFAULT_URL;
     use std::time::Duration;
 
     const T: u32 = 3;
@@ -339,11 +340,11 @@ mod tests {
         let (mut c, g) = started();
         for (at, now, since) in [(100, 100, 100), (110, 110, 100), (120, 1_800_000_020, 1_800_000_000)] {
             c.result(g, outcome(false), true, at, T).unwrap();
-            assert_eq!(c.view(&s, now).failing_since, Some(since), "{at}");
+            assert_eq!(c.view(&s, DEFAULT_URL, now).failing_since, Some(since), "{at}");
             tokio::time::advance(Duration::from_secs(10)).await;
         }
         c.result(g, outcome(true), true, 130, T).unwrap();
-        assert_eq!(c.view(&s, 130).failing_since, None);
+        assert_eq!(c.view(&s, DEFAULT_URL, 130).failing_since, None);
     }
 
     // Мутация: `recovered` на каждом переходе в `ok` → красный.
@@ -375,14 +376,14 @@ mod tests {
     fn view_shows_state_probe_and_target() {
         let s = CheckSettings { target: "8.8.8.8".into(), ..CheckSettings::default() };
         let (mut c, g) = started();
-        assert_eq!((c.view(&s, 7).state, c.view(&s, 7).last), (CheckState::Waiting, None));
+        assert_eq!((c.view(&s, DEFAULT_URL, 7).state, c.view(&s, DEFAULT_URL, 7).last), (CheckState::Waiting, None));
         c.result(g, outcome(false), true, 7, T).unwrap();
-        let v = c.view(&s, 7);
+        let v = c.view(&s, DEFAULT_URL, 7);
         assert_eq!((v.settings, v.state, v.fails, v.failing_since), (s.clone(), CheckState::Waiting, 1, Some(7)));
-        assert_eq!(v.target, crate::tunnel::probe::DEFAULT_URL);
+        assert_eq!(v.target, DEFAULT_URL);
         let p = v.last.unwrap();
         assert_eq!((p.at, p.ok, p.latency_ms, p.colo.as_str(), p.loc.as_str(), p.cause), (7, false, None, "HEL", "FI", Some(CheckCause::NoLink)));
         let s = CheckSettings { enabled: false, method: CheckMethod::Warp, target: String::new(), ..s };
-        assert_eq!((c.view(&s, 7).state, c.view(&s, 7).target.as_str()), (CheckState::Off, crate::tunnel::probe::TRACE_URL));
+        assert_eq!((c.view(&s, DEFAULT_URL, 7).state, c.view(&s, DEFAULT_URL, 7).target.as_str()), (CheckState::Off, crate::tunnel::probe::TRACE_URL));
     }
 }

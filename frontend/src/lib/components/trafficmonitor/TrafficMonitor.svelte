@@ -1,13 +1,13 @@
 <!-- «Монитор трафика»: что и за какое время показать, график по туннелям и сводка. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { TrafficPeriod } from '$lib/api/system';
 	import { LoadError, LoadingSpinner } from '$lib/components/layout';
 	import { SegmentedControl } from '$lib/components/ui';
 	import NoTunnels from '$lib/components/tunnels/NoTunnels.svelte';
 	import { m } from '$lib/i18n';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { BAR, view, type Mode } from './series';
+	import PeriodSelect, { PERIODS } from './PeriodSelect.svelte';
 	import StackedBars from './StackedBars.svelte';
 	import { TrafficHistory } from './state.svelte';
 	import TrafficSummary from './TrafficSummary.svelte';
@@ -21,13 +21,6 @@
 		{ value: 'speed' as const, label: m.traffic_mode_speed() },
 		{ value: 'volume' as const, label: m.traffic_mode_volume() },
 	]);
-	const PERIODS: Record<TrafficPeriod, () => string> = {
-		'3m': m.traffic_period_3m,
-		'1h': m.traffic_period_1h,
-		'3h': m.traffic_period_3h,
-		'24h': m.traffic_period_24h,
-	};
-	const periods = $derived(Object.entries(PERIODS).map(([value, label]) => ({ value: value as TrafficPeriod, label: label() })));
 
 	const list = $derived($tunnels.data);
 	const shown = $derived(list && history.data ? view(history.data.out, list, BAR[history.data.period]) : null);
@@ -44,7 +37,7 @@
 {:else}
 	<div class="controls">
 		<SegmentedControl value={mode} options={modes} ariaLabel={m.traffic_mode()} onchange={(v) => (mode = v)} />
-		<SegmentedControl value={history.period} options={periods} ariaLabel={m.traffic_period()} onchange={(v) => history.select(v)} />
+		<PeriodSelect {history} />
 	</div>
 	{#if history.error}
 		<LoadError title={m.overview_traffic_load_error()} error={history.error} onretry={history.reload} />
