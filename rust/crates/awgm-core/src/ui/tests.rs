@@ -28,12 +28,12 @@ impl Root {
     }
 
     fn shell(&self, rel: &str, data: impl AsRef<[u8]>) -> PathBuf {
-        self.put(self.0.join("opt/share/awg-manager/ui").join(rel), data)
+        self.put(self.0.join("opt/share/awgm/ui").join(rel), data)
     }
 
     /// Каталог `ui/` версии модуля, на которую указывает `current`.
     fn ui(&self, name: &str, version: &str) -> PathBuf {
-        let home = self.0.join("opt/lib/awg-manager/modules").join(name);
+        let home = self.0.join("opt/lib/awgm/modules").join(name);
         std::fs::create_dir_all(home.join(version).join("ui")).unwrap();
         let _ = std::fs::remove_file(home.join("current"));
         symlink(version, home.join("current")).unwrap();
@@ -149,7 +149,7 @@ async fn ui_refuses_escape() {
     let r = Root::new();
     let secret = r.put(r.0.join("out/secret.js"), "SECRET");
     r.shell("_app/in/a.js", "a");
-    let ui = r.0.join("opt/share/awg-manager/ui");
+    let ui = r.0.join("opt/share/awgm/ui");
     let mod_ui = r.ui("aa", "1.0");
     std::fs::create_dir(mod_ui.join("_app")).unwrap();
     for app in [ui.join("_app"), mod_ui.join("_app")] {
@@ -182,7 +182,7 @@ async fn ui_follows_current() {
     r.module("aa", "_app/a.js", "1");
     assert_eq!(r.get("/_app/a.js", &[("aa", None)]).await.is(), ok("1"));
     r.put(r.ui("aa", "2.0").join("_app/a.js"), "2");
-    std::fs::remove_dir_all(r.0.join("opt/lib/awg-manager/modules/aa/1.0")).unwrap();
+    std::fs::remove_dir_all(r.0.join("opt/lib/awgm/modules/aa/1.0")).unwrap();
     assert_eq!(r.get("/_app/a.js", &[("aa", None)]).await.is(), ok("2"));
 }
 
@@ -216,7 +216,7 @@ async fn ui_third_party_address_keeps_its_version() {
     let live = [("x-foo", Some("1.0"))];
     assert_eq!(r.get("/_x/x-foo/1.0/index.js", &live).await.is(), ok("1"));
     assert_eq!(r.get("/_x/x-foo/2.0/index.js", &live).await.is(), none());
-    std::fs::remove_dir_all(r.0.join("opt/lib/awg-manager/modules/x-foo/1.0")).unwrap();
+    std::fs::remove_dir_all(r.0.join("opt/lib/awgm/modules/x-foo/1.0")).unwrap();
     assert_eq!(r.get("/_x/x-foo/1.0/index.js", &live).await.is(), none());
 }
 
@@ -377,7 +377,7 @@ async fn ui_missing_shell_is_500_json() {
     log::take_lines();
     let ui = Ui::new(&t);
     let lines = log::take_lines();
-    assert!(lines.len() == 1 && lines[0].starts_with("W файлы панели не найдены: ") && lines[0].ends_with("awg-manager/ui"), "{lines:?}");
+    assert!(lines.len() == 1 && lines[0].starts_with("W файлы панели не найдены: ") && lines[0].ends_with("awgm/ui"), "{lines:?}");
     for path in ["/", "/tunnels"] {
         let (p, b) = ui.serve(&Method::GET, path, &HeaderMap::new(), &[]).await.into_parts();
         let v: Value = serde_json::from_slice(&b.collect().await.unwrap().to_bytes()).unwrap();
@@ -386,7 +386,7 @@ async fn ui_missing_shell_is_500_json() {
     assert_eq!(log::take_lines(), Vec::<String>::new());
     // Сжатый `index.html` — тоже оболочка.
     let r = Root::new();
-    let index = r.0.join("opt/share/awg-manager/ui/index.html");
+    let index = r.0.join("opt/share/awgm/ui/index.html");
     std::fs::rename(&index, index.with_extension("html.gz")).unwrap();
     log::take_lines();
     assert_eq!(r.ask(Method::GET, "/", &[(header::ACCEPT_ENCODING, "gzip")], &[]).await.is(), ok("INDEX"));

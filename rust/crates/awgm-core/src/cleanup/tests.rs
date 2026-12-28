@@ -96,8 +96,8 @@ fn tunnel_record(name: &str, backend: &str, owned: serde_json::Value) -> serde_j
 async fn cleanup_final_save_own_bound() {
     let (t, f, tokens, cfg) = cleanup_env().await;
     // Повреждённый модуль: процесса у него нет.
-    put(t.join("root/opt/lib/awg-manager/modules/aa/1.0/x"), "x");
-    std::os::unix::fs::symlink("нет", t.join("root/opt/lib/awg-manager/modules/aa/current")).unwrap();
+    put(t.join("root/opt/lib/awgm/modules/aa/1.0/x"), "x");
+    std::os::unix::fs::symlink("нет", t.join("root/opt/lib/awgm/modules/aa/current")).unwrap();
     let script = put(t.join("root/opt/etc/ndm/ifcreated.d/50-awgm-core.sh"), "x");
     f.list_delay(Duration::from_secs(40));
     f.rule("configuration", Reply::Delay(Duration::from_secs(1 << 19), Box::new(Reply::Ok)));
@@ -109,7 +109,7 @@ async fn cleanup_final_save_own_bound() {
     assert_eq!(s.len(), 1);
     assert!(s[0] - begun >= Duration::from_secs(40), "{:?}", s[0] - begun);
     assert_eq!(s[0].elapsed(), ndms::facade::SHUTDOWN_FLUSH_BOUND);
-    assert!(!t.join("root/opt/lib/awg-manager/modules").exists());
+    assert!(!t.join("root/opt/lib/awgm/modules").exists());
     // Отказ сохранения остальное не держит.
     assert!(!script.exists());
     assert_eq!(*tokens.list.lock().unwrap(), [(2, "xkeen"), (4, "awg-manager")]);
@@ -121,7 +121,7 @@ async fn cleanup_final_save_own_bound() {
 #[tokio::test(start_paused = true)]
 async fn cleanup_reports_files_removed_after_refusal() {
     let (t, _f, _tokens, cfg) = cleanup_env().await;
-    let mods = t.join("root/opt/lib/awg-manager/modules");
+    let mods = t.join("root/opt/lib/awgm/modules");
     for n in ["aa", "bb"] {
         put(mods.join(n).join("current/x"), "x");
     }
@@ -195,7 +195,7 @@ async fn cleanup_does_not_start_modules_or_tunnels() {
     put(t.join("data/core.json"), &json!({"schema": 1, "tunnels": {"t-aaaaaa": tunnel_record("tun", "nativewg", json!({}))}}).to_string());
     let wait = "echo > \"$D/at\"; read x < \"$D/gate\"; [ ! -e \"$D/root/var/run/awgm-core/mod-bb.lock\" ] || echo bb >> \"$D/runs\"";
     for (name, hook, iface) in [("aa", wait, "Wireguard8"), ("bb", "exit 0", "Wireguard9")] {
-        let home = t.join("root/opt/lib/awg-manager/modules").join(name);
+        let home = t.join("root/opt/lib/awgm/modules").join(name);
         put(home.join("1/manifest.json"), &json!({
             "name": name, "version": VERSION, "title": {"ru": "П", "en": "H"}, "description": {"ru": "", "en": ""},
             "bin": "run.sh", "executors": [], "requires": {"modules": [], "kmod": false},

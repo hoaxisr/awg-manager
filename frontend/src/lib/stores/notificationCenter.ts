@@ -31,7 +31,7 @@ export interface RecordInput {
 
 export type DayBucket = 'today' | 'yesterday' | 'earlier';
 
-const STORAGE_KEY = 'awg-manager-notification-center';
+const STORAGE_KEY = 'awgm-notification-center';
 const MAX_ENTRIES = 100;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const COALESCE_WINDOW_MS = 5 * 60 * 1000;

@@ -4,19 +4,20 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use awgm_proto::RUN_DIR;
+use awgm_proto::package::{self, CATALOG_FILE, KMOD_DIR, UI_DIR};
 
 use crate::args::under;
 use crate::log;
-use crate::module::disk::{CATALOG_FILE, KMOD_DIR, UI_DIR, at, try_remove};
+use crate::module::disk::{at, try_remove};
 use crate::sys::flock;
 use crate::sys::process::files_in_args;
 
 const OPKG_INFO: &str = "/opt/lib/opkg/info";
 const CORE_BIN: &str = "/opt/bin/awgm-core";
-const INIT: &str = "/opt/etc/init.d/S99awg-manager";
+const INIT: &str = "/opt/etc/init.d/S99awgm";
 
 /// Файлы пакета вне `PACKAGE_DIRS`. Состав IPK с ними сверяет `scripts/build-ipk.test.sh`.
-pub const PACKAGE_FILES: &[&str] = &[CORE_BIN, "/opt/bin/awgm-fetch", "/opt/sbin/awg", INIT, CATALOG_FILE, "/opt/lib/awg-manager/panel-terminal.sh"];
+pub const PACKAGE_FILES: &[&str] = &[CORE_BIN, "/opt/bin/awgm-fetch", "/opt/sbin/awg", INIT, CATALOG_FILE, "/opt/lib/awgm/panel-terminal.sh"];
 /// Каталоги, где всё — из пакета.
 pub const PACKAGE_DIRS: &[&str] = &[KMOD_DIR, UI_DIR];
 
@@ -45,7 +46,7 @@ pub fn remove(root: &Path) -> Vec<String> {
 /// После отказа `prerm upgrade` или `preinst` список файлов пакета у opkg пуст или обрезан: `opkg
 /// remove` кончается успехом, а файлы оставляет (стенд 23.12). Списка нет — пакет ставил не opkg.
 fn opkg_list_broken(info: &Path) -> io::Result<bool> {
-    let p = info.join("awg-manager.list");
+    let p = info.join(format!("{}.list", package::NAME));
     match std::fs::read_to_string(&p) {
         // После пути может стоять режим файла.
         Ok(l) => Ok(![CORE_BIN, INIT].iter().all(|f| l.lines().any(|l| l.split('\t').next() == Some(*f)))),
@@ -57,7 +58,7 @@ fn opkg_list_broken(info: &Path) -> io::Result<bool> {
 /// IPK панели, кроме тех, что сейчас ставят: `opkg install --force-reinstall <файл>` зовёт `prerm remove`
 /// раньше распаковки, и без файла человек остался бы без пакета.
 fn downloads(tmp: &Path, proc: &Path) -> io::Result<Vec<PathBuf>> {
-    let ours = |n: &str| n.split_once('_').is_some_and(|(p, rest)| p == "awg-manager" && rest.ends_with(".ipk"));
+    let ours = |n: &str| n.split_once('_').is_some_and(|(p, rest)| p == package::NAME && rest.ends_with(".ipk"));
     let mut found = entries(tmp)?;
     found.retain(|p| name(p).is_some_and(ours));
     if !found.is_empty() {

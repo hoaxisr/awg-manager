@@ -22,7 +22,7 @@ use tokio::process::Command;
 use tokio::time::Instant;
 
 pub const TOKEN_HEADER: &str = "X-NDMA-TKN";
-/// Токены `serve`. Токены с другим описанием (`awg-manager` — Go-демона 2.x, `awgm-core-cli` —
+/// Токены `serve`. Токены с другим описанием (чужие и `awgm-core-cli` —
 /// CLI стенда) не трогаем никогда: выпуск снимает только токены своего описания.
 pub const TOKEN_DESCRIPTION: &str = "awgm-core";
 /// Ограничение прошивки: выпуск не чаще раза в минуту, включая первый.

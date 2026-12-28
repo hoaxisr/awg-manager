@@ -88,28 +88,25 @@ describe('theme store', () => {
 		expect(document.documentElement.dataset.theme).toBe('light');
 	});
 
-	it('переносит режим из хранилища 2.x', async () => {
+	it('читает режим из хранилища, мусор — system', async () => {
 		const cases: [string, string][] = [
-			['{"preset":"neo","modePreference":"dark","custom":{}}', 'dark'],
-			['{"preset":"custom","legacyMode":"light"}', 'light'],
 			['light', 'light'],
-			['{не json', 'system'],
-			['{"preset":"mint","modePreference":"purple"}', 'system'],
+			['purple', 'system'],
 		];
 		for (const [stored, expected] of cases) {
-			localStorage.setItem('awg-manager-theme', stored);
+			localStorage.setItem('awgm-theme', stored);
 			const { theme } = await initThemeStore();
 			const spy = vi.fn();
 			theme.subscribe(spy);
 			expect(latestState(spy).preference, stored).toBe(expected);
-			expect(localStorage.getItem('awg-manager-theme'), stored).toBe(expected);
+			expect(localStorage.getItem('awgm-theme'), stored).toBe(expected);
 		}
 	});
 
 	it('setMode пишет хранилище и data-theme, ставит color-scheme и meta theme-color', async () => {
 		const { theme } = await initThemeStore();
 		theme.setMode('dark');
-		expect(localStorage.getItem('awg-manager-theme')).toBe('dark');
+		expect(localStorage.getItem('awgm-theme')).toBe('dark');
 		expect(document.documentElement.dataset.theme).toBe('dark');
 		expect(document.documentElement.style.colorScheme).toBe('dark');
 		expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe('#1e2533');

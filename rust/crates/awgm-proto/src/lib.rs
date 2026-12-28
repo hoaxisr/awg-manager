@@ -1,4 +1,4 @@
-//! Контракт модуля awg-manager 3.0 (`rust/MODULES.md`): имена, коды, окружение, манифест,
+//! Контракт модуля AWG Manager 3.0 (`rust/MODULES.md`): имена, коды, окружение, манифест,
 //! типы провода между ядром и модулями.
 
 #[cfg(feature = "start")]
@@ -25,6 +25,7 @@ pub mod manifest;
 pub mod module;
 pub mod name;
 pub mod ndms;
+pub mod package;
 pub mod ports;
 pub mod publications;
 #[cfg(feature = "start")]

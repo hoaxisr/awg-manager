@@ -7,9 +7,9 @@
 pkg_sandbox() {
     local r="$1" src f dst
     src="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../entware" && pwd)"
-    mkdir -p "$r/ctl" "$r/stubs" "$r/opt/etc/init.d" "$r/opt/lib/awg-manager"
-    for f in control/preinst control/postinst control/prerm control/postrm files/etc/init.d/S99awg-manager \
-        files/lib/awg-manager/panel-terminal.sh; do
+    mkdir -p "$r/ctl" "$r/stubs" "$r/opt/etc/init.d" "$r/opt/lib/awgm"
+    for f in control/preinst control/postinst control/prerm control/postrm files/etc/init.d/S99awgm \
+        files/lib/awgm/panel-terminal.sh; do
         case "$f" in
             control/*) dst="$r/ctl/${f##*/}" ;;
             *) dst="$r/opt/${f#files/}" ;;

@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 
 // Выводы ndmc сняты со стенда 5.02.A.11.0-1 (25.09.2026), включая ^[[K
 // (internal/ndms/transport/token_test.go). Описание `awg-manager` заменено на наше,
-// запись id 5 с `awg-manager` — токен Go-демона 2.x, который трогать нельзя.
+// запись id 5 с `awg-manager` — чужой токен (панели 2.x), трогать его нельзя.
 const STAND_GENERATE: &str = "\x1b[K\n
                id: 3
             value:

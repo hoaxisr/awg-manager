@@ -1,6 +1,6 @@
 # AGENTS.md — guide for coding agents working in `rust/`
 
-awg-manager 3.0 is a Rust rewrite of the Go daemon that lives in the repository root
+AWG Manager 3.0 is a Rust rewrite of the Go daemon that lives in the repository root
 (`cmd/`, `internal/`). It runs on Keenetic routers (MIPS / ARM, 128–256 MB RAM, flash storage) and
 is split into a core and separately installed modules. Read `MODULES.md` (module contract) and
 `BEHAVIOR-TEMPLATE.md` (behaviour document) before writing module code. Both are in Russian, as are

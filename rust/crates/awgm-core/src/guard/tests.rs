@@ -700,7 +700,7 @@ async fn guard_expired_cookie_is_session_expired() {
     for c in ["awgm_session=nope", "awgm_session="] {
         assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("cookie", c)])).await), SESSION_EXPIRED, "{c}");
     }
-    // Соседняя панель 2.x и похожие имена — не наша cookie.
+    // Чужие и похожие имена — не наша cookie.
     for c in [format!("awg_session={token}"), format!("xawgm_session={token}"), format!("awgm_sessionx={token}"), String::new()] {
         assert_eq!(brief(&x.admit(&[], &mut req("GET", "/api/tunnels", &[("cookie", &c)])).await), AUTH_REQUIRED, "{c}");
     }

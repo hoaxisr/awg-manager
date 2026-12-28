@@ -101,7 +101,7 @@ async fn up_links_panel_build() {
     std::fs::create_dir_all(repo.join("frontend/build")).unwrap();
     std::fs::write(repo.join("frontend/build/index.html"), "INDEX").unwrap();
     stub_core(&repo, "exit 0");
-    let ui = repo.join("dev/root/opt/share/awg-manager/ui");
+    let ui = repo.join("dev/root/opt/share/awgm/ui");
     std::fs::create_dir_all(ui.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink("old", &ui).unwrap();
     up(&repo, up_args(&repo.join("dev"))).await.unwrap();
@@ -411,7 +411,7 @@ async fn up_release_gives_core_catalog_only() {
     up(&repo, args()).await.unwrap();
     let argv = std::fs::read_to_string(repo.join("argv")).unwrap();
     assert!(argv.contains(&format!("--sys-root {}", dir.join("root").display())) && !argv.contains("--module"), "{argv}");
-    let c = Catalog::parse(&std::fs::read(dir.join("root/opt/lib/awg-manager/catalog.json")).unwrap()).unwrap();
+    let c = Catalog::parse(&std::fs::read(dir.join("root/opt/lib/awgm/catalog.json")).unwrap()).unwrap();
     assert_eq!(c.version, VERSION);
     assert_eq!(c.modules[0].archives["mips"].url, format!("file://{}/aa-mips.tar.zst", pack.display()));
     assert!(!dir.join("module").exists());

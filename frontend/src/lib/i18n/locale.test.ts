@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { flushSync } from 'svelte';
 
-const STORAGE_KEY = 'awg-manager-locale';
+const STORAGE_KEY = 'awgm-locale';
 
 function setBrowserLanguages(languages: string[]): void {
 	Object.defineProperty(navigator, 'languages', { value: languages, configurable: true });
@@ -110,13 +110,13 @@ describe('формат даты и времени', () => {
 		const { dateFormat, formatLocale } = await loadI18n();
 		dateFormat.set('en-US');
 		expect(formatLocale()).toBe('en-US');
-		expect(localStorage.getItem('awg-manager-date-format')).toBe('en-US');
+		expect(localStorage.getItem('awgm-date-format')).toBe('en-US');
 		const again = await loadI18n();
 		expect(again.dateFormat.current).toBe('en-US');
 	});
 
 	it('мусор в хранилище — «авто»', async () => {
-		localStorage.setItem('awg-manager-date-format', 'xx-YY');
+		localStorage.setItem('awgm-date-format', 'xx-YY');
 		const { dateFormat } = await loadI18n();
 		expect(dateFormat.current).toBe('auto');
 	});

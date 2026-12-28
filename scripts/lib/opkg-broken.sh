@@ -10,7 +10,7 @@ begin interrupted:download beta elf "${DEPS[@]}"
 half "$R/repo/elf.ipk"
 box <<S
 $UP
-step opkg upgrade awg-manager
+step opkg upgrade awgm
 step opkg install /repo/elf.ipk
 S
 eq "скриптов и ядра не звали" "$(grep -v '^\$\|^  код' <<<"$GOT" || true)" ""
@@ -18,7 +18,7 @@ eq "opkg" "$(opkg_has)" "$BETA install user installed список: 9"
 left_is beta "$KEPT"
 
 # Цел пакет, но не data.tar.gz внутри: S99 до диска не дошёл, повторять нечем.
-unpacked_partly() { has "$OUT" 'opkg install --force-reinstall awg-manager' "совет"; has "$GOT" 'logger -t awgm-core' "syslog"; }
+unpacked_partly() { has "$OUT" 'opkg install --force-reinstall awgm' "совет"; has "$GOT" 'logger -t awgm-core' "syslog"; }
 begin interrupted:data beta "${DEPS[@]}"
 mkdir "$T/w"
 tar -xzf "$P/elf.ipk" -C "$T/w"
@@ -40,11 +40,11 @@ box 12582912 <<'S'
 opkg update
 opkg install ip-full wireguard-tools
 opkg list-installed >/before
-step opkg install awg-manager
+step opkg install awgm
 : >/freed
 rm /opt/fill
 opkg list-installed >/installed
-step opkg install --force-reinstall awg-manager
+step opkg install --force-reinstall awgm
 S
 unpacked_partly
 note "opkg помнит пакетов: до $(wc -l <"$R/before"), после обрыва $(wc -l <"$R/installed")"
@@ -54,15 +54,15 @@ left_is new
 begin interrupted:enospc-upgrade beta full "${DEPS[@]}"
 box 12582912 <<S
 $UP
-step opkg upgrade awg-manager
+step opkg upgrade awgm
 : >/freed
 rm /opt/fill
 cp /opt/bin/awgm-core /cut
 : >"\$CALLS.start"
-CALLS="\$CALLS.start" step /opt/etc/init.d/S99awg-manager start
-step opkg upgrade awg-manager
+CALLS="\$CALLS.start" step /opt/etc/init.d/S99awgm start
+step opkg upgrade awgm
 S
-eq "S99 на обрезанном ядре" "$(cut -d' ' -f1-5 "$R/calls.start")" "\$ /opt/etc/init.d/S99awg-manager start
+eq "S99 на обрезанном ядре" "$(cut -d' ' -f1-5 "$R/calls.start")" "\$ /opt/etc/init.d/S99awgm start
 logger -t awgm-core -p daemon.err
   код 1"
 has "$GOT" "logger -t awgm-core -p daemon.err install incomplete: /opt/bin/awgm-core --version is '', package is $NEW" "syslog postinst"
@@ -76,11 +76,11 @@ repack panel
 begin interrupted:enospc-panel beta panel "${DEPS[@]}"
 box 33554432 <<S
 $UP
-step opkg upgrade awg-manager
+step opkg upgrade awgm
 rm /opt/fill
 S
 calls_are <<LIST
-\$ opkg upgrade awg-manager
+\$ opkg upgrade awgm
 $BETA prerm upgrade $NEW (диск: $BETA, список: 9)
 core stop
 $NEW preinst upgrade $BETA (диск: $BETA, список: 9)

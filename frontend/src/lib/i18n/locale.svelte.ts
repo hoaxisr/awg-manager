@@ -46,7 +46,7 @@ overwriteGetLocale(() => current);
 /** Формат дат и чисел: «авто» или явная локаль Intl. */
 export type DateFormat = 'auto' | 'ru-RU' | 'en-GB' | 'en-US';
 export const DATE_FORMATS: readonly DateFormat[] = ['auto', 'ru-RU', 'en-GB', 'en-US'];
-const DATE_FORMAT_KEY = 'awg-manager-date-format';
+const DATE_FORMAT_KEY = 'awgm-date-format';
 
 function readDateFormat(): DateFormat {
 	if (typeof window === 'undefined') return 'auto';

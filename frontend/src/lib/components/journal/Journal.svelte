@@ -47,7 +47,7 @@
 
 	function download(): void {
 		const day = new Date().toLocaleDateString('sv');
-		downloadText(`awg-manager-log-${day}.txt`, `AWG Manager ${version}\n${toFile(entries ?? [])}`);
+		downloadText(`awgm-log-${day}.txt`, `AWG Manager ${version}\n${toFile(entries ?? [])}`);
 	}
 
 	async function clear(): Promise<void> {
