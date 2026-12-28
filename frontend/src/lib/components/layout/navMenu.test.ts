@@ -25,7 +25,7 @@ const CORE = [
 	['status', ['overview', 'traffic']],
 	['internet', ['tunnels']],
 	['rules', ['external-access']],
-	['system', ['settings', 'updates']],
+	['system', ['settings', 'updates', 'logs']],
 ];
 
 afterEach(() => locale.set('ru'));
@@ -47,14 +47,14 @@ describe('navMenu', () => {
 			['status', ['overview', 'traffic']],
 			['internet', ['tunnels', 'freevpn']],
 			['rules', ['engine', 'external-access']],
-			['system', ['settings', 'updates']],
+			['system', ['settings', 'updates', 'logs']],
 		]);
 	});
 
 	it('равный order — сначала ядро, дальше по имени компонента, а не по порядку ответа', () => {
 		const a = mod('a', [item('system', 'a', '/a', 100)]);
 		const b = mod('b', [item('system', 'b', '/b', 100)]);
-		expect(shape(b, a).at(-1)).toEqual(['system', ['settings', 'updates', 'a', 'b']]);
+		expect(shape(b, a).at(-1)).toEqual(['system', ['settings', 'updates', 'a', 'b', 'logs']]);
 	});
 
 	it('menu_skips_outdated', () => {

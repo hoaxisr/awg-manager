@@ -513,6 +513,7 @@
 	"nav_item_tunnels": "Tunnels",
 	"nav_item_engine": "Routing",
 	"nav_item_updates": "Updates and components",
+	"nav_item_logs": "Log",
 	"nav_hide_menu": "Hide menu",
 	"nav_show_menu": "Show menu",
 	"header_panel": "Settings panel",
@@ -1636,5 +1637,49 @@
 	"traffic_none_row": "No traffic",
 	"traffic_note": "Download and upload together. History is kept for 24 hours and starts over after the panel restarts.",
 	"traffic_chart": "Traffic by tunnel, arrow keys select a bar",
-	"traffic_chart_value": "{from}–{to}: {total}"
+	"traffic_chart_value": "{from}–{to}: {total}",
+	"logs_repeated": [
+		{
+			"declarations": [
+				"input count",
+				"input time",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "repeated {count} time, last at {time}",
+				"countPlural=*": "repeated {count} times, last at {time}"
+			}
+		}
+	],
+	"logs_desc": "What the panel and its components have been doing. The log is kept in memory and starts over after a restart.",
+	"logs_search": "Search",
+	"logs_source": "Source",
+	"logs_source_all": "All",
+	"logs_source_panel": "Panel",
+	"logs_source_tunnels": "Tunnels",
+	"logs_source_router": "Router",
+	"logs_source_components": "Components",
+	"logs_level": "Severity",
+	"logs_level_all": "All records",
+	"logs_level_warn": "Warnings and failures",
+	"logs_level_error": "Failures only",
+	"logs_info": "Info",
+	"logs_warn": "Warning",
+	"logs_error": "Failure",
+	"logs_pause": "Pause",
+	"logs_resume": "Resume",
+	"logs_new": "New records: {count}",
+	"logs_download": "Download",
+	"logs_col_time": "Time",
+	"logs_col_text": "Record",
+	"logs_more": "Show more",
+	"logs_empty": "No records yet",
+	"logs_not_found": "Nothing found",
+	"logs_load_error": "Could not load the log",
+	"logs_clear_title": "Clear the log?",
+	"logs_clear_text": "The records will be gone for everyone who has the panel open. They cannot be restored.",
+	"logs_clear_failed": "The log was not cleared"
 }

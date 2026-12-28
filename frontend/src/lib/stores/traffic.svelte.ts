@@ -1,8 +1,7 @@
 // История трафика туннелей за час: ручка при показе и после переподключения, поток `traffic`
 // дописывает завершившиеся интервалы по их времени.
-import { onStream } from '$lib/api/events';
 import { getTraffic, type TrafficOut, type TrafficSeries } from '$lib/api/system';
-import { Loaded } from '$lib/utils/loaded.svelte';
+import { Tailed } from './tailed.svelte';
 
 /** Интервалов в окне: час по 10 с. */
 const WINDOW = 360;
@@ -31,30 +30,7 @@ export function merge(old: TrafficOut, add: TrafficOut): TrafficOut {
 	return { step, start, tunnels };
 }
 
-/** События, пришедшие за время чтения: в его ответе их может не быть. */
-let late: TrafficOut[] = [];
-
-export const traffic = new Loaded<TrafficOut>(async () => {
-	late = [];
-	const read = await getTraffic('1h');
-	return late.reduce(merge, read);
-});
-
-/** Читать, пока карточка на экране. Возвращает отписку. */
-export function watchTraffic(): () => void {
-	const offs = [
-		onStream('traffic', (data) => {
-			const event = data as TrafficOut;
-			late.push(event);
-			if (late.length > WINDOW) late.shift();
-			// Не `set`: тот отменил бы идущее чтение, а в событии только хвост.
-			if (traffic.data) traffic.data = merge(traffic.data, event);
-		}),
-		onStream('connected', () => void traffic.reload()),
-	];
-	void traffic.reload();
-	return () => offs.forEach((off) => off());
-}
+export const traffic = new Tailed<TrafficOut, TrafficOut>('traffic', () => getTraffic('1h'), merge);
 
 const series = (data: TrafficOut | null, ids: string[]): TrafficSeries[] => ids.flatMap((id) => data?.tunnels[id] ?? []);
 
