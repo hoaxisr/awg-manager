@@ -87,7 +87,11 @@ pub(super) async fn serve_conn(mut s: TcpStream, st: Arc<Mutex<FakeState>>, seen
                     (Duration::ZERO, Some(resp("200 OK", "", &v.to_string())))
                 } else if path == "/rci/show/rc/ip/http" {
                     // Записей нет — ключа `proxy` нет.
-                    let v = if g.proxies.is_empty() { json!({}) } else { json!({"proxy": g.proxies}) };
+                    let mut v = g.ip_http.clone();
+                    if !g.proxies.is_empty() {
+                        v.insert("proxy".into(), json!(g.proxies));
+                    }
+                    let v = Value::Object(v);
                     (Duration::ZERO, Some(resp("200 OK", "", &v.to_string())))
                 } else if path == "/rci/show/ndns" {
                     let v = g.ndns.as_ref().map_or_else(|| json!({}), |(b, d)| json!({"booked": b, "domain": d}));
