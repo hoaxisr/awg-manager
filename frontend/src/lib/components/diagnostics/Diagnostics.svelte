@@ -28,7 +28,7 @@
 			viewport: `${innerWidth}x${innerHeight}`,
 			theme: $theme.mode,
 		};
-		if (!(await starting.run(() => runDiagnostics(client)))) notifyActionFailure(m.diag_start_failed(), starting.error);
+		if (!(await starting.run(() => runDiagnostics({ client })))) notifyActionFailure(m.diag_start_failed(), starting.error);
 	}
 
 	async function download(): Promise<void> {

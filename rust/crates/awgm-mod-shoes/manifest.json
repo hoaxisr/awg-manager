@@ -17,5 +17,6 @@
      "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10}
   ],
   "ui": {"routes": ["/engine/shoes"]},
+  "diagnostics": true,
   "schema": 1
 }

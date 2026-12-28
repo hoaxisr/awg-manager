@@ -110,17 +110,18 @@ async fn warp_asks_its_own_dns() {
 // F749.
 #[test]
 fn effective_url_table() {
+    const COMMON: &str = "http://common/";
     for (target, want) in [
-        ("", DEFAULT_URL),
-        (" ", DEFAULT_URL),
-        ("8.8.8.8", DEFAULT_URL),
-        ("2001:db8::1", DEFAULT_URL),
+        ("", COMMON),
+        (" ", COMMON),
+        ("8.8.8.8", COMMON),
+        ("2001:db8::1", COMMON),
         ("example.com/x", "http://example.com/x"),
         ("8.8.8.8:80/x", "http://8.8.8.8:80/x"),
         ("http://a/b", "http://a/b"),
     ] {
         let s = CheckSettings { target: target.into(), ..CheckSettings::default() };
-        assert_eq!(effective_url(&s), want, "{target:?}");
-        assert_eq!(effective_url(&CheckSettings { method: CheckMethod::Warp, ..s }), TRACE_URL);
+        assert_eq!(effective_url(&s, COMMON), want, "{target:?}");
+        assert_eq!(effective_url(&CheckSettings { method: CheckMethod::Warp, ..s }, COMMON), TRACE_URL);
     }
 }

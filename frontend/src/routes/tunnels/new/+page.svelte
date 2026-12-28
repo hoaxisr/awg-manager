@@ -11,6 +11,7 @@
 	import TunnelConfigImportPanel, {
 		type TunnelImportTab
 	} from '$lib/components/tunnels/TunnelConfigImportPanel.svelte';
+	import { takeHandedOver } from '$lib/utils/confFile';
 	import { decodeVpnLink, isVpnLink, vpnLinkUnsupportedPortalReason } from '$lib/utils/vpnlink';
 	import { autoBackend, backendLabel, backendUnavailable, type TunnelBackend } from '$lib/utils/backendAvailability';
 	import { failureText, notifyFailure } from '$lib/utils/failure';
@@ -20,8 +21,9 @@
 	const tab = $page.url.searchParams.get('tab');
 
 	let activeTab = $state<TunnelImportTab>(tab === 'paste' ? 'paste' : tab === 'vpn' || tab === 'link' ? 'vpn' : 'file');
-	let importContent = $state('');
-	let name = $state('');
+	const dropped = takeHandedOver();
+	let importContent = $state(dropped?.content ?? '');
+	let name = $state(dropped?.name ?? '');
 	let vpnPasteInput = $state('');
 	let linkPreview = $state('');
 	/** Вид, выбранный руками; null — решает панель. */
@@ -130,7 +132,7 @@
 				bind:vpnPasteInput
 				bind:linkPreview
 				urlParam="tab"
-				onfileloaded={(file) => (name ||= file.name.replace(/\.conf$/i, ''))}
+				onfileloaded={(conf) => (name ||= conf.name)}
 				onregularconfig={(meta) => (name ||= meta.suggestedName ?? '')}
 			/>
 		</section>

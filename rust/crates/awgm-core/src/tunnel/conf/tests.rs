@@ -467,3 +467,30 @@ fn conf_refusals_carry_no_value() {
     let t = raw(&tunnel(|_| {}), |v| v["peer"]["persistentKeepalive"] = S.into());
     assert!(!check(&t, None).unwrap_err().contains("SECRET"));
 }
+
+// Выгруженное читается обратно той же записью: ключи, имя сервера, параметры и keepalive — дословно.
+// Мутации: `split_tags`, нижняя граница keepalive, адрес вместо имени, без `DNS` → красный.
+#[test]
+fn conf_export_reads_back_the_same() {
+    let full = tunnel(|c| {
+        c.interface.awg = AwgParams { i1: CONTAINER_I1.into(), ..awg31() };
+        c.interface.dns = vec!["1.1.1.1".parse().unwrap(), "2606:4700:4700::1111".parse().unwrap()];
+        c.interface.addresses.push("fd00::2/128".into());
+        c.interface.mtu = 1380;
+        c.peer.preshared_key = Some(HPK.into());
+        c.peer.endpoint = "vpn.example.com:51820".into();
+        c.peer.persistent_keepalive = Some("20-30".into());
+    });
+    let plain = tunnel(|c| {
+        c.peer.preshared_key = None;
+        c.peer.persistent_keepalive = Some("25".into());
+    });
+    for t in [full, plain] {
+        let text = export(&t);
+        let (i, p) = crate::tunnel::parse::conf(&text).unwrap();
+        assert_eq!((&i, &p), (t.interface(), t.peer()), "{text}");
+    }
+    // Выключенный — явный ноль (свой разбор всё равно ставит 25, как в 2.x).
+    let off = tunnel(|c| c.peer.persistent_keepalive = None);
+    assert!(export(&off).contains("PersistentKeepalive = 0\n"), "{}", export(&off));
+}

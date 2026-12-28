@@ -40,6 +40,7 @@ fn b38_the_manifest_matches_the_code() {
     // The user looks for the component by the name of its page.
     assert_eq!(v["title"], v["menu"][0]["label"]);
     assert_eq!(m.ui.routes, ["/engine/shoes"]);
+    assert!(m.diagnostics);
 }
 
 // B39: the frame is wired in.
@@ -107,6 +108,8 @@ async fn b52_the_dns_address_is_told_while_routing_is_off() {
             (&json!(false), &Value::Null)
         );
         assert_eq!(state["clientDns"], "172.18.0.2");
+        // The section of the diagnostics report is the same.
+        assert_eq!(h.call("GET", awgm_proto::DIAGNOSTICS_PATH, "").await, (200, state));
     }
     assert_eq!(m.stop().await, exit::OK);
 }

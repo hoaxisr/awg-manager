@@ -27,3 +27,6 @@ export function tunnelStatus(t: Tunnel): TunnelStatus {
 	const status = up && t.check.state === 'down' ? NO_LINK : BY_STATE[t.state];
 	return t.stale ? { ...status, note: () => m.tunnel_state_not_applied() } : status;
 }
+
+/** Показан как «Работает» или «Нет связи». */
+export const isLive = (t: Tunnel): boolean => t.state === 'running' || (t.state === 'starting' && t.check.state === 'down');

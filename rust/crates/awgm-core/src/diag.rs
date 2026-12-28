@@ -2,6 +2,7 @@
 //! Итог живёт в памяти до следующего сбора или перезапуска, на флеш не пишется.
 
 mod alias;
+mod modules;
 mod report;
 mod router;
 mod tunnel;

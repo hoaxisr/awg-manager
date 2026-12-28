@@ -38,7 +38,7 @@
 				fullWidth
 			/>
 			{#if form.checkMethod === 'http'}
-				<Input id="check-target" label={m.tunnel_card_check_target()} hint={m.tunnel_card_check_target_hint({ target })} error={err('checkTarget')} fullWidth bind:value={form.checkTarget} />
+				<Input id="check-target" label={m.tunnel_card_check_target()} hint={form.checkTarget.trim() ? m.tunnel_card_check_target_hint({ target }) : m.tunnel_card_check_target_common({ target })} error={err('checkTarget')} fullWidth bind:value={form.checkTarget} />
 			{:else}
 				<Input id="check-colos" label={m.tunnel_card_check_colos()} hint={m.tunnel_card_check_colos_hint()} error={err('excludeColos')} fullWidth bind:value={form.excludeColos} />
 			{/if}

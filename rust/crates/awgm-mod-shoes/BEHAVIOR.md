@@ -569,6 +569,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   the addresses of rules that get no route (`unrouted`, B65) and
   the destinations rejected while shoes does not run (`blocked`, B63). A
   change is published as `shoes.state`, a change of the model as `shoes.model`.
+  `GET /diagnostics`, the module's section of the diagnostics report (`MODULES.md`
+  §6), answers the same.
 
   `right.lock` is the name of a service outside AWGM that has its lock, `FIRC`.
   For the holder it comes from the core (`MODULES.md` §2: 409 `details.lock`): the
@@ -1187,7 +1189,7 @@ Under `/api/m/shoes`:
 
 | Request | Answer | Domain errors |
 |---|---|---|
-| `GET state` | B49 | |
+| `GET state`, `GET /diagnostics` | B49 | |
 | `GET card` | B70 | |
 | `POST enable`, `POST disable` | 204 (B44) | 409 `shoes.not_ready`, 409 `conflict` with `details.holder` or `details.lock`, 502 `shoes.teardown_failed`, the codes of B55 |
 | `GET model`, `PUT model` | the model / 204 (B42) | 400 `invalid_body`, 400 `shoes.invalid_model` with `details.field` or `details.stage` (B42) |

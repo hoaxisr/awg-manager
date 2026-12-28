@@ -135,3 +135,14 @@ pub(super) async fn kmod_reload(State(t): State<Tunnels>) -> Result<StatusCode, 
     t.kmod_reload().await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+pub(super) async fn restart(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<StatusCode, ApiError> {
+    if t.restart(&id(&s)?)? { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::new(Code::TunnelNotRunning, "туннель выключен")) }
+}
+
+/// Текст `.conf` — единственный ответ с закрытыми ключами. `POST`: такой запрос со страницы чужого
+/// сайта отвергается (ADR-0014).
+pub(super) async fn export(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Response, ApiError> {
+    let conf = t.export(&id(&s)?)?;
+    Ok(([(CACHE_CONTROL, "no-store")], Json(serde_json::json!({ "conf": conf }))).into_response())
+}

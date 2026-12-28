@@ -7,6 +7,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use awgm_proto::DIAGNOSTICS_PATH;
 use awgm_proto::body;
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::error::Code;
@@ -65,6 +66,7 @@ pub struct St {
 pub fn router(st: St) -> Router {
     let app = Router::new()
         .route("/api/m/shoes/state", get(state))
+        .route(DIAGNOSTICS_PATH, get(state))
         .route("/api/m/shoes/card", get(crate::card::get))
         .route("/api/m/shoes/enable", post(enable))
         .route("/api/m/shoes/disable", post(disable))

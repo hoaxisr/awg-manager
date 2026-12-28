@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { invalidateResource } from '$lib/stores/storeRegistry';
-import type { CheckEntry, CheckStreamEvent, CoreTunnel, FreevpnState } from './api';
+import type { CheckEntry, CheckEvent, CoreTunnel, FreevpnState } from './api';
 import { STATE_DONE, STATE_UNKNOWN_SWAP, TARGETS, parseState, parseTargets } from './fixtures.test-helper';
 
 const api = vi.hoisted(() => ({
@@ -301,7 +301,7 @@ describe('checks', () => {
 	const says = (name: string, data: unknown = {}) => {
 		for (const fn of stream.get(name) ?? []) fn(data);
 	};
-	const checked = (e: CheckEntry, state = check()) => says('pingcheck', { entry: e, check: state } satisfies CheckStreamEvent);
+	const checked = (e: CheckEntry, state = check()) => says('pingcheck', { entry: e, check: state } satisfies CheckEvent);
 	const numbers = (s: { checks: Record<string, CheckEntry[]> }) => s.checks[id]?.map((e) => e.n);
 	const calls = () => Object.values(api).reduce((n, fn) => n + fn.mock.calls.length, 0);
 

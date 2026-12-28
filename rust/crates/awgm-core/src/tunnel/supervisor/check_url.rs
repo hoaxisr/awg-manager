@@ -1,0 +1,31 @@
+//! Общий адрес проверки связи — раздел настроек `checks` (pingcheck B7, system B11).
+
+use awgm_proto::check::CheckSettings;
+use awgm_proto::error::Code;
+
+use super::Tunnels;
+use crate::bus::{Event, Resource};
+use crate::data::ChecksSettings;
+use crate::http::ApiError;
+use crate::settings;
+use crate::tunnel::probe::{DEFAULT_URL, effective_url};
+use crate::tunnel::record::{CHECK_TARGET_MAX, is_check_url};
+
+impl Tunnels {
+    pub fn check_settings(&self) -> ChecksSettings {
+        self.x.w.store.get().settings.checks.clone()
+    }
+
+    /// Новый адрес берёт следующая проба каждого туннеля без своего. Пустой возвращает исходный.
+    pub async fn set_check_url(&self, url: String) -> Result<(), ApiError> {
+        let url = effective_url(&CheckSettings { target: url, ..CheckSettings::default() }, DEFAULT_URL);
+        if url.len() > CHECK_TARGET_MAX || !is_check_url(&url) {
+            return Err(ApiError::new(Code::InvalidBody, "settings.checks.url: адрес http://узел[:порт][/путь] до 2048 байт, только IPv4 или имя; https не проверяется"));
+        }
+        let (store, bus) = (self.x.w.store.clone(), self.x.w.bus.clone());
+        let tunnels = bus.clone();
+        // Адрес виден и у туннелей.
+        let told = move || tunnels.publish(Event::Invalidated { resource: Resource::Tunnels.into(), reason: "check-url".to_owned() });
+        settings::write(store, bus, "проверки связи", |s| s.checks = ChecksSettings { url }, told).await
+    }
+}

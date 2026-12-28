@@ -2,7 +2,7 @@
 //! `wireguard asc` для nativewg — и проверки записи, которых мутаторы сделать не могут
 //! (версия прошивки, лимиты модуля ядра).
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use serde_json::{Value, json};
 
@@ -57,6 +57,21 @@ pub fn import(t: &Tunnel, endpoint: SocketAddr) -> String {
     // Без ключа NDMS ставит 15 (стенд 5.02.C.2) — выключенный пишем явным 0.
     let keepalive = t.peer().persistent_keepalive.as_deref().map_or("0", |k| k.split_once('-').map_or(k, |(lo, _)| lo));
     write_peer(&mut b, t, Some(endpoint), keepalive);
+    b
+}
+
+/// `.conf` для пользователя: запись дословно, как её дали. Внутри закрытые ключи — отдаётся только
+/// отдельной ручкой.
+pub fn export(t: &Tunnel) -> String {
+    let i = t.interface();
+    let mut b = format!("[Interface]\nPrivateKey = {}\nAddress = {}\n", i.private_key, i.addresses.join(", "));
+    if !i.dns.is_empty() {
+        b += &format!("DNS = {}\n", i.dns.iter().map(IpAddr::to_string).collect::<Vec<_>>().join(", "));
+    }
+    b += &format!("MTU = {}\n", i.mtu);
+    write_awg(&mut b, &i.awg, |v| v.to_owned());
+    // Выключенный — явным 0: без строки чужая программа поставила бы своё.
+    write_peer(&mut b, t, Some(&t.peer().endpoint), t.peer().persistent_keepalive.as_deref().unwrap_or("0"));
     b
 }
 
@@ -240,7 +255,7 @@ fn write_awg(b: &mut String, p: &AwgParams, sig: impl Fn(&str) -> String) {
     }
 }
 
-fn write_peer(b: &mut String, t: &Tunnel, endpoint: Option<SocketAddr>, keepalive: &str) {
+fn write_peer(b: &mut String, t: &Tunnel, endpoint: Option<impl std::fmt::Display>, keepalive: &str) {
     let p = t.peer();
     *b += &format!("\n[Peer]\nPublicKey = {}\n", p.public_key);
     if let Some(k) = &p.preshared_key {

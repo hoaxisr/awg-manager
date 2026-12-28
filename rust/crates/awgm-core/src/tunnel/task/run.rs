@@ -138,6 +138,16 @@ impl Task {
                 self.set_reason(Some(r.clone().err().unwrap_or_else(|| Reason::NoModule("модуль ядра перезагружается".into()))));
                 let _ = reply.send(r);
             }
+            // Выключили раньше, чем дошла очередь: поднятый не нами не роняем (Р5).
+            Event::Restart if !t.enabled() => {}
+            Event::Restart => {
+                let r = self.stop(t).await;
+                self.restarting |= r.sent.updown == Some(false);
+                self.step_failed(r.result.err(), r.sent);
+                if self.mem.borrow().reason.is_none() {
+                    self.step(&Event::Enable, t).await;
+                }
+            }
             // Р13: запись nativewg — сразу при создании туннеля; kernel — при первом запуске.
             Event::Created if t.backend() == Backend::NativeWg => {
                 let r = native::ensure_record(&self.w, &self.id, &mut self.applied).await;

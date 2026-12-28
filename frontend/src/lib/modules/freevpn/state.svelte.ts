@@ -11,7 +11,7 @@ import {
 	listCoreTunnels,
 	type AutoswapRow,
 	type CheckEntry,
-	type CheckStreamEvent,
+	type CheckEvent,
 	type CoreTunnel,
 	type FreevpnState,
 	type ScanRoute,
@@ -143,7 +143,7 @@ export class FreeVpnState {
 		this.checks = { ...this.checks, [id]: mergeChecks(this.checks[id] ?? [], entries) };
 	}
 
-	#onCheck({ entry, check }: CheckStreamEvent): void {
+	#onCheck({ entry, check }: CheckEvent): void {
 		// Номер — следующий по журналу: пропусков не было. Иначе их дочитает новое соединение.
 		for (const [id, read] of this.#checksRead) {
 			if (entry.n === read + 1) this.#checksRead.set(id, entry.n);
@@ -169,7 +169,7 @@ export class FreeVpnState {
 			}),
 			onResourceInvalidated('tunnels', () => void this.reloadTunnels()),
 			onResourceInvalidated('modules', () => this.#reloadAll()),
-			onStream('pingcheck', (data) => this.#onCheck(data as CheckStreamEvent)),
+			onStream('pingcheck', (data) => this.#onCheck(data as CheckEvent)),
 			// Пока соединения не было, проверки шли мимо.
 			onStream('connected', () => this.#readChecks()),
 			onTabVisible(() => {

@@ -12,7 +12,7 @@ import { tunnelStatus } from '$lib/utils/tunnelState';
 import { matchQuery } from '../tunnelPageSelectors';
 import type { RowTone, TunnelRowViewFull } from '../table/types';
 
-export type RowBusy = 'toggle' | 'check' | 'delete';
+export type RowBusy = 'toggle' | 'action';
 
 export interface AwgRowView {
 	busy: Record<string, RowBusy>;

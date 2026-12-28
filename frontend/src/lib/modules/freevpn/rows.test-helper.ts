@@ -9,9 +9,10 @@ export const NOW = 1798124135;
 
 /** Проверка, которая проходит. */
 export const check = ({ settings, ...over }: Partial<Omit<TunnelCheck, 'settings'>> & { settings?: Partial<TunnelCheck['settings']> } = {}): TunnelCheck => ({
-	settings: { enabled: true, intervalSec: 30, failThreshold: 3, excludeColos: ['DME', 'LED'], ...settings },
+	settings: { enabled: true, method: 'http', target: '', intervalSec: 30, failThreshold: 3, excludeColos: ['DME', 'LED'], ...settings },
 	state: 'ok',
 	fails: 0,
+	target: 'http://connectivitycheck.gstatic.com/generate_204',
 	last: { at: NOW, ok: true, latencyMs: 41, colo: 'HEL' },
 	...over,
 });
