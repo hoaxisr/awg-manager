@@ -55,7 +55,7 @@ impl Owner {
                 None => s.tail.clear(),
             }
         }
-        match self.spawn_proc(&[], READY_BOUND) {
+        match self.spawn_proc(&[], None, READY_BOUND) {
             Ok(run) => {
                 // Окно «процесс запущен, pid ещё не в реестре»: на однопоточном рантайме ядра его
                 // нет (между `spawn` и этой строкой нет `await`, обработчик `core.sock` не
@@ -70,17 +70,17 @@ impl Owner {
     }
 
     /// Каталоги (П6), окружение §0 и `PATH`, процесс в своей группе; stderr — труба. `bound` —
-    /// срок до SIGTERM.
-    pub(super) fn spawn_proc(&mut self, args: &[&str], bound: Duration) -> Result<Run, String> {
+    /// срок до SIGTERM; `by` — `AWGM_REPLACED_BY`.
+    pub(super) fn spawn_proc(&mut self, args: &[&str], by: Option<&ModuleName>, bound: Duration) -> Result<Run, String> {
         check_sock_len(&self.sock())?;
         crate::create_data_dir(&self.paths.data)?;
         swept(&self.lock_file()).map_err(|l| self.stay(&l))?;
         // Процесса нет: каталог и файл замка после отказа никто больше не снимет.
-        self.fork(args, bound).inspect_err(|_| self.tidy())
+        self.fork(args, by, bound).inspect_err(|_| self.tidy())
     }
 
     /// Часть `spawn_proc`, оставляющая файлы.
-    fn fork(&self, args: &[&str], bound: Duration) -> Result<Run, String> {
+    fn fork(&self, args: &[&str], by: Option<&ModuleName>, bound: Duration) -> Result<Run, String> {
         let (m, dir, sock, lock_file) = (&self.me.manifest, &self.me.dir, self.sock(), self.lock_file());
         let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
         let run_dir = self.run_dir();
@@ -112,6 +112,9 @@ impl Owner {
             .stderr(w);
         if let Some(p) = std::env::var_os("PATH") {
             cmd.env("PATH", p);
+        }
+        if let Some(n) = by {
+            cmd.env(env::REPLACED_BY, n.as_str());
         }
         let hold = flock::hold(&lock_file).map_err(|e| io(&lock_file, e))?;
         // SAFETY: замыкание пригодно между `fork` и `exec` (см. `hold`).

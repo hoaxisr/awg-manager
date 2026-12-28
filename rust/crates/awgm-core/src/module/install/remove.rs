@@ -4,18 +4,19 @@ use super::*;
 
 /// Зависящий, чьё удаление только что не вышло, остался: без нужного он не встал бы, и тот тоже остаётся
 /// (Q6).
-pub(super) async fn uninstall_step(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, settings: Settings) -> Result<(), OpError> {
-    let stay = |o: &ModuleInfo| needs(o, name) && lock(view).errors.contains_key(&o.name);
+pub(super) async fn uninstall_step(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, settings: Settings, by: Option<&ModuleName>) -> Result<(), OpError> {
+    let kept = |n: &ModuleName| lock(view).steps.iter().any(|s| s.name == *n && matches!(s.state, StepState::Failed | StepState::Skipped));
+    let stay = |o: &ModuleInfo| needs(o, name) && kept(&o.name);
     let left: Vec<ModuleName> = ctx.modules.list().into_iter().filter(stay).map(|o| o.name).collect();
     if !left.is_empty() {
         return Err(dependents(&format!("компонент {name} нужен"), &left).into());
     }
-    uninstall(ctx, view, name, settings, false).await
+    uninstall(ctx, view, name, settings, false, by).await
 }
 
 /// Удаление по просьбе пользователя. Показанный сторонний ждёт дальше, но обновлять ему уже нечего.
-pub(super) async fn uninstall(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, settings: Settings, force: bool) -> Result<(), OpError> {
-    remove(ctx, name, settings, force).await?;
+pub(super) async fn uninstall(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, settings: Settings, force: bool, by: Option<&ModuleName>) -> Result<(), OpError> {
+    remove(ctx, name, settings, force, by).await?;
     if let Some(p) = lock(view).pending.as_mut().filter(|p| p.manifest.name == *name) {
         (p.installed, p.from, p.same) = (None, None, false);
     }
@@ -49,15 +50,15 @@ fn log_failure(what: &str, name: &ModuleName, e: &OpError) {
 
 /// Удаление модуля (B22) — общее для ручки и `cleanup`. Отказ до удаления `current` оставляет
 /// модуль установленным и свободным: его запускают или удаляют снова. `force` пропускает хук, а
-/// отказ снятия по меткам сводит к `W` (В6); прочие отказы останавливают и его.
-pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: bool) -> Result<(), OpError> {
+/// отказ снятия по меткам сводит к `W` (В6); прочие отказы останавливают и его. `by` — кто ставится вместо него.
+pub async fn remove(ctx: &Ctx, name: &ModuleName, settings: Settings, force: bool, by: Option<&ModuleName>) -> Result<(), OpError> {
     let home = ctx.cfg.modules.join(name.as_str());
     // Раньше остановки: такой модуль не удалить, и право его стирать незачем.
     let h = home.clone();
     files(move || disk::check_layout(&h)).await?;
     let claim = ctx.modules.claim(name.as_str()).await.map_err(|e| action_error(name.as_str(), e))?;
     if !force {
-        claim.hook().await.map_err(|e| match e {
+        claim.hook(by).await.map_err(|e| match e {
             HookError::Failed(why) => OpError { forcible: true, ..OpError::new(Code::HookFailed, why) },
             HookError::Closed => action_error(name.as_str(), ActionError::Closed).into(),
         })?;
@@ -151,7 +152,7 @@ pub async fn remove_all(ctx: &Ctx) -> Vec<(ModuleName, OpError)> {
     let all = ctx.modules.list().into_iter().filter(|m| m.source == Source::Disk).collect();
     let mut failed = Vec::new();
     for ModuleInfo { name, .. } in dependents_first(all) {
-        let Err(e) = remove(ctx, &name, Settings::Keep, false).await else { continue };
+        let Err(e) = remove(ctx, &name, Settings::Keep, false, None).await else { continue };
         // `remove` мог отказать раньше занятия, а оно и ждёт снятия прежнего процесса.
         let prior = ctx.modules.claim(name.as_str()).await.err().map(|p| OpError::from(action_error(name.as_str(), p)));
         let prior = prior.filter(|p| *p != e);

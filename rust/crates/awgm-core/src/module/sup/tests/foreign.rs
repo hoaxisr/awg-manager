@@ -48,7 +48,7 @@ async fn third_party_foreign_contract_outdated() {
         assert_eq!(r, Err(ActionError::Conflict(Outdated)));
     }
     let c = x.m.claim("x-foo").await.unwrap();
-    assert_eq!(c.hook().await, Ok(()));
+    assert_eq!(c.hook(None).await, Ok(()));
     assert_eq!(crate::log::take_lines(), [format!("W модуль x-foo: хук удаления пропущен: {why}")]);
     drop(c);
     assert_eq!(x.m.state("x-foo"), Some(Outdated));
@@ -69,7 +69,7 @@ async fn third_party_foreign_contract_hook_runs() {
     x.expect("x-foo", Outdated).await;
     assert_eq!(x.count("x-foo"), 0);
     let c = x.m.claim("x-foo").await.unwrap();
-    assert_eq!(c.hook().await, Ok(()));
+    assert_eq!(c.hook(None).await, Ok(()));
     assert_eq!(std::fs::read_to_string(x.d.join("x-foo/hooked")).unwrap(), "uninstall\n");
     assert_eq!((x.count("x-foo"), x.m.state("x-foo")), (1, Some(Outdated)));
     drop(c);

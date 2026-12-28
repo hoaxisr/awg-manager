@@ -19,7 +19,9 @@ impl Installer {
             return self.look(from.url, Some(m.name.clone()));
         }
         let name = &x.catalog.get(name).ok_or(Refused::NotFound)?.name;
-        let todo = plan(&x.catalog, &list, std::slice::from_ref(name)).into_iter().map(|n| Some((archive(&x.catalog, &n)?.clone(), n)));
+        let todo = plan(&x.catalog, &list, std::slice::from_ref(name));
+        vacant(&x.catalog, &list, &todo, |_| false)?;
+        let todo = todo.into_iter().map(|n| Some((archive(&x.catalog, &n)?.clone(), n)));
         // Нет архива под это ядро — модуля для него нет.
         let todo: Vec<_> = todo.collect::<Option<_>>().ok_or(Refused::NotFound)?;
         let (space, root) = (x.space, x.root.clone());
@@ -90,8 +92,9 @@ impl Installer {
         })
     }
 
-    /// Установить показанное; `sha256` — тот, что видел пользователь.
-    pub async fn confirm(&self, sha256: &str) -> Result<(), Refused> {
+    /// Установить показанное; `sha256` — тот, что видел пользователь, `old` — движок, который он согласился
+    /// заменить.
+    pub async fn confirm(&self, sha256: &str, old: Option<&ModuleName>) -> Result<(), Refused> {
         self.begin(|v, _| {
             let p = v.pending.as_ref().ok_or(Refused::NotFound)?;
             if p.sha256 != sha256 {
@@ -100,15 +103,17 @@ impl Installer {
             if p.same {
                 return Err(Refused::Conflict("обновлений нет: этот архив уже установлен"));
             }
+            let list = self.0.modules.list();
             #[cfg(feature = "dev")]
-            if self.0.modules.list().iter().any(|m| m.name == p.manifest.name && m.source == Source::Flag) {
+            if list.iter().any(|m| (m.name == p.manifest.name || Some(&m.name) == old) && m.source == Source::Flag) {
                 return Err(FLAG);
             }
+            may_replace(&self.0.catalog, &list, &p.manifest, old)?;
             let p = p.clone();
             v.pending = None;
             v.begin(&p.manifest.name, "install");
             v.title = Some(p.manifest.title.clone());
-            Ok(Op::Confirm(p))
+            Ok(Op::Confirm(p, old.cloned()))
         })
     }
 
@@ -237,9 +242,11 @@ impl Installer {
                 return Err(Refused::Needed { name: n.clone(), by });
             }
         }
+        let put = plan(c, &list, &roots);
+        vacant(c, &list, &put, going)?;
         let settings = |n: &ModuleName| uninstall.iter().find(|r| r.name == n.as_str()).map(|r| r.settings);
         let mut todo: Vec<Todo> = dependents_first(gone).into_iter().map(|m| (m.name.clone(), settings(&m.name))).collect();
-        for n in plan(c, &list, &roots) {
+        for n in put {
             // Нет архива под это ядро — модуля для него нет.
             if archive(c, &n).is_none() {
                 return Err(Refused::Unknown(n.to_string()));

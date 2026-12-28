@@ -298,10 +298,9 @@ impl Manifest {
             }
         }
         if let Some(x) = &self.exclusive {
-            if x.group.is_empty() || !x.group.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
-                return bad("exclusive.group".to_owned(), &x.group, "символы группы — [a-z0-9-]");
+            if !engine_group_ok(&x.group) {
+                return bad("exclusive.group".to_owned(), &x.group, "группа — [a-z0-9-], до 64 символов");
             }
-            text("exclusive.group".to_owned(), &x.group, LABEL_MAX)?;
             for (i, l) in x.locks.iter().enumerate() {
                 let p = Path::new(&l.path);
                 if !p.is_absolute() || p.file_name().is_none() || p.components().any(|c| c == Component::ParentDir) {
@@ -333,6 +332,11 @@ fn text_ok(s: &str, max: usize) -> bool {
             || matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
     };
     !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(hidden)
+}
+
+/// Имя группы движков (`exclusive`): одно правило манифесту и каталогу.
+pub(crate) fn engine_group_ok(s: &str) -> bool {
+    (1..=LABEL_MAX).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Путь, который ядро и любой разбор на стороне модуля поймут одинаково: видимые ASCII, без кодированных

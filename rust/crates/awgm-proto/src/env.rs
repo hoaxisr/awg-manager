@@ -9,6 +9,8 @@ pub const DATA_FILE: &str = "AWGM_DATA_FILE";
 pub const RUN_DIR: &str = "AWGM_RUN_DIR";
 pub const CORE_VERSION: &str = "AWGM_CORE_VERSION";
 pub const FETCH: &str = "AWGM_FETCH";
+/// Только у `bin uninstall`: имя модуля, который ставится вместо этого (§3); без замены её нет.
+pub const REPLACED_BY: &str = "AWGM_REPLACED_BY";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Env {
