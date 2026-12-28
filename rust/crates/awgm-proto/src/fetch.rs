@@ -8,6 +8,11 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "client")]
+pub mod client;
+#[cfg(feature = "client")]
+mod route;
+
 /// Пределы и значения по умолчанию `awgm-fetch request` (MODULES.md §8).
 pub const MAX_REQUEST_BODY: u64 = 1 << 20;
 pub const DEFAULT_MAX_RESPONSE: u64 = 1 << 20;

@@ -7,7 +7,7 @@ mod autoswap;
 mod card;
 pub mod data;
 pub mod error;
-pub mod fetch;
+pub use awgm_proto::fetch::client as fetch;
 pub mod get_warp;
 pub mod module;
 mod phase;
