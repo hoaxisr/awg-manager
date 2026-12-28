@@ -316,7 +316,8 @@ pub(crate) fn port_refused(e: ports::Refusal) -> ApiError {
 pub(crate) fn publication_refused(e: publications::Refusal) -> ApiError {
     match e {
         publications::Refusal::Held(m) => ApiError::new(Code::Conflict, format!("путь занят модулем {m}")).with_details(serde_json::json!({ "holder": m })),
-        publications::Refusal::Foreign => ApiError::new(Code::Conflict, "занято записью роутера"),
+        publications::Refusal::Foreign => ApiError::new(Code::Conflict, "занято записью роутера").with_details(serde_json::json!({ "reason": "foreign" })),
+        publications::Refusal::Panel(name) => ApiError::new(Code::Conflict, format!("по имени {name} открыта панель")).with_details(serde_json::json!({ "reason": "panel" })),
         publications::Refusal::Listening => ApiError::new(Code::Conflict, "порт слушает другой процесс"),
         publications::Refusal::Ndms(e) => guest_error(e),
         publications::Refusal::Internal(m) => ApiError::new(Code::Internal, m),

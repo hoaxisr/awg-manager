@@ -1,6 +1,8 @@
 //! Записи `ip http proxy` и имя KeenDNS (публикации, B1). Кэша нет: каждое сведение читает
 //! роутер заново. Чужие записи отсюда только читаются — чьё имя, решает вызывающий (B4).
 
+use std::net::SocketAddrV4;
+
 use awgm_proto::publications::Label;
 use serde_json::{Value, json};
 
@@ -27,9 +29,9 @@ fn command(name: &Label, body: Value) -> Value {
 }
 
 /// Поля записи B1 без `auth`: их же ищет `matches`.
-fn b1(port: u16) -> Value {
+fn b1(to: SocketAddrV4) -> Value {
     json!({
-        "upstream": {"proto": "http", "upstream": "127.0.0.1", "port": port.to_string()},
+        "upstream": {"proto": "http", "upstream": to.ip().to_string(), "port": to.port().to_string()},
         "domain": {"ndns": true},
         "ssl": {"redirect": true},
         "security-level": {"public": true},
@@ -37,8 +39,8 @@ fn b1(port: u16) -> Value {
     })
 }
 
-pub fn publish(name: &Label, port: u16) -> Value {
-    let mut body = b1(port);
+pub fn publish(name: &Label, to: SocketAddrV4) -> Value {
+    let mut body = b1(to);
     body["auth"] = json!({"no": true});
     command(name, body)
 }
@@ -56,14 +58,14 @@ pub fn records(rc: &Value) -> Result<Vec<Record>, String> {
 }
 
 /// Все поля B1 на месте, авторизации нет; прочие поля записи не смотрятся.
-pub fn matches(r: &Record, port: u16) -> bool {
+pub fn matches(r: &Record, to: SocketAddrV4) -> bool {
     fn has(raw: &Value, want: &Value) -> bool {
         match want.as_object() {
             Some(w) => w.iter().all(|(k, v)| has(&raw[k], v)),
             None => raw == want,
         }
     }
-    has(&r.raw, &b1(port)) && matches!(r.raw.get("auth"), None | Some(Value::Bool(false)))
+    has(&r.raw, &b1(to)) && matches!(r.raw.get("auth"), None | Some(Value::Bool(false)))
 }
 
 /// Нет `booked` или `domain` — KeenDNS не настроен.
@@ -95,8 +97,8 @@ impl Ndms {
         }
     }
 
-    pub async fn proxy_publish(&self, name: &Label, port: u16) -> Result<(), WriteError> {
-        self.write(&publish(name, port), tolerate_none).await.map(drop)
+    pub async fn proxy_publish(&self, name: &Label, to: SocketAddrV4) -> Result<(), WriteError> {
+        self.write(&publish(name, to), tolerate_none).await.map(drop)
     }
 
     /// Записи уже нет — успех.
@@ -118,6 +120,8 @@ mod tests {
         "cloud".parse().unwrap()
     }
 
+    const TO: SocketAddrV4 = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 9009);
+
     async fn chan() -> (FakeNdms, Ndms, (TmpDir, Spool)) {
         let f = FakeNdms::start("{}").await;
         let (d, sp) = (TmpDir::new("httpproxy"), Spool::new());
@@ -136,7 +140,7 @@ mod tests {
     #[test]
     fn httpproxy_publish_body_exact() {
         assert_eq!(
-            publish(&label(), 9009),
+            publish(&label(), TO),
             json!({"ip": {"http": {"proxy": {"cloud": {
                 "upstream": {"proto": "http", "upstream": "127.0.0.1", "port": "9009"},
                 "domain": {"ndns": true},
@@ -162,7 +166,7 @@ mod tests {
             "upstream": {"proto": "http", "upstream": "127.0.0.1", "port": "9009"},
             "domain": {"ndns": true}, "ssl": {"redirect": true}, "security-level": {"public": true}, "preserve-host": true,
         });
-        let check = |raw: &Value| matches(&Record { name: "cloud".into(), raw: raw.clone() }, 9009);
+        let check = |raw: &Value| matches(&Record { name: "cloud".into(), raw: raw.clone() }, TO);
         assert!(check(&ours));
         let with = |ptr: &str, v: Value| {
             let mut r = ours.clone();
@@ -229,9 +233,9 @@ mod tests {
     async fn httpproxy_channel_reads_what_it_writes() {
         let (f, n, _d) = chan().await;
         assert_eq!(n.proxy_records().await.unwrap(), (vec![], false));
-        n.proxy_publish(&label(), 9009).await.unwrap();
+        n.proxy_publish(&label(), TO).await.unwrap();
         let (list, _) = n.proxy_records().await.unwrap();
-        assert!(list.len() == 1 && list[0].name == "cloud" && matches(&list[0], 9009), "{list:?}");
+        assert!(list.len() == 1 && list[0].name == "cloud" && matches(&list[0], TO), "{list:?}");
         n.proxy_unpublish(&label()).await.unwrap();
         assert_eq!(n.proxy_records().await.unwrap().0, vec![]);
         f.get_rule("/rci/show/rc/ip/http", Reply::Raw(r#"{"ssl":{"enable":true,"port":"443"}}"#));

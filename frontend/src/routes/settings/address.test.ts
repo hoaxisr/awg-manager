@@ -135,6 +135,27 @@ describe('«Адрес панели»', () => {
 		expect(screen.queryByText(/только из выбранной сети/) !== null).toBe(told);
 	});
 
+	it('своё имя KeenDNS само следует за портом; открыли по нему — подтвердить только из сети', async () => {
+		const own = 'awgm.example.keenetic.pro';
+		publications.mockResolvedValue({
+			keendns: { configured: true, name: 'example.keenetic.pro' },
+			panel: { name: 'awgm', fqdn: own, state: 'applied' },
+			items: [],
+			foreign: [],
+		});
+		const { unmount } = await shown();
+		await type('8080');
+		expect(screen.queryByText(/awgm\.example/)).toBeNull();
+		unmount();
+		vi.stubGlobal('location', { hostname: own, host: own, origin: `https://${own}` });
+		await shown();
+		await fireEvent.click(box('Гостевая сеть'));
+		expect(screen.queryByText(/только из выбранной сети/)).toBeNull();
+		await type('8080');
+		expect(screen.queryByText(/перестанет открывать/)).toBeNull();
+		expect(screen.getByText(/только из выбранной сети/)).toBeTruthy();
+	});
+
 	it('порт вне 1–65535 не отправить', async () => {
 		await shown();
 		for (const bad of ['0', '65536', '']) {

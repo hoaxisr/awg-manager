@@ -6,6 +6,9 @@ impl Inner {
     pub(super) async fn claim(&self, by: ModuleName, name: Label, routes: Vec<Route>) -> Result<PublicationView, Refusal> {
         let mut st = self.st.lock().await;
         let d = self.store.get();
+        if d.publications.is_panel(&name) {
+            return Err(Refusal::Panel(name));
+        }
         let theirs = d.publications.claims.get(&name).into_iter().flatten().filter(|(m, _)| **m != by);
         for (m, held) in theirs {
             let meets = |r: &Route| held.iter().any(|h| covers(&h.path_prefix, &r.path_prefix) || covers(&r.path_prefix, &h.path_prefix));
@@ -17,13 +20,17 @@ impl Inner {
             return Err(Refusal::Listening);
         }
         let seen = self.see().await;
-        if !d.publications.owned.contains(&name) && seen.as_ref().is_ok_and(|r| r.record(&name).is_some()) {
-            return Err(Refusal::Foreign);
-        }
+        self.vacant(&name, &seen)?;
         let (n, set) = (name.clone(), routes.clone());
         self.write(move |p| drop(p.claims.entry(n).or_default().insert(by, set))).await.map_err(Refusal::Internal)?;
         self.settle(&mut st, Some(&name), seen).await;
         Ok(self.view(&name, &st[&name], routes))
+    }
+
+    /// Чужой записи на имени нет — по чтению, если оно вышло.
+    pub(super) fn vacant(&self, name: &Label, seen: &Seen) -> Result<(), Refusal> {
+        let taken = !self.store.get().publications.owned.contains(name) && seen.as_ref().is_ok_and(|r| r.record(name).is_some());
+        if taken { Err(Refusal::Foreign) } else { Ok(()) }
     }
 
     /// Порт хоть одной цели слушает не этот модуль. Сам вход до первого пути не слушает, но станет: цель на него —
@@ -77,7 +84,7 @@ impl Inner {
             return;
         }
         let d = self.store.get();
-        let left = self.withdraw(st, None, |n| !d.publications.claims.contains_key(n)).await;
+        let left = self.withdraw(st, None, |n| !d.publications.wants(n)).await;
         if !left.is_empty() {
             log::warn(format_args!("записи публикаций без владельцев не сняты: {}", escape(&unremoved(left).message)));
         }
@@ -85,14 +92,14 @@ impl Inner {
 
     /// Свести имена с заявками; `Some` — одно это. `false` — роутер молчит.
     pub(super) async fn settle(&self, st: &mut States, of: Option<&Label>, mut seen: Seen) -> bool {
-        let (d, port) = (self.store.get(), self.ingress.port());
+        let d = self.store.get();
         let (mut next, mut todo) = (st.clone(), Vec::new());
-        for name in d.publications.claims.keys().filter(|n| of.is_none_or(|o| o == *n)) {
+        for name in d.publications.wanted().filter(|n| of.is_none_or(|o| o == *n)) {
             let was = st.get(name);
             let now = match &seen {
                 Ok(r) => {
                     let now = r.aim(name, d.publications.owned.contains(name));
-                    if now.why.is_none() && !r.stands(name, port) {
+                    if now.why.is_none() && !r.stands(name, self.target(name)) {
                         todo.push(name.clone());
                     }
                     now
@@ -103,10 +110,11 @@ impl Inner {
             };
             next.insert(name.clone(), now);
         }
-        // Адрес занимается до команд: запись на закрытый порт дала бы посетителям 502.
+        // Адрес занимается до команд: запись на закрытый порт дала бы посетителям 502. Панель — мимо входа.
         if let Err(e) = self.ingress.set(self.table(&next)) {
-            next.values_mut().filter(|n| n.why.is_none()).for_each(|n| n.why = Some(e.clone()));
-            todo.clear();
+            let p = &d.publications;
+            next.iter_mut().filter(|(n, now)| now.why.is_none() && !p.is_panel(n)).for_each(|(_, now)| now.why = Some(e.clone()));
+            todo.retain(|n| p.is_panel(n));
         }
         // Отказ роутера в журнале уже есть (`warn_rejected`).
         let mut told = BTreeSet::new();
@@ -146,7 +154,7 @@ impl Inner {
                                 log::warn(format_args!("публикация {name}: {}", escape(&e)));
                             }
                         }
-                        let stands = ours && seen.as_ref().is_ok_and(|r| r.stands(&name, port));
+                        let stands = ours && seen.as_ref().is_ok_and(|r| r.stands(&name, self.target(&name)));
                         (!stands).then_some(why)
                     }
                 };
@@ -168,7 +176,7 @@ impl Inner {
         };
         // Панель узнает об имени со сменой его состояния.
         self.save(own).await.map_err(Put::File)?;
-        self.ndms.proxy_publish(name, self.ingress.port()).await.map_err(Put::Ndms)
+        self.ndms.proxy_publish(name, self.target(name)).await.map_err(Put::Ndms)
     }
 
     /// Отозвать заявки `of` (`None` — всех) на именах `which`. Имя остаётся без владельцев — сначала снимается
@@ -181,7 +189,7 @@ impl Inner {
         // Имя без владельцев — не модуля: его снимают только «всех».
         let ours = |n: &Label| which(n) && of.is_none_or(|o| owners(n).any(|m| m == o));
         let (mut gone, mut left) = (BTreeSet::new(), Vec::new());
-        for name in p.claims.keys().chain(&p.owned).filter(|n| ours(n)).collect::<BTreeSet<_>>() {
+        for name in p.wanted().chain(&p.owned).filter(|n| ours(n)).collect::<BTreeSet<_>>() {
             let last = of.is_none_or(|o| owners(name).all(|m| m == o));
             if last
                 && p.owned.contains(name)
@@ -200,6 +208,7 @@ impl Inner {
         let (of, changed) = (of.cloned(), !gone.is_empty());
         let wrote = self.write(move |p| {
             drop_claims(p, of.as_ref(), |n| gone.contains(n));
+            p.panel.take_if(|n| gone.contains(n));
             p.owned.retain(|n| !gone.contains(n) || p.claims.contains_key(n));
         });
         match wrote.await {

@@ -30,7 +30,7 @@ use awgm_proto::events::{CoreEvent, ModuleState};
 use awgm_proto::manifest::{Capability, Exclusive as Group, L10n, Requires, ShellSection};
 use awgm_proto::name::ModuleName;
 use awgm_proto::ports::PortView;
-use awgm_proto::publications::Label;
+use awgm_proto::publications::{Label, PublicationState};
 use awgm_proto::tunnel as proto;
 use axum::body::Bytes;
 use axum::extract::rejection::PathRejection;
@@ -160,8 +160,8 @@ pub fn router(app: App) -> Router {
         .route("/api/ports/{proto}/{port}", del(port_close))
         .route("/api/publications", get(publications_list))
         // `apply` — годное имя: его «Снять» не должно упереться в ручку «Применить».
-        .route("/api/publications/apply", post(publications_apply).delete(|a: State<App>| publication_close(a, Path("apply".to_owned()))))
-        .route("/api/publications/{name}", del(publication_close))
+        .route("/api/publications/apply", post(publications_apply).put(|a: State<App>| publication_open(a, Path("apply".to_owned()))).delete(|a: State<App>| publication_close(a, Path("apply".to_owned()))))
+        .route("/api/publications/{name}", put(publication_open).delete(publication_close))
         .route("/api/auth/status", get(access::auth_status))
         .route("/api/auth/login", post(access::login))
         .route("/api/auth/logout", post(access::logout))

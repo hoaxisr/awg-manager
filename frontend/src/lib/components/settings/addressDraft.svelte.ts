@@ -3,7 +3,7 @@ import { listPublications } from '$lib/api/externalAccess';
 import { getListen, putListen, type ListenView } from '$lib/api/listen';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import { leave } from '$lib/utils/leave';
-import { foreignHost, upstreamAddress } from '$lib/utils/keendns';
+import { foreignHost, leadsToPanel } from '$lib/utils/keendns';
 import { Loaded } from '$lib/utils/loaded.svelte';
 import { onTabVisible } from '$lib/utils/onTabVisible';
 import { confirmHref, isPrivatePanelAddress } from '$lib/utils/panelAddress';
@@ -86,14 +86,17 @@ export class AddressDraft {
 		].map((row) => ({ ...row, checked: now.includes(row.id) }));
 	}
 
-	/** Имена KeenDNS, чьи записи ведут на панель. */
+	/** Имена KeenDNS, чьи записи ведут на панель, а завело их не ядро. */
 	get panelNames(): string[] {
 		const view = this.server.data;
 		const names = this.publications.data;
 		if (!view || !names) return [];
-		return names.foreign
-			.filter((r) => view.addresses.includes(upstreamAddress(r.upstream)))
-			.map((r) => foreignHost(names, r.name).toLowerCase());
+		return leadsToPanel(names, view.addresses).map((r) => foreignHost(names, r.name).toLowerCase());
+	}
+
+	/** Имя, которое ведёт ядро: его запись сама следует за портом. */
+	get ownName(): string | undefined {
+		return this.publications.data?.panel?.fqdn?.toLowerCase();
 	}
 
 	/** Что будет после сохранения; `stays` — страница останется на своём адресе. null — сказать нечего. */
@@ -105,7 +108,7 @@ export class AddressDraft {
 			.sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
 		if (!hosts.length) return null;
 		// По имени KeenDNS соединение идёт на 127.0.0.1, а он есть всегда.
-		const here = hosts.includes(location.hostname) || this.panelNames.includes(location.hostname);
+		const here = [...hosts, ...this.panelNames, this.ownName].includes(location.hostname);
 		if (!this.portChanged && here) return { url: location.origin, stays: true };
 		return { url: `http://${hosts[0]}:${this.port}`, stays: false };
 	}

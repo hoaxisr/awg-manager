@@ -54,7 +54,7 @@ async fn publications_release_refused_keeps_claim() {
 async fn publications_silent_router_stops_forgetting() {
     let x = px().await;
     let claims = [("a", "gone"), ("b", "lost")].map(|(n, who)| (l(n), [(m(who), paths(&["/"]))].into())).into();
-    x.seed(Published { owned: [l("a"), l("b")].into(), claims }).await;
+    x.seed(Published { owned: [l("a"), l("b")].into(), claims, panel: None }).await;
     let was = x.saved();
     x.f.proxies(|p| p.extend(["a", "b"].map(|n| (n.to_owned(), record(n)))));
     for (reply, n) in [(Reply::Transport, 1), (Reply::Status("boom"), 2)] {
@@ -76,7 +76,7 @@ async fn publications_barred_owner_not_applied() {
     let x = px().await;
     let claim = |who: &str, path: &str| (m(who), paths(&[path]));
     let claims = [(l("a"), [claim("gone", "/")].into()), (l("b"), [claim("gone", "/g"), claim("hello", "/h")].into())].into();
-    x.seed(Published { owned: [l("a"), l("b")].into(), claims }).await;
+    x.seed(Published { owned: [l("a"), l("b")].into(), claims, panel: None }).await;
     x.f.proxies(|p| p.extend(["a", "b"].map(|n| (n.to_owned(), record(n)))));
     x.p.apply().await;
     assert_eq!(x.state("a").await, not(NO_RIGHT));
@@ -188,7 +188,7 @@ async fn publications_unsent_command_name_is_not_ours() {
     ] {
         let x = px().await;
         let claims = [(l("cloud"), [(m("hello"), paths(&["/"]))].into())].into();
-        x.seed(Published { owned: owned.then(|| l("cloud")).into_iter().collect(), claims }).await;
+        x.seed(Published { owned: owned.then(|| l("cloud")).into_iter().collect(), claims, panel: None }).await;
         x.w.ndms.close().await.unwrap();
         let i = &x.p.0;
         let mut st = i.st.lock().await;

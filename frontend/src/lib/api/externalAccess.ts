@@ -21,6 +21,8 @@ export interface PublicationRow {
 
 export interface Publications {
 	keendns: { configured: boolean; name?: string };
+	/** Имя, по которому открыта сама панель. */
+	panel?: Omit<PublicationRow, 'routes'>;
 	items: PublicationRow[];
 	/** Записи роутера, заведённые не ядром. */
 	foreign: { name: string; upstream: string }[];
@@ -34,6 +36,10 @@ export const closePort = (proto: PortRow['proto'], port: number) =>
 	coreFetch<void>(`/api/ports/${proto}/${port}`, { method: 'DELETE' });
 
 export const listPublications = () => coreFetch<Publications>('/api/publications');
+
+/** Открыть по имени саму панель. */
+export const openPanel = (name: string) =>
+	coreFetch<void>(`/api/publications/${encodeURIComponent(name)}`, { method: 'PUT' });
 
 export const removePublication = (name: string) =>
 	coreFetch<void>(`/api/publications/${encodeURIComponent(name)}`, { method: 'DELETE' });

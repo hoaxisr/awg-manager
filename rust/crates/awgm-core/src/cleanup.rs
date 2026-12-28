@@ -59,7 +59,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     // Без `start`: здесь только снимают, вход не занимается.
     let ingress = Ingress::new(ingress::ADDR, ingress::MAX_CONNS, modules.clone());
     let nginx = Nginx::new(root.to_owned(), run, runner.clone());
-    let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), under(root, "/proc"), ingress, nginx);
+    let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), under(root, "/proc"), (ingress, nginx), None);
     let cs = match listener {
         Ok(cl) => {
             let r = coresock::router(CoreSock { tunnels: None, ndms: ndms.clone(), store: store.clone(), bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });

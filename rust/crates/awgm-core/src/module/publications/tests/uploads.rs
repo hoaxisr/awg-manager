@@ -30,7 +30,7 @@ async fn publications_long_uploads_follow_claims() {
     let mut x = px().await;
     let rec = nginx(&mut x, &[]);
     let mut seen = 0;
-    x.seed(Published { owned: BTreeSet::new(), claims: [(l("g"), [(m("gone"), vec![long_path("/")])].into())].into() }).await;
+    x.seed(Published { claims: [(l("g"), [(m("gone"), vec![long_path("/")])].into())].into(), ..Published::default() }).await;
     x.cloud(&["/a"]).await;
     assert_eq!(mounts(&rec, &mut seen), "");
     // Имя ещё не действует — правка уже стоит.

@@ -19,9 +19,25 @@ pub struct Published {
     /// Пустого набора владельцев нет: с последней заявкой уходит и имя.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub claims: BTreeMap<Label, BTreeMap<ModuleName, Vec<Route>>>,
+    /// Имя самой панели: запись ведёт прямо на неё, мимо входа, поэтому модулям на этом имени места нет.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel: Option<Label>,
 }
 
 impl Published {
+    /// Имена, у которых должна быть запись.
+    pub(super) fn wanted(&self) -> impl Iterator<Item = &Label> {
+        self.claims.keys().chain(&self.panel)
+    }
+
+    pub(super) fn wants(&self, name: &Label) -> bool {
+        self.claims.contains_key(name) || self.is_panel(name)
+    }
+
+    pub(super) fn is_panel(&self, name: &Label) -> bool {
+        self.panel.as_ref() == Some(name)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         *self == Published::default()
     }
@@ -31,6 +47,8 @@ impl Published {
 pub enum Refusal {
     /// Путь, вложенный в него или накрывающий его — у другого модуля.
     Held(ModuleName),
+    /// По этому имени открыта панель.
+    Panel(Label),
     /// Имя занято записью роутера, заведённой не ядром.
     Foreign,
     /// Порт цели слушает процесс не этого модуля.
@@ -45,6 +63,8 @@ pub enum Refusal {
 pub struct Overview {
     pub keendns: Option<KeenDns>,
     pub ssl: bool,
+    /// Имя панели; путей у него нет.
+    pub panel: Option<Item>,
     pub items: Vec<Item>,
     pub foreign: Vec<Foreign>,
     /// Роутер не прочитан: `keendns`, `ssl` и `foreign` пусты поэтому, состояния — прежние.

@@ -76,6 +76,8 @@ pub(super) async fn put(State(a): State<App>, ConnectInfo(peer): ConnectInfo<Pee
 pub(super) async fn confirm(State(a): State<App>, ConnectInfo(peer): ConnectInfo<Peer>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let c: Confirm = body(&b)?;
     if a.listen.confirm(&c.token, peer.local).await.map_err(refused)? {
+        // Ответ записи KeenDNS не ждёт: роутер может молчать.
+        a.publications.panel_moved();
         return Ok(StatusCode::NO_CONTENT);
     }
     Err(ApiError::new(Code::Forbidden, "подтверждать нечего: ссылка просрочена или открыта не по новому адресу").with_details(json!({ "reason": "confirm" })))

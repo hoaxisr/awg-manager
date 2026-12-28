@@ -7,7 +7,7 @@ impl Inner {
         let mut st = self.st.lock().await;
         let d = self.store.get();
         let owners = d.publications.claims.get(&name);
-        if owners.is_none() && !d.publications.owned.contains(&name) {
+        if !d.publications.wants(&name) && !d.publications.owned.contains(&name) {
             return Ok(false);
         }
         refused_by(self.withdraw(&mut st, None, |n| *n == name).await)?;
@@ -30,7 +30,7 @@ impl Inner {
         let why = match was.why {
             // Имя KeenDNS сменили: новое вход узнает при сведении.
             None if was.fqdn != now.fqdn => UNCHECKED.to_owned(),
-            None if r.stands(name, self.ingress.port()) => return now,
+            None if r.stands(name, self.target(name)) => return now,
             None => DRIFTED.to_owned(),
             // Прежняя причина ушла, но сведения после неё не было.
             Some(w) if w == NO_KEENDNS || w == FOREIGN => UNCHECKED.to_owned(),
@@ -60,7 +60,7 @@ impl Inner {
     /// Таблица входа — по нынешним заявкам и состояниям; состояния имён без заявок забываются.
     pub(super) fn serve(&self, st: &mut States) {
         let d = self.store.get();
-        st.retain(|n, _| d.publications.claims.contains_key(n));
+        st.retain(|n, _| d.publications.wants(n));
         if let Err(e) = self.ingress.set(self.table(st)) {
             log::warn(format_args!("публикации: {e}"));
         }
@@ -120,7 +120,7 @@ impl Inner {
         }
     }
 
-    fn invalidate(&self) {
+    pub(super) fn invalidate(&self) {
         self.bus.publish(Event::Invalidated { resource: Resource::Publications.into(), reason: "changed".to_owned() });
     }
 
