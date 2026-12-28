@@ -74,7 +74,7 @@ describe('Journal', () => {
 		await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'запись 7' } });
 		await press('Скачать');
 		const [name, text] = file.mock.calls[0];
-		expect(name).toMatch(/^awg-manager-log-\d{4}-\d\d-\d\d\.txt$/);
+		expect(name).toMatch(/^awgm-log-\d{4}-\d\d-\d\d\.txt$/);
 		expect(text.split('\n')).toHaveLength(252);
 		expect(text).toMatch(/^AWG Manager 3\.0\.0\n.* I core\/main: запись 1\n/);
 	});

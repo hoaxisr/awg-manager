@@ -50,7 +50,7 @@ describe('Diagnostics', () => {
 		expect(file).not.toHaveBeenCalled();
 		api.getReport.mockResolvedValue({ format: 1 });
 		await fireEvent.click(screen.getByRole('button', { name: 'Скачать отчёт' }));
-		await waitFor(() => expect(file).toHaveBeenCalledWith(expect.stringMatching(/^awg-manager-report-2025-12-2\d\.json$/), '{\n  "format": 1\n}'));
+		await waitFor(() => expect(file).toHaveBeenCalledWith(expect.stringMatching(/^awgm-report-2025-12-2\d\.json$/), '{\n  "format": 1\n}'));
 	});
 
 	it('отказ запуска назван', async () => {

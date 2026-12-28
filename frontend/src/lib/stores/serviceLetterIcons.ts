@@ -1,6 +1,6 @@
 import { createPersistedFlag } from './persisted';
 
-const store = createPersistedFlag('awg-manager-service-letter-icons', true);
+const store = createPersistedFlag('awgm-service-letter-icons', true);
 
 /** User preference: colored monogram tiles when no custom / brand icon applies. */
 export const serviceLetterIcons = {

@@ -2,8 +2,7 @@
 (() => {
 	let mode = 'light';
 	try {
-		localStorage.removeItem('awg-manager-dynamic-favicon');
-		const p = localStorage.getItem('awg-manager-theme');
+		const p = localStorage.getItem('awgm-theme');
 		mode = p === 'light' || p === 'dark' ? p : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 	} catch {
 		/* режим по умолчанию */

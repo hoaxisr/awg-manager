@@ -1,6 +1,6 @@
 import { createPersistedFlag } from './persisted';
 
-const store = createPersistedFlag('awg-manager-experimental-settings-unlocked', false);
+const store = createPersistedFlag('awgm-experimental-settings-unlocked', false);
 
 /** Hidden «Экспериментальное» block in settings — toggled via version-badge easter egg. */
 export const experimentalSettingsUnlocked = {

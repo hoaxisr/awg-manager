@@ -49,12 +49,12 @@ describe('черновик настроек', () => {
 		const s = await loaded();
 		const before = formatLocale();
 		s.set('dateFormat', 'en-US');
-		expect([dateFormat.current, formatLocale(), localStorage.getItem('awg-manager-date-format')]).toEqual(['auto', before, null]);
+		expect([dateFormat.current, formatLocale(), localStorage.getItem('awgm-date-format')]).toEqual(['auto', before, null]);
 		s.reset();
 		expect(s.draft.dateFormat).toBe('auto');
 		s.set('dateFormat', 'en-US');
 		await s.save();
-		expect([dateFormat.current, formatLocale(), localStorage.getItem('awg-manager-date-format')]).toEqual(['en-US', 'en-US', 'en-US']);
+		expect([dateFormat.current, formatLocale(), localStorage.getItem('awgm-date-format')]).toEqual(['en-US', 'en-US', 'en-US']);
 	});
 
 	it('отказ записи: черновик цел, язык и формат прежние', async () => {
