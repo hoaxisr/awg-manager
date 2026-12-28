@@ -52,7 +52,6 @@ export class SpeedRun {
 	}
 
 	async start(server: SpeedServer): Promise<void> {
-		if (this.phase !== 'idle') return;
 		this.#stopped = false;
 		this.#posted = null;
 		this.latency = undefined;

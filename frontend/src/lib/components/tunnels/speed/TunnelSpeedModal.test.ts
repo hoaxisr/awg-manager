@@ -2,9 +2,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
-const h = vi.hoisted(() => ({ get: vi.fn(), start: vi.fn() }));
+const h = vi.hoisted(() => ({ ping: vi.fn(), get: vi.fn(), start: vi.fn() }));
 vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
-vi.mock('$lib/api/tunnels', () => ({ testConnectivity: vi.fn().mockResolvedValue({ ok: true, latencyMs: 41 }) }));
+vi.mock('$lib/api/tunnels', () => ({ testConnectivity: h.ping }));
 vi.mock('$lib/api/speedtest', () => ({ getSpeedtest: h.get, startSpeedtest: h.start, cancelSpeedtest: vi.fn() }));
 
 import { share } from './SpeedGauge.svelte';
@@ -14,7 +14,10 @@ import TunnelSpeedModal from './TunnelSpeedModal.svelte';
 const show = () => render(TunnelSpeedModal, { tunnel: { id: 't1', name: 'WARP' }, onclose: vi.fn() });
 const button = (name: string) => screen.getByRole('button', { name });
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+	vi.resetAllMocks();
+	h.ping.mockResolvedValue({ ok: true, latencyMs: 41 });
+});
 
 describe('TunnelSpeedModal', () => {
 	it('нет iperf3: команда и повторная проверка', async () => {

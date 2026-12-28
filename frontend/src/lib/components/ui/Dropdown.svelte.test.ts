@@ -2,8 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import Dropdown from './Dropdown.svelte';
 
-vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-
 const options = [
 	{ value: 'isp', label: 'Провайдер' },
 	{ value: 'de', label: 'DE' },

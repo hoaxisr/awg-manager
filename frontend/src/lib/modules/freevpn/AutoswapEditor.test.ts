@@ -4,8 +4,6 @@ import { m } from '$lib/i18n';
 import AutoswapEditor from './AutoswapEditor.svelte';
 import { auto, check, down } from './rows.test-helper';
 
-vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-
 function show(over = {}) {
 	const on = { onsave: vi.fn(), onclose: vi.fn() };
 	return { ...on, ...render(AutoswapEditor, { props: { auto: auto(), check: check(), locale: 'ru', saving: false, ...on, ...over } }) };

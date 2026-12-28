@@ -4,3 +4,11 @@
 // в 5-секундный лимит. Импорт здесь прогревает трансформацию до запуска
 // тестов файла — повторные импорты берут её из кеша.
 import '$lib/i18n';
+
+// В jsdom нет ResizeObserver, а открытый Dropdown следит им за своим размером.
+// Не vi.stubGlobal: vi.unstubAllGlobals() в тесте снял бы и эту заглушку.
+globalThis.ResizeObserver = class {
+	observe() {}
+	unobserve() {}
+	disconnect() {}
+};

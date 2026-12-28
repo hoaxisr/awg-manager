@@ -81,6 +81,22 @@ describe('SpeedRun', () => {
 		expect(h.start).toHaveBeenCalledTimes(1);
 	});
 
+	it('прервали из другого окна: отдачи нет; начать можно снова', async () => {
+		const { run, over } = await started();
+		speed({ direction: 'download', done: true, cancelled: true });
+		await over;
+		expect(run.error).toBeNull();
+		expect(h.start).toHaveBeenCalledTimes(1);
+
+		void run.start(SERVER);
+		await vi.waitFor(() => expect(run.phase).toBe('download'));
+		h.cancel.mockImplementation(async () => speed({ direction: 'download', done: true, cancelled: true }));
+		await run.stop();
+		await vi.waitFor(() => expect(run.phase).toBe('idle'));
+		void run.start(SERVER);
+		await vi.waitFor(() => expect(h.start).toHaveBeenCalledTimes(3));
+	});
+
 	it('остановили, когда приём уже кончился: отдача не начинается', async () => {
 		const { run, over } = await started();
 		h.cancel.mockImplementation(async () => speed({ direction: 'download', done: true, mbps: 91 }));

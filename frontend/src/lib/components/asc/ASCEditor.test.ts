@@ -1,10 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
 import ASCEditor from './ASCEditor.svelte';
 import type { ASCParamsExtended } from '$lib/types';
-
-vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 
 function params(): ASCParamsExtended {
 	return {

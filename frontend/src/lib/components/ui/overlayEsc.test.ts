@@ -9,12 +9,6 @@ import { createRawSnippet } from 'svelte';
 
 /** Рисует Dropdown, открывает его и отдаёт панель списка. */
 async function openDropdownPanel(): Promise<Element> {
-	// jsdom без ResizeObserver; Dropdown следит им за размером панели.
-	vi.stubGlobal('ResizeObserver', class {
-		observe() {}
-		unobserve() {}
-		disconnect() {}
-	});
 	const dd = render(Dropdown, { props: { options: [{ value: 'a', label: 'a' }], label: 'Выбор' } });
 	await tick();
 	await fireEvent.click(dd.container.querySelector('button')!);
@@ -29,7 +23,6 @@ async function openDropdownPanel(): Promise<Element> {
 // модалку под ним.
 describe('Esc в оверлее внутри модалки', () => {
 	afterEach(() => vi.unstubAllGlobals());
-
 
 	it('открытый Dropdown закрывается сам и не закрывает модалку', async () => {
 		const closeModal = vi.fn();
