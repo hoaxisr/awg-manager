@@ -14,6 +14,8 @@ export interface RouteTarget {
 /** `key` — что угодно, по чему строку узнают после перестановки. */
 export interface RouteRow<K = string> {
 	key: K;
+	/** Место в списке, с единицы, когда показаны не все строки. */
+	n?: number;
 	icons: string[];
 	title: string;
 	note?: string;

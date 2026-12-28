@@ -1977,5 +1977,118 @@
 	"m_firc_tab_settings": "Settings",
 	"m_firc_later": "This part is not ready yet.",
 	"m_firc_proxy_off": "Routing is off. Proxies work only while it is on.",
-	"m_firc_to_routing": "Open Routing"
+	"m_firc_to_routing": "Open Routing",
+	"m_firc_groups_order": "Checked from top to bottom, the first match wins.",
+	"m_firc_search": "Find a site",
+	"m_firc_search_label": "Find a site or a group",
+	"m_firc_search_none": "Nothing found. The search looks at group names and your own sites, not inside ready-made lists.",
+	"m_firc_bulk": "Select several",
+	"m_firc_group_add": "Add group",
+	"m_firc_groups_none": "No groups yet: everything goes as usual.",
+	"m_firc_groups_off": "Routing is off. The groups are listed when it is on.",
+	"m_firc_groups_load": "Could not read the groups",
+	"m_firc_groups_changed": "The groups have changed, the order was not saved. Move it again.",
+	"m_firc_col_group": "Group",
+	"m_firc_col_target": "Where to",
+	"m_firc_group_up": "Group {group}: up",
+	"m_firc_group_down": "Group {group}: down",
+	"m_firc_group_moved": "The group is now {group} of {of}",
+	"m_firc_group_toggle": "Group “{name}”",
+	"m_firc_group_unnamed": "Unnamed",
+	"m_firc_group_empty": "Empty",
+	"m_firc_group_off": "Off",
+	"m_firc_target_block": "Block",
+	"m_firc_block_null": "Placeholder address",
+	"m_firc_block_nxdomain": "No such name",
+	"m_firc_block_refused": "Refused",
+	"m_firc_target_hosts": "Own DNS answers",
+	"m_firc_target_dns": "Own DNS only",
+	"m_firc_target_blackhole": "Drop",
+	"m_firc_live_no_interface": "Not responding",
+	"m_firc_live_dns_down": "DNS is not working",
+	"m_firc_live_not_enabled": "Did not start",
+	"m_firc_live_not_written": "Writing the rules",
+	"m_firc_backup": "Backup",
+	"m_firc_backup_dead": "Backup. {name} is not responding",
+	"m_firc_backups": "Backups: {names}",
+	"m_firc_proxy_note": "Proxy",
+	"m_firc_proxy_nodes": [
+		{
+			"declarations": [
+				"input count",
+				"input total",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Proxy, {count} node of {total} working",
+				"countPlural=*": "Proxy, {count} nodes of {total} working"
+			}
+		}
+	],
+	"m_firc_count_lists": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} list",
+				"countPlural=*": "{count} lists"
+			}
+		}
+	],
+	"m_firc_count_rules": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} own rule",
+				"countPlural=*": "{count} own rules"
+			}
+		}
+	],
+	"m_firc_only": "Selected only: {count}",
+	"m_firc_except": "All but selected: {count}",
+	"m_firc_one_list": "List",
+	"m_firc_count_sites": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} own site",
+				"countPlural=*": "{count} own sites"
+			}
+		}
+	],
+	"m_firc_count_names": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} own name",
+				"countPlural=*": "{count} own names"
+			}
+		}
+	]
 }

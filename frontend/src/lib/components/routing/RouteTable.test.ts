@@ -145,4 +145,13 @@ describe('route table', () => {
 		expect(body()[0].querySelector('.where [data-icon="ban"]')).not.toBeNull();
 		expect(body().map((r) => r.querySelectorAll('.cell.off').length)).toEqual([0, 2]);
 	});
+
+	// Мутации: ссылка без `onopen`; номер по порядку вместо `n`.
+	it('without onopen a title is plain text, and `n` is the number shown', () => {
+		show({ onopen: undefined, rows: [{ ...line('a'), n: 4 }] });
+		expect(screen.queryByRole('button', { name: 'A' })).toBeNull();
+		expect(screen.getByText('A').tagName).toBe('SPAN');
+		expect(screen.getByRole('cell', { name: '4' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: words.up(4) })).toBeTruthy();
+	});
 });

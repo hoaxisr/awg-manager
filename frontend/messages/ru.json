@@ -2027,5 +2027,128 @@
 	"m_firc_tab_settings": "Настройки",
 	"m_firc_later": "Эта часть ещё не готова.",
 	"m_firc_proxy_off": "Маршрутизация выключена. Прокси работают, только когда она включена.",
-	"m_firc_to_routing": "Открыть «Маршрутизацию»"
+	"m_firc_to_routing": "Открыть «Маршрутизацию»",
+	"m_firc_groups_order": "Проверяются сверху вниз, действует первая подходящая.",
+	"m_firc_search": "Найти сайт",
+	"m_firc_search_label": "Найти сайт или группу",
+	"m_firc_search_none": "Ничего не найдено. Поиск смотрит названия групп и свои сайты, внутрь готовых списков не заглядывает.",
+	"m_firc_bulk": "Выбрать несколько",
+	"m_firc_group_add": "Добавить группу",
+	"m_firc_groups_none": "Групп пока нет: всё идёт как обычно.",
+	"m_firc_groups_off": "Маршрутизация выключена. Список групп виден, когда она включена.",
+	"m_firc_groups_load": "Не удалось прочитать группы",
+	"m_firc_groups_changed": "Группы изменились, порядок не записан. Переставьте ещё раз.",
+	"m_firc_col_group": "Группа",
+	"m_firc_col_target": "Куда",
+	"m_firc_group_up": "Группа {group}: выше",
+	"m_firc_group_down": "Группа {group}: ниже",
+	"m_firc_group_moved": "Группа теперь {group} из {of}",
+	"m_firc_group_toggle": "Группа «{name}»",
+	"m_firc_group_unnamed": "Без названия",
+	"m_firc_group_empty": "Пустая",
+	"m_firc_group_off": "Выключена",
+	"m_firc_target_block": "Заблокировать",
+	"m_firc_block_null": "Адрес-заглушка",
+	"m_firc_block_nxdomain": "Нет такого имени",
+	"m_firc_block_refused": "Отказ",
+	"m_firc_target_hosts": "Свои ответы DNS",
+	"m_firc_target_dns": "Только свой DNS",
+	"m_firc_target_blackhole": "Не пропускать",
+	"m_firc_live_no_interface": "Не отвечает",
+	"m_firc_live_dns_down": "DNS не работает",
+	"m_firc_live_not_enabled": "Не включилась",
+	"m_firc_live_not_written": "Правила записываются",
+	"m_firc_backup": "Запасной",
+	"m_firc_backup_dead": "Запасной. {name} не отвечает",
+	"m_firc_backups": "Запасные: {names}",
+	"m_firc_proxy_note": "Прокси",
+	"m_firc_proxy_nodes": [
+		{
+			"declarations": [
+				"input count",
+				"input total",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Прокси, работает {count} узел из {total}",
+				"countPlural=few": "Прокси, работают {count} узла из {total}",
+				"countPlural=many": "Прокси, работают {count} узлов из {total}",
+				"countPlural=*": "Прокси, работают {count} узла из {total}"
+			}
+		}
+	],
+	"m_firc_count_lists": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} список",
+				"countPlural=few": "{count} списка",
+				"countPlural=many": "{count} списков",
+				"countPlural=*": "{count} списка"
+			}
+		}
+	],
+	"m_firc_count_rules": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} своё правило",
+				"countPlural=few": "{count} своих правила",
+				"countPlural=many": "{count} своих правил",
+				"countPlural=*": "{count} своих правила"
+			}
+		}
+	],
+	"m_firc_only": "Только выбранные: {count}",
+	"m_firc_except": "Все, кроме выбранных: {count}",
+	"m_firc_one_list": "Список",
+	"m_firc_count_sites": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} свой сайт",
+				"countPlural=few": "{count} своих сайта",
+				"countPlural=many": "{count} своих сайтов",
+				"countPlural=*": "{count} своих сайта"
+			}
+		}
+	],
+	"m_firc_count_names": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} своё имя",
+				"countPlural=few": "{count} своих имени",
+				"countPlural=many": "{count} своих имён",
+				"countPlural=*": "{count} своих имени"
+			}
+		}
+	]
 }
