@@ -198,6 +198,8 @@ pub enum Unsupported {
     Uuid,
     Cipher,
     SsKey,
+    /// Shadowsocks 2022 keys of a user (`k1:k2`) on a cipher without them.
+    SsIdentity,
     Plugin,
     AlterId,
     Obfs,

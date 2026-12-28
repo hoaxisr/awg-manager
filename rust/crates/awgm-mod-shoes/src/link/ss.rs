@@ -45,7 +45,7 @@ pub(crate) fn from_params(method: &str, password: String, params: &Params) -> Re
     if param(params, "plugin").is_some() {
         return Err(Unsupported::Plugin.into());
     }
-    let cipher = cipher(&method.to_ascii_lowercase(), &password)?;
+    let (cipher, password) = checked(&method.to_ascii_lowercase(), password)?;
     if password.is_empty() {
         return Err(BadLink::Credential.into());
     }
@@ -57,15 +57,21 @@ fn pair(user: &str) -> Result<(String, String), BadLink> {
     Ok((method.to_string(), password.to_string()))
 }
 
-/// A 2022 key of the wrong form would fail the whole configuration.
-fn cipher(method: &str, password: &str) -> Result<&'static str, LinkError> {
+/// The cipher under the engine's name and the password as it reads it. A key of
+/// the wrong form would fail the whole configuration.
+fn checked(method: &str, password: String) -> Result<(&'static str, String), LinkError> {
     for (plain, blake3, key_len) in CIPHERS {
         if method == plain {
-            return Ok(plain);
+            return Ok((plain, password));
         }
         if method == blake3 {
-            let sound = STANDARD.decode(password).is_ok_and(|key| key.len() == key_len);
-            return if sound { Ok(blake3) } else { Err(Unsupported::SsKey.into()) };
+            // `k1:k2` is a server's key and a user's on it.
+            if password.contains(':') && !blake3.contains("aes") {
+                return Err(Unsupported::SsIdentity.into());
+            }
+            let key = |text| b64(text).filter(|k| k.len() == key_len).map(|k| STANDARD.encode(k));
+            let keys: Option<Vec<String>> = password.split(':').map(key).collect();
+            return Ok((blake3, keys.ok_or(Unsupported::SsKey)?.join(":")));
         }
     }
     Err(Unsupported::Cipher.into())

@@ -120,6 +120,23 @@ fn shadowsocks_in_three_spellings() {
 }
 
 #[test]
+fn a_shadowsocks_2022_key_is_written_as_the_engine_reads_it() {
+    let key = |n: u8, len: usize| STANDARD.encode(vec![n; len]);
+    let (server, user) = (key(0xff, 32), key(0xfb, 32));
+    let loose = |k: &str| k.trim_end_matches('=').replace('/', "_").replace('+', "-");
+    let link = |keys: &str| parse(&format!("ss://2022-blake3-aes-256-gcm:{}@h:1", keys.replace('+', "%2B")));
+    let password = |keys: &str| match link(keys).unwrap().proto {
+        Proto::Shadowsocks(s) => s.password.expose().to_string(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(password(&loose(&user)), user);
+    assert_eq!(password(&format!("{}:{}", loose(&server), loose(&user))), format!("{server}:{user}"));
+    for bad in [format!("{server}:{}", key(1, 16)), format!("{}:{user}", key(1, 16)), format!("{server}:")] {
+        assert_eq!(link(&bad), Err(Unsupported::SsKey.into()));
+    }
+}
+
+#[test]
 fn shadowsocks_refusals() {
     for (link, error) in [
         ("ss://rc4-md5:p@h:1", LinkError::from(Unsupported::Cipher)),
@@ -127,6 +144,7 @@ fn shadowsocks_refusals() {
         ("ss://aes-256-gcm:p@h:1/?plugin=obfs-local%3Bobfs%3Dhttp", Unsupported::Plugin.into()),
         ("ss://2022-blake3-aes-256-gcm:c2hvcnQ=@h:1", Unsupported::SsKey.into()),
         ("ss://2022-blake3-aes-256-gcm:a%3Ab@h:1", Unsupported::SsKey.into()),
+        ("ss://2022-blake3-chacha20-poly1305:a%3Ab@h:1", Unsupported::SsIdentity.into()),
         ("ss://aes-256-gcm:@h:1", BadLink::Credential.into()),
         ("ss://aes-256-gcm:p@h", BadLink::Port.into()),
         ("ss://!!!@h:1", BadLink::Base64.into()),
