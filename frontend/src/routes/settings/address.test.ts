@@ -86,8 +86,8 @@ beforeEach(() => {
 		keendns: { configured: true, name: 'example.keenetic.pro' },
 		items: [],
 		foreign: [
-			{ name: 'panel', upstream: 'http://192.168.1.1:2222' },
-			{ name: 'nas', upstream: 'http://192.168.1.9:2222' },
+			{ name: 'panel', upstream: 'http://192.168.1.1:2222', public: false },
+			{ name: 'nas', upstream: 'http://192.168.1.9:2222', public: true },
 		],
 	});
 });

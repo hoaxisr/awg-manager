@@ -67,7 +67,7 @@ fn publications_out(modules: &Modules, o: Overview) -> Json<serde_json::Value> {
         v["routes"] = routes.collect();
         v
     });
-    let foreign = o.foreign.into_iter().map(|f| serde_json::json!({ "name": f.name, "upstream": f.upstream }));
+    let foreign = o.foreign.into_iter().map(|f| serde_json::json!({ "name": f.name, "upstream": f.upstream, "public": f.public }));
     let mut v = serde_json::json!({ "keendns": keendns, "items": items.collect::<Vec<_>>(), "foreign": foreign.collect::<Vec<_>>() });
     if let Some(p) = panel {
         v["panel"] = p;

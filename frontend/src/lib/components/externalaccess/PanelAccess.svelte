@@ -3,7 +3,7 @@
 	import { removePublication, type Publications } from '$lib/api/externalAccess';
 	import { Button } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
-	import { foreignHost, leadsToPanel } from '$lib/utils/keendns';
+	import { foreignHost, opensPanel } from '$lib/utils/keendns';
 	import AccessAddress from './AccessAddress.svelte';
 	import AccessNotice from './AccessNotice.svelte';
 	import AccessStatus from './AccessStatus.svelte';
@@ -30,7 +30,7 @@
 	const host = $derived(panel?.fqdn ?? panel?.name ?? '');
 	/** Роутер не прочитан — про имя KeenDNS сказать нечего. */
 	const noDns = $derived(!names.error && !names.keendns.configured);
-	const manual = $derived(panel ? [] : leadsToPanel(names, addresses));
+	const manual = $derived(panel ? [] : opensPanel(names, addresses));
 	const columns = $derived([m.extaccess_col_address(), m.extaccess_col_state(), '']);
 
 	let ask = $state<'open' | 'disconnect' | null>(null);

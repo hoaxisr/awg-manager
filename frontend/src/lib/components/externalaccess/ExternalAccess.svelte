@@ -5,7 +5,7 @@
 	import { LoadError, LoadingSpinner } from '$lib/components/layout';
 	import { Button, type StatusDotVariant } from '$lib/components/ui';
 	import { modules } from '$lib/stores/modules';
-	import { foreignHost, leadsToPanel, upstreamAddress } from '$lib/utils/keendns';
+	import { foreignHost, opensPanel, upstreamAddress } from '$lib/utils/keendns';
 	import AccessAddress from './AccessAddress.svelte';
 	import AccessNotice from './AccessNotice.svelte';
 	import AccessStatus from './AccessStatus.svelte';
@@ -31,8 +31,8 @@
 	const read = $derived(names !== null && !names.error);
 	const noDns = $derived(read && !names!.keendns.configured);
 	const addresses = $derived(access.listen.data?.addresses ?? []);
-	/** Записи, ведущие на панель, — в её разделе, пока своего имени у неё нет. */
-	const manual = $derived(names && !names.panel ? leadsToPanel(names, addresses) : []);
+	/** Записи, открывающие панель из интернета, — в её разделе, пока своего имени у неё нет. */
+	const manual = $derived(names && !names.panel ? opensPanel(names, addresses) : []);
 	const foreign = $derived(read && !noDns ? names!.foreign.filter((f) => !manual.includes(f)) : []);
 	const empty = $derived(access.ports.data?.length === 0 && read && items.length === 0);
 	const listenSettled = $derived(!!access.listen.data || !!access.listen.error);
@@ -164,11 +164,12 @@
 	<section class="kv-section">
 		<h2 class="kv-title">{m.extaccess_foreign_title()}</h2>
 		<p class="kv-desc">{m.extaccess_foreign_desc()}</p>
-		<AccessTable columns={[m.extaccess_col_address(), m.extaccess_col_target()]}>
+		<AccessTable columns={[m.extaccess_col_address(), m.extaccess_col_target(), m.extaccess_col_from()]}>
 			{#each foreign as row (row.name)}
 				<tr>
 					<td><AccessAddress text={foreignHost(names!, row.name)} /></td>
 					<td><AccessAddress text={upstreamAddress(row.upstream)} /></td>
+					<td>{row.public ? m.extaccess_from_internet() : m.extaccess_from_home()}</td>
 				</tr>
 			{/each}
 		</AccessTable>

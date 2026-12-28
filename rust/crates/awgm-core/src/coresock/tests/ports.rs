@@ -160,14 +160,14 @@ async fn coresock_publications() {
 #[tokio::test]
 async fn panel_publications_list_apply_unpublish() {
     let c = cx_publications().await;
-    let nas = json!({"upstream": {"proto": "http", "upstream": "192.168.0.1", "port": "2222"}});
+    let nas = json!({"upstream": {"proto": "http", "upstream": "192.168.0.1", "port": "2222"}, "security-level": {"public": true}});
     c.f.proxies(|p| drop(p.insert("nas".into(), nas.clone())));
     assert_eq!(c.call("PUT", "/publications/cloud", "hello", route_body("/a")).await.0, 200);
     let route = json!({"pathPrefix": "/a", "module": "hello", "title": {"ru": "П", "en": "H"}, "running": false});
     let page = json!({
         "keendns": {"configured": true, "name": "h.keenetic.pro", "mode": "cloud", "ssl": false},
         "items": [{"name": "cloud", "fqdn": "cloud.h.keenetic.pro", "state": "applied", "routes": [route]}],
-        "foreign": [{"name": "nas", "upstream": "http://192.168.0.1:2222"}],
+        "foreign": [{"name": "nas", "upstream": "http://192.168.0.1:2222", "public": true}],
     });
     assert_eq!(c.panel("GET", "/api/publications").await, (200, page.clone()));
     c.f.proxies(|p| drop(p.remove("cloud")));

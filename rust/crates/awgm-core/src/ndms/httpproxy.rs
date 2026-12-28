@@ -17,6 +17,12 @@ pub struct Record {
     pub raw: Value,
 }
 
+impl Record {
+    pub fn public(&self) -> bool {
+        self.raw["security-level"]["public"] == true
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeenDns {
     /// `booked.domain`.
