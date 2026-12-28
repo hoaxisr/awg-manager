@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::proton::{ProtonImportRequest, PublicProtonAccount};
 use crate::proton_http;
-use crate::secret_body::secret_body;
+use awgm_proto::body::secret as secret_body;
 use super::{require_ready, parse_optional_body, parse_optional_route};
 use super::st::St;
 use super::ops::spawn_proton_op;
