@@ -30,10 +30,13 @@
 	const columns = $derived([m.extaccess_col_address(), m.extaccess_col_state(), '']);
 
 	let ask = $state<'open' | 'disconnect' | null>(null);
-	const close = () => (ask = null);
+	/** Каждое окно закрывает только себя: ответ на отключение приходит и после того, как открыли другое. */
+	const close = (which: typeof ask) => {
+		if (ask === which) ask = null;
+	};
 	// Имя сняли в другой вкладке: заведут снова — вопрос сам не всплывёт.
 	$effect(() => {
-		if (!panel && ask === 'disconnect') close();
+		if (!panel) close('disconnect');
 	});
 </script>
 
@@ -84,14 +87,14 @@
 {/if}
 
 {#if ask === 'open'}
-	<OpenPanelModal domain={names.keendns.name} {component} {reload} onClose={close} />
+	<OpenPanelModal domain={names.keendns.name} {component} {reload} onClose={() => close('open')} />
 {:else if ask === 'disconnect' && panel}
 	<DisconnectModal
 		title={m.extaccess_disconnect_title({ address: host })}
 		message={m.extaccess_panel_disconnect_text()}
 		send={() => removePublication(panel.name)}
 		{reload}
-		onClose={close}
+		onClose={() => close('disconnect')}
 	>
 		{#if host.toLowerCase() === location.hostname}
 			<AccessNotice title={m.extaccess_panel_here_title()} text={m.extaccess_panel_here_text()} />

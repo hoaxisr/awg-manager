@@ -135,6 +135,20 @@ describe('состояние', () => {
 		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 
+	it('a late answer to disconnecting does not close the other question', async () => {
+		let done!: () => void;
+		api.removePublication.mockReturnValue(new Promise<void>((r) => (done = r)));
+		const { rerender } = show(own());
+		await fireEvent.click(screen.getByRole('button', { name: 'Отключить' }));
+		await fireEvent.click(dialog().getByRole('button', { name: 'Отключить' }));
+		await rerender({ names: names() });
+		await fireEvent.click(screen.getByRole('button', { name: 'Открыть доступ' }));
+		done();
+		await settled();
+		expect(reload).toHaveBeenCalledTimes(1);
+		expect(field()).toBeTruthy();
+	});
+
 	it('warns when disconnecting the address of this page', async () => {
 		show(own({ fqdn: location.hostname.toUpperCase() }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Отключить' }));
