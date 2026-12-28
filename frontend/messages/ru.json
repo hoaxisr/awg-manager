@@ -622,6 +622,74 @@
 	"dns_known": "Этот сервер уже есть",
 	"dns_plain": "Обычный DNS: провайдер может подменять его ответы, и заблокированные сайты тогда не откроются",
 	"route_drag": "Перетащите, чтобы изменить порядок",
+	"audience_title": "Для кого",
+	"audience_all": "Все",
+	"audience_only": "Только эти",
+	"audience_except": "Все, кроме",
+	"audience_search": "Имя, адрес или MAC",
+	"audience_offline": "Не в сети",
+	"audience_new_in": "Новые устройства тоже пойдут через группу.",
+	"audience_new_out": "Новые устройства через группу не пойдут.",
+	"audience_none": "Отметьте хотя бы одно устройство.",
+	"audience_by_policy": "Выбрать по политике доступа",
+	"audience_policies": "Политики доступа",
+	"audience_policy": "Политика «{name}»",
+	"audience_by_address": "Добавить адрес вручную",
+	"audience_address": "Адрес, подсеть или MAC",
+	"audience_address_bad": "Проверьте адрес. Подойдут 192.168.1.5, 192.168.1.0/24 или aa:bb:cc:dd:ee:ff",
+	"audience_every": "Все устройства",
+	"audience_only_mixed": "Только выбранные: {count}",
+	"audience_except_mixed": "Все, кроме выбранных: {count}",
+	"audience_devices": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} устройство",
+				"countPlural=few": "{count} устройства",
+				"countPlural=many": "{count} устройств",
+				"countPlural=*": "{count} устройства"
+			}
+		}
+	],
+	"audience_only_count": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Только {count} устройство",
+				"countPlural=few": "Только {count} устройства",
+				"countPlural=many": "Только {count} устройств",
+				"countPlural=*": "Только {count} устройства"
+			}
+		}
+	],
+	"audience_except_count": [
+		{
+			"declarations": [
+				"input count"
+			],
+			"selectors": [
+				"count"
+			],
+			"match": {
+				"count=1": "Все устройства, кроме одного",
+				"count=2": "Все устройства, кроме двух",
+				"count=3": "Все устройства, кроме трёх",
+				"count=*": "Все устройства, кроме {count}"
+			}
+		}
+	],
 	"dns_max": "Больше {max} серверов добавить нельзя",
 	"icon_pick": "Выбрать значок",
 	"icons_search": "Найти значок",
