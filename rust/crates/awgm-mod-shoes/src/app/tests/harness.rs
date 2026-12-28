@@ -161,6 +161,11 @@ impl H {
             .expect("json")
     }
 
+    /// Выборы, которые shoes получил при запуске.
+    pub(super) fn given(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.path("given")).expect("a file")).expect("json")
+    }
+
     pub(super) fn yaml(&self) -> String {
         std::fs::read_to_string(self.path("run/shoes.yaml")).expect("a configuration")
     }

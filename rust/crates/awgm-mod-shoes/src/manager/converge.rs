@@ -81,21 +81,20 @@ impl Manager {
             Ok(tunnels) => tunnels,
             Err(e) => return self.problem("shoes.core", e),
         };
-        let links: BTreeMap<TunnelId, String> = tunnels
-            .into_iter()
-            .filter_map(|t| Some((t.id, t.link?.kernel)))
-            .collect();
+        let links = links(tunnels);
         let iface = match iface {
             Ok(iface) => iface,
             Err(e) => return self.problem("shoes.ndms", e),
         };
-        let model = self.store.get().model.clone();
-        self.unavailable = model
+        let data = self.store.get().clone();
+        self.unavailable = data
             .tunnels()
             .into_iter()
             .filter(|id| !links.contains_key(id))
             .collect();
+        let model = data.model.clone();
         let config = match model.engine_config(
+            &data.proxies,
             &links,
             &iface.kernel,
             &self.run_dir,
@@ -143,10 +142,7 @@ impl Manager {
         let supervisor = self.supervisor.as_mut().expect("made above");
         // A running shoes has its own copy, which a restart of it reads again.
         if supervisor.id().is_none()
-            && let Err(e) = write_choices(
-                &ConfigFile::in_dir(&self.run_dir).selections(),
-                &self.store.get().choices,
-            )
+            && let Err(e) = write_choices(&ConfigFile::in_dir(&self.run_dir).selections(), &self.store.get())
         {
             return self.problem("shoes.config", e);
         }

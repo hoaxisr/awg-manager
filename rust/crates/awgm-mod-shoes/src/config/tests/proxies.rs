@@ -73,6 +73,32 @@ fn a_proxy_without_a_node_leads_nowhere() {
     assert!(yaml.contains(group), "{yaml}");
 }
 
+// B34, B71: one order for both, and an id that is the tag of a tunnel too is
+// still the proxy. Mutations: the prefix of a tunnel for a proxy; an unknown one
+// taken: red.
+#[test]
+fn a_proxy_is_a_target_and_a_member() {
+    let of = |id: &str| ProxyGroup { id: id.to_owned(), ..proxy(GroupKind::Selector, Vec::new()) };
+    let named = |id: &str| GroupMember::Proxy(id.to_owned());
+    let mut config = with_groups(vec![Group {
+        members: vec![named("t-work"), GroupMember::Tunnel("t-work".to_owned()), named("p1")],
+        ..group("g", GroupKind::Fallback, &[])
+    }]);
+    config.proxies = vec![of("p1"), of("t-work")];
+    config.rules[3].target = Target::Proxy("t-work".to_owned());
+    config.fallback = Target::Proxy("p1".to_owned());
+    let yaml = render(&config).expect("renders");
+    let members = "    - chain: \"px.t-work\"\n    - chain: \"via.t-work\"\n    - chain: \"px.p1\"\n\n";
+    assert!(yaml.contains(&format!("  close_on_failure: true\n  client_chains:\n{members}")), "{yaml}");
+    assert!(yaml.contains("\"example.org\"]}\n      client_chain: \"px.t-work\"\n"), "{yaml}");
+    assert!(yaml.ends_with("{any_destination: true}\n      client_chain: \"px.p1\"\n"), "{yaml}");
+    config.proxies.pop();
+    let unknown = ConfigError::UnknownProxy { id: "t-work".to_owned() };
+    assert_eq!(error(&config), unknown);
+    config.groups.clear();
+    assert_eq!(error(&config), unknown);
+}
+
 #[test]
 fn refused_proxies() {
     let one = || proxy(GroupKind::Selector, vec![node("k", "trojan://p@h.example")]);

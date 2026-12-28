@@ -100,13 +100,12 @@ fn b72_a_node_is_its_source_and_its_name() {
     assert_eq!(key, "7fb1f69aea0e");
 }
 
-// B34, B72: a selector chooses among tunnels and proxies, and a proxy is
-// never direct.
+// B34, B72: a selector chooses among tunnels and proxies.
 #[test]
-fn b72_a_proxy_in_a_group_and_as_a_target() {
+fn b72_a_proxy_is_a_choice() {
     let groups = json!([{"tag": "auto", "kind": "selector",
                          "members": [{"proxy": "p1"}, {"tunnel": "t-aaaaaa"}, {"proxy": "p2"}]}]);
-    let model = model(json!({"groups": groups, "fallback": {"proxy": "p1"}}));
+    let model = model(json!({"groups": groups}));
     let proxy = |id: &str| Member::Proxy(id.to_owned());
     let chosen = |member: Member| BTreeMap::from([("auto".to_owned(), member)]);
     assert_eq!(model.choices(&BTreeMap::new()), chosen(proxy("p1")));
@@ -114,5 +113,4 @@ fn b72_a_proxy_in_a_group_and_as_a_target() {
     assert_eq!(model.choices(&chosen(proxy("p3"))), chosen(proxy("p1")));
     assert_eq!(model.tunnels().len(), 1);
     assert_eq!((proxy("p1").engine_name(), proxy("p1").to_string()), ("px.p1".to_owned(), "p1".to_owned()));
-    assert_eq!(build(&model, &[]).expect("builds").fallback, Target::Block);
 }
