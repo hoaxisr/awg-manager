@@ -126,8 +126,7 @@ pub(super) fn cidrs(index: usize, values: &[String]) -> Result<Vec<String>, Conf
 
 /// `{key: ["a", "b"]}`.
 pub(super) fn leaf(key: &str, values: &[String]) -> String {
-    let values: Vec<String> = values.iter().map(|value| quoted(value)).collect();
-    format!("{{{key}: [{}]}}", values.join(", "))
+    format!("{{{key}: {}}}", list(values))
 }
 
 /// One expression as is; several under `all` or `any`.

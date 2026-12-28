@@ -39,6 +39,7 @@ pub(super) fn minimal() -> EngineConfig {
             suppress_https: false,
         },
         tunnels: Vec::new(),
+        proxies: Vec::new(),
         groups: Vec::new(),
         rules: Vec::new(),
         fallback: Target::Direct,
