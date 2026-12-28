@@ -49,6 +49,7 @@
                 <TabBadge
                     badge={(current?.badge ?? tab.badge)!}
                     tone={current?.badgeTone ?? tab.badgeTone}
+                    label={current?.badgeLabel ?? tab.badgeLabel}
                     onActive={selected}
                 />
             {/if}
@@ -75,6 +76,7 @@
             <TabBadge
                 badge={(leaf?.badge ?? tab.badge)!}
                 tone={leaf?.badgeTone ?? tab.badgeTone}
+                label={leaf?.badgeLabel ?? tab.badgeLabel}
                 onActive={selected}
             />
         {/if}

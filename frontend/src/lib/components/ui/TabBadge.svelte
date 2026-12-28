@@ -4,11 +4,12 @@
     interface Props {
         badge: number | string;
         tone?: TabBadgeTone;
+        label?: string;
         // Accent fill — set on the badge of the selected tab chip.
         onActive?: boolean;
     }
 
-    let { badge, tone, onActive = false }: Props = $props();
+    let { badge, tone, label, onActive = false }: Props = $props();
 </script>
 
 <span
@@ -17,6 +18,9 @@
     class:warning={tone === 'warning'}
     class:muted={tone === 'muted'}
     class:on-active={onActive}
+    role={label ? 'img' : undefined}
+    aria-label={label}
+    title={label}
 >{badge}</span>
 
 <style>
