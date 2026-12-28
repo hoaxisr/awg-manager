@@ -426,9 +426,11 @@ tunnel interfaces that already exist, and never passes through the module itself
   `owned` (the interface, the routes and the time servers, B50, B51, B68) and
   `choices` (the selectors, B34). A group and a rule set may have a `title`, the name the user reads: 1-64
   characters, none of them a control one, and no key when there is none; the
-  spaces around it are taken off. It is
-  not in the configuration of shoes, so changing it alone does not touch shoes
-  (B10); the tag stays the name in the model, in the API and in shoes. A tunnel
+  spaces around it are taken off. A group may have an `icon`, the name of the
+  picture the page shows: 1-32 characters of `a-z`, `0-9` and `-`, and no key
+  when there is none; the module does not know which names have a picture.
+  Neither is in the configuration of shoes, so changing them alone does not touch
+  shoes (B10); the tag stays the name in the model, in the API and in shoes. A tunnel
   is named by its core id. A target is `direct`, `block`, a tunnel or a group; a
   rule set names the tunnel its list is downloaded through, or none. Defaults: no
   rules, groups, sets or rewrites, everything direct, the upstreams
@@ -443,7 +445,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   B19. `PUT` is refused with 400 and the file is not written when a field is
   unknown, a tunnel id is malformed, a tunnel is neither known to the core nor
   already in the stored model, a rule names a missing group or rule set, a tag is
-  repeated, a title is empty, too long or has a control character (B41), the configuration does not render, or `shoes check` refuses it (when
+  repeated, a title is empty, too long or has a control character, an icon is not a name (B41), the configuration does not render, or `shoes check` refuses it (when
   the binary is ready). A stored tunnel that the user has deleted since stays
   valid (B47).
 
@@ -458,6 +460,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   | a wrong value or an unknown rule set in a condition | `rules[i].domains`, `.domainSuffixes`, `.ipCidrs`, `.sources`, `.ruleSets` |
   | a group without members, a member twice, a wrong or taken tag | `groups[i]`, of two with one tag the later |
   | a title | `groups[i].title`, `ruleSets[i].title` |
+  | an icon | `groups[i].icon` |
   | a tag or a URL of a rule set, two ways to fetch one URL (B48) | `ruleSets[i]` |
   | a short interval while lists are kept (B56) | `ruleSets[i].updateInterval` |
   | no upstream, one that is not a DNS server URL, an encrypted one by an IPv6 address (B67) | `dnsServers` |
