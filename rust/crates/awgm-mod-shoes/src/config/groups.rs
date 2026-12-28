@@ -14,6 +14,32 @@ pub(super) fn group_name(tag: &str) -> String {
     format!("{GROUP_PREFIX}{tag}")
 }
 
+pub(super) fn proxy_name(id: &str) -> String {
+    format!("{PROXY_PREFIX}{id}")
+}
+
+/// What a rule or a group can name.
+#[derive(Default)]
+pub(super) struct Known<'a> {
+    pub(super) tunnels: Vec<&'a str>,
+    pub(super) proxies: Vec<&'a str>,
+    pub(super) groups: Vec<&'a str>,
+}
+
+impl Known<'_> {
+    /// The shoes group of a tunnel.
+    pub(super) fn tunnel(&self, tag: &str) -> Result<String, ConfigError> {
+        let known = self.tunnels.contains(&tag);
+        known.then(|| group_name(tag)).ok_or_else(|| ConfigError::UnknownTunnel { tag: tag.to_owned() })
+    }
+
+    /// The shoes group of a proxy.
+    pub(super) fn proxy(&self, id: &str) -> Result<String, ConfigError> {
+        let known = self.proxies.contains(&id);
+        known.then(|| proxy_name(id)).ok_or_else(|| ConfigError::UnknownProxy { id: id.to_owned() })
+    }
+}
+
 /// 1-32 of `A-Z a-z 0-9 - _`: no dot, so that no name with a prefix is a tag.
 pub(crate) fn valid_tag(tag: &str) -> bool {
     let known = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
@@ -35,26 +61,25 @@ pub(super) fn new_tag(tag: &str, taken: &[&str]) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// The shoes group of a user's group: the `via.<tag>` groups of its members.
-pub(super) fn client_group(group: &Group, tunnels: &[&str]) -> Result<String, ConfigError> {
+/// The shoes group of a user's group: the groups of its members.
+pub(super) fn client_group(group: &Group, known: &Known) -> Result<String, ConfigError> {
     let tag = || group.tag.clone();
     if group.members.is_empty() {
         return Err(ConfigError::EmptyGroup { tag: tag() });
     }
     let mut members = String::new();
     for (index, member) in group.members.iter().enumerate() {
-        if !tunnels.contains(&member.as_str()) {
-            return Err(ConfigError::UnknownTunnel {
-                tag: member.clone(),
-            });
-        }
+        let (name, own) = match member {
+            GroupMember::Tunnel(tag) => (known.tunnel(tag)?, tag),
+            GroupMember::Proxy(id) => (known.proxy(id)?, id),
+        };
         if group.members[..index].contains(member) {
             return Err(ConfigError::DuplicateGroupMember {
                 group: tag(),
-                tag: member.clone(),
+                tag: own.clone(),
             });
         }
-        writeln!(members, "    - chain: {}", quoted(&group_name(member))).expect("String");
+        writeln!(members, "    - chain: {}", quoted(&name)).expect("String");
     }
     Ok(client_group_of(&group.tag, Some(group.kind), &members))
 }

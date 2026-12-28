@@ -116,6 +116,26 @@ export function apiFor(module: string) {
 			coreFetch<T>(base + p, { method: 'POST', body, keepalive: o?.keepalive }),
 		put: <T>(p: string, body?: unknown) => coreFetch<T>(base + p, { method: 'PUT', body }),
 		del: <T>(p: string) => coreFetch<T>(base + p, { method: 'DELETE' }),
+		/**
+		 * Поток событий. Сам не переподключается (браузер делал бы это без срока): на обрыве закрывает
+		 * и зовёт `onend`. Возвращает снятие.
+		 */
+		sse(p: string, events: readonly string[], on: (event: string, data: unknown) => void, onend?: () => void): () => void {
+			const source = new EventSource(base + p);
+			for (const name of events)
+				source.addEventListener(name, (e) => {
+					try {
+						on(name, JSON.parse((e as MessageEvent<string>).data));
+					} catch (error) {
+						if (!(error instanceof SyntaxError)) throw error;
+					}
+				});
+			source.onerror = () => {
+				source.close();
+				onend?.();
+			};
+			return () => source.close();
+		},
 		/** Билет одноразовый: на каждое соединение — новый. */
 		async ws(p: string): Promise<WebSocket> {
 			const { ticket } = await coreFetch<{ ticket: string }>('/api/auth/ticket', { method: 'POST' });

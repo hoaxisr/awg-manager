@@ -199,15 +199,14 @@ fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8], want: u32, steps: &[Ste
     Ok((state, true))
 }
 
-/// Текст serde без процитированного значения: отказ идёт в журнал, а в файлах лежат ключи и пароли.
-/// Имя неизвестного поля остаётся.
+/// Текст serde без процитированной строки: отказ идёт в журнал, а в файлах лежат ключи и пароли.
+/// Имя неизвестного поля и неизвестное слово перечисления остаются: это не секреты, а что править.
 fn without_values(mut msg: String) -> String {
-    for (before, after) in [("string \"", "\", expected"), ("unknown variant `", "`, expected")] {
-        if let (Some(from), Some(to)) = (msg.find(before), msg.rfind(after))
-            && from + before.len() <= to
-        {
-            msg.replace_range(from + before.len()..to, "…");
-        }
+    const BEFORE: &str = "string \"";
+    if let (Some(from), Some(to)) = (msg.find(BEFORE), msg.rfind("\", expected"))
+        && from + BEFORE.len() <= to
+    {
+        msg.replace_range(from + BEFORE.len()..to, "…");
     }
     msg
 }

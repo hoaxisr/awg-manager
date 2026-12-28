@@ -1,8 +1,9 @@
 //! A proxy as the API answers it. No field here holds a secret, and none can:
 //! [`Secret`](crate::config::Secret) does not serialize.
 
+use super::engine_proxy::usable;
 use super::*;
-use crate::link::{LinkError, Note, Unsupported, node_key, scheme_of};
+use crate::link::{Note, Unsupported, node_key, scheme_of};
 use crate::sub::{Entry, Item, Rule, Usage};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -79,15 +80,16 @@ pub struct NodeView {
 #[serde(untagged)]
 pub enum Reason {
     Unsupported(Unsupported),
-    /// `bad_link`.
+    /// `bad_link`, or `fake_range`: its address is one of Fake DNS.
     Broken(&'static str),
 }
 
 pub fn view(model: &Model, proxy: &ProxyModel, seen: &Seen) -> ProxyView {
     let sources = proxy.sources.iter();
+    let fake = model.fake_ip.ranges();
     let nodes: Vec<NodeView> = sources
         .clone()
-        .flat_map(|source| source.nodes.iter().map(|entry| node(proxy, &source.id, entry)))
+        .flat_map(|source| source.nodes.iter().map(|entry| node(proxy, &source.id, entry, &fake)))
         .collect();
     ProxyView {
         id: proxy.id.clone(),
@@ -118,16 +120,15 @@ pub fn view(model: &Model, proxy: &ProxyModel, seen: &Seen) -> ProxyView {
     }
 }
 
-fn node(proxy: &ProxyModel, source: &str, entry: &Entry) -> NodeView {
+fn node(proxy: &ProxyModel, source: &str, entry: &Entry, fake: &[Net]) -> NodeView {
     let key = node_key(source, &entry.name);
     let protocol = match &entry.item {
         Item::Link(link) => scheme_of(link).map(|(scheme, _)| scheme.to_owned()),
         Item::Clash(clash) => clash["type"].as_str().map(str::to_ascii_lowercase),
     };
-    let (server, unsupported, notes) = match entry.item.node() {
+    let (server, unsupported, notes) = match usable(entry, fake) {
         Ok(spec) => (Some(spec.host), None, spec.notes),
-        Err(LinkError::Unsupported(what)) => (None, Some(Reason::Unsupported(what)), Vec::new()),
-        Err(LinkError::Bad(_) | LinkError::UnknownScheme) => (None, Some(Reason::Broken("bad_link")), Vec::new()),
+        Err(reason) => (None, Some(reason), Vec::new()),
     };
     NodeView {
         enabled: !proxy.disabled.contains(&key),

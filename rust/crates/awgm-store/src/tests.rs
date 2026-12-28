@@ -301,7 +301,8 @@ async fn storage_refusals_quote_no_value() {
         let e = load_upgrading::<Third>(p.clone(), &STEPS, no_warn).err().unwrap().to_string();
         assert!(e.contains("invalid type: string \"…\", expected u32") && !e.contains("cret"), "{e}");
     }
-    assert_eq!(without_values("unknown variant `s3cret`, expected `a` or `b`".into()), "unknown variant `…`, expected `a` or `b`");
+    let word = "unknown variant `bogus`, expected `a` or `b`";
+    assert_eq!(without_values(word.into()), word);
 }
 
 /// Сериализация отказывает, когда `poison`: ошибка кодирования, а не диска.

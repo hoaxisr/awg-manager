@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::config::{
-    Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, Rewrite, Rule, RuleSet,
+    Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, GroupMember, Rewrite, Rule, RuleSet,
     RuleSetFormat, Secret, Target, Tun, Tunnel, render_placed, valid_tag, valid_url,
 };
 
@@ -20,11 +20,17 @@ fn seconds(interval: &str) -> Option<u64> {
     number.parse::<u64>().ok()?.checked_mul(factor)
 }
 
+/// The kernel name of every tunnel that has a link.
+pub fn links(tunnels: Vec<awgm_proto::tunnel::Tunnel>) -> BTreeMap<TunnelId, String> {
+    let named = |t: awgm_proto::tunnel::Tunnel| Some((t.id, t.link?.kernel));
+    tunnels.into_iter().filter_map(named).collect()
+}
+
 impl Model {
-    /// The configuration shoes gets. `links` has the kernel name of every
-    /// tunnel that has one.
+    /// The configuration shoes gets with these proxies and [`links`].
     pub fn engine_config(
         &self,
+        proxies: &[ProxyModel],
         links: &BTreeMap<TunnelId, String>,
         device: &str,
         run_dir: &Path,
@@ -115,8 +121,7 @@ impl Model {
             TargetModel::Block => Target::Block,
             TargetModel::Tunnel(id) => Target::Tunnel(id.to_string()),
             TargetModel::Group(tag) => Target::Group(tag.clone()),
-            // The nodes are not in the configuration yet; never direct (B47).
-            TargetModel::Proxy(_) => Target::Block,
+            TargetModel::Proxy(id) => Target::Proxy(id.clone()),
         };
         let mut rules = Vec::new();
         for (index, rule) in self.rules.iter().enumerate() {
@@ -142,6 +147,11 @@ impl Model {
                 target: target(&rule.target),
             });
         }
+        let member = |member: &Member| match member {
+            Member::Tunnel(id) => GroupMember::Tunnel(id.to_string()),
+            Member::Proxy(id) => GroupMember::Proxy(id.clone()),
+        };
+        let fake = self.fake_ip.ranges();
         let rule_cache_dir = self.cache_dir(data_dir)?;
         let config = EngineConfig {
             tun: Tun {
@@ -171,7 +181,7 @@ impl Model {
                     tag: id.to_string(),
                 })
                 .collect(),
-            proxies: Vec::new(),
+            proxies: proxies.iter().map(|proxy| proxy.engine_group(links, &fake)).collect(),
             groups: self
                 .groups
                 .iter()
@@ -182,7 +192,7 @@ impl Model {
                         GroupKindModel::UrlTest => GroupKind::UrlTest,
                         GroupKindModel::Fallback => GroupKind::Fallback,
                     },
-                    members: group.tunnels().map(TunnelId::to_string).collect(),
+                    members: group.members.iter().map(member).collect(),
                 })
                 .collect(),
             rules,

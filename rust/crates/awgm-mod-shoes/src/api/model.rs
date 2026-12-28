@@ -4,7 +4,7 @@ use super::*;
 use awgm_store::Changed;
 
 use crate::config::{Secret, render};
-use crate::data::{Invalid, Model};
+use crate::data::{Invalid, Model, links};
 use crate::process::{CheckError, ConfigFile, LaunchSpec};
 
 pub(super) async fn get(State(st): State<St>) -> Json<Model> {
@@ -58,7 +58,8 @@ fn refused(e: Invalid) -> Fail {
 
 async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
     let known = st.core.tunnels().await.map_err(from_core)?;
-    let stored = st.store.get().model.tunnels();
+    let data = st.store.get().clone();
+    let stored = data.model.tunnels();
     for (field, member) in model.named() {
         if let Member::Tunnel(id) = member
             && !stored.contains(&id)
@@ -67,11 +68,13 @@ async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
             return Err(refused(Invalid::at(field, format!("there is no tunnel {id}"))));
         }
     }
+    data.knows_proxies(model).map_err(refused)?;
     let _turn = st.validating.lock().await;
     let dir = st.run_dir.join("validate");
     let config = model
         .engine_config(
-            &BTreeMap::new(),
+            &data.proxies,
+            &links(known),
             "opkgtun0",
             &dir,
             &st.data_dir,

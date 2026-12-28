@@ -63,11 +63,7 @@ async fn b34_a_choice_survives_a_restart_of_the_module() {
     h.controller = controller(h.path("run"), Arc::clone(&h.streams));
     let m = h.started().await;
     h.serving().await;
-    let given = std::fs::read_to_string(h.path("given")).expect("written");
-    assert_eq!(
-        serde_json::from_str::<Value>(&given).expect("json"),
-        json!({"version": 1, "selected": {"auto": "via.t-bbbbbb"}})
-    );
+    assert_eq!(h.given(), json!({"version": 1, "selected": {"auto": "via.t-bbbbbb"}}));
     let mode = std::fs::metadata(h.path("run/selections.json"))
         .expect("there")
         .permissions()

@@ -286,9 +286,10 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B34 - Groups.** Source: Q14, `internal/singbox/subscription/types.go`
   (`DefaultURLTestConfig`) and `materialize.go` (`BuildSelector`, `BuildURLTest`,
   `BuildFallback`). Selector, url-test and fallback groups of tunnels and proxies
-  in one order, the user's (B72; a proxy among them is not given to shoes yet); a rule or the fallback target may name one. The members are the
-  `via.<tag>` groups of B14, so the controller lists `via.<tag>` in `all` and
-  `now`, and selecting takes that name (checked live). url-test and fallback check
+  in one order, the user's (B72); a rule or the fallback target may name one. The
+  members are the `via.<tag>` groups of B14 and the `px.<id>` groups of B71, so
+  the controller lists those names in `all` and `now`, and selecting takes one of
+  them (checked live with `via.`). url-test and fallback check
   `https://www.gstatic.com/generate_204` every 60 s with `lazy: false`; url-test
   has a tolerance of 50 ms. A fallback group is always written with
   `close_on_failure: true` (Q11); there is no setting for it. 2.x lets the user
@@ -306,7 +307,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   start of the module (`MODULES.md` §4). The choice is what the user wants, so
   `select` also writes it to the data file, by the tag of the group and the
   member, and the module writes `selections.json` from there, mode 0600, before
-  it starts shoes; a shoes that is restarted by itself keeps its own file. It
+  it starts shoes; a shoes that is restarted by itself keeps its own file. The
+  node chosen in a proxy whose `pick` is `manual` (`chosen`, B72) is written there
+  too, as `px.<id>.<key>` of the group `px.<id>`. It
   survives a restart of the module and a reboot. A choice whose group or member
   is gone from the model stays in the data file, as in that of shoes. Choices
   are made one at a time. Failure: when the data file is not written, shoes is
@@ -545,7 +548,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   `awgm.nolink`, a device that does not exist: what rules, groups and list
   downloads send to it fails, as through a tunnel that is down. Nothing else in
   the configuration changes. A stopped tunnel whose device exists stays bound to
-  that device. The state lists the tunnels of the model that have no link.
+  that device. The state lists the tunnels of the model, and those that proxies are
+  reached through, that have no link. A proxy that cannot be used is never direct
+  either (B71).
 
 - **B48 - A rule list that cannot be downloaded is named.** Source: decision of
   2026-12-22 (B35, Q18), shoes `src/rule_updater/bootstrap.rs` and
@@ -1168,13 +1173,39 @@ tunnel interfaces that already exist, and never passes through the module itself
   transport and that inside TLS or REALITY; Hysteria2 and TUIC have
   `quic_settings` beside them. A pinned certificate is written with
   `verify: false`: shoes would ask for a known authority as well. An empty value
-  is left out. A proxy without a node has one member on `awgm.nolink`: what goes
-  to it fails and is never direct (B47). The name and the notes of a node are not
+  is left out. `pick` gives the kind: `manual` a selector, `fastest` a url-test and
+  `first` a fallback group.
+
+  shoes gets every proxy, named by a rule or not, with the nodes that can be used:
+  read, on, and not at an address of a Fake DNS range, for which shoes refuses the
+  whole file (`src/config/fake_dns.rs`; an IPv4 address inside an IPv6 one
+  counts). Of two nodes with one key the first is written. A proxy that is off, has
+  no such node, or has an uplink without a link has one member on `awgm.nolink`:
+  what goes to it fails and is never direct (B47). With a lost uplink the nodes are
+  not bound to `awgm.nolink` instead: shoes opens the socket of a Hysteria2 or TUIC
+  node when it takes the file, and without the device refuses all of it (`No such
+  device`), though `shoes check` does not. When the uplink is back, the reload finds
+  the chosen node again (tried as below).
+
+  A server named by a domain is looked up when it is dialled: for a client by the
+  DNS servers of the model, which shoes dials past the rules (`src/dns/builder.rs`),
+  and for a check of a group or of `POST delay` by the resolver of the system, that
+  is the router's own (`src/process.rs`; shoes has no setting for it). Neither gives
+  a Fake DNS address: such an answer is refused. So the two can differ: a name the
+  router does not resolve fails its checks, and before the clock is set the default
+  DNS servers do not answer (B67, B69), so a node with a name can be alive in the
+  checks and give clients nothing. A node without an uplink whose address the router
+  sends into the TUN is dialled by the interface of the default route
+  (`src/loop_guard.rs`). Tried with `0.3.8-awgm.5` under qemu in a network
+  namespace, TCP and QUIC; the refusal of a Fake DNS answer is read, not tried.
+
+  The name and the notes of a node are not
   written, and a change of them alone reloads nothing. Nor is the node the user
   chose: like the member of a group it is told to the running shoes (B34), as
   another file would mean a reload. Failure: refused for an id or a key that is
-  taken or is no tag, and for an uplink that is no interface name. A rule and a
-  group of the model can name a proxy (B72), but it is not given to shoes yet.
+  taken or is no tag, and for an uplink that is no interface name. A reload is
+  for a change of the nodes shoes gets, of `pick`, `uplink` or `enabled`; one of the
+  title, the icon, the chosen node or the notes is none (B10).
 
 - **B72 - Proxies in the data file.** Source: R104. A proxy: `id`, which is a tag
   (B14), `title` and `icon` (B41), `enabled`, `pick` (`manual`, `fastest` or
@@ -1205,8 +1236,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   kept, without its secrets: of a subscription the host alone, its settings, and
   what the last download told (`error`, `usage`, `skipped`; in memory only); of a
   node its key, source, name, protocol, host, whether it is on, why shoes does not
-  get it (`unsupported`) and what of it is not applied (`notes`). A choice whose node is
-  gone is not answered.
+  get it (`unsupported`: what shoes cannot do, `bad_link`, or `fake_range` for an
+  address of a Fake DNS range, B71) and what of it is not applied (`notes`). A choice
+  whose node is gone is not answered.
 
 - **B74 - A proxy is made, edited and removed.** Source: R104. A new one has its
   name and icon, is on, chooses by hand and goes out as the router does; the
@@ -1675,7 +1707,8 @@ Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70), `shoes.proxies` (B7
     whose address is rejected does not: it is not dialled before the TUN exists.
     Were the router's own resolver to ask a server in a routed range, names
     would not resolve while shoes is down (inferred, not tried). The module's
-    tunnels name no server, so shoes looks up no proxy name.
+    tunnels name no server; the name of a proxy server is looked up when it is
+    dialled, not at the start (B71).
 
   The routes are written beside the start of shoes, not before it. So even a
   first enable can lose to them, and a change that takes a route away can need
@@ -1746,11 +1779,11 @@ are not reviewed yet and belong to later parts.
 | `TestBuildSelector`, `_DefaultsToFirstWhenEmpty`, `TestBuildURLTest`, `_AppliesDefaultsForZeroValues`, `TestBuildFallback`, `TestBuildGroupOutbound_DispatchesByMode` | ported: B34 |
 | `TestBuildURLTest_AcceptsZeroToleranceAsMeaningful` | not ported: the tolerance is not configurable yet, B34 |
 | `TestBuildGroupOutbound_CollapsesDuplicateMembers` | B34: refused, not collapsed (B19) |
-| `TestAggregateFallbackDirectFirst` | not ported: only tunnels are members, B34 |
+| `TestAggregateFallbackDirectFirst` | not ported: `direct` is no member, B34 |
 | `TestCompositeOutboundIdleTimeoutGuard` | not needed: shoes has no idle timeout for groups |
 | `TestBuildMixedInbound`, `TestBuildRouteRule`, `TestBuildGroupOutboundPreservesInputAcrossWANRebuilds` | later: subscriptions |
 | `TestEnsureFakeIPOverlay_StackNoGSOOrEIN`, `TestEnsureFakeIPOverlay_ScalarLockedBits`, `TestEnsureFakeIPOverlay_Idempotent` | not needed: sing-box keys; the file is always written whole |
-| `TestApplyOutboundDomainResolver_*` | not needed: outbounds have no server name |
+| `TestApplyOutboundDomainResolver_*` | not needed: shoes looks a server up by the DNS servers of the TUN, past the rules, B71 |
 | `TestFakeIPPoolCollisions_*` | not ported: the pools are not checked against the router's networks |
 | `TestFakeipWithConfig_*`, `TestFakeipGuard_*`, `TestGetStatus_FakeIPMode_*` | not needed: one configuration, written whole; the state is B49 |
 | `TestEnsurePolicyTunInbound`, `TestFilterPolicyTunInbound` | B13; merging of slots is dropped |

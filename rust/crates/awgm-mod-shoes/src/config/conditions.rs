@@ -9,21 +9,20 @@ pub(super) fn policy(
     out: &mut String,
     conditions: &str,
     target: &Target,
-    tags: &[&str],
-    groups: &[&str],
+    known: &Known,
 ) -> Result<(), ConfigError> {
     writeln!(out, "    - conditions: {conditions}").expect("writing to a String");
     match target {
         Target::Direct => out.push_str("      client_chain: {protocol: {type: direct}}\n"),
         Target::Block => out.push_str("      action: block\n"),
         Target::Tunnel(tag) => {
-            if !tags.contains(&tag.as_str()) {
-                return Err(ConfigError::UnknownTunnel { tag: tag.clone() });
-            }
-            writeln!(out, "      client_chain: {}", quoted(&group_name(tag))).expect("String");
+            writeln!(out, "      client_chain: {}", quoted(&known.tunnel(tag)?)).expect("String");
+        }
+        Target::Proxy(id) => {
+            writeln!(out, "      client_chain: {}", quoted(&known.proxy(id)?)).expect("String");
         }
         Target::Group(tag) => {
-            if !groups.contains(&tag.as_str()) {
+            if !known.groups.contains(&tag.as_str()) {
                 return Err(ConfigError::UnknownGroup { tag: tag.clone() });
             }
             writeln!(out, "      client_chain: {}", quoted(tag)).expect("String");
@@ -86,7 +85,7 @@ fn rule_set(index: usize, set: &RuleSet, tunnels: &[Tunnel]) -> Result<String, C
                         .ok_or_else(|| ConfigError::UnknownTunnel { tag: tag.clone() })?;
                     format!("bind_interface: {}, ", quoted(&tunnel.interface))
                 }
-                Target::Block | Target::Group(_) => {
+                Target::Block | Target::Group(_) | Target::Proxy(_) => {
                     return Err(ConfigError::UnsupportedDownloadRoute { rule: index });
                 }
             };
