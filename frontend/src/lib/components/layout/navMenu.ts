@@ -27,7 +27,10 @@ export const NAV_SECTIONS: NavSection[] = [
 		id: 'status',
 		label: m.nav_section_status,
 		icon: 'stat',
-		items: [{ id: 'overview', label: m.nav_item_overview, href: '/', order: 100 }],
+		items: [
+			{ id: 'overview', label: m.nav_item_overview, href: '/', order: 100 },
+			{ id: 'traffic', label: m.nav_item_traffic, href: '/traffic', order: 200 },
+		],
 	},
 	{
 		id: 'internet',

@@ -1,23 +1,23 @@
 import { m, formatLocale, locale } from '$lib/i18n';
 
-/** Объём с единицами и разделителем по языку интерфейса (ru «1,69 ГБ», en «1.69 GB»). */
-export function formatBytes(bytes: number, digits = 2): string {
-    return bytesText(bytes, { maximumFractionDigits: Math.max(digits, 0) });
+/** Объём с единицами и разделителем по языку интерфейса (ru «1,69 ГБ», en «1.69 GB»); `like` — единица та же, что у него. */
+export function formatBytes(bytes: number, digits = 2, like = bytes): string {
+    return bytesText(bytes, { maximumFractionDigits: Math.max(digits, 0) }, like);
 }
 
-function bytesText(bytes: number, digits: Intl.NumberFormatOptions): string {
+function bytesText(bytes: number, digits: Intl.NumberFormatOptions, like: number): string {
     const units = [m.format_bytes_b(), m.format_bytes_kb(), m.format_bytes_mb(), m.format_bytes_gb(), m.format_bytes_tb()];
     // Дробные значения < 1 дают log < 0; сверху ограничиваем последним юнитом.
-    const i = bytes > 0 ? Math.min(Math.max(Math.floor(Math.log(bytes) / Math.log(1024)), 0), units.length - 1) : 0;
+    const i = like > 0 ? Math.min(Math.max(Math.floor(Math.log(like) / Math.log(1024)), 0), units.length - 1) : 0;
     return `${(bytes / Math.pow(1024, i)).toLocaleString(locale.current, digits)} ${units[i]}`;
 }
 
-/** Скорость в байтах/с как биты/с («1,1 Мбит/с»). */
-export function formatBitRate(bytesPerSec: number): string {
+/** Скорость в байтах/с как биты/с («1,1 Мбит/с»); `like` — единица та же, что у него. */
+export function formatBitRate(bytesPerSec: number, digits = 1, like = bytesPerSec): string {
     const bits = bytesPerSec * 8;
     const units = [m.format_bitrate_bit(), m.format_bitrate_kbit(), m.format_bitrate_mbit(), m.format_bitrate_gbit()];
-    const i = bits > 0 ? Math.min(Math.max(Math.floor(Math.log10(bits) / 3), 0), units.length - 1) : 0;
-    return `${(bits / 1000 ** i).toLocaleString(locale.current, { maximumFractionDigits: 1 })} ${units[i]}`;
+    const i = like > 0 ? Math.min(Math.max(Math.floor(Math.log10(like * 8) / 3), 0), units.length - 1) : 0;
+    return `${(bits / 1000 ** i).toLocaleString(locale.current, { maximumFractionDigits: digits })} ${units[i]}`;
 }
 
 /** Время работы как часы: «19:46:08», от суток — «3 дн. 04:12:00». */

@@ -35,4 +35,6 @@ export interface TrafficOut {
 export const restartPanel = () => coreFetch<void>('/api/system/restart', { method: 'POST' });
 /** `null` — замера ещё не было. */
 export const getSystemStats = () => coreFetch<SystemStats | null>('/api/system/stats');
-export const getTraffic = (period: '3m' | '1h' | '3h' | '24h') => coreFetch<TrafficOut>(`/api/traffic?period=${period}`);
+export type TrafficPeriod = '3m' | '1h' | '3h' | '24h';
+
+export const getTraffic = (period: TrafficPeriod) => coreFetch<TrafficOut>(`/api/traffic?period=${period}`);
