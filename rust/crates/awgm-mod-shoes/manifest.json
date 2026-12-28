@@ -1,6 +1,6 @@
 {
   "name": "shoes",
-  "title": {"ru": "Маршрутизация", "en": "Routing"},
+  "title": {"ru": "Маршрутизация (shoes)", "en": "Routing (shoes)"},
   "description": {"ru": "Какие сайты и адреса открывать через туннель. Движок — shoes", "en": "Which sites and addresses go through a tunnel. Engine: shoes"},
   "bin": "awgm-mod-shoes",
   "executors": [{"name": "shoes", "path": "bin/shoes"}],

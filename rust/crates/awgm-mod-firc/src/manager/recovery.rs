@@ -34,7 +34,7 @@ impl Manager {
             Some(Pending::Adopt | Pending::AdoptStarted) => {
                 self.recover_adopt_impl(deadline, true)
             }
-            Some(Pending::Return) => self.recover_return_impl(deadline),
+            Some(Pending::Return) => self.recover_return_impl(deadline, true),
         }
     }
 
@@ -47,7 +47,7 @@ impl Manager {
         let right_held = holder_is_firc(&exclusive);
         self.set_pending_return()
             .map_err(RecoveryFailure::incomplete)?;
-        self.run_return_from(Some(deadline), right_held, false)
+        self.run_return_from(Some(deadline), right_held, false, true)
     }
 
     fn budget(base: Duration, deadline: Option<Instant>) -> Duration {
@@ -107,6 +107,7 @@ impl Manager {
     pub(super) fn recover_return_impl(
         &self,
         deadline: Option<Instant>,
+        start_service: bool,
     ) -> Result<(), RecoveryFailure> {
         let right_held = if self.store.get().owner == Owner::Awgm {
             let exclusive = self.exclusive().map_err(RecoveryFailure::incomplete)?;
@@ -114,59 +115,30 @@ impl Manager {
         } else {
             false
         };
-        self.run_return_from(deadline, right_held, false)
+        self.run_return_from(deadline, right_held, false, start_service)
     }
 
     /// Общие шаги возврата: от остановки процесса до `S99firc restart` и снятия маркера.
-    /// С `rollback_precommit` ошибка до записи `owner=user` откатывает изменения к AWGM.
+    /// С `rollback_precommit` ошибка до записи `owner=user` откатывает изменения к AWGM;
+    /// без `start_service` служба остаётся стоять.
     pub(super) fn run_return_from(
         &self,
         deadline: Option<Instant>,
         right_held: bool,
         rollback_precommit: bool,
+        start_service: bool,
     ) -> Result<(), RecoveryFailure> {
         let flag_before = self.disabled_flag();
         if self.store.get().owner == Owner::Awgm {
             let mut was_running = false;
-            if self.has_process() {
-                match self.stop_owned_until(
-                    Self::budget(self.timings.stop_operation, deadline),
-                    deadline,
-                ) {
-                    Ok(stopped) => was_running = stopped,
-                    Err(error) => {
-                        return Err(self.precommit_error(
-                            error,
-                            rollback_precommit,
-                            false,
-                            right_held,
-                            flag_before,
-                        ));
-                    }
-                }
-                self.crash_if("return:stop");
-            }
-            if (was_running || right_held) && !self.package_confirmed_absent() {
-                if !self.has_process()
-                    && let Err(error) = self.stop_standalone(deadline)
-                {
-                    return Err(self.precommit_error(
-                        error,
-                        rollback_precommit,
-                        was_running,
-                        right_held,
-                        flag_before,
-                    ));
-                }
-                if let Err(error) = self.run_release_until(deadline) {
-                    return Err(self.precommit_error(
-                        error,
-                        rollback_precommit,
-                        was_running,
-                        right_held,
-                        flag_before,
-                    ));
-                }
+            if let Err(error) = self.quiet(deadline, right_held, &mut was_running) {
+                return Err(self.precommit_error(
+                    error,
+                    rollback_precommit,
+                    was_running,
+                    right_held,
+                    flag_before,
+                ));
             }
             self.crash_if("return:release");
             if let Err(error) = system::remove_disabled(&self.root) {
@@ -206,8 +178,36 @@ impl Manager {
         }
 
         // Владелец уже пользователь: обратно в AWGM не откатываем (B36/B40).
-        let attempt = self.recover_standalone_attempt(deadline, false, Some("return:start"));
+        let attempt = if start_service {
+            self.recover_standalone_attempt(deadline, false, Some("return:start"))
+        } else {
+            Ok(())
+        };
         self.finish_after_service_attempt(attempt, "return:clear")
+    }
+
+    /// Остановить `fircd` и снять его правила; `was_running` — свой процесс работал.
+    /// Без права и без процесса снимать нечего.
+    pub(super) fn quiet(
+        &self,
+        deadline: Option<Instant>,
+        right_held: bool,
+        was_running: &mut bool,
+    ) -> Result<(), Failure> {
+        if self.has_process() {
+            *was_running = self.stop_owned_until(
+                Self::budget(self.timings.stop_operation, deadline),
+                deadline,
+            )?;
+            self.crash_if("return:stop");
+        }
+        if (*was_running || right_held) && !self.package_confirmed_absent() {
+            if !self.has_process() {
+                self.stop_standalone(deadline)?;
+            }
+            self.run_release_until(deadline)?;
+        }
+        Ok(())
     }
 
     fn precommit_error(
