@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as api from './tunnels';
+import { expectCorePaths } from '$lib/test-utils/corePaths';
 import type { Tunnel } from './tunnels';
 
 // Образец ядра: его же сверяет `tunnel_json_matches_contract_example` (awgm-proto).
@@ -54,9 +55,7 @@ describe('api/tunnels', () => {
 	});
 
 	it('requests go to the core paths', async () => {
-		const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response('{}', { status: 200 }));
-		vi.stubGlobal('fetch', fetchMock);
-		const calls: [() => Promise<unknown>, string, string, unknown?][] = [
+		await expectCorePaths([
 			[() => api.list(), 'GET', '/api/tunnels'],
 			[() => api.get('t/1'), 'GET', '/api/tunnels/t%2F1'],
 			[() => api.create({ name: 'n', backend: 'kernel', defaultRoute: false, wan: 'auto', conf: 'c' }), 'POST', '/api/tunnels', { name: 'n', backend: 'kernel', defaultRoute: false, wan: 'auto', conf: 'c' }],
@@ -73,12 +72,6 @@ describe('api/tunnels', () => {
 			[() => api.kmod(), 'GET', '/api/kmod'],
 			[() => api.wan(), 'GET', '/api/wan'],
 			[() => api.system(), 'GET', '/api/system'],
-		];
-		for (const [call, method, url, body] of calls) {
-			fetchMock.mockClear();
-			await call();
-			const [u, init] = fetchMock.mock.calls[0];
-			expect([init?.method, u, init?.body && JSON.parse(init.body as string)]).toEqual([method, url, body]);
-		}
+		]);
 	});
 });

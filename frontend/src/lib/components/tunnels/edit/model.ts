@@ -92,15 +92,15 @@ function wanRef(v: string): WanRef {
 	return v.startsWith('tunnel:') ? { tunnel: id } : 'auto';
 }
 
-export function isDirty(form: TunnelForm, base: TunnelForm): boolean {
-	return (Object.keys(base) as Key[]).some((k) => form[k] !== base[k]);
+export function isDirty<T extends object>(form: T, base: T): boolean {
+	return (Object.keys(base) as (keyof T)[]).some((k) => form[k] !== base[k]);
 }
 
 /** Пришла свежая запись: тронутые поля остаются за человеком, прочие обновляются. */
-export function mergeForm(form: TunnelForm, base: TunnelForm, next: TunnelForm): void {
-	for (const k of Object.keys(next) as Key[]) {
-		if (form[k] === base[k]) (form[k] as unknown) = next[k];
-		(base[k] as unknown) = next[k];
+export function mergeForm<T extends object>(form: T, base: T, next: T): void {
+	for (const k of Object.keys(next) as (keyof T)[]) {
+		if (form[k] === base[k]) form[k] = next[k];
+		base[k] = next[k];
 	}
 }
 

@@ -51,18 +51,24 @@ export function canCheck(t: Tunnel): boolean {
 	return t.enabled && (t.state === 'running' || t.state === 'starting' || t.state === 'error');
 }
 
+export const rateText = (rx: number, tx: number): string => `↓ ${formatBytes(rx, 1)} ↑ ${formatBytes(tx, 1)}`;
+
+/** Последняя связь по штампу рукопожатия (секунды Unix); не было — прочерк. */
+export const handshakeText = (at: number | undefined): string =>
+	at ? formatRelativeTime(new Date(at * 1000), serverNow()) : '—';
+
 /** Приём и отдача с подъёма интерфейса; у неподнятого без счётчиков — нечего показывать. */
 export function trafficText(t: Tunnel): string | undefined {
 	if (!t.rx && !t.tx && t.state !== 'running') return undefined;
-	return `↓ ${formatBytes(t.rx, 1)} ↑ ${formatBytes(t.tx, 1)}`;
+	return rateText(t.rx, t.tx);
 }
 
-function splitEndpoint(endpoint: string): { host: string; port: string } {
+export function splitEndpoint(endpoint: string): { host: string; port: string } {
 	const match = endpoint.match(/^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/);
 	return match ? { host: match[1] || match[2], port: match[3] } : { host: endpoint, port: '' };
 }
 
-const TONE: Record<string, RowTone> = { success: 'success', warning: 'warning', error: 'danger' };
+export const TONE: Record<string, RowTone> = { success: 'success', warning: 'warning', error: 'danger' };
 
 export function awgRows(list: Tunnel[], h: AwgRowHandlers, view: AwgRowView): TunnelRowViewFull[] {
 	return list.map((t) => {
@@ -88,7 +94,7 @@ export function awgRows(list: Tunnel[], h: AwgRowHandlers, view: AwgRowView): Tu
 				? { ...splitEndpoint(t.peer.endpoint), hidden: !view.endpointVisible[t.id], ontoggle: () => h.toggleEndpoint(t.id) }
 				: undefined,
 			state: { label: st.text(), tone: TONE[st.tone] ?? 'muted', sub: stateDetail(t) },
-			cells: { handshake: t.handshake ? formatRelativeTime(new Date(t.handshake * 1000), serverNow()) : '—' },
+			cells: { handshake: handshakeText(t.handshake) },
 			traffic: trafficText(t),
 		};
 	});

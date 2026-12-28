@@ -8,7 +8,8 @@
 		/** Показывается вместо children, когда count === 0. */
 		empty?: Snippet;
 		children: Snippet;
-		count: number;
+		/** Нет — число неизвестно и не показывается. */
+		count?: number;
 	}
 
 	let { title, description, actions, empty, children, count }: Props = $props();
@@ -17,7 +18,7 @@
 <section class="tunnel-section">
 	<header class="section-head">
 		<div class="section-titles">
-			<h2 class="section-title">{title}{' '}<span class="section-count">{count}</span></h2>
+			<h2 class="section-title">{title}{#if count !== undefined}{' '}<span class="section-count">{count}</span>{/if}</h2>
 			{#if description}
 				<p class="section-desc">{description}</p>
 			{/if}

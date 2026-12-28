@@ -1,17 +1,11 @@
 <script lang="ts">
-	import {
-		protocols,
-		MAX_SIGNATURE_CHARS,
-		signatureHostPresetOptions,
-		type ProtocolKey,
-		type SignatureHostPreset,
-	} from '$lib/utils/protocols';
+	import { MAX_SIGNATURE_CHARS } from '$lib/utils/protocols';
 	import { m } from '$lib/i18n';
-	import { notifyActionFailure } from '$lib/utils/failure';
 	import type { ASCParams, ASCParamsExtended } from '$lib/types';
 	import { isExtendedASCParams } from '$lib/utils/asc-validation';
 	import { awgParamHints } from '$lib/utils/awgParamHints';
-	import { Button, Dropdown, Input, type DropdownOption } from '$lib/components/ui';
+	import AscField from './AscField.svelte';
+	import SignatureGenerator from './SignatureGenerator.svelte';
 
 	type ASCErrorFields = Partial<Record<keyof ASCParamsExtended, string[]>>;
 
@@ -59,14 +53,6 @@
 	];
 	const ext31Flags = $derived(AWG31_FLAGS.filter((f) => (params as ASCParamsExtended)[f.key]));
 
-	let selectedProtocol = $state<ProtocolKey>('quic_initial');
-	let hostPreset = $state<SignatureHostPreset>('default');
-	let customDomain = $state('');
-	let domainBad = $state(false);
-	let generating = $state(false);
-	/** Что сгенерировано последним: имя зашито в пакет, в полях его не видно. */
-	let generated = $state<{ name: string; domain: string }>();
-
 	let totalChars = $derived.by(() => {
 		if (!showExtended) return 0;
 		const ext = params as ASCParamsExtended;
@@ -85,70 +71,20 @@
 		return `${idPrefix}${name}`;
 	}
 
-	const protocolOptions = $derived<DropdownOption<ProtocolKey>[]>(
-		Object.entries(protocols).map(([key, { name, description }]) => ({ value: key as ProtocolKey, label: name, description })),
-	);
-
 	const errorOf = (key: keyof ASCParamsExtended) => errors[key]?.join(', ');
 
 	type NumberKey = 'jc' | 'jmin' | 'jmax' | 's1' | 's2' | 's3' | 's4';
 	type TextKey = Exclude<keyof ASCParamsExtended, NumberKey | 'randomTrailers' | 'disableCookies'>;
-
-	/** Только заполняет поля: сохраняет человек. Прежние I2–I5 не остаются. */
-	async function generate() {
-		if (generating) return;
-		generating = true;
-		domainBad = false;
-		generated = undefined;
-		try {
-			const { generateSignature, SignatureDomainError } = await import('$lib/signature');
-			try {
-				const { domain, packets } = generateSignature(selectedProtocol, {
-					hostPreset,
-					domain: hostPreset === 'custom' ? customDomain : undefined,
-				});
-				Object.assign(params, packets);
-				generated = { name: protocols[selectedProtocol].name, domain };
-			} catch (e) {
-				if (!(e instanceof SignatureDomainError)) throw e;
-				domainBad = true;
-			}
-		} catch (e) {
-			notifyActionFailure(m.asc_generate_failed(), e);
-		} finally {
-			generating = false;
-		}
-	}
 </script>
 
 {#snippet num(key: NumberKey, name: string)}
 	{@const ext = params as ASCParamsExtended}
-	<!-- Пустое поле — `null`, как у `bind:value` на `type="number"`. -->
-	<Input
-		id={fieldId(key)}
-		type="number"
-		label={name}
-		help={hintMap[key]}
-		error={errorOf(key)}
-		fullWidth
-		value={String(ext[key] ?? '')}
-		oninput={(v) => (ext[key] = (v === '' ? null : Number(v)) as number)}
-	/>
+	<AscField id={fieldId(key)} name={key} label={name} number help={hintMap[key]} error={errorOf(key)} value={ext[key]} oninput={(v) => (ext[key] = v)} />
 {/snippet}
 
 {#snippet text(key: TextKey, name: string, placeholder?: string)}
 	{@const ext = params as ASCParamsExtended}
-	<Input
-		id={fieldId(key)}
-		label={name}
-		help={hintMap[key]}
-		error={errorOf(key)}
-		{placeholder}
-		spellcheck={false}
-		fullWidth
-		value={ext[key] ?? ''}
-		oninput={(v) => (ext[key] = v)}
-	/>
+	<AscField id={fieldId(key)} name={key} label={name} help={hintMap[key]} error={errorOf(key)} {placeholder} value={ext[key]} oninput={(v) => (ext[key] = v)} />
 {/snippet}
 
 <div class="asc-editor">
@@ -191,38 +127,7 @@
 			<h2 class="kv-title">{m.asc_signature_title()}</h2>
 			<p class="kv-desc">{m.asc_signature_desc()}</p>
 
-			<form
-				class="kv-fields"
-				onsubmit={(e) => {
-					e.preventDefault();
-					void generate();
-				}}
-			>
-				<Dropdown label={m.asc_mode_protocol()} bind:value={selectedProtocol} options={protocolOptions} fullWidth />
-				<Dropdown
-					label={m.protocols_host_preset_label()}
-					bind:value={hostPreset}
-					options={signatureHostPresetOptions()}
-					fullWidth
-				/>
-				{#if hostPreset === 'custom'}
-					<Input
-						id={fieldId('customDomain')}
-						label={m.protocols_host_preset_custom()}
-						placeholder={m.protocols_custom_domain_placeholder()}
-						hint={m.protocols_custom_domain_hint()}
-						error={domainBad ? m.protocols_custom_domain_invalid() : undefined}
-						spellcheck={false}
-						fullWidth
-						bind:value={customDomain}
-						oninput={() => (domainBad = false)}
-					/>
-				{/if}
-				<div class="kv-links">
-					<Button variant="link" type="submit" disabled={generating}>{m.common_generate()}</Button>
-					<span class="kv-muted" role="status">{generated ? m.asc_signature_generated_domain(generated) : ''}</span>
-				</div>
-			</form>
+			<SignatureGenerator {idPrefix} onpackets={(packets) => Object.assign(params, packets)} />
 
 			<div class="kv-fields">
 				{@render text('i1', 'I1', m.asc_signature_required({ field: 'I1' }))}

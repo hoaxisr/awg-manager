@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { getSpeedtest } from '$lib/api/speedtest';
+	import type { TunnelOwner } from '$lib/api/tunnels';
 	import { LoadError, LoadingSpinner, SaveError } from '$lib/components/layout';
 	import { Button, Dropdown, Modal } from '$lib/components/ui';
 	import { formatHourMinute } from '$lib/utils/format';
@@ -13,15 +14,17 @@
 
 	interface Props {
 		tunnel: { id: string; name: string };
+		/** Не свой туннель ядра — чей. */
+		owner?: TunnelOwner;
 		onclose: () => void;
 	}
 
-	let { tunnel, onclose }: Props = $props();
+	let { tunnel, owner, onclose }: Props = $props();
 
 	const info = new Loaded(getSpeedtest);
 	// Окно открывают заново для каждого туннеля.
 	// svelte-ignore state_referenced_locally
-	const run = new SpeedRun(tunnel.id);
+	const run = new SpeedRun(tunnel.id, owner);
 	onMount(() => {
 		void info.reload();
 		return run.watch();
