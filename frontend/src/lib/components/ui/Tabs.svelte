@@ -111,7 +111,7 @@
 
     // Close dropdowns on outside click or ESC. Document-level listeners
     // (vs. a backdrop element) avoid dimming the page and keep the z-stack
-    // flat — see app.css z-index scale.
+    // flat — see styles/tokens.css z-index scale.
     $effect(() => {
         if (!anyDropdownOpen) return;
         function handleOutside(e: MouseEvent) {

@@ -72,7 +72,7 @@
 <style>
   /* Panel is portaled to <body> with position: fixed, so it escapes any
      ancestor overflow clipping (modal body, side drawer, etc). The
-     --z-floating tier sits above Modal and SideDrawer — see app.css. */
+     --z-floating tier sits above Modal and SideDrawer — see styles/tokens.css. */
   :global(.dropdown-panel) {
     position: fixed;
     z-index: var(--z-floating);

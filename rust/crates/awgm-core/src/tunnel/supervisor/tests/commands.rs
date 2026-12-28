@@ -37,16 +37,7 @@ async fn tunnels_intent_written_before_any_command() {
     x.reset();
     // Очередь хранилища занята медленной правкой: запись намерения встаёт за ней, и
     // событие, ушедшее раньше записи, застало бы задачу с прежним `enabled: false`.
-    let store = x.w.store.clone();
-    let slow = tokio::spawn(async move {
-        store
-            .update(|_| {
-                std::thread::sleep(Duration::from_millis(100));
-                Ok::<(), RecordError>(())
-            })
-            .await
-    });
-    tokio::task::yield_now().await;
+    let slow = slow_store_write(&x).await;
     x.t().set_enabled(&id(A), true).await.unwrap();
     slow.await.unwrap().unwrap();
     until(|| !x.posts().is_empty()).await;
@@ -157,9 +148,8 @@ async fn tunnels_r21_edit_mtu_without_private_key() {
     assert!(!posts.iter().any(|p| p.to_string().contains(PRIV)), "{posts:?}");
 }
 
-/// Хранилище занято медленной правкой: вызов встаёт за ней и отменяется, пока его
-/// задание ждёт в очереди хранилища.
-async fn cancel_while_store_busy<F: Future<Output: Send> + Send + 'static>(x: &Sx, call: F) {
+/// Хранилище занято медленной правкой (100 мс настоящих часов): очередь стоит, пока `join` не дождутся.
+async fn slow_store_write(x: &Sx) -> tokio::task::JoinHandle<Result<awgm_store::Changed, awgm_store::UpdateError<RecordError>>> {
     let store = x.w.store.clone();
     let slow = tokio::spawn(async move {
         store
@@ -170,6 +160,13 @@ async fn cancel_while_store_busy<F: Future<Output: Send> + Send + 'static>(x: &S
             .await
     });
     tokio::task::yield_now().await;
+    slow
+}
+
+/// Хранилище занято медленной правкой: вызов встаёт за ней и отменяется, пока его
+/// задание ждёт в очереди хранилища.
+async fn cancel_while_store_busy<F: Future<Output: Send> + Send + 'static>(x: &Sx, call: F) {
+    let slow = slow_store_write(x).await;
     let h = tokio::spawn(call);
     // Вызов дошёл до очереди хранилища (своя задача у тела — раньше, чем отмена).
     for _ in 0..10 {

@@ -545,9 +545,7 @@ async fn get_warp_cancel_while_waiting_keeps_the_tunnel() {
         let (m, _events) = started_written(&h, json!({})).await;
         if !shutdown {
             let stop = json!({});
-            let (s, v) = tokio::time::timeout(TEST_WAIT_TIMEOUT, h.post("/api/m/freevpn/get-warp/stop", &stop))
-                .await
-                .expect("ожидание связи не прервано");
+            let (s, v) = within("ожидание связи не прервано", h.post("/api/m/freevpn/get-warp/stop", &stop)).await;
             assert_eq!(s, 200, "{v}");
             let gw = get_warp_state(&h).await;
             assert_eq!((&gw["stage"], &gw["aborted"]), (&json!("cancelled"), &json!(true)), "{gw}");
@@ -631,9 +629,7 @@ async fn freevpn_apply_does_not_wait_for_connection() {
         json!({"action": "create", "endpoint": THREE[0], "reuseAccount": true}),
         json!({"action": "swap", "targetId": "t-gwnew2", "endpoint": THREE[1]}),
     ] {
-        let (s, v) = tokio::time::timeout(TEST_WAIT_TIMEOUT, h.post("/api/m/freevpn/apply", &body))
-            .await
-            .expect("`/apply` ждёт связи");
+        let (s, v) = within("`/apply` ждёт связи", h.post("/api/m/freevpn/apply", &body)).await;
         assert_eq!(s, 200, "{v}");
         assert!(v.get("before").is_none(), "{v}");
     }

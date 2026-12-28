@@ -15,19 +15,12 @@ async fn proton_item2_realtime_timerfd_deadline() {
     let now_sec = now.as_secs() as i64;
 
     // 1. Прошедшая метка срабатывает немедленно.
-    tokio::time::timeout(Duration::from_secs(2), wait_realtime_timespec(now_sec - 1, 0))
-        .await
-        .expect("прошедший timerfd должен сработать сразу")
+    within("прошедший timerfd должен сработать сразу", wait_realtime_timespec(now_sec - 1, 0)).await
         .unwrap();
 
     // 2. Ближайшая абсолютная метка (+40 мс) срабатывает вовремя.
     let near = now + Duration::from_millis(40);
-    tokio::time::timeout(
-        Duration::from_secs(2),
-        wait_realtime_timespec(near.as_secs() as i64, near.subsec_nanos() as i64),
-    )
-    .await
-    .expect("ближайший timerfd должен сработать")
+    within("ближайший timerfd должен сработать", wait_realtime_timespec(near.as_secs() as i64, near.subsec_nanos() as i64)).await
     .unwrap();
 
     // 3. Далёкая метка (+3600 с) не срабатывает преждевременно и освобождает fd при отмене.

@@ -11,5 +11,5 @@ pub(crate) use control::wait_unreaped;
 pub use control::{ExitWatcher, ProcessControl, TerminateError, WaitError};
 pub use fircd::FircdProcess;
 pub use launch::{ExitInfo, LaunchRefused, LaunchSpec};
-pub(crate) use ready::poll_timeout_ms;
+pub(crate) use ready::{PollEvent, poll_done_or_cancel};
 pub use ready::{ReadyCancel, ReadyError, TrackedReadyError};

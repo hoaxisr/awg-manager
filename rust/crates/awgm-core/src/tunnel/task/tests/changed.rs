@@ -2,6 +2,7 @@
 
 use super::*;
 use super::reroute::live;
+use super::stale::peer_edit;
 
 // --- tunnel.changed от задачи (П2, F2) ---
 //
@@ -89,16 +90,9 @@ async fn tunnel_changed_on_reason_wan_endpoint_change() {
     // Новый адрес правкой (769).
     let mut x = fx(Be::N, "disabled", None, |_| {}).await;
     x.converge().await;
-    let p = x.t().peer().clone();
-    let e = record::PeerEdit {
-        public_key: p.public_key,
-        preshared_key: None,
-        endpoint: "192.0.2.9:51820".into(),
-        allowed_ips: p.allowed_ips,
-        persistent_keepalive: p.persistent_keepalive,
-    };
     let old = x.t();
-    x.owned(move |d, id| record::edit(d, id, record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }, None)).await;
+    let e = peer_edit(&old, |p| p.endpoint = "192.0.2.9:51820".into());
+    x.owned(move |d, id| record::edit(d, id, e, None)).await;
     x.hold();
     x.ev(Event::Edited(Box::new(old)));
     x.sync().await;

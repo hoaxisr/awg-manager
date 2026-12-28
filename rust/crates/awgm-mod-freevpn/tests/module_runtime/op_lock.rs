@@ -175,9 +175,7 @@ async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
     );
 
     release_tx.send(()).unwrap();
-    let (s_cr1, v_cr1) = tokio::time::timeout(TEST_WAIT_TIMEOUT, create_task_1)
-        .await
-        .expect("таймаут create_task_1")
+    let (s_cr1, v_cr1) = within("таймаут create_task_1", create_task_1).await
         .unwrap();
     assert_eq!(s_cr1, 200);
     assert_eq!(v_cr1["tunnelId"], "t-newaaa");
@@ -216,9 +214,7 @@ async fn freevpn_converge_waits_for_op_lock_without_blocking_events() {
     );
 
     release_tx.send(()).unwrap();
-    let (s_cr2, v_cr2) = tokio::time::timeout(TEST_WAIT_TIMEOUT, create_task_2)
-        .await
-        .expect("таймаут create_task_2")
+    let (s_cr2, v_cr2) = within("таймаут create_task_2", create_task_2).await
         .unwrap();
     assert_eq!(s_cr2, 200);
     assert_eq!(v_cr2["tunnelId"], "t-newaab");

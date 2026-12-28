@@ -80,10 +80,6 @@ async fn tunnels_stop_keeps_record() {
     assert_eq!(x.kind("opkgtun3"), DevKind::Tun);
 }
 
-fn saves(x: &Fx) -> Vec<Instant> {
-    x.f.requests().into_iter().filter(|r| r.body == json!({"system":{"configuration":{"save":{}}}})).map(|r| r.at).collect()
-}
-
 // Мутация: удержание после шагов `stop` / без удержания → сохранение во время сноса, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_b9_remove_holds_save_until_done() {
@@ -94,11 +90,7 @@ async fn tunnels_b9_remove_holds_save_until_done() {
     let slow = SAVE_WINDOW + Duration::from_secs(1);
     x.f.rule(&s(ns_b("OpkgTun3", "1.1.1.1", true)), Reply::Delay(slow, Box::new(Reply::Ok)));
     assert_eq!(super::remove(&x.w, &x.id).await.result, Ok(()));
-    let sent = x.f.requests().into_iter().find(|r| r.body == remove_b("OpkgTun3")).unwrap().at;
-    tokio::time::sleep(Duration::from_secs(60)).await;
-    let s = saves(&x);
-    assert!(!s.is_empty());
-    assert!(s.iter().all(|at| *at >= sent + delay + SAVE_AFTER_REMOVAL), "{s:?} {sent:?}");
+    assert_saved_after_removal(&x.f, &remove_b("OpkgTun3"), delay).await;
 }
 
 // Мутация: удержание до проверки записи → сохранение ждёт паузу сноса, красный.
@@ -109,7 +101,7 @@ async fn tunnels_b9_foreign_refusal_takes_no_hold() {
     x.w.ndms.saver().request();
     assert_eq!(super::remove(&x.w, &x.id).await.result, Err(Reason::Foreign("OpkgTun3".into())));
     tokio::time::sleep(Duration::from_secs(60)).await;
-    let s = saves(&x);
+    let s = saves(&x.f);
     assert_eq!(s.len(), 1, "{s:?}");
     assert!(s[0] - t0 <= SAVE_WINDOW, "{:?}", s[0] - t0);
 }

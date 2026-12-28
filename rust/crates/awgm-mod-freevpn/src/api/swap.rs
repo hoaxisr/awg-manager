@@ -266,16 +266,7 @@ async fn check_swap_applied(
                 .to_owned(),
         )
     };
-    let fresh = match st.snapshot(&st.data()).await {
-        Ok(fresh) => fresh,
-        Err(read_err) => return Err(unknown(&read_err.to_string())),
-    };
-    let Some(t) = fresh.raw_tunnel(prepared.target_mode, &prepared.target_id) else {
-        return Err(FreeVpnError::TunnelGone(format!(
-            "туннель {} не найден",
-            prepared.target_id
-        )));
-    };
+    let t = st.reread_tunnel(prepared.target_mode, &prepared.target_id, &unknown).await?;
     let applied = t.peer.endpoint == prepared.target_endpoint;
     if applied && old_endpoint == prepared.target_endpoint {
         return Err(unknown("прежний и новый адрес совпадают"));

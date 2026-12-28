@@ -6,6 +6,7 @@ use super::reroute::PEER_KEY;
 use super::window::NOT_US_UP;
 use super::reroute::live;
 use super::refusals::child_with;
+use super::stale::peer_edit;
 
 // Финальное ревью (minor): правка endpoint nativewg — новый адрес в памяти задачи, и
 // перерезолв на тот же новый адрес команд не шлёт. Мутация: память не обновлена →
@@ -14,15 +15,7 @@ use super::refusals::child_with;
 async fn tunnels_native_endpoint_edit_updates_mem() {
     let mut x = fx(Be::N, "disabled", None, |_| {}).await;
     x.converge().await;
-    let p = x.t().peer().clone();
-    let e = record::PeerEdit {
-        public_key: p.public_key,
-        preshared_key: None,
-        endpoint: "192.0.2.9:51820".into(),
-        allowed_ips: p.allowed_ips,
-        persistent_keepalive: p.persistent_keepalive,
-    };
-    x.edit(record::TunnelEdit { peer: Some(e), ..record::TunnelEdit::default() }).await;
+    x.edit(peer_edit(&x.t(), |p| p.endpoint = "192.0.2.9:51820".into())).await;
     assert_eq!(x.reason(), None);
     assert_eq!(x.mem().endpoint, Some("192.0.2.9:51820".parse().unwrap()));
     x.f.clear();

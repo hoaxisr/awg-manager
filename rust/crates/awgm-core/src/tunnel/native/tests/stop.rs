@@ -72,10 +72,6 @@ async fn tunnels_i6_native_remove_stopped_no_name_server() {
     assert!(x.rec.lines().is_empty());
 }
 
-fn saves(x: &Fx) -> Vec<Instant> {
-    x.f.requests().into_iter().filter(|r| r.body == json!({"system":{"configuration":{"save":{}}}})).map(|r| r.at).collect()
-}
-
 // Мутация: удержание после шагов `stop` / без удержания → сохранение во время сноса, красный.
 #[tokio::test(start_paused = true)]
 async fn tunnels_native_remove_under_hold_and_clears_link() {
@@ -91,11 +87,7 @@ async fn tunnels_native_remove_under_hold_and_clears_link() {
     // `no ip global` / после `no interface` → красный.
     assert_eq!(x.posts(), vec![up_b(false), ns_b("1.1.1.1", true), no_global_b(), remove_b()]);
     assert!(x.t().link().is_none() && x.t().dns_set().is_empty());
-    let sent = x.f.requests().into_iter().find(|r| r.body == remove_b()).unwrap().at;
-    tokio::time::sleep(Duration::from_secs(60)).await;
-    let s = saves(&x);
-    assert!(!s.is_empty());
-    assert!(s.iter().all(|at| *at >= sent + delay + SAVE_AFTER_REMOVAL), "{s:?} {sent:?}");
+    assert_saved_after_removal(&x.f, &remove_b(), delay).await;
 }
 
 // Мутация: `no interface` по отсутствующей → E в журнале роутера, красный.

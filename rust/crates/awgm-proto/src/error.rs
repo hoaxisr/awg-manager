@@ -142,7 +142,11 @@ mod tests {
             (Code::HookFailed, 500, "hook_failed"),
             (Code::TunnelNotRunning, 409, "tunnel_not_running"),
         ];
-        for (code, status, s) in table {
+        check(&table);
+    }
+
+    fn check(table: &[(Code, u16, &str)]) {
+        for &(code, status, s) in table {
             assert_eq!((code.status(), code.as_str()), (status, s), "{code:?}");
             assert_eq!(serde_json::to_value(code).unwrap(), json!(s));
         }
@@ -160,10 +164,7 @@ mod tests {
             (Code::RouterUnavailable, 503, "router_unavailable"),
             (Code::EntwareUnavailable, 503, "entware_unavailable"),
         ];
-        for (code, status, s) in table {
-            assert_eq!((code.status(), code.as_str()), (status, s), "{code:?}");
-            assert_eq!(serde_json::to_value(code).unwrap(), json!(s));
-        }
+        check(&table);
     }
 
     // Мутация: снять `skip_serializing_if` → `"details":null`, красный.

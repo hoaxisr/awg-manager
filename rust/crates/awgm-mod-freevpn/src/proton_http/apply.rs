@@ -50,16 +50,7 @@ async fn check_proton_swap_applied(
         ));
         FreeVpnError::OutcomeUnknown(PROTON_SWAP_UNKNOWN.to_owned())
     };
-    let fresh = match st.snapshot(&st.data()).await {
-        Ok(fresh) => fresh,
-        Err(read_err) => return Err(unknown(&read_err.to_string())),
-    };
-    let Some(t) = fresh.raw_tunnel(chk.mode, chk.target_id) else {
-        return Err(FreeVpnError::TunnelGone(format!(
-            "туннель {} не найден",
-            chk.target_id
-        )));
-    };
+    let t = st.reread_tunnel(chk.mode, chk.target_id, &unknown).await?;
     let server_matches = t.peer.endpoint == chk.new_endpoint && t.peer.public_key == chk.new_peer_pub;
     if !server_matches {
         return Err(err);

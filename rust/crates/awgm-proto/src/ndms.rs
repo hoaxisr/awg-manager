@@ -5,6 +5,23 @@ use serde_json::Value;
 
 use crate::name::{ModuleName, OwnId};
 
+/// Р17: VPN-классы по началу имени ядра — запасной признак там, где `type` интерфейса неизвестен; один на
+/// ядро и модули, вне `tunnel/link.rs` ядра других разборов имени нет. Начала — список Go
+/// `query.IsNonISPInterface`; PPTP, L2TP, GRE, IPIP, EoIP не исключаются: ими ходят провайдеры. Цена:
+/// VPN-класс с именем ядра без известного начала считается WAN. Имя ядра — в нижнем регистре.
+pub fn vpn_by_kernel_name(name: &str) -> bool {
+    name.starts_with("opkgtun")
+        || name.starts_with("awg")
+        || name.starts_with("nwg")
+        || name.starts_with("wg")
+        || name.starts_with("wireguard")
+        || name.starts_with("ipsec")
+        || name.starts_with("sstp")
+        || name.starts_with("openvpn")
+        || name.starts_with("proxy")
+        || name.starts_with("t2s")
+}
+
 /// Тело `POST /ndms/write`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

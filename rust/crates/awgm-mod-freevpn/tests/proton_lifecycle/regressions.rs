@@ -108,9 +108,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
             "перевод туннеля не должен начинаться, пока идёт get-warp"
         );
         // `proton_lock` отпущен: ручной `POST /apply` Proton не висит, а сразу получает 409!
-        let (s_fast, v_fast) = tokio::time::timeout(
-            common::TEST_WAIT_TIMEOUT,
-            h.post(
+        let (s_fast, v_fast) = within("proton_lock не должен удерживаться во время ожидания get-warp", h.post(
                 "/api/m/freevpn/apply",
                 &json!({
                     "provider": "proton",
@@ -119,10 +117,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
                     "targetId": "t-p3bgwa",
                     "endpoint": "203.0.113.10:51820"
                 }),
-            ),
-        )
-        .await
-        .expect("proton_lock не должен удерживаться во время ожидания get-warp");
+            )).await;
         assert_eq!(
             (s_fast, v_fast["code"].as_str()),
             (409, Some("freevpn.scanner_busy")),
@@ -179,9 +174,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         h.iface_changed("PPPoE0");
         wait_event_reason(&mut ev_rx, "proton_refreshed").await;
         assert_eq!(req_count(&h, "PUT", "/tunnels"), 0);
-        let (s_fast, v_fast) = tokio::time::timeout(
-            common::TEST_WAIT_TIMEOUT,
-            h.post(
+        let (s_fast, v_fast) = within("proton_lock должен быть свободен при ожидании get-warp", h.post(
                 "/api/m/freevpn/apply",
                 &json!({
                     "provider": "proton",
@@ -190,10 +183,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
                     "targetId": "t-p3rfwa",
                     "endpoint": "203.0.113.10:51820"
                 }),
-            ),
-        )
-        .await
-        .expect("proton_lock должен быть свободен при ожидании get-warp");
+            )).await;
         assert_eq!((s_fast, v_fast["code"].as_str()), (409, Some("freevpn.scanner_busy")));
 
         let (s_stop, _) = h.post("/api/m/freevpn/get-warp/stop", &json!({})).await;
@@ -445,9 +435,7 @@ async fn proton_review_8032794573_mandatory_and_audit_regressions() {
         // `begin_core_write()` немедленно будит `select!` и возвращает второму запросу `409`.
         gate.release();
         recv_timeout(&mut core.held, "удержание PUT /tunnels/t-p3sela").await;
-        let (s2, v2) = tokio::time::timeout(common::TEST_WAIT_TIMEOUT, queued_task)
-            .await
-            .expect("ожидающий запрос должен сразу получить 409 при входе в core_write")
+        let (s2, v2) = within("ожидающий запрос должен сразу получить 409 при входе в core_write", queued_task).await
             .unwrap();
         assert_eq!((s2, v2["code"].as_str()), (409, Some("freevpn.conflict")), "{v2}");
 

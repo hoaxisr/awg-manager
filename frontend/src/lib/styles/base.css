@@ -1,0 +1,180 @@
+/* ─── Reset ─── */
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  height: auto;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+}
+
+/* Прокручивается только окно. hidden на body делал его вторым скролл-контейнером
+   (used overflow-y становится auto): липкие шапки держались за него и уезжали
+   вместе со страницей; прежде это же ломало мобильный Chrome (#701). */
+html {
+  overflow-x: hidden;
+}
+
+body {
+  overflow-x: clip;
+}
+
+#app {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ─── Typography ─── */
+h1, h2, h3, h4 {
+  font-weight: 600;
+  color: var(--color-text-primary);
+  line-height: 1.2;
+}
+
+h1 { font-size: 1.75rem; }
+h2 { font-size: 1.5rem; }
+h3 { font-size: 1.25rem; }
+h4 { font-size: 1.1rem; }
+
+a {
+  color: var(--color-accent);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--color-accent-hover);
+}
+
+/* Ссылка отличается не только цветом: подчёркнута при наведении и фокусе,
+   а в сплошном тексте — всегда. Кнопки, меню и строки-ссылки снимают это своим
+   text-decoration: none. */
+a:hover,
+a:focus-visible,
+.kv-link:hover:not(:disabled),
+.kv-link:focus-visible,
+.name-link:hover,
+.name-link:focus-visible,
+p a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Form elements */
+/* Form-control reset for text-shaped inputs only. Checkbox/radio keep
+ * their native rendering — applying width:100% / padding / bg here
+ * stretched checkboxes to fill the parent flex row and broke layouts
+ * that mix a checkbox with text content (e.g. import preview rows). */
+/* :where — нулевой вес (F506): сброс прежде весил (0,2,1) и перебивал любой
+ * класс поля (scoped .input), а textarea/select — нет. Правило
+ * фокуса ниже — с прежним весом: класс с рамкой без своего :focus иначе
+ * терял подсветку, а outline: none отсюда оставался — фокус пропадал. */
+:where(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
+	width: 100%;
+	padding: 0.5rem 0.75rem;
+	background: var(--bg-secondary);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	color: var(--text-primary);
+	font-size: 0.875rem;
+	transition: border-color 0.15s ease;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):focus, textarea:focus, select:focus {
+	outline: none;
+	border-color: var(--accent);
+}
+
+input::placeholder {
+	color: var(--text-muted);
+}
+
+label {
+	display: block;
+	margin-bottom: 0.25rem;
+	font-size: 0.875rem;
+	color: var(--text-secondary);
+}
+
+/* Cards */
+/* ndw: card/ndwu-card.tokens.scss, card/ndwu-card.component.scss — size S: padding 16, radius-L */
+.card {
+	background: var(--bg-secondary);
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	padding: 1rem;
+	cursor: default;
+}
+
+.card-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-bottom: 1rem;
+	padding-bottom: 0.75rem;
+	border-bottom: 1px solid var(--border);
+}
+
+/* Таблицы (по снимкам роутера): строка заголовков на подложке, 500; строки через линию 1px.
+   :where — нулевой вес, стили таблиц в компонентах перебивают. */
+:where(th) {
+	background: var(--color-bg-tertiary);
+	font-weight: 500;
+}
+
+:where(th, td) {
+	border-bottom: 1px solid var(--color-border);
+}
+
+/* Status badges — ndw: tag/ndwu-tag.tokens.scss (тон — фон и рамка, текст gray-80) */
+.badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+	padding: 0.125rem 0.5rem;
+	border: 1px solid transparent;
+	border-radius: var(--radius-pill);
+	font-size: 0.75rem;
+	font-weight: 400;
+	color: var(--ndwu-color-gray-80);
+}
+
+/* Layout utilities */
+.container {
+	max-width: 1200px;
+	margin: 0 auto;
+	padding: 0 1rem;
+}
+
+/* Страницы редактирования (AWG / sing-box / подписка) — уже основной колонки. */
+
+.tab-content {
+	padding: var(--settings-gap) 0;
+}
+
+.tab-form {
+	display: flex;
+	flex-direction: column;
+	gap: var(--settings-gap);
+}
+
+.flex {
+	display: flex;
+}
+
+.flex-col {
+	flex-direction: column;
+}
+
+.items-center {
+	align-items: center;
+}
+.gap-2 { gap: 0.5rem; }
+.gap-3 { gap: 0.75rem; }
+.gap-4 { gap: 1rem; }

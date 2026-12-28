@@ -279,9 +279,7 @@ async fn proton_item16_rotate_key_moves_owned_skips_already_moved_stops_on_forei
         let _ = m.stop.send(());
         h.wait_stopping().await;
         core.release.notify_waiters();
-        let code = tokio::time::timeout(common::TEST_WAIT_TIMEOUT, m.task)
-            .await
-            .expect("таймаут остановки во время move")
+        let code = within("таймаут остановки во время move", m.task).await
             .unwrap();
         assert_eq!(code, exit::OK);
 
