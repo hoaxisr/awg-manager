@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
 	closePort: vi.fn(),
 	listPublications: vi.fn(),
 	removePublication: vi.fn(),
+	applyPublications: vi.fn(),
 }));
 vi.mock('$lib/api/externalAccess', () => api);
 const listen = vi.hoisted(() => ({ getListen: vi.fn() }));
@@ -159,9 +160,9 @@ describe('имена KeenDNS', () => {
 			['vless.example.keenetic.pro', 'Серверы VLESS', 'Работает', 'Отключить'],
 			['tg.example.keenetic.pro/proxy', 'Telegram-прокси', 'Работает', 'Отключить'],
 			['stop.example.keenetic.pro', 'Серверы VLESS', 'Не работает Компонент остановлен.', 'Отключить'],
-			['home.example.keenetic.pro', 'Серверы VLESS', 'Не работает Имя «home» уже занято на роутере. Выберите другое на странице компонента.', 'Отключить'],
-			['bad.example.keenetic.pro', 'Серверы VLESS', 'Не работает Роутер отказал.', 'Отключить'],
-			['left.example.keenetic.pro', '—', 'Не работает Владельцев нет, запись ещё не снята.', 'Отключить'],
+			['home.example.keenetic.pro', 'Серверы VLESS', 'Не работает Имя «home» уже занято на роутере. Выберите другое на странице компонента.', 'Повторить Отключить'],
+			['bad.example.keenetic.pro', 'Серверы VLESS', 'Не работает Роутер отказал.', 'Повторить Отключить'],
+			['left.example.keenetic.pro', '—', 'Не работает Владельцев нет, запись ещё не снята.', 'Повторить Отключить'],
 			['big.example.keenetic.pro', 'Серверы VLESS', 'Работает Долгие закачки не действуют.', 'Отключить'],
 		]);
 		expect(screen.getByText('Работают по HTTPS, порты для них открывать не нужно.')).toBeTruthy();
@@ -178,7 +179,7 @@ describe('имена KeenDNS', () => {
 		);
 		expect(screen.getAllByText('У роутера нет имени KeenDNS')).toHaveLength(2);
 		expect(screen.getByText('Без него адреса компонентов не работают. Имя задаётся в веб-интерфейсе роутера, раздел «Доменное имя».')).toBeTruthy();
-		expect(cells()).toEqual([['vless', 'Серверы VLESS', 'Не работает', 'Отключить']]);
+		expect(cells()).toEqual([['vless', 'Серверы VLESS', 'Не работает', 'Повторить Отключить']]);
 		expect(screen.queryByText('Работают по HTTPS, порты для них открывать не нужно.')).toBeNull();
 		expect(screen.queryByText('Другие имена на роутере')).toBeNull();
 	});

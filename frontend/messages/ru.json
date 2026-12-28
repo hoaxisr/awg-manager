@@ -1501,6 +1501,7 @@
 	"extaccess_nodns_text": "Без него адреса компонентов не работают. Имя задаётся в веб-интерфейсе роутера, раздел «Доменное имя».",
 	"extaccess_works": "Работает",
 	"extaccess_broken": "Не работает",
+	"extaccess_checking": "Проверяем…",
 	"extaccess_disconnect": "Отключить",
 	"extaccess_reason_stopped": "Компонент остановлен.",
 	"extaccess_reason_foreign": "Имя «{name}» уже занято на роутере. Выберите другое на странице компонента.",

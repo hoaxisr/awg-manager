@@ -1453,6 +1453,7 @@
 	"extaccess_nodns_text": "Component addresses do not work without it. The name is set in the router’s web interface, section “Domain name”.",
 	"extaccess_works": "Working",
 	"extaccess_broken": "Not working",
+	"extaccess_checking": "Checking…",
 	"extaccess_disconnect": "Disconnect",
 	"extaccess_reason_stopped": "The component is stopped.",
 	"extaccess_reason_foreign": "The name “{name}” is already taken on the router. Choose another one on the component’s page.",

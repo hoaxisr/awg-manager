@@ -3,10 +3,12 @@ import { listPorts, listPublications, type PortRow, type Publications } from '$l
 import { getListen } from '$lib/api/listen';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import { Loaded } from '$lib/utils/loaded.svelte';
+import { NameRetry } from './nameRetry.svelte';
 
 export class AccessState {
 	ports = new Loaded<PortRow[]>(listPorts);
 	names = new Loaded<Publications>(listPublications);
+	retry = new NameRetry(this.names);
 	/** Только чтобы узнать записи роутера, ведущие на панель: отказ не показываем. */
 	listen = new Loaded(getListen);
 
