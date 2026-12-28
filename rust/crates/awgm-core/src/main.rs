@@ -78,6 +78,7 @@ use sys::nginx::Nginx;
 use sys::kmod::Kmod;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
+use tunnel::speed::Speed;
 use tunnel::supervisor;
 use tunnel::world::World;
 
@@ -377,7 +378,8 @@ pub(crate) async fn serve_with(
     }
     let system = Arc::new(http::System { release: env.release.clone(), started: unix_now(), crash: crash::read(&env.paths.run) });
     let bus = env.bus.clone();
-    let w = World::system(running.ndms.clone(), env.store, env.kmod, (sysfs, env.proc), env.release, env.bus);
+    let speed = Speed::new(&env.root, bus.clone());
+    let w = World::system(running.ndms.clone(), env.store, env.kmod, (sysfs, env.proc), env.release, env.bus, speed);
     // Задача кончается вместе с хранилищем: держит только приёмник снимков.
     tunnel::events::spawn(w.store.subscribe(), w.bus.clone());
     tokio::spawn(journal::journal().stream(w.bus.clone()));

@@ -55,6 +55,7 @@ mod open_body;
 mod pingcheck;
 mod restart;
 mod router_save;
+mod speed;
 mod system;
 
 use modules::modules_list;
@@ -146,6 +147,8 @@ pub fn router(app: App) -> Router {
         .route("/api/tunnels/{id}/restart", post(tunnels::restart))
         .route("/api/tunnels/{id}/conf", post(tunnels::export))
         .route("/api/tunnels/{id}/test/connectivity", post(pingcheck::connectivity))
+        .route("/api/tunnels/{id}/test/speed", post(speed::start))
+        .route("/api/speedtest", get(speed::view).delete(speed::cancel))
         .route("/api/pingcheck", get(pingcheck::checks))
         .route("/api/pingcheck/log", get(pingcheck::check_log).delete(pingcheck::check_log_clear))
         .route("/api/pingcheck/run", post(pingcheck::check_run))
@@ -223,6 +226,7 @@ mod tests {
     mod logs;
     mod modules;
     mod router_save;
+    mod speed;
 
     use super::*;
     use crate::testutil::{status_text, tunnel_interface};

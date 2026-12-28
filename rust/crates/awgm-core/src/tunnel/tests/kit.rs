@@ -16,7 +16,7 @@ use crate::sys::exec::{Recorder, Reply as Run};
 use crate::sys::wgnl::FakeWg;
 use crate::testutil::{FakeNdms, Reply, TmpDir};
 use crate::tunnel::link::Link;
-use crate::tunnel::record::{self, RecordError, Tunnel, TunnelCreate, TunnelId};
+use crate::tunnel::record::{self, InterfaceEdit, RecordError, Tunnel, TunnelCreate, TunnelEdit, TunnelId};
 use crate::tunnel::route::FakeResolve;
 use crate::tunnel::world::{World, test_world};
 
@@ -113,6 +113,13 @@ pub(in crate::tunnel) fn enrol(d: &mut CoreData, id: &TunnelId, c: TunnelCreate,
     record::create(d, id.clone(), c, None, 1)?;
     record::set_enabled(d, id, true)?;
     record::set_link(d, id, l)
+}
+
+/// Правка одного MTU — на 1380.
+pub(in crate::tunnel) fn mtu_edit(t: &Tunnel) -> TunnelEdit {
+    let i = t.interface().clone();
+    let e = InterfaceEdit { private_key: None, addresses: i.addresses, mtu: 1380, dns: i.dns, awg: i.awg };
+    TunnelEdit { interface: Some(e), ..TunnelEdit::default() }
 }
 
 /// Фикстура с одним туннелем: его запись.

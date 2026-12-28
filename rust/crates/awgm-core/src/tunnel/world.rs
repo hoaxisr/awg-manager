@@ -8,6 +8,7 @@ use super::checks::Checks;
 use super::probe::{NetProbe, Probe};
 use super::reason::Reason;
 use super::route::{Resolve, SysResolve};
+use super::speed::Speed;
 use crate::bus::Bus;
 use crate::data::CoreData;
 use crate::ndms::facade::Ndms;
@@ -56,11 +57,12 @@ pub struct World {
     pub bus: Bus,
     pub probe: Arc<dyn Probe>,
     pub checks: Checks,
+    pub speed: Speed,
 }
 
 impl World {
     /// Настоящая система; `sys` — sysfs и proc.
-    pub fn system(ndms: Ndms, store: StoreHandle<CoreData>, kmod: Kmod, sys: (PathBuf, PathBuf), release: Option<Release>, bus: Bus) -> World {
+    pub fn system(ndms: Ndms, store: StoreHandle<CoreData>, kmod: Kmod, sys: (PathBuf, PathBuf), release: Option<Release>, bus: Bus, speed: Speed) -> World {
         World {
             ndms,
             store,
@@ -74,6 +76,7 @@ impl World {
             bus,
             probe: Arc::new(NetProbe::new(Arc::new(SysResolve))),
             checks: Checks::default(),
+            speed,
         }
     }
 }
@@ -116,6 +119,7 @@ pub(crate) async fn test_world(
     let dns = Arc::new(super::route::FakeResolve::default());
     let wg = Arc::new(crate::sys::wgnl::FakeWg::default());
     fake.clear();
+    let bus = Bus::new("test".into());
     let w = World {
         ndms,
         store,
@@ -126,9 +130,10 @@ pub(crate) async fn test_world(
         sysfs,
         proc,
         release: None,
-        bus: Bus::new("test".into()),
+        bus: bus.clone(),
         probe: Arc::new(super::probe::FakeProbe::default()),
         checks: Checks::default(),
+        speed: Speed::new(&dir.join("root"), bus),
     };
     (w, rec, dns, wg)
 }
