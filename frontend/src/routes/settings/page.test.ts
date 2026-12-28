@@ -10,31 +10,22 @@ const access = vi.hoisted(() => ({ listPublications: vi.fn() }));
 vi.mock('$lib/api/externalAccess', () => access);
 const left = vi.hoisted(() => vi.fn());
 vi.mock('$lib/utils/leave', () => ({ leave: left }));
-const nav = vi.hoisted(() => ({ url: new URL('http://router:2222/settings'), goto: vi.fn(), method: 'router' }));
-vi.mock('$app/state', () => ({
-	page: {
-		get url() {
-			return nav.url;
-		},
-	},
-}));
+const auth = vi.hoisted(() => ({ method: 'router' }));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://router:2222/settings') }) };
 });
-vi.mock('$app/navigation', () => ({ beforeNavigate: vi.fn(), goto: nav.goto }));
+vi.mock('$app/navigation', () => ({ beforeNavigate: vi.fn(), goto: vi.fn() }));
 vi.mock('$lib/stores/coreAuth', () => ({
 	coreAuth: {
 		subscribe: (run: (v: unknown) => void) => {
-			run({ method: nav.method });
+			run({ method: auth.method });
 			return () => {};
 		},
 	},
 }));
 
 import Page from './+page.svelte';
-
-vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 
 const VIEW = {
 	port: 2222,
@@ -65,8 +56,7 @@ const shown = async () => {
 
 beforeEach(() => {
 	vi.resetAllMocks();
-	nav.url = new URL('http://router:2222/settings');
-	nav.method = 'router';
+	auth.method = 'router';
 	Object.assign(server, { sessionTtlHours: 24, apiKey: false });
 	listen.getListen.mockImplementation(async () => structuredClone(VIEW));
 	access.listPublications.mockResolvedValue({ keendns: { configured: true, name: 'example.keenetic.pro' }, items: [], foreign: [] });
@@ -99,7 +89,7 @@ describe('страница «Настройки панели»', () => {
 		await shown();
 		expect(screen.getByText('Логин и пароль те же, что у роутера.')).toBeTruthy();
 		document.body.innerHTML = '';
-		nav.method = 'entware';
+		auth.method = 'entware';
 		await shown();
 		expect(screen.getByText('Логин и пароль — пользователя Entware.')).toBeTruthy();
 	});
@@ -185,12 +175,5 @@ describe('страница «Настройки панели»', () => {
 		expect((await screen.findByRole('alert')).textContent).toContain('ядро не отвечает');
 		await fireEvent.click(button('Повторить'));
 		expect(await screen.findByRole('heading', { name: 'Ключ API' })).toBeTruthy();
-	});
-
-	it('прежняя ссылка на обновления уводит, настройки не читаются', () => {
-		nav.url = new URL('http://router:2222/settings?tab=updates');
-		render(Page);
-		expect(nav.goto).toHaveBeenCalledExactlyOnceWith('/updates', { replaceState: true });
-		expect(api.getSettings).not.toHaveBeenCalled();
 	});
 });

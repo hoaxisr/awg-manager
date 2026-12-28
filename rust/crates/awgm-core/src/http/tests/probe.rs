@@ -36,6 +36,12 @@ impl Hx {
         v
     }
 
+    /// Интерфейс `UP` опустили мимо ядра; запись остаётся включённой.
+    pub(super) fn lower(&self) {
+        self._f.set_iface("Wireguard2", json!({"state": "down", "summary": {"layer": {"conf": "disabled"}}, "conf-layer": "disabled"}));
+        self.w.ndms.ifaces().mark_dirty();
+    }
+
     pub(super) async fn run_check(&self, body: Value) {
         assert_eq!(self.call("POST", "/api/pingcheck/run", Some(body)).await, (StatusCode::ACCEPTED, Value::Null));
     }
@@ -65,8 +71,11 @@ async fn log_after_returns_newer_only() {
     // Номер прошлого запуска ядра — журнал целиком, а `next` — уже этого.
     let v = x.log(&format!("?after={}", next + 100)).await;
     assert_eq!((v["entries"].as_array().unwrap().len(), v["next"].as_u64()), (2, Some(next + 1)));
-    let (s, v) = x.call("GET", "/api/pingcheck/log?after=x", None).await;
-    assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_body")));
+    assert_eq!(x.log("?last=1").await["entries"].as_array().unwrap().len(), 1);
+    for q in ["after=x", "last=-1"] {
+        let (s, v) = x.call("GET", &format!("/api/pingcheck/log?{q}"), None).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_body")), "{q}");
+    }
     // Чужой и негодный id журнал не трогают. Мутация: негодный — как без id → красный.
     assert_eq!(x.call("DELETE", "/api/pingcheck/log?id=t-zzzzzz", None).await.0, StatusCode::NO_CONTENT);
     assert_ne!(x.call("DELETE", "/api/pingcheck/log?id=x", None).await.0, StatusCode::NO_CONTENT);
@@ -191,9 +200,7 @@ async fn connectivity_needs_running_tunnel() {
     let (s, v) = post("t-bbbbbb").await;
     assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")), "{v}");
     // Включён, но интерфейс опустили.
-    let iface = |state: &str, conf: &str| json!({"state": state, "summary": {"layer": {"conf": conf}}, "conf-layer": conf});
-    x._f.set_iface("Wireguard2", iface("down", "disabled"));
-    x.w.ndms.ifaces().mark_dirty();
+    x.lower();
     assert_eq!(post(UP).await.0, StatusCode::CONFLICT);
     assert_eq!(p.count(), 1);
 }

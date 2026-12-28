@@ -256,8 +256,6 @@
   --family-singbox-runtime-fg: #d89cb1;
 }
 
-/* List mode rem scale — see tunnel-layout.css */
-
 @media (max-width: 640px) {
   :root {
     --layout-gutter-x: 0.75rem;

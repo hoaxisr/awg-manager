@@ -5,10 +5,10 @@ R="$T/r" P="$T/ipk"
 mkdir -p "$P"
 
 # Первой строкой в каждый скрипт пакета — запись вызова: версия, скрипт, аргументы opkg; дальше — что
-# в эту минуту на диске: чьи файлы (catalog.json заготовки — это её версия, у 2.x каталога нет) и сколько
-# строк в списке файлов opkg.
-traced() { # $1 = каталог control, $2 = версия
-    local s now='диск: $(cat /opt/lib/awg-manager/catalog.json 2>/dev/null || echo -), список: $(wc -l 2>/dev/null </opt/lib/opkg/info/awg-manager.list || echo нет)'
+# в эту минуту на диске: ядро какой версии (catalog.json заготовки — это она) и сколько строк в списке
+# файлов пакета у opkg.
+traced() { # $1 = каталог control, $2 = версия, $3 = пакет
+    local s now='диск: $(cat /opt/lib/awgm/catalog.json 2>/dev/null || echo -), список: $(wc -l 2>/dev/null </opt/lib/opkg/info/'"$3"'.list || echo нет)'
     for s in "$1"/{preinst,postinst,prerm,postrm}; do
         [[ ! -e "$s" ]] || sed -i "1a echo \"$2 ${s##*/} \$* ($now)\" >>\"\$CALLS\"" "$s"
     done
@@ -25,7 +25,7 @@ pack3() { # $1 = версия, $2 = имя, $3 = файл ui, $4 = его раз
     head -c "${4:-3}" /dev/urandom >"$in/ui/$3"
     printf %s "$1" >"$in/catalog.json"
     ipk_tree "$t/data" "$t/control" mipsel-3.4 "$1" "$in" "$in/awg" "$in/ui" "$in/catalog.json" "$in/amneziawg-KN-1810.ko"
-    traced "$t/control" "$1"
+    traced "$t/control" "$1" awgm
     repack "$2"
 }
 repack() { bash "$ROOT/scripts/ipk-pack.sh" "$T/$1/data" "$T/$1/control" "$P/${2:-$1}.ipk"; } # $2 = имя, если другое
@@ -46,7 +46,7 @@ pack2() {
     cp --no-preserve=mode "$PKG/2.x/S99awg-manager" "$t/data/opt/etc/init.d/"
     cp "$PKG/2.x"/{control,postinst,prerm} "$t/control/"
     chmod 755 "$t/control"/p*
-    traced "$t/control" "$OLD"
+    traced "$t/control" "$OLD" awg-manager
     repack 2x
 }
 
@@ -70,8 +70,13 @@ step() { # команда с записью кода
     "$@"
     echo "  код $?" >>"$CALLS"
 }
-# Снимок файлов — имена, права, время, содержимое — в /<имя>.
-snap() { tar -cf - /opt/bin /opt/sbin /opt/etc 2>/dev/null | sha256sum >"/$1"; }
+# snap <имя> [каталоги] — снимок файлов (имена, права, время, содержимое) в /<имя>.
+snap() {
+    local to="$1"
+    shift
+    [ $# != 0 ] || set -- /opt/bin /opt/sbin /opt/etc
+    tar -cf - "$@" 2>/dev/null | sha256sum >"/$to"
+}
 SH
     : >"$R/calls"
     OUT="$(opkg_box "$R" steps "$@" 2>&1)" || fail "скрипт: код $?: $OUT"
@@ -84,15 +89,16 @@ calls_are() { # stdin — ожидаемая запись вызовов
     want="$(cat)"
     [[ "$GOT" == "$want" ]] || fail "вызовы:"$'\n'"$(diff <(echo "$want") <(echo "$GOT") || true)"$'\n'"$OUT"
 }
-opkg_has() { # что opkg думает о пакете: версия, состояние, строк в списке файлов
-    local info="$R/opt/lib/opkg/info/awg-manager.list" n=нет
+opkg_has() { # [пакет] — что opkg думает о нём: версия, состояние, строк в списке файлов
+    local pkg="${1:-awgm}" n=нет
+    local info="$R/opt/lib/opkg/info/$pkg.list"
     [[ ! -f "$info" ]] || n="$(grep -c . "$info" || true)"
-    echo "$(awk -v RS= '/^Package: awg-manager\n/' "$R/opt/lib/opkg/status" 2>/dev/null |
+    echo "$(awk -v RS= -v p="^Package: $pkg\n" '$0 ~ p' "$R/opt/lib/opkg/status" 2>/dev/null |
         sed -n 's/^Version: //p; s/^Status: //p' | tr '\n' ' ')список: $n"
 }
 files() { (cd "$1" && shift && find "$@" ! -type d 2>/dev/null | sort) || true; } # $1 = от чего, дальше пути
 ours() { # файлы под /opt корня, которых нет в образце; учёт самого opkg не в счёт
     files "$R" opt | grep -v '^opt/\(lib/opkg\|var/opkg-lists\)/' | grep -vxFf <(files "$T/base" opt) || true
 }
-dirs() { (cd "$R" && find opt/{lib,share,etc}/awg-manager -type d 2>/dev/null | sort | tr '\n' ' ') || true; }
+dirs() { (cd "$R" && find opt/{lib,share,etc}/awgm -type d 2>/dev/null | sort | tr '\n' ' ') || true; }
 note() { echo "запись: $*"; }

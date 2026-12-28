@@ -4,6 +4,7 @@
 mod modules;
 mod traces;
 mod failures;
+mod firc;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -49,7 +50,7 @@ impl Cx {
     }
 
     fn mods(&self) -> PathBuf {
-        self.t.join("root/opt/lib/awg-manager/modules")
+        self.t.join("root/opt/lib/awgm/modules")
     }
 
     fn has(&self, p: &str) -> bool {

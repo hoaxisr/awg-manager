@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::fetch::{is_sha256, url_ok};
-use crate::manifest::{L10n, ShellSection};
+use crate::manifest::{L10n, ShellSection, engine_group_ok};
 use crate::name::ModuleName;
 
 /// Причина, с которой ядро без feature `dev` отвергает каталог; по ней его узнаёт `awgm-devkit up`.
@@ -43,6 +43,9 @@ pub struct Entry {
     pub description: L10n,
     pub group: ShellSection,
     pub requires: Vec<ModuleName>,
+    /// Группа движков (`exclusive.group` манифеста): в группе установлен один модуль (B5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive: Option<String>,
     /// Ключ — архитектура сборки модуля.
     pub archives: BTreeMap<String, Archive>,
 }
@@ -99,6 +102,9 @@ impl Catalog {
             }
         }
         for e in &self.modules {
+            if let Some(g) = e.exclusive.as_ref().filter(|g| !engine_group_ok(g)) {
+                return Err(format!("каталог: {}.exclusive = {g:?}: группа — [a-z0-9-], до 64 символов", e.name));
+            }
             for r in &e.requires {
                 if *r == e.name {
                     return Err(format!("каталог: {}.requires = {:?}: модуль не зависит от себя", e.name, r.as_str()));
@@ -186,7 +192,7 @@ mod tests {
             "version": "3.0.1",
             "modules": [
                 {"name": "firc", "title": {"ru": "FIRC", "en": "FIRC"}, "description": {"ru": "р", "en": "d"},
-                 "group": "rules", "requires": [],
+                 "group": "rules", "requires": [], "exclusive": "routing",
                  "archives": {"mipsel": ar("https://h/firc-mipsel.tar.zst"), "mips": ar("https://h/firc-mips.tar.zst"),
                               "aarch64": ar("file:///opt/firc-aarch64.tar.zst")}},
                 {"name": "ingress", "title": {"ru": "VLESS / REALITY", "en": "VLESS / REALITY"}, "description": {"ru": "р", "en": "d"},
@@ -221,6 +227,7 @@ mod tests {
                     description: l("р", "d"),
                     group: ShellSection::Rules,
                     requires: vec![],
+                    exclusive: Some("routing".into()),
                     archives: BTreeMap::from([
                         ("mipsel".into(), ar("https://h/firc-mipsel.tar.zst")),
                         ("mips".into(), ar("https://h/firc-mips.tar.zst")),
@@ -233,6 +240,7 @@ mod tests {
                     description: l("р", "d"),
                     group: ShellSection::Servers,
                     requires: vec![n("firc")],
+                    exclusive: None,
                     archives: BTreeMap::from([("mipsel".into(), ar("https://h/ingress-mipsel.tar.zst"))]),
                 },
             ],
@@ -243,7 +251,7 @@ mod tests {
         assert!(got.get("nope").is_none());
 
         type Case = (&'static str, fn(&mut Value), &'static str);
-        let cases: [Case; 14] = [
+        let cases: [Case; 15] = [
             ("повтор имени", |v| {
                 v["modules"][1]["name"] = json!("firc");
                 v["modules"][1]["requires"] = json!([]);
@@ -263,6 +271,7 @@ mod tests {
             ("лишнее поле у Archive", |v| v["modules"][0]["archives"]["mips"]["colour"] = json!("red"), "unknown field `colour`"),
             ("себя", |v| v["modules"][1]["requires"] = json!(["ingress"]), "ingress.requires = \"ingress\": модуль не зависит от себя"),
             ("без group", |v| drop(v["modules"][0].as_object_mut().unwrap().remove("group")), "missing field `group`"),
+            ("группа движков", |v| v["modules"][0]["exclusive"] = json!("Routing"), "firc.exclusive = \"Routing\": группа"),
             ("пустой sha", |v| v["modules"][0]["archives"]["mips"]["sha256"] = json!(""), "archives.mips.sha256 = \"\""),
         ];
         for (what, f, want) in cases {

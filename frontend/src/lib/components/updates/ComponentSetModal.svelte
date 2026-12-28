@@ -8,9 +8,11 @@
 	import { formatBytes } from '$lib/utils/format';
 	import ComponentPickRow from './ComponentPickRow.svelte';
 	import type { ComponentsState } from './componentsState.svelte';
+	import EngineSwapConfirm from './EngineSwapConfirm.svelte';
+	import { pick, swapOf, tightSwap } from './replace';
 	import { Request } from '$lib/utils/request.svelte';
 	import ThirdPartySection from './ThirdPartySection.svelte';
-	import { carryChecked, initialChecked, pickGroups, pickSummary, refusal, titleOf, toggle } from './view';
+	import { carryChecked, initialChecked, pickGroups, pickSummary, refusal, titleOf } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -35,6 +37,10 @@
 	const groups = $derived(catalog ? pickGroups(list, catalog, checked, locale.current) : []);
 	const summary = $derived(catalog ? pickSummary(list, catalog, checked) : null);
 	const changed = $derived(summary !== null && summary.install.length + summary.uninstall.length > 0);
+	const swap = $derived(catalog && summary ? swapOf(list, catalog, summary) : null);
+	/** Снимаемые без замены: у заменяемого настройки остаются всегда. */
+	const removed = $derived(summary?.uninstall.filter((name) => name !== swap?.old) ?? []);
+	let asking = $state(false);
 	/** Снимаемые, которые за собой не уберут. */
 	const messy = $derived(list.filter((r) => summary?.uninstall.includes(r.name) && r.hookless).map((r) => r.title[locale.current]));
 	const lacking = $derived(summary?.lacking ?? 0);
@@ -47,22 +53,23 @@
 	let withSettings = $state(false);
 	// Галочка скрыта, пока нечего снимать, и появляться включённой не должна.
 	$effect.pre(() => {
-		if (!summary?.uninstall.length) withSettings = false;
+		if (!removed.length) withSettings = false;
 	});
 	const apply = new Request();
 
 	const title = (name: string) => (catalog ? titleOf(name, list, catalog, locale.current) : name);
 	const size = (bytes: number) => formatBytes(bytes, 1);
 
-	function pick(name: string, on: boolean): void {
-		if (catalog) checked = toggle(catalog, checked, name, on);
-	}
-
 	async function send(): Promise<void> {
+		asking = false;
 		if (!summary) return;
 		const { install, uninstall } = summary;
-		const settings = withSettings ? 'delete' : 'keep';
-		if (await apply.run(() => applySet(install, uninstall.map((name) => ({ name, settings }))))) onclose();
+		const settings = (name: string) => (withSettings && removed.includes(name) ? 'delete' : 'keep');
+		const replacing = swap;
+		if (await apply.run(() => applySet(install, uninstall.map((name) => ({ name, settings: settings(name) }))))) {
+			components.swap = replacing;
+			onclose();
+		}
 		await components.reload();
 	}
 </script>
@@ -80,7 +87,11 @@
 	{#each groups as group (group.id)}
 		<h3 class="group">{group.label}</h3>
 		{#each group.items as item (item.name)}
-			<ComponentPickRow {item} ontoggle={(on) => pick(item.name, on)} />
+			<ComponentPickRow
+				{item}
+				note={swap?.next === item.name ? m.components_replaces({ name: title(swap.old) }) : undefined}
+				ontoggle={(on) => catalog && (checked = pick(list, catalog, checked, item.name, on))}
+			/>
 		{/each}
 	{/each}
 
@@ -97,8 +108,8 @@
 		{#if dropping}<p class="free">{m.components_free_dropping()}</p>{/if}
 	{/if}
 
-	{#if summary?.uninstall.length}
-		{#if messy.length}<p class="field-callout-warn">{m.components_set_messy({ names: messy.join(', ') })}</p>{/if}
+	{#if messy.length}<p class="field-callout-warn">{m.components_set_messy({ names: messy.join(', ') })}</p>{/if}
+	{#if removed.length}
 		<div class="settings"><Checkbox label={m.components_with_settings()} checked={withSettings} onchange={(on) => (withSettings = on)} /></div>
 		<p class="free">{withSettings ? m.components_settings_deleted() : m.components_settings_kept()}</p>
 	{/if}
@@ -114,7 +125,7 @@
 			size="md"
 			loading={apply.busy}
 			disabled={!changed || (lacking > 0 && !dropping) || Boolean(catalog?.operation)}
-			onclick={() => void send()}>{m.common_apply()}</Button
+			onclick={() => (swap ? (asking = true) : void send())}>{m.common_apply()}</Button
 		>
 		<Button variant="secondary" size="md" disabled={apply.busy} onclick={onclose}>{m.common_cancel()}</Button>
 	</div>
@@ -127,6 +138,10 @@
 		}}
 	/>
 </Modal>
+
+{#if asking && swap && catalog}
+	<EngineSwapConfirm {swap} {title} tight={tightSwap(catalog, swap)} onconfirm={() => void send()} onclose={() => (asking = false)} />
+{/if}
 
 <style>
 	.unread {

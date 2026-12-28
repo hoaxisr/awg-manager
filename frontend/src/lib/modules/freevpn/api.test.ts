@@ -122,6 +122,10 @@ describe('freevpn api', () => {
 		expect((await getCheckLog('t-1', 1698)).next).toBe(1700);
 		expect(sent()).toMatchObject({ method: 'GET', url: '/api/pingcheck/log?id=t-1&after=1698' });
 		fetchMock.mockClear();
+		answer('{"entries":[],"next":0}');
+		await getCheckLog(undefined, 0, 40);
+		expect(sent()).toMatchObject({ url: '/api/pingcheck/log?after=0&last=40' });
+		fetchMock.mockClear();
 		answer('{}');
 		await saveCheck('t-1', { intervalSec: 60 });
 		expect(sent()).toEqual({ method: 'PUT', url: '/api/tunnels/t-1', body: { check: { intervalSec: 60 } } });

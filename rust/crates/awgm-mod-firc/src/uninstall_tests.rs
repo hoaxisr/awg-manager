@@ -386,3 +386,6 @@ async fn b40_uninstall_release_timeout_respects_hook_budget() {
     assert!(logs.starts_with("E "), "{logs}");
     assert!(logs.contains("fircd --release"), "{logs}");
 }
+
+#[path = "uninstall_replaced_tests.rs"]
+mod replaced;

@@ -149,7 +149,17 @@ pub(super) async fn lay(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, stop: 
         let h = home.clone();
         files(move || disk::current_dir(&h).map_or(Ok(()), |d| disk::strip(&d))).await?;
     }
-    let (modules, h) = (cfg.modules.clone(), home.clone());
+    let (m, new) = fetch_new(ctx, name, a, stop).await?;
+    settle(ctx, &m, new, claim).await
+}
+
+/// Проверенный модуль каталога и его каталог `.new`.
+pub(super) type Fetched = (Manifest, PathBuf);
+
+/// Скачать и проверить; установленного не касается.
+pub(super) async fn fetch_new(ctx: &Ctx, name: &ModuleName, a: &Archive, stop: &mut watch::Receiver<()>) -> Result<Fetched, OpError> {
+    let home = ctx.cfg.modules.join(name.as_str());
+    let (modules, h) = (ctx.cfg.modules.clone(), home.clone());
     files(move || disk::make_home(&modules, &h)).await?;
     let req = fetch::Request {
         source: source(&a.url),
@@ -166,5 +176,5 @@ pub(super) async fn lay(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, stop: 
     if m.version != crate::VERSION {
         return Err(OpError::new(Code::BadArchive, format!("манифест: версия {}, ядро {}", m.version, crate::VERSION)));
     }
-    settle(ctx, &m, req.dir, claim).await
+    Ok((m, req.dir))
 }

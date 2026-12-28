@@ -66,7 +66,7 @@ export function rulesText(rows: number[]): string {
 /** Место в черновике: «Правило 2», «Список «Реклама»»; пусто — места нет. */
 export function placeText({ section, index = -1 }: Place, model: Model): string {
 	if (section === 'model') return '';
-	if (section === 'advanced') return m.m_shoes_place_advanced();
+	if (section === 'settings') return m.m_shoes_settings_title();
 	if (section === 'rules') return index < 0 ? m.m_shoes_rule_rest() : m.m_shoes_place_rule({ rule: index + 1 });
 	const item = (section === 'groups' ? model.groups : model.ruleSets)[index];
 	if (!item) return '';
@@ -80,8 +80,8 @@ export const PROBLEMS: Record<ProblemKind, () => string> = {
 	noMembers: m.m_shoes_field_group,
 	noUrl: m.m_shoes_field_list,
 	shortInterval: m.m_shoes_field_interval,
-	noDns: m.m_shoes_field_dns,
-	dnsIpv6: m.m_shoes_field_dns_ipv6,
+	noDns: m.dns_bad_address,
+	dnsIpv6: m.dns_bad_ipv6,
 	noPool: m.m_shoes_field_pool,
 };
 

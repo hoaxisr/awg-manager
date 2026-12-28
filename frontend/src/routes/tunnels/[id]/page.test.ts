@@ -41,8 +41,6 @@ vi.mock('$app/stores', async () => {
 import { tunnels } from '$lib/stores/tunnels';
 import Page from './+page.svelte';
 
-vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-
 const KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 
 const tunnel = (over: Partial<Tunnel> = {}): Tunnel => ({

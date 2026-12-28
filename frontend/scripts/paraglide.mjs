@@ -14,7 +14,7 @@ export const paraglideOptions = {
 	// Ручной выбор пользователя → русский. Язык браузера не учитываем: по
 	// умолчанию интерфейс русский, как и раньше. Без префиксов в URL и без cookie.
 	strategy: ['localStorage', 'baseLocale'],
-	localStorageKey: 'awg-manager-locale',
+	localStorageKey: 'awgm-locale',
 	emitReadme: false,
 	// По модулю на язык, а не на сообщение: с тысячами сообщений модуль на
 	// каждое не укладывает прод-сборку в стандартный предел памяти Node.

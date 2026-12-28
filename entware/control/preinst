@@ -1,60 +1,23 @@
 #!/bin/sh
 
-# Отказ preinst прерывает opkg, и установленная версия продолжает работать.
-# prerm старой версии уже остановил демон, а отката opkg не делает: файлы
-# старой версии на месте, запускаем её обратно.
+# Отказ preinst прерывает opkg. При обновлении prerm прежней версии уже остановил ядро,
+# а отката opkg не делает: её файлы на месте, запускаем её обратно.
 refuse() {
     echo ""
     for line in "$@"; do echo "$line"; done
     echo ""
-    [ -x /opt/etc/init.d/S99awg-manager ] && /opt/etc/init.d/S99awg-manager start >/dev/null 2>&1
+    [ -x /opt/etc/init.d/S99awgm ] && /opt/etc/init.d/S99awgm start >/dev/null 2>&1
     exit 1
 }
-
-# 3.x не переезжает со встроенного рантайма AWGM Route на пакет firc: переезд
-# делает 2.22.0. Признаки — как у детектора 2.22 (fircpkg) и журнала переезда.
-INFO=/opt/lib/opkg/info
-JOURNAL=/opt/etc/awg-manager/firc-migration.json
-FIRC_LEGACY=""
-if [ -f "$INFO/awgm-route.list" ] || [ -f "$INFO/awg-firc-runtime.list" ] ||
-    grep -q '^/opt/sbin/fircd' "$INFO/awg-manager.list" 2>/dev/null; then
-    FIRC_LEGACY="стоит встроенный рантайм AWGM Route"
-elif [ -f "$JOURNAL" ] && sed -n 's/.*"phase"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p' "$JOURNAL" |
-    grep -qxE 'cutover|install|verify'; then
-    FIRC_LEGACY="переезд AWGM Route на пакет firc не закончен"
-elif [ ! -f "$INFO/firc.control" ] && { [ -e /opt/etc/firc/awgm-ext.json ] ||
-    grep -qE '^"?configVersion"?[[:space:]]*:' /opt/etc/firc/tunnels.yaml 2>/dev/null; }; then
-    FIRC_LEGACY="в /opt/etc/firc настройки встроенного рантайма AWGM Route"
-    FIRC_HINT="Не нужны — удалите /opt/etc/firc. "
-fi
-[ -n "$FIRC_LEGACY" ] && refuse \
-    "awg-manager: $FIRC_LEGACY." \
-    "Перенесите настройки на пакет firc в 2.22.0: «Маршрутизация · AWGM Route» → «Перенести настройки»." \
-    "${FIRC_HINT}Затем повторите установку этой версии."
-
-# С awgmautolist эта версия не работает: API 2.x у ядра нет.
-[ -f "$INFO/awgmautolist.list" ] && refuse \
-    "awg-manager: стоит пакет awgmautolist, с этой версией он не работает." \
-    "Удалите его: opkg remove awgmautolist" \
-    "Затем повторите установку этой версии."
-
-# Переносить туннели и правила 2.x пока нечем: поверх неё не ставимся. Признак — её бинарь:
-# settings.json остаётся и после opkg remove, 3.x его не читает.
-[ -e /opt/bin/awg-manager ] && refuse \
-    "awg-manager: стоит версия 2.x, обновиться с неё эта версия пока не умеет." \
-    "Поставить можно только начисто. opkg remove снимет туннели 2.x и удалит их записи, сначала копия:" \
-    "  cp -a /opt/etc/awg-manager /opt/etc/awg-manager.2x" \
-    "  opkg remove awg-manager" \
-    "Затем повторите установку этой версии."
 
 # Место: недораспакованный пакет opkg считает установленным. SIZE (байты после
 # распаковки) подставляет build-ipk.sh; встроенная память (ubifs) сжимает файлы, там —
 # половина, как в установщике модулей. df ответил непонятно — не отказываем.
-# При обновлении прежние файлы opkg удаляет раньше, чем пишет новые, а awg-manager.control ещё
+# При обновлении прежние файлы opkg удаляет раньше, чем пишет новые, а awgm.control ещё
 # от старой версии: нужна только разница. Запас 4 МиБ — всегда целиком.
 SIZE=@SIZE@
 if [ "$1" = upgrade ]; then
-    WAS=$(sed -n 's/^Installed-Size: *\([0-9][0-9]*\)$/\1/p' "$INFO/awg-manager.control" 2>/dev/null)
+    WAS=$(sed -n 's/^Installed-Size: *\([0-9][0-9]*\)$/\1/p' /opt/lib/opkg/info/awgm.control 2>/dev/null)
     SIZE=$((SIZE - ${WAS:-0}))
     [ "$SIZE" -ge 0 ] || SIZE=0
 fi
@@ -65,7 +28,7 @@ FREE=$(echo "$DF" | awk '{ print $4 }')
 case "$FREE" in
     '' | *[!0-9]*) ;;
     *) [ "$FREE" -lt "$NEED" ] && refuse \
-        "awg-manager: на /opt мало места: свободно $FREE КиБ, нужно $NEED КиБ." \
+        "awgm: на /opt мало места: свободно $FREE КиБ, нужно $NEED КиБ." \
         "Освободите место и повторите установку этой версии." ;;
 esac
 exit 0

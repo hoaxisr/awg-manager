@@ -23,7 +23,7 @@ impl Owner {
             }
             Cmd::Stop(reply) => self.halt(reply),
             Cmd::Claim(reply) => self.vacate(reply),
-            Cmd::Hook(reply) => self.hook(reply),
+            Cmd::Hook(reply, by) => self.hook(reply, by.as_ref()),
             Cmd::Shutdown => {
                 self.closing = true;
                 self.stop(Why::Shutdown);

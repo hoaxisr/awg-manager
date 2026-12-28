@@ -1,13 +1,13 @@
 #!/bin/sh
 
 # До первой команды. Без -r нельзя: `.` без файла завершает sh.
-L="${AWGM_LIB:-/opt/lib/awg-manager}/panel-terminal.sh"
+L="${AWGM_LIB:-/opt/lib/awgm}/panel-terminal.sh"
 if [ -r "$L" ] && . "$L" && awgm_refuses_panel_terminal; then
     exit 1
 fi
 
 [ "$1" != upgrade ] || echo "Обновление: туннели продолжают работать."
-/opt/etc/init.d/S99awg-manager stop
+/opt/etc/init.d/S99awgm stop
 
 # Снятие своего — только при удалении и только в ядре.
 [ "$1" = remove ] || exit 0
@@ -16,7 +16,7 @@ fi
 # пока, например, NDMS не отвечает.
 if ! /opt/bin/awgm-core cleanup; then
     echo ""
-    echo "Снято не всё (причина выше). Чтобы доделать, установите awg-manager снова и удалите:"
-    echo "  opkg remove awg-manager"
+    echo "Снято не всё (причина выше). Чтобы доделать, установите awgm снова и удалите:"
+    echo "  opkg remove awgm"
 fi
 exit 0

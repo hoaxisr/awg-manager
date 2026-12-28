@@ -138,7 +138,7 @@
 		{:else}
 			<p class="kv-desc">{m.extaccess_names_desc()}</p>
 		{/if}
-		<AccessTable columns={[m.extaccess_col_address(), m.extaccess_col_component(), m.extaccess_col_state(), '']}>
+		<AccessTable columns={[m.common_address(), m.extaccess_col_component(), m.extaccess_col_state(), '']}>
 			{#each rows as { item, route, key, host, path } (key)}
 				<tr>
 					<td><AccessAddress text={host + path} /></td>
@@ -164,7 +164,7 @@
 	<section class="kv-section">
 		<h2 class="kv-title">{m.extaccess_foreign_title()}</h2>
 		<p class="kv-desc">{m.extaccess_foreign_desc()}</p>
-		<AccessTable columns={[m.extaccess_col_address(), m.extaccess_col_target(), m.extaccess_col_from()]}>
+		<AccessTable columns={[m.common_address(), m.extaccess_col_target(), m.extaccess_col_from()]}>
 			{#each foreign as row (row.name)}
 				<tr>
 					<td><AccessAddress text={foreignHost(names!, row.name)} /></td>

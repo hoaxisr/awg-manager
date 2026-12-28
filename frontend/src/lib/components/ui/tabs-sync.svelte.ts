@@ -64,8 +64,9 @@ export class TabsSync {
         });
 
         // Inbound sync: URL → onchange. Triggers on mount, browser back/forward,
-        // and any external goto() touching this query param. Silently ignores
-        // values that don't match a known tab id. `active` is read via untrack
+        // and any external goto() touching this query param. A value that matches
+        // no tab once the page knows its tabs (memoryReady) opens nothing: the
+        // outbound effect replaces it with the open tab. `active` is read via untrack
         // so this effect does NOT re-fire when the parent updates active —
         // otherwise on a click the inbound effect would race the outbound one
         // (declaration order: inbound first), see stale URL, and override the
@@ -73,7 +74,7 @@ export class TabsSync {
         //
         // Sets urlConsumed in every terminal branch except "tab not yet known" —
         // that branch leaves urlConsumed=false so outbound holds off until
-        // `tabs` updates (effect re-fires on the tabs.find dependency).
+        // `tabs` or memoryReady updates (the effect re-fires on both).
         // The param going from a value to absent is a navigation to the bare page
         // (menu item, back button): open the default tab. Our own writeUrl drops the
         // param only for the default tab, so it never triggers a switch here.
@@ -93,9 +94,9 @@ export class TabsSync {
             }
             this.#memoryChecked = true;
             if (fromUrl === untrack(src.active)) { this.#urlConsumed = true; return; }
-            if (!src.tabs().find((t) => leafIds(t).includes(fromUrl))) return;
-            this.#urlConsumed = true;
-            src.onchange()(fromUrl);
+            const known = src.tabs().some((t) => leafIds(t).includes(fromUrl));
+            this.#urlConsumed = known || src.memoryReady();
+            if (known) src.onchange()(fromUrl);
         });
 
         // Outbound sync: active prop → URL. Catches programmatic changes

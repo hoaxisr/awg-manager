@@ -3,6 +3,7 @@ import { onStream } from '$lib/api/events';
 import { getCatalog, listModules, type CatalogView, type ModuleRow, type Progress } from '$lib/api/coreModules';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import { onTabVisible } from '$lib/utils/onTabVisible';
+import type { Swap } from './replace';
 
 export class ComponentsState {
 	list = $state.raw<ModuleRow[] | null>(null);
@@ -12,6 +13,8 @@ export class ComponentsState {
 	/** Отказ перечитывания: прежние данные на месте, но могли устареть. */
 	reloadError = $state.raw<unknown>(null);
 	progress = $state.raw<Progress | null>(null);
+	/** Замена движка, принятая ядром с этой страницы: после неё — что стало с прежним. */
+	swap = $state.raw<Swap | null>(null);
 
 	#sent = 0;
 	#shown = 0;

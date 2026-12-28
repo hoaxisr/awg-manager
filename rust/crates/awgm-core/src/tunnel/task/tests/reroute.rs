@@ -83,9 +83,7 @@ impl Fx {
     }
 
     pub(super) fn new_mtu(&self) -> record::TunnelEdit {
-        let i = self.t().interface().clone();
-        let e = record::InterfaceEdit { private_key: None, addresses: i.addresses, mtu: 1380, dns: i.dns, awg: i.awg };
-        record::TunnelEdit { interface: Some(e), ..record::TunnelEdit::default() }
+        mtu_edit(&self.t())
     }
 
     pub(super) fn swap_dns(&mut self) -> Arc<SwapDns> {

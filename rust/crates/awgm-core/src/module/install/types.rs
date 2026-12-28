@@ -36,7 +36,7 @@ pub enum StepState {
     Running,
     Done,
     Failed,
-    /// Не начинался: не встал тот, кто ему нужен.
+    /// Не начинался: не встал тот, кто ему нужен, или не вышла другая половина замены.
     Skipped,
 }
 
@@ -69,6 +69,8 @@ pub enum Refused {
     Installed(ModuleName),
     /// Набор: снимаемый `name` нужен устанавливаемому `by`.
     Needed { name: ModuleName, by: ModuleName },
+    /// Место движка занято этим модулем (B5): ставить — только вместо него.
+    Occupied(ModuleName),
     /// Не хватает места (B9), байт.
     NoSpace { need: u64, have: u64 },
     /// Ядро останавливается.

@@ -9,13 +9,6 @@ vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://localhost/engine/shoes?rule=0') }) };
 });
-vi.stubGlobal(
-	'ResizeObserver',
-	class {
-		observe() {}
-		disconnect() {}
-	},
-);
 
 import RuleEditor from './RuleEditor.svelte';
 

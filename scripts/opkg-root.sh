@@ -20,7 +20,7 @@ while read -r applet; do
 done <"$r/opt/share/busybox_applets.lst.dist"
 # Как opkg.conf установщика Entware, источник — свой.
 cat >"$r/opt/etc/opkg.conf" <<'CONF'
-src/gz awgm file:///repo
+src/gz box file:///repo
 dest root /
 lists_dir ext /opt/var/opkg-lists
 arch all 100

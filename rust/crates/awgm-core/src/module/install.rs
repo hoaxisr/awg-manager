@@ -9,6 +9,7 @@ mod check;
 mod download;
 mod apply;
 mod remove;
+mod replace;
 mod api;
 
 pub use types::*;
@@ -16,6 +17,7 @@ use check::*;
 use download::*;
 use apply::*;
 use remove::*;
+use replace::*;
 pub use remove::{remove_all, unmark_all};
 pub(super) use remove::unremoved;
 
@@ -46,7 +48,7 @@ use super::sup::{self, STDERR_LINE_MAX};
 use super::{ActionError, Claim, HookError, ModuleInfo, Modules, Source, disk, lock};
 use crate::bus::{Bus, Event, Resource};
 use crate::coresock::{guest_error, port_refused};
-use crate::http::{action_error, dependents, no_space};
+use crate::http::{action_error, dependents, no_space, refused};
 use crate::log;
 use crate::ndms::facade::{Ndms, Unremoved};
 use crate::ndms::write::escape;
@@ -86,7 +88,8 @@ enum Op {
     Uninstall { name: ModuleName, settings: Settings, force: bool },
     /// `name` — обновление установленного по его ссылке (Q15).
     Probe { url: String, name: Option<ModuleName>, stop: watch::Receiver<()> },
-    Confirm(Pending),
+    /// С именем прежнего движка, который он заменяет.
+    Confirm(Pending, Option<ModuleName>),
     /// Набор: удаления, затем установки (П3); `stop` закрыт — его прервали или ядро останавливается.
     Apply { todo: Vec<Todo>, stop: watch::Receiver<()> },
     /// Стереть файлы неподтверждённого: в `View` его уже нет. Через очередь, чтобы не задеть файлы
@@ -175,7 +178,7 @@ async fn run(
                 }
             }
             Op::Uninstall { name, settings, force } => {
-                if let Err(e) = uninstall(&ctx, &view, &name, settings, force).await
+                if let Err(e) = uninstall(&ctx, &view, &name, settings, force, None).await
                     && !cut(&e, &stop)
                 {
                     fail(&view, Some(settings), "удаление", name, e);
@@ -203,10 +206,10 @@ async fn run(
                     },
                 }
             }
-            Op::Confirm(p) => {
+            Op::Confirm(p, old) => {
                 ctx.bus.publish(changed("install"));
                 let m = p.manifest.clone();
-                if let Err(error) = confirm(&ctx, p).await
+                if let Err(error) = confirm(&ctx, &view, p, old.as_ref(), &stop).await
                     && !cut(&error, &stop)
                 {
                     let name = m.name.clone();
@@ -264,6 +267,7 @@ mod tests {
     mod abort;
     mod probe;
     mod confirm;
+    mod replace;
     use uninstall_failures::*;
     use install::*;
     use reinstall::*;

@@ -1,7 +1,6 @@
 @import 'tailwindcss';
 @import '@skeletonlabs/skeleton';
 @import './lib/styles/ndw-tokens.css';
-@import './lib/styles/tunnel-layout.css';
 @import './lib/styles/kv-fields.css';
 @import './lib/styles/kv-plate.css';
 @import './lib/styles/fonts.css';

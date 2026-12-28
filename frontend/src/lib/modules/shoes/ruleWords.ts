@@ -1,0 +1,51 @@
+// Слова строки правила: что, куда и через какой туннель сейчас.
+import { m } from '$lib/i18n';
+import type { RuleRow, TargetView, TunnelView } from './view';
+import { delayText, USE_NOTES } from './words';
+
+const ONE = { sites: m.m_shoes_one_site, lists: m.m_shoes_col_list, nets: m.common_address };
+const MANY = { sites: m.m_shoes_count_sites, lists: m.m_shoes_count_lists, nets: m.m_shoes_count_nets };
+
+export function whatText(row: RuleRow): string {
+	if (row.whatKind !== 'none') return row.what.join(', ');
+	return row.marks.includes('quic') ? m.m_shoes_rule_all_quic() : m.m_shoes_rule_no_sites();
+}
+
+export function whatNote(row: RuleRow): string {
+	const parts: string[] = [];
+	if (row.whatKind !== 'none') parts.push(row.count === 1 ? ONE[row.whatKind]() : MANY[row.whatKind]({ count: row.count }));
+	if (row.others > 0) parts.push(m.m_shoes_rest_more({ count: row.others }));
+	if (row.marks.includes('quic') && row.whatKind !== 'none') parts.push(m.m_shoes_mark_quic());
+	if (row.marks.includes('sources')) parts.push(m.m_shoes_mark_sources());
+	return parts.join(' · ');
+}
+
+const LABELS = { direct: m.m_shoes_target_direct, block: m.m_shoes_target_block, none: m.m_shoes_target_none };
+
+export function targetText(t: TargetView): string {
+	if (t.kind === 'group') return t.title;
+	return t.kind === 'tunnel' ? t.name : LABELS[t.kind]();
+}
+
+/** Туннель, через который правило идёт сейчас. */
+export function targetNow(t: TargetView): TunnelView | null {
+	if (t.kind === 'group') return t.live ? t.now : null;
+	return t.kind === 'tunnel' ? t : null;
+}
+
+/** `live` — движок отвечает: можно говорить о том, что есть, а не о прошлом. */
+export function targetNote(t: TargetView, live: boolean): string {
+	const now = targetNow(t);
+	if (!now) return '';
+	if (t.kind === 'group') return [now.name, USE_NOTES[now.use]?.() ?? delayText(now.delayMs)].filter(Boolean).join(' · ');
+	if (live && now.use === 'starting') return m.m_shoes_tunnel_starting_sites();
+	if (live && now.use === 'stopped') return m.m_shoes_tunnel_stopped_sites();
+	if (live && now.use === 'failed') return m.m_shoes_tunnel_failed_sites();
+	return USE_NOTES[now.use]?.() ?? (live ? delayText(now.delayMs) : '');
+}
+
+export function emptyText(fallback: TargetView): string {
+	if (fallback.kind === 'direct') return m.m_shoes_rules_empty();
+	if (fallback.kind === 'block') return m.m_shoes_rules_empty_blocked();
+	return m.m_shoes_rules_empty_via({ name: targetText(fallback) });
+}

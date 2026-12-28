@@ -23,7 +23,7 @@ async fn cleanup_removes_modules_keeps_settings_b26() {
     let catalog = json!({"version": awgm_proto::VERSION, "modules": [
         {"name": "aa", "title": text, "description": text, "group": "system", "requires": [], "archives": {std::env::consts::ARCH: ar}}
     ]});
-    write(x.t.join("root/opt/lib/awg-manager/catalog.json"), &catalog.to_string());
+    write(x.t.join("root/opt/lib/awgm/catalog.json"), &catalog.to_string());
     x.core_json(json!({"schema": 1, "exclusive": {"routing": "aa", "dns": "bb"}}));
     write(x.t.join("data/modules/aa.json"), "{\"a\":1}");
     write(x.t.join("root/opt/etc/ndm/netfilter.d/50-other.sh"), "x");
@@ -37,7 +37,7 @@ async fn cleanup_removes_modules_keeps_settings_b26() {
     assert_eq!(x.text("hook-fetch").trim_end(), x.t.join("awgm-fetch").to_str().unwrap());
     assert!(log.lines().any(|l| l.starts_with("E модуль aa: ") && l.contains("не снялось")), "{log}");
     assert!(log.lines().any(|l| l.starts_with("E модуль bb: ") && l.contains("Wireguard9: ") && l.contains("занят")), "{log}");
-    assert!(!x.mods().exists() && x.has("root/opt/lib/awg-manager/catalog.json"));
+    assert!(!x.mods().exists() && x.has("root/opt/lib/awgm/catalog.json"));
     assert_eq!(x.text("data/modules/aa.json"), "{\"a\":1}");
     assert_eq!(x.rights(), Value::Null);
     assert!(x.removals("Wireguard8") == 1 && x.removals("Wireguard9") >= 1, "{:?}", x.posts());
@@ -186,6 +186,6 @@ async fn cleanup_unreadable_modules_dir_fails() {
     let (code, log) = x.cleanup().await;
     assert_eq!(code, Some(1), "{log}");
     assert!(log.lines().any(|l| l.starts_with("E каталог модулей ") && l.contains("modules")), "{log}");
-    assert_eq!((x.has("root/opt/lib/awg-manager/modules"), x.no_scripts(), x.rights()), (true, true, json!({"routing": "aa"})), "{log}");
+    assert_eq!((x.has("root/opt/lib/awgm/modules"), x.no_scripts(), x.rights()), (true, true, json!({"routing": "aa"})), "{log}");
     assert_eq!((x.has(&file), x.removals("Wireguard8")), (false, 1), "{log}");
 }

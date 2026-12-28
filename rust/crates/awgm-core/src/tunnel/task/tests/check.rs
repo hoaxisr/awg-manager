@@ -35,7 +35,7 @@ impl Fx {
     }
 
     pub(super) fn log(&self) -> Vec<LogEntry> {
-        self.w.checks.log(Some(&self.id), 0).0
+        self.w.checks.log(Some(&self.id), 0, usize::MAX).0
     }
 
     /// Прошло `n` секунд, всё накопившееся разобрано.

@@ -5,14 +5,6 @@ import type { CoreTunnel, Group } from './api';
 import { model, rule } from './fixtures.test-helper';
 import GroupDrawer from './GroupDrawer.svelte';
 
-vi.stubGlobal(
-	'ResizeObserver',
-	class {
-		observe() {}
-		disconnect() {}
-	},
-);
-
 const T = (id: string, name: string): CoreTunnel => ({ id, name, enabled: true, state: 'running' });
 const TUNNELS = [T('t-1', 'Хельсинки'), T('t-2', 'Франкфурт'), T('t-3', 'Рига')];
 const G: Group = { tag: 'g', title: 'Быстрые', kind: 'urlTest', members: ['t-2', 't-1'] };
@@ -111,6 +103,46 @@ describe('shoes group drawer', () => {
 		const again = show();
 		await fireEvent.keyDown(document.body, { key: 'Escape' });
 		expect(again.onclose).toHaveBeenCalledTimes(1);
+	});
+
+	const icon = () => document.querySelector('.current [data-icon]')?.getAttribute('data-icon');
+	const icons = () => screen.queryAllByRole('button').filter((b) => b.hasAttribute('aria-pressed'));
+
+	it('an icon is found by its name and goes with the group; the rest of the choice stays open', async () => {
+		const { ondone } = show();
+		expect([icon(), icons().length]).toEqual([undefined, 0]);
+		const pick = button('Выбрать значок');
+		await fireEvent.click(pick);
+		expect(pick).toHaveAttribute('aria-expanded', 'true');
+		expect(document.getElementById(pick.getAttribute('aria-controls')!)).toContainElement(screen.getByRole('group', { name: 'Страны' }));
+		await fireEvent.input(screen.getByLabelText('Найти значок'), { target: { value: 'soundcloud' } });
+		expect(icons()).toHaveLength(1);
+		await fireEvent.input(screen.getByLabelText('Найти значок'), { target: { value: 'ютуб' } });
+		expect(icons()).toHaveLength(1);
+		await fireEvent.click(screen.getByRole('button', { name: 'YouTube (Ютуб)' }));
+		expect([icon(), icons()[0].getAttribute('aria-pressed')]).toEqual(['youtube', 'true']);
+		await fireEvent.input(screen.getByLabelText('Найти значок'), { target: { value: 'нет такого' } });
+		expect(screen.getByRole('status')).toHaveTextContent('Ничего не нашлось');
+		await press('Готово');
+		expect(ondone.mock.calls).toEqual([[{ ...G, icon: 'youtube' }]]);
+	});
+
+	it('an icon this panel does not know is kept; a group without one stays without it', async () => {
+		for (const own of [{ ...G, icon: 'from-the-future' }, G]) {
+			const { ondone } = show(own);
+			await press('Готово');
+			expect(ondone.mock.calls).toEqual([[own]]);
+			expect('icon' in ondone.mock.calls[0][0]).toBe('icon' in own);
+			cleanup();
+		}
+	});
+
+	it('a chosen icon alone is an edit: closing asks', async () => {
+		const { onclose } = show();
+		await press('Выбрать значок');
+		await fireEvent.click(screen.getByRole('button', { name: 'Германия' }));
+		await fireEvent.keyDown(document.body, { key: 'Escape' });
+		expect(onclose).not.toHaveBeenCalled();
 	});
 
 	it('a tunnel that is gone stays ticked until it is unticked', async () => {

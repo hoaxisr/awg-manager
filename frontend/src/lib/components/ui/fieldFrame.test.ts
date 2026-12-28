@@ -92,8 +92,6 @@ describe('router-style field frame', () => {
 	});
 
 	it('Dropdown: open trigger takes the brand border', async () => {
-		// Открытая панель следит за размером поля; в jsdom ResizeObserver нет.
-		vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 		render(Dropdown, { label: 'Маршрут', options: [{ value: 'a', label: 'A' }] });
 		const trigger = screen.getByLabelText<HTMLButtonElement>('Маршрут');
 		await fireEvent.click(trigger);

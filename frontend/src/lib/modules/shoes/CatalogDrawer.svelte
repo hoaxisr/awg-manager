@@ -2,9 +2,9 @@
 	// Готовые наборы сайтов: отмеченные становятся списками, а с экрана списков — ещё и правилом.
 	import { Checkbox, Dropdown, Input, type DropdownOption } from '$lib/components/ui';
 	import { locale, m } from '$lib/i18n';
+	import EditDrawer from '$lib/components/routing/EditDrawer.svelte';
 	import type { CoreTunnel, Model, ShoesState, Target } from './api';
 	import { CATALOG, coveredBy, isBlocked, type CatalogItem } from './catalog';
-	import EditDrawer from './EditDrawer.svelte';
 	import { newRule, noTarget, twinsOf } from './model';
 	import TargetSelect from './TargetSelect.svelte';
 	import { viaOptions } from './words';
@@ -99,7 +99,7 @@
 			{/each}
 		</div>
 	{:else}
-		<p>{m.m_shoes_sets_none()}</p>
+		<p>{m.common_nothing_found()}</p>
 	{/each}
 </EditDrawer>
 

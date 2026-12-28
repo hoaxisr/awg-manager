@@ -1,13 +1,15 @@
 <script lang="ts">
 	// Группа туннелей: название, способ выбора, туннели и их порядок.
 	import { tick, untrack } from 'svelte';
-	import { ArrowDown, ArrowUp } from 'lucide-svelte';
-	import { Checkbox, Dropdown, IconButton, Input } from '$lib/components/ui';
+	import { Checkbox, Dropdown, Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
+	import EditDrawer from '$lib/components/routing/EditDrawer.svelte';
+	import IconPicker from '$lib/components/routing/IconPicker.svelte';
+	import MoveButtons, { focusMoved } from '$lib/components/routing/MoveButtons.svelte';
+	import Notice from '$lib/components/routing/Notice.svelte';
 	import type { CoreTunnel, Group, Model, ShoesState } from './api';
-	import EditDrawer from './EditDrawer.svelte';
+	import { SET_ICONS } from './icons';
 	import { groupUsers, newTag } from './model';
-	import Notice from './Notice.svelte';
 	import { tunnelIds } from './view';
 	import { KINDS, rulesText, tunnelLabel } from './words';
 
@@ -35,6 +37,7 @@
 
 	const from = untrack(() => group);
 	let title = $state(from?.title ?? '');
+	let icon = $state(from?.icon);
 	let kind = $state<Group['kind']>(from?.kind ?? 'selector');
 	let members = $state.raw(from?.members ?? []);
 	/** Порядок строк: отмеченная остаётся на месте, двигают её стрелки. Новые туннели — в конце. */
@@ -54,11 +57,15 @@
 	const next = $derived<Group>({
 		...(from ?? { tag: '' }),
 		...(title.trim() === '' ? {} : { title: title.trim() }),
+		...(icon === undefined ? {} : { icon }),
 		kind,
 		members: chosen,
 	});
 	const typed = $derived(
-		title !== (from?.title ?? '') || kind !== (from?.kind ?? 'selector') || chosen.join() !== (from?.members ?? []).join(),
+		title !== (from?.title ?? '') ||
+			icon !== from?.icon ||
+			kind !== (from?.kind ?? 'selector') ||
+			chosen.join() !== (from?.members ?? []).join(),
 	);
 	$effect(() => {
 		touched = typed;
@@ -85,15 +92,12 @@
 
 	let list = $state<HTMLUListElement>();
 
-	/** Фокус едет вместе со строкой; стрелка у края недоступна — остаётся соседняя. */
 	async function move(i: number, by: -1 | 1) {
 		const moved = [...ids];
 		[moved[i], moved[i + by]] = [moved[i + by], moved[i]];
 		order = moved;
 		await tick();
-		const [up, down] = list?.children[i + by]?.querySelectorAll<HTMLButtonElement>('.move button') ?? [];
-		const [same, other] = by < 0 ? [up, down] : [down, up];
-		(same.disabled ? other : same).focus();
+		focusMoved(list?.children[i + by], by);
 	}
 </script>
 
@@ -106,17 +110,19 @@
 	ondelete={from && !busy ? () => (used ? (deleting = true) : ondelete()) : undefined}
 	note={deleting && used ? usedNote : undefined}
 >
-	<Input
-		label={m.m_shoes_name()}
-		value={title}
-		placeholder={from && from.title === undefined ? from.tag : undefined}
-		maxlength={64}
-		autofocus={from === null}
-		error={left && !named ? m.m_shoes_field_title() : undefined}
-		oninput={(v) => (title = v)}
-		onblur={() => (left = true)}
-		fullWidth
-	/>
+	<IconPicker value={icon} extra={SET_ICONS} onchange={(name) => (icon = name)}>
+		<Input
+			label={m.m_shoes_name()}
+			value={title}
+			placeholder={from && from.title === undefined ? from.tag : undefined}
+			maxlength={64}
+			autofocus={from === null}
+			error={left && !named ? m.m_shoes_field_title() : undefined}
+			oninput={(v) => (title = v)}
+			onblur={() => (left = true)}
+			fullWidth
+		/>
+	</IconPicker>
 	<Dropdown
 		label={m.m_shoes_col_kind()}
 		value={kind}
@@ -132,19 +138,13 @@
 				{@const label = tunnelLabel(id, s, tunnels)}
 				<li>
 					<span class="pick"><Checkbox {label} checked={members.includes(id)} onchange={(on) => toggle(id, on)} /></span>
-					<span class="move">
-						<IconButton size="md" ariaLabel={m.m_shoes_member_up({ name: label })} disabled={i === 0} onclick={() => move(i, -1)}>
-							<ArrowUp aria-hidden="true" />
-						</IconButton>
-						<IconButton
-							size="md"
-							ariaLabel={m.m_shoes_member_down({ name: label })}
-							disabled={i === ids.length - 1}
-							onclick={() => move(i, 1)}
-						>
-							<ArrowDown aria-hidden="true" />
-						</IconButton>
-					</span>
+					<MoveButtons
+						up={m.m_shoes_member_up({ name: label })}
+						down={m.m_shoes_member_down({ name: label })}
+						first={i === 0}
+						last={i === ids.length - 1}
+						onmove={(by) => move(i, by)}
+					/>
 				</li>
 			{/each}
 		</ul>
@@ -182,9 +182,5 @@
 	.pick {
 		flex: 1;
 		min-width: 0;
-	}
-
-	.move {
-		white-space: nowrap;
 	}
 </style>

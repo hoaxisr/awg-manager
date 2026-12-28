@@ -76,7 +76,7 @@ describe('AppSidebar', () => {
 		expect(screen.queryByText('Туннели')).toBeNull();
 		expect(screen.getByRole('link', { name: 'Управление' }).getAttribute('href')).toBe('/settings');
 		expect(screen.queryByRole('link', { name: 'Серверы' })).toBeNull();
-		expect(localStorage.getItem('awg-manager-nav-collapsed')).toBe('1');
+		expect(localStorage.getItem('awgm-nav-collapsed')).toBe('1');
 		first.unmount();
 		render(AppSidebar, { props });
 		expect(screen.queryByText('Туннели')).toBeNull();

@@ -132,6 +132,7 @@ mod failure;
 mod ownership;
 mod process;
 mod recovery;
+mod replaced;
 mod state;
 mod status;
 mod support;

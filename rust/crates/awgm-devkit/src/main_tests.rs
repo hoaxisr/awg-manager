@@ -101,7 +101,7 @@ async fn up_links_panel_build() {
     std::fs::create_dir_all(repo.join("frontend/build")).unwrap();
     std::fs::write(repo.join("frontend/build/index.html"), "INDEX").unwrap();
     stub_core(&repo, "exit 0");
-    let ui = repo.join("dev/root/opt/share/awg-manager/ui");
+    let ui = repo.join("dev/root/opt/share/awgm/ui");
     std::fs::create_dir_all(ui.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink("old", &ui).unwrap();
     up(&repo, up_args(&repo.join("dev"))).await.unwrap();
@@ -196,9 +196,12 @@ async fn up_missing_binary_refused() {
 /// Группа — `home` у `aa`, `rules` у прочих.
 fn put_archive(dir: &Path, name: &str, arch: &str, requires: &[&str]) {
     let group = if name == "aa" { "home" } else { "rules" };
-    let src = json!({"name": name, "title": {"ru": "М", "en": "M"}, "description": {"ru": "О", "en": "D"}, "bin": "b",
+    let mut src = json!({"name": name, "title": {"ru": "М", "en": "M"}, "description": {"ru": "О", "en": "D"}, "bin": "b",
         "executors": [], "requires": {"modules": requires, "kmod": false}, "group": group, "capabilities": [], "resources": [],
         "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1});
+    if group == "rules" {
+        src["exclusive"] = json!({"group": "routing"});
+    }
     let raw = dir.join("src.json");
     std::fs::write(&raw, src.to_string()).unwrap();
     std::fs::write(dir.join(format!("{name}.manifest.json")), stamp(&raw, VERSION).unwrap()).unwrap();
@@ -265,7 +268,7 @@ fn module_manifests_name_a_group() {
 }
 
 // B1. Мутации: второй архив заводит строку модуля заново → первый потерян; группа — константа, а не
-// поле манифеста → красный.
+// поле манифеста; `exclusive` не взят из манифеста → красный.
 #[test]
 fn catalog_from_archives() {
     let d = TmpDir::new("cat");
@@ -281,6 +284,7 @@ fn catalog_from_archives() {
         description: l("О", "D"),
         group,
         requires,
+        exclusive: (group == ShellSection::Rules).then(|| "routing".to_owned()),
         archives: archs.iter().map(|a| ((*a).to_owned(), ar(&format!("{name}-{a}")))).collect(),
     };
     let modules = vec![entry("aa", ShellSection::Home, vec![], &["mips", "x86_64"]), entry("bb", ShellSection::Rules, vec!["aa".parse().unwrap()], &["mipsel"])];
@@ -407,7 +411,7 @@ async fn up_release_gives_core_catalog_only() {
     up(&repo, args()).await.unwrap();
     let argv = std::fs::read_to_string(repo.join("argv")).unwrap();
     assert!(argv.contains(&format!("--sys-root {}", dir.join("root").display())) && !argv.contains("--module"), "{argv}");
-    let c = Catalog::parse(&std::fs::read(dir.join("root/opt/lib/awg-manager/catalog.json")).unwrap()).unwrap();
+    let c = Catalog::parse(&std::fs::read(dir.join("root/opt/lib/awgm/catalog.json")).unwrap()).unwrap();
     assert_eq!(c.version, VERSION);
     assert_eq!(c.modules[0].archives["mips"].url, format!("file://{}/aa-mips.tar.zst", pack.display()));
     assert!(!dir.join("module").exists());

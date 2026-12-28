@@ -1,6 +1,6 @@
 # AGENTS.md — guide for coding agents working in `rust/`
 
-awg-manager 3.0 is a Rust rewrite of the Go daemon that lives in the repository root
+AWG Manager 3.0 is a Rust rewrite of the Go daemon that lives in the repository root
 (`cmd/`, `internal/`). It runs on Keenetic routers (MIPS / ARM, 128–256 MB RAM, flash storage) and
 is split into a core and separately installed modules. Read `MODULES.md` (module contract) and
 `BEHAVIOR-TEMPLATE.md` (behaviour document) before writing module code. Both are in Russian, as are
@@ -44,8 +44,8 @@ rust/
   crates/awgm-mod-mcp/   MCP module: wired to the core, settings and key API; request admission and
                          tool catalogue are not served yet (no MCP transport)
   crates/awgm-mod-shoes/     `shoes` engine module: model, TUN interface and routes, runs the `shoes`
-                             executor; page `/engine/shoes`: state, rules, groups, lists with ready
-                             sets, advanced settings
+                             executor; page `/engine/shoes`: state, tabs for rules, groups (with icons),
+                             lists with ready sets, settings
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
 scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts/pack-modules.test.sh

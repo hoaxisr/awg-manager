@@ -1,6 +1,7 @@
 //! Раздел настроек `checks`: общий адрес проверки связи.
 
 use super::*;
+use crate::conn::tests::until;
 
 const PATH: &str = "/api/settings/checks";
 
@@ -45,12 +46,12 @@ async fn check_url_applies_to_tunnels_without_own() {
     assert_eq!(told, ["tunnels", "settings"]);
     assert_eq!(x.check_of().await["target"], URL);
     let last = || p.runs().last().unwrap().1.url.clone();
+    // Пробу ведёт своя задача: `sync` её не ждёт.
     x.run_check(json!({"id": UP})).await;
-    x.t.sync().await;
-    assert_eq!(last(), URL);
+    until(|| (last() == URL).then_some(())).await;
     own("http://own.example/").await;
-    x.t.sync().await;
-    assert_eq!((last().as_str(), x.check_of().await["target"].as_str()), ("http://own.example/", Some("http://own.example/")));
+    until(|| (last() == "http://own.example/").then_some(())).await;
+    assert_eq!(x.check_of().await["target"], "http://own.example/");
     x.call("POST", &format!("/api/tunnels/{UP}/test/connectivity"), None).await;
     assert_eq!(last(), URL);
     // Пустой — исходный.

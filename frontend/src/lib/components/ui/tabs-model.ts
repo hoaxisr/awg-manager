@@ -7,6 +7,8 @@ export interface TabChild {
     label: string;
     badge?: number | string;
     badgeTone?: TabBadgeTone;
+    /** What a badge without a number means: read out and shown on hover. */
+    badgeLabel?: string;
 }
 
 export interface Tab {
@@ -17,6 +19,8 @@ export interface Tab {
     // the neutral default. `success` = green, `warning` = amber,
     // `muted` = subdued grey (e.g. "stopped").
     badgeTone?: TabBadgeTone;
+    /** What a badge without a number means: read out and shown on hover. */
+    badgeLabel?: string;
     // When true, renders a small vertical divider + extra spacing before
     // this tab. Used to visually group tabs into clusters (e.g. legacy
     // NDMS-stack tabs vs sing-box stack on /routing).
@@ -52,6 +56,7 @@ export function flattenTabs(tabs: Tab[]): Tab[] {
                 label: leaf.label,
                 badge: leaf.badge ?? tab.badge,
                 badgeTone: leaf.badgeTone ?? tab.badgeTone,
+                badgeLabel: leaf.badgeLabel ?? tab.badgeLabel,
                 separatorBefore: tab.separatorBefore,
             }];
         }
@@ -60,6 +65,7 @@ export function flattenTabs(tabs: Tab[]): Tab[] {
             label: `${tab.label} · ${c.label}`,
             badge: c.badge,
             badgeTone: c.badgeTone,
+            badgeLabel: c.badgeLabel,
             separatorBefore: i === 0 ? tab.separatorBefore : undefined,
         }));
     });

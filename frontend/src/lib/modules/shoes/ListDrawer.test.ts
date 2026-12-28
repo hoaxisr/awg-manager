@@ -5,14 +5,6 @@ import type { CoreTunnel, RuleSet } from './api';
 import { model, rule } from './fixtures.test-helper';
 import ListDrawer from './ListDrawer.svelte';
 
-vi.stubGlobal(
-	'ResizeObserver',
-	class {
-		observe() {}
-		disconnect() {}
-	},
-);
-
 const TUNNELS: CoreTunnel[] = [{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' }];
 const L: RuleSet = { tag: 'tg', title: 'Telegram', url: 'https://e.example/tg.srs', format: 'srs', updateInterval: '1d', via: null };
 const ADS: RuleSet = { ...L, tag: 'ads', title: 'Реклама', url: 'https://e.example/ads.srs' };

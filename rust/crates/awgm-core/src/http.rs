@@ -56,6 +56,7 @@ mod pingcheck;
 mod restart;
 mod router_save;
 mod settings;
+mod speed;
 mod system;
 
 use modules::modules_list;
@@ -68,7 +69,7 @@ pub(crate) use system::body as system_body;
 pub(crate) use gate::stopping;
 pub(crate) use reply::{ApiError, Raw, body, param, id};
 pub(crate) use tunnels::{out, tunnel_json};
-pub(crate) use catalog::{dependents, no_space, action_error};
+pub(crate) use catalog::{dependents, no_space, action_error, refused};
 pub(crate) use publish::{port_key, label};
 
 #[cfg(test)]
@@ -147,6 +148,8 @@ pub fn router(app: App) -> Router {
         .route("/api/tunnels/{id}/restart", post(tunnels::restart))
         .route("/api/tunnels/{id}/conf", post(tunnels::export))
         .route("/api/tunnels/{id}/test/connectivity", post(pingcheck::connectivity))
+        .route("/api/tunnels/{id}/test/speed", post(speed::start))
+        .route("/api/speedtest", get(speed::view).delete(speed::cancel))
         .route("/api/pingcheck", get(pingcheck::checks))
         .route("/api/pingcheck/log", get(pingcheck::check_log).delete(pingcheck::check_log_clear))
         .route("/api/pingcheck/run", post(pingcheck::check_run))
@@ -226,6 +229,7 @@ mod tests {
     mod logs;
     mod modules;
     mod router_save;
+    mod speed;
 
     use super::*;
     use crate::testutil::{status_text, tunnel_interface};
@@ -355,11 +359,11 @@ mod tests {
         /// Ядро до `open` с файлами панели: `index.html`, значок и куски в `/_app` — оболочки и модуля `aa`.
         fn gate(&self) -> (Router, Gate) {
             let root = self.d.join("panel");
-            let aa = root.join("opt/lib/awg-manager/modules/aa");
+            let aa = root.join("opt/lib/awgm/modules/aa");
             for (p, data) in [
-                (root.join("opt/share/awg-manager/ui/index.html"), "INDEX"),
-                (root.join("opt/share/awg-manager/ui/favicon.svg"), "ICON"),
-                (root.join("opt/share/awg-manager/ui/_app/x"), "X"),
+                (root.join("opt/share/awgm/ui/index.html"), "INDEX"),
+                (root.join("opt/share/awgm/ui/favicon.svg"), "ICON"),
+                (root.join("opt/share/awgm/ui/_app/x"), "X"),
                 (aa.join("1.0/ui/_app/aa.js"), "AA"),
             ] {
                 std::fs::create_dir_all(p.parent().unwrap()).unwrap();

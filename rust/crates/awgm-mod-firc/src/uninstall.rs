@@ -1,13 +1,14 @@
 //! Хук удаления модуля `awgm-mod-firc uninstall` (`MODULES.md` §4, B27, B32,
 //! B36, B41). Возвращает FIRC пользователю и довершает незавершённую смену
-//! владельца; пакет, конфигурация и туннели остаются на месте.
+//! владельца; пакет, конфигурация и туннели остаются на месте. Ставят другой движок —
+//! FIRC остаётся выключенным (`AWGM_REPLACED_BY`).
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use awgm_proto::core::Core;
-use awgm_proto::env::Env;
+use awgm_proto::env::{Env, REPLACED_BY};
 use awgm_proto::exit;
 use awgm_proto::log;
 
@@ -35,6 +36,7 @@ async fn uninstall_at_with_budget(
     get: impl Fn(&str) -> Option<String>,
     budget: Duration,
 ) -> u8 {
+    let by = get(REPLACED_BY);
     let env = match Env::read(get) {
         Ok(env) => env,
         Err(error) => {
@@ -74,10 +76,18 @@ async fn uninstall_at_with_budget(
         }
     };
     let deadline = Instant::now() + budget;
-    let outcome = tokio::task::spawn_blocking(move || manager.uninstall_owner(deadline)).await;
+    let done = match &by {
+        Some(by) => format!("FIRC остановлен: вместо него ставится {by}"),
+        None => "FIRC возвращён пользователю".to_owned(),
+    };
+    let outcome = tokio::task::spawn_blocking(move || match by {
+        Some(_) => manager.uninstall_replaced(deadline),
+        None => manager.uninstall_owner(deadline),
+    })
+    .await;
     match outcome {
         Ok(Ok(())) => {
-            log::info("FIRC возвращён пользователю");
+            log::info(done);
             exit::OK
         }
         Ok(Err(RecoveryFailure { failure, ownership_returned: true })) => {

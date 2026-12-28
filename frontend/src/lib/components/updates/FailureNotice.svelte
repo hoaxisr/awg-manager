@@ -1,11 +1,12 @@
 <!-- Отказ операции над компонентом: что случилось, совет, «Повторить» и «Удалить всё равно». -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { installModule, uninstallModule } from '$lib/api/coreModules';
+	import { applySet, installModule, uninstallModule } from '$lib/api/coreModules';
 	import { m } from '$lib/i18n';
 	import { SaveError } from '$lib/components/layout';
 	import { Button, ConfirmModal } from '$lib/components/ui';
 	import { Request } from '$lib/utils/request.svelte';
+	import type { Swap } from './replace';
 	import { refusal, type Failure } from './view';
 	import Plate from '$lib/components/ui/Plate.svelte';
 
@@ -16,18 +17,23 @@
 		/** Идёт операция: повторить сейчас нельзя. */
 		operating?: boolean;
 		reload?: () => Promise<unknown>;
+		/** Замена движка пошла снова. */
+		onswap?: (swap: Swap) => void;
 		children?: Snippet;
 	}
 
-	let { failure, title = (name) => name, operating = false, reload, children }: Props = $props();
+	let { failure, title = (name) => name, operating = false, reload, onswap, children }: Props = $props();
 
 	const retries = new Request();
 	let forcing = $state(false);
 
 	async function again(force?: boolean): Promise<void> {
-		const { name = '', settings } = failure;
+		const { name = '', settings, swap } = failure;
 		await retries.run(async () => {
-			await (settings ? uninstallModule(name, settings, force) : installModule(name));
+			if (swap && !force) {
+				await applySet([swap.next], [{ name: swap.old, settings: swap.settings }]);
+				onswap?.({ old: swap.old, next: swap.next });
+			} else await (settings ? uninstallModule(name, settings, force) : installModule(name));
 			await reload?.();
 		});
 	}

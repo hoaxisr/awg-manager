@@ -37,8 +37,8 @@ fn b38_the_manifest_matches_the_code() {
         json!([{"section": "rules", "id": "engine", "href": "/engine/shoes",
                 "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10}])
     );
-    // The user looks for the component by the name of its page.
-    assert_eq!(v["title"], v["menu"][0]["label"]);
+    // The user looks for the component by the name of its page; the engine tells it from FIRC (ADR-0025).
+    assert_eq!(v["title"], json!({"ru": "Маршрутизация (shoes)", "en": "Routing (shoes)"}));
     assert_eq!(m.ui.routes, ["/engine/shoes"]);
     assert!(m.diagnostics);
 }

@@ -210,8 +210,8 @@ impl Tunnels {
     }
 
     /// Журнал проверок: записи новее `after` и номер последней.
-    pub fn check_log(&self, id: Option<&TunnelId>, after: u64) -> (Vec<LogEntry>, u64) {
-        self.x.w.checks.log(id, after)
+    pub fn check_log(&self, id: Option<&TunnelId>, after: u64, last: usize) -> (Vec<LogEntry>, u64) {
+        self.x.w.checks.log(id, after, last)
     }
 
     /// `None` — всех туннелей.
@@ -346,6 +346,7 @@ impl Tunnels {
             .map(|(id, TaskHandle { mem, abort, .. })| (id, mem, abort))
             .collect();
         let _ = self.x.msgs.send(Msg::Stop);
+        let _ = tokio::time::timeout_at(deadline, self.x.w.speed.cancel()).await;
         let jobs = lock(&self.x.jobs).take();
         let mut busy = Vec::new();
         if let Some((reader, main)) = jobs {

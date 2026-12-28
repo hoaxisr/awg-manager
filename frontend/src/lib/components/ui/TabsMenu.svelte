@@ -22,7 +22,7 @@
         >
             {item.label}
             {#if item.badge !== undefined}
-                <TabBadge badge={item.badge} tone={item.badgeTone} />
+                <TabBadge badge={item.badge} tone={item.badgeTone} label={item.badgeLabel} />
             {/if}
         </button>
     {/each}

@@ -90,7 +90,7 @@ async fn modules_list_third_party_rows() {
 async fn modules_list_entry_only_with_index_js() {
     let mut x = hx().await;
     // Каталог модулей — тот, из которого раздаёт `gate`.
-    let d = x.d.join("panel/opt/lib/awg-manager/modules");
+    let d = x.d.join("panel/opt/lib/awgm/modules");
     let at = |name: &str, contract: Option<u32>| {
         let mut i = test_module(&d, name, "exec sleep 1000");
         let m = Arc::make_mut(&mut i.manifest);

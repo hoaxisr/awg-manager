@@ -403,8 +403,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   and `ndms.write`, resources `shoes.model`, `shoes.state` and `shoes.card` with a `card`, no streams, no
   public paths, schema 1. One menu item, `engine` in the section `rules`, and one
   page, `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
-  module is the label of the item: the user looks for the component by the name of
-  its page; the engine is named in the description. `/routing` is not
+  module is the label of the item with the engine in brackets, "Маршрутизация
+  (shoes)": the set of components shows several engines, and one is chosen
+  (ADR-0025). `/routing` is not
   used: `ui.routes` are prefixes, and it would cover the page of 2.x.
 
 - **B39 - Start and stop.** Source: `MODULES.md` §4. Environment, data file,
@@ -426,9 +427,11 @@ tunnel interfaces that already exist, and never passes through the module itself
   `owned` (the interface, the routes and the time servers, B50, B51, B68) and
   `choices` (the selectors, B34). A group and a rule set may have a `title`, the name the user reads: 1-64
   characters, none of them a control one, and no key when there is none; the
-  spaces around it are taken off. It is
-  not in the configuration of shoes, so changing it alone does not touch shoes
-  (B10); the tag stays the name in the model, in the API and in shoes. A tunnel
+  spaces around it are taken off. A group may have an `icon`, the name of the
+  picture the page shows: 1-32 characters of `a-z`, `0-9` and `-`, and no key
+  when there is none; the module does not know which names have a picture.
+  Neither is in the configuration of shoes, so changing them alone does not touch
+  shoes (B10); the tag stays the name in the model, in the API and in shoes. A tunnel
   is named by its core id. A target is `direct`, `block`, a tunnel or a group; a
   rule set names the tunnel its list is downloaded through, or none. Defaults: no
   rules, groups, sets or rewrites, everything direct, the upstreams
@@ -443,7 +446,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   B19. `PUT` is refused with 400 and the file is not written when a field is
   unknown, a tunnel id is malformed, a tunnel is neither known to the core nor
   already in the stored model, a rule names a missing group or rule set, a tag is
-  repeated, a title is empty, too long or has a control character (B41), the configuration does not render, or `shoes check` refuses it (when
+  repeated, a title is empty, too long or has a control character, an icon is not a name (B41), the configuration does not render, or `shoes check` refuses it (when
   the binary is ready). A stored tunnel that the user has deleted since stays
   valid (B47).
 
@@ -458,6 +461,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   | a wrong value or an unknown rule set in a condition | `rules[i].domains`, `.domainSuffixes`, `.ipCidrs`, `.sources`, `.ruleSets` |
   | a group without members, a member twice, a wrong or taken tag | `groups[i]`, of two with one tag the later |
   | a title | `groups[i].title`, `ruleSets[i].title` |
+  | an icon | `groups[i].icon` |
   | a tag or a URL of a rule set, two ways to fetch one URL (B48) | `ruleSets[i]` |
   | a short interval while lists are kept (B56) | `ruleSets[i].updateInterval` |
   | no upstream, one that is not a DNS server URL, an encrypted one by an IPv6 address (B67) | `dnsServers` |
@@ -1175,8 +1179,10 @@ tunnel interfaces that already exist, and never passes through the module itself
 ## Manifest
 
 The manifest declares the module's exclusion group (`exclusive`, `MODULES.md` §2
-and §3, Q3). Engine modules of one group all run; one of them holds the right to
-have its engine on. This module takes the right (`POST /exclusive`) before it
+and §3, Q3). One engine module of a group is installed (ADR-0025): another
+replaces it, and the rules are not carried over. Two run side by side only where
+both were installed before that rule; the right to have the engine on is held by
+one of them. This module takes the right (`POST /exclusive`) before it
 starts shoes, asks for it (`GET /exclusive`) on every start, and gives it back
 (`DELETE /exclusive`) only when shoes has stopped and its rules are gone. The
 holder is the user's choice of engine; the module keeps no "enabled" of its own.
@@ -1253,7 +1259,9 @@ Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70). Streams: none. `pub
   the core owns the choice, by one mechanism for both modules. Decision: mutual
   exclusion of modules: each declares an exclusion group in its manifest and the
   core enforces it. Made precise on 2026-12-22: what is excluded is a second
-  enabled engine, not the module's process; see Manifest.
+  enabled engine, not the module's process; see Manifest. Made stricter on
+  2026-12-28 (ADR-0025): one engine module of a group is installed, the other
+  replaces it.
 - **Q4 - Outcome of a reload.** SIGHUP has no answer: when shoes refuses a
   configuration that passed the check, the old one keeps running and only a log
   line says so. Options: (a) accept; (b) shoes reports the active generation

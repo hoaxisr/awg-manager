@@ -19,8 +19,6 @@ const pick = async (label: string) => {
 	await fireEvent.click(screen.getByRole('option', { name: label }));
 };
 
-// Открытый список следит за своим размером; в jsdom ResizeObserver нет.
-vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 afterEach(cleanup);
 
 describe('ScanViaEditor', () => {

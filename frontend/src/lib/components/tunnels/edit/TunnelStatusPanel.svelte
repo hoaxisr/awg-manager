@@ -4,6 +4,7 @@
 	import type { Tunnel } from '$lib/api/tunnels';
 	import { canCheck } from '$lib/components/tunnels/sections/awgRows';
 	import TunnelDiagModal from '$lib/components/tunnels/TunnelDiagModal.svelte';
+	import TunnelSpeedModal from '$lib/components/tunnels/speed/TunnelSpeedModal.svelte';
 	import { ticking } from '$lib/utils/countdown.svelte';
 	import { formatBytes, formatRelativeTime, formatUptimeClock } from '$lib/utils/format';
 	import { latencyText } from '$lib/utils/latencyText';
@@ -28,6 +29,7 @@
 	let acting = $state(false);
 	let askDelete = $state(false);
 	let diagnosing = $state(false);
+	let measuring = $state(false);
 
 	const st = $derived(tunnelStatus(t));
 	const live = $derived(isLive(t));
@@ -83,6 +85,9 @@
 			<Button variant="link" disabled={acting} onclick={() => void run(checkLink)}>{m.tunnels_menu_check()}</Button>
 		{/if}
 		<Button variant="link" onclick={() => (diagnosing = true)}>{m.tunnel_card_diagnose()}</Button>
+		{#if canCheck(t)}
+			<Button variant="link" onclick={() => (measuring = true)}>{m.tunnels_menu_speed()}</Button>
+		{/if}
 		<Button variant="link" disabled={acting} onclick={() => void run(downloadConf)}>{m.tunnels_menu_conf()}</Button>
 		{#if t.enabled}
 			<Button variant="link" disabled={acting} onclick={() => void run(restartTunnel)}>{m.tunnels_menu_restart()}</Button>
@@ -93,6 +98,10 @@
 
 {#if diagnosing}
 	<TunnelDiagModal tunnel={t} onclose={() => (diagnosing = false)} />
+{/if}
+
+{#if measuring}
+	<TunnelSpeedModal tunnel={t} onclose={() => (measuring = false)} />
 {/if}
 
 <ConfirmModal

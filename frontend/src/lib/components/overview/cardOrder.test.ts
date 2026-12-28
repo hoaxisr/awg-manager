@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
 import { CORE_CARDS, DEFAULT_COLUMNS, overviewOrder, readOrder, shown, type OverviewColumn } from './cardOrder';
 
-const KEY = 'awg-manager-overview-order';
+const KEY = 'awgm-overview-order';
 const ALL = ['tunnels', 'traffic', 'system', 'routing'];
 const move = (id: string, dir: 'up' | 'down' | 'left' | 'right', linear = false) => overviewOrder.move(id, dir, ALL, linear);
 const drop = (id: string, target: string | OverviewColumn, edge: 'before' | 'after') => overviewOrder.drop(id, target, edge, ALL);

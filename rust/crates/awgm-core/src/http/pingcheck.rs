@@ -1,5 +1,7 @@
 //! Проверки туннелей (pingcheck B18–B21): `/api/pingcheck*` и «Связность».
 
+use std::str::FromStr;
+
 use awgm_proto::check::TunnelCheck;
 use awgm_proto::error::Code;
 use axum::Json;
@@ -22,17 +24,20 @@ pub(super) async fn checks(State(t): State<Tunnels>) -> Response {
     Json(t.checks().into_iter().map(|(id, check)| Out { id, check }).collect::<Vec<_>>()).into_response()
 }
 
-/// `?id=&after=`. Журнал — не о туннеле, а о пробах: неизвестный id — пустой ответ, а не 404.
+/// `?id=&after=&last=`; `last` — сколько последних у каждого туннеля. Журнал — не о туннеле, а о пробах: неизвестный id — пустой ответ, а не 404.
 pub(super) async fn check_log(State(t): State<Tunnels>, uri: Uri) -> Result<Response, ApiError> {
     #[derive(Serialize)]
     struct Out {
         entries: Vec<LogEntry>,
         next: u64,
     }
-    let after = param(&uri, "after").unwrap_or("0");
-    let after = after.parse().map_err(|_| ApiError::new(Code::InvalidBody, format!("after: {after} — не номер записи")))?;
+    fn number<T: FromStr>(uri: &Uri, name: &str, absent: T) -> Result<T, ApiError> {
+        param(uri, name).map_or(Ok(absent), |v| v.parse().map_err(|_| ApiError::new(Code::InvalidBody, format!("{name}: {v} — не число"))))
+    }
+    let after = number(&uri, "after", 0)?;
+    let last = number(&uri, "last", usize::MAX)?;
     let id = param(&uri, "id").map(str::parse::<TunnelId>).transpose();
-    let (mut entries, next) = t.check_log(id.as_ref().ok().and_then(Option::as_ref), after);
+    let (mut entries, next) = t.check_log(id.as_ref().ok().and_then(Option::as_ref), after, last);
     if id.is_err() {
         entries.clear();
     }
@@ -55,6 +60,10 @@ pub(super) async fn check_run(State(t): State<Tunnels>, Raw(b): Raw) -> Result<S
     Ok(StatusCode::ACCEPTED)
 }
 
+pub(super) fn not_running() -> ApiError {
+    ApiError::new(Code::TunnelNotRunning, "туннель не работает")
+}
+
 pub(super) async fn connectivity(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Response, ApiError> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -65,6 +74,6 @@ pub(super) async fn connectivity(State(t): State<Tunnels>, Path(s): Path<String>
         #[serde(skip_serializing_if = "String::is_empty")]
         reason: String,
     }
-    let o = t.connectivity(&id(&s)?).await?.ok_or_else(|| ApiError::new(Code::TunnelNotRunning, "туннель не работает"))?;
+    let o = t.connectivity(&id(&s)?).await?.ok_or_else(not_running)?;
     Ok(Json(Out { ok: o.ok, latency_ms: o.latency_ms, reason: o.error }).into_response())
 }

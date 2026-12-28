@@ -3,8 +3,8 @@
 	import { untrack } from 'svelte';
 	import { Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
+	import EditDrawer from '$lib/components/routing/EditDrawer.svelte';
 	import type { Model, Rewrite } from './api';
-	import EditDrawer from './EditDrawer.svelte';
 	import { edited, parseAddresses, parsePattern } from './model';
 	import { fieldErrors } from './words';
 

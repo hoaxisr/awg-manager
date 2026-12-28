@@ -61,7 +61,7 @@ async fn held_ousts_but_never_starts() {
         assert_eq!(m.start(n).await, Err(ActionError::Conflict(Stopped)));
     }
     let c = m.claim("hello").await.unwrap();
-    c.hook().await.unwrap();
+    c.hook(None).await.unwrap();
     drop(c);
     m.sync().await;
     // Одна строка — хук удаления.
@@ -132,7 +132,7 @@ async fn claim_retire_removes_entry_and_owner() {
     let c = x.m.claim("aa").await.unwrap();
     let down = x.m.clone().shutdown();
     assert_eq!(x.m.claim("aa").await.err(), Some(ActionError::Closed));
-    assert_eq!(c.hook().await, Err(HookError::Closed));
+    assert_eq!(c.hook(None).await, Err(HookError::Closed));
     assert_eq!(c.retire().await, Err(ActionError::Closed));
     down.await;
     assert!(x.reg.manifest("aa").is_some());
@@ -146,7 +146,7 @@ async fn claim_broken_entry_hook_skipped_retire_removes() {
     let c = x.m.claim("aa").await.unwrap();
     assert_eq!(x.m.claim("aa").await.err(), Some(ActionError::Conflict(Failed)));
     crate::log::take_lines();
-    assert_eq!(c.hook().await, Ok(()));
+    assert_eq!(c.hook(None).await, Ok(()));
     assert_eq!(crate::log::take_lines(), ["W модуль aa: хук удаления пропущен: файлы компонента повреждены"]);
     assert_eq!((x.m.state("aa"), x.reason("aa").as_str()), (Some(Failed), "r"));
     c.retire().await.unwrap();
@@ -304,7 +304,7 @@ while :; do sleep 1000 & wait; done"#;
     let x = mx_stopped("aa", &with_hook("exit 0", hook)).await;
     let c = x.m.claim("aa").await.unwrap();
     let pid = tokio::select! {
-        r = c.hook() => panic!("{r:?}"),
+        r = c.hook(None) => panic!("{r:?}"),
         pid = x.up("aa") => pid,
     };
     let i = module(&x.d, "bb", "exit 0");

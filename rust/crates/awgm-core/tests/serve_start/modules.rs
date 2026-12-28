@@ -137,7 +137,7 @@ fn serve_second_core_keeps_garbage() {
 
 /// Каталог выпуска под `--sys-root` с записью `aa`.
 fn put_catalog(t: &TmpDir, version: &str) -> PathBuf {
-    let f = t.join("root/opt/lib/awg-manager/catalog.json");
+    let f = t.join("root/opt/lib/awgm/catalog.json");
     std::fs::create_dir_all(f.parent().unwrap()).unwrap();
     let h = "0".repeat(64);
     let c = serde_json::json!({"version": version, "modules": [{

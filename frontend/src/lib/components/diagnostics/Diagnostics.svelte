@@ -32,7 +32,7 @@
 	}
 
 	async function download(): Promise<void> {
-		const save = async () => downloadText(`awg-manager-report-${at.toLocaleDateString('sv')}.json`, JSON.stringify(await getReport(), null, 2));
+		const save = async () => downloadText(`awgm-report-${at.toLocaleDateString('sv')}.json`, JSON.stringify(await getReport(), null, 2));
 		if (!(await fetching.run(save))) notifyActionFailure(m.diag_report_failed(), fetching.error);
 	}
 </script>

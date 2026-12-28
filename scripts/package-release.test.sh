@@ -50,15 +50,15 @@ package "$D" || { cat "$LOG" >&2; fail "сборка вложений"; exit 1; 
 
 # Ровно эти имена: по ним сервер забирает выпуск. Мутации: `~` в имени IPK; манифесты во вложениях → красный.
 eq "вложения" "$(ls "$D" | tr '\n' ' ')" "$(printf '%s\n' CHANGELOG.md SHA256SUMS VERSION \
-    awg-manager_3.0.0-beta1_{mipsel-3.4,mips-3.4,aarch64-3.10}-kn.ipk \
+    awgm_3.0.0-beta1_{mipsel-3.4,mips-3.4,aarch64-3.10}-kn.ipk \
     catalog-{mipsel,mips,aarch64}.json {firc,freevpn,shoes,terminal}-{mipsel,mips,aarch64}.tar.zst | sort | tr '\n' ' ')"
 eq "адрес архива" "$(jq -r '.modules[0].archives.mips.url' "$D/catalog-mips.json")" \
     "https://repo.hoaxisr.ru/modules/3.0.0~beta1/mips/firc-mips.tar.zst"
 # В IPK — тот же каталог, что и во вложении.
 mkdir "$T/x"
-tar -xzf "$D/awg-manager_3.0.0-beta1_mips-3.4-kn.ipk" -C "$T/x"
+tar -xzf "$D/awgm_3.0.0-beta1_mips-3.4-kn.ipk" -C "$T/x"
 tar -xzf "$T/x/data.tar.gz" -C "$T/x"
-cmp "$T/x/opt/lib/awg-manager/catalog.json" "$D/catalog-mips.json" || fail "в IPK другой catalog.json"
+cmp "$T/x/opt/lib/awgm/catalog.json" "$D/catalog-mips.json" || fail "в IPK другой catalog.json"
 
 # Сверка: порча любого вложения — отказ. Мутации: снять сверку sha256, размера, списка файлов,
 # SHA256SUMS по очереди → красный.
@@ -79,7 +79,7 @@ refused "размер" 'firc-mipsel.tar.zst: size differs' grow firc-mipsel.tar.
 refused "нет архива" 'no file terminal-aarch64.tar.zst' bash -c 'rm terminal-aarch64.tar.zst'
 extra() { echo x >"$1"; resum; }
 refused "лишний файл" 'files differ.*hello-mips' extra hello-mips.tar.zst
-refused "имя с ~" 'files differ' extra 'awg-manager_3.0.0~beta1_mips-3.4-kn.ipk'
+refused "имя с ~" 'files differ' extra 'awgm_3.0.0~beta1_mips-3.4-kn.ipk'
 refused "нет IPK" 'files differ.*aarch64-3.10' bash -c 'rm *aarch64-3.10-kn.ipk'
 refused "IPK после суммы" 'SHA256SUMS differs' bash -c 'echo x >>*mips-3.4-kn.ipk'
 refused "не в SHA256SUMS" 'does not name every file' sed -i '/CHANGELOG/d' SHA256SUMS

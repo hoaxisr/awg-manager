@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod firc;
+
 /// Удаление пакета (installer.md B26, Q4; package.md B21, Q3): модули — их хуками, метками и файлами,
 /// туннели и модуль ядра Linux, скрипты хуков ядра, его токены, остатки пакета. Настройки и записи
 /// туннелей остаются. Туннели и модули не запускаются. Прерванное доделывает повторный запуск.
@@ -80,7 +82,6 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     if let Some(cs) = cs {
         failed.extend(stop_core_sock(cs, &cs_path, Instant::now() + HTTP_DRAIN_BOUND).await.err());
     }
-    // Под маску файлов попадают и скрипты панели 2.x (`51-awgm-tunnel-fw.sh`): рядом с 3.0 они лишние.
     failed.extend(install::unmark_all(&ctx).await.err().map(|e| format!("хуки модулей: {}", e.message)));
     if read {
         let left = tokio::task::spawn_blocking(move || disk::remove_modules(&dir)).await.unwrap_or_else(|e| vec![e.into()]);
@@ -98,7 +99,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     // прошивки нужны только запуску.
     let kmod = Kmod::new(under(root, KMOD_DIR), under(root, "/sys/module"), under(root, "/proc"), None);
     let sys = (under(root, "/sys/class/net"), under(root, "/proc"));
-    let w = World { run: runner, ..World::system(ndms.clone(), store.clone(), kmod, sys, None, bus) };
+    let w = World { run: runner, ..World::system(ndms.clone(), store.clone(), kmod, sys, None, bus.clone(), Speed::new(root, bus)) };
     failed.extend(tunnel::uninstall::all(&w).await);
     match w.kmod.unload_idle(&w.sysfs, &*w.run).await {
         Ok(false) if w.kmod.loaded() => log::info("модуль ядра amneziawg занят и остался до перезагрузки"),
@@ -127,6 +128,9 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
             "{} не прочитан и остался как был. Без него не найти, проверьте сами: записи KeenDNS (ip http proxy) на 127.0.0.1:{} и на порт панели (если его не меняли — {}); интерфейсы туннелей, с описания которых снята метка [awgm:…]. Маршруты до серверов туннелей уйдут с перезагрузкой роутера",
             data_dir.join(CORE_FILE).display(), ingress::ADDR.port(), data::Listen::default().port
         ));
+    }
+    if let Some(hint) = firc::left_off(root, data_dir) {
+        log::info(hint);
     }
     if failed.is_empty() { Ok(()) } else { Err(escape(&failed.join("; "))) }
 }

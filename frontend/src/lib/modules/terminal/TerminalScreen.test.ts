@@ -9,13 +9,6 @@ vi.hoisted(() => {
 	const off = { matches: false, addEventListener() {}, removeEventListener() {} };
 	// xterm подписывается по-старому.
 	vi.stubGlobal('matchMedia', () => ({ ...off, addListener() {}, removeListener() {} }));
-	vi.stubGlobal(
-		'ResizeObserver',
-		class {
-			observe() {}
-			disconnect() {}
-		},
-	);
 	Object.defineProperty(document, 'fonts', { configurable: true, value: { load: async () => [] } });
 });
 

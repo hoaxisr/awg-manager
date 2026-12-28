@@ -45,6 +45,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use awgm_proto::catalog::Catalog;
+use awgm_proto::package::{CATALOG_FILE, DATA_DIR, KMOD_DIR, MODULES_DIR};
 use awgm_proto::{CORE_SOCK_FILE, RUN_DIR, SPOOL_DIR};
 use cli::{CLI_TOKEN_DESCRIPTION, USAGE};
 use conn::{Conns, Limits, NOFILE_NEED, Nofile};
@@ -53,7 +54,7 @@ use data::{CORE_SCHEMA, CoreData};
 #[cfg(feature = "dev")]
 use devmods::dev_modules;
 use http::App;
-use module::disk::{self, CATALOG_FILE, KMOD_DIR, MODULES_DIR};
+use module::disk;
 use module::exclusive::Exclusive;
 use module::install::{self, Installer};
 use ingress::Ingress;
@@ -79,14 +80,13 @@ use sys::nginx::Nginx;
 use sys::kmod::Kmod;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
+use tunnel::speed::Speed;
 use tunnel::supervisor;
 use tunnel::world::World;
 
 /// Версия выпуска — одна на ядро и модули (`awgm-proto`).
 pub(crate) use awgm_proto::VERSION;
 
-/// Каталог данных по умолчанию — общий с Go 2.x (global-constraints): на стенде — `--data-dir`.
-const DATA_DIR: &str = "/opt/etc/awg-manager";
 const CORE_FILE: &str = "core.json";
 /// Сессии и отказы роутера — в каталоге сокетов, на tmpfs: перезапуск ядра переживают, флеш не трогают.
 const AUTH_FILE: &str = "auth.json";
@@ -150,8 +150,8 @@ fn main() -> ExitCode {
 }
 
 /// Без каталога первое сохранение core.json упало бы уже после старта. Созданным нами
-/// каталогам 0700 ставится явно: `mode` у `DirBuilder` режется umask. Существующий не
-/// трогается — его делит Go 2.x.
+/// каталогам 0700 ставится явно: `mode` у `DirBuilder` режется umask. Права
+/// существующего не меняются.
 pub(crate) fn create_data_dir(dir: &Path) -> Result<(), String> {
     let err = |e: std::io::Error| format!("каталог данных {}: {e}", dir.display());
     let missing: Vec<&Path> =
@@ -378,7 +378,8 @@ pub(crate) async fn serve_with(
     }
     let system = Arc::new(http::System { release: env.release.clone(), started: unix_now(), crash: crash::read(&env.paths.run) });
     let bus = env.bus.clone();
-    let w = World::system(running.ndms.clone(), env.store, env.kmod, (sysfs, env.proc), env.release, env.bus);
+    let speed = Speed::new(&env.root, bus.clone());
+    let w = World::system(running.ndms.clone(), env.store, env.kmod, (sysfs, env.proc), env.release, env.bus, speed);
     // Задача кончается вместе с хранилищем: держит только приёмник снимков.
     tunnel::events::spawn(w.store.subscribe(), w.bus.clone());
     tokio::spawn(journal::journal().stream(w.bus.clone()));

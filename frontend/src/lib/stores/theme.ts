@@ -12,7 +12,7 @@ export interface ThemeState {
 	mode: ThemeMode;
 }
 
-const storageKey = 'awg-manager-theme';
+const storageKey = 'awgm-theme';
 const SYSTEM_LIGHT_MEDIA_QUERY = '(prefers-color-scheme: light)';
 
 /** Цвет полосы браузера = фон шапки (ndw-ui-kit `--ndwu-color-gray-0` светлой/тёмной). */
@@ -22,19 +22,9 @@ function isPreference(value: unknown): value is ThemeModePreference {
 	return value === 'system' || value === 'light' || value === 'dark';
 }
 
-/** Читает выбор из хранилища; понимает форматы 2.x (JSON с preset/modePreference/legacyMode). */
 function readStoredPreference(): ThemeModePreference {
 	const stored = localStorage.getItem(storageKey);
-	if (!stored) return 'system';
-	if (isPreference(stored)) return stored;
-	try {
-		const parsed = JSON.parse(stored) as { modePreference?: unknown; legacyMode?: unknown } | null;
-		if (isPreference(parsed?.modePreference)) return parsed.modePreference;
-		if (parsed?.legacyMode === 'light' || parsed?.legacyMode === 'dark') return parsed.legacyMode;
-	} catch {
-		// мусор в хранилище — режим по умолчанию
-	}
-	return 'system';
+	return isPreference(stored) ? stored : 'system';
 }
 
 function systemMode(): ThemeMode {
