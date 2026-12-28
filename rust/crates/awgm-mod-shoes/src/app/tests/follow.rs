@@ -215,7 +215,7 @@ async fn b59_an_old_stream_is_not_listened_to() {
     h.store(&one_list());
     h.lists(&[("ads", &ranges(&["192.0.2.0/24"]), 0)]);
     let env = Env::read(|k| h.env.get(k).cloned()).expect("an environment");
-    let store = awgm_store::load(env.data_file.clone(), SCHEMA, |w| log::warn(w));
+    let store = data::open(env.data_file.clone());
     let shared = Arc::new(Mutex::new(Shared::default()));
     let setup = Setup {
         core: Core::from_env(&env, NAME.parse().expect("a name")),

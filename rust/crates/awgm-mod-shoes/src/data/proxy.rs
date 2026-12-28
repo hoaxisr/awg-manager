@@ -1,0 +1,149 @@
+//! Proxies as they are kept: what the user set up and the servers their
+//! sources gave. Secrets are [`Secret`], which has no `Serialize`: they are
+//! written by the fields marked for it here and nowhere else.
+
+use super::*;
+use crate::config::Secret;
+use crate::link::uri::parse_host_port;
+use crate::sub::{Entry, Rule, select};
+
+/// Hours between two downloads of a subscription, unless the user says
+/// otherwise (P55).
+const REFRESH_HOURS: u32 = 24;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProxyModel {
+    /// Given by the module; it is in the names shoes gets, so it is a tag.
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    pub enabled: bool,
+    pub pick: PickModel,
+    /// The tunnel its servers are reached through; `None` is as the router goes.
+    pub uplink: Option<TunnelId>,
+    pub sources: Vec<SourceModel>,
+    /// Keys of the nodes that are switched off (`link::node_key`).
+    pub disabled: BTreeSet<String>,
+    /// The key of the node the user chose. Here and not in [`Data::choices`],
+    /// whose keys are tags of groups: an id may be the same word.
+    pub chosen: Option<String>,
+}
+
+/// Which node a proxy uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PickModel {
+    Manual,
+    /// The one with the least delay.
+    Fastest,
+    /// The first in order that works.
+    First,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceModel {
+    /// Unique within its proxy. The keys of the nodes are made of it (P49).
+    pub id: String,
+    /// `None`: the links were pasted.
+    pub subscription: Option<Subscription>,
+    /// As they came: a later version of the module may read more of them (P4).
+    /// Of a subscription those its conditions took, in their order (P51, P54).
+    pub nodes: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Subscription {
+    #[serde(with = "secret")]
+    pub url: Secret,
+    pub profile: Profile,
+    /// Sent beside those of the profile, over them when the name is the same.
+    pub headers: Vec<HeaderModel>,
+    /// The device the panel counts, made once and kept when the profile
+    /// changes.
+    #[serde(with = "secret_if_any")]
+    pub hwid: Option<Secret>,
+    pub keep: Vec<Rule>,
+    pub drop: Vec<Rule>,
+    /// 0: only when the user asks.
+    pub refresh_hours: u32,
+    /// Unix seconds of the last download that gave nodes.
+    pub fetched_at: Option<u64>,
+}
+
+/// The application the subscription is asked for as (P56).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Profile {
+    /// mihomo.
+    Clash,
+    V2rayN,
+    Happ,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeaderModel {
+    pub name: String,
+    #[serde(with = "secret")]
+    pub value: Secret,
+}
+
+impl Subscription {
+    /// A subscription nobody changed anything of. Panels end an address with
+    /// `#name`; that part is never sent.
+    pub fn new(url: &str) -> Subscription {
+        Subscription {
+            url: Secret::new(url.split('#').next().unwrap_or_default().trim()),
+            profile: Profile::Clash,
+            headers: Vec::new(),
+            hwid: None,
+            keep: Vec::new(),
+            drop: Vec::new(),
+            refresh_hours: REFRESH_HOURS,
+            fetched_at: None,
+        }
+    }
+
+    /// The server of the subscription, alone: it is shown, the rest of the
+    /// address is a secret.
+    pub fn host(&self) -> Option<String> {
+        let rest = self.url.expose().strip_prefix("https://")?;
+        let authority = rest.split(['/', '?']).next()?;
+        parse_host_port(authority, 443).ok().map(|(host, _)| host)
+    }
+
+    /// The servers of a body to keep (P50, P51).
+    pub fn take(&self, entries: &[Entry]) -> Vec<Entry> {
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        let order = select(&names, &self.keep, &self.drop).order;
+        order.into_iter().map(|place| entries[place].clone()).collect()
+    }
+}
+
+mod secret {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(secret: &Secret, to: S) -> Result<S::Ok, S::Error> {
+        secret.expose().serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Secret, D::Error> {
+        String::deserialize(from).map(Secret::new)
+    }
+}
+
+mod secret_if_any {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(secret: &Option<Secret>, to: S) -> Result<S::Ok, S::Error> {
+        secret.as_ref().map(Secret::expose).serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Secret>, D::Error> {
+        Ok(Option::<String>::deserialize(from)?.map(Secret::new))
+    }
+}

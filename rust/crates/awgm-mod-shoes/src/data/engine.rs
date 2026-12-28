@@ -3,7 +3,7 @@
 use super::*;
 use crate::config::{
     Controller, Dns, EngineConfig, FakeIp, Group, GroupKind, Rewrite, Rule, RuleSet,
-    RuleSetFormat, Secret, Target, Tun, Tunnel, render_placed, valid_url,
+    RuleSetFormat, Secret, Target, Tun, Tunnel, render_placed, valid_tag, valid_url,
 };
 
 /// Seconds of an `updateInterval` in the form shoes takes. Another form is
@@ -34,18 +34,13 @@ impl Model {
         let mut sets = BTreeMap::new();
         for (index, set) in self.rule_sets.iter().enumerate() {
             let field = || format!("ruleSets[{index}]");
-            let tag_ok = (1..=32).contains(&set.tag.len())
-                && set
-                    .tag
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-            if !tag_ok {
+            if !valid_tag(&set.tag) {
                 return Err(Invalid::at(
                     field(),
                     "a tag is 1-32 of A-Z, a-z, 0-9, - and _",
                 ));
             }
-            check_title(set.title.as_deref(), &field())?;
+            check_title(set.title.as_deref(), format!("{}.title", field()))?;
             if !valid_url(&set.url) {
                 return Err(Invalid::at(field(), "the URL is not an HTTP(S) URL"));
             }
@@ -97,8 +92,8 @@ impl Model {
         }
         for (index, group) in self.groups.iter().enumerate() {
             let of = format!("groups[{index}]");
-            check_title(group.title.as_deref(), &of)?;
-            check_icon(group.icon.as_deref(), &of)?;
+            check_title(group.title.as_deref(), format!("{of}.title"))?;
+            check_icon(group.icon.as_deref(), format!("{of}.icon"))?;
         }
         let mut rewrites = Vec::new();
         for (index, rewrite) in self.rewrites.iter().enumerate() {
@@ -120,6 +115,8 @@ impl Model {
             TargetModel::Block => Target::Block,
             TargetModel::Tunnel(id) => Target::Tunnel(id.to_string()),
             TargetModel::Group(tag) => Target::Group(tag.clone()),
+            // The nodes are not in the configuration yet; never direct (B47).
+            TargetModel::Proxy(_) => Target::Block,
         };
         let mut rules = Vec::new();
         for (index, rule) in self.rules.iter().enumerate() {
@@ -185,7 +182,7 @@ impl Model {
                         GroupKindModel::UrlTest => GroupKind::UrlTest,
                         GroupKindModel::Fallback => GroupKind::Fallback,
                     },
-                    members: group.members.iter().map(TunnelId::to_string).collect(),
+                    members: group.tunnels().map(TunnelId::to_string).collect(),
                 })
                 .collect(),
             rules,

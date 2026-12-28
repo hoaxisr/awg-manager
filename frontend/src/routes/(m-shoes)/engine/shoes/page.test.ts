@@ -7,7 +7,7 @@ import { tick } from 'svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import { ShoesPage, type Model } from '$lib/modules/shoes';
-import { model, rule, shoesState } from '$lib/modules/shoes/fixtures.test-helper';
+import { members, model, rule, shoesState } from '$lib/modules/shoes/fixtures.test-helper';
 
 interface Nav {
 	willUnload: boolean;
@@ -366,7 +366,7 @@ describe('shoes page', () => {
 	});
 
 	const TG = { tag: 'tg', title: 'Telegram', url: 'https://e.example/tg.srs', format: 'srs' as const, updateInterval: '1d', via: null };
-	const FAST = { tag: 'g', title: 'Быстрые', kind: 'selector' as const, members: ['t-1', 't-2'] };
+	const FAST = { tag: 'g', title: 'Быстрые', kind: 'selector' as const, members: members('t-1', 't-2') };
 	const C = model({ ...A, groups: [FAST], ruleSets: [TG] });
 
 	it('a group and a list are edited in windows; the server hears of them on save', async () => {

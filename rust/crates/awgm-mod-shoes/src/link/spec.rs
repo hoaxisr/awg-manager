@@ -1,6 +1,8 @@
 //! What a share link says, in the terms of a shoes client. Credentials are
 //! [`Secret`], so no `Debug` here shows one.
 
+use serde::Serialize;
+
 use crate::config::Secret;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,9 +169,12 @@ impl Transport {
 }
 
 /// The node works; this part of its link is not applied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Note {
+    #[serde(rename = "fp")]
     Fingerprint,
+    #[serde(rename = "upmbps")]
     Bandwidth,
     Ech,
     CongestionControl,
@@ -203,11 +208,13 @@ pub enum BadLink {
 }
 
 /// The link is sound and shoes cannot do what it says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Unsupported {
     /// A Clash entry of a type the module does not take.
     Protocol,
     Grpc,
+    #[serde(rename = "httpupgrade")]
     HttpUpgrade,
     Http2,
     Transport,

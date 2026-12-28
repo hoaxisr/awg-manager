@@ -16,6 +16,7 @@ mod values;
 
 use conditions::{cidrs, combined, leaf, name_leaves, policy};
 use dns::{FAKE_DNS_GROUP, dns};
+pub(crate) use groups::valid_tag;
 use groups::{DIRECT, client, client_group, client_group_of, group_name, new_tag};
 use hosts::hosts;
 use proxy::proxies;
@@ -31,6 +32,9 @@ pub(crate) use render::render_placed;
 
 /// Start of the name of the group around each tunnel. Tags have no dot.
 pub(crate) const GROUP_PREFIX: &str = "via.";
+
+/// Start of the name of the group of a proxy (P8).
+pub(crate) const PROXY_PREFIX: &str = "px.";
 
 /// The check of url-test and fallback groups, as `DefaultURLTestConfig` of AWG
 /// Manager 2.x has it (`internal/singbox/subscription/types.go`).

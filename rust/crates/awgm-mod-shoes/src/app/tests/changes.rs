@@ -20,7 +20,7 @@ async fn b66_a_choice_does_not_need_its_client() {
     assert!(h.published.try_recv().is_err());
     std::fs::remove_file(h.path("hold")).expect("removed");
     assert_eq!(m.stop().await, exit::OK);
-    assert_eq!(h.data()["choices"], json!({"auto": "t-aaaaaa"}));
+    assert_eq!(h.data()["choices"], json!({"auto": {"tunnel": "t-aaaaaa"}}));
     assert_eq!(h.published.try_recv().expect("published"), "shoes.state");
 }
 
@@ -82,7 +82,7 @@ async fn b66_a_stop_does_not_leave_shoes_until_the_change_is_done() {
     }
     std::fs::remove_file(h.path("hold")).expect("removed");
     assert_eq!(m.task.await.expect("no panic"), exit::OK);
-    assert_eq!(h.data()["choices"], json!({"auto": "t-aaaaaa"}));
+    assert_eq!(h.data()["choices"], json!({"auto": {"tunnel": "t-aaaaaa"}}));
     drop(client);
 }
 

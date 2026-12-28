@@ -14,14 +14,15 @@ pub(super) fn group_name(tag: &str) -> String {
     format!("{GROUP_PREFIX}{tag}")
 }
 
+/// 1-32 of `A-Z a-z 0-9 - _`: no dot, so that no name with a prefix is a tag.
+pub(crate) fn valid_tag(tag: &str) -> bool {
+    let known = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
+    (1..=32).contains(&tag.len()) && tag.bytes().all(known)
+}
+
 /// A tag of a tunnel or a group that none of `taken` has yet.
 pub(super) fn new_tag(tag: &str, taken: &[&str]) -> Result<(), ConfigError> {
-    let valid = (1..=32).contains(&tag.len())
-        && tag
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        && !RESERVED_TAGS.contains(&tag);
-    if !valid {
+    if !valid_tag(tag) || RESERVED_TAGS.contains(&tag) {
         return Err(ConfigError::InvalidTunnelTag {
             tag: tag.to_owned(),
         });

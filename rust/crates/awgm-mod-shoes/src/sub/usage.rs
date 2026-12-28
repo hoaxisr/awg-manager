@@ -1,6 +1,6 @@
 //! `Subscription-Userinfo: upload=…; download=…; total=…; expire=…`.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Usage {
     /// Bytes, both ways.
     pub used: u64,

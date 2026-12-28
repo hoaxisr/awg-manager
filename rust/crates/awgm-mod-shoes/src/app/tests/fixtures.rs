@@ -32,6 +32,11 @@ pub(super) fn model(changes: Value) -> Value {
     value
 }
 
+/// Tunnels as the members of a group.
+pub(super) fn members(ids: &[&str]) -> Value {
+    ids.iter().map(|id| json!({ "tunnel": id })).collect()
+}
+
 pub(super) fn one_rule() -> Value {
     model(json!({"rules": [{"ipCidrs": ["203.0.113.0/24"], "target": {"tunnel": "t-aaaaaa"}}]}))
 }

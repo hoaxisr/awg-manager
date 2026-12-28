@@ -9,9 +9,6 @@ mod fields;
 mod layers;
 mod proto;
 
-/// Start of the name of a proxy's group. Tags have no dot.
-pub(crate) const PROXY_PREFIX: &str = "px.";
-
 /// A proxy of the user under one name for rules and groups: `px.<id>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyGroup {

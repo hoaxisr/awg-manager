@@ -1,0 +1,93 @@
+//! The model as the page reads and writes it (B42).
+
+use super::*;
+use awgm_store::Changed;
+
+use crate::config::{Secret, render};
+use crate::data::{Invalid, Model};
+use crate::process::{CheckError, ConfigFile, LaunchSpec};
+
+pub(super) async fn get(State(st): State<St>) -> Json<Model> {
+    Json(st.store.get().model.clone())
+}
+
+/// B42: checked whole, then written.
+pub(super) async fn put(
+    State(st): State<St>,
+    raw: Result<Bytes, BytesRejection>,
+) -> Result<StatusCode, Fail> {
+    let model = body::json(raw)?;
+    whole(&st.clone(), set_model(st, model)).await
+}
+
+async fn set_model(st: St, model: Model) -> Result<StatusCode, Fail> {
+    validate(&st, &model).await?;
+    let set = move |data: &mut Data| {
+        data.knows_proxies(&model)?;
+        data.model = model;
+        Ok(())
+    };
+    match st.store.update(set).await {
+        Ok(Changed::Written) => {
+            manager::publish_change(&st.core, manager::MODEL).await;
+            // Without a manager the module is stopping: the next start converges.
+            let _ = st.tx.send(Msg::Converge);
+        }
+        Ok(Changed::Unchanged) => {}
+        Err(UpdateError::Rejected(e)) => return Err(refused(e)),
+        Err(UpdateError::Io(e)) => return Err(Fail::common(Code::Internal, e.to_string())),
+        Err(UpdateError::Closed) => return Err(manager::gone()),
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn refused(e: Invalid) -> Fail {
+    e.fail("shoes.invalid_model")
+}
+
+async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
+    let known = st.core.tunnels().await.map_err(from_core)?;
+    let stored = st.store.get().model.tunnels();
+    for (field, member) in model.named() {
+        if let Member::Tunnel(id) = member
+            && !stored.contains(&id)
+            && !known.iter().any(|t| t.id == id)
+        {
+            return Err(refused(Invalid::at(field, format!("there is no tunnel {id}"))));
+        }
+    }
+    let _turn = st.validating.lock().await;
+    let dir = st.run_dir.join("validate");
+    let config = model
+        .engine_config(
+            &BTreeMap::new(),
+            "opkgtun0",
+            &dir,
+            &st.data_dir,
+            &Secret::new("check"),
+        )
+        .map_err(refused)?;
+    let Ok(engine @ EngineInfo::Ready { .. }) = engine(st).await? else {
+        return Ok(());
+    };
+    let executable = st.engine.executable().to_path_buf();
+    let checked = blocking(move || {
+        std::fs::create_dir_all(&dir).map_err(CheckError::Io)?;
+        let file = ConfigFile::in_dir(&dir);
+        file.stage(&render(&config).expect("it has just rendered"))
+            .map_err(CheckError::Io)?;
+        LaunchSpec::authorize(executable, file, &engine)
+            .expect("the engine is ready")
+            .check(&config.controller.secret)
+    })
+    .await?;
+    match checked {
+        Ok(()) => Ok(()),
+        // shoes names no place in the model.
+        Err(e @ CheckError::Rejected { .. }) => {
+            let fail = Fail::module(400, "shoes.invalid_model", e.to_string());
+            Err(fail.with_details(json!({ "stage": "check" })))
+        }
+        Err(e) => Err(Fail::common(Code::Internal, e.to_string())),
+    }
+}

@@ -6,6 +6,9 @@ mod engine;
 mod harness;
 mod limit;
 mod model_file;
+mod proxies;
+mod proxy_checks;
 mod routes;
+mod upgrade;
 
 use harness::*;

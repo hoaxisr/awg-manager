@@ -12,14 +12,13 @@ use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::{CoreEvent, HookName};
 use awgm_proto::exit;
-use awgm_proto::log;
 use awgm_proto::module::{Module, until};
 use awgm_proto::start::{self, fail};
 use tokio::sync::{RwLock, oneshot};
 
 use crate::api;
 use crate::config::Secret;
-use crate::data::SCHEMA;
+use crate::data;
 use crate::engine::Engine;
 use crate::firc::Firc;
 use crate::manager::{self, Msg, Setup, Shared};
@@ -35,7 +34,7 @@ pub async fn run(
     stop: impl Future<Output = ()>,
 ) -> u8 {
     let load = |env: &Env| -> Result<_, String> {
-        let store = awgm_store::load(env.data_file.clone(), SCHEMA, |w| log::warn(w))
+        let store = data::open(env.data_file.clone())
             .map_err(|e| e.to_string())?;
         let secret = secret().map_err(|e| format!("no random secret: {e}"))?;
         Ok((store, secret))
@@ -150,7 +149,7 @@ mod tests {
 
     use super::*;
     use crate::controller::ControllerError;
-    use crate::data::{ListRanges, Net};
+    use crate::data::{ListRanges, Net, SCHEMA};
     use crate::firc::Firc;
     use crate::lists::Lists;
     use crate::process::Host;
