@@ -52,7 +52,7 @@ fn serve_refuses_foreign_schema() {
 fn serve_fails_on_busy_port() {
     let busy = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = busy.local_addr().unwrap().to_string();
-    // Каталог данных по умолчанию (/opt/etc/awg-manager) на машине сборки не создать:
+    // Каталог данных по умолчанию (/opt/etc/awgm) на машине сборки не создать:
     // отказ случился бы раньше порта. core.json там нет — каталог не трогается.
     let data = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let t = tmp("port");

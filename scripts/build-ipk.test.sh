@@ -56,17 +56,17 @@ unpack() { # IPK из $T/out → $T/x/{data.tar.gz,control/}
 field() { sed -n "s/^$1: //p" "$T/x/control/control"; }
 
 # Пути ядра — из его констант: разъехались с пакетом — красный.
-SRC="$ROOT/rust/crates/awgm-core/src"
-const() { sed -n "s/.*const $1: &str = \"\/\(.*\)\";/\1/p" "$SRC/module/disk.rs" "$SRC/run/leftovers.rs"; }
+PATHS="$ROOT/rust/crates/awgm-proto/src/package.rs" LEFT="$ROOT/rust/crates/awgm-core/src/run/leftovers.rs"
+const() { sed -n "s/.*const $1: &str = \"\/*\(.*\)\";/\1/p" "$PATHS" "$LEFT"; }
 # Список путей: элемент — строка или имя константы.
 consts() {
     local i
-    for i in $(sed -n "s/^pub const $1: .* = &\[\(.*\)\];/\1/p" "$SRC/run/leftovers.rs" | tr -d ' "' | tr ',' ' '); do
+    for i in $(sed -n "s/^pub const $1: .* = &\[\(.*\)\];/\1/p" "$LEFT" | tr -d ' "' | tr ',' ' '); do
         if [[ "$i" == /* ]]; then echo "${i#/}"; else const "$i"; fi
     done | sort
 }
 KMOD="$(const KMOD_DIR)" UI="$(const UI_DIR)" CATALOG="$(const CATALOG_FILE)"
-[[ -n "$KMOD" && -n "$UI" && -n "$CATALOG" ]] || fail "нет констант путей в disk.rs"
+[[ -n "$KMOD" && -n "$UI" && -n "$CATALOG" ]] || fail "нет констант путей в package.rs"
 PACKAGE_FILES="$(consts PACKAGE_FILES)" PACKAGE_DIRS="$(consts PACKAGE_DIRS)"
 [[ -n "$PACKAGE_FILES" && -n "$PACKAGE_DIRS" ]] || fail "нет списков пакета в leftovers.rs"
 
@@ -77,7 +77,7 @@ for arch in mipsel-3.4 mips-3.4 aarch64-3.10; do
     fixture "$cpu"
     build "$arch" || fail "сборка $arch"
     # Имя файла без `~`: GitHub переименовал бы вложение. Мутация: убрать замену → красный.
-    eq "имя IPK" "$(ls "$T/out")" "awg-manager_3.0.0-beta1+r5_${arch}-kn.ipk"
+    eq "имя IPK" "$(ls "$T/out")" "awgm_3.0.0-beta1+r5_${arch}-kn.ipk"
     unpack
     # Мутация: убрать перенос ядра в конец в ipk-pack.sh → красный.
     eq "$arch: последним в data" "$(tar -tzf "$T/x/data.tar.gz" | tail -1)" ./opt/bin/awgm-core
@@ -85,9 +85,9 @@ for arch in mipsel-3.4 mips-3.4 aarch64-3.10; do
     eq "$arch: файлы" "$got" "$(sort <<LIST
 opt/bin/awgm-core
 opt/bin/awgm-fetch
-opt/etc/init.d/S99awg-manager
+opt/etc/init.d/S99awgm
 $CATALOG
-opt/lib/awg-manager/panel-terminal.sh
+opt/lib/awgm/panel-terminal.sh
 $KMOD/amneziawg-$cpu.ko
 opt/sbin/awg
 $UI/index.html.gz
@@ -105,7 +105,10 @@ LIST
 done
 eq "версия ipk" "$(cat "$T/x/debian-binary")" 2.0
 
-# control_fields. Мутации: версия с заменой `~`; лишняя зависимость → красный.
+# control_fields. Мутации: другое имя; без Conflicts; версия с заменой `~`; лишняя зависимость → красный.
+eq "Package" "$(field Package)" "$(const NAME)"
+# Без него opkg снял бы файлы 2.x из-под работающего демона.
+eq "Conflicts" "$(field Conflicts)" awg-manager
 eq "Version" "$(field Version)" '3.0.0~beta1+r5'
 eq "Depends" "$(field Depends)" 'ip-full, wireguard-tools'
 eq "Architecture" "$(field Architecture)" aarch64-3.10

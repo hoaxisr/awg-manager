@@ -80,7 +80,6 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     if let Some(cs) = cs {
         failed.extend(stop_core_sock(cs, &cs_path, Instant::now() + HTTP_DRAIN_BOUND).await.err());
     }
-    // Под маску файлов попадают и скрипты панели 2.x (`51-awgm-tunnel-fw.sh`): рядом с 3.0 они лишние.
     failed.extend(install::unmark_all(&ctx).await.err().map(|e| format!("хуки модулей: {}", e.message)));
     if read {
         let left = tokio::task::spawn_blocking(move || disk::remove_modules(&dir)).await.unwrap_or_else(|e| vec![e.into()]);

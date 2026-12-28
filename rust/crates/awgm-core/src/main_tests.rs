@@ -126,7 +126,7 @@ fn data_dir_created_0700() {
         assert_eq!(mode(&p), 0o700, "{p:?}");
     }
     create_data_dir(&d).unwrap();
-    // Существующий каталог (2.x делит его с ядром) и родитель над созданным не трогаются.
+    // Права существующего каталога и родителя над созданным не меняются.
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::set_permissions(&*t, std::fs::Permissions::from_mode(0o751)).unwrap();
     create_data_dir(&d).unwrap();

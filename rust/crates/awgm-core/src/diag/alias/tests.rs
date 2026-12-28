@@ -57,8 +57,8 @@ fn hosts_known_to_the_core() {
     a.host("my.keenetic.pro");
     a.server("192.168.1.9");
     assert_eq!(
-        a.text("VPN.example.com:51820, vpn.example.com. panel.my.keenetic.pro myvpn.example.com other.org awg-manager.service"),
-        "HOST-1:51820, HOST-1. HOST-2 myvpn.example.com other.org awg-manager.service"
+        a.text("VPN.example.com:51820, vpn.example.com. panel.my.keenetic.pro myvpn.example.com other.org awgm.service"),
+        "HOST-1:51820, HOST-1. HOST-2 myvpn.example.com other.org awgm.service"
     );
 }
 

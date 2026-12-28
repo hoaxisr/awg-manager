@@ -21,6 +21,7 @@ use awgm_devkit::{FakeNdms, KN1810, SPOOL_FILE, push_hook_line};
 use awgm_proto::catalog::{Archive, Catalog, Entry, External, FILE_URL_DEV_ONLY};
 use awgm_proto::manifest::{self, Manifest};
 use awgm_proto::name::ModuleName;
+use awgm_proto::package::{CATALOG_FILE, UI_DIR};
 use awgm_proto::{RUN_DIR, SPOOL_DIR, VERSION, module_sock_file};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -64,10 +65,6 @@ const UP_FILE: &str = ".up.json";
 /// Замок каталога: держит работающий `up`. Файл не удаляется — замок на удалённом иноде
 /// никого не исключает.
 const LOCK_FILE: &str = ".up.lock";
-/// Каталог выпуска, как его ищет ядро.
-const CATALOG_FILE: &str = "/opt/lib/awg-manager/catalog.json";
-/// Файлы панели, как их ищет ядро.
-const UI_DIR: &str = "/opt/share/awg-manager/ui";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

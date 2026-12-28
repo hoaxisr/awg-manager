@@ -41,7 +41,7 @@ fn serve_updates_modules_on_start_and_wan_up() {
     let (d, f) = (TmpDir::new("modupd"), Fake::start());
     f.list.lock().unwrap()["PPPoE0"]["summary"]["layer"]["ipv4"] = json!("pending");
     let root = sys_root(&d, None);
-    let lib = root.join("opt/lib/awg-manager");
+    let lib = root.join("opt/lib/awgm");
     let old = lib.join("modules/aa/0.9");
     std::fs::create_dir_all(&old).unwrap();
     std::fs::write(old.join("manifest.json"), "{}").unwrap();

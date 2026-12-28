@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # Код всегда 0: пакет остаётся установленным и при отказе старта.
-S99=/opt/etc/init.d/S99awg-manager
+S99=/opt/etc/init.d/S99awgm
 BIN=/opt/bin/awgm-core
 VERSION=@VERSION@ # подставляет сборка пакета
 
@@ -16,8 +16,8 @@ fi
 
 if [ -n "$BROKEN" ]; then
     echo ""
-    echo "awg-manager распакован не полностью. Проверьте место на /opt и поставьте заново:"
-    echo "  opkg install --force-reinstall awg-manager"
+    echo "awgm распакован не полностью. Проверьте место на /opt и поставьте заново:"
+    echo "  opkg install --force-reinstall awgm"
     echo "Компоненты придётся установить заново, настройки сохранятся."
     logger -t awgm-core -p daemon.err "install incomplete: $BROKEN"
 # restart, не start: живое прежнее ядро ответило бы на start «уже работает».
@@ -25,7 +25,7 @@ elif "$S99" restart; then
     "$S99" status
 else
     echo ""
-    echo "awg-manager установлен, но не запустился (причина выше). Повторить:"
+    echo "awgm установлен, но не запустился (причина выше). Повторить:"
     echo "  $S99 restart"
 fi
 exit 0

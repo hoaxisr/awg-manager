@@ -55,7 +55,7 @@ fn b31_record_is_read_after_update() {
     fx.d.file("fresh-info", format!("{}{fresh}", OTHER.repeat(60)));
     assert!(OTHER.len() * 60 > OUTPUT_MAX);
     fx.publish(&entry("0.10.0-0", "firc_old.ipk", SHA, 5));
-    fx.hook("update", "L=\"$D/root/opt/var/opkg-lists\"; mv \"$L/fresh\" \"$L/hoaxisr\"; mv \"$D/fresh-info\" \"$D/info\"");
+    fx.hook("update", "L=\"$D/root/opt/var/opkg-lists\"; mv \"$L/fresh\" \"$L/awgm\"; mv \"$D/fresh-info\" \"$D/info\"");
     fx.install().unwrap();
     assert_eq!(fx.requests()[0].url, URL);
 }
@@ -80,8 +80,8 @@ fn b31_feed_is_found_by_whole_record() {
     }
 
     let fx = Fx::new("plain");
-    fx.d.file("root/opt/etc/opkg/awg_manager.conf", "src hoaxisr http://repo.hoaxisr.ru/mipsel-k3.4/\n");
-    fx.d.file("root/opt/var/opkg-lists/hoaxisr", ours.replace('\n', "\r\n").replace(SHA, &SHA.to_uppercase()));
+    fx.d.file("root/opt/etc/opkg/awgm.conf", "src awgm http://repo.hoaxisr.ru/mipsel-k3.4/\n");
+    fx.d.file("root/opt/var/opkg-lists/awgm", ours.replace('\n', "\r\n").replace(SHA, &SHA.to_uppercase()));
     fx.install().unwrap();
     assert_eq!(fx.requests()[0].url, URL);
 }
@@ -97,16 +97,16 @@ fn b31_unlisted_record_is_refused_with_read_errors() {
         e.to_string()
     };
     let fx = Fx::new("unlisted");
-    fx.list("hoaxisr", OTHER);
+    fx.list("awgm", OTHER);
     let e = refused(&fx);
     assert!(e.contains("0.10.0-1 нет в списках") && !e.contains("не прочитан"), "{e}");
 
     let fx = Fx::new("unread");
     fs::remove_file(fx.d.join("root/opt/var/opkg-lists/entware")).unwrap();
     // Список `src/gz` лежит несжатым.
-    fx.d.file("root/opt/var/opkg-lists/hoaxisr", entry(VERSION, FILENAME, SHA, 2244868));
+    fx.d.file("root/opt/var/opkg-lists/awgm", entry(VERSION, FILENAME, SHA, 2244868));
     let e = refused(&fx);
-    assert!(e.contains("фида entware не прочитан: ") && e.contains("фида hoaxisr не прочитан: "), "{e}");
+    assert!(e.contains("фида entware не прочитан: ") && e.contains("фида awgm не прочитан: "), "{e}");
 
     let fx = Fx::new("no-feeds");
     fs::remove_dir_all(fx.d.join("root/opt/etc")).unwrap();
@@ -122,9 +122,9 @@ fn b31_unlisted_record_is_refused_with_read_errors() {
 #[test]
 fn b31_unpacked_list_is_bounded() {
     let fx = Fx::new("bomb");
-    fx.d.file("root/opt/var/opkg-lists/hoaxisr", [gz(&vec![b' '; MAX_LIST as usize]), gz(entry(VERSION, FILENAME, SHA, 2244868).as_bytes())].concat());
+    fx.d.file("root/opt/var/opkg-lists/awgm", [gz(&vec![b' '; MAX_LIST as usize]), gz(entry(VERSION, FILENAME, SHA, 2244868).as_bytes())].concat());
     let e = fx.install().unwrap_err().to_string();
-    assert!(e.contains("фида hoaxisr не прочитан: распакованный больше"), "{e}");
+    assert!(e.contains("фида awgm не прочитан: распакованный больше"), "{e}");
 }
 
 // B31: http:// фида — это https:// загрузки; прочие схемы — отказ до загрузки.
@@ -137,12 +137,12 @@ fn b31_feed_scheme() {
         ("file:///opt/feed", None),
     ] {
         let fx = Fx::new("scheme");
-        fx.d.file("root/opt/etc/opkg/awg_manager.conf", format!("src/gz hoaxisr {base}\n"));
+        fx.d.file("root/opt/etc/opkg/awgm.conf", format!("src/gz awgm {base}\n"));
         let r = fx.install();
         assert_eq!(fx.requests().first().map(|r| r.url.as_str()), url, "{base}");
         assert_eq!(r.is_ok(), url.is_some(), "{base}");
         if let Err(e) = r {
-            assert!(e.to_string().contains("адрес фида hoaxisr — не http и не https"), "{e}");
+            assert!(e.to_string().contains("адрес фида awgm — не http и не https"), "{e}");
         }
     }
 }
@@ -172,7 +172,7 @@ fn b31_lists_dir_is_taken_from_config() {
 fn b31_only_conf_files_are_read_and_any_bytes_are_fine() {
     let fx = Fx::new("conf");
     fx.d.file("root/opt/etc/opkg/zz.conf.bak", "lists_dir ext /opt/nowhere\n");
-    fx.d.file("root/opt/etc/opkg/awg_manager.conf", [b"# \xcf\xf0\xe8\xe2\xe5\xf2\n", OUR_CONF.as_bytes()].concat());
+    fx.d.file("root/opt/etc/opkg/awgm.conf", [b"# \xcf\xf0\xe8\xe2\xe5\xf2\n", OUR_CONF.as_bytes()].concat());
     fx.install().unwrap();
     assert_eq!(fx.requests()[0].url, URL);
 }

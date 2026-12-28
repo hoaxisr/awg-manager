@@ -178,9 +178,9 @@ fn api(addr: &str, key: &Path, path: &str) -> (String, serde_json::Value) {
     (status.to_owned(), serde_json::from_str(body.trim()).unwrap_or(serde_json::Value::Null))
 }
 
-/// `<sys-root>/opt/lib/awg-manager/modules`.
+/// `<sys-root>/opt/lib/awgm/modules`.
 fn modules_dir(t: &TmpDir) -> PathBuf {
-    let d = t.join("root/opt/lib/awg-manager/modules");
+    let d = t.join("root/opt/lib/awgm/modules");
     std::fs::create_dir_all(&d).unwrap();
     d
 }

@@ -14,6 +14,7 @@ use std::task::{Context, Poll, ready};
 
 use awgm_proto::error::Code;
 use awgm_proto::name::ModuleName;
+use awgm_proto::package::{MODULES_DIR, UI_DIR};
 use axum::body::{Body, Bytes, HttpBody};
 use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::{Method, StatusCode};
@@ -23,7 +24,6 @@ use tokio::task::{JoinHandle, spawn_blocking};
 
 use crate::http::ApiError;
 use crate::log;
-use crate::module::disk::{MODULES_DIR, UI_DIR};
 
 /// Кусок тела. Медленному клиенту hyper копит до 16 кусков.
 const CHUNK: u64 = 16 << 10;

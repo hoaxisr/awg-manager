@@ -351,11 +351,11 @@ mod tests {
         /// Ядро до `open` с файлами панели: `index.html`, значок и куски в `/_app` — оболочки и модуля `aa`.
         fn gate(&self) -> (Router, Gate) {
             let root = self.d.join("panel");
-            let aa = root.join("opt/lib/awg-manager/modules/aa");
+            let aa = root.join("opt/lib/awgm/modules/aa");
             for (p, data) in [
-                (root.join("opt/share/awg-manager/ui/index.html"), "INDEX"),
-                (root.join("opt/share/awg-manager/ui/favicon.svg"), "ICON"),
-                (root.join("opt/share/awg-manager/ui/_app/x"), "X"),
+                (root.join("opt/share/awgm/ui/index.html"), "INDEX"),
+                (root.join("opt/share/awgm/ui/favicon.svg"), "ICON"),
+                (root.join("opt/share/awgm/ui/_app/x"), "X"),
                 (aa.join("1.0/ui/_app/aa.js"), "AA"),
             ] {
                 std::fs::create_dir_all(p.parent().unwrap()).unwrap();
