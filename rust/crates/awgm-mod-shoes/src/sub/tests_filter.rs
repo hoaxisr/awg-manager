@@ -57,3 +57,32 @@ fn countries_for_the_buttons() {
     assert_eq!(countries("best in the ONLINE XX nl"), [] as [&str; 0]);
     assert_eq!(countries("🇳 🇱 x"), [] as [&str; 0]);
 }
+
+#[test]
+fn a_code_in_lower_case_needs_brackets_or_a_number() {
+    for (name, code) in [("[nl] fast", "NL"), ("(de)", "DE"), ("nl-1", "NL"), ("de2", "DE"), ("01_us", "US"), ("Fi3", "FI")] {
+        assert_eq!(countries(name), [code], "{name}");
+    }
+    for name in ["in Berlin", "up to 5", "no-logs", "(in Berlin)", "3-in-1", "[xx]", "nle-1", "to - 5", "нл-1"] {
+        assert_eq!(countries(name), [] as [&str; 0], "{name}");
+    }
+}
+
+#[test]
+fn a_button_counts_what_its_condition_takes() {
+    let names = [
+        "🇩🇪 Berlin", "🇩🇪 US-1", "NL-1", "[nl] fast", "nl", "ONLINE", "🇳🇱🇩🇪", "de2 premium", "DE NL", "in Berlin",
+        "IN", "3-in-1", "no logs", "US us US", "", "🇩",
+    ];
+    let mut found: Vec<String> = names.iter().flat_map(|name| countries(name)).collect();
+    found.sort_unstable();
+    found.dedup();
+    assert_eq!(found, ["DE", "IN", "NL", "US"]);
+    for code in found.iter().map(String::as_str).chain(["NO", "TO"]) {
+        let button = names.iter().filter(|name| countries(name).iter().any(|c| c == code)).count();
+        for rule in [country(code), country(&code.to_lowercase())] {
+            assert_eq!(select(&names, &[rule], &[]).order.len(), button, "{code}");
+        }
+    }
+    assert_eq!(select(&names, &[country("US")], &[]).order, [13], "a flag outweighs a code");
+}

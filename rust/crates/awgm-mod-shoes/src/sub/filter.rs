@@ -4,7 +4,7 @@
 /// One condition; the conditions of a list are joined by "or".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rule {
-    /// Two letters: the flag in the name, or the code as a word of its own.
+    /// Two letters, one of [`countries`] of the name.
     Country(String),
     /// A part of the name, in any case.
     Word(String),
@@ -53,32 +53,52 @@ pub fn select(names: &[&str], keep: &[Rule], drop: &[Rule]) -> Selection {
 impl Rule {
     fn matches(&self, name: &str) -> bool {
         match self {
-            Self::Country(code) => {
-                flags(name).any(|flag| flag.eq_ignore_ascii_case(code))
-                    || words(name).any(|w| w.len() == 2 && w.eq_ignore_ascii_case(code))
-            }
+            Self::Country(code) => countries(name).iter().any(|found| found.eq_ignore_ascii_case(code)),
             Self::Word(word) => !word.is_empty() && name.to_lowercase().contains(&word.to_lowercase()),
             Self::Server(server) => name == server,
         }
     }
 }
 
-/// The countries a name speaks of, for the buttons of the window: its flags,
-/// else codes written in capitals. Lower case would find `in` and `to` in prose.
+/// The countries a name speaks of, one answer for the buttons of the window and
+/// for [`Rule::Country`]: its flags, else its codes.
 pub fn countries(name: &str) -> Vec<String> {
     let mut found: Vec<String> = flags(name).collect();
     if found.is_empty() {
-        let codes = words(name).filter(|w| w.len() == 2 && ISO.split(' ').any(|c| c == *w));
-        found = codes.map(str::to_string).collect();
+        found = codes(name);
     }
     found.sort_unstable();
     found.dedup();
     found
 }
 
-/// Runs of letters: `NL-1` and `[nl]` hold the word, `ONLINE` does not.
-fn words(name: &str) -> impl Iterator<Item = &str> {
-    name.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty())
+/// Codes of two letters standing as words. Capitals always count; other
+/// spellings only in brackets or beside a number (`[nl]`, `nl-1`, `de2`): there
+/// are too many `in` and `to` in prose.
+fn codes(name: &str) -> Vec<String> {
+    let text: Vec<char> = name.chars().collect();
+    let at = |place: Option<usize>| place.and_then(|i| text.get(i)).copied().unwrap_or(' ');
+    let number = |near: Option<usize>, next: Option<usize>| {
+        at(near).is_ascii_digit() || (matches!(at(near), '-' | '_') && at(next).is_ascii_digit())
+    };
+    let mut found = Vec::new();
+    let mut end = 0;
+    for run in text.chunk_by(|a, b| a.is_alphabetic() == b.is_alphabetic()) {
+        let start = end;
+        end += run.len();
+        let code: String = run.iter().map(char::to_ascii_uppercase).collect();
+        if run.len() != 2 || !ISO.split(' ').any(|known| known == code) {
+            continue;
+        }
+        let (before, after) = (start.checked_sub(1), Some(end));
+        // Between two numbers it is a word again: `3-in-1`.
+        let numbered = number(before, start.checked_sub(2)) != number(after, Some(end + 1));
+        let bracketed = matches!((at(before), at(after)), ('[', ']') | ('(', ')') | ('{', '}') | ('<', '>'));
+        if run.iter().all(char::is_ascii_uppercase) || numbered || bracketed {
+            found.push(code);
+        }
+    }
+    found
 }
 
 /// A flag is two regional indicators.
