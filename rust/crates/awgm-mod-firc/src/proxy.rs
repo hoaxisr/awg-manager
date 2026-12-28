@@ -3,10 +3,12 @@
 //!
 //! Прокси открывает только перечисленные семейства маршрутов, отклоняет обход
 //! путей и закодированные разделители до сокета, не передаёт `Cookie` и
-//! `Authorization` панели, не возвращает `Set-Cookie` демона. Тела, заголовки и
+//! `Authorization` панели, не возвращает `Set-Cookie` демона. Отказ демона отдаётся в
+//! форме панели (`daemon_error`), прочие ответы — как есть. Тела, заголовки и
 //! ответы не логируются. Поток SSE открывается только при зрителе панели и
 //! закрывается при его исчезновении или обрыве клиента.
 
+mod daemon_error;
 mod route;
 #[cfg(test)]
 mod tests;
@@ -34,8 +36,8 @@ use tokio::sync::{mpsc, watch};
 
 pub use route::{Route, RouteError, classify};
 
-/// Сокет существующего демона FIRC (B10, B15).
-pub const DEFAULT_SOCKET: &str = "/tmp/firc/firc.sock";
+/// Сокет существующего демона FIRC (B10, B15) от корня системы.
+pub const SOCKET_PATH: &str = "tmp/firc/firc.sock";
 
 /// Ресурс инвалидации данных FIRC (B18, B19).
 pub const RESOURCE_DATA: &str = "firc.data";
@@ -64,6 +66,7 @@ impl Proxy {
         *self.viewers.borrow()
     }
 
+    /// Пакет и владельца не проверяет: это до вызова делает API модуля.
     pub async fn handle(&self, req: Request, core: &Core) -> Response {
         let method = req.method().as_str().to_owned();
         let raw_path = req.uri().path().to_owned();
@@ -126,6 +129,9 @@ impl Proxy {
         };
         let (mut parts, body) = upstream.into_parts();
         strip_response_headers(&mut parts.headers);
+        if !route.sse && (parts.status.is_client_error() || parts.status.is_server_error()) {
+            return daemon_error::reshape(parts, Body::new(body)).await;
+        }
         let body = if let Some(viewer) = viewer_rx {
             let (tx, rx) = mpsc::channel(4);
             tokio::spawn(forward_stream(Body::new(body), tx, viewer));
