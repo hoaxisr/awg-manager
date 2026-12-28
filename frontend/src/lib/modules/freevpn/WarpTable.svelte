@@ -4,7 +4,7 @@
 	import { Button, StatusDot, Toggle } from '$lib/components/ui';
 	import { latencyText } from '$lib/utils/latencyText';
 	import type { CheckEntry } from './api';
-	import ChecksStrip from './ChecksStrip.svelte';
+	import ChecksStrip from '$lib/components/tunnels/ChecksStrip.svelte';
 	import { outage } from './outage';
 	import { cityName } from './places';
 	import { STATUS, statusText } from './status';

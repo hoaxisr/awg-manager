@@ -2,17 +2,19 @@
 <script lang="ts">
 	import { m } from '$lib/i18n';
 	import { formatMs } from '$lib/utils/format';
-	import type { CheckEntry } from './api';
-	import { percent, SLOTS, stats, strip, summary } from './checks';
+	import type { CheckEntry } from '$lib/api/tunnels';
+	import { percent, SLOTS, stats, strip, summary } from '$lib/utils/checks';
 
 	interface Props {
 		entries: CheckEntry[];
 		locale: string;
 		/** В таблице: одни столбцы. */
 		compact?: boolean;
+		/** Одни столбцы и без проверок — пустая лента. */
+		blank?: boolean;
 	}
 
-	let { entries, locale, compact = false }: Props = $props();
+	let { entries, locale, compact = false, blank = false }: Props = $props();
 
 	const uid = $props.id();
 	const bars = $derived(strip(entries, locale));
@@ -55,18 +57,19 @@
 	{/each}
 {/snippet}
 
-{#if total && compact}
-	<div class="bars compact" role="img" title={summary(total, locale)} aria-label={summary(total, locale)}>{@render columns()}</div>
+{#if compact && (total || blank)}
+	{@const said = total ? summary(total, locale) : m.tunnel_strip_empty()}
+	<div class="bars compact" role="img" title={said} aria-label={said}>{@render columns()}</div>
 {:else if total}
 	<div class="checks">
 		<div class="caption">
-			<span id="{uid}-name">{m.m_freevpn_checks()}</span>
+			<span id="{uid}-name">{m.tunnel_strip_title()}</span>
 			{#if shown}
 				<span class="now">{shown.text}</span>
 			{:else}
 				<span>
-					<b>{percent(total.okPct, locale)}</b> {m.m_freevpn_checks_successful()}
-					{#if total.avg > 0}· {m.m_freevpn_checks_average()} <b>{formatMs(total.avg)}</b>{/if}
+					<b>{percent(total.okPct, locale)}</b> {m.tunnel_strip_successful()}
+					{#if total.avg > 0}· {m.tunnel_strip_average()} <b>{formatMs(total.avg)}</b>{/if}
 				</span>
 			{/if}
 		</div>
@@ -92,8 +95,8 @@
 		</div>
 		<div class="strip-legend" aria-hidden="true">
 			<span class="ok">{m.tunnel_check_ok()}</span>
-			<span class="slow">{m.m_freevpn_check_slow()}</span>
-			<span class="fail">{m.m_freevpn_check_fail()}</span>
+			<span class="slow">{m.tunnel_strip_slow()}</span>
+			<span class="fail">{m.tunnel_strip_fail()}</span>
 			<span class="changed">{m.tunnel_check_server_changed()}</span>
 		</div>
 	</div>

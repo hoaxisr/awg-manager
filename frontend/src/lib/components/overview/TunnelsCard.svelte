@@ -1,11 +1,14 @@
 <!-- «Обзор» → Туннели: строка на управляемый туннель (системные и внешние — на /tunnels). -->
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { LoadError } from '$lib/components/layout';
 	import { Badge, Button, Toggle, type StatusDotVariant } from '$lib/components/ui';
 	import { awgKind, stateDetail, trafficText } from '$lib/components/tunnels/sections/awgRows';
 	import { traffic } from '$lib/stores/traffic.svelte';
 	import CardEmpty from './CardEmpty.svelte';
-	import { liveText, rateText } from './tunnelLive';
+	import { checkLogs } from './checkLogs';
+	import TunnelPing from './TunnelPing.svelte';
+	import { rateText, uptimeText } from './tunnelLive';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { backendLabel } from '$lib/utils/backendAvailability';
 	import { ticking } from '$lib/utils/countdown.svelte';
@@ -21,6 +24,8 @@
 	const list = $derived($tunnels.data ?? []);
 	const clock = ticking(() => (list.some((t) => isLive(t) && t.upSince) ? Infinity : 0));
 	let busy = $state<Record<string, boolean>>({});
+	const logs = checkLogs();
+	onMount(() => logs.watch());
 
 	async function toggle(t: Tunnel): Promise<void> {
 		busy[t.id] = true;
@@ -43,10 +48,11 @@
 			{@const st = tunnelStatus(t)}
 			{@const note = stateDetail(t)}
 			{@const live = isLive(t)}
-			{@const state = live ? liveText(t, serverNow(clock.now)) : ''}
+			{@const state = live ? uptimeText(t, serverNow(clock.now)) : ''}
 			{@const counted = live ? traffic.data?.tunnels[t.id] : undefined}
 			{@const rate = live ? rateText(t, traffic.data) : ''}
 			{@const volume = trafficText(counted ? { ...t, rx: counted.rxTotal, tx: counted.txTotal } : t)}
+			{@const check = t.check?.state === 'off' ? null : t.check}
 			<li class="row">
 				<Toggle
 					checked={t.enabled}
@@ -67,10 +73,15 @@
 						{#if note}<span class="note">{note}</span>{/if}
 					</div>
 				</div>
-				{#if volume}
-					<div class="rates">
-						{#if rate}<div class="now">{glueUnits(rate)}</div>{/if}
-						{glueUnits(m.tunnel_traffic_total({ volume }))}
+				{#if check || volume}
+					<div class="side">
+						{#if check}<TunnelPing {check} entries={logs.data ? (logs.data[t.id] ?? []) : undefined} />{/if}
+						{#if volume}
+							<div class="rates">
+								{#if rate}<div class="now">{glueUnits(rate)}</div>{/if}
+								{glueUnits(m.tunnel_traffic_total({ volume }))}
+							</div>
+						{/if}
 					</div>
 				{/if}
 			</li>
@@ -149,9 +160,15 @@
 		.name {
 			flex-basis: calc(100% - 48px);
 		}
-		.rates {
+		.side {
+			flex-basis: 100%;
 			margin-top: -4px;
 			padding-left: 48px;
+		}
+		.side :global(.ping) {
+			justify-content: flex-start;
+		}
+		.rates {
 			text-align: left;
 		}
 	}

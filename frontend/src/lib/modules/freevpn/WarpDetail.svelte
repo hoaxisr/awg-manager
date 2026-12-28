@@ -8,7 +8,7 @@
 	import { formatBytes } from '$lib/utils/format';
 	import { latencyText } from '$lib/utils/latencyText';
 	import type { CheckEntry } from './api';
-	import ChecksStrip from './ChecksStrip.svelte';
+	import ChecksStrip from '$lib/components/tunnels/ChecksStrip.svelte';
 	import { emptySearch, swapsText } from './history';
 	import { outage, serverAge } from './outage';
 	import { placeLabel } from './places';

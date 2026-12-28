@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { mergeChecks, stats, strip, summary } from './checks';
-import { entry } from './rows.test-helper';
+import { entry } from './checks.test-helper';
 
 const fail = { ok: false, latencyMs: undefined, colo: undefined, cause: 'no_link' as const };
 const pause = { ...fail, threshold: 0, transition: 'paused' as const };

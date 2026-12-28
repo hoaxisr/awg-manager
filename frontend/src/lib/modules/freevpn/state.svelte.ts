@@ -19,7 +19,7 @@ import {
 	type TunnelMasking,
 	type TunnelTarget,
 } from './api';
-import { mergeChecks } from './checks';
+import { mergeChecks } from '$lib/utils/checks';
 import { FREEVPN_STATE } from './resources';
 
 export class FreeVpnState {

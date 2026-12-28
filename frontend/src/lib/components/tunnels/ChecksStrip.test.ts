@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import ChecksStrip from './ChecksStrip.svelte';
-import { entry } from './rows.test-helper';
+import { entry } from '$lib/utils/checks.test-helper';
 
 const entries = [entry(1), entry(2, { ok: false, latencyMs: undefined, colo: undefined, cause: 'no_link' }), entry(3, { latencyMs: 60, serverChanged: true })];
 const show = (over = {}) => render(ChecksStrip, { props: { entries, locale: 'ru', ...over } });
