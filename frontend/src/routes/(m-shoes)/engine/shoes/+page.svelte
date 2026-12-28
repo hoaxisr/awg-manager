@@ -40,7 +40,8 @@
 		return param !== null && /^\d+$/.test(param) && Number(param) < (model?.rules.length ?? 0) ? Number(param) : null;
 	});
 	/** Закладка — в адресе; правило и так на «Правилах». */
-	const tab = $derived(tabOf($page.url.searchParams.get('tab')));
+	const asked = $derived($page.url.searchParams.get('tab'));
+	const tab = $derived(tabOf(asked));
 	/** Правило, из которого вернулись. */
 	let last = $state<number | 'new' | null>(null);
 	/** Открытое окно правки; из правила — поверх него. */
@@ -72,6 +73,11 @@
 	// Такой строки нет: иначе после добавленного правила тот же адрес открыл бы чужое.
 	$effect(() => {
 		if (model && opened === null && $page.url.searchParams.has('rule')) toList();
+	});
+
+	// Незнакомая закладка в адресе уступает открытой; рядом с правилом она ни на что не влияет.
+	$effect(() => {
+		if (asked !== null && asked !== tab && !$page.url.searchParams.has('rule')) toTab(tab);
 	});
 
 	/** Поля — по одному: новый объект заставил бы редактор снова записать в него `true`, и о том же спросили бы дважды. */

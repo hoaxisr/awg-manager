@@ -563,6 +563,7 @@ describe('shoes page', () => {
 		goTo('?tab=nothing');
 		await open(OFF, C);
 		expect(screen.getByRole('table')).toBeInTheDocument();
+		expect(here.search).toBe('');
 		await edit();
 		for (const name of ['Группы', 'Списки', 'Настройки', 'Правила']) {
 			await tab(name);
@@ -570,7 +571,14 @@ describe('shoes page', () => {
 		}
 		expect(here.search).toBe('');
 		// Та же запись истории: «назад» уводит со страницы, а не по закладкам.
-		expect(h.goto.mock.calls.map(([, options]) => options)).toEqual(Array(4).fill({ replaceState: true, keepFocus: true, noScroll: true }));
+		expect(h.goto.mock.calls.map(([, options]) => options)).toEqual(Array(5).fill({ replaceState: true, keepFocus: true, noScroll: true }));
+	});
+
+	it('an unknown tab next to a rule does not close it', async () => {
+		goTo('?rule=0&tab=nothing');
+		await open();
+		expect(button('Готово')).toBeInTheDocument();
+		expect(here.search).toBe('?rule=0&tab=nothing');
 	});
 
 	it('a tab does not take the focus to the rule that was open before', async () => {
