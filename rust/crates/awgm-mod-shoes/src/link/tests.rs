@@ -1,5 +1,8 @@
 //! The address, the name and the layers every protocol shares.
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
 use super::spec::*;
 use super::stream::layers;
 use super::uri::{Params, b64, percent_decode, split_uri};
@@ -7,6 +10,11 @@ use super::uri::{Params, b64, percent_decode, split_uri};
 pub(super) const UUID: &str = "11111111-2222-4333-8444-555555555555";
 /// 32 zero bytes, as REALITY writes a key.
 pub(super) const PBK: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+/// `n` bytes as a key is written.
+pub(super) fn key(n: usize) -> String {
+    URL_SAFE_NO_PAD.encode(vec![9u8; n])
+}
 
 fn params(query: &str) -> Params {
     split_uri(&format!("h:1?{query}"), 443).unwrap().params

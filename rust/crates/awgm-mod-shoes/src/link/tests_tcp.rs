@@ -3,11 +3,10 @@
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 
-use super::tests::{PBK, UUID};
+use super::tests::{PBK, UUID, key};
 use super::{LinkError, NodeSpec, Note, Proto, Security, Transport, Unsupported, BadLink, parse};
-use crate::config::Secret;
 
-fn vless(query: &str) -> Result<super::Vless, LinkError> {
+pub(super) fn vless(query: &str) -> Result<super::Vless, LinkError> {
     parse(&format!("vless://{UUID}@h.example:443?{query}")).map(|n| match n.proto {
         Proto::Vless(v) => v,
         other => panic!("{other:?}"),
@@ -41,31 +40,6 @@ fn a_vless_link_in_full() {
 }
 
 #[test]
-fn vision_goes_where_the_encryption_says() {
-    let v = vless("security=tls&flow=xtls-rprx-vision-udp443").unwrap();
-    assert!(matches!(v.layers.security, Security::Tls(t) if t.vision) && !v.vision);
-    for security in ["security=tls&", ""] {
-        let v = vless(&format!("{security}flow=xtls-rprx-vision&encryption=mlkem768x25519plus.native.0rtt.k")).unwrap();
-        assert!(v.vision, "{security}");
-        assert!(!matches!(v.layers.security, Security::Tls(t) if t.vision));
-    }
-    assert_eq!(vless("flow=xtls-rprx-vision").unwrap_err(), Unsupported::Flow.into());
-    assert_eq!(vless("security=tls&flow=xtls-rprx-direct").unwrap_err(), Unsupported::Flow.into());
-    let over_ws = vless("security=tls&type=ws&flow=xtls-rprx-vision").unwrap_err();
-    assert_eq!(over_ws, Unsupported::VisionTransport.into());
-}
-
-#[test]
-fn vless_encryption_keeps_mlkem_drops_junk_and_refuses_the_rest() {
-    let kept = vless("encryption=mlkem768x25519plus.native.0rtt.a+b").unwrap().encryption;
-    assert_eq!(kept, Some(Secret::new("mlkem768x25519plus.native.0rtt.a+b")));
-    for junk in ["none", "Auto", "zero", "aes-128-gcm", "chacha20-poly1305", ""] {
-        assert_eq!(vless(&format!("encryption={junk}")).unwrap().encryption, None, "{junk}");
-    }
-    assert_eq!(vless("encryption=rot13").unwrap_err(), Unsupported::Encryption.into());
-}
-
-#[test]
 fn only_a_version_4_uuid_reaches_the_engine() {
     let dashless = UUID.replace('-', "");
     assert!(parse(&format!("vless://{dashless}@h:1")).is_ok());
@@ -79,7 +53,8 @@ fn only_a_version_4_uuid_reaches_the_engine() {
 fn neither_a_refusal_nor_a_node_prints_a_secret() {
     let refused = format!("{:?}", parse(&format!("vless://{UUID}@h:1?type=grpc&encryption=none")));
     let link = format!(
-        "vless://{UUID}@h:1?security=reality&pbk={PBK}&sid=abcd1234&type=ws&path=%2Fhidden&encryption=mlkem768x25519plus.key"
+        "vless://{UUID}@h:1?security=reality&pbk={PBK}&sid=abcd1234&type=ws&path=%2Fhidden&encryption=mlkem768x25519plus.native.0rtt.{}",
+        key(32)
     );
     let node = format!("{:?}", parse(&link).unwrap());
     let password = format!("{:?}", parse("trojan://hunter2@h:1").unwrap());

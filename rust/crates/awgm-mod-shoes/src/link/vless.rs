@@ -2,8 +2,9 @@
 
 use crate::config::Secret;
 
+use super::encryption;
 use super::spec::*;
-use super::stream::layers;
+use super::stream::{layers, lower};
 use super::uri::{Params, node, param, percent_decode, split_uri};
 use super::uuid;
 
@@ -24,22 +25,23 @@ pub(crate) fn from_params(id: &str, params: &Params) -> Result<(Proto, Vec<Note>
     let raw = param(params, "encryption").unwrap_or_default();
     let encryption = if NO_ENCRYPTION.contains(&raw.trim().to_ascii_lowercase().as_str()) {
         None
-    } else if raw.starts_with("mlkem768x25519plus.") {
+    } else if encryption::sound(raw) {
         Some(Secret::new(raw))
     } else {
         return Err(Unsupported::Encryption.into());
     };
-    let vision = match param(params, "flow").unwrap_or_default() {
+    let vision = match lower(params, "flow").as_str() {
         "" | "none" => false,
         "xtls-rprx-vision" | "xtls-rprx-vision-udp443" => true,
         _ => return Err(Unsupported::Flow.into()),
     };
     let (mut layers, notes) = layers(params)?;
-    if vision && layers.transport != Transport::Tcp {
-        return Err(Unsupported::VisionTransport.into());
-    }
-    // With VLESS' own encryption Vision sits on `vless`, else on the security layer.
+    // With VLESS' own encryption Vision sits on `vless`, over any transport;
+    // else on the security layer, right under `vless`.
     if vision && encryption.is_none() {
+        if layers.transport != Transport::Tcp {
+            return Err(Unsupported::VisionTransport.into());
+        }
         match &mut layers.security {
             Security::Tls(tls) => tls.vision = true,
             Security::Reality(reality) => reality.vision = true,

@@ -3,6 +3,7 @@
 //! The text comes from someone else's server, and a refusal is a code that
 //! quotes nothing from it.
 
+mod encryption;
 pub(crate) mod hysteria2;
 mod spec;
 pub(crate) mod ss;
@@ -76,3 +77,5 @@ mod tests;
 mod tests_quic;
 #[cfg(test)]
 mod tests_tcp;
+#[cfg(test)]
+mod tests_vless;

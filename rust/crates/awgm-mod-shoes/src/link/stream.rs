@@ -40,7 +40,7 @@ pub(crate) fn quic_tls(params: &Params) -> QuicTls {
     }
 }
 
-fn lower(params: &Params, key: &str) -> String {
+pub(super) fn lower(params: &Params, key: &str) -> String {
     param(params, key).unwrap_or_default().to_ascii_lowercase()
 }
 
