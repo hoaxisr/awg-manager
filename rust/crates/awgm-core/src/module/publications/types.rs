@@ -9,6 +9,16 @@ pub(super) const UNCHECKED: &str = "публикация ещё не прове�
 pub(super) const OWNERLESS: &str = "владельцев нет, запись ещё не снята";
 pub(super) const NO_RIGHT: &str = "владелец не установлен или без права publications";
 
+/// Обвязка публикаций.
+pub struct Cfg {
+    /// `/proc`.
+    pub proc: PathBuf,
+    pub ingress: Ingress,
+    pub nginx: Nginx,
+    /// Адрес панели, заданный флагом; нет — `127.0.0.1` и порт из настроек.
+    pub fixed: Option<SocketAddrV4>,
+}
+
 /// Раздел `core.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -71,7 +81,7 @@ pub struct Overview {
     pub error: Option<String>,
 }
 
-/// Имя с заявками; без них — имя, чью запись роутер не дал снять.
+/// Имя панели или имя с заявками; среди `items` без них — имя, чью запись роутер не дал снять.
 #[derive(Debug, PartialEq)]
 pub struct Item {
     pub name: Label,

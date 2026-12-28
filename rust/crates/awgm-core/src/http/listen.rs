@@ -75,9 +75,16 @@ pub(super) async fn put(State(a): State<App>, ConnectInfo(peer): ConnectInfo<Pee
 /// Открыт без входа: на новом адресе сессии нет. Доказательство — местный адрес соединения, а не `Host` (B10).
 pub(super) async fn confirm(State(a): State<App>, ConnectInfo(peer): ConnectInfo<Peer>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let c: Confirm = body(&b)?;
-    if a.listen.confirm(&c.token, peer.local).await.map_err(refused)? {
-        // Ответ записи KeenDNS не ждёт: роутер может молчать.
-        a.publications.panel_moved();
+    // В своей задаче: обрыв соединения оставил бы запись KeenDNS на закрытом порту.
+    let done = tokio::spawn(async move {
+        let done = a.listen.confirm(&c.token, peer.local).await;
+        if matches!(done, Ok(true)) {
+            // Ответ записи не ждёт: роутер может молчать.
+            a.publications.panel_moved();
+        }
+        done
+    });
+    if done.await.unwrap_or_else(|e| Err(Refusal::Store(e.to_string()))).map_err(refused)? {
         return Ok(StatusCode::NO_CONTENT);
     }
     Err(ApiError::new(Code::Forbidden, "подтверждать нечего: ссылка просрочена или открыта не по новому адресу").with_details(json!({ "reason": "confirm" })))

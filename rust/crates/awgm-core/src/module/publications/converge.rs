@@ -1,4 +1,4 @@
-//! Приведение записей роутера к заявкам модулей.
+//! Приведение записей роутера к заявкам модулей и имени панели.
 
 use super::*;
 
@@ -77,7 +77,7 @@ impl Inner {
         read.await.map_err(|e| e.to_string())
     }
 
-    /// Полное сведение (B6): имена с заявками, затем записи без владельцев.
+    /// Полное сведение (B6): нужные имена (`Published::wanted`), затем записи без владельцев.
     pub(super) async fn converge(&self, st: &mut States) {
         let seen = self.see().await;
         if !self.settle(st, None, seen).await {
@@ -90,7 +90,7 @@ impl Inner {
         }
     }
 
-    /// Свести имена с заявками; `Some` — одно это. `false` — роутер молчит.
+    /// Свести нужные имена; `Some` — одно это. `false` — роутер молчит.
     pub(super) async fn settle(&self, st: &mut States, of: Option<&Label>, mut seen: Seen) -> bool {
         let d = self.store.get();
         let (mut next, mut todo) = (st.clone(), Vec::new());

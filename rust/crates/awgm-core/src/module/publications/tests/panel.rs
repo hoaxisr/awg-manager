@@ -124,7 +124,7 @@ async fn publications_panel_closed() {
     assert_eq!((x.records(), x.saved()), (json!({}), Value::Null));
 }
 
-// Мутации: запись остаётся на прежнем порту; молчание роутера — «работает»; панели не сказано → красный.
+// Мутации: запись остаётся на прежнем порту; о молчании роутера сказано дважды; молчание роутера — «работает»; панели не сказано → красный.
 #[tokio::test]
 async fn publications_panel_follows_port() {
     let mut x = px().await;
@@ -136,7 +136,12 @@ async fn publications_panel_follows_port() {
     assert_eq!((x.records()["awgm"].clone(), x.panel().await), (led("127.0.0.1:3001"), works()));
     assert_eq!(x.events().1, 1);
     x.f.get_rule(HTTP, FAIL);
-    x.moved_to(3002).await;
+    log::take_lines();
+    // Во второй раз имя уже не работает: сказать нечего.
+    for port in [3003, 3002] {
+        x.moved_to(port).await;
+    }
+    assert_eq!(warns().len(), 1);
     x.f.clear_rules();
     assert!(x.panel().await.unwrap().1.unwrap().contains("HTTP 500"));
     x.p.apply().await;
@@ -161,4 +166,36 @@ async fn publications_panel_without_ingress() {
         assert_eq!((x.records(), x.panel().await), (json!({"awgm": led("127.0.0.1:2222")}), works()));
     }
     assert!(x.state("cloud").await.1.unwrap().contains("порт входа занят"));
+}
+
+// Роутер молчит с самого начала: причина — одной строкой. Мутация: `panel_moved` пишет и после `settle` → красный.
+#[tokio::test]
+async fn publications_panel_moved_with_broken_name_says_once() {
+    let mut x = px().await;
+    x.open("awgm").await.unwrap();
+    x.restart();
+    x.f.get_rule(HTTP, FAIL);
+    log::take_lines();
+    x.moved_to(3000).await;
+    assert_eq!(warns().len(), 1);
+}
+
+// Старт ядра с адресом из флага. Мутация: `main` не передал его публикациям → порт из настроек, красный.
+#[tokio::test]
+async fn publications_panel_at_core_start() {
+    use crate::ndms::hooks::SpoolLock;
+    let f = FakeNdms::start(KN1810).await;
+    f.ndns(Some(("h", "keenetic.pro")));
+    let d = TmpDir::new("panel-serve");
+    let root = d.join("root");
+    std::fs::create_dir_all(root.join("sys/class/net")).unwrap();
+    std::fs::write(d.join("core.json"), json!({"schema": 1, "publications": {"owned": ["awgm"], "panel": "awgm"}}).to_string()).unwrap();
+    let cfg = crate::ndms_config(&root, Some(f.addr()), None, Arc::new(SpoolLock::take(d.join("spool")).unwrap()));
+    // `any` — как флаг `--listen`.
+    let first = crate::listen::First::any();
+    let at = first.addr();
+    let core = tokio::spawn(crate::serve_with(first, cfg, crate::test_env(&d), std::future::pending()));
+    awgm_devkit::within("записи нет", f.wait_post(&httpproxy::publish(&l("awgm"), at))).await;
+    // Обычная остановка ждала бы 10 с конца сохранения: шины ndm у фейка нет.
+    core.abort();
 }

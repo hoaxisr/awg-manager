@@ -1,7 +1,7 @@
 //! Публикации KeenDNS (право `publications`): заявка модуля — имя и пути на нём — живёт в `core.json`; ядро
 //! ведёт за неё запись `ip http proxy <имя>` и таблицу входа. Свои записи — только имена из `owned`: поля под
 //! метку у записи нет, чужая не правится и не снимается (B4). Поводы сверить записи — старт ядра, заявка,
-//! отзыв и «Применить» (B7); показ состояния роутер читает, но ничего не меняет.
+//! отзыв, «Применить» (B7), имя панели и смена её адреса (`panel`); показ состояния роутер читает, но ничего не меняет.
 
 mod types;
 mod converge;
@@ -38,7 +38,7 @@ use crate::store::{Changed, StoreHandle};
 use crate::sys::listen;
 use crate::sys::nginx::Nginx;
 
-pub use types::{Published, Refusal, Overview};
+pub use types::{Cfg, Published, Refusal, Overview};
 
 #[derive(Clone)]
 pub struct Publications(Arc<Inner>);
@@ -52,11 +52,10 @@ struct Inner {
     proc: PathBuf,
     ingress: Ingress,
     nginx: Nginx,
-    /// Адрес панели, заданный флагом; нет — `127.0.0.1` и порт из настроек.
     fixed: Option<SocketAddrV4>,
     /// Почему не вышла правка nginx (B26); пишется под замком `st`.
     unpatched: std::sync::Mutex<Option<String>>,
-    /// Итог последнего сведения имён с заявками; под замком — чтение роутера, команды и запись `core.json`.
+    /// Итог последнего сведения нужных имён (`Published::wanted`); под замком — чтение роутера, команды и запись `core.json`.
     st: Mutex<States>,
 }
 
@@ -108,7 +107,8 @@ impl Router {
 }
 
 impl Publications {
-    pub fn new(store: StoreHandle<CoreData>, bus: Bus, ndms: Ndms, modules: Modules, proc: PathBuf, (ingress, nginx): (Ingress, Nginx), fixed: Option<SocketAddrV4>) -> Publications {
+    pub fn new(store: StoreHandle<CoreData>, bus: Bus, ndms: Ndms, modules: Modules, cfg: Cfg) -> Publications {
+        let Cfg { proc, ingress, nginx, fixed } = cfg;
         Publications(Arc::new(Inner { store, bus, ndms, modules, proc, ingress, nginx, fixed, unpatched: Default::default(), st: Mutex::default() }))
     }
 

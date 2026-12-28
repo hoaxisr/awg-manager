@@ -48,7 +48,8 @@ impl Inner {
         let silent = seen.as_ref().err().cloned();
         self.settle(&mut st, Some(&name), seen).await;
         // Обычно ошибка чтения состояния не меняет, но прежняя запись теперь ведёт на закрытый порт.
-        if let (Some(e), Some(now)) = (silent, st.get_mut(&name)) {
+        // Имя уже не работало — о причине сказал `settle`.
+        if let (Some(e), Some(now)) = (silent, st.get_mut(&name).filter(|n| n.why.is_none())) {
             log::warn(format_args!("публикация {name}: порт панели сменился, запись не исправлена: {}", escape(&e)));
             now.why = Some(e);
         }

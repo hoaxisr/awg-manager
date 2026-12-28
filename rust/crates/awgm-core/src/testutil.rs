@@ -241,7 +241,7 @@ pub(crate) fn publications_over(w: &World, modules: Modules) -> crate::module::p
     // Прошивки с nginx здесь нет: правка не делает ничего.
     let root = w.proc.join("no-nginx");
     let nginx = crate::sys::nginx::Nginx::new(root.clone(), root, std::sync::Arc::new(crate::sys::exec::Recorder::default()));
-    crate::module::publications::Publications::new(w.store.clone(), w.bus.clone(), w.ndms.clone(), modules, w.proc.clone(), (ingress, nginx), None)
+    crate::module::publications::Publications::new(w.store.clone(), w.bus.clone(), w.ndms.clone(), modules, crate::module::publications::Cfg { proc: w.proc.clone(), ingress, nginx, fixed: None })
 }
 
 /// `core.json` из `seed`, мир на `FakeNdms` и туннели с каналом хуков.

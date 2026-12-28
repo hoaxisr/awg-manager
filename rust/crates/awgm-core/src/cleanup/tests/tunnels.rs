@@ -313,6 +313,6 @@ async fn cleanup_unreadable_core_json_still_clears() {
         assert_eq!((now.ino(), now.modified().unwrap(), std::fs::read_to_string(&core).ok().as_deref()), (was.ino(), was.modified().unwrap(), text));
         assert_eq!(std::fs::read_dir(x.t.join("data")).unwrap().count(), 1, "рядом что-то создано");
         let said = log::take_lines().pop().unwrap();
-        assert!(said.starts_with(&format!("W {} не прочитан", core.display())) && said.contains("ip http proxy"), "{said}");
+        assert!(said.starts_with(&format!("W {} не прочитан", core.display())) && said.contains("127.0.0.1:9009 и на порт панели (если его не меняли — 2222)"), "{said}");
     }
 }

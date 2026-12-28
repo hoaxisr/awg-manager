@@ -16,6 +16,8 @@ use crate::listen::change::tests::{open_port, publish};
 use crate::listen::tests::{Panel, lo, unattached};
 use crate::sys::accept::Acceptor;
 
+mod panel;
+
 const OLD: u8 = 2;
 
 struct Api {
@@ -36,7 +38,8 @@ async fn api_on(fixed: bool) -> Api {
     p.listen.attach(p.ifaces.clone()).await;
     let mut x = hx().await;
     let app = test_app(&x.w, &x.d, x.t.clone(), Modules::fixed(Vec::new()), x.access.clone());
-    x.app = router(App { listen: p.listen.clone(), ..app });
+    let publications = testutil::publications(&World { store: p.store.clone(), ..x.w.clone() }, Modules::fixed(Vec::new()));
+    x.app = router(App { listen: p.listen.clone(), publications, ..app });
     let stack = guarded(x.app.clone(), x.access.auth.clone(), Modules::fixed(Vec::new()));
     Api { x, p, stack }
 }
@@ -336,33 +339,4 @@ async fn http_open_post_body_deadline() {
     let long = json!({ "token": "a".repeat(5 * 1024) }).to_string();
     let c = post("/api/listen/confirm", long.len(), &long);
     refused(&c, "400", "invalid_body").await;
-}
-
-// Имя панели в KeenDNS: ручки и новый порт после подтверждения. Мутации: `PUT` мимо таблицы; подтверждение записи не
-// трогает → красный.
-#[tokio::test]
-async fn http_listen_confirm_moves_panel_name() {
-    let a = api().await;
-    let extra = [("cookie", a.x.login()), ("origin", format!("http://{}", a.p.at(1)))];
-    let call = async |method: &str, path: &str| a.send(method, path, a.p.at(1), &extra, "").await;
-    a.x._f.ndns(Some(("h", "keenetic.pro")));
-    for name in ["apply", "awgm"] {
-        assert_eq!(call("PUT", &format!("/api/publications/{name}")).await.0, 204, "{name}");
-        let (_, _, v) = call("GET", "/api/publications").await;
-        assert_eq!(v["panel"], json!({"name": name, "state": "applied", "fqdn": format!("{name}.h.keenetic.pro")}));
-        assert_eq!(v["items"], json!([]));
-        if name == "apply" {
-            let (s, _, v) = call("PUT", "/api/publications/awgm").await;
-            assert_eq!(why(s, &v), (409, "conflict", "panel"));
-            assert_eq!(call("DELETE", "/api/publications/apply").await.0, 204);
-        }
-    }
-    assert_eq!(call("PUT", "/api/publications/admin").await.0, 400);
-    let (new, token) = a.changing().await;
-    // Хранилища у слушателей и публикаций этой обвязки разные.
-    a.x.w.store.update(move |c| { c.listen.port = std::num::NonZeroU16::new(new).unwrap(); Ok::<(), ()>(()) }).await.unwrap();
-    let port = || a.x._f.proxies(|p| p["awgm"]["upstream"]["port"].clone());
-    assert_eq!(port(), "2222");
-    assert_eq!(a.confirm_at(lo(OLD, new), &token).await.0, 204);
-    until(|| (port() == new.to_string().as_str()).then_some(())).await;
 }

@@ -55,7 +55,7 @@ use module::exclusive::Exclusive;
 use module::install::{self, Installer};
 use ingress::Ingress;
 use module::ports::Ports;
-use module::publications::Publications;
+use module::publications::{self, Publications};
 #[cfg(feature = "dev")]
 use module::Found;
 use module::{Boot, Modules, Paths, Registry};
@@ -402,7 +402,7 @@ pub(crate) async fn serve_with(
             let stats = sys::stats::spawn(proc.clone(), under(&env.root, sys::stats::THERMAL), bus.clone(), ndms.ifaces().clone());
             let traffic = tunnel::traffic::spawn(w, unix_now);
             let nginx = Nginx::new(env.root, run.clone(), Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
-            let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc, (ingress.clone(), nginx), fixed);
+            let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), publications::Cfg { proc, ingress: ingress.clone(), nginx, fixed });
             let publications_task = publications.start(env.modules_read);
             let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
             let r = coresock::router(CoreSock { tunnels: Some(tunnels.clone()), ndms, store, bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
