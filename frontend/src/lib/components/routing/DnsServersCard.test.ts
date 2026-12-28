@@ -7,14 +7,14 @@ const CF = 'https://1.1.1.1/dns-query';
 const GOOGLE = 'https://8.8.8.8/dns-query';
 
 /** Как на странице: правка возвращается черновиком. */
-function show(servers: string[]) {
+function show(servers: string[], changes: Record<string, unknown> = {}) {
 	const onopen = vi.fn();
 	const edits: string[][] = [];
 	const onchange = (next: string[]) => {
 		edits.push(next);
 		void view.rerender({ servers: next });
 	};
-	const view = render(DnsServersCard, { props: { servers, onchange, onopen } });
+	const view = render(DnsServersCard, { props: { servers, onchange, onopen, ...changes } });
 	return { onopen, edits, ...view };
 }
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
@@ -85,5 +85,24 @@ describe('DNS servers', () => {
 		show([CF, 'tls://dns.example', 'udp://9.9.9.9', 'tcp://9.9.9.9']);
 		expect([...document.querySelectorAll('[data-row]')].map((r) => r.querySelector('.notice.warn')?.textContent!.trim())).toEqual([undefined, words, words]);
 		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('at the limit nothing is added, what is there can be taken off', async () => {
+		const { edits, onopen } = show([CF, GOOGLE, 'https://dns.example/dns-query', 'udp://9.9.9.9'], { max: 4, ways: ['https', 'tls', 'udp'] });
+		const box = (name: string) => screen.getByRole<HTMLInputElement>('checkbox', { name });
+		const add = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Добавить свой' });
+		expect(['Cloudflare', 'Google', 'Quad9', 'AdGuard', 'Яндекс'].map((x) => box(x).disabled)).toEqual([false, false, true, true, true]);
+		expect(add()).toBeDisabled();
+		expect(screen.getByText('Больше 4 серверов добавить нельзя')).toBeInTheDocument();
+		await press('dns.example');
+		await tick('Google');
+		expect([onopen.mock.calls, edits.length, box('Quad9').disabled, add().disabled]).toEqual([[[2]], 1, false, false]);
+		expect(screen.queryByText(/добавить нельзя/)).toBeNull();
+	});
+
+	it('a way the engine cannot ask by is not offered', () => {
+		show([CF], { ways: ['https', 'udp'] });
+		expect(screen.getByRole('button', { name: 'DoH' })).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'DoT' })).toBeNull();
 	});
 });

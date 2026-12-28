@@ -1,4 +1,4 @@
-<!-- Верх закладки: пояснение и кнопки «Добавить …», главная — последней. -->
+<!-- Верх закладки: пояснение, поиск и кнопки «Добавить …», главная — последней. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 
@@ -26,6 +26,7 @@
 	.buttons {
 		display: flex;
 		flex: none;
+		align-items: center;
 		gap: 10px;
 	}
 
@@ -39,7 +40,7 @@
 			flex-wrap: wrap;
 		}
 
-		.buttons > :global(.btn) {
+		.buttons > :global(*) {
 			flex: 1 1 auto;
 		}
 	}
