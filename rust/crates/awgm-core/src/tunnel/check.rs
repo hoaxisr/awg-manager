@@ -133,7 +133,7 @@ impl Checker {
                 None => resumed.then_some(Transition::Resumed),
             }
         };
-        let Outcome { ok, latency_ms, colo, loc, cause, error } = o;
+        let Outcome { ok, latency_ms, colo, loc, cause, error, date: _ } = o;
         let last = CheckProbe { at, ok, latency_ms, colo: colo.clone(), loc: loc.clone(), cause, error: error.clone() };
         self.last = Some(last);
         let server_changed = transition != Some(Transition::Paused) && std::mem::take(&mut self.changed);
@@ -210,7 +210,7 @@ mod tests {
 
     fn outcome(ok: bool) -> Outcome {
         let cause = (!ok).then_some(CheckCause::NoLink);
-        Outcome { ok, latency_ms: ok.then_some(40), colo: "HEL".into(), loc: "FI".into(), cause, error: String::new() }
+        Outcome { ok, latency_ms: ok.then_some(40), colo: "HEL".into(), loc: "FI".into(), cause, error: String::new(), date: None }
     }
 
     /// Итоги подряд (`+` успех, `-` провал) → действия каждого шага (`F`, `R`, `.`).

@@ -10,7 +10,7 @@ use super::names::NAME;
 async fn http_200_to_399_ok() {
     for status in ["200 OK", "204 No Content", "302 Found", "399 X"] {
         let o = http(resp(status, "location: http://192.0.2.1/\r\n", "")).await;
-        let want = Outcome { ok: true, latency_ms: o.latency_ms, colo: String::new(), loc: String::new(), cause: None, error: String::new() };
+        let want = Outcome { ok: true, latency_ms: o.latency_ms, colo: String::new(), loc: String::new(), cause: None, error: String::new(), date: None };
         assert_eq!(o, want, "{status}");
         assert!(o.latency_ms.is_some_and(|ms| ms >= 1), "{status}: {o:?}");
     }

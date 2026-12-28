@@ -25,6 +25,10 @@ pub(super) const OFFSET_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// system B15: что за роутер и сборка. Флагов «какая прошивка» нет — только возможности.
 pub(super) async fn system(State(a): State<App>) -> Json<serde_json::Value> {
+    Json(body(&a).await)
+}
+
+pub(crate) async fn body(a: &App) -> serde_json::Value {
     let offset = tokio::time::timeout(OFFSET_TIMEOUT, a.tunnels.utc_offset()).await.ok().flatten();
     let r = a.system.release.as_ref();
     let mut out = serde_json::json!({
@@ -40,5 +44,5 @@ pub(super) async fn system(State(a): State<App>) -> Json<serde_json::Value> {
     if let Some(c) = &a.system.crash {
         out["crash"] = serde_json::json!(c);
     }
-    Json(out)
+    out
 }

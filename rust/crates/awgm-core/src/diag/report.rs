@@ -1,0 +1,100 @@
+//! Файл отчёта (system B24–B26). Секретов в нём нет по построению: ключей и паролей в собираемых видах нет;
+//! остальное чувствительное заменяют псевдонимы.
+
+use std::collections::BTreeMap;
+
+use axum::body::Bytes;
+use serde_json::{Value, json};
+
+use super::Client;
+use super::alias::Aliases;
+use crate::http::{self, App, save_body, system_body};
+use crate::journal::{Entry, Level};
+use crate::sys::clock::unix_now;
+use crate::sys::exec::{Cmd, IP};
+
+/// Форма отчёта: растёт, когда меняется смысл или место уже имеющегося поля.
+const FORMAT: u32 = 1;
+/// Записей каждого источника журнала сверх отказов и предупреждений.
+const JOURNAL_TAIL: usize = 300;
+/// Строк вывода одной команды: списки адресов дают тысячи маршрутов.
+const LINES_MAX: usize = 500;
+
+pub(super) async fn collect(a: &App, checks: Value, client: Client) -> Bytes {
+    let views = a.tunnels.list().await;
+    let publications = a.publications.overview().await;
+
+    let mut aliases = Aliases::default();
+    for v in &views {
+        if let Some((host, _)) = v.tunnel.peer().endpoint.rsplit_once(':') {
+            aliases.server(host);
+        }
+        if let Some(e) = v.observed.endpoint {
+            aliases.server(&e.ip().to_string());
+        }
+    }
+    if let Some(d) = &publications.keendns {
+        aliases.host(&d.name);
+    }
+
+    let mut stats = a.stats.view();
+    if let Some(s) = stats.as_object_mut() {
+        // Кольцо для графика «Обзора»: последнего замера достаточно.
+        s.remove("history");
+    }
+    let modules = a.modules.list().into_iter();
+    let modules: Vec<Value> = modules
+        .map(|m| json!({ "name": m.name, "version": m.version, "state": m.state, "reason": m.reason, "stderr": m.stderr_tail }))
+        .collect();
+    let mut out = json!({
+        "format": FORMAT,
+        "at": unix_now(),
+        "client": client,
+        "system": system_body(a).await,
+        "stats": stats,
+        "routerSave": save_body(&a.saver.status().borrow()),
+        "wan": a.tunnels.wan_list().await,
+        "network": {
+            "addresses": ip(a, &["addr", "show"]).await,
+            "routes": ip(a, &["route", "show"]).await,
+            "routes6": ip(a, &["-6", "route", "show"]).await,
+            "rules": ip(a, &["rule", "show"]).await,
+        },
+        "modules": modules,
+        "tunnels": views.iter().map(http::out).collect::<Vec<_>>(),
+        "checks": checks,
+        "checkLog": a.tunnels.check_log(None, 0).0,
+        "journal": tail(a.journal.read().1),
+    });
+    aliases.apply(&mut out);
+    out.to_string().into()
+}
+
+/// Вывод `ip` по строкам либо причина, почему его нет.
+async fn ip(a: &App, args: &[&str]) -> Value {
+    let cmd = Cmd { program: IP, args: args.iter().map(|s| (*s).to_owned()).collect(), stdin: None };
+    match a.tunnels.world().run.run(&cmd).await {
+        Ok(o) => {
+            let mut lines: Vec<String> = o.stdout.lines().take(LINES_MAX).map(str::to_owned).collect();
+            let more = o.stdout.lines().count() - lines.len();
+            if more > 0 {
+                lines.push(format!("… ещё строк: {more}"));
+            }
+            json!(lines)
+        }
+        Err(e) => json!({ "error": e.to_string() }),
+    }
+}
+
+/// Все отказы и предупреждения и последние записи каждого источника; новые сверху, как пришли.
+fn tail(entries: Vec<Entry>) -> Vec<Entry> {
+    let mut seen = BTreeMap::<String, usize>::new();
+    let keep = |e: &Entry| {
+        let n = seen.entry(e.source.clone()).or_default();
+        *n += 1;
+        *n <= JOURNAL_TAIL || e.level != Level::Info
+    };
+    let mut entries = entries;
+    entries.retain(keep);
+    entries
+}

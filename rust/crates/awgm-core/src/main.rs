@@ -9,6 +9,7 @@ mod coresock;
 mod data;
 #[cfg(feature = "dev")]
 mod devmods;
+mod diag;
 mod grant;
 mod guard;
 mod halt;
@@ -416,7 +417,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), journal: journal::journal(), saver, tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, run: run.into() };
+            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), journal: journal::journal(), saver, diag: Default::default(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, run: run.into() };
             // Раньше ответа панели: кому она ответила, тот вправе считать ядро готовым и не ждать в `status`.
             drop(env.starting);
             notify::send(Notice::Ready);

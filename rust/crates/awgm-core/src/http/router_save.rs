@@ -11,7 +11,7 @@ use crate::bus::{Bus, Event};
 use crate::ndms::save::SaveStatus;
 
 /// Тело ответа и события `router.save`.
-fn body(s: &SaveStatus) -> Value {
+pub(crate) fn body(s: &SaveStatus) -> Value {
     match s {
         SaveStatus::Idle => json!({ "state": "idle" }),
         SaveStatus::Pending => json!({ "state": "pending" }),
