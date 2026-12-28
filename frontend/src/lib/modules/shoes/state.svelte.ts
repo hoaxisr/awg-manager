@@ -3,6 +3,7 @@
 // прочитанная, `draft` — правки пользователя.
 import { ApiError } from '$lib/api/core';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
+import { latest } from '$lib/utils/latest';
 import { onTabVisible } from '$lib/utils/onTabVisible';
 import {
 	disable,
@@ -31,27 +32,6 @@ const MAX_TESTS = 16;
  * недописанное в открытом правиле или окне живёт в самом компоненте и с концом сессии пропадает.
  */
 let kept: { base: Model; draft: Draft } | null = null;
-
-/** Чтение, у которого ответ раннего запроса не побеждает: такой вызов дожидается последнего. */
-function latest<T>(ask: () => Promise<T>, done: (value: T) => void, failed: (e: unknown) => void): () => Promise<void> {
-	let asked = 0;
-	let last: Promise<void>;
-	return () => {
-		const my = ++asked;
-		last = (async () => {
-			let settle: () => void;
-			try {
-				const value = await ask();
-				settle = () => done(value);
-			} catch (e) {
-				settle = () => failed(e);
-			}
-			if (my !== asked) return last;
-			settle();
-		})();
-		return last;
-	};
-}
 
 const connecting = (t: CoreTunnel) => t.state === 'starting';
 
