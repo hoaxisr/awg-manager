@@ -397,12 +397,13 @@ fn supervise_restarts_real_core() {
     let key = seed_key(&r.t.join("data"));
     let (wait, sup, core) = supervised(&r);
     assert_eq!(api(&r.addr(), &key, "/api/system").1.get("crash"), None);
-    assert!(kill(core, libc::SIGABRT));
-    assert_eq!(wait("упало").pop().unwrap(), format!("<27>awgm-core[{sup}]: ядро упало: сигнал 6; перезапуск"));
+    // Не SIGABRT: обработчик дампов держал бы убитое ядро.
+    assert!(kill(core, libc::SIGKILL));
+    assert_eq!(wait("упало").pop().unwrap(), format!("<27>awgm-core[{sup}]: ядро упало: сигнал 9; перезапуск"));
     wait(": тестовый режим");
     r.ready();
     let (same, new) = r.running();
     assert!(same == sup && new != core);
     let v = api(&r.addr(), &key, "/api/system").1;
-    assert_eq!((&v["crash"]["signal"], &v["crash"]["restarted"]), (&serde_json::json!(6), &serde_json::json!(true)), "{v}");
+    assert_eq!((&v["crash"]["signal"], &v["crash"]["restarted"]), (&serde_json::json!(9), &serde_json::json!(true)), "{v}");
 }

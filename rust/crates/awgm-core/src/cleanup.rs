@@ -59,7 +59,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     // Без `start`: здесь только снимают, вход не занимается.
     let ingress = Ingress::new(ingress::ADDR, ingress::MAX_CONNS, modules.clone());
     let nginx = Nginx::new(root.to_owned(), run, runner.clone());
-    let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), under(root, "/proc"), ingress, nginx);
+    let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), publications::Cfg { proc: under(root, "/proc"), ingress, nginx, fixed: None });
     let cs = match listener {
         Ok(cl) => {
             let r = coresock::router(CoreSock { tunnels: None, ndms: ndms.clone(), store: store.clone(), bus: bus.clone(), modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone() });
@@ -124,8 +124,8 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
         log::info(format_args!("остались настройки: {}, записей туннелей: {}", data_dir.display(), store.get().tunnels.len()));
     } else {
         log::warn(format_args!(
-            "{} не прочитан и остался как был. Без него не найти, проверьте сами: записи KeenDNS (ip http proxy) на 127.0.0.1:{}; интерфейсы туннелей, с описания которых снята метка [awgm:…]. Маршруты до серверов туннелей уйдут с перезагрузкой роутера",
-            data_dir.join(CORE_FILE).display(), ingress::ADDR.port()
+            "{} не прочитан и остался как был. Без него не найти, проверьте сами: записи KeenDNS (ip http proxy) на 127.0.0.1:{} и на порт панели (если его не меняли — {}); интерфейсы туннелей, с описания которых снята метка [awgm:…]. Маршруты до серверов туннелей уйдут с перезагрузкой роутера",
+            data_dir.join(CORE_FILE).display(), ingress::ADDR.port(), data::Listen::default().port
         ));
     }
     if failed.is_empty() { Ok(()) } else { Err(escape(&failed.join("; "))) }

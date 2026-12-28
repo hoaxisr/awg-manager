@@ -1,15 +1,17 @@
 //! Публикации KeenDNS (право `publications`): заявка модуля — имя и пути на нём — живёт в `core.json`; ядро
 //! ведёт за неё запись `ip http proxy <имя>` и таблицу входа. Свои записи — только имена из `owned`: поля под
 //! метку у записи нет, чужая не правится и не снимается (B4). Поводы сверить записи — старт ядра, заявка,
-//! отзыв и «Применить» (B7); показ состояния роутер читает, но ничего не меняет.
+//! отзыв, «Применить» (B7), имя панели и смена её адреса (`panel`); показ состояния роутер читает, но ничего не меняет.
 
 mod types;
 mod converge;
 mod inner;
+mod panel;
 
 use types::*;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -36,7 +38,7 @@ use crate::store::{Changed, StoreHandle};
 use crate::sys::listen;
 use crate::sys::nginx::Nginx;
 
-pub use types::{Published, Refusal, Overview};
+pub use types::{Cfg, Published, Refusal, Overview};
 
 #[derive(Clone)]
 pub struct Publications(Arc<Inner>);
@@ -50,9 +52,10 @@ struct Inner {
     proc: PathBuf,
     ingress: Ingress,
     nginx: Nginx,
+    fixed: Option<SocketAddrV4>,
     /// Почему не вышла правка nginx (B26); пишется под замком `st`.
     unpatched: std::sync::Mutex<Option<String>>,
-    /// Итог последнего сведения имён с заявками; под замком — чтение роутера, команды и запись `core.json`.
+    /// Итог последнего сведения нужных имён (`Published::wanted`); под замком — чтение роутера, команды и запись `core.json`.
     st: Mutex<States>,
 }
 
@@ -91,8 +94,8 @@ impl Router {
         self.records.iter().find(|r| r.name == name.as_str())
     }
 
-    fn stands(&self, name: &Label, port: u16) -> bool {
-        self.record(name).is_some_and(|r| httpproxy::matches(r, port))
+    fn stands(&self, name: &Label, to: SocketAddrV4) -> bool {
+        self.record(name).is_some_and(|r| httpproxy::matches(r, to))
     }
 
     /// Каким имя станет, когда его запись будет на месте.
@@ -104,8 +107,9 @@ impl Router {
 }
 
 impl Publications {
-    pub fn new(store: StoreHandle<CoreData>, bus: Bus, ndms: Ndms, modules: Modules, proc: PathBuf, ingress: Ingress, nginx: Nginx) -> Publications {
-        Publications(Arc::new(Inner { store, bus, ndms, modules, proc, ingress, nginx, unpatched: Default::default(), st: Mutex::default() }))
+    pub fn new(store: StoreHandle<CoreData>, bus: Bus, ndms: Ndms, modules: Modules, cfg: Cfg) -> Publications {
+        let Cfg { proc, ingress, nginx, fixed } = cfg;
+        Publications(Arc::new(Inner { store, bus, ndms, modules, proc, ingress, nginx, fixed, unpatched: Default::default(), st: Mutex::default() }))
     }
 
     /// Сведение на старте. `read` — каталог модулей прочитан: заявки модулей, которых в нём нет или у которых
@@ -172,7 +176,7 @@ impl Publications {
         Ok(())
     }
 
-    /// «Снять» в панели: заявки всех владельцев имени. `false` — имени в реестре нет.
+    /// «Снять» в панели: заявки всех владельцев имени, самой панели тоже. `false` — имени в реестре нет.
     pub async fn unpublish(&self, name: &Label) -> Result<bool, Refusal> {
         let (i, name) = (self.0.clone(), name.clone());
         detached(async move { i.unpublish(name).await }).await
@@ -199,7 +203,11 @@ impl Publications {
         let st = self.0.st.lock().await;
         let (seen, d) = (self.0.see().await, self.0.store.get());
         let p = &d.publications;
-        let items = p.claims.keys().chain(&p.owned).collect::<BTreeSet<_>>().into_iter().map(|name| {
+        let panel = p.panel.as_ref().map(|name| {
+            let now = self.0.look(name, &st, &seen);
+            Item { name: name.clone(), state: now.state(), fqdn: now.fqdn, reason: now.why, claims: BTreeMap::new() }
+        });
+        let items = p.claims.keys().chain(p.owned.iter().filter(|n| !p.is_panel(n))).collect::<BTreeSet<_>>().into_iter().map(|name| {
             let claims = p.claims.get(name).cloned().unwrap_or_default();
             let now = if claims.is_empty() { Now::new(None, OWNERLESS) } else { self.0.look(name, &st, &seen) };
             let (state, reason) = (now.state(), now.why.or_else(|| self.0.unpatched(claims.values().flatten())));
@@ -210,9 +218,9 @@ impl Publications {
             Ok(r) => {
                 let foreign = r.records.iter().filter(|x| !p.owned.iter().any(|o| o.as_str() == x.name));
                 let foreign = foreign.map(|x| Foreign { name: x.name.clone(), upstream: upstream(x) }).collect();
-                Overview { keendns: r.dns, ssl: r.ssl, items, foreign, error: None }
+                Overview { keendns: r.dns, ssl: r.ssl, panel, items, foreign, error: None }
             }
-            Err(e) => Overview { keendns: None, ssl: false, items, foreign: Vec::new(), error: Some(e) },
+            Err(e) => Overview { keendns: None, ssl: false, panel, items, foreign: Vec::new(), error: Some(e) },
         }
     }
 
@@ -277,6 +285,7 @@ mod tests {
     mod release;
     mod durability;
     mod uploads;
+    mod panel;
     use std::net::TcpListener;
     use std::num::NonZeroU16;
     use std::time::Duration;
@@ -328,7 +337,7 @@ mod tests {
     }
 
     fn publish(name: &str) -> Value {
-        httpproxy::publish(&l(name), 9009)
+        httpproxy::publish(&l(name), SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9009))
     }
 
     /// Запись после `publish`: `auth` в ней нет.

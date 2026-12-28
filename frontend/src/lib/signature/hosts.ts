@@ -1,5 +1,6 @@
 // Имена, зашиваемые в сигнатуру, и проверка своего домена.
 
+import { isDnsLabel } from '$lib/utils/dnsLabel';
 import { randomInt } from './wire';
 
 export const MAX_DOMAIN_LENGTH = 128;
@@ -116,7 +117,7 @@ export function validateDomain(raw: string): string {
 	const ok =
 		d.length <= MAX_DOMAIN_LENGTH &&
 		labels.length >= 2 &&
-		labels.every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l)) &&
+		labels.every(isDnsLabel) &&
 		tld.length >= 2 &&
 		/[a-z]/.test(tld);
 	if (!ok) throw new SignatureDomainError(raw);

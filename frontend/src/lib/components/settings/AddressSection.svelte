@@ -98,6 +98,9 @@
 					{#if host === location.hostname}{m.address_stale_here()}{/if}
 				</p>
 			{/each}
+			{#if address.portChanged && address.ownName === location.hostname}
+				<p class="kv-plate kv-warn notice"><b>{address.ownName}</b> {m.address_stale_here()}</p>
+			{/if}
 		{:else if address.server.error}
 			<LoadError title={m.address_load_failed()} error={address.server.error} onretry={() => address.server.reload()} />
 		{/if}

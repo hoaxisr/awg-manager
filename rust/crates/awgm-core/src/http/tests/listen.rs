@@ -16,6 +16,8 @@ use crate::listen::change::tests::{open_port, publish};
 use crate::listen::tests::{Panel, lo, unattached};
 use crate::sys::accept::Acceptor;
 
+mod panel;
+
 const OLD: u8 = 2;
 
 struct Api {
@@ -36,7 +38,8 @@ async fn api_on(fixed: bool) -> Api {
     p.listen.attach(p.ifaces.clone()).await;
     let mut x = hx().await;
     let app = test_app(&x.w, &x.d, x.t.clone(), Modules::fixed(Vec::new()), x.access.clone());
-    x.app = router(App { listen: p.listen.clone(), ..app });
+    let publications = testutil::publications(&World { store: p.store.clone(), ..x.w.clone() }, Modules::fixed(Vec::new()));
+    x.app = router(App { listen: p.listen.clone(), publications, ..app });
     let stack = guarded(x.app.clone(), x.access.auth.clone(), Modules::fixed(Vec::new()));
     Api { x, p, stack }
 }

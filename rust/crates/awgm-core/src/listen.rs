@@ -57,6 +57,11 @@ impl First {
         First::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0), true).unwrap()
     }
 
+    /// Адрес, заданный флагом.
+    pub fn fixed(&self) -> Option<SocketAddrV4> {
+        self.fixed.then_some(self.addr)
+    }
+
     /// Порт — настоящий, даже если просили любой.
     pub fn addr(&self) -> SocketAddrV4 {
         self.addr

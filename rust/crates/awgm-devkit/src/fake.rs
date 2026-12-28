@@ -62,6 +62,8 @@ pub(super) struct FakeState {
     pub(super) acl: Vec<Value>,
     /// Привязки списков на вход: интерфейс, список.
     acl_in: Vec<(String, String)>,
+    /// Остальное в `show/rc/ip/http` (`FakeNdms::ip_http`).
+    pub(super) ip_http: serde_json::Map<String, Value>,
     /// Записи `ip http proxy` по имени — как в `show/rc/ip/http` (`FakeNdms::proxies`).
     pub(super) proxies: serde_json::Map<String, Value>,
     /// `booked` и `domain` из `show/ndns` (`FakeNdms::ndns`).
@@ -429,6 +431,11 @@ impl FakeNdms {
     /// Записи `ip http proxy` — посмотреть или поправить, как человек в веб-интерфейсе.
     pub fn proxies<T>(&self, f: impl FnOnce(&mut serde_json::Map<String, Value>) -> T) -> T {
         f(&mut self.st.lock().unwrap().proxies)
+    }
+
+    /// Поля `show/rc/ip/http`, кроме `proxy`: порт веб-интерфейса, доступ, блокировка.
+    pub fn ip_http(&self, fields: serde_json::Map<String, Value>) {
+        self.st.lock().unwrap().ip_http = fields;
     }
 
     /// Имя KeenDNS: `booked` и `domain`; `None` (так с начала) — не настроен.

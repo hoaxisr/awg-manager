@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import type { ModuleRow } from '$lib/api/coreModules';
@@ -13,6 +13,8 @@ const api = vi.hoisted(() => ({
 	removePublication: vi.fn(),
 }));
 vi.mock('$lib/api/externalAccess', () => api);
+const listen = vi.hoisted(() => ({ getListen: vi.fn() }));
+vi.mock('$lib/api/listen', () => listen);
 const modules = vi.hoisted(() => ({ listModules: vi.fn(), getCatalog: vi.fn() }));
 vi.mock('$lib/api/coreModules', () => modules);
 
@@ -63,6 +65,7 @@ const dialog = () => within(screen.getByRole('dialog'));
 
 beforeEach(() => {
 	modules.listModules.mockResolvedValue([module_('vless', 'Серверы VLESS'), module_('tg', 'Telegram-прокси')]);
+	listen.getListen.mockResolvedValue({ addresses: ['127.0.0.1:2222', '192.168.1.1:2222'] });
 	api.closePort.mockResolvedValue(undefined);
 	api.removePublication.mockResolvedValue(undefined);
 });
@@ -108,9 +111,10 @@ describe('порты', () => {
 		api.closePort.mockReturnValue(new Promise<void>((r) => (done = r)));
 		await fireEvent.click(button('Закрыть'));
 		await fireEvent.click(button('Закрыть порт'));
-		expect(button('Закрыть порт').disabled).toBe(true);
+		const busy = dialog().getByRole<HTMLButtonElement>('button', { name: 'Выполнение…' });
+		expect(busy.disabled).toBe(true);
 		expect(dialog().getByRole<HTMLButtonElement>('button', { name: 'Отмена' }).disabled).toBe(true);
-		await fireEvent.click(button('Закрыть порт'));
+		await fireEvent.click(busy);
 		expect(api.closePort.mock.calls).toEqual([['tcp', 443]]);
 
 		api.listPorts.mockResolvedValue([port(443, { state: 'removed', reason: 'порт закрыли в панели' })]);
@@ -163,7 +167,7 @@ describe('имена KeenDNS', () => {
 		expect(screen.getByText('Работают по HTTPS, порты для них открывать не нужно.')).toBeTruthy();
 	});
 
-	it('without a KeenDNS name says so once and hides router records', async () => {
+	it('without a KeenDNS name says so in both sections and hides router records', async () => {
 		await show(
 			[],
 			pubs({
@@ -172,7 +176,7 @@ describe('имена KeenDNS', () => {
 				foreign: [{ name: 'home', upstream: 'http://192.168.1.20:5000' }],
 			}),
 		);
-		expect(screen.getByText('У роутера нет имени KeenDNS')).toBeTruthy();
+		expect(screen.getAllByText('У роутера нет имени KeenDNS')).toHaveLength(2);
 		expect(screen.getByText('Без него адреса компонентов не работают. Имя задаётся в веб-интерфейсе роутера, раздел «Доменное имя».')).toBeTruthy();
 		expect(cells()).toEqual([['vless', 'Серверы VLESS', 'Не работает', 'Отключить']]);
 		expect(screen.queryByText('Работают по HTTPS, порты для них открывать не нужно.')).toBeNull();
@@ -193,6 +197,22 @@ describe('имена KeenDNS', () => {
 		expect(cells()).toEqual([['home.example.keenetic.pro', '192.168.1.20:5000']]);
 		expect(screen.queryByText('Порты')).toBeNull();
 		expect(screen.queryByText('Имена KeenDNS')).toBeNull();
+	});
+
+	it('a router record leading to the panel is shown once, in the panel section', async () => {
+		const record = { name: 'panel', upstream: 'http://192.168.1.1:2222' };
+		await show([], pubs({ foreign: [record, { name: 'nas', upstream: 'http://192.168.1.20:2222' }] }));
+		expect(cells()).toEqual([
+			['panel.example.keenetic.pro', 'Заведён на роутере'],
+			['nas.example.keenetic.pro', '192.168.1.20:2222'],
+		]);
+		stop();
+		cleanup();
+		// Без адресов панели чужую запись не узнать: она остаётся среди чужих.
+		listen.getListen.mockRejectedValue(new Error('занято'));
+		await show([], pubs({ foreign: [record] }));
+		expect(cells()).toEqual([['panel.example.keenetic.pro', '192.168.1.1:2222']]);
+		expect(button('Открыть доступ')).toBeTruthy();
 	});
 
 	it('asks before disconnecting and removes by name', async () => {

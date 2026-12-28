@@ -164,7 +164,7 @@ fn random_challenge() -> String {
 }
 
 /// Фейки `up` (В1): RCI отдаёт `Bridge0` с `127.0.0.1` и `ip http` с портом фейка `/auth` — по ним ядро
-/// находит, где проверять пароль; созданные в RCI записи получают устройство и хук под `root`.
+/// находит, где проверять пароль; имя KeenDNS — `devkit.keenetic.pro`; созданные в RCI записи получают устройство и хук под `root`.
 pub(super) async fn start_fakes(root: PathBuf, scheme: Scheme) -> (FakeNdms, FakeAuth) {
     let auth = FakeAuth::start(LOGIN, PASSWORD, scheme, AuthSeed { challenge: random_challenge, salt: random_bytes(), nonce: random_bytes }).await;
     let ndms = FakeNdms::start(KN1810).await;
@@ -175,8 +175,8 @@ pub(super) async fn start_fakes(root: PathBuf, scheme: Scheme) -> (FakeNdms, Fak
         "security-level": {"public": true},
         "lockout-policy": {"enable": true, "threshold": 5, "duration": 15, "observation-window": 3},
     });
-    // `Reply::Raw` — `&'static str`: строка одна на запуск фейков, утечка ограничена ею.
-    ndms.get_rule("/rci/show/rc/ip/http", Reply::Raw(Box::leak(http.to_string().into_boxed_str())));
+    ndms.ip_http(http.as_object().unwrap().clone());
+    ndms.ndns(Some(("devkit", "keenetic.pro")));
     ndms.on_created(move |id| on_created(&root, id));
     (ndms, auth)
 }

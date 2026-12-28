@@ -175,7 +175,8 @@ async fn stop_wait_kills_core_hung_while_stopping() {
     drop(clock);
 }
 
-// Q2, B17. Мутации: перезапуск без нового `Ready`; `phase` от прошлого запуска; авария не записана до него → красный.
+// Q2, B17. Сигналы — без дампа памяти: обработчик дампов (apport на Ubuntu) держит убитый процесс до 30 с.
+// Мутации: перезапуск без нового `Ready`; `phase` от прошлого запуска; авария не записана до него → красный.
 #[tokio::test]
 async fn supervise_restarts_once_after_ready() {
     let mut x = supervised(
@@ -191,18 +192,18 @@ esac"#,
     assert_eq!(x.reply().await, Ok(Up::New { port: 7 }));
     // Ответ — на `locked`; `ready` заглушка пишет следом.
     awgm_devkit::pipe_line(said).await;
-    kill(first, libc::SIGABRT);
+    kill(first, libc::SIGALRM);
     let second = x.up().await;
     assert_ne!(first, second);
     let third = x.up().await;
     let seen: Crash = serde_json::from_slice(&std::fs::read(x.d.join("seen")).unwrap()).unwrap();
-    assert_eq!((seen.signal, seen.restarted), (Some(libc::SIGABRT), true), "второе ядро видит аварию первого");
+    assert_eq!((seen.signal, seen.restarted), (Some(libc::SIGALRM), true), "второе ядро видит аварию первого");
     assert_eq!(x.crash(), Some((Some(libc::SIGKILL), None, true)));
-    kill(third, libc::SIGSEGV);
+    kill(third, libc::SIGTERM);
     x.end().await;
-    assert_eq!((x.runs(), x.crash()), (3, Some((Some(libc::SIGSEGV), None, false))));
+    assert_eq!((x.runs(), x.crash()), (3, Some((Some(libc::SIGTERM), None, false))));
     let said = |s: &str| (27, me(), s.to_owned());
-    assert_eq!(x.log(), [said("ядро упало: сигнал 6; перезапуск"), said("ядро упало: сигнал 9; перезапуск"), said("ядро завершилось до готовности: сигнал 11; больше не запускается")]);
+    assert_eq!(x.log(), [said("ядро упало: сигнал 14; перезапуск"), said("ядро упало: сигнал 9; перезапуск"), said("ядро завершилось до готовности: сигнал 15; больше не запускается")]);
 }
 
 // Ядро сказало «готово» и тут же упало: надзор видит обе новости разом. Мутация: хвост сообщений не дочитан → второго

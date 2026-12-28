@@ -90,7 +90,7 @@ async fn publications_own_drift_restored() {
 #[tokio::test]
 async fn publications_ownerless_name_removed_after_confirm() {
     let x = px().await;
-    x.seed(Published { owned: [l("cloud")].into(), claims: BTreeMap::new() }).await;
+    x.seed(Published { owned: [l("cloud")].into(), ..Published::default() }).await;
     x.f.proxies(|p| drop(p.insert("cloud".into(), record("cloud"))));
     for (reply, left) in [(Some(Reply::Status("boom")), true), (Some(Reply::Transport), true), (None, false)] {
         x.f.clear();

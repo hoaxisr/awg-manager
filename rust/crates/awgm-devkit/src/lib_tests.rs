@@ -179,6 +179,9 @@ async fn fake_http_proxy_and_ndns() {
         get("/rci/show/rc/ip/http").await,
         json!({"proxy": {"a": {"preserve-host": true, "ssl": {"redirect": true}}, "b": {"ssl": {"redirect": false}, "auth": true}}})
     );
+    f.ip_http(serde_json::Map::from_iter([("port".to_owned(), json!(81))]));
+    let v = get("/rci/show/rc/ip/http").await;
+    assert_eq!((&v["port"], v["proxy"].as_object().unwrap().len()), (&json!(81), 2));
     f.proxies(|p| p["a"] = json!({"preserve-host": true, "auth": true, "upstream": {"port": "1", "proto": "http"}}));
     assert_eq!(post(&f, cmd("a", json!({"domain": {"ndns": true}, "upstream": {"port": "2"}}))).await, json!({}));
     assert_eq!(post(&f, cmd("b", json!({"no": true}))).await, json!({}));

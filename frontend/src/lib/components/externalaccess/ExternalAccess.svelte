@@ -2,11 +2,16 @@
 <script lang="ts">
 	import { closePort, removePublication, type PortRow, type PublicationRow } from '$lib/api/externalAccess';
 	import { locale, m } from '$lib/i18n';
-	import { LoadError, LoadingSpinner, SaveError } from '$lib/components/layout';
-	import { Button, Modal, StatusDot, type StatusDotVariant } from '$lib/components/ui';
-	import { Request } from '$lib/utils/request.svelte';
+	import { LoadError, LoadingSpinner } from '$lib/components/layout';
+	import { Button, type StatusDotVariant } from '$lib/components/ui';
 	import { modules } from '$lib/stores/modules';
-	import { foreignHost, upstreamAddress } from '$lib/utils/keendns';
+	import { foreignHost, leadsToPanel, upstreamAddress } from '$lib/utils/keendns';
+	import AccessAddress from './AccessAddress.svelte';
+	import AccessNotice from './AccessNotice.svelte';
+	import AccessStatus from './AccessStatus.svelte';
+	import AccessTable from './AccessTable.svelte';
+	import DisconnectModal from './DisconnectModal.svelte';
+	import PanelAccess from './PanelAccess.svelte';
 	import { portReason, publicationReason } from './reasons';
 	import type { AccessState } from './state.svelte';
 
@@ -23,9 +28,13 @@
 	/** Роутер не прочитан — про имя KeenDNS и чужие записи сказать нечего. */
 	const read = $derived(names !== null && !names.error);
 	const noDns = $derived(read && !names!.keendns.configured);
-	const foreign = $derived(read && !noDns ? names!.foreign : []);
+	const addresses = $derived(access.listen.data?.addresses ?? []);
+	/** Записи, ведущие на панель, — в её разделе, пока своего имени у неё нет. */
+	const manual = $derived(names && !names.panel ? leadsToPanel(names, addresses) : []);
+	const foreign = $derived(read && !noDns ? names!.foreign.filter((f) => !manual.includes(f)) : []);
 	const empty = $derived(access.ports.data?.length === 0 && read && items.length === 0);
-	const loading = $derived((!access.ports.data && !access.ports.error) || (!names && !access.names.error));
+	const listenSettled = $derived(!!access.listen.data || !!access.listen.error);
+	const loading = $derived((!access.ports.data && !access.ports.error) || (!names && !access.names.error) || !listenSettled);
 
 	const PORT_STATES: Record<PortRow['state'], { dot: StatusDotVariant; text: () => string }> = {
 		applied: { dot: 'success', text: m.extaccess_port_open },
@@ -62,46 +71,14 @@
 		return route?.running === false ? m.extaccess_reason_stopped() : undefined;
 	}
 
-	/** Адрес переносится по точкам и перед путём. */
-	const pieces = (address: string) => address.split(/(?<=\.)|(?=\/)/);
-
 	type Target = { kind: 'port'; row: PortRow } | { kind: 'name'; name: string; address: string };
 
 	let target = $state.raw<Target | null>(null);
-	let request = $state.raw(new Request());
-
-	function ask(t: Target): void {
-		request = new Request();
-		target = t;
-	}
-
-	function cancel(): void {
-		if (!request.busy) target = null;
-	}
-
-	async function confirm(t: Target): Promise<void> {
-		const list = t.kind === 'port' ? access.ports : access.names;
-		const done = await request.run(() =>
-			t.kind === 'port' ? closePort(t.row.proto, t.row.port) : removePublication(t.name),
-		);
-		// И после отказа: список мог измениться без нас.
-		await list.reload();
-		if (done && target === t) target = null;
-	}
 </script>
 
 {#snippet who(name: string)}
 	{@const c = component(name)}
 	{#if c.href}<a class="kv-link" href={c.href}>{c.title}</a>{:else}{c.title}{/if}
-{/snippet}
-
-{#snippet address(text: string)}
-	<span class="address">{#each pieces(text) as piece, i (i)}{#if i}<wbr />{/if}{piece}{/each}</span>
-{/snippet}
-
-{#snippet status(dot: StatusDotVariant, text: string, reason: string | undefined)}
-	<span class="status"><StatusDot variant={dot} />{text}</span>
-	{#if reason}<span class="reason">{reason}</span>{/if}
 {/snippet}
 
 {#if access.ports.error}
@@ -117,6 +94,10 @@
 	<LoadingSpinner />
 {/if}
 
+{#if names && listenSettled}
+	<PanelAccess {names} {addresses} component={(name) => component(name).title} reload={() => access.names.reload()} />
+{/if}
+
 {#if empty}
 	<div class="kv-plate empty">{m.extaccess_empty()}</div>
 {/if}
@@ -125,36 +106,26 @@
 	<section class="kv-section">
 		<h2 class="kv-title">{m.extaccess_ports_title()}</h2>
 		<p class="kv-desc">{m.extaccess_ports_desc()}</p>
-		<table class="kv-table access">
-			<thead>
+		<AccessTable columns={[m.extaccess_col_port(), m.extaccess_col_component(), m.extaccess_col_state(), '']}>
+			{#each ports as row (`${row.proto}/${row.port}`)}
 				<tr>
-					<th>{m.extaccess_col_port()}</th>
-					<th>{m.extaccess_col_component()}</th>
-					<th>{m.extaccess_col_state()}</th>
-					<th></th>
+					<td><b>{row.port} {row.proto.toUpperCase()}</b></td>
+					<td>{@render who(row.module)}</td>
+					<td>
+						<AccessStatus
+							dot={PORT_STATES[row.state].dot}
+							text={PORT_STATES[row.state].text()}
+							reason={row.reason && portReason(row.reason)}
+						/>
+					</td>
+					<td class="action">
+						{#if row.state === 'applied'}
+							<Button variant="link" onclick={() => (target = { kind: 'port', row })}>{m.extaccess_close()}</Button>
+						{/if}
+					</td>
 				</tr>
-			</thead>
-			<tbody>
-				{#each ports as row (`${row.proto}/${row.port}`)}
-					<tr>
-						<td><b>{row.port} {row.proto.toUpperCase()}</b></td>
-						<td>{@render who(row.module)}</td>
-						<td>
-							{@render status(
-								PORT_STATES[row.state].dot,
-								PORT_STATES[row.state].text(),
-								row.reason && portReason(row.reason),
-							)}
-						</td>
-						<td class="action">
-							{#if row.state === 'applied'}
-								<Button variant="link" onclick={() => ask({ kind: 'port', row })}>{m.extaccess_close()}</Button>
-							{/if}
-						</td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
+			{/each}
+		</AccessTable>
 	</section>
 {/if}
 
@@ -162,45 +133,32 @@
 	<section class="kv-section">
 		<h2 class="kv-title">{m.extaccess_names_title()}</h2>
 		{#if noDns}
-			<div class="nodns kv-warn">
-				{m.extaccess_nodns_title()}
-				<span>{m.extaccess_nodns_text()}</span>
-			</div>
+			<AccessNotice title={m.extaccess_nodns_title()} text={m.extaccess_nodns_text()} />
 		{:else}
 			<p class="kv-desc">{m.extaccess_names_desc()}</p>
 		{/if}
-		<table class="kv-table access">
-			<thead>
+		<AccessTable columns={[m.extaccess_col_address(), m.extaccess_col_component(), m.extaccess_col_state(), '']}>
+			{#each rows as { item, route, key, host, path, works } (key)}
 				<tr>
-					<th>{m.extaccess_col_address()}</th>
-					<th>{m.extaccess_col_component()}</th>
-					<th>{m.extaccess_col_state()}</th>
-					<th></th>
+					<td><AccessAddress text={host + path} /></td>
+					<td>
+						{#if route}{@render who(route.module)}{:else}—{/if}
+					</td>
+					<td>
+						<AccessStatus
+							dot={works ? 'success' : 'error'}
+							text={works ? m.extaccess_works() : m.extaccess_broken()}
+							reason={why(item, route)}
+						/>
+					</td>
+					<td class="action">
+						<Button variant="link" onclick={() => (target = { kind: 'name', name: item.name, address: host })}
+							>{m.extaccess_disconnect()}</Button
+						>
+					</td>
 				</tr>
-			</thead>
-			<tbody>
-				{#each rows as { item, route, key, host, path, works } (key)}
-					<tr>
-						<td>{@render address(host + path)}</td>
-						<td>
-							{#if route}{@render who(route.module)}{:else}—{/if}
-						</td>
-						<td>
-							{@render status(
-								works ? 'success' : 'error',
-								works ? m.extaccess_works() : m.extaccess_broken(),
-								why(item, route),
-							)}
-						</td>
-						<td class="action">
-							<Button variant="link" onclick={() => ask({ kind: 'name', name: item.name, address: host })}
-								>{m.extaccess_disconnect()}</Button
-							>
-						</td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
+			{/each}
+		</AccessTable>
 	</section>
 {/if}
 
@@ -208,48 +166,36 @@
 	<section class="kv-section">
 		<h2 class="kv-title">{m.extaccess_foreign_title()}</h2>
 		<p class="kv-desc">{m.extaccess_foreign_desc()}</p>
-		<table class="kv-table access">
-			<thead>
+		<AccessTable columns={[m.extaccess_col_address(), m.extaccess_col_target()]}>
+			{#each foreign as row (row.name)}
 				<tr>
-					<th>{m.extaccess_col_address()}</th>
-					<th>{m.extaccess_col_target()}</th>
+					<td><AccessAddress text={foreignHost(names!, row.name)} /></td>
+					<td><AccessAddress text={upstreamAddress(row.upstream)} /></td>
 				</tr>
-			</thead>
-			<tbody>
-				{#each foreign as row (row.name)}
-					<tr>
-						<td>{@render address(foreignHost(names!, row.name))}</td>
-						<td class="address">{upstreamAddress(row.upstream)}</td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
+			{/each}
+		</AccessTable>
 	</section>
 {/if}
 
-{#if target}
-	{@const t = target}
-	<Modal
-		open
-		size="sm"
-		title={t.kind === 'port'
-			? m.extaccess_close_title({ port: t.row.port })
-			: m.extaccess_disconnect_title({ address: t.address })}
-		onclose={cancel}
-	>
-		<p class="confirm">
-			{t.kind === 'port'
-				? m.extaccess_close_text({ component: component(t.row.module).title })
-				: m.extaccess_disconnect_text()}
-		</p>
-		<SaveError title={m.failure_not_done()} error={request.error} />
-		{#snippet actions()}
-			<Button variant="primary" size="md" loading={request.busy} onclick={() => void confirm(t)}>
-				{t.kind === 'port' ? m.extaccess_close_confirm() : m.extaccess_disconnect()}
-			</Button>
-			<Button variant="secondary" size="md" disabled={request.busy} onclick={cancel}>{m.common_cancel()}</Button>
-		{/snippet}
-	</Modal>
+{#if target?.kind === 'port'}
+	{@const row = target.row}
+	<DisconnectModal
+		title={m.extaccess_close_title({ port: row.port })}
+		message={m.extaccess_close_text({ component: component(row.module).title })}
+		confirmLabel={m.extaccess_close_confirm()}
+		send={() => closePort(row.proto, row.port)}
+		reload={() => access.ports.reload()}
+		onClose={() => (target = null)}
+	/>
+{:else if target}
+	{@const { name, address } = target}
+	<DisconnectModal
+		title={m.extaccess_disconnect_title({ address })}
+		message={m.extaccess_disconnect_text()}
+		send={() => removePublication(name)}
+		reload={() => access.names.reload()}
+		onClose={() => (target = null)}
+	/>
 {/if}
 
 <style>
@@ -261,74 +207,8 @@
 		text-align: center;
 	}
 
-	.access td {
-		vertical-align: top;
-	}
-
-	.access .action {
-		text-align: right;
-		white-space: nowrap;
-	}
-
-	.access b {
+	b {
 		font-weight: 500;
 		white-space: nowrap;
-	}
-
-	.address {
-		overflow-wrap: anywhere;
-	}
-
-	.status {
-		display: inline-flex;
-		align-items: center;
-		gap: 8px;
-		white-space: nowrap;
-	}
-
-	.reason {
-		display: block;
-		max-width: 340px;
-		margin-top: 2px;
-		font-size: 13px;
-		color: var(--color-text-muted);
-		overflow-wrap: anywhere;
-	}
-
-	.nodns {
-		margin-top: 14px;
-		padding: 12px 14px;
-		border-radius: var(--radius-sm);
-		font-size: 14px;
-	}
-
-	.nodns span {
-		display: block;
-		margin-top: 2px;
-		color: var(--color-text-secondary);
-	}
-
-	.confirm {
-		margin: 0;
-		line-height: 1.4;
-	}
-
-	/* Та же граница, на которой .kv-table складывается в блоки. */
-	@media (max-width: 760px) {
-		.access tbody tr {
-			grid-template-columns: minmax(0, 1fr);
-		}
-
-		.access .action {
-			text-align: left;
-		}
-
-		.access td:empty {
-			display: none;
-		}
-
-		.reason {
-			max-width: none;
-		}
 	}
 </style>
