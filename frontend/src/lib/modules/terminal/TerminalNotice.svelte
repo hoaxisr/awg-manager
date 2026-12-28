@@ -61,7 +61,7 @@
 
 {#if view}
 	<div class="notice">
-		<div class="card" role="alert">
+		<div class="message" role="alert">
 			<strong>{view.title}</strong>
 			{#if view.text}
 				<p>
@@ -88,7 +88,7 @@
 		pointer-events: none;
 	}
 
-	.card {
+	.message {
 		display: flex;
 		flex-direction: column;
 		align-items: center;

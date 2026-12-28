@@ -23,7 +23,7 @@
 </script>
 
 <div
-  class="card"
+  class="ui-card"
   class:variant-default={variant === 'default'}
   class:variant-nested={variant === 'nested'}
   class:pad-none={padding === 'none'}
@@ -42,7 +42,7 @@
 
 <style>
   /* ndw: card/ndwu-card.tokens.scss — bg gray-0, border gray-20, radius-L; тени у карточки кита нет */
-  .card {
+  .ui-card {
     border: 1px solid var(--color-border);
     border-radius: var(--radius);
     overflow: hidden;

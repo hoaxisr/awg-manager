@@ -102,25 +102,6 @@ label {
 	color: var(--text-secondary);
 }
 
-/* Cards */
-/* ndw: card/ndwu-card.tokens.scss, card/ndwu-card.component.scss — size S: padding 16, radius-L */
-.card {
-	background: var(--bg-secondary);
-	border: 1px solid var(--border);
-	border-radius: var(--radius);
-	padding: 1rem;
-	cursor: default;
-}
-
-.card-header {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	margin-bottom: 1rem;
-	padding-bottom: 0.75rem;
-	border-bottom: 1px solid var(--border);
-}
-
 /* Таблицы (по снимкам роутера): строка заголовков на подложке, 500; строки через линию 1px.
    :where — нулевой вес, стили таблиц в компонентах перебивают. */
 :where(th) {
