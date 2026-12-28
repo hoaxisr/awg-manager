@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::time::Duration;
 use tokio::time::Instant;
 
 use super::Iface;
@@ -25,12 +26,14 @@ pub(super) fn parse_list(v: &Value, at: Instant) -> Result<BTreeMap<String, Ifac
         }
         // `conf-layer` на старых прошивках; иначе — `summary.layer.conf` (как Go `wireToInterface`).
         let conf = Some(s(e, "conf-layer")).filter(|c| !c.is_empty()).unwrap_or_else(|| layer(e, "conf"));
+        let link_up = s(e, "link") == "up";
         let i = Iface {
             id: id.clone(),
             kind: s(e, "type"),
             description: s(e, "description"),
             state: s(e, "state"),
-            link_up: s(e, "link") == "up",
+            link_up,
+            link_since: e.get("uptime").and_then(Value::as_u64).filter(|_| link_up).and_then(|s| at.checked_sub(Duration::from_secs(s))),
             conf,
             ipv4: layer(e, "ipv4"),
             address: s(e, "address"),

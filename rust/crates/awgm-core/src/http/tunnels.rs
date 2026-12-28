@@ -38,6 +38,7 @@ pub(crate) fn out(v: &TunnelView) -> proto::Tunnel {
         active_wan: o.active_wan.clone(),
         endpoint: o.endpoint,
         handshake: o.handshake,
+        up_since: o.up_since,
         rx: o.rx,
         tx: o.tx,
         stale: o.stale,

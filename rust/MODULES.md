@@ -90,14 +90,14 @@ HTTP/1.1 поверх unix-сокета, слушает ядро. Каждый �
  "wan":{…},"publicKey":"…","interface":{"addresses":["10.8.0.2/32"],"mtu":1280,"dns":[],"awg":{…}},
  "peer":{"publicKey":"…","endpoint":"vpn.example:51820","allowedIps":["0.0.0.0/0"]},
  "link":{"ndms":"OpkgTun3","kernel":"opkgtun3"},
- "state":"running","activeWan":"PPPoE0","endpoint":"203.0.113.5:51820","handshake":1797800000,
+ "state":"running","activeWan":"PPPoE0","endpoint":"203.0.113.5:51820","handshake":1797800000,"upSince":1797700000,
  "rx":0,"tx":0,"stale":false,
  "check":{"settings":{"enabled":true,"method":"warp","target":"","intervalSec":30,"failThreshold":3,"excludeColos":["DME"]},
   "state":"down","fails":4,"failingSince":1797799910,"target":"http://cp.cloudflare.com/cdn-cgi/trace",
   "last":{"at":1797800000,"ok":false,"latencyMs":41,"colo":"DME","loc":"RU","cause":"skipped_place","error":"выход в пропускаемом городе"}}}
 ```
 
-`state`: `stopped|starting|running|external|error` (при `error` — ещё `reason`); `external` — туннель выключен, но его интерфейс поднят не ядром. `stale` — сохранённая правка ещё не применена к системе. `activeWan`, `endpoint` и `handshake` (секунды Unix) — только когда известны, иначе ключа нет. `link` — `null`, пока объекта в системе нет. Секретов (`privateKey`, `presharedKey`) в ответе нет, и запросить их нельзя. `publicKey` верхнего уровня ядро вычисляет из `privateKey`: по нему модуль узнаёт, что его ключ занят другим туннелем. `wan` — `"auto"`, `{"iface":"<id NDMS>"}` или `{"tunnel":"t-…"}`. `createdBy` — имя модуля-создателя; у туннеля, созданного пользователем, ключа нет. Негодный или неизвестный id — 404.
+`state`: `stopped|starting|running|external|error` (при `error` — ещё `reason`); `external` — туннель выключен, но его интерфейс поднят не ядром. `stale` — сохранённая правка ещё не применена к системе. `activeWan`, `endpoint` и `handshake` (секунды Unix) — только когда известны, иначе ключа нет. `upSince` (секунды Unix) — с какого времени интерфейс на связи по счёту роутера: у `nativewg` — с рукопожатия, у `kernel` — с подъёма интерфейса; нет связи или роутер времени не дал — ключа нет. `link` — `null`, пока объекта в системе нет. Секретов (`privateKey`, `presharedKey`) в ответе нет, и запросить их нельзя. `publicKey` верхнего уровня ядро вычисляет из `privateKey`: по нему модуль узнаёт, что его ключ занят другим туннелем. `wan` — `"auto"`, `{"iface":"<id NDMS>"}` или `{"tunnel":"t-…"}`. `createdBy` — имя модуля-создателя; у туннеля, созданного пользователем, ключа нет. Негодный или неизвестный id — 404.
 
 `check` — проверка туннеля ядром, есть всегда:
 - `settings` — настройки из записи; `target` рядом с ними — адрес, по которому проверка идёт на деле (в `settings` он бывает пустым).

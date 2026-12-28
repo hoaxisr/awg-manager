@@ -167,6 +167,9 @@ pub struct Tunnel {
     /// Последнее рукопожатие, секунды Unix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handshake: Option<u64>,
+    /// С какого времени интерфейс на связи, секунды Unix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_since: Option<u64>,
     pub rx: u64,
     pub tx: u64,
     /// Правка не применена.
@@ -257,6 +260,7 @@ mod tests {
             active_wan: None,
             endpoint: None,
             handshake: None,
+            up_since: None,
             rx: 1,
             tx: 2,
             stale: true,

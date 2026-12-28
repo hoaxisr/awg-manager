@@ -117,6 +117,7 @@ fn rci_b14_out_of_order_list_dropped() {
 
 #[tokio::test]
 async fn rci_b14_layer_link_and_ctrl_are_independent() {
+    tokio::time::pause(); // момент хука `link` — сравнимый
     let mut st = listed_state(&one_iface());
     let base = st.map["Wireguard3"].clone();
     let step = |st: &mut State, h: Hook, f: &dyn Fn(&mut Iface)| {
@@ -126,16 +127,17 @@ async fn rci_b14_layer_link_and_ctrl_are_independent() {
         assert_eq!(st.map["Wireguard3"], want);
         assert!(!st.dirty());
     };
-    step(&mut st, layer("Wireguard3", "link", "running"), &|i| i.link_up = true);
+    step(&mut st, layer("Wireguard3", "link", "running"), &|i| (i.link_up, i.link_since) = (true, Some(Instant::now())));
     step(&mut st, layer("Wireguard3", "ctrl", "disabled"), &|i| i.state = "down".into());
     step(&mut st, layer("Wireguard3", "ctrl", "running"), &|i| i.state = "up".into());
-    step(&mut st, layer("Wireguard3", "link", "pending"), &|i| i.link_up = false);
+    step(&mut st, layer("Wireguard3", "link", "pending"), &|i| (i.link_up, i.link_since) = (false, None));
     step(&mut st, layer("Wireguard3", "conf", "disabled"), &|i| i.conf = "disabled".into());
     step(&mut st, layer("Wireguard3", "ipv4", "running"), &|i| i.ipv4 = "running".into());
     step(&mut st, layer("Wireguard3", "ipv6", "running"), &|_| {});
     assert_eq!(st.map["Wireguard3"].fetched_at, base.fetched_at);
 
     // Через задачу-владельца: хук виден в карте без нового списка.
+    tokio::time::resume();
     let f = fake(one_iface()).await;
     let d = TmpDir::new("ifaces");
     let ifs = f.ifaces(&d);
