@@ -233,6 +233,7 @@ dependencies = [
  "awgm-proto",
  "awgm-store",
  "axum",
+ "base64",
  "blake3",
  "libc",
  "serde",

@@ -10,6 +10,7 @@ workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 awgm-proto = { path = "../awgm-proto", features = ["start"] }
 awgm-store = { path = "../awgm-store" }
+base64 = "0.22"
 blake3 = { version = "1", default-features = false, features = ["pure"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
