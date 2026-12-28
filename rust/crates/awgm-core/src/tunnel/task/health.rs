@@ -10,6 +10,9 @@ impl Task {
         let snap = self.w.store.get();
         let Some(t) = snap.tunnels.get(&self.id) else { return };
         let up = t.link().is_some_and(|l| admin_up(t, map.get(l.ndms()), &self.dev(t)));
+        if !(up && t.enabled()) {
+            self.w.speed.halt(&self.id);
+        }
         // Правка ждёт холодного старта — туннель работает на прежнем сервере, о новом проба не скажет.
         // Проба ещё идёт — событие правки в пути, её снимет оно (`check_edited`).
         let waits = t.restart_pending() && self.prober.is_none();

@@ -118,6 +118,7 @@ impl Task {
                 let _ = reply.send(());
             }
             Event::Delete(reply) => {
+                self.w.speed.halt(&self.id);
                 let r = match t.backend() {
                     Backend::Kernel => kernel::remove(&self.w, &self.id).await,
                     Backend::NativeWg => native::remove(&self.w, &self.id).await,

@@ -98,7 +98,7 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
     // прошивки нужны только запуску.
     let kmod = Kmod::new(under(root, KMOD_DIR), under(root, "/sys/module"), under(root, "/proc"), None);
     let sys = (under(root, "/sys/class/net"), under(root, "/proc"));
-    let w = World { run: runner, ..World::system(ndms.clone(), store.clone(), kmod, sys, None, bus) };
+    let w = World { run: runner, ..World::system(ndms.clone(), store.clone(), kmod, sys, None, bus.clone(), Speed::new(root, bus)) };
     failed.extend(tunnel::uninstall::all(&w).await);
     match w.kmod.unload_idle(&w.sysfs, &*w.run).await {
         Ok(false) if w.kmod.loaded() => log::info("модуль ядра amneziawg занят и остался до перезагрузки"),

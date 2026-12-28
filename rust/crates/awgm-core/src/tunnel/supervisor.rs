@@ -180,6 +180,7 @@ mod tests {
     mod view;
     mod events;
     mod check;
+    mod speed;
 
     use harness::*;
     use super::*;

@@ -137,9 +137,7 @@ async fn tunnels_r21_edit_mtu_without_private_key() {
     x.go();
     x.sync().await;
     x.reset();
-    let i = x.rec_of(A).unwrap().interface().clone();
-    let e = InterfaceEdit { private_key: None, addresses: i.addresses, mtu: 1380, dns: i.dns, awg: i.awg };
-    x.t().edit(&id(A), TunnelEdit { interface: Some(e), ..TunnelEdit::default() }).await.unwrap();
+    x.t().edit(&id(A), mtu_edit(&x.rec_of(A).unwrap())).await.unwrap();
     x.sync().await;
     let t = x.rec_of(A).unwrap();
     assert_eq!((t.interface().private_key.as_str(), t.interface().mtu), (PRIV, 1380));
