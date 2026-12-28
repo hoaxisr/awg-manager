@@ -205,13 +205,17 @@ pub(in crate::tunnel) fn is_prefix(s: &str) -> bool {
     number(p).is_some_and(|p| p <= max)
 }
 
+/// Имя сервера или IPv4. `_` бывает в именах серверов и резолверу годится; NDMS имени не видит — только адрес.
+pub(in crate::tunnel) fn is_server(host: &str) -> bool {
+    host.parse::<Ipv4Addr>().is_ok() || is_hostname(&host.replace('_', "a"))
+}
+
 /// `host:port`: имя LDH, IPv4 или IPv6 в скобках; порт 1…65535.
 pub(in crate::tunnel) fn is_endpoint(s: &str) -> bool {
     let Some((host, port)) = s.rsplit_once(':') else { return false };
     let host_ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
         Some(v6) => v6.parse::<Ipv6Addr>().is_ok(),
-        // `_` бывает в именах серверов и резолверу годится; NDMS имени не видит — только адрес.
-        None => host.parse::<Ipv4Addr>().is_ok() || is_hostname(&host.replace('_', "a")),
+        None => is_server(host),
     };
     host_ok && number(port).is_some_and(|p| (1..=65535).contains(&p))
 }

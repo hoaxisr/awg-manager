@@ -34,8 +34,6 @@ vi.mock('$lib/stores/coreAuth', () => ({
 
 import Page from './+page.svelte';
 
-vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-
 const VIEW = {
 	port: 2222,
 	interfaces: ['Bridge0'],

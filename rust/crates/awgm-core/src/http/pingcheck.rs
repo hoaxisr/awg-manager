@@ -55,6 +55,10 @@ pub(super) async fn check_run(State(t): State<Tunnels>, Raw(b): Raw) -> Result<S
     Ok(StatusCode::ACCEPTED)
 }
 
+pub(super) fn not_running() -> ApiError {
+    ApiError::new(Code::TunnelNotRunning, "туннель не работает")
+}
+
 pub(super) async fn connectivity(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Response, ApiError> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -65,6 +69,6 @@ pub(super) async fn connectivity(State(t): State<Tunnels>, Path(s): Path<String>
         #[serde(skip_serializing_if = "String::is_empty")]
         reason: String,
     }
-    let o = t.connectivity(&id(&s)?).await?.ok_or_else(|| ApiError::new(Code::TunnelNotRunning, "туннель не работает"))?;
+    let o = t.connectivity(&id(&s)?).await?.ok_or_else(not_running)?;
     Ok(Json(Out { ok: o.ok, latency_ms: o.latency_ms, reason: o.error }).into_response())
 }

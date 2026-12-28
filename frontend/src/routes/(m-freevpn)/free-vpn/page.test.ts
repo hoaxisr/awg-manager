@@ -127,7 +127,6 @@ const SWITCH = 'Сменить сервер';
 beforeEach(() => {
 	vi.useFakeTimers();
 	vi.stubGlobal('fetch', vi.fn(fetchMock));
-	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 	server = {
 		state: { ...done, account: null, tunnelAccounts: [], owned: [], getWarp: idle },
 		targets: [],

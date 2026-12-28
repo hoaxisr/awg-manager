@@ -60,13 +60,6 @@ const cells = (row: HTMLElement) =>
 		.map((c) => c.textContent!.replace(/\s+/g, ' ').trim());
 const arrow = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
 
-vi.stubGlobal(
-	'ResizeObserver',
-	class {
-		observe() {}
-		disconnect() {}
-	},
-);
 afterEach(cleanup);
 
 describe('shoes rules table', () => {

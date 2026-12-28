@@ -6,14 +6,6 @@ import type { CoreTunnel, Group, Nodes } from './api';
 import { model, shoesState } from './fixtures.test-helper';
 import GroupsSection from './GroupsSection.svelte';
 
-vi.stubGlobal(
-	'ResizeObserver',
-	class {
-		observe() {}
-		disconnect() {}
-	},
-);
-
 const TUNNELS: CoreTunnel[] = [
 	{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' },
 	{ id: 't-2', name: 'Франкфурт', enabled: false, state: 'stopped' },

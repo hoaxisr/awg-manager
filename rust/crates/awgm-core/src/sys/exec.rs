@@ -1,4 +1,4 @@
-//! Внешние команды (`ip`, `awg`, `insmod`, `mount`, `nginx`): единственное место ядра, кроме ndmc
+//! Внешние команды (`ip`, `awg`, `insmod`, `mount`, `nginx`, `iperf3`): единственное место ядра, кроме ndmc
 //! (`ndms/token.rs`), процессов модулей (`module/sup.rs`), `awgm-fetch`
 //! (`module/install.rs`) и самого ядра под надзором (`run/`), которое запускает процессы
 //! (страж `rci_b5_ndmc_only_from_token`).
@@ -10,10 +10,12 @@
 use std::future::Future;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::pin::Pin;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::ChildStdout;
 use tokio::process::Command;
 
 pub const IP: &str = "/opt/sbin/ip";
@@ -85,8 +87,22 @@ impl Runner for SysRunner {
 }
 
 async fn exec(timeout: Duration, cmd: &Cmd) -> Result<Output, ExecError> {
+    let out = piped(Path::new(cmd.program), cmd, tokio::time::sleep(timeout), read_all).await?;
+    Ok(Output { stdout: String::from_utf8_lossy(&out).into_owned() })
+}
+
+/// Команда, чей вывод нужен по ходу работы: каждая строка stdout — в `line`. Запускается файл `bin`, а не
+/// `cmd.program`: он лежит под `--sys-root`. `cut` кончился раньше команды — она убита, итог — `Timeout`.
+pub async fn stream(bin: &Path, cmd: &Cmd, cut: impl Future<Output = ()>, line: impl FnMut(&str)) -> Result<(), ExecError> {
+    piped(bin, cmd, cut, |r| each_line(r, line)).await
+}
+
+async fn piped<T, R>(bin: &Path, cmd: &Cmd, cut: impl Future<Output = ()>, read: impl FnOnce(Option<ChildStdout>) -> R) -> Result<T, ExecError>
+where
+    R: Future<Output = Result<T, Fail>>,
+{
     let io = |source| ExecError::Spawn { program: cmd.program, source };
-    let mut child = Command::new(cmd.program)
+    let mut child = Command::new(bin)
         .args(&cmd.args)
         .stdin(if cmd.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
@@ -109,18 +125,22 @@ async fn exec(timeout: Duration, cmd: &Cmd) -> Result<Output, ExecError> {
     let wait = async { child.wait().await.map_err(Fail::Io) };
     // try_join: переполнение прерывает ожидание сразу — ребёнок, которого перестали
     // читать, встал бы на полной трубе до срока.
-    let all = async { tokio::try_join!(feed, read_all(stdout), read_all(stderr), wait) };
-    let r = tokio::time::timeout(timeout, all).await;
+    let all = async { tokio::try_join!(feed, read(stdout), read_all(stderr), wait) };
+    let r = tokio::select! {
+        biased;
+        r = all => Some(r),
+        () = cut => None,
+    };
     let (fed, out, err, status) = match r {
-        Ok(Ok(v)) => v,
+        Some(Ok(v)) => v,
         failed => {
             // SIGKILL и ожидание: ни процесса, ни зомби. Ошибка — процесс уже вышел сам.
             let _ = child.kill().await;
             return Err(match failed {
-                Err(_) => ExecError::Timeout { line: cmd.line() },
-                Ok(Err(Fail::TooLong)) => ExecError::TooLong { line: cmd.line() },
-                Ok(Err(Fail::Io(e))) => io(e),
-                Ok(Ok(_)) => unreachable!("разобрано выше"),
+                None => ExecError::Timeout { line: cmd.line() },
+                Some(Err(Fail::TooLong)) => ExecError::TooLong { line: cmd.line() },
+                Some(Err(Fail::Io(e))) => io(e),
+                Some(Ok(_)) => unreachable!("разобрано выше"),
             });
         }
     };
@@ -131,7 +151,7 @@ async fn exec(timeout: Duration, cmd: &Cmd) -> Result<Output, ExecError> {
     }
     // Код 0, но ввод не дошёл целиком (закрыл stdin раньше): применён неполный ввод — отказ.
     fed.map_err(io)?;
-    Ok(Output { stdout: String::from_utf8_lossy(&out).into_owned() })
+    Ok(out)
 }
 
 enum Fail {
@@ -148,6 +168,16 @@ async fn read_all(r: Option<impl AsyncRead + Unpin>) -> Result<Vec<u8>, Fail> {
         return Err(Fail::TooLong);
     }
     Ok(buf)
+}
+
+async fn each_line(r: Option<ChildStdout>, mut line: impl FnMut(&str)) -> Result<(), Fail> {
+    let Some(r) = r else { return Ok(()) };
+    let (mut r, mut buf) = (BufReader::new(r.take(OUTPUT_MAX + 1)), Vec::new());
+    while r.read_until(b'\n', &mut buf).await.map_err(Fail::Io)? > 0 {
+        line(String::from_utf8_lossy(&buf).trim_end());
+        buf.clear();
+    }
+    if r.get_ref().limit() == 0 { Err(Fail::TooLong) } else { Ok(()) }
 }
 
 /// Слова stdin (по пробелам и `=`, не короче `SECRET_MIN`) в тексте заменены на `REDACTED`.
@@ -291,7 +321,6 @@ mod recorder {
 mod tests {
     use super::*;
     use crate::testutil::TmpDir;
-    use std::path::Path;
 
     fn sh(script: &str, stdin: Option<&[u8]>) -> Cmd {
         Cmd { program: "sh", args: vec!["-c".into(), script.into()], stdin: stdin.map(<[u8]>::to_vec) }
@@ -369,6 +398,24 @@ mod tests {
         let pid = std::fs::read_to_string(&pidfile).expect("sh не успел записать pid за срок");
         // Убит и подобран: ни процесса, ни зомби.
         assert!(!Path::new(&format!("/proc/{}", pid.trim())).exists(), "pid {pid} жив");
+    }
+
+    // Мутации: строка отдана с `\n`; хвост без него потерян; предел вывода не проверен; код выхода не проверен.
+    #[tokio::test]
+    async fn exec_stream_gives_lines_and_refuses_flood() {
+        let run = async |script: &str| {
+            let (cmd, mut got) = (sh(script, None), Vec::new());
+            let r = stream(Path::new("sh"), &cmd, tokio::time::sleep(EXEC_TIMEOUT), |l| got.push(l.to_owned())).await;
+            (r, got)
+        };
+        let (r, got) = run("printf 'a\n\\377\nend'").await;
+        r.unwrap();
+        assert_eq!(got, ["a", "\u{fffd}", "end"]);
+        let (r, got) = run("echo a; echo boom >&2; exit 3").await;
+        assert!(matches!(&r, Err(ExecError::Failed { code: 3, stderr, .. }) if stderr == "boom"), "{r:?}");
+        assert_eq!(got, ["a"]);
+        let (r, _) = run("yes").await;
+        assert!(matches!(r, Err(ExecError::TooLong { .. })), "{r:?}");
     }
 
     #[tokio::test]

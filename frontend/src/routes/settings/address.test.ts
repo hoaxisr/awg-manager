@@ -24,13 +24,6 @@ vi.mock('$lib/stores/coreAuth', () => ({
 
 import Page from './+page.svelte';
 
-class ResizeObserverStub {
-	observe() {}
-	unobserve() {}
-	disconnect() {}
-}
-vi.stubGlobal('ResizeObserver', ResizeObserverStub);
-
 const VIEW = {
 	port: 2222,
 	interfaces: ['Bridge0'],
@@ -94,8 +87,6 @@ beforeEach(() => {
 afterEach(() => {
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
-	// unstubAllGlobals снимает и заглушку из начала файла.
-	vi.stubGlobal('ResizeObserver', ResizeObserverStub);
 });
 
 describe('«Адрес панели»', () => {

@@ -32,8 +32,6 @@ vi.mock('$lib/utils/vpnlink', () => ({
 import { handOver } from '$lib/utils/confFile';
 import Page from './+page.svelte';
 
-vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-
 const CONF = '[Interface]\nPrivateKey = k';
 const system = (nativewg: boolean, kernel: boolean) => ({ backends: { nativewg, kernel: { available: kernel } } });
 
