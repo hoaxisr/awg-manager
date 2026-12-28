@@ -202,7 +202,14 @@
 	.language {
 		display: flex;
 		justify-content: flex-end;
-		margin-bottom: 0.5rem;
+		margin: -1.25rem -1.25rem 0.5rem 0;
+	}
+
+	/* На узком экране переключатель во всю ширину: сдвиг вправо вывел бы его за край полей. */
+	@media (max-width: 640px) {
+		.language {
+			margin-right: 0;
+		}
 	}
 
 	.stack {

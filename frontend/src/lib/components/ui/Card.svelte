@@ -81,6 +81,6 @@
 
   .pad-none .card-body { padding: 0; }
   .pad-sm .card-body { padding: 0.625rem; }
-  .pad-md .card-body { padding: 1rem; }
-  .pad-lg .card-body { padding: 1.5rem; }
+  .pad-md .card-body { padding: 2rem; }
+  .pad-lg .card-body { padding: 2.5rem; }
 </style>
