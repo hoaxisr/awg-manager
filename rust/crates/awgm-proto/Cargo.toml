@@ -15,12 +15,14 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 [features]
 # Каркас модуля (`module`, `start`, `fail`, `body`, `routes`, `invalidate`): нужен модулям, ядру и `awgm-fetch` — нет.
 start = ["dep:axum", "tokio/signal", "tokio/macros"]
+# Асинхронный запуск `awgm-fetch request` (`fetch::client`): нужен модулям с HTTPS-запросами.
+client = ["tokio/process", "tokio/time", "tokio/macros"]
 # Харнесс тестов модулей: `cfg(test)` чужого крейта не действует. `FakeCore` — сервер `core.sock`.
 testkit = ["hyper/server"]
 
 [dev-dependencies]
-# Сам себе с features: тесты `take_lines`, `core` и `start` идут в обычном гейте.
-awgm-proto = { path = ".", features = ["testkit", "start"] }
+# Сам себе с features: тесты `take_lines`, `core`, `start` и сборка `client` идут в обычном гейте.
+awgm-proto = { path = ".", features = ["testkit", "start", "client"] }
 awgm-devkit = { path = "../awgm-devkit", features = ["rig"] }
 tokio = { version = "1", features = ["macros"] }
 tower = { version = "0.5", features = ["util"] }

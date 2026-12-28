@@ -1,12 +1,22 @@
-//! Процесс `awgm-fetch`.
+//! Клиент `awgm-fetch request` против подставного процесса: нет поиска по PATH, причина отказа — из
+//! stderr, остановка снимает процесс сразу.
 
-use super::*;
+use std::path::PathBuf;
 
-// B60: `FetchClient` через `tokio::process` + `select!`,
-// нет поиска по PATH, причина сетевого отказа берётся из stderr, отмена снимает процесс сразу.
+use awgm_devkit::{TmpDir, executable, pipe_line, within};
+use awgm_proto::fetch::client::{FetchClient, FetchError, FetchRequest};
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+fn write_script(dir: &TmpDir, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    executable(&path, body);
+    path
+}
+
 #[tokio::test]
-async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
-    let dir = TmpDir::new("freevpn-fetch");
+async fn request_reason_and_cancel() {
+    let dir = TmpDir::new("fetch-client");
 
     let none_client = FetchClient::new(None, None);
     assert!(!none_client.is_available());
@@ -35,7 +45,7 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
     let e = c10
         .request(FetchRequest {
             method: "POST",
-            url: "https://api.devices.cloudflare.com/v0a4005/reg",
+            url: "https://example.invalid/reg",
             headers: &[],
             body: "{}",
             route: None,
@@ -60,7 +70,7 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
     let e14 = c14
         .request(FetchRequest {
             method: "GET",
-            url: "https://api.devices.cloudflare.com/v0a4005/reg",
+            url: "https://example.invalid/reg",
             headers: &[],
             body: "",
             route: None,
@@ -82,7 +92,7 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
     let e2 = c2
         .request(FetchRequest {
             method: "GET",
-            url: "https://api.devices.cloudflare.com/v0a4005/reg",
+            url: "https://example.invalid/reg",
             headers: &[],
             body: "",
             route: None,
@@ -104,7 +114,7 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
     let (status, hdrs, body) = c_ok
         .request(FetchRequest {
             method: "POST",
-            url: "https://api.devices.cloudflare.com/v0a4005/reg",
+            url: "https://example.invalid/reg",
             headers: &[("Accept", "application/json")],
             body: r#"{"key":"abc"}"#,
             route: Some(&route),
@@ -135,7 +145,7 @@ async fn fetch_items_18_19_21_tokio_process_stderr_reason_and_cancel() {
         c_slow
             .request(FetchRequest {
                 method: "GET",
-                url: "https://api.devices.cloudflare.com/v0a4005/reg",
+                url: "https://example.invalid/reg",
                 headers: &[],
                 body: "",
                 route: None,

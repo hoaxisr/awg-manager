@@ -1,6 +1,11 @@
 //! Путь запроса: интерфейс и DNS.
 
-use super::*;
+use std::net::IpAddr;
+
+use serde::{Deserialize, Serialize};
+
+const MAX_INTERFACE_BYTES: usize = 15;
+pub const MAX_DNS_SERVERS: usize = 8;
 
 /// Пара `(interface, dns)` для исходящих HTTPS-запросов через выделенный интерфейс (MODULES.md §8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

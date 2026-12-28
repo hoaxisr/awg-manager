@@ -6,29 +6,24 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use awgm_proto::fetch::{
-    self, DEFAULT_MAX_RESPONSE, DEFAULT_TIMEOUT_SEC, HttpRequest, HttpResponseHead,
-};
-use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{Mutex, watch};
 
-mod route;
-pub use route::{FetchRoute, validate_dns_servers, validate_interface_name, validate_interface_route};
+use super::{self as fetch, DEFAULT_MAX_RESPONSE, DEFAULT_TIMEOUT_SEC, HttpRequest, HttpResponseHead};
+pub use super::route::{
+    FetchRoute, MAX_DNS_SERVERS, validate_dns_servers, validate_interface_name, validate_interface_route,
+};
 
 const PARENT_TIMEOUT_GRACE_SEC: u64 = 10;
 const MAX_HEAD_BYTES: usize = 64 << 10;
 const MAX_STDERR_BYTES: usize = 4096;
 const MAX_REASON_CHARS: usize = 256;
-const MAX_INTERFACE_BYTES: usize = 15;
-pub const MAX_DNS_SERVERS: usize = 8;
 
 /// Ошибка выполнения HTTPS-запроса через `awgm-fetch`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +37,7 @@ pub enum FetchError {
 }
 
 impl FetchError {
-    /// Допустим ли переход на запасной хост Cloudflare при этой ошибке.
+    /// Сбой связи: стоит ли пробовать запасной хост.
     pub fn is_retryable(&self) -> bool {
         matches!(self, Self::Network(_) | Self::Tls(_))
     }
@@ -250,11 +245,11 @@ impl FetchClient {
     }
 
     /// Ждёт остановки модуля.
-    pub(crate) async fn stopped(&self) {
+    pub async fn stopped(&self) {
         wait_stopped(&mut self.stop.clone()).await;
     }
 
-    pub(crate) fn is_stopped(&self) -> bool {
+    pub fn is_stopped(&self) -> bool {
         self.stop.as_ref().is_some_and(|rx| *rx.borrow())
     }
 }
