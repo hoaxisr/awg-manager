@@ -65,6 +65,7 @@ describe('открыть доступ', () => {
 		[new ApiError('conflict', 'занято', 409, { reason: 'foreign' }), 'Имя «awgm» уже занято на роутере. Введите другое.'],
 		[new ApiError('conflict', 'занято', 409, { holder: 'vless' }), 'Имя «awgm» занято компонентом ««vless»». Введите другое.'],
 		[new ApiError('invalid_body', 'недопустимо', 400), 'Это имя занято прошивкой. Введите другое.'],
+		[new ApiError('conflict', 'занято', 409, { reason: 'panel' }), 'Панель уже открыта по другому имени. Закройте окно: адрес появится на странице.'],
 	])('a refusal of the name stays at the field until it is edited', async (error, text) => {
 		show(names());
 		await fireEvent.click(screen.getByRole('button', { name: 'Открыть доступ' }));
@@ -75,6 +76,27 @@ describe('открыть доступ', () => {
 		expect(dialog().queryByText(/Не выполнено/)).toBeNull();
 		await fireEvent.input(field(), { target: { value: 'awgm2' } });
 		expect(dialog().queryByText(text)).toBeNull();
+	});
+
+	it('Enter sends the name, but not a bad one', async () => {
+		show(names());
+		await fireEvent.click(screen.getByRole('button', { name: 'Открыть доступ' }));
+		const form = field().closest('form')!;
+		await fireEvent.input(field(), { target: { value: '-a' } });
+		await fireEvent.submit(form);
+		expect(api.openPanel).not.toHaveBeenCalled();
+		await fireEvent.input(field(), { target: { value: 'home' } });
+		await fireEvent.submit(form);
+		await settled();
+		expect(api.openPanel.mock.calls).toEqual([['home']]);
+		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+
+	it('shows no half of an address when the router stops answering', async () => {
+		const { rerender } = show(names());
+		await fireEvent.click(screen.getByRole('button', { name: 'Открыть доступ' }));
+		await rerender({ names: names({ keendns: { configured: false }, error: 'роутер не отвечает' }) });
+		expect(dialog().queryByText(/https:/)).toBeNull();
 	});
 
 	it('any other refusal is shown in the dialog', async () => {
@@ -105,6 +127,14 @@ describe('состояние', () => {
 		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 
+	it('the question goes away with the name and does not come back by itself', async () => {
+		const { rerender } = show(own());
+		await fireEvent.click(screen.getByRole('button', { name: 'Отключить' }));
+		await rerender({ names: names() });
+		await rerender({ names: own() });
+		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+
 	it('warns when disconnecting the address of this page', async () => {
 		show(own({ fqdn: location.hostname.toUpperCase() }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Отключить' }));
@@ -118,9 +148,10 @@ describe('состояние', () => {
 
 	it('without a KeenDNS name there is nothing to open, but an open name can be removed', () => {
 		const none = { configured: false };
-		const { unmount } = show(names({ keendns: none }));
+		const { unmount } = show(names({ keendns: none, foreign: [{ name: 'panel', upstream: 'http://192.168.1.1:2222' }] }));
 		expect(screen.getByText('У роутера нет имени KeenDNS')).toBeTruthy();
 		expect(screen.queryByRole('button')).toBeNull();
+		expect(screen.queryByRole('link')).toBeNull();
 		unmount();
 		show({ ...own({ fqdn: undefined, state: 'not_applied', reason: 'KeenDNS не настроен' }), keendns: none });
 		expect(cells()).toEqual(['awgm', 'Не работает', 'Отключить']);

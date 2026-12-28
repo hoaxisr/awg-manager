@@ -31,6 +31,10 @@
 
 	let ask = $state<'open' | 'disconnect' | null>(null);
 	const close = () => (ask = null);
+	// Имя сняли в другой вкладке: заведут снова — вопрос сам не всплывёт.
+	$effect(() => {
+		if (!panel && ask === 'disconnect') close();
+	});
 </script>
 
 {#snippet link(address: string)}
@@ -80,7 +84,7 @@
 {/if}
 
 {#if ask === 'open'}
-	<OpenPanelModal domain={names.keendns.name ?? ''} {component} {reload} onClose={close} />
+	<OpenPanelModal domain={names.keendns.name} {component} {reload} onClose={close} />
 {:else if ask === 'disconnect' && panel}
 	<DisconnectModal
 		title={m.extaccess_disconnect_title({ address: host })}

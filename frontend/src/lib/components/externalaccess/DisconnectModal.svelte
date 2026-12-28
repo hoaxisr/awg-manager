@@ -4,7 +4,7 @@
 	import { SaveError } from '$lib/components/layout';
 	import { ConfirmModal } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
-	import { Request } from '$lib/utils/request.svelte';
+	import { AccessRequest } from './accessRequest.svelte';
 
 	interface Props {
 		title: string;
@@ -19,14 +19,7 @@
 
 	let { title, message, confirmLabel, children, send, reload, onClose }: Props = $props();
 
-	const request = new Request();
-
-	async function confirm(): Promise<void> {
-		if (request.busy) return;
-		const done = await request.run(send);
-		await reload();
-		if (done) onClose();
-	}
+	const request = new AccessRequest(() => reload(), () => onClose());
 </script>
 
 <ConfirmModal
@@ -35,10 +28,8 @@
 	{message}
 	confirmLabel={confirmLabel ?? m.extaccess_disconnect()}
 	busy={request.busy}
-	onConfirm={confirm}
-	onClose={() => {
-		if (!request.busy) onClose();
-	}}
+	onConfirm={() => request.send(send)}
+	onClose={request.close}
 >
 	{@render children?.()}
 	<SaveError title={m.failure_not_done()} error={request.error} />

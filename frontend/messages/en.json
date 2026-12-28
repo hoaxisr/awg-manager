@@ -1426,6 +1426,7 @@
 	"extaccess_panel_err_reserved": "This name is reserved by the firmware. Enter another one.",
 	"extaccess_panel_err_taken": "The name “{name}” is already taken on the router. Enter another one.",
 	"extaccess_panel_err_held": "The name “{name}” is taken by the component “{component}”. Enter another one.",
+	"extaccess_panel_err_opened": "The panel is already open under another name. Close this window: the address will appear on the page.",
 	"extaccess_panel_reason_foreign": "The name “{name}” is already taken on the router. Disconnect access and open it with another name.",
 	"extaccess_panel_disconnect_text": "The panel will no longer open from the internet by this name. It stays available in the home network.",
 	"extaccess_panel_here_title": "You opened the panel by this address",

@@ -12,11 +12,8 @@ export function portReason(reason: string): string {
 	return sentence(reason);
 }
 
-export function panelReason(name: string, reason: string): string {
-	return reason === FOREIGN ? m.extaccess_panel_reason_foreign({ name }) : sentence(reason);
-}
+const nameReason = (foreign: (of: { name: string }) => string) => (name: string, reason: string) =>
+	reason === FOREIGN ? foreign({ name }) : sentence(reason);
 
-export function publicationReason(name: string, reason: string): string {
-	if (reason === FOREIGN) return m.extaccess_reason_foreign({ name });
-	return sentence(reason);
-}
+export const panelReason = nameReason(m.extaccess_panel_reason_foreign);
+export const publicationReason = nameReason(m.extaccess_reason_foreign);
