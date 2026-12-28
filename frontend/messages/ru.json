@@ -1731,5 +1731,12 @@
 	"logs_load_error": "Журнал не загрузился",
 	"logs_clear_title": "Очистить журнал?",
 	"logs_clear_text": "Записи пропадут у всех, кто открыл панель. Вернуть их нельзя.",
-	"logs_clear_failed": "Журнал не очищен"
+	"logs_clear_failed": "Журнал не очищен",
+	"router_save_busy": "Настройки роутера сохраняются",
+	"router_save_failed": "Не сохранено",
+	"router_save_title": "Настройки роутера не сохранены",
+	"router_save_text": "Сейчас всё работает, но после перезагрузки роутера последние изменения пропадут.",
+	"router_save_reason": "Причина: {error}",
+	"router_save_retry": "Сохранить ещё раз",
+	"router_save_retry_failed": "Не удалось начать сохранение"
 }

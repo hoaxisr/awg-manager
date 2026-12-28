@@ -381,6 +381,8 @@ pub(crate) async fn serve_with(
     tunnel::events::spawn(w.store.subscribe(), w.bus.clone());
     tokio::spawn(journal::journal().stream(w.bus.clone()));
     let (ndms, store, proc) = (w.ndms.clone(), w.store.clone(), w.proc.clone());
+    let saver = ndms.saver().clone();
+    tokio::spawn(http::save_stream(saver.status(), bus.clone()));
     let access = Access::open(env.paths.run.join(AUTH_FILE), files, ndms.clone(), store.clone(), bus.clone(), boot_secs);
     let tunnels = supervisor::spawn(w.clone(), hooks, env.rand, unix_now);
     let reader_end = running.reader_end();
@@ -414,7 +416,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), journal: journal::journal(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, run: run.into() };
+            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), journal: journal::journal(), saver, tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, run: run.into() };
             // Раньше ответа панели: кому она ответила, тот вправе считать ядро готовым и не ждать в `status`.
             drop(env.starting);
             notify::send(Notice::Ready);

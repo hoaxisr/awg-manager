@@ -324,7 +324,6 @@ impl Saver {
         *self.closed.borrow()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "потребитель — P4 (статус сохранения в UI)"))]
     pub fn status(&self) -> watch::Receiver<SaveStatus> {
         self.status.clone()
     }

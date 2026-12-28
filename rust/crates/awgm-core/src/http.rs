@@ -53,12 +53,14 @@ mod modules;
 mod open_body;
 mod pingcheck;
 mod restart;
+mod router_save;
 mod system;
 
 use modules::modules_list;
 pub use system::System;
 pub use gate::gated;
 pub use restart::Restart;
+pub use router_save::stream as save_stream;
 pub(crate) use gate::stopping;
 pub(crate) use reply::{ApiError, Raw, body, param, id};
 pub(crate) use tunnels::{out, tunnel_json};
@@ -83,6 +85,7 @@ use crate::module::publications::{Overview, Publications};
 #[cfg(test)]
 use crate::ndms::firmware::Release;
 use crate::module::{ActionError, Modules, proxy};
+use crate::ndms::save::Saver;
 use crate::tunnel::observe::State as TunnelState;
 use crate::sys::stats::{self, Stats};
 use crate::tunnel::parse;
@@ -96,6 +99,7 @@ pub struct App {
     pub stats: Stats,
     pub traffic: Traffic,
     pub journal: &'static Journal,
+    pub saver: Saver,
     pub tunnels: Tunnels,
     pub modules: Modules,
     pub exclusive: Exclusive,
@@ -143,6 +147,7 @@ pub fn router(app: App) -> Router {
         .route("/api/system", get(system::system))
         .route("/api/system/stats", get(stats::get_view))
         .route("/api/system/restart", post(restart::restart))
+        .route("/api/router/save", get(router_save::view).post(router_save::save))
         .route("/api/traffic", get(traffic::get_view))
         .route("/api/logs", get(logs::read).delete(logs::clear))
         .route("/api/wan", get(|State(t): State<Tunnels>| async move { Json(t.wan_list().await) }))
@@ -206,6 +211,7 @@ mod tests {
     mod listen;
     mod logs;
     mod modules;
+    mod router_save;
 
     use super::*;
     use crate::testutil::{status_text, tunnel_interface};

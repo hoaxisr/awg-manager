@@ -1681,5 +1681,12 @@
 	"logs_load_error": "Could not load the log",
 	"logs_clear_title": "Clear the log?",
 	"logs_clear_text": "The records will be gone for everyone who has the panel open. They cannot be restored.",
-	"logs_clear_failed": "The log was not cleared"
+	"logs_clear_failed": "The log was not cleared",
+	"router_save_busy": "Saving the router settings",
+	"router_save_failed": "Not saved",
+	"router_save_title": "The router settings are not saved",
+	"router_save_text": "Everything works for now, but the latest changes will be lost when the router restarts.",
+	"router_save_reason": "Reason: {error}",
+	"router_save_retry": "Save again",
+	"router_save_retry_failed": "Could not start saving"
 }
