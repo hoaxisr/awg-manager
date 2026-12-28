@@ -18,6 +18,7 @@ pub mod fetch;
 pub mod hop;
 #[cfg(feature = "start")]
 pub mod invalidate;
+mod lenient;
 pub mod log;
 pub mod manifest;
 #[cfg(feature = "start")]
