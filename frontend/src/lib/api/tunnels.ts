@@ -210,10 +210,10 @@ export const testConnectivity = (id: string) =>
 export const checks = () => coreFetch<{ id: string; check: TunnelCheck }[]>('/api/pingcheck');
 /** Без id — все; итога не ждёт. */
 export const checkNow = (id?: string) => coreFetch<void>('/api/pingcheck/run', { method: 'POST', body: { id } });
-/** Без `id` — всех туннелей. */
-export const getCheckLog = (id?: string, after = 0) =>
+/** Без `id` — всех туннелей; `last` — сколько последних у каждого. */
+export const getCheckLog = (id?: string, after = 0, last?: number) =>
 	coreFetch<{ entries: CheckEntry[]; next: number }>(
-		`/api/pingcheck/log?${id === undefined ? '' : `id=${encodeURIComponent(id)}&`}after=${after}`,
+		`/api/pingcheck/log?${id === undefined ? '' : `id=${encodeURIComponent(id)}&`}after=${after}${last === undefined ? '' : `&last=${last}`}`,
 	);
 export const clearCheckLog = (id: string) =>
 	coreFetch<void>(`/api/pingcheck/log?id=${encodeURIComponent(id)}`, { method: 'DELETE' });

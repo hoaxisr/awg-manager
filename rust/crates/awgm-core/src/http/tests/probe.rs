@@ -71,8 +71,11 @@ async fn log_after_returns_newer_only() {
     // Номер прошлого запуска ядра — журнал целиком, а `next` — уже этого.
     let v = x.log(&format!("?after={}", next + 100)).await;
     assert_eq!((v["entries"].as_array().unwrap().len(), v["next"].as_u64()), (2, Some(next + 1)));
-    let (s, v) = x.call("GET", "/api/pingcheck/log?after=x", None).await;
-    assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_body")));
+    assert_eq!(x.log("?last=1").await["entries"].as_array().unwrap().len(), 1);
+    for q in ["after=x", "last=-1"] {
+        let (s, v) = x.call("GET", &format!("/api/pingcheck/log?{q}"), None).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_body")), "{q}");
+    }
     // Чужой и негодный id журнал не трогают. Мутация: негодный — как без id → красный.
     assert_eq!(x.call("DELETE", "/api/pingcheck/log?id=t-zzzzzz", None).await.0, StatusCode::NO_CONTENT);
     assert_ne!(x.call("DELETE", "/api/pingcheck/log?id=x", None).await.0, StatusCode::NO_CONTENT);

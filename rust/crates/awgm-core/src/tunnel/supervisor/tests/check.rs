@@ -43,10 +43,10 @@ async fn deleted_tunnel_forgotten() {
     // Опущенный даёт запись журнала.
     p.answer(Duration::ZERO, None);
     x.t().edit(&id(A), TunnelEdit { check: Some(CheckEdit { interval_sec: Some(60), ..CheckEdit::default() }), ..TunnelEdit::default() }).await.unwrap();
-    until(|| !x.w.checks.log(None, 0).0.is_empty()).await;
+    until(|| !x.w.checks.log(None, 0, usize::MAX).0.is_empty()).await;
     assert!(x.w.checks.view(&id(A)).is_some());
     x.t().delete(&id(A)).await.unwrap();
-    assert_eq!((x.w.checks.view(&id(A)), x.w.checks.log(None, 0).0), (None, vec![]));
+    assert_eq!((x.w.checks.view(&id(A)), x.w.checks.log(None, 0, usize::MAX).0), (None, vec![]));
     tokio::time::sleep(Duration::from_secs(120)).await;
     assert_eq!((p.count(), x.w.checks.view(&id(A))), (2, None));
 }
@@ -61,7 +61,7 @@ async fn view_check_is_of_the_record() {
         // Висящая проба — по прежнему ответу; новая — с правкой периода.
         let period = |n| TunnelEdit { check: Some(CheckEdit { interval_sec: Some(n), ..CheckEdit::default() }), ..TunnelEdit::default() };
         x.t().edit(&id(A), period(50)).await.unwrap();
-        until(|| x.w.checks.log(None, 0).0.len() == 1).await;
+        until(|| x.w.checks.log(None, 0, usize::MAX).0.len() == 1).await;
         let v = x.t().view(&id(A)).await.unwrap();
         assert_eq!((v.check.state, v.check.last.is_some()), (CheckState::Waiting, true));
         let peer = v.tunnel.peer().clone();

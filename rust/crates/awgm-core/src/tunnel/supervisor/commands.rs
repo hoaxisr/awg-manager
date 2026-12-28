@@ -210,8 +210,8 @@ impl Tunnels {
     }
 
     /// Журнал проверок: записи новее `after` и номер последней.
-    pub fn check_log(&self, id: Option<&TunnelId>, after: u64) -> (Vec<LogEntry>, u64) {
-        self.x.w.checks.log(id, after)
+    pub fn check_log(&self, id: Option<&TunnelId>, after: u64, last: usize) -> (Vec<LogEntry>, u64) {
+        self.x.w.checks.log(id, after, last)
     }
 
     /// `None` — всех туннелей.

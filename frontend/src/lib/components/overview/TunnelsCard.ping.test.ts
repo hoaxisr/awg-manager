@@ -80,7 +80,7 @@ it('один запрос на все туннели, дальше поток; �
 	await tick();
 	expect(ping('отвечает').bars).toBe(2);
 	expect(ping('молчит').bars).toBe(1);
-	expect(log.mock.calls).toEqual([[]]);
+	expect(log.mock.calls).toEqual([[undefined, 0, 40]]);
 	unmount();
 	expect(fakeStream.size()).toBe(0);
 });
