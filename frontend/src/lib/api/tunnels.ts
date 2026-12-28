@@ -193,7 +193,10 @@ export interface SystemInfo {
 /** Предел тела запроса у ядра (`BODY_MAX` в http.rs). */
 export const BODY_MAX = 2 * 1024 * 1024;
 
-const one = (id: string, sub = '') => `/api/tunnels/${encodeURIComponent(id)}${sub}`;
+/** Чей туннель пробуют и меряют: свой ядра или роутера (`routerTunnels.ts`). */
+export type TunnelOwner = 'tunnels' | 'router-tunnels';
+
+const one = (id: string, sub = '', owner: TunnelOwner = 'tunnels') => `/api/${owner}/${encodeURIComponent(id)}${sub}`;
 
 export const list = () => coreFetch<Tunnel[]>('/api/tunnels');
 export const get = (id: string) => coreFetch<Tunnel>(one(id));
@@ -205,8 +208,8 @@ export const stop = (id: string) => coreFetch<void>(one(id, '/stop'), { method: 
 export const restart = (id: string) => coreFetch<void>(one(id, '/restart'), { method: 'POST' });
 /** Файл `.conf` — с закрытыми ключами. */
 export const exportConf = (id: string) => coreFetch<{ conf: string }>(one(id, '/conf'), { method: 'POST' });
-export const testConnectivity = (id: string) =>
-	coreFetch<{ ok: boolean; latencyMs?: number; reason?: string }>(one(id, '/test/connectivity'), { method: 'POST' });
+export const testConnectivity = (id: string, owner?: TunnelOwner) =>
+	coreFetch<{ ok: boolean; latencyMs?: number; reason?: string }>(one(id, '/test/connectivity', owner), { method: 'POST' });
 export const checks = () => coreFetch<{ id: string; check: TunnelCheck }[]>('/api/pingcheck');
 /** Без id — все; итога не ждёт. */
 export const checkNow = (id?: string) => coreFetch<void>('/api/pingcheck/run', { method: 'POST', body: { id } });

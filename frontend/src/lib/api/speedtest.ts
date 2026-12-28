@@ -1,5 +1,6 @@
 // Замер скорости туннеля: тела — rust/crates/awgm-core/src/tunnel/speed.rs.
 import { coreFetch } from '$lib/api/core';
+import type { TunnelOwner } from '$lib/api/tunnels';
 
 export type Direction = 'download' | 'upload';
 
@@ -30,7 +31,7 @@ export type SpeedEvent = SpeedProgress | ({ id: string; direction: Direction; do
 /** `available` — на роутере есть `iperf3`. */
 export const getSpeedtest = () => coreFetch<{ available: boolean; running?: SpeedProgress }>('/api/speedtest');
 /** Итога не ждёт: он придёт потоком. */
-export const startSpeedtest = (id: string, server: SpeedServer, direction: Direction) =>
-	coreFetch<void>(`/api/tunnels/${encodeURIComponent(id)}/test/speed`, { method: 'POST', body: { ...server, direction } });
+export const startSpeedtest = (id: string, server: SpeedServer, direction: Direction, owner: TunnelOwner = 'tunnels') =>
+	coreFetch<void>(`/api/${owner}/${encodeURIComponent(id)}/test/speed`, { method: 'POST', body: { ...server, direction } });
 /** Ответ — когда замер уже прерван. */
 export const cancelSpeedtest = () => coreFetch<void>('/api/speedtest', { method: 'DELETE' });

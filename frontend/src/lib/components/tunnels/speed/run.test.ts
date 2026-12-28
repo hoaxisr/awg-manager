@@ -33,7 +33,8 @@ describe('SpeedRun', () => {
 	it('задержка, приём, отдача; чужие события мимо', async () => {
 		const { run, over } = await started();
 		expect(run.latency).toBe(41);
-		expect(h.start).toHaveBeenLastCalledWith('t1', SERVER, 'download');
+		expect(h.ping).toHaveBeenLastCalledWith('t1', 'tunnels');
+		expect(h.start).toHaveBeenLastCalledWith('t1', SERVER, 'download', 'tunnels');
 		speed({ direction: 'download', second: 1, mbps: 50 });
 		speed({ id: 't2', direction: 'download', second: 1, mbps: 7 });
 		speed({ direction: 'upload', second: 1, mbps: 7 });
@@ -45,6 +46,13 @@ describe('SpeedRun', () => {
 		expect(run.rates).toEqual({ download: 91.2, upload: 14 });
 		expect(run.phase).toBe('idle');
 		expect(run.finishedAt).not.toBeNull();
+	});
+
+	it('туннель роутера: проба и замер — по его адресам', async () => {
+		const run = new SpeedRun('Wireguard3', 'router-tunnels');
+		void run.start(SERVER);
+		await vi.waitFor(() => expect(h.start).toHaveBeenLastCalledWith('Wireguard3', SERVER, 'download', 'router-tunnels'));
+		expect(h.ping).toHaveBeenLastCalledWith('Wireguard3', 'router-tunnels');
 	});
 
 	it('нет ответа на проверку связи — скорость всё равно меряется', async () => {

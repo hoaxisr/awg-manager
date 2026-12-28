@@ -2,7 +2,7 @@
 import * as api from '$lib/api/speedtest';
 import type { Direction, SpeedEnd, SpeedEvent, SpeedServer } from '$lib/api/speedtest';
 import { onStream } from '$lib/api/events';
-import { testConnectivity } from '$lib/api/tunnels';
+import { testConnectivity, type TunnelOwner } from '$lib/api/tunnels';
 import { m } from '$lib/i18n';
 
 export class SpeedRun {
@@ -14,12 +14,14 @@ export class SpeedRun {
 	error = $state.raw<unknown>(null);
 	finishedAt = $state.raw<Date | null>(null);
 	#id: string;
+	#owner: TunnelOwner;
 	#stopped = false;
 	#posted: Promise<void> | null = null;
 	#end: ((end: SpeedEnd) => void) | null = null;
 
-	constructor(id: string) {
+	constructor(id: string, owner: TunnelOwner = 'tunnels') {
 		this.#id = id;
+		this.#owner = owner;
 	}
 
 	/** Возвращает остановку: вместе с окном кончается и замер. */
@@ -60,7 +62,7 @@ export class SpeedRun {
 		this.finishedAt = null;
 		try {
 			this.phase = 'ping';
-			this.latency = (await testConnectivity(this.#id)).latencyMs;
+			this.latency = (await testConnectivity(this.#id, this.#owner)).latencyMs;
 			for (const direction of ['download', 'upload'] as const) {
 				if (this.#stopped) return;
 				this.phase = direction;
@@ -82,7 +84,7 @@ export class SpeedRun {
 		return new Promise<SpeedEnd>((resolve, reject) => {
 			// Раньше запроса: итог может обогнать ответ на него.
 			this.#end = resolve;
-			this.#posted = api.startSpeedtest(this.#id, server, direction);
+			this.#posted = api.startSpeedtest(this.#id, server, direction, this.#owner);
 			this.#posted.catch(reject);
 		}).finally(() => (this.#end = null));
 	}
