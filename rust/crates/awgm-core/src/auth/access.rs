@@ -1,6 +1,5 @@
 //! Вход паролем, выход, ключ API и настройки входа (B1–B7, Q6): то, что стоит за ручками HTTP.
 
-use std::convert::Infallible;
 use std::fmt::Display;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -8,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use awgm_proto::error::Code;
-use awgm_store::{Changed, StoreHandle, UpdateError};
+use awgm_store::StoreHandle;
 use serde::{Deserialize, Deserializer, Serialize};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -20,11 +19,12 @@ use super::router::{self, RouterVerdict};
 use super::session::{Method, Sessions, Who};
 use super::shadow::{self, Checked, ShadowFiles};
 use super::{Auth, client_closed, key_hash, too_many};
-use crate::bus::{Bus, Event, Resource};
+use crate::bus::Bus;
 use crate::data::{self, AuthSettings, CoreData};
 use crate::http::ApiError;
 use crate::log;
 use crate::ndms::facade::{Lockout, Ndms};
+use crate::settings;
 
 /// Задержка ответа на засчитанный отказ (B4).
 pub const FAIL_DELAY: Duration = Duration::from_millis(300);
@@ -112,7 +112,7 @@ enum Refusal {
 }
 
 /// Ждёт работу, которую обрыв клиента не отменяет.
-async fn detached<T: Send + 'static>(f: impl Future<Output = T> + Send + 'static) -> T {
+pub(crate) async fn detached<T: Send + 'static>(f: impl Future<Output = T> + Send + 'static) -> T {
     tokio::spawn(f).await.expect("задача не отменяется и не паникует")
 }
 
@@ -326,29 +326,9 @@ impl Access {
         AuthView { session_ttl_hours: a.session_ttl_hours, api_key: a.api_key_hash.is_some() }
     }
 
-    /// Записать раздел, затем применить: незаписанное не действует. Записанное применяется и без клиента.
-    /// Не изменилось — ни записи, ни события.
     async fn write(&self, set: impl FnOnce(&mut AuthSettings) + Send + 'static, apply: fn(&Auth)) -> Result<(), ApiError> {
-        let (auth, bus) = (self.auth.clone(), self.bus.clone());
-        detached(async move {
-            let r = auth.store.update(|c| {
-                set(&mut c.settings.auth);
-                Ok::<(), Infallible>(())
-            });
-            match r.await {
-                Ok(Changed::Unchanged) => return Ok(()),
-                Ok(Changed::Written) => {}
-                Err(e @ UpdateError::Closed) => return Err(ApiError::new(Code::Unavailable, e.to_string())),
-                Err(e) => {
-                    log::error(format_args!("настройки входа не записаны: {e}"));
-                    return Err(ApiError::new(Code::Internal, e.to_string()));
-                }
-            }
-            apply(&auth);
-            bus.publish(Event::Invalidated { resource: Resource::Settings.into(), reason: "changed".to_owned() });
-            Ok(())
-        })
-        .await
+        let auth = self.auth.clone();
+        settings::write(auth.store.clone(), self.bus.clone(), "входа", |s| set(&mut s.auth), move || apply(&auth)).await
     }
 }
 
@@ -393,6 +373,7 @@ pub(crate) mod tests {
     use tokio::time::{advance, timeout};
     use tower::ServiceExt;
 
+    use crate::bus::Event;
     use crate::http::{App, router as api};
     use crate::module::Modules;
     use crate::ndms::hooks::{HOOKS_CAP, Hook, HookKind};

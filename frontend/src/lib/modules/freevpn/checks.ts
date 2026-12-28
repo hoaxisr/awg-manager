@@ -1,7 +1,8 @@
 // Лента проверок подключения: столбцы, доля удачных, тексты. Без Svelte и запросов.
 import { m } from '$lib/i18n';
 import { formatHourMinute, formatMs } from '$lib/utils/format';
-import type { CheckCause, CheckEntry } from './api';
+import { CHECK_CAUSE } from '$lib/utils/checkCause';
+import type { CheckEntry } from './api';
 import { cityName } from './places';
 
 /** Столбцов в ленте. */
@@ -38,21 +39,15 @@ function barHeight(e: CheckEntry): number {
 	return 82 + Math.round(Math.min(1, (ms - 300) / 1200) * 14);
 }
 
-export const CAUSE: Record<CheckCause, () => string> = {
-	no_link: m.tunnel_check_silent,
-	skipped_place: m.m_freevpn_check_skipped,
-	not_warp: m.m_freevpn_check_bypass,
-};
-
 const isSlow = (e: CheckEntry) => e.ok && (e.latencyMs ?? 0) > SLOW_MS;
 
 function barText(e: CheckEntry, slow: boolean, locale: string): string {
 	const time = formatHourMinute(new Date(e.at * 1000));
 	const parts = [
-		e.ok ? (e.latencyMs === undefined ? m.m_freevpn_check_ok() : formatMs(e.latencyMs)) : CAUSE[e.cause ?? 'no_link'](),
+		e.ok ? (e.latencyMs === undefined ? m.tunnel_check_ok() : formatMs(e.latencyMs)) : CHECK_CAUSE[e.cause ?? 'no_link'](),
 		slow ? m.m_freevpn_check_slow() : '',
 		cityName(e.colo ?? '', locale) || e.colo,
-		e.serverChanged ? m.m_freevpn_check_changed() : '',
+		e.serverChanged ? m.tunnel_check_server_changed() : '',
 	];
 	return `${time} — ${parts.filter(Boolean).join(', ')}`;
 }

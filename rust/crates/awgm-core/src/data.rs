@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::module::ports::{PortClaim, PortKey};
 use crate::module::publications::Published;
+use crate::tunnel::probe::DEFAULT_URL;
 use crate::tunnel::record::Records;
 
 /// Версия схемы `core.json`. Смена формата без миграции = отказ загрузки (storage B6).
@@ -49,11 +50,33 @@ impl Default for CoreData {
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
     pub auth: AuthSettings,
+    #[serde(skip_serializing_if = "ChecksSettings::is_default")]
+    pub checks: ChecksSettings,
 }
 
 impl Settings {
     fn is_default(&self) -> bool {
         *self == Settings::default()
+    }
+}
+
+/// Проверка связи туннелей.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ChecksSettings {
+    /// Общий адрес: для туннелей без своего (pingcheck B7).
+    pub url: String,
+}
+
+impl Default for ChecksSettings {
+    fn default() -> Self {
+        Self { url: DEFAULT_URL.to_owned() }
+    }
+}
+
+impl ChecksSettings {
+    fn is_default(&self) -> bool {
+        self.url == DEFAULT_URL
     }
 }
 
@@ -153,7 +176,7 @@ mod tests {
         // Ничего не задано — в файл не пишется ничего.
         assert!(serde_json::to_value(&*d).unwrap().get("settings").is_none());
 
-        for settings in [json!({"auth": {"sessionTtlHours": 1, "apiKeyHash": "ab"}}), json!({"auth": {"sessionTtlHours": 720}}), json!({"auth": {"sessionTtlHours": 24, "apiKeyHash": "ab"}})] {
+        for settings in [json!({"auth": {"sessionTtlHours": 1, "apiKeyHash": "ab"}}), json!({"auth": {"sessionTtlHours": 720}}), json!({"auth": {"sessionTtlHours": 24, "apiKeyHash": "ab"}}), json!({"auth": {"sessionTtlHours": 24}, "checks": {"url": "http://a/"}})] {
             let d = load(Some(settings.clone())).await.unwrap().get();
             assert_eq!(serde_json::to_value(&*d).unwrap()["settings"], settings);
         }

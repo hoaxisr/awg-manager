@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::link::Link;
-use super::probe::effective_url;
+use super::probe::{DEFAULT_URL, effective_url};
 use crate::data::CoreData;
 use crate::ndms::forms;
 
@@ -24,7 +24,7 @@ mod validate;
 pub use edit::{EnabledProof, create, disable_external, edit, enable_external, enabled_proof, remove, set_enabled};
 pub(in crate::tunnel) use edit::{release, set_creating, set_dns, set_endpoint_route, set_link, set_stale, set_working};
 pub use validate::public_key;
-pub(in crate::tunnel) use validate::{is_endpoint, is_keepalive, is_key, is_prefix};
+pub(in crate::tunnel) use validate::{is_check_url, is_endpoint, is_keepalive, is_key, is_prefix};
 
 /// Длиннее NDMS не примет описание (tunnels B2).
 const NAME_MAX: usize = 256;
@@ -34,7 +34,7 @@ const CHECK_INTERVAL: std::ops::RangeInclusive<u32> = 10..=3600;
 const CHECK_THRESHOLD: std::ops::RangeInclusive<u32> = 1..=10;
 const COLOS_MAX: usize = 64;
 /// Адрес хранится в записи и дважды повторяется в каждом ответе туннеля.
-const CHECK_TARGET_MAX: usize = 2048;
+pub(in crate::tunnel) const CHECK_TARGET_MAX: usize = 2048;
 
 /// Розыгрыш id из 4 байт `rand` (старшие 30 бит); занятый — новый розыгрыш.
 ///

@@ -98,7 +98,7 @@ async fn key_issue_shows_once_then_hash_only() {
     assert_eq!(v["settings"]["auth"]["apiKeyHash"], hash.as_str());
     assert!(!file.contains(hex));
     let s = x.with(&c, "GET", "/api/settings", "").await;
-    assert_eq!((s.status, s.json()), (200, json!({"auth": {"sessionTtlHours": 24, "apiKey": true}})));
+    assert_eq!((s.status, &s.json()["auth"]), (200, &json!({"sessionTtlHours": 24, "apiKey": true})));
     assert_eq!(x.by_key(&key, "GET", "/api/tunnels").await.status, 200);
     let new = issue().await;
     assert_eq!(x.by_key(&key, "GET", "/api/tunnels").await.brief(), no(401, "auth_required"));
@@ -201,7 +201,7 @@ async fn settings_auth_put_validates_and_applies() {
     assert!(!x.d.join("core.json").exists());
     let r = x.with(&c, "PUT", "/api/settings/auth", r#"{"sessionTtlHours":2}"#).await;
     assert_eq!((r.status, r.json()), (200, json!({"sessionTtlHours": 2, "apiKey": false})));
-    assert_eq!(x.with(&c, "GET", "/api/settings", "").await.json(), json!({"auth": {"sessionTtlHours": 2, "apiKey": false}}));
+    assert_eq!(x.with(&c, "GET", "/api/settings", "").await.json()["auth"], json!({"sessionTtlHours": 2, "apiKey": false}));
     // Открытой сессии — тоже; срок — от последнего запроса.
     advance(hours(1)).await;
     assert_eq!(x.with(&c, "GET", "/api/tunnels", "").await.status, 200);

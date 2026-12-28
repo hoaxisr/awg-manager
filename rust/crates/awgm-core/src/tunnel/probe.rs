@@ -48,14 +48,14 @@ pub struct ProbeSpec {
 }
 
 impl ProbeSpec {
-    /// Проба туннеля `t` с настройками `s`; `None` — у туннеля нет интерфейса.
-    pub fn of(t: &Tunnel, s: &CheckSettings) -> Option<ProbeSpec> {
-        Some(ProbeSpec { dns: t.interface().dns.clone(), ..ProbeSpec::direct(t.link()?.kernel().to_owned(), s) })
+    /// Проба туннеля `t` с настройками `s` и общим адресом `common`; `None` — у туннеля нет интерфейса.
+    pub fn of(t: &Tunnel, s: &CheckSettings, common: &str) -> Option<ProbeSpec> {
+        Some(ProbeSpec { dns: t.interface().dns.clone(), ..ProbeSpec::direct(t.link()?.kernel().to_owned(), s, common) })
     }
 
     /// Проба через устройство `iface` с системным резолвером.
-    pub fn direct(iface: String, s: &CheckSettings) -> ProbeSpec {
-        ProbeSpec { iface, dns: Vec::new(), method: s.method, url: effective_url(s), exclude_colos: s.exclude_colos.clone() }
+    pub fn direct(iface: String, s: &CheckSettings, common: &str) -> ProbeSpec {
+        ProbeSpec { iface, dns: Vec::new(), method: s.method, url: effective_url(s, common), exclude_colos: s.exclude_colos.clone() }
     }
 }
 
@@ -110,13 +110,13 @@ impl Probe for NetProbe {
     }
 }
 
-/// Адрес, по которому проверка идёт на деле (F749). Голый IP — общий адрес: умолчания 2.x разложили по
-/// записям `8.8.8.8`, а веб-сервера там нет.
-pub fn effective_url(s: &CheckSettings) -> String {
+/// Адрес, по которому проверка идёт на деле (F749); `common` — общий (`settings.checks.url`). Голый IP —
+/// тоже он: умолчания 2.x разложили по записям `8.8.8.8`, а веб-сервера там нет.
+pub fn effective_url(s: &CheckSettings, common: &str) -> String {
     let target = s.target.trim();
     match s.method {
         CheckMethod::Warp => TRACE_URL.into(),
-        CheckMethod::Http if target.is_empty() || target.parse::<IpAddr>().is_ok() => DEFAULT_URL.into(),
+        CheckMethod::Http if target.is_empty() || target.parse::<IpAddr>().is_ok() => common.into(),
         CheckMethod::Http if target.contains("://") => target.into(),
         CheckMethod::Http => format!("http://{target}"),
     }

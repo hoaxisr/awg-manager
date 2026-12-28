@@ -2,9 +2,10 @@
 // ядра AmneziaWG — у самого ядра (MODULES.md §6). Поля — по rust/crates/awgm-mod-freevpn; пустые
 // строки модуль не отдаёт, поэтому такие поля необязательны.
 import { apiFor, coreFetch } from '$lib/api/core';
-import type { CheckCause, Tunnel, TunnelState } from '$lib/api/tunnels';
+import type { CheckCause, CheckSettings, Tunnel, TunnelState } from '$lib/api/tunnels';
 
-export type { CheckCause, TunnelState };
+export { getCheckLog } from '$lib/api/tunnels';
+export type { CheckCause, CheckEntry, CheckEvent, TunnelCheck, TunnelState } from '$lib/api/tunnels';
 
 const api = apiFor('freevpn');
 
@@ -195,51 +196,8 @@ export interface FreevpnTargets {
 	obfuscationSources: TunnelMasking[];
 }
 
-export interface CheckSettings {
-	enabled: boolean;
-	intervalSec: number;
-	/** Неудач подряд до `down`. */
-	failThreshold: number;
-	/** Города, выход в которых — неудача: пропускаемые без того, с которым сервер поставили. */
-	excludeColos: string[];
-}
-
-export interface TunnelCheck {
-	settings: CheckSettings;
-	/** `paused` — туннель не поднят или у роутера нет интернета; `waiting` — удачи после старта или смены сервера ещё не было. */
-	state: 'off' | 'paused' | 'waiting' | 'ok' | 'failing' | 'down';
-	/** Неудач подряд. */
-	fails: number;
-	/** Первая неудача серии, секунды Unix. */
-	failingSince?: number;
-	last?: { at: number; ok: boolean; latencyMs?: number; colo?: string; cause?: CheckCause };
-}
-
-/** Запись журнала проверок: проба или пауза. */
-export interface CheckEntry {
-	/** Номер один на весь журнал; начало — своё у каждого запуска ядра. */
-	n: number;
-	id: string;
-	at: number;
-	ok: boolean;
-	latencyMs?: number;
-	colo?: string;
-	cause?: CheckCause;
-	/** 0 — пробы не было. */
-	threshold: number;
-	transition?: 'failed' | 'recovered' | 'paused' | 'resumed';
-	/** Первая проба нового сервера. */
-	serverChanged?: boolean;
-}
-
-/** Кадр потока `pingcheck`. */
-export interface CheckStreamEvent {
-	entry: CheckEntry;
-	check: TunnelCheck;
-}
-
 /** Туннель ядра — поля, нужные странице. */
-export type CoreTunnel = Pick<Tunnel, 'id' | 'enabled' | 'state' | 'reason' | 'handshake' | 'rx' | 'tx' | 'stale'> & { check: TunnelCheck };
+export type CoreTunnel = Pick<Tunnel, 'id' | 'enabled' | 'state' | 'reason' | 'handshake' | 'rx' | 'tx' | 'stale' | 'check'>;
 
 export interface GetWarpStart {
 	mode?: TargetMode;
@@ -290,10 +248,6 @@ export async function saveCheck(id: string, patch: CheckPatch): Promise<void> {
 }
 
 /** Записи с номером больше `after`, старые — первыми; `next` — последний выданный номер. */
-export function getCheckLog(id: string, after = 0): Promise<{ entries: CheckEntry[]; next: number }> {
-	return coreFetch(`/api/pingcheck/log?id=${encodeURIComponent(id)}&after=${after}`);
-}
-
 /** Загружен или готов загрузиться: на чистом роутере ядро грузит его с первым туннелем. */
 export async function getKmodAvailable(): Promise<boolean> {
 	return (await coreFetch<{ available: boolean }>('/api/kmod')).available;
