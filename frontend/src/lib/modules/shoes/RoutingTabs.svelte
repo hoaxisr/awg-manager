@@ -87,7 +87,7 @@
 		{listTitle}
 		error={refused?.section === 'rules' ? { row: refused.index ?? null, text: refusal } : null}
 		focus={last}
-		onmove={(i, by) => page.edit(moveRule(draft, i, by))}
+		onmove={(i, to) => page.edit(moveRule(draft, i, to))}
 		onopen={onrule}
 		onfallback={(fallback) => page.edit({ ...draft, model: { ...model, fallback } })}
 	/>

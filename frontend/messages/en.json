@@ -613,6 +613,7 @@
 	"dns_bad_way": "This kind of server is not supported. Choose one from the list",
 	"dns_known": "This server is already there",
 	"dns_plain": "Plain DNS: the provider can forge its answers, and blocked sites will not open then",
+	"route_drag": "Drag to change the order",
 	"dns_max": "No more than {max} servers can be added",
 	"icon_pick": "Choose an icon",
 	"icons_search": "Find an icon",
