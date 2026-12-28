@@ -1,0 +1,166 @@
+// Страница целиком: запросы — подменой, стор и компоненты — настоящие.
+import '$lib/test-utils/dom';
+import '@testing-library/jest-dom/vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import { ApiError } from '$lib/api/core';
+import { m } from '$lib/i18n';
+import type { FircStatus } from '$lib/modules/firc';
+import { fircStatus } from '$lib/modules/firc/fixtures.test-helper';
+
+const h = vi.hoisted(() => ({
+	getStatus: vi.fn(),
+	disable: vi.fn(),
+	adopt: vi.fn(),
+	giveBack: vi.fn(),
+	get: vi.fn(),
+	put: vi.fn(),
+	goto: vi.fn(),
+}));
+vi.mock('$lib/modules/firc/api', async (orig) => ({
+	...(await orig<typeof import('$lib/modules/firc/api')>()),
+	getStatus: h.getStatus,
+	disable: h.disable,
+	adopt: h.adopt,
+	giveBack: h.giveBack,
+	v1: { get: h.get, put: h.put },
+}));
+vi.mock('$app/navigation', () => ({ goto: h.goto, beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
+vi.mock('$app/stores', async () => {
+	const { writable } = await import('svelte/store');
+	return { page: writable({ url: new URL('http://localhost/engine/firc') }) };
+});
+
+import Page from './+page.svelte';
+import { page as location$ } from '$app/stores';
+import type { Writable } from 'svelte/store';
+
+const address = location$ as unknown as Writable<{ url: URL }>;
+const goTo = (to: string) => address.set({ url: new URL(to, 'http://localhost') });
+
+async function flush() {
+	for (let i = 0; i < 30; i++) await tick();
+}
+async function open(status: FircStatus = fircStatus()) {
+	h.getStatus.mockResolvedValue(status);
+	const r = render(Page);
+	await flush();
+	return r;
+}
+const button = (name: string) => screen.queryByRole('button', { name });
+const item = (name: string) => screen.queryByRole('menuitem', { name });
+const press = async (el: Element) => {
+	await fireEvent.click(el);
+	await flush();
+};
+const openMenu = () => press(screen.getByRole('button', { name: m.m_firc_actions() }));
+const toggle = () => screen.getByRole<HTMLInputElement>('checkbox', { name: m.m_firc_toggle() });
+const selected = () => document.querySelector('.tab-row .tab.active')?.textContent?.trim();
+
+beforeEach(() => {
+	goTo('/engine/firc');
+	h.get.mockResolvedValue({ groups: [{}] });
+});
+afterEach(() => {
+	cleanup();
+	vi.resetAllMocks();
+});
+
+describe('страница маршрутизации FIRC', () => {
+	it('shows the version without the package release and switches routing off', async () => {
+		await open();
+		expect(screen.getByText('FIRC 0.11.0')).toBeInTheDocument();
+		expect(toggle()).toBeChecked();
+		await press(toggle());
+		expect(h.disable).toHaveBeenCalledOnce();
+		await openMenu();
+		expect(item(m.m_firc_give_back())).toBeInTheDocument();
+	});
+
+	// Мутации: показывать закладки без пакета; показать кнопку установки без ручки.
+	it('absent: what to run instead of tabs', async () => {
+		await open(fircStatus({ state: 'absent', version: undefined, owner: 'user', running: false }));
+		expect(screen.getByText(m.m_firc_absent_title())).toBeInTheDocument();
+		expect(screen.getByText('opkg update && opkg install firc')).toBeInTheDocument();
+		expect(document.querySelector('.tab-row')).toBeNull();
+		expect(button(m.m_firc_install())).toBeNull();
+	});
+
+	it('outdated: asks for an update', async () => {
+		await open(fircStatus({ state: 'unsupported', version: '0.9.0', running: false }));
+		expect(screen.getByText(m.m_firc_outdated_title())).toBeInTheDocument();
+		expect(screen.getByText(m.m_firc_outdated_text({ min: '0.10.0' }))).toBeInTheDocument();
+		expect(document.querySelector('.tab-row')).toBeNull();
+	});
+
+	// Мутации: не закрывать выключатель; показывать «Вернуть» при чужой службе.
+	it('standalone service: read only until handed over', async () => {
+		await open(fircStatus({ owner: 'user', running: false }));
+		expect(screen.getByText(m.m_firc_own_title())).toBeInTheDocument();
+		expect(toggle()).toBeDisabled();
+		await openMenu();
+		expect(item(m.m_firc_save_groups())).toBeInTheDocument();
+		for (const name of [m.m_firc_give_back(), m.m_firc_restart(), m.m_firc_load_groups()]) expect(item(name)).toBeNull();
+
+		await press(screen.getByRole('button', { name: m.m_firc_adopt() }));
+		expect(h.adopt).not.toHaveBeenCalled();
+		const confirm = screen.getAllByRole('button', { name: m.m_firc_adopt() });
+		await press(confirm[confirm.length - 1]);
+		expect(h.adopt).toHaveBeenCalledOnce();
+	});
+
+	// Мутация: возвращать службе без вопроса.
+	it('returns to the service only after confirmation', async () => {
+		await open();
+		await openMenu();
+		await press(item(m.m_firc_give_back())!);
+		expect(h.giveBack).not.toHaveBeenCalled();
+		await press(screen.getByRole('button', { name: m.m_firc_give_back() }));
+		expect(h.giveBack).toHaveBeenCalledOnce();
+	});
+
+	it('words the refusal and keeps what the module said', async () => {
+		await open();
+		h.disable.mockRejectedValue(new ApiError('firc.busy', 'идёт другая операция', 409));
+		await press(toggle());
+		expect(screen.getByRole('alert')).toHaveTextContent(m.m_firc_error_busy());
+		expect(screen.getByRole('alert')).toHaveTextContent('идёт другая операция');
+	});
+
+	it('tells about the last failed operation', async () => {
+		await open(fircStatus({ running: false, lastError: 'fircd не запущен' }));
+		expect(screen.getByText(m.m_firc_last_error())).toBeInTheDocument();
+		expect(screen.getByText('fircd не запущен')).toBeInTheDocument();
+	});
+
+	// Мутация: незнакомое значение оставить как есть → выбранной закладки нет.
+	it('keeps the tab in the address, an unknown one falls back to groups', async () => {
+		goTo('/engine/firc?tab=nonsense');
+		await open();
+		expect(selected()).toBe(m.m_firc_tab_groups());
+		goTo('/engine/firc?tab=journal');
+		await flush();
+		expect(selected()).toBe(m.m_firc_tab_journal());
+		await press(screen.getByRole('button', { name: m.m_firc_tab_settings() }));
+		expect(h.goto).toHaveBeenCalledWith('/engine/firc?tab=settings', expect.anything());
+	});
+
+	// Мутации: писать файл без вопроса; принять любой файл.
+	it('loads groups from a file after confirmation', async () => {
+		const { container } = await open();
+		const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+		const choose = async (text: string) => {
+			Object.defineProperty(input, 'files', { configurable: true, value: [{ text: async () => text }] });
+			await press(input);
+			await fireEvent.change(input);
+			await flush();
+		};
+		await choose('not json');
+		expect(screen.getByRole('alert')).toHaveTextContent(m.m_firc_load_bad());
+		await choose('{"groups":[{"id":"a"}]}');
+		expect(h.put).not.toHaveBeenCalled();
+		await press(screen.getByRole('button', { name: m.m_firc_load_confirm() }));
+		expect(h.put).toHaveBeenCalledWith('/groups?save=true', { groups: [{ id: 'a' }] });
+	});
+});
