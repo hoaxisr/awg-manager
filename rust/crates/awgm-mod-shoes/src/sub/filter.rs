@@ -1,0 +1,109 @@
+//! «Оставить» and «Убрать»: mihomo's `filter` and `exclude-filter`, with
+//! countries, words and whole names instead of regular expressions.
+
+/// One condition; the conditions of a list are joined by "or".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rule {
+    /// Two letters: the flag in the name, or the code as a word of its own.
+    Country(String),
+    /// A part of the name, in any case.
+    Word(String),
+    /// The whole name: a server ticked by hand.
+    Server(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    In,
+    Dropped,
+    NotKept,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    /// Places of the servers that are in: by the first "keep" condition they
+    /// meet, within one condition as they came.
+    pub order: Vec<usize>,
+    /// One per name, as they came.
+    pub states: Vec<State>,
+}
+
+/// "Drop" outweighs "keep"; nothing to keep means everything.
+pub fn select(names: &[&str], keep: &[Rule], drop: &[Rule]) -> Selection {
+    let mut ranked = Vec::new();
+    let states = names
+        .iter()
+        .enumerate()
+        .map(|(place, name)| {
+            if drop.iter().any(|rule| rule.matches(name)) {
+                return State::Dropped;
+            }
+            let rank = keep.iter().position(|rule| rule.matches(name));
+            if rank.is_none() && !keep.is_empty() {
+                return State::NotKept;
+            }
+            ranked.push((rank, place));
+            State::In
+        })
+        .collect();
+    ranked.sort_unstable();
+    Selection { order: ranked.into_iter().map(|(_, place)| place).collect(), states }
+}
+
+impl Rule {
+    fn matches(&self, name: &str) -> bool {
+        match self {
+            Self::Country(code) => {
+                flags(name).any(|flag| flag.eq_ignore_ascii_case(code))
+                    || words(name).any(|w| w.len() == 2 && w.eq_ignore_ascii_case(code))
+            }
+            Self::Word(word) => !word.is_empty() && name.to_lowercase().contains(&word.to_lowercase()),
+            Self::Server(server) => name == server,
+        }
+    }
+}
+
+/// The countries a name speaks of, for the buttons of the window: its flags,
+/// else codes written in capitals. Lower case would find `in` and `to` in prose.
+pub fn countries(name: &str) -> Vec<String> {
+    let mut found: Vec<String> = flags(name).collect();
+    if found.is_empty() {
+        let codes = words(name).filter(|w| w.len() == 2 && ISO.split(' ').any(|c| c == *w));
+        found = codes.map(str::to_string).collect();
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// Runs of letters: `NL-1` and `[nl]` hold the word, `ONLINE` does not.
+fn words(name: &str) -> impl Iterator<Item = &str> {
+    name.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty())
+}
+
+/// A flag is two regional indicators.
+fn flags(name: &str) -> impl Iterator<Item = String> + '_ {
+    let letter = |c: char| {
+        let n = u32::from(c).checked_sub(0x1F1E6).filter(|n| *n < 26)?;
+        char::from_u32(u32::from('A') + n)
+    };
+    let mut first = None;
+    name.chars().filter_map(move |c| match (first.take(), letter(c)) {
+        (Some(a), Some(b)) => Some(String::from_iter([a, b])),
+        (None, this) => {
+            first = this;
+            None
+        }
+        (Some(_), None) => None,
+    })
+}
+
+/// ISO 3166-1, with `UK` and `EU` as panels write them.
+const ISO: &str = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ \
+BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH \
+ER ES ET EU FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID \
+IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA \
+MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA \
+PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST \
+SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UK UM US UY UZ VA VC VE VG VI VN VU WF WS \
+YE YT ZA ZM ZW";
