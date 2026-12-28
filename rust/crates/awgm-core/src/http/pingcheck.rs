@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ApiError, Raw, body, id, param};
 use crate::tunnel::checks::LogEntry;
+use crate::tunnel::probe::Outcome;
 use crate::tunnel::record::TunnelId;
 use crate::tunnel::supervisor::Tunnels;
 
@@ -65,6 +66,11 @@ pub(super) fn not_running() -> ApiError {
 }
 
 pub(super) async fn connectivity(State(t): State<Tunnels>, Path(s): Path<String>) -> Result<Response, ApiError> {
+    probed(t.connectivity(&id(&s)?).await?)
+}
+
+/// Ответ «Связности»: `None` — туннель не работает.
+pub(super) fn probed(o: Option<Outcome>) -> Result<Response, ApiError> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Out {
@@ -74,6 +80,6 @@ pub(super) async fn connectivity(State(t): State<Tunnels>, Path(s): Path<String>
         #[serde(skip_serializing_if = "String::is_empty")]
         reason: String,
     }
-    let o = t.connectivity(&id(&s)?).await?.ok_or_else(not_running)?;
+    let o = o.ok_or_else(not_running)?;
     Ok(Json(Out { ok: o.ok, latency_ms: o.latency_ms, reason: o.error }).into_response())
 }

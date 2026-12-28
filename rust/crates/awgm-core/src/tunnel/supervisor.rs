@@ -182,6 +182,7 @@ mod tests {
     mod events;
     mod check;
     mod speed;
+    mod router_tunnels;
 
     use harness::*;
     use super::*;

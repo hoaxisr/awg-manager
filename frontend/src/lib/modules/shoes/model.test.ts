@@ -104,13 +104,20 @@ describe('shoes model: a draft', () => {
 	it('moveRule keeps ruleKeys with the rule', () => {
 		const start = draftOf(foreign);
 		expect(start.ruleKeys).toEqual([0, 1, 2]);
-		const up = moveRule(start, 2, -1);
+		const up = moveRule(start, 2, 1);
 		expect([up.ruleKeys, up.model.rules]).toEqual([
 			[0, 2, 1],
 			[foreign.rules[0], foreign.rules[2], foreign.rules[1]],
 		]);
+		// Перетащенное через несколько строк остальные не переставляет.
+		const far = moveRule(start, 0, 2);
+		expect([far.ruleKeys, far.model.rules]).toEqual([
+			[1, 2, 0],
+			[foreign.rules[1], foreign.rules[2], foreign.rules[0]],
+		]);
 		expect(moveRule(start, 0, -1)).toBe(start);
-		expect(moveRule(start, 2, 1)).toBe(start);
+		expect(moveRule(start, 2, 3)).toBe(start);
+		expect(moveRule(start, 1, 1)).toBe(start);
 	});
 
 	it('a new rule has no number, a removed one takes its own away', () => {

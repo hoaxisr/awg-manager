@@ -38,23 +38,6 @@ pub(super) fn new_tag(tag: &str, taken: &[&str]) -> Result<(), ConfigError> {
 /// The shoes group of a user's group: the `via.<tag>` groups of its members.
 pub(super) fn client_group(group: &Group, tunnels: &[&str]) -> Result<String, ConfigError> {
     let tag = || group.tag.clone();
-    let check = format!(
-        "  url: {}\n  interval: {GROUP_CHECK_INTERVAL_SECS}\n",
-        quoted(GROUP_CHECK_URL)
-    );
-    // A lazy group stops checking when it is quiet and would learn that an
-    // earlier member is back only with the next connection.
-    let kind = match group.kind {
-        GroupKind::Selector => "selector\n".to_owned(),
-        GroupKind::UrlTest => {
-            format!("url-test\n{check}  tolerance: {URL_TEST_TOLERANCE_MS}\n  lazy: false\n")
-        }
-        // Q11: the connections of a member that failed close; returning to a
-        // recovered one closes nothing.
-        GroupKind::Fallback => {
-            format!("fallback\n{check}  lazy: false\n  close_on_failure: true\n")
-        }
-    };
     if group.members.is_empty() {
         return Err(ConfigError::EmptyGroup { tag: tag() });
     }
@@ -73,8 +56,38 @@ pub(super) fn client_group(group: &Group, tunnels: &[&str]) -> Result<String, Co
         }
         writeln!(members, "    - chain: {}", quoted(&group_name(member))).expect("String");
     }
-    Ok(format!(
-        "- client_group: {}\n  type: {kind}  client_chains:\n{members}\n",
-        quoted(&group.tag)
-    ))
+    Ok(client_group_of(&group.tag, Some(group.kind), &members))
+}
+
+/// A shoes group with its written members; without a kind it is of one member.
+pub(super) fn client_group_of(name: &str, kind: Option<GroupKind>, members: &str) -> String {
+    let check = format!(
+        "  url: {}\n  interval: {GROUP_CHECK_INTERVAL_SECS}\n",
+        quoted(GROUP_CHECK_URL)
+    );
+    // A lazy group stops checking when it is quiet and would learn that an
+    // earlier member is back only with the next connection.
+    let kind = match kind {
+        None => String::new(),
+        Some(GroupKind::Selector) => "  type: selector\n".to_owned(),
+        Some(GroupKind::UrlTest) => {
+            format!("  type: url-test\n{check}  tolerance: {URL_TEST_TOLERANCE_MS}\n  lazy: false\n")
+        }
+        // Q11: the connections of a member that failed close; returning to a
+        // recovered one closes nothing.
+        Some(GroupKind::Fallback) => {
+            format!("  type: fallback\n{check}  lazy: false\n  close_on_failure: true\n")
+        }
+    };
+    format!("- client_group: {}\n{kind}  client_chains:\n{members}\n", quoted(name))
+}
+
+/// The settings of a client that goes out as it is.
+pub(super) const DIRECT: &str = "protocol: {type: direct}";
+
+/// A member of a group that is a client, not another group. The name is the
+/// client's own: shoes makes one up for a client without, and it could be a tag.
+pub(super) fn client(name: &str, bind: Option<&str>, settings: &str) -> String {
+    let bind = bind.map(|name| format!("bind_interface: {}\n          ", quoted(name))).unwrap_or_default();
+    format!("    - chain:\n        - name: {}\n          {bind}{settings}\n", quoted(name))
 }

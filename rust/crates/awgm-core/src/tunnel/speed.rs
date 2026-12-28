@@ -23,7 +23,8 @@ const BOUND: Duration = Duration::from_secs(25);
 /// Идущий замер — тело события `speedtest` на каждую секунду и `running` в ответе ручки.
 #[derive(Debug, Clone, Serialize)]
 pub struct Progress {
-    id: TunnelId,
+    /// Туннель: свой или роутера.
+    id: String,
     direction: Direction,
     /// Последняя секунда; до первой полей нет.
     #[serde(flatten)]
@@ -39,7 +40,7 @@ struct Second {
 /// Последнее событие замера.
 #[derive(Serialize)]
 struct Done {
-    id: TunnelId,
+    id: String,
     direction: Direction,
     done: bool,
     #[serde(flatten)]
@@ -108,7 +109,7 @@ impl Speed {
     }
 
     /// Занять единственное место; `None` — замер уже идёт.
-    pub fn claim(&self, id: TunnelId, direction: Direction) -> Option<Claim> {
+    pub fn claim(&self, id: String, direction: Direction) -> Option<Claim> {
         let mut slot = lock(&self.slot);
         if slot.is_some() {
             return None;
@@ -129,7 +130,7 @@ impl Speed {
 
     /// Туннель останавливается: его замер прерван. Конца процесса не ждёт.
     pub(super) fn halt(&self, id: &TunnelId) {
-        if let Some(s) = lock(&self.slot).as_ref().filter(|s| s.run.id == *id) {
+        if let Some(s) = lock(&self.slot).as_ref().filter(|s| s.run.id == id.to_string()) {
             interrupt(&s.stop, Stop::Tunnel);
         }
     }
@@ -144,7 +145,7 @@ impl Speed {
 
 /// Занятое место: брошено — свободно.
 pub struct Claim {
-    id: TunnelId,
+    id: String,
     direction: Direction,
     /// Закрыт — места больше никто не держит (`Speed::cancel`).
     stopped: watch::Receiver<Option<Stop>>,

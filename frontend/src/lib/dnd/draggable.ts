@@ -102,6 +102,14 @@ function liveNeighbour(el: Element, dir: 'previousElementSibling' | 'nextElement
 	return n;
 }
 
+/** Рядом со строкой таблицы — строка: `div` браузер ужал бы до первой колонки. */
+function buildSlot(node: HTMLElement): HTMLElement {
+	if (!(node instanceof HTMLTableRowElement)) return document.createElement('div');
+	const row = document.createElement('tr');
+	row.insertCell().colSpan = node.cells.length;
+	return row;
+}
+
 function openSlot(d: Drag, target: DropTarget, edge: Edge) {
 	if (d.slot) {
 		const settled = target.options.inside
@@ -112,7 +120,7 @@ function openSlot(d: Drag, target: DropTarget, edge: Edge) {
 		if (settled) return;
 		closeSlot(d.slot);
 	}
-	const slot = document.createElement('div');
+	const slot = buildSlot(target.node);
 	slot.className = 'awgm-dnd-slot';
 	slot.setAttribute('aria-hidden', 'true');
 	slot.style.borderRadius = d.slotRadius;

@@ -1,7 +1,6 @@
 // Черновик модели маршрутизации: правки меняют только свои ключи, остальное уходит обратно как пришло.
-import { isIPv4 } from '$lib/utils/cidr';
+import { isNet } from '$lib/utils/cidr';
 import { ascii, hostName } from '$lib/utils/hostName';
-import { isIPv6Entry } from '$lib/utils/ipFamily';
 import type { Group, Member, Model, Rewrite, Rule, RuleSet, Target } from './api';
 
 export interface Draft {
@@ -46,15 +45,15 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 const patch = (d: Draft, changes: Partial<Model>): Draft => ({ ...d, model: { ...d.model, ...changes } });
 
-export function moveRule(d: Draft, i: number, by: -1 | 1): Draft {
-	const to = i + by;
-	if (to < 0 || to >= d.model.rules.length) return d;
-	const swap = <T>(list: T[]) => {
+/** Правило `i` становится на место `to`, остальные сдвигаются. */
+export function moveRule(d: Draft, i: number, to: number): Draft {
+	if (i === to || to < 0 || to >= d.model.rules.length) return d;
+	const move = <T>(list: T[]) => {
 		const next = [...list];
-		[next[i], next[to]] = [next[to], next[i]];
+		next.splice(to, 0, ...next.splice(i, 1));
 		return next;
 	};
-	return { model: { ...d.model, rules: swap(d.model.rules) }, ruleKeys: swap(d.ruleKeys) };
+	return { model: { ...d.model, rules: move(d.model.rules) }, ruleKeys: move(d.ruleKeys) };
 }
 
 /** `i === null` — новое правило, в конец. Правку собирать из прежнего правила: `{ ...rule, … }`. */
@@ -158,17 +157,6 @@ export function parsePattern(text: string): string | null {
 	if (subtree !== '' || !/^[^*]*\*[^*]*\.[^*]+$/.test(name) || ascii(name) !== name) return null;
 	const pattern = name.toLowerCase().replace(/\.$/, '');
 	return hostName(pattern.replace('*', 'a')) && pattern;
-}
-
-function isNet(token: string): boolean {
-	if (token.includes(':')) return isIPv6Entry(token) && !isMapped(token.split('/')[0]);
-	const [address, prefix, ...rest] = token.split('/');
-	return rest.length === 0 && isIPv4(address) && (prefix === undefined || (/^\d{1,2}$/.test(prefix) && Number(prefix) <= 32));
-}
-
-/** Адрес IPv4 в записи IPv6 (`::ffff:1.2.3.4`): модуль его не принимает. */
-function isMapped(address: string): boolean {
-	return /^\[::ffff:[0-9a-f]+:[0-9a-f]+\]$/.test(new URL(`http://[${address}]/`).hostname);
 }
 
 /** Правило без условий; «только QUIC» условием здесь не считается: такое правило ловит весь QUIC. */

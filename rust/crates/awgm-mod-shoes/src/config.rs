@@ -9,6 +9,7 @@ mod conditions;
 mod dns;
 mod groups;
 mod hosts;
+mod proxy;
 mod refusal;
 mod render;
 mod values;
@@ -16,12 +17,14 @@ mod values;
 use conditions::{cidrs, combined, leaf, name_leaves, policy};
 use dns::{FAKE_DNS_GROUP, dns};
 pub(crate) use groups::valid_tag;
-use groups::{client_group, group_name, new_tag};
+use groups::{DIRECT, client, client_group, client_group_of, group_name, new_tag};
 use hosts::hosts;
+use proxy::proxies;
 use refusal::at;
-use values::{absolute, cidr, domain, interface, quoted};
+use values::{absolute, cidr, domain, interface, list, quoted};
 
 pub(crate) use conditions::valid_url;
+pub use proxy::{ProxyGroup, ProxyNode};
 pub use refusal::ConfigError;
 pub(crate) use refusal::Refused;
 pub use render::render;
@@ -62,6 +65,7 @@ pub struct EngineConfig {
     pub controller: Controller,
     pub dns: Dns,
     pub tunnels: Vec<Tunnel>,
+    pub proxies: Vec<ProxyGroup>,
     pub groups: Vec<Group>,
     /// Ordered: the first matching rule decides, as in sing-box.
     pub rules: Vec<Rule>,
@@ -265,6 +269,7 @@ pub(crate) mod tests {
     mod fake_dns;
     mod groups;
     mod harness;
+    mod proxies;
     mod refusals;
     mod render_file;
     mod rewrites;

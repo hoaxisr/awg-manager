@@ -132,6 +132,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   is 1-32 characters of `[A-Za-z0-9_-]`, unique, and not `DIRECT`, `REJECT` or
   `GLOBAL`, which the controller reserves. Rules reach it through a group named
   `via.<tag>`, because a client and a group share one namespace.
+  The other outbound is a proxy: B71.
 
 - **B15 - Rules keep their order; the first match decides.** Source:
   `internal/singbox/router/types.go`, shoes `src/client_proxy_selector.rs`.
@@ -1155,6 +1156,25 @@ tunnel interfaces that already exist, and never passes through the module itself
   Nothing is polled: a choice an url-test group makes by itself and a new delay
   are shown at the next of these, and a lock of another service that appears or
   goes has no event of its own, so it too is seen at the next of these.
+
+- **B71 - A proxy is a group of its nodes.** Source: R104, shoes
+  `src/config/types/client.rs`, `quic_client.rs`, `transport.rs` and `xhttp.rs`
+  at `1665c5b0`. The group is `px.<id>`, of a kind of B34 with the same check; a
+  node is a client `px.<id>.<key>` in it. Ids and keys follow the rules of a tag
+  (B14). The key is made of the source and the name of the node, not of its
+  credentials, so a server that changes its keys stays the same node. The nodes
+  keep the order they are given in. A node goes out by the router's own routing,
+  or with `bind_interface` through a tunnel. A TCP protocol is written inside its
+  transport and that inside TLS or REALITY; Hysteria2 and TUIC have
+  `quic_settings` beside them. A pinned certificate is written with
+  `verify: false`: shoes would ask for a known authority as well. An empty value
+  is left out. A proxy without a node has one member on `awgm.nolink`: what goes
+  to it fails and is never direct (B47). The name and the notes of a node are not
+  written, and a change of them alone reloads nothing. Nor is the node the user
+  chose: like the member of a group it is told to the running shoes (B34), as
+  another file would mean a reload. Failure: refused for an id or a key that is
+  taken or is no tag, and for an uplink that is no interface name. A rule and a
+  group of the model can name a proxy (B72), but it is not given to shoes yet.
 
 - **B72 - Proxies in the data file.** Source: R104. A proxy: `id`, which is a tag
   (B14), `title` and `icon` (B41), `enabled`, `pick` (`manual`, `fastest` or

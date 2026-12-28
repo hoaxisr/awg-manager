@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import type { CoreTunnel, Model, Nodes, ShoesState } from './api';
+import { clicksBack, dragRow } from '$lib/test-utils/pointer';
 import { members, model, rule, shoesState } from './fixtures.test-helper';
 import { draftOf, moveRule } from './model';
 import RulesTable from './RulesTable.svelte';
@@ -68,7 +69,10 @@ const dots = () => bodyRows().map((r) => /variant-(\w+)/.exec(r.querySelector('.
 const icons = () => bodyRows().map((r) => [...r.querySelectorAll('.what [data-icon]')].map((x) => x.getAttribute('data-icon')));
 const arrow = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
 
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	return clicksBack();
+});
 
 describe('shoes rules table', () => {
 	it('a rule says what goes where and through which tunnel', () => {
@@ -142,8 +146,8 @@ describe('shoes rules table', () => {
 	it('arrows reorder the draft, first up and last down are disabled, focus stays on the moved row', async () => {
 		let d = draftOf(M);
 		const { rerender } = show(M, {
-			onmove: (i: number, by: -1 | 1) => {
-				d = moveRule(d, i, by);
+			onmove: (i: number, to: number) => {
+				d = moveRule(d, i, to);
 				void rerender({ draft: d, rows: d.model.rules.map((r) => ruleRow(r, d.model, null, null, TUNNELS)) });
 			},
 		});
@@ -163,6 +167,13 @@ describe('shoes rules table', () => {
 		await tick();
 		await tick();
 		expect(document.activeElement).toBe(arrow('Правило 3: выше'));
+	});
+
+	it('a rule is dragged over several others by its handle; «Всё остальное» has none', () => {
+		const { onmove } = show();
+		expect(bodyRows().map((r) => r.querySelector('.awgm-dnd-handle') !== null)).toEqual([true, true, true, false]);
+		dragRow(bodyRows(), 0, 2, 'after');
+		expect(onmove.mock.calls).toEqual([[0, 2]]);
 	});
 
 	it('a move that brings a shorter foreign model says nothing and breaks nothing', async () => {

@@ -613,6 +613,72 @@
 	"dns_bad_way": "This kind of server is not supported. Choose one from the list",
 	"dns_known": "This server is already there",
 	"dns_plain": "Plain DNS: the provider can forge its answers, and blocked sites will not open then",
+	"route_drag": "Drag to change the order",
+	"audience_title": "Who it applies to",
+	"audience_all": "All",
+	"audience_only": "Only these",
+	"audience_except": "All except",
+	"audience_search": "Name, address or MAC",
+	"audience_offline": "Offline",
+	"audience_new_in": "New devices will go through the group too.",
+	"audience_new_out": "New devices will not go through the group.",
+	"audience_none": "Tick at least one device.",
+	"audience_by_policy": "Choose by access policy",
+	"audience_policies": "Access policies",
+	"audience_policy": "Policy “{name}”",
+	"audience_by_address": "Add an address by hand",
+	"audience_address": "Address, subnet or MAC",
+	"audience_address_bad": "Check the address. 192.168.1.5, 192.168.1.0/24 or aa:bb:cc:dd:ee:ff will do",
+	"audience_every": "All devices",
+	"audience_only_mixed": "Only the chosen: {count}",
+	"audience_except_mixed": "All except the chosen: {count}",
+	"audience_devices": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} device",
+				"countPlural=*": "{count} devices"
+			}
+		}
+	],
+	"audience_only_count": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Only {count} device",
+				"countPlural=*": "Only {count} devices"
+			}
+		}
+	],
+	"audience_except_count": [
+		{
+			"declarations": [
+				"input count"
+			],
+			"selectors": [
+				"count"
+			],
+			"match": {
+				"count=1": "All devices except one",
+				"count=2": "All devices except two",
+				"count=3": "All devices except three",
+				"count=*": "All devices except {count}"
+			}
+		}
+	],
+	"dns_max": "No more than {max} servers can be added",
 	"icon_pick": "Choose an icon",
 	"icons_search": "Find an icon",
 	"icons_marks": "Signs",
