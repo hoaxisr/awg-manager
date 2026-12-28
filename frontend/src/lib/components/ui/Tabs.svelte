@@ -1,6 +1,7 @@
 <script lang="ts">
     import { page } from '$app/stores';
     import { ChevronDown } from 'lucide-svelte';
+    import TabBadge from './TabBadge.svelte';
     import TabChip from './TabChip.svelte';
     import { TabsSync } from './tabs-sync.svelte';
     import { TabsFit } from './tabs-fit.svelte';
@@ -66,6 +67,8 @@
     let rowTabs = $derived(fit.expanded ? flatTabs : tabs);
     let visibleTabs = $derived(rowTabs.slice(0, fit.visibleCount));
     let overflowTabs = $derived(rowTabs.slice(fit.visibleCount));
+    // Пояснённая отметка скрытой вкладки: иначе о ней не узнать, не открыв список.
+    let hiddenMark = $derived(flattenTabs(overflowTabs).find((t) => t.badgeLabel));
     let hasOverflowActive = $derived(overflowTabs.some((t) => isTabActive(t)));
 
     function isTabActive(tab: Tab): boolean {
@@ -186,7 +189,12 @@
                     }}
                 >
                     +{overflowTabs.length}
-                    <ChevronDown size={14} strokeWidth={2.5} style="transition: transform 0.15s;" />
+                    <!-- Вместо стрелки, а не рядом: ширина под кнопку отведена заранее. -->
+                    {#if hiddenMark}
+                        <TabBadge badge={hiddenMark.badge ?? '!'} tone={hiddenMark.badgeTone} label={hiddenMark.badgeLabel} />
+                    {:else}
+                        <ChevronDown size={14} strokeWidth={2.5} style="transition: transform 0.15s;" />
+                    {/if}
                 </button>
 
                 {#if overflowOpen}
