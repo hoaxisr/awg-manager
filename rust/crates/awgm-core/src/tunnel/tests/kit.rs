@@ -9,7 +9,6 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::data::CoreData;
-use crate::ndms::Firmware;
 use crate::ndms::firmware::Release;
 use crate::ndms::save::SAVE_AFTER_REMOVAL;
 use crate::sys::exec::{Recorder, Reply as Run};
@@ -87,7 +86,7 @@ pub(in crate::tunnel) fn set_iface(f: &FakeNdms, id: &str, desc: &str, conf: &st
 }
 
 pub(in crate::tunnel) fn release() -> Release {
-    Release { fw: Firmware { major: 5, minor: 2 }, stage: 'C', build: 2, model: "KN-1810".into() }
+    Release::kn1810()
 }
 
 /// Мир прошивки 5.2 с WAN `PPPoE0` (устройство `ppp0`) и маршрутом через него.

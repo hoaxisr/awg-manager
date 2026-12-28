@@ -64,6 +64,12 @@ export function formatDate(timestamp: string): string {
     });
 }
 
+/** Время записи журнала, секунды Unix: не сегодняшняя — с датой. */
+export function formatLogTime(sec: number): string {
+    const at = new Date(sec * 1000);
+    return (at.toDateString() === new Date().toDateString() ? formatTime : formatDate)(at.toISOString());
+}
+
 /**
  * Относительное время на языке интерфейса («2 минуты назад» / "2 minutes ago").
  * now — «сейчас» в мс; для штампов роутера — serverNow().

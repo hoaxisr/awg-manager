@@ -34,7 +34,8 @@ vi.mock('$lib/api/tunnels', () => ({
 vi.mock('$lib/utils/download', () => ({ downloadText: h.download }));
 vi.mock('$lib/api/coreModules', () => ({ listModules: h.listModules, getCatalog: vi.fn() }));
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success, error: h.error, warning: vi.fn() } }));
-vi.mock('$app/navigation', () => ({ goto: h.goto }));
+vi.mock('$app/navigation', () => ({ goto: h.goto, beforeNavigate: vi.fn() }));
+vi.mock('$lib/api/coreSettings', () => ({ getSettings: async () => ({ checks: { url: 'http://check.test/' } }), putChecks: vi.fn() }));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://localhost/tunnels') }) };

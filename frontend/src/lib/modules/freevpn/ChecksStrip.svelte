@@ -91,10 +91,10 @@
 			{@render columns()}
 		</div>
 		<div class="strip-legend" aria-hidden="true">
-			<span class="ok">{m.m_freevpn_check_ok()}</span>
+			<span class="ok">{m.tunnel_check_ok()}</span>
 			<span class="slow">{m.m_freevpn_check_slow()}</span>
 			<span class="fail">{m.m_freevpn_check_fail()}</span>
-			<span class="changed">{m.m_freevpn_check_changed()}</span>
+			<span class="changed">{m.tunnel_check_server_changed()}</span>
 		</div>
 	</div>
 {/if}
