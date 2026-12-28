@@ -1,6 +1,7 @@
 // График карточки: только этот туннель, период по кнопке, отказ с «Повторить».
 import { beforeEach, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { stream } from '$lib/test-utils/coreStream';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
 const get = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/system', () => ({ getTraffic: get }));
@@ -11,7 +12,10 @@ import TunnelTraffic from './TunnelTraffic.svelte';
 const MBIT = 125_000;
 const one = (rate: number) => ({ rx: [rate * 10], tx: [0], rxTotal: 0, txTotal: 0 });
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+	vi.resetAllMocks();
+	localStorage.clear();
+});
 
 it('скорость — этого туннеля, а не суммы', async () => {
 	get.mockResolvedValue({ step: 10, start: 1000, tunnels: { t1: one(8 * MBIT), t2: one(100 * MBIT) } });
@@ -29,4 +33,24 @@ it('отказ — словами и «Повторить»', async () => {
 	get.mockResolvedValue({ step: 10, start: 1000, tunnels: { t1: one(MBIT) } });
 	await fireEvent.click(again);
 	await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+});
+
+it('свёрнутый: ни графика, ни чтения истории; выбор помнится и в другом туннеле', async () => {
+	get.mockResolvedValue({ step: 10, start: 1000, tunnels: { t1: one(MBIT) } });
+	const { container } = render(TunnelTraffic, { id: 't1' });
+	const fold = () => screen.getByRole('button', { name: 'Трафик' });
+	await waitFor(() => expect(container.querySelector('svg.chart-svg')).toBeTruthy());
+	await fireEvent.click(fold());
+	expect(fold().getAttribute('aria-expanded')).toBe('false');
+	expect(container.querySelector('svg.chart-svg')).toBeNull();
+	expect(screen.queryByRole('button', { name: /24/ })).toBeNull();
+	expect(stream.get('traffic')?.size).toBe(0);
+	expect(localStorage.getItem('awgm-tunnel-traffic-open')).toBe('0');
+
+	cleanup();
+	get.mockClear();
+	render(TunnelTraffic, { id: 't2' });
+	expect(get).not.toHaveBeenCalled();
+	await fireEvent.click(fold());
+	await waitFor(() => expect(get).toHaveBeenCalledWith('1h'));
 });
