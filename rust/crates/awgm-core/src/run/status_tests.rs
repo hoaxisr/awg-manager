@@ -101,12 +101,13 @@ fn status_hides_meaningless_crash_age() {
     assert_eq!(last_crash(&c, 39, 7200), want);
 }
 
-// Мутация: запись об аварии не читается → красный.
+// Авария — сейчас: машина, где идут тесты, могла загрузиться минуту назад. Мутация: запись об аварии не читается →
+// красный.
 #[tokio::test]
 async fn status_reports_crash_of_stopped_core() {
     let d = TmpDir::new("status-crash");
     let run = under(&d, RUN_DIR);
-    crash::write(&run, &Crash { at: unix_now() - 200, signal: Some(6), code: None, restarted: false }).unwrap();
-    let want = "AWG Manager не работает\nПоследняя авария 3 мин назад: паника ядра (сигнал 6), ядро автоматически не перезапускалось; подробности — в журнале роутера";
+    crash::write(&run, &Crash { at: unix_now(), signal: Some(6), code: None, restarted: false }).unwrap();
+    let want = "AWG Manager не работает\nПоследняя авария только что: паника ядра (сигнал 6), ядро автоматически не перезапускалось; подробности — в журнале роутера";
     assert_eq!(soon(report(&d)).await, Ok((false, want.to_owned())));
 }
