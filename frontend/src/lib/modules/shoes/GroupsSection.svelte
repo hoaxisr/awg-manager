@@ -6,7 +6,7 @@
 	import { errorText } from './errors';
 	import SectionTable from './SectionTable.svelte';
 	import { targetView, titleOf, tunnelName, tunnelUse, type TunnelView } from './view';
-	import { KINDS, USE_DOTS, USE_NOTES } from './words';
+	import { delayText, KINDS, USE_DOTS, USE_NOTES } from './words';
 
 	interface Props {
 		model: Model;
@@ -31,7 +31,7 @@
 	}
 
 	function note(id: string, delayMs: number | null): string {
-		return USE_NOTES[tunnelUse(id, s, tunnels)]?.() ?? (delayMs === null ? '' : m.m_shoes_delay({ ms: delayMs }));
+		return USE_NOTES[tunnelUse(id, s, tunnels)]?.() ?? delayText(delayMs);
 	}
 
 	/** Выбирать можно из того, что сейчас у движка: правки черновика он ещё не знает. */

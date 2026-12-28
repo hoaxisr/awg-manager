@@ -22,6 +22,8 @@ export interface PollingStore<T> extends Readable<PollingState<T>> {
     load: () => Promise<void>;
     invalidate: () => void;
     applyMutationResponse: (data: T) => void;
+    /** Правка прочитанного по событию потока; свежести не меняет, без данных — ничего. */
+    patch: (fn: (data: T) => T) => void;
     /**
      * Текущее состояние БЕЗ подписки. Нужен тем, кто заглядывает в снимок из
      * обработчика события, а не из разметки.
@@ -163,6 +165,9 @@ export function createPollingStore<T>(
                     return { ...s, lastFetchedAt: 0 };
                 });
             }
+        },
+        patch(fn) {
+            state.update(s => (s.data ? { ...s, data: fn(s.data) } : s));
         },
         applyMutationResponse(data: T) {
             state.set({

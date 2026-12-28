@@ -5,9 +5,12 @@
 	import { awgKind, stateDetail, trafficText } from '$lib/components/tunnels/sections/awgRows';
 	import { traffic } from '$lib/stores/traffic.svelte';
 	import CardEmpty from './CardEmpty.svelte';
+	import { isLive, liveText, rateText } from './tunnelLive';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { backendLabel } from '$lib/utils/backendAvailability';
+	import { ticking } from '$lib/utils/countdown.svelte';
 	import { glueUnits } from '$lib/utils/format';
+	import { serverNow } from '$lib/utils/serverClock';
 	import { setTunnelEnabled } from '$lib/utils/setTunnelEnabled';
 	import { tunnelStatus } from '$lib/utils/tunnelState';
 	import { m } from '$lib/i18n';
@@ -16,6 +19,7 @@
 	const BADGE: Partial<Record<StatusDotVariant, 'ok' | 'warn' | 'err'>> = { success: 'ok', warning: 'warn', error: 'err' };
 
 	const list = $derived($tunnels.data ?? []);
+	const clock = ticking(() => (list.some((t) => isLive(t) && t.upSince) ? Infinity : 0));
 	let busy = $state<Record<string, boolean>>({});
 
 	async function toggle(t: Tunnel): Promise<void> {
@@ -38,7 +42,10 @@
 		{#each list as t (t.id)}
 			{@const st = tunnelStatus(t)}
 			{@const note = stateDetail(t)}
-			{@const counted = t.state === 'running' ? traffic.data?.tunnels[t.id] : undefined}
+			{@const live = isLive(t)}
+			{@const state = live ? liveText(t, serverNow(clock.now)) : ''}
+			{@const counted = live ? traffic.data?.tunnels[t.id] : undefined}
+			{@const rate = live ? rateText(t, traffic.data) : ''}
 			{@const volume = trafficText(counted ? { ...t, rx: counted.rxTotal, tx: counted.txTotal } : t)}
 			<li class="row">
 				<Toggle
@@ -56,11 +63,15 @@
 					<span class="meta">{[awgKind(t), backendLabel(t.backend)].filter(Boolean).join(' · ')}</span>
 					<div class="status">
 						<Badge state={BADGE[st.tone] ?? 'off'}>{st.text()}</Badge>
+						{#if state}<span class="live">{glueUnits(state)}</span>{/if}
 						{#if note}<span class="note">{note}</span>{/if}
 					</div>
 				</div>
 				{#if volume}
-					<span class="rates">{glueUnits(volume)}</span>
+					<div class="rates">
+						{#if rate}<div class="now">{glueUnits(rate)}</div>{/if}
+						{glueUnits(m.tunnel_traffic_total({ volume }))}
+					</div>
 				{/if}
 			</li>
 		{/each}
@@ -73,6 +84,7 @@
 
 <style>
 	.rows {
+		container-type: inline-size;
 		list-style: none;
 		margin: 0;
 		padding: 0;
@@ -110,14 +122,38 @@
 		align-items: center;
 		gap: 2px 8px;
 	}
+	.live {
+		color: var(--color-text-secondary);
+		font-size: 0.8125rem;
+		font-variant-numeric: tabular-nums;
+	}
 	.note {
 		color: var(--color-text-muted);
 		font-size: 0.75rem;
 	}
 	.rates {
 		color: var(--color-text-muted);
-		font-size: 0.8125rem;
+		font-size: 0.75rem;
+		font-variant-numeric: tabular-nums;
 		text-align: right;
+	}
+	.now {
+		color: var(--color-text-primary);
+		font-size: 0.8125rem;
+	}
+	@container (max-width: 420px) {
+		.row {
+			flex-wrap: wrap;
+		}
+		/* Рядом с переключателем — только имя; трафик под ним с тем же отступом. */
+		.name {
+			flex-basis: calc(100% - 48px);
+		}
+		.rates {
+			margin-top: -4px;
+			padding-left: 48px;
+			text-align: left;
+		}
 	}
 	.actions {
 		display: flex;

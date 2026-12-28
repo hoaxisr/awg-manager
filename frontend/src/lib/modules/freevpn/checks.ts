@@ -1,6 +1,6 @@
 // Лента проверок подключения: столбцы, доля удачных, тексты. Без Svelte и запросов.
 import { m } from '$lib/i18n';
-import { formatHourMinute } from '$lib/utils/format';
+import { formatHourMinute, formatMs } from '$lib/utils/format';
 import type { CheckCause, CheckEntry } from './api';
 import { cityName } from './places';
 
@@ -39,7 +39,7 @@ function barHeight(e: CheckEntry): number {
 }
 
 export const CAUSE: Record<CheckCause, () => string> = {
-	no_link: m.m_freevpn_check_silent,
+	no_link: m.tunnel_check_silent,
 	skipped_place: m.m_freevpn_check_skipped,
 	not_warp: m.m_freevpn_check_bypass,
 };
@@ -49,7 +49,7 @@ const isSlow = (e: CheckEntry) => e.ok && (e.latencyMs ?? 0) > SLOW_MS;
 function barText(e: CheckEntry, slow: boolean, locale: string): string {
 	const time = formatHourMinute(new Date(e.at * 1000));
 	const parts = [
-		e.ok ? (e.latencyMs === undefined ? m.m_freevpn_check_ok() : m.m_freevpn_ms({ ms: e.latencyMs })) : CAUSE[e.cause ?? 'no_link'](),
+		e.ok ? (e.latencyMs === undefined ? m.m_freevpn_check_ok() : formatMs(e.latencyMs)) : CAUSE[e.cause ?? 'no_link'](),
 		slow ? m.m_freevpn_check_slow() : '',
 		cityName(e.colo ?? '', locale) || e.colo,
 		e.serverChanged ? m.m_freevpn_check_changed() : '',

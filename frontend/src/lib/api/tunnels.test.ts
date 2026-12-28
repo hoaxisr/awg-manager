@@ -37,6 +37,7 @@ describe('api/tunnels', () => {
 			activeWan: 'PPPoE0',
 			endpoint: '203.0.113.5:51820',
 			handshake: 1797800000,
+			upSince: 1797700000,
 			rx: 0,
 			tx: 0,
 			stale: false,
