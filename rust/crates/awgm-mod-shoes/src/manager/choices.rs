@@ -3,8 +3,8 @@
 use super::*;
 
 /// The choices of the selectors in the form shoes reads at a start (B34), its
-/// `src/control/store.rs`: mode 0600, members by their `via.` names.
-pub(super) fn write_choices(path: &Path, choices: &BTreeMap<String, TunnelId>) -> io::Result<()> {
+/// `src/control/store.rs`: mode 0600, members by the names of their groups.
+pub(super) fn write_choices(path: &Path, choices: &BTreeMap<String, Member>) -> io::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -15,7 +15,7 @@ pub(super) fn write_choices(path: &Path, choices: &BTreeMap<String, TunnelId>) -
     }
     let selected: BTreeMap<&str, String> = choices
         .iter()
-        .map(|(group, tunnel)| (group.as_str(), format!("{GROUP_PREFIX}{tunnel}")))
+        .map(|(group, member)| (group.as_str(), member.engine_name()))
         .collect();
     let mut file = OpenOptions::new()
         .write(true)

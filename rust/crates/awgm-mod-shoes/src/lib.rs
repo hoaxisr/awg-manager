@@ -11,7 +11,7 @@ mod app;
 mod card;
 mod config;
 mod controller;
-mod data;
+pub mod data;
 mod engine;
 mod firc;
 mod http;

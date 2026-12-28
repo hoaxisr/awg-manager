@@ -2,13 +2,13 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import type { CoreTunnel, RuleSet } from './api';
-import { model, rule } from './fixtures.test-helper';
+import { members, model, rule } from './fixtures.test-helper';
 import ListDrawer from './ListDrawer.svelte';
 
 const TUNNELS: CoreTunnel[] = [{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' }];
 const L: RuleSet = { tag: 'tg', title: 'Telegram', url: 'https://e.example/tg.srs', format: 'srs', updateInterval: '1d', via: null };
 const ADS: RuleSet = { ...L, tag: 'ads', title: 'Реклама', url: 'https://e.example/ads.srs' };
-const M = model({ ruleSets: [L, ADS], groups: [{ tag: 'g', title: 'Быстрые', kind: 'selector', members: ['t-1'] }] });
+const M = model({ ruleSets: [L, ADS], groups: [{ tag: 'g', title: 'Быстрые', kind: 'selector', members: members('t-1') }] });
 
 function show(set: RuleSet | null = L, changes: Record<string, unknown> = {}) {
 	const calls = { ondone: vi.fn(), onclose: vi.fn(), ondelete: vi.fn() };

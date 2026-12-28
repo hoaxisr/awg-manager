@@ -152,7 +152,7 @@ impl H {
     }
 
     pub(super) fn store(&self, model: &Value) {
-        let data = json!({"schema": 1, "model": model, "owned": {"tun": null, "routes": []}});
+        let data = json!({"schema": SCHEMA, "model": model, "owned": {"tun": null, "routes": []}});
         std::fs::write(self.path("data/shoes.json"), data.to_string()).expect("written");
     }
 
@@ -419,7 +419,7 @@ pub(super) fn installed(h: &H, cache: Value) -> String {
     let list = json!({"tag": "ads", "url": "https://lists.example/a.srs", "format": "srs",
                       "updateInterval": null, "via": null});
     let set = serde_json::from_value(list.clone()).expect("a list");
-    let data = json!({"schema": 1,
+    let data = json!({"schema": SCHEMA,
                       "model": model(json!({"ruleSets": [list], "ruleCacheDir": cache})),
                       "owned": {"tun": "OpkgTun0", "routes": ["203.0.113.0/24"]}});
     std::fs::write(h.path("data/shoes.json"), data.to_string()).expect("written");
@@ -446,10 +446,10 @@ pub(super) fn fircd_runs(h: &H) -> Vec<String> {
 
 /// Selectors of two tunnels, `t-bbbbbb` chosen.
 pub(super) fn chosen(h: &H) {
-    let data = json!({"schema": 1, "owned": {"tun": null, "routes": []},
-        "choices": {"auto": "t-bbbbbb"},
+    let data = json!({"schema": SCHEMA, "owned": {"tun": null, "routes": []},
+        "choices": {"auto": {"tunnel": "t-bbbbbb"}},
         "model": model(json!({
-            "groups": [{"tag": "auto", "kind": "selector", "members": ["t-aaaaaa", "t-bbbbbb"]}]
+            "groups": [{"tag": "auto", "kind": "selector", "members": members(&["t-aaaaaa", "t-bbbbbb"])}]
         }))});
     std::fs::write(h.path("data/shoes.json"), data.to_string()).expect("written");
 }

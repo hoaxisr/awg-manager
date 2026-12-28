@@ -2,7 +2,7 @@
 import { isIPv4 } from '$lib/utils/cidr';
 import { ascii, hostName } from '$lib/utils/hostName';
 import { isIPv6Entry } from '$lib/utils/ipFamily';
-import type { Group, Model, Rewrite, Rule, RuleSet, Target } from './api';
+import type { Group, Member, Model, Rewrite, Rule, RuleSet, Target } from './api';
 
 export interface Draft {
 	model: Model;
@@ -96,6 +96,26 @@ function parse(text: string, read: (token: string) => string | null): Parsed {
 
 export function parseSites(text: string): Parsed {
 	return parse(text, site);
+}
+
+const PROXY = 'proxy:';
+
+/** Участник одной строкой: туннель — его id, прокси — `proxy:` и id. */
+export function memberKey(x: Member): string {
+	return 'tunnel' in x ? x.tunnel : PROXY + x.proxy;
+}
+
+export function memberOf(key: string): Member {
+	const proxy = proxyOf(key);
+	return proxy === null ? { tunnel: key } : { proxy };
+}
+
+export function proxyOf(key: string): string | null {
+	return key.startsWith(PROXY) ? key.slice(PROXY.length) : null;
+}
+
+export function groupTunnels(g: Group): string[] {
+	return g.members.flatMap((x) => ('tunnel' in x ? [x.tunnel] : []));
 }
 
 /** Группа — по тегу: известная меняется на месте, новая — в конец. */
@@ -314,9 +334,9 @@ export function problems(m: Model): { place: Place; kind: ProblemKind }[] {
 	return found;
 }
 
-/** Направление ещё не выбрано — пустой id туннеля или тег группы. */
+/** Направление ещё не выбрано — пустой id или тег группы. */
 export function noTarget(t: Target): boolean {
-	return typeof t === 'object' && ('tunnel' in t ? t.tunnel : t.group) === '';
+	return typeof t === 'object' && Object.values(t)[0] === '';
 }
 
 const UNIT: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };

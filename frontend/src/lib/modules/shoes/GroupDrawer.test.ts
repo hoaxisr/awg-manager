@@ -2,12 +2,12 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import type { CoreTunnel, Group } from './api';
-import { model, rule } from './fixtures.test-helper';
+import { members, model, rule } from './fixtures.test-helper';
 import GroupDrawer from './GroupDrawer.svelte';
 
 const T = (id: string, name: string): CoreTunnel => ({ id, name, enabled: true, state: 'running' });
 const TUNNELS = [T('t-1', 'Хельсинки'), T('t-2', 'Франкфурт'), T('t-3', 'Рига')];
-const G: Group = { tag: 'g', title: 'Быстрые', kind: 'urlTest', members: ['t-2', 't-1'] };
+const G: Group = { tag: 'g', title: 'Быстрые', kind: 'urlTest', members: members('t-2', 't-1') };
 
 function show(group: Group | null = G, changes: Record<string, unknown> = {}) {
 	const calls = { ondone: vi.fn(), onclose: vi.fn(), ondelete: vi.fn() };
@@ -33,7 +33,7 @@ describe('shoes group drawer', () => {
 		await fireEvent.click(screen.getByLabelText('Франкфурт'));
 		expect(order()).toEqual(['Рига', 'Франкфурт', 'Хельсинки']);
 		await press('Готово');
-		expect(ondone.mock.calls).toEqual([[{ ...own, title: 'Самые быстрые', members: ['t-3', 't-1'] }]]);
+		expect(ondone.mock.calls).toEqual([[{ ...own, title: 'Самые быстрые', members: members('t-3', 't-1') }]]);
 	});
 
 	it('a tunnel is called stopped only when it is', () => {
@@ -62,7 +62,7 @@ describe('shoes group drawer', () => {
 		expect(button('Готово')).toBeEnabled();
 		expect(screen.queryByRole('button', { name: 'Удалить' })).toBeNull();
 		await press('Готово');
-		expect(ondone.mock.calls).toEqual([[{ tag: expect.stringMatching(/^group-/), title: 'Видео', kind: 'selector', members: ['t-1'] }]]);
+		expect(ondone.mock.calls).toEqual([[{ tag: expect.stringMatching(/^group-/), title: 'Видео', kind: 'selector', members: members('t-1') }]]);
 	});
 
 	it('the way it chooses is explained and changed', async () => {
@@ -145,8 +145,17 @@ describe('shoes group drawer', () => {
 		expect(onclose).not.toHaveBeenCalled();
 	});
 
+	// Мутация: участник по ключу всегда туннель → красный.
+	it('a proxy stays a member, in its place among the tunnels', async () => {
+		const { ondone } = show({ ...G, members: [{ proxy: 'p1' }, ...G.members] });
+		expect(order()).toEqual(['p1', 'Франкфурт', 'Хельсинки', 'Рига']);
+		await press('p1: ниже');
+		await press('Готово');
+		expect(ondone.mock.calls[0][0].members).toEqual([{ tunnel: 't-2' }, { proxy: 'p1' }, { tunnel: 't-1' }]);
+	});
+
 	it('a tunnel that is gone stays ticked until it is unticked', async () => {
-		show({ ...G, members: ['t-9'] });
+		show({ ...G, members: members('t-9') });
 		expect(screen.getByRole('checkbox', { name: /^t-9/ })).toBeChecked();
 	});
 });

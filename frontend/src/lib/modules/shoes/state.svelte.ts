@@ -20,7 +20,7 @@ import {
 	type ShoesState,
 } from './api';
 import { moduleDown } from './errors';
-import { draftOf, sameModel, type Draft } from './model';
+import { draftOf, groupTunnels, sameModel, type Draft } from './model';
 import { delayTargets, mode, passable, titleOf } from './view';
 
 /** Столько проверок модуль держит разом (BEHAVIOR.md, B24). */
@@ -251,7 +251,7 @@ export class ShoesPage {
 			this.#risen.delete(id);
 			this.#tested.delete(id);
 		}
-		const members = base.groups.flatMap((g) => g.members).filter((id) => doubted(id) || again.includes(id));
+		const members = base.groups.flatMap(groupTunnels).filter((id) => doubted(id) || again.includes(id));
 		const checks: Check[] = [];
 		for (const tunnel of [...delayTargets(base), ...members]) {
 			if (this.#tested.has(tunnel) || (known(tunnel) && !doubted(tunnel))) continue;

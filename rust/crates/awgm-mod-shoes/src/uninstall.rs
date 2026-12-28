@@ -12,7 +12,7 @@ use awgm_proto::exit;
 use awgm_proto::log;
 use awgm_store::StoreHandle;
 
-use crate::data::{Data, Model, Owned, RULE_CACHE_DIR, SCHEMA};
+use crate::data::{self, Data, Model, Owned, RULE_CACHE_DIR};
 use crate::{ntp, rulelist, tun};
 
 /// Exit code of a cleanup that left something behind.
@@ -30,7 +30,7 @@ pub async fn uninstall(get: impl Fn(&str) -> Option<String>) -> u8 {
     };
     // A data file that cannot be read names nothing. The label of the
     // interface and the default directory of the lists do without it.
-    let store = awgm_store::load::<Data>(env.data_file.clone(), SCHEMA, |w| log::warn(w))
+    let store = data::open(env.data_file.clone())
         .map_err(log::warn)
         .ok();
     let recorded = store.is_some();

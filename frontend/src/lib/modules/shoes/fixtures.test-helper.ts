@@ -1,5 +1,5 @@
 // Данные для тестов модуля shoes.
-import type { Model, Rule, ShoesState } from './api';
+import type { Member, Model, Rule, ShoesState } from './api';
 
 /**
  * Тела `GET state` байт в байт из тестов модуля (rust/crates/awgm-mod-shoes/src/app/tests/):
@@ -20,6 +20,9 @@ export function shoesState(changes: Partial<ShoesState> = {}): ShoesState {
 		...changes,
 	};
 }
+
+/** Участники группы — туннели. */
+export const members = (...ids: string[]): Member[] => ids.map((tunnel) => ({ tunnel }));
 
 export function rule(changes: Partial<Rule> = {}): Rule {
 	return {

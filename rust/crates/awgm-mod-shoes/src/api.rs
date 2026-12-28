@@ -15,7 +15,7 @@ use awgm_proto::fail::Fail;
 use awgm_proto::log;
 use awgm_proto::routes::{refusals, same_version};
 use awgm_proto::tunnel::TunnelId;
-use awgm_store::{Changed, StoreHandle, UpdateError};
+use awgm_store::{StoreHandle, UpdateError};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -27,18 +27,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{RwLock, oneshot};
 
-use crate::config::{GROUP_CHECK_URL, GROUP_PREFIX, Secret, render};
+use crate::config::{GROUP_CHECK_URL, GROUP_PREFIX};
 use crate::controller::{Client, ControllerError, Delay, PATIENCE, latency};
-use crate::data::{Data, GroupKindModel, LIST_ROUTE_LIMIT, Model};
+use crate::data::{Data, GroupKindModel, LIST_ROUTE_LIMIT, Member};
 use crate::engine::{Engine, EngineInfo, Feature, missing_features};
 use crate::firc::Firc;
 use crate::manager::{self, Msg, Shared, Snapshot, lock};
-use crate::process::{CheckError, ConfigFile, LaunchSpec};
 use crate::tun;
 
 /// The time one delay test may take, as the group checks of shoes have it.
 const DELAY_TIMEOUT: Duration = Duration::from_secs(5);
 
+mod model;
 mod right;
 
 pub(crate) use right::{RightOut, right};
@@ -70,7 +70,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/shoes/card", get(crate::card::get))
         .route("/api/m/shoes/enable", post(enable))
         .route("/api/m/shoes/disable", post(disable))
-        .route("/api/m/shoes/model", get(model_get).put(model_put))
+        .route("/api/m/shoes/model", get(model::get).put(model::put))
         .route("/api/m/shoes/nodes", get(nodes))
         .route("/api/m/shoes/delay", post(delay))
         .route("/api/m/shoes/select", post(select));
@@ -123,7 +123,7 @@ struct StateOut {
     missing: Vec<&'static str>,
     right: RightOut,
     /// The member of each selector, whether shoes runs or not.
-    choices: BTreeMap<String, TunnelId>,
+    choices: BTreeMap<String, Member>,
     list_route_limit: usize,
     /// Off or on: a page has to name it when it is to be taken off the router.
     client_dns: &'static str,
@@ -205,92 +205,6 @@ async fn disable(State(st): State<St>) -> Result<StatusCode, Fail> {
     command(&st, Msg::Disable).await
 }
 
-async fn model_get(State(st): State<St>) -> Json<Model> {
-    Json(st.store.get().model.clone())
-}
-
-/// B42: checked whole, then written.
-async fn model_put(
-    State(st): State<St>,
-    raw: Result<Bytes, BytesRejection>,
-) -> Result<StatusCode, Fail> {
-    let model = body::json(raw)?;
-    whole(&st.clone(), set_model(st, model)).await
-}
-
-async fn set_model(st: St, model: Model) -> Result<StatusCode, Fail> {
-    validate(&st, &model).await?;
-    let set = move |data: &mut Data| {
-        data.model = model;
-        Ok::<(), std::convert::Infallible>(())
-    };
-    match st.store.update(set).await {
-        Ok(Changed::Written) => {
-            manager::publish_change(&st.core, manager::MODEL).await;
-            // Without a manager the module is stopping: the next start converges.
-            let _ = st.tx.send(Msg::Converge);
-        }
-        Ok(Changed::Unchanged) => {}
-        Err(UpdateError::Rejected(never)) => match never {},
-        Err(UpdateError::Io(e)) => return Err(Fail::common(Code::Internal, e.to_string())),
-        Err(UpdateError::Closed) => return Err(manager::gone()),
-    }
-    Ok(StatusCode::NO_CONTENT)
-}
-
-fn invalid(message: String, details: Option<serde_json::Value>) -> Fail {
-    let mut fail = Fail::module(400, "shoes.invalid_model", message);
-    fail.1.details = details;
-    fail
-}
-
-async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
-    let known = st.core.tunnels().await.map_err(from_core)?;
-    let stored = st.store.get().model.tunnels();
-    for (field, id) in model.named_tunnels() {
-        if !stored.contains(id) && !known.iter().any(|t| t.id == *id) {
-            let message = format!("{field}: there is no tunnel {id}");
-            return Err(invalid(message, Some(json!({ "field": field }))));
-        }
-    }
-    let _turn = st.validating.lock().await;
-    let dir = st.run_dir.join("validate");
-    let config = model
-        .engine_config(
-            &BTreeMap::new(),
-            "opkgtun0",
-            &dir,
-            &st.data_dir,
-            &Secret::new("check"),
-        )
-        .map_err(|e| {
-            let message = e.to_string();
-            invalid(message, e.field.map(|field| json!({ "field": field })))
-        })?;
-    let Ok(engine @ EngineInfo::Ready { .. }) = engine(st).await? else {
-        return Ok(());
-    };
-    let executable = st.engine.executable().to_path_buf();
-    let checked = blocking(move || {
-        std::fs::create_dir_all(&dir).map_err(CheckError::Io)?;
-        let file = ConfigFile::in_dir(&dir);
-        file.stage(&render(&config).expect("it has just rendered"))
-            .map_err(CheckError::Io)?;
-        LaunchSpec::authorize(executable, file, &engine)
-            .expect("the engine is ready")
-            .check(&config.controller.secret)
-    })
-    .await?;
-    match checked {
-        Ok(()) => Ok(()),
-        // shoes names no place in the model.
-        Err(e @ CheckError::Rejected { .. }) => {
-            Err(invalid(e.to_string(), Some(json!({ "stage": "check" }))))
-        }
-        Err(e) => Err(Fail::common(Code::Internal, e.to_string())),
-    }
-}
-
 fn client(st: &St) -> Result<Arc<Client>, Fail> {
     lock(&st.shared)
         .client
@@ -364,9 +278,9 @@ pub(crate) async fn read_nodes(st: St, patience: Duration) -> Result<NodesOut, F
                 .get(&group.tag)
                 .and_then(|n| n.now.as_deref())
                 .map(|now| tunnel_of(now).to_owned()),
+            members: group.tunnels().cloned().collect(),
             tag: group.tag,
             kind: group.kind,
-            members: group.members,
         })
         .collect();
     Ok(NodesOut { tunnels, groups })
@@ -452,18 +366,19 @@ async fn choose(st: St, SelectIn { group, tunnel }: SelectIn) -> Result<StatusCo
             "the group chooses its member itself",
         ));
     }
-    if !found.members.contains(&tunnel) {
+    let chosen = Member::Tunnel(tunnel);
+    if !found.members.contains(&chosen) {
         return Err(Fail::common(Code::NotFound, "the group has no such member"));
     }
     let client = client(&st)?;
-    let put = async |member: &TunnelId| {
+    let put = async |member: &Member| {
         let (client, group) = (Arc::clone(&client), group.clone());
-        let member = format!("{GROUP_PREFIX}{member}");
+        let member = member.engine_name();
         blocking(move || client.select(&group, &member)).await
     };
-    put(&tunnel).await?.map_err(engine_error)?;
+    put(&chosen).await?.map_err(engine_error)?;
     // What shoes keeps of it is gone with the next start of the module.
-    let (of, to) = (group.clone(), tunnel.clone());
+    let (of, to) = (group.clone(), chosen.clone());
     let kept = st.store.update(move |data| {
         data.choices.insert(of, to);
         Ok::<(), std::convert::Infallible>(())
@@ -486,7 +401,7 @@ async fn choose(st: St, SelectIn { group, tunnel }: SelectIn) -> Result<StatusCo
         return Err(Fail::common(Code::Internal, message));
     };
     let message = format!(
-        "the choice was not written: {error}. shoes did not go back to {before}: {e}. {tunnel} is \
+        "the choice was not written: {error}. shoes did not go back to {before}: {e}. {chosen} is \
          in use until routing is disabled and enabled again, or the module is restarted"
     );
     log::warn(&message);

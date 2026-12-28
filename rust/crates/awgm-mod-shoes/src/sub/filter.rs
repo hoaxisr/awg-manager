@@ -1,8 +1,11 @@
 //! «Оставить» and «Убрать»: mihomo's `filter` and `exclude-filter`, with
 //! countries, words and whole names instead of regular expressions.
 
+use serde::{Deserialize, Serialize};
+
 /// One condition; the conditions of a list are joined by "or".
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Rule {
     /// Two letters, one of [`countries`] of the name.
     Country(String),
