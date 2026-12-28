@@ -31,5 +31,6 @@ mod tun;
 mod uninstall;
 
 pub use app::run;
+pub use config::{GroupKind, ProxyGroup, ProxyNode};
 pub use firc::Firc;
 pub use uninstall::uninstall;

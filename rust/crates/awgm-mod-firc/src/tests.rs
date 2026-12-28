@@ -213,7 +213,7 @@ async fn firc_b39_corrupt_or_newer_data_exits_78_untouched() {
     refuses_bad_data(&Rig::new("b39data", NAME).await, run, &cases).await;
 }
 
-// B39. Манифест: имя, бинарь, схема, группа, ресурсы статуса и данных, пустые остальные.
+// B39. Манифест: имя, бинарь, схема, группа, ресурсы статуса и данных, два пункта меню, пустые остальные.
 #[test]
 fn firc_b39_manifest_is_valid_and_minimal() {
     let src = include_bytes!("../manifest.json");
@@ -225,8 +225,9 @@ fn firc_b39_manifest_is_valid_and_minimal() {
     assert_eq!(m.resources, [RESOURCE_STATUS, RESOURCE_DATA]);
     assert!(m.streams.is_empty());
     assert!(m.public.is_empty());
-    assert!(m.menu.is_empty());
-    assert!(m.ui.routes.is_empty());
+    let menu: Vec<_> = m.menu.iter().map(|i| (i.id.to_string(), i.href.to_string(), i.order)).collect();
+    assert_eq!(menu, [("engine".into(), "/engine/firc".into(), 10), ("proxy".into(), "/engine/firc/proxy".into(), 200)]);
+    assert_eq!(m.ui.routes.iter().map(ToString::to_string).collect::<Vec<_>>(), ["/engine/firc"]);
     assert!(m.diagnostics);
     assert_eq!(m.schema, FIRC_SCHEMA);
     let x = m.exclusive.unwrap();

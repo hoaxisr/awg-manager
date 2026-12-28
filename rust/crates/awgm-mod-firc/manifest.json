@@ -14,8 +14,13 @@
   "resources": ["firc.status", "firc.data"],
   "streams": [],
   "public": [],
-  "menu": [],
-  "ui": {"routes": []},
+  "menu": [
+    {"section": "rules", "id": "engine", "href": "/engine/firc",
+     "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10},
+    {"section": "internet", "id": "proxy", "href": "/engine/firc/proxy",
+     "label": {"ru": "Прокси", "en": "Proxies"}, "order": 200}
+  ],
+  "ui": {"routes": ["/engine/firc"]},
   "diagnostics": true,
   "schema": 1
 }
