@@ -164,7 +164,7 @@ describe('состояние', () => {
 
 	it('without a KeenDNS name there is nothing to open, but an open name can be removed', () => {
 		const none = { configured: false };
-		const { unmount } = show(names({ keendns: none, foreign: [{ name: 'panel', upstream: 'http://192.168.1.1:2222' }] }));
+		const { unmount } = show(names({ keendns: none, foreign: [{ name: 'panel', upstream: 'http://192.168.1.1:2222', public: true }] }));
 		expect(screen.getByText('У роутера нет имени KeenDNS')).toBeTruthy();
 		expect(screen.queryByRole('button')).toBeNull();
 		expect(screen.queryByRole('link')).toBeNull();
@@ -172,6 +172,17 @@ describe('состояние', () => {
 		show({ ...own({ fqdn: undefined, state: 'not_applied', reason: 'KeenDNS не настроен' }), keendns: none });
 		expect(cells()).toEqual(['awgm', 'Не работает', 'Повторить Отключить']);
 		expect(screen.queryByRole('link')).toBeNull();
+	});
+
+	it('a router record that opens only at home is not access: still offers to open', () => {
+		const record = { name: 'panel', upstream: 'http://192.168.1.1:2222', public: true };
+		const { unmount } = show(names({ foreign: [record] }));
+		expect(screen.getByText(/^Панель уже открывается из интернета/)).toBeTruthy();
+		expect(screen.queryByRole('button')).toBeNull();
+		unmount();
+		show(names({ foreign: [{ ...record, public: false }] }));
+		expect(screen.queryByText(/^Панель уже открывается/)).toBeNull();
+		expect(screen.getByRole('button', { name: 'Открыть доступ' })).toBeTruthy();
 	});
 
 	it('an unread router does not offer to open', () => {

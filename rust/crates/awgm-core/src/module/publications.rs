@@ -217,7 +217,7 @@ impl Publications {
         match seen {
             Ok(r) => {
                 let foreign = r.records.iter().filter(|x| !p.owned.iter().any(|o| o.as_str() == x.name));
-                let foreign = foreign.map(|x| Foreign { name: x.name.clone(), upstream: upstream(x) }).collect();
+                let foreign = foreign.map(|x| Foreign { name: x.name.clone(), upstream: upstream(x), public: x.public() }).collect();
                 Overview { keendns: r.dns, ssl: r.ssl, panel, items, foreign, error: None }
             }
             Err(e) => Overview { keendns: None, ssl: false, panel, items, foreign: Vec::new(), error: Some(e) },

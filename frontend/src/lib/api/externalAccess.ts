@@ -24,8 +24,8 @@ export interface Publications {
 	/** Имя, по которому открыта сама панель. */
 	panel?: Omit<PublicationRow, 'routes'>;
 	items: PublicationRow[];
-	/** Записи роутера, заведённые не ядром. */
-	foreign: { name: string; upstream: string }[];
+	/** Записи роутера, заведённые не ядром; `public: false` — открываются только из домашней сети. */
+	foreign: { name: string; upstream: string; public: boolean }[];
 	/** Роутер не прочитан: `keendns` и `foreign` пусты поэтому. */
 	error?: string;
 }

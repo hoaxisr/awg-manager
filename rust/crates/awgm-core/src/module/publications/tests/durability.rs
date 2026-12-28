@@ -212,7 +212,7 @@ async fn publications_forget_and_purge_only_own() {
     assert_eq!((x.records(), x.saved()), (json!({}), Value::Null));
 }
 
-// B24. Мутации: показ шлёт команду или событие; чужие заявки модулю; своя запись в `foreign`; `list` без заявок
+// B24. Мутации: показ шлёт команду или событие; чужие заявки модулю; своя запись в `foreign`; `private` как `public`; `list` без заявок
 // встаёт в очередь → красный.
 #[tokio::test]
 async fn publications_list_and_overview_only_look() {
@@ -224,7 +224,9 @@ async fn publications_list_and_overview_only_look() {
     assert_eq!(x.put("other", "cloud", paths(&["/b"])).await, Ok(APPLIED));
     assert_eq!(x.p.overview().await.foreign, []);
     x.f.proxies(|p| {
-        p.insert("nas".into(), json!({"upstream": {"proto": "http", "upstream": "192.168.0.1", "port": "2222"}}));
+        let nas = |level| json!({"upstream": {"proto": "http", "upstream": "192.168.0.1", "port": "2222"}, "security-level": level});
+        p.insert("home".into(), nas(json!({"private": true})));
+        p.insert("nas".into(), nas(json!({"public": true})));
         p.remove("cloud");
     });
     x.f.clear();
@@ -236,7 +238,8 @@ async fn publications_list_and_overview_only_look() {
     assert_eq!(o.keendns, Some(KeenDns { name: "h.keenetic.pro".into(), direct: false }));
     let claims = [(m("hello"), paths(&["/a"])), (m("other"), paths(&["/b"]))].into();
     assert_eq!(o.items, [Item { name: l("cloud"), fqdn: Some(CLOUD.into()), state: PublicationState::NotApplied, reason: Some(DRIFTED.into()), claims }]);
-    assert_eq!(o.foreign, [Foreign { name: "nas".into(), upstream: "http://192.168.0.1:2222".into() }]);
+    let foreign = |name: &str, public| Foreign { name: name.into(), upstream: "http://192.168.0.1:2222".into(), public };
+    assert_eq!(o.foreign, [foreign("home", false), foreign("nas", true)]);
     assert_eq!((o.ssl, o.error), (false, None));
     x.f.get_rule(HTTP, Reply::Raw(r#"{"ssl":{"enable":true}}"#));
     assert!(x.p.overview().await.ssl);

@@ -174,7 +174,7 @@ describe('имена KeenDNS', () => {
 			pubs({
 				keendns: { configured: false },
 				items: [pub('vless', { fqdn: undefined, state: 'not_applied', reason: 'KeenDNS не настроен' })],
-				foreign: [{ name: 'home', upstream: 'http://192.168.1.20:5000' }],
+				foreign: [{ name: 'home', upstream: 'http://192.168.1.20:5000', public: true }],
 			}),
 		);
 		expect(screen.getAllByText('У роутера нет имени KeenDNS')).toHaveLength(2);
@@ -192,27 +192,28 @@ describe('имена KeenDNS', () => {
 	});
 
 	it('lists records made by others', async () => {
-		await show([], pubs({ foreign: [{ name: 'home', upstream: 'http://192.168.1.20:5000' }] }));
+		const panel = { name: 'panel', upstream: 'http://192.168.1.1:2222', public: false };
+		await show([], pubs({ foreign: [{ name: 'home', upstream: 'http://192.168.1.20:5000', public: true }, panel] }));
 		expect(screen.getByText('Из интернета к компонентам доступа нет.')).toBeTruthy();
 		expect(screen.getByText('Их завели не компоненты. Изменить можно в веб-интерфейсе роутера.')).toBeTruthy();
-		expect(cells()).toEqual([['home.example.keenetic.pro', '192.168.1.20:5000']]);
+		expect(cells().flat()).toEqual(['home.example.keenetic.pro', '192.168.1.20:5000', 'Из интернета', 'panel.example.keenetic.pro', '192.168.1.1:2222', 'Только из домашней сети']);
 		expect(screen.queryByText('Порты')).toBeNull();
 		expect(screen.queryByText('Имена KeenDNS')).toBeNull();
 	});
 
 	it('a router record leading to the panel is shown once, in the panel section', async () => {
-		const record = { name: 'panel', upstream: 'http://192.168.1.1:2222' };
-		await show([], pubs({ foreign: [record, { name: 'nas', upstream: 'http://192.168.1.20:2222' }] }));
+		const record = { name: 'panel', upstream: 'http://192.168.1.1:2222', public: true };
+		await show([], pubs({ foreign: [record, { name: 'nas', upstream: 'http://192.168.1.20:2222', public: true }] }));
 		expect(cells()).toEqual([
 			['panel.example.keenetic.pro', 'Заведён на роутере'],
-			['nas.example.keenetic.pro', '192.168.1.20:2222'],
+			['nas.example.keenetic.pro', '192.168.1.20:2222', 'Из интернета'],
 		]);
 		stop();
 		cleanup();
 		// Без адресов панели чужую запись не узнать: она остаётся среди чужих.
 		listen.getListen.mockRejectedValue(new Error('занято'));
 		await show([], pubs({ foreign: [record] }));
-		expect(cells()).toEqual([['panel.example.keenetic.pro', '192.168.1.1:2222']]);
+		expect(cells()).toEqual([['panel.example.keenetic.pro', '192.168.1.1:2222', 'Из интернета']]);
 		expect(button('Открыть доступ')).toBeTruthy();
 	});
 

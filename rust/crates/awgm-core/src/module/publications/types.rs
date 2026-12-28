@@ -96,4 +96,6 @@ pub struct Item {
 pub struct Foreign {
     pub name: String,
     pub upstream: String,
+    /// `false` — роутер отвечает по имени только своей сети (стенд 28.12: снаружи вместо неё — веб-интерфейс роутера).
+    pub public: bool,
 }
