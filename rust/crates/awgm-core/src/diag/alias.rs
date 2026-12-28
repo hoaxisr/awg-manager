@@ -84,14 +84,12 @@ impl Aliases {
             return Some((44, self.named("KEY", rest[..44].to_owned())));
         }
         let hex = &rest[..run(rest, |b| b.is_ascii_hexdigit() || b == b':' || b == b'.')];
-        if prev != Some(b':') {
-            if hex.len() == 17 && ends(17) && mac(hex) {
-                return Some((17, self.named("MAC", hex.to_ascii_lowercase())));
-            }
-            for text in [hex, hex.trim_end_matches(['.', ':'])] {
-                if let Ok(ip) = text.parse::<Ipv6Addr>() && ends(text.len()) {
-                    return Some((text.len(), self.address(ip.into(), text)));
-                }
+        if hex.len() == 17 && ends(17) && mac(hex) {
+            return Some((17, self.named("MAC", hex.to_ascii_lowercase())));
+        }
+        for text in [hex, hex.trim_end_matches(['.', ':'])] {
+            if let Ok(ip) = text.parse::<Ipv6Addr>() && ends(text.len()) {
+                return Some((text.len(), self.address(ip.into(), text)));
             }
         }
         if prev != Some(b'.') {
