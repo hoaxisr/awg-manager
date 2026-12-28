@@ -114,7 +114,7 @@ async fn module_unread_group_keeps_lock_file() {
     x.fin().await;
 }
 
-// Ждать конца процесса нечем (замок здесь — каталог: на запись не открыть): сигнала нет,
+// Ждать конца процесса нечем (файл замка не открыть на запись): сигнала нет,
 // процесс жив. Мутация: сигнал раньше ожидания либо отказ ожидания — как конец процесса →
 // красный.
 #[tokio::test]
@@ -123,30 +123,15 @@ async fn module_unwaitable_prior_not_signalled() {
     let mut x = mx(|d| {
         let m = module(d, "hello", UP_SLEEP);
         leave(d);
-        std::fs::create_dir(d.join("run/mod-hello.lock")).unwrap();
-        let f = std::fs::File::open(d.join("run/mod-hello.lock")).unwrap();
-        let mut cmd = Command::new("sleep");
-        cmd.arg("1000").process_group(0);
-        // SAFETY: только системные вызовы; `flock` — POD, указатель на живую переменную.
-        unsafe {
-            cmd.pre_exec(move || {
-                let fd = std::os::fd::AsRawFd::as_raw_fd(&f);
-                let mut l: libc::flock = std::mem::zeroed();
-                l.l_type = libc::F_RDLCK as _;
-                if libc::fcntl(fd, libc::F_SETLK, &mut l) < 0 || libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        old = Some(cmd.spawn().unwrap());
+        old = Some(stray(d, "echo 0; exec sleep 1000").0);
+        std::fs::set_permissions(d.join("run/mod-hello.lock"), std::fs::Permissions::from_mode(0o400)).unwrap();
         vec![m]
     })
     .await;
     let mut old = old.unwrap();
     x.expect("hello", Starting).await;
     x.expect("hello", Failed).await;
-    assert_eq!((x.reason("hello"), kept(&x.d)), (unknown(&x.d, libc::EISDIR), 3));
+    assert_eq!((x.reason("hello"), kept(&x.d)), (unknown(&x.d, libc::EACCES), 3));
     old.kill().unwrap();
     assert_eq!(old.wait().unwrap().signal(), Some(libc::SIGKILL), "был SIGTERM");
     drop(x.m.claim("hello").await.unwrap());

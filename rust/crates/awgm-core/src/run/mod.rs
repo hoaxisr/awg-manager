@@ -15,7 +15,6 @@ pub mod supervise;
 mod stub;
 
 use std::fs::File;
-use std::io::ErrorKind;
 use std::path::Path;
 
 use crate::sys::flock;
@@ -30,15 +29,17 @@ pub const LISTEN_FILE: &str = "listen.json";
 
 /// Замки ядра: первый держать до конца процесса, второй — до «ядро готово».
 pub fn hold_core(run: &Path) -> Result<(File, File), String> {
-    let starting = run.join(STARTING_LOCK);
-    // Всегда новый файл: `status` мог ещё ждать на прежнем, а получив его замок, не дал бы взять свой.
-    match std::fs::remove_file(&starting) {
-        Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{}: {e}", starting.display())),
-        _ => {}
-    }
     // Раньше `core.lock`: у кого ядро занято, у того уже занят и старт.
-    let starting = hold(&starting)?;
+    let starting = hold(&run.join(STARTING_LOCK))?;
     Ok((hold(&run.join(CORE_LOCK))?, starting))
+}
+
+/// Жив надзор, поднимающий это ядро: `SUPERVISED` остаётся и у пережившего его. Именно родитель: `start`,
+/// заставший ядро без надзора, на миг берёт тот же замок.
+pub fn supervised(run: &Path) -> Result<bool, String> {
+    let path = run.join(SUPERVISOR_LOCK);
+    let pid = flock::holder(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(pid.is_some_and(|p| p as u32 == std::os::unix::process::parent_id()))
 }
 
 fn hold(path: &Path) -> Result<File, String> {

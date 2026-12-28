@@ -15,6 +15,8 @@ pub enum Notice {
     /// Замки групп взаимоисключения взяты (B10), панель слушает `127.0.0.1:<port>`.
     Locked { port: u16 },
     Ready,
+    /// Остановка началась; ядро собирается выйти с этим кодом. Отсюда надзор ведёт свой срок.
+    Stopping { code: u8 },
 }
 
 /// Надзор → `start`: чем кончился запуск; `Err` — причина для человека.
@@ -27,14 +29,9 @@ pub enum Up {
     Already,
 }
 
-/// Есть кому поднять ядро снова и кому читать его сообщения.
-pub fn supervised() -> bool {
-    std::env::var_os(SUPERVISED).is_some()
-}
-
 /// Сообщение ядра; без надзора — ничего.
 pub fn send(n: Notice) {
-    if supervised() {
+    if std::env::var_os(SUPERVISED).is_some() {
         tell(&n);
     }
 }

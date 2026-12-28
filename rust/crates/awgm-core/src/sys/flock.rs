@@ -1,6 +1,10 @@
 //! POSIX-замок (`fcntl`, не `flock(2)`) на файле: ОС снимает его со смертью процесса, `F_GETLK`
 //! называет pid держателя, `F_SETLKW` ждёт конца без опроса. Замок не наследуется. Закрытие любого
 //! дескриптора файла держателем замок снимает: своего файла держатель больше не открывает.
+//!
+//! Держатель занимает файл целиком, а смотрят только на `HELD`: ждущий получает его на чтение, держателем
+//! не выглядит и другим ждущим не мешает. Берущие спорят за `CLAIM`, которого ждущие не касаются, — отказ
+//! там всегда от держателя, а не от ждущего.
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -10,14 +14,36 @@ use std::path::Path;
 
 use tokio::sync::oneshot;
 
-/// `fcntl` с замком на запись на весь файл; для `F_GETLK` — ответ ядра ОС.
-fn fcntl_lock(fd: RawFd, op: libc::c_int) -> std::io::Result<libc::flock> {
-    // SAFETY: `flock` — POD, нули — «весь файл от начала».
+/// Начало и длина участка; длина 0 — до конца файла, каким бы он ни стал.
+type Span = (libc::off_t, libc::off_t);
+const CLAIM: Span = (0, 1);
+const HELD: Span = (1, 0);
+const WHOLE: Span = (0, 0);
+
+/// `fcntl` с замком `kind` на участок файла; для `F_GETLK` — ответ ядра ОС.
+fn fcntl_lock(fd: RawFd, op: libc::c_int, kind: libc::c_int, (start, len): Span) -> std::io::Result<libc::flock> {
+    // SAFETY: `flock` — POD, нули для него годны.
     let mut l: libc::flock = unsafe { std::mem::zeroed() };
-    l.l_type = libc::F_WRLCK as _;
+    l.l_type = kind as _;
     l.l_whence = libc::SEEK_SET as _;
+    (l.l_start, l.l_len) = (start, len);
     // SAFETY: указатель на живую `l`; дескриптор открыт на время вызова (держит вызвавший).
     if unsafe { libc::fcntl(fd, op, &mut l) } < 0 { Err(std::io::Error::last_os_error()) } else { Ok(l) }
+}
+
+/// `HELD`, когда его отпустят.
+fn wait(fd: RawFd, kind: libc::c_int) -> std::io::Result<()> {
+    loop {
+        match fcntl_lock(fd, libc::F_SETLKW, kind, HELD) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            r => return r.map(drop),
+        }
+    }
+}
+
+/// Ждёт конца держателя; сам на миг становится читателем.
+fn gone(fd: RawFd) -> std::io::Result<()> {
+    wait(fd, libc::F_RDLCK)
 }
 
 /// Pid живого держателя замка. Номер вне 2.. (замок другого рода
@@ -28,7 +54,7 @@ pub(crate) fn holder(path: &Path) -> std::io::Result<Option<i32>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         f => f?,
     };
-    let l = fcntl_lock(f.as_raw_fd(), libc::F_GETLK)?;
+    let l = fcntl_lock(f.as_raw_fd(), libc::F_GETLK, libc::F_RDLCK, HELD)?;
     Ok((l.l_type != libc::F_UNLCK as libc::c_short).then_some(l.l_pid))
 }
 
@@ -38,9 +64,9 @@ pub(crate) fn holder(path: &Path) -> std::io::Result<Option<i32>> {
 /// выход рантайма.
 pub(crate) fn released(path: &Path) -> std::io::Result<oneshot::Receiver<()>> {
     let (tx, rx) = oneshot::channel();
-    let f = OpenOptions::new().write(true).open(path)?;
+    let f = OpenOptions::new().read(true).write(true).open(path)?;
     std::thread::Builder::new().spawn(move || {
-        while fcntl_lock(f.as_raw_fd(), libc::F_SETLKW).is_err_and(|e| e.kind() == ErrorKind::Interrupted) {}
+        let _ = gone(f.as_raw_fd());
         // Замок отпущен до ответа.
         drop(f);
         let _ = tx.send(());
@@ -49,11 +75,12 @@ pub(crate) fn released(path: &Path) -> std::io::Result<oneshot::Receiver<()>> {
 }
 
 /// Замок этого процесса — до смерти или закрытия возвращённого файла; `None` — держит другой. Файл
-/// не удаляется: у двух взявших разом он один, и замок получит один.
+/// не удаляется: у двух взявших разом он один, и замок получит один. `HELD` ждут: с `CLAIM` в руках мешать
+/// может только `released`, а он отпускает сразу.
 pub(crate) fn take(path: &Path) -> std::io::Result<Option<File>> {
     let f = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
-    match fcntl_lock(f.as_raw_fd(), libc::F_SETLK) {
-        Ok(_) => Ok(Some(f)),
+    match fcntl_lock(f.as_raw_fd(), libc::F_SETLK, libc::F_WRLCK, CLAIM) {
+        Ok(_) => wait(f.as_raw_fd(), libc::F_WRLCK).map(|()| Some(f)),
         Err(e) if matches!(e.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)) => Ok(None),
         Err(e) => Err(e),
     }
@@ -71,7 +98,7 @@ pub(crate) fn hold(path: &Path) -> std::io::Result<impl FnMut() -> std::io::Resu
     }
     let f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
     Ok(move || {
-        fcntl_lock(f.as_raw_fd(), libc::F_SETLK)?;
+        fcntl_lock(f.as_raw_fd(), libc::F_SETLK, libc::F_WRLCK, WHOLE)?;
         let mut buf = [0u8; 32];
         let mut w = &mut buf[..];
         // SAFETY: getpid(2) и getsid(2) без указателей.
@@ -79,11 +106,55 @@ pub(crate) fn hold(path: &Path) -> std::io::Result<impl FnMut() -> std::io::Resu
         write!(w, "{pid} {sid}")?;
         let n = 32 - w.len();
         (&f).write_all(&buf[..n])?;
-        // Дескриптор остаётся открытым после `exec`: его закрытие сняло бы замок.
-        // SAFETY: дескриптор открыт (`f`), указателей нет.
-        if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETFD, 0) } < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
+        keep(f.as_raw_fd())
     })
+}
+
+/// Дескриптор остаётся открытым после `exec`: его закрытие сняло бы замок.
+fn keep(fd: RawFd) -> std::io::Result<()> {
+    // SAFETY: дескриптор открыт на время вызова (держит вызвавший), указателей нет.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    use awgm_devkit::TmpDir;
+
+    use super::*;
+
+    /// Очередь к замку этого файла не пуста («1: -> POSIX … <устройство>:<inode> …»).
+    fn queued(path: &Path) -> bool {
+        let ino = format!(":{} ", std::fs::metadata(path).unwrap().ino());
+        std::fs::read_to_string("/proc/locks").unwrap().lines().any(|l| l.contains("-> ") && l.contains(&ino))
+    }
+
+    // Ждущий, застывший с замком в руках (`released` держит его миг): держателем не назван, `start` ждёт его, а
+    // не отвечает «уже работает». Мутации: `gone` ждёт замком на запись → назван его pid; `take` берёт файл
+    // целиком без ожидания → «занято»; `HELD` не ждут или не берут → ответ раньше конца ждущего — красный.
+    #[test]
+    fn flock_waiter_is_neither_holder_nor_obstacle() {
+        let d = TmpDir::new("flock");
+        let path = d.file("x.lock", "");
+        let f = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let mut cmd = Command::new("cat");
+        // Живёт, пока открыт его stdin: упавший тест его не оставит.
+        cmd.stdin(Stdio::piped());
+        // SAFETY: между `fork` и `exec` — только fcntl(2).
+        unsafe { cmd.pre_exec(move || gone(f.as_raw_fd()).and_then(|()| keep(f.as_raw_fd()))) };
+        let mut waiter = cmd.spawn().unwrap();
+        assert_eq!(holder(&path).unwrap(), None);
+        let p = path.clone();
+        let taker = std::thread::spawn(move || take(&p));
+        while !queued(&path) {
+            assert!(!taker.is_finished(), "{:?}", taker.join());
+            std::thread::yield_now();
+        }
+        waiter.kill().unwrap();
+        waiter.wait().unwrap();
+        assert!(taker.join().unwrap().unwrap().is_some());
+    }
 }

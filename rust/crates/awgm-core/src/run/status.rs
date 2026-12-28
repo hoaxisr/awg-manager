@@ -14,7 +14,7 @@ use super::supervise::START_BOUND;
 use super::{CORE_LOCK, LISTEN_FILE, STARTING_LOCK};
 use crate::args::{parse_root, under};
 use crate::cli::USAGE;
-use crate::sys::clock::unix_now;
+use crate::sys::clock::{boot_secs, unix_now};
 use crate::sys::flock;
 
 pub fn run(args: &[&str]) -> Result<ExitCode, String> {
@@ -67,17 +67,19 @@ fn up(run: &Path, pid: i32, starting: bool) -> String {
 fn down(run: &Path) -> String {
     let mut out = "AWG Manager не работает".to_owned();
     if let Some(c) = crash::read(run) {
-        out.push_str(&format!("\n{}", last_crash(&c, unix_now())));
+        out.push_str(&format!("\n{}", last_crash(&c, unix_now(), boot_secs())));
     }
     out
 }
 
-fn last_crash(c: &Crash, now: u64) -> String {
-    let secs = now.saturating_sub(c.at);
-    let ago = match secs {
-        0..60 => "только что".to_owned(),
-        60..3600 => format!("{} мин назад", secs / 60),
-        _ => format!("{} ч назад", secs / 3600),
+/// `up` — секунды с загрузки: запись её не переживает, и авария старше загрузки значит, что часы с тех пор
+/// перевели (до первой сверки роутер живёт в 1970 году).
+fn last_crash(c: &Crash, now: u64, up: u64) -> String {
+    let ago = match now.checked_sub(c.at).filter(|s| *s <= up) {
+        None => String::new(),
+        Some(0..60) => " только что".to_owned(),
+        Some(s @ 60..3600) => format!(" {} мин назад", s / 60),
+        Some(s) => format!(" {} ч назад", s / 3600),
     };
     let why = match (c.signal, c.code) {
         (Some(libc::SIGABRT), _) => format!("паника ядра (сигнал {})", libc::SIGABRT),
@@ -86,7 +88,7 @@ fn last_crash(c: &Crash, now: u64) -> String {
         (None, None) => "причина неизвестна".to_owned(),
     };
     let after = if c.restarted { "перезапускалось автоматически" } else { "автоматически не перезапускалось" };
-    format!("Последняя авария {ago}: {why}, ядро {after}; подробности — в журнале роутера")
+    format!("Последняя авария{ago}: {why}, ядро {after}; подробности — в журнале роутера")
 }
 
 #[cfg(test)]

@@ -51,7 +51,8 @@ pub enum Changed {
 
 /// Работа для задачи-владельца: выполняется в `spawn_blocking` над текущим снимком.
 /// `&mut Vec<u8>` — байты текущего состояния: правка сравнивается с ними без повторной сериализации.
-type Job<T> = Box<dyn FnOnce(&Arc<T>, &mut Vec<u8>, &Path, &watch::Sender<Arc<T>>) + Send>;
+/// Пути нет — состояние живёт только в памяти.
+type Job<T> = Box<dyn FnOnce(&Arc<T>, &mut Vec<u8>, Option<&Path>, &watch::Sender<Arc<T>>) + Send>;
 
 /// Куда сообщить о сбое, не отменяющем правку (fsync каталога): у ядра и модуля журналы свои.
 type Warn = fn(&dyn std::fmt::Display);
@@ -96,7 +97,16 @@ where
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
         Err(e) => return Err(io_err(&path)(e)),
     };
-    let mut bytes = serde_json::to_vec_pretty(&state).map_err(encode_err(&path))?;
+    let bytes = serde_json::to_vec_pretty(&state).map_err(encode_err(&path))?;
+    Ok(spawn(state, bytes, Some(path), warn))
+}
+
+/// Без файла: правки меняют только снимок, на диск не попадает ничего.
+pub fn in_memory<T: Send + Sync + 'static>(state: T) -> StoreHandle<T> {
+    spawn(state, Vec::new(), None, |_| {})
+}
+
+fn spawn<T: Send + Sync + 'static>(state: T, mut bytes: Vec<u8>, path: Option<PathBuf>, warn: Warn) -> StoreHandle<T> {
     let (snap_tx, snap) = watch::channel(Arc::new(state));
     let (jobs, mut rx) = mpsc::unbounded_channel::<Job<T>>();
     tokio::spawn(async move {
@@ -108,7 +118,7 @@ where
             // в release `panic = "abort"` завершает процесс. Байты при панике теряются —
             // следующая правка просто не найдёт совпадения и запишется.
             if let Ok(b) = tokio::task::spawn_blocking(move || {
-                job(&cur, &mut b, &p, &tx);
+                job(&cur, &mut b, p.as_deref(), &tx);
                 b
             })
             .await
@@ -117,7 +127,7 @@ where
             }
         }
     });
-    Ok(StoreHandle { jobs, snap, warn })
+    StoreHandle { jobs, snap, warn }
 }
 
 fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8], want: u32) -> Result<T, StoreError> {
@@ -181,23 +191,27 @@ where
 fn apply<T: Serialize + Clone, E>(
     cur: &Arc<T>,
     cur_bytes: &mut Vec<u8>,
-    path: &Path,
+    path: Option<&Path>,
     tx: &watch::Sender<Arc<T>>,
     warn: Warn,
     f: impl FnOnce(&mut T) -> Result<(), E>,
 ) -> Result<Changed, UpdateError<E>> {
     let mut next = (**cur).clone();
     f(&mut next).map_err(UpdateError::Rejected)?;
-    let bytes = serde_json::to_vec_pretty(&next).map_err(|e| UpdateError::Io(encode_err(path)(e)))?;
+    let bytes = serde_json::to_vec_pretty(&next).map_err(|e| UpdateError::Io(encode_err(path.unwrap_or(Path::new("память")))(e)))?;
     // Байты, а не PartialEq: у T нет такого требования, а байты — то, что реально лежит на диске.
     if *cur_bytes == bytes {
         return Ok(Changed::Unchanged);
     }
-    write_atomic(path, &bytes).map_err(UpdateError::Io)?;
+    if let Some(path) = path {
+        write_atomic(path, &bytes).map_err(UpdateError::Io)?;
+    }
     // Память и watch меняются только после rename: ошибка записи оставляет прежнее состояние.
     tx.send_replace(Arc::new(next));
     *cur_bytes = bytes;
-    sync_dir(path, warn);
+    if let Some(path) = path {
+        sync_dir(path, warn);
+    }
     Ok(Changed::Written)
 }
 

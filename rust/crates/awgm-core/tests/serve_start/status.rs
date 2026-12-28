@@ -1,7 +1,5 @@
 //! `awgm-core status` настоящим бинарём: замки и файлы ядра, а не HTTP.
 
-use std::os::fd::AsRawFd;
-
 use super::start::{Rig, files, finish, kill, started};
 use super::stop::{command, exited};
 
@@ -53,21 +51,4 @@ fn status_reports_crash_reason() {
     let (code, out, _) = status(&r);
     let want = "AWG Manager не работает\nПоследняя авария только что: ядро убито сигналом 9, ядро автоматически не перезапускалось; подробности — в журнале роутера\n";
     assert_eq!((code, out.as_str()), (Some(1), want));
-}
-
-// `status`, дождавшийся прежнего замка старта, на миг держит его сам: новое ядро берёт свой файл. Здесь за него —
-// тест. Мутация: прежний файл не снят → отказ старта, красный.
-#[test]
-fn status_waiter_does_not_block_new_core() {
-    let r = Rig::new("ss-waiter", false);
-    let old = r.t.file("root/var/run/awgm-core/starting.lock", "");
-    let f = std::fs::OpenOptions::new().write(true).open(old).unwrap();
-    // SAFETY: `flock` — POD, нули — «весь файл от начала»; дескриптор открыт.
-    unsafe {
-        let mut l: libc::flock = std::mem::zeroed();
-        l.l_type = libc::F_WRLCK as _;
-        assert_eq!(libc::fcntl(f.as_raw_fd(), libc::F_SETLK, &l), 0);
-    }
-    assert_eq!(r.start(), started(r.port));
-    r.ready();
 }

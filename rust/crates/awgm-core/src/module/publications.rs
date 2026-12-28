@@ -394,20 +394,10 @@ mod tests {
             (i.state, i.reason)
         }
 
-        /// «Применить», пока имя не заработает: копию закрытого слушателя на миг держит процесс, который запускает
-        /// параллельный тест.
+        /// «Применить»: имя действует.
         async fn applied(&self, name: &str) {
-            soon(async {
-                loop {
-                    let o = self.p.apply().await;
-                    let i = o.items.into_iter().find(|i| i.name == l(name)).expect("имени нет");
-                    match i.reason {
-                        None => return,
-                        Some(w) => assert!(w.starts_with("порт входа занят"), "{w}"),
-                    }
-                }
-            })
-            .await;
+            let i = self.p.apply().await.items.into_iter().find(|i| i.name == l(name)).expect("имени нет");
+            assert_eq!(i.reason, None);
         }
 
         fn posts(&self) -> Vec<Value> {

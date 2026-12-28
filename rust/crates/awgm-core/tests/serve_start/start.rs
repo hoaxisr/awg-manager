@@ -1,6 +1,7 @@
 //! `awgm-core start` настоящим бинарём: ответ, отказы, трубы и окружение вызвавшего, перезапуск после аварии.
 
 use std::io::{BufRead, BufReader};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::ExitStatus;
@@ -81,18 +82,27 @@ impl Rig {
         (sup[0], core[0])
     }
 
+    /// Не по `/proc/locks`: список читается кусками, и строка пропадает, когда рядом снимают чужие замки.
     pub(super) fn holder(&self, lock: &str) -> Option<i32> {
-        let ino = std::fs::metadata(self.t.join("root").join(awgm_proto::RUN_DIR.trim_start_matches('/')).join(lock)).ok()?.ino();
-        let locks = std::fs::read_to_string("/proc/locks").unwrap();
-        // «1: POSIX  ADVISORY  WRITE <pid> <устройство>:<inode> 0 EOF»
-        let mut lines = locks.lines().map(|l| l.split_whitespace().collect::<Vec<_>>());
-        lines.find(|f| f[1] == "POSIX" && f[5].ends_with(&format!(":{ino}"))).map(|f| f[4].parse().unwrap())
+        let f = std::fs::File::open(self.t.join("root").join(awgm_proto::RUN_DIR.trim_start_matches('/')).join(lock)).ok()?;
+        let mut l = whole(libc::F_RDLCK);
+        // SAFETY: указатель на живую `l`; дескриптор открыт.
+        assert_eq!(unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETLK, &mut l) }, 0, "{}", std::io::Error::last_os_error());
+        (l.l_type != libc::F_UNLCK as libc::c_short).then_some(l.l_pid)
     }
 
     /// Ждёт готовности ядра: ручка молчит до неё.
     pub(super) fn ready(&self) {
         assert_eq!(page(&self.addr(), "GET", "/api/auth/status", "", "").0, 200);
     }
+}
+
+/// Замок `kind` на весь файл.
+pub(super) fn whole(kind: libc::c_int) -> libc::flock {
+    // SAFETY: `flock` — POD, нули — «весь файл от начала».
+    let mut l: libc::flock = unsafe { std::mem::zeroed() };
+    l.l_type = kind as _;
+    l
 }
 
 /// `start` не вернулся или держит трубы — провал, а не вечный тест.
@@ -151,19 +161,23 @@ pub(super) fn files(dir: &Path) -> Vec<(PathBuf, (u64, i64, i64))> {
     all.into_iter().flat_map(below).collect()
 }
 
-// B10: о замках ядро говорит, когда попробовало взять все. Мутация: `Locked` до `Exclusive::start` → красный.
-#[test]
-fn core_says_locked_after_trying_group_locks() {
-    let r = Rig::new("st-order", true);
-    std::fs::write(r.core_json(), serde_json::json!({"schema": 1, "listen": {"port": r.port}, "exclusive": {"routing": "aa"}}).to_string()).unwrap();
-    // Одна труба на журнал и сообщения: порядок строк — порядок событий.
+/// Ядро, чьи сообщения надзору читает тест: одна труба на журнал и сообщения, порядок строк — порядок событий.
+pub(super) fn talking(r: &Rig) -> super::Core {
     let (out, w) = std::io::pipe().unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_awgm-core"));
     c.args(["serve", "--rci", &r.rci.addr, "--data-dir"]).arg(r.t.join("data")).arg("--sys-root").arg(r.t.join("root"));
     let child = c.env("AWGM_SUPERVISED", "1").stdout(w.try_clone().unwrap()).stderr(w).spawn().unwrap();
     let (tx, lines) = mpsc::channel();
     thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).for_each(|l| drop(tx.send(l))));
-    let mut core = Core { child: Some(child), lines, seen: Vec::new() };
+    super::Core { child: Some(child), lines, seen: Vec::new() }
+}
+
+// B10: о замках ядро говорит, когда попробовало взять все. Мутация: `Locked` до `Exclusive::start` → красный.
+#[test]
+fn core_says_locked_after_trying_group_locks() {
+    let r = Rig::new("st-order", true);
+    std::fs::write(r.core_json(), serde_json::json!({"schema": 1, "listen": {"port": r.port}, "exclusive": {"routing": "aa"}}).to_string()).unwrap();
+    let mut core = talking(&r);
     assert_eq!(core.wait_line(r#"{"locked":"#), format!(r#"{{"port":{}}}}}"#, r.port));
     assert!(core.seen.iter().any(|l| l.starts_with("W модуль aa: группа routing: ")), "{:#?}", core.seen);
 }

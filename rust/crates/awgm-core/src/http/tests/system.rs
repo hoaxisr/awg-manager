@@ -53,7 +53,7 @@ async fn system_does_not_wait_for_busy_router() {
     assert!(t.elapsed() < 2 * OFFSET_TIMEOUT, "{:?}", t.elapsed());
 }
 
-// B17: точный вид ответа — страница «Обзор» читает его. Мутации: ключ `crash` и без аварии; `code: null` рядом
+// B17: точный вид ответа. Мутации: ключ `crash` и без аварии; `code: null` рядом
 // с сигналом → красный.
 #[tokio::test]
 async fn http_system_crash_shape() {

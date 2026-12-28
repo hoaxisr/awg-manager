@@ -13,6 +13,7 @@ use crate::sys::syslog::tests::{got, sink};
 /// Сообщения ядра.
 const SAY: &str = r#"locked() { echo '{"locked":{"port":7}}'; }
 ready() { echo '"ready"'; }
+stopping() { echo "{\"stopping\":{\"code\":$1}}"; }
 "#;
 
 struct X {
@@ -131,6 +132,46 @@ async fn start_bound_ends_with_locks() {
     writeln!(go).unwrap();
     x.end().await;
     assert_eq!((x.runs(), x.crash(), x.log()), (1, None, vec![]));
+    drop(clock);
+}
+
+// Ядро зависло, останавливаясь: через `STOP_WAIT` снято, а кончилось тем, чем собиралось, — перезапуск из панели
+// остаётся просьбой пользователя, SIGTERM — остановкой, отказ — аварией. Мутации: без срока → висит; срок
+// `START_BOUND` → снято раньше; конец — по сигналу → авария и второй запуск после кода 0; `stopping` надзора не
+// учтён → второй запуск — красный.
+#[tokio::test(start_paused = true)]
+async fn stop_wait_kills_core_hung_while_stopping() {
+    let clock = crate::module::hold_clock();
+    for (code, asked, runs, crash) in [
+        (100, false, 2, None),
+        (100, true, 1, None),
+        (0, false, 1, None),
+        (1, false, 2, Some((None, Some(1), true))),
+    ] {
+        let mut x = supervised(&format!("[ $n = 1 ] || exit 0; trap '' TERM; locked; ready; stopping {code}; echo 'W зависло' >&2; hang"), true);
+        let pid = x.up().await;
+        x.reply().await.unwrap();
+        // Сообщения надзор читает раньше журнала ядра: строка дошла — срок уже идёт.
+        let said = soon(async {
+            loop {
+                match x.log().pop() {
+                    Some(l) => return l,
+                    None => tokio::task::yield_now().await,
+                }
+            }
+        });
+        assert_eq!(said.await, (28, pid, "зависло".to_owned()));
+        if asked {
+            x.stop.take().unwrap().send(()).unwrap();
+        }
+        tokio::time::advance(STOP_WAIT - Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(x.log(), [], "снято раньше срока");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        x.end().await;
+        assert_eq!((x.runs(), x.crash()), (runs, crash), "{code}");
+        assert_eq!(x.log()[0], (27, me(), "ядро не остановилось за 90 с, снято".to_owned()));
+    }
     drop(clock);
 }
 

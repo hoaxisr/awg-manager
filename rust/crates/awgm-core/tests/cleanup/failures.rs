@@ -94,6 +94,23 @@ async fn cleanup_right_not_cleared_fails() {
     assert!(x.posts().last().is_some_and(is_save), "{log}");
 }
 
+// `core.json` новее ядра: модуль снят своим хуком, метками и файлами, код 1 с причиной, файл прежний. Мутация:
+// `load_core(…)?` → не тронуто ничего, красный.
+#[tokio::test]
+async fn cleanup_newer_core_json_still_clears_modules() {
+    let x = Cx::new("newer").await;
+    x.put("aa", awgm_proto::VERSION, "echo aa >> \"$D/hooks\"", |_| {});
+    let file = x.traces("aa", "Wireguard8");
+    x.scripts();
+    let newer = json!({"schema": 2, "exclusive": {"routing": "aa"}});
+    x.core_json(newer.clone());
+    let (code, log) = x.cleanup().await;
+    assert_eq!((code, x.text("hooks").as_str(), x.text("data/core.json")), (Some(1), "aa\n", newer.to_string()), "{log}");
+    let want = format!("E {}: schema 2, ожидалась schema 1", x.t.join("data/core.json").display());
+    assert_eq!(log.lines().last(), Some(want.as_str()), "{log}");
+    assert_eq!((x.mods().exists(), x.has(&file), x.removals("Wireguard8"), x.no_scripts()), (false, false, 1, true), "{log}");
+}
+
 // Сессии удалённого пакета не остаются. Мутации: файл не снимается; остаётся след записи; отказ не в
 // итоге → красный.
 #[tokio::test]

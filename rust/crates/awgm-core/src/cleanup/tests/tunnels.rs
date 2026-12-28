@@ -3,6 +3,7 @@
 use super::*;
 use crate::sys::exec::Reply as Run;
 use serde_json::Value;
+use std::os::unix::fs::MetadataExt;
 
 const A: &str = "t-aaaaaa";
 const B: &str = "t-bbbbbb";
@@ -265,4 +266,53 @@ async fn cleanup_unread_list_is_one_failure() {
     let e = x.run().await.unwrap_err();
     assert_eq!((e.matches("t-aaaaaa").count(), e.matches("t-bbbbbb").count()), (1, 1), "{e}");
     assert_eq!((x.removed(), x.core()["tunnels"][A]["owned"]["link"]["ndms"].as_str()), (vec![], Some("OpkgTun3")));
+}
+
+// Записей нет или они неизвестны: сказано, что не проверено, а не «туннели не сняты ()». Мутация: одна строка на
+// оба случая → красный.
+#[tokio::test(start_paused = true)]
+async fn cleanup_unread_list_without_records_is_honest() {
+    for core in [None, Some("{")] {
+        let mut x = Env::new().await;
+        core.map(|t| put(x.t.join("data/core.json"), t));
+        x.f.rule("", Reply::FailList);
+        let e = x.run().await.unwrap_err();
+        assert!(e.contains("не проверено, остались ли интерфейсы туннелей: список интерфейсов NDMS не прочитан: ") && !e.contains("не сняты"), "{e}");
+    }
+}
+
+// Нечитаемый `core.json` (новее, испорчен, не файл) остаётся как был, а снято всё, что узнаётся без него:
+// интерфейсы по меткам, порты, `amneziawg`, скрипты, токены, остатки. Мутации: `load_core(…)?` → не снято ничего;
+// отказ не в итоге → `Ok`; прежняя последняя строка → «записей туннелей: 0» — красный.
+#[tokio::test(start_paused = true)]
+async fn cleanup_unreadable_core_json_still_clears() {
+    let newer = json!({"schema": 2, "tunnels": {}}).to_string();
+    for (text, why) in [(Some(newer.as_str()), "schema 2, ожидалась schema 1"), (Some("{\n oops"), "строка 2"), (None, "os error 21")] {
+        let mut x = Env::two().await;
+        x.kmod("0\n");
+        x.f.rule(r#""name":"OpkgTun3""#, Reply::Raw(r#"{"show":{"interface":{"system-name":"opkgtun3"}}}"#));
+        x.f.acl(|l, _| *l = vec![awgm_devkit::port_line("USER", "aa", 2053)]);
+        let core = x.t.join("data/core.json");
+        match text {
+            Some(t) => drop(put(core.clone(), t)),
+            None => {
+                std::fs::remove_file(&core).unwrap();
+                std::fs::create_dir(&core).unwrap();
+            }
+        }
+        let left = [put(x.t.join("root/opt/etc/ndm/ifcreated.d/50-awgm-core.sh"), "x"), put(under(&x.t.join("root"), RUN_DIR).join("crash.json"), "{}")];
+        let was = core.metadata().unwrap();
+        log::take_lines();
+        let e = x.run().await.unwrap_err();
+        assert!(e.starts_with(&format!("{}: ", core.display())) && e.contains(why) && !e.contains("; "), "{e}");
+        assert_eq!((x.removed(), x.count("rmmod amneziawg")), (vec!["OpkgTun3".to_owned(), "Wireguard2".to_owned()], 1));
+        assert_eq!((x.f.acl(|l, _| l.len()), left.iter().any(|p| p.exists())), (0, false));
+        assert_eq!(*x.tokens.list.lock().unwrap(), [(2, "xkeen"), (4, "awg-manager")]);
+        assert!(x.f.posts().last().is_some_and(awgm_devkit::is_save));
+        let now = core.metadata().unwrap();
+        assert_eq!((now.ino(), now.modified().unwrap(), std::fs::read_to_string(&core).ok().as_deref()), (was.ino(), was.modified().unwrap(), text));
+        assert_eq!(std::fs::read_dir(x.t.join("data")).unwrap().count(), 1, "рядом что-то создано");
+        let said = log::take_lines().pop().unwrap();
+        assert!(said.starts_with(&format!("W {} не прочитан", core.display())) && said.contains("ip http proxy"), "{said}");
+    }
 }

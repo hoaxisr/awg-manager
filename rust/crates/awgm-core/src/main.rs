@@ -302,11 +302,12 @@ async fn serve(a: ServeArgs<'_>, restart: http::Restart) -> Result<(), String> {
         log::error(format_args!("каталог модулей {}: {e}; ядро работает без его модулей", modules_dir.display()));
     }
     let stop = async move {
-        tokio::select! {
-            _ = term.recv() => {}
-            _ = int.recv() => {}
-            _ = restart.wait() => {}
-        }
+        let code = tokio::select! {
+            _ = term.recv() => 0,
+            _ = int.recv() => 0,
+            _ = restart.wait() => run::rule::EXIT_RESTART,
+        };
+        notify::send(Notice::Stopping { code });
     };
     serve_with(first, cfg, env, stop).await
 }
@@ -357,6 +358,7 @@ pub(crate) async fn serve_with(
     let (running, hooks) = match started {
         Ok(r) => r,
         Err(e) => {
+            notify::send(Notice::Stopping { code: 1 });
             let _ = http.stop_logged(Instant::now() + HTTP_DRAIN_BOUND, &what).await;
             return Err(e);
         }
@@ -386,6 +388,7 @@ pub(crate) async fn serve_with(
     // на нём, не тронув сокет работающего.
     let (served, settled) = match coresock::bind(&env.paths.run) {
         Err(e) => {
+            notify::send(Notice::Stopping { code: 1 });
             let _ = http.stop_logged(Instant::now() + HTTP_DRAIN_BOUND, &what).await;
             (Err(e), access.settle())
         }
@@ -398,7 +401,7 @@ pub(crate) async fn serve_with(
             let ingress = Ingress::new(ingress::ADDR, ingress::MAX_CONNS, modules.clone());
             let stats = sys::stats::spawn(proc.clone(), under(&env.root, sys::stats::THERMAL), bus.clone(), ndms.ifaces().clone());
             let traffic = tunnel::traffic::spawn(w, unix_now);
-            let nginx = Nginx::new(env.root, run, Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
+            let nginx = Nginx::new(env.root, run.clone(), Arc::new(SysRunner { timeout: EXEC_TIMEOUT }));
             let publications = Publications::new(store.clone(), bus.clone(), ndms.clone(), modules.clone(), proc, ingress.clone(), nginx);
             let publications_task = publications.start(env.modules_read);
             let installer = install::spawn(install::Ctx { cfg: icfg, modules: modules.clone(), exclusive: exclusive.clone(), ports: ports.clone(), publications: publications.clone(), ndms: ndms.clone(), bus: bus.clone() }, tunnels.wan_ups());
@@ -409,7 +412,7 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart };
+            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, run: run.into() };
             // Раньше ответа панели: кому она ответила, тот вправе считать ядро готовым и не ждать в `status`.
             drop(env.starting);
             notify::send(Notice::Ready);
@@ -419,6 +422,7 @@ pub(crate) async fn serve_with(
                 () = &mut stop => {}
                 () = reader_end => {
                     log::error("хуки ndm: читатель spool остановился — остановка ядра");
+                    notify::send(Notice::Stopping { code: 1 });
                     died = true;
                 }
             }
