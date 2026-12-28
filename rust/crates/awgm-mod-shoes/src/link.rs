@@ -4,11 +4,17 @@
 //! quotes nothing from it.
 
 mod spec;
+mod ss;
 mod stream;
+mod trojan;
 mod uri;
+mod vless;
+mod vmess;
 mod xhttp;
 
 pub use spec::*;
+
+use crate::config::Secret;
 
 /// Every scheme [`parse`] takes; `hy2` is Hysteria2's short name.
 pub const SCHEMES: [&str; 7] = ["vless", "trojan", "ss", "vmess", "hysteria2", "hy2", "tuic"];
@@ -24,9 +30,26 @@ pub(crate) fn scheme_of(link: &str) -> Option<(&'static str, &str)> {
 pub fn parse(link: &str) -> Result<NodeSpec, LinkError> {
     let (scheme, rest) = scheme_of(link.trim()).ok_or(LinkError::UnknownScheme)?;
     match scheme {
+        "vless" => vless::parse(rest),
+        "trojan" => trojan::parse(rest),
+        "ss" => ss::parse(rest),
+        "vmess" => vmess::parse(rest),
         _ => Err(LinkError::UnknownScheme),
     }
 }
 
+/// The VLESS and VMess user id as shoes reads it: hex with or without dashes,
+/// version 4. Anything else would fail the whole configuration.
+fn uuid(text: &str) -> Result<Secret, LinkError> {
+    let hex: Vec<u8> = text.bytes().filter(|b| *b != b'-').collect();
+    let v4 = hex.len() == 32
+        && hex.iter().all(u8::is_ascii_hexdigit)
+        && hex[12] == b'4'
+        && b"89abAB".contains(&hex[16]);
+    if v4 { Ok(Secret::new(text)) } else { Err(Unsupported::Uuid.into()) }
+}
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_tcp;
