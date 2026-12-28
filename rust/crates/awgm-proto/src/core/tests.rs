@@ -344,3 +344,13 @@ fn from_env_takes_core_sock() {
     let c = Core::from_env(&e, "hello".parse().unwrap());
     assert_eq!(c.sock, Path::new("/v/AWGM_CORE_SOCK"));
 }
+
+// Ядро новее модуля. Мутация: строгий разбор в `Core::json` → красный.
+#[tokio::test]
+async fn core_reply_with_unknown_fields_is_read() {
+    let (_s, fake, core) = setup().await;
+    let mut t = tunnel_json("t-abcdef");
+    (t["addedLater"], t["check"]["addedLater"], t["interface"]["awg"]["addedLater"]) = (json!(1), json!(2), json!(3));
+    fake.rule("GET", "/tunnels", 200, json!([t]));
+    assert_eq!(core.tunnels().await.unwrap(), [serde_json::from_value(tunnel_json("t-abcdef")).unwrap()]);
+}

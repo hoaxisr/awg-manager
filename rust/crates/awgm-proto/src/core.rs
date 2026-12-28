@@ -214,7 +214,7 @@ impl Core {
 
     async fn json<T: DeserializeOwned>(&self, method: Method, path: &str, body: Option<&impl Serialize>) -> Result<T, CoreError> {
         let b = self.call(method, path, body).await?;
-        serde_json::from_slice(&b).map_err(|e| CoreError::Transport(format!("{path}: ответ не по контракту: {e}")))
+        crate::lenient::from_slice(&b).map_err(|e| CoreError::Transport(format!("{path}: ответ не по контракту: {e}")))
     }
 
     /// Запрос целиком: 2xx — тело, иначе тело ошибки контракта.
