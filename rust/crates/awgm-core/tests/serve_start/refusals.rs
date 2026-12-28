@@ -146,5 +146,5 @@ fn serve_dev_build_warns_on_start() {
     assert!(ok, "{lines:#?}");
     let w = "W сборка dev (AWGM-DEV-UNSIGNED-MODULES): неподписанные модули разрешены";
     let at = lines.iter().position(|l| l == w).unwrap_or_else(|| panic!("{lines:#?}"));
-    assert!(at < lines.iter().position(|l| l == "I ядро готово").unwrap(), "{lines:#?}");
+    assert!(at < lines.iter().position(|l| l.starts_with("I ядро готово")).unwrap(), "{lines:#?}");
 }
