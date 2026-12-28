@@ -1517,7 +1517,6 @@
 	"extaccess_col_port": "Порт",
 	"extaccess_col_component": "Компонент",
 	"extaccess_col_state": "Состояние",
-	"extaccess_col_address": "Адрес",
 	"extaccess_col_target": "Куда ведёт",
 	"extaccess_col_from": "Доступ",
 	"extaccess_from_internet": "Из интернета",

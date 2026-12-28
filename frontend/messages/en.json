@@ -1473,7 +1473,6 @@
 	"extaccess_col_port": "Port",
 	"extaccess_col_component": "Component",
 	"extaccess_col_state": "State",
-	"extaccess_col_address": "Address",
 	"extaccess_col_target": "Leads to",
 	"extaccess_col_from": "Access",
 	"extaccess_from_internet": "From the internet",
