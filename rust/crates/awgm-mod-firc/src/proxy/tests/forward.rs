@@ -98,7 +98,7 @@ fn b15_route_classification_exact_lists() {
 }
 
 #[tokio::test]
-async fn b15_proxy_forwards_request_and_preserves_daemon_errors() {
+async fn b15_proxy_forwards_request_and_keeps_daemon_status() {
     let x = fx("forward", |_| {
         Response::builder()
             .status(StatusCode::UNPROCESSABLE_ENTITY)
@@ -137,7 +137,7 @@ async fn b15_proxy_forwards_request_and_preserves_daemon_errors() {
     assert!(resp.headers().get("x-hop").is_none());
     assert!(resp.headers().get("connection").is_none());
     let body = resp.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(&body[..], br#"{"error":"daemon says no"}"#);
+    assert_eq!(&body[..], br#"{"code":"firc.daemon","message":"daemon says no"}"#);
     let hits = x.hits.lock().unwrap().clone();
     assert_eq!(hits.len(), 1);
     let hit = &hits[0];

@@ -38,8 +38,8 @@ rust/
                          `up` / `hook` / `ndms` and `stamp` / `catalog` (packaging) commands.
                          Not shipped
   crates/awgm-mod-hello/ sample module, the one to copy from. Not shipped
-  crates/awgm-mod-firc/  FIRC module: owner and lifecycle of fircd, package status; package HTTP
-                         actions and /v1 proxy are not wired yet
+  crates/awgm-mod-firc/  FIRC module: owner and lifecycle of fircd, package status, /v1 proxy of
+                         its API; package HTTP actions are not wired yet
   crates/awgm-mod-terminal/  router shell: session, WebSocket, close; page `/terminal`
   crates/awgm-mod-mcp/   MCP module: wired to the core, settings and key API; request admission and
                          tool catalogue are not served yet (no MCP transport)
