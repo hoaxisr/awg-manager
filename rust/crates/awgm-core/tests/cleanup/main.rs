@@ -134,7 +134,7 @@ impl Cx {
         !HOOK_DIRS.iter().any(|d| self.has(&format!("root/opt/etc/ndm/{d}/50-awgm-core.sh")))
     }
 
-    /// `serve` до строки журнала `line`; возврат — адрес HTTP.
+    /// `serve` до строки журнала с началом `line`; возврат — адрес HTTP.
     async fn serve(&self, line: &'static str) -> (Core, String) {
         let mut child = self.command(&["serve", "--listen", "127.0.0.1:0"]).stderr(Stdio::piped()).spawn().unwrap();
         let err = child.stderr.take().unwrap();
@@ -147,7 +147,7 @@ impl Cx {
                 if let Some(a) = l.strip_prefix("I HTTP: ") {
                     addr = a.to_owned();
                 }
-                if l == line {
+                if l.starts_with(line) {
                     // Труба дочитывается до конца: иначе ядро получило бы EPIPE.
                     std::thread::spawn(move || lines.for_each(drop));
                     return addr;
@@ -155,7 +155,9 @@ impl Cx {
             }
             panic!("нет строки {line:?}");
         });
-        (core, addr.await.unwrap())
+        // Срок: без строки ядро живёт дальше, и чтение трубы не кончилось бы никогда.
+        let addr = tokio::time::timeout(WAIT, addr).await;
+        (core, addr.unwrap_or_else(|_| panic!("нет строки {line:?}")).unwrap())
     }
 }
 

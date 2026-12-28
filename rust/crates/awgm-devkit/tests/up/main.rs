@@ -275,7 +275,7 @@ fn start_up(args: &[&str], d: &Path) -> Dev {
         if let Some((l, p)) = l.strip_prefix("вход: логин ").and_then(|l| l.split_once(", пароль ")) {
             account = Some((l.to_owned(), p.to_owned()));
         }
-        ready |= l == "I ядро готово";
+        ready |= l.starts_with("I ядро готово");
     }
     let (l, p) = account.unwrap();
     let addr = login(addr.unwrap(), &l, &p);
