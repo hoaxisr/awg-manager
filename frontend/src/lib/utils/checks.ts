@@ -2,8 +2,8 @@
 import { m } from '$lib/i18n';
 import { formatHourMinute, formatMs } from '$lib/utils/format';
 import { CHECK_CAUSE } from '$lib/utils/checkCause';
-import type { CheckEntry } from './api';
-import { cityName } from './places';
+import type { CheckEntry } from '$lib/api/tunnels';
+import { cityName } from './cities';
 
 /** Столбцов в ленте. */
 export const SLOTS = 20;
@@ -45,7 +45,7 @@ function barText(e: CheckEntry, slow: boolean, locale: string): string {
 	const time = formatHourMinute(new Date(e.at * 1000));
 	const parts = [
 		e.ok ? (e.latencyMs === undefined ? m.tunnel_check_ok() : formatMs(e.latencyMs)) : CHECK_CAUSE[e.cause ?? 'no_link'](),
-		slow ? m.m_freevpn_check_slow() : '',
+		slow ? m.tunnel_strip_slow() : '',
 		cityName(e.colo ?? '', locale) || e.colo,
 		e.serverChanged ? m.tunnel_check_server_changed() : '',
 	];
@@ -100,11 +100,11 @@ export function percent(okPct: number, locale: string): string {
 /** То, что лента показывает цветом и высотой, — словами. */
 export function summary(s: CheckStats, locale: string): string {
 	return [
-		m.m_freevpn_checks_summary({ percent: percent(s.okPct, locale) }),
-		s.slow > 0 ? m.m_freevpn_checks_summary_slow({ count: s.slow }) : '',
-		s.avg > 0 ? m.m_freevpn_checks_summary_delay(s) : '',
+		m.tunnel_strip_summary({ percent: percent(s.okPct, locale) }),
+		s.slow > 0 ? m.tunnel_strip_summary_slow({ count: s.slow }) : '',
+		s.avg > 0 ? m.tunnel_strip_summary_delay(s) : '',
 		s.cities.length > 0
-			? m.m_freevpn_checks_summary_cities({ cities: s.cities.map((c) => cityName(c, locale) || c).join(', ') })
+			? m.tunnel_strip_summary_cities({ cities: s.cities.map((c) => cityName(c, locale) || c).join(', ') })
 			: '',
 	]
 		.filter(Boolean)

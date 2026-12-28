@@ -1,11 +1,11 @@
-import type { AutoswapRow, CheckEntry, TunnelCheck } from './api';
+import { entry, NOW } from '$lib/utils/checks.test-helper';
+import type { AutoswapRow, TunnelCheck } from './api';
 import { STATE_DONE, TARGETS, parseState, parseTargets } from './fixtures.test-helper';
 import { warpRows, type WarpRow } from './view';
 
 const state = parseState(STATE_DONE);
 
-/** Время последней проверки во всех заготовках. */
-export const NOW = 1798124135;
+export { entry, NOW };
 
 /** Проверка, которая проходит. */
 export const check = ({ settings, ...over }: Partial<Omit<TunnelCheck, 'settings'>> & { settings?: Partial<TunnelCheck['settings']> } = {}): TunnelCheck => ({
@@ -27,18 +27,6 @@ export const auto = (over: Partial<AutoswapRow> = {}): AutoswapRow => ({
 	phase: 'idle',
 	total: 0,
 	swaps: [],
-	...over,
-});
-
-/** Запись журнала проверок; время идёт за номером. */
-export const entry = (n: number, over: Partial<CheckEntry> = {}): CheckEntry => ({
-	n,
-	id: 't-plcaaa',
-	at: NOW + n * 30,
-	ok: true,
-	latencyMs: 40,
-	colo: 'HEL',
-	threshold: 3,
 	...over,
 });
 

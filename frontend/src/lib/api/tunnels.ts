@@ -210,8 +210,11 @@ export const testConnectivity = (id: string) =>
 export const checks = () => coreFetch<{ id: string; check: TunnelCheck }[]>('/api/pingcheck');
 /** Без id — все; итога не ждёт. */
 export const checkNow = (id?: string) => coreFetch<void>('/api/pingcheck/run', { method: 'POST', body: { id } });
-export const getCheckLog = (id: string, after = 0) =>
-	coreFetch<{ entries: CheckEntry[]; next: number }>(`/api/pingcheck/log?id=${encodeURIComponent(id)}&after=${after}`);
+/** Без `id` — всех туннелей. */
+export const getCheckLog = (id?: string, after = 0) =>
+	coreFetch<{ entries: CheckEntry[]; next: number }>(
+		`/api/pingcheck/log?${id === undefined ? '' : `id=${encodeURIComponent(id)}&`}after=${after}`,
+	);
 export const clearCheckLog = (id: string) =>
 	coreFetch<void>(`/api/pingcheck/log?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
 export const kmod = () => coreFetch<KmodStatus>('/api/kmod');
