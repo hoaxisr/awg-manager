@@ -1,4 +1,4 @@
-//! Вход и настройки входа: `/api/auth/*`, `/api/settings`.
+//! Вход: `/api/auth/*`.
 
 use awgm_proto::error::Code;
 use axum::Json;
@@ -7,8 +7,8 @@ use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, HeaderMap, SET_COOKIE};
 use axum::response::{IntoResponse, Response};
 
-use super::{ApiError, Raw, body, open_body};
-use crate::auth::access::{Access, AuthEdit, Credentials};
+use super::{ApiError, Raw, open_body};
+use crate::auth::access::{Access, Credentials};
 use crate::auth::limit::Peer;
 use crate::auth::session::COOKIE;
 use crate::guard::{self, Entry};
@@ -60,14 +60,4 @@ pub(super) async fn ticket(State(x): State<Access>, entry: Option<Extension<Entr
     }
     let ticket = x.ticket(&presented(&h)).ok_or_else(|| ApiError::new(Code::SessionExpired, "сессия закончилась, войдите снова"))?;
     Ok(Json(serde_json::json!({ "ticket": ticket })).into_response())
-}
-
-/// Все разделы без секретов.
-pub(super) async fn settings(State(x): State<Access>) -> Response {
-    Json(serde_json::json!({ "auth": x.settings() })).into_response()
-}
-
-pub(super) async fn settings_auth(State(x): State<Access>, Raw(b): Raw) -> Result<Response, ApiError> {
-    let e: AuthEdit = body(&b)?;
-    Ok(Json(x.set_ttl(e).await?).into_response())
 }

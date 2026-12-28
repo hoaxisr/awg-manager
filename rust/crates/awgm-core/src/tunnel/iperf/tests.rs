@@ -46,9 +46,14 @@ fn errors_are_short_words() {
     assert_eq!(say(busy).unwrap(), "Сервер занят другим замером. Попробуйте позже или выберите другой сервер");
     let refused = "iperf3: error - unable to connect to server - server may have stopped running or use a different port, firewall issue, etc.: Connection refused";
     assert_eq!(say(refused).unwrap(), "Не удалось подключиться к серверу");
-    let lost = "iperf3: error - unable to receive control message - port may not be available: Connection reset by peer";
-    assert_eq!(say(lost).unwrap(), "Соединение с сервером потеряно во время замера");
-    assert_eq!(say("iperf3: error - the server has terminated").unwrap(), "the server has terminated");
+    for lost in [
+        "unable to receive control message - port may not be available: Connection reset by peer",
+        "control socket has closed unexpectedly",
+        "the server has terminated",
+    ] {
+        assert_eq!(say(&format!("iperf3: error - {lost}")).unwrap(), "Соединение с сервером потеряно во время замера", "{lost}");
+    }
+    assert_eq!(say("iperf3: error - unable to create a new stream").unwrap(), "unable to create a new stream");
     assert_eq!(say(&format!("iperf3: error - {}", "ы".repeat(500))).unwrap(), "ы".repeat(200));
     assert_eq!(say("iperf3: unrecognized option '--bind-dev'"), None);
 }

@@ -16,8 +16,7 @@ async fn system_has_no_firmware_flags() {
     assert_eq!((&v["version"], &v["arch"], &v["startedAt"]), (&json!(crate::VERSION), &json!(ARCH), &json!(1)));
     assert!(v["time"].as_u64().unwrap() > 1_700_000_000, "{v}");
 
-    let fw = crate::ndms::Firmware { major: 5, minor: 2 };
-    x.system = Arc::new(System { release: Some(Release { fw, stage: 'C', build: 2, model: "KN-1810".into() }), started: 7, crash: None });
+    x.system = Arc::new(System { release: Some(Release::kn1810()), started: 7, crash: None });
     x.modules(Vec::new());
     let v = x.call("GET", "/api/system", None).await.1;
     assert_eq!((&v["model"], &v["firmware"], &v["backends"]["nativewg"]), (&json!("KN-1810"), &json!("5.02.C.2"), &json!(true)), "{v}");

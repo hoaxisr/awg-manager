@@ -55,6 +55,7 @@ mod open_body;
 mod pingcheck;
 mod restart;
 mod router_save;
+mod settings;
 mod speed;
 mod system;
 
@@ -189,8 +190,9 @@ pub fn router(app: App) -> Router {
         .route("/api/auth/logout", post(access::logout))
         .route("/api/auth/key", post(access::key_issue).delete(access::key_revoke))
         .route("/api/auth/ticket", post(access::ticket))
-        .route("/api/settings", get(access::settings))
-        .route("/api/settings/auth", put(access::settings_auth))
+        .route("/api/settings", get(settings::all))
+        .route("/api/settings/auth", put(settings::auth))
+        .route("/api/settings/checks", put(settings::checks))
         .route("/api/events", get(events))
         .route("/api/listen", get(listen::view).put(listen::put))
         .route("/api/listen/confirm", post(listen::confirm))
@@ -219,6 +221,7 @@ mod tests {
     mod diagnostics;
     mod probe;
     mod system;
+    mod settings;
     use events::*;
     use probe::*;
     mod held;
@@ -283,6 +286,7 @@ mod tests {
         let (mut w, _rec, _dns, _wg) = test_world(&f, &d).await;
         if let Some(p) = up {
             w.probe = p.clone();
+            w.release = Some(Release::kn1810());
             crate::tunnel::world::test_up(&w, &f, UP).await;
         }
         prep(&f, &mut w);

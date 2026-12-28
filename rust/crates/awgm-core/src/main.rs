@@ -22,6 +22,7 @@ mod module;
 mod ndms;
 mod run;
 mod server;
+mod settings;
 mod sys;
 #[cfg(test)]
 mod testutil;

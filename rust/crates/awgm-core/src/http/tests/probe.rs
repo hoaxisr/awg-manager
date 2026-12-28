@@ -5,7 +5,7 @@ use super::*;
 pub(super) const UP: &str = "t-aaaaaa";
 
 /// Поднятый туннель `UP`: первая проба закончилась этим итогом.
-async fn probed(cause: Option<CheckCause>) -> (Hx, Arc<FakeProbe>) {
+pub(super) async fn probed(cause: Option<CheckCause>) -> (Hx, Arc<FakeProbe>) {
     let p = Arc::new(FakeProbe::default());
     p.answer(Duration::ZERO, cause);
     let x = hx_with(Some(&p)).await;
@@ -36,11 +36,17 @@ impl Hx {
         v
     }
 
-    async fn run_check(&self, body: Value) {
+    /// Интерфейс `UP` опустили мимо ядра; запись остаётся включённой.
+    pub(super) fn lower(&self) {
+        self._f.set_iface("Wireguard2", json!({"state": "down", "summary": {"layer": {"conf": "disabled"}}, "conf-layer": "disabled"}));
+        self.w.ndms.ifaces().mark_dirty();
+    }
+
+    pub(super) async fn run_check(&self, body: Value) {
         assert_eq!(self.call("POST", "/api/pingcheck/run", Some(body)).await, (StatusCode::ACCEPTED, Value::Null));
     }
 
-    async fn check_of(&self) -> Value {
+    pub(super) async fn check_of(&self) -> Value {
         let (s, v) = self.call("GET", "/api/pingcheck", None).await;
         assert_eq!((s, v.as_array().unwrap().len(), v[0]["id"].as_str()), (StatusCode::OK, 1, Some(UP)), "{v}");
         v[0]["check"].clone()
@@ -67,6 +73,10 @@ async fn log_after_returns_newer_only() {
     assert_eq!((v["entries"].as_array().unwrap().len(), v["next"].as_u64()), (2, Some(next + 1)));
     let (s, v) = x.call("GET", "/api/pingcheck/log?after=x", None).await;
     assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_body")));
+    // Чужой и негодный id журнал не трогают. Мутация: негодный — как без id → красный.
+    assert_eq!(x.call("DELETE", "/api/pingcheck/log?id=t-zzzzzz", None).await.0, StatusCode::NO_CONTENT);
+    assert_ne!(x.call("DELETE", "/api/pingcheck/log?id=x", None).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(x.log("").await["entries"].as_array().unwrap().len(), 2);
     // Очистка нумерации не сбрасывает.
     assert_eq!(x.call("DELETE", "/api/pingcheck/log", None).await, (StatusCode::NO_CONTENT, Value::Null));
     assert_eq!(x.log("").await, json!({"entries": [], "next": next + 1}));
@@ -171,7 +181,8 @@ async fn connectivity_leaves_counters() {
     x.t.sync().await;
     assert_eq!((x.log("").await, x.check_of().await), (log, check));
     // Проверка выключена — связность проверить можно.
-    x.call("PUT", &format!("/api/tunnels/{UP}"), Some(json!({"check": {"enabled": false}}))).await;
+    let off = json!({"check": {"enabled": false}});
+    assert_eq!(x.call("PUT", &format!("/api/tunnels/{UP}"), Some(off)).await.0, StatusCode::NO_CONTENT);
     assert_eq!(x.call("POST", &path, None).await.0, StatusCode::OK);
 }
 
@@ -186,9 +197,7 @@ async fn connectivity_needs_running_tunnel() {
     let (s, v) = post("t-bbbbbb").await;
     assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")), "{v}");
     // Включён, но интерфейс опустили.
-    let iface = |state: &str, conf: &str| json!({"state": state, "summary": {"layer": {"conf": conf}}, "conf-layer": conf});
-    x._f.set_iface("Wireguard2", iface("down", "disabled"));
-    x.w.ndms.ifaces().mark_dirty();
+    x.lower();
     assert_eq!(post(UP).await.0, StatusCode::CONFLICT);
     assert_eq!(p.count(), 1);
 }

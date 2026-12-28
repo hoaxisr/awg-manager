@@ -44,7 +44,7 @@ async fn internet(a: &App, w: &World) -> (Check, Check) {
     let Some(iface) = iface.and_then(|i| w.ndms.ifaces().kernel_name(i)) else {
         return (Check::new("wan", Level::Skipped, "noDevice").with(json!({ "wan": name })), no_clock);
     };
-    let o = w.probe.run(ProbeSpec::direct(iface, &CheckSettings::default())).await;
+    let o = w.probe.run(ProbeSpec::direct(iface, &CheckSettings::default(), &w.store.get().settings.checks.url)).await;
     let wan = match &o {
         Outcome { ok: true, latency_ms, .. } => Check::new("wan", Level::Ok, "answers").with(json!({ "wan": name, "ms": latency_ms })),
         o => Check::new("wan", Level::Fail, "noAnswer").with(json!({ "wan": name, "error": o.error })),

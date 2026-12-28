@@ -39,6 +39,13 @@ const isKey = (v: string) => /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/.test(v);
 const keyField = () =>
     z.string().trim().default('').refine((v) => v === '' || isKey(v), { error: () => m.validation_key() });
 
+/** Адрес проверки связи. Без `http://` ядро допишет его само; https не проверяется. */
+export const checkTarget = () =>
+    z.string().trim().default('').refine(
+        (v) => v.length <= 2048 && (!v.includes('://') || v.startsWith('http://')),
+        { error: () => m.validation_check_target() },
+    );
+
 export const listOf = (v: string) => v.split(',').map((s) => s.trim()).filter(Boolean);
 
 function isPrefix(v: string): boolean {
@@ -120,11 +127,8 @@ export const editTunnelSchema = z.object({
     rejectAfterTime: u16RangeField(),
     keepaliveTimeout: u16RangeField(),
     maxHandshakeAttempts: u16RangeField(),
-    // Проверка связи. Без `http://` ядро допишет его само; https не проверяется.
-    checkTarget: z.string().trim().default('').refine(
-        (v) => v.length <= 2048 && (!v.includes('://') || v.startsWith('http://')),
-        { error: () => m.validation_check_target() },
-    ),
+    // Проверка связи.
+    checkTarget: checkTarget(),
     checkInterval: intField(10, 3600),
     checkThreshold: intField(1, 10),
     excludeColos: z.string().default('').refine(
