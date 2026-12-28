@@ -3,6 +3,7 @@
 //! штатная остановка.
 
 mod api;
+mod gate;
 #[cfg(test)]
 mod testutil;
 #[cfg(test)]
@@ -13,9 +14,11 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use awgm_mod_firc::proxy::{Proxy, SOCKET_PATH};
 use awgm_mod_firc::{Data, ExitInfo, FIRC_SCHEMA, Manager, OpLock};
 use awgm_proto::core::Core;
 use awgm_proto::env::Env;
+use awgm_proto::events::CoreEvent;
 use awgm_proto::exit;
 use awgm_proto::log;
 use awgm_proto::module;
@@ -58,17 +61,22 @@ async fn run_at(root: PathBuf, get: impl Fn(&str) -> Option<String>, stop: impl 
         Ok(value) => value,
         Err(error) => return start::fail(exit::CONFIG, error),
     };
+    let proxy = Arc::new(Proxy::new(root.join(SOCKET_PATH)));
     let app = api::router(api::St {
         root,
         manager: manager.clone(),
         lock,
+        proxy: Arc::clone(&proxy),
+        core: core.clone(),
     });
     let server = module.serve(app);
-    let code = module::until(stop, lifecycle(&core, &manager, crash)).await;
+    let code = module::until(stop, lifecycle(&core, &manager, &proxy, crash)).await;
     // B7/B6: новых соединений нет, запросы в полёте дорабатывают; отмена
     // операций даёт им завершиться, а shutdown останавливает принадлежащий
     // fircd. Файл сокета оставляет ядро.
     log::info("модуль FIRC останавливается");
+    // B20: открытый поток — тоже запрос в полёте, сам он не кончится.
+    proxy.set_viewers(false);
     let closing = server.close();
     let mgr = manager.clone();
     let stopping = tokio::task::spawn_blocking(move || mgr.shutdown());
@@ -79,6 +87,7 @@ async fn run_at(root: PathBuf, get: impl Fn(&str) -> Option<String>, stop: impl 
 async fn lifecycle(
     core: &Core,
     manager: &Manager,
+    proxy: &Proxy,
     mut crash: mpsc::UnboundedReceiver<ExitInfo>,
 ) -> Result<Infallible, u8> {
     let mut events = start::connected(core).await?;
@@ -97,7 +106,9 @@ async fn lifecycle(
                 return Err(CRASH);
             }
             event = start::next(&mut events) => {
-                event?;
+                if let CoreEvent::Viewers { present } = event? {
+                    proxy.set_viewers(present);
+                }
             }
         }
     }

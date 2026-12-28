@@ -1,6 +1,6 @@
 //! API модуля FIRC за прокси ядра (B15, B16, B39). Здесь — статус интеграции
-//! и операции жизненного цикла владельца (B32, B36, B7, B25); прокси `/v1/*`
-//! подключается отдельно и в D2 не зовётся.
+//! и операции жизненного цикла владельца (B32, B36, B7, B25) и прокси `/v1/*` за
+//! проверкой пакета и владельца (`gate`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,16 +8,20 @@ use std::sync::Arc;
 use awgm_mod_firc::{
     Action, Failure, MINIMUM_VERSION, Manager, OpLock, PackageInfo, UnsupportedReason, detect,
 };
+use awgm_mod_firc::proxy::Proxy;
 use awgm_proto::DIAGNOSTICS_PATH;
+use awgm_proto::core::Core;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::fail::Fail;
 use awgm_proto::routes::{refusals, same_version};
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::StatusCode;
-use axum::response::Json;
-use axum::routing::{get, post};
+use axum::response::{Json, Response};
+use axum::routing::{any, get, post};
 use serde::Serialize;
+
+use crate::gate;
 
 pub const STATUS_PATH: &str = "/api/m/firc/status";
 
@@ -28,6 +32,8 @@ pub struct St {
     pub root: PathBuf,
     pub manager: Manager,
     pub lock: Arc<OpLock>,
+    pub proxy: Arc<Proxy>,
+    pub core: Core,
 }
 
 pub fn router(st: St) -> Router {
@@ -38,7 +44,8 @@ pub fn router(st: St) -> Router {
         .route("/api/m/firc/return", post(return_to_user))
         .route("/api/m/firc/enable", post(enable))
         .route("/api/m/firc/disable", post(disable))
-        .route("/api/m/firc/restart", post(restart));
+        .route("/api/m/firc/restart", post(restart))
+        .route("/api/m/firc/v1/{*path}", any(v1));
     same_version(refusals(app)).with_state(st)
 }
 
@@ -69,10 +76,20 @@ struct StatusOut {
     op: awgm_mod_firc::OpStatus,
 }
 
-/// B39: состояние пакета читается при каждом запросе, без кэша (B12).
+/// Состояние пакета читается при каждом запросе, без кэша (B12).
+fn package(st: &St) -> Result<PackageInfo, Fail> {
+    detect(&st.root, MINIMUM_VERSION).map_err(|e| Fail::common(Code::Internal, e.to_string()))
+}
+
+/// B15, B16: отказ `gate` — до сокета `fircd` и без инвалидации (B18).
+async fn v1(State(st): State<St>, req: Request) -> Result<Response, Fail> {
+    gate::admit(&package(&st)?, st.manager.owner(), req.method()).map_err(to_fail)?;
+    Ok(st.proxy.handle(req, &st.core).await)
+}
+
+/// B39.
 async fn status(State(st): State<St>) -> Result<Json<StatusOut>, Fail> {
-    let info = detect(&st.root, MINIMUM_VERSION).map_err(|e| Fail::common(Code::Internal, e.to_string()))?;
-    let (state, version, reason) = match info {
+    let (state, version, reason) = match package(&st)? {
         PackageInfo::Absent => ("absent", None, None),
         PackageInfo::Ready { version } => ("ready", Some(version), None),
         PackageInfo::Unsupported(reason) => {
