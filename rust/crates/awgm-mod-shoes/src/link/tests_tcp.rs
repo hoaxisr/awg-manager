@@ -65,6 +65,25 @@ fn neither_a_refusal_nor_a_node_prints_a_secret() {
 }
 
 #[test]
+fn the_server_stands_in_for_a_missing_name() {
+    let host = |link: &str| match parse(link).unwrap().proto {
+        Proto::Trojan(mut t) => t.layers.transport.host_mut().unwrap().clone().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    for transport in ["ws", "xhttp"] {
+        assert_eq!(host(&format!("trojan://p@t.example:1?type={transport}")), "t.example");
+        assert_eq!(host(&format!("trojan://p@[2001:db8::1]:1?type={transport}")), "[2001:db8::1]");
+        assert_eq!(host(&format!("trojan://p@t.example:1?type={transport}&sni=2001:db8::2")), "[2001:db8::2]");
+        assert_eq!(host(&format!("trojan://p@t.example:1?type={transport}&sni=s&host=c:8")), "c:8");
+    }
+    let reality = |server: &str, sni: &str| parse(&format!("vless://{UUID}@{server}:1?security=reality&pbk={PBK}{sni}"));
+    assert!(reality("h.example", "").is_ok());
+    assert!(reality("192.0.2.1", "&sni=s.example").is_ok());
+    assert_eq!(reality("192.0.2.1", ""), Err(BadLink::Sni.into()));
+    assert_eq!(reality("h.example", "&sni=192.0.2.1"), Err(BadLink::Sni.into()));
+}
+
+#[test]
 fn trojan_has_tls_unless_told_otherwise() {
     let node = parse("trojan://p%40ss@t.example?peer=p.example&fp=safari#T").unwrap();
     assert_eq!((node.port, node.notes), (443, vec![Note::Fingerprint]));
@@ -138,10 +157,14 @@ fn vmess_json_with_every_layer() {
     assert_eq!((node.name.as_str(), node.host.as_str(), node.port), ("DE", "v.example", 443));
     assert_eq!((v.uuid.expose(), v.cipher), (UUID, "any"));
     let Security::Tls(tls) = v.layers.security else { panic!() };
-    assert_eq!((tls.sni.as_deref(), tls.alpn, tls.fingerprint), (Some("w.example"), vec!["h2".to_string()], Some("chrome")));
+    assert_eq!((tls.sni.as_deref(), tls.alpn, tls.fingerprint), (Some("w.example"), vec!["http/1.1".to_string()], "chrome"));
     let Transport::Ws(ws) = v.layers.transport else { panic!() };
     assert_eq!((ws.host.as_deref(), ws.early_data), (Some("w.example"), Some(16)));
 
+    for insecure in [r#""insecure":"1""#, r#""allowInsecure":true"#] {
+        let json = format!(r#"{{"add":"h","port":80,"id":"{UUID}","tls":"tls",{insecure}}}"#);
+        assert!(matches!(vmess(vmess_json(&json)).1.layers.security, Security::Tls(t) if !t.verify), "{insecure}");
+    }
     let plain = format!(r#"{{"add":"[::1]","port":80,"id":"{UUID}","scy":"none","tls":""}}"#);
     let (node, v) = vmess(vmess_json(&plain));
     assert_eq!((node.name.as_str(), v.cipher, v.layers.security), ("[::1]:80", "none", Security::None));

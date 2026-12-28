@@ -84,6 +84,9 @@ pub struct QuicTls {
     pub sni: Option<String>,
     pub alpn: Vec<String>,
     pub verify: bool,
+    pub pins: Vec<String>,
+    /// The handshake names no server at all.
+    pub no_sni: bool,
 }
 
 /// The layers around a TCP protocol: security outside, transport inside it.
@@ -105,8 +108,11 @@ pub struct Tls {
     pub sni: Option<String>,
     pub alpn: Vec<String>,
     pub verify: bool,
-    /// `client_hello`: `chrome` or `firefox`.
-    pub fingerprint: Option<&'static str>,
+    /// SHA-256 of the server's certificate, in hex; it stands in for `verify`.
+    pub pins: Vec<String>,
+    /// `client_hello`: `chrome` or `firefox`, always written, as the engine's
+    /// default is a hello of no browser.
+    pub fingerprint: &'static str,
     pub vision: bool,
 }
 
@@ -116,7 +122,7 @@ pub struct Reality {
     pub public_key: Secret,
     pub short_id: Option<Secret>,
     pub mldsa65_verify: Option<Secret>,
-    pub fingerprint: Option<&'static str>,
+    pub fingerprint: &'static str,
     pub vision: bool,
 }
 
@@ -130,9 +136,11 @@ pub enum Transport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ws {
     pub path: Option<Secret>,
+    /// Always there in a node: shoes takes no early data without it.
     pub host: Option<String>,
-    /// The path's `?ed=N`.
+    /// Bytes to send in the `Sec-WebSocket-Protocol` header.
     pub early_data: Option<u16>,
+    pub headers: Vec<(String, Secret)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,12 +156,21 @@ pub struct Xhttp {
     pub headers: Vec<(String, Secret)>,
 }
 
+impl Transport {
+    pub(super) fn host_mut(&mut self) -> Option<&mut Option<String>> {
+        match self {
+            Self::Tcp => None,
+            Self::Ws(ws) => Some(&mut ws.host),
+            Self::Xhttp(xhttp) => Some(&mut xhttp.host),
+        }
+    }
+}
+
 /// The node works; this part of its link is not applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Note {
     Fingerprint,
     Bandwidth,
-    PinSha256,
     Ech,
     CongestionControl,
 }
@@ -171,7 +188,14 @@ pub enum BadLink {
     Address,
     Port,
     Credential,
+    /// The name for the TLS handshake.
+    Sni,
+    /// The fingerprint of a certificate.
+    Pin,
     Reality,
+    Host,
+    Path,
+    Header,
     Extra,
     Base64,
     Json,
@@ -187,6 +211,8 @@ pub enum Unsupported {
     HttpUpgrade,
     Http2,
     Transport,
+    /// XHTTP over QUIC.
+    Http3,
     HeaderObfs,
     DownloadSettings,
     XhttpOption,

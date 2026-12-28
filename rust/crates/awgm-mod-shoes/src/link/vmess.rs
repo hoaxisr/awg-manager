@@ -27,7 +27,7 @@ fn url(rest: &str) -> Result<NodeSpec, LinkError> {
     rename(&mut params, "net", "type");
     rename(&mut params, "tls", "security");
     let (proto, notes) = from_params(id.trim(), &scy, &aid, &params)?;
-    Ok(node(&u.fragment, u.host, u.port, proto, notes))
+    node(&u.fragment, u.host, u.port, proto, notes)
 }
 
 pub(crate) fn from_params(id: &str, scy: &str, aid: &str, params: &Params) -> Result<(Proto, Vec<Note>), LinkError> {
@@ -52,19 +52,14 @@ fn json(body: &str) -> Result<NodeSpec, LinkError> {
     let port = field("port").parse().ok().filter(|p| *p != 0).ok_or(BadLink::Port)?;
 
     let mut params = Params::new();
-    for (from, to) in [("net", "type"), ("tls", "security"), ("type", "headertype")] {
+    for (from, to) in [("net", "type"), ("tls", "security"), ("type", "headertype"), ("allowInsecure", "allowinsecure")] {
         params.insert(to.into(), field(from));
     }
-    for key in ["host", "path", "sni", "alpn", "fp"] {
+    for key in ["host", "path", "sni", "alpn", "fp", "insecure"] {
         params.insert(key.into(), field(key));
     }
-    // v2rayN leaves the SNI to the `Host`, then to the server.
-    if param(&params, "sni").is_none() {
-        let sni = param(&params, "host").unwrap_or(&host).to_string();
-        params.insert("sni".into(), sni);
-    }
     let (proto, notes) = from_params(&field("id"), &field("scy"), &field("aid"), &params)?;
-    Ok(node(&field("ps"), host, port, proto, notes))
+    node(&field("ps"), host, port, proto, notes)
 }
 
 /// The name in the JSON of a `vmess://`, whether or not the node is usable.

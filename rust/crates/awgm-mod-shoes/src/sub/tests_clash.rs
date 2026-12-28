@@ -1,6 +1,7 @@
 use serde_json::json;
 
-use crate::link::{LinkError, NodeSpec, Note, Proto, Security, Transport, Unsupported};
+use crate::config::Secret;
+use crate::link::{BadLink, LinkError, NodeSpec, Note, Proto, Security, Transport, Unsupported};
 
 use super::{BodyError, Item, parse_body};
 
@@ -26,8 +27,8 @@ fn each_protocol_is_the_node_its_link_is() {
     );
     same(
         json!({"name":"W","type":"vless","server":"h","port":443,"uuid":UUID,"tls":true,"network":"ws",
-               "ws-opts":{"path":"/a","max-early-data":2048},"skip-cert-verify":true,"alpn":["h2","h3"]}),
-        &format!("vless://{UUID}@h:443?security=tls&type=ws&path=%2Fa%3Fed%3D2048&host=h&insecure=1&alpn=h2,h3#W"),
+               "ws-opts":{"path":"/a","max-early-data":2048,"early-data-header-name":"Sec-WebSocket-Protocol"},"skip-cert-verify":true,"alpn":["h2","h3"]}),
+        &format!("vless://{UUID}@h:443?security=tls&type=ws&path=%2Fa&ed=2048&host=h&insecure=1&alpn=h2,h3#W"),
     );
     same(
         json!({"name":"T","type":"trojan","server":"h","port":1,"password":"p","sni":"s","network":"ws"}),
@@ -51,12 +52,54 @@ fn each_protocol_is_the_node_its_link_is() {
 #[test]
 fn hysteria2_hops_over_the_listed_ports() {
     let entry = json!({"type":"hysteria2","server":"h","port":443,"password":"p","ports":"5000-6000/7000",
-        "hop-interval":30,"obfs":"salamander","obfs-password":"abcd","up":"50 Mbps","fingerprint":"x","ech-opts":{}});
+        "hop-interval":30,"obfs":"salamander","obfs-password":"abcd","up":"50 Mbps","fingerprint":"ab".repeat(32),"ech-opts":{"enable":true}});
     let node = node(entry).unwrap();
-    assert_eq!(node.notes, [Note::Bandwidth, Note::PinSha256, Note::Ech]);
-    let Proto::Hysteria2(h) = node.proto else { panic!() };
+    assert_eq!(node.notes, [Note::Bandwidth, Note::Ech]);
+    let Proto::Hysteria2(h) = node.proto.clone() else { panic!() };
+    assert_eq!((h.tls.pins, h.tls.verify), (vec!["ab".repeat(32)], false));
     let hopping = h.hopping.unwrap();
     assert_eq!((hopping.ports.as_str(), hopping.interval, h.obfs.unwrap().expose()), ("5000-6000,7000", Some((30, 30)), "abcd"));
+}
+
+#[test]
+fn hysteria2_may_have_no_port_but_the_list() {
+    let entry = |ports: &str| node(json!({"type":"hysteria2","server":"h","password":"p","ports":ports}));
+    assert_eq!(entry("5000-6000/7000").unwrap().port, 5000);
+    assert_eq!(entry("x"), Err(BadLink::Port.into()));
+    assert_eq!(node(json!({"type":"trojan","server":"h","password":"p","ports":"1-2"})), Err(BadLink::Port.into()));
+}
+
+#[test]
+fn a_websocket_entry() {
+    let ws = |kind: &str, server: &str, opts: serde_json::Value| {
+        let node = node(json!({"type":kind,"server":server,"port":1,"uuid":UUID,"password":"p","cipher":"auto",
+                               "tls":true,"network":"ws","ws-opts":opts})).unwrap();
+        let layers = match node.proto {
+            Proto::Vless(v) => v.layers,
+            Proto::Trojan(t) => t.layers,
+            other => panic!("{other:?}"),
+        };
+        match (layers.security, layers.transport) {
+            (Security::Tls(tls), Transport::Ws(ws)) => (tls.sni, ws),
+            other => panic!("{other:?}"),
+        }
+    };
+    let cdn = json!({"headers":{"host":"c.example","User-Agent":"x"},"max-early-data":2048});
+    let (sni, got) = ws("vless", "192.0.2.1", cdn.clone());
+    assert_eq!((sni.as_deref(), got.host.as_deref()), (Some("c.example"), Some("c.example")));
+    assert_eq!(got.headers, [("User-Agent".to_string(), Secret::new("x"))]);
+    assert_eq!(got.early_data, None, "this server looks for the data in the path");
+    let (sni, got) = ws("trojan", "192.0.2.1", cdn);
+    assert_eq!((sni.as_deref(), got.host.as_deref()), (Some("192.0.2.1"), Some("c.example")));
+    assert_eq!(ws("vless", "2001:db8::1", json!({})).1.host.as_deref(), Some("[2001:db8::1]"));
+}
+
+#[test]
+fn tuic_at_an_address_apart_from_its_name() {
+    let entry = json!({"type":"tuic","server":"h","port":1,"ip":"192.0.2.1","uuid":UUID,"password":"p","disable-sni":true});
+    let node = node(entry).unwrap();
+    let Proto::Tuic(t) = node.proto else { panic!() };
+    assert_eq!((node.host.as_str(), t.tls.sni.as_deref(), t.tls.no_sni), ("192.0.2.1", Some("h"), true));
 }
 
 #[test]
@@ -92,8 +135,8 @@ fn what_shoes_lacks_is_refused_by_the_same_rules() {
     ] {
         assert_eq!(entry(kind, extra.clone()), code.into(), "{kind} {extra}");
     }
-    assert_eq!(node(json!({"type":"ss","server":"a b","port":1})), Err(crate::link::BadLink::Address.into()));
-    assert_eq!(node(json!({"type":"ss","server":"h","port":0})), Err(crate::link::BadLink::Port.into()));
+    assert_eq!(node(json!({"type":"ss","server":"a b","port":1})), Err(BadLink::Address.into()));
+    assert_eq!(node(json!({"type":"ss","server":"h","port":0})), Err(BadLink::Port.into()));
 }
 
 fn names(text: &str) -> (Vec<String>, usize) {

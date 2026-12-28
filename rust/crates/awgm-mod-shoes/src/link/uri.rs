@@ -7,7 +7,8 @@ use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use serde_json::{Map, Value};
 
-use super::spec::{BadLink, NodeSpec, Note, Proto};
+use super::check;
+use super::spec::{BadLink, LinkError, NodeSpec, Note, Proto};
 
 /// The query, names in lower case.
 pub(crate) type Params = BTreeMap<String, String>;
@@ -66,18 +67,13 @@ pub(crate) fn parse_host_port(text: &str, default_port: u16) -> Result<(String, 
     Ok((check_host(host)?.to_string(), port))
 }
 
-/// A name or an address, and nothing that could mean more to the engine.
+/// A name or an address, and nothing that could mean more to the engine. It is
+/// the TLS name too, unless the link has another.
 pub(crate) fn check_host(host: &str) -> Result<&str, BadLink> {
-    let plain = host.chars().all(|c| c.is_alphanumeric() || ".-_".contains(c));
-    let sound = !host.is_empty() && host.len() <= 253;
-    if sound && (plain || host.parse::<std::net::Ipv6Addr>().is_ok()) {
-        Ok(host)
-    } else {
-        Err(BadLink::Address)
-    }
+    if check::server_name(host) { Ok(host) } else { Err(BadLink::Address) }
 }
 
-fn parse_query(query: &str) -> Params {
+pub(super) fn parse_query(query: &str) -> Params {
     query
         .split('&')
         .filter(|pair| !pair.is_empty())
@@ -148,11 +144,11 @@ pub(crate) fn scalar(object: &Map<String, Value>, key: &str) -> String {
 }
 
 /// A nameless node is called by its address.
-pub(crate) fn node(name: &str, host: String, port: u16, proto: Proto, notes: Vec<Note>) -> NodeSpec {
+pub(crate) fn node(name: &str, host: String, port: u16, mut proto: Proto, notes: Vec<Note>) -> Result<NodeSpec, LinkError> {
+    check::settle(&host, &mut proto)?;
     let name = match name.trim() {
-        "" if host.contains(':') => format!("[{host}]:{port}"),
-        "" => format!("{host}:{port}"),
+        "" => format!("{}:{port}", check::bracketed(&host)),
         name => name.to_string(),
     };
-    NodeSpec { name, host, port, proto, notes }
+    Ok(NodeSpec { name, host, port, proto, notes })
 }

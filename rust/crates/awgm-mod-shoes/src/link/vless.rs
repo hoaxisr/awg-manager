@@ -16,7 +16,7 @@ const NO_ENCRYPTION: [&str; 8] = [
 pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
     let u = split_uri(rest, 443)?;
     let (proto, notes) = from_params(&percent_decode(u.userinfo), &u.params)?;
-    Ok(node(&u.fragment, u.host, u.port, proto, notes))
+    node(&u.fragment, u.host, u.port, proto, notes)
 }
 
 /// The rules of VLESS, for a link and for a Clash entry alike.

@@ -4,13 +4,13 @@ use crate::config::Secret;
 
 use super::spec::*;
 use super::stream::quic_tls;
-use super::uri::{Params, node, param, percent_decode, split_uri};
+use super::uri::{Params, flag, node, param, percent_decode, split_uri};
 
 pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
     let u = split_uri(rest, 443)?;
     let (uuid, password) = u.userinfo.split_once(':').ok_or(BadLink::Credential)?;
     let (proto, notes) = from_params(percent_decode(uuid), percent_decode(password), &u.params)?;
-    Ok(node(&u.fragment, u.host, u.port, proto, notes))
+    node(&u.fragment, u.host, u.port, proto, notes)
 }
 
 pub(crate) fn from_params(uuid: String, password: String, params: &Params) -> Result<(Proto, Vec<Note>), LinkError> {
@@ -33,11 +33,12 @@ pub(crate) fn from_params(uuid: String, password: String, params: &Params) -> Re
     if param(params, "congestion_control").is_some() {
         notes.push(Note::CongestionControl);
     }
+    let tls = quic_tls(params, &mut notes)?;
     let proto = Proto::Tuic(Tuic {
         uuid: Secret::new(uuid),
         password: Secret::new(password),
         udp_relay_mode,
-        tls: quic_tls(params),
+        tls: QuicTls { no_sni: flag(params, "disable_sni"), ..tls },
     });
     Ok((proto, notes))
 }

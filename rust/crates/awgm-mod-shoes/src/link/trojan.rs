@@ -9,7 +9,7 @@ use super::uri::{Params, node, percent_decode, split_uri};
 pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
     let u = split_uri(rest, 443)?;
     let (proto, notes) = from_params(percent_decode(u.userinfo), u.params)?;
-    Ok(node(&u.fragment, u.host, u.port, proto, notes))
+    node(&u.fragment, u.host, u.port, proto, notes)
 }
 
 pub(crate) fn from_params(password: String, mut params: Params) -> Result<(Proto, Vec<Note>), LinkError> {

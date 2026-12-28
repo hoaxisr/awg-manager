@@ -38,7 +38,7 @@ pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
     let (host, port) = parse_host_port(&hostport, 0)?;
     let params = split_uri(&format!("h:1?{query}"), 1)?.params;
     let (proto, notes) = from_params(&method, password, &params)?;
-    Ok(node(&percent_decode(fragment), host, port, proto, notes))
+    node(&percent_decode(fragment), host, port, proto, notes)
 }
 
 pub(crate) fn from_params(method: &str, password: String, params: &Params) -> Result<(Proto, Vec<Note>), LinkError> {

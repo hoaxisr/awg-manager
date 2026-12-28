@@ -7,24 +7,21 @@ use serde_json::{Map, Value};
 
 use crate::config::Secret;
 
+use super::check;
 use super::spec::{BadLink, LinkError, Unsupported, Xhttp};
+use super::stream::host;
 use super::uri::{Params, param};
+use super::xhttp_rules::Request;
 
 const PLACEMENTS: &[&str] = &["path", "query", "header", "cookie"];
 const PADDING_PLACEMENTS: &[&str] = &["queryInHeader", "header", "query", "cookie"];
 const PADDING_METHODS: &[&str] = &["repeat-x", "tokenish"];
 const DATA_PLACEMENTS: &[&str] = &["auto", "body", "header", "cookie"];
-/// Headers the transport writes itself.
-const FRAMING: &[&str] = &[
-    "host", "keep-alive", "proxy-connection", "content-length", "transfer-encoding", "connection",
-    "upgrade", "te", "trailer", "referer",
-];
-
 type Extra = Map<String, Value>;
 /// shoes field and value.
-type Options = Vec<(&'static str, Secret)>;
+pub(super) type Options = Vec<(&'static str, Secret)>;
 
-pub(crate) fn parse(params: &Params, host: Option<String>) -> Result<Xhttp, LinkError> {
+pub(crate) fn parse(params: &Params) -> Result<Xhttp, LinkError> {
     let mode = match param(params, "mode").unwrap_or("auto").to_ascii_lowercase().as_str() {
         "auto" => None,
         "packet-up" => Some("packet-up"),
@@ -50,14 +47,19 @@ pub(crate) fn parse(params: &Params, host: Option<String>) -> Result<Xhttp, Link
     if needs_packet_up && mode != Some("packet-up") {
         return Err(Unsupported::XhttpOption.into());
     }
+    let path = check::path(param(params, "path").unwrap_or_default())?;
+    let headers = check::headers(extra.get("headers"))?;
+    if !(Request { options: &options, headers: &headers, path, padding_obfs }).sound() {
+        return Err(Unsupported::XhttpOption.into());
+    }
     Ok(Xhttp {
-        path: param(params, "path").map(Secret::new),
-        host,
+        path: Some(path).filter(|p| !p.is_empty()).map(Secret::new),
+        host: host(params)?,
         mode,
         no_grpc_header: extra.get("noGRPCHeader") == Some(&Value::Bool(true)),
         padding_obfs,
         options,
-        headers: headers(&extra)?,
+        headers,
     })
 }
 
@@ -138,27 +140,4 @@ fn range(extra: &Extra, key: &str) -> Result<Option<String>, LinkError> {
         (Some(from), Some(to)) if from <= to => Ok(Some(text)),
         _ => Err(Unsupported::XhttpOption.into()),
     }
-}
-
-fn headers(extra: &Extra) -> Result<Vec<(String, Secret)>, LinkError> {
-    let map = match extra.get("headers") {
-        None | Some(Value::Null) => return Ok(Vec::new()),
-        Some(Value::Object(map)) => map,
-        Some(_) => return Err(Unsupported::XhttpOption.into()),
-    };
-    let mut out: Vec<(String, Secret)> = Vec::new();
-    for (name, value) in map {
-        let token = !name.is_empty()
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
-        let taken = FRAMING.iter().any(|f| name.eq_ignore_ascii_case(f))
-            || out.iter().any(|(seen, _)| seen.eq_ignore_ascii_case(name));
-        let value = value.as_str().filter(|v| {
-            !v.chars().any(|c| c.is_control() && c != '\t') && *v == v.trim_matches([' ', '\t'])
-        });
-        match value {
-            Some(value) if token && !taken => out.push((name.clone(), Secret::new(value))),
-            _ => return Err(Unsupported::XhttpOption.into()),
-        }
-    }
-    Ok(out)
 }

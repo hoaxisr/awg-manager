@@ -29,6 +29,11 @@ fn hysteria2_port_list_and_mport_merge_with_the_main_port() {
     assert_eq!(hy2("p@h:443?mport=5000-6000,7000").1.hopping, ports("443,5000-6000,7000"));
     assert_eq!(hy2("p@h:1,2?mport=3").1.hopping, ports("1,2,3"));
     assert_eq!(hy2("p@h:443?mport=9-1").1.hopping, None);
+    assert_eq!(hy2("p@h:443?mport=1-65535").1.hopping, ports("443,1-65535"));
+    let many = vec!["1-65535"; 70_000].join(",");
+    for list in ["1-65535,443,444", &many] {
+        assert_eq!(parse(&format!("hy2://p@h:{list}")), Err(BadLink::Port.into()), "shoes unfolds them all");
+    }
     assert_eq!(parse("hy2://p@h:443,abc"), Err(BadLink::Port.into()));
     assert_eq!(parse("hy2://p@h:0-5"), Err(BadLink::Port.into()));
 }
@@ -62,9 +67,14 @@ fn hysteria2_obfuscation_and_what_is_left_out() {
     ] {
         assert_eq!(parse(&format!("hy2://p@h?{query}")), Err(error), "{query}");
     }
-    assert_eq!(parse("hy2://h:1"), Err(BadLink::Credential.into()));
-    let node = parse("hy2://p@h?upmbps=10&downmbps=20&pinSHA256=x&ech=y").unwrap();
-    assert_eq!(node.notes, [Note::Bandwidth, Note::PinSha256, Note::Ech]);
+    for bad in ["hy2://h:1", "hy2://a%0Ab@h:1", "hy2://a%7Fb@h:1"] {
+        assert_eq!(parse(bad), Err(BadLink::Credential.into()), "{bad}");
+    }
+    let node = parse(&format!("hy2://p%09é@h?upmbps=10&downmbps=20&pinSHA256={}&ech=y", "ab".repeat(32))).unwrap();
+    assert_eq!(node.notes, [Note::Bandwidth, Note::Ech]);
+    let Proto::Hysteria2(h) = node.proto else { panic!() };
+    assert_eq!((h.tls.pins, h.tls.verify), (vec!["ab".repeat(32)], false));
+    assert_eq!(parse("hy2://p@h?sni=a%20b"), Err(BadLink::Sni.into()));
 }
 
 #[test]
@@ -75,6 +85,9 @@ fn a_tuic_link() {
     let Proto::Tuic(t) = node.proto else { panic!() };
     assert_eq!((t.uuid.expose(), t.password.expose(), t.udp_relay_mode), (UUID, "p:w", Some("quic")));
     assert_eq!((t.tls.sni.as_deref(), t.tls.verify), (Some("s"), false));
+    assert!(!t.tls.no_sni);
+    let Proto::Tuic(t) = parse(&format!("tuic://{UUID}:p@h?disable_sni=1")).unwrap().proto else { panic!() };
+    assert!(t.tls.no_sni);
     assert!(parse("tuic://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:p@h").is_ok(), "any version");
 }
 

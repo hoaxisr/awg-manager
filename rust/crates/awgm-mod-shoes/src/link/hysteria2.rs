@@ -1,10 +1,15 @@
 //! `hysteria2://password@host:port?…#name`; the port may be a list to hop over.
 
+use axum::http::HeaderValue;
+
 use crate::config::Secret;
 
 use super::spec::*;
 use super::stream::quic_tls;
 use super::uri::{Params, node, param, percent_decode, split_uri};
+
+/// shoes unfolds the ranges into single ports, repeats too.
+const MAX_PORTS: u64 = 65536;
 
 pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
     let (rest, mut ports) = split_ports(rest);
@@ -16,13 +21,18 @@ pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
         ports.extend(extra);
     }
     let (proto, notes) = from_params(percent_decode(u.userinfo), ports, &u.params)?;
-    Ok(node(&u.fragment, u.host, u.port, proto, notes))
+    node(&u.fragment, u.host, u.port, proto, notes)
 }
 
 /// `ports` are those to hop over, checked by [`port_list`].
 pub(crate) fn from_params(password: String, ports: Vec<String>, params: &Params) -> Result<(Proto, Vec<Note>), LinkError> {
-    if password.is_empty() {
+    // The password travels in a header.
+    if password.is_empty() || HeaderValue::from_bytes(password.as_bytes()).is_err() {
         return Err(BadLink::Credential.into());
+    }
+    let count: u64 = ports.iter().filter_map(|item| range(item)).map(|(from, to)| u64::from(to - from) + 1).sum();
+    if count > MAX_PORTS {
+        return Err(BadLink::Port.into());
     }
     let hopping = (!ports.is_empty()).then(|| Hopping {
         ports: ports.join(","),
@@ -38,30 +48,26 @@ pub(crate) fn from_params(password: String, ports: Vec<String>, params: &Params)
         Some(_) => return Err(Unsupported::Obfs.into()),
     };
     let mut notes = Vec::new();
-    for (note, keys) in [
-        (Note::Bandwidth, &["upmbps", "downmbps"][..]),
-        (Note::PinSha256, &["pinsha256"]),
-        (Note::Ech, &["ech"]),
-    ] {
-        if keys.iter().any(|k| param(params, k).is_some()) {
-            notes.push(note);
-        }
+    if ["upmbps", "downmbps"].iter().any(|k| param(params, k).is_some()) {
+        notes.push(Note::Bandwidth);
     }
-    let proto = Proto::Hysteria2(Hy2 { password: Secret::new(password), tls: quic_tls(params), obfs, hopping });
+    let tls = quic_tls(params, &mut notes)?;
+    let proto = Proto::Hysteria2(Hy2 { password: Secret::new(password), tls, obfs, hopping });
     Ok((proto, notes))
 }
 
 /// `443,20000-50000` item by item; nothing at all if one item is off.
 pub(crate) fn port_list(spec: &str) -> Option<Vec<String>> {
     let items = spec.split(',').map(str::trim).filter(|i| !i.is_empty());
-    let list: Option<Vec<String>> = items
-        .map(|item| {
-            let (from, to) = item.split_once('-').unwrap_or((item, item));
-            let (from, to): (u16, u16) = (from.parse().ok()?, to.parse().ok()?);
-            (from != 0 && from <= to).then(|| item.to_string())
-        })
-        .collect();
+    let list: Option<Vec<String>> = items.map(|item| range(item).map(|_| item.to_string())).collect();
     list.filter(|l| !l.is_empty())
+}
+
+/// `443` or `20000-50000`.
+fn range(item: &str) -> Option<(u16, u16)> {
+    let (from, to) = item.split_once('-').unwrap_or((item, item));
+    let (from, to): (u16, u16) = (from.parse().ok()?, to.parse().ok()?);
+    (from != 0 && from <= to).then_some((from, to))
 }
 
 /// A port list in the authority is no URL: take it out and leave its first port.

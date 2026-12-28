@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 
 use crate::link::uri::{Params, check_host, node as named, scalar};
 use crate::link::{BadLink, LinkError, NodeSpec, Unsupported};
-use crate::link::{hysteria2, ss, trojan, tuic, vless, vmess};
+use crate::link::{check, hysteria2, ss, trojan, tuic, vless, vmess, ws};
 
 type Entry = Map<String, Value>;
 
@@ -35,23 +35,33 @@ const XHTTP: [(&str, &str); 20] = [
 
 pub(super) fn node(entry: &Value) -> Result<NodeSpec, LinkError> {
     let e = entry.as_object().ok_or(BadLink::Field)?;
-    let server = scalar(e, "server");
-    let host = check_host(server.trim_start_matches('[').trim_end_matches(']'))?.to_string();
-    let port: u16 = scalar(e, "port").parse().ok().filter(|p| *p != 0).ok_or(BadLink::Port)?;
     let text = |key| scalar(e, key);
-    let (proto, notes) = match text("type").to_ascii_lowercase().as_str() {
+    let server = text("server");
+    let mut host = check_host(server.trim_start_matches('[').trim_end_matches(']'))?.to_string();
+    let kind = text("type").to_ascii_lowercase();
+    // A list mihomo cannot read leaves the single port, as here.
+    let ports = hysteria2::port_list(&text("ports").replace('/', ",")).filter(|_| kind == "hysteria2");
+    let ports = ports.unwrap_or_default();
+    let port = match text("port").as_str() {
+        "" | "0" => ports.first().and_then(|p| p.split('-').next()).unwrap_or_default().to_string(),
+        port => port.to_string(),
+    };
+    let port: u16 = port.parse().ok().filter(|p| *p != 0).ok_or(BadLink::Port)?;
+    let (proto, notes) = match kind.as_str() {
         "vless" => {
-            let mut params = stream(e, &server);
+            let mut params = stream(e, &host);
             put(&mut params, "flow", text("flow"));
             put(&mut params, "encryption", text("encryption"));
             vless::from_params(&text("uuid"), &params)?
         }
         "trojan" => {
-            let mut params = stream(e, &server);
-            // Without a `Host` mihomo's Trojan sends the SNI.
-            if text("network") == "ws" && header(&object(e, "ws-opts"), "Host").is_empty() {
+            let mut params = stream(e, &host);
+            // Without a `Host` mihomo's Trojan sends the SNI, and without an SNI
+            // it takes the server, never the `Host`.
+            if params.get("type").is_some_and(|t| t == "ws") && host_header(e).is_empty() {
                 put(&mut params, "host", text("sni"));
             }
+            params.entry("sni".into()).or_insert_with(|| host.clone());
             trojan::from_params(text("password"), params)?
         }
         "ss" => {
@@ -59,35 +69,35 @@ pub(super) fn node(entry: &Value) -> Result<NodeSpec, LinkError> {
             put(&mut params, "plugin", text("plugin"));
             ss::from_params(&text("cipher"), text("password"), &params)?
         }
-        "vmess" => vmess::from_params(&text("uuid"), &text("cipher"), &text("alterId"), &stream(e, &server))?,
+        "vmess" => vmess::from_params(&text("uuid"), &text("cipher"), &text("alterId"), &stream(e, &host))?,
         "hysteria2" => {
-            let mut params = stream(e, &server);
+            let mut params = stream(e, &host);
             for (from, to) in [
                 ("obfs", "obfs"),
                 ("obfs-password", "obfs-password"),
                 ("up", "upmbps"),
                 ("down", "downmbps"),
-                ("fingerprint", "pinsha256"),
                 ("hop-interval", "hop"),
             ] {
                 put(&mut params, to, text(from));
             }
-            if e.contains_key("ech-opts") {
-                put(&mut params, "ech", "1".into());
-            }
-            // A list mihomo cannot read leaves the single port, as here.
-            let ports = hysteria2::port_list(&text("ports").replace('/', ",")).unwrap_or_default();
             hysteria2::from_params(text("password"), ports, &params)?
         }
         "tuic" => {
-            let mut params = stream(e, &server);
+            let mut params = stream(e, &host);
+            // The address may stand apart from the name.
+            if !text("ip").is_empty() {
+                let server = std::mem::replace(&mut host, check_host(&text("ip"))?.to_string());
+                params.entry("sni".into()).or_insert(server);
+            }
+            put(&mut params, "disable_sni", text("disable-sni"));
             put(&mut params, "udp_relay_mode", text("udp-relay-mode"));
             put(&mut params, "congestion_control", text("congestion-controller"));
             tuic::from_params(text("uuid"), text("password"), &params)?
         }
         _ => return Err(Unsupported::Protocol.into()),
     };
-    Ok(named(&text("name"), host, port, proto, notes))
+    named(&text("name"), host, port, proto, notes)
 }
 
 fn put(params: &mut Params, key: &str, value: String) {
@@ -112,8 +122,13 @@ fn first(e: &Entry, key: &str) -> String {
     }
 }
 
-fn header(options: &Entry, name: &str) -> String {
-    first(&object(options, "headers"), name)
+fn is_host(name: &str) -> bool {
+    name.eq_ignore_ascii_case("host")
+}
+
+fn host_header(e: &Entry) -> String {
+    let headers = object(&object(e, "ws-opts"), "headers");
+    headers.keys().find(|k| is_host(k)).map(|k| first(&headers, k)).unwrap_or_default()
 }
 
 /// TLS, REALITY and the transport, in the query keys of a link.
@@ -124,16 +139,18 @@ fn stream(e: &Entry, server: &str) -> Params {
     match network.as_str() {
         "ws" => {
             let ws = object(e, "ws-opts");
-            let mut path = scalar(&ws, "path");
-            let early = scalar(&ws, "max-early-data");
-            if !early.is_empty() {
-                let and = if path.contains('?') { '&' } else { '?' };
-                path = format!("{path}{and}ed={early}");
-            }
-            put(&mut p, "path", path);
+            put(&mut p, "path", scalar(&ws, "path"));
+            // Without a name for the header mihomo puts the data in the path;
+            // a node without early data suits that server as well.
+            put(&mut p, "ed", scalar(&ws, "max-early-data"));
+            let early = scalar(&ws, "early-data-header-name");
+            put(&mut p, "eh", if early.is_empty() { "path".into() } else { early });
             // Without a `Host` mihomo sends the server, not the SNI.
-            let host = header(&ws, "Host");
-            put(&mut p, "host", if host.is_empty() { server.to_string() } else { host });
+            let host = host_header(e);
+            put(&mut p, "host", if host.is_empty() { check::bracketed(server) } else { host });
+            let mut headers = object(&ws, "headers");
+            headers.retain(|name, _| !is_host(name));
+            put(&mut p, ws::HEADERS, Value::Object(headers).to_string());
             if flag(&ws, "v2ray-http-upgrade") {
                 p.insert("type".into(), "httpupgrade".into());
             }
@@ -165,6 +182,10 @@ fn stream(e: &Entry, server: &str) -> Params {
     };
     put(&mut p, "alpn", alpn);
     put(&mut p, "fp", scalar(e, "client-fingerprint"));
+    put(&mut p, "pcs", scalar(e, "fingerprint"));
+    if flag(&object(e, "ech-opts"), "enable") {
+        p.insert("ech".into(), "1".into());
+    }
     p
 }
 
@@ -178,8 +199,9 @@ fn xhttp(options: &Entry, p: &mut Params) {
         .collect();
     let mut headers = object(options, "headers");
     // shoes takes the host apart from the headers.
-    if let Some(Value::String(host)) = headers.remove("Host") {
-        put(p, "host", host);
+    if let Some(name) = headers.keys().find(|k| is_host(k)).cloned() {
+        put(p, "host", first(&headers, &name));
+        headers.remove(&name);
     }
     if !headers.is_empty() {
         extra.insert("headers".into(), Value::Object(headers));

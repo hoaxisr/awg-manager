@@ -20,11 +20,11 @@ fn params(query: &str) -> Params {
     split_uri(&format!("h:1?{query}"), 443).unwrap().params
 }
 
-fn layered(query: &str) -> Layers {
+pub(super) fn layered(query: &str) -> Layers {
     layers(&params(query)).unwrap().0
 }
 
-fn refusal(query: &str) -> LinkError {
+pub(super) fn refusal(query: &str) -> LinkError {
     layers(&params(query)).unwrap_err()
 }
 
@@ -44,7 +44,9 @@ fn address_in_every_form() {
     assert_eq!(at("[zz]:443"), Err(BadLink::Address));
     assert_eq!(at("[::1]443"), Err(BadLink::Address));
     assert_eq!(at("[::1:443"), Err(BadLink::Address));
-    assert_eq!(at("a b:443"), Err(BadLink::Address));
+    for bad in ["a b:443", "я.example:443", "1.2.3.999:443", "a..b:443", "-a:443"] {
+        assert_eq!(at(bad), Err(BadLink::Address), "{bad}");
+    }
     assert_eq!(at("a\"\n:443"), Err(BadLink::Address));
     assert!(split_uri("h", 0).is_err());
 }
@@ -74,7 +76,8 @@ fn security_of_three_kinds() {
         sni: Some("a.example".into()),
         alpn: vec!["h2".into(), "http/1.1".into()],
         verify: false,
-        fingerprint: Some("firefox"),
+        pins: Vec::new(),
+        fingerprint: "firefox",
         vision: false,
     };
     let query = "security=TLS&sni=a.example&alpn=h2,%20http%2F1.1,&allowInsecure=1&fp=Firefox";
@@ -83,28 +86,94 @@ fn security_of_three_kinds() {
         sni: Some("b.example".into()),
         public_key: crate::config::Secret::new(PBK),
         short_id: Some(crate::config::Secret::new("0a1b")),
-        mldsa65_verify: Some(crate::config::Secret::new("key")),
-        fingerprint: Some("chrome"),
+        mldsa65_verify: Some(crate::config::Secret::new(key(1952))),
+        fingerprint: "chrome",
         vision: false,
     };
-    let query = format!("security=reality&servername=b.example&pbk={PBK}&sid=0a1b&pqv=key&fp=chrome");
+    let query = format!("security=reality&servername=b.example&pbk={PBK}&sid=0a1b&pqv={}&fp=chrome", key(1952));
     assert_eq!(layered(&query).security, Security::Reality(reality));
 }
 
 #[test]
-fn security_refusals_and_the_foreign_fingerprint() {
+fn security_refusals() {
     assert_eq!(refusal("security=xtls"), Unsupported::Security.into());
     for query in [
         "security=reality".to_string(),
         "security=reality&pbk=short".to_string(),
         format!("security=reality&pbk={PBK}&sid=xyz"),
         format!("security=reality&pbk={PBK}&sid=00112233445566778"),
+        format!("security=reality&pbk={PBK}&pqv={}", key(1951)),
+        format!("security=reality&pbk={PBK}&pqv=%2B{}", &key(1952)[1..]),
     ] {
         assert_eq!(refusal(&query), BadLink::Reality.into(), "{query}");
     }
-    let (l, notes) = layers(&params("security=tls&fp=safari")).unwrap();
-    assert!(matches!(l.security, Security::Tls(Tls { fingerprint: None, verify: true, sni: None, .. })));
-    assert_eq!(notes, [Note::Fingerprint]);
+}
+
+#[test]
+fn the_hello_is_always_a_browsers() {
+    for security in ["security=tls", &format!("security=reality&pbk={PBK}")] {
+        let hello = |fp: &str| {
+            let (l, notes) = layers(&params(&format!("{security}{fp}"))).unwrap();
+            match l.security {
+                Security::Tls(t) => (t.fingerprint, notes),
+                Security::Reality(r) => (r.fingerprint, notes),
+                Security::None => panic!(),
+            }
+        };
+        assert_eq!(hello(""), ("chrome", vec![]));
+        assert_eq!(hello("&fp=HelloChrome_120"), ("chrome", vec![]));
+        assert_eq!(hello("&fp=hellofirefox_auto"), ("firefox", vec![]));
+        assert_eq!(hello("&fp=safari"), ("chrome", vec![Note::Fingerprint]));
+    }
+}
+
+fn tls(query: &str) -> Tls {
+    match layered(&format!("security=tls&{query}")).security {
+        Security::Tls(tls) => tls,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_transport_decides_the_alpn() {
+    assert_eq!(tls("").alpn, ["h2", "http/1.1"]);
+    assert_eq!(tls("alpn=http%2F1.1").alpn, ["http/1.1"]);
+    assert_eq!(tls("type=ws&alpn=h2").alpn, ["http/1.1"], "an upgrade does not pass over h2");
+    assert_eq!(tls("type=xhttp&alpn=http%2F1.1").alpn, ["http/1.1"]);
+    for any in ["", "h2", "h2,h3", "http%2F1.1,h2"] {
+        assert_eq!(tls(&format!("type=xhttp&alpn={any}")).alpn, [] as [&str; 0], "{any}");
+    }
+    assert_eq!(refusal("security=tls&type=xhttp&alpn=h3"), Unsupported::Http3.into());
+    let long = "a".repeat(256);
+    assert_eq!(tls(&format!("alpn={long},h2")).alpn, ["h2"]);
+    assert_eq!(tls(&format!("alpn={}", "h2,".repeat(1000))).alpn.len(), 16);
+}
+
+#[test]
+fn a_pin_stands_in_for_the_authorities() {
+    let pin = "AB:cd:".repeat(16);
+    for key in ["pinSHA256", "pcs"] {
+        let tls = tls(&format!("{key}={}", pin.trim_end_matches(':')));
+        assert_eq!((tls.pins, tls.verify), (vec!["ABcd".repeat(16)], false));
+    }
+    assert!(tls("").verify);
+    for bad in ["abcd".to_string(), "xy".repeat(32)] {
+        assert_eq!(refusal(&format!("security=tls&pcs={bad}")), BadLink::Pin.into());
+    }
+}
+
+#[test]
+fn the_name_of_the_handshake() {
+    assert_eq!(tls("type=ws&host=c.example:8443").sni.as_deref(), Some("c.example"));
+    assert_eq!(tls("host=c.example").sni.as_deref(), Some("c.example"));
+    assert_eq!(tls("type=ws&host=c.example&sni=s.example").sni.as_deref(), Some("s.example"));
+    assert_eq!(tls("type=ws&host=1.2.3.4").sni, None, "an address is not sent as a name");
+    assert_eq!(tls("sni=1.2.3.4").sni.as_deref(), Some("1.2.3.4"));
+    let long = format!("{}.example", "a".repeat(64));
+    for bad in ["a%20b", "-a.example", "a-.example", "a..b", "%D1%8F.example", "1.2.3.999", "a.0x1f", &long] {
+        assert_eq!(refusal(&format!("security=tls&sni={bad}")), BadLink::Sni.into(), "{bad}");
+        assert!(layers(&params(&format!("sni={bad}"))).is_ok(), "no TLS, no name");
+    }
 }
 
 #[test]
@@ -116,82 +185,35 @@ fn websocket_takes_early_data_out_of_the_path() {
     let host = Some("c.example".to_string());
     assert_eq!(ws("type=ws&path=%2Fp%3Fed%3D2048&host=c.example"), (Some("/p".into()), host, Some(2048)));
     assert_eq!(ws("type=websocket&path=%2Fp%3Fa%3D1%26ed%3D9%26b"), (Some("/p?a=1&b".into()), None, Some(9)));
-    assert_eq!(ws("type=ws&path=%2Fp%3Fed%3D99999999"), (Some("/p".into()), None, None));
+    assert_eq!(ws("type=ws&path=%2Fp%3Fed%3D99999999"), (Some("/p".into()), None, Some(2048)));
+    assert_eq!(ws("type=ws&path=%3Fed%3D0"), (None, None, None));
     assert_eq!(ws("type=ws"), (None, None, None));
+    assert_eq!(ws("type=ws&ed=100"), (None, None, Some(100)));
+    assert_eq!(ws("type=ws&ed=100&eh=Sec-WebSocket-Protocol"), (None, None, Some(100)));
+    assert_eq!(ws("type=ws&ed=100&eh=X-Early"), (None, None, None));
 }
 
-fn xhttp(query: &str) -> Xhttp {
-    match layered(query).transport {
-        Transport::Xhttp(x) => x,
+#[test]
+fn websocket_writes_nothing_past_its_line() {
+    let path = |query: &str| match layered(&format!("type=ws&path={query}")).transport {
+        Transport::Ws(ws) => ws.path.unwrap().expose().to_string(),
         other => panic!("{other:?}"),
+    };
+    assert_eq!(path("p%3Fa=%D1%8F"), "/p?a=%D1%8F");
+    assert_eq!(path("%2Fa%2520b%20c%23d%0D%0AX%3A%20y"), "/a%20b%20c%23d%0D%0AX:%20y");
+    assert_eq!(refusal(&format!("type=ws&path={}", "a".repeat(3000))), BadLink::Path.into());
+    for host in ["a%0D%0AX:y", "u%40h", "a%2Fb", "%20", "a:b:c"] {
+        for transport in ["ws", "xhttp"] {
+            assert_eq!(refusal(&format!("type={transport}&host={host}")), BadLink::Host.into(), "{host}");
+        }
     }
-}
-
-fn extra(json: &str) -> String {
-    let encoded: String = json.bytes().map(|b| format!("%{b:02X}")).collect();
-    format!("type=xhttp&extra={encoded}")
-}
-
-#[test]
-fn xhttp_with_extra() {
-    let json = r#"{"xPaddingBytes":"100-1000","scMaxEachPostBytes":1000000,"scMinPostsIntervalMs":0,
-        "noGRPCHeader":true,"headers":{"X-A":"b"},"xmux":{"maxConcurrency":1},
-        "xPaddingKey":"unused","seqPlacement":"query","seqKey":"s","sessionIDPlacement":"path",
-        "sessionIDKey":"unused","uplinkHTTPMethod":"put","downloadSettings":{}}"#;
-    let got = xhttp(&format!("{}&path=%2Fx&mode=stream-up&security=tls&sni=d.example", extra(json)));
-    let options: Vec<_> = got.options.iter().map(|(k, v)| (*k, v.expose())).collect();
-    assert_eq!(
-        options,
-        [
-            ("x_padding_bytes", "100-1000"),
-            ("sc_max_each_post_bytes", "1000000"),
-            ("uplink_http_method", "PUT"),
-            ("seq_placement", "query"),
-            ("seq_key", "s"),
-        ]
-    );
-    assert_eq!(got.headers, [("X-A".to_string(), crate::config::Secret::new("b"))]);
-    assert_eq!(got.host.as_deref(), Some("d.example"), "the SNI stands in for the host");
-    assert_eq!((got.mode, got.no_grpc_header, got.padding_obfs), (Some("stream-up"), true, false));
-    let got = xhttp("type=splithttp&mode=auto&host=e.example&sni=d.example&security=tls");
-    assert_eq!((got.mode, got.host.as_deref(), got.path), (None, Some("e.example"), None));
-    let got = xhttp(&extra(r#"{"xPaddingObfsMode":true,"xPaddingKey":"k","xPaddingMethod":"tokenish"}"#));
-    let options: Vec<_> = got.options.iter().map(|(k, v)| (*k, v.expose())).collect();
-    assert_eq!(options, [("x_padding_key", "k"), ("x_padding_method", "tokenish")]);
-    assert!(got.padding_obfs);
-}
-
-#[test]
-fn xhttp_refusals() {
-    for json in [
-        r#"{"xPaddingBytes":"9-1"}"#,
-        r#"{"xPaddingBytes":"-1"}"#,
-        r#"{"xPaddingBytes":"99999999999"}"#,
-        r#"{"xPaddingBytes":[1]}"#,
-        r#"{"headers":{"Host":"a"}}"#,
-        r#"{"headers":{"A B":"a"}}"#,
-        r#"{"headers":{"X":" a"}}"#,
-        r#"{"headers":{"X":"a\nb"}}"#,
-        r#"{"headers":{"X":"a","x":"b"}}"#,
-        r#"{"seqPlacement":"body"}"#,
-        r#"{"sessionPlacement":"query"}"#,
-        r#"{"uplinkHTTPMethod":"CONNECT"}"#,
-        r#"{"uplinkHTTPMethod":"GET"}"#,
-        r#"{"uplinkDataPlacement":"header"}"#,
-    ] {
-        assert_eq!(refusal(&extra(json)), Unsupported::XhttpOption.into(), "{json}");
-    }
-    assert!(layers(&params(&format!("{}&mode=packet-up", extra(r#"{"uplinkHTTPMethod":"GET"}"#)))).is_ok());
-    assert_eq!(refusal(&extra(r#"{"downloadSettings":{"a":1}}"#)), Unsupported::DownloadSettings.into());
-    assert_eq!(refusal("type=xhttp&extra=%5B1%5D"), BadLink::Extra.into());
-    assert_eq!(refusal("type=xhttp&mode=fast"), Unsupported::XhttpOption.into());
 }
 
 #[test]
 fn every_missing_transport_has_its_own_code() {
     for (query, code) in [
         ("type=grpc", Unsupported::Grpc),
-        ("type=tcp&mode=gun", Unsupported::Grpc),
+        ("mode=gun", Unsupported::Grpc),
         ("type=httpupgrade", Unsupported::HttpUpgrade),
         ("type=h2", Unsupported::Http2),
         ("type=http", Unsupported::Http2),
@@ -201,5 +223,8 @@ fn every_missing_transport_has_its_own_code() {
     ] {
         assert_eq!(refusal(query), code.into(), "{query}");
     }
-    assert_eq!(layered("type=raw&headerType=none").transport, Transport::Tcp);
+    for plain in ["type=raw&headerType=none", "type=tcp&mode=gun"] {
+        assert_eq!(layered(plain).transport, Transport::Tcp, "{plain}");
+    }
+    assert!(matches!(layered("type=ws&headerType=http").transport, Transport::Ws(_)));
 }
