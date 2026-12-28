@@ -15,6 +15,7 @@ mod data;
 mod engine;
 mod firc;
 mod http;
+pub mod link;
 mod lines;
 mod lists;
 mod manager;
@@ -22,6 +23,7 @@ mod ntp;
 mod process;
 mod rulelist;
 mod snapshot;
+pub mod sub;
 mod supervise;
 #[cfg(test)]
 mod testdir;

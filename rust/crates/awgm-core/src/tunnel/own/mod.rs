@@ -2,6 +2,7 @@
 //! интерфейс, строится только методом `OwnedIface`, а `OwnedIface` — только из `prove`
 //! по свежей записи: модуль форм приватен, обход держит компилятор.
 
+pub mod foreign;
 mod forms;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

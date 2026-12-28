@@ -1,6 +1,7 @@
 //! Разбор сообщений супервизора: задачи по туннелям, WAN, хуки, уведомления в шину.
 
 use super::*;
+use crate::bus::Resource;
 
 impl Inner {
     /// Тело вызова — в своей задаче, вызывающий только ждёт её: отмена вызова (разрыв HTTP)
@@ -126,6 +127,11 @@ impl Inner {
                 self.w.bus.publish(BusEvent::Core(CoreEvent::TunnelChanged { id: id.clone() }));
             }
         }
+    }
+
+    /// Туннели роутера: запись Wireguard не из наших сменила состояние, появилась или пропала (router-tunnels B4).
+    pub(super) fn router_tunnels_changed(&self) {
+        self.w.bus.publish(BusEvent::Invalidated { resource: Resource::RouterTunnels.into(), reason: "ndms".to_owned() });
     }
 
     /// B18: родитель поднялся — детям `ParentUp`. Наблюдаемое туннеля сменилось (П2) —

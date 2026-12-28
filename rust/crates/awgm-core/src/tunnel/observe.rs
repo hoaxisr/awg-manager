@@ -122,7 +122,7 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
     Observed { state, active_wan: active_wan(t, mem), endpoint: mem.endpoint, handshake, up_since, rx, tx, stale }
 }
 
-fn fresh(hs: u64) -> bool {
+pub(super) fn fresh(hs: u64) -> bool {
     unix_now().saturating_sub(hs) < HANDSHAKE_FRESH.as_secs()
 }
 
@@ -134,14 +134,20 @@ pub(super) async fn counters(w: &World, t: &Tunnel) -> (Option<u64>, Option<(u64
         Backend::Kernel => Family::Amneziawg,
         Backend::NativeWg => Family::Wireguard,
     };
-    let (wg, dev) = (w.wg.clone(), l.kernel().to_owned());
-    let peers = tokio::task::spawn_blocking(move || wg.peers(family, &dev)).await.ok().and_then(Result::ok);
-    let handshake = peers.as_ref().and_then(|p| p.iter().filter_map(|p| p.last_handshake).max());
+    let peers = by_peers(w, family, l.kernel()).await;
     let bytes = match t.backend() {
         Backend::Kernel => wgnl::iface_bytes(&w.sysfs, l.kernel()),
-        Backend::NativeWg => peers.map(|p| p.iter().fold((0, 0), |(rx, tx), p| (rx + p.rx, tx + p.tx))),
+        Backend::NativeWg => peers.map(|(_, bytes)| bytes),
     };
-    (handshake, bytes)
+    (peers.and_then(|(handshake, _)| handshake), bytes)
+}
+
+/// Устройство `dev` по его пирам: последнее рукопожатие и сумма (rx, tx); `None` — не прочиталось.
+pub(super) async fn by_peers(w: &World, family: Family, dev: &str) -> Option<(Option<u64>, (u64, u64))> {
+    let (wg, dev) = (w.wg.clone(), dev.to_owned());
+    let peers = tokio::task::spawn_blocking(move || wg.peers(family, &dev)).await.ok()?.ok()?;
+    let handshake = peers.iter().filter_map(|p| p.last_handshake).max();
+    Some((handshake, peers.iter().fold((0, 0), |(rx, tx), p| (rx + p.rx, tx + p.tx))))
 }
 
 /// Память пуста (рестарт ядра) — kernel: WAN маршрута до endpoint; nativewg: явная привязка.
