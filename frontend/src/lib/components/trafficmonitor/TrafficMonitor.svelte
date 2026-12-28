@@ -68,6 +68,7 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 10px 16px;
+		margin-bottom: 20px;
 	}
 	/* Цвета туннелей различимы и при дальтонизме — подобраны на каждую тему отдельно (R085). */
 	.monitor {
@@ -78,7 +79,6 @@
 		--traffic-4: var(--ndwu-color-cyan-50);
 		--traffic-rest: var(--ndwu-color-gray-30);
 		container: monitor / inline-size;
-		margin-top: 20px;
 	}
 	:global([data-theme='dark']) .monitor {
 		--traffic-0: var(--ndwu-color-brand-40);
