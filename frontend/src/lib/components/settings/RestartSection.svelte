@@ -37,8 +37,8 @@
 <section class="kv-section">
 	<h2 class="kv-title">{m.settings_restart_title()}</h2>
 	<p class="kv-desc">{m.settings_restart_desc()}</p>
-	<div class="kv-links">
-		<Button variant="link" disabled={restarting || act.busy} onclick={() => (ask = true)}>
+	<div class="kv-actions">
+		<Button size="md" variant="outline-danger" disabled={restarting || act.busy} onclick={() => (ask = true)}>
 			{restarting ? m.settings_restarting() : m.settings_restart_action()}
 		</Button>
 	</div>
@@ -49,7 +49,6 @@
 	title={m.settings_restart_confirm_title()}
 	message={m.settings_restart_confirm_text()}
 	confirmLabel={m.settings_restart_confirm()}
-	variant="primary"
 	busy={act.busy}
 	onConfirm={restart}
 	onClose={() => (ask = false)}
