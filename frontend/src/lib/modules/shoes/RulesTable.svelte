@@ -10,7 +10,7 @@
 	import SectionTable from './SectionTable.svelte';
 	import TargetSelect from './TargetSelect.svelte';
 	import type { RuleRow, TargetView, TunnelView } from './view';
-	import { USE_DOTS, USE_NOTES } from './words';
+	import { delayText, USE_DOTS, USE_NOTES } from './words';
 
 	interface Props {
 		draft: Draft;
@@ -107,8 +107,6 @@
 		return t.kind === 'tunnel' ? t.name : LABELS[t.kind]();
 	}
 
-	const ms = (t: TunnelView) => (t.delayMs === null ? '' : m.m_shoes_delay({ ms: t.delayMs }));
-
 	/** О туннеле, через который правило идёт сейчас. */
 	const current = (t: TargetView) => (t.kind === 'group' ? (t.live ? t.now : null) : t.kind === 'tunnel' ? t : null);
 
@@ -117,13 +115,13 @@
 		if (!now) return '';
 		if (t.kind === 'group') {
 			const name = m.m_shoes_target_now({ name: now.name });
-			const note = USE_NOTES[now.use]?.() ?? ms(now);
+			const note = USE_NOTES[now.use]?.() ?? delayText(now.delayMs);
 			return note ? `${name}, ${note}` : name;
 		}
 		if (live && now.use === 'starting') return m.m_shoes_tunnel_starting_sites();
 		if (live && now.use === 'stopped') return m.m_shoes_tunnel_stopped_sites();
 		if (live && now.use === 'failed') return m.m_shoes_tunnel_failed_sites();
-		return USE_NOTES[now.use]?.() ?? (live ? ms(now) : '');
+		return USE_NOTES[now.use]?.() ?? (live ? delayText(now.delayMs) : '');
 	}
 
 	function emptyText(): string {

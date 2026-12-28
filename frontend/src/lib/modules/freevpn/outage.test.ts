@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { m } from '$lib/i18n';
 import type { AutoswapRow, TunnelCheck } from './api';
-import { every, latencyText, outage, serverAge } from './outage';
+import { every, outage, serverAge } from './outage';
 import { NOW, auto, check, down, row } from './rows.test-helper';
 
 const noLink = (c: TunnelCheck, a: AutoswapRow | null = auto()) => outage(row({ status: 'noLink', check: c, auto: a }), 'ru');
@@ -128,16 +128,6 @@ describe('texts of a row', () => {
 		expect(serverAge(row({ auto: since, status: 'noLink', check: down() }))).toBe('');
 		// Часы роутера перевели назад.
 		expect(serverAge(row({ auto: auto({ since: NOW + 60 }) }))).toBe('');
-	});
-
-	it('latency is of the last check, not of a paused one', () => {
-		expect(latencyText(check())).toBe('41 мс');
-		expect(latencyText(down())).toBe('нет ответа');
-		expect(latencyText(check({ state: 'paused' }))).toBe('');
-		// Одиночная неудача: рядом стоит «Работает».
-		expect(latencyText(check({ state: 'failing', fails: 1, last: down().last }))).toBe('');
-		expect(latencyText(check({ state: 'waiting', last: undefined }))).toBe('');
-		expect(latencyText(null)).toBe('');
 	});
 
 	it('the interval is said in minutes when it is whole', () => {

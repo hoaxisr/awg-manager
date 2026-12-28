@@ -36,6 +36,8 @@ pub struct Observed {
     pub endpoint: Option<SocketAddr>,
     /// Unix-секунды последнего рукопожатия.
     pub handshake: Option<u64>,
+    /// Unix-секунды, с которых есть связь по счёту NDMS; только у поднятого нами.
+    pub up_since: Option<u64>,
     pub rx: u64,
     pub tx: u64,
     /// Правка не применена (`stale` записи): видна и после того, как причину снял
@@ -81,6 +83,7 @@ pub async fn observe(w: &World, t: &Tunnel, mem: &Mem) -> Observed {
 pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<String, Iface>>) -> Observed {
     let (handshake, bytes) = counters(w, t).await;
     let (rx, tx) = bytes.unwrap_or_default();
+    let mut up_since = None;
     let state = match (map, &mem.reason) {
         // Р19: вычисляется на каждый запрос, в `mem` не попадает.
         (None, _) => State::Error(Reason::NdmsSilent),
@@ -91,6 +94,7 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
             let running = iface.is_some_and(|i| i.conf == "running");
             let unconfirmed = mem.unconfirmed.is_some_and(|u| Instant::now() < u);
             if t.enabled() && admin_up(t, iface, &dev) {
+                up_since = iface.and_then(|i| i.link_since).map(|s| unix_now().saturating_sub(s.elapsed().as_secs()));
                 let running = match t.backend() {
                     // В12: слой `link` ведёт хук NDMS (`link running` — после рукопожатия,
                     // `pending` — без него ~186 с); переход сопровождается `tunnel.changed`.
@@ -115,7 +119,7 @@ pub async fn observe_on(w: &World, t: &Tunnel, mem: &Mem, map: Option<&BTreeMap<
     };
     // Ждущая правка видна и у выключенного: следующее включение начнётся с неё.
     let stale = t.stale() || t.working_peer().is_some();
-    Observed { state, active_wan: active_wan(t, mem), endpoint: mem.endpoint, handshake, rx, tx, stale }
+    Observed { state, active_wan: active_wan(t, mem), endpoint: mem.endpoint, handshake, up_since, rx, tx, stale }
 }
 
 fn fresh(hs: u64) -> bool {

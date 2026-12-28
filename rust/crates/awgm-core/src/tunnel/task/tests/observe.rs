@@ -92,6 +92,22 @@ async fn tunnels_observe_wg_error_is_not_state_error() {
     assert_eq!((o.state, o.handshake, o.rx, o.tx), (State::Starting, None, 100, 200));
 }
 
+// Мутации: брать у выключенного (`External`); отдать возраст вместо времени → красный.
+#[tokio::test]
+async fn tunnels_observe_up_since_only_while_ours_is_up() {
+    let since = async |x: &Fx| observe(&x.w, &x.t(), &Mem::default()).await.up_since;
+    for (be, dev) in [(Be::N, None), (Be::K, Some("amneziawg"))] {
+        let x = fx(be, "running", dev, |_| {}).await;
+        assert_eq!(since(&x).await, None, "{be:?}: связи нет");
+        x.f.set_iface(be.ndms(), json!({"link": "up", "uptime": 500}));
+        x.w.ndms.ifaces().mark_dirty();
+        let at = since(&x).await.unwrap();
+        assert!((now_unix() - 500).abs_diff(at) <= 2, "{be:?}: {at}");
+        x.intent(false).await;
+        assert_eq!(since(&x).await, None, "{be:?}: выключен");
+    }
+}
+
 #[tokio::test]
 async fn tunnels_observe_active_wan_from_route_after_restart() {
     let x = fx(Be::K, "running", Some("amneziawg"), |_| {}).await;

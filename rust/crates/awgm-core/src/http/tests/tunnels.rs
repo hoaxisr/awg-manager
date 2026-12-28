@@ -160,7 +160,7 @@ async fn http_state_external_serialized() {
     let id: TunnelId = x.create("tun", json!("auto")).await.parse().unwrap();
     let tunnel = x.w.store.get().tunnels.get(&id).unwrap().clone();
     let observed =
-        Observed { state: St::External, active_wan: None, endpoint: None, handshake: None, rx: 0, tx: 0, stale: true };
+        Observed { state: St::External, active_wan: None, endpoint: None, handshake: None, up_since: None, rx: 0, tx: 0, stale: true };
     let check = x.t.view(&id).await.unwrap().check;
     let v = serde_json::to_value(out(&TunnelView { id, tunnel, observed, check })).unwrap();
     assert_eq!((v["state"].as_str(), v["stale"].as_bool()), (Some("external"), Some(true)));

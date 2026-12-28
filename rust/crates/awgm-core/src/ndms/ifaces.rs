@@ -12,64 +12,20 @@ use tokio::time::Instant;
 
 #[cfg(test)]
 mod address_tests;
+#[cfg(test)]
+mod link_tests;
 mod fetch;
+mod iface;
 mod parse;
 
 use fetch::fetch;
 pub(crate) use fetch::valid_kernel_name;
+pub use iface::Iface;
 #[cfg(test)]
 pub(crate) use parse::map_from_fixture;
 
 use super::hooks::{Hook, HookKind};
 use super::transport::{Rci, RciError};
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Iface {
-    pub id: String,
-    /// Поле `type` ответа списка (`PPPoE`, `Wireguard`, `OpkgTun`).
-    pub kind: String,
-    pub description: String,
-    pub state: String,
-    pub link_up: bool,
-    pub conf: String,
-    pub ipv4: String,
-    pub address: String,
-    pub security_level: String,
-    /// `ip global`: выход в интернет.
-    pub global: bool,
-    pub priority: i64,
-    /// Датчик радио (`WifiMaster*`), °C; нет поля, ноль или не число — `None`.
-    pub temperature: Option<i16>,
-    /// Момент списка, из которого взята запись; хуки его не двигают — это возраст полей,
-    /// которых хуки не несут (F532).
-    pub fetched_at: Instant,
-    /// Ответ резолвера; наружу — только через `Ifaces::kernel_name` с проверкой sysfs.
-    resolved: Option<String>,
-}
-
-impl Iface {
-    /// Запись, создание которой подтвердил фасад (`Created`), без свежего списка (П4,
-    /// решение владельца 21.12): только что созданная NDMS-запись пуста и выключена до
-    /// нашего `up` (стенд 21.12: `conf` disabled после `ifcreated`).
-    pub(crate) fn created(id: &str, kind: &str, kernel: &str) -> Self {
-        Self {
-            id: id.to_owned(),
-            kind: kind.to_owned(),
-            description: String::new(),
-            state: String::new(),
-            link_up: false,
-            conf: "disabled".to_owned(),
-            ipv4: String::new(),
-            address: String::new(),
-            security_level: String::new(),
-            global: false,
-            priority: 0,
-            temperature: None,
-            fetched_at: Instant::now(),
-            resolved: Some(kernel.to_owned()),
-        }
-    }
-}
 
 pub type Map = Arc<BTreeMap<String, Iface>>;
 /// id, снятые хуком `ifdestroyed` во время полёта: полёт их резолвер не спрашивает.
@@ -467,7 +423,7 @@ fn fields(map: &mut Map, h: &Hook) {
     match h.kind {
         HookKind::IfLayerChanged => match h.layer.as_str() {
             "conf" => i.conf = h.level.clone(),
-            "link" => i.link_up = h.level == "running",
+            "link" => i.set_link(h.level == "running"),
             "ctrl" => i.state = if h.level == "running" { "up" } else { "down" }.into(),
             "ipv4" => i.ipv4 = h.level.clone(),
             _ => {}

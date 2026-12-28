@@ -10,7 +10,7 @@ export function noteServerDate(header: string | null): void {
 	if (Math.abs(skew - skewMs) > 2_000) skewMs = Math.abs(skew) > 2_000 ? skew : 0;
 }
 
-/** Сейчас по часам роутера; до первого ответа — по часам браузера. */
-export function serverNow(): number {
-	return Date.now() + skewMs;
+/** Сейчас по часам роутера; до первого ответа — по часам браузера. `now` — «сейчас» браузера, если оно тикает. */
+export function serverNow(now = Date.now()): number {
+	return now + skewMs;
 }

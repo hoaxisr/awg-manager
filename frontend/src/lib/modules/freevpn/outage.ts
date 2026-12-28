@@ -28,14 +28,6 @@ export function serverAge(row: WarpRow): string {
 	return age < 0 ? '' : m.m_freevpn_server_for({ time: duration(age) });
 }
 
-/** Задержка последней проверки; пусто — проверки сейчас нет или она разошлась с «Работает»: одиночная неудача — ещё не обрыв. */
-export function latencyText(check: TunnelCheck | null): string {
-	if (!check?.last || !['ok', 'down'].includes(check.state)) return '';
-	const { latencyMs, ok } = check.last;
-	if (latencyMs !== undefined) return m.m_freevpn_ms({ ms: latencyMs });
-	return ok ? '' : m.m_freevpn_check_silent();
-}
-
 /** Почему подключение не работает — без точки: за этим бывает продолжение. */
 export function downReason(check: TunnelCheck, locale: string): string {
 	const { last, failingSince } = check;

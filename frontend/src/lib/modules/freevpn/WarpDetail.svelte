@@ -6,10 +6,11 @@
 	import { Badge, Button, IconButton, Toggle } from '$lib/components/ui';
 	import { copyNotify } from '$lib/utils/copyNotify';
 	import { formatBytes } from '$lib/utils/format';
+	import { latencyText } from '$lib/utils/latencyText';
 	import type { CheckEntry } from './api';
 	import ChecksStrip from './ChecksStrip.svelte';
 	import { emptySearch, swapsText } from './history';
-	import { latencyText, outage, serverAge } from './outage';
+	import { outage, serverAge } from './outage';
 	import { placeLabel } from './places';
 	import { STATUS, statusText } from './status';
 	import { contactText, unchecked, type WarpRow } from './view';
