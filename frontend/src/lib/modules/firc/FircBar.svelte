@@ -17,6 +17,9 @@
 	}
 
 	let { status, view, busy, onaction }: Props = $props();
+
+	/** Выключенную модуль не перезапускает; упавшая — включена, хотя и не работает. */
+	const restartable = $derived(status.running || status.lastError !== undefined);
 </script>
 
 <EngineBar
@@ -33,9 +36,11 @@
 		<RowMenu ariaLabel={m.m_firc_actions()}>
 			{#snippet menu(close: () => void)}
 				{#if !view.readonly}
-					<RowMenuItem {close} disabled={busy} onclick={() => onaction('restart')}>{m.m_firc_restart()}</RowMenuItem>
+					<RowMenuItem {close} disabled={busy || !restartable} onclick={() => onaction('restart')}>{m.m_firc_restart()}</RowMenuItem>
 				{/if}
-				<RowMenuItem {close} onclick={() => onaction('save')}>{m.m_firc_save_groups()}</RowMenuItem>
+				<RowMenuItem {close} title={m.m_firc_save_groups_hint()} onclick={() => onaction('save')}>
+					{m.m_firc_save_groups()}
+				</RowMenuItem>
 				{#if !view.readonly}
 					<RowMenuItem {close} disabled={busy} onclick={() => onaction('load')}>{m.m_firc_load_groups()}</RowMenuItem>
 					<RowMenuItem {close} disabled={busy} divider onclick={() => onaction('giveBack')}>{m.m_firc_give_back()}</RowMenuItem>

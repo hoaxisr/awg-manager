@@ -8,7 +8,7 @@ export interface GroupsFile {
 
 export async function saveGroups(): Promise<void> {
 	const groups = await v1.get<GroupsFile>('/groups?with_rules=true');
-	// В файле — адреса списков, а в них бывают токены: об этом предупреждает пункт загрузки.
+	// В файле — адреса списков, а в них бывают токены: об этом предупреждает подсказка пункта меню.
 	downloadText('firc-groups.json', JSON.stringify(groups, null, 2));
 }
 

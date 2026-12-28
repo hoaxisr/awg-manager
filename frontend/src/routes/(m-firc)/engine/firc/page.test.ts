@@ -120,6 +120,16 @@ describe('страница маршрутизации FIRC', () => {
 		expect(h.giveBack).toHaveBeenCalledOnce();
 	});
 
+	// Мутация: предлагать перезапуск выключенной; прятать его у упавшей.
+	it.each([
+		['off', { running: false }, false],
+		['crashed', { running: false, lastError: 'fircd не запущен' }, true],
+	])('restart when %s', async (_, over, offered) => {
+		await open(fircStatus(over));
+		await openMenu();
+		expect(item(m.m_firc_restart())!.hasAttribute('disabled')).toBe(!offered);
+	});
+
 	it('words the refusal and keeps what the module said', async () => {
 		await open();
 		h.disable.mockRejectedValue(new ApiError('firc.busy', 'идёт другая операция', 409));

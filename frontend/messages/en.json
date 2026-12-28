@@ -1930,6 +1930,7 @@
 	"m_firc_actions": "Actions",
 	"m_firc_restart": "Restart",
 	"m_firc_save_groups": "Save groups to a file",
+	"m_firc_save_groups_hint": "The file includes list addresses. If an address contains a personal key, do not share the file.",
 	"m_firc_load_groups": "Load groups from a file",
 	"m_firc_give_back": "Return to standalone service",
 	"m_firc_give_back_title": "Return FIRC to the standalone service?",
