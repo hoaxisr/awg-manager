@@ -32,6 +32,12 @@ impl Release {
     pub fn supports_nativewg(&self) -> bool {
         (self.fw.major, self.fw.minor, self.stage, self.build) >= (5, 2, 'A', 11)
     }
+
+    /// Прошивка стенда.
+    #[cfg(test)]
+    pub(crate) fn kn1810() -> Self {
+        Release { fw: Firmware { major: 5, minor: 2 }, stage: 'C', build: 2, model: "KN-1810".into() }
+    }
 }
 
 /// Атрибут `version` корня `<components>`: `5.02.C.2.0-1` → `{5, 2}`. Любой сбой — `None`.
@@ -149,7 +155,7 @@ mod tests {
         let d = TmpDir::new("fw");
         let rel = |v: &str| read_release(&file(&d, components(v).as_bytes()));
         let r = rel("5.02.C.2.0-1").unwrap();
-        assert_eq!(r, Release { fw: Firmware { major: 5, minor: 2 }, stage: 'C', build: 2, model: "KN-1810".into() });
+        assert_eq!(r, Release::kn1810());
         assert!(r.supports_nativewg() && r.fw.supported());
 
         assert!(rel("5.02.A.11.0-0").unwrap().supports_nativewg(), "граница");

@@ -12,6 +12,7 @@ use serde::Serialize;
 use tokio::time::Instant;
 
 use super::check::Checker;
+use super::probe::effective_url;
 use super::record::{Probe, Tunnel, TunnelId};
 
 pub const LOG_AGE: Duration = Duration::from_secs(2 * 3600);
@@ -87,12 +88,13 @@ impl Book {
     }
 }
 
-/// Состояние проверки записи `t`. `counted` — счёт и то, о чём он: он показан, только если запись с его
-/// начала не правили; иначе последняя проба о прежнем сервере, и видны настройки записи и «не идёт».
-pub fn shown(id: &TunnelId, t: &Tunnel, counted: Option<(&Probe, TunnelCheck)>) -> TunnelCheck {
+/// Состояние проверки записи `t`; `common` — общий адрес: его меняют и между пробами. `counted` — счёт и то,
+/// о чём он: он показан, только если запись с его начала не правили; иначе последняя проба о прежнем сервере,
+/// и видны настройки записи и «не идёт».
+pub fn shown(id: &TunnelId, t: &Tunnel, common: &str, counted: Option<(&Probe, TunnelCheck)>) -> TunnelCheck {
     match counted {
-        Some((of, c)) if *of == t.probe() => c,
-        _ => Checker::new(id.clone()).view(t.check(), 0),
+        Some((of, c)) if *of == t.probe() => TunnelCheck { target: effective_url(t.check(), common), ..c },
+        _ => Checker::new(id.clone()).view(t.check(), common, 0),
     }
 }
 
@@ -141,9 +143,9 @@ impl Checks {
         (entries.cloned().collect(), b.n)
     }
 
-    /// Очистка журнала; состояния и нумерация остаются.
-    pub fn clear(&self) {
-        self.book().log.clear();
+    /// Очистка журнала — туннеля `id` или всего; состояния и нумерация остаются.
+    pub fn clear(&self, id: Option<&TunnelId>) {
+        self.book().log.retain(|(_, e)| id.is_some_and(|i| *i != e.id));
     }
 
     /// Туннель удалён: его состояние и записи журнала больше некому показывать.
@@ -216,7 +218,10 @@ mod tests {
         assert_eq!(numbers(&c, Some(&id(0)), 0), [1, 3]);
         assert_eq!(numbers(&c, Some(&id(9)), 0), [0u64; 0]);
         assert_eq!(c.log(None, 1).0.iter().map(|e| e.at).collect::<Vec<_>>(), [11, 12]);
-        c.clear();
+        // Мутация: `id` не учтён → красный.
+        c.clear(Some(&id(0)));
+        assert_eq!(numbers(&c, None, 0), [2]);
+        c.clear(None);
         assert_eq!(numbers(&c, None, 0), [0u64; 0]);
         // Панель с номером 3 увидит следующую и после очистки.
         c.push(entry(0));
@@ -246,7 +251,7 @@ mod tests {
     /// `last` — причина провала последней пробы; `None` внутри — успех.
     fn state(state: CheckState, last: Option<Option<CheckCause>>) -> TunnelCheck {
         let probe = |cause: Option<CheckCause>| CheckProbe { at: 1, ok: cause.is_none(), latency_ms: None, colo: String::new(), loc: String::new(), cause, error: String::new() };
-        TunnelCheck { state, last: last.map(probe), ..Checker::new(id(0)).view(&CheckSettings::default(), 0) }
+        TunnelCheck { state, last: last.map(probe), ..Checker::new(id(0)).view(&CheckSettings::default(), "", 0) }
     }
 
     // П4. Мутации: здоровье по одному состоянию (`waiting` здоров всегда); нездоров при любом провале → красный.

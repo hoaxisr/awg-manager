@@ -5,7 +5,7 @@
 	import { onStream } from '$lib/api/events';
 	import { system } from '$lib/api/tunnels';
 	import { LoadError } from '$lib/components/layout';
-	import { SparkBars } from '$lib/components/ui';
+	import { KvRow, SparkBars } from '$lib/components/ui';
 	import { systemStats, watchSystemStats } from '$lib/stores/systemStats.svelte';
 	import { formatUptimeClock } from '$lib/utils/format';
 	import { Loaded } from '$lib/utils/loaded.svelte';
@@ -38,18 +38,8 @@
 	const uptime = (sec: number | undefined) => (sec === undefined ? '—' : formatUptimeClock(sec));
 </script>
 
-{#snippet row(label: string, value: string)}
-	<div class="kv-row">
-		<span class="kv-label">{label}</span>
-		<span class="kv-value">{value}</span>
-	</div>
-{/snippet}
-
 {#snippet spark(label: string, values: number[], max: number, value: string)}
-	<div class="kv-row">
-		<span class="kv-label">{label}</span>
-		<span class="kv-value"><SparkBars {values} {max} {label} />{value}</span>
-	</div>
+	<KvRow {label}><SparkBars {values} {max} {label} />{value}</KvRow>
 {/snippet}
 
 <div class="sys">
@@ -66,28 +56,25 @@
 		used === undefined || !total ? '—' : m.overview_system_ram_value({ pct: Math.round((used / total) * 100), used: mb(used), total: mb(total) }),
 	)}
 	{#if tempText}
-		{@render row(m.overview_system_temp(), tempText)}
+		<KvRow label={m.overview_system_temp()} value={tempText} />
 	{/if}
-	{@render row(m.overview_system_uptime(), uptime(s?.uptimeSec))}
+	<KvRow label={m.overview_system_uptime()} value={uptime(s?.uptimeSec)} />
 
 	<h3>{m.overview_system_section_mgr()}</h3>
-	<div class="kv-row">
-		<span class="kv-label">{m.overview_system_version()}</span>
-		<span class="kv-value">
-			{#if info.data}<a href={UPDATES_HREF}>{info.data.version}</a>{:else}—{/if}
-		</span>
-	</div>
+	<KvRow label={m.overview_system_version()}>
+		{#if info.data}<a href={UPDATES_HREF}>{info.data.version}</a>{:else}—{/if}
+	</KvRow>
 	{@render spark(
 		m.overview_system_panel_ram(),
 		s?.history.rssKb ?? [],
 		Math.max(0, ...(s?.history.rssKb ?? [])) * 1.25,
 		s?.rssKb === undefined ? '—' : m.overview_system_mb({ v: mb(s.rssKb, 1) }),
 	)}
-	{@render row(m.overview_system_core_uptime(), uptime(s?.coreUptimeSec))}
+	<KvRow label={m.overview_system_core_uptime()} value={uptime(s?.coreUptimeSec)} />
 
 	<h3>{m.overview_system_section_device()}</h3>
-	{@render row(m.overview_system_model(), info.data?.model ?? '—')}
-	{@render row(m.overview_system_os(), info.data?.firmware ?? '—')}
+	<KvRow label={m.overview_system_model()} value={info.data?.model ?? '—'} />
+	<KvRow label={m.overview_system_os()} value={info.data?.firmware ?? '—'} />
 </div>
 
 <style>
@@ -106,14 +93,14 @@
 		padding-top: 0;
 		border-top: 0;
 	}
-	.kv-row {
+	.sys :global(.kv-row) {
 		grid-template-columns: 140px minmax(0, 1fr);
 	}
-	.kv-value a {
+	a {
 		color: var(--color-accent);
 	}
 	@container (max-width: 400px) {
-		.kv-row {
+		.sys :global(.kv-row) {
 			grid-template-columns: 112px minmax(0, 1fr);
 		}
 		.sys :global(svg) {

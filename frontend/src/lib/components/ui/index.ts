@@ -17,6 +17,7 @@ export { default as Dropdown } from './Dropdown.svelte';
 export type { DropdownOption } from './Dropdown.svelte';
 export { default as SideDrawer } from './SideDrawer.svelte';
 export { default as PingButton } from './PingButton.svelte';
+export { default as KvRow } from './KvRow.svelte';
 export { default as BackLink } from './BackLink.svelte';
 export { default as SegmentedControl } from './SegmentedControl.svelte';
 export { default as TableSortHeader } from './TableSortHeader.svelte';

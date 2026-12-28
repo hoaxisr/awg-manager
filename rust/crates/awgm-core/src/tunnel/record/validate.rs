@@ -67,7 +67,7 @@ pub(super) fn check(t: &Tunnel) -> Result<(), RecordError> {
     if c.method == CheckMethod::Warp && !c.target.is_empty() {
         return bad("check.target: у способа warp не задаётся");
     }
-    if !is_check_url(&effective_url(c)) {
+    if !is_check_url(&effective_url(c, DEFAULT_URL)) {
         return bad("check.target: адрес http://узел[:порт][/путь], только IPv4 или имя; https не проверяется");
     }
     if c.exclude_colos.len() > COLOS_MAX {
@@ -217,7 +217,7 @@ pub(in crate::tunnel) fn is_endpoint(s: &str) -> bool {
 }
 
 /// Адрес проверки: `http`, IPv4 или имя, порт 1…65535. Логин с паролем не принимаются: адрес виден в ответах.
-pub(super) fn is_check_url(s: &str) -> bool {
+pub(in crate::tunnel) fn is_check_url(s: &str) -> bool {
     let Ok(u) = s.parse::<hyper::Uri>() else { return false };
     let (Some(a), Some(host)) = (u.authority(), u.host()) else { return false };
     let port = a.as_str().strip_prefix(host);

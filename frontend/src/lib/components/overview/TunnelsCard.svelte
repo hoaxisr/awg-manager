@@ -5,14 +5,14 @@
 	import { awgKind, stateDetail, trafficText } from '$lib/components/tunnels/sections/awgRows';
 	import { traffic } from '$lib/stores/traffic.svelte';
 	import CardEmpty from './CardEmpty.svelte';
-	import { isLive, liveText, rateText } from './tunnelLive';
+	import { liveText, rateText } from './tunnelLive';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { backendLabel } from '$lib/utils/backendAvailability';
 	import { ticking } from '$lib/utils/countdown.svelte';
 	import { glueUnits } from '$lib/utils/format';
 	import { serverNow } from '$lib/utils/serverClock';
 	import { setTunnelEnabled } from '$lib/utils/setTunnelEnabled';
-	import { tunnelStatus } from '$lib/utils/tunnelState';
+	import { isLive, tunnelStatus } from '$lib/utils/tunnelState';
 	import { m } from '$lib/i18n';
 	import type { Tunnel } from '$lib/api/tunnels';
 

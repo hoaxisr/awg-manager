@@ -23,6 +23,8 @@ vi.mock('$lib/stores/tunnels', async () => {
 	return { tunnels: { subscribe: state.subscribe, set: state.set, peek: () => get(state), refetch: h.refetch } };
 });
 vi.mock('$lib/api/tunnels', () => ({ edit: h.edit, wan: h.wan, system: h.system }));
+vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
+vi.mock('$lib/api/system', () => ({ getTraffic: () => new Promise(() => {}) }));
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success, error: h.error, warning: vi.fn() } }));
 vi.mock('$app/navigation', () => ({
 	goto: h.goto,
@@ -154,7 +156,7 @@ describe('карточка туннеля', () => {
 	it('проверка — по полям', async () => {
 		render(Page);
 		await tab('Проверка');
-		await type('Период, с', '60');
+		await type('Проверять каждые, с', '60');
 		await save();
 		expect(sentBody()).toEqual({ check: { intervalSec: 60 } });
 	});
@@ -249,7 +251,7 @@ describe('карточка туннеля', () => {
 			tunnel({ id: 't-dddddd', name: 'Сосед' }),
 		]);
 		render(Page);
-		await tab('Маршрутизация');
+		await tab('Маршруты');
 		const trigger = screen.getByLabelText('WAN');
 		await waitFor(() => expect(trigger.textContent).toContain('Gone0 — сейчас нет на роутере'));
 		await fireEvent.click(trigger);
@@ -260,7 +262,7 @@ describe('карточка туннеля', () => {
 	it('NativeWG: туннелей в подключениях нет, маршрут по умолчанию не переключить', async () => {
 		set([tunnel({ backend: 'nativewg', defaultRoute: false }), tunnel({ id: 't-dddddd', name: 'Сосед' })]);
 		render(Page);
-		await tab('Маршрутизация');
+		await tab('Маршруты');
 		await waitFor(() => expect(h.wan).toHaveBeenCalled());
 		await fireEvent.click(screen.getByLabelText('WAN'));
 		expect(screen.queryByRole('option', { name: /Сосед/ })).toBeNull();

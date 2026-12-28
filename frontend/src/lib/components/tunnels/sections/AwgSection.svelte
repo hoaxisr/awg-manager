@@ -4,6 +4,7 @@
 	import { m } from '$lib/i18n';
 	import { Button, RowMenuItem } from '$lib/components/ui';
 	import CreateIcon from '$lib/components/ui/icons/CreateIcon.svelte';
+	import { checkLink, downloadConf, restartTunnel } from '$lib/utils/tunnelActions';
 	import { awgTunnelTableSort, type AwgTunnelSortKey } from '$lib/stores/tunnelTableSort';
 	import type { Tunnel } from '$lib/api/tunnels';
 	import TunnelSection from '../table/TunnelSection.svelte';
@@ -15,7 +16,7 @@
 		/** Уже отфильтрованный и отсортированный список. */
 		list: Tunnel[];
 		handlers: AwgRowHandlers & {
-			check(t: Tunnel): void;
+			act(t: Tunnel, job: (t: Tunnel) => Promise<unknown>): void;
 			requestDelete(t: Tunnel): void;
 		};
 		view: AwgRowView;
@@ -51,7 +52,11 @@
 		{@const busy = view.busy[t.id] !== undefined}
 		<RowMenuItem {close} onclick={() => goto(`/tunnels/${t.id}`)}>{m.common_edit()}</RowMenuItem>
 		{#if canCheck(t)}
-			<RowMenuItem {close} disabled={busy} onclick={() => handlers.check(t)}>{m.tunnels_menu_check()}</RowMenuItem>
+			<RowMenuItem {close} disabled={busy} onclick={() => handlers.act(t, checkLink)}>{m.tunnels_menu_check()}</RowMenuItem>
+		{/if}
+		<RowMenuItem {close} disabled={busy} onclick={() => handlers.act(t, downloadConf)}>{m.tunnels_menu_conf()}</RowMenuItem>
+		{#if t.enabled}
+			<RowMenuItem {close} disabled={busy} onclick={() => handlers.act(t, restartTunnel)}>{m.tunnels_menu_restart()}</RowMenuItem>
 		{/if}
 		<RowMenuItem divider danger {close} disabled={busy} onclick={() => handlers.requestDelete(t)}>{m.common_delete()}</RowMenuItem>
 	{/if}

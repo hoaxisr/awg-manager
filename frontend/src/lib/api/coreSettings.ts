@@ -7,7 +7,19 @@ export interface AuthSettings {
 	apiKey: boolean;
 }
 
-export const getSettings = () => coreFetch<{ auth: AuthSettings }>('/api/settings');
+export interface ChecksSettings {
+	/** Общий адрес проверки связи. */
+	url: string;
+}
+
+export interface CoreSettings {
+	auth: AuthSettings;
+	checks: ChecksSettings;
+}
+
+export const getSettings = () => coreFetch<CoreSettings>('/api/settings');
+/** Пустой адрес возвращает исходный. */
+export const putChecks = (body: ChecksSettings) => coreFetch<ChecksSettings>('/api/settings/checks', { method: 'PUT', body });
 export const putAuth = (body: { sessionTtlHours: number }) =>
 	coreFetch<AuthSettings>('/api/settings/auth', { method: 'PUT', body });
 export const issueKey = () => coreFetch<{ key: string }>('/api/auth/key', { method: 'POST' });

@@ -34,6 +34,7 @@ use crate::store::UpdateError;
 use crate::sys::netdev;
 use crate::sys::sync::lock;
 
+mod check_url;
 mod commands;
 mod dispatch;
 mod boot;
