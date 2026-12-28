@@ -504,6 +504,7 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
   `GET /api/m/firc/status` → 200 `{"state":"absent|ready|unsupported",
   "version"?,"minVersion":"0.10.0","reason"?,"owner":"user|awgm",
   "running":bool,"lastError"?,"op":{"busy":bool,"action"?,"error"?}}`:
+  (то же — на `GET /diagnostics`, раздел отчёта диагностики, `MODULES.md` §6);
   состояние пакета читается из `/opt/lib/opkg/info/firc.control`,
   `/opt/sbin/fircd` и `/opt/bin/fircd` при каждом запросе (B4, B12, без
   кэша), `owner` — из файла данных (отсутствие — `user`, B32), `running` —
@@ -519,7 +520,7 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
   405 `method_not_allowed`. Готовность Rust-модуля не означает готовности
   `fircd` (B9). Манифест объявляет `exclusive.group = "routing"`, пустые
   `capabilities`, `streams`, `public`, `menu` и `ui.routes`, и
-  `resources = ["firc.status"]`; `firc.data` добавляется вместе с
+  `resources = ["firc.status"]`, `diagnostics: true`; `firc.data` добавляется вместе с
   подключением прокси (B15–B20). Хук удаления, `awgm-mod-firc uninstall`
   (`MODULES.md` §4), описан в B41.
 

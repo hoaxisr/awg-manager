@@ -8,6 +8,7 @@ use std::sync::Arc;
 use awgm_mod_firc::{
     Action, Failure, MINIMUM_VERSION, Manager, OpLock, PackageInfo, UnsupportedReason, detect,
 };
+use awgm_proto::DIAGNOSTICS_PATH;
 use awgm_proto::error::{Code, ErrorBody};
 use awgm_proto::fail::Fail;
 use awgm_proto::routes::{refusals, same_version};
@@ -32,6 +33,7 @@ pub struct St {
 pub fn router(st: St) -> Router {
     let app = Router::new()
         .route(STATUS_PATH, get(status))
+        .route(DIAGNOSTICS_PATH, get(status))
         .route("/api/m/firc/adopt", post(adopt))
         .route("/api/m/firc/return", post(return_to_user))
         .route("/api/m/firc/enable", post(enable))
