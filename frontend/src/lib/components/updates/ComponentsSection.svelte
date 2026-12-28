@@ -123,7 +123,13 @@
 
 	<EngineSwapNotice state={components} />
 	{#each failed as f (f.name)}
-		<FailureNotice failure={f} {title} operating={Boolean(catalog?.operation)} reload={() => components.reload()} />
+		<FailureNotice
+			failure={f}
+			{title}
+			operating={Boolean(catalog?.operation)}
+			reload={() => components.reload()}
+			onswap={(swap) => (components.swap = swap)}
+		/>
 	{/each}
 	{#if thirdFailed}
 		<FailureNotice failure={thirdFailed}>

@@ -2,6 +2,7 @@
 import type { CatalogEntry, CatalogView, KeepSettings, L10n, ModuleRow, OpError, Progress, Step, ThirdError } from '$lib/api/coreModules';
 import { locale as currentLocale, m } from '$lib/i18n';
 import { formatBytes } from '$lib/utils/format';
+import { swapFailure, type FailedSwap } from './swapFailure';
 
 type Lang = keyof L10n;
 
@@ -143,6 +144,8 @@ export interface Failure {
 	technical: string;
 	/** Не вышло удаление — что просили сделать с настройками: `retry` и `force` шлют то же. `null` — не вышла установка. */
 	settings: KeepSettings | null;
+	/** Не вышла замена движка: `retry` повторяет её целиком, а не одно удаление или установку. */
+	swap: FailedSwap | null;
 	actions: ('retry' | 'force')[];
 	/** Чем грозит «Удалить всё равно». */
 	forceWarning: string;
@@ -175,6 +178,8 @@ function explain(e: OpError, title: (name: string) => string, about: About): Pic
 		// Остальное под этим кодом — «не сейчас», а здесь повтор не поможет.
 		case 'conflict':
 			if (d.relink === true) return { text: m.components_fail_relink(), hint: m.components_fail_relink_hint() };
+			// У стороннего это отказ начатой замены: скачанное уже стёрто.
+			if (typeof d.occupied === 'string' && about === 'third') return { text: m.components_fail_stuck({ name: title(d.occupied) }), hint: m.components_fail_swap_third() };
 			if (typeof d.occupied === 'string') return { text: m.components_fail_occupied({ name: title(d.occupied) }), hint: about === 'own' ? m.components_fail_occupied_hint() : '' };
 			if (typeof d.name === 'string') return { text: m.components_fail_set_changed({ name: title(d.name) }), hint: '' };
 			return { text: m.components_fail_conflict(), hint: '' };
@@ -213,16 +218,20 @@ export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Fai
 		const force = e.kind === 'uninstall' && e.force;
 		// `force` обходит два отказа: компонент не убрал за собой либо ядро не убрало его интерфейсы и скрипты.
 		const traces = force && e.code !== 'hook_failed';
+		const half = swapFailure(name, list, cat, title);
 		// Ставится повторно только то, что есть в выпуске: сторонний взял бы прежнюю ссылку. Отсутствующее не удалить.
-		if (e.kind === 'install' ? entryOf(cat, name) !== undefined : row) actions.push('retry');
+		if (e.kind === 'install' ? entryOf(cat, name) !== undefined : row && (!half || half.swap)) actions.push('retry');
 		if (force) actions.push('force');
+		const { text, hint } = explain(e, title, row?.source === 'thirdParty' ? 'third' : 'own');
+		const advice = traces ? m.components_fail_traces() : half?.text ? '' : hint;
 		return {
 			name,
 			title: failureTitle(title(name), e.kind === 'uninstall', !row),
-			...explain(e, title, row?.source === 'thirdParty' ? 'third' : 'own'),
-			...(traces ? { hint: m.components_fail_traces() } : {}),
+			text: half?.text ?? text,
+			hint: [advice, half?.hint].filter(Boolean).join(' '),
 			technical: e.message,
 			settings: e.kind === 'uninstall' ? e.settings : null,
+			swap: half?.swap ?? null,
 			actions,
 			forceWarning: traces ? m.components_force_traces() : m.components_force_message(),
 		};

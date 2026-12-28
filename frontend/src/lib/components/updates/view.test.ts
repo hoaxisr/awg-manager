@@ -215,10 +215,6 @@ describe('failures', () => {
 	it('a conflict that will not pass by itself says what to do', () => {
 		const at = (details: Record<string, unknown>) => one({ code: 'conflict', message: 'x', details });
 		expect(at({ relink: true })).toMatchObject({ text: 'ссылка на архив не сохранилась', hint: 'Поставьте компонент заново по ссылке.' });
-		expect(at({ occupied: 'tg' })).toMatchObject({
-			text: 'установлен может быть только один движок, сейчас это «Телеграм»',
-			hint: 'Чтобы заменить его, отметьте новый движок в наборе компонентов.',
-		});
 		expect(at({ name: 'tg' })).toMatchObject({ text: 'набор изменился, проверьте «Телеграм»', hint: '' });
 		expect(at({ state: 'running' })).toMatchObject({ text: 'сейчас это сделать нельзя', hint: '' });
 	});
@@ -314,6 +310,12 @@ describe('refusal', () => {
 	it('speaks of the whole set when the set is refused', () => {
 		const e = new ApiError('conflict', 'x', 409, { dependents: ['tg'] });
 		expect(failure(refusal(e, title, 'set').error).reason).toBe('удаляемое нужно компонентам: Телеграм');
+	});
+
+	it('names the engine that holds the place', () => {
+		const e = new ApiError('conflict', 'x', 409, { occupied: 'tg' });
+		expect(failure(refusal(e, title, 'set').error).reason).toBe('установлен может быть только один движок, сейчас это «Телеграм»');
+		expect([refusal(e, title, 'set').note, refusal(e, title).note]).toEqual([undefined, 'Чтобы заменить его, отметьте новый движок в наборе компонентов.']);
 	});
 
 	it('explains no_space and gives its advice', () => {

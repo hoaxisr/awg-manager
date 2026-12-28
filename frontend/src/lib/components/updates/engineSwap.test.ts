@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { CatalogView, ModuleRow } from '$lib/api/coreModules';
 import { both, catalog, engineEntry, engineRow, entry, pending, row, SHA, single } from './fixtures.test-helper';
 
-const api = vi.hoisted(() => ({ listModules: vi.fn(), getCatalog: vi.fn(), applySet: vi.fn(), confirmThirdParty: vi.fn() }));
+const api = vi.hoisted(() => ({ listModules: vi.fn(), getCatalog: vi.fn(), applySet: vi.fn(), confirmThirdParty: vi.fn(), uninstallModule: vi.fn() }));
 vi.mock('$lib/api/coreModules', () => api);
 
 import ComponentSetModal from './ComponentSetModal.svelte';
@@ -40,7 +40,7 @@ const asked = () => screen.queryByRole('dialog', { name: 'Заменить дв�
 const points = () => within(asked()!).getAllByRole('listitem').map((li) => li.textContent);
 const RULES = (name: string) => `Правила не переносятся: у нового движка их нужно задать заново. Настройки «${name}» сохранятся.`;
 const TRAFFIC = 'Пока вы не включите новый движок, трафик идёт напрямую.';
-const OFF = 'FIRC останется выключенным. Его пакет и правила останутся на роутере.';
+const OFF = 'Если FIRC включён через AWG Manager, он выключится. Его пакет и правила останутся на роутере.';
 
 beforeEach(() => {
 	Element.prototype.scrollIntoView = () => {};
@@ -101,8 +101,33 @@ it('a third-party engine asks the same and names whom it replaces', async () => 
 	expect(state.swap).toEqual({ old: 'firc', next: 'x-foo' });
 });
 
+// Страница открыта заново: о замене она знает только от ядра.
+it('retry of either half repeats the replacement, a forced removal does not', async () => {
+	const failed = { message: 'x', code: 'conflict' };
+	answer([firc], {
+		errors: {
+			firc: { ...failed, kind: 'uninstall', force: true, settings: 'keep', details: { replacedBy: 'shoes' } },
+			shoes: { ...failed, kind: 'install', details: { occupied: 'firc' } },
+		},
+	});
+	const state = new ComponentsState();
+	await state.reload();
+	render(ComponentsSection, { props: { state, onpick: vi.fn() } });
+	for (const half of [0, 1]) {
+		state.swap = null;
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Повторить' })[half]);
+		await settled();
+		expect(api.applySet).toHaveBeenCalledExactlyOnceWith(['shoes'], [{ name: 'firc', settings: 'keep' }]);
+		expect(state.swap).toEqual({ old: 'firc', next: 'shoes' });
+		api.applySet.mockClear();
+	}
+	await press('Удалить всё равно');
+	await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Удалить всё равно' }));
+	expect([api.uninstallModule.mock.calls, api.applySet.mock.calls]).toEqual([[['firc', 'keep', true]], []]);
+});
+
 it('after the replacement says that FIRC is off and how to turn it on', async () => {
-	const told = () => screen.queryByText('FIRC выключен') !== null;
+	const told = () => screen.queryByText('Компонент FIRC удалён') !== null;
 	answer([firc], { operation: single('shoes', 'install') });
 	const state = new ComponentsState();
 	state.swap = { old: 'firc', next: 'shoes' };
