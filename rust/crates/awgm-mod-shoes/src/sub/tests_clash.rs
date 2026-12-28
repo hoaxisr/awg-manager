@@ -132,11 +132,23 @@ fn what_shoes_lacks_is_refused_by_the_same_rules() {
         ("vless", json!({"network":"xhttp","xhttp-opts":{"download-settings":{"server":"x"}}}), Unsupported::DownloadSettings),
         ("vmess", json!({"alterId":64}), Unsupported::AlterId),
         ("ss", json!({"plugin":"obfs"}), Unsupported::Plugin),
+        ("ss", json!({"dialer-proxy":"other"}), Unsupported::DialerProxy),
+        ("vless", json!({"shadow-tls-opts":{"password":"p"}}), Unsupported::Wrapper),
+        ("vmess", json!({"tlsmirror-opts":{"x":"p"}}), Unsupported::Wrapper),
+        ("trojan", json!({"restls-opts":{"password":"p"}}), Unsupported::Wrapper),
+        ("trojan", json!({"jls-opts":{"password":"p"}}), Unsupported::Wrapper),
+        ("trojan", json!({"ss-opts":{"enabled":true}}), Unsupported::Wrapper),
+        ("hysteria2", json!({"realm-opts":{"enable":true}}), Unsupported::Realm),
+        ("trojan", json!({"certificate":"x"}), Unsupported::ClientCertificate),
+        ("trojan", json!({"name-cert-verify":"x"}), Unsupported::CertificateName),
     ] {
         assert_eq!(entry(kind, extra.clone()), code.into(), "{kind} {extra}");
     }
     assert_eq!(node(json!({"type":"ss","server":"a b","port":1})), Err(BadLink::Address.into()));
     assert_eq!(node(json!({"type":"ss","server":"h","port":0})), Err(BadLink::Port.into()));
+    let off = json!({"type":"trojan","server":"h","port":1,"password":"p","dialer-proxy":"","shadow-tls-opts":{},
+        "ss-opts":{"enabled":false,"password":"x"},"realm-opts":{"server-url":"x"},"smux":{"enabled":true}});
+    assert_eq!(node(off).unwrap().notes, []);
 }
 
 fn names(text: &str) -> (Vec<String>, usize) {

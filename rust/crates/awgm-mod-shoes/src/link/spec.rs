@@ -230,6 +230,15 @@ pub enum Unsupported {
     AlterId,
     Obfs,
     UdpRelayMode,
+    /// The way to the server is another node.
+    DialerProxy,
+    /// One more protocol around the node: shadow-tls, restls, …
+    Wrapper,
+    /// Hysteria2's meeting place instead of an address.
+    Realm,
+    ClientCertificate,
+    /// The certificate is checked for another name than the handshake has.
+    CertificateName,
 }
 
 impl From<BadLink> for LinkError {

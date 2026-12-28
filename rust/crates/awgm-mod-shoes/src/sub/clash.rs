@@ -33,8 +33,25 @@ const XHTTP: [(&str, &str); 20] = [
     ("download-settings", "downloadSettings"),
 ];
 
+/// What an entry may ask for and shoes cannot give; without it the node would
+/// take another way or never connect.
+const LACKING: [(&str, Unsupported); 9] = [
+    ("dialer-proxy", Unsupported::DialerProxy),
+    ("shadow-tls-opts", Unsupported::Wrapper),
+    ("restls-opts", Unsupported::Wrapper),
+    ("jls-opts", Unsupported::Wrapper),
+    ("tlsmirror-opts", Unsupported::Wrapper),
+    ("ss-opts", Unsupported::Wrapper),
+    ("realm-opts", Unsupported::Realm),
+    ("certificate", Unsupported::ClientCertificate),
+    ("name-cert-verify", Unsupported::CertificateName),
+];
+
 pub(super) fn node(entry: &Value) -> Result<NodeSpec, LinkError> {
     let e = entry.as_object().ok_or(BadLink::Field)?;
+    if let Some((_, lacking)) = LACKING.iter().find(|(key, _)| asks(e, key)) {
+        return Err((*lacking).into());
+    }
     let text = |key| scalar(e, key);
     let server = text("server");
     let mut host = check_host(server.trim_start_matches('[').trim_end_matches(']'))?.to_string();
@@ -98,6 +115,18 @@ pub(super) fn node(entry: &Value) -> Result<NodeSpec, LinkError> {
         _ => return Err(Unsupported::Protocol.into()),
     };
     named(&text("name"), host, port, proto, notes)
+}
+
+/// Whether the entry has something under `key`, not switched off there.
+fn asks(e: &Entry, key: &str) -> bool {
+    match e.get(key) {
+        Some(Value::Object(o)) => match o.get("enable").or(o.get("enabled")) {
+            Some(_) => flag(o, "enable") || flag(o, "enabled"),
+            // These are off until switched on.
+            None => !o.is_empty() && !["ss-opts", "realm-opts", "ech-opts"].contains(&key),
+        },
+        _ => !scalar(e, key).is_empty(),
+    }
 }
 
 fn put(params: &mut Params, key: &str, value: String) {
@@ -183,7 +212,7 @@ fn stream(e: &Entry, server: &str) -> Params {
     put(&mut p, "alpn", alpn);
     put(&mut p, "fp", scalar(e, "client-fingerprint"));
     put(&mut p, "pcs", scalar(e, "fingerprint"));
-    if flag(&object(e, "ech-opts"), "enable") {
+    if asks(e, "ech-opts") {
         p.insert("ech".into(), "1".into());
     }
     p
