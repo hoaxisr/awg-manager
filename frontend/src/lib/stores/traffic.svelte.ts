@@ -8,13 +8,15 @@ import { Loaded } from '$lib/utils/loaded.svelte';
 const WINDOW = 360;
 
 const length = (t: TrafficOut) => Object.values(t.tunnels)[0]?.rx.length ?? 0;
+/** Конец последнего интервала, Unix. */
+export const endOf = (t: TrafficOut) => t.start + length(t) * t.step;
 
 /** Окно с дописанными интервалами `add`: тот же интервал заменяется, пропуск — нули. */
 export function merge(old: TrafficOut, add: TrafficOut): TrafficOut {
 	const { step } = add;
 	// Пустая история (до первого чтения ядра `start` — ноль) и часы, ушедшие назад, окна не задают.
 	const keep = length(old) > 0 && add.start >= old.start;
-	const end = Math.max(keep ? old.start + length(old) * step : 0, add.start + length(add) * step);
+	const end = Math.max(keep ? endOf(old) : 0, endOf(add));
 	const start = Math.max(end - WINDOW * step, keep ? old.start : add.start);
 	const tunnels: TrafficOut['tunnels'] = {};
 	// Набор туннелей — из свежего ответа: удалённый ядро забыло.
@@ -56,7 +58,7 @@ export function watchTraffic(): () => void {
 
 const series = (data: TrafficOut | null, ids: string[]): TrafficSeries[] => ids.flatMap((id) => data?.tunnels[id] ?? []);
 
-const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+export const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
 
 /** Суммарные ряды скоростей, байт/с. */
 export function total(data: TrafficOut | null, ids: string[]): { rx: number[]; tx: number[] } {

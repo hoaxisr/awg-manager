@@ -50,6 +50,7 @@
 		<div><dt>{m.overview_traffic_rx_total()}</dt><dd>{formatBytes(bytes.rx, 1)}</dd></div>
 		<div><dt>{m.overview_traffic_tx_total()}</dt><dd>{formatBytes(bytes.tx, 1)}</dd></div>
 	</dl>
+	<div class="kv-links"><a class="kv-link" href="/traffic">{m.nav_item_traffic()}</a></div>
 {/if}
 
 <style>
