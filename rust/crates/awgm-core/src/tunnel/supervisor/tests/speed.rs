@@ -43,10 +43,12 @@ async fn delete_ends_measurement() {
     ended_by_tunnel(pid, &mut v).await;
 }
 
-// После перезапуска туннель снова поднят. Мутация: без `halt` в `Task::stop` → красный.
+// К концу перезапуска хуки уже показали туннель поднятым, а устройство — другое. Мутация: без `halt` в `Task::stop` → красный.
 #[tokio::test(start_paused = true)]
 async fn restart_ends_measurement() {
     let (x, pid, mut v) = sx_measured(Backend::Kernel, Some("amneziawg")).await;
+    let w = x.w.clone();
+    x.rec.rule("link set up", Run::Call(Box::new(move || w.ndms.ifaces().apply(layer("OpkgTun2", "opkgtun2", "conf", "running")))));
     x.t().edit(&id(A), mtu_edit(&x.rec_of(A).unwrap())).await.unwrap();
     ended_by_tunnel(pid, &mut v).await;
 }

@@ -36,6 +36,12 @@ impl Hx {
         v
     }
 
+    /// Интерфейс `UP` опустили мимо ядра; запись остаётся включённой.
+    pub(super) fn lower(&self) {
+        self._f.set_iface("Wireguard2", json!({"state": "down", "summary": {"layer": {"conf": "disabled"}}, "conf-layer": "disabled"}));
+        self.w.ndms.ifaces().mark_dirty();
+    }
+
     async fn run_check(&self, body: Value) {
         assert_eq!(self.call("POST", "/api/pingcheck/run", Some(body)).await, (StatusCode::ACCEPTED, Value::Null));
     }
@@ -186,9 +192,7 @@ async fn connectivity_needs_running_tunnel() {
     let (s, v) = post("t-bbbbbb").await;
     assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")), "{v}");
     // Включён, но интерфейс опустили.
-    let iface = |state: &str, conf: &str| json!({"state": state, "summary": {"layer": {"conf": conf}}, "conf-layer": conf});
-    x._f.set_iface("Wireguard2", iface("down", "disabled"));
-    x.w.ndms.ifaces().mark_dirty();
+    x.lower();
     assert_eq!(post(UP).await.0, StatusCode::CONFLICT);
     assert_eq!(p.count(), 1);
 }

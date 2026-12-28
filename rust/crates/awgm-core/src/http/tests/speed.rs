@@ -66,7 +66,7 @@ async fn availability_is_read_on_request() {
     assert_eq!(x.speed_view().await, json!({ "available": true }));
 }
 
-// Мутации: аргументы не те; устройство — не из записи; итог приёма — из `sender`; место не освобождено до итога.
+// Мутации: аргументы не те; устройство — не из записи; итог приёма — из `sender`.
 #[tokio::test]
 async fn seconds_then_total() {
     let x = sx().await;
@@ -116,19 +116,37 @@ async fn one_at_a_time_until_cancelled() {
     assert_eq!(x.speed(UP, goal("download")).await, (202, Value::Null), "место свободно");
 }
 
-// Мутация: срок другой либо его нет.
+// Мутация: срока нет → красный.
 #[tokio::test]
 async fn deadline_kills_the_process() {
     let x = sx().await;
     let (pid, mut v) = x.hung().await;
-    // Дальше часы идут только к ближайшему сроку.
-    tokio::time::pause();
-    let t0 = Instant::now();
+    skip(25).await;
     let e = v.next().await;
     assert_eq!(e, json!({ "id": UP, "direction": "upload", "done": true, "error": "Замер не закончился за 25 секунд" }));
-    // Сверху не проверить: пока процесс кончается, часы уходят к следующим срокам.
-    assert!(t0.elapsed() >= Duration::from_secs(20), "{:?}", t0.elapsed());
     assert_reaped(pid);
+}
+
+// Мутация: срок короче → красный.
+#[tokio::test]
+async fn slow_measurement_fits_the_deadline() {
+    let x = sx().await;
+    let (path, mut go) = x.d.pipe("go");
+    let total = "[  5]   0.00-10.00  sec  2.50 MBytes  2.10 Mbits/sec    0             sender";
+    kit::install(&x.d, &format!("echo '{SECOND}'\nread _ < {}\necho '{total}'", path.display()));
+    let mut v = Viewer::new(&x.w.bus);
+    assert_eq!(x.speed(UP, goal("upload")).await.0, 202);
+    assert_eq!(v.next().await["second"], 1);
+    skip(20).await;
+    std::io::Write::write_all(&mut go, b"\n").unwrap();
+    assert_eq!(v.next().await["mbps"], 2.1);
+}
+
+/// Часы — на `secs` вперёд; дальше снова идут сами: стоячие ушли бы к сроку, пока процесс работает.
+async fn skip(secs: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(secs)).await;
+    tokio::time::resume();
 }
 
 // Мутации: причина — только из stderr или только из stdout; в тексте — вся строка команды или весь stderr.
@@ -167,6 +185,8 @@ async fn refusals_start_nothing() {
         b[key] = bad;
         assert_eq!(x.speed(UP, b.clone()).await, (400, json!("invalid_body")), "{b}");
     }
+    x.lower();
+    assert_eq!(x.speed(UP, goal("upload")).await, (409, json!("tunnel_not_running")), "включён, но опущен");
     assert_eq!(x.speed_view().await, json!({ "available": true }));
     assert!(!started.exists());
 }
