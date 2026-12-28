@@ -48,6 +48,7 @@ use tokio::sync::{Semaphore, SetOnce};
 
 mod access;
 mod listen;
+mod logs;
 mod modules;
 mod open_body;
 mod pingcheck;
@@ -73,6 +74,7 @@ use crate::auth::limit::Peer;
 use crate::bus::{Bus, Event, Key, Resource, Sub, SubKind};
 use crate::coresock::{port_refused, publication_refused};
 use crate::guard::{self, Entry};
+use crate::journal::Journal;
 use crate::module::disk::{self, ARCH};
 use crate::module::exclusive::Exclusive;
 use crate::module::install::{self, Installer, OpError, Pending, Refused, Removal, Settings};
@@ -93,6 +95,7 @@ pub struct App {
     pub system: Arc<System>,
     pub stats: Stats,
     pub traffic: Traffic,
+    pub journal: &'static Journal,
     pub tunnels: Tunnels,
     pub modules: Modules,
     pub exclusive: Exclusive,
@@ -141,6 +144,7 @@ pub fn router(app: App) -> Router {
         .route("/api/system/stats", get(stats::get_view))
         .route("/api/system/restart", post(restart::restart))
         .route("/api/traffic", get(traffic::get_view))
+        .route("/api/logs", get(logs::read).delete(logs::clear))
         .route("/api/wan", get(|State(t): State<Tunnels>| async move { Json(t.wan_list().await) }))
         .route("/api/modules", get(modules_list))
         .route("/api/modules/catalog", get(modules_catalog))
@@ -200,6 +204,7 @@ mod tests {
     use probe::*;
     mod held;
     mod listen;
+    mod logs;
     mod modules;
 
     use super::*;

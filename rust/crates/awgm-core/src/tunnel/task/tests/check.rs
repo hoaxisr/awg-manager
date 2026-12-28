@@ -81,6 +81,19 @@ async fn probe_starts_at_once_then_by_period() {
     assert_eq!((c.state, c.last.unwrap().latency_ms), (CheckState::Ok, Some(40)));
 }
 
+// Журнал приложения (system B1). Мутация: состояние «до» снято после счёта → красный.
+#[tokio::test(start_paused = true)]
+async fn link_changes_reach_the_app_journal() {
+    let (x, p) = probed(Be::K, 1, None).await;
+    crate::log::take_lines();
+    x.pass(2).await;
+    p.answer(secs(1), NO_LINK);
+    x.pass(45).await;
+    let told: Vec<_> = crate::log::take_lines().into_iter().filter(|l| l.contains("связ")).collect();
+    let id = &x.id;
+    assert!(matches!(&told[..], [ok, bad] if *ok == format!("I туннель {id}: связь есть") && bad.starts_with(&format!("W туннель {id}: проверка связи не прошла, попытка 1 из 3"))), "{told:?}");
+}
+
 // B3. Интерфейс поднят не нами. Мутация: условие без `enabled` → красный.
 #[tokio::test(start_paused = true)]
 async fn disabled_tunnel_not_probed() {

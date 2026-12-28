@@ -172,6 +172,10 @@ impl Checker {
         None
     }
 
+    pub fn state(&self) -> CheckState {
+        self.state
+    }
+
     /// Блок `check` ответа туннеля; `now` — секунды Unix.
     pub fn view(&self, s: &CheckSettings, now: u64) -> TunnelCheck {
         TunnelCheck {

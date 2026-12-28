@@ -287,8 +287,11 @@ impl Owner {
             (Stopped | Failed, _) => (None, true),
             _ => (None, false),
         };
-        if let (Failed, Some(r)) = (state, &reason) {
-            log::error(format_args!("модуль {}: {r}", self.name()));
+        match (state, &reason) {
+            (Failed, Some(r)) => log::error(format_args!("модуль {}: {r}", self.name())),
+            (Running, _) => log::info(format_args!("модуль {}: работает", self.name())),
+            (Stopped, _) => log::info(format_args!("модуль {}: остановлен", self.name())),
+            _ => {}
         }
         {
             let mut s = lock(&self.slot.sh);

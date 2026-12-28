@@ -74,6 +74,22 @@ i=0; while [ $i -lt 60 ]; do echo "I n$i" >&2; i=$((i+1)); done"#;
     x.fin().await;
 }
 
+// Мутации: пуск или остановка в журнал не попадает.
+#[tokio::test]
+async fn module_run_and_stop_are_told() {
+    let mut x = mx(|d| vec![module(d, "hello", UP_SLEEP)]).await;
+    x.expect("hello", Starting).await;
+    x.up("hello").await;
+    crate::log::take_lines();
+    x.ready("hello").await;
+    x.expect("hello", Running).await;
+    x.m.stop("hello").await.unwrap();
+    x.expect("hello", Stopped).await;
+    let told: Vec<_> = crate::log::take_lines().into_iter().filter(|l| l.contains("модуль hello")).collect();
+    assert_eq!(told, ["I модуль hello: работает", "I модуль hello: остановлен"]);
+    x.fin().await;
+}
+
 // Review Focus 3. Мутация: без границы длины строки → первая строка 1 МиБ, красный.
 #[tokio::test]
 async fn module_stderr_flood_is_bounded() {

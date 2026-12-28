@@ -17,6 +17,7 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use super::check::Checker;
+use super::check_words::tell;
 use super::checks::{LogEntry, shown};
 use super::kernel::{self, StartMode, Started, WanDev};
 use super::link;

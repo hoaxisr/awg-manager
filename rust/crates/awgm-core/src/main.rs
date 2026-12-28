@@ -14,6 +14,7 @@ mod guard;
 mod halt;
 mod http;
 mod ingress;
+mod journal;
 mod listen;
 mod log;
 mod module;
@@ -378,6 +379,7 @@ pub(crate) async fn serve_with(
     let w = World::system(running.ndms.clone(), env.store, env.kmod, (sysfs, env.proc), env.release, env.bus);
     // Задача кончается вместе с хранилищем: держит только приёмник снимков.
     tunnel::events::spawn(w.store.subscribe(), w.bus.clone());
+    tokio::spawn(journal::journal().stream(w.bus.clone()));
     let (ndms, store, proc) = (w.ndms.clone(), w.store.clone(), w.proc.clone());
     let access = Access::open(env.paths.run.join(AUTH_FILE), files, ndms.clone(), store.clone(), bus.clone(), boot_secs);
     let tunnels = supervisor::spawn(w.clone(), hooks, env.rand, unix_now);
@@ -412,12 +414,12 @@ pub(crate) async fn serve_with(
                     let _ = rx.await;
                 })
             });
-            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, run: run.into() };
+            let app = App { system, stats: stats.clone(), traffic: traffic.clone(), journal: journal::journal(), tunnels: tunnels.clone(), modules: modules.clone(), exclusive, ports, publications, bus: bus.clone(), installer: installer.clone(), access: access.clone(), listen: listen.clone(), restart: env.restart, run: run.into() };
             // Раньше ответа панели: кому она ответила, тот вправе считать ядро готовым и не ждать в `status`.
             drop(env.starting);
             notify::send(Notice::Ready);
             gate.open(http::router(app), access.auth.clone(), modules.clone());
-            log::info("ядро готово");
+            log::info(format_args!("ядро готово, версия {VERSION}"));
             tokio::select! {
                 () = &mut stop => {}
                 () = reader_end => {

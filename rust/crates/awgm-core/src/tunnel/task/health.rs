@@ -75,6 +75,7 @@ impl Task {
                 return;
             }
         }
+        tell(&step.entry, before.state(), self.checker.state());
         self.note(Some(step.entry));
         if step.action == Some(CheckEvent::Recovered) {
             self.undo_repair_reason();
