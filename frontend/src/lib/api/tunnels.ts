@@ -44,6 +44,13 @@ export interface TunnelCheck {
 	last?: CheckProbe;
 }
 
+/** Событие потока `pingcheck`. */
+export interface CheckEvent {
+	/** `threshold` 0 — пробы не было: туннель опустили. */
+	entry: { id: string; threshold: number };
+	check: TunnelCheck;
+}
+
 export interface AwgParams {
 	qlen: number;
 	jc: number;
@@ -107,6 +114,8 @@ export interface Tunnel {
 	endpoint?: string;
 	/** Секунды Unix. */
 	handshake?: number;
+	/** С какого времени интерфейс на связи, секунды Unix. */
+	upSince?: number;
 	rx: number;
 	tx: number;
 	/** Правка записи ещё не применена. */

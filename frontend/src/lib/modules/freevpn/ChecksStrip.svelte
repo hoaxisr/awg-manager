@@ -1,6 +1,7 @@
 <!-- Последние проверки: столбец — проверка, справа — новые. Кроме цвета различаются высотой, меткой и словами. -->
 <script lang="ts">
 	import { m } from '$lib/i18n';
+	import { formatMs } from '$lib/utils/format';
 	import type { CheckEntry } from './api';
 	import { percent, SLOTS, stats, strip, summary } from './checks';
 
@@ -65,7 +66,7 @@
 			{:else}
 				<span>
 					<b>{percent(total.okPct, locale)}</b> {m.m_freevpn_checks_successful()}
-					{#if total.avg > 0}· {m.m_freevpn_checks_average()} <b>{m.m_freevpn_ms({ ms: total.avg })}</b>{/if}
+					{#if total.avg > 0}· {m.m_freevpn_checks_average()} <b>{formatMs(total.avg)}</b>{/if}
 				</span>
 			{/if}
 		</div>

@@ -1,6 +1,6 @@
 // Смены сервера подключения: строка подробного вида и таблица истории.
 import { formatLocale, m } from '$lib/i18n';
-import { formatHourMinute } from '$lib/utils/format';
+import { formatHourMinute, formatMs } from '$lib/utils/format';
 import type { StatusDotVariant } from '$lib/components/ui';
 import type { AutoswapRow, CheckCause, SwapRecord } from './api';
 import { cityName } from './places';
@@ -65,7 +65,7 @@ function swapWhy({ auto, cause, movedTo }: SwapRecord, locale: string): string {
 }
 
 function outcome({ auto, verdict, closed, pingMs }: SwapRecord, unchecked: boolean): HistoryRow['outcome'] {
-	const ms = pingMs ? m.m_freevpn_ms({ ms: pingMs }) : '';
+	const ms = pingMs ? formatMs(pingMs) : '';
 	// Ручную смену проверка не оценивает.
 	if (!auto) return { dot: null, text: ms || '—' };
 	if (verdict === 'works') return { dot: 'success', text: pingMs ? m.m_freevpn_swap_works_ms({ ms: pingMs }) : m.m_freevpn_swap_works() };

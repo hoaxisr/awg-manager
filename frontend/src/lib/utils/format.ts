@@ -20,6 +20,9 @@ export function formatBitRate(bytesPerSec: number): string {
     return `${(bits / 1000 ** i).toLocaleString(locale.current, { maximumFractionDigits: 1 })} ${units[i]}`;
 }
 
+/** Задержка: «42 мс». */
+export const formatMs = (ms: number): string => m.format_ms({ ms });
+
 /** Время работы как часы: «19:46:08», от суток — «3 дн. 04:12:00». */
 export function formatUptimeClock(sec: number): string {
     const t = Math.max(0, Math.floor(sec));

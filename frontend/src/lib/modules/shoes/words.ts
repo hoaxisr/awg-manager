@@ -1,5 +1,6 @@
 // Слова, общие для таблиц и окон экрана маршрутизации.
 import { m } from '$lib/i18n';
+import { formatMs } from '$lib/utils/format';
 import type { CoreTunnel, Group, Model, ShoesState } from './api';
 import type { DropdownOption, StatusDotVariant } from '$lib/components/ui';
 import type { Parsed, Place, ProblemKind } from './model';
@@ -11,6 +12,9 @@ const LABELS: Partial<Record<TunnelUse, (x: { name: string }) => string>> = {
 	failed: m.m_shoes_target_failed,
 	deleted: m.m_shoes_target_deleted,
 };
+
+/** Задержка по замеру движка; пусто — замера нет. */
+export const delayText = (ms: number | null) => (ms === null ? '' : formatMs(ms));
 
 /** О туннеле, через который сейчас не пройти; о работающем и неизвестном говорить нечего. */
 export const USE_NOTES: Partial<Record<TunnelUse, () => string>> = {
