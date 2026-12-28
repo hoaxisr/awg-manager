@@ -5,10 +5,12 @@
 	import { locale, m } from '$lib/i18n';
 	import { LoadingSpinner, SaveError } from '$lib/components/layout';
 	import { Button, Input } from '$lib/components/ui';
-	import { formatBytes } from '$lib/utils/format';
 	import type { ComponentsState } from './componentsState.svelte';
 	import { Request } from '$lib/utils/request.svelte';
-	import { engineText, failures, progressText, refusal, rightText, thirdFailureTitle, titleOf } from './view';
+	import EngineSwapConfirm from './EngineSwapConfirm.svelte';
+	import { engineText, pendingSwap, type Swap } from './replace';
+	import ThirdPartyDetails from './ThirdPartyDetails.svelte';
+	import { failures, progressText, refusal, thirdFailureTitle, titleOf } from './view';
 
 	interface Props {
 		state: ComponentsState;
@@ -25,9 +27,11 @@
 	const pending = $derived(catalog?.pending ?? null);
 
 	const title = (name: string) => (catalog ? titleOf(name, components.list ?? [], catalog, locale.current) : name);
+	const swap = $derived(catalog && pending ? pendingSwap(pending, components.list ?? [], catalog) : null);
+	/** Замена, о которой спрашивают. */
+	let asking = $state.raw<Swap | null>(null);
 	const engine = $derived(catalog && pending ? engineText(pending, components.list ?? [], catalog, locale.current) : null);
 	const names = (all: string[]) => all.map(title).join(', ');
-	const size = (bytes: number) => formatBytes(bytes, 1);
 
 	/** Кого обновляли, пока окно открыто: отказ установленного ядро кладёт к отказам компонентов, а не в `probeError`. */
 	let updating = $state<string | null>(null);
@@ -72,10 +76,12 @@
 		await check(url, () => (url = ''));
 	}
 
-	async function confirm({ name, sha256 }: Pending): Promise<void> {
+	async function confirm({ name, sha256 }: Pending, swap: Swap | null): Promise<void> {
+		asking = null;
 		const done = await send(async () => {
-			await confirmThirdParty(sha256);
+			await confirmThirdParty(sha256, swap?.old);
 			updating = name;
+			components.swap = swap;
 		});
 		if (done) onconfirmed();
 	}
@@ -87,13 +93,6 @@
 		if (probing || pending) void tick().then(() => section.scrollIntoView({ block: 'start' }));
 	});
 </script>
-
-{#snippet row(label: string, value: string, mono = false)}
-	<div class="kv-row">
-		<span class="kv-label">{label}</span>
-		<span class="kv-value" class:kv-mono={mono}><span>{value}</span></span>
-	</div>
-{/snippet}
 
 <section class="third" bind:this={section}>
 	<h3 class="kv-title">{m.components_third_title()}</h3>
@@ -110,36 +109,7 @@
 			</Button>
 		</div>
 	{:else if pending}
-		<div class="kv-row">
-			<span class="kv-label">{m.components_third_name()}</span>
-			<span class="kv-value">
-				<span>{pending.title[locale.current]}</span>
-				<!-- Название выбирает автор, а установленное заменит именно имя. -->
-				{#if pending.name !== pending.title[locale.current]}<span class="kv-muted">{pending.name}</span>{/if}
-			</span>
-		</div>
-		{#if pending.author}{@render row(m.components_third_author(), pending.author)}{/if}
-		<div class="kv-row">
-			<span class="kv-label">{m.components_third_version()}</span>
-			<span class="kv-value">
-				<span>{pending.version}</span>
-				{#if pending.installed && !pending.same}
-					<span class="kv-muted">{m.components_third_version_installed({ version: pending.installed })}</span>
-				{/if}
-			</span>
-		</div>
-		{@render row(m.components_third_source(), pending.source, true)}
-		{#if pending.installedSource}{@render row(m.components_third_installed_source(), pending.installedSource, true)}{/if}
-		{@render row('SHA-256', pending.sha256, true)}
-		{@render row(m.components_third_rights(), pending.capabilities.map(rightText).join(', ') || m.components_third_rights_none())}
-		{#if pending.public.length}{@render row(m.components_third_public(), pending.public.join(', '), true)}{/if}
-		{#if pending.requires.modules.length}{@render row(m.components_third_requires(), names(pending.requires.modules))}{/if}
-		{#if engine}{@render row(m.components_third_engine(), engine)}{/if}
-		{@render row(
-			m.components_third_size(),
-			m.components_third_size_value({ size: size(pending.size), unpacked: size(pending.unpackedSize) }),
-		)}
-
+		<ThirdPartyDetails {pending} {title} {engine} />
 		{#if pending.same}
 			<p class="note">{m.components_third_same()}</p>
 		{:else}
@@ -155,7 +125,7 @@
 					size="md"
 					loading={request.busy}
 					disabled={operation !== null}
-					onclick={() => void confirm(pending)}>{m.components_third_install()}</Button
+					onclick={() => (swap ? (asking = swap) : void confirm(pending, null))}>{m.components_third_install()}</Button
 				>
 			{/if}
 			<Button variant="secondary" size="md" disabled={request.busy} onclick={() => void send(cancelPending)}>
@@ -202,6 +172,15 @@
 		<div class="error"><SaveError title={m.failure_not_done()} {...refusal(request.error, title)} /></div>
 	{/if}
 </section>
+
+{#if asking && pending}
+	<EngineSwapConfirm
+		swap={asking}
+		title={(name) => (name === pending.name ? pending.title[locale.current] : title(name))}
+		onconfirm={() => void confirm(pending, asking)}
+		onclose={() => (asking = null)}
+	/>
+{/if}
 
 <style>
 	/* Снизу вместе с отступом окна — как по бокам: футера у окна нет. */
@@ -259,16 +238,6 @@
 		font-size: 13px;
 	}
 
-	.kv-row {
-		padding: 4px 0;
-		overflow-wrap: anywhere;
-	}
-
-	/* Адреса и хеши — плотно по ширине, а не по дефисам. */
-	.kv-mono {
-		word-break: break-all;
-	}
-
 	.kv-actions {
 		margin-top: 16px;
 	}
@@ -296,14 +265,6 @@
 	}
 
 	@media (max-width: 640px) {
-		/* Подпись над значением: в колонке рядом адреса и хеш рвутся на четыре строки. */
-		.kv-row {
-			grid-template-columns: 1fr;
-			gap: 2px;
-			min-height: 0;
-			padding: 6px 0;
-		}
-
 		.field {
 			max-width: none;
 		}

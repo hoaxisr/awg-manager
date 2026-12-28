@@ -1,5 +1,5 @@
 // Что показывает страница «Обновления и компоненты»: чистые функции от ответов ядра.
-import type { CatalogEntry, CatalogView, KeepSettings, L10n, ModuleRow, OpError, Pending, Progress, Step, ThirdError } from '$lib/api/coreModules';
+import type { CatalogEntry, CatalogView, KeepSettings, L10n, ModuleRow, OpError, Progress, Step, ThirdError } from '$lib/api/coreModules';
 import { locale as currentLocale, m } from '$lib/i18n';
 import { formatBytes } from '$lib/utils/format';
 
@@ -175,6 +175,7 @@ function explain(e: OpError, title: (name: string) => string, about: About): Pic
 		// Остальное под этим кодом — «не сейчас», а здесь повтор не поможет.
 		case 'conflict':
 			if (d.relink === true) return { text: m.components_fail_relink(), hint: m.components_fail_relink_hint() };
+			if (typeof d.occupied === 'string') return { text: m.components_fail_occupied({ name: title(d.occupied) }), hint: about === 'own' ? m.components_fail_occupied_hint() : '' };
 			if (typeof d.name === 'string') return { text: m.components_fail_set_changed({ name: title(d.name) }), hint: '' };
 			return { text: m.components_fail_conflict(), hint: '' };
 		case 'no_space': {
@@ -251,19 +252,6 @@ const RIGHTS: Record<string, () => string> = {
 
 /** Право словами; незнакомое (панель старше ядра) — как есть: скрыть его нельзя. */
 export const rightText = (right: string): string => RIGHTS[right]?.() ?? right;
-
-/** С чем не уживается скачанный движок. Установка включённый не меняет: право переходит, только когда прежний выключат. */
-export function engineText(p: Pending, list: ModuleRow[], cat: CatalogView, locale: Lang): string | null {
-	if (!p.exclusive) return null;
-	const { group, locks } = p.exclusive;
-	const rivals = list.filter((r) => r.name !== p.name && r.exclusive?.group === group);
-	const on = rivals[0]?.exclusive?.holder;
-	if (on && on !== p.name) return m.components_third_engine_on({ name: titleOf(on, list, cat, locale) });
-	const names = new Set([...rivals.map((r) => r.title[locale]), ...locks.map((l) => l.title)]);
-	if (names.size === 0) return m.components_third_engine_alone();
-	const all = [m.components_third_engine_this(), ...[...names].map((name) => m.components_quoted({ name }))];
-	return m.components_third_engine_with({ names: new Intl.ListFormat(locale, { type: 'disjunction' }).format(all) });
-}
 
 /** Отказ ядра для `SaveError`: `title` называет компоненты вместо имён, совет — отдельно (`note`). */
 export function refusal(e: unknown, title: (name: string) => string, about: About = 'own'): { error: unknown; note?: string } {

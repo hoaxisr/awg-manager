@@ -8,6 +8,7 @@
 	import { runAction } from './ComponentActions.svelte';
 	import ComponentStateModal from './ComponentStateModal.svelte';
 	import type { ComponentsState } from './componentsState.svelte';
+	import EngineSwapNotice from './EngineSwapNotice.svelte';
 	import FailureNotice from './FailureNotice.svelte';
 	import { Request } from '$lib/utils/request.svelte';
 	import { DOT, failures, progressText, refusal, tableRows, thirdFailure, titleOf } from './view';
@@ -120,6 +121,7 @@
 		<LoadError title={m.components_reload_failed()} error={components.reloadError} onretry={() => components.reload()} />
 	{/if}
 
+	<EngineSwapNotice state={components} />
 	{#each failed as f (f.name)}
 		<FailureNotice failure={f} {title} operating={Boolean(catalog?.operation)} reload={() => components.reload()} />
 	{/each}
