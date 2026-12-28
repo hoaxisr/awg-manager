@@ -24,11 +24,13 @@
 		/** Отказ последнего нажатия: `on` — включали. */
 		error: { on: boolean; error: unknown } | null;
 		ontoggle: (on: boolean) => void;
+		/** Прочитать состояние заново: об остановке FIRC с консоли панель сама не узнаёт. */
+		onrecheck: () => void;
 		/** Открыть настройки списка; без него кнопки нет. */
 		onopenlist?: (tag: string, focus: 'via') => void;
 	}
 
-	let { state: s, draft, noRules = false, titleOf, tunnelName, busy, error, ontoggle, onopenlist }: Props = $props();
+	let { state: s, draft, noRules = false, titleOf, tunnelName, busy, error, ontoggle, onrecheck, onopenlist }: Props = $props();
 
 	const id = $props.id();
 	/** Показано, где в роутере указать DNS. */
@@ -80,6 +82,10 @@
 	const unroutedRules = $derived(warned ? [...warned.unroutedByRow.keys()].sort((a, b) => a - b).map((row) => row + 1) : []);
 </script>
 
+{#snippet recheck()}
+	<Button size="md" onclick={onrecheck}>{m.common_check()}</Button>
+{/snippet}
+
 {#snippet repair()}
 	{#if canOpenList}
 		<Button size="md" onclick={() => last?.openList && onopenlist?.(last.openList, 'via')}>{m.m_shoes_open_list()}</Button>
@@ -119,6 +125,7 @@
 		tone="warn"
 		text={outside ? m.m_shoes_busy_firc() : m.m_shoes_busy_text({ name: holder })}
 		command={outside ? STOP_FIRC : undefined}
+		actions={outside ? recheck : undefined}
 	>
 		{m.m_shoes_busy_title({ name: holder })}
 	</Notice>

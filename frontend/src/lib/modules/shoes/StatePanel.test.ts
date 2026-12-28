@@ -18,6 +18,7 @@ const titles: Record<string, string> = { ads: 'Реклама' };
 
 function show(state: ShoesState, changes: Record<string, unknown> = {}) {
 	const ontoggle = vi.fn();
+	const onrecheck = vi.fn();
 	const onopenlist = vi.fn();
 	const props = {
 		state,
@@ -27,10 +28,11 @@ function show(state: ShoesState, changes: Record<string, unknown> = {}) {
 		busy: false,
 		error: null,
 		ontoggle,
+		onrecheck,
 		onopenlist,
 		...changes,
 	};
-	return { ontoggle, onopenlist, ...render(StatePanel, { props }) };
+	return { ontoggle, onrecheck, onopenlist, ...render(StatePanel, { props }) };
 }
 const text = () => document.body.textContent!.replace(/\s+/g, ' ');
 const toggle = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Маршрутизация' });
@@ -137,11 +139,12 @@ describe('shoes state panel', () => {
 	});
 
 	it('the toggle is disabled while another module holds the right and while a request is in flight', async () => {
-		const { ontoggle, rerender } = show(shoesState({ right: { ...FREE, holder: 'ibbur' }, running: false, ready: false }));
+		const { ontoggle, onrecheck, rerender } = show(shoesState({ right: { ...FREE, holder: 'ibbur' }, running: false, ready: false }));
 		expect(toggle()).toBeDisabled();
 		expect(text()).toContain('Сейчас маршрутами управляет ibbur.');
 		expect(text()).toContain('Выключите ibbur');
 		expect(text()).not.toContain('S99firc');
+		expect(button('Проверить')).toBeNull();
 
 		// Занято службой вне ядра — ещё до включения.
 		await rerender({ state: shoesState({ right: { ...FREE, lock: 'FIRC' }, running: false, ready: false }) });
@@ -149,6 +152,8 @@ describe('shoes state panel', () => {
 		expect(text()).toContain('Сейчас маршрутами управляет FIRC.');
 		expect(text()).toContain('FIRC работает сам, без AWG Manager.');
 		expect(screen.getByText('touch /opt/etc/firc/disabled && /opt/etc/init.d/S99firc stop')).toBeInTheDocument();
+		await fireEvent.click(button('Проверить')!);
+		expect(onrecheck).toHaveBeenCalledOnce();
 
 		await rerender({ state: shoesState({ right: FREE, running: false, ready: false }), busy: true });
 		expect(toggle()).toBeDisabled();

@@ -124,6 +124,15 @@ afterEach(() => {
 });
 
 describe('shoes page', () => {
+	it('FIRC stopped from the console: «Проверить» frees the toggle', async () => {
+		await open(shoesState({ ...OFF, right: { ...OFF.right, lock: 'FIRC' } }));
+		expect(screen.getByRole('checkbox', { name: 'Маршрутизация' })).toBeDisabled();
+		h.getState.mockResolvedValue(OFF);
+		await press('Проверить');
+		expect(screen.getByRole('checkbox', { name: 'Маршрутизация' })).toBeEnabled();
+		expect(button('Проверить')).toBeNull();
+	});
+
 	it('a failed read is an ordinary load error', async () => {
 		h.getState.mockRejectedValue(new ApiError('module_unavailable', 'm', 503, { state: 'starting' }));
 		h.getModel.mockRejectedValue(new ApiError('module_unavailable', 'm', 503, { state: 'starting' }));

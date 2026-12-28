@@ -157,6 +157,7 @@
 				busy={shoes.toggling}
 				error={shoes.toggleError}
 				ontoggle={(on) => shoes.setEnabled(on)}
+				onrecheck={() => void shoes.loadState()}
 				onopenlist={failedListHere ? (tag, focus) => (editing = { kind: 'list', tag, focus }) : undefined}
 			/>
 		{:else if !shoes.stateError}
