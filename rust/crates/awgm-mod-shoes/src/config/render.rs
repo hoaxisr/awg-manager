@@ -48,15 +48,10 @@ pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
         tags.push(tag);
         // A client and its group share one controller namespace, so the
         // group cannot carry the tag itself. A tag has no dot: no collision.
-        write!(
-            groups,
-            "- client_group: {group}\n  client_chains:\n    - chain:\n        - name: {name}\n          bind_interface: {bind}\n          protocol: {{type: direct}}\n\n",
-            group = quoted(&group_name(tag)),
-            name = quoted(tag),
-            bind = quoted(interface(&tunnel.interface)?),
-        )
-        .expect("writing to a String");
+        let member = client(tag, Some(interface(&tunnel.interface)?), DIRECT);
+        groups.push_str(&client_group_of(&group_name(tag), None, &member));
     }
+    groups.push_str(&proxies(&config.proxies)?);
 
     let mut group_tags: Vec<&str> = Vec::new();
     for (index, group) in config.groups.iter().enumerate() {

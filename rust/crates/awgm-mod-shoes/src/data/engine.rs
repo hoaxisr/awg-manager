@@ -174,6 +174,7 @@ impl Model {
                     tag: id.to_string(),
                 })
                 .collect(),
+            proxies: Vec::new(),
             groups: self
                 .groups
                 .iter()

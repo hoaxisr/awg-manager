@@ -6,6 +6,7 @@
 pub(crate) mod check;
 mod encryption;
 pub(crate) mod hysteria2;
+mod key;
 mod spec;
 pub(crate) mod ss;
 mod stream;
@@ -18,6 +19,7 @@ pub(crate) mod ws;
 mod xhttp;
 mod xhttp_rules;
 
+pub use key::node_key;
 pub use spec::*;
 
 use crate::config::Secret;
