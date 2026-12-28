@@ -229,10 +229,10 @@ describe('скачанное', () => {
 		expect(screen.getByText('Компонент получит полный доступ к роутеру.')).toBeTruthy();
 	});
 
-	it('an engine says what it does not work with', async () => {
+	it('an engine says whom it replaces', async () => {
 		const shoes = row('shoes', { title: both('Движок прокси'), exclusive: { group: 'routing', holder: 'shoes' } });
 		await show({ pending: pending({ title: both('x-foo'), exclusive: { group: 'routing', locks: [] } }) }, [shoes]);
-		expect(value('Движок')).toContain('Сейчас включён «Движок прокси», установка его не выключит.');
+		expect(value('Движок')).toContain('Заменит «Движок прокси». Настройки сохранятся.');
 		// Название и есть имя: второй раз не нужно.
 		expect(value('Название')).toBe('x-foo');
 	});
@@ -240,7 +240,7 @@ describe('скачанное', () => {
 	it('confirm sends the shown sha256', async () => {
 		const { onconfirmed } = await show({ pending: pending() });
 		await fireEvent.click(button('Установить'));
-		expect(api.confirmThirdParty).toHaveBeenCalledExactlyOnceWith(SHA);
+		expect(api.confirmThirdParty).toHaveBeenCalledExactlyOnceWith(SHA, undefined);
 		await settled();
 		expect(onconfirmed).toHaveBeenCalledOnce();
 	});

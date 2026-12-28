@@ -4,7 +4,7 @@ import { ApiError } from '$lib/api/core';
 import { locale } from '$lib/i18n';
 import { failure } from '$lib/utils/failure';
 import { applying, both, catalog, entry, pending, row, single, takes } from './fixtures.test-helper';
-import { actionLabel, carryChecked, engineText, failures, initialChecked, pickGroups, pickSummary, refusal, tableRows, thirdFailure, toggle } from './view';
+import { actionLabel, carryChecked, failures, initialChecked, pickGroups, pickSummary, refusal, tableRows, thirdFailure, toggle } from './view';
 
 const MIB = 1024 * 1024;
 
@@ -160,6 +160,7 @@ describe('failures', () => {
 			hint: 'Нужно 9 МБ, свободно 6 МБ. Удалите ненужный компонент или перенесите Entware на USB-диск.',
 			technical: 'не хватает места',
 			settings: null,
+			swap: null,
 			actions: ['retry'],
 			forceWarning: expect.any(String),
 		});
@@ -297,37 +298,6 @@ describe('thirdFailure', () => {
 	});
 });
 
-describe('engineText', () => {
-	const engine = (name: string, holder?: string, over: Partial<ModuleRow> = {}) =>
-		row(name, { title: both(`Движок ${name}`), exclusive: { group: 'routing', holder }, ...over });
-	const text = (list: ModuleRow[], locks: string[] = [], over = {}) =>
-		engineText(pending({ exclusive: { group: 'routing', locks: locks.map((title) => ({ title })) }, ...over }), list, catalog(), 'ru');
-
-	it('is silent about a component that is not an engine', () => {
-		expect(engineText(pending(), [engine('a', 'a')], catalog(), 'ru')).toBeNull();
-	});
-
-	it('names the engines it is chosen against', () => {
-		expect(text([row('tg')])).toBe('Одновременно работает только один движок.');
-		const other = row('dns', { title: both('DNS'), exclusive: { group: 'dns' } });
-		expect(text([engine('a'), engine('b'), other], ['FIRC', 'Движок a'])).toBe(
-			'Одновременно работает только один движок: этот, «Движок a», «Движок b» или «FIRC».',
-		);
-	});
-
-	it('says how to switch when one is turned on', () => {
-		expect(text([engine('a', 'b'), engine('b', 'b')], ['FIRC'])).toBe(
-			'Одновременно работает только один движок. Сейчас включён «Движок b», установка его не выключит. ' +
-				'Чтобы перейти на новый, сначала выключите «Движок b».',
-		);
-	});
-
-	it('an update does not call its own old version a rival', () => {
-		expect(text([engine('x-foo', 'x-foo')])).toBe('Одновременно работает только один движок.');
-		expect(text([engine('x-foo', 'x-foo'), engine('a', 'x-foo')])).toBe('Одновременно работает только один движок: этот или «Движок a».');
-	});
-});
-
 describe('refusal', () => {
 	const title = (name: string) => (name === 'tg' ? 'Телеграм' : name);
 
@@ -341,6 +311,12 @@ describe('refusal', () => {
 	it('speaks of the whole set when the set is refused', () => {
 		const e = new ApiError('conflict', 'x', 409, { dependents: ['tg'] });
 		expect(failure(refusal(e, title, 'set').error).reason).toBe('удаляемое нужно компонентам: Телеграм');
+	});
+
+	it('names the engine that holds the place', () => {
+		const e = new ApiError('conflict', 'x', 409, { occupied: 'tg' });
+		expect(failure(refusal(e, title, 'set').error).reason).toBe('установлен может быть только один движок, сейчас это «Телеграм»');
+		expect([refusal(e, title, 'set').note, refusal(e, title).note]).toEqual([undefined, 'Чтобы заменить его, отметьте новый движок в наборе компонентов.']);
 	});
 
 	it('explains no_space and gives its advice', () => {

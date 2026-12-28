@@ -78,7 +78,7 @@ impl Owner {
     /// замок, stderr в журнал. Вызвавшего хук не требует: брошенный идёт до конца или срока, и
     /// повторный вызов ждёт его же. Брошенный раньше запуска — не запускается. Чужой версии и чужого
     /// контракта — тоже выполняется: форма `bin uninstall` у всех номеров контракта одна.
-    pub(super) fn hook(&mut self, reply: oneshot::Sender<Result<(), HookError>>) {
+    pub(super) fn hook(&mut self, reply: oneshot::Sender<Result<(), HookError>>, by: Option<&ModuleName>) {
         if reply.is_closed() {
             return;
         }
@@ -97,7 +97,7 @@ impl Owner {
         }
         self.last_e = None;
         push_tail(&mut lock(&self.slot.sh).tail, "--- хук удаления ---".to_owned());
-        match self.spawn_proc(&["uninstall"], HOOK_BOUND) {
+        match self.spawn_proc(&["uninstall"], by, HOOK_BOUND) {
             Ok(run) => {
                 lock(&self.slot.sh).pid = Some(run.pid);
                 self.run = Some(Run { hook: Some(vec![reply]), ..run });

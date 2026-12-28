@@ -47,6 +47,8 @@ export interface CatalogEntry {
 	title: L10n;
 	description: L10n;
 	requires: string[];
+	/** Группа движков: в ней установлен один компонент. */
+	exclusive?: string;
 	group: string;
 	size: number;
 	unpackedSize: number;
@@ -104,7 +106,7 @@ export interface Pending {
 	sha256: string;
 	capabilities: string[];
 	public: string[];
-	/** Движок: включён может быть только один из группы; `locks` — службы вне AWG Manager, которым он мешает. */
+	/** Движок: установлен может быть только один из группы; `locks` — службы вне AWG Manager, которым он мешает. */
 	exclusive?: { group: string; locks: { title: string }[] };
 	requires: { modules: string[]; kmod: boolean };
 	missing: string[];
@@ -181,7 +183,8 @@ export const moduleAction = (name: string, action: 'start' | 'stop' | 'reset') =
 
 export const probeThirdParty = (url: string) => send('/probe', { url });
 
-export const confirmThirdParty = (sha256: string) => send('/confirm', { sha256 });
+/** `replaces` — движок, вместо которого он встанет. */
+export const confirmThirdParty = (sha256: string, replaces?: string) => send('/confirm', { sha256, replaces });
 
 export const cancelPending = () => send('/pending', undefined, 'DELETE');
 

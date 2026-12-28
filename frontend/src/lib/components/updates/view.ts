@@ -1,7 +1,8 @@
 // Что показывает страница «Обновления и компоненты»: чистые функции от ответов ядра.
-import type { CatalogEntry, CatalogView, KeepSettings, L10n, ModuleRow, OpError, Pending, Progress, Step, ThirdError } from '$lib/api/coreModules';
+import type { CatalogEntry, CatalogView, KeepSettings, L10n, ModuleRow, OpError, Progress, Step, ThirdError } from '$lib/api/coreModules';
 import { locale as currentLocale, m } from '$lib/i18n';
 import { formatBytes } from '$lib/utils/format';
+import { swapFailure, type FailedSwap } from './swapFailure';
 
 type Lang = keyof L10n;
 
@@ -143,6 +144,8 @@ export interface Failure {
 	technical: string;
 	/** Не вышло удаление — что просили сделать с настройками: `retry` и `force` шлют то же. `null` — не вышла установка. */
 	settings: KeepSettings | null;
+	/** Не вышла замена движка: `retry` повторяет её целиком, а не одно удаление или установку. */
+	swap: FailedSwap | null;
 	actions: ('retry' | 'force')[];
 	/** Чем грозит «Удалить всё равно». */
 	forceWarning: string;
@@ -175,6 +178,9 @@ function explain(e: OpError, title: (name: string) => string, about: About): Pic
 		// Остальное под этим кодом — «не сейчас», а здесь повтор не поможет.
 		case 'conflict':
 			if (d.relink === true) return { text: m.components_fail_relink(), hint: m.components_fail_relink_hint() };
+			// У стороннего это отказ начатой замены: скачанное уже стёрто.
+			if (typeof d.occupied === 'string' && about === 'third') return { text: m.components_fail_stuck({ name: title(d.occupied) }), hint: m.components_fail_swap_third() };
+			if (typeof d.occupied === 'string') return { text: m.components_fail_occupied({ name: title(d.occupied) }), hint: about === 'own' ? m.components_fail_occupied_hint() : '' };
 			if (typeof d.name === 'string') return { text: m.components_fail_set_changed({ name: title(d.name) }), hint: '' };
 			return { text: m.components_fail_conflict(), hint: '' };
 		case 'no_space': {
@@ -212,16 +218,20 @@ export function failures(list: ModuleRow[], cat: CatalogView, locale: Lang): Fai
 		const force = e.kind === 'uninstall' && e.force;
 		// `force` обходит два отказа: компонент не убрал за собой либо ядро не убрало его интерфейсы и скрипты.
 		const traces = force && e.code !== 'hook_failed';
+		const half = swapFailure(name, list, cat, title);
 		// Ставится повторно только то, что есть в выпуске: сторонний взял бы прежнюю ссылку. Отсутствующее не удалить.
-		if (e.kind === 'install' ? entryOf(cat, name) !== undefined : row) actions.push('retry');
+		if (e.kind === 'install' ? entryOf(cat, name) !== undefined : row && (!half || half.swap)) actions.push('retry');
 		if (force) actions.push('force');
+		const { text, hint } = explain(e, title, row?.source === 'thirdParty' ? 'third' : 'own');
+		const advice = traces ? m.components_fail_traces() : half?.text ? '' : hint;
 		return {
 			name,
 			title: failureTitle(title(name), e.kind === 'uninstall', !row),
-			...explain(e, title, row?.source === 'thirdParty' ? 'third' : 'own'),
-			...(traces ? { hint: m.components_fail_traces() } : {}),
+			text: half?.text ?? text,
+			hint: [advice, half?.hint].filter(Boolean).join(' '),
 			technical: e.message,
 			settings: e.kind === 'uninstall' ? e.settings : null,
+			swap: half?.swap ?? null,
 			actions,
 			forceWarning: traces ? m.components_force_traces() : m.components_force_message(),
 		};
@@ -251,19 +261,6 @@ const RIGHTS: Record<string, () => string> = {
 
 /** Право словами; незнакомое (панель старше ядра) — как есть: скрыть его нельзя. */
 export const rightText = (right: string): string => RIGHTS[right]?.() ?? right;
-
-/** С чем не уживается скачанный движок. Установка включённый не меняет: право переходит, только когда прежний выключат. */
-export function engineText(p: Pending, list: ModuleRow[], cat: CatalogView, locale: Lang): string | null {
-	if (!p.exclusive) return null;
-	const { group, locks } = p.exclusive;
-	const rivals = list.filter((r) => r.name !== p.name && r.exclusive?.group === group);
-	const on = rivals[0]?.exclusive?.holder;
-	if (on && on !== p.name) return m.components_third_engine_on({ name: titleOf(on, list, cat, locale) });
-	const names = new Set([...rivals.map((r) => r.title[locale]), ...locks.map((l) => l.title)]);
-	if (names.size === 0) return m.components_third_engine_alone();
-	const all = [m.components_third_engine_this(), ...[...names].map((name) => m.components_quoted({ name }))];
-	return m.components_third_engine_with({ names: new Intl.ListFormat(locale, { type: 'disjunction' }).format(all) });
-}
 
 /** Отказ ядра для `SaveError`: `title` называет компоненты вместо имён, совет — отдельно (`note`). */
 export function refusal(e: unknown, title: (name: string) => string, about: About = 'own'): { error: unknown; note?: string } {

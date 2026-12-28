@@ -69,7 +69,7 @@ pub(crate) use system::body as system_body;
 pub(crate) use gate::stopping;
 pub(crate) use reply::{ApiError, Raw, body, param, id};
 pub(crate) use tunnels::{out, tunnel_json};
-pub(crate) use catalog::{dependents, no_space, action_error};
+pub(crate) use catalog::{dependents, no_space, action_error, refused};
 pub(crate) use publish::{port_key, label};
 
 #[cfg(test)]

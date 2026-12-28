@@ -203,7 +203,7 @@ async fn probe_replaces_pending_and_cancel_removes_v2() {
     x.fresh("aa");
     assert!(x.pending().is_some() && x.has("mods/.staging/tree/manifest.json"));
     assert_eq!(x.call("DELETE", "/api/modules/pending", "").await, (204, Value::Null));
-    assert_eq!((x.pending(), x.inst.confirm(&sha('b')).await), (None, Err(Refused::NotFound)));
+    assert_eq!((x.pending(), x.inst.confirm(&sha('b'), None).await), (None, Err(Refused::NotFound)));
     // Следующая операция той же очереди: отмена исполнена раньше неё.
     assert_eq!((x.install("aa").await, x.has("mods/.staging")), (None, false));
     // Нечего отменять — тоже 204. Отмена не задевает `probe`, принятый следом за ней.

@@ -32,6 +32,12 @@ export function entry(name: string, over: Partial<CatalogEntry> = {}): CatalogEn
 	};
 }
 
+/** Установленный движок и движок каталога. */
+export const engineRow = (name: string, title = name, over: Partial<ModuleRow> = {}) =>
+	row(name, { title: both(title), exclusive: { group: 'routing' }, ...over });
+export const engineEntry = (name: string, title = name, over: Partial<CatalogEntry> = {}) =>
+	entry(name, { title: both(title), exclusive: 'routing', ...over });
+
 export function external(name: string, over: Partial<CatalogExternal> = {}): CatalogExternal {
 	return {
 		name,

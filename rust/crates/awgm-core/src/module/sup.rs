@@ -65,7 +65,7 @@ pub(crate) enum Cmd {
     /// Процесса нет и не будет: `Shared::claimed` уже стоит (`Modules::claim`).
     Claim(oneshot::Sender<Result<(), ActionError>>),
     /// Хук удаления; шлёт только живой `Claim`.
-    Hook(oneshot::Sender<Result<(), HookError>>),
+    Hook(oneshot::Sender<Result<(), HookError>>, Option<ModuleName>),
     Shutdown,
     #[cfg(test)]
     Sync(oneshot::Sender<()>),

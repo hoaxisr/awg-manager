@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod firc;
+
 /// Удаление пакета (installer.md B26, Q4; package.md B21, Q3): модули — их хуками, метками и файлами,
 /// туннели и модуль ядра Linux, скрипты хуков ядра, его токены, остатки пакета. Настройки и записи
 /// туннелей остаются. Туннели и модули не запускаются. Прерванное доделывает повторный запуск.
@@ -127,6 +129,9 @@ async fn cleanup_with(data_dir: &Path, root: &Path, cfg: NdmsConfig, runner: Arc
             "{} не прочитан и остался как был. Без него не найти, проверьте сами: записи KeenDNS (ip http proxy) на 127.0.0.1:{} и на порт панели (если его не меняли — {}); интерфейсы туннелей, с описания которых снята метка [awgm:…]. Маршруты до серверов туннелей уйдут с перезагрузкой роутера",
             data_dir.join(CORE_FILE).display(), ingress::ADDR.port(), data::Listen::default().port
         ));
+    }
+    if let Some(hint) = firc::left_off(root, data_dir) {
+        log::info(hint);
     }
     if failed.is_empty() { Ok(()) } else { Err(escape(&failed.join("; "))) }
 }

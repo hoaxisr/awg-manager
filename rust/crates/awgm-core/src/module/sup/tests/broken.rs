@@ -184,7 +184,7 @@ async fn spawn_failure_leaves_no_run_dir() {
     x.expect("aa", Failed).await;
     assert!(x.reason("aa").contains("mod-aa.lock") && !run_dir.exists(), "{}", x.reason("aa"));
     let c = x.m.claim("aa").await.unwrap();
-    assert!(matches!(c.hook().await, Err(HookError::Failed(w)) if w.contains("mod-aa.lock")));
+    assert!(matches!(c.hook(None).await, Err(HookError::Failed(w)) if w.contains("mod-aa.lock")));
     assert!(!run_dir.exists());
     assert_eq!(x.count("aa"), 1);
     drop(c);

@@ -9,7 +9,7 @@ async fn hook_runs_bin_with_uninstall_and_env() {
     let hook = r#"echo "$# $1 $AWGM_DATA_FILE" > "$AWGM_MODULE_DIR/args""#;
     let mut x = mx_stopped("aa", &with_hook("exit 0", hook)).await;
     let c = x.m.claim("aa").await.unwrap();
-    assert_eq!(c.hook().await, Ok(()));
+    assert_eq!(c.hook(None).await, Ok(()));
     let want = format!("1 uninstall {}\n", x.d.join("data/aa.json").display());
     assert_eq!(std::fs::read_to_string(x.d.join("aa/args")).unwrap(), want);
     x.m.sync().await;
@@ -28,7 +28,7 @@ async fn hook_pid_passes_core_sock_identity() {
     let hook = format!(r#"echo $$ > "$AWGM_MODULE_DIR/up"; {WAIT_CMD}"#);
     let mut x = mx_stopped("aa", &with_hook("exit 0", &hook)).await;
     let c = x.m.claim("aa").await.unwrap();
-    let (r, ()) = tokio::join!(c.hook(), async {
+    let (r, ()) = tokio::join!(c.hook(None), async {
         let pid = x.up("aa").await;
         assert_eq!(x.m.pid("aa"), Some(pid));
         x.ready("aa").await;
@@ -55,13 +55,13 @@ echo "E первая" >&2; echo "E не снял правило" >&2; exit 3"#;
     x.expect("aa", Starting).await;
     x.expect("aa", Failed).await;
     let c = x.m.claim("aa").await.unwrap();
-    assert_eq!(c.hook().await, Err(HookError::Failed("код 3".into())));
+    assert_eq!(c.hook(None).await, Err(HookError::Failed("код 3".into())));
     std::fs::write(x.d.join("aa/loud"), "").unwrap();
     crate::log::take_lines();
-    assert_eq!(c.hook().await, Err(HookError::Failed("не снял правило".into())));
+    assert_eq!(c.hook(None).await, Err(HookError::Failed("не снял правило".into())));
     assert!(crate::log::take_lines().contains(&"E модуль aa: хук удаления: не снял правило".to_owned()));
     std::fs::remove_file(x.d.join("aa/run.sh")).unwrap();
-    let Err(HookError::Failed(why)) = c.hook().await else { panic!() };
+    let Err(HookError::Failed(why)) = c.hook(None).await else { panic!() };
     assert!(why.contains(&x.d.join("aa/run.sh").display().to_string()), "{why}");
     assert!(!x.d.join("run/mod-aa").exists() && !x.d.join("run/mod-aa.lock").exists());
     assert_eq!((x.m.state("aa"), x.reason("aa").as_str(), changes(&mut x, "aa")), (Some(Failed), "код 1", vec![]));
@@ -88,7 +88,7 @@ while :; do wait; done"#;
     x.expect("aa", Stopped).await;
     let c = x.m.claim("aa").await.unwrap();
     let t0 = Instant::now();
-    let (r, kid) = tokio::join!(c.hook(), async {
+    let (r, kid) = tokio::join!(c.hook(None), async {
         let kid = x.up("aa").await;
         let pid = x.m.pid("aa").unwrap();
         let term = read_fifo(x.d.join("aa/term"));
@@ -114,7 +114,7 @@ async fn hook_stderr_flood_is_bounded() {
     let hook = r"head -c 1048576 /dev/zero | tr '\0' a >&2";
     let x = mx_stopped("aa", &with_hook("echo 'I запуск' >&2", hook)).await;
     let c = x.m.claim("aa").await.unwrap();
-    assert_eq!(c.hook().await, Ok(()));
+    assert_eq!(c.hook(None).await, Ok(()));
     assert_eq!(x.info("aa").stderr_tail, ["I запуск".to_owned(), "--- хук удаления ---".to_owned(), "a".repeat(STDERR_LINE_MAX)]);
     drop(c);
     x.fin().await;
@@ -125,13 +125,13 @@ async fn hook_stderr_flood_is_bounded() {
 async fn hook_shutdown_returns_closed() {
     let x = mx_stopped("aa", &with_hook("exit 0", UP_SLEEP)).await;
     let c = x.m.claim("aa").await.unwrap();
-    let (r, pid) = tokio::join!(c.hook(), async {
+    let (r, pid) = tokio::join!(c.hook(None), async {
         let pid = x.up("aa").await;
         x.m.clone().shutdown().await;
         pid
     });
     assert_eq!((r, alive(pid)), (Err(HookError::Closed), false));
-    assert_eq!(c.hook().await, Err(HookError::Closed));
+    assert_eq!(c.hook(None).await, Err(HookError::Closed));
     assert_eq!(x.count("aa"), 2);
 }
 
@@ -146,20 +146,20 @@ async fn hook_cancelled_stays_supervised() {
     let mut x = mx_stopped("aa", &with_hook("exit 0", &hook)).await;
     // Брошен до владельца: не запускался.
     let c = x.m.claim("aa").await.unwrap();
-    drop_after_poll(c.hook()).await;
+    drop_after_poll(c.hook(None)).await;
     x.m.sync().await;
     assert_eq!((x.m.pid("aa"), x.count("aa")), (None, 1));
     // Брошен на ходу, вызван снова: итог того же процесса.
     let pid = tokio::select! {
-        r = c.hook() => panic!("{r:?}"),
+        r = c.hook(None) => panic!("{r:?}"),
         pid = x.up("aa") => pid,
     };
     assert_eq!(x.m.pid("aa"), Some(pid));
-    let (r, ()) = tokio::join!(c.hook(), x.say("aa", "0"));
+    let (r, ()) = tokio::join!(c.hook(None), x.say("aa", "0"));
     assert_eq!((r, x.count("aa")), (Ok(()), 2));
     // Брошены и хук, и занятие.
     let pid = tokio::select! {
-        r = c.hook() => panic!("{r:?}"),
+        r = c.hook(None) => panic!("{r:?}"),
         pid = x.up("aa") => pid,
     };
     drop(c);
@@ -169,7 +169,7 @@ async fn hook_cancelled_stays_supervised() {
     assert!(!alive(pid));
     // Брошенный хук кончился сам: панель узнаёт, что модуль снова можно запустить.
     let pid = tokio::select! {
-        r = c.hook() => panic!("{r:?}"),
+        r = c.hook(None) => panic!("{r:?}"),
         pid = x.up("aa") => pid,
     };
     drop(c);

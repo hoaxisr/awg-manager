@@ -43,8 +43,16 @@ pub(super) async fn settle(ctx: &Ctx, m: &Manifest, new: PathBuf, claim: &mut Op
 /// не трогаются (B13). После отказа занятый модуль получает запись по тому, что осталось на диске:
 /// прежняя версия цела — работает снова, срезана — «файлы повреждены» или `outdated` (П9).
 async fn install(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, stop: &mut watch::Receiver<()>) -> Result<(), OpError> {
+    put(ctx, view, name, None, stop).await
+}
+
+/// `install`; `ready` — уже скачан, осталось поставить.
+async fn put(ctx: &Ctx, view: &Mutex<View>, name: &ModuleName, ready: Option<Fetched>, stop: &mut watch::Receiver<()>) -> Result<(), OpError> {
     let mut claim = None;
-    let res = lay(ctx, view, name, stop, &mut claim).await;
+    let res = match ready {
+        Some((m, new)) => settle(ctx, &m, new, &mut claim).await,
+        None => lay(ctx, view, name, stop, &mut claim).await,
+    };
     finish(ctx, name, res, claim).await
 }
 
@@ -134,18 +142,18 @@ pub(super) async fn unstage(ctx: &Ctx) {
     let _ = spawn_blocking(move || disk::remove(&staging)).await;
 }
 
-/// Поставить показанное (Q13). Место не смотрится: файлы уже на диске. Чем бы ни кончилось,
-/// `.staging` нет.
-pub(super) async fn confirm(ctx: &Ctx, p: Pending) -> Result<(), OpError> {
+/// Поставить показанное (Q13), сняв раньше прежний движок `old`. Место не смотрится: файлы уже на диске.
+/// Чем бы ни кончилось, `.staging` нет.
+pub(super) async fn confirm(ctx: &Ctx, view: &Mutex<View>, p: Pending, old: Option<&ModuleName>, core: &watch::Receiver<()>) -> Result<(), OpError> {
     let mut claim = None;
     let m = p.manifest.clone();
-    let res = lay_pending(ctx, p, &mut claim).await;
+    let res = lay_pending(ctx, view, p, old, core, &mut claim).await;
     let res = finish(ctx, &m.name, res, claim).await;
     unstage(ctx).await;
     res
 }
 
-async fn lay_pending(ctx: &Ctx, p: Pending, claim: &mut Option<Claim>) -> Result<(), OpError> {
+async fn lay_pending(ctx: &Ctx, view: &Mutex<View>, p: Pending, old: Option<&ModuleName>, core: &watch::Receiver<()>, claim: &mut Option<Claim>) -> Result<(), OpError> {
     let (modules, home) = (ctx.cfg.modules.clone(), ctx.cfg.modules.join(p.manifest.name.as_str()));
     let tree = modules.join(disk::STAGING).join("tree");
     let (new, origin) = (tree.clone(), disk::Origin { url: p.url, sha256: p.sha256 });
@@ -156,6 +164,9 @@ async fn lay_pending(ctx: &Ctx, p: Pending, claim: &mut Option<Claim>) -> Result
         disk::make_home(&modules, &home)
     })
     .await?;
+    if let Some(old) = old {
+        give_way(ctx, view, old, &p.manifest, core).await?;
+    }
     settle(ctx, &p.manifest, new, claim).await
 }
 
@@ -200,32 +211,58 @@ pub(super) async fn update_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<ModuleNa
 /// Набор (П3, П5): каждому шагу — одна попытка, отказ держит только тех, кому модуль нужен. Отказы — только
 /// этого набора: принятие стёрло прежние. `own` закрыт (набор прервали или ядро останавливается) — следующий
 /// шаг не начинается, а прерванное скачивание — не отказ. `core` закрывает только остановка ядра: удаление
-/// отмена не прерывает, и его отказ после неё — отказ (П6).
+/// отмена не прерывает, и его отказ после неё — отказ (П6). Замена движка: новый скачивается до удаления
+/// прежнего, а скачанный встаёт на освобождённое место и после отмены.
 pub(super) async fn apply_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<Todo>, own: &mut watch::Receiver<()>, core: &watch::Receiver<()>) {
-    for (i, (name, gone)) in todo.into_iter().enumerate() {
-        if own.has_changed().is_err() {
-            return;
-        }
-        let set = |s: StepState| lock(view).steps[i].state = s;
-        if gone.is_none() && let Some(e) = lacking(&ctx.cfg.catalog, view, &name) {
-            set(StepState::Skipped);
-            fail(view, gone, "установка", name, e);
+    let mut ahead = Ahead::new();
+    for (i, (name, gone)) in todo.iter().enumerate() {
+        if own.has_changed().is_err() && !ahead.contains_key(name) {
             continue;
         }
-        lock(view).begin(&name, kind(gone));
-        set(StepState::Running);
-        ctx.bus.publish(changed(kind(gone)));
-        let (what, res, stop) = match gone {
-            Some(settings) => ("удаление", uninstall_step(ctx, view, &name, settings).await, core),
-            None => ("установка", install(ctx, view, &name, own).await, &*own),
-        };
-        match res {
-            Ok(()) => set(StepState::Done),
-            Err(e) if cut(&e, stop) => return,
-            Err(e) => {
-                set(StepState::Failed);
-                fail(view, gone, what, name, e);
-            }
+        let set = |i: usize, s: StepState| lock(view).steps[i].state = s;
+        // Замена, чья загрузка или прежний движок уже отказали.
+        if !matches!(lock(view).steps[i].state, StepState::Pending) {
+            continue;
         }
+        if gone.is_none() && let Some(e) = lacking(&ctx.cfg.catalog, view, name) {
+            set(i, StepState::Skipped);
+            fail(view, *gone, "установка", name.clone(), e);
+            continue;
+        }
+        let next = gone.and_then(|_| heir(ctx, &todo, name));
+        if let Some(j) = next && !prepare(ctx, view, &todo, name, j, own, &mut ahead).await {
+            set(i, StepState::Skipped);
+            continue;
+        }
+        lock(view).begin(name, kind(*gone));
+        set(i, StepState::Running);
+        ctx.bus.publish(changed(kind(*gone)));
+        let (what, res, stop) = match gone {
+            Some(settings) => ("удаление", uninstall_step(ctx, view, name, *settings, next.map(|j| &todo[j].0)).await, core),
+            None => ("установка", put(ctx, view, name, ahead.remove(name), own).await, &*own),
+        };
+        let Err(e) = res else {
+            set(i, StepState::Done);
+            continue;
+        };
+        if let Some(new) = next.map(|j| &todo[j].0) && ahead.remove(new).is_some() {
+            drop_new(ctx, new).await;
+        }
+        if cut(&e, stop) {
+            continue;
+        }
+        set(i, StepState::Failed);
+        let e = match next {
+            Some(j) => paired(e, "replacedBy", &todo[j].0),
+            None => e,
+        };
+        fail(view, *gone, what, name.clone(), e);
+        if let Some(j) = next {
+            set(j, StepState::Skipped);
+            fail(view, None, "установка", todo[j].0.clone(), stuck(name));
+        }
+    }
+    for name in ahead.keys() {
+        drop_new(ctx, name).await;
     }
 }

@@ -456,7 +456,7 @@ impl Ix {
     }
 
     pub(super) async fn confirm(&mut self, n: &str, c: char) -> Option<OpError> {
-        self.inst.confirm(&sha(c)).await.unwrap();
+        self.inst.confirm(&sha(c), None).await.unwrap();
         self.done(n).await
     }
 
