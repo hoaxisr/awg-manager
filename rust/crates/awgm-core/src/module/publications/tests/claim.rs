@@ -161,7 +161,7 @@ async fn publications_not_applied_keeps_claim_b8() {
                 let addr = x.p.0.ingress.local_addr().unwrap();
                 x.p.purge(None).await.unwrap();
                 x.f.clear();
-                busy = Some(soon(bind(addr)).await);
+                busy = Some(TcpListener::bind(addr).unwrap());
             }
         }
         x.events();
@@ -189,16 +189,6 @@ async fn publications_not_applied_keeps_claim_b8() {
         x.applied(name.as_str()).await;
         assert_eq!(x.records()[name.as_str()], record(name.as_str()));
         assert_eq!(x.events().0.last().unwrap().2, PublicationState::Applied);
-    }
-}
-
-/// Занять адрес, как только он свободен.
-async fn bind(addr: std::net::SocketAddr) -> TcpListener {
-    loop {
-        if let Ok(l) = TcpListener::bind(addr) {
-            return l;
-        }
-        tokio::task::yield_now().await;
     }
 }
 
