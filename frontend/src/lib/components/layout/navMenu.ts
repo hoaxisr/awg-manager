@@ -53,6 +53,7 @@ export const NAV_SECTIONS: NavSection[] = [
 		items: [
 			{ id: 'settings', label: m.nav_item_settings, href: '/settings', order: 90 },
 			{ id: 'updates', label: m.nav_item_updates, href: '/updates', order: 100 },
+			{ id: 'logs', label: m.nav_item_logs, href: '/logs', order: 110 },
 		],
 	},
 ];

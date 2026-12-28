@@ -169,7 +169,7 @@ fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_awgm-core"))
 }
 
-/// Готовый `serve` (строка `I ядро готово`): адрес HTTP — из строки журнала, остальные
+/// Готовый `serve` (строка `I ядро готово…`): адрес HTTP — из строки журнала, остальные
 /// строки копятся.
 struct Serve {
     child: Option<Child>,
@@ -201,7 +201,7 @@ impl Serve {
                     addr = Some(a.to_owned());
                 }
                 // HTTP отвечает с первой строки, полный API — после готовности (R001).
-                if l == "I ядро готово"
+                if l.starts_with("I ядро готово")
                     && let Some(a) = addr.take()
                 {
                     let _ = tx.send(a);

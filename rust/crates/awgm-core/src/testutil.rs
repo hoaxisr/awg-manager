@@ -185,6 +185,7 @@ pub(crate) fn app(w: &World, dir: &Path, tunnels: Tunnels, modules: Modules, acc
         system: Default::default(),
         stats: Sampler::idle(),
         traffic: Sampler::idle(),
+        journal: Box::leak(Box::default()),
         exclusive: Exclusive::new(w.store.clone(), w.bus.clone(), dir.join("root"), Registry::of(Vec::new())),
         ports: ports(w, modules.clone()),
         publications: publications(w, modules.clone()),

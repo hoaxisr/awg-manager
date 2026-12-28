@@ -4,7 +4,7 @@
 	import { onMount } from 'svelte';
 	import { LoadError } from '$lib/components/layout';
 	import { TrafficChart } from '$lib/components/ui';
-	import { counters, current, total, traffic, watchTraffic } from '$lib/stores/traffic.svelte';
+	import { counters, current, total, traffic } from '$lib/stores/traffic.svelte';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { formatBitRate, formatBytes, formatHourMinute } from '$lib/utils/format';
 	import CardEmpty from './CardEmpty.svelte';
@@ -13,7 +13,7 @@
 	/** Точек на графике: по одной на полминуты, пик сохраняется. */
 	const POINTS = 120;
 
-	onMount(watchTraffic);
+	onMount(() => traffic.watch());
 
 	const ids = $derived(($tunnels.data ?? []).filter((t) => t.enabled).map((t) => t.id));
 	const data = $derived(traffic.data);

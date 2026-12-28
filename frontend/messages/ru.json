@@ -521,6 +521,7 @@
 	"nav_item_tunnels": "Туннели",
 	"nav_item_engine": "Маршрутизация",
 	"nav_item_updates": "Обновления и компоненты",
+	"nav_item_logs": "Журнал",
 	"nav_hide_menu": "Скрыть меню",
 	"nav_show_menu": "Показать меню",
 	"header_panel": "Панель настроек",
@@ -1684,5 +1685,51 @@
 	"traffic_none_row": "Нет трафика",
 	"traffic_note": "Приём и отдача вместе. История хранится сутки и после перезапуска панели начинается заново.",
 	"traffic_chart": "График трафика по туннелям, стрелки выбирают столбец",
-	"traffic_chart_value": "{from}–{to}: {total}"
+	"traffic_chart_value": "{from}–{to}: {total}",
+	"logs_repeated": [
+		{
+			"declarations": [
+				"input count",
+				"input time",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "повторилось {count} раз, последний — {time}",
+				"countPlural=few": "повторилось {count} раза, последний — {time}",
+				"countPlural=many": "повторилось {count} раз, последний — {time}",
+				"countPlural=*": "повторилось {count} раза, последний — {time}"
+			}
+		}
+	],
+	"logs_desc": "Что делали панель и компоненты. Журнал хранится в памяти и начинается заново после перезапуска.",
+	"logs_search": "Поиск",
+	"logs_source": "Источник",
+	"logs_source_all": "Все",
+	"logs_source_panel": "Панель",
+	"logs_source_tunnels": "Туннели",
+	"logs_source_router": "Роутер",
+	"logs_source_components": "Компоненты",
+	"logs_level": "Важность",
+	"logs_level_all": "Все записи",
+	"logs_level_warn": "Внимание и отказы",
+	"logs_level_error": "Только отказы",
+	"logs_info": "Сведения",
+	"logs_warn": "Внимание",
+	"logs_error": "Отказ",
+	"logs_pause": "Приостановить",
+	"logs_resume": "Продолжить",
+	"logs_new": "Новых записей: {count}",
+	"logs_download": "Скачать",
+	"logs_col_time": "Время",
+	"logs_col_text": "Запись",
+	"logs_more": "Показать ещё",
+	"logs_empty": "Записей пока нет",
+	"logs_not_found": "Ничего не найдено",
+	"logs_load_error": "Журнал не загрузился",
+	"logs_clear_title": "Очистить журнал?",
+	"logs_clear_text": "Записи пропадут у всех, кто открыл панель. Вернуть их нельзя.",
+	"logs_clear_failed": "Журнал не очищен"
 }

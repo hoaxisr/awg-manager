@@ -5,7 +5,7 @@ const get = vi.fn();
 vi.mock('$lib/api/events', async () => (await import('./fakeStream')).eventsMock);
 vi.mock('$lib/api/system', () => ({ getTraffic: (p: string) => get(p) }));
 
-import { traffic, watchTraffic } from './traffic.svelte';
+import { traffic } from './traffic.svelte';
 
 /** Ответ или событие: интервалы туннеля `a` с `start`. */
 const out = (start: number, rx: number[]) => ({ step: 10, start, tunnels: { a: { rx, tx: rx, rxTotal: 1, txTotal: 1 } } });
@@ -14,7 +14,7 @@ let stop: () => void;
 
 async function watch(first: unknown) {
 	get.mockReset().mockResolvedValue(first);
-	stop = watchTraffic();
+	stop = traffic.watch();
 	await vi.waitFor(() => expect(traffic.data).toEqual(first));
 }
 

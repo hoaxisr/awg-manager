@@ -1,6 +1,7 @@
 //! События прогона: готовность, строки журнала, конец процесса.
 
 use super::*;
+use crate::journal::Level;
 
 impl Owner {
     pub(super) fn on_ready(&mut self) {
@@ -75,14 +76,15 @@ impl Owner {
 
     /// Строка stderr: уровень по префиксу (без него — `I`), метка модуля, хвост в памяти.
     fn line(&mut self, text: String) {
-        let name = self.name();
-        if let Some(t) = text.strip_prefix("E ") {
-            log::error(format_args!("[{name}] {t}"));
+        let (level, t) = match text.split_at_checked(2) {
+            Some(("E ", t)) => (Level::Error, t),
+            Some(("W ", t)) => (Level::Warn, t),
+            Some(("I ", t)) => (Level::Info, t),
+            _ => (Level::Info, text.as_str()),
+        };
+        log::module(self.name().as_str(), level, t);
+        if level == Level::Error {
             self.last_e = Some(t.to_owned());
-        } else if let Some(t) = text.strip_prefix("W ") {
-            log::warn(format_args!("[{name}] {t}"));
-        } else {
-            log::info(format_args!("[{name}] {}", text.strip_prefix("I ").unwrap_or(&text)));
         }
         push_tail(&mut lock(&self.slot.sh).tail, text);
     }

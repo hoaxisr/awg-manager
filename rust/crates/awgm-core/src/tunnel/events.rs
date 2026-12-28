@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 use super::record::Records;
 use crate::bus::{Bus, Event};
 use crate::data::CoreData;
+use crate::log;
 
 /// `snapshots` — `StoreHandle::subscribe()`; сам `StoreHandle` задача не держит: иначе
 /// задача-владелец хранилища не кончилась бы. Задача кончается вместе с хранилищем.
@@ -22,6 +23,7 @@ pub fn spawn(mut snapshots: watch::Receiver<Arc<CoreData>>, bus: Bus) -> JoinHan
         while snapshots.changed().await.is_ok() {
             let next = snapshots.borrow_and_update().clone();
             for e in diff(&prev.tunnels, &next.tunnels) {
+                tell(&e, &prev.tunnels, &next.tunnels);
                 bus.publish(Event::Core(e));
             }
             prev = next;
@@ -37,6 +39,23 @@ fn diff(prev: &Records, next: &Records) -> Vec<CoreEvent> {
         .map(|(id, _)| CoreEvent::TunnelChanged { id: id.clone() });
     let deleted = prev.iter().filter(|(id, _)| next.get(id).is_none()).map(|(id, _)| CoreEvent::TunnelDeleted { id: id.clone() });
     changed.chain(deleted).collect()
+}
+
+/// Журнал приложения: что сделали с туннелем. Имя — там, где записи уже не будет или ещё не видели.
+fn tell(e: &CoreEvent, prev: &Records, next: &Records) {
+    match e {
+        CoreEvent::TunnelDeleted { id } => {
+            if let Some(t) = prev.get(id) {
+                log::info(format_args!("туннель {id}: удалён, «{}»", t.name()));
+            }
+        }
+        CoreEvent::TunnelChanged { id } => match (prev.get(id), next.get(id)) {
+            (None, Some(t)) => log::info(format_args!("туннель {id}: создан, «{}»", t.name())),
+            (Some(a), Some(b)) if a.enabled() != b.enabled() => log::info(format_args!("туннель {id}: {}", if b.enabled() { "включён" } else { "выключен" })),
+            _ => {}
+        },
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -90,5 +109,27 @@ mod tests {
         w.store.update(rename(&b, "b2")).await.unwrap();
         assert_eq!(next(&mut tap).await, changed(&b));
         assert!(tap.try_recv().is_err());
+    }
+
+    // Мутации: правка имени — «включён»; удаление молчит.
+    #[tokio::test(start_paused = true)]
+    async fn journal_tells_what_was_done() {
+        let f = FakeNdms::start(KN1810).await;
+        let d = TmpDir::new("tunnel-told");
+        let (w, ..) = test_world(&f, &d).await;
+        let mut tap = w.bus.tap();
+        spawn(w.store.subscribe(), w.bus.clone());
+        let id: TunnelId = "t-aaaaaa".parse().unwrap();
+        crate::log::take_lines();
+        let (a, b, c) = (id.clone(), id.clone(), id.clone());
+        w.store.update(move |d| record::create(d, a, sample("a"), None, 1)).await.unwrap();
+        next(&mut tap).await;
+        w.store.update(move |d| record::set_enabled(d, &b, true)).await.unwrap();
+        next(&mut tap).await;
+        w.store.update(rename(&id, "a2")).await.unwrap();
+        next(&mut tap).await;
+        w.store.update(move |d| record::remove(d, &c)).await.unwrap();
+        next(&mut tap).await;
+        assert_eq!(crate::log::take_lines(), ["создан, «a»", "включён", "удалён, «a2»"].map(|s| format!("I туннель {id}: {s}")));
     }
 }
