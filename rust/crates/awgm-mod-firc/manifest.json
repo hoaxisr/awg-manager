@@ -16,5 +16,6 @@
   "public": [],
   "menu": [],
   "ui": {"routes": []},
+  "diagnostics": true,
   "schema": 1
 }

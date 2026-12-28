@@ -31,7 +31,8 @@ describe('Diagnostics', () => {
 		api.getDiagnostics.mockResolvedValue(data({}));
 		render(Diagnostics);
 		await fireEvent.click(await screen.findByRole('button', { name: 'Проверить' }));
-		expect(Object.keys(api.runDiagnostics.mock.calls[0][0]).sort()).toEqual(['language', 'theme', 'userAgent', 'viewport']);
+		expect(Object.keys(api.runDiagnostics.mock.calls[0][0])).toEqual(['client']);
+		expect(Object.keys(api.runDiagnostics.mock.calls[0][0].client).sort()).toEqual(['language', 'theme', 'userAgent', 'viewport']);
 
 		const tunnel = { id: 't-aaaaaa', name: 'Германия' };
 		fakeStream.emit('diagnostics', data({ state: 'running', startedAt: 1, groups: [router, { tunnel, checks: null }] as Data['groups'] }));

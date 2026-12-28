@@ -94,6 +94,24 @@ impl Tunnels {
         self.x.send(id, if on { Event::Enable } else { Event::Disable })
     }
 
+    /// Стоп и старт; итога не ждёт. `false` — туннель выключен.
+    pub fn restart(&self, id: &TunnelId) -> Result<bool, TunnelError> {
+        self.x.open()?;
+        if !self.record(id)?.enabled() {
+            return Ok(false);
+        }
+        self.x.send(id, Event::Restart).map(|()| true)
+    }
+
+    /// Запись `.conf` с закрытыми ключами.
+    pub fn export(&self, id: &TunnelId) -> Result<String, TunnelError> {
+        self.record(id).map(|t| conf::export(&t))
+    }
+
+    fn record(&self, id: &TunnelId) -> Result<Tunnel, TunnelError> {
+        self.x.w.store.get().tunnels.get(id).cloned().ok_or_else(|| TunnelError::Record(RecordError::NotFound(id.clone())))
+    }
+
     /// B25: дети — отказ до любой команды; снос задачей; запись удаляется после сноса;
     /// `tunnel.deleted` (ADR-0010) даёт сравнение снимков (`tunnel::events`) — когда записи
     /// на диске уже нет; неудачное удаление события не даёт.
@@ -220,7 +238,7 @@ impl Tunnels {
     /// «Связность» (pingcheck B21): разовая проба по общему адресу мимо счёта и журнала. `None` — туннель не
     /// работает.
     pub async fn connectivity(&self, id: &TunnelId) -> Result<Option<Outcome>, TunnelError> {
-        let t = self.x.w.store.get().tunnels.get(id).cloned().ok_or_else(|| TunnelError::Record(RecordError::NotFound(id.clone())))?;
+        let t = self.record(id)?;
         match ProbeSpec::of(&t, &CheckSettings::default(), &self.check_settings().url) {
             Some(spec) if self.is_up(id).await => Ok(Some(self.x.w.probe.run(spec).await)),
             _ => Ok(None),

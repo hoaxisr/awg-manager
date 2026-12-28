@@ -144,6 +144,8 @@ pub fn router(app: App) -> Router {
         .route("/api/tunnels/{id}", get(view).put(edit).delete(delete))
         .route("/api/tunnels/{id}/start", post(start))
         .route("/api/tunnels/{id}/stop", post(stop))
+        .route("/api/tunnels/{id}/restart", post(tunnels::restart))
+        .route("/api/tunnels/{id}/conf", post(tunnels::export))
         .route("/api/tunnels/{id}/test/connectivity", post(pingcheck::connectivity))
         .route("/api/pingcheck", get(pingcheck::checks))
         .route("/api/pingcheck/log", get(pingcheck::check_log).delete(pingcheck::check_log_clear))

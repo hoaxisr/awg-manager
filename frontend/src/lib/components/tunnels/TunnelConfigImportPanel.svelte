@@ -3,7 +3,7 @@
 	import VpnLinkPasteImport from './VpnLinkPasteImport.svelte';
 	import { Tabs } from '$lib/components/ui';
 	import { notifications } from '$lib/stores/notifications';
-	import { BODY_MAX } from '$lib/api/tunnels';
+	import { readConfFile, type ConfFile } from '$lib/utils/confFile';
 	import { m } from '$lib/i18n';
 	import { Upload, Check } from 'lucide-svelte';
 
@@ -19,7 +19,7 @@
 		urlParam?: string;
 		onregularconfig?: (meta: { suggestedName?: string }) => void;
 		/** Вызывается после успешного чтения файла (например, подсказка имени). */
-		onfileloaded?: (file: File, content: string) => void;
+		onfileloaded?: (conf: ConfFile) => void;
 	}
 
 	let {
@@ -47,7 +47,7 @@
 	function handleFileSelect(event: Event) {
 		const input = event.target as HTMLInputElement;
 		if (input.files?.[0]) {
-			readFile(input.files[0]);
+			void readFile(input.files[0]);
 		}
 	}
 
@@ -55,7 +55,7 @@
 		event.preventDefault();
 		dragOver = false;
 		if (event.dataTransfer?.files?.[0]) {
-			readFile(event.dataTransfer.files[0]);
+			void readFile(event.dataTransfer.files[0]);
 		}
 	}
 
@@ -68,27 +68,12 @@
 		dragOver = false;
 	}
 
-	function readFile(file: File) {
-		// Ядро тело длиннее не примет; читать такое в поле незачем.
-		if (file.size > BODY_MAX) {
-			notifications.error(m.tunnel_new_conf_too_large());
-			return;
-		}
-		const reader = new FileReader();
-		reader.onload = (e) => {
-			const content = e.target?.result as string;
-			if (content && content.trim()) {
-				importContent = content;
-				onfileloaded?.(file, content);
-				notifications.success(m.tunnel_edit_import_file_loaded_toast({ name: file.name }));
-			} else {
-				notifications.error(m.tunnel_edit_import_file_empty_toast({ name: file.name }));
-			}
-		};
-		reader.onerror = () => {
-			notifications.error(m.tunnels_read_file_failed());
-		};
-		reader.readAsText(file);
+	async function readFile(file: File): Promise<void> {
+		const conf = await readConfFile(file);
+		if (!conf) return;
+		importContent = conf.content;
+		onfileloaded?.(conf);
+		notifications.success(m.tunnel_edit_import_file_loaded_toast({ name: file.name }));
 	}
 </script>
 
