@@ -44,6 +44,9 @@ pub struct Manifest {
     /// Карточка на «Обзоре»; поля нет — нет и карточки.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardDecl>,
+    /// Модуль отвечает на `DIAGNOSTICS_PATH`: его раздел входит в отчёт диагностики.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub diagnostics: bool,
     pub schema: u32,
 }
 

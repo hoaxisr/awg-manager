@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use axum::body::Bytes;
 use serde_json::{Value, json};
 
-use super::Client;
 use super::alias::Aliases;
+use super::{Client, modules};
 use crate::http::{self, App, save_body, system_body};
 use crate::journal::{Entry, Level};
 use crate::sys::clock::unix_now;
@@ -42,10 +42,6 @@ pub(super) async fn collect(a: &App, checks: Value, client: Client) -> Bytes {
         // Кольцо для графика «Обзора»: последнего замера достаточно.
         s.remove("history");
     }
-    let modules = a.modules.list().into_iter();
-    let modules: Vec<Value> = modules
-        .map(|m| json!({ "name": m.name, "version": m.version, "state": m.state, "reason": m.reason, "stderr": m.stderr_tail }))
-        .collect();
     let mut out = json!({
         "format": FORMAT,
         "at": unix_now(),
@@ -59,7 +55,7 @@ pub(super) async fn collect(a: &App, checks: Value, client: Client) -> Bytes {
             "routes6": ip(a, &["-6", "route", "show"]).await,
             "rules": ip(a, &["rule", "show"]).await,
         },
-        "modules": modules,
+        "modules": modules::list(&a.modules).await,
         "tunnels": views.iter().map(http::out).collect::<Vec<_>>(),
         "checks": checks,
         "checkLog": a.tunnels.check_log(None, 0).0,

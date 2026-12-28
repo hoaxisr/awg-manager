@@ -54,6 +54,9 @@ pub const HEADER_MODULE: &str = "Awgm-Module";
 /// Версия ядра в проксированном запросе к модулю.
 pub const HEADER_CORE_VERSION: &str = "Awgm-Core-Version";
 
+/// Раздел модуля в отчёте диагностики: зовёт только ядро, прокси панели сюда не ведёт (MODULES.md §6).
+pub const DIAGNOSTICS_PATH: &str = "/diagnostics";
+
 /// Каталог сокетов и рабочих каталогов модулей на роутере (tmpfs).
 pub const RUN_DIR: &str = "/var/run/awgm-core";
 pub const CORE_SOCK_FILE: &str = "core.sock";
