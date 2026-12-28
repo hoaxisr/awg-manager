@@ -21,7 +21,7 @@ import {
 } from './api';
 import { moduleDown } from './errors';
 import { draftOf, sameModel, type Draft } from './model';
-import { delayTargets, mode, passable } from './view';
+import { delayTargets, mode, passable, titleOf } from './view';
 
 /** Столько проверок модуль держит разом (BEHAVIOR.md, B24). */
 const MAX_TESTS = 16;
@@ -96,6 +96,9 @@ export class ShoesPage {
 	readonly conflict = $derived(
 		this.dirty && !this.saving && this.remote !== null && this.base !== null && !sameModel(this.remote, this.base),
 	);
+
+	/** Черновик, на строки которого указывают номера правил в состоянии: при чужой модели на сервере они уже не о нём. */
+	readonly noted = $derived(this.conflict ? null : this.draft);
 
 	toggling = $state(false);
 	/** `on` — включали; держится до следующего действия или пока состояние его не снимет (`settles`). */
@@ -176,6 +179,11 @@ export class ShoesPage {
 			kept = this.dirty ? { base: this.base!, draft: this.draft! } : null;
 			for (const stop of off) stop();
 		};
+	}
+
+	/** Убранный из черновика список движок ещё держит: название — из сохранённой модели. */
+	listTitle(tag: string): string {
+		return titleOf([this.draft?.model, this.base].flatMap((x) => x?.ruleSets ?? []).find((x) => x.tag === tag) ?? { tag });
 	}
 
 	#gotState(s: ShoesState): void {

@@ -156,7 +156,7 @@ describe('shoes view: groups', () => {
 
 describe('shoes view: rules', () => {
 	const m = model({
-		groups: [{ tag: 'group-1', title: 'Fastest', kind: 'urlTest', members: ['t-a'] }],
+		groups: [{ tag: 'group-1', title: 'Fastest', icon: 'zap', kind: 'urlTest', members: ['t-a'] }],
 		ruleSets: [list('list-1', undefined, 'Telegram'), list('ads')],
 	});
 	const nodes: Nodes = {
@@ -166,19 +166,19 @@ describe('shoes view: rules', () => {
 	const tunnels = [tunnel('t-a', 'Helsinki'), tunnel('t-b', 'Frankfurt', 'stopped')];
 	const row = (changes: Parameters<typeof rule>[0]) => ruleRow(rule(changes), m, shoesState(), nodes, tunnels);
 	const what = (changes: Parameters<typeof rule>[0]) => {
-		const { whatKind, what, rest, restCount, marks } = row(changes);
-		return [whatKind, what, rest, restCount, marks];
+		const { whatKind, what, count, others, marks } = row(changes);
+		return [whatKind, what, count, others, marks];
 	};
 
-	// Мутация: restCount без вычета показанных → красный.
-	it('ruleRow names two of the first kind and counts the rest', () => {
-		expect(what({ domains: ['exact.a'], domainSuffixes: ['b', 'c', 'd'] })).toEqual(['sites', ['b', 'c'], 'sites', 2, []]);
-		expect(what({ domains: ['exact.a'] })).toEqual(['sites', ['exact.a'], 'none', 0, []]);
-		expect(what({ ruleSets: ['list-1'] })).toEqual(['lists', ['Telegram'], 'listContent', 0, []]);
-		expect(what({ ruleSets: ['list-1', 'ads', 'gone'] })).toEqual(['lists', ['Telegram', 'ads'], 'lists', 1, []]);
-		expect(what({ ipCidrs: ['1.1.1.1', '2.2.2.2', '3.3.3.3'] })).toEqual(['nets', ['1.1.1.1', '2.2.2.2'], 'nets', 1, []]);
-		expect(what({ domainSuffixes: ['b'], ruleSets: ['ads'], ipCidrs: ['1.1.1.1'] })).toEqual(['sites', ['b'], 'more', 2, []]);
-		expect(what({ quic: true, sources: ['192.168.1.5'] })).toEqual(['none', [], 'none', 0, ['quic', 'sources']]);
+	// Мутация: в `count` только показанные → красный.
+	it('ruleRow names three of the first kind and counts all of it and the rest', () => {
+		expect(what({ domains: ['exact.a'], domainSuffixes: ['b', 'c', 'd'] })).toEqual(['sites', ['b', 'c', 'd'], 4, 0, []]);
+		expect(what({ domains: ['exact.a'] })).toEqual(['sites', ['exact.a'], 1, 0, []]);
+		expect(what({ ruleSets: ['list-1'] })).toEqual(['lists', ['Telegram'], 1, 0, []]);
+		expect(what({ ruleSets: ['list-1', 'ads', 'gone', 'more'] })).toEqual(['lists', ['Telegram', 'ads', 'gone'], 4, 0, []]);
+		expect(what({ ipCidrs: ['1.1.1.1', '2.2.2.2'] })).toEqual(['nets', ['1.1.1.1', '2.2.2.2'], 2, 0, []]);
+		expect(what({ domainSuffixes: ['b'], ruleSets: ['ads'], ipCidrs: ['1.1.1.1'] })).toEqual(['sites', ['b'], 1, 2, []]);
+		expect(what({ quic: true, sources: ['192.168.1.5'] })).toEqual(['none', [], 0, 0, ['quic', 'sources']]);
 	});
 
 	it('ruleRow says where the rule sends and through what', () => {
@@ -196,6 +196,7 @@ describe('shoes view: rules', () => {
 			kind: 'group',
 			tag: 'group-1',
 			title: 'Fastest',
+			icon: 'zap',
 			now: helsinki,
 			live: true,
 		});

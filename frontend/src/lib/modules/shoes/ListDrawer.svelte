@@ -3,10 +3,10 @@
 	import { untrack } from 'svelte';
 	import { ConfirmModal, Dropdown, Input, type DropdownOption } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
+	import EditDrawer from '$lib/components/routing/EditDrawer.svelte';
+	import Notice from '$lib/components/routing/Notice.svelte';
 	import type { CoreTunnel, Model, RuleSet, ShoesState } from './api';
-	import EditDrawer from './EditDrawer.svelte';
 	import { draftOf, formatOf, listUrl, listUsers, newTag, removeList, tooOften, twinsOf } from './model';
-	import Notice from './Notice.svelte';
 	import { titleOf } from './view';
 	import { INTERVALS, intervalText, rulesText, viaOptions } from './words';
 

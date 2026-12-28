@@ -59,16 +59,17 @@ const FIELDS: Record<string, () => string> = {
 	'groups.': m.m_shoes_field_group,
 	'groups.members': m.m_shoes_field_members,
 	'groups.title': m.m_shoes_field_title,
+	'groups.icon': m.m_shoes_field_icon,
 	'lists.': m.m_shoes_field_list,
 	'lists.title': m.m_shoes_field_title,
 	'lists.via': m.m_shoes_field_via,
 	'lists.updateInterval': m.m_shoes_field_interval,
-	'advanced.dnsServers': m.m_shoes_field_dns,
-	'advanced.fakeIp.ipv4Range': m.m_shoes_field_pool,
-	'advanced.fakeIp.ipv6Range': m.m_shoes_field_pool,
-	'advanced.rewrites': m.m_shoes_field_rewrite,
-	'advanced.rewrites.addresses': m.m_shoes_field_nets,
-	'advanced.ruleCacheDir': m.m_shoes_field_cache,
+	'settings.dnsServers': m.dns_bad_address,
+	'settings.fakeIp.ipv4Range': m.m_shoes_field_pool,
+	'settings.fakeIp.ipv6Range': m.m_shoes_field_pool,
+	'settings.rewrites': m.m_shoes_field_rewrite,
+	'settings.rewrites.addresses': m.m_shoes_field_nets,
+	'settings.ruleCacheDir': m.m_shoes_field_cache,
 };
 
 /** Отказ без своего кода (`internal` и ответы ядра) — по тому, что делали. */

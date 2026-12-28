@@ -3,12 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Model, Rule } from './api';
 import { model, rule } from './fixtures.test-helper';
 import {
-	dnsFromText,
 	parseAddresses,
+	putDns,
 	parsePattern,
 	putRewrite,
 	removeRewrite,
-	dnsToText,
 	draftOf,
 	emptyRule,
 	fieldPlace,
@@ -18,9 +17,9 @@ import {
 	newTag,
 	parseNets,
 	parseSites,
-	plainDns,
 	problems,
 	putRule,
+	removeDns,
 	removeGroup,
 	removeList,
 	removeRule,
@@ -323,7 +322,7 @@ describe('shoes model: lists and groups', () => {
 	});
 });
 
-describe('shoes model: advanced settings', () => {
+describe('shoes model: settings', () => {
 	// Мутация: всегда "shoes-rules" → красный.
 	it('setCache keeps a custom directory and restores it after off and on', () => {
 		const dir = (d: Draft) => d.model.ruleCacheDir;
@@ -337,13 +336,12 @@ describe('shoes model: advanced settings', () => {
 		expect(dir(setCache(draftOf(model()), true, model()))).toBe('shoes-rules');
 	});
 
-	// Мутация: приставка udp:// ко всему → красный.
-	it('dns text round trip keeps schemes', () => {
-		const servers = ['udp://1.1.1.1', 'https://dns.example/dns-query', 'udp://[2606:4700:4700::1111]', 'tls://9.9.9.9', 'udp://8.8.8.8:5353'];
-		const text = '1.1.1.1, https://dns.example/dns-query, 2606:4700:4700::1111, tls://9.9.9.9, 8.8.8.8:5353';
-		expect(dnsToText(servers)).toBe(text);
-		expect(dnsFromText(text)).toEqual(servers);
-		expect(dnsFromText(' , ')).toEqual([]);
+	it('a DNS server is put, changed in its place and taken out', () => {
+		const d = draftOf(model({ dnsServers: ['tls://a.example', 'tls://b.example', 'tls://d.example'] }));
+		const servers = (next: Draft) => next.model.dnsServers;
+		expect(servers(putDns(d, null, 'tls://c.example'))).toEqual(['tls://a.example', 'tls://b.example', 'tls://d.example', 'tls://c.example']);
+		expect(servers(putDns(d, 1, 'tls://c.example'))).toEqual(['tls://a.example', 'tls://c.example', 'tls://d.example']);
+		expect(servers(removeDns(d, 1))).toEqual(['tls://a.example', 'tls://d.example']);
 	});
 });
 
@@ -375,8 +373,8 @@ describe('shoes model: hints and places', () => {
 			{ place: { section: 'rules', field: 'fallback' }, kind: 'noTarget' },
 			{ place: { section: 'groups', index: 0, field: 'members' }, kind: 'noMembers' },
 			{ place: { section: 'lists', index: 0, field: 'url' }, kind: 'noUrl' },
-			{ place: { section: 'advanced', field: 'dnsServers' }, kind: 'noDns' },
-			{ place: { section: 'advanced', field: 'fakeIp.ipv4Range' }, kind: 'noPool' },
+			{ place: { section: 'settings', field: 'dnsServers' }, kind: 'noDns' },
+			{ place: { section: 'settings', field: 'fakeIp.ipv4Range' }, kind: 'noPool' },
 		]);
 		// Выключенные диапазоны модуль не читает.
 		expect(problems(model({ fakeIp: { enabled: false, ipv4Range: '', ipv6Range: null } }))).toEqual([]);
@@ -388,13 +386,6 @@ describe('shoes model: hints and places', () => {
 			expect(kinds('https://1.1.1.1/dns-query', server), server).toEqual([['dnsServers', 'dnsIpv6']]);
 		}
 		expect(kinds('udp://[2001:db8::1]', 'tcp://[2001:db8::1]:53', 'https://dns.example/dns-query{?dns}', 'https://dns.example/[a]')).toEqual([]);
-	});
-
-	it('plainDns waits for the address while its start is being typed', () => {
-		const text = 'https://1.1.1.1/dns-query';
-		const typed = [...text].map((_, i) => text.slice(0, i + 1));
-		expect(typed.filter((t) => plainDns(dnsFromText(t)))).toEqual([]);
-		expect(['1', '1.1.1.1', 'dns.example', 'udp://1.1.1.1', 'tcp://1.1.1.1'].filter((t) => !plainDns(dnsFromText(t)))).toEqual([]);
 	});
 
 	// Перечень — из теста модуля b42_refusals_name_the_field и таблицы B42. Мутация: забыть rewrites → красный.
@@ -411,16 +402,17 @@ describe('shoes model: hints and places', () => {
 			'groups[1]': { section: 'groups', index: 1 },
 			'groups[1].members': { section: 'groups', index: 1, field: 'members' },
 			'groups[0].title': { section: 'groups', index: 0, field: 'title' },
+			'groups[0].icon': { section: 'groups', index: 0, field: 'icon' },
 			'ruleSets[1]': { section: 'lists', index: 1 },
 			'ruleSets[1].title': { section: 'lists', index: 1, field: 'title' },
 			'ruleSets[1].via': { section: 'lists', index: 1, field: 'via' },
 			'ruleSets[1].updateInterval': { section: 'lists', index: 1, field: 'updateInterval' },
-			dnsServers: { section: 'advanced', field: 'dnsServers' },
-			'fakeIp.ipv4Range': { section: 'advanced', field: 'fakeIp.ipv4Range' },
-			'fakeIp.ipv6Range': { section: 'advanced', field: 'fakeIp.ipv6Range' },
-			'rewrites[1]': { section: 'advanced', index: 1, field: 'rewrites' },
-			'rewrites[1].addresses': { section: 'advanced', index: 1, field: 'rewrites.addresses' },
-			ruleCacheDir: { section: 'advanced', field: 'ruleCacheDir' },
+			dnsServers: { section: 'settings', field: 'dnsServers' },
+			'fakeIp.ipv4Range': { section: 'settings', field: 'fakeIp.ipv4Range' },
+			'fakeIp.ipv6Range': { section: 'settings', field: 'fakeIp.ipv6Range' },
+			'rewrites[1]': { section: 'settings', index: 1, field: 'rewrites' },
+			'rewrites[1].addresses': { section: 'settings', index: 1, field: 'rewrites.addresses' },
+			ruleCacheDir: { section: 'settings', field: 'ruleCacheDir' },
 		};
 		for (const [field, place] of Object.entries(places)) expect(fieldPlace(field), field).toEqual(place);
 		for (const field of [undefined, '', 'later', 'later[1].x', 'fakeIp']) expect(fieldPlace(field)).toEqual({ section: 'model' });

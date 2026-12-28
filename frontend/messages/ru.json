@@ -489,6 +489,8 @@
 	"common_retry": "Повторить",
 	"common_add": "Добавить",
 	"common_copied": "Скопировано",
+	"common_nothing_found": "Ничего не нашлось",
+	"common_address": "Адрес",
 	"protocols_host_preset_label": "Пул доменов I1",
 	"protocols_host_preset_default": "Стандартный",
 	"protocols_host_preset_default_desc": "Встроенный набор доменов протокола",
@@ -553,6 +555,80 @@
 	"editor_discard_title": "Отменить изменения?",
 	"editor_discard_message": "Внесённые правки не сохранятся.",
 	"editor_discard_confirm": "Отменить изменения",
+	"dns_bad_address": "Проверьте адрес сервера DNS",
+	"dns_bad_ipv6": "Шифрованный DNS с адресом IPv6 не поддерживается. Укажите адрес IPv4",
+	"dns_servers": "Серверы DNS",
+	"dns_desc": "Через них движок узнаёт адреса сайтов.",
+	"dns_way": "Как спрашивать",
+	"dns_way_hint": "DoH — внутри HTTPS, DoT — внутри TLS. В обоих случаях провайдер не видит и не подменяет ответы.",
+	"dns_way_doh": "DoH",
+	"dns_way_dot": "DoT",
+	"dns_way_doh3": "DoH3",
+	"dns_way_udp": "Обычный, UDP",
+	"dns_way_tcp": "Обычный, TCP",
+	"dns_quad9": "не открывает опасные сайты",
+	"dns_adguard": "убирает рекламу",
+	"dns_yandex": "Яндекс",
+	"dns_enough": "Ответ берётся у того, кто ответит первым, — обычно хватает двух.",
+	"dns_own": "Свои серверы",
+	"dns_own_add": "Добавить свой",
+	"dns_own_title": "Свой сервер DNS",
+	"dns_new": "Новый сервер DNS",
+	"dns_address_hint": "Например, 9.9.9.9 или dns.example.com. Можно и целиком: https://…",
+	"dns_named": "Адрес по имени движок узнаёт у самого роутера. Если роутер спрашивает движок, имя не найдётся: укажите IP-адрес",
+	"dns_bad_way": "Такой вид сервера не поддерживается. Выберите способ из списка",
+	"dns_known": "Этот сервер уже есть",
+	"dns_plain": "Обычный DNS: провайдер может подменять его ответы, и заблокированные сайты тогда не откроются",
+	"icon_pick": "Выбрать значок",
+	"icons_search": "Найти значок",
+	"icons_marks": "Знаки",
+	"icons_services": "Сервисы",
+	"icons_countries": "Страны",
+	"icon_video": "Видео",
+	"icon_zap": "Скорость",
+	"icon_shield": "Защита",
+	"icon_globe": "Весь мир",
+	"icon_bot": "Нейросети",
+	"icon_game": "Игры",
+	"icon_chat": "Общение",
+	"icon_home": "Дом",
+	"icon_lock": "Замок",
+	"icon_layers": "Группа",
+	"icon_youtube": "YouTube (Ютуб)",
+	"icon_instagram": "Instagram (Инстаграм)",
+	"icon_telegram": "Telegram (Телеграм)",
+	"icon_discord": "Discord (Дискорд)",
+	"icon_tiktok": "TikTok (Тикток)",
+	"icon_facebook": "Facebook (Фейсбук)",
+	"icon_x": "X (Твиттер)",
+	"icon_whatsapp": "WhatsApp (Ватсап)",
+	"icon_netflix": "Netflix (Нетфликс)",
+	"icon_spotify": "Spotify (Спотифай)",
+	"icon_twitch": "Twitch (Твич)",
+	"icon_steam": "Steam (Стим)",
+	"icon_openai": "OpenAI, ChatGPT (Чат ГПТ)",
+	"icon_anthropic": "Anthropic, Claude (Клод)",
+	"icon_googlegemini": "Gemini (Джемини)",
+	"icon_github": "GitHub (Гитхаб)",
+	"icon_google": "Google (Гугл)",
+	"icon_apple": "Apple (Эпл)",
+	"icon_flag_nl": "Нидерланды",
+	"icon_flag_de": "Германия",
+	"icon_flag_fi": "Финляндия",
+	"icon_flag_fr": "Франция",
+	"icon_flag_pl": "Польша",
+	"icon_flag_it": "Италия",
+	"icon_flag_se": "Швеция",
+	"icon_flag_no": "Норвегия",
+	"icon_flag_dk": "Дания",
+	"icon_flag_ee": "Эстония",
+	"icon_flag_lv": "Латвия",
+	"icon_flag_lt": "Литва",
+	"icon_flag_at": "Австрия",
+	"icon_flag_ch": "Швейцария",
+	"icon_flag_gb": "Великобритания",
+	"icon_flag_us": "США",
+	"icon_flag_ru": "Россия",
 	"m_hello_title": "Заметка",
 	"m_hello_note_label": "Заметка",
 	"m_hello_save": "Сохранить",
@@ -598,11 +674,10 @@
 	"m_shoes_field_group": "В группе нужен хотя бы один туннель, и каждый — один раз",
 	"m_shoes_field_members": "Одного из туннелей группы больше нет",
 	"m_shoes_field_title": "Название — от 1 до 64 символов",
+	"m_shoes_field_icon": "Выберите другой значок",
 	"m_shoes_field_list": "Проверьте ссылку: она начинается с http:// или https://",
 	"m_shoes_field_via": "Туннеля для скачивания больше нет",
 	"m_shoes_field_interval": "Пока копии хранятся на диске, список обновляется не чаще раза в 6 часов",
-	"m_shoes_field_dns": "Проверьте адрес сервера DNS",
-	"m_shoes_field_dns_ipv6": "Шифрованный DNS с адресом IPv6 не поддерживается. Укажите адрес IPv4",
 	"m_shoes_field_pool": "Проверьте диапазон адресов",
 	"m_shoes_field_rewrite": "Проверьте имя: оно неверное, без адреса или спорит с именем выше",
 	"m_shoes_field_cache": "Копии списков сюда сохранить нельзя",
@@ -690,8 +765,9 @@
 		}
 	],
 	"m_shoes_unrouted_some": "Часть адресов идёт мимо туннеля",
-	"m_shoes_dns_title": "Укажите в роутере сервер DNS",
-	"m_shoes_dns_text": "Без этого правила по сайтам не сработают. Страница роутера «Интернет-фильтры», раздел «Настройка DNS».",
+	"m_shoes_dns_for_router": "Сервер DNS для роутера",
+	"m_shoes_dns_where": "Где указать?",
+	"m_shoes_dns_text": "Страница роутера «Интернет-фильтры», раздел «Настройка DNS». Без этого сервера правила по сайтам не сработают.",
 	"m_shoes_dns_copy": "Скопировать",
 	"m_shoes_dns_remove": "Если в роутере прописан сервер DNS {dns}, уберите его: без маршрутизации он не отвечает.",
 	"m_shoes_dns_down": "Пока маршрутизация не работает, DNS {dns} не отвечает.",
@@ -725,27 +801,10 @@
 	"m_shoes_rule_down": "Правило {rule}: ниже",
 	"m_shoes_rule_moved": "Теперь это правило {rule} из {of}",
 	"m_shoes_quoted": "«{name}»",
-	"m_shoes_rule_lists": [
-		{
-			"declarations": [
-				"input count",
-				"input names",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Список {names}",
-				"countPlural=few": "Списки {names}",
-				"countPlural=many": "Списки {names}",
-				"countPlural=*": "Списки {names}"
-			}
-		}
-	],
 	"m_shoes_rule_all_quic": "Весь QUIC",
 	"m_shoes_rule_no_sites": "Без сайтов и адресов",
-	"m_shoes_rest_sites": [
+	"m_shoes_one_site": "Сайт",
+	"m_shoes_count_sites": [
 		{
 			"declarations": [
 				"input count",
@@ -755,14 +814,14 @@
 				"countPlural"
 			],
 			"match": {
-				"countPlural=one": "ещё {count} сайт",
-				"countPlural=few": "ещё {count} сайта",
-				"countPlural=many": "ещё {count} сайтов",
-				"countPlural=*": "ещё {count} сайта"
+				"countPlural=one": "{count} сайт",
+				"countPlural=few": "{count} сайта",
+				"countPlural=many": "{count} сайтов",
+				"countPlural=*": "{count} сайта"
 			}
 		}
 	],
-	"m_shoes_rest_lists": [
+	"m_shoes_count_lists": [
 		{
 			"declarations": [
 				"input count",
@@ -772,14 +831,14 @@
 				"countPlural"
 			],
 			"match": {
-				"countPlural=one": "ещё {count} список",
-				"countPlural=few": "ещё {count} списка",
-				"countPlural=many": "ещё {count} списков",
-				"countPlural=*": "ещё {count} списка"
+				"countPlural=one": "{count} список",
+				"countPlural=few": "{count} списка",
+				"countPlural=many": "{count} списков",
+				"countPlural=*": "{count} списка"
 			}
 		}
 	],
-	"m_shoes_rest_nets": [
+	"m_shoes_count_nets": [
 		{
 			"declarations": [
 				"input count",
@@ -789,10 +848,10 @@
 				"countPlural"
 			],
 			"match": {
-				"countPlural=one": "ещё {count} адрес",
-				"countPlural=few": "ещё {count} адреса",
-				"countPlural=many": "ещё {count} адресов",
-				"countPlural=*": "ещё {count} адреса"
+				"countPlural=one": "{count} адрес",
+				"countPlural=few": "{count} адреса",
+				"countPlural=many": "{count} адресов",
+				"countPlural=*": "{count} адреса"
 			}
 		}
 	],
@@ -813,7 +872,6 @@
 			}
 		}
 	],
-	"m_shoes_rest_list_content": "адреса и сайты из списка",
 	"m_shoes_mark_quic": "только QUIC",
 	"m_shoes_mark_sources": "условие по устройству задано не здесь",
 	"m_shoes_target_direct": "Напрямую",
@@ -825,7 +883,6 @@
 	"m_shoes_target_starting": "{name} (подключается)",
 	"m_shoes_target_failed": "{name} (не работает)",
 	"m_shoes_target_deleted": "{name} (удалён)",
-	"m_shoes_target_now": "сейчас «{name}»",
 	"m_shoes_tunnel_stopped": "туннель остановлен",
 	"m_shoes_tunnel_stopped_sites": "туннель остановлен, сайты не откроются",
 	"m_shoes_tunnel_starting": "туннель подключается",
@@ -838,7 +895,7 @@
 	"m_shoes_place_rule": "Правило {rule}",
 	"m_shoes_place_group": "Группа «{title}»",
 	"m_shoes_place_list": "Список «{title}»",
-	"m_shoes_place_advanced": "Дополнительные настройки",
+	"m_shoes_settings_title": "Настройки",
 	"m_shoes_conflict": "Настройки изменили в другом окне или программой",
 	"m_shoes_conflict_take": "Взять новые",
 	"m_shoes_conflict_force": "Сохранить мои поверх",
@@ -866,12 +923,10 @@
 	"m_shoes_name": "Название",
 	"m_shoes_group_title": "Группа туннелей",
 	"m_shoes_group_new": "Новая группа",
-	"m_shoes_groups_title": "Группы туннелей",
 	"m_shoes_groups_desc": "Несколько туннелей под одним именем. Группу можно выбрать в правиле.",
 	"m_shoes_group_add": "Добавить группу",
-	"m_shoes_col_group": "Группа",
+	"m_shoes_group_edit": "Изменить группу «{title}»",
 	"m_shoes_col_kind": "Как выбирается",
-	"m_shoes_col_now": "Сейчас",
 	"m_shoes_kind_selector": "Вручную",
 	"m_shoes_kind_url_test": "С наименьшей задержкой",
 	"m_shoes_kind_fallback": "Запасной",
@@ -880,8 +935,6 @@
 	"m_shoes_kind_fallback_hint": "Первый работающий по порядку",
 	"m_shoes_member_up": "{name}: выше",
 	"m_shoes_member_down": "{name}: ниже",
-	"m_shoes_change": "Сменить",
-	"m_shoes_change_in": "Сменить туннель группы «{title}»",
 	"m_shoes_rules_numbered": [
 		{
 			"declarations": [
@@ -908,31 +961,12 @@
 	"m_shoes_list_new": "Новый список",
 	"m_shoes_col_list": "Список",
 	"m_shoes_col_interval": "Обновление",
-	"m_shoes_col_state": "Состояние",
 	"m_shoes_interval_6h": "Раз в 6 часов",
 	"m_shoes_interval_12h": "Раз в 12 часов",
 	"m_shoes_interval_1d": "Раз в сутки",
 	"m_shoes_interval_7d": "Раз в неделю",
-	"m_shoes_list_direct": "напрямую",
 	"m_shoes_list_through": "через «{name}»",
 	"m_shoes_list_loaded": "Скачан",
-	"m_shoes_list_loaded_ranges": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Скачан · {count} адрес",
-				"countPlural=few": "Скачан · {count} адреса",
-				"countPlural=many": "Скачан · {count} адресов",
-				"countPlural=*": "Скачан · {count} адреса"
-			}
-		}
-	],
 	"m_shoes_list_failed": "Не скачался",
 	"m_shoes_list_unused": "Не используется",
 	"m_shoes_list_too_big": "Слишком большой: его адреса идут мимо туннеля",
@@ -966,12 +1000,9 @@
 	],
 	"m_shoes_list_via": "Скачивать через",
 	"m_shoes_col_name": "Имя",
-	"m_shoes_col_address": "Адрес",
-	"m_shoes_dns_section": "DNS",
-	"m_shoes_dns_servers": "Серверы DNS",
-	"m_shoes_dns_plain": "Адрес с udp://, tcp:// или без начала — обычный DNS. Провайдер может подменять его ответы, и заблокированные сайты тогда не откроются.",
 	"m_shoes_suppress_https": "Не отвечать на запросы HTTPS-записей",
 	"m_shoes_rewrites_title": "Свои ответы DNS",
+	"m_shoes_rewrites_desc": "Какой адрес отдавать для имени вместо настоящего.",
 	"m_shoes_rewrite_add": "Добавить имя",
 	"m_shoes_rewrite_title": "Свой ответ DNS",
 	"m_shoes_rewrite_new": "Новое имя",
@@ -983,12 +1014,12 @@
 	"m_shoes_pools_title": "Служебные адреса",
 	"m_shoes_pools_desc": "Их получают сайты из правил. Меняйте, только если они заняты в вашей сети.",
 	"m_shoes_copies_title": "Хранение списков",
-	"m_shoes_copies": "Хранить копии на диске, чтобы запускаться без интернета",
+	"m_shoes_copies_desc": "С копиями маршрутизация запустится и без интернета.",
+	"m_shoes_copies": "Хранить копии на диске",
 	"m_shoes_list_from_sets": "Добавить из готовых",
 	"m_shoes_list_from_link": "Добавить по ссылке",
 	"m_shoes_sets_title": "Готовые наборы",
 	"m_shoes_sets_search": "Найти набор",
-	"m_shoes_sets_none": "Ничего не нашлось",
 	"m_shoes_sets_covered": "Входит в «{title}»",
 	"m_shoes_sets_there": "Такой список уже есть, его настройки не изменятся",
 	"m_shoes_sets_social": "Соцсети и общение",

@@ -91,6 +91,13 @@ const press = async (name: string) => {
 	await flush();
 };
 const edit = () => press('Правило 1: ниже');
+/** Закладка: у имени — счётчик или то, что на ней не так. */
+const chip = (name: string) => screen.getByRole('button', { name: new RegExp(`^${name}( |$)`) });
+const tab = async (name: string) => {
+	await fireEvent.click(chip(name));
+	await flush();
+};
+const group = (title: string) => `Изменить группу «${title}»`;
 const note = () => screen.queryByText(m.m_shoes_save_note());
 
 beforeEach(() => {
@@ -356,11 +363,13 @@ describe('shoes page', () => {
 	it('a group and a list are edited in windows; the server hears of them on save', async () => {
 		h.listTunnels.mockResolvedValue([{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' }]);
 		await open(OFF, C);
-		button('Быстрые')!.focus();
-		await press('Быстрые');
+		await tab('Группы');
+		button(group('Быстрые'))!.focus();
+		await press(group('Быстрые'));
 		await type('Название', 'Скорые');
 		await press('Готово');
-		expect(button('Скорые')).toHaveFocus();
+		expect(button(group('Скорые'))).toHaveFocus();
+		await tab('Списки');
 		await press('Telegram');
 		await type('Название', 'Мессенджер');
 		await press('Готово');
@@ -371,15 +380,19 @@ describe('shoes page', () => {
 
 	it('deleting from a window empties the row', async () => {
 		await open(OFF, C);
-		await press('Быстрые');
+		await tab('Группы');
+		await press(group('Быстрые'));
 		await press('Удалить');
+		expect([button(group('Быстрые')), screen.queryByRole('dialog')]).toEqual([null, null]);
+		await tab('Списки');
 		await press('Telegram');
 		await press('Удалить');
-		expect([button('Быстрые'), button('Telegram'), screen.queryByRole('dialog')]).toEqual([null, null, null]);
+		expect([button('Telegram'), screen.queryByRole('dialog')]).toEqual([null, null]);
 	});
 
 	it('what is typed in a window outlives events, a missing component and a foreign change, and leaving asks', async () => {
 		await open(OFF, C);
+		await tab('Списки');
 		await press('Telegram');
 		await type('Название', 'Недопис');
 		h.getModel.mockResolvedValue(B);
@@ -406,23 +419,24 @@ describe('shoes page', () => {
 		const nodes = (now: string) => ({ tunnels: [], groups: [{ tag: 'g', kind: 'selector', now, members: ['t-1', 't-2'] }] });
 		h.getNodes.mockResolvedValue(nodes('t-1'));
 		await open(shoesState(), C);
-		const change = () => screen.getByRole('button', { name: /^Сменить туннель группы «Быстрые»/ });
-		expect(change()).toHaveAccessibleName(/t-1$/);
+		await tab('Группы');
+		const choice = (id: string) => screen.getByRole('button', { name: new RegExp(`^${id}`) });
+		const pressed = () => ['t-1', 't-2'].filter((id) => choice(id).getAttribute('aria-pressed') === 'true');
+		expect(pressed()).toEqual(['t-1']);
 		h.getNodes.mockResolvedValue(nodes('t-2'));
-		await fireEvent.click(change());
 		let chosen!: () => void;
 		h.select.mockReturnValue(new Promise<void>((done) => (chosen = done)));
-		await fireEvent.click(screen.getByRole('option', { name: /t-2/ }));
+		choice('t-2').focus();
+		await fireEvent.click(choice('t-2'));
 		await flush();
 		// Ответа ещё нет: у отключённой кнопки браузер отнял бы фокус, поэтому второй выбор просто не берётся.
-		expect(change()).toBeEnabled();
-		expect(change()).toHaveFocus();
-		await fireEvent.click(change());
-		await fireEvent.click(screen.getByRole('option', { name: /t-2/ }));
+		expect(choice('t-2')).toBeEnabled();
+		expect(choice('t-2')).toHaveFocus();
+		await fireEvent.click(choice('t-2'));
 		chosen();
 		await flush();
 		expect(h.select.mock.calls).toEqual([['g', 't-2']]);
-		expect(change()).toHaveAccessibleName(/t-2$/);
+		expect(pressed()).toEqual(['t-2']);
 	});
 
 	it('a list added from a rule is ticked in it and goes to the draft', async () => {
@@ -443,12 +457,14 @@ describe('shoes page', () => {
 	it('ready sets become lists and rules at the end; from a rule — only lists, ticked in it', async () => {
 		h.listTunnels.mockResolvedValue([{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' }]);
 		await open();
+		await tab('Списки');
 		await press('Добавить из готовых');
 		await fireEvent.click(screen.getByLabelText('Telegram'));
 		await fireEvent.click(screen.getByLabelText('Реклама и трекеры'));
 		await fireEvent.click(screen.getByLabelText('Направление'));
 		await fireEvent.click(screen.getByRole('option', { name: 'Хельсинки' }));
 		await press('Добавить');
+		await tab('Правила');
 		await press('a.example');
 		await press('Добавить из готовых');
 		await fireEvent.click(screen.getByLabelText('YouTube'));
@@ -481,45 +497,91 @@ describe('shoes page', () => {
 		await edit();
 		expect(button('Сохранить')).toBeDisabled();
 		expect(screen.getByText(/^Список «Telegram»: /)).toHaveTextContent('не чаще раза в 6 часов');
+		// Откуда ошибка, видно и с другой закладки.
+		expect(chip('Списки')).toHaveAccessibleName(/^Списки .*не чаще раза в 6 часов$/);
+		await tab('Списки');
 		await press('Telegram');
 		await fireEvent.click(screen.getByLabelText('Обновление'));
 		await fireEvent.click(screen.getByRole('option', { name: 'Раз в сутки' }));
 		await press('Готово');
 		expect(button('Сохранить')).toBeEnabled();
+		expect(chip('Списки')).toHaveAccessibleName('Списки 1');
 	});
 
-	it('the advanced settings go to the draft; a refusal opens them at the field', async () => {
+	it('the settings go to the draft; a refusal opens their tab at the field', async () => {
 		await open(OFF, C);
-		const toggle = () => screen.getByRole('button', { name: /^Дополнительные настройки/ });
-		await fireEvent.click(toggle());
-		await type('Серверы DNS', '1.1.1.1, 9.9.9.9');
+		await tab('Настройки');
+		expect(here.search).toBe('?tab=settings');
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Google' }));
+		await press('Добавить свой');
+		await type('Адрес', 'dns.example');
+		await press('Готово');
 		await press('Добавить имя');
 		await type('Имя', 'nas.home');
 		await type('Адреса', '192.168.1.20\nfd00::20');
 		await press('Готово');
-		await fireEvent.click(toggle());
+		await tab('Правила');
 		h.putModel.mockRejectedValue(new ApiError('shoes.invalid_model', 'm', 400, { field: 'dnsServers' }));
 		await press('Сохранить');
-		expect(h.putModel.mock.calls).toEqual([
-			[{ ...C, dnsServers: ['udp://1.1.1.1', 'udp://9.9.9.9'], rewrites: [{ pattern: 'nas.home', addresses: ['192.168.1.20', 'fd00::20'] }] }],
-		]);
-		expect(toggle()).toHaveAttribute('aria-expanded', 'true');
-		expect(field('Серверы DNS')).toHaveAccessibleDescription('Проверьте адрес сервера DNS');
+		const dnsServers = ['https://1.1.1.1/dns-query', 'https://dns.example/dns-query'];
+		expect(h.putModel.mock.calls).toEqual([[{ ...C, dnsServers, rewrites: [{ pattern: 'nas.home', addresses: ['192.168.1.20', 'fd00::20'] }] }]]);
+		expect(here.search).toBe('?tab=settings');
+		expect(chip('Настройки')).toHaveAccessibleName('Настройки Проверьте адрес сервера DNS');
+		expect(screen.getByRole('group', { name: 'Серверы DNS' })).toHaveAccessibleDescription(/Проверьте адрес сервера DNS$/);
+		// С неё можно уйти: открывает её только новый отказ.
+		await tab('Группы');
+		expect(here.search).toBe('?tab=groups');
+		await tab('Настройки');
+		button('dns.example')!.focus();
+		await press('dns.example');
+		await type('Адрес', 'other.example');
+		await press('Готово');
+		expect(button('other.example')).toHaveFocus();
+		expect(chip('Настройки')).toHaveAccessibleName('Настройки');
 		await press('nas.home');
 		await press('Удалить');
 		expect(button('nas.home')).toBeNull();
 	});
 
-	it('a refusal about a group or a list is told in its row', async () => {
+	it('a refusal about a group or a list is told at it, on its tab', async () => {
 		await open(OFF, C);
 		await edit();
 		h.putModel.mockRejectedValue(new ApiError('shoes.invalid_model', 'm', 400, { field: 'groups[0].members' }));
 		await press('Сохранить');
 		expect(screen.getByRole('alert')).toHaveTextContent('Группа «Быстрые»: ');
-		expect(button('Быстрые')!.closest('tr')).toHaveTextContent('Одного из туннелей группы больше нет');
+		expect(screen.getByRole('article', { name: 'Быстрые' })).toHaveTextContent('Одного из туннелей группы больше нет');
 		h.putModel.mockRejectedValue(new ApiError('shoes.invalid_model', 'm', 400, { field: 'ruleSets[0].via' }));
 		await press('Сохранить');
-		expect(button('Telegram')!.closest('tr')).toHaveTextContent('Туннеля для скачивания больше нет');
+		expect(button('Telegram')!.closest('li')).toHaveTextContent('Туннеля для скачивания больше нет');
+	});
+
+	it('the tab is in the address; an unknown one is the rules; the draft is one for all', async () => {
+		goTo('?tab=lists');
+		await open(OFF, C);
+		expect(button('Telegram')).toBeInTheDocument();
+		cleanup();
+		goTo('?tab=nothing');
+		await open(OFF, C);
+		expect(screen.getByRole('table')).toBeInTheDocument();
+		await edit();
+		for (const name of ['Группы', 'Списки', 'Настройки', 'Правила']) {
+			await tab(name);
+			expect([name, button('Сохранить')?.disabled]).toEqual([name, false]);
+		}
+		expect(here.search).toBe('');
+		// Та же запись истории: «назад» уводит со страницы, а не по закладкам.
+		expect(h.goto.mock.calls.map(([, options]) => options)).toEqual(Array(4).fill({ replaceState: true, keepFocus: true, noScroll: true }));
+	});
+
+	it('a tab does not take the focus to the rule that was open before', async () => {
+		await open();
+		await press('b.example');
+		await press('Отмена');
+		expect(button('b.example')).toHaveFocus();
+		await tab('Группы');
+		chip('Правила').focus();
+		await tab('Правила');
+		expect(chip('Правила')).toHaveFocus();
 	});
 
 	const question = () => screen.queryByText(m.m_shoes_leave_typed());
@@ -598,13 +660,15 @@ describe('shoes page', () => {
 
 	it('after deleting, focus is on the row that took the place, then on the button that adds', async () => {
 		const rewrites = ['a.home', 'b.home'].map((pattern) => ({ pattern, addresses: ['192.0.2.1'] }));
-		await open(OFF, model({ groups: [FAST, { ...FAST, tag: 'h', title: 'Вторые' }], ruleSets: [TG, { ...TG, tag: 'ads', title: 'Реклама', url: 'https://e.example/ads.srs' }], rewrites }));
-		await press('Дополнительные настройки');
-		for (const [first, second, add] of [
-			['Быстрые', 'Вторые', 'Добавить группу'],
-			['Telegram', 'Реклама', 'Добавить из готовых'],
-			['a.home', 'b.home', 'Добавить имя'],
+		const dnsServers = ['https://a.dns/dns-query', 'https://1.1.1.1/dns-query', 'https://b.dns/dns-query'];
+		await open(OFF, model({ groups: [FAST, { ...FAST, tag: 'h', title: 'Вторые' }], ruleSets: [TG, { ...TG, tag: 'ads', title: 'Реклама', url: 'https://e.example/ads.srs' }], rewrites, dnsServers }));
+		for (const [where, first, second, add] of [
+			['Группы', group('Быстрые'), group('Вторые'), 'Добавить группу'],
+			['Списки', 'Telegram', 'Реклама', 'Добавить из готовых'],
+			['Настройки', 'a.home', 'b.home', 'Добавить имя'],
+			['Настройки', 'a.dns', 'b.dns', 'Добавить свой'],
 		]) {
+			await tab(where);
 			await press(first);
 			await press('Удалить');
 			expect(button(second)).toHaveFocus();
@@ -612,6 +676,20 @@ describe('shoes page', () => {
 			await press('Удалить');
 			expect(button(add)).toHaveFocus();
 		}
+	});
+
+	it('after deleting from the middle and the end, focus is on the neighbour, not on the first row', async () => {
+		await open(OFF, model({ dnsServers: ['a', 'b', 'c'].map((x) => `tls://${x}.dns`) }));
+		await tab('Настройки');
+		await press('b.dns');
+		await press('Удалить');
+		expect(button('c.dns')).toHaveFocus();
+		await press('Добавить свой');
+		await type('Адрес', 'tls://d.dns');
+		await press('Готово');
+		await press('d.dns');
+		await press('Удалить');
+		expect(button('c.dns')).toHaveFocus();
 	});
 
 	it('a rule that is not there opens the list', async () => {

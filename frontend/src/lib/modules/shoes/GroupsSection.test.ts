@@ -1,18 +1,10 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import type { CoreTunnel, Group, Nodes } from './api';
 import { model, shoesState } from './fixtures.test-helper';
 import GroupsSection from './GroupsSection.svelte';
-
-vi.stubGlobal(
-	'ResizeObserver',
-	class {
-		observe() {}
-		disconnect() {}
-	},
-);
 
 const TUNNELS: CoreTunnel[] = [
 	{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' },
@@ -40,87 +32,83 @@ function show(changes: Record<string, unknown> = {}) {
 	};
 	return { onchoose, onopen, ...render(GroupsSection, { props }) };
 }
-const change = () => screen.queryByRole<HTMLButtonElement>('button', { name: /^Сменить туннель группы «Быстрые»/ });
-const row = () => screen.getAllByRole('row')[1];
+const card = (name = 'Быстрые') => screen.getByRole('article', { name });
+const rows = () => within(card()).getAllByRole('listitem');
+const words = () => rows().map((r) => r.textContent!.replace(/\s+/g, ' ').trim());
+const dots = () => rows().map((r) => /variant-(\w+)/.exec(r.querySelector('.dot .dot')?.className ?? '')?.[1] ?? '');
+const now = () => rows().findIndex((r) => r.getAttribute('aria-current') === 'true');
+const choice = (name: RegExp) => screen.queryByRole<HTMLButtonElement>('button', { name });
 
 afterEach(cleanup);
 
 describe('shoes groups', () => {
 	it('a group is named with its tunnels, the way it chooses and the tunnel it uses now', async () => {
-		const { onopen } = show();
-		expect([...row().children].map((c) => c.textContent!.replace(/\s+/g, ' ').trim())).toEqual([
-			'Быстрые Хельсинки, Франкфурт',
-			'Как выбирается: Вручную',
-			'Сейчас: Хельсинки Сменить 48 мс',
-		]);
-		await fireEvent.click(screen.getByRole('button', { name: 'Быстрые' }));
+		const { onopen } = show({ model: model({ groups: [G('selector', { icon: 'zap' })] }) });
+		expect(card()).toHaveTextContent('Вручную');
+		expect(card().querySelector('[data-icon]')).toHaveAttribute('data-icon', 'zap');
+		expect([words(), dots(), now()]).toEqual([['Хельсинки 48 мс', 'Франкфурт туннель остановлен'], ['success', 'error'], 0]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Изменить группу «Быстрые»' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Добавить группу' }));
 		expect(onopen.mock.calls).toEqual([['g'], [null]]);
 	});
 
-	it('a manual group shows its saved choice while the engine is off, without «Сменить»', () => {
-		show({ state: shoesState({ running: false, ready: false, choices: { g: 't-2' } }), nodes: null });
-		expect(row()).toHaveTextContent('Сейчас: Франкфурт');
-		expect(row()).toHaveTextContent('туннель остановлен');
-		expect(change()).toBeNull();
-		cleanup();
-		// Ответ движка, который уже не отвечает, — прежний: «сейчас» берётся из сохранённого.
-		show({ state: shoesState({ running: false, ready: false, choices: { g: 't-2' } }) });
-		expect(row()).toHaveTextContent('Сейчас: Франкфурт');
-		expect(change()).toBeNull();
+	it('a manual group shows its saved choice while the engine is off, and nothing can be chosen', () => {
+		for (const was of [null, nodes('selector', 't-1')]) {
+			// Ответ движка, который уже не отвечает, — прежний: «сейчас» берётся из сохранённого.
+			show({ state: shoesState({ running: false, ready: false, choices: { g: 't-2' } }), nodes: was });
+			expect([words(), dots(), now()]).toEqual([['Хельсинки', 'Франкфурт туннель остановлен'], ['', ''], 1]);
+			expect(choice(/Франкфурт/)).toBeNull();
+			cleanup();
+		}
 	});
 
-	it('change offers the tunnels of the running engine and says what each is like', async () => {
-		const { onchoose } = show({ model: model({ groups: [G('selector', { members: ['t-1'] })] }) });
-		await fireEvent.click(change()!);
-		expect(screen.getAllByRole('option').map((o) => o.textContent!.replace(/\s+/g, ' ').trim())).toEqual([
-			expect.stringMatching(/^Хельсинки 48 мс/),
-			expect.stringMatching(/^Франкфурт туннель остановлен/),
-		]);
-		await fireEvent.click(screen.getByRole('option', { name: /Франкфурт/ }));
-		expect(onchoose.mock.calls).toEqual([['g', 't-2']]);
+	it('the tunnels known to the running engine can be chosen', async () => {
+		// `t-3` добавлен в черновик, `t-2` из него убран, но группа идёт через него.
+		const tunnels = [...TUNNELS, { id: 't-3', name: 'Рига', enabled: true, state: 'running' as const }];
+		const { onchoose } = show({ model: model({ groups: [G('selector', { members: ['t-1', 't-3'] })] }), nodes: nodes('selector', 't-2'), tunnels });
+		expect([words(), now()]).toEqual([['Хельсинки 48 мс', 'Рига', 'Франкфурт туннель остановлен'], 2]);
+		expect([choice(/Хельсинки/), choice(/Франкфурт/)].map((b) => b?.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+		expect(choice(/Рига/)).toBeNull();
+		await fireEvent.click(choice(/Франкфурт/)!);
+		await fireEvent.click(choice(/Хельсинки/)!);
+		expect(onchoose.mock.calls).toEqual([['g', 't-1']]);
 	});
 
-	it('a tunnel on its way up and one that does not work are told apart from a stopped one', async () => {
+	it('a tunnel on its way up and one that does not work are told apart from a stopped one', () => {
 		const tunnels: CoreTunnel[] = [
 			{ ...TUNNELS[0], state: 'starting' },
 			{ ...TUNNELS[1], state: 'error' },
 		];
 		show({ tunnels, state: shoesState({ unavailableTunnels: ['t-1', 't-2'] }) });
-		expect(row()).toHaveTextContent('туннель подключается');
-		expect(row().querySelector('.variant-warning')).not.toBeNull();
-		await fireEvent.click(change()!);
-		expect(screen.getByRole('option', { name: /Франкфурт/ })).toHaveTextContent('туннель не работает');
-		expect(document.body).not.toHaveTextContent('остановлен');
+		expect([words(), dots()]).toEqual([['Хельсинки туннель подключается', 'Франкфурт туннель не работает'], ['warning', 'error']]);
 	});
 
-	it('no «Сменить» for a group that chooses itself', () => {
+	it('a group that chooses itself only shows its choice', () => {
 		for (const kind of ['urlTest', 'fallback'] as const) {
 			show({ model: model({ groups: [G(kind)] }), nodes: nodes(kind, 't-1') });
-			expect(row()).toHaveTextContent('Хельсинки');
-			expect(change()).toBeNull();
+			expect([now(), within(card()).getAllByRole('button').length]).toEqual([0, 1]);
 			cleanup();
 		}
 	});
 
-	it('a refused choice is told in its row; other groups wait for the answer', async () => {
+	it('a refused choice is told in its card; other groups wait for the answer', () => {
 		show({ choosing: 'g', chooseError: { group: 'g', error: new ApiError('shoes.not_running', 'm', 409) } });
-		expect(row()).toContainElement(screen.getByRole('alert'));
+		expect(card()).toContainElement(screen.getByRole('alert'));
 		expect(screen.getByRole('alert')).toHaveTextContent('Маршрутизация не работает, выбрать нельзя');
-		expect(change()).toBeEnabled();
+		expect(choice(/Франкфурт/)).toBeEnabled();
 		cleanup();
 		show({ choosing: 'h' });
-		expect(change()).toBeDisabled();
+		expect(choice(/Франкфурт/)).toBeDisabled();
 	});
 
-	it('a refusal of the save is told in the row of its group', () => {
-		show({ model: model({ groups: [G('selector'), G('urlTest', { tag: 'h' })] }), error: { index: 1, text: 'Нет туннеля' } });
-		expect(screen.getAllByRole('row').map((r) => r.textContent!.includes('Нет туннеля'))).toEqual([false, false, true]);
+	it('a refusal of the save is told in the card of its group', () => {
+		show({ model: model({ groups: [G('selector'), G('urlTest', { tag: 'h', title: 'Вторые' })] }), error: { index: 1, text: 'Нет туннеля' } });
+		expect([card(), card('Вторые')].map((c) => c.textContent!.includes('Нет туннеля'))).toEqual([false, true]);
 	});
 
 	it('without groups there is only the button', () => {
 		show({ model: model() });
-		expect(screen.queryByRole('table')).toBeNull();
+		expect(screen.queryByRole('article')).toBeNull();
 		expect(screen.getByRole('button', { name: 'Добавить группу' })).toBeEnabled();
 	});
 });

@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import type { CoreTunnel, Model, RuleSet, ShoesState } from './api';
+import { CATALOG } from './catalog';
 import { model, rule, shoesState } from './fixtures.test-helper';
 import ListsSection from './ListsSection.svelte';
 import { draftOf } from './model';
@@ -33,7 +34,8 @@ function show(m: Model = M, changes: Record<string, unknown> = {}) {
 	const props = { draft: draftOf(m), base: M, state: S, tunnels: TUNNELS, onopen, onsets, ...changes };
 	return { onopen, onsets, ...render(ListsSection, { props }) };
 }
-const rows = () => screen.getAllByRole('row').slice(1).map((r) => r.textContent!.replace(/\s+/g, ' ').trim());
+/** Название и строки под ним. */
+const rows = () => screen.getAllByRole('listitem').map((r) => [...r.querySelectorAll('strong, small')].map((x) => x.textContent!.trim()).join(' '));
 
 afterEach(cleanup);
 
@@ -41,11 +43,13 @@ describe('shoes lists', () => {
 	it('each list says how it is downloaded, how often and whether it is there', async () => {
 		const { onopen, onsets } = show();
 		expect(rows()).toEqual([
-			'Telegram через «Хельсинки», туннель остановлен Обновление: Раз в сутки Состояние: Скачан · 3 адреса',
-			'Реклама напрямую Обновление: 1h Состояние: Не скачался',
-			'Старый напрямую Обновление: Раз в сутки Состояние: Не используется',
-			'Большой напрямую Обновление: Раз в сутки Состояние: Скачан Слишком большой: его адреса идут мимо туннеля',
+			'Telegram Раз в сутки, через «Хельсинки», туннель остановлен Скачан 3 адреса',
+			'Реклама 1h Не скачался',
+			'Старый Раз в сутки Не используется',
+			'Большой Раз в сутки Скачан Слишком большой: его адреса идут мимо туннеля',
 		]);
+		expect(screen.getAllByRole('listitem').map((r) => /variant-(\w+)/.exec(r.innerHTML)?.[1])).toEqual(['success', 'error', undefined, 'success']);
+		expect(screen.getByRole('button', { name: 'Telegram' })).toHaveAccessibleDescription(/^Раз в сутки, через «Хельсинки».*Скачан\s*3 адреса$/);
 		await fireEvent.click(screen.getByRole('button', { name: 'Реклама' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Добавить по ссылке' }));
 		expect(onopen.mock.calls).toEqual([['ads'], [null]]);
@@ -58,7 +62,7 @@ describe('shoes lists', () => {
 			show(M, { tunnels: [{ ...TUNNELS[0], state }], state: { ...S, unavailableTunnels: ['t-1'] } });
 			const row = rows()[0];
 			cleanup();
-			return /через «Хельсинки», (.+?) Обновление/.exec(row)?.[1];
+			return /через «Хельсинки», (.+?) Скачан/.exec(row)?.[1];
 		};
 		expect([through('starting'), through('error'), through('stopped')]).toEqual([
 			'туннель подключается',
@@ -75,8 +79,15 @@ describe('shoes lists', () => {
 	it('without the state nothing is claimed; a refusal of the save is told in its row', () => {
 		show(M, { state: null, error: { index: 0, text: 'Проверьте ссылку' } });
 		expect(rows()[0]).toContain('Проверьте ссылку');
-		expect(rows()[0]).toMatch(/Состояние: —$/);
+		expect(rows()[0]).not.toMatch(/Скачан|Не скачался|Не используется/);
+		expect(document.querySelector('[class*=variant-success], [class*=variant-error]')).toBeNull();
 		expect(rows()[1]).not.toContain('Проверьте ссылку');
+	});
+
+	it('a ready set is known by its address and has its own icon', () => {
+		const youtube = CATALOG.find((x) => x.id === 'youtube')!.url;
+		show(model({ ruleSets: [L('a', 'Видео', { url: youtube }), L('b', 'Мой')] }));
+		expect([...document.querySelectorAll('li [data-icon]')].map((x) => x.getAttribute('data-icon'))).toEqual(['youtube', 'file']);
 	});
 
 	it('says when the lists are not followed', () => {

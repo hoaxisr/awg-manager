@@ -71,7 +71,7 @@ describe('shoes state panel', () => {
 	it('the DNS hint shows the address of the state and copies it', async () => {
 		h.copy.mockResolvedValue(true);
 		show(shoesState({ clientDns: '172.19.7.2' }));
-		expect(text()).toContain('Укажите в роутере сервер DNS 172.19.7.2');
+		expect(text()).toContain('Сервер DNS для роутера 172.19.7.2');
 		await fireEvent.click(screen.getByRole('button', { name: 'Скопировать' }));
 		expect(h.copy.mock.calls).toEqual([['172.19.7.2']]);
 		await vi.waitFor(() => expect(h.success).toHaveBeenCalledWith(m.common_copied()));
@@ -82,15 +82,26 @@ describe('shoes state panel', () => {
 		cleanup();
 		show(shoesState({ ready: false }));
 		expect(text()).toContain('Запускается');
-		expect(text()).toContain('Укажите в роутере сервер DNS 172.18.0.2');
+		expect(text()).toContain('Сервер DNS для роутера 172.18.0.2');
 		cleanup();
 		// Движок не отвечает — совет оставил бы дом без DNS.
 		show(shoesState({ ready: false, running: false }));
-		expect(text()).not.toContain('Укажите в роутере');
+		expect(text()).not.toContain('Сервер DNS для роутера');
 		cleanup();
 		// Адрес есть и у выключенной маршрутизации, совета по нему нет.
 		show(shoesState({ ready: false, running: false, right: FREE }));
-		expect(text()).not.toContain('Укажите в роутере');
+		expect(text()).not.toContain('Сервер DNS для роутера');
+	});
+
+	it('where to set the DNS is told when asked', async () => {
+		show(shoesState());
+		const ask = screen.getByRole('button', { name: 'Где указать?' });
+		const where = screen.getByText(/Без этого сервера правила по сайтам не сработают/);
+		expect(where).not.toBeVisible();
+		await fireEvent.click(ask);
+		expect(where).toBeVisible();
+		expect(ask).toHaveAttribute('aria-expanded', 'true');
+		expect(document.getElementById(ask.getAttribute('aria-controls')!)).toContainElement(where);
 	});
 
 	it('with routing down the DNS address is to be taken off the router', async () => {

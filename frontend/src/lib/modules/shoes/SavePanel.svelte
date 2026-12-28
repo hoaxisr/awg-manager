@@ -3,8 +3,8 @@
 	import { ApiError } from '$lib/api/core';
 	import { m } from '$lib/i18n';
 	import { Button, ConfirmModal, SaveBar } from '$lib/components/ui';
+	import Notice from '$lib/components/routing/Notice.svelte';
 	import { errorText } from './errors';
-	import Notice from './Notice.svelte';
 	import type { ShoesPage } from './state.svelte';
 
 	interface Props {
