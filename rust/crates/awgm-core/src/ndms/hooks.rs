@@ -1,6 +1,6 @@
 //! Хуки NDMS (rci B13): скрипт `50-awgm-core.sh` в `/opt/etc/ndm/*.d/` дописывает по строке
-//! на событие в spool на tmpfs, ядро читает файл через inotify. Каталоги и файлы Go 2.x
-//! (`50-awg-manager.sh`, `/var/run/awg-manager/`) не читаются и не трогаются.
+//! на событие в spool на tmpfs, ядро читает файл через inotify. Чужие файлы в этих
+//! каталогах не читаются и не трогаются.
 
 mod script;
 mod spool;

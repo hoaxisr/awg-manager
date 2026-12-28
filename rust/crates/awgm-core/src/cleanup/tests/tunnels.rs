@@ -163,7 +163,7 @@ async fn cleanup_unloads_kmod_only_when_idle() {
 // всегда → нет устанавливаемого; `/var/run/awgm-core` не снимать — красный.
 #[tokio::test(start_paused = true)]
 async fn cleanup_removes_package_files_only_on_broken_list() {
-    let (core, init) = ("/opt/bin/awgm-core\t0100755\n", "/opt/etc/init.d/S99awg-manager\n");
+    let (core, init) = ("/opt/bin/awgm-core\t0100755\n", "/opt/etc/init.d/S99awgm\n");
     let full = format!("{core}{init}");
     let cases = [(Some(full.as_str()), true), (None, true), (Some(""), false), (Some(core), false), (Some(init), false)];
     for (list, kept) in cases {
@@ -171,10 +171,10 @@ async fn cleanup_removes_package_files_only_on_broken_list() {
         let root = x.t.join("root");
         let in_dirs = leftovers::PACKAGE_DIRS.iter().map(|d| format!("{d}/x"));
         let files: Vec<PathBuf> = leftovers::PACKAGE_FILES.iter().map(|f| f.to_string()).chain(in_dirs).map(|f| put(under(&root, f), "x")).collect();
-        list.map(|l| put(under(&root, "/opt/lib/opkg/info/awg-manager.list"), l));
-        let ipk = ["awg-manager_3.0.0_mipsel-3.4-kn.ipk", "awg-manager_3.0.1.ipk", "nano_1.ipk"].map(|n| put(under(&root, "/opt/tmp").join(n), "x"));
+        list.map(|l| put(under(&root, "/opt/lib/opkg/info/awgm.list"), l));
+        let ipk = ["awgm_3.0.0_mipsel-3.4-kn.ipk", "awgm_3.0.1.ipk", "nano_1.ipk"].map(|n| put(under(&root, "/opt/tmp").join(n), "x"));
         // Путь у процесса относительный.
-        put(under(&root, "/proc/77/cmdline"), "opkg\0install\0./awg-manager_3.0.1.ipk\0");
+        put(under(&root, "/proc/77/cmdline"), "opkg\0install\0./awgm_3.0.1.ipk\0");
         put(under(&root, RUN_DIR).join("crash.json"), "{}");
         x.run().await.unwrap();
         assert!(files.iter().all(|p| p.exists() == kept), "{list:?}");

@@ -178,7 +178,7 @@ describe('Login', () => {
 		expect(screen.getByRole('button', { name: 'Русский' })).toHaveAttribute('aria-pressed', 'true');
 		await fireEvent.input(login(), { target: { value: 'admin' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'English' }));
-		expect(localStorage.getItem('awg-manager-locale')).toBe('en');
+		expect(localStorage.getItem('awgm-locale')).toBe('en');
 		expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
 		expect(screen.getByLabelText('Username')).toHaveValue('admin');
 	});

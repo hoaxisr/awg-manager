@@ -472,7 +472,7 @@
 	"terms_faq_a1": "The solution is guaranteed to be available at {link}.",
 	"terms_faq_q2": "“It worked yesterday, but not today”",
 	"terms_faq_a2": "Politics aside: technical details are needed. Treating a liver disease based on the symptom “the neighbor's dog left and never came back” is not possible.",
-	"terms_acceptance": "By continuing to use AWG Manager, including by having the <code>awg-manager</code> package installed on your router, you confirm that you have read and <strong>agree</strong> to this user agreement.",
+	"terms_acceptance": "By continuing to use AWG Manager, including by having the <code>awgm</code> package installed on your router, you confirm that you have read and <strong>agree</strong> to this user agreement.",
 	"terms_back": "← Back",
 	"common_clear": "Clear",
 	"common_close": "Close",

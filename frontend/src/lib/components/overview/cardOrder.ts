@@ -55,7 +55,7 @@ export function shown(cols: OverviewColumns, present: readonly OverviewCardId[])
 	return { left: visible(all.left), right: visible(all.right) };
 }
 
-const store = createPersistedStore<OverviewColumns>('awg-manager-overview-order', {
+const store = createPersistedStore<OverviewColumns>('awgm-overview-order', {
 	defaultValue: DEFAULT_COLUMNS,
 	deserialize: readOrder,
 	serialize: (v) => JSON.stringify(v),

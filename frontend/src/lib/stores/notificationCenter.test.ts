@@ -110,7 +110,7 @@ describe('notificationCenter: id collision after reload', () => {
   it('prune dedups entries that already share an id', () => {
     const now = Date.now();
     localStorage.setItem(
-      'awg-manager-notification-center',
+      'awgm-notification-center',
       JSON.stringify([
         { id: 'nc-1', type: 'error', message: 'a', firstTs: now, lastTs: now, count: 1, read: false },
         { id: 'nc-1', type: 'error', message: 'b', firstTs: now, lastTs: now, count: 1, read: false },

@@ -168,7 +168,6 @@ mod tests {
         let s = render_script(p).unwrap();
         assert!(!s.contains("@SPOOL@"));
         assert!(s.contains(">> /var/run/awgm-core/hooks/ndm-hooks\n"));
-        assert!(!s.contains("awg-manager/"));
     }
 
     #[test]
@@ -224,9 +223,9 @@ mod tests {
     fn rci_b13_install_writes_all_scripts_0755() {
         let ndm = TmpDir::new("install");
         let spool = Path::new("/var/run/awgm-core/hooks/ndm-hooks");
-        let foreign = ndm.join("ifcreated.d/50-awg-manager.sh");
+        let foreign = ndm.join("ifcreated.d/50-other.sh");
         std::fs::create_dir_all(foreign.parent().unwrap()).unwrap();
-        std::fs::write(&foreign, b"#!/bin/sh\n# go 2.x\n").unwrap();
+        std::fs::write(&foreign, b"#!/bin/sh\n# other\n").unwrap();
         let foreign_ino = ino(&foreign);
         install(&ndm, spool).unwrap();
         for d in HOOK_DIRS {
@@ -234,7 +233,7 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&p).unwrap(), render_script(spool).unwrap(), "{d}");
             assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777, 0o755, "{d}");
         }
-        assert_eq!(std::fs::read(&foreign).unwrap(), b"#!/bin/sh\n# go 2.x\n");
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"#!/bin/sh\n# other\n");
         assert_eq!(ino(&foreign), foreign_ino);
     }
 

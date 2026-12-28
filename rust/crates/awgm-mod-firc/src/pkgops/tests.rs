@@ -23,7 +23,7 @@ const URL: &str = "https://repo.hoaxisr.ru/mipsel-k3.4/firc_0.10.0-1_entware_mip
 /// Так конфигурация opkg выглядит на роутере: установщик Entware и `scripts/install.sh`.
 const ENTWARE_CONF: &str = "src/gz entware http://bin.entware.net/mipselsf-k3.4\ndest root /\nlists_dir ext /opt/var/opkg-lists\narch all 100\narch mipsel-3.4 160\n";
 
-const OUR_CONF: &str = "src/gz hoaxisr http://repo.hoaxisr.ru/mipsel-k3.4\n";
+const OUR_CONF: &str = "src/gz awgm http://repo.hoaxisr.ru/mipsel-k3.4\n";
 
 const OTHER: &str = "Package: zlib\nVersion: 1.3.1-1\nFilename: zlib_1.3.1-1_mipsel-3.4.ipk\nSize: 10\nSHA256sum: 00\nDescription: Zlib \u{2014} library\n\n";
 
@@ -65,7 +65,7 @@ impl Fx {
         fx.hook("fetch", "cp \"$D/source.ipk\" \"$out\"");
         fx.d.file("source.ipk", ipk_bytes(VERSION));
         fx.d.file("root/opt/etc/opkg.conf", ENTWARE_CONF);
-        fx.d.file("root/opt/etc/opkg/awg_manager.conf", OUR_CONF);
+        fx.d.file("root/opt/etc/opkg/awgm.conf", OUR_CONF);
         fx.list("entware", OTHER);
         fx.publish(&entry(VERSION, FILENAME, SHA, 2244868));
         fx
@@ -82,7 +82,7 @@ impl Fx {
 
     /// Запись — и в нашем фиде, и в `opkg info`.
     fn publish(&self, entry: &str) {
-        self.list("hoaxisr", &format!("{OTHER}{entry}"));
+        self.list("awgm", &format!("{OTHER}{entry}"));
         self.d.file("info", entry);
     }
 

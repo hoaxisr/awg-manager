@@ -59,7 +59,7 @@ fn up_release_install_end_to_end() {
     }
     steps.dedup();
     assert_eq!(steps, ["download", "verify", "unpack", "start"]);
-    let home = d.join("root/opt/lib/awg-manager/modules/hello");
+    let home = d.join("root/opt/lib/awgm/modules/hello");
     assert_eq!(std::fs::read_link(home.join("current")).unwrap(), Path::new(VERSION));
     until_running(&addr, &ev, "hello");
     assert_eq!(catalog()["modules"][0]["installed"], true);
@@ -145,7 +145,7 @@ fn up_third_party_end_to_end() {
     let p = &c["pending"];
     assert_eq!((&c["probeError"], &p["name"], &p["version"], &p["source"]), (&Value::Null, &json!("x-demo"), &json!("0.4.1"), &json!(url)), "{c}");
     assert_eq!(p["size"], std::fs::metadata(&ar).unwrap().len());
-    let mods = d.join("root/opt/lib/awg-manager/modules");
+    let mods = d.join("root/opt/lib/awgm/modules");
     let staged = std::fs::read_dir(&mods).unwrap().map(|e| e.unwrap().file_name());
     assert_eq!(staged.collect::<Vec<_>>(), [".staging"]);
 

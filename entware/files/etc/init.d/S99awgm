@@ -1,5 +1,5 @@
 #!/bin/sh
-# S99awg-manager — ядро AWG Manager. Вся логика в awgm-core: ожиданий и pid-файлов здесь нет.
+# S99awgm — ядро AWG Manager. Вся логика в awgm-core: ожиданий и pid-файлов здесь нет.
 
 export PATH="/bin:/sbin:/usr/bin:/usr/sbin:/opt/bin:/opt/sbin:$PATH"
 BIN=/opt/bin/awgm-core
@@ -9,7 +9,7 @@ BIN=/opt/bin/awgm-core
 case "$1" in
     start|status) ;;
     stop|restart)
-        L="${AWGM_LIB:-/opt/lib/awg-manager}/panel-terminal.sh"
+        L="${AWGM_LIB:-/opt/lib/awgm}/panel-terminal.sh"
         if [ -r "$L" ] && . "$L" && awgm_refuses_panel_terminal; then
             exit 1
         fi
@@ -26,7 +26,7 @@ esac
 # «выполнил» бы с кодом 0, поэтому -s отдельно.
 if [ ! -s "$BIN" ] || ! "$BIN" --version >/dev/null 2>&1; then
     echo "ERROR: $BIN пуст или не запускается. Поставьте пакет заново:" >&2
-    echo "  opkg install --force-reinstall awg-manager" >&2
+    echo "  opkg install --force-reinstall awgm" >&2
     echo "Компоненты придётся установить заново, настройки сохранятся." >&2
     case "$1" in
         stop|restart) echo "Запущенное ядро, если оно есть, продолжает работать." >&2 ;;

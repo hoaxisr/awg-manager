@@ -4,10 +4,10 @@
 # каталоге; остальное их поведение — scripts/package-scripts.test.sh.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LIB="$ROOT/entware/files/lib/awg-manager/panel-terminal.sh"
+LIB="$ROOT/entware/files/lib/awgm/panel-terminal.sh"
 . "$ROOT/scripts/lib/pkg-sandbox.sh"
 REFUSAL='Команда запущена из терминала панели и оборвёт сама себя. Выполните по SSH.'
-MOD=/opt/lib/awg-manager/modules/terminal/3.0.0/awgm-mod-terminal
+MOD=/opt/lib/awgm/modules/terminal/3.0.0/awgm-mod-terminal
 
 mkdir -p "$HOME/.cache"
 T="$(mktemp -d "$HOME/.cache/awgm-panel-terminal.XXXXXX")"
@@ -15,7 +15,7 @@ trap 'rm -rf "$T"' EXIT
 P="$T/proc"
 pkg_sandbox "$T/pkg"
 PRERM="$T/pkg/ctl/prerm"
-S99="$T/pkg/opt/etc/init.d/S99awg-manager"
+S99="$T/pkg/opt/etc/init.d/S99awgm"
 
 BAD=0
 fail() { echo "FAIL: [$SH] $*" >&2; BAD=1; }

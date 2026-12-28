@@ -155,7 +155,7 @@ fn up_mcp_keys_end_to_end() {
     op("uninstall", Some(json!({"settings": "keep"})));
     assert_eq!(modules(&addr), [] as [Value; 0]);
     assert_eq!(children(core), []);
-    assert!(!d.join("root/opt/lib/awg-manager/modules/mcp").exists());
+    assert!(!d.join("root/opt/lib/awgm/modules/mcp").exists());
     assert_eq!(std::fs::read(&file).unwrap(), saved);
     kill("-TERM", up.pid);
     let st = up.wait();

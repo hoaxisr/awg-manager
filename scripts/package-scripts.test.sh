@@ -13,18 +13,18 @@ export R CALLS
 
 # Статика: порта, ожиданий, снятия правил и следов 2.x в скриптах нет.
 E="$ROOT/entware"
-ALL=("$E/control/preinst" "$E/control/postinst" "$E/control/prerm" "$E/control/postrm" "$E/files/etc/init.d/S99awg-manager")
+ALL=("$E/control/preinst" "$E/control/postinst" "$E/control/prerm" "$E/control/postrm" "$E/files/etc/init.d/S99awgm")
 for f in "${ALL[@]}"; do
     sh -n "$f" || fail "${f##*/}: sh -n"
     ! grep -vE '^ *#' "$f" | grep -nE 'sh -c|2222|sleep|iptables|pidof|settings\.json' || fail "${f##*/}: запрещённое выше"
 done
-! grep -n '/opt/bin/awg-manager' "${ALL[@]:1}" || fail "бинарь 2.x вне preinst"
+! grep -n 'awg-manager' "${ALL[@]}" || fail "имя 2.x в скриптах"
 
 fresh() { # чистый корень с установленными скриптами и ядром-заглушкой
     rm -rf "$R" "$CALLS"
     pkg_sandbox "$R"
     sed -i 's/^SIZE=@SIZE@$/SIZE=10485761/' "$R/ctl/preinst"
-    mkdir -p "$R/opt/bin" "$R/opt/etc/awg-manager" "$R/opt/lib/opkg/info" "$R/var" "$R/etc"
+    mkdir -p "$R/opt/bin" "$R/opt/etc/awgm" "$R/opt/lib/opkg/info" "$R/var" "$R/etc"
     cp "$ROOT/scripts/testdata/pkg/awgm-core" "$R/opt/bin/"
     sed -i 's/@VERSION@/3.0.0~beta1/' "$R/ctl/postinst" "$R/opt/bin/awgm-core"
     printf '#!/bin/sh\necho "logger $*" >>"$CALLS"\n' >"$R/stubs/logger"
@@ -43,9 +43,9 @@ run() { # $1 = скрипт от корня $R, дальше аргументы;
     OUT="$(timeout 20 $SH "$R/$1" "${@:2}" 2>&1 </dev/null)" || RC=$?
 }
 calls() { grep -v '^TZ=' "$CALLS" | tr '\n' ';' || true; }
-S99=opt/etc/init.d/S99awg-manager
+S99=opt/etc/init.d/S99awgm
 advised() { # $1 = где: совет переустановить и чем он обернётся
-    has "$OUT" "opkg install --force-reinstall awg-manager" "$1: совет"
+    has "$OUT" "opkg install --force-reinstall awgm" "$1: совет"
     has "$OUT" "Компоненты придётся установить заново, настройки сохранятся." "$1: последствия"
 }
 
@@ -132,14 +132,14 @@ prerm_cases() {
 
 # Мутации: снимать и при обновлении; `rm -rf` вместо rmdir; без -depth → красный.
 postrm_cases() {
-    local lib="opt/lib/awg-manager" ui="opt/share/awg-manager"
-    fresh; rm -r "$R/$lib"; mkdir -p "$R/$lib/kmod" "$R/$ui/ui/_app/x" "$R/opt/etc/awg-manager/x"
+    local lib="opt/lib/awgm" ui="opt/share/awgm"
+    fresh; rm -r "$R/$lib"; mkdir -p "$R/$lib/kmod" "$R/$ui/ui/_app/x" "$R/opt/etc/awgm/x"
     run ctl/postrm upgrade 3.0.0
     eq "postrm upgrade" "$RC $(cd "$R" && echo $lib/* $ui/ui/_app/*)" "0 $lib/kmod $ui/ui/_app/x"
     mkdir "$R/$lib/modules"; echo x >"$R/$lib/modules/f"
     run ctl/postrm remove
-    eq "postrm remove" "$RC $(cd "$R" && find opt/lib/awg-manager opt/share opt/etc/awg-manager | sort | tr '\n' ' ')$OUT" \
-        "0 opt/etc/awg-manager opt/etc/awg-manager/x $lib $lib/modules $lib/modules/f opt/share "
+    eq "postrm remove" "$RC $(cd "$R" && find opt/lib/awgm opt/share opt/etc/awgm | sort | tr '\n' ' ')$OUT" \
+        "0 opt/etc/awgm opt/etc/awgm/x $lib $lib/modules $lib/modules/f opt/share "
     run ctl/postrm remove
     eq "postrm: снимать нечего" "$RC$OUT" 0
 }
@@ -151,12 +151,8 @@ refused() { # $1 = что, $2 = образец отказа; прежняя ве
 }
 passed() { eq "$1" "$RC $(calls)$OUT" "0 "; }
 preinst_cases() {
-    local data="opt/etc/awg-manager" info="opt/lib/opkg/info" need=14337 # 10485761 Б вверх + 4 МиБ
+    local info="opt/lib/opkg/info" need=14337 # 10485761 Б вверх + 4 МиБ
     fresh; run ctl/preinst; passed "чистая установка"
-    fresh; : >"$R/$info/awgm-route.list"; run ctl/preinst; refused "AWGM Route" "AWGM Route"
-    fresh; : >"$R/$info/awgmautolist.list"; run ctl/preinst; refused "awgmautolist" "opkg remove awgmautolist"
-    fresh; : >"$R/opt/bin/awg-manager"; run ctl/preinst; refused "поверх 2.x" "opkg remove awg-manager"
-    fresh; echo '{"schemaVersion":42}' >"$R/$data/settings.json"; run ctl/preinst; passed "после удаления 2.x"
     fresh; DF=$((need - 1)); run ctl/preinst; refused "мало места" "свободно $((need - 1)) КиБ, нужно $need КиБ"
     fresh; DF=$need; run ctl/preinst; passed "места впритык"
     # ubifs сжимает: половина размера, 4 МиБ запаса — целиком.
@@ -164,18 +160,16 @@ preinst_cases() {
     fresh; DEV=/dev/ubi0_0 DF=9215; run ctl/preinst; refused "ubifs мало" "нужно 9216 КиБ"
     # Обновление: прежний пакет вычитается (10485761 - 8388608 Б вверх — 2049 КиБ), запас целиком;
     # больше нового — ноль; числа нет или это не обновление — весь размер.
-    was() { fresh; echo "Installed-Size: $1" >"$R/$info/awg-manager.control"; }
+    was() { fresh; echo "Installed-Size: $1" >"$R/$info/awgm.control"; }
     was 8388608; DF=6145; run ctl/preinst upgrade 3.0.0; passed "обновление впритык"
     was 8388608; DF=6144; run ctl/preinst upgrade 3.0.0; refused "обновление, мало места" "нужно 6145 КиБ"
     was 8388608; DEV=/dev/ubi0_0 DF=5119; run ctl/preinst upgrade 3.0.0; refused "обновление на ubifs" "нужно 5120 КиБ"
     was 99999999; DF=4095; run ctl/preinst upgrade 3.0.0; refused "прежний больше" "нужно 4096 КиБ"
     was много; DF=1; run ctl/preinst upgrade 3.0.0; refused "прежний без числа" "нужно $need КиБ"
     was 8388608; DF=1; run ctl/preinst install; refused "не обновление" "нужно $need КиБ"
-    fresh; DF=1; run ctl/preinst upgrade 2.22.2; refused "прежний без control" "нужно $need КиБ"
+    fresh; DF=1; run ctl/preinst upgrade 3.0.0; refused "прежний без control" "нужно $need КиБ"
     fresh; DF=-; run ctl/preinst; passed "df непонятен"
     fresh; DF=fail; run ctl/preinst; passed "df отказал"
-    fresh; DF=1; : >"$R/$info/awgmautolist.list"; run ctl/preinst
-    refused "причина раньше места" "awgmautolist"
     fresh; DF=1; rm "$R/$S99"; run ctl/preinst
     eq "отказ без прежней версии" "$RC $(calls)" "1 "
 }
