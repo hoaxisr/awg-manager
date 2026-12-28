@@ -3,12 +3,16 @@
 	import type { Snippet } from 'svelte';
 	import { Button, Card, Checkbox, SegmentedControl } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
-	import { hasKnown, isPlain, KNOWN, ownServers, setKnown, setWay, shownServer, wayOf, type KnownWay } from './dnsServers';
+	import { DNS_WAYS, hasKnown, isPlain, KNOWN, ownServers, setKnown, setWay, shownServer, wayOf, type DnsWay, type KnownWay } from './dnsServers';
 	import { WAYS } from './dnsWords';
 	import Notice from './Notice.svelte';
 
 	interface Props {
 		servers: string[];
+		/** Чем умеет спрашивать движок. */
+		ways?: readonly DnsWay[];
+		/** Больше серверов движок не примет. */
+		max?: number;
 		/** Что не так со списком целиком. */
 		error?: string;
 		onchange: (servers: string[]) => void;
@@ -18,7 +22,7 @@
 		children?: Snippet;
 	}
 
-	let { servers, error, onchange, onopen, children }: Props = $props();
+	let { servers, ways = DNS_WAYS, max = Infinity, error, onchange, onopen, children }: Props = $props();
 
 	const TILES: Record<keyof typeof KNOWN, { name: () => string; about?: () => string }> = {
 		cloudflare: { name: () => 'Cloudflare' },
@@ -34,6 +38,8 @@
 	let picked = $state<KnownWay>('https');
 	const way = $derived(wayOf(servers) ?? picked);
 	const own = $derived(ownServers(servers));
+	const full = $derived(servers.length >= max);
+	const KNOWN_WAYS = ['https', 'tls'] as const;
 
 	function ask(next: KnownWay) {
 		picked = next;
@@ -50,10 +56,7 @@
 		<span id="{id}-way">{m.dns_way()}</span>
 		<SegmentedControl
 			value={way}
-			options={[
-				{ value: 'https', label: WAYS.https() },
-				{ value: 'tls', label: WAYS.tls() },
-			]}
+			options={KNOWN_WAYS.filter((w) => ways.includes(w)).map((value) => ({ value, label: WAYS[value]() }))}
 			ariaLabel={m.dns_way()}
 			onchange={ask}
 		/>
@@ -63,11 +66,13 @@
 	<div class="known" role="group" aria-label={m.dns_servers()} aria-describedby="{id}-enough{error ? ` ${id}-error` : ''}">
 		{#each tiles as [key, { name, about }] (key)}
 			{#snippet note()}{[KNOWN[key], about?.()].filter(Boolean).join(' · ')}{/snippet}
+			{@const checked = hasKnown(servers, way, KNOWN[key])}
 			<div class="tile">
 				<Checkbox
 					label={name()}
 					{note}
-					checked={hasKnown(servers, way, KNOWN[key])}
+					{checked}
+					disabled={full && !checked}
 					onchange={(on) => {
 						picked = way;
 						onchange(setKnown(servers, way, KNOWN[key], on));
@@ -91,7 +96,8 @@
 				{#if isPlain(shown.way)}<Notice tone="warn">{m.dns_plain()}</Notice>{/if}
 			</div>
 		{/each}
-		<div class="kv-actions" data-add><Button size="md" onclick={() => onopen(null)}>{m.dns_own_add()}</Button></div>
+		{#if full}<p class="hint">{m.dns_max({ max })}</p>{/if}
+		<div class="kv-actions" data-add><Button size="md" disabled={full} onclick={() => onopen(null)}>{m.dns_own_add()}</Button></div>
 	</div>
 	{@render children?.()}
 </Card>

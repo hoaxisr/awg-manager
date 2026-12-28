@@ -86,10 +86,10 @@ export interface TypedServer {
 	named: boolean;
 }
 
-/** Введённое в окне: адрес, имя, с портом и без, или весь адрес с началом. */
-export function readServer(chosen: DnsWay, text: string): TypedServer {
+/** Введённое в окне: адрес, имя, с портом и без, или весь адрес с началом. `ways` — чем умеет спрашивать движок. */
+export function readServer(chosen: DnsWay, text: string, ways: readonly DnsWay[] = DNS_WAYS): TypedServer {
 	const [, scheme, rest] = /^(?:([a-z][a-z0-9+.-]*):\/\/)?(.*)$/is.exec(text.trim())!;
-	const way = scheme === undefined ? chosen : DNS_WAYS.find((w) => w === scheme.toLowerCase());
+	const way = ways.find((w) => w === (scheme === undefined ? chosen : scheme.toLowerCase()));
 	const no = (problem: ServerProblem): TypedServer => ({ way: way ?? chosen, server: null, problem, named: false });
 	if (!way) return no('way');
 	const [, authority, tail] = /^([^/?#]*)(.*)$/s.exec(rest)!;

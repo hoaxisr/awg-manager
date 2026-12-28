@@ -39,7 +39,7 @@
 		</h2>
 		{#if id && present}
 			<span
-				class="ov-handle"
+				class="awgm-dnd-handle ov-handle"
 				role="button"
 				tabindex="0"
 				aria-label={m.overview_card_move()}
@@ -81,25 +81,10 @@
 		color: inherit;
 	}
 	.ov-handle {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
 		width: 28px;
 		height: 28px;
 		/* Выступ не должен растить шапку: высота её — по заголовку, как без ручки. */
 		margin-block: -4px;
-		border-radius: var(--radius-sm);
-		cursor: grab;
-		/* Иначе на телефоне палец прокручивает страницу и браузер шлёт pointercancel. */
-		touch-action: none;
-		color: var(--ndwu-color-gray-40);
-		letter-spacing: -0.2em;
-		user-select: none;
-		transition: background var(--t-fast) ease, color var(--t-fast) ease;
-	}
-	.ov-handle:hover {
-		background: var(--ndwu-color-brand-5);
-		color: var(--ndwu-color-gray-80);
 	}
 	.ov-handle:focus-visible {
 		outline: 2px solid var(--color-accent);

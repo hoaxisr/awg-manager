@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dnd_state, draggable, droppable, type Edge } from '.';
 import { pointer, rect } from '$lib/test-utils/pointer';
@@ -95,5 +96,15 @@ describe('lib/dnd', () => {
 		pointer(window, 'pointermove', 350, 280);
 		expect(dnd_state.target).toBe('col');
 		pointer(window, 'pointerup', 350, 280);
+	});
+
+	// Классы ставит скрипт: их правила уже пропадали как неиспользуемые, и фишки со слотом не было видно.
+	it('у каждого класса, который ставит перетаскивание, есть правило', () => {
+		const names = new Set(readFileSync('src/lib/dnd/draggable.ts', 'utf8').match(/awgm-dnd-[a-z]+(?:-[a-z]+)*/g));
+		names.delete('awgm-dnd-slot-closing');
+		const css = readFileSync('src/lib/styles/dnd.css', 'utf8');
+		expect(names.size).toBeGreaterThan(5);
+		expect([...names].filter((x) => !new RegExp(`\\.${x}[\\s,>]`).test(css))).toEqual([]);
+		expect(readFileSync('src/app.css', 'utf8')).toContain("@import './lib/styles/dnd.css'");
 	});
 });
