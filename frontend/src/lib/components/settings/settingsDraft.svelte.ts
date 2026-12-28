@@ -75,7 +75,8 @@ export class SettingsDraft {
 		const next = this.draft;
 		return this.writing.run(async () => {
 			if (next.sessionTtlHours !== this.saved.sessionTtlHours) {
-				this.server.set({ auth: await putAuth({ sessionTtlHours: next.sessionTtlHours }) });
+				const auth = await putAuth({ sessionTtlHours: next.sessionTtlHours });
+				this.server.set({ ...this.server.data!, auth });
 			}
 			// Язык и формат даты живут в браузере; после отказа записи не меняются.
 			if (next.locale !== locale.current) locale.set(next.locale);

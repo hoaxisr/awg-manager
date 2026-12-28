@@ -44,10 +44,21 @@ export interface TunnelCheck {
 	last?: CheckProbe;
 }
 
+/** Запись журнала проверок: проба или пауза. */
+export interface CheckEntry extends CheckProbe {
+	/** Номер один на весь журнал; начало — своё у каждого запуска ядра. */
+	n: number;
+	id: string;
+	/** 0 — пробы не было: туннель опустили. */
+	threshold: number;
+	transition?: 'failed' | 'recovered' | 'paused' | 'resumed';
+	/** Первая проба нового сервера. */
+	serverChanged?: boolean;
+}
+
 /** Событие потока `pingcheck`. */
 export interface CheckEvent {
-	/** `threshold` 0 — пробы не было: туннель опустили. */
-	entry: { id: string; threshold: number };
+	entry: CheckEntry;
 	check: TunnelCheck;
 }
 
@@ -196,6 +207,10 @@ export const testConnectivity = (id: string) =>
 export const checks = () => coreFetch<{ id: string; check: TunnelCheck }[]>('/api/pingcheck');
 /** Без id — все; итога не ждёт. */
 export const checkNow = (id?: string) => coreFetch<void>('/api/pingcheck/run', { method: 'POST', body: { id } });
+export const getCheckLog = (id: string, after = 0) =>
+	coreFetch<{ entries: CheckEntry[]; next: number }>(`/api/pingcheck/log?id=${encodeURIComponent(id)}&after=${after}`);
+export const clearCheckLog = (id: string) =>
+	coreFetch<void>(`/api/pingcheck/log?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
 export const kmod = () => coreFetch<KmodStatus>('/api/kmod');
 export const wan = () => coreFetch<WanEntry[]>('/api/wan');
 export const system = () => coreFetch<SystemInfo>('/api/system');

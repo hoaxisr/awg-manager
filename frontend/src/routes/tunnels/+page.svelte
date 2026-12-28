@@ -5,6 +5,7 @@
 	import { awgTunnelTableSort } from '$lib/stores/tunnelTableSort';
 	import { PageContainer, PageHeader, EmptyState, LoadError } from '$lib/components/layout';
 	import { Button, ConfirmModal, Input } from '$lib/components/ui';
+	import CheckAddress from '$lib/components/tunnels/CheckAddress.svelte';
 	import NoTunnels from '$lib/components/tunnels/NoTunnels.svelte';
 	import AwgSection from '$lib/components/tunnels/sections/AwgSection.svelte';
 	import { sortFilterTunnels } from '$lib/components/tunnels/sections/awgRows';
@@ -50,6 +51,7 @@
 		{:else}
 			<EmptyState title={m.tunnels_search_nothing()} />
 		{/if}
+		<CheckAddress />
 	{/if}
 </PageContainer>
 

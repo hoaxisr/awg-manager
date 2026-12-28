@@ -154,7 +154,7 @@ describe('карточка туннеля', () => {
 	it('проверка — по полям', async () => {
 		render(Page);
 		await tab('Проверка');
-		await type('Период, с', '60');
+		await type('Проверять каждые, с', '60');
 		await save();
 		expect(sentBody()).toEqual({ check: { intervalSec: 60 } });
 	});
@@ -249,7 +249,7 @@ describe('карточка туннеля', () => {
 			tunnel({ id: 't-dddddd', name: 'Сосед' }),
 		]);
 		render(Page);
-		await tab('Маршрутизация');
+		await tab('Маршруты');
 		const trigger = screen.getByLabelText('WAN');
 		await waitFor(() => expect(trigger.textContent).toContain('Gone0 — сейчас нет на роутере'));
 		await fireEvent.click(trigger);
@@ -260,7 +260,7 @@ describe('карточка туннеля', () => {
 	it('NativeWG: туннелей в подключениях нет, маршрут по умолчанию не переключить', async () => {
 		set([tunnel({ backend: 'nativewg', defaultRoute: false }), tunnel({ id: 't-dddddd', name: 'Сосед' })]);
 		render(Page);
-		await tab('Маршрутизация');
+		await tab('Маршруты');
 		await waitFor(() => expect(h.wan).toHaveBeenCalled());
 		await fireEvent.click(screen.getByLabelText('WAN'));
 		expect(screen.queryByRole('option', { name: /Сосед/ })).toBeNull();

@@ -183,7 +183,7 @@ impl Tunnels {
     /// запуска состояния нет вовсе — тогда настройки записи и «не идёт».
     fn check(&self, id: &TunnelId, t: &Tunnel) -> TunnelCheck {
         let counted = self.x.w.checks.view(id);
-        shown(id, t, counted.as_ref().map(|(of, c)| (of, c.clone())))
+        shown(id, t, &self.check_settings().url, counted.as_ref().map(|(of, c)| (of, c.clone())))
     }
 
     /// Проверки всех туннелей (pingcheck B19) — по записям: NDMS не спрашивается.
@@ -196,8 +196,9 @@ impl Tunnels {
         self.x.w.checks.log(id, after)
     }
 
-    pub fn clear_check_log(&self) {
-        self.x.w.checks.clear();
+    /// `None` — всех туннелей.
+    pub fn clear_check_log(&self, id: Option<&TunnelId>) {
+        self.x.w.checks.clear(id);
     }
 
     /// Внеочередная проба туннеля, `None` — всех (pingcheck B20); итога не ждёт. Кого проверять, решает задача
@@ -220,7 +221,7 @@ impl Tunnels {
     /// работает.
     pub async fn connectivity(&self, id: &TunnelId) -> Result<Option<Outcome>, TunnelError> {
         let t = self.x.w.store.get().tunnels.get(id).cloned().ok_or_else(|| TunnelError::Record(RecordError::NotFound(id.clone())))?;
-        match ProbeSpec::of(&t, &CheckSettings::default()) {
+        match ProbeSpec::of(&t, &CheckSettings::default(), &self.check_settings().url) {
             Some(spec) if self.is_up(id).await => Ok(Some(self.x.w.probe.run(spec).await)),
             _ => Ok(None),
         }
