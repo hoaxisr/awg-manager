@@ -9,6 +9,9 @@ const h = vi.hoisted(() => ({
 	stop: vi.fn(),
 	remove: vi.fn(),
 	testConnectivity: vi.fn(),
+	restart: vi.fn(),
+	exportConf: vi.fn(),
+	download: vi.fn(),
 	listModules: vi.fn(),
 	success: vi.fn(),
 	error: vi.fn(),
@@ -19,7 +22,16 @@ vi.mock('$lib/stores/tunnels', async () => {
 	const state = writable({ data: null as unknown, status: 'loading', error: null as unknown });
 	return { tunnels: { subscribe: state.subscribe, set: state.set, refetch: h.refetch } };
 });
-vi.mock('$lib/api/tunnels', () => ({ start: h.start, stop: h.stop, remove: h.remove, testConnectivity: h.testConnectivity }));
+vi.mock('$lib/api/tunnels', () => ({
+	BODY_MAX: 100,
+	start: h.start,
+	stop: h.stop,
+	remove: h.remove,
+	testConnectivity: h.testConnectivity,
+	restart: h.restart,
+	exportConf: h.exportConf,
+}));
+vi.mock('$lib/utils/download', () => ({ downloadText: h.download }));
 vi.mock('$lib/api/coreModules', () => ({ listModules: h.listModules, getCatalog: vi.fn() }));
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success, error: h.error, warning: vi.fn() } }));
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
@@ -86,22 +98,21 @@ describe('список туннелей', () => {
 		expect(row('Broken').textContent).toMatch(/Ошибка.*Изменения не применены\s·\sнет модуля ядра/);
 	});
 
-	it('tunnels_list_no_dead_actions: в меню только «Изменить», «Проверить связь», «Удалить»', async () => {
+	it('tunnels_list_actions: меню строки', async () => {
 		set([tunnel()]);
 		render(Page);
 		await openMenu('WARP');
-		expect(menuItems()).toEqual(['Изменить', 'Проверить связь', 'Удалить']);
-		expect(screen.queryByRole('button', { name: /Экспорт|Пинг/ })).toBeNull();
+		expect(menuItems()).toEqual(['Изменить', 'Проверить связь', 'Скачать .conf', 'Перезапустить', 'Удалить']);
 	});
 
 	it.each([
 		['выключен', { enabled: false, state: 'stopped' as const }],
 		['поднят не ядром', { enabled: false, state: 'external' as const }],
-	])('%s — «Проверить связь» нет: ядро откажет всегда', async (_, over) => {
+	])('%s — «Проверить связь» и «Перезапустить» нет: ядро откажет всегда', async (_, over) => {
 		set([tunnel(over)]);
 		render(Page);
 		await openMenu('WARP');
-		expect(menuItems()).toEqual(['Изменить', 'Удалить']);
+		expect(menuItems()).toEqual(['Изменить', 'Скачать .conf', 'Удалить']);
 	});
 
 	it('переключатель: занят, пока идёт запрос, без переворота; отказ — текст ядра', async () => {
@@ -129,6 +140,30 @@ describe('список туннелей', () => {
 		await openMenu('WARP');
 		await fireEvent.click(screen.getByRole('menuitem', { name: 'Проверить связь' }));
 		await waitFor(() => expect(h[kind]).toHaveBeenCalledWith(text));
+	});
+
+	it('«Скачать .conf» — файл с именем туннеля без запрещённых в имени знаков', async () => {
+		h.exportConf.mockResolvedValue({ conf: '[Interface]' });
+		set([tunnel({ name: 'Дом/работа' })]);
+		render(Page);
+		await openMenu('Дом/работа');
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Скачать .conf' }));
+		await waitFor(() => expect(h.download).toHaveBeenCalledWith('Дом_работа.conf', '[Interface]'));
+		expect(h.exportConf).toHaveBeenCalledWith('t1');
+	});
+
+	it('«Перезапустить»: строка занята до ответа; отказ — словами', async () => {
+		let fail!: (e: Error) => void;
+		h.restart.mockReturnValue(new Promise((_, rej) => (fail = rej)));
+		set([tunnel()]);
+		render(Page);
+		await openMenu('WARP');
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Перезапустить' }));
+		expect(h.restart).toHaveBeenCalledWith('t1');
+		expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'WARP' }).disabled).toBe(true);
+		fail(new Error('туннель выключен'));
+		await waitFor(() => expect(h.error.mock.calls[0]?.[0]).toBe('Не удалось перезапустить «WARP»: туннель выключен'));
+		expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'WARP' }).disabled).toBe(false);
 	});
 
 	it.each([

@@ -1,15 +1,16 @@
 <!-- Верх карточки туннеля: состояние словами, связь, трафик и действия над туннелем. -->
 <script lang="ts">
 	import { Button, Badge, ConfirmModal, Toggle, type StatusDotVariant } from '$lib/components/ui';
-	import * as api from '$lib/api/tunnels';
 	import type { Tunnel } from '$lib/api/tunnels';
 	import { canCheck } from '$lib/components/tunnels/sections/awgRows';
-	import { notifications } from '$lib/stores/notifications';
-	import { notifyDeleteFailure, notifyFailure } from '$lib/utils/failure';
-	import { formatBytes, formatRelativeTime } from '$lib/utils/format';
+	import TunnelDiagModal from '$lib/components/tunnels/TunnelDiagModal.svelte';
+	import { ticking } from '$lib/utils/countdown.svelte';
+	import { formatBytes, formatRelativeTime, formatUptimeClock } from '$lib/utils/format';
+	import { latencyText } from '$lib/utils/latencyText';
 	import { serverNow } from '$lib/utils/serverClock';
 	import { setTunnelEnabled } from '$lib/utils/setTunnelEnabled';
-	import { tunnelStatus } from '$lib/utils/tunnelState';
+	import { checkLink, downloadConf, removeTunnel, restartTunnel } from '$lib/utils/tunnelActions';
+	import { isLive, tunnelStatus } from '$lib/utils/tunnelState';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -24,11 +25,14 @@
 	const HANDSHAKE_ALIVE_S = 180;
 
 	let busy = $state(false);
-	let checking = $state(false);
-	let deleting = $state(false);
+	let acting = $state(false);
 	let askDelete = $state(false);
+	let diagnosing = $state(false);
 
 	const st = $derived(tunnelStatus(t));
+	const live = $derived(isLive(t));
+	const clock = ticking(() => (live && t.upSince ? Infinity : 0));
+	const latency = $derived(live ? latencyText(t.check) : '');
 	const handshake = $derived(
 		t.handshake ? formatRelativeTime(new Date(t.handshake * 1000), serverNow()) : m.tunnel_status_no_handshake_yet(),
 	);
@@ -43,36 +47,26 @@
 		busy = false;
 	}
 
-	async function check(): Promise<void> {
-		const { name } = t;
-		const failed = (reason: string) => m.tunnel_check_failed({ name, reason });
-		checking = true;
-		try {
-			const r = await api.testConnectivity(t.id);
-			if (r.ok) notifications.success(m.tunnels_check_ok({ name, ms: r.latencyMs ?? 0 }));
-			else notifications.error(failed(r.reason ?? m.tunnel_state_no_link()));
-		} catch (e) {
-			notifyFailure(failed, e);
-		} finally {
-			checking = false;
-		}
+	async function run(job: (t: Tunnel) => Promise<unknown>): Promise<void> {
+		acting = true;
+		await job(t);
+		acting = false;
 	}
 
 	async function remove(): Promise<void> {
-		const { id, name } = t;
 		askDelete = false;
-		deleting = true;
-		try {
-			await api.remove(id);
-			notifications.success(m.tunnels_deleted_toast({ name }));
-			ondeleted();
-		} catch (e) {
-			notifyDeleteFailure(name, e);
-		} finally {
-			deleting = false;
-		}
+		acting = true;
+		if (await removeTunnel(t)) ondeleted();
+		acting = false;
 	}
 </script>
+
+{#snippet row(label: string, value: string)}
+	<div class="kv-row">
+		<span class="kv-label">{label}</span>
+		<span class="kv-value">{value}</span>
+	</div>
+{/snippet}
 
 <section class="kv-section" aria-label={m.tunnels_col_state()}>
 	<div class="status-main">
@@ -84,26 +78,29 @@
 
 	{#if noInternet}<p class="hint">{m.tunnel_card_hint_check_down()}</p>{/if}
 
-	<div class="kv-row">
-		<span class="kv-label">{m.tunnel_status_last_link()}</span>
-		<span class="kv-value">{handshake}</span>
-	</div>
-	<div class="kv-row">
-		<span class="kv-label">{m.overview_traffic_rx()}</span>
-		<span class="kv-value">{formatBytes(t.rx)}</span>
-	</div>
-	<div class="kv-row">
-		<span class="kv-label">{m.overview_traffic_tx()}</span>
-		<span class="kv-value">{formatBytes(t.tx)}</span>
-	</div>
+	{#if live && t.upSince}
+		{@render row(m.tunnel_status_uptime(), formatUptimeClock(serverNow(clock.now) / 1000 - t.upSince))}
+	{/if}
+	{@render row(m.tunnel_status_last_link(), handshake)}
+	{#if latency}{@render row(m.tunnel_status_latency(), latency)}{/if}
+	{@render row(m.tunnel_status_volume(), `${formatBytes(t.rx, 1)} / ${formatBytes(t.tx, 1)}`)}
 
 	<div class="kv-links">
 		{#if canCheck(t)}
-			<Button variant="link" disabled={checking} onclick={() => void check()}>{m.tunnels_menu_check()}</Button>
+			<Button variant="link" disabled={acting} onclick={() => void run(checkLink)}>{m.tunnels_menu_check()}</Button>
 		{/if}
-		<Button variant="link-danger" disabled={deleting} onclick={() => (askDelete = true)}>{m.common_delete()}</Button>
+		<Button variant="link" onclick={() => (diagnosing = true)}>{m.tunnel_card_diagnose()}</Button>
+		<Button variant="link" disabled={acting} onclick={() => void run(downloadConf)}>{m.tunnels_menu_conf()}</Button>
+		{#if t.enabled}
+			<Button variant="link" disabled={acting} onclick={() => void run(restartTunnel)}>{m.tunnels_menu_restart()}</Button>
+		{/if}
+		<Button variant="link-danger" disabled={acting} onclick={() => (askDelete = true)}>{m.common_delete()}</Button>
 	</div>
 </section>
+
+{#if diagnosing}
+	<TunnelDiagModal tunnel={t} onclose={() => (diagnosing = false)} />
+{/if}
 
 <ConfirmModal
 	open={askDelete}

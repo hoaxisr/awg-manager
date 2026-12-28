@@ -23,6 +23,8 @@ vi.mock('$lib/stores/tunnels', async () => {
 	return { tunnels: { subscribe: state.subscribe, set: state.set, peek: () => get(state), refetch: h.refetch } };
 });
 vi.mock('$lib/api/tunnels', () => ({ edit: h.edit, wan: h.wan, system: h.system }));
+vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
+vi.mock('$lib/api/system', () => ({ getTraffic: () => new Promise(() => {}) }));
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success, error: h.error, warning: vi.fn() } }));
 vi.mock('$app/navigation', () => ({
 	goto: h.goto,

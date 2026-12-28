@@ -191,6 +191,9 @@ export const edit = (id: string, body: TunnelEdit) => coreFetch<void>(one(id), {
 export const remove = (id: string) => coreFetch<void>(one(id), { method: 'DELETE' });
 export const start = (id: string) => coreFetch<void>(one(id, '/start'), { method: 'POST' });
 export const stop = (id: string) => coreFetch<void>(one(id, '/stop'), { method: 'POST' });
+export const restart = (id: string) => coreFetch<void>(one(id, '/restart'), { method: 'POST' });
+/** Файл `.conf` — с закрытыми ключами. */
+export const exportConf = (id: string) => coreFetch<{ conf: string }>(one(id, '/conf'), { method: 'POST' });
 export const testConnectivity = (id: string) =>
 	coreFetch<{ ok: boolean; latencyMs?: number; reason?: string }>(one(id, '/test/connectivity'), { method: 'POST' });
 export const checks = () => coreFetch<{ id: string; check: TunnelCheck }[]>('/api/pingcheck');

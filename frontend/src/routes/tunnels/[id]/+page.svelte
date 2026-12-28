@@ -13,6 +13,7 @@
 	import TunnelBasicForm from '$lib/components/tunnels/edit/TunnelBasicForm.svelte';
 	import TunnelRoutingForm from '$lib/components/tunnels/edit/TunnelRoutingForm.svelte';
 	import TunnelCheckForm from '$lib/components/tunnels/edit/TunnelCheckForm.svelte';
+	import TunnelTraffic from '$lib/components/tunnels/edit/TunnelTraffic.svelte';
 	import TunnelStatusPanel from '$lib/components/tunnels/edit/TunnelStatusPanel.svelte';
 	import { editBody, errorTab, formErrors, formOf, isDirty, mergeForm, type CardTab, type TunnelForm } from '$lib/components/tunnels/edit/model';
 	import { backendLabel, supportsAwg3 } from '$lib/utils/backendAvailability';
@@ -160,6 +161,7 @@
 		/>
 
 		<TunnelStatusPanel {tunnel} ondeleted={deleted} />
+		<TunnelTraffic id={tunnel.id} />
 
 		<Tabs {tabs} active={activeTab} onchange={(id) => (activeTab = id as CardTab)} urlParam="tab" defaultTab="basic" />
 

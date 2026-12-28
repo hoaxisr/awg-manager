@@ -43,6 +43,16 @@ export function total(data: TrafficOut | null, ids: string[]): { rx: number[]; t
 	return { rx: row('rx'), tx: row('tx') };
 }
 
+/** Точек на графике скорости. */
+const POINTS = 120;
+
+/** Ряд для графика: не больше точек, чем различимо; пик сохраняется. */
+export function peaks(values: number[]): number[] {
+	if (values.length <= POINTS) return values;
+	const size = values.length / POINTS;
+	return Array.from({ length: POINTS }, (_, i) => Math.max(...values.slice(Math.floor(i * size), Math.floor((i + 1) * size))));
+}
+
 /** Скорость за последний завершившийся интервал, байт/с. */
 export function current(data: TrafficOut | null, ids: string[]): { rx: number; tx: number } {
 	const rates = total(data, ids);

@@ -5,6 +5,7 @@
 	import { awgTunnelTableSort } from '$lib/stores/tunnelTableSort';
 	import { PageContainer, PageHeader, EmptyState, LoadError } from '$lib/components/layout';
 	import { Button, ConfirmModal, Input } from '$lib/components/ui';
+	import ConfDropZone from '$lib/components/tunnels/ConfDropZone.svelte';
 	import NoTunnels from '$lib/components/tunnels/NoTunnels.svelte';
 	import AwgSection from '$lib/components/tunnels/sections/AwgSection.svelte';
 	import { sortFilterTunnels } from '$lib/components/tunnels/sections/awgRows';
@@ -39,17 +40,21 @@
 		</div>
 	{:else if !$tunnels.data}
 		<LoadError title={m.tunnels_load_error_title()} error={$tunnels.error} onretry={() => tunnels.refetch()} />
-	{:else if list.length === 0}
-		<NoTunnels />
 	{:else}
-		<div class="tunnels-search">
-			<Input type="search" bind:value={query} placeholder={m.tunnels_search_label()} ariaLabel={m.tunnels_search_label()} />
-		</div>
-		{#if rows.length > 0}
-			<AwgSection list={rows} handlers={s} view={s} />
-		{:else}
-			<EmptyState title={m.tunnels_search_nothing()} />
-		{/if}
+		<ConfDropZone>
+			{#if list.length === 0}
+				<NoTunnels />
+			{:else}
+				<div class="tunnels-search">
+					<Input type="search" bind:value={query} placeholder={m.tunnels_search_label()} ariaLabel={m.tunnels_search_label()} />
+				</div>
+				{#if rows.length > 0}
+					<AwgSection list={rows} handlers={s} view={s} />
+				{:else}
+					<EmptyState title={m.tunnels_search_nothing()} />
+				{/if}
+			{/if}
+		</ConfDropZone>
 	{/if}
 </PageContainer>
 
