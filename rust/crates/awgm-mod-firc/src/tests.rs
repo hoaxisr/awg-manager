@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+mod package;
 mod v1;
 
 const WRITES: &[(&str, &str, &str)] = &[
@@ -23,6 +24,8 @@ const WRITES: &[(&str, &str, &str)] = &[
     ("POST", "/api/m/firc/enable", ""),
     ("POST", "/api/m/firc/disable", ""),
     ("POST", "/api/m/firc/restart", ""),
+    ("POST", "/api/m/firc/install", ""),
+    ("POST", "/api/m/firc/upgrade", ""),
 ];
 
 struct H {

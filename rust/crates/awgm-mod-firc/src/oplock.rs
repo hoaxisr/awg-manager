@@ -54,15 +54,8 @@ impl OpLock {
         self.lock().clone()
     }
 
-    /// Занять замок; `None` — идёт другая операция, её состояние не меняется.
-    pub fn begin(&self, action: Action) -> Option<OpGuard<'_>> {
-        self.try_mark_busy(action).then(|| OpGuard {
-            lock: self,
-            error: None,
-        })
-    }
-
-    /// Занять замок со счётчиком ссылок, чтобы передать охрану в фоновую задачу.
+    /// Занять замок; `None` — идёт другая операция, её состояние не меняется. Охрана со счётчиком
+    /// ссылок: её передают в фоновую задачу.
     pub fn begin_owned(self: &Arc<Self>, action: Action) -> Option<OwnedOpGuard> {
         self.try_mark_busy(action).then(|| OwnedOpGuard {
             lock: Arc::clone(self),
@@ -138,28 +131,8 @@ impl OpLock {
     }
 }
 
-/// Идущая операция: конец значения — конец операции.
-#[must_use = "замок держится, пока живо значение"]
-#[derive(Debug)]
-pub struct OpGuard<'a> {
-    lock: &'a OpLock,
-    error: Option<String>,
-}
-
-impl OpGuard<'_> {
-    /// Операция кончится отказом: с её концом текст попадёт в [`OpStatus::error`].
-    pub fn fail(&mut self, error: String) {
-        self.error = Some(error);
-    }
-}
-
-impl Drop for OpGuard<'_> {
-    fn drop(&mut self) {
-        self.lock.release(self.error.take());
-    }
-}
-
-/// Владеющая охрана для фоновой задачи; семантика та же, что у [`OpGuard`].
+/// Идущая операция: конец значения — конец операции. Пакетные операции требуют ссылку на неё:
+/// без замка их не начать, а отпустить его, пока они идут, нельзя.
 #[must_use = "замок держится, пока живо значение"]
 #[derive(Debug)]
 pub struct OwnedOpGuard {
@@ -187,7 +160,7 @@ mod tests {
 
     // B33: общий замок не пускает вторую операцию и не меняет состояние текущей.
     #[test]
-    fn b33_owned_guard_serializes_with_borrowed_and_keeps_error() {
+    fn b33_guard_serializes_operations_and_keeps_error() {
         let lock = Arc::new(OpLock::default());
         let mut owned = lock.begin_owned(Action::Enable).expect("замок свободен");
         assert_eq!(
@@ -198,7 +171,7 @@ mod tests {
                 error: None,
             }
         );
-        assert!(lock.begin(Action::Install).is_none());
+        assert!(lock.begin_owned(Action::Install).is_none());
         assert!(lock.begin_owned(Action::Disable).is_none());
         assert_eq!(lock.status().action, Some(Action::Enable));
 
@@ -213,7 +186,7 @@ mod tests {
             }
         );
 
-        let guard = lock.begin(Action::Disable).expect("замок освобождён");
+        let guard = lock.begin_owned(Action::Disable).expect("замок освобождён");
         assert_eq!(
             lock.status(),
             OpStatus {

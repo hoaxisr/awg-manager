@@ -5,13 +5,7 @@ use super::*;
 impl Manager {
     /// Передать FIRC под управление AWGM (B32).
     pub fn adopt(&self) -> Result<(), Failure> {
-        let _active = self.enter()?;
-        let mut touched = false;
-        if let Err(error) = self.settle_pending(&mut touched) {
-            return self.finish_operation("adopt", Err(error.failure), touched);
-        }
-        let result = self.adopt_inner(&mut touched);
-        self.finish_operation("adopt", result, touched)
+        self.run_operation("adopt", |touched| self.adopt_inner(touched))
     }
 
     fn adopt_inner(&self, touched: &mut bool) -> Result<(), Failure> {

@@ -86,6 +86,22 @@ impl Manager {
         self.lock_state().snapshot.last_error = error;
     }
 
+    /// Изменяющая операция: незавершённая смена владельца разрешается раньше, итог — в статус и
+    /// журнал. `run` ставит `touched`, как только что-то изменил.
+    pub(super) fn run_operation(
+        &self,
+        reason: &str,
+        run: impl FnOnce(&mut bool) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        let _active = self.enter()?;
+        let mut touched = false;
+        let result = match self.settle_pending(&mut touched) {
+            Ok(()) => run(&mut touched),
+            Err(error) => Err(error.failure),
+        };
+        self.finish_operation(reason, result, touched)
+    }
+
     pub(super) fn finish_operation(
         &self,
         reason: &str,

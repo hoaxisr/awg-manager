@@ -73,9 +73,14 @@ impl Manager {
                     .map(drop)
             });
         if let Err(error) = &result {
-            self.set_last_error(Some(error.message.clone()));
-            log::error(format_args!("приведение FIRC: {}", error.message));
+            self.start_failed(&error.message);
         }
         result
+    }
+
+    /// FIRC на старте модуля не запущен: причина — в журнал и статус (B40).
+    pub fn start_failed(&self, message: &str) {
+        self.set_last_error(Some(message.to_owned()));
+        log::error(format_args!("приведение FIRC: {message}"));
     }
 }

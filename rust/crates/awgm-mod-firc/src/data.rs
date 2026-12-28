@@ -37,6 +37,8 @@ pub enum Pending {
     AdoptStarted,
     /// Начат возврат AWGM → пользователю; завершается, а не откатывается.
     Return,
+    /// Начата установка пакета из панели: встал — владелец AWGM, нет — всё прежнее.
+    Install,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,7 +52,7 @@ pub struct Data {
     /// Маркер незавершённой смены владельца; пишется до первого побочного эффекта.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<Pending>,
-    /// Была ли метка `disabled` до начала `adopt`/`adopt_started`.
+    /// Была ли метка `disabled` до начала `adopt`/`adopt_started`/`install`.
     /// Отсутствие в старом файле означает `false`; у `return` поля нет.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_disabled: Option<bool>,

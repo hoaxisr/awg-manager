@@ -18,15 +18,15 @@ fn b31_bad_record_is_refused_before_download() {
         (good.replace("Package: firc\n", "Package: firc2\n"), "нет пакета firc"),
     ] {
         let fx = Fx::new("record");
-        fx.publish(&entry);
+        publish(&fx, &entry);
         let e = fx.install().unwrap_err().to_string();
         assert!(e.contains(why), "{e}, а не {why}");
-        assert_eq!(fx.calls(), LOOKUP, "{why}");
+        assert_eq!(calls(&fx), LOOKUP, "{why}");
     }
     // Размер ровно в предел — годен; размера нет — предел держит загрузчик.
     for (entry, size) in [(good.clone(), Some(MAX_IPK)), (good.replace("Size", "Installed-Size"), None)] {
         let fx = Fx::new("size");
-        fx.publish(&entry);
+        publish(&fx, &entry);
         fx.install().unwrap();
         assert_eq!((fx.requests()[0].size, fx.requests()[0].max), (size, MAX_IPK));
     }
@@ -44,11 +44,10 @@ fn b31_state_and_version_refusals() {
         if binary {
             fx.d.file("root/opt/sbin/fircd", "x");
         }
-        let ops = fx.ops();
-        let e = if upgrade { ops.prepare_upgrade() } else { ops.prepare_install() }.unwrap_err().to_string();
+        let (ops, op) = (fx.ops(), op());
+        let e = if upgrade { ops.prepare_upgrade(&op) } else { ops.prepare_install(&op) }.unwrap_err().to_string();
         assert!(e.contains(why), "{e}, а не {why}");
-        assert!(fx.calls().is_empty(), "{why}: {:?}", fx.calls());
-        assert_eq!(fx.lock.status(), OpStatus { error: Some(e), ..OpStatus::default() });
+        assert!(calls(&fx).is_empty(), "{why}: {:?}", calls(&fx));
     };
     state(Some(VERSION), false, false, "уже установлен");
     state(Some("0.9.1-1"), false, false, "уже присутствует");
@@ -58,9 +57,8 @@ fn b31_state_and_version_refusals() {
     state(Some(""), false, true, "версия установленного пакета firc не определена");
 
     let fx = Fx::new("no-fetch");
-    let ops = PackageOps::new(fx.d.join("root"), fx.d.join("ipk"), fx.d.join("opkg"), None, fx.lock.clone());
-    let e = ops.prepare_install().unwrap_err().to_string();
-    assert!(e.contains("AWGM_FETCH") && fx.calls().is_empty(), "{e}");
+    let e = install(&ops_with(&fx, None, ReadyCancel::new().unwrap())).unwrap_err().to_string();
+    assert!(e.contains("AWGM_FETCH") && calls(&fx).is_empty(), "{e}");
 
     for (installed, offered, why) in [
         (None, "0.9.3-1", "ниже минимальной 0.10.0"),
@@ -69,18 +67,18 @@ fn b31_state_and_version_refusals() {
         (Some("0.10.1-1"), VERSION, "не новее установленной"),
     ] {
         let fx = Fx::new("version");
-        fx.publish(&entry(offered, FILENAME, SHA, 5));
-        let ops = fx.ops();
+        publish(&fx, &entry(offered, FILENAME, SHA, 5));
+        let (ops, op) = (fx.ops(), op());
         let r = match installed {
             Some(version) => {
                 fx.install_control(version);
-                ops.prepare_upgrade()
+                ops.prepare_upgrade(&op)
             }
-            None => ops.prepare_install(),
+            None => ops.prepare_install(&op),
         };
         let e = r.unwrap_err().to_string();
         assert!(e.contains(why), "{e}, а не {why}");
-        assert_eq!(fx.calls(), LOOKUP);
+        assert_eq!(calls(&fx), LOOKUP);
     }
 }
 
@@ -90,30 +88,29 @@ fn b31_state_and_version_refusals() {
 fn b31_update_failure_goes_on_and_explains_next_refusal() {
     const DEAD: &str = "echo 'Failed to download http://dead.example/x?token=1, wget returned 4' >&2; exit 1";
     let fx = Fx::new("update");
-    fx.hook("update", DEAD);
+    hook(&fx, "update", DEAD);
     fx.install().unwrap();
-    assert_eq!((fx.calls(), fx.lock.status()), (fx.whole(), OpStatus::default()));
+    assert_eq!(calls(&fx), fx.whole());
 
     for step in ["info", "fetch", "install"] {
         let fx = Fx::new(step);
-        fx.hook("update", DEAD);
-        fx.hook(step, "echo причина >&2; exit 1");
+        hook(&fx, "update", DEAD);
+        hook(&fx, step, "echo причина >&2; exit 1");
         let e = fx.install().unwrap_err().to_string();
         assert!(e.contains("причина; до этого не удался opkg update: Failed to download [url] wget returned 4"), "{e}");
-        assert_eq!(fx.lock.status().error, Some(e));
         // Следующая операция с удачным update прежний вывод не поминает.
-        fx.hook("update", ":");
+        hook(&fx, "update", ":");
         let e = fx.install().unwrap_err().to_string();
         assert!(e.ends_with("причина"), "{e}");
     }
 
     // Молчаливый отказ — хотя бы код. Не запустить opkg совсем — отказ сразу.
     let fx = Fx::new("silent");
-    fx.hook("update", "exit 3");
-    fx.hook("info", "exit 4");
+    hook(&fx, "update", "exit 3");
+    hook(&fx, "info", "exit 4");
     let e = fx.install().unwrap_err();
     assert_eq!(e, PackageOpError::Info("код 4; до этого не удался opkg update: код 3".into()));
-    fs::remove_file(fx.d.join("opkg")).unwrap();
+    fs::remove_file(fx.d.join("root/opt/bin/opkg")).unwrap();
     assert!(matches!(fx.install(), Err(PackageOpError::Update(_))));
 }
 
@@ -131,13 +128,13 @@ fn b31_fetch_refusals() {
     ] {
         let fx = Fx::new("fetch");
         let part = format!("firc.ipk.{}.part", &SHA[..16]);
-        fx.hook("fetch", &format!("echo download 5 9; echo x > \"${{out%/*}}/{part}\"; echo x > \"$out\"; echo 'repo.hoaxisr.ru: причина' >&2; exit {code}"));
+        hook(&fx, "fetch", &format!("echo download 5 9; echo x > \"${{out%/*}}/{part}\"; echo x > \"$out\"; echo 'repo.hoaxisr.ru: причина' >&2; exit {code}"));
         let e = fx.install().unwrap_err();
         assert_eq!(e, PackageOpError::Fetch(format!("{what}: repo.hoaxisr.ru: причина")));
-        assert_eq!((fx.calls(), fx.left()), (fx.whole()[..3].to_vec(), vec![part]));
+        assert_eq!((calls(&fx), fx.left()), (fx.whole()[..3].to_vec(), vec![part]));
     }
     let fx = Fx::new("mute");
-    fx.hook("fetch", "echo download 5 9; kill -KILL $$");
+    hook(&fx, "fetch", "echo download 5 9; kill -KILL $$");
     assert_eq!(fx.install(), Err(PackageOpError::Fetch("сбой загрузчика (сигнал 9)".into())));
 }
 
@@ -152,7 +149,7 @@ fn b31_version_inside_ipk_is_checked() {
         fx.d.file("source.ipk", ipk);
         let e = fx.install().unwrap_err();
         assert!(matches!(e, PackageOpError::Verify(_)) && e.to_string().contains(why), "{e}");
-        assert_eq!((fx.calls(), fx.left()), (fx.whole()[..3].to_vec(), vec![]));
+        assert_eq!((calls(&fx), fx.left()), (fx.whole()[..3].to_vec(), vec![]));
     }
 }
 
@@ -160,23 +157,21 @@ fn b31_version_inside_ipk_is_checked() {
 // выводом opkg: другой причины нет нигде.
 #[test]
 fn b31_install_outcome() {
-    let fx = Fx::new("outcome");
     let missing = "echo Installing firc; echo ' * satisfy_dependencies_for: cannot find socat' >&2";
     for (body, why) in [
         (missing.to_owned(), "не установлен"),
-        (format!("{}; {missing}", fx.installs("0.8.0")), "не поддерживается: версия firc 0.8.0"),
-        (format!("{}; {missing}", fx.installs("0.10.2-1")), "версия 0.10.2-1, ожидалась 0.10.0-1"),
+        (format!("{}; {missing}", installs("0.8.0")), "не поддерживается: версия firc 0.8.0"),
+        (format!("{}; {missing}", installs("0.10.2-1")), "версия 0.10.2-1, ожидалась 0.10.0-1"),
     ] {
         let fx = Fx::new("outcome");
-        fx.hook("install", &body);
+        hook(&fx, "install", &body);
         let e = fx.install().unwrap_err();
         let text = e.to_string();
         assert!(matches!(e, PackageOpError::State(_)) && text.contains(why), "{text}");
         assert!(text.ends_with("; вывод opkg: * satisfy_dependencies_for: cannot find socat"), "{text}");
-        assert_eq!((fx.calls(), fx.left()), (fx.whole(), vec![]));
-        assert_eq!(fx.lock.status(), OpStatus { error: Some(text), ..OpStatus::default() });
+        assert_eq!((calls(&fx), fx.left()), (fx.whole(), vec![]));
     }
     let fx = Fx::new("mute");
-    fx.hook("install", ":");
+    hook(&fx, "install", ":");
     assert!(fx.install().unwrap_err().to_string().ends_with("не установлен"));
 }

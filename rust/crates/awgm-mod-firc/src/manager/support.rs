@@ -112,7 +112,7 @@ impl Manager {
 
     pub(super) fn pending_disabled(&self) -> bool {
         match self.pending() {
-            Some(Pending::Adopt | Pending::AdoptStarted) => {
+            Some(Pending::Adopt | Pending::AdoptStarted | Pending::Install) => {
                 self.store.get().pending_disabled.unwrap_or(false)
             }
             _ => false,
@@ -129,6 +129,13 @@ impl Manager {
     pub(super) fn set_pending_adopt_started(&self, disabled: bool) -> Result<(), Failure> {
         self.write_data(DataEdit::Pending {
             pending: Some(Pending::AdoptStarted),
+            disabled: Some(disabled),
+        })
+    }
+
+    pub(super) fn set_pending_install(&self, disabled: bool) -> Result<(), Failure> {
+        self.write_data(DataEdit::Pending {
+            pending: Some(Pending::Install),
             disabled: Some(disabled),
         })
     }

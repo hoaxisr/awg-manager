@@ -17,16 +17,10 @@ impl Manager {
 
     /// Включить FIRC: взять право группы и запустить принадлежащий `fircd` (B7, B10).
     pub fn enable(&self) -> Result<(), Failure> {
-        let _active = self.enter()?;
-        let mut touched = false;
-        if let Err(error) = self.settle_pending(&mut touched) {
-            return self.finish_operation("enable", Err(error.failure), touched);
-        }
-        let result = self.enable_inner(&mut touched);
-        self.finish_operation("enable", result, touched)
+        self.run_operation("enable", |touched| self.enable_inner(touched))
     }
 
-    fn enable_inner(&self, touched: &mut bool) -> Result<(), Failure> {
+    pub(super) fn enable_inner(&self, touched: &mut bool) -> Result<(), Failure> {
         if self.owner() != Owner::Awgm {
             return Err(Failure::owner_user("включение"));
         }
@@ -81,13 +75,7 @@ impl Manager {
     /// и освободить право группы (B8, B25). Подтверждённое отсутствие пакета
     /// позволяет освободить право без `--release` (B40).
     pub fn disable(&self) -> Result<(), Failure> {
-        let _active = self.enter()?;
-        let mut touched = false;
-        if let Err(error) = self.settle_pending(&mut touched) {
-            return self.finish_operation("disable", Err(error.failure), touched);
-        }
-        let result = self.disable_inner(&mut touched);
-        self.finish_operation("disable", result, touched)
+        self.run_operation("disable", |touched| self.disable_inner(touched))
     }
 
     fn disable_inner(&self, touched: &mut bool) -> Result<(), Failure> {
@@ -114,13 +102,7 @@ impl Manager {
 
     /// Перезапустить принадлежащий `fircd`, не меняя выбор движка (B10).
     pub fn restart(&self) -> Result<(), Failure> {
-        let _active = self.enter()?;
-        let mut touched = false;
-        if let Err(error) = self.settle_pending(&mut touched) {
-            return self.finish_operation("restart", Err(error.failure), touched);
-        }
-        let result = self.restart_inner(&mut touched);
-        self.finish_operation("restart", result, touched)
+        self.run_operation("restart", |touched| self.restart_inner(touched))
     }
 
     fn restart_inner(&self, touched: &mut bool) -> Result<(), Failure> {
