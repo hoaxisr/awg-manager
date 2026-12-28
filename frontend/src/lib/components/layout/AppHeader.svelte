@@ -3,6 +3,7 @@
 <script lang="ts">
 	import { IconButton, NdwIcon } from '$lib/components/ui';
 	import NotificationCenter from './NotificationCenter.svelte';
+	import SaveStatus from './SaveStatus.svelte';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -33,6 +34,7 @@
 
 	{#if authenticated}
 		<div class="tools">
+			<SaveStatus />
 			<NotificationCenter {authenticated} />
 			<span class="gear" class:open={drawerOpen}>
 				<IconButton ariaLabel={m.header_panel()} onclick={onOpenDrawer}>
