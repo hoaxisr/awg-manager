@@ -40,6 +40,16 @@ fn lines_with_several_links_comments_and_prose() {
 }
 
 #[test]
+fn a_long_line_is_read_once() {
+    let words = "a ".repeat(500_000);
+    let started = std::time::Instant::now();
+    assert_eq!(parse_body(words.as_bytes()), Err(BodyError::Empty));
+    let body = parse_body(format!("{words}ss://a@h:1#n").as_bytes()).unwrap();
+    assert_eq!(body.entries[0].name, "n");
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+#[test]
 fn what_is_not_a_list_of_links() {
     let not = |text: &[u8]| assert_eq!(parse_body(text), Err(BodyError::NotLinks), "{text:?}");
     not(b"<!DOCTYPE html><a href=\"vless://u@h:1\">x</a>");

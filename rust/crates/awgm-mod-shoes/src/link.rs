@@ -23,9 +23,12 @@ pub const SCHEMES: [&str; 7] = ["vless", "trojan", "ss", "vmess", "hysteria2", "
 
 /// The known scheme `link` starts with, and what follows its `://`.
 pub(crate) fn scheme_of(link: &str) -> Option<(&'static str, &str)> {
-    let (scheme, rest) = link.split_once("://")?;
-    let known = SCHEMES.iter().find(|s| s.eq_ignore_ascii_case(scheme))?;
-    Some((known, rest))
+    // Only the head is looked at: this runs at every word of a line.
+    SCHEMES.iter().find_map(|scheme| {
+        let (head, rest) = link.split_at_checked(scheme.len())?;
+        let rest = rest.strip_prefix("://")?;
+        head.eq_ignore_ascii_case(scheme).then_some((*scheme, rest))
+    })
 }
 
 /// One share link into one node.
