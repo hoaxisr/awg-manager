@@ -1,5 +1,6 @@
 // Черновик модели маршрутизации: правки меняют только свои ключи, остальное уходит обратно как пришло.
 import { isIPv4 } from '$lib/utils/cidr';
+import { ascii, hostName } from '$lib/utils/hostName';
 import { isIPv6Entry } from '$lib/utils/ipFamily';
 import type { Group, Model, Rewrite, Rule, RuleSet, Target } from './api';
 
@@ -9,7 +10,8 @@ export interface Draft {
 	ruleKeys: (number | null)[];
 }
 
-export type Place = { section: 'rules' | 'groups' | 'lists' | 'advanced' | 'model'; index?: number; field?: string };
+/** Раздел — он же закладка страницы; `model` — место неизвестно. */
+export type Place = { section: 'rules' | 'groups' | 'lists' | 'settings' | 'model'; index?: number; field?: string };
 
 export type ProblemKind = 'emptyRule' | 'noTarget' | 'noMembers' | 'noUrl' | 'shortInterval' | 'noDns' | 'dnsIpv6' | 'noPool';
 
@@ -115,26 +117,6 @@ function site(token: string): string | null {
 		.replace(/^(\*?\.)/, '')
 		.replace(/\.$/, '');
 	return hostName(host);
-}
-
-function hostName(host: string): string | null {
-	const name = ascii(host)?.toLowerCase();
-	if (!name || name.length > 253) return null;
-	const labels = name.split('.');
-	// Имя с числом на конце — это адрес: ему место в «Адресах и подсетях».
-	if (/^\d+$/.test(labels[labels.length - 1])) return null;
-	return labels.every((l) => /^[a-z0-9_-]{1,63}$/.test(l)) ? name : null;
-}
-
-/** Имя с буквами не из ASCII — в punycode: другого модуль не принимает. Тире и кавычки URL тоже перевёл бы, поэтому проверка до него. */
-function ascii(host: string): string | null {
-	if (/^[\x21-\x7e]*$/.test(host)) return host;
-	if (!/^[\p{L}\p{M}\p{N}._\-。]+$/u.test(host)) return null;
-	try {
-		return new URL(`http://${host}`).hostname;
-	} catch {
-		return null;
-	}
 }
 
 export function parseNets(text: string): Parsed {
@@ -252,6 +234,16 @@ export function removeRewrite(d: Draft, i: number): Draft {
 	return patch(d, { rewrites: d.model.rewrites.filter((_, n) => n !== i) });
 }
 
+/** `i === null` — новый сервер, в конец. */
+export function putDns(d: Draft, i: number | null, server: string): Draft {
+	const { dnsServers } = d.model;
+	return patch(d, { dnsServers: i === null ? [...dnsServers, server] : dnsServers.map((s, n) => (n === i ? server : s)) });
+}
+
+export function removeDns(d: Draft, i: number): Draft {
+	return patch(d, { dnsServers: d.model.dnsServers.filter((_, n) => n !== i) });
+}
+
 /** Списки с одним адресом и форматом скачиваются один раз: интервал и туннель у них общие, иначе модуль откажет. */
 export function saveList(d: Draft, edited: RuleSet): Draft {
 	const set = { ...edited, url: edited.url.trim() };
@@ -294,28 +286,6 @@ export function setCache(d: Draft, on: boolean, base: Model): Draft {
 	return patch(d, { ruleCacheDir: on ? (d.model.ruleCacheDir ?? base.ruleCacheDir ?? CACHE_DIR) : null });
 }
 
-export function dnsFromText(text: string): string[] {
-	const tokens = text.split(/[\s,;]+/).filter(Boolean);
-	// Адрес IPv6 в URL — в скобках.
-	return tokens.map((t) => (t.includes('://') ? t : `udp://${isIPv6Entry(t) ? `[${t}]` : t}`));
-}
-
-export function dnsToText(servers: string[]): string {
-	return servers.map((s) => s.replace(/^udp:\/\/(.+)$/, '$1').replace(/^\[([^\]]+)\]$/, '$1')).join(', ');
-}
-
-const ENCRYPTED = ['https://', 'tls://', 'h3://'];
-
-/**
- * Есть ли сервер, ответы которого провайдер может подменить. Хватает одного: движок спрашивает серверы разом и берёт
- * первый ответ (BEHAVIOR.md, B67), а подмена приходит раньше настоящего.
- */
-export function plainDns(servers: string[]): boolean {
-	// Набрано только начало: `ht`, `https:/` — о каком сервере речь, ещё не видно.
-	const begun = (s: string) => ENCRYPTED.some((start) => start.startsWith(s.slice('udp://'.length)));
-	return servers.some((s) => /^(udp|tcp):/.test(s) && !begun(s));
-}
-
 /** Подсказки до отправки; остальное называет модуль (`details.field`). */
 export function problems(m: Model): { place: Place; kind: ProblemKind }[] {
 	const found: { place: Place; kind: ProblemKind }[] = [];
@@ -334,13 +304,13 @@ export function problems(m: Model): { place: Place; kind: ProblemKind }[] {
 			found.push({ place: { section: 'lists', index, field: 'updateInterval' }, kind: 'shortInterval' });
 		}
 	});
-	if (m.dnsServers.length === 0) found.push({ place: { section: 'advanced', field: 'dnsServers' }, kind: 'noDns' });
+	if (m.dnsServers.length === 0) found.push({ place: { section: 'settings', field: 'dnsServers' }, kind: 'noDns' });
 	// Имя для TLS движок берёт из URL вместе со скобками, и с таким именем не соединяется (BEHAVIOR.md, B67).
 	if (m.dnsServers.some((s) => /^(https|tls|h3):\/\/[^/?#]*\[/.test(s))) {
-		found.push({ place: { section: 'advanced', field: 'dnsServers' }, kind: 'dnsIpv6' });
+		found.push({ place: { section: 'settings', field: 'dnsServers' }, kind: 'dnsIpv6' });
 	}
 	// Выключенные диапазоны модуль не читает.
-	if (m.fakeIp.enabled && m.fakeIp.ipv4Range === '') found.push({ place: { section: 'advanced', field: 'fakeIp.ipv4Range' }, kind: 'noPool' });
+	if (m.fakeIp.enabled && m.fakeIp.ipv4Range === '') found.push({ place: { section: 'settings', field: 'fakeIp.ipv4Range' }, kind: 'noPool' });
 	return found;
 }
 
@@ -362,7 +332,7 @@ const ROWS: Record<string, Place['section']> = { rules: 'rules', groups: 'groups
 /** Место из `details.field` модуля. Номер — в отправленной модели, то есть строка черновика на миг отправки. */
 export function fieldPlace(field: string | undefined): Place {
 	const [, list, index, own] = /^(rules|groups|ruleSets|rewrites)\[(\d+)\](?:\.(\w+))?$/.exec(field ?? '') ?? [];
-	if (list === 'rewrites') return { section: 'advanced', index: Number(index), field: own ? `rewrites.${own}` : 'rewrites' };
+	if (list === 'rewrites') return { section: 'settings', index: Number(index), field: own ? `rewrites.${own}` : 'rewrites' };
 	if (list) return { section: ROWS[list], index: Number(index), ...(own ? { field: own } : {}) };
 	switch (field) {
 		case 'fallback':
@@ -371,7 +341,7 @@ export function fieldPlace(field: string | undefined): Place {
 		case 'fakeIp.ipv4Range':
 		case 'fakeIp.ipv6Range':
 		case 'ruleCacheDir':
-			return { section: 'advanced', field };
+			return { section: 'settings', field };
 		default:
 			return { section: 'model' };
 	}

@@ -11,6 +11,8 @@ export interface CatalogItem {
 	id: string;
 	name: { ru: string; en: string };
 	category: 'social' | 'media' | 'ai' | 'developer' | 'cloud' | 'gaming' | 'restricted' | 'ads';
+	/** Имя значка (`EntityIcon`). */
+	icon: string;
 	notice?: { ru: string; en: string };
 	/** Наборы, которые целиком входят в этот. */
 	covers?: string[];

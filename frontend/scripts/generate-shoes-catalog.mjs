@@ -20,6 +20,18 @@ const CATEGORIES = ['ads', 'ai', 'cloud', 'developer', 'gaming', 'media', 'restr
 /** В 2.x это одна рубрика `block`, хотя блокируют из неё только рекламу. */
 const CATEGORY = { ads: 'ads', porn: 'restricted', rkn: 'restricted', 'unavailable-in-russia': 'restricted' };
 
+/** Значок (EntityIcon), если в 2.x он не знак сервиса. У остальных — `iconSlug` как есть. */
+const ICONS = {
+	'lucide-sparkles': 'bot',
+	'lucide-circle-slash': 'ban',
+	'lucide-lock': 'lock',
+	'lucide-globe-lock': 'lock',
+	rkn: 'lock',
+	'lucide-briefcase-business': 'briefcase',
+	'lucide-gamepad-2': 'game',
+	'lucide-film': 'video',
+};
+
 /** Название, если в каталоге 2.x оно не имя собственное. */
 const NAMES = {
 	ads: { ru: 'Реклама и трекеры', en: 'Ads and trackers' },
@@ -81,11 +93,14 @@ const items = presets.map((p) => {
 	if (!CATEGORIES.includes(category)) fail(`${p.id}: рубрики ${category} на экране нет`);
 	if (!NAMES[p.id] && /[^\x20-\x7e]/.test(p.name)) fail(`${p.id}: нет перевода названия «${p.name}»`);
 	if (p.notice && NOTICES[p.id] === undefined) fail(`${p.id}: нет своего пояснения вместо «${p.notice}»`);
+	const icon = ICONS[p.iconSlug] ?? p.iconSlug;
+	if (!/^[a-z0-9]+$/.test(icon ?? '')) fail(`${p.id}: значка ${icon} на экране нет`);
 	const covers = (p.covers ?? []).filter((id) => ids.has(id));
 	return {
 		id: p.id,
 		name: NAMES[p.id] ?? { ru: p.name, en: p.name },
 		category,
+		icon,
 		...(NOTICES[p.id] ? { notice: NOTICES[p.id] } : {}),
 		...(covers.length > 0 ? { covers } : {}),
 		url,

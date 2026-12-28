@@ -166,6 +166,32 @@ async fn b42_bad_title_is_refused() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
+// B41, B42: an icon goes through `PUT` and back; a wrong one is refused at its
+// group, and the file keeps the one before.
+#[tokio::test]
+async fn b42_an_icon_is_given_back_and_a_bad_one_is_refused() {
+    let h = H::new().await;
+    let m = h.started().await;
+    let mut model = one_list();
+    model["groups"] = json!([{"tag": "a", "kind": "selector", "members": ["t-aaaaaa"]},
+                             {"tag": "b", "icon": "flag-nl", "kind": "selector", "members": ["t-aaaaaa"]}]);
+    assert_eq!(h.put_model(&model).await.0, 204);
+    model["groups"][1]["icon"] = json!("Flag NL");
+    let (status, body) = h.put_model(&model).await;
+    assert_eq!(
+        (status, &body["code"], &body["details"]),
+        (
+            400,
+            &json!("shoes.invalid_model"),
+            &json!({"field": "groups[1].icon"})
+        )
+    );
+    let read = h.get("model").await.1;
+    assert_eq!(read["groups"][0].get("icon"), None);
+    assert_eq!(read["groups"][1]["icon"], "flag-nl");
+    assert_eq!(m.stop().await, exit::OK);
+}
+
 // B42: a refusal names the place in the model, one row for each of them; the
 // page finds the field by it. What `shoes check` refuses has no place.
 #[tokio::test]

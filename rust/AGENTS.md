@@ -44,8 +44,8 @@ rust/
   crates/awgm-mod-mcp/   MCP module: wired to the core, settings and key API; request admission and
                          tool catalogue are not served yet (no MCP transport)
   crates/awgm-mod-shoes/     `shoes` engine module: model, TUN interface and routes, runs the `shoes`
-                             executor; page `/engine/shoes`: state, rules, groups, lists with ready
-                             sets, advanced settings
+                             executor; page `/engine/shoes`: state, tabs for rules, groups (with icons),
+                             lists with ready sets, settings
 frontend/src/routes/(m-<name>)/, frontend/src/lib/modules/<name>/   module pages (MODULES.md §6)
 scripts/build-rust.sh    cross build (repository root)
 scripts/pack-modules.sh  release module archives (MODULES.md §7); test: scripts/pack-modules.test.sh

@@ -3,6 +3,7 @@
 	import { m } from '$lib/i18n';
 	import { Button } from '$lib/components/ui';
 	import Plate from '$lib/components/ui/Plate.svelte';
+	import RouterCommand from '$lib/components/ui/RouterCommand.svelte';
 	import type { ComponentsState } from './componentsState.svelte';
 	import { FIRC } from './replace';
 
@@ -18,7 +19,7 @@
 		<b>{m.components_firc_off_title()}</b>
 		<p>{m.components_firc_off_text()}</p>
 		<p>{m.components_firc_off_alone()}</p>
-		<code>rm /opt/etc/firc/disabled && /opt/etc/init.d/S99firc start</code>
+		<RouterCommand command="rm /opt/etc/firc/disabled && /opt/etc/init.d/S99firc start" />
 		<div class="kv-links"><Button variant="link" onclick={() => (components.swap = null)}>{m.common_hide()}</Button></div>
 	</Plate>
 {/if}
@@ -26,13 +27,5 @@
 <style>
 	p {
 		margin: 6px 0 0;
-	}
-
-	code {
-		display: block;
-		margin-top: 6px;
-		font-size: 13px;
-		overflow-wrap: anywhere;
-		user-select: all;
 	}
 </style>

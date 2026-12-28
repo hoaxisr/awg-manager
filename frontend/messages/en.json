@@ -494,6 +494,8 @@
 	"common_retry": "Retry",
 	"common_add": "Add",
 	"common_copied": "Copied",
+	"common_nothing_found": "Nothing found",
+	"common_address": "Address",
 	"protocols_host_preset_label": "I1 domain pool",
 	"protocols_host_preset_default": "Default",
 	"protocols_host_preset_default_desc": "Built-in protocol domains",
@@ -587,6 +589,80 @@
 	"editor_discard_title": "Discard changes?",
 	"editor_discard_message": "Your edits will not be saved.",
 	"editor_discard_confirm": "Discard changes",
+	"dns_bad_address": "Check the address of the DNS server",
+	"dns_bad_ipv6": "Encrypted DNS with an IPv6 address is not supported. Enter an IPv4 address",
+	"dns_servers": "DNS servers",
+	"dns_desc": "The engine learns the addresses of sites from them.",
+	"dns_way": "How to ask",
+	"dns_way_hint": "DoH goes inside HTTPS, DoT inside TLS. Either way the provider neither sees nor forges the answers.",
+	"dns_way_doh": "DoH",
+	"dns_way_dot": "DoT",
+	"dns_way_doh3": "DoH3",
+	"dns_way_udp": "Plain, UDP",
+	"dns_way_tcp": "Plain, TCP",
+	"dns_quad9": "does not open dangerous sites",
+	"dns_adguard": "removes ads",
+	"dns_yandex": "Yandex",
+	"dns_enough": "The first answer is used, so two are usually enough.",
+	"dns_own": "Your own servers",
+	"dns_own_add": "Add your own",
+	"dns_own_title": "Your own DNS server",
+	"dns_new": "New DNS server",
+	"dns_address_hint": "For example, 9.9.9.9 or dns.example.com. A whole address works too: https://…",
+	"dns_named": "The engine asks the router itself for the address of a name. If the router asks the engine, the name will not be found: enter an IP address",
+	"dns_bad_way": "This kind of server is not supported. Choose one from the list",
+	"dns_known": "This server is already there",
+	"dns_plain": "Plain DNS: the provider can forge its answers, and blocked sites will not open then",
+	"icon_pick": "Choose an icon",
+	"icons_search": "Find an icon",
+	"icons_marks": "Signs",
+	"icons_services": "Services",
+	"icons_countries": "Countries",
+	"icon_video": "Video",
+	"icon_zap": "Speed",
+	"icon_shield": "Protection",
+	"icon_globe": "World",
+	"icon_bot": "AI",
+	"icon_game": "Games",
+	"icon_chat": "Chat",
+	"icon_home": "Home",
+	"icon_lock": "Lock",
+	"icon_layers": "Group",
+	"icon_youtube": "YouTube",
+	"icon_instagram": "Instagram",
+	"icon_telegram": "Telegram",
+	"icon_discord": "Discord",
+	"icon_tiktok": "TikTok",
+	"icon_facebook": "Facebook",
+	"icon_x": "X (Twitter)",
+	"icon_whatsapp": "WhatsApp",
+	"icon_netflix": "Netflix",
+	"icon_spotify": "Spotify",
+	"icon_twitch": "Twitch",
+	"icon_steam": "Steam",
+	"icon_openai": "OpenAI, ChatGPT",
+	"icon_anthropic": "Anthropic, Claude",
+	"icon_googlegemini": "Gemini",
+	"icon_github": "GitHub",
+	"icon_google": "Google",
+	"icon_apple": "Apple",
+	"icon_flag_nl": "Netherlands",
+	"icon_flag_de": "Germany",
+	"icon_flag_fi": "Finland",
+	"icon_flag_fr": "France",
+	"icon_flag_pl": "Poland",
+	"icon_flag_it": "Italy",
+	"icon_flag_se": "Sweden",
+	"icon_flag_no": "Norway",
+	"icon_flag_dk": "Denmark",
+	"icon_flag_ee": "Estonia",
+	"icon_flag_lv": "Latvia",
+	"icon_flag_lt": "Lithuania",
+	"icon_flag_at": "Austria",
+	"icon_flag_ch": "Switzerland",
+	"icon_flag_gb": "United Kingdom",
+	"icon_flag_us": "United States",
+	"icon_flag_ru": "Russia",
 	"m_hello_title": "Note",
 	"m_hello_note_label": "Note",
 	"m_hello_save": "Save",
@@ -632,11 +708,10 @@
 	"m_shoes_field_group": "A group needs at least one tunnel, each of them once",
 	"m_shoes_field_members": "One of the tunnels of the group no longer exists",
 	"m_shoes_field_title": "A name has 1 to 64 characters",
+	"m_shoes_field_icon": "Choose another icon",
 	"m_shoes_field_list": "Check the link: it starts with http:// or https://",
 	"m_shoes_field_via": "The tunnel for downloading no longer exists",
 	"m_shoes_field_interval": "While copies are kept on disk, a list is updated no more than once in 6 hours",
-	"m_shoes_field_dns": "Check the address of the DNS server",
-	"m_shoes_field_dns_ipv6": "Encrypted DNS with an IPv6 address is not supported. Enter an IPv4 address",
 	"m_shoes_field_pool": "Check the address range",
 	"m_shoes_field_rewrite": "Check the name: it is not valid, has no address or conflicts with a name above",
 	"m_shoes_field_cache": "Copies of the lists cannot be kept there",
@@ -662,7 +737,7 @@
 	"m_shoes_state_not_started": "The engine is not running",
 	"m_shoes_busy_title": "{name} controls the routes now.",
 	"m_shoes_busy_text": "They cannot work together. Turn {name} off, and routing can be turned on.",
-	"m_shoes_busy_open": "Open FIRC",
+	"m_shoes_busy_firc": "FIRC runs on its own, without AWG Manager. To turn on routing here, stop it on the router:",
 	"m_shoes_engine_absent": "The engine is not installed",
 	"m_shoes_engine_unsupported": "This version of the engine is not supported",
 	"m_shoes_engine_reinstall": "Reinstall the routing component.",
@@ -718,8 +793,9 @@
 		}
 	],
 	"m_shoes_unrouted_some": "Some addresses go past the tunnel",
-	"m_shoes_dns_title": "Set this DNS server on the router:",
-	"m_shoes_dns_text": "Without it the rules for sites will not work. Router page “Internet safety”, section “DNS configuration”.",
+	"m_shoes_dns_for_router": "DNS server for the router",
+	"m_shoes_dns_where": "Where to set it?",
+	"m_shoes_dns_text": "Router page “Internet safety”, section “DNS configuration”. Without this server the rules for sites will not work.",
 	"m_shoes_dns_copy": "Copy",
 	"m_shoes_dns_remove": "If the router has {dns} set as a DNS server, remove it: without routing it does not answer.",
 	"m_shoes_dns_down": "While routing is not working, the DNS server {dns} does not answer.",
@@ -751,25 +827,10 @@
 	"m_shoes_rule_down": "Rule {rule}: move down",
 	"m_shoes_rule_moved": "This is now rule {rule} of {of}",
 	"m_shoes_quoted": "“{name}”",
-	"m_shoes_rule_lists": [
-		{
-			"declarations": [
-				"input count",
-				"input names",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "List {names}",
-				"countPlural=*": "Lists {names}"
-			}
-		}
-	],
 	"m_shoes_rule_all_quic": "All QUIC",
 	"m_shoes_rule_no_sites": "No sites or addresses",
-	"m_shoes_rest_sites": [
+	"m_shoes_one_site": "Site",
+	"m_shoes_count_sites": [
 		{
 			"declarations": [
 				"input count",
@@ -779,12 +840,12 @@
 				"countPlural"
 			],
 			"match": {
-				"countPlural=one": "{count} more site",
-				"countPlural=*": "{count} more sites"
+				"countPlural=one": "{count} site",
+				"countPlural=*": "{count} sites"
 			}
 		}
 	],
-	"m_shoes_rest_lists": [
+	"m_shoes_count_lists": [
 		{
 			"declarations": [
 				"input count",
@@ -794,12 +855,12 @@
 				"countPlural"
 			],
 			"match": {
-				"countPlural=one": "{count} more list",
-				"countPlural=*": "{count} more lists"
+				"countPlural=one": "{count} list",
+				"countPlural=*": "{count} lists"
 			}
 		}
 	],
-	"m_shoes_rest_nets": [
+	"m_shoes_count_nets": [
 		{
 			"declarations": [
 				"input count",
@@ -809,8 +870,8 @@
 				"countPlural"
 			],
 			"match": {
-				"countPlural=one": "{count} more address",
-				"countPlural=*": "{count} more addresses"
+				"countPlural=one": "{count} address",
+				"countPlural=*": "{count} addresses"
 			}
 		}
 	],
@@ -829,7 +890,6 @@
 			}
 		}
 	],
-	"m_shoes_rest_list_content": "addresses and sites from the list",
 	"m_shoes_mark_quic": "QUIC only",
 	"m_shoes_mark_sources": "the condition on devices was not set here",
 	"m_shoes_target_direct": "Directly",
@@ -841,7 +901,6 @@
 	"m_shoes_target_starting": "{name} (connecting)",
 	"m_shoes_target_failed": "{name} (not working)",
 	"m_shoes_target_deleted": "{name} (deleted)",
-	"m_shoes_target_now": "now “{name}”",
 	"m_shoes_tunnel_stopped": "the tunnel is stopped",
 	"m_shoes_tunnel_stopped_sites": "the tunnel is stopped, sites will not open",
 	"m_shoes_tunnel_starting": "the tunnel is connecting",
@@ -854,7 +913,7 @@
 	"m_shoes_place_rule": "Rule {rule}",
 	"m_shoes_place_group": "Group “{title}”",
 	"m_shoes_place_list": "List “{title}”",
-	"m_shoes_place_advanced": "Advanced settings",
+	"m_shoes_settings_title": "Settings",
 	"m_shoes_conflict": "The settings were changed in another window or by a program",
 	"m_shoes_conflict_take": "Take the new ones",
 	"m_shoes_conflict_force": "Save mine over them",
@@ -882,12 +941,10 @@
 	"m_shoes_name": "Name",
 	"m_shoes_group_title": "Tunnel group",
 	"m_shoes_group_new": "New group",
-	"m_shoes_groups_title": "Tunnel groups",
 	"m_shoes_groups_desc": "Several tunnels under one name. A group can be chosen in a rule.",
 	"m_shoes_group_add": "Add a group",
-	"m_shoes_col_group": "Group",
+	"m_shoes_group_edit": "Edit the group “{title}”",
 	"m_shoes_col_kind": "How it chooses",
-	"m_shoes_col_now": "Now",
 	"m_shoes_kind_selector": "By hand",
 	"m_shoes_kind_url_test": "With the lowest delay",
 	"m_shoes_kind_fallback": "Backup",
@@ -896,8 +953,6 @@
 	"m_shoes_kind_fallback_hint": "The first working one in order",
 	"m_shoes_member_up": "{name}: up",
 	"m_shoes_member_down": "{name}: down",
-	"m_shoes_change": "Change",
-	"m_shoes_change_in": "Change the tunnel of the group “{title}”",
 	"m_shoes_rules_numbered": [
 		{
 			"declarations": [
@@ -922,29 +977,12 @@
 	"m_shoes_list_new": "New list",
 	"m_shoes_col_list": "List",
 	"m_shoes_col_interval": "Update",
-	"m_shoes_col_state": "State",
 	"m_shoes_interval_6h": "Every 6 hours",
 	"m_shoes_interval_12h": "Every 12 hours",
 	"m_shoes_interval_1d": "Once a day",
 	"m_shoes_interval_7d": "Once a week",
-	"m_shoes_list_direct": "directly",
 	"m_shoes_list_through": "through “{name}”",
 	"m_shoes_list_loaded": "Downloaded",
-	"m_shoes_list_loaded_ranges": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Downloaded · {count} address",
-				"countPlural=*": "Downloaded · {count} addresses"
-			}
-		}
-	],
 	"m_shoes_list_failed": "Not downloaded",
 	"m_shoes_list_unused": "Not used",
 	"m_shoes_list_too_big": "Too large: its addresses go past the tunnel",
@@ -976,12 +1014,9 @@
 	],
 	"m_shoes_list_via": "Download through",
 	"m_shoes_col_name": "Name",
-	"m_shoes_col_address": "Address",
-	"m_shoes_dns_section": "DNS",
-	"m_shoes_dns_servers": "DNS servers",
-	"m_shoes_dns_plain": "An address with udp://, tcp:// or no prefix is plain DNS. The provider can forge its answers, and blocked sites will not open then.",
 	"m_shoes_suppress_https": "Do not answer queries for HTTPS records",
 	"m_shoes_rewrites_title": "Your own DNS answers",
+	"m_shoes_rewrites_desc": "Which address to give for a name instead of the real one.",
 	"m_shoes_rewrite_add": "Add a name",
 	"m_shoes_rewrite_title": "Your own DNS answer",
 	"m_shoes_rewrite_new": "New name",
@@ -993,12 +1028,12 @@
 	"m_shoes_pools_title": "Service addresses",
 	"m_shoes_pools_desc": "Sites from the rules get them. Change them only if your network uses them.",
 	"m_shoes_copies_title": "Keeping lists",
-	"m_shoes_copies": "Keep copies on the disk to start without the internet",
+	"m_shoes_copies_desc": "With copies routing starts even without the internet.",
+	"m_shoes_copies": "Keep copies on the disk",
 	"m_shoes_list_from_sets": "Add from ready ones",
 	"m_shoes_list_from_link": "Add from a link",
 	"m_shoes_sets_title": "Ready sets",
 	"m_shoes_sets_search": "Find a set",
-	"m_shoes_sets_none": "Nothing found",
 	"m_shoes_sets_covered": "Part of “{title}”",
 	"m_shoes_sets_there": "This list is already there, its settings will not change",
 	"m_shoes_sets_social": "Social networks and messengers",
@@ -1480,7 +1515,6 @@
 	"extaccess_col_port": "Port",
 	"extaccess_col_component": "Component",
 	"extaccess_col_state": "State",
-	"extaccess_col_address": "Address",
 	"extaccess_col_target": "Leads to",
 	"extaccess_col_from": "Access",
 	"extaccess_from_internet": "From the internet",

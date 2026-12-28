@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, waitFor } from '@testing-library/svelte';
+import { goto } from '$app/navigation';
 import { page } from '$app/stores';
 import type { Writable } from 'svelte/store';
 import { tabMemoryKey, readTabMemory, writeTabMemory } from './tab-memory';
@@ -17,6 +18,7 @@ const location = page as unknown as Writable<{ url: URL; route: { id: string } }
 
 beforeEach(() => {
     localStorage.clear();
+    vi.mocked(goto).mockClear();
     location.set({ url: new URL('http://localhost/routing'), route: { id: '/routing' } });
 });
 
@@ -76,6 +78,24 @@ describe('tab memory across sections', () => {
         await waitFor(() => expect(view.getByTestId('active').textContent).toBe('second'));
         location.set({ url: new URL('http://localhost/routing'), route: { id: '/routing' } });
         await waitFor(() => expect(view.getByTestId('active').textContent).toBe('first'));
+    });
+
+    it('an unknown tab in the address gives way to the open one, in the same history entry', async () => {
+        location.set({ url: new URL('http://localhost/routing?tab=removed&policy=1'), route: { id: '/routing' } });
+        const view = render(Host, { tabs });
+        const options = { replaceState: true, keepFocus: true, noScroll: true };
+        await waitFor(() => expect(vi.mocked(goto).mock.calls).toEqual([['/routing?policy=1', options]]));
+        expect(view.getByTestId('active').textContent).toBe('first');
+    });
+
+    it('a tab from the address may appear until the page knows its tabs', async () => {
+        location.set({ url: new URL('http://localhost/routing?tab=second'), route: { id: '/routing' } });
+        const view = render(Host, { tabs: [tabs[0]], ready: false });
+        await Promise.resolve();
+        expect(goto).not.toHaveBeenCalled();
+        await view.rerender({ tabs, ready: true });
+        await waitFor(() => expect(view.getByTestId('active').textContent).toBe('second'));
+        expect(goto).not.toHaveBeenCalled();
     });
 
     it('persists an accepted user click', async () => {

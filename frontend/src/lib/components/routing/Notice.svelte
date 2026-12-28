@@ -3,23 +3,27 @@
 	import type { Snippet } from 'svelte';
 	import { m } from '$lib/i18n';
 	import Plate from '$lib/components/ui/Plate.svelte';
+	import RouterCommand from '$lib/components/ui/RouterCommand.svelte';
 
 	interface Props {
 		tone?: 'info' | 'warn' | 'error';
 		text?: string;
+		/** Что выполнить на роутере: под пояснением. */
+		command?: string;
 		details?: string | null;
 		/** Первая строка. */
 		children: Snippet;
 		actions?: Snippet;
 	}
 
-	let { tone = 'info', text = '', details = null, children, actions }: Props = $props();
+	let { tone = 'info', text = '', command, details = null, children, actions }: Props = $props();
 </script>
 
 <Plate {tone} role={tone === 'error' ? 'alert' : undefined} class="notice">
 	<div class="body">
 		<div>{@render children()}</div>
 		{#if text}<p>{text}</p>{/if}
+		{#if command}<RouterCommand {command} />{/if}
 		{#if details}
 			<details>
 				<summary>{m.failure_details()}</summary>

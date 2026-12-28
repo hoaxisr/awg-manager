@@ -1,14 +1,12 @@
 // Вид экрана маршрутизации — чистые функции от снимков состояния, модели, узлов движка и туннелей ядра.
 // Слов здесь нет: виды и числа, слова — в компонентах.
 import type { CoreTunnel, Group, Model, Nodes, Rule, RuleSet, ShoesState, Target } from './api';
+import { ruleIcons } from './icons';
 import { listUsers, noTarget, type Draft } from './model';
 
 export type Mode = 'off' | 'busy' | 'starting' | 'on' | 'failed' | 'noEngine';
 
 export type TunnelUse = 'ok' | 'starting' | 'stopped' | 'failed' | 'deleted' | 'unknown';
-
-/** Что осталось за показанным: ещё сайты, списки, адреса; `more` — условия разного вида; `listContent` — показан только список. */
-export type RestKind = 'none' | 'sites' | 'lists' | 'nets' | 'more' | 'listContent';
 
 export interface TunnelView {
 	kind: 'tunnel';
@@ -21,14 +19,17 @@ export interface TunnelView {
 export type TargetView =
 	| { kind: 'direct' | 'block' | 'none' }
 	| TunnelView
-	| { kind: 'group'; tag: string; title: string; now: TunnelView | null; live: boolean };
+	| { kind: 'group'; tag: string; title: string; icon?: string; now: TunnelView | null; live: boolean };
 
 export interface RuleRow {
 	/** Что в `what`: имена сайтов, названия списков или адреса; `none` — таких условий нет. */
 	whatKind: 'sites' | 'lists' | 'nets' | 'none';
 	what: string[];
-	rest: RestKind;
-	restCount: number;
+	/** Сколько условий этого вида всего: в `what` — первые. */
+	count: number;
+	/** Сколько условий другого вида. */
+	others: number;
+	icons: string[];
 	marks: ('quic' | 'sources')[];
 	target: TargetView;
 }
@@ -95,7 +96,7 @@ export function titleOf(x: { tag: string; title?: string }): string {
 /** Движок не отвечает — прежний ответ о его узлах устарел. */
 const answering = (s: ShoesState | null, nodes: Nodes | null) => (s?.ready === false ? null : nodes);
 
-function tunnelView(id: string, s: ShoesState | null, nodes: Nodes | null, tunnels: CoreTunnel[] | null): TunnelView {
+export function tunnelView(id: string, s: ShoesState | null, nodes: Nodes | null, tunnels: CoreTunnel[] | null): TunnelView {
 	const delayMs = answering(s, nodes)?.tunnels.find((t) => t.id === id)?.delayMs ?? null;
 	return { kind: 'tunnel', id, name: tunnelName(id, tunnels), use: tunnelUse(id, s, tunnels), delayMs };
 }
@@ -116,12 +117,14 @@ export function targetView(
 		kind: 'group',
 		tag: t.group,
 		title: group ? titleOf(group) : t.group,
+		icon: group?.icon,
 		now: tunnel === null ? null : tunnelView(tunnel, s, nodes, tunnels),
 		live,
 	};
 }
 
-const SHOWN = 2;
+/** Столько имён помещается в строке правила. */
+const SHOWN = 3;
 
 export function ruleRow(
 	r: Rule,
@@ -140,15 +143,15 @@ export function ruleRow(
 	const marks: RuleRow['marks'] = [];
 	if (r.quic) marks.push('quic');
 	if (r.sources.length > 0) marks.push('sources');
-	const target = targetView(r.target, m, s, nodes, tunnels);
-	if (!first) return { whatKind: 'none', what: [], rest: 'none', restCount: 0, marks, target };
-
-	const restCount = [first, ...others].reduce((n, c) => n + c.values.length, 0) - Math.min(first.values.length, SHOWN);
-	let rest: RestKind = 'none';
-	if (others.length > 0) rest = 'more';
-	else if (restCount > 0) rest = first.kind;
-	else if (first.kind === 'lists') rest = 'listContent';
-	return { whatKind: first.kind, what: first.values.slice(0, SHOWN), rest, restCount, marks, target };
+	return {
+		whatKind: first?.kind ?? 'none',
+		what: first?.values.slice(0, SHOWN) ?? [],
+		count: first?.values.length ?? 0,
+		others: others.reduce((n, c) => n + c.values.length, 0),
+		icons: ruleIcons(r, m),
+		marks,
+		target: targetView(r.target, m, s, nodes, tunnels),
+	};
 }
 
 /**

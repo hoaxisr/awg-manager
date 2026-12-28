@@ -22,6 +22,8 @@ export interface Rule {
 export interface Group {
 	tag: string;
 	title?: string;
+	/** Имя значка (`EntityIcon`); движок о нём не знает. */
+	icon?: string;
 	kind: 'selector' | 'urlTest' | 'fallback';
 	members: string[];
 }

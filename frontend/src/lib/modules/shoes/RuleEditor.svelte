@@ -5,9 +5,9 @@
 	import { PageHeader } from '$lib/components/layout';
 	import { BackLink, Button, Checkbox, Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
+	import Notice from '$lib/components/routing/Notice.svelte';
 	import type { CoreTunnel, Model, Rule, ShoesState } from './api';
 	import { edited, emptyRule, newRule, noTarget, parseNets, parseSites } from './model';
-	import Notice from './Notice.svelte';
 	import TargetSelect from './TargetSelect.svelte';
 	import { titleOf } from './view';
 	import { fieldErrors } from './words';

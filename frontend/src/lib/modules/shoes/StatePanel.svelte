@@ -1,13 +1,15 @@
 <script lang="ts">
 	// Выключатель, состояние маршрутизации и всё, что о ней стоит знать до правил.
 	import { m } from '$lib/i18n';
-	import { Badge, Button, Toggle } from '$lib/components/ui';
+	import { Copy } from 'lucide-svelte';
+	import { Button, IconButton } from '$lib/components/ui';
 	import { copyNotify } from '$lib/utils/copyNotify';
 	import { ApiError } from '$lib/api/core';
+	import EngineBar from '$lib/components/routing/EngineBar.svelte';
+	import Notice from '$lib/components/routing/Notice.svelte';
 	import type { ShoesState } from './api';
 	import { errorText, holderName, lastErrorView, routesErrorText } from './errors';
 	import type { Draft } from './model';
-	import Notice from './Notice.svelte';
 	import { mode, warnings } from './view';
 
 	interface Props {
@@ -22,11 +24,17 @@
 		/** Отказ последнего нажатия: `on` — включали. */
 		error: { on: boolean; error: unknown } | null;
 		ontoggle: (on: boolean) => void;
+		/** Прочитать состояние заново: об остановке FIRC с консоли панель сама не узнаёт. */
+		onrecheck: () => void;
 		/** Открыть настройки списка; без него кнопки нет. */
 		onopenlist?: (tag: string, focus: 'via') => void;
 	}
 
-	let { state: s, draft, noRules = false, titleOf, tunnelName, busy, error, ontoggle, onopenlist }: Props = $props();
+	let { state: s, draft, noRules = false, titleOf, tunnelName, busy, error, ontoggle, onrecheck, onopenlist }: Props = $props();
+
+	const id = $props.id();
+	/** Показано, где в роутере указать DNS. */
+	let where = $state(false);
 
 	/** Столько адресов называем сами, остальные — числом. */
 	const SHOWN = 10;
@@ -35,9 +43,18 @@
 	const held = $derived(s.right.held);
 	/** Чужой держатель — другой движок ядра или служба вне его; вторая здесь одна — FIRC. */
 	const holder = $derived(holderName(s.right.lock ?? s.right.holder ?? ''));
-	const firc = $derived(s.right.lock !== null || s.right.holder === 'firc');
+	const outside = $derived(s.right.lock !== null);
+	/** Файл — первым: пока его нет, скрипт FIRC может запустить движок снова, и он вернётся с перезапуском роутера. */
+	const STOP_FIRC = 'touch /opt/etc/firc/disabled && /opt/etc/init.d/S99firc stop';
 	// Выключить можно всегда: без движка адреса из правил остаются закрыты.
 	const locked = $derived(busy || (!held && (view === 'noEngine' || view === 'busy')));
+
+	const badge = $derived.by(() => {
+		if (!held) return undefined;
+		if (view === 'on') return { state: 'ok', text: m.m_shoes_state_working() } as const;
+		if (view === 'starting') return { state: 'off', text: m.m_shoes_state_starting() } as const;
+		return { state: 'err', text: m.m_shoes_state_broken() } as const;
+	});
 
 	const refusal = $derived.by(() => {
 		if (!error) return null;
@@ -51,6 +68,10 @@
 		if (refusal && refusal.code === code) return null;
 		return lastErrorView(s, titleOf, tunnelName);
 	});
+	// Движок не отвечает — и DNS по этому адресу не отвечает: советовать его нельзя, а прописанный пора убрать.
+	// Не запустился — его сейчас чинят и запустят снова: убирать рано. Занято другим движком — молчим: по тому же
+	// адресу может отвечать он.
+	const answers = $derived(view === 'on' || view === 'starting');
 	const failure = $derived(view === 'failed' && !last && !refusal ? { text: m.m_shoes_state_not_started(), details: '' } : last);
 
 	// Запускается — повторять нечего; занято или без движка — включение только откажет.
@@ -61,8 +82,8 @@
 	const unroutedRules = $derived(warned ? [...warned.unroutedByRow.keys()].sort((a, b) => a - b).map((row) => row + 1) : []);
 </script>
 
-{#snippet openFirc()}
-	<Button size="md" href="/routing?tab=firc">{m.m_shoes_busy_open()}</Button>
+{#snippet recheck()}
+	<Button size="md" onclick={onrecheck}>{m.common_check()}</Button>
 {/snippet}
 
 {#snippet repair()}
@@ -76,31 +97,36 @@
 	{/if}
 {/snippet}
 
-<div class="top" role="status">
-	<Toggle
-		size="sm"
-		spinner="overlay"
-		controlled
-		checked={held}
-		loading={busy}
-		disabled={locked}
-		ariaLabel={m.nav_item_engine()}
-		onchange={ontoggle}
-	/>
-	<b>{held ? m.m_shoes_state_on() : m.m_shoes_state_off()}</b>
-	{#if held}
-		{#if view === 'on'}
-			<Badge state="ok">{m.m_shoes_state_working()}</Badge>
-		{:else if view === 'starting'}
-			<Badge state="off">{m.m_shoes_state_starting()}</Badge>
-		{:else}
-			<Badge state="err">{m.m_shoes_state_broken()}</Badge>
-		{/if}
+<EngineBar
+	on={held}
+	title={held ? m.m_shoes_state_on() : m.m_shoes_state_off()}
+	label={m.nav_item_engine()}
+	{badge}
+	{busy}
+	{locked}
+	{ontoggle}
+>
+	{#if answers}
+		<div class="dns">
+			<span>{m.m_shoes_dns_for_router()} <b>{s.clientDns}</b></span>
+			<IconButton size="md" ariaLabel={m.m_shoes_dns_copy()} title={m.m_shoes_dns_copy()} onclick={() => copyNotify(s.clientDns)}>
+				<Copy aria-hidden="true" />
+			</IconButton>
+			<Button variant="link" ariaExpanded={where} ariaControls={id} onclick={() => (where = !where)}>{m.m_shoes_dns_where()}</Button>
+		</div>
 	{/if}
-</div>
+</EngineBar>
+{#if answers}
+	<div {id} hidden={!where}><Notice>{m.m_shoes_dns_text()}</Notice></div>
+{/if}
 
 {#if view === 'busy'}
-	<Notice tone="warn" text={m.m_shoes_busy_text({ name: holder })} actions={firc ? openFirc : undefined}>
+	<Notice
+		tone="warn"
+		text={outside ? m.m_shoes_busy_firc() : m.m_shoes_busy_text({ name: holder })}
+		command={outside ? STOP_FIRC : undefined}
+		actions={outside ? recheck : undefined}
+	>
 		{m.m_shoes_busy_title({ name: holder })}
 	</Notice>
 {:else if view === 'noEngine'}
@@ -158,15 +184,7 @@
 	<Notice tone="warn">{m.m_shoes_unrouted_rules({ count: unroutedRules.length, rules: unroutedRules.join(', ') })}</Notice>
 {/if}
 
-<!-- Движок не отвечает — и DNS по этому адресу не отвечает: советовать его нельзя, а прописанный пора убрать.
-     Не запустился — его сейчас чинят и запустят снова: убирать рано. Занято другим движком — молчим: по тому же
-     адресу может отвечать он. -->
-{#if view === 'on' || view === 'starting'}
-	<Notice text={m.m_shoes_dns_text()}>
-		{m.m_shoes_dns_title()} <b>{s.clientDns}</b>
-		<Button variant="link" onclick={() => copyNotify(s.clientDns)}>{m.m_shoes_dns_copy()}</Button>
-	</Notice>
-{:else if view !== 'busy' && !noRules}
+{#if !answers && view !== 'busy' && !noRules}
 	<p class="line kv-muted">
 		{view === 'failed' ? m.m_shoes_dns_down({ dns: s.clientDns }) : m.m_shoes_dns_remove({ dns: s.clientDns })}
 	</p>
@@ -178,12 +196,17 @@
 {/if}
 
 <style>
-	.top {
+	.dns {
 		display: flex;
 		align-items: center;
 		flex-wrap: wrap;
-		gap: 12px;
-		font-size: 16px;
+		gap: 0 6px;
+		font-size: 14px;
+		color: var(--color-text-secondary);
+	}
+
+	.dns b {
+		color: var(--color-text-primary);
 	}
 
 	b {

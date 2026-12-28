@@ -31,7 +31,7 @@
 	/** Роутер не прочитан — про имя KeenDNS сказать нечего. */
 	const noDns = $derived(!names.error && !names.keendns.configured);
 	const manual = $derived(panel ? [] : opensPanel(names, addresses));
-	const columns = $derived([m.extaccess_col_address(), m.extaccess_col_state(), '']);
+	const columns = $derived([m.common_address(), m.extaccess_col_state(), '']);
 
 	let ask = $state<'open' | 'disconnect' | null>(null);
 	/** Каждое окно закрывает только себя: ответ на отключение приходит и после того, как открыли другое. */

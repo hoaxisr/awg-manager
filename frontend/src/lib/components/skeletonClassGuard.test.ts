@@ -10,9 +10,9 @@ import { join, resolve } from 'node:path';
 // свой — нет: ловим правило, селектор которого НАЧИНАЕТСЯ с этого класса.
 //
 // Список берётся из CSS Skeleton, а не держится руками. Исключения —
-// btn/badge/card: общие классы app.css (правило 8 CLAUDE.md), их облик
+// btn/badge: общие классы app.css (правило 8 CLAUDE.md), их облик
 // осознанно собран из утилиты и app.css, компоненты их дорабатывают.
-const SHARED = new Set(['btn', 'badge', 'card']);
+const SHARED = new Set(['btn', 'badge']);
 const skeletonCss = readFileSync(resolve(process.cwd(), 'node_modules/@skeletonlabs/skeleton/dist/index.css'), 'utf8');
 const RESERVED = new Set(
 	[...skeletonCss.matchAll(/@utility ([a-zA-Z][\w-]*)\s*\{/g)].map((m) => m[1]).filter((n) => !SHARED.has(n)),
@@ -57,7 +57,7 @@ describe('scoped-стили не определяют классы с имена
 		expect(ownRuleSelectors('<style>/* Не .chip: */ .tag-chip {}</style>')).toEqual([]);
 		expect(ownRuleSelectors('<style>.chip.active {}</style>')).toEqual(['.chip']);
 		expect(ownRuleSelectors('<style>.label { font-size: 12px; }</style>')).toEqual(['.label']);
-		expect(ownRuleSelectors('<style>.field-label {} .btn {} .card.x {}</style>')).toEqual([]);
+		expect(ownRuleSelectors('<style>.field-label {} .btn {} .badge.x {}</style>')).toEqual([]);
 		expect(ownRuleSelectors('<style>h1.label {}</style>')).toEqual(['h1.label']);
 		expect(ownRuleSelectors('<style>.label.label-x {}</style>')).toEqual(['.label']);
 		expect(reservedInMarkup('<span class="a label">x</span><i class:input={on}></i>')).toEqual(['label', 'input']);

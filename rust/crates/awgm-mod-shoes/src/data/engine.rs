@@ -96,7 +96,9 @@ impl Model {
             }
         }
         for (index, group) in self.groups.iter().enumerate() {
-            check_title(group.title.as_deref(), &format!("groups[{index}]"))?;
+            let of = format!("groups[{index}]");
+            check_title(group.title.as_deref(), &of)?;
+            check_icon(group.icon.as_deref(), &of)?;
         }
         let mut rewrites = Vec::new();
         for (index, rewrite) in self.rewrites.iter().enumerate() {

@@ -18,6 +18,7 @@ const titles: Record<string, string> = { ads: 'Реклама' };
 
 function show(state: ShoesState, changes: Record<string, unknown> = {}) {
 	const ontoggle = vi.fn();
+	const onrecheck = vi.fn();
 	const onopenlist = vi.fn();
 	const props = {
 		state,
@@ -27,10 +28,11 @@ function show(state: ShoesState, changes: Record<string, unknown> = {}) {
 		busy: false,
 		error: null,
 		ontoggle,
+		onrecheck,
 		onopenlist,
 		...changes,
 	};
-	return { ontoggle, onopenlist, ...render(StatePanel, { props }) };
+	return { ontoggle, onrecheck, onopenlist, ...render(StatePanel, { props }) };
 }
 const text = () => document.body.textContent!.replace(/\s+/g, ' ');
 const toggle = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Маршрутизация' });
@@ -71,7 +73,7 @@ describe('shoes state panel', () => {
 	it('the DNS hint shows the address of the state and copies it', async () => {
 		h.copy.mockResolvedValue(true);
 		show(shoesState({ clientDns: '172.19.7.2' }));
-		expect(text()).toContain('Укажите в роутере сервер DNS 172.19.7.2');
+		expect(text()).toContain('Сервер DNS для роутера 172.19.7.2');
 		await fireEvent.click(screen.getByRole('button', { name: 'Скопировать' }));
 		expect(h.copy.mock.calls).toEqual([['172.19.7.2']]);
 		await vi.waitFor(() => expect(h.success).toHaveBeenCalledWith(m.common_copied()));
@@ -82,15 +84,26 @@ describe('shoes state panel', () => {
 		cleanup();
 		show(shoesState({ ready: false }));
 		expect(text()).toContain('Запускается');
-		expect(text()).toContain('Укажите в роутере сервер DNS 172.18.0.2');
+		expect(text()).toContain('Сервер DNS для роутера 172.18.0.2');
 		cleanup();
 		// Движок не отвечает — совет оставил бы дом без DNS.
 		show(shoesState({ ready: false, running: false }));
-		expect(text()).not.toContain('Укажите в роутере');
+		expect(text()).not.toContain('Сервер DNS для роутера');
 		cleanup();
 		// Адрес есть и у выключенной маршрутизации, совета по нему нет.
 		show(shoesState({ ready: false, running: false, right: FREE }));
-		expect(text()).not.toContain('Укажите в роутере');
+		expect(text()).not.toContain('Сервер DNS для роутера');
+	});
+
+	it('where to set the DNS is told when asked', async () => {
+		show(shoesState());
+		const ask = screen.getByRole('button', { name: 'Где указать?' });
+		const where = screen.getByText(/Без этого сервера правила по сайтам не сработают/);
+		expect(where).not.toBeVisible();
+		await fireEvent.click(ask);
+		expect(where).toBeVisible();
+		expect(ask).toHaveAttribute('aria-expanded', 'true');
+		expect(document.getElementById(ask.getAttribute('aria-controls')!)).toContainElement(where);
 	});
 
 	it('with routing down the DNS address is to be taken off the router', async () => {
@@ -126,15 +139,21 @@ describe('shoes state panel', () => {
 	});
 
 	it('the toggle is disabled while another module holds the right and while a request is in flight', async () => {
-		const { ontoggle, rerender } = show(shoesState({ right: { ...FREE, holder: 'ibbur' }, running: false, ready: false }));
+		const { ontoggle, onrecheck, rerender } = show(shoesState({ right: { ...FREE, holder: 'ibbur' }, running: false, ready: false }));
 		expect(toggle()).toBeDisabled();
 		expect(text()).toContain('Сейчас маршрутами управляет ibbur.');
-		expect(button('Открыть FIRC')).toBeNull();
+		expect(text()).toContain('Выключите ibbur');
+		expect(text()).not.toContain('S99firc');
+		expect(button('Проверить')).toBeNull();
 
 		// Занято службой вне ядра — ещё до включения.
 		await rerender({ state: shoesState({ right: { ...FREE, lock: 'FIRC' }, running: false, ready: false }) });
 		expect(toggle()).toBeDisabled();
-		expect(screen.getByRole('button', { name: 'Открыть FIRC' })).toHaveAttribute('href', '/routing?tab=firc');
+		expect(text()).toContain('Сейчас маршрутами управляет FIRC.');
+		expect(text()).toContain('FIRC работает сам, без AWG Manager.');
+		expect(screen.getByText('touch /opt/etc/firc/disabled && /opt/etc/init.d/S99firc stop')).toBeInTheDocument();
+		await fireEvent.click(button('Проверить')!);
+		expect(onrecheck).toHaveBeenCalledOnce();
 
 		await rerender({ state: shoesState({ right: FREE, running: false, ready: false }), busy: true });
 		expect(toggle()).toBeDisabled();

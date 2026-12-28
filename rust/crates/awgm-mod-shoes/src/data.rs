@@ -16,7 +16,7 @@ mod net;
 mod routes;
 mod unrouted;
 
-use model::{check_title, list_name};
+use model::{check_icon, check_title, list_name};
 use net::merged;
 use unrouted::{Reason, UNROUTED_SHOWN, Why};
 

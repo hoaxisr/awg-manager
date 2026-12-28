@@ -43,6 +43,37 @@ fn b10_a_title_alone_changes_nothing_for_shoes() {
     );
 }
 
+// B41: a model without an icon reads and gets no key; a name goes back as it
+// came, and shoes is told nothing of it.
+#[test]
+fn b41_an_icon_is_kept_and_not_told_to_shoes() {
+    let mut file = serde_json::to_value(rich()).expect("serializes");
+    assert_eq!(file["groups"][0].get("icon"), None);
+    file["groups"][0]["icon"] = json!("icon-of-the-page");
+    let model: Model = serde_json::from_value(file.clone()).expect("reads");
+    assert_eq!(serde_json::to_value(&model).expect("serializes"), file);
+    let yaml = |model: &Model| render(&build(model, &[]).expect("builds")).expect("renders");
+    assert_eq!(yaml(&model), yaml(&rich()));
+    assert!(!yaml(&model).contains("icon-of-the-page"));
+}
+
+// B42: the letters and the length of an icon, both edges of it.
+#[test]
+fn b42_a_name_of_an_icon() {
+    let with = |icon: &str| {
+        let mut model = rich();
+        model.groups[0].icon = Some(icon.to_owned());
+        build(&model, &[]).map(|_| ())
+    };
+    for good in ["x", "bot", "flag-nl", "2ip", &"a".repeat(32)] {
+        assert_eq!(with(good), Ok(()), "{good}");
+    }
+    for bad in ["", "Bot", "a b", " bot", "a_b", "a/b", "ы", &"a".repeat(33)] {
+        let refused = with(bad).expect_err(bad);
+        assert_eq!(refused.field.as_deref(), Some("groups[0].icon"), "{bad}");
+    }
+}
+
 // B41: a field nobody knows is refused at every level.
 #[test]
 fn b41_unknown_fields_are_refused() {

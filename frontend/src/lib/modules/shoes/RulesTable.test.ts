@@ -17,7 +17,7 @@ const NODES: Nodes = {
 	groups: [{ tag: 'g', kind: 'urlTest', now: 't-1', members: ['t-1', 't-2'] }],
 };
 const M = model({
-	groups: [{ tag: 'g', title: 'Самый быстрый', kind: 'urlTest', members: ['t-1', 't-2'] }],
+	groups: [{ tag: 'g', title: 'Самый быстрый', icon: 'zap', kind: 'urlTest', members: ['t-1', 't-2'] }],
 	ruleSets: [{ tag: 'tg', title: 'Telegram', url: 'https://e.example/tg.srs', format: 'srs', updateInterval: null, via: null }],
 	rules: [
 		rule({ domainSuffixes: ['youtube.com', 'googlevideo.com', 'ytimg.com'], target: { group: 'g' } }),
@@ -53,11 +53,19 @@ function show(m: Model = M, changes: Record<string, unknown> = {}) {
 	return { onmove, onopen, onfallback, ...render(RulesTable, { props }) };
 }
 const bodyRows = () => screen.getAllByRole('row').slice(1);
+/** Что слышно в «что» и «куда»: стрелка между ними — только на вид. */
 const cells = (row: HTMLElement) =>
 	within(row)
 		.getAllByRole('cell')
 		.slice(1, 3)
-		.map((c) => c.textContent!.replace(/\s+/g, ' ').trim());
+		.map((c) => {
+			const heard = c.cloneNode(true) as HTMLElement;
+			for (const x of heard.querySelectorAll('[aria-hidden="true"]')) x.remove();
+			return heard.textContent!.replace(/\s+/g, ' ').trim();
+		});
+/** Точка у направления каждой строки. */
+const dots = () => bodyRows().map((r) => /variant-(\w+)/.exec(r.querySelector('.where .dot .dot')?.className ?? '')?.[1] ?? '');
+const icons = () => bodyRows().map((r) => [...r.querySelectorAll('.what [data-icon]')].map((x) => x.getAttribute('data-icon')));
 const arrow = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
 
 afterEach(cleanup);
@@ -66,13 +74,35 @@ describe('shoes rules table', () => {
 	it('a rule says what goes where and through which tunnel', () => {
 		show();
 		expect(bodyRows().map(cells)).toEqual([
-			['youtube.com, googlevideo.com ещё 1 сайт', 'Куда: Самый быстрый сейчас «Хельсинки», 42 мс'],
-			['Список «Telegram» адреса и сайты из списка', 'Куда: Франкфурт туннель остановлен, сайты не откроются'],
-			['192.0.2.0/24 только QUIC', 'Куда: t-gone туннель удалён'],
+			['youtube.com, googlevideo.com, ytimg.com 3 сайта', 'Куда: Самый быстрый Хельсинки · 42 мс'],
+			['Telegram Список', 'Куда: Франкфурт туннель остановлен, сайты не откроются'],
+			['192.0.2.0/24 Адрес · только QUIC', 'Куда: t-gone туннель удалён'],
 			['Всё остальное', 'Напрямую'],
 		]);
-		expect(document.querySelectorAll('.variant-success')).toHaveLength(1);
-		expect(document.querySelectorAll('.variant-error')).toHaveLength(2);
+		// У работающей группы на месте точки — значок.
+		expect(dots()).toEqual(['', 'error', 'error', '']);
+		expect(icons()).toEqual([['globe'], ['file'], ['globe'], ['globe']]);
+		expect(bodyRows().map((r) => r.querySelector('.where [data-icon]')?.getAttribute('data-icon'))).toEqual(['zap', undefined, undefined, undefined]);
+	});
+
+	it('what is not shown of a rule is counted, in words of its kind', () => {
+		const list = (tag: string) => ({ ...M.ruleSets[0], tag, title: tag });
+		const m = model({
+			ruleSets: ['a', 'b', 'c', 'd'].map(list),
+			rules: [
+				rule({ ruleSets: ['a', 'b', 'c', 'd'], ipCidrs: ['192.0.2.1', '192.0.2.2'] }),
+				rule({ ipCidrs: ['192.0.2.1', '192.0.2.2'] }),
+				rule({ domains: ['x.example'], sources: ['192.168.1.5'] }),
+				rule({ quic: true }),
+			],
+		});
+		show(m, propsOf(m, true));
+		expect(bodyRows().slice(0, 4).map((r) => cells(r)[0])).toEqual([
+			'a, b, c 4 списка · ещё 2 условия',
+			'192.0.2.1, 192.0.2.2 2 адреса',
+			'x.example Сайт · условие по устройству задано не здесь',
+			'Весь QUIC',
+		]);
 	});
 
 	it('a tunnel that is not stopped is not called so', async () => {
@@ -90,13 +120,12 @@ describe('shoes rules table', () => {
 		};
 		const { rerender } = show(m, props);
 		expect(bodyRows().map((r) => cells(r)[1])).toEqual([
-			'Куда: Самый быстрый сейчас «Хельсинки», туннель подключается',
+			'Куда: Самый быстрый Хельсинки · туннель подключается',
 			'Куда: Франкфурт туннель не работает, сайты не откроются',
 			'Куда: t-gone туннель удалён',
 			'Хельсинки (подключается) туннель подключается, сайты пока не откроются',
 		]);
-		expect(document.querySelectorAll('.variant-warning')).toHaveLength(2);
-		expect(document.querySelectorAll('.variant-error')).toHaveLength(2);
+		expect(dots()).toEqual(['warning', 'error', 'error', 'warning']);
 		await fireEvent.click(screen.getByRole('button', { name: 'Всё остальное: Хельсинки (подключается)' }));
 		expect(screen.getByRole('option', { name: 'Франкфурт (не работает)' })).toBeInTheDocument();
 		await rerender({ live: false });
@@ -145,7 +174,7 @@ describe('shoes rules table', () => {
 		await fireEvent.click(arrow('Правило 1: ниже'));
 		await new Promise((r) => setTimeout(r));
 		process.off('unhandledRejection', note);
-		expect(cells(bodyRows()[0])[0]).toBe('foreign.example');
+		expect(cells(bodyRows()[0])[0]).toBe('foreign.example Сайт');
 		expect(errors).toEqual([]);
 
 		// Чужих строк хватает: ошибки не было бы, но сказали бы о чужом правиле.

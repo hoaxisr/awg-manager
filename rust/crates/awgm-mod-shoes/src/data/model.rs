@@ -106,6 +106,9 @@ pub struct GroupModel {
         skip_serializing_if = "Option::is_none"
     )]
     pub title: Option<String>,
+    /// The name of the icon the page shows; shoes is told nothing of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub kind: GroupKindModel,
     pub members: Vec<TunnelId>,
 }
@@ -187,6 +190,19 @@ pub(super) fn check_title(title: Option<&str>, of: &str) -> Result<(), Invalid> 
     Err(Invalid::at(
         format!("{of}.title"),
         "a title is 1-64 characters, none of them a control one",
+    ))
+}
+
+/// The icon of `of`, a place in the model. Which icons there are, the page
+/// knows: it shows a common one for a name it does not have.
+pub(super) fn check_icon(icon: Option<&str>, of: &str) -> Result<(), Invalid> {
+    let known = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    if icon.is_none_or(|i| (1..=32).contains(&i.len()) && i.bytes().all(known)) {
+        return Ok(());
+    }
+    Err(Invalid::at(
+        format!("{of}.icon"),
+        "an icon is 1-32 characters of a-z, 0-9 and -",
     ))
 }
 

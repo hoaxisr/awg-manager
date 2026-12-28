@@ -1,9 +1,13 @@
 <script lang="ts" module>
+	import DnsServerDrawer from '$lib/components/routing/DnsServerDrawer.svelte';
+	import { ownServers } from '$lib/components/routing/dnsServers';
+	import { focusRow } from '$lib/components/routing/focusRow';
 	/** Открытое окно правки. `tag` или `index` `null` — новое. */
 	export type Editing =
 		| { kind: 'group'; tag: string | null }
 		| { kind: 'list'; tag: string | null; focus?: 'via'; added?: (tags: string[]) => void }
 		| { kind: 'rewrite'; index: number | null }
+		| { kind: 'dns'; index: number | null }
 		/** Готовые наборы; `added` — из правила: тогда нужны только списки. */
 		| { kind: 'sets'; added?: (tags: string[]) => void };
 </script>
@@ -15,9 +19,8 @@
 	import CatalogDrawer from './CatalogDrawer.svelte';
 	import GroupDrawer from './GroupDrawer.svelte';
 	import ListDrawer from './ListDrawer.svelte';
-	import { putGroup, putRewrite, removeGroup, removeList, removeRewrite, saveList, type Draft } from './model';
+	import { putDns, putGroup, putRewrite, removeDns, removeGroup, removeList, removeRewrite, saveList, type Draft } from './model';
 	import RewriteDrawer from './RewriteDrawer.svelte';
-	import { focusRow } from './SectionTable.svelte';
 	import type { ShoesPage } from './state.svelte';
 
 	interface Props {
@@ -40,9 +43,9 @@
 
 	/** Ссылки, на которую вернулся бы фокус, больше нет. */
 	function remove(next: Draft | null, index: number) {
-		const table = `shoes-${editing.kind}`;
+		const section = `rows-${editing.kind}`;
 		apply(next);
-		if (next) void focusRow(table, index);
+		if (next) void focusRow(section, index);
 	}
 
 	function applySets(added: ((tags: string[]) => void) | undefined, ids: string[], target: Target, via: string | null) {
@@ -69,6 +72,18 @@
 		listsOnly={added !== undefined}
 		bind:touched
 		ondone={(ids, target, via) => applySets(added, ids, target, via)}
+	/>
+{:else if editing.kind === 'dns'}
+	{@const { index } = editing}
+	{@const servers = model.dnsServers}
+	<DnsServerDrawer
+		{servers}
+		busy={page.saving}
+		{onclose}
+		{index}
+		bind:touched
+		ondone={(server) => apply(putDns(draft, index, server))}
+		ondelete={() => index !== null && remove(removeDns(draft, index), ownServers(servers).findIndex((x) => x.index === index))}
 	/>
 {:else if editing.kind === 'rewrite'}
 	{@const { index } = editing}
