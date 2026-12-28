@@ -1,7 +1,5 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
-	import { page } from '$app/state';
 	import { LoadError, LoadingSpinner, PageContainer, PageHeader, SaveError } from '$lib/components/layout';
 	import {
 		AddressDraft,
@@ -15,7 +13,6 @@
 	import { LeaveGuard, SaveBar } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { listenFailure } from '$lib/utils/listenError';
-	import { legacySettingsHref } from '$lib/utils/settingsLink';
 
 	const settings = new SettingsDraft();
 	const address = new AddressDraft();
@@ -40,8 +37,6 @@
 	}
 
 	onMount(() => {
-		const moved = legacySettingsHref(page.url);
-		if (moved) return void goto(moved, { replaceState: true });
 		const off = [settings.start(), address.start()];
 		return () => {
 			for (const stop of off) stop();
