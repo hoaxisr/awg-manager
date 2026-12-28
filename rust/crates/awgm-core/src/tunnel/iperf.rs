@@ -85,10 +85,13 @@ pub(super) fn error(text: &str) -> Option<&str> {
 
 /// Причина словами; незнакомая — как есть, но коротко.
 pub(super) fn words(error: &str) -> String {
+    const LOST: &str = "Соединение с сервером потеряно во время замера";
     let known = [
         ("server is busy", "Сервер занят другим замером. Попробуйте позже или выберите другой сервер"),
         ("unable to connect", "Не удалось подключиться к серверу"),
-        ("control message", "Соединение с сервером потеряно во время замера"),
+        ("control message", LOST),
+        ("control socket", LOST),
+        ("server has terminated", LOST),
     ];
     match known.iter().find(|(part, _)| error.contains(part)) {
         Some((_, said)) => (*said).to_owned(),
