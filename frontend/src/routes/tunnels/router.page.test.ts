@@ -22,6 +22,7 @@ vi.mock('$app/stores', async () => {
 import { tunnels } from '$lib/stores/tunnels';
 import { invalidateResource } from '$lib/stores/storeRegistry';
 import { tunnel } from '$lib/test-utils/tunnel';
+import RouterSection from '$lib/components/tunnels/sections/RouterSection.svelte';
 import Page from './+page.svelte';
 
 const router = (id: string, name: string, over: Partial<RouterTunnel> = {}): RouterTunnel => ({
@@ -67,8 +68,13 @@ describe('туннели роутера на странице «Туннели»
 		await reread();
 		expect(await screen.findByText(/роутер молчит/)).toBeTruthy();
 		expect(heading()).toBeTruthy();
-		expect(heading()!.textContent).not.toContain('0');
 		expect(screen.getByRole('link', { name: 'WARP' })).toBeTruthy();
+	});
+
+	// Напрямую: в сторе страницы остаются данные прошлых тестов.
+	it('список не прочитан — числа у заголовка нет', () => {
+		render(RouterSection, { list: null, error: new Error('x'), query: '', onretry: vi.fn() });
+		expect(heading()!.textContent!.trim()).toBe('Туннели роутера');
 	});
 
 	it('поиск ищет и по туннелям роутера', async () => {
