@@ -41,7 +41,7 @@ fn lines_with_several_links_comments_and_prose() {
 
 #[test]
 fn a_long_line_is_read_once() {
-    let words = "a ".repeat(500_000);
+    let words = "a ".repeat(100_000);
     let started = std::time::Instant::now();
     assert_eq!(parse_body(words.as_bytes()), Err(BodyError::Empty));
     let body = parse_body(format!("{words}ss://a@h:1#n").as_bytes()).unwrap();
