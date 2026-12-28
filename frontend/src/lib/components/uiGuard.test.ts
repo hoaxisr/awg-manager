@@ -16,7 +16,7 @@ const tags = (name: string) =>
 const markup = (source: string) => source.replace(/<(script|style)\b[\s\S]*?<\/\1>|<!--[\s\S]*?-->/g, '');
 
 const RADIUS = /border(?:-[a-z]+)*-radius\s*:\s*([^;"'}\n]+)/g;
-const ALLOWED = /^(?:var\(--radius(?:-xs|-sm|-pill|-drawer)?\)|50%|inherit|0)$/;
+const ALLOWED = /^(?:var\(--radius(?:-xs|-sm|-knob|-pill|-drawer)?\)|50%|inherit|0)$/;
 
 type Rule = 'input' | 'select' | 'textarea' | 'kv-link' | 'field-input' | 'radius';
 
