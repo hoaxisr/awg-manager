@@ -14,9 +14,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use awgm_devkit::{TmpDir, executable, pipe_line, within};
+use awgm_devkit::TmpDir;
 use awgm_mod_freevpn::data::{DATA_SCHEMA_VERSION, ModuleData, PendingCreate, read_store};
-use awgm_mod_freevpn::fetch::{FetchClient, FetchError, FetchRequest, FetchRoute};
+use awgm_mod_freevpn::fetch::{FetchClient, FetchRoute};
 use awgm_mod_freevpn::warp::WarpAccount;
 use awgm_mod_freevpn::warp::{
     self, API_BASE_ALT, API_BASE_PRIMARY, ApplyRequest, AwgParams, AwgParamsPatch, ConfOptions,
@@ -38,8 +38,7 @@ mod register;
 mod rotation;
 mod license;
 mod config;
-mod fetch_process;
 mod retire;
 use support::{assert_primary_replaced, stop_and_hold, store_with_account};
 use support::{create_request, forced, new_params, new_tunnel, register_params};
-use support::{FakeFetch, RecordedCall, exit, old_unknown, open_store, read_disk_data, reg_ok_json, write_script};
+use support::{FakeFetch, RecordedCall, exit, old_unknown, open_store, read_disk_data, reg_ok_json};
