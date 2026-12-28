@@ -196,9 +196,12 @@ async fn up_missing_binary_refused() {
 /// Группа — `home` у `aa`, `rules` у прочих.
 fn put_archive(dir: &Path, name: &str, arch: &str, requires: &[&str]) {
     let group = if name == "aa" { "home" } else { "rules" };
-    let src = json!({"name": name, "title": {"ru": "М", "en": "M"}, "description": {"ru": "О", "en": "D"}, "bin": "b",
+    let mut src = json!({"name": name, "title": {"ru": "М", "en": "M"}, "description": {"ru": "О", "en": "D"}, "bin": "b",
         "executors": [], "requires": {"modules": requires, "kmod": false}, "group": group, "capabilities": [], "resources": [],
         "streams": [], "menu": [], "ui": {"routes": []}, "schema": 1});
+    if group == "rules" {
+        src["exclusive"] = json!({"group": "routing"});
+    }
     let raw = dir.join("src.json");
     std::fs::write(&raw, src.to_string()).unwrap();
     std::fs::write(dir.join(format!("{name}.manifest.json")), stamp(&raw, VERSION).unwrap()).unwrap();
@@ -265,7 +268,7 @@ fn module_manifests_name_a_group() {
 }
 
 // B1. Мутации: второй архив заводит строку модуля заново → первый потерян; группа — константа, а не
-// поле манифеста → красный.
+// поле манифеста; `exclusive` не взят из манифеста → красный.
 #[test]
 fn catalog_from_archives() {
     let d = TmpDir::new("cat");
@@ -281,6 +284,7 @@ fn catalog_from_archives() {
         description: l("О", "D"),
         group,
         requires,
+        exclusive: (group == ShellSection::Rules).then(|| "routing".to_owned()),
         archives: archs.iter().map(|a| ((*a).to_owned(), ar(&format!("{name}-{a}")))).collect(),
     };
     let modules = vec![entry("aa", ShellSection::Home, vec![], &["mips", "x86_64"]), entry("bb", ShellSection::Rules, vec!["aa".parse().unwrap()], &["mipsel"])];

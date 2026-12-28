@@ -8,10 +8,12 @@
 
 	interface Props {
 		item: PickItem;
+		/** Что ещё случится, если его поставить. */
+		note?: string;
 		ontoggle: (on: boolean) => void;
 	}
 
-	let { item, ontoggle }: Props = $props();
+	let { item, note, ontoggle }: Props = $props();
 
 	let open = $state(false);
 
@@ -31,6 +33,7 @@
 	<span class="fate fate-{item.mark}">{MARK[item.mark]()}</span>
 	<!-- `checked` ведёт окно: отметка может потянуть за собой другие строки. -->
 	<Checkbox label={item.title} hideLabel checked={item.checked} onchange={ontoggle} />
+	{#if note}<p class="about">{note}</p>{/if}
 	{#if open}
 		<p class="about">
 			<!-- Описания в манифестах — строка таблицы, без точки; здесь за ними идёт предложение. -->

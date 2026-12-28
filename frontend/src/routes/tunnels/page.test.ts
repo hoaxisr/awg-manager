@@ -31,6 +31,7 @@ vi.mock('$lib/api/tunnels', () => ({
 	restart: h.restart,
 	exportConf: h.exportConf,
 }));
+vi.mock('$lib/api/speedtest', () => ({ getSpeedtest: () => new Promise(() => {}) }));
 vi.mock('$lib/utils/download', () => ({ downloadText: h.download }));
 vi.mock('$lib/api/coreModules', () => ({ listModules: h.listModules, getCatalog: vi.fn() }));
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success, error: h.error, warning: vi.fn() } }));
@@ -103,7 +104,7 @@ describe('список туннелей', () => {
 		set([tunnel()]);
 		render(Page);
 		await openMenu('WARP');
-		expect(menuItems()).toEqual(['Изменить', 'Проверить связь', 'Скачать .conf', 'Перезапустить', 'Удалить']);
+		expect(menuItems()).toEqual(['Изменить', 'Проверить связь', 'Измерить скорость', 'Скачать .conf', 'Перезапустить', 'Удалить']);
 	});
 
 	it.each([
@@ -141,6 +142,16 @@ describe('список туннелей', () => {
 		await openMenu('WARP');
 		await fireEvent.click(screen.getByRole('menuitem', { name: 'Проверить связь' }));
 		await waitFor(() => expect(h[kind]).toHaveBeenCalledWith(text));
+	});
+
+	it('«Измерить скорость» открывает окно этого туннеля', async () => {
+		set([tunnel()]);
+		render(Page);
+		await openMenu('WARP');
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Измерить скорость' }));
+		expect(screen.getByRole('dialog', { name: 'Скорость через «WARP»' })).toBeTruthy();
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Закрыть' })[0]);
+		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 
 	it('«Скачать .conf» — файл с именем туннеля без запрещённых в имени знаков', async () => {

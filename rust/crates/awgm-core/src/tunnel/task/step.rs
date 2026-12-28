@@ -5,6 +5,7 @@ use super::retry::dns_retry;
 
 impl Task {
     pub(super) async fn stop(&mut self, t: &Tunnel) -> Report<()> {
+        self.w.speed.halt(&self.id);
         let r = match t.backend() {
             Backend::Kernel => kernel::stop(&self.w, &self.id).await,
             Backend::NativeWg => native::stop(&self.w, &self.id).await,

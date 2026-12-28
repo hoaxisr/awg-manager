@@ -16,15 +16,15 @@ impl Claim {
     /// Хук удаления (MODULES.md §4): `bin uninstall`, срок `HOOK_BOUND`, код 0 — `Ok`. Отмена
     /// хук не прерывает: он идёт под надзором владельца до конца или срока, до тех пор модуль
     /// не запустить; повторный вызов ждёт его же, `claim` и `retire` — снимают. Запустить
-    /// нечем (`ModuleInfo::hookless`) — `Ok` и строка `W`.
-    pub async fn hook(&self) -> Result<(), HookError> {
+    /// нечем (`ModuleInfo::hookless`) — `Ok` и строка `W`. `by` — кто ставится вместо этого модуля.
+    pub async fn hook(&self, by: Option<&ModuleName>) -> Result<(), HookError> {
         if self.m.x.reg.lock().closed {
             return Err(HookError::Closed);
         }
         // Владельца нет или он кончился, не ответив, — ядро останавливается.
         let owner = self.m.tx(self.slot.name().as_str()).ok_or(HookError::Closed)?;
         let (tx, rx) = oneshot::channel();
-        let _ = owner.send(Cmd::Hook(tx));
+        let _ = owner.send(Cmd::Hook(tx, by.cloned()));
         rx.await.unwrap_or(Err(HookError::Closed))
     }
 

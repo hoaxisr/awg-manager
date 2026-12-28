@@ -6,14 +6,6 @@ import { CATALOG } from './catalog';
 import CatalogDrawer from './CatalogDrawer.svelte';
 import { model } from './fixtures.test-helper';
 
-vi.stubGlobal(
-	'ResizeObserver',
-	class {
-		observe() {}
-		disconnect() {}
-	},
-);
-
 const TUNNELS: CoreTunnel[] = [{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' }];
 
 function show(changes: Record<string, unknown> = {}) {

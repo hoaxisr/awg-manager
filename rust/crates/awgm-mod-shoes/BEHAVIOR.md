@@ -403,8 +403,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   and `ndms.write`, resources `shoes.model`, `shoes.state` and `shoes.card` with a `card`, no streams, no
   public paths, schema 1. One menu item, `engine` in the section `rules`, and one
   page, `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
-  module is the label of the item: the user looks for the component by the name of
-  its page; the engine is named in the description. `/routing` is not
+  module is the label of the item with the engine in brackets, "Маршрутизация
+  (shoes)": the set of components shows several engines, and one is chosen
+  (ADR-0025). `/routing` is not
   used: `ui.routes` are prefixes, and it would cover the page of 2.x.
 
 - **B39 - Start and stop.** Source: `MODULES.md` §4. Environment, data file,
@@ -1178,8 +1179,10 @@ tunnel interfaces that already exist, and never passes through the module itself
 ## Manifest
 
 The manifest declares the module's exclusion group (`exclusive`, `MODULES.md` §2
-and §3, Q3). Engine modules of one group all run; one of them holds the right to
-have its engine on. This module takes the right (`POST /exclusive`) before it
+and §3, Q3). One engine module of a group is installed (ADR-0025): another
+replaces it, and the rules are not carried over. Two run side by side only where
+both were installed before that rule; the right to have the engine on is held by
+one of them. This module takes the right (`POST /exclusive`) before it
 starts shoes, asks for it (`GET /exclusive`) on every start, and gives it back
 (`DELETE /exclusive`) only when shoes has stopped and its rules are gone. The
 holder is the user's choice of engine; the module keeps no "enabled" of its own.
@@ -1256,7 +1259,9 @@ Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70). Streams: none. `pub
   the core owns the choice, by one mechanism for both modules. Decision: mutual
   exclusion of modules: each declares an exclusion group in its manifest and the
   core enforces it. Made precise on 2026-12-22: what is excluded is a second
-  enabled engine, not the module's process; see Manifest.
+  enabled engine, not the module's process; see Manifest. Made stricter on
+  2026-12-28 (ADR-0025): one engine module of a group is installed, the other
+  replaces it.
 - **Q4 - Outcome of a reload.** SIGHUP has no answer: when shoes refuses a
   configuration that passed the check, the old one keeps running and only a log
   line says so. Options: (a) accept; (b) shoes reports the active generation

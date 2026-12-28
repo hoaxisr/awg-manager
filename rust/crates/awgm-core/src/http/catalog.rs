@@ -22,6 +22,8 @@ struct EntryOut<'a> {
     description: &'a L10n,
     group: ShellSection,
     requires: &'a [ModuleName],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exclusive: Option<&'a str>,
     size: u64,
     unpacked_size: u64,
     /// Сколько займёт на этом накопителе.
@@ -92,6 +94,7 @@ pub(super) async fn modules_catalog(State(a): State<App>) -> Response {
             description: &e.description,
             group: e.group,
             requires: &e.requires,
+            exclusive: e.exclusive.as_deref(),
             size: ar.size,
             unpacked_size: ar.unpacked_size,
             disk_bytes: disk::packed(ar.unpacked_size, usage.ubifs),
@@ -149,13 +152,18 @@ struct Apply {
     uninstall: Vec<Removal>,
 }
 
+/// Отказ операции, которая и снимает, и ставит.
+fn set_refused(e: Refused) -> ApiError {
+    match e {
+        Refused::Dependents(v) => dependents("снимаемое нужно", &v),
+        e => refused("", e),
+    }
+}
+
 /// «Применить» набор компонентов (П2); ответ — номер операции, по нему её прерывают.
 pub(super) async fn modules_apply(State(a): State<App>, Raw(b): Raw) -> Result<Response, ApiError> {
     let s: Apply = body(&b)?;
-    let id = a.installer.apply(&s.install, &s.uninstall).await.map_err(|e| match e {
-        Refused::Dependents(v) => dependents("снимаемое нужно", &v),
-        e => refused("", e),
-    })?;
+    let id = a.installer.apply(&s.install, &s.uninstall).await.map_err(set_refused)?;
     Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "id": id }))).into_response())
 }
 
@@ -195,18 +203,20 @@ pub(super) async fn module_probe(State(a): State<App>, Raw(b): Raw) -> Result<St
     Ok(StatusCode::ACCEPTED)
 }
 
-/// Тело `POST /api/modules/confirm`: sha256 показанного архива.
+/// Тело `POST /api/modules/confirm`: sha256 показанного архива и движок, который он заменит.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Confirm {
     sha256: String,
+    #[serde(default)]
+    replaces: Option<ModuleName>,
 }
 
 pub(super) async fn module_confirm(State(a): State<App>, Raw(b): Raw) -> Result<StatusCode, ApiError> {
     let c: Confirm = body(&b)?;
-    a.installer.confirm(&c.sha256).await.map_err(|e| match e {
+    a.installer.confirm(&c.sha256, c.replaces.as_ref()).await.map_err(|e| match e {
         Refused::NotFound => ApiError::new(Code::NotFound, "нет скачанного компонента, который ждёт подтверждения"),
-        e => refused("", e),
+        e => set_refused(e),
     })?;
     Ok(StatusCode::ACCEPTED)
 }
@@ -221,7 +231,7 @@ pub(super) async fn module_dismiss(State(a): State<App>) -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-pub(super) fn refused(name: &str, e: Refused) -> ApiError {
+pub(crate) fn refused(name: &str, e: Refused) -> ApiError {
     match e {
         Refused::NotFound => action_error(name, ActionError::NotFound),
         Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция над компонентами"),
@@ -232,6 +242,7 @@ pub(super) fn refused(name: &str, e: Refused) -> ApiError {
         Refused::Unknown(n) => action_error(&n, ActionError::NotFound).with_details(serde_json::json!({ "name": n })),
         Refused::Installed(n) => ApiError::new(Code::Conflict, format!("компонент {n} уже установлен")).with_details(serde_json::json!({ "name": n })),
         Refused::Needed { name: n, by } => ApiError::new(Code::Conflict, format!("компонент {n} нужен компоненту {by}: снять его нельзя")).with_details(serde_json::json!({ "name": n })),
+        Refused::Occupied(n) => ApiError::new(Code::Conflict, format!("место занято: сначала удалите компонент {n} или замените его")).with_details(serde_json::json!({ "occupied": n })),
         Refused::Dependents(v) => dependents(&format!("компонент {name} нужен"), &v),
         Refused::NoSpace { need, have } => no_space(need, have),
         Refused::Closed => action_error(name, ActionError::Closed),

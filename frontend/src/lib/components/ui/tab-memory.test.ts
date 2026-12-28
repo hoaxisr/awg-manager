@@ -16,8 +16,6 @@ const tabs = [{ id: 'first', label: 'First' }, { id: 'second', label: 'Second' }
 const key = tabMemoryKey('routing-sections');
 const location = page as unknown as Writable<{ url: URL; route: { id: string } }>;
 
-vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
-
 beforeEach(() => {
     localStorage.clear();
     vi.mocked(goto).mockClear();

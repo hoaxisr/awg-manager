@@ -68,13 +68,6 @@ const dots = () => bodyRows().map((r) => /variant-(\w+)/.exec(r.querySelector('.
 const icons = () => bodyRows().map((r) => [...r.querySelectorAll('.what [data-icon]')].map((x) => x.getAttribute('data-icon')));
 const arrow = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
 
-vi.stubGlobal(
-	'ResizeObserver',
-	class {
-		observe() {}
-		disconnect() {}
-	},
-);
 afterEach(cleanup);
 
 describe('shoes rules table', () => {

@@ -1,6 +1,6 @@
 {
   "name": "firc",
-  "title": {"ru": "FIRC", "en": "FIRC"},
+  "title": {"ru": "Маршрутизация (FIRC)", "en": "Routing (FIRC)"},
   "description": {
     "ru": "Управление существующим пакетом FIRC и его демоном fircd",
     "en": "Manage the installed FIRC package and its fircd daemon"

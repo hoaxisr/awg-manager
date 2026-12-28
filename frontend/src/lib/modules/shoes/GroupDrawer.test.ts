@@ -5,14 +5,6 @@ import type { CoreTunnel, Group } from './api';
 import { model, rule } from './fixtures.test-helper';
 import GroupDrawer from './GroupDrawer.svelte';
 
-vi.stubGlobal(
-	'ResizeObserver',
-	class {
-		observe() {}
-		disconnect() {}
-	},
-);
-
 const T = (id: string, name: string): CoreTunnel => ({ id, name, enabled: true, state: 'running' });
 const TUNNELS = [T('t-1', 'Хельсинки'), T('t-2', 'Франкфурт'), T('t-3', 'Рига')];
 const G: Group = { tag: 'g', title: 'Быстрые', kind: 'urlTest', members: ['t-2', 't-1'] };

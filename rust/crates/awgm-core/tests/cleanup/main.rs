@@ -4,6 +4,7 @@
 mod modules;
 mod traces;
 mod failures;
+mod firc;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};

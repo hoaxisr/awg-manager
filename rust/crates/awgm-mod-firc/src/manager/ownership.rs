@@ -107,7 +107,7 @@ impl Manager {
         if matches!(self.pending(), Some(Pending::Return)) {
             *touched = true;
             return self
-                .recover_return_impl(None)
+                .recover_return_impl(None, true)
                 .map_err(|error| error.failure);
         }
         if self.owner() != Owner::Awgm {
@@ -122,7 +122,7 @@ impl Manager {
         self.set_pending_return()?;
         *touched = true;
         self.crash_if("return:pending");
-        self.run_return_from(None, right_held, true)
+        self.run_return_from(None, right_held, true, true)
             .map_err(|error| error.failure)
     }
 }

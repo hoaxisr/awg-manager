@@ -18,7 +18,7 @@ async fn confirm_bound_to_shown_sha256() {
     assert_eq!((x.ls("mods/.staging/tree"), x.pending().is_some(), x.has("mods/x-foo")), (before, true, false));
     assert_eq!(x.call("POST", "/api/modules/confirm", &body('a')).await, (202, Value::Null));
     // Принятое второй раз не подтвердить и не отменить.
-    assert_eq!((x.pending(), x.inst.confirm(&sha('a')).await), (None, Err(Refused::Busy)));
+    assert_eq!((x.pending(), x.inst.confirm(&sha('a'), None).await), (None, Err(Refused::Busy)));
     x.inst.cancel().await;
     // Порядок этих двух событий не задан.
     let (mut started, mut end) = (false, false);
@@ -210,7 +210,7 @@ async fn upgrading(body: &'static str) -> Ix {
     x.line("mods/x-foo/current/up").await;
     x.fetch(&third_archive(&x.d, "x-foo", "0.5", 'b'));
     assert_eq!(x.probe(URL).await, None);
-    x.inst.confirm(&sha('b')).await.unwrap();
+    x.inst.confirm(&sha('b'), None).await.unwrap();
     assert_eq!(x.line("at").await, "TERM");
     x
 }
