@@ -1,12 +1,13 @@
 <!-- «Диагностика»: запуск, проверки роутера и туннелей, файл отчёта. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { REPORT_URL, runDiagnostics } from '$lib/api/diagnostics';
+	import { getReport, runDiagnostics } from '$lib/api/diagnostics';
 	import { LoadError, LoadingSpinner } from '$lib/components/layout';
 	import { Button } from '$lib/components/ui';
 	import { locale, m } from '$lib/i18n';
 	import { diagnostics } from '$lib/stores/diagnostics.svelte';
 	import { theme } from '$lib/stores/theme';
+	import { downloadText } from '$lib/utils/download';
 	import { notifyActionFailure } from '$lib/utils/failure';
 	import { formatDate } from '$lib/utils/format';
 	import { Request } from '$lib/utils/request.svelte';
@@ -15,6 +16,7 @@
 	onMount(() => diagnostics.watch());
 
 	const starting = new Request();
+	const fetching = new Request();
 	const data = $derived(diagnostics.data);
 	const running = $derived(starting.busy || data?.state === 'running');
 	const at = $derived(new Date((data?.finishedAt ?? 0) * 1000));
@@ -28,6 +30,11 @@
 		};
 		if (!(await starting.run(() => runDiagnostics(client)))) notifyActionFailure(m.diag_start_failed(), starting.error);
 	}
+
+	async function download(): Promise<void> {
+		const save = async () => downloadText(`awg-manager-report-${at.toLocaleDateString('sv')}.json`, JSON.stringify(await getReport(), null, 2));
+		if (!(await fetching.run(save))) notifyActionFailure(m.diag_report_failed(), fetching.error);
+	}
 </script>
 
 {#if !data}
@@ -40,7 +47,7 @@
 	<div class="kv-actions">
 		<Button variant="primary" loading={running} onclick={start}>{data.state === 'done' ? m.diag_again() : m.diag_run()}</Button>
 		{#if data.state === 'done'}
-			<Button variant="secondary" href={REPORT_URL} download="awg-manager-report-{at.toLocaleDateString('sv')}.json">{m.diag_report()}</Button>
+			<Button loading={fetching.busy} onclick={download}>{m.diag_report()}</Button>
 			<span class="kv-muted">{m.diag_finished({ time: formatDate(at.toISOString()) })}</span>
 		{/if}
 	</div>

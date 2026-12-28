@@ -40,6 +40,5 @@ pub(super) async fn run(State(a): State<App>, Raw(b): Raw) -> Result<StatusCode,
 
 pub(super) async fn report(State(a): State<App>) -> Result<Response, ApiError> {
     let b = a.diag.report().ok_or_else(|| ApiError::new(Code::NotFound, "отчёта ещё нет: запустите диагностику"))?;
-    // Имя файла даёт ссылка панели.
     Ok(([(header::CONTENT_TYPE, "application/json"), (header::CONTENT_DISPOSITION, "attachment")], b).into_response())
 }

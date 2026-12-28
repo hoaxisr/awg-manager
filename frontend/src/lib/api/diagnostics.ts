@@ -34,6 +34,7 @@ export interface DiagClient {
 	theme: string;
 }
 
-export const REPORT_URL = '/api/diagnostics/report';
 export const getDiagnostics = () => coreFetch<Diagnostics>('/api/diagnostics');
+/** Файл отчёта; панель в него не заглядывает. */
+export const getReport = () => coreFetch<unknown>('/api/diagnostics/report');
 export const runDiagnostics = (client: DiagClient) => coreFetch<void>('/api/diagnostics/run', { method: 'POST', body: { client } });

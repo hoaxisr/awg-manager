@@ -3,9 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Diagnostics as Data } from '$lib/api/diagnostics';
 
-const api = vi.hoisted(() => ({ REPORT_URL: '/report', getDiagnostics: vi.fn(), runDiagnostics: vi.fn() }));
+const api = vi.hoisted(() => ({ getReport: vi.fn(), getDiagnostics: vi.fn(), runDiagnostics: vi.fn() }));
 vi.mock('$lib/api/events', async () => (await import('$lib/stores/fakeStream')).eventsMock);
 vi.mock('$lib/api/diagnostics', () => api);
+const file = vi.hoisted(() => vi.fn());
+vi.mock('$lib/utils/download', () => ({ downloadText: file }));
 const told = vi.hoisted(() => ({ error: vi.fn() }));
 vi.mock('$lib/stores/notifications', () => ({ notifications: told }));
 
@@ -37,12 +39,17 @@ describe('Diagnostics', () => {
 		screen.getByText('Проверяется…');
 		screen.getByText(/^Есть, подключение Провайдер, ответ за/);
 		expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Проверить' }).disabled).toBe(true);
-		expect(document.querySelector('a[download]')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Скачать отчёт' })).toBeNull();
 
 		fakeStream.emit('diagnostics', data({ state: 'done', startedAt: 1, finishedAt: 1766900000, groups: [router] as Data['groups'] }));
 		await screen.findByRole('button', { name: 'Проверить ещё раз' });
-		const report = document.querySelector<HTMLAnchorElement>('a[download]')!;
-		expect([report.getAttribute('href'), report.download]).toEqual(['/report', expect.stringMatching(/^awg-manager-report-2025-12-2\d\.json$/)]);
+		api.getReport.mockRejectedValueOnce(new Error('x'));
+		await fireEvent.click(screen.getByRole('button', { name: 'Скачать отчёт' }));
+		await waitFor(() => expect(told.error).toHaveBeenCalledOnce());
+		expect(file).not.toHaveBeenCalled();
+		api.getReport.mockResolvedValue({ format: 1 });
+		await fireEvent.click(screen.getByRole('button', { name: 'Скачать отчёт' }));
+		await waitFor(() => expect(file).toHaveBeenCalledWith(expect.stringMatching(/^awg-manager-report-2025-12-2\d\.json$/), '{\n  "format": 1\n}'));
 	});
 
 	it('отказ запуска назван', async () => {

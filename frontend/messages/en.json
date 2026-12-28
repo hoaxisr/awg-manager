@@ -1697,6 +1697,7 @@
 	"diag_finished": "Checked {time}",
 	"diag_report_about": "The report is put together with the checks; attach it when you ask the developers for help. It holds no passwords or keys, and public addresses and server names are replaced with placeholders.",
 	"diag_start_failed": "The checks did not start",
+	"diag_report_failed": "The report did not download",
 	"diag_load_error": "Diagnostics did not load",
 	"diag_router": "Router",
 	"diag_tunnel": "Tunnel {name}",

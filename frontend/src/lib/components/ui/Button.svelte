@@ -15,8 +15,6 @@
     href?: string;
     target?: string;
     rel?: string;
-    /** Имя, под которым ссылка сохраняет файл. */
-    download?: string;
     iconBefore?: Snippet;
     iconAfter?: Snippet;
     onclick?: (e: MouseEvent) => void;
@@ -39,7 +37,6 @@
     href,
     target,
     rel,
-    download,
     iconBefore,
     iconAfter,
     onclick,
@@ -92,7 +89,6 @@
     {href}
     {target}
     {rel}
-    {download}
     {title}
     aria-label={ariaLabel}
     aria-disabled={isDisabled}
