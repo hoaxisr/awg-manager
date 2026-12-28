@@ -24,7 +24,7 @@
 {#if status?.state === 'failed'}
 	<button type="button" class="failed" aria-label={m.router_save_title()} onclick={() => (open = true)}>
 		<StatusDot variant="error" />
-		<span class="label">{m.router_save_failed()}</span>
+		<span class="words">{m.router_save_failed()}</span>
 	</button>
 {:else if status && status.state !== 'idle'}
 	<span class="busy" title={m.router_save_busy()}><StatusDot variant="info" pulse ariaLabel={m.router_save_busy()} /></span>
@@ -73,7 +73,7 @@
 
 	/* Рядом с надписью, колокольчиком и шестерёнкой слова не помещаются. */
 	@media (max-width: 600px) {
-		.label {
+		.words {
 			display: none;
 		}
 	}
