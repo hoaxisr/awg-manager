@@ -30,6 +30,7 @@ fn expected() -> Manifest {
         }],
         ui: Ui { routes: vec!["/servers/vless".into()] },
         card: None,
+        diagnostics: false,
         schema: 1,
     }
 }

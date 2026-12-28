@@ -161,6 +161,8 @@ async fn firc_b39_status_reports_package_states_without_stopping_module() {
         json!({"state": "ready", "version": "0.10.0-1", "minVersion": MINIMUM_VERSION,
                "owner": "user", "running": false, "op": {"busy": false}})
     );
+    // Раздел отчёта диагностики — то же самое.
+    assert_eq!(h.call_at("GET", awgm_proto::DIAGNOSTICS_PATH, Some(VERSION), "").await, (200, v));
     write_control(&h.root, "0.9.2-1");
     let (st, v) = h.status().await;
     assert_eq!(st, 200, "{v}");
@@ -222,6 +224,7 @@ fn firc_b39_manifest_is_valid_and_minimal() {
     assert!(m.public.is_empty());
     assert!(m.menu.is_empty());
     assert!(m.ui.routes.is_empty());
+    assert!(m.diagnostics);
     assert_eq!(m.schema, FIRC_SCHEMA);
     let x = m.exclusive.unwrap();
     assert_eq!(x.group, "routing");
