@@ -1,6 +1,6 @@
 <!-- Верх карточки туннеля: состояние словами, связь, трафик и действия над туннелем. -->
 <script lang="ts">
-	import { Button, Badge, ConfirmModal, Toggle, type StatusDotVariant } from '$lib/components/ui';
+	import { Button, Badge, ConfirmModal, KvRow, Toggle, type StatusDotVariant } from '$lib/components/ui';
 	import type { Tunnel } from '$lib/api/tunnels';
 	import { canCheck } from '$lib/components/tunnels/sections/awgRows';
 	import TunnelDiagModal from '$lib/components/tunnels/TunnelDiagModal.svelte';
@@ -61,13 +61,6 @@
 	}
 </script>
 
-{#snippet row(label: string, value: string)}
-	<div class="kv-row">
-		<span class="kv-label">{label}</span>
-		<span class="kv-value">{value}</span>
-	</div>
-{/snippet}
-
 <section class="kv-section" aria-label={m.tunnels_col_state()}>
 	<div class="status-main">
 		<Toggle checked={t.enabled} onchange={toggle} loading={busy} disabled={busy} ariaLabel={t.name} spinner="overlay" controlled />
@@ -79,11 +72,11 @@
 	{#if noInternet}<p class="hint">{m.tunnel_card_hint_check_down()}</p>{/if}
 
 	{#if live && t.upSince}
-		{@render row(m.tunnel_status_uptime(), formatUptimeClock(serverNow(clock.now) / 1000 - t.upSince))}
+		<KvRow label={m.tunnel_status_uptime()} value={formatUptimeClock(serverNow(clock.now) / 1000 - t.upSince)} />
 	{/if}
-	{@render row(m.tunnel_status_last_link(), handshake)}
-	{#if latency}{@render row(m.tunnel_status_latency(), latency)}{/if}
-	{@render row(m.tunnel_status_volume(), `${formatBytes(t.rx, 1)} / ${formatBytes(t.tx, 1)}`)}
+	<KvRow label={m.tunnel_status_last_link()} value={handshake} />
+	{#if latency}<KvRow label={m.tunnel_status_latency()} value={latency} />{/if}
+	<KvRow label={m.tunnel_status_volume()} value={`${formatBytes(t.rx, 1)} / ${formatBytes(t.tx, 1)}`} />
 
 	<div class="kv-links">
 		{#if canCheck(t)}

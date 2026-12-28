@@ -1,9 +1,9 @@
 <!-- «Трафик» карточки туннеля: скорость приёма и отдачи за час или сутки. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { TrafficPeriod } from '$lib/api/system';
 	import { LoadError } from '$lib/components/layout';
-	import { SegmentedControl, TrafficChart } from '$lib/components/ui';
+	import { TrafficChart } from '$lib/components/ui';
+	import PeriodSelect from '$lib/components/trafficmonitor/PeriodSelect.svelte';
 	import { TrafficHistory } from '$lib/components/trafficmonitor/state.svelte';
 	import { current, endOf, peaks, total, traffic } from '$lib/stores/traffic.svelte';
 	import { formatHourMinute } from '$lib/utils/format';
@@ -17,10 +17,6 @@
 		return () => offs.forEach((off) => off());
 	});
 
-	const periods: { value: TrafficPeriod; label: string }[] = $derived([
-		{ value: '1h', label: m.traffic_period_1h() },
-		{ value: '24h', label: m.traffic_period_24h() },
-	]);
 	const out = $derived(history.data?.out ?? null);
 	const rates = $derived(total(out, [id]));
 	const now = $derived(current(traffic.data, [id]));
@@ -30,7 +26,7 @@
 <section class="kv-section">
 	<div class="head">
 		<h2 class="kv-title">{m.tunnel_card_traffic()}</h2>
-		<SegmentedControl value={history.period} options={periods} ariaLabel={m.traffic_period()} onchange={(v) => history.select(v)} />
+		<PeriodSelect {history} periods={['1h', '24h']} />
 	</div>
 	{#if history.error}
 		<LoadError title={m.overview_traffic_load_error()} error={history.error} onretry={history.reload} />
