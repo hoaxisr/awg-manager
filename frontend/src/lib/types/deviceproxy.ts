@@ -28,7 +28,7 @@ export interface DeviceProxyInstance extends DeviceProxyConfig {
 	name: string;
 }
 
-export type DeviceProxyOutboundKind = 'direct' | 'singbox' | 'subscription' | 'awg' | 'router';
+export type DeviceProxyOutboundKind = 'direct' | 'singbox' | 'subscription' | 'group' | 'awg' | 'router';
 
 export interface DeviceProxyOutbound {
 	tag: string;

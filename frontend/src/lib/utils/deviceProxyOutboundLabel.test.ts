@@ -86,6 +86,8 @@ describe('outboundOptionLabel / outboundDisplayLabel', () => {
 		{ tag: 'vpn2', kind: 'router', label: 'vpn2', detail: 'селектор' },
 		{ tag: 'sub-a1b2', kind: 'subscription', label: 'Моя подписка', detail: '' },
 		{ tag: 'sub-nolabel', kind: 'subscription', label: '', detail: '' },
+		{ tag: 'agg-eu', kind: 'group', label: 'Европа', detail: 'urltest · 4' },
+		{ tag: 'agg-nolabel', kind: 'group', label: '', detail: 'selector · 1' },
 		{ tag: 'direct', kind: 'direct', label: 'Direct (WAN)', detail: '' },
 	];
 
@@ -98,9 +100,11 @@ describe('outboundOptionLabel / outboundDisplayLabel', () => {
 		expect(outboundDisplayLabel('vpn2', list)).toBe('vpn2 · селектор');
 	});
 
-	it('subscription/direct: label, пустой label — тег', () => {
+	it('subscription/direct/group: label, пустой label — тег', () => {
 		expect(outboundDisplayLabel('sub-a1b2', list)).toBe('Моя подписка');
 		expect(outboundDisplayLabel('sub-nolabel', list)).toBe('sub-nolabel');
+		expect(outboundDisplayLabel('agg-eu', list)).toBe('Европа');
+		expect(outboundDisplayLabel('agg-nolabel', list)).toBe('agg-nolabel');
 		expect(outboundDisplayLabel('direct', list)).toBe('Direct (WAN)');
 	});
 

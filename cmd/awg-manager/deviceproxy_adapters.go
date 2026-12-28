@@ -13,8 +13,9 @@ import (
 
 // deviceproxySubscriptionOutboundsAdapter adapts *subscription.Service to
 // the deviceproxy.SubscriptionOutboundsCatalog interface, exposing enabled
-// subscription selector/urltest outbounds as device-proxy targets without
-// creating a direct dependency from the subscription package on deviceproxy.
+// subscription selector/urltest outbounds and enabled aggregate groups as
+// device-proxy targets without creating a direct dependency from the
+// subscription package on deviceproxy.
 type deviceproxySubscriptionOutboundsAdapter struct {
 	src *subscription.Service
 }
@@ -24,7 +25,8 @@ func (a *deviceproxySubscriptionOutboundsAdapter) ListDeviceProxyOutbounds() []d
 		return nil
 	}
 	subs := a.src.List()
-	out := make([]deviceproxy.SubscriptionOutboundInfo, 0, len(subs))
+	groups := a.src.ListGroups()
+	out := make([]deviceproxy.SubscriptionOutboundInfo, 0, len(subs)+len(groups))
 
 	for _, sub := range subs {
 		if !sub.Enabled || sub.SelectorTag == "" || len(sub.MemberTags) == 0 {
@@ -60,12 +62,45 @@ func (a *deviceproxySubscriptionOutboundsAdapter) ListDeviceProxyOutbounds() []d
 		}
 		out = append(out, deviceproxy.SubscriptionOutboundInfo{
 			Tag:    sub.SelectorTag,
+			Kind:   "subscription",
 			Label:  label,
 			Detail: detail,
 		})
 	}
+
+	for _, g := range groups {
+		if !g.Enabled || g.Tag == "" {
+			continue
+		}
+		// Группа попадает в 13-subscriptions.json только при непустом
+		// разрешённом наборе членов; битый фильтр тоже не даёт outbound'а
+		// (зеркалит stageGroupsExcept).
+		members, err := a.src.ResolveGroupMembers(g)
+		if err != nil || len(members) == 0 {
+			continue
+		}
+		label := strings.TrimSpace(g.Label)
+		if label == "" {
+			label = g.Tag
+		}
+		mode := g.EffectiveMode()
+		detail := fmt.Sprintf("%s · %d", mode, len(members))
+		if mode == subscription.ModeFallback && g.DirectFirst {
+			detail += " (+direct)"
+		}
+		out = append(out, deviceproxy.SubscriptionOutboundInfo{
+			Tag:    g.Tag,
+			Kind:   "group",
+			Label:  label,
+			Detail: detail,
+		})
+	}
+
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].Label < out[j].Label
+		if out[i].Label != out[j].Label {
+			return out[i].Label < out[j].Label
+		}
+		return out[i].Tag < out[j].Tag
 	})
 	return out
 }

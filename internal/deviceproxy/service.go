@@ -53,11 +53,14 @@ type SubscriptionOutboundsCatalog interface {
 }
 
 // SubscriptionOutboundInfo describes a subscription selector/urltest outbound
-// that can be selected by device-proxy.
+// or an aggregate subscription group that can be selected by device-proxy.
 type SubscriptionOutboundInfo struct {
 	Tag    string
 	Label  string
 	Detail string
+	// Kind classifies the entry for the UI: "subscription" (default when
+	// empty) or "group" (aggregate subscription group).
+	Kind string
 }
 
 // RouterOutboundsCatalog is the narrow contract Service needs from the
@@ -970,7 +973,7 @@ func (s *Service) GetInstanceRuntimeState(ctx context.Context, id string) (Runti
 // Outbound describes one selectable proxy target exposed to the UI.
 type Outbound struct {
 	Tag    string `json:"tag"`
-	Kind   string `json:"kind"` // "direct" | "singbox" | "subscription" | "awg" | "router"
+	Kind   string `json:"kind"` // "direct" | "singbox" | "subscription" | "group" | "awg" | "router"
 	Label  string `json:"label"`
 	Detail string `json:"detail"` // extra info for UI (kernel iface, protocol, etc)
 }
@@ -1031,12 +1034,19 @@ func (s *Service) listOutboundsLocked(ctx context.Context) []Outbound {
 	if s.d.SubscriptionOutbounds != nil {
 		subs := append([]SubscriptionOutboundInfo(nil), s.d.SubscriptionOutbounds.ListDeviceProxyOutbounds()...)
 		sort.Slice(subs, func(i, j int) bool {
-			return subs[i].Label < subs[j].Label
+			if subs[i].Label != subs[j].Label {
+				return subs[i].Label < subs[j].Label
+			}
+			return subs[i].Tag < subs[j].Tag
 		})
 		for _, sub := range subs {
+			kind := sub.Kind
+			if kind == "" {
+				kind = "subscription"
+			}
 			out = append(out, Outbound{
 				Tag:    sub.Tag,
-				Kind:   "subscription",
+				Kind:   kind,
 				Label:  sub.Label,
 				Detail: sub.Detail,
 			})

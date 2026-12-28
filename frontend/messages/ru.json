@@ -6317,6 +6317,7 @@
 	"device_proxy_listen_all": "Всех интерфейсах роутера",
 	"device_proxy_group_singbox": "Sing-box туннели",
 	"device_proxy_group_subscriptions": "Подписки",
+	"device_proxy_group_groups": "Сводные группы",
 	"device_proxy_group_tunnels": "Туннели",
 	"device_proxy_group_router": "Выходы sb-router",
 	"device_proxy_server": "Прокси-сервер",

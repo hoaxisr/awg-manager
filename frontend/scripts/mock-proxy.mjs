@@ -5173,6 +5173,7 @@ const server = http.createServer(async (req, res) => {
 				{ tag: 'direct', kind: 'direct', label: 'Direct', detail: 'Без VPN' },
 				{ tag: 'proxy-01', kind: 'singbox', label: 'DE vless-tcp-reality', detail: 't2s0 · 11000' },
 				{ tag: 'proxy-02', kind: 'singbox', label: 'NL vless-grpc', detail: 't2s1 · 11001' },
+				{ tag: 'agg-eu', kind: 'group', label: 'Europe', detail: 'urltest · 4' },
 			],
 		});
 		return;

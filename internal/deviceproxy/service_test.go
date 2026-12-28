@@ -290,6 +290,67 @@ func TestService_ListOutbounds_ClassifiesSubscriptionOutbounds(t *testing.T) {
 	t.Fatalf("subscription-test-outbound not found in outbounds: %+v", out)
 }
 
+func TestService_ListOutbounds_ClassifiesGroupOutbounds(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "deviceproxy.json"))
+	sub := &fakeSubscriptionOutboundsCatalog{
+		items: []SubscriptionOutboundInfo{
+			{Tag: "agg-eu", Kind: "group", Label: "Европа", Detail: "urltest · 3"},
+		},
+	}
+	s := NewService(Deps{Store: store, SubscriptionOutbounds: sub})
+
+	out := s.ListOutbounds(context.Background())
+	for _, ob := range out {
+		if ob.Tag != "agg-eu" {
+			continue
+		}
+		if ob.Kind != "group" {
+			t.Fatalf("expected kind=group, got %q", ob.Kind)
+		}
+		if ob.Label != "Европа" || ob.Detail != "urltest · 3" {
+			t.Fatalf("unexpected group entry: %+v", ob)
+		}
+		return
+	}
+	t.Fatalf("agg-eu not found in outbounds: %+v", out)
+}
+
+func TestService_BuildSpec_GroupOutboundBecomesSelectorMemberAndSelected(t *testing.T) {
+	sb := &fakeSingboxOperator{
+		running:       true,
+		availableTags: map[string]bool{"direct": true, "agg-eu": true},
+	}
+	store := NewStore(filepath.Join(t.TempDir(), "deviceproxy.json"))
+	sub := &fakeSubscriptionOutboundsCatalog{
+		items: []SubscriptionOutboundInfo{
+			{Tag: "agg-eu", Kind: "group", Label: "Европа", Detail: "urltest · 3"},
+		},
+	}
+	s := NewService(Deps{Store: store, Singbox: sb, SubscriptionOutbounds: sub})
+
+	spec, err := s.buildSpec(context.Background(), "default", Config{
+		Enabled:          true,
+		ListenAll:        true,
+		Port:             1099,
+		SelectedOutbound: "agg-eu",
+	})
+	if err != nil {
+		t.Fatalf("buildSpec: %v", err)
+	}
+	if spec.SelectedTag != "agg-eu" {
+		t.Fatalf("SelectedTag = %q, want agg-eu", spec.SelectedTag)
+	}
+	found := false
+	for _, tag := range spec.SBTags {
+		if tag == "agg-eu" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected agg-eu in SBTags, got %v", spec.SBTags)
+	}
+}
+
 func TestService_SaveConfig_AppliesToSingbox_SystemTunnels(t *testing.T) {
 	sb := &fakeSingboxOperator{running: true}
 	ndms := &fakeNDMSQuery{addr: "10.10.10.1"}

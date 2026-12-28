@@ -100,9 +100,10 @@
 		const direct = outbounds.filter((o) => o.kind === 'direct');
 		const sb = outbounds.filter((o) => o.kind === 'singbox');
 		const sub = outbounds.filter((o) => o.kind === 'subscription');
+		const group = outbounds.filter((o) => o.kind === 'group');
 		const awg = outbounds.filter((o) => o.kind === 'awg');
 		const router = outbounds.filter((o) => o.kind === 'router');
-		return { direct, sb, sub, awg, router };
+		return { direct, sb, sub, group, awg, router };
 	});
 
 	let listenOpts = $derived<DropdownOption[]>([
@@ -117,6 +118,7 @@
 		...grouped.direct.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob) })),
 		...grouped.sb.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob), group: m.device_proxy_group_singbox() })),
 		...grouped.sub.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob), group: m.device_proxy_group_subscriptions() })),
+		...grouped.group.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob), group: m.device_proxy_group_groups() })),
 		...grouped.awg.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob), group: m.device_proxy_group_tunnels() })),
 		...grouped.router.map((ob) => ({ value: ob.tag, label: outboundOptionLabel(ob), group: m.device_proxy_group_router() })),
 	]);

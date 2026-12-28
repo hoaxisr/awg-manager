@@ -5949,6 +5949,7 @@
 	"device_proxy_listen_all": "All router interfaces",
 	"device_proxy_group_singbox": "Sing-box tunnels",
 	"device_proxy_group_subscriptions": "Subscriptions",
+	"device_proxy_group_groups": "Composite groups",
 	"device_proxy_group_tunnels": "Tunnels",
 	"device_proxy_group_router": "sb-router outbounds",
 	"device_proxy_server": "Proxy server",
