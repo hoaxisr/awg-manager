@@ -198,4 +198,38 @@ describe('apiFor', () => {
 		expect(lost.mock.calls).toEqual([['session_expired']]);
 		expect(sockets).toEqual([]);
 	});
+
+	// Мутации: убрать `close()` на ошибке; открыть заново; не разбирать имя события.
+	it('sse delivers named events, closes on error and does not reopen', () => {
+		const sources: FakeSource[] = [];
+		class FakeSource {
+			closed = 0;
+			onerror: (() => void) | null = null;
+			handlers = new Map<string, (e: { data: string }) => void>();
+			constructor(public url: string) {
+				sources.push(this);
+			}
+			addEventListener(name: string, fn: (e: { data: string }) => void) {
+				this.handlers.set(name, fn);
+			}
+			close() {
+				this.closed++;
+			}
+		}
+		vi.stubGlobal('EventSource', FakeSource);
+		const got: unknown[] = [];
+		const ended = vi.fn();
+		const off = apiFor('firc').sse('/v1/groups/a/sync/events', ['progress', 'done'], (name, data) => got.push([name, data]), ended);
+		const [source] = sources;
+		expect(source.url).toBe('/api/m/firc/v1/groups/a/sync/events');
+		source.handlers.get('progress')!({ data: '{"listId":"1"}' });
+		source.handlers.get('done')!({ data: 'not json' });
+		expect(got).toEqual([['progress', { listId: '1' }]]);
+		source.onerror!();
+		expect(source.closed).toBe(1);
+		expect(ended).toHaveBeenCalledOnce();
+		expect(sources).toHaveLength(1);
+		off();
+		expect(source.closed).toBe(2);
+	});
 });

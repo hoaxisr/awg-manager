@@ -1,9 +1,10 @@
 // Ключи событий всех модулей; тип входит в ResourceKey (storeRegistry.ts).
 // Из каталогов модулей — только их resources.ts: код модуля оболочка не тянет (MODULES.md §6).
+import { FIRC_RESOURCES } from './firc/resources';
 import { FREEVPN_RESOURCES } from './freevpn/resources';
 import { HELLO_RESOURCES } from './hello/resources';
 import { SHOES_RESOURCES } from './shoes/resources';
 
 /** Реестр принимает только известные ключи: незнакомый он молча пропускает. */
-export const MODULE_RESOURCE_KEYS = [...HELLO_RESOURCES, ...FREEVPN_RESOURCES, ...SHOES_RESOURCES] as const;
+export const MODULE_RESOURCE_KEYS = [...HELLO_RESOURCES, ...FREEVPN_RESOURCES, ...SHOES_RESOURCES, ...FIRC_RESOURCES] as const;
 export type ModuleResourceKey = (typeof MODULE_RESOURCE_KEYS)[number];
