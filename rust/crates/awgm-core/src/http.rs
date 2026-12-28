@@ -51,11 +51,13 @@ mod listen;
 mod modules;
 mod open_body;
 mod pingcheck;
+mod restart;
 mod system;
 
 use modules::modules_list;
 pub use system::System;
 pub use gate::gated;
+pub use restart::Restart;
 pub(crate) use gate::stopping;
 pub(crate) use reply::{ApiError, Raw, body, param, id};
 pub(crate) use tunnels::{out, tunnel_json};
@@ -100,6 +102,7 @@ pub struct App {
     pub installer: Installer,
     pub access: Access,
     pub listen: crate::listen::Listen,
+    pub restart: Restart,
 }
 
 impl FromRef<App> for Tunnels {
@@ -134,6 +137,7 @@ pub fn router(app: App) -> Router {
         .route("/api/kmod/reload", post(kmod_reload))
         .route("/api/system", get(system::system))
         .route("/api/system/stats", get(stats::get_view))
+        .route("/api/system/restart", post(restart::restart))
         .route("/api/traffic", get(traffic::get_view))
         .route("/api/wan", get(|State(t): State<Tunnels>| async move { Json(t.wan_list().await) }))
         .route("/api/modules", get(modules_list))

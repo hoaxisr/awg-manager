@@ -194,6 +194,7 @@ pub(crate) fn app(w: &World, dir: &Path, tunnels: Tunnels, modules: Modules, acc
         modules,
         access,
         listen: crate::listen::Listen::idle(),
+        restart: Default::default(),
     }
 }
 

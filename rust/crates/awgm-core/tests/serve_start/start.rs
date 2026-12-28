@@ -338,12 +338,19 @@ fn supervise_survives_caller_exit() {
     assert_eq!(status(core, "PPid"), sup.to_string());
 }
 
-// Q2, B16, B17 на настоящем ядре: упало после готовности — работает новое, и панель это знает. Мутации: `Ready`
-// не послан → нет перезапуска; `crash` не прочитан на старте → красный.
-#[test]
-fn supervise_restarts_real_core() {
-    let r = Rig::new("st-crash", false);
-    let key = seed_key(&r.t.join("data"));
+/// Готовое ядро под надзором и пиды обоих; журнал роутера прочитан до первой строки ядра — она после того,
+/// как порт занят.
+pub(super) fn supervised(r: &Rig) -> (impl Fn(&str) -> Vec<String> + use<>, i32, i32) {
+    let wait = journal(r);
+    assert_eq!(r.start(), started(r.port));
+    r.ready();
+    let (sup, core) = r.running();
+    wait(&format!("<28>awgm-core[{core}]: тестовый режим"));
+    (wait, sup, core)
+}
+
+/// Сокет журнала роутера под корнем: ждёт строку с `text` и отдаёт все прочитанные до неё включительно.
+fn journal(r: &Rig) -> impl Fn(&str) -> Vec<String> + use<> {
     std::fs::create_dir_all(r.t.join("root/dev")).unwrap();
     let journal = UnixDatagram::bind(r.t.join("root/dev/log")).unwrap();
     journal.set_read_timeout(Some(WAIT)).unwrap();
@@ -357,21 +364,27 @@ fn supervise_restarts_real_core() {
             }
         }
     });
-    let wait = |text: &str| loop {
-        let l = lines.recv_timeout(WAIT).unwrap_or_else(|_| panic!("нет в журнале: {text}"));
-        if l.contains(text) {
-            return l;
+    move |text| {
+        let mut seen = Vec::new();
+        loop {
+            seen.push(lines.recv_timeout(WAIT).unwrap_or_else(|_| panic!("нет в журнале: {text}; {seen:#?}")));
+            if seen.last().is_some_and(|l| l.contains(text)) {
+                return seen;
+            }
         }
-    };
-    assert_eq!(r.start(), started(r.port));
-    r.ready();
-    let (sup, core) = r.running();
-    // Эта строка — после того как порт занят.
-    let up = |pid| format!("<28>awgm-core[{pid}]: тестовый режим");
-    wait(&up(core));
+    }
+}
+
+// Q2, B16, B17 на настоящем ядре: упало после готовности — работает новое, и панель это знает. Мутации: `Ready`
+// не послан → нет перезапуска; `crash` не прочитан на старте → красный.
+#[test]
+fn supervise_restarts_real_core() {
+    let r = Rig::new("st-crash", false);
+    let key = seed_key(&r.t.join("data"));
+    let (wait, sup, core) = supervised(&r);
     assert_eq!(api(&r.addr(), &key, "/api/system").1.get("crash"), None);
     assert!(kill(core, libc::SIGABRT));
-    assert_eq!(wait("упало"), format!("<27>awgm-core[{sup}]: ядро упало: сигнал 6; перезапуск"));
+    assert_eq!(wait("упало").pop().unwrap(), format!("<27>awgm-core[{sup}]: ядро упало: сигнал 6; перезапуск"));
     wait(": тестовый режим");
     r.ready();
     let (same, new) = r.running();

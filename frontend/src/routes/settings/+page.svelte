@@ -9,6 +9,7 @@
 		ApiKeySection,
 		LanguageSection,
 		LoginSection,
+		RestartSection,
 		SettingsDraft,
 	} from '$lib/components/settings';
 	import { LeaveGuard, SaveBar } from '$lib/components/ui';
@@ -56,6 +57,7 @@
 		<LoginSection {settings} />
 		<AddressSection {address} />
 		<ApiKeySection issued={settings.auth.apiKey} onchanged={() => void settings.server.reload()} />
+		<RestartSection />
 
 		<SaveBar
 			{dirty}
