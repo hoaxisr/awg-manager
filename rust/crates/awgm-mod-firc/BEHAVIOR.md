@@ -552,7 +552,8 @@ Go-источник: `internal/fircpkg`, `internal/api/fircpkg_handler.go`,
   иначе 409 `version_mismatch`; неизвестный путь — 404 `not_found`, метод —
   405 `method_not_allowed`. Готовность Rust-модуля не означает готовности
   `fircd` (B9). Манифест объявляет `exclusive.group = "routing"`, пустые
-  `capabilities`, `streams`, `public`, `menu` и `ui.routes`, и
+  `capabilities`, `streams`, `public`, меню «Маршрутизация» (`/engine/firc`)
+  и «Прокси» (`/engine/firc/proxy`), `ui.routes = ["/engine/firc"]`,
   `resources = ["firc.status", "firc.data"]`, `diagnostics: true`. `viewers` из
   событий ядра идёт в прокси (B20); при остановке зритель снимается до
   ожидания запросов в полёте, иначе открытый поток не дал бы модулю выйти.
