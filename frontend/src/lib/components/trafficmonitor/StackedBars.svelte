@@ -181,7 +181,7 @@
 		border-top: 0;
 	}
 	.bar i:first-child {
-		border-radius: 2px 2px 0 0;
+		border-radius: var(--radius-xs) var(--radius-xs) 0 0;
 	}
 	.none {
 		position: absolute;

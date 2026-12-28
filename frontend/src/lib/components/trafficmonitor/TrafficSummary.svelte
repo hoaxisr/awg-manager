@@ -100,7 +100,7 @@
 	li i {
 		width: 12px;
 		height: 12px;
-		border-radius: 2px;
+		border-radius: var(--radius-xs);
 	}
 	.name {
 		overflow: hidden;

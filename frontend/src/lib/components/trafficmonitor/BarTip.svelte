@@ -73,7 +73,7 @@
 	.row i {
 		width: 10px;
 		height: 3px;
-		border-radius: 2px;
+		border-radius: var(--radius-xs);
 	}
 	.name {
 		overflow: hidden;
