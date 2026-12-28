@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use crate::config::Secret;
 
 use super::spec::*;
-use super::uri::{b64, node, param, parse_host_port, percent_decode, split_uri};
+use super::uri::{Params, b64, node, param, parse_host_port, percent_decode, split_uri};
 
 /// The ciphers shoes knows, with the key length of their 2022 form.
 const CIPHERS: [(&str, &str, usize); 4] = [
@@ -37,15 +37,19 @@ pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
     let (method, password) = user;
     let (host, port) = parse_host_port(&hostport, 0)?;
     let params = split_uri(&format!("h:1?{query}"), 1)?.params;
-    if param(&params, "plugin").is_some() {
+    let (proto, notes) = from_params(&method, password, &params)?;
+    Ok(node(&percent_decode(fragment), host, port, proto, notes))
+}
+
+pub(crate) fn from_params(method: &str, password: String, params: &Params) -> Result<(Proto, Vec<Note>), LinkError> {
+    if param(params, "plugin").is_some() {
         return Err(Unsupported::Plugin.into());
     }
     let cipher = cipher(&method.to_ascii_lowercase(), &password)?;
     if password.is_empty() {
         return Err(BadLink::Credential.into());
     }
-    let proto = Proto::Shadowsocks(Ss { cipher, password: Secret::new(password) });
-    Ok(node(&percent_decode(fragment), host, port, proto, Vec::new()))
+    Ok((Proto::Shadowsocks(Ss { cipher, password: Secret::new(password) }), Vec::new()))
 }
 
 fn pair(user: &str) -> Result<(String, String), BadLink> {

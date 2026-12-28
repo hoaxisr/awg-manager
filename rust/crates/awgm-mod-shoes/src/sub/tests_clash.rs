@@ -1,0 +1,159 @@
+use serde_json::json;
+
+use crate::link::{LinkError, NodeSpec, Note, Proto, Security, Transport, Unsupported};
+
+use super::{BodyError, Item, parse_body};
+
+const UUID: &str = "11111111-2222-4333-8444-555555555555";
+
+fn node(entry: serde_json::Value) -> Result<NodeSpec, LinkError> {
+    Item::Clash(entry).node()
+}
+
+/// An entry is the same node as the link that says the same.
+fn same(entry: serde_json::Value, link: &str) {
+    assert_eq!(node(entry), crate::link::parse(link), "{link}");
+}
+
+#[test]
+fn each_protocol_is_the_node_its_link_is() {
+    let pbk = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    same(
+        json!({"name":"R","type":"vless","server":"h","port":"443","uuid":UUID,"flow":"xtls-rprx-vision",
+               "tls":true,"servername":"s","client-fingerprint":"chrome",
+               "reality-opts":{"public-key":pbk,"short-id":"0123"}}),
+        &format!("vless://{UUID}@h:443?security=reality&pbk={pbk}&sid=0123&sni=s&fp=chrome&flow=xtls-rprx-vision#R"),
+    );
+    same(
+        json!({"name":"W","type":"vless","server":"h","port":443,"uuid":UUID,"tls":true,"network":"ws",
+               "ws-opts":{"path":"/a","max-early-data":2048},"skip-cert-verify":true,"alpn":["h2","h3"]}),
+        &format!("vless://{UUID}@h:443?security=tls&type=ws&path=%2Fa%3Fed%3D2048&host=h&insecure=1&alpn=h2,h3#W"),
+    );
+    same(
+        json!({"name":"T","type":"trojan","server":"h","port":1,"password":"p","sni":"s","network":"ws"}),
+        "trojan://p@h:1?sni=s&type=ws&host=s#T",
+    );
+    same(
+        json!({"name":"S","type":"ss","server":"h","port":1,"cipher":"aes-256-gcm","password":"p"}),
+        "ss://aes-256-gcm:p@h:1#S",
+    );
+    same(
+        json!({"name":"M","type":"vmess","server":"h","port":1,"uuid":UUID,"cipher":"auto","alterId":0,"tls":true}),
+        &format!("vmess://{UUID}@h:1?tls=tls#M"),
+    );
+    same(
+        json!({"name":"U","type":"tuic","server":"h","port":1,"uuid":UUID,"password":"p",
+               "udp-relay-mode":"quic","congestion-controller":"bbr"}),
+        &format!("tuic://{UUID}:p@h:1?udp_relay_mode=quic&congestion_control=bbr#U"),
+    );
+}
+
+#[test]
+fn hysteria2_hops_over_the_listed_ports() {
+    let entry = json!({"type":"hysteria2","server":"h","port":443,"password":"p","ports":"5000-6000/7000",
+        "hop-interval":30,"obfs":"salamander","obfs-password":"abcd","up":"50 Mbps","fingerprint":"x","ech-opts":{}});
+    let node = node(entry).unwrap();
+    assert_eq!(node.notes, [Note::Bandwidth, Note::PinSha256, Note::Ech]);
+    let Proto::Hysteria2(h) = node.proto else { panic!() };
+    let hopping = h.hopping.unwrap();
+    assert_eq!((hopping.ports.as_str(), hopping.interval, h.obfs.unwrap().expose()), ("5000-6000,7000", Some((30, 30)), "abcd"));
+}
+
+#[test]
+fn xhttp_options_come_over() {
+    let entry = json!({"type":"vless","server":"h","port":1,"uuid":UUID,"tls":true,"network":"xhttp",
+        "xhttp-opts":{"path":"/x","mode":"packet-up","headers":{"Host":"c","X-A":"b"},
+                      "no-grpc-header":true,"session-placement":"query","reuse-settings":{}}});
+    let Proto::Vless(v) = node(entry).unwrap().proto else { panic!() };
+    let Transport::Xhttp(x) = v.layers.transport else { panic!() };
+    assert_eq!((x.host.as_deref(), x.mode, x.no_grpc_header), (Some("c"), Some("packet-up"), true));
+    assert_eq!(x.headers[0].0, "X-A");
+    assert_eq!(x.options[0].0, "session_id_placement");
+    assert!(matches!(v.layers.security, Security::Tls(_)));
+}
+
+#[test]
+fn what_shoes_lacks_is_refused_by_the_same_rules() {
+    let entry = |kind: &str, extra: serde_json::Value| {
+        let mut e = json!({"type":kind,"server":"h","port":1,"uuid":UUID,"password":"p","cipher":"aes-256-gcm"});
+        e.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        node(e).unwrap_err()
+    };
+    for (kind, extra, code) in [
+        ("wireguard", json!({}), Unsupported::Protocol),
+        ("", json!({}), Unsupported::Protocol),
+        ("vless", json!({"network":"grpc"}), Unsupported::Grpc),
+        ("vless", json!({"network":"h2"}), Unsupported::Http2),
+        ("vless", json!({"network":"http"}), Unsupported::HeaderObfs),
+        ("vless", json!({"network":"ws","ws-opts":{"v2ray-http-upgrade":true}}), Unsupported::HttpUpgrade),
+        ("vless", json!({"network":"xhttp","xhttp-opts":{"download-settings":{"server":"x"}}}), Unsupported::DownloadSettings),
+        ("vmess", json!({"alterId":64}), Unsupported::AlterId),
+        ("ss", json!({"plugin":"obfs"}), Unsupported::Plugin),
+    ] {
+        assert_eq!(entry(kind, extra.clone()), code.into(), "{kind} {extra}");
+    }
+    assert_eq!(node(json!({"type":"ss","server":"a b","port":1})), Err(crate::link::BadLink::Address.into()));
+    assert_eq!(node(json!({"type":"ss","server":"h","port":0})), Err(crate::link::BadLink::Port.into()));
+}
+
+fn names(text: &str) -> (Vec<String>, usize) {
+    let body = parse_body(text.as_bytes()).unwrap();
+    (body.entries.into_iter().map(|e| e.name).collect(), body.skipped)
+}
+
+#[test]
+fn a_clash_document_with_anchors_and_repeats() {
+    let text = r#"port: 7890
+x-base: &base {type: trojan, port: 443, password: 0123}
+proxies:
+- {<<: *base, name: A, server: a.example}
+- {<<: *base, name: A, server: b.example}
+- {server: c.example}
+- name: 7
+  type: ss
+  server: h
+  port: 1
+  cipher: aes-256-gcm
+  password: true
+proxy-groups: [{name: g, proxies: [A]}]
+"#;
+    assert_eq!(names(text), (vec!["A".to_string(), "7".to_string()], 2));
+    let first = parse_body(text.as_bytes()).unwrap().entries.remove(0);
+    let Proto::Trojan(t) = first.item.node().unwrap().proto else { panic!() };
+    assert_eq!(t.password.expose(), "0123", "a number stays as written");
+    assert!(!format!("{first:?}").contains("0123"));
+    assert_eq!(names(r#"{"proxies":[{"name":"j"}]}"#).0, ["j"]);
+}
+
+#[test]
+fn yaml_without_a_list_of_proxies() {
+    assert_eq!(parse_body(b"proxies: []
+"), Err(BodyError::Empty));
+    assert_eq!(parse_body(b"proxies:
+rules: []
+"), Err(BodyError::Empty));
+    assert_eq!(parse_body(br#"{"outbounds":[],"proxies-x":1}"#), Err(BodyError::NotLinks));
+    // A link whose name says `proxies` is still a list of links.
+    assert_eq!(names("trojan://p@h:1#proxies
+").0, ["proxies"]);
+}
+
+#[test]
+fn a_bomb_of_aliases_or_brackets_is_no_configuration() {
+    let mut bomb = String::from("a0: &a0 [xxxxxxxxxxxxxxxx]
+");
+    for i in 1..11 {
+        bomb += &format!("a{i}: &a{i} [*a{}, *a{}, *a{}, *a{}]
+", i - 1, i - 1, i - 1, i - 1);
+    }
+    bomb += "proxies: [{name: a}]
+";
+    assert_eq!(parse_body(bomb.as_bytes()), Err(BodyError::Empty));
+    let deep = format!("proxies: {}{}", "[".repeat(100_000), "]".repeat(100_000));
+    assert_eq!(parse_body(deep.as_bytes()), Err(BodyError::Empty));
+    let nested = format!("x: {}1{}
+proxies: [{{name: a}}]", "[".repeat(40), "]".repeat(40));
+    assert_eq!(parse_body(nested.as_bytes()), Err(BodyError::Empty));
+    assert_eq!(names(&format!("x: {}1{}
+proxies: [{{name: a}}]", "[".repeat(20), "]".repeat(20))).0, ["a"]);
+}

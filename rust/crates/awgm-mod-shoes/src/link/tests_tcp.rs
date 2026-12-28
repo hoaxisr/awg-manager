@@ -69,7 +69,7 @@ fn vless_encryption_keeps_mlkem_drops_junk_and_refuses_the_rest() {
 fn only_a_version_4_uuid_reaches_the_engine() {
     let dashless = UUID.replace('-', "");
     assert!(parse(&format!("vless://{dashless}@h:1")).is_ok());
-    for id in ["", "my-password", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "11111111-2222-4333-7444-555555555555"] {
+    for id in ["", "my-password", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "11111111-2222-4333-7444-555555555555", "11111111-2222-1333-8444-555555555555"] {
         assert_eq!(parse(&format!("vless://{id}@h:1")), Err(Unsupported::Uuid.into()), "{id}");
         assert_eq!(parse(&format!("vmess://{id}@h:1")), Err(Unsupported::Uuid.into()), "{id}");
     }

@@ -1,12 +1,20 @@
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 
-use super::{Body, BodyError, Usage, parse_body, parse_usage};
+use super::{BodyError, Item, Usage, parse_body, parse_usage};
 
 const LIST: &str = "trojan://secret@a:1#A b\nvless://u@b:2#Б>?";
 
 fn links(text: &str) -> Vec<String> {
-    parse_body(text.as_bytes()).unwrap().links
+    let entries = parse_body(text.as_bytes()).unwrap().entries;
+    entries.into_iter().map(|e| match e.item {
+        Item::Link(link) => link,
+        Item::Clash(entry) => panic!("{entry}"),
+    }).collect()
+}
+
+fn names(text: &str) -> Vec<String> {
+    parse_body(text.as_bytes()).unwrap().entries.into_iter().map(|e| e.name).collect()
 }
 
 #[test]
@@ -27,14 +35,13 @@ fn lines_with_several_links_comments_and_prose() {
     let text = "# head\n\nЛучшие серверы\nss://a@h:1#one two vmess://x, HY2://p@h#t\nsocks://h:1\nsee:http://x\n\
                 https://t.me/chan\nxss://no\n  tuic://u:p@h  \n";
     let got = parse_body(text.as_bytes()).unwrap();
-    assert_eq!(got.links, ["ss://a@h:1#one two", "vmess://x", "HY2://p@h#t", "tuic://u:p@h"]);
+    assert_eq!(links(text), ["ss://a@h:1#one two", "vmess://x", "HY2://p@h#t", "tuic://u:p@h"]);
     assert_eq!(got.skipped, 5);
 }
 
 #[test]
 fn what_is_not_a_list_of_links() {
     let not = |text: &[u8]| assert_eq!(parse_body(text), Err(BodyError::NotLinks), "{text:?}");
-    not(b"port: 7890\nproxies:\n  - {name: a, type: vless}\n");
     not(b"<!DOCTYPE html><a href=\"vless://u@h:1\">x</a>");
     not(b"{\"outbounds\":[]}");
     not(&[0xff, 0xfe, 0x00]);
@@ -46,9 +53,17 @@ fn what_is_not_a_list_of_links() {
 
 #[test]
 fn a_body_prints_no_link() {
-    let body = parse_body(LIST.as_bytes()).unwrap();
-    assert_eq!(format!("{body:?}"), "Body { links: 2, skipped: 0 }");
-    let _: Body = body;
+    let body = parse_body(b"trojan://secret@a:1#A").unwrap();
+    assert!(!format!("{body:?}").contains("secret"));
+}
+
+#[test]
+fn names_are_unique_and_a_refused_node_keeps_its_own() {
+    let text = "trojan://p@h:1#A\ntrojan://q@h:2#A\ntrojan://r@h:3#A-01\ntrojan://s@h:4#A\n\
+                vless://bad@h:1#%D0%9D\ntrojan://p@h:9\nvless://bad@h:1";
+    assert_eq!(names(text), ["A", "A-01", "A-01-01", "A-02", "Н", "h:9", "vless"]);
+    let json = STANDARD.encode(r#"{"ps":"old","aid":2,"add":"h","port":1}"#);
+    assert_eq!(names(&format!("vmess://{json}")), ["old"]);
 }
 
 #[test]
@@ -59,7 +74,9 @@ fn usage_header() {
     assert_eq!(parse_usage("Download=5;total=0;expire="), Some(bare));
     let huge = format!("upload={0}; download={0}; total=99999999999999999999", u64::MAX);
     assert_eq!(parse_usage(&huge), Some(Usage { used: u64::MAX, total: None, expire: None }));
-    for junk in ["", "total=10", "upload=abc; download=-1", ";;=;upload", "ё=1"] {
+    let fractions = Usage { used: 1_500_000_001, total: Some(2), expire: None };
+    assert_eq!(parse_usage("UPLOAD=1.5e9; Download=1; total=2.9; expire=-5"), Some(fractions));
+    for junk in ["", "total=10", "upload=abc; download=-1", "upload=nan; download=inf", ";;=;upload", "ё=1"] {
         assert_eq!(parse_usage(junk), None, "{junk}");
     }
 }

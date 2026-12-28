@@ -3,19 +3,18 @@
 //! The text comes from someone else's server, and a refusal is a code that
 //! quotes nothing from it.
 
-mod hysteria2;
+pub(crate) mod hysteria2;
 mod spec;
-mod ss;
+pub(crate) mod ss;
 mod stream;
-mod trojan;
-mod tuic;
-mod uri;
-mod vless;
-mod vmess;
+pub(crate) mod trojan;
+pub(crate) mod tuic;
+pub(crate) mod uri;
+pub(crate) mod vless;
+pub(crate) mod vmess;
 mod xhttp;
 
 pub use spec::*;
-pub(crate) use uri::b64;
 
 use crate::config::Secret;
 
@@ -41,6 +40,20 @@ pub fn parse(link: &str) -> Result<NodeSpec, LinkError> {
         "tuic" => tuic::parse(rest),
         _ => Err(LinkError::UnknownScheme),
     }
+}
+
+/// What a link is called, also when its node is refused: its own name, else
+/// its scheme.
+pub(crate) fn name_of(link: &str) -> String {
+    if let Ok(node) = parse(link) {
+        return node.name;
+    }
+    let Some((scheme, rest)) = scheme_of(link.trim()) else {
+        return String::new();
+    };
+    let fragment = rest.split_once('#').map(|(_, f)| uri::percent_decode(f).trim().to_string());
+    let vmess = || (scheme == "vmess").then(|| vmess::name(rest)).flatten();
+    fragment.filter(|f| !f.is_empty()).or_else(vmess).unwrap_or_else(|| scheme.to_string())
 }
 
 /// The VLESS and VMess user id as shoes reads it: hex with or without dashes,

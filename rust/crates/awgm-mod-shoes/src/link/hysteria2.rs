@@ -4,30 +4,35 @@ use crate::config::Secret;
 
 use super::spec::*;
 use super::stream::quic_tls;
-use super::uri::{node, param, percent_decode, split_uri};
+use super::uri::{Params, node, param, percent_decode, split_uri};
 
 pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
     let (rest, mut ports) = split_ports(rest);
     let u = split_uri(&rest, 443)?;
-    let password = percent_decode(u.userinfo);
-    if password.is_empty() {
-        return Err(BadLink::Credential.into());
-    }
     if let Some(extra) = param(&u.params, "mport").and_then(port_list) {
         if ports.is_empty() {
             ports.push(u.port.to_string());
         }
         ports.extend(extra);
     }
+    let (proto, notes) = from_params(percent_decode(u.userinfo), ports, &u.params)?;
+    Ok(node(&u.fragment, u.host, u.port, proto, notes))
+}
+
+/// `ports` are those to hop over, checked by [`port_list`].
+pub(crate) fn from_params(password: String, ports: Vec<String>, params: &Params) -> Result<(Proto, Vec<Note>), LinkError> {
+    if password.is_empty() {
+        return Err(BadLink::Credential.into());
+    }
     let hopping = (!ports.is_empty()).then(|| Hopping {
         ports: ports.join(","),
-        interval: param(&u.params, "hop").and_then(interval),
+        interval: param(params, "hop").and_then(interval),
     });
-    let obfs = match param(&u.params, "obfs") {
+    let obfs = match param(params, "obfs") {
         None | Some("none") => None,
         Some(kind) if kind.eq_ignore_ascii_case("salamander") => {
             // shoes takes no salamander password under 4 bytes.
-            let password = param(&u.params, "obfs-password").filter(|p| p.len() >= 4);
+            let password = param(params, "obfs-password").filter(|p| p.len() >= 4);
             Some(Secret::new(password.ok_or(BadLink::Credential)?))
         }
         Some(_) => return Err(Unsupported::Obfs.into()),
@@ -38,16 +43,16 @@ pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
         (Note::PinSha256, &["pinsha256"]),
         (Note::Ech, &["ech"]),
     ] {
-        if keys.iter().any(|k| param(&u.params, k).is_some()) {
+        if keys.iter().any(|k| param(params, k).is_some()) {
             notes.push(note);
         }
     }
-    let proto = Proto::Hysteria2(Hy2 { password: Secret::new(password), tls: quic_tls(&u.params), obfs, hopping });
-    Ok(node(&u.fragment, u.host, u.port, proto, notes))
+    let proto = Proto::Hysteria2(Hy2 { password: Secret::new(password), tls: quic_tls(params), obfs, hopping });
+    Ok((proto, notes))
 }
 
 /// `443,20000-50000` item by item; nothing at all if one item is off.
-fn port_list(spec: &str) -> Option<Vec<String>> {
+pub(crate) fn port_list(spec: &str) -> Option<Vec<String>> {
     let items = spec.split(',').map(str::trim).filter(|i| !i.is_empty());
     let list: Option<Vec<String>> = items
         .map(|item| {

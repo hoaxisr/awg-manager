@@ -181,6 +181,8 @@ pub enum BadLink {
 /// The link is sound and shoes cannot do what it says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsupported {
+    /// A Clash entry of a type the module does not take.
+    Protocol,
     Grpc,
     HttpUpgrade,
     Http2,

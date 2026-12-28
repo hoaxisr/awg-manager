@@ -4,7 +4,7 @@ use crate::config::Secret;
 
 use super::spec::*;
 use super::stream::layers;
-use super::uri::{node, param, percent_decode, split_uri};
+use super::uri::{Params, node, param, percent_decode, split_uri};
 use super::uuid;
 
 /// What panels write for "no encryption of VLESS' own".
@@ -14,8 +14,14 @@ const NO_ENCRYPTION: [&str; 8] = [
 
 pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
     let u = split_uri(rest, 443)?;
-    let uuid = uuid(&percent_decode(u.userinfo))?;
-    let raw = param(&u.params, "encryption").unwrap_or_default();
+    let (proto, notes) = from_params(&percent_decode(u.userinfo), &u.params)?;
+    Ok(node(&u.fragment, u.host, u.port, proto, notes))
+}
+
+/// The rules of VLESS, for a link and for a Clash entry alike.
+pub(crate) fn from_params(id: &str, params: &Params) -> Result<(Proto, Vec<Note>), LinkError> {
+    let uuid = uuid(id)?;
+    let raw = param(params, "encryption").unwrap_or_default();
     let encryption = if NO_ENCRYPTION.contains(&raw.trim().to_ascii_lowercase().as_str()) {
         None
     } else if raw.starts_with("mlkem768x25519plus.") {
@@ -23,12 +29,12 @@ pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
     } else {
         return Err(Unsupported::Encryption.into());
     };
-    let vision = match param(&u.params, "flow").unwrap_or_default() {
+    let vision = match param(params, "flow").unwrap_or_default() {
         "" | "none" => false,
         "xtls-rprx-vision" | "xtls-rprx-vision-udp443" => true,
         _ => return Err(Unsupported::Flow.into()),
     };
-    let (mut layers, notes) = layers(&u.params)?;
+    let (mut layers, notes) = layers(params)?;
     if vision && layers.transport != Transport::Tcp {
         return Err(Unsupported::VisionTransport.into());
     }
@@ -42,5 +48,5 @@ pub(crate) fn parse(rest: &str) -> Result<NodeSpec, LinkError> {
     }
     let vision = vision && encryption.is_some();
     let proto = Proto::Vless(Vless { uuid, encryption, vision, layers });
-    Ok(node(&u.fragment, u.host, u.port, proto, notes))
+    Ok((proto, notes))
 }

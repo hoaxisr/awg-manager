@@ -1,34 +1,106 @@
-//! The body: a list of share links, plain or in base64.
+//! The body, in mihomo's order: YAML with `proxies`, else share links, plain
+//! or in base64.
 
+use std::collections::HashSet;
 use std::fmt;
 
-use crate::link::{b64, scheme_of};
+use serde_json::Value;
 
+use crate::link::uri::{b64, scalar};
+use crate::link::{LinkError, NodeSpec, name_of, parse, scheme_of};
+
+use super::{clash, yaml};
+
+/// A server as the subscription wrote it; this is what is kept.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Body {
-    /// Links of a known scheme, as they came.
-    pub links: Vec<String>,
-    /// Lines that held none.
-    pub skipped: usize,
+pub enum Item {
+    Link(String),
+    /// One entry of Clash's `proxies`.
+    Clash(Value),
 }
 
-/// The links are credentials.
-impl fmt::Debug for Body {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Body {{ links: {}, skipped: {} }}", self.links.len(), self.skipped)
+impl Item {
+    pub fn node(&self) -> Result<NodeSpec, LinkError> {
+        match self {
+            Self::Link(link) => parse(link),
+            Self::Clash(entry) => clash::node(entry),
+        }
     }
+}
+
+/// An item is a credential.
+impl fmt::Debug for Item {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Link(_) => "Link(***)",
+            Self::Clash(_) => "Clash(***)",
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Unique within the body: a node is known by it.
+    pub name: String,
+    pub item: Item,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Body {
+    pub entries: Vec<Entry>,
+    /// Lines without a link; Clash entries without a name or with a taken one.
+    pub skipped: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyError {
-    /// Something else: a page, a Clash or sing-box configuration.
+    /// Something else: a page, a sing-box or Xray configuration.
     NotLinks,
-    /// No link of a known scheme.
+    /// No server in it.
     Empty,
 }
 
 pub fn parse_body(raw: &[u8]) -> Result<Body, BodyError> {
-    let mut text = std::str::from_utf8(raw).map_err(|_| BodyError::NotLinks)?.to_string();
+    let text = std::str::from_utf8(raw).map_err(|_| BodyError::NotLinks)?;
+    let text = text.trim_start_matches('\u{feff}');
+    let body = match proxies(text) {
+        Some(list) => clash_body(list),
+        None => links(text)?,
+    };
+    if body.entries.is_empty() { Err(BodyError::Empty) } else { Ok(body) }
+}
+
+/// Clash's list, if the body is YAML with one.
+fn proxies(text: &str) -> Option<Vec<Value>> {
+    if !text.contains("proxies") {
+        return None;
+    }
+    match yaml::load(text)? {
+        Value::Object(mut root) => match root.remove("proxies")? {
+            Value::Array(list) => Some(list),
+            _ => Some(Vec::new()),
+        },
+        _ => None,
+    }
+}
+
+/// A second entry of the same name is left out, as mihomo does.
+fn clash_body(list: Vec<Value>) -> Body {
+    let mut body = Body { entries: Vec::new(), skipped: 0 };
+    let mut seen = HashSet::new();
+    for entry in list {
+        let name = entry.as_object().map(|e| scalar(e, "name")).unwrap_or_default();
+        if name.is_empty() || !seen.insert(name.clone()) {
+            body.skipped += 1;
+            continue;
+        }
+        body.entries.push(Entry { name, item: Item::Clash(entry) });
+    }
+    body
+}
+
+fn links(text: &str) -> Result<Body, BodyError> {
+    let mut text = text.to_string();
     // Some panels encode twice. A plain list has `:`, which base64 has not.
     for _ in 0..2 {
         match b64(&text).and_then(|bytes| String::from_utf8(bytes).ok()) {
@@ -37,10 +109,12 @@ pub fn parse_body(raw: &[u8]) -> Result<Body, BodyError> {
         }
     }
     let text = text.trim_start_matches('\u{feff}').trim_start();
-    if text.starts_with(['<', '{', '[']) || text.lines().any(|l| l.starts_with("proxies:")) {
+    if text.starts_with(['<', '{', '[']) {
         return Err(BodyError::NotLinks);
     }
-    let mut body = Body { links: Vec::new(), skipped: 0 };
+    let mut body = Body { entries: Vec::new(), skipped: 0 };
+    let mut taken = HashSet::new();
+    let mut repeats = std::collections::HashMap::new();
     for line in text.split(['\n', '\r']).map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -52,10 +126,19 @@ pub fn parse_body(raw: &[u8]) -> Result<Body, BodyError> {
         // A link runs to the next one: names hold spaces.
         let ends = starts.iter().skip(1).copied().chain([line.len()]);
         for (start, end) in starts.iter().zip(ends) {
-            body.links.push(line[*start..end].trim_end_matches([' ', '\t', ',']).to_string());
+            let link = line[*start..end].trim_end_matches([' ', '\t', ',']);
+            // A repeated name gets `-01`, `-02`, as mihomo writes them.
+            let base = name_of(link);
+            let mut name = base.clone();
+            while !taken.insert(name.clone()) {
+                let n: &mut usize = repeats.entry(base.clone()).or_default();
+                *n += 1;
+                name = format!("{base}-{n:02}");
+            }
+            body.entries.push(Entry { name, item: Item::Link(link.to_string()) });
         }
     }
-    if body.links.is_empty() { Err(BodyError::Empty) } else { Ok(body) }
+    Ok(body)
 }
 
 /// Where a known `scheme://` stands at the start of a word.

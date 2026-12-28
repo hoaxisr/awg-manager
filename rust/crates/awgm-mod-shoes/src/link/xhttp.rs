@@ -21,6 +21,8 @@ const FRAMING: &[&str] = &[
 ];
 
 type Extra = Map<String, Value>;
+/// shoes field and value.
+type Options = Vec<(&'static str, Secret)>;
 
 pub(crate) fn parse(params: &Params, host: Option<String>) -> Result<Xhttp, LinkError> {
     let mode = match param(params, "mode").unwrap_or("auto").to_ascii_lowercase().as_str() {
@@ -61,7 +63,7 @@ pub(crate) fn parse(params: &Params, host: Option<String>) -> Result<Xhttp, Link
 
 /// The options under shoes' names, and whether they need `packet-up`.
 /// A key is kept only where the option it belongs to is in use.
-fn options(extra: &Extra, obfs: bool) -> Result<(Vec<(&'static str, Secret)>, bool), LinkError> {
+fn options(extra: &Extra, obfs: bool) -> Result<(Options, bool), LinkError> {
     let mut out = Vec::new();
     let mut put = |name, value: Option<&str>| {
         if let Some(value) = value {

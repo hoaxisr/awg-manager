@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use base64::Engine;
 use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use serde_json::{Map, Value};
 
 use super::spec::{BadLink, NodeSpec, Note, Proto};
 
@@ -134,6 +135,16 @@ pub(crate) fn b64(text: &str) -> Option<Vec<u8>> {
         })
         .collect();
     ANY.decode(text).ok()
+}
+
+/// A field of a JSON object as text: panels write numbers as numbers or text.
+pub(crate) fn scalar(object: &Map<String, Value>, key: &str) -> String {
+    match object.get(key) {
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
 }
 
 /// A nameless node is called by its address.
