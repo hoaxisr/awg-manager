@@ -2,6 +2,8 @@
 //! `wireguard asc` для nativewg — и проверки записи, которых мутаторы сделать не могут
 //! (версия прошивки, лимиты модуля ядра).
 
+pub mod read;
+
 use std::net::{IpAddr, SocketAddr};
 
 use serde_json::{Value, json};
@@ -154,6 +156,11 @@ pub fn check_awg(p: &AwgParams) -> Result<(), String> {
     check_tags(p)?;
     check_awg3(p)?;
     check_headers(p)
+}
+
+/// Задана хоть какая-то маскировка.
+pub fn masked(p: &AwgParams) -> bool {
+    version(p) != Ver::Wg
 }
 
 /// Среди заданного есть параметры 3.x.

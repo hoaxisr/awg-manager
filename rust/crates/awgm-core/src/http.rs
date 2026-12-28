@@ -55,6 +55,7 @@ mod open_body;
 mod pingcheck;
 mod restart;
 mod router_save;
+mod router_tunnels;
 mod settings;
 mod speed;
 mod system;
@@ -149,6 +150,11 @@ pub fn router(app: App) -> Router {
         .route("/api/tunnels/{id}/conf", post(tunnels::export))
         .route("/api/tunnels/{id}/test/connectivity", post(pingcheck::connectivity))
         .route("/api/tunnels/{id}/test/speed", post(speed::start))
+        .route("/api/router-tunnels", get(router_tunnels::list))
+        .route("/api/router-tunnels/{id}", get(router_tunnels::view))
+        .route("/api/router-tunnels/{id}/asc", put(router_tunnels::asc))
+        .route("/api/router-tunnels/{id}/test/connectivity", post(router_tunnels::connectivity))
+        .route("/api/router-tunnels/{id}/test/speed", post(router_tunnels::speed))
         .route("/api/speedtest", get(speed::view).delete(speed::cancel))
         .route("/api/pingcheck", get(pingcheck::checks))
         .route("/api/pingcheck/log", get(pingcheck::check_log).delete(pingcheck::check_log_clear))
@@ -229,6 +235,7 @@ mod tests {
     mod logs;
     mod modules;
     mod router_save;
+    mod router_tunnels;
     mod speed;
 
     use super::*;
