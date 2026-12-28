@@ -38,23 +38,26 @@ async fn internet(a: &App, w: &World) -> (Check, Check) {
         return (Check::new("wan", Level::Fail, "none"), no_clock);
     };
     let map = w.ndms.ifaces().snapshot(Duration::MAX).await.ok();
-    let Some(iface) = map.as_ref().and_then(|m| m.get(&id)).and_then(|i| w.ndms.ifaces().kernel_name(i)) else {
-        return (Check::new("wan", Level::Skipped, "noDevice").with(json!({ "wan": id })), no_clock);
+    let iface = map.as_ref().and_then(|m| m.get(&id));
+    // Название — как у подключения на роутере; пустое — id.
+    let name = iface.map(|i| i.description.clone()).filter(|d| !d.is_empty()).unwrap_or(id);
+    let Some(iface) = iface.and_then(|i| w.ndms.ifaces().kernel_name(i)) else {
+        return (Check::new("wan", Level::Skipped, "noDevice").with(json!({ "wan": name })), no_clock);
     };
     let o = w.probe.run(ProbeSpec::direct(iface, &CheckSettings::default())).await;
     let wan = match &o {
-        Outcome { ok: true, latency_ms, .. } => Check::new("wan", Level::Ok, "answers").with(json!({ "wan": id, "ms": latency_ms })),
-        o => Check::new("wan", Level::Fail, "noAnswer").with(json!({ "wan": id, "error": o.error })),
+        Outcome { ok: true, latency_ms, .. } => Check::new("wan", Level::Ok, "answers").with(json!({ "wan": name, "ms": latency_ms })),
+        o => Check::new("wan", Level::Fail, "noAnswer").with(json!({ "wan": name, "error": o.error })),
     };
     (wan, o.date.map_or(no_clock, |d| clock(d, unix_now())))
 }
 
 fn clock(server: u64, ours: u64) -> Check {
     let sec = server.abs_diff(ours);
-    let (state, code) = match sec {
-        0..=SKEW_WARN => (Level::Ok, "exact"),
-        ..=SKEW_FAIL => (Level::Warn, "skewed"),
-        _ => (Level::Fail, "skewed"),
+    let (state, code) = if sec <= SKEW_WARN {
+        (Level::Ok, "exact")
+    } else {
+        (if sec <= SKEW_FAIL { Level::Warn } else { Level::Fail }, "skewed")
     };
     Check::new("clock", state, code).with(json!({ "sec": sec }))
 }

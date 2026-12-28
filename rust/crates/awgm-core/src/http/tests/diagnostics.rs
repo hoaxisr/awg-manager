@@ -107,7 +107,7 @@ async fn healthy_router_and_tunnel() {
     let kmod = json!(["kmod", "ok", "loaded"]);
     let want = json!([["wan", "ok", "answers"], ["clock", "ok", "exact"], ["ndms", "ok", "answers"], ["save", "ok", "saved"], kmod, ["routes", "ok", "clean"]]);
     assert_eq!(short(router), want, "{router}");
-    assert_eq!(router["checks"][0]["args"], json!({ "wan": "PPPoE0", "ms": 40 }));
+    assert_eq!(router["checks"][0]["args"], json!({ "wan": "Broadband connection", "ms": 40 }));
     let fine = [["server", "resolved"], ["route", "via"], ["link", "answers"], ["handshake", "fresh"], ["mtu", "same"], ["rpFilter", "open"]];
     let states = short(tunnel);
     assert_eq!(states.as_array().unwrap()[1..], fine.map(|[id, code]| json!([id, "ok", code])), "{tunnel}");
@@ -184,7 +184,7 @@ async fn one_run_at_a_time_and_told_to_viewers() {
     }
 }
 
-// Мутации: псевдонимы не применены; ключ туннеля в отчёте; без журнала, проверок или сведений браузера.
+// Мутации: псевдонимы не применены или применены к сведениям браузера; ключ туннеля в отчёте; без журнала, проверок или сведений браузера.
 #[tokio::test]
 async fn report_is_a_file_without_secrets() {
     let d = dx(CLEAN, VIA_WAN).await;
@@ -192,7 +192,7 @@ async fn report_is_a_file_without_secrets() {
     d.x.w.store.update(move |c| record::edit(c, &id, serde_json::from_value(json!({ "peer": {
         "publicKey": KEY, "presharedKey": PSK, "endpoint": "203.0.113.5:51820", "allowedIps": ["0.0.0.0/0"] } })).unwrap(), None)).await.unwrap();
     d.rec.rule("addr show", Run::Ok("7: ppp0: <UP>\n    link/ether 50:FF:20:00:11:22\n    inet 203.0.113.9 peer 203.0.113.5/32"));
-    d.run(json!({ "client": { "userAgent": "Firefox", "viewport": "1280x800" } })).await;
+    d.run(json!({ "client": { "userAgent": "Chrome/148.0.0.0", "viewport": "1280x800" } })).await;
     let r = d.x.app.clone().oneshot(Request::get("/api/diagnostics/report").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(r.headers()["content-disposition"], "attachment");
     let (s, text) = status_text(r).await;
@@ -204,7 +204,7 @@ async fn report_is_a_file_without_secrets() {
     assert!(!private.is_empty() && !text.contains(&private));
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["network"]["addresses"], json!(["7: ppp0: <UP>", "    link/ether MAC-1", "    inet IP-1 peer SERVER-1/32"]));
-    assert_eq!((&v["tunnels"][0]["peer"]["endpoint"], &v["format"], &v["client"]["userAgent"]), (&json!("SERVER-1:51820"), &json!(1), &json!("Firefox")));
+    assert_eq!((&v["tunnels"][0]["peer"]["endpoint"], &v["format"], &v["client"]["userAgent"]), (&json!("SERVER-1:51820"), &json!(1), &json!("Chrome/148.0.0.0")));
     assert_eq!((v["checks"].as_array().unwrap().len(), &v["routerSave"]["state"]), (2, &json!("idle")));
     let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["at", "checkLog", "checks", "client", "format", "journal", "modules", "network", "routerSave", "stats", "system", "tunnels", "wan"]);

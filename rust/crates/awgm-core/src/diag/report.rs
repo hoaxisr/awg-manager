@@ -49,7 +49,6 @@ pub(super) async fn collect(a: &App, checks: Value, client: Client) -> Bytes {
     let mut out = json!({
         "format": FORMAT,
         "at": unix_now(),
-        "client": client,
         "system": system_body(a).await,
         "stats": stats,
         "routerSave": save_body(&a.saver.status().borrow()),
@@ -67,6 +66,8 @@ pub(super) async fn collect(a: &App, checks: Value, client: Client) -> Bytes {
         "journal": tail(a.journal.read().1),
     });
     aliases.apply(&mut out);
+    // После: версия Chrome (`148.0.0.0`) неотличима от адреса, а настоящих адресов здесь нет.
+    out["client"] = json!(client);
     out.to_string().into()
 }
 
