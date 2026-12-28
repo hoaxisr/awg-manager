@@ -158,13 +158,14 @@
         height: 0;
     }
 
-    /* ndw: toggle/ndwu-toggle.tokens.scss, ndwu-toggle.component.scss — L 44×24 (ручка 20), S 36×20 (ручка 16), отступ 2 */
+    /* ndw: toggle/ndwu-toggle.tokens.scss, ndwu-toggle.component.scss — L 44×24 (ручка 20), S 36×20 (ручка 16), отступ 2.
+       Скругление своё, как у кнопок (у роутера — «таблетка»). */
     .toggle-slider {
         position: relative;
         width: 44px;
         height: 24px;
         background: var(--ndwu-color-gray-30);
-        border-radius: var(--radius-pill);
+        border-radius: var(--radius-sm);
         transition: background 0.2s ease;
     }
 
@@ -176,7 +177,7 @@
         width: 20px;
         height: 20px;
         background: var(--ndwu-color-gray-0);
-        border-radius: 50%;
+        border-radius: var(--radius-knob);
         transition: transform 0.2s ease;
     }
 
