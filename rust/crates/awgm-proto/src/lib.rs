@@ -15,6 +15,7 @@ pub mod exit;
 #[cfg(feature = "start")]
 pub mod fail;
 pub mod fetch;
+pub mod flock;
 pub mod hop;
 #[cfg(feature = "start")]
 pub mod invalidate;
