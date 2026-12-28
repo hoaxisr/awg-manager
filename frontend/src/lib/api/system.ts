@@ -31,10 +31,10 @@ export interface TrafficOut {
 	tunnels: Record<string, TrafficSeries>;
 }
 
+export type TrafficPeriod = '3m' | '1h' | '3h' | '24h';
+
 /** Ответ приходит до остановки; конец перезапуска — новое открытие потока событий. */
 export const restartPanel = () => coreFetch<void>('/api/system/restart', { method: 'POST' });
 /** `null` — замера ещё не было. */
 export const getSystemStats = () => coreFetch<SystemStats | null>('/api/system/stats');
-export type TrafficPeriod = '3m' | '1h' | '3h' | '24h';
-
 export const getTraffic = (period: TrafficPeriod) => coreFetch<TrafficOut>(`/api/traffic?period=${period}`);

@@ -1,10 +1,10 @@
 <!-- «Монитор трафика»: что и за какое время показать, график по туннелям и сводка. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
 	import type { TrafficPeriod } from '$lib/api/system';
-	import { EmptyState, LoadError, LoadingSpinner } from '$lib/components/layout';
-	import { Button, SegmentedControl } from '$lib/components/ui';
+	import { LoadError, LoadingSpinner } from '$lib/components/layout';
+	import { SegmentedControl } from '$lib/components/ui';
+	import NoTunnels from '$lib/components/tunnels/NoTunnels.svelte';
 	import { m } from '$lib/i18n';
 	import { tunnels } from '$lib/stores/tunnels';
 	import { BAR, view, type Mode } from './series';
@@ -40,11 +40,7 @@
 		<LoadingSpinner />
 	{/if}
 {:else if list.length === 0}
-	<EmptyState title={m.tunnels_awg_empty()}>
-		{#snippet action()}
-			<Button variant="primary" size="md" onclick={() => goto('/tunnels/new')}>{m.tunnels_add_tunnel()}</Button>
-		{/snippet}
-	</EmptyState>
+	<NoTunnels />
 {:else}
 	<div class="controls">
 		<SegmentedControl value={mode} options={modes} ariaLabel={m.traffic_mode()} onchange={(v) => (mode = v)} />
