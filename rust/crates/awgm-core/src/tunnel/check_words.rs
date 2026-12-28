@@ -45,7 +45,7 @@ pub mod tests {
         for r in steps.chars() {
             let ok = r == '+';
             let error = if ok { "" } else { "нет ответа" }.into();
-            let o = Outcome { ok, latency_ms: None, colo: String::new(), loc: String::new(), cause: (!ok).then_some(CheckCause::NoLink), error };
+            let o = Outcome { ok, latency_ms: None, colo: String::new(), loc: String::new(), cause: (!ok).then_some(CheckCause::NoLink), error, date: None };
             let was = c.state();
             if let Some(s) = c.result(g, o, r != 'x', 1, 3) {
                 tell(&s.entry, was, c.state());

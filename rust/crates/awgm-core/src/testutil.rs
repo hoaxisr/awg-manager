@@ -192,6 +192,7 @@ pub(crate) fn app(w: &World, dir: &Path, tunnels: Tunnels, modules: Modules, acc
         bus: w.bus.clone(),
         installer: Installer::idle(empty_catalog()),
         saver: w.ndms.saver().clone(),
+        diag: Default::default(),
         tunnels,
         modules,
         access,

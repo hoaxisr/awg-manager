@@ -5,7 +5,7 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use awgm_proto::check::{CheckCause, CheckMethod, CheckSettings};
 use http_body_util::{BodyExt, Empty, Limited};
@@ -50,13 +50,12 @@ pub struct ProbeSpec {
 impl ProbeSpec {
     /// Проба туннеля `t` с настройками `s`; `None` — у туннеля нет интерфейса.
     pub fn of(t: &Tunnel, s: &CheckSettings) -> Option<ProbeSpec> {
-        Some(ProbeSpec {
-            iface: t.link()?.kernel().to_owned(),
-            dns: t.interface().dns.clone(),
-            method: s.method,
-            url: effective_url(s),
-            exclude_colos: s.exclude_colos.clone(),
-        })
+        Some(ProbeSpec { dns: t.interface().dns.clone(), ..ProbeSpec::direct(t.link()?.kernel().to_owned(), s) })
+    }
+
+    /// Проба через устройство `iface` с системным резолвером.
+    pub fn direct(iface: String, s: &CheckSettings) -> ProbeSpec {
+        ProbeSpec { iface, dns: Vec::new(), method: s.method, url: effective_url(s), exclude_colos: s.exclude_colos.clone() }
     }
 }
 
@@ -70,6 +69,8 @@ pub struct Outcome {
     pub loc: String,
     pub cause: Option<CheckCause>,
     pub error: String,
+    /// Время сервера из ответа, секунды Unix: по нему диагностика сверяет часы.
+    pub date: Option<u64>,
 }
 
 pub trait Probe: Send + Sync {
@@ -124,6 +125,7 @@ pub fn effective_url(s: &CheckSettings) -> String {
 struct Answer {
     status: StatusCode,
     latency_ms: u32,
+    date: Option<u64>,
     /// Только у `warp`; `None` — длиннее предела или оборвано.
     body: Option<Bytes>,
 }
@@ -160,18 +162,25 @@ async fn exchange(spec: &ProbeSpec, servers: &[SocketAddr], dns: &dyn Resolve, d
     tokio::spawn(conn);
     let r = tx.send_request(req).await.map_err(broken)?;
     let status = r.status();
+    let date = r.headers().get(header::DATE).and_then(|v| httpdate::parse_http_date(v.to_str().ok()?).ok());
+    let date = date.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs());
     let body = match spec.method {
         CheckMethod::Http => None,
         CheckMethod::Warp => Limited::new(r.into_body(), BODY_MAX).collect().await.ok().map(|b| b.to_bytes()),
     };
-    Ok(Answer { status, latency_ms, body })
+    Ok(Answer { status, latency_ms, date, body })
 }
 
 fn judge(spec: &ProbeSpec, a: Answer) -> Outcome {
+    let date = a.date;
+    Outcome { date, ..verdict(spec, a) }
+}
+
+fn verdict(spec: &ProbeSpec, a: Answer) -> Outcome {
     let latency_ms = Some(a.latency_ms);
     if spec.method == CheckMethod::Http {
         return match a.status.as_u16() {
-            200..=399 => Outcome { ok: true, latency_ms, colo: String::new(), loc: String::new(), cause: None, error: String::new() },
+            200..=399 => Outcome { ok: true, latency_ms, colo: String::new(), loc: String::new(), cause: None, error: String::new(), date: None },
             code => no_link(latency_ms, format!("ответ HTTP {code}")),
         };
     }
@@ -187,11 +196,11 @@ fn judge(spec: &ProbeSpec, a: Answer) -> Outcome {
     } else {
         (None, "")
     };
-    Outcome { ok: cause.is_none(), latency_ms, colo: t.colo, loc: t.loc, cause, error: error.into() }
+    Outcome { ok: cause.is_none(), latency_ms, colo: t.colo, loc: t.loc, cause, error: error.into(), date: None }
 }
 
 fn no_link(latency_ms: Option<u32>, error: String) -> Outcome {
-    Outcome { ok: false, latency_ms, colo: String::new(), loc: String::new(), cause: Some(CheckCause::NoLink), error }
+    Outcome { ok: false, latency_ms, colo: String::new(), loc: String::new(), cause: Some(CheckCause::NoLink), error, date: None }
 }
 
 /// Нужное из `cdn-cgi/trace`; `ip` не берётся намеренно.
@@ -236,8 +245,15 @@ impl FakeProbe {
     pub fn answer(&self, after: Duration, cause: Option<CheckCause>) {
         let error = cause.map(|c| format!("{c:?}")).unwrap_or_default();
         let latency_ms = (cause != Some(CheckCause::NoLink)).then_some(40);
-        let o = Outcome { ok: cause.is_none(), latency_ms, colo: String::new(), loc: String::new(), cause, error };
+        let o = Outcome { ok: cause.is_none(), latency_ms, colo: String::new(), loc: String::new(), cause, error, date: None };
         *self.answer.lock().unwrap() = Some((after, o));
+    }
+
+    /// Время сервера в ответах.
+    pub fn dated(&self, date: u64) {
+        if let Some((_, o)) = &mut *self.answer.lock().unwrap() {
+            o.date = Some(date);
+        }
     }
 
     pub fn hang(&self) {

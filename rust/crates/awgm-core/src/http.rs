@@ -47,6 +47,7 @@ use serde_json::Value;
 use tokio::sync::{Semaphore, SetOnce};
 
 mod access;
+mod diagnostics;
 mod listen;
 mod logs;
 mod modules;
@@ -61,6 +62,8 @@ pub use system::System;
 pub use gate::gated;
 pub use restart::Restart;
 pub use router_save::stream as save_stream;
+pub(crate) use router_save::body as save_body;
+pub(crate) use system::body as system_body;
 pub(crate) use gate::stopping;
 pub(crate) use reply::{ApiError, Raw, body, param, id};
 pub(crate) use tunnels::{out, tunnel_json};
@@ -74,6 +77,7 @@ use crate::auth::Auth;
 use crate::auth::access::Access;
 use crate::auth::limit::Peer;
 use crate::bus::{Bus, Event, Key, Resource, Sub, SubKind};
+use crate::diag::Diag;
 use crate::coresock::{port_refused, publication_refused};
 use crate::guard::{self, Entry};
 use crate::journal::Journal;
@@ -100,6 +104,7 @@ pub struct App {
     pub traffic: Traffic,
     pub journal: &'static Journal,
     pub saver: Saver,
+    pub diag: Diag,
     pub tunnels: Tunnels,
     pub modules: Modules,
     pub exclusive: Exclusive,
@@ -148,6 +153,9 @@ pub fn router(app: App) -> Router {
         .route("/api/system/stats", get(stats::get_view))
         .route("/api/system/restart", post(restart::restart))
         .route("/api/router/save", get(router_save::view).post(router_save::save))
+        .route("/api/diagnostics", get(diagnostics::view))
+        .route("/api/diagnostics/run", post(diagnostics::run))
+        .route("/api/diagnostics/report", get(diagnostics::report))
         .route("/api/traffic", get(traffic::get_view))
         .route("/api/logs", get(logs::read).delete(logs::clear))
         .route("/api/wan", get(|State(t): State<Tunnels>| async move { Json(t.wan_list().await) }))
@@ -203,6 +211,7 @@ mod tests {
     mod events;
     mod modules_api;
     mod tunnels;
+    mod diagnostics;
     mod probe;
     mod system;
     use events::*;
@@ -262,7 +271,7 @@ mod tests {
     }
 
     /// `prep` — до старта супервизора.
-    async fn hx_prep(up: Option<&Arc<FakeProbe>>, prep: impl FnOnce(&FakeNdms, &World)) -> Hx {
+    async fn hx_prep(up: Option<&Arc<FakeProbe>>, prep: impl FnOnce(&FakeNdms, &mut World)) -> Hx {
         let f = FakeNdms::start(KN1810).await;
         let d = TmpDir::new("http");
         let (mut w, _rec, _dns, _wg) = test_world(&f, &d).await;
@@ -270,7 +279,7 @@ mod tests {
             w.probe = p.clone();
             crate::tunnel::world::test_up(&w, &f, UP).await;
         }
-        prep(&f, &w);
+        prep(&f, &mut w);
         let (hooks, rx) = mpsc::channel(HOOKS_CAP);
         let rand = Box::new(std::fs::File::open("/dev/urandom").unwrap());
         let t = supervisor::spawn(w.clone(), rx, rand, || 1);
