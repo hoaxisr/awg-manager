@@ -15,6 +15,7 @@ mod vmess;
 mod xhttp;
 
 pub use spec::*;
+pub(crate) use uri::b64;
 
 use crate::config::Secret;
 
