@@ -41,7 +41,9 @@
 	const held = $derived(s.right.held);
 	/** Чужой держатель — другой движок ядра или служба вне его; вторая здесь одна — FIRC. */
 	const holder = $derived(holderName(s.right.lock ?? s.right.holder ?? ''));
-	const firc = $derived(s.right.lock !== null || s.right.holder === 'firc');
+	const outside = $derived(s.right.lock !== null);
+	/** Файл — первым: пока его нет, скрипт FIRC может запустить движок снова, и он вернётся с перезапуском роутера. */
+	const STOP_FIRC = 'touch /opt/etc/firc/disabled && /opt/etc/init.d/S99firc stop';
 	// Выключить можно всегда: без движка адреса из правил остаются закрыты.
 	const locked = $derived(busy || (!held && (view === 'noEngine' || view === 'busy')));
 
@@ -78,10 +80,6 @@
 	const unroutedRules = $derived(warned ? [...warned.unroutedByRow.keys()].sort((a, b) => a - b).map((row) => row + 1) : []);
 </script>
 
-{#snippet openFirc()}
-	<Button size="md" href="/routing?tab=firc">{m.m_shoes_busy_open()}</Button>
-{/snippet}
-
 {#snippet repair()}
 	{#if canOpenList}
 		<Button size="md" onclick={() => last?.openList && onopenlist?.(last.openList, 'via')}>{m.m_shoes_open_list()}</Button>
@@ -117,7 +115,11 @@
 {/if}
 
 {#if view === 'busy'}
-	<Notice tone="warn" text={m.m_shoes_busy_text({ name: holder })} actions={firc ? openFirc : undefined}>
+	<Notice
+		tone="warn"
+		text={outside ? m.m_shoes_busy_firc() : m.m_shoes_busy_text({ name: holder })}
+		command={outside ? STOP_FIRC : undefined}
+	>
 		{m.m_shoes_busy_title({ name: holder })}
 	</Notice>
 {:else if view === 'noEngine'}

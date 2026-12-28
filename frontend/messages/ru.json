@@ -703,7 +703,7 @@
 	"m_shoes_state_not_started": "Движок не запущен",
 	"m_shoes_busy_title": "Сейчас маршрутами управляет {name}.",
 	"m_shoes_busy_text": "Вместе они работать не могут. Выключите {name}, и маршрутизацию можно будет включить.",
-	"m_shoes_busy_open": "Открыть FIRC",
+	"m_shoes_busy_firc": "FIRC работает сам, без AWG Manager. Чтобы включить маршрутизацию здесь, остановите его на роутере:",
 	"m_shoes_engine_absent": "Движок не установлен",
 	"m_shoes_engine_unsupported": "Эта версия движка не подходит",
 	"m_shoes_engine_reinstall": "Переустановите компонент маршрутизации.",

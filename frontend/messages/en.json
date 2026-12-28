@@ -695,7 +695,7 @@
 	"m_shoes_state_not_started": "The engine is not running",
 	"m_shoes_busy_title": "{name} controls the routes now.",
 	"m_shoes_busy_text": "They cannot work together. Turn {name} off, and routing can be turned on.",
-	"m_shoes_busy_open": "Open FIRC",
+	"m_shoes_busy_firc": "FIRC runs on its own, without AWG Manager. To turn on routing here, stop it on the router:",
 	"m_shoes_engine_absent": "The engine is not installed",
 	"m_shoes_engine_unsupported": "This version of the engine is not supported",
 	"m_shoes_engine_reinstall": "Reinstall the routing component.",

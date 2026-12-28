@@ -140,12 +140,15 @@ describe('shoes state panel', () => {
 		const { ontoggle, rerender } = show(shoesState({ right: { ...FREE, holder: 'ibbur' }, running: false, ready: false }));
 		expect(toggle()).toBeDisabled();
 		expect(text()).toContain('Сейчас маршрутами управляет ibbur.');
-		expect(button('Открыть FIRC')).toBeNull();
+		expect(text()).toContain('Выключите ibbur');
+		expect(text()).not.toContain('S99firc');
 
 		// Занято службой вне ядра — ещё до включения.
 		await rerender({ state: shoesState({ right: { ...FREE, lock: 'FIRC' }, running: false, ready: false }) });
 		expect(toggle()).toBeDisabled();
-		expect(screen.getByRole('button', { name: 'Открыть FIRC' })).toHaveAttribute('href', '/routing?tab=firc');
+		expect(text()).toContain('Сейчас маршрутами управляет FIRC.');
+		expect(text()).toContain('FIRC работает сам, без AWG Manager.');
+		expect(screen.getByText('touch /opt/etc/firc/disabled && /opt/etc/init.d/S99firc stop')).toBeInTheDocument();
 
 		await rerender({ state: shoesState({ right: FREE, running: false, ready: false }), busy: true });
 		expect(toggle()).toBeDisabled();
