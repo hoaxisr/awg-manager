@@ -22,7 +22,7 @@ const shape = (...rows: ModuleRow[]) => menu(...rows).map((s) => [s.id, s.items.
 const at = (href: string, ...rows: ModuleRow[]) => activeNavItem(menu(...rows), new URL('http://r' + href))?.id ?? null;
 
 const CORE = [
-	['status', ['overview']],
+	['status', ['overview', 'traffic']],
 	['internet', ['tunnels']],
 	['rules', ['external-access']],
 	['system', ['settings', 'updates']],
@@ -44,7 +44,7 @@ describe('navMenu', () => {
 
 	it('menu_merges_by_order', () => {
 		expect(shape(shoes, freevpn)).toEqual([
-			['status', ['overview']],
+			['status', ['overview', 'traffic']],
 			['internet', ['tunnels', 'freevpn']],
 			['rules', ['engine', 'external-access']],
 			['system', ['settings', 'updates']],
