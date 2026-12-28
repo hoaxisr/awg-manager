@@ -1,11 +1,11 @@
-<!-- Полосы над содержимым: связи с ядром нет или версии разошлись. Страница под ними остаётся (panel.md B30, B31). -->
+<!-- Полосы над содержимым: связи с ядром нет (кроме перезапуска, о котором просили) или версии разошлись. Страница под ними остаётся (panel.md B30, B31). -->
 <script lang="ts">
 	import { m } from '$lib/i18n';
-	import { link, mismatch } from '$lib/stores/link';
+	import { link, mismatch, restarting } from '$lib/stores/link';
 </script>
 
 <div class="bars" role="alert">
-	{#if $link === 'down'}<p>{m.link_lost()}</p>{/if}
+	{#if $link === 'down' && !$restarting}<p>{m.link_lost()}</p>{/if}
 	{#if $mismatch}<p>{m.link_version_mismatch($mismatch)}</p>{/if}
 </div>
 
