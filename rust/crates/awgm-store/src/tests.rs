@@ -220,6 +220,90 @@ async fn storage_b6_schema_wrong_type_names_value() {
     }
 }
 
+/// Счётчик после двух смен схемы: `count` → `m` (1 → 2), `m` → `n` (2 → 3).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Third {
+    schema: u32,
+    n: u32,
+}
+const STEPS: [Step; 2] = [|r| rename(r, "count", "m"), |r| rename(r, "m", "n")];
+/// Не со своей схемы шаг портит файл: `from` в нём нет.
+fn rename(root: &mut serde_json::Map<String, serde_json::Value>, from: &str, to: &str) {
+    let v = root.remove(from).unwrap_or_default();
+    root.insert(to.to_owned(), v);
+}
+
+// Мутации: шаги не с той схемы; только первый шаг; без записи; запись и у своей схемы → красный.
+#[tokio::test]
+async fn storage_older_schema_is_upgraded_once() {
+    let d = TmpDir::new("up");
+    let p = d.join("core.json");
+    for body in [r#"{"schema":1,"count":7}"#, r#"{"schema":2,"m":7}"#] {
+        std::fs::write(&p, body).unwrap();
+        let h = load_upgrading::<Third>(p.clone(), &STEPS, no_warn).unwrap();
+        assert_eq!(*h.get(), Third { schema: 3, n: 7 });
+        let written = std::fs::read(&p).unwrap();
+        assert_eq!(serde_json::from_slice::<Third>(&written).unwrap(), *h.get(), "{body}");
+        assert_eq!(std::fs::metadata(&p).unwrap().mode() & 0o777, 0o600);
+
+        let before = ino(&p);
+        let h = load_upgrading::<Third>(p.clone(), &STEPS, no_warn).unwrap();
+        assert_eq!((h.get().n, ino(&p)), (7, before));
+        assert_eq!(std::fs::read(&p).unwrap(), written);
+        assert!(matches!(h.update(|_| Ok::<(), ()>(())).await, Ok(Changed::Unchanged)));
+    }
+}
+
+// Мутация: записать до разбора → красный.
+#[tokio::test]
+async fn storage_failed_upgrade_leaves_the_file() {
+    let d = TmpDir::new("upbad");
+    let p = d.join("core.json");
+    for (body, shown) in [
+        (r#"{"schema":1,"count":7,"bogus":1}"#, "подъём со schema 1 до 3: unknown field `bogus`"),
+        (r#"{"schema":2}"#, "подъём со schema 2 до 3: invalid type: null"),
+        (r#"{"schema":0,"n":7}"#, "schema 0, ожидалась schema 3"),
+        (r#"{"schema":4,"n":7}"#, "schema 4, ожидалась schema 3"),
+    ] {
+        std::fs::write(&p, body).unwrap();
+        let before = ino(&p);
+        let e = load_upgrading::<Third>(p.clone(), &STEPS, no_warn).err().unwrap().to_string();
+        assert!(e.contains(shown), "{e}");
+        assert_eq!((std::fs::read_to_string(&p).unwrap().as_str(), ino(&p)), (body, before));
+        assert_eq!(dir_listing(&p), ["core.json"]);
+    }
+}
+
+// Мутации: отказ записи — отказ загрузки; байты не сброшены → красный.
+#[tokio::test]
+async fn storage_unwritten_upgrade_is_written_by_the_next_edit() {
+    let d = TmpDir::new("upio");
+    let p = d.join("core.json");
+    let body = r#"{"schema":2,"m":7}"#;
+    std::fs::write(&p, body).unwrap();
+    std::fs::create_dir_all(part(&p).join("x")).unwrap();
+    let h = load_upgrading::<Third>(p.clone(), &STEPS, no_warn).unwrap();
+    assert_eq!(h.get().n, 7);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), body);
+    std::fs::remove_dir_all(part(&p)).unwrap();
+    assert!(matches!(h.update(|_| Ok::<(), ()>(())).await, Ok(Changed::Written)));
+    assert_eq!(serde_json::from_slice::<Third>(&std::fs::read(&p).unwrap()).unwrap(), *h.get());
+}
+
+// Мутация: текст serde как есть, в разборе или в подъёме → красный.
+#[tokio::test]
+async fn storage_refusals_quote_no_value() {
+    let d = TmpDir::new("quote");
+    let p = d.join("core.json");
+    for (schema, field) in [(3, "n"), (1, "count")] {
+        std::fs::write(&p, format!(r#"{{"schema":{schema},"{field}":"s3\"cret\", expected"}}"#)).unwrap();
+        let e = load_upgrading::<Third>(p.clone(), &STEPS, no_warn).err().unwrap().to_string();
+        assert!(e.contains("invalid type: string \"…\", expected u32") && !e.contains("cret"), "{e}");
+    }
+    assert_eq!(without_values("unknown variant `s3cret`, expected `a` or `b`".into()), "unknown variant `…`, expected `a` or `b`");
+}
+
 /// Сериализация отказывает, когда `poison`: ошибка кодирования, а не диска.
 #[derive(Debug, Clone, Default, Deserialize)]
 struct Poison {
