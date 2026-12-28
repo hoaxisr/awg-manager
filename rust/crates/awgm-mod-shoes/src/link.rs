@@ -3,10 +3,12 @@
 //! The text comes from someone else's server, and a refusal is a code that
 //! quotes nothing from it.
 
+mod hysteria2;
 mod spec;
 mod ss;
 mod stream;
 mod trojan;
+mod tuic;
 mod uri;
 mod vless;
 mod vmess;
@@ -34,6 +36,8 @@ pub fn parse(link: &str) -> Result<NodeSpec, LinkError> {
         "trojan" => trojan::parse(rest),
         "ss" => ss::parse(rest),
         "vmess" => vmess::parse(rest),
+        "hysteria2" | "hy2" => hysteria2::parse(rest),
+        "tuic" => tuic::parse(rest),
         _ => Err(LinkError::UnknownScheme),
     }
 }
@@ -51,5 +55,7 @@ fn uuid(text: &str) -> Result<Secret, LinkError> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_quic;
 #[cfg(test)]
 mod tests_tcp;
