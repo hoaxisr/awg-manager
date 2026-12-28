@@ -95,12 +95,6 @@ pub(super) fn reg_ok_json(id: &str, token: &str, warp_enabled: bool, account_typ
     .to_string()
 }
 
-pub(super) fn write_script(dir: &TmpDir, name: &str, body: &str) -> PathBuf {
-    let path = dir.join(name);
-    executable(&path, body);
-    path
-}
-
 /// Запрос «создать туннель WARP» с новой учётной записью.
 pub(super) fn create_request() -> ApplyRequest {
     ApplyRequest {
