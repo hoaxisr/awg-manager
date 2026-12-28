@@ -16,6 +16,18 @@ async fn http_200_to_399_ok() {
     }
 }
 
+// Время сервера — и из отказа: часам диагностики годится любой ответ. Мутация: дата не передана.
+#[tokio::test]
+async fn server_time_is_kept() {
+    for (status, date, want) in [
+        ("200 OK", "date: Sun, 06 Nov 1994 08:49:37 GMT\r\n", Some(784_111_777)),
+        ("503 X", "date: Sun, 06 Nov 1994 08:49:37 GMT\r\n", Some(784_111_777)),
+        ("200 OK", "date: вчера\r\n", None),
+    ] {
+        assert_eq!(http(resp(status, date, "")).await.date, want, "{status} {date}");
+    }
+}
+
 // B7. Мутация: успех до 500 → красный.
 #[tokio::test]
 async fn http_400_fails_no_link() {
