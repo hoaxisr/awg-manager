@@ -56,9 +56,9 @@ pub(super) fn heir(ctx: &Ctx, todo: &[Todo], name: &ModuleName) -> Option<usize>
     todo.iter().position(|(n, gone)| gone.is_none() && c.get(n.as_str()).is_some_and(|e| e.exclusive.as_deref() == Some(group)))
 }
 
-/// Скачать замену — шаг `j` — раньше, чем снимать прежнего. `false` — прежнего не трогать: загрузка не
+/// Скачать замену — шаг `j` — раньше, чем снимать `old`. `false` — прежнего не трогать: загрузка не
 /// удалась или набор прервали.
-pub(super) async fn prepare(ctx: &Ctx, view: &Mutex<View>, todo: &[Todo], j: usize, own: &mut watch::Receiver<()>, ahead: &mut Ahead) -> bool {
+pub(super) async fn prepare(ctx: &Ctx, view: &Mutex<View>, todo: &[Todo], old: &ModuleName, j: usize, own: &mut watch::Receiver<()>, ahead: &mut Ahead) -> bool {
     let name = &todo[j].0;
     if ahead.contains_key(name) {
         return true;
@@ -80,7 +80,7 @@ pub(super) async fn prepare(ctx: &Ctx, view: &Mutex<View>, todo: &[Todo], j: usi
         Err(e) if cut(&e, own) => false,
         Err(e) => {
             set(StepState::Failed);
-            fail(view, None, "установка", name.clone(), e);
+            fail(view, None, "установка", name.clone(), paired(e, "occupied", old));
             false
         }
     }
@@ -114,6 +114,13 @@ pub(super) async fn drop_new(ctx: &Ctx, name: &ModuleName) {
     let _ = spawn_blocking(move || disk::discard(&home)).await;
 }
 
+/// Отказ половины замены называет другую: по ней панель повторяет пару. Одно удаление вернуло бы прежнего
+/// пользователю, а новый не встал бы.
+pub(super) fn paired(mut e: OpError, key: &str, other: &ModuleName) -> OpError {
+    e.details.get_or_insert_with(|| serde_json::json!({}))[key] = serde_json::json!(other);
+    e
+}
+
 /// Прежний не снялся: новому встать некуда.
 pub(super) fn stuck(old: &ModuleName) -> OpError {
     refused("", Refused::Occupied(old.clone())).into()
@@ -128,7 +135,7 @@ pub(super) async fn give_way(ctx: &Ctx, view: &Mutex<View>, old: &ModuleName, ne
         if cut(&e, core) {
             return Err(e);
         }
-        fail(view, Some(gone), "удаление", old.clone(), e);
+        fail(view, Some(gone), "удаление", old.clone(), paired(e, "replacedBy", &new.name));
         return Err(stuck(old));
     }
     lock(view).begin(&new.name, "install");

@@ -102,13 +102,14 @@ async fn replacement_downloads_before_removing() {
 }
 
 // Новый не скачался — прежний не тронут и не в отказах. Мутации: снимать и после отказа; `.new` не убрать;
-// отказ записать прежнему → красный.
+// отказ записать прежнему; не назвать прежнего → красный.
 #[tokio::test]
 async fn failed_download_keeps_old_engine() {
     let mut x = engines(|d| vec![firc(d, "")]).await;
     x.fetch(&format!("mkdir \"$dir\"\n{}", refuse("shoes")));
     x.applied(&["shoes", "plain"], &[("firc", "keep")]).await;
     assert_eq!((x.code("shoes"), x.code("firc"), x.log()), (Some(Code::DownloadFailed), None, vec![]));
+    assert_eq!(x.inst.view().errors[&name("shoes")].error.details, Some(json!({"occupied": "firc"})));
     firc_stays(&x);
     // Прочее в наборе идёт своим чередом.
     assert_eq!(x.fetched(), ["shoes", "plain"]);
@@ -116,13 +117,14 @@ async fn failed_download_keeps_old_engine() {
 }
 
 // Прежний не снялся — новый не ставится. Мутации: ставить всё равно; `.new` остался; нового не назвать в
-// отказах → красный.
+// отказах; прежнему не назвать нового → красный.
 #[tokio::test]
 async fn failed_removal_drops_new_engine() {
     let mut x = engines(|d| vec![firc(d, "exit 1")]).await;
     x.applied(&["shoes"], &[("firc", "keep")]).await;
     assert_eq!((x.code("firc"), x.code("shoes")), (Some(Code::HookFailed), Some(Code::Conflict)));
-    assert_eq!(x.inst.view().errors[&name("shoes")].error.details, Some(json!({"occupied": "firc"})));
+    assert_eq!(x.catalog().await["errors"]["shoes"]["details"], json!({"occupied": "firc"}));
+    assert_eq!(x.catalog().await["errors"]["firc"]["details"], json!({"replacedBy": "shoes"}));
     assert_eq!(x.fetched(), ["shoes"]);
     firc_stays(&x);
     x.fin().await;
@@ -222,12 +224,13 @@ async fn third_party_replaces_named_engine() {
     x.fin().await;
 }
 
-// Прежний не снялся: оба отказа названы, скачанного нет. Мутация: ставить дальше → красный.
+// Прежний не снялся: оба отказа названы, скачанного нет. Мутации: ставить дальше; прежнему не назвать нового → красный.
 #[tokio::test]
 async fn third_party_waits_for_removal() {
     let mut x = shown(|d| vec![firc(d, "exit 1")]).await;
     assert_eq!(confirm(&x, Some("firc")).await.0, 202);
-    assert_eq!(x.done("firc").await.map(|e| e.code), Some(Code::HookFailed));
+    let e = x.done("firc").await.unwrap();
+    assert_eq!((e.code, e.details), (Code::HookFailed, Some(json!({"replacedBy": "x-foo"}))));
     let e = x.inst.view().probe_error.unwrap();
     assert_eq!((e.kind, e.name, e.error.details), ("install", Some(name("x-foo")), Some(json!({"occupied": "firc"}))));
     assert_eq!((x.link("x-foo"), x.has("mods/.staging"), x.has("mods/firc/current")), (None, false, true));

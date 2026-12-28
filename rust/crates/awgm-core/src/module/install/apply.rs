@@ -230,7 +230,7 @@ pub(super) async fn apply_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<Todo>, ow
             continue;
         }
         let next = gone.and_then(|_| heir(ctx, &todo, name));
-        if let Some(j) = next && !prepare(ctx, view, &todo, j, own, &mut ahead).await {
+        if let Some(j) = next && !prepare(ctx, view, &todo, name, j, own, &mut ahead).await {
             set(i, StepState::Skipped);
             continue;
         }
@@ -252,6 +252,10 @@ pub(super) async fn apply_all(ctx: &Ctx, view: &Mutex<View>, todo: Vec<Todo>, ow
             continue;
         }
         set(i, StepState::Failed);
+        let e = match next {
+            Some(j) => paired(e, "replacedBy", &todo[j].0),
+            None => e,
+        };
         fail(view, *gone, what, name.clone(), e);
         if let Some(j) = next {
             set(j, StepState::Skipped);
