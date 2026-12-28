@@ -56,6 +56,7 @@ pub use crate::card::{CARD, publish_change};
 pub use crate::snapshot::{FailedList, InterfaceState, LastError, Problem, Snapshot};
 
 pub const MODEL: &str = "shoes.model";
+pub const PROXIES: &str = "shoes.proxies";
 pub const STATE: &str = "shoes.state";
 /// The reason in every invalidation of the module.
 pub const CHANGED: &str = "changed";

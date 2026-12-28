@@ -23,22 +23,33 @@ pub(super) async fn put(
 async fn set_model(st: St, model: Model) -> Result<StatusCode, Fail> {
     validate(&st, &model).await?;
     let set = move |data: &mut Data| {
-        data.knows_proxies(&model)?;
+        data.knows_proxies(&model).map_err(refused)?;
         data.model = model;
         Ok(())
     };
-    match st.store.update(set).await {
+    save(&st, manager::MODEL, set).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Writes what `change` makes of the data. What it changed is published as
+/// `resource` and sent on to shoes.
+pub(super) async fn save(
+    st: &St,
+    resource: &str,
+    change: impl FnOnce(&mut Data) -> Result<(), Fail> + Send + 'static,
+) -> Result<(), Fail> {
+    match st.store.update(change).await {
         Ok(Changed::Written) => {
-            manager::publish_change(&st.core, manager::MODEL).await;
+            manager::publish_change(&st.core, resource).await;
             // Without a manager the module is stopping: the next start converges.
             let _ = st.tx.send(Msg::Converge);
         }
         Ok(Changed::Unchanged) => {}
-        Err(UpdateError::Rejected(e)) => return Err(refused(e)),
+        Err(UpdateError::Rejected(e)) => return Err(e),
         Err(UpdateError::Io(e)) => return Err(Fail::common(Code::Internal, e.to_string())),
         Err(UpdateError::Closed) => return Err(manager::gone()),
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 fn refused(e: Invalid) -> Fail {

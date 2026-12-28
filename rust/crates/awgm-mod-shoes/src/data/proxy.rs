@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::config::Secret;
+use crate::link::node_key;
 use crate::link::uri::parse_host_port;
 use crate::sub::{Entry, Rule, select};
 
@@ -121,6 +122,23 @@ impl Subscription {
         let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
         let order = select(&names, &self.keep, &self.drop).order;
         order.into_iter().map(|place| entries[place].clone()).collect()
+    }
+}
+
+impl ProxyModel {
+    /// The keys of the nodes it has.
+    pub fn node_keys(&self) -> BTreeSet<String> {
+        let sources = self.sources.iter();
+        sources
+            .flat_map(|source| source.nodes.iter().map(|node| node_key(&source.id, &node.name)))
+            .collect()
+    }
+
+    /// Forgets the switch and the choice of the nodes that are gone (P20).
+    pub fn forget_gone(&mut self) {
+        let there = self.node_keys();
+        self.disabled.retain(|key| there.contains(key));
+        self.chosen = self.chosen.take().filter(|key| there.contains(key));
     }
 }
 

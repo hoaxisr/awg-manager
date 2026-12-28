@@ -118,11 +118,14 @@ async fn lifecycle(core: &Core, tx: &Sender<Msg>) -> Result<Infallible, u8> {
 }
 
 fn secret() -> std::io::Result<Secret> {
-    let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(Secret::new(
-        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-    ))
+    random_hex(16).map(Secret::new)
+}
+
+/// `bytes` random bytes as hex.
+pub(crate) fn random_hex(bytes: usize) -> std::io::Result<String> {
+    let mut random = vec![0; bytes];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(random.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(test)]
@@ -177,6 +180,7 @@ mod tests {
     mod ntp_failures;
     mod clock;
     mod card;
+    mod proxy_api;
 
     use controller::*;
     use fixtures::*;

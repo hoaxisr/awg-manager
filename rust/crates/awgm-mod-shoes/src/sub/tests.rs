@@ -37,6 +37,9 @@ fn lines_with_several_links_comments_and_prose() {
     let got = parse_body(text.as_bytes()).unwrap();
     assert_eq!(links(text), ["ss://a@h:1#one two", "vmess://x", "HY2://p@h#t", "tuic://u:p@h"]);
     assert_eq!(got.skipped, 5);
+    assert_eq!(got.skipped_lines, [3, 5, 6, 7, 8]);
+    let crlf = parse_body(b"\r\nprose\r\ntuic://u:p@h\r\nmore").unwrap();
+    assert_eq!(crlf.skipped_lines, [2, 4]);
 }
 
 #[test]

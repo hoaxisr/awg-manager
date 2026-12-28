@@ -10,7 +10,7 @@ fn b38_the_manifest_matches_the_code() {
         .expect("valid");
     assert_eq!(m.name.as_str(), NAME);
     assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
-    assert_eq!(m.resources, [manager::MODEL, manager::STATE, manager::CARD]);
+    assert_eq!(m.resources, [manager::MODEL, manager::STATE, manager::CARD, manager::PROXIES]);
     assert_eq!(
         m.capabilities,
         [
