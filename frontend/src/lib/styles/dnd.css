@@ -1,0 +1,117 @@
+/* awgm-dnd — перетаскивание lib/dnd (копия firc mt-c app.css, классы с префиксом awgm-).
+   Цвета — токены ndw: тёмная тема приходит через них, отдельно только тень фишки. */
+html.awgm-dnd-dragging,
+html.awgm-dnd-dragging * {
+	user-select: none;
+	-webkit-user-select: none;
+	cursor: grabbing !important;
+}
+
+.awgm-dnd-origin {
+	opacity: 0.35;
+	outline: 1.5px dashed color-mix(in oklab, var(--color-accent) 70%, transparent);
+	outline-offset: -1.5px;
+}
+
+.awgm-dnd-slot {
+	box-sizing: border-box;
+	border: 1.5px dashed var(--color-accent);
+	background: color-mix(in oklab, var(--color-accent) 9%, transparent);
+	overflow: hidden;
+	pointer-events: none;
+	transition:
+		height 0.14s ease,
+		margin 0.14s ease;
+}
+
+.awgm-dnd-chip {
+	position: fixed;
+	top: 0;
+	left: 0;
+	z-index: 2147483647;
+	pointer-events: none;
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	max-width: min(22rem, calc(100vw - 2rem));
+	padding: 0.4rem 0.7rem;
+	border-radius: var(--radius);
+	background: var(--color-bg-secondary);
+	border: 1px solid color-mix(in oklab, var(--color-accent) 45%, transparent);
+	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);
+	color: var(--color-text-primary);
+	font: 600 0.85rem/1.2 var(--font-sans);
+	white-space: nowrap;
+	will-change: transform;
+}
+
+[data-theme='dark'] .awgm-dnd-chip {
+	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
+}
+
+.awgm-dnd-chip-grip {
+	display: inline-flex;
+	color: var(--color-text-secondary);
+	letter-spacing: -0.2em;
+}
+
+.awgm-dnd-chip-grip svg {
+	width: 1rem;
+	height: 1rem;
+}
+
+.awgm-dnd-chip-muted {
+	color: var(--color-text-secondary);
+	font-weight: 400;
+}
+
+.awgm-dnd-chip-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* Ручка ⋮⋮: размер — у того, кто её ставит. */
+.awgm-dnd-handle {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: var(--radius-sm);
+	cursor: grab;
+	/* Иначе на телефоне палец прокручивает страницу и браузер шлёт pointercancel. */
+	touch-action: none;
+	color: var(--ndwu-color-gray-40);
+	letter-spacing: -0.2em;
+	user-select: none;
+	transition: background var(--t-fast) ease, color var(--t-fast) ease;
+}
+
+.awgm-dnd-handle:hover {
+	background: var(--ndwu-color-brand-5);
+	color: var(--ndwu-color-gray-80);
+}
+
+/* Слот между строками таблицы: рамку строке даёт outline, а отступы и линии строк ему не нужны. */
+table tbody > tr.awgm-dnd-slot {
+	display: table-row;
+	padding: 0;
+	border: 0;
+	outline: 1.5px dashed var(--color-accent);
+	outline-offset: -1.5px;
+}
+
+tr.awgm-dnd-slot > td {
+	padding: 0;
+	border: 0;
+}
+
+@media (max-width: 760px) {
+	table tbody > tr.awgm-dnd-slot {
+		display: block;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.awgm-dnd-slot {
+		transition: none;
+	}
+}

@@ -11,9 +11,9 @@ vi.stubGlobal(
 	},
 );
 
-function show(index: number | null = null, servers: string[] = ['https://1.1.1.1/dns-query']) {
+function show(index: number | null = null, servers: string[] = ['https://1.1.1.1/dns-query'], changes: Record<string, unknown> = {}) {
 	const calls = { ondone: vi.fn(), onclose: vi.fn(), ondelete: vi.fn() };
-	return { ...calls, ...render(DnsServerDrawer, { props: { index, servers, ...calls } }) };
+	return { ...calls, ...render(DnsServerDrawer, { props: { index, servers, ...calls, ...changes } }) };
 }
 const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
 const press = (name: string) => fireEvent.click(button(name));
@@ -87,5 +87,14 @@ describe('DNS server drawer', () => {
 		expect(ondone.mock.calls).toEqual([[strange]]);
 		await press('Удалить');
 		expect(ondelete).toHaveBeenCalledTimes(1);
+	});
+
+	it('ways the engine does not know are neither offered nor taken', async () => {
+		show(null, [], { ways: ['https', 'tls', 'udp'] });
+		await fireEvent.click(way());
+		expect(screen.getAllByRole('option').map((o) => o.textContent!.trim())).toEqual(['DoH', 'DoT', 'Обычный, UDP']);
+		await type('h3://dns.example');
+		expect(address()).toHaveAccessibleDescription('Такой вид сервера не поддерживается. Выберите способ из списка');
+		expect(button('Готово')).toBeDisabled();
 	});
 });

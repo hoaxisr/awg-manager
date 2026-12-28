@@ -4,8 +4,9 @@ use super::*;
 use crate::testutil::{exclusive_rules, write_control};
 use awgm_devkit::rig::{Rig, Running};
 use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
+use awgm_mod_firc::proxy::RESOURCE_DATA;
 use awgm_mod_firc::{FIRC_SCHEMA, MINIMUM_VERSION, RESOURCE_STATUS};
-use awgm_proto::events::{CoreEvent, HookName};
+use awgm_proto::events::HookName;
 use awgm_proto::manifest::{Capability, Manifest, stamp};
 use awgm_proto::{HEADER_CORE_VERSION, VERSION};
 use serde_json::{Value, json};
@@ -13,6 +14,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::mpsc;
+
+mod v1;
 
 const WRITES: &[(&str, &str, &str)] = &[
     ("POST", "/api/m/firc/adopt", ""),
@@ -210,7 +213,7 @@ async fn firc_b39_corrupt_or_newer_data_exits_78_untouched() {
     refuses_bad_data(&Rig::new("b39data", NAME).await, run, &cases).await;
 }
 
-// B39. Манифест: имя, бинарь, схема, группа, ресурс статуса, пустые остальные.
+// B39. Манифест: имя, бинарь, схема, группа, ресурсы статуса и данных, пустые остальные.
 #[test]
 fn firc_b39_manifest_is_valid_and_minimal() {
     let src = include_bytes!("../manifest.json");
@@ -219,7 +222,7 @@ fn firc_b39_manifest_is_valid_and_minimal() {
     assert_eq!(m.version, VERSION);
     assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
     assert_eq!(m.capabilities, Vec::<Capability>::new());
-    assert_eq!(m.resources, [RESOURCE_STATUS]);
+    assert_eq!(m.resources, [RESOURCE_STATUS, RESOURCE_DATA]);
     assert!(m.streams.is_empty());
     assert!(m.public.is_empty());
     assert!(m.menu.is_empty());

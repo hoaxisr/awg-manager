@@ -263,7 +263,7 @@ describe('shoes view: warnings', () => {
 		const s = shoesState({ unrouted: [u(1), u(1, 0)] });
 		expect(warnings(s, draftOf(base)).unroutedByRow).toEqual(new Map([[1, [u(1), u(1, 0)]]]));
 
-		const moved = moveRule(draftOf(base), 1, -1);
+		const moved = moveRule(draftOf(base), 1, 0);
 		expect(warnings(s, moved).unroutedByRow).toEqual(
 			new Map([[0, [{ ...u(1), rule: 0 }, { ...u(1, 0), rule: 0, by: 1 }]]]),
 		);

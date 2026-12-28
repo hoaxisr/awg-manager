@@ -105,4 +105,11 @@ describe('DNS servers: one’s own', () => {
 			expect(read(way as DnsWay, address)).toBe(server);
 		}
 	});
+
+	it('a way the engine does not know is refused, typed or chosen', () => {
+		const ways = ['https', 'tls', 'udp'] as const;
+		expect(readServer('https', 'h3://dns.example', ways)).toMatchObject({ server: null, problem: 'way' });
+		expect(readServer('tcp', '9.9.9.9', ways)).toMatchObject({ server: null, problem: 'way' });
+		expect(readServer('https', 'udp://9.9.9.9', ways).server).toBe('udp://9.9.9.9');
+	});
 });

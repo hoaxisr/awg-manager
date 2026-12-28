@@ -6,6 +6,7 @@
 @import './lib/styles/fonts.css';
 @import './lib/styles/tokens.css';
 @import './lib/styles/base.css';
+@import './lib/styles/dnd.css';
 
 /* Loading spinner */
 .spinner {
@@ -466,6 +467,3 @@ body:has(> .modal-backdrop) .toast-container {
    source order — keep this rule above the .chip-level-* / .chip-group-* blocks. */
 
 /* Subgroup pill — colored badge keyed by family via [data-family]. */
-
-/* awgm-dnd — перетаскивание lib/dnd (копия firc mt-c app.css, классы с префиксом awgm-).
-   Цвета — токены ndw: тёмная тема приходит через них, отдельно только тень фишки. */
