@@ -2,7 +2,7 @@
 import { version } from '$app/environment';
 import { get } from 'svelte/store';
 import { coreAuth } from '$lib/stores/coreAuth';
-import { link, mismatch } from '$lib/stores/link';
+import { link, mismatch, restarting } from '$lib/stores/link';
 import { invalidateAll, invalidateResource } from '$lib/stores/storeRegistry';
 
 /** Та же пауза, что `retry` ядра (SSE_RETRY в http.rs): не растёт. */
@@ -55,6 +55,7 @@ export function startEvents({ source = (url: string) => new EventSource(url) } =
 		es.addEventListener('connected', (e: MessageEvent<string>) => {
 			// Не `open`: ядро при остановке отвечает пустым потоком.
 			link.set('up');
+			restarting.set(false);
 			checkVersion((JSON.parse(e.data) as { version: string }).version);
 			invalidateAll();
 		});

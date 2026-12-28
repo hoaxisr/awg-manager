@@ -1,11 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
-import { fakeStream } from '$lib/stores/fakeStream';
+import { restarting } from '$lib/stores/link';
 
 const api = vi.hoisted(() => ({ restartPanel: vi.fn() }));
 vi.mock('$lib/api/system', () => api);
-vi.mock('$lib/api/events', async () => (await import('$lib/stores/fakeStream')).eventsMock);
 const told = vi.hoisted(() => ({ error: vi.fn() }));
 vi.mock('$lib/stores/notifications', () => ({ notifications: told }));
 
@@ -25,13 +24,12 @@ beforeEach(() => {
 	api.restartPanel.mockResolvedValue(undefined);
 });
 afterEach(() => {
-	// Новое открытие потока: состояние раздела живёт дольше компонента.
-	fakeStream.emit('connected', { version: 'x' });
+	restarting.set(false);
 	vi.useRealTimers();
 });
 
 describe('RestartSection', () => {
-	// Мутации: состояние не выставлено; снято без `connected`; подписка на другое событие; опрос по таймеру.
+	// Мутации: состояние не выставлено; опрос по таймеру; состояние живёт в компоненте.
 	it('один запрос и состояние до нового открытия потока', async () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		const asked = vi.fn();
@@ -49,9 +47,8 @@ describe('RestartSection', () => {
 		unmount();
 		render(RestartSection);
 		expect(link('Перезапускается…').disabled).toBe(true);
-		fakeStream.emit('connected', { version: 'x' });
+		restarting.set(false);
 		await waitFor(() => expect(action().disabled).toBe(false));
-		expect(fakeStream.size()).toBe(0);
 		vi.unstubAllGlobals();
 	});
 
@@ -65,7 +62,6 @@ describe('RestartSection', () => {
 		await waitFor(() => expect(told.error).toHaveBeenCalledOnce());
 		expect(told.error.mock.calls[0]).toEqual(['AWG Manager запущен вручную: перезапустить его из панели нельзя.']);
 		expect(action().disabled).toBe(false);
-		expect(fakeStream.size()).toBe(0);
 	});
 
 	// Мутация: после отказа действие остаётся погашенным.

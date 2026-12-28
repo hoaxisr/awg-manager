@@ -4,7 +4,7 @@ import { get } from 'svelte/store';
 vi.mock('$app/environment', () => ({ version: '3.0.0', browser: true, dev: false, building: false }));
 
 import { coreAuth } from '$lib/stores/coreAuth';
-import { link, mismatch } from '$lib/stores/link';
+import { link, mismatch, restarting } from '$lib/stores/link';
 import { LISTENER_COALESCE_MS, onResourceInvalidated, type ResourceKey } from '$lib/stores/storeRegistry';
 import { coreFetch } from './core';
 import { onStream, startEvents } from './events';
@@ -266,17 +266,20 @@ describe('startEvents', () => {
 	});
 
 	// Мутации: `up` по `open` (пустой поток останавливающегося ядра); `down` только при отказе;
-	// обрыв прошлого входа виден следующему → красный.
+	// обрыв прошлого входа виден следующему; `restarting` снят обрывом, `open` или не снят `connected` → красный.
 	it('link follows the stream', async () => {
 		start();
 		expect(get(link)).toBe('up');
 		last().connected();
+		restarting.set(true);
 		last().broken();
 		expect(get(link)).toBe('down');
 		last().dispatchEvent(new Event('open'));
 		expect(get(link)).toBe('down');
+		expect(get(restarting)).toBe(true);
 		last().connected();
 		expect(get(link)).toBe('up');
+		expect(get(restarting)).toBe(false);
 
 		last().broken();
 		await signOut();
