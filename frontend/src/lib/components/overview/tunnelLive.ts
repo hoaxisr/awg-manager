@@ -6,9 +6,6 @@ import { current } from '$lib/stores/traffic.svelte';
 import { formatBitRate, formatUptimeClock } from '$lib/utils/format';
 import { latencyText } from '$lib/utils/latencyText';
 
-/** Показан как «Работает» или «Нет связи». */
-export const isLive = (t: Tunnel): boolean => t.state === 'running' || (t.state === 'starting' && t.check.state === 'down');
-
 /** «1 дн. 04:12:07 · 42 мс»; `now` — часы роутера, мс. */
 export function liveText(t: Tunnel, now: number): string {
 	const uptime = t.upSince === undefined ? '' : formatUptimeClock(now / 1000 - t.upSince);
