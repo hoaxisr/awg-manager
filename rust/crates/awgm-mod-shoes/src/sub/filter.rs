@@ -95,7 +95,8 @@ fn codes(name: &str) -> Vec<String> {
         let numbered = number(before, start.checked_sub(2)) != number(after, Some(end + 1));
         let bracketed = matches!((at(before), at(after)), ('[', ']') | ('(', ')') | ('{', '}') | ('<', '>'));
         if run.iter().all(char::is_ascii_uppercase) || numbered || bracketed {
-            found.push(code);
+            // One country, one button: its flag says GB.
+            found.push(if code == "UK" { "GB".to_string() } else { code });
         }
     }
     found

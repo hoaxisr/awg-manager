@@ -56,6 +56,7 @@ fn countries_for_the_buttons() {
     assert_eq!(countries("US-1 [DE] US"), ["DE", "US"]);
     assert_eq!(countries("best in the ONLINE XX nl"), [] as [&str; 0]);
     assert_eq!(countries("🇳 🇱 x"), [] as [&str; 0]);
+    assert_eq!(countries("UK-1 GB"), countries("🇬🇧"));
 }
 
 #[test]
