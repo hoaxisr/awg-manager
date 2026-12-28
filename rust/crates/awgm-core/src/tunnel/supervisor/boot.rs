@@ -1,6 +1,7 @@
 //! Цикл супервизора: старт ядра по устоявшемуся шлюзу (B22) и чтение хуков.
 
 use super::*;
+use crate::tunnel::own::foreign::foreign;
 
 /// Читатель приёмника хуков (контракт `facade::start`): NDMS не ждёт, только перекладывает
 /// в очередь цикла — иначе медленный разбор остановил бы насос, а с ним и карту.
@@ -20,6 +21,8 @@ struct Boot {
     /// id своих записей, снесённых до снятия `link` (B21).
     gone: BTreeSet<String>,
     waiting: Vec<TunnelId>,
+    /// Не наши записи Wireguard, какими их видела прошлая пачка (router-tunnels B4).
+    router: BTreeSet<String>,
     deadline: Option<Instant>,
 }
 
@@ -91,6 +94,7 @@ impl Boot {
     async fn try_start(&mut self, x: &Inner) {
         let Ok(map) = x.w.ndms.ifaces().snapshot(Duration::MAX).await else { return };
         self.started = true;
+        self.router = Boot::foreign(x, &map);
         // Задачам это не события: они ещё ничего не приняли, `Boot` впереди.
         x.count_ups(&x.update_wan(&map));
         let gateway = x.gateway_up();
@@ -118,7 +122,12 @@ impl Boot {
         x.publish_hooks(&batch);
         if !self.started {
             // Список на старте не прочитался: сети тогда могло и не быть.
-            return self.try_start(x).await;
+            self.try_start(x).await;
+            // Открытая панель до этого получала отказ.
+            if !self.router.is_empty() {
+                x.router_tunnels_changed();
+            }
+            return;
         }
         let snap = x.w.store.get();
         // Список — только на появление чужой записи: модели WAN нужны её тип и уровень
@@ -145,6 +154,10 @@ impl Boot {
         let ifaces = x.w.ndms.ifaces();
         let map = if exist { ifaces.snapshot(Duration::MAX).await } else { ifaces.current().await };
         if let Ok(map) = map {
+            let before = std::mem::replace(&mut self.router, Boot::foreign(x, &map));
+            if before != self.router || batch.iter().any(|h| self.router.contains(&h.id)) {
+                x.router_tunnels_changed();
+            }
             let changes = x.update_wan(&map);
             x.count_ups(&changes);
             // Переход WAN внутри срока его перезапускает; поднятого не осталось — ждём `Up`.
@@ -164,6 +177,11 @@ impl Boot {
         // на пачку.
         let waits = |id: &TunnelId| snap.tunnels.get(id).is_some_and(Tunnel::restart_pending);
         x.send_where(|id, m| matches!(m.reason, Some(Reason::Dns(_) | Reason::Ndms(_))) || waits(id), || Event::World);
+    }
+
+    fn foreign(x: &Inner, map: &BTreeMap<String, Iface>) -> BTreeSet<String> {
+        let snap = x.w.store.get();
+        map.values().filter(|i| foreign(&x.w.ndms, &snap.tunnels, i)).map(|i| i.id.clone()).collect()
     }
 
     fn stable(&mut self, x: &Inner) {

@@ -17,6 +17,7 @@ pub mod probe;
 pub mod reason;
 pub mod record;
 pub mod route;
+pub mod router;
 pub mod speed;
 pub mod supervisor;
 mod task;

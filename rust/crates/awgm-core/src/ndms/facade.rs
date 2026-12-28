@@ -5,6 +5,7 @@ mod create;
 mod guest_ops;
 mod router_reads;
 mod startup;
+mod wireguard;
 
 use guest_ops::*;
 #[cfg(test)]
@@ -37,6 +38,7 @@ use crate::tunnel::link;
 pub(crate) use guest_ops::{guest_rci, guest_write};
 pub use router_reads::Lockout;
 pub use startup::{NdmsConfig, connect, start};
+pub use wireguard::WgConf;
 
 /// Граница ожидания сохранения при остановке. `flush` ждёт живые удержания сноса без
 /// предела (RemovalHold, задача 7): забытое удержание не должно вешать остановку навсегда.
@@ -217,10 +219,15 @@ impl Ndms {
         Ok(peer.and_then(|p| p["remote-endpoint-address"].as_str()?.parse().ok()))
     }
 
-    /// Ключи пиров записи `id` в настройках NDMS — и у лежащей. Настройки — всем деревом, как `acl_lists`.
+    /// Настройки всех интерфейсов — всем деревом, как `acl_lists`, а не по имени (F546).
+    async fn rc_interfaces(&self) -> Result<Value, RciError> {
+        self.rci.get("show/rc/interface/").await
+    }
+
+    /// Ключи пиров записи `id` в настройках NDMS — и у лежащей.
     /// Незнакомая форма — ошибка: «пиров нет» скрыло бы лишнего.
     pub async fn peer_keys(&self, id: &str) -> Result<Vec<String>, RciError> {
-        let rc = self.rci.get("show/rc/interface/").await?;
+        let rc = self.rc_interfaces().await?;
         let body = |msg: &str| RciError::Body { op: format!("пиры {id}"), msg: msg.into() };
         let peers = &rc.get(id).ok_or_else(|| body("записи нет в настройках роутера"))?["wireguard"]["peer"];
         if peers.is_null() {

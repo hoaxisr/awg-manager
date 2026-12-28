@@ -59,7 +59,7 @@ pub(crate) async fn measuring(w: &World, d: &TmpDir, id: &str) -> (u32, Viewer) 
     let pid = hung(d);
     let mut v = Viewer::new(&w.bus);
     let goal: Goal = serde_json::from_str(r#"{"host":"a.example","port":5201,"direction":"upload"}"#).unwrap();
-    w.speed.claim(id.parse().unwrap(), goal.direction).unwrap().start(&goal, "nwg2");
+    w.speed.claim(id.to_owned(), goal.direction).unwrap().start(&goal, "nwg2");
     let pid = pid.await;
     assert_eq!(v.next().await["second"], 1);
     (pid, v)

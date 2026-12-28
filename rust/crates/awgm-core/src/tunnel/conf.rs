@@ -2,6 +2,8 @@
 //! `wireguard asc` для nativewg — и проверки записи, которых мутаторы сделать не могут
 //! (версия прошивки, лимиты модуля ядра).
 
+pub mod read;
+
 use std::net::{IpAddr, SocketAddr};
 
 use serde_json::{Value, json};
@@ -96,7 +98,7 @@ pub fn asc(p: &AwgParams) -> Option<Value> {
         "i4": split_tags(&p.i4), "i5": split_tags(&p.i5),
     });
     merge(&mut v, ext);
-    if matches!(ver, Ver::Awg3 | Ver::Awg31) {
+    if has_awg3(p) {
         // Набор 3.x прошивка берёт только целиком (иначе молча ничего не применяет,
         // стенд 5.02.A.11): незаданное — ноль, одиночное значение — start = end.
         let mut x = json!({
@@ -136,6 +138,15 @@ pub fn check(t: &Tunnel, release: Option<&Release>) -> Result<(), String> {
             }
         }
     }
+    check_awg(p)?;
+    if t.peer().persistent_keepalive.as_deref().is_some_and(|k| !record::is_keepalive(k)) {
+        return Err("PersistentKeepalive: число 1…65535 или диапазон min-max".to_owned());
+    }
+    Ok(())
+}
+
+/// Часть `check` о самой маскировке: общая у своих туннелей и туннелей роутера.
+pub fn check_awg(p: &AwgParams) -> Result<(), String> {
     // `awg` читает их parse_uint16: больше — setconf отвергается целиком.
     for (name, v) in [("Jc", p.jc), ("Jmin", p.jmin), ("Jmax", p.jmax), ("S1", p.s1), ("S2", p.s2), ("S3", p.s3), ("S4", p.s4)] {
         if v > u32::from(u16::MAX) {
@@ -144,11 +155,17 @@ pub fn check(t: &Tunnel, release: Option<&Release>) -> Result<(), String> {
     }
     check_tags(p)?;
     check_awg3(p)?;
-    check_headers(p)?;
-    if t.peer().persistent_keepalive.as_deref().is_some_and(|k| !record::is_keepalive(k)) {
-        return Err("PersistentKeepalive: число 1…65535 или диапазон min-max".to_owned());
-    }
-    Ok(())
+    check_headers(p)
+}
+
+/// Задана хоть какая-то маскировка.
+pub fn masked(p: &AwgParams) -> bool {
+    version(p) != Ver::Wg
+}
+
+/// Среди заданного есть параметры 3.x.
+pub fn has_awg3(p: &AwgParams) -> bool {
+    matches!(version(p), Ver::Awg3 | Ver::Awg31)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
