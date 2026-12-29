@@ -151,6 +151,13 @@ jobs:
         # После предыдущего шага: busybox ставится там.
         run: bash scripts/package-scripts.test.sh
 
+      - name: Entware packages cache
+        # bin.entware.net бывает недоступен. Кэшу не верим: opkg-root.sh сверяет суммы и негодное качает заново.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build/entware
+          key: entware-opkg-${{ hashFiles('scripts/entware-opkg.SHA256SUMS') }}
+
       - name: package under real opkg test
         # Пакеты Entware (2,2 МБ) — по суммам из репозитория. AppArmor в Ubuntu не даёт bwrap
         # пространство имён без root; раннер одноразовый, запрет снимается на нём целиком.
