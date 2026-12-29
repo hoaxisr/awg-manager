@@ -14,4 +14,4 @@ export { default as SourcesCard, type SourceRow } from './SourcesCard.svelte';
 export { default as SelectCard } from './SelectCard.svelte';
 export { default as UplinkCard } from './UplinkCard.svelte';
 export { default as UsageMeter, type Usage } from './UsageMeter.svelte';
-export type { NodeOrder } from './nodeOrder';
+export { nodeOrderOf, type NodeOrder } from './nodeOrder';

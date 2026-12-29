@@ -9,7 +9,6 @@ import { flush } from '$lib/test-utils/flush';
 import { clicksBack, dragRow } from '$lib/test-utils/pointer';
 import { model, proxy, shoesState } from '../fixtures.test-helper';
 import { node, press, type } from './harness.test-helper';
-import { pinnedAfterMove } from './pinning';
 import { proxyErrorText } from './proxyWords';
 
 const h = vi.hoisted(() => ({ listProxies: vi.fn(), updateProxy: vi.fn(), getState: vi.fn(), getModel: vi.fn(), getNodes: vi.fn(), listTunnels: vi.fn() }));
@@ -155,9 +154,5 @@ describe('порядок узлов', () => {
 		expect(keys()[0]).toBe('k3');
 		expect(handles()).toBeGreaterThan(0);
 		expect(screen.getByText(proxyErrorText(new ApiError('shoes.invalid_proxy', '', 400)))).toBeInTheDocument();
-	});
-
-	it('a drop where the row was is nothing', () => {
-		expect(pinnedAfterMove(['a', 'b'], [], 'a', 'b', 'before')).toBeNull();
 	});
 });

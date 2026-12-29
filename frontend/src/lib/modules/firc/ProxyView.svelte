@@ -4,7 +4,7 @@
 	import ConflictNotice from '$lib/components/routing/ConflictNotice.svelte';
 	import EngineBar from '$lib/components/routing/EngineBar.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
-	import { NodesCard, SourcesCard } from '$lib/components/routing/proxy';
+	import { NodesCard, nodeOrderOf, SourcesCard } from '$lib/components/routing/proxy';
 	import { LeaveGuard, RowMenu, RowMenuItem, SaveBar } from '$lib/components/ui';
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { locale, m } from '$lib/i18n';
@@ -134,6 +134,15 @@
 				probing={store.pending.has(`probe:${id}`)}
 				onprobe={(key) => void store.probe(id, key ? [key] : undefined)}
 				onmeasure={(key) => (measuring = key)}
+				order={(saved.select ?? 'order') === 'order'
+					? nodeOrderOf(
+							nodes.map((n) => n.key),
+							saved.order ?? [],
+							// Порядок, тронутый в окне источника, ещё не сохранён: второй поверх него — расхождение.
+							store.saving || draft.isEdited('order'),
+							(next) => store.reorder(id, next),
+						)
+					: undefined}
 				ontoggle={(key, on) => void store.exclude(id, key, on)}
 			/>
 		{/snippet}
