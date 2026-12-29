@@ -156,6 +156,8 @@ pub struct Usage {
     pub ubifs: bool,
     /// Все установленные с диска, и сторонние: занимает и освободит замена версии (`disk::freed`).
     pub installed: BTreeMap<ModuleName, (u64, u64)>,
+    /// Сторонние без ссылки: «Обновить» им откажет (`relink`), новую версию ставят файлом или по ссылке.
+    pub unlinked: BTreeSet<ModuleName>,
 }
 
 /// Идущая операция и отказы прежних.

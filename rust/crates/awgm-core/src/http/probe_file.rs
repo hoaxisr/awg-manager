@@ -1,7 +1,6 @@
 //! Потоковая загрузка стороннего компонента из локального файла: `POST /api/modules/probe-file`.
 
 use std::io::Write;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use awgm_proto::error::Code;
@@ -59,27 +58,17 @@ pub(super) async fn probe_file(State(a): State<App>, req: Request) -> Result<Sta
             return Err(too_large());
         }
     }
-    let mut upload = a.installer.begin_upload().map_err(|e| refused("", e))?;
+    let upload = a.installer.begin_upload().map_err(|e| refused("", e))?;
     let mut body = req.into_body();
-    let (modules, path, live) = (upload.modules().to_path_buf(), upload.path().to_path_buf(), upload.live());
-    let file = spawn_blocking(move || {
-        if !live.load(Ordering::Acquire) {
-            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "загрузка отменена"));
-        }
-        let f = disk::create_upload(&modules, &path)?;
-        if !live.load(Ordering::Acquire) {
-            drop(f);
-            let _ = std::fs::remove_file(&path);
-            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "загрузка отменена"));
-        }
-        Ok(f)
+    // Слот переезжает в поток вместе с созданием файла: брошенный обработчик (клиент ушёл) не оставит
+    // ни файла, ни занятого слота.
+    let (mut upload, file) = spawn_blocking(move || {
+        let file = disk::create_upload(upload.modules(), upload.path());
+        (upload, file)
     })
     .await
-    .unwrap_or_else(|e| Err(std::io::Error::other(e)))
-    .map_err(io_error)?;
-    if upload.is_cancelled() {
-        return Err(ApiError::new(Code::Conflict, "загрузка отменена"));
-    }
+    .map_err(|e| ApiError::new(Code::Internal, e.to_string()))?;
+    let file = file.map_err(io_error)?;
     let (tx, mut rx) = mpsc::channel::<Bytes>(2);
     let writer = spawn_blocking(move || -> std::io::Result<()> {
         let mut f = std::io::BufWriter::new(file);

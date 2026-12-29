@@ -20,10 +20,13 @@ pub(in crate::module) fn make_home(modules: &Path, home: &Path) -> io::Result<()
     ensure_dir(home, Some(modules))
 }
 
-/// Файл для потоковой загрузки стороннего архива (в каталоге модулей, рядом с `.staging`).
+/// Файл для потоковой загрузки стороннего архива (в каталоге модулей). Прежнее неподтверждённое
+/// (`.staging`) стирается раньше: вдвоём с принимаемым архивом они могли бы не поместиться.
 /// Блокирующее.
 pub(crate) fn create_upload(modules: &Path, path: &Path) -> io::Result<std::fs::File> {
     ensure_dir(modules, modules.parent())?;
+    let staging = modules.join(STAGING);
+    try_remove(&staging).map_err(|e| at(&staging, e))?;
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(at(path, e)),
         _ => {}

@@ -123,7 +123,13 @@ pub(super) async fn modules_catalog(State(a): State<App>) -> Response {
         op
     });
     let pending = v.pending.as_ref().map(|p| pending_out(p, &a.modules, usage.ubifs));
-    let installed: serde_json::Map<_, _> = usage.installed.iter().map(|(n, (all, replaced))| (n.to_string(), serde_json::json!({ "diskBytes": all, "replacedBytes": replaced }))).collect();
+    let installed: serde_json::Map<_, _> = usage.installed.iter().map(|(n, (all, replaced))| {
+        let mut of = serde_json::json!({ "diskBytes": all, "replacedBytes": replaced });
+        if usage.unlinked.contains(n) {
+            of["relink"] = true.into();
+        }
+        (n.to_string(), of)
+    }).collect();
     Json(serde_json::json!({
         "modules": modules, "external": external, "operation": operation, "errors": v.errors, "pending": pending, "probeError": v.probe_error,
         "freeBytes": usage.free, "reserveBytes": disk::SPACE_RESERVE, "installed": installed,
@@ -237,7 +243,7 @@ pub(crate) fn refused(name: &str, e: Refused) -> ApiError {
         Refused::NotFound => action_error(name, ActionError::NotFound),
         Refused::Busy => ApiError::new(Code::Conflict, "идёт другая операция над компонентами"),
         Refused::BadUrl => ApiError::new(Code::InvalidBody, "ссылка на архив: нужен адрес https:// без имени и пароля, латиницей, до 2048 символов"),
-        Refused::NoOrigin => ApiError::new(Code::Conflict, "ссылка на архив компонента не прочитана: поставьте его заново по ссылке").with_details(serde_json::json!({ "relink": true })),
+        Refused::NoOrigin => ApiError::new(Code::Conflict, "ссылки на архив компонента нет: поставьте его заново из файла или по ссылке").with_details(serde_json::json!({ "relink": true })),
         Refused::Conflict(why) => ApiError::new(Code::Conflict, why),
         Refused::Invalid(why) => ApiError::new(Code::InvalidBody, why),
         Refused::Unknown(n) => action_error(&n, ActionError::NotFound).with_details(serde_json::json!({ "name": n })),
