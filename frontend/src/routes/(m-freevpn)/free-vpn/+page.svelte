@@ -325,7 +325,7 @@
 
 <ConfirmModal
 	open={asking !== null}
-	title={m.m_freevpn_mask_title()}
+	title={m.m_freevpn_mask_title()} secondary={m.m_freevpn_switch_keeps()}
 	message={m.m_freevpn_mask_message({ name: nameOf(asking?.targetId) })}
 	confirmLabel={m.m_freevpn_switch()}
 	variant="primary"
