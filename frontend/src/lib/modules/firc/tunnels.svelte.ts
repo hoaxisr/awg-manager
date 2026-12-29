@@ -102,6 +102,8 @@ export class TunnelsStore extends FircStore {
 		return this.act('write', () => this.writeSet(change));
 	}
 
+	/** Правка одного туннеля с его страницы — под тем же ключом, что выключатель. */
+	change = (id: string, patch: Partial<TunnelConfig>) => this.act('write', () => this.writeOne(id, () => patch));
 	toggle = (id: string, on: boolean) => this.#write((all) => all.map((t) => (t.id === id ? { ...t, enable: on } : t)));
 	remove = (id: string) => this.#write((all) => all.filter((t) => t.id !== id));
 	add = (tunnel: NewTunnel) => this.#write((all) => [...all, addedTunnel(all, tunnel)]);

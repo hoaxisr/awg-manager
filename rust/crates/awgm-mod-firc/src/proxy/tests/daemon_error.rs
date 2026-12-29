@@ -36,7 +36,12 @@ async fn b15_daemon_refusal_in_contract_form() {
             json!({"error": "bad", "field": null, "tunnel": "t"}),
             json!({"code": "firc.daemon", "message": "bad", "details": {"tunnel": "t"}}),
         ),
-        (500, json!({"error": "oom", "field": 1, "tunnel": null}), json!({"code": "firc.daemon", "message": "oom"})),
+        (
+            400,
+            json!({"error": "needs a file", "code": "file", "arg": "x.bin", "name": "mine", "usedBy": ["a"]}),
+            json!({"code": "firc.daemon", "message": "needs a file", "details": {"code": "file", "arg": "x.bin", "name": "mine"}}),
+        ),
+        (500, json!({"error": "oom", "field": 1, "tunnel": null, "code": 2, "arg": []}), json!({"code": "firc.daemon", "message": "oom"})),
         (404, json!({"error": {"token": "s"}}), json!({"code": "firc.daemon", "message": UNREADABLE})),
     ];
     for (status, said, want) in table {

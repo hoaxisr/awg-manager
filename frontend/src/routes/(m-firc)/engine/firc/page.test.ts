@@ -119,7 +119,7 @@ describe('страница маршрутизации FIRC', () => {
 	it('outdated: updates its own package', async () => {
 		await open(outdated);
 		expect(screen.getByText(m.m_firc_outdated_title())).toBeInTheDocument();
-		expect(screen.getByText(m.m_firc_outdated_text({ min: '0.10.0' }))).toBeInTheDocument();
+		expect(screen.getByText(m.m_firc_outdated_text({ min: '0.11.0' }))).toBeInTheDocument();
 		expect(document.querySelector('.tab-row')).toBeNull();
 		expect(screen.queryByText(UPGRADE)).toBeNull();
 		await press(button(m.m_firc_upgrade())!);

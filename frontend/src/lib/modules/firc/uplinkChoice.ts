@@ -37,7 +37,7 @@ export function ifaceOptions(ctx: TargetContext): { id: string; label: string }[
 }
 
 /** Выбранный, которого на роутере нет, из списка не пропадает. */
-function keep(options: DropdownOption[], saved: string): DropdownOption[] {
+export function keep(options: DropdownOption[], saved: string): DropdownOption[] {
 	return saved && !options.some((o) => o.value === saved)
 		? [...options, { value: saved, label: saved.replace(/^(iface|tunnel):/, ''), description: m.m_firc_uplink_gone() }]
 		: options;

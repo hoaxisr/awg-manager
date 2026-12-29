@@ -151,7 +151,7 @@ describe('страница прокси FIRC', () => {
 	// Мутации: сбросить память без вопроса; не тому туннелю; ссылка на страницу обхода, которой нет.
 	it('checks nodes at once, clears a bypass only after a question', async () => {
 		await open(fircStatus(), [...SERVER, tunnel('b', { description: 'Обход', desync: true })]);
-		expect(screen.queryByRole('link', { name: 'Обход' })).toBeNull();
+		expect(screen.getByRole('link', { name: 'Обход' })).toHaveAttribute('href', '/engine/firc/proxy/b');
 		await fireEvent.click(button(m.m_proxy_probe_all()));
 		await settle();
 		expect(h.post).toHaveBeenCalledWith('/tunnels/probe', { id: 's', keys: undefined });
