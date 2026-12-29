@@ -65,6 +65,11 @@ impl Modules {
         self.x.reg.slot(name).and_then(|s| lock(&s.sh).pid)
     }
 
+    /// Все запущенные модули и их pid; у модуля своя группа процессов с этим номером.
+    pub fn pids(&self) -> Vec<(ModuleName, i32)> {
+        self.x.reg.slots().iter().filter_map(|s| Some((s.name().clone(), lock(&s.sh).pid?))).collect()
+    }
+
     pub fn list(&self) -> Vec<ModuleInfo> {
         self.x
             .reg

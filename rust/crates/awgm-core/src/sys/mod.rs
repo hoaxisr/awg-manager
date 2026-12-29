@@ -1,5 +1,5 @@
 //! Система роутера: приём соединений, внешние команды, устройства ядра, модуль amneziawg, пиры по netlink, правка nginx прошивки,
-//! замеры ЦП и памяти.
+//! замеры ЦП и памяти (своей и модулей).
 
 pub mod accept;
 pub mod clock;
@@ -9,6 +9,7 @@ pub mod kmod;
 pub mod kmod_table;
 pub mod lines;
 pub mod listen;
+pub mod memory;
 pub mod netdev;
 pub mod nginx;
 pub mod process;
