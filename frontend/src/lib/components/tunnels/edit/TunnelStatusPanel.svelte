@@ -107,6 +107,7 @@
 	open={askDelete}
 	title={m.tunnels_modals_delete_tunnel_title()}
 	message={`${m.tunnels_modals_delete_tunnel_lead()} «${t.name}»?`}
+	secondary={m.tunnel_delete_sites()}
 	onConfirm={remove}
 	onClose={() => (askDelete = false)}
 />

@@ -4,6 +4,7 @@
 	import type { ASCParams, ASCParamsExtended } from '$lib/types';
 	import { isExtendedASCParams } from '$lib/utils/asc-validation';
 	import { awgParamHints } from '$lib/utils/awgParamHints';
+	import HelpTitle from '$lib/components/ui/HelpTitle.svelte';
 	import AscField from './AscField.svelte';
 	import SignatureGenerator from './SignatureGenerator.svelte';
 
@@ -30,13 +31,13 @@
 	const showExtended = $derived(extended ?? isExtendedASCParams(params));
 
 	// AWG 3.0 device params (kernel mode only). label = shown name, hint key.
-	const awg3RangeFields: { key: TextKey; label: string }[] = [
+	const awg3RangeFields: { key: TextKey; label: string; placeholder?: () => string }[] = [
 		{ key: 'rekeyAfterTime', label: 'RekeyAfterTime' },
 		{ key: 'rekeyTimeout', label: 'RekeyTimeout' },
 		{ key: 'rejectAfterTime', label: 'RejectAfterTime' },
 		{ key: 'keepaliveTimeout', label: 'KeepaliveTimeout' },
-		{ key: 'maxHandshakeAttempts', label: 'MaxHandshakeAttempts' },
-		{ key: 'contentPaddingAddition', label: 'ContentPaddingAddition' },
+		{ key: 'maxHandshakeAttempts', label: 'MaxHandshakeAttempts', placeholder: m.asc_attempts_placeholder },
+		{ key: 'contentPaddingAddition', label: 'ContentPaddingAddition', placeholder: m.asc_bytes_placeholder },
 	];
 
 	// AWG 3.1 device flags. Read-only: they arrive with an imported .conf and
@@ -89,8 +90,7 @@
 
 <div class="asc-editor">
 	<section class="kv-section">
-		<h2 class="kv-title">{m.asc_junk_title()}</h2>
-		<p class="kv-desc">{m.asc_junk_desc()}</p>
+		<HelpTitle title={m.asc_junk_title()} help={m.asc_junk_desc()} />
 		<div class="asc-grid">
 			{@render num('jc', 'Jc')}
 			{@render num('jmin', 'Jmin')}
@@ -99,8 +99,7 @@
 	</section>
 
 	<section class="kv-section">
-		<h2 class="kv-title">{showExtended ? 'Padding (S1-S4)' : 'Padding (S1-S2)'}</h2>
-		<p class="kv-desc">{m.asc_padding_desc()}</p>
+		<HelpTitle title={m.asc_padding_title({ fields: showExtended ? 'S1-S4' : 'S1-S2' })} help={m.asc_padding_desc()} />
 		<div class="asc-grid">
 			{@render num('s1', 'S1')}
 			{@render num('s2', 'S2')}
@@ -112,8 +111,7 @@
 	</section>
 
 	<section class="kv-section">
-		<h2 class="kv-title">{m.asc_headers_title()}</h2>
-		<p class="kv-desc">{m.asc_headers_desc()}</p>
+		<HelpTitle title={m.asc_headers_title()} help={m.asc_headers_desc()} />
 		<div class="asc-grid">
 			{@render text('h1', 'H1')}
 			{@render text('h2', 'H2')}
@@ -124,13 +122,12 @@
 
 	{#if showExtended}
 		<section class="kv-section">
-			<h2 class="kv-title">{m.asc_signature_title()}</h2>
-			<p class="kv-desc">{m.asc_signature_desc()}</p>
+			<HelpTitle title={m.asc_signature_title()} help={m.asc_signature_desc()} />
 
 			<SignatureGenerator {idPrefix} onpackets={(packets) => Object.assign(params, packets)} />
 
 			<div class="kv-fields">
-				{@render text('i1', 'I1', m.asc_signature_required({ field: 'I1' }))}
+				{@render text('i1', 'I1', 'I1')}
 				{@render text('i2', 'I2', 'I2')}
 				{@render text('i3', 'I3', 'I3')}
 				{@render text('i4', 'I4', 'I4')}
@@ -158,7 +155,7 @@
 				{@render text('headerProtectionKey', 'HeaderProtectionKey', m.asc_header_key_placeholder())}
 				<div class="asc-grid">
 					{#each awg3RangeFields as f (f.key)}
-						{@render text(f.key, f.label, m.asc_timer_placeholder())}
+						{@render text(f.key, f.label, (f.placeholder ?? m.asc_timer_placeholder)())}
 					{/each}
 				</div>
 			</div>

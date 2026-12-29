@@ -47,10 +47,10 @@
 			{/if}
 			<div class="kv-fields-row">
 				<Input id="address-v4" label={m.tunnel_detail_ipv4_address()} placeholder="10.0.0.2/32" error={err('ipv4')} fullWidth bind:value={form.ipv4} />
-				<Input id="mtu" type="number" label="MTU" error={err('mtu')} fullWidth value={String(form.mtu ?? '')} oninput={(v) => (form.mtu = numberOf(v))} />
+				<Input id="mtu" type="number" label="MTU" help={m.tunnel_card_mtu_help()} error={err('mtu')} fullWidth value={String(form.mtu ?? '')} oninput={(v) => (form.mtu = numberOf(v))} />
 			</div>
 			<Input id="address-v6" label={m.tunnel_detail_ipv6_address()} placeholder={m.tunnel_detail_ipv6_placeholder()} error={err('ipv6')} fullWidth bind:value={form.ipv6} />
-			<Input id="dns" label="DNS" placeholder="1.1.1.1, 8.8.8.8" error={err('dns')} fullWidth bind:value={form.dns} />
+			<Input id="dns" label="DNS" help={m.tunnel_card_dns_help()} placeholder="1.1.1.1, 8.8.8.8" error={err('dns')} fullWidth bind:value={form.dns} />
 		</div>
 	</section>
 
@@ -61,10 +61,10 @@
 				<span class="kv-label">{m.tunnel_detail_public_key()}</span>
 				<span class="kv-value kv-mono">{tunnel.peer.publicKey}</span>
 			</div>
-			<Input id="endpoint" label="Endpoint" placeholder={m.tunnel_detail_endpoint_placeholder()} error={err('endpoint')} fullWidth bind:value={form.endpoint} />
+			<Input id="endpoint" label={m.tunnel_card_endpoint()} placeholder={m.tunnel_detail_endpoint_placeholder()} error={err('endpoint')} fullWidth bind:value={form.endpoint} />
 			<div class="kv-fields-row">
-				<Input id="allowedIPs" label="AllowedIPs" error={err('allowedIPs')} fullWidth bind:value={form.allowedIPs} />
-				<Input id="persistentKeepalive" label="Keepalive" error={err('persistentKeepalive')} fullWidth bind:value={form.persistentKeepalive} />
+				<Input id="allowedIPs" label={m.tunnel_card_allowed_ips()} help={m.tunnel_card_allowed_ips_help()} error={err('allowedIPs')} fullWidth bind:value={form.allowedIPs} />
+				<Input id="persistentKeepalive" label={m.tunnel_card_keepalive()} help={m.tunnel_card_keepalive_help()} error={err('persistentKeepalive')} fullWidth bind:value={form.persistentKeepalive} />
 			</div>
 			{#if keepaliveApplied !== null}
 				<p class="kv-desc">{m.tunnel_detail_keepalive_applied({ seconds: keepaliveApplied })}</p>
