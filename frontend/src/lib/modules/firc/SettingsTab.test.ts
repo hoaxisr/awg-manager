@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
-import { flush, settingsRes } from './fixtures.test-helper';
+import { answerSettings, flush, settingsRes } from './fixtures.test-helper';
 import { SettingsDraft } from './settingsDraft.svelte';
 import SettingsTab from './SettingsTab.svelte';
 
@@ -14,12 +14,11 @@ vi.mock('./api', () => ({ v1: { get: h.get, put: h.put } }));
 let server = settingsRes();
 beforeEach(() => {
 	server = settingsRes();
-	h.get.mockImplementation(async (path: string) =>
-		path === '/system/settings'
-			? server
-			: { interfaces: [{ id: 'br0', name: 'Домашняя сеть', role: 'lan' }, { id: 'br1', role: 'lan' }, { id: 'ppp0', role: 'wan' }] },
-	);
-	h.put.mockResolvedValue({ pendingRestart: [] });
+	answerSettings(h, () => server, [
+		{ id: 'br0', name: 'Домашняя сеть', role: 'lan' },
+		{ id: 'br1', role: 'lan' },
+		{ id: 'ppp0', role: 'wan' },
+	]);
 });
 afterEach(() => {
 	cleanup();

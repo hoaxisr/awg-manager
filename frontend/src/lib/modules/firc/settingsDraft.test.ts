@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { invalidateResource } from '$lib/stores/storeRegistry';
-import { settingsRes } from './fixtures.test-helper';
+import { answerSettings, settingsRes } from './fixtures.test-helper';
 import { SettingsDraft } from './settingsDraft.svelte';
 
 const h = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
@@ -11,8 +11,7 @@ let server = settingsRes();
 beforeEach(() => {
 	vi.resetAllMocks();
 	server = settingsRes();
-	h.get.mockImplementation(async (path: string) => (path === '/system/settings' ? server : { interfaces: [] }));
-	h.put.mockResolvedValue({ pendingRestart: ['app.link'] });
+	answerSettings(h, () => server);
 });
 async function loaded() {
 	const draft = new SettingsDraft();

@@ -4,7 +4,7 @@ import { ApiError } from '$lib/api/core';
 import { latest } from '$lib/utils/latest';
 import { listInterfaces } from './groupsApi';
 import type { Iface } from './groupTypes';
-import { onFircChange } from './resources';
+import { onFircChange } from './onFircChange';
 import { sameValue, shownOf, valueOf, type Raw } from './settingKeys';
 import { getSettings, putSettings, type SettingsRes, type SettingValue } from './settingsApi';
 

@@ -1,6 +1,7 @@
 import { tick } from 'svelte';
+import type { Mock } from 'vitest';
 import type { FircStatus } from './api';
-import type { Group } from './groupTypes';
+import type { Group, Iface } from './groupTypes';
 import type { SettingsRes } from './settingsApi';
 
 /** Дать отработать ответам подменённых запросов. */
@@ -14,6 +15,12 @@ export function fircStatus(over: Partial<FircStatus> = {}): FircStatus {
 
 export function group(id: string, over: Partial<Group> = {}): Group {
 	return { id, name: id, interface: 'nwg0', enable: true, live: true, ...over };
+}
+
+/** `fircd` для закладки «Настройки»: чтения и удачная запись. */
+export function answerSettings(h: { get: Mock; put: Mock }, server: () => SettingsRes, interfaces: Iface[] = []) {
+	h.get.mockImplementation(async (path: string) => (path === '/system/settings' ? server() : { interfaces }));
+	h.put.mockResolvedValue({ pendingRestart: ['app.link'] });
 }
 
 export function settingsRes(over: Partial<SettingsRes['settings']> = {}, pendingRestart: string[] = []): SettingsRes {

@@ -2,7 +2,7 @@
 import { list as listCoreTunnels, type Tunnel as CoreTunnel } from '$lib/api/tunnels';
 import { latest } from '$lib/utils/latest';
 import { listGroups, listInterfaces, listTunnels, patchOf, putGroup, putGroups, tunnelStates } from './groupsApi';
-import { onFircChange } from './resources';
+import { onFircChange } from './onFircChange';
 import type { Group, Iface, Tunnel, TunnelState } from './groupTypes';
 
 /** Набор групп сменился, пока переставляли: порядок не записан. */
