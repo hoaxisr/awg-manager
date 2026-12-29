@@ -1,9 +1,8 @@
 <!-- Источник узлов прокси FIRC: адрес или ссылка, а у подписки — имя, заголовки, через что и как часто качать,
 отбор узлов по имени и предпросмотр того, что получится. -->
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onMount } from 'svelte';
 	import { SourceDrawer, type SourceKind } from '$lib/components/routing/proxy';
-	import MoveButtons, { focusMoved } from '$lib/components/routing/MoveButtons.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { Button, Dropdown, Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
@@ -45,11 +44,8 @@
 	let filter = $state(tunnel.filter ?? '');
 	// svelte-ignore state_referenced_locally
 	let filterNot = $state(tunnel.filterNot ?? '');
-	// svelte-ignore state_referenced_locally
-	let order = $state.raw(tunnel.order);
 	// В черновик идёт только тронутое.
 	let sourceTouched = false;
-	let moved = false;
 	// svelte-ignore state_referenced_locally
 	const opened = { filter, filterNot };
 	let touched = $state(false);
@@ -57,7 +53,6 @@
 	/** Подписку ещё не качали: `fircd` показывает только скачанное. */
 	let unfetched = $state(false);
 	let standard = $state.raw<{ name: string; value: string }[]>([]);
-	let list = $state<HTMLOListElement>();
 	/** Узел, который туннель не возьмёт: исключён, непригоден или сверх предела. */
 	const unused = (r: PreviewRow) => !!(r.excluded || r.skipReason || r.overCap);
 	// Без них поле заголовков остаётся с подсказкой.
@@ -98,7 +93,6 @@
 		}
 		if (filter !== opened.filter) out.filter = filter.trim() || undefined;
 		if (filterNot !== opened.filterNot) out.filterNot = filterNot.trim() || undefined;
-		if (moved) out.order = order;
 		return out;
 	}
 
@@ -125,20 +119,6 @@
 			preview = null;
 		}
 		looking = false;
-	}
-
-	/** `fircd` держит порядок не длиннее 1024 ключей. */
-	const MAX_ORDER = 1024;
-
-	async function move(i: number, by: -1 | 1) {
-		const keys = preview!.map((r) => r.key);
-		[keys[i], keys[i + by]] = [keys[i + by], keys[i]];
-		preview = keys.map((k) => preview!.find((r) => r.key === k)!);
-		order = keys.slice(0, MAX_ORDER);
-		moved = true;
-		change();
-		await tick();
-		focusMoved(list?.children[i + by], by);
 	}
 
 	const source = saved && {
@@ -187,21 +167,12 @@
 			{#if preview.length || !unfetched}
 				<p class="kv-muted">{m.m_firc_preview_count({ count: preview.filter((r) => !unused(r)).length, total: preview.length })}</p>
 			{/if}
-			<ol bind:this={list}>
-				{#each preview as row, i (row.key)}
+			<ol>
+				{#each preview as row (row.key)}
 					{@const skip = row.overCap ? skipOf('over the 256-node limit') : row.skipReason ? skipOf(row.skipReason) : null}
 					<li class:off={unused(row)}>
-						<span>
-							{nodeName(row, tunnel.sources)}{skip ? ` — ${skip.why}` : ''}
-							{#if skip?.whyMore}<small>{skip.whyMore}</small>{/if}
-						</span>
-						<MoveButtons
-							up={m.m_firc_node_up({ name: nodeName(row, tunnel.sources) })}
-							down={m.m_firc_node_down({ name: nodeName(row, tunnel.sources) })}
-							first={i === 0}
-							last={i === preview.length - 1}
-							onmove={(by) => move(i, by)}
-						/>
+						{nodeName(row, tunnel.sources)}{skip ? ` — ${skip.why}` : ''}
+						{#if skip?.whyMore}<small>{skip.whyMore}</small>{/if}
 					</li>
 				{/each}
 			</ol>
@@ -232,11 +203,7 @@
 	}
 
 	li {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		padding: 4px 0;
+		padding: 6px 0;
 		border-top: 1px solid var(--color-border);
 		overflow-wrap: anywhere;
 	}
@@ -246,7 +213,7 @@
 		font-size: 13px;
 	}
 
-	li.off span {
+	li.off {
 		color: var(--color-text-muted);
 	}
 </style>

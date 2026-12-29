@@ -64,20 +64,6 @@ describe('порядок узлов прокси', () => {
 		expect(written()[0].order).toEqual(['a', 'd', 'c', 'b']);
 	});
 
-	// Мутация: порядок из окна источника не сохранён, а карточка пишет поверх него.
-	it('locks the card while the source window left an unsaved order', async () => {
-		await open({ sources: [{ id: 's', kind: 'link', link: 'vless://x@a.example:1' }] });
-		h.post.mockResolvedValue({ nodes: KEYS.map((key) => ({ key, name: key })) });
-		await fireEvent.click(screen.getByRole('button', { name: /^a\.example/ }));
-		await flush();
-		await press(m.m_firc_preview());
-		await press(m.m_firc_node_down({ name: 'a' }));
-		await press(m.common_done());
-		expect(controls()).toMatchObject({ handles: 0 });
-		expect(screen.getByRole('button', { name: m.m_proxy_up({ name: 'b' }) })).toBeDisabled();
-		expect(h.put).not.toHaveBeenCalled();
-	});
-
 	// Мутации: порядок при выборе по задержке; порядок по черновику, а не по сохранённому.
 	it('has no places or controls while the latency choice is saved', async () => {
 		await open({ select: 'latency' });

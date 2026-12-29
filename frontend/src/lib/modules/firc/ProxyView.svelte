@@ -138,8 +138,7 @@
 					? nodeOrderOf(
 							nodes.map((n) => n.key),
 							saved.order ?? [],
-							// Порядок, тронутый в окне источника, ещё не сохранён: второй поверх него — расхождение.
-							store.saving || draft.isEdited('order'),
+							store.saving,
 							(next) => store.reorder(id, next),
 						)
 					: undefined}
