@@ -2389,5 +2389,88 @@
 	"m_firc_set_save_at": "{field}: {reason}",
 	"m_firc_set_off": "Routing is off. Settings are visible when it is on.",
 	"m_firc_set_load": "Could not read the settings",
-	"m_firc_set_leave": "The settings are not saved."
+	"m_firc_set_leave": "The settings are not saved.",
+	"m_proxy_ms": "{ms} ms",
+	"m_proxy_mbps": "{mbps} Mbit/s",
+	"m_proxy_reserve": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} more node in reserve",
+				"countPlural=*": "{count} more nodes in reserve"
+			}
+		}
+	],
+	"m_proxy_used_by": "Used in",
+	"m_proxy_toggle": "Proxy “{name}”",
+	"m_proxy_menu": "Actions for “{name}”",
+	"m_proxy_restart": "Restart",
+	"m_proxy_new": "New proxy",
+	"m_proxy_name": "Name",
+	"m_proxy_source": "Where nodes come from",
+	"m_proxy_kind_subscription": "Subscription",
+	"m_proxy_kind_links": "Links",
+	"m_proxy_url": "Subscription address",
+	"m_proxy_links": "Node links, one per line",
+	"m_firc_proxy_add": "Add proxy",
+	"m_firc_desync_add": "Add serverless bypass",
+	"m_firc_desync_name": "Serverless bypass",
+	"m_firc_desync_note": "Finds a method by itself",
+	"m_firc_proxy_by_sub": "From a subscription",
+	"m_firc_proxy_by_link": "From node links",
+	"m_firc_proxy_by_both": "Subscriptions and links",
+	"m_firc_proxy_none": "No proxies yet.",
+	"m_firc_proxy_load": "Could not read proxies",
+	"m_firc_proxy_starting": "Starting",
+	"m_firc_proxy_waiting": "No nodes",
+	"m_firc_proxy_no_node": "No node answers",
+	"m_firc_proxy_backoff": "Restarting",
+	"m_firc_proxy_bad_config": "Configuration error",
+	"m_firc_proxy_uplink_down": "The proxy’s way out is unavailable",
+	"m_firc_proxy_router": "Waiting for the router",
+	"m_firc_proxy_router_failed": "The router refused the interface",
+	"m_firc_proxy_sub_failed": "The subscription was not fetched",
+	"m_firc_desync_found": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Method found for {count} site",
+				"countPlural=*": "Method found for {count} sites"
+			}
+		}
+	],
+	"m_firc_desync_missed": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "No method for {count} site",
+				"countPlural=*": "No method for {count} sites"
+			}
+		}
+	],
+	"m_firc_desync_via": "Go through the fallback: {name}",
+	"m_firc_proxy_long_name": "The name is too long",
+	"m_firc_proxy_bad_url": "The subscription address starts with http:// or https:// and has no spaces.",
+	"m_firc_proxy_bad_link": "Each line is one vless://, hysteria2://, hy2:// or tt:// link.",
+	"m_firc_proxy_delete_title": "Delete “{name}”?",
+	"m_firc_proxy_delete_text": "The proxy and its addresses are removed for good.",
+	"m_firc_proxy_delete_used": "Groups use it: {groups}. The proxy and its addresses are removed for good."
 }

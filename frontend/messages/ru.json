@@ -2453,5 +2453,94 @@
 	"m_firc_set_save_at": "{field}: {reason}",
 	"m_firc_set_off": "Маршрутизация выключена. Настройки видны, когда она включена.",
 	"m_firc_set_load": "Не удалось прочитать настройки",
-	"m_firc_set_leave": "Настройки не сохранены."
+	"m_firc_set_leave": "Настройки не сохранены.",
+	"m_proxy_ms": "{ms} мс",
+	"m_proxy_mbps": "{mbps} Мбит/с",
+	"m_proxy_reserve": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Ещё {count} узел в запасе",
+				"countPlural=few": "Ещё {count} узла в запасе",
+				"countPlural=many": "Ещё {count} узлов в запасе",
+				"countPlural=*": "Ещё {count} узла в запасе"
+			}
+		}
+	],
+	"m_proxy_used_by": "Где используется",
+	"m_proxy_toggle": "Прокси «{name}»",
+	"m_proxy_menu": "Действия с «{name}»",
+	"m_proxy_restart": "Перезапустить",
+	"m_proxy_new": "Новый прокси",
+	"m_proxy_name": "Название",
+	"m_proxy_source": "Откуда брать узлы",
+	"m_proxy_kind_subscription": "Подписка",
+	"m_proxy_kind_links": "Ссылки",
+	"m_proxy_url": "Адрес подписки",
+	"m_proxy_links": "Ссылки узлов, по одной на строку",
+	"m_firc_proxy_add": "Добавить прокси",
+	"m_firc_desync_add": "Добавить обход без сервера",
+	"m_firc_desync_name": "Обход без сервера",
+	"m_firc_desync_note": "Подбирает способ сам",
+	"m_firc_proxy_by_sub": "По ссылке подписки",
+	"m_firc_proxy_by_link": "По ссылкам узлов",
+	"m_firc_proxy_by_both": "Подписки и ссылки",
+	"m_firc_proxy_none": "Прокси ещё нет.",
+	"m_firc_proxy_load": "Не удалось прочитать прокси",
+	"m_firc_proxy_starting": "Запускается",
+	"m_firc_proxy_waiting": "Нет узлов",
+	"m_firc_proxy_no_node": "Ни один узел не отвечает",
+	"m_firc_proxy_backoff": "Перезапускается",
+	"m_firc_proxy_bad_config": "Ошибка настройки",
+	"m_firc_proxy_uplink_down": "Нет выхода в интернет для прокси",
+	"m_firc_proxy_router": "Ждёт роутер",
+	"m_firc_proxy_router_failed": "Роутер не дал создать интерфейс",
+	"m_firc_proxy_sub_failed": "Подписка не загрузилась",
+	"m_firc_desync_found": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Способ найден для {count} сайта",
+				"countPlural=few": "Способ найден для {count} сайтов",
+				"countPlural=many": "Способ найден для {count} сайтов",
+				"countPlural=*": "Способ найден для {count} сайтов"
+			}
+		}
+	],
+	"m_firc_desync_missed": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "Для {count} сайта способа нет",
+				"countPlural=few": "Для {count} сайтов способа нет",
+				"countPlural=many": "Для {count} сайтов способа нет",
+				"countPlural=*": "Для {count} сайтов способа нет"
+			}
+		}
+	],
+	"m_firc_desync_via": "Идут через запасной путь: {name}",
+	"m_firc_proxy_long_name": "Название слишком длинное",
+	"m_firc_proxy_bad_url": "Адрес подписки начинается с http:// или https:// и пишется без пробелов.",
+	"m_firc_proxy_bad_link": "Каждая строка — одна ссылка vless://, hysteria2://, hy2:// или tt://.",
+	"m_firc_proxy_delete_title": "Удалить «{name}»?",
+	"m_firc_proxy_delete_text": "Прокси и его адреса удалятся без возврата.",
+	"m_firc_proxy_delete_used": "Им пользуются группы: {groups}. Прокси и его адреса удалятся без возврата."
 }
