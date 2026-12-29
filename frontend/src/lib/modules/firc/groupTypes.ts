@@ -5,6 +5,8 @@ export interface Rule {
 	type: string;
 	rule: string;
 	enable: boolean;
+	/** Добавлено поиском «Не открываются»: имя, для которого. */
+	autolist?: string;
 }
 
 export interface GroupList {

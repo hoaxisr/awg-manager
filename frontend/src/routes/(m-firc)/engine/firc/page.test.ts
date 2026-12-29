@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import type { FircStatus } from '$lib/modules/firc';
-import { fircStatus, flush, settingsRes } from '$lib/modules/firc/fixtures.test-helper';
+import { autolistState, candidate, fircStatus, flush, settingsRes } from '$lib/modules/firc/fixtures.test-helper';
 
 const h = vi.hoisted(() => ({
 	getStatus: vi.fn(),
@@ -63,8 +63,12 @@ const selected = () => document.querySelector('.tab-row .tab.active')?.firstChil
 const groupsTab = () => screen.getByRole('button', { name: new RegExp(`^${m.m_firc_tab_groups()}`) });
 
 /** `fircd`: что отдаёт каждое чтение. */
-const answer = (groups: unknown[]) =>
-	h.get.mockImplementation(async () => ({ groups, interfaces: [], tunnels: [] }));
+const answer = (groups: unknown[], found: string[] = [], pendingRestart: string[] = []) =>
+	h.get.mockImplementation(async (path: string) => {
+		if (path === '/system/autolist') return autolistState({ candidates: found.map((d) => candidate(d)) });
+		if (path === '/system/settings') return settingsRes({ 'app.autolist.enabled': true }, pendingRestart);
+		return { groups, interfaces: [], tunnels: [], hosts: [] };
+	});
 
 beforeEach(() => {
 	goTo('/engine/firc');
@@ -245,11 +249,17 @@ describe('страница маршрутизации FIRC', () => {
 		expect(h.get).not.toHaveBeenCalled();
 	});
 
+	it('counts what waits on «не открываются» and opens it', async () => {
+		answer([], ['a.org', 'b.org', 'c.org']);
+		goTo('/engine/firc?tab=unopened');
+		await open();
+		expect(screen.getByRole('button', { name: new RegExp(`^${m.m_firc_tab_unopened()}`) })).toHaveTextContent('3');
+		expect(screen.getByText('a.org')).toBeInTheDocument();
+	});
+
 	// Мутации: не звать действие модуля; потерять правки при переходе между закладками.
 	it('settings: restarts through the module, the draft outlives a tab change', async () => {
-		h.get.mockImplementation(async (path: string) =>
-			path === '/system/settings' ? settingsRes({}, ['app.link']) : { groups: [], interfaces: [], tunnels: [] },
-		);
+		answer([], [], ['app.link']);
 		goTo('/engine/firc?tab=settings');
 		await open();
 		await press(screen.getByRole('button', { name: m.m_firc_restart() }));
