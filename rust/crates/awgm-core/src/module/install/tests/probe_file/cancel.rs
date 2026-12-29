@@ -79,12 +79,15 @@ async fn probe_file_idle_timeout_releases_slot_and_file() {
     let (archive, _) = build_pkg(&x.d, "x-timeout", "1.0.0", |_, _| {});
 
     let (tx, stalled) = start_stream_upload(&mut x, b"a").await;
-    reading(&tx).await;
-    tokio::task::yield_now().await;
+    // Место в канале — фрагмент взят, а очередь писателя (2) не полна: обработчик уже ждёт следующего.
+    // С `reading` он мог ещё стоять на писателе, и срок отсчитывался после перевода часов.
+    drop(tx.reserve().await.unwrap());
     assert_eq!(x.inst.view().operation, Some((None, "probe")));
 
+    let began = tokio::time::Instant::now();
     tokio::time::advance(crate::http::UPLOAD_IDLE_BOUND + Duration::from_secs(1)).await;
     let (status, v) = stalled.await.unwrap();
+    assert!(began.elapsed() < crate::http::UPLOAD_IDLE_BOUND * 2, "сработал общий срок, а не срок простоя");
     drop(tx);
     assert_eq!((status, &v["code"]), (400, &json!("invalid_body")), "{v}");
     x.finished().await;
