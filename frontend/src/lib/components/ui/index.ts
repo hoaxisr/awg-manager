@@ -29,3 +29,5 @@ export { default as SaveBar } from './SaveBar.svelte';
 export { default as FileLink } from './FileLink.svelte';
 export { default as SparkBars } from './SparkBars.svelte';
 export { default as TrafficChart } from './TrafficChart.svelte';
+export { default as Meter } from './Meter.svelte';
+export { default as TempScale, TEMP } from './TempScale.svelte';

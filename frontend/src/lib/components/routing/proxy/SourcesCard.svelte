@@ -15,7 +15,7 @@
 </script>
 
 <script lang="ts">
-	import { Button, ConfirmModal, RowMenu, RowMenuItem } from '$lib/components/ui';
+	import { Button, ConfirmModal, Meter, RowMenu, RowMenuItem } from '$lib/components/ui';
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { m } from '$lib/i18n';
 	import CardRow from '../CardRow.svelte';
@@ -55,7 +55,7 @@
 			{#snippet below()}
 				{#if row.usage}
 					{#if row.usage.share !== null}
-						<div class="meter"><i class={row.usage.tone} style:width="{Math.min(100, row.usage.share * 100)}%"></i></div>
+						<div class="meter"><Meter share={row.usage.share} tone={row.usage.tone} /></div>
 					{/if}
 					<small class={row.usage.tone}>{row.usage.text}</small>
 				{/if}
@@ -92,24 +92,6 @@
 
 <style>
 	.meter {
-		height: 6px;
 		margin-top: 6px;
-		border-radius: var(--radius-sm);
-		background: var(--color-bg-tertiary);
-		overflow: hidden;
-	}
-
-	i {
-		display: block;
-		height: 100%;
-		background: var(--color-accent);
-	}
-
-	i.warn {
-		background: var(--color-warning);
-	}
-
-	i.bad {
-		background: var(--color-error);
 	}
 </style>

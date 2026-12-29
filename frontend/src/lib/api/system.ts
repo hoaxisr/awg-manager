@@ -7,13 +7,18 @@ export interface SystemStats {
 	cpuPercent?: number;
 	memTotalKb?: number;
 	memAvailableKb?: number;
+	/** Панель: оба процесса ядра. */
 	rssKb?: number;
+	/** Панель и компоненты. */
+	totalKb?: number;
+	/** Запущенные компоненты: вся группа процессов каждого. */
+	modules: { name: string; rssKb?: number }[];
 	uptimeSec?: number;
 	coreUptimeSec: number;
 	cpuTempC?: number;
 	wifi24TempC?: number;
 	wifi5TempC?: number;
-	history: { cpu: number[]; memUsedKb: number[]; rssKb: number[] };
+	history: { cpu: number[]; memUsedKb: number[]; totalKb: number[] };
 }
 
 /** Байты за интервал и счётчики туннеля. */

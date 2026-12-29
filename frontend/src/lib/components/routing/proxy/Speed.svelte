@@ -1,5 +1,6 @@
 <!-- Скорость узла: число и полоса относительно самого быстрого узла того же прокси. -->
 <script lang="ts">
+	import { Meter } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -16,7 +17,7 @@
 {#if mbps !== undefined}
 	<span class="speed">
 		<span>{m.m_proxy_mbps({ mbps: shown })}</span>
-		<span class="track" aria-hidden="true"><i style:width="{max > 0 ? Math.min(100, (mbps / max) * 100) : 0}%"></i></span>
+		<span class="track"><Meter share={max > 0 ? mbps / max : 0} height={4} /></span>
 	</span>
 {:else}
 	<span class="none">—</span>
@@ -31,17 +32,7 @@
 
 	.track {
 		display: block;
-		height: 4px;
 		margin-top: 4px;
-		border-radius: var(--radius-sm);
-		background: var(--color-bg-tertiary);
-		overflow: hidden;
-	}
-
-	i {
-		display: block;
-		height: 100%;
-		background: var(--color-accent);
 	}
 
 	.none {

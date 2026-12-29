@@ -7,7 +7,7 @@ vi.mock('$lib/api/system', () => ({ getSystemStats: () => get() }));
 
 import { systemStats, watchSystemStats } from './systemStats.svelte';
 
-const body = (over = {}) => ({ cpuPercent: 7, coreUptimeSec: 1, history: { cpu: Array(53).fill(1), memUsedKb: [], rssKb: [] }, ...over });
+const body = (over = {}) => ({ cpuPercent: 7, coreUptimeSec: 1, modules: [], history: { cpu: Array(53).fill(1), memUsedKb: [], totalKb: [] }, ...over });
 let stop: () => void;
 
 beforeEach(() => {
