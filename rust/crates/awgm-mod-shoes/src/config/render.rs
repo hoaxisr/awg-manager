@@ -44,7 +44,7 @@ pub(crate) fn render_placed(config: &EngineConfig) -> Result<String, Refused> {
     let mut groups = String::new();
     for tunnel in &config.tunnels {
         let tag = tunnel.tag.as_str();
-        new_tag(tag, &known.tunnels)?;
+        new_exit(tag, &known.tunnels)?;
         known.tunnels.push(tag);
         // A client and its group share one controller namespace, so the
         // group cannot carry the tag itself. A tag has no dot: no collision.

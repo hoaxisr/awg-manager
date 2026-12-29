@@ -115,6 +115,6 @@ fn b72_a_proxy_is_a_choice() {
     assert_eq!(model.choices(&BTreeMap::new()), chosen(proxy("p1")));
     assert_eq!(model.choices(&chosen(proxy("p2"))), chosen(proxy("p2")));
     assert_eq!(model.choices(&chosen(proxy("p3"))), chosen(proxy("p1")));
-    assert_eq!(model.tunnels().len(), 1);
+    assert_eq!(model.exits().len(), 1);
     assert_eq!((proxy("p1").engine_name(), proxy("p1").to_string()), ("px.p1".to_owned(), "p1".to_owned()));
 }

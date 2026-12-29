@@ -248,9 +248,9 @@ impl H {
 
     /// The module after its `POST /ready`.
     pub(super) async fn started(&self) -> Running {
-        let (firc, clock) = (self.firc(), Arc::clone(&self.clock));
+        let (firc, net, clock) = (self.firc(), self.path("net"), Arc::clone(&self.clock));
         let now = move || clock.lock().expect("no panic")();
-        self.rig.started(|get, stop| run(get, firc, now, stop)).await
+        self.rig.started(|get, stop| run(get, firc, net, now, stop)).await
     }
 
     /// Every command of every `POST /ndms/write` so far.

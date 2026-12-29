@@ -2,7 +2,7 @@
 //! (BEHAVIOR.md, "API and events").
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,7 +14,6 @@ use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
 use awgm_proto::routes::{refusals, same_version};
-use awgm_proto::tunnel::TunnelId;
 use awgm_store::{StoreHandle, UpdateError};
 use axum::Router;
 use axum::body::Bytes;
@@ -29,8 +28,9 @@ use tokio::sync::{RwLock, oneshot};
 
 use crate::config::{GROUP_CHECK_URL, GROUP_PREFIX, PROXY_PREFIX, node_name};
 use crate::controller::{Client, ControllerError, Delay, PATIENCE, latency};
-use crate::data::{Data, GroupKindModel, LIST_ROUTE_LIMIT, Member, PickModel, ProxyReport, report};
+use crate::data::{Data, Exit, GroupKindModel, LIST_ROUTE_LIMIT, Member, PickModel, ProxyReport, report};
 use crate::engine::{Engine, EngineInfo, Feature, missing_features};
+use crate::exits::{Exits, IfaceView};
 use crate::firc::Firc;
 use crate::manager::{self, Msg, Shared, Snapshot, lock};
 use crate::tun;
@@ -65,6 +65,8 @@ pub struct St {
     /// One choice at a time: shoes and the data file end with the same one.
     pub selecting: Arc<tokio::sync::Mutex<()>>,
     pub firc: Firc,
+    /// [`crate::exits::NET`].
+    pub net: Arc<Path>,
     /// Read by every change that runs (B66). The stop asks to write: it waits for
     /// them, and no other begins.
     pub changes: Arc<RwLock<()>>,
@@ -79,6 +81,7 @@ pub fn router(st: St) -> Router {
         .route("/api/m/shoes/enable", post(enable))
         .route("/api/m/shoes/disable", post(disable))
         .route("/api/m/shoes/model", get(model::get).put(model::put))
+        .route("/api/m/shoes/ifaces", get(ifaces))
         .route("/api/m/shoes/nodes", get(nodes))
         .route("/api/m/shoes/delay", post(choice::delay))
         .route("/api/m/shoes/select", post(choice::select))
@@ -227,7 +230,13 @@ fn engine_error(error: ControllerError) -> Fail {
     Fail::module(502, "shoes.engine_error", error.to_string())
 }
 
-/// The id of the tunnel or the proxy behind a name of the controller; the
+/// The connections of the router to choose from, and those in use (B89).
+async fn ifaces(State(st): State<St>) -> Result<Json<Vec<IfaceView>>, Fail> {
+    let exits = Exits::read(&st.core, &st.net, true).await.map_err(Fail::from)?;
+    Ok(Json(exits.shown(&st.store.get().exits())))
+}
+
+/// The member behind a name of the controller; the
 /// `via.` and `px.` names stay inside.
 fn id_of(name: &str) -> &str {
     let id = name.strip_prefix(GROUP_PREFIX);
@@ -244,7 +253,7 @@ pub(crate) struct NodesOut {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TunnelNode {
-    pub(crate) id: TunnelId,
+    pub(crate) id: Exit,
     pub(crate) name: Option<String>,
     pub(crate) delay_ms: Option<u16>,
 }
@@ -269,19 +278,19 @@ pub(crate) async fn read_nodes(st: St, patience: Duration) -> Result<NodesOut, F
     let nodes = blocking(move || client.nodes_within(patience))
         .await?
         .map_err(engine_error)?;
-    let known = st.core.tunnels().await.map_err(Fail::from)?;
     let data = st.store.get();
+    let used = data.model.exits();
+    let known = Exits::read_for(&st.core, &st.net, &used).await.map_err(Fail::from)?;
     let proxies = proxy_nodes::listed(&data, &nodes);
     let model = data.model.clone();
-    let tunnels = model
-        .tunnels()
+    let tunnels = used
         .into_iter()
         .map(|id| {
             // The checks of the groups go to the `via.` name (B14), `POST delay`
             // of a tunnel to its own.
             let names = [id.to_string(), format!("{GROUP_PREFIX}{id}")];
             TunnelNode {
-                name: known.iter().find(|t| t.id == id).map(|t| t.name.clone()),
+                name: known.name(&id),
                 delay_ms: latency(names.iter().filter_map(|name| nodes.get(name))),
                 id,
             }

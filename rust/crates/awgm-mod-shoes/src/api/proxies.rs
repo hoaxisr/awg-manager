@@ -1,5 +1,7 @@
 //! Proxies: the list and the life of one (B74).
 
+use std::collections::BTreeSet;
+
 use awgm_proto::body::present;
 use axum::extract::Path;
 
@@ -101,7 +103,7 @@ pub(super) struct EditIn {
     enabled: Option<bool>,
     pick: Option<PickModel>,
     #[serde(default, deserialize_with = "present")]
-    uplink: Option<Option<TunnelId>>,
+    uplink: Option<Option<Exit>>,
     /// The new place in the list, from 0.
     order: Option<usize>,
     /// The keys of the nodes to put first, the whole list.
@@ -118,10 +120,13 @@ pub(super) async fn update(
 }
 
 async fn edited(st: St, id: String, edit: EditIn) -> Result<Json<ProxyView>, Fail> {
-    // Whether the core has the new uplink, asked before the mutator.
-    let known = match &edit.uplink {
-        Some(Some(uplink)) => st.core.tunnels().await.map_err(Fail::from)?.iter().any(|t| t.id == *uplink),
-        _ => true,
+    // Why the new uplink cannot be one, asked before the mutator.
+    let refusal = match &edit.uplink {
+        Some(Some(uplink)) => {
+            let of = BTreeSet::from([uplink.clone()]);
+            Exits::read_for(&st.core, &st.net, &of).await.map_err(Fail::from)?.refusal(uplink)
+        }
+        _ => None,
     };
     let of = id.clone();
     let set = move |data: &mut Data| {
@@ -140,9 +145,8 @@ async fn edited(st: St, id: String, edit: EditIn) -> Result<Json<ProxyView>, Fai
             }
             if let Some(uplink) = edit.uplink {
                 // One that is stored and gone since stays, as in a model (B47).
-                if let Some(gone) = uplink.as_ref().filter(|_| !known && uplink != proxy.uplink) {
-                    let e = Invalid::at("uplink", format!("there is no tunnel {gone}"));
-                    return Err(e.fail("shoes.invalid_proxy"));
+                if let Some(why) = refusal.filter(|_| uplink != proxy.uplink) {
+                    return Err(Invalid::at("uplink", why).fail("shoes.invalid_proxy"));
                 }
                 proxy.uplink = uplink;
             }

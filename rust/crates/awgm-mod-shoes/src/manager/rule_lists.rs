@@ -94,7 +94,8 @@ impl Manager {
         let via = list.as_ref().and_then(|l| l.via.as_ref());
         let mut advice = match via {
             None => "It can be downloaded through a tunnel".to_owned(),
-            Some(_) => "Check the tunnel".to_owned(),
+            Some(Exit::Tunnel(_)) => "Check the tunnel".to_owned(),
+            Some(Exit::Iface(_)) => "Check the connection in the router".to_owned(),
         };
         // shoes waits for the router to open the way into its TUN (B48). What
         // it still refuses then, a rejecting route keeps closed (Q17).

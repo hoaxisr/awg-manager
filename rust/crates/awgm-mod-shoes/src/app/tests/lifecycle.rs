@@ -10,7 +10,7 @@ fn b38_the_manifest_matches_the_code() {
         .expect("valid");
     assert_eq!(m.name.as_str(), NAME);
     assert_eq!(m.bin, env!("CARGO_PKG_NAME"));
-    assert_eq!(m.resources, [manager::MODEL, manager::STATE, manager::CARD, manager::PROXIES]);
+    assert_eq!(m.resources, [manager::MODEL, manager::STATE, manager::CARD, manager::PROXIES, manager::IFACES]);
     assert_eq!(
         m.capabilities,
         [
@@ -55,7 +55,7 @@ async fn shoes_is_wired() {
         config: "/nonexistent/firc.conf".into(),
         lock: "/nonexistent/fircd.lock".into(),
     };
-    let run = |get, stop| run(get, nowhere(), right_time, stop);
+    let run = |get, stop| run(get, nowhere(), PathBuf::from("/nonexistent/net"), right_time, stop);
     wired(async || H::new().await.rig, run, "/api/m/shoes/state").await;
 }
 
@@ -166,7 +166,7 @@ async fn b39_a_bad_data_file_ends_the_start() {
         (r#"{"schema":3}"#, "schema 3"),
         (r#"{"schema":1,"enabled":true}"#, "enabled"),
     ];
-    let run = |get, stop| run(get, h.firc(), right_time, stop);
+    let run = |get, stop| run(get, h.firc(), h.path("net"), right_time, stop);
     refuses_bad_data(&h, run, &cases).await;
 }
 

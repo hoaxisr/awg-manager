@@ -27,10 +27,11 @@ use tokio::sync::oneshot;
 use crate::config::{EngineConfig, ProxyGroup, Secret, node_name};
 use crate::controller::{Client, ControllerError, StreamCloser};
 use crate::data::{
-    Data, LIST_ROUTE_LIMIT, ListState, Member, Model, OverLimit, Owned, ProxyModel,
-    RULE_CACHE_DIR, Unrouted, links,
+    Data, Exit, LIST_ROUTE_LIMIT, ListState, Member, Model, OverLimit, Owned, ProxyModel,
+    RULE_CACHE_DIR, Unrouted,
 };
 use crate::engine::{Engine, EngineInfo};
+use crate::exits::Exits;
 use crate::firc::Firc;
 use crate::lists::{self, Lists};
 use crate::ntp;
@@ -59,6 +60,7 @@ pub use crate::snapshot::{FailedList, InterfaceState, LastError, Problem, Snapsh
 pub const MODEL: &str = "shoes.model";
 pub const PROXIES: &str = "shoes.proxies";
 pub const STATE: &str = "shoes.state";
+pub const IFACES: &str = "shoes.ifaces";
 /// The reason in every invalidation of the module.
 pub const CHANGED: &str = "changed";
 
@@ -69,7 +71,8 @@ pub enum Msg {
     Tunnel(TunnelId),
     /// The convergence of the start: answered when it is done.
     Initial(oneshot::Sender<()>),
-    IfaceDestroyed(String),
+    /// An interface of the router changed; `true`: it was destroyed.
+    Iface(String, bool),
     /// The router has set its clock, as it does every so often.
     ClockSet,
     Enable(Done),
@@ -239,7 +242,9 @@ pub struct Manager {
     /// `fircd --release` runs: the enables that wait for it. A disable empties
     /// the list and leaves the command running.
     releasing: Option<Vec<Done>>,
-    unavailable: Vec<TunnelId>,
+    unavailable: Vec<Exit>,
+    /// [`crate::exits::NET`].
+    net: PathBuf,
     /// [`Setup::selecting`].
     selecting: Arc<tokio::sync::Mutex<()>>,
     /// What went wrong last, unless it is why `failed` did.
@@ -288,6 +293,7 @@ pub struct Setup {
     pub data_dir: PathBuf,
     pub secret: Secret,
     pub firc: Firc,
+    pub net: PathBuf,
     pub now: Box<dyn Fn() -> (SystemTime, Instant) + Send>,
     /// One choice at a time, those of the API and of the manager.
     pub selecting: Arc<tokio::sync::Mutex<()>>,
@@ -342,6 +348,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         firc: setup.firc,
         releasing: None,
         unavailable: Vec::new(),
+        net: setup.net,
         selecting: setup.selecting,
         last_error: None,
     };
@@ -369,7 +376,7 @@ impl Manager {
                         let _ = done.send(());
                     });
                 }
-                Msg::IfaceDestroyed(id) => self.iface_destroyed(&id),
+                Msg::Iface(id, destroyed) => self.iface_changed(&id, destroyed),
                 Msg::ClockSet => self.clock_set(),
                 Msg::Enable(done) => {
                     reply = self.enable(done);

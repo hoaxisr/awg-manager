@@ -14,6 +14,7 @@ use crate::lists::Lists;
 
 mod engine;
 mod engine_proxy;
+mod exit;
 mod model;
 mod net;
 mod proxy;
@@ -28,7 +29,7 @@ use model::{check_icon, check_title, list_name};
 use net::merged;
 use unrouted::{Reason, UNROUTED_SHOWN, Why};
 
-pub use engine::links;
+pub use exit::{Exit, IfaceId};
 pub use model::{GroupKindModel, Invalid, ListFormat, Member, Model, RuleSetModel, TargetModel};
 pub use net::Net;
 pub use proxy::{HeaderModel, PickModel, Profile, ProxyModel, SourceModel, Subscription};
@@ -43,7 +44,8 @@ const STEPS: [Step; 1] = [upgrade::members];
 /// Version of the data file; the `schema` of the manifest.
 pub const SCHEMA: u32 = STEPS.len() as u32 + 1;
 
-/// The device of a tunnel without a link. It does not exist, so what is sent
+/// The device of a tunnel without a link and of a connection of the router
+/// without a device. It does not exist, so what is sent
 /// there fails instead of going direct (B47).
 pub const NO_LINK: &str = "awgm.nolink";
 
@@ -85,10 +87,11 @@ pub fn open(path: PathBuf) -> Result<StoreHandle<Data>, StoreError> {
 }
 
 impl Data {
-    /// Every tunnel in use: those the model names and the uplinks of proxies.
-    pub fn tunnels(&self) -> BTreeSet<TunnelId> {
+    /// Every tunnel and connection of the router in use: those the model names and
+    /// the uplinks of proxies.
+    pub fn exits(&self) -> BTreeSet<Exit> {
         let uplinks = self.proxies.iter().filter_map(|proxy| proxy.uplink.clone());
-        self.model.tunnels().into_iter().chain(uplinks).collect()
+        self.model.exits().into_iter().chain(uplinks).collect()
     }
 
     /// Refuses a model that names a proxy that is not there. Asked in the

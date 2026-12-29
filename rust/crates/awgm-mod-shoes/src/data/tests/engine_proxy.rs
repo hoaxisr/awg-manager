@@ -156,7 +156,7 @@ fn b34_a_group_holds_both_in_one_order() {
     assert!(yaml.contains(group), "{yaml}");
     assert!(yaml.contains("{domain: [\"a.example\"]}\n      client_chain: \"px.p1\"\n"), "{yaml}");
     let data = Data { model, proxies: proxies.to_vec(), ..Data::default() };
-    let tunnels: Vec<String> = data.tunnels().iter().map(TunnelId::to_string).collect();
+    let tunnels: Vec<String> = data.exits().iter().map(Exit::to_string).collect();
     assert_eq!(tunnels, ["t-aaaaaa", "t-bbbbbb"]);
 }
 

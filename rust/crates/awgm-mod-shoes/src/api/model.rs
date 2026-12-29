@@ -4,7 +4,7 @@ use super::*;
 use awgm_store::Changed;
 
 use crate::config::{Secret, render};
-use crate::data::{Invalid, Model, links};
+use crate::data::{Invalid, Model};
 use crate::process::{CheckError, ConfigFile, LaunchSpec};
 
 pub(super) async fn get(State(st): State<St>) -> Json<Model> {
@@ -70,15 +70,14 @@ fn refused(e: Invalid) -> Fail {
 }
 
 async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
-    let known = st.core.tunnels().await.map_err(Fail::from)?;
     let data = st.store.get().clone();
-    let stored = data.model.tunnels();
+    let known = Exits::read_for(&st.core, &st.net, &model.exits()).await.map_err(Fail::from)?;
+    let stored = data.model.exits();
     for (field, member) in model.named() {
-        if let Member::Tunnel(id) = member
-            && !stored.contains(&id)
-            && !known.iter().any(|t| t.id == id)
+        if let Some(exit) = member.exit().filter(|exit| !stored.contains(exit))
+            && let Some(why) = known.refusal(&exit)
         {
-            return Err(refused(Invalid::at(field, format!("there is no tunnel {id}"))));
+            return Err(refused(Invalid::at(field, why)));
         }
     }
     data.knows_proxies(model).map_err(refused)?;
@@ -87,7 +86,7 @@ async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
     let config = model
         .engine_config(
             &data.proxies,
-            &links(known),
+            &known.links(),
             "opkgtun0",
             &dir,
             &st.data_dir,
