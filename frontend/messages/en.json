@@ -2860,5 +2860,6 @@
 	"m_firc_own_builtin_here": "Built-in ways are tried here",
 	"m_firc_own_auto": "Back to the automatic order",
 	"m_firc_restart_title": "Restart the bypass?",
-	"m_firc_restart_text": "Connections going through the bypass will be cut."
+	"m_firc_restart_text": "Connections going through the bypass will be cut.",
+	"m_firc_way_refused": "Way “{name}”: {reason}"
 }

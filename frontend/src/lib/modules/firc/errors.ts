@@ -37,8 +37,12 @@ export function errorView(e: unknown): ErrorView | null {
 	if (!(e instanceof ApiError) || isLost(e)) return { text: m.m_firc_error_lost(), details, tone: 'error' };
 	const holder = e.code === 'conflict' ? (e.details?.lock ?? e.details?.holder) : undefined;
 	if (typeof holder === 'string') return { text: m.m_firc_error_conflict({ name: holder }), details, tone: 'error' };
-	const why = e.code === 'firc.daemon' ? reasonOf(e.details?.code, e.details?.arg) : null;
-	return { text: why ?? (TEXTS[e.code] ?? m.m_firc_error_other)(), details, tone: e.code === 'firc.up_to_date' ? 'info' : 'error' };
+	const said = (e.code === 'firc.daemon' && e.details) || {};
+	const name = typeof said.name === 'string' ? said.name : '';
+	// Имя уже в начале фразы — вторым разом после причины оно лишнее.
+	const reason = reasonOf(said.code, said.arg === name ? '' : said.arg) ?? (TEXTS[e.code] ?? m.m_firc_error_other)();
+	const text = name ? m.m_firc_way_refused({ name, reason }) : reason;
+	return { text, details, tone: e.code === 'firc.up_to_date' ? 'info' : 'error' };
 }
 
 /** Поле, которое назвал `fircd` в отказе: `check`, `rules[2].answer`; `null` — отказ не о поле. */

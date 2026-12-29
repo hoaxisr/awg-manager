@@ -38,8 +38,8 @@ async fn b15_daemon_refusal_in_contract_form() {
         ),
         (
             400,
-            json!({"error": "needs a file", "code": "file", "arg": "x.bin", "name": "mine"}),
-            json!({"code": "firc.daemon", "message": "needs a file", "details": {"code": "file", "arg": "x.bin"}}),
+            json!({"error": "needs a file", "code": "file", "arg": "x.bin", "name": "mine", "usedBy": ["a"]}),
+            json!({"code": "firc.daemon", "message": "needs a file", "details": {"code": "file", "arg": "x.bin", "name": "mine"}}),
         ),
         (500, json!({"error": "oom", "field": 1, "tunnel": null, "code": 2, "arg": []}), json!({"code": "firc.daemon", "message": "oom"})),
         (404, json!({"error": {"token": "s"}}), json!({"code": "firc.daemon", "message": UNREADABLE})),

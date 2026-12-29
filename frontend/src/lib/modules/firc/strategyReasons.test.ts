@@ -22,6 +22,14 @@ describe('причина по коду', () => {
 		expect(refusedWay({ code: 'brand_new', error: 'odd' })).toEqual({ text: m.m_firc_found_unknown(), raw: 'odd' });
 	});
 
+	// Мутации: имя не названо; названо дважды.
+	it('names the refused way of a batch', () => {
+		const taken = errorView(new ApiError('firc.daemon', 'taken: mine', 409, { code: 'taken', arg: 'mine', name: 'mine' }));
+		expect(taken?.text).toBe(m.m_firc_way_refused({ name: 'mine', reason: m.m_firc_why_taken() }));
+		const odd = errorView(new ApiError('firc.daemon', 'odd', 400, { name: 'b' }));
+		expect(odd?.text).toBe(m.m_firc_way_refused({ name: 'b', reason: m.m_firc_error_daemon() }));
+	});
+
 	// Мутации: код из ответа не читается; английский текст стал заголовком; подробности потеряны.
 	it('says a daemon refusal in words and keeps the original under details', () => {
 		const known = errorView(new ApiError('firc.daemon', 'a strategy already exists: mine', 409, { code: 'taken', arg: 'mine' }));
