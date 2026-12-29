@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { check, down, entry, row } from './rows.test-helper';
+import { check, down, entry, row, status } from './rows.test-helper';
 import WarpTable from './WarpTable.svelte';
 
 const rows = [
 	row(),
-	row({ id: 't-2', name: 'WARP 2', colo: 'FRA', status: 'error', reason: 'WAN не поднят', handshake: null }),
-	row({ id: 't-3', name: 'WARP 3', colo: '', status: 'off', enabled: false }),
+	row({ id: 't-2', name: 'WARP 2', colo: 'FRA', status: status('error'), reason: 'WAN не поднят', handshake: null }),
+	row({ id: 't-3', name: 'WARP 3', colo: '', status: status('off'), enabled: false }),
 ];
 
 function show(over = {}) {
@@ -50,12 +50,12 @@ describe('WarpTable', () => {
 	});
 
 	it('a paused check is grey and says what it waits for', () => {
-		show({ rows: [row({ status: 'paused', check: check({ state: 'paused' }) })] });
+		show({ rows: [row({ status: status('paused'), check: check({ state: 'paused' }) })] });
 		expect(cells(0)[1]).toMatch(/^Ждёт интернета Проверка на паузе: у роутера нет интернета или не работает подключение/);
 	});
 
 	it('old checks are not shown as the present ones', () => {
-		show({ rows: [row({ enabled: false, status: 'off' })] });
+		show({ rows: [row({ enabled: false, status: status('off') })] });
 		expect(screen.queryByRole('img')).toBeNull();
 		cleanup();
 		show({ rows: [row({ check: check({ state: 'off', last: undefined, settings: { enabled: false } }) })] });
@@ -63,7 +63,7 @@ describe('WarpTable', () => {
 	});
 
 	it('a connection without a link says why', () => {
-		show({ rows: [row({ status: 'noLink', check: down() })] });
+		show({ rows: [row({ status: status('no_link'), check: down() })] });
 		expect(cells(0)[1]).toBe('Нет связи Сервер не отвечает 14 минут.');
 	});
 

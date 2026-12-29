@@ -68,11 +68,11 @@ impl Found {
     }
 
     /// Чем негоден; у исправного — `None`.
-    pub(super) fn reason(&self) -> Option<String> {
+    pub(super) fn reason(&self) -> Option<Reason> {
         match self {
             Found::Ok(_) => None,
-            Found::Broken(b) => Some(b.reason.clone()),
-            Found::Foreign(_) => Some(wrong_contract()),
+            Found::Broken(b) => Some(Reason::new(ReasonCode::FilesDamaged, &b.reason)),
+            Found::Foreign(_) => Some(Reason::wrong_contract()),
         }
     }
 }

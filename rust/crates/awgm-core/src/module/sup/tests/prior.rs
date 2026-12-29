@@ -247,7 +247,7 @@ async fn module_after_unkillable_exits_on_its_own() {
         }
         x.m.sync().await;
         let i = x.info("hello");
-        assert_eq!((i.state, i.reason.as_deref(), i.startable), (Failed, Some(PRIOR_GONE), true));
+        assert_eq!((i.state, x.reason("hello").as_str(), x.code("hello").0, i.startable), (Failed, PRIOR_GONE, ReasonCode::PriorGone, true));
         let left = std::fs::read_dir(&run).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().starts_with("mod-"));
         assert_eq!(left.collect::<Vec<_>>(), Vec::<std::ffi::OsString>::new());
         assert_eq!((x.count("hello"), changes(&mut x, "hello")), (0, vec![]));
@@ -266,7 +266,7 @@ async fn module_after_unkillable_exits_on_its_own() {
 async fn module_prior_exit_keeps_other_reason() {
     let h = hold();
     let (mut x, mut old, kid) = stuck_hello(|m| m.requires.modules = req("nosuch")).await;
-    assert_eq!(x.reason("hello"), survived(old.id() as i32));
+    assert_eq!((x.reason("hello"), x.code("hello")), (survived(old.id() as i32), (ReasonCode::PriorAlive, json!({ "pid": old.id() }))));
     x.m.start("hello").await.unwrap();
     x.expect("hello", Failed).await;
     kill(kid, libc::SIGKILL);
@@ -307,7 +307,7 @@ pub(super) fn hide(d: &Path, on: bool) {
 
 /// Причина «не проверить» с путём замка и ответом системы.
 pub(super) fn unknown(d: &Path, errno: i32) -> String {
-    Left::unknown(&d.join("run/mod-hello.lock"), std::io::Error::from_raw_os_error(errno)).reason()
+    Left::unknown(&d.join("run/mod-hello.lock"), std::io::Error::from_raw_os_error(errno)).reason().message
 }
 
 // Замок с чужим номером (здесь — OFD, `l_pid` = -1): сигнал слать некому, но конца держателя

@@ -1,8 +1,9 @@
-<!-- Причина словами ядра и хвост вывода компонента. -->
+<!-- Причина, слова ядра о ней и хвост вывода компонента. -->
 <script lang="ts">
 	import type { ModuleRow } from '$lib/api/coreModules';
 	import { m } from '$lib/i18n';
-	import { isBroken, sentence } from './view';
+	import { reasonView } from './componentReason';
+	import { isBroken } from './view';
 
 	interface Props {
 		row: ModuleRow;
@@ -14,14 +15,15 @@
 
 	let { row, status, fold = false }: Props = $props();
 
-	const reason = $derived(row.reason && sentence(row.reason));
+	const reason = $derived(row.reason && reasonView(row.reason));
 </script>
 
-{#if reason && isBroken(row)}
-	<!-- Ядро начинает причину теми же словами. -->
-	<details class="reason"><summary>{m.failure_details()}</summary>{reason}</details>
-{:else if reason && reason !== status}
-	<p class="reason">{reason}</p>
+<!-- О повреждённых файлах уже сказала строка состояния. -->
+{#if reason && !isBroken(row) && reason.text !== status}
+	<p class="reason">{reason.text}</p>
+{/if}
+{#if reason?.raw}
+	<details class="reason"><summary>{m.failure_details()}</summary>{reason.raw}</details>
 {/if}
 {#if row.stderrTail?.length}
 	{#if fold}

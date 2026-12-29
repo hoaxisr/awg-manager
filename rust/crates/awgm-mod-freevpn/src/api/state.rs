@@ -162,5 +162,6 @@ pub(super) async fn targets_get(State(st): State<St>) -> Result<Json<TargetsSnap
     require_ready(&st)?;
     let data = st.data();
     let snapshot = st.snapshot_with_routes(&data).await?;
-    Ok(Json(snapshot.into_targets_snapshot()))
+    let auto = st.auto();
+    Ok(Json(snapshot.into_targets_snapshot(|id| auto.book.searching(id))))
 }

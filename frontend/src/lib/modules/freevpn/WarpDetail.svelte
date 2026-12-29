@@ -2,6 +2,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { ChevronDown, ChevronUp, Copy } from 'lucide-svelte';
+	import type { L10n } from '$lib/api/coreModules';
 	import { m } from '$lib/i18n';
 	import { Badge, Button, IconButton, Toggle } from '$lib/components/ui';
 	import { copyNotify } from '$lib/utils/copyNotify';
@@ -12,7 +13,6 @@
 	import { emptySearch, swapsText } from './history';
 	import { outage, serverAge } from './outage';
 	import { placeLabel } from './places';
-	import { STATUS, statusText } from './status';
 	import { contactText, unchecked, type WarpRow } from './view';
 	import WarpNotice from './WarpNotice.svelte';
 	import WarpReason from './WarpReason.svelte';
@@ -20,7 +20,7 @@
 	interface Props {
 		row: WarpRow;
 		checks: CheckEntry[];
-		locale: string;
+		locale: keyof L10n;
 		toggling: boolean;
 		busy: boolean;
 		/** Сервер меняет пользователь: ход показан над подключением. */
@@ -55,7 +55,6 @@
 		children,
 	}: Props = $props();
 
-	const status = $derived(STATUS[row.status]);
 	const place = $derived(placeLabel(row.colo, locale));
 	const age = $derived(serverAge(row));
 	const latency = $derived(latencyText(row.check));
@@ -90,17 +89,17 @@
 		onchange={ontoggle}
 	/>
 	<b>{row.name}</b>
-	<span role="status"><Badge state={status.badge}>{statusText(row)}</Badge></span>
+	<span role="status"><Badge state={row.status.tone}>{row.status.text[locale]}</Badge></span>
 </div>
 
-{#if row.status === 'error'}
+{#if row.status.code === 'error'}
 	<WarpNotice tone="error" alert><WarpReason reason={row.reason} /></WarpNotice>
-{:else if trouble && row.status === 'swapping'}
+{:else if trouble && row.status.code === 'swapping'}
 	<!-- Автоматическую смену уже выключили — выключать нечего, поиск вот-вот остановится. -->
 	<WarpNotice tone="warn" text={trouble.text} action={row.auto?.enabled ? autoOff : undefined}>{trouble.title}</WarpNotice>
 {:else if trouble}
 	<WarpNotice tone="error" text={trouble.text} action={search}>{trouble.title}</WarpNotice>
-{:else if row.status === 'paused'}
+{:else if row.status.code === 'paused'}
 	<p class="paused">{m.m_freevpn_paused()}</p>
 {/if}
 {#if row.stale}<p class="kv-muted stale">{m.m_freevpn_stale()}</p>{/if}

@@ -6,6 +6,7 @@ use std::pin::Pin;
 
 pub mod acl;
 pub mod bus;
+mod egress;
 pub mod facade;
 pub mod firmware;
 pub mod forms;

@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use super::App;
 use crate::module::disk::ARCH;
-use crate::module::{ModuleInfo, Source};
+use crate::module::{ModuleInfo, Reason, ReasonCode, Source};
 
 /// Строка `GET /api/modules` (В9): `reason` и `stderrTail` — только у `failed`,
 /// `waitingFor` — только у `waiting`, исключение — `outdated` вне каталога выпуска (B20) и сторонний
@@ -33,7 +33,7 @@ struct ModuleOut<'a> {
     description: &'a L10n,
     state: ModuleState,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<&'a str>,
+    reason: Option<Reason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting_for: Option<&'a Dep>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -73,10 +73,15 @@ async fn entry(i: &ModuleInfo) -> Option<String> {
 }
 
 /// B20: прежняя версия модуля, которого в этом выпуске нет (или нет под это ядро), — только удалить.
-const NOT_IN_RELEASE: &str = "в этом выпуске компонента нет";
+fn not_in_release() -> Reason {
+    Reason::new(ReasonCode::NotInRelease, "в этом выпуске компонента нет")
+}
+
 /// Каталог выпуска пуст — не прочитан (нет файла, битый, чужая версия, П10): «модуля нет» было
 /// бы ложью и подсказкой удалить живой модуль. Годный каталог без модулей не бывает.
-const CATALOG_UNREAD: &str = "каталог выпуска не прочитан";
+fn catalog_unread() -> Reason {
+    Reason::new(ReasonCode::CatalogUnread, "каталог выпуска не прочитан")
+}
 
 /// `busy` — над модулем идёт операция: действий у него нет (В1).
 fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveState>, catalog: &'a Catalog, entry: Option<String>) -> ModuleOut<'a> {
@@ -123,8 +128,9 @@ fn module_out<'a>(i: &'a ModuleInfo, busy: bool, exclusive: Option<ExclusiveStat
         },
         description: m.map_or(&NO_TEXT, |m| &m.description),
         state: i.state,
-        reason: i.reason.as_deref().filter(|_| failed || i.state == Outdated).or((i.state == Outdated && !in_release)
-            .then_some(if catalog.modules.is_empty() { CATALOG_UNREAD } else { NOT_IN_RELEASE })),
+        reason: i.reason.clone().filter(|_| failed || i.state == Outdated).or_else(|| {
+            (i.state == Outdated && !in_release).then(|| if catalog.modules.is_empty() { catalog_unread() } else { not_in_release() })
+        }),
         waiting_for: i.waiting_for.as_ref().filter(|_| i.state == Waiting),
         stderr_tail: failed.then_some(i.stderr_tail.as_slice()),
         actions,

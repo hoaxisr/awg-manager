@@ -9,7 +9,8 @@
 	import { LoadError, SaveError } from '$lib/components/layout';
 	import { Badge, Button } from '$lib/components/ui';
 	// Из файлов, а не из barrel: иначе вся страница «Обновлений» уехала бы в кусок «Обзора».
-	import { refusal, sentence, stateStatus } from '$lib/components/updates/view';
+	import { reasonView } from '$lib/components/updates/componentReason';
+	import { refusal, stateStatus } from '$lib/components/updates/view';
 	import { onResourceInvalidated, type ResourceKey } from '$lib/stores/storeRegistry';
 	import { modules } from '$lib/stores/modules';
 	import { tunnels } from '$lib/stores/tunnels';
@@ -38,7 +39,7 @@
 	const shown = $derived(stateStatus(row, titleFor, $tunnels.data?.find((t) => t.id === row.waitingFor?.id)?.name));
 
 	// Вывод компонента — на его странице, сюда он не помещается.
-	const reason = $derived(row.reason && sentence(row.reason));
+	const reason = $derived(row.reason && reasonView(row.reason));
 
 	const start = new Request();
 	async function run(): Promise<void> {
@@ -53,10 +54,13 @@
 		<!-- `busy` бывает только у идущей операции, а состояние строки его не даёт. -->
 		<span class="kv-value"><Badge state={shown.tone === 'busy' ? 'off' : shown.tone}>{shown.status}</Badge></span>
 	</div>
-	{#if reason && reason !== shown.status}
+	{#if reason && (reason.raw || reason.text !== shown.status)}
 		<div class="kv-row">
 			<span class="kv-label">{m.components_more_reason()}</span>
-			<span class="kv-value">{reason}</span>
+			<span class="kv-value">
+				{reason.text}
+				{#if reason.raw}<details><summary>{m.failure_details()}</summary>{reason.raw}</details>{/if}
+			</span>
 		</div>
 	{/if}
 	{#if row.actions.includes('start')}
@@ -82,6 +86,9 @@
 	/* Чужой текст без пробелов не должен вылезать на соседнюю карточку. */
 	.kv-row {
 		overflow-wrap: anywhere;
+	}
+	summary {
+		cursor: pointer;
 	}
 	.kv-row :global(.badge) {
 		white-space: normal;

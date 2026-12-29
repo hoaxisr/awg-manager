@@ -1,0 +1,29 @@
+{
+ "policy": [
+  {
+   "interface": "Wireguard5",
+   "policy": "Policy0"
+  },
+  {
+   "interface": "Bridge1",
+   "policy": "Policy1"
+  }
+ ],
+ "host": [
+  {
+   "mac": "02:00:00:00:00:0a",
+   "access": "permit",
+   "permit": true,
+   "policy": "Policy0"
+  },
+  {
+   "mac": "02:00:00:00:00:0b",
+   "access": "permit",
+   "permit": true,
+   "policy": "Policy0"
+  }
+ ],
+ "auto-register": {
+  "disable": false
+ }
+}
