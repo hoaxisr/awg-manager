@@ -72,7 +72,7 @@ impl Found {
         match self {
             Found::Ok(_) => None,
             Found::Broken(b) => Some(Reason::new(ReasonCode::FilesDamaged, &b.reason)),
-            Found::Foreign(_) => Some(Reason::wrong_contract()),
+            Found::Foreign(_) => Some(reason::wrong_contract_reason()),
         }
     }
 }

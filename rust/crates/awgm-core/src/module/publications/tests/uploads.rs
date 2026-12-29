@@ -64,7 +64,7 @@ async fn publications_long_uploads_error_is_reason() {
     assert_eq!(x.put("other", "cloud", paths(&["/b"])).await, Ok(APPLIED));
     x.events();
     let (state, why) = x.put("hello", "cloud", vec![long_path("/u")]).await.unwrap();
-    assert!(state == PublicationState::Applied && why.as_deref().is_some_and(|w| w.contains("boom")), "{why:?}");
+    assert!(state == PublicationState::Applied && why.as_ref().is_some_and(|w| w.code == "long_uploads" && w.message.contains("boom")), "{why:?}");
     let changed = [("hello".to_owned(), "cloud".to_owned(), PublicationState::Applied)];
     let (events, told) = x.events();
     assert!(events == changed && told > 0, "{events:?}");

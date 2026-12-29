@@ -123,7 +123,7 @@ impl Ndms {
             match self.acl_add(iface, r, &mut seen).await.map_err(guest_write)? {
                 Added::Own => {}
                 Added::Foreign => log::warn(format_args!("модуль {module}: {iface}: {pair}: такое правило уже есть без нашей метки, оставлено")),
-                Added::NotOpen(why) => return Err(GuestError::Rejected(vec![(i, format!("{pair}: {why}"))])),
+                Added::NotOpen(why) => return Err(GuestError::Rejected(vec![(i, format!("{pair}: {}", why.message))])),
             }
             placed.push(AclPair { from: s.cidr(), to: d.cidr() });
         }
