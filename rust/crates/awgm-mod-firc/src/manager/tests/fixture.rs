@@ -57,7 +57,7 @@ impl Fx {
         let run = d.join("run");
         let data_file = d.join("data/firc.json");
         crate::testutil::layout(&d);
-        crate::testutil::write_control(&root, "0.10.0-1");
+        crate::testutil::write_control(&root, "0.11.0-1");
         fs::write(root.join("opt/etc/firc/firc.conf"), "").unwrap();
         if let Some(owner) = owner {
             let raw = match owner {

@@ -1,6 +1,7 @@
 // Способы обхода, которые закрепляют за правилом: названия и выбор.
 import { m } from '$lib/i18n';
 import type { DropdownOption } from '$lib/components/ui';
+import type { Strategy, StrategyPart } from './desyncTypes';
 import type { RuleStrategy, StrategyRow } from './groupTypes';
 
 export type Proto = keyof RuleStrategy;
@@ -39,4 +40,41 @@ export function withWay(pins: RuleStrategy = {}, proto: Proto, id: string): Rule
 	const { [proto]: _, ...rest } = pins;
 	const next: RuleStrategy = id === AUTO ? rest : { ...rest, [proto]: id };
 	return Object.keys(next).length ? next : undefined;
+}
+
+const PARTS: Record<string, () => string> = {
+	fake: m.m_firc_part_fake,
+	split: m.m_firc_part_split,
+	disorder: m.m_firc_part_disorder,
+	hostfake: m.m_firc_part_hostfake,
+	fakedsplit: m.m_firc_part_fakedsplit,
+	fakeddisorder: m.m_firc_part_fakeddisorder,
+	overlap: m.m_firc_part_overlap,
+	noise: m.m_firc_part_noise,
+	reaches: m.m_firc_part_reaches,
+	times: m.m_firc_part_times,
+	pad: m.m_firc_part_pad,
+	frag: m.m_firc_part_frag,
+	fragback: m.m_firc_part_frag,
+	reverse: m.m_firc_part_reverse,
+	hostlast: m.m_firc_part_hostlast,
+	syndata: m.m_firc_part_syn,
+	syncopy: m.m_firc_part_syn,
+	ackhide: m.m_firc_part_syn,
+	window: m.m_firc_part_window,
+	warm: m.m_firc_part_warm,
+	urgent: m.m_firc_part_urgent,
+};
+
+/** Что способ делает, по составу: «Подделка + разбивка». Свой приём (`raw`) называется функцией zapret2. */
+export function partWords(parts: StrategyPart[] | undefined): string {
+	const words = [...new Set((parts ?? []).map((p) => PARTS[p.kind]?.() ?? p.arg ?? p.kind))];
+	const text = words.join(' + ');
+	return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Как называть ведущий способ имени: свой — по имени, встроенный — по составу. */
+export function wordsOf(id: string, strategies: Strategy[]): string {
+	const row = strategies.find((s) => s.id === id);
+	return (row?.kind !== 'user' && partWords(row?.parts)) || wayName(id);
 }

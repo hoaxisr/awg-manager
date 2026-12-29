@@ -32,6 +32,7 @@ mod license;
 mod retire;
 mod account;
 mod create_new;
+mod draft;
 use license::{put_license_with_fallback, verify_license_meta};
 use retire::cleanup_failed_new_registration;
 use register::{NewRegInput, register_new_persisted};
@@ -41,6 +42,7 @@ pub use retire::{retire_account, retire_account_confirmed};
 pub use account::register_account;
 pub(crate) use create_new::{prepare_create_new_account_with_options, rollback_and_clear_pending_create};
 pub use create_new::prepare_create_new_account;
+pub(crate) use draft::{DraftParams, register_draft};
 
 const CF_CLIENT_VERSION: &str = "a-6.11-2223";
 const CF_USER_AGENT: &str = "okhttp/3.12.1";

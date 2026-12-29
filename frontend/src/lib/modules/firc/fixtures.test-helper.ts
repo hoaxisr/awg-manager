@@ -1,7 +1,9 @@
 import { tick } from 'svelte';
+import type { Writable } from 'svelte/store';
 import { beforeEach, vi, type Mock } from 'vitest';
 import type { FircStatus } from './api';
 import type { AutolistState, Candidate } from './autolistApi';
+import type { CheckRes, MemoryRow, Strategy } from './desyncTypes';
 import type { Catalog, Group, GroupList, Iface, Rule } from './groupTypes';
 import type { SettingsRes } from './settingsApi';
 import type { TunnelConfig, TunnelLive, TunnelNode } from './tunnelTypes';
@@ -12,7 +14,7 @@ export async function flush() {
 }
 
 export function fircStatus(over: Partial<FircStatus> = {}): FircStatus {
-	return { state: 'ready', version: '0.11.0-1', minVersion: '0.10.0', owner: 'awgm', running: true, op: { busy: false }, ...over };
+	return { state: 'ready', version: '0.11.0-1', minVersion: '0.11.0', owner: 'awgm', running: true, op: { busy: false }, ...over };
 }
 
 export function group(id: string, over: Partial<Group> = {}): Group {
@@ -107,6 +109,14 @@ export function live(id: string, over: Partial<TunnelLive> = {}): TunnelLive {
 
 export const node = (name: string, state: TunnelNode['state'], over: Partial<TunnelNode> = {}): TunnelNode => ({ key: name, name, state, ...over });
 
+export const memoryRow = (key: string, over: Partial<MemoryRow> = {}): MemoryRow => ({ key, proto: 'tcp', strategy: 'golden:1', wins: 1, losses: 0, at: 1_793_000_000, ...over });
+
+export const way = (id: string, over: Partial<Strategy> = {}): Strategy => ({ id, kind: id.split(':')[0] as Strategy['kind'], name: id.split(':')[1] ?? '', ...over });
+
+export function checkRes(over: Partial<CheckRes> = {}): CheckRes {
+	return { id: 1, state: 'running', mode: 'check', done: 0, total: 0, leftS: 0, sites: [], pick: [], rows: [], ...over };
+}
+
 /** Каталог роутера: адреса — настоящие, по ним узнаются готовые наборы. */
 export const catalog = (): Catalog => ({
 	sources: [
@@ -116,6 +126,13 @@ export const catalog = (): Catalog => ({
 });
 
 /** Подмена `api` модуля: статус и `v1` из `vi.hoisted` теста. */
-export async function mockApi(orig: () => Promise<unknown>, h: { getStatus: unknown; get: unknown; put: unknown; post: unknown }) {
-	return { ...((await orig()) as object), getStatus: h.getStatus, v1: { get: h.get, put: h.put, post: h.post } };
+export async function mockApi(orig: () => Promise<unknown>, h: { getStatus: unknown; get: unknown; put: unknown; post: unknown; del?: unknown }) {
+	return { ...((await orig()) as object), getStatus: h.getStatus, v1: { get: h.get, put: h.put, post: h.post, del: h.del } };
+}
+
+/** Подмена `$app/stores`: адрес страницы, который тест меняет через `h.page`. */
+export async function mockPage(h: { page?: Writable<{ params: { id: string } }> }) {
+	const { writable } = await import('svelte/store');
+	h.page = writable({ params: { id: 'd' } });
+	return { page: h.page };
 }

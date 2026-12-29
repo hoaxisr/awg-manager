@@ -7,7 +7,7 @@ use crate::test_opkg::{calls, end, fake_opkg, hook, installs, left_running, offe
 use awgm_devkit::assert_reaped;
 use std::fs;
 
-const NEW: &str = "0.10.1-1";
+const NEW: &str = "0.11.1-1";
 
 impl Fx {
     /// В фиде — [`NEW`]; пакета нет, `fircd` появляется с ним.

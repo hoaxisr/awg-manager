@@ -12,7 +12,7 @@
 	import NodeSpeedModal from '$lib/modules/firc/NodeSpeedModal.svelte';
 	import ProxyTile from '$lib/modules/firc/ProxyTile.svelte';
 	import RestartConfirm from '$lib/modules/firc/RestartConfirm.svelte';
-	import { titleOf, usedBy } from '$lib/modules/firc/tunnelCards';
+	import { offQuestion, titleOf, usedBy } from '$lib/modules/firc/tunnelCards';
 	import { MAX_TUNNELS, newProxyProblem, tunnelOf } from '$lib/modules/firc/tunnelEdit';
 	import { nodeName } from '$lib/modules/firc/tunnelSources';
 	import { tunnelRefusal } from '$lib/modules/firc/tunnelRefusal';
@@ -62,9 +62,8 @@
 
 	function turn(t: TunnelConfig, on: boolean) {
 		const go = () => change(t.id, () => store.toggle(t.id, on));
-		const groups = on ? [] : usedBy(t, store.groups).map((u) => u.title);
-		if (groups.length) turningOff = { name: titleOf(t), groups: groups.join(', '), off: go };
-		else go();
+		turningOff = on ? null : offQuestion(t, store.groups, go);
+		if (!turningOff) go();
 	}
 
 	/** Отказ остаётся в окне вместе с введённым. */

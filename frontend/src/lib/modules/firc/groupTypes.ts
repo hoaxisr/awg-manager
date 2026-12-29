@@ -159,6 +159,8 @@ export interface StrategyRow {
 	proto?: 'tcp' | 'quic';
 	error?: string;
 	code?: string;
+	/** К чему относится `code`. */
+	arg?: string;
 }
 
 /** Каталог готовых списков: `url` — с `{}` на месте имени набора. */

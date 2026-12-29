@@ -44,7 +44,7 @@ fn b31_record_is_read_after_update() {
     list(&fx, "fresh", &fresh);
     fx.d.file("fresh-info", format!("{}{fresh}", OTHER.repeat(60)));
     assert!(OTHER.len() * 60 > OUTPUT_MAX);
-    publish(&fx, &entry("0.10.0-0", "firc_old.ipk", SHA, 5));
+    publish(&fx, &entry("0.11.0-0", "firc_old.ipk", SHA, 5));
     hook(&fx, "update", "L=\"$D/root/opt/var/opkg-lists\"; mv \"$L/fresh\" \"$L/awgm\"; mv \"$D/fresh-info\" \"$D/info\"");
     fx.install().unwrap();
     assert_eq!(fx.requests()[0].url, URL);
@@ -57,7 +57,7 @@ fn b31_feed_is_found_by_whole_record() {
     let ours = entry(VERSION, FILENAME, SHA, 2244868);
     for (name, near) in [
         ("package", ours.replace("Package: firc\n", "Package: tunvless\n")),
-        ("version", ours.replace("Version: 0.10.0-1\n", "Version: 0.10.0-2\n")),
+        ("version", ours.replace("Version: 0.11.0-1\n", "Version: 0.11.0-2\n")),
         ("file", ours.replace(FILENAME, "firc_other.ipk")),
         ("sum", ours.replace(SHA, &"0".repeat(64))),
         // Поля двух соседних записей не складываются в одну.
@@ -89,7 +89,7 @@ fn b31_unlisted_record_is_refused_with_read_errors() {
     let fx = Fx::new("unlisted");
     list(&fx, "awgm", OTHER);
     let e = refused(&fx);
-    assert!(e.contains("0.10.0-1 нет в списках") && !e.contains("не прочитан"), "{e}");
+    assert!(e.contains("0.11.0-1 нет в списках") && !e.contains("не прочитан"), "{e}");
 
     let fx = Fx::new("unread");
     fs::remove_file(fx.d.join("root/opt/var/opkg-lists/entware")).unwrap();
