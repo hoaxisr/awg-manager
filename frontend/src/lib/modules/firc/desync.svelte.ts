@@ -3,7 +3,7 @@ import { list as listCoreTunnels, type Tunnel as CoreTunnel } from '$lib/api/tun
 import { latest } from '$lib/utils/latest';
 import * as api from './desyncApi';
 import { uplinkOf } from './desyncUplink';
-import type { Bypass, MemoryRes, Strategy, StrategyFile, StrategyProto } from './desyncTypes';
+import type { Bypass, MemoryRes, Strategy, StrategyFile, StrategyOrder, StrategyProto } from './desyncTypes';
 import { FircStore } from './fircStore.svelte';
 import { listInterfaces } from './groupsApi';
 import type { Iface } from './groupTypes';
@@ -22,6 +22,8 @@ export class DesyncStore extends FircStore {
 	all = $state(false);
 	strategies = $state.raw<Strategy[] | null>(null);
 	files = $state.raw<StrategyFile[] | null>(null);
+	/** Порядок своих способов; нет — подбирается сам. */
+	order = $state.raw<StrategyOrder | undefined>(undefined);
 	error = $state.raw<unknown>(null);
 	/** Память не прочиталась: прочитанное раньше остаётся. */
 	memoryError = $state.raw<unknown>(null);
@@ -60,8 +62,9 @@ export class DesyncStore extends FircStore {
 	);
 	#strategies = latest(
 		async () => Promise.all([api.readStrategies(), api.readFiles()]),
-		([strategies, files]) => {
+		([{ strategies, order }, files]) => {
 			this.strategies = strategies;
+			this.order = order;
 			this.files = files;
 			this.strategiesError = null;
 		},
@@ -99,6 +102,7 @@ export class DesyncStore extends FircStore {
 	forget = (key: string, proto: StrategyProto) => this.act('memory', () => api.forgetRow(this.id, key, proto));
 	clear = () => this.act('memory', () => api.clearMemory(this.id));
 
+	setOrder = (order: StrategyOrder) => this.act('store', () => api.putOrder(order));
 	deleteStrategy = (name: string) => this.act('store', () => api.deleteStrategy(name));
 	deleteFile = (name: string) => this.act('store', () => api.deleteFile(name));
 	uploadFile = (name: string, data: string) => this.act('store', () => api.putFile(name, data));

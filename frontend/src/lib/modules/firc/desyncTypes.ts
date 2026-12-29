@@ -46,6 +46,12 @@ export interface Strategy extends StrategyRow {
 	stats?: { won: number; tried: number; names: string[] };
 }
 
+/** Свои способы до и после встроенных. */
+export interface StrategyOrder {
+	above: string[];
+	below: string[];
+}
+
 export interface StrategyFile {
 	name: string;
 	size: number;

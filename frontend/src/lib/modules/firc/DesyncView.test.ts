@@ -178,6 +178,35 @@ describe('окна способов', () => {
 	});
 
 	const own = (name: string, over = {}) => way(`user:${name}`, { name, text: name, ...over });
+	const ordered = (order?: { above: string[]; below: string[] }) => ({ strategies: [own('a'), own('b'), own('c')], order });
+
+	// Мутации: порядок не из ответа; встроенные не на месте; сдвиг не пишется или пишется не в ту сторону.
+	it('shows own ways in the order they are tried and moves one', async () => {
+		server({ '/strategies': ordered({ above: ['b'], below: ['a'] }) });
+		await open();
+		await openWays(m.m_firc_ways_own);
+		// `c` в порядке не назван: `fircd` пробует его первым.
+		expect(screen.getByRole('dialog').textContent!.replace(/\s+/g, ' ')).toMatch(new RegExp(`c .*b .*${m.m_firc_own_builtin_here()}.*a `));
+		expect(screen.getByRole('button', { name: m.m_firc_own_up({ name: 'c' }) })).toBeDisabled();
+		expect(screen.getByRole('button', { name: m.m_firc_own_down({ name: 'a' }) })).toBeDisabled();
+		await click(m.m_firc_own_down({ name: 'b' }));
+		expect(h.put).toHaveBeenLastCalledWith('/strategies/order', { above: ['c'], below: ['b', 'a'] });
+		await click(m.m_firc_own_up({ name: 'b' }));
+		expect(h.put).toHaveBeenLastCalledWith('/strategies/order', { above: ['b', 'c'], below: ['a'] });
+		await click(m.m_firc_own_auto());
+		expect(h.put).toHaveBeenLastCalledWith('/strategies/order', { above: [], below: [] });
+	});
+
+	it('starts its own order from the automatic one', async () => {
+		server({ '/strategies': ordered() });
+		await open();
+		await openWays(m.m_firc_ways_own);
+		expect(screen.getByRole('dialog')).toHaveTextContent(m.m_firc_own_order_auto());
+		expect(screen.queryByRole('button', { name: m.m_firc_own_auto() })).toBeNull();
+		await click(m.m_firc_own_down({ name: 'c' }));
+		expect(h.put).toHaveBeenLastCalledWith('/strategies/order', { above: ['a', 'b'], below: ['c'] });
+	});
+
 	// Мутации: английский текст в строке; слова незнакомой причины потеряны.
 	it('says why an own way cannot run, the daemon words only under details', async () => {
 		server({

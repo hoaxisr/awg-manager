@@ -2852,5 +2852,11 @@
 	"m_firc_why_twice": "A name is given twice",
 	"m_firc_why_unknown": "There is no such way any more",
 	"m_firc_why_running": "Another check is running",
-	"m_firc_found_unknown": "Cannot be run"
+	"m_firc_found_unknown": "Cannot be run",
+	"m_firc_own_up": "Move up: {name}",
+	"m_firc_own_down": "Move down: {name}",
+	"m_firc_own_order": "Ways are tried from top to bottom.",
+	"m_firc_own_order_auto": "The order is automatic. Use the arrows to set your own.",
+	"m_firc_own_builtin_here": "Built-in ways are tried here",
+	"m_firc_own_auto": "Back to the automatic order"
 }

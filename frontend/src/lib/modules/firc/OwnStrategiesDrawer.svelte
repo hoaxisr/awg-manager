@@ -2,12 +2,15 @@
 <script lang="ts">
 	import CardRow from '$lib/components/routing/CardRow.svelte';
 	import Details from '$lib/components/routing/Details.svelte';
+	import MoveButtons, { focusMoved } from '$lib/components/routing/MoveButtons.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { Button, ConfirmModal, SideDrawer } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
+	import { tick } from 'svelte';
 	import type { DesyncStore } from './desync.svelte';
 	import type { Strategy } from './desyncTypes';
 	import { errorView } from './errors';
+	import { itemsOf, movedOrder } from './ownOrder';
 	import { refusedWay } from './strategyReasons';
 	import { partWords } from './strategyWords';
 
@@ -24,6 +27,19 @@
 	const refusal = $derived(store.actionError === null ? null : errorView(store.actionError));
 	let removing = $state.raw<Strategy | null>(null);
 
+	/** У файла с негодным именем нет `id`: в порядке ему нет места. */
+	const ordered = $derived(own.filter((s) => s.id));
+	const items = $derived(itemsOf(ordered.map((s) => s.name), store.order));
+	let rows = $state<HTMLElement>();
+
+	async function move(i: number, by: -1 | 1) {
+		const moved = items[i];
+		await store.setOrder(movedOrder(items, i, by));
+		await tick();
+		// По имени: после отказа строка осталась на месте.
+		focusMoved(rows?.children[items.indexOf(moved)], by);
+	}
+
 	function statusOf(s: Strategy): { note?: string; bad?: string } {
 		if (s.error) return { bad: refusedWay(s).text };
 		const words = [partWords(s.parts)];
@@ -35,25 +51,54 @@
 	}
 </script>
 
-<SideDrawer open title={m.m_firc_ways_own()} onClose={onclose}>
-	{#if refusal}<Notice tone="error" details={refusal.details}>{refusal.text}</Notice>{/if}
-	{#each own as s (s.name)}
-		<CardRow title={s.name} {...statusOf(s)}>
-			{#snippet below()}<Details text={s.error ? refusedWay(s).raw : null} />{/snippet}
-			{#if !readonly}
-				{#if s.text && !s.error}
-					<Button variant="link" ariaLabel={m.m_firc_own_check_named({ name: s.name })} onclick={() => oncheck(s.text!)}>
-						{m.m_firc_own_check()}
-					</Button>
-				{/if}
-				<Button variant="link-danger" ariaLabel={m.m_firc_own_delete_named({ name: s.name })} disabled={store.pending.size > 0} onclick={() => (removing = s)}>
-					{m.common_delete()}
+{#snippet row(s: Strategy, at?: number)}
+	<CardRow title={s.name} {...statusOf(s)}>
+		{#snippet below()}<Details text={s.error ? refusedWay(s).raw : null} />{/snippet}
+		{#if !readonly}
+			{#if at !== undefined}
+				<MoveButtons
+					up={m.m_firc_own_up({ name: s.name })}
+					down={m.m_firc_own_down({ name: s.name })}
+					first={at === 0}
+					last={at === items.length - 1}
+					onmove={(by) => void move(at, by)}
+				/>
+			{/if}
+			{#if s.text && !s.error}
+				<Button variant="link" ariaLabel={m.m_firc_own_check_named({ name: s.name })} onclick={() => oncheck(s.text!)}>
+					{m.m_firc_own_check()}
 				</Button>
 			{/if}
-		</CardRow>
-	{:else}
-		<p class="kv-muted">{m.m_firc_own_empty()}</p>
+			<Button variant="link-danger" ariaLabel={m.m_firc_own_delete_named({ name: s.name })} disabled={store.pending.size > 0} onclick={() => (removing = s)}>
+				{m.common_delete()}
+			</Button>
+		{/if}
+	</CardRow>
+{/snippet}
+
+<SideDrawer open title={m.m_firc_ways_own()} onClose={onclose}>
+	{#if refusal}<Notice tone="error" details={refusal.details}>{refusal.text}</Notice>{/if}
+	{#if ordered.length}
+		<p class="kv-muted">{store.order ? m.m_firc_own_order() : m.m_firc_own_order_auto()}</p>
+		<div bind:this={rows}>
+			{#each items as name, i (name ?? '')}
+				{#if name === null}
+					<p class="builtin">{m.m_firc_own_builtin_here()}</p>
+				{:else}
+					{@render row(ordered.find((s) => s.name === name)!, i)}
+				{/if}
+			{/each}
+		</div>
+		{#if store.order && !readonly}
+			<div class="kv-actions">
+				<Button variant="link" disabled={store.pending.size > 0} onclick={() => void store.setOrder({ above: [], below: [] })}>{m.m_firc_own_auto()}</Button>
+			</div>
+		{/if}
+	{/if}
+	{#each own.filter((s) => !s.id) as s (s.name)}
+		{@render row(s)}
 	{/each}
+	{#if !own.length}<p class="kv-muted">{m.m_firc_own_empty()}</p>{/if}
 </SideDrawer>
 
 <ConfirmModal
@@ -67,3 +112,14 @@
 	}}
 	onClose={() => (removing = null)}
 />
+
+<style>
+	.builtin {
+		margin: 0;
+		padding: 9px 0;
+		border-top: 1px solid var(--color-border);
+		text-align: center;
+		font-size: 13px;
+		color: var(--color-text-muted);
+	}
+</style>

@@ -1,13 +1,15 @@
 // Ручки обхода без сервера и способов обхода через прокси модуля.
 import { v1 } from './api';
-import type { CheckRes, FindsRes, MemoryRes, ParseRes, SearchSet, Strategy, StrategyFile, StrategyProto } from './desyncTypes';
+import type { CheckRes, FindsRes, MemoryRes, ParseRes, SearchSet, Strategy, StrategyOrder, StrategyFile, StrategyProto } from './desyncTypes';
 
 /** С `all` — все строки (до 1024, без порядка): отвечает только работающий туннель. */
 export const readMemory = (id: string, all: boolean) => v1.get<MemoryRes>(`/tunnels/${id}/desync${all ? '?all=1' : ''}`);
 export const forgetRow = (id: string, key: string, proto: StrategyProto) => v1.post<unknown>(`/tunnels/${id}/desync/forget`, { key, proto });
 export const clearMemory = (id: string) => v1.post<unknown>(`/tunnels/${id}/desync/clear`);
 
-export const readStrategies = () => v1.get<{ strategies: Strategy[] }>('/strategies').then((r) => r.strategies);
+/** `order` нет — порядок подбирается сам. */
+export const readStrategies = () => v1.get<{ strategies: Strategy[]; order?: StrategyOrder }>('/strategies');
+export const putOrder = (order: StrategyOrder) => v1.put<unknown>('/strategies/order', order);
 export const addStrategies = (strategies: { name: string; text: string }[]) => v1.post<unknown>('/strategies', { strategies });
 export const deleteStrategy = (name: string) => v1.del<unknown>(`/strategies/${encodeURIComponent(name)}`);
 export const parsePaste = (text: string) => v1.post<ParseRes>('/strategies/parse', { text });

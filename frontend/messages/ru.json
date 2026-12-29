@@ -2934,5 +2934,11 @@
 	"m_firc_why_twice": "Одно имя названо дважды",
 	"m_firc_why_unknown": "Такого способа уже нет",
 	"m_firc_why_running": "Уже идёт другая проверка",
-	"m_firc_found_unknown": "Запустить нельзя"
+	"m_firc_found_unknown": "Запустить нельзя",
+	"m_firc_own_up": "Выше: {name}",
+	"m_firc_own_down": "Ниже: {name}",
+	"m_firc_own_order": "Способы пробуются сверху вниз.",
+	"m_firc_own_order_auto": "Порядок подбирается сам. Стрелками можно задать свой.",
+	"m_firc_own_builtin_here": "Здесь пробуются встроенные способы",
+	"m_firc_own_auto": "Вернуть автоматический порядок"
 }
