@@ -33,6 +33,7 @@ pub mod publications;
 pub mod routes;
 #[cfg(feature = "start")]
 pub mod spawn;
+pub mod sse;
 #[cfg(feature = "start")]
 pub mod start;
 #[cfg(feature = "testkit")]
