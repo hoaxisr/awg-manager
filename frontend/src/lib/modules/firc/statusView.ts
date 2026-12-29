@@ -7,6 +7,8 @@ export interface BarView {
 	badge?: { state: 'ok' | 'off' | 'err'; text: string };
 	/** Отдельная служба: всё видно, изменить нельзя. */
 	readonly: boolean;
+	/** Отдельная служба не отвечает: остановлена на роутере. */
+	stopped?: boolean;
 }
 
 export const OP_TEXTS: Record<OpAction, () => string> = {
@@ -29,10 +31,9 @@ export function barView(s: FircStatus, daemonAnswers: boolean | null): BarView {
 	const view: BarView = { on, readonly, locked: readonly || s.op.busy };
 	if (s.op.busy) view.badge = { state: 'off', text: opText(s.op) };
 	else if (readonly) {
-		if (daemonAnswers !== null)
-			view.badge = daemonAnswers
-				? { state: 'ok', text: m.m_firc_state_working() }
-				: { state: 'err', text: m.m_firc_state_silent() };
+		// Остановленная отдельная служба — не отказ панели: без красной плашки.
+		if (daemonAnswers === false) view.stopped = true;
+		else if (daemonAnswers) view.badge = { state: 'ok', text: m.m_firc_state_working() };
 	} else if (s.lastError) view.badge = { state: 'err', text: s.running ? m.m_firc_state_error() : m.m_firc_state_broken() };
 	else if (s.running) view.badge = { state: 'ok', text: m.m_firc_state_working() };
 	return view;
