@@ -5,7 +5,7 @@
 	import EngineBar from '$lib/components/routing/EngineBar.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { NodesCard, SourcesCard } from '$lib/components/routing/proxy';
-	import { ConfirmModal, LeaveGuard, RowMenu, RowMenuItem, SaveBar } from '$lib/components/ui';
+	import { LeaveGuard, RowMenu, RowMenuItem, SaveBar } from '$lib/components/ui';
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { locale, m } from '$lib/i18n';
 	import { serverNow } from '$lib/utils/serverClock';
@@ -13,6 +13,7 @@
 	import { rowsOf } from './nodeRows';
 	import NodeSpeedModal from './NodeSpeedModal.svelte';
 	import PortsDrawer from './PortsDrawer.svelte';
+	import RestartConfirm from './RestartConfirm.svelte';
 	import SelectCard from './SelectCard.svelte';
 	import TuneDrawer from './TuneDrawer.svelte';
 	import { badgeOf, cardOf, titleOf } from './tunnelCards';
@@ -161,18 +162,7 @@
 	{/if}
 {/if}
 
-<ConfirmModal
-	open={asking !== null}
-	title={m.m_firc_restart_title()}
-	message={m.m_firc_restart_text()}
-	confirmLabel={m.m_proxy_restart()}
-	onConfirm={() => {
-		const go = asking!;
-		asking = null;
-		go();
-	}}
-	onClose={() => (asking = null)}
-/>
+<RestartConfirm action={asking} onclose={() => (asking = null)} />
 
 <LeaveGuard dirty={draft.dirty} text={m.m_firc_leave_text()} ondiscard={draft.cancel} />
 

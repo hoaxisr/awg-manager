@@ -11,6 +11,7 @@
 	import { errorView } from '$lib/modules/firc/errors';
 	import NodeSpeedModal from '$lib/modules/firc/NodeSpeedModal.svelte';
 	import ProxyTile from '$lib/modules/firc/ProxyTile.svelte';
+	import RestartConfirm from '$lib/modules/firc/RestartConfirm.svelte';
 	import { titleOf, usedBy } from '$lib/modules/firc/tunnelCards';
 	import { MAX_TUNNELS, newProxyProblem, tunnelOf } from '$lib/modules/firc/tunnelEdit';
 	import { TunnelsStore } from '$lib/modules/firc/tunnels.svelte';
@@ -26,6 +27,8 @@
 	let changing = $state<string | null>(null);
 	let adding = $state(false);
 	let removing = $state.raw<TunnelConfig | null>(null);
+	/** Перезапуск ждёт согласия. */
+	let restarting = $state.raw<(() => void) | null>(null);
 	const refusal = $derived(store.actionError === null ? null : errorView(store.actionError));
 	const groupsOfRemoved = $derived(removing ? usedBy(removing, store.groups).map((u) => u.title) : []);
 
@@ -107,7 +110,7 @@
 								locked={view.readonly || writing}
 								actions={view.readonly ? [] : actionsOf(t)}
 								ontoggle={(on) => change(t.id, () => store.toggle(t.id, on))}
-								onrestart={() => change(t.id, () => store.restart(t.id))}
+								onrestart={() => (restarting = () => change(t.id, () => store.restart(t.id)))}
 								onremove={() => (removing = t)}
 							/>
 						{/each}
@@ -141,6 +144,8 @@
 		}}
 	/>
 {/if}
+
+<RestartConfirm action={restarting} onclose={() => (restarting = null)} />
 
 <ConfirmModal
 	open={clearing !== null}

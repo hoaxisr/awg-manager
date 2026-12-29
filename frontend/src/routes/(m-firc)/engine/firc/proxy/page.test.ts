@@ -94,6 +94,18 @@ describe('страница прокси FIRC', () => {
 		expect(screen.getByRole('checkbox', { name: m.m_proxy_toggle({ name: 'Подписка' }) })).toBeDisabled();
 	});
 
+	// Мутация: перезапускать из меню сразу.
+	it('restarts a proxy only after consent', async () => {
+		await open(fircStatus());
+		await menu();
+		await fireEvent.click(screen.getByRole('menuitem', { name: m.m_proxy_restart() }));
+		expect(screen.getByRole('dialog', { name: m.m_firc_restart_title() })).toHaveTextContent(m.m_firc_restart_text());
+		expect(h.post).not.toHaveBeenCalledWith('/tunnels/s/restart');
+		await fireEvent.click(button(m.m_proxy_restart()));
+		await settle();
+		expect(h.post).toHaveBeenCalledWith('/tunnels/s/restart');
+	});
+
 	// Мутации: удалять без вопроса; не называть группы.
 	it('asks before removing and names the groups that use it', async () => {
 		await open(fircStatus());
