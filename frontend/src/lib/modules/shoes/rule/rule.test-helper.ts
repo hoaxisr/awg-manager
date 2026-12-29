@@ -15,7 +15,7 @@ export function show(r: Rule | null = R, changes: Record<string, unknown> = {}) 
 	const ondone = vi.fn();
 	const props = {
 		rule: r, model: M, base: M, state: null, nodes: null, tunnels: TUNNELS,
-		ondone, oncancel: vi.fn(), ondelete: vi.fn(), onaddlist: vi.fn(), ...changes,
+		ondone, oncancel: vi.fn(), ondelete: vi.fn(), onaddlist: vi.fn(), onnewgroup: vi.fn(), ...changes,
 	};
 	return { ondone, props, ...render(RuleEditor, { props }) };
 }

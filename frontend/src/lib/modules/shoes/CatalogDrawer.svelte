@@ -24,9 +24,11 @@
 		touched?: boolean;
 		ondone: (ids: string[], target: Target, via: string | null) => void;
 		onclose: () => void;
+		/** Окно новой группы поверх этого; созданная выбирается направлением. */
+		onnewgroup: (added: (tag: string) => void) => void;
 	}
 
-	let { model, state: s, tunnels, busy = false, listsOnly = false, taken, touched = $bindable(false), ondone, onclose }: Props = $props();
+	let { model, state: s, tunnels, busy = false, listsOnly = false, taken, touched = $bindable(false), ondone, onclose, onnewgroup }: Props = $props();
 
 	let ticked = $state.raw<string[]>([]);
 	let target = $state.raw<Target>(newRule().target);
@@ -67,7 +69,7 @@
 	{#if directed || fresh}
 		<div class="where">
 			{#if directed}
-				<TargetSelect label={m.m_shoes_rule_target()} {target} {model} state={s} {tunnels} onchange={(t) => (target = t)} />
+				<TargetSelect label={m.m_shoes_rule_target()} {target} {model} state={s} {tunnels} onchange={(t) => (target = t)} onnewgroup={() => onnewgroup((group) => (target = { group }))} />
 			{/if}
 			{#if fresh}
 				<Dropdown label={m.m_shoes_list_via()} value={via ?? ''} options={vias} onchange={(v) => (via = v || null)} fullWidth />

@@ -50,6 +50,7 @@ function show(m: Model = M, changes: Record<string, unknown> = {}) {
 		onmove,
 		onopen,
 		onfallback,
+		onnewgroup: vi.fn(),
 		...changes,
 	};
 	return { onmove, onopen, onfallback, ...render(RulesTable, { props }) };
@@ -218,6 +219,7 @@ describe('shoes rules table', () => {
 			'Напрямую',
 			'Заблокировать',
 			'Самый быстрый',
+			'Новая группа… Несколько туннелей: самый быстрый или запасной',
 			'Хельсинки',
 			'Франкфурт (остановлен)',
 			't-gone (удалён)',
@@ -230,7 +232,7 @@ describe('shoes rules table', () => {
 		show(M, { tunnels: null });
 		await fireEvent.click(screen.getByRole('button', { name: 'Всё остальное: Напрямую' }));
 		const names = screen.getAllByRole('option').map((o) => o.textContent!.trim());
-		expect(names).toEqual(['Напрямую', 'Заблокировать', 'Самый быстрый', 't-2', 't-gone', 't-1']);
+		expect(names).toEqual(['Напрямую', 'Заблокировать', 'Самый быстрый', 'Новая группа… Несколько туннелей: самый быстрый или запасной', 't-2', 't-gone', 't-1']);
 	});
 
 	it('without rules it says where the traffic goes, lets it be changed and offers to add one', async () => {

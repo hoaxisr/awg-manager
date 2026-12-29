@@ -37,6 +37,8 @@
 		ondelete?: () => void;
 		/** Окно нового списка или готовых наборов; добавленное сразу отмечается в правиле. */
 		onaddlist: (from: 'list' | 'sets', added: (tags: string[]) => void, taken: string[]) => void;
+		/** Окно новой группы; созданная сразу выбирается направлением. */
+		onnewgroup: (added: (tag: string) => void) => void;
 	}
 
 	let {
@@ -52,6 +54,7 @@
 		oncancel,
 		ondelete,
 		onaddlist,
+		onnewgroup,
 	}: Props = $props();
 
 	const draft = new RuleDraft(untrack(() => rule ?? newRule()), () => model);
@@ -95,6 +98,7 @@
 				{nodes}
 				{tunnels}
 				onchange={(t) => (draft.target = t)}
+				onnewgroup={() => onnewgroup((group) => (draft.target = { group }))}
 			/>
 			{#if tunnels?.every((t) => kindOf(t.id) !== 'tunnel')}
 				<div class="kv-links"><a href="/tunnels">{m.m_shoes_tunnel_create()}</a></div>

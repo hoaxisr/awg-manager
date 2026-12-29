@@ -1,7 +1,7 @@
 <!-- Куда направить: настоящие радиокнопки видом строк, «Напрямую» и «Заблокировать» — плитками. -->
 <script lang="ts">
 	import { ArrowRight, Check } from 'lucide-svelte';
-	import { Input, StatusDot } from '$lib/components/ui';
+	import { Button, Input, StatusDot } from '$lib/components/ui';
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { COMMON_ICON } from '$lib/components/ui/entityIcons';
 	import { m } from '$lib/i18n';
@@ -21,9 +21,10 @@
 		/** Заголовок, которым назван выбор. */
 		labelledby: string;
 		onchange: (t: Target) => void;
+		onnewgroup: () => void;
 	}
 
-	let { target, model, state: s, nodes, tunnels, labelledby, onchange }: Props = $props();
+	let { target, model, state: s, nodes, tunnels, labelledby, onchange, onnewgroup }: Props = $props();
 
 	/** С такого числа вариантов есть поиск. */
 	const SEARCH_FROM = 10;
@@ -43,10 +44,11 @@
 	}
 
 	const tiles = $derived(choices.filter((c) => !c.section));
-	/** Разделы списком; поиск не прячет выбранное. */
+	const groups = m.m_shoes_target_groups();
+	/** Разделы списком; «Группы» есть и пустыми — в них «Новая группа…». Поиск не прячет выбранное. */
 	const sections = $derived.by(() => {
 		const word = search.trim().toLowerCase();
-		const by: [string, { choice: Choice; view: ReturnType<typeof viewOf> }[]][] = [];
+		const by: [string, { choice: Choice; view: ReturnType<typeof viewOf> }[]][] = [[groups, []]];
 		for (const choice of choices) {
 			if (!choice.section) continue;
 			const view = viewOf(choice);
@@ -102,9 +104,15 @@
 	{#each sections as [title, found], i (title)}
 		<h3>{title}</h3>
 		{#each found as { choice, view }, j (choice.id)}{@render option(choice, view, `${i}-${j}`)}{/each}
-	{:else}
-		{#if search.trim()}<p class="kv-muted">{m.common_nothing_found()}</p>{/if}
+		{#if title === groups}
+			<!-- Действие, а не направление: не радиокнопка, и поиск его не прячет. -->
+			<div class="add">
+				<Button variant="link" onclick={onnewgroup}>{m.m_shoes_target_group_new()}</Button>
+				<small>{m.m_shoes_target_group_new_note()}</small>
+			</div>
+		{/if}
 	{/each}
+	{#if search.trim() && sections.every(([, found]) => found.length === 0)}<p class="kv-muted">{m.common_nothing_found()}</p>{/if}
 </div>
 {#if gone}<p class="gone">{m.m_shoes_proxy_target_gone()}</p>{/if}
 
@@ -125,6 +133,10 @@
 		font-size: 12px;
 		font-weight: 500;
 		color: var(--color-text-muted);
+	}
+
+	.add {
+		padding: 6px 6px 0;
 	}
 
 	.option {

@@ -157,6 +157,11 @@
 		outline: none;
 	}
 
+	/* Окно поверх окна: подложка второго затемняет и накрывает первое, а не лежит под ним. */
+	:global(.drawer) ~ .backdrop {
+		z-index: var(--z-drawer);
+	}
+
 	.drawer-handle {
 		display: none;
 	}

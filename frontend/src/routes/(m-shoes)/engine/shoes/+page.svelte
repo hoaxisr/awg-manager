@@ -9,6 +9,7 @@
 	import { LeaveGuard } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import {
+		Added,
 		EditWindow,
 		fieldPlace,
 		errorText,
@@ -29,21 +30,16 @@
 	} from '$lib/modules/shoes';
 
 	const shoes = new ShoesPage();
+	/** Добавленное окнами из открытого правила и готовых наборов: закрытые без применения ничего не оставляют. */
+	const added = new Added(shoes);
 	onMount(() => {
 		const stop = shoes.start();
 		// Снятая страница (кончилась сессия) хранит черновик — без того, что добавлено из недописанного правила.
 		return () => {
-			undoAdded();
+			added.undo();
 			stop();
 		};
 	});
-
-	/** Черновик до первого добавления окном из открытого правила: закрытое без «Готово» ничего не оставляет. */
-	let before: Draft | null = null;
-	function undoAdded() {
-		if (before && before !== shoes.draft) shoes.edit(before);
-		before = null;
-	}
 
 	const model = $derived(shoes.draft?.model ?? null);
 
@@ -79,7 +75,7 @@
 		void opened;
 		untrack(() => {
 			editing = null;
-			undoAdded();
+			added.undo();
 		});
 	});
 
@@ -106,12 +102,17 @@
 	/** Обратно к списку. */
 	function closeRule(next: Draft | null, row: number | 'new' | null) {
 		if (next) {
-			before = null;
+			added.accept();
 			shoes.edit(next);
 		}
 		last = row;
 		typed.rule = false;
 		toList();
+	}
+	/** Окно из открытого правила: добавленное им уйдёт вместе с правилом. */
+	function open(d: Draft, what: Editing) {
+		added.keep(d);
+		editing = what;
 	}
 	/** Место отказа — строка черновика: правка снимает отказ раньше, чем сдвинет строки. */
 	const refused = $derived.by(() => {
@@ -154,10 +155,9 @@
 		ondone={(r, sets) => closeRule(putRuleWithSets(d, i === 'new' ? null : i, r, sets), i === 'new' ? d.model.rules.length : i)}
 		oncancel={() => closeRule(null, i)}
 		ondelete={i === 'new' ? undefined : () => closeRule(removeRule(d, i), i)}
-		onaddlist={(from, added, taken) => {
-			before ??= d;
-			editing = from === 'sets' ? { kind: 'sets', added, taken } : { kind: 'list', tag: null, added };
-		}}
+		onaddlist={(from, ticked, taken) =>
+			open(d, from === 'sets' ? { kind: 'sets', added: ticked, taken } : { kind: 'list', tag: null, added: ticked })}
+		onnewgroup={(picked) => open(d, { kind: 'group', tag: null, added: picked })}
 	/>
 {/snippet}
 
@@ -220,7 +220,7 @@
 </PageContainer>
 
 {#if shoes.draft && editing}
-	<EditWindow page={shoes} draft={shoes.draft} {editing} bind:touched={typed.window} onclose={() => (editing = null)} />
+	<EditWindow page={shoes} draft={shoes.draft} {editing} {added} bind:touched={typed.window} onclose={() => (editing = null)} />
 {/if}
 
 <LeaveGuard
@@ -230,7 +230,7 @@
 	typedText={m.m_shoes_leave_typed()}
 	ondiscard={() => {
 		forget();
-		before = null;
+		added.accept();
 		shoes.cancel();
 	}}
 	ondrop={forget}

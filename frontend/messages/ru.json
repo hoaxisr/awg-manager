@@ -1021,6 +1021,8 @@
 	"m_shoes_target_block": "Заблокировать",
 	"m_shoes_target_none": "Выберите направление",
 	"m_shoes_target_groups": "Группы",
+	"m_shoes_target_group_new": "Новая группа…",
+	"m_shoes_target_group_new_note": "Несколько туннелей: самый быстрый или запасной",
 	"m_shoes_target_ifaces": "Подключения роутера",
 	"m_shoes_iface_mark": "роутер",
 	"m_shoes_iface_starting": "не подключено",

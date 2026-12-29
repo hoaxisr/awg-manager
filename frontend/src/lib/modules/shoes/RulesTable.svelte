@@ -34,6 +34,8 @@
 		onmove: (i: number, to: number) => void;
 		onopen: (i: number | 'new') => void;
 		onfallback: (t: Target) => void;
+		/** Новая группа для «Всего остального». */
+		onnewgroup: () => void;
 	}
 
 	let {
@@ -50,6 +52,7 @@
 		onmove,
 		onopen,
 		onfallback,
+		onnewgroup,
 	}: Props = $props();
 
 	let root = $state<HTMLDivElement>();
@@ -110,6 +113,7 @@
 		{tunnels}
 		error={error && error.row === null ? error.text : undefined}
 		onchange={onfallback}
+		{onnewgroup}
 	/>
 {/snippet}
 

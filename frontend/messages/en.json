@@ -993,6 +993,8 @@
 	"m_shoes_target_block": "Block",
 	"m_shoes_target_none": "Choose where to",
 	"m_shoes_target_groups": "Groups",
+	"m_shoes_target_group_new": "New group…",
+	"m_shoes_target_group_new_note": "Several tunnels: the fastest one or a backup",
 	"m_shoes_target_ifaces": "Router connections",
 	"m_shoes_iface_mark": "router",
 	"m_shoes_iface_starting": "not connected",
