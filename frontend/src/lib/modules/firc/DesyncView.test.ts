@@ -1,11 +1,12 @@
 import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
 import { invalidateResource } from '$lib/stores/storeRegistry';
 import type { FircStatus } from './api';
-import { checkRes, fircStatus, flush, live, memoryRow, tunnel, way } from './fixtures.test-helper';
+import { card, click, confirm, deskServer, openWays, other, bypass, type } from './desyncPage.test-helper';
+import { checkRes, fircStatus, flush, way } from './fixtures.test-helper';
 
 const h = vi.hoisted(() => ({ getStatus: vi.fn(), get: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn() }));
 vi.mock('./api', async (orig) => ({
@@ -16,55 +17,12 @@ vi.mock('./api', async (orig) => ({
 vi.mock('$lib/api/tunnels', () => ({ list: async () => [] }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
 
-import DesyncView from './DesyncView.svelte';
-
-const bypass = tunnel('d', { description: 'Обход', device: 'tunvless1', desync: true, desyncFallback: 'n' });
-const other = tunnel('n', { description: 'Нидерланды', device: 'tunvless0' });
-
-/** `fircd`: чтения по путям, записи удаются. */
-function server(over: Record<string, unknown> = {}) {
-	const data: Record<string, unknown> = {
-		'/tunnels': { tunnels: [bypass, other] },
-		'/tunnels/state': { tunnels: [live('d', { desyncKeys: 2 })] },
-		'/tunnels/d/desync': { keys: [memoryRow('telegram.org', { wins: 48, losses: 1 }), memoryRow('telegra.ph', { wins: 0, via: 'fallback', at: 1 })], full: true },
-		'/tunnels/d/desync?all=1': { keys: [memoryRow('all.example')] },
-		'/strategies': { strategies: [way('golden:1', { parts: [{ kind: 'split' }] }), way('quic:1'), way('user:my', { name: 'my', text: 'MY', stats: { won: 2, tried: 3, names: ['a.com'] } })] },
-		'/strategy-files': { files: [{ name: 'x.bin', size: 3, at: 1, usedBy: ['my'] }] },
-		'/strategy-check': checkRes({ state: 'idle', id: 0 }),
-		'/strategy-finds': { id: 0, site: '', set: '', found: [] },
-		'/system/interfaces': { interfaces: [{ id: 'ppp0', role: 'wan' }] },
-		...over,
-	};
-	h.get.mockImplementation(async (path: string) => data[path]);
-	h.put.mockResolvedValue({});
-	h.post.mockImplementation(async (path: string) => (path === '/strategy-check' ? { id: 7 } : {}));
-	h.del.mockResolvedValue({});
-	return data;
-}
-
-async function open(status: FircStatus = fircStatus()) {
-	h.getStatus.mockResolvedValue(status);
-	render(DesyncView, { props: { id: 'd' } });
-	await flush();
-}
-const click = async (name: string) => {
-	await fireEvent.click(screen.getByRole('button', { name }));
-	await flush();
-};
-const type = async (label: string, value: string) => {
-	await fireEvent.input(screen.getByLabelText(label), { target: { value } });
-	await flush();
-};
-const confirm = async (label: string) => {
-	await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: label }));
-	await flush();
-};
-const openWays = (name: () => string) => click(m.m_firc_open_named({ name: name() }));
-const card = (id: string) => document.querySelector<HTMLElement>(`[data-card="${id}"]`)!;
+const { server, open } = deskServer(h);
 
 afterEach(() => {
 	cleanup();
 	vi.resetAllMocks();
+	localStorage.clear();
 });
 
 describe('страница обхода без сервера', () => {
@@ -182,7 +140,10 @@ describe('окна способов', () => {
 
 	// Мутации: порядок не из ответа; встроенные не на месте; сдвиг не пишется или пишется не в ту сторону.
 	it('shows own ways in the order they are tried and moves one', async () => {
-		server({ '/strategies': ordered({ above: ['b'], below: ['a'] }) });
+		const data = server({ '/strategies': ordered({ above: ['b'], below: ['a'] }) });
+		h.put.mockImplementation(async (_, order) => {
+			data['/strategies'] = ordered(order.above.length || order.below.length ? order : undefined);
+		});
 		await open();
 		await openWays(m.m_firc_ways_own);
 		// `c` в порядке не назван: `fircd` пробует его первым.
@@ -191,8 +152,10 @@ describe('окна способов', () => {
 		expect(screen.getByRole('button', { name: m.m_firc_own_down({ name: 'a' }) })).toBeDisabled();
 		await click(m.m_firc_own_down({ name: 'b' }));
 		expect(h.put).toHaveBeenLastCalledWith('/strategies/order', { above: ['c'], below: ['b', 'a'] });
+		expect(document.activeElement).toBe(screen.getByRole('button', { name: m.m_firc_own_down({ name: 'b' }) }));
 		await click(m.m_firc_own_up({ name: 'b' }));
-		expect(h.put).toHaveBeenLastCalledWith('/strategies/order', { above: ['b', 'c'], below: ['a'] });
+		expect(h.put).toHaveBeenLastCalledWith('/strategies/order', { above: ['c', 'b'], below: ['a'] });
+		expect(document.activeElement).toBe(screen.getByRole('button', { name: m.m_firc_own_up({ name: 'b' }) }));
 		await click(m.m_firc_own_auto());
 		expect(h.put).toHaveBeenLastCalledWith('/strategies/order', { above: [], below: [] });
 	});
@@ -256,6 +219,8 @@ describe('окна способов', () => {
 		Object.defineProperty(input, 'files', { value: [new File(['hi'], 'y.bin')] });
 		await fireEvent.change(input);
 		await flush();
+		expect(h.put).not.toHaveBeenCalled();
+		await click(m.m_firc_file_upload());
 		expect(h.put).toHaveBeenCalledWith('/strategy-files/y.bin', { data: 'aGk=' });
 		await click(m.common_close());
 		await openWays(m.m_firc_ways_builtin);
@@ -307,9 +272,10 @@ describe('окна способов', () => {
 		expect(table).toHaveTextContent('strategy-1');
 		await click(m.m_firc_stop());
 		expect(h.del).toHaveBeenCalledWith('/strategy-check?id=7');
-		await type(m.m_firc_paste(), 'paste 2');
-		await click(m.m_firc_parse());
-		expect(screen.queryByRole('table')).toBeNull();
+		data['/strategy-check'] = checkRes({ id: 8, sites, pick: [1], rows: [{ n: 1, proto: 'tcp', cells: cells as never }] });
+		invalidateResource('firc.data', 'strategies');
+		await vi.waitFor(() => expect(screen.queryByRole('table')).toBeNull());
+		expect(screen.getByRole('dialog')).toHaveTextContent(m.m_firc_run_other());
 	});
 
 	// Мутация: проверять сохранённый способ без его текста.

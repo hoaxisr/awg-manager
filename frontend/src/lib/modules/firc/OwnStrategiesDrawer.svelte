@@ -10,7 +10,8 @@
 	import type { DesyncStore } from './desync.svelte';
 	import type { Strategy } from './desyncTypes';
 	import { errorView } from './errors';
-	import { itemsOf, movedOrder } from './ownOrder';
+	import { itemsOf } from './ownOrder';
+	import { describe } from './strategyDetails';
 	import { refusedWay } from './strategyReasons';
 	import { partWords } from './strategyWords';
 
@@ -32,9 +33,8 @@
 	const items = $derived(itemsOf(ordered.map((s) => s.name), store.order));
 	let rows = $state<HTMLElement>();
 
-	async function move(i: number, by: -1 | 1) {
-		const moved = items[i];
-		await store.setOrder(movedOrder(items, i, by));
+	async function move(moved: string, by: -1 | 1) {
+		await store.moveOrder(moved, by);
 		await tick();
 		// По имени: после отказа строка осталась на месте.
 		focusMoved(rows?.children[items.indexOf(moved)], by);
@@ -53,7 +53,9 @@
 
 {#snippet row(s: Strategy, at?: number)}
 	<CardRow title={s.name} {...statusOf(s)}>
-		{#snippet below()}<Details text={s.error ? refusedWay(s).raw : null} />{/snippet}
+		{#snippet below()}
+			{#if s.error}<Details text={refusedWay(s).raw} />{:else}<Details plain text={describe(s.parts)} />{/if}
+		{/snippet}
 		{#if !readonly}
 			{#if at !== undefined}
 				<MoveButtons
@@ -61,7 +63,8 @@
 					down={m.m_firc_own_down({ name: s.name })}
 					first={at === 0}
 					last={at === items.length - 1}
-					onmove={(by) => void move(at, by)}
+					disabled={store.pending.size > 0}
+					onmove={(by) => void move(s.name, by)}
 				/>
 			{/if}
 			{#if s.text && !s.error}
@@ -98,7 +101,8 @@
 	{#each own.filter((s) => !s.id) as s (s.name)}
 		{@render row(s)}
 	{/each}
-	{#if !own.length}<p class="kv-muted">{m.m_firc_own_empty()}</p>{/if}
+	{#if store.strategies && !own.length}<p class="kv-muted">{m.m_firc_own_empty()}</p>{/if}
+	{#if store.strategiesError}<Notice tone="warn">{m.m_firc_ways_failed()}</Notice>{/if}
 </SideDrawer>
 
 <ConfirmModal

@@ -33,7 +33,7 @@ const CASES: [string, () => { start(): () => void }, Partial<Record<FircPart, st
 	['capture', () => new CaptureStore(), { capture: ['/system/capture'] }],
 	['dnsStats', () => new DnsStatsStore(), { settings: ['/system/dnsstats?limit=50'] }],
 	['settings', () => new SettingsDraft(), { settings: [SETTINGS] }],
-	['desync', () => new DesyncStore('d'), { strategies: ['/strategies', '/strategy-files'], tunnels: ['/tunnels', '/tunnels/state'] }],
+	['desync', () => new DesyncStore('d'), { strategies: ['/strategies', '/strategy-files'], tunnels: ['/tunnels', '/tunnels/state', '/tunnels/d/desync'] }],
 	['check', () => new CheckStore(), { strategies: ['/strategy-check', '/strategy-finds'] }],
 ];
 

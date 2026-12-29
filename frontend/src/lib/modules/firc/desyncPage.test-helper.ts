@@ -1,0 +1,56 @@
+// Подставной `fircd` и действия на странице обхода — общее для её тестов. `vi.mock` — в самом тесте.
+import { fireEvent, render, screen, within } from '@testing-library/svelte';
+import type { Mock } from 'vitest';
+import { m } from '$lib/i18n';
+import type { FircStatus } from './api';
+import DesyncView from './DesyncView.svelte';
+import { checkRes, fircStatus, flush, live, memoryRow, tunnel, way } from './fixtures.test-helper';
+
+export const bypass = tunnel('d', { description: 'Обход', device: 'tunvless1', desync: true, desyncFallback: 'n' });
+export const other = tunnel('n', { description: 'Нидерланды', device: 'tunvless0' });
+
+export function deskServer(h: Record<'getStatus' | 'get' | 'put' | 'post' | 'del', Mock>) {
+	/** `fircd`: чтения по путям, записи удаются. */
+	function server(over: Record<string, unknown> = {}) {
+		const data: Record<string, unknown> = {
+			'/tunnels': { tunnels: [bypass, other] },
+			'/tunnels/state': { tunnels: [live('d', { desyncKeys: 2 })] },
+			'/tunnels/d/desync': { keys: [memoryRow('telegram.org', { wins: 48, losses: 1 }), memoryRow('telegra.ph', { wins: 0, via: 'fallback', at: 1 })], full: true },
+			'/tunnels/d/desync?all=1': { keys: [memoryRow('all.example')] },
+			'/strategies': { strategies: [way('golden:1', { parts: [{ kind: 'split' }] }), way('quic:1'), way('user:my', { name: 'my', text: 'MY', stats: { won: 2, tried: 3, names: ['a.com'] } })] },
+			'/strategy-files': { files: [{ name: 'x.bin', size: 3, at: 1, usedBy: ['my'] }] },
+			'/strategy-check': checkRes({ state: 'idle', id: 0 }),
+			'/strategy-finds': { id: 0, site: '', set: '', found: [] },
+			'/system/interfaces': { interfaces: [{ id: 'ppp0', role: 'wan' }] },
+			...over,
+		};
+		h.get.mockImplementation(async (path: string) => data[path]);
+		h.put.mockResolvedValue({});
+		h.post.mockImplementation(async (path: string) => (path === '/strategy-check' ? { id: 7 } : {}));
+		h.del.mockResolvedValue({});
+		return data;
+	}
+
+	async function open(status: FircStatus = fircStatus()) {
+		h.getStatus.mockResolvedValue(status);
+		render(DesyncView, { props: { id: 'd' } });
+		await flush();
+	}
+
+	return { server, open };
+}
+
+export const click = async (name: string) => {
+	await fireEvent.click(screen.getByRole('button', { name }));
+	await flush();
+};
+export const type = async (label: string, value: string) => {
+	await fireEvent.input(screen.getByLabelText(label), { target: { value } });
+	await flush();
+};
+export const confirm = async (label: string) => {
+	await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: label }));
+	await flush();
+};
+export const openWays = (name: () => string) => click(m.m_firc_open_named({ name: name() }));
+export const card = (id: string) => document.querySelector<HTMLElement>(`[data-card="${id}"]`)!;

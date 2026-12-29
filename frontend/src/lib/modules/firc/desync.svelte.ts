@@ -3,6 +3,7 @@ import { list as listCoreTunnels, type Tunnel as CoreTunnel } from '$lib/api/tun
 import { latest } from '$lib/utils/latest';
 import * as api from './desyncApi';
 import { uplinkOf } from './desyncUplink';
+import { itemsOf, movedOrder } from './ownOrder';
 import type { Bypass, MemoryRes, Strategy, StrategyFile, StrategyOrder, StrategyProto } from './desyncTypes';
 import { FircStore } from './fircStore.svelte';
 import { listInterfaces } from './groupsApi';
@@ -28,6 +29,7 @@ export class DesyncStore extends FircStore {
 	/** Память не прочиталась: прочитанное раньше остаётся. */
 	memoryError = $state.raw<unknown>(null);
 	strategiesError = $state.raw<unknown>(null);
+	filesError = $state.raw<unknown>(null);
 
 	readonly id: string;
 
@@ -38,6 +40,8 @@ export class DesyncStore extends FircStore {
 
 	tunnel = $derived.by(() => this.tunnels?.find((t) => t.id === this.id) ?? null);
 	live = $derived.by(() => this.states.find((s) => s.id === this.id));
+	/** Процесс обхода работает: только он отвечает на полное чтение и забывает строку. */
+	up = $derived.by(() => this.tunnel?.enable === true && this.live?.status === 'up');
 
 	#reads = [
 		latest(
@@ -53,7 +57,7 @@ export class DesyncStore extends FircStore {
 		latest(listCoreTunnels, (v) => (this.coreTunnels = v), () => {}),
 	];
 	#memory = latest(
-		() => api.readMemory(this.id, this.all),
+		() => api.readMemory(this.id, this.all && this.up),
 		(v) => {
 			this.memory = v;
 			this.memoryError = null;
@@ -61,22 +65,30 @@ export class DesyncStore extends FircStore {
 		(e) => (this.memoryError = e),
 	);
 	#strategies = latest(
-		async () => Promise.all([api.readStrategies(), api.readFiles()]),
-		([{ strategies, order }, files]) => {
+		api.readStrategies,
+		({ strategies, order }) => {
 			this.strategies = strategies;
 			this.order = order;
-			this.files = files;
 			this.strategiesError = null;
 		},
 		(e) => (this.strategiesError = e),
 	);
+	#files = latest(
+		api.readFiles,
+		(v) => {
+			this.files = v;
+			this.filesError = null;
+		},
+		(e) => (this.filesError = e),
+	);
 
-	load = () => Promise.all([...this.#reads, this.#memory, this.#strategies].map((read) => read())).then(() => {});
+	load = () => Promise.all([...this.#reads, this.#memory, this.#strategies, this.#files].map((read) => read())).then(() => {});
 
 	/** `strategies` приходит и на каждый шаг проверки или подбора: не чаще раза в секунду. */
 	protected byPart = {
-		strategies: this.#strategies,
-		tunnels: () => Promise.all(this.#reads.slice(0, 2).map((read) => read())),
+		strategies: () => Promise.all([this.#strategies(), this.#files()]),
+		// Память — тоже: перезапущенный процесс отдаёт снимок заново.
+		tunnels: () => Promise.all([...this.#reads.slice(0, 2), this.#memory].map((read) => read())),
 	};
 
 	showAll(all: boolean): Promise<void> {
@@ -105,5 +117,22 @@ export class DesyncStore extends FircStore {
 	setOrder = (order: StrategyOrder) => this.act('store', () => api.putOrder(order));
 	deleteStrategy = (name: string) => this.act('store', () => api.deleteStrategy(name));
 	deleteFile = (name: string) => this.act('store', () => api.deleteFile(name));
-	uploadFile = (name: string, data: string) => this.act('store', () => api.putFile(name, data));
+	/** `true` — загружен. */
+	async uploadFile(name: string, data: string): Promise<boolean> {
+		await this.act('store', () => api.putFile(name, data));
+		return this.actionError === null;
+	}
+
+	/** Сдвиг от свежего порядка: прочитанный раньше затёр бы чужой и назвал бы удалённый способ. */
+	moveOrder = (name: string, by: -1 | 1) =>
+		this.act('store', async () => {
+			const { strategies, order } = await api.readStrategies();
+			const items = itemsOf(
+				strategies.filter((s) => s.kind === 'user' && s.id).map((s) => s.name),
+				order,
+			);
+			const i = items.indexOf(name);
+			if (i < 0 || i + by < 0 || i + by >= items.length) return;
+			await api.putOrder(movedOrder(items, i, by));
+		});
 }

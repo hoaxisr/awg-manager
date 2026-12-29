@@ -7,9 +7,10 @@ import { reasonOf, refusedWay } from './strategyReasons';
 
 describe('причина по коду', () => {
 	// Мутации: число приписано словом к причине; имя потеряно; незнакомый код назван.
-	it('names the file and drops a bare number', () => {
+	it('names the file, counts the extra and drops a bare number', () => {
 		expect(reasonOf('file', 'x.bin')).toBe(`${m.m_firc_why_file()}: x.bin`);
-		expect(reasonOf('room', '3')).toBe(m.m_firc_why_room());
+		expect(reasonOf('room', '3')).toBe(`${m.m_firc_why_room()}: ${m.m_firc_over_by({ count: '3' })}`);
+		expect(reasonOf('size', '3')).toBe(m.m_firc_why_size());
 		expect(reasonOf('same', 'golden:3')).toBe(`${m.m_firc_why_same()}: ${m.m_firc_way_golden({ n: '3' })}`);
 		expect(reasonOf('incoming', '')).toBe(m.m_firc_why_incoming());
 		expect(reasonOf('brand_new', 'a')).toBeNull();

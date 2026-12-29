@@ -27,7 +27,7 @@
 	const writing = $derived(store.pending.has('memory'));
 	const lost = $derived(store.memoryError === null ? null : errorView(store.memoryError));
 	/** Все строки отдаёт только работающий обход. */
-	const more = $derived(!store.all && memory?.full === true && store.tunnel?.enable === true);
+	const more = $derived(!store.all && memory?.full === true && store.up);
 
 	let asking = $state.raw<{ title: string; message: string; label: string; yes: () => unknown } | null>(null);
 
@@ -35,6 +35,7 @@
 		query = value;
 		// Искать среди 32 из многих — не найти то, что есть.
 		if (value && more) void store.showAll(true);
+		else if (!value && store.all) void store.showAll(false);
 	}
 
 	const forget = (l: Line) =>
@@ -65,7 +66,7 @@
 			{#if !readonly}
 				<RowMenu ariaLabel={m.m_firc_row_menu({ name: line.key })}>
 					{#snippet menu(close)}
-						<RowMenuItem {close} disabled={writing} onclick={() => forget(line)}>{m.m_firc_search_again()}</RowMenuItem>
+						<RowMenuItem {close} disabled={writing || !store.up} onclick={() => forget(line)}>{m.m_firc_search_again()}</RowMenuItem>
 					{/snippet}
 				</RowMenu>
 			{/if}
@@ -79,7 +80,8 @@
 				{store.all ? m.m_firc_show_less() : m.m_firc_show_all()}
 			</Button>
 		{/if}
-		{#if !readonly && memory?.keys.length}
+		<!-- Выключенному процесс не нужен, а снимка у него нет: кнопка есть всегда. -->
+		{#if !readonly && (memory?.keys.length || store.tunnel?.enable === false)}
 			<Button variant="link" class="kv-link-danger" disabled={writing} onclick={clear}>{m.m_firc_clear()}</Button>
 		{/if}
 	</div>

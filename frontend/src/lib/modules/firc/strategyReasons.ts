@@ -44,7 +44,17 @@ const NAMED = new Set(['handshake', 'function', 'argument', 'file', 'breaks', 'n
 /** `null` — кода нет или он незнаком. */
 export function reasonOf(code: unknown, arg?: unknown): string | null {
 	if (typeof code !== 'string' || !Object.hasOwn(WHY, code)) return null;
-	const about = typeof arg !== 'string' || !arg ? '' : code === 'same' ? wayName(arg) : NAMED.has(code) ? arg : '';
+	const said = typeof arg === 'string' ? arg : '';
+	// У отказа по месту `arg` — сколько лишних.
+	const about = !said
+		? ''
+		: code === 'same'
+			? wayName(said)
+			: code === 'room' || code === 'quic_room'
+				? m.m_firc_over_by({ count: said })
+				: NAMED.has(code)
+					? said
+					: '';
 	return about ? `${WHY[code]()}: ${about}` : WHY[code]();
 }
 

@@ -37,7 +37,3 @@ export function fallbackOptions(t: Bypass, ctx: TargetContext): DropdownOption[]
 	const rest = ways(ctx, t).filter((i) => i.id !== out);
 	return keep([{ value: '', label: m.m_firc_fallback_none() }, ...tunnels, ...rest.map(iface(ctx))], t.desyncFallback ?? '');
 }
-
-/** Название запасного пути для строк памяти. */
-export const fallbackName = (t: Bypass, ctx: TargetContext): string | undefined =>
-	t.desyncFallback ? fallbackOptions(t, ctx).find((o) => o.value === t.desyncFallback)?.label : undefined;

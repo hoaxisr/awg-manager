@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { m } from '$lib/i18n';
 import { baseOf, cellOf, runText } from './checkWords';
 import { rowsOf } from './desyncRows';
-import { fallbackName, fallbackOptions, uplinkOptions } from './desyncUplink';
+import { fallbackOptions, uplinkOptions } from './desyncUplink';
 import { familiesOf, picked } from './findRows';
 import { checkRes, memoryRow, tunnel, way } from './fixtures.test-helper';
 import { fileData, namesFit, siteOf, sitesOf } from './strategyInput';
@@ -64,7 +64,6 @@ describe('подключение обхода', () => {
 	it('offers real interfaces, the provider first, and never the bypass itself', () => {
 		expect(uplinkOptions(self, ctx).map((o) => o.value)).toEqual(['auto', 'iface:ppp0', 'iface:br0']);
 		expect(fallbackOptions(self, ctx).map((o) => o.value)).toEqual(['', 'n', 'iface:br0']);
-		expect(fallbackName({ ...self, desyncFallback: 'n' }, ctx)).toBe('Нидерланды');
 	});
 
 	// Мутация: выбросить записанное, которого на роутере нет.

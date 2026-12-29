@@ -16,7 +16,8 @@
 	let { store, mode }: Props = $props();
 
 	const check = $derived(store.check);
-	const own = $derived(check?.mode === mode);
+	// Подбор у всех один и тот же; строки проверки — только от своей вставки.
+	const own = $derived(check?.mode === mode && (mode === 'find' || check.id === store.mine.id));
 	const refusal = $derived(store.actionError === null ? null : errorView(store.actionError));
 	const lost = $derived(store.error === null ? null : errorView(store.error));
 </script>

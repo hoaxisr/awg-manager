@@ -1,12 +1,13 @@
 <!-- Свой способ текстом: разобрать вставленное, проверить на сайтах и сохранить годное. -->
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
+	import { get } from 'svelte/store';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { Button, Input, SideDrawer } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { Request } from '$lib/utils/request.svelte';
 	import CheckProgress from './CheckProgress.svelte';
-	import { CheckStore } from './checkStore.svelte';
+	import type { CheckStore } from './checkStore.svelte';
 	import CheckTable from './CheckTable.svelte';
 	import { parsePaste, putFile } from './desyncApi';
 	import type { Found, ParseRes } from './desyncTypes';
@@ -14,12 +15,14 @@
 	import { errorView } from './errors';
 	import FileButton from './FileButton.svelte';
 	import PickRow from './PickRow.svelte';
-	import { namesFit, sitesOf } from './strategyInput';
+	import { remembered } from './remembered';
+	import { namesFit, overRoom, sitesOf } from './strategyInput';
 	import { playable, whyNot } from './strategyNotes';
 	import StrategyNotes from './StrategyNotes.svelte';
 	import { partWords } from './strategyWords';
 
 	interface Props {
+		check: CheckStore;
 		/** Свой способ на проверку: разбирается сразу. */
 		text?: string;
 		/** Включённый обход, через который проверять. */
@@ -28,34 +31,41 @@
 		onclose: () => void;
 	}
 
-	let { text: given = '', tunnel, onadded, onclose }: Props = $props();
+	let { check, text: given = '', tunnel, onadded, onclose }: Props = $props();
 
-	const check = new CheckStore();
 	const request = new Request();
 
-	let text = $state(untrack(() => given));
+	/** Без своего текста — тот, что сейчас проверен отсюда. */
+	const opened = untrack(() => given || (check.check?.id === check.mine.id ? check.mine.text : ''));
+	let text = $state(opened);
 	/** Разобранное; номера в нём — от этого текста. */
 	let parsed = $state.raw<(ParseRes & { text: string }) | null>(null);
 	let marks = $state<Record<number, boolean>>({});
 	let names = $state<Record<number, string>>({});
-	let sites = $state('youtube.com');
-	/** Текст запущенной отсюда проверки. */
-	let checked = $state('');
+	const savedSites = remembered('check.sites', 'youtube.com');
+	let sites = $state(get(savedSites));
 
 	const found = $derived(parsed?.found ?? []);
 	const chosen = $derived(found.filter((f) => playable(f) && (marks[f.n] ?? true)));
 	const nameOf = (f: Found) => names[f.n] ?? f.name;
 	const adding = $derived(chosen.filter((f) => f.state === 'ok'));
 	const hosts = $derived(sitesOf(sites));
+	const over = $derived(parsed ? overRoom(adding.length, adding.filter((f) => f.proto === 'quic').length, parsed) : 0);
 	const refusal = $derived(request.error === null ? null : errorView(request.error));
-	const table = $derived(check.check?.mode === 'check' && check.check.id === check.mine && checked === parsed?.text ? check.check : null);
+	const table = $derived(check.check?.mode === 'check' && check.check.id === check.mine.id && check.mine.text === parsed?.text ? check.check : null);
 
 	const parse = () =>
 		request.run(async () => {
 			const asked = text;
-			parsed = { ...(await parsePaste(asked)), text: asked };
-			marks = {};
-			names = {};
+			const res = await parsePaste(asked);
+			// Пока ждали, текст поправили: ответ не о нём.
+			if (text !== asked) return;
+			// Тот же текст (догрузили файл) — номера те же, выбранное остаётся.
+			if (parsed?.text !== asked) {
+				marks = {};
+				names = {};
+			}
+			parsed = { ...res, text: asked };
 		});
 
 	function edit(value: string) {
@@ -69,8 +79,8 @@
 	}
 
 	function start() {
-		checked = parsed!.text;
-		void check.begin({ tunnel, sites: hosts!, text: checked, pick: chosen.map((f) => f.n) });
+		savedSites.set(sites);
+		void check.begin({ tunnel, sites: hosts!, text: parsed!.text, pick: chosen.map((f) => f.n) });
 	}
 
 	async function add() {
@@ -80,8 +90,7 @@
 	}
 
 	onMount(() => {
-		if (given) void parse();
-		return check.start();
+		if (opened) void parse();
 	});
 </script>
 
@@ -91,6 +100,8 @@
 		<Button size="md" disabled={!text.trim() || request.busy} onclick={() => void parse()}>{m.m_firc_parse()}</Button>
 	</div>
 	{#if refusal}<Notice tone="error" details={refusal.details}>{refusal.text}</Notice>{/if}
+
+	<CheckProgress store={check} mode="check" />
 
 	{#if parsed}
 		<p class="kv-muted" role="status">{m.m_firc_parsed({ count: found.length, free: parsed.free, quic: parsed.freeQuic })}</p>
@@ -120,13 +131,13 @@
 		<div class="kv-actions">
 			<Button size="md" disabled={!hosts || !chosen.length || check.running || check.pending.size > 0} onclick={start}>{m.m_firc_check_start()}</Button>
 		</div>
-		<CheckProgress store={check} mode="check" />
 		{#if table}<CheckTable check={table} nameOf={(n) => nameOf(found.find((f) => f.n === n)!)} />{/if}
 	{/if}
 
 	{#snippet footer()}
+		{#if over}<p class="kv-muted" role="status">{m.m_firc_over_room({ count: over })}</p>{/if}
 		<div class="kv-actions">
-			<Button size="md" variant="primary" disabled={!adding.length || !namesFit(adding.map(nameOf)) || check.pending.size > 0} onclick={() => void add()}>
+			<Button size="md" variant="primary" disabled={!adding.length || over > 0 || !namesFit(adding.map(nameOf)) || check.pending.size > 0} onclick={() => void add()}>
 				{m.m_firc_add_chosen({ count: adding.length })}
 			</Button>
 			<Button size="md" onclick={onclose}>{m.common_cancel()}</Button>

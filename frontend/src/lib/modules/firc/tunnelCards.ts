@@ -45,7 +45,8 @@ function statusRow(status: TunnelLive['status'], router?: string): ProxyRow {
 	return { dot: DOWN[status].dot, title: DOWN[status].text() };
 }
 
-function fallbackName(ref: string, ctx: TargetContext): string {
+/** Запасной путь по его записи: интерфейс роутера или туннель. */
+export function fallbackName(ref: string, ctx: TargetContext): string {
 	if (ref.startsWith('iface:')) return ifaceName(ref.slice(6), ctx);
 	const t = ctx.tunnels.find((x) => x.id === ref);
 	return t ? t.description || t.device : ref;

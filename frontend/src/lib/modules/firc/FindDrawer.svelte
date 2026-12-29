@@ -1,26 +1,30 @@
 <!-- Подбор способа для сайта: идёт в `fircd` и без открытого окна. -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { get } from 'svelte/store';
 	import { Button, Input, SegmentedControl, SideDrawer } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import CheckProgress from './CheckProgress.svelte';
-	import { CheckStore } from './checkStore.svelte';
-	import type { Find, SearchSet } from './desyncTypes';
+	import type { CheckStore } from './checkStore.svelte';
+	import type { Find, SearchSet, Strategy } from './desyncTypes';
 	import { familiesOf, picked } from './findRows';
 	import PickRow from './PickRow.svelte';
-	import { namesFit, siteOf } from './strategyInput';
+	import { remembered } from './remembered';
+	import { namesFit, overRoom, roomOf, siteOf } from './strategyInput';
 	import { partWords, wayName } from './strategyWords';
 
 	interface Props {
+		store: CheckStore;
+		/** Свои — сколько ещё поместится. */
+		strategies: Strategy[];
 		tunnel?: string;
 		onadded: () => void;
 		onclose: () => void;
 	}
 
-	let { tunnel, onadded, onclose }: Props = $props();
+	let { store, strategies, tunnel, onadded, onclose }: Props = $props();
 
-	const store = new CheckStore();
-	onMount(() => store.start());
+	// Открытое окно показывает итог: пометка на странице о нём больше не нужна.
+	$effect(() => store.see());
 
 	const SETS: { value: SearchSet; label: string; about: () => string }[] = [
 		{ value: 'quick', label: m.m_firc_set_quick(), about: m.m_firc_set_quick_about },
@@ -28,7 +32,8 @@
 		{ value: 'quic', label: 'QUIC', about: m.m_firc_set_quic_about },
 	];
 
-	let site = $state('youtube.com');
+	const savedSite = remembered('find.site', 'youtube.com');
+	let site = $state(get(savedSite));
 	let set = $state<SearchSet>('quick');
 	let marks = $state<Record<string, boolean>>({});
 	let names = $state<Record<string, string>>({});
@@ -40,8 +45,14 @@
 	const isOn = (f: Find) => !f.same && (marks[f.text] ?? auto.has(f.text));
 	const nameOf = (f: Find) => names[f.text] ?? f.name;
 	const chosen = $derived(families.flatMap((f) => f.rows).filter(isOn));
+	const over = $derived(overRoom(chosen.length, store.finds?.set === 'quic' ? chosen.length : 0, roomOf(strategies)));
 	/** Пока идёт, `fircd` дописывает найденное: сохранять — после остановки. */
-	const ready = $derived(!store.running && chosen.length > 0 && namesFit(chosen.map(nameOf)) && store.pending.size === 0);
+	const ready = $derived(!store.running && chosen.length > 0 && !over && namesFit(chosen.map(nameOf)) && store.pending.size === 0);
+
+	function begin() {
+		savedSite.set(site);
+		void store.begin({ tunnel, sites: [host], find: set });
+	}
 
 	async function add() {
 		if (!(await store.add(chosen.map((f) => ({ name: nameOf(f), text: f.text }))))) return;
@@ -57,7 +68,7 @@
 		<span class="kv-muted">{SETS.find((s) => s.value === set)!.about()}</span>
 	</div>
 	<div class="kv-actions">
-		<Button size="md" disabled={!host || store.running || store.pending.size > 0} onclick={() => void store.begin({ tunnel, sites: [host], find: set })}>
+		<Button size="md" disabled={!host || store.running || store.pending.size > 0} onclick={begin}>
 			{m.m_firc_find_start()}
 		</Button>
 	</div>
@@ -89,6 +100,7 @@
 	{/if}
 
 	{#snippet footer()}
+		{#if over}<p class="kv-muted" role="status">{m.m_firc_over_room({ count: over })}</p>{/if}
 		<div class="kv-actions">
 			<Button size="md" variant="primary" disabled={!ready} onclick={() => void add()}>{m.m_firc_add_chosen({ count: chosen.length })}</Button>
 			<Button size="md" onclick={onclose}>{m.common_close()}</Button>

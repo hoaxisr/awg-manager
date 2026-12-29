@@ -43,6 +43,13 @@ const ENDS: Record<NonNullable<CheckRes['end']>, () => string> = {
 	unsent: m.m_firc_end_unsent,
 };
 
+/** `none` отвечает и тогда, когда перебирать было нечего. */
+const UNTRIED: Partial<Record<Base['state'], () => string>> = {
+	open: m.m_firc_end_open,
+	no_address: m.m_firc_end_no_address,
+	no_dns: m.m_firc_end_no_dns,
+};
+
 const STATES: Record<Exclude<CheckRes['state'], 'idle' | 'running' | 'done'>, () => string> = {
 	stopped: m.m_firc_run_stopped,
 	timeout: m.m_firc_run_timeout,
@@ -57,5 +64,8 @@ export function runText(check: CheckRes): string {
 		return check.leftS ? `${done}, ${m.m_firc_run_left({ count: Math.ceil(check.leftS / 60) })}` : done;
 	}
 	if (check.state !== 'done') return STATES[check.state]();
+	const base = check.mode === 'find' && check.end === 'none' ? (check.sites[0]?.tcp ?? check.sites[0]?.quic) : undefined;
+	const untried = base && UNTRIED[base.state];
+	if (untried) return untried();
 	return check.end ? ENDS[check.end]() : m.m_firc_run_done();
 }

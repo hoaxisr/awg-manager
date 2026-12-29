@@ -26,11 +26,12 @@ function noteOf(r: MemoryRow, strategies: Strategy[], fallback: string | undefin
 	if (r.learning) return { note: via ? m.m_firc_row_learning_via({ name: via }) : m.m_firc_row_learning(), bad: false };
 	if (r.closed) return { note: m.m_firc_row_closed(), bad: false };
 	if (r.pinned === '') return { note: m.m_firc_row_pinned_differ(), bad: true };
-	if (!r.wins) {
+	// Закреплённый правилом ведёт и без побед: «не найден» о нём неверно.
+	if (!r.wins && !r.pinned) {
 		if (via) return { note: m.m_firc_row_lost_via({ name: via }), bad: true };
 		return { note: m.m_firc_row_lost(), bad: true };
 	}
-	const way = wordsOf(r.strategy ?? 'none', strategies);
+	const way = wordsOf(r.pinned || r.strategy || 'none', strategies);
 	if (via) return { note: m.m_firc_row_way_via({ way, name: via }), bad: false };
 	return { note: r.pinned ? m.m_firc_row_pinned({ way }) : way, bad: false };
 }

@@ -9,9 +9,9 @@
 	import Plate from '$lib/components/ui/Plate.svelte';
 	import { m } from '$lib/i18n';
 	import BuiltinDrawer from './BuiltinDrawer.svelte';
+	import { CheckStore } from './checkStore.svelte';
 	import { DesyncStore } from './desync.svelte';
 	import DesyncMemoryCard from './DesyncMemoryCard.svelte';
-	import { fallbackName } from './desyncUplink';
 	import DesyncUplinkCard from './DesyncUplinkCard.svelte';
 	import { errorView } from './errors';
 	import FindDrawer from './FindDrawer.svelte';
@@ -20,12 +20,18 @@
 	import StrategiesCard, { type Window } from './StrategiesCard.svelte';
 	import StrategyAddDrawer from './StrategyAddDrawer.svelte';
 	import StrategyFilesDrawer from './StrategyFilesDrawer.svelte';
-	import { rowsOfTunnel, titleOf } from './tunnelCards';
+	import { fallbackName, rowsOfTunnel, titleOf } from './tunnelCards';
 
 	let { id }: { id: string } = $props();
 
 	const store = new DesyncStore(untrack(() => id));
-	const run = () => untrack(() => store.start());
+	/** Проверка и подбор — общие для окон и пометки на странице. */
+	const check = new CheckStore();
+	const run = () =>
+		untrack(() => {
+			const stops = [store.start(), check.start()];
+			return () => stops.forEach((stop) => stop());
+		});
 
 	const tunnel = $derived(store.tunnel);
 	const names = $derived({ interfaces: store.interfaces, tunnels: store.tunnels ?? [], states: [], coreTunnels: store.coreTunnels });
@@ -38,7 +44,14 @@
 
 	/** `text` — с чем открыть добавление: свой способ на проверку. */
 	let open = $state.raw<{ window: Window; text?: string } | null>(null);
-	const close = () => (open = null);
+	/** Отказ одного окна в другом (и на странице после закрытия) не показывается. */
+	function show(next: typeof open) {
+		store.actionError = check.actionError = null;
+		open = next;
+	}
+	const close = () => show(null);
+	const news = $derived(open?.window === 'find' ? null : check.news);
+	const waysLost = $derived(store.strategiesError ?? store.filesError);
 	let restarting = $state(false);
 </script>
 
@@ -70,15 +83,25 @@
 					</EngineBar>
 				</div>
 				{#if refusal}<div class="top"><Notice tone="error" details={refusal.details}>{refusal.text}</Notice></div>{/if}
-				{#if store.strategiesError}
-					<div class="top"><Notice tone="warn" details={errorView(store.strategiesError)?.details}>{m.m_firc_ways_failed()}</Notice></div>
+				{#if waysLost}
+					<div class="top"><Notice tone="warn" details={errorView(waysLost)?.details}>{m.m_firc_ways_failed()}</Notice></div>
+				{/if}
+				{#if news && !view.readonly}
+					<div class="top">
+						<Notice>
+							{m.m_firc_find_news({ site: (check.finds?.id === news.id && check.finds.site) || (news.sites[0]?.host ?? '') })}
+							{#snippet actions()}
+								<Button variant="link" onclick={() => show({ window: 'find' })}>{m.m_firc_find_news_open()}</Button>
+							{/snippet}
+						</Notice>
+					</div>
 				{/if}
 				<Columns>
 					{#snippet main()}
-						<DesyncMemoryCard {store} fallback={fallbackName(tunnel, names)} readonly={view.readonly} />
+						<DesyncMemoryCard {store} fallback={tunnel.desyncFallback ? fallbackName(tunnel.desyncFallback, names) : undefined} readonly={view.readonly} />
 					{/snippet}
 					{#snippet side()}
-						<StrategiesCard strategies={store.strategies} files={store.files} readonly={view.readonly} onopen={(window) => (open = { window })} />
+						<StrategiesCard strategies={store.strategies} files={store.files} readonly={view.readonly} onopen={(window) => show({ window })} />
 						<DesyncUplinkCard {store} {tunnel} {names} readonly={view.readonly} />
 					{/snippet}
 				</Columns>
@@ -86,13 +109,13 @@
 				{#if open?.window === 'builtin'}
 					<BuiltinDrawer strategies={store.strategies ?? []} onclose={close} />
 				{:else if open?.window === 'own'}
-					<OwnStrategiesDrawer {store} readonly={view.readonly} oncheck={(text) => (open = { window: 'add', text })} onclose={close} />
+					<OwnStrategiesDrawer {store} readonly={view.readonly} oncheck={(text) => show({ window: 'add', text })} onclose={close} />
 				{:else if open?.window === 'files'}
 					<StrategyFilesDrawer {store} readonly={view.readonly} onclose={close} />
 				{:else if open?.window === 'find'}
-					<FindDrawer tunnel={tunnel.enable ? tunnel.id : undefined} onadded={store.load} onclose={close} />
+					<FindDrawer store={check} strategies={store.strategies ?? []} tunnel={tunnel.enable ? tunnel.id : undefined} onadded={store.load} onclose={close} />
 				{:else if open?.window === 'add'}
-					<StrategyAddDrawer text={open.text} tunnel={tunnel.enable ? tunnel.id : undefined} onadded={store.load} onclose={close} />
+					<StrategyAddDrawer {check} text={open.text} tunnel={tunnel.enable ? tunnel.id : undefined} onadded={store.load} onclose={close} />
 				{/if}
 			{/if}
 		{/if}
