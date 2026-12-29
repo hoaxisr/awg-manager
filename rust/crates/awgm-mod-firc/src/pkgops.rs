@@ -77,6 +77,8 @@ pub enum PackageOpError {
     /// Модуль останавливается. Начатый `opkg` продолжает работу: итог узнаёт следующий запуск.
     Interrupted,
     Refused(String),
+    /// В фидах нет версии новее установленной.
+    UpToDate(String),
     Update(String),
     Info(String),
     Fetch(String),
@@ -88,18 +90,22 @@ pub enum PackageOpError {
 impl PackageOpError {
     /// Приписать к отказу вывод `opkg update`, если тот был неудачным: причина
     /// часто в нём.
-    fn after_update(mut self, update: Option<&str>) -> Self {
-        if let Some(update) = update {
-            match &mut self {
-                Self::Interrupted => {}
-                Self::Refused(m) | Self::Update(m) | Self::Info(m) | Self::Fetch(m) | Self::Verify(m)
-                | Self::Install(m) | Self::State(m) => {
-                    m.push_str("; до этого не удался opkg update: ");
-                    m.push_str(update);
-                }
+    fn after_update(self, update: Option<&str>) -> Self {
+        let Some(update) = update else { return self };
+        let mut error = match self {
+            // Списки могли остаться прежними: сказать «последняя» по ним нельзя.
+            Self::UpToDate(m) => Self::Refused(m),
+            other => other,
+        };
+        match &mut error {
+            Self::Interrupted => {}
+            Self::Refused(m) | Self::UpToDate(m) | Self::Update(m) | Self::Info(m) | Self::Fetch(m)
+            | Self::Verify(m) | Self::Install(m) | Self::State(m) => {
+                m.push_str("; до этого не удался opkg update: ");
+                m.push_str(update);
             }
         }
-        self
+        error
     }
 }
 
@@ -108,6 +114,7 @@ impl fmt::Display for PackageOpError {
         match self {
             Self::Interrupted => f.write_str("модуль FIRC останавливается, операция с пакетом прервана"),
             Self::Refused(m) => write!(f, "операция отклонена: {m}"),
+            Self::UpToDate(m) => f.write_str(m),
             Self::Update(m) => write!(f, "opkg update: {m}"),
             Self::Info(m) => write!(f, "opkg info: {m}"),
             Self::Fetch(m) => write!(f, "awgm-fetch: {m}"),
@@ -236,9 +243,6 @@ impl PackageOps {
             PackageOpError::Refused("загрузчик awgm-fetch неизвестен: нет AWGM_FETCH".to_owned())
         })?;
         self.own_dir().map_err(PackageOpError::State)?;
-        if self.installing().map_err(PackageOpError::State)? {
-            return Err(PackageOpError::Refused("прежний opkg ещё ставит пакет FIRC".to_owned()));
-        }
 
         // Ровно один update на действие пользователя. Его код — число фидов, списки
         // которых не скачались: сторонний мёртвый фид операцию не срывает.
@@ -258,7 +262,7 @@ impl PackageOps {
             .ok_or_else(|| {
                 PackageOpError::Refused(format!("в фидах opkg нет пакета {PACKAGE_NAME}"))
             })?;
-        let sha256 = check_record(&record, installed).map_err(PackageOpError::Refused)?;
+        let sha256 = check_record(&record, installed)?;
         let url = self.package_url(&record, &sha256)?;
 
         let ipk = Ipk(self.dir.join(IPK));
@@ -400,29 +404,30 @@ impl Drop for Ipk {
 }
 
 /// Годна ли запись для загрузки; возврат — её SHA-256.
-fn check_record(record: &PackageRecord, installed: Option<&str>) -> Result<String, String> {
+fn check_record(record: &PackageRecord, installed: Option<&str>) -> Result<String, PackageOpError> {
+    let refused = |why: String| Err(PackageOpError::Refused(why));
     if !valid_filename(&record.filename) {
-        return Err(format!("недопустимое имя файла пакета {:?}", record.filename));
+        return refused(format!("недопустимое имя файла пакета {:?}", record.filename));
     }
     let version = &record.version;
     if version.is_empty() || version.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
-        return Err("версия пакета пуста или содержит недопустимые символы".to_owned());
+        return refused("версия пакета пуста или содержит недопустимые символы".to_owned());
     }
     if !is_supported(version, MINIMUM_VERSION) {
-        return Err(format!("версия пакета {version} ниже минимальной {MINIMUM_VERSION}"));
+        return refused(format!("версия пакета {version} ниже минимальной {MINIMUM_VERSION}"));
     }
     if let Some(installed) = installed
         && compare_versions(version, installed) != Ordering::Greater
     {
-        return Err(format!("версия {version} не новее установленной {installed}"));
+        return Err(PackageOpError::UpToDate(format!("в репозитории {version}, установлена {installed}")));
     }
     if let Some(size) = record.size.filter(|size| *size > MAX_IPK) {
-        return Err(format!("размер пакета {size} Б больше предела {MAX_IPK} Б"));
+        return refused(format!("размер пакета {size} Б больше предела {MAX_IPK} Б"));
     }
     match &record.sha256 {
-        None => Err("в записи opkg info нет SHA256sum".to_owned()),
+        None => refused("в записи opkg info нет SHA256sum".to_owned()),
         Some(sha256) if !is_sha256(sha256) => {
-            Err("SHA256sum пакета — не 64 шестнадцатеричных знака".to_owned())
+            refused("SHA256sum пакета — не 64 шестнадцатеричных знака".to_owned())
         }
         Some(sha256) => Ok(sha256.clone()),
     }

@@ -76,16 +76,9 @@ async fn uninstall_at_with_budget(
         }
     };
     // Служба, запущенная посреди `opkg install`, встала бы на полураспакованный пакет.
-    match manager.package_ops(None).installing() {
-        Ok(false) => {}
-        Ok(true) => {
-            log::error("opkg ещё ставит пакет FIRC: повторите удаление, когда он закончит");
-            return FAILED;
-        }
-        Err(error) => {
-            log::error(error);
-            return FAILED;
-        }
+    if let Err(failure) = manager.opkg_idle() {
+        log::error(failure.message);
+        return FAILED;
     }
     let deadline = Instant::now() + budget;
     let done = match &by {

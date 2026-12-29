@@ -102,7 +102,7 @@ fn b31_shutdown_cuts_download_but_not_opkg() {
 }
 
 // B31: модуль со всей группой убит посреди `opkg install` — opkg пишет вывод дальше и доделывает
-// установку. Следующий запуск модуля видит его, новой операции не начинает, ждёт конца и убирает ipk.
+// установку. Следующий запуск модуля видит его, ждёт конца и убирает ipk.
 // Модулем служит этот же тест в отдельном процессе.
 #[test]
 fn b31_opkg_outlives_module() {
@@ -132,8 +132,6 @@ fn b31_opkg_outlives_module() {
     let ops = fx.ops();
     let before = calls(&fx);
     assert_eq!((n, ops.installing()), (1, Ok(true)));
-    let e = install(&ops).unwrap_err();
-    assert!(matches!(&e, PackageOpError::Refused(m) if m.contains("opkg ещё ставит")), "{e}");
     let mut ended = ops.install_end().unwrap().expect("opkg ещё идёт");
     assert!(ended.try_recv().is_err());
     assert_eq!((calls(&fx), fx.left()), (before, vec![IPK.to_owned()]));

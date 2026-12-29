@@ -66,21 +66,16 @@ impl Manager {
         let reserve = self.timings.start_cleanup_reserve.min(self.timings.start_budget);
         let ready_deadline = deadline.checked_sub(reserve).unwrap_or(deadline);
         let result = self
-            .recover_pending_start(Some(deadline))
-            .map_err(|error| error.failure)
+            .opkg_idle()
+            .and_then(|()| self.recover_pending_start(Some(deadline)).map_err(|error| error.failure))
             .and_then(|()| {
                 self.reconcile_owned(ready_deadline, deadline, &mut touched)
                     .map(drop)
             });
         if let Err(error) = &result {
-            self.start_failed(&error.message);
+            self.set_last_error(Some(error.message.clone()));
+            log::error(format_args!("приведение FIRC: {}", error.message));
         }
         result
-    }
-
-    /// FIRC на старте модуля не запущен: причина — в журнал и статус (B40).
-    pub fn start_failed(&self, message: &str) {
-        self.set_last_error(Some(message.to_owned()));
-        log::error(format_args!("приведение FIRC: {message}"));
     }
 }

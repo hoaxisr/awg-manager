@@ -100,6 +100,22 @@ impl P {
         self.h.status().await.1
     }
 
+    /// Статус, когда идущая операция кончилась: перечитан по событию, как это делает панель.
+    async fn settled(&self, end: impl FnOnce()) -> Value {
+        let mut events = self.h.rig.hits("POST", "/events");
+        end();
+        awgm_devkit::within("конец операции", async {
+            loop {
+                let v = self.status().await;
+                if v["op"]["busy"] == false {
+                    return v;
+                }
+                events.recv().await.unwrap();
+            }
+        })
+        .await
+    }
+
     fn calls(&self) -> Vec<String> {
         calls(&self.h.rig.d)
     }
@@ -140,6 +156,7 @@ async fn b31_install_takes_and_starts_firc_under_one_lock() {
     let answer = p.sent(INSTALL);
     let busy = json!({"busy": true, "action": "install"});
     opkg.armed().await;
+    assert!(p.h.wait_for_publish("op_started").await);
     assert_eq!(p.status().await["op"], busy);
     p.refused(UPGRADE, 409, "firc.busy").await;
     opkg.open();
@@ -223,8 +240,10 @@ async fn b31_upgrade_stops_fircd_only_for_opkg() {
     is(&v, NEW, "awgm", true);
     assert_eq!((v.get("lastError"), &v["op"]), (None, &json!({"busy": false})));
     assert!(p.flag() && p.h.wait_for_publish("upgrade").await);
-    // Новее в фиде нет.
-    p.refused(UPGRADE, 409, "firc.package_failed").await;
+    // Новее в фиде нет: ответ спросившему, не отказ операции.
+    p.refused(UPGRADE, 409, "firc.up_to_date").await;
+    let v = p.status().await;
+    assert_eq!((v.get("lastError"), &v["op"]), (None, &json!({"busy": false})));
     assert_eq!(p.steps().len(), 5);
     assert_eq!(m.stop().await, exit::OK);
 }
@@ -278,9 +297,7 @@ async fn b31_start_waits_for_opkg_left_by_previous_module() {
             p.refused(path, 409, "firc.busy").await;
         }
         assert!(p.steps().is_empty() && p.calls().is_empty());
-        end(opkg);
-        assert!(p.h.wait_for_publish("package").await);
-        let v = p.status().await;
+        let v = p.settled(|| end(opkg)).await;
         is(&v, "0.10.0-1", "awgm", true);
         assert_eq!(v["op"], json!({"busy": false}));
         assert!(p.flag() && !p.h.rig.d.join(IPK_DIR).join("firc.ipk").exists());
@@ -303,9 +320,7 @@ async fn b31_stop_during_opkg_leaves_it_to_next_start() {
     assert_eq!((st, v["code"].as_str()), (503, Some("unavailable")), "{v}");
     let m = p.h.started().await;
     assert_eq!(p.status().await["op"], json!({"busy": true, "action": "install"}));
-    opkg.open();
-    assert!(p.h.wait_for_publish("package").await);
-    let v = p.status().await;
+    let v = p.settled(|| opkg.open()).await;
     is(&v, NEW, "awgm", false);
     assert_eq!(v.get("lastError"), None, "{v}");
     assert!(p.flag() && p.steps().is_empty());
@@ -319,9 +334,7 @@ async fn b31_failed_install_of_previous_module_is_reported() {
     fs::write(p.h.rig.data(), json!({"schema": 1, "owner": "user", "pending": "install"}).to_string()).unwrap();
     let opkg = left_running(&p.h.rig.d);
     let m = p.h.started().await;
-    end(opkg);
-    assert!(p.h.wait_for_publish("package").await);
-    let v = p.status().await;
+    let v = p.settled(|| end(opkg)).await;
     assert_eq!((&v["owner"], &v["op"]["busy"], &v["op"]["error"]), (&json!("user"), &json!(false), &v["lastError"]));
     assert!(v["lastError"].as_str().unwrap().contains("пакет не поставлен — повторите"), "{v}");
     assert_eq!(p.post(INSTALL).await, (204, Value::Null));

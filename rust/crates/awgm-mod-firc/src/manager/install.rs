@@ -8,6 +8,8 @@ use crate::pkgops::{PackageOpError, PackageOps};
 /// `opkg`, переживший модуль, свой ipk ещё читает (B31).
 const PACKAGE_DIR: &str = "tmp/awgm-firc";
 const OPKG: &str = "opt/bin/opkg";
+/// Обновлять нечего: ответ, а не сбой операции.
+pub const UP_TO_DATE: &str = "firc.up_to_date";
 
 impl Manager {
     /// Пакетные операции под тем же корнем; останавливается модуль — кончаются и они. `fetch` —
@@ -109,6 +111,16 @@ impl Manager {
         }
     }
 
+    /// Отказ, пока `opkg`, переживший прежний процесс модуля, ставит пакет: ни `fircd`, ни отдельную
+    /// службу на полураспакованном не запускать (B31). Дождаться его на старте могло и не выйти.
+    pub(crate) fn opkg_idle(&self) -> Result<(), Failure> {
+        match self.package_ops(None).installing() {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(Failure::new(409, "firc.busy", "opkg ещё ставит пакет FIRC, повторите, когда он закончит")),
+            Err(error) => Err(Failure::internal(error)),
+        }
+    }
+
     /// Чем был занят прежний процесс модуля, оставивший идущий `opkg`: установка пишет маркер.
     pub fn interrupted_action(&self) -> Action {
         if self.pending() == Some(Pending::Install) { Action::Install } else { Action::Upgrade }
@@ -120,6 +132,7 @@ impl From<PackageOpError> for Failure {
         let message = error.to_string();
         match error {
             PackageOpError::Interrupted => Failure::unavailable(message),
+            PackageOpError::UpToDate(_) => Failure::new(409, UP_TO_DATE, message),
             PackageOpError::Refused(_) => Failure::new(409, "firc.package_failed", message),
             _ => Failure::new(502, "firc.package_failed", message),
         }

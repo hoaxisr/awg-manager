@@ -27,7 +27,6 @@ async fn b7_b9_b10_enable_requires_owner_package_and_takes_right_once() {
     assert_eq!(fx.holder.lock().unwrap().as_deref(), Some("firc"));
     assert_eq!(fx.start_pids().len(), 1);
     assert!(fx.manager.snapshot().running());
-    assert!(fx.wait_for_publish("enable").await);
 
     fx.enable().await.expect("повторный enable идемпотентен");
     assert_eq!(fx.start_pids().len(), 1, "второй экземпляр fircd не запускается");
@@ -114,7 +113,6 @@ async fn b8_b25_disable_stops_child_releases_and_frees_right() {
     assert_eq!(fx.args().len(), 2);
     fx.assert_release_arg(1);
     assert!(!fx.s99().iter().any(|l| l.ends_with(" start")), "S99firc не используется");
-    assert!(fx.wait_for_publish("disable").await);
     assert!(fx.crash.try_recv().is_err());
 }
 
@@ -133,7 +131,6 @@ async fn b25_disable_release_failure_keeps_right_and_restores_process() {
     assert!(fx.flag());
     assert!(fx.manager.snapshot().running());
     assert_eq!(fx.start_pids().len(), 2);
-    assert!(fx.wait_for_publish("disable").await);
 }
 
 // B32: disable при владельце-пользователе отказывает, не запуская и не

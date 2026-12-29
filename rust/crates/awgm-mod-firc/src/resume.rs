@@ -9,26 +9,19 @@ use awgm_proto::log;
 /// Готовность модуля чужого `opkg` не ждёт: за его концом следит задача, держащая замок операции.
 /// Звать до `ready`: операций из панели ещё нет.
 pub async fn converge(manager: &Manager, packages: &Arc<PackageOps>, lock: &Arc<OpLock>) {
-    let ended = match packages.install_end() {
-        Ok(None) => return start(manager).await,
-        Ok(Some(ended)) => ended,
-        Err(e) => return manager.start_failed(&e),
-    };
+    // Отказ узнать или ждать — не повод запускать: `converge_on_start` проверит `opkg` ещё раз сам.
+    let Ok(Some(ended)) = packages.install_end() else { return start(manager).await };
     let mut op = lock.begin_owned(manager.interrupted_action()).expect("до ready операций нет");
     log::warn("opkg прежнего запуска модуля ещё ставит пакет FIRC: fircd — после него");
     let (manager, packages) = (manager.clone(), Arc::clone(packages));
     tokio::spawn(async move {
         let _ = ended.await;
-        match packages.install_end() {
-            Ok(None) => start(&manager).await,
-            Ok(Some(_)) => manager.start_failed("opkg ещё ставит пакет FIRC, дождаться его не вышло"),
-            Err(e) => manager.start_failed(&e),
-        }
+        // Его ipk больше никому не нужен.
+        let _ = packages.install_end();
+        start(&manager).await;
         if let Some(error) = manager.snapshot().last_error {
             op.fail(error);
         }
-        // Уходит с концом операции, когда `busy` уже нет.
-        manager.publish_status("package");
     });
 }
 

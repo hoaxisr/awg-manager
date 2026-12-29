@@ -3,7 +3,7 @@
 use super::super::*;
 use super::fixture::*;
 use crate::oplock::Action;
-use crate::test_opkg::{fake_opkg, hook, installs, offer};
+use crate::test_opkg::{calls, end, fake_opkg, hook, installs, left_running, offer};
 use awgm_devkit::assert_reaped;
 use std::fs;
 
@@ -75,4 +75,56 @@ async fn b40_upgrade_crash_restarts_fircd() {
         fx.assert_awgm_running(old);
         assert_reaped(old);
     }
+}
+
+// B31: дождаться `opkg` прежнего модуля не вышло, а он ещё ставит пакет — любая операция и старт отказывают,
+// ничего не тронув: ни `fircd`, ни отдельная служба не запускаются, `--release` не зовётся.
+#[tokio::test]
+async fn b31_nothing_starts_while_opkg_of_previous_module_runs() {
+    for owner in [Owner::Awgm, Owner::User] {
+        let fx = Fx::build("opkg-alive", Some(owner)).await;
+        fx.set_holder(Some("firc").filter(|_| owner == Owner::Awgm));
+        fake_opkg(&fx.d);
+        let opkg = left_running(&fx.d);
+        let fetch = fx.d.join("awgm-fetch");
+        let results = fx
+            .block(move |m| {
+                let op = Arc::new(OpLock::default()).begin_owned(Action::Install).unwrap();
+                let ops = m.package_ops(Some(fetch));
+                [
+                    ("enable", m.enable()),
+                    ("restart", m.restart()),
+                    ("disable", m.disable()),
+                    ("adopt", m.adopt()),
+                    ("return", m.return_to_user()),
+                    ("install", m.install_package(&ops, &op)),
+                    ("upgrade", m.upgrade_package(&ops, &op)),
+                    ("старт", m.converge_on_start()),
+                ]
+            })
+            .await;
+        for (what, result) in results {
+            let e = result.expect_err(what);
+            assert_eq!((e.status, e.code.as_str()), (409, "firc.busy"), "{what}: {e}");
+        }
+        assert!(fx.args().is_empty() && fx.s99().is_empty() && calls(&fx.d).is_empty());
+        assert_eq!((fx.manager.owner(), fx.pending(), fx.flag()), (owner, None, false));
+        assert!(fx.manager.snapshot().last_error.unwrap().contains("opkg ещё ставит"));
+        end(opkg);
+        if owner == Owner::Awgm { fx.enable().await } else { fx.adopt().await }.unwrap();
+        assert!(fx.manager.snapshot().running());
+    }
+}
+
+// B31: не узнать, идёт ли `opkg`, — тоже отказ: `fircd` вслепую не запускается.
+#[tokio::test]
+async fn b31_unreadable_opkg_lock_refuses() {
+    let fx = Fx::new("opkg-unknown").await;
+    let dir = fx.root.join("tmp/awgm-firc");
+    fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    fs::write(&dir, "").unwrap();
+    assert_eq!(fx.adopt().await.unwrap_err().status, 500);
+    assert!(fx.args().is_empty());
+    fs::remove_file(&dir).unwrap();
+    fx.adopt().await.unwrap();
 }

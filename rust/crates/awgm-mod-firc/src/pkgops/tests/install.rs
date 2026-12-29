@@ -63,8 +63,8 @@ fn b31_state_and_version_refusals() {
     for (installed, offered, why) in [
         (None, "0.9.3-1", "ниже минимальной 0.10.0"),
         (Some("0.9.1-1"), "0.9.3-1", "ниже минимальной 0.10.0"),
-        (Some(VERSION), VERSION, "не новее установленной"),
-        (Some("0.10.1-1"), VERSION, "не новее установленной"),
+        (Some(VERSION), VERSION, "в репозитории 0.10.0-1, установлена 0.10.0-1"),
+        (Some("0.10.1-1"), VERSION, "в репозитории 0.10.0-1, установлена 0.10.1-1"),
     ] {
         let fx = Fx::new("version");
         publish(&fx, &entry(offered, FILENAME, SHA, 5));
@@ -112,6 +112,17 @@ fn b31_update_failure_goes_on_and_explains_next_refusal() {
     assert_eq!(e, PackageOpError::Info("код 4; до этого не удался opkg update: код 3".into()));
     fs::remove_file(fx.d.join("root/opt/bin/opkg")).unwrap();
     assert!(matches!(fx.install(), Err(PackageOpError::Update(_))));
+}
+
+// B31: «новее нет» — свой ответ, но не по спискам, которые обновить не вышло.
+#[test]
+fn b31_up_to_date_needs_fresh_lists() {
+    let fx = Fx::new("latest");
+    fx.install_control(VERSION);
+    let (ops, op) = (fx.ops(), op());
+    assert!(matches!(ops.prepare_upgrade(&op), Err(PackageOpError::UpToDate(_))));
+    hook(&fx, "update", "echo причина >&2; exit 1");
+    assert!(matches!(ops.prepare_upgrade(&op), Err(PackageOpError::Refused(m)) if m.ends_with("до этого не удался opkg update: причина")));
 }
 
 // B31: коды загрузчика различимы, его stderr — в тексте, ход из stdout — нет. Недокачанное

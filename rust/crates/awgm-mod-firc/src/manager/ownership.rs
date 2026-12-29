@@ -86,15 +86,13 @@ impl Manager {
     /// Вернуть FIRC пользователю (B36): остановить дочерний `fircd`, снять
     /// метку, записать владельца и запустить `S99firc start`.
     pub fn return_to_user(&self) -> Result<(), Failure> {
-        let _active = self.enter()?;
-        let mut touched = false;
-        if matches!(self.pending(), Some(Pending::Adopt | Pending::AdoptStarted))
-            && let Err(error) = self.settle_pending(&mut touched)
-        {
-            return self.finish_operation("return", Err(error.failure), touched);
-        }
-        let result = self.return_inner(&mut touched);
-        self.finish_operation("return", result, touched)
+        self.operation("return", |touched| {
+            // Прерванный возврат доводит `return_inner`.
+            if matches!(self.pending(), Some(Pending::Adopt | Pending::AdoptStarted)) {
+                self.settle_pending(touched).map_err(|error| error.failure)?;
+            }
+            self.return_inner(touched)
+        })
     }
 
     fn return_inner(&self, touched: &mut bool) -> Result<(), Failure> {

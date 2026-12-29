@@ -21,6 +21,24 @@ pub enum Action {
     Return,
 }
 
+impl Action {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Install => "install",
+            Self::Upgrade => "upgrade",
+            Self::Uninstall => "uninstall",
+            Self::Enable => "enable",
+            Self::Disable => "disable",
+            Self::Restart => "restart",
+            Self::Adopt => "adopt",
+            Self::Return => "return",
+        }
+    }
+}
+
+/// Причина события о начале операции; у события о конце — её имя.
+const STARTED: &str = "op_started";
+
 /// Наблюдаемое состояние операции; читается, не дожидаясь её конца.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,13 +51,12 @@ pub struct OpStatus {
     pub error: Option<String>,
 }
 
-type Publisher = Arc<dyn Fn(&str, &str) + Send + Sync>;
+type Publisher = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Один на модуль: все изменяющие операции берут его, а не заводят свой.
 #[derive(Default)]
 pub struct OpLock {
     status: Mutex<OpStatus>,
-    deferred: Mutex<Vec<(String, String)>>,
     publisher: Mutex<Option<Publisher>>,
 }
 
@@ -68,19 +85,12 @@ impl OpLock {
         *self.publisher.lock().unwrap_or_else(PoisonError::into_inner) = Some(publisher);
     }
 
-    /// Публикует инвалидацию сразу, а во время идущей операции откладывает до её конца:
-    /// иначе панель прочла бы `op.busy: true` и второго события уже не было бы.
-    pub(crate) fn publish_status(&self, resource: &str, reason: &str) {
-        let status = self.lock();
-        if status.busy {
-            self.deferred
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((resource.to_owned(), reason.to_owned()));
-            return;
+    /// Состояние сменилось само. Во время операции отдельного события нет: о её конце оно уходит
+    /// всегда, уже без `busy`.
+    pub(crate) fn publish_status(&self, reason: &str) {
+        if !self.status().busy {
+            self.emit(reason);
         }
-        drop(status);
-        self.emit(resource, reason);
     }
 
     fn try_mark_busy(&self, action: Action) -> bool {
@@ -93,36 +103,28 @@ impl OpLock {
             action: Some(action),
             error: None,
         };
+        drop(status);
+        self.emit(STARTED);
         true
     }
 
     fn release(&self, error: Option<String>) {
         let mut status = self.lock();
-        *status = OpStatus {
-            busy: false,
-            action: None,
-            error,
-        };
-        let deferred = std::mem::take(
-            &mut *self
-                .deferred
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        let done = std::mem::replace(&mut *status, OpStatus { error, ..OpStatus::default() });
         drop(status);
-        for (resource, reason) in deferred {
-            self.emit(&resource, &reason);
+        if let Some(action) = done.action {
+            self.emit(action.as_str());
         }
     }
 
-    fn emit(&self, resource: &str, reason: &str) {
+    fn emit(&self, reason: &str) {
         let publisher = self
             .publisher
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(publisher) = publisher {
-            publisher(resource, reason);
+            publisher(reason);
         }
     }
 
@@ -199,31 +201,31 @@ mod tests {
         assert_eq!(lock.status(), OpStatus::default());
     }
 
-    // B40: инвалидация во время операции ждёт её конца и видит уже `busy: false`.
+    // B18, B40: о начале — уже с `busy`, о конце — уже без него и с отказом операции; посреди неё отдельных
+    // событий нет, отказ «занято» событий не шлёт.
     #[test]
-    fn b40_status_invalidation_waits_for_guard_release() {
+    fn b40_operation_is_announced_at_both_ends() {
         let lock = Arc::new(OpLock::default());
         let seen = Arc::new(StdMutex::new(Vec::new()));
         let s = Arc::clone(&seen);
         let l = Arc::clone(&lock);
-        lock.set_publisher(Arc::new(move |resource, reason| {
-            s.lock().unwrap().push((resource.to_owned(), reason.to_owned(), l.status().busy));
+        lock.set_publisher(Arc::new(move |reason| {
+            let status = l.status();
+            s.lock().unwrap().push((reason.to_owned(), status.busy, status.error));
         }));
-        lock.publish_status("firc.status", "outside");
-        assert_eq!(*seen.lock().unwrap(), [("firc.status".to_owned(), "outside".to_owned(), false)]);
-
+        lock.publish_status("outside");
         let mut guard = lock.begin_owned(Action::Adopt).expect("замок свободен");
-        lock.publish_status("firc.status", "adopt");
-        assert_eq!(seen.lock().unwrap().len(), 1, "во время операции событие отложено");
+        lock.publish_status("exit");
+        assert!(lock.begin_owned(Action::Enable).is_none());
         guard.fail("отказ".to_owned());
         drop(guard);
         assert_eq!(
             *seen.lock().unwrap(),
             [
-                ("firc.status".to_owned(), "outside".to_owned(), false),
-                ("firc.status".to_owned(), "adopt".to_owned(), false),
+                ("outside".to_owned(), false, None),
+                ("op_started".to_owned(), true, None),
+                ("adopt".to_owned(), false, Some("отказ".to_owned())),
             ]
         );
-        assert_eq!(lock.status().error.as_deref(), Some("отказ"));
     }
 }

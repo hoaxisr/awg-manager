@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use awgm_mod_firc::{
-    Action, Failure, MINIMUM_VERSION, Manager, OpLock, OwnedOpGuard, PackageInfo, PackageOps, UnsupportedReason,
+    Action, Failure, MINIMUM_VERSION, Manager, OpLock, OwnedOpGuard, PackageInfo, PackageOps, UP_TO_DATE, UnsupportedReason,
     detect,
 };
 use awgm_mod_firc::proxy::Proxy;
@@ -132,10 +132,12 @@ pub async fn operation(
     let result = tokio::task::spawn_blocking(move || {
         let mut guard = guard;
         let result = run(&manager, &guard);
-        if let Err(error) = &result {
+        // Обновлять нечего — ответ тому, кто спросил, а не отказ операции для всех.
+        if let Err(error) = result.as_ref()
+            && error.code != UP_TO_DATE
+        {
             guard.fail(error.to_string());
         }
-        // Инвалидации, отложенные менеджером, уходят здесь, уже с busy=false.
         drop(guard);
         result
     })

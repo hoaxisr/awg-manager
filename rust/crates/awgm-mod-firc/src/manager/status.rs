@@ -21,10 +21,9 @@ impl Manager {
         self.lock_state().snapshot.running()
     }
 
-    /// Опубликовать инвалидацию `firc.status` (её же публикуют операции).
-    /// Во время изменяющей операции событие уходит после освобождения `OpLock`.
-    pub fn publish_status(&self, reason: &str) {
-        self.lock.publish_status(RESOURCE_STATUS, reason);
+    /// Состояние сменилось само, не операцией: о своих началах и концах говорит `OpLock`.
+    pub(super) fn publish_status(&self, reason: &str) {
+        self.lock.publish_status(reason);
     }
 
     /// Наличие метки `disabled` (B32).
@@ -86,23 +85,32 @@ impl Manager {
         self.lock_state().snapshot.last_error = error;
     }
 
-    /// Изменяющая операция: незавершённая смена владельца разрешается раньше, итог — в статус и
-    /// журнал. `run` ставит `touched`, как только что-то изменил.
+    /// [`Manager::operation`], до которой доведена незавершённая смена владельца.
     pub(super) fn run_operation(
+        &self,
+        reason: &str,
+        run: impl FnOnce(&mut bool) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        self.operation(reason, |touched| {
+            self.settle_pending(touched).map_err(|error| error.failure)?;
+            run(touched)
+        })
+    }
+
+    /// Изменяющая операция: пока ставит пакет `opkg` прежнего запуска модуля — отказ, итог — в статус и
+    /// журнал. `run` ставит `touched`, как только что-то изменил.
+    pub(super) fn operation(
         &self,
         reason: &str,
         run: impl FnOnce(&mut bool) -> Result<(), Failure>,
     ) -> Result<(), Failure> {
         let _active = self.enter()?;
         let mut touched = false;
-        let result = match self.settle_pending(&mut touched) {
-            Ok(()) => run(&mut touched),
-            Err(error) => Err(error.failure),
-        };
+        let result = self.opkg_idle().and_then(|()| run(&mut touched));
         self.finish_operation(reason, result, touched)
     }
 
-    pub(super) fn finish_operation(
+    fn finish_operation(
         &self,
         reason: &str,
         result: Result<(), Failure>,
@@ -111,16 +119,14 @@ impl Manager {
         match &result {
             Ok(()) => {
                 self.set_last_error(None);
-                self.publish_status(reason);
             }
             Err(failure) => {
                 // Чистый отказ до любых действий не меняет ни lastError, ни
-                // наблюдаемое состояние и не шлёт инвалидацию (B40); штатный
+                // наблюдаемое состояние (B40); штатный
                 // пользовательский отказ — W, реальная ошибка без действий — E.
                 if touched {
                     log::error(format_args!("{reason}: {}", failure.message));
                     self.set_last_error(Some(failure.message.clone()));
-                    self.publish_status(reason);
                 } else if failure.status >= 500 {
                     log::error(format_args!("{reason}: {}", failure.message));
                 } else {

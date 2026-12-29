@@ -74,7 +74,6 @@ async fn b40_clear_marker_write_failure_is_reported_and_marker_kept() {
         fx.manager.snapshot().last_error.as_deref(),
         Some(error.message.as_str())
     );
-    assert!(fx.wait_for_publish("return").await);
     fx.block(|m| m.converge_on_start()).await.unwrap();
     assert_eq!(fx.pending(), None);
     assert_eq!(fx.manager.owner(), Owner::User);
