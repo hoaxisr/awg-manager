@@ -2391,6 +2391,9 @@
 	"m_firc_set_leave": "The settings are not saved.",
 	"m_proxy_ms": "{ms} ms",
 	"m_proxy_mbps": "{mbps} Mbit/s",
+	"m_proxy_latency_good": "fast",
+	"m_proxy_latency_slow": "slow",
+	"m_proxy_latency_bad": "very slow",
 	"m_proxy_reserve": [
 		{
 			"declarations": [
@@ -2472,7 +2475,6 @@
 	"m_firc_proxy_delete_title": "Delete “{name}”?",
 	"m_firc_proxy_delete_text": "The proxy and its addresses are removed for good.",
 	"m_firc_proxy_delete_used": "Groups use it: {groups}. The proxy and its addresses are removed for good.",
-	"m_firc_later": "This part is not ready yet.",
 	"m_firc_jr_off": "Routing is off. The journal is shown when it is on.",
 	"m_firc_jr_view": "Journal view",
 	"m_firc_jr_view_dns": "Site requests",

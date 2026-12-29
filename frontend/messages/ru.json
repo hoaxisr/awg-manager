@@ -2455,6 +2455,9 @@
 	"m_firc_set_leave": "Настройки не сохранены.",
 	"m_proxy_ms": "{ms} мс",
 	"m_proxy_mbps": "{mbps} Мбит/с",
+	"m_proxy_latency_good": "быстрый ответ",
+	"m_proxy_latency_slow": "медленный ответ",
+	"m_proxy_latency_bad": "очень медленный ответ",
 	"m_proxy_reserve": [
 		{
 			"declarations": [
@@ -2542,7 +2545,6 @@
 	"m_firc_proxy_delete_title": "Удалить «{name}»?",
 	"m_firc_proxy_delete_text": "Прокси и его адреса удалятся без возврата.",
 	"m_firc_proxy_delete_used": "Им пользуются группы: {groups}. Прокси и его адреса удалятся без возврата.",
-	"m_firc_later": "Эта часть ещё не готова.",
 	"m_firc_jr_off": "Маршрутизация выключена. Журнал виден, когда она включена.",
 	"m_firc_jr_view": "Вид журнала",
 	"m_firc_jr_view_dns": "Запросы сайтов",
