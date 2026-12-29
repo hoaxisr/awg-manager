@@ -80,7 +80,7 @@
 	{#if refusal}<Notice tone="error" details={refusal.details}>{refusal.text}</Notice>{/if}
 	{#if ordered.length}
 		<p class="kv-muted">{store.order ? m.m_firc_own_order() : m.m_firc_own_order_auto()}</p>
-		<div bind:this={rows}>
+		<div class="ordered" bind:this={rows}>
 			{#each items as name, i (name ?? '')}
 				{#if name === null}
 					<p class="builtin">{m.m_firc_own_builtin_here()}</p>
@@ -114,6 +114,18 @@
 />
 
 <style>
+	/* Телефон: стрелки и действия — строкой под текстом, иначе от него остаётся узкий столбик. */
+	@media (max-width: 760px) {
+		.ordered :global(.row) {
+			flex-wrap: wrap;
+			row-gap: 4px;
+		}
+
+		.ordered :global(.row > .text) {
+			flex-basis: 100%;
+		}
+	}
+
 	.builtin {
 		margin: 0;
 		padding: 9px 0;
