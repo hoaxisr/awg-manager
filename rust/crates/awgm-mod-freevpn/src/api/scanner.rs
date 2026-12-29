@@ -13,7 +13,7 @@ use crate::get_warp::{GetWarpRequest, GetWarpStatus};
 use crate::scanner::{
     FindJunkApplyRequest, FindJunkRequest, FindJunkStatus, ScanRequest, ScanStatus,
 };
-use crate::secret_body::secret_body;
+use awgm_proto::body::secret as secret_body;
 use crate::warp::AwgParams;
 use super::{require_ready, parse_optional_body, unix_now, salt_now};
 use super::st::St;

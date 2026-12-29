@@ -389,3 +389,49 @@ async fn b40_uninstall_release_timeout_respects_hook_budget() {
 
 #[path = "uninstall_replaced_tests.rs"]
 mod replaced;
+
+// B31, B41: установку, прерванную вместе с модулем, хук доводит до конца: встал пакет — он возвращён
+// пользователю, при замене движка — остаётся у AWGM выключенным; не встал — метки и записи нет.
+#[tokio::test]
+async fn b41_uninstall_settles_interrupted_install() {
+    let fx = Fx::new("un-install", Owner::User, Some(Pending::Install)).await;
+    crate::system::set_disabled(&fx.root).unwrap();
+    fx.default_s99(true);
+    fx.run_user_ok("пакет встал").await;
+    assert!(!fx.flag());
+    assert_eq!(fs::read_to_string(&fx.s99).unwrap(), "restart\n");
+
+    let fx = Fx::new("un-install-none", Owner::User, Some(Pending::Install)).await;
+    crate::system::set_disabled(&fx.root).unwrap();
+    fx.default_s99(true);
+    fx.remove_package();
+    fx.run_user_ok("пакета нет").await;
+    assert!(!fx.flag() && !fx.s99.exists());
+
+    for (package, owner) in [(true, "awgm"), (false, "user")] {
+        let mut fx = Fx::new("un-install-by", Owner::User, Some(Pending::Install)).await;
+        fx.env.insert(REPLACED_BY, "shoes".into());
+        crate::system::set_disabled(&fx.root).unwrap();
+        fx.default_s99(true);
+        if !package {
+            fx.remove_package();
+        }
+        assert_eq!(fx.run().await, exit::OK);
+        assert_eq!((fx.raw(), fx.flag()), (json!({"schema": 1, "owner": owner}), package));
+        assert!(!fx.s99.exists());
+    }
+}
+
+// B31, B41: `opkg` ещё ставит пакет — хук отказывает, ничего не меняя; закончил — удаляется.
+#[tokio::test]
+async fn b41_uninstall_refuses_while_opkg_runs() {
+    let fx = Fx::new("un-opkg", Owner::Awgm, None).await;
+    crate::system::set_disabled(&fx.root).unwrap();
+    fx.default_s99(true);
+    let opkg = crate::test_opkg::left_running(&fx.d);
+    assert_eq!(fx.run().await, FAILED);
+    assert_eq!((fx.raw(), fx.flag()), (json!({"schema": 1, "owner": "awgm"}), true));
+    assert!(!fx.s99.exists() && fx.fake.requests().is_empty());
+    crate::test_opkg::end(opkg);
+    fx.run_user_ok("opkg закончил").await;
+}

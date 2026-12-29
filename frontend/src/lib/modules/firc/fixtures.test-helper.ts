@@ -1,5 +1,14 @@
+import { tick } from 'svelte';
+import { beforeEach, vi, type Mock } from 'vitest';
 import type { FircStatus } from './api';
-import type { Group, GroupList, Rule } from './groupTypes';
+import type { AutolistState, Candidate } from './autolistApi';
+import type { Group, GroupList, Iface, Rule } from './groupTypes';
+import type { SettingsRes } from './settingsApi';
+
+/** Дать отработать ответам подменённых запросов. */
+export async function flush() {
+	for (let i = 0; i < 30; i++) await tick();
+}
 
 export function fircStatus(over: Partial<FircStatus> = {}): FircStatus {
 	return { state: 'ready', version: '0.11.0-1', minVersion: '0.10.0', owner: 'awgm', running: true, op: { busy: false }, ...over };
@@ -21,3 +30,59 @@ export const list = (id: string, over: Partial<GroupList> = {}): GroupList => ({
 	sync: { state: 'idle' },
 	...over,
 });
+
+export function candidate(domain: string, over: Partial<Candidate> = {}): Candidate {
+	return { domain, host: domain, why: 'reset', fails: 3, clients: ['10.0.0.2'], lastAt: 1_793_000_000, state: 'candidate', ...over };
+}
+
+export function autolistState(over: Partial<AutolistState> = {}): AutolistState {
+	return {
+		enabled: true,
+		running: true,
+		failuresDay: 0,
+		addedHour: 0,
+		checking: false,
+		candidates: [],
+		addresses: [],
+		probes: { usedHour: 0, results: [] },
+		...over,
+	};
+}
+
+/** `fircd` для закладки «Настройки», заново перед каждым тестом: чтения отдают `now`, запись удаётся. */
+export function settingsServer(h: { get: Mock; put: Mock }, interfaces: Iface[] = []) {
+	const server = { now: settingsRes() };
+	beforeEach(() => {
+		vi.resetAllMocks();
+		server.now = settingsRes();
+		h.get.mockImplementation(async (path: string) => (path === '/system/settings' ? server.now : { interfaces }));
+		h.put.mockResolvedValue({ pendingRestart: ['app.link'] });
+	});
+	return server;
+}
+
+export function settingsRes(over: Partial<SettingsRes['settings']> = {}, pendingRestart: string[] = []): SettingsRes {
+	return {
+		settings: {
+			'app.link': ['br0'],
+			'app.check.url': 'http://check.test/204',
+			'app.check.interval': 30,
+			'app.check.timeout': 5,
+			'app.dnsProxy.disableStats': false,
+			'app.dnsProxy.upstream.address': '127.0.0.1',
+			'app.dnsProxy.upstream.port': 53,
+			'app.dnsProxy.disableRemap53': false,
+			'app.dnsProxy.disableDropAAAA': true,
+			'app.autolist.failThreshold': 3,
+			'app.autolist.failTime': 60,
+			'app.autolist.exclude': ['a.test', 'b.test'],
+			'app.autolist.recheck': false,
+			'app.autolist.recheckInterval': 21600,
+			'app.addressPool.v4.pool': '198.18.0.0/15',
+			'app.httpWeb.host.port': 8080,
+			...over,
+		},
+		classes: { 'app.link': 'restart', 'app.dnsProxy.disableRemap53': 'restart', 'app.check.url': 'live' },
+		pendingRestart,
+	};
+}

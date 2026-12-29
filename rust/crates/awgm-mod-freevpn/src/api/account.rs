@@ -15,7 +15,7 @@ use crate::data::same_account_identity;
 use crate::error::FreeVpnError;
 use crate::fetch::FetchRoute;
 use crate::runtime::SnapshotDir;
-use crate::secret_body::secret_body;
+use awgm_proto::body::secret as secret_body;
 use crate::warp::{self, PublicWarpAccount, RegisterRequest};
 use crate::warp_http::{self, RegisterParams};
 use super::{require_ready, parse_optional_body, unix_now, parse_optional_route, effective_warp_route};

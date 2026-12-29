@@ -54,8 +54,15 @@ impl H {
     /// more by an event. The convergence of the change is not taken for one of
     /// an event: that would be left over.
     pub(super) async fn saved(&self, model: &Value) {
+        self.changed_by("PUT", "model", model).await;
+    }
+
+    /// [`H::saved`] for any request that changes the data.
+    pub(super) async fn changed_by(&self, method: &str, path: &str, body: &Value) {
         let mut seen = self.hits("GET", "/exclusive");
-        assert_eq!(self.put_model(model).await.0, 204);
+        let path = format!("/api/m/shoes/{path}");
+        let (status, answer) = self.call(method, &path, &body.to_string()).await;
+        assert!((200..300).contains(&status), "{path}: {status} {answer}");
         within("a convergence", seen.recv())
             .await
             .expect("a convergence");
@@ -66,6 +73,20 @@ impl H {
     /// read of the status after shoes said that it is through. No event.
     pub(super) async fn reloaded(&mut self, model: &Value) -> Value {
         assert_eq!(self.put_model(model).await.0, 204);
+        self.read_after_reload().await
+    }
+
+    /// The end of the reload shoes was in: its line, and the module's read of
+    /// the status.
+    pub(super) async fn hup_read(&mut self) {
+        while self.controller.try_recv().is_ok() {}
+        self.signal(libc::SIGHUP);
+        self.asked("GET /configs").await;
+        self.heard().await;
+    }
+
+    /// The state once the module has read the outcome of a reload.
+    pub(super) async fn read_after_reload(&mut self) -> Value {
         self.asked("GET /configs").await;
         self.asked("GET /configs").await;
         self.heard().await;
@@ -282,7 +303,7 @@ async fn b46_an_older_refusal_does_not_replace_a_failed_check() {
 
 /// The convergences from now on get no tunnels from the core while `down` is
 /// set. The check of a model that is saved gets them.
-fn tunnels_down(h: &H) -> Arc<std::sync::atomic::AtomicBool> {
+pub(super) fn tunnels_down(h: &H) -> Arc<std::sync::atomic::AtomicBool> {
     let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let (f, d) = (h.fake.clone(), Arc::clone(&down));
     h.fake.on("GET", "/exclusive", move |_| {
@@ -350,10 +371,7 @@ async fn b45_an_older_outcome_does_not_hide_why_a_model_was_not_sent() {
             std::fs::write(h.path("reject"), REJECTED).expect("written");
         }
         std::fs::remove_file(h.path("waits")).expect("removed");
-        while h.controller.try_recv().is_ok() {}
-        h.signal(libc::SIGHUP);
-        h.asked("GET /configs").await;
-        h.heard().await;
+        h.hup_read().await;
         let state = h.get("state").await.1;
         assert_eq!(state["lastError"]["code"], "shoes.core", "{refused}");
         // The outcome was read: the live file is the accepted one.

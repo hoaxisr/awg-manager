@@ -22,7 +22,7 @@ export interface Rule {
 	strategy?: RuleStrategy;
 	/** Почему закреплённый способ сейчас не играет — словами `fircd`. */
 	strategyError?: string;
-	/** Правило добавил сам `fircd`: сайт, который не открывался. */
+	/** Добавлено поиском «Не открываются»: имя, для которого. */
 	autolist?: string;
 }
 
@@ -134,6 +134,7 @@ export interface TunnelState {
 export interface Host {
 	name: string;
 	ip: string;
+	ip6?: string[];
 	mac: string;
 	active: boolean;
 }
@@ -141,7 +142,7 @@ export interface Host {
 export interface Hosts {
 	hosts: Host[];
 	/** Клиенты WireGuard с именем. */
-	peers?: { ip: string; name: string }[];
+	peers?: Pick<Host, 'name' | 'ip' | 'ip6'>[];
 }
 
 export interface Policy {

@@ -1,10 +1,9 @@
-<!-- Карточка страницы группы: заголовок с кнопкой и, если дело в ней, — чего не принял fircd. -->
+<!-- Карточка страниц firc: заголовок с кнопкой и, если дело в ней, — чего не принял fircd. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import type { CardId } from './groupProblems';
 
 	interface Props {
-		id: CardId;
+		id: string;
 		title: string;
 		/** Пояснение под заголовком. */
 		desc?: string;

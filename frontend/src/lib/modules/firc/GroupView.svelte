@@ -19,13 +19,14 @@
 	import { headOf } from './groupHead';
 	import { fieldCard, fieldRule, problemsOf, type CardId } from './groupProblems';
 	import type { GroupsStore } from './groups.svelte';
-	import { getSettings, listHosts, listPolicies, moveUp, postGroup } from './groupsApi';
+	import { listHosts, listPolicies, moveUp, postGroup } from './groupsApi';
 	import type { Group, GroupList } from './groupTypes';
 	import ListsCard from './ListsCard.svelte';
 	import { iconsOf } from './listIcons';
 	import { overlapsOf } from './overlap';
 	import OwnRulesCard from './OwnRulesCard.svelte';
 	import ServiceCheckCard from './ServiceCheckCard.svelte';
+	import { getSettings } from './settingsApi';
 	import TargetCard from './TargetCard.svelte';
 	import { kindOf, tunnelsOf } from './targetChoice';
 
@@ -57,7 +58,7 @@
 	const kind = $derived(group && kindOf(group));
 	/** Часы роутера на момент чтения: без опроса «4 минуты» само не растёт. */
 	const now = $derived.by(() => (store.groups ? serverNow() : 0));
-	const interval = $derived(settings.data?.['app.check.serviceInterval']);
+	const interval = $derived(settings.data?.settings['app.check.serviceInterval']);
 	const overlaps = $derived(group && store.groups ? overlapsOf(store.groups.map((g) => (g.id === id ? group : g)), id) : new Map());
 	const desync = $derived(group ? tunnelsOf(group).some((t) => store.tunnels.some((x) => x.device === t && x.desync)) : false);
 
@@ -164,7 +165,7 @@
 				{overlaps}
 				{desync}
 				{readonly}
-				toggling={draft.toggling}
+				toggling={store.pending}
 				problem={problemAt('rules')}
 				onedit={draft.edit}
 				ontoggle={(rule, on) => void draft.toggleRule(rule, on)}
@@ -203,7 +204,7 @@
 	<SaveBar
 		dirty={draft.dirty}
 		saving={draft.saving}
-		disabled={draft.conflict || problems.length > 0 || draft.toggling.size > 0}
+		disabled={draft.conflict || problems.length > 0 || store.pending.size > 0}
 		onsave={() => void save()}
 		oncancel={draft.cancel}
 	>

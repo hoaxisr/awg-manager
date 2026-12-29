@@ -6,7 +6,7 @@
 	import type { FircStatus } from './api';
 	import type { BarView } from './statusView';
 
-	export type BarAction = 'enable' | 'disable' | 'restart' | 'save' | 'load' | 'giveBack';
+	export type BarAction = 'enable' | 'disable' | 'restart' | 'upgrade' | 'save' | 'load' | 'giveBack';
 
 	interface Props {
 		status: FircStatus;
@@ -37,6 +37,7 @@
 			{#snippet menu(close: () => void)}
 				{#if !view.readonly}
 					<RowMenuItem {close} disabled={busy || !restartable} onclick={() => onaction('restart')}>{m.m_firc_restart()}</RowMenuItem>
+					<RowMenuItem {close} disabled={busy} onclick={() => onaction('upgrade')}>{m.m_firc_upgrade()}</RowMenuItem>
 				{/if}
 				<RowMenuItem {close} title={m.m_firc_save_groups_hint()} onclick={() => onaction('save')}>
 					{m.m_firc_save_groups()}

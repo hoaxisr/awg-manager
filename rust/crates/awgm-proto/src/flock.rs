@@ -49,7 +49,7 @@ fn gone(fd: RawFd) -> std::io::Result<()> {
 /// Pid живого держателя замка. Номер вне 2.. (замок другого рода
 /// или из чужого пространства pid) — держатель есть, но слать ему сигнал нельзя. Файла нет —
 /// нет и держателя; любой другой отказ о держателе ничего не говорит.
-pub(crate) fn holder(path: &Path) -> std::io::Result<Option<i32>> {
+pub fn holder(path: &Path) -> std::io::Result<Option<i32>> {
     let f = match File::open(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         f => f?,
@@ -62,7 +62,7 @@ pub(crate) fn holder(path: &Path) -> std::io::Result<Option<i32>> {
 /// открывается до возврата, а не в потоке: позже по этому пути может лежать замок уже нового
 /// процесса. Ждёт отдельный поток, а не `spawn_blocking`: неубиваемый процесс не должен держать
 /// выход рантайма.
-pub(crate) fn released(path: &Path) -> std::io::Result<oneshot::Receiver<()>> {
+pub fn released(path: &Path) -> std::io::Result<oneshot::Receiver<()>> {
     let (tx, rx) = oneshot::channel();
     let f = OpenOptions::new().read(true).write(true).open(path)?;
     std::thread::Builder::new().spawn(move || {
@@ -77,7 +77,7 @@ pub(crate) fn released(path: &Path) -> std::io::Result<oneshot::Receiver<()>> {
 /// Замок этого процесса — до смерти или закрытия возвращённого файла; `None` — держит другой. Файл
 /// не удаляется: у двух взявших разом он один, и замок получит один. `HELD` ждут: с `CLAIM` в руках мешать
 /// может только `released`, а он отпускает сразу.
-pub(crate) fn take(path: &Path) -> std::io::Result<Option<File>> {
+pub fn take(path: &Path) -> std::io::Result<Option<File>> {
     let f = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(path)?;
     match fcntl_lock(f.as_raw_fd(), libc::F_SETLK, libc::F_WRLCK, CLAIM) {
         Ok(_) => wait(f.as_raw_fd(), libc::F_WRLCK).map(|()| Some(f)),
@@ -91,7 +91,7 @@ pub(crate) fn take(path: &Path) -> std::io::Result<Option<File>> {
 /// унаследует дескриптор, и его закрытие в `exec` сняло бы замок, будь файл тем же. Между
 /// `fork` и `exec` — только системные вызовы и запись чисел в буфер на стеке, без аллокаций и
 /// замков.
-pub(crate) fn hold(path: &Path) -> std::io::Result<impl FnMut() -> std::io::Result<()> + Send + Sync + 'static> {
+pub fn hold(path: &Path) -> std::io::Result<impl FnMut() -> std::io::Result<()> + Send + Sync + 'static> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
         _ => {}

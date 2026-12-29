@@ -52,4 +52,3 @@ export const tunnelStates = () => v1.get<{ tunnels: TunnelState[] }>('/tunnels/s
 export const listHosts = () => v1.get<Hosts>('/system/hosts');
 export const listPolicies = () => v1.get<{ policies: Policy[] }>('/system/policies').then((r) => r.policies);
 export const listStrategies = () => v1.get<{ strategies: StrategyRow[] }>('/strategies').then((r) => r.strategies);
-export const getSettings = () => v1.get<{ settings: Record<string, unknown> }>('/system/settings').then((r) => r.settings);

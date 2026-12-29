@@ -65,69 +65,21 @@ async fn b40_not_enabled_refusal_is_not_error_log() {
     );
     assert_eq!(*fx.holder.lock().unwrap(), Some("shoes".to_owned()));
     assert_eq!(fx.manager.snapshot().last_error, None);
-    assert!(fx.publish_reasons().is_empty());
 }
 
-// B40/B33: OwnedOpGuard можно отпустить в асинхронной задаче: публикация не
-// паникует через block_on, все отложенные события доставляются по порядку уже
-// с busy=false и сохранённым op.error.
+// B40/B33: OwnedOpGuard можно отпустить в асинхронной задаче: публикация не паникует через block_on,
+// события о начале и конце доходят до ядра по порядку, конец — уже с busy=false и op.error.
 #[tokio::test]
-async fn b40_owned_guard_drop_in_async_task_publishes_deferred_events() {
+async fn b40_owned_guard_drop_in_async_task_publishes_both_ends() {
     let fx = Fx::new("async-drop-publish").await;
     let lock = fx.manager.op_lock();
-    let (tx, mut rx) =
-        tokio::sync::mpsc::unbounded_channel::<(String, bool, Option<String>)>();
-    let seen_lock = std::sync::Arc::clone(&lock);
-    fx.fake.on("POST", "/events", move |r| {
-        if r.body["resource"] == RESOURCE_STATUS {
-            let status = seen_lock.status();
-            let _ = tx.send((
-                r.body["reason"].as_str().unwrap_or_default().to_owned(),
-                status.busy,
-                status.error,
-            ));
-        }
-    });
-    let mut guard = lock.begin_owned(crate::Action::Adopt).expect("замок свободен");
-    fx.manager.publish_status("owner");
-    fx.manager.publish_status("adopt");
+    let mut events = fx.fake_status_events();
+    let mut guard = lock.begin_owned(Action::Adopt).expect("замок свободен");
+    let started = awgm_devkit::within("начало", events.recv()).await.unwrap();
+    assert_eq!(started, ("op_started".to_owned(), crate::OpStatus { busy: true, action: Some(Action::Adopt), error: None }));
+    fx.manager.publish_status("exit");
     guard.fail("отказ операции".to_owned());
-    tokio::spawn(async move { drop(guard); }).await.unwrap();
-    let final_status = crate::OpStatus {
-        busy: false,
-        action: None,
-        error: Some("отказ операции".to_owned()),
-    };
-    assert_eq!(lock.status(), final_status);
-    let first = awgm_devkit::within("первое событие", rx.recv())
-        .await
-        .expect("событие");
-    let second = awgm_devkit::within("второе событие", rx.recv())
-        .await
-        .expect("событие");
-    assert_eq!(
-        first,
-        ("owner".to_owned(), false, Some("отказ операции".to_owned()))
-    );
-    assert_eq!(
-        second,
-        ("adopt".to_owned(), false, Some("отказ операции".to_owned()))
-    );
-    assert_eq!(lock.status(), final_status);
-}
-
-// B40: инвалидация firc.status, вызванная операцией, уходит после drop(guard),
-// когда OpLock уже не busy.
-#[tokio::test]
-async fn b40_status_invalidation_published_after_guard_drop() {
-    let fx = Fx::new("deferred-status").await;
-    let lock = fx.manager.op_lock();
-    let guard = lock.begin_owned(Action::Adopt).expect("замок свободен");
-    fx.block(|m| m.publish_status("owner")).await;
-    assert_eq!(fx.manager.owner(), Owner::User);
-    assert!(fx.publish_reasons().is_empty(), "событие не публикуется во время операции");
-    assert!(lock.status().busy);
-    tokio::task::spawn_blocking(move || drop(guard)).await.unwrap();
-    assert!(!lock.status().busy);
-    assert!(fx.wait_for_publish("owner").await);
+    tokio::spawn(async move { drop(guard) }).await.unwrap();
+    let ended = awgm_devkit::within("конец", events.recv()).await.unwrap();
+    assert_eq!(ended, ("adopt".to_owned(), crate::OpStatus { error: Some("отказ операции".to_owned()), ..Default::default() }));
 }

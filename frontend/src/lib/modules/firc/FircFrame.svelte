@@ -21,7 +21,8 @@
 		description?: string;
 		/** Выключатель и меню; без них — только состояние операции. */
 		bar?: boolean;
-		children: Snippet<[BarView]>;
+		/** Второй доводом — действия модуля: «Перезапустить» со страницы. */
+		children: Snippet<[BarView, FircStatusStore]>;
 	}
 
 	let { title, back, description, bar = false, children }: Props = $props();
@@ -42,11 +43,11 @@
 
 	const refusal = $derived(store.actionError === null ? null : errorView(store.actionError));
 	const fileRefusal = $derived(
-		fileError === null ? null : fileError === 'bad' ? { text: m.m_firc_load_bad(), details: null } : errorView(fileError),
+		fileError === null ? null : fileError === 'bad' ? { text: m.m_firc_load_bad(), details: null, tone: 'error' as const } : errorView(fileError),
 	);
 	/** Прошлый отказ: свой уже показан, а при чужом владении ничего и не делали. */
 	const before = $derived(
-		refusal || view?.readonly || status?.op.busy ? undefined : (status?.lastError ?? status?.op.error),
+		refusal || (view?.readonly && status?.state === 'ready') || status?.op.busy ? undefined : (status?.lastError ?? status?.op.error),
 	);
 
 	async function withFile(job: () => Promise<unknown>) {
@@ -88,7 +89,7 @@
 		{#if !store.error}<LoadingSpinner />{/if}
 	{:else if status.state !== 'ready'}
 		<PackagePlate {status} {busy} onaction={(kind) => void store.act(kind)} />
-		{#if refusal}<Notice tone="error" details={refusal.details}>{refusal.text}</Notice>{/if}
+		{@render outcome()}
 	{:else}
 		{#if bar}
 			<FircBar {status} {view} busy={busy || working} onaction={act} />
@@ -98,15 +99,19 @@
 		{#if view.readonly}
 			<OwnPlate {busy} onadopt={() => void store.act('adopt')} />
 		{/if}
-		{#each [refusal, fileRefusal] as r}
-			{#if r}<Notice tone="error" details={r.details}>{r.text}</Notice>{/if}
-		{/each}
-		{#if before}
-			<Notice tone="warn" details={before}>{m.m_firc_last_error()}</Notice>
-		{/if}
-		<div class="content">{@render children(view)}</div>
+		{@render outcome()}
+		<div class="content">{@render children(view, store)}</div>
 	{/if}
 </PageContainer>
+
+{#snippet outcome()}
+	{#each [refusal, fileRefusal] as r}
+		{#if r}<Notice tone={r.tone} details={r.details}>{r.text}</Notice>{/if}
+	{/each}
+	{#if before}
+		<Notice tone="warn" details={before}>{m.m_firc_last_error()}</Notice>
+	{/if}
+{/snippet}
 
 <input bind:this={input} type="file" accept="application/json,.json" hidden onchange={choose} />
 

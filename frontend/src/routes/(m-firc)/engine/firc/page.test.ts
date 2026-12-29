@@ -3,19 +3,21 @@ import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { tick } from 'svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import type { FircStatus } from '$lib/modules/firc';
-import { fircStatus } from '$lib/modules/firc/fixtures.test-helper';
+import { autolistState, candidate, fircStatus, flush, settingsRes } from '$lib/modules/firc/fixtures.test-helper';
 
 const h = vi.hoisted(() => ({
 	getStatus: vi.fn(),
 	disable: vi.fn(),
 	adopt: vi.fn(),
 	giveBack: vi.fn(),
+	install: vi.fn(),
+	upgrade: vi.fn(),
 	get: vi.fn(),
 	put: vi.fn(),
+	restart: vi.fn(),
 	goto: vi.fn(),
 }));
 vi.mock('$lib/modules/firc/api', async (orig) => ({
@@ -24,6 +26,9 @@ vi.mock('$lib/modules/firc/api', async (orig) => ({
 	disable: h.disable,
 	adopt: h.adopt,
 	giveBack: h.giveBack,
+	restart: h.restart,
+	install: h.install,
+	upgrade: h.upgrade,
 	v1: { get: h.get, put: h.put },
 }));
 vi.mock('$lib/api/tunnels', () => ({ list: async () => [] }));
@@ -40,9 +45,6 @@ import type { Writable } from 'svelte/store';
 const address = location$ as unknown as Writable<{ url: URL }>;
 const goTo = (to: string) => address.set({ url: new URL(to, 'http://localhost') });
 
-async function flush() {
-	for (let i = 0; i < 30; i++) await tick();
-}
 async function open(status: FircStatus = fircStatus()) {
 	h.getStatus.mockResolvedValue(status);
 	const r = render(Page);
@@ -61,8 +63,12 @@ const selected = () => document.querySelector('.tab-row .tab.active')?.firstChil
 const groupsTab = () => screen.getByRole('button', { name: new RegExp(`^${m.m_firc_tab_groups()}`) });
 
 /** `fircd`: что отдаёт каждое чтение. */
-const answer = (groups: unknown[]) =>
-	h.get.mockImplementation(async () => ({ groups, interfaces: [], tunnels: [] }));
+const answer = (groups: unknown[], found: string[] = [], pendingRestart: string[] = []) =>
+	h.get.mockImplementation(async (path: string) => {
+		if (path === '/system/autolist') return autolistState({ candidates: found.map((d) => candidate(d)) });
+		if (path === '/system/settings') return settingsRes({ 'app.autolist.enabled': true }, pendingRestart);
+		return { groups, interfaces: [], tunnels: [], hosts: [] };
+	});
 
 beforeEach(() => {
 	goTo('/engine/firc');
@@ -84,20 +90,66 @@ describe('страница маршрутизации FIRC', () => {
 		expect(item(m.m_firc_give_back())).toBeInTheDocument();
 	});
 
-	// Мутации: показывать закладки без пакета; показать кнопку установки без ручки.
-	it('absent: what to run instead of tabs', async () => {
-		await open(fircStatus({ state: 'absent', version: undefined, owner: 'user', running: false }));
+	const absent = fircStatus({ state: 'absent', version: undefined, owner: 'user', running: false });
+	const outdated = fircStatus({ state: 'unsupported', version: '0.9.0', running: false });
+	const UPGRADE = 'opkg update && opkg upgrade firc';
+
+	// Мутации: показывать закладки без пакета; звать `upgrade` вместо `install`; молчать о прошлом отказе.
+	it('absent: installs from the panel instead of tabs', async () => {
+		await open({ ...absent, op: { busy: false, error: 'нет места' } });
 		expect(screen.getByText(m.m_firc_absent_title())).toBeInTheDocument();
-		expect(screen.getByText('opkg update && opkg install firc')).toBeInTheDocument();
+		expect(screen.getByText(m.m_firc_absent_text())).toBeInTheDocument();
 		expect(document.querySelector('.tab-row')).toBeNull();
-		expect(button(m.m_firc_install())).toBeNull();
+		expect(screen.getByText('нет места')).toBeInTheDocument();
+		await press(button(m.m_firc_install())!);
+		expect(h.install).toHaveBeenCalledOnce();
+		expect(h.upgrade).not.toHaveBeenCalled();
 	});
 
-	it('outdated: asks for an update', async () => {
-		await open(fircStatus({ state: 'unsupported', version: '0.9.0', running: false }));
+	// Мутация: оставить кнопку при идущей операции.
+	it.each([
+		['install', absent, m.m_firc_install()],
+		['upgrade', outdated, m.m_firc_upgrade()],
+	] as const)('opened in the middle of %s: shows it, nothing to press', async (action, status, name) => {
+		await open({ ...status, op: { busy: true, action } });
+		expect(screen.getByRole('status')).toHaveTextContent(action === 'install' ? m.m_firc_op_install() : m.m_firc_op_upgrade());
+		expect(button(name)).toBeNull();
+	});
+
+	it('outdated: updates its own package', async () => {
+		await open(outdated);
 		expect(screen.getByText(m.m_firc_outdated_title())).toBeInTheDocument();
 		expect(screen.getByText(m.m_firc_outdated_text({ min: '0.10.0' }))).toBeInTheDocument();
 		expect(document.querySelector('.tab-row')).toBeNull();
+		expect(screen.queryByText(UPGRADE)).toBeNull();
+		await press(button(m.m_firc_upgrade())!);
+		expect(h.upgrade).toHaveBeenCalledOnce();
+	});
+
+	// Мутации: не смотреть на владельца; не смотреть на пакет.
+	it.each([
+		['a standalone service', { ...outdated, owner: 'user' as const }],
+		['fircd without a package', { ...outdated, version: undefined }],
+	])('outdated %s: only a command for the router', async (_, status) => {
+		await open(status);
+		expect(screen.getByText(UPGRADE)).toBeInTheDocument();
+		expect(button(m.m_firc_upgrade())).toBeNull();
+	});
+
+	// Мутации: убрать пункт; показывать «последнюю версию» отказом; не закрывать пункт на время операции.
+	it('updates from the menu, the latest version is not a failure', async () => {
+		h.upgrade.mockRejectedValue(new ApiError('firc.up_to_date', 'в репозитории 0.11.0-1', 409));
+		await open();
+		await openMenu();
+		await press(item(m.m_firc_upgrade())!);
+		expect(h.upgrade).toHaveBeenCalledOnce();
+		expect(screen.getByText(m.m_firc_up_to_date())).toBeInTheDocument();
+		expect(screen.queryByRole('alert')).toBeNull();
+		cleanup();
+		await open(fircStatus({ op: { busy: true, action: 'upgrade' } }));
+		expect(toggle()).toBeDisabled();
+		await openMenu();
+		expect(item(m.m_firc_upgrade())).toBeDisabled();
 	});
 
 	// Мутации: не закрывать выключатель; показывать «Вернуть» при чужой службе.
@@ -107,7 +159,7 @@ describe('страница маршрутизации FIRC', () => {
 		expect(toggle()).toBeDisabled();
 		await openMenu();
 		expect(item(m.m_firc_save_groups())).toBeInTheDocument();
-		for (const name of [m.m_firc_give_back(), m.m_firc_restart(), m.m_firc_load_groups()]) expect(item(name)).toBeNull();
+		for (const name of [m.m_firc_give_back(), m.m_firc_restart(), m.m_firc_upgrade(), m.m_firc_load_groups()]) expect(item(name)).toBeNull();
 
 		await press(screen.getByRole('button', { name: m.m_firc_adopt() }));
 		expect(h.adopt).not.toHaveBeenCalled();
@@ -202,6 +254,30 @@ describe('страница маршрутизации FIRC', () => {
 		await open();
 		await press(button('Видео')!);
 		expect(h.goto).toHaveBeenCalledExactlyOnceWith('/engine/firc/groups/x');
+	});
+
+	it('counts what waits on «не открываются» and opens it', async () => {
+		answer([], ['a.org', 'b.org', 'c.org']);
+		goTo('/engine/firc?tab=unopened');
+		await open();
+		expect(screen.getByRole('button', { name: new RegExp(`^${m.m_firc_tab_unopened()}`) })).toHaveTextContent('3');
+		expect(screen.getByText('a.org')).toBeInTheDocument();
+	});
+
+	// Мутации: не звать действие модуля; потерять правки при переходе между закладками.
+	it('settings: restarts through the module, the draft outlives a tab change', async () => {
+		answer([], [], ['app.link']);
+		goTo('/engine/firc?tab=settings');
+		await open();
+		await press(screen.getByRole('button', { name: m.m_firc_restart() }));
+		expect(h.restart).toHaveBeenCalledOnce();
+		const url = () => screen.getByRole<HTMLInputElement>('textbox', { name: m.m_firc_set_check_url() });
+		await fireEvent.input(url(), { target: { value: 'http://other.test' } });
+		goTo('/engine/firc');
+		await flush();
+		goTo('/engine/firc?tab=settings');
+		await flush();
+		expect(url()).toHaveValue('http://other.test');
 	});
 
 	it('routing off: says so instead of an error', async () => {

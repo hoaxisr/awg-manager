@@ -1,9 +1,9 @@
 // Черновик группы: правки лежат отдельно от прочитанного, поэтому чужие изменения других полей видны сразу,
 // а перечитывание своих правок не затирает.
-import { ApiError } from '$lib/api/core';
+import { refusedField } from './errors';
 import { same, wireOf, type Field } from './groupEdit';
 import type { GroupsStore } from './groups.svelte';
-import { getRule, patchOf, putGroup, putRule, type GroupEdit } from './groupsApi';
+import { patchOf, putGroup, type GroupEdit } from './groupsApi';
 import type { Group } from './groupTypes';
 
 export interface Refused {
@@ -18,8 +18,6 @@ export class GroupDraft {
 	#from = $state.raw<GroupEdit>({});
 	saving = $state(false);
 	refused = $state.raw<Refused | null>(null);
-	/** Правила, выключатели которых пишутся. */
-	toggling = $state.raw<ReadonlySet<string>>(new Set());
 
 	constructor(
 		private readonly store: GroupsStore,
@@ -37,7 +35,7 @@ export class GroupDraft {
 	});
 	dirty = $derived(this.base !== null && Object.keys(this.#patch).length > 0);
 	/** То же поле изменил кто-то другой. */
-	conflict = $derived(!this.saving && this.toggling.size === 0 && this.#overtaken());
+	conflict = $derived.by(() => !this.saving && this.store.pending.size === 0 && this.#overtaken());
 
 	#fields = () => Object.keys(this.#patch) as Field[];
 
@@ -73,7 +71,7 @@ export class GroupDraft {
 
 	/** `force` — поверх чужих изменений. */
 	async save(force = false): Promise<void> {
-		if (this.saving || this.toggling.size || !this.dirty) return;
+		if (this.saving || this.store.pending.size || !this.dirty) return;
 		this.saving = true;
 		this.refused = null;
 		try {
@@ -87,8 +85,7 @@ export class GroupDraft {
 			this.store.update(this.id, () => this.draft!);
 			this.cancel();
 		} catch (e) {
-			const field = e instanceof ApiError && e.code === 'firc.daemon' ? e.details?.field : undefined;
-			this.refused = { field: typeof field === 'string' ? field : '', error: e };
+			this.refused = { field: refusedField(e) ?? '', error: e };
 		} finally {
 			this.saving = false;
 		}
@@ -97,22 +94,14 @@ export class GroupDraft {
 
 	/** Выключатель правила пишется сразу, мимо черновика; у ещё не сохранённого правила — в черновик. */
 	async toggleRule(rule: string, on: boolean): Promise<void> {
-		if (this.toggling.has(rule) || this.saving) return;
+		if (this.saving) return;
 		const flip = (group: GroupEdit): GroupEdit =>
 			group.rules ? { ...group, rules: group.rules.map((r) => (r.id === rule ? { ...r, enable: on } : r)) } : group;
 		if (!this.base?.rules?.some((r) => r.id === rule)) return this.edit({ rules: flip(this.draft ?? {}).rules });
-		this.toggling = new Set([...this.toggling, rule]);
-		this.store.actionError = null;
-		try {
-			const fresh = await getRule(this.id, rule);
-			await putRule(this.id, { ...fresh, enable: on });
+		await this.store.toggleRule(this.id, rule, on, () => {
 			this.store.update(this.id, (g) => ({ ...g, rules: flip(g).rules }));
 			this.#patch = flip(this.#patch);
 			this.#from = flip(this.#from);
-		} catch (e) {
-			this.store.actionError = e;
-		}
-		await this.store.load();
-		this.toggling = new Set([...this.toggling].filter((x) => x !== rule));
+		});
 	}
 }

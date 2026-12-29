@@ -53,6 +53,9 @@ pub struct Body {
     pub entries: Vec<Entry>,
     /// Lines without a link; Clash entries without a name or with a taken one.
     pub skipped: usize,
+    /// The numbers of those lines, from 1, in the list as it was decoded. None
+    /// for Clash.
+    pub skipped_lines: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +92,7 @@ fn proxies(text: &str) -> Option<Vec<Value>> {
 
 /// A second entry of the same name is left out, as mihomo does.
 fn clash_body(list: Vec<Value>) -> Body {
-    let mut body = Body { entries: Vec::new(), skipped: 0 };
+    let mut body = Body { entries: Vec::new(), skipped: 0, skipped_lines: Vec::new() };
     let mut seen = HashSet::new();
     for entry in list {
         let name = entry.as_object().map(|e| scalar(e, "name")).unwrap_or_default();
@@ -111,20 +114,22 @@ fn links(text: &str) -> Result<Body, BodyError> {
             None => break,
         }
     }
-    let text = text.trim_start_matches('\u{feff}').trim_start();
-    if text.starts_with(['<', '{', '[']) {
+    let text = text.trim_start_matches('\u{feff}');
+    if text.trim_start().starts_with(['<', '{', '[']) {
         return Err(BodyError::NotLinks);
     }
-    let mut body = Body { entries: Vec::new(), skipped: 0 };
+    let mut body = Body { entries: Vec::new(), skipped: 0, skipped_lines: Vec::new() };
     let mut taken = HashSet::new();
     let mut repeats = std::collections::HashMap::new();
-    for line in text.split(['\n', '\r']).map(str::trim) {
+    let text = text.replace("\r\n", "\n");
+    for (number, line) in (1..).zip(text.split(['\n', '\r']).map(str::trim)) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let starts = link_starts(line);
         if starts.is_empty() {
             body.skipped += 1;
+            body.skipped_lines.push(number);
         }
         // A link runs to the next one: names hold spaces.
         let ends = starts.iter().skip(1).copied().chain([line.len()]);

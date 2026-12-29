@@ -6,10 +6,11 @@ impl Manager {
     /// Puts the state where the API reads it and tells the panel of a change.
     pub(super) fn show(&mut self, command: bool, touched: Option<TunnelId>) {
         let running = self.supervisor.as_ref().is_some_and(|s| s.id().is_some());
-        // While shoes serves another model, why it does not have this one; while
-        // it does not serve, why that is so. A model saved since has not failed.
-        let model = &self.store.get().model;
-        let failed = self.failed.as_ref().filter(|f| f.model == *model);
+        // While shoes serves another configuration, why it does not have this
+        // one; while it does not serve, why that is so. A model or proxies saved
+        // since have not failed.
+        let data = self.store.get();
+        let failed = self.failed.as_ref().filter(|f| f.made.is(&data));
         let why = failed.and_then(|f| f.why.as_ref());
         let last_error = if self.answered {
             why.or(self.last_error.as_ref())

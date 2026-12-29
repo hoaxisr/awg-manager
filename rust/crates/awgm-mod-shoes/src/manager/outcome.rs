@@ -41,10 +41,9 @@ impl Manager {
             self.applied += 1;
         }
         self.unread = matches!(ended, Err(SettleError::Controller(_)));
-        // Why a model saved since was not sent: no outcome of an older one is
-        // an answer to that.
-        let saved_since =
-            (self.wanted.as_ref()).is_some_and(|(_, model)| *model != self.store.get().model);
+        // Why what was saved since was not sent: no outcome of an older
+        // configuration is an answer to that.
+        let saved_since = (self.wanted.as_ref()).is_some_and(|(_, made)| !made.is(&self.store.get()));
         let unsent = self.last_error.clone().filter(|e| {
             saved_since && matches!(e.code, "shoes.core" | "shoes.ndms" | "shoes.config")
         });

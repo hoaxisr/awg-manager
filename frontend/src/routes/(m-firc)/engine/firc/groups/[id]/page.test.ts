@@ -3,10 +3,9 @@ import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
-import { tick } from 'svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
-import { fircStatus, group, list, rule } from '$lib/modules/firc/fixtures.test-helper';
+import { fircStatus, flush, group, list, rule, settingsRes } from '$lib/modules/firc/fixtures.test-helper';
 import type { Group } from '$lib/modules/firc/groupTypes';
 
 const h = vi.hoisted(() => ({
@@ -52,9 +51,6 @@ const video = (over: Partial<Group> = {}) =>
 		...over,
 	});
 
-async function flush() {
-	for (let i = 0; i < 40; i++) await tick();
-}
 async function open(over: Partial<Group> = {}, status = fircStatus()) {
 	server = [video(over)];
 	h.status.mockResolvedValue(status);
@@ -86,7 +82,7 @@ beforeEach(() => {
 		if (path === '/groups/a/rules/ytimg.com') return mine().rules![0];
 		if (path.startsWith('/groups')) return { groups: server };
 		if (path === '/system/hosts') return { hosts: [{ name: 'Телевизор', ip: '10.0.0.2', mac: '', active: true }], peers: [] };
-		if (path === '/system/settings') return { settings: { 'app.check.serviceInterval': 300 } };
+		if (path === '/system/settings') return settingsRes({ 'app.check.serviceInterval': 300 });
 		return { interfaces: [{ id: 'nwg0', role: 'tunnel' }, { id: 'nwg1', role: 'tunnel' }, { id: 'nwg2', role: 'tunnel' }], tunnels: [], policies: [], strategies: [] };
 	});
 	h.put.mockImplementation(async (path: string, body: Partial<Group>) => {

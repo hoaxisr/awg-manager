@@ -6,8 +6,14 @@ import { deferred } from '$lib/test-utils/deferred';
 import type { FircStatus } from './api';
 import { fircStatus } from './fixtures.test-helper';
 
-const h = vi.hoisted(() => ({ getStatus: vi.fn(), disable: vi.fn(), probe: vi.fn() }));
-vi.mock('./api', async (orig) => ({ ...(await orig<typeof import('./api')>()), getStatus: h.getStatus, disable: h.disable, v1: { get: h.probe } }));
+const h = vi.hoisted(() => ({ getStatus: vi.fn(), disable: vi.fn(), upgrade: vi.fn(), probe: vi.fn() }));
+vi.mock('./api', async (orig) => ({
+	...(await orig<typeof import('./api')>()),
+	getStatus: h.getStatus,
+	disable: h.disable,
+	upgrade: h.upgrade,
+	v1: { get: h.probe },
+}));
 
 import { FircStatusStore } from './status.svelte';
 
@@ -79,5 +85,55 @@ describe('FircStatusStore', () => {
 		expect(store.status?.running).toBe(false);
 		expect(store.actionError).toBe(refusal);
 		expect(store.busy).toBeNull();
+	});
+
+	const going = fircStatus({ op: { busy: true, action: 'upgrade' } });
+
+	// Мутация: считать обрыв отказом → красный. Второй запрос не отправляется: повторов нет.
+	it.each([new TypeError('Failed to fetch'), new ApiError('bad_response', 'x', 504)])(
+		'a lost answer of a running operation is not a refusal: %s',
+		async (lost) => {
+			const store = await started();
+			h.upgrade.mockRejectedValue(lost);
+			h.getStatus.mockResolvedValue(going);
+			await store.act('upgrade');
+			expect(store.actionError).toBeNull();
+			expect(store.status?.op.busy).toBe(true);
+			expect(h.upgrade).toHaveBeenCalledOnce();
+		},
+	);
+
+	// Мутации: забывать обрыв, не глядя на операцию; забывать любой отказ → красный.
+	it('keeps the error when nothing is running, and any refusal of the module', async () => {
+		const store = await started();
+		const lost = new TypeError('Failed to fetch');
+		h.upgrade.mockRejectedValue(lost);
+		await store.act('upgrade');
+		expect(store.actionError).toBe(lost);
+
+		const refusal = new ApiError('firc.busy', 'busy', 409);
+		h.upgrade.mockRejectedValue(refusal);
+		h.getStatus.mockResolvedValue(going);
+		await store.act('upgrade');
+		expect(store.actionError).toBe(refusal);
+	});
+
+	// Мутация: не сверяться при следующем чтении → красный.
+	it('forgets the lost answer once the operation is seen running', async () => {
+		const store = await started();
+		h.upgrade.mockRejectedValue(new TypeError('Failed to fetch'));
+		h.getStatus.mockRejectedValue(new TypeError('Failed to fetch'));
+		await store.act('upgrade');
+		expect(store.actionError).not.toBeNull();
+		h.getStatus.mockResolvedValue(going);
+		await store.load();
+		expect(store.actionError).toBeNull();
+	});
+
+	// Мутация: верить состоянию пакета посреди установки → красный.
+	it('is not installed until the installation ends', async () => {
+		h.getStatus.mockResolvedValue(fircStatus({ owner: 'user', op: { busy: true, action: 'install' } }));
+		expect((await started()).status?.state).toBe('absent');
+		expect(h.probe).not.toHaveBeenCalled();
 	});
 });
