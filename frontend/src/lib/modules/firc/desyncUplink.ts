@@ -16,7 +16,7 @@ function ways(ctx: TargetContext): { value: string; label: string }[] {
 
 /** Без `tunnel:` — обход выходит только в интерфейс роутера. */
 export function uplinkOptions(t: TunnelConfig, ctx: TargetContext): DropdownOption[] {
-	return keep([{ value: 'auto', label: m.m_firc_uplink_auto() }, ...ways(ctx)], uplinkValue(t.uplink));
+	return keep([{ value: 'auto', label: m.m_proxy_uplink_auto() }, ...ways(ctx)], uplinkValue(t.uplink));
 }
 
 export function fallbackOptions(t: TunnelConfig, ctx: TargetContext): DropdownOption[] {

@@ -60,21 +60,21 @@ describe('страница прокси FIRC', () => {
 		expect(screen.getByRole('link', { name: 'Подписка' })).toHaveAttribute('href', '/engine/firc/proxy/s');
 		expect(screen.getByRole('link', { name: 'Россия' })).toHaveAttribute('href', '/engine/firc/groups/g');
 		expect(document.body.innerHTML).not.toContain('SECRET');
-		expect(button(m.m_firc_proxy_add())).toBeEnabled();
-		expect(screen.queryByText(m.m_firc_proxy_off())).toBeNull();
+		expect(button(m.m_proxy_add())).toBeEnabled();
+		expect(screen.queryByText(m.m_proxy_off())).toBeNull();
 	});
 
 	// Мутация: не говорить о выключенной маршрутизации.
 	it('says that routing is off', async () => {
 		await open(fircStatus({ running: false }));
-		expect(screen.getByText(m.m_firc_proxy_off())).toBeInTheDocument();
-		expect(screen.getByRole('link', { name: m.m_firc_to_routing() })).toHaveAttribute('href', '/engine/firc');
+		expect(screen.getByText(m.m_proxy_off())).toBeInTheDocument();
+		expect(screen.getByRole('link', { name: m.m_proxy_to_routing() })).toHaveAttribute('href', '/engine/firc');
 	});
 
 	it('shows the running operation', async () => {
 		await open(fircStatus({ running: false, op: { busy: true, action: 'restart' } }));
 		expect(screen.getByRole('status')).toHaveTextContent(m.m_firc_op_restart());
-		expect(screen.queryByText(m.m_firc_proxy_off())).toBeNull();
+		expect(screen.queryByText(m.m_proxy_off())).toBeNull();
 	});
 
 	it('standalone service and no package look as on the routing page', async () => {
@@ -89,7 +89,7 @@ describe('страница прокси FIRC', () => {
 	it('only reads for a standalone service', async () => {
 		await open(fircStatus({ owner: 'user' }));
 		expect(screen.getByRole('article', { name: 'Подписка' })).toBeInTheDocument();
-		expect(screen.queryByRole('button', { name: m.m_firc_proxy_add() })).toBeNull();
+		expect(screen.queryByRole('button', { name: m.m_proxy_add() })).toBeNull();
 		expect(screen.queryByRole('button', { name: m.m_proxy_menu({ name: 'Подписка' }) })).toBeNull();
 		expect(screen.getByRole('checkbox', { name: m.m_proxy_toggle({ name: 'Подписка' }) })).toBeDisabled();
 	});
@@ -121,8 +121,8 @@ describe('страница прокси FIRC', () => {
 	// Мутации: закрыть окно на отказе; пустить адрес в текст отказа.
 	it('adds a proxy; a refusal stays in the window without the address', async () => {
 		await open(fircStatus(), []);
-		expect(screen.getByText(m.m_firc_proxy_none())).toBeInTheDocument();
-		await fireEvent.click(button(m.m_firc_proxy_add()));
+		expect(screen.getByText(m.m_proxy_none())).toBeInTheDocument();
+		await fireEvent.click(button(m.m_proxy_add()));
 		await type(m.m_proxy_name(), 'Моя');
 		await type(m.m_proxy_url(), URL_SECRET);
 		h.put.mockRejectedValueOnce(new ApiError('firc.daemon', `bad ${URL_SECRET}`, 400));
@@ -145,7 +145,7 @@ describe('страница прокси FIRC', () => {
 		cleanup();
 		await open(fircStatus(), Array.from({ length: 16 }, (_, i) => tunnel(`t${i}`)));
 		expect(button(m.m_firc_desync_add())).toBeDisabled();
-		expect(button(m.m_firc_proxy_add())).toBeDisabled();
+		expect(button(m.m_proxy_add())).toBeDisabled();
 	});
 
 	// Мутации: сбросить память без вопроса; не тому туннелю; ссылка на страницу обхода, которой нет.

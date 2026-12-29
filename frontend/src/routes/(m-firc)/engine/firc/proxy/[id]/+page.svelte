@@ -21,14 +21,14 @@
 
 <svelte:head><title>{title} - AWG Manager</title></svelte:head>
 
-<FircFrame {title} back={{ href: '/engine/firc/proxy', label: m.m_firc_proxy_back() }}>
+<FircFrame {title} back={{ href: '/engine/firc/proxy', label: m.m_proxy_back() }}>
 	{#snippet children(view)}
 		{#if !view.on}
-			<Plate>{m.m_firc_proxy_off()}</Plate>
+			<Plate>{m.m_proxy_off()}</Plate>
 		{:else}
 			<span hidden {@attach run}></span>
 			{#if store.error}
-				<LoadError title={m.m_firc_proxy_load()} error={store.error} onretry={store.load} />
+				<LoadError title={m.m_proxy_load()} error={store.error} onretry={store.load} />
 			{/if}
 			{#if tunnel}
 				{#key id}
@@ -39,7 +39,7 @@
 					{/if}
 				{/key}
 			{:else if store.tunnels}
-				<Plate>{m.m_firc_proxy_missing()}</Plate>
+				<Plate>{m.m_proxy_missing()}</Plate>
 			{:else if !store.error}
 				<LoadingSpinner />
 			{/if}

@@ -39,5 +39,14 @@
 		fieldset {
 			grid-template-columns: minmax(0, 1fr);
 		}
+
+		/* Колонки растворяются: длинный список узлов — после настроек, а не над ними. */
+		div {
+			display: contents;
+		}
+
+		fieldset :global([data-card='nodes']) {
+			order: 1;
+		}
 	}
 </style>

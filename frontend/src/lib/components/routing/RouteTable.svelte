@@ -1,12 +1,14 @@
 <!-- Строки «что → куда» по порядку: первая подходящая действует. Порядок меняют ручкой и стрелками. -->
 <script lang="ts" generics="K = string">
-	import { tick, type Snippet } from 'svelte';
+	import type { Snippet } from 'svelte';
 	import { draggable, droppable, dropPlace, type Edge } from '$lib/dnd';
 	import { Button, Checkbox, StatusDot } from '$lib/components/ui';
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { m } from '$lib/i18n';
+	import DragHandle from './DragHandle.svelte';
 	import IconStack from './IconStack.svelte';
-	import MoveButtons, { focusMoved } from './MoveButtons.svelte';
+	import { Moved } from './moved.svelte';
+	import MoveButtons from './MoveButtons.svelte';
 	import type { RouteRow, RouteTarget, RouteWords } from './routeRows';
 
 	interface Props {
@@ -34,21 +36,16 @@
 	const movable = $derived(onmove !== undefined && !readonly && rows.length > 1);
 
 	let body = $state<HTMLTableSectionElement>();
-	let moved = $state.raw<{ at: number; of: number } | null>(null);
+	const moved = new Moved<K>();
 
 	/** `by` — стрелка, которой двигали: фокус едет за строкой. */
-	async function move(key: K, to: number, by?: -1 | 1) {
-		onmove?.(key, to);
-		await tick();
-		// Владелец строку не переставил или показал уже другие: говорить не о чем.
-		if (rows[to]?.key !== key) return;
-		if (by) focusMoved(body?.rows[to], by);
-		moved = { at: to + 1, of: rows.length };
+	function move(key: K, to: number, by?: -1 | 1) {
+		void moved.after(onmove?.(key, to), () => rows.map((r) => r.key), key, to, () => body?.rows[to], by);
 	}
 
 	function drop(source: unknown, target: unknown, edge: Edge) {
 		const place = dropPlace(rows.map((r) => r.key), source, target, edge);
-		if (place) void move(rows[place.from].key, place.to);
+		if (place) move(rows[place.from].key, place.to);
 	}
 </script>
 
@@ -101,8 +98,7 @@
 				<td class="where">
 					{#snippet title()}<span class="sr-only">{words.where}:</span> {row.target.title}{/snippet}
 					{@render where(row.target, title, row.off)}
-					<!-- Клавиатуре и диктору порядок меняют стрелки. -->
-					{#if movable}<span class="awgm-dnd-handle handle" title={m.route_drag()} aria-hidden="true">⋮⋮</span>{/if}
+					{#if movable}<DragHandle />{/if}
 				</td>
 				{#if onmove}
 					<td class="order">
@@ -129,7 +125,7 @@
 		{/if}
 	</tbody>
 </table>
-<p class="sr-only" aria-live="polite">{moved ? words.moved(moved) : ''}</p>
+<p class="sr-only" aria-live="polite">{moved.at ? words.moved(moved.at) : ''}</p>
 
 <style>
 	.kv-table {
@@ -198,7 +194,7 @@
 	}
 
 	/* В отступах двух ячеек, вплотную к стрелкам: раскладка строки — как без ручки. */
-	.handle {
+	.where :global(.handle) {
 		position: absolute;
 		inset: 0 -12px 0 auto;
 		width: 24px;
@@ -267,7 +263,7 @@
 			padding-left: 40px;
 		}
 
-		.handle {
+		.where :global(.handle) {
 			inset: -8px auto -8px -4px;
 			width: 40px;
 		}

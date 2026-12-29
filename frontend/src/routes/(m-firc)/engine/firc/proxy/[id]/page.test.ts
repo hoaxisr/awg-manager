@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 import { m } from '$lib/i18n';
-import { fircStatus, flush, group, live, node, tunnel } from '$lib/modules/firc/fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { fircStatus, group, live, node, tunnel } from '$lib/modules/firc/fixtures.test-helper';
 
 const h = vi.hoisted(() => ({ getStatus: vi.fn(), get: vi.fn(), put: vi.fn(), post: vi.fn(), id: 's' }));
 vi.mock('$lib/modules/firc/api', async (orig) =>
@@ -12,10 +13,7 @@ vi.mock('$lib/modules/firc/api', async (orig) =>
 );
 vi.mock('$lib/api/tunnels', () => ({ list: async () => [] }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
-vi.mock('$app/stores', async () => {
-	const { readable } = await import('svelte/store');
-	return { page: readable<unknown>(null, (set) => set({ params: { id: h.id }, url: new URL('http://localhost/') })) };
-});
+vi.mock('$app/stores', async () => (await import('$lib/test-utils/kitStores')).pageAt('http://localhost/', () => ({ id: h.id })));
 
 import Page from './+page.svelte';
 
@@ -63,7 +61,7 @@ describe('страница прокси с узлами', () => {
 		expect(document.body).not.toHaveTextContent('NL-1');
 		cleanup();
 		await open('нет');
-		expect(screen.getByText(m.m_firc_proxy_missing())).toBeInTheDocument();
+		expect(screen.getByText(m.m_proxy_missing())).toBeInTheDocument();
 	});
 
 	// Мутации: писать без вопроса узел, по которому идёт трафик; терять остальные туннели.

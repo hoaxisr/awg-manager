@@ -78,16 +78,16 @@
 		{#if !view.on}
 			{#if !view.locked}
 				<Notice>
-					{m.m_firc_proxy_off()}
+					{m.m_proxy_off()}
 					{#snippet actions()}
-						<a class="kv-link" href="/engine/firc">{m.m_firc_to_routing()}</a>
+						<a class="kv-link" href="/engine/firc">{m.m_proxy_to_routing()}</a>
 					{/snippet}
 				</Notice>
 			{/if}
 		{:else}
 			<span hidden {@attach run}></span>
 			{#if store.error}
-				<LoadError title={m.m_firc_proxy_load()} error={store.error} onretry={store.load} />
+				<LoadError title={m.m_proxy_load()} error={store.error} onretry={store.load} />
 			{/if}
 			{#if refusal && !adding}
 				<div class="gap"><Notice tone="error" details={refusal.details}>{refusal.text}</Notice></div>
@@ -98,7 +98,7 @@
 				{#if !view.readonly}
 					<div class="add">
 						<Button size="md" variant="primary" disabled={writing || full} onclick={() => ((store.actionError = null), (adding = true))}>
-							{m.m_firc_proxy_add()}
+							{m.m_proxy_add()}
 						</Button>
 						<Button size="md" disabled={writing || full} onclick={() => void store.add({ description: m.m_firc_desync_name(), desync: true })}>
 							{m.m_firc_desync_add()}
@@ -106,7 +106,7 @@
 					</div>
 				{/if}
 				{#if tunnels.length === 0}
-					<Plate>{m.m_firc_proxy_none()}</Plate>
+					<Plate>{m.m_proxy_none()}</Plate>
 				{:else}
 					<ProxyGrid>
 						{#each tunnels as t (t.id)}
@@ -174,7 +174,7 @@
 
 <ConfirmModal
 	open={removing !== null}
-	title={m.m_firc_proxy_delete_title({ name: removing ? titleOf(removing) : '' })}
+	title={m.m_proxy_delete_title({ name: removing ? titleOf(removing) : '' })}
 	message={groupsOfRemoved.length
 		? m.m_firc_proxy_delete_used({ groups: groupsOfRemoved.join(', ') })
 		: m.m_firc_proxy_delete_text()}

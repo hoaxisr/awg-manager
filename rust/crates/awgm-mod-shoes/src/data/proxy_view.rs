@@ -3,7 +3,7 @@
 
 use super::engine_proxy::usable;
 use super::*;
-use crate::link::{Note, Unsupported, node_key, scheme_of};
+use crate::link::{Note, Unsupported, scheme_of};
 use crate::sub::{Entry, Item, Key, Rule, Usage};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -19,6 +19,8 @@ pub struct ProxyView {
     pub chosen: Option<String>,
     pub sources: Vec<SourceView>,
     pub nodes: Vec<NodeView>,
+    /// The keys the user put first; `nodes` are already in that order.
+    pub node_order: Vec<String>,
     pub used_in: UsedIn,
 }
 
@@ -42,6 +44,8 @@ pub struct SubscriptionView {
     pub drop: Vec<Rule>,
     pub refresh_hours: u32,
     pub fetched_at: Option<u64>,
+    /// Whether it has headers of its own; never their names or values.
+    pub has_headers: bool,
     #[serde(flatten)]
     pub seen: SourceSeen,
 }
@@ -97,17 +101,14 @@ pub enum Reason {
 pub fn view(model: &Model, proxy: &ProxyModel, seen: &Seen) -> ProxyView {
     let sources = proxy.sources.iter();
     let fake = model.fake_ip.ranges();
-    let nodes: Vec<NodeView> = sources
-        .clone()
-        .flat_map(|source| source.nodes.iter().map(|entry| (&source.id, entry)))
-        .map(|(source, entry)| {
-            let key = node_key(source, &entry.name);
-            NodeView {
-                enabled: !proxy.disabled.contains(&key),
-                key,
-                source: source.to_owned(),
-                shown: shown(entry, &fake),
-            }
+    let nodes: Vec<NodeView> = proxy
+        .ordered()
+        .into_iter()
+        .map(|(source, entry, key)| NodeView {
+            enabled: !proxy.disabled.contains(&key),
+            key,
+            source: source.to_owned(),
+            shown: shown(entry, &fake),
         })
         .collect();
     ProxyView {
@@ -132,12 +133,14 @@ pub fn view(model: &Model, proxy: &ProxyModel, seen: &Seen) -> ProxyView {
                         drop: s.drop.clone(),
                         refresh_hours: s.refresh_hours,
                         fetched_at: seen.fetched_at.or(s.fetched_at),
+                        has_headers: !s.headers.is_empty(),
                         seen,
                     }
                 }),
             })
             .collect(),
         nodes,
+        node_order: proxy.order.clone(),
         used_in: used_in(model, &proxy.id),
     }
 }

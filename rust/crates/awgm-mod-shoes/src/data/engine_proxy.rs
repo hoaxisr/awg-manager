@@ -3,7 +3,7 @@
 use super::proxy_view::Reason;
 use super::*;
 use crate::config::{GroupKind, ProxyGroup, ProxyNode};
-use crate::link::{LinkError, NodeSpec, node_key};
+use crate::link::{LinkError, NodeSpec};
 use crate::sub::Entry;
 
 /// The node of `entry`, or why shoes does not get it. `fake` are the ranges of
@@ -53,17 +53,14 @@ impl ProxyModel {
 
     fn engine_nodes(&self, fake: &[Net]) -> Vec<ProxyNode> {
         let mut nodes: Vec<ProxyNode> = Vec::new();
-        for source in &self.sources {
-            for entry in &source.nodes {
-                let key = node_key(&source.id, &entry.name);
-                // Two nodes of one name are not made by the module, and shoes
-                // refuses the whole file for them.
-                if self.disabled.contains(&key) || nodes.iter().any(|node| node.key == key) {
-                    continue;
-                }
-                if let Ok(NodeSpec { host, port, proto, .. }) = usable(entry, fake) {
-                    nodes.push(ProxyNode { key, host, port, proto });
-                }
+        for (_, entry, key) in self.ordered() {
+            // Two nodes of one name are not made by the module, and shoes
+            // refuses the whole file for them.
+            if self.disabled.contains(&key) || nodes.iter().any(|node| node.key == key) {
+                continue;
+            }
+            if let Ok(NodeSpec { host, port, proto, .. }) = usable(entry, fake) {
+                nodes.push(ProxyNode { key, host, port, proto });
             }
         }
         nodes

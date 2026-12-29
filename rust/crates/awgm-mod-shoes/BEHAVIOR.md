@@ -405,8 +405,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   `shoes` at `bin/shoes`, exclusion group `routing` with the lock
   `/tmp/firc/fircd.lock` titled `FIRC`, capabilities `tunnels.read`, `ndms.read`
   and `ndms.write`, resources `shoes.model`, `shoes.state` and `shoes.card` with a `card`, no streams, no
-  public paths, schema 2. One menu item, `engine` in the section `rules`, and one
-  page, `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
+  public paths, schema 2. Two menu items: `engine` in the section `rules` and `proxy` in
+  the section `internet` (`/engine/shoes/proxy`). One UI route prefix,
+  `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
   module is the label of the item with the engine in brackets, "Маршрутизация
   (shoes)": the set of components shows several engines, and one is chosen
   (ADR-0025). `/routing` is not
@@ -1176,7 +1177,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   node is a client `px.<id>.<key>` in it. Ids and keys follow the rules of a tag
   (B14). The key is made of the source and the name of the node, not of its
   credentials, so a server that changes its keys stays the same node. The nodes
-  keep the order they are given in. A node goes out by the router's own routing,
+  are in the order of the proxy: those the user put first (`order`, their keys),
+  then the others as they came; the answer of B73 has the same order
+  (`nodeOrder` beside it), whatever `pick`. A node goes out by the router's own routing,
   or with `bind_interface` through a tunnel. A TCP protocol is written inside its
   transport and that inside TLS or REALITY; Hysteria2 and TUIC have
   `quic_settings` beside them. A pinned certificate is written with
@@ -1242,7 +1245,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   use (`usedIn`).
 
 - **B73 - What is answered of a proxy.** Source: R104. Another type than what is
-  kept, without its secrets: of a subscription the host alone, its settings, and
+  kept, without its secrets: of a subscription the host alone, its settings,
+  whether it has headers of its own (`hasHeaders`, no name and no value), and
   what the last download told (`error`, `usage`, `skipped`; B82); of a
   node its key, source, name, protocol, host, whether it is on, why shoes does not
   get it (`unsupported`: what shoes cannot do, `bad_link`, or `fake_range` for an
@@ -1253,7 +1257,13 @@ tunnel interfaces that already exist, and never passes through the module itself
   name and icon, is on, chooses by hand and goes out as the router does; the
   module gives the id, random, never one used before. An edit assigns what it
   sends and nothing else; `null` takes `icon` or `uplink` away, `order` is the new
-  place in the list, from 0, past the end meaning the end. An `uplink` the core
+  place in the list, from 0, past the end meaning the end. `nodeOrder` is the
+  whole list of the keys of the nodes to put first: a key twice, or one that is
+  neither of a node of the proxy nor in the order before, is refused
+  (`details.field` `nodeOrder[i]`); the keys without a node are then dropped, so
+  the list does not grow. A download leaves it: a server that comes back takes
+  its place again. A removed source takes the keys of its nodes with it. An
+  `uplink` the core
   does not know is refused (`details.field` `uplink`), one that is stored and gone
   since holds no edit up, as in B42. A proxy in use (B72) is not removed: 409
   `shoes.proxy_in_use` with `details.rules` (indices), `details.groups` (tags) and
@@ -1467,7 +1477,7 @@ Under `/api/m/shoes`:
 
 | `GET proxies` | the proxies (B73) | |
 | `POST proxies` `{"title","icon"?}` | 201, the proxy | 400 `invalid_body`, 400 `shoes.invalid_proxy` |
-| `PUT proxies/{id}` `{"title"?,"icon"?,"enabled"?,"pick"?,"uplink"?,"order"?}` | the proxy (B74) | 404 `shoes.no_proxy`, 400 `shoes.invalid_proxy` |
+| `PUT proxies/{id}` `{"title"?,"icon"?,"enabled"?,"pick"?,"uplink"?,"order"?,"nodeOrder"?}` | the proxy (B74) | 404 `shoes.no_proxy`, 400 `shoes.invalid_proxy` |
 | `DELETE proxies/{id}` | 204 | 404, 409 `shoes.proxy_in_use` (B74) |
 | `POST sources/preview` `{"url","profile"?,"headers"?,"keep"?,"drop"?}`, `{"proxy","source",…}` or `{"preview","keep"?,"drop"?}` | `{"preview","usage","skipped","nodes"}` (B78) | 400 `invalid_body`, `shoes.sub_https_only`, `shoes.invalid_source`, 404 `shoes.no_proxy`, `shoes.no_source`, 409 `shoes.preview_gone`, the 502 of B77 |
 | `POST proxies/{id}/sources` `{"kind":"subscription","preview","keep"?,"drop"?,"refreshHours"?}` or `{"kind":"links","text"}` | 201, the proxy; for links with `skipped`, `skippedLines` | 404, 400 `invalid_body`, `shoes.invalid_source`, `shoes.no_links`, 409 `shoes.preview_gone`, `shoes.sub_none_kept`, `shoes.too_many_nodes` |

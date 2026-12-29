@@ -76,7 +76,7 @@
 	{#if byHand}
 		<RuleLinesFields group={draft} bind:text bind:rules />
 	{/if}
-	<Input label={m.m_firc_new_name()} value={name} oninput={(v) => (typed = v)} fullWidth />
+	<Input label={m.m_proxy_new_name()} value={name} oninput={(v) => (typed = v)} fullWidth />
 	<Dropdown label={m.m_firc_card_target()} value={target} options={targets} onchange={(v) => (picked = String(v))} fullWidth />
 	<Dropdown
 		label={m.m_firc_new_place()}

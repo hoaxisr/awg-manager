@@ -18,16 +18,20 @@
 		skipped?: boolean;
 		/** Узел, по которому идёт трафик: выключить — с вопросом. */
 		carries?: boolean;
+		/** Выбран человеком: выбирать его ещё раз незачем. */
+		picked?: boolean;
 	}
 </script>
 
 <script lang="ts">
-	import { Button, ConfirmModal, RowMenu, RowMenuItem, StatusDot, Toggle } from '$lib/components/ui';
+	import { Button, ConfirmModal, Input } from '$lib/components/ui';
+	import { dropPlace, type Edge } from '$lib/dnd';
 	import { m } from '$lib/i18n';
+	import { Moved } from '../moved.svelte';
 	import PageCard from '../PageCard.svelte';
-	import Latency from './Latency.svelte';
-	import NodeFlag from './NodeFlag.svelte';
-	import Speed from './Speed.svelte';
+	import type { NodeOrder } from './nodeOrder';
+	import NodeRow from './NodeRow.svelte';
+	import { FOLD_OVER, nodesShown } from './nodesShown';
 
 	interface Props {
 		rows: NodeItem[];
@@ -40,9 +44,19 @@
 		/** Узлов нет — что об этом сказать. */
 		empty?: string;
 		onprobe: (key?: string) => void;
-		onmeasure: (key: string) => void;
+		/** Без него замера скорости нет: ни столбца, ни пункта меню. */
+		onmeasure?: (key: string) => void;
+		/** Есть — узел выбирают руками: нажатием по имени или из меню. */
+		onpick?: (key: string) => void;
+		/** Есть — порядок узлов меняет человек: места, ручки, стрелки и пункты меню. */
+		order?: NodeOrder;
+		/** Поле поиска по имени, когда узлов много. */
+		search?: boolean;
 		ontoggle: (key: string, on: boolean) => void;
 	}
+
+	/** Короткий список виден целиком: искать нечего. */
+	const SEARCH_FROM = 9;
 
 	let {
 		rows,
@@ -53,8 +67,36 @@
 		empty,
 		onprobe,
 		onmeasure,
+		onpick,
+		order,
+		search = false,
 		ontoggle,
 	}: Props = $props();
+
+	let needle = $state('');
+	const searching = $derived(search && rows.length >= SEARCH_FROM);
+	let all = $state(false);
+	const query = $derived(searching ? needle : '');
+	const shown = $derived(nodesShown(rows, query, all));
+	const places = $derived(new Map(rows.map((r, i) => [r.key, i + 1])));
+	const scope = $props.id();
+	const moved = new Moved<string>();
+	const keys = () => rows.map((r) => r.key);
+	let body = $state<HTMLTableSectionElement>();
+
+	/** Стрелка: на место соседа по всему списку. */
+	async function step(key: string, by: -1 | 1) {
+		const at = places.get(key)! - 1;
+		const done = order!.onmove(key, rows[at + by].key, by < 0 ? 'before' : 'after');
+		await moved.after(done, keys, key, at + by, () => body?.querySelector(`tr[data-node="${key}"]`), by);
+	}
+
+	function drop(source: unknown, target: unknown, edge: Edge) {
+		const place = dropPlace(keys(), source, target, edge);
+		if (place) void moved.after(order!.onmove(source as string, target as string, edge), keys, source as string, place.to);
+	}
+
+	const pickable = (row: NodeItem) => !!onpick && !readonly && !off && !row.picked && row.on && !row.skipped;
 
 	let leaving = $state.raw<NodeItem | null>(null);
 	/** Последний работающий выключатель: без него прокси останется без узлов. */
@@ -71,58 +113,64 @@
 	{#if !rows.length}
 		<p class="kv-muted">{empty ?? m.m_proxy_no_nodes()}</p>
 	{:else}
+		{#if searching}
+			<Input type="search" ariaLabel={m.m_proxy_search()} placeholder={m.m_proxy_search()} value={needle} oninput={(v) => (needle = v)} fullWidth />
+		{/if}
 		<table class="kv-table">
 			<thead>
 				<tr>
+					{#if order}<th></th>{/if}
 					<th>{m.m_proxy_node()}</th>
 					<th class="num">{m.m_proxy_latency()}</th>
-					<th class="num">{m.m_proxy_speed()}</th>
+					{#if onmeasure}<th class="num">{m.m_proxy_speed()}</th>{/if}
+					{#if order}<th></th>{/if}
 					<th></th>
 					<th></th>
 				</tr>
 			</thead>
-			<tbody>
-				{#each rows as row (row.key)}
-					<tr class:off={!row.on} data-node={row.key}>
-						<td>
-							<div class="cell">
-								<NodeFlag code={row.flag} />
-								<span class="text">
-									<span class="name">{row.name}</span>
-									<small><StatusDot variant={row.dot} size="sm" /> {row.state}</small>
-									{#if row.why}<small class="why">{row.why}</small>{/if}
-									{#if row.whyMore}<small>{row.whyMore}</small>{/if}
-								</span>
-							</div>
-						</td>
-						<td class="num"><Latency ms={row.ms} /></td>
-						<td class="num"><Speed mbps={row.mbps} max={fastest} /></td>
-						<td class="shut">
-							<Toggle
-								size="sm"
-								spinner="overlay"
-								controlled
-								checked={row.on}
-								loading={writing.has(row.key)}
-								disabled={readonly || writing.size > 0}
-								ariaLabel={m.m_proxy_node_toggle({ name: row.name })}
-								onchange={(on) => (!on && (row.carries || last(row)) ? (leaving = row) : ontoggle(row.key, on))}
-							/>
-						</td>
-						<td class="shut">
-							{#if !readonly}
-									<RowMenu ariaLabel={m.m_proxy_menu({ name: row.name })}>
-									{#snippet menu(close: () => void)}
-										<RowMenuItem {close} disabled={off || probing || !row.on || row.skipped} onclick={() => onprobe(row.key)}>{m.m_proxy_probe()}</RowMenuItem>
-										<RowMenuItem {close} disabled={off || !row.on || row.skipped} onclick={() => onmeasure(row.key)}>{m.m_proxy_measure()}</RowMenuItem>
-									{/snippet}
-								</RowMenu>
-								{/if}
-						</td>
-					</tr>
+			<tbody bind:this={body}>
+				{#each shown as row (row.key)}
+					<NodeRow
+						{row}
+						{fastest}
+						speed={!!onmeasure}
+						{readonly}
+						{off}
+						{probing}
+						loading={writing.has(row.key)}
+						writing={writing.size > 0}
+						pick={onpick && { can: pickable(row), run: () => onpick(row.key) }}
+						onprobe={() => onprobe(row.key)}
+						onmeasure={onmeasure && (() => onmeasure(row.key))}
+						ontoggle={(on) => (!on && (row.carries || last(row)) ? (leaving = row) : ontoggle(row.key, on))}
+						place={order && {
+							...order,
+							n: places.get(row.key)!,
+							total: rows.length,
+							movable: !query.trim() && rows.length > 1,
+							locked: readonly || writing.size > 0 || order.busy,
+							scope,
+							onstep: (by) => void step(row.key, by),
+							ondrop: drop,
+						}}
+					/>
 				{/each}
 			</tbody>
 		</table>
+		{#if !shown.length}<p class="kv-muted">{m.common_nothing_found()}</p>{/if}
+		{#if (rows.length > FOLD_OVER && !query.trim()) || order?.pinned.size}
+			<div class="kv-links">
+				{#if rows.length > FOLD_OVER && !query.trim()}
+					<Button variant="link" ariaExpanded={all} onclick={() => (all = !all)}>
+						{all ? m.m_proxy_show_less() : m.m_proxy_show_all({ count: rows.length })}
+					</Button>
+				{/if}
+				{#if order?.pinned.size && !readonly}
+					<Button variant="link" disabled={writing.size > 0 || order.busy} onclick={order.onreset}>{m.m_proxy_reset_order()}</Button>
+				{/if}
+			</div>
+		{/if}
+		<p class="sr-only" aria-live="polite">{moved.at ? m.m_proxy_moved(moved.at) : ''}</p>
 	{/if}
 </PageCard>
 
@@ -144,40 +192,9 @@
 		margin-top: 0;
 	}
 
-	th,
-	td {
+	th {
 		padding-left: 0;
 		padding-right: 12px;
-	}
-
-	.cell {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
-
-	.text {
-		min-width: 0;
-		overflow-wrap: anywhere;
-	}
-
-	.name {
-		display: block;
-	}
-
-	small {
-		display: block;
-		font-size: 13px;
-		color: var(--color-text-muted);
-	}
-
-	small.why {
-		color: var(--color-error);
-	}
-
-	tr.off .cell,
-	tr.off td.num {
-		opacity: 0.55;
 	}
 
 	.num {
@@ -185,66 +202,9 @@
 		white-space: nowrap;
 	}
 
-	.shut {
-		width: 1%;
-		white-space: nowrap;
-	}
-
-	/* Телефон: задержка и скорость — под узлом, выключатель и меню справа. */
 	@media (max-width: 760px) {
 		thead {
 			display: none;
-		}
-
-		tr {
-			display: grid;
-			grid-template-columns: minmax(0, 1fr) auto auto;
-			grid-template-areas:
-				'node toggle menu'
-				'ms toggle menu'
-				'speed toggle menu';
-			align-items: center;
-			column-gap: 12px;
-		}
-
-		td {
-			padding: 2px 0;
-			border: 0;
-		}
-
-		tr {
-			padding: 8px 0;
-			border-top: 1px solid var(--color-border);
-		}
-
-		td:nth-child(1) {
-			grid-area: node;
-		}
-
-		td:nth-child(2) {
-			grid-area: ms;
-			/* Под именем, а не под флагом. */
-			padding-left: 40px;
-			text-align: left;
-		}
-
-		td:nth-child(3) {
-			grid-area: speed;
-			padding-left: 40px;
-			text-align: left;
-		}
-
-		/* Не измерено — строку не занимать. */
-		td.num:has(> :global(.none)) {
-			display: none;
-		}
-
-		td:nth-child(4) {
-			grid-area: toggle;
-		}
-
-		td:nth-child(5) {
-			grid-area: menu;
 		}
 	}
 </style>

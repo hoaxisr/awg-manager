@@ -7,7 +7,8 @@ import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import { invalidateResource } from '$lib/stores/storeRegistry';
 import { bypass, card, click, confirm, h, open, server, openWays, other, type } from './desyncPage.test-helper';
-import { checkRes, fircStatus, flush, group, live, memoryRow, tunnel, way } from './fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { checkRes, fircStatus, group, live, memoryRow, tunnel, way } from './fixtures.test-helper';
 
 const dialog = () => screen.getByRole('dialog');
 const changed = async (part: 'tunnels' | 'strategies', done: () => void) => {
@@ -375,7 +376,7 @@ describe('обход на общем адресе прокси', () => {
 		await go('d');
 		expect(card('memory')).toHaveTextContent('telegram.org');
 		await go('нет');
-		expect(screen.getByText(m.m_firc_proxy_missing())).toBeInTheDocument();
+		expect(screen.getByText(m.m_proxy_missing())).toBeInTheDocument();
 	});
 
 	// Мутация: выключить занятый группами без вопроса.
