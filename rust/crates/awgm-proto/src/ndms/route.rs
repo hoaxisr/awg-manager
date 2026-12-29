@@ -1,6 +1,10 @@
-//! Маршруты: разбор `show/ip/route`.
+//! Маршруты: разбор `show/ip/route` и команды `ip route` / `ipv6 route` через интерфейс.
 
-use serde_json::Value;
+use std::net::{IpAddr, Ipv4Addr};
+
+use serde_json::{Value, json};
+
+use crate::net::Net;
 
 /// Записи ответа `show/ip/route`: массив, у части прошивок — под `route`. `None` — другая форма.
 pub fn entries(routes: &Value) -> Option<&Vec<Value>> {
@@ -14,10 +18,58 @@ pub fn default_iface(routes: &Value) -> Option<String> {
     default.map(|e| text(e, "interface")).find(|i| !i.is_empty())
 }
 
+/// Постановка маршрута. Повтор с другим `comment` заменяет комментарий имеющегося.
+/// `reject`: пока интерфейс никто не держит, трафик не идёт мимо него.
+pub fn route_add(iface: &str, net: Net, comment: &str, reject: bool) -> Value {
+    command(iface, net, |route| {
+        route["auto"] = json!(true);
+        if reject {
+            route["reject"] = json!(true);
+        }
+        route["comment"] = json!(comment);
+    })
+}
+
+/// Снятие: называется сеть и интерфейс.
+pub fn route_no(iface: &str, net: Net) -> Value {
+    command(iface, net, |route| route["no"] = json!(true))
+}
+
+fn command(iface: &str, net: Net, rest: impl FnOnce(&mut Value)) -> Value {
+    let (family, mut route) = match net.address {
+        IpAddr::V4(address) => {
+            let mask = u32::MAX.checked_shl(32 - u32::from(net.prefix)).unwrap_or(0);
+            ("ip", json!({"network": address, "mask": Ipv4Addr::from(mask)}))
+        }
+        IpAddr::V6(_) => ("ipv6", json!({"prefix": net.to_string()})),
+    };
+    route["interface"] = json!(iface);
+    rest(&mut route);
+    json!({family: {"route": route}})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // Формы — 2.x и проба KN-1810 29.12 (комментарий с `+` и `/`). Мутации: маска не по префиксу;
+    // `reject` всегда; снятие с комментарием: красный.
+    #[test]
+    fn route_b39_commands() {
+        let net = |s| Net::parse(s).expect("сеть");
+        assert_eq!(
+            route_add("Wireguard5", net("192.168.77.0/24"), "awgm-peer:AbCd+/12", false),
+            json!({"ip": {"route": {"network": "192.168.77.0", "mask": "255.255.255.0", "interface": "Wireguard5",
+                                    "auto": true, "comment": "awgm-peer:AbCd+/12"}}})
+        );
+        assert_eq!(route_add("Wireguard5", net("10.0.0.1/32"), "c", true)["ip"]["route"]["reject"], json!(true));
+        assert_eq!(
+            route_no("Wireguard5", net("192.168.77.0/24")),
+            json!({"ip": {"route": {"network": "192.168.77.0", "mask": "255.255.255.0", "interface": "Wireguard5", "no": true}}})
+        );
+        assert_eq!(route_no("W", net("fc00::/18")), json!({"ipv6": {"route": {"prefix": "fc00::/18", "interface": "W", "no": true}}}));
+    }
 
     // Мутации: `reject` не пропускается; запись без интерфейса принята; форма `route` не читается: красный.
     #[test]

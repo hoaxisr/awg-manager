@@ -4,10 +4,11 @@
 //! confirmed on a router.
 
 use std::collections::BTreeSet;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::log;
+use awgm_proto::ndms::route::{route_add, route_no};
 use awgm_proto::ndms::{CreateIface, IfaceClass, WriteReq, owner_of};
 use serde_json::{Value, json};
 
@@ -236,29 +237,13 @@ pub async fn route(
 }
 
 fn route_command(id: &str, net: Net, add: bool) -> Value {
-    let (family, mut route) = match net.address {
-        IpAddr::V4(address) => {
-            let mask = u32::MAX
-                .checked_shl(32 - u32::from(net.prefix))
-                .unwrap_or(0);
-            let route = json!({ "network": address, "mask": Ipv4Addr::from(mask) });
-            ("ip", route)
-        }
-        IpAddr::V6(_) => ("ipv6", json!({ "prefix": net.to_string() })),
-    };
-    route["interface"] = json!(id);
-    if !add {
-        route["no"] = json!(true);
+    if add {
+        // By the comment the module knows its routes again (B51). 2.x comments
+        // IPv4 routes only; its stand has NDMS keeping one on IPv6 too.
+        route_add(id, net, COMMENT, REJECT)
     } else {
-        route["auto"] = json!(true);
-        if REJECT {
-            route["reject"] = json!(true);
-        }
-        // By it the module knows its routes again (B51). 2.x comments IPv4
-        // routes only; its stand has NDMS keeping one on IPv6 too.
-        route["comment"] = json!(COMMENT);
+        route_no(id, net)
     }
-    json!({ family: { "route": route } })
 }
 
 /// Removes the interface. One that is gone, or is no longer labelled as this
