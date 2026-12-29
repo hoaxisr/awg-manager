@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import type { CoreTunnel, Model, RuleSet, ShoesState } from './api';
-import { CATALOG } from './catalog';
+import { CATALOG } from '$lib/components/routing/sets/sets';
 import { model, rule, shoesState } from './fixtures.test-helper';
 import ListsSection from './ListsSection.svelte';
 import { draftOf } from './model';

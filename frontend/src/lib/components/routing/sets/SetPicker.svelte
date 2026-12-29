@@ -1,0 +1,93 @@
+<!-- Окно выбора готовых наборов: частые, затем разделы; каждый набор показан один раз. -->
+<script lang="ts">
+	import type { Snippet } from 'svelte';
+	import { locale, m } from '$lib/i18n';
+	import ServiceTiles, { type Tile } from '../ServiceTiles.svelte';
+	import { CATALOG, CATEGORIES, coveredBy, POPULAR, setById, type ReadySet } from './sets';
+
+	interface Props {
+		chosen: string[];
+		onchange: (ids: string[]) => void;
+		searchLabel: string;
+		/** Такой список уже есть. */
+		there: (url: string) => boolean;
+		/** Пояснение набора словами движка. */
+		noticeOf: (set: ReadySet) => string | undefined;
+		/** Не из готовых: только поиском. */
+		extra?: Tile[];
+		/** Под поиском, пока ищут. */
+		status?: Snippet;
+		autofocus?: boolean;
+	}
+
+	let { chosen, onchange, searchLabel, there, noticeOf, extra = [], status, autofocus = false }: Props = $props();
+
+	const about = (set: ReadySet) => [noticeOf(set), there(set.url) ? m.m_sets_there_note() : ''].filter(Boolean).join('. ');
+
+	function tile(set: ReadySet, group: string): Tile {
+		const whole = coveredBy(set.id, chosen);
+		const locked = whole && m.m_sets_covered({ title: whole.name[locale.current] });
+		return {
+			id: set.id,
+			icon: set.icon,
+			title: set.name[locale.current],
+			words: [set.name.ru, set.name.en],
+			group,
+			locked,
+			mark: there(set.url) ? m.m_sets_there() : undefined,
+			about: locked ?? about(set),
+		};
+	}
+
+	const items = $derived([
+		...POPULAR.flatMap((id) => setById(id) ?? []).map((x) => tile(x, m.m_sets_popular())),
+		...Object.entries(CATEGORIES).flatMap(([category, title]) =>
+			CATALOG.filter((x) => x.category === category && !POPULAR.includes(x.id)).map((x) => tile(x, title())),
+		),
+	]);
+
+	/** Пояснения отмеченных: видны без наведения, плитки от них не двигаются. */
+	const notes = $derived(
+		CATALOG.filter((x) => chosen.includes(x.id) && !coveredBy(x.id, chosen) && about(x)).map((x) => ({ id: x.id, name: x.name[locale.current], text: about(x) })),
+	);
+</script>
+
+<div class="picker">
+	<ServiceTiles {items} {extra} {chosen} {searchLabel} {onchange} {status} {autofocus} />
+	{#if notes.length > 0}
+		<ul aria-hidden="true">
+			{#each notes as { id, name, text } (id)}
+				<li><b>{name}.</b> {text}</li>
+			{/each}
+		</ul>
+	{/if}
+</div>
+
+<style>
+	.picker {
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+	}
+
+	ul {
+		position: sticky;
+		/* Отступ тела окна снизу (`SideDrawer`): иначе под пояснением проглядывают плитки. */
+		bottom: -24px;
+		z-index: 1;
+		max-height: 30vh;
+		overflow-y: auto;
+		margin: 0;
+		padding: 8px 12px;
+		list-style: none;
+		background: var(--color-bg-secondary);
+		border: 1px solid var(--color-accent);
+		border-radius: var(--radius);
+		font-size: 13px;
+		line-height: 1.45;
+	}
+
+	li + li {
+		margin-top: 6px;
+	}
+</style>

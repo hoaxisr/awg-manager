@@ -7,6 +7,7 @@
 	import { formatDuration } from '$lib/utils/format';
 	import type { Group, GroupList } from './groupTypes';
 	import ListPicker from './ListPicker.svelte';
+	import ListsExcess from './ListsExcess.svelte';
 	import { listTitle } from './listRows';
 	import { kindOf } from './targetChoice';
 	import { ifaceName, type TargetContext } from './targets';
@@ -29,6 +30,7 @@
 
 	let added = $state.raw<GroupList[]>([]);
 	let urlReady = $state(true);
+	let excess = $state(0);
 	let typed = $state(false);
 
 	const EVERY: Record<number, () => string> = {
@@ -69,11 +71,14 @@
 	doneLabel={start ? undefined : m.common_add()}
 	ondone={() => ondone(start ? [{ ...start, interval: Number(interval), fetchVia: via }] : added)}
 	{onclose}
+	note={excess ? problem : undefined}
 >
 	{#if start}
 		<Dropdown label={m.m_firc_list_interval()} value={interval} options={intervals} onchange={(v) => (interval = v)} fullWidth />
 		<Dropdown label={m.m_firc_list_via()} value={via} options={routes} onchange={(v) => (via = v)} fullWidth />
 	{:else}
-		<ListPicker have={group.lists} bind:lists={added} bind:ready={urlReady} bind:touched={typed} />
+		<ListPicker have={group.lists} bind:lists={added} bind:ready={urlReady} bind:touched={typed} bind:excess />
 	{/if}
 </EditDrawer>
+
+{#snippet problem()}<ListsExcess count={excess} />{/snippet}
