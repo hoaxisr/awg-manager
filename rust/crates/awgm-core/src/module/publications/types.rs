@@ -80,7 +80,7 @@ pub struct Overview {
     pub items: Vec<Item>,
     pub foreign: Vec<Foreign>,
     /// Роутер не прочитан: `keendns`, `ssl` и `foreign` пусты поэтому, состояния — прежние.
-    pub error: Option<String>,
+    pub error: Option<ErrorBody>,
 }
 
 /// Имя панели или имя с заявками; среди `items` без них — имя, чью запись роутер не дал снять.

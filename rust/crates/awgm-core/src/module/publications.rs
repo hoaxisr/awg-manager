@@ -221,7 +221,10 @@ impl Publications {
                 let foreign = foreign.map(|x| Foreign { name: x.name.clone(), upstream: upstream(x), public: x.public() }).collect();
                 Overview { keendns: r.dns, ssl: r.ssl, panel, items, foreign, error: None }
             }
-            Err(e) => Overview { keendns: None, ssl: false, panel, items, foreign: Vec::new(), error: Some(e) },
+            Err(e) => {
+                let error = Some(ErrorBody::new(PublicationReason::Router, e));
+                Overview { keendns: None, ssl: false, panel, items, foreign: Vec::new(), error }
+            }
         }
     }
 

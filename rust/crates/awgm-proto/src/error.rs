@@ -92,6 +92,23 @@ impl Code {
     }
 }
 
+/// Перечисление кодов без полей: на проводе — имя варианта. Только такое принимает `ErrorBody::new`,
+/// строка не компилируется:
+///
+/// ```compile_fail,E0277
+/// awgm_proto::error::ErrorBody::new("свой.код", "текст");
+/// ```
+///
+/// Доменный строковый код модуля (`ingress.client_exists`) — структурой: `ErrorBody { code, .. }`.
+pub trait WireCode: Copy + Serialize {}
+
+impl WireCode for Code {}
+
+fn wire(code: impl WireCode) -> String {
+    // Вариант без полей сериализуется своим именем.
+    serde_json::to_value(code).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
 /// Тело ошибки и причина состояния (`reason` в ответах). `code` — строка, а не `Code`: доменные коды
 /// модуля (`ingress.client_exists`) идут тем же телом, а новый код ядра не должен ломать читающего.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,10 +120,12 @@ pub struct ErrorBody {
 }
 
 impl ErrorBody {
-    /// `code` — `Code` или перечисление кодов причин: на проводе его имя.
-    pub fn new(code: impl Serialize, message: impl Into<String>) -> ErrorBody {
-        let Ok(Value::String(code)) = serde_json::to_value(code) else { unreachable!("код — вариант без полей") };
-        ErrorBody { code, message: message.into(), details: None }
+    pub fn new(code: impl WireCode, message: impl Into<String>) -> ErrorBody {
+        ErrorBody { code: wire(code), message: message.into(), details: None }
+    }
+
+    pub fn is(&self, code: impl WireCode) -> bool {
+        self.code == wire(code)
     }
 
     pub fn with_details(mut self, details: Value) -> ErrorBody {
@@ -116,7 +135,7 @@ impl ErrorBody {
 }
 
 /// Готовая пара «код, текст» причины.
-impl<C: Serialize> From<(C, &str)> for ErrorBody {
+impl<C: WireCode> From<(C, &str)> for ErrorBody {
     fn from((code, message): (C, &str)) -> ErrorBody {
         ErrorBody::new(code, message)
     }

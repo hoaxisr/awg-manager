@@ -4,7 +4,7 @@ use std::num::NonZeroU16;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::ErrorBody;
+use crate::error::{ErrorBody, WireCode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -56,6 +56,8 @@ pub enum PortReason {
     /// Отказ или молчание роутера: его слова — в тексте.
     Router,
 }
+
+impl WireCode for PortReason {}
 
 /// Элемент `GET /ports`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

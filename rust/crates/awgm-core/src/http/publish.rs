@@ -73,7 +73,7 @@ fn publications_out(modules: &Modules, o: Overview) -> Json<serde_json::Value> {
         v["panel"] = p;
     }
     if let Some(e) = o.error {
-        v["error"] = e.into();
+        v["error"] = serde_json::json!(e);
     }
     Json(v)
 }

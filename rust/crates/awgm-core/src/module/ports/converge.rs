@@ -207,7 +207,7 @@ impl Inner {
             return;
         }
         let whole = match now.state {
-            PortState::NotApplied => now.reason.as_ref().is_some_and(|r| r.message == NO_WAN.1),
+            PortState::NotApplied => now.reason.as_ref().is_some_and(|r| r.is(PortReason::NoWan)),
             PortState::Applied => now.reason.is_none(),
             PortState::Removed => true,
         };
@@ -321,7 +321,7 @@ impl Inner {
             Some(w) => lost.get(w),
             None => lost.values().next().filter(|_| n.on.is_empty()),
         };
-        let at = |(wan, (code, e)): (&&String, &Why)| ErrorBody::new(code, format!("{wan}: {e}")).with_details(json!({ "wan": wan }));
+        let at = |(wan, (code, e)): (&&String, &Why)| ErrorBody::new(*code, format!("{wan}: {e}")).with_details(json!({ "wan": wan }));
         let other = why.or_else(|| lost.first_key_value().map(at));
         // На текущем WAN порт открыт: беда на запасном — пояснение, модулю переключаться незачем.
         // Текущего нет — открыт, где строка стоит.

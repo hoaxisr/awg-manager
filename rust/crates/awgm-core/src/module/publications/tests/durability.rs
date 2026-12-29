@@ -122,7 +122,7 @@ async fn publications_read_error_is_not_removal() {
         x.f.get_rule(path, FAIL);
         x.events();
         let o = x.p.apply().await;
-        assert!(o.error.is_some_and(|e| e.contains("500")) && o.keendns.is_none() && o.foreign.is_empty());
+        assert!(o.error.is_some_and(|e| e.code == "router" && e.message.contains("500")) && o.keendns.is_none() && o.foreign.is_empty());
         assert_eq!(x.state("cloud").await, APPLIED);
         assert_eq!((x.get(CLOUD, "/a").await, x.events()), ("a".to_owned(), (vec![], 0)));
         // Второй владелец действующего имени.

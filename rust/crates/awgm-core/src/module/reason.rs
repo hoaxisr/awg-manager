@@ -10,6 +10,7 @@ use super::*;
 
 /// Форма причины — тело ошибки контракта, код в нём — имя варианта `ReasonCode`.
 pub use awgm_proto::error::ErrorBody as Reason;
+use awgm_proto::error::WireCode;
 
 /// Перевод каждого кода — в `componentReason.ts` панели; её тест читает список отсюда.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -46,6 +47,8 @@ pub enum ReasonCode {
     NotInRelease,
     CatalogUnread,
 }
+
+impl WireCode for ReasonCode {}
 
 pub(super) fn wrong_contract_reason() -> Reason {
     Reason::new(ReasonCode::WrongContract, wrong_contract()).with_details(json!({ "contract": CONTRACT }))

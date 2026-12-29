@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
-use crate::error::ErrorBody;
+use crate::error::{ErrorBody, WireCode};
 
 use crate::manifest::plain_path;
 
@@ -142,6 +142,8 @@ pub enum PublicationReason {
     /// Долгие закачки не включились: почему — в тексте. Бывает и у `applied`.
     LongUploads,
 }
+
+impl WireCode for PublicationReason {}
 
 /// Элемент `GET /publications`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

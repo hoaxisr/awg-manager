@@ -33,7 +33,7 @@ impl Inner {
             None if r.stands(name, self.target(name)) => return now,
             None => DRIFTED.into(),
             // Прежняя причина ушла, но сведения после неё не было.
-            Some(w) if w == NO_KEENDNS.into() || w == FOREIGN.into() => UNCHECKED.into(),
+            Some(w) if w.is(PublicationReason::NoKeendns) || w.is(PublicationReason::Foreign) => UNCHECKED.into(),
             Some(w) => w,
         };
         Now { fqdn: now.fqdn, why: Some(why) }
