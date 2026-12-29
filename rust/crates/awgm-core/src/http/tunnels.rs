@@ -20,6 +20,7 @@ pub(crate) fn out(v: &TunnelView) -> proto::Tunnel {
         default_route: t.default_route(),
         wan: t.wan().clone(),
         public_key: record::public_key(i),
+        has_preshared_key: p.preshared_key.is_some(),
         interface: proto::TunnelInterface {
             addresses: i.addresses.clone(),
             mtu: i.mtu,

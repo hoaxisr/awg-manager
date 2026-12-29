@@ -46,4 +46,36 @@ describe('field help («?» at the label)', () => {
 		expect(screen.getByLabelText<HTMLInputElement>('Автопилот').checked).toBe(false);
 	});
 
+	it('mouse: opens on hover after a delay, closes on leave; a click keeps it open', async () => {
+		vi.useFakeTimers();
+		try {
+			render(Input, { label: 'Адрес', help: HELP });
+			const btn = screen.getByRole('button', { name: m.ui_field_help_aria({ label: 'Адрес' }) });
+			const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); };
+			await fireEvent.pointerEnter(btn, { pointerType: 'mouse' });
+			await pass(200);
+			expect(screen.queryByRole('tooltip')).toBeNull();
+			await pass(100);
+			expect(btn.getAttribute('aria-describedby')).toBe(screen.getByRole('tooltip').id);
+			await fireEvent.pointerLeave(btn, { pointerType: 'mouse' });
+			await pass(100);
+			// Указатель перешёл на саму подсказку — она остаётся.
+			await fireEvent.pointerEnter(screen.getByRole('tooltip'), { pointerType: 'mouse' });
+			await pass(1000);
+			await fireEvent.pointerLeave(screen.getByRole('tooltip'), { pointerType: 'mouse' });
+			await pass(200);
+			expect(screen.queryByRole('tooltip')).toBeNull();
+
+			await fireEvent.pointerEnter(btn, { pointerType: 'mouse' });
+			await pass(300);
+			await fireEvent.click(btn);
+			await fireEvent.pointerLeave(btn, { pointerType: 'mouse' });
+			await pass(1000);
+			expect(screen.getByRole('tooltip')).toBeTruthy();
+			await fireEvent.click(btn);
+			expect(screen.queryByRole('tooltip')).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

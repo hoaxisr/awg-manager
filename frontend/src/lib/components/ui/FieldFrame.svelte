@@ -72,7 +72,10 @@
      размер) здесь не нужен — подпись берёт вид у .field-label. */
   .field-caption {
     min-width: 0;
-    margin: 0;
+    /* Строка в 1em обрезает хвосты «р», «у»: поле расширяет рамку отсечения,
+       равный отрицательный отступ оставляет подпись на месте. */
+    padding-block: 3px;
+    margin: -3px 0;
     font: inherit;
     color: inherit;
     white-space: nowrap;
