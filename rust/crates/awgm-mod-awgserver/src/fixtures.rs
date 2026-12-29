@@ -1,5 +1,7 @@
-//! Запись сервера для тестов модуля.
+//! Записи и интерфейсы роутера для тестов модуля.
 
+use awgm_proto::ndms::IfaceOut;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::data::Server;
@@ -18,9 +20,19 @@ pub fn server() -> Value {
     })
 }
 
-pub fn record(value: Value) -> Server {
+/// У типов записи нет `Debug`, у `Result` с ними — тоже: разбор с отказом словами.
+pub fn parse<T: DeserializeOwned>(value: Value) -> T {
     match serde_json::from_value(value) {
-        Ok(server) => server,
-        Err(e) => panic!("запись сервера: {e}"),
+        Ok(parsed) => parsed,
+        Err(e) => panic!("разбор: {e}"),
     }
+}
+
+pub fn record(value: Value) -> Server {
+    parse(value)
+}
+
+pub fn iface(id: &str, kind: &str, description: &str, address: &str) -> IfaceOut {
+    parse(json!({"id": id, "type": kind, "description": description, "state": "up", "linkUp": true,
+                 "conf": "running", "address": address, "kernel": null}))
 }

@@ -35,6 +35,7 @@ pub fn resolve(stored: Option<&str>, ndns: Option<&Value>, wan: Option<IpAddr>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::iface;
     use serde_json::json;
 
     fn ndns(access: &str) -> Value {
@@ -63,12 +64,7 @@ mod tests {
     // Мутации: адрес не того интерфейса; `reject`-маршрут по умолчанию принят: красный.
     #[test]
     fn endpoint_b21_wan_is_the_default_route_interface() {
-        let iface = |id: &str, address: &str| -> IfaceOut {
-            let v = json!({"id": id, "type": "PPPoE", "description": "", "state": "up", "linkUp": true,
-                           "conf": "running", "address": address, "kernel": null});
-            serde_json::from_value(v).expect("интерфейс")
-        };
-        let ifaces = [iface("Bridge0", "192.168.1.1"), iface("PPPoE0", "93.184.216.34")];
+        let ifaces = [iface("Bridge0", "Bridge", "", "192.168.1.1"), iface("PPPoE0", "PPPoE", "", "93.184.216.34")];
         let routes = json!([
             {"destination": "0.0.0.0/0", "interface": "Bridge0", "reject": true},
             {"destination": "192.168.1.0/24", "interface": "Bridge0"},

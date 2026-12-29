@@ -10,6 +10,9 @@ mod endpoint;
 mod fixtures;
 mod keys;
 mod module;
+mod occupied;
+mod peernets;
+mod presets;
 mod subnet;
 mod uninstall;
 

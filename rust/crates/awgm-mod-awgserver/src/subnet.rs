@@ -27,6 +27,11 @@ pub fn server_net(address: Ipv4Addr, prefix: u8) -> Net {
     Net { address: masked(IpAddr::V4(address), prefix), prefix }
 }
 
+/// Сеть с обязательным префиксом: хост без `/32` — не сеть.
+pub fn cidr(text: &str) -> Option<Net> {
+    text.contains('/').then(|| Net::parse(text)).flatten()
+}
+
 /// Подсети своих серверов, кроме `except`.
 pub fn own_servers(servers: &[Server], except: Option<&OwnId>) -> Vec<Occupied> {
     let others = servers.iter().filter(|s| Some(&s.id) != except);
@@ -147,5 +152,8 @@ mod tests {
         // Сервер не на первом хосте: первый отдаётся последним.
         s.address = Ipv4Addr::new(10, 8, 0, 2);
         assert_eq!(free_address(&s), Some(Ipv4Addr::new(10, 8, 0, 1)));
+        s.prefix = 24;
+        s.address = Ipv4Addr::new(10, 8, 0, 5);
+        assert_eq!(free_address(&s), Some(Ipv4Addr::new(10, 8, 0, 2)));
     }
 }
