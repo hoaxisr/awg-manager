@@ -34,7 +34,8 @@
 	const PAGE = 100;
 	let shown = $state(PAGE);
 	let opened = $state.raw<Rule | null>(null);
-	let moved = $state('');
+	/** Куда встала переставленная строка — для диктора. */
+	let moved = $state.raw<{ n: number; of: number } | null>(null);
 
 	const scope = $props.id();
 	const rules = $derived(group.rules ?? []);
@@ -49,7 +50,7 @@
 
 	function move(from: number, to: number) {
 		onedit({ rules: rules.toSpliced(from, 1).toSpliced(to, 0, rules[from]) });
-		moved = m.m_firc_rule_moved({ n: to + 1, of: rules.length });
+		moved = { n: to + 1, of: rules.length };
 	}
 
 	function drop(source: string, target: unknown, edge: Edge) {
@@ -110,7 +111,7 @@
 	{#if rules.length > shown}
 		<div class="kv-actions"><Button size="md" onclick={() => (shown += PAGE)}>{m.m_firc_more()}</Button></div>
 	{/if}
-	<p class="sr-only" aria-live="polite">{moved}</p>
+	<p class="sr-only" aria-live="polite">{moved ? m.m_firc_rule_moved(moved) : ''}</p>
 </PageCard>
 
 {#if opened}
