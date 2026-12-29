@@ -140,13 +140,13 @@ async fn stage(ctx: &Ctx, from: ProbeSource, name: Option<&ModuleName>, stop: &m
     Ok(Pending { manifest: Arc::new(manifest), url, sha256, size: archive, unpacked_size: unpacked, installed, from, same })
 }
 
-/// Откуда взят установленный модуль. `name` — из реестра, не из запроса.
 /// Ссылка для «Обновить» у установленного стороннего. `None` — ставили из файла, `origin.json` не
 /// читается или файлы повреждены. Блокирующее.
 pub(super) fn link(modules: &Path, m: &ModuleInfo) -> Option<String> {
     (!m.broken()).then(|| disk::origin(&modules.join(m.name.as_str()).join("current")))??.url
 }
 
+/// Откуда взят установленный модуль. `name` — из реестра, не из запроса.
 pub(super) async fn origin(modules: &Path, name: &ModuleName) -> Option<disk::Origin> {
     let dir = modules.join(name.as_str()).join("current");
     spawn_blocking(move || disk::origin(&dir)).await.ok().flatten()
