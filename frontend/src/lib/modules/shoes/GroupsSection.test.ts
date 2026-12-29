@@ -112,4 +112,11 @@ describe('shoes groups', () => {
 		expect(screen.queryByRole('article')).toBeNull();
 		expect(screen.getByRole('button', { name: 'Добавить группу' })).toBeEnabled();
 	});
+
+	// Мутации: открыть вкладку, не дойдя до группы; выделить не ту.
+	it('the group a link asked for takes the focus', () => {
+		show({ model: model({ groups: [G('selector'), G('selector', { tag: 'h', title: 'Вторые' })] }), focus: 'h' });
+		expect(document.activeElement).toBe(card('Вторые'));
+		expect(card()).not.toHaveAttribute('tabindex');
+	});
 });

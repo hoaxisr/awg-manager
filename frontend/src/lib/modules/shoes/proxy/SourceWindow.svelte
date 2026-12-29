@@ -1,6 +1,7 @@
 <!-- Новый прокси или источник узлов. Подписка: «скачали все, показали, выбрали, сохранили» (P52) — предпросмотр
 раньше сохранения; ссылки сохраняются сразу. Адрес сохранённого скрыт, пока не нажали «Показать» (P57). -->
 <script lang="ts">
+	import MoreSettings from '$lib/components/routing/MoreSettings.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { SourceDrawer, type SourceKind } from '$lib/components/routing/proxy';
 	import { Button, Dropdown, Input } from '$lib/components/ui';
@@ -8,6 +9,7 @@
 	import { headersOf, headersText } from '$lib/utils/headerText';
 	import type { Model } from '../api';
 	import { addSource, createProxy, removeProxy, revealSource, updateSource, type Conditions, type Profile, type Proxy, type Saved, type Source } from './api';
+	import { fits } from './conditions';
 	import ConditionsPanel from './ConditionsPanel.svelte';
 	import { SourcePreview } from './preview.svelte';
 	import { proxyErrorText } from './proxyWords';
@@ -58,16 +60,16 @@
 	const current = (url: string) => look?.result != null && looked === sign(url);
 	/** Введено ли то, ради чего надо качать заново (у сохранённой пустое поле — прежний адрес). */
 	const changed = (url: string) => !['', shownUrl].includes(url.trim()) || (saved !== null && (profile !== saved.profile || headersTouched));
-	const fits = () => {
+	const allowed = () => {
 		const taken = look!.result!.nodes.filter((n) => n.state === 'in').length;
-		return taken > 0 && taken + others <= 200;
+		return fits(taken, others);
 	};
 
 	function ready(kind: SourceKind, value: string): boolean {
 		if (saving || (proxy === null && title.trim() === '')) return false;
 		if (kind === 'links') return value.trim() !== '';
 		if (ownHeaders === null || insecure(value) || !/^\d+$/.test(hours.trim())) return false;
-		if (current(value)) return fits();
+		if (current(value)) return allowed();
 		return saved !== null && !changed(value) && look?.result == null;
 	}
 
@@ -167,33 +169,35 @@
 	{#snippet extra(kind: SourceKind, value: string)}
 		{#if kind === 'subscription'}
 			{#if insecure(value)}<Notice tone="error">{m.m_shoes_proxy_error_https_only()}</Notice>{/if}
-			<Dropdown
-				label={m.m_shoes_proxy_profile()}
-				value={profile}
-				options={[
-					{ value: 'clash', label: 'Clash (mihomo)' },
-					{ value: 'v2rayN', label: 'v2rayN' },
-					{ value: 'happ', label: 'Happ' },
-				]}
-				fullWidth
-				onchange={(v) => (profile = v as Profile)}
-			/>
-			<Input
-				label={m.m_shoes_proxy_headers()}
-				hint={ownHeaders === null ? m.m_shoes_proxy_headers_bad() : m.m_shoes_proxy_headers_hint()}
-				rows={2}
-				spellcheck={false}
-				autocomplete="off"
-				value={headers}
-				oninput={(v) => ((headers = v), (headersTouched = true))}
-				fullWidth
-			/>
-			<Input label={m.m_shoes_proxy_hours()} inputmode="numeric" bind:value={hours} fullWidth />
 			<div>
 				<Button size="md" loading={looking} disabled={insecure(value) || (!saved && !value.trim())} onclick={() => void download(value)}>
 					{m.m_shoes_proxy_download()}
 				</Button>
 			</div>
+			<MoreSettings force={profile !== 'clash' || headers !== '' || hours.trim() !== '24'}>
+				<Dropdown
+					label={m.m_shoes_proxy_profile()}
+					value={profile}
+					options={[
+						{ value: 'clash', label: 'Clash (mihomo)' },
+						{ value: 'v2rayN', label: 'v2rayN' },
+						{ value: 'happ', label: 'Happ' },
+					]}
+					fullWidth
+					onchange={(v) => (profile = v as Profile)}
+				/>
+				<Input
+					label={m.m_shoes_proxy_headers()}
+					hint={ownHeaders === null ? m.m_shoes_proxy_headers_bad() : m.m_shoes_proxy_headers_hint()}
+					rows={2}
+					spellcheck={false}
+					autocomplete="off"
+					value={headers}
+					oninput={(v) => ((headers = v), (headersTouched = true))}
+					fullWidth
+				/>
+				<Input label={m.m_shoes_proxy_hours()} inputmode="numeric" bind:value={hours} fullWidth />
+			</MoreSettings>
 		{/if}
 		{#if gone}<Notice tone="warn">{m.m_shoes_proxy_error_preview_gone()}</Notice>{/if}
 		{#if refusal}<Notice tone="error">{refusal}</Notice>{/if}

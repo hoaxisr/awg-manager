@@ -5,11 +5,8 @@
 	import { Button, Checkbox, Input } from '$lib/components/ui';
 	import { locale, m } from '$lib/i18n';
 	import type { Conditions, Preview } from './api';
-	import { countryChoice, cycleCountry, dropAll, takeAll, toggleServer, withWords, wordsText, type CountryChoice } from './conditions';
+	import { countryChoice, cycleCountry, dropAll, fits, NODE_LIMIT, takeAll, toggleServer, withWords, wordsText, type CountryChoice } from './conditions';
 	import { reasonText, STATES } from './proxyWords';
-
-	/** Столько узлов помещается в прокси (P54). */
-	const LIMIT = 200;
 
 	interface Props {
 		nodes: Preview['nodes'];
@@ -39,11 +36,11 @@
 	const shown = $derived(nodes.filter((n) => n.name.toLocaleLowerCase().includes(needle.trim().toLocaleLowerCase())));
 </script>
 
-<p class="count" class:bad={total > LIMIT || taken === 0} role="status">
+<p class="count" class:bad={!fits(taken, others)} role="status">
 	{m.m_shoes_proxy_taken({ taken, all: nodes.length })}
-	<small>{m.m_shoes_proxy_limit({ total, limit: LIMIT })}</small>
+	<small>{m.m_shoes_proxy_limit({ total, limit: NODE_LIMIT })}</small>
 </p>
-{#if total > LIMIT}<Notice tone="error">{m.m_shoes_proxy_error_too_many({ nodes: total, limit: LIMIT })}</Notice>{/if}
+{#if total > NODE_LIMIT}<Notice tone="error">{m.m_shoes_proxy_error_too_many({ nodes: total, limit: NODE_LIMIT })}</Notice>{/if}
 {#if taken === 0}<Notice tone="error">{m.m_shoes_proxy_error_none_kept()}</Notice>{/if}
 
 {#if countries.length}
@@ -56,6 +53,7 @@
 					type="button"
 					class={choice}
 					data-country={code}
+					title={countryName(code, locale.current)}
 					aria-label="{countryName(code, locale.current)}, {count}: {CHOICES[choice]()}"
 					onclick={() => onchange(cycleCountry(conditions, code))}
 				>

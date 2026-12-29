@@ -1,6 +1,12 @@
 // Условия «Оставить» / «Убрать» (P50, P53): страны, слова и отдельные серверы. «Убрать» сильнее.
 import type { Condition, Conditions } from './api';
 
+/** Столько узлов помещается в прокси (P54). */
+export const NODE_LIMIT = 200;
+
+/** Примет ли прокси источник: взято `taken`, у прочих источников уже `others`. */
+export const fits = (taken: number, others: number) => taken > 0 && taken + others <= NODE_LIMIT;
+
 export type CountryChoice = 'none' | 'keep' | 'drop';
 
 const countryIs = (code: string) => (c: Condition) => 'country' in c && c.country === code;

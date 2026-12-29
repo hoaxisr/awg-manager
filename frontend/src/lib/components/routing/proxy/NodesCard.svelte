@@ -29,6 +29,7 @@
 	import PageCard from '../PageCard.svelte';
 	import Latency from './Latency.svelte';
 	import NodeFlag from './NodeFlag.svelte';
+	import { FOLD_OVER, nodesShown } from './nodesShown';
 	import Speed from './Speed.svelte';
 
 	interface Props {
@@ -70,9 +71,9 @@
 
 	let needle = $state('');
 	const searching = $derived(search && rows.length >= SEARCH_FROM);
-	const shown = $derived(
-		searching && needle.trim() ? rows.filter((r) => r.name.toLocaleLowerCase().includes(needle.trim().toLocaleLowerCase())) : rows,
-	);
+	let all = $state(false);
+	const query = $derived(searching ? needle : '');
+	const shown = $derived(nodesShown(rows, query, all));
 	const pickable = (row: NodeItem) => !!onpick && !readonly && !off && !row.picked && row.on && !row.skipped;
 
 	let leaving = $state.raw<NodeItem | null>(null);
@@ -153,6 +154,11 @@
 			</tbody>
 		</table>
 		{#if !shown.length}<p class="kv-muted">{m.common_nothing_found()}</p>{/if}
+		{#if rows.length > FOLD_OVER && !query.trim()}
+			<Button variant="link" ariaExpanded={all} onclick={() => (all = !all)}>
+				{all ? m.m_proxy_show_less() : m.m_proxy_show_all({ count: rows.length })}
+			</Button>
+		{/if}
 	{/if}
 </PageCard>
 

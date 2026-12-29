@@ -132,4 +132,19 @@ describe('окно источника shoes', () => {
 		expect(done()).toBeDisabled();
 		expect(screen.getByText(m.m_shoes_proxy_download_again())).toBeInTheDocument();
 	});
+
+	// Мутации: показывать редкие настройки всегда; не открыть при необычном значении; захлопнуть при возврате к обычному.
+	it('keeps the rare settings shut until asked, and open when they are unusual', async () => {
+		const hours = () => screen.queryByLabelText(m.m_shoes_proxy_hours());
+		show();
+		expect(hours()).toBeNull();
+		await press(m.m_more_show());
+		expect(hours()).toBeInTheDocument();
+		cleanup();
+		show({ source: SUB });
+		expect(hours()).toBeInTheDocument();
+		await type(m.m_shoes_proxy_hours(), '24');
+		expect(hours()).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: m.m_more_hide() })).toBeInTheDocument();
+	});
 });

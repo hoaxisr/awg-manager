@@ -460,7 +460,7 @@ describe('/free-vpn', () => {
 		expect(screen.queryByRole('table')).toBeNull();
 		expect(text()).toContain('Франкфурт, Германия');
 		expect(screen.getByRole('link', { name: m.common_back() }).getAttribute('href')).toBe('/free-vpn');
-		await press(m.m_freevpn_more());
+		await press(m.m_more_show());
 		expect(button('Добавить второй WARP')).toBeNull();
 	});
 
@@ -527,7 +527,7 @@ describe('/free-vpn', () => {
 	it('a restart of the component keeps the unsaved list', async () => {
 		server.targets = [warp];
 		await open();
-		await press(m.m_freevpn_more());
+		await press(m.m_more_show());
 		await edit(m.m_freevpn_skip());
 		await press('Больше не пропускать: Москва (DME)');
 		answers.set('/state', () => json({ code: 'module_unavailable', message: '', details: { state: 'starting' } }, 503));
@@ -544,7 +544,7 @@ describe('/free-vpn', () => {
 	it('saving skipped servers updates the row from the response', async () => {
 		server.targets = [warp];
 		await open();
-		await press(m.m_freevpn_more());
+		await press(m.m_more_show());
 		expect(text()).toContain('Москва (DME), Петербург (LED)');
 		await edit(m.m_freevpn_skip());
 		await press('Больше не пропускать: Москва (DME)');
@@ -560,7 +560,7 @@ describe('/free-vpn', () => {
 	it('the connection to search through is saved and shown by its name', async () => {
 		server.targets = [warp];
 		await open();
-		await press(m.m_freevpn_more());
+		await press(m.m_more_show());
 		await edit(m.m_freevpn_via());
 		screen.getByRole('dialog').querySelector<HTMLElement>('[aria-haspopup]')!.click();
 		flushSync();
@@ -575,7 +575,7 @@ describe('/free-vpn', () => {
 	it('a refused save keeps the editor and says why', async () => {
 		server.targets = [warp];
 		await open();
-		await press(m.m_freevpn_more());
+		await press(m.m_more_show());
 		await edit(m.m_freevpn_skip());
 		answers.set('/config', () => json({ code: 'freevpn.storage_error', message: 'x' }, 500));
 		await press('Больше не пропускать: Москва (DME)');

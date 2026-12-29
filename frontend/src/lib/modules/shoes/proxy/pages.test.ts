@@ -117,6 +117,7 @@ describe('прокси shoes', () => {
 	it('does not delete a used proxy and names the places', async () => {
 		await open(One, ON, [BUSY]);
 		await menu(BUSY.title, m.common_delete());
+		expect(screen.getByText(m.m_shoes_proxy_used_title({ name: BUSY.title }))).toBeInTheDocument();
 		expect(document.body).toHaveTextContent(m.m_shoes_proxy_error_in_use({ places: 'правило 1' }));
 		await press(m.m_shoes_proxy_open_routing());
 		expect(h.removeProxy).not.toHaveBeenCalled();

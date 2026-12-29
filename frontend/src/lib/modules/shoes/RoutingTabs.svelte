@@ -31,12 +31,14 @@
 		refused: Place | null;
 		/** Правило, из которого вернулись. */
 		last: number | 'new' | null;
+		/** Группа из адреса — к ней и ведёт ссылка. */
+		group?: string | null;
 		ontab: (tab: Section) => void;
 		onrule: (i: number | 'new') => void;
 		onedit: (what: Editing) => void;
 	}
 
-	let { page, draft, tab, refused, last, ontab, onrule, onedit }: Props = $props();
+	let { page, draft, tab, refused, last, group = null, ontab, onrule, onedit }: Props = $props();
 
 	const model = $derived(draft.model);
 	const base = $derived(page.base ?? model);
@@ -100,6 +102,7 @@
 		choosing={page.choosing}
 		chooseError={page.chooseError}
 		error={errorIn('groups')}
+		focus={group}
 		onopen={(tag) => onedit({ kind: 'group', tag })}
 		onchoose={(group, tunnel) => page.choose(group, tunnel)}
 	/>

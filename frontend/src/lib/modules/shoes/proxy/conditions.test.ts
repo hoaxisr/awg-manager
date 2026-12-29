@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Conditions } from './api';
-import { countryChoice, cycleCountry, dropAll, takeAll, toggleServer, withWords, wordsText } from './conditions';
+import { countryChoice, cycleCountry, dropAll, fits, takeAll, toggleServer, withWords, wordsText } from './conditions';
 
 const none: Conditions = { keep: [], drop: [] };
 const NAMES = ['NL-1', 'DE-1', 'US-1'];
@@ -46,5 +46,10 @@ describe('условия «Оставить / Убрать»', () => {
 			keep: [{ country: 'DE' }],
 			drop: [{ word: 'x' }],
 		});
+	});
+
+	// Мутации: принять пустой выбор; не считать узлы прочих источников.
+	it('a source fits when something is taken and all of the proxy is within the limit', () => {
+		expect([fits(200, 0), fits(200, 1), fits(0, 0)]).toEqual([true, false, false]);
 	});
 });
