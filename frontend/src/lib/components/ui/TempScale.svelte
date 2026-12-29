@@ -30,7 +30,6 @@
 		position: relative;
 		display: block;
 		height: 6px;
-		border-radius: 1px;
 	}
 
 	i {
@@ -40,7 +39,6 @@
 		height: 20px;
 		transform: translate(-50%, -50%);
 		border: 2px solid var(--color-bg-secondary);
-		border-radius: 1px;
 		background: var(--color-text-primary);
 		box-sizing: border-box;
 	}

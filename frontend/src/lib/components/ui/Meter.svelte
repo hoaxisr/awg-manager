@@ -15,7 +15,6 @@
 <style>
 	.meter {
 		display: block;
-		border-radius: 1px;
 		background: var(--color-bg-hover);
 		overflow: hidden;
 	}
