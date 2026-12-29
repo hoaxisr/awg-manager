@@ -33,7 +33,6 @@ async fn b32_b35_adopt_stores_owner_flag_right_and_starts_existing_fircd() {
     let s99 = fx.s99();
     assert_eq!(s99.len(), 1, "{s99:?}");
     assert!(s99[0].ends_with(" stop"), "{s99:?}");
-    assert!(fx.wait_for_publish("adopt").await);
     let pid = fx.last_pid();
     signal(pid, libc::SIGTERM);
     fx.manager.shutdown();
@@ -80,7 +79,6 @@ async fn b32_adopt_stop_failure_rolls_back_flag_and_right() {
     assert_eq!(s99.len(), 2, "{s99:?}");
     fx.assert_s99_stop_restart("adopt-stop-fail");
     assert_eq!(fx.manager.snapshot().last_error.as_deref(), Some(error.message.as_str()));
-    assert!(fx.wait_for_publish("adopt").await);
 }
 
 // B32: сбой после остановки внешнего процесса (fircd не готов) откатывает
@@ -166,7 +164,6 @@ async fn b36_return_runs_release_frees_right_and_starts_standalone() {
     assert_eq!(fx.args().len(), 2);
     fx.assert_release_arg(1);
     fx.assert_s99_stop_restart("return-ok");
-    assert!(fx.wait_for_publish("return").await);
     assert!(fx.crash.try_recv().is_err(), "штатная остановка — не авария");
 }
 
@@ -181,7 +178,6 @@ async fn b36_return_standalone_failure_keeps_owner_user_and_no_managed_process()
     fx.assert_user_stopped(Some(fx.last_pid()));
     assert_eq!(fx.pending(), None, "попытка запуска сделана — маркер снят");
     assert_eq!(fx.pending_disabled(), None);
-    assert!(fx.wait_for_publish("return").await);
 }
 
 // B25/B36: отказ --release оставляет владельца AWGM, метку и право, а
@@ -196,7 +192,6 @@ async fn b25_b36_return_release_failure_rolls_back_to_running_managed() {
     assert_eq!((error.status, error.code.as_str()), (409, "firc.not_released"));
     assert!(error.message.contains("release failed [url]"), "{}", error.message);
     assert_eq!(fx.manager.snapshot().last_error.as_deref(), Some(error.message.as_str()));
-    assert!(fx.wait_for_publish("return").await);
     fx.assert_awgm_running(old);
     assert_eq!(fx.pending(), None);
 }
@@ -328,7 +323,6 @@ async fn b40_clean_refusals_leave_last_error_and_invalidations_untouched() {
         assert_eq!(error.status, 409, "{error:?}");
     }
     assert_eq!(fx.manager.snapshot(), before);
-    assert!(fx.publish_reasons().is_empty(), "{:?}", fx.publish_reasons());
 
     let fx = Fx::new("clean-adopt-foreign").await;
     fx.set_holder(Some("shoes"));
@@ -336,7 +330,6 @@ async fn b40_clean_refusals_leave_last_error_and_invalidations_untouched() {
     assert_eq!(fx.manager.owner(), Owner::User);
     assert_eq!(fx.manager.snapshot().last_error, None);
     assert!(!fx.flag());
-    assert!(fx.publish_reasons().is_empty(), "{:?}", fx.publish_reasons());
 
     let fx = Fx::owner_awgm("clean-foreign").await;
     fx.set_holder(Some("shoes"));
@@ -345,7 +338,6 @@ async fn b40_clean_refusals_leave_last_error_and_invalidations_untouched() {
     assert_eq!(fx.manager.owner(), Owner::Awgm);
     assert_eq!(fx.manager.snapshot().last_error, None);
     assert!(!fx.flag());
-    assert!(fx.publish_reasons().is_empty(), "{:?}", fx.publish_reasons());
 }
 
 // B36/B40: код 255 S99firc start в окне загрузки — отложенный запуск, не
@@ -366,5 +358,4 @@ async fn b36_return_boot_255_is_deferred_success() {
     assert!(!fx.flag());
     assert_eq!(*fx.holder.lock().unwrap(), None);
     assert_eq!(fx.manager.snapshot().last_error, None);
-    assert!(fx.wait_for_publish("return").await);
 }

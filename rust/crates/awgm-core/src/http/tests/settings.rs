@@ -33,6 +33,8 @@ async fn check_url_applies_to_tunnels_without_own() {
         assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
     };
     own("").await;
+    // Проба правки кончилась: пока она в полёте, внеочередную не начинают (B20).
+    x.logged(2).await;
     x.t.sync().await;
     let mut sub = x.w.bus.subscribe(SubKind::Panel).unwrap();
     let (s, v) = x.call("PUT", PATH, Some(json!({"url": " b.example/up "}))).await;

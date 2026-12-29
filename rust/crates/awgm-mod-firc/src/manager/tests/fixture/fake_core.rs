@@ -22,4 +22,16 @@ impl Fx {
     pub(in crate::manager::tests) async fn wait_for_publish(&self, reason: &str) -> bool {
         crate::testutil::wait_until(&self.fake, || self.publish_reasons().iter().any(|r| r == reason)).await
     }
+
+    /// Каждое событие `firc.status`, принятое ядром, и состояние операции в этот миг.
+    pub(in crate::manager::tests) fn fake_status_events(&self) -> mpsc::UnboundedReceiver<(String, crate::OpStatus)> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let lock = self.manager.op_lock();
+        self.fake.on("POST", "/events", move |r| {
+            if r.body["resource"] == RESOURCE_STATUS {
+                let _ = tx.send((r.body["reason"].as_str().unwrap_or_default().to_owned(), lock.status()));
+            }
+        });
+        rx
+    }
 }

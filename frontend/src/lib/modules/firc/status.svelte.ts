@@ -2,6 +2,7 @@
 import { ApiError } from '$lib/api/core';
 import { onResourceInvalidated } from '$lib/stores/storeRegistry';
 import { latest } from '$lib/utils/latest';
+import { isLost } from './errors';
 import { adopt, disable, enable, getStatus, giveBack, install, restart, upgrade, v1, type FircStatus } from './api';
 
 const ACTIONS = { enable, disable, restart, adopt, giveBack, install, upgrade };
@@ -17,7 +18,9 @@ function answers(): Promise<boolean> {
 }
 
 async function read(): Promise<{ status: FircStatus; daemonAnswers: boolean | null }> {
-	const status = await getStatus();
+	let status = await getStatus();
+	// Файлы пакета ложатся раньше, чем FIRC становится нашим: до конца установки он — ещё не установлен.
+	if (status.op.busy && status.op.action === 'install') status = { ...status, state: 'absent' };
 	const own = status.state === 'ready' && status.owner === 'user';
 	return { status, daemonAnswers: own ? await answers() : null };
 }
@@ -37,6 +40,7 @@ export class FircStatusStore {
 			this.status = r.status;
 			this.daemonAnswers = r.daemonAnswers;
 			this.error = null;
+			this.#forgetLost();
 		},
 		(e) => (this.error = e),
 	);
@@ -50,12 +54,20 @@ export class FircStatusStore {
 		if (this.busy) return;
 		this.busy = kind;
 		this.actionError = null;
+		let failed: unknown = null;
 		try {
 			await ACTIONS[kind]();
 		} catch (e) {
-			this.actionError = e;
+			failed = e;
 		}
 		await this.load();
+		this.actionError = failed;
+		this.#forgetLost();
 		this.busy = null;
+	}
+
+	/** Ответ потерян, а операция идёт: это не отказ, её итог придёт с `firc.status`. */
+	#forgetLost() {
+		if (this.actionError !== null && isLost(this.actionError) && this.status?.op.busy) this.actionError = null;
 	}
 }

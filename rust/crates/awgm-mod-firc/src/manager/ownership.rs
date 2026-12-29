@@ -5,13 +5,7 @@ use super::*;
 impl Manager {
     /// Передать FIRC под управление AWGM (B32).
     pub fn adopt(&self) -> Result<(), Failure> {
-        let _active = self.enter()?;
-        let mut touched = false;
-        if let Err(error) = self.settle_pending(&mut touched) {
-            return self.finish_operation("adopt", Err(error.failure), touched);
-        }
-        let result = self.adopt_inner(&mut touched);
-        self.finish_operation("adopt", result, touched)
+        self.run_operation("adopt", |touched| self.adopt_inner(touched))
     }
 
     fn adopt_inner(&self, touched: &mut bool) -> Result<(), Failure> {
@@ -92,15 +86,13 @@ impl Manager {
     /// Вернуть FIRC пользователю (B36): остановить дочерний `fircd`, снять
     /// метку, записать владельца и запустить `S99firc start`.
     pub fn return_to_user(&self) -> Result<(), Failure> {
-        let _active = self.enter()?;
-        let mut touched = false;
-        if matches!(self.pending(), Some(Pending::Adopt | Pending::AdoptStarted))
-            && let Err(error) = self.settle_pending(&mut touched)
-        {
-            return self.finish_operation("return", Err(error.failure), touched);
-        }
-        let result = self.return_inner(&mut touched);
-        self.finish_operation("return", result, touched)
+        self.operation("return", |touched| {
+            // Прерванный возврат доводит `return_inner`.
+            if matches!(self.pending(), Some(Pending::Adopt | Pending::AdoptStarted)) {
+                self.settle_pending(touched).map_err(|error| error.failure)?;
+            }
+            self.return_inner(touched)
+        })
     }
 
     fn return_inner(&self, touched: &mut bool) -> Result<(), Failure> {

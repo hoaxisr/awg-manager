@@ -131,6 +131,7 @@ fn stop_standalone_command(
         Session::Inherit,
         OnAbort::Kill {
             signal: Some((libc::SIGTERM, grace)),
+            outlives: false,
         },
         Some(cancel),
         tmp_dir,

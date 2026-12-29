@@ -19,8 +19,16 @@ impl Manager {
     ) -> Result<(), RecoveryFailure> {
         let pending = self.pending();
         self.recover_pending(deadline)?;
+        if pending == Some(Pending::Install) && self.package_confirmed_absent() {
+            return Err(RecoveryFailure::returned(Failure::new(
+                502,
+                "firc.package_failed",
+                "установка FIRC прервана вместе с модулем, пакет не поставлен — повторите",
+            )));
+        }
         // Владелец сменился без человека: журнал — единственное место, где это видно.
         match pending {
+            Some(Pending::Install) => log::info("прерванная установка FIRC закончена: им управляет AWGM"),
             Some(Pending::Return) => log::info("прерванный возврат FIRC пользователю доведён до конца"),
             Some(_) => log::info("прерванная передача FIRC отменена: им снова управляет пользователь"),
             None => {}
@@ -35,11 +43,13 @@ impl Manager {
                 self.recover_adopt_impl(deadline, true)
             }
             Some(Pending::Return) => self.recover_return_impl(deadline, true),
+            Some(Pending::Install) => self.settle_install().map_err(RecoveryFailure::incomplete),
         }
     }
 
     /// Хук удаления: вернуть FIRC пользователю и восстановить незавершённую передачу.
     pub(crate) fn uninstall_owner(&self, deadline: Instant) -> Result<(), RecoveryFailure> {
+        self.settle_interrupted_install()?;
         if self.pending().is_some() || self.store.get().owner != Owner::Awgm {
             return self.recover_pending(Some(deadline));
         }
@@ -48,6 +58,14 @@ impl Manager {
         self.set_pending_return()
             .map_err(RecoveryFailure::incomplete)?;
         self.run_return_from(Some(deadline), right_held, false, true)
+    }
+
+    /// Прерванная установка — до остального: от неё зависит, чей FIRC.
+    pub(super) fn settle_interrupted_install(&self) -> Result<(), RecoveryFailure> {
+        if self.pending() == Some(Pending::Install) {
+            self.settle_install().map_err(RecoveryFailure::incomplete)?;
+        }
+        Ok(())
     }
 
     fn budget(base: Duration, deadline: Option<Instant>) -> Duration {

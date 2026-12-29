@@ -105,6 +105,7 @@ fn release_command(
         Session::Inherit,
         OnAbort::Kill {
             signal: Some((libc::SIGTERM, grace)),
+            outlives: false,
         },
         cancel,
         tmp_dir,

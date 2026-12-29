@@ -1,8 +1,9 @@
 //! Независимая часть пакетных операций FIRC (B31, B33, Q6).
 //!
 //! Библиотечный слой не управляет меткой `disabled`, остановкой/запуском
-//! `fircd`, владением и takeover: эти предусловия остаются вызывающему
-//! (B31/B32). Операция — два шага под одним замком [`OpLock`]:
+//! `fircd`, владением и takeover: это делает `Manager` (`manager/install.rs`,
+//! B31/B32). Операция — два шага под одним замком
+//! [`OpLock`](crate::OpLock), который держит вызывающий:
 //!
 //! 1. «подготовить»: проверка состояния → один `opkg update` → `opkg info` и
 //!    выбор записи → минимальная версия и новизна → фид, в списке которого есть
@@ -17,28 +18,29 @@
 mod feed;
 #[cfg(test)]
 mod tests;
+mod workdir;
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, DirBuilder};
-use std::os::unix::fs::DirBuilderExt;
+use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::time::Duration;
 
 use awgm_proto::fetch::{FileRequest, exit, is_sha256};
+use awgm_proto::flock;
 
 use crate::command::{self, Limits, Output, with_detail};
 use crate::ipk::{MAX_IPK, version_from_ipk};
 use crate::opkg::{PackageRecord, newest_record};
-use crate::oplock::{Action, OpGuard, OpLock};
+use crate::oplock::OwnedOpGuard;
 use crate::package::{
     MINIMUM_VERSION, PackageInfo, UnsupportedReason, compare_versions, detect, is_supported,
 };
+use crate::process::ReadyCancel;
 
 const PACKAGE_NAME: &str = "firc";
 
@@ -57,6 +59,7 @@ const IPK: &str = "firc.ipk";
 const OPKG_LIMITS: Limits = Limits {
     bound: Duration::from_secs(10 * 60),
     grace: Some(Duration::from_secs(60)),
+    outlives: true,
 };
 
 /// Срок загрузки: своего у `awgm-fetch file` нет (MODULES.md §8). Молчащий узел
@@ -65,13 +68,17 @@ const OPKG_LIMITS: Limits = Limits {
 const FETCH_LIMITS: Limits = Limits {
     bound: Duration::from_secs(10 * 60),
     grace: None,
+    outlives: false,
 };
 
 /// Отказ пакетной операции.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackageOpError {
-    Busy,
+    /// Модуль останавливается. Начатый `opkg` продолжает работу: итог узнаёт следующий запуск.
+    Interrupted,
     Refused(String),
+    /// В фидах нет версии новее установленной.
+    UpToDate(String),
     Update(String),
     Info(String),
     Fetch(String),
@@ -83,26 +90,31 @@ pub enum PackageOpError {
 impl PackageOpError {
     /// Приписать к отказу вывод `opkg update`, если тот был неудачным: причина
     /// часто в нём.
-    fn after_update(mut self, update: Option<&str>) -> Self {
-        if let Some(update) = update {
-            match &mut self {
-                Self::Busy => {}
-                Self::Refused(m) | Self::Update(m) | Self::Info(m) | Self::Fetch(m) | Self::Verify(m)
-                | Self::Install(m) | Self::State(m) => {
-                    m.push_str("; до этого не удался opkg update: ");
-                    m.push_str(update);
-                }
+    fn after_update(self, update: Option<&str>) -> Self {
+        let Some(update) = update else { return self };
+        let mut error = match self {
+            // Списки могли остаться прежними: сказать «последняя» по ним нельзя.
+            Self::UpToDate(m) => Self::Refused(m),
+            other => other,
+        };
+        match &mut error {
+            Self::Interrupted => {}
+            Self::Refused(m) | Self::UpToDate(m) | Self::Update(m) | Self::Info(m) | Self::Fetch(m)
+            | Self::Verify(m) | Self::Install(m) | Self::State(m) => {
+                m.push_str("; до этого не удался opkg update: ");
+                m.push_str(update);
             }
         }
-        self
+        error
     }
 }
 
 impl fmt::Display for PackageOpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Busy => f.write_str("операция с пакетом уже выполняется"),
+            Self::Interrupted => f.write_str("модуль FIRC останавливается, операция с пакетом прервана"),
             Self::Refused(m) => write!(f, "операция отклонена: {m}"),
+            Self::UpToDate(m) => f.write_str(m),
             Self::Update(m) => write!(f, "opkg update: {m}"),
             Self::Info(m) => write!(f, "opkg info: {m}"),
             Self::Fetch(m) => write!(f, "awgm-fetch: {m}"),
@@ -118,15 +130,14 @@ impl Error for PackageOpError {}
 /// Независимый исполнитель пакетных операций FIRC.
 ///
 /// Операции синхронны; вызывающий модуль запускает их фоновой задачей, чтобы
-/// обрыв HTTP-клиента не отменял уже начатую операцию (B33). Идёт ли операция и
-/// чем кончилась прежняя, говорит [`OpLock::status`].
+/// обрыв HTTP-клиента не отменял уже начатую операцию (B33).
 #[derive(Debug)]
 pub struct PackageOps {
     root: PathBuf,
     dir: PathBuf,
     opkg: PathBuf,
     fetch: Option<PathBuf>,
-    lock: Arc<OpLock>,
+    cancel: ReadyCancel,
     opkg_limits: Limits,
     fetch_limits: Limits,
 }
@@ -135,58 +146,52 @@ impl PackageOps {
     /// `dir` — каталог для ipk. Не `AWGM_RUN_DIR`: тот ядро стирает после выхода
     /// модуля, а `opkg install`, переживший модуль, свой ipk ещё читает. И не
     /// прямо в общем `/tmp`: из каталога ставится пакет, рядом с ним должны
-    /// писать только мы. Нет его — создаётся с правами 0700.
-    /// `fetch` — `Env::fetch`. `lock` — общий с остальными изменяющими операциями.
+    /// писать только мы. Нет его — создаётся с правами 0700, чужой — отказ.
+    /// `fetch` — `Env::fetch`. `cancel` — остановка модуля: загрузка снимается, `opkg`
+    /// работает дальше, но его больше не ждут.
     pub fn new(
         root: impl Into<PathBuf>,
         dir: impl Into<PathBuf>,
         opkg: impl Into<PathBuf>,
         fetch: Option<PathBuf>,
-        lock: Arc<OpLock>,
+        cancel: ReadyCancel,
     ) -> Self {
         Self {
             root: root.into(),
             dir: dir.into(),
             opkg: opkg.into(),
             fetch,
-            lock,
+            cancel,
             opkg_limits: OPKG_LIMITS,
             fetch_limits: FETCH_LIMITS,
         }
     }
 
-    /// Подготовить установку; допустима только при отсутствии пакета FIRC.
-    pub fn prepare_install(&self) -> Result<Prepared<'_>, PackageOpError> {
-        self.prepare(Action::Install, || self.check_install_state().map(|()| None))
+    /// Подготовить установку; допустима только при отсутствии пакета FIRC. `op` — занятый замок:
+    /// подготовленное его не переживает.
+    pub fn prepare_install<'a>(&'a self, op: &'a OwnedOpGuard) -> Result<Prepared<'a>, PackageOpError> {
+        self.check_install_state()?;
+        self.prepare(op, None)
     }
 
     /// Подготовить обновление; допустимо только при установленном пакете и
     /// версии в фиде новее установленной.
-    pub fn prepare_upgrade(&self) -> Result<Prepared<'_>, PackageOpError> {
-        self.prepare(Action::Upgrade, || self.check_upgrade_state().map(Some))
+    pub fn prepare_upgrade<'a>(&'a self, op: &'a OwnedOpGuard) -> Result<Prepared<'a>, PackageOpError> {
+        let installed = self.check_upgrade_state()?;
+        self.prepare(op, Some(&installed))
     }
 
-    fn prepare(
-        &self,
-        action: Action,
-        installed: impl FnOnce() -> Result<Option<String>, PackageOpError>,
-    ) -> Result<Prepared<'_>, PackageOpError> {
-        let mut guard = self.lock.begin(action).ok_or(PackageOpError::Busy)?;
+    fn prepare<'a>(&'a self, op: &'a OwnedOpGuard, installed: Option<&str>) -> Result<Prepared<'a>, PackageOpError> {
         let mut update = None;
-        match installed().and_then(|installed| self.obtain(installed.as_deref(), &mut update)) {
-            Ok((ipk, version)) => Ok(Prepared {
-                ops: self,
-                version,
-                update,
-                ipk,
-                guard,
-            }),
-            Err(e) => {
-                let e = e.after_update(update.as_deref());
-                guard.fail(e.to_string());
-                Err(e)
-            }
+        match self.obtain(installed, &mut update) {
+            Ok((ipk, version)) => Ok(Prepared { ops: self, version, update, ipk, _op: op }),
+            Err(e) => Err(self.explain(e, update.as_deref())),
         }
+    }
+
+    /// Отказ — с выводом неудачного `opkg update`; при остановке модуля причина одна — она.
+    fn explain(&self, e: PackageOpError, update: Option<&str>) -> PackageOpError {
+        if self.cancel.is_cancelled() { PackageOpError::Interrupted } else { e.after_update(update) }
     }
 
     fn check_install_state(&self) -> Result<(), PackageOpError> {
@@ -237,21 +242,17 @@ impl PackageOps {
         let fetch = self.fetch.as_deref().ok_or_else(|| {
             PackageOpError::Refused("загрузчик awgm-fetch неизвестен: нет AWGM_FETCH".to_owned())
         })?;
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.dir)
-            .map_err(|e| PackageOpError::State(format!("{}: {e}", self.dir.display())))?;
+        self.own_dir().map_err(PackageOpError::State)?;
 
         // Ровно один update на действие пользователя. Его код — число фидов, списки
         // которых не скачались: сторонний мёртвый фид операцию не срывает.
-        let out = self.opkg(["update".as_ref()]).map_err(PackageOpError::Update)?;
+        let out = self.opkg(&["update"]).map_err(PackageOpError::Update)?;
         if !out.status.success() {
             *update = Some(out.reason());
         }
 
         let info = self
-            .opkg(["info".as_ref(), PACKAGE_NAME.as_ref()])
+            .opkg(&["info", PACKAGE_NAME])
             .map_err(PackageOpError::Info)?;
         if !info.status.success() {
             return Err(PackageOpError::Info(info.reason()));
@@ -261,7 +262,7 @@ impl PackageOps {
             .ok_or_else(|| {
                 PackageOpError::Refused(format!("в фидах opkg нет пакета {PACKAGE_NAME}"))
             })?;
-        let sha256 = check_record(&record, installed).map_err(PackageOpError::Refused)?;
+        let sha256 = check_record(&record, installed)?;
         let url = self.package_url(&record, &sha256)?;
 
         let ipk = Ipk(self.dir.join(IPK));
@@ -288,10 +289,14 @@ impl PackageOps {
         Ok((ipk, version))
     }
 
-    fn opkg<const N: usize>(&self, args: [&OsStr; N]) -> Result<Output, String> {
+    fn opkg(&self, args: &[&str]) -> Result<Output, String> {
         let mut command = Command::new(&self.opkg);
         command.args(args);
-        let out = command::run(command, None, self.opkg_limits, &self.dir)?;
+        self.run_opkg(command)
+    }
+
+    fn run_opkg(&self, command: Command) -> Result<Output, String> {
+        let out = command::run(command, None, self.opkg_limits, &self.dir, &self.cancel)?;
         match &out.cut {
             Some(cut) => Err(with_detail(cut, &out.tail())),
             None => Ok(out),
@@ -302,7 +307,7 @@ impl PackageOps {
         let body = serde_json::to_vec(request).map_err(|e| e.to_string())?;
         let mut command = Command::new(fetch);
         command.arg("file");
-        let out = command::run(command, Some(&body), self.fetch_limits, &self.dir)?;
+        let out = command::run(command, Some(&body), self.fetch_limits, &self.dir, &self.cancel)?;
         // Только stderr: в stdout — ход загрузки.
         let why = command::tail(&out.stderr);
         if let Some(cut) = &out.cut {
@@ -323,9 +328,14 @@ impl PackageOps {
     }
 
     fn install(&self, ipk: &Path, expected: &str) -> Result<(), PackageOpError> {
-        let out = self
-            .opkg(["install".as_ref(), ipk.as_os_str()])
-            .map_err(PackageOpError::Install)?;
+        let lock = self.lock_file();
+        let hold = flock::hold(&lock)
+            .map_err(|e| PackageOpError::State(format!("{}: {e}", lock.display())))?;
+        let mut command = Command::new(&self.opkg);
+        command.arg("install").arg(ipk);
+        // SAFETY: замыкание пригодно между `fork` и `exec` (см. `flock::hold`).
+        unsafe { command.pre_exec(hold) };
+        let out = self.run_opkg(command).map_err(PackageOpError::Install)?;
         if !out.status.success() {
             return Err(PackageOpError::Install(out.reason()));
         }
@@ -350,49 +360,40 @@ impl PackageOps {
     }
 }
 
-/// Готовая к установке операция: проверенный ipk и занятый замок.
+/// Готовая к установке операция: проверенный ipk под занятым замком.
 ///
-/// Получить её можно только подготовкой, установить — только один раз. Брошенная
-/// — удаляет ipk и освобождает замок.
+/// Получить её можно только подготовкой, установить — только один раз. Брошенная — удаляет ipk.
+/// Замок остаётся у вызывающего и до, и после установки: операция не кончилась, пока он не запустил
+/// или не восстановил `fircd` (B31).
 #[must_use = "без install() подготовленное удаляется"]
 #[derive(Debug)]
 pub struct Prepared<'a> {
     ops: &'a PackageOps,
     version: String,
     update: Option<String>,
-    // Поля уничтожаются по порядку: файл — раньше, чем замок достанется следующей операции.
     ipk: Ipk,
-    guard: OpGuard<'a>,
+    /// Отпустить замок раньше, чем кончится подготовленное, не даёт компилятор.
+    _op: &'a OwnedOpGuard,
 }
 
-impl<'a> Prepared<'a> {
+impl Prepared<'_> {
     /// Поставить подготовленный пакет и сверить состояние после `opkg`.
-    ///
-    /// Замок возвращается в обоих исходах: операция не кончилась, пока вызывающий
-    /// не запустил или не восстановил `fircd` (B31). Отказ установки в нём уже
-    /// записан.
-    #[must_use = "вместе с замком кончается операция: сначала запустить или восстановить fircd"]
-    pub fn install(self) -> (Result<(), PackageOpError>, OpGuard<'a>) {
-        let Self {
-            ops,
-            version,
-            update,
-            ipk,
-            mut guard,
-        } = self;
+    pub fn install(self) -> Result<(), PackageOpError> {
+        let Self { ops, version, update, ipk, _op } = self;
         let result = ops
             .install(&ipk.0, &version)
-            .map_err(|e| e.after_update(update.as_deref()));
-        drop(ipk);
-        if let Err(e) = &result {
-            guard.fail(e.to_string());
+            .map_err(|e| ops.explain(e, update.as_deref()));
+        if result == Err(PackageOpError::Interrupted) {
+            // `opkg` работает дальше и ipk ещё читает: удалит следующий запуск модуля.
+            std::mem::forget(ipk);
         }
-        (result, guard)
+        result
     }
 }
 
-/// Скачанный ipk: удаляется в любом исходе. Недокачанное рядом — `awgm-fetch`:
-/// следующая попытка его продолжит.
+/// Скачанный ipk: удаляется в любом исходе, кроме остановки модуля посреди установки
+/// ([`PackageOps::install_end`]). Недокачанное рядом — `awgm-fetch`: следующая попытка его
+/// продолжит.
 #[derive(Debug)]
 struct Ipk(PathBuf);
 
@@ -403,29 +404,30 @@ impl Drop for Ipk {
 }
 
 /// Годна ли запись для загрузки; возврат — её SHA-256.
-fn check_record(record: &PackageRecord, installed: Option<&str>) -> Result<String, String> {
+fn check_record(record: &PackageRecord, installed: Option<&str>) -> Result<String, PackageOpError> {
+    let refused = |why: String| Err(PackageOpError::Refused(why));
     if !valid_filename(&record.filename) {
-        return Err(format!("недопустимое имя файла пакета {:?}", record.filename));
+        return refused(format!("недопустимое имя файла пакета {:?}", record.filename));
     }
     let version = &record.version;
     if version.is_empty() || version.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
-        return Err("версия пакета пуста или содержит недопустимые символы".to_owned());
+        return refused("версия пакета пуста или содержит недопустимые символы".to_owned());
     }
     if !is_supported(version, MINIMUM_VERSION) {
-        return Err(format!("версия пакета {version} ниже минимальной {MINIMUM_VERSION}"));
+        return refused(format!("версия пакета {version} ниже минимальной {MINIMUM_VERSION}"));
     }
     if let Some(installed) = installed
         && compare_versions(version, installed) != Ordering::Greater
     {
-        return Err(format!("версия {version} не новее установленной {installed}"));
+        return Err(PackageOpError::UpToDate(format!("в репозитории {version}, установлена {installed}")));
     }
     if let Some(size) = record.size.filter(|size| *size > MAX_IPK) {
-        return Err(format!("размер пакета {size} Б больше предела {MAX_IPK} Б"));
+        return refused(format!("размер пакета {size} Б больше предела {MAX_IPK} Б"));
     }
     match &record.sha256 {
-        None => Err("в записи opkg info нет SHA256sum".to_owned()),
+        None => refused("в записи opkg info нет SHA256sum".to_owned()),
         Some(sha256) if !is_sha256(sha256) => {
-            Err("SHA256sum пакета — не 64 шестнадцатеричных знака".to_owned())
+            refused("SHA256sum пакета — не 64 шестнадцатеричных знака".to_owned())
         }
         Some(sha256) => Ok(sha256.clone()),
     }

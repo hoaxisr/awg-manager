@@ -3,7 +3,13 @@
 //! штатная остановка.
 
 mod api;
+mod api_package;
 mod gate;
+mod resume;
+#[cfg(test)]
+mod test_ipk;
+#[cfg(test)]
+mod test_opkg;
 #[cfg(test)]
 mod testutil;
 #[cfg(test)]
@@ -15,7 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use awgm_mod_firc::proxy::{Proxy, SOCKET_PATH};
-use awgm_mod_firc::{Data, ExitInfo, FIRC_SCHEMA, Manager, OpLock};
+use awgm_mod_firc::{Data, ExitInfo, FIRC_SCHEMA, Manager, OpLock, PackageOps};
 use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
@@ -61,16 +67,18 @@ async fn run_at(root: PathBuf, get: impl Fn(&str) -> Option<String>, stop: impl 
         Ok(value) => value,
         Err(error) => return start::fail(exit::CONFIG, error),
     };
+    let packages = Arc::new(manager.package_ops(module.env.fetch.clone()));
     let proxy = Arc::new(Proxy::new(root.join(SOCKET_PATH)));
     let app = api::router(api::St {
         root,
         manager: manager.clone(),
-        lock,
+        packages: Arc::clone(&packages),
+        lock: Arc::clone(&lock),
         proxy: Arc::clone(&proxy),
         core: core.clone(),
     });
     let server = module.serve(app);
-    let code = module::until(stop, lifecycle(&core, &manager, &proxy, crash)).await;
+    let code = module::until(stop, lifecycle(&core, &manager, &packages, &lock, &proxy, crash)).await;
     // B7/B6: новых соединений нет, запросы в полёте дорабатывают; отмена
     // операций даёт им завершиться, а shutdown останавливает принадлежащий
     // fircd. Файл сокета оставляет ядро.
@@ -87,16 +95,13 @@ async fn run_at(root: PathBuf, get: impl Fn(&str) -> Option<String>, stop: impl 
 async fn lifecycle(
     core: &Core,
     manager: &Manager,
+    packages: &Arc<PackageOps>,
+    lock: &Arc<OpLock>,
     proxy: &Proxy,
     mut crash: mpsc::UnboundedReceiver<ExitInfo>,
 ) -> Result<Infallible, u8> {
     let mut events = start::connected(core).await?;
-    let mgr = manager.clone();
-    match tokio::task::spawn_blocking(move || mgr.converge_on_start()).await {
-        // Ошибка приведения уже записана в lastError и журнал один раз (B40).
-        Ok(Ok(())) | Ok(Err(_)) => {}
-        Err(error) => log::error(format_args!("приведение FIRC: {error}")),
-    }
+    resume::converge(manager, packages, lock).await;
     start::ready(core).await?;
     loop {
         tokio::select! {
