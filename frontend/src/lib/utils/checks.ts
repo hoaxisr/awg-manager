@@ -8,7 +8,9 @@ import { cityName } from './cities';
 /** Столбцов в ленте. */
 export const SLOTS = 20;
 /** Выше — «медленно». */
-const SLOW_MS = 140;
+export const SLOW_MS = 140;
+/** Выше — «совсем медленно»: дальше столбцы ленты сжаты. */
+export const BAD_MS = 300;
 
 export interface Bar {
 	key: number;
@@ -35,8 +37,8 @@ function barHeight(e: CheckEntry): number {
 	if (!e.ok) return 100;
 	const ms = e.latencyMs ?? 0;
 	if (ms <= 20) return 42;
-	if (ms <= 300) return 42 + Math.round(((ms - 20) / 280) * 40);
-	return 82 + Math.round(Math.min(1, (ms - 300) / 1200) * 14);
+	if (ms <= BAD_MS) return 42 + Math.round(((ms - 20) / (BAD_MS - 20)) * 40);
+	return 82 + Math.round(Math.min(1, (ms - BAD_MS) / 1200) * 14);
 }
 
 const isSlow = (e: CheckEntry) => e.ok && (e.latencyMs ?? 0) > SLOW_MS;

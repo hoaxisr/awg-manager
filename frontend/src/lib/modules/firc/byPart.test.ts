@@ -8,9 +8,10 @@ import { EventsStore } from './events.svelte';
 import { GroupsStore } from './groups.svelte';
 import { FIRC_PARTS, type FircPart } from './resources';
 import { SettingsDraft } from './settingsDraft.svelte';
+import { TunnelsStore } from './tunnels.svelte';
 
 const h = vi.hoisted(() => ({ get: vi.fn(), core: vi.fn() }));
-vi.mock('./api', () => ({ v1: { get: h.get } }));
+vi.mock('./api', () => ({ v1: { get: h.get, post: async () => ({ nodes: [] }) } }));
 vi.mock('$lib/api/tunnels', () => ({ list: h.core }));
 
 beforeEach(() => {
@@ -31,6 +32,11 @@ const CASES: [string, () => { start(): () => void }, Partial<Record<FircPart, st
 	['capture', () => new CaptureStore(), { capture: ['/system/capture'] }],
 	['dnsStats', () => new DnsStatsStore(), { settings: ['/system/dnsstats?limit=50'] }],
 	['settings', () => new SettingsDraft(), { settings: [SETTINGS] }],
+	[
+		'tunnels',
+		() => new TunnelsStore(),
+		{ tunnels: ['/tunnels', '/tunnels/state'], groups: ['/groups'], speedtest: ['/tunnels'], strategies: ['/tunnels/state'] },
+	],
 ];
 
 describe('чтение по частям', () => {

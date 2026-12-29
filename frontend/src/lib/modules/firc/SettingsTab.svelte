@@ -72,7 +72,7 @@
 
 {#snippet field(key: string, hint?: string)}
 	<SettingField
-		{key}
+		field={FIELDS[key]}
 		{hint}
 		value={draft.shown(key)}
 		disabled={readonly}
