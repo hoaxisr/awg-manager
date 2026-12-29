@@ -1,5 +1,6 @@
 <!-- Свой способ текстом: разобрать вставленное, проверить на сайтах и сохранить годное. -->
 <script lang="ts">
+	import AddFooter from './AddFooter.svelte';
 	import { onMount, untrack } from 'svelte';
 	import { get } from 'svelte/store';
 	import Notice from '$lib/components/routing/Notice.svelte';
@@ -135,13 +136,7 @@
 	{/if}
 
 	{#snippet footer()}
-		{#if over}<p class="kv-muted" role="status">{m.m_firc_over_room({ count: over })}</p>{/if}
-		<div class="kv-actions">
-			<Button size="md" variant="primary" disabled={!adding.length || over > 0 || !namesFit(adding.map(nameOf)) || check.pending.size > 0} onclick={() => void add()}>
-				{m.m_firc_add_chosen({ count: adding.length })}
-			</Button>
-			<Button size="md" onclick={onclose}>{m.common_cancel()}</Button>
-		</div>
+		<AddFooter count={adding.length} {over} disabled={!adding.length || !namesFit(adding.map(nameOf)) || check.pending.size > 0} closeLabel={m.common_cancel()} onadd={() => void add()} {onclose} />
 	{/snippet}
 </SideDrawer>
 

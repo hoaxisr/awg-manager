@@ -1,34 +1,12 @@
 import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
 import { invalidateResource } from '$lib/stores/storeRegistry';
 import type { FircStatus } from './api';
-import { card, click, confirm, deskServer, openWays, other, bypass, posted, type } from './desyncPage.test-helper';
+import { card, click, confirm, h, open, server, openWays, other, bypass, posted, type } from './desyncPage.test-helper';
 import { checkRes, fircStatus, flush, way } from './fixtures.test-helper';
-
-const h = vi.hoisted(() => ({ getStatus: vi.fn(), get: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn(), page: undefined as never }));
-vi.mock('$app/stores', async () => {
-	const { writable } = await import('svelte/store');
-	h.page = writable({ params: { id: 'd' } }) as never;
-	return { page: h.page };
-});
-vi.mock('./api', async (orig) => ({
-	...(await orig<typeof import('./api')>()),
-	getStatus: h.getStatus,
-	v1: { get: h.get, put: h.put, post: h.post, del: h.del },
-}));
-vi.mock('$lib/api/tunnels', () => ({ list: async () => [] }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
-
-const { server, open } = deskServer(h);
-
-afterEach(() => {
-	cleanup();
-	vi.resetAllMocks();
-	localStorage.clear();
-});
 
 describe('страница обхода без сервера', () => {
 	it('shows what worked, the ways and the fallback', async () => {

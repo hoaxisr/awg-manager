@@ -1,5 +1,6 @@
 <!-- Подбор способа для сайта: идёт в `fircd` и без открытого окна. -->
 <script lang="ts">
+	import AddFooter from './AddFooter.svelte';
 	import { get } from 'svelte/store';
 	import { Button, Input, SegmentedControl, SideDrawer } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
@@ -47,7 +48,7 @@
 	const chosen = $derived(families.flatMap((f) => f.rows).filter(isOn));
 	const over = $derived(overRoom(chosen.length, store.finds?.set === 'quic' ? chosen.length : 0, roomOf(strategies)));
 	/** Пока идёт, `fircd` дописывает найденное: сохранять — после остановки. */
-	const ready = $derived(!store.running && chosen.length > 0 && !over && namesFit(chosen.map(nameOf)) && store.pending.size === 0);
+	const ready = $derived(!store.running && chosen.length > 0 && namesFit(chosen.map(nameOf)) && store.pending.size === 0);
 
 	function begin() {
 		savedSite.set(site);
@@ -100,11 +101,7 @@
 	{/if}
 
 	{#snippet footer()}
-		{#if over}<p class="kv-muted" role="status">{m.m_firc_over_room({ count: over })}</p>{/if}
-		<div class="kv-actions">
-			<Button size="md" variant="primary" disabled={!ready} onclick={() => void add()}>{m.m_firc_add_chosen({ count: chosen.length })}</Button>
-			<Button size="md" onclick={onclose}>{m.common_close()}</Button>
-		</div>
+		<AddFooter count={chosen.length} {over} disabled={!ready} closeLabel={m.common_close()} onadd={() => void add()} {onclose} />
 	{/snippet}
 </SideDrawer>
 

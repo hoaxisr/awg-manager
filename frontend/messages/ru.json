@@ -2561,7 +2561,6 @@
 	"m_firc_set_off": "Маршрутизация выключена. Настройки видны, когда она включена.",
 	"m_firc_set_load": "Не удалось прочитать настройки",
 	"m_firc_set_leave": "Настройки не сохранены.",
-	"m_proxy_ms": "{ms} мс",
 	"m_firc_service_search": "Найти сервис",
 	"m_firc_catalog_failed": "Не удалось прочитать каталог остальных списков",
 	"m_firc_catalog_loading": "Читаем каталог остальных списков…",
@@ -3239,42 +3238,6 @@
 	"m_firc_proxy_uplink_down": "Нет выхода в интернет для прокси",
 	"m_firc_proxy_router": "Ждёт роутер",
 	"m_firc_proxy_router_failed": "Роутер не дал создать интерфейс",
-	"m_firc_proxy_sub_failed": "Подписка не загрузилась",
-	"m_firc_desync_found": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Способ найден для {count} сайта",
-				"countPlural=few": "Способ найден для {count} сайтов",
-				"countPlural=many": "Способ найден для {count} сайтов",
-				"countPlural=*": "Способ найден для {count} сайтов"
-			}
-		}
-	],
-	"m_firc_desync_missed": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Для {count} сайта способа нет",
-				"countPlural=few": "Для {count} сайтов способа нет",
-				"countPlural=many": "Для {count} сайтов способа нет",
-				"countPlural=*": "Для {count} сайтов способа нет"
-			}
-		}
-	],
-	"m_firc_desync_via": "Идут через запасной путь: {name}",
 	"m_firc_proxy_long_name": "Название слишком длинное",
 	"m_firc_proxy_bad_url": "Адрес подписки начинается с http:// или https:// и пишется без пробелов.",
 	"m_firc_proxy_bad_link": "Каждая строка — одна ссылка vless://, hysteria2://, hy2:// или tt://.",

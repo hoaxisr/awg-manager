@@ -2495,7 +2495,6 @@
 	"m_firc_set_off": "Routing is off. Settings are visible when it is on.",
 	"m_firc_set_load": "Could not read the settings",
 	"m_firc_set_leave": "The settings are not saved.",
-	"m_proxy_ms": "{ms} ms",
 	"m_firc_service_search": "Find a service",
 	"m_firc_catalog_failed": "Couldn't read the catalogue of the other lists",
 	"m_firc_catalog_loading": "Reading the catalogue of the other lists…",
@@ -3149,38 +3148,6 @@
 	"m_firc_proxy_uplink_down": "The proxy’s way out is unavailable",
 	"m_firc_proxy_router": "Waiting for the router",
 	"m_firc_proxy_router_failed": "The router refused the interface",
-	"m_firc_proxy_sub_failed": "The subscription was not fetched",
-	"m_firc_desync_found": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "Method found for {count} site",
-				"countPlural=*": "Method found for {count} sites"
-			}
-		}
-	],
-	"m_firc_desync_missed": [
-		{
-			"declarations": [
-				"input count",
-				"local countPlural = count: plural"
-			],
-			"selectors": [
-				"countPlural"
-			],
-			"match": {
-				"countPlural=one": "No method for {count} site",
-				"countPlural=*": "No method for {count} sites"
-			}
-		}
-	],
-	"m_firc_desync_via": "Go through the fallback: {name}",
 	"m_firc_proxy_long_name": "The name is too long",
 	"m_firc_proxy_bad_url": "The subscription address starts with http:// or https:// and has no spaces.",
 	"m_firc_proxy_bad_link": "Each line is one vless://, hysteria2://, hy2:// or tt:// link.",
