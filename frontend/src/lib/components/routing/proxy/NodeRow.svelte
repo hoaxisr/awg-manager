@@ -145,7 +145,14 @@
 		color: var(--color-text-muted);
 	}
 
-	.n span {
+	/* Под пальцем — не одни точки; отступ съеден полем, раскладка прежняя. */
+	.n :global(.handle) {
+		margin: -12px -6px;
+		padding: 12px 6px;
+		vertical-align: middle;
+	}
+
+	.n > span:last-child {
 		display: inline-block;
 		min-width: 2ch;
 		text-align: right;
