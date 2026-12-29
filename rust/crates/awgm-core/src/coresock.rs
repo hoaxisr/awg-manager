@@ -1,6 +1,8 @@
 //! Сервер `core.sock` для модулей (MODULES.md §1–2): опознание по `Awgm-Module` и pid
 //! соединения (`SO_PEERCRED`), права из манифеста (`Granted`), ручки туннелей, событий и NDMS.
 
+mod ifaces;
+
 use std::collections::{HashSet, VecDeque};
 use std::convert::Infallible;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -8,14 +10,13 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
-use std::time::Duration;
 
 use awgm_proto::error::Code;
 use awgm_proto::events::{Blocked, CoreEvent, Publish, Ready};
 use awgm_proto::exclusive::ExclusiveState;
 use awgm_proto::manifest::Manifest;
 use awgm_proto::name::ModuleName;
-use awgm_proto::ndms::{AclSet, CreateIface, CreatedIface, IfaceOut, WriteReply, WriteReq};
+use awgm_proto::ndms::{AclSet, CreateIface, CreatedIface, WriteReply, WriteReq};
 use awgm_proto::ports::{PortState, PortView};
 use awgm_proto::publications::{PublicationPut, PublicationView};
 use awgm_proto::{CORE_SOCK_FILE, HEADER_MODULE, check_sock_len};
@@ -38,7 +39,7 @@ use crate::module::exclusive::{Exclusive, Refusal};
 use crate::module::ports::{self, Ports};
 use crate::module::publications::{self, Publications};
 use crate::module::{Modules, ReadyError};
-use crate::ndms::facade::{GuestError, Ndms, guest_rci};
+use crate::ndms::facade::{GuestError, Ndms};
 use crate::store::StoreHandle;
 use crate::tunnel::link;
 use crate::tunnel::record::{RecordError, TunnelCreate, TunnelEdit};
@@ -99,7 +100,7 @@ pub fn router(s: CoreSock) -> Router {
         .route("/events", get(events_get).post(events_post))
         .route("/tunnels", get(tunnels_list).post(tunnel_create))
         .route("/tunnels/{id}", get(tunnel_view).put(tunnel_edit))
-        .route("/ndms/interfaces", get(ifaces_list).post(iface_create))
+        .route("/ndms/interfaces", get(ifaces::list).post(iface_create))
         .route("/ndms/interfaces/{id}", delete(iface_remove))
         .route("/ndms/interfaces/{id}/acl", put(iface_acl))
         .route("/ndms/rci/{*path}", get(rci_read))
@@ -386,25 +387,6 @@ async fn tunnel_edit(State(st): State<St>, c: Caller, g: Granted<TunnelsWrite>, 
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn ifaces_list(State(st): State<St>, _g: Granted<NdmsRead>) -> Result<Json<Vec<IfaceOut>>, ApiError> {
-    let ifaces = st.s.ndms.ifaces();
-    let map = ifaces.snapshot(Duration::MAX).await.map_err(|e| guest_error(guest_rci(e)))?;
-    Ok(Json(
-        map.values()
-            .map(|i| IfaceOut {
-                id: i.id.clone(),
-                r#type: i.kind.clone(),
-                description: i.description.clone(),
-                state: i.state.clone(),
-                link_up: i.link_up,
-                conf: i.conf.clone(),
-                address: i.address.clone(),
-                kernel: ifaces.kernel_name(i),
-            })
-            .collect(),
-    ))
-}
-
 async fn rci_read(State(st): State<St>, c: Caller, g: Granted<NdmsRead>, UrlPath(path): UrlPath<String>) -> Result<Json<serde_json::Value>, ApiError> {
     st.s.ndms.read_guest(&g, &c.name, &path).await.map(Json).map_err(guest_error)
 }
@@ -482,6 +464,7 @@ mod tests {
     use hyper_util::rt::TokioIo;
     use serde_json::{Value, json};
     use std::path::PathBuf;
+    use std::time::Duration;
     use tokio::io::AsyncWriteExt;
     use tokio::sync::mpsc;
     use tower::ServiceExt;

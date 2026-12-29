@@ -100,6 +100,9 @@ pub struct IfaceOut {
     pub conf: String,
     pub address: String,
     pub kernel: Option<String>,
+    /// На интерфейсе стоит `ip global`: выход в интернет.
+    #[serde(default)]
+    pub global: bool,
 }
 
 /// Ключи, значения которых маскируются в журнале ядра (MODULES.md §8).
@@ -202,10 +205,11 @@ mod tests {
             conf: "running".into(),
             address: String::new(),
             kernel: None,
+            global: false,
         };
         assert_eq!(
             serde_json::to_value(&o).unwrap(),
-            json!({"id":"Wireguard2","type":"Wireguard","description":"","state":"up","linkUp":true,"conf":"running","address":"","kernel":null})
+            json!({"id":"Wireguard2","type":"Wireguard","description":"","state":"up","linkUp":true,"conf":"running","address":"","kernel":null,"global":false})
         );
     }
 }

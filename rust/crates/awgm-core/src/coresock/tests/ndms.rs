@@ -171,3 +171,15 @@ async fn coresock_ndms_reads() {
     let (s, v) = c.call("GET", "/ndms/rci/show/interface", "hello", Value::Null).await;
     assert_eq!((s, err(&v)), (400, "invalid_body"), "{v}");
 }
+
+// Выход в интернет — `ip global` из карты. Мутация: поле всегда `false` → красный.
+#[tokio::test]
+async fn coresock_ifaces_report_global() {
+    let f = FakeNdms::start(KN1810).await;
+    f.set_iface("Wireguard5", json!({"global": true}));
+    f.set_iface("Wireguard6", json!({"global": false}));
+    let c = cx_on(f, None, mods()).await;
+    let list = c.core("hello").ndms_interfaces().await.unwrap();
+    let global = |id: &str| list.iter().find(|i| i.id == id).unwrap().global;
+    assert_eq!((global("Wireguard5"), global("Wireguard6")), (true, false));
+}

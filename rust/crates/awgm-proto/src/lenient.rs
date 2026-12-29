@@ -97,7 +97,7 @@ mod tests {
         reads_grown::<Vec<PortView>>(&json!([{"proto": "tcp", "port": 2053, "state": "applied"}]));
         let route = json!({"pathPrefix": "/", "target": {"port": 8080}});
         reads_grown::<Vec<PublicationView>>(&json!([{"name": "cloud", "state": "applied", "routes": [route]}]));
-        let iface = json!({"id": "PPPoE0", "type": "PPPoE", "description": "", "state": "up", "linkUp": true, "conf": "running", "address": "", "kernel": null});
+        let iface = json!({"id": "PPPoE0", "type": "PPPoE", "description": "", "state": "up", "linkUp": true, "conf": "running", "address": "", "kernel": null, "global": false});
         reads_grown::<Vec<IfaceOut>>(&json!([iface]));
         let kept = json!({"replies": [{"any": {"thing": 1}}]});
         assert_eq!(serde_json::to_value(from_slice::<WriteReply>(kept.to_string().as_bytes()).unwrap()).unwrap(), kept, "сырое тело — как есть");
