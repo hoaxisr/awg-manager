@@ -43,3 +43,10 @@ export const panelReason = (name: string, reason: OpError) =>
 	told(names(() => m.extaccess_panel_reason_foreign({ name })), reason);
 export const publicationReason = (name: string, reason: OpError) =>
 	told(names(() => m.extaccess_reason_foreign({ name })), reason);
+
+/** Роутер не прочитан: отказ для `LoadError` — фраза внутри предложения, слова ядра под «Подробности». */
+export function unreadRouter(reason: OpError): Error {
+	const { text, raw } = publicationReason('', reason);
+	const inline = text.charAt(0).toLowerCase() + text.slice(1).replace(/\.$/, '');
+	return new Error(inline, raw === undefined ? undefined : { cause: new Error(raw) });
+}

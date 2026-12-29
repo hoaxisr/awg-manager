@@ -97,7 +97,7 @@ describe('открыть доступ', () => {
 	it('shows no half of an address when the router stops answering', async () => {
 		const { rerender } = show(names());
 		await fireEvent.click(screen.getByRole('button', { name: 'Открыть доступ' }));
-		await rerender({ names: names({ keendns: { configured: false }, error: 'роутер не отвечает' }) });
+		await rerender({ names: names({ keendns: { configured: false }, error: { code: 'router', message: 'ndms: роутер не отвечает' } }) });
 		expect(dialog().queryByText(/https:/)).toBeNull();
 	});
 
@@ -186,7 +186,7 @@ describe('состояние', () => {
 	});
 
 	it('an unread router does not offer to open', () => {
-		const { container } = show(names({ keendns: { configured: false }, error: 'роутер не отвечает' }));
+		const { container } = show(names({ keendns: { configured: false }, error: { code: 'router', message: 'ndms: роутер не отвечает' } }));
 		expect(container.textContent?.trim()).toBe('');
 	});
 });

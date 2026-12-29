@@ -14,7 +14,7 @@
 	import NameCells from './NameCells.svelte';
 	import PanelAccess from './PanelAccess.svelte';
 	import type { ReasonView } from '$lib/utils/reasonView';
-	import { portReason, publicationReason } from './reasons';
+	import { portReason, publicationReason, unreadRouter } from './reasons';
 	import RetryRefusal from './RetryRefusal.svelte';
 	import type { AccessState } from './state.svelte';
 
@@ -89,7 +89,7 @@
 {#if access.names.error}
 	<LoadError title={m.extaccess_names_failed()} error={access.names.error} onretry={() => access.names.reload()} />
 {:else if names?.error}
-	<LoadError title={m.extaccess_router_failed()} error={names.error} onretry={() => access.names.reload()} />
+	<LoadError title={m.extaccess_router_failed()} error={unreadRouter(names.error)} onretry={() => access.names.reload()} />
 {/if}
 
 {#if loading}

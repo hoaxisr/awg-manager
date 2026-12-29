@@ -162,7 +162,7 @@ describe('имена KeenDNS', () => {
 			['stop.example.keenetic.pro', 'Серверы VLESS', 'Не работает Компонент остановлен.', 'Отключить'],
 			['home.example.keenetic.pro', 'Серверы VLESS', 'Не работает Имя «home» уже занято на роутере. Выберите другое на странице компонента.', 'Повторить Отключить'],
 			['bad.example.keenetic.pro', 'Серверы VLESS', 'Не работает Роутер отказал или не ответил. Подробностиndms: boom', 'Повторить Отключить'],
-			['left.example.keenetic.pro', '—', 'Не работает Владельцев нет, запись ещё не снята.', 'Повторить Отключить'],
+			['left.example.keenetic.pro', '—', 'Не работает Имя больше никому не нужно, но роутер его ещё не снял.', 'Повторить Отключить'],
 			['big.example.keenetic.pro', 'Серверы VLESS', 'Работает Долгие закачки не действуют. Подробности/etc/nginx/nginx.conf подменён другой программой', 'Отключить'],
 		]);
 		expect(screen.getByText('Работают по HTTPS, порты для них открывать не нужно.')).toBeTruthy();
@@ -185,8 +185,9 @@ describe('имена KeenDNS', () => {
 	});
 
 	it('an unread router is not reported as a missing KeenDNS name', async () => {
-		await show([], pubs({ keendns: { configured: false }, items: [pub('vless')], error: 'роутер не отвечает' }));
-		expect(screen.getByRole('alert').textContent).toContain('Не удалось прочитать настройки роутера: роутер не отвечает');
+		await show([], pubs({ keendns: { configured: false }, items: [pub('vless')], error: { code: 'router', message: 'ndms: роутер не отвечает' } }));
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось прочитать настройки роутера: роутер отказал или не ответил');
+		expect(screen.getByRole('alert').querySelector('details')?.textContent).toContain('ndms: роутер не отвечает');
 		expect(screen.queryByText('У роутера нет имени KeenDNS')).toBeNull();
 		expect(screen.queryByText('Из интернета к компонентам доступа нет.')).toBeNull();
 	});
@@ -255,7 +256,7 @@ describe('загрузка', () => {
 
 	it('one unread list is not proof that nothing is open', async () => {
 		api.listPorts.mockResolvedValue([]);
-		api.listPublications.mockRejectedValueOnce(new Error('занято')).mockResolvedValue(pubs({ error: 'роутер не отвечает' }));
+		api.listPublications.mockRejectedValueOnce(new Error('занято')).mockResolvedValue(pubs({ error: { code: 'router', message: 'ndms: роутер не отвечает' } }));
 		await mount();
 		expect(screen.queryByText('Из интернета к компонентам доступа нет.')).toBeNull();
 		await fireEvent.click(button('Повторить'));

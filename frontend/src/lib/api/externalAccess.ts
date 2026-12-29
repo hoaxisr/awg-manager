@@ -28,7 +28,7 @@ export interface Publications {
 	/** Записи роутера, заведённые не ядром; `public: false` — открываются только из домашней сети. */
 	foreign: { name: string; upstream: string; public: boolean }[];
 	/** Роутер не прочитан: `keendns` и `foreign` пусты поэтому. */
-	error?: string;
+	error?: OpError;
 }
 
 export const listPorts = () => coreFetch<PortRow[]>('/api/ports');
