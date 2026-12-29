@@ -1,7 +1,7 @@
 <!-- «Как выбирать узел»: порядок, сколько узлов сразу, фоновая проверка скорости; остальное — в окне. -->
 <script lang="ts">
-	import PageCard from '$lib/components/routing/PageCard.svelte';
-	import { Button, Dropdown, Input, SegmentedControl, Toggle } from '$lib/components/ui';
+	import { SelectCard } from '$lib/components/routing/proxy';
+	import { Button, Dropdown, Input, Toggle } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { byLatency, byOrder, setMinimum, setSlow, SLOW_MBPS } from './tunnelSelect';
 	import type { TunnelConfig } from './tunnelTypes';
@@ -37,19 +37,17 @@
 	}
 </script>
 
-<PageCard id="select" title={m.m_firc_select()} {problem}>
-	<div class="fields">
-		<SegmentedControl
-			value={tunnel.select ?? 'order'}
-			options={[
-				{ value: 'order', label: m.m_firc_select_order() },
-				{ value: 'latency', label: m.m_firc_select_latency() },
-			]}
-			ariaLabel={m.m_firc_select()}
-			disabled={readonly}
-			fullWidth
-			onchange={pick}
-		/>
+<SelectCard
+	title={m.m_firc_select()}
+	value={tunnel.select ?? 'order'}
+	options={[
+		{ value: 'order', label: m.m_firc_select_order() },
+		{ value: 'latency', label: m.m_firc_select_latency() },
+	]}
+	{readonly}
+	{problem}
+	onchange={pick}
+>
 		<Input
 			label={m.m_firc_active()}
 			inputmode="numeric"
@@ -92,13 +90,4 @@
 			/>
 		{/if}
 		{#if !readonly}<div><Button variant="link" onclick={ontune}>{m.m_firc_tune()}</Button></div>{/if}
-	</div>
-</PageCard>
-
-<style>
-	.fields {
-		display: flex;
-		flex-direction: column;
-		gap: 14px;
-	}
-</style>
+</SelectCard>

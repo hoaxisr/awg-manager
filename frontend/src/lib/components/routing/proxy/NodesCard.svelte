@@ -18,11 +18,13 @@
 		skipped?: boolean;
 		/** Узел, по которому идёт трафик: выключить — с вопросом. */
 		carries?: boolean;
+		/** Выбран человеком: выбирать его ещё раз незачем. */
+		picked?: boolean;
 	}
 </script>
 
 <script lang="ts">
-	import { Button, ConfirmModal, RowMenu, RowMenuItem, StatusDot, Toggle } from '$lib/components/ui';
+	import { Button, ConfirmModal, Input, RowMenu, RowMenuItem, StatusDot, Toggle } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import PageCard from '../PageCard.svelte';
 	import Latency from './Latency.svelte';
@@ -40,9 +42,17 @@
 		/** Узлов нет — что об этом сказать. */
 		empty?: string;
 		onprobe: (key?: string) => void;
-		onmeasure: (key: string) => void;
+		/** Без него замера скорости нет: ни столбца, ни пункта меню. */
+		onmeasure?: (key: string) => void;
+		/** Есть — узел выбирают руками: нажатием по имени или из меню. */
+		onpick?: (key: string) => void;
+		/** Поле поиска по имени, когда узлов много. */
+		search?: boolean;
 		ontoggle: (key: string, on: boolean) => void;
 	}
+
+	/** Короткий список виден целиком: искать нечего. */
+	const SEARCH_FROM = 9;
 
 	let {
 		rows,
@@ -53,8 +63,17 @@
 		empty,
 		onprobe,
 		onmeasure,
+		onpick,
+		search = false,
 		ontoggle,
 	}: Props = $props();
+
+	let needle = $state('');
+	const searching = $derived(search && rows.length >= SEARCH_FROM);
+	const shown = $derived(
+		searching && needle.trim() ? rows.filter((r) => r.name.toLocaleLowerCase().includes(needle.trim().toLocaleLowerCase())) : rows,
+	);
+	const pickable = (row: NodeItem) => !!onpick && !readonly && !off && !row.picked && row.on && !row.skipped;
 
 	let leaving = $state.raw<NodeItem | null>(null);
 	/** Последний работающий выключатель: без него прокси останется без узлов. */
@@ -71,33 +90,38 @@
 	{#if !rows.length}
 		<p class="kv-muted">{empty ?? m.m_proxy_no_nodes()}</p>
 	{:else}
+		{#if searching}
+			<Input type="search" ariaLabel={m.m_proxy_search()} placeholder={m.m_proxy_search()} value={needle} oninput={(v) => (needle = v)} fullWidth />
+		{/if}
 		<table class="kv-table">
 			<thead>
 				<tr>
 					<th>{m.m_proxy_node()}</th>
 					<th class="num">{m.m_proxy_latency()}</th>
-					<th class="num">{m.m_proxy_speed()}</th>
+					{#if onmeasure}<th class="num">{m.m_proxy_speed()}</th>{/if}
 					<th></th>
 					<th></th>
 				</tr>
 			</thead>
 			<tbody>
-				{#each rows as row (row.key)}
+				{#each shown as row (row.key)}
 					<tr class:off={!row.on} data-node={row.key}>
-						<td>
+						<td class="node">
 							<div class="cell">
 								<NodeFlag code={row.flag} />
 								<span class="text">
-									<span class="name">{row.name}</span>
+									<span class="name">
+										{#if pickable(row)}<Button variant="link" onclick={() => onpick!(row.key)}>{row.name}</Button>{:else}{row.name}{/if}
+									</span>
 									<small><StatusDot variant={row.dot} size="sm" /> {row.state}</small>
 									{#if row.why}<small class="why">{row.why}</small>{/if}
 									{#if row.whyMore}<small>{row.whyMore}</small>{/if}
 								</span>
 							</div>
 						</td>
-						<td class="num"><Latency ms={row.ms} /></td>
-						<td class="num"><Speed mbps={row.mbps} max={fastest} /></td>
-						<td class="shut">
+						<td class="num ms"><Latency ms={row.ms} /></td>
+						{#if onmeasure}<td class="num speed"><Speed mbps={row.mbps} max={fastest} /></td>{/if}
+						<td class="shut switch">
 							<Toggle
 								size="sm"
 								spinner="overlay"
@@ -109,12 +133,17 @@
 								onchange={(on) => (!on && (row.carries || last(row)) ? (leaving = row) : ontoggle(row.key, on))}
 							/>
 						</td>
-						<td class="shut">
+						<td class="shut more">
 							{#if !readonly}
 									<RowMenu ariaLabel={m.m_proxy_menu({ name: row.name })}>
 									{#snippet menu(close: () => void)}
+										{#if onpick}
+											<RowMenuItem {close} disabled={!pickable(row)} onclick={() => onpick(row.key)}>{m.m_proxy_pick()}</RowMenuItem>
+										{/if}
 										<RowMenuItem {close} disabled={off || probing || !row.on || row.skipped} onclick={() => onprobe(row.key)}>{m.m_proxy_probe()}</RowMenuItem>
-										<RowMenuItem {close} disabled={off || !row.on || row.skipped} onclick={() => onmeasure(row.key)}>{m.m_proxy_measure()}</RowMenuItem>
+										{#if onmeasure}
+											<RowMenuItem {close} disabled={off || !row.on || row.skipped} onclick={() => onmeasure(row.key)}>{m.m_proxy_measure()}</RowMenuItem>
+										{/if}
 									{/snippet}
 								</RowMenu>
 								{/if}
@@ -123,6 +152,7 @@
 				{/each}
 			</tbody>
 		</table>
+		{#if !shown.length}<p class="kv-muted">{m.common_nothing_found()}</p>{/if}
 	{/if}
 </PageCard>
 
@@ -217,21 +247,23 @@
 			border-top: 1px solid var(--color-border);
 		}
 
-		td:nth-child(1) {
+		td.node {
 			grid-area: node;
 		}
 
-		td:nth-child(2) {
-			grid-area: ms;
+		td.ms,
+		td.speed {
 			/* Под именем, а не под флагом. */
 			padding-left: 40px;
 			text-align: left;
 		}
 
-		td:nth-child(3) {
+		td.ms {
+			grid-area: ms;
+		}
+
+		td.speed {
 			grid-area: speed;
-			padding-left: 40px;
-			text-align: left;
 		}
 
 		/* Не измерено — строку не занимать. */
@@ -239,11 +271,11 @@
 			display: none;
 		}
 
-		td:nth-child(4) {
+		td.switch {
 			grid-area: toggle;
 		}
 
-		td:nth-child(5) {
+		td.more {
 			grid-area: menu;
 		}
 	}

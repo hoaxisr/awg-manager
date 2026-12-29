@@ -1,29 +1,29 @@
-<!-- «Название и значок» группы. -->
+<!-- «Название и значок» того, что называют сами: группы, прокси. -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import EditDrawer from '$lib/components/routing/EditDrawer.svelte';
-	import IconPicker from '$lib/components/routing/IconPicker.svelte';
 	import { Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
-	import type { Group } from './groupTypes';
+	import EditDrawer from './EditDrawer.svelte';
+	import IconPicker from './IconPicker.svelte';
 
 	interface Props {
-		group: Group;
+		name: string;
+		icon: string | null | undefined;
 		ondone: (change: { name: string; icon: string }) => void;
 		onclose: () => void;
 	}
 
-	let { group, ondone, onclose }: Props = $props();
+	let { name: given, icon: givenIcon, ondone, onclose }: Props = $props();
 
-	const start = untrack(() => group);
+	const start = untrack(() => ({ name: given, icon: givenIcon ?? '' }));
 	let name = $state(start.name);
-	let icon = $state(start.icon ?? '');
+	let icon = $state(start.icon);
 </script>
 
 <EditDrawer
 	title={m.m_firc_name_icon()}
 	ready={name.trim() !== ''}
-	touched={name !== start.name || icon !== (start.icon ?? '')}
+	touched={name !== start.name || icon !== start.icon}
 	ondone={() => ondone({ name: name.trim(), icon })}
 	{onclose}
 >
