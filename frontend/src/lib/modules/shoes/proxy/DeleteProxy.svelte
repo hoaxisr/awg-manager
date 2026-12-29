@@ -24,7 +24,7 @@
 	open={proxy !== null}
 	title={m.m_firc_proxy_delete_title({ name: proxy?.title ?? '' })}
 	message={proxy && used ? m.m_shoes_proxy_error_in_use({ places: placesOf(proxy, model) }) : m.m_shoes_proxy_delete_text()}
-	confirmLabel={used ? m.m_firc_to_routing() : m.common_delete()}
+	confirmLabel={used ? m.m_shoes_proxy_open_routing() : m.common_delete()}
 	variant={used ? 'primary' : 'danger'}
 	onConfirm={() => {
 		// `onclose` обнуляет `proxy`, а с ним и `used` — читаем до него.

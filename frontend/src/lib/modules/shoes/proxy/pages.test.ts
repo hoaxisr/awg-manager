@@ -118,7 +118,7 @@ describe('прокси shoes', () => {
 		await open(One, ON, [BUSY]);
 		await menu(BUSY.title, m.common_delete());
 		expect(document.body).toHaveTextContent(m.m_shoes_proxy_error_in_use({ places: 'правило 1' }));
-		await press(m.m_firc_to_routing());
+		await press(m.m_shoes_proxy_open_routing());
 		expect(h.removeProxy).not.toHaveBeenCalled();
 		expect(h.goto).toHaveBeenCalledWith('/engine/shoes');
 	});
