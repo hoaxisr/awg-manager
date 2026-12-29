@@ -4,6 +4,7 @@ use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::http::StatusCode;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 
 use crate::error::Code;
 use crate::fail::Fail;
@@ -19,6 +20,21 @@ pub fn raw(b: Result<Bytes, BytesRejection>) -> Result<Bytes, Fail> {
 /// нужны [`raw`] и постоянный текст.
 pub fn json<T: DeserializeOwned>(b: Result<Bytes, BytesRejection>) -> Result<T, Fail> {
     serde_json::from_slice(&raw(b)?).map_err(|e| Fail::common(Code::InvalidBody, e.to_string()))
+}
+
+/// Тело с ключом, паролем, адресом подписки или учётной записью: serde цитирует присланное, поэтому отказ
+/// разбора — постоянным текстом. Пустое тело — то же, что `{}`: у обязательных полей и это отказ.
+pub fn secret<T: DeserializeOwned>(b: Result<Bytes, BytesRejection>) -> Result<T, Fail> {
+    let bytes = raw(b)?;
+    let json = if bytes.iter().all(u8::is_ascii_whitespace) { b"{}" } else { &bytes[..] };
+    serde_json::from_slice(json)
+        .map_err(|_| Fail::common(Code::InvalidBody, "тело запроса не разобрано: не JSON, незнакомое поле или значение не того типа"))
+}
+
+/// `deserialize_with` поля частичной правки, которое `null` стирает: `Some(None)` — прислан `null`,
+/// `None` (с `default`) — не прислано.
+pub fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(from: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(from).map(Some)
 }
 
 #[cfg(test)]
@@ -56,5 +72,23 @@ mod tests {
         let long = " ".repeat(2 * 1024 * 1024 + 1);
         assert_eq!(parse(Body::from(long)).await, Err((413, "body_too_large".into())));
         assert_eq!(parse(Body::new(Broken)).await, Err((400, "invalid_body".into())));
+    }
+
+    #[derive(Debug, Default, PartialEq, Deserialize)]
+    struct Patch {
+        #[serde(default, deserialize_with = "present")]
+        icon: Option<Option<String>>,
+    }
+
+    // Мутации: пустое тело — отказ; отказ цитирует присланное; `null` — то же, что «не прислано» → красный.
+    #[test]
+    fn a_secret_body_is_never_quoted_and_may_be_empty() {
+        for body in ["", " \n", "{}"] {
+            assert!(secret::<Patch>(Ok(body.into())).is_ok_and(|p| p == Patch::default()), "{body:?}");
+        }
+        assert_eq!(secret::<Patch>(Ok(r#"{"icon":null}"#.into())).unwrap().icon, Some(None));
+        let Fail(_, refusal) = secret::<Patch>(Ok(r#""s3cret""#.into())).unwrap_err();
+        assert_eq!(refusal.code, "invalid_body");
+        assert!(!refusal.message.contains("s3cret"), "{}", refusal.message);
     }
 }

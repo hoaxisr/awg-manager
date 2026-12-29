@@ -1230,7 +1230,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   The address, the values of the headers, `hwid`, the links and the Clash entries
   are secrets: they are in the data file (0600) and not in the journal, a refusal
   or an answer. A proxy that a rule, the fallback target or a group names is in
-  use (`usedIn`). The API that makes, changes and removes proxies is not there yet.
+  use (`usedIn`).
 
 - **B73 - What is answered of a proxy.** Source: R104. Another type than what is
   kept, without its secrets: of a subscription the host alone, its settings, and
@@ -1239,6 +1239,39 @@ tunnel interfaces that already exist, and never passes through the module itself
   get it (`unsupported`: what shoes cannot do, `bad_link`, or `fake_range` for an
   address of a Fake DNS range, B71) and what of it is not applied (`notes`). A choice
   whose node is gone is not answered.
+
+- **B74 - A proxy is made, edited and removed.** Source: R104. A new one has its
+  name and icon, is on, chooses by hand and goes out as the router does; the
+  module gives the id, random, never one used before. An edit assigns what it
+  sends and nothing else; `null` takes `icon` or `uplink` away, `order` is the new
+  place in the list, from 0, past the end meaning the end. An `uplink` the core
+  does not know is refused (`details.field` `uplink`), one that is stored and gone
+  since holds no edit up, as in B42. A proxy in use (B72) is not removed: 409
+  `shoes.proxy_in_use` with `details.rules` (indices), `details.groups` (tags) and
+  `details.fallback`, asked in the mutator that removes, so that a model written
+  meanwhile is seen. Every change is checked whole (B72) in its mutator, then
+  published as `shoes.proxies` and converged as a saved model is.
+  Why a configuration failed (B45) is said of the model and the proxies it was
+  made of: an edit of either takes it off `lastError`, unless the configuration
+  comes out the same.
+
+- **B75 - Pasted links.** Source: R104. The text is read as the body of a
+  subscription. Every link of a known scheme is kept, a broken one too: it is a
+  node with `unsupported` `bad_link`. The answer of the paste says how many lines
+  held no such link (`skipped`) and their numbers from 1 (`skippedLines`, empty
+  for Clash YAML), and quotes none. A text without a single one is 400
+  `shoes.no_links` and nothing is written.
+
+- **B76 - Sources are added, edited and removed.** Source: R104. A subscription
+  is added without nodes: they come with a download, which is not there yet. An
+  edit keeps what it does not send, the address and the headers too; `headers: []`
+  takes them away. New `keep` or `drop` are applied at once to the nodes that are
+  there, and the limit of B72 is counted after them; a new address forgets
+  `fetchedAt`. The `hwid` is made the first time the profile is `happ` and then
+  stays. A node that goes takes its switch and the choice with it. A body here is
+  refused with a fixed text: the text of the parser would quote it. The journal
+  gets the ids and the number of nodes. `GET .../reveal`, asked for by name,
+  answers `{url, headers}` or `{links}` with `Cache-Control: no-store`.
 
 ## Start, stop, removal
 
@@ -1294,7 +1327,17 @@ Under `/api/m/shoes`:
 | `POST delay` `{"tunnel"\|"group", "url"?}` | `{"outcome","delayMs"?}` or `{"members":{…}}` | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404 |
 | `POST select` `{"group","tunnel"}` | 204, `shoes.state` is published | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 400 `shoes.not_selectable`, 500 `shoes.choice_not_kept` (B34) |
 
-Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70). Streams: none. `public`: none.
+| `GET proxies` | the proxies (B73) | |
+| `POST proxies` `{"title","icon"?}` | 201, the proxy | 400 `invalid_body`, 400 `shoes.invalid_proxy` |
+| `PUT proxies/{id}` `{"title"?,"icon"?,"enabled"?,"pick"?,"uplink"?,"order"?}` | the proxy (B74) | 404 `shoes.no_proxy`, 400 `shoes.invalid_proxy` |
+| `DELETE proxies/{id}` | 204 | 404, 409 `shoes.proxy_in_use` (B74) |
+| `POST proxies/{id}/sources` `{"kind":"subscription","url","profile"?,"headers"?,"keep"?,"drop"?,"refreshHours"?}` or `{"kind":"links","text"}` | 201, the proxy; for links with `skipped`, `skippedLines` | 404, 400 `invalid_body`, `shoes.sub_https_only`, `shoes.invalid_source`, `shoes.no_links`, 409 `shoes.too_many_nodes` |
+| `PUT proxies/{id}/sources/{sid}` `{"url"?,"profile"?,"headers"?,"keep"?,"drop"?,"refreshHours"?}` or `{"text"}` | the proxy, as above (B76) | as above, 404 `shoes.no_source` |
+| `DELETE proxies/{id}/sources/{sid}` | the proxy | 404 |
+| `GET proxies/{id}/sources/{sid}/reveal` | `{"url","headers"}` or `{"links"}` (B76) | 404 |
+| `PUT proxies/{id}/nodes/{key}` `{"enabled"}` | the proxy | 404 `shoes.no_proxy`, `shoes.no_node` |
+
+Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70), `shoes.proxies` (B74). Streams: none. `public`: none.
 
 ## What the core has to provide
 

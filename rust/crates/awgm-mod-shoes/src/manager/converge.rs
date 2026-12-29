@@ -92,8 +92,8 @@ impl Manager {
             .into_iter()
             .filter(|id| !links.contains_key(id))
             .collect();
-        let model = data.model.clone();
-        let config = match model.engine_config(
+        let made = Made::of(&data);
+        let config = match data.model.engine_config(
             &data.proxies,
             &links,
             &iface.kernel,
@@ -111,8 +111,8 @@ impl Manager {
             && f.config == config
             && !again
         {
-            // Another model can give the same configuration.
-            f.model = model.clone();
+            // Other data can give the same configuration.
+            f.made = made.clone();
             failed = true;
         }
         if self.starting {
@@ -150,11 +150,11 @@ impl Manager {
         match supervisor.apply(config.clone()) {
             Ok(applied) => {
                 let waits = supervisor.waits();
-                // The same configuration can be made of another model.
+                // The same configuration can be made of other data.
                 self.sent.retain(|(sent, _)| *sent != config);
-                self.sent.push((config.clone(), model.clone()));
+                self.sent.push((config.clone(), made.clone()));
                 // What was said about another configuration is past.
-                self.wanted = Some((config, model));
+                self.wanted = Some((config, made));
                 self.failed = None;
                 if applied != Applied::Unchanged {
                     self.not_kept = None;
@@ -185,7 +185,7 @@ impl Manager {
                 let again = matches!(e, ApplyError::Signal(_));
                 self.problem("shoes.config", e);
                 let why = self.last_error.clone();
-                self.failed = (!again).then_some(Failed { config, model, why });
+                self.failed = (!again).then_some(Failed { config, made, why });
             }
         }
     }
@@ -222,7 +222,7 @@ impl Manager {
         let runs = self.supervisor.as_ref().and_then(Supervisor::accepted);
         let runs = runs.filter(|_| self.answered);
         match runs.and_then(|runs| self.sent.iter().find(|(sent, _)| sent == runs)) {
-            Some((_, model)) => model.clone(),
+            Some((_, made)) => made.model.clone(),
             None => self.store.get().model.clone(),
         }
     }

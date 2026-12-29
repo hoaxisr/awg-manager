@@ -262,7 +262,7 @@ impl Default for FreeVpnConfig {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConfigPatch {
-    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[serde(default, deserialize_with = "awgm_proto::body::present")]
     pub warp_api_route: Option<Option<FetchRoute>>,
     #[serde(default)]
     pub scan_interface: Option<String>,
@@ -270,14 +270,6 @@ pub struct ConfigPatch {
     pub exclude_colos: Option<Vec<String>>,
     #[serde(default)]
     pub awg: Option<AwgParamsPatch>,
-}
-
-fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    Deserialize::deserialize(deserializer).map(Some)
 }
 
 /// Целевой туннель глазами модуля (`local_public_key` и `peer_public_key` не сериализуются).
