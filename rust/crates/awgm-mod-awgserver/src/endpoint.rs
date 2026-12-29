@@ -61,16 +61,19 @@ mod tests {
         assert_eq!(found(None, None, None), "awgserver.endpoint_unknown");
     }
 
-    // Мутации: адрес не того интерфейса; `reject`-маршрут по умолчанию принят: красный.
+    // Мутации: адрес не того интерфейса; `rejecting`-маршрут по умолчанию принят: красный.
     #[test]
     fn endpoint_b21_wan_is_the_default_route_interface() {
-        let ifaces = [iface("Bridge0", "Bridge", "", "192.168.1.1"), iface("PPPoE0", "PPPoE", "", "93.184.216.34")];
+        let ifaces = [iface("Bridge0", "Bridge", "", "192.168.1.1", ""), iface("PPPoE0", "PPPoE", "", "93.184.216.34", "")];
         let routes = json!([
-            {"destination": "0.0.0.0/0", "interface": "Bridge0", "reject": true},
+            {"destination": "0.0.0.0/0", "interface": "Bridge0", "rejecting": true},
             {"destination": "192.168.1.0/24", "interface": "Bridge0"},
             {"destination": "0.0.0.0/0", "interface": "PPPoE0"},
         ]);
         assert_eq!(wan(&routes, &ifaces), Some("93.184.216.34".parse().expect("адрес")));
         assert_eq!(wan(&json!([]), &ifaces), None);
+        let snapshot: Value = serde_json::from_str(crate::fixtures::SHOW_IP_ROUTE).expect("снимок");
+        let ifaces = [iface("PPPoE0", "PPPoE", "", "198.51.100.7", "255.255.255.255")];
+        assert_eq!(wan(&snapshot, &ifaces), Some("198.51.100.7".parse().expect("адрес")));
     }
 }

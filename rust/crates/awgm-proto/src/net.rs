@@ -1,6 +1,6 @@
 //! An address range: parsing, masking, overlap. Common to the engines and the servers.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 /// Адрес из интернета: не частный, не служебный и не за NAT провайдера.
 pub fn is_public(ip: IpAddr) -> bool {
@@ -39,6 +39,12 @@ impl Net {
             address: masked(address, prefix),
             prefix,
         })
+    }
+
+    /// `address` under a dotted mask, the form of NDMS.
+    pub fn with_mask(address: &str, mask: &str) -> Option<Net> {
+        let mask: Ipv4Addr = mask.parse().ok()?;
+        Net::parse(&format!("{address}/{}", u32::from(mask).leading_ones()))
     }
 
     /// The range of one address.
@@ -104,5 +110,7 @@ mod tests {
         assert!(net("10.0.0.0/8").contains(&net("10.1.0.0/16")) && !net("10.1.0.0/16").contains(&net("10.0.0.0/8")));
         assert!(!net("10.0.0.0/8").overlaps(&net("::/0")));
         assert_eq!(Net::parse("10.0.0.0/33"), None);
+        assert_eq!(Net::with_mask("192.168.5.7", "255.255.255.0"), Some(net("192.168.5.0/24")));
+        assert_eq!(Net::with_mask("192.168.5.7", ""), None);
     }
 }

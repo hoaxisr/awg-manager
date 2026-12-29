@@ -32,7 +32,11 @@ pub fn record(value: Value) -> Server {
     parse(value)
 }
 
-pub fn iface(id: &str, kind: &str, description: &str, address: &str) -> IfaceOut {
+/// Снимки KN-1810, см. `fixtures/README.md`.
+pub const SHOW_IP_ROUTE: &str = include_str!("fixtures/show_ip_route.json");
+pub const SHOW_IP_POLICY: &str = include_str!("fixtures/show_ip_policy.json");
+
+pub fn iface(id: &str, kind: &str, description: &str, address: &str, mask: &str) -> IfaceOut {
     parse(json!({"id": id, "type": kind, "description": description, "state": "up", "linkUp": true,
-                 "conf": "running", "address": address, "kernel": null}))
+                 "conf": "running", "address": address, "mask": mask, "kernel": null}))
 }

@@ -1,12 +1,13 @@
-//! Занятые сети всего роутера с подписью владельца (B9, B38): подсети интерфейсов и статические
-//! маршруты из `show/ip/route`, подсети своих серверов, сети их клиентов.
+//! Занятые сети всего роутера с подписью владельца (B9, B38): подсети своих серверов, сети их
+//! клиентов, адреса интерфейсов, маршруты из `show/ip/route` и статические из настроек `ip/route`.
+//! Одних `show/ip/route` мало: там нет опущенных интерфейсов и части поднятых (KN-1810, 5.2.2).
 #![cfg_attr(not(test), expect(dead_code, reason = "потребитель — М3"))]
 
 use awgm_proto::core::CoreError;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::name::OwnId;
-use awgm_proto::ndms::route::entries;
+use awgm_proto::ndms::route::{configured, destination, entries};
 use awgm_proto::ndms::{IfaceOut, LABEL_OPEN};
 use awgm_proto::net::Net;
 use serde_json::Value;
@@ -29,10 +30,28 @@ fn unreadable() -> Fail {
     Fail::common(Code::Unavailable, "таблица маршрутов роутера (show/ip/route) не разобрана")
 }
 
-/// `routes` — ответ на чтение `show/ip/route` как есть: отказ чтения — отказ целиком, а не
-/// «занятых нет».
-pub fn occupied(routes: Result<Value, CoreError>, ifaces: &[IfaceOut], data: &Data, editing: Editing<'_>) -> Result<Vec<Occupied>, Fail> {
-    let routes = routes?;
+fn unreadable_static() -> Fail {
+    Fail::common(Code::Unavailable, "статические маршруты роутера (ip/route) не разобраны")
+}
+
+/// Сеть из роутера: первой названный владелец остаётся, поэтому интерфейс называется интерфейсом,
+/// а не маршрутом до той же сети. Маршрут по умолчанию сетью не считается.
+fn add(out: &mut Vec<Occupied>, net: Net, id: &str, ifaces: &[IfaceOut]) {
+    if net.prefix != 0 && out.iter().all(|o| o.net != net) {
+        out.push(Occupied { router: true, net, label: label(net, id, ifaces) });
+    }
+}
+
+/// `routes` и `statics` — ответы на чтения `show/ip/route` и `ip/route` как есть (`show/rc/ip/route`
+/// модулю ядро не даёт): отказ чтения — отказ целиком, а не «занятых нет».
+pub fn occupied(
+    routes: Result<Value, CoreError>,
+    statics: Result<Value, CoreError>,
+    ifaces: &[IfaceOut],
+    data: &Data,
+    editing: Editing<'_>,
+) -> Result<Vec<Occupied>, Fail> {
+    let (routes, statics) = (routes?, statics?);
     let (server, skip_server, skip_peer) = match editing {
         Editing::Create => (None, None, None),
         Editing::Server(id) => (Some(id), Some(id), None),
@@ -47,9 +66,15 @@ pub fn occupied(routes: Result<Value, CoreError>, ifaces: &[IfaceOut], data: &Da
             }
         }
     }
-    // Маршруты через интерфейс правимого сервера — его собственные: подсеть и сети клиентов уже
+    // Интерфейс правимого сервера и маршруты через него — его собственные: подсеть и сети клиентов уже
     // учтены по записи.
     let own = server.and_then(|id| data.owned.get(id)).map(|o| o.link.ndms.as_str());
+    for i in ifaces.iter().filter(|i| Some(i.id.as_str()) != own) {
+        let host = || i.address.parse().ok().map(Net::host);
+        if let Some(net) = Net::with_mask(&i.address, &i.mask).filter(|n| n.prefix != 0).or_else(host) {
+            add(&mut out, net, &i.id, ifaces);
+        }
+    }
     for route in entries(&routes).ok_or_else(unreadable)? {
         let destination = route["destination"].as_str().ok_or_else(unreadable)?;
         if destination == "default" {
@@ -57,10 +82,16 @@ pub fn occupied(routes: Result<Value, CoreError>, ifaces: &[IfaceOut], data: &Da
         }
         let net = Net::parse(destination).ok_or_else(unreadable)?;
         let id = route["interface"].as_str().unwrap_or_default();
-        if net.prefix == 0 || Some(id) == own {
-            continue;
+        if Some(id) != own {
+            add(&mut out, net, id, ifaces);
         }
-        out.push(Occupied { router: true, net, label: label(net, id, ifaces) });
+    }
+    for route in configured(&statics).iter().filter(|r| r["default"] != true) {
+        let net = destination(route).ok_or_else(unreadable_static)?;
+        let id = route["interface"].as_str().unwrap_or_default();
+        if Some(id) != own {
+            add(&mut out, net, id, ifaces);
+        }
     }
     Ok(out)
 }

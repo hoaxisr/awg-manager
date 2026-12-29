@@ -4,11 +4,10 @@
 //! confirmed on a router.
 
 use std::collections::BTreeSet;
-use std::net::Ipv4Addr;
 
 use awgm_proto::core::{Core, CoreError};
 use awgm_proto::log;
-use awgm_proto::ndms::route::{route_add, route_no};
+use awgm_proto::ndms::route::{configured, destination, route_add, route_no};
 use awgm_proto::ndms::{CreateIface, IfaceClass, WriteReq, owner_of};
 use serde_json::{Value, json};
 
@@ -181,31 +180,12 @@ pub async fn routes_of(core: &Core, id: &str) -> Result<Vec<String>, CoreError> 
             }
             answer => answer?,
         };
-        // A list, or a single entry as an object.
-        let entries = match answer.as_array() {
-            Some(list) => list.as_slice(),
-            None => std::slice::from_ref(&answer),
-        };
-        let ours = entries
+        let ours = configured(&answer)
             .iter()
             .filter(|e| e["interface"] == id && e["comment"] == COMMENT);
         found.extend(ours.filter_map(destination).map(|n| n.to_string()));
     }
     Ok(found)
-}
-
-/// The destination of a route of the configuration.
-fn destination(entry: &Value) -> Option<Net> {
-    let text = |key: &str| entry[key].as_str();
-    if let Some(prefix) = text("prefix") {
-        return Net::parse(prefix);
-    }
-    if let Some(host) = text("host") {
-        return Net::parse(host);
-    }
-    let mask: Ipv4Addr = text("mask")?.parse().ok()?;
-    let length = u32::from(mask).leading_ones();
-    Net::parse(&format!("{}/{length}", text("network")?))
 }
 
 /// Route commands in one write, as AWG Manager 2.x sends them
