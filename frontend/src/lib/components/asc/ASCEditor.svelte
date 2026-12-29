@@ -148,7 +148,7 @@
 			<h2 class="kv-title">AmneziaWG 3.0</h2>
 			<p class="kv-desc">
 				{m.asc_awg3_full_note_before()}
-				<code>min-max</code> {m.asc_awg3_full_note_after()}
+				<code>min-max</code>. {m.asc_awg3_full_note_after()}
 			</p>
 
 			<div class="kv-fields">
