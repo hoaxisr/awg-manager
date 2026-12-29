@@ -4,7 +4,10 @@ import type { Tunnel } from '$lib/api/tunnels';
 
 const api = apiFor('shoes');
 
-export type Target = 'direct' | 'block' | { tunnel: string } | { group: string };
+/** Участник группы. */
+export type Member = { tunnel: string } | { proxy: string };
+
+export type Target = 'direct' | 'block' | Member | { group: string };
 
 export interface Rule {
 	/** Условие по устройству: страница его не предлагает, но сохраняет. */
@@ -25,7 +28,7 @@ export interface Group {
 	/** Имя значка (`EntityIcon`); движок о нём не знает. */
 	icon?: string;
 	kind: 'selector' | 'urlTest' | 'fallback';
-	members: string[];
+	members: Member[];
 }
 
 export interface RuleSet {
@@ -83,8 +86,8 @@ export interface ShoesState {
 	missing: string[];
 	/** `lock` — служба вне AWGM, занявшая маршруты; бывает и до включения. */
 	right: { held: boolean; holder: string | null; lock: string | null; error: string | null };
-	/** Туннель каждой группы «вручную»; есть и у выключенного движка. */
-	choices: Record<string, string>;
+	/** Выбор каждой группы «вручную»; есть и у выключенного движка. */
+	choices: Record<string, Member>;
 	listRouteLimit: number;
 	running: boolean;
 	/** Включение ещё идёт, даже если процесса пока нет; прежние версии модуля поля не дают. */

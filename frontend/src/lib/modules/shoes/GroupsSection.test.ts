@@ -3,14 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import type { CoreTunnel, Group, Nodes } from './api';
-import { model, shoesState } from './fixtures.test-helper';
+import { members, model, shoesState } from './fixtures.test-helper';
 import GroupsSection from './GroupsSection.svelte';
 
 const TUNNELS: CoreTunnel[] = [
 	{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' },
 	{ id: 't-2', name: 'Франкфурт', enabled: false, state: 'stopped' },
 ];
-const G = (kind: Group['kind'], changes: Partial<Group> = {}): Group => ({ tag: 'g', title: 'Быстрые', kind, members: ['t-1', 't-2'], ...changes });
+const G = (kind: Group['kind'], changes: Partial<Group> = {}): Group => ({ tag: 'g', title: 'Быстрые', kind, members: members('t-1', 't-2'), ...changes });
 const nodes = (kind: Group['kind'], now: string | null): Nodes => ({
 	tunnels: [{ id: 't-1', name: null, delayMs: 48 }],
 	groups: [{ tag: 'g', kind, now, members: ['t-1', 't-2'] }],
@@ -55,7 +55,7 @@ describe('shoes groups', () => {
 	it('a manual group shows its saved choice while the engine is off, and nothing can be chosen', () => {
 		for (const was of [null, nodes('selector', 't-1')]) {
 			// Ответ движка, который уже не отвечает, — прежний: «сейчас» берётся из сохранённого.
-			show({ state: shoesState({ running: false, ready: false, choices: { g: 't-2' } }), nodes: was });
+			show({ state: shoesState({ running: false, ready: false, choices: { g: { tunnel: 't-2' } } }), nodes: was });
 			expect([words(), dots(), now()]).toEqual([['Хельсинки', 'Франкфурт туннель остановлен'], ['', ''], 1]);
 			expect(choice(/Франкфурт/)).toBeNull();
 			cleanup();
@@ -65,7 +65,7 @@ describe('shoes groups', () => {
 	it('the tunnels known to the running engine can be chosen', async () => {
 		// `t-3` добавлен в черновик, `t-2` из него убран, но группа идёт через него.
 		const tunnels = [...TUNNELS, { id: 't-3', name: 'Рига', enabled: true, state: 'running' as const }];
-		const { onchoose } = show({ model: model({ groups: [G('selector', { members: ['t-1', 't-3'] })] }), nodes: nodes('selector', 't-2'), tunnels });
+		const { onchoose } = show({ model: model({ groups: [G('selector', { members: members('t-1', 't-3') })] }), nodes: nodes('selector', 't-2'), tunnels });
 		expect([words(), now()]).toEqual([['Хельсинки 48 мс', 'Рига', 'Франкфурт туннель остановлен'], 2]);
 		expect([choice(/Хельсинки/), choice(/Франкфурт/)].map((b) => b?.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
 		expect(choice(/Рига/)).toBeNull();

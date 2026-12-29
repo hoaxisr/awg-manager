@@ -1,6 +1,6 @@
 <!-- Верх карточки туннеля: состояние словами, связь, трафик и действия над туннелем. -->
 <script lang="ts">
-	import { Button, Badge, ConfirmModal, KvRow, Toggle, type StatusDotVariant } from '$lib/components/ui';
+	import { Button, Badge, ConfirmModal, KvRow, Toggle } from '$lib/components/ui';
 	import type { Tunnel } from '$lib/api/tunnels';
 	import { canCheck } from '$lib/components/tunnels/sections/awgRows';
 	import TunnelDiagModal from '$lib/components/tunnels/TunnelDiagModal.svelte';
@@ -11,7 +11,7 @@
 	import { serverNow } from '$lib/utils/serverClock';
 	import { setTunnelEnabled } from '$lib/utils/setTunnelEnabled';
 	import { checkLink, downloadConf, removeTunnel, restartTunnel } from '$lib/utils/tunnelActions';
-	import { isLive, tunnelStatus } from '$lib/utils/tunnelState';
+	import { badgeState, isLive, tunnelStatus } from '$lib/utils/tunnelState';
 	import { m } from '$lib/i18n';
 
 	interface Props {
@@ -21,7 +21,6 @@
 
 	let { tunnel: t, ondeleted }: Props = $props();
 
-	const BADGE: Partial<Record<StatusDotVariant, 'ok' | 'warn' | 'err'>> = { success: 'ok', warning: 'warn', error: 'err' };
 	/** Дольше WireGuard сеансом без нового рукопожатия не пользуется (REJECT_AFTER_TIME). */
 	const HANDSHAKE_ALIVE_S = 180;
 
@@ -66,7 +65,7 @@
 <section class="kv-section" aria-label={m.tunnels_col_state()}>
 	<div class="status-main">
 		<Toggle checked={t.enabled} onchange={toggle} loading={busy} disabled={busy} ariaLabel={t.name} spinner="overlay" controlled />
-		<Badge state={BADGE[st.tone] ?? 'off'} size="md">{st.text()}</Badge>
+		<Badge state={badgeState(st.tone)} size="md">{st.text()}</Badge>
 		{#if t.stale}<Badge state="warn" size="md">{m.tunnel_state_not_applied()}</Badge>{/if}
 		{#if t.reason}<span class="reason">{t.reason}</span>{/if}
 	</div>

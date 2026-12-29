@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use awgm_proto::fetch::{
     DEFAULT_MAX_RESPONSE, DEFAULT_TIMEOUT_SEC, HttpRequest, MAX_REDIRECTS, MAX_REQUEST_BODY, MAX_RESPONSE_LIMIT,
-    MAX_TIMEOUT_SEC,
+    MAX_TIMEOUT_SEC, header_reserved, is_token,
 };
 use hyper::Method;
 use hyper::header::{HeaderName, HeaderValue};
@@ -48,29 +48,6 @@ pub(crate) fn extract_single_line(input: &[u8]) -> Result<&[u8], RequestError> {
     Ok(line)
 }
 
-fn is_token_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric()
-        || matches!(
-            b,
-            b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
-        )
-}
-
-fn is_reserved_header(lower: &str) -> bool {
-    matches!(
-        lower,
-        "host"
-            | "content-length"
-            | "transfer-encoding"
-            | "connection"
-            | "upgrade"
-            | "trailer"
-            | "te"
-            | "keep-alive"
-            | "expect"
-    ) || lower.starts_with("proxy-")
-}
-
 pub(super) fn bare_host(host: &str) -> &str {
     host.trim_start_matches('[').trim_end_matches(']')
 }
@@ -89,9 +66,8 @@ pub(super) fn valid_authority(uri: &hyper::Uri) -> bool {
 }
 
 pub(crate) fn validate_request(raw: HttpRequest) -> Result<ValidatedRequest, RequestError> {
-    if raw.method.is_empty()
-        || raw.method.len() > MAX_METHOD_LEN
-        || !raw.method.bytes().all(is_token_byte)
+    if raw.method.len() > MAX_METHOD_LEN
+        || !is_token(&raw.method)
         || raw.method.eq_ignore_ascii_case("CONNECT")
     {
         return Err(RequestError::Usage("неверный метод".into()));
@@ -164,11 +140,11 @@ pub(crate) fn validate_request(raw: HttpRequest) -> Result<ValidatedRequest, Req
     let mut total_bytes = 0usize;
     let mut headers = Vec::with_capacity(raw.headers.len());
     for (name, value) in raw.headers {
-        if name.is_empty() || !name.bytes().all(is_token_byte) {
+        if !is_token(&name) {
             return Err(RequestError::Usage("неверное имя заголовка".into()));
         }
         let lower = name.to_ascii_lowercase();
-        if is_reserved_header(&lower) {
+        if header_reserved(&lower) {
             return Err(RequestError::Usage("заголовок не разрешён".into()));
         }
         if !seen.insert(lower) {

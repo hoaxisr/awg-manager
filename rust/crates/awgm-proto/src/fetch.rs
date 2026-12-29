@@ -31,6 +31,20 @@ pub fn url_ok(url: &str, local: bool) -> bool {
     url.len() <= URL_MAX && url.bytes().all(|b| b.is_ascii_graphic()) && (local || host.is_some_and(|h| !h.is_empty() && !h.contains('@')))
 }
 
+/// Токен HTTP: имя заголовка, метод.
+pub fn is_token(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+/// Заголовок, который запросу не задать: им распоряжается сам `awgm-fetch`.
+pub fn header_reserved(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    const OWN: [&str; 9] = [
+        "host", "content-length", "transfer-encoding", "connection", "upgrade", "trailer", "te", "keep-alive", "expect",
+    ];
+    OWN.contains(&name.as_str()) || name.starts_with("proxy-")
+}
+
 /// Запрос `awgm-fetch request`, одна JSON-строка в stdin (MODULES.md §8).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

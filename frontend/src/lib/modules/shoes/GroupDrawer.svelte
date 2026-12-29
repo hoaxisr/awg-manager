@@ -9,7 +9,7 @@
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import type { CoreTunnel, Group, Model, ShoesState } from './api';
 	import { SET_ICONS } from './icons';
-	import { groupUsers, newTag } from './model';
+	import { groupUsers, memberKey, memberOf, newTag } from './model';
 	import { tunnelIds } from './view';
 	import { KINDS, rulesText, tunnelLabel } from './words';
 
@@ -39,9 +39,10 @@
 	let title = $state(from?.title ?? '');
 	let icon = $state(from?.icon);
 	let kind = $state<Group['kind']>(from?.kind ?? 'selector');
-	let members = $state.raw(from?.members ?? []);
+	const before = from?.members.map(memberKey) ?? [];
+	let members = $state.raw(before);
 	/** Порядок строк: отмеченная остаётся на месте, двигают её стрелки. Новые туннели — в конце. */
-	let order = $state.raw(from?.members ?? []);
+	let order = $state.raw(before);
 	/** Из названия уже ушли: в недописанном ошибку не ищем. */
 	let left = $state(false);
 	let deleting = $state(false);
@@ -59,13 +60,13 @@
 		...(title.trim() === '' ? {} : { title: title.trim() }),
 		...(icon === undefined ? {} : { icon }),
 		kind,
-		members: chosen,
+		members: chosen.map(memberOf),
 	});
 	const typed = $derived(
 		title !== (from?.title ?? '') ||
 			icon !== from?.icon ||
 			kind !== (from?.kind ?? 'selector') ||
-			chosen.join() !== (from?.members ?? []).join(),
+			chosen.join() !== before.join(),
 	);
 	$effect(() => {
 		touched = typed;

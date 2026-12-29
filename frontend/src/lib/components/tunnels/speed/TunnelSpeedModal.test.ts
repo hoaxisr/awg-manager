@@ -39,7 +39,7 @@ describe('TunnelSpeedModal', () => {
 		await fireEvent.click(screen.getByRole('option', { name: 'Финляндия, Hostkey' }));
 		await fireEvent.click(button('Начать'));
 		await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('замер скорости уже идёт'));
-		expect(h.start).toHaveBeenCalledWith('t1', { host: 'spd-fisrv.hostkey.com', port: 5201 }, 'download');
+		expect(h.start).toHaveBeenCalledWith('t1', { host: 'spd-fisrv.hostkey.com', port: 5201 }, 'download', 'tunnels');
 		expect(button('Ещё раз')).toBeTruthy();
 	});
 });

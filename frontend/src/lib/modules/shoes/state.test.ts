@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 import type { CoreTunnel, Model, Nodes, ShoesState } from './api';
-import { model, rule, shoesState } from './fixtures.test-helper';
+import { members, model, rule, shoesState } from './fixtures.test-helper';
 import { moveRule, putRule } from './model';
 import { ShoesPage } from './state.svelte';
 import { deferred, type Deferred } from '$lib/test-utils/deferred';
@@ -202,7 +202,7 @@ describe('shoes page: saving', () => {
 	});
 
 	it('the echo of the own save is not a conflict', async () => {
-		const named = { ...A, groups: [{ tag: 'g', title: 'Дом', kind: 'selector' as const, members: ['t-1'] }] };
+		const named = { ...A, groups: [{ tag: 'g', title: 'Дом', kind: 'selector' as const, members: members('t-1') }] };
 		await open();
 		page.edit({ ...page.draft!, model: { ...named, groups: [{ ...named.groups[0], title: ' Дом ' }] } });
 		// Модуль обрезал название: прочитанное не равно отправленному.
@@ -329,10 +329,10 @@ describe('shoes page: reading', () => {
 			await event('shoes.state');
 		}
 		expect(h.getNodes).not.toHaveBeenCalled();
-		h.getState.mockResolvedValue({ ...ON, choices: { g: 't-1' } });
+		h.getState.mockResolvedValue({ ...ON, choices: { g: { tunnel: 't-1' } } });
 		await event('shoes.state');
 		expect(h.getNodes).toHaveBeenCalledTimes(1);
-		h.getState.mockResolvedValue({ ...ON, choices: { g: 't-1' }, applied: ON.applied + 1 });
+		h.getState.mockResolvedValue({ ...ON, choices: { g: { tunnel: 't-1' } }, applied: ON.applied + 1 });
 		await event('shoes.state');
 		expect(h.getNodes).toHaveBeenCalledTimes(2);
 	});
@@ -461,8 +461,8 @@ describe('shoes page: delays', () => {
 		as('running');
 		nodes(42);
 		const groups: Model['groups'] = [
-			{ tag: 'fast', kind: 'urlTest', members: ['t-a', 't-b', 't-new'] },
-			{ tag: 'spare', kind: 'fallback', members: ['t-b', 't-a'] },
+			{ tag: 'fast', kind: 'urlTest', members: members('t-a', 't-b', 't-new') },
+			{ tag: 'spare', kind: 'fallback', members: members('t-b', 't-a') },
 		];
 		await open(ON, model({ groups }));
 		// `t-new` движок ещё не проверял — проверит сам.
@@ -492,7 +492,7 @@ describe('shoes page: delays', () => {
 		await event('tunnels');
 		expect([answers.length, page.tunnels![0].state]).toEqual([1, 'starting']);
 		// Узлы перечитаны по другому поводу: задержка в них ещё прежняя.
-		h.getState.mockResolvedValue({ ...ON, choices: { g: 't-1' } });
+		h.getState.mockResolvedValue({ ...ON, choices: { g: { tunnel: 't-1' } } });
 		await event('shoes.state');
 		expect(page.tunnels![0].state).toBe('starting');
 
@@ -524,7 +524,7 @@ describe('shoes page: delays', () => {
 
 	it.each<[string, Model]>([
 		['named by a rule', model({ fallback: { tunnel: 't-1' } })],
-		['in a group the engine checks', model({ groups: [{ tag: 'fast', kind: 'urlTest', members: ['t-1', 't-2'] }] })],
+		['in a group the engine checks', model({ groups: [{ tag: 'fast', kind: 'urlTest', members: members('t-1', 't-2') }] })],
 	])('a tunnel that came up without a delay is tested once more: %s', async (_, saved) => {
 		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], state }]);
 		const nodes = (delayMs: number | null) =>

@@ -1,7 +1,7 @@
 use awgm_proto::testkit::assert_card;
 use serde_json::{Value, json};
 
-use super::{H, Running, model, one_rule};
+use super::{H, Running, members, model, one_rule};
 
 fn row(ru: &str, en: &str, value: Value) -> Value {
     json!({"label": {"ru": ru, "en": en}, "value": value})
@@ -17,7 +17,7 @@ fn state(ru: &str, en: &str, tone: &str) -> Value {
 async fn working() -> (H, Running) {
     let mut h = H::holder().await;
     let mut set = one_rule();
-    set["groups"] = json!([{"tag": "auto", "title": "Быстрые", "kind": "selector", "members": ["t-aaaaaa", "t-bbbbbb"]}]);
+    set["groups"] = json!([{"tag": "auto", "title": "Быстрые", "kind": "selector", "members": members(&["t-aaaaaa", "t-bbbbbb"])}]);
     h.store(&set);
     let m = h.started().await;
     h.serving().await;
@@ -48,7 +48,7 @@ async fn card_shape() {
 #[tokio::test]
 async fn card_engine_off_is_one_row() {
     let h = H::new().await;
-    h.store(&model(json!({"groups": [{"tag": "auto", "kind": "selector", "members": ["t-aaaaaa"]}]})));
+    h.store(&model(json!({"groups": [{"tag": "auto", "kind": "selector", "members": members(&["t-aaaaaa"])}]})));
     let m = h.started().await;
     assert_eq!(card(&h).await, json!({"rows": [state("Выключена", "Off", "off")]}));
     assert!(h.controller.try_recv().is_err(), "shoes was asked");

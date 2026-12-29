@@ -3,7 +3,7 @@
 	import { m } from '$lib/i18n';
 	import { Dropdown, type DropdownOption } from '$lib/components/ui';
 	import type { CoreTunnel, Model, ShoesState, Target } from './api';
-	import { noTarget } from './model';
+	import { memberKey, memberOf, noTarget } from './model';
 	import { titleOf, tunnelIds } from './view';
 	import { tunnelLabel } from './words';
 
@@ -26,16 +26,16 @@
 	const keyOf = (t: Target): string => {
 		if (typeof t === 'string') return t;
 		if (noTarget(t)) return '';
-		return 'tunnel' in t ? `tunnel:${t.tunnel}` : `group:${t.group}`;
+		return 'group' in t ? `group:${t.group}` : `tunnel:${memberKey(t)}`;
 	};
 
-	const ids = $derived(tunnelIds(model, tunnels, typeof target === 'object' && 'tunnel' in target && target.tunnel ? [target.tunnel] : []));
+	const ids = $derived(tunnelIds(model, tunnels, typeof target === 'object' && !('group' in target) && !noTarget(target) ? [memberKey(target)] : []));
 
 	const choices = $derived<{ target: Target; label: string; group?: string }[]>([
 		{ target: 'direct', label: m.m_shoes_target_direct() },
 		{ target: 'block', label: m.m_shoes_target_block() },
 		...model.groups.map((g) => ({ target: { group: g.tag }, label: titleOf(g), group: m.m_shoes_target_groups() })),
-		...ids.map((id) => ({ target: { tunnel: id }, label: tunnelLabel(id, s, tunnels), group: m.m_shoes_target_tunnels() })),
+		...ids.map((id) => ({ target: memberOf(id), label: tunnelLabel(id, s, tunnels), group: m.m_shoes_target_tunnels() })),
 	]);
 	const options = $derived<DropdownOption[]>(choices.map((c) => ({ value: keyOf(c.target), label: c.label, group: c.group })));
 

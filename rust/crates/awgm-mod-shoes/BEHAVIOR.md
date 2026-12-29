@@ -285,10 +285,11 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B34 - Groups.** Source: Q14, `internal/singbox/subscription/types.go`
   (`DefaultURLTestConfig`) and `materialize.go` (`BuildSelector`, `BuildURLTest`,
-  `BuildFallback`). Selector, url-test and fallback groups of tunnels, in the
-  user's order; a rule or the fallback target may name one. The members are the
-  `via.<tag>` groups of B14, so the controller lists `via.<tag>` in `all` and
-  `now`, and selecting takes that name (checked live). url-test and fallback check
+  `BuildFallback`). Selector, url-test and fallback groups of tunnels and proxies
+  in one order, the user's (B72); a rule or the fallback target may name one. The
+  members are the `via.<tag>` groups of B14 and the `px.<id>` groups of B71, so
+  the controller lists those names in `all` and `now`, and selecting takes one of
+  them (checked live with `via.`). url-test and fallback check
   `https://www.gstatic.com/generate_204` every 60 s with `lazy: false`; url-test
   has a tolerance of 50 ms. A fallback group is always written with
   `close_on_failure: true` (Q11); there is no setting for it. 2.x lets the user
@@ -304,9 +305,11 @@ tunnel interfaces that already exist, and never passes through the module itself
   on, `internal/singbox/operator_baseconfig.go`). Here `cache_file_path` is
   `selections.json` in `AWGM_RUN_DIR` (Q14), which the core empties before every
   start of the module (`MODULES.md` §4). The choice is what the user wants, so
-  `select` also writes it to the data file, by the tags of the group and the
-  tunnel, and the module writes `selections.json` from there, mode 0600, before
-  it starts shoes; a shoes that is restarted by itself keeps its own file. It
+  `select` also writes it to the data file, by the tag of the group and the
+  member, and the module writes `selections.json` from there, mode 0600, before
+  it starts shoes; a shoes that is restarted by itself keeps its own file. The
+  node chosen in a proxy whose `pick` is `manual` (`chosen`, B72) is written there
+  too, as `px.<id>.<key>` of the group `px.<id>`. It
   survives a restart of the module and a reboot. A choice whose group or member
   is gone from the model stays in the data file, as in that of shoes. Choices
   are made one at a time. Failure: when the data file is not written, shoes is
@@ -402,7 +405,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   `shoes` at `bin/shoes`, exclusion group `routing` with the lock
   `/tmp/firc/fircd.lock` titled `FIRC`, capabilities `tunnels.read`, `ndms.read`
   and `ndms.write`, resources `shoes.model`, `shoes.state` and `shoes.card` with a `card`, no streams, no
-  public paths, schema 1. One menu item, `engine` in the section `rules`, and one
+  public paths, schema 2. One menu item, `engine` in the section `rules`, and one
   page, `/engine/shoes`: another engine gets `/engine/<name>`. The title of the
   module is the label of the item with the engine in brackets, "Маршрутизация
   (shoes)": the set of components shows several engines, and one is chosen
@@ -422,31 +425,36 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B40 - Journal.** Source: `MODULES.md` §1. Lines of the module and of shoes go
   through `awgm_proto::log`; a line of shoes reads `I shoes: <text>` (B9).
 
-- **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 1: `model`, which
+- **B41 - Data file.** Source: `MODULES.md` §5, Q2. Schema 2: `model`, which
   has `rules`, `groups`, `ruleSets` (remote lists, B35), `rewrites`,
   `dnsServers`, `fakeIp`, `suppressHttps`, `fallback` and `ruleCacheDir` (B56),
-  `owned` (the interface, the routes and the time servers, B50, B51, B68) and
-  `choices` (the selectors, B34). A group and a rule set may have a `title`, the name the user reads: 1-64
+  `proxies` (B72), `owned` (the interface, the routes and the time servers, B50,
+  B51, B68) and `choices` (the selectors, B34). A group and a rule set may have a `title`, the name the user reads: 1-64
   characters, none of them a control one, and no key when there is none; the
   spaces around it are taken off. A group may have an `icon`, the name of the
   picture the page shows: 1-32 characters of `a-z`, `0-9` and `-`, and no key
   when there is none; the module does not know which names have a picture.
   Neither is in the configuration of shoes, so changing them alone does not touch
   shoes (B10); the tag stays the name in the model, in the API and in shoes. A tunnel
-  is named by its core id. A target is `direct`, `block`, a tunnel or a group; a
+  is named by its core id. A target is `direct`, `block`, a tunnel, a proxy or a group; a member of a
+  group and a choice are a tunnel or a proxy: `{"tunnel": id}`, `{"proxy": id}`; a
   rule set names the tunnel its list is downloaded through, or none. Defaults: no
   rules, groups, sets or rewrites, everything direct, the upstreams
   `https://1.1.1.1/dns-query` and `https://8.8.8.8/dns-query` (B67)
   and Fake DNS on with the pools `198.18.0.0/15` and `fc00::/18`
   (`DefaultFakeIPTunParams`, `singbox/router/fakeip_provision.go`), and no rule
   list cache. No file is
-  written before the first change. An unknown field, a broken file or another
-  schema: exit 78 with the path, the file untouched.
+  written before the first change. A file of schema 1, where a
+  member and a choice were the id of a tunnel, is upgraded at the start and
+  written once; nothing else of it changes. An unknown field, a broken file, a
+  newer schema or a file that cannot be upgraded: exit 78 with the path, the file
+  untouched. An upgraded file that cannot be written is a warning: the module
+  works, and the next change writes it.
 
 - **B42 - A model is accepted whole or not at all.** Source: `MODULES.md` §4,
   B19. `PUT` is refused with 400 and the file is not written when a field is
   unknown, a tunnel id is malformed, a tunnel is neither known to the core nor
-  already in the stored model, a rule names a missing group or rule set, a tag is
+  already in the stored model, a proxy is not there, a rule names a missing group or rule set, a tag is
   repeated, a title is empty, too long or has a control character, an icon is not a name (B41), the configuration does not render, or `shoes check` refuses it (when
   the binary is ready). A stored tunnel that the user has deleted since stays
   valid (B47).
@@ -457,6 +465,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   | Refused | `field` |
   |---|---|
   | an unknown group | `rules[i].target`, `fallback` |
+  | an unknown proxy | `rules[i].target`, `fallback`, `groups[i].members` |
   | an unknown tunnel | `rules[i].target`, `fallback`, `groups[i].members`, `ruleSets[i].via` |
   | a rule without a condition | `rules[i]` |
   | a wrong value or an unknown rule set in a condition | `rules[i].domains`, `.domainSuffixes`, `.ipCidrs`, `.sources`, `.ruleSets` |
@@ -539,7 +548,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   `awgm.nolink`, a device that does not exist: what rules, groups and list
   downloads send to it fails, as through a tunnel that is down. Nothing else in
   the configuration changes. A stopped tunnel whose device exists stays bound to
-  that device. The state lists the tunnels of the model that have no link.
+  that device. The state lists the tunnels of the model, and those that proxies are
+  reached through, that have no link. A proxy that cannot be used is never direct
+  either (B71).
 
 - **B48 - A rule list that cannot be downloaded is named.** Source: decision of
   2026-12-22 (B35, Q18), shoes `src/rule_updater/bootstrap.rs` and
@@ -1162,13 +1173,72 @@ tunnel interfaces that already exist, and never passes through the module itself
   transport and that inside TLS or REALITY; Hysteria2 and TUIC have
   `quic_settings` beside them. A pinned certificate is written with
   `verify: false`: shoes would ask for a known authority as well. An empty value
-  is left out. A proxy without a node has one member on `awgm.nolink`: what goes
-  to it fails and is never direct (B47). The name and the notes of a node are not
+  is left out. `pick` gives the kind: `manual` a selector, `fastest` a url-test and
+  `first` a fallback group.
+
+  shoes gets every proxy, named by a rule or not, with the nodes that can be used:
+  read, on, and not at an address of a Fake DNS range, for which shoes refuses the
+  whole file (`src/config/fake_dns.rs`; an IPv4 address inside an IPv6 one
+  counts). Of two nodes with one key the first is written. A proxy that is off, has
+  no such node, or has an uplink without a link has one member on `awgm.nolink`:
+  what goes to it fails and is never direct (B47). With a lost uplink the nodes are
+  not bound to `awgm.nolink` instead: shoes opens the socket of a Hysteria2 or TUIC
+  node when it takes the file, and without the device refuses all of it (`No such
+  device`), though `shoes check` does not. When the uplink is back, the reload finds
+  the chosen node again (tried as below).
+
+  A server named by a domain is looked up when it is dialled: for a client by the
+  DNS servers of the model, which shoes dials past the rules (`src/dns/builder.rs`),
+  and for a check of a group or of `POST delay` by the resolver of the system, that
+  is the router's own (`src/process.rs`; shoes has no setting for it). Neither gives
+  a Fake DNS address: such an answer is refused. So the two can differ: a name the
+  router does not resolve fails its checks, and before the clock is set the default
+  DNS servers do not answer (B67, B69), so a node with a name can be alive in the
+  checks and give clients nothing. A node without an uplink whose address the router
+  sends into the TUN is dialled by the interface of the default route
+  (`src/loop_guard.rs`). Tried with `0.3.8-awgm.5` under qemu in a network
+  namespace, TCP and QUIC; the refusal of a Fake DNS answer is read, not tried.
+
+  The name and the notes of a node are not
   written, and a change of them alone reloads nothing. Nor is the node the user
   chose: like the member of a group it is told to the running shoes (B34), as
   another file would mean a reload. Failure: refused for an id or a key that is
-  taken or is no tag, and for an uplink that is no interface name. No rule and no
-  group of the model can name a proxy yet.
+  taken or is no tag, and for an uplink that is no interface name. A reload is
+  for a change of the nodes shoes gets, of `pick`, `uplink` or `enabled`; one of the
+  title, the icon, the chosen node or the notes is none (B10).
+
+- **B72 - Proxies in the data file.** Source: R104. A proxy: `id`, which is a tag
+  (B14), `title` and `icon` (B41), `enabled`, `pick` (`manual`, `fastest` or
+  `first`), `uplink` (the tunnel its servers are reached through, or none),
+  `sources`, `disabled` (the keys of the nodes that are off, B71) and `chosen`, the
+  key of the node the user chose. A source has an `id`, its `nodes`, each with a name and
+  the link or the Clash entry as it came, and a `subscription`, `null` for pasted
+  links: `url`, `profile` (`clash`, `v2rayN`, `happ`), `headers`, `hwid`, the
+  conditions `keep` and `drop`, `refreshHours` (24 unless the user says otherwise,
+  0 for only when asked) and `fetchedAt`. The nodes of a subscription are those its
+  conditions took, so they are there after a reboot without the network.
+
+  A proxy is refused with `details.field`, a place in it, as in B42:
+
+  | Code | Refused |
+  |---|---|
+  | 400 `shoes.invalid_proxy` | the id, the title, the icon |
+  | 400 `shoes.invalid_source` | an id that is no tag or is there twice, an address that is not `https://`, a name of a header that is wrong, set by the module or there twice, a value of a header that is not printable ASCII, an empty condition |
+  | 400 `shoes.sub_https_only` | a subscription at `http://` |
+  | 409 `shoes.too_many_nodes` | more than 200 nodes in a proxy after the conditions; `details` has `nodes` and `limit` and no `field` |
+
+  The address, the values of the headers, `hwid`, the links and the Clash entries
+  are secrets: they are in the data file (0600) and not in the journal, a refusal
+  or an answer. A proxy that a rule, the fallback target or a group names is in
+  use (`usedIn`). The API that makes, changes and removes proxies is not there yet.
+
+- **B73 - What is answered of a proxy.** Source: R104. Another type than what is
+  kept, without its secrets: of a subscription the host alone, its settings, and
+  what the last download told (`error`, `usage`, `skipped`; in memory only); of a
+  node its key, source, name, protocol, host, whether it is on, why shoes does not
+  get it (`unsupported`: what shoes cannot do, `bad_link`, or `fake_range` for an
+  address of a Fake DNS range, B71) and what of it is not applied (`notes`). A choice
+  whose node is gone is not answered.
 
 ## Start, stop, removal
 
@@ -1194,7 +1264,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   `selections.json` and its lock.
 - In memory only: process, exit status, last applied configuration, last error,
   the tunnels as last read, downloaded rule sets (in shoes).
-- Secret: the controller secret, new on every start of the module. Never shown.
+- Secrets: the controller secret, new on every start of the module, and those of
+  the proxies (B72). Never shown.
 
 ## Manifest
 
@@ -1596,7 +1667,8 @@ Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70). Streams: none. `pub
     whose address is rejected does not: it is not dialled before the TUN exists.
     Were the router's own resolver to ask a server in a routed range, names
     would not resolve while shoes is down (inferred, not tried). The module's
-    tunnels name no server, so shoes looks up no proxy name.
+    tunnels name no server; the name of a proxy server is looked up when it is
+    dialled, not at the start (B71).
 
   The routes are written beside the start of shoes, not before it. So even a
   first enable can lose to them, and a change that takes a route away can need
@@ -1667,11 +1739,11 @@ are not reviewed yet and belong to later parts.
 | `TestBuildSelector`, `_DefaultsToFirstWhenEmpty`, `TestBuildURLTest`, `_AppliesDefaultsForZeroValues`, `TestBuildFallback`, `TestBuildGroupOutbound_DispatchesByMode` | ported: B34 |
 | `TestBuildURLTest_AcceptsZeroToleranceAsMeaningful` | not ported: the tolerance is not configurable yet, B34 |
 | `TestBuildGroupOutbound_CollapsesDuplicateMembers` | B34: refused, not collapsed (B19) |
-| `TestAggregateFallbackDirectFirst` | not ported: only tunnels are members, B34 |
+| `TestAggregateFallbackDirectFirst` | not ported: `direct` is no member, B34 |
 | `TestCompositeOutboundIdleTimeoutGuard` | not needed: shoes has no idle timeout for groups |
 | `TestBuildMixedInbound`, `TestBuildRouteRule`, `TestBuildGroupOutboundPreservesInputAcrossWANRebuilds` | later: subscriptions |
 | `TestEnsureFakeIPOverlay_StackNoGSOOrEIN`, `TestEnsureFakeIPOverlay_ScalarLockedBits`, `TestEnsureFakeIPOverlay_Idempotent` | not needed: sing-box keys; the file is always written whole |
-| `TestApplyOutboundDomainResolver_*` | not needed: outbounds have no server name |
+| `TestApplyOutboundDomainResolver_*` | not needed: shoes looks a server up by the DNS servers of the TUN, past the rules, B71 |
 | `TestFakeIPPoolCollisions_*` | not ported: the pools are not checked against the router's networks |
 | `TestFakeipWithConfig_*`, `TestFakeipGuard_*`, `TestGetStatus_FakeIPMode_*` | not needed: one configuration, written whole; the state is B49 |
 | `TestEnsurePolicyTunInbound`, `TestFilterPolicyTunInbound` | B13; merging of slots is dropped |
