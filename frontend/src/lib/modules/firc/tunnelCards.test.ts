@@ -26,18 +26,20 @@ describe('карточка прокси FIRC', () => {
 		expect(cardOf({ ...sub, sources: [link, { kind: 'subscription' }] }).note).toBe(m.m_firc_proxy_by_both());
 	});
 
-	// Мутации: запасные не считать; брать `down` за рабочий; не показывать отказ подписки.
+	// Мутации: запасные не считать; брать `down` за рабочий; не показывать отказ подписки;
+	// задержка из одного рукопожатия.
 	it('lists working nodes and the reserve', () => {
 		const state = live('s', {
 			nodes: [
-				node('NL-3', 'active', { check: { handshakeMs: 41 }, speed: { mbps: 186 } }),
+				node('NL-3', 'active', { check: { handshakeMs: 41, firstByteMs: 52 }, speed: { mbps: 186 } }),
 				node('DE-1', 'active', { check: { handshakeMs: null, firstByteMs: 52 } }),
+				node('FR-1', 'active', { check: { handshakeMs: 41, firstByteMs: null } }),
 				node('x', 'reserve'),
 				node('y', 'reserve'),
 				node('z', 'down'),
 			],
 		});
-		expect(rowsOfTunnel(sub, state, 0, ctx)).toEqual([nodeRow('NL-3', 41, 186), nodeRow('DE-1', 52), moreNodes(2)]);
+		expect(rowsOfTunnel(sub, state, 0, ctx)).toEqual([nodeRow('NL-3', 93, 186), nodeRow('DE-1', 52), nodeRow('FR-1'), moreNodes(2)]);
 		expect(rowsOfTunnel(sub, live('s', { subscriptions: [{ name: 's', error: 'x http://h/p?k=1 y' }] }), 0, ctx)).toEqual([
 			{ dot: 'success', title: m.m_firc_state_working() },
 			{ dot: 'error', title: m.m_firc_proxy_sub_failed(), note: 'x … y' },
@@ -48,7 +50,7 @@ describe('карточка прокси FIRC', () => {
 	it('says what is wrong instead of nodes', () => {
 		const nodes = [node('NL', 'active'), node('r', 'reserve')];
 		const row = (status: Parameters<typeof live>[1]) => rowsOfTunnel(sub, live('s', { nodes, ...status }), 0, ctx);
-		expect(rowsOfTunnel({ ...sub, enable: false }, live('s', { nodes }), 0, ctx)).toEqual([{ dot: 'muted', title: m.m_firc_group_off() }]);
+		expect(rowsOfTunnel({ ...sub, enable: false }, live('s', { nodes }), 0, ctx)).toEqual([{ dot: 'muted', title: m.tunnel_state_off() }]);
 		expect(rowsOfTunnel(sub, undefined, 0, ctx)).toEqual([]);
 		expect(row({ status: 'no_node' })).toEqual([{ dot: 'error', title: m.m_firc_proxy_no_node() }]);
 		expect(row({ status: 'waiting' })).toEqual([{ dot: 'warning', title: m.m_firc_proxy_waiting() }]);

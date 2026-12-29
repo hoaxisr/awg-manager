@@ -37,7 +37,7 @@ const DOWN: Record<Exclude<TunnelLive['status'], 'up' | 'off' | 'router'>, { dot
 
 function statusRow(status: TunnelLive['status'], router?: string): ProxyRow {
 	if (status === 'up') return { dot: 'success', title: m.m_firc_state_working() };
-	if (status === 'off') return { dot: 'muted', title: m.m_firc_group_off() };
+	if (status === 'off') return { dot: 'muted', title: m.tunnel_state_off() };
 	if (status === 'router')
 		return router === 'failed' || router === 'foreign'
 			? { dot: 'error', title: m.m_firc_proxy_router_failed() }
@@ -51,13 +51,17 @@ function fallbackName(ref: string, ctx: TargetContext): string {
 	return t ? t.description || t.device : ref;
 }
 
+/** Рукопожатие и первый ответ вместе; без ответа задержки нет. */
+const latencyOf = ({ check }: TunnelNode): number | undefined =>
+	check?.firstByteMs == null ? undefined : (check.handshakeMs ?? 0) + check.firstByteMs;
+
 export function rowsOfTunnel(t: TunnelConfig, live: TunnelLive | undefined, missed: number, ctx: TargetContext): ProxyRow[] {
 	if (!t.enable) return [statusRow('off')];
 	if (!live) return [];
 	const nodes = live.nodes ?? [];
 	const active = live.status === 'up' ? nodes.filter((n) => n.state === 'active') : [];
 	const rows = active.length
-		? active.map((n) => nodeRow(n.name, n.check?.handshakeMs ?? n.check?.firstByteMs, n.speed?.mbps))
+		? active.map((n) => nodeRow(n.name, latencyOf(n), n.speed?.mbps))
 		: [statusRow(live.status, live.router?.state)];
 
 	if (t.desync) {
