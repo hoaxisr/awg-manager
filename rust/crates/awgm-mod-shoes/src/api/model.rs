@@ -38,18 +38,31 @@ pub(super) async fn save(
     resource: &str,
     change: impl FnOnce(&mut Data) -> Result<(), Fail> + Send + 'static,
 ) -> Result<(), Fail> {
-    match st.store.update(change).await {
-        Ok(Changed::Written) => {
-            manager::publish_change(&st.core, resource).await;
-            // Without a manager the module is stopping: the next start converges.
-            let _ = st.tx.send(Msg::Converge);
-        }
-        Ok(Changed::Unchanged) => {}
-        Err(UpdateError::Rejected(e)) => return Err(e),
-        Err(UpdateError::Io(e)) => return Err(Fail::common(Code::Internal, e.to_string())),
-        Err(UpdateError::Closed) => return Err(manager::gone()),
-    }
+    let written = write(st, change).await?;
+    tell(st, resource, written).await;
     Ok(())
+}
+
+/// The first half of [`save`]: for one who has more to note before it is told.
+pub(super) async fn write(
+    st: &St,
+    change: impl FnOnce(&mut Data) -> Result<(), Fail> + Send + 'static,
+) -> Result<Changed, Fail> {
+    st.store.update(change).await.map_err(|e| match e {
+        UpdateError::Rejected(e) => e,
+        UpdateError::Io(e) => Fail::common(Code::Internal, e.to_string()),
+        UpdateError::Closed => manager::gone(),
+    })
+}
+
+/// The second half of [`save`].
+pub(super) async fn tell(st: &St, resource: &str, written: Changed) {
+    if written == Changed::Written {
+        manager::publish_change(&st.core, resource).await;
+        st.downloads.wake();
+        // Without a manager the module is stopping: the next start converges.
+        let _ = st.tx.send(Msg::Converge);
+    }
 }
 
 fn refused(e: Invalid) -> Fail {

@@ -65,7 +65,7 @@ pub struct Pools {
 
 impl Pools {
     /// The ranges in use.
-    pub(super) fn ranges(&self) -> Vec<Net> {
+    pub(crate) fn ranges(&self) -> Vec<Net> {
         let ranges = self.ipv6_range.iter().chain([&self.ipv4_range]);
         ranges.filter(|_| self.enabled).filter_map(|range| Net::parse(range)).collect()
     }

@@ -1229,6 +1229,7 @@ tunnel interfaces that already exist, and never passes through the module itself
   | 400 `shoes.invalid_proxy` | the id, the title, the icon |
   | 400 `shoes.invalid_source` | an id that is no tag or is there twice, an address that is not `https://`, a name of a header that is wrong, set by the module or there twice, a value of a header that is not printable ASCII, an empty condition |
   | 400 `shoes.sub_https_only` | a subscription at `http://` |
+  | 409 `shoes.sub_none_kept` | conditions that leave no node of a subscription |
   | 409 `shoes.too_many_nodes` | more than 200 nodes in a proxy after the conditions; `details` has `nodes` and `limit` and no `field` |
 
   The address, the values of the headers, `hwid`, the links and the Clash entries
@@ -1238,7 +1239,7 @@ tunnel interfaces that already exist, and never passes through the module itself
 
 - **B73 - What is answered of a proxy.** Source: R104. Another type than what is
   kept, without its secrets: of a subscription the host alone, its settings, and
-  what the last download told (`error`, `usage`, `skipped`; in memory only); of a
+  what the last download told (`error`, `usage`, `skipped`; B82); of a
   node its key, source, name, protocol, host, whether it is on, why shoes does not
   get it (`unsupported`: what shoes cannot do, `bad_link`, or `fake_range` for an
   address of a Fake DNS range, B71) and what of it is not applied (`notes`). A choice
@@ -1267,15 +1268,91 @@ tunnel interfaces that already exist, and never passes through the module itself
   `shoes.no_links` and nothing is written.
 
 - **B76 - Sources are added, edited and removed.** Source: R104. A subscription
-  is added without nodes: they come with a download, which is not there yet. An
-  edit keeps what it does not send, the address and the headers too; `headers: []`
-  takes them away. New `keep` or `drop` are applied at once to the nodes that are
-  there, and the limit of B72 is counted after them; a new address forgets
-  `fetchedAt`. The `hwid` is made the first time the profile is `happ` and then
-  stays. A node that goes takes its switch and the choice with it. A body here is
-  refused with a fixed text: the text of the parser would quote it. The journal
-  gets the ids and the number of nodes. `GET .../reveal`, asked for by name,
-  answers `{url, headers}` or `{links}` with `Cache-Control: no-store`.
+  is added and gets another address by a preview (B79). An edit keeps what it does
+  not send. New `keep` or `drop` are applied at once, without a download, to the
+  nodes that are there: what they let in comes with the next one. The limit of B72
+  is counted after them. A node that goes takes its switch and the choice with it.
+  A body here is refused with a fixed text: the text of the parser would quote it.
+  The journal gets the ids and the number of nodes. `GET .../reveal`, asked for by
+  name, answers `{url, headers}` or `{links}` with `Cache-Control: no-store`.
+
+- **B77 - A subscription is downloaded.** Source: R104, 2.x
+  `subscription/fetch.go`, `header_profiles.go`. `awgm-fetch request` asks, with
+  the address in its stdin and not in its arguments: https, 30 s, 16 MiB, at most
+  5 redirects, as the router goes out itself and through no tunnel. The
+  `User-Agent` is that of the profile. `happ` has also the device headers of 2.x
+  and `X-HWID`, made once for a source: a panel counts devices by it. A header of the
+  user replaces one of the profile, whatever the case. `Subscription-Userinfo`
+  gives `usage`; a body is read as in B75. A failure has a code and
+  quotes nothing, neither what the server said nor what `awgm-fetch` did:
+
+  | Code (502) | The download |
+  |---|---|
+  | `shoes.sub_unavailable` | got no answer, or one over a limit |
+  | `shoes.sub_tls` | met a certificate that is not valid |
+  | `shoes.sub_clock` | met one that is not valid yet: the clock is not set |
+  | `shoes.sub_status` | was answered another status than 2xx, `details.status` |
+  | `shoes.sub_format` | got neither Clash YAML nor links nor their base64 |
+  | `shoes.sub_empty` | got a list without a server |
+
+- **B78 - A subscription is shown before it is saved.** Source: R104, decision
+  of the maintainer: all is downloaded and shown, the user chooses, then it is saved.
+  `POST sources/preview` takes one of:
+
+  - `{url, profile?, headers?, keep?, drop?}`: a new subscription;
+  - `{proxy, source, url?, profile?, headers?, keep?, drop?}`: a kept one; what is
+    not sent is that of the file;
+  - `{preview, keep?, drop?}`: other conditions for what is downloaded, without
+    another download.
+
+  The answer is `preview`, an id, `usage`, `skipped` and all `nodes`: `name`,
+  `protocol`, `server`, `unsupported` and `notes` as in B73, `countries` as the
+  conditions see them, and `state`: `in`, `dropped` or `not_kept`. Nothing is written.
+  The last preview is kept, in memory. The request ends with its client, and the
+  download with it: `awgm-fetch` runs one at a time.
+
+- **B79 - A subscription is saved by its preview.** Source: as B78.
+  `POST proxies/{id}/sources` takes `preview`, `PUT .../sources/{sid}` too:
+  the address, the profile, the headers and the device are those it was
+  downloaded with and come in no other way, so that what is saved is what was
+  shown. The conditions are sent again: without them a new source has none and a
+  kept one its own. A saved preview is gone. So is one that another took the
+  place of, that a start of the module lost, or that is of another source: 409
+  `shoes.preview_gone`.
+
+- **B80 - A download is applied when it changed something.** Source: R104. The
+  same path for `POST .../refresh` and the schedule. The conditions, as they are
+  when it ends, are applied, and the nodes compared with the kept ones. Others:
+  the file is written, `shoes.proxies` published, and B45 follows. The same:
+  nothing is written and shoes is left alone; `shoes.proxies` is published for
+  the time and `usage`. A failure, also 409 `shoes.sub_none_kept` or
+  `shoes.too_many_nodes`, leaves the nodes there are and is said in
+  `error` until a download that is none. A source is downloaded once at a time: 409
+  `shoes.sub_busy`. When the source was given another address, profile or headers
+  meanwhile, the download is thrown away. The journal gets ids, the number of
+  nodes or the code. A stop of the module ends a download.
+
+- **B81 - Subscriptions are downloaded by themselves.** Source: R104; 2.x looked
+  each minute. Each `refreshHours` from the begin of the last download, whether
+  it failed or not: there is no try before the next period. One timer is set to
+  the source that is due first. A change of the data, a set clock and a new
+  connection to the core set it anew. 0 is never. A proxy that is off is
+  downloaded for too, and without the right to route.
+
+  After a start the time in the file counts, and an overdue source is
+  downloaded at once. A router without a clock of its own starts with a time of
+  the past. A `fetchedAt` in the future means that, and the source waits for
+  `clock.set`; when it is still in the future then, the source is due. A download
+  that failed before the clock was set, as told in B69, gets one more try when
+  it is, also when `refreshHours` is 0. Failure: a router that starts without a
+  network and with a clock that is off by less than an hour waits a period.
+
+- **B82 - What of a download is written.** Source: R104; the flash of a router
+  wears. With other nodes the file has `fetchedAt` too. Otherwise it stays in
+  memory, is answered from there, and is written once, when the module stops, so
+  that a start does not download again. `error`, `usage`, `skipped` and the
+  preview are in memory alone and gone after a start. Failure: a module that is
+  killed, or a power cut, leaves the older time: one download more.
 
 - **B83 - The nodes of proxies.** Source: R104, shoes `src/clash_api/dto.rs`.
   `nodes` has `proxies`: each proxy of the data file with its `id`, `name` (the
@@ -1315,7 +1392,8 @@ tunnel interfaces that already exist, and never passes through the module itself
 - Start: B39, B45. The run directory is tmpfs; the configuration is written anew
   and the Fake DNS state of B36 is kept or deleted. What the module owns is found
   by label and by `owned`.
-- Stop: shoes is stopped (B11). The interface, the routes and the right stay; the
+- Stop: a download ends, and shoes is stopped (B11); the times of B82 are written.
+  The interface, the routes and the right stay; the
   next start converges. Meanwhile the routes lead to a device that is gone and
   reject what they match (B63).
 - Disable and loss of the right: routes, then the interface (B44), then the time
@@ -1333,7 +1411,8 @@ tunnel interfaces that already exist, and never passes through the module itself
 - In the run directory: `shoes.yaml`, the controller socket, `fake-ip.json`,
   `selections.json` and its lock.
 - In memory only: process, exit status, last applied configuration, last error,
-  the tunnels as last read, downloaded rule sets (in shoes).
+  the tunnels as last read, downloaded rule sets (in shoes), the last preview and
+  what the downloads told (B82).
 - Secrets: the controller secret, new on every start of the module, and those of
   the proxies (B72). Never shown.
 
@@ -1369,8 +1448,10 @@ Under `/api/m/shoes`:
 | `POST proxies` `{"title","icon"?}` | 201, the proxy | 400 `invalid_body`, 400 `shoes.invalid_proxy` |
 | `PUT proxies/{id}` `{"title"?,"icon"?,"enabled"?,"pick"?,"uplink"?,"order"?}` | the proxy (B74) | 404 `shoes.no_proxy`, 400 `shoes.invalid_proxy` |
 | `DELETE proxies/{id}` | 204 | 404, 409 `shoes.proxy_in_use` (B74) |
-| `POST proxies/{id}/sources` `{"kind":"subscription","url","profile"?,"headers"?,"keep"?,"drop"?,"refreshHours"?}` or `{"kind":"links","text"}` | 201, the proxy; for links with `skipped`, `skippedLines` | 404, 400 `invalid_body`, `shoes.sub_https_only`, `shoes.invalid_source`, `shoes.no_links`, 409 `shoes.too_many_nodes` |
-| `PUT proxies/{id}/sources/{sid}` `{"url"?,"profile"?,"headers"?,"keep"?,"drop"?,"refreshHours"?}` or `{"text"}` | the proxy, as above (B76) | as above, 404 `shoes.no_source` |
+| `POST sources/preview` `{"url","profile"?,"headers"?,"keep"?,"drop"?}`, `{"proxy","source",…}` or `{"preview","keep"?,"drop"?}` | `{"preview","usage","skipped","nodes"}` (B78) | 400 `invalid_body`, `shoes.sub_https_only`, `shoes.invalid_source`, 404 `shoes.no_proxy`, `shoes.no_source`, 409 `shoes.preview_gone`, the 502 of B77 |
+| `POST proxies/{id}/sources` `{"kind":"subscription","preview","keep"?,"drop"?,"refreshHours"?}` or `{"kind":"links","text"}` | 201, the proxy; for links with `skipped`, `skippedLines` | 404, 400 `invalid_body`, `shoes.invalid_source`, `shoes.no_links`, 409 `shoes.preview_gone`, `shoes.sub_none_kept`, `shoes.too_many_nodes` |
+| `PUT proxies/{id}/sources/{sid}` `{"preview"?,"keep"?,"drop"?,"refreshHours"?}` or `{"text"}` | the proxy, as above (B76, B79) | as above, 404 `shoes.no_source` |
+| `POST proxies/{id}/sources/{sid}/refresh` | the proxy (B80) | 404, 400 `shoes.invalid_source` for links, 409 `shoes.sub_busy`, `shoes.sub_none_kept`, `shoes.too_many_nodes`, the 502 of B77 |
 | `DELETE proxies/{id}/sources/{sid}` | the proxy | 404 |
 | `GET proxies/{id}/sources/{sid}/reveal` | `{"url","headers"}` or `{"links"}` (B76) | 404 |
 | `PUT proxies/{id}/nodes/{key}` `{"enabled"}` | the proxy | 404 `shoes.no_proxy`, `shoes.no_node` |
@@ -1394,6 +1475,8 @@ Resources: `shoes.state`, `shoes.model`, `shoes.card` (B70), `shoes.proxies` (B7
   of an addition. The forms of B68 are those of a KN-1810 with 5.2.2, which
   answers `GET /ndms/rci/ntp` with `{"server":["<name>","<name>"]}`, an object without `server`
   when there is none.
+- `AWGM_FETCH`: `awgm-fetch request` for the subscriptions (B77). `clock.set` for
+  B69 and B81.
 - Files outside the module's directories: none are written. `fircd` of another
   package is run (B55), and whether its lock is held is read (B49).
 - Executor `shoes`: configuration and secret in a 0600 file, no TCP ports.
@@ -1845,3 +1928,8 @@ are not reviewed yet and belong to later parts.
 | `TestClashState_LatencyForOutbound_HappyPath`, `_Unreachable`, `_ZeroDelay` | ported: B21, B23 |
 | `TestClashState_CacheHit`, `_CacheExpiry` | not needed: caches by age are forbidden |
 | `TestSingboxProxiesHandler_*` | B23, B25, B26, B53 |
+| `TestFetch_HappyPath`, `_5xxError`, `_AppliesCustomHeaders`, `_SkipsForbiddenHeaders` | ported: B77; a header that may not be set is refused (B72), not skipped |
+| `TestFetch_BodyLimit`, `_FollowsRedirect`, `_RedirectLimitFive`, `_RejectsNonHTTPScheme` | with `awgm-fetch`, which has the limits; the module sends them, B77 |
+| `TestFetch_BlocksInternalAddress` | not ported: `awgm-fetch` connects to any address; it takes https with a valid certificate only |
+| `TestScheduler_TickerCallsRefreshOnDue`, `_SkipsInFlightRefresh` | ported: B81, B80; one timer and no tick |
+| `TestScheduler_SkipsDisabled` | B81: 0 is never; a proxy that is off is downloaded for |

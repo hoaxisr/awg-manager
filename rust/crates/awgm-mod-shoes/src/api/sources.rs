@@ -4,20 +4,34 @@
 use axum::extract::Path;
 use axum::http::header::CACHE_CONTROL;
 
-use super::model::save;
-use super::proxies::{answer, changed, new_id, place};
+use super::model::{save, tell, write};
+use super::preview::{Preview, preview_of};
+use super::proxies::{answer, changed, new_id, no_node, place};
 use super::*;
-use crate::app::random_hex;
-use crate::config::Secret;
-use crate::data::{HeaderModel, Invalid, Profile, ProxyModel, ProxyView, SourceModel, Subscription};
-use crate::sub::{Body, Entry, Item, Rule, parse_body};
+use crate::data::{HeaderModel, Invalid, ProxyModel, ProxyView, SourceModel, Subscription, taken};
+use crate::sub::{Body, Entry, Item, Key, Rule, parse_body};
 
 fn no_source() -> Fail {
     Fail::module(404, "shoes.no_source", "the proxy has no such source")
 }
 
+/// The source `key` as it is kept.
+pub(super) fn source_of<'a>(data: &'a Data, (proxy, sid): &Key) -> Result<&'a SourceModel, Fail> {
+    let proxy = &data.proxies[place(data, proxy)?];
+    proxy.sources.iter().find(|s| s.id == *sid).ok_or_else(no_source)
+}
+
+/// The same in a mutator.
+pub(super) fn source_in<'a>(proxy: &'a mut ProxyModel, sid: &str) -> Result<&'a mut SourceModel, Fail> {
+    proxy.sources.iter_mut().find(|s| s.id == sid).ok_or_else(no_source)
+}
+
 fn bad_field(field: &str, message: &str) -> Fail {
     Invalid::at(field, message).fail("shoes.invalid_source")
+}
+
+pub(super) fn not_a_subscription() -> Fail {
+    bad_field("subscription", "the source is not a subscription")
 }
 
 /// The servers in pasted text.
@@ -42,19 +56,6 @@ pub(super) struct SourcesOut {
     skipped: Option<Skipped>,
 }
 
-/// The device a panel counts for the Happ profile (P56).
-fn new_hwid() -> Result<Secret, Fail> {
-    random_hex(16)
-        .map(Secret::new)
-        .map_err(|e| Fail::common(Code::Internal, e.to_string()))
-}
-
-fn give_hwid(subscription: &mut Subscription, hwid: Secret) {
-    if subscription.profile == Profile::Happ && subscription.hwid.is_none() {
-        subscription.hwid = Some(hwid);
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(
     tag = "kind",
@@ -63,11 +64,9 @@ fn give_hwid(subscription: &mut Subscription, hwid: Secret) {
     deny_unknown_fields
 )]
 enum AddIn {
+    /// The one that was downloaded and shown.
     Subscription {
-        url: String,
-        profile: Option<Profile>,
-        #[serde(default)]
-        headers: Vec<HeaderModel>,
+        preview: String,
         #[serde(default)]
         keep: Vec<Rule>,
         #[serde(default)]
@@ -79,18 +78,24 @@ enum AddIn {
     },
 }
 
-/// Writes what `change` makes of the proxy `id`, and says in the journal what
-/// became of its source `sid`: ids and a number (P43).
+/// Writes what `change` makes of the proxy of `key`, and says in the journal
+/// what became of the source: ids and a number (P43). `preview` is what the
+/// source is saved with.
 async fn put_proxy(
     st: &St,
-    id: &str,
-    sid: &str,
+    key: Key,
+    preview: Option<&Preview>,
     change: impl FnOnce(&mut ProxyModel) -> Result<(), Fail> + Send + 'static,
 ) -> Result<ProxyView, Fail> {
-    let of = id.to_owned();
+    let of = key.0.clone();
     let set = move |data: &mut Data| changed(data, &of, change).map(drop);
-    save(st, manager::PROXIES, set).await?;
-    let proxy = answer(st, id)?;
+    let written = write(st, set).await?;
+    if let Some(preview) = preview {
+        st.downloads.saved(key.clone(), preview);
+    }
+    tell(st, manager::PROXIES, written).await;
+    let (id, sid) = key;
+    let proxy = answer(st, &id)?;
     let nodes = proxy.sources.iter().find(|s| s.id == sid).map(|s| s.nodes);
     match nodes {
         Some(nodes) => log::info(format_args!("proxy {id}: source {sid} saved, nodes: {nodes}")),
@@ -105,27 +110,17 @@ pub(super) async fn add_source(
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<(StatusCode, Json<SourcesOut>), Fail> {
     let sid = new_id('s')?;
-    let mut skipped = None;
+    let (mut skipped, mut shown) = (None, None);
     let source = match body::secret(raw)? {
-        AddIn::Subscription {
-            url,
-            profile,
-            headers,
-            keep,
-            drop,
-            refresh_hours,
-        } => {
-            let mut subscription = Subscription::new(&url);
-            subscription.profile = profile.unwrap_or(subscription.profile);
+        AddIn::Subscription { preview, keep, drop, refresh_hours } => {
+            let preview = preview_of(&st, &preview, None)?;
+            let mut subscription = preview.subscription.clone();
             subscription.refresh_hours = refresh_hours.unwrap_or(subscription.refresh_hours);
-            (subscription.headers, subscription.keep, subscription.drop) = (headers, keep, drop);
-            give_hwid(&mut subscription, new_hwid()?);
-            // Its servers come with a download.
-            SourceModel {
-                id: sid.clone(),
-                subscription: Some(subscription),
-                nodes: Vec::new(),
-            }
+            subscription.fetched_at = Some(preview.fetched_at);
+            (subscription.keep, subscription.drop) = (keep, drop);
+            let nodes = taken(&subscription, &preview.entries)?;
+            shown = Some(preview);
+            SourceModel { id: sid.clone(), subscription: Some(subscription), nodes }
         }
         AddIn::Links { text } => {
             let body = pasted(&text)?;
@@ -145,19 +140,19 @@ pub(super) async fn add_source(
             proxy.sources.push(source);
             Ok(())
         };
-        let proxy = put_proxy(&st, &id, &sid, add).await?;
+        let proxy = put_proxy(&st, (id, sid), shown.as_deref(), add).await?;
         Ok((StatusCode::CREATED, Json(SourcesOut { proxy, skipped })))
     })
     .await
 }
 
-/// A field that is not sent stays, a secret one too.
+/// A field that is not sent stays.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EditIn {
-    url: Option<String>,
-    profile: Option<Profile>,
-    headers: Option<Vec<HeaderModel>>,
+    /// Another download, and what it was asked for with: the address, the
+    /// profile and the headers are saved by it alone.
+    preview: Option<String>,
     keep: Option<Vec<Rule>>,
     drop: Option<Vec<Rule>>,
     refresh_hours: Option<u32>,
@@ -166,41 +161,25 @@ struct EditIn {
 }
 
 impl EditIn {
-    fn apply(self, subscription: &mut Subscription, nodes: &mut Vec<Entry>, hwid: Secret) {
-        if let Some(url) = self.url {
-            let url = Subscription::new(&url).url;
-            if url != subscription.url {
-                // Nothing was downloaded from the new address yet.
-                (subscription.url, subscription.fetched_at) = (url, None);
-            }
-        }
-        subscription.profile = self.profile.unwrap_or(subscription.profile);
-        subscription.refresh_hours = self.refresh_hours.unwrap_or(subscription.refresh_hours);
-        if let Some(headers) = self.headers {
-            subscription.headers = headers;
-        }
-        give_hwid(subscription, hwid);
-        let conditions = self.keep.is_some() || self.drop.is_some();
-        if let Some(keep) = self.keep {
-            subscription.keep = keep;
-        }
-        if let Some(drop) = self.drop {
-            subscription.drop = drop;
-        }
+    fn apply(self, subscription: &mut Subscription, nodes: &mut Vec<Entry>, shown: Option<&Preview>) -> Result<(), Fail> {
+        let conditions = shown.is_some() || self.keep.is_some() || self.drop.is_some();
+        *subscription = Subscription {
+            keep: self.keep.unwrap_or_else(|| subscription.keep.clone()),
+            drop: self.drop.unwrap_or_else(|| subscription.drop.clone()),
+            refresh_hours: self.refresh_hours.unwrap_or(subscription.refresh_hours),
+            fetched_at: shown.map_or(subscription.fetched_at, |shown| Some(shown.fetched_at)),
+            ..shown.map_or(&*subscription, |shown| &shown.subscription).clone()
+        };
         if conditions {
-            // At once for the servers that are here; what the new conditions
-            // let in comes with the next download.
-            *nodes = subscription.take(nodes);
+            // Without a download at once for the servers that are here; what the
+            // new conditions let in comes with the next one.
+            *nodes = taken(subscription, shown.map_or(nodes, |shown| &shown.entries))?;
         }
+        Ok(())
     }
 
     fn sets_a_subscription(&self) -> bool {
-        self.url.is_some()
-            || self.profile.is_some()
-            || self.headers.is_some()
-            || self.keep.is_some()
-            || self.drop.is_some()
-            || self.refresh_hours.is_some()
+        self.preview.is_some() || self.keep.is_some() || self.drop.is_some() || self.refresh_hours.is_some()
     }
 }
 
@@ -221,24 +200,23 @@ pub(super) async fn update_source(
         }
         None => (None, None),
     };
-    let hwid = new_hwid()?;
+    let key = (id, sid);
+    let shown = edit.preview.as_ref().map(|preview| preview_of(&st, preview, Some(&key))).transpose()?;
     whole(&st.clone(), async move {
-        let of = sid.clone();
+        let (of, with) = (key.1.clone(), shown.clone());
         let set = move |proxy: &mut ProxyModel| {
-            let source = proxy.sources.iter_mut().find(|s| s.id == of).ok_or_else(no_source)?;
+            let source = source_in(proxy, &of)?;
             match (&mut source.subscription, entries) {
                 (Some(_), Some(_)) => return Err(bad_field("text", "a subscription takes no links")),
-                (Some(subscription), None) => edit.apply(subscription, &mut source.nodes, hwid),
-                (None, _) if edit.sets_a_subscription() => {
-                    return Err(bad_field("subscription", "the source is not a subscription"));
-                }
+                (Some(subscription), None) => edit.apply(subscription, &mut source.nodes, with.as_deref())?,
+                (None, _) if edit.sets_a_subscription() => return Err(not_a_subscription()),
                 (None, Some(entries)) => source.nodes = entries,
                 (None, None) => {}
             }
             proxy.forget_gone();
             Ok(())
         };
-        let proxy = put_proxy(&st, &id, &sid, set).await?;
+        let proxy = put_proxy(&st, key, shown.as_deref(), set).await?;
         Ok(Json(SourcesOut { proxy, skipped }))
     })
     .await
@@ -256,7 +234,7 @@ pub(super) async fn remove_source(
             proxy.forget_gone();
             Ok(())
         };
-        put_proxy(&st, &id, &sid, take).await.map(Json)
+        put_proxy(&st, (id, sid), None, take).await.map(Json)
     })
     .await
 }
@@ -279,8 +257,7 @@ pub(super) async fn reveal(
     Path((id, sid)): Path<(String, String)>,
 ) -> Result<([(axum::http::HeaderName, &'static str); 1], Json<Revealed>), Fail> {
     let data = st.store.get();
-    let proxy = &data.proxies[place(&data, &id)?];
-    let source = proxy.sources.iter().find(|s| s.id == sid).ok_or_else(no_source)?;
+    let source = source_of(&data, &(id, sid))?;
     let revealed = match &source.subscription {
         Some(subscription) => Revealed::Subscription {
             url: subscription.url.expose().to_owned(),
@@ -317,7 +294,7 @@ pub(super) async fn set_node(
         let set = move |data: &mut Data| {
             let switch = |proxy: &mut ProxyModel| {
                 if !proxy.node_keys().contains(&key) {
-                    return Err(Fail::module(404, "shoes.no_node", "the proxy has no such node"));
+                    return Err(no_node());
                 }
                 if enabled {
                     proxy.disabled.remove(&key);

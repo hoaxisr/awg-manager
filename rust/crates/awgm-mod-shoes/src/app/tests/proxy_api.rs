@@ -1,10 +1,9 @@
 //! The API of proxies and their sources (B74-B76).
 
+use super::panel::subscribed;
 use super::*;
 use crate::link::node_key;
 use awgm_proto::log;
-
-const UUID: &str = "11111111-2222-4333-8444-555555555555";
 
 /// Links with `s3cret` or a uuid for every credential; line 3 and line 4 hold
 /// no link, line 2 a broken one.
@@ -15,72 +14,8 @@ fn text() -> String {
     )
 }
 
-/// Nothing a source was given shows.
-fn hidden(shown: &str) {
-    for secret in ["s3cret", UUID] {
-        assert!(!shown.contains(secret), "{shown}");
-    }
-}
-
 fn links(from: usize, count: usize) -> String {
     (from..from + count).map(|n| format!("trojan://p@192.0.2.1:443#n{n}\n")).collect()
-}
-
-impl H {
-    async fn api(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
-        let body = if body.is_null() { String::new() } else { body.to_string() };
-        let (status, answer) = self.call(method, &format!("/api/m/shoes/{path}"), &body).await;
-        (status, answer)
-    }
-
-    /// The answer to a request that has to be taken.
-    async fn taken(&self, method: &str, path: &str, body: Value) -> Value {
-        let (status, answer) = self.api(method, path, body).await;
-        assert!((200..300).contains(&status), "{method} {path}: {status} {answer}");
-        answer
-    }
-
-    /// A new proxy; its id.
-    async fn proxy(&self, title: &str) -> String {
-        let made = self.taken("POST", "proxies", json!({"title": title})).await;
-        made["id"].as_str().expect("an id").to_owned()
-    }
-
-    /// The path of a new source of `proxy`.
-    async fn source(&self, proxy: &str, body: Value) -> String {
-        let made = self.taken("POST", &format!("proxies/{proxy}/sources"), body).await;
-        let sid = made["sources"].as_array().expect("sources").last().expect("one")["id"].clone();
-        format!("proxies/{proxy}/sources/{}", sid.as_str().expect("an id"))
-    }
-
-    /// The answer refuses with `status` and `code`, and quotes nothing.
-    async fn refused(&self, method: &str, path: &str, body: Value, status: u16, code: &str) -> Value {
-        let before = self.data();
-        let (got, answer) = self.api(method, path, body.clone()).await;
-        assert_eq!((got, &answer["code"]), (status, &json!(code)), "{method} {path} {body} {answer}");
-        hidden(&answer.to_string());
-        assert_eq!(self.data(), before, "{method} {path} {body}");
-        answer["details"].clone()
-    }
-}
-
-/// The head and the body of the answer to a request that was only sent. Read
-/// off the runtime: the module runs on it.
-async fn answer_of(mut client: UnixStream) -> String {
-    tokio::task::spawn_blocking(move || {
-        let mut answer = [0; 2048];
-        let read = client.read(&mut answer).expect("an answer");
-        String::from_utf8_lossy(&answer[..read]).into_owned()
-    })
-    .await
-    .expect("read")
-}
-
-async fn module() -> (H, Running) {
-    let h = H::new().await;
-    h.store(&model(json!({})));
-    let m = h.started().await;
-    (h, m)
 }
 
 fn titles(list: &Value) -> Vec<&str> {
@@ -133,11 +68,11 @@ async fn b74_a_proxy_is_made_edited_and_removed() {
 // B74-B76: every refusal leaves the file as it was.
 #[tokio::test]
 async fn b74_what_is_refused_is_not_written() {
-    let (h, m) = module().await;
+    let (h, panel, m) = subscribed().await;
     let p = h.proxy("One").await;
     let path = format!("proxies/{p}");
     let sources = format!("{path}/sources");
-    let sub = h.source(&p, json!({"kind": "subscription", "url": "https://sub.example/s3cret"})).await;
+    let sub = h.subscribe(&panel, &p, &["a"]).await;
     let pasted = h.source(&p, json!({"kind": "links", "text": links(0, 1)})).await;
 
     for (method, at, body) in [
@@ -167,22 +102,17 @@ async fn b74_what_is_refused_is_not_written() {
         assert_eq!(h.refused(method, at, body, 400, code).await, json!({"field": field}));
     }
 
-    let http = json!({"kind": "subscription", "url": "HTTP://sub.example/s3cret"});
-    h.refused("POST", &sources, http, 400, "shoes.sub_https_only").await;
-    h.refused("PUT", &sub, json!({"url": "http://sub.example/s3cret"}), 400, "shoes.sub_https_only").await;
     let code = "shoes.invalid_source";
     for (method, at, body) in [
-        ("POST", &sources, json!({"kind": "subscription", "url": "s3cret"})),
-        ("POST", &sources, json!({"kind": "subscription", "url": "https://a.example/",
-            "headers": [{"name": "Host", "value": "s3cret"}]})),
-        ("PUT", &sub, json!({"url": ""})),
         ("PUT", &sub, json!({"keep": [{"country": "s3cret"}]})),
         ("PUT", &sub, json!({"text": links(0, 1)})),
-        ("PUT", &pasted, json!({"url": "https://a.example/s3cret"})),
+        ("PUT", &pasted, json!({"keep": [{"word": "s3cret"}]})),
         ("PUT", &pasted, json!({"refreshHours": 1, "text": links(0, 1)})),
     ] {
         h.refused(method, at, body, 400, code).await;
     }
+    let told = h.refused("PUT", &sub, json!({"drop": [{"word": ""}]}), 400, code).await;
+    assert_eq!(told, json!({"field": "drop[0]"}));
     for text in ["", "s3cret", "<html>s3cret</html>", "socks://s3cret@h:1"] {
         let body = json!({"kind": "links", "text": text});
         h.refused("POST", &sources, body, 400, "shoes.no_links").await;
@@ -190,20 +120,22 @@ async fn b74_what_is_refused_is_not_written() {
     }
     // A body that does not parse is never quoted.
     for body in [
-        json!({"kind": "subscription", "url": "https://a.example", "refreshHours": "s3cret"}),
+        json!({"kind": "subscription", "preview": "v1", "refreshHours": "s3cret"}),
+        // The address comes with a preview alone.
+        json!({"kind": "subscription", "url": "https://a.example/s3cret"}),
         json!({"kind": "s3cret"}),
         json!({"kind": "links", "text": "x", "extra": "s3cret"}),
         json!("s3cret"),
     ] {
         h.refused("POST", &sources, body, 400, "invalid_body").await;
     }
-    h.refused("PUT", &sub, json!({"headers": "s3cret"}), 400, "invalid_body").await;
+    h.refused("PUT", &sub, json!({"url": "https://a.example/s3cret"}), 400, "invalid_body").await;
 
     // 201 in one paste, then 200 in all and one more.
-    let body = json!({"kind": "links", "text": links(0, 200)});
+    let body = json!({"kind": "links", "text": links(0, 199)});
     let want = json!({"nodes": 201, "limit": 200});
     assert_eq!(h.refused("POST", &sources, body, 409, "shoes.too_many_nodes").await, want);
-    h.source(&p, json!({"kind": "links", "text": links(0, 199)})).await;
+    h.source(&p, json!({"kind": "links", "text": links(0, 198)})).await;
     let body = json!({"kind": "links", "text": links(0, 1)});
     assert_eq!(h.refused("POST", &sources, body, 409, "shoes.too_many_nodes").await, want);
 
@@ -292,55 +224,6 @@ async fn b75_pasted_links_are_kept_and_never_quoted() {
     assert_eq!(m.stop().await, exit::OK);
 }
 
-// B76: a subscription keeps what an edit does not send, and its device.
-#[tokio::test]
-async fn b76_a_subscription_is_edited_without_its_secrets() {
-    let (h, m) = module().await;
-    let p = h.proxy("One").await;
-    log::take_lines();
-    let url = "https://sub.example.org/s3cret?t=s3cret";
-    let headers = json!([{"name": "X-Key", "value": "s3cret"}]);
-    let at = h
-        .source(&p, json!({"kind": "subscription", "url": format!("{url}#name"), "headers": headers}))
-        .await;
-    let stored = || h.data()["proxies"][0]["sources"][0]["subscription"].clone();
-    let got = stored();
-    assert_eq!(
-        (&got["url"], &got["profile"], &got["refreshHours"], &got["hwid"]),
-        (&json!(url), &json!("clash"), &json!(24), &Value::Null)
-    );
-
-    let got = h.taken("PUT", &at, json!({"profile": "happ", "refreshHours": 0})).await;
-    hidden(&got.to_string());
-    assert_eq!(got["sources"][0]["host"], "sub.example.org");
-    let kept = stored();
-    assert_eq!((&kept["url"], &kept["headers"], &kept["refreshHours"]), (&json!(url), &headers, &json!(0)));
-    let hwid = kept["hwid"].as_str().expect("made").to_owned();
-    assert_eq!(hwid.len(), 32);
-    let got = h.taken("PUT", &at, json!({"profile": "v2rayN", "headers": []})).await;
-    assert!(!got.to_string().contains(&hwid));
-    assert_eq!((&stored()["headers"], &stored()["hwid"]), (&json!([]), &json!(hwid)));
-    h.taken("PUT", &at, json!({"profile": "happ"})).await;
-    assert_eq!(stored()["hwid"], hwid);
-
-    let journal = log::take_lines().join("\n");
-    assert!(journal.contains("saved, nodes: 0"), "{journal}");
-    hidden(&journal);
-
-    let (_, got) = h.api("GET", &format!("{at}/reveal"), Value::Null).await;
-    assert_eq!(got, json!({"url": url, "headers": []}));
-    let client = h.ask("GET", &format!("{at}/reveal"), &Value::Null);
-    let head = answer_of(client).await.to_lowercase();
-    assert!(head.contains("cache-control: no-store"), "{head}");
-
-    let happ = json!({"kind": "subscription", "url": url, "profile": "happ"});
-    h.source(&p, happ).await;
-    let second = h.data()["proxies"][0]["sources"][1]["subscription"]["hwid"].clone();
-    assert_ne!(second, hwid);
-    assert!(second.is_string());
-    assert_eq!(m.stop().await, exit::OK);
-}
-
 // B76, P54: the limit is counted after the conditions, which also forget the
 // switches of what they leave out.
 #[tokio::test]
@@ -353,7 +236,7 @@ async fn b76_the_limit_is_counted_after_the_conditions() {
         "proxies": [{"id": "p1", "title": "x", "enabled": true, "pick": "manual", "uplink": null,
             "sources": [{"id": "s1", "nodes": nodes, "subscription": {"url": "https://a.example/",
                 "profile": "clash", "headers": [], "hwid": null, "keep": [], "drop": [],
-                "refreshHours": 24, "fetchedAt": 7}}],
+                "refreshHours": 0, "fetchedAt": 7}}],
             "disabled": [node_key("s1", "n0"), node_key("s1", "n1")], "chosen": node_key("s1", "n0")}]});
     std::fs::write(h.path("data/shoes.json"), data.to_string()).expect("written");
     let m = h.started().await;
@@ -368,8 +251,5 @@ async fn b76_the_limit_is_counted_after_the_conditions() {
     assert_eq!(names, [json!("n5"), json!("n2")]);
     let kept = &h.data()["proxies"][0]["sources"][0]["subscription"];
     assert_eq!(kept["drop"], json!([{"server": "n0"}]));
-    // A new address: nothing was downloaded from it.
-    let got = h.taken("PUT", at, json!({"url": "https://b.example/"})).await;
-    assert_eq!(got["sources"][0]["fetchedAt"], Value::Null);
     assert_eq!(m.stop().await, exit::OK);
 }

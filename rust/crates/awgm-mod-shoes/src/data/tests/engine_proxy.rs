@@ -84,7 +84,7 @@ fn b71_a_server_in_the_fake_range_is_left_out() {
     };
     let told = |model: &Model| {
         let nodes = view(model, &proxy, &Seen::new()).nodes;
-        nodes.iter().map(|node| serde_json::to_value(node.unsupported).expect("serializes")).collect::<Vec<_>>()
+        nodes.iter().map(|node| serde_json::to_value(node.shown.unsupported).expect("serializes")).collect::<Vec<_>>()
     };
     assert_eq!(sent(&model), ["198.20.0.1", "a.example"]);
     let fake = json!("fake_range");
