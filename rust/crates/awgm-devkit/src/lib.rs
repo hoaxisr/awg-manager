@@ -11,6 +11,7 @@ pub use http::*;
 pub use spool::*;
 
 pub mod auth;
+pub mod fetch;
 mod host;
 #[cfg(feature = "rig")]
 pub mod rig;

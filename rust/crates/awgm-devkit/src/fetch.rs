@@ -1,12 +1,15 @@
 //! Фейковый `awgm-fetch`: скрипт, которому через пару FIFO отвечает поток теста (в т.ч. с паузой и
-//! обрывом). Один на интеграционные тесты и `src/api/tests.rs`.
+//! обрывом).
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "rig")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use awgm_devkit::{executable, pipe};
 use serde_json::{Value, json};
+
+use crate::{executable, pipe};
 
 /// Что сделал бы `awgm-fetch`.
 #[derive(Clone)]
@@ -18,8 +21,17 @@ pub struct FakeReply {
 
 impl FakeReply {
     pub fn ok(status: u16, body: impl Into<String>) -> Self {
-        let head = json!({"status": status, "headers": {}});
+        Self::with_headers(status, json!({}), body)
+    }
+
+    pub fn with_headers(status: u16, headers: Value, body: impl Into<String>) -> Self {
+        let head = json!({"status": status, "headers": headers});
         Self { code: 0, stdout: format!("{head}\n{}", body.into()), stderr: String::new() }
+    }
+
+    /// Отказ с кодом выхода `code` и причиной в stderr.
+    pub fn refused(code: u8, reason: &str) -> Self {
+        Self { code, stdout: String::new(), stderr: format!("{reason}\n") }
     }
 }
 
@@ -77,6 +89,26 @@ impl FetchServer {
             }
         });
         Self { script, calls, wake_req, worker: Some(worker) }
+    }
+
+    /// На месте `awgm-fetch` модуля, который ещё не запущен.
+    #[cfg(feature = "rig")]
+    pub fn install(rig: &mut crate::rig::Rig, responder: impl Fn(&Value) -> (u16, String) + Send + 'static) -> Self {
+        Self::install_replies(rig, move |req| {
+            let (status, body) = responder(req);
+            FakeReply::ok(status, body)
+        })
+    }
+
+    /// [`install`](Self::install), который отвечает и заголовками, и отказами.
+    #[cfg(feature = "rig")]
+    pub fn install_replies(rig: &mut crate::rig::Rig, responder: impl Fn(&Value) -> FakeReply + Send + 'static) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let dir = rig.d.join(format!("fs-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let server = Self::start(&dir, responder);
+        rig.env.insert(awgm_proto::env::FETCH, server.script.to_string_lossy().into_owned());
+        server
     }
 
     pub fn calls(&self) -> Vec<Value> {

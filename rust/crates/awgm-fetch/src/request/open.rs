@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use awgm_net::NetError;
+use awgm_proto::fetch::CERT_NOT_YET_VALID;
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::header::{HOST, LOCATION, RANGE, USER_AGENT};
@@ -52,7 +53,7 @@ fn safe_cert_reason(err: &rustls::CertificateError) -> &'static str {
     use rustls::CertificateError;
     match err {
         CertificateError::Expired | CertificateError::ExpiredContext { .. } => "сертификат истёк",
-        CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => "сертификат ещё не действует",
+        CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => CERT_NOT_YET_VALID,
         CertificateError::UnknownIssuer => "неизвестный издатель сертификата",
         CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
             "сертификат не подходит к узлу"
