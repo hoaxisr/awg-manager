@@ -70,7 +70,7 @@ describe('новая группа', () => {
 			name: 'Кино',
 			interface: 'nwg0',
 			enable: true,
-			lists: [{ id: expect.stringMatching(/^[0-9a-f]{8}$/), url: 'https://h.example/srs/netflix.srs', interval: 86400, fetchVia: 'wan' }],
+			lists: [{ id: expect.stringMatching(/^[0-9a-f]{8}$/), url: 'https://repo.hoaxisr.ru/rulesets/srs/netflix.srs', interval: 86400, fetchVia: 'wan' }],
 			rules: [],
 		});
 		expect(h.put.mock.calls[0][0]).toBe('/groups?save=true');

@@ -1,15 +1,15 @@
-// Порождён scripts/generate-shoes-catalog.mjs из internal/presets/defaults.json. Руками не правится.
-import type { CatalogItem } from './catalog';
+// Готовые наборы сайтов — один список для движков shoes и FIRC. Проверяет его `sets.test.ts`.
+import type { ReadySet } from './sets';
 
-export const CATALOG: readonly CatalogItem[] = [
-	{ id: 'anthropic', name: { ru: 'Anthropic / Claude', en: 'Anthropic / Claude' }, category: 'ai', icon: 'anthropic', url: 'https://repo.hoaxisr.ru/rulesets/srs/claude.srs' },
+export const CATALOG: readonly ReadySet[] = [
+	{ id: 'anthropic', name: { ru: 'Claude', en: 'Claude' }, category: 'ai', icon: 'anthropic', url: 'https://repo.hoaxisr.ru/rulesets/srs/claude.srs', also: ['anthropic'] },
 	{ id: 'category-ai', name: { ru: 'Все сервисы ИИ', en: 'All AI services' }, category: 'ai', icon: 'bot', notice: { ru: 'ChatGPT, Claude, Gemini, Perplexity и другие, кроме китайских', en: 'ChatGPT, Claude, Gemini, Perplexity and others, except Chinese ones' }, covers: ['anthropic', 'copilot', 'gemini', 'grok', 'openai', 'perplexity'], url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ai-!cn.srs' },
 	{ id: 'copilot', name: { ru: 'GitHub Copilot', en: 'GitHub Copilot' }, category: 'ai', icon: 'githubcopilot', url: 'https://repo.hoaxisr.ru/rulesets/srs/copilot.srs' },
 	{ id: 'gemini', name: { ru: 'Gemini', en: 'Gemini' }, category: 'ai', icon: 'googlegemini', url: 'https://repo.hoaxisr.ru/rulesets/srs/gemini.srs' },
 	{ id: 'grok', name: { ru: 'Grok (xAI)', en: 'Grok (xAI)' }, category: 'ai', icon: 'x', url: 'https://repo.hoaxisr.ru/rulesets/srs/grok.srs' },
-	{ id: 'openai', name: { ru: 'OpenAI', en: 'OpenAI' }, category: 'ai', icon: 'openai', url: 'https://repo.hoaxisr.ru/rulesets/srs/openai.srs' },
+	{ id: 'openai', name: { ru: 'ChatGPT', en: 'ChatGPT' }, category: 'ai', icon: 'openai', url: 'https://repo.hoaxisr.ru/rulesets/srs/openai.srs' },
 	{ id: 'perplexity', name: { ru: 'Perplexity', en: 'Perplexity' }, category: 'ai', icon: 'perplexity', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-perplexity.srs' },
-	{ id: 'ads', name: { ru: 'Реклама и трекеры', en: 'Ads and trackers' }, category: 'ads', icon: 'ban', notice: { ru: 'Заблокируется отдельным правилом', en: 'Blocked by a rule of its own' }, url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs', block: true },
+	{ id: 'ads', name: { ru: 'Реклама и трекеры', en: 'Ads and trackers' }, category: 'ads', icon: 'ban', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs', block: true },
 	{ id: 'porn', name: { ru: 'Для взрослых (18+)', en: 'Adult content (18+)' }, category: 'restricted', icon: 'lock', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-porn.srs' },
 	{ id: 'rkn', name: { ru: 'Заблокировано в России', en: 'Blocked in Russia' }, category: 'restricted', icon: 'lock', notice: { ru: 'Больше 90 000 сайтов', en: 'More than 90,000 sites' }, url: 'https://repo.hoaxisr.ru/rulesets/srs/rkn.srs' },
 	{ id: 'unavailable-in-russia', name: { ru: 'Недоступно из России', en: 'Unavailable from Russia' }, category: 'restricted', icon: 'lock', url: 'https://repo.hoaxisr.ru/rulesets/srs/unavailable-in-russia.srs' },
@@ -57,13 +57,13 @@ export const CATALOG: readonly CatalogItem[] = [
 	{ id: 'netflix', name: { ru: 'Netflix', en: 'Netflix' }, category: 'media', icon: 'netflix', url: 'https://repo.hoaxisr.ru/rulesets/srs/netflix.srs' },
 	{ id: 'primevideo', name: { ru: 'Prime Video', en: 'Prime Video' }, category: 'media', icon: 'primevideo', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-primevideo.srs' },
 	{ id: 'soundcloud', name: { ru: 'SoundCloud', en: 'SoundCloud' }, category: 'media', icon: 'soundcloud', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-soundcloud.srs' },
-	{ id: 'spotify', name: { ru: 'Spotify', en: 'Spotify' }, category: 'media', icon: 'spotify', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-spotify.srs' },
+	{ id: 'spotify', name: { ru: 'Spotify', en: 'Spotify' }, category: 'media', icon: 'spotify', url: 'https://repo.hoaxisr.ru/rulesets/srs/spotify.srs' },
 	{ id: 'tidal', name: { ru: 'Tidal', en: 'Tidal' }, category: 'media', icon: 'tidal', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-tidal.srs' },
 	{ id: 'twitch', name: { ru: 'Twitch', en: 'Twitch' }, category: 'media', icon: 'twitch', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-twitch.srs' },
 	{ id: 'vimeo', name: { ru: 'Vimeo', en: 'Vimeo' }, category: 'media', icon: 'vimeo', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-vimeo.srs' },
 	{ id: 'wikimedia', name: { ru: 'Wikipedia', en: 'Wikipedia' }, category: 'media', icon: 'wikipedia', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-wikimedia.srs' },
 	{ id: 'bluesky', name: { ru: 'Bluesky', en: 'Bluesky' }, category: 'social', icon: 'bluesky', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-bluesky.srs' },
-	{ id: 'discord', name: { ru: 'Discord', en: 'Discord' }, category: 'social', icon: 'discord', url: 'https://repo.hoaxisr.ru/rulesets/srs/discord-full.srs' },
+	{ id: 'discord', name: { ru: 'Discord', en: 'Discord' }, category: 'social', icon: 'discord', url: 'https://repo.hoaxisr.ru/rulesets/srs/discord-full.srs', also: ['discord'] },
 	{ id: 'duckduckgo', name: { ru: 'DuckDuckGo', en: 'DuckDuckGo' }, category: 'social', icon: 'duckduckgo', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-duckduckgo.srs' },
 	{ id: 'facebook', name: { ru: 'Facebook', en: 'Facebook' }, category: 'social', icon: 'facebook', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-facebook.srs' },
 	{ id: 'google', name: { ru: 'Google', en: 'Google' }, category: 'social', icon: 'google', covers: ['google-play', 'youtube'], url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-google.srs' },
@@ -78,6 +78,9 @@ export const CATALOG: readonly CatalogItem[] = [
 	{ id: 'threads', name: { ru: 'Threads', en: 'Threads' }, category: 'social', icon: 'threads', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-threads.srs' },
 	{ id: 'tiktok', name: { ru: 'TikTok', en: 'TikTok' }, category: 'social', icon: 'tiktok', url: 'https://repo.hoaxisr.ru/rulesets/srs/tiktok.srs' },
 	{ id: 'whatsapp', name: { ru: 'WhatsApp', en: 'WhatsApp' }, category: 'social', icon: 'whatsapp', url: 'https://repo.hoaxisr.ru/rulesets/srs/whatsapp.srs' },
-	{ id: 'x', name: { ru: 'X (Twitter)', en: 'X (Twitter)' }, category: 'social', icon: 'x', url: 'https://repo.hoaxisr.ru/rulesets/srs/x.srs' },
+	{ id: 'x', name: { ru: 'X (Twitter)', en: 'X (Twitter)' }, category: 'social', icon: 'x', url: 'https://repo.hoaxisr.ru/rulesets/srs/x.srs', also: ['twitter'] },
 	{ id: 'youtube', name: { ru: 'YouTube', en: 'YouTube' }, category: 'social', icon: 'youtube', url: 'https://repo.hoaxisr.ru/rulesets/srs/youtube.srs' },
 ];
+
+/** «Часто выбирают», по порядку. */
+export const POPULAR = ['youtube', 'instagram', 'telegram', 'discord', 'openai', 'anthropic', 'netflix', 'spotify', 'x', 'facebook', 'rkn', 'ads'];
