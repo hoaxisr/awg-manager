@@ -8,16 +8,16 @@ impl Owner {
         let m = self.manifest();
         if !m.compatible(crate::VERSION) {
             // Модулю каталога причину даёт каталог выпуска (`http::module_out`).
-            let why = m.name.is_third_party().then(wrong_contract);
+            let why = m.name.is_third_party().then(Reason::wrong_contract);
             return self.set(ModuleState::Outdated, why);
         }
         // В6(а): до первого потребителя.
         if m.requires.kmod {
-            return self.failed(NO_KMOD);
+            return self.failed(Reason::new(ReasonCode::NoKmod, NO_KMOD));
         }
         if let Some(x) = m.requires.modules.iter().find(|x| self.peer_state(x.as_str()).is_none()) {
             self.wait = Some(Wait::Missing(x.clone()));
-            return self.failed(format!("нет компонента {x}"));
+            return self.failed(Reason::new(ReasonCode::ModuleMissing, format!("нет компонента {x}")).with(json!({ "module": x })));
         }
         self.requires_or_launch();
     }
@@ -71,12 +71,13 @@ impl Owner {
 
     /// Каталоги (П6), окружение §0 и `PATH`, процесс в своей группе; stderr — труба. `bound` —
     /// срок до SIGTERM; `by` — `AWGM_REPLACED_BY`.
-    pub(super) fn spawn_proc(&mut self, args: &[&str], by: Option<&ModuleName>, bound: Duration) -> Result<Run, String> {
-        check_sock_len(&self.sock())?;
-        crate::create_data_dir(&self.paths.data)?;
+    pub(super) fn spawn_proc(&mut self, args: &[&str], by: Option<&ModuleName>, bound: Duration) -> Result<Run, Reason> {
+        let refused = |e: String| Reason::new(ReasonCode::StartFailed, e);
+        check_sock_len(&self.sock()).map_err(refused)?;
+        crate::create_data_dir(&self.paths.data).map_err(refused)?;
         swept(&self.lock_file()).map_err(|l| self.stay(&l))?;
         // Процесса нет: каталог и файл замка после отказа никто больше не снимет.
-        self.fork(args, by, bound).inspect_err(|_| self.tidy())
+        self.fork(args, by, bound).inspect_err(|_| self.tidy()).map_err(refused)
     }
 
     /// Часть `spawn_proc`, оставляющая файлы.

@@ -9,9 +9,10 @@
 	// Из файлов, а не из barrel: иначе вся страница «Обновлений» уехала бы в кусок оболочки.
 	import ComponentActions, { runAction } from '$lib/components/updates/ComponentActions.svelte';
 	import ComponentReason from '$lib/components/updates/ComponentReason.svelte';
+	import { DOT } from '$lib/components/ui/tones';
 	import FailureNotice from '$lib/components/updates/FailureNotice.svelte';
 	import { Request } from '$lib/utils/request.svelte';
-	import { activeSteps, DOT, failures, progressText, refusal, stateStatus, stepStatus, titleOf, type Status } from '$lib/components/updates/view';
+	import { activeSteps, failures, progressText, refusal, stateStatus, stepStatus, titleOf, type Status } from '$lib/components/updates/view';
 	import { locale, m } from '$lib/i18n';
 	import type { GateCard } from '$lib/shell/gate';
 	import { catalog } from '$lib/stores/moduleCatalog';

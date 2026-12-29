@@ -20,7 +20,7 @@ async fn third_party_own_version_runs_q11() {
     assert_eq!(x.info("x-foo").reason, None);
     x.expect("x-new", Outdated).await;
     assert_eq!((x.count("x-foo"), x.count("x-new")), (1, 0));
-    assert_eq!(x.reason("x-new"), "нужна версия компонента для контракта 1");
+    assert_eq!((x.reason("x-new").as_str(), x.code("x-new")), ("нужна версия компонента для контракта 1", (ReasonCode::WrongContract, json!({ "contract": 1 }))));
     x.fin().await;
 }
 
@@ -41,7 +41,7 @@ async fn third_party_foreign_contract_outdated() {
     x.m.sync().await;
     let why = "нужна версия компонента для контракта 1";
     let i = x.info("x-foo");
-    assert_eq!((i.state, i.reason.as_deref(), i.version.as_deref(), i.startable), (Outdated, Some(why), Some("2.0"), false));
+    assert_eq!((i.state, i.reason, i.version.as_deref(), i.startable), (Outdated, Some(Reason::wrong_contract()), Some("2.0"), false));
     assert!(i.manifest.is_none());
     assert_eq!(crate::log::take_lines(), Vec::<String>::new());
     for r in [x.m.start("x-foo").await, x.m.stop("x-foo").await, x.m.reset("x-foo").await] {

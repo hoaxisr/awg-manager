@@ -26,7 +26,7 @@ export interface ModuleRow {
 	title: L10n;
 	description: L10n;
 	state: ModuleState;
-	reason?: string;
+	reason?: OpError;
 	waitingFor?: { kind: string; id: string };
 	/** У движка: группа и компонент, который в ней сейчас включён. */
 	exclusive?: { group: string; holder?: string };

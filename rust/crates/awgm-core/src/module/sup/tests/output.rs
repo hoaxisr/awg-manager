@@ -2,6 +2,14 @@
 
 use super::*;
 
+impl Mx {
+    /// Код причины и его параметры.
+    pub(super) fn code(&self, name: &str) -> (ReasonCode, Value) {
+        let r = self.info(name).reason.unwrap();
+        (r.code, r.details.unwrap_or_default())
+    }
+}
+
 // Review Focus 2. Мутация: без проверки длины → процесс запущен, красный.
 #[tokio::test]
 async fn module_long_sock_path_fails_with_length() {
@@ -115,6 +123,7 @@ async fn module_missing_binary_fails_with_text() {
     x.expect("hello", Failed).await;
     let r = x.reason("hello");
     assert!(r.contains(&x.d.join("hello/nope").display().to_string()), "{r}");
+    assert_eq!(x.code("hello").0, ReasonCode::StartFailed);
     x.fin().await;
 }
 
@@ -190,5 +199,14 @@ async fn module_failed_restart_keeps_previous_tail() {
     kill(p3, libc::SIGKILL);
     x.expect("hello", Failed).await;
     assert_eq!(x.info("hello").stderr_tail, ["E запуск 3"]);
+    x.fin().await;
+}
+
+// Мутация: код причины другой → красный.
+#[tokio::test]
+async fn module_with_kmod_refused() {
+    let mut x = mx(|d| vec![edit(module(d, "hello", "exit 0"), |m| m.requires.kmod = true)]).await;
+    x.expect("hello", Failed).await;
+    assert_eq!((x.reason("hello").as_str(), x.code("hello").0, x.count("hello")), (NO_KMOD, ReasonCode::NoKmod, 0));
     x.fin().await;
 }

@@ -288,7 +288,7 @@ async fn update_with_missing_requires_wakes_on_install() {
     assert_eq!((&p["requires"], &p["missing"]), (&json!({"modules": ["aa"], "kmod": false}), &json!(["aa"])));
     assert_eq!(x.confirm("x-foo", 'b').await, None);
     x.m.sync().await;
-    assert_eq!(x.row("x-foo").await.unwrap()["reason"], "нет компонента aa");
+    assert_eq!(x.row("x-foo").await.unwrap()["reason"]["message"], "нет компонента aa");
     x.fetch(GOT);
     assert_eq!(x.install("aa").await, None);
     x.m.sync().await;

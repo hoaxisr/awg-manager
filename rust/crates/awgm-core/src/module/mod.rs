@@ -3,6 +3,7 @@
 //! читают `core.sock` (опознание по pid) и HTTP (список, действия).
 
 mod types;
+mod reason;
 mod registry;
 mod errors;
 mod handle;
@@ -38,6 +39,7 @@ use crate::sys::sync::lock;
 use crate::tunnel::supervisor::Tunnels;
 use sup::Cmd;
 pub use types::{Source, Installed, Broken, Found};
+pub use reason::{Reason, ReasonCode};
 pub use registry::{Registry, Paths, sock_path, ModuleInfo};
 pub use errors::{ReadyError, ActionError};
 
@@ -47,7 +49,7 @@ pub(crate) use sup::tests::{alive, await_exit, hold as hold_clock, module as tes
 /// То, что видят читатели реестра; пишет только задача-владелец модуля, `claimed` — `Claim`.
 pub(crate) struct Shared {
     state: ModuleState,
-    reason: Option<String>,
+    reason: Option<Reason>,
     waiting_for: Option<Dep>,
     startable: bool,
     tail: VecDeque<String>,
@@ -91,7 +93,8 @@ impl Slot {
     /// Повреждённый — причиной в журнал.
     fn log_broken(&self) {
         if let Found::Broken(b) = &self.found {
-            log::error(format_args!("модуль {}: {}", b.name, lock(&self.sh).reason.as_deref().unwrap_or_default()));
+            let sh = lock(&self.sh);
+            log::error(format_args!("модуль {}: {}", b.name, sh.reason.as_ref().map_or("", |r| &r.message)));
         }
     }
 }
