@@ -1,4 +1,4 @@
-// Чужие записи KeenDNS: как их показывать и сравнивать.
+// Имена KeenDNS: чужие записи — как их показывать и сравнивать; где открыт сам роутер.
 import type { Publications } from '$lib/api/externalAccess';
 
 /** Имя записи целиком. */
@@ -10,3 +10,10 @@ export const leadsToPanel = (p: Publications, addresses: string[]) =>
 	p.keendns.configured ? p.foreign.filter((r) => addresses.includes(upstreamAddress(r.upstream))) : [];
 /** Те из них, по которым панель открывается из интернета. */
 export const opensPanel = (p: Publications, addresses: string[]) => leadsToPanel(p, addresses).filter((r) => r.public);
+
+/**
+ * Веб-интерфейс роутера для того, кто открыл панель на `host`: в домашней сети — тот же адрес, через KeenDNS — основное
+ * имя `keendns` (у панели своё, перед ним). Свой порт веб-интерфейса, если его меняли, отсюда не узнать.
+ */
+export const routerUrl = (host: string, keendns?: string) =>
+	keendns && host.endsWith(`.${keendns}`) ? `https://${keendns}/` : `http://${host}/`;

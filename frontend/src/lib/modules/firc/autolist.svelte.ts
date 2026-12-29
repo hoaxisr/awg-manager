@@ -1,8 +1,10 @@
 // Найденное поиском и его настройки: читаются при открытии, по `firc.data` и `firc.status` и после своей правки.
 import { latest } from '$lib/utils/latest';
 import * as api from './autolistApi';
-import type { Address, AutolistSettings, AutolistState, Hosts } from './autolistApi';
+import type { Address, AutolistSettings, AutolistState } from './autolistApi';
 import { FircStore } from './fircStore.svelte';
+import { listHosts } from './groupsApi';
+import type { Hosts } from './groupTypes';
 
 export class AutolistStore extends FircStore {
 	/** `null` — ещё не прочитано. */
@@ -23,7 +25,7 @@ export class AutolistStore extends FircStore {
 		(e) => (this.error = e),
 	);
 	// Без имён устройства видны адресами.
-	#readHosts = latest(api.getHosts, (hosts) => (this.hosts = hosts), () => {});
+	#readHosts = latest(listHosts, (hosts) => (this.hosts = hosts), () => {});
 
 	/** `changed` — перечитать группы: поиск пишет в них правила. */
 	constructor(changed: () => unknown = () => {}) {

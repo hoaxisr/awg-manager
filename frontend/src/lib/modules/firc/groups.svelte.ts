@@ -2,7 +2,7 @@
 import { list as listCoreTunnels, type Tunnel as CoreTunnel } from '$lib/api/tunnels';
 import { latest } from '$lib/utils/latest';
 import { FircStore } from './fircStore.svelte';
-import { listGroups, listInterfaces, listTunnels, patchOf, putGroup, putGroups, tunnelStates } from './groupsApi';
+import { listGroups, listInterfaces, listTunnels, patchOf, putGroup, putGroups, putRule, getRule, tunnelStates } from './groupsApi';
 import type { Group, Iface, Tunnel, TunnelState } from './groupTypes';
 
 /** Набор групп сменился, пока переставляли: порядок не записан. */
@@ -20,7 +20,7 @@ export class GroupsStore extends FircStore {
 	/** Идёт перестановка: второй нельзя, а чтения со старым порядком не принимаются. */
 	moving = $state(false);
 
-	#loadGroups = latest(
+	loadGroups = latest(
 		() => listGroups(),
 		(groups) => {
 			if (this.moving) return;
@@ -37,13 +37,26 @@ export class GroupsStore extends FircStore {
 		latest(listCoreTunnels, (v) => (this.coreTunnels = v), () => {}),
 	];
 
-	load = () => Promise.all([this.#loadGroups(), ...this.#aux.map((read) => read())]).then(() => {});
+	/** Своя запись или ход скачивания: показать, не дожидаясь чтения. */
+	update(id: string, change: (group: Group) => Group): void {
+		this.groups = this.groups?.map((g) => (g.id === id ? change(g) : g)) ?? null;
+	}
+
+	load = () => Promise.all([this.loadGroups(), ...this.#aux.map((read) => read())]).then(() => {});
 
 	toggle(id: string, on: boolean): Promise<void> {
 		return this.act(id, async () => {
 			// Свежие имя и цель: прочитанные раньше затёрли бы чужую правку.
 			const group = (await listGroups(false)).find((g) => g.id === id);
 			if (group) await putGroup(id, { ...patchOf(group), enable: on });
+		});
+	}
+
+	/** `done` — сразу после записи, до чтения. */
+	toggleRule(id: string, rule: string, on: boolean, done: () => void): Promise<void> {
+		return this.act(rule, async () => {
+			await putRule(id, { ...(await getRule(id, rule)), enable: on });
+			done();
 		});
 	}
 

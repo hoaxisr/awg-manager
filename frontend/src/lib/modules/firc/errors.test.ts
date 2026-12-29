@@ -41,4 +41,10 @@ describe('errorView', () => {
 	it('is silent about the lost session', () => {
 		expect(of('session_expired')).toBeNull();
 	});
+
+	// Мутация: показывать ответ fircd как есть.
+	it('keeps addresses with their keys out of the details', () => {
+		const e = new ApiError('firc.daemon', 'list "https://x.example/l?key=SECRET" is bad, tls://10.0.0.1 too', 400);
+		expect(errorView(e)!.details).toBe('list "…" is bad, … too');
+	});
 });

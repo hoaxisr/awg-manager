@@ -980,11 +980,11 @@
 	"m_shoes_place_group": "Group “{title}”",
 	"m_shoes_place_list": "List “{title}”",
 	"m_shoes_settings_title": "Settings",
-	"m_shoes_conflict": "The settings were changed in another window or by a program",
-	"m_shoes_conflict_take": "Take the new ones",
-	"m_shoes_conflict_force": "Save mine over them",
-	"m_shoes_conflict_confirm_title": "Save over the other changes?",
-	"m_shoes_conflict_confirm_text": "The changes made in the other window or by the program will be lost.",
+	"edit_conflict": "The settings were changed in another window or by a program",
+	"edit_conflict_take": "Take the new ones",
+	"edit_conflict_force": "Save mine over them",
+	"edit_conflict_confirm_title": "Save over the other changes?",
+	"edit_conflict_confirm_text": "The changes made in the other window or by the program will be lost.",
 	"m_shoes_leave_text": "The changes to routing will be lost.",
 	"m_shoes_leave_typed": "What you typed here will be lost. The other changes will stay.",
 	"m_shoes_load_state": "Could not get the state of routing",
@@ -1320,8 +1320,8 @@
 	"tunnel_check_not_warp": "WARP is not working",
 	"m_freevpn_latency": "Latency",
 	"m_freevpn_server_for": "running for {time}",
-	"m_freevpn_less_minute": "less than a minute",
-	"m_freevpn_minutes": [
+	"format_less_minute": "less than a minute",
+	"format_minutes": [
 		{
 			"declarations": [
 				"input count",
@@ -1336,7 +1336,7 @@
 			}
 		}
 	],
-	"m_freevpn_hours": [
+	"format_hours": [
 		{
 			"declarations": [
 				"input count",
@@ -1351,7 +1351,7 @@
 			}
 		}
 	],
-	"m_freevpn_days": [
+	"format_days": [
 		{
 			"declarations": [
 				"input count",
@@ -1366,7 +1366,7 @@
 			}
 		}
 	],
-	"m_freevpn_every_seconds": [
+	"format_every_seconds": [
 		{
 			"declarations": [
 				"input count",
@@ -1381,8 +1381,8 @@
 			}
 		}
 	],
-	"m_freevpn_every_minute": "every minute",
-	"m_freevpn_every_minutes": [
+	"format_every_minute": "every minute",
+	"format_every_minutes": [
 		{
 			"declarations": [
 				"input count",
@@ -1923,6 +1923,7 @@
 	"router_card_desc": "Router tunnel: created in the Keenetic interface, where the server, keys and addresses are changed too.",
 	"router_card_server": "Server",
 	"router_card_iface": "Interface",
+	"router_card_open": "Open in Keenetic",
 	"router_card_mask_title": "AmneziaWG obfuscation",
 	"router_card_mask_desc": "S and H values must match the server. Empty fields mean plain WireGuard.",
 	"router_card_awg3": "AmneziaWG 3.x parameters are set and will be kept.",
@@ -2150,6 +2151,170 @@
 			}
 		}
 	],
+	"m_firc_group_missing": "There is no such group: it may have been deleted.",
+	"m_firc_group_actions": "Group actions",
+	"m_firc_name_icon": "Name and icon",
+	"m_firc_copy": "Copy the group",
+	"m_firc_copy_dirty": "Save the changes first",
+	"m_firc_copy_name": "{name} (copy)",
+	"m_firc_leave_text": "The changes to the group will be lost.",
+	"m_firc_save_refused": "Not saved. Check “{place}”",
+	"m_firc_why_tunnel": "The tunnel does not answer: the group’s sites will not open until it works again.",
+	"m_firc_why_dns": "Another program holds the DNS port: new sites do not go through the group. Address rules still work.",
+	"m_firc_why_not_enabled": "The group could not be turned on. FIRC will try again by itself.",
+	"m_firc_why_not_written": "The rules are not in the router yet: the group may have no effect.",
+	"m_firc_card_lists": "Ready-made lists",
+	"m_firc_list_add": "Add a list",
+	"m_firc_lists_none": "No lists.",
+	"m_firc_list_actions": "List {name}: actions",
+	"m_firc_list_refresh": "Update now",
+	"m_firc_list_refresh_unsaved": "Save the list first",
+	"m_firc_list_queued": "Waiting to download",
+	"m_firc_list_fetching": "Downloading",
+	"m_firc_list_fetching_at": "Downloading: {done}",
+	"m_firc_list_reading": "Downloaded, being applied",
+	"m_firc_list_today": "Updated today at {time}",
+	"m_firc_list_ago": "Updated {ago}",
+	"m_firc_list_never": "Not downloaded yet",
+	"m_firc_list_failed": "Download failed",
+	"m_firc_list_unanswered": "Without an answer: {count}",
+	"m_firc_list_rules": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} rule",
+				"countPlural=*": "{count} rules"
+			}
+		}
+	],
+	"m_firc_card_rules": "Own sites and addresses",
+	"m_firc_rules_none": "No own sites or addresses.",
+	"m_firc_rule_actions": "{rule}: actions",
+	"m_firc_rule_toggle": "Rule {rule}",
+	"m_firc_rule_up": "Move up",
+	"m_firc_rule_down": "Move down",
+	"m_firc_rule_moved": "The rule is now {n} of {of}",
+	"m_firc_more": "Show more",
+	"m_firc_type_namespace": "Site with subdomains",
+	"m_firc_type_domain": "This site only",
+	"m_firc_type_wildcard": "By mask",
+	"m_firc_type_regex": "Regular expression",
+	"m_firc_type_subnet": "Addresses",
+	"m_firc_type_subnet6": "IPv6 addresses",
+	"m_firc_rule_answer": "Answer: {answer}",
+	"m_firc_rule_way_tcp": "Bypass: {way}",
+	"m_firc_rule_way_quic": "QUIC bypass: {way}",
+	"m_firc_rule_way_broken": "The bypass method has no effect: {reason}",
+	"m_firc_rule_auto": "Added automatically, did not open",
+	"m_firc_overlap_same": "Duplicate: the same rule is above",
+	"m_firc_overlap_group": "No effect: group “{name}” above has the same rule",
+	"m_firc_overlap_partly": "For some devices group “{name}” acts first",
+	"m_firc_rule_title": "Own site or address",
+	"m_firc_rule_type": "What it is",
+	"m_firc_rule_value": "Site or address",
+	"m_firc_rule_bad_site": "Check the site name. For example, example.com",
+	"m_firc_rule_bad_mask": "Check the mask. For example, *.example.com",
+	"m_firc_rule_bad_subnet": "Check the address. For example, 104.21.0.0/16",
+	"m_firc_rule_bad_subnet6": "Check the address. For example, 2606:4700::/32",
+	"m_firc_rule_proto": "Protocol",
+	"m_firc_rule_proto_any": "Any",
+	"m_firc_rule_ports": "Ports",
+	"m_firc_rule_ports_hint": "For example, 443 or 8000-8100, separated by commas. Empty means all.",
+	"m_firc_rule_ports_bad": "Check the ports: 1 to 65535, at most 15, a range counts as two",
+	"m_firc_rule_answer_field": "Answer",
+	"m_firc_rule_answer_hint": "The address or another name the devices will get.",
+	"m_firc_rule_answer_optional": "Optional: the address the devices will get instead of the real one.",
+	"m_firc_rule_answer_bad": "Check the answer. For example, 192.168.1.10 or example.com",
+	"m_firc_rule_comment": "Note",
+	"m_firc_rule_comment_bad": "The note is one line of at most 256 bytes",
+	"m_firc_rule_way": "Bypass method",
+	"m_firc_rule_way_q": "Bypass method for QUIC",
+	"m_firc_way_auto": "Picked automatically",
+	"m_firc_way_none": "No bypass",
+	"m_firc_way_golden": "Built-in {n}",
+	"m_firc_way_silver": "Extra {n}",
+	"m_firc_way_quic": "For QUIC {n}",
+	"m_firc_way_gone": "This method no longer exists",
+	"m_firc_ways_failed": "Could not read the bypass methods",
+	"m_firc_list_search": "Search the list",
+	"m_firc_list_find": "Search",
+	"m_firc_list_matched": [
+		{
+			"declarations": [
+				"input count",
+				"local countPlural = count: plural"
+			],
+			"selectors": [
+				"countPlural"
+			],
+			"match": {
+				"countPlural=one": "{count} rule matches",
+				"countPlural=*": "{count} rules match"
+			}
+		}
+	],
+	"m_firc_list_rules_failed": "Could not read the list’s rules",
+	"m_firc_card_target": "Where to send",
+	"m_firc_target_kind": "What to do",
+	"m_firc_target_tunnels": "Open through a tunnel",
+	"m_firc_target_block_hint": "The group’s sites will not open",
+	"m_firc_target_hosts_hint": "Each name gets its own address",
+	"m_firc_target_dns_hint": "A separate server looks the sites up, no tunnel",
+	"m_firc_target_blackhole_hint": "Connections to the group’s sites are dropped",
+	"m_firc_block_answer": "How to answer",
+	"m_firc_kind_awg": "AmneziaWG",
+	"m_firc_kind_desync": "Bypass without a server",
+	"m_firc_tunnel_dead_for": "Not answering for {time}",
+	"m_firc_tunnel_answers": "Answers",
+	"m_firc_tunnel_up": "{name}: move up",
+	"m_firc_tunnel_down": "{name}: move down",
+	"m_firc_tunnel_remove": "Remove {name}",
+	"m_firc_tunnel_add": "Add a backup",
+	"m_firc_tunnel_pick": "Choose a tunnel",
+	"m_firc_ifaces_tunnels": "Tunnels",
+	"m_firc_ifaces_other": "Other interfaces",
+	"m_firc_move_up": "Return to the main tunnel",
+	"m_firc_move_up_failed": "Could not return the group to the main tunnel",
+	"m_firc_copy_failed": "Could not copy the group",
+	"m_firc_sync_failed": "Could not update the list",
+	"m_firc_except_too": "Except: {names}",
+	"m_firc_card_check": "Service check",
+	"m_firc_check_desc": "A page that shows whether the service opens through the tunnel.",
+	"m_firc_check_url": "Page address",
+	"m_firc_check_pick": "Take from own sites",
+	"m_firc_check_opens": "Opens",
+	"m_firc_check_blocked": "Does not open",
+	"m_firc_check_unknown": "Not checked yet",
+	"m_firc_check_unchecked": "Not checked through this tunnel",
+	"m_firc_check_every": "Checked {every}",
+	"m_firc_card_dns": "Group DNS",
+	"m_firc_dns_mode": "Where to look up the sites",
+	"m_firc_dns_auto": "Through the tunnel, server picked automatically",
+	"m_firc_dns_own": "Through the tunnel, own servers",
+	"m_firc_dns_off": "As for other sites",
+	"m_firc_dns_now": "Now: {servers}",
+	"m_firc_dns_now_none": "The tunnel has no servers of its own, the common DNS answers.",
+	"m_firc_dns_resting": "The group’s DNS has not answered for {time}, the common one answers instead.",
+	"m_firc_dns_resting_strict": "The group’s DNS has not answered for {time}: the group’s sites do not open.",
+	"m_firc_dns_failing": "The group’s DNS is failing: no answer {failed} of {total} times.",
+	"m_firc_dns_fallback": "No answer — ask the common DNS",
+	"m_firc_dns_cloudflare": "One Cloudflare address for the whole group",
+	"m_firc_problem_no_tunnel": "Choose a tunnel",
+	"m_firc_problem_tunnels": "There can be at most {max} tunnels",
+	"m_firc_problem_lists": "There can be at most {max} lists",
+	"m_firc_problem_check": "Check the page address. For example, https://example.com",
+	"m_firc_problem_no_dns": "Add a DNS server: the group does not work without one",
+	"m_firc_problem_dns_name": "Plain DNS needs an address, not a name",
+	"m_firc_problem_subnet": "{rule}: addresses have no effect here, use site names",
+	"m_firc_problem_no_answer": "{rule}: set the answer",
+	"m_firc_problem_answer": "{rule}: remove the answer, it has no effect here",
+	"m_firc_problem_way": "{rule}: remove the bypass method, it has no effect here",
 	"m_firc_set_lan": "Whose requests to handle",
 	"m_firc_set_lan_desc": "Routing works for devices from these networks.",
 	"m_firc_set_check": "Tunnel check",
@@ -2222,9 +2387,6 @@
 	"m_firc_set_need_restart": "A restart is needed: some settings are saved but not in effect yet.",
 	"m_firc_set_refused": "FIRC did not accept this value",
 	"m_firc_set_save_at": "{field}: {reason}",
-	"m_firc_set_conflict": "Settings changed while you were editing.",
-	"m_firc_set_conflict_take": "Take the new ones",
-	"m_firc_set_conflict_keep": "Keep mine",
 	"m_firc_set_off": "Routing is off. Settings are visible when it is on.",
 	"m_firc_set_load": "Could not read the settings",
 	"m_firc_set_leave": "The settings are not saved."

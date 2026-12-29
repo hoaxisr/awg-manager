@@ -1,7 +1,7 @@
 <!-- Строки «что → куда» по порядку: первая подходящая действует. Порядок меняют ручкой и стрелками. -->
 <script lang="ts" generics="K = string">
 	import { tick, type Snippet } from 'svelte';
-	import { draggable, droppable, type Edge } from '$lib/dnd';
+	import { draggable, droppable, dropPlace, type Edge } from '$lib/dnd';
 	import { Button, Checkbox, StatusDot } from '$lib/components/ui';
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { m } from '$lib/i18n';
@@ -47,10 +47,8 @@
 	}
 
 	function drop(source: unknown, target: unknown, edge: Edge) {
-		const from = rows.findIndex((r) => r.key === source);
-		const before = rows.findIndex((r) => r.key === target) + (edge === 'after' ? 1 : 0);
-		const to = from < before ? before - 1 : before;
-		if (from !== -1 && to !== from) void move(rows[from].key, to);
+		const place = dropPlace(rows.map((r) => r.key), source, target, edge);
+		if (place) void move(rows[place.from].key, place.to);
 	}
 </script>
 

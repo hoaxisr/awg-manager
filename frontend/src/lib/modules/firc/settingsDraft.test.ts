@@ -60,11 +60,15 @@ describe('черновик настроек', () => {
 		await vi.waitFor(() => expect(draft.conflict).toBe(true));
 		await draft.save();
 		expect(h.put).not.toHaveBeenCalled();
-		draft.keep();
-		expect(draft.conflict).toBe(false);
-		expect(draft.changed).toEqual({ 'app.check.interval': 45 });
 		draft.cancel();
-		expect(draft.shown('app.check.interval')).toBe('60');
+		expect([draft.shown('app.check.interval'), draft.conflict]).toEqual(['60', false]);
+
+		draft.set('app.check.interval', '45');
+		server.now = settingsRes({ 'app.check.interval': 90 });
+		await draft.load();
+		await draft.save(true);
+		expect(h.put).toHaveBeenCalledExactlyOnceWith('/system/settings', { settings: { 'app.check.interval': 45 } });
+		expect(draft.dirty).toBe(false);
 		stop();
 	});
 

@@ -10,11 +10,13 @@ const h = vi.hoisted(() => ({
 	list: vi.fn(),
 	putAsc: vi.fn(),
 	testConnectivity: vi.fn(),
+	names: vi.fn(),
 	success: vi.fn(),
 	error: vi.fn(),
 }));
 vi.mock('$lib/api/routerTunnels', () => ({ getRouterTunnel: h.get, listRouterTunnels: h.list, putAsc: h.putAsc }));
 vi.mock('$lib/api/tunnels', () => ({ BODY_MAX: 4096, testConnectivity: h.testConnectivity }));
+vi.mock('$lib/api/externalAccess', () => ({ listPublications: h.names }));
 vi.mock('$lib/api/speedtest', () => ({ getSpeedtest: () => new Promise(() => {}) }));
 vi.mock('$lib/api/events', () => import('$lib/test-utils/coreStream'));
 vi.mock('$lib/stores/notifications', () => ({ notifications: { success: h.success, error: h.error, warning: vi.fn() } }));
@@ -55,6 +57,7 @@ beforeEach(() => {
 	h.get.mockResolvedValue(card());
 	h.list.mockResolvedValue([]);
 	h.putAsc.mockResolvedValue(undefined);
+	h.names.mockResolvedValue({ keendns: { configured: false }, items: [], foreign: [] });
 });
 afterEach(() => vi.useRealTimers());
 
@@ -64,6 +67,22 @@ describe('карточка туннеля роутера', () => {
 		const state = screen.getByRole('region', { name: 'Состояние' });
 		const row = (label: string) => within(state).getByText(label).nextElementSibling!.textContent!.trim();
 		expect([row('Последняя связь'), row('Трафик'), row('Интерфейс'), row('Сервер')]).toEqual(['—', '—', 'Wireguard3', '203.0.113.20:443']);
+	});
+
+	// Мутации: ссылка только у включённого; отказ чтения имён её прячет; имя KeenDNS не доходит.
+	it('«Открыть в Keenetic» — и у выключенного, и без имён', async () => {
+		h.get.mockResolvedValue(card({ state: 'stopped' }));
+		h.names.mockRejectedValue(new ApiError('unavailable', 'x', 503));
+		await open();
+		expect((await screen.findByRole('link', { name: 'Открыть в Keenetic' })).getAttribute('href')).toBe('http://localhost/');
+	});
+
+	it('через KeenDNS роутер — на основном имени', async () => {
+		vi.stubGlobal('location', { ...location, hostname: 'awgm.home.keenetic.pro' });
+		h.names.mockResolvedValue({ keendns: { configured: true, name: 'home.keenetic.pro' }, items: [], foreign: [] });
+		await open();
+		expect((await screen.findByRole('link', { name: 'Открыть в Keenetic' })).getAttribute('href')).toBe('https://home.keenetic.pro/');
+		vi.unstubAllGlobals();
 	});
 
 	it('нули показаны числом, «Сохранить» шлёт все 16 полей', async () => {

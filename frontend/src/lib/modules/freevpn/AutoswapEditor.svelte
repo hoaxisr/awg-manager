@@ -5,7 +5,7 @@
 	import { Button, Dropdown, FormToggle } from '$lib/components/ui';
 	import DraftDrawer from './DraftDrawer.svelte';
 	import type { AutoswapRow, CheckPatch, TunnelCheck } from './api';
-	import { every } from './outage';
+	import { formatEvery } from '$lib/utils/format';
 	import { cityName } from './places';
 	import WarpNotice from './WarpNotice.svelte';
 
@@ -73,7 +73,7 @@
 	<Dropdown
 		label={m.m_freevpn_if_down_interval()}
 		bind:value={interval}
-		options={options(INTERVALS, initial.intervalSec, every)}
+		options={options(INTERVALS, initial.intervalSec, formatEvery)}
 		disabled={saving}
 		fullWidth
 	/>

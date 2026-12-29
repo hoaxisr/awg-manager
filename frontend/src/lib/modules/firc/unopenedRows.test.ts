@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { m } from '$lib/i18n';
-import { autolistState, candidate, group } from './fixtures.test-helper';
+import { autolistState, candidate, group, rule } from './fixtures.test-helper';
 import { addedRows, addressRows, badgeCount, foundRows, namesOf } from './unopenedRows';
 
 const hosts = {
-	hosts: [{ ip: '10.0.0.2', ip6: ['FD00::2'], name: 'Компьютер' }],
+	hosts: [{ ip: '10.0.0.2', ip6: ['FD00::2'], name: 'Компьютер', mac: '', active: true }],
 	peers: [{ ip: '10.9.0.2', name: 'Телефон' }],
 };
 const state = autolistState({
@@ -48,11 +48,10 @@ describe('строки «Не открываются»', () => {
 
 	// Мутации: брать правила без метки; не отличать выключенное перепроверкой.
 	it('takes the added sites from the marked rules', () => {
-		const rule = (id: string, enable: boolean, autolist?: string) => ({ id, type: 'namespace', rule: `${id}.org`, enable, autolist });
-		const rows = addedRows([group('g', { name: 'Видео', rules: [rule('a', true, 'a.org'), rule('b', true), rule('c', false, 'c.org')] })]);
+		const rows = addedRows([group('g', { name: 'Видео', rules: [rule('a.org', { autolist: 'a.org' }), rule('b.org'), rule('c.org', { enable: false, autolist: 'c.org' })] })]);
 		expect(rows).toEqual([
-			{ groupId: 'g', ruleId: 'a', domain: 'a.org', group: 'Видео', off: false },
-			{ groupId: 'g', ruleId: 'c', domain: 'c.org', group: 'Видео', off: true },
+			{ groupId: 'g', ruleId: 'a.org', domain: 'a.org', group: 'Видео', off: false },
+			{ groupId: 'g', ruleId: 'c.org', domain: 'c.org', group: 'Видео', off: true },
 		]);
 	});
 

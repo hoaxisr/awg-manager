@@ -2,7 +2,8 @@
 	// Низ страницы: отказ сохранения, чужая правка и полоса «Сохранить / Отмена».
 	import { ApiError } from '$lib/api/core';
 	import { m } from '$lib/i18n';
-	import { Button, ConfirmModal, SaveBar } from '$lib/components/ui';
+	import { SaveBar } from '$lib/components/ui';
+	import ConflictNotice from '$lib/components/routing/ConflictNotice.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { errorText } from './errors';
 	import type { ShoesPage } from './state.svelte';
@@ -17,7 +18,6 @@
 
 	let { page, place, problem = '' }: Props = $props();
 
-	let confirming = $state(false);
 	const reason = $derived(page.saveError ? errorText(page.saveError, 'save') : '');
 </script>
 
@@ -40,24 +40,6 @@
 	{/if}
 
 	{#if page.conflict}
-		<Notice tone="warn">
-			{m.m_shoes_conflict()}
-			{#snippet actions()}
-				<Button size="md" onclick={() => page.cancel()}>{m.m_shoes_conflict_take()}</Button>
-				<Button size="md" onclick={() => (confirming = true)}>{m.m_shoes_conflict_force()}</Button>
-			{/snippet}
-		</Notice>
+		<ConflictNotice ontake={() => page.cancel()} onforce={() => void page.save(true)} />
 	{/if}
 </SaveBar>
-
-<ConfirmModal
-	open={confirming}
-	title={m.m_shoes_conflict_confirm_title()}
-	message={m.m_shoes_conflict_confirm_text()}
-	confirmLabel={m.m_shoes_conflict_force()}
-	onConfirm={() => {
-		confirming = false;
-		void page.save(true);
-	}}
-	onClose={() => (confirming = false)}
-/>
