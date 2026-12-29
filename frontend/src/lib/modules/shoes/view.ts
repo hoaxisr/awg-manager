@@ -143,8 +143,8 @@ export function ruleRow(
 ): RuleRow {
 	const lists = r.ruleSets.map((tag) => titleOf(m.ruleSets.find((x) => x.tag === tag) ?? { tag }));
 	const conditions = [
-		{ kind: 'sites', values: [...r.domainSuffixes, ...r.domains] },
 		{ kind: 'lists', values: lists },
+		{ kind: 'sites', values: [...r.domainSuffixes, ...r.domains] },
 		{ kind: 'nets', values: r.ipCidrs },
 	] as const;
 	const [first, ...others] = conditions.filter((c) => c.values.length > 0);

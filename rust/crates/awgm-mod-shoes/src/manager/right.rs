@@ -55,7 +55,7 @@ impl Manager {
             }
             // Only the holder is answered with an error about the locks.
             Ok(_) | Err(CoreError::Api { .. }) => {}
-            Err(e) => return answer(vec![done], Err(from_core(e))),
+            Err(e) => return answer(vec![done], Err(e.into())),
         }
         let result = self.take_right();
         answer(vec![done], result)
@@ -121,7 +121,7 @@ impl Manager {
             shared.snapshot.last_error = None;
         }
         self.block(self.core.exclusive_take())
-            .map_err(from_core)?;
+            .map_err(Fail::from)?;
         self.failed = None;
         self.disable_incomplete = false;
         self.last_error = None;
@@ -147,7 +147,7 @@ impl Manager {
         self.last_error = None;
         if let Err(e) = self.block(self.core.exclusive_free()) {
             self.problem("shoes.right_not_freed", &e);
-            return Err(from_core(e));
+            return Err(e.into());
         }
         self.disable_incomplete = false;
         self.remove_time_servers();

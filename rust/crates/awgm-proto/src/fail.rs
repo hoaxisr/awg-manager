@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use serde_json::Value;
 
+use crate::core::CoreError;
 use crate::error::{Code, ErrorBody};
 
 #[derive(Debug, Clone)]
@@ -29,6 +30,16 @@ impl Fail {
     }
 }
 
+/// What the core answered is passed on with its details; no answer is `unavailable`.
+impl From<CoreError> for Fail {
+    fn from(error: CoreError) -> Fail {
+        match error {
+            CoreError::Api { status, body } => Fail(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body),
+            other => Fail::common(Code::Unavailable, other.to_string()),
+        }
+    }
+}
+
 impl IntoResponse for Fail {
     fn into_response(self) -> Response {
         (self.0, Json(self.1)).into_response()
@@ -40,6 +51,16 @@ mod tests {
     use super::*;
     use http_body_util::BodyExt;
     use serde_json::json;
+
+    // Мутация: статус ядра заменён своим или тело потеряно → красный.
+    #[test]
+    fn a_core_refusal_is_passed_on() {
+        let body = ErrorBody::new(Code::NdmsTimeout, "долго").with_details(json!({"step": "x"}));
+        let Fail(status, sent) = Fail::from(CoreError::Api { status: 504, body: body.clone() });
+        assert_eq!((status.as_u16(), sent), (504, body));
+        let Fail(status, sent) = Fail::from(CoreError::Transport("обрыв".into()));
+        assert_eq!((status.as_u16(), sent.code.as_str()), (503, "unavailable"));
+    }
 
     // Мутации: статус не из `code`; `details` теряются; тело без `Json` → красный.
     #[tokio::test]

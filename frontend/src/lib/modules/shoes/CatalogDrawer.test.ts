@@ -119,4 +119,18 @@ describe('shoes ready sets window', () => {
 		await tick('YouTube');
 		expect(screen.getByLabelText('Скачивать через')).toBeInTheDocument();
 	});
+
+	// Мутация: не запирать отмеченное в правиле или прятать его под «Все наборы» → красный.
+	it('what the rule already has is ticked, locked and on screen, and is not added again', async () => {
+		const folded = CATALOG.find((x) => !POPULAR.includes(x.id))!;
+		const { ondone } = show({ listsOnly: true, taken: ['youtube', folded.id] });
+		for (const name of ['YouTube', folded.name.ru]) {
+			expect([box(name).checked, box(name).disabled]).toEqual([true, true]);
+			expect(box(name)).toHaveAccessibleDescription('Уже в правиле');
+		}
+		expect(add()).toBeDisabled();
+		await tick('Discord');
+		await fireEvent.click(add());
+		expect(ondone.mock.calls[0][0]).toEqual(['discord']);
+	});
 });

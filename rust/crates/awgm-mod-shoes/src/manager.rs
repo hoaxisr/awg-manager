@@ -24,7 +24,6 @@ use serde_json::json;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
-use crate::api::from_core;
 use crate::config::{EngineConfig, ProxyGroup, Secret, node_name};
 use crate::controller::{Client, ControllerError, StreamCloser};
 use crate::data::{

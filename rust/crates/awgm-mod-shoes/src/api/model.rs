@@ -70,7 +70,7 @@ fn refused(e: Invalid) -> Fail {
 }
 
 async fn validate(st: &St, model: &Model) -> Result<(), Fail> {
-    let known = st.core.tunnels().await.map_err(from_core)?;
+    let known = st.core.tunnels().await.map_err(Fail::from)?;
     let data = st.store.get().clone();
     let stored = data.model.tunnels();
     for (field, member) in model.named() {
