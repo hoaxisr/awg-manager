@@ -1,5 +1,5 @@
 export * from './api';
-export * from './catalog';
+export { addFromCatalog, addSets } from './catalog';
 export * from './errors';
 export * from './model';
 export * from './view';
