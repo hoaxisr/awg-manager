@@ -15,7 +15,7 @@ type Answer = Nodes['proxies'][number];
 
 export const answerOf = (nodes: Nodes | null, id: string): Answer | undefined => nodes?.proxies.find((p) => p.id === id);
 /** Движок берёт узел: включён и ему по силам. */
-const usable = (p: Proxy) => p.nodes.filter((n) => n.enabled && !n.unsupported);
+export const usable = (p: Proxy) => p.nodes.filter((n) => n.enabled && !n.unsupported);
 /** Узел, по которому идёт трафик: у движка, а пока он молчит — выбранный человеком. */
 export const currentKey = (p: Proxy, answer: Answer | undefined) => answer?.now ?? (p.pick === 'manual' ? p.chosen : null);
 
@@ -29,6 +29,10 @@ export function noteOf(p: Proxy): string {
 
 export const cardOf = (p: Proxy) => ({ icon: p.icon ?? 'layers', title: p.title, note: noteOf(p) });
 
+/** Последняя проверка узла самим движком не прошла. */
+export const silentOf = (answer: Answer | undefined, key: string): boolean =>
+	!!answer?.nodes.find((n) => n.key === key)?.failed;
+
 /** `ready` — отвечает ли движок; `undefined` — состояние ещё не прочитано. */
 export function badgeOf(p: Proxy, ready: boolean | undefined, answer: Answer | undefined, probe: Probe | undefined): Badge | undefined {
 	if (!p.enabled) return { state: 'off', text: m.tunnel_state_off() };
@@ -36,7 +40,7 @@ export function badgeOf(p: Proxy, ready: boolean | undefined, answer: Answer | u
 	if (ready === undefined) return undefined;
 	if (!ready) return { state: 'warn', text: m.m_shoes_state_starting() };
 	const now = answer?.nodes.find((n) => n.key === answer.now);
-	if (now?.delayMs == null && probe && probe.outcome !== 'ok') return { state: 'err', text: m.m_shoes_proxy_silent() };
+	if (now?.delayMs == null && (now?.failed || (probe && probe.outcome !== 'ok'))) return { state: 'err', text: m.m_shoes_proxy_silent() };
 	return { state: 'ok', text: m.m_shoes_state_working() };
 }
 
@@ -48,7 +52,7 @@ export function nodeRows(p: Proxy, answer: Answer | undefined, probes: Record<st
 	return p.nodes.map((n): NodeItem => {
 		const probe = probes[`${p.id}:${n.key}`];
 		const ms = delayOf(answer, n.key, probe);
-		const silent = ms === undefined && probe && probe.outcome !== 'ok';
+		const silent = ms === undefined && (silentOf(answer, n.key) || (!!probe && probe.outcome !== 'ok'));
 		const picked = p.pick === 'manual' && p.chosen === n.key;
 		const udp = answer?.nodes.find((x) => x.key === n.key)?.udp;
 		const more = [...n.notes.map(noteText), ...(udp === false ? [m.m_shoes_proxy_no_udp()] : [])].join(', ');
@@ -58,7 +62,7 @@ export function nodeRows(p: Proxy, answer: Answer | undefined, probes: Record<st
 			: n.unsupported
 				? { dot: 'warning', state: m.m_proxy_node_skipped(), why: reasonText(n.unsupported) }
 				: silent
-					? { dot: 'error', state: m.m_proxy_node_down(), why: probe.outcome === 'timeout' ? m.m_shoes_proxy_timeout() : m.m_shoes_proxy_failed() }
+					? { dot: 'error', state: m.m_proxy_node_down(), why: probe?.outcome === 'timeout' ? m.m_shoes_proxy_timeout() : m.m_shoes_proxy_failed() }
 					: n.key === now && answer
 						? { dot: 'success', state: m.m_shoes_state_working() }
 						: picked

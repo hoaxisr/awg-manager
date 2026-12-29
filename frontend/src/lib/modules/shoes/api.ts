@@ -116,7 +116,7 @@ export interface ShoesState {
 export interface Nodes {
 	tunnels: { id: string; name: string | null; delayMs: number | null }[];
 	/** Прокси с узлами, что сейчас у движка; `now` — ключ узла, по которому идёт трафик (B83). */
-	proxies: { id: string; name: string; now: string | null; udpNow: string | null; nodes: { key: string; name: string; delayMs: number | null; udp: boolean }[] }[];
+	proxies: { id: string; name: string; now: string | null; udpNow: string | null; nodes: { key: string; name: string; delayMs: number | null; udp: boolean; failed?: boolean }[] }[];
 	groups: { tag: string; kind: Group['kind']; now: string | null; members: string[] }[];
 }
 

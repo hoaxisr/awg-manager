@@ -1,5 +1,6 @@
 <script lang="ts">
 	// Прокси shoes (rust/crates/awgm-mod-shoes/BEHAVIOR.md, B73–B88).
+	import { page } from '$app/state';
 	import { ProxyGrid, type ProxyAction } from '$lib/components/routing/proxy';
 	import { Button } from '$lib/components/ui';
 	import Plate from '$lib/components/ui/Plate.svelte';
@@ -16,7 +17,8 @@
 	const store = new ProxyPageStore();
 
 	const list = $derived(store.proxies.list ?? []);
-	let adding = $state(false);
+	/** `?add` — пришли за этим с «Обзора». */
+	let adding = $state(page.url.searchParams.has('add'));
 	let removing = $state.raw<Proxy | null>(null);
 
 	function actionsOf(p: Proxy): ProxyAction[] {

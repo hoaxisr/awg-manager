@@ -1379,7 +1379,8 @@ tunnel interfaces that already exist, and never passes through the module itself
   `nodes` has `proxies`: each proxy of the data file with its `id`, `name` (the
   title), `now` (the key of the node in use), `udpNow` (that of an automatic
   group for UDP) and the nodes shoes has, in its order: `key`, `name`, `delayMs`
-  (the latest test, `null` when there is none or it failed) and `udp`. A node that
+  (the latest test, `null` when there is none or it failed), `failed` (there was one
+  and it did not get through) and `udp`. A node that
   is off, cannot be used or is not yet with shoes is not listed (B73 has all);
   the stand-in of a group without nodes (B71) is no node.
 

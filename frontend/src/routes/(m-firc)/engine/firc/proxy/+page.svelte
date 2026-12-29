@@ -1,6 +1,7 @@
 <script lang="ts">
 	// Прокси FIRC (rust/crates/awgm-mod-firc/BEHAVIOR.md).
 	import { untrack } from 'svelte';
+	import { page } from '$app/state';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { NewProxyDrawer, ProxyGrid, type ProxyAction } from '$lib/components/routing/proxy';
 	import { LoadError, LoadingSpinner } from '$lib/components/layout';
@@ -12,7 +13,7 @@
 	import NodeSpeedModal from '$lib/modules/firc/NodeSpeedModal.svelte';
 	import ProxyTile from '$lib/modules/firc/ProxyTile.svelte';
 	import RestartConfirm from '$lib/modules/firc/RestartConfirm.svelte';
-	import { offQuestion, titleOf, usedBy } from '$lib/modules/firc/tunnelCards';
+	import { titleOf, turnTunnel, usedBy, type OffQuestion } from '$lib/modules/firc/tunnelCards';
 	import { MAX_TUNNELS, newProxyProblem, tunnelOf } from '$lib/modules/firc/tunnelEdit';
 	import { nodeName } from '$lib/modules/firc/tunnelSources';
 	import { tunnelRefusal } from '$lib/modules/firc/tunnelRefusal';
@@ -27,7 +28,8 @@
 	const full = $derived(tunnels.length >= MAX_TUNNELS);
 	/** Под чьим выключателем крутится значок. */
 	let changing = $state<string | null>(null);
-	let adding = $state(false);
+	/** `?add` — пришли за этим с «Обзора». */
+	let adding = $state(page.url.searchParams.has('add'));
 	let removing = $state.raw<TunnelConfig | null>(null);
 	/** Перезапуск ждёт согласия. */
 	let restarting = $state.raw<(() => void) | null>(null);
@@ -58,12 +60,10 @@
 	}
 
 	/** Выключить занятый группами — с вопросом. */
-	let turningOff = $state.raw<{ name: string; groups: string; off: () => void } | null>(null);
+	let turningOff = $state.raw<OffQuestion | null>(null);
 
 	function turn(t: TunnelConfig, on: boolean) {
-		const go = () => change(t.id, () => store.toggle(t.id, on));
-		turningOff = on ? null : offQuestion(t, store.groups, go);
-		if (!turningOff) go();
+		turningOff = turnTunnel(t, store.groups, on, () => change(t.id, () => store.toggle(t.id, on)));
 	}
 
 	/** Отказ остаётся в окне вместе с введённым. */

@@ -106,12 +106,22 @@ pub struct Node {
 /// The delay in milliseconds of the latest test of any of `nodes`; `None` when
 /// that one failed or there was none.
 pub fn latency<'a>(nodes: impl IntoIterator<Item = &'a Node>) -> Option<u16> {
+    latest(nodes)
+        .map(|sample| sample.delay)
+        .filter(|&delay| delay != 0)
+}
+
+/// Whether the latest test shoes made of the node did not get through; a node
+/// never tested has not failed.
+pub fn failed(node: Option<&Node>) -> bool {
+    latest(node).is_some_and(|sample| sample.delay == 0)
+}
+
+fn latest<'a>(nodes: impl IntoIterator<Item = &'a Node>) -> Option<&'a Sample> {
     nodes
         .into_iter()
         .filter_map(|node| node.history.last())
         .max_by_key(|sample| &sample.time)
-        .map(|sample| sample.delay)
-        .filter(|&delay| delay != 0)
 }
 
 /// One delay test; `delay` is 0 when it failed.

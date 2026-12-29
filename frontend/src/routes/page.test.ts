@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { modules } from '$lib/stores/modules';
 import { overviewOrder } from '$lib/components/overview';
 import { get } from 'svelte/store';
+import { proxy, shoesState } from '$lib/modules/shoes/fixtures.test-helper';
 import Page from './+page.svelte';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -34,6 +36,7 @@ beforeEach(() => {
 			if (url === '/api/modules') {
 				return new Response(JSON.stringify([module('shoes', 'Маршрутизация'), module('freevpn', 'Бесплатные VPN'), module('hello')]));
 			}
+			if (url.startsWith('/api/m/shoes/') && url !== '/api/m/shoes/card') return new Response('[]', { status: 503 });
 			if (url === '/api/m/shoes/card') return new Response('{"code":"unavailable","message":"нет ответа"}', { status: 503 });
 			return new Response('{"rows":[{"label":"Замена сервера","value":"Включена"}]}');
 		}),
@@ -60,5 +63,40 @@ describe('«Обзор»', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Сбросить порядок карточек' }));
 		expect(headings()).toEqual(initial);
 		expect(get(overviewOrder).right[0]).toBe('system');
+	});
+});
+
+describe('«Обзор»: прокси движка', () => {
+	const serve = (state: string, proxies: unknown[]) =>
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string) => {
+				const json = (v: unknown) => new Response(JSON.stringify(v));
+				if (url === '/api/modules') return json([{ ...module('shoes'), state }]);
+				if (url === '/api/m/shoes/state') return json(shoesState());
+				if (url === '/api/m/shoes/proxies') return json(proxies);
+				return new Response('{"code":"unavailable","message":"x"}', { status: 503 });
+			}),
+		);
+
+	// Мутации: карточка не появляется у сохранённого порядка; есть без прокси или у стоящего модуля.
+	it('adds the card to a saved order only while the engine has proxies', async () => {
+		overviewOrder.drop('system', 'left', 'after', ['tunnels', 'traffic', 'system']);
+		serve('running', [proxy()]);
+		modules.invalidate();
+		const first = render(Page);
+		await vi.waitFor(() => expect(headings()).toContain('Прокси'));
+		expect(screen.getByRole('link', { name: 'Все прокси' })).toHaveAttribute('href', '/engine/shoes/proxy');
+		first.unmount();
+
+		for (const [state, proxies] of [['running', []], ['stopped', [proxy()]]] as const) {
+			serve(state, [...proxies]);
+			modules.invalidate();
+			const page = render(Page);
+			await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/modules', expect.anything()));
+			await new Promise((done) => setTimeout(done, 50));
+			expect(headings()).not.toContain('Прокси');
+			page.unmount();
+		}
 	});
 });

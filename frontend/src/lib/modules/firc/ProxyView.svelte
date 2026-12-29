@@ -16,7 +16,7 @@
 	import RestartConfirm from './RestartConfirm.svelte';
 	import SelectCard from './SelectCard.svelte';
 	import TuneDrawer from './TuneDrawer.svelte';
-	import { badgeOf, cardOf, offQuestion, titleOf } from './tunnelCards';
+	import { badgeOf, cardOf, titleOf, turnTunnel, type OffQuestion } from './tunnelCards';
 	import { TunnelDraft } from './tunnelDraft.svelte';
 	import type { TunnelsStore } from './tunnels.svelte';
 	import type { TunnelConfig } from './tunnelTypes';
@@ -72,12 +72,11 @@
 	const indexOf = (key: string) => (tunnel?.sources ?? []).findIndex((s, i) => sourceKey(s, i) === key);
 
 	/** Выключить занятый группами — с вопросом. */
-	let turningOff = $state.raw<{ name: string; groups: string; off: () => void } | null>(null);
+	let turningOff = $state.raw<OffQuestion | null>(null);
 
 	function turn(on: boolean) {
 		const go = () => void store.toggle(id, on);
-		turningOff = !on && saved ? offQuestion(saved, store.groups, go) : null;
-		if (!turningOff) go();
+		if (saved) turningOff = turnTunnel(saved, store.groups, on, go);
 	}
 
 	function save(force = false) {

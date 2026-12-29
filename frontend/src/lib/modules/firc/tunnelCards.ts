@@ -154,6 +154,15 @@ export function offQuestion(t: TunnelConfig, groups: Group[], off: () => void) {
 	return names.length ? { name: titleOf(t), groups: names.join(', '), off } : null;
 }
 
+export type OffQuestion = NonNullable<ReturnType<typeof offQuestion>>;
+
+/** Переключить прокси: выключение занятого — сначала вопрос, он и возвращается. */
+export function turnTunnel(t: TunnelConfig, groups: Group[], on: boolean, go: () => void): OffQuestion | null {
+	const asked = on ? null : offQuestion(t, groups, go);
+	if (!asked) go();
+	return asked;
+}
+
 export const usedBy = (t: TunnelConfig, groups: Group[]): ProxyUse[] =>
 	groups
 		.filter((g) => [g.interface].flat().includes(t.device))
