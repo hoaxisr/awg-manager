@@ -11,12 +11,14 @@
         title?: string;
         description?: string;
         actions?: Snippet;
+        /** Значки перед заголовком. */
+        lead?: Snippet;
         backTo?: string;
         /** Другой вид на той же странице: при открытии фокус — на заголовке, чтобы диктор его прочёл. */
         autofocus?: boolean;
     }
 
-    let { title, description, actions, backTo, autofocus = false }: Props = $props();
+    let { title, description, actions, lead, backTo, autofocus = false }: Props = $props();
 
     let h1 = $state<HTMLHeadingElement>();
     onMount(() => {
@@ -37,8 +39,10 @@
         {#if backTo}
             <BackLink href={backTo} />
         {/if}
-        <div>
-            <h1 bind:this={h1}>{heading}</h1>
+        {#if lead}<div class="lead">{@render lead()}</div>{/if}
+        <div class="heading">
+            <!-- Название при значках — из данных: длинное обрезается, целиком оно в подсказке. -->
+            <h1 bind:this={h1} class:clamp={lead} title={lead ? heading : undefined}>{heading}</h1>
             {#if description}
                 <p class="description">{description}</p>
             {/if}
@@ -77,6 +81,26 @@
         margin: 0;
         /* В фокусе бывает только программно. */
         outline: none;
+    }
+
+    /* До названия — 12px, а не общий промежуток. */
+    .lead {
+        display: flex;
+        margin-right: calc(12px - 1rem);
+    }
+
+    /* Название правила бывает одним длинным словом. */
+    .heading {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .page-header h1.clamp {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+        overflow: hidden;
     }
 
     .description {

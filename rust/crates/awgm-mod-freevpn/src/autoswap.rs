@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use awgm_proto::check::{CheckCause, CheckState};
 use awgm_proto::log;
-use awgm_proto::tunnel::Tunnel;
+use awgm_proto::tunnel::{Tunnel, TunnelState};
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
@@ -15,7 +15,9 @@ use crate::runtime::SnapshotDir;
 use crate::scanner_exec::unix_now;
 
 mod book;
+mod rekey;
 pub use book::{Book, Ended, Search};
+pub(crate) use rekey::has_link;
 #[cfg(test)]
 use book::{BAD_SWAPS_MAX, SPARSE_EVERY};
 
@@ -85,6 +87,7 @@ impl AutoEnd {
     pub fn failed(e: &FreeVpnError) -> Self {
         let ended = match e {
             FreeVpnError::NoWorkingAttempt(_) | FreeVpnError::NotConnected(_) => Ended::Empty,
+            FreeVpnError::KeyNotRenewed(_) => Ended::NoKey,
             // Сервер, может быть, сменён: скажет проверка.
             FreeVpnError::OutcomeUnknown(_) => Ended::Swapped,
             // Поиском занят пользователь.
@@ -197,6 +200,9 @@ async fn look(st: &St, sig: &Signal) -> Option<SnapshotDir> {
                         auto.book.recovered(&id)
                     }
                     (CheckState::Down, Signal::Failed(s)) if *s == id => {
+                        if rekey::is_deaf(t) {
+                            auto.book.deaf(&id, server);
+                        }
                         auto.book.failed(&id, server)
                     }
                     (CheckState::Down, Signal::Sync) if fresh => auto.book.failed(&id, server),

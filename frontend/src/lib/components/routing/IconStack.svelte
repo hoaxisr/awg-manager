@@ -1,11 +1,11 @@
-<!-- Значки внахлёст; ширина — на три, чтобы названия строк стояли вровень. -->
+<!-- Значки внахлёст; ширина — на три, чтобы названия строк стояли вровень, а с `fit` — по значкам. -->
 <script lang="ts">
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 
-	let { names }: { names: string[] } = $props();
+	let { names, fit = false }: { names: string[]; fit?: boolean } = $props();
 </script>
 
-<span class="stack">{#each names as name (name)}<EntityIcon {name} />{/each}</span>
+<span class="stack" class:fit>{#each names as name (name)}<EntityIcon {name} />{/each}</span>
 
 <style>
 	.stack {
@@ -26,5 +26,9 @@
 		.stack > :global(* + *) {
 			margin-left: -24px;
 		}
+	}
+
+	.stack.fit {
+		width: auto;
 	}
 </style>

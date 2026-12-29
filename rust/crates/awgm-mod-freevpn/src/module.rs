@@ -192,7 +192,7 @@ pub(crate) fn reconcile_pending_register(d: &mut ModuleData) -> bool {
     }
 }
 
-/// Сводит `owned`/`tunnel_accounts`/`pending_create`/`pending_register` с `GET /tunnels` под `op_lock`
+/// Сводит `owned`/`tunnel_accounts`/`pending_create`/`pending_register`/`pending_rekeys` с `GET /tunnels` под `op_lock`
 /// и правит у своих туннелей города, которые проверка считает провалом.
 ///
 /// Запросы к Cloudflare здесь не выполняются: аккаунты к снятию остаются в `pending_retire` на диске
@@ -220,6 +220,10 @@ async fn converge(st: &St) -> Result<(bool, Arc<SnapshotDir>), FreeVpnError> {
         }
         for id in &core_owned {
             d.mark_owned(id.clone());
+        }
+        // Пока операция пишет туннель, судьбу его ключа решает она.
+        for t in seen.tunnels().iter().filter(|_| !skip_pending_create) {
+            fresh |= d.settle_key(t.mode, &t.id, &t.local_public_key);
         }
         fresh | d.reconcile_owned(&alive)
     };

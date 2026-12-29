@@ -71,6 +71,28 @@ impl EditInterface {
             awg,
         }
     }
+
+    /// То же с новым закрытым ключом.
+    fn with_key(t: &Tunnel, awg: ProtoAwgParams, private_key: &str) -> Self {
+        Self { private_key: Some(private_key.to_owned()), ..Self::with_awg(t, awg) }
+    }
+
+    /// То же с ключом и IPv4 записи `account`; остальные адреса туннеля прежние.
+    fn with_account(t: &Tunnel, awg: ProtoAwgParams, account: &WarpAccount) -> Self {
+        let mut out = Self::with_key(t, awg, &account.private_key);
+        let host = |a: &str| a.split('/').next().unwrap_or(a).to_owned();
+        if let Some(v4) = out.addresses.iter_mut().find(|a| !a.contains(':'))
+            && host(v4) != host(&account.address_v4)
+        {
+            *v4 = format!("{}/32", host(&account.address_v4));
+        }
+        out
+    }
+}
+
+/// Открытый ключ сервера WARP для записи `account`.
+fn warp_peer_key(account: &WarpAccount) -> &str {
+    if account.peer_public_key.is_empty() { WARP_PEER_PUBLIC_KEY } else { &account.peer_public_key }
 }
 
 #[derive(Serialize)]
@@ -167,17 +189,12 @@ pub fn build_tunnel_create_body(spec: TunnelCreateSpec<'_>) -> Result<Value, Fre
 /// Собирает тело `POST /tunnels` напрямую из плана создания WARP.
 pub fn build_create_body(plan: &WarpCreatePlan, exclude_colos: Vec<String>) -> Result<Value, FreeVpnError> {
     let acct = plan.tunnel_account();
-    let peer_public_key = if acct.peer_public_key.is_empty() {
-        WARP_PEER_PUBLIC_KEY
-    } else {
-        acct.peer_public_key.as_str()
-    };
     build_tunnel_create_body(TunnelCreateSpec {
         mode: plan.mode(),
         name: plan.name(),
         private_key: &acct.private_key,
         address_v4: plan.address_v4(),
-        peer_public_key,
+        peer_public_key: warp_peer_key(acct),
         endpoint: plan.endpoint(),
         protocol: plan.protocol(),
         awg: plan.awg(),
@@ -186,40 +203,33 @@ pub fn build_create_body(plan: &WarpCreatePlan, exclude_colos: Vec<String>) -> R
 }
 
 /// Собирает тело `PUT /tunnels/{id}` без потери посторонних полей туннеля, включая `qlen` и `name`.
-/// `exclude_colos` уходит, если в ядре стоят другие.
+/// `exclude_colos` уходит, если в ядре стоят другие; `account` — туннель получает новый ключ.
 pub fn build_swap_body(
     t: &Tunnel,
     endpoint: &str,
     new_name: Option<&str>,
     opts: &SwapOptions,
     exclude_colos: Vec<String>,
+    account: Option<&WarpAccount>,
 ) -> EditSwapBody {
-    let clears_wg = opts.protocol == Some(Protocol::Wg);
-    let interface = if clears_wg || opts.awg.is_some() {
-        let awg = if clears_wg {
-            ProtoAwgParams {
-                qlen: t.interface.awg.qlen,
-                ..ProtoAwgParams::default()
-            }
-        } else {
-            opts.awg
-                .as_ref()
-                .map(|a| {
-                    let mut p = proto_awg_from_warp(a, opts.protocol);
-                    p.qlen = t.interface.awg.qlen;
-                    p
-                })
-                .unwrap_or_else(|| t.interface.awg.clone())
-        };
-        Some(EditInterface::with_awg(t, awg))
+    let awg = if opts.protocol == Some(Protocol::Wg) {
+        Some(ProtoAwgParams::default())
     } else {
-        None
+        opts.awg.as_ref().map(|a| proto_awg_from_warp(a, opts.protocol))
+    };
+    let awg = awg.map(|awg| ProtoAwgParams { qlen: t.interface.awg.qlen, ..awg });
+    let interface = match (account, awg) {
+        (Some(account), awg) => {
+            let awg = awg.unwrap_or_else(|| t.interface.awg.clone());
+            Some(EditInterface::with_account(t, awg, account))
+        }
+        (None, awg) => awg.map(|awg| EditInterface::with_awg(t, awg)),
     };
     EditSwapBody {
         name: new_name.map(str::to_owned),
         interface,
         peer: EditPeer {
-            public_key: t.peer.public_key.clone(),
+            public_key: account.map_or(t.peer.public_key.as_str(), warp_peer_key).to_owned(),
             endpoint: endpoint.to_owned(),
             allowed_ips: t.peer.allowed_ips.clone(),
             persistent_keepalive: t.peer.persistent_keepalive.clone(),
@@ -239,10 +249,7 @@ pub fn build_proton_edit_body(
 ) -> Result<Value, FreeVpnError> {
     let body = EditSwapBody {
         name: None,
-        interface: private_key.map(|pk| EditInterface {
-            private_key: Some(pk.to_owned()),
-            ..EditInterface::with_awg(t, t.interface.awg.clone())
-        }),
+        interface: private_key.map(|pk| EditInterface::with_key(t, t.interface.awg.clone(), pk)),
         peer: EditPeer {
             public_key: peer_public_key.to_owned(),
             endpoint: endpoint.to_owned(),
@@ -259,7 +266,7 @@ pub fn build_proton_edit_body(
 /// при `own_mask` — и маскировку.
 pub fn build_return_body(now: &Tunnel, before: &Tunnel, own_mask: bool) -> EditSwapBody {
     let colos = before.check.settings.exclude_colos.clone();
-    let mut body = build_swap_body(now, &before.peer.endpoint, None, &SwapOptions::default(), colos);
+    let mut body = build_swap_body(now, &before.peer.endpoint, None, &SwapOptions::default(), colos, None);
     let awg = &before.interface.awg;
     body.interface = (own_mask && now.interface.awg != *awg).then(|| EditInterface::with_awg(now, awg.clone()));
     body

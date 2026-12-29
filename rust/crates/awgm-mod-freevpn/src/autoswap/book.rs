@@ -1,6 +1,7 @@
 //! Очередь автозамены и эпизоды туннелей.
 
 use super::*;
+use super::rekey::KeyTrial;
 
 /// Редкий поиск — раз в столько серий провалов (≈ 9 минут при проверке раз в 30 с).
 pub const SPARSE_EVERY: u32 = 6;
@@ -45,6 +46,10 @@ pub enum Ended {
     Swapped,
     /// Ни одного годного сервера.
     Empty,
+    /// Cloudflare не принимает ключ туннеля, а новый получить не удалось. Счёт — как у пустого поиска:
+    /// иначе регистрация повторялась бы с каждой серией провалов.
+    #[serde(rename = "failed")]
+    NoKey,
     Cancelled,
     /// Отказ процесса поиска или ядра — о серверах он ничего не говорит.
     Failed,
@@ -72,6 +77,7 @@ pub(super) struct Episode {
     own_key: bool,
     /// Свободного ключа нет, а ключом туннеля искать больше нельзя: поисков не будет.
     halted: bool,
+    pub(super) trial: KeyTrial,
 }
 
 impl Episode {
@@ -182,6 +188,7 @@ impl Book {
         }
         active.placed = true;
         ep.servers.push(new.to_owned());
+        ep.trial.placing(new);
         true
     }
 
@@ -274,7 +281,7 @@ impl Book {
                 ep.awaiting = true;
                 ep.skipped = 0;
             }
-            Ended::Empty => {
+            Ended::Empty | Ended::NoKey => {
                 ep.empty += 1;
                 ep.skipped = 0;
             }

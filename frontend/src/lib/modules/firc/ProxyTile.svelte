@@ -31,7 +31,7 @@
 
 <ProxyCard
 	{...cardOf(tunnel)}
-	href={tunnel.desync ? undefined : `/engine/firc/proxy/${tunnel.id}`}
+	href={`/engine/firc/proxy/${tunnel.id}`}
 	badge={badgeOf(tunnel, live)}
 	enabled={tunnel.enable}
 	{busy}

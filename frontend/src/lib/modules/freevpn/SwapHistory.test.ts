@@ -18,6 +18,17 @@ describe('SwapHistory', () => {
 		expect(document.body.textContent).not.toContain('Показаны последние');
 	});
 
+	it('marks the swap that brought a new key', () => {
+		const why = (newKey?: boolean) => {
+			show(1, { auto: auto({ total: 1, swaps: [{ ...swap, newKey }] }) });
+			const text = document.querySelectorAll('tbody td')[2].textContent?.replace(/\s+/g, ' ').trim();
+			cleanup();
+			return text;
+		};
+		expect(why(true)).toBe('Не отвечал Cloudflare не принял прежний ключ, получен новый');
+		expect(why()).toBe('Не отвечал');
+	});
+
 	it('says how many swaps are not listed', () => {
 		const note = () => document.querySelector('p.kv-muted')?.textContent;
 		show(45);

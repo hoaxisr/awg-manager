@@ -265,6 +265,8 @@ async fn recovered_by_core_cancels_before_put() {
 #[tokio::test]
 async fn silent_servers_are_one_swap() {
     let h = auto_module("fv-auto-silent", |_| false).await;
+    // Ищет ключ самого туннеля: он годен, новый не нужен (B68).
+    edit_disk(&h, |d| drop(d.as_object_mut().unwrap().remove("scanAccount")));
     let log = install_scout_lines(&h, &three_hits());
     let m = h.started().await;
     let mut events = h.hits("POST", "/events");

@@ -15,7 +15,7 @@
 		placeText,
 		PROBLEMS,
 		problems,
-		putRule,
+		putRuleWithSets,
 		removeRule,
 		RoutingTabs,
 		RuleEditor,
@@ -29,7 +29,21 @@
 	} from '$lib/modules/shoes';
 
 	const shoes = new ShoesPage();
-	onMount(() => shoes.start());
+	onMount(() => {
+		const stop = shoes.start();
+		// Снятая страница (кончилась сессия) хранит черновик — без того, что добавлено из недописанного правила.
+		return () => {
+			undoAdded();
+			stop();
+		};
+	});
+
+	/** Черновик до первого добавления окном из открытого правила: закрытое без «Готово» ничего не оставляет. */
+	let before: Draft | null = null;
+	function undoAdded() {
+		if (before && before !== shoes.draft) shoes.edit(before);
+		before = null;
+	}
 
 	const model = $derived(shoes.draft?.model ?? null);
 
@@ -60,10 +74,13 @@
 		untrack(() => shoes.hold(on));
 	});
 
-	// Окно, открытое из правила, правило не переживает: добавленное отмечать было бы негде.
+	// Окно, открытое из правила, и добавленное им правило не переживают: добавленное отмечать было бы негде.
 	$effect(() => {
 		void opened;
-		untrack(() => (editing = null));
+		untrack(() => {
+			editing = null;
+			undoAdded();
+		});
 	});
 
 	/** «Назад» браузера закрытое правило не открывает. Без noScroll — в начало страницы, мимо строки, на которой фокус. */
@@ -88,7 +105,10 @@
 
 	/** Обратно к списку. */
 	function closeRule(next: Draft | null, row: number | 'new' | null) {
-		if (next) shoes.edit(next);
+		if (next) {
+			before = null;
+			shoes.edit(next);
+		}
 		last = row;
 		typed.rule = false;
 		toList();
@@ -125,14 +145,19 @@
 	<RuleEditor
 		{rule}
 		model={d.model}
+		base={shoes.base ?? d.model}
 		state={shoes.state}
+		nodes={shoes.nodes}
 		tunnels={shoes.tunnels}
 		busy={shoes.saving}
 		bind:touched={typed.rule}
-		ondone={(r) => closeRule(putRule(d, i === 'new' ? null : i, r), i === 'new' ? d.model.rules.length : i)}
+		ondone={(r, sets) => closeRule(putRuleWithSets(d, i === 'new' ? null : i, r, sets), i === 'new' ? d.model.rules.length : i)}
 		oncancel={() => closeRule(null, i)}
 		ondelete={i === 'new' ? undefined : () => closeRule(removeRule(d, i), i)}
-		onaddlist={(from, added) => (editing = from === 'sets' ? { kind: 'sets', added } : { kind: 'list', tag: null, added })}
+		onaddlist={(from, added, taken) => {
+			before ??= d;
+			editing = from === 'sets' ? { kind: 'sets', added, taken } : { kind: 'list', tag: null, added };
+		}}
 	/>
 {/snippet}
 
@@ -204,6 +229,7 @@
 	typedText={m.m_shoes_leave_typed()}
 	ondiscard={() => {
 		forget();
+		before = null;
 		shoes.cancel();
 	}}
 	ondrop={forget}

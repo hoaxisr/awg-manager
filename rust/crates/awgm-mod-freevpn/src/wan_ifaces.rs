@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 
 use awgm_proto::ndms::{IfaceOut, vpn_by_kernel_name};
-use serde_json::Value;
 
 fn is_vpn_or_local_kernel(name: &str) -> bool {
     name == "lo" || name.starts_with("br") || vpn_by_kernel_name(name)
@@ -39,32 +38,4 @@ pub(crate) fn is_wan_ndms_iface(
     )
 }
 
-/// Извлекает имя интерфейса маршрута по умолчанию (`0.0.0.0/0` или `default`) из ответа
-/// `GET /ndms/rci/show/ip/route`.
-pub fn parse_default_route_iface(val: &Value) -> Option<String> {
-    let entries = val
-        .as_array()
-        .or_else(|| val.get("route").and_then(Value::as_array))?;
-    for entry in entries {
-        let dest = entry
-            .get("destination")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if dest != "0.0.0.0/0" && dest != "default" {
-            continue;
-        }
-        if entry.get("reject").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        let iface = entry
-            .get("interface")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if !iface.is_empty() {
-            return Some(iface.to_owned());
-        }
-    }
-    None
-}
+pub use awgm_proto::ndms::route::default_iface as parse_default_route_iface;

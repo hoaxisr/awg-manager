@@ -16,6 +16,8 @@ pub struct Iface {
     pub conf: String,
     pub ipv4: String,
     pub address: String,
+    /// Маска `address` из списка; хуки её не несут.
+    pub mask: String,
     pub security_level: String,
     /// `ip global`: выход в интернет.
     pub global: bool,
@@ -44,6 +46,7 @@ impl Iface {
             conf: "disabled".to_owned(),
             ipv4: String::new(),
             address: String::new(),
+            mask: String::new(),
             security_level: String::new(),
             global: false,
             priority: 0,

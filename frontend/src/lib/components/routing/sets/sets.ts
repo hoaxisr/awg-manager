@@ -1,5 +1,5 @@
 // Готовый набор: кто он, что в него входит и какой список по ссылке — он же.
-import { m } from '$lib/i18n';
+import { locale, m } from '$lib/i18n';
 import { CATALOG } from './catalog.data';
 
 export { CATALOG, POPULAR } from './catalog.data';
@@ -38,6 +38,12 @@ export const setById = (id: string): ReadySet | undefined => CATALOG.find((x) =>
 /** Набор, в который этот уже входит, — из выбранных. */
 export const coveredBy = (id: string, ids: string[]): ReadySet | undefined =>
 	CATALOG.find((x) => ids.includes(x.id) && x.covers?.includes(id));
+
+/** Подпись набора, отмеченного чужим выбором: он уже входит в выбранный. */
+export function lockedBy(id: string, ids: string[]): string | undefined {
+	const whole = coveredBy(id, ids);
+	return whole && m.m_sets_covered({ title: whole.name[locale.current] });
+}
 
 /** Где лежат наборы: у одного источника бывает несколько адресов. */
 const SOURCES: [string, RegExp][] = [

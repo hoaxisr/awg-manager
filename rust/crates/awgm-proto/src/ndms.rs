@@ -1,6 +1,7 @@
 //! Типы ручек NDMS на `core.sock` (MODULES.md §1 «NDMS») и метка владельца интерфейса модуля.
 
 pub mod peer;
+pub mod route;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -120,6 +121,9 @@ pub struct IfaceOut {
     pub link_up: bool,
     pub conf: String,
     pub address: String,
+    /// Маска `address` точками; пусто — прошивка её не дала.
+    #[serde(default)]
+    pub mask: String,
     pub kernel: Option<String>,
     /// На интерфейсе стоит `ip global`: выход в интернет.
     #[serde(default)]
@@ -143,6 +147,15 @@ pub fn labeled(description: &str, module: &ModuleName, own: &OwnId) -> Option<St
     let label = format!("{LABEL_OPEN}{module}/{own}]");
     let d = if description.is_empty() { label } else { format!("{description} {label}") };
     if d.len() > DESCRIPTION_MAX { None } else { Some(d) }
+}
+
+/// Описание интерфейса модуля от его текста: без управляющих символов и своей метки (метку
+/// и строку журнала в тексте не подделать), с меткой — не длиннее `DESCRIPTION_MAX`. Отказ — текст.
+pub fn described(description: &str, module: &ModuleName, own: &OwnId) -> Result<String, String> {
+    if description.contains(LABEL_OPEN) || description.chars().any(char::is_control) {
+        return Err("описание: управляющие символы и «[awgm:» запрещены".to_owned());
+    }
+    labeled(description, module, own).ok_or_else(|| format!("описание с меткой длиннее {DESCRIPTION_MAX} байт"))
 }
 
 /// Владелец интерфейса модуля по описанию. Метка — только в самом конце и только в форме
@@ -194,6 +207,17 @@ mod tests {
         assert_eq!(owner_of(&d), Some((hello, srv)));
     }
 
+    // Мутации: управляющие символы или «[awgm:» не проверяются → красный.
+    #[test]
+    fn described_b9_refuses_forgery() {
+        let (hello, srv) = (m("hello"), own("srv-1"));
+        assert_eq!(described("Дом", &hello, &srv), Ok("Дом [awgm:hello/srv-1]".to_owned()));
+        for bad in ["a\nb", "x [awgm:hello/srv-2]"] {
+            assert!(described(bad, &hello, &srv).unwrap_err().contains("запрещены"), "{bad:?}");
+        }
+        assert!(described(&"x".repeat(DESCRIPTION_MAX), &hello, &srv).unwrap_err().contains("длиннее"));
+    }
+
     // Q14: дефис в имени разбора метки не сдвигает. Мутация: имя до `-` вместо `/` → красный.
     #[test]
     fn owner_label_with_dash() {
@@ -225,12 +249,13 @@ mod tests {
             link_up: true,
             conf: "running".into(),
             address: String::new(),
+            mask: String::new(),
             kernel: None,
             global: false,
         };
         assert_eq!(
             serde_json::to_value(&o).unwrap(),
-            json!({"id":"Wireguard2","type":"Wireguard","description":"","state":"up","linkUp":true,"conf":"running","address":"","kernel":null,"global":false})
+            json!({"id":"Wireguard2","type":"Wireguard","description":"","state":"up","linkUp":true,"conf":"running","address":"","mask":"","kernel":null,"global":false})
         );
     }
 }

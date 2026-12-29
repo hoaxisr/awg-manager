@@ -88,6 +88,10 @@ pub enum FreeVpnError {
     #[error("{0}")]
     NotConnected(String),
 
+    /// Cloudflare не принимает ключ туннеля, а новый получить не удалось (B68).
+    #[error("{0}")]
+    KeyNotRenewed(String),
+
     #[error("{0}")]
     Storage(String),
 
@@ -125,6 +129,7 @@ impl FreeVpnError {
             Self::OutcomeUnknown(_) => "freevpn.outcome_unknown",
             Self::TunnelError(_) => "freevpn.tunnel_error",
             Self::NotConnected(_) => "freevpn.not_connected",
+            Self::KeyNotRenewed(_) => "freevpn.key_not_renewed",
             Self::Storage(_) => "freevpn.storage_error",
             Self::ProtonNoSession(_) => "freevpn.proton_no_session",
             Self::ProtonKeyExpired(_) => "freevpn.proton_key_expired",
@@ -158,7 +163,8 @@ impl FreeVpnError {
             | Self::TunnelsUnavailable(_)
             | Self::OutcomeUnknown(_)
             | Self::TunnelError(_)
-            | Self::NotConnected(_) => 502,
+            | Self::NotConnected(_)
+            | Self::KeyNotRenewed(_) => 502,
             Self::ScannerUnavailable(_) => 503,
         }
     }

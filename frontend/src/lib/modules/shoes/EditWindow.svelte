@@ -8,8 +8,8 @@
 		| { kind: 'list'; tag: string | null; focus?: 'via'; added?: (tags: string[]) => void }
 		| { kind: 'rewrite'; index: number | null }
 		| { kind: 'dns'; index: number | null }
-		/** Готовые наборы; `added` — из правила: тогда нужны только списки. */
-		| { kind: 'sets'; added?: (tags: string[]) => void };
+		/** Готовые наборы; `added` — из правила: тогда нужны только списки, а `taken` в нём уже отмечены. */
+		| { kind: 'sets'; added?: (tags: string[]) => void; taken?: string[] };
 </script>
 
 <script lang="ts">
@@ -66,10 +66,11 @@
 		ondelete={() => group && remove(removeGroup(draft, group.tag), model.groups.indexOf(group))}
 	/>
 {:else if editing.kind === 'sets'}
-	{@const { added } = editing}
+	{@const { added, taken } = editing}
 	<CatalogDrawer
 		{...common}
 		listsOnly={added !== undefined}
+		{taken}
 		bind:touched
 		ondone={(ids, target, via) => applySets(added, ids, target, via)}
 	/>
