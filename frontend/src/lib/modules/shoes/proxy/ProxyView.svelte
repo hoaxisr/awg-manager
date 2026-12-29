@@ -4,13 +4,12 @@
 	import Columns from '$lib/components/routing/Columns.svelte';
 	import EngineBar from '$lib/components/routing/EngineBar.svelte';
 	import NameIconDrawer from '$lib/components/routing/NameIconDrawer.svelte';
-	import { NodesCard, SelectCard, SourcesCard, UplinkCard } from '$lib/components/routing/proxy';
+	import { NodesCard, nodeOrderOf, SelectCard, SourcesCard, UplinkCard } from '$lib/components/routing/proxy';
 	import { RowMenu, RowMenuItem } from '$lib/components/ui';
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { m } from '$lib/i18n';
 	import { serverNow } from '$lib/utils/serverClock';
 	import type { Pick, Proxy } from './api';
-	import { nodeOrderOf } from './nodeOrderOf';
 	import DeleteProxy from './DeleteProxy.svelte';
 	import { probeKey, type ProxyPageStore } from './page.svelte';
 	import { answerOf, badgeOf, cardOf, currentKey, nodeRows, sourceRows } from './rows';
@@ -93,7 +92,14 @@
 			probing={store.pending.has(`probe:${proxy.id}`)}
 			onprobe={(node) => void store.probe(proxy.id, node)}
 			onpick={proxy.pick === 'manual' ? (node) => void store.pickNode(proxy.id, node) : undefined}
-			order={proxy.pick === 'first' ? nodeOrderOf(store, proxy) : undefined}
+			order={proxy.pick === 'first'
+				? nodeOrderOf(
+						proxy.nodes.map((n) => n.key),
+						proxy.nodeOrder,
+						store.pending.has(`pin:${proxy.id}`),
+						(next) => store.pin(proxy.id, next),
+					)
+				: undefined}
 			ontoggle={(node, on) => void store.setNode(proxy.id, node, on)}
 		/>
 	{/snippet}

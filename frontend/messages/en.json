@@ -2751,8 +2751,6 @@
 	"m_firc_filter_not": "Skip nodes whose name matches",
 	"m_firc_preview": "Preview the result",
 	"m_firc_preview_count": "Will be used: {count} of {total}",
-	"m_firc_node_up": "Move up: {name}",
-	"m_firc_node_down": "Move down: {name}",
 	"m_proxy_uplink": "How to reach the servers",
 	"m_firc_fallback": "If no way is found",
 	"m_proxy_uplink_auto": "As the router does",

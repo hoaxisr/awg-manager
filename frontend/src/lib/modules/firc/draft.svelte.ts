@@ -43,8 +43,6 @@ export abstract class Draft<T extends object> {
 		return base !== null && this.fields().some((f) => !this.same(f, base[f], this.#from[f]) && !this.same(f, base[f], this.patch[f]));
 	}
 
-	isEdited = (field: keyof T) => field in this.patch;
-
 	/** `seen` — что было на экране, когда правку начали (окно открыли); без него — сохранённое сейчас. */
 	edit = (change: Partial<T>, seen?: T): void => {
 		if (!this.base || this.saving) return;
