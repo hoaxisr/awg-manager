@@ -10,7 +10,6 @@ pub struct PackageRecord {
     pub package: String,
     pub version: String,
     pub filename: String,
-    pub sha256: Option<String>,
     pub size: Option<u64>,
 }
 
@@ -77,10 +76,6 @@ pub fn newest_record(info: &str, package: &str) -> Result<Option<PackageRecord>,
         .get("Filename")
         .cloned()
         .expect("Filename проверен при выборе записи");
-    let sha256 = fields
-        .get("SHA256sum")
-        .filter(|value| !value.is_empty())
-        .map(|value| value.to_ascii_lowercase());
     let size = match fields.get("Size").map(String::as_str) {
         None | Some("") => None,
         Some(value) => {
@@ -97,7 +92,6 @@ pub fn newest_record(info: &str, package: &str) -> Result<Option<PackageRecord>,
         package,
         version,
         filename,
-        sha256,
         size,
     }))
 }
@@ -112,7 +106,7 @@ mod tests {
         let info = "Package: firc\nVersion: 0.8.6\nStatus: install user installed\n\n\
                     Package: firc\nVersion: 0.8.7-1\n\
                     Filename: firc_0.8.7-1_mipsel-3.4.ipk\n\
-                    SHA256sum: ABCDEF\nSize: 3\n\n\
+                    Size: 3\n\n\
                     Package: firc\nVersion: 0.8.5\n\
                     Filename: firc_0.8.5_mipsel-3.4.ipk\n";
         assert_eq!(
@@ -121,7 +115,6 @@ mod tests {
                 package: "firc".to_owned(),
                 version: "0.8.7-1".to_owned(),
                 filename: "firc_0.8.7-1_mipsel-3.4.ipk".to_owned(),
-                sha256: Some("abcdef".to_owned()),
                 size: Some(3),
             })
         );

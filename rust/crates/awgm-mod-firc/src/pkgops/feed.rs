@@ -1,10 +1,11 @@
-//! Фиды opkg: в каком из них лежит запись пакета и откуда её качать (B31).
+//! Фиды opkg: в каком из них лежит запись пакета, её сумма и откуда её качать (B31).
 
 use std::fs::{self, File};
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
+use awgm_proto::fetch::is_sha256;
 use flate2::read::MultiGzDecoder;
 
 use super::{PACKAGE_NAME, PackageOpError, PackageOps};
@@ -18,17 +19,25 @@ const OPKG_CONF_DIR: &str = "opt/etc/opkg";
 pub(super) const MAX_LIST: u64 = 16 << 20;
 
 impl PackageOps {
-    /// Адрес пакета — по фиду, в списке которого есть эта запись.
-    pub(super) fn package_url(&self, record: &PackageRecord, sha256: &str) -> Result<String, PackageOpError> {
+    /// Адрес и SHA-256 пакета — из фида, в списке которого есть эта запись: `opkg info` суммы
+    /// не печатает (`testdata/opkg/info`).
+    pub(super) fn source(&self, record: &PackageRecord) -> Result<(String, String), PackageOpError> {
         let (feeds, lists_dir) = self.feeds()?;
         let mut unread = String::new();
         for feed in &feeds {
-            match list_has(&lists_dir.join(&feed.name), feed.gzip, record, sha256) {
-                Ok(true) => {
+            match listed_sum(&lists_dir.join(&feed.name), feed.gzip, record) {
+                Ok(Some(sha256)) => {
+                    if !is_sha256(&sha256) {
+                        return Err(PackageOpError::Refused(format!(
+                            "SHA256sum пакета в списке фида {} — не 64 шестнадцатеричных знака",
+                            feed.name
+                        )));
+                    }
                     let base = feed.https().map_err(PackageOpError::Refused)?;
-                    return Ok(format!("{}/{}", base.trim_end_matches('/'), record.filename));
+                    let url = format!("{}/{}", base.trim_end_matches('/'), record.filename);
+                    return Ok((url, sha256));
                 }
-                Ok(false) => {}
+                Ok(None) => {}
                 Err(e) => unread.push_str(&format!("; список фида {} не прочитан: {e}", feed.name)),
             }
         }
@@ -121,14 +130,14 @@ impl Feed {
     }
 }
 
-/// Есть ли эта запись в списке фида.
+/// Сумма этой записи в списке фида; `None` — записи в нём нет, пустая — нет суммы.
 ///
 /// Вид списков — по исходникам opkg-lede: `opkg update` кладёт скачанное как
 /// есть в `<lists_dir>/<имя фида>`: у `src/gz` это `Packages.gz`, у `src` —
 /// `Packages` (`opkg_cmd.c`, `opkg_update_cmd`); так же и читает: gzip только у
 /// `src/gz` (`pkg_hash.c`, `pkg_hash_add_from_file`). Внутри — блоки
 /// `Поле: значение` через пустую строку.
-fn list_has(path: &Path, gzip: bool, record: &PackageRecord, sha256: &str) -> io::Result<bool> {
+fn listed_sum(path: &Path, gzip: bool, record: &PackageRecord) -> io::Result<Option<String>> {
     let file = File::open(path)?;
     let text: Box<dyn Read> = if gzip {
         Box::new(MultiGzDecoder::new(file))
@@ -140,27 +149,33 @@ fn list_has(path: &Path, gzip: bool, record: &PackageRecord, sha256: &str) -> io
         ("Package", PACKAGE_NAME),
         ("Version", &record.version),
         ("Filename", &record.filename),
-        ("SHA256sum", sha256),
     ];
-    let mut same = [false; 4];
+    let mut same = [false; 3];
+    let mut sum = String::new();
     let mut line = Vec::new();
-    while text.read_until(b'\n', &mut line)? > 0 {
+    loop {
+        line.clear();
+        let end = text.read_until(b'\n', &mut line)? == 0;
+        if end && text.get_ref().limit() == 0 {
+            return Err(io::Error::other(format!("распакованный больше {MAX_LIST} Б")));
+        }
         let field = String::from_utf8_lossy(&line);
         if field.trim_end().is_empty() {
-            same = [false; 4];
-        } else if let Some((key, value)) = field.split_once(':')
-            && let Some(i) = want.iter().position(|(name, _)| *name == key)
-        {
+            if same == [true; 3] {
+                return Ok(Some(sum));
+            }
+            if end {
+                return Ok(None);
+            }
+            same = [false; 3];
+            sum.clear();
+        } else if let Some((key, value)) = field.split_once(':') {
             let value = value.trim();
-            same[i] = value == want[i].1 || i == 3 && value.eq_ignore_ascii_case(sha256);
-            if same == [true; 4] {
-                return Ok(true);
+            if key == "SHA256sum" {
+                sum = value.to_ascii_lowercase();
+            } else if let Some(i) = want.iter().position(|(name, _)| *name == key) {
+                same[i] = value == want[i].1;
             }
         }
-        line.clear();
     }
-    if text.get_ref().limit() == 0 {
-        return Err(io::Error::other(format!("распакованный больше {MAX_LIST} Б")));
-    }
-    Ok(false)
 }

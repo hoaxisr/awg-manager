@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use awgm_proto::fetch::{FileRequest, exit, is_sha256};
+use awgm_proto::fetch::{FileRequest, exit};
 use awgm_proto::flock;
 
 use crate::command::{self, Limits, Output, with_detail};
@@ -262,8 +262,8 @@ impl PackageOps {
             .ok_or_else(|| {
                 PackageOpError::Refused(format!("в фидах opkg нет пакета {PACKAGE_NAME}"))
             })?;
-        let sha256 = check_record(&record, installed)?;
-        let url = self.package_url(&record, &sha256)?;
+        check_record(&record, installed)?;
+        let (url, sha256) = self.source(&record)?;
 
         let ipk = Ipk(self.dir.join(IPK));
         let request = FileRequest {
@@ -403,8 +403,8 @@ impl Drop for Ipk {
     }
 }
 
-/// Годна ли запись для загрузки; возврат — её SHA-256.
-fn check_record(record: &PackageRecord, installed: Option<&str>) -> Result<String, PackageOpError> {
+/// Годна ли запись для загрузки.
+fn check_record(record: &PackageRecord, installed: Option<&str>) -> Result<(), PackageOpError> {
     let refused = |why: String| Err(PackageOpError::Refused(why));
     if !valid_filename(&record.filename) {
         return refused(format!("недопустимое имя файла пакета {:?}", record.filename));
@@ -424,13 +424,7 @@ fn check_record(record: &PackageRecord, installed: Option<&str>) -> Result<Strin
     if let Some(size) = record.size.filter(|size| *size > MAX_IPK) {
         return refused(format!("размер пакета {size} Б больше предела {MAX_IPK} Б"));
     }
-    match &record.sha256 {
-        None => refused("в записи opkg info нет SHA256sum".to_owned()),
-        Some(sha256) if !is_sha256(sha256) => {
-            refused("SHA256sum пакета — не 64 шестнадцатеричных знака".to_owned())
-        }
-        Some(sha256) => Ok(sha256.clone()),
-    }
+    Ok(())
 }
 
 fn valid_filename(name: &str) -> bool {
