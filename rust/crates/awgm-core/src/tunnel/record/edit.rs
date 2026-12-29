@@ -176,11 +176,19 @@ pub fn enable_external(d: &mut CoreData, id: &TunnelId, rev: u64) -> Result<(), 
     set_enabled(d, id, true)
 }
 
+/// Идёт ли `t` через `p` — по записи или, пока правка ждёт нового пути, на деле: у nativewg прежний путь
+/// держит `working`, у kernel — маршрут до сервера. Выключенный через прежний не идёт.
+fn goes_via(t: &Tunnel, id: &TunnelId, p: &Tunnel) -> bool {
+    let via = WanRef::Tunnel(id.clone());
+    let bound = t.owned.working.as_ref().is_some_and(|w| w.wan.as_ref() == Some(&via));
+    let routed = p.link().is_some_and(|l| t.endpoint_route().is_some_and(|r| r.dev == l.kernel()));
+    t.wan == via || (t.enabled && (bound || routed))
+}
+
 /// Единственный отказ удаления — дети (ADR-0010).
 pub fn remove(d: &mut CoreData, id: &TunnelId) -> Result<(), RecordError> {
-    record(&d.tunnels, id)?;
-    let children: Vec<TunnelId> =
-        d.tunnels.iter().filter(|(_, t)| t.wan == WanRef::Tunnel(id.clone())).map(|(c, _)| c.clone()).collect();
+    let p = record(&d.tunnels, id)?;
+    let children: Vec<TunnelId> = d.tunnels.iter().filter(|(_, t)| goes_via(t, id, p)).map(|(c, _)| c.clone()).collect();
     if !children.is_empty() {
         return Err(RecordError::HasChildren { id: id.clone(), children });
     }

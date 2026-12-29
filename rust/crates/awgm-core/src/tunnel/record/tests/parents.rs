@@ -48,6 +48,47 @@ fn tunnels_r26_nativewg_parent_is_nativewg() {
     edit(&mut d, &kid, via("t-bbbbbb"), None).unwrap();
 }
 
+// Правка уводит ребёнка к новому родителю и ждёт его, а роутер ведёт туннель через прежнего: его не удалить,
+// пока правка не применена или ребёнка не выключили. Мутация: смотреть только запись / у nativewg не смотреть
+// `working` / у kernel — маршрут / держать и выключенным → красный.
+#[test]
+fn tunnels_b25_old_parent_kept_while_edit_waits() {
+    let (old, new_, kid) = (id("t-aaaaaa"), id("t-bbbbbb"), id("t-cccccc"));
+    for be in [Backend::Kernel, Backend::NativeWg] {
+        let of = |c: TunnelCreate| TunnelCreate { backend: be, ..c };
+        let mut d = with(&[]);
+        create(&mut d, old.clone(), of(new("old")), None, 1).unwrap();
+        create(&mut d, new_.clone(), of(new("new")), None, 1).unwrap();
+        create(&mut d, kid.clone(), of(TunnelCreate { enabled: true, ..child("kid", "t-aaaaaa") }), None, 1).unwrap();
+        let link = |n: u8| match be {
+            Backend::Kernel => Link::from_system(be, format!("OpkgTun{n}"), format!("opkgtun{n}")),
+            Backend::NativeWg => Link::from_system(be, format!("Wireguard{n}"), format!("nwg{n}")),
+        };
+        for (n, i) in [(3, &old), (4, &new_), (5, &kid)] {
+            set_link(&mut d, i, Some(link(n))).unwrap();
+        }
+        let through = |dev: &str| Some(EndpointRoute { dev: dev.into(), wan: None, ..route() });
+        if be == Backend::Kernel {
+            set_endpoint_route(&mut d, &kid, through("opkgtun3")).unwrap();
+        }
+        edit(&mut d, &kid, TunnelEdit { wan: Some(WanRef::Tunnel(new_.clone())), ..TunnelEdit::default() }, None).unwrap();
+        for p in [&old, &new_] {
+            let held = Err(RecordError::HasChildren { id: p.clone(), children: vec![kid.clone()] });
+            assert_eq!(remove(&mut d, p), held, "{be:?}");
+        }
+        let mut off = d.clone();
+        set_enabled(&mut off, &kid, false).unwrap();
+        remove(&mut off, &old).unwrap();
+        // Правка применена.
+        if be == Backend::Kernel {
+            set_endpoint_route(&mut d, &kid, through("opkgtun4")).unwrap();
+        }
+        let now = d.tunnels.get(&kid).unwrap().config();
+        set_working(&mut d, &kid, Some(now)).unwrap();
+        remove(&mut d, &old).unwrap();
+    }
+}
+
 // Мутация: без проверки default_route у nativewg → красный.
 #[test]
 fn tunnels_r4_nativewg_default_route_rejected() {
