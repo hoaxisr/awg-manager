@@ -147,7 +147,7 @@ pub(super) fn group(tag: &str, kind: GroupKind, members: &[&str]) -> Group {
     Group {
         tag: tag.to_owned(),
         kind,
-        members: strings(members),
+        members: members.iter().map(|tag| GroupMember::Tunnel((*tag).to_owned())).collect(),
     }
 }
 

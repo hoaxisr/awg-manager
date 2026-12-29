@@ -47,7 +47,7 @@ pub(super) fn proxies(list: &[ProxyGroup]) -> Result<String, Refused> {
 }
 
 fn proxy_group(group: &ProxyGroup) -> Result<String, ConfigError> {
-    let name = format!("{PROXY_PREFIX}{}", group.id);
+    let name = proxy_name(&group.id);
     if group.nodes.is_empty() {
         // Never direct, and shoes takes no group without a member (B47).
         let member = client(&format!("{name}.none"), Some(NO_LINK), DIRECT);

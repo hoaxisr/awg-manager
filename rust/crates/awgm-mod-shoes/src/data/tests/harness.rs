@@ -12,12 +12,16 @@ pub(super) fn model(changes: Value) -> Model {
 }
 
 pub(super) fn build(model: &Model, links: &[(&str, &str)]) -> Result<EngineConfig, Invalid> {
+    build_with(model, &[], links)
+}
+
+pub(super) fn build_with(model: &Model, proxies: &[ProxyModel], links: &[(&str, &str)]) -> Result<EngineConfig, Invalid> {
     let links = links
         .iter()
         .map(|(id, kernel)| (id.parse().expect("an id"), (*kernel).to_owned()))
         .collect();
     let (run, data) = (Path::new("/run/s"), Path::new("/opt/etc/s"));
-    model.engine_config(&links, "opkgtun0", run, data, &Secret::new("k"))
+    model.engine_config(proxies, &links, "opkgtun0", run, data, &Secret::new("k"))
 }
 
 pub(super) fn rich() -> Model {

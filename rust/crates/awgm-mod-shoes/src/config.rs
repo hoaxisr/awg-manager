@@ -17,7 +17,7 @@ mod values;
 use conditions::{cidrs, combined, leaf, name_leaves, policy};
 use dns::{FAKE_DNS_GROUP, dns};
 pub(crate) use groups::valid_tag;
-use groups::{DIRECT, client, client_group, client_group_of, group_name, new_tag};
+use groups::{DIRECT, Known, client, client_group, client_group_of, group_name, new_tag, proxy_name};
 use hosts::hosts;
 use proxy::proxies;
 use refusal::at;
@@ -156,14 +156,21 @@ pub struct Tunnel {
     pub interface: String,
 }
 
-/// A group of tunnels under one tag, which shares the namespace of tunnel tags.
+/// A group of tunnels and proxies under one tag, which shares the namespace of tunnel tags.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub tag: String,
     pub kind: GroupKind,
-    /// Tags of tunnels, in the user's order. In the controller each is
-    /// `via.<tag>`.
-    pub members: Vec<String>,
+    /// In the user's order.
+    pub members: Vec<GroupMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupMember {
+    /// By its tag. In the controller it is `via.<tag>`.
+    Tunnel(String),
+    /// By its id. In the controller it is `px.<id>`.
+    Proxy(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +236,8 @@ pub enum Target {
     Tunnel(String),
     /// Out through the member the group with this tag chooses.
     Group(String),
+    /// Out through a node of the proxy with this id.
+    Proxy(String),
 }
 
 /// How a new configuration reaches a running shoes.

@@ -13,6 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::lists::Lists;
 
 mod engine;
+mod engine_proxy;
 mod model;
 mod net;
 mod proxy;
@@ -26,6 +27,7 @@ use model::{check_icon, check_title, list_name};
 use net::merged;
 use unrouted::{Reason, UNROUTED_SHOWN, Why};
 
+pub use engine::links;
 pub use model::{GroupKindModel, Invalid, ListFormat, Member, Model, RuleSetModel, TargetModel};
 pub use net::Net;
 pub use proxy::{HeaderModel, PickModel, Profile, ProxyModel, SourceModel, Subscription};
@@ -81,6 +83,12 @@ pub fn open(path: PathBuf) -> Result<StoreHandle<Data>, StoreError> {
 }
 
 impl Data {
+    /// Every tunnel in use: those the model names and the uplinks of proxies.
+    pub fn tunnels(&self) -> BTreeSet<TunnelId> {
+        let uplinks = self.proxies.iter().filter_map(|proxy| proxy.uplink.clone());
+        self.model.tunnels().into_iter().chain(uplinks).collect()
+    }
+
     /// Refuses a model that names a proxy that is not there. Asked in the
     /// mutator that writes `model`: a proxy can go while the rest is checked.
     pub fn knows_proxies(&self, model: &Model) -> Result<(), Invalid> {

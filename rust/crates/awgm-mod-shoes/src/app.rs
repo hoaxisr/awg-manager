@@ -170,6 +170,7 @@ mod tests {
     mod model;
     mod iface;
     mod choices;
+    mod proxies;
     mod changes;
     mod uninstall;
     mod ntp_router;
