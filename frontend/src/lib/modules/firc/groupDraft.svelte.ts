@@ -24,7 +24,7 @@ export class GroupDraft extends Draft<Group> {
 		const live = new Map(base.lists?.map((l) => [l.id, l]));
 		// Скачивание идёт и под черновиком: его ход — из прочитанного.
 		const lists = patch.lists?.map((l) => ({ ...l, ...live.get(l.id), url: l.url, interval: l.interval, fetchVia: l.fetchVia }));
-		return { ...base, ...patch, ...(lists && { lists }) } as Group;
+		return { ...base, ...patch, ...(lists && { lists }) };
 	}
 
 	protected async reread() {
@@ -34,8 +34,8 @@ export class GroupDraft extends Draft<Group> {
 	}
 
 	protected async write(base: Group, patch: Partial<Group>, fields: (keyof Group)[]) {
-		const next = { ...base, ...patch } as Group;
-		await putGroup(this.id, { ...patchOf(next), ...wireOf(patch as GroupEdit, fields as Field[]) });
+		const next = { ...base, ...patch };
+		await putGroup(this.id, { ...patchOf(next), ...wireOf(patch, fields as Field[]) });
 		this.store.update(this.id, () => this.draft!);
 	}
 
@@ -46,10 +46,10 @@ export class GroupDraft extends Draft<Group> {
 		if (this.saving) return;
 		const flip = (group: GroupEdit): GroupEdit =>
 			group.rules ? { ...group, rules: group.rules.map((r) => (r.id === rule ? { ...r, enable: on } : r)) } : group;
-		if (!this.base?.rules?.some((r) => r.id === rule)) return this.edit({ rules: flip((this.draft ?? {}) as GroupEdit).rules });
+		if (!this.base?.rules?.some((r) => r.id === rule)) return this.edit({ rules: flip((this.draft ?? {})).rules });
 		await this.store.toggleRule(this.id, rule, on, () => {
-			this.store.update(this.id, (g) => ({ ...g, rules: flip(g as GroupEdit).rules }) as Group);
-			this.rebase((part) => flip(part as GroupEdit) as Partial<Group>);
+			this.store.update(this.id, (g) => ({ ...g, rules: flip(g).rules }));
+			this.rebase((part) => flip(part));
 		});
 	}
 }
