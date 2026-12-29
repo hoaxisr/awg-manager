@@ -252,12 +252,12 @@
 			grid-area: menu;
 		}
 
-		/* Порядок: стрелки — под выключателем и меню, место — под флагом: имя не сжимается. */
+		/* Порядок: стрелки — в строке задержки справа, место — под флагом: имя не сжимается. */
 		:global(.kv-table tbody) tr.ordered {
 			grid-template-areas:
 				'node toggle menu'
 				'ms order order'
-				'speed order order';
+				'speed . .';
 		}
 
 		:global(.kv-table) td.n {
