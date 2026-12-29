@@ -729,6 +729,7 @@
 	"icon_flag_gb": "United Kingdom",
 	"icon_flag_us": "United States",
 	"icon_flag_ru": "Russia",
+	"m_awgserver_desc": "VPN server on the router for your devices",
 	"m_hello_title": "Note",
 	"m_hello_note_label": "Note",
 	"m_hello_save": "Save",
