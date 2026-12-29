@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use awgm_devkit::{pipe_line, within};
+use awgm_devkit::fetch::FetchServer;
 use awgm_devkit::rig::{Running, call};
 use awgm_proto::testkit::Recorded;
 use awgm_mod_freevpn::data::ModuleData;
@@ -39,7 +40,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use common::account::sample_acct;
 use common::{
-    FetchServer, Gate, H, SilentCore, b64_key, recv_timeout, sample_free_proton, wait_event_reason,
+    Gate, H, SilentCore, b64_key, recv_timeout, sample_free_proton, wait_event_reason,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;

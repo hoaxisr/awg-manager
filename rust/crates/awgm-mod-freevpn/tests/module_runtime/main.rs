@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use awgm_devkit::{fifo, pipe_line, within};
+use awgm_devkit::fetch::FetchServer;
 use awgm_devkit::rig::{Running, call};
 use awgm_devkit::wired::{foreign_core, refuses_bad_data, wired};
 use awgm_mod_freevpn::api::{RESOURCE_STATE, STREAM_FIND_JUNK, STREAM_GET_WARP, STREAM_SCAN};
@@ -38,7 +39,7 @@ use awgm_proto::{VERSION, env as ev, exit};
 use common::account::sample_acct;
 use tunnel_accounts::dead_and_dedicated;
 use common::{
-    CoreMode, FetchServer, FifoTap, H, SilentCore, TEST_WAIT_TIMEOUT, held_channel, method_url, recv_timeout,
+    CoreMode, FifoTap, H, SilentCore, TEST_WAIT_TIMEOUT, held_channel, method_url, recv_timeout,
     sample_free_proton, wait_event_reason,
 };
 use serde_json::{Value, json};

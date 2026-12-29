@@ -1,11 +1,17 @@
 // Записи журнала на языке пользователя: источник, текст, отбор, файл.
 import type { LogEntry, LogLevel } from '$lib/api/logs';
 import { m } from '$lib/i18n';
+import { formatLogTime } from '$lib/utils/format';
+import { pickRows, type LogRow } from './logRows';
 
 /** Источник записи: у строк ядра — чем они занимались, у модуля — `m:<имя>`. */
 const AREAS = { tunnel: 'tunnels', ndms: 'router', module: 'components' } as const;
 const CORE = { panel: m.logs_source_panel, tunnels: m.logs_source_tunnels, router: m.logs_source_router, components: m.logs_source_components };
-const RANK: Record<LogLevel, number> = { I: 0, W: 1, E: 2 };
+const LEVELS = {
+	I: { rank: 0, tone: 'ok', label: m.logs_info },
+	W: { rank: 1, tone: 'warn', label: m.logs_warn },
+	E: { rank: 2, tone: 'err', label: m.logs_error },
+} as const;
 
 /** Имена туннелей по id и названия компонентов по имени. */
 export interface Names {
@@ -13,11 +19,8 @@ export interface Names {
 	modules: Map<string, string>;
 }
 
-export interface JournalRow {
+export interface JournalRow extends LogRow {
 	entry: LogEntry;
-	source: string;
-	sourceLabel: string;
-	text: string;
 }
 
 function sourceOf({ source, area }: LogEntry): string {
@@ -35,7 +38,21 @@ const readable = (text: string, { tunnels, modules }: Names): string =>
 export function toRow(entry: LogEntry, names: Names): JournalRow {
 	const source = sourceOf(entry);
 	const label = source in CORE ? CORE[source as keyof typeof CORE]() : (names.modules.get(entry.source) ?? entry.source);
-	return { entry, source, sourceLabel: label, text: readable(entry.text, names) };
+	const level = LEVELS[entry.level];
+	return {
+		entry,
+		key: entry.id,
+		at: entry.at,
+		tone: level.tone,
+		levelLabel: level.label(),
+		rank: level.rank,
+		source,
+		sourceLabel: label,
+		text: readable(entry.text, names),
+		note: entry.count > 1 ? m.logs_repeated({ count: entry.count - 1, time: formatLogTime(entry.lastAt) }) : undefined,
+		// Id из файла или журнала роутера тоже находится.
+		also: [entry.text],
+	};
 }
 
 /** Источники, от которых есть записи: сначала ядро, потом компоненты по названию. */
@@ -47,16 +64,8 @@ export function sources(rows: JournalRow[]): { value: string; label: string }[] 
 }
 
 /** `level` — не ниже этой важности; `source` — пусто значит все. */
-export function pick(rows: JournalRow[], { query, source, level }: { query: string; source: string; level: LogLevel }): JournalRow[] {
-	const q = query.trim().toLowerCase();
-	return rows.filter(
-		(r) =>
-			(!source || r.source === source) &&
-			RANK[r.entry.level] >= RANK[level] &&
-			// Id из файла или журнала роутера тоже находится.
-			(!q || [r.text, r.entry.text, r.sourceLabel].some((s) => s.toLowerCase().includes(q)))
-	);
-}
+export const pick = (rows: JournalRow[], { query, source, level }: { query: string; source: string; level: LogLevel }): JournalRow[] =>
+	pickRows(rows, { query, source, rank: LEVELS[level].rank });
 
 /** «2026-12-28 16:08:41» по часам браузера: такой порядок сортируется. */
 const stamp = (sec: number) => new Date(sec * 1000).toLocaleString('sv');

@@ -129,6 +129,19 @@ async fn request_reason_and_cancel() {
     assert_eq!(echoed["method"], "POST");
     assert_eq!(echoed["interface"], "wg0");
     assert_eq!(echoed["dns"], json!(["1.1.1.1"]));
+    assert_eq!(echoed.get("redirects"), None);
+    let get = FetchRequest {
+        method: "GET",
+        url: "https://example.invalid/reg",
+        headers: &[],
+        body: "",
+        route: None,
+        timeout_sec: None,
+        max_bytes: None,
+    };
+    let (_, _, body) = c_ok.request_following(get, 5).await.unwrap();
+    let echoed: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(echoed["redirects"], 5);
 
     let (started_fifo, started_rw) = dir.pipe("slow-started.fifo");
     let slow_script = write_script(

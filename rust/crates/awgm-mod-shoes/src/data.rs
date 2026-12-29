@@ -31,8 +31,8 @@ pub use engine::links;
 pub use model::{GroupKindModel, Invalid, ListFormat, Member, Model, RuleSetModel, TargetModel};
 pub use net::Net;
 pub use proxy::{HeaderModel, PickModel, Profile, ProxyModel, SourceModel, Subscription};
-pub use proxy_check::{NODE_LIMIT, UsedIn, check_proxy, used_in};
-pub use proxy_view::{NodeView, ProxyView, Seen, SourceSeen, SourceView, SubscriptionView, view};
+pub use proxy_check::{NODE_LIMIT, UsedIn, check_proxy, check_subscription, taken, used_in};
+pub use proxy_view::{NodeShown, NodeView, ProxyView, Seen, SourceSeen, SourceView, SubscriptionView, shown, view};
 pub use unrouted::{ListRanges, ListState, OverLimit, Unrouted, UnroutedCode};
 
 /// `STEPS[n - 1]` takes a file of schema n to n + 1.

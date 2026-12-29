@@ -20,6 +20,8 @@ pub const MAX_RESPONSE_LIMIT: u64 = 16 << 20;
 pub const DEFAULT_TIMEOUT_SEC: u64 = 30;
 pub const MAX_TIMEOUT_SEC: u64 = 300;
 pub const MAX_REDIRECTS: u8 = 5;
+/// Причина отказа с кодом [`exit::TLS`], когда сертификат «из будущего»: часы роутера не установлены.
+pub const CERT_NOT_YET_VALID: &str = "сертификат ещё не действует";
 /// Предел ссылки на сторонний архив.
 pub const URL_MAX: usize = 2048;
 

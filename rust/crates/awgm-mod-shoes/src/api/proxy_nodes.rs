@@ -1,6 +1,7 @@
 //! The nodes of proxies as the running shoes has them: what it tells of them,
 //! their delay tests and the node the user chooses (B83-B86).
 
+use super::choice::{DELAY_TIMEOUT, Taken, keep, not_selectable, outcome};
 use super::proxies::{no_node, place};
 use super::*;
 use crate::controller::Node;
