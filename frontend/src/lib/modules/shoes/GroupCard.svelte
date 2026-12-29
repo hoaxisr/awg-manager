@@ -20,11 +20,13 @@
 		error: string;
 		/** Отказ выбора. */
 		refusal: string;
+		/** К ней пришли по ссылке: прокрутить и поставить фокус. */
+		focused?: boolean;
 		onopen: () => void;
 		onchoose: (tunnel: string) => void;
 	}
 
-	let { group, state: s, nodes, tunnels, waiting, error, refusal, onopen, onchoose }: Props = $props();
+	let { group, state: s, nodes, tunnels, waiting, error, refusal, focused = false, onopen, onchoose }: Props = $props();
 
 	const title = $derived(titleOf(group));
 	const current = $derived(groupNow(group, s, nodes));
@@ -48,7 +50,8 @@
 	<span class="check">{#if row.on}<Check size={16} aria-hidden="true" />{/if}</span>
 {/snippet}
 
-<article class="group" aria-label={title} data-row>
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<article class="group" aria-label={title} data-row tabindex={focused ? -1 : undefined} {@attach (el) => void (focused && (el.scrollIntoView?.({ block: 'center' }), el.focus({ preventScroll: true })))}>
 	<header>
 		<EntityIcon name={group.icon} size={40} />
 		<div class="head">
@@ -75,6 +78,10 @@
 </article>
 
 <style>
+	.group:focus {
+		outline: 2px solid var(--color-accent);
+	}
+
 	.group {
 		border: 1px solid var(--color-border);
 		border-radius: var(--radius);

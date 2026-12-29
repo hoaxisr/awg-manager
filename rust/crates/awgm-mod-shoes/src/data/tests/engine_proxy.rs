@@ -159,3 +159,38 @@ fn b34_a_group_holds_both_in_one_order() {
     let tunnels: Vec<String> = data.tunnels().iter().map(TunnelId::to_string).collect();
     assert_eq!(tunnels, ["t-aaaaaa", "t-bbbbbb"]);
 }
+
+// B71: the order the user made, for shoes and for the answer alike, whatever the
+// pick. A key without a node stays. Mutations: one of the two not sorted; the
+// others not as they came; sorted only when `pick` is `first`: red.
+#[test]
+fn b71_the_nodes_the_user_put_first_go_first() {
+    let mut proxy = pasted(&[("a", "192.0.2.1"), ("b", "192.0.2.2"), ("c", "192.0.2.3")]);
+    let key = |name| node_key("s1", name);
+    proxy.order = vec![key("c"), key("gone"), key("b")];
+    let want = [key("c"), key("b"), key("a")];
+    for pick in [PickModel::First, PickModel::Manual] {
+        proxy.pick = pick;
+        assert_eq!(keys(&group_of(&proxy, &[])), want);
+    }
+    let shown = view(&Model::default(), &proxy, &Seen::new());
+    assert_eq!(shown.nodes.iter().map(|node| node.key.clone()).collect::<Vec<_>>(), want);
+    assert_eq!(shown.node_order, proxy.order);
+}
+
+// B74: the order is taken whole. Mutations: a key twice or of no node taken; a
+// key that is gone kept when the user writes; refused though it was there
+// before; an empty order in the file: red.
+#[test]
+fn b74_an_order_of_the_nodes() {
+    let mut proxy = pasted(&[("a", "192.0.2.1"), ("b", "192.0.2.2")]);
+    let key = |name| node_key("s1", name);
+    assert!(serde_json::to_value(&proxy).expect("serializes").get("order").is_none());
+    for (order, at) in [(vec![key("b"), key("b")], "nodeOrder[1]"), (vec![key("z")], "nodeOrder[0]")] {
+        assert_eq!(proxy.pin(order).expect_err("refused").field.as_deref(), Some(at));
+    }
+    assert!(proxy.order.is_empty());
+    proxy.order = vec![key("gone")];
+    proxy.pin(vec![key("b"), key("gone")]).expect("taken");
+    assert_eq!(proxy.order, [key("b")]);
+}

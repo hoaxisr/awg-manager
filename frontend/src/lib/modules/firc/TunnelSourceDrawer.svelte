@@ -8,7 +8,7 @@
 	import { Button, Dropdown, Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { errorView } from './errors';
-	import { HEADER_PRESETS, headersOf, headersText } from './headerText';
+	import { HEADER_PRESETS, headersOf, headersText } from '$lib/utils/headerText';
 	import { skipOf } from './nodeWhy';
 	import type { TargetContext } from './targets';
 	import { isLink, linesOf, sourcesOf } from './tunnelEdit';

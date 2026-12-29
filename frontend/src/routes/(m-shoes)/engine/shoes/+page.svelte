@@ -208,6 +208,7 @@
 					{tab}
 					{refused}
 					{last}
+					group={$page.url.searchParams.get('group')}
 					ontab={toTab}
 					onrule={(i) => goto(`?rule=${i}`)}
 					onedit={(what) => (editing = what)}

@@ -34,8 +34,12 @@ fn b38_the_manifest_matches_the_code() {
     assert_eq!(crate::firc::TITLE, lock["title"]);
     assert_eq!(
         v["menu"],
-        json!([{"section": "rules", "id": "engine", "href": "/engine/shoes",
-                "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10}])
+        json!([
+            {"section": "rules", "id": "engine", "href": "/engine/shoes",
+             "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10},
+            {"section": "internet", "id": "proxy", "href": "/engine/shoes/proxy",
+             "label": {"ru": "Прокси", "en": "Proxies"}, "order": 200}
+        ])
     );
     // The user looks for the component by the name of its page; the engine tells it from FIRC (ADR-0025).
     assert_eq!(v["title"], json!({"ru": "Маршрутизация (shoes)", "en": "Routing (shoes)"}));

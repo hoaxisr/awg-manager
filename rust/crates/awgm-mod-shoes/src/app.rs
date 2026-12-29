@@ -215,6 +215,7 @@ mod tests {
     mod hidden;
     mod proxy_rig;
     mod proxy_api;
+    mod order;
     mod proxy_errors;
     mod panel;
     mod downloads;

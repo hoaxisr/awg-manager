@@ -14,7 +14,9 @@
   "public": [],
   "menu": [
     {"section": "rules", "id": "engine", "href": "/engine/shoes",
-     "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10}
+     "label": {"ru": "Маршрутизация", "en": "Routing"}, "order": 10},
+    {"section": "internet", "id": "proxy", "href": "/engine/shoes/proxy",
+     "label": {"ru": "Прокси", "en": "Proxies"}, "order": 200}
   ],
   "ui": {"routes": ["/engine/shoes"]},
   "diagnostics": true,

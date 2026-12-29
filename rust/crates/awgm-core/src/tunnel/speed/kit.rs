@@ -14,7 +14,7 @@ use crate::tunnel::world::World;
 pub(crate) const SECOND: &str = "[  5]   0.00-1.00   sec   256 KBytes  2.10 Mbits/sec    0    107 KBytes";
 
 pub(crate) fn install(d: &TmpDir, body: &str) {
-    d.script(&format!("root{IPERF3}"), body);
+    d.script(&format!("root{}", IPERF3[0]), body);
 }
 
 /// `iperf3`, который отдал первую секунду и висит; ответ — его pid, когда он запустится.

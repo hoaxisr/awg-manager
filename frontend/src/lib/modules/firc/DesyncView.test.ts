@@ -6,7 +6,8 @@ import { m } from '$lib/i18n';
 import { invalidateResource } from '$lib/stores/storeRegistry';
 import type { FircStatus } from './api';
 import { card, click, confirm, h, open, server, openWays, other, bypass, posted, type } from './desyncPage.test-helper';
-import { checkRes, fircStatus, flush, way } from './fixtures.test-helper';
+import { flush } from '$lib/test-utils/flush';
+import { checkRes, fircStatus, way } from './fixtures.test-helper';
 
 describe('страница обхода без сервера', () => {
 	it('shows what worked, the ways and the fallback', async () => {
@@ -99,7 +100,7 @@ describe('страница обхода без сервера', () => {
 	it('says that there is no such bypass', async () => {
 		server({ '/tunnels': { tunnels: [other] } });
 		await open();
-		expect(screen.getByText(m.m_firc_proxy_missing())).toBeInTheDocument();
+		expect(screen.getByText(m.m_proxy_missing())).toBeInTheDocument();
 	});
 });
 

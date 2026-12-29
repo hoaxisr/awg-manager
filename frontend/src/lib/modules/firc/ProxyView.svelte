@@ -93,7 +93,7 @@
 		<EngineBar
 			{lead}
 			on={saved.enable}
-			title={saved.enable ? m.m_firc_proxy_on() : m.tunnel_state_off()}
+			title={saved.enable ? m.m_proxy_on() : m.tunnel_state_off()}
 			label={m.m_proxy_toggle({ name: titleOf(saved) })}
 			badge={badgeOf(saved, live)}
 			busy={store.pending.has('write')}
