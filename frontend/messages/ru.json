@@ -2032,7 +2032,7 @@
 	"diag_clock_no_answer": "Сверить не с чем: ответа из интернета нет",
 	"diag_ndms": "Система роутера",
 	"diag_ndms_answers": "Отвечает за {ms}",
-	"diag_save": "Настройки роутера",
+	"diag_save": "Изменения панели",
 	"diag_save_saved": "Сохранены",
 	"diag_save_saving": "Сохраняются",
 	"diag_save_failed": "Не сохранены и пропадут после перезагрузки: {error}",
