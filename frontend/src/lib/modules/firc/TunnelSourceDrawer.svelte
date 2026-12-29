@@ -11,6 +11,7 @@
 	import { skipOf } from './nodeWhy';
 	import type { TargetContext } from './targets';
 	import { isLink, linesOf, sourcesOf } from './tunnelEdit';
+	import { same } from './tunnelSame';
 	import { sourceProblem } from './tunnelSources';
 	import { previewTunnel } from './tunnelsApi';
 	import type { PreviewRow, TunnelConfig, TunnelSource } from './tunnelTypes';
@@ -31,7 +32,9 @@
 	// svelte-ignore state_referenced_locally
 	const saved = index === null ? null : (tunnel.sources?.[index] ?? null);
 	const sources = () => tunnel.sources ?? [];
-	const others = () => sources().filter((_, i) => i !== index);
+	/** Где правленый источник сейчас: по `id`, а не по месту — список мог измениться, пока окно открыто. */
+	const at = () => (saved ? sources().findIndex((s) => (saved.id ? s.id === saved.id : same(s, saved))) : -1);
+	const others = () => sources().filter((_, i) => i !== at());
 
 	let name = $state(saved?.name ?? '');
 	let headers = $state(headersText(saved?.headers));
@@ -43,12 +46,18 @@
 	let filterNot = $state(tunnel.filterNot ?? '');
 	// svelte-ignore state_referenced_locally
 	let order = $state.raw(tunnel.order);
+	// В черновик идёт только тронутое.
+	let sourceTouched = false;
+	let moved = false;
+	// svelte-ignore state_referenced_locally
+	const opened = { filter, filterNot };
 	let touched = $state(false);
 	let preview = $state.raw<PreviewRow[] | null>(null);
 	let failed = $state.raw<unknown>(null);
 	let looking = $state(false);
 
 	const change = () => (touched = true);
+	const changeSource = () => ((sourceTouched = true), change());
 	const refusal = $derived(failed === null ? null : errorView(failed));
 
 	/** Что получится из введённого. */
@@ -71,13 +80,22 @@
 	}
 
 	function patchOf(kind: SourceKind, value: string): Partial<TunnelConfig> {
-		const made = built(kind, value);
-		const list = index === null ? [...sources(), ...made] : sources().flatMap((s, i) => (i === index ? made : [s]));
-		return { sources: list, filter: filter.trim() || undefined, filterNot: filterNot.trim() || undefined, order };
+		const out: Partial<TunnelConfig> = {};
+		if (!saved || sourceTouched || value.trim() !== (saved.url ?? saved.link ?? '')) {
+			const made = built(kind, value);
+			const i = at();
+			// Правленый пропал — дописываем: черновик покажет расхождение и спросит.
+			out.sources = i < 0 ? [...sources(), ...made] : sources().flatMap((s, n) => (n === i ? made : [s]));
+		}
+		if (filter !== opened.filter) out.filter = filter.trim() || undefined;
+		if (filterNot !== opened.filterNot) out.filterNot = filterNot.trim() || undefined;
+		if (moved) out.order = order;
+		return out;
 	}
 
 	function check(kind: SourceKind, value: string): string | null {
-		if (kind === 'links') return linesOf(value).every(isLink) ? null : m.m_firc_proxy_bad_link();
+		// У сохранённой ссылки поле — одна ссылка.
+		if (kind === 'links') return (saved ? isLink(value.trim()) : linesOf(value).every(isLink)) ? null : m.m_firc_proxy_bad_link();
 		if (headersOf(headers) === null) return m.m_firc_headers_bad();
 		const [made] = built(kind, value);
 		return sourceProblem(made, others());
@@ -100,6 +118,7 @@
 		[keys[i], keys[i + by]] = [keys[i + by], keys[i]];
 		preview = keys.map((k) => preview!.find((r) => r.key === k)!);
 		order = keys;
+		moved = true;
 		change();
 	}
 
@@ -119,19 +138,19 @@
 >
 	{#snippet extra(kind: SourceKind, value: string)}
 		{#if kind === 'subscription'}
-			<Input label={m.m_firc_source_name()} bind:value={name} oninput={change} fullWidth />
+			<Input label={m.m_firc_source_name()} bind:value={name} oninput={changeSource} fullWidth />
 			<Dropdown
 				label={m.m_firc_fetch_via()}
 				value={fetchVia}
 				options={fetchViaOptions(fetchVia, tunnels.filter((t) => t.id !== tunnel.id), ctx)}
 				fullWidth
-				onchange={(v) => ((fetchVia = v), change())}
+				onchange={(v) => ((fetchVia = v), changeSource())}
 			/>
-			<Input label={m.m_firc_source_hours()} inputmode="numeric" bind:value={hours} oninput={change} fullWidth />
-			<Input label={m.m_firc_headers()} hint={m.m_firc_headers_hint()} rows={3} spellcheck={false} bind:value={headers} oninput={change} fullWidth />
+			<Input label={m.m_firc_source_hours()} inputmode="numeric" bind:value={hours} oninput={changeSource} fullWidth />
+			<Input label={m.m_firc_headers()} hint={m.m_firc_headers_hint()} rows={3} spellcheck={false} bind:value={headers} oninput={changeSource} fullWidth />
 			<div class="presets">
 				{#each HEADER_PRESETS as preset (preset.label)}
-					<Button variant="link" onclick={() => ((headers = headersText(preset.headers(Math.floor(Date.now() / 1000)))), change())}>
+					<Button variant="link" onclick={() => ((headers = headersText(preset.headers(Math.floor(Date.now() / 1000)))), changeSource())}>
 						{preset.label}
 					</Button>
 				{/each}

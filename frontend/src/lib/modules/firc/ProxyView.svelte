@@ -19,6 +19,7 @@
 	import { badgeOf, cardOf, titleOf } from './tunnelCards';
 	import { TunnelDraft } from './tunnelDraft.svelte';
 	import type { TunnelsStore } from './tunnels.svelte';
+	import type { TunnelConfig } from './tunnelTypes';
 	import { same } from './tunnelSame';
 	import { restarts } from './tunnelSelect';
 	import TunnelSourceDrawer from './TunnelSourceDrawer.svelte';
@@ -56,10 +57,11 @@
 	const place = $derived(draft.refused?.field.startsWith('sources') ? 'sources' : draft.refused?.field.match(/^(uplink|inbounds)/) ? 'uplink' : draft.refused?.field ? 'select' : null);
 	const problemAt = (card: string) => (place === card && refused ? refused.details || refused.text : undefined);
 
+	// Окно помнит туннель, каким его открыли: чужая правка после этого — расхождение, а не затёртое молча.
 	/** `null` — окно закрыто; `index: null` — новый источник. */
-	let source = $state.raw<{ index: number | null } | null>(null);
-	let tuning = $state(false);
-	let ports = $state(false);
+	let source = $state.raw<{ index: number | null; seen: TunnelConfig } | null>(null);
+	let tuning = $state.raw<TunnelConfig | null>(null);
+	let ports = $state.raw<TunnelConfig | null>(null);
 	let measuring = $state<string | null>(null);
 	/** Что ждёт согласия на перезапуск. */
 	let asking = $state.raw<(() => void) | null>(null);
@@ -106,8 +108,8 @@
 				{readonly}
 				refreshing={store.pending.has(`refresh:${id}`)}
 				problem={problemAt('sources')}
-				onadd={() => (source = { index: null })}
-				onopen={(key) => (source = { index: indexOf(key) })}
+				onadd={() => (source = { index: null, seen: tunnel })}
+				onopen={(key) => (source = { index: indexOf(key), seen: tunnel })}
 				onrefresh={() => void store.refresh(id)}
 				onremove={(key) => draft.edit({ sources: tunnel.sources?.filter((s, i) => sourceKey(s, i) !== key) })}
 			/>
@@ -122,8 +124,8 @@
 			/>
 		{/snippet}
 		{#snippet side()}
-			<SelectCard {tunnel} {readonly} problem={problemAt('select')} onedit={draft.edit} ontune={() => (tuning = true)} />
-			<UplinkCard {tunnel} {tunnels} {ctx} {readonly} problem={problemAt('uplink')} onedit={draft.edit} onports={() => (ports = true)} />
+			<SelectCard {tunnel} {readonly} problem={problemAt('select')} onedit={draft.edit} ontune={() => (tuning = tunnel)} />
+			<UplinkCard {tunnel} {tunnels} {ctx} {readonly} problem={problemAt('uplink')} onedit={draft.edit} onports={() => (ports = tunnel)} />
 		{/snippet}
 	</Columns>
 
@@ -139,17 +141,26 @@
 	</SaveBar>
 
 	{#if source}
-		<TunnelSourceDrawer {tunnel} index={source.index} {tunnels} {ctx} onedit={draft.edit} onclose={() => (source = null)} />
+		<TunnelSourceDrawer
+			{tunnel}
+			index={source.index}
+			{tunnels}
+			{ctx}
+			onedit={(change) => draft.edit(change, source!.seen)}
+			onclose={() => (source = null)}
+		/>
 	{/if}
 	{#if tuning}
-		<TuneDrawer {tunnel} tcpOff={live?.tcpOff} refused={draft.refused?.field} onedit={draft.edit} onclose={() => (tuning = false)} />
+		<TuneDrawer {tunnel} tcpOff={live?.tcpOff} refused={draft.refused?.field} onedit={(change) => draft.edit(change, tuning!)} onclose={() => (tuning = null)} />
 	{/if}
 	{#if ports}
 		<PortsDrawer
-			inbounds={tunnel.inbounds ?? []}
+			inbounds={ports.inbounds ?? []}
 			{nodes}
-			ondone={(inbounds) => draft.edit({ inbounds })}
-			onclose={() => (ports = false)}
+			{ctx}
+			others={tunnels.filter((t) => t.id !== id)}
+			ondone={(inbounds) => draft.edit({ inbounds }, ports!)}
+			onclose={() => (ports = null)}
 		/>
 	{/if}
 	{#if measuring}

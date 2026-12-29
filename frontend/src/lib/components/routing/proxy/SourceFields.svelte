@@ -35,5 +35,5 @@
 {#if kind === 'subscription'}
 	<Input label={m.m_proxy_url()} {value} oninput={onvalue} autocomplete="off" spellcheck={false} fullWidth />
 {:else}
-	<Input label={m.m_proxy_links()} {value} oninput={onvalue} rows={fixed ? 3 : 5} autocomplete="off" spellcheck={false} fullWidth />
+	<Input label={fixed ? m.m_proxy_link_one() : m.m_proxy_links()} {value} oninput={onvalue} rows={fixed ? 3 : 5} autocomplete="off" spellcheck={false} fullWidth />
 {/if}

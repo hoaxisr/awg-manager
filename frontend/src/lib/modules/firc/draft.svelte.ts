@@ -45,12 +45,13 @@ export abstract class Draft<T extends object> {
 
 	isEdited = (field: keyof T) => field in this.patch;
 
-	edit = (change: Partial<T>): void => {
+	/** `seen` — что было на экране, когда правку начали (окно открыли); без него — сохранённое сейчас. */
+	edit = (change: Partial<T>, seen?: T): void => {
 		if (!this.base || this.saving) return;
 		const patch = { ...this.patch };
 		const from = { ...this.#from };
 		for (const f of Object.keys(change) as (keyof T)[]) {
-			if (!(f in from)) from[f] = this.base[f];
+			if (!(f in from)) from[f] = (seen ?? this.base)[f];
 			// Вернули как было — поле больше не правят.
 			if (this.same(f, change[f], from[f])) {
 				delete patch[f];
