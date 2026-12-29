@@ -8,13 +8,12 @@ use tokio::sync::watch;
 
 use crate::data::{PendingCreate, Place, exclusions_for};
 use crate::error::FreeVpnError;
-use crate::module;
 use crate::runtime::{self, CoreWriteError};
 use crate::warp::{self, ApplyRequest, ApplyResult};
 use crate::warp_http::{self, CreateNewParams};
 use super::{Route, unix_now, effective_warp_route};
 use super::st::St;
-use super::guards::{ensure_not_getting_warp, ensure_primary_key_not_scanning, reconcile_pending_if_any, abort_pending_create};
+use super::guards::{ensure_not_getting_warp, ensure_primary_key_not_scanning, reconcile_draft_if_any, reconcile_pending_if_any, abort_pending_create};
 
 /// Параметры единого пути создания WARP-туннеля для `/apply` (`action="create"`) и стадии `create`
 /// операции «Получить WARP».
@@ -59,18 +58,9 @@ pub(crate) async fn warp_create_unified(
         // Если на диске остался хвост pending_create от прежнего сбоя, сводим его с ядром.
         if opts.hold_op_lock {
             reconcile_pending_if_any(st, &mut data, &mut snapshot).await?;
-        } else if data.pending_create.is_some() {
-            let snap_rec = snapshot.clone();
-            let queued = {
-                let _short_lock = st.op_lock.lock().await;
-                st.update(move |d| Ok(module::reconcile_pending_create(d, &snap_rec)))
-                    .await?
-            };
-            if queued {
-                st.wake_retire(opts.explicit_route.clone());
-            }
-            data = st.data();
-            snapshot = st.snapshot(&data).await?;
+        } else {
+            let route = opts.explicit_route.clone();
+            reconcile_draft_if_any(st, &mut data, &mut snapshot, route).await?;
         }
 
         let mut req = opts.req;
@@ -147,7 +137,7 @@ pub(crate) async fn warp_create_unified(
         };
 
         if opts.cancel_rx.as_ref().is_some_and(|c| *c.borrow()) {
-            abort_pending_create(st, &plan, create_route, move_to_retire).await;
+            abort_pending_create(st, plan.temp_account(), create_route, move_to_retire).await;
             return Ok(None);
         }
 
@@ -157,7 +147,7 @@ pub(crate) async fn warp_create_unified(
         let body = match runtime::build_create_body(&plan, exclude_colos) {
             Ok(body) => body,
             Err(err) => {
-                abort_pending_create(st, &plan, create_route, move_to_retire).await;
+                abort_pending_create(st, plan.temp_account(), create_route, move_to_retire).await;
                 return Err(err);
             }
         };
@@ -166,7 +156,7 @@ pub(crate) async fn warp_create_unified(
             Ok(id) => runtime::created_tunnel_ref(plan.mode(), &id.to_string(), plan.name()),
             Err(e) => match runtime::write_error(e) {
                 CoreWriteError::Definite(err) => {
-                    abort_pending_create(st, &plan, create_route, move_to_retire).await;
+                    abort_pending_create(st, plan.temp_account(), create_route, move_to_retire).await;
                     return Err(err);
                 }
                 CoreWriteError::Ambiguous(err) => {
@@ -178,7 +168,7 @@ pub(crate) async fn warp_create_unified(
                             {
                                 found
                             } else {
-                                abort_pending_create(st, &plan, create_route, move_to_retire).await;
+                                abort_pending_create(st, plan.temp_account(), create_route, move_to_retire).await;
                                 return Err(err);
                             }
                         }
