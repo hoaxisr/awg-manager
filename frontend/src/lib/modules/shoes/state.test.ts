@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
 import type { CoreTunnel, Model, Nodes, ShoesState } from './api';
-import { members, model, rule, shoesState } from './fixtures.test-helper';
+import { members, model, rule, shoesState, proxy } from './fixtures.test-helper';
 import { moveRule, putRule } from './model';
 import { ShoesPage } from './state.svelte';
 import { deferred, type Deferred } from '$lib/test-utils/deferred';
@@ -21,10 +21,12 @@ const h = vi.hoisted(() => ({
 	testDelay: vi.fn(),
 }));
 vi.mock('./api', async (orig) => ({ ...(await orig<typeof import('./api')>()), ...h }));
+const listProxies = vi.hoisted(() => vi.fn());
+vi.mock('./proxy/api', async (orig) => ({ ...(await orig<typeof import('./proxy/api')>()), listProxies }));
 
 const OFF = shoesState({ running: false, ready: false, right: { held: false, holder: null, lock: null, error: null } });
 const ON = shoesState();
-const NODES: Nodes = { tunnels: [], groups: [] };
+const NODES: Nodes = { tunnels: [], proxies: [], groups: [] };
 const TUNNELS: CoreTunnel[] = [{ id: 't-1', name: 'Хельсинки', enabled: true, state: 'running' }];
 const down = (state: string) => new ApiError('module_unavailable', 'm', 503, { state });
 
@@ -48,6 +50,7 @@ beforeEach(() => {
 	for (const fn of Object.values(h)) fn.mockReset();
 	h.getNodes.mockResolvedValue(NODES);
 	h.listTunnels.mockResolvedValue(TUNNELS);
+	listProxies.mockReset().mockResolvedValue([]);
 	h.putModel.mockResolvedValue(undefined);
 	h.testDelay.mockResolvedValue({ outcome: 'ok', delayMs: 1 });
 	page = new ShoesPage();
@@ -427,14 +430,14 @@ describe('shoes page: delays', () => {
 
 	it('a tunnel whose delay the engine knows is not tested, not even on the next visit', async () => {
 		const known = ids.slice(2).map((id) => ({ id, name: id, delayMs: 0 }));
-		h.getNodes.mockResolvedValue({ tunnels: [...known, { id: 't-0', name: 't-0', delayMs: null }], groups: [] });
+		h.getNodes.mockResolvedValue({ tunnels: [...known, { id: 't-0', name: 't-0', delayMs: null }], proxies: [], groups: [] });
 		await open(ON, many);
 		expect(h.testDelay.mock.calls).toEqual([[{ tunnel: 't-0' }], [{ tunnel: 't-1' }]]);
 	});
 
 	it('a tunnel said to be connecting is tested though its delay is known, once for each time', async () => {
 		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], id: 't-0', state }]);
-		h.getNodes.mockResolvedValue({ tunnels: ids.map((id) => ({ id, name: id, delayMs: 7 })), groups: [] });
+		h.getNodes.mockResolvedValue({ tunnels: ids.map((id) => ({ id, name: id, delayMs: 7 })), proxies: [], groups: [] });
 		as('starting');
 		await open(ON, many);
 		expect(page.tunnels![0].state).toBe('running');
@@ -447,7 +450,7 @@ describe('shoes page: delays', () => {
 
 		// Проверка не прошла — прежняя задержка больше не довод.
 		as('starting');
-		h.getNodes.mockResolvedValue({ tunnels: [{ id: 't-0', name: 't-0', delayMs: null }], groups: [] });
+		h.getNodes.mockResolvedValue({ tunnels: [{ id: 't-0', name: 't-0', delayMs: null }], proxies: [], groups: [] });
 		await event('tunnels');
 		expect(h.testDelay.mock.calls.slice(1)).toContainEqual([{ tunnel: 't-0' }]);
 		expect(page.tunnels![0].state).toBe('starting');
@@ -482,7 +485,7 @@ describe('shoes page: delays', () => {
 
 	it('while a connecting tunnel is being tested its old delay is no proof', async () => {
 		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], state }]);
-		const nodes = (delayMs: number | null) => ({ tunnels: [{ id: 't-1', name: 't-1', delayMs }], groups: [] });
+		const nodes = (delayMs: number | null) => ({ tunnels: [{ id: 't-1', name: 't-1', delayMs }], proxies: [], groups: [] });
 		h.getNodes.mockResolvedValue(nodes(248));
 		await open(ON, model({ fallback: { tunnel: 't-1' } }));
 		expect(page.tunnels![0].state).toBe('running');
@@ -528,7 +531,7 @@ describe('shoes page: delays', () => {
 	])('a tunnel that came up without a delay is tested once more: %s', async (_, saved) => {
 		const as = (state: CoreTunnel['state']) => h.listTunnels.mockResolvedValue([{ ...TUNNELS[0], state }]);
 		const nodes = (delayMs: number | null) =>
-			h.getNodes.mockResolvedValue({ tunnels: [{ id: 't-1', name: 't-1', delayMs }], groups: [] });
+			h.getNodes.mockResolvedValue({ tunnels: [{ id: 't-1', name: 't-1', delayMs }], proxies: [], groups: [] });
 		const early = deferred<unknown>();
 		h.testDelay.mockReturnValueOnce(early.promise);
 		nodes(null);
@@ -596,7 +599,7 @@ describe('shoes page: delays', () => {
 		h.getState.mockResolvedValue({ ...ON, applied: ON.applied + 1 });
 		await event('shoes.state');
 		expect(page.nodes).toBeNull();
-		const fresh: Nodes = { tunnels: [], groups: [] };
+		const fresh: Nodes = { tunnels: [], proxies: [], groups: [] };
 		h.getNodes.mockResolvedValue(fresh);
 		nodes.resolve(fresh);
 		await flush();
@@ -710,11 +713,20 @@ describe('shoes page: actions', () => {
 		expect(page.toggleError).toBeNull();
 	});
 
+	// Мутация: всегда слать туннель → красный.
+	it('proxies stand beside the tunnels and are chosen as proxies', async () => {
+		listProxies.mockResolvedValue([proxy()]);
+		await open(ON);
+		expect(page.tunnels?.map((t) => t.id)).toEqual(['t-1', 'proxy:p1']);
+		await page.choose('g', 'proxy:p1');
+		expect(h.select.mock.calls).toEqual([['g', { proxy: 'p1' }]]);
+	});
+
 	it('a choice rereads nodes, also when it is applied but not kept', async () => {
 		await open(ON);
 		h.getNodes.mockClear();
 		await page.choose('g', 't-1');
-		expect(h.select.mock.calls).toEqual([['g', 't-1']]);
+		expect(h.select.mock.calls).toEqual([['g', { tunnel: 't-1' }]]);
 		expect([h.getNodes.mock.calls.length, page.chooseError, page.choosing]).toEqual([1, null, null]);
 
 		const error = new ApiError('shoes.choice_not_kept', 'm', 500);

@@ -2,7 +2,8 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import type { CoreTunnel, Group } from './api';
-import { members, model, rule } from './fixtures.test-helper';
+import { members, model, proxy, rule } from './fixtures.test-helper';
+import { withProxies } from './targets';
 import GroupDrawer from './GroupDrawer.svelte';
 
 const T = (id: string, name: string): CoreTunnel => ({ id, name, enabled: true, state: 'running' });
@@ -147,9 +148,9 @@ describe('shoes group drawer', () => {
 
 	// Мутация: участник по ключу всегда туннель → красный.
 	it('a proxy stays a member, in its place among the tunnels', async () => {
-		const { ondone } = show({ ...G, members: [{ proxy: 'p1' }, ...G.members] });
-		expect(order()).toEqual(['p1', 'Франкфурт', 'Хельсинки', 'Рига']);
-		await press('p1: ниже');
+		const { ondone } = show({ ...G, members: [{ proxy: 'p1' }, ...G.members] }, { tunnels: withProxies(TUNNELS, [proxy({ title: 'Дальний' })]) });
+		expect(order()).toEqual(['Дальний', 'Франкфурт', 'Хельсинки', 'Рига']);
+		await press('Дальний: ниже');
 		await press('Готово');
 		expect(ondone.mock.calls[0][0].members).toEqual([{ tunnel: 't-2' }, { proxy: 'p1' }, { tunnel: 't-1' }]);
 	});

@@ -1,5 +1,6 @@
 // Данные для тестов модуля shoes.
 import type { Member, Model, Rule, ShoesState } from './api';
+import type { Proxy } from './proxy/api';
 
 /**
  * Тела `GET state` байт в байт из тестов модуля (rust/crates/awgm-mod-shoes/src/app/tests/):
@@ -49,6 +50,25 @@ export function model(changes: Partial<Model> = {}): Model {
 		suppressHttps: false,
 		fallback: 'direct',
 		ruleCacheDir: null,
+		...changes,
+	};
+}
+
+/** Участники группы — прокси. */
+export const proxyMember = (proxy: string): Member => ({ proxy });
+
+export function proxy(changes: Partial<Proxy> = {}): Proxy {
+	return {
+		id: 'p1',
+		title: 'Франкфурт VPN',
+		icon: null,
+		enabled: true,
+		pick: 'manual',
+		uplink: null,
+		chosen: null,
+		sources: [],
+		nodes: [],
+		usedIn: { rules: [], groups: [], fallback: false },
 		...changes,
 	};
 }

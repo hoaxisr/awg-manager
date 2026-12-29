@@ -114,6 +114,8 @@ export interface ShoesState {
 
 export interface Nodes {
 	tunnels: { id: string; name: string | null; delayMs: number | null }[];
+	/** Прокси с узлами, что сейчас у движка; `now` — ключ узла, по которому идёт трафик (B83). */
+	proxies: { id: string; name: string; now: string | null; udpNow: string | null; nodes: { key: string; name: string; delayMs: number | null; udp: boolean }[] }[];
 	groups: { tag: string; kind: Group['kind']; now: string | null; members: string[] }[];
 }
 
@@ -152,8 +154,8 @@ export function testDelay(target: { tunnel: string } | { group: string }): Promi
 }
 
 /** Выбор в группе «вручную». */
-export function select(group: string, tunnel: string): Promise<void> {
-	return api.post('/select', { group, tunnel });
+export function select(group: string, member: Member): Promise<void> {
+	return api.post('/select', { group, ...member });
 }
 
 /** Туннели ядра: имена и состояния. */

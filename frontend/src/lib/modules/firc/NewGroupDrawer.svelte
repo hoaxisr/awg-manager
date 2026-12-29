@@ -6,11 +6,11 @@
 	import { m } from '$lib/i18n';
 	import { Request } from '$lib/utils/request.svelte';
 	import { errorView } from './errors';
-	import { MAX_LISTS } from './groupProblems';
 	import type { GroupsStore } from './groups.svelte';
 	import { postGroup } from './groupsApi';
 	import type { GroupList, Rule } from './groupTypes';
 	import ListPicker from './ListPicker.svelte';
+	import ListsExcess from './ListsExcess.svelte';
 	import RuleLinesFields from './RuleLinesFields.svelte';
 	import { titleFor } from './services';
 	import { simpleTargets } from './targetChoice';
@@ -27,6 +27,7 @@
 	let chosen = $state.raw<string[]>([]);
 	let lists = $state.raw<GroupList[]>([]);
 	let urlReady = $state(true);
+	let excess = $state(0);
 	let listed = $state(false);
 	let byHand = $state(false);
 	let text = $state('');
@@ -40,11 +41,10 @@
 	const target = $derived(picked ?? String(targets[0].value));
 	const name = $derived(typed ?? (chosen.length ? titleFor(chosen) : ''));
 	const draft = $derived({ id: '', name, interface: target, enable: true });
-	const tooMany = $derived(lists.length > MAX_LISTS);
 
 	const create = new Request();
 	const refusal = $derived(create.error === null ? null : errorView(create.error));
-	const ready = $derived(!create.busy && urlReady && !tooMany && name.trim() !== '' && lists.length + rules.length > 0);
+	const ready = $derived(!create.busy && urlReady && name.trim() !== '' && lists.length + rules.length > 0);
 
 	async function save() {
 		let id = '';
@@ -66,9 +66,9 @@
 	doneLabel={m.m_firc_new_create()}
 	ondone={() => void save()}
 	{onclose}
-	note={refusal || tooMany ? problem : undefined}
+	note={refusal || excess ? problem : undefined}
 >
-	<ListPicker bind:chosen bind:lists bind:ready={urlReady} bind:touched={listed}>
+	<ListPicker bind:chosen bind:lists bind:ready={urlReady} bind:touched={listed} bind:excess>
 		{#snippet links()}
 			{#if !byHand}<Button variant="link" onclick={() => (byHand = true)}>{m.m_firc_card_rules()}</Button>{/if}
 		{/snippet}
@@ -92,6 +92,6 @@
 </EditDrawer>
 
 {#snippet problem()}
-	{#if tooMany}<Notice tone="warn">{m.m_firc_problem_lists({ max: MAX_LISTS })}</Notice>{/if}
+	{#if excess}<ListsExcess count={excess} />{/if}
 	{#if refusal}<Notice tone="error" details={refusal.details}>{refusal.text}</Notice>{/if}
 {/snippet}

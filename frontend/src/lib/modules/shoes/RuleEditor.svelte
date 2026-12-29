@@ -7,7 +7,7 @@
 	import { m } from '$lib/i18n';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import type { CoreTunnel, Model, Rule, ShoesState } from './api';
-	import { edited, emptyRule, newRule, noTarget, parseNets, parseSites } from './model';
+	import { edited, emptyRule, newRule, noTarget, parseNets, parseSites, proxyOf } from './model';
 	import TargetSelect from './TargetSelect.svelte';
 	import { titleOf } from './view';
 	import { fieldErrors } from './words';
@@ -149,7 +149,7 @@
 	<div class="fields target">
 		<TargetSelect label={m.m_shoes_rule_target()} {target} {model} state={s} {tunnels} onchange={(t) => (target = t)} />
 	</div>
-	{#if tunnels?.length === 0}
+	{#if tunnels?.every((t) => proxyOf(t.id) !== null)}
 		<div class="kv-links"><a href="/tunnels">{m.m_shoes_tunnel_create()}</a></div>
 	{/if}
 	<div class="quic">
