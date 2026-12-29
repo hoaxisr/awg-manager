@@ -88,6 +88,21 @@ describe('прокси shoes', () => {
 		expect(h.updateProxy).toHaveBeenLastCalledWith('p1', { pick: 'manual' });
 	});
 
+	// Мутации: подключения роутера без своего раздела; потерянный выход пропал из выбора.
+	it('goes out through a connection of the router, and a lost one stays chosen', async () => {
+		h.listTunnels.mockResolvedValue([
+			{ id: 't1', name: 'Дом', enabled: true, state: 'running' },
+			{ id: 'iface:PPPoE0', name: 'Провайдер', enabled: true, state: 'running' },
+		]);
+		await open(One, ON, [proxy({ nodes: NODES, uplink: 'iface:L2TP0' })]);
+		const uplink = `${m.m_proxy_uplink()}: L2TP0 (нет в роутере)`;
+		await press(uplink);
+		expect(screen.getByText('Подключения роутера')).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('option', { name: /Провайдер/ }));
+		await flush();
+		expect(h.updateProxy).toHaveBeenCalledExactlyOnceWith('p1', { uplink: 'iface:PPPoE0' });
+	});
+
 	// Мутации: мерить не тот узел; не показать неответ узла без замера.
 	it('probes one node and all, naming the silent one', async () => {
 		h.testProxyDelay.mockImplementation(async (_: string, only?: string) =>

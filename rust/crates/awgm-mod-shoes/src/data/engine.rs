@@ -20,18 +20,13 @@ fn seconds(interval: &str) -> Option<u64> {
     number.parse::<u64>().ok()?.checked_mul(factor)
 }
 
-/// The kernel name of every tunnel that has a link.
-pub fn links(tunnels: Vec<awgm_proto::tunnel::Tunnel>) -> BTreeMap<TunnelId, String> {
-    let named = |t: awgm_proto::tunnel::Tunnel| Some((t.id, t.link?.kernel));
-    tunnels.into_iter().filter_map(named).collect()
-}
-
 impl Model {
-    /// The configuration shoes gets with these proxies and [`links`].
+    /// The configuration shoes gets with these proxies. `links` are the devices
+    /// of what can be bound to.
     pub fn engine_config(
         &self,
         proxies: &[ProxyModel],
-        links: &BTreeMap<TunnelId, String>,
+        links: &BTreeMap<Exit, String>,
         device: &str,
         run_dir: &Path,
         data_dir: &Path,
@@ -85,7 +80,7 @@ impl Model {
                 },
                 update_interval: set.update_interval.clone(),
                 via: match &set.via {
-                    Some(id) => Target::Tunnel(id.to_string()),
+                    Some(exit) => Target::Tunnel(exit.to_string()),
                     None => Target::Direct,
                 },
             };
@@ -120,6 +115,7 @@ impl Model {
             TargetModel::Direct => Target::Direct,
             TargetModel::Block => Target::Block,
             TargetModel::Tunnel(id) => Target::Tunnel(id.to_string()),
+            TargetModel::Iface(id) => Target::Tunnel(id.tag()),
             TargetModel::Group(tag) => Target::Group(tag.clone()),
             TargetModel::Proxy(id) => Target::Proxy(id.clone()),
         };
@@ -148,7 +144,7 @@ impl Model {
             });
         }
         let member = |member: &Member| match member {
-            Member::Tunnel(id) => GroupMember::Tunnel(id.to_string()),
+            Member::Tunnel(_) | Member::Iface(_) => GroupMember::Tunnel(member.to_string()),
             Member::Proxy(id) => GroupMember::Proxy(id.clone()),
         };
         let fake = self.fake_ip.ranges();
@@ -174,11 +170,11 @@ impl Model {
                 suppress_https: self.suppress_https,
             },
             tunnels: self
-                .tunnels()
+                .exits()
                 .into_iter()
-                .map(|id| Tunnel {
-                    interface: links.get(&id).map_or(NO_LINK, String::as_str).to_owned(),
-                    tag: id.to_string(),
+                .map(|exit| Tunnel {
+                    interface: links.get(&exit).map_or(NO_LINK, String::as_str).to_owned(),
+                    tag: exit.to_string(),
                 })
                 .collect(),
             proxies: proxies.iter().map(|proxy| proxy.engine_group(links, &fake)).collect(),

@@ -8,7 +8,7 @@
   "group": "rules",
   "exclusive": {"group": "routing", "locks": [{"path": "/tmp/firc/fircd.lock", "title": "FIRC"}]},
   "capabilities": ["tunnels.read", "ndms.read", "ndms.write"],
-  "resources": ["shoes.model", "shoes.state", "shoes.card", "shoes.proxies"],
+  "resources": ["shoes.model", "shoes.state", "shoes.card", "shoes.proxies", "shoes.ifaces"],
   "card": {},
   "streams": [],
   "public": [],

@@ -58,7 +58,7 @@ export class ShoesPage {
 	stateError = $state.raw<unknown>(null);
 	/** `null` и когда движок не отвечает: об этом говорит состояние. */
 	nodes = $state.raw<Nodes | null>(null);
-	/** Как их видит ядро. */
+	/** Как их видит ядро; вместе с подключениями роутера. */
 	#tunnels = $state.raw<CoreTunnel[] | null>(null);
 	/** Проверки, которых в `nodes` ещё нет: ждут очереди, идут или закончились после последнего чтения. */
 	#checks = $state.raw<Check[]>([]);
@@ -155,6 +155,7 @@ export class ShoesPage {
 			onResourceInvalidated('modules', () => void this.loadState()),
 			onResourceInvalidated('shoes.model', () => void this.loadModel()),
 			onResourceInvalidated('tunnels', () => void this.loadTunnels()),
+			onResourceInvalidated('shoes.ifaces', () => void this.loadTunnels()),
 			onTabVisible(load),
 			this.proxies.start(),
 		];
@@ -255,7 +256,7 @@ export class ShoesPage {
 		this.#testers++;
 		for (let check = this.#queue.shift(); check; check = this.#queue.shift()) {
 			try {
-				await testDelay(check);
+				await testDelay(memberOf(check.tunnel));
 			} catch {
 				// Числа не будет — это и видно в строке.
 			}

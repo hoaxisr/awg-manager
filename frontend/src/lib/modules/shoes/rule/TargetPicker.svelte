@@ -9,7 +9,7 @@
 	import { proxyOf } from '../model';
 	import { targetNote } from '../ruleWords';
 	import { choiceName, targetChoices, targetKey, type Choice } from '../targets';
-	import { targetView, tunnelName, tunnelUse, tunnelView } from '../view';
+	import { ifaceNote, targetView, tunnelName, tunnelUse, tunnelView } from '../view';
 	import { delayText, USE_DOTS, useNote } from '../words';
 
 	interface Props {
@@ -36,10 +36,10 @@
 	function viewOf(c: Choice) {
 		const name = choiceName(c, model) ?? tunnelName(c.id, tunnels);
 		if (c.kind === 'group') return { name, note: targetNote(targetView(c.target, model, s, nodes, tunnels), true), side: '' };
-		if (c.kind !== 'tunnel' && c.kind !== 'proxy') return { name, note: '', side: '' };
+		if (c.kind === 'direct' || c.kind === 'block') return { name, note: '', side: '' };
 		const view = tunnelView(c.id, s, nodes, tunnels);
 		const answers = view.use === 'unknown' && view.delayMs !== null ? 'success' : undefined;
-		return { name, note: '', side: useNote(view.use, c.id) ?? delayText(view.delayMs), dot: USE_DOTS[view.use] ?? answers };
+		return { name, note: ifaceNote(c.id, tunnels) ?? '', side: useNote(view.use, c.id) ?? delayText(view.delayMs), dot: USE_DOTS[view.use] ?? answers };
 	}
 
 	const tiles = $derived(choices.filter((c) => !c.section));
@@ -71,10 +71,10 @@
 			name={uid}
 			checked={on}
 			aria-labelledby="{uid}-{key}"
-			aria-describedby={view.note || view.side ? `${uid}-${key}-note` : undefined}
+			aria-describedby={[view.note && `${uid}-${key}-note`, view.side && `${uid}-${key}-side`].filter(Boolean).join(' ') || undefined}
 			onchange={() => onchange(c.target)}
 		/>
-		{#if c.kind === 'tunnel' || c.kind === 'proxy'}
+		{#if c.kind === 'tunnel' || c.kind === 'iface' || c.kind === 'proxy'}
 			<span class="dot">{#if 'dot' in view && view.dot}<StatusDot variant={view.dot} />{/if}</span>
 		{:else if c.kind === 'direct'}
 			<span class="arrow" aria-hidden="true"><ArrowRight size={16} strokeWidth={1.75} /></span>
@@ -85,7 +85,7 @@
 			<span id="{uid}-{key}">{view.name}</span>
 			{#if view.note}<small id="{uid}-{key}-note">{view.note}</small>{/if}
 		</span>
-		{#if view.side}<small id="{uid}-{key}-note">{view.side}</small>{/if}
+		{#if view.side}<small id="{uid}-{key}-side">{view.side}</small>{/if}
 		{#if on}<span class="tick" aria-hidden="true"><Check size={16} /></span>{/if}
 	</label>
 {/snippet}

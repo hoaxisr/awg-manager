@@ -77,21 +77,17 @@ impl Manager {
                 return self.problem("shoes.not_ready", e);
             }
         };
-        let tunnels = match self.block(self.core.tunnels()) {
-            Ok(tunnels) => tunnels,
+        let data = self.store.get().clone();
+        let used = data.exits();
+        let links = match self.block(Exits::read_for(&self.core, &self.net, &used)) {
+            Ok(exits) => exits.links(),
             Err(e) => return self.problem("shoes.core", e),
         };
-        let links = links(tunnels);
         let iface = match iface {
             Ok(iface) => iface,
             Err(e) => return self.problem("shoes.ndms", e),
         };
-        let data = self.store.get().clone();
-        self.unavailable = data
-            .tunnels()
-            .into_iter()
-            .filter(|id| !links.contains_key(id))
-            .collect();
+        self.unavailable = used.into_iter().filter(|exit| !links.contains_key(exit)).collect();
         let made = Made::of(&data);
         let config = match data.model.engine_config(
             &data.proxies,

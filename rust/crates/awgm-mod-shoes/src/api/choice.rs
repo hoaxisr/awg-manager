@@ -1,6 +1,9 @@
 //! Delay tests, and the member the user chooses in a selector (B24, B34).
 
+use awgm_proto::tunnel::TunnelId;
+
 use super::*;
+use crate::data::IfaceId;
 
 /// The time one delay test may take, as the group checks of shoes have it.
 pub(super) const DELAY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -9,10 +12,19 @@ pub(super) const DELAY_TIMEOUT: Duration = Duration::from_secs(5);
 #[serde(deny_unknown_fields)]
 struct DelayIn {
     tunnel: Option<TunnelId>,
+    iface: Option<IfaceId>,
     group: Option<String>,
     proxy: Option<String>,
     node: Option<String>,
     url: Option<String>,
+}
+
+/// The device a request names, by one of its two kinds.
+fn exit(tunnel: Option<TunnelId>, iface: Option<IfaceId>) -> Result<Option<Exit>, Fail> {
+    match (tunnel, iface) {
+        (Some(_), Some(_)) => Err(Fail::common(Code::InvalidBody, "give one of tunnel and iface")),
+        (tunnel, iface) => Ok(tunnel.map(Exit::Tunnel).or(iface.map(Exit::Iface))),
+    }
 }
 
 pub(super) fn outcome(result: Delay) -> serde_json::Value {
@@ -27,14 +39,14 @@ pub(super) async fn delay(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<Json<serde_json::Value>, Fail> {
-    let DelayIn { tunnel, group, proxy, node, url } = body::json(raw)?;
+    let DelayIn { tunnel, iface, group, proxy, node, url } = body::json(raw)?;
     let url = url.unwrap_or_else(|| GROUP_CHECK_URL.to_owned());
     let model = st.store.get().model.clone();
     let unknown = || Fail::common(Code::NotFound, "the model has no such tunnel or group");
-    match (tunnel, group, proxy, node) {
+    match (exit(tunnel, iface)?, group, proxy, node) {
         (None, None, Some(id), node) => proxy_nodes::delay(st, id, node, url).await,
         (Some(id), None, None, None) => {
-            if !model.tunnels().contains(&id) {
+            if !model.exits().contains(&id) {
                 return Err(unknown());
             }
             let client = client(&st)?;
@@ -59,18 +71,19 @@ pub(super) async fn delay(
         }
         _ => Err(Fail::common(
             Code::InvalidBody,
-            "give one of tunnel, group or proxy",
+            "give one of tunnel, iface, group or proxy",
         )),
     }
 }
 
-/// A member of a group, `{group, tunnel}` or `{group, proxy}`, or a node of a
-/// proxy, `{proxy, node}`.
+/// A member of a group, `{group, tunnel}`, `{group, iface}` or `{group, proxy}`,
+/// or a node of a proxy, `{proxy, node}`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SelectIn {
     group: Option<String>,
     tunnel: Option<TunnelId>,
+    iface: Option<IfaceId>,
     proxy: Option<String>,
     node: Option<String>,
 }
@@ -79,10 +92,10 @@ pub(super) async fn select(
     State(st): State<St>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<StatusCode, Fail> {
-    let SelectIn { group, tunnel, proxy, node } = body::json(raw)?;
-    match (group, tunnel, proxy, node) {
-        (Some(group), Some(id), None, None) => {
-            whole(&st.clone(), choose(st, group, Member::Tunnel(id))).await
+    let SelectIn { group, tunnel, iface, proxy, node } = body::json(raw)?;
+    match (group, exit(tunnel, iface)?, proxy, node) {
+        (Some(group), Some(exit), None, None) => {
+            whole(&st.clone(), choose(st, group, exit.into())).await
         }
         (Some(group), None, Some(id), None) => {
             whole(&st.clone(), choose(st, group, Member::Proxy(id))).await
@@ -92,7 +105,7 @@ pub(super) async fn select(
         }
         _ => Err(Fail::common(
             Code::InvalidBody,
-            "give group with tunnel or proxy, or proxy with node",
+            "give group with tunnel, iface or proxy, or proxy with node",
         )),
     }
 }

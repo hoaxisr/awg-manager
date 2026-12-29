@@ -128,6 +128,9 @@ pub struct IfaceOut {
     /// На интерфейсе стоит `ip global`: выход в интернет.
     #[serde(default)]
     pub global: bool,
+    /// Интерфейс заведён панелью: туннель ядра, модуль или FIRC. Остальные настроил человек в роутере.
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// Ключи, значения которых маскируются в журнале ядра (MODULES.md §8).
@@ -252,10 +255,11 @@ mod tests {
             mask: String::new(),
             kernel: None,
             global: false,
+            own: true,
         };
         assert_eq!(
             serde_json::to_value(&o).unwrap(),
-            json!({"id":"Wireguard2","type":"Wireguard","description":"","state":"up","linkUp":true,"conf":"running","address":"","mask":"","kernel":null,"global":false})
+            json!({"id":"Wireguard2","type":"Wireguard","description":"","state":"up","linkUp":true,"conf":"running","address":"","mask":"","kernel":null,"global":false,"own":true})
         );
     }
 }

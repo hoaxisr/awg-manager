@@ -223,6 +223,7 @@ async fn b59_an_old_stream_is_not_listened_to() {
         shared: Arc::clone(&shared),
         engine: Arc::new(Engine::new(h.path("mod/bin/shoes"))),
         run_dir: h.path("run"),
+        net: h.path("net"),
         data_dir: h.path("data"),
         secret: secret().expect("a secret"),
         selecting: Arc::default(),

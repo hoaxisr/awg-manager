@@ -92,8 +92,15 @@ impl Manager {
         Ok(())
     }
 
-    pub(super) fn iface_destroyed(&mut self, id: &str) {
-        if self.iface.as_ref().is_some_and(|i| i.id == id) {
+    pub(super) fn iface_changed(&mut self, id: &str, destroyed: bool) {
+        // The hooks of every interface of the router come here: only the
+        // connections in use are a reason to converge (B89).
+        let used = |exit: &Exit| matches!(exit, Exit::Iface(iface) if iface.as_str() == id);
+        if self.store.get().exits().iter().any(used) {
+            self.converge();
+            self.block(invalidate(&self.core, IFACES, CHANGED));
+        }
+        if destroyed && self.iface.as_ref().is_some_and(|i| i.id == id) {
             // Not one of ours when the module removed it: it has no `iface` then.
             self.stop_engine();
             self.iface = None;

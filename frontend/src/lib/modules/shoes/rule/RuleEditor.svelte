@@ -10,7 +10,7 @@
 	import { BackLink, Button, Checkbox } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import type { CoreTunnel, Model, Nodes, Rule, ShoesState } from '../api';
-	import { newRule, proxyOf } from '../model';
+	import { kindOf, newRule } from '../model';
 	import { whatNote, whatText } from '../ruleWords';
 	import { ruleRow } from '../view';
 	import OwnSites from './OwnSites.svelte';
@@ -96,7 +96,7 @@
 				{tunnels}
 				onchange={(t) => (draft.target = t)}
 			/>
-			{#if tunnels?.every((t) => proxyOf(t.id) !== null)}
+			{#if tunnels?.every((t) => kindOf(t.id) !== 'tunnel')}
 				<div class="kv-links"><a href="/tunnels">{m.m_shoes_tunnel_create()}</a></div>
 			{/if}
 		</PageCard>

@@ -30,7 +30,7 @@ impl ProxyModel {
     /// a link is a group without nodes, which leads nowhere (B47): with such an
     /// uplink the nodes cannot stay, as shoes opens the socket of a QUIC node
     /// when it reads the file and refuses all of it without the device.
-    pub(super) fn engine_group(&self, links: &BTreeMap<TunnelId, String>, fake: &[Net]) -> ProxyGroup {
+    pub(super) fn engine_group(&self, links: &BTreeMap<Exit, String>, fake: &[Net]) -> ProxyGroup {
         let uplink = self.uplink.as_ref().map(|id| links.get(id));
         let nodes = if self.enabled && uplink != Some(None) { self.engine_nodes(fake) } else { Vec::new() };
         let id = self.id.clone();

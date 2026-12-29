@@ -2,7 +2,7 @@
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import type { Problem, ShoesState } from './api';
-import { fieldPlace } from './model';
+import { fieldPlace, ifaceOf } from './model';
 import { mode } from './view';
 
 /** О чтении страницы (`GET`): 404 здесь — модуля нет. У `select` и `delay` 404 — о группе или туннеле. */
@@ -114,7 +114,7 @@ export function lastErrorView(
 			advice:
 				ruleList.via === null
 					? m.m_shoes_error_list_try_tunnel()
-					: m.m_shoes_error_list_check_tunnel({ name: tunnelName(ruleList.via) }),
+					: (ifaceOf(ruleList.via) === null ? m.m_shoes_error_list_check_tunnel : m.m_shoes_error_list_check_iface)({ name: tunnelName(ruleList.via) }),
 			openList: ruleList.tag,
 			details,
 		};

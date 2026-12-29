@@ -98,23 +98,36 @@ export function parseSites(text: string): Parsed {
 }
 
 const PROXY = 'proxy:';
+/** Так же подключение роутера называет и модуль: в `via`, `uplink`, узлах и состоянии. */
+const IFACE = 'iface:';
 
-/** Участник одной строкой: туннель — его id, прокси — `proxy:` и id. */
+/** Участник одной строкой: туннель — его id, подключение роутера — `iface:` и id, прокси — `proxy:` и id. */
 export function memberKey(x: Member): string {
-	return 'tunnel' in x ? x.tunnel : PROXY + x.proxy;
+	if ('tunnel' in x) return x.tunnel;
+	return 'iface' in x ? IFACE + x.iface : PROXY + x.proxy;
 }
 
 export function memberOf(key: string): Member {
-	const proxy = proxyOf(key);
-	return proxy === null ? { tunnel: key } : { proxy };
+	const [proxy, iface] = [proxyOf(key), ifaceOf(key)];
+	if (proxy !== null) return { proxy };
+	return iface === null ? { tunnel: key } : { iface };
 }
 
-export function proxyOf(key: string): string | null {
-	return key.startsWith(PROXY) ? key.slice(PROXY.length) : null;
+const after = (key: string, prefix: string) => (key.startsWith(prefix) ? key.slice(prefix.length) : null);
+
+export const proxyOf = (key: string): string | null => after(key, PROXY);
+export const ifaceOf = (key: string): string | null => after(key, IFACE);
+
+export type MemberKind = 'tunnel' | 'iface' | 'proxy';
+
+export function kindOf(key: string): MemberKind {
+	if (proxyOf(key) !== null) return 'proxy';
+	return ifaceOf(key) === null ? 'tunnel' : 'iface';
 }
 
+/** Туннели и подключения роутера группы. */
 export function groupTunnels(g: Group): string[] {
-	return g.members.flatMap((x) => ('tunnel' in x ? [x.tunnel] : []));
+	return g.members.map(memberKey).filter((key) => proxyOf(key) === null);
 }
 
 /** Группа — по тегу: известная меняется на месте, новая — в конец. */

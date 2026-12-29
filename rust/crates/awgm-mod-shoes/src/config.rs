@@ -17,7 +17,7 @@ mod values;
 use conditions::{cidrs, combined, leaf, name_leaves, policy};
 use dns::{FAKE_DNS_GROUP, dns};
 pub(crate) use groups::{node_name, proxy_name, valid_tag};
-use groups::{DIRECT, Known, client, client_group, client_group_of, group_name, new_tag};
+use groups::{DIRECT, Known, client, client_group, client_group_of, group_name, new_exit, new_tag};
 use hosts::hosts;
 use proxy::proxies;
 use refusal::at;
@@ -147,7 +147,8 @@ pub struct FakeIp {
     pub state_file: PathBuf,
 }
 
-/// An outbound through a tunnel interface that already exists in the system.
+/// An outbound through an interface that already exists in the system: a tunnel or
+/// a connection of the router (B89).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tunnel {
     /// The tunnel's tag; it is the client's name in the Clash controller.

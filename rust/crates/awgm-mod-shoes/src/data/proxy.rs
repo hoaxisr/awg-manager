@@ -23,7 +23,7 @@ pub struct ProxyModel {
     pub enabled: bool,
     pub pick: PickModel,
     /// The tunnel its servers are reached through; `None` is as the router goes.
-    pub uplink: Option<TunnelId>,
+    pub uplink: Option<Exit>,
     pub sources: Vec<SourceModel>,
     /// Keys of the nodes that are switched off (`link::node_key`).
     pub disabled: BTreeSet<String>,

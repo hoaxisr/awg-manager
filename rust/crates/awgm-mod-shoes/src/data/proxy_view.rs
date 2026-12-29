@@ -14,7 +14,7 @@ pub struct ProxyView {
     pub icon: Option<String>,
     pub enabled: bool,
     pub pick: PickModel,
-    pub uplink: Option<TunnelId>,
+    pub uplink: Option<Exit>,
     /// The key of the node the user chose, while it is there.
     pub chosen: Option<String>,
     pub sources: Vec<SourceView>,
