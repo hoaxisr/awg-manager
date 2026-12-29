@@ -214,6 +214,15 @@ describe('страница маршрутизации FIRC', () => {
 		expect(h.goto).toHaveBeenCalledWith('/engine/firc?tab=settings', expect.anything());
 	});
 
+	// Мутации: не отдать вид из адреса; потерять закладку при смене вида.
+	it('keeps the journal view in the address', async () => {
+		goTo('/engine/firc?tab=journal&view=leaks');
+		await open();
+		expect(screen.getByText(m.m_firc_jr_leaks_title())).toBeInTheDocument();
+		await press(screen.getByRole('button', { name: m.m_firc_jr_view_events() }));
+		expect(h.goto).toHaveBeenCalledWith('/engine/firc?tab=journal&view=events', expect.anything());
+	});
+
 	// Мутации: писать файл без вопроса; принять любой файл.
 	it('loads groups from a file after confirmation', async () => {
 		const { container } = await open();
