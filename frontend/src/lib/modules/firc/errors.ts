@@ -21,7 +21,14 @@ export const isLost = (e: unknown) => !(e instanceof ApiError) || e.code === 'ba
 const SILENT = ['auth_required', 'session_expired'];
 
 /** В адресе списка или подписки бывает личный ключ: в текст ошибки он не идёт. */
-export const withoutUrls = (text: string) => text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, '…');
+export const withoutUrls = (text: string) => text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (url) => `…${closing(url)}`);
+
+/** Скобка фразы, прилипшая к адресу: закрывающая без пары в самом адресе, с точкой или запятой за ней. */
+function closing(url: string): string {
+	const extra = url.split(')').length - url.split('(').length;
+	const tail = /(\)[.,:;]*)*$/.exec(url)![0].match(/\)[.,:;]*/g) ?? [];
+	return extra > 0 ? tail.slice(-extra).join('') : '';
+}
 
 export interface ErrorView {
 	text: string;

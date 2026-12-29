@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
-import { errorView } from './errors';
+import { errorView, withoutUrls } from './errors';
 
 const of = (code: string, details?: Record<string, unknown>) => errorView(new ApiError(code, 'said', 409, details));
 
@@ -46,5 +46,13 @@ describe('errorView', () => {
 	it('keeps addresses with their keys out of the details', () => {
 		const e = new ApiError('firc.daemon', 'list "https://x.example/l?key=SECRET" is bad, tls://10.0.0.1 too', 400);
 		expect(errorView(e)!.details).toBe('list "…" is bad, … too');
+	});
+
+	// Мутации: отдать скобку фразы вместе с адресом; обрезать адрес на его первой скобке.
+	it('keeps the bracket of the phrase and hides brackets of the address', () => {
+		expect(withoutUrls('403 Forbidden (https://x.example/l?key=SECRET)')).toBe('403 Forbidden (…)');
+		expect(withoutUrls('(see (http://h/s)), then')).toBe('(see (…)), then');
+		expect(withoutUrls('(http://h/a_(SECRET)) gone')).toBe('(…) gone');
+		expect(withoutUrls('http://h/a(b)SECRET and http://h/)SECRET')).toBe('… and …');
 	});
 });
