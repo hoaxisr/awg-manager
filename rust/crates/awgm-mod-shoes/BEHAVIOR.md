@@ -1251,6 +1251,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   `details.fallback`, asked in the mutator that removes, so that a model written
   meanwhile is seen. Every change is checked whole (B72) in its mutator, then
   published as `shoes.proxies` and converged as a saved model is.
+  Why a configuration failed (B45) is said of the model and the proxies it was
+  made of: an edit of either takes it off `lastError`, unless the configuration
+  comes out the same.
 
 - **B75 - Pasted links.** Source: R104. The text is read as the body of a
   subscription. Every link of a known scheme is kept, a broken one too: it is a

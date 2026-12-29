@@ -28,8 +28,8 @@ use crate::api::from_core;
 use crate::config::{EngineConfig, Secret};
 use crate::controller::{Client, ControllerError, StreamCloser};
 use crate::data::{
-    Data, LIST_ROUTE_LIMIT, ListState, Member, Model, OverLimit, Owned, PickModel, RULE_CACHE_DIR,
-    Unrouted, links,
+    Data, LIST_ROUTE_LIMIT, ListState, Member, Model, OverLimit, Owned, PickModel, ProxyModel,
+    RULE_CACHE_DIR, Unrouted, links,
 };
 use crate::engine::{Engine, EngineInfo};
 use crate::firc::Firc;
@@ -170,8 +170,8 @@ pub struct Manager {
     data_dir: PathBuf,
     secret: Secret,
     supervisor: Option<Supervisor<ToManager>>,
-    /// The configuration last given to the supervisor, and its model.
-    wanted: Option<(EngineConfig, Model)>,
+    /// The configuration last given to the supervisor, and what it was made of.
+    wanted: Option<(EngineConfig, Made)>,
     /// A configuration that failed: events do not send it again (B46).
     failed: Option<Failed>,
     /// A started shoes has not answered yet; a change waits for it.
@@ -185,8 +185,8 @@ pub struct Manager {
     generation: Option<(u64, u64)>,
     applied: u64,
     /// The configuration shoes runs and those sent after it, each with the
-    /// model it was made of.
-    sent: Vec<(EngineConfig, Model)>,
+    /// data it was made of.
+    sent: Vec<(EngineConfig, Made)>,
     iface: Option<Iface>,
     configured: Option<String>,
     routes: Routes,
@@ -228,8 +228,29 @@ pub struct Manager {
 
 struct Failed {
     config: EngineConfig,
-    model: Model,
+    made: Made,
     why: Option<LastError>,
+}
+
+/// What of the data file a configuration is made of.
+#[derive(Clone, PartialEq)]
+struct Made {
+    model: Model,
+    proxies: Vec<ProxyModel>,
+}
+
+impl Made {
+    fn of(data: &Data) -> Made {
+        Made {
+            model: data.model.clone(),
+            proxies: data.proxies.clone(),
+        }
+    }
+
+    /// Whether the data still says the same.
+    fn is(&self, data: &Data) -> bool {
+        self.model == data.model && self.proxies == data.proxies
+    }
 }
 
 pub struct Setup {
@@ -399,10 +420,10 @@ impl Manager {
     /// did not come that far has its own reason, and stays unsent.
     fn wanted_failed(&mut self) {
         if self.failed.is_none()
-            && let Some((config, model)) = self.wanted.clone()
+            && let Some((config, made)) = self.wanted.clone()
         {
             let why = self.last_error.clone();
-            self.failed = Some(Failed { config, model, why });
+            self.failed = Some(Failed { config, made, why });
         }
     }
 }

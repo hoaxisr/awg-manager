@@ -182,6 +182,7 @@ mod tests {
     mod clock;
     mod card;
     mod proxy_api;
+    mod proxy_errors;
 
     use controller::*;
     use fixtures::*;
