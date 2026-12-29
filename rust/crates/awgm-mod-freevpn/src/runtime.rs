@@ -24,9 +24,10 @@ use crate::get_warp::GetWarpStatus;
 use crate::wan_ifaces::is_wan_ndms_iface;
 pub use crate::wan_ifaces::parse_default_route_iface;
 use crate::scanner::{FindJunkStatus, ScanStatus};
+use crate::tunnel_status::Status;
 use crate::warp::{
     self, AwgParams as WarpAwgParams, DEFAULT_MTU, DEFAULT_TUNNEL_IPV4, ObfuscationSource,
-    Protocol, RouteRef, SwapOptions, TargetMode, TargetsSnapshot, TunnelRef, WARP_JITTER_KEEPALIVE,
+    Protocol, RouteRef, SwapOptions, Target, TargetMode, TargetsSnapshot, TunnelRef, WARP_JITTER_KEEPALIVE,
     WARP_KEEPALIVE_TIMEOUT, WARP_MAX_HANDSHAKE_ATTEMPTS, WARP_PEER_PUBLIC_KEY,
     WARP_REJECT_AFTER_TIME, WARP_REKEY_AFTER_TIME, WARP_REKEY_TIMEOUT, WarpCreatePlan,
 };

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import { m } from '$lib/i18n';
-import { NOW, auto, check, down, entry, row } from './rows.test-helper';
+import { NOW, auto, check, down, entry, row, status } from './rows.test-helper';
 import { contactText } from './view';
 
 const { copyToClipboard } = vi.hoisted(() => ({ copyToClipboard: vi.fn(async () => true) }));
@@ -14,7 +14,7 @@ const children = createRawSnippet(() => ({ render: () => '<p>дополните�
 
 function show(over = {}) {
 	const on = { ontoggle: vi.fn(), onswitch: vi.fn(), onautooff: vi.fn(), ontune: vi.fn(), onhistory: vi.fn() };
-	const props = { row: row(), checks: [entry(1)], switching: false, stopping: false, locale: 'ru', toggling: false, busy: false, children, ...on, ...over };
+	const props = { row: row(), checks: [entry(1)], switching: false, stopping: false, locale: 'ru' as const, toggling: false, busy: false, children, ...on, ...over };
 	return { ...on, props, ...render(WarpDetail, { props }) };
 }
 const toggle = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Включить «WARP HEL»' });
@@ -48,7 +48,7 @@ describe('WarpDetail', () => {
 	});
 
 	it('no link: the reason and one way out', async () => {
-		const { rerender, onswitch, container } = show({ row: row({ status: 'noLink', check: down() }) });
+		const { rerender, onswitch, container } = show({ row: row({ status: status('no_link'), check: down() }) });
 		const action = (name: string) => screen.queryByRole<HTMLButtonElement>('button', { name });
 		expect(container.textContent).toContain('Сервер не отвечает 14 минут.');
 		expect(value('Задержка')).toBe('нет ответа');
@@ -58,7 +58,7 @@ describe('WarpDetail', () => {
 		expect(onswitch).toHaveBeenCalledTimes(1);
 		await rerender({ busy: true });
 		expect(action('Искать сейчас')?.disabled).toBe(true);
-		await rerender({ row: row({ status: 'noLink', check: down(), auto: auto({ enabled: false }) }) });
+		await rerender({ row: row({ status: status('no_link'), check: down(), auto: auto({ enabled: false }) }) });
 		expect(action('Искать сейчас')).toBeNull();
 		expect(action('Найти другой сервер')).not.toBeNull();
 		// Ход своей смены — над подключением: здесь о ней второй раз не говорится.
@@ -67,7 +67,7 @@ describe('WarpDetail', () => {
 	});
 
 	it('an automatic search can be turned off right there', async () => {
-		const searching = { status: 'swapping' as const, check: down(), auto: auto({ phase: 'running' }) };
+		const searching = { status: status('swapping'), check: down(), auto: auto({ phase: 'running' }) };
 		const { onautooff, rerender } = show({ row: row(searching) });
 		expect(document.querySelector('.badge')?.textContent?.trim()).toBe('Меняем сервер');
 		const link = screen.getByRole<HTMLButtonElement>('button', { name: 'Не менять автоматически' });
@@ -83,7 +83,7 @@ describe('WarpDetail', () => {
 	});
 
 	it('a paused check is told in plain text, not as a failure', () => {
-		const { container } = show({ row: row({ status: 'paused', check: check({ state: 'paused' }) }) });
+		const { container } = show({ row: row({ status: status('paused'), check: check({ state: 'paused' }) }) });
 		expect(container.querySelector('.badge')?.className).toContain('state-off');
 		expect(container.querySelector('.badge')?.textContent?.trim()).toBe('Ждёт интернета');
 		const note = screen.getByText(/^Проверка на паузе/);
@@ -98,7 +98,7 @@ describe('WarpDetail', () => {
 		show({ row: row({ check: check({ state: 'off', last: undefined, settings: { enabled: false } }) }) });
 		expect(screen.queryByRole('slider')).toBeNull();
 		cleanup();
-		show({ row: row({ enabled: false, status: 'off' }) });
+		show({ row: row({ enabled: false, status: status('off') }) });
 		expect(screen.queryByRole('slider')).toBeNull();
 	});
 
@@ -129,12 +129,12 @@ describe('WarpDetail', () => {
 		const { rerender, container } = show();
 		const plate = () => container.querySelector('.badge')?.textContent?.trim();
 		expect(plate()).toBe('Работает');
-		await rerender({ row: row({ status: 'connecting' }) });
+		await rerender({ row: row({ status: status('connecting') }) });
 		expect(plate()).toBe('Подключается');
-		await rerender({ row: row({ status: 'off', enabled: false }) });
+		await rerender({ row: row({ status: status('off'), enabled: false }) });
 		expect(plate()).toBe('Выключен');
 		expect(screen.queryByRole('alert')).toBeNull();
-		await rerender({ row: row({ status: 'error', reason: 'WAN не поднят' }) });
+		await rerender({ row: row({ status: status('error'), reason: 'WAN не поднят' }) });
 		expect(plate()).toBe('Ошибка');
 		// На виду — слова, ответ роутера — под закрытым раскрытием.
 		const alert = screen.getByRole('alert');
@@ -146,7 +146,7 @@ describe('WarpDetail', () => {
 	});
 
 	it('an error without a reason has nothing to unfold', () => {
-		show({ row: row({ status: 'error', reason: '' }) });
+		show({ row: row({ status: status('error'), reason: '' }) });
 		expect(screen.getByRole('alert').textContent).toContain('Подключение не поднялось.');
 		expect(document.querySelector('details')).toBeNull();
 	});
@@ -168,7 +168,7 @@ describe('WarpDetail', () => {
 		await rerender({ toggling: true });
 		await fireEvent.click(toggle());
 		expect(ontoggle).toHaveBeenCalledTimes(1);
-		await rerender({ toggling: false, row: row({ enabled: false, status: 'off' }) });
+		await rerender({ toggling: false, row: row({ enabled: false, status: status('off') }) });
 		expect(toggle().checked).toBe(false);
 	});
 
@@ -178,7 +178,7 @@ describe('WarpDetail', () => {
 		expect(onswitch).toHaveBeenCalledTimes(1);
 		await rerender({ busy: true });
 		expect(switchButton().disabled).toBe(true);
-		await rerender({ busy: false, row: row({ enabled: false, status: 'off' }) });
+		await rerender({ busy: false, row: row({ enabled: false, status: status('off') }) });
 		expect(switchButton().disabled).toBe(true);
 	});
 

@@ -22,6 +22,8 @@ import {
 import { mergeChecks } from '$lib/utils/checks';
 import { FREEVPN_STATE } from './resources';
 
+const phases = (s: FreevpnState | null) => s?.autoswap.map((a) => `${a.tunnelId}:${a.phase}`).join();
+
 export class FreeVpnState {
 	data = $state.raw<FreevpnState | null>(null);
 	targets = $state.raw<TunnelTarget[]>([]);
@@ -41,7 +43,7 @@ export class FreeVpnState {
 	// Номер запроса состояния: ответ более раннего отбрасывается.
 	#stateSeq = 0;
 	// Владельца и место туннеля модуль записывает уже после события `tunnels` от ядра, поэтому
-	// `freevpn.state` старит и список. Пока операция идёт, он не меняется — читается по её концу.
+	// `freevpn.state` старит и список. Пока операция идёт, он не меняется — читается по её концу и по автоматическому поиску.
 	// Прочитанным список считается только по успешному ответу на чтение, начатое после устаревания.
 	#tunnelsVersion = 0;
 	#tunnelsRead = 0;
@@ -58,7 +60,9 @@ export class FreeVpnState {
 			const next = await getState();
 			// Конец операции показываем вместе со списком: на прежнем списке «подключений нет»
 			// с живой кнопкой запустило бы получение второй раз.
-			if (seq === this.#stateSeq && !next.getWarp.running && this.#tunnelsRead !== this.#tunnelsVersion) {
+			// Начало и конец автоматического поиска меняют состояние туннеля — оно в списке.
+			const searched = phases(next) !== phases(this.data);
+			if (seq === this.#stateSeq && (searched || !next.getWarp.running) && this.#tunnelsRead !== this.#tunnelsVersion) {
 				await this.#readTunnels();
 			}
 			if (seq !== this.#stateSeq) return;

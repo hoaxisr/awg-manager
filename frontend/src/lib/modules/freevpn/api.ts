@@ -2,6 +2,8 @@
 // ядра AmneziaWG — у самого ядра (MODULES.md §6). Поля — по rust/crates/awgm-mod-freevpn; пустые
 // строки модуль не отдаёт, поэтому такие поля необязательны.
 import { apiFor, coreFetch } from '$lib/api/core';
+import type { CardTone } from '$lib/api/card';
+import type { L10n } from '$lib/api/coreModules';
 import type { CheckCause, CheckSettings, Tunnel, TunnelState } from '$lib/api/tunnels';
 
 export { getCheckLog } from '$lib/api/tunnels';
@@ -160,6 +162,29 @@ export interface AutoswapRow {
 	lastAttempt?: { at: number; cause?: CheckCause; result: 'empty' | 'cancelled' | 'failed'; errorCode: string };
 }
 
+/**
+ * `no_link`, `moved`, `not_warp` — сервер не проходит проверку, `swapping` — роутер сам ищет ему замену,
+ * `paused` — проверять не через что.
+ */
+export type StatusCode =
+	| 'working'
+	| 'connecting'
+	| 'checking'
+	| 'swapping'
+	| 'no_link'
+	| 'moved'
+	| 'not_warp'
+	| 'paused'
+	| 'off'
+	| 'error';
+
+/** Состояние выбирает и называет модуль (`tunnel_status.rs`): так же оно подписано на карточке «Обзора». */
+export interface TunnelStatus {
+	code: StatusCode;
+	tone: CardTone;
+	text: L10n;
+}
+
 export interface TunnelTarget {
 	mode: TargetMode;
 	id: string;
@@ -170,6 +195,7 @@ export interface TunnelTarget {
 	isWarp: boolean;
 	owned: boolean;
 	state: TunnelState;
+	status: TunnelStatus;
 	reason?: string;
 	stale: boolean;
 }

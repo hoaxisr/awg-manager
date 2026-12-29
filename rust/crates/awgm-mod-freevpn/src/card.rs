@@ -1,18 +1,17 @@
 //! Карточка «Обзора» (MODULES.md §6): свои туннели словами страницы и замена серверов.
 
 use awgm_proto::card::{Card, ROWS_MAX, Row, TEXT_MAX, Tone, cut, fit, l10n};
-use awgm_proto::check::{CheckCause, CheckState};
 use awgm_proto::error::Code;
 use awgm_proto::events::CoreEvent;
 use awgm_proto::fail::Fail;
 use awgm_proto::invalidate::invalidate;
-use awgm_proto::tunnel::{Tunnel, TunnelState};
 use axum::extract::State;
 use axum::response::Json;
 
 use crate::api::{St, require_ready};
 use crate::data::{HISTORY_MAX, HISTORY_SPARE, ModuleData};
 use crate::scanner_exec::unix_now;
+use crate::tunnel_status::Status;
 
 pub(crate) const RESOURCE: &str = "freevpn.card";
 
@@ -32,7 +31,7 @@ const CLOCK_SLACK: u64 = 300;
 fn shown(st: &St) -> Shown {
     let data = st.data();
     let auto = st.auto();
-    let own = data.owned.iter().map(|id| (id.clone(), auto.book.phase(id) == "running")).collect();
+    let own = data.owned.iter().map(|id| (id.clone(), auto.book.searching(id))).collect();
     let warp: Vec<&String> = data.owned.iter().filter(|id| auto.own.contains_key(*id)).collect();
     let swap = (!warp.is_empty()).then(|| {
         let on = warp.iter().any(|id| !data.autoswap_off.contains(*id));
@@ -88,39 +87,6 @@ pub(crate) async fn on_event(st: &St, event: &CoreEvent) {
     }
 }
 
-/// Слова и цвета страницы (`m_freevpn_status_*`, `tunnelStatus` в `view.ts`).
-fn status(t: &Tunnel, searching: bool) -> (&'static str, &'static str, Tone) {
-    let by_state = if t.state == TunnelState::Running {
-        ("Работает", "Working", Tone::Ok)
-    } else {
-        ("Подключается", "Connecting", Tone::Warn)
-    };
-    if !t.enabled {
-        return ("Выключен", "Off", Tone::Off);
-    }
-    if t.state == TunnelState::Error {
-        return ("Ошибка", "Error", Tone::Err);
-    }
-    let last = t.check.last.as_ref();
-    let swapping = ("Меняем сервер", "Switching server", Tone::Warn);
-    let checking = ("Проверяем", "Checking", Tone::Warn);
-    match t.check.state {
-        CheckState::Ok | CheckState::Failing => ("Работает", "Working", Tone::Ok),
-        CheckState::Waiting | CheckState::Down if searching => swapping,
-        CheckState::Waiting => checking,
-        CheckState::Down if last.is_some_and(|p| p.ok) => checking,
-        CheckState::Down => match last.and_then(|p| p.cause) {
-            Some(CheckCause::SkippedPlace) => ("Сервер переехал", "Server moved", Tone::Err),
-            Some(CheckCause::NotWarp) => ("WARP не работает", "WARP not working", Tone::Err),
-            _ => ("Нет связи", "No connection", Tone::Err),
-        },
-        CheckState::Paused if last.and_then(|p| p.cause) == Some(CheckCause::NoLink) => {
-            ("Ждёт интернета", "Waiting for internet", Tone::Off)
-        }
-        CheckState::Paused | CheckState::Off => by_state,
-    }
-}
-
 pub(crate) async fn get(State(st): State<St>) -> Result<Json<Card>, Fail> {
     require_ready(&st)?;
     let data = st.data();
@@ -135,8 +101,8 @@ pub(crate) async fn get(State(st): State<St>) -> Result<Json<Card>, Fail> {
         .filter(|t| data.is_owned(&t.id.to_string()))
         .map(|t| {
             let searching = shown.own.iter().any(|(id, on)| *on && *id == t.id.to_string());
-            let (ru, en, tone) = status(t, searching);
-            Row::new(cut(&t.name, TEXT_MAX), l10n(ru, en)).tone(tone)
+            let status = Status::of(t, searching);
+            Row::new(cut(&t.name, TEXT_MAX), status.text).tone(status.tone)
         })
         .collect();
     if rows.is_empty() {
@@ -158,4 +124,4 @@ pub(crate) async fn get(State(st): State<St>) -> Result<Json<Card>, Fail> {
 
 #[cfg(test)]
 #[path = "card_tests.rs"]
-mod tests;
+pub(crate) mod tests;
