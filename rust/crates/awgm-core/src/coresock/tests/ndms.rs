@@ -220,9 +220,14 @@ async fn coresock_egress_only_own_rows() {
     f.set_iface("Wireguard5", json!({"description": "[awgm:hello/srv-1]"}));
     f.set_iface("Wireguard6", json!({"description": "[awgm:hello/srv-2]"}));
     f.set_iface("Wireguard7", json!({"description": "[awgm:other/srv-1]"}));
-    f.get_rule("/rci/show/rc/ip/nat", Reply::Raw(include_str!("../../ndms/testdata/rc_ip_nat.json")));
-    f.get_rule("/rci/show/rc/ip/static", Reply::Raw(include_str!("../../ndms/testdata/rc_ip_static.json")));
-    f.get_rule("/rci/show/rc/ip/hotspot", Reply::Raw(include_str!("../../ndms/testdata/rc_ip_hotspot.json")));
+    let rows = [
+        ("nat", include_str!("../../ndms/testdata/rc_ip_nat.json")),
+        ("static", include_str!("../../ndms/testdata/rc_ip_static.json")),
+        ("hotspot", include_str!("../../ndms/testdata/rc_ip_hotspot.json")),
+    ];
+    for (branch, body) in rows {
+        f.get_rule(&format!("{RC}{branch}"), Reply::Raw(body));
+    }
     let c = cx_on(f, None, mods()).await;
     for (id, want) in [("Wireguard7", (403, "not_owned")), ("Wireguard9", (404, "not_found"))] {
         let (s, v) = c.call("GET", &format!("/ndms/interfaces/{id}/egress"), "hello", Value::Null).await;
@@ -236,7 +241,9 @@ async fn coresock_egress_only_own_rows() {
     assert_eq!(serde_json::to_value(none).unwrap(), json!({"nat": false, "static": []}));
     for branch in ["nat", "static", "hotspot"] {
         c.f.clear_rules();
-        c.f.get_rule(&format!("{RC}{branch}"), Reply::Body("not json"));
+        for (other, body) in rows {
+            c.f.get_rule(&format!("{RC}{other}"), if other == branch { Reply::Body("not json") } else { Reply::Raw(body) });
+        }
         let (s, v) = c.call("GET", "/ndms/interfaces/Wireguard5/egress", "hello", Value::Null).await;
         assert_eq!((s, err(&v)), (500, "internal"), "{branch}: {v}");
     }
