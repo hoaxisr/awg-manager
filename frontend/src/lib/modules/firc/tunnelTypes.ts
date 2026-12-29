@@ -86,6 +86,8 @@ export interface NodeCheck {
 	/** Для порядка, а не для возраста. */
 	at?: number;
 	why?: string;
+	code?: string;
+	arg?: string;
 }
 
 export interface TunnelNode {

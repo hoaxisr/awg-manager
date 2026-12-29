@@ -8,3 +8,6 @@ export { default as ProxyGrid } from './ProxyGrid.svelte';
 export { default as ReserveLine } from './ReserveLine.svelte';
 export type { SourceKind } from './SourceFields.svelte';
 export { default as Speed } from './Speed.svelte';
+export { default as NodesCard, type NodeItem } from './NodesCard.svelte';
+export { default as SourceDrawer } from './SourceDrawer.svelte';
+export { default as SourcesCard, type SourceRow } from './SourcesCard.svelte';

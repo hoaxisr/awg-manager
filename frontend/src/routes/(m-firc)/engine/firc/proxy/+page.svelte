@@ -134,7 +134,6 @@
 {#if measuring}
 	<NodeSpeedModal
 		tunnel={measuring}
-		title={m.tunnel_speed_title({ name: titleOf(measuring) })}
 		nodes={nodesOf(measuring)}
 		onclose={() => {
 			measuring = null;

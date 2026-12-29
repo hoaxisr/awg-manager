@@ -1,0 +1,189 @@
+<!-- Источник узлов прокси FIRC: адрес или ссылка, а у подписки — имя, заголовки, через что и как часто качать,
+отбор узлов по имени и предпросмотр того, что получится. -->
+<script lang="ts">
+	import { SourceDrawer, type SourceKind } from '$lib/components/routing/proxy';
+	import MoveButtons from '$lib/components/routing/MoveButtons.svelte';
+	import Notice from '$lib/components/routing/Notice.svelte';
+	import { Button, Dropdown, Input } from '$lib/components/ui';
+	import { m } from '$lib/i18n';
+	import { errorView } from './errors';
+	import { HEADER_PRESETS, headersOf, headersText } from './headerText';
+	import type { TargetContext } from './targets';
+	import { isLink, linesOf, sourcesOf } from './tunnelEdit';
+	import { sourceProblem } from './tunnelSources';
+	import { previewTunnel } from './tunnelsApi';
+	import type { PreviewRow, TunnelConfig, TunnelSource } from './tunnelTypes';
+	import { fetchViaOptions } from './uplinkChoice';
+
+	interface Props {
+		tunnel: TunnelConfig;
+		/** `null` — новый. */
+		index: number | null;
+		tunnels: TunnelConfig[];
+		ctx: TargetContext;
+		onedit: (change: Partial<TunnelConfig>) => void;
+		onclose: () => void;
+	}
+
+	let { tunnel, index, tunnels, ctx, onedit, onclose }: Props = $props();
+
+	// svelte-ignore state_referenced_locally
+	const saved = index === null ? null : (tunnel.sources?.[index] ?? null);
+	const sources = () => tunnel.sources ?? [];
+	const others = () => sources().filter((_, i) => i !== index);
+
+	let name = $state(saved?.name ?? '');
+	let headers = $state(headersText(saved?.headers));
+	let fetchVia = $state(saved?.fetchVia ?? '');
+	let hours = $state(String((saved?.interval ?? 21600) / 3600));
+	// svelte-ignore state_referenced_locally
+	let filter = $state(tunnel.filter ?? '');
+	// svelte-ignore state_referenced_locally
+	let filterNot = $state(tunnel.filterNot ?? '');
+	// svelte-ignore state_referenced_locally
+	let order = $state.raw(tunnel.order);
+	let touched = $state(false);
+	let preview = $state.raw<PreviewRow[] | null>(null);
+	let failed = $state.raw<unknown>(null);
+	let looking = $state(false);
+
+	const change = () => (touched = true);
+	const refusal = $derived(failed === null ? null : errorView(failed));
+
+	/** Что получится из введённого. */
+	function built(kind: SourceKind, value: string): TunnelSource[] {
+		const made = saved
+			? [{ ...saved, ...(kind === 'subscription' ? { url: value.trim() } : { link: value.trim() }) }]
+			: sourcesOf(kind, value, others());
+		if (kind !== 'subscription') return made;
+		const [first] = made;
+		const own = headersOf(headers) ?? {};
+		return [
+			{
+				...first,
+				name: name.trim() || first.name,
+				interval: /^\d+(\.\d+)?$/.test(hours.trim()) ? Math.round(Number(hours) * 3600) : (hours as unknown as number),
+				fetchVia: fetchVia || undefined,
+				headers: Object.keys(own).length ? own : undefined,
+			},
+		];
+	}
+
+	function patchOf(kind: SourceKind, value: string): Partial<TunnelConfig> {
+		const made = built(kind, value);
+		const list = index === null ? [...sources(), ...made] : sources().flatMap((s, i) => (i === index ? made : [s]));
+		return { sources: list, filter: filter.trim() || undefined, filterNot: filterNot.trim() || undefined, order };
+	}
+
+	function check(kind: SourceKind, value: string): string | null {
+		if (kind === 'links') return linesOf(value).every(isLink) ? null : m.m_firc_proxy_bad_link();
+		if (headersOf(headers) === null) return m.m_firc_headers_bad();
+		const [made] = built(kind, value);
+		return sourceProblem(made, others());
+	}
+
+	async function look(kind: SourceKind, value: string) {
+		looking = true;
+		failed = null;
+		try {
+			preview = (await previewTunnel({ ...tunnel, ...patchOf(kind, value) })).nodes;
+		} catch (e) {
+			failed = e;
+			preview = null;
+		}
+		looking = false;
+	}
+
+	function move(i: number, by: -1 | 1) {
+		const keys = preview!.map((r) => r.key);
+		[keys[i], keys[i + by]] = [keys[i + by], keys[i]];
+		preview = keys.map((k) => preview!.find((r) => r.key === k)!);
+		order = keys;
+		change();
+	}
+
+	const source = saved && {
+		kind: saved.kind === 'link' ? ('links' as const) : ('subscription' as const),
+		value: saved.url ?? saved.link ?? '',
+	};
+</script>
+
+<SourceDrawer
+	title={saved ? m.m_proxy_edit() : m.m_proxy_source_add()}
+	{source}
+	{touched}
+	{check}
+	ondone={(kind, value) => (onedit(patchOf(kind, value)), onclose())}
+	{onclose}
+>
+	{#snippet extra(kind: SourceKind, value: string)}
+		{#if kind === 'subscription'}
+			<Input label={m.m_firc_source_name()} bind:value={name} oninput={change} fullWidth />
+			<Dropdown
+				label={m.m_firc_fetch_via()}
+				value={fetchVia}
+				options={fetchViaOptions(fetchVia, tunnels.filter((t) => t.id !== tunnel.id), ctx)}
+				fullWidth
+				onchange={(v) => ((fetchVia = v), change())}
+			/>
+			<Input label={m.m_firc_source_hours()} inputmode="numeric" bind:value={hours} oninput={change} fullWidth />
+			<Input label={m.m_firc_headers()} hint={m.m_firc_headers_hint()} rows={3} spellcheck={false} bind:value={headers} oninput={change} fullWidth />
+			<div class="presets">
+				{#each HEADER_PRESETS as preset (preset.label)}
+					<Button variant="link" onclick={() => ((headers = headersText(preset.headers(Math.floor(Date.now() / 1000)))), change())}>
+						{preset.label}
+					</Button>
+				{/each}
+			</div>
+		{/if}
+		<Input label={m.m_firc_filter()} hint={m.m_firc_filter_hint()} spellcheck={false} bind:value={filter} oninput={change} fullWidth />
+		<Input label={m.m_firc_filter_not()} spellcheck={false} bind:value={filterNot} oninput={change} fullWidth />
+		<div><Button size="md" loading={looking} disabled={!value.trim()} onclick={() => void look(kind, value)}>{m.m_firc_preview()}</Button></div>
+		{#if refusal}<Notice tone="error" details={refusal.details}>{refusal.text}</Notice>{/if}
+		{#if preview}
+			<p class="kv-muted">{m.m_firc_preview_count({ count: preview.filter((r) => !r.excluded && !r.skipReason).length, total: preview.length })}</p>
+			<ol>
+				{#each preview as row, i (row.key)}
+					<li class:off={row.excluded || !!row.skipReason}>
+						<span>{row.name}{row.skipReason ? ` — ${row.skipReason}` : ''}</span>
+						<MoveButtons
+							up={m.m_firc_node_up({ name: row.name })}
+							down={m.m_firc_node_down({ name: row.name })}
+							first={i === 0}
+							last={i === preview.length - 1}
+							onmove={(by) => move(i, by)}
+						/>
+					</li>
+				{/each}
+			</ol>
+		{/if}
+	{/snippet}
+</SourceDrawer>
+
+<style>
+	.presets {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px 14px;
+	}
+
+	ol {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	li {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		padding: 4px 0;
+		border-top: 1px solid var(--color-border);
+		overflow-wrap: anywhere;
+	}
+
+	li.off span {
+		color: var(--color-text-muted);
+	}
+</style>

@@ -1,0 +1,236 @@
+<!-- «Узлы» у обоих движков: состояние, задержка, скорость, выключатель и действия с узлом. -->
+<script lang="ts" module>
+	export interface NodeItem {
+		key: string;
+		/** Код страны; `null` — не узнали. */
+		flag: string | null;
+		name: string;
+		dot: 'success' | 'warning' | 'error' | 'muted';
+		state: string;
+		/** Почему не отвечает или не используется. */
+		why?: string;
+		ms?: number;
+		mbps?: number;
+		on: boolean;
+		/** Узел, по которому идёт трафик: выключить — с вопросом. */
+		carries?: boolean;
+	}
+</script>
+
+<script lang="ts">
+	import { Button, ConfirmModal, RowMenu, RowMenuItem, StatusDot, Toggle } from '$lib/components/ui';
+	import { m } from '$lib/i18n';
+	import PageCard from '../PageCard.svelte';
+	import Latency from './Latency.svelte';
+	import NodeFlag from './NodeFlag.svelte';
+	import Speed from './Speed.svelte';
+
+	interface Props {
+		rows: NodeItem[];
+		readonly?: boolean;
+		/** Ключи узлов, у которых выключатель пишется. */
+		writing?: ReadonlySet<string>;
+		probing?: boolean;
+		/** Узлов нет — что об этом сказать. */
+		empty?: string;
+		onprobe: (key?: string) => void;
+		onmeasure: (key: string) => void;
+		ontoggle: (key: string, on: boolean) => void;
+	}
+
+	let {
+		rows,
+		readonly = false,
+		writing = new Set(),
+		probing = false,
+		empty,
+		onprobe,
+		onmeasure,
+		ontoggle,
+	}: Props = $props();
+
+	let leaving = $state.raw<NodeItem | null>(null);
+	const fastest = $derived(Math.max(0, ...rows.map((r) => r.mbps ?? 0)));
+</script>
+
+<PageCard id="nodes" title={m.m_proxy_nodes()}>
+	{#snippet actions()}
+		<Button size="md" loading={probing} disabled={!rows.length} onclick={() => onprobe()}>{m.m_proxy_probe_all()}</Button>
+	{/snippet}
+	{#if !rows.length}
+		<p class="kv-muted">{empty ?? m.m_proxy_no_nodes()}</p>
+	{:else}
+		<table class="kv-table">
+			<thead>
+				<tr>
+					<th>{m.m_proxy_node()}</th>
+					<th class="num">{m.m_proxy_latency()}</th>
+					<th class="num">{m.m_proxy_speed()}</th>
+					<th></th>
+					<th></th>
+				</tr>
+			</thead>
+			<tbody>
+				{#each rows as row (row.key)}
+					<tr class:off={!row.on} data-node={row.key}>
+						<td>
+							<div class="cell">
+								<NodeFlag code={row.flag} />
+								<span class="text">
+									<span class="name">{row.name}</span>
+									<small><StatusDot variant={row.dot} size="sm" /> {row.state}</small>
+									{#if row.why}<small class="why">{row.why}</small>{/if}
+								</span>
+							</div>
+						</td>
+						<td class="num"><Latency ms={row.ms} /></td>
+						<td class="num"><Speed mbps={row.mbps} max={fastest} /></td>
+						<td class="shut">
+							<Toggle
+								size="sm"
+								spinner="overlay"
+								controlled
+								checked={row.on}
+								loading={writing.has(row.key)}
+								disabled={readonly || writing.size > 0}
+								ariaLabel={m.m_proxy_node_toggle({ name: row.name })}
+								onchange={(on) => (!on && row.carries ? (leaving = row) : ontoggle(row.key, on))}
+							/>
+						</td>
+						<td class="shut">
+							<RowMenu ariaLabel={m.m_proxy_menu({ name: row.name })}>
+								{#snippet menu(close: () => void)}
+									<RowMenuItem {close} disabled={probing || !row.on} onclick={() => onprobe(row.key)}>{m.m_proxy_probe()}</RowMenuItem>
+									<RowMenuItem {close} disabled={!row.on} onclick={() => onmeasure(row.key)}>{m.m_proxy_measure()}</RowMenuItem>
+								{/snippet}
+							</RowMenu>
+						</td>
+					</tr>
+				{/each}
+			</tbody>
+		</table>
+	{/if}
+</PageCard>
+
+<ConfirmModal
+	open={leaving !== null}
+	title={m.m_proxy_node_off_title({ name: leaving?.name ?? '' })}
+	message={m.m_proxy_node_off_text()}
+	confirmLabel={m.m_proxy_node_off()}
+	onConfirm={() => {
+		const key = leaving!.key;
+		leaving = null;
+		ontoggle(key, false);
+	}}
+	onClose={() => (leaving = null)}
+/>
+
+<style>
+	table {
+		margin-top: 0;
+	}
+
+	th,
+	td {
+		padding-left: 0;
+		padding-right: 12px;
+	}
+
+	.cell {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+
+	.text {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.name {
+		display: block;
+	}
+
+	small {
+		display: block;
+		font-size: 13px;
+		color: var(--color-text-muted);
+	}
+
+	small.why {
+		color: var(--color-error);
+	}
+
+	tr.off .cell,
+	tr.off td.num {
+		opacity: 0.55;
+	}
+
+	.num {
+		text-align: right;
+		white-space: nowrap;
+	}
+
+	.shut {
+		width: 1%;
+		white-space: nowrap;
+	}
+
+	/* Телефон: задержка и скорость — под узлом, выключатель и меню справа. */
+	@media (max-width: 760px) {
+		thead {
+			display: none;
+		}
+
+		tr {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr) auto auto;
+			grid-template-areas:
+				'node toggle menu'
+				'ms toggle menu'
+				'speed toggle menu';
+			align-items: center;
+			column-gap: 12px;
+		}
+
+		td {
+			padding: 2px 0;
+			border: 0;
+		}
+
+		tr {
+			padding: 8px 0;
+			border-top: 1px solid var(--color-border);
+		}
+
+		td:nth-child(1) {
+			grid-area: node;
+		}
+
+		td:nth-child(2) {
+			grid-area: ms;
+			/* Под именем, а не под флагом. */
+			padding-left: 40px;
+			text-align: left;
+		}
+
+		td:nth-child(3) {
+			grid-area: speed;
+			padding-left: 40px;
+			text-align: left;
+		}
+
+		/* Не измерено — строку не занимать. */
+		td.num:has(> :global(.none)) {
+			display: none;
+		}
+
+		td:nth-child(4) {
+			grid-area: toggle;
+		}
+
+		td:nth-child(5) {
+			grid-area: menu;
+		}
+	}
+</style>

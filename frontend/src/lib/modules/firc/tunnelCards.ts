@@ -4,6 +4,7 @@ import { countryOf } from '$lib/components/routing/proxy';
 import { m } from '$lib/i18n';
 import { withoutUrls } from './errors';
 import { iconsOf } from './listIcons';
+import { whyOf } from './nodeWhy';
 import { ifaceName, type TargetContext } from './targets';
 import type { Group } from './groupTypes';
 import { missedSites } from './tunnelEdit';
@@ -98,7 +99,7 @@ export function nodesView(live: TunnelLive | undefined, preview: PreviewRow[]): 
 			: nodes
 					.filter((n) => n.state === 'down')
 					.slice(0, 2)
-					.map((n) => ({ name: n.name, why: withoutUrls(n.check?.why ?? '') || m.m_proxy_node_down() })),
+					.map((n) => ({ name: n.name, why: whyOf(n.check) ?? m.m_proxy_node_down() })),
 		problems: (live?.subscriptions ?? [])
 			.filter((s) => s.error)
 			.map((s) => m.m_proxy_sub_error({ why: withoutUrls(s.error!) })),

@@ -7,12 +7,12 @@
 	import { locale, m } from '$lib/i18n';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { errorView, withoutUrls } from './errors';
+	import { titleOf } from './tunnelCards';
 	import { NodeSpeedRun, type SpeedPhase } from './nodeSpeedRun.svelte';
 	import type { TunnelConfig } from './tunnelTypes';
 
 	interface Props {
 		tunnel: TunnelConfig;
-		title: string;
 		/** Узлы, которые можно замерить. */
 		nodes: { key: string; name: string }[];
 		/** Выбранный заранее. */
@@ -21,7 +21,7 @@
 		onclose: () => void;
 	}
 
-	let { tunnel, title, nodes, chosen, onclose }: Props = $props();
+	let { tunnel, nodes, chosen, onclose }: Props = $props();
 
 	// Окно открывают заново для каждого туннеля.
 	// svelte-ignore state_referenced_locally
@@ -50,7 +50,7 @@
 </script>
 
 <SpeedWindow
-	{title}
+	title={m.tunnel_speed_title({ name: titleOf(tunnel) })}
 	{onclose}
 	blocked={run.iperf === true ? undefined : blocked}
 	{metrics}

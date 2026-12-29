@@ -2,10 +2,12 @@
 // собирается из свежего чтения: иначе чужая потерялась бы.
 import { list as listCoreTunnels, type Tunnel as CoreTunnel } from '$lib/api/tunnels';
 import { latest } from '$lib/utils/latest';
+import { serverNow } from '$lib/utils/serverClock';
 import { FircStore } from './fircStore.svelte';
 import { listGroups, listInterfaces } from './groupsApi';
 import type { Group, Iface } from './groupTypes';
-import { clearDesync, desyncRows, previewTunnel, probeNodes, readStates, readTunnels, restartTunnel, writeTunnels } from './tunnelsApi';
+import { excludeOf, type Probed } from './nodeRows';
+import { clearDesync, desyncRows, previewTunnel, probeNodes, refreshSubscriptions, readStates, readTunnels, restartTunnel, writeTunnels } from './tunnelsApi';
 import { addedTunnel, type NewTunnel } from './tunnelEdit';
 import type { DesyncRow, PreviewRow, TunnelConfig, TunnelLive } from './tunnelTypes';
 
@@ -78,8 +80,19 @@ export class TunnelsStore extends FircStore {
 	remove = (id: string) => this.#write((all) => all.filter((t) => t.id !== id));
 	add = (tunnel: NewTunnel) => this.#write((all) => [...all, addedTunnel(all, tunnel)]);
 	restart = (id: string) => this.act('write', () => restartTunnel(id));
+	refresh = (id: string) => this.act(`refresh:${id}`, () => refreshSubscriptions(id));
+	/** Включить или выключить узел: только `exclude`, мимо черновика. */
+	exclude = (id: string, key: string, on: boolean) => this.patch(id, `node:${key}`, (t) => excludeOf(t, key, on));
 	/** Отвечает, когда проверка кончилась; без `keys` — все узлы. */
-	probe = (id: string, keys?: string[]) => this.act(`probe:${id}`, () => probeNodes(id, keys));
+	/** По id туннеля и ключу узла: что сказала проверка по просьбе. */
+	probes = $state.raw<Record<string, Record<string, Probed>>>({});
+	probe = (id: string, keys?: string[]) =>
+		this.act(`probe:${id}`, async () => {
+			const rows = await probeNodes(id, keys);
+			const after = serverNow() / 1000;
+			const added = Object.fromEntries(rows.map((r) => [r.key, { ...r, after }]));
+			this.probes = { ...this.probes, [id]: { ...this.probes[id], ...added } };
+		});
 	/** Забыть всё, чему научился обход. */
 	clear = (id: string) => this.act(`clear:${id}`, () => clearDesync(id));
 }

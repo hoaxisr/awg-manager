@@ -13,7 +13,6 @@ import NodeSpeedModal from './NodeSpeedModal.svelte';
 const show = () =>
 	render(NodeSpeedModal, {
 		tunnel: tunnel('t'),
-		title: 'T',
 		nodes: [
 			{ key: 'a', name: 'NL-1' },
 			{ key: 'b', name: 'DE-1' },
