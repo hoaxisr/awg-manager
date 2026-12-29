@@ -34,7 +34,7 @@ impl Fx {
     }
 
     pub(super) fn new_server(&self) -> record::TunnelEdit {
-        let key = forms::base64(&[7; 32]);
+        let key = awgm_proto::keys::base64(&[7; 32]);
         let mut e = peer_edit(&self.t(), |p| (p.endpoint, p.public_key) = ("other.example:443".into(), key));
         e.interface = self.new_mtu().interface;
         e

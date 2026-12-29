@@ -50,7 +50,7 @@ async fn tunnels_v6_endpoint_after_edit_from_memory_or_device() {
         }
         let calls = dns.calls.load(std::sync::atomic::Ordering::SeqCst);
         x.edit(peer_edit(&x.t(), |p| p.persistent_keepalive = Some("25".into()))).await;
-        assert_eq!(x.lines(), [format!("{WG} set nwg2 peer {} endpoint {V6_EP}", forms::base64(&PEER_KEY))], "{mem}");
+        assert_eq!(x.lines(), [format!("{WG} set nwg2 peer {} endpoint {V6_EP}", awgm_proto::keys::base64(&PEER_KEY))], "{mem}");
         assert_eq!(dns.calls.load(std::sync::atomic::Ordering::SeqCst), calls);
         assert_eq!(x.reason(), None);
     }
@@ -149,7 +149,7 @@ async fn tunnels_v6_endpoint_survives_reapply_without_dns() {
     x.go();
     x.ev(Event::Boot);
     x.sync().await;
-    assert_eq!(x.lines(), [format!("{WG} set nwg2 peer {} endpoint {V6_EP}", forms::base64(&PEER_KEY))]);
+    assert_eq!(x.lines(), [format!("{WG} set nwg2 peer {} endpoint {V6_EP}", awgm_proto::keys::base64(&PEER_KEY))]);
     assert!(matches!(x.reason(), Some(Reason::Dns(_))), "{:?}", x.reason());
 }
 

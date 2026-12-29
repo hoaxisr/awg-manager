@@ -40,6 +40,7 @@ export class EventsStore extends FircStore {
 		else this.#reading = this.#catchUp().finally(() => (this.#reading = null));
 		return this.#reading;
 	};
+	protected byPart = { journal: this.load };
 
 	async #catchUp() {
 		do {

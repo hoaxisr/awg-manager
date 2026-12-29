@@ -1,5 +1,6 @@
 //! Правка записи nativewg: различия, повторное применение, пир и перенацеливание.
 
+use awgm_proto::asc;
 use super::*;
 
 /// Которая это отправка правки.
@@ -61,7 +62,7 @@ pub(super) async fn edit_steps(
         cmds.push(own.private_key(&i.private_key));
     }
     if i.awg != oi.awg {
-        cmds.push(match conf::asc(&i.awg) {
+        cmds.push(match asc::body(&i.awg) {
             Some(p) => own.asc(p),
             None => own.no_asc(),
         });
@@ -131,7 +132,7 @@ pub(super) async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<Socket
     // Устройства нет (запись выключена) — дампа нет, снимать сети по нему нечего.
     let live = tokio::task::spawn_blocking(move || wg.peers(Family::Wireguard, &dev)).await.ok().and_then(Result::ok);
     let allowed = allowed_ips(&p.allowed_ips);
-    let ours = live.iter().flatten().find(|s| forms::base64(&s.public_key) == p.public_key);
+    let ours = live.iter().flatten().find(|s| awgm_proto::keys::base64(&s.public_key) == p.public_key);
     // `allow-ips` инкрементальное: сети пира в устройстве (их ставит NDMS), которых нет в записи, — снять
     // (приёмка задачи 17), после полного пира (как в правке).
     let nets = ours.iter().flat_map(|s| &s.allowed_ips).filter_map(|(a, n)| ndms_net(&format!("{a}/{n}")));
@@ -140,13 +141,13 @@ pub(super) async fn reapply_steps(op: &mut Op<'_>, t: &Tunnel, v6: Option<Socket
     cmds.extend(addresses(&own, t));
     cmds.push(own.mtu_mss(i.mtu));
     cmds.push(own.private_key(&i.private_key));
-    cmds.push(match conf::asc(&i.awg) {
+    cmds.push(match asc::body(&i.awg) {
         Some(a) => own.asc(a),
         None => own.no_asc(),
     });
     let dns = Dns::plan(&own, t, &mut cmds, true, Some(&Vec::new()));
     let psk = p.preshared_key.as_deref().map_or(Psk::Remove, Psk::Set);
-    cmds.push(own.peer(own::peer_full(&p.public_key, psk, None, &allowed, p.persistent_keepalive.as_deref())));
+    cmds.push(own.peer(own::peer_full(&p.public_key, psk, None, &allowed, p.persistent_keepalive.as_deref(), None)));
     cmds.extend(gone);
     let r = op.batch(&cmds, None).await;
     // И при отказе, как в правке. Пира в устройстве не было — `wg set` завёл бы его мимо NDMS.
@@ -234,7 +235,7 @@ fn peer_cmds(own: &OwnedIface, t: &Tunnel, old: &Tunnel, ep: Option<SocketAddr>)
     };
     let allowed = allowed_ips(&p.allowed_ips);
     let ka = p.persistent_keepalive.as_deref();
-    let mut cmds = vec![own.peer(own::peer_full(&p.public_key, psk, None, &allowed, ka))];
+    let mut cmds = vec![own.peer(own::peer_full(&p.public_key, psk, None, &allowed, ka, None))];
     // `allow-ips` инкрементальное: снятые правкой сети — своими командами (приёмка
     // задачи 17), после полного пира: отвергнут он — работающий пир не теряет прежние
     // сети (снятых в новом наборе нет). У нового пира снимать нечего — старый пир

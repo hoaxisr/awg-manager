@@ -1,10 +1,11 @@
 use super::*;
+use crate::sse::FRAME_MAX;
 use crate::{CONTRACT, VERSION};
 use crate::events::{DepKind, HookName};
 use crate::ndms::{AclPair, IfaceClass};
 use crate::testkit::FakeCore;
 use serde_json::json;
-use awgm_devkit::TmpDir;
+use awgm_devkit::{TmpDir, soon};
 use std::path::Path;
 
 async fn setup() -> (TmpDir, FakeCore, Core) {
@@ -21,8 +22,8 @@ fn count(fake: &FakeCore, method: &str, path: &str) -> usize {
 
 /// Начало каждого потока: `connected`, затем текущее `viewers` (MODULES.md §2).
 async fn opened(ev: &mut Events) {
-    assert!(matches!(ev.next().await, Ok(CoreEvent::Connected { .. })));
-    assert_eq!(ev.next().await, Ok(CoreEvent::Viewers { present: false }));
+    assert!(matches!(soon(ev.next()).await, Ok(CoreEvent::Connected { .. })));
+    assert_eq!(soon(ev.next()).await, Ok(CoreEvent::Viewers { present: false }));
 }
 
 /// Пример MODULES.md §1 (фикстура `tunnel.rs`) с другим `id`.
@@ -188,16 +189,16 @@ async fn events_first_is_connected_then_emitted_in_order() {
     fake.emit_raw(&format!("event: {}\ndata: {}\n\nevent: {}\ndata: {}\n\n", b.name(), b.data(), c.name(), c.data()));
     fake.emit_raw("event: viewers\ndata: {\"pre");
     fake.emit_raw("sent\":false}\n\n");
-    assert_eq!(ev.next().await, Ok(CoreEvent::Connected { core_version: VERSION.into(), instance_id: "fake".into() }));
-    assert_eq!(ev.next().await, Ok(CoreEvent::Viewers { present: false }));
-    assert_eq!(ev.next().await, Ok(a));
-    assert_eq!(ev.next().await, Ok(b));
-    assert_eq!(ev.next().await, Ok(c));
-    assert_eq!(ev.next().await, Ok(CoreEvent::Viewers { present: false }));
+    assert_eq!(soon(ev.next()).await, Ok(CoreEvent::Connected { core_version: VERSION.into(), instance_id: "fake".into() }));
+    assert_eq!(soon(ev.next()).await, Ok(CoreEvent::Viewers { present: false }));
+    assert_eq!(soon(ev.next()).await, Ok(a));
+    assert_eq!(soon(ev.next()).await, Ok(b));
+    assert_eq!(soon(ev.next()).await, Ok(c));
+    assert_eq!(soon(ev.next()).await, Ok(CoreEvent::Viewers { present: false }));
     // Разделитель `\n\n` разрезан между кусками.
     fake.emit_raw("event: viewers\ndata: {\"present\":true}\n");
     fake.emit_raw("\n");
-    assert_eq!(ev.next().await, Ok(CoreEvent::Viewers { present: true }));
+    assert_eq!(soon(ev.next()).await, Ok(CoreEvent::Viewers { present: true }));
 }
 
 // Мутация: цикл переподключений → `GET /events` больше на ≥ 2; без переподключения — первый
@@ -212,17 +213,17 @@ async fn events_reconnects_once_then_gone() {
     assert_eq!(count(&fake, "GET", "/events"), 2);
     fake.refuse_events(true);
     fake.drop_events();
-    assert_eq!(ev.next().await, Err(CoreGone));
+    assert_eq!(soon(ev.next()).await, Err(CoreGone));
     assert_eq!(count(&fake, "GET", "/events"), 3);
     // Ответ не 200 — не поток.
     fake.refuse_events(false);
     fake.rule("GET", "/events", 503, json!({"code":"unavailable","message":"m"}));
     assert!(matches!(core.events().await, Err(CoreGone)));
     // Новый поток кончился до первого события — тоже неудача, без второго захода
-    // (мутация `if false` → бесконечный цикл, тест висит).
+    // (мутация `if false` → бесконечный цикл, срок `soon` вышел).
     fake.rule("GET", "/events", 200, json!(null));
     let mut ev = core.events().await.unwrap();
-    assert_eq!(ev.next().await, Err(CoreGone));
+    assert_eq!(soon(ev.next()).await, Err(CoreGone));
     assert_eq!(count(&fake, "GET", "/events"), 6);
 }
 
@@ -263,19 +264,19 @@ async fn events_skip_comment_and_unknown() {
     fake.emit_raw("event: future.thing\ndata: {\"x\":1}\n\n");
     let v = CoreEvent::Viewers { present: true };
     fake.emit(v.clone());
-    assert_eq!(ev.next().await, Ok(v));
+    assert_eq!(soon(ev.next()).await, Ok(v));
     assert_eq!(count(&fake, "GET", "/events"), 1);
     // Незнакомое имя — молча; известное с негодным телом — `W` с именем, событие пропущено.
     assert_eq!(crate::log::take_lines(), Vec::<String>::new());
     fake.emit_raw("event: viewers\ndata: {\"present\":1}\n\n");
     fake.emit(CoreEvent::Viewers { present: false });
-    assert_eq!(ev.next().await, Ok(CoreEvent::Viewers { present: false }));
+    assert_eq!(soon(ev.next()).await, Ok(CoreEvent::Viewers { present: false }));
     let lines = crate::log::take_lines();
     assert!(matches!(lines.as_slice(), [l] if l.starts_with("W ") && l.contains("viewers")), "{lines:?}");
 }
 
 // Кадр длиннее предела без разделителя — обрыв: одно переподключение, новый `connected`.
-// Мутация: снять проверку предела → `next()` ждёт конца кадра вечно (тест висит).
+// Мутация: снять проверку предела → конца кадра нет, срок `soon` вышел, красный.
 #[tokio::test]
 async fn events_oversized_frame_is_broken_stream() {
     let (_s, fake, core) = setup().await;
@@ -298,7 +299,7 @@ async fn events_many_small_frames_in_one_chunk_not_oversized() {
     let n = FRAME_MAX / frame.len() + 2;
     fake.emit_raw(&frame.repeat(n));
     for _ in 0..n {
-        assert_eq!(ev.next().await, Ok(e.clone()));
+        assert_eq!(soon(ev.next()).await, Ok(e.clone()));
     }
     assert_eq!(count(&fake, "GET", "/events"), 1);
 }

@@ -193,7 +193,7 @@ async fn rci_write_logs_paths_bools_no_secrets() {
             "I ndms: POST interface.wireguard.import",
         ]
     );
-    let b64 = forms::base64(conf);
+    let b64 = awgm_proto::keys::base64(conf);
     for l in &all {
         assert!(!l.contains("SECRET") && !l.contains(&b64) && !l.contains("s.conf"), "{l}");
     }
