@@ -763,10 +763,10 @@ describe('shoes page', () => {
 	});
 
 	// Мутация: плашка только об отказе туннелей → красный.
-	it('a failed list of proxies is told the same way and can be retried', async () => {
+	it('a failed list of proxies is named and can be retried', async () => {
 		listProxies.mockRejectedValue(new TypeError('Failed to fetch'));
 		await open();
-		expect(screen.getByRole('alert')).toHaveTextContent('Список туннелей не получен');
+		expect(screen.getByRole('alert')).toHaveTextContent('Список прокси не получен');
 		listProxies.mockResolvedValue([]);
 		await press('Повторить');
 		expect(screen.queryByRole('alert')).toBeNull();

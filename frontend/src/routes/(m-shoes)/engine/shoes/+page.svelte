@@ -171,7 +171,7 @@
 			{/if}
 			{#if shoes.tunnelsError ?? shoes.proxies.error}
 				<LoadError
-					title={m.m_shoes_load_tunnels()}
+					title={shoes.tunnelsError ? m.m_shoes_load_tunnels() : m.m_shoes_load_proxies()}
 					error={shoes.tunnelsError ?? shoes.proxies.error}
 					onretry={() => Promise.all([shoes.loadTunnels(), shoes.proxies.load()])}
 				/>

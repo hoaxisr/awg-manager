@@ -990,6 +990,7 @@
 	"m_shoes_load_state": "Could not get the state of routing",
 	"m_shoes_load_model": "Could not get the routing settings",
 	"m_shoes_load_tunnels": "Could not get the list of tunnels",
+	"m_shoes_load_proxies": "Could not get the list of proxies",
 	"m_shoes_rule_title": "Rule",
 	"m_shoes_rule_desc": "One field is enough. Any match counts.",
 	"m_shoes_rule_sites": "Sites",
