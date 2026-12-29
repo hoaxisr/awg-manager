@@ -2462,7 +2462,7 @@
 	"m_firc_jr_all_devices": "Все устройства",
 	"m_firc_jr_device": "Устройство",
 	"m_firc_jr_find_site": "Найти сайт",
-	"m_firc_jr_find_query": "Сайт, устройство, группа",
+	"m_firc_jr_find_query": "Сайт или группа",
 	"m_firc_jr_find_event": "Текст или туннель",
 	"m_firc_jr_stats_load": "Не удалось прочитать запросы сайтов",
 	"m_firc_jr_stats_off": "Подсчёт запросов выключен. Включается он здесь:",

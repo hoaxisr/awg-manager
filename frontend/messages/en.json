@@ -2398,7 +2398,7 @@
 	"m_firc_jr_all_devices": "All devices",
 	"m_firc_jr_device": "Device",
 	"m_firc_jr_find_site": "Find a site",
-	"m_firc_jr_find_query": "Site, device, group",
+	"m_firc_jr_find_query": "Site or group",
 	"m_firc_jr_find_event": "Text or tunnel",
 	"m_firc_jr_stats_load": "Could not read the site requests",
 	"m_firc_jr_stats_off": "Request counting is off. Turn it on here:",

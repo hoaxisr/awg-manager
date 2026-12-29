@@ -166,6 +166,14 @@
 		white-space: nowrap;
 	}
 
+	/* Длинное имя сайта не отнимает место у остальных колонок. */
+	@media (min-width: 761px) {
+		.nm {
+			width: 32%;
+			overflow-wrap: anywhere;
+		}
+	}
+
 	@media (max-width: 760px) {
 		.sites tr {
 			grid-template: 'nm num act' auto 'to to act' auto / minmax(0, 1fr) auto auto;
