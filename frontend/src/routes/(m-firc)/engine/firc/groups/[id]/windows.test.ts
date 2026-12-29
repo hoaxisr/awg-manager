@@ -1,19 +1,13 @@
 // Окна на странице группы: всё правит черновик.
 import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
 import { flush, rule } from '$lib/modules/firc/fixtures.test-helper';
 import { button, card, choose, groupPage, h, listMenu, press, save } from '$lib/modules/firc/groupPage.test-helper';
-import Page from './+page.svelte';
 
-vi.mock('$lib/modules/firc/api', async (orig) => (await import('$lib/modules/firc/groupPage.test-helper')).apiMock(orig));
-vi.mock('$lib/api/tunnels', async () => (await import('$lib/modules/firc/groupPage.test-helper')).tunnelsMock);
-vi.mock('$app/navigation', async () => (await import('$lib/modules/firc/groupPage.test-helper')).navigationMock);
-vi.mock('$app/stores', async () => (await import('$lib/modules/firc/groupPage.test-helper')).storesMock());
-
-const { open } = groupPage(Page);
+const { open } = groupPage();
 
 describe('окна страницы группы FIRC', () => {
 	it('edits a rule in its window', async () => {

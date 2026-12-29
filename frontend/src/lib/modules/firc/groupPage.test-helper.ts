@@ -1,13 +1,13 @@
 // Обвязка тестов страницы группы: подменены только запросы, `fircd` держит одну правду — `h.server`.
-// `vi.mock` поднимается лишь в самом тесте, поэтому здесь только замены, а не вызовы.
+// Подмены стоят здесь: тест берёт отсюда всё, и страницу эта обвязка тянет уже под ними.
 import { fireEvent, cleanup, render, screen, within } from '@testing-library/svelte';
-import type { Component } from 'svelte';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { m } from '$lib/i18n';
+import Page from '../../../routes/(m-firc)/engine/firc/groups/[id]/+page.svelte';
 import { catalog, fircStatus, flush, group, list, rule, settingsRes } from './fixtures.test-helper';
 import type { Group } from './groupTypes';
 
-export const h = {
+const mocks = vi.hoisted(() => ({
 	status: vi.fn(),
 	get: vi.fn(),
 	post: vi.fn(),
@@ -17,20 +17,21 @@ export const h = {
 	goto: vi.fn(),
 	close: vi.fn(),
 	leave: null as null | ((nav: unknown) => void),
-	server: [] as Group[],
-};
+	server: [] as unknown[],
+}));
+export const h = mocks as Omit<typeof mocks, 'server'> & { server: Group[] };
 
-export const apiMock = async (orig: () => Promise<unknown>) => ({
-	...((await orig()) as typeof import('./api')),
-	getStatus: h.status,
-	v1: { get: h.get, post: h.post, put: h.put, patch: h.patch, sse: h.sse },
-});
-export const tunnelsMock = { list: async () => [{ name: 'Нидерланды', link: { kernel: 'nwg0', ndms: 'Wireguard0' } }] };
-export const navigationMock = { goto: h.goto, beforeNavigate: (fn: (nav: unknown) => void) => (h.leave = fn), afterNavigate: vi.fn() };
-export const storesMock = async () => {
+vi.mock('$lib/modules/firc/api', async (orig) => ({
+	...(await orig<typeof import('./api')>()),
+	getStatus: mocks.status,
+	v1: { get: mocks.get, post: mocks.post, put: mocks.put, patch: mocks.patch, sse: mocks.sse },
+}));
+vi.mock('$lib/api/tunnels', () => ({ list: async () => [{ name: 'Нидерланды', link: { kernel: 'nwg0', ndms: 'Wireguard0' } }] }));
+vi.mock('$app/navigation', () => ({ goto: mocks.goto, beforeNavigate: (fn: (nav: unknown) => void) => (mocks.leave = fn), afterNavigate: vi.fn() }));
+vi.mock('$app/stores', async () => {
 	const { writable } = await import('svelte/store');
 	return { page: writable({ url: new URL('http://localhost/engine/firc/groups/a'), params: { id: 'a' } }) };
-};
+});
 
 export const mine = () => h.server.find((g) => g.id === 'a')!;
 export const video = (over: Partial<Group> = {}) =>
@@ -66,8 +67,8 @@ export const choose = async (field: string, option: string, root: HTMLElement = 
 export const card = (title: string) => screen.getByRole('region', { name: title });
 export const save = () => press(button(m.common_save()));
 
-/** Зовётся из теста со своей страницей: статический импорт отсюда обогнал бы замены. */
-export function groupPage(Page: Component) {
+/** Зовётся в начале файла теста: сброс подмен и два способа открыть страницу. */
+export function groupPage() {
 	beforeEach(() => {
 		h.close = vi.fn();
 		h.sse.mockReturnValue(h.close);

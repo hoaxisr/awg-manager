@@ -7,14 +7,8 @@ import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import { fircStatus, flush, group, list, rule } from '$lib/modules/firc/fixtures.test-helper';
 import { button, card, choose, groupPage, h, listMenu, menu, mine, press, save, video } from '$lib/modules/firc/groupPage.test-helper';
-import Page from './+page.svelte';
 
-vi.mock('$lib/modules/firc/api', async (orig) => (await import('$lib/modules/firc/groupPage.test-helper')).apiMock(orig));
-vi.mock('$lib/api/tunnels', async () => (await import('$lib/modules/firc/groupPage.test-helper')).tunnelsMock);
-vi.mock('$app/navigation', async () => (await import('$lib/modules/firc/groupPage.test-helper')).navigationMock);
-vi.mock('$app/stores', async () => (await import('$lib/modules/firc/groupPage.test-helper')).storesMock());
-
-const { open, show } = groupPage(Page);
+const { open, show } = groupPage();
 
 describe('страница группы FIRC', () => {
 	it('shows what the group does', async () => {
