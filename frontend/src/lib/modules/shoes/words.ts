@@ -4,6 +4,7 @@ import { formatMs } from '$lib/utils/format';
 import type { CoreTunnel, Group, Model, ShoesState } from './api';
 import type { DropdownOption, StatusDotVariant } from '$lib/components/ui';
 import type { Parsed, Place, ProblemKind } from './model';
+import { proxyOf } from './model';
 import { titleOf, tunnelIds, tunnelName, tunnelUse, type TunnelUse } from './view';
 
 const LABELS: Partial<Record<TunnelUse, (x: { name: string }) => string>> = {
@@ -11,6 +12,7 @@ const LABELS: Partial<Record<TunnelUse, (x: { name: string }) => string>> = {
 	stopped: m.m_shoes_target_stopped,
 	failed: m.m_shoes_target_failed,
 	deleted: m.m_shoes_target_deleted,
+	off: m.m_shoes_target_off,
 };
 
 /** Задержка по замеру движка; пусто — замера нет. */
@@ -24,6 +26,14 @@ export const USE_NOTES: Partial<Record<TunnelUse, () => string>> = {
 	deleted: m.m_shoes_tunnel_deleted,
 };
 
+/** То же о прокси: он бывает только выключен или удалён. */
+const PROXY_NOTES: Partial<Record<TunnelUse, () => string>> = {
+	off: m.m_shoes_proxy_off,
+	deleted: m.m_shoes_proxy_deleted,
+};
+
+export const useNote = (use: TunnelUse, id: string) => (proxyOf(id) === null ? USE_NOTES : PROXY_NOTES)[use]?.();
+
 /** Точка у туннеля; о неизвестном её нет. */
 export const USE_DOTS: Partial<Record<TunnelUse, StatusDotVariant>> = {
 	ok: 'success',
@@ -31,6 +41,7 @@ export const USE_DOTS: Partial<Record<TunnelUse, StatusDotVariant>> = {
 	stopped: 'error',
 	failed: 'error',
 	deleted: 'error',
+	off: 'muted',
 };
 
 /** Туннель в выборе: имя, а у неработающего — и почему. */
@@ -61,6 +72,16 @@ export function intervalText(interval: string | null): string {
 /** «правила 1, 3»: номера строк черновика, с единицы. */
 export function rulesText(rows: number[]): string {
 	return m.m_shoes_rules_numbered({ count: rows.length, rules: rows.map((i) => i + 1).join(', ') });
+}
+
+/** Где используют группу или прокси: «правила 1, 3, «Быстрые», «Всё остальное»». */
+export function placesText(model: Model, used: { rules: number[]; groups?: string[]; fallback: boolean }): string {
+	const quoted = (name: string) => m.m_shoes_quoted({ name });
+	return [
+		...(used.rules.length > 0 ? [rulesText(used.rules)] : []),
+		...(used.groups ?? []).map((tag) => quoted(titleOf(model.groups.find((g) => g.tag === tag) ?? { tag }))),
+		...(used.fallback ? [quoted(m.m_shoes_rule_rest())] : []),
+	].join(', ');
 }
 
 /** Место в черновике: «Правило 2», «Список «Реклама»»; пусто — места нет. */
@@ -98,7 +119,8 @@ export function fieldErrors(errors: Parsed['errors'], line: (e: Parsed['errors']
 export function viaOptions(model: Model, s: ShoesState | null, tunnels: CoreTunnel[] | null, via: string | null): DropdownOption[] {
 	return [
 		{ value: '', label: m.m_shoes_target_direct() },
-		...tunnelIds(model, tunnels, via ? [via] : []).map((id) => ({
+		// Список через прокси не скачивается.
+		...tunnelIds(model, tunnels, via ? [via] : []).filter((id) => proxyOf(id) === null).map((id) => ({
 			value: id,
 			label: tunnelLabel(id, s, tunnels),
 			group: m.m_shoes_target_tunnels(),

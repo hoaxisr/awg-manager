@@ -1,29 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import type { RuleSet } from './api';
-import { addFromCatalog, addSets, CATALOG } from './catalog';
+import { setById } from '$lib/components/routing/sets/sets';
+import { addFromCatalog, addSets } from './catalog';
 import { model, rule } from './fixtures.test-helper';
 import { draftOf } from './model';
 
 const TO = { tunnel: 't-1' };
-const of = (id: string) => CATALOG.find((x) => x.id === id)!;
+const of = (id: string) => setById(id)!;
 const list = (tag: string, url: string): RuleSet => ({ tag, title: 'Мой', url, format: 'srs', updateInterval: '7d', via: 't-9' });
 
 describe('shoes ready sets', () => {
-	it('every catalog id is a valid tag and every url is https and unique', () => {
-		expect(CATALOG).toHaveLength(78);
-		for (const { id, url } of CATALOG) {
-			expect(id).toMatch(/^[A-Za-z0-9_-]{1,32}$/);
-			expect(url).toMatch(/^https:\/\/\S+\.srs$/);
-		}
-		expect(new Set(CATALOG.map((x) => x.id)).size).toBe(78);
-		expect(new Set(CATALOG.map((x) => x.url)).size).toBe(78);
-	});
-
-	it('a composite names only sets that are here; the subnets that need a route each are not', () => {
-		const covers = CATALOG.flatMap((x) => x.covers ?? []);
-		expect(covers.length).toBeGreaterThan(0);
-		expect(covers.filter((id) => !of(id))).toEqual([]);
-		expect(of('rknasnblock')).toBeUndefined();
+	it('the same set under another address of its source is that set', () => {
+		const own = list('mine', 'https://raw.githubusercontent.com/hoaxisr/rulesets/master/srs/youtube.srs');
+		const next = addFromCatalog(draftOf(model({ ruleSets: [own] })), ['youtube'], TO, null);
+		expect(next.model.ruleSets).toEqual([own]);
+		expect(next.model.rules).toEqual([rule({ ruleSets: ['mine'], target: TO })]);
+		// Чужой адрес с тем же именем файла — не он.
+		const foreign = list('other', 'https://e.example/srs/youtube.srs');
+		expect(addFromCatalog(draftOf(model({ ruleSets: [foreign] })), ['youtube'], TO, null).model.ruleSets).toHaveLength(2);
 	});
 
 	it('lists are titled and one rule with them goes to the end', () => {

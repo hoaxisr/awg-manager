@@ -76,6 +76,13 @@ export function tunnelOptions(ctx: TargetContext, chosen: string[]): DropdownOpt
 	];
 }
 
+/** Куда направить группу, не открывая её: один туннель или то, чему больше ничего не нужно. */
+export const simpleTargets = (ctx: TargetContext): DropdownOption[] => [
+	...tunnelOptions(ctx, []),
+	{ value: 'block', label: m.m_firc_target_block(), group: m.m_firc_target_no_tunnel() },
+	{ value: 'blackhole', label: m.m_firc_target_blackhole(), group: m.m_firc_target_no_tunnel() },
+];
+
 export interface TunnelLine {
 	id: string;
 	title: string;

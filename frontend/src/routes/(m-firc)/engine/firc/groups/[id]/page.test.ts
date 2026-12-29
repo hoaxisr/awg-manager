@@ -1,103 +1,14 @@
-// Страница группы целиком: подменены только запросы, `fircd` держит одну правду — `server`.
+// Страница группы целиком; окна — в `windows.test.ts`.
 import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
-import { fircStatus, flush, group, list, rule, settingsRes } from '$lib/modules/firc/fixtures.test-helper';
-import type { Group } from '$lib/modules/firc/groupTypes';
+import { fircStatus, flush, group, list, rule } from '$lib/modules/firc/fixtures.test-helper';
+import { button, card, choose, groupPage, h, listMenu, menu, mine, press, save, video } from '$lib/modules/firc/groupPage.test-helper';
 
-const h = vi.hoisted(() => ({
-	status: vi.fn(),
-	get: vi.fn(),
-	post: vi.fn(),
-	put: vi.fn(),
-	patch: vi.fn(),
-	sse: vi.fn(),
-	goto: vi.fn(),
-	leave: null as null | ((nav: unknown) => void),
-}));
-vi.mock('$lib/modules/firc/api', async (orig) => ({
-	...(await orig<typeof import('$lib/modules/firc/api')>()),
-	getStatus: h.status,
-	v1: { get: h.get, post: h.post, put: h.put, patch: h.patch, sse: h.sse },
-}));
-vi.mock('$lib/api/tunnels', () => ({ list: async () => [{ name: 'Нидерланды', link: { kernel: 'nwg0', ndms: 'Wireguard0' } }] }));
-vi.mock('$app/navigation', () => ({ goto: h.goto, beforeNavigate: (fn: (nav: unknown) => void) => (h.leave = fn), afterNavigate: vi.fn() }));
-vi.mock('$app/stores', async () => {
-	const { writable } = await import('svelte/store');
-	return { page: writable({ url: new URL('http://localhost/engine/firc/groups/a'), params: { id: 'a' } }) };
-});
-
-import Page from './+page.svelte';
-
-let server: Group[];
-let close: ReturnType<typeof vi.fn>;
-const mine = () => server.find((g) => g.id === 'a')!;
-const video = (over: Partial<Group> = {}) =>
-	group('a', {
-		name: 'Видео',
-		icon: 'video',
-		interface: ['nwg0', 'nwg1'],
-		active: 'nwg0',
-		rules: [rule('ytimg.com'), rule('10.0.0.0/8', { type: 'subnet' })],
-		lists: [list('l1', { url: 'https://x.example/geosite-youtube.srs', rulesTotal: 178 })],
-		check: 'https://x.example/',
-		interfaces: [
-			{ name: 'nwg0', state: 'alive', since: 1, check: 'opens' },
-			{ name: 'nwg1', state: 'alive', since: 1, check: 'unknown' },
-		],
-		...over,
-	});
-
-async function open(over: Partial<Group> = {}, status = fircStatus()) {
-	server = [video(over)];
-	h.status.mockResolvedValue(status);
-	render(Page);
-	await flush();
-}
-const button = (name: string) => screen.queryByRole('button', { name });
-const press = async (el: Element | null) => {
-	await fireEvent.click(el!);
-	await flush();
-};
-const menu = async (name: string) => {
-	await press(button(name));
-	return (item: string) => screen.queryByRole('menuitem', { name: item });
-};
-const listMenu = () => menu(m.m_firc_list_actions({ name: 'YouTube' }));
-const choose = async (field: string, option: string, root: HTMLElement = document.body) => {
-	await press(within(root).getByLabelText(field));
-	await press(screen.getByRole('option', { name: new RegExp(`^${option}`) }));
-};
-const card = (title: string) => screen.getByRole('region', { name: title });
-const save = () => press(button(m.common_save()));
-
-beforeEach(() => {
-	close = vi.fn();
-	h.sse.mockReturnValue(close);
-	h.get.mockImplementation(async (path: string) => {
-		if (path.startsWith('/groups/a/lists/l1/rules')) return { total: 1, matched: 1, rules: [{ id: 'q', type: 'namespace', rule: 'youtu.be', enable: true }] };
-		if (path === '/groups/a/rules/ytimg.com') return mine().rules![0];
-		if (path.startsWith('/groups')) return { groups: server };
-		if (path === '/system/hosts') return { hosts: [{ name: 'Телевизор', ip: '10.0.0.2', mac: '', active: true }], peers: [] };
-		if (path === '/system/settings') return settingsRes({ 'app.check.serviceInterval': 300 });
-		return { interfaces: [{ id: 'nwg0', role: 'tunnel' }, { id: 'nwg1', role: 'tunnel' }, { id: 'nwg2', role: 'tunnel' }], tunnels: [], policies: [], strategies: [] };
-	});
-	h.put.mockImplementation(async (path: string, body: Partial<Group>) => {
-		if (path.startsWith('/groups/a?')) server = server.map((g) => (g.id === 'a' ? { ...g, ...body } : g));
-	});
-	h.post.mockImplementation(async (path: string, body: Group) => {
-		if (path.endsWith('/sync')) server = [{ ...mine(), lists: mine().lists!.map((l) => ({ ...l, sync: { state: 'queued' as const } })) }];
-		else if (path.startsWith('/groups?')) server = [...server, { ...body, id: 'copy' }];
-		return server.at(-1);
-	});
-});
-afterEach(() => {
-	cleanup();
-	vi.resetAllMocks();
-});
+const { open, show } = groupPage();
 
 describe('страница группы FIRC', () => {
 	it('shows what the group does', async () => {
@@ -107,8 +18,8 @@ describe('страница группы FIRC', () => {
 		expect(within(card(m.m_firc_card_target())).getByText('AmneziaWG. Работает')).toBeInTheDocument();
 		expect(card(m.audience_title())).toHaveTextContent('Телевизор');
 		expect(card(m.m_firc_card_check())).toHaveTextContent('Проверяется каждые 5 минут');
-		// Чистая группа: сохранять нечего; окон ещё нет — нет и их кнопок.
-		for (const name of [m.common_save(), m.m_firc_list_add(), m.common_add(), m.common_edit(), m.m_firc_name_icon()]) expect(button(name)).toBeNull();
+		// Чистая группа: сохранять нечего.
+		expect(button(m.common_save())).toBeNull();
 	});
 
 	it('writes only the edited part and is clean again', async () => {
@@ -122,7 +33,7 @@ describe('страница группы FIRC', () => {
 	// Мутации: оставить у просмотра хоть одну правку; спрятать правила списка.
 	it('view only: everything is seen, nothing is changed', async () => {
 		await open({}, fircStatus({ owner: 'user', running: false }));
-		for (const name of [m.common_save(), m.m_firc_group_actions(), m.m_firc_list_actions({ name: 'YouTube' }), m.m_firc_rule_actions({ rule: 'ytimg.com' }), m.m_firc_tunnel_add(), 'ytimg.com'])
+		for (const name of [m.common_save(), m.m_firc_list_add(), m.common_add(), m.common_edit(), m.m_firc_name_icon(), m.m_firc_group_actions(), m.m_firc_list_actions({ name: 'YouTube' }), m.m_firc_rule_actions({ rule: 'ytimg.com' }), m.m_firc_tunnel_add(), 'ytimg.com'])
 			expect(button(name)).toBeNull();
 		for (const box of screen.getAllByRole('checkbox')) expect(box).toBeDisabled();
 		for (const field of [m.m_firc_target_kind(), m.m_firc_dns_mode(), m.m_firc_check_url()]) expect(screen.getByLabelText(field)).toBeDisabled();
@@ -167,7 +78,7 @@ describe('страница группы FIRC', () => {
 	it('a foreign edit of the same field: take it or write over', async () => {
 		await open();
 		await press(screen.getByRole('checkbox', { name: m.m_firc_dns_fallback() }));
-		server = [video({ resolve: { tunnel: false, server: '', fallback: true } })];
+		h.server = [video({ resolve: { tunnel: false, server: '', fallback: true } })];
 		await save();
 		expect(h.put).not.toHaveBeenCalled();
 		expect(screen.getByText(m.edit_conflict())).toBeInTheDocument();
@@ -177,7 +88,7 @@ describe('страница группы FIRC', () => {
 		expect(screen.getByLabelText(m.m_firc_dns_mode())).toHaveTextContent(m.m_firc_dns_off());
 
 		await choose(m.m_firc_dns_mode(), m.m_firc_dns_auto());
-		server = [video({ resolve: { tunnel: true, server: '9.9.9.9', fallback: true } })];
+		h.server = [video({ resolve: { tunnel: true, server: '9.9.9.9', fallback: true } })];
 		await save();
 		expect(h.put).not.toHaveBeenCalled();
 		await press(button(m.edit_conflict_force()));
@@ -224,11 +135,11 @@ describe('страница группы FIRC', () => {
 		on('progress', { list: { ...mine().lists![0], sync: { state: 'fetching', progress: { stage: 'fetch', bytes: 1, total: 4 } } } });
 		await flush();
 		expect(card(m.m_firc_card_lists())).toHaveTextContent('Скачивается: 25%');
-		expect(close).not.toHaveBeenCalled();
+		expect(h.close).not.toHaveBeenCalled();
 		on('done', { list: { ...mine().lists![0], rulesTotal: 180, sync: { state: 'idle' } } });
 		await flush();
 		expect(card(m.m_firc_card_lists())).toHaveTextContent('180 правил');
-		expect(close).toHaveBeenCalled();
+		expect(h.close).toHaveBeenCalled();
 		expect(h.sse).toHaveBeenCalledOnce();
 	});
 
@@ -236,7 +147,7 @@ describe('страница группы FIRC', () => {
 		await open({ lists: [list('l1', { sync: { state: 'fetching' } })] });
 		expect(h.sse).toHaveBeenCalledOnce();
 		cleanup();
-		expect(close).toHaveBeenCalledOnce();
+		expect(h.close).toHaveBeenCalledOnce();
 	});
 
 	it('a rule inside a list is switched at once', async () => {
@@ -248,23 +159,11 @@ describe('страница группы FIRC', () => {
 		expect(screen.getByRole('checkbox', { name: m.m_firc_rule_toggle({ rule: 'youtu.be' }) })).not.toBeChecked();
 	});
 
-	it('edits a rule in its window', async () => {
-		await open();
-		await press(button('10.0.0.0/8'));
-		await choose(m.m_firc_rule_proto(), 'TCP');
-		await fireEvent.input(screen.getByLabelText(m.m_firc_rule_ports()), { target: { value: '443, 80' } });
-		await press(button(m.common_done()));
-		expect(card(m.m_firc_card_rules())).toHaveTextContent('Адреса, TCP 443,80');
-		await save();
-		expect(h.put.mock.calls[0][1].rules[1]).toEqual({ id: '10.0.0.0/8', type: 'subnet', rule: '10.0.0.0/8', enable: true, proto: 'tcp', ports: '443,80' });
-	});
-
 	it('says which group above already has the rule', async () => {
 		await open();
 		cleanup();
-		server = [group('up', { name: 'Верхняя', rules: [rule('ytimg.com', { id: 'u' })] }), video()];
-		render(Page);
-		await flush();
+		h.server = [group('up', { name: 'Верхняя', rules: [rule('ytimg.com', { id: 'u' })] }), video()];
+		await show();
 		expect(card(m.m_firc_card_rules())).toHaveTextContent(m.m_firc_overlap_group({ name: 'Верхняя' }));
 	});
 
@@ -308,9 +207,8 @@ describe('страница группы FIRC', () => {
 	it('a deleted group and routing off', async () => {
 		await open();
 		cleanup();
-		server = [];
-		render(Page);
-		await flush();
+		h.server = [];
+		await show();
 		expect(screen.getByText(m.m_firc_group_missing())).toBeInTheDocument();
 		cleanup();
 		h.get.mockClear();

@@ -1,6 +1,7 @@
 //! Контракт модуля AWG Manager 3.0 (`rust/MODULES.md`): имена, коды, окружение, манифест,
 //! типы провода между ядром и модулями.
 
+pub mod asc;
 #[cfg(feature = "start")]
 pub mod body;
 pub mod card;
@@ -19,6 +20,7 @@ pub mod flock;
 pub mod hop;
 #[cfg(feature = "start")]
 pub mod invalidate;
+pub mod keys;
 mod lenient;
 pub mod log;
 pub mod manifest;
@@ -26,6 +28,7 @@ pub mod manifest;
 pub mod module;
 pub mod name;
 pub mod ndms;
+pub mod ndns;
 pub mod package;
 pub mod ports;
 pub mod publications;
@@ -33,6 +36,7 @@ pub mod publications;
 pub mod routes;
 #[cfg(feature = "start")]
 pub mod spawn;
+pub mod sse;
 #[cfg(feature = "start")]
 pub mod start;
 #[cfg(feature = "testkit")]

@@ -14,7 +14,7 @@ pub(super) fn group_name(tag: &str) -> String {
     format!("{GROUP_PREFIX}{tag}")
 }
 
-pub(super) fn proxy_name(id: &str) -> String {
+pub(crate) fn proxy_name(id: &str) -> String {
     format!("{PROXY_PREFIX}{id}")
 }
 

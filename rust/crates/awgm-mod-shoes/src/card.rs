@@ -1,5 +1,5 @@
-//! The card of the overview (MODULES.md §6): the state of routing, the rules and
-//! the server each group uses.
+//! The card of the overview (MODULES.md §6): the state of routing, the rules,
+//! the proxies and the server each group uses.
 
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use axum::extract::State;
 use axum::response::Json;
 
 use crate::api::{NodesOut, St, read_nodes, right};
-use crate::data::Model;
+use crate::data::{Model, ProxyModel};
 use crate::manager::{CHANGED, Snapshot, lock};
 
 pub const CARD: &str = "shoes.card";
@@ -63,28 +63,37 @@ const NAME_SHOWN: usize = TEXT_MAX - 16;
 pub(crate) async fn get(State(st): State<St>) -> Result<Json<Card>, Fail> {
     let right = right(&st).await?;
     let snapshot = lock(&st.shared).snapshot.clone();
-    let model = st.store.get().model.clone();
+    let data = st.store.get().clone();
+    let (model, proxies) = (&data.model, &data.proxies);
     let mut found = None;
-    if right.held && snapshot.ready && !model.groups.is_empty() {
+    if right.held && snapshot.ready && !(model.groups.is_empty() && proxies.is_empty()) {
         match tokio::time::timeout(NODES_BUDGET, read_nodes(st, NODES_BUDGET)).await {
             Ok(Ok(nodes)) => found = Some(nodes),
             Ok(Err(e)) => log::warn(format_args!("the groups of the card were not read: {e:?}")),
             Err(_) => log::warn("the groups of the card were not read in time"),
         }
     }
-    let rows = rows(right.held, right.lock.is_some(), &snapshot, &model, found);
+    let rows = rows(right.held, right.lock.is_some(), &snapshot, model, proxies, found);
     Ok(Json(Card { rows }))
 }
 
-fn rows(held: bool, locked: bool, s: &Snapshot, model: &Model, found: Option<NodesOut>) -> Vec<Row> {
+fn rows(
+    held: bool,
+    locked: bool,
+    s: &Snapshot,
+    model: &Model,
+    proxies: &[ProxyModel],
+    found: Option<NodesOut>,
+) -> Vec<Row> {
     let (word, tone) = status(held, locked, s);
     let mut rows = vec![Row::new(l10n("Состояние", "Status"), word).tone(tone)];
     if held {
         rows.push(Row::new(l10n("Правил", "Rules"), model.rules.len().to_string()));
+        let mut more = self::proxies::rows(proxies, model, found.as_ref());
         if let Some(found) = found {
-            let groups = groups(found, model, s);
-            rows.extend(fit(groups, ROWS_MAX - rows.len()));
+            more.extend(groups(found, model, s));
         }
+        rows.extend(fit(more, ROWS_MAX - rows.len()));
     }
     rows
 }
@@ -123,14 +132,21 @@ fn groups(found: NodesOut, model: &Model, s: &Snapshot) -> Vec<Row> {
                     (tunnel.and_then(|t| t.name.clone()).unwrap_or(now), delay)
                 }
             };
-            let name = cut(&name, NAME_SHOWN);
-            match delay {
-                Some(ms) => Row::new(label, l10n(format!("{name}, {ms} мс"), format!("{name}, {ms} ms"))),
-                None => Row::new(label, name),
-            }
+            served(label, &name, delay)
         })
         .collect()
 }
+
+/// A server in use, with its delay where one is known.
+fn served(label: awgm_proto::manifest::L10n, name: &str, delay: Option<u16>) -> Row {
+    let name = cut(name, NAME_SHOWN);
+    match delay {
+        Some(ms) => Row::new(label, l10n(format!("{name}, {ms} мс"), format!("{name}, {ms} ms"))),
+        None => Row::new(label, name),
+    }
+}
+
+mod proxies;
 
 #[cfg(test)]
 #[path = "card_rows_tests.rs"]

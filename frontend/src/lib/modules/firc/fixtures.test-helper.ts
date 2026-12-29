@@ -2,7 +2,7 @@ import { tick } from 'svelte';
 import { beforeEach, vi, type Mock } from 'vitest';
 import type { FircStatus } from './api';
 import type { AutolistState, Candidate } from './autolistApi';
-import type { Group, GroupList, Iface, Rule } from './groupTypes';
+import type { Catalog, Group, GroupList, Iface, Rule } from './groupTypes';
 import type { SettingsRes } from './settingsApi';
 
 /** Дать отработать ответам подменённых запросов. */
@@ -95,3 +95,11 @@ export async function openGroups() {
 	await store.load();
 	return store;
 }
+
+/** Каталог роутера: адреса — настоящие, по ним узнаются готовые наборы. */
+export const catalog = (): Catalog => ({
+	sources: [
+		{ id: 'sagernet', url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-{}.srs', names: ['netflix', 'spotify', 'anthropic', 'category-ads-all', 'habr'] },
+		{ id: 'hoaxisr', url: 'https://raw.githubusercontent.com/hoaxisr/rulesets/master/srs/{}.srs', names: ['netflix', 'youtube', 'rkn'] },
+	],
+});

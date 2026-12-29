@@ -1,10 +1,9 @@
 // Готовый список строкой: имени у него нет — его говорит адрес; сам адрес на экран не идёт, в нём бывает ключ.
 import { serviceName } from '$lib/components/routing/iconChoices';
-import { isIcon } from '$lib/components/ui/entityIcons';
-import { m } from '$lib/i18n';
+import { locale, m } from '$lib/i18n';
 import { formatBytes, formatHourMinute, formatRelativeTime } from '$lib/utils/format';
 import { withoutUrls } from './errors';
-import { nameOfUrl } from './listIcons';
+import { iconOfUrl, nameOfUrl, setLike } from './listIcons';
 import { isSyncing } from './listSync';
 import type { GroupList } from './groupTypes';
 
@@ -17,12 +16,17 @@ export interface ListRow {
 	error?: string;
 }
 
-/** Известный сервис — именем, иначе файл из адреса, иначе сервер. */
+/** Прочее окончание — может быть ключом. */
+const LIST_FILE = /\.(srs|txt|lst|list|json|ya?ml|csv|conf|dat|mrs|gz|zip)$/i;
+
+/** Известный сервис — именем, иначе имя файла из адреса, иначе сервер: остальное в пути бывает ключом. */
 export function listTitle(url: string): string {
-	const known = serviceName(nameOfUrl(url));
+	const name = nameOfUrl(url);
+	const known = setLike(url)?.name[locale.current] ?? serviceName(name);
 	if (known) return known;
 	const [host, ...path] = url.replace(/^[a-z]+:\/\//i, '').split(/[?#]/)[0].split('/').filter(Boolean);
-	return path.at(-1) ?? host?.replace(/^.*@/, '') ?? '';
+	const file = path.at(-1);
+	return file && LIST_FILE.test(file) ? file : host?.replace(/^.*@/, '') ?? '';
 }
 
 function progress({ sync }: GroupList): string {
@@ -42,8 +46,7 @@ function updated(at: number, now: number): string {
 }
 
 export function listRow(list: GroupList, now: number): ListRow {
-	const name = nameOfUrl(list.url);
-	const icon = isIcon(name) ? name : 'file';
+	const icon = iconOfUrl(list.url) ?? 'file';
 	const busy = isSyncing(list);
 	const facts = [
 		list.rulesTotal === undefined ? '' : m.m_firc_list_rules({ count: list.rulesTotal }),

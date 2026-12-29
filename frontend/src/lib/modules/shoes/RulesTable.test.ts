@@ -15,6 +15,7 @@ const TUNNELS: CoreTunnel[] = [
 ];
 const NODES: Nodes = {
 	tunnels: [{ id: 't-1', name: null, delayMs: 42 }],
+	proxies: [],
 	groups: [{ tag: 'g', kind: 'urlTest', now: 't-1', members: ['t-1', 't-2'] }],
 };
 const M = model({

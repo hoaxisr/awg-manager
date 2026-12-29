@@ -1,6 +1,7 @@
 //! Туннели роутера: подключения WireGuard, заведённые в интерфейсе Keenetic. Ядро их показывает и меняет у них
 //! только маскировку; в `core.json` их нет.
 
+use awgm_proto::asc;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use awgm_proto::tunnel::TunnelState;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::conf::{self, read};
+use super::conf::read;
 use super::observe;
 use super::own::foreign::RouterIface;
 use super::reason::Reason;
@@ -18,7 +19,7 @@ use crate::ndms::facade::WgConf;
 use crate::ndms::ifaces::{Iface, Map};
 use crate::ndms::transport::RciError;
 use crate::ndms::write::{WriteError, tolerate_none};
-use crate::sys::wgnl::Family;
+use awgm_net::wgnl::Family;
 
 #[derive(Serialize)]
 pub struct View {
@@ -88,7 +89,7 @@ pub async fn list(w: &World) -> Result<Vec<View>, Error> {
     for id in map.keys() {
         if let Ok((i, c, _)) = find(w, &confs, &map, id) {
             // Незнакомая форма — тоже маскировка: причину скажет карточка.
-            let awg = read::asc(c.asc.as_ref()).map_or(true, |p| conf::masked(&p));
+            let awg = asc::read::asc(c.asc.as_ref()).map_or(true, |p| asc::masked(&p));
             out.push(view(w, i, c, awg).await);
         }
     }
@@ -99,12 +100,12 @@ pub async fn card(w: &World, id: &str) -> Result<Card, Error> {
     let (confs, map) = read(w).await?;
     let (i, c, _) = find(w, &confs, &map, id)?;
     let p = stands(c)?;
-    Ok(Card { view: view(w, i, c, conf::masked(&p)).await, asc: read::shown(&p), awg3: conf::has_awg3(&p) })
+    Ok(Card { view: view(w, i, c, asc::masked(&p)).await, asc: read::shown(&p), awg3: asc::has_awg3(&p) })
 }
 
 /// Маскировка, которая стоит сейчас.
 fn stands(c: &WgConf) -> Result<AwgParams, Error> {
-    read::asc(c.asc.as_ref()).map_err(|e| Error::Failed(Reason::Unsupported(e)))
+    asc::read::asc(c.asc.as_ref()).map_err(|e| Error::Failed(Reason::Unsupported(e)))
 }
 
 async fn view(w: &World, i: &Iface, c: &WgConf, awg: bool) -> View {
@@ -163,7 +164,7 @@ pub async fn set_asc(w: &World, id: &str, p: AwgParams) -> Result<(), Error> {
 
 /// Тело `asc`; `None` — маскировку снять.
 fn params(c: &WgConf, p: AwgParams) -> Result<Option<Value>, Error> {
-    if !conf::masked(&p) {
+    if !asc::masked(&p) {
         return Ok(None);
     }
     let now = stands(c)?;
@@ -179,6 +180,6 @@ fn params(c: &WgConf, p: AwgParams) -> Result<Option<Value>, Error> {
         disable_cookies: now.disable_cookies,
         ..p
     };
-    conf::check_awg(&p).map_err(Error::Invalid)?;
-    Ok(conf::asc(&p))
+    asc::check_awg(&p).map_err(Error::Invalid)?;
+    Ok(asc::body(&p))
 }

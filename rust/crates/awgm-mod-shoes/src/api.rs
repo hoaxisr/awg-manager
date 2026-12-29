@@ -29,7 +29,7 @@ use tokio::sync::{RwLock, oneshot};
 
 use crate::config::{GROUP_CHECK_URL, GROUP_PREFIX, PROXY_PREFIX, node_name};
 use crate::controller::{Client, ControllerError, Delay, PATIENCE, latency};
-use crate::data::{Data, GroupKindModel, LIST_ROUTE_LIMIT, Member, PickModel};
+use crate::data::{Data, GroupKindModel, LIST_ROUTE_LIMIT, Member, PickModel, ProxyReport, report};
 use crate::engine::{Engine, EngineInfo, Feature, missing_features};
 use crate::firc::Firc;
 use crate::manager::{self, Msg, Shared, Snapshot, lock};
@@ -146,6 +146,8 @@ struct StateOut {
     list_route_limit: usize,
     /// Off or on: a page has to name it when it is to be taken off the router.
     client_dns: &'static str,
+    /// Counts only: the diagnostics report is this answer.
+    proxy_counts: ProxyReport,
     #[serde(flatten)]
     snapshot: Snapshot,
 }
@@ -202,6 +204,7 @@ async fn state(State(st): State<St>) -> Result<Json<StateOut>, Fail> {
         choices: data.model.choices(&data.choices),
         list_route_limit: LIST_ROUTE_LIMIT,
         client_dns: tun::CLIENT_DNS,
+        proxy_counts: report(&data, &st.downloads.seen()),
         snapshot,
     }))
 }

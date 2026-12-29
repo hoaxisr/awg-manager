@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use awgm_mod_firc::proxy::{Proxy, SOCKET_PATH};
-use awgm_mod_firc::{Data, ExitInfo, FIRC_SCHEMA, Manager, OpLock, PackageOps};
+use awgm_mod_firc::{Data, ExitInfo, FIRC_SCHEMA, Manager, OpLock, PackageOps, Watch};
 use awgm_proto::core::Core;
 use awgm_proto::env::Env;
 use awgm_proto::events::CoreEvent;
@@ -78,7 +78,15 @@ async fn run_at(root: PathBuf, get: impl Fn(&str) -> Option<String>, stop: impl 
         core: core.clone(),
     });
     let server = module.serve(app);
-    let code = module::until(stop, lifecycle(&core, &manager, &packages, &lock, &proxy, crash)).await;
+    let watch = Watch::new(Arc::clone(&proxy), Arc::clone(&lock), core.clone());
+    // B42: поток уведомлений кончается вместе с этим ожиданием — остановка его не ждёт.
+    let life = async {
+        tokio::select! {
+            ended = lifecycle(&core, &manager, &packages, &lock, &proxy, crash) => ended,
+            never = watch.run() => match never {},
+        }
+    };
+    let code = module::until(stop, life).await;
     // B7/B6: новых соединений нет, запросы в полёте дорабатывают; отмена
     // операций даёт им завершиться, а shutdown останавливает принадлежащий
     // fircd. Файл сокета оставляет ядро.

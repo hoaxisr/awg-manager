@@ -16,7 +16,7 @@ use crate::ndms::firmware::Release;
 use crate::store::StoreHandle;
 use crate::sys::exec::{EXEC_TIMEOUT, Runner, SysRunner};
 use crate::sys::kmod::Kmod;
-use crate::sys::wgnl::{Netlink, WgRead};
+use awgm_net::wgnl::{Netlink, WgRead};
 
 /// Что ушло в систему за шаг.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -87,7 +87,7 @@ impl World {
 pub(crate) async fn test_world(
     fake: &crate::testutil::FakeNdms,
     dir: &crate::testutil::TmpDir,
-) -> (World, Arc<crate::sys::exec::Recorder>, Arc<super::route::FakeResolve>, Arc<crate::sys::wgnl::FakeWg>) {
+) -> (World, Arc<crate::sys::exec::Recorder>, Arc<super::route::FakeResolve>, Arc<awgm_net::wgnl::FakeWg>) {
     use crate::ndms::facade::{self, NdmsConfig};
     use crate::ndms::transport::RciConfig;
 
@@ -117,7 +117,7 @@ pub(crate) async fn test_world(
     let store = crate::store::load::<CoreData>(dir.join("core.json"), crate::data::CORE_SCHEMA, |m| crate::log::warn(m)).unwrap();
     let rec = Arc::new(crate::sys::exec::Recorder::default().with_sysfs(&sysfs));
     let dns = Arc::new(super::route::FakeResolve::default());
-    let wg = Arc::new(crate::sys::wgnl::FakeWg::default());
+    let wg = Arc::new(awgm_net::wgnl::FakeWg::default());
     fake.clear();
     let bus = Bus::new("test".into());
     let w = World {
