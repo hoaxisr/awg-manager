@@ -139,7 +139,7 @@
 			/>
 		{/snippet}
 		{#snippet side()}
-			<SelectCard {tunnel} {readonly} problem={problemAt('select')} onedit={draft.edit} ontune={() => (tuning = tunnel)} />
+			<SelectCard {tunnel} base={saved} {readonly} problem={problemAt('select')} onedit={draft.edit} ontune={() => (tuning = tunnel)} />
 			<UplinkCard {tunnel} {saved} {live} {tunnels} {ctx} {readonly} problem={problemAt('uplink')} onedit={draft.edit} onports={() => (ports = tunnel)} />
 		{/snippet}
 	</Columns>

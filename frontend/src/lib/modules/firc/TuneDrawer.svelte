@@ -25,6 +25,12 @@
 	const hintOf = (key: string) =>
 		key === 'kernelTcp' && tcpOff ? m.m_firc_tune_tcp_off({ why: OFF[tcpOff]?.() ?? tcpOff }) : undefined;
 
+	/** `fircd` называет полный путь: `bandwidth.interval`, у списка — `checkUrls[0]`. */
+	function names(f: (typeof TUNE_FIELDS)[number]): boolean {
+		const path = f.group ? `${f.group}.${f.key}` : f.key;
+		return refused === path || !!refused?.startsWith(`${path}[`);
+	}
+
 	function done() {
 		onedit(tuned(tunnel, typed));
 		onclose();
@@ -37,7 +43,7 @@
 			field={f}
 			value={typed[tuneId(f)] ?? tuneShown(tunnel, f)}
 			hint={hintOf(f.key)}
-			refused={refused === f.key && typed[tuneId(f)] === undefined}
+			refused={names(f) && typed[tuneId(f)] === undefined}
 			onchange={(v) => (typed = { ...typed, [tuneId(f)]: v })}
 		/>
 	{/each}
