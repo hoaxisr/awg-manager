@@ -2534,5 +2534,245 @@
 	"m_firc_jr_add_address": "Add the address to “{group}”",
 	"m_firc_jr_all_sources": "All sources",
 	"m_firc_jr_goes": "Goes via",
-	"m_firc_jr_asks": "Who asks"
+	"m_firc_jr_asks": "Who asks",
+	"m_firc_part_fake": "fake",
+	"m_firc_part_split": "split",
+	"m_firc_part_disorder": "split, reversed",
+	"m_firc_part_hostfake": "fake name",
+	"m_firc_part_fakedsplit": "split with fakes",
+	"m_firc_part_fakeddisorder": "split with fakes, reversed",
+	"m_firc_part_overlap": "overlap",
+	"m_firc_part_noise": "junk packets",
+	"m_firc_part_reaches": "junk reaches the site",
+	"m_firc_part_times": "repeated fake",
+	"m_firc_part_pad": "changed length",
+	"m_firc_part_frag": "IP fragments",
+	"m_firc_part_reverse": "pieces reversed",
+	"m_firc_part_hostlast": "site name last",
+	"m_firc_part_syn": "connection trick",
+	"m_firc_part_window": "small answer pieces",
+	"m_firc_part_warm": "warm-up connection",
+	"m_firc_part_urgent": "urgent byte",
+	"m_firc_row_learning": "Looking for a way",
+	"m_firc_row_learning_via": "Looking for a way, through {name} for now",
+	"m_firc_row_closed": "Closed over QUIC, goes over TCP",
+	"m_firc_row_pinned_differ": "Groups pin different ways, none plays",
+	"m_firc_row_lost": "No way found",
+	"m_firc_row_lost_via": "No way found, goes through {name}",
+	"m_firc_row_way_via": "{way}, now through {name}",
+	"m_firc_row_pinned": "{way}, pinned by a rule",
+	"m_firc_way_gone_iface": "No such interface on the router",
+	"m_firc_uplink_auto": "As the router",
+	"m_firc_fallback_none": "Nowhere",
+	"m_firc_card_memory": "What worked",
+	"m_firc_memory_desc": "For every site the tunnel tries ways in turn and remembers the one that works.",
+	"m_firc_memory_find": "Find a site",
+	"m_firc_memory_lost": "Could not read what the bypass has learned",
+	"m_firc_memory_none": "Nothing learned yet.",
+	"m_firc_wins": "Worked",
+	"m_firc_losses": "Failed",
+	"m_firc_row_menu": "Actions: {name}",
+	"m_firc_search_again": "Search again",
+	"m_firc_forget_title": "Search again for {name}?",
+	"m_firc_forget_text": "What is remembered for this site is forgotten.",
+	"m_firc_clear": "Forget all",
+	"m_firc_clear_title": "Forget all?",
+	"m_firc_clear_text": "The tunnel forgets the ways it found and searches again.",
+	"m_firc_show_all": "Show all",
+	"m_firc_show_less": "Show fewer",
+	"m_firc_card_ways": "Ways",
+	"m_firc_ways_builtin": "Built-in",
+	"m_firc_ways_own": "Mine",
+	"m_firc_ways_files": "Files for ways",
+	"m_firc_ways_builtin_count": "{sites} for sites, {quic} for QUIC",
+	"m_firc_ways_own_count": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "{count} way",
+				"plural=*": "{count} ways"
+			}
+		}
+	],
+	"m_firc_files_count": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "{count} file",
+				"plural=*": "{count} files"
+			}
+		}
+	],
+	"m_firc_open": "Open",
+	"m_firc_open_named": "Open: {name}",
+	"m_firc_find_open": "Find for a site",
+	"m_firc_add_open": "Add your own",
+	"m_firc_ways_for_sites": "For sites",
+	"m_firc_ways_for_quic": "For QUIC",
+	"m_firc_own_opens": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "Opens {count} site: {names}",
+				"plural=*": "Opens {count} sites: {names}"
+			}
+		}
+	],
+	"m_firc_own_none": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "Tried on {count} site, not opened",
+				"plural=*": "Tried on {count} sites, none opened"
+			}
+		}
+	],
+	"m_firc_own_pinned": "Pinned in groups: {groups}",
+	"m_firc_own_check": "Check",
+	"m_firc_own_check_named": "Check: {name}",
+	"m_firc_own_delete_named": "Delete: {name}",
+	"m_firc_own_empty": "No ways of your own yet.",
+	"m_firc_own_delete_title": "Delete the way “{name}”?",
+	"m_firc_own_delete_text": "This cannot be undone.",
+	"m_firc_file_size": "A file is from 1 to 8192 bytes",
+	"m_firc_file_used": "used by: {names}",
+	"m_firc_files_empty": "No uploaded files.",
+	"m_firc_file_upload": "Upload a file",
+	"m_firc_file_upload_named": "Upload {name}",
+	"m_firc_file_delete_title": "Delete the file “{name}”?",
+	"m_firc_refresh": "Refresh",
+	"m_firc_stop": "Stop",
+	"m_firc_check_lost": "Could not read the check",
+	"m_firc_run_other": "Another check is running.",
+	"m_firc_run_progress": "Checked {done} of {total}",
+	"m_firc_run_counting": "Preparing the ways",
+	"m_firc_run_left": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "at most {count} minute left",
+				"plural=*": "at most {count} minutes left"
+			}
+		}
+	],
+	"m_firc_run_done": "The check is over",
+	"m_firc_run_stopped": "Stopped",
+	"m_firc_run_timeout": "Ran out of time",
+	"m_firc_run_failed": "The check broke off",
+	"m_firc_run_uplink": "The uplink changed, the check was cut off",
+	"m_firc_end_none": "Search over: every way was tried",
+	"m_firc_end_enough": "Search over: enough found",
+	"m_firc_end_turned": "Search over: the best find stopped opening the site",
+	"m_firc_end_silent": "Search over: the site takes no connection",
+	"m_firc_end_unsent": "Search over: the router could not send to the site",
+	"m_firc_base_wait": "waiting",
+	"m_firc_base_closed": "does not open",
+	"m_firc_base_open": "opens by itself",
+	"m_firc_base_silent": "took no connection",
+	"m_firc_base_unsent": "cannot send",
+	"m_firc_base_no_address": "no address",
+	"m_firc_base_no_dns": "no DNS answer",
+	"m_firc_cell_wait": "waiting",
+	"m_firc_cell_run": "running",
+	"m_firc_cell_opened": "{opened} of {tried}",
+	"m_firc_table_way": "Way",
+	"m_firc_note_every_name": "The list of sites or addresses ({arg}) is not used: the way is for every site",
+	"m_firc_note_any_port": "The port limit ({arg}) is not used",
+	"m_firc_note_auto": "firc tries ways in turn itself, {arg} is not needed",
+	"m_firc_note_split_numbers": "Several variants: each strategy= number is a way of its own",
+	"m_firc_note_other_packets": "{arg} is left out: it is for other data",
+	"m_firc_note_never_runs": "{arg} never runs: it has no strategy= number",
+	"m_firc_note_first_only": "The range --out-range={arg} is not used",
+	"m_firc_note_skip_payload": "Everything for data of the kind {arg} is left out",
+	"m_firc_note_skip_range": "Everything for the range --out-range={arg} is left out",
+	"m_firc_note_skip_blob": "There is no file {arg}: what optionally needs it is left out",
+	"m_firc_note_zero_blob": "There is no file {arg}, zeros are sent instead",
+	"m_firc_note_init_ignored": "The script {arg} is not run",
+	"m_firc_note_one_marker": "Of the places in {arg} only the first counts",
+	"m_firc_note_no_effect": "{arg} changes nothing here",
+	"m_firc_note_ignored": "{arg} is not used",
+	"m_firc_note_rest_ignored": "Everything after -- is not used",
+	"m_firc_note_section_skipped": "Part {arg} of the text is left out",
+	"m_firc_note_syn": "Some large sites drop the connection with this way",
+	"m_firc_note_badsum": "Some large sites take the fake data for real",
+	"m_firc_note_ttl": "Only for sites over {arg} hops away",
+	"m_firc_note_full_ttl": "{arg} is not used for QUIC",
+	"m_firc_note_more": "and {arg} more",
+	"m_firc_found_file": "Needs the file {name}",
+	"m_firc_found_repeat": "Same as way #{n} in the paste",
+	"m_firc_found_known": "Already here: {name}",
+	"m_firc_found_refused": "Cannot be run: {reason}",
+	"m_firc_found_number": "Way #{n}",
+	"m_firc_pick_name": "Name for “{label}”",
+	"m_firc_pick_name_bad": "a-z, 0-9, - and _, up to 32 characters",
+	"m_firc_paste": "Paste a way or an nfqws2 config",
+	"m_firc_parse": "Parse",
+	"m_firc_parsed": "Ways found: {count}. {free} more can be saved, {quic} of them for QUIC.",
+	"m_firc_sites": "Sites to check on (up to 5, space separated)",
+	"m_firc_sites_bad": "Up to 5 site names like youtube.com",
+	"m_firc_check_start": "Check on sites",
+	"m_firc_add_chosen": "Add chosen ({count})",
+	"m_firc_find_site": "Which site to open",
+	"m_firc_find_site_bad": "A site name like youtube.com",
+	"m_firc_find_how": "How to search",
+	"m_firc_set_quick": "Quick",
+	"m_firc_set_full": "Full",
+	"m_firc_set_quick_about": "well-known ways, about 1 to 12 minutes",
+	"m_firc_set_full_about": "thousands of variants, about 11 minutes to 2 hours",
+	"m_firc_set_quic_about": "ways for QUIC, about 1 to 6 minutes",
+	"m_firc_find_start": "Find",
+	"m_firc_find_result": "Last search for {site}: {count} found",
+	"m_firc_find_score": "opened {opened} of {tried}, {ms} ms",
+	"m_firc_find_alike": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "{count} more like it",
+				"plural=*": "{count} more like it"
+			}
+		}
+	],
+	"m_firc_desync_on": "On",
+	"m_firc_desync_toggle": "Turn the bypass on",
+	"m_firc_desync_gone": "There is no such bypass.",
+	"m_firc_proxy_back": "Proxies",
+	"m_firc_card_uplink": "Connection",
+	"m_firc_uplink": "Way to the internet",
+	"m_firc_fallback": "If no way is found"
 }

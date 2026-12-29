@@ -2,6 +2,7 @@ import { tick } from 'svelte';
 import { beforeEach, vi, type Mock } from 'vitest';
 import type { FircStatus } from './api';
 import type { AutolistState, Candidate } from './autolistApi';
+import type { CheckRes, MemoryRow, Strategy } from './desyncTypes';
 import type { Group, GroupList, Iface, Rule } from './groupTypes';
 import type { SettingsRes } from './settingsApi';
 import type { TunnelConfig, TunnelLive, TunnelNode } from './tunnelTypes';
@@ -106,3 +107,11 @@ export function live(id: string, over: Partial<TunnelLive> = {}): TunnelLive {
 }
 
 export const node = (name: string, state: TunnelNode['state'], over: Partial<TunnelNode> = {}): TunnelNode => ({ key: name, name, state, ...over });
+
+export const memoryRow = (key: string, over: Partial<MemoryRow> = {}): MemoryRow => ({ key, proto: 'tcp', strategy: 'golden:1', wins: 1, losses: 0, at: 1_793_000_000, ...over });
+
+export const way = (id: string, over: Partial<Strategy> = {}): Strategy => ({ id, kind: id.split(':')[0] as Strategy['kind'], name: id.split(':')[1] ?? '', ...over });
+
+export function checkRes(over: Partial<CheckRes> = {}): CheckRes {
+	return { id: 1, state: 'running', mode: 'check', done: 0, total: 0, leftS: 0, sites: [], pick: [], rows: [], ...over };
+}

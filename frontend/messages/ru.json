@@ -2604,5 +2604,257 @@
 	"m_firc_jr_add_address": "Добавить адрес в «{group}»",
 	"m_firc_jr_all_sources": "Все источники",
 	"m_firc_jr_goes": "Куда идёт",
-	"m_firc_jr_asks": "Кто спрашивает"
+	"m_firc_jr_asks": "Кто спрашивает",
+	"m_firc_part_fake": "подделка",
+	"m_firc_part_split": "разбивка",
+	"m_firc_part_disorder": "разбивка в обратном порядке",
+	"m_firc_part_hostfake": "подделка имени",
+	"m_firc_part_fakedsplit": "разбивка с подделками",
+	"m_firc_part_fakeddisorder": "разбивка с подделками в обратном порядке",
+	"m_firc_part_overlap": "перекрытие",
+	"m_firc_part_noise": "мусорные пакеты",
+	"m_firc_part_reaches": "мусор доходит до сайта",
+	"m_firc_part_times": "повтор подделки",
+	"m_firc_part_pad": "изменённая длина",
+	"m_firc_part_frag": "IP-фрагменты",
+	"m_firc_part_reverse": "части в обратном порядке",
+	"m_firc_part_hostlast": "имя сайта последним",
+	"m_firc_part_syn": "приём при соединении",
+	"m_firc_part_window": "ответ мелкими частями",
+	"m_firc_part_warm": "пробное соединение",
+	"m_firc_part_urgent": "срочный байт",
+	"m_firc_row_learning": "Идёт подбор",
+	"m_firc_row_learning_via": "Идёт подбор, пока через {name}",
+	"m_firc_row_closed": "По QUIC не открывается, идёт по TCP",
+	"m_firc_row_pinned_differ": "Группы закрепили разные способы — не работает ни один",
+	"m_firc_row_lost": "Способ не найден",
+	"m_firc_row_lost_via": "Способ не найден, идёт через {name}",
+	"m_firc_row_way_via": "{way}, сейчас через {name}",
+	"m_firc_row_pinned": "{way}, закреплён правилом",
+	"m_firc_way_gone_iface": "Такого интерфейса на роутере нет",
+	"m_firc_uplink_auto": "Как у роутера",
+	"m_firc_fallback_none": "Никуда",
+	"m_firc_card_memory": "Что сработало",
+	"m_firc_memory_desc": "Для каждого сайта туннель пробует способы по очереди и запоминает рабочий.",
+	"m_firc_memory_find": "Найти сайт",
+	"m_firc_memory_lost": "Не удалось прочитать память обхода",
+	"m_firc_memory_none": "Пока ничего не запомнено.",
+	"m_firc_wins": "Сработало",
+	"m_firc_losses": "Не сработало",
+	"m_firc_row_menu": "Действия: {name}",
+	"m_firc_search_again": "Искать заново",
+	"m_firc_forget_title": "Искать способ для {name} заново?",
+	"m_firc_forget_text": "Запомненное для этого сайта забудется.",
+	"m_firc_clear": "Забыть всё",
+	"m_firc_clear_title": "Забыть всё?",
+	"m_firc_clear_text": "Туннель забудет найденные способы и будет искать их заново.",
+	"m_firc_show_all": "Показать все",
+	"m_firc_show_less": "Свернуть",
+	"m_firc_card_ways": "Способы обхода",
+	"m_firc_ways_builtin": "Встроенные",
+	"m_firc_ways_own": "Мои",
+	"m_firc_ways_files": "Файлы для способов",
+	"m_firc_ways_builtin_count": "{sites} для сайтов, {quic} для QUIC",
+	"m_firc_ways_own_count": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "{count} способ",
+				"plural=few": "{count} способа",
+				"plural=many": "{count} способов",
+				"plural=*": "{count} способов"
+			}
+		}
+	],
+	"m_firc_files_count": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "{count} файл",
+				"plural=few": "{count} файла",
+				"plural=many": "{count} файлов",
+				"plural=*": "{count} файлов"
+			}
+		}
+	],
+	"m_firc_open": "Открыть",
+	"m_firc_open_named": "Открыть: {name}",
+	"m_firc_find_open": "Подобрать для сайта",
+	"m_firc_add_open": "Добавить свой",
+	"m_firc_ways_for_sites": "Для сайтов",
+	"m_firc_ways_for_quic": "Для QUIC",
+	"m_firc_own_opens": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "Открывает {count} сайт: {names}",
+				"plural=few": "Открывает {count} сайта: {names}",
+				"plural=many": "Открывает {count} сайтов: {names}",
+				"plural=*": "Открывает {count} сайтов: {names}"
+			}
+		}
+	],
+	"m_firc_own_none": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "Пробовали на {count} сайте — не открылся",
+				"plural=few": "Пробовали на {count} сайтах — не открылись",
+				"plural=many": "Пробовали на {count} сайтах — не открылись",
+				"plural=*": "Пробовали на {count} сайтах — не открылись"
+			}
+		}
+	],
+	"m_firc_own_pinned": "Закреплён в группах: {groups}",
+	"m_firc_own_check": "Проверить",
+	"m_firc_own_check_named": "Проверить: {name}",
+	"m_firc_own_delete_named": "Удалить: {name}",
+	"m_firc_own_empty": "Своих способов пока нет.",
+	"m_firc_own_delete_title": "Удалить способ «{name}»?",
+	"m_firc_own_delete_text": "Без возврата.",
+	"m_firc_file_size": "Файл должен быть от 1 до 8192 байт",
+	"m_firc_file_used": "нужен способам: {names}",
+	"m_firc_files_empty": "Загруженных файлов нет.",
+	"m_firc_file_upload": "Загрузить файл",
+	"m_firc_file_upload_named": "Загрузить {name}",
+	"m_firc_file_delete_title": "Удалить файл «{name}»?",
+	"m_firc_refresh": "Обновить",
+	"m_firc_stop": "Остановить",
+	"m_firc_check_lost": "Не удалось прочитать ход проверки",
+	"m_firc_run_other": "Сейчас идёт другая проверка.",
+	"m_firc_run_progress": "Проверено {done} из {total}",
+	"m_firc_run_counting": "Готовим способы",
+	"m_firc_run_left": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "осталось не больше {count} минуты",
+				"plural=few": "осталось не больше {count} минут",
+				"plural=many": "осталось не больше {count} минут",
+				"plural=*": "осталось не больше {count} минут"
+			}
+		}
+	],
+	"m_firc_run_done": "Проверка окончена",
+	"m_firc_run_stopped": "Остановлено",
+	"m_firc_run_timeout": "Не уложились по времени",
+	"m_firc_run_failed": "Проверка прервалась",
+	"m_firc_run_uplink": "У обхода сменился выход в интернет — проверка прервана",
+	"m_firc_end_none": "Подбор окончен: перебраны все способы",
+	"m_firc_end_enough": "Подбор окончен: найдено достаточно",
+	"m_firc_end_turned": "Подбор окончен: лучший найденный перестал открывать сайт",
+	"m_firc_end_silent": "Подбор окончен: сайт не принимает соединение",
+	"m_firc_end_unsent": "Подбор окончен: роутер не смог отправить запрос сайту",
+	"m_firc_base_wait": "ждёт",
+	"m_firc_base_closed": "не открывается",
+	"m_firc_base_open": "открывается и так",
+	"m_firc_base_silent": "не принял связь",
+	"m_firc_base_unsent": "не отправить",
+	"m_firc_base_no_address": "нет адреса",
+	"m_firc_base_no_dns": "DNS не ответил",
+	"m_firc_cell_wait": "ждёт",
+	"m_firc_cell_run": "идёт",
+	"m_firc_cell_opened": "{opened} из {tried}",
+	"m_firc_table_way": "Способ",
+	"m_firc_note_every_name": "Список сайтов или адресов ({arg}) не используется: способ для любого сайта",
+	"m_firc_note_any_port": "Ограничение портов ({arg}) не используется",
+	"m_firc_note_auto": "firc сам перебирает способы, {arg} не нужен",
+	"m_firc_note_split_numbers": "В тексте несколько вариантов: каждый strategy= взят отдельным способом",
+	"m_firc_note_other_packets": "{arg} пропущен: он для других данных, firc меняет только первый запрос к сайту",
+	"m_firc_note_never_runs": "{arg} не выполнится: у него нет номера strategy=",
+	"m_firc_note_first_only": "Диапазон --out-range={arg} не используется",
+	"m_firc_note_skip_payload": "Всё для данных вида {arg} пропущено",
+	"m_firc_note_skip_range": "Всё для диапазона --out-range={arg} пропущено",
+	"m_firc_note_skip_blob": "Файла {arg} нет: всё необязательное, что его просит, пропущено",
+	"m_firc_note_zero_blob": "Файла {arg} нет, вместо него отправятся нули",
+	"m_firc_note_init_ignored": "Скрипт {arg} не запускается: у firc свои функции",
+	"m_firc_note_one_marker": "Из мест в {arg} учитывается только первое",
+	"m_firc_note_no_effect": "{arg} здесь ничего не меняет",
+	"m_firc_note_ignored": "{arg} не используется",
+	"m_firc_note_rest_ignored": "Всё после -- не используется",
+	"m_firc_note_section_skipped": "Часть {arg} текста пропущена: nfqws2 её тоже не выполняет",
+	"m_firc_note_syn": "Некоторые крупные сайты с этим способом рвут соединение",
+	"m_firc_note_badsum": "Некоторые крупные сайты принимают поддельные данные всерьёз и могут не открыться",
+	"m_firc_note_ttl": "Только для сайтов дальше {arg} сетевых узлов, ближние могут не открыться",
+	"m_firc_note_full_ttl": "{arg} для QUIC не используется",
+	"m_firc_note_more": "и ещё {arg}",
+	"m_firc_found_file": "Нужен файл {name}",
+	"m_firc_found_repeat": "Повтор способа №{n} из вставки",
+	"m_firc_found_known": "Такой способ уже есть: {name}",
+	"m_firc_found_refused": "Запустить нельзя: {reason}",
+	"m_firc_found_number": "Способ №{n}",
+	"m_firc_pick_name": "Имя для «{label}»",
+	"m_firc_pick_name_bad": "Латиница, цифры, - и _, до 32 знаков",
+	"m_firc_paste": "Вставьте способ или конфиг nfqws2",
+	"m_firc_parse": "Разобрать",
+	"m_firc_parsed": "Найдено способов: {count}. Можно сохранить ещё {free}, из них для QUIC {quic}.",
+	"m_firc_sites": "На каких сайтах проверить (до 5, через пробел)",
+	"m_firc_sites_bad": "До 5 имён сайтов вида youtube.com",
+	"m_firc_check_start": "Проверить на сайтах",
+	"m_firc_add_chosen": "Добавить выбранные ({count})",
+	"m_firc_find_site": "Какой сайт открыть",
+	"m_firc_find_site_bad": "Имя сайта вида youtube.com",
+	"m_firc_find_how": "Как искать",
+	"m_firc_set_quick": "Быстро",
+	"m_firc_set_full": "Полностью",
+	"m_firc_set_quick_about": "известные способы, примерно 1–12 минут",
+	"m_firc_set_full_about": "тысячи вариантов, примерно 11 минут – 2 часа",
+	"m_firc_set_quic_about": "способы для QUIC, примерно 1–6 минут",
+	"m_firc_find_start": "Найти",
+	"m_firc_find_result": "Последний подбор для {site}: найдено {count}",
+	"m_firc_find_score": "открылось {opened} из {tried}, {ms} мс",
+	"m_firc_find_alike": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "Ещё {count} похожий",
+				"plural=few": "Ещё {count} похожих",
+				"plural=many": "Ещё {count} похожих",
+				"plural=*": "Ещё {count} похожих"
+			}
+		}
+	],
+	"m_firc_desync_on": "Включён",
+	"m_firc_desync_toggle": "Включить обход",
+	"m_firc_desync_gone": "Такого обхода нет.",
+	"m_firc_proxy_back": "Прокси",
+	"m_firc_card_uplink": "Подключение",
+	"m_firc_uplink": "Выход в интернет",
+	"m_firc_fallback": "Если способ не нашёлся"
 }
