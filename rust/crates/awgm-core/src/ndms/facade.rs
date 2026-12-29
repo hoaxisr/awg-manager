@@ -14,7 +14,7 @@ use router_reads::*;
 use startup::*;
 
 use awgm_proto::name::{ModuleName, OwnId};
-use awgm_proto::ndms::{DESCRIPTION_MAX, IfaceClass, LABEL_OPEN, labeled, owner_of};
+use awgm_proto::ndms::{IfaceClass, described, owner_of};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io;

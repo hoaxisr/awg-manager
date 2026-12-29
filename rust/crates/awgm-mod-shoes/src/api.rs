@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use awgm_proto::DIAGNOSTICS_PATH;
 use awgm_proto::body;
-use awgm_proto::core::{Core, CoreError};
+use awgm_proto::core::Core;
 use awgm_proto::error::Code;
 use awgm_proto::fail::Fail;
 use awgm_proto::log;
@@ -94,17 +94,6 @@ pub fn router(st: St) -> Router {
         .route("/api/m/shoes/sources/preview", post(preview::post))
         .route("/api/m/shoes/proxies/{id}/nodes/{key}", put(sources::set_node));
     same_version(refusals(app)).with_state(st)
-}
-
-/// What the core answered is passed on with its details.
-pub fn from_core(error: CoreError) -> Fail {
-    match error {
-        CoreError::Api { status, body } => Fail(
-            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-            body,
-        ),
-        other => Fail::common(Code::Unavailable, other.to_string()),
-    }
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Fail> {
@@ -280,7 +269,7 @@ pub(crate) async fn read_nodes(st: St, patience: Duration) -> Result<NodesOut, F
     let nodes = blocking(move || client.nodes_within(patience))
         .await?
         .map_err(engine_error)?;
-    let known = st.core.tunnels().await.map_err(from_core)?;
+    let known = st.core.tunnels().await.map_err(Fail::from)?;
     let data = st.store.get();
     let proxies = proxy_nodes::listed(&data, &nodes);
     let model = data.model.clone();

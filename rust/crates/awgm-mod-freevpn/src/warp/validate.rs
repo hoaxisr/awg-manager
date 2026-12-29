@@ -17,9 +17,7 @@ use super::{
 mod registration;
 pub(crate) use registration::{parse_registration_response_with_patch, parse_rotation_account_response, preliminary_registration_account, registration_status};
 
-pub fn keypair_from_secret_bytes(secret_bytes: [u8; 32]) -> (String, String) {
-    (B64_STD.encode(secret_bytes), B64_STD.encode(public_key(secret_bytes)))
-}
+pub use awgm_proto::keys::keypair as keypair_from_secret_bytes;
 
 pub fn public_key_of(priv_b64: &str) -> Result<String, FreeVpnError> {
     let raw = decode_b64_ignoring_ws(priv_b64)

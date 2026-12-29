@@ -52,6 +52,12 @@ pub fn public_key(private: [u8; 32]) -> [u8; 32] {
     x25519_dalek::PublicKey::from(&secret).to_bytes()
 }
 
+/// Пара ключей WireGuard в base64 — (закрытый, открытый) — из 32 случайных байт.
+#[cfg(feature = "keys")]
+pub fn keypair(secret: [u8; 32]) -> (String, String) {
+    (base64(&secret), base64(&public_key(secret)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,6 +82,14 @@ mod tests {
         for bad in [zeros[..43].to_owned(), format!("{}B=", &zeros[..42]), format!("{}A", &zeros[..43]), base64(&[0; 31])] {
             assert!(!is_key(&bad), "{bad}");
         }
+    }
+
+    // Мутация: части пары местами → красный.
+    #[cfg(feature = "keys")]
+    #[test]
+    fn keypair_b10_is_private_then_public() {
+        let secret = [7u8; 32];
+        assert_eq!(keypair(secret), (base64(&secret), base64(&public_key(secret))));
     }
 
     // RFC 7748 §6.1.

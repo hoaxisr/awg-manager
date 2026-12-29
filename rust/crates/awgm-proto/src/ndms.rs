@@ -145,6 +145,15 @@ pub fn labeled(description: &str, module: &ModuleName, own: &OwnId) -> Option<St
     if d.len() > DESCRIPTION_MAX { None } else { Some(d) }
 }
 
+/// Описание интерфейса модуля от его текста: без управляющих символов и своей метки (метку
+/// и строку журнала в тексте не подделать), с меткой — не длиннее `DESCRIPTION_MAX`. Отказ — текст.
+pub fn described(description: &str, module: &ModuleName, own: &OwnId) -> Result<String, String> {
+    if description.contains(LABEL_OPEN) || description.chars().any(char::is_control) {
+        return Err("описание: управляющие символы и «[awgm:» запрещены".to_owned());
+    }
+    labeled(description, module, own).ok_or_else(|| format!("описание с меткой длиннее {DESCRIPTION_MAX} байт"))
+}
+
 /// Владелец интерфейса модуля по описанию. Метка — только в самом конце и только в форме
 /// `labeled`; метка туннеля ядра (`[awgm:t-…]`, без `/`) — не модульная.
 pub fn owner_of(description: &str) -> Option<(ModuleName, OwnId)> {
@@ -192,6 +201,17 @@ mod tests {
         let d = labeled("", &hello, &srv).unwrap();
         assert_eq!(d, "[awgm:hello/srv-1]");
         assert_eq!(owner_of(&d), Some((hello, srv)));
+    }
+
+    // Мутации: управляющие символы или «[awgm:» не проверяются → красный.
+    #[test]
+    fn described_b9_refuses_forgery() {
+        let (hello, srv) = (m("hello"), own("srv-1"));
+        assert_eq!(described("Дом", &hello, &srv), Ok("Дом [awgm:hello/srv-1]".to_owned()));
+        for bad in ["a\nb", "x [awgm:hello/srv-2]"] {
+            assert!(described(bad, &hello, &srv).unwrap_err().contains("запрещены"), "{bad:?}");
+        }
+        assert!(described(&"x".repeat(DESCRIPTION_MAX), &hello, &srv).unwrap_err().contains("длиннее"));
     }
 
     // Q14: дефис в имени разбора метки не сдвигает. Мутация: имя до `-` вместо `/` → красный.
