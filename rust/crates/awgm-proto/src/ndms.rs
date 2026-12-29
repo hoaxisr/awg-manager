@@ -121,6 +121,9 @@ pub struct IfaceOut {
     pub link_up: bool,
     pub conf: String,
     pub address: String,
+    /// Маска `address` точками; пусто — прошивка её не дала.
+    #[serde(default)]
+    pub mask: String,
     pub kernel: Option<String>,
     /// На интерфейсе стоит `ip global`: выход в интернет.
     #[serde(default)]
@@ -246,12 +249,13 @@ mod tests {
             link_up: true,
             conf: "running".into(),
             address: String::new(),
+            mask: String::new(),
             kernel: None,
             global: false,
         };
         assert_eq!(
             serde_json::to_value(&o).unwrap(),
-            json!({"id":"Wireguard2","type":"Wireguard","description":"","state":"up","linkUp":true,"conf":"running","address":"","kernel":null,"global":false})
+            json!({"id":"Wireguard2","type":"Wireguard","description":"","state":"up","linkUp":true,"conf":"running","address":"","mask":"","kernel":null,"global":false})
         );
     }
 }
