@@ -25,7 +25,7 @@ use awgm_mod_freevpn::module::{NAME, run};
 use awgm_mod_freevpn::runtime::iface_ipv4;
 use awgm_mod_freevpn::warp::{
     API_BASE_ALT, API_BASE_PRIMARY, TargetMode, TokenOrigin, TunnelAccount, WARP_PEER_PUBLIC_KEY,
-    WarpAccount,
+    WarpAccount, public_key_of,
 };
 use awgm_mod_freevpn::warp_http::WARP_API_TIMEOUT_SEC;
 use awgm_proto::check::CheckEvent;
@@ -64,6 +64,11 @@ mod autoswap_verdict;
 mod autoswap_user;
 mod autoswap_runs;
 mod autoswap_state;
+mod autoswap_rekey;
+mod autoswap_rekey_fate;
+mod autoswap_rekey_user;
+mod autoswap_order;
+use autoswap_rekey::{Fates, NEW, OLD_KEY, deaf_module, fates, ids, key_puts, nudged, old_account, reg_calls, registrar, search_after_sparse};
 use autoswap_runs::logged;
 use retire_recovery::delete_recorder;
 use autoswap_state::{autoswap_rows, edit_disk, switch};

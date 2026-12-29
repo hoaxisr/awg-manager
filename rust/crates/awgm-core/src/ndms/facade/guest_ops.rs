@@ -200,13 +200,9 @@ impl Ndms {
     }
 }
 
-/// Описание модуля с меткой владельца. Метку и строку журнала задаёт ядро: в тексте модуля их
-/// не подделать (раунд 5).
+/// `described`: метку и строку журнала задаёт ядро, в тексте модуля их не подделать (раунд 5).
 fn guest_label(description: &str, module: &ModuleName, own: &OwnId) -> Result<String, GuestError> {
-    if description.contains(LABEL_OPEN) || description.chars().any(char::is_control) {
-        return Err(GuestError::Invalid("описание: управляющие символы и «[awgm:» запрещены".to_owned()));
-    }
-    labeled(description, module, own).ok_or_else(|| GuestError::Invalid(format!("описание с меткой длиннее {DESCRIPTION_MAX} байт")))
+    described(description, module, own).map_err(GuestError::Invalid)
 }
 
 /// Отказ транспорта модулю: не отправлено — `Unavailable`; отправлено без ответа — `Timeout`.

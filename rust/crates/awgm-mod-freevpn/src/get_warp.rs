@@ -21,8 +21,8 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use zeroize::Zeroize;
 
-use crate::api::{self, AutoPut, St, SwapBy, SwapStep, WarpCreateOptions};
-use crate::autoswap::{AutoEnd, AutoRun, Ended};
+use crate::api::{self, AutoPut, GetWarpPut, St, SwapBy, SwapStep, WarpCreateOptions};
+use crate::autoswap::{AutoEnd, AutoRun, Ended, has_link};
 use crate::data::Place;
 use crate::error::FreeVpnError;
 use crate::fetch;
@@ -48,10 +48,12 @@ use crate::warp_http;
 mod coordinator;
 mod task;
 mod pipeline;
+mod place;
 mod stages;
 use stages::{Connection, await_connection, create_warp_tunnel_stage, register_primary_account_cancellable, run_get_warp_scan_step, write_tunnel_stage};
 use task::{SecretScrubber, StepOutcome, publish_stage, save_picked_mask, swap_target};
 use pipeline::run_get_warp_pipeline;
+use place::{Found, place_found};
 pub use coordinator::GetWarpCoordinator;
 pub(crate) use task::{AutoTask, Before, GetWarpTaskArgs, execute_get_warp_task};
 

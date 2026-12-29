@@ -132,7 +132,7 @@ impl Model {
         let new = |net: &&Net| {
             !written
                 .iter()
-                .any(|w| w.prefix <= net.prefix && w.overlaps(net))
+                .any(|w| w.contains(net))
         };
         let unordered: Vec<&str> = used
             .keys()
@@ -175,7 +175,7 @@ impl Model {
         let covered = |net: &Net| {
             there
                 .iter()
-                .any(|w| w.prefix <= net.prefix && w.overlaps(net))
+                .any(|w| w.contains(net))
         };
         for entry in &mut unrouted {
             entry.nets.retain(|net| !covered(net));

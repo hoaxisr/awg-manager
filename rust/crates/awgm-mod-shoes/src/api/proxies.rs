@@ -117,7 +117,7 @@ pub(super) async fn update(
 async fn edited(st: St, id: String, edit: EditIn) -> Result<Json<ProxyView>, Fail> {
     // Whether the core has the new uplink, asked before the mutator.
     let known = match &edit.uplink {
-        Some(Some(uplink)) => st.core.tunnels().await.map_err(from_core)?.iter().any(|t| t.id == *uplink),
+        Some(Some(uplink)) => st.core.tunnels().await.map_err(Fail::from)?.iter().any(|t| t.id == *uplink),
         _ => true,
     };
     let of = id.clone();

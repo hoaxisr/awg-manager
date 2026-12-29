@@ -89,6 +89,8 @@ pub struct H {
     pub core_mode: Arc<Mutex<CoreMode>>,
     /// Туннели `live_core`.
     pub tunnels: Arc<Mutex<Value>>,
+    /// Открытый ключ, который Cloudflare не принимает: туннелю с ним `live_core` связи не даёт.
+    pub dead_key: Arc<Mutex<String>>,
     pub clock: Option<Arc<Mutex<i64>>>,
     worker_tx: watch::Sender<(u64, bool)>,
     worker_rx: watch::Receiver<(u64, bool)>,
@@ -301,6 +303,7 @@ impl H {
             waits: WAITS,
             core_mode: Arc::default(),
             tunnels: Arc::default(),
+            dead_key: Arc::default(),
             clock: None,
             worker_tx,
             worker_rx,

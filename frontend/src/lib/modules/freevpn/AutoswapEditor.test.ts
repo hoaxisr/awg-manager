@@ -104,6 +104,11 @@ describe('AutoswapEditor', () => {
 		expect(document.querySelectorAll('li')).toHaveLength(2);
 	});
 
+	it('says that the key may change too', () => {
+		show();
+		expect(document.body.textContent).toContain('Если Cloudflare перестал принимать ключ подключения, роутер получит новый.');
+	});
+
 	it('asks before dropping unsaved changes', async () => {
 		const { onclose } = show();
 		await fireEvent.click(toggle());

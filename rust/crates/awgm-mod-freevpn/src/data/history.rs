@@ -90,6 +90,9 @@ pub struct SwapRecord {
     /// Ядро не сказало, принят ли сервер. Скажет следующее чтение туннеля ([`ModuleData::settle_swap`]).
     #[serde(default, skip_serializing_if = "is_false")]
     pub unsure: bool,
+    /// Вместе с сервером туннель получил новый ключ: прежний Cloudflare не принял.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub new_key: bool,
 }
 
 impl SwapRecord {
@@ -102,7 +105,8 @@ impl SwapRecord {
     fn moved_on(&mut self, next: SwapRecord) {
         let old_endpoint = std::mem::take(&mut self.old_endpoint);
         let old_colo = std::mem::take(&mut self.old_colo);
-        *self = SwapRecord { old_endpoint, old_colo, ..next };
+        let new_key = self.new_key || next.new_key;
+        *self = SwapRecord { old_endpoint, old_colo, new_key, ..next };
     }
 }
 

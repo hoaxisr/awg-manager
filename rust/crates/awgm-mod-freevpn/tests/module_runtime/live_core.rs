@@ -125,9 +125,10 @@ pub(super) fn live_core(
     let list = h.tunnels.clone();
     let fake = h.fake.clone();
     let mut shakes = 1_797_900_000u64;
+    let dead_key = h.dead_key.clone();
     let link = Mutex::new(move |t: &mut Value| {
         let ep = t["peer"]["endpoint"].clone();
-        let up = answers(ep.as_str().unwrap());
+        let up = answers(ep.as_str().unwrap()) && t["publicKey"] != dead_key.lock().unwrap().as_str();
         shakes += 1;
         t["endpoint"] = ep;
         t["state"] = json!(if up { "running" } else { "starting" });
@@ -188,6 +189,12 @@ pub(super) fn live_core(
                 }
                 if r.body["interface"]["awg"].is_object() {
                     t["interface"]["awg"] = r.body["interface"]["awg"].clone();
+                }
+                if let Some(key) = r.body["interface"]["privateKey"].as_str() {
+                    t["publicKey"] = json!(public_key_of(key).unwrap());
+                }
+                if r.body["interface"]["addresses"].is_array() {
+                    t["interface"]["addresses"] = r.body["interface"]["addresses"].clone();
                 }
                 let waits = t["peer"]["endpoint"] != t["endpoint"];
                 match *mode_put.lock().unwrap() {

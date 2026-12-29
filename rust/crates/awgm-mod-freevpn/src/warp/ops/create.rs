@@ -50,8 +50,9 @@ impl WarpCreatePlan {
     pub fn tunnel_account(&self) -> &WarpAccount {
         &self.tunnel_account
     }
-    pub fn temp_created(&self) -> bool {
-        self.temp_created
+    /// Регистрация, сделанная ради этого туннеля: не создан он — снимается и она.
+    pub(crate) fn temp_account(&self) -> Option<&WarpAccount> {
+        self.temp_created.then_some(&self.tunnel_account)
     }
 
     pub fn finish(self, created: TunnelRef) -> ExecutedWarpCreate {
@@ -87,13 +88,7 @@ impl ExecutedWarpCreate {
 
     pub fn commit_to_data(&self, data: &mut ModuleData) -> ApplyResult {
         data.mark_owned(self.tunnel_id.clone());
-        data.tunnel_accounts
-            .retain(|ta| !(ta.tunnel_mode == self.mode && ta.tunnel_id == self.tunnel_id));
-        data.tunnel_accounts.push(TunnelAccount {
-            tunnel_mode: self.mode,
-            tunnel_id: self.tunnel_id.clone(),
-            account: self.tunnel_account.clone(),
-        });
+        data.set_tunnel_account(self.mode, &self.tunnel_id, self.tunnel_account.clone());
         self.result.clone()
     }
 }

@@ -7,9 +7,9 @@
 	import SectionBar from '$lib/components/routing/SectionBar.svelte';
 	import type { CoreTunnel, Model, RuleSet, ShoesState } from './api';
 	import { listIcon } from './icons';
-	import { tooOften, type Draft } from './model';
-	import { listStatus, titleOf, tunnelName, tunnelUse } from './view';
-	import { intervalText, USE_NOTES } from './words';
+	import { listNotes, type ListNote } from './listNotes';
+	import type { Draft } from './model';
+	import { listStatus, titleOf } from './view';
 
 	interface Props {
 		draft: Draft;
@@ -30,29 +30,10 @@
 	const id = $props.id();
 	const model = $derived(draft.model);
 
-	function through(set: RuleSet): string {
-		if (set.via === null) return '';
-		const text = m.m_shoes_list_through({ name: tunnelName(set.via, tunnels) });
-		const note = USE_NOTES[tunnelUse(set.via, s, tunnels)]?.();
-		return note ? `${text}, ${note}` : text;
-	}
-
-	/** Мелко под названием; `bad` — то, что надо исправить, `sr-only` — то, что видно по точке. */
-	function notes(set: RuleSet, i: number): { text: string; tone?: 'bad' | 'warned' | 'sr-only' }[] {
-		const status = listStatus(set, base, draft, s);
-		// Без адресов — список сайтов.
-		const ranges = status === 'loaded' ? (s?.ruleLists.find((l) => l.tag === set.tag)?.ranges ?? 0) : 0;
-		return [
-			{ text: [intervalText(set.updateInterval), through(set)].filter(Boolean).join(', ') },
-			...(status === 'loaded' ? [{ text: m.m_shoes_list_loaded(), tone: 'sr-only' as const }] : []),
-			...(ranges > 0 ? [{ text: m.m_shoes_count_nets({ count: ranges }) }] : []),
-			...(status === 'unused' ? [{ text: m.m_shoes_list_unused() }] : []),
-			...(status === 'failed' ? [{ text: m.m_shoes_list_failed(), tone: 'bad' as const }] : []),
-			...(s?.listsOverLimit.some((l) => l.tag === set.tag) ? [{ text: m.m_shoes_list_too_big(), tone: 'warned' as const }] : []),
-			...(model.ruleCacheDir !== null && tooOften(set.updateInterval) ? [{ text: m.m_shoes_field_interval(), tone: 'bad' as const }] : []),
-			...(error?.index === i ? [{ text: error.text, tone: 'bad' as const }] : []),
-		];
-	}
+	const notes = (set: RuleSet, i: number): ListNote[] => [
+		...listNotes(set, base, draft, s, tunnels),
+		...(error?.index === i ? [{ text: error.text, tone: 'bad' as const }] : []),
+	];
 
 	const DOTS: Record<string, StatusDotVariant> = { loaded: 'success', failed: 'error' };
 </script>

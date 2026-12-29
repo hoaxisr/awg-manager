@@ -20,6 +20,7 @@ pub(super) async fn list(State(st): State<St>, _g: Granted<NdmsRead>) -> Result<
                 link_up: i.link_up,
                 conf: i.conf.clone(),
                 address: i.address.clone(),
+                mask: i.mask.clone(),
                 kernel: ifaces.kernel_name(i),
                 global: i.global,
             })
