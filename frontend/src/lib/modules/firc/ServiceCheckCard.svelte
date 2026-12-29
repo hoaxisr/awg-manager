@@ -3,11 +3,11 @@
 	import { Dropdown, Input, StatusDot, type StatusDotVariant } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { formatEvery } from '$lib/utils/format';
-	import CardRow from './CardRow.svelte';
+	import CardRow from '$lib/components/routing/CardRow.svelte';
 	import { checkSuggestions } from './checkUrl';
 	import type { GroupEdit } from './groupsApi';
 	import type { Group, IfaceState } from './groupTypes';
-	import PageCard from './PageCard.svelte';
+	import PageCard from '$lib/components/routing/PageCard.svelte';
 	import { tunnelsOf } from './targetChoice';
 
 	interface Props {

@@ -36,7 +36,8 @@ export const BROKEN: Partial<Record<NonNullable<Group['liveReason']>, { dot: 'wa
 function proxyNote(tunnel: Tunnel, ctx: TargetContext): string {
 	const state = ctx.states.find((s) => s.id === tunnel.id);
 	const total = state?.nodes?.length ?? 0;
-	if (tunnel.desync || !total) return m.m_firc_proxy_note();
+	if (tunnel.desync) return m.m_firc_kind_desync();
+	if (!total) return m.m_firc_proxy_note();
 	return m.m_firc_proxy_nodes({ count: state?.active?.length ?? 0, total });
 }
 

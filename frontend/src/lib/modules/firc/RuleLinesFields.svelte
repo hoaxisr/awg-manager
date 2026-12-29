@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { Button, Input } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
-	import CardRow from './CardRow.svelte';
+	import CardRow from '$lib/components/routing/CardRow.svelte';
 	import type { Group, Rule } from './groupTypes';
 	import RuleDrawer from './RuleDrawer.svelte';
 	import { readLines, type RuleLine } from './ruleLines';

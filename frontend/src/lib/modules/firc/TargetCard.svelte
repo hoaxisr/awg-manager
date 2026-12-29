@@ -5,11 +5,11 @@
 	import MoveButtons, { focusMoved } from '$lib/components/routing/MoveButtons.svelte';
 	import { Button, Dropdown, IconButton, StatusDot } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
-	import CardRow from './CardRow.svelte';
+	import CardRow from '$lib/components/routing/CardRow.svelte';
 	import { onBackup } from './groupHead';
 	import type { GroupEdit } from './groupsApi';
 	import type { Group } from './groupTypes';
-	import PageCard from './PageCard.svelte';
+	import PageCard from '$lib/components/routing/PageCard.svelte';
 	import { addTunnel, canAddTunnel, KINDS, kindOf, moveTunnel, removeTunnel, tunnelLines, tunnelOptions, tunnelsOf, withKind, type Kind } from './targetChoice';
 	import { BLOCK_NOTES, type TargetContext } from './targets';
 

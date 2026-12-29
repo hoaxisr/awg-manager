@@ -2,12 +2,14 @@
 import { m } from '$lib/i18n';
 import type { SettingValue } from './settingsApi';
 
-export type FieldKind = 'text' | 'number' | 'hours' | 'toggle' | 'names' | 'iface' | 'list';
+export type FieldKind = 'text' | 'number' | 'hours' | 'toggle' | 'names' | 'iface' | 'list' | 'choice';
 
 export interface Field {
 	label: () => string;
 	kind: FieldKind;
 	hint?: () => string;
+	/** Только у `choice`. */
+	options?: { value: string; label: string }[];
 }
 
 const field = (kind: FieldKind, label: () => string, hint?: () => string): Field => ({ kind, label, hint });

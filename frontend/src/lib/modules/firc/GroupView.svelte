@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { onMount, tick } from 'svelte';
 	import ConflictNotice from '$lib/components/routing/ConflictNotice.svelte';
+	import Columns from '$lib/components/routing/Columns.svelte';
 	import EngineBar from '$lib/components/routing/EngineBar.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { Button, LeaveGuard, RowMenu, RowMenuItem, SaveBar } from '$lib/components/ui';
@@ -154,8 +155,8 @@
 	</div>
 
 	<!-- Пока пишется, правки не принимаются. -->
-	<fieldset class="cols" disabled={draft.saving}>
-		<div class="col">
+	<Columns disabled={draft.saving}>
+		{#snippet main()}
 			<ListsCard {group} {saved} {now} {readonly} problem={problemAt('lists')} onedit={draft.edit} onlists={showLists} onadd={() => (open = 'lists')} onchange={(list) => (open = list)} />
 			<OwnRulesCard
 				{group}
@@ -168,8 +169,8 @@
 				ontoggle={(rule, on) => void draft.toggleRule(rule, on)}
 				onadd={() => (open = 'rules')}
 			/>
-		</div>
-		<div class="col">
+		{/snippet}
+		{#snippet side()}
 			<TargetCard
 				{group}
 				{saved}
@@ -195,8 +196,8 @@
 			{#if kind === 'tunnels' || kind === 'dns'}
 				<GroupDnsCard {group} {saved} {now} {readonly} problem={problemAt('dns')} onedit={draft.edit} />
 			{/if}
-		</div>
-	</fieldset>
+		{/snippet}
+	</Columns>
 
 	<GroupWindows
 		{open}
@@ -241,28 +242,5 @@
 		align-items: center;
 		gap: 6px;
 		font-size: 14px;
-	}
-
-	.cols {
-		display: grid;
-		grid-template-columns: minmax(0, 1.75fr) minmax(280px, 1fr);
-		align-items: start;
-		gap: 12px;
-		min-width: 0;
-		margin: 0;
-		padding: 0;
-		border: 0;
-	}
-
-	.col {
-		display: grid;
-		gap: 12px;
-		min-width: 0;
-	}
-
-	@media (max-width: 760px) {
-		.cols {
-			grid-template-columns: minmax(0, 1fr);
-		}
 	}
 </style>

@@ -9,7 +9,7 @@
 	import type { Group } from './groupTypes';
 	import { same } from './groupEdit';
 	import GroupDnsFields from './GroupDnsFields.svelte';
-	import PageCard from './PageCard.svelte';
+	import PageCard from '$lib/components/routing/PageCard.svelte';
 	import { dnsModeOf, serversOf } from './resolveChoice';
 	import { kindOf, takesCloudflare } from './targetChoice';
 

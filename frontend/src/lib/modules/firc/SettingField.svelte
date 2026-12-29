@@ -1,12 +1,12 @@
-<!-- Одно поле настроек по его ключу; значение и запись — у вызывающего. -->
+<!-- Одно поле настроек по его описанию; значение и запись — у вызывающего. -->
 <script lang="ts">
 	import { Dropdown, Input, Toggle } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import type { Iface } from './groupTypes';
-	import { FIELDS, type Raw } from './settingKeys';
+	import type { Field, Raw } from './settingKeys';
 
 	interface Props {
-		key: string;
+		field: Field;
 		value: Raw;
 		disabled?: boolean;
 		/** Действует после перезапуска. */
@@ -19,9 +19,8 @@
 		onchange: (value: Raw) => void;
 	}
 
-	let { key, value, disabled = false, restart = false, refused = false, hint, interfaces = [], onchange }: Props = $props();
+	let { field, value, disabled = false, restart = false, refused = false, hint, interfaces = [], onchange }: Props = $props();
 
-	const field = $derived(FIELDS[key]);
 	const note = $derived(
 		[hint ?? field.hint?.(), restart ? m.m_firc_set_after_restart() : ''].filter(Boolean).join('. '),
 	);
@@ -50,8 +49,17 @@
 		/>
 		{#if error}<small class="bad" role="alert">{error}</small>{/if}
 	</div>
-{:else if field.kind === 'iface'}
-	<Dropdown label={field.label()} hint={note || undefined} {error} value={String(value)} {options} {disabled} fullWidth {onchange} />
+{:else if field.kind === 'iface' || field.kind === 'choice'}
+	<Dropdown
+		label={field.label()}
+		hint={note || undefined}
+		{error}
+		value={String(value)}
+		options={field.kind === 'choice' ? (field.options ?? []) : options}
+		{disabled}
+		fullWidth
+		{onchange}
+	/>
 {:else}
 	<Input
 		label={field.label()}
