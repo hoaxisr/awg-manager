@@ -24,12 +24,12 @@
 		base: Model;
 		state: ShoesState | null;
 		tunnels: CoreTunnel[] | null;
-		onaddlist: (from: 'list' | 'sets', added: (tags: string[]) => void) => void;
+		onaddlist: (from: 'list' | 'sets', added: (tags: string[]) => void, taken: string[]) => void;
 	}
 
 	let { draft, tiles, model, base, state: s, tunnels, onaddlist }: Props = $props();
 
-	const add = (from: 'list' | 'sets') => onaddlist(from, draft.addLists);
+	const add = (from: 'list' | 'sets') => onaddlist(from, draft.addLists, draft.setIds);
 
 	const popular = $derived(POPULAR.flatMap((id) => setById(id) ?? []));
 	/** Списки, у которых нет своей плитки набора. */

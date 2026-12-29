@@ -16,11 +16,13 @@
 		noticeOf: (set: ReadySet) => string | undefined;
 		/** Не из готовых: только поиском. */
 		extra?: Tile[];
+		/** Отмечено там, откуда открыли окно: видно и заперто. */
+		taken?: string[];
 		/** Под поиском, пока ищут. */
 		status?: Snippet;
 	}
 
-	let { chosen, onchange, searchLabel, there, noticeOf, extra = [], status }: Props = $props();
+	let { chosen, onchange, searchLabel, there, noticeOf, extra = [], taken = [], status }: Props = $props();
 
 	let opened = $state(false);
 	let search = $state('');
@@ -36,14 +38,15 @@
 	const about = (set: ReadySet) => [noticeOf(set), there(set.url) ? m.m_sets_there_note() : ''].filter(Boolean).join('. ');
 
 	function tile(set: ReadySet, group: string, folded = false): Tile {
-		const locked = lockedBy(set.id, chosen);
+		const mine = taken.includes(set.id);
+		const locked = mine ? m.m_sets_in_rule() : lockedBy(set.id, [...chosen, ...taken]);
 		return {
 			id: set.id,
 			icon: set.icon,
 			title: set.name[locale.current],
 			words: [set.name.ru, set.name.en],
 			group,
-			folded,
+			folded: folded && !mine,
 			locked,
 			mark: there(set.url) ? m.m_sets_there() : undefined,
 			about: locked ?? about(set),

@@ -127,7 +127,9 @@ export class RuleDraft {
 		this.ruleSets = on ? union(this.ruleSets, [tag]) : this.ruleSets.filter((x) => x !== tag);
 	}
 
+	/** Набор, ставший списком, отмеченным набором быть перестаёт. */
 	addLists = (tags: string[]): void => {
 		this.ruleSets = union(this.ruleSets, tags);
+		this.picked = this.picked.filter((id) => !tags.includes(listOfSet(this.#model(), setById(id)!.url)?.tag ?? ''));
 	};
 }

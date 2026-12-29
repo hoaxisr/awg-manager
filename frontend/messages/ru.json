@@ -1180,6 +1180,7 @@
 	"m_sets_covered": "Входит в «{title}»",
 	"m_sets_popular": "Часто выбирают",
 	"m_sets_there": "Уже есть",
+	"m_sets_in_rule": "Уже в правиле",
 	"m_sets_from_catalog": "Из каталога роутера",
 	"m_sets_there_note": "Такой список уже есть, его настройки не изменятся",
 	"m_sets_social": "Соцсети и общение",

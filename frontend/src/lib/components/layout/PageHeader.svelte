@@ -39,7 +39,7 @@
         {#if backTo}
             <BackLink href={backTo} />
         {/if}
-        {@render lead?.()}
+        {#if lead}<div class="lead">{@render lead()}</div>{/if}
         <div class="heading">
             <h1 bind:this={h1}>{heading}</h1>
             {#if description}
@@ -80,6 +80,12 @@
         margin: 0;
         /* В фокусе бывает только программно. */
         outline: none;
+    }
+
+    /* До названия — 12px, а не общий промежуток. */
+    .lead {
+        display: flex;
+        margin-right: -4px;
     }
 
     /* Название правила бывает одним длинным словом. */

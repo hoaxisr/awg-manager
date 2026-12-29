@@ -36,7 +36,7 @@
 		oncancel: () => void;
 		ondelete?: () => void;
 		/** Окно нового списка или готовых наборов; добавленное сразу отмечается в правиле. */
-		onaddlist: (from: 'list' | 'sets', added: (tags: string[]) => void) => void;
+		onaddlist: (from: 'list' | 'sets', added: (tags: string[]) => void, taken: string[]) => void;
 	}
 
 	let {
@@ -74,7 +74,7 @@
 <div class="back" data-sveltekit-noscroll><BackLink href="/engine/shoes" label={m.nav_item_engine()} /></div>
 {#if rule}
 	<PageHeader title={whatText(row)} description={whatNote(row)} autofocus>
-		{#snippet lead()}<IconStack names={row.icons} />{/snippet}
+		{#snippet lead()}<IconStack names={row.icons} fit />{/snippet}
 	</PageHeader>
 {:else}
 	<PageHeader title={m.m_shoes_rule_new()} autofocus />

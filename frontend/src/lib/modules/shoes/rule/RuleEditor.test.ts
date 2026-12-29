@@ -128,7 +128,11 @@ describe('shoes rule page: frame', () => {
 
 	it('the title of a saved rule is the line of the table and follows the edit; a new one is «new»', async () => {
 		show();
-		expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('a.example');
+		expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Мой Телеграм');
+		// Мутация: значки в заголовке с шириной как в таблице → красный.
+		expect(document.querySelector('.page-header .stack')).toHaveClass('fit');
+		cleanup();
+		show({ ...R, ruleSets: [] });
 		await type('b.example');
 		expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('a.example, b.example');
 		expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }));

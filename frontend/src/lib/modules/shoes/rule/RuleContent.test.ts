@@ -2,8 +2,10 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { CATALOG } from '$lib/components/routing/sets/sets';
 import { model, rule } from '../fixtures.test-helper';
 import { M, R, add, box, chips, done, entry, list, paste, press, radio, remove, sent, show, type } from './rule.test-helper';
+import { RuleDraft } from './ruleDraft.svelte';
 
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
@@ -72,11 +74,11 @@ describe('shoes rule page: own sites and addresses', () => {
 	});
 
 	// Мутация: показывать все или не раскрывать → красный.
-	it('many labels: the first hundred and «show more»; a new one is seen', async () => {
+	it('many labels: the first thirty and «show more»; a new one is seen', async () => {
 		show({ ...R, domainSuffixes: Array.from({ length: 130 }, (_, i) => `s${i}.example`) });
-		expect(chips()).toHaveLength(100);
+		expect(chips()).toHaveLength(30);
 		await press('Показать ещё');
-		expect(chips()).toHaveLength(130);
+		expect(chips()).toHaveLength(60);
 		cleanup();
 		show({ ...R, domainSuffixes: Array.from({ length: 130 }, (_, i) => `s${i}.example`) });
 		await type('new.example');
@@ -177,7 +179,8 @@ describe('shoes rule page: ready lists', () => {
 	it('a saved rule: rows with a cross; the menu offers the sets, a link and the lists the rule lacks', async () => {
 		const onaddlist = vi.fn();
 		const { ondone } = show(R, { onaddlist });
-		expect(screen.getByText('Мой Телеграм')).toBeInTheDocument();
+		// И в строке списка, и в заголовке страницы.
+		expect(screen.getAllByText('Мой Телеграм')).toHaveLength(2);
 		expect(screen.getByText('Раз в сутки')).toBeInTheDocument();
 		await press('Добавить список');
 		expect(screen.getAllByRole('menuitem').map((x) => x.textContent?.trim())).toEqual(['Из готовых наборов', 'По ссылке', 'Моя реклама']);
@@ -197,5 +200,32 @@ describe('shoes rule page: ready lists', () => {
 		show();
 		await press('Убрать список «Мой Телеграм»');
 		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Добавить список' }));
+	});
+});
+
+describe('shoes rule draft: a ticked set that became a list', () => {
+	// Мутация: оставлять набор отмеченным → красный.
+	it('is not ticked twice', () => {
+		const own = list('yt', 'YouTube', CATALOG.find((x) => x.id === 'youtube')!.url);
+		let now = M;
+		const draft = new RuleDraft(rule(), () => now);
+		draft.setOn('youtube', true);
+		draft.setOn('discord', true);
+		now = { ...M, ruleSets: [...M.ruleSets, own] };
+		draft.addLists(['yt']);
+		expect([draft.picked, draft.ruleSets, draft.setIds]).toEqual([['discord'], ['yt'], ['discord', 'youtube']]);
+	});
+});
+
+describe('shoes rule page: the window of ready sets', () => {
+	// Мутация: не передавать отмеченное в окно → красный.
+	it('is told what the rule already has: ticked tiles and lists', async () => {
+		const onaddlist = vi.fn();
+		const lists = [list('dc', 'Discord', CATALOG.find((x) => x.id === 'discord')!.url)];
+		show(null, { model: { ...M, ruleSets: lists }, onaddlist });
+		await fireEvent.click(box('YouTube'));
+		await fireEvent.click(box('Discord'));
+		await press(/^Все наборы/);
+		expect(onaddlist.mock.calls[0][2]).toEqual(['youtube', 'discord']);
 	});
 });

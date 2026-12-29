@@ -708,6 +708,86 @@ describe('shoes page', () => {
 		expect([screen.queryByRole('dialog'), button('b.example') !== null]).toEqual([null, true]);
 	});
 
+	const byLink = async (title: string) => {
+		await press('Добавить список');
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'По ссылке' }));
+		await flush();
+		await type('Название', title);
+		await type('Ссылка', `https://e.example/${title}.srs`);
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Готово' }).at(-1)!);
+		await flush();
+	};
+	/** Что на самом деле в черновике: уходит по «Сохранить». */
+	const saved = async () => {
+		await press('Сохранить');
+		const sent = h.putModel.mock.calls.at(-1)![0] as Model;
+		return [sent.ruleSets.map((x) => x.title), sent.rules.map((r) => r.domainSuffixes[0])];
+	};
+
+	// Мутация: не возвращать черновик / помнить его с последнего добавления, а не с первого → красный.
+	it('a cancelled rule leaves nothing its windows added; what was edited before stays', async () => {
+		await open();
+		await edit();
+		await press('a.example');
+		await byLink('Раз');
+		await byLink('Два');
+		await press('Отмена');
+		expect(await saved()).toEqual([[], ['b.example', 'a.example']]);
+	});
+
+	// Мутация: возвращать только по кнопке «Отмена» → красный.
+	it('the same on leaving through the question and by «back» with nothing to ask about', async () => {
+		await open();
+		await press('b.example');
+		await byLink('Раз');
+		expect(navigate('/engine/shoes')).toBe(true);
+		await flush();
+		await press(m.tunnel_unsaved_confirm());
+		expect(button('Сохранить')).toBeNull();
+
+		await press('b.example');
+		await byLink('Два');
+		await press('Убрать список «Два»');
+		expect(navigate('/engine/shoes')).toBe(false);
+		await flush();
+		expect(button('Сохранить')).toBeNull();
+	});
+
+	// Мутация: не забывать запомненное по «Удалить правило» → красный.
+	it('a deleted rule keeps the list its window added', async () => {
+		await open();
+		await press('b.example');
+		await byLink('Раз');
+		await press('Удалить правило');
+		expect(await saved()).toEqual([['Раз'], ['a.example']]);
+	});
+
+	// Мутация: не забывать запомненное при уходе со страницы → старые правки вернулись бы.
+	it('discarding everything on the way out is not undone by the open rule', async () => {
+		const { unmount } = await open();
+		await edit();
+		await press('a.example');
+		await byLink('Раз');
+		expect(navigate('/tunnels')).toBe(true);
+		await flush();
+		await press(m.tunnel_unsaved_confirm());
+		unmount();
+		await open();
+		expect(button('Сохранить')).toBeNull();
+	});
+
+	// Мутация: не возвращать черновик при снятии страницы → красный.
+	it('a page taken away with a rule open keeps the edits, not what that rule added', async () => {
+		const { unmount } = await open();
+		await edit();
+		await press('a.example');
+		await byLink('Раз');
+		unmount();
+		goTo(HOME);
+		await open();
+		expect(await saved()).toEqual([[], ['b.example', 'a.example']]);
+	});
+
 	it('after deleting, focus is on the row that took the place, then on the button that adds', async () => {
 		const rewrites = ['a.home', 'b.home'].map((pattern) => ({ pattern, addresses: ['192.0.2.1'] }));
 		const dnsServers = ['https://a.dns/dns-query', 'https://1.1.1.1/dns-query', 'https://b.dns/dns-query'];
