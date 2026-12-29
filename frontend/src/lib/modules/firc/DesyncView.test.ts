@@ -5,10 +5,15 @@ import { cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { m } from '$lib/i18n';
 import { invalidateResource } from '$lib/stores/storeRegistry';
 import type { FircStatus } from './api';
-import { card, click, confirm, deskServer, openWays, other, bypass, type } from './desyncPage.test-helper';
+import { card, click, confirm, deskServer, openWays, other, bypass, posted, type } from './desyncPage.test-helper';
 import { checkRes, fircStatus, flush, way } from './fixtures.test-helper';
 
-const h = vi.hoisted(() => ({ getStatus: vi.fn(), get: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn() }));
+const h = vi.hoisted(() => ({ getStatus: vi.fn(), get: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn(), page: undefined as never }));
+vi.mock('$app/stores', async () => {
+	const { writable } = await import('svelte/store');
+	h.page = writable({ params: { id: 'd' } }) as never;
+	return { page: h.page };
+});
 vi.mock('./api', async (orig) => ({
 	...(await orig<typeof import('./api')>()),
 	getStatus: h.getStatus,
@@ -55,10 +60,10 @@ describe('страница обхода без сервера', () => {
 			await fireEvent.click(screen.getByRole('option', { name: new RegExp(option) }));
 			await flush();
 		};
-		await choose(m.m_firc_uplink, 'ppp0');
+		await choose(m.m_firc_desync_uplink, 'ppp0');
 		expect(h.put.mock.calls[0][1].tunnels[0].uplink).toEqual({ kind: 'iface', ref: 'ppp0' });
 		await choose(m.m_firc_fallback, m.m_firc_fallback_none());
-		expect(h.put.mock.calls[1][1].tunnels[0]).not.toHaveProperty('desyncFallback');
+		expect(h.put.mock.calls[1][1].tunnels[0].desyncFallback).toBeUndefined();
 	});
 
 	// Мутации: забыть без вопроса; забыть не тот протокол; «забыть всё» не той ручкой.
@@ -68,11 +73,11 @@ describe('страница обхода без сервера', () => {
 		await click(m.m_firc_row_menu({ name: 'telegram.org' }));
 		await fireEvent.click(screen.getByRole('menuitem', { name: m.m_firc_search_again() }));
 		await flush();
-		expect(h.post).not.toHaveBeenCalled();
+		expect(posted(h.post)).toEqual([]);
 		await confirm(m.m_firc_search_again());
 		expect(h.post).toHaveBeenLastCalledWith('/tunnels/d/desync/forget', { key: 'telegram.org', proto: 'tcp' });
 		await click(m.m_firc_clear());
-		expect(h.post).toHaveBeenCalledTimes(1);
+		expect(posted(h.post)).toHaveLength(1);
 		await confirm(m.m_firc_clear());
 		expect(h.post).toHaveBeenLastCalledWith('/tunnels/d/desync/clear');
 	});
@@ -116,7 +121,7 @@ describe('страница обхода без сервера', () => {
 	it('says that there is no such bypass', async () => {
 		server({ '/tunnels': { tunnels: [other] } });
 		await open();
-		expect(screen.getByText(m.m_firc_desync_gone())).toBeInTheDocument();
+		expect(screen.getByText(m.m_firc_proxy_missing())).toBeInTheDocument();
 	});
 });
 
@@ -200,12 +205,12 @@ describe('окна способов', () => {
 	it('restarts the bypass only after a question', async () => {
 		server();
 		await open();
-		await click(m.m_firc_restart());
+		await click(m.m_proxy_restart());
 		expect(screen.getByRole('dialog')).toHaveTextContent(m.m_firc_restart_text());
 		await confirm(m.common_cancel());
-		expect(h.post).not.toHaveBeenCalled();
-		await click(m.m_firc_restart());
-		await confirm(m.m_firc_restart());
+		expect(posted(h.post)).toEqual([]);
+		await click(m.m_proxy_restart());
+		await confirm(m.m_proxy_restart());
 		expect(h.post).toHaveBeenCalledWith('/tunnels/d/restart');
 	});
 

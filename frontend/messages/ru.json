@@ -3189,7 +3189,6 @@
 	],
 	"m_firc_desync_on": "Включён",
 	"m_firc_desync_toggle": "Включить обход",
-	"m_firc_desync_gone": "Такого обхода нет.",
 	"m_firc_search_again_title": "Искать способы заново: {name}?",
 	"m_firc_search_again_text": "Найденные способы забудутся. Пока идёт новый поиск, сайты могут не открываться.",
 	"m_proxy_latency_good": "быстрый ответ",
@@ -3368,6 +3367,5 @@
 	"m_firc_row_lost_via": "Способ не найден, идёт через {name}",
 	"m_firc_row_way_via": "{way}, сейчас через {name}",
 	"m_firc_row_pinned": "{way}, закреплён правилом",
-	"m_firc_way_gone_iface": "Такого интерфейса на роутере нет",
 	"m_firc_desync_uplink": "Выход в интернет"
 }

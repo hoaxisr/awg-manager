@@ -1,6 +1,5 @@
 // Формы обхода без сервера (swagger `fircd`, types.Desync*, types.Strategy*): только то, что читают страницы.
 import type { StrategyRow } from './groupTypes';
-import type { TunnelConfig } from './tunnelTypes';
 
 export type StrategyProto = 'tcp' | 'quic';
 
@@ -134,6 +133,3 @@ export interface FindsRes {
 	set: SearchSet | '';
 	found: Find[];
 }
-
-/** Обход: `uplink` — откуда выходит его трафик. */
-export type Bypass = TunnelConfig & { uplink?: { kind: 'auto' | 'iface' | 'tunnel'; ref: string } };

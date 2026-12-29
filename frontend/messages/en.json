@@ -3101,7 +3101,6 @@
 	],
 	"m_firc_desync_on": "On",
 	"m_firc_desync_toggle": "Turn the bypass on",
-	"m_firc_desync_gone": "There is no such bypass.",
 	"m_firc_search_again_title": "Search again: {name}?",
 	"m_firc_search_again_text": "The methods found so far are forgotten. Sites may not open while the new search runs.",
 	"m_proxy_latency_good": "fast",
@@ -3274,6 +3273,5 @@
 	"m_firc_row_lost_via": "No way found, goes through {name}",
 	"m_firc_row_way_via": "{way}, now through {name}",
 	"m_firc_row_pinned": "{way}, pinned by a rule",
-	"m_firc_way_gone_iface": "No such interface on the router",
 	"m_firc_desync_uplink": "Way to the internet"
 }

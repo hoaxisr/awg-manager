@@ -6,10 +6,15 @@ import { cleanup, fireEvent, screen } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import { invalidateResource } from '$lib/stores/storeRegistry';
-import { bypass, card, click, deskServer, openWays, other, type } from './desyncPage.test-helper';
-import { checkRes, fircStatus, flush, live, memoryRow, way } from './fixtures.test-helper';
+import { bypass, card, click, confirm, deskServer, openWays, other, type } from './desyncPage.test-helper';
+import { checkRes, fircStatus, flush, group, live, memoryRow, tunnel, way } from './fixtures.test-helper';
 
-const h = vi.hoisted(() => ({ getStatus: vi.fn(), get: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn() }));
+const h = vi.hoisted(() => ({ getStatus: vi.fn(), get: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn(), page: undefined as never }));
+vi.mock('$app/stores', async () => {
+	const { writable } = await import('svelte/store');
+	h.page = writable({ params: { id: 'd' } }) as never;
+	return { page: h.page };
+});
 vi.mock('./api', async (orig) => ({
 	...(await orig<typeof import('./api')>()),
 	getStatus: h.getStatus,
@@ -71,7 +76,7 @@ describe('память после перезапуска процесса', () =
 		await changed('tunnels', () => expect(card('memory')).toHaveTextContent('back.example'));
 	});
 
-	// Мутации: просить все строки у лежащего; не сбрасывать «все» с очисткой поиска.
+	// Мутации: просить все строки у лежащего; не перечитать после смены состояния; не сбрасывать «все» с очисткой поиска.
 	it('asks for every row only while the bypass runs', async () => {
 		const data = server();
 		await open();
@@ -81,10 +86,9 @@ describe('память после перезапуска процесса', () =
 		await click(m.m_firc_show_all());
 		data['/tunnels/state'] = { tunnels: [live('d', { status: 'starting' })] };
 		h.get.mockClear();
-		await changed('tunnels', () => expect(paths()).toContain('/tunnels/state'));
-		h.get.mockClear();
+		// Одно событие: память читается вместе с состоянием и ещё раз, когда оно пришло.
 		await changed('tunnels', () => expect(paths()).toContain('/tunnels/d/desync'));
-		expect(paths()).not.toContain('/tunnels/d/desync?all=1');
+		expect(paths().filter((p) => p.startsWith('/tunnels/d/desync')).at(-1)).toBe('/tunnels/d/desync');
 	});
 
 	// Мутации: «Искать заново» без процесса; «Забыть всё» спрятано у выключенного с пустым снимком.
@@ -348,5 +352,45 @@ describe('свои способы и файлы', () => {
 		await click(m.common_close());
 		await openWays(m.m_firc_ways_own);
 		expect(dialog().querySelector('details')).toHaveTextContent(words);
+	});
+});
+
+describe('обход на общем адресе прокси', () => {
+	const second = tunnel('e', { description: 'Второй', device: 'tunvless2', desync: true });
+	const two = () => ({
+		'/tunnels': { tunnels: [bypass, other, second] },
+		'/tunnels/e/desync': { keys: [memoryRow('second.example')] },
+	});
+	const go = async (id: string) => {
+		h.page!.set({ params: { id } });
+		await flush();
+	};
+
+	// Мутации: без `{#key id}` остаётся память прежнего обхода; вид выбран не по `desync`.
+	it('reads the other bypass anew and switches the view with the id', async () => {
+		server(two());
+		await open();
+		await go('e');
+		expect(card('memory')).toHaveTextContent('second.example');
+		expect(card('memory')).not.toHaveTextContent('telegram.org');
+		await go('n');
+		expect(screen.queryByRole('checkbox', { name: m.m_firc_desync_toggle() })).toBeNull();
+		expect(card('memory')).toBeNull();
+		await go('d');
+		expect(card('memory')).toHaveTextContent('telegram.org');
+		await go('нет');
+		expect(screen.getByText(m.m_firc_proxy_missing())).toBeInTheDocument();
+	});
+
+	// Мутация: выключить занятый группами без вопроса.
+	it('asks before turning off a bypass that groups use', async () => {
+		server({ '/groups': { groups: [group('g', { name: 'Видео', interface: 'tunvless1' })] } });
+		await open();
+		await fireEvent.click(screen.getByRole('checkbox', { name: m.m_firc_desync_toggle() }));
+		await flush();
+		expect(h.put).not.toHaveBeenCalled();
+		expect(dialog()).toHaveTextContent('Видео');
+		await confirm(m.m_firc_proxy_off_do());
+		expect(h.put.mock.calls[0][1].tunnels[0]).toMatchObject({ id: 'd', enable: false });
 	});
 });

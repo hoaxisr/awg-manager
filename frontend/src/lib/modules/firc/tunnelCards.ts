@@ -148,6 +148,12 @@ export function fallbackName(ref: string, ctx: TargetContext): string {
 export const fallbackOf = (t: TunnelConfig, ctx: TargetContext): { code: string | null; name: string } | null =>
 	t.desyncFallback ? countryOf(fallbackName(t.desyncFallback, ctx)) : null;
 
+/** Выключить занятый группами — с вопросом; `null` — спрашивать не о чем. */
+export function offQuestion(t: TunnelConfig, groups: Group[], off: () => void) {
+	const names = usedBy(t, groups).map((u) => u.title);
+	return names.length ? { name: titleOf(t), groups: names.join(', '), off } : null;
+}
+
 export const usedBy = (t: TunnelConfig, groups: Group[]): ProxyUse[] =>
 	groups
 		.filter((g) => [g.interface].flat().includes(t.device))

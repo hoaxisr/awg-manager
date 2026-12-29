@@ -76,8 +76,6 @@ export class TunnelsStore extends FircStore {
 	};
 
 	load = () => Promise.all(this.#reads.map((read) => read())).then(() => {});
-	/** Карточкам нужны и туннели, и группы. */
-	protected byPart = { tunnels: this.load, groups: this.load };
 
 	/** Очередь записей набора: две сразу прочитали бы одно и то же, и вторая затёрла бы первую. */
 	#tail: Promise<unknown> = Promise.resolve();
@@ -104,6 +102,8 @@ export class TunnelsStore extends FircStore {
 		return this.act('write', () => this.writeSet(change));
 	}
 
+	/** Правка одного туннеля с его страницы — под тем же ключом, что выключатель. */
+	change = (id: string, patch: Partial<TunnelConfig>) => this.act('write', () => this.writeOne(id, () => patch));
 	toggle = (id: string, on: boolean) => this.#write((all) => all.map((t) => (t.id === id ? { ...t, enable: on } : t)));
 	remove = (id: string) => this.#write((all) => all.filter((t) => t.id !== id));
 	add = (tunnel: NewTunnel) => this.#write((all) => [...all, addedTunnel(all, tunnel)]);

@@ -1,5 +1,6 @@
 // Прокси FIRC (swagger, types.Tunnel*): только то, что читают страницы. Правка пишет прочитанный объект целиком, поэтому
 // незнакомые поля не теряются.
+import type { MemoryRow } from './desyncTypes';
 import type { Tunnel, TunnelState } from './groupTypes';
 
 export interface TunnelSource {
@@ -154,12 +155,5 @@ export interface SpeedState {
 	running?: { tunnel: string; key: string; phase: 'preparing' | 'download' | 'upload' | 'finishing' } | null;
 }
 
-/** Строка памяти обхода: имя и протокол. */
-export interface DesyncRow {
-	key: string;
-	proto?: 'tcp' | 'quic';
-	wins: number;
-	closed?: boolean;
-	/** Секунды: последняя перемена. */
-	at?: number;
-}
+/** Строка памяти обхода, как её читает карточка списка. */
+export type DesyncRow = Pick<MemoryRow, 'key' | 'wins' | 'closed'> & Partial<Pick<MemoryRow, 'proto' | 'at'>>;

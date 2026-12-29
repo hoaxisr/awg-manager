@@ -1,15 +1,22 @@
-// Подставной `fircd` и действия на странице обхода — общее для её тестов. `vi.mock` — в самом тесте.
+// Подставной `fircd` и действия на странице обхода — общее для её тестов. `vi.mock` — в самом тесте; обход открывается
+// своим адресом, поэтому рисуется страница маршрута.
 import { fireEvent, render, screen, within } from '@testing-library/svelte';
+import type { Writable } from 'svelte/store';
 import type { Mock } from 'vitest';
 import { m } from '$lib/i18n';
 import type { FircStatus } from './api';
-import DesyncView from './DesyncView.svelte';
+import Page from '../../../routes/(m-firc)/engine/firc/proxy/[id]/+page.svelte';
 import { checkRes, fircStatus, flush, live, memoryRow, tunnel, way } from './fixtures.test-helper';
 
 export const bypass = tunnel('d', { description: 'Обход', device: 'tunvless1', desync: true, desyncFallback: 'n' });
 export const other = tunnel('n', { description: 'Нидерланды', device: 'tunvless0' });
 
-export function deskServer(h: Record<'getStatus' | 'get' | 'put' | 'post' | 'del', Mock>) {
+type Hoisted = Record<'getStatus' | 'get' | 'put' | 'post' | 'del', Mock> & { page?: Writable<{ params: { id: string } }> };
+
+/** Записи, без предпросмотра узлов: тот — чтение, хоть и `POST`. */
+export const posted = (post: Mock) => post.mock.calls.filter(([path]) => path !== '/tunnels/preview');
+
+export function deskServer(h: Hoisted) {
 	/** `fircd`: чтения по путям, записи удаются. */
 	function server(over: Record<string, unknown> = {}) {
 		const data: Record<string, unknown> = {
@@ -22,18 +29,20 @@ export function deskServer(h: Record<'getStatus' | 'get' | 'put' | 'post' | 'del
 			'/strategy-check': checkRes({ state: 'idle', id: 0 }),
 			'/strategy-finds': { id: 0, site: '', set: '', found: [] },
 			'/system/interfaces': { interfaces: [{ id: 'ppp0', role: 'wan' }] },
+			'/groups': { groups: [] },
 			...over,
 		};
 		h.get.mockImplementation(async (path: string) => data[path]);
 		h.put.mockResolvedValue({});
-		h.post.mockImplementation(async (path: string) => (path === '/strategy-check' ? { id: 7 } : {}));
+		h.post.mockImplementation(async (path: string) => (path === '/strategy-check' ? { id: 7 } : { nodes: [] }));
 		h.del.mockResolvedValue({});
 		return data;
 	}
 
-	async function open(status: FircStatus = fircStatus()) {
+	async function open(status: FircStatus = fircStatus(), id = 'd') {
 		h.getStatus.mockResolvedValue(status);
-		render(DesyncView, { props: { id: 'd' } });
+		h.page!.set({ params: { id } });
+		render(Page);
 		await flush();
 	}
 

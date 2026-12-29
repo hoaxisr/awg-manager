@@ -5,7 +5,6 @@ import type { CheckRes, FindsRes, MemoryRes, ParseRes, SearchSet, Strategy, Stra
 /** С `all` — все строки (до 1024, без порядка): отвечает только работающий туннель. */
 export const readMemory = (id: string, all: boolean) => v1.get<MemoryRes>(`/tunnels/${id}/desync${all ? '?all=1' : ''}`);
 export const forgetRow = (id: string, key: string, proto: StrategyProto) => v1.post<unknown>(`/tunnels/${id}/desync/forget`, { key, proto });
-export const clearMemory = (id: string) => v1.post<unknown>(`/tunnels/${id}/desync/clear`);
 
 /** `order` нет — порядок подбирается сам. */
 export const readStrategies = () => v1.get<{ strategies: Strategy[]; order?: StrategyOrder }>('/strategies');
