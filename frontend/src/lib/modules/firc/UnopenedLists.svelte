@@ -32,10 +32,10 @@
 				<tr>
 					<td>
 						<b>{row.domain}</b>
-						{#if row.off}<small>{m.m_firc_un_opens()}</small>{/if}
+						{#if row.off}<small class="kv-note">{m.m_firc_un_opens()}</small>{/if}
 					</td>
 					<td class="to">→ {row.group}</td>
-					<td class="act">
+					<td class="kv-act act">
 						{#if !readonly}
 							<Button
 								variant="link"
@@ -64,11 +64,11 @@
 				<tr>
 					<td>
 						<b>{row.source.address}</b>
-						<small>{[row.source.ptr, `${row.source.proto}/${row.source.port}`].filter(Boolean).join(' · ')}</small>
+						<small class="kv-note">{[row.source.ptr, `${row.source.proto}/${row.source.port}`].filter(Boolean).join(' · ')}</small>
 					</td>
 					<td class="who">{row.who}</td>
 					<td class="to">{row.added ? `→ ${row.added}` : ''}</td>
-					<td class="act">
+					<td class="kv-act act">
 						{#if !readonly}
 							<RowMenu ariaLabel={m.m_firc_un_actions({ site: row.source.address })}>
 								{#snippet menu(close: () => void)}
@@ -114,18 +114,6 @@
 		font-weight: 500;
 	}
 
-	small {
-		display: block;
-		font-size: 13px;
-		color: var(--color-text-muted);
-	}
-
-	.act {
-		width: 1%;
-		text-align: right;
-		white-space: nowrap;
-	}
-
 	@media (max-width: 760px) {
 		.kv-table tr {
 			grid-template-columns: minmax(0, 1fr) auto;
@@ -139,10 +127,6 @@
 		.who,
 		.to {
 			grid-column: 1;
-		}
-
-		.act {
-			width: auto;
 		}
 
 		.missed .act {
