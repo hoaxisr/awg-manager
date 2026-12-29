@@ -2943,5 +2943,6 @@
 	"m_firc_own_auto": "Вернуть автоматический порядок",
 	"m_firc_restart_title": "Перезапустить обход?",
 	"m_firc_restart_text": "Соединения, которые идут через обход, оборвутся.",
-	"m_firc_way_refused": "Способ «{name}»: {reason}"
+	"m_firc_way_refused": "Способ «{name}»: {reason}",
+	"m_firc_error_tunnels_off": "Обход ещё не запущен. Включите маршрутизацию или подождите, пока она запустится"
 }

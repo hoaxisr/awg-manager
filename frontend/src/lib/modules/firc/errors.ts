@@ -37,6 +37,9 @@ export function errorView(e: unknown): ErrorView | null {
 	if (!(e instanceof ApiError) || isLost(e)) return { text: m.m_firc_error_lost(), details, tone: 'error' };
 	const holder = e.code === 'conflict' ? (e.details?.lock ?? e.details?.holder) : undefined;
 	if (typeof holder === 'string') return { text: m.m_firc_error_conflict({ name: holder }), details, tone: 'error' };
+	// Без кода, а встречается чаще всех: узнаётся по точному тексту и статусу.
+	if (e.code === 'firc.daemon' && e.status === 503 && e.message === 'tunnels are not running')
+		return { text: m.m_firc_error_tunnels_off(), details, tone: 'error' };
 	const said = (e.code === 'firc.daemon' && e.details) || {};
 	const name = typeof said.name === 'string' ? said.name : '';
 	// Имя уже в начале фразы — вторым разом после причины оно лишнее.

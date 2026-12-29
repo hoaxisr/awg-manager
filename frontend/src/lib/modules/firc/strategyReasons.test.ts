@@ -22,6 +22,14 @@ describe('причина по коду', () => {
 		expect(refusedWay({ code: 'brand_new', error: 'odd' })).toEqual({ text: m.m_firc_found_unknown(), raw: 'odd' });
 	});
 
+	// Мутации: статус или текст не сверяются; отказ остаётся общим.
+	it('says that the bypass is not running by the exact answer', () => {
+		const say = (message: string, status: number) => errorView(new ApiError('firc.daemon', message, status))?.text;
+		expect(say('tunnels are not running', 503)).toBe(m.m_firc_error_tunnels_off());
+		expect(say('tunnels are not running', 500)).toBe(m.m_firc_error_daemon());
+		expect(say('out of memory', 503)).toBe(m.m_firc_error_daemon());
+	});
+
 	// Мутации: имя не названо; названо дважды.
 	it('names the refused way of a batch', () => {
 		const taken = errorView(new ApiError('firc.daemon', 'taken: mine', 409, { code: 'taken', arg: 'mine', name: 'mine' }));
@@ -34,7 +42,7 @@ describe('причина по коду', () => {
 	it('says a daemon refusal in words and keeps the original under details', () => {
 		const known = errorView(new ApiError('firc.daemon', 'a strategy already exists: mine', 409, { code: 'taken', arg: 'mine' }));
 		expect(known).toEqual({ text: `${m.m_firc_why_taken()}: mine`, details: 'a strategy already exists: mine', tone: 'error' });
-		const unknown = errorView(new ApiError('firc.daemon', 'tunnels are not running', 503));
-		expect(unknown).toEqual({ text: m.m_firc_error_daemon(), details: 'tunnels are not running', tone: 'error' });
+		const unknown = errorView(new ApiError('firc.daemon', 'out of memory', 500));
+		expect(unknown).toEqual({ text: m.m_firc_error_daemon(), details: 'out of memory', tone: 'error' });
 	});
 });
