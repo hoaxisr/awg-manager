@@ -1,14 +1,16 @@
 <!-- Закладка «Настройки»: правки копятся в черновике и уходят по «Сохранить». -->
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import ConflictNotice from '$lib/components/routing/ConflictNotice.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { LoadError, LoadingSpinner } from '$lib/components/layout';
-	import { Button, Card, Dropdown, SaveBar } from '$lib/components/ui';
+	import { Button, Dropdown, SaveBar } from '$lib/components/ui';
 	import Plate from '$lib/components/ui/Plate.svelte';
 	import { m } from '$lib/i18n';
 	import { errorView } from './errors';
 	import FineDrawer from './FineDrawer.svelte';
 	import LanCard from './LanCard.svelte';
+	import PageCard from './PageCard.svelte';
 	import SettingField from './SettingField.svelte';
 	import { FIELDS, periodText, type FineSet } from './settingKeys';
 	import type { SettingsDraft } from './settingsDraft.svelte';
@@ -80,11 +82,6 @@
 	/>
 {/snippet}
 
-{#snippet head(title: string, desc?: string)}
-	<h2 class="kv-title">{title}</h2>
-	{#if desc}<p class="kv-desc">{desc}</p>{/if}
-{/snippet}
-
 {#snippet restart()}
 	<Button size="md" loading={busy} disabled={busy} onclick={onrestart}>{m.m_firc_restart()}</Button>
 {/snippet}
@@ -107,8 +104,7 @@
 		<div class="grid" inert={draft.saving}>
 			<div class="column">
 				<LanCard {draft} disabled={readonly} />
-				<Card>
-					{@render head(m.m_firc_set_check(), m.m_firc_set_check_desc())}
+				<PageCard id="check" title={m.m_firc_set_check()} desc={m.m_firc_set_check_desc()}>
 					<div class="fields">
 						{@render field('app.check.url')}
 						<div class="pair">
@@ -116,19 +112,17 @@
 							{@render field('app.check.timeout')}
 						</div>
 					</div>
-				</Card>
-				<Card>
-					{@render head(m.m_firc_set_stats_title())}
+				</PageCard>
+				<PageCard id="stats" title={m.m_firc_set_stats_title()}>
 					<div class="fields">
 						{@render field('app.dnsProxy.disableStats')}
 						{@render field('app.speedtest.host')}
 						{@render field('app.speedtest.ports')}
 					</div>
-				</Card>
+				</PageCard>
 			</div>
 			<div class="column">
-				<Card>
-					{@render head(m.m_firc_set_dns(), m.m_firc_set_dns_desc())}
+				<PageCard id="dns" title={m.m_firc_set_dns()} desc={m.m_firc_set_dns_desc()}>
 					<div class="fields">
 						<Dropdown
 							label={m.m_firc_set_server()}
@@ -150,9 +144,8 @@
 						{@render field('app.dnsProxy.disableRemap53')}
 						{@render field('app.dnsProxy.disableDropAAAA')}
 					</div>
-				</Card>
-				<Card>
-					{@render head(m.m_firc_set_autolist(), m.m_firc_set_autolist_desc())}
+				</PageCard>
+				<PageCard id="autolist" title={m.m_firc_set_autolist()} desc={m.m_firc_set_autolist_desc()}>
 					<div class="fields">
 						<div class="pair">
 							{@render field('app.autolist.failThreshold')}
@@ -161,15 +154,14 @@
 						{@render field('app.autolist.exclude')}
 						{@render field('app.autolist.recheck', recheck)}
 					</div>
-				</Card>
-				<Card>
-					{@render head(m.m_firc_set_fine(), m.m_firc_set_fine_desc())}
+				</PageCard>
+				<PageCard id="fine" title={m.m_firc_set_fine()} desc={m.m_firc_set_fine_desc()}>
 					<div class="links">
 						{#each links as link (link.set)}
 							<Button variant="link" onclick={() => (fine = link.set)}>{link.label()}</Button>
 						{/each}
 					</div>
-				</Card>
+				</PageCard>
 			</div>
 		</div>
 		{#if !readonly}
@@ -178,13 +170,7 @@
 					<Notice tone="error" details={refusal.details}>{refusal.text}</Notice>
 				{/if}
 				{#if draft.conflict}
-					<Notice tone="warn">
-						{m.m_firc_set_conflict()}
-						{#snippet actions()}
-							<Button size="md" onclick={draft.cancel}>{m.m_firc_set_conflict_take()}</Button>
-							<Button size="md" onclick={draft.keep}>{m.m_firc_set_conflict_keep()}</Button>
-						{/snippet}
-					</Notice>
+					<ConflictNotice ontake={draft.cancel} onforce={() => void draft.save(true)} />
 				{/if}
 			</SaveBar>
 		{/if}
@@ -200,11 +186,6 @@
 		grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
 		align-items: start;
 		gap: 12px;
-	}
-
-	/* Отступы карточек — по макету: общие вдвое шире. */
-	.grid :global(.card-body) {
-		padding: 16px;
 	}
 
 	.column,

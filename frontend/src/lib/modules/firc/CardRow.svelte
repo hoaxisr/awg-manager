@@ -1,0 +1,69 @@
+<!-- Строка карточки: что это, подпись и, справа, действия. -->
+<script lang="ts">
+	import type { Snippet } from 'svelte';
+	import { Button } from '$lib/components/ui';
+
+	interface Props {
+		title: string;
+		note?: string;
+		/** Не действует, хотя и включено. */
+		warn?: string;
+		bad?: string;
+		off?: boolean;
+		/** Без него название — не ссылка. */
+		onopen?: () => void;
+		lead?: Snippet;
+		children?: Snippet;
+	}
+
+	let { title, note, warn, bad, off = false, onopen, lead, children }: Props = $props();
+</script>
+
+<div class="row">
+	{@render lead?.()}
+	<div class="text" class:off>
+		{#if onopen}<Button variant="link" onclick={onopen}>{title}</Button>{:else}<span>{title}</span>{/if}
+		{#if note}<small>{note}</small>{/if}
+		{#if warn}<small class="warn">{warn}</small>{/if}
+		{#if bad}<small class="bad">{bad}</small>{/if}
+	</div>
+	{@render children?.()}
+</div>
+
+<style>
+	.row {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 9px 0;
+		border-top: 1px solid var(--color-border);
+	}
+
+	.text {
+		flex: 1;
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.text :global(.kv-link) {
+		text-align: left;
+	}
+
+	.off {
+		opacity: 0.55;
+	}
+
+	small {
+		display: block;
+		font-size: 13px;
+		color: var(--color-text-muted);
+	}
+
+	small.warn {
+		color: var(--color-warning);
+	}
+
+	small.bad {
+		color: var(--color-error);
+	}
+</style>

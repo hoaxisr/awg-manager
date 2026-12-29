@@ -1,7 +1,7 @@
 // Черновик «Настроек»: помнит только тронутое — остальное идёт за `fircd`. Читается при открытии закладки,
 // по `firc.data` и `firc.status` и после своей записи.
-import { ApiError } from '$lib/api/core';
 import { latest } from '$lib/utils/latest';
+import { refusedField } from './errors';
 import { listInterfaces } from './groupsApi';
 import type { Iface } from './groupTypes';
 import { onFircChange } from './onFircChange';
@@ -58,9 +58,7 @@ export class SettingsDraft {
 
 	/** Поле, которое назвал `fircd` в отказе. */
 	get refused(): string | null {
-		const e = this.saveError;
-		const at = e instanceof ApiError && e.code === 'firc.daemon' ? e.details?.field : undefined;
-		return typeof at === 'string' ? at : null;
+		return refusedField(this.saveError);
 	}
 
 	shown = (key: string): Raw => this.#edits[key]?.raw ?? shownOf(key, this.saved[key]);
@@ -77,13 +75,6 @@ export class SettingsDraft {
 	cancel = (): void => {
 		this.#edits = {};
 		this.saveError = null;
-	};
-
-	/** Чужая правка замечена, своя остаётся в силе. */
-	keep = (): void => {
-		this.#edits = Object.fromEntries(
-			Object.entries(this.#edits).map(([key, edit]) => [key, { raw: edit.raw, base: this.saved[key] }]),
-		);
 	};
 
 	#accept(res: SettingsRes): void {
@@ -110,9 +101,10 @@ export class SettingsDraft {
 		return onFircChange(this.load);
 	}
 
-	async save(): Promise<void> {
+	/** `force` — поверх чужих изменений. */
+	async save(force = false): Promise<void> {
 		const body = this.changed;
-		if (this.saving || !this.res || this.conflict) return;
+		if (this.saving || !this.res || (this.conflict && !force)) return;
 		this.saving = true;
 		this.saveError = null;
 		try {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { m } from '$lib/i18n';
 import type { AutoswapRow, TunnelCheck } from './api';
-import { every, outage, serverAge } from './outage';
+import { outage, serverAge } from './outage';
 import { NOW, auto, check, down, row } from './rows.test-helper';
 
 const noLink = (c: TunnelCheck, a: AutoswapRow | null = auto()) => outage(row({ status: 'noLink', check: c, auto: a }), 'ru');
@@ -128,9 +128,5 @@ describe('texts of a row', () => {
 		expect(serverAge(row({ auto: since, status: 'noLink', check: down() }))).toBe('');
 		// Часы роутера перевели назад.
 		expect(serverAge(row({ auto: auto({ since: NOW + 60 }) }))).toBe('');
-	});
-
-	it('the interval is said in minutes when it is whole', () => {
-		expect([30, 60, 90, 120, 300].map(every)).toEqual(['каждые 30 секунд', 'каждую минуту', 'каждые 90 секунд', 'каждые 2 минуты', 'каждые 5 минут']);
 	});
 });

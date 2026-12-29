@@ -23,9 +23,9 @@ export function ifaceName(id: string, ctx: TargetContext): string {
 	);
 }
 
-const BLOCK_NOTES = { null: m.m_firc_block_null, nxdomain: m.m_firc_block_nxdomain, refused: m.m_firc_block_refused };
+export const BLOCK_NOTES = { null: m.m_firc_block_null, nxdomain: m.m_firc_block_nxdomain, refused: m.m_firc_block_refused };
 
-const BROKEN: Partial<Record<NonNullable<Group['liveReason']>, { dot: 'warning' | 'error'; note: () => string }>> = {
+export const BROKEN: Partial<Record<NonNullable<Group['liveReason']>, { dot: 'warning' | 'error'; note: () => string }>> = {
 	'no-interface': { dot: 'error', note: m.m_firc_live_no_interface },
 	'tunnel-down': { dot: 'error', note: m.m_firc_live_no_interface },
 	'dns-down': { dot: 'error', note: m.m_firc_live_dns_down },

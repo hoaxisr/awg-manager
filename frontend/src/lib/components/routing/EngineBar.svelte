@@ -9,19 +9,22 @@
 		title: string;
 		/** Имя выключателя: что включается. */
 		label: string;
-		badge?: { state: 'ok' | 'off' | 'err'; text: string };
+		badge?: { state: 'ok' | 'off' | 'warn' | 'err'; text: string };
 		/** Включается или выключается. */
 		busy?: boolean;
 		locked?: boolean;
 		ontoggle: (on: boolean) => void;
+		/** Перед выключателем: значок того, что включают. */
+		lead?: Snippet;
 		children?: Snippet;
 	}
 
-	let { on, title, label, badge, busy = false, locked = false, ontoggle, children }: Props = $props();
+	let { on, title, label, badge, busy = false, locked = false, ontoggle, lead, children }: Props = $props();
 </script>
 
 <div class="bar">
 	<div class="state" role="status">
+		{@render lead?.()}
 		<Toggle size="sm" spinner="overlay" controlled checked={on} loading={busy} disabled={locked} ariaLabel={label} onchange={ontoggle} />
 		<b>{title}</b>
 		{#if badge}<Badge state={badge.state}>{badge.text}</Badge>{/if}

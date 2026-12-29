@@ -249,6 +249,13 @@ describe('страница маршрутизации FIRC', () => {
 		expect(h.get).not.toHaveBeenCalled();
 	});
 
+	it('the group name opens its page', async () => {
+		answer([{ id: 'x', name: 'Видео', interface: 'nwg0' }]);
+		await open();
+		await press(button('Видео')!);
+		expect(h.goto).toHaveBeenCalledExactlyOnceWith('/engine/firc/groups/x');
+	});
+
 	it('counts what waits on «не открываются» and opens it', async () => {
 		answer([], ['a.org', 'b.org', 'c.org']);
 		goTo('/engine/firc?tab=unopened');

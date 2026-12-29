@@ -1,7 +1,7 @@
 // Строки закладки «Не открываются»: слова причин, имена устройств и что уже добавлено.
 import { m } from '$lib/i18n';
-import { cidrOf, type AutolistState, type Candidate, type Hosts } from './autolistApi';
-import type { Group } from './groupTypes';
+import { cidrOf, type AutolistState, type Candidate } from './autolistApi';
+import type { Group, Hosts } from './groupTypes';
 
 const WHY: Record<Candidate['why'], () => string> = {
 	reset: m.m_firc_why_reset,

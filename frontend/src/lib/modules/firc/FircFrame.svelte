@@ -3,7 +3,7 @@
 	import { onMount, type Snippet } from 'svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { LoadError, LoadingSpinner, PageContainer, PageHeader } from '$lib/components/layout';
-	import { ConfirmModal } from '$lib/components/ui';
+	import { BackLink, ConfirmModal } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import { errorView } from './errors';
 	import FircBar, { type BarAction } from './FircBar.svelte';
@@ -14,14 +14,18 @@
 	import { barView, opText, type BarView } from './statusView';
 
 	interface Props {
-		description: string;
+		/** Без него заголовок — название пункта меню. */
+		title?: string;
+		/** Куда ведёт ссылка над заголовком. */
+		back?: { href: string; label: string };
+		description?: string;
 		/** Выключатель и меню; без них — только состояние операции. */
 		bar?: boolean;
 		/** Второй доводом — действия модуля: «Перезапустить» со страницы. */
 		children: Snippet<[BarView, FircStatusStore]>;
 	}
 
-	let { description, bar = false, children }: Props = $props();
+	let { title, back, description, bar = false, children }: Props = $props();
 
 	const store = new FircStatusStore();
 	onMount(() => store.start());
@@ -74,7 +78,8 @@
 </script>
 
 <PageContainer>
-	<PageHeader {description} />
+	{#if back}<div><BackLink href={back.href} label={back.label} /></div>{/if}
+	<PageHeader {title} {description} />
 
 	{#if store.error}
 		<LoadError title={m.m_firc_load_status()} error={store.error} onretry={store.load} />

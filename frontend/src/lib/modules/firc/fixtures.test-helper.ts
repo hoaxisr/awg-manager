@@ -2,7 +2,7 @@ import { tick } from 'svelte';
 import { beforeEach, vi, type Mock } from 'vitest';
 import type { FircStatus } from './api';
 import type { AutolistState, Candidate } from './autolistApi';
-import type { Group, Iface } from './groupTypes';
+import type { Group, GroupList, Iface, Rule } from './groupTypes';
 import type { SettingsRes } from './settingsApi';
 
 /** Дать отработать ответам подменённых запросов. */
@@ -17,6 +17,19 @@ export function fircStatus(over: Partial<FircStatus> = {}): FircStatus {
 export function group(id: string, over: Partial<Group> = {}): Group {
 	return { id, name: id, interface: 'nwg0', enable: true, live: true, ...over };
 }
+
+export const rule = (text: string, over: Partial<Rule> = {}): Rule => ({ id: text, type: 'namespace', rule: text, enable: true, ...over });
+
+export const list = (id: string, over: Partial<GroupList> = {}): GroupList => ({
+	id,
+	url: `https://lists.example/${id}.srs`,
+	interval: 86400,
+	fetchVia: 'wan',
+	lastUpdate: 0,
+	rulesTotal: 0,
+	sync: { state: 'idle' },
+	...over,
+});
 
 export function candidate(domain: string, over: Partial<Candidate> = {}): Candidate {
 	return { domain, host: domain, why: 'reset', fails: 3, clients: ['10.0.0.2'], lastAt: 1_793_000_000, state: 'candidate', ...over };
@@ -72,4 +85,13 @@ export function settingsRes(over: Partial<SettingsRes['settings']> = {}, pending
 		classes: { 'app.link': 'restart', 'app.dnsProxy.disableRemap53': 'restart', 'app.check.url': 'live' },
 		pendingRestart,
 	};
+}
+
+/** Группы, уже прочитанные у подменённого `fircd`. */
+export async function openGroups() {
+	vi.doMock('$lib/api/tunnels', () => ({ list: async () => [] }));
+	const { GroupsStore } = await import('./groups.svelte');
+	const store = new GroupsStore();
+	await store.load();
+	return store;
 }

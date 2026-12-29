@@ -57,7 +57,7 @@
 			onchange={open}
 		/>
 		{#if tab === 'groups'}
-			<GroupsTab store={groups} on={view.on} readonly={view.readonly} />
+			<GroupsTab store={groups} on={view.on} readonly={view.readonly} onopen={(id) => void goto(`/engine/firc/groups/${id}`)} />
 		{:else if tab === 'unopened'}
 			<UnopenedTab store={autolist} groups={groups.groups ?? []} on={view.on} readonly={view.readonly} />
 		{:else if tab === 'settings'}

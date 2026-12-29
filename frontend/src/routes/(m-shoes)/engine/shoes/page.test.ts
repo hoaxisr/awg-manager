@@ -182,14 +182,14 @@ describe('shoes page', () => {
 		await press('Сохранить');
 		expect(h.putModel).not.toHaveBeenCalled();
 		// Вместе с кнопками: под прилипшей полосой плашку было бы не видно.
-		expect(screen.getByText(m.m_shoes_conflict()).closest('.save-bar')).toContainElement(button('Сохранить'));
+		expect(screen.getByText(m.edit_conflict()).closest('.save-bar')).toContainElement(button('Сохранить'));
 		expect(button('Сохранить')).toBeDisabled();
 
 		// Поверх чужого — только после второго вопроса.
-		await press(m.m_shoes_conflict_force());
+		await press(m.edit_conflict_force());
 		expect(h.putModel).not.toHaveBeenCalled();
 		const dialog = screen.getByRole('dialog');
-		await fireEvent.click([...dialog.querySelectorAll('button')].find((b) => b.textContent?.includes(m.m_shoes_conflict_force()))!);
+		await fireEvent.click([...dialog.querySelectorAll('button')].find((b) => b.textContent?.includes(m.edit_conflict_force()))!);
 		await flush();
 		expect(h.putModel.mock.calls.map(([sent]) => sent.rules)).toEqual([[A.rules[1], A.rules[0]]]);
 	});
@@ -199,8 +199,8 @@ describe('shoes page', () => {
 		await edit();
 		h.getModel.mockResolvedValue(B);
 		await press('Сохранить');
-		await press(m.m_shoes_conflict_take());
-		expect([screen.queryByText(m.m_shoes_conflict()), button('Сохранить')]).toEqual([null, null]);
+		await press(m.edit_conflict_take());
+		expect([screen.queryByText(m.edit_conflict()), button('Сохранить')]).toEqual([null, null]);
 		expect(screen.getByText('foreign.example')).toBeInTheDocument();
 	});
 
@@ -344,7 +344,7 @@ describe('shoes page', () => {
 		await press('Готово');
 		// Правка легла в свою строку, а не в чужую модель; что делать с чужой — решает пользователь.
 		expect(screen.getAllByRole('row').slice(1, 3).map((r) => r.querySelector('.what .kv-link')?.textContent)).toEqual(['a.example', 'half-typed']);
-		expect(screen.getByText(m.m_shoes_conflict())).toBeInTheDocument();
+		expect(screen.getByText(m.edit_conflict())).toBeInTheDocument();
 	});
 
 	it('leaving with something typed in a rule asks too, once', async () => {
@@ -421,7 +421,7 @@ describe('shoes page', () => {
 		await flush();
 		await press('Готово');
 		expect(button('Недопис')).toBeInTheDocument();
-		expect(screen.getByText(m.m_shoes_conflict())).toBeInTheDocument();
+		expect(screen.getByText(m.edit_conflict())).toBeInTheDocument();
 	});
 
 	it('change of a manual group posts select and rereads nodes', async () => {
@@ -748,7 +748,7 @@ describe('shoes page', () => {
 		expect(screen.getAllByText(/Часть адресов идёт мимо туннеля/)).toHaveLength(2);
 		h.getModel.mockResolvedValue(B);
 		await press('Сохранить');
-		expect(screen.getByText(m.m_shoes_conflict())).toBeInTheDocument();
+		expect(screen.getByText(m.edit_conflict())).toBeInTheDocument();
 		expect(screen.queryByText(/Часть адресов идёт мимо туннеля/)).toBeNull();
 	});
 

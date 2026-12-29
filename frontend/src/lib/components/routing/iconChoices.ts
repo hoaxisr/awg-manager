@@ -58,6 +58,10 @@ const COUNTRIES: Names = {
 	'flag-ru': m.icon_flag_ru,
 };
 
+/** Имя сервиса по его значку — как его пишет сам сервис, без русского прочтения для поиска. */
+export const serviceName = (icon: string): string | undefined =>
+	Object.hasOwn(SERVICES, icon) ? SERVICES[icon]({}, { locale: 'en' }) : undefined;
+
 export interface IconChoice {
 	id: string;
 	name: string;

@@ -1,7 +1,7 @@
 import '$lib/test-utils/dom';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
 import { settingsServer, flush, settingsRes } from './fixtures.test-helper';
@@ -71,6 +71,20 @@ describe('закладка «Настройки»', () => {
 		expect(input(m.m_firc_set_check_timeout())).not.toHaveAttribute('aria-invalid');
 		expect(screen.getByRole('alert')).toHaveTextContent(m.m_firc_set_check_interval());
 		expect(button(m.common_save())).toBeEnabled();
+	});
+
+	// Мутации: «Сохранить» при чужой правке; писать поверх без согласия.
+	it('a foreign edit of the same field: writes over it only when agreed', async () => {
+		const { draft } = await show();
+		await type(input(m.m_firc_set_check_interval()), '45');
+		server.now = settingsRes({ 'app.check.interval': 60 });
+		await draft.load();
+		await flush();
+		expect(button(m.common_save())).toBeDisabled();
+		await press(button(m.edit_conflict_force())!);
+		expect(h.put).not.toHaveBeenCalled();
+		await press(within(screen.getByRole('dialog')).getByRole('button', { name: m.edit_conflict_force() }));
+		expect(h.put).toHaveBeenCalledExactlyOnceWith('/system/settings', { settings: { 'app.check.interval': 45 } });
 	});
 
 	// Мутация: плашка без `pendingRestart`.

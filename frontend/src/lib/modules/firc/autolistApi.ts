@@ -52,20 +52,7 @@ export interface AutolistSettings {
 	exclude: string[];
 }
 
-export interface Device {
-	ip: string;
-	ip6?: string[];
-	name: string;
-}
-
-export interface Hosts {
-	hosts: Device[];
-	/** Клиенты WireGuard с именем. */
-	peers?: Device[];
-}
-
 export const getAutolist = () => v1.get<AutolistState>('/system/autolist');
-export const getHosts = () => v1.get<Hosts>('/system/hosts');
 
 export async function getSettings(): Promise<AutolistSettings> {
 	const { settings } = await fircd.getSettings();

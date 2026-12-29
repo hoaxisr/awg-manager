@@ -1,7 +1,7 @@
 // Стор: что читает, что пишет и что возвращает на отказе.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegistry';
-import { group } from './fixtures.test-helper';
+import { group, openGroups } from './fixtures.test-helper';
 import type { Group } from './groupTypes';
 
 const h = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
@@ -16,12 +16,6 @@ let server: Group[];
 const patch = (id: string, enable = true) => ({ id, name: `имя ${id}`, interface: 'nwg0', enable });
 const order = (s: GroupsStore) => s.groups!.map((g) => g.id);
 
-async function open() {
-	const store = new GroupsStore();
-	await store.load();
-	return store;
-}
-
 beforeEach(() => {
 	server = ['a', 'b', 'c'].map((id) => full(id));
 	h.get.mockImplementation(async (path: string) =>
@@ -33,7 +27,7 @@ afterEach(() => vi.resetAllMocks());
 describe('стор групп', () => {
 	// Мутации: слать прочитанную группу целиком; не писать `save`; не переставлять до ответа.
 	it('writes the new order with only what fircd would otherwise erase', async () => {
-		const store = await open();
+		const store = await openGroups();
 		const done = store.move('c', 0);
 		expect(order(store)).toEqual(['c', 'a', 'b']);
 		await done;
@@ -43,7 +37,7 @@ describe('стор групп', () => {
 
 	// Мутация: не возвращать прежний порядок.
 	it('gives the old order back when refused', async () => {
-		const store = await open();
+		const store = await openGroups();
 		h.put.mockRejectedValue(new Error('no'));
 		h.get.mockImplementation(async (path: string) => {
 			if (path === '/groups') return { groups: server };
@@ -56,7 +50,7 @@ describe('стор групп', () => {
 
 	// Мутация: писать набор, не сверив его с тем, что есть.
 	it('writes nothing when a group appeared meanwhile', async () => {
-		const store = await open();
+		const store = await openGroups();
 		server = [...server, full('d')];
 		await store.move('c', 0);
 		expect(h.put).not.toHaveBeenCalled();
@@ -66,7 +60,7 @@ describe('стор групп', () => {
 
 	// Мутация: брать имя из прежнего чтения.
 	it('switches a group with its current name and target', async () => {
-		const store = await open();
+		const store = await openGroups();
 		server = [full('a', { name: 'новое', interface: ['nwg1', 'nwg0'] })];
 		await store.toggle('a', false);
 		expect(h.put).toHaveBeenCalledExactlyOnceWith('/groups/a?save=true', { id: 'a', name: 'новое', interface: ['nwg1', 'nwg0'], enable: false });
@@ -75,7 +69,7 @@ describe('стор групп', () => {
 
 	// Мутация: переставлять, пока пишется выключатель.
 	it('does not move while a switch is being written', async () => {
-		const store = await open();
+		const store = await openGroups();
 		const done = store.toggle('a', false);
 		await store.move('c', 0);
 		await done;
@@ -104,7 +98,7 @@ describe('стор групп', () => {
 			if (path.startsWith('/groups')) return { groups: server };
 			throw new Error('503');
 		});
-		const store = await open();
+		const store = await openGroups();
 		expect(order(store)).toEqual(['a', 'b', 'c']);
 		expect(store.error).toBeNull();
 		h.get.mockRejectedValue(new Error('down'));

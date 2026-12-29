@@ -24,7 +24,7 @@ beforeEach(() => {
 	state = autolistState({ candidates: [candidate('a.org')] });
 	h.get.mockImplementation(async (path: string) => {
 		if (path === '/system/autolist') return state;
-		if (path === '/system/hosts') return { hosts: [] };
+		if (path === '/system/hosts') return { hosts: [{ name: 'Телевизор', ip: '10.0.0.2' }] };
 		return { settings: { 'app.autolist.enabled': true, 'app.autolist.group': 'g', 'app.autolist.exclude': exclude } };
 	});
 });
@@ -35,6 +35,7 @@ describe('стор «Не открываются»', () => {
 		const store = await open();
 		expect(store.settings).toEqual({ enabled: true, mode: 'candidates', group: 'g', exclude: ['old.org'] });
 		expect(store.state?.candidates).toHaveLength(1);
+		expect(store.hosts.hosts).toMatchObject([{ name: 'Телевизор' }]);
 	});
 
 	it('writes one setting at a time', async () => {

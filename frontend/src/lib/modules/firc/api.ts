@@ -3,12 +3,16 @@ import { apiFor } from '$lib/api/core';
 
 const api = apiFor('firc');
 
+type SseRest = Parameters<typeof api.sse> extends [string, ...infer R] ? R : never;
+
 /** Доменный API `fircd` за прокси модуля: пути — от `/v1`. */
 export const v1 = {
 	get: <T>(p: string) => api.get<T>(`/v1${p}`),
 	post: <T>(p: string, body?: unknown) => api.post<T>(`/v1${p}`, body),
 	put: <T>(p: string, body?: unknown) => api.put<T>(`/v1${p}`, body),
+	patch: <T>(p: string, body?: unknown) => api.patch<T>(`/v1${p}`, body),
 	del: <T>(p: string) => api.del<T>(`/v1${p}`),
+	sse: (p: string, ...rest: SseRest) => api.sse(`/v1${p}`, ...rest),
 };
 
 export type OpAction = 'install' | 'upgrade' | 'uninstall' | 'enable' | 'disable' | 'restart' | 'adopt' | 'return';
