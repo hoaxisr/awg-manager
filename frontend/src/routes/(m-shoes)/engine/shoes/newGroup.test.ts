@@ -92,13 +92,14 @@ describe('a group made from the choice of a direction', () => {
 	});
 
 	const fromSets = async () => {
-		await start();
+		const view = await start();
 		await tab('Списки');
 		await press('Добавить из готовых');
 		await fireEvent.click(screen.getByLabelText('Telegram'));
 		await fireEvent.click(screen.getByRole('button', { name: m.m_shoes_rule_target() }));
 		await fireEvent.click(screen.getByRole('option', { name: new RegExp(NEW) }));
 		await fill();
+		return view;
 	};
 
 	// Мутации: окно наборов не выбирает созданную; применение отменяет группу → красный.
@@ -126,13 +127,7 @@ describe('a group made from the choice of a direction', () => {
 
 	// Мутация: снятая страница не отменяет добавленное окном наборов → красный.
 	it('a page taken away with the ready sets open does not keep it', async () => {
-		const { unmount } = await start();
-		await tab('Списки');
-		await press('Добавить из готовых');
-		await fireEvent.click(screen.getByLabelText('Telegram'));
-		await fireEvent.click(screen.getByRole('button', { name: m.m_shoes_rule_target() }));
-		await fireEvent.click(screen.getByRole('option', { name: new RegExp(NEW) }));
-		await fill();
+		const { unmount } = await fromSets();
 		unmount();
 		goTo(HOME);
 		await start();
