@@ -10,3 +10,15 @@ export function rustSource(path: string): string {
 		.map((file) => readFileSync(join(full, file), 'utf8'))
 		.join('\n');
 }
+
+/** Коды причин из перечисления ядра: имя на проводе и параметры — вариант с `details.x` в описании. */
+export function rustReasonCodes(path: string, name: string) {
+	const body = new RegExp(`pub enum ${name} \\{\\n([^]*?)\\n\\}`).exec(rustSource(path))![1];
+	const codes = Array.from(body.matchAll(/((?: +\/\/\/.*\n)*) +(\w+),/g), ([, doc, variant]) => ({
+		code: variant.replace(/(?!^)[A-Z]/g, '_$&').toLowerCase(),
+		params: Array.from(doc.matchAll(/details\.(\w+)/g), (p) => p[1]),
+	}));
+	// Строка, не похожая на вариант, выпала бы из проверки молча.
+	if (codes.length !== body.split('\n').filter((l) => !l.includes('///')).length) throw new Error(`${name}: не все варианты разобраны`);
+	return codes;
+}

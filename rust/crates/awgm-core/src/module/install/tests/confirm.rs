@@ -94,7 +94,7 @@ async fn third_party_install_only_via_registry() {
     let mut x = ix(|d| {
         let ok = third_own(d, "0.4.1", "exit 0", 'a');
         std::fs::create_dir_all(d.join("mods/x-bad/1.0")).unwrap();
-        disk::write_origin(&d.join("mods/x-bad/1.0"), &disk::Origin { url: URL.into(), sha256: sha('b') }).unwrap();
+        disk::write_origin(&d.join("mods/x-bad/1.0"), &disk::Origin { url: Some(URL.into()), sha256: sha('b') }).unwrap();
         std::os::unix::fs::symlink("1.0", d.join("mods/x-bad/current")).unwrap();
         let mut v = disk::find(&d.join("mods")).unwrap();
         v.retain(|f| f.name().as_str() == "x-bad");
@@ -103,7 +103,7 @@ async fn third_party_install_only_via_registry() {
     })
     .await;
     std::fs::create_dir_all(x.d.join("mods/x-ghost/current")).unwrap();
-    disk::write_origin(&x.d.join("mods/x-ghost/current"), &disk::Origin { url: URL.into(), sha256: sha('a') }).unwrap();
+    disk::write_origin(&x.d.join("mods/x-ghost/current"), &disk::Origin { url: Some(URL.into()), sha256: sha('a') }).unwrap();
     for n in ["x-ghost", "x-none", "..%2fx-ghost"] {
         assert_eq!(x.call("POST", &format!("/api/modules/{n}/install"), "").await.0, 404, "{n}");
     }

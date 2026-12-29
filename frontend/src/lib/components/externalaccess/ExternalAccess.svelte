@@ -13,7 +13,8 @@
 	import DisconnectModal from './DisconnectModal.svelte';
 	import NameCells from './NameCells.svelte';
 	import PanelAccess from './PanelAccess.svelte';
-	import { portReason, publicationReason } from './reasons';
+	import type { ReasonView } from '$lib/utils/reasonView';
+	import { portReason, publicationReason, unreadRouter } from './reasons';
 	import RetryRefusal from './RetryRefusal.svelte';
 	import type { AccessState } from './state.svelte';
 
@@ -65,11 +66,11 @@
 		),
 	);
 
-	function why(item: PublicationRow, route: Route): string | undefined {
+	function why(item: PublicationRow, route: Route): ReasonView | undefined {
 		// Об имени KeenDNS говорит плашка над таблицей.
 		if (noDns) return undefined;
 		if (item.reason) return publicationReason(item.name, item.reason);
-		return route?.running === false ? m.extaccess_reason_stopped() : undefined;
+		return route?.running === false ? { text: m.extaccess_reason_stopped() } : undefined;
 	}
 
 	type Target = { kind: 'port'; row: PortRow } | { kind: 'name'; name: string; address: string };
@@ -88,7 +89,7 @@
 {#if access.names.error}
 	<LoadError title={m.extaccess_names_failed()} error={access.names.error} onretry={() => access.names.reload()} />
 {:else if names?.error}
-	<LoadError title={m.extaccess_router_failed()} error={names.error} onretry={() => access.names.reload()} />
+	<LoadError title={m.extaccess_router_failed()} error={unreadRouter(names.error)} onretry={() => access.names.reload()} />
 {/if}
 
 {#if loading}

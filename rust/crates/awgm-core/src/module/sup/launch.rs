@@ -8,7 +8,7 @@ impl Owner {
         let m = self.manifest();
         if !m.compatible(crate::VERSION) {
             // Модулю каталога причину даёт каталог выпуска (`http::module_out`).
-            let why = m.name.is_third_party().then(Reason::wrong_contract);
+            let why = m.name.is_third_party().then(wrong_contract_reason);
             return self.set(ModuleState::Outdated, why);
         }
         // В6(а): до первого потребителя.
@@ -17,7 +17,7 @@ impl Owner {
         }
         if let Some(x) = m.requires.modules.iter().find(|x| self.peer_state(x.as_str()).is_none()) {
             self.wait = Some(Wait::Missing(x.clone()));
-            return self.failed(Reason::new(ReasonCode::ModuleMissing, format!("нет компонента {x}")).with(json!({ "module": x })));
+            return self.failed(Reason::new(ReasonCode::ModuleMissing, format!("нет компонента {x}")).with_details(json!({ "module": x })));
         }
         self.requires_or_launch();
     }

@@ -1,19 +1,24 @@
 <!-- Состояние строки и причина под ним. -->
 <script lang="ts">
 	import { StatusDot, type StatusDotVariant } from '$lib/components/ui';
+	import { m } from '$lib/i18n';
+	import type { ReasonView } from '$lib/utils/reasonView';
 
 	interface Props {
 		/** Нет — состояние ещё узнаём. */
 		dot?: StatusDotVariant;
 		text: string;
-		reason?: string;
+		reason?: ReasonView;
 	}
 
 	let { dot, text, reason }: Props = $props();
 </script>
 
 <span class="status">{#if dot}<StatusDot variant={dot} />{:else}<i class="spinner" aria-hidden="true"></i>{/if}{text}</span>
-{#if reason}<span class="reason">{reason}</span>{/if}
+{#if reason}
+	<span class="reason">{reason.text}</span>
+	{#if reason.raw}<details class="reason"><summary>{m.failure_details()}</summary>{reason.raw}</details>{/if}
+{/if}
 
 <style>
 	.status {
@@ -36,6 +41,10 @@
 		font-size: 13px;
 		color: var(--color-text-muted);
 		overflow-wrap: anywhere;
+	}
+
+	summary {
+		cursor: pointer;
 	}
 
 	/* Та же граница, на которой .kv-table складывается в блоки. */

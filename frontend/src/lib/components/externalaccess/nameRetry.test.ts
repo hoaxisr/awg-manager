@@ -11,7 +11,7 @@ import { invalidateResource, LISTENER_COALESCE_MS } from '$lib/stores/storeRegis
 import ExternalAccess from './ExternalAccess.svelte';
 import { AccessState } from './state.svelte';
 
-const GONE = 'запись в роутере удалили или изменили';
+const GONE = { code: 'drifted', message: 'запись в роутере удалили или изменили' };
 const name = (n: string, over: Partial<PublicationRow> = {}): PublicationRow => ({
 	name: n,
 	fqdn: `${n}.example.keenetic.pro`,
@@ -74,9 +74,9 @@ it('one press checks every broken name and leaves the others alone', async () =>
 	done();
 	await settled();
 	expect(row('awgm').state).toBe('Проверяем…');
-	read(pubs(name('awgm', { state: 'not_applied', reason: 'роутер отказал' }), name('vless'), stopped));
+	read(pubs(name('awgm', { state: 'not_applied', reason: { code: 'router', message: 'ndms: boom' } }), name('vless'), stopped));
 	await settled();
-	expect(row('awgm').state).toBe('Не работает Роутер отказал.');
+	expect(row('awgm').state).toBe('Не работает Роутер отказал или не ответил. Подробностиndms: boom');
 	expect(row('awgm').off).toEqual([false, false]);
 	expect(row('vless').state).toBe('Работает');
 	expect(row('vless').names).toEqual(['Отключить']);

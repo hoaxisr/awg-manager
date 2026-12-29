@@ -129,6 +129,26 @@ describe('coreFetch', () => {
 		expect(await coreFetch('/api/modules/update', { method: 'POST' })).toBeUndefined();
 	});
 
+	it('sends binary body as raw application/octet-stream without json wrapping', async () => {
+		const file = new File([new Uint8Array([0x28, 0xb5, 0x2f, 0xfd])], 'secret-name.tar.zst', { type: 'application/zstd' });
+		const ac = new AbortController();
+		answer(202, '');
+		expect(await coreFetch('/api/modules/probe-file', { method: 'POST', body: file, signal: ac.signal })).toBeUndefined();
+		const [url, init] = fetchMock.mock.calls[0];
+		expect(url).toBe('/api/modules/probe-file');
+		expect(init.method).toBe('POST');
+		expect(init.headers).toEqual({ 'Content-Type': 'application/octet-stream' });
+		expect(init.body).toBe(file);
+		expect(init.signal).toBeInstanceOf(AbortSignal);
+	});
+
+	it('maps 413 body_too_large error on binary upload', async () => {
+		answer(413, '{"code":"body_too_large","message":"слишком большой архив"}');
+		const err = await failure(coreFetch('/api/modules/probe-file', { method: 'POST', body: new Blob([new Uint8Array([1, 2, 3])]) }));
+		expect(err).toBeInstanceOf(ApiError);
+		expect(err).toMatchObject({ code: 'body_too_large', message: 'слишком большой архив', status: 413 });
+	});
+
 	it('unparsable error body becomes bad_response', async () => {
 		for (const body of ['<html>', '', 'null', '{"code":"x"}', '{"error":{"code":"x","message":"m"}}']) {
 			answer(502, body);

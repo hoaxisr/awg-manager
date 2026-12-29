@@ -187,7 +187,7 @@ impl Core {
         struct Put {
             state: PortState,
             #[serde(default)]
-            reason: Option<String>,
+            reason: Option<ErrorBody>,
         }
         let Put { state, reason } = self.json(Method::PUT, &port_path(proto, port), None::<&()>).await?;
         Ok(PortView { proto, port, state, reason })

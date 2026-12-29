@@ -77,7 +77,9 @@ async fn ports_foreign_listener_refused() {
     assert!(matches!(x.put("hello", 2054).await, Err(Refusal::Internal(_))));
     x.go(Some(PPP), &[PPP, LTE]);
     x.p.converge(None).await;
-    assert_eq!((x.lines().len(), x.state().await.0), (1, PortState::NotApplied));
+    let (state, why) = x.state().await;
+    assert_eq!((x.lines().len(), state), (1, PortState::NotApplied));
+    assert!(why.as_ref().is_some_and(|w| w.code == "listener_unknown" && w.message.contains("кто слушает порт tcp/2053")), "{why:?}");
 }
 
 // Мутации: без сверки держателя; чужой `DELETE` снимает → красный.
@@ -108,13 +110,26 @@ async fn ports_repeated_put_is_silent() {
     assert_eq!((x.posts(), x.file(), x.events()), (vec![], was, vec![]));
 }
 
+// Ждать кабель — не беда. Мутация: `no_wan` узнаётся не тем кодом → красный.
+#[tokio::test]
+async fn ports_waiting_for_wan_is_not_warned() {
+    let x = px().await;
+    x.f.get_rule("/rci/show/rc/access-list", Reply::Http { status: 500, detail: "0x1" });
+    assert_eq!(x.put("hello", 2053).await.unwrap().1.unwrap().code, "router");
+    assert_eq!(warns().len(), 1);
+    x.f.clear_rules();
+    x.go(None, &[]);
+    x.p.converge(None).await;
+    assert_eq!((x.state().await, warns()), ((PortState::NotApplied, Some(NO_WAN.into())), strs(&[])));
+}
+
 // B2, B4. Старт до первого WAN, затем кабель, модем, обрывы и переключения. Мутации: строка только на текущем
 // WAN; повод — не смена WAN; потеря связи снимает или пишет; `on` забывает пропавший WAN → красный.
 #[tokio::test]
 async fn ports_stand_on_every_wan() {
     let mut x = px().await;
     x.go(None, &[]);
-    assert_eq!(x.put("hello", 2053).await, Ok((PortState::NotApplied, Some(NO_WAN.to_owned()))));
+    assert_eq!(x.put("hello", 2053).await, Ok((PortState::NotApplied, Some(NO_WAN.into()))));
     x.f.clear();
     let task = x.p.start(true);
     x.until(reads(1)).await;
@@ -160,7 +175,7 @@ async fn ports_state_is_of_current_wan() {
     x.p.converge(None).await;
     let (state, why) = x.state().await;
     assert_eq!(state, PortState::Applied);
-    assert!(why.as_deref().is_some_and(|w| w.starts_with("UsbLte0: ") && w.contains("boom")), "{why:?}");
+    assert!(why.as_ref().is_some_and(|w| w.code == "router" && w.message.starts_with("UsbLte0: ") && w.message.contains("boom")), "{why:?}");
     assert_eq!(x.events(), [PortState::Applied, PortState::Applied]);
     // Отказ в журнале один раз, порт в нём назван. Мутация: текст отказа и у службы → красный.
     let w = warns();

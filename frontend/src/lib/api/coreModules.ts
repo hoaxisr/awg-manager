@@ -102,7 +102,8 @@ export interface Pending {
 	author: string | null;
 	version: string;
 	title: L10n;
-	source: string;
+	/** Ссылка без строки запроса; отсутствует при установке из локального файла. */
+	source?: string;
 	sha256: string;
 	capabilities: string[];
 	public: string[];
@@ -141,8 +142,11 @@ export interface CatalogView {
 	freeBytes: number | null;
 	/** Запас, который установка обязана оставить. */
 	reserveBytes: number;
-	/** `replacedBytes` — сколько освободит замена версии: её манифест лежит, пока ставится новая. */
-	installed: Record<string, { diskBytes: number; replacedBytes: number }>;
+	/**
+	 * `replacedBytes` — сколько освободит замена версии: её манифест лежит, пока ставится новая.
+	 * `relink` — у стороннего нет ссылки для «Обновить»: новую версию ставят файлом или по ссылке.
+	 */
+	installed: Record<string, { diskBytes: number; replacedBytes: number; relink?: true }>;
 }
 
 /** Поток `modules:progress`; у шага без меры `done` и `total` — 0. */
@@ -181,7 +185,14 @@ export const uninstallModule = (name: string, settings: KeepSettings, force?: bo
 
 export const moduleAction = (name: string, action: 'start' | 'stop' | 'reset') => send(`${one(name)}/${action}`);
 
+/** Предел размера архива стороннего компонента (`THIRD_ARCHIVE_MAX` в ядре): 64 МиБ. */
+export const THIRD_ARCHIVE_MAX_BYTES = 64 * 1024 * 1024;
+
 export const probeThirdParty = (url: string) => send('/probe', { url });
+
+/** Загрузить локальный архив `.tar.zst` сырым `application/octet-stream` без имени файла и URL. */
+export const probeThirdPartyFile = (file: Blob, signal?: AbortSignal) =>
+	coreFetch<void>(`${BASE}/probe-file`, { method: 'POST', body: file, signal });
 
 /** `replaces` — движок, вместо которого он встанет. */
 export const confirmThirdParty = (sha256: string, replaces?: string) => send('/confirm', { sha256, replaces });

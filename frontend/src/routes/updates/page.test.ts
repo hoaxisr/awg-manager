@@ -3,13 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { both, catalog, entry, row } from '$lib/components/updates/fixtures.test-helper';
 
 const api = vi.hoisted(() => ({ listModules: vi.fn(), getCatalog: vi.fn() }));
-vi.mock('$lib/api/coreModules', () => api);
+vi.mock('$lib/api/coreModules', async (real) => ({ ...(await real()), ...api }));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return { page: readable({ url: new URL('http://router:2222/updates') }) };
 });
 vi.mock('$app/navigation', () => ({ beforeNavigate: vi.fn(), goto: vi.fn() }));
 
+import { handOver } from '$lib/components/updates/thirdPartyUpload.svelte';
 import Page from './+page.svelte';
 
 const terminal = { title: both('Терминал'), description: both('Командная строка') };
@@ -44,5 +45,13 @@ describe('страница «Обновления и компоненты»', ()
 		expect(await screen.findByRole('dialog', { name: 'Набор компонентов' })).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+	});
+
+	it('opens the set window for a file picked on a component page', async () => {
+		Element.prototype.scrollIntoView = vi.fn();
+		handOver(new File([], 'x-foo.tar.zst'));
+		render(Page);
+		// Пустой файл ядру не уходит: окно показывает отказ.
+		expect((await screen.findByRole('dialog', { name: 'Набор компонентов' })).textContent).toContain('файл пустой');
 	});
 });

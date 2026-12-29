@@ -1,5 +1,5 @@
 // Что показывает страница «Обновления и компоненты»: чистые функции от ответов ядра.
-import type { CatalogEntry, CatalogView, KeepSettings, L10n, ModuleRow, OpError, Progress, Step, ThirdError } from '$lib/api/coreModules';
+import { THIRD_ARCHIVE_MAX_BYTES, type CatalogEntry, type CatalogView, type KeepSettings, type L10n, type ModuleRow, type OpError, type Progress, type Step, type ThirdError } from '$lib/api/coreModules';
 import { locale as currentLocale, m } from '$lib/i18n';
 import { formatBytes } from '$lib/utils/format';
 import { reasonView } from './componentReason';
@@ -149,8 +149,6 @@ export interface Failure {
 /** Коды, к которым совета нет; что именно случилось, говорит ядро под раскрытием. */
 const CAUSES: Record<string, () => string> = {
 	not_found: m.components_fail_not_found,
-	// Кроме ссылки на архив, вводить на странице нечего.
-	invalid_body: m.components_fail_link,
 	unavailable: m.components_fail_unavailable,
 	version_mismatch: m.components_fail_version,
 	internal: m.components_fail_internal,
@@ -158,8 +156,8 @@ const CAUSES: Record<string, () => string> = {
 	ndms_timeout: m.components_fail_ndms_timeout,
 };
 
-/** О чём отказ: о наборе целиком, о стороннем — у него свой автор и повтора рядом нет — или об одном своём. */
-type About = 'set' | 'third' | 'own';
+/** О чём отказ: о наборе целиком, о стороннем — у него свой автор и повтора рядом нет — о локальном файле или об одном своём. */
+type About = 'set' | 'third' | 'own' | 'file';
 
 function explain(e: OpError, title: (name: string) => string, about: About): Pick<Failure, 'text' | 'hint'> {
 	const d = e.details ?? {};
@@ -193,6 +191,10 @@ function explain(e: OpError, title: (name: string) => string, about: About): Pic
 		// Повреждён, под другую архитектуру, нарушает правила — код один; что именно, говорит ядро под раскрытием.
 		case 'bad_archive':
 			return { text: m.components_fail_bad_archive(), hint: about === 'third' ? m.components_fail_archive_hint_third() : m.components_fail_archive_hint() };
+		case 'invalid_body':
+			return { text: about === 'file' ? m.components_fail_file() : m.components_fail_link(), hint: '' };
+		case 'body_too_large':
+			return { text: m.components_third_file_too_large({ max: formatBytes(THIRD_ARCHIVE_MAX_BYTES, 0) }), hint: '' };
 		case 'hook_failed':
 			return { text: m.components_fail_hook(), hint: '' };
 		default:

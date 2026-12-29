@@ -14,9 +14,9 @@ impl Installer {
             return Err(FLAG);
         }
         if let Some(m) = list.iter().find(|m| m.name.as_str() == name && m.name.is_third_party()) {
-            let from = if m.broken() { None } else { origin(&x.root, &m.name).await };
-            let from = from.ok_or(Refused::NoOrigin)?;
-            return self.look(from.url, Some(m.name.clone()));
+            let (root, m, name) = (x.root.clone(), m.clone(), m.name.clone());
+            let url = spawn_blocking(move || link(&root, &m)).await.ok().flatten().ok_or(Refused::NoOrigin)?;
+            return self.look(url, Some(name));
         }
         let name = &x.catalog.get(name).ok_or(Refused::NotFound)?.name;
         let todo = plan(&x.catalog, &list, std::slice::from_ref(name));
@@ -88,7 +88,7 @@ impl Installer {
             (v.operation, v.pending, v.probe_error) = (Some((name.clone(), "probe")), None, None);
             let (tx, stop) = watch::channel(());
             h.probe = Some(tx);
-            Ok(Op::Probe { url, name, stop })
+            Ok(Op::Probe { source: ProbeSource::Url(url), name, stop })
         })
     }
 
@@ -132,7 +132,7 @@ impl Installer {
         self.dismiss();
         let x = &self.0;
         let (tx, done) = oneshot::channel();
-        let probing = {
+        let (probing, uploading) = {
             let mut hand = lock(&x.hand);
             let Some(h) = &mut *hand else { return };
             let mut v = lock(&x.view);
@@ -141,10 +141,14 @@ impl Installer {
                 return;
             }
             h.probe = None;
+            let uploading = h.upload.take();
             let _ = h.tx.send(Op::Cancel(tx));
-            probing
+            (probing, uploading)
         };
         x.bus.publish(changed("cancelled"));
+        if let Some(u) = uploading {
+            let _ = u.await;
+        }
         if probing {
             let _ = done.await;
         }
@@ -283,13 +287,14 @@ impl Installer {
     /// Читает диск при каждом вызове: файлов у модуля десятки, кэша нет.
     pub async fn usage(&self) -> Usage {
         let x = &self.0;
-        let names: Vec<_> = x.modules.list().into_iter().filter(|m| m.source == Source::Disk).map(|m| m.name).collect();
+        let mods: Vec<_> = x.modules.list().into_iter().filter(|m| m.source == Source::Disk).collect();
         let (space, root) = (x.space, x.root.clone());
         let read = move || {
             let free = space(&root);
             let ubifs = free.is_some_and(|(_, u)| u);
             let bytes = |n: &ModuleName| disk::current_dir(&root.join(n.as_str())).map_or((0, 0), |d| (disk::occupied(&d, ubifs), disk::freed(&d, ubifs)));
-            Usage { free: free.map(|(n, _)| n), ubifs, installed: names.into_iter().map(|n| (n.clone(), bytes(&n))).collect() }
+            let unlinked = mods.iter().filter(|m| m.name.is_third_party() && link(&root, m).is_none()).map(|m| m.name.clone()).collect();
+            Usage { free: free.map(|(n, _)| n), ubifs, unlinked, installed: mods.into_iter().map(|m| (m.name.clone(), bytes(&m.name))).collect() }
         };
         spawn_blocking(read).await.unwrap_or_default()
     }

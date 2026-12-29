@@ -130,8 +130,8 @@ pub struct ThirdFailure {
 #[derive(Clone)]
 pub struct Pending {
     pub manifest: Arc<Manifest>,
-    /// Целиком; наружу — только `shown`.
-    pub url: String,
+    /// Целиком; наружу — только `shown`. `None` — архив загружен из локального файла.
+    pub url: Option<String>,
     pub sha256: String,
     pub size: u64,
     pub unpacked_size: u64,
@@ -156,6 +156,8 @@ pub struct Usage {
     pub ubifs: bool,
     /// Все установленные с диска, и сторонние: занимает и освободит замена версии (`disk::freed`).
     pub installed: BTreeMap<ModuleName, (u64, u64)>,
+    /// Сторонние без ссылки: «Обновить» им откажет (`relink`), новую версию ставят файлом или по ссылке.
+    pub unlinked: BTreeSet<ModuleName>,
 }
 
 /// Идущая операция и отказы прежних.

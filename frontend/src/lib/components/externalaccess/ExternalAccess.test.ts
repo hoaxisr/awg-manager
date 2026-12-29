@@ -82,9 +82,9 @@ describe('порты', () => {
 	it('shows state and reason by the mock, and closes only an open port', async () => {
 		await show([
 			port(443),
-			port(8443, { module: 'tg', state: 'not_applied', reason: 'порт слушает другой процесс' }),
-			port(2053, { state: 'removed', reason: 'правила больше нет в настройках роутера' }),
-			port(5000, { proto: 'udp', module: 'x-foo', state: 'not_applied', reason: 'нет подключения к интернету' }),
+			port(8443, { module: 'tg', state: 'not_applied', reason: { code: 'listening', message: 'порт слушает другой процесс' } }),
+			port(2053, { state: 'removed', reason: { code: 'gone', message: 'правила больше нет в настройках роутера' } }),
+			port(5000, { proto: 'udp', module: 'x-foo', state: 'not_applied', reason: { code: 'no_wan', message: 'нет подключения к интернету' } }),
 		]);
 		expect(cells()).toEqual([
 			['443 TCP', 'Серверы VLESS', 'Открыт', 'Закрыть'],
@@ -118,7 +118,7 @@ describe('порты', () => {
 		await fireEvent.click(busy);
 		expect(api.closePort.mock.calls).toEqual([['tcp', 443]]);
 
-		api.listPorts.mockResolvedValue([port(443, { state: 'removed', reason: 'порт закрыли в панели' })]);
+		api.listPorts.mockResolvedValue([port(443, { state: 'removed', reason: { code: 'closed', message: 'порт закрыли в панели' } })]);
 		done();
 		await settled();
 		expect(screen.queryByRole('dialog')).toBeNull();
@@ -149,10 +149,10 @@ describe('имена KeenDNS', () => {
 					pub('vless'),
 					pub('tg', { routes: [route('tg', { pathPrefix: '/proxy' })] }),
 					pub('stop', { routes: [route('vless', { running: false })] }),
-					pub('home', { state: 'not_applied', reason: 'имя занято записью роутера' }),
-					pub('bad', { state: 'not_applied', reason: 'роутер отказал', routes: [route('vless', { running: false })] }),
-					pub('left', { state: 'not_applied', reason: 'владельцев нет, запись ещё не снята', routes: [] }),
-					pub('big', { reason: 'долгие закачки не действуют' }),
+					pub('home', { state: 'not_applied', reason: { code: 'foreign', message: 'имя занято записью роутера' } }),
+					pub('bad', { state: 'not_applied', reason: { code: 'router', message: 'ndms: boom' }, routes: [route('vless', { running: false })] }),
+					pub('left', { state: 'not_applied', reason: { code: 'ownerless', message: 'владельцев нет, запись ещё не снята' }, routes: [] }),
+					pub('big', { reason: { code: 'long_uploads', message: '/etc/nginx/nginx.conf подменён другой программой' } }),
 				],
 			}),
 		);
@@ -161,9 +161,9 @@ describe('имена KeenDNS', () => {
 			['tg.example.keenetic.pro/proxy', 'Telegram-прокси', 'Работает', 'Отключить'],
 			['stop.example.keenetic.pro', 'Серверы VLESS', 'Не работает Компонент остановлен.', 'Отключить'],
 			['home.example.keenetic.pro', 'Серверы VLESS', 'Не работает Имя «home» уже занято на роутере. Выберите другое на странице компонента.', 'Повторить Отключить'],
-			['bad.example.keenetic.pro', 'Серверы VLESS', 'Не работает Роутер отказал.', 'Повторить Отключить'],
-			['left.example.keenetic.pro', '—', 'Не работает Владельцев нет, запись ещё не снята.', 'Повторить Отключить'],
-			['big.example.keenetic.pro', 'Серверы VLESS', 'Работает Долгие закачки не действуют.', 'Отключить'],
+			['bad.example.keenetic.pro', 'Серверы VLESS', 'Не работает Роутер отказал или не ответил. Подробностиndms: boom', 'Повторить Отключить'],
+			['left.example.keenetic.pro', '—', 'Не работает Имя больше никому не нужно, но роутер его ещё не снял.', 'Повторить Отключить'],
+			['big.example.keenetic.pro', 'Серверы VLESS', 'Работает Долгие закачки не действуют. Подробности/etc/nginx/nginx.conf подменён другой программой', 'Отключить'],
 		]);
 		expect(screen.getByText('Работают по HTTPS, порты для них открывать не нужно.')).toBeTruthy();
 	});
@@ -173,7 +173,7 @@ describe('имена KeenDNS', () => {
 			[],
 			pubs({
 				keendns: { configured: false },
-				items: [pub('vless', { fqdn: undefined, state: 'not_applied', reason: 'KeenDNS не настроен' })],
+				items: [pub('vless', { fqdn: undefined, state: 'not_applied', reason: { code: 'no_keendns', message: 'KeenDNS не настроен' } })],
 				foreign: [{ name: 'home', upstream: 'http://192.168.1.20:5000', public: true }],
 			}),
 		);
@@ -185,8 +185,9 @@ describe('имена KeenDNS', () => {
 	});
 
 	it('an unread router is not reported as a missing KeenDNS name', async () => {
-		await show([], pubs({ keendns: { configured: false }, items: [pub('vless')], error: 'роутер не отвечает' }));
-		expect(screen.getByRole('alert').textContent).toContain('Не удалось прочитать настройки роутера: роутер не отвечает');
+		await show([], pubs({ keendns: { configured: false }, items: [pub('vless')], error: { code: 'router', message: 'ndms: роутер не отвечает' } }));
+		expect(screen.getByRole('alert').textContent).toContain('Не удалось прочитать настройки роутера: роутер отказал или не ответил');
+		expect(screen.getByRole('alert').querySelector('details')?.textContent).toContain('ndms: роутер не отвечает');
 		expect(screen.queryByText('У роутера нет имени KeenDNS')).toBeNull();
 		expect(screen.queryByText('Из интернета к компонентам доступа нет.')).toBeNull();
 	});
@@ -255,7 +256,7 @@ describe('загрузка', () => {
 
 	it('one unread list is not proof that nothing is open', async () => {
 		api.listPorts.mockResolvedValue([]);
-		api.listPublications.mockRejectedValueOnce(new Error('занято')).mockResolvedValue(pubs({ error: 'роутер не отвечает' }));
+		api.listPublications.mockRejectedValueOnce(new Error('занято')).mockResolvedValue(pubs({ error: { code: 'router', message: 'ndms: роутер не отвечает' } }));
 		await mount();
 		expect(screen.queryByText('Из интернета к компонентам доступа нет.')).toBeNull();
 		await fireEvent.click(button('Повторить'));

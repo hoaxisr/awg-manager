@@ -7,6 +7,8 @@ mod set;
 pub(crate) use set::EDITED;
 pub use set::acl_edited;
 
+use awgm_proto::error::ErrorBody;
+use awgm_proto::ports::PortReason;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU16;
@@ -116,7 +118,7 @@ pub enum Added {
     /// Такое же правило уже есть у пользователя (B7а): снимать его нельзя.
     Foreign,
     /// Правило не действует, и довести его ядро не может; почему — в тексте.
-    NotOpen(String),
+    NotOpen(ErrorBody),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -299,7 +301,8 @@ impl Ndms {
         let bound = seen.bound_in(iface).map_err(|msg| RciError::Body { op: format!("привязка списка к {iface}"), msg })?.first().cloned();
         let acl = bound.clone().unwrap_or_else(|| default_list(iface));
         if bound.is_none() && seen.lines.iter().any(|(a, l)| *a == acl && owner_of(l.description()).is_none()) {
-            return Ok(Added::NotOpen(format!("список {acl} не привязан к интерфейсу {iface}, и в нём есть чужие правила")));
+            let why = ErrorBody::new(PortReason::ListUnbound, format!("список {acl} не привязан к интерфейсу {iface}, и в нём есть чужие правила"));
+            return Ok(Added::NotOpen(why.with_details(json!({ "list": acl, "wan": iface }))));
         }
         let mut own = standing(&seen.lines, &acl, r);
         if own.is_none() {
@@ -313,7 +316,8 @@ impl Ndms {
             };
         }
         let Some(own) = own else {
-            return Ok(Added::NotOpen(format!("в списке {acl} такое правило уже есть, но выключено или изменено")));
+            let why = ErrorBody::new(PortReason::RuleDisabled, format!("в списке {acl} такое правило уже есть, но выключено или изменено"));
+            return Ok(Added::NotOpen(why.with_details(json!({ "list": acl }))));
         };
         if bound.is_none() {
             self.write(&bind(iface, &acl), tolerate_none).await?;
