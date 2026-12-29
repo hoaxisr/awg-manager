@@ -2944,5 +2944,131 @@
 	"m_firc_restart_title": "Перезапустить обход?",
 	"m_firc_restart_text": "Соединения, которые идут через обход, оборвутся.",
 	"m_firc_way_refused": "Способ «{name}»: {reason}",
-	"m_firc_error_tunnels_off": "Обход ещё не запущен. Включите маршрутизацию или подождите, пока она запустится"
+	"m_firc_error_tunnels_off": "Обход ещё не запущен. Включите маршрутизацию или подождите, пока она запустится",
+	"m_firc_find_news": "Подбор для {site} окончен.",
+	"m_firc_find_news_open": "Посмотреть итог",
+	"m_firc_over_room": "Лишних: {count} — столько своих способов уже не поместится.",
+	"m_firc_end_open": "Сайт открывается и без обхода — подбирать нечего.",
+	"m_firc_end_no_address": "У сайта не нашлось адреса — способы не перебирались.",
+	"m_firc_end_no_dns": "Не удалось узнать адрес сайта — способы не перебирались.",
+	"m_firc_file_name": "Имя файла",
+	"m_firc_file_name_bad": "Латиница, цифры, точка, _ и -, до 64 знаков; не начинается с точки или 0x",
+	"m_firc_file_replaces": "Файл с этим именем уже есть: он будет заменён.",
+	"m_firc_file_replace": "Заменить",
+	"m_firc_cut_start": "в начале",
+	"m_firc_cut_byte": "после байта {n}",
+	"m_firc_cut_end": "в конце",
+	"m_firc_cut_before_name": "перед доменом сайта",
+	"m_firc_cut_after_name": "после домена сайта",
+	"m_firc_cut_in_name": "в домене сайта",
+	"m_firc_cut_first_letter": "после первой буквы домена",
+	"m_firc_cut_both_letters": "после первой буквы домена и перед последней",
+	"m_firc_cut_and": "{places} и {last}",
+	"m_firc_step_fake": "поддельное приветствие",
+	"m_firc_step_fake_of": "поддельное приветствие {site}",
+	"m_firc_step_split": "разрез {where}",
+	"m_firc_step_disorder": "разрез {where}, в обратном порядке",
+	"m_firc_step_fakedsplit": "разрез {where}, между частями подделки",
+	"m_firc_step_fakeddisorder": "разрез {where}, между частями подделки, в обратном порядке",
+	"m_firc_step_hostfake": "поддельный домен внутри запроса",
+	"m_firc_step_hostfake_of": "поддельный домен {site} внутри запроса",
+	"m_firc_step_overlap": "с перекрытием",
+	"m_firc_step_noise_first": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "мусорный пакет перед первым",
+				"plural=few": "{count} мусорных пакета перед первым",
+				"plural=many": "{count} мусорных пакетов перед первым",
+				"plural=*": "{count} мусорных пакетов перед первым"
+			}
+		}
+	],
+	"m_firc_step_noise_each": [
+		{
+			"declarations": [
+				"input count",
+				"input first",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "по мусорному пакету перед каждым из первых {first}",
+				"plural=few": "по {count} мусорных пакета перед каждым из первых {first}",
+				"plural=many": "по {count} мусорных пакетов перед каждым из первых {first}",
+				"plural=*": "по {count} мусорных пакетов перед каждым из первых {first}"
+			}
+		}
+	],
+	"m_firc_step_reaches": "мусор доходит до сайта",
+	"m_firc_step_times": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "{count} раз подряд",
+				"plural=few": "{count} раза подряд",
+				"plural=many": "{count} раз подряд",
+				"plural=*": "{count} раз подряд"
+			}
+		}
+	],
+	"m_firc_step_longer": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "пакет длиннее на {count} байт",
+				"plural=few": "пакет длиннее на {count} байта",
+				"plural=many": "пакет длиннее на {count} байт",
+				"plural=*": "пакет длиннее на {count} байт"
+			}
+		}
+	],
+	"m_firc_step_shorter": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "пакет короче на {count} байт",
+				"plural=few": "пакет короче на {count} байта",
+				"plural=many": "пакет короче на {count} байт",
+				"plural=*": "пакет короче на {count} байт"
+			}
+		}
+	],
+	"m_firc_step_frag": "двумя IP-фрагментами, разрез после байта {n}",
+	"m_firc_step_fragback": "двумя IP-фрагментами, разрез после байта {n}, второй идёт первым",
+	"m_firc_step_reverse": "куски в обратном порядке",
+	"m_firc_step_hostlast": "кусок с доменом сайта последним",
+	"m_firc_step_syndata": "данные в первом пакете соединения",
+	"m_firc_step_syncopy": "поддельная копия первого пакета соединения",
+	"m_firc_step_ackhide": "пакет подтверждения соединения скрыт",
+	"m_firc_step_window": "сайт отвечает мелкими кусками",
+	"m_firc_step_warm": "сначала короткое пробное соединение, затем основное с того же порта",
+	"m_firc_step_urgent": "лишний срочный байт в запросе",
+	"m_firc_over_by": "лишних {count}"
 }

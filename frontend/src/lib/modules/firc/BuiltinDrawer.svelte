@@ -1,9 +1,11 @@
 <!-- Встроенные способы: что каждый делает. Выбирает их обход сам или правило группы. -->
 <script lang="ts">
 	import CardRow from '$lib/components/routing/CardRow.svelte';
+	import Details from '$lib/components/routing/Details.svelte';
 	import { SideDrawer } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import type { Strategy } from './desyncTypes';
+	import { describe } from './strategyDetails';
 	import { partWords, wayName } from './strategyWords';
 
 	let { strategies, onclose }: { strategies: Strategy[]; onclose: () => void } = $props();
@@ -18,7 +20,9 @@
 	{#each parts as [title, rows] (title)}
 		<h3 class="kv-title">{title}</h3>
 		{#each rows as row (row.id)}
-			<CardRow title={wayName(row.id)} note={partWords(row.parts) || undefined} />
+			<CardRow title={wayName(row.id)} note={partWords(row.parts) || undefined}>
+				{#snippet below()}<Details plain text={describe(row.parts)} />{/snippet}
+			</CardRow>
 		{/each}
 	{/each}
 </SideDrawer>

@@ -2862,5 +2862,121 @@
 	"m_firc_restart_title": "Restart the bypass?",
 	"m_firc_restart_text": "Connections going through the bypass will be cut.",
 	"m_firc_way_refused": "Way “{name}”: {reason}",
-	"m_firc_error_tunnels_off": "The bypass is not running yet. Turn routing on or wait until it starts"
+	"m_firc_error_tunnels_off": "The bypass is not running yet. Turn routing on or wait until it starts",
+	"m_firc_find_news": "The search for {site} has finished.",
+	"m_firc_find_news_open": "See the result",
+	"m_firc_over_room": "{count} too many: there is no room for that many own ways.",
+	"m_firc_end_open": "The site opens without the bypass — nothing to search for.",
+	"m_firc_end_no_address": "The site has no address — nothing was tried.",
+	"m_firc_end_no_dns": "The site address could not be looked up — nothing was tried.",
+	"m_firc_file_name": "File name",
+	"m_firc_file_name_bad": "Latin letters, digits, dot, _ and -, up to 64; not starting with a dot or 0x",
+	"m_firc_file_replaces": "A file with this name exists and will be replaced.",
+	"m_firc_file_replace": "Replace",
+	"m_firc_cut_start": "at the beginning",
+	"m_firc_cut_byte": "after byte {n}",
+	"m_firc_cut_end": "near the end",
+	"m_firc_cut_before_name": "before the site name",
+	"m_firc_cut_after_name": "after the site name",
+	"m_firc_cut_in_name": "in the site name",
+	"m_firc_cut_first_letter": "after the first letter of the site name",
+	"m_firc_cut_both_letters": "after the first letter of the site name and before the last one",
+	"m_firc_cut_and": "{places} and {last}",
+	"m_firc_step_fake": "fake hello",
+	"m_firc_step_fake_of": "fake hello of {site}",
+	"m_firc_step_split": "cut {where}",
+	"m_firc_step_disorder": "cut {where}, in reverse order",
+	"m_firc_step_fakedsplit": "cut {where}, fakes between the pieces",
+	"m_firc_step_fakeddisorder": "cut {where}, fakes between the pieces, in reverse order",
+	"m_firc_step_hostfake": "fake site name inside the request",
+	"m_firc_step_hostfake_of": "fake name {site} inside the request",
+	"m_firc_step_overlap": "with an overlap",
+	"m_firc_step_noise_first": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "a junk packet before the first one",
+				"plural=*": "{count} junk packets before the first one"
+			}
+		}
+	],
+	"m_firc_step_noise_each": [
+		{
+			"declarations": [
+				"input count",
+				"input first",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "a junk packet before each of the first {first}",
+				"plural=*": "{count} junk packets before each of the first {first}"
+			}
+		}
+	],
+	"m_firc_step_reaches": "the junk reaches the site",
+	"m_firc_step_times": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "{count} time in a row",
+				"plural=*": "{count} times in a row"
+			}
+		}
+	],
+	"m_firc_step_longer": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "the packet is {count} byte longer",
+				"plural=*": "the packet is {count} bytes longer"
+			}
+		}
+	],
+	"m_firc_step_shorter": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural"
+			],
+			"selectors": [
+				"plural"
+			],
+			"match": {
+				"plural=one": "the packet is {count} byte shorter",
+				"plural=*": "the packet is {count} bytes shorter"
+			}
+		}
+	],
+	"m_firc_step_frag": "in two IP fragments, cut after byte {n}",
+	"m_firc_step_fragback": "in two IP fragments, cut after byte {n}, the second one first",
+	"m_firc_step_reverse": "the pieces in reverse order",
+	"m_firc_step_hostlast": "the piece with the site name goes last",
+	"m_firc_step_syndata": "data in the first packet of the connection",
+	"m_firc_step_syncopy": "a decoy copy of the first packet of the connection",
+	"m_firc_step_ackhide": "the packet that confirms the connection is hidden",
+	"m_firc_step_window": "the site answers in small pieces",
+	"m_firc_step_warm": "a short trial connection first, then the real one from the same port",
+	"m_firc_step_urgent": "an extra urgent byte in the hello",
+	"m_firc_over_by": "{count} too many"
 }
