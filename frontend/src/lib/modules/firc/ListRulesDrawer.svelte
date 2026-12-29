@@ -7,7 +7,7 @@
 	import { m } from '$lib/i18n';
 	import { latest } from '$lib/utils/latest';
 	import { Request } from '$lib/utils/request.svelte';
-	import CardRow from './CardRow.svelte';
+	import CardRow from '$lib/components/routing/CardRow.svelte';
 	import { errorView } from './errors';
 	import { listRules, patchListRule } from './groupsApi';
 	import type { GroupList, ListRule, ListRulesPage, RuleType } from './groupTypes';

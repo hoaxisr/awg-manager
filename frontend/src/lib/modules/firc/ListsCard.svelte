@@ -5,14 +5,14 @@
 	import EntityIcon from '$lib/components/ui/EntityIcon.svelte';
 	import { m } from '$lib/i18n';
 	import { Request } from '$lib/utils/request.svelte';
-	import CardRow from './CardRow.svelte';
+	import CardRow from '$lib/components/routing/CardRow.svelte';
 	import { errorView } from './errors';
 	import { syncList, type GroupEdit } from './groupsApi';
 	import type { Group, GroupList } from './groupTypes';
 	import ListRulesDrawer from './ListRulesDrawer.svelte';
 	import { listRow } from './listRows';
 	import { isSyncing, watchSync } from './listSync';
-	import PageCard from './PageCard.svelte';
+	import PageCard from '$lib/components/routing/PageCard.svelte';
 
 	interface Props {
 		/** С правками. */

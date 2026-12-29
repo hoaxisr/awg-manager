@@ -10,7 +10,7 @@
 	import type { GroupEdit } from './groupsApi';
 	import type { Group } from './groupTypes';
 	import { same } from './groupEdit';
-	import PageCard from './PageCard.svelte';
+	import PageCard from '$lib/components/routing/PageCard.svelte';
 	import { dnsModeOf, GROUP_DNS_WAYS, MAX_DNS, serversOf, serverText, withDnsMode, type DnsMode } from './resolveChoice';
 	import { kindOf, takesCloudflare, takesFallback } from './targetChoice';
 
