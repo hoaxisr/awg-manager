@@ -106,11 +106,15 @@ describe('ввод в окнах способов', () => {
 	// Мутация: проверять на сайтах и то, что запустить нельзя.
 	it('says why a parsed strategy cannot be saved', () => {
 		const found = { n: 2, proto: 'tcp' as const, name: 's', text: 't' };
-		expect(whyNot({ ...found, state: 'ok' })).toBe('');
-		expect(whyNot({ ...found, state: 'known', same: 'golden:3' })).toBe(m.m_firc_found_known({ name: m.m_firc_way_golden({ n: '3' }) }));
-		expect(whyNot({ ...found, state: 'refused', code: 'same', arg: '1' })).toBe(m.m_firc_found_repeat({ n: '1' }));
-		expect(whyNot({ ...found, state: 'refused', error: 'boom' })).toBe(m.m_firc_found_refused({ reason: 'boom' }));
-		expect(whyNot({ ...found, state: 'file', arg: 'x.bin' })).toBe(m.m_firc_found_file({ name: 'x.bin' }));
+		expect(whyNot({ ...found, state: 'ok' }).text).toBe('');
+		expect(whyNot({ ...found, state: 'known', same: 'golden:3' }).text).toBe(m.m_firc_found_known({ name: m.m_firc_way_golden({ n: '3' }) }));
+		expect(whyNot({ ...found, state: 'refused', code: 'same', arg: '1' }).text).toBe(m.m_firc_found_repeat({ n: '1' }));
+		expect(whyNot({ ...found, state: 'refused', error: 'boom' })).toEqual({ text: m.m_firc_found_unknown(), raw: 'boom' });
+		expect(whyNot({ ...found, state: 'refused', code: 'file', arg: 'x.bin', error: 'the file x.bin is missing' })).toEqual({
+			text: m.m_firc_found_refused({ reason: `${m.m_firc_why_file()}: x.bin` }),
+			raw: null,
+		});
+		expect(whyNot({ ...found, state: 'file', arg: 'x.bin' }).text).toBe(m.m_firc_found_file({ name: 'x.bin' }));
 		expect(['ok', 'known', 'file', 'refused'].map((state) => playable({ ...found, state: state as 'ok' }))).toEqual([true, true, false, false]);
 	});
 

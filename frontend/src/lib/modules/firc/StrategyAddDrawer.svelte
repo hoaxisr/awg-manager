@@ -10,6 +10,7 @@
 	import CheckTable from './CheckTable.svelte';
 	import { parsePaste, putFile } from './desyncApi';
 	import type { Found, ParseRes } from './desyncTypes';
+	import Details from '$lib/components/routing/Details.svelte';
 	import { errorView } from './errors';
 	import FileButton from './FileButton.svelte';
 	import PickRow from './PickRow.svelte';
@@ -103,7 +104,9 @@
 				oncheck={(on) => (marks[f.n] = on)}
 				onname={(name) => (names[f.n] = name)}
 			>
-				{#if whyNot(f)}<small class="why">{whyNot(f)}</small>{/if}
+				{@const why = whyNot(f)}
+				{#if why.text}<small class="why">{why.text}</small>{/if}
+				<Details text={why.raw} />
 				<StrategyNotes notes={f.notes} />
 				{#if f.state === 'file'}
 					<div><FileButton label={m.m_firc_file_upload_named({ name: f.arg ?? '' })} onfile={(_, data) => void upload(f.arg!, data)} /></div>

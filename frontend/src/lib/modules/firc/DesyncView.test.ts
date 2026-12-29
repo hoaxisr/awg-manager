@@ -177,6 +177,23 @@ describe('окна способов', () => {
 		expect(h.del).toHaveBeenCalledWith('/strategies/my');
 	});
 
+	const own = (name: string, over = {}) => way(`user:${name}`, { name, text: name, ...over });
+	// Мутации: английский текст в строке; слова незнакомой причины потеряны.
+	it('says why an own way cannot run, the daemon words only under details', async () => {
+		server({
+			'/strategies': {
+				strategies: [own('a', { code: 'file', arg: 'x.bin', error: 'the file x.bin is missing' }), own('b', { code: 'brand_new', error: 'odd words' })],
+			},
+		});
+		await open();
+		await openWays(m.m_firc_ways_own);
+		const dialog = screen.getByRole('dialog');
+		expect(dialog).toHaveTextContent(m.m_firc_found_refused({ reason: `${m.m_firc_why_file()}: x.bin` }));
+		expect(dialog).not.toHaveTextContent('is missing');
+		expect(dialog).toHaveTextContent(m.m_firc_found_unknown());
+		expect(dialog.querySelector('details code')).toHaveTextContent('odd words');
+	});
+
 	// Мутации: ход не по части `strategies`.
 	it('follows a running search by the daemon notices', async () => {
 		const data = server({ '/strategy-check': checkRes({ id: 7, mode: 'find', done: 5, total: 100 }) });

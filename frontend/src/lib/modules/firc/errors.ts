@@ -1,6 +1,7 @@
 // Отказы модуля — словами; то, что сказал модуль или fircd, — под «Подробности» (B17: не в журнал и не в заголовок).
 import { ApiError } from '$lib/api/core';
 import { m } from '$lib/i18n';
+import { reasonOf } from './strategyReasons';
 
 const TEXTS: Record<string, () => string> = {
 	'firc.not_ready': m.m_firc_error_not_ready,
@@ -36,7 +37,8 @@ export function errorView(e: unknown): ErrorView | null {
 	if (!(e instanceof ApiError) || isLost(e)) return { text: m.m_firc_error_lost(), details, tone: 'error' };
 	const holder = e.code === 'conflict' ? (e.details?.lock ?? e.details?.holder) : undefined;
 	if (typeof holder === 'string') return { text: m.m_firc_error_conflict({ name: holder }), details, tone: 'error' };
-	return { text: (TEXTS[e.code] ?? m.m_firc_error_other)(), details, tone: e.code === 'firc.up_to_date' ? 'info' : 'error' };
+	const why = e.code === 'firc.daemon' ? reasonOf(e.details?.code, e.details?.arg) : null;
+	return { text: why ?? (TEXTS[e.code] ?? m.m_firc_error_other)(), details, tone: e.code === 'firc.up_to_date' ? 'info' : 'error' };
 }
 
 /** Поле, которое назвал `fircd` в отказе: `check`, `rules[2].answer`; `null` — отказ не о поле. */

@@ -1,12 +1,14 @@
 <!-- Свои способы: что открывают, где закреплены; проверить на сайтах и удалить. -->
 <script lang="ts">
 	import CardRow from '$lib/components/routing/CardRow.svelte';
+	import Details from '$lib/components/routing/Details.svelte';
 	import Notice from '$lib/components/routing/Notice.svelte';
 	import { Button, ConfirmModal, SideDrawer } from '$lib/components/ui';
 	import { m } from '$lib/i18n';
 	import type { DesyncStore } from './desync.svelte';
 	import type { Strategy } from './desyncTypes';
 	import { errorView } from './errors';
+	import { refusedWay } from './strategyReasons';
 	import { partWords } from './strategyWords';
 
 	interface Props {
@@ -23,7 +25,7 @@
 	let removing = $state.raw<Strategy | null>(null);
 
 	function statusOf(s: Strategy): { note?: string; bad?: string } {
-		if (s.error) return { bad: m.m_firc_found_refused({ reason: s.error }) };
+		if (s.error) return { bad: refusedWay(s).text };
 		const words = [partWords(s.parts)];
 		const { won = 0, tried = 0, names = [] } = s.stats ?? {};
 		if (won) words.push(m.m_firc_own_opens({ names: names.slice(0, 3).join(', '), count: won }));
@@ -37,6 +39,7 @@
 	{#if refusal}<Notice tone="error" details={refusal.details}>{refusal.text}</Notice>{/if}
 	{#each own as s (s.name)}
 		<CardRow title={s.name} {...statusOf(s)}>
+			{#snippet below()}<Details text={s.error ? refusedWay(s).raw : null} />{/snippet}
 			{#if !readonly}
 				{#if s.text && !s.error}
 					<Button variant="link" ariaLabel={m.m_firc_own_check_named({ name: s.name })} onclick={() => oncheck(s.text!)}>

@@ -1,6 +1,7 @@
 // Оговорки разбора вставленного способа и то, почему его нельзя сохранить.
 import { m } from '$lib/i18n';
 import type { Found, StrategyNote } from './desyncTypes';
+import { refusedWay } from './strategyReasons';
 import { wayName } from './strategyWords';
 
 const NOTES: Record<string, (v: { arg: string }) => string> = {
@@ -30,13 +31,14 @@ const NOTES: Record<string, (v: { arg: string }) => string> = {
 
 export const noteText = ({ code, arg = '' }: StrategyNote) => NOTES[code]?.({ arg }) ?? `${code} ${arg}`.trim();
 
-/** Пусто — сохранить можно. */
-export function whyNot(f: Found): string {
-	if (f.state === 'ok') return '';
-	if (f.state === 'file') return m.m_firc_found_file({ name: f.arg ?? '' });
+/** `text` пуст — сохранить можно. */
+export function whyNot(f: Found): { text: string; raw: string | null } {
+	const say = (text: string) => ({ text, raw: null });
+	if (f.state === 'ok') return say('');
+	if (f.state === 'file') return say(m.m_firc_found_file({ name: f.arg ?? '' }));
 	const same = f.state === 'known' ? f.same : f.code === 'same' ? f.arg : undefined;
-	if (same !== undefined) return /^\d+$/.test(same) ? m.m_firc_found_repeat({ n: same }) : m.m_firc_found_known({ name: wayName(same) });
-	return m.m_firc_found_refused({ reason: f.error ?? '' });
+	if (same !== undefined) return say(/^\d+$/.test(same) ? m.m_firc_found_repeat({ n: same }) : m.m_firc_found_known({ name: wayName(same) }));
+	return refusedWay(f);
 }
 
 /** Что проверить на сайтах можно: сохраняемое и уже известное. */
