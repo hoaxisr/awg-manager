@@ -50,6 +50,7 @@
 >
 		<Input
 			label={m.m_firc_active()}
+			help={m.m_firc_active_help()}
 			inputmode="numeric"
 			value={active}
 			disabled={readonly}
@@ -58,6 +59,7 @@
 		/>
 		<Dropdown
 			label={m.m_firc_by()}
+			help={m.m_firc_by_help()}
 			value={tunnel.by ?? 'connection'}
 			options={[
 				{ value: 'connection', label: m.m_firc_by_connection() },
@@ -73,7 +75,7 @@
 			spinner="overlay"
 			controlled
 			label={m.m_firc_slow()}
-			hint={m.m_firc_slow_hint()}
+			help={m.m_firc_slow_help()}
 			checked={!!tunnel.bandwidth}
 			disabled={readonly}
 			onchange={slow}
