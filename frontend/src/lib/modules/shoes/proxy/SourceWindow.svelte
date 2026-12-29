@@ -143,6 +143,7 @@
 		}
 	}
 
+	// svelte-ignore state_referenced_locally
 	const seed = source && { kind: source.kind === 'links' ? ('links' as const) : ('subscription' as const), value: '' };
 </script>
 
