@@ -701,7 +701,9 @@ tunnel interfaces that already exist, and never passes through the module itself
   failed. shoes keeps a test under the name it was made by: `POST delay` with a
   tunnel uses the tag, a group's own checks and `POST delay` with a group use
   `via.<tag>` (B34), so the module takes the later of the two.
-  The `via.<tag>` names and the controller secret do not leave the module.
+  `members` and `now` of a group are ids of tunnels and of proxies; proxies and
+  their nodes are B83-B86. The `via.<tag>` and `px.…` names and the controller
+  secret do not leave the module.
 
 - **B54 - Version of the caller.** `MODULES.md` §4: a request without the
   module's own `Awgm-Core-Version` is answered 409 `version_mismatch`.
@@ -1150,7 +1152,9 @@ tunnel interfaces that already exist, and never passes through the module itself
 - **B70 - The card of the overview.** Source: `MODULES.md` §6. `GET card`: the
   state of the page (off, working, starting, not working) with its tone and, with
   the right, the number of rules and, while shoes serves, a row per group: the
-  server it uses and its delay, none for a tunnel without a connection. Without
+  server it uses and its delay, none for a tunnel without a connection; of a
+  proxy the server is said as its title and the node in use (`Title: node`), with
+  the delay of that node, or as the title alone while it has none. Without
   the right it is the one row, and shoes is not asked. The groups are waited for
   2 s; a shoes that is silent or broken leaves the card without them. A long name
   or title is cut so that the delay stays. More groups than rows left end in a
@@ -1273,6 +1277,39 @@ tunnel interfaces that already exist, and never passes through the module itself
   gets the ids and the number of nodes. `GET .../reveal`, asked for by name,
   answers `{url, headers}` or `{links}` with `Cache-Control: no-store`.
 
+- **B83 - The nodes of proxies.** Source: R104, shoes `src/clash_api/dto.rs`.
+  `nodes` has `proxies`: each proxy of the data file with its `id`, `name` (the
+  title), `now` (the key of the node in use), `udpNow` (that of an automatic
+  group for UDP) and the nodes shoes has, in its order: `key`, `name`, `delayMs`
+  (the latest test, `null` when there is none or it failed) and `udp`. A node that
+  is off, cannot be used or is not yet with shoes is not listed (B73 has all);
+  the stand-in of a group without nodes (B71) is no node.
+
+- **B84 - Testing the nodes of a proxy.** Source: R104, B24. `delay`
+  `{proxy, node}` tests one and answers as of a tunnel; `{proxy}` tests every
+  node shoes has of it, 16 at most at a time, and answers as of a group:
+  `members` by key, those that did not answer absent. So a node that is off or
+  cannot be used is never tested. A node the proxy does not have is 404
+  `shoes.no_node`; one that is off, cannot be used or is not with shoes now is
+  400 `shoes.node_unused`. A failure of the controller is the answer; a test
+  that met it starts no other. Nothing is tested on a timer.
+
+- **B85 - The node the user chooses.** Source: R104, B34. `select`
+  `{proxy, node}` in a proxy whose `pick` is `manual` (else 400
+  `shoes.not_selectable`): the node has to be on and usable (B84's codes). shoes
+  is told, the key is written as `chosen` and `shoes.proxies` is published; a
+  choice that is not written is taken back as in B34. While the group of shoes
+  does not have the node (the uplink of the proxy has no link, the proxy is off,
+  a reload is on the way) only the file is written. A running shoes goes by what
+  it was told, not by the data file, so after each reload and start the module
+  tells it the chosen node of every manual proxy that has it in the configuration
+  shoes runs. A selector of the user takes a proxy among its members:
+  `{group, proxy}`.
+
+- **B86 - A choice is no configuration.** `chosen` does not count when the module
+  asks whether the data is still that of a configuration that failed (B45): a
+  choice leaves `lastError` as it is.
+
 ## Start, stop, removal
 
 - Start: B39, B45. The run directory is tmpfs; the configuration is written anew
@@ -1323,9 +1360,10 @@ Under `/api/m/shoes`:
 | `GET card` | B70 | |
 | `POST enable`, `POST disable` | 204 (B44) | 409 `shoes.not_ready`, 409 `conflict` with `details.holder` or `details.lock`, 502 `shoes.teardown_failed`, the codes of B55 |
 | `GET model`, `PUT model` | the model / 204 (B42) | 400 `invalid_body`, 400 `shoes.invalid_model` with `details.field` or `details.stage` (B42) |
-| `GET nodes` | B53 | 409 `shoes.not_running`, 502 `shoes.engine_error` |
-| `POST delay` `{"tunnel"\|"group", "url"?}` | `{"outcome","delayMs"?}` or `{"members":{…}}` | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404 |
-| `POST select` `{"group","tunnel"}` | 204, `shoes.state` is published | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 400 `shoes.not_selectable`, 500 `shoes.choice_not_kept` (B34) |
+| `GET nodes` | B53, B83 | 409 `shoes.not_running`, 502 `shoes.engine_error` |
+| `POST delay` `{"tunnel"\|"group"\|"proxy", "node"?, "url"?}` (`node` with `proxy` only) | `{"outcome","delayMs"?}` or `{"members":{…}}` | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 404 `shoes.no_proxy`, `shoes.no_node`, 400 `shoes.node_unused` (B84) |
+| `POST select` `{"group","tunnel"}` or `{"group","proxy"}` | 204, `shoes.state` is published | 409 `shoes.not_running`, 502 `shoes.engine_error`, 404, 400 `shoes.not_selectable`, 500 `shoes.choice_not_kept` (B34) |
+| `POST select` `{"proxy","node"}` | 204, `shoes.proxies` is published | as above, 404 `shoes.no_proxy`, `shoes.no_node`, 400 `shoes.node_unused` (B85) |
 
 | `GET proxies` | the proxies (B73) | |
 | `POST proxies` `{"title","icon"?}` | 201, the proxy | 400 `invalid_body`, 400 `shoes.invalid_proxy` |

@@ -32,6 +32,14 @@ pub(super) fn model(changes: Value) -> Value {
     value
 }
 
+/// A proxy of pasted links: a trojan node at `<name>.example` for each name.
+pub(super) fn proxy(id: &str, pick: &str, names: &[&str]) -> Value {
+    let node = |name: &&str| json!({"name": name, "item": {"link": format!("trojan://p@{name}.example:443")}});
+    let nodes: Vec<Value> = names.iter().map(node).collect();
+    json!({"id": id, "title": id, "enabled": true, "pick": pick, "uplink": null, "disabled": [],
+           "sources": [{"id": "s1", "subscription": null, "nodes": nodes}], "chosen": null})
+}
+
 /// Tunnels as the members of a group.
 pub(super) fn members(ids: &[&str]) -> Value {
     ids.iter().map(|id| json!({ "tunnel": id })).collect()

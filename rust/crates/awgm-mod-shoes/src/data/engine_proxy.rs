@@ -46,6 +46,11 @@ impl ProxyModel {
         ProxyGroup { id, kind, uplink: uplink.flatten().cloned(), nodes }
     }
 
+    /// The keys of the nodes that are on and can be used (B71).
+    pub fn usable_keys(&self, model: &Model) -> BTreeSet<String> {
+        self.engine_nodes(&model.fake_ip.ranges()).into_iter().map(|node| node.key).collect()
+    }
+
     fn engine_nodes(&self, fake: &[Net]) -> Vec<ProxyNode> {
         let mut nodes: Vec<ProxyNode> = Vec::new();
         for source in &self.sources {

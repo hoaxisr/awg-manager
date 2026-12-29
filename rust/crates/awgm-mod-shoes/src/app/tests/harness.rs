@@ -156,6 +156,13 @@ impl H {
         std::fs::write(self.path("data/shoes.json"), data.to_string()).expect("written");
     }
 
+    /// [`H::store`] with proxies and the choices of the selectors.
+    pub(super) fn store_proxies(&self, model: &Value, proxies: &[Value], choices: Value) {
+        let data = json!({"schema": SCHEMA, "model": model, "owned": {"tun": null, "routes": []},
+                          "proxies": proxies, "choices": choices});
+        std::fs::write(self.path("data/shoes.json"), data.to_string()).expect("written");
+    }
+
     pub(super) fn data(&self) -> Value {
         serde_json::from_slice(&std::fs::read(self.path("data/shoes.json")).expect("a file"))
             .expect("json")

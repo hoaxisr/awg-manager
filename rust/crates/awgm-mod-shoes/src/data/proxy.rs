@@ -125,6 +125,14 @@ impl Subscription {
     }
 }
 
+impl Data {
+    /// The id and the chosen node of every proxy whose node the user chooses.
+    pub fn chosen_nodes(&self) -> impl Iterator<Item = (&str, &str)> {
+        let manual = self.proxies.iter().filter(|proxy| proxy.pick == PickModel::Manual);
+        manual.filter_map(|proxy| Some((proxy.id.as_str(), proxy.chosen.as_deref()?)))
+    }
+}
+
 impl ProxyModel {
     /// The keys of the nodes it has.
     pub fn node_keys(&self) -> BTreeSet<String> {

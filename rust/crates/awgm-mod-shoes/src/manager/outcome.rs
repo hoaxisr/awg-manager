@@ -69,6 +69,9 @@ impl Manager {
                 // Why the model failed, if it did, is with `failed`.
                 self.last_error = unsent;
             }
+            if let Some(runs) = &runs {
+                self.tell_nodes(runs);
+            }
             self.follow_lists();
             self.sync_routes();
             if !waits && self.failed.is_none() {

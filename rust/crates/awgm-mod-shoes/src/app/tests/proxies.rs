@@ -5,16 +5,12 @@ use crate::link::node_key;
 
 /// Записать данные с прокси `p1` (выбран второй узел, выход через туннель) и `p2`.
 fn store(h: &H, model: &Value) {
-    let node = |name: &str| json!({"name": name, "item": {"link": format!("trojan://p@{name}.example:443")}});
-    let proxy = |id: &str, pick: &str, uplink: Value| {
-        json!({"id": id, "title": id, "enabled": true, "pick": pick, "uplink": uplink, "disabled": [],
-               "sources": [{"id": "s1", "subscription": null, "nodes": [node("a"), node("b")]}],
-               "chosen": node_key("s1", "b")})
-    };
-    let proxies = [proxy("p1", "manual", json!("t-aaaaaa")), proxy("p2", "first", Value::Null)];
-    let data = json!({"schema": SCHEMA, "model": model, "owned": {"tun": null, "routes": []}, "proxies": proxies,
-                      "choices": {"auto": {"proxy": "p2"}}});
-    std::fs::write(h.path("data/shoes.json"), data.to_string()).expect("written");
+    let mut one = proxy("p1", "manual", &["a", "b"]);
+    one["uplink"] = json!("t-aaaaaa");
+    one["chosen"] = json!(node_key("s1", "b"));
+    let mut two = proxy("p2", "first", &["a", "b"]);
+    two["chosen"] = one["chosen"].clone();
+    h.store_proxies(model, &[one, two], json!({"auto": {"proxy": "p2"}}));
 }
 
 fn through_p1() -> Value {

@@ -25,10 +25,10 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 use crate::api::from_core;
-use crate::config::{EngineConfig, Secret};
+use crate::config::{EngineConfig, ProxyGroup, Secret, node_name};
 use crate::controller::{Client, ControllerError, StreamCloser};
 use crate::data::{
-    Data, LIST_ROUTE_LIMIT, ListState, Member, Model, OverLimit, Owned, PickModel, ProxyModel,
+    Data, LIST_ROUTE_LIMIT, ListState, Member, Model, OverLimit, Owned, ProxyModel,
     RULE_CACHE_DIR, Unrouted, links,
 };
 use crate::engine::{Engine, EngineInfo};
@@ -222,6 +222,8 @@ pub struct Manager {
     /// the list and leaves the command running.
     releasing: Option<Vec<Done>>,
     unavailable: Vec<TunnelId>,
+    /// [`Setup::selecting`].
+    selecting: Arc<tokio::sync::Mutex<()>>,
     /// What went wrong last, unless it is why `failed` did.
     last_error: Option<LastError>,
 }
@@ -232,7 +234,8 @@ struct Failed {
     why: Option<LastError>,
 }
 
-/// What of the data file a configuration is made of.
+/// What of the data file a configuration is made of. The chosen node is not:
+/// shoes is told it, it is not written.
 #[derive(Clone, PartialEq)]
 struct Made {
     model: Model,
@@ -241,15 +244,19 @@ struct Made {
 
 impl Made {
     fn of(data: &Data) -> Made {
+        let mut proxies = data.proxies.clone();
+        for proxy in &mut proxies {
+            proxy.chosen = None;
+        }
         Made {
             model: data.model.clone(),
-            proxies: data.proxies.clone(),
+            proxies,
         }
     }
 
     /// Whether the data still says the same.
     fn is(&self, data: &Data) -> bool {
-        self.model == data.model && self.proxies == data.proxies
+        *self == Made::of(data)
     }
 }
 
@@ -264,6 +271,8 @@ pub struct Setup {
     pub secret: Secret,
     pub firc: Firc,
     pub now: Box<dyn Fn() -> (SystemTime, Instant) + Send>,
+    /// One choice at a time, those of the API and of the manager.
+    pub selecting: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Starts the manager thread. It ends after [`Msg::Shutdown`].
@@ -315,6 +324,7 @@ pub fn spawn(setup: Setup, tx: Sender<Msg>, rx: Receiver<Msg>) -> std::io::Resul
         firc: setup.firc,
         releasing: None,
         unavailable: Vec::new(),
+        selecting: setup.selecting,
         last_error: None,
     };
     std::thread::Builder::new()

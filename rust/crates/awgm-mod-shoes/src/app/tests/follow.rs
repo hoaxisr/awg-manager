@@ -225,6 +225,7 @@ async fn b59_an_old_stream_is_not_listened_to() {
         run_dir: h.path("run"),
         data_dir: h.path("data"),
         secret: secret().expect("a secret"),
+        selecting: Arc::default(),
         firc: Firc {
             program: h.path("fircd"),
             config: h.path("firc.conf"),
